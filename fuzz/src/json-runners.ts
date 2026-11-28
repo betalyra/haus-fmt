@@ -104,6 +104,9 @@ export const zig = () => external("zig", (mode, file) => [join(root, "zig/zig-ou
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
+/** Secrets are written in full, as every runner writes them (spec §15: only with revealSecrets). */
+const reveal = { revealSecrets: true } as const
+
 /** The case's text as the in-process converters get it: UTF-8 decoded, a byte order mark kept. */
 function text(c: JsonCase): string | undefined {
   if (!c.bytes) return c.text
@@ -185,11 +188,11 @@ export function typescriptRunner(texts: ReadonlyMap<string, string>): JsonRunner
         if (mode === "write") {
           const v = single(t)
           if ("error" in v) return { kind: "err", reason: v.error }
-          return { kind: "ok", text: h.toJson(schema, h.decode(schema, v.value)) }
+          return { kind: "ok", text: h.toJson(schema, h.decode(schema, v.value), reveal) }
         }
         const x = h.fromJson(schema, t)
         try {
-          return { kind: "ok", text: canonical(h.encode(schema, x)) }
+          return { kind: "ok", text: canonical(h.encode(schema, x, reveal)) }
         } catch (e) {
           return { kind: "crash", reason: `CRASH: encoding what was read failed: ${(e as Error).message}`.slice(0, 300) }
         }
@@ -242,11 +245,11 @@ export async function effectRunner(texts: ReadonlyMap<string, string>): Promise<
         if (mode === "write") {
           const v = single(t)
           if ("error" in v) return { kind: "err", reason: v.error }
-          return chain(() => Haus.decodeValue(schema)(v.value), (d) => Haus.toJson(schema)(d))
+          return chain(() => Haus.decodeValue(schema)(v.value), (d) => Haus.toJson(schema)(d, reveal))
         }
         const read = runE(Haus.fromJson(schema)(t))
         if ("outcome" in read) return read.outcome
-        const enc = runE(Haus.encodeValue(schema)(read.value))
+        const enc = runE(Haus.encodeValue(schema)(read.value, reveal))
         if ("outcome" in enc) return { kind: "crash", reason: `CRASH: encoding what was read failed: ${"reason" in enc.outcome ? enc.outcome.reason : ""}` }
         return { kind: "ok", text: canonical(enc.value) }
       }

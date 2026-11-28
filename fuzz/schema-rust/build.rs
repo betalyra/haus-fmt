@@ -3,7 +3,8 @@
 //! decode a value with a type named by a string, then encode the result. For
 //! the JSON fuzzer, `write(suite, type, value)` (decode, then write schema-based
 //! JSON) and `read(suite, type, text)` (read schema-based JSON, then encode).
-//! A suite is named after its file (`schema-based` for
+//! Secrets are written in full, as every runner writes them (spec §15: only
+//! with reveal-secrets). A suite is named after its file (`schema-based` for
 //! schema-based.schema.haus), its module with `_` for `-`.
 
 use std::path::{Path, PathBuf};
@@ -89,7 +90,7 @@ pub mod {name} {{
     /// Errors as `<place> <code> <reason>` (spec §17), `$` for an error in the text.
     fn write_as<T: ::haus::Decode + ::haus::ToJson>(v: &::haus::Value) -> Result<String, String> {{
         let x = T::decode(v).map_err(|e| format!("{{}} {{}} can't decode: {{e}}", e.place(), e.code))?;
-        ::haus::json::to_string(&x).map_err(|e| format!("{{}} {{}} can't write it as JSON: {{e}}", e.place(), e.code))
+        ::haus::json::to_string_with(&x, revealing()).map_err(|e| format!("{{}} {{}} can't write it as JSON: {{e}}", e.place(), e.code))
     }}
 
     fn read_as<T: ::haus::FromJson + ::haus::Encode>(text: &str) -> Result<::haus::Value, String> {{
@@ -98,11 +99,16 @@ pub mod {name} {{
             ::haus::Error::Encode(d) => format!("{{}} {{}} {{e}}", d.place(), d.code),
             _ => format!("$ {{}} {{e}}", e.code().map_or("-".to_owned(), |c| c.to_string())),
         }})?;
-        ::haus::Encode::encode(&x).map_err(|e| format!("{{}} {{}} {{e}}", e.place(), e.code))
+        ::haus::Encode::encode_with(&x, revealing()).map_err(|e| format!("{{}} {{}} {{e}}", e.place(), e.code))
+    }}
+
+    /// The encoder of every runner: secrets written in full.
+    fn revealing() -> ::haus::Encoder {{
+        ::haus::Encoder::default().reveal_secrets()
     }}
 
     fn encode<T: ::haus::Encode>(x: &T) -> Result<::haus::Value, ::haus::DecodeError> {{
-        ::haus::Encode::encode(x).map_err(|e| ::haus::DecodeError::new(e.code, format!("can't encode it again: {{e}}")))
+        ::haus::Encode::encode_with(x, revealing()).map_err(|e| ::haus::DecodeError::new(e.code, format!("can't encode it again: {{e}}")))
     }}
 
     pub fn write(ty: &str, v: &::haus::Value) -> Option<Result<String, String>> {{
