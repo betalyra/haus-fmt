@@ -555,30 +555,44 @@ errors), in every checker.
 `plans/zig-recheck-findings.md`): generated value trees are given to each
 binding as build instructions, built with its constructors, and written: the
 canonical form, the hash and the compact writer. A value that isn't a haus
-value must fail there with the code of its mistake, whether the constructor
-or the writer finds it; one that is must not, except on a writer's limit
-(§7).
+value, or is beyond the default limits of §7 (a number too long, an
+exponent too large, nesting too deep), must fail when it is built, with the
+code of one of its mistakes or limits; one that isn't must be built, and
+writing it never fails (§11).
 
 ```sh
 sh fuzz/build.sh lean rust typescript python go jvm
-node fuzz/src/main.ts --build --count 20000      # about twenty seconds
+node fuzz/src/main.ts --build --count 20000      # about ten seconds
 node fuzz/src/main.ts --build --seed 7 --runners lean,typescript,go
+node fuzz/src/main.ts --build --shrink-seconds 30  # time for shrinking (default 120)
 ```
+
+CI runs `--runners lean,typescript,rust,go`: Python and the JVM still check
+the limits in their writers, not when a value is built, so they sit out
+until their rounds implement the values model (§7, §11), and come back into
+CI's list then. They still run with `--runners` (and by default).
 
 [`src/build.ts`](src/build.ts) generates trees of numbers (the parser
 fuzzer's literals and spellings such as `1E+05`, `0xFF`, `-0.0`, `1_000`,
-and numbers past the writers' limits: 1001 digits, `1e6145`, 830 hex
+and numbers past the number limits: 1001 digits, `1e6145`, 830 hex
 digits, exponents past 64 bits), strings (escapes and controls, `U+2028`, `U+FEFF`, astral and
 combining characters), byte strings, keys (`""`, `__proto__`, NFC and NFD
 `é`), tags, and chains of containers 128 to 1000 deep. Half of them then get
 one mistake or several: a literal that isn't one (`01`, `NaN`, `" 1"`, `1.`,
 `１`, mutated literals), a lone surrogate in a string or a key, a key
 twice, a tag that isn't one (`lower`, `A-B`, `É`, one with a lone
-surrogate). Where the generator knows the answer it is checked too: a valid
-value has a canonical form and a hash, a value with one mistake gives that
-mistake's code everywhere. Codes are compared where a value has at most one
-mistake (and, for the writer, limit) and no depth at the limit. A tag with a
-lone surrogate is `invalid-tag` (§11; finding F1 of round C, below).
+surrogate). Every runner must build the value or every runner refuse it,
+and those that build it must write the same canonical form, hash and text.
+The generator knows the spec's answer and checks it too: from the tree it
+finds every mistake and every limit the value breaks (the number limits on
+the normalized literal, the depth as §7 counts a value built in code), so a
+value with none is built, and one with any is refused by each runner with
+one of their codes. Which one is not fixed when there are several (§11,
+§17), so a runner agrees when its code is in that set. A key with an
+unpaired surrogate that is there twice is both `cannot-encode` and
+`duplicate-key`; a tag with a lone surrogate is `invalid-tag` only (§11;
+finding F1 of round C, below). A disagreement is shrunk within
+`--shrink-seconds` for the whole run, a quarter of it at most per pattern.
 
 The instructions, one value per line in prefix order: `n:HEX` a number from
 a literal's text, `s:HEX` a string, `b:HEX` a byte string, `a:N` an array of

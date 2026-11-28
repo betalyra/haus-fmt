@@ -706,7 +706,9 @@ jobs:
           # Schema files through every binding's schema-file checker (Roc has none of its own).
           - { mode: schema-check, run: "node fuzz/src/main.ts --schema-check", pr: 20000, nightly: 500000 }
           # Values built with each binding's constructors, then written (spec §11 "Values built in code").
-          - { mode: build, run: "node fuzz/src/main.ts --build", pr: 50000, nightly: 1000000 }
+          # Python and the JVM sit out until they implement the values model (limits checked when a
+          # value is built, §7, §11); they come back into this list then (both still run with --runners).
+          - { mode: build, run: "node fuzz/src/main.ts --build --runners lean,typescript,rust,go", pr: 50000, nightly: 1000000 }
           # Relative imports on file trees with links, through every binding's schema loader (Unix).
           - { mode: imports, run: "node fuzz/src/main.ts --imports", pr: 1500, nightly: 20000 }
           # Text with lone surrogates through the string APIs of TypeScript, Effect, Python and the JVM.

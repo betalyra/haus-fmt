@@ -46,6 +46,8 @@ const { values: args } = parseArgs({
     modes: { type: "string" },
     runners: { type: "string" },
     batch: { type: "string" },
+    // --build's time for shrinking (build.ts).
+    "shrink-seconds": { type: "string" },
   },
 })
 if (args.canonical) useCanonical()

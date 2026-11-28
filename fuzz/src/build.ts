@@ -4,10 +4,12 @@
  * binding as build instructions, built with its constructors, and then
  * written: the canonical form, the hash and the compact writer. A value
  * that isn't a haus value (a number whose text isn't a literal, a bad tag, a
- * key twice, a string with an unpaired surrogate) must fail there with the
- * code of its mistake, whether the constructor or the writer finds it; one
- * that is must not, except on a writer's limit (§7). See ../README.md,
- * "Values built in code".
+ * key twice, a string with an unpaired surrogate) or is beyond the default
+ * limits (§7: a number too long, an exponent too large, nesting too deep)
+ * must fail when it is built, with the code of one of its mistakes or limits
+ * (with several, any of them: §11, §17); one that isn't must be built and
+ * written (writing never fails). All runners must agree on ok or error, and
+ * on the output when ok. See ../README.md, "Values built in code".
  *
  *   node fuzz/src/main.ts --build [--count N] [--seed S] [--runners lean,typescript,rust,…]
  *
@@ -31,6 +33,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { arr, bytes as hbytes, canonical, hash, num, rec, str, stringify, variant, type Value } from "../../typescript/packages/haus/dist/index.js"
+import { canonicalNumber } from "../../typescript/packages/haus/dist/number.js"
 import { number as validNumber, Rng, TAGS } from "./generate.ts"
 import { external, fromWtf8Hex, type LineRunner, wtf8Hex } from "./lines.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
@@ -67,39 +70,45 @@ export function line(t: Tree): string {
 const isLoneSurrogate = (s: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)
 const TAG_RE = /^[A-Z][A-Za-z0-9_]*$/
 
-/** The normalized literal, as TypeScript's constructor gives it (no limits), or undefined if it rejects the text. */
-const normalized = (text: string): string | undefined => {
-  try {
-    return num(text).text
-  } catch {
-    return undefined
-  }
-}
+/**
+ * The normalized literal (spec §2), whatever its length or exponent, or
+ * undefined if the text isn't one number literal: TypeScript's normalizer
+ * without the limits, which the facts check on their own (§7, §11).
+ */
+const normalized = (text: string): string | undefined => canonicalNumber(text)
 
 /**
- * What the generator knows about a tree: the codes of its mistakes (spec
- * §11; a tag with an unpaired surrogate is `invalid-tag`), places that may or
- * may not be one (a depth at the limit), and the writer's limits (§7) it
- * breaks.
+ * What the generator knows about a tree (spec §7, §11, "Values built in
+ * code"): the codes of its mistakes (a tag with an unpaired surrogate is
+ * `invalid-tag`) and the limits it breaks (which the constructors check
+ * too, with the default limits). Every value with a mistake or a limit fails
+ * when it is built, and one with several may fail with any of their codes
+ * (§11, §17): `allowed` gives that set.
  */
 export interface Facts {
   readonly mistakes: string[]
-  unsure: number
   readonly limits: string[]
 }
 
+/** The codes a value with these facts may fail with (§11, §17): any of its mistakes or limits; empty if it must be built. */
+export const allowed = (f: Facts): Set<string> => new Set([...f.mistakes, ...f.limits])
+
+/** The default number limits (§7), checked on the normalized literal (§11): both codes where both are broken. */
+const MAX_NUMBER_LENGTH = 1000
+const MAX_EXPONENT = 6144
+
 /** The facts of a tree, found again from the tree (the shrinker changes trees). */
 export function facts(t: Tree): Facts {
-  const f: Facts = { mistakes: [], unsure: 0, limits: [] }
+  const f: Facts = { mistakes: [], limits: [] }
   const go = (t: Tree): void => {
     switch (t.k) {
       case "n": {
         const n = normalized(t.text)
         if (n === undefined) return void f.mistakes.push("invalid-number")
         // The number and exponent limits, on the normalized literal (§11).
-        if (n.length > 1000) f.limits.push("number-too-long")
-        const e = /e(-?\d+)$/.exec(n)
-        if (e && Math.abs(Number(e[1])) > 6144) f.limits.push("exponent-too-large")
+        if (n.length > MAX_NUMBER_LENGTH) f.limits.push("number-too-long")
+        const e = /e-?(\d+)$/.exec(n)
+        if (e && (e[1]!.length > 15 || Number(e[1]) > MAX_EXPONENT)) f.limits.push("exponent-too-large")
         return
       }
       case "s": if (isLoneSurrogate(t.s)) f.mistakes.push("cannot-encode"); return
@@ -108,8 +117,9 @@ export function facts(t: Tree): Facts {
       case "r": {
         const seen = new Set<string>()
         for (const [k, v] of t.fields) {
+          // A key with an unpaired surrogate that is there twice is both mistakes.
           if (isLoneSurrogate(k)) f.mistakes.push("cannot-encode")
-          else if (seen.has(k)) f.mistakes.push("duplicate-key")
+          if (seen.has(k)) f.mistakes.push("duplicate-key")
           seen.add(k)
           go(v)
         }
@@ -123,10 +133,8 @@ export function facts(t: Tree): Facts {
     }
   }
   go(t)
-  const d = maxDepth(t)
-  if (d > 256) f.limits.push("nesting-too-deep")
-  // Depth at the limit: whether a binding counts the levels right is compared, but no code asserted.
-  if (d >= 255 && d <= 258) f.unsure++
+  // The depth as §7 counts a value built in code, exactly: a depth at the limit (256) is built, one more isn't.
+  if (maxDepth(t) > 256) f.limits.push("nesting-too-deep")
   return f
 }
 
@@ -483,12 +491,12 @@ function pattern(names: readonly string[], outs: readonly string[], f: Facts): s
     if (typeof p === "string" && p !== "na") problems.push(`${names[i]}: ${p.startsWith("crash") ? "crash" : "bad output"}`)
   })
   const triples = parsed.flatMap((p, i) => (Array.isArray(p) ? [[names[i]!, p] as const] : []))
-  const issues = f.mistakes.length + f.unsure
+  // The codes the spec allows (§11, §17): a value with several mistakes or limits may fail with any of them.
+  const codes = allowed(f)
+  const expected = [...codes].sort().join("|")
+  const token = (x: string) => (x.startsWith("!") ? "!err" : "ok")
   for (let op = 0; op < 3; op++) {
-    // Codes are compared where there is at most one mistake (and, for the writer, limit), and nothing
-    // unsure (a depth at the limit).
-    const compareCodes = f.unsure === 0 && issues + (op === 2 ? f.limits.length : 0) <= 1
-    const token = (x: string) => (x.startsWith("!") ? (compareCodes ? x : "!err") : "ok")
+    // Every runner builds the value, or every runner refuses it.
     const kinds = new Map<string, string[]>()
     for (const [n, t] of triples) kinds.set(token(t[op]!), [...(kinds.get(token(t[op]!)) ?? []), n])
     if (kinds.size > 1) {
@@ -499,17 +507,15 @@ function pattern(names: readonly string[], outs: readonly string[], f: Facts): s
     const values = new Map<string, string[]>()
     for (const [n, t] of triples) if (!t[op]!.startsWith("!")) values.set(t[op]!, [...(values.get(t[op]!) ?? []), n])
     if (values.size > 1) problems.push(`${OPS[op]} differs: ${[...values.values()].map((ns) => ns.join(",")).join(" vs ")}`)
-    // The spec's verdict where the generator knows it.
-    const want =
-      f.unsure > 0 ? undefined
-      : f.mistakes.length === 1 && (op < 2 || f.limits.length === 0) ? `!${f.mistakes[0]}`
-      : f.mistakes.length === 0 && op < 2 ? "ok"
-      : f.mistakes.length === 0 && f.limits.length === 0 ? "ok"
-      : f.mistakes.length === 0 && new Set(f.limits).size === 1 ? `!${f.limits[0]}`
-      : undefined
     const got = triples.length ? token(triples[0]![1][op]!) : undefined
-    if (want !== undefined && got !== undefined && got !== want && (compareCodes || want === "ok"))
-      problems.push(`spec ${OPS[op]}: all=${got}, expected ${want}`)
+    // The spec's verdict: built (and written, which never fails) when there is nothing wrong; refused when there is…
+    if (got === "!err" && codes.size === 0) problems.push(`spec ${OPS[op]}: all=!err, expected ok`)
+    if (got === "ok" && codes.size > 0) problems.push(`spec ${OPS[op]}: all=ok, expected one of ${expected}`)
+    // …with a code the value has, each runner on its own.
+    if (got === "!err" && codes.size > 0) {
+      const off = triples.filter(([, t]) => !codes.has(t[op]!.slice(1)))
+      if (off.length) problems.push(`spec ${OPS[op]}: ${off.map(([n, t]) => `${n}=${t[op]}`).join(",")}, expected one of ${expected}`)
+    }
   }
   return problems.join("; ")
 }
@@ -523,6 +529,8 @@ export async function run(argv: readonly string[]): Promise<number> {
       out: { type: "string", default: "fuzz/.out/build" },
       runners: { type: "string", default: ALL.join(",") },
       batch: { type: "string", default: "2000" },
+      // Seconds of shrinking for the whole run, a quarter of it at most per pattern; what is left unshrunk is reported as found.
+      "shrink-seconds": { type: "string", default: "120" },
       build: { type: "boolean", default: false }, // from main.ts
     },
   })
@@ -555,7 +563,7 @@ export async function run(argv: readonly string[]): Promise<number> {
       const text = render(t)
       const c = triples[0]![0]
       const agreed = triples.every((p) => p[0] === c)
-      if (f.mistakes.length === 0 && f.unsure === 0 && f.limits.length === 0 && text !== undefined && agreed && !c.startsWith("!")) {
+      if (f.mistakes.length === 0 && f.limits.length === 0 && text !== undefined && agreed && !c.startsWith("!")) {
         texts.push(text)
         asks.push({ i, kind: "canonical", want: c })
         const w = triples[0]![2]
@@ -565,7 +573,7 @@ export async function run(argv: readonly string[]): Promise<number> {
         }
       }
       // A literal that isn't one, written as one token: Lean's parser must reject it too.
-      if (f.mistakes.length === 1 && f.mistakes[0] === "invalid-number" && f.unsure === 0 && text !== undefined && agreed && c === "!invalid-number") {
+      if (f.mistakes.length === 1 && f.mistakes[0] === "invalid-number" && f.limits.length === 0 && text !== undefined && agreed && c === "!invalid-number") {
         const bad = places(t).find((p) => p.node.k === "n" && normalized(p.node.text) === undefined)?.node
         if (bad?.k === "n" && /^-?[0-9][0-9A-Za-z_.+]*$/.test(bad.text)) {
           texts.push(text)
@@ -611,9 +619,15 @@ export async function run(argv: readonly string[]): Promise<number> {
     return out
   }
   const size = (t: Tree) => line(t).length
+  // Shrinking runs every runner (and Lean) on each round's candidates: a time budget for the whole run, and
+  // a share of it per pattern, so that one pattern (a chain 1000 deep loses a level a round) can't take it all.
+  const shrinkBudget = Number(args["shrink-seconds"]) * 1000
+  let shrinkSpent = 0
   const shrink = async (t: Tree, want: string): Promise<Tree> => {
+    const start = Date.now()
+    const until = start + Math.min(shrinkBudget - shrinkSpent, shrinkBudget / 4)
     let best = t
-    for (let round = 0; round < 60; round++) {
+    for (let round = 0; round < 60 && Date.now() < until; round++) {
       const cands = smaller(best).filter((c) => size(c) < size(best)).slice(0, 400)
       if (cands.length === 0) break
       const { pats } = await full(cands)
@@ -621,6 +635,7 @@ export async function run(argv: readonly string[]): Promise<number> {
       if (i < 0) break
       best = cands[i]!
     }
+    shrinkSpent += Date.now() - start
     return best
   }
 
