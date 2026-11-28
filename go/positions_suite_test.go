@@ -33,18 +33,18 @@ func TestPositionsSuite(t *testing.T) {
 		}
 		want := fmt.Sprintf("%s at %s:%s", c, l, col)
 		var err error
-		if doc, _ := r.Get("document"); Equals(doc, Variant{Tag: MustTag("True")}) {
-			_, err = Parse([]byte(s)) // a single document
+		if doc, ok := r.Get("document"); ok && Equals(doc, vrt("True")) {
+			_, err = Parse([]byte(s.s)) // a single document
 		} else {
-			_, err = ParseAll([]byte(s))
+			_, err = ParseAll([]byte(s.s))
 		}
 		var e *Error
 		if !errors.As(err, &e) {
-			t.Errorf("%q: got %v, want %s", string(s), err, want)
+			t.Errorf("%q: got %v, want %s", s.s, err, want)
 			continue
 		}
 		if got := fmt.Sprintf("%s at %d:%d", e.Code, e.Line, e.Column); got != want {
-			t.Errorf("%q: got %s (%v), want %s", string(s), got, err, want)
+			t.Errorf("%q: got %s (%v), want %s", s.s, got, err, want)
 		}
 	}
 }

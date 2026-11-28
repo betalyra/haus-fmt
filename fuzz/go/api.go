@@ -2,15 +2,16 @@ package main
 
 // The build fuzzer (`main.ts --build`, fuzz/src/build.ts): each line builds
 // a value with the constructors (spec §11, "Values built in code") and
-// writes it: `err CODE` if a constructor rejects it, else `ok C H W`, the
-// canonical form (hex), the hash and the compact writer's text (hex), each
-// `!CODE` if it fails. Go strings are bytes: a lone surrogate's three bytes
-// are a String that isn't UTF-8, which only the writers see.
+// writes it: `err CODE` if a constructor rejects it (a string that isn't
+// UTF-8, such as a lone surrogate's three bytes, is cannot-encode; anything
+// beyond the default limits of §7 the limit's code), else `ok C H W`, the
+// canonical form (hex), the hash and the compact writer's text (hex), which
+// can't fail for a value that exists.
 //
 // The import fuzzer (`main.ts --imports`, fuzz/src/imports.ts): each line is
-// `ENTRY ROOT` (hex; ROOT `-` for none), loaded with schema.Load and no
-// packages: `ok OWN IMPORTED` (type names, sorted, joined by `,`; `-` for
-// none) or `err CODE`.
+// `ENTRY ROOT` (hex; ROOT `-` for none), read with schema.ReadSources and
+// compiled with no packages: `ok OWN IMPORTED` (type names, sorted, joined
+// by `,`; `-` for none) or `err CODE`.
 
 import (
 	"bytes"
@@ -35,26 +36,10 @@ func buildLine(line string) string {
 	if err != nil {
 		return "err " + codeOf(err)
 	}
-	canon := attempt(func() (string, error) {
-		c, err := haus.Canonical(v)
-		return hex.EncodeToString([]byte(c)), err
-	})
-	sum := attempt(func() (string, error) { return haus.Hash(v) })
-	written := attempt(func() (string, error) {
-		b, err := haus.FormatValue(v, haus.FormatOptions{Layout: haus.Compact})
-		// The value without the line break FormatValue ends it with, as the other writers write it.
-		return hex.EncodeToString(bytes.TrimSuffix(b, []byte("\n"))), err
-	})
-	return fmt.Sprintf("ok %s %s %s", canon, sum, written)
-}
-
-// attempt is f's result, or `!CODE` for its error.
-func attempt(f func() (string, error)) string {
-	s, err := f()
-	if err != nil {
-		return "!" + codeOf(err)
-	}
-	return s
+	canon := hex.EncodeToString([]byte(haus.Canonical(v)))
+	// The value without the line break FormatValue ends it with, as the other writers write it.
+	written := hex.EncodeToString(bytes.TrimSuffix(haus.FormatValue(v, haus.Compact.Options()), []byte("\n")))
+	return fmt.Sprintf("ok %s %s %s", canon, haus.Hash(v), written)
 }
 
 func codeOf(err error) string {
@@ -83,11 +68,13 @@ func buildValue(tokens []string) (haus.Value, []string, error) {
 		n, err := haus.ParseNumber(text(parts[1]))
 		return n, rest, err
 	case "s":
-		return haus.String(text(parts[1])), rest, nil
+		s, err := haus.NewString(text(parts[1]))
+		return s, rest, err
 	case "b":
-		return haus.Bytes(unhex(parts[1])), rest, nil
+		b, err := haus.NewBytes(unhex(parts[1]))
+		return b, rest, err
 	case "a":
-		items := make(haus.Array, 0, count(parts[1]))
+		items := make([]haus.Value, 0, count(parts[1]))
 		for range count(parts[1]) {
 			v, r, err := buildValue(rest)
 			if err != nil {
@@ -95,7 +82,8 @@ func buildValue(tokens []string) (haus.Value, []string, error) {
 			}
 			items, rest = append(items, v), r
 		}
-		return items, rest, nil
+		a, err := haus.NewArray(items...)
+		return a, rest, err
 	case "r":
 		fields := make([]haus.Field, 0, count(parts[1]))
 		for range count(parts[1]) {
@@ -121,19 +109,24 @@ func buildValue(tokens []string) (haus.Value, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return haus.Variant{Tag: tag, Args: args}, rest, nil
+		v, err := haus.NewVariant(tag, args...)
+		return v, rest, err
 	}
 	return nil, nil, errors.New("bad token " + tokens[0])
 }
 
-// importLine loads the entry file of one line.
+// importLine reads and compiles the entry file of one line.
 func importLine(line string) string {
 	entry, rootDir, _ := strings.Cut(line, " ")
-	opts := schema.Options{}
+	var opts []schema.ReadOption
 	if rootDir != "-" {
-		opts.Root = string(unhex(rootDir))
+		opts = append(opts, schema.Root(string(unhex(rootDir))))
 	}
-	s, err := schema.Load(string(unhex(entry)), opts)
+	sources, err := schema.ReadSources(string(unhex(entry)), opts...)
+	if err != nil {
+		return "err " + codeOf(err)
+	}
+	s, err := schema.Compile(sources)
 	if err != nil {
 		return "err " + codeOf(err)
 	}

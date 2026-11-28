@@ -388,9 +388,9 @@ func (p *parser) afterValue(v Value, open int, closer byte) error {
 		}
 		return p.fail(i, CodeUnexpectedCloser, "expected '%c', found '%c'", closer, s[i])
 	case '(', '{':
-		if v, ok := v.(Variant); ok && len(v.Args) == 0 {
+		if v, ok := v.(Variant); ok && len(v.args) == 0 {
 			err := p.failFound(i, CodePayloadNewline, expected).(*Error)
-			err.Message = fmt.Sprintf("the payload of %s must start on its line: expected %s, found '%c'", v.Tag, expected, s[i])
+			err.Message = fmt.Sprintf("the payload of %s must start on its line: expected %s, found '%c'", v.tag, expected, s[i])
 			return err
 		}
 	}
@@ -419,7 +419,7 @@ func (p *parser) value() (Value, *node, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		v := String(str)
+		v := String{str}
 		if p.keep {
 			return v, &node{val: v, text: s[start:p.pos]}, nil
 		}
@@ -490,7 +490,7 @@ func (p *parser) record() (Record, *node, error) {
 		if s[p.pos] == '}' {
 			p.pos++
 			p.depth--
-			r := Record{fields: popScratch(&p.fields, base, &p.used), index: index}
+			r := mkRecord(popScratch(&p.fields, base, &p.used), index)
 			if p.keep {
 				syn.val = r
 				syn.dangling, syn.sameLine, syn.closeNL = closeItems(prev, &g)
@@ -614,7 +614,7 @@ func (p *parser) array() (Value, *node, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	a := Array(vs)
+	a := mkArray(vs)
 	if p.keep {
 		syn.val = a
 	}
@@ -705,7 +705,7 @@ func (p *parser) variant() (Value, *node, error) {
 	}
 	if j >= len(s) || s[j] != '(' && s[j] != '{' {
 		p.pos = end
-		v := Variant{Tag: Tag{name: tag}}
+		v := mkVariant(tag, nil)
 		if p.keep {
 			return v, &node{val: v}, nil
 		}
@@ -717,7 +717,7 @@ func (p *parser) variant() (Value, *node, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		v := Variant{Tag: Tag{name: tag}, Args: []Value{r}}
+		v := mkVariant(tag, []Value{r})
 		if p.keep {
 			rn.val = v
 			rn.form = formBraces
@@ -728,7 +728,7 @@ func (p *parser) variant() (Value, *node, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	v := Variant{Tag: Tag{name: tag}, Args: args}
+	v := mkVariant(tag, args)
 	if p.keep {
 		syn.val = v
 		syn.form = formParens
@@ -961,9 +961,9 @@ func (p *parser) blockString() (Value, *node, error) {
 		}
 	}
 	if p.keep {
-		return String(v), &node{val: String(v)}, nil
+		return String{v}, &node{val: String{v}}, nil
 	}
-	return String(v), nil, nil
+	return String{v}, nil, nil
 }
 
 // bytes parses a byte string x"…" at p.pos.
@@ -1002,10 +1002,7 @@ func (p *parser) bytes() (Value, *node, error) {
 	if n := i - start - 2; n > p.lim.MaxStringLength {
 		return nil, nil, p.fail(start, CodeStringTooLong, "a byte string of %d characters, more than the limit of %d", n, p.lim.MaxStringLength)
 	}
-	if b == nil {
-		b = []byte{}
-	}
-	v := Bytes(b)
+	v := Bytes{string(b)}
 	if p.keep {
 		return v, &node{val: v, text: s[start:p.pos]}, nil
 	}

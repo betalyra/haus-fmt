@@ -17,31 +17,22 @@ import (
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-// The package suite (test-suite/packages, spec §13.3): each case is a file
-// tree, written into a temporary directory, a schema file loaded from it
-// with packages given explicitly, and the result. See test-suite/README.md,
-// "Package suite". This binding implements the core rules: it runs the
-// cases of the ecosystem "core" and skips the npm ones, as it doesn't look
-// in node_modules.
-
-func strs(v haus.Value) []string {
-	a, _ := v.(haus.Array)
-	out := make([]string, len(a))
-	for i, x := range a {
-		out[i] = str(x)
-	}
-	return out
-}
+// The package suite (test-suite/packages, spec §13.3, spec/packages.md):
+// each case is a file tree, written into a temporary directory, a schema
+// file read from it, packages read from the directories and folders it
+// gives, the two compiled, and the result. See test-suite/README.md,
+// "Package suite". Every case is "core": no implementation searches for
+// packages.
 
 // create writes one entry of a case's files under root.
 func create(t *testing.T, root string, entry haus.Variant) {
 	t.Helper()
-	at := func(i int) string { return str(entry.Args[i]) }
-	switch entry.Tag.String() {
+	at := func(i int) string { return str(entry.Arg(i)) }
+	switch entry.Tag().String() {
 	case "File":
 		write(t, filepath.Join(root, at(0)), at(1))
 	case "Large":
-		size, _ := entry.Args[1].(haus.Number)
+		size, _ := entry.Arg(1).(haus.Number)
 		n, err := strconv.Atoi(size.String())
 		if err != nil {
 			t.Fatal(err)
@@ -54,7 +45,7 @@ func create(t *testing.T, root string, entry haus.Variant) {
 		write(t, filepath.Join(dir, "package.haus"), fmt.Sprintf("{ name: %s, version: %s }", name, version))
 		write(t, filepath.Join(dir, "schema.haus"), at(3))
 	case "Npm":
-		fields := entry.Args[1].(haus.Record)
+		fields := entry.Arg(1).(haus.Record)
 		doc := map[string]any{}
 		for _, key := range []string{"name", "version"} {
 			if v, ok := fields.Get(key); ok {
@@ -94,7 +85,7 @@ func create(t *testing.T, root string, entry haus.Variant) {
 	case "Mode":
 		// Set after the whole tree is written (writeTree).
 	default:
-		t.Fatalf("unknown file entry %s", entry.Tag.String())
+		t.Fatalf("unknown file entry %s", entry.Tag().String())
 	}
 }
 
@@ -107,59 +98,88 @@ const (
 	fromTree
 )
 
-// given returns the packages a case gives explicitly ({ packages?, folders? }).
-func given(root string, args []haus.Value, h how) (*schema.Explicit, error) {
-	e := schema.NewExplicit()
-	if len(args) == 0 {
-		return e, nil
+// given reads the packages a case gives explicitly ({ packages?, folders? }).
+func given(root string, mode haus.Variant, h how) ([]schema.Package, error) {
+	if mode.Len() == 0 {
+		return nil, nil
 	}
-	r := args[0].(haus.Record)
+	r := mode.Arg(0).(haus.Record)
 	fsys := os.DirFS(root)
-	var err error
+	var out []schema.Package
 	for _, dir := range strs(get(r, "packages")) {
+		var p schema.Package
+		var err error
 		if h == fromTree {
-			e, err = e.PackageFS(fsys, path.Clean(dir))
+			p, err = schema.ReadPackageFS(fsys, path.Clean(dir))
 		} else {
-			e, err = e.Package(filepath.Join(root, dir))
+			p, err = schema.ReadPackage(filepath.Join(root, dir))
 		}
 		if err != nil {
 			return nil, err
 		}
+		out = append(out, p)
 	}
 	for _, dir := range strs(get(r, "folders")) {
+		var ps []schema.Package
+		var err error
 		if h == fromTree {
-			e, err = e.FolderFS(fsys, path.Clean(dir))
+			ps, err = schema.ReadPackagesFS(fsys, path.Clean(dir))
 		} else {
-			e, err = e.Folder(filepath.Join(root, dir))
+			ps, err = schema.ReadPackages(filepath.Join(root, dir))
 		}
 		if err != nil {
 			return nil, err
 		}
+		out = append(out, ps...)
 	}
-	return e, nil
+	return out, nil
 }
 
-// load loads the case's root: the packages reached, or the error.
+// load reads and compiles the case's root: the packages reached, or the
+// error. A case of rules.haus takes packages shape-only (shapeOnly) and
+// supplies rules (withRule: type ids), each a rule that accepts every value.
 func load(root string, c haus.Record, h how) ([]string, error) {
 	mode := get(c, "mode").(haus.Variant)
-	if mode.Tag.String() != "Explicit" {
-		return nil, fmt.Errorf("mode %s: this binding reads no node_modules", mode.Tag.String())
+	if mode.Tag().String() != "Explicit" {
+		return nil, fmt.Errorf("mode %s: no implementation searches for packages", mode.Tag().String())
 	}
-	explicit, err := given(root, mode.Args, h)
+	packages, err := given(root, mode, h)
 	if err != nil {
 		return nil, err
 	}
-	opts := schema.Options{Packages: explicit}
+	var readOpts []schema.ReadOption
 	if dir, ok := get(c, "rootDir").(haus.String); ok {
-		opts.Root = filepath.Join(root, string(dir))
+		readOpts = append(readOpts, schema.Root(filepath.Join(root, dir.String())))
 	}
-	s, err := schema.Load(filepath.Join(root, str(get(c, "root"))), opts)
+	sources, err := schema.ReadSources(filepath.Join(root, str(get(c, "root"))), readOpts...)
+	if err != nil {
+		return nil, err
+	}
+	shapeOnly := strs(get(c, "shapeOnly"))
+	withRule := strs(get(c, "withRule"))
+	for i, p := range packages {
+		if slices.Contains(shapeOnly, p.Name()) {
+			packages[i] = p.ShapeOnly()
+		}
+		for _, id := range withRule {
+			pkg, typeName, _ := strings.Cut(id, "#")
+			if strings.HasPrefix(pkg, p.Name()+"@") {
+				packages[i] = packages[i].WithRule(typeName, func(haus.Value) error { return nil })
+			}
+		}
+	}
+	for _, name := range shapeOnly {
+		if p, ok := schema.Official(name); ok {
+			packages = append(packages, p.ShapeOnly())
+		}
+	}
+	s, err := schema.Compile(sources, schema.WithPackage(packages...))
 	if err != nil {
 		return nil, err
 	}
 	var reached []string
 	for _, p := range s.Packages() {
-		reached = append(reached, p.Name+"@"+p.Version)
+		reached = append(reached, p.Name()+"@"+p.Version())
 	}
 	slices.Sort(reached)
 	return reached, nil
@@ -168,8 +188,8 @@ func load(root string, c haus.Record, h how) ([]string, error) {
 // entries returns the case's file entries tagged tag.
 func entries(c haus.Record, tag string) []haus.Variant {
 	var out []haus.Variant
-	for _, f := range get(c, "files").(haus.Array) {
-		if e := f.(haus.Variant); e.Tag.String() == tag {
+	for f := range get(c, "files").(haus.Array).Values() {
+		if e := f.(haus.Variant); e.Tag().String() == tag {
 			out = append(out, e)
 		}
 	}
@@ -181,16 +201,16 @@ func entries(c haus.Record, tag string) []haus.Variant {
 // owner's permissions back before the temporary directory is removed.
 func writeTree(t *testing.T, root string, c haus.Record) {
 	for _, links := range []bool{false, true} {
-		for _, f := range get(c, "files").(haus.Array) {
+		for f := range get(c, "files").(haus.Array).Values() {
 			entry := f.(haus.Variant)
-			if (entry.Tag.String() == "Link") == links {
+			if (entry.Tag().String() == "Link") == links {
 				create(t, root, entry)
 			}
 		}
 	}
 	for _, m := range entries(c, "Mode") {
-		dir := filepath.Join(root, str(m.Args[0]))
-		mode, err := strconv.ParseUint(str(m.Args[1]), 8, 32)
+		dir := filepath.Join(root, str(m.Arg(0)))
+		mode, err := strconv.ParseUint(str(m.Arg(1)), 8, 32)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,11 +246,11 @@ func failure(t *testing.T, c haus.Record, h how) string {
 	}
 	reached, err := r.reached, r.err
 	expect := get(c, "expect").(haus.Variant)
-	want := expect.Args[0].(haus.Record)
+	want := expect.Arg(0).(haus.Record)
 	switch {
-	case expect.Tag.String() == "Ok" && err != nil:
+	case expect.Tag().String() == "Ok" && err != nil:
 		return fmt.Sprintf("failed: %v", err)
-	case expect.Tag.String() == "Ok":
+	case expect.Tag().String() == "Ok":
 		if w := strs(get(want, "packages")); !slices.Equal(reached, w) && (len(reached) != 0 || len(w) != 0) {
 			return fmt.Sprintf("reached %v, expected %v", reached, w)
 		}
@@ -270,7 +290,7 @@ func skipped(c haus.Record) string {
 	if eco := str(get(c, "ecosystem")); eco != "core" {
 		return eco
 	}
-	if s, ok := get(c, "os").(haus.String); ok && string(s) == "unix" && runtime.GOOS == "windows" {
+	if s, ok := get(c, "os").(haus.String); ok && s.String() == "unix" && runtime.GOOS == "windows" {
 		return "unix"
 	}
 	if len(entries(c, "Mode")) > 0 && os.Geteuid() == 0 {
@@ -279,8 +299,8 @@ func skipped(c haus.Record) string {
 	return ""
 }
 
-func packageCases(t *testing.T) []haus.Record {
-	src, err := os.ReadFile("../../test-suite/packages/cases.haus")
+func packageCases(t *testing.T, file string) []haus.Record {
+	src, err := os.ReadFile("../../test-suite/packages/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,19 +311,20 @@ func packageCases(t *testing.T) []haus.Record {
 	cases := make([]haus.Record, len(values))
 	for i, v := range values {
 		x, ok := v.(haus.Variant)
-		if !ok || x.Tag.String() != "Case" {
+		r, isPayload := x.Payload()
+		if !ok || x.Tag().String() != "Case" || !isPayload {
 			t.Fatalf("every entry is Case { … }: %v", v)
 		}
-		cases[i] = x.Args[0].(haus.Record)
+		cases[i] = r
 	}
 	return cases
 }
 
-// TestPackageSuite runs every case of the ecosystem "core" (spec §13.3):
-// this binding takes packages explicitly, reads no node_modules and makes
-// the SHOULD version check (should: True).
+// TestPackageSuite runs every case of cases.haus (spec §13.3,
+// spec/packages.md): this binding takes packages given explicitly, reads no
+// node_modules and makes the SHOULD version check (should: True).
 func TestPackageSuite(t *testing.T) {
-	cases := packageCases(t)
+	cases := packageCases(t, "cases.haus")
 	ran, should := 0, 0
 	skips := map[string]int{}
 	for _, c := range cases {
@@ -313,7 +334,7 @@ func TestPackageSuite(t *testing.T) {
 			continue
 		}
 		ran++
-		if s, ok := get(c, "should").(haus.Variant); ok && s.Tag.String() == "True" {
+		if s, ok := get(c, "should").(haus.Variant); ok && s.Tag().String() == "True" {
 			should++
 		}
 		t.Run(name, func(t *testing.T) {
@@ -322,10 +343,30 @@ func TestPackageSuite(t *testing.T) {
 			}
 		})
 	}
-	if len(cases) != 136 || skips["npm"] != 46 {
-		t.Errorf("%d cases, %d npm, expected 136 and 46", len(cases), skips["npm"])
+	if len(cases) != 93 {
+		t.Errorf("%d cases, expected 93", len(cases))
 	}
 	t.Logf("package suite: %d cases run (%d of them the SHOULD version check), skipped: %v", ran, should, skips)
+}
+
+// TestPackageRulesSuite runs packages/rules.haus (spec/packages.md §3, §4,
+// §6, §7): the built-in official packages, the manifest's rules field and
+// missing-codec, with the case's shapeOnly and withRule.
+func TestPackageRulesSuite(t *testing.T) {
+	cases := packageCases(t, "rules.haus")
+	for _, c := range cases {
+		name := str(get(c, "name"))
+		if why := skipped(c); why != "" {
+			t.Logf("%s: skipped (%s)", name, why)
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			if why := failure(t, c, fromDisk); why != "" {
+				t.Error(why)
+			}
+		})
+	}
+	t.Logf("package rules suite: %d cases", len(cases))
 }
 
 // TestPackageSuiteFromTrees runs the core cases that give packages again,
@@ -334,13 +375,13 @@ func TestPackageSuite(t *testing.T) {
 // except where a case has links, which a tree follows none of.
 func TestPackageSuiteFromTrees(t *testing.T) {
 	ran, withLinks := 0, 0
-	for _, c := range packageCases(t) {
+	for _, c := range append(packageCases(t, "cases.haus"), packageCases(t, "rules.haus")...) {
 		mode := get(c, "mode").(haus.Variant)
 		name := str(get(c, "name"))
-		if skipped(c) != "" || len(mode.Args) == 0 {
+		if skipped(c) != "" || mode.Len() == 0 {
 			continue
 		}
-		r := mode.Args[0].(haus.Record)
+		r := mode.Arg(0).(haus.Record)
 		if len(strs(get(r, "packages")))+len(strs(get(r, "folders"))) == 0 {
 			continue
 		}

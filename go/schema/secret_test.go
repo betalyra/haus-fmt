@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,70 +13,63 @@ import (
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-// TestGenericDecoderHidesSecrets: decoding with a schema, without a host
-// type, gives a secret hidden in a haus.Secret (spec §15,
-// "decode.secret.generic-decoders"): printing, logging and encoding/json
-// show <redacted>; the writers, canonical form and hash refuse it; encoding
-// with the schema writes it in full.
+// TestGenericDecoderHidesSecrets: every decoder that applies a schema,
+// without a host type, gives a decoded value that hides its secrets (spec
+// §15, "decode.secret.generic-decoders", "decode.secret.not-a-value"):
+// printing, logging and encoding/json show <redacted>; it gives a haus value
+// only revealed; encoding with the schema refuses the secret unless the
+// program reveals it, and then writes it in full.
 func TestGenericDecoderHidesSecrets(t *testing.T) {
-	s, err := schema.Parse([]byte("type Config = { name: String, key: Secret String }"), schema.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := mustSchema(t, "type Config = { name: String, key: Secret String }")
 	ty, _ := s.Type("Config")
 	text := `{ name: "a", key: "hunter2" }`
-	decoded := map[string]haus.Value{}
+	decoded := map[string]schema.Decoded{}
+	var err error
 	if decoded["Parse"], err = ty.Parse([]byte(text)); err != nil {
 		t.Fatal(err)
 	}
-	v, _ := haus.Parse([]byte(text))
-	if decoded["Decode"], err = ty.Decode(v); err != nil {
+	if decoded["Decode"], err = ty.Decode(mustParse(t, text)); err != nil {
 		t.Fatal(err)
 	}
 	if decoded["FromJSON"], err = ty.FromJSON([]byte(`{"name": "a", "key": "hunter2"}`)); err != nil {
 		t.Fatal(err)
 	}
 	for how, out := range decoded {
-		key, _ := out.(haus.Record).Get("key")
-		secret, ok := key.(haus.Secret)
-		if !ok || secret.Reveal() != haus.String("hunter2") || key.Kind() != haus.KindSecret {
-			t.Fatalf("%s: the key is %T, not a revealable haus.Secret", how, key)
+		if _, ok := out.Value(); ok || !slices.Equal(out.Secrets(), []string{"$.key"}) {
+			t.Fatalf("%s: the secret is not hidden: %v", how, out.Secrets())
 		}
 		var logged bytes.Buffer
-		slog.New(slog.NewTextHandler(&logged, nil)).Info("config", "key", key, "config", out)
-		j, _ := json.Marshal(key)
-		shown := []string{fmt.Sprint(out), fmt.Sprintf("%v %+v %#v %s %q", key, out, out, key, key), logged.String(), string(j)}
+		slog.New(slog.NewTextHandler(&logged, nil)).Info("config", "config", out)
+		j, _ := json.Marshal(out)
+		shown := []string{out.String(), fmt.Sprintf("%v %+v %#v %s %q", out, out, out, out, out), logged.String(), string(j)}
 		for _, s := range shown {
 			if strings.Contains(s, "hunter2") {
 				t.Errorf("%s: the secret shows: %s", how, s)
 			}
 		}
-		// The writers that don't apply the schema refuse it, without showing it.
-		_, e1 := haus.FormatValue(out, haus.DefaultFormatOptions())
-		_, e2 := haus.Canonical(out)
-		_, e3 := haus.Hash(out)
-		_, e4 := haus.ToHausJSON(out)
-		for _, err := range []error{e1, e2, e3, e4} {
-			if code, _ := codeAndPath(err); code != haus.CodeCannotEncode || strings.Contains(err.Error(), "hunter2") {
-				t.Errorf("%s: a writer gives %v, want cannot-encode", how, err)
+		// Encoding refuses it, without showing it.
+		for _, err := range []error{
+			func() error { _, err := ty.Encode(out.Reveal()); return err }(),
+			func() error { _, err := ty.Format(out.Reveal(), haus.DefaultFormatOptions()); return err }(),
+			func() error { _, err := ty.ToJSON(out.Reveal()); return err }(),
+		} {
+			if code, path := codeAndPath(err); code != haus.CodeCannotEncode || path != "$.key" || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("%s: encoding gives %v, want cannot-encode at $.key", how, err)
 			}
 		}
-		if haus.Equals(out, out) {
-			t.Errorf("%s: a value with a secret is equal to itself", how)
-		}
-		// With the schema, it is written in full: decode, encode, decode.
-		enc, err := ty.Encode(out)
+		// Revealed, it is written in full: decode, encode, decode.
+		enc, err := ty.Encode(out.Reveal(), schema.RevealSecrets())
 		if err != nil {
 			t.Fatal(err)
 		}
-		written, err := haus.FormatValue(enc, haus.DefaultFormatOptions())
-		if err != nil || !strings.Contains(string(written), `"hunter2"`) {
-			t.Errorf("%s: encoded as %s (%v)", how, written, err)
+		written := haus.FormatValue(enc, haus.DefaultFormatOptions())
+		if !strings.Contains(string(written), `"hunter2"`) {
+			t.Errorf("%s: encoded as %s", how, written)
 		}
-		if formatted, err := ty.Format(out, haus.DefaultFormatOptions()); err != nil || string(formatted) != string(written) {
+		if formatted, err := ty.Format(out.Reveal(), haus.DefaultFormatOptions(), schema.RevealSecrets()); err != nil || string(formatted) != string(written) {
 			t.Errorf("%s: Format gives %s (%v)", how, formatted, err)
 		}
-		if j, err := ty.ToJSON(out); err != nil || !strings.Contains(string(j), `"hunter2"`) {
+		if j, err := ty.ToJSON(out.Reveal(), schema.RevealSecrets()); err != nil || !strings.Contains(string(j), `"hunter2"`) {
 			t.Errorf("%s: ToJSON gives %s (%v)", how, j, err)
 		}
 	}
@@ -83,17 +77,13 @@ func TestGenericDecoderHidesSecrets(t *testing.T) {
 
 // TestSecretsInStreams: a stream decoder hides secrets too.
 func TestSecretsInStreams(t *testing.T) {
-	s, err := schema.Parse([]byte("type Keys = Stream (Secret String)"), schema.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ty, _ := s.Type("Keys")
+	ty := mustType(t, mustSchema(t, "type Keys = Stream (Secret String)"), "Keys")
 	for v, err := range ty.DecodeStream(strings.NewReader(`"a", "b",`), haus.StreamOptions{}) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := v.(haus.Secret); !ok {
-			t.Errorf("got %T", v)
+		if v.String() != "<redacted>" || !slices.Equal(v.Secrets(), []string{"$"}) {
+			t.Errorf("got %v at %v", v, v.Secrets())
 		}
 	}
 }

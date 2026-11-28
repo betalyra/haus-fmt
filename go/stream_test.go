@@ -39,7 +39,7 @@ func TestStreamValidSuite(t *testing.T) {
 				t.Errorf("%s (%s): %v", name, rn, err)
 				continue
 			}
-			if !Equals(Array(got), Array(want)) {
+			if !Equals(mkArray(got), mkArray(want)) {
 				t.Errorf("%s (%s): got %d values, want %d", name, rn, len(got), len(want))
 			}
 		}

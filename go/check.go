@@ -7,95 +7,34 @@ import (
 	"unicode/utf8"
 )
 
-// CheckValue checks that a value built in code can be written within the
-// limits (spec §7, §11), as the writers check it: strings and keys are valid
-// UTF-8 (cannot-encode), no variant has the zero [Tag] (cannot-encode),
-// numbers, strings, keys, tags and byte strings are within their limits,
-// nesting is within the depth limit (a record payload, Tag { … }, counting
-// one level, as when writing, and an empty record or array one level, as
-// when parsing), it writes at most [Limits.MaxNodes] values
-// (too-many-nodes, at $), and it doesn't contain itself (cyclic-value).
+// CheckValue checks a value against limits (spec §7): that a reader with
+// those limits reads it back when it is written. A value is always within
+// the limits it was built with: those of its parser, or the default limits
+// for a value built by constructors, so this matters only for a value
+// parsed with larger limits and written for a reader with smaller ones
+// ("Portability"). It checks the length of each string, key, tag and byte
+// string (string-too-long, key-too-long, tag-too-long), each number
+// (number-too-long, exponent-too-large), the depth (nesting-too-deep, a
+// record payload counting one level) and the size (too-many-nodes, at $).
 // Fields left at zero in limits take their defaults.
 //
-// The error's Path says where the problem is, such as $.items[2]. Values
-// that [Parse] returns pass with the limits they were parsed with.
+// The error's Path says where the problem is, such as $.items[2].
 func CheckValue(v Value, limits Limits) error {
+	mustBeValue(v)
 	lim, err := limits.resolve()
 	if err != nil {
 		return err
+	}
+	if sizeOf(v) > uint32(min(lim.MaxNodes, 1<<32-1)) {
+		return tooManyNodes(lim.MaxNodes, "$")
 	}
 	c := valueChecker{lim: lim}
 	return c.value(v, 0)
 }
 
-// containerID identifies the items of a container: the address of its first
-// item, and how many there are. Two containers with the same id hold the
-// same values, so a container whose id appears twice on one path from the
-// root contains itself.
-type containerID struct {
-	first any // *Value or *Field
-	n     int
-}
-
-// idOf returns the id of a container with at least one item.
-func idOf(v Value) (containerID, bool) {
-	switch v := v.(type) {
-	case Array:
-		if len(v) > 0 {
-			return containerID{&v[0], len(v)}, true
-		}
-	case Record:
-		if len(v.fields) > 0 {
-			return containerID{&v.fields[0], len(v.fields)}, true
-		}
-	case Variant:
-		if len(v.Args) > 0 {
-			return containerID{&v.Args[0], len(v.Args)}, true
-		}
-	}
-	return containerID{}, false
-}
-
-// cycleGuard keeps the ids of the containers on the path from the root to
-// the value being written. It costs a push and a pop per container; the
-// path is searched for a repeated id only when the depth limit is reached,
-// which is where every value that contains itself ends up (spec §9.8: a
-// value that contains itself is cyclic-value, a deep one nesting-too-deep).
-// A cycle longer than the depth limit is reported as nesting-too-deep.
-type cycleGuard struct {
-	ids []containerID
-}
-
-func (g *cycleGuard) push(v Value) {
-	id, _ := idOf(v)
-	g.ids = append(g.ids, id)
-}
-
-func (g *cycleGuard) pop() { g.ids = g.ids[:len(g.ids)-1] }
-
-// cyclic reports whether the path, with v below it, holds a container twice.
-func (g *cycleGuard) cyclic(v Value) bool {
-	seen := make(map[containerID]bool, len(g.ids)+1)
-	for _, id := range g.ids {
-		if id.first == nil {
-			continue
-		}
-		if seen[id] {
-			return true
-		}
-		seen[id] = true
-	}
-	id, ok := idOf(v)
-	return ok && seen[id]
-}
-
-// depthError is the error for a container at the depth limit: cyclic-value
-// if it contains itself, nesting-too-deep otherwise.
-func (g *cycleGuard) depthError(v Value, limit int) *Error {
-	if g.cyclic(v) {
-		return newError(CodeCyclicValue, "the value contains itself, so it has no finite text")
-	}
-	return newError(CodeNestingTooDeep, fmt.Sprintf("nesting deeper than the limit of %d", limit))
+func tooManyNodes(limit int, path string) *Error {
+	return &Error{Code: CodeTooManyNodes, Path: path,
+		Message: fmt.Sprintf("the value is written as more than %d values, the node limit: its parts share one another", limit)}
 }
 
 // step is one step of a path (spec §15): a key, or an index.
@@ -123,13 +62,8 @@ func pathString(steps []step) string {
 
 // valueChecker walks a value for [CheckValue].
 type valueChecker struct {
-	lim   Limits
-	guard cycleGuard
-	path  []step
-	nodes int
-	// written is set for a value a writer has written: its strings and
-	// keys are known to be UTF-8.
-	written bool
+	lim  Limits
+	path []step
 }
 
 func (c *valueChecker) fail(code ErrorCode, format string, args ...any) error {
@@ -137,115 +71,63 @@ func (c *valueChecker) fail(code ErrorCode, format string, args ...any) error {
 }
 
 func (c *valueChecker) value(v Value, depth int) error {
-	if err := c.count(); err != nil {
-		return err
-	}
 	switch v := v.(type) {
 	case Number:
-		return c.number(v)
+		if code, msg := numberLimits(v.String(), c.lim); code != "" {
+			return c.fail(code, "%s", msg)
+		}
 	case String:
-		return c.text(string(v), CodeStringTooLong, "string")
-	case Bytes:
-		if 2*len(v) > c.lim.MaxStringLength {
-			return c.fail(CodeStringTooLong, "a byte string of %d bytes, more than the limit of %d characters", len(v), c.lim.MaxStringLength)
-		}
-		return nil
-	case Array:
-		if err := c.enter(v, depth); err != nil {
-			return err
-		}
-		for i, e := range v {
-			c.path = append(c.path, step{index: i})
-			if err := c.value(e, depth+1); err != nil {
-				return err
+		if len(v.s) > c.lim.MaxStringLength {
+			if n := utf8.RuneCountInString(v.s); n > c.lim.MaxStringLength {
+				return c.fail(CodeStringTooLong, "a string of %d characters, more than the limit of %d", n, c.lim.MaxStringLength)
 			}
-			c.path = c.path[:len(c.path)-1]
 		}
-		c.guard.pop()
-		return nil
+	case Bytes:
+		if 2*len(v.s) > c.lim.MaxStringLength {
+			return c.fail(CodeStringTooLong, "a byte string of %d bytes, more than the limit of %d characters", len(v.s), c.lim.MaxStringLength)
+		}
+	case Array:
+		if err := c.enter(depth); err != nil {
+			return err
+		}
+		return c.items(v.items, depth)
 	case Record:
-		if err := c.enter(v, depth); err != nil {
+		if err := c.enter(depth); err != nil {
 			return err
 		}
-		if err := c.fields(v, depth); err != nil {
-			return err
-		}
-		c.guard.pop()
-		return nil
+		return c.fields(v, depth)
 	case Variant:
-		if v.Tag.IsZero() {
-			return c.fail(CodeCannotEncode, "a variant with the zero Tag, which holds no tag")
-		}
-		if len(v.Tag.name) > c.lim.MaxStringLength {
+		if len(v.tag.name) > c.lim.MaxStringLength {
 			return c.fail(CodeTagTooLong, "a tag longer than the limit of %d characters", c.lim.MaxStringLength)
 		}
-		if len(v.Args) == 0 {
+		if len(v.args) == 0 {
 			return nil
 		}
-		if r, ok := v.Args[0].(Record); ok && len(v.Args) == 1 {
-			// Tag { … }: the record is the payload's one level.
-			if err := c.enter(r, depth); err != nil {
-				return err
-			}
-			if err := c.count(); err != nil {
-				return err
-			}
-			if err := c.fields(r, depth); err != nil {
-				return err
-			}
-			c.guard.pop()
-			return nil
-		}
-		if err := c.enter(v, depth); err != nil {
+		if err := c.enter(depth); err != nil {
 			return err
 		}
-		for i, a := range v.Args {
-			c.path = append(c.path, step{index: i})
-			if err := c.value(a, depth+1); err != nil {
-				return err
-			}
-			c.path = c.path[:len(c.path)-1]
+		if r, ok := v.Payload(); ok {
+			// Tag { … }: the record is the payload's one level.
+			return c.fields(r, depth)
 		}
-		c.guard.pop()
-		return nil
-	case nil:
-		return c.fail(CodeCannotEncode, "a nil value")
-	case Secret:
-		return c.fail(CodeCannotEncode, "%s", secretRefused)
-	}
-	return c.fail(CodeCannotEncode, "an unknown kind of value")
-}
-
-// count counts one more value written, against the node limit.
-func (c *valueChecker) count() error {
-	c.nodes++
-	if c.nodes > c.lim.MaxNodes {
-		return tooManyNodes(c.lim.MaxNodes, "$")
+		return c.items(v.args, depth)
 	}
 	return nil
 }
 
-// enter starts the container v at depth, one level deeper.
-func (c *valueChecker) enter(v Value, depth int) error {
+// enter starts a container at depth, one level deeper; a container whose
+// parts are all within the depth limit is not walked for it.
+func (c *valueChecker) enter(depth int) error {
 	if depth+1 > c.lim.MaxDepth {
-		e := c.guard.depthError(v, c.lim.MaxDepth)
-		e.Path = pathString(c.path)
-		return e
+		return c.fail(CodeNestingTooDeep, "nesting deeper than the limit of %d", c.lim.MaxDepth)
 	}
-	c.guard.push(v)
 	return nil
 }
 
-func (c *valueChecker) fields(r Record, depth int) error {
-	for _, f := range r.fields {
-		c.path = append(c.path, step{key: f.Key, index: -1})
-		if !c.written && !utf8.ValidString(f.Key) {
-			return c.fail(CodeCannotEncode, "a key that isn't valid UTF-8")
-		}
-		if len(f.Key) > c.lim.MaxStringLength && utf8.RuneCountInString(f.Key) > c.lim.MaxStringLength {
-			return c.fail(CodeKeyTooLong, "a key longer than the limit of %d characters", c.lim.MaxStringLength)
-		}
-		if err := c.value(f.Value, depth+1); err != nil {
+func (c *valueChecker) items(vs []Value, depth int) error {
+	for i, e := range vs {
+		c.path = append(c.path, step{index: i})
+		if err := c.value(e, depth+1); err != nil {
 			return err
 		}
 		c.path = c.path[:len(c.path)-1]
@@ -253,28 +135,16 @@ func (c *valueChecker) fields(r Record, depth int) error {
 	return nil
 }
 
-func (c *valueChecker) text(s string, tooLong ErrorCode, what string) error {
-	if !c.written && !utf8.ValidString(s) {
-		return c.fail(CodeCannotEncode, "a %s that isn't valid UTF-8", what)
-	}
-	if len(s) > c.lim.MaxStringLength {
-		if n := utf8.RuneCountInString(s); n > c.lim.MaxStringLength {
-			return c.fail(tooLong, "a %s of %d characters, more than the limit of %d", what, n, c.lim.MaxStringLength)
+func (c *valueChecker) fields(r Record, depth int) error {
+	for _, f := range r.fields {
+		c.path = append(c.path, step{key: f.Key, index: -1})
+		if len(f.Key) > c.lim.MaxStringLength && utf8.RuneCountInString(f.Key) > c.lim.MaxStringLength {
+			return c.fail(CodeKeyTooLong, "a key longer than the limit of %d characters", c.lim.MaxStringLength)
 		}
-	}
-	return nil
-}
-
-func (c *valueChecker) number(n Number) error {
-	text := n.String()
-	if len(text) > c.lim.MaxNumberLength {
-		return c.fail(CodeNumberTooLong, "a number of %d characters, more than the limit of %d", len(text), c.lim.MaxNumberLength)
-	}
-	if i := strings.IndexByte(text, 'e'); i >= 0 {
-		exp := strings.TrimPrefix(text[i+1:], "-")
-		if len(exp) > 9 || atoi(exp) > c.lim.MaxExponent {
-			return c.fail(CodeExponentTooLarge, "an exponent larger than the limit of %d", c.lim.MaxExponent)
+		if err := c.value(f.Value, depth+1); err != nil {
+			return err
 		}
+		c.path = c.path[:len(c.path)-1]
 	}
 	return nil
 }

@@ -82,18 +82,18 @@ func TestCatalogueExamples(t *testing.T) {
 	}
 	n := 0
 	for _, v := range values {
-		rec := v.(haus.Variant).Args[0].(haus.Record)
+		rec := v.(haus.Variant).Arg(0).(haus.Record)
 		code, _ := rec.Get("code")
 		ex, _ := rec.Get("example")
 		example := ex.(haus.Variant)
-		if example.Tag.String() != "Data" {
+		if example.Tag().String() != "Data" {
 			continue
 		}
 		n++
-		text := string(example.Args[0].(haus.String))
+		text := example.Arg(0).(haus.String).String()
 		_, err := haus.ParseAll([]byte(text))
 		var e *haus.Error
-		if !errors.As(err, &e) || string(e.Code) != string(code.(haus.String)) {
+		if !errors.As(err, &e) || string(e.Code) != code.(haus.String).String() {
 			t.Errorf("%s: %q gives %v", code, text, err)
 		}
 	}

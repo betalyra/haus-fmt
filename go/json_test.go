@@ -87,16 +87,10 @@ func TestSelfDescribingErrorPaths(t *testing.T) {
 }
 
 func TestToHausJSONEscapes(t *testing.T) {
-	got, err := ToHausJSON(Array{String("a\"\\\n\x01\u007f\u0085\u2028\u202e\u2066é😀"), Bytes{0xab}, Variant{Tag: MustTag("A")}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := ToHausJSON(arr(str("a\"\\\n\x01\u007f\u0085\u2028\u202e\u2066é😀"), Must(NewBytes([]byte{0xab})), vrt("A")))
 	want := `{"_haus":1,"_value":["a\"\\\n\u0001\u007f\u0085\u2028\u202e\u2066é😀",{"_bytes":"ab"},{"_tag":"A"}]}`
 	if string(got) != want {
 		t.Errorf("got  %s\nwant %s", got, want)
-	}
-	if _, err := ToHausJSON(String("\xff")); errorCode(err) != CodeCannotEncode {
-		t.Errorf("invalid UTF-8: %v", err)
 	}
 }
 
@@ -114,7 +108,7 @@ func TestJSONLines(t *testing.T) {
 		}
 		streamed = append(streamed, v)
 	}
-	if len(streamed) != 3 || !Equals(Array(streamed), Array(got)) {
+	if len(streamed) != 3 || !Equals(mkArray(streamed), mkArray(got)) {
 		t.Errorf("streamed %v", streamed)
 	}
 	if v, err := FromHausJSONLines(nil); err != nil || len(v) != 0 {
@@ -143,7 +137,7 @@ func TestJSONLines(t *testing.T) {
 	lim := JSONLinesOptions{Limits: Limits{MaxValueLength: 30}}
 	long := "{\"_haus\":1,\"_value\":\"abcdefghijklmnop\"}\n"
 	for v, err := range ReadHausJSONLines(strings.NewReader(long), lim) {
-		if err != nil || v != String("abcdefghijklmnop") {
+		if err != nil || v != (String{"abcdefghijklmnop"}) {
 			t.Errorf("long line: %v %v", v, err)
 		}
 	}
@@ -158,9 +152,9 @@ func TestJSONLines(t *testing.T) {
 	if err != nil || len(values) != 2 {
 		t.Errorf("import lines: %v %v", values, err)
 	}
-	out, err := ToHausJSONLines([]Value{String("a"), Number{lit: "1"}})
-	if err != nil || !bytes.Equal(out, []byte("{\"_haus\":1,\"_value\":\"a\"}\n{\"_haus\":1,\"_value\":{\"_num\":\"1\"}}\n")) {
-		t.Errorf("write lines: %s %v", out, err)
+	out := ToHausJSONLines([]Value{str("a"), Number{lit: "1"}})
+	if !bytes.Equal(out, []byte("{\"_haus\":1,\"_value\":\"a\"}\n{\"_haus\":1,\"_value\":{\"_num\":\"1\"}}\n")) {
+		t.Errorf("write lines: %s", out)
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 func ExampleType_Decode() {
 	s, err := schema.Parse([]byte(`
 import std/time (Date)
-type Order = { id: Int, total: Decimal, items: Array { sku: String, price: Float64 }, due?: Date }`), schema.Options{})
+type Order = { id: Int, total: Decimal, items: Array { sku: String, price: Float64 }, due?: Date }`))
 	if err != nil {
 		panic(err)
 	}
@@ -19,8 +19,9 @@ type Order = { id: Int, total: Decimal, items: Array { sku: String, price: Float
 
 	v, _ := haus.Parse([]byte(`{ id: 0x10, total: 19.90, items: [{ sku: "A1", price: 0.10 }], note: "ignored" }`))
 	decoded, _ := order.Decode(v)
-	text, _ := haus.Canonical(decoded)
-	fmt.Println(text)
+	if value, ok := decoded.Value(); ok { // it holds no secret
+		fmt.Println(haus.Canonical(value))
+	}
 
 	v, _ = haus.Parse([]byte(`{ id: 1, total: 1, items: [{ sku: "A1", price: "0.10" }], due: Date("2026-02-30") }`))
 	_, err = order.Decode(v)
@@ -34,19 +35,58 @@ type Order = { id: Int, total: Decimal, items: Array { sku: String, price: Float
 }
 
 func ExampleType_Format() {
-	s, err := schema.Parse([]byte(`type Order = { id: Int, total: Decimal, items: Array { sku: String, price: Float64 } }`), schema.Options{})
+	s, err := schema.Parse([]byte(`type Order = { id: Int, total: Decimal, items: Array { sku: String, price: Float64 } }`))
 	if err != nil {
 		panic(err)
 	}
 	order, _ := s.Type("Order")
 
 	decoded, _ := order.Parse([]byte(`{ id: 0x10, total: 19.90, items: [{ sku: "A1", price: 0.10 }], note: "ignored" }`))
-	text, _ := order.Format(decoded, haus.FormatOptions{Layout: haus.Minimised})
+	text, _ := order.Format(decoded.Reveal(), haus.Minimised.Options())
 	fmt.Print(string(text))
 
-	_, err = order.Format(haus.Array{}, haus.FormatOptions{Layout: haus.Minimised})
+	_, err = order.Format(haus.Must(haus.NewArray()), haus.Minimised.Options())
 	fmt.Println(err)
 	// Output:
 	// {id:16,total:19.90,items:[{sku:"A1",price:0.1}]}
 	// $: expected Order, found an array [type-mismatch]
+}
+
+func ExampleDecoded() {
+	s, _ := schema.Parse([]byte(`type Login = { user: String, key: Secret String }`))
+	login, _ := s.Type("Login")
+	v, _ := haus.Parse([]byte(`{ user: "ada", key: "sk-123" }`))
+	decoded, _ := login.Decode(v)
+	fmt.Println(decoded)
+
+	// Encoding refuses a secret, unless the program reveals it.
+	_, err := login.Encode(decoded.Reveal())
+	fmt.Println(err)
+	text, _ := login.Format(decoded.Reveal(), haus.Minimised.Options(), schema.RevealSecrets())
+	fmt.Print(string(text))
+	// Output:
+	// {user:"ada",key:<redacted>}
+	// $.key: a value of a Secret type (String), which is written only when secrets are revealed (RevealSecrets): the value is not shown [cannot-encode]
+	// {user:"ada",key:"sk-123"}
+}
+
+func ExampleCompile() {
+	// Packages as values (a Go module's bundle, or texts from anywhere),
+	// and sources as plain data: the compile reads no file.
+	codes, _ := schema.NewPackage(
+		[]byte(`{ name: "@acme/codes", version: "1.0.0", rules: { "Code": "iso" } }`),
+		[]byte(`type Code = < >`))
+	sources, _ := schema.NewSources("order.schema.haus", map[string][]byte{
+		"order.schema.haus": []byte("import @acme/codes@1 (Code)\nimport @haus-fmt/money@1 (Money)\ntype Order = { code: Code, total: Money }"),
+	})
+	_, err := schema.Compile(sources, schema.WithPackage(codes))
+	fmt.Println(err)
+
+	s, _ := schema.Compile(sources, schema.WithPackage(codes.ShapeOnly()))
+	order, _ := s.Type("Order")
+	_, err = order.Decode(haus.Must(haus.Parse([]byte("{ code: Anything, total: Money(1, Eur) }"))))
+	fmt.Println(err)
+	// Output:
+	// @acme/codes@1#Code has the rule iso, and this program has no implementation of it: add the package's rule (Package.WithRule), or take the package shape-only (Package.ShapeOnly) [missing-codec]
+	// $.total[1]: @haus-fmt/money@1#Currency is rejected by its package's rule: Eur is not a currency: three letters A–Z (ISO 4217) [codec-rejected]
 }

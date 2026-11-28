@@ -38,29 +38,30 @@ func toStreamCase(t *testing.T, v Value) streamCase {
 	n, okMax := limit.(Number)
 	res, okResult := result.(Variant)
 	limitValue, err := strconv.Atoi(n.String())
-	if !okText || !okMax || !okResult || err != nil || len(res.Args) != 1 {
+	if !okText || !okMax || !okResult || err != nil || len(res.args) != 1 {
 		t.Fatalf("not a case: %v", v)
 	}
-	c := streamCase{text: string(s), max: limitValue, strict: Equals(strict, Variant{Tag: MustTag("True")})}
+	c := streamCase{text: s.s, max: limitValue, strict: strict != nil && Equals(strict, vrt("True"))}
 	if whole, ok := r.Get("whole"); ok {
 		w, okWhole := whole.(Variant)
-		if !okWhole || w.Tag.String() != "Ok" || len(w.Args) != 1 {
+		if !okWhole || w.tag.name != "Ok" || len(w.args) != 1 {
 			t.Fatalf("not a whole result: %v", whole)
 		}
-		c.whole, okWhole = w.Args[0].(Array)
+		a, okWhole := w.args[0].(Array)
 		if !okWhole {
 			t.Fatalf("not a whole result: %v", whole)
 		}
+		c.whole = a.Items()
 	}
-	switch arg := res.Args[0].(type) {
+	switch arg := res.args[0].(type) {
 	case Array:
-		if res.Tag.String() == "Ok" {
-			c.values = arg
+		if res.tag.name == "Ok" {
+			c.values = arg.Items()
 			return c
 		}
 	case String:
-		if res.Tag.String() == "Err" {
-			c.code = string(arg)
+		if res.tag.name == "Err" {
+			c.code = arg.s
 			c.line, c.column = placeOf(t, r)
 			return c
 		}
@@ -246,24 +247,24 @@ func TestDocumentSuite(t *testing.T) {
 		result, _ := r.Get("result")
 		s, okText := text.(String)
 		res, okResult := result.(Variant)
-		if !okText || !okResult || len(res.Args) != 1 {
+		if !okText || !okResult || len(res.args) != 1 {
 			t.Fatalf("not a case: %v", v)
 		}
 		var want string
-		if code, ok := res.Args[0].(String); res.Tag.String() == "Err" && ok {
-			want = "Err " + string(code)
-		} else if res.Tag.String() == "Ok" {
-			want = "Ok " + mustCanonical(t, res.Args[0])
+		if code, ok := res.args[0].(String); res.tag.name == "Err" && ok {
+			want = "Err " + code.s
+		} else if res.tag.name == "Ok" {
+			want = "Ok " + mustCanonical(t, res.args[0])
 		} else {
 			t.Fatalf("not a result: %v", result)
 		}
-		doc, err := Parse([]byte(s))
+		doc, err := Parse([]byte(s.s))
 		got := "Err " + string(errorCode(err))
 		if err == nil {
 			got = "Ok " + mustCanonical(t, doc)
 		}
 		if got != want {
-			t.Errorf("%q: got %s (%v), want %s", string(s), got, err, want)
+			t.Errorf("%q: got %s (%v), want %s", s.s, got, err, want)
 		}
 	}
 }

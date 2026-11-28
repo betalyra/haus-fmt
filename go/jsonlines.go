@@ -143,16 +143,13 @@ func ImportJSONLines(data []byte) ([]Value, error) {
 }
 
 // ToHausJSONLines writes values as self-describing JSON Lines (spec §16):
-// an envelope per value, each followed by a line feed. An error names the
-// value's index in its path, $[3].
-func ToHausJSONLines(values []Value) ([]byte, error) {
+// an envelope per value, each followed by a line feed. It is total, as
+// [ToHausJSON] is.
+func ToHausJSONLines(values []Value) []byte {
 	var out []byte
-	for i, v := range values {
-		var err error
-		if out, err = AppendHausJSON(out, v, Limits{}); err != nil {
-			return nil, inLine(err, i)
-		}
+	for _, v := range values {
+		out = AppendHausJSON(out, v)
 		out = append(out, '\n')
 	}
-	return out, nil
+	return out
 }

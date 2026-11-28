@@ -1,8 +1,9 @@
 package main
 
 // Codecs: the application chooses Go types for named haus types. Each one
-// takes the value the schema decoded, so the schema's rules always run,
-// and encodes back to it, so the haus text never changes (spec §13.4).
+// takes the value the schema decoded, after the schema's rules and the
+// packages' rules have run, and encodes back to it, so the haus text never
+// changes (spec §13.4).
 
 import (
 	"errors"
@@ -25,8 +26,8 @@ type Amount struct {
 }
 
 // cents: Money(44.40, EUR) ↔ Amount{4440, "EUR"}. More than 2 decimal
-// places, or a currency that isn't ISO-shaped (the iso profile, which
-// money.Iso checks), is an error.
+// places is an error; the currency is checked by @haus-fmt/money's rule
+// iso, built in, before the codec runs.
 var cents = schema.NewCodec(money.MoneyID,
 	func(v haus.Value) (Amount, error) {
 		m, err := money.Iso.Decode(v)
@@ -63,7 +64,7 @@ func decimal(n *big.Int, scale int) string {
 }
 
 // geoJSON is GeoJSON order: LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223].
-// The swap happens here, once, on top of the wgs84 profile (geo.Wgs84).
+// The swap happens here, once; @haus-fmt/geo's rule wgs84 is built in.
 var geoJSON = schema.NewCodec(geo.LatLngID,
 	func(v haus.Value) ([2]float64, error) {
 		p, err := geo.Wgs84.Decode(v)
@@ -80,13 +81,13 @@ var geoJSON = schema.NewCodec(geo.LatLngID,
 // at midnight UTC.
 var date = schema.NewCodec("std/time#Date",
 	func(v haus.Value) (time.Time, error) {
-		// The std/time profile already ran: this can't fail for a valid Date.
-		text, _ := v.(haus.Variant).Args[0].(haus.String)
-		return time.Parse(time.DateOnly, string(text))
+		// The std/time rule already ran: this can't fail for a valid Date.
+		text, _ := v.(haus.Variant).Arg(0).(haus.String)
+		return time.Parse(time.DateOnly, text.String())
 	},
 	func(t time.Time) (haus.Value, error) {
 		if y := t.Year(); y < 0 || y > 9999 {
 			return nil, errors.New("the year is outside 0000–9999")
 		}
-		return haus.Variant{Tag: haus.MustTag("Date"), Args: []haus.Value{haus.String(t.Format(time.DateOnly))}}, nil
+		return haus.NewVariant(haus.MustTag("Date"), haus.Must(haus.NewString(t.Format(time.DateOnly))))
 	})

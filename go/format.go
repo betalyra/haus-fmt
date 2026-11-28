@@ -1,7 +1,6 @@
 package haus
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -36,71 +35,104 @@ func (l Layout) String() string {
 	return fmt.Sprintf("Layout(%d)", int(l))
 }
 
-// FormatOptions configure [Format], [FormatValue] and [FormatValues].
+// FormatOptions configure [Format], [FormatValue] and [FormatValues]: a
+// layout, its indent and width, whether the file is a stream, and the limits
+// of the text [Format] reads. They are checked when they are made (spec §11,
+// "format.options.checked-when-made"), so writing a value with them can't
+// fail: get them from [DefaultFormatOptions], [Layout.Options] or
+// [NewFormatOptions].
 //
-// Indent and Width are taken literally (spec §11), 0 included, so the zero
-// value is not the default layout: it is the pretty layout with no
-// indentation and a width of 0, where nothing fits on one line. Start from
-// [DefaultFormatOptions] for the default. A negative Indent or Width is
-// rejected with [ErrInvalidOptions].
+// The zero FormatOptions are the pretty layout with no indentation and a
+// width of 0, where nothing fits on one line (spec §11 takes 0 literally).
 type FormatOptions struct {
-	Layout Layout
-	// Indent is the number of spaces per level in the pretty layout: with 0
-	// no line is indented. The compact and minimised layouts ignore it.
-	Indent int
-	// Width is the line width in code points, which only decides whether a
-	// positional payload fits on one line in the pretty layout: with 0
-	// nothing fits, and every positional payload is written one argument per
-	// line. The compact and minimised layouts ignore it.
-	Width int
-	// Stream says that the file is a stream (spec §11), in every layout:
-	// [Format] and [FormatValues] write a comma after every top-level value, a
-	// single one too, so that the next can be appended. Without it (the
-	// default) a single value has no comma; more than one, or none, are
-	// written the same either way. [FormatValue] writes one value and ignores
-	// it.
-	Stream bool
-	// Limits are the limits of the text read (Format), or of the reader the
-	// text is written for (FormatValue, FormatValues). Zero fields take their
-	// defaults.
-	Limits Limits
+	layout        Layout
+	indent, width int
+	stream        bool
+	limits        Limits
 }
 
 // DefaultFormatOptions returns the default options: the pretty layout with
 // an indent of 2, a width of 80 and the default limits.
 func DefaultFormatOptions() FormatOptions {
-	return FormatOptions{Layout: Pretty, Indent: 2, Width: 80}
+	return Pretty.Options()
 }
 
-// ErrInvalidOptions is the error, wrapped with the detail, of a call given
-// options no layout takes: a negative indent or width. It is a mistake in the
-// calling program, not in the text or the values, so it isn't an [*Error]
-// and has no code (spec §17).
-var ErrInvalidOptions = errors.New("haus: invalid format options")
-
-// Check returns an error wrapping [ErrInvalidOptions] if the indent or width
-// is negative, in any layout, and nil otherwise. [Format], [FormatValue] and
-// [FormatValues] check their options so before doing anything else.
-func (o FormatOptions) Check() error {
-	switch {
-	case o.Indent < 0:
-		return fmt.Errorf("%w: indent %d is negative", ErrInvalidOptions, o.Indent)
-	case o.Width < 0:
-		return fmt.Errorf("%w: width %d is negative", ErrInvalidOptions, o.Width)
+// Options returns the default options of the layout: an indent of 2 and a
+// width of 80 (which only the pretty layout uses), not a stream, and the
+// default limits. A Layout other than the three is the pretty one.
+func (l Layout) Options() FormatOptions {
+	if l != Compact && l != Minimised {
+		l = Pretty
 	}
-	return nil
+	return FormatOptions{layout: l, indent: 2, width: 80}
 }
+
+// NewFormatOptions returns the options of a layout with an indent and a
+// width, taken literally (spec §11): with an indent of 0 no line is
+// indented, and with a width of 0 nothing fits on one line, so every
+// positional payload is written one argument per line. The compact and
+// minimised layouts ignore both. It fails with an error wrapping
+// [ErrInvalidOptions] for a negative indent or width, or a layout other than
+// the three.
+func NewFormatOptions(layout Layout, indent, width int) (FormatOptions, error) {
+	switch {
+	case layout != Pretty && layout != Compact && layout != Minimised:
+		return FormatOptions{}, fmt.Errorf("%w: %v is no layout", ErrInvalidOptions, layout)
+	case indent < 0:
+		return FormatOptions{}, fmt.Errorf("%w: indent %d is negative", ErrInvalidOptions, indent)
+	case width < 0:
+		return FormatOptions{}, fmt.Errorf("%w: width %d is negative", ErrInvalidOptions, width)
+	}
+	return FormatOptions{layout: layout, indent: indent, width: width}, nil
+}
+
+// WithStream returns the options, saying whether the file is a stream (spec
+// §11), in every layout: [Format] and [FormatValues] write a comma after
+// every top-level value, a single one too, so that the next can be
+// appended. Without it (the default) a single value has no comma; more than
+// one, or none, are written the same either way. [FormatValue] writes one
+// value and ignores it.
+func (o FormatOptions) WithStream(stream bool) FormatOptions {
+	o.stream = stream
+	return o
+}
+
+// WithLimits returns the options with the limits of the text [Format] reads
+// (spec §7); zero fields take their defaults. The writers of values apply no
+// limits (spec §11): a value is within the limits it was built with.
+func (o FormatOptions) WithLimits(limits Limits) FormatOptions {
+	o.limits = limits
+	return o
+}
+
+// Layout returns the layout.
+func (o FormatOptions) Layout() Layout { return o.layout }
+
+// Indent returns the number of spaces per level in the pretty layout.
+func (o FormatOptions) Indent() int { return o.indent }
+
+// Width returns the line width in code points of the pretty layout.
+func (o FormatOptions) Width() int { return o.width }
+
+// Stream reports whether the file is written as a stream.
+func (o FormatOptions) Stream() bool { return o.stream }
+
+// Limits returns the limits of the text [Format] reads.
+func (o FormatOptions) Limits() Limits { return o.limits }
+
+// ErrInvalidOptions is the error, wrapped with the detail, of options no
+// layout takes: a negative indent or width ([NewFormatOptions]). It is a
+// mistake in the calling program, not in the text or the values, so it isn't
+// an [*Error] and has no code (spec §17).
+var ErrInvalidOptions = errors.New("haus: invalid format options")
 
 // Format reformats haus text in a standard layout (spec §11). Numbers, byte
 // strings and "…" strings keep their spelling. The pretty layout keeps
 // comments and blank lines; compact and minimised drop them (see
-// [HasComments] for tools that rewrite files in place). A negative indent or
-// width fails with [ErrInvalidOptions] before the text is read.
+// [HasComments] for tools that rewrite files in place). It fails only on
+// the text, which it parses with the limits of the options.
 func Format(src []byte, opts FormatOptions) ([]byte, error) {
-	if err := opts.Check(); err != nil {
-		return nil, err
-	}
-	lim, err := opts.Limits.resolve()
+	lim, err := opts.limits.resolve()
 	if err != nil {
 		return nil, err
 	}
@@ -163,311 +195,74 @@ func (n *node) hasComments() bool {
 // no source text, numbers are written normalized and in decimal, byte strings
 // in lowercase hex without spaces, and strings with the fewest escapes.
 //
-// It checks every limit of opts.Limits that a value can break (spec §11),
-// so that a parser with the same limits reads the text back: a number
-// longer than the number limit (number-too-long, a decimal or exponent too,
-// not only an integer), an exponent larger than the exponent limit
-// (exponent-too-large), nesting deeper than the depth limit
-// (nesting-too-deep, a record payload counting one level), a string, key,
-// tag or byte string longer than the string limit (string-too-long,
-// key-too-long, tag-too-long), and more values written than the node limit
-// (too-many-nodes, at the top-level value: a value whose parts share one
-// another is written once per place). It also fails for what Go lets code
-// build past the constructors: a nil value, the zero [Tag] or a string that
-// isn't UTF-8 (cannot-encode), and a value that contains itself
-// (cyclic-value). A negative indent or width fails with
-// [ErrInvalidOptions] before any value is looked at.
-func FormatValue(v Value, opts FormatOptions) ([]byte, error) {
-	return formatValues([]Value{v}, opts, false)
+// It is total (spec §11, "Writers apply no limits"): a value is within the
+// limits it was built with, so a reader with those limits reads the text
+// back, a reader with the default limits for every value built by the
+// constructors. The options' stream setting and limits don't apply to it.
+func FormatValue(v Value, opts FormatOptions) []byte {
+	opts.stream = false // one value, not a file of them
+	return formatValues([]Value{v}, opts)
 }
 
 // FormatValues writes values as a file (spec §6): one value alone, two or
-// more as a stream with a comma after each; with opts.Stream, a single value
-// with a comma too. See [FormatValue]. A value that
-// contains itself fails with the code cyclic-value. An error in the i-th
-// value is at $[i], also when there is one value ($[0]); [FormatValue]'s
-// are at $.
-func FormatValues(vs []Value, opts FormatOptions) ([]byte, error) {
-	return formatValues(vs, opts, true)
+// more as a stream with a comma after each; with [FormatOptions.WithStream],
+// a single value with a comma too. See [FormatValue].
+func FormatValues(vs []Value, opts FormatOptions) []byte {
+	return formatValues(vs, opts)
 }
 
-// formatValues writes values as a file; indexed puts the index of each
-// value first in an error's path (spec §11, "Values built in code").
-func formatValues(vs []Value, opts FormatOptions, indexed bool) ([]byte, error) {
-	if err := opts.Check(); err != nil {
-		return nil, err
+func formatValues(vs []Value, opts FormatOptions) []byte {
+	for _, v := range vs {
+		mustBeValue(v)
 	}
-	lim, err := opts.Limits.resolve()
-	if err != nil {
-		return nil, err
+	if opts.layout == Compact || opts.layout == Minimised {
+		// No layout decisions to make: written as the values are walked.
+		return writeLines(vs, opts.layout == Minimised, opts.stream)
 	}
-	if !indexed {
-		opts.Stream = false // one value, not a file of them
-	}
-	if opts.Layout != Pretty {
-		// No layout decisions to make: written as the values are checked.
-		return writeLines(vs, lim, opts.Layout == Minimised, indexed, opts.Stream)
-	}
-	b := builder{writeCheck: writeCheck{lim: lim}}
 	f := &fileNode{items: make([]*item, len(vs))}
 	for i, v := range vs {
-		b.start(i, indexed)
-		n, err := b.node(v, 0)
-		if err != nil {
-			return nil, err
-		}
-		f.items[i] = &item{val: n}
+		f.items[i] = &item{val: valueNode(v)}
 	}
-	return printFile(f, opts), nil
+	return printFile(f, opts)
 }
 
-// writeCheck is what the writers of values built in code share: the checks
-// that a value can be written, in one order, so that both writers fail with
-// the same error. The path to the value being written is kept as steps and
-// written out only for an error.
-type writeCheck struct {
-	lim   Limits
-	path  []step
-	guard cycleGuard
-	// nodes counts the values written for the current top-level value, and
-	// top is the length of its path ($, or $[i] in a stream).
-	nodes, top int
-}
-
-func (c *writeCheck) fail(code ErrorCode, format string, args ...any) error {
-	return &Error{Code: code, Message: fmt.Sprintf(format, args...), Path: pathString(c.path)}
-}
-
-// start starts the top-level value i: at $[i] if indexed, else at $.
-func (c *writeCheck) start(i int, indexed bool) {
-	c.path = c.path[:0]
-	if indexed {
-		c.path = append(c.path, step{index: i})
-	}
-	c.top = len(c.path)
-	c.nodes = 0
-}
-
-// count counts one more value written, against the node limit (spec §7,
-// "Values written"): too-many-nodes, at the top-level value. This check and
-// the ones below are small enough to be inlined where values are written;
-// their errors are built out of line.
-func (c *writeCheck) count() error {
-	c.nodes++
-	if c.nodes > c.lim.MaxNodes {
-		return c.tooManyNodes()
-	}
-	return nil
-}
-
-func (c *writeCheck) tooManyNodes() error {
-	return tooManyNodes(c.lim.MaxNodes, pathString(c.path[:c.top]))
-}
-
-func tooManyNodes(limit int, path string) *Error {
-	return &Error{Code: CodeTooManyNodes, Path: path,
-		Message: fmt.Sprintf("the value writes more than %d values, the node limit: its parts share one another", limit)}
-}
-
-// length checks a string or key against the string limit, in code points.
-func (c *writeCheck) length(s string, code ErrorCode, what string) error {
-	if len(s) > c.lim.MaxStringLength {
-		return c.tooLong(s, code, what)
-	}
-	return nil
-}
-
-func (c *writeCheck) tooLong(s string, code ErrorCode, what string) error {
-	if n := utf8.RuneCountInString(s); n > c.lim.MaxStringLength {
-		return c.fail(code, "a %s of %d characters, more than the limit of %d", what, n, c.lim.MaxStringLength)
-	}
-	return nil
-}
-
-// bytes checks a byte string against the string limit: two characters
-// between the quotes per byte.
-func (c *writeCheck) bytes(b Bytes) error {
-	if 2*len(b) > c.lim.MaxStringLength {
-		return c.fail(CodeStringTooLong, "a byte string of %d bytes, more than the limit of %d characters", len(b), c.lim.MaxStringLength)
-	}
-	return nil
-}
-
-// tag checks a variant's tag: the zero Tag holds none (cannot-encode), and
-// a tag is within the string limit (tag-too-long). Its characters are ASCII.
-func (c *writeCheck) tag(t Tag) error {
-	if t.IsZero() || len(t.name) > c.lim.MaxStringLength {
-		return c.badTag(t)
-	}
-	return nil
-}
-
-func (c *writeCheck) badTag(t Tag) error {
-	if t.IsZero() {
-		return c.fail(CodeCannotEncode, "a variant with the zero Tag, which holds no tag")
-	}
-	return c.fail(CodeTagTooLong, "a tag of %d characters, more than the limit of %d", len(t.name), c.lim.MaxStringLength)
-}
-
-// enter starts the container v at depth, one level deeper.
-func (c *writeCheck) enter(v Value, depth int) error {
-	if depth+1 > c.lim.MaxDepth {
-		e := c.guard.depthError(v, c.lim.MaxDepth)
-		e.Path = pathString(c.path)
-		return e
-	}
-	c.guard.push(v)
-	return nil
-}
-
-// The errors of values that can't be written.
-func (c *writeCheck) invalidString() error {
-	return c.fail(CodeCannotEncode, "a string that isn't valid UTF-8")
-}
-
-func (c *writeCheck) invalidKey() error {
-	return c.fail(CodeCannotEncode, "a key that isn't valid UTF-8")
-}
-
-// number checks a number against the number limits (§7): number-too-long
-// or exponent-too-large, for a value built in code (a parsed one is within).
-func (c *writeCheck) number(text string) error {
-	if code, msg := numberLimits(text, c.lim); code != "" {
-		return c.fail(code, "%s", msg)
-	}
-	return nil
-}
-
-func (c *writeCheck) unknownValue(v Value) error {
-	switch v.(type) {
-	case nil:
-		return c.fail(CodeCannotEncode, "a nil value")
-	case Secret:
-		return c.fail(CodeCannotEncode, "%s", secretRefused)
-	}
-	return c.fail(CodeCannotEncode, "an unknown kind of value")
-}
-
-// builder turns values built in code into syntax nodes for the pretty
-// layout, checking that they can be written.
-type builder struct {
-	writeCheck
-}
-
-func (b *builder) node(v Value, depth int) (*node, error) {
-	if err := b.count(); err != nil {
-		return nil, err
-	}
+// valueNode turns a value into a syntax node for the pretty layout.
+func valueNode(v Value) *node {
 	switch v := v.(type) {
-	case String:
-		if !utf8.ValidString(string(v)) {
-			return nil, b.invalidString()
-		}
-		if err := b.length(string(v), CodeStringTooLong, "string"); err != nil {
-			return nil, err
-		}
-		return &node{val: v}, nil
 	case Number:
-		text := v.String()
-		if err := b.number(text); err != nil {
-			return nil, err
-		}
-		return &node{val: v, text: text}, nil
+		return &node{val: v, text: v.String()}
 	case Bytes:
-		if err := b.bytes(v); err != nil {
-			return nil, err
-		}
-		return &node{val: v, text: `x"` + hex.EncodeToString(v) + `"`}, nil
+		return &node{val: v, text: string(appendBytesLiteral(nil, v.s))}
 	case Array:
-		if err := b.enter(v, depth); err != nil {
-			return nil, err
+		n := &node{val: v, items: make([]*item, len(v.items))}
+		for i, e := range v.items {
+			n.items[i] = &item{val: valueNode(e)}
 		}
-		n := &node{val: v, items: make([]*item, len(v))}
-		for i, e := range v {
-			c, err := b.child(step{index: i}, e, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			n.items[i] = &item{val: c}
-		}
-		b.guard.pop()
-		return n, nil
+		return n
 	case Record:
-		if err := b.enter(v, depth); err != nil {
-			return nil, err
-		}
-		n, err := b.fields(v, &node{val: v}, depth)
-		if err != nil {
-			return nil, err
-		}
-		b.guard.pop()
-		return n, nil
+		return fieldNodes(v, &node{val: v})
 	case Variant:
-		if err := b.tag(v.Tag); err != nil {
-			return nil, err
+		if len(v.args) == 0 {
+			return &node{val: v}
 		}
-		if len(v.Args) == 0 {
-			return &node{val: v}, nil
+		if r, ok := v.Payload(); ok {
+			return fieldNodes(r, &node{val: v, form: formBraces})
 		}
-		if r, ok := v.Args[0].(Record); ok && len(v.Args) == 1 {
-			// Tag { … }: the record is the payload's one level, and one
-			// value written.
-			if err := b.enter(r, depth); err != nil {
-				return nil, err
-			}
-			if err := b.count(); err != nil {
-				return nil, err
-			}
-			n, err := b.fields(r, &node{val: v, form: formBraces}, depth)
-			if err != nil {
-				return nil, err
-			}
-			b.guard.pop()
-			return n, nil
+		n := &node{val: v, form: formParens, items: make([]*item, len(v.args))}
+		for i, a := range v.args {
+			n.items[i] = &item{val: valueNode(a)}
 		}
-		if err := b.enter(v, depth); err != nil {
-			return nil, err
-		}
-		n := &node{val: v, form: formParens, items: make([]*item, len(v.Args))}
-		for i, a := range v.Args {
-			c, err := b.child(step{index: i}, a, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			n.items[i] = &item{val: c}
-		}
-		b.guard.pop()
-		return n, nil
+		return n
 	}
-	return nil, b.unknownValue(v)
+	return &node{val: v}
 }
 
-// child builds the node of v, at the step s from the current value.
-func (b *builder) child(s step, v Value, depth int) (*node, error) {
-	b.path = append(b.path, s)
-	n, err := b.node(v, depth)
-	if err == nil {
-		b.path = b.path[:len(b.path)-1]
-	}
-	return n, err
-}
-
-func (b *builder) fields(r Record, n *node, depth int) (*node, error) {
+func fieldNodes(r Record, n *node) *node {
 	n.items = make([]*item, len(r.fields))
 	for i, f := range r.fields {
-		if !utf8.ValidString(f.Key) {
-			return nil, b.invalidKey()
-		}
-		if err := b.length(f.Key, CodeKeyTooLong, "key"); err != nil {
-			return nil, err
-		}
-		c, err := b.child(step{key: f.Key, index: -1}, f.Value, depth+1)
-		if err != nil {
-			return nil, err
-		}
-		n.items[i] = &item{keyed: true, key: f.Key, val: c}
+		n.items[i] = &item{keyed: true, key: f.Key, val: valueNode(f.Value)}
 	}
-	return n, nil
+	return n
 }
 
 // pathKey writes a key as a step of a path (spec §15): .name or ["pt-BR"].
@@ -506,9 +301,9 @@ type printer struct {
 }
 
 func printFile(f *fileNode, opts FormatOptions) []byte {
-	pr := &printer{indent: opts.Indent, width: opts.Width, layout: opts.Layout}
-	stream := opts.Stream || len(f.items) > 1
-	if opts.Layout != Pretty {
+	pr := &printer{indent: opts.indent, width: opts.width, layout: opts.layout}
+	stream := opts.stream || len(f.items) > 1
+	if opts.layout == Compact || opts.layout == Minimised {
 		for _, it := range f.items {
 			pr.compact(it.val)
 			if stream {
@@ -608,8 +403,8 @@ func (pr *printer) key(it *item) {
 func (pr *printer) value(n *node, level, col, suffix int) {
 	switch v := n.val.(type) {
 	case String:
-		if strings.IndexByte(string(v), '\n') >= 0 {
-			pr.blockString(string(v), level)
+		if strings.IndexByte(v.s, '\n') >= 0 {
+			pr.blockString(v.s, level)
 			return
 		}
 		pr.scalar(n)
@@ -620,9 +415,9 @@ func (pr *printer) value(n *node, level, col, suffix int) {
 	case Variant:
 		switch n.form {
 		case formBare:
-			pr.b = append(pr.b, v.Tag.name...)
+			pr.b = append(pr.b, v.tag.name...)
 		case formBraces:
-			pr.b = append(pr.b, v.Tag.name...)
+			pr.b = append(pr.b, v.tag.name...)
 			pr.b = append(pr.b, ' ')
 			pr.container('{', '}', n, level)
 		case formParens:
@@ -630,7 +425,7 @@ func (pr *printer) value(n *node, level, col, suffix int) {
 				pr.compact(n)
 				return
 			}
-			pr.b = append(pr.b, v.Tag.name...)
+			pr.b = append(pr.b, v.tag.name...)
 			pr.container('(', ')', n, level)
 		}
 	default:
@@ -674,13 +469,13 @@ func (pr *printer) inlineWidth(n *node) int {
 func (pr *printer) measure(n *node) int {
 	switch v := n.val.(type) {
 	case String:
-		if strings.IndexByte(string(v), '\n') >= 0 {
+		if strings.IndexByte(v.s, '\n') >= 0 {
 			return -1
 		}
 		if n.text != "" {
 			return utf8.RuneCount(appendSpelling(nil, n.text))
 		}
-		return utf8.RuneCount(appendQuoted(nil, string(v)))
+		return utf8.RuneCount(appendQuoted(nil, v.s))
 	case Record, Array:
 		if len(n.items) == 0 && len(n.dangling) == 0 {
 			return 2
@@ -689,17 +484,17 @@ func (pr *printer) measure(n *node) int {
 	case Variant:
 		switch n.form {
 		case formBare:
-			return len(v.Tag.name)
+			return len(v.tag.name)
 		case formBraces:
 			if len(n.items) == 0 && len(n.dangling) == 0 {
-				return len(v.Tag.name) + 3
+				return len(v.tag.name) + 3
 			}
 			return -1
 		}
 		if len(n.dangling) > 0 {
 			return -1
 		}
-		w := len(v.Tag.name) + 2 + 2*(len(n.items)-1)
+		w := len(v.tag.name) + 2 + 2*(len(n.items)-1)
 		for _, it := range n.items {
 			if len(it.leading) > 0 || len(it.trailing) > 0 {
 				return -1
@@ -718,7 +513,7 @@ func (pr *printer) measure(n *node) int {
 // scalar writes a number, byte string or single-line string.
 func (pr *printer) scalar(n *node) {
 	if s, ok := n.val.(String); ok && n.text == "" {
-		pr.b = appendQuoted(pr.b, string(s))
+		pr.b = appendQuoted(pr.b, s.s)
 		return
 	}
 	pr.b = appendSpelling(pr.b, n.text)
@@ -733,7 +528,7 @@ func (pr *printer) compact(n *node) {
 	case Array:
 		pr.compactItems('[', ']', n, minimised)
 	case Variant:
-		pr.b = append(pr.b, v.Tag.name...)
+		pr.b = append(pr.b, v.tag.name...)
 		switch n.form {
 		case formBraces:
 			if !minimised {

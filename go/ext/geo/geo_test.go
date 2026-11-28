@@ -14,7 +14,7 @@ import (
 const dir = "../../../extensions/geo"
 
 func TestWgs84Vectors(t *testing.T) {
-	accepted, rejected := vectors.Run(t, dir, dir+"/profiles/wgs84.vectors.haus",
+	accepted, rejected := vectors.Run(t, "@haus-fmt/geo", dir+"/profiles/wgs84.vectors.haus",
 		map[string]schema.Codec{"LatLng": geo.Wgs84, "BBox": geo.Wgs84BBox})
 	t.Logf("wgs84: %d Accept, %d Reject", accepted, rejected)
 }
@@ -39,7 +39,7 @@ func TestWgs84EncodeChecksTheRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, _ := haus.Canonical(v); s != "LatLng(-0,0)" {
+	if s := haus.Canonical(v); s != "LatLng(-0,0)" {
 		t.Errorf("negative zero: %s", s)
 	}
 }

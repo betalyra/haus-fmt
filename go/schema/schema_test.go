@@ -15,32 +15,7 @@ import (
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-func parse(t *testing.T, src string) haus.Value {
-	t.Helper()
-	v, err := haus.Parse([]byte(src))
-	if err != nil {
-		t.Fatalf("%s: %v", src, err)
-	}
-	return v
-}
-
-func mustSchema(t *testing.T, src string) *schema.Schema {
-	t.Helper()
-	s, err := schema.Parse([]byte(src), schema.Options{})
-	if err != nil {
-		t.Fatalf("%s: %v", src, err)
-	}
-	return s
-}
-
-func mustType(t *testing.T, s *schema.Schema, name string) schema.Type {
-	t.Helper()
-	ty, err := s.Type(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ty
-}
+func parse(t *testing.T, src string) haus.Value { t.Helper(); return mustParse(t, src) }
 
 // The std/time profile, with the vectors of the TypeScript tests, which
 // cover every row of spec/std/time.md.
@@ -188,7 +163,7 @@ func TestSchemaErrors(t *testing.T) {
 		{"import std/time (Date, Date)\ntype A = Date", "duplicate-import"},
 		{"import std/time (Date)\ntype Date = Int", "duplicate-type"},
 		{"import ./common (A)\ntype B = A", "import-unavailable"},
-		{"import @acme/common (A)\ntype B = A", "import-unavailable"},
+		{"import @acme/common (A)\ntype B = A", "import-not-found"},
 		// A file path has no '~' (grammar path): the module ends before it.
 		{"import ./a~b (A)\ntype B = A", "schema-syntax"},
 		{"import ../x~y (A)\ntype B = A", "schema-syntax"},
@@ -200,7 +175,7 @@ func TestSchemaErrors(t *testing.T) {
 		{"type A = closed < >", "closed-empty-variant"},
 	}
 	for _, c := range cases {
-		_, err := schema.Parse([]byte(c.src), schema.Options{})
+		_, err := schema.Parse([]byte(c.src))
 		code, _ := codeAndPath(err)
 		if string(code) != c.code {
 			t.Errorf("%q: got %v, want %s", c.src, err, c.code)
@@ -237,13 +212,13 @@ type Again = { ...Alias, more?: Int }
 	if _, err := app.Decode(parse(t, "Other")); err == nil {
 		t.Error("AppEvent is closed")
 	}
-	if v, err := mustType(t, s, "ServerEvent").Decode(parse(t, "Other(1)")); err != nil || canonical(t, v) != "Other(1)" {
+	if v, err := mustType(t, s, "ServerEvent").Decode(parse(t, "Other(1)")); err != nil || v.String() != "Other(1)" {
 		t.Errorf("ServerEvent is open: %v %v", v, err)
 	}
 	if _, err := mustType(t, s, "Person").Decode(parse(t, "{ id: 1, name: \"a\", x: 1 }")); err == nil {
 		t.Error("Person is closed")
 	}
-	if v, err := mustType(t, s, "Again").Decode(parse(t, "{ id: 1, more: 2, x: 1 }")); err != nil || canonical(t, v) != "{id:1,more:2}" {
+	if v, err := mustType(t, s, "Again").Decode(parse(t, "{ id: 1, more: 2, x: 1 }")); err != nil || v.String() != "{id:1,more:2}" {
 		t.Errorf("Again: %v %v", v, err)
 	}
 }
@@ -287,7 +262,7 @@ func TestTypeErrors(t *testing.T) {
 		t.Error("E is a stream")
 	}
 	vs, err := e.DecodeAll([]haus.Value{parse(t, "1"), parse(t, "0x10")})
-	if err != nil || canonical(t, haus.Array(vs)) != "[1,16]" {
+	if err != nil || len(vs) != 2 || vs[0].String() != "1" || vs[1].String() != "16" {
 		t.Errorf("DecodeAll: %v %v", vs, err)
 	}
 	_, err = e.DecodeAll([]haus.Value{parse(t, "1"), parse(t, "\"x\"")})
@@ -301,7 +276,7 @@ func TestTypeErrors(t *testing.T) {
 			got = append(got, string(code)+" "+path)
 			break
 		}
-		got = append(got, canonical(t, v))
+		got = append(got, v.String())
 	}
 	if strings.Join(got, ";") != "1;2;type-mismatch $[2]" {
 		t.Errorf("DecodeStream: %v", got)
@@ -313,43 +288,37 @@ func codeOfErr(err error) string {
 	return string(code)
 }
 
-// Values built in code that contain themselves are cyclic-value when
-// encoded (spec §9.8), deep ones nesting-too-deep, and either inside a
-// Secret is invalid-secret, at the secret.
-func TestEncodeCycles(t *testing.T) {
-	s := mustSchema(t, "type Tree = { name: String, children: Array Tree }\ntype List = Array Any\ntype Box = { key: Secret Tree }")
-	inner := haus.Array{nil}
-	tree, _ := haus.NewRecord(haus.Field{Key: "name", Value: haus.String("a")}, haus.Field{Key: "children", Value: inner})
-	inner[0] = tree
-	if _, err := mustType(t, s, "Tree").Encode(tree); codeOfErr(err) != "cyclic-value" {
-		t.Errorf("tree: %v", err)
+// Encoding with limits lower than the defaults a value was built with
+// checks it against them (spec §7, §15); inside a Secret an error is
+// invalid-secret at the secret, with the secrets revealed, and without
+// them encoding refuses the secret (cannot-encode).
+func TestEncodeLimits(t *testing.T) {
+	s := mustSchema(t, "type Tree = { name: String, children: Array Tree }\ntype Box = { key: Secret Tree }")
+	deep := haus.Value(haus.Must(haus.NewRecord(haus.Field{Key: "name", Value: haus.Must(haus.NewString("n"))},
+		haus.Field{Key: "children", Value: haus.Must(haus.NewArray())})))
+	for range 20 {
+		deep = haus.Must(haus.NewRecord(haus.Field{Key: "name", Value: haus.Must(haus.NewString("n"))},
+			haus.Field{Key: "children", Value: haus.Must(haus.NewArray(deep))}))
 	}
-	if _, err := mustType(t, s, "Tree").Decode(tree); codeOfErr(err) != "cyclic-value" {
-		t.Errorf("tree, decoded: %v", err)
+	tree := mustType(t, s, "Tree")
+	if _, err := tree.Encode(deep); err != nil {
+		t.Errorf("within the default limits: %v", err)
 	}
-	list := haus.Array{haus.String("x"), nil}
-	list[1] = list
-	if _, err := mustType(t, s, "List").Encode(list); codeOfErr(err) != "cyclic-value" {
-		t.Errorf("list: %v", err)
+	if _, err := tree.Encode(deep, schema.WithLimits(haus.Limits{MaxDepth: 10})); codeOfErr(err) != "nesting-too-deep" {
+		t.Errorf("deep: %v", err)
 	}
-	box, _ := haus.NewRecord(haus.Field{Key: "key", Value: tree})
-	_, err := mustType(t, s, "Box").Encode(box)
+	if _, err := tree.Encode(deep, schema.WithLimits(haus.Limits{MaxStringLength: 0, MaxNodes: 10})); !isAt(err, haus.CodeTooManyNodes, "$") {
+		t.Errorf("nodes: %v", err)
+	}
+	boxed := haus.Must(haus.NewRecord(haus.Field{Key: "key", Value: deep}))
+	box := mustType(t, s, "Box")
+	_, err := box.Encode(boxed, schema.RevealSecrets(), schema.WithLimits(haus.Limits{MaxDepth: 10}))
 	if code, path := codeAndPath(err); code != "invalid-secret" || path != "$.key" {
 		t.Errorf("secret: %v", err)
 	}
-	// Deep, acyclic.
-	var deep haus.Value = haus.Array{}
-	for range 300 {
-		r, _ := haus.NewRecord(haus.Field{Key: "name", Value: haus.String("n")}, haus.Field{Key: "children", Value: haus.Array{deep}})
-		deep = r
-	}
-	if _, err := mustType(t, s, "Tree").Encode(deep); codeOfErr(err) != "nesting-too-deep" {
-		t.Errorf("deep: %v", err)
-	}
-	// Invalid UTF-8 can't be written.
-	bad, _ := haus.NewRecord(haus.Field{Key: "name", Value: haus.String("\xff")}, haus.Field{Key: "children", Value: haus.Array{}})
-	if _, err := mustType(t, s, "Tree").Encode(bad); codeOfErr(err) != "cannot-encode" {
-		t.Errorf("utf-8: %v", err)
+	_, err = box.Encode(boxed)
+	if code, path := codeAndPath(err); code != "cannot-encode" || path != "$.key" || strings.Contains(err.Error(), `"n"`) {
+		t.Errorf("secret without the option: %v", err)
 	}
 }
 
@@ -358,10 +327,10 @@ func TestEncodeCycles(t *testing.T) {
 func TestSecretErrors(t *testing.T) {
 	s := mustSchema(t, "type Vault = { keys: Secret (Map Int), raw: Secret Any }")
 	vault := mustType(t, s, "Vault")
-	leaky, _ := haus.NewRecord(haus.Field{Key: "keys", Value: parse(t, "{}")},
-		haus.Field{Key: "raw", Value: haus.Array{haus.String("sk-live-123 hunter2")}})
+	leaky := haus.Must(haus.NewRecord(haus.Field{Key: "keys", Value: parse(t, "{}")},
+		haus.Field{Key: "raw", Value: haus.Must(haus.NewArray(haus.Must(haus.NewString("sk-live-123 hunter2"))))}))
 	for _, v := range []haus.Value{parse(t, `{ keys: { "sk-live-123": "hunter2" }, raw: 1 }`), leaky} {
-		_, err := vault.DecodeWith(v, schema.DecodeOptions{Limits: haus.Limits{MaxStringLength: 10}})
+		_, err := vault.Decode(v, schema.WithLimits(haus.Limits{MaxStringLength: 10}))
 		code, path := codeAndPath(err)
 		j, _ := json.Marshal(err)
 		if code != "invalid-secret" || strings.Contains(err.Error(), "sk-live") || strings.Contains(err.Error(), "hunter2") ||
@@ -396,8 +365,74 @@ func TestSecretErrors(t *testing.T) {
 	}
 }
 
+// A decoded value hides its secrets (spec §15): printed, logged and
+// converted to JSON they are <redacted>; it gives a haus value only when it
+// holds none, or when the program reveals them; encoding refuses them
+// without RevealSecrets.
+func TestDecodedHidesSecrets(t *testing.T) {
+	s := mustSchema(t, "type Login = { user: String, key: Secret String, vault: Map (Secret Int), t?: T }\n"+
+		"type T = < Box { pin: Secret Int } >")
+	login := mustType(t, s, "Login")
+	d, err := login.Decode(parse(t, `{ user: "ada", key: "sk-123", vault: { "a b": 1234 }, t: Box { pin: 9876 } }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("x", "login", d)
+	j, _ := json.Marshal(map[string]any{"login": d})
+	want := `{user:"ada",key:<redacted>,vault:{"a b":<redacted>},t:Box{pin:<redacted>}}`
+	if d.String() != want {
+		t.Errorf("shown as %s", d)
+	}
+	for _, shown := range []string{fmt.Sprintf("%v %+v %#v %s", d, d, d, d), buf.String(), string(j)} {
+		if strings.Contains(shown, "sk-123") || strings.Contains(shown, "1234") || strings.Contains(shown, "9876") {
+			t.Errorf("shown: %s", shown)
+		}
+	}
+	if _, ok := d.Value(); ok || !d.HasSecrets() {
+		t.Error("a value with secrets gives a value")
+	}
+	if got := strings.Join(d.Secrets(), " "); got != `$.key $.vault["a b"] $.t.pin` {
+		t.Errorf("secrets at %s", got)
+	}
+	if got := haus.Canonical(d.Reveal()); got != `{key:"sk-123",t:Box{pin:9876},user:"ada",vault:{"a b":1234}}` {
+		t.Errorf("revealed: %s", got)
+	}
+	// Encoding and writing refuse a secret unless the program reveals them.
+	if _, err := login.Encode(d.Reveal()); !isAt(err, haus.CodeCannotEncode, "$.key") || strings.Contains(err.Error(), "sk-123") {
+		t.Errorf("encode: %v", err)
+	}
+	if _, err := login.ToJSON(d.Reveal()); !isAt(err, haus.CodeCannotEncode, "$.key") {
+		t.Errorf("to JSON: %v", err)
+	}
+	for _, l := range []haus.Layout{haus.Pretty, haus.Compact, haus.Minimised} {
+		if _, err := login.Format(d.Reveal(), l.Options()); !isAt(err, haus.CodeCannotEncode, "$.key") {
+			t.Errorf("format %s: %v", l, err)
+		}
+		text, err := login.Format(d.Reveal(), l.Options(), schema.RevealSecrets())
+		if err != nil || !strings.Contains(string(text), "sk-123") {
+			t.Errorf("format %s, revealed: %s %v", l, text, err)
+		}
+	}
+	if j, err := login.ToJSON(d.Reveal(), schema.RevealSecrets()); err != nil || !strings.Contains(string(j), `"key":"sk-123"`) {
+		t.Errorf("to JSON, revealed: %s %v", j, err)
+	}
+	// A value without secrets, of a type with some, needs no option.
+	plain, err := login.Decode(parse(t, `{ user: "ada", key: "k", vault: {} }`))
+	if err != nil || !plain.HasSecrets() {
+		t.Fatal(err)
+	}
+	none, err := mustSchema(t, "type V = Map (Secret Int)").Decode("V", parse(t, "{}"))
+	if v, ok := none.Value(); err != nil || !ok || haus.Canonical(v) != "{}" {
+		t.Errorf("no secret inside: %v %v", none, err)
+	}
+	if _, err := mustSchema(t, "type V = Map (Secret Int)").Decode("V", parse(t, "{}")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestCodecs(t *testing.T) {
-	s := mustSchema(t, "import std/time (Instant)\ntype At = Instant\ntype Even = Int\ntype Pair = { a: Even, at: At }")
+	text := "import std/time (Instant)\ntype At = Instant\ntype Even = Int\ntype Pair = { a: Even, at: At }"
 	even := schema.NewCodec("Even", func(v haus.Value) (int64, error) {
 		n, _ := v.(haus.Number).BigInt()
 		if n.Bit(0) != 0 {
@@ -405,33 +440,40 @@ func TestCodecs(t *testing.T) {
 		}
 		return n.Int64(), nil
 	}, func(n int64) (haus.Value, error) { return haus.NumberFromInt(n), nil })
-	codecs, err := schema.NewCodecs(even)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := mustSchema(t, text, schema.WithCodec(even, schema.InstantTime))
 	pair := mustType(t, s, "Pair")
-	opts := schema.DecodeOptions{Codecs: codecs}
-	if _, err := pair.DecodeWith(parse(t, `{ a: 2, at: Instant("2026-11-13T10:00:00Z") }`), opts); err != nil {
+	if _, err := pair.Decode(parse(t, `{ a: 2, at: Instant("2026-11-13T10:00:00Z") }`)); err != nil {
 		t.Errorf("even: %v", err)
 	}
-	_, err = pair.DecodeWith(parse(t, `{ a: 3, at: Instant("2026-11-13T10:00:00Z") }`), opts)
+	_, err := pair.Decode(parse(t, `{ a: 3, at: Instant("2026-11-13T10:00:00Z") }`))
 	if code, path := codeAndPath(err); code != "codec-rejected" || path != "$.a" {
 		t.Errorf("odd: %v", err)
 	}
+	// Encoding a value the codec rejects is cannot-encode (spec §13.4).
+	_, err = pair.Encode(parse(t, `{ a: 3, at: Instant("2026-11-13T10:00:00Z") }`))
+	if code, path := codeAndPath(err); code != "cannot-encode" || path != "$.a" {
+		t.Errorf("odd, encoded: %v", err)
+	}
 	// Without codecs, 3 is an Int.
-	if _, err := pair.Decode(parse(t, `{ a: 3, at: Instant("2026-11-13T10:00:00Z") }`)); err != nil {
+	if _, err := mustType(t, mustSchema(t, text), "Pair").Decode(parse(t, `{ a: 3, at: Instant("2026-11-13T10:00:00Z") }`)); err != nil {
 		t.Errorf("no codecs: %v", err)
 	}
 	at := mustType(t, s, "At")
-	tm, err := schema.DecodeAs[time.Time](at, parse(t, `Instant("2026-11-13T10:00:00.250+01:00")`), schema.InstantTime)
+	tm, err := schema.DecodeAs[time.Time](at, parse(t, `Instant("2026-11-13T10:00:00.250+01:00")`))
 	if err != nil || !tm.Equal(time.Date(2026, 11, 13, 9, 0, 0, 250e6, time.UTC)) {
 		t.Errorf("InstantTime: %v %v", tm, err)
 	}
-	v, err := schema.EncodeFrom(at, tm, schema.InstantTime)
+	v, err := schema.EncodeFrom(at, tm)
 	if err != nil || canonical(t, v) != `Instant("2026-11-13T10:00:00.25+01:00")` {
 		t.Errorf("InstantTime encode: %v %v", v, err)
 	}
-	if _, err := schema.NewCodecs(even, even); err == nil {
+	if _, err := schema.DecodeAs[time.Time](at, parse(t, `Instant("2026-11-13T10:00:00Z")`)); err != nil {
+		t.Error(err)
+	}
+	if _, err := schema.DecodeAs[time.Time](mustType(t, mustSchema(t, text), "At"), parse(t, `Instant("2026-11-13T10:00:00Z")`)); err == nil {
+		t.Error("DecodeAs without a codec")
+	}
+	if _, err := schema.Parse([]byte(text), schema.WithCodec(even, even)); err == nil {
 		t.Error("two codecs for one type")
 	}
 }
@@ -443,7 +485,7 @@ func TestRelativeImports(t *testing.T) {
 	write(t, filepath.Join(dir, "app.schema.haus"), "import ./billing/common (Iban)\nimport ./shared (Address)\ntype Root = { iban: Iban, to: Address }")
 	write(t, filepath.Join(dir, "billing", "common.schema.haus"), "import ../shared (Address)\ntype Iban = { number: String, holder: Address }")
 	write(t, filepath.Join(dir, "shared.schema.haus"), "type Address = { city: String }")
-	s, err := schema.Load(filepath.Join(dir, "app.schema.haus"), schema.Options{})
+	s, err := schema.Load(filepath.Join(dir, "app.schema.haus"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,23 +499,66 @@ func TestRelativeImports(t *testing.T) {
 	if _, err := s.Decode("Root", parse(t, `{ iban: { number: "DE", holder: { city: "Berlin" } }, to: { city: "Paris" } }`)); err != nil {
 		t.Error(err)
 	}
+	// Read once, compiled with no file read: the files can change in between.
+	sources, err := schema.ReadSources(filepath.Join(dir, "app.schema.haus"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	write(t, filepath.Join(dir, "shared.schema.haus"), "type Address = { city: Strin }")
-	_, err = schema.Load(filepath.Join(dir, "app.schema.haus"), schema.Options{})
+	if _, err := schema.Compile(sources); err != nil {
+		t.Errorf("compiled from what was read: %v", err)
+	}
+	_, err = schema.Load(filepath.Join(dir, "app.schema.haus"))
 	var e *haus.Error
 	if !asError(err, &e) || e.Code != "unknown-type" || e.Line != 1 || !strings.Contains(e.Message, "./billing/common (1:1): ../shared (1:24): unknown type Strin") {
 		t.Errorf("lifted error: %v", err)
 	}
 	write(t, filepath.Join(dir, "shared.schema.haus"), "import ./app (Root)\ntype Address = { city: String }")
-	if _, err = schema.Load(filepath.Join(dir, "app.schema.haus"), schema.Options{}); codeOfErr(err) != "import-cycle" {
+	if _, err = schema.Load(filepath.Join(dir, "app.schema.haus")); codeOfErr(err) != "import-cycle" {
 		t.Errorf("cycle: %v", err)
 	}
-	if _, err := schema.Load(filepath.Join(dir, "missing.schema.haus"), schema.Options{}); codeOfErr(err) != "import-not-found" {
+	if _, err := schema.Load(filepath.Join(dir, "missing.schema.haus")); codeOfErr(err) != "import-not-found" {
 		t.Errorf("missing root: %v", err)
 	}
 	big := filepath.Join(dir, "big.schema.haus")
 	write(t, big, "type A = Int\n"+strings.Repeat("// padding\n", 100_000))
-	if _, err := schema.Load(big, schema.Options{}); codeOfErr(err) != "file-too-large" {
+	if _, err := schema.Load(big); codeOfErr(err) != "file-too-large" {
 		t.Errorf("big: %v", err)
+	}
+}
+
+// Sources made from plain data (spec/packages.md §2): relative imports
+// resolve among the files given, never above the root.
+func TestSourcesFromData(t *testing.T) {
+	files := map[string][]byte{
+		"app.schema.haus":            []byte("import ./billing/common (Iban)\ntype Root = { iban: Iban }"),
+		"billing/common.schema.haus": []byte("import ../shared (Address)\ntype Iban = { number: String, holder: Address }"),
+		"shared.schema.haus":         []byte("type Address = { city: String }"),
+		"up.schema.haus":             []byte("import ../x (X)\ntype Y = X"),
+		"missing.schema.haus":        []byte("import ./nope (X)\ntype Y = X"),
+	}
+	sources, err := schema.NewSources("app.schema.haus", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := schema.Compile(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decode("Root", parse(t, `{ iban: { number: "DE", holder: { city: "Berlin" } } }`)); err != nil {
+		t.Error(err)
+	}
+	for entry, code := range map[string]haus.ErrorCode{"up.schema.haus": haus.CodeImportOutsideRoot, "missing.schema.haus": haus.CodeImportNotFound} {
+		sources, err := schema.NewSources(entry, files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := schema.Compile(sources); codeOfErr(err) != string(code) {
+			t.Errorf("%s: %v", entry, err)
+		}
+	}
+	if _, err := schema.NewSources("app.schema.haus", map[string][]byte{"../x.schema.haus": nil}); err == nil {
+		t.Error("a path above the root")
 	}
 }
 
@@ -487,23 +572,18 @@ func TestTooManyFiles(t *testing.T) {
 		}
 		write(t, filepath.Join(dir, fmt.Sprintf("f%d.schema.haus", i)), text)
 	}
-	if _, err := schema.Load(filepath.Join(dir, "f0.schema.haus"), schema.Options{}); codeOfErr(err) != "too-many-files" {
+	if _, err := schema.Load(filepath.Join(dir, "f0.schema.haus")); codeOfErr(err) != "too-many-files" {
 		t.Errorf("got %v", err)
 	}
 }
 
-// Decoding shares what it keeps of the input, and builds only what changes.
+// Decoding gives the value an encoder writes back.
 func TestDecodeKeepsInput(t *testing.T) {
 	s := mustSchema(t, "type R = { a: Array String, b: Int, c?: Float64 }")
 	v := parse(t, `{ a: ["x", "y"], b: -0, c: 0.10, d: 1 }`)
 	out, err := mustType(t, s, "R").Decode(v)
-	if err != nil || canonical(t, out) != `{a:["x","y"],b:0,c:0.1}` {
+	if err != nil || out.String() != `{a:["x","y"],b:0,c:0.1}` {
 		t.Fatalf("%v %v", out, err)
-	}
-	in, _ := v.(haus.Record).Get("a")
-	got, _ := out.(haus.Record).Get("a")
-	if &in.(haus.Array)[0] != &got.(haus.Array)[0] {
-		t.Error("an unchanged array is copied")
 	}
 }
 
@@ -540,7 +620,7 @@ func TestGrowingInstances(t *testing.T) {
 		{"type G a b = < X (G a (Array b)) | E >", 1, 19, "G passes its parameter b to itself inside a bigger type" + grow},
 	} {
 		start := time.Now()
-		_, err := schema.Parse([]byte(c.schema), schema.Options{})
+		_, err := schema.Parse([]byte(c.schema))
 		if d := time.Since(start); d > time.Second {
 			t.Errorf("took %v", d)
 		}
@@ -608,7 +688,7 @@ func TestDeeplyNestedArguments(t *testing.T) {
 	nested := "type P a b = { l: a, r: b }\ntype Root = " + strings.Repeat("P (", 30) + "P Int Int" + strings.Repeat(") Int", 30)
 	for _, text := range []string{"type P a b = { l: a, r: b }\n" + chain("P a a"), chain("{ l: a, r: a }"), chain("< L a | R a >"), nested} {
 		start := time.Now()
-		s, err := schema.Parse([]byte(text), schema.Options{})
+		s, err := schema.Parse([]byte(text))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -624,7 +704,7 @@ func TestDeeplyNestedArguments(t *testing.T) {
 // A '~' after a file path is a syntax error at the '~' (grammar path), as
 // in the reference.
 func TestTildeInFilePath(t *testing.T) {
-	_, err := schema.Parse([]byte("import ./a~b (A)\ntype B = A"), schema.Options{})
+	_, err := schema.Parse([]byte("import ./a~b (A)\ntype B = A"))
 	var e *haus.Error
 	if !asError(err, &e) || e.Code != haus.CodeSchemaSyntax || e.Line != 1 || e.Column != 11 {
 		t.Errorf("got %v", err)
@@ -648,43 +728,34 @@ func TestTypedNotOneValue(t *testing.T) {
 	}
 }
 
-// sharedTree is n levels of [x, x] around [], which encodes and decodes
-// 2^(n+1)−1 values with the type Tree.
+// sharedTree is n levels of [x, x] around [], whose size is 2^(n+1)−1.
 func sharedTree(n int) haus.Value {
-	v := haus.Value(haus.Array{})
+	v := haus.Value(haus.Must(haus.NewArray()))
 	for range n {
-		v = haus.Array{v, v}
+		v = haus.Must(haus.NewArray(v, v))
 	}
 	return v
 }
 
-// TestTooManyNodesPlace: too-many-nodes from encoding or decoding a value
-// built in code is at $, the value given, wherever the walk is, and at $[i]
-// for the i-th value of a stream (spec §7, §15).
+// TestTooManyNodesPlace: too-many-nodes from encoding a value whose parts
+// share each other, over the encoder's node limit, is at $, the value
+// given, and at $[i] for the i-th value of a stream; decoding never raises
+// it (spec §7, §15).
 func TestTooManyNodesPlace(t *testing.T) {
 	s := mustSchema(t, "type Tree = Array Tree\ntype Root = { a: { b: Tree } }\ntype Trees = Stream Tree")
-	inner, err := haus.NewRecord(haus.Field{Key: "b", Value: sharedTree(10)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := haus.NewRecord(haus.Field{Key: "a", Value: inner})
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts := schema.DecodeOptions{Limits: haus.Limits{MaxNodes: 100}}
+	inner := haus.Must(haus.NewRecord(haus.Field{Key: "b", Value: sharedTree(10)}))
+	root := haus.Must(haus.NewRecord(haus.Field{Key: "a", Value: inner}))
+	lim := schema.WithLimits(haus.Limits{MaxNodes: 100})
 	r := mustType(t, s, "Root")
-	if _, err := r.DecodeWith(root, opts); !isAt(err, haus.CodeTooManyNodes, "$") {
-		t.Errorf("DecodeWith: %v", err)
+	if _, err := r.Decode(root, lim); err != nil {
+		t.Errorf("Decode: %v", err)
 	}
-	if _, err := r.EncodeWith(root, opts); !isAt(err, haus.CodeTooManyNodes, "$") {
-		t.Errorf("EncodeWith: %v", err)
-	}
-	if testing.Short() {
-		return // the default node limit takes a while to reach
+	if _, err := r.Encode(root, lim); !isAt(err, haus.CodeTooManyNodes, "$") {
+		t.Errorf("Encode: %v", err)
 	}
 	trees := mustType(t, s, "Trees")
-	if _, err := trees.DecodeAll([]haus.Value{haus.Array{}, sharedTree(26)}); !isAt(err, haus.CodeTooManyNodes, "$[1]") {
-		t.Errorf("DecodeAll: %v", err)
+	if _, err := trees.ToJSONLines([]haus.Value{sharedTree(1), sharedTree(10)}, lim); !isAt(err, haus.CodeTooManyNodes, "$[1]") {
+		t.Errorf("ToJSONLines: %v", err)
 	}
 }
 

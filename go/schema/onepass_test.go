@@ -36,16 +36,20 @@ func checkFormat(t *testing.T, label string, ty schema.Type, v haus.Value) {
 	t.Helper()
 	for _, lim := range onePassLimits {
 		for _, layout := range []haus.Layout{haus.Minimised, haus.Compact, haus.Pretty} {
-			opts := withLayout(layout)
-			opts.Limits = lim
-			var want []byte
-			enc, werr := ty.EncodeWith(v, schema.DecodeOptions{Limits: lim})
-			if werr == nil {
-				want, werr = haus.FormatValue(enc, opts)
-			}
-			got, err := ty.Format(v, opts)
-			if !bytes.Equal(got, want) || !sameError(err, werr) {
-				t.Fatalf("%s: Format (%s, %+v) gives %q (%v), Encode and FormatValue %q (%v)", label, layout, lim, got, err, want, werr)
+			for _, reveal := range []bool{false, true} {
+				opts := []schema.ValueOption{schema.WithLimits(lim)}
+				if reveal {
+					opts = append(opts, schema.RevealSecrets())
+				}
+				var want []byte
+				enc, werr := ty.Encode(v, opts...)
+				if werr == nil {
+					want = haus.FormatValue(enc, withLayout(layout))
+				}
+				got, err := ty.Format(v, withLayout(layout), opts...)
+				if !bytes.Equal(got, want) || !sameError(err, werr) {
+					t.Fatalf("%s: Format (%s, %+v, reveal %v) gives %q (%v), Encode and FormatValue %q (%v)", label, layout, lim, reveal, got, err, want, werr)
+				}
 			}
 		}
 	}
@@ -56,14 +60,14 @@ func checkFormat(t *testing.T, label string, ty schema.Type, v haus.Value) {
 func checkParse(t *testing.T, label string, ty schema.Type, src []byte) {
 	t.Helper()
 	for _, lim := range onePassLimits {
-		opts := schema.DecodeOptions{Limits: lim}
-		var want haus.Value
+		opts := schema.WithLimits(lim)
+		var want schema.Decoded
 		v, werr := haus.ParseWith(src, lim)
 		if werr == nil {
-			want, werr = ty.DecodeWith(v, opts)
+			want, werr = ty.Decode(v, opts)
 		}
-		got, err := ty.ParseWith(src, opts)
-		if !sameError(err, werr) || err == nil && !haus.Equals(revealed(got), revealed(want)) {
+		got, err := ty.Parse(src, opts)
+		if !sameError(err, werr) || err == nil && (!haus.Equals(revealed(got), revealed(want)) || got.String() != want.String()) {
 			t.Fatalf("%s: Parse (%+v) of %q gives %v (%v), Parse and Decode %v (%v)", label, lim, src, got, err, want, werr)
 		}
 	}
@@ -75,12 +79,10 @@ func checkOnePass(t *testing.T, label string, ty schema.Type, v haus.Value) {
 	t.Helper()
 	checkFormat(t, label, ty, v)
 	for _, layout := range []haus.Layout{haus.Minimised, haus.Pretty} {
-		if text, err := haus.FormatValue(v, withLayout(layout)); err == nil {
-			checkParse(t, label, ty, text)
-		}
+		checkParse(t, label, ty, haus.FormatValue(v, withLayout(layout)))
 	}
 	if out, err := ty.Decode(v); err == nil {
-		checkFormat(t, label+" (decoded)", ty, out)
+		checkFormat(t, label+" (decoded)", ty, out.Reveal())
 	}
 }
 
@@ -107,7 +109,7 @@ func TestOnePassSuite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := schema.Parse(src, schema.Options{})
+		s, err := schema.Parse(src)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,30 +127,21 @@ func TestOnePassSuite(t *testing.T) {
 	t.Logf("one pass: %d values and types", count)
 }
 
-// TestFormatOptions: Type.Format takes an indent and width of 0 literally,
-// and rejects a negative one with haus.ErrInvalidOptions, without a code,
-// before it looks at the value (here one the type rejects).
+// TestFormatOptions: Type.Format takes an indent and width of 0 literally;
+// negative ones are refused when the options are made.
 func TestFormatOptions(t *testing.T) {
-	s, err := schema.Parse([]byte(`type P = { a: Array Int }`), schema.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := mustSchema(t, `type P = { a: Array Int }`)
 	ty, _ := s.Type("P")
 	v, _ := haus.Parse([]byte(`{ a: [1, 2] }`))
 	got, err := ty.Format(v, haus.FormatOptions{})
 	if want := "{\na: [\n1,\n2,\n],\n}\n"; err != nil || string(got) != want {
 		t.Errorf("zero options: %q, %v; want %q", got, err, want)
 	}
-	for _, o := range []haus.FormatOptions{{Indent: -1, Width: 80}, {Indent: 2, Width: -1}} {
-		for _, l := range []haus.Layout{haus.Pretty, haus.Compact, haus.Minimised} {
-			o.Layout = l
-			for _, v := range []haus.Value{v, haus.String("not a record")} {
-				_, err := ty.Format(v, o)
-				var e *haus.Error
-				if !errors.Is(err, haus.ErrInvalidOptions) || errors.As(err, &e) {
-					t.Errorf("%+v: %v, want ErrInvalidOptions without a code", o, err)
-				}
-			}
+	for _, o := range [][2]int{{-1, 80}, {2, -1}} {
+		_, err := haus.NewFormatOptions(haus.Pretty, o[0], o[1])
+		var e *haus.Error
+		if !errors.Is(err, haus.ErrInvalidOptions) || errors.As(err, &e) {
+			t.Errorf("%v: %v, want ErrInvalidOptions without a code", o, err)
 		}
 	}
 }
@@ -159,7 +152,7 @@ func TestFormatOptions(t *testing.T) {
 func FuzzOnePass(f *testing.F) {
 	var types []schema.Type
 	seedSchemas(f, func(src string) {
-		if s, err := schema.Parse([]byte(src), schema.Options{}); err == nil {
+		if s, err := schema.Parse([]byte(src)); err == nil {
 			types = append(types, typesOf(s)...)
 		}
 	})
@@ -168,11 +161,9 @@ func FuzzOnePass(f *testing.F) {
 		b, _ := os.ReadFile(file)
 		values, _ := haus.ParseAll(b)
 		for _, v := range values {
-			r := v.(haus.Variant).Args[0].(haus.Record)
+			r := v.(haus.Variant).Arg(0).(haus.Record)
 			if in, ok := r.Get("input"); ok {
-				if text, err := haus.FormatValue(in, haus.FormatOptions{Layout: haus.Minimised}); err == nil {
-					f.Add(text)
-				}
+				f.Add(haus.FormatValue(in, haus.Minimised.Options()))
 			}
 		}
 	}

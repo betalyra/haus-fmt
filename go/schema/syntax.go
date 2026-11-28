@@ -889,7 +889,7 @@ func (p *parser) stringLit() (string, *synErr) {
 	}
 	str, _ := v.(haus.String)
 	p.pos = i + 1
-	return string(str), p.ws()
+	return str.String(), p.ws()
 }
 
 func (p *parser) variant(closed bool) (*ty, *synErr) {
@@ -1173,7 +1173,7 @@ func deprecation(attrs []attribute) (string, bool) {
 			return "", true
 		case 1:
 			if s, ok := a.args[0].(haus.String); ok {
-				return string(s), true
+				return s.String(), true
 			}
 		}
 		return "", false

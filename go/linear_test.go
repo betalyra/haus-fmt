@@ -130,11 +130,10 @@ func TestWriteIsLinear(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
 	}
-	deep := Limits{MaxDepth: MaxSupportedDepth}
 	record := func(n int) Value {
 		fields := make([]Field, n)
 		for i := range fields {
-			fields[i] = Field{Key: fmt.Sprintf("key %d", i), Value: String("a\tb")}
+			fields[i] = Field{Key: fmt.Sprintf("key %d", i), Value: str("a\tb")}
 		}
 		r, err := NewRecord(fields...)
 		if err != nil {
@@ -142,10 +141,11 @@ func TestWriteIsLinear(t *testing.T) {
 		}
 		return r
 	}
+	// As deep as a value parsed with the largest depth limit can be.
 	nested := func(n int) Value {
 		var v Value = Array{}
 		for range n {
-			v = Variant{Tag: MustTag("Some"), Args: []Value{Array{v}}}
+			v = mkVariant("Some", []Value{mkArray([]Value{v})})
 		}
 		return v
 	}
@@ -163,14 +163,14 @@ func TestWriteIsLinear(t *testing.T) {
 		t.Run(layout.String()+"/deep nesting", func(t *testing.T) {
 			assertLinear(t, 1_000, func(n int) func() {
 				v := nested(n)
-				return func() { mustFormat(t, v, withLimits(inLayout(layout), deep)) }
+				return func() { mustFormat(t, v, inLayout(layout)) }
 			})
 		})
 	}
 }
 
 func mustFormat(t *testing.T, v Value, opts FormatOptions) {
-	if _, err := FormatValue(v, opts); err != nil {
-		t.Fatal(err)
+	if len(FormatValue(v, opts)) == 0 {
+		t.Fatal("nothing written")
 	}
 }

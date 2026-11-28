@@ -49,9 +49,9 @@ func jsonDepth(mode jsonMode, lim Limits) int {
 }
 
 var (
-	jsonTrue  Value = Variant{Tag: Tag{name: "True"}}
-	jsonFalse Value = Variant{Tag: Tag{name: "False"}}
-	jsonNull  Value = Variant{Tag: Tag{name: "None"}}
+	jsonTrue  Value = mkVariant("True", nil)
+	jsonFalse Value = mkVariant("False", nil)
+	jsonNull  Value = mkVariant("None", nil)
 )
 
 // jsonReader reads one JSON text by recursive descent, over bytes.
@@ -127,7 +127,7 @@ func (r *jsonReader) value() (Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		return String(s), nil
+		return String{s}, nil
 	case c == '-' || isDigit(c):
 		return r.number()
 	case strings.HasPrefix(r.src[r.pos:], "true"):
@@ -161,7 +161,7 @@ func (r *jsonReader) object() (Value, error) {
 	if r.pos < len(r.src) && r.src[r.pos] == '}' {
 		r.pos++
 		r.depth--
-		return Record{}, nil
+		return mkRecord(nil, nil), nil
 	}
 	var fields []Field
 	var index map[string]struct{}
@@ -215,7 +215,7 @@ func (r *jsonReader) object() (Value, error) {
 		if r.pos < len(r.src) && r.src[r.pos] == '}' {
 			r.pos++
 			r.depth--
-			return recordOwned(fields), nil
+			return mkRecord(fields, nil), nil
 		}
 		return nil, r.syntax("',' or '}'", "expected ',' or '}'")
 	}
@@ -225,11 +225,11 @@ func (r *jsonReader) array() (Value, error) {
 	if err := r.enter(); err != nil {
 		return nil, err
 	}
-	items := Array{}
+	var items []Value
 	if r.pos < len(r.src) && r.src[r.pos] == ']' {
 		r.pos++
 		r.depth--
-		return items, nil
+		return mkArray(nil), nil
 	}
 	for {
 		v, err := r.value()
@@ -246,7 +246,7 @@ func (r *jsonReader) array() (Value, error) {
 		if r.pos < len(r.src) && r.src[r.pos] == ']' {
 			r.pos++
 			r.depth--
-			return items, nil
+			return mkArray(items), nil
 		}
 		return nil, r.syntax("',' or ']'", "expected ',' or ']'")
 	}
@@ -499,21 +499,21 @@ func appendU4(b []byte, r rune) []byte {
 }
 
 // appendSelfDescribing appends the self-describing form of v (§16.2),
-// without the envelope. v must be valid (see [CheckValue]).
+// without the envelope.
 func appendSelfDescribing(b []byte, v Value) []byte {
 	switch v := v.(type) {
 	case String:
-		return appendJSONString(b, string(v))
+		return appendJSONString(b, v.s)
 	case Number:
 		b = append(b, `{"_num":"`...)
 		b = append(b, v.String()...)
 		return append(b, `"}`...)
 	case Bytes:
 		b = append(b, `{"_bytes":"`...)
-		b = hex.AppendEncode(b, v)
+		b = appendHex(b, v.s)
 		return append(b, `"}`...)
 	case Array:
-		return appendSelfDescribingItems(b, v)
+		return appendSelfDescribingItems(b, v.items)
 	case Record:
 		b = append(b, `{"_rec":{`...)
 		for i, f := range v.fields {
@@ -527,10 +527,10 @@ func appendSelfDescribing(b []byte, v Value) []byte {
 		return append(b, "}}"...)
 	case Variant:
 		b = append(b, `{"_tag":`...)
-		b = appendJSONString(b, v.Tag.name)
-		if len(v.Args) > 0 {
+		b = appendJSONString(b, v.tag.name)
+		if len(v.args) > 0 {
 			b = append(b, `,"_args":`...)
-			b = appendSelfDescribingItems(b, v.Args)
+			b = appendSelfDescribingItems(b, v.args)
 		}
 		return append(b, '}')
 	}
@@ -601,7 +601,7 @@ func (s *selfDescribing) deeper(depth int) (int, error) {
 func (s *selfDescribing) value(j Value, depth int) (Value, error) {
 	switch j := j.(type) {
 	case String:
-		if len(j) > s.lim.MaxStringLength && utf8.RuneCountInString(string(j)) > s.lim.MaxStringLength {
+		if len(j.s) > s.lim.MaxStringLength && utf8.RuneCountInString(j.s) > s.lim.MaxStringLength {
 			return nil, s.fail(CodeStringTooLong, "a string longer than the limit of %d characters", s.lim.MaxStringLength)
 		}
 		return j, nil
@@ -610,15 +610,19 @@ func (s *selfDescribing) value(j Value, depth int) (Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		return s.items(j, d)
+		items, err := s.items(j.items, d)
+		if err != nil {
+			return nil, err
+		}
+		return mkArray(items), nil
 	case Record:
 		return s.object(j, depth)
 	}
 	return nil, s.fail(CodeHausJSONForm, "expected the self-describing form of a haus value, found %s", describeJSON(j))
 }
 
-func (s *selfDescribing) items(items []Value, depth int) (Array, error) {
-	out := make(Array, len(items))
+func (s *selfDescribing) items(items []Value, depth int) ([]Value, error) {
+	out := make([]Value, len(items))
 	for i, x := range items {
 		s.push(step{index: i})
 		v, err := s.value(x, depth)
@@ -641,34 +645,34 @@ func (s *selfDescribing) object(r Record, depth int) (Value, error) {
 	case len(f) == 1 && f[0].Key == "_num":
 		s.push(key("_num"))
 		text, ok := f[0].Value.(String)
-		if !ok || !isNormalized(string(text)) {
+		if !ok || !isNormalized(text.s) {
 			return nil, s.fail(CodeHausJSONNumber, "expected a normalized number literal in '_num', found %s", describeJSON(f[0].Value))
 		}
-		if code, msg := numberLimits(string(text), s.lim); code != "" {
+		if code, msg := numberLimits(text.s, s.lim); code != "" {
 			return nil, s.fail(code, "%s", msg)
 		}
 		s.pop()
-		return Number{lit: string(text)}, nil
+		return Number{lit: text.s}, nil
 	case len(f) == 1 && f[0].Key == "_bytes":
 		s.push(key("_bytes"))
 		digits, ok := f[0].Value.(String)
-		if !ok || len(digits)%2 != 0 || strings.IndexFunc(string(digits), func(c rune) bool {
+		if !ok || len(digits.s)%2 != 0 || strings.IndexFunc(digits.s, func(c rune) bool {
 			return (c < '0' || c > '9') && (c < 'a' || c > 'f')
 		}) >= 0 {
 			return nil, s.fail(CodeHausJSONBytes, "expected two lowercase hex digits per byte in '_bytes'")
 		}
-		if len(digits) > s.lim.MaxStringLength {
+		if len(digits.s) > s.lim.MaxStringLength {
 			return nil, s.fail(CodeStringTooLong, "a byte string longer than the limit of %d characters", s.lim.MaxStringLength)
 		}
-		b, _ := hex.DecodeString(string(digits))
+		b, _ := hex.DecodeString(digits.s)
 		s.pop()
-		return Bytes(b), nil
+		return Bytes{string(b)}, nil
 	case len(f) == 1 && f[0].Key == "_tag":
 		tag, err := s.tag(f[0].Value)
 		if err != nil {
 			return nil, err
 		}
-		return Variant{Tag: Tag{name: tag}}, nil
+		return mkVariant(tag, nil), nil
 	case len(f) == 2 && (f[0].Key == "_tag" && f[1].Key == "_args" || f[0].Key == "_args" && f[1].Key == "_tag"):
 		t, a := f[0].Value, f[1].Value
 		if f[0].Key == "_args" {
@@ -686,10 +690,11 @@ func (s *selfDescribing) object(r Record, depth int) (Value, error) {
 // variant reads the _args of tag.
 func (s *selfDescribing) variant(tag string, args Value, depth int) (Value, error) {
 	s.push(key("_args"))
-	items, ok := args.(Array)
-	if !ok || len(items) == 0 {
+	a, ok := args.(Array)
+	if !ok || len(a.items) == 0 {
 		return nil, s.fail(CodeHausJSONForm, "'_args' must be a non-empty array (a tag without arguments has no '_args')")
 	}
+	items := a.items
 	if r, ok := items[0].(Record); ok && len(items) == 1 && r.Len() == 1 && r.fields[0].Key == "_rec" {
 		// Tag { … } is one level, as in the parser.
 		s.push(step{index: 0})
@@ -699,7 +704,7 @@ func (s *selfDescribing) variant(tag string, args Value, depth int) (Value, erro
 		}
 		s.pop()
 		s.pop()
-		return Variant{Tag: Tag{name: tag}, Args: []Value{rec}}, nil
+		return mkVariant(tag, []Value{rec}), nil
 	}
 	d, err := s.deeper(depth)
 	if err != nil {
@@ -710,7 +715,7 @@ func (s *selfDescribing) variant(tag string, args Value, depth int) (Value, erro
 		return nil, err
 	}
 	s.pop()
-	return Variant{Tag: Tag{name: tag}, Args: out}, nil
+	return mkVariant(tag, out), nil
 }
 
 func (s *selfDescribing) record(fields Value, depth int) (Value, error) {
@@ -737,19 +742,19 @@ func (s *selfDescribing) record(fields Value, depth int) (Value, error) {
 		out[i] = Field{Key: f.Key, Value: v}
 	}
 	s.pop()
-	return recordOwned(out), nil
+	return mkRecord(out, nil), nil
 }
 
 // tag reads a '_tag'; its errors are at the variant, the object that holds it.
 func (s *selfDescribing) tag(j Value) (string, error) {
 	t, ok := j.(String)
-	if !ok || !isTag(string(t)) {
+	if !ok || !isTag(t.s) {
 		return "", s.fail(CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found %s", describeJSON(j))
 	}
-	if len(t) > s.lim.MaxStringLength {
+	if len(t.s) > s.lim.MaxStringLength {
 		return "", s.fail(CodeTagTooLong, "a tag longer than the limit of %d characters", s.lim.MaxStringLength)
 	}
-	return string(t), nil
+	return t.s, nil
 }
 
 // isNormalized reports whether text is a normalized number literal (spec
@@ -818,7 +823,7 @@ func numberLimits(text string, lim Limits) (code ErrorCode, msg string) {
 func describeJSON(j Value) string {
 	switch j := j.(type) {
 	case String:
-		return "the string " + quoteForMessage(string(j))
+		return "the string " + quoteForMessage(j.s)
 	case Number:
 		t := j.String()
 		if len(t) > 30 {
@@ -841,7 +846,7 @@ func describeJSON(j Value) string {
 		}
 		return "an object with " + strings.Join(names, ", ")
 	case Variant:
-		switch j.Tag.name {
+		switch j.tag.name {
 		case "True":
 			return "true"
 		case "False":
@@ -877,20 +882,18 @@ func ImportJSONWith(data []byte, limits Limits) (Value, error) {
 }
 
 // ToHausJSON writes v as self-describing JSON (spec §16.2), in its envelope:
-// {"_haus":1,"_value":…}, on one line without spaces. It checks v first, as
-// [CheckValue] does with the default limits. Strings are written as UTF-8,
-// with controls, DEL, C1 and bidi controls and U+2028 and U+2029 escaped.
-func ToHausJSON(v Value) ([]byte, error) { return AppendHausJSON(nil, v, Limits{}) }
+// {"_haus":1,"_value":…}, on one line without spaces. Strings are written as
+// UTF-8, with controls, DEL, C1 and bidi controls and U+2028 and U+2029
+// escaped. It is total, as the writers of haus text are (spec §11).
+func ToHausJSON(v Value) []byte { return AppendHausJSON(nil, v) }
 
 // AppendHausJSON appends the self-describing JSON of v in its envelope to
-// dst, checking v against limits first ([CheckValue]).
-func AppendHausJSON(dst []byte, v Value, limits Limits) ([]byte, error) {
-	if err := CheckValue(v, limits); err != nil {
-		return dst, err
-	}
+// dst. See [ToHausJSON].
+func AppendHausJSON(dst []byte, v Value) []byte {
+	mustBeValue(v)
 	dst = append(dst, `{"_haus":1,"_value":`...)
 	dst = appendSelfDescribing(dst, v)
-	return append(dst, '}'), nil
+	return append(dst, '}')
 }
 
 // FromHausJSON reads self-describing JSON (spec §16.2) with the default

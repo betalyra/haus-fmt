@@ -14,20 +14,20 @@ import (
 )
 
 func main() {
-	s, _ := schema.Load("thread.schema.haus", schema.Options{})
+	s, _ := schema.Load("thread.schema.haus")
 	root, _ := s.Type("Root")
 	text, _ := os.ReadFile("thread.haus")
-	v, _ := haus.Parse(text)
 
-	thread, err := root.Decode(v) // checked against its schema
+	thread, err := root.Parse(text) // checked against its schema
 	if err != nil {
 		log.Fatal(err) // $.replies[0].likes: expected Int, found the string "lots" [type-mismatch]
 	}
 
-	c := thread.(haus.Variant).Args[0].(haus.Record)
+	v, _ := thread.Value() // a value, as it holds no secret
+	c, _ := v.(haus.Variant).Payload()
 	author, _ := c.Get("author")   // String        → haus.String
 	likes, _ := c.Get("likes")     // Int           → haus.Number, exact
 	replies, _ := c.Get("replies") // Array Comment → haus.Array
 
-	fmt.Println(author, likes, len(replies.(haus.Array))) // ada 0 1
+	fmt.Println(author, likes, replies.(haus.Array).Len()) // ada 0 1
 }

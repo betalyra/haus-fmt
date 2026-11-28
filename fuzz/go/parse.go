@@ -15,11 +15,11 @@ package main
 //   - --write STYLE [--indent N] [--width N]: `ok {"values": [...], "file":
 //     ...}`, each value written alone by haus.FormatValue (without the line
 //     break after it) and all of them by haus.FormatValues, as JSON strings;
-//     an encoding error is `err 0 0 <code> <reason>`.
+//     the writers can't fail for a value that exists (spec §11).
 //
 // With --format or --write, `--stream` anywhere before DIR says the file is a
-// stream (spec §11, FormatOptions.Stream): a comma after a single value too,
-// in the output of --format and in --write's "file".
+// stream (spec §11, FormatOptions.WithStream): a comma after a single value
+// too, in the output of --format and in --write's "file".
 
 import (
 	"bufio"
@@ -74,54 +74,66 @@ func fileMode(flags []string) (func([]byte, int) string, error) {
 	case len(flags) == 1 && flags[0] == "--canonical":
 		return func(src []byte, _ int) string { return canonicalLine(haus.ParseAll(src)) }, nil
 	case len(flags) >= 2 && flags[0] == "--write":
-		opts, err := formatOptions(flags[1:])
+		opts, refused, err := formatOptions(flags[1:])
 		if err != nil {
 			return nil, err
 		}
-		return func(src []byte, _ int) string { return writeLine(src, opts) }, nil
+		return func(src []byte, _ int) string {
+			if refused != nil {
+				return syntaxLine(refused)
+			}
+			return writeLine(src, opts)
+		}, nil
 	case len(flags) >= 2 && flags[0] == "--format":
-		opts, err := formatOptions(flags[1:])
+		opts, refused, err := formatOptions(flags[1:])
 		if err != nil {
 			return nil, err
 		}
-		return func(src []byte, _ int) string { return formatLine(src, opts) }, nil
+		return func(src []byte, _ int) string {
+			if refused != nil {
+				return syntaxLine(refused)
+			}
+			return formatLine(src, opts)
+		}, nil
 	}
 	return nil, errors.New(usage)
 }
 
 // formatOptions reads `STYLE [--indent N] [--width N] [--stream]`, the
 // indent and width taken literally (0 included), 2 and 80 when not given;
-// `--stream`: the file is a stream (spec §11).
-func formatOptions(flags []string) (haus.FormatOptions, error) {
+// `--stream`: the file is a stream (spec §11). Options no layout takes (a
+// negative indent or width) are refused when they are made (refused, which
+// each case reports as the formatter did when it was given them).
+func formatOptions(flags []string) (opts haus.FormatOptions, refused, err error) {
 	layout, err := layoutOf(flags[0])
 	if err != nil {
-		return haus.FormatOptions{}, err
+		return opts, nil, err
 	}
-	opts := haus.DefaultFormatOptions()
-	opts.Layout = layout
+	indent, width, stream := 2, 80, false
 	for rest := flags[1:]; len(rest) > 0; {
 		if rest[0] == "--stream" {
-			opts.Stream = true
+			stream = true
 			rest = rest[1:]
 			continue
 		}
 		if len(rest) < 2 {
-			return opts, errors.New(usage)
+			return opts, nil, errors.New(usage)
 		}
 		v, err := strconv.Atoi(rest[1])
 		switch {
 		case err != nil:
-			return opts, errors.New(usage)
+			return opts, nil, errors.New(usage)
 		case rest[0] == "--indent":
-			opts.Indent = v
+			indent = v
 		case rest[0] == "--width":
-			opts.Width = v
+			width = v
 		default:
-			return opts, errors.New(usage)
+			return opts, nil, errors.New(usage)
 		}
 		rest = rest[2:]
 	}
-	return opts, nil
+	opts, refused = haus.NewFormatOptions(layout, indent, width)
+	return opts.WithStream(stream), refused, nil
 }
 
 func layoutOf(name string) (haus.Layout, error) {
@@ -140,13 +152,13 @@ func layoutOf(name string) (haus.Layout, error) {
 func suiteJSON(v haus.Value) any {
 	switch x := v.(type) {
 	case haus.String:
-		return string(x)
+		return x.String()
 	case haus.Number:
 		return map[string]any{"num": x.String()}
 	case haus.Bytes:
-		return map[string]any{"bytes": fmt.Sprintf("%x", []byte(x))}
+		return map[string]any{"bytes": fmt.Sprintf("%x", x.Bytes())}
 	case haus.Array:
-		return mapValues(x, suiteJSON)
+		return mapValues(x.Items(), suiteJSON)
 	case haus.Record:
 		rec := make(map[string]any, x.Len())
 		for k, f := range x.All() {
@@ -154,10 +166,10 @@ func suiteJSON(v haus.Value) any {
 		}
 		return map[string]any{"rec": rec}
 	case haus.Variant:
-		if len(x.Args) == 0 {
-			return map[string]any{"tag": x.Tag.String()}
+		if x.Len() == 0 {
+			return map[string]any{"tag": x.Tag().String()}
 		}
-		return map[string]any{"tag": x.Tag.String(), "args": mapValues(x.Args, suiteJSON)}
+		return map[string]any{"tag": x.Tag().String(), "args": mapValues(x.Args(), suiteJSON)}
 	}
 	panic(fmt.Sprintf("not a value: %T", v))
 }
@@ -203,11 +215,7 @@ func canonicalLine(vs []haus.Value, err error) string {
 	}
 	forms := make([]string, len(vs))
 	for i, v := range vs {
-		c, err := haus.Canonical(v)
-		if err != nil {
-			return syntaxLine(err)
-		}
-		forms[i] = c
+		forms[i] = haus.Canonical(v)
 	}
 	return "ok " + toJSON(forms)
 }
@@ -267,15 +275,7 @@ func writeLine(src []byte, opts haus.FormatOptions) string {
 	}
 	values := make([]string, len(vs))
 	for i, v := range vs {
-		b, err := haus.FormatValue(v, opts)
-		if err != nil {
-			return syntaxLine(err)
-		}
-		values[i] = string(bytes.TrimSuffix(b, []byte("\n")))
+		values[i] = string(bytes.TrimSuffix(haus.FormatValue(v, opts), []byte("\n")))
 	}
-	file, err := haus.FormatValues(vs, opts)
-	if err != nil {
-		return syntaxLine(err)
-	}
-	return "ok " + toJSON(map[string]any{"values": values, "file": string(file)})
+	return "ok " + toJSON(map[string]any{"values": values, "file": string(haus.FormatValues(vs, opts))})
 }

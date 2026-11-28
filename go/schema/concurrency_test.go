@@ -43,9 +43,9 @@ var concurrentBad = []string{
 
 var concurrentLayouts = []haus.Layout{haus.Pretty, haus.Compact, haus.Minimised}
 
-// concurrentRun does every operation once with the shared schema s,
-// codecs and inputs, and returns what each gave, in order.
-func concurrentRun(s *schema.Schema, codecs *schema.Codecs) []string {
+// concurrentRun does every operation once with the shared schemas and
+// inputs, and returns what each gave, in order.
+func concurrentRun(s, withCodecs *schema.Schema) []string {
 	var out []string
 	add := func(label string, b any, err error) {
 		out = append(out, fmt.Sprintf("%s: %v | %v", label, b, err))
@@ -53,20 +53,23 @@ func concurrentRun(s *schema.Schema, codecs *schema.Codecs) []string {
 	addText := func(label string) func([]byte, error) {
 		return func(b []byte, err error) { add(label, string(b), err) }
 	}
+	reveal := schema.RevealSecrets()
 
 	order, err := s.Type("Order")
 	add("type", order.Name(), err)
 	orders, err := s.Type("Orders")
 	add("stream type", orders.IsStream(), err)
 	add("type id", order.ID(), nil)
+	coded, err := withCodecs.Type("Order")
+	add("type with codecs", coded.Name(), err)
 
 	src := []byte(concurrentText)
 	vs, err := haus.ParseAll(src)
 	add("parse", len(vs), err)
 	for _, layout := range concurrentLayouts {
-		opts := haus.FormatOptions{Layout: layout, Width: 40}
+		opts := haus.Must(haus.NewFormatOptions(layout, 2, 40))
 		addText(fmt.Sprintf("format %d", layout))(haus.Format(src, opts))
-		addText(fmt.Sprintf("format values %d", layout))(haus.FormatValues(vs, opts))
+		add(fmt.Sprintf("format values %d", layout), string(haus.FormatValues(vs, opts)), nil)
 	}
 	hasComments, err := haus.HasComments(src)
 	add("has comments", hasComments, err)
@@ -74,50 +77,49 @@ func concurrentRun(s *schema.Schema, codecs *schema.Codecs) []string {
 	// The stream reader, over a reader of its own and the shared bytes.
 	reader := haus.NewStreamReader(bytes.NewReader(src), haus.StreamOptions{})
 	for v, err := range reader.All() {
-		c, cerr := haus.Canonical(v)
-		add("stream", c, err)
-		add("stream canonical", c, cerr)
+		add("stream", canonicalOf(v), err)
 	}
 
 	for i, v := range vs {
-		c, err := haus.Canonical(v)
-		add("canonical", c, err)
-		h, err := haus.Hash(v)
-		add("hash", h, err)
+		add("canonical", haus.Canonical(v), nil)
+		add("hash", haus.Hash(v), nil)
 		add("equals", haus.Equals(v, vs[0]), nil)
-		sign, err := haus.Compare(v, vs[len(vs)-1-i])
-		add("compare", sign, err)
+		add("compare", haus.Compare(v, vs[len(vs)-1-i]), nil)
 		add("check", nil, haus.CheckValue(v, haus.Limits{MaxDepth: 3}))
-		j, err := haus.ToHausJSON(v)
-		addText("to haus json")(j, err)
+		j := haus.ToHausJSON(v)
+		add("to haus json", string(j), nil)
 		back, err := haus.FromHausJSON(j)
 		add("from haus json", haus.Equals(back, v), err)
 
 		decoded, err := order.Decode(v)
-		add("decode", canonicalOf(decoded), err)
-		encoded, err := order.Encode(decoded)
+		add("decode", decoded, err)
+		encoded, err := order.Encode(decoded.Reveal(), reveal)
 		add("encode", canonicalOf(encoded), err)
-		withCodecs, err := order.DecodeWith(v, schema.DecodeOptions{Codecs: codecs})
-		add("decode with codecs", canonicalOf(withCodecs), err)
+		_, err = order.Encode(decoded.Reveal())
+		add("encode without revealing", nil, err)
+		withCodec, err := coded.Decode(v)
+		add("decode with codecs", withCodec, err)
 		placed, _ := v.(haus.Record).Get("placed")
-		at, err := schema.DecodeAs[time.Time](instantType, placed, schema.InstantTime)
+		at, err := schema.DecodeAs[time.Time](instantType, placed)
 		add("decode as", at.UTC().Format(time.RFC3339), err)
-		back2, err := schema.EncodeFrom(instantType, at, schema.InstantTime)
+		back2, err := schema.EncodeFrom(instantType, at)
 		add("encode from", canonicalOf(back2), err)
 		for _, layout := range concurrentLayouts {
-			addText(fmt.Sprintf("type format %d", layout))(order.Format(decoded, haus.FormatOptions{Layout: layout}))
+			addText(fmt.Sprintf("type format %d", layout))(order.Format(decoded.Reveal(), layout.Options(), reveal))
 		}
-		tj, err := order.ToJSON(decoded)
+		tj, err := order.ToJSON(decoded.Reveal(), reveal)
 		addText("to json")(tj, err)
 		fj, err := order.FromJSON(tj)
-		add("from json", canonicalOf(fj), err)
+		add("from json", fj, err)
 	}
 	all, err := orders.DecodeAll(vs)
 	add("decode all", len(all), err)
+	var revealed []haus.Value
 	for v, err := range orders.DecodeStream(bytes.NewReader(src), haus.StreamOptions{}) {
-		add("decode stream", canonicalOf(v), err)
+		add("decode stream", v, err)
+		revealed = append(revealed, v.Reveal())
 	}
-	lines, err := orders.ToJSONLines(all)
+	lines, err := orders.ToJSONLines(revealed, reveal)
 	addText("to json lines")(lines, err)
 	fromLines, err := orders.FromJSONLines(lines)
 	add("from json lines", len(fromLines), err)
@@ -126,7 +128,7 @@ func concurrentRun(s *schema.Schema, codecs *schema.Codecs) []string {
 	for _, bad := range concurrentBad {
 		text := []byte(bad)
 		v, err := order.Parse(text)
-		add("type parse bad", canonicalOf(v), err)
+		add("type parse bad", v, err)
 		_, err = haus.Parse(text)
 		add("parse bad", nil, err)
 		_, err = haus.Format(text, haus.FormatOptions{})
@@ -134,25 +136,25 @@ func concurrentRun(s *schema.Schema, codecs *schema.Codecs) []string {
 		add("check bad", s.CheckText("Order", text), nil)
 		if raw, err := haus.Parse(text); err == nil {
 			for _, layout := range concurrentLayouts {
-				addText(fmt.Sprintf("type format bad %d", layout))(order.Format(raw, haus.FormatOptions{Layout: layout}))
+				addText(fmt.Sprintf("type format bad %d", layout))(order.Format(raw, layout.Options(), reveal))
 			}
-			_, err = order.ToJSON(raw)
+			_, err = order.ToJSON(raw, reveal)
 			add("to json bad", nil, err)
 		}
 	}
 	// A typed parse, and one of a value deeper than a small limit allows.
 	first, _, _ := strings.Cut(strings.TrimPrefix(concurrentText, "// two orders\n"), "\n")
 	v, err := order.Parse([]byte(strings.TrimSuffix(first, ",")))
-	add("type parse", canonicalOf(v), err)
-	_, err = order.ParseWith([]byte(concurrentBad[0]), schema.DecodeOptions{Limits: haus.Limits{MaxDepth: 2}})
+	add("type parse", v, err)
+	_, err = order.Parse([]byte(concurrentBad[0]), schema.WithLimits(haus.Limits{MaxDepth: 2}))
 	add("type parse deep", nil, err)
 	return out
 }
 
 // instantType is std/time's Instant, the type of an order's placed field,
-// from a schema of its own.
+// from a schema of its own with the codec InstantTime.
 var instantType = func() schema.Type {
-	s, err := schema.Parse([]byte("import std/time (Instant)\ntype At = Instant"), schema.Options{})
+	s, err := schema.Parse([]byte("import std/time (Instant)\ntype At = Instant"), schema.WithCodec(schema.InstantTime))
 	if err != nil {
 		panic(err)
 	}
@@ -167,23 +169,13 @@ func canonicalOf(v haus.Value) string {
 	if v == nil {
 		return "<nil>"
 	}
-	c, err := haus.Canonical(v)
-	if err != nil {
-		return err.Error()
-	}
-	return c
+	return haus.Canonical(v)
 }
 
 func TestConcurrentUse(t *testing.T) {
-	s, err := schema.Parse([]byte(concurrentSchema), schema.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	codecs, err := schema.NewCodecs(schema.InstantTime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := concurrentRun(s, codecs)
+	s := mustSchema(t, concurrentSchema)
+	withCodecs := mustSchema(t, concurrentSchema, schema.WithCodec(schema.InstantTime))
+	want := concurrentRun(s, withCodecs)
 	const goroutines, rounds = 16, 8
 	var wg sync.WaitGroup
 	got := make([][]string, goroutines)
@@ -192,7 +184,7 @@ func TestConcurrentUse(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range rounds {
-				got[g] = concurrentRun(s, codecs)
+				got[g] = concurrentRun(s, withCodecs)
 				if !slices.Equal(got[g], want) {
 					return
 				}

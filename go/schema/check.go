@@ -63,12 +63,15 @@ type Issue struct {
 	// Fix is a concrete fix for this case, better than the catalogue's for
 	// the code, or "".
 	Fix string
+	// Rule is the package's rule that rejected the value (codec-rejected);
+	// nil when no rule was involved.
+	Rule *haus.RuleRef
 }
 
 // Err returns the issue as an *haus.Error, whose JSON form is that of spec
 // §17.
 func (i Issue) Err() *haus.Error {
-	return &haus.Error{Code: i.Code, Message: i.Message, Path: i.Path, Line: i.Line, Column: i.Column, Hint: i.Fix}
+	return &haus.Error{Code: i.Code, Message: i.Message, Path: i.Path, Line: i.Line, Column: i.Column, Hint: i.Fix, Rule: i.Rule}
 }
 
 // String returns "line:column: path: message [code]", leaving out the parts
@@ -322,6 +325,12 @@ func (c *checker) add(is Issue) {
 }
 
 func (c *checker) report(sev Severity, code haus.ErrorCode, msg, fix string, sp span) {
+	c.reportRule(sev, code, msg, fix, sp, nil)
+}
+
+// reportRule reports an issue that the package's rule rule, if not nil, is
+// the cause of.
+func (c *checker) reportRule(sev Severity, code haus.ErrorCode, msg, fix string, sp span, rule *haus.RuleRef) {
 	if !c.located {
 		sp = span{}
 	}
@@ -329,7 +338,7 @@ func (c *checker) report(sev Severity, code haus.ErrorCode, msg, fix string, sp 
 		sp.end = sp.start + 1
 	}
 	c.add(Issue{Severity: sev, Code: code, Message: msg, Path: pathString(c.w.path),
-		Offset: sp.start, End: sp.end, Fix: fix})
+		Offset: sp.start, End: sp.end, Fix: fix, Rule: rule})
 }
 
 func (c *checker) errorAt(code haus.ErrorCode, msg string, l *loc) {
@@ -366,6 +375,8 @@ func (c *checker) value(v haus.Value, t *typ, l *loc) {
 		return
 	}
 	rt := resolve(t)
+	before := c.errors
+	defer c.rules(v, t, l, before)
 	switch rt.kind {
 	case kArray:
 		a, ok := v.(haus.Array)
@@ -373,7 +384,7 @@ func (c *checker) value(v haus.Value, t *typ, l *loc) {
 			c.mismatch(v, t, l)
 			return
 		}
-		for i, x := range a {
+		for i, x := range a.All() {
 			c.child(step{index: i}, x, rt.elem, l.item(i))
 		}
 	case kMap:
@@ -394,14 +405,14 @@ func (c *checker) value(v haus.Value, t *typ, l *loc) {
 	case kMaybe:
 		x, ok := v.(haus.Variant)
 		switch {
-		case ok && x.Tag.String() == "None" && len(x.Args) == 0:
-		case ok && x.Tag.String() == "Some" && len(x.Args) == 1:
-			c.child(step{index: 0}, x.Args[0], rt.elem, l.item(0))
+		case ok && x.Tag().String() == "None" && x.Len() == 0:
+		case ok && x.Tag().String() == "Some" && x.Len() == 1:
+			c.child(step{index: 0}, x.Arg(0), rt.elem, l.item(0))
 		default:
 			fix := ""
-			if ok && x.Tag.String() == "None" {
+			if ok && x.Tag().String() == "None" {
 				fix = payloadFix("None", &caseType{tag: "None"})
-			} else if ok && x.Tag.String() == "Some" {
+			} else if ok && x.Tag().String() == "Some" {
 				fix = payloadFix("Some", &caseType{tag: "Some", payload: payloadPositional, items: []*typ{rt.elem}})
 			}
 			c.report(SeverityError, notCase(v, "None", "Some"),
@@ -421,6 +432,42 @@ func (c *checker) value(v haus.Value, t *typ, l *loc) {
 	default:
 		c.scalar(v, rt, t, l)
 	}
+}
+
+// rules checks the packages' rules of t and the names it stands for, as
+// decoding does (spec/packages.md §6), when nothing inside v was an error
+// (before is the count of errors before v was checked). A rule sees the
+// value decoding gives it: v decoded with t, without codecs, so a check
+// accepts and rejects what decoding does.
+func (c *checker) rules(v haus.Value, t *typ, l *loc, before int) {
+	if c.errors != before || c.stopped() || t.kind != kRef || !hasRule(t) {
+		return
+	}
+	decoded := c.decoded(v, t)
+	for x := t; x.kind == kRef; x = x.inst.body {
+		if x.inst.rule == nil {
+			continue
+		}
+		if err := x.inst.rule(decoded); err != nil {
+			c.reportRule(SeverityError, haus.CodeCodecRejected,
+				fmt.Sprintf("%s is rejected by its package's rule: %s", x.inst.id, messageOf(err)), "", spanOf(l),
+				&haus.RuleRef{TypeID: x.inst.id, Name: x.inst.ruleName})
+			return
+		}
+	}
+}
+
+// decoded returns v decoded with t (spec §15), as decoding gives it to a
+// package's rule: normalised, with no codec run. v was checked with t
+// without an error, so the decode doesn't fail; it runs on a walker of its
+// own, which leaves the check's place and counts as they are.
+func (c *checker) decoded(v haus.Value, t *typ) haus.Value {
+	w := walker{lim: c.w.lim, parsed: c.w.parsed, budget: budgetStart, path: make([]step, 0, 8)}
+	out, _, err := w.resolved(v, resolve(t), t)
+	if err != nil {
+		return v
+	}
+	return out
 }
 
 // scalar checks a value of a type without parts, as decoding does.
@@ -531,38 +578,39 @@ func (c *checker) variant(v haus.Value, vt *variantType, t *typ, l *loc) {
 	if l != nil {
 		tagSpan = span{l.start, l.tagEnd}
 	}
-	cs := vt.caseOf(x.Tag.String())
+	tag := x.Tag().String()
+	cs := vt.caseOf(tag)
 	if cs == nil {
 		names := make([]string, len(vt.cases))
 		for i, k := range vt.cases {
 			names[i] = k.tag
 		}
-		hint := suggest(x.Tag.String(), names)
+		hint := suggest(tag, names)
 		if vt.open {
 			// < > lists no tags: any tag is meant, so there is nothing to hint.
 			if len(vt.cases) > 0 {
 				c.report(SeverityHint, haus.CodeUnlistedTag,
-					fmt.Sprintf("%s is not in the schema; a reader keeps it as an unknown value.%s", x.Tag.String(), hint), "", tagSpan)
+					fmt.Sprintf("%s is not in the schema; a reader keeps it as an unknown value.%s", tag, hint), "", tagSpan)
 			}
 			c.scalar(v, &typ{kind: kAny}, t, l)
 			return
 		}
-		c.report(SeverityError, haus.CodeUnknownTag, fmt.Sprintf("%s is not allowed here: expected %s.%s", quote(x.Tag.String()), tags(vt), hint), "", tagSpan)
+		c.report(SeverityError, haus.CodeUnknownTag, fmt.Sprintf("%s is not allowed here: expected %s.%s", quote(tag), tags(vt), hint), "", tagSpan)
 		return
 	}
 	if cs.deprecated != nil {
-		c.report(SeverityHint, haus.CodeDeprecated, cs.deprecated.note(x.Tag.String()), "", tagSpan)
+		c.report(SeverityHint, haus.CodeDeprecated, cs.deprecated.note(tag), "", tagSpan)
 	}
 	switch cs.payload {
 	case payloadNone:
-		if len(x.Args) > 0 {
-			c.report(SeverityError, haus.CodeWrongPayload, x.Tag.String()+" takes no payload", payloadFix(x.Tag.String(), cs), spanOf(l))
+		if x.Len() > 0 {
+			c.report(SeverityError, haus.CodeWrongPayload, tag+" takes no payload", payloadFix(tag, cs), spanOf(l))
 		}
 	case payloadRecord, payloadNamed:
-		r, ok := oneRecord(x.Args)
+		r, ok := x.Payload()
 		if !ok {
 			c.report(SeverityError, haus.CodeWrongPayload,
-				fmt.Sprintf("%s takes one argument, a record; found %s", x.Tag.String(), foundArgs(x.Args)), payloadFix(x.Tag.String(), cs), spanOf(l))
+				fmt.Sprintf("%s takes one argument, a record; found %s", tag, foundArgs(x)), payloadFix(tag, cs), spanOf(l))
 			return
 		}
 		// Tag { … }: the record is at the variant's level and place.
@@ -572,7 +620,7 @@ func (c *checker) variant(v haus.Value, vt *variantType, t *typ, l *loc) {
 			c.value(r, cs.named, l.item(0))
 		}
 	default:
-		if len(cs.items) != len(x.Args) {
+		if len(cs.items) != x.Len() {
 			described := make([]string, len(cs.items))
 			for i, it := range cs.items {
 				described[i] = describe(it)
@@ -582,10 +630,10 @@ func (c *checker) variant(v haus.Value, vt *variantType, t *typ, l *loc) {
 				s = ""
 			}
 			c.report(SeverityError, haus.CodeWrongPayload, fmt.Sprintf("%s takes %d argument%s (%s), found %d",
-				x.Tag.String(), len(cs.items), s, strings.Join(described, ", "), len(x.Args)), payloadFix(x.Tag.String(), cs), spanOf(l))
+				tag, len(cs.items), s, strings.Join(described, ", "), x.Len()), payloadFix(tag, cs), spanOf(l))
 			return
 		}
-		for i, a := range x.Args {
+		for i, a := range x.All() {
 			c.child(step{index: i}, a, cs.items[i], l.item(i))
 		}
 	}

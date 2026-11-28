@@ -39,23 +39,19 @@ func FuzzParse(f *testing.F) {
 			}
 			return
 		}
-		want, err := HashAll(values)
-		if err != nil {
-			t.Fatal(err)
-		}
+		want := HashAll(values)
 		var canon bytes.Buffer
 		for i, v := range values {
 			if i > 0 {
 				canon.WriteByte(',')
 			}
-			b, _ := AppendCanonical(nil, v)
-			canon.Write(b)
+			canon.Write(AppendCanonical(nil, v))
 		}
 		back, err := ParseAll(canon.Bytes())
 		if err != nil {
 			t.Fatalf("canonical form %q doesn't parse: %v", canon.Bytes(), err)
 		}
-		if !Equals(Array(back), Array(values)) {
+		if !Equals(mkArray(back), mkArray(values)) {
 			t.Fatalf("canonical form %q parses to other values", canon.Bytes())
 		}
 		for _, l := range []Layout{Pretty, Compact, Minimised} {
@@ -67,7 +63,7 @@ func FuzzParse(f *testing.F) {
 			if err != nil {
 				t.Fatalf("%s output %q doesn't parse: %v", l, out, err)
 			}
-			if got, _ := HashAll(vs); got != want {
+			if got := HashAll(vs); got != want {
 				t.Fatalf("%s output %q parses to other values", l, out)
 			}
 			again, err := Format(out, inLayout(l))
@@ -76,15 +72,12 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 		for _, l := range []Layout{Pretty, Compact, Minimised} {
-			out, err := FormatValues(values, withLimits(inLayout(l), Limits{MaxDepth: MaxSupportedDepth}))
-			if err != nil {
-				t.Fatalf("%s from values: %v", l, err)
-			}
+			out := FormatValues(values, inLayout(l))
 			vs, err := ParseAll(out)
 			if err != nil {
 				t.Fatalf("%s from values %q doesn't parse: %v", l, out, err)
 			}
-			if got, _ := HashAll(vs); got != want {
+			if got := HashAll(vs); got != want {
 				t.Fatalf("%s from values %q parses to other values", l, out)
 			}
 		}
@@ -132,7 +125,7 @@ func FuzzStream(f *testing.F) {
 			if err != nil {
 				t.Fatalf("stream: %v, whole: ok", err)
 			}
-			if !Equals(Array(vs), Array(want)) {
+			if !Equals(mkArray(vs), mkArray(want)) {
 				t.Fatalf("stream gives other values")
 			}
 		}
@@ -150,16 +143,13 @@ func FuzzFormatString(f *testing.F) {
 		if !utf8.ValidString(s) {
 			return
 		}
-		rec, _ := NewRecord(Field{"note", String(s)}, Field{"list", Array{String(s), String(s + "\n")}})
-		values := []Value{String(s), rec, Variant{Tag: MustTag("Note"), Args: []Value{String(s), String(s)}}}
+		rec, _ := NewRecord(Field{"note", String{s}}, Field{"list", mkArray([]Value{String{s}, String{s + "\n"}})})
+		values := []Value{String{s}, rec, mkVariant("Note", []Value{String{s}, String{s}})}
 		for _, vs := range [][]Value{values, values[:1], values[1:2]} {
 			for _, l := range []Layout{Pretty, Compact, Minimised} {
-				out, err := FormatValues(vs, inLayout(l))
-				if err != nil {
-					t.Fatal(err)
-				}
+				out := FormatValues(vs, inLayout(l))
 				back, err := ParseAll(out)
-				if err != nil || !Equals(Array(back), Array(vs)) {
+				if err != nil || !Equals(mkArray(back), mkArray(vs)) {
 					t.Fatalf("%s: %q reads back as %v (%v)", l, out, back, err)
 				}
 				again, err := Format(out, inLayout(l))
@@ -168,7 +158,7 @@ func FuzzFormatString(f *testing.F) {
 				}
 				if l == Pretty {
 					trimmed, err := ParseAll(trailingBlanks.ReplaceAll(out, nil))
-					if err != nil || !Equals(Array(trimmed), Array(vs)) {
+					if err != nil || !Equals(mkArray(trimmed), mkArray(vs)) {
 						t.Fatalf("trimming %q changes it", out)
 					}
 				}

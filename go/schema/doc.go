@@ -2,25 +2,29 @@
 // imports (spec §13.3), and decodes and encodes values with their types
 // (spec §15).
 //
-// [Load] reads a schema file, its relative imports next to it and the
-// packages it imports found by a [Locator]: packages given explicitly
-// ([Explicit]), as directories or as file trees ([fs.FS]), or two locators
-// ([Or]). [Parse] reads a schema from text. Every rule of spec §14 and
-// §13.3 is checked when a schema is loaded, so a [Schema] that loads
-// decodes in time linear in the input.
+// Reading is apart from compiling (spec/packages.md §2): [ReadSources]
+// reads a schema file and its relative imports, [ReadPackage] and
+// [ReadPackages] read packages, and [NewSources] and [NewPackage] make the
+// same from plain data. [Compile] reads no file: it is given the sources and
+// the packages ([WithPackage]); the official packages @haus-fmt/money,
+// @haus-fmt/geo and @haus-fmt/uuid are built in, with their rules on. [Parse]
+// compiles a schema from text. Every rule of spec §14 and §13.3 is checked
+// when a schema is compiled, so a [Schema] decodes in time linear in the
+// input.
 //
-//	packages, err := schema.NewExplicit().Folder("schemas")
-//	s, err := schema.Load("order.schema.haus", schema.Options{Packages: packages})
+//	sources, err := schema.ReadSources("order.schema.haus")
+//	s, err := schema.Compile(sources, schema.WithPackage(acme.ShapeOnly()), schema.WithCodec(schema.InstantTime))
 //	order, err := s.Type("Order")
-//	v, _ := haus.Parse(src)
-//	decoded, err := order.Decode(v)
+//	decoded, err := order.Parse(src)
 //
 // [Type.Decode] gives the value an encoder writes back: integers in decimal
 // (-0 as 0), floats in their one spelling, the fields an open record
-// doesn't list left out, and everything else as it was. Errors are
-// *haus.Error values with a code (spec §17) and the path of the failing value
-// ($.items[2].price). std/time's types are checked by their profile
-// ([CheckTime]). [Codec] chooses host types (spec §13.4), and [Secret]
+// doesn't list left out, and everything else as it was, each secret hidden
+// ([Decoded]). Errors are *haus.Error values with a code (spec §17) and the
+// path of the failing value ($.items[2].price). A package's [Rule] is
+// checked on that value, before any codec; std/time's types are checked by
+// their rule ([CheckTime]). [Codec] chooses host types (spec §13.4):
+// [Decode] and [DecodeAs] give them, [EncodeFrom] encodes them. [Secret]
 // holds a value that is never printed.
 //
 // [Type.ToJSON] and [Type.FromJSON] write and read a type's schema-based

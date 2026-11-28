@@ -20,11 +20,11 @@ func showEntry(t *testing.T, v haus.Value) string {
 	if !ok {
 		t.Fatalf("not an entry: %v", v)
 	}
-	parts := []string{x.Tag.String()}
-	for _, a := range x.Args {
+	parts := []string{x.Tag().String()}
+	for _, a := range x.All() {
 		switch a := a.(type) {
 		case haus.String:
-			parts = append(parts, string(a))
+			parts = append(parts, a.String())
 		case haus.Number:
 			parts = append(parts, a.String())
 		default:
@@ -41,7 +41,7 @@ func showEntries(t *testing.T, v haus.Value) []string {
 		t.Fatalf("not an array: %v", v)
 	}
 	out := []string{}
-	for _, e := range a {
+	for e := range a.Values() {
 		out = append(out, showEntry(t, e))
 	}
 	return out
@@ -66,19 +66,19 @@ func TestCheckSuite(t *testing.T) {
 	}
 	for _, v := range values {
 		x, ok := v.(haus.Variant)
-		if !ok || x.Tag.String() != "Schema" && x.Tag.String() != "Data" || len(x.Args) != 1 {
+		r, isPayload := x.Payload()
+		if !ok || x.Tag().String() != "Schema" && x.Tag().String() != "Data" || !isPayload {
 			t.Fatalf("not a case: %v", v)
 		}
-		r := x.Args[0].(haus.Record)
 		text := str(get(r, "schema"))
-		s, err := schema.Parse([]byte(text), schema.Options{})
+		s, err := schema.Parse([]byte(text))
 		if err != nil {
 			t.Errorf("%q: %v", text, err)
 			continue
 		}
 		var got, want []string
 		var name string
-		switch x.Tag.String() {
+		switch x.Tag().String() {
 		case "Schema":
 			name = fmt.Sprintf("schema %q", text)
 			want = showEntries(t, get(r, "warnings"))
@@ -92,7 +92,7 @@ func TestCheckSuite(t *testing.T) {
 			want = showEntries(t, get(r, "issues"))
 			first := false
 			if f, ok := r.Get("first"); ok {
-				first = f.(haus.Variant).Tag.String() == "True"
+				first = f.(haus.Variant).Tag().String() == "True"
 				name += " (first)"
 			}
 			result := s.CheckTextResult(typ, []byte(data), schema.CheckOptions{First: first})

@@ -14,9 +14,10 @@ import (
 // unsupported-depth.
 const MaxSupportedDepth = 10000
 
-// Limits are the resource limits of spec §7, enforced while parsing. A field
-// that is zero (or negative) takes its default, so Limits{MaxDepth: 64} only
-// lowers the depth limit. [DefaultLimits] returns the defaults.
+// Limits are the resource limits of spec §7, enforced while parsing and by
+// encoders with a schema; the constructors of values apply the defaults. A
+// field that is zero (or negative) takes its default, so Limits{MaxDepth:
+// 64} only lowers the depth limit. [DefaultLimits] returns the defaults.
 type Limits struct {
 	// MaxDepth is the deepest nesting of records, arrays and payloads, counted
 	// on the text as written (spec §7). Default 256; at most
@@ -39,13 +40,15 @@ type Limits struct {
 	// [StreamReader] applies it, as it bounds the reader's memory; [ParseAll]
 	// and the other functions given the whole text don't (spec §7).
 	MaxValueLength int
-	// MaxNodes is the most values written for one top-level value built in
-	// code: the value and every element, field value and argument inside
-	// it, each as often as it is written (spec §7, "Values written"). A
-	// value whose arrays or records share one another (a DAG) is small in
-	// memory and can be exponentially larger written out; writers,
-	// [CheckValue], [Canonical] and [Hash] stop at this limit with
-	// too-many-nodes. Default 64 Mi.
+	// MaxNodes is the largest size of one top-level value built in code: the
+	// values it is written as, itself and every element, field value and
+	// argument inside it, each as often as it is written (spec §7, "Size").
+	// A value whose arrays or records share one another (a DAG) is small in
+	// memory and can be exponentially larger written out, so it is counted
+	// when it is built: the constructors refuse a container over the default
+	// limit with too-many-nodes, and encoding with a schema and
+	// [CheckValue] take this limit. Parsing doesn't apply it: a parsed value
+	// is smaller than its text. Default 64 Mi.
 	MaxNodes int
 }
 

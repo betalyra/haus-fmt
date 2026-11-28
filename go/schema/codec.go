@@ -9,11 +9,12 @@ import (
 )
 
 // Codec chooses the host type of a named type without arguments (spec
-// §13.4), selected by the type's id. A codec runs after the type's schema:
-// it can reject more values, never fewer; it encodes back to the type's
-// values, so that decode, encode, decode is the same as decode; and it
-// never changes what a value means. Codecs are part of the application,
-// not of the schema.
+// §13.4), selected by the type's id. A codec runs after the type's schema
+// and its package's rule: it can reject more values, never fewer; it
+// encodes back to the type's values, so that decode, encode, decode is the
+// same as decode; and it never changes what a value means. Codecs are part
+// of the application, not of the schema: a compile is given them
+// ([WithCodec]).
 type Codec interface {
 	// TypeID is the id of the type the codec is for (spec §13.3):
 	// std/time#Instant, @haus-fmt/money@1#Money.
@@ -50,41 +51,20 @@ func (c funcCodec[T]) Encode(x any) (haus.Value, error) {
 	return c.encode(t)
 }
 
-// Codecs is a set of codecs, at most one per type id.
-type Codecs struct {
-	byID map[string]Codec
-}
-
-// NewCodecs returns the codecs, which must be for different types.
-func NewCodecs(codecs ...Codec) (*Codecs, error) {
-	c := &Codecs{byID: map[string]Codec{}}
-	for _, codec := range codecs {
-		id := codec.TypeID()
-		if _, dup := c.byID[id]; dup {
-			return nil, fmt.Errorf("two codecs for the type %s", id)
-		}
-		c.byID[id] = codec
-	}
-	return c, nil
-}
-
-// none reports whether there are no codecs; c may be nil.
-func (c *Codecs) none() bool { return c == nil || len(c.byID) == 0 }
-
-// forType returns the codec for a named type without arguments, or nil: a
+// codecFor returns the codec for a named type without arguments, or nil: a
 // type of the schema's files and packages, of std/time, or of the prelude
 // (a codec for prelude#Decimal applies to every Decimal, spec §13.4).
-func (c *Codecs) forType(t *typ) Codec {
+func codecFor(codecs map[string]Codec, t *typ) Codec {
 	switch {
-	case len(c.byID) == 0:
+	case len(codecs) == 0:
 		return nil
 	case t.kind == kRef && len(t.inst.args) == 0:
-		return c.byID[t.inst.id]
+		return codecs[t.inst.id]
 	case t.kind == kTime:
-		return c.byID["std/time#"+t.name]
+		return codecs["std/time#"+t.name]
 	}
 	if id, ok := preludeIDs[t.kind]; ok {
-		return c.byID[id]
+		return codecs[id]
 	}
 	return nil
 }
@@ -100,9 +80,15 @@ var preludeIDs = func() map[kind]string {
 }()
 
 func (w *walker) applyCodec(codec Codec, v haus.Value, changed bool) (haus.Value, bool, error) {
+	if w.writing {
+		return nil, false, errTwoPasses
+	}
 	if _, err := codec.Decode(v); err != nil {
 		code := codeOf(err)
-		if code == "" {
+		switch {
+		case w.encoding:
+			code = haus.CodeCannotEncode // spec §13.4, codecs.rules.encode-rejected
+		case code == "":
 			code = haus.CodeCodecRejected
 		}
 		return nil, false, w.fail(code, "%s rejects the value: %s", codec.TypeID(), messageOf(err))
@@ -119,19 +105,47 @@ func (t Type) ID() string {
 	return t.t.inst.id
 }
 
-// DecodeAs decodes v with the type and then with the codec, which must be
-// for the type itself or for the std/time or prelude type it stands for,
-// and returns the host value.
-func DecodeAs[T any](t Type, v haus.Value, codec Codec) (T, error) {
+// codec returns the codec of the schema for the type itself, or for the
+// std/time or prelude type it stands for.
+func (t Type) codec() (Codec, error) {
+	codecs := t.codecs()
+	if c, ok := codecs[t.ID()]; ok {
+		return c, nil
+	}
+	if c, ok := codecs[hostID(t)]; ok {
+		return c, nil
+	}
+	return nil, fmt.Errorf("schema: no codec is set for %s (WithCodec)", hostID(t))
+}
+
+// DecodeAs decodes v with the type and then with the type's codec, which
+// the schema was compiled with ([WithCodec]): the codec for the type
+// itself, or for the std/time or prelude type it stands for. It returns the
+// host value. A value of a Secret type inside is given to the codec in full.
+func DecodeAs[T any](t Type, v haus.Value, opts ...ValueOption) (T, error) {
+	return decodeHost[T](t, func() (Decoded, error) { return t.Decode(v, opts...) })
+}
+
+// Decode reads a value of the type from its haus text, as [Type.Parse]
+// does, and gives the host value of the type's codec, as [DecodeAs] does:
+//
+//	order, err := schema.Decode[Order](root, text)
+func Decode[T any](t Type, text []byte, opts ...ValueOption) (T, error) {
+	return decodeHost[T](t, func() (Decoded, error) { return t.Parse(text, opts...) })
+}
+
+// decodeHost decodes with the type, then with the type's codec.
+func decodeHost[T any](t Type, decode func() (Decoded, error)) (T, error) {
 	var zero T
-	out, err := t.Decode(v)
+	codec, err := t.codec()
 	if err != nil {
 		return zero, err
 	}
-	if id := hostID(t); id != codec.TypeID() && t.ID() != codec.TypeID() {
-		return zero, fmt.Errorf("the codec is for %s, not for %s", codec.TypeID(), id)
+	out, err := decode()
+	if err != nil {
+		return zero, err
 	}
-	x, err := codec.Decode(out)
+	x, err := codec.Decode(out.Reveal())
 	if err != nil {
 		code := codeOf(err)
 		if code == "" {
@@ -141,22 +155,26 @@ func DecodeAs[T any](t Type, v haus.Value, codec Codec) (T, error) {
 	}
 	host, ok := x.(T)
 	if !ok {
-		return zero, fmt.Errorf("the codec for %s gives a %T, not a %T", codec.TypeID(), x, zero)
+		return zero, fmt.Errorf("schema: the codec for %s gives a %T, not a %T", codec.TypeID(), x, zero)
 	}
 	return host, nil
 }
 
-// EncodeFrom encodes a host value with the codec and checks the result
-// against the type, as [Type.Encode] does. A codec that can't write the
-// host value, or whose rules reject it, fails with cannot-encode at the
+// EncodeFrom encodes a host value with the type's codec and checks the
+// result against the type, as [Type.Encode] does. A codec that can't write
+// the host value, or doesn't accept it, fails with cannot-encode at the
 // type's place, $ (spec §13.4).
-func EncodeFrom[T any](t Type, x T, codec Codec) (haus.Value, error) {
+func EncodeFrom[T any](t Type, x T, opts ...ValueOption) (haus.Value, error) {
+	codec, err := t.codec()
+	if err != nil {
+		return nil, err
+	}
 	v, err := codec.Encode(x)
 	if err != nil {
 		return nil, &haus.Error{Code: haus.CodeCannotEncode, Path: "$",
 			Message: fmt.Sprintf("%s can't encode the value: %s", codec.TypeID(), messageOf(err))}
 	}
-	return t.Encode(v)
+	return t.Encode(v, opts...)
 }
 
 // hostID is the id a codec for the type is selected by.
@@ -183,23 +201,25 @@ func hostID(t Type) string {
 // value that means the same but is not equal (§2), with another hash.
 var InstantTime = NewCodec("std/time#Instant",
 	func(v haus.Value) (time.Time, error) {
-		text, _ := v.(haus.Variant).Args[0].(haus.String)
-		return time.Parse(time.RFC3339Nano, string(text))
+		x, _ := v.(haus.Variant)
+		text, _ := x.Arg(0).(haus.String)
+		return time.Parse(time.RFC3339Nano, text.String())
 	},
 	func(t time.Time) (haus.Value, error) {
 		if y := t.Year(); y < 0 || y > 9999 {
 			return nil, newError(haus.CodeCannotEncode, "the year %d is outside 0000–9999", y)
 		}
-		return haus.Variant{Tag: haus.MustTag("Instant"), Args: []haus.Value{haus.String(t.Format(time.RFC3339Nano))}}, nil
+		return haus.NewVariant(haus.MustTag("Instant"), stringOf(t.Format(time.RFC3339Nano)))
 	})
 
 // Secret holds a value that must not end up in logs (spec §15), such as an
 // API key: printed, formatted, logged or converted to JSON it shows
 // <redacted>, and [Secret.Reveal] gives it out. It is the host type of
-// Secret a for typed decoding; the data is the same as for a.
+// Secret a for typed decoding (a codec's host type, a struct's field); the
+// data is the same as for a.
 type Secret[T any] struct {
 	// A pointer, which fmt shows as an address where it can't call Format
-	// (a secret inside a struct's unexported fields), as haus.Secret does.
+	// (a secret inside a struct's unexported fields).
 	hidden *T
 }
 

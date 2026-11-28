@@ -45,13 +45,13 @@ func fromSuiteJSON(t *testing.T, j any) Value {
 	t.Helper()
 	switch j := j.(type) {
 	case string:
-		return String(j)
+		return String{j}
 	case []any:
-		a := make(Array, len(j))
+		a := make([]Value, len(j))
 		for i, e := range j {
 			a[i] = fromSuiteJSON(t, e)
 		}
-		return a
+		return mkArray(a)
 	case map[string]any:
 		switch {
 		case j["_rec"] != nil:
@@ -71,15 +71,15 @@ func fromSuiteJSON(t *testing.T, j any) Value {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return Bytes(b)
+			return Bytes{string(b)}
 		case j["_tag"] != nil:
-			v := Variant{Tag: MustTag(j["_tag"].(string))}
-			if args, ok := j["_args"].([]any); ok {
-				for _, a := range args {
-					v.Args = append(v.Args, fromSuiteJSON(t, a))
+			var args []Value
+			if as, ok := j["_args"].([]any); ok {
+				for _, a := range as {
+					args = append(args, fromSuiteJSON(t, a))
 				}
 			}
-			return v
+			return mkVariant(MustTag(j["_tag"].(string)).name, args)
 		}
 	}
 	t.Fatalf("not suite JSON: %v", j)
@@ -117,10 +117,7 @@ func TestValidSuite(t *testing.T) {
 			if got, want := canon.String(), string(readSuite(t, "valid", name+".canonical")); got != want {
 				t.Errorf("canonical:\n got %q\nwant %q", got, want)
 			}
-			h, err := HashAll(values)
-			if err != nil {
-				t.Fatal(err)
-			}
+			h := HashAll(values)
 			if want := strings.TrimSpace(string(readSuite(t, "valid", name+".hash"))); h != want {
 				t.Errorf("hash: got %s, want %s", h, want)
 			}
@@ -130,11 +127,7 @@ func TestValidSuite(t *testing.T) {
 
 func mustCanonical(t *testing.T, v Value) string {
 	t.Helper()
-	s, err := Canonical(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
+	return Canonical(v)
 }
 
 func TestInvalidSuite(t *testing.T) {
@@ -178,17 +171,7 @@ func formatCases(t *testing.T) []formatCase {
 }
 
 // inLayout is the default options in layout l.
-func inLayout(l Layout) FormatOptions {
-	o := DefaultFormatOptions()
-	o.Layout = l
-	return o
-}
-
-// withLimits is o with the limits lim.
-func withLimits(o FormatOptions, lim Limits) FormatOptions {
-	o.Limits = lim
-	return o
-}
+func inLayout(l Layout) FormatOptions { return l.Options() }
 
 // formatOptions reads the case's options file: the options it names, the
 // defaults for the others.
@@ -207,11 +190,11 @@ func formatOptions(t *testing.T, c formatCase) FormatOptions {
 		var field *int
 		switch k {
 		case "indent":
-			field = &o.Indent
+			field = &o.indent
 		case "width":
-			field = &o.Width
+			field = &o.width
 		case "stream":
-			o.Stream = isTrue(t, v)
+			o.stream = isTrue(t, v)
 			continue
 		default:
 			t.Fatalf("unknown option %s", k)
@@ -226,15 +209,15 @@ func formatOptions(t *testing.T, c formatCase) FormatOptions {
 func isTrue(t *testing.T, v Value) bool {
 	t.Helper()
 	tag, ok := v.(Variant)
-	if !ok || len(tag.Args) != 0 || (tag.Tag.String() != "True" && tag.Tag.String() != "False") {
+	if !ok || tag.Len() != 0 || (tag.Tag().String() != "True" && tag.Tag().String() != "False") {
 		t.Fatalf("not True or False: %v", v)
 	}
-	return tag.Tag.String() == "True"
+	return tag.Tag().String() == "True"
 }
 
 func run(t *testing.T, src []byte, o FormatOptions, l Layout) []byte {
 	t.Helper()
-	o.Layout = l
+	o.layout = l
 	out, err := Format(src, o)
 	if err != nil {
 		t.Fatalf("format %s: %v", l, err)
@@ -252,9 +235,7 @@ func sameValues(t *testing.T, what string, a, b []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ha, _ := HashAll(va)
-	hb, _ := HashAll(vb)
-	if ha != hb {
+	if HashAll(va) != HashAll(vb) {
 		t.Errorf("%s: different values", what)
 	}
 }
@@ -298,7 +279,7 @@ func TestFormatSuite(t *testing.T) {
 // without an options file comes out as its expected files, written with
 // those defaults, byte for byte.
 func TestDefaultFormatOptions(t *testing.T) {
-	if got, want := DefaultFormatOptions(), (FormatOptions{Layout: Pretty, Indent: 2, Width: 80}); got != want {
+	if got, want := DefaultFormatOptions(), (FormatOptions{layout: Pretty, indent: 2, width: 80}); got != want {
 		t.Fatalf("DefaultFormatOptions() = %+v, want %+v", got, want)
 	}
 	for _, c := range formatCases(t) {
@@ -321,8 +302,8 @@ func TestFormatZeroOptions(t *testing.T) {
 		name string
 		opts FormatOptions
 	}{
-		{"indent-zero", FormatOptions{Indent: 0, Width: 80}},
-		{"width-zero", FormatOptions{Indent: 2, Width: 0}},
+		{"indent-zero", Must(NewFormatOptions(Pretty, 0, 80))},
+		{"width-zero", Must(NewFormatOptions(Pretty, 2, 0))},
 	}
 	for _, c := range cases {
 		input := readSuite(t, "format", "cases", c.name+".haus")
@@ -338,11 +319,8 @@ func TestFormatZeroOptions(t *testing.T) {
 			// The values written alone: what the formatter writes of the
 			// minimised text, which has no comments nor blank lines.
 			o := c.opts
-			o.Layout = l
-			got, err := FormatValues(values, o)
-			if err != nil {
-				t.Fatal(err)
-			}
+			o.layout = l
+			got := FormatValues(values, o)
 			if want := run(t, run(t, input, c.opts, Minimised), c.opts, l); !bytes.Equal(got, want) {
 				t.Errorf("%s FormatValues %s:\n--- got\n%s\n--- want\n%s", c.name, l, got, want)
 			}
@@ -358,45 +336,36 @@ func TestFormatZeroOptions(t *testing.T) {
 	}
 }
 
-// A negative indent or width is a mistake in the calling program: a plain
-// error wrapping ErrInvalidOptions, without a code, returned before the text
-// or the values are looked at.
+// A negative indent or width is a mistake in the calling program, refused
+// when the options are made (spec §11, format.options.checked-when-made): a
+// plain error wrapping ErrInvalidOptions, without a code. The writers can't
+// be given such options.
 func TestFormatNegativeOptions(t *testing.T) {
-	bad := []FormatOptions{{Indent: -1, Width: 80}, {Indent: 2, Width: -1}, {Indent: -4, Width: -80}}
-	cyclic := Array{nil}
-	cyclic[0] = cyclic
+	bad := [][2]int{{-1, 80}, {2, -1}, {-4, -80}}
 	for _, o := range bad {
 		for _, l := range []Layout{Pretty, Compact, Minimised} {
-			o.Layout = l
-			check := func(what string, err error) {
-				t.Helper()
-				var e *Error
-				if !errors.Is(err, ErrInvalidOptions) || errors.As(err, &e) {
-					t.Errorf("%s %+v: %v, want ErrInvalidOptions without a code", what, o, err)
-				}
+			_, err := NewFormatOptions(l, o[0], o[1])
+			var e *Error
+			if !errors.Is(err, ErrInvalidOptions) || errors.As(err, &e) {
+				t.Errorf("%s %v: %v, want ErrInvalidOptions without a code", l, o, err)
 			}
-			_, err := Format([]byte("{ a: 1 }"), o)
-			check("Format", err)
-			_, err = Format([]byte("{ a: "), o)
-			check("Format of a syntax error", err)
-			_, err = FormatValue(NumberFromInt(1), o)
-			check("FormatValue", err)
-			_, err = FormatValue(cyclic, o)
-			check("FormatValue of a cyclic value", err)
-			_, err = FormatValues([]Value{String("a"), String("b")}, o)
-			check("FormatValues", err)
-			check("Check", o.Check())
 		}
 	}
-	if err := (FormatOptions{}).Check(); err != nil {
-		t.Errorf("zero options: %v", err)
+	if _, err := NewFormatOptions(Layout(7), 2, 80); !errors.Is(err, ErrInvalidOptions) {
+		t.Errorf("an unknown layout: %v", err)
+	}
+	if o, err := NewFormatOptions(Compact, 0, 0); err != nil || o.Layout() != Compact || o.Indent() != 0 || o.Width() != 0 {
+		t.Errorf("zero options: %+v %v", o, err)
+	}
+	if o := Minimised.Options().WithStream(true); !o.Stream() || o.Layout() != Minimised || o.Indent() != 2 || o.Width() != 80 {
+		t.Errorf("Options: %+v", o)
 	}
 }
 
 // TestFormatOptionsSuite runs format/options.cases.haus: the pretty
-// layout's indent and width, given or left unset (spec §11). FormatOptions
-// holds them as ints: an unset one is the default (DefaultFormatOptions), a
-// negative one is passed as it is and must be refused with ErrInvalidOptions.
+// layout's indent and width, given or left unset (spec §11). An unset one is
+// the default (DefaultFormatOptions), a negative one is given to
+// NewFormatOptions as it is and must be refused with ErrInvalidOptions.
 func TestFormatOptionsSuite(t *testing.T) {
 	vs, err := ParseAll(readSuite(t, "format", "options.cases.haus"))
 	if err != nil {
@@ -415,8 +384,8 @@ func TestFormatOptionsSuite(t *testing.T) {
 		if !okInput || !okResult {
 			t.Fatalf("not a case: %v", v)
 		}
-		o := DefaultFormatOptions()
-		for k, field := range map[string]*int{"indent": &o.Indent, "width": &o.Width} {
+		indent, width := 2, 80
+		for k, field := range map[string]*int{"indent": &indent, "width": &width} {
 			if n, ok := r.Get(k); ok {
 				i, ok := n.(Number).BigInt()
 				if !ok || !i.IsInt64() {
@@ -425,26 +394,30 @@ func TestFormatOptionsSuite(t *testing.T) {
 				*field = int(i.Int64())
 			}
 		}
+		o, err := NewFormatOptions(Pretty, indent, width)
 		if s, ok := r.Get("stream"); ok {
-			o.Stream = isTrue(t, s)
+			o = o.WithStream(isTrue(t, s))
 		}
 		name := mustCanonical(t, v)
-		got, err := Format([]byte(src), o)
-		switch res.Tag.String() {
+		var got []byte
+		if err == nil {
+			got, err = Format([]byte(src.String()), o)
+		}
+		switch res.Tag().String() {
 		case "Ok":
-			want := res.Args[0].(String)
+			want := res.Arg(0).(String).String()
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
-			} else if string(got) != string(want) {
+			} else if string(got) != want {
 				t.Errorf("%s:\n--- got\n%s\n--- want\n%s", name, got, want)
 			}
 			// The inputs have no comments: the writer of values gives the same text.
-			values, err := ParseAll([]byte(src))
+			values, err := ParseAll([]byte(src.String()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if written, err := FormatValues(values, o); err != nil || string(written) != string(want) {
-				t.Errorf("%s: FormatValues gives %q, %v", name, written, err)
+			if written := FormatValues(values, o); string(written) != want {
+				t.Errorf("%s: FormatValues gives %q", name, written)
 			}
 		case "Rejected":
 			if !errors.Is(err, ErrInvalidOptions) {
@@ -470,14 +443,14 @@ func TestFormatOptionsHeldCases(t *testing.T) {
 		{"{ a: Point(1, 2) }", 2, 0, "{\n  a: Point(\n    1,\n    2,\n  ),\n}\n"},
 	}
 	for _, c := range ok {
-		got, err := Format([]byte(c.input), FormatOptions{Indent: c.indent, Width: c.width})
+		got, err := Format([]byte(c.input), Must(NewFormatOptions(Pretty, c.indent, c.width)))
 		if err != nil || string(got) != c.want {
 			t.Errorf("%q indent %d width %d: %q, %v; want %q", c.input, c.indent, c.width, got, err, c.want)
 		}
 	}
-	for _, o := range []FormatOptions{{Indent: 2, Width: -1}, {Indent: -1, Width: 80}, {Indent: -2, Width: 40}} {
-		if _, err := Format([]byte("{ a: Point(1, 2) }"), o); !errors.Is(err, ErrInvalidOptions) {
-			t.Errorf("%+v: %v, want ErrInvalidOptions", o, err)
+	for _, o := range [][2]int{{2, -1}, {-1, 80}, {-2, 40}} {
+		if _, err := NewFormatOptions(Pretty, o[0], o[1]); !errors.Is(err, ErrInvalidOptions) {
+			t.Errorf("%v: %v, want ErrInvalidOptions", o, err)
 		}
 	}
 }

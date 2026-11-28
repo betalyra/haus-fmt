@@ -1,19 +1,16 @@
-// Package money has the codecs of the profile @haus-fmt/money/iso for the
-// types of the schema package @haus-fmt/money (extensions/money): Money,
-// an exact amount with a currency, and Currency, a bare tag.
+// Package money has codecs that give the types of the official package
+// @haus-fmt/money (extensions/money) Go host types: Money, an exact amount
+// with a currency, and Currency, a bare tag.
 //
-// The schema fixes the shape; the profile's rule, which these codecs check,
-// is that a currency is three capital letters A–Z, the shape of an ISO 4217
-// code (extensions/money/profiles/iso.md). Whether the code is assigned is
-// not checked.
+// The package itself and its rule are built into package schema
+// (spec/packages.md §3, §6): a schema imports it by name, and every compile
+// checks the rule iso, that a currency is three capital letters A–Z, the
+// shape of an ISO 4217 code (extensions/money/profiles/iso.md), whatever
+// codecs are set. These codecs only choose the host type, and check the rule
+// again when they encode a host value:
 //
-// The schema itself is given like any package's (spec §13.3), with
-// [schema.Explicit]:
-//
-//	packages, err := schema.NewExplicit().Package("schemas/money")
-//	s, err := schema.Load("order.schema.haus", schema.Options{Packages: packages})
-//	codecs, _ := schema.NewCodecs(money.Iso, money.IsoCurrency)
-//	v, err := order.DecodeWith(value, schema.DecodeOptions{Codecs: codecs})
+//	s, err := schema.Load("order.schema.haus", schema.WithCodec(money.Iso, money.IsoCurrency))
+//	total, err := schema.DecodeAs[money.Money](moneyType, v)
 package money
 
 import (
@@ -39,25 +36,22 @@ type Money struct {
 // Currency is an ISO-shaped currency code: EUR.
 type Currency string
 
-// Iso is the codec of the iso profile for Money, with the host type
-// [Money]: it accepts a Money whose currency is three letters A–Z, and any
-// amount.
+// Iso is the codec for Money with the host type [Money].
 var Iso = schema.NewCodec(MoneyID, decodeMoney, encodeMoney)
 
-// IsoCurrency is the codec of the iso profile for Currency, with the host
-// type [Currency]: a tag of three letters A–Z, without a payload.
+// IsoCurrency is the codec for Currency with the host type [Currency].
 var IsoCurrency = schema.NewCodec(CurrencyID, decodeCurrency, encodeCurrency)
 
 func decodeMoney(v haus.Value) (Money, error) {
 	x, ok := v.(haus.Variant)
-	if !ok || x.Tag.String() != "Money" || len(x.Args) != 2 {
+	if !ok || x.Tag().String() != "Money" || x.Len() != 2 {
 		return Money{}, rejected("expected Money(amount, currency)")
 	}
-	amount, ok := x.Args[0].(haus.Number)
+	amount, ok := x.Arg(0).(haus.Number)
 	if !ok {
 		return Money{}, rejected("expected a Decimal amount")
 	}
-	c, err := decodeCurrency(x.Args[1])
+	c, err := decodeCurrency(x.Arg(1))
 	if err != nil {
 		return Money{}, err
 	}
@@ -69,7 +63,7 @@ func encodeMoney(m Money) (haus.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	return haus.Variant{Tag: haus.MustTag("Money"), Args: []haus.Value{m.Amount, c}}, nil
+	return haus.NewVariant(haus.MustTag("Money"), m.Amount, c)
 }
 
 func decodeCurrency(v haus.Value) (Currency, error) {
@@ -77,12 +71,10 @@ func decodeCurrency(v haus.Value) (Currency, error) {
 	switch {
 	case !ok:
 		return "", rejected("a currency is a tag")
-	case len(x.Args) > 0:
-		return "", rejected(fmt.Sprintf("the currency %s has a payload; a currency is three letters A–Z (ISO 4217)", x.Tag.String()))
-	case !isISO(x.Tag.String()):
-		return "", rejected(fmt.Sprintf("%s is not a currency: three letters A–Z (ISO 4217)", short(x.Tag.String())))
+	case x.Len() > 0 || !isISO(x.Tag().String()):
+		return "", rejected(fmt.Sprintf("%s is not a currency: three letters A–Z (ISO 4217)", short(x.Tag().String())))
 	}
-	return Currency(x.Tag.String()), nil
+	return Currency(x.Tag().String()), nil
 }
 
 func encodeCurrency(c Currency) (haus.Value, error) {
@@ -90,7 +82,7 @@ func encodeCurrency(c Currency) (haus.Value, error) {
 		return nil, &haus.Error{Code: haus.CodeCannotEncode,
 			Message: fmt.Sprintf("%q is not a currency: three letters A–Z (ISO 4217)", short(string(c)))}
 	}
-	return haus.Variant{Tag: haus.MustTag(string(c))}, nil
+	return haus.NewVariant(haus.MustTag(string(c)))
 }
 
 // isISO reports whether s is three capital letters A–Z.

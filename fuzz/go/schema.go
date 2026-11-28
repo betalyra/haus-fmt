@@ -39,7 +39,7 @@ func schemas(dirs ...string) (map[string]loaded, error) {
 			if err != nil {
 				return nil, err
 			}
-			s, err := schema.Parse(text, schema.Options{})
+			s, err := schema.Parse(text)
 			out[name] = loaded{s, err}
 		}
 	}
@@ -80,6 +80,6 @@ func schemaLines() (func(string) string, error) {
 		if bad != "" {
 			return bad
 		}
-		return roundtrip(t, v, schema.DecodeOptions{})
+		return roundtrip(t, v)
 	}, nil
 }

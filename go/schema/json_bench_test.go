@@ -10,7 +10,7 @@ import (
 
 func BenchmarkSchemaJSON(b *testing.B) {
 	s, err := schema.Parse([]byte(`type Item = { id: Int32, name: String, price: Float64, tags: Array String, active: Bool, note: Maybe String }
-type Items = Array Item`), schema.Options{})
+type Items = Array Item`))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -41,7 +41,7 @@ type Items = Array Item`), schema.Options{})
 	b.Run("write", func(b *testing.B) {
 		b.SetBytes(int64(len(data)))
 		for b.Loop() {
-			if _, err := items.ToJSON(v); err != nil {
+			if _, err := items.ToJSON(v.Reveal()); err != nil {
 				b.Fatal(err)
 			}
 		}

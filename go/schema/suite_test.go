@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,11 +17,7 @@ const suite = "../../test-suite/schema"
 
 func canonical(t *testing.T, v haus.Value) string {
 	t.Helper()
-	s, err := haus.Canonical(v)
-	if err != nil {
-		t.Fatalf("canonical: %v", err)
-	}
-	return s
+	return haus.Canonical(v)
 }
 
 func get(r haus.Record, key string) haus.Value {
@@ -30,7 +27,17 @@ func get(r haus.Record, key string) haus.Value {
 
 func str(v haus.Value) string {
 	s, _ := v.(haus.String)
-	return string(s)
+	return s.String()
+}
+
+// strs is the strings of an array.
+func strs(v haus.Value) []string {
+	a, _ := v.(haus.Array)
+	out := make([]string, a.Len())
+	for i, x := range a.All() {
+		out[i] = str(x)
+	}
+	return out
 }
 
 // schemaCase is one case of a .cases.haus file.
@@ -41,6 +48,7 @@ type schemaCase struct {
 	output     haus.Value
 	code, path string
 	name       string
+	secrets    []string // the places of the secrets in the decoded value
 }
 
 func readCases(t *testing.T, path string) []schemaCase {
@@ -56,17 +64,17 @@ func readCases(t *testing.T, path string) []schemaCase {
 	var cases []schemaCase
 	for _, v := range values {
 		x, ok := v.(haus.Variant)
-		if !ok || x.Tag.String() != "Ok" && x.Tag.String() != "Err" || len(x.Args) != 1 {
+		r, isPayload := x.Payload()
+		if !ok || x.Tag().String() != "Ok" && x.Tag().String() != "Err" || !isPayload {
 			t.Fatalf("%s: not a case: %v", path, v)
 		}
-		r := x.Args[0].(haus.Record)
-		c := schemaCase{ok: x.Tag.String() == "Ok", typ: str(get(r, "type")), input: get(r, "input"),
-			code: str(get(r, "code")), path: str(get(r, "path"))}
+		c := schemaCase{ok: x.Tag().String() == "Ok", typ: str(get(r, "type")), input: get(r, "input"),
+			code: str(get(r, "code")), path: str(get(r, "path")), secrets: strs(get(r, "secrets"))}
 		c.output = get(r, "output")
 		if c.output == nil {
 			c.output = c.input
 		}
-		c.name = x.Tag.String() + " " + c.typ + " " + canonical(t, c.input)
+		c.name = x.Tag().String() + " " + c.typ + " " + canonical(t, c.input)
 		cases = append(cases, c)
 	}
 	return cases
@@ -96,7 +104,11 @@ func TestSchemaSuite(t *testing.T) {
 		}
 		cases := readCases(t, filepath.Join(suite, name+".cases.haus"))
 		for _, without := range []bool{false, true} {
-			s, err := schema.Parse(src, schema.Options{WithoutAttributes: without})
+			var opts []schema.Option
+			if without {
+				opts = append(opts, schema.WithoutAttributes())
+			}
+			s, err := schema.Parse(src, opts...)
 			if err != nil {
 				t.Fatalf("%s (without attributes: %v): %v", name, without, err)
 			}
@@ -119,25 +131,16 @@ func TestSchemaSuite(t *testing.T) {
 					if got, want := canonical(t, revealed(out)), canonical(t, c.output); got != want {
 						t.Errorf("%s: decoded as %s, expected %s", label, got, want)
 					}
-					// Encoding the result gives it back, and decoding is idempotent.
-					enc, err := typ.Encode(out)
-					if err != nil {
-						t.Errorf("%s: encoding the result: %v", label, err)
-					} else if canonical(t, enc) != canonical(t, revealed(out)) {
-						t.Errorf("%s: encoded as %s", label, canonical(t, enc))
-					}
-					if _, err := haus.FormatValue(enc, haus.DefaultFormatOptions()); err != nil {
-						t.Errorf("%s: decoded and encoded, but can't be written: %v", label, err)
-					}
+					checkSecrets(t, label, typ, out, c.secrets)
 				case err == nil:
-					t.Errorf("%s: decoded as %s, expected %s", label, canonical(t, out), c.code)
+					t.Errorf("%s: decoded as %s, expected %s", label, out, c.code)
 				default:
 					code, path := codeAndPath(err)
 					if string(code) != c.code || path != c.path {
 						t.Errorf("%s: failed with %s at %s (%v), expected %s at %s", label, code, path, err, c.code, c.path)
 					}
-					// Encoding fails alike.
-					if _, eerr := typ.Encode(c.input); eerr == nil {
+					// Encoding, with the secrets revealed, fails alike.
+					if _, eerr := typ.Encode(c.input, schema.RevealSecrets()); eerr == nil {
 						t.Errorf("%s: encodes", label)
 					} else if ecode, epath := codeAndPath(eerr); ecode != code || epath != path {
 						t.Errorf("%s: encoding fails with %s at %s, decoding with %s at %s", label, ecode, epath, code, path)
@@ -147,6 +150,51 @@ func TestSchemaSuite(t *testing.T) {
 		}
 	}
 	t.Logf("schema suite: %d cases (each schema with and without its attributes)", count)
+}
+
+// checkSecrets checks a decoded value of an Ok case against the places of
+// its secrets (test-suite/README.md): encoding it with RevealSecrets gives
+// it back, and it can be written; without the option, encoding fails with
+// cannot-encode at one of them, or, without secrets, succeeds alike.
+func checkSecrets(t *testing.T, label string, typ schema.Type, out schema.Decoded, secrets []string) {
+	t.Helper()
+	enc, err := typ.Encode(out.Reveal(), schema.RevealSecrets())
+	if err != nil {
+		t.Errorf("%s: encoding the result: %v", label, err)
+		return
+	}
+	if canonical(t, enc) != canonical(t, out.Reveal()) {
+		t.Errorf("%s: encoded as %s", label, canonical(t, enc))
+	}
+	if len(haus.FormatValue(enc, haus.DefaultFormatOptions())) == 0 {
+		t.Errorf("%s: decoded and encoded, but written as nothing", label)
+	}
+	found := out.Secrets()
+	slices.Sort(found)
+	want := slices.Sorted(slices.Values(secrets))
+	if !slices.Equal(found, want) {
+		t.Errorf("%s: secrets at %v, expected %v", label, found, want)
+	}
+	plain, err := typ.Encode(out.Reveal())
+	switch {
+	case len(secrets) == 0 && err != nil:
+		t.Errorf("%s: encoding without secrets: %v", label, err)
+	case len(secrets) == 0:
+		if canonical(t, plain) != canonical(t, enc) {
+			t.Errorf("%s: encoded without the option as %s", label, canonical(t, plain))
+		}
+		if v, ok := out.Value(); !ok || canonical(t, v) != canonical(t, enc) {
+			t.Errorf("%s: holds no secret, but has no value", label)
+		}
+	default:
+		code, path := codeAndPath(err)
+		if code != haus.CodeCannotEncode || !slices.Contains(secrets, path) {
+			t.Errorf("%s: encoding a secret without the option: %v, want cannot-encode at one of %v", label, err, secrets)
+		}
+		if _, ok := out.Value(); ok {
+			t.Errorf("%s: holds a secret, but gives a value", label)
+		}
+	}
 }
 
 // TestTypedStreamSuite runs test-suite/stream/typed.cases.haus (spec §15,
@@ -159,7 +207,7 @@ func TestTypedStreamSuite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := schema.Parse(src, schema.Options{})
+	s, err := schema.Parse(src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,13 +225,13 @@ func TestTypedStreamSuite(t *testing.T) {
 	}
 	for _, v := range values {
 		x, ok := v.(haus.Variant)
-		if !ok || x.Tag.String() != "Ok" && x.Tag.String() != "Err" || len(x.Args) != 1 {
+		r, isPayload := x.Payload()
+		if !ok || x.Tag().String() != "Ok" && x.Tag().String() != "Err" || !isPayload {
 			t.Fatalf("not a case: %v", v)
 		}
-		r := x.Args[0].(haus.Record)
 		data := str(get(r, "text"))
 		want := "Err " + str(get(r, "code")) + " at " + str(get(r, "path"))
-		if x.Tag.String() == "Ok" {
+		if x.Tag().String() == "Ok" {
 			want = "Ok " + canonical(t, get(r, "output"))
 		}
 		typ, err := s.Type(str(get(r, "type")))
@@ -211,24 +259,24 @@ func decodeText(t *testing.T, typ schema.Type, data []byte) (string, error) {
 		if err != nil {
 			return fail(err)
 		}
-		enc, err := typ.Encode(v)
+		enc, err := typ.Encode(v.Reveal(), schema.RevealSecrets())
 		if err != nil {
 			return fail(err)
 		}
 		return "Ok " + canonical(t, enc), nil
 	}
-	out := haus.Array{}
+	var out []haus.Value
 	for v, err := range typ.DecodeStream(bytes.NewReader(data), haus.StreamOptions{}) {
 		if err != nil {
 			return fail(err)
 		}
-		enc, err := typ.Encode(v)
+		enc, err := typ.Encode(v.Reveal(), schema.RevealSecrets())
 		if err != nil {
 			return fail(err)
 		}
 		out = append(out, enc)
 	}
-	return "Ok " + canonical(t, out), nil
+	return "Ok " + canonical(t, haus.Must(haus.NewArray(out...))), nil
 }
 
 // TestInvalidSchemas: every schema in test-suite/schema/invalid is rejected
@@ -244,7 +292,7 @@ func TestInvalidSchemas(t *testing.T) {
 			t.Fatal(err)
 		}
 		src, _ := os.ReadFile(file)
-		_, err = schema.Parse(src, schema.Options{})
+		_, err = schema.Parse(src)
 		code, _ := codeAndPath(err)
 		if err == nil || string(code) != strings.TrimSpace(string(want)) {
 			t.Errorf("%s: got %v, want %s", filepath.Base(file), err, strings.TrimSpace(string(want)))

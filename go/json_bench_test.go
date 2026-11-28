@@ -50,16 +50,11 @@ func BenchmarkHausJSON(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	data, err := ToHausJSON(v)
-	if err != nil {
-		b.Fatal(err)
-	}
+	data := ToHausJSON(v)
 	b.Run("write", func(b *testing.B) {
 		b.SetBytes(int64(len(data)))
 		for b.Loop() {
-			if _, err := ToHausJSON(v); err != nil {
-				b.Fatal(err)
-			}
+			ToHausJSON(v)
 		}
 	})
 	b.Run("read", func(b *testing.B) {

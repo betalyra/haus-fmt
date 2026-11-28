@@ -67,7 +67,7 @@ func FuzzSchemaParse(f *testing.F) {
 		values = append(values, v)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
-		s, err := schema.Parse([]byte(src), schema.Options{})
+		s, err := schema.Parse([]byte(src))
 		if err != nil {
 			checkError(t, src, err)
 			return
@@ -87,7 +87,7 @@ func FuzzSchemaParse(f *testing.F) {
 				}
 				// Encoding what decoding gave gives it again, its secrets
 				// written in full.
-				again, err := ty.Encode(out)
+				again, err := ty.Encode(out.Reveal(), schema.RevealSecrets())
 				if err != nil || !haus.Equals(again, revealed(out)) {
 					t.Fatalf("%s: %v decodes to %v, which encodes to %v (%v)", d.Name, v, out, again, err)
 				}
@@ -101,7 +101,7 @@ func FuzzSchemaParse(f *testing.F) {
 func FuzzDecode(f *testing.F) {
 	var schemas []*schema.Schema
 	seedSchemas(f, func(src string) {
-		if s, err := schema.Parse([]byte(src), schema.Options{}); err == nil {
+		if s, err := schema.Parse([]byte(src)); err == nil {
 			schemas = append(schemas, s)
 		}
 	})
@@ -134,7 +134,7 @@ func FuzzDecode(f *testing.F) {
 						}
 						continue
 					}
-					again, err := ty.Decode(out)
+					again, err := ty.Decode(out.Reveal())
 					if err != nil || !haus.Equals(revealed(again), revealed(out)) {
 						t.Fatalf("%s: %v decodes to %v, which decodes to %v (%v)", d.Name, v, out, again, err)
 					}
@@ -161,7 +161,7 @@ func TestCodesAreConstants(t *testing.T) {
 // panics and reports catalogue codes; what it reads is a decoded value,
 // whose JSON reads back to the same value (spec §16.3, "Round trip").
 func FuzzSchemaJSON(f *testing.F) {
-	s, err := schema.Load("../../test-suite/json/schema-based.schema.haus", schema.Options{})
+	s, err := schema.Load("../../test-suite/json/schema-based.schema.haus")
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -175,12 +175,12 @@ func FuzzSchemaJSON(f *testing.F) {
 	src, _ := os.ReadFile("../../test-suite/json/schema-based.cases.haus")
 	values, _ := haus.ParseAll(src)
 	for _, v := range values {
-		r := v.(haus.Variant).Args[0].(haus.Record)
+		r := v.(haus.Variant).Arg(0).(haus.Record)
 		name, _ := r.Get("type")
 		j, _ := r.Get("json")
 		for i, ty := range types {
-			if ty.Name() == string(name.(haus.String)) {
-				f.Add(uint8(i), []byte(j.(haus.String)))
+			if ty.Name() == str(name) {
+				f.Add(uint8(i), []byte(str(j)))
 			}
 		}
 	}
@@ -197,7 +197,7 @@ func FuzzSchemaJSON(f *testing.F) {
 			}
 			return
 		}
-		out, err := ty.ToJSON(v)
+		out, err := ty.ToJSON(v.Reveal(), schema.RevealSecrets())
 		if err != nil {
 			t.Fatalf("%s: write %v: %v", ty.Name(), v, err)
 		}
