@@ -153,7 +153,7 @@ public final class Schema {
   }
 
   /**
-   * The {@code missing-codec} warnings of {@link SchemaType#missingCodecs} for every type the file's
+   * The {@code missing-rule} warnings of {@link SchemaType#missingCodecs} for every type the file's
    * own definitions reach, decoded with {@code codecs} (spec §13.4).
    */
   public List<HausException> missingCodecs(Codecs codecs) {

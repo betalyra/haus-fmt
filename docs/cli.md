@@ -78,7 +78,9 @@ Imports in schemas resolve as in the other bindings: `std/time`, files next to
 the schema (`import ./common (Address)`), and schema packages. The official
 packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in,
 with their rules: `import @haus-fmt/money (Money)` needs no option, and
-`Money(19.90, Bitcoin)` is `codec-rejected`. `haus check` never searches for
+`Money(19.90, Bitcoin)` is `rule-rejected`, at the currency, and its JSON
+form names the type and the rule (`"type": "@haus-fmt/money@1#Currency",
+"rule": "iso"`). `haus check` never searches for
 other packages (not in `node_modules`, Cargo or Python projects): give them
 explicitly:
 
@@ -99,7 +101,7 @@ A **schema file** (`*.schema.haus`) is loaded with its imports and checked
 define, uses of deprecated types), which don't fail the check. An import of
 a package whose manifest gives a type the schema reaches a rule that `haus
 check` doesn't have (any package but the official ones) gets a hint
-(`missing-codec`): its values are checked for their shape only (`the rules of
+(`missing-rule`): its values are checked for their shape only (`the rules of
 @acme/ids (Id: ulid) are not checked here`, packages.md §7).
 
 ```text
@@ -191,6 +193,7 @@ value by value.
 | `line`, `column` | the place in the text, when there is one |
 | `path` | the place in the value, for schema checks: `$.items[2].price` |
 | `expected`, `found` | for syntax errors, where natural |
+| `type`, `rule` | for `rule-rejected`: the id of the type whose package's rule rejected the value, and the rule's name (`"@haus-fmt/money@1#Currency"`, `"iso"`) |
 | `summary` | counts over all files |
 
 A check that can't start still prints the document, with `ok` false and

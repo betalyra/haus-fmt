@@ -19,7 +19,7 @@ import org.hausfmt.ext.money.MoneyCodecs;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@code missing-codec} (spec §13.4, "A profile without its codec"): a type that an official profile
+ * {@code missing-rule} (spec §13.4, "A profile without its codec"): a type that an official profile
  * has a rule for, reached without a codec for its id.
  */
 class MissingCodecTest {
@@ -39,7 +39,7 @@ class MissingCodecTest {
     return warnings.stream()
         .map(
             w -> {
-              assertEquals(ErrorCode.MISSING_CODEC, w.code());
+              assertEquals(ErrorCode.MISSING_RULE, w.code());
               assertNull(w.path());
               return w.reason().split(" ")[0];
             })

@@ -117,9 +117,10 @@ A **schema file** (`*.schema.haus`) is loaded with its imports and checked
 define, uses of deprecated types, record cases with a field named `_tag` or
 `_args`, which have no schema-based JSON form), which don't fail the check.
 The official packages' rules are checked (`Money(19.90, Bitcoin)` is
-`codec-rejected`). An import of a package whose manifest gives a type the
-schema reaches a rule this tool doesn't have (any but the official ones)
-gets a hint (`missing-codec`, packages.md §7): its values are checked for
+`rule-rejected`; its JSON form names the type and the rule:
+`"type":"@haus-fmt/money@1#Currency","rule":"iso"`). An import of a package
+whose manifest gives a type the schema reaches a rule this tool doesn't have
+(any but the official ones) gets a hint (`missing-rule`, packages.md §7): its values are checked for
 their shape only (`the rules of @acme/ids (Id: ulid) are not checked here`).
 
 ```text

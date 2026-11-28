@@ -46,9 +46,9 @@ import {
 import type { h } from "@haus-fmt/haus/internal"
 type Limits = h.Limits
 import { BigDecimal, DateTime as EffectDateTime, Effect, Option, Schema, SchemaAST, SchemaIssue, SchemaTransformation, Stream } from "effect"
-import { codec, entries, isCodec, setId, type AnyCodec, type Checked, type Decoded, type Named } from "./codec.js"
+import { codec, entries, isCodec, setId, type AnyCodec, type Checked, type CodecRejectedOf, type Decoded, type Named } from "./codec.js"
 import {
-  atIndex as errorAt, CODE, conversionError, HausLimitsError, HausParseError, HausSchemaError, inJson, invalidUtf8Error, issueError, jsonError, limitsError, parseError,
+  atIndex as errorAt, CODE, CODEC_REJECTED, conversionError, HausLimitsError, HausParseError, HausRuleRejected, HausSchemaError, inJson, invalidUtf8Error, isValueError, issueError, jsonError, limitsError, parseError,
   schemaErrorOf,
   type HausError,
 } from "./errors.js"
@@ -86,16 +86,17 @@ export { MAX_SUPPORTED_DEPTH }
 
 // ── errors ───────────────────────────────────────────────────
 
-export { errorJson, HausLimitsError, HausParseError, HausSchemaError, type HausError } from "./errors.js"
+export { errorJson, HausCodecRejected, HausLimitsError, HausParseError, HausRuleRejected, HausSchemaError, type HausError } from "./errors.js"
+export type { CodecErrors, CodecPair, CodecRejectedOf } from "./codec.js"
 
 /**
- * Annotations for a codec's own checks (spec §13.4): a value the type's
- * schema accepts and the codec rejects is `codec-rejected` (spec §17), not
- * `type-mismatch`. On a filter or an issue:
- *
- *   base.pipe(Schema.refine(isCurrency, { message: "a currency: three letters A–Z", ...Haus.CODEC_REJECTED }))
+ * What a decoder fails with, for a value read: it doesn't fit the schema
+ * (HausSchemaError), limits that can't be used (HausLimitsError), a
+ * package's rule rejects it (HausRuleRejected), and with codecs that can
+ * fail, a codec rejects it (HausCodecRejected with the codecs' error types).
  */
-export const CODEC_REJECTED = { [CODE]: "codec-rejected" } as const
+export type DecodeError<C extends ReadonlyArray<AnyCodec> = []> = HausSchemaError | HausLimitsError | HausRuleRejected | CodecRejectedOf<C>
+
 export type { ErrorCode, ErrorJson } from "@haus-fmt/haus/internal"
 
 /**
@@ -136,7 +137,7 @@ const withLimits = <A, E, R>(limits: Limits, effect: Effect.Effect<A, E, R>): Ef
   Effect.andThen(checkLimits(limits), effect)
 
 /** Re-index a HausSchemaError of a stream element; other errors pass unchanged. */
-const atIndex = (index: number) => <E>(e: E | HausSchemaError): E | HausSchemaError => (e instanceof HausSchemaError ? errorAt(e, index) : e)
+const atIndex = (index: number) => <E>(e: E): E => (isValueError(e) ? (errorAt(e, index) as E) : e)
 
 // ── Any ──────────────────────────────────────────────────────
 
@@ -154,7 +155,7 @@ const parseErrorOf = (e: unknown): Option.Option<HausParseError> =>
   : Option.none()
 
 /** A conversion error as a HausSchemaError, decoding `input` or encoding. */
-const conversionErrorOf = (input?: Value) => (e: unknown): Option.Option<HausSchemaError> =>
+const conversionErrorOf = (input?: Value) => (e: unknown): Option.Option<HausSchemaError | HausRuleRejected> =>
   e instanceof ConversionError ? Option.some(conversionError(e, input)) : Option.none()
 
 /**
@@ -162,7 +163,7 @@ const conversionErrorOf = (input?: Value) => (e: unknown): Option.Option<HausSch
  * core's constructors reject as no haus value (spec §11: a string with an
  * unpaired surrogate, a schema's tag that isn't one), with its code.
  */
-const encodeErrorOf = (e: unknown): Option.Option<HausSchemaError> =>
+const encodeErrorOf = (e: unknown): Option.Option<HausSchemaError | HausRuleRejected> =>
   e instanceof HausEncodeError ? Option.some(jsonError(e)) : conversionErrorOf()(e)
 
 /**
@@ -183,7 +184,7 @@ const fromSync = <A, E>(f: () => A, expected: (e: unknown) => Option.Option<E>):
 const withinStack = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | HausSchemaError, R> =>
   effect.pipe(
     Effect.catchDefect((defect) =>
-      isStackOverflow(defect) ? Effect.fail(conversionError(new ConversionError("value nested too deep for the stack it runs on", "nesting-too-deep"))) : Effect.die(defect),
+      isStackOverflow(defect) ? Effect.fail(conversionError(new ConversionError("value nested too deep for the stack it runs on", "nesting-too-deep")) as HausSchemaError) : Effect.die(defect),
     ),
   )
 
@@ -377,20 +378,20 @@ export const decodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
   checkSchema(ast)
   const convert = compile(ast)
   const decode = Schema.decodeUnknownEffect(s)
-  return (value: Value, limits: Limits = {}): Effect.Effect<Decoded<S, C>, HausSchemaError | HausLimitsError, S["DecodingServices"]> =>
+  return (value: Value, limits: Limits = {}): Effect.Effect<Decoded<S, C>, DecodeError<C>, S["DecodingServices"]> =>
     withLimits(
       limits,
       // Conversion work is bounded by the size of the input (see convert.ts).
       fromSync(() => decoding(value, limits, convert), conversionErrorOf(value)).pipe(
         Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions))),
-        Effect.mapError((e) => (e instanceof HausSchemaError ? e : issueError(e, value, "decode"))),
+        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, value, "decode"))),
       ),
-    ) as Effect.Effect<Decoded<S, C>, HausSchemaError | HausLimitsError, S["DecodingServices"]>
+    ) as Effect.Effect<Decoded<S, C>, DecodeError<C>, S["DecodingServices"]>
 }
 
 /** `decodeValue` for codecs already checked by the caller's signature. */
 const valueDecoder = <S extends Schema.Top, C extends ReadonlyArray<AnyCodec>>(schema: S, codecs: ReadonlyArray<AnyCodec>) =>
-  (decodeValue as (s: S, ...c: ReadonlyArray<AnyCodec>) => (v: Value, limits?: Limits) => Effect.Effect<Decoded<S, C>, HausSchemaError | HausLimitsError, S["DecodingServices"]>)(
+  (decodeValue as (s: S, ...c: ReadonlyArray<AnyCodec>) => (v: Value, limits?: Limits) => Effect.Effect<Decoded<S, C>, DecodeError<C>, S["DecodingServices"]>)(
     schema,
     ...codecs,
   )
@@ -421,13 +422,13 @@ export const decode = <S extends Schema.Top, const C extends ReadonlyArray<AnyCo
 export const convert = <S extends Schema.Top, const C extends ReadonlyArray<AnyCodec> = []>(schema: S, ...codecs: C & Checked<S, C>) => {
   const encode = Schema.encodeEffect(schema as unknown as Schema.Codec<S["Type"], S["Encoded"]>)
   const decode = Schema.decodeUnknownEffect(target(schema, codecs))
-  return (value: S["Type"]): Effect.Effect<Decoded<S, C>, HausSchemaError> =>
+  return (value: S["Type"]): Effect.Effect<Decoded<S, C>, HausSchemaError | CodecRejectedOf<C>> =>
     // Bounded before Effect's encoder walks the value (see `checkEncodable`).
     fromSync(() => checkEncodable(value, schema.ast, {}), conversionErrorOf()).pipe(
       Effect.flatMap(() => withinStack(encode(value))),
-      Effect.mapError((e) => (e instanceof HausSchemaError ? e : issueError(e, undefined, "encode"))),
-      Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions)).pipe(Effect.mapError((e) => (e instanceof HausSchemaError ? e : issueError(e, undefined, "decode"))))),
-    ) as Effect.Effect<Decoded<S, C>, HausSchemaError>
+      Effect.mapError((e) => (isValueError(e) ? e : issueError(e, undefined, "encode"))),
+      Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions)).pipe(Effect.mapError((e) => (isValueError(e) ? e : issueError(e, undefined, "decode"))))),
+    ) as Effect.Effect<Decoded<S, C>, HausSchemaError | CodecRejectedOf<C>>
 }
 
 /** An error of the source stream, carried through the parser unchanged. */
@@ -436,9 +437,9 @@ class SourceFailure<E> {
 }
 
 /** Decodes a source of text or bytes into a stream of values, each within the limits (spec §7). */
-export interface SourceDecoder<A, R> {
-  (source: ChunkSource, limits?: Limits): Stream.Stream<A, HausError, R>
-  <E, R2>(source: Stream.Stream<string | Uint8Array, E, R2>, limits?: Limits): Stream.Stream<A, HausError | E, R | R2>
+export interface SourceDecoder<A, R, Q = never> {
+  (source: ChunkSource, limits?: Limits): Stream.Stream<A, HausError | Q, R>
+  <E, R2>(source: Stream.Stream<string | Uint8Array, E, R2>, limits?: Limits): Stream.Stream<A, HausError | Q | E, R | R2>
 }
 
 /**
@@ -446,12 +447,12 @@ export interface SourceDecoder<A, R> {
  * lines), each decoded as it is emitted. The source's own errors pass
  * through; syntax errors are HausParseErrors; anything else is a bug.
  */
-const decodeSource = <X, A, R>(
+const decodeSource = <X, A, R, Q>(
   read: (chunks: ChunkSource, limits: Limits) => AsyncIterable<X>,
-  decodeItem: (item: X, limits: Limits) => Effect.Effect<A, HausSchemaError | HausLimitsError, R>,
+  decodeItem: (item: X, limits: Limits) => Effect.Effect<A, HausSchemaError | HausLimitsError | HausRuleRejected | Q, R>,
   span: string,
-): SourceDecoder<A, R> => {
-  const decodeChunks = <E>(chunks: ChunkSource, limits: Limits): Stream.Stream<A, HausError | E, R> =>
+): SourceDecoder<A, R, Q> => {
+  const decodeChunks = <E>(chunks: ChunkSource, limits: Limits): Stream.Stream<A, HausError | Q | E, R> =>
     Stream.fromAsyncIterable(read(chunks, limits), (e) => e).pipe(
       Stream.catch((e): Stream.Stream<never, HausParseError | E> =>
         e instanceof SourceFailure ? Stream.fail(e.error as E)
@@ -459,9 +460,9 @@ const decodeSource = <X, A, R>(
       Stream.zipWithIndex,
       Stream.mapEffect(([item, index]) => decodeItem(item, limits).pipe(Effect.mapError(atIndex(index)))),
     )
-  function decode(source: ChunkSource, limits?: Limits): Stream.Stream<A, HausError, R>
-  function decode<E, R2>(source: Stream.Stream<string | Uint8Array, E, R2>, limits?: Limits): Stream.Stream<A, HausError | E, R | R2>
-  function decode<E, R2>(source: ChunkSource | Stream.Stream<string | Uint8Array, E, R2>, limits: Limits = {}): Stream.Stream<A, HausError | E, R | R2> {
+  function decode(source: ChunkSource, limits?: Limits): Stream.Stream<A, HausError | Q, R>
+  function decode<E, R2>(source: Stream.Stream<string | Uint8Array, E, R2>, limits?: Limits): Stream.Stream<A, HausError | Q | E, R | R2>
+  function decode<E, R2>(source: ChunkSource | Stream.Stream<string | Uint8Array, E, R2>, limits: Limits = {}): Stream.Stream<A, HausError | Q | E, R | R2> {
     const issue = limitsIssue(limits)
     if (issue !== undefined) return Stream.fail(limitsError(issue))
     const decoded = Stream.isStream(source)
@@ -486,7 +487,7 @@ const decodeSource = <X, A, R>(
 export const decodeStream = <S extends Schema.Top, const C extends ReadonlyArray<AnyCodec> = []>(
   schema: S,
   ...codecs: C & Checked<S, C>
-): SourceDecoder<Decoded<S, C>, S["DecodingServices"]> => {
+): SourceDecoder<Decoded<S, C>, S["DecodingServices"], CodecRejectedOf<C>> => {
   const fromValue = valueDecoder<S, C>(schema, codecs)
   return decodeSource((chunks, limits) => parseStream(chunks, { limits }), fromValue, "Haus.decodeStream")
 }
@@ -514,7 +515,7 @@ export const encodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
       // Effect's encoder has no budget: the value is checked first (see `checkEncodable`).
       fromSync(() => checkEncodable(value, s.ast, limits), conversionErrorOf()).pipe(
         Effect.flatMap(() => withinStack(encode(value, { errors: "first" }))),
-        Effect.mapError((e) => (e instanceof HausSchemaError ? e : issueError(e, undefined, "encode"))),
+        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, undefined, "encode"))),
         Effect.flatMap((encoded) => fromSync(() => encoding(limits, () => toValue(encoded), revealSecrets === true), encodeErrorOf)),
       ),
     ) as Effect.Effect<Value, HausSchemaError | HausLimitsError, S["EncodingServices"]>
@@ -679,7 +680,7 @@ export const toJson = <S extends Schema.Top, const C extends ReadonlyArray<AnyCo
 export const fromJsonValue = <S extends Schema.Top, const C extends ReadonlyArray<AnyCodec> = []>(schema: S, ...codecs: C & Checked<S, C>) => {
   const type = jsonForm(schema, codecs)
   const fromValue = valueDecoder<S, C>(schema, codecs)
-  return (json: Json, limits: Limits = {}): Effect.Effect<Decoded<S, C>, HausSchemaError | HausLimitsError, S["DecodingServices"]> => {
+  return (json: Json, limits: Limits = {}): Effect.Effect<Decoded<S, C>, DecodeError<C>, S["DecodingServices"]> => {
     // Reading again, noting places, only for an error: reading is deterministic.
     const locate = (path: Path) => {
       const places = new JsonPlaces()
@@ -688,7 +689,7 @@ export const fromJsonValue = <S extends Schema.Top, const C extends ReadonlyArra
     return withLimits(
       limits,
       fromSync(() => fromSchemaBasedJson(type, json, limits), jsonErrorOf).pipe(
-        Effect.flatMap((value) => fromValue(value, limits).pipe(Effect.mapError((e) => (e instanceof HausSchemaError ? inJson(e, locate) : e)))),
+        Effect.flatMap((value) => fromValue(value, limits).pipe(Effect.mapError((e) => (isValueError(e) ? inJson(e, locate) : e)))),
       ),
     )
   }
@@ -696,7 +697,7 @@ export const fromJsonValue = <S extends Schema.Top, const C extends ReadonlyArra
 
 /** `fromJsonValue` for codecs already checked by the caller's signature. */
 const jsonDecoder = <S extends Schema.Top, C extends ReadonlyArray<AnyCodec>>(schema: S, codecs: ReadonlyArray<AnyCodec>) =>
-  (fromJsonValue as (s: S, ...c: ReadonlyArray<AnyCodec>) => (j: Json, limits?: Limits) => Effect.Effect<Decoded<S, C>, HausSchemaError | HausLimitsError, S["DecodingServices"]>)(
+  (fromJsonValue as (s: S, ...c: ReadonlyArray<AnyCodec>) => (j: Json, limits?: Limits) => Effect.Effect<Decoded<S, C>, DecodeError<C>, S["DecodingServices"]>)(
     schema,
     ...codecs,
   )
@@ -726,7 +727,7 @@ export const fromJson = <S extends Schema.Top, const C extends ReadonlyArray<Any
 export const decodeJsonLines = <S extends Schema.Top, const C extends ReadonlyArray<AnyCodec> = []>(
   schema: S,
   ...codecs: C & Checked<S, C>
-): SourceDecoder<Decoded<S, C>, S["DecodingServices"]> =>
+): SourceDecoder<Decoded<S, C>, S["DecodingServices"], CodecRejectedOf<C>> =>
   decodeSource((chunks, limits) => parseJsonLines(chunks, { limits: jsonLimits(limits) }), jsonDecoder<S, C>(schema, codecs), "Haus.decodeJsonLines")
 
 /** Encode a stream of values as JSON Lines of their schema-based JSON (spec §16): one line per value, each ending in a line feed. */

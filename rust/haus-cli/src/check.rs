@@ -336,7 +336,7 @@ impl Checker {
 
     /// A schema file: its errors, or its warnings, and a note at each import
     /// of a package with a rule the schema reaches that this tool doesn't
-    /// check: one that isn't official (`missing-codec`, packages.md §7, "Tools").
+    /// check: one that isn't official (`missing-rule`, packages.md §7, "Tools").
     fn check_schema(&mut self, path: &Path, bytes: &[u8]) -> Vec<Diagnostic> {
         let text = String::from_utf8_lossy(bytes);
         match self.load(path) {

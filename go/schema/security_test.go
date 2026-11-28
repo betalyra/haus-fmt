@@ -241,7 +241,7 @@ func TestPackageFS(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = loadWith(t, p)
-		wantCode(t, err, haus.CodeMissingCodec)
+		wantCode(t, err, haus.CodeMissingRule)
 		if _, err := loadWith(t, p.ShapeOnly()); err != nil {
 			t.Fatal(err)
 		}

@@ -124,7 +124,8 @@ func catching<T>(_ code: HausError.Code = .typeMismatch, _ body: () throws -> T)
 /// ```
 ///
 /// A rejection is `codec-rejected` at the value's place, with the message
-/// `<id> rejects the value: <the error>`; when encoding, an error of
+/// `<id> rejects the value: <the error>`, the id as its `type` and the error
+/// as its `underlyingError`; when encoding, an error of
 /// `hausBase` is `cannot-encode` there. Decoding runs codecs from the inside
 /// out: a part's codec before the codec of the value that holds it. What
 /// an outer codec gets for a part with a codec of its own is decided by its

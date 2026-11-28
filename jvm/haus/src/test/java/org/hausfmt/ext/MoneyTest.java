@@ -56,8 +56,8 @@ class MoneyTest {
     SchemaType money = Schema.load(Vectors.extension("money").resolve("schema.haus")).type("Money");
     HausException e = assertThrows(HausException.class,
         () -> money.decode(Haus.parse("Money(1, Eur)"), DecodeOptions.DEFAULT.withCodecs(Codecs.of(MoneyCodecs.ISO))));
-    assertEquals("@haus-fmt/money@1#Money rejects the value: Eur is not a currency: three letters A–Z (ISO 4217)",
-        e.reason());
+    assertEquals("@haus-fmt/money@1#Currency (rule iso) rejects the value: Eur is not a currency: three letters A–Z "
+        + "(ISO 4217)", e.reason());
   }
 
   /**
@@ -85,10 +85,12 @@ class MoneyTest {
     return cases.map(c -> dynamicTest(c.text + " with " + c.codecs, () -> {
       DecodeOptions options = DecodeOptions.DEFAULT.withCodecs(c.codecs);
       HausException e = assertThrows(HausException.class, () -> c.ty.decode(Haus.parse(c.text), options));
-      assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
+      assertEquals(ErrorCode.RULE_REJECTED, e.code(), e.getMessage());
       assertEquals(c.path, e.path(), e.getMessage());
+      assertEquals(MoneyCodecs.CURRENCY_ID, e.type(), e.getMessage());
+      assertEquals("iso", e.rule(), e.getMessage());
       e = assertThrows(HausException.class, () -> c.ty.fromJson(c.json.getBytes(StandardCharsets.UTF_8), options));
-      assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
+      assertEquals(ErrorCode.RULE_REJECTED, e.code(), e.getMessage());
       assertEquals(c.inJson, e.path(), e.getMessage());
     }));
   }

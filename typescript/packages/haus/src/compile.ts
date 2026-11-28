@@ -16,7 +16,7 @@
  * carry (values and directories read), and nothing else: it never looks for
  * a package (packages.md §2). It checks the `rules` field of each package
  * the schema reaches and requires an implementation of every rule of a type
- * the schema reaches (`missing-codec`, packages.md §7), unless the package is
+ * the schema reaches (`missing-rule`, packages.md §7), unless the package is
  * taken shape-only. Rules are checked on every value of their type that is
  * decoded or encoded, before any codec.
  *
@@ -24,15 +24,15 @@
  * after it was built is a programming error, `value-changed`).
  */
 import { quoteText } from "./chars.js"
-import { checkWellFormed, HausConfigError, HausDecodeError, HausPackageError, isHausError, START, type ErrorCode, type HausError } from "./errors.js"
+import { checkWellFormed, decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, START, type ErrorCode, type HausError } from "./errors.js"
 import type { FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
-import { checkSchemaText, RULE_NAME, sameTexts, shownPackage, type Package, type Rule } from "./package.js"
+import { checkSchemaText, RULE_NAME, ruleTypes, sameTexts, shownPackage, type Package, type Rule } from "./package.js"
 import { Parser, withDefaults } from "./parser.js"
 import { BUILT_IN_TYPE_IDS, type CodecWarning } from "./codec-ids.js"
 import { attempt, Result } from "./result.js"
 import * as h from "./schema.js"
-import { fromSchemaFile, type CompiledSchemaFile, type RuleCheck } from "./schema-compile.js"
+import { fromSchemaFile, type CompiledSchemaFile, type PackageRule } from "./schema-compile.js"
 import { ModuleError, parseSchemaFile, PRELUDE_ARITY, type Definition, type Instance, type ModuleResolver, type ParseSchemaOptions, type ResolvedModule, type SchemaFile, type SchemaWarning, type Type as SchemaType } from "./schema-file.js"
 import type { StandardSchemaV1 } from "./standard.js"
 import type { StreamType, Type, TypeLambda, TypeOf } from "./types.js"
@@ -125,64 +125,72 @@ export const Sources = Object.freeze({ make, withPackage, is: isSources })
  * A codec (spec §13.4): the host type of the named type `Id`, as a typed
  * pair of functions between the value the type's schema decodes (`A`, the
  * type without codecs) and the program's host value (`B`). It runs after the
- * type's schema and rule, so it can reject more values (`codec-rejected`),
- * never fewer; `encode` rejects what it can't write (`cannot-encode`).
- * Decoding what it encoded must give the same value.
+ * type's schema and rule, so it can reject more values, never fewer: a
+ * failure of `decode` is `codec-rejected` (HausCodecRejectedError), with the
+ * type's id and the failure (`E`, the program's own error) as its `cause`;
+ * `encode` rejects what it can't write (`cannot-encode`). Decoding what it
+ * encoded must give the same value.
  */
-export interface Codec<Id extends string = string, A = never, B = unknown> {
+export interface Codec<Id extends string = string, A = never, B = unknown, E = unknown> {
   readonly _tag: "Codec"
   readonly id: Id
-  readonly decode: (a: A) => Result<B, string>
-  readonly encode: (b: B) => Result<A, string>
+  readonly decode: (a: A) => Result<B, E>
+  readonly encode: (b: B) => Result<A, unknown>
 }
 
 /**
  * `Codec.make(type, { decode, encode })`: a codec for a type, by its handle.
  * `decode` receives the value the type's schema decoded; a part with a codec
- * of its own is its host value there (spec §13.4, inside out).
+ * of its own is its host value there (spec §13.4, inside out). What `decode`
+ * fails with (`E`: a string, an Error, a value of the program's) comes back
+ * as the `cause` of the `codec-rejected` error, typed: `Schema.decode` with
+ * the codec fails with `HausCodecRejectedError<E>`.
  *
- *   const instantAsDate = Codec.make(StdTime.Instant, {
- *     decode: (s) => Result.succeed(new Date(s)),                    // lossy: the offset as written is lost
- *     encode: (d) => (isNaN(d.getTime()) ? Result.fail("an invalid Date") : Result.succeed(d.toISOString())),
+ *   class UnsupportedCurrency extends Error {}
+ *   const shopCurrency = Codec.make(Money.Currency, {
+ *     decode: (c) => (SHOP.has(c) ? Result.succeed(c) : Result.fail(new UnsupportedCurrency(`${c} is not sold here`))),
+ *     encode: Result.succeed,
  *   })
  */
-const makeCodec = <F extends TypeLambda, Id extends string, B>(
+const makeCodec = <F extends TypeLambda, Id extends string, B, E = never>(
   type: Type<F, Id>,
-  pair: { readonly decode: (a: TypeOf<F, {}>) => Result<B, string>; readonly encode: (b: B) => Result<TypeOf<F, {}>, string> },
-): Codec<Id, TypeOf<F, {}>, B> => Object.freeze({ _tag: "Codec", id: type.id, decode: pair.decode, encode: pair.encode })
+  pair: { readonly decode: (a: TypeOf<F, {}>) => Result<B, E>; readonly encode: (b: B) => Result<TypeOf<F, {}>, unknown> },
+): Codec<Id, TypeOf<F, {}>, B, E> => Object.freeze({ _tag: "Codec", id: type.id, decode: pair.decode, encode: pair.encode })
 
 export const Codec = Object.freeze({ make: makeCodec })
 
-/** A codec as the engine applies it: a transform whose failures are thrown, so that the engine reports them at the type's place. */
-const engineCodec = (c: Codec<string, unknown, unknown>) => ({
+/** A codec as the engine applies it: a transform whose failures are thrown, so that the engine reports them at the type's place, with their cause. */
+const engineCodec = (c: Codec<string, unknown, unknown, unknown>) => ({
   id: c.id,
   apply: (base: h.AnySchema) =>
     h.transform(
       base,
       (a: unknown) => {
         const r = c.decode(a)
-        if (r._tag === "Failure") throw new Error(r.failure)
+        if (r._tag === "Failure") throw new h.CodecFailure(r.failure)
         return r.success
       },
       (b: unknown) => {
         const r = c.encode(b)
-        if (r._tag === "Failure") throw new Error(r.failure)
+        if (r._tag === "Failure") throw new h.CodecFailure(r.failure)
         return r.success
       },
+      { type: c.id },
     ),
 })
 
 // ── Schema ───────────────────────────────────────────────────
 
-/** Why a rule rejects a value, or undefined: a package's rule as the engine checks it. */
-type Check = RuleCheck
+/** A package's rule as the engine checks it: its name, and why it rejects a value, or undefined. */
+type Check = PackageRule
 
 /**
  * A compiled schema: the entry file's types, the packages it reaches with
  * their rules, and the codecs set. `H` (type-level only) holds the host
- * types the codecs choose, by type id.
+ * types the codecs choose, by type id; `E` the errors their `decode`s fail
+ * with, which decoding gives back as `HausCodecRejectedError<E>`.
  */
-export interface Schema<H = {}> {
+export interface Schema<H = {}, E = never> {
   readonly _tag: "Schema"
   /** The schema file, checked (its definitions, imports and warnings). */
   readonly file: SchemaFile
@@ -192,10 +200,12 @@ export interface Schema<H = {}> {
   readonly warnings: readonly (SchemaWarning | CodecWarning)[]
   /** Type-level only: the codecs' host types. */
   readonly "~hosts"?: H
-  /** @internal The rules checked, by type id. */
+  /** Type-level only: the errors the codecs' `decode`s fail with. */
+  readonly "~errors"?: E
+  /** @internal The rules checked, by type id: each its name and check. */
   readonly rules: ReadonlyMap<string, Check>
   /** @internal The codecs set, by type id. */
-  readonly codecs: ReadonlyMap<string, Codec<string, unknown, unknown>>
+  readonly codecs: ReadonlyMap<string, Codec<string, unknown, unknown, unknown>>
   /** @internal Every named type the schema reaches, by id: zero-argument instances, and the definitions of the others. */
   readonly instances: ReadonlyMap<string, Instance>
   readonly definitions: ReadonlyMap<string, Definition>
@@ -203,7 +213,7 @@ export interface Schema<H = {}> {
   readonly engine: () => CompiledSchemaFile
 }
 
-const isSchema = (u: unknown): u is Schema<unknown> => typeof u === "object" && u !== null && (u as { _tag?: unknown })._tag === "Schema"
+const isSchema = (u: unknown): u is Schema<unknown, unknown> => typeof u === "object" && u !== null && (u as { _tag?: unknown })._tag === "Schema"
 
 /** The package of a type id: `@acme/codes` for `@acme/codes@1#Code`. */
 const packageOfId = (id: string): string => id.slice(0, id.indexOf("#")).replace(/@[0-9]+$/, "")
@@ -394,18 +404,21 @@ const rulesOf = (p: Package, resolver: ModuleResolver): ReadonlyMap<string, stri
   return rules
 }
 
-/** A rule's implementation as the engine checks it: a Result's failure is why it rejects the value. */
-const checkOf = (rule: Rule): Check => (value) => {
-  const r = rule(value)
-  return r._tag === "Failure" ? r.failure : undefined
-}
+/** A rule's implementation as the engine checks it, by its name: a Result's failure is why it rejects the value. */
+const checkOf = (name: string, rule: Rule): Check => ({
+  name,
+  check: (value) => {
+    const r = rule(value)
+    return r._tag === "Failure" ? r.failure : undefined
+  },
+})
 
-/** The message of `missing-codec` (packages.md §7). */
+/** The message of `missing-rule` (packages.md §7). */
 const missingMessage = (id: string, rule: string): string =>
   `${id} has the rule ${rule}, and this program has no implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)`
 
 /** The Schema of `file` with `rules` and `codecs`; its engine is built when first used. */
-const schemaOf = <H>(parts: Omit<Schema<H>, "_tag" | "engine" | "~hosts">): Schema<H> => {
+const schemaOf = <H, E>(parts: Omit<Schema<H, E>, "_tag" | "engine" | "~hosts" | "~errors">): Schema<H, E> => {
   let engine: CompiledSchemaFile | undefined
   return Object.freeze({
     _tag: "Schema",
@@ -419,7 +432,7 @@ const schemaOf = <H>(parts: Omit<Schema<H>, "_tag" | "engine" | "~hosts">): Sche
  * it imports, the official packages and the packages given. Fails with the
  * schema file's errors (HausSchemaFileError, at their place), the package
  * layer's (HausPackageError: `duplicate-package`, `package-manifest`,
- * `missing-codec`), never with an exception.
+ * `missing-rule`), never with an exception.
  */
 const compile = (sources: Sources): Result<Schema, HausError> =>
   attempt(() => {
@@ -442,15 +455,15 @@ const compile = (sources: Sources): Result<Schema, HausError> =>
       if (p.shapeOnly) continue
       const implementation = p.rules.get(id.slice(id.indexOf("#") + 1))
       if (implementation === undefined) missing.push(missingMessage(id, rule))
-      else rules.set(id, checkOf(implementation))
+      else rules.set(id, checkOf(rule, implementation))
     }
-    if (missing.length > 0) throw new HausPackageError(missing.join("; "), "missing-codec")
+    if (missing.length > 0) throw new HausPackageError(missing.join("; "), "missing-rule")
     const packages = new Map([...reached.values()].sort((a, b) => (a.name < b.name ? -1 : 1)).map((p) => [p.name, p]))
-    return schemaOf<{}>({ file, packages, warnings: file.warnings, rules, codecs: new Map(), instances, definitions })
+    return schemaOf<{}, never>({ file, packages, warnings: file.warnings, rules, codecs: new Map(), instances, definitions })
   }, isHausError)
 
 /** Why the type `id` can't have a codec (packages.md §7), or undefined. */
-const noCodecReason = (schema: Schema<unknown>, id: string): string | undefined => {
+const noCodecReason = (schema: Schema<unknown, unknown>, id: string): string | undefined => {
   const hash = id.indexOf("#")
   const name = id.slice(hash + 1)
   if (id.startsWith("prelude#") && name in PRELUDE_ARITY) return `${name} has type parameters: set the codec for the types it is applied to`
@@ -464,30 +477,33 @@ const noCodecReason = (schema: Schema<unknown>, id: string): string | undefined 
   return undefined
 }
 
-/** A codec for `Id` with the host type `B`, whatever the type it decodes from. */
+/** A codec for `Id` with the host type `B` and the error `E`, whatever the type it decodes from. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type CodecFor<Id extends string, B> = Codec<Id, any, B>
+type CodecFor<Id extends string, B, E> = Codec<Id, any, B, E>
 
-const withCodecOn = <H, Id extends string, B>(schema: Schema<H>, codec: CodecFor<Id, B>): Result<Schema<Omit<H, Id> & { readonly [K in Id]: B }>, HausError> =>
+/** The schema `Schema<H, E>` with a codec for `Id` to `B` failing with `E2`. */
+type WithCodec<H, E, Id extends string, B, E2> = Schema<Omit<H, Id> & { readonly [K in Id]: B }, E | E2>
+
+const withCodecOn = <H, E, Id extends string, B, E2>(schema: Schema<H, E>, codec: CodecFor<Id, B, E2>): Result<WithCodec<H, E, Id, B, E2>, HausError> =>
   attempt(() => {
-    const c = codec as unknown as Codec<string, unknown, unknown>
+    const c = codec as unknown as Codec<string, unknown, unknown, unknown>
     if (c?._tag !== "Codec") throw new HausConfigError("withCodec takes a codec (Codec.make)")
     if (schema.codecs.has(c.id)) throw new HausConfigError(`two codecs for ${c.id}: set one codec per type`)
-    const why = noCodecReason(schema as Schema<unknown>, c.id)
+    const why = noCodecReason(schema as Schema<unknown, unknown>, c.id)
     if (why !== undefined) throw new HausConfigError(`a codec for ${c.id} would never run: ${why}`)
     const known = BUILT_IN_TYPE_IDS.has(c.id) || schema.file.typeIds.has(c.id)
     const warnings: (SchemaWarning | CodecWarning)[] = known ? [...schema.warnings] : [...schema.warnings, { code: "unused-codec", id: c.id, message: `a codec is set for ${c.id}, but no type has that id: it never runs` }]
-    const next = schemaOf<Omit<H, Id> & { readonly [K in Id]: B }>({ ...schema, warnings, codecs: new Map([...schema.codecs, [c.id, c]]) })
+    const next = schemaOf<Omit<H, Id> & { readonly [K in Id]: B }, E | E2>({ ...schema, warnings, codecs: new Map([...schema.codecs, [c.id, c]]) })
     // Built now: a codec that can't apply somewhere is reported here (`codec-unreachable`).
     next.engine()
     return next
   }, isHausError)
 
 const withCodec: {
-  <Id extends string, B>(codec: CodecFor<Id, B>): <H>(schema: Schema<H>) => Result<Schema<Omit<H, Id> & { readonly [K in Id]: B }>, HausError>
-  <H, Id extends string, B>(schema: Schema<H>, codec: CodecFor<Id, B>): Result<Schema<Omit<H, Id> & { readonly [K in Id]: B }>, HausError>
+  <Id extends string, B, E2>(codec: CodecFor<Id, B, E2>): <H, E>(schema: Schema<H, E>) => Result<WithCodec<H, E, Id, B, E2>, HausError>
+  <H, E, Id extends string, B, E2>(schema: Schema<H, E>, codec: CodecFor<Id, B, E2>): Result<WithCodec<H, E, Id, B, E2>, HausError>
 } = ((...args: unknown[]) =>
-  isSchema(args[0]) ? withCodecOn(args[0], args[1] as CodecFor<string, unknown>) : (s: Schema<unknown>) => withCodecOn(s, args[0] as CodecFor<string, unknown>)) as never
+  isSchema(args[0]) ? withCodecOn(args[0], args[1] as CodecFor<string, unknown, unknown>) : (s: Schema<unknown, unknown>) => withCodecOn(s, args[0] as CodecFor<string, unknown, unknown>)) as never
 
 // ── decoding and encoding ────────────────────────────────────
 
@@ -501,7 +517,7 @@ export interface EncodeOptions extends h.Limits {
 }
 
 /** The engine's schema of a type handle in `schema`; a handle the schema doesn't have is a HausConfigError. */
-const engineSchema = (schema: Schema<unknown>, type: Type | StreamType): h.AnySchema => {
+const engineSchema = (schema: Schema<unknown, unknown>, type: Type | StreamType): h.AnySchema => {
   if (typeof type !== "object" || type === null || (type._tag !== "Type" && type._tag !== "StreamType")) throw new HausConfigError("expected a type handle (Type)")
   const builtin = builtinSchema(type.id)
   if (builtin !== undefined) return builtin(schema)
@@ -511,7 +527,7 @@ const engineSchema = (schema: Schema<unknown>, type: Type | StreamType): h.AnySc
 }
 
 /** The schema of a prelude or std/time type by its id, with its codec: decoding with `Prelude.Decimal` alone. */
-const builtinSchema = (id: string): ((schema: Schema<unknown>) => h.AnySchema) | undefined => {
+const builtinSchema = (id: string): ((schema: Schema<unknown, unknown>) => h.AnySchema) | undefined => {
   if (!BUILT_IN_TYPE_IDS.has(id) || id.slice(id.indexOf("#") + 1) in PRELUDE_ARITY) return undefined
   return (schema) => {
     const text = id.startsWith("std/time#") ? `import std/time (${id.slice(9)})\ntype X = ${id.slice(9)}` : `type X = ${id.slice(8)}`
@@ -539,7 +555,7 @@ const decodeItem = (s: h.AnySchema, v: Value, options: DecodeOptions, i: number)
   try {
     return h.decode(s, v, options)
   } catch (e) {
-    if (e instanceof HausDecodeError) throw new HausDecodeError(e.reason, [i, ...e.path], e.code, e)
+    if (isValueDecodeError(e)) throw decodeErrorAt(e, [i, ...e.path])
     throw e
   }
 }
@@ -559,18 +575,18 @@ const dual3 = <S, T, I, O>(f: (schema: S, type: T, input: I, options?: never) =>
  *   pipe(text, Schema.decode(schema, Order))
  */
 const decode: {
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>): (text: string, options?: DecodeOptions) => Result<Decoded<F, H>, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: StreamType<F>): (text: string, options?: DecodeOptions) => Result<readonly Decoded<F, H>[], HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>, text: string, options?: DecodeOptions): Result<Decoded<F, H>, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: StreamType<F>, text: string, options?: DecodeOptions): Result<readonly Decoded<F, H>[], HausError>
-} = dual3((schema: Schema<unknown>, type: Type | StreamType, text: string, options?: DecodeOptions) =>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>): (text: string, options?: DecodeOptions) => Result<Decoded<F, H>, HausError<E>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: StreamType<F>): (text: string, options?: DecodeOptions) => Result<readonly Decoded<F, H>[], HausError<E>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>, text: string, options?: DecodeOptions): Result<Decoded<F, H>, HausError<E>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: StreamType<F>, text: string, options?: DecodeOptions): Result<readonly Decoded<F, H>[], HausError<E>>
+} = dual3((schema: Schema<unknown, unknown>, type: Type | StreamType, text: string, options?: DecodeOptions) =>
   run(() => decodeText(engineSchema(schema, type), type._tag === "StreamType", text, options ?? {})))
 
 /** Decode a parsed `Value` with a type of the schema (spec §15). */
 const decodeValue: {
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>): (value: Value, options?: DecodeOptions) => Result<Decoded<F, H>, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>, value: Value, options?: DecodeOptions): Result<Decoded<F, H>, HausError>
-} = dual3((schema: Schema<unknown>, type: Type, value: Value, options?: DecodeOptions) =>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>): (value: Value, options?: DecodeOptions) => Result<Decoded<F, H>, HausError<E>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>, value: Value, options?: DecodeOptions): Result<Decoded<F, H>, HausError<E>>
+} = dual3((schema: Schema<unknown, unknown>, type: Type, value: Value, options?: DecodeOptions) =>
   run(() => (isValue(value) ? h.decode(engineSchema(schema, type), value, options ?? {}) : (() => {
     throw new HausConfigError("decodeValue takes a haus Value")
   })())))
@@ -582,9 +598,9 @@ const decodeValue: {
  * `revealSecrets`.
  */
 const encode: {
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>): (value: Decoded<F, H>, options?: EncodeOptions) => Result<Value, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>, value: Decoded<F, H>, options?: EncodeOptions): Result<Value, HausError>
-} = dual3((schema: Schema<unknown>, type: Type, value: unknown, options?: EncodeOptions) => run(() => h.encode(engineSchema(schema, type), value, options ?? {})))
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>): (value: Decoded<F, H>, options?: EncodeOptions) => Result<Value, HausError<never>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>, value: Decoded<F, H>, options?: EncodeOptions): Result<Value, HausError<never>>
+} = dual3((schema: Schema<unknown, unknown>, type: Type, value: unknown, options?: EncodeOptions) => run(() => h.encode(engineSchema(schema, type), value, options ?? {})))
 
 /** Options of writing with a schema: the layout (spec §11) and the encoder's options. */
 export interface WriteSchemaOptions extends EncodeOptions {
@@ -599,11 +615,11 @@ export interface WriteSchemaOptions extends EncodeOptions {
  * indent or width that isn't a whole number (`WriteOptions`).
  */
 const stringify: {
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>): (value: Decoded<F, H>, options?: WriteSchemaOptions) => Result<string, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: StreamType<F>): (values: Iterable<Decoded<F, H>>, options?: WriteSchemaOptions) => Result<string, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>, value: Decoded<F, H>, options?: WriteSchemaOptions): Result<string, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: StreamType<F>, values: Iterable<Decoded<F, H>>, options?: WriteSchemaOptions): Result<string, HausError>
-} = dual3((schema: Schema<unknown>, type: Type | StreamType, value: unknown, options?: WriteSchemaOptions) =>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>): (value: Decoded<F, H>, options?: WriteSchemaOptions) => Result<string, HausError<never>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: StreamType<F>): (values: Iterable<Decoded<F, H>>, options?: WriteSchemaOptions) => Result<string, HausError<never>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>, value: Decoded<F, H>, options?: WriteSchemaOptions): Result<string, HausError<never>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: StreamType<F>, values: Iterable<Decoded<F, H>>, options?: WriteSchemaOptions): Result<string, HausError<never>>
+} = dual3((schema: Schema<unknown, unknown>, type: Type | StreamType, value: unknown, options?: WriteSchemaOptions) =>
   run(() => {
     const o = options ?? {}
     for (const k of ["indent", "width"] as const) if (o[k] !== undefined && !(Number.isSafeInteger(o[k]) && o[k]! >= 0)) throw new HausConfigError(`${k} must be a whole number of at least 0, not ${String(o[k])}`)
@@ -614,21 +630,21 @@ const stringify: {
 
 /** Read the schema-based JSON of a type (spec §16.3). */
 const fromJson: {
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>): (json: string, options?: DecodeOptions) => Result<Decoded<F, H>, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>, json: string, options?: DecodeOptions): Result<Decoded<F, H>, HausError>
-} = dual3((schema: Schema<unknown>, type: Type, json: string, options?: DecodeOptions) => run(() => h.fromJson(engineSchema(schema, type), json, options ?? {})))
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>): (json: string, options?: DecodeOptions) => Result<Decoded<F, H>, HausError<E>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>, json: string, options?: DecodeOptions): Result<Decoded<F, H>, HausError<E>>
+} = dual3((schema: Schema<unknown, unknown>, type: Type, json: string, options?: DecodeOptions) => run(() => h.fromJson(engineSchema(schema, type), json, options ?? {})))
 
 /** Write the schema-based JSON of a value of a type (spec §16.3): a secret only with `revealSecrets`. */
 const toJson: {
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>): (value: Decoded<F, H>, options?: EncodeOptions) => Result<string, HausError>
-  <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>, value: Decoded<F, H>, options?: EncodeOptions): Result<string, HausError>
-} = dual3((schema: Schema<unknown>, type: Type, value: unknown, options?: EncodeOptions) => run(() => h.toJson(engineSchema(schema, type), value, options ?? {})))
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>): (value: Decoded<F, H>, options?: EncodeOptions) => Result<string, HausError<never>>
+  <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>, value: Decoded<F, H>, options?: EncodeOptions): Result<string, HausError<never>>
+} = dual3((schema: Schema<unknown, unknown>, type: Type, value: unknown, options?: EncodeOptions) => run(() => h.toJson(engineSchema(schema, type), value, options ?? {})))
 
 /**
  * A Standard Schema (standardschema.dev) of a type of the schema, for
  * libraries that take one: its input is haus text or a parsed `Value`.
  */
-const standard = <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>): StandardSchemaV1<string | Value, Decoded<F, H>> => ({
+const standard = <H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F>): StandardSchemaV1<string | Value, Decoded<F, H>> => ({
   "~standard": {
     version: 1,
     vendor: "haus",
@@ -646,12 +662,12 @@ const standard = <H, F extends TypeLambda>(schema: Schema<H>, type: Type<F>): St
  * Decode a stream of haus text (spec §6) with a type, item by item, as the
  * chunks arrive: each item a Result; after a failure the stream ends.
  */
-async function* decodeStream<H, F extends TypeLambda>(schema: Schema<H>, type: Type<F> | StreamType<F>, source: import("./stream.js").ChunkSource, options: DecodeOptions = {}): AsyncGenerator<Result<Decoded<F, H>, HausError>, void, undefined> {
+async function* decodeStream<H, E, F extends TypeLambda>(schema: Schema<H, E>, type: Type<F> | StreamType<F>, source: import("./stream.js").ChunkSource, options: DecodeOptions = {}): AsyncGenerator<Result<Decoded<F, H>, HausError<E>>, void, undefined> {
   let s: h.AnySchema
   try {
-    s = engineSchema(schema as Schema<unknown>, type)
+    s = engineSchema(schema as Schema<unknown, unknown>, type)
   } catch (e) {
-    if (isHausError(e)) return void (yield Result.fail(e))
+    if (isHausError(e)) return void (yield Result.fail(e as HausError<E>))
     throw e
   }
   const items = h.decodeStream(s, source, options)
@@ -660,7 +676,7 @@ async function* decodeStream<H, F extends TypeLambda>(schema: Schema<H>, type: T
     try {
       next = await items.next()
     } catch (e) {
-      if (isHausError(e)) return void (yield Result.fail(e))
+      if (isHausError(e)) return void (yield Result.fail(e as HausError<E>))
       throw e
     }
     if (next.done === true) return
@@ -673,9 +689,9 @@ async function* decodeStream<H, F extends TypeLambda>(schema: Schema<H>, type: T
  * generated code for it (`new Function`, or code `@haus-fmt/import` built
  * ahead). Values, texts and errors are the same.
  */
-const optimize = <H>(schema: Schema<H>, type: Type): Schema<H> => {
+const optimize = <H, E>(schema: Schema<H, E>, type: Type): Schema<H, E> => {
   try {
-    h.optimize(engineSchema(schema as Schema<unknown>, type))
+    h.optimize(engineSchema(schema as Schema<unknown, unknown>, type))
   } catch {
     // A type the schema doesn't have: nothing to optimize.
   }
@@ -699,18 +715,55 @@ export const Schema = Object.freeze({ compile, withCodec, decode, decodeValue, e
 // ── for tools ────────────────────────────────────────────────
 
 /** @internal The engine's schema of a type in a compiled schema (for first-party tools: @haus-fmt/effect, @haus-fmt/import). */
-export const engineSchemaOf = (schema: Schema<unknown>, type: Type | StreamType): h.AnySchema => engineSchema(schema, type)
+export const engineSchemaOf = (schema: Schema<unknown, unknown>, type: Type | StreamType): h.AnySchema => engineSchema(schema, type)
 
 /**
- * The packages' rules of a compiled schema, for checking only
- * (`checkData(schema.file, type, values, { rules: checkRules(schema) })`,
- * packages.md §6): each type's rule run on the value as decoding hands it,
- * without codecs, so checking and decoding accept the same values.
+ * A package's rule as a check-only run checks it (packages.md §6): the type's
+ * id, the rule's name, and why it rejects the value at the type's place
+ * (decoded without codecs, as decoding hands it), or undefined.
  */
-export const checkRules = (schema: Schema<unknown>) => (inst: Instance): ((value: Value) => string | undefined) | undefined => {
-  if (!schema.rules.has(inst.definition.id) || inst.args.length > 0) return undefined
-  const check = schema.engine().ruleOf(inst)
-  return check === undefined ? undefined : (value) => check(value)
+export interface CheckRule {
+  readonly type: string
+  readonly rule: string
+  readonly check: (value: Value) => string | undefined
+}
+
+/** The rules to check by instance: each named type's, or undefined. */
+export type CheckRules = (inst: Instance) => CheckRule | undefined
+
+/** The rules of `rules`, by instance, run on what `engine` decodes without codecs. */
+const checkRulesOf = (rules: ReadonlyMap<string, Check>, engine: () => CompiledSchemaFile): CheckRules => (inst) => {
+  const rule = inst.args.length > 0 ? undefined : rules.get(inst.definition.id)
+  if (rule === undefined) return undefined
+  const check = engine().ruleOf(inst)
+  return check === undefined ? undefined : { type: inst.definition.id, rule: rule.name, check: (value) => check(value) }
+}
+
+/**
+ * The packages' rules of a compiled schema, for checking only (packages.md
+ * §6; `checkText(schema, …)` checks them by default): each type's rule run on
+ * the value as decoding hands it, without codecs, so checking and decoding
+ * accept the same values. A package taken shape-only has none.
+ */
+export const checkRules = (schema: Schema<unknown, unknown>): CheckRules => checkRulesOf(schema.rules, schema.engine)
+
+/** The official packages' rules (built in, packages.md §2), by type id. */
+const officialRules: ReadonlyMap<string, Check> = new Map(
+  [...OFFICIAL.values()].flatMap((p) => [...ruleTypes(p.rulesField)].flatMap(([type, name]) => {
+    const rule = p.rules.get(type)
+    return rule === undefined ? [] : [[`${packageId(p)}#${type}`, checkOf(name, rule)] as const]
+  })),
+)
+
+/**
+ * @internal The rules a check-only run of a schema file alone checks
+ * (`checkText(file, …)`, packages.md §7 "Tools"): the official packages',
+ * built in. A program's own and other packages' rules come with a compiled
+ * schema (`checkText(schema, …)`).
+ */
+export const officialCheckRules = (file: SchemaFile): CheckRules => {
+  let engine: CompiledSchemaFile | undefined
+  return checkRulesOf(officialRules, () => (engine ??= fromSchemaFile(file, { rules: officialRules })))
 }
 
 /**

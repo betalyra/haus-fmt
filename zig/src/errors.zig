@@ -111,6 +111,7 @@ pub const Code = enum {
     @"wrong-payload",
     @"invalid-time",
     @"invalid-secret",
+    @"rule-rejected",
     @"codec-rejected",
     @"cannot-encode",
     @"cyclic-value",
@@ -159,8 +160,18 @@ pub const Diagnostic = struct {
     /// JSON reader: `$.items[2].price`. Empty for an error in text.
     path_buf: [path_capacity]u8 = undefined,
     path_len: usize = 0,
+    /// In `codec-rejected` and `rule-rejected`, the id of the type whose
+    /// codec or package's rule rejected the value (`typeId`), and in
+    /// `rule-rejected` the rule's name (`ruleName`). Empty otherwise. The
+    /// codec's own reason, its cause, is the message.
+    type_buf: [type_capacity]u8 = undefined,
+    type_len: usize = 0,
+    rule_buf: [rule_capacity]u8 = undefined,
+    rule_len: usize = 0,
 
     pub const path_capacity = 4096;
+    pub const type_capacity = 256;
+    pub const rule_capacity = 64;
 
     pub fn path(d: *const Diagnostic) []const u8 {
         return d.path_buf[0..d.path_len];
@@ -172,6 +183,25 @@ pub const Diagnostic = struct {
         d.path_len = n;
     }
 
+    /// The id of the type whose codec or rule rejected the value
+    /// (`@haus-fmt/money@1#Currency`), or empty.
+    pub fn typeId(d: *const Diagnostic) []const u8 {
+        return d.type_buf[0..d.type_len];
+    }
+
+    /// The name of the package's rule that rejected the value (`iso`), or empty.
+    pub fn ruleName(d: *const Diagnostic) []const u8 {
+        return d.rule_buf[0..d.rule_len];
+    }
+
+    /// Sets the type id and the rule's name of a rejection (cut to their buffers).
+    pub fn setRejection(d: *Diagnostic, type_id: []const u8, rule_name: []const u8) void {
+        d.type_len = @min(type_id.len, type_capacity);
+        @memcpy(d.type_buf[0..d.type_len], type_id[0..d.type_len]);
+        d.rule_len = @min(rule_name.len, rule_capacity);
+        @memcpy(d.rule_buf[0..d.rule_len], rule_name[0..d.rule_len]);
+    }
+
     pub fn message(d: *const Diagnostic) []const u8 {
         return d.message_buf[0..d.message_len];
     }
@@ -181,6 +211,8 @@ pub const Diagnostic = struct {
     pub fn set(d: *Diagnostic, code: Code, comptime fmt: []const u8, args: anytype) void {
         d.code = code;
         d.path_len = 0;
+        d.type_len = 0;
+        d.rule_len = 0;
         const out = std.fmt.bufPrint(&d.message_buf, fmt, args) catch blk: {
             // Too long: cut, and mark the cut.
             const cut = "…";

@@ -1,5 +1,5 @@
 // Package rules (spec/packages.md §3, §4, §6, §7): the built-in official
-// packages, the manifest's `rules` field, and `missing-codec` with the
+// packages, the manifest's `rules` field, and `missing-rule` with the
 // program's opt-outs. Cases have the format of cases.haus, and two more
 // fields, the program's: `shapeOnly`, the packages it takes shape-only
 // (`Package.shapeOnly`), and `withRule`, the type ids whose package rule it
@@ -24,7 +24,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-codec", mentions: ["@acme/codes@1#Code", "iso"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code", "iso"] },
 },
 
 Case {
@@ -76,7 +76,7 @@ Case {
 
 Case {
   name: "rules-used-and-unused",
-  about: "two types with rules, neither implemented: only the one the schema reaches (Code) is missing-codec, not Tag",
+  about: "two types with rules, neither implemented: only the one the schema reaches (Code) is missing-rule, not Tag",
   files: [
     File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
     File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Tag\": \"short\", \"Code\": \"iso\" } }"),
@@ -87,7 +87,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-codec", mentions: ["@acme/codes@1#Code"], hides: ["@acme/codes@1#Tag"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], hides: ["@acme/codes@1#Tag"] },
 },
 
 Case {
@@ -102,7 +102,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-codec", mentions: ["@acme/codes@1#Code"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"] },
 },
 
 Case {
@@ -118,7 +118,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/orders", "vendor/codes"] },
-  expect: Err { code: "missing-codec", mentions: ["@acme/codes@1#Code"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"] },
 },
 
 Case {
@@ -133,7 +133,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { folders: ["schemas"] },
-  expect: Err { code: "missing-codec", mentions: ["@acme/codes@1#Code"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"] },
 },
 
 // ── the rules field (packages.md §4) ────────────────────────────────────────

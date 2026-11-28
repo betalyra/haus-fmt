@@ -140,8 +140,12 @@ The contract, as this binding keeps it:
 - A codec runs after the type's schema, on what the schema decoded: it can
   reject more values, never fewer. A rejection (`return reason.reject("…", .{})`)
   is `codec-rejected` at the type's place, with the message
-  `<id> rejects the value: <reason>`. Inside a `Secret` it is `invalid-secret`
-  at the secret, as every error there is.
+  `<id> rejects the value: <reason>` and the id as `Diagnostic.typeId()`. A
+  package's rule rejects with `reason.rejectRule(type_id, rule, "…", .{})`:
+  `rule-rejected`, with the id of the type whose rule it is
+  (`Diagnostic.typeId()`) and the rule's name (`Diagnostic.ruleName()`).
+  Inside a `Secret` either is `invalid-secret` at the secret, as every error
+  there is, with no type or rule.
 - Any named type without arguments can have one: the prelude's
   (`prelude#Decimal`, in every package's types too), std/time's, a
   package's, the application's own; and the type a value is decoded with
@@ -154,7 +158,8 @@ The contract, as this binding keeps it:
   inner codec made of it: `decoding.rule` gives its rule
   `Decoded.schemaView()`, and the shipped rules (`money.acceptsMoney`, …)
   look through host values. So with `money.iso_money`, `Money(19.90, Bitcoin)`
-  is `codec-rejected` whatever codec is set for `Currency`.
+  is `rule-rejected` (type `@haus-fmt/money@1#Currency`, rule `iso`) whatever
+  codec is set for `Currency`.
 - A codec applies wherever its type occurs: inside imported packages' types,
   for a record case's payload (`Shipped Address`), in typed streams. A decoded
   value always has a place of its own for a host value (`Decoded.host`), so
@@ -171,7 +176,7 @@ The contract, as this binding keeps it:
   `build.unusedCodecs(arena, &codecs)`) gives the `unused-codec` warnings: a
   codec whose id no type has (`@haus-fmt/money@2#Money` with a schema that
   imports major 1) never runs. Once per id, at no place; decoding is
-  unchanged. The `missing-codec` warning is not reported.
+  unchanged. The `missing-rule` warning is not reported.
 - `json.toJson` takes host values (it encodes them first); `json.fromJson`
   gives the default host types: `decoding.applyCodecs` runs the codecs on its
   result.

@@ -24,7 +24,9 @@ public interface Codec<T> {
 
   /**
    * Turns a value the type's schema decoded into the host value, or rejects it by throwing: a
-   * {@link HausException} keeps its code, any other exception is {@code codec-rejected}.
+   * {@link HausException} keeps its code, any other exception is {@code codec-rejected}, with the
+   * codec's type id ({@link HausException#type()}) and the exception as its cause. The official
+   * packages' codecs reject with {@code rule-rejected} ({@link HausException#ruleRejected}).
    */
   T decode(Value v);
 

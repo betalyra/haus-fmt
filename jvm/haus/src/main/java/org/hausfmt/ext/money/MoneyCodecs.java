@@ -80,9 +80,12 @@ public final class MoneyCodecs {
     return s.codePointCount(0, s.length()) <= 20 ? s : s.substring(0, s.offsetByCodePoints(0, 20)) + "…";
   }
 
-  /** A value the profile rejects: the decoder reports it as {@code codec-rejected}, at the value. */
-  private static IllegalArgumentException rejected(String message) {
-    return new IllegalArgumentException(message);
+  /**
+   * A value the rule {@code iso} of {@code Currency} rejects: the decoder reports it as {@code
+   * rule-rejected}, at the value.
+   */
+  private static HausException rejected(String message) {
+    return HausException.ruleRejected(CURRENCY_ID, "iso", message);
   }
 
   /** A host value the profile doesn't allow to be written. */

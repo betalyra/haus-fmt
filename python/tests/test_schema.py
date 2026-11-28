@@ -21,6 +21,7 @@ from haus.schema import (
     HausEncodeError,
     InstantCodec,
     Nothing,
+    RuleRejected,
     Schema,
     Secret,
     Some,
@@ -649,6 +650,34 @@ def test_the_codec_of_the_type_decoded_with_runs() -> None:
         with pytest.raises(HausDecodeError) as e:
             run()
         assert (e.value.code, e.value.path) == ("codec-rejected", ())
+        # The codec's type id, a JSON member; the codec's own exception as the cause, which is none.
+        assert (e.value.type, e.value.rule) == ("Currency", None)
+        assert isinstance(e.value.__cause__, ValueError) and str(e.value.__cause__) == "not three letters"
+        assert e.value.to_json()["type"] == "Currency" and "rule" not in e.value.to_json()
+
+
+def test_a_package_rule_rejection_is_rule_rejected() -> None:
+    """packages.md §6: a `RuleRejected` of a codec is `rule-rejected`, with the type id and the rule's name;
+    inside a `Secret` it is `invalid-secret`, with neither."""
+
+    class Iso:
+        def decode(self, value: object, /) -> str:
+            assert isinstance(value, Unknown)
+            if len(value.value.tag) != 3:
+                raise RuleRejected("Currency", "iso", "not three letters")
+            return value.value.tag
+
+        def encode(self, value: object, /) -> object:
+            return Unknown(Variant(str(value)))
+
+    s = compile_schema(_MONEY + "\ntype Key = { k: Secret Currency }", codecs={"Currency": Iso()})
+    with pytest.raises(HausDecodeError) as e:
+        s["Money"].parse("Money(1, EURO)")
+    assert (e.value.code, e.value.path, e.value.type, e.value.rule) == ("rule-rejected", (1,), "Currency", "iso")
+    assert e.value.to_json()["type"] == "Currency" and e.value.to_json()["rule"] == "iso"
+    with pytest.raises(HausDecodeError) as e:
+        s["Key"].parse("{ k: EURO }")
+    assert (e.value.code, e.value.type, e.value.rule) == ("invalid-secret", None, None)
 
 
 def test_a_check_sees_the_value_the_schema_decoded() -> None:

@@ -30,17 +30,17 @@ public final class GeoCodecs {
 
   private static LatLng decodeLatLng(Value v) {
     if (!(v instanceof Value.Variant x) || !x.tag().equals("LatLng") || x.size() != 2) {
-      throw rejected("expected LatLng(lat, lng)");
+      throw rejected(LATLNG_ID, "expected LatLng(lat, lng)");
     }
     OptionalDouble lat = decodedFloat(x.get(0));
     OptionalDouble lng = decodedFloat(x.get(1));
     if (lat.isEmpty() || lng.isEmpty()) {
-      throw rejected("a latitude and a longitude are finite numbers");
+      throw rejected(LATLNG_ID, "a latitude and a longitude are finite numbers");
     }
     LatLng p = new LatLng(lat.getAsDouble(), lng.getAsDouble());
     String problem = problem(p);
     if (problem != null) {
-      throw rejected(problem);
+      throw rejected(LATLNG_ID, problem);
     }
     return p;
   }
@@ -55,12 +55,12 @@ public final class GeoCodecs {
 
   private static BBox decodeBBox(Value v) {
     if (!(v instanceof Value.Variant x) || !x.tag().equals("BBox") || x.size() != 2) {
-      throw rejected("expected BBox(sw, ne)");
+      throw rejected(BBOX_ID, "expected BBox(sw, ne)");
     }
     BBox b = new BBox(decodeLatLng(x.get(0)), decodeLatLng(x.get(1)));
     String problem = problem(b);
     if (problem != null) {
-      throw rejected(problem);
+      throw rejected(BBOX_ID, problem);
     }
     return b;
   }
@@ -120,9 +120,12 @@ public final class GeoCodecs {
     return null;
   }
 
-  /** A value the profile rejects: the decoder reports it as {@code codec-rejected}, at the value. */
-  private static IllegalArgumentException rejected(String message) {
-    return new IllegalArgumentException(message);
+  /**
+   * A value the rule {@code wgs84} of the type {@code id} rejects: the decoder reports it as {@code
+   * rule-rejected}, at the value.
+   */
+  private static HausException rejected(String id, String message) {
+    return HausException.ruleRejected(id, "wgs84", message);
   }
 
   /** A host value the profile doesn't allow to be written. */

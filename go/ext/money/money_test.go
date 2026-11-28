@@ -56,11 +56,11 @@ func TestRuleAtTheCurrency(t *testing.T) {
 			}
 			_, err = c.ty.Decode(v)
 			var e *haus.Error
-			if !errors.As(err, &e) || e.Code != haus.CodeCodecRejected || e.Path != c.path {
+			if !errors.As(err, &e) || e.Code != haus.CodeRuleRejected || e.Path != c.path || e.Type != money.CurrencyID || e.Rule != "iso" {
 				t.Errorf("%d codecs: decode %s: got %v, want the place %s", len(codecs), c.text, err, c.path)
 			}
 			_, err = c.ty.FromJSON([]byte(c.json))
-			if !errors.As(err, &e) || e.Code != haus.CodeCodecRejected || e.Path != c.inJSON {
+			if !errors.As(err, &e) || e.Code != haus.CodeRuleRejected || e.Path != c.inJSON || e.Type != money.CurrencyID || e.Rule != "iso" {
 				t.Errorf("%d codecs: read %s: got %v, want the place %s", len(codecs), c.json, err, c.inJSON)
 			}
 		}

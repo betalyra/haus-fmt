@@ -19,7 +19,7 @@ import re
 import uuid as _uuid
 from pathlib import Path
 
-from haus.schema import CodecGroup, Tagged
+from haus.schema import CodecGroup, RuleRejected, Tagged
 
 __all__ = ["PACKAGE", "UUID", "Rfc9562AsUUID", "Rfc9562Uuid", "is_uuid", "rfc9562", "rfc9562_as_uuid"]
 
@@ -48,10 +48,10 @@ def is_uuid(text: object) -> bool:
 def _text(value: object) -> str:
     """The text of a `Uuid` as the schema decodes it, `Tagged("Uuid", (text,))`, checked."""
     if not (isinstance(value, Tagged) and value.tag == "Uuid" and isinstance(value.payload, tuple)):
-        raise TypeError("expected a Uuid")
+        raise RuleRejected(UUID, "rfc9562", "expected a Uuid")
     (text,) = value.payload
     if not is_uuid(text):
-        raise ValueError(_REJECTED)
+        raise RuleRejected(UUID, "rfc9562", _REJECTED)
     assert isinstance(text, str)
     return text
 

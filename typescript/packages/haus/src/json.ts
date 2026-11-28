@@ -10,7 +10,7 @@
  * and in `h.toJson` / `h.fromJson` for schemas.
  */
 import { hex4, isBidiControl, quoteText, TAG } from "./chars.js"
-import { checkWellFormed, decodeTooDeep, encodeTooDeep, guardStack, HausDecodeError, HausEncodeError, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin, type Path, type Problem } from "./errors.js"
+import { checkWellFormed, decodeErrorAt, decodeTooDeep, encodeTooDeep, guardStack, HausDecodeError, HausEncodeError, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin, type Path, type Problem, type ValueDecodeError } from "./errors.js"
 import { toHex } from "./format.js"
 import { isNormalizedNumber, numberLimitIssue } from "./number.js"
 import { defineOwn } from "./own.js"
@@ -516,10 +516,9 @@ export class JsonPlaces {
  * of `e`'s path come before the value's own (a JSON Lines line's index),
  * and the value's places start with them already.
  */
-export const atJsonPlace = (e: HausDecodeError, read: (places: JsonPlaces) => Value, skip = 0): HausDecodeError => {
+export const atJsonPlace = <E>(e: ValueDecodeError<E>, read: (places: JsonPlaces) => Value, skip = 0): ValueDecodeError<E> => {
   const places = new JsonPlaces()
-  const path = places.locate(read(places), e.path.slice(skip))
-  return new HausDecodeError(e.reason, path, e.code, { hint: e.hint, ...(e.expected !== undefined ? { expected: e.expected } : {}), ...(e.found !== undefined ? { found: e.found } : {}) })
+  return decodeErrorAt(e, places.locate(read(places), e.path.slice(skip)))
 }
 
 /** A short description of a JSON value, for errors. */

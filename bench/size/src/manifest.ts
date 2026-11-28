@@ -155,7 +155,7 @@ export class Manifest extends Context.Service<Manifest, ManifestShape>()("haus-b
       const fs = yield* FileSystem.FileSystem
       const fail = (e: { readonly message: string }) => Effect.fail(new ManifestError({ path: manifest, message: e.message }))
       const text = yield* fs.readFileString(manifest).pipe(Effect.catchTag("PlatformError", fail))
-      return yield* decodeManifest(text).pipe(Effect.catchTag(["HausParseError", "HausSchemaError", "HausLimitsError"], fail))
+      return yield* decodeManifest(text).pipe(Effect.catchTag(["HausParseError", "HausSchemaError", "HausLimitsError", "HausRuleRejected"], fail))
     }),
   )
 }

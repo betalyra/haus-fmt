@@ -87,6 +87,6 @@ func ExampleCompile() {
 	_, err = order.Decode(haus.Must(haus.Parse([]byte("{ code: Anything, total: Money(1, Eur) }"))))
 	fmt.Println(err)
 	// Output:
-	// @acme/codes@1#Code has the rule iso, and this program has no implementation of it: add the package's rule (Package.WithRule), or take the package shape-only (Package.ShapeOnly) [missing-codec]
-	// $.total[1]: @haus-fmt/money@1#Currency is rejected by its package's rule: Eur is not a currency: three letters A–Z (ISO 4217) [codec-rejected]
+	// @acme/codes@1#Code has the rule iso, and this program has no implementation of it: add the package's rule (Package.WithRule), or take the package shape-only (Package.ShapeOnly) [missing-rule]
+	// $.total[1]: type @haus-fmt/money@1#Currency, rule iso: Eur is not a currency: three letters A–Z (ISO 4217) [rule-rejected]
 }

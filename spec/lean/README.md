@@ -27,7 +27,7 @@ and a reference parser that computes it.
 | [`extensions/<name>/lean/`](../../extensions), [`Rules.lean`](Rules.lean) | The official packages' rules ([`packages.md`](../packages.md) §6) `@haus-fmt/money/iso`, `@haus-fmt/geo/wgs84` and `@haus-fmt/uuid/rfc9562`, kept with their packages as the libraries `HausMoney`, `HausGeo`, `HausUuid` (the `srcDir`s in `lakefile.toml`): each rule as a definition, a checker proven to compute it, the rule as a codec; `Rules.lean` is the second executable, `haus-rules`, which runs their test vectors. The core library `Haus` and `haus-ref` don't import them |
 | [`Haus/Version.lean`](Haus/Version.lean) | Versions (spec §10): `Extends old new`, with the JSON mappings, the hash, the default limits and the error codes |
 | [`Haus/Json/`](Haus/Json) | The JSON mappings (spec §16): JSON as data and as text, base64 and hex, the JSON import, self-describing and schema-based JSON, and the proofs that they round-trip and are unique, that naming a record case's record changes nothing, that an older reader reads a newer writer's JSON (§13.3), and that the readers return no duplicate keys |
-| [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §7; `Rules.lean`, `Official.lean`): the built-in official packages, the manifest's `rules` field and `missing-codec` |
+| [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §7; `Rules.lean`, `Official.lean`): the built-in official packages, the manifest's `rules` field and `missing-rule` |
 | [`Main.lean`](Main.lean) | `haus-ref`, the parser, the layout writers, the schema-file reader and the decoders on the command line |
 | [`scripts/schema-types.ts`](scripts/schema-types.ts), [`schema-suite.json`](schema-suite.json), [`json-suite.json`](json-suite.json) | The schema suite's and the JSON suite's types, resolved by the TypeScript binding's schema-file parser: `--json-suite` decodes with them, `--schema-suite` compares them with the Lean reader's on every case; a record case written by name keeps the name, and the model finds the record itself |
 
@@ -104,7 +104,7 @@ value) and `--import-batch FILE` (any JSON text imported as a haus value).
 Each prints `ok …` or `err …`. `haus-rules --rule-batch NAME FILE` does the
 same for an official package's rule (`TYPE HEX`, a haus value of a type of
 the rule's package): `ok <canonical form>` when it is accepted, `err PLACE
-CODE REASON` when the schema rejects it and `err $ codec-rejected REASON`
+CODE REASON` when the schema rejects it and `err $ rule-rejected REASON`
 when the rule does. (`haus-rules` also takes `--profile` and
 `--profile-batch`, the names `haus-ref` had for them.)
 
@@ -443,8 +443,10 @@ resolves `extensions/*/schema.haus` (compared by hand, not in CI). `haus-rules -
 `Accept` passes when the rule accepts `value` and writes back the same
 value as `output` (or `value`), and exactly `output` when one is given; a
 `Reject` when `value` is valid for the schema of its type (the shape) and
-the rule rejects it, so the rejection comes from the rule: a `Reject` the
-schema already rejects fails, with the schema's error. A vector's `looser`
+the rule rejects it with `rule-rejected`, so the rejection comes from the rule: a `Reject` the
+schema already rejects fails, with the schema's error. The rule accepts
+what its check, as a codec, accepts (`Rule.decode_ok`), so the laws of
+`Codec` hold for it; only its rejection's code is its own. A vector's `looser`
 and `reshaped` types (the runs with an application's codec, packages.md §6)
 must be types of the package, and the vector runs once: a rule here is a
 predicate on the value the schema decoded, and the model has no codecs on a
@@ -634,7 +636,7 @@ by their directory; then `resolveIn`; then, on success, the `rules` field of
 every package reached (`checkRulesField`: a record of rule names
 `[a-z][a-z0-9-]*`, each type defined without parameters and not as a
 `Stream`, and `rules/<name>.md` a regular file unless the package is built
-in; else `package-manifest`) and `missing-codec` for each type with a rule
+in; else `package-manifest`) and `missing-rule` for each type with a rule
 that the schema reaches (`reachedTypes`: from the application files'
 definitions through the types they name, across imports) and that the
 program doesn't implement (built in for the

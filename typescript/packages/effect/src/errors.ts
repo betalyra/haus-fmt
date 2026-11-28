@@ -8,10 +8,10 @@
  * given the code the core would report for the same value (see `issueError`).
  */
 import {
-  ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausSyntaxError, parseAll, type ErrorCode, type ErrorJson,
+  causeMessage, ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausSyntaxError, parseAll, type ErrorCode, type ErrorJson,
   type HausError as CoreHausError, type Path, type Value,
 } from "@haus-fmt/haus/internal"
-import { Option, Schema, SchemaAST } from "effect"
+import { Data, Option, Schema, SchemaAST } from "effect"
 import { ConversionError, isRedacted, secretMessage } from "./convert.js"
 
 /** The error codes of spec §17. */
@@ -115,14 +115,114 @@ export class HausLimitsError extends Schema.TaggedError<HausLimitsError, { reado
   }
 }
 
-export type HausError = HausParseError | HausSchemaError | HausLimitsError
+/**
+ * `rule-rejected` (packages.md §6): a value its type's schema accepts and a
+ * package's rule rejects. `type` is the id of the type whose rule it is
+ * (`@haus-fmt/money@1#Currency`), `rule` the rule's name (`iso`), `place`
+ * where it is in the haus value (`$.total[1]`) and `path` in the decoded
+ * value; the message is the rule's reason. Programs tell rejections apart
+ * by `type` and `rule`. Inside a `Secret` a rule's rejection is a
+ * HausSchemaError `invalid-secret` instead; when encoding, `cannot-encode`.
+ */
+export class HausRuleRejected extends Schema.TaggedError<HausRuleRejected, { readonly brand: unique symbol }>()("HausRuleRejected", {
+  message: Schema.String,
+  /** The id of the type whose rule it is. */
+  type: Schema.String,
+  /** The rule's name. */
+  rule: Schema.String,
+  /** Where in the decoded value: field names and array indexes. */
+  path: Schema.Array(Schema.Union([Schema.String, Schema.Int])),
+  /** Where in the haus value, as spec §17 writes it: `$.total[1]`. */
+  place: Schema.String,
+  index: Schema.optionalKey(Schema.Int),
+  code: Schema.Literal("rule-rejected"),
+  hint: Schema.String,
+}) {
+  /** `https://haus-fmt.org/docs/errors#rule-rejected` */
+  get docs(): string {
+    return errorDocs(this.code)
+  }
+
+  /** The JSON form of spec §17: `{ code, message, path, type, rule, hint, docs }`, and the `index` of a stream element. */
+  override toJSON(): ErrorJson & { readonly index?: number } {
+    return {
+      code: this.code,
+      message: this.message,
+      path: this.place,
+      type: this.type,
+      rule: this.rule,
+      hint: this.hint,
+      docs: this.docs,
+      ...(this.index !== undefined ? { index: this.index } : {}),
+    }
+  }
+}
+
+/** The fields of a HausCodecRejected. */
+interface CodecRejectedFields<E> {
+  readonly message: string
+  /** The id of the type the codec is set for. */
+  readonly type: string
+  /** Where in the decoded value: field names and array indexes. */
+  readonly path: ReadonlyArray<string | number>
+  /** Where in the haus value, as spec §17 writes it. */
+  readonly place: string
+  readonly index?: number
+  /** The application's own error the codec failed with, kept as it is. */
+  readonly cause: E
+  readonly code: "codec-rejected"
+  readonly hint: string
+}
+
+/**
+ * `codec-rejected` (spec §13.4): a value its type's schema (and its
+ * package's rule) accepts and the application's codec for the type rejects.
+ * `type` is the id the codec is set for, `cause` the application's own error
+ * the codec failed with (`E`: typed for a codec written as a typed pair,
+ * `unknown` for one built from the base schema, where it is Effect's issue);
+ * the message comes from it. Inside a `Secret` it is a HausSchemaError
+ * `invalid-secret` instead; when encoding, `cannot-encode`.
+ */
+export class HausCodecRejected<E = unknown> extends Data.TaggedError("HausCodecRejected")<CodecRejectedFields<E>> {
+  /** `https://haus-fmt.org/docs/errors#codec-rejected` */
+  get docs(): string {
+    return errorDocs(this.code)
+  }
+
+  /** The JSON form of spec §17: `{ code, message, path, type, hint, docs }`. The cause is a host value: no member. */
+  override toJSON(): ErrorJson & { readonly index?: number } {
+    return {
+      code: this.code,
+      message: this.message,
+      path: this.place,
+      type: this.type,
+      hint: this.hint,
+      docs: this.docs,
+      ...(this.index !== undefined ? { index: this.index } : {}),
+    }
+  }
+}
+
+/**
+ * The errors of reading data: text that isn't haus (HausParseError), a value
+ * that doesn't fit the schema (HausSchemaError), limits that can't be used
+ * (HausLimitsError), and a package's rule's rejection (HausRuleRejected). A
+ * codec's rejection (HausCodecRejected) comes with the codecs' error types.
+ */
+export type HausError = HausParseError | HausSchemaError | HausLimitsError | HausRuleRejected
+
+/** The errors of a value read: a HausSchemaError, or a rule's or a codec's rejection, at a place. */
+export type ValueError = HausSchemaError | HausRuleRejected | HausCodecRejected<unknown>
+
+/** Whether `e` is an error of a value read (`ValueError`). */
+export const isValueError = (e: unknown): e is ValueError => e instanceof HausSchemaError || e instanceof HausRuleRejected || e instanceof HausCodecRejected
 
 /**
  * A schema that can't be read or compiled (spec §13, §14, packages.md): a
  * schema file's error, at its `line` and `column` (in the file the message
  * names); or an error of the package layer, without a place: a file or
  * package that can't be read, a manifest or its `rules` field, two packages
- * with one name, an official package replaced, `missing-codec`.
+ * with one name, an official package replaced, `missing-rule`.
  */
 export class HausCompileError extends Schema.TaggedError<HausCompileError, { readonly brand: unique symbol }>()("HausCompileError", {
   message: Schema.String,
@@ -172,7 +272,7 @@ export const compileErrorOf = (e: CoreHausError): HausCompileError | HausConfigE
  * core; undefined for anything else (`HausConfigError` has no code).
  */
 export const errorJson = (e: unknown): ErrorJson | undefined =>
-  e instanceof HausParseError || e instanceof HausSchemaError || e instanceof HausLimitsError || e instanceof HausCompileError ? e.toJSON() : coreErrorJson(e)
+  e instanceof HausParseError || e instanceof HausSchemaError || e instanceof HausLimitsError || e instanceof HausCompileError || e instanceof HausRuleRejected || e instanceof HausCodecRejected ? e.toJSON() : coreErrorJson(e)
 
 // ── building errors ──────────────────────────────────────────
 
@@ -201,8 +301,20 @@ export const schemaErrorOf = (message: string, code: ErrorCode): HausSchemaError
  * The same error for the stream element `index`: its place starts with the
  * element's index (spec §15, `$[3].price`); `path` stays the one in the element.
  */
-export const atIndex = (e: HausSchemaError, index: number): HausSchemaError =>
-  new HausSchemaError({ ...fieldsOf(e), ...(e.place !== undefined ? { place: `$[${index}]${e.place.slice(1)}` } : {}), index })
+export const atIndex = <X extends ValueError>(e: X, index: number): X =>
+  e instanceof HausSchemaError
+    ? new HausSchemaError({ ...fieldsOf(e), ...(e.place !== undefined ? { place: `$[${index}]${e.place.slice(1)}` } : {}), index }) as X
+    : rejectionAt(e as HausRuleRejected | HausCodecRejected, `$[${index}]${(e as HausRuleRejected).place.slice(1)}`, index) as X
+
+/** A rule's or a codec's rejection at another place (and the index of a stream element). */
+const rejectionAt = (e: HausRuleRejected | HausCodecRejected, place: string, index = e.index): HausRuleRejected | HausCodecRejected => {
+  const at = { message: e.message, type: e.type, path: e.path, place, ...(index !== undefined ? { index } : {}), hint: e.hint }
+  return e instanceof HausRuleRejected ? new HausRuleRejected({ ...at, rule: e.rule, code: e.code }) : new HausCodecRejected({ ...at, cause: e.cause, code: e.code })
+}
+
+/** A package's rule's rejection (packages.md §6) at `path` in the decoded value, decoding `input`. */
+export const ruleRejected = (message: string, type: string, rule: string, path: ReadonlyArray<Key>, input: Value | undefined): HausRuleRejected =>
+  new HausRuleRejected({ message, type, rule, path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "rule-rejected")), code: "rule-rejected", hint: errorHint("rule-rejected") })
 
 /** A place as spec §17 writes it (`formatPath`) read back as a path; undefined for anything else. */
 const parsePlace = (place: string): Path | undefined => {
@@ -233,9 +345,11 @@ const parsePlace = (place: string): Path | undefined => {
  * (spec §16.3 "Places"): `locate` turns the place in the value into one in
  * the JSON. `path` stays the one in the decoded value.
  */
-export const inJson = (e: HausSchemaError, locate: (path: Path) => Path): HausSchemaError => {
+export const inJson = <X extends ValueError>(e: X, locate: (path: Path) => Path): X => {
   const path = e.place === undefined ? undefined : parsePlace(e.place)
-  return path === undefined ? e : new HausSchemaError({ ...fieldsOf(e), place: formatPath(locate(path)) })
+  if (path === undefined) return e
+  const place = formatPath(locate(path))
+  return (e instanceof HausSchemaError ? new HausSchemaError({ ...fieldsOf(e), place }) : rejectionAt(e as HausRuleRejected | HausCodecRejected, place)) as X
 }
 
 const fieldsOf = (e: HausSchemaError) => ({
@@ -262,9 +376,11 @@ const located = (message: string, code: ErrorCode, path: ReadonlyArray<Key>, inp
     ...withCode(code, d),
   })
 
-/** A conversion error (convert.ts), decoding `input` or encoding. */
-export const conversionError = (e: ConversionError, input?: Value): HausSchemaError =>
-  located(e.message, e.code, e.path, input, e.hint === undefined ? {} : { hint: e.hint })
+/** A conversion error (convert.ts), decoding `input` or encoding: a package's rule's rejection is a HausRuleRejected. */
+export const conversionError = (e: ConversionError, input?: Value): HausSchemaError | HausRuleRejected =>
+  e.rule !== undefined && e.code === "rule-rejected"
+    ? ruleRejected(e.message, e.rule.type, e.rule.rule, e.path, input)
+    : located(e.message, e.code, e.path, input, e.hint === undefined ? {} : { hint: e.hint })
 
 /** An error of the core's JSON mapping (spec §16): its path is already a place in the haus value. */
 export const jsonError = (e: { readonly reason: string; readonly code: ErrorCode; readonly path: Path; readonly expected?: string; readonly found?: string }): HausSchemaError =>
@@ -319,6 +435,30 @@ export const hausPath = (input: Value, path: ReadonlyArray<Key>, code: ErrorCode
 
 /** Annotation on a filter or an issue: its error code (spec §17), e.g. `invalid-time` for the std/time checks. */
 export const CODE = "hausCode"
+
+/** The annotation of a built-in codec's own check: `codec-rejected` (spec §13.4). Internal. */
+export const CODEC_REJECTED = { [CODE]: "codec-rejected" } as const
+
+/** Annotation on a codec's rejection (an issue): the id of the codec's type (codec.ts). */
+export const CODEC_TYPE = "hausCodecType"
+
+/** Annotation on a codec's rejection: the application's own error the codec failed with. */
+export const CAUSE = "hausCause"
+
+/** A codec's rejection in an issue (codec.ts marks them): where, the codec's type, its cause and message. */
+const codecRejection = (issue: unknown): { readonly path: ReadonlyArray<Key>; readonly type: string; readonly cause: unknown; readonly message: string } | undefined => {
+  const path: Array<Key> = []
+  for (const node of firstIssues(issue)) {
+    path.push(...keysOf(node))
+    const type = node.annotations?.[CODEC_TYPE]
+    if (typeof type === "string") {
+      const cause = node.annotations?.[CAUSE]
+      const message = node.annotations?.["message"]
+      return { path, type, cause, message: typeof message === "string" ? message : causeMessage(cause) }
+    }
+  }
+  return undefined
+}
 
 /** The parts of an Effect schema issue read here. */
 interface IssueNode {
@@ -409,10 +549,15 @@ const secretIssue = (issue: unknown): Option.Option<{ readonly path: ReadonlyArr
  * the same value (spec §17): decoding `input`, or encoding (`cannot-encode`).
  * Anything inside a Secret is `invalid-secret`, at the secret's place.
  */
-export const issueError = (e: { readonly message: string; readonly issue: unknown }, input: Value | undefined, mode: "decode" | "encode"): HausSchemaError =>
+export const issueError = (e: { readonly message: string; readonly issue: unknown }, input: Value | undefined, mode: "decode" | "encode"): HausSchemaError | HausCodecRejected =>
   Option.match(secretIssue(e.issue), {
     onSome: ({ path, message }) => located(message, "invalid-secret", path, input),
     onNone: () => {
+      const rejected = mode === "decode" ? codecRejection(e.issue) : undefined
+      if (rejected !== undefined) {
+        const { path, type, cause, message } = rejected
+        return new HausCodecRejected({ message, type, path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "codec-rejected")), cause, code: "codec-rejected", hint: errorHint("codec-rejected") })
+      }
       const { code, path } = classify(e.issue)
       const message = e.message
       const at = path.length === 0 ? "" : `\n  at ${effectPath(path)}`

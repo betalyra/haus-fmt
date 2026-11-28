@@ -35,7 +35,7 @@ from . import _decode
 from ._canonical import canonical as _canonical
 from ._canonical import canonical_at
 from ._codecs import CodecGroup, DateCodec, DecimalCodec, InstantCodec, optional_codecs
-from ._decode import CheckedCodec, Codec
+from ._decode import CheckedCodec, Codec, RuleRejected
 from ._errors import HausDecodeError, HausEncodeError, HausJsonError, format_path
 from ._host import Maybe, Nothing, Secret, Some, Tagged, Unknown
 from ._json import Json, read_json, read_lines, schema_json_depth, write_json
@@ -139,6 +139,7 @@ __all__ = [
     "RecordType",
     "RefType",
     "ResolvedModule",
+    "RuleRejected",
     "Schema",
     "SchemaFile",
     "SchemaType",
@@ -286,7 +287,7 @@ class Schema:
     types: Mapping[str, SchemaType]
     """The types without parameters, own and imported, by name."""
     codec_warnings: tuple[SchemaWarning, ...] = ()
-    """`missing-codec` (spec §13.4): a type an official profile has a rule for that the file's own
+    """`missing-rule` (spec §13.4): a type an official profile has a rule for that the file's own
     definitions reach, with no codec for its id, so its values are checked for their shape only. One per
     id, sorted by id, at no place in the file (`line` 0)."""
 
@@ -302,7 +303,7 @@ class Schema:
     @property
     def warnings(self) -> tuple[SchemaWarning, ...]:
         """The schema file's warnings (unknown attributes, uses of deprecated types, cases without a
-        schema-based JSON form), then `missing-codec` for the codecs it was built with."""
+        schema-based JSON form), then `missing-rule` for the codecs it was built with."""
         return self.file.warnings + self.codec_warnings
 
 
@@ -318,7 +319,7 @@ PROFILED_TYPES: Mapping[str, tuple[str, ...]] = {
 
 
 def missing_codecs(file: SchemaFile, codecs: Iterable[str]) -> tuple[SchemaWarning, ...]:
-    """`missing-codec` (spec §13.4): the types of `PROFILED_TYPES` that the file's own definitions reach
+    """`missing-rule` (spec §13.4): the types of `PROFILED_TYPES` that the file's own definitions reach
     without a codec in `codecs` (ids), once per id, sorted by id, at no place (`line` 0). A type reached
     only inside a type that has a codec doesn't count: that codec decides which values it holds (a codec
     for `Money` covers its `Currency`)."""
@@ -364,12 +365,12 @@ def missing_codecs(file: SchemaFile, codecs: Iterable[str]) -> tuple[SchemaWarni
 
 
 def missing_codec(type_id: str) -> SchemaWarning:
-    """The `missing-codec` warning for a type of `PROFILED_TYPES` that has no codec."""
+    """The `missing-rule` warning for a type of `PROFILED_TYPES` that has no codec."""
     profiles = ", ".join(PROFILED_TYPES[type_id])
     message = (
         f"{type_id} has profiles ({profiles}), but no codec is set for it: its values are checked for their shape only"
     )
-    return SchemaWarning("missing-codec", message, 0, 0, 0, 0)
+    return SchemaWarning("missing-rule", message, 0, 0, 0, 0)
 
 
 def from_schema_file(file: SchemaFile, *, codecs: Mapping[str, Codec] | None = None) -> Schema:
@@ -377,7 +378,7 @@ def from_schema_file(file: SchemaFile, *, codecs: Mapping[str, Codec] | None = N
 
     A codec for a type the schema doesn't have is a `ValueError`, unless it is in a `CodecGroup`.
     A type an official profile has a rule for that the file's definitions reach without its codec
-    gets a `missing-codec` warning in `Schema.warnings` (`missing_codecs`).
+    gets a `missing-rule` warning in `Schema.warnings` (`missing_codecs`).
     """
     builder = _decode.Builder(codecs or {})
     types: dict[str, SchemaType] = {}

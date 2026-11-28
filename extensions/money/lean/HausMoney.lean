@@ -153,8 +153,8 @@ def decodeInsideOut (ty : Type_) (v : Value) : Except Error Typed :=
   match Schema.decode env (.ref ty.name) v with
   | .error e => .error e
   | .ok x =>
-    if currencyRejects ty x then .error { Codec.rejected with path := currencyPlace }
-    else if check ty x then .ok x else .error Codec.rejected
+    if currencyRejects ty x then .error { Codec.ruleRejected with path := currencyPlace }
+    else if check ty x then .ok x else .error Codec.ruleRejected
 
 theorem check_of_currencyRejects {ty : Type_} {x : Typed} (h : currencyRejects ty x = true) : check ty x = false := by
   cases ty with

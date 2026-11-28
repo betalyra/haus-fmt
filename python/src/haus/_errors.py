@@ -63,6 +63,12 @@ class HausError(ValueError):
     """A concrete fix: the catalogue's fix for the code, unless the error knows a better one."""
     expected: str | None
     found: str | None
+    type: str | None = None
+    """The id of the type whose codec or package's rule rejected the value (`@haus-fmt/money@1#Currency`),
+    in `codec-rejected` and `rule-rejected`. A `codec-rejected` keeps the codec's own exception as
+    `__cause__`, which is no member of `to_json()`."""
+    rule: str | None = None
+    """The name of the package's rule that rejected the value (`iso`), in `rule-rejected`."""
 
     def __init__(
         self,
@@ -91,7 +97,8 @@ class HausError(ValueError):
         return {}
 
     def to_json(self) -> dict[str, object]:
-        """The JSON form of spec §17: `{ code, message, line?, column?, path?, expected?, found?, hint, docs }`.
+        """The JSON form of spec §17: `{ code, message, line?, column?, path?, expected?, found?, type?, rule?,
+        hint, docs }`.
 
         Members that don't apply are left out. `json.dumps(e.to_json())` gives the text.
         """
@@ -100,6 +107,10 @@ class HausError(ValueError):
             out["expected"] = self.expected
         if self.found is not None:
             out["found"] = self.found
+        if self.type is not None:
+            out["type"] = self.type
+        if self.rule is not None:
+            out["rule"] = self.rule
         out["hint"] = self.hint
         out["docs"] = self.docs
         return out

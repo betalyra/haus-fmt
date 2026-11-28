@@ -71,12 +71,14 @@ def test_vector(vector: Tagged) -> None:
     if vector.tag == "Reject":
         with pytest.raises(HausDecodeError) as e:
             coded.parse(f["value"])
-        assert e.value.code == "codec-rejected"
+        rejected = ("rule-rejected", haus_money.CURRENCY, "iso")
+        assert (e.value.code, e.value.type, e.value.rule) == rejected
         if looser := cast(tuple[str, ...], f.get("looser", ())):
-            # A profile's rule is checked on the values the schema decoded (spec §13.4).
+            # A profile's rule is checked on the values the schema decoded (spec §13.4): the same error.
+            # (Its place is Money's here, where the profile's codec for Money checks the currency.)
             with pytest.raises(HausDecodeError) as e:
                 _with_looser(looser)[f["type"]].parse(f["value"])
-            assert e.value.code == "codec-rejected"
+            assert (e.value.code, e.value.type, e.value.rule) == rejected
         return
     decoded = coded.parse(f["value"])
     encoded = coded.canonical(decoded)
@@ -109,7 +111,8 @@ def test_the_amount_is_kept_exactly(amount: str) -> None:
 def test_it_applies_inside_imported_types() -> None:
     with pytest.raises(HausDecodeError, match="Usd is not a currency of the iso profile") as e:
         ORDER.parse("{ total: Money(1, EUR), refunds: [Money(1, Usd)] }")
-    assert (e.value.code, e.value.path) == ("codec-rejected", ("refunds", 0, 1))
+    assert (e.value.code, e.value.path) == ("rule-rejected", ("refunds", 0, 1))
+    assert e.value.to_json()["type"] == haus_money.CURRENCY and e.value.to_json()["rule"] == "iso"
 
 
 @pytest.mark.parametrize("currency", ["Eur", "EURO", "EU", "E1R", "EUR(1)", "EUR { x: 1 }", "E_R"])

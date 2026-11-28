@@ -85,16 +85,34 @@ export const RULE = "hausRule"
  * and hands to the rule. Gives why the rule rejects it, or undefined (also
  * for a value not of the type's schema, which Effect reports).
  */
-export type RuleCheck = (value: Value, limits?: h.Limits) => string | undefined
+export interface RuleCheck {
+  /** The id of the type whose rule it is. */
+  readonly type: string
+  /** The rule's name. */
+  readonly rule: string
+  readonly check: (value: Value, limits?: h.Limits) => string | undefined
+}
+
+/** Which package's rule rejected a value: the type's id and the rule's name. */
+export interface RuleOf {
+  readonly type: string
+  readonly rule: string
+}
 
 /**
- * Thrown during conversion; `decodeValue` turns it into a HausSchemaError.
+ * Thrown during conversion; `decodeValue` turns it into a HausSchemaError
+ * (a HausRuleRejected for a package's rule's rejection, which has `rule`).
  * `code` is its error code (spec §17), `path` is where, as in Effect's issues
  * (a number on a variant: its argument).
  */
 export class ConversionError {
   /** `hint`: a concrete fix (`wrong-payload`: what the tag's case takes); without one, the catalogue's. */
-  constructor(readonly message: string, readonly code: ErrorCode, readonly path: ReadonlyArray<string | number> = [], readonly hint?: string) {}
+  constructor(readonly message: string, readonly code: ErrorCode, readonly path: ReadonlyArray<string | number> = [], readonly hint?: string, readonly rule?: RuleOf) {}
+
+  /** The same error, one step further out: at `key`. */
+  within(key: string | number): ConversionError {
+    return new ConversionError(this.message, this.code, [key, ...this.path], this.hint, this.rule)
+  }
 }
 
 /** Convert the value at `key`: an error inside names its place. */
@@ -102,7 +120,7 @@ const at = <A>(key: string | number, f: () => A): A => {
   try {
     return f()
   } catch (e) {
-    if (e instanceof ConversionError) throw new ConversionError(e.message, e.code, [key, ...e.path], e.hint)
+    if (e instanceof ConversionError) throw e.within(key)
     throw e
   }
 }
@@ -863,12 +881,12 @@ const compileNode = (ast: AST): Converter => {
     const out = convert(v)
     let why: string | undefined
     try {
-      why = rule(v, guard.limits)
+      why = rule.check(v, guard.limits)
     } catch (e) {
       // Not a value of the type's schema: Effect's decoder reports that, at its place.
-      if (!(e instanceof h.HausDecodeError)) throw e
+      if (!h.isValueDecodeError(e)) throw e
     }
-    if (why !== undefined) throw new ConversionError(why, "codec-rejected")
+    if (why !== undefined) throw new ConversionError(why, "rule-rejected", [], undefined, { type: rule.type, rule: rule.rule })
     return out
   }
 }
@@ -1329,10 +1347,10 @@ const encodeNode = (ast: AST): Encoder => {
     const v = encode(js)
     let why: string | undefined
     try {
-      why = rule(v, guard.limits)
+      why = rule.check(v, guard.limits)
     } catch (e) {
       // What was written is not a value of the type's schema (a tag `eur`): nothing else checks that here.
-      if (e instanceof h.HausDecodeError) throw new ConversionError(e.reason, "cannot-encode", e.path)
+      if (h.isValueDecodeError(e)) throw new ConversionError(e.reason, "cannot-encode", e.path)
       throw e
     }
     if (why !== undefined) throw new ConversionError(why, "cannot-encode")

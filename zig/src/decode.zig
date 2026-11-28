@@ -200,12 +200,27 @@ pub const Decoded = union(enum) {
 // ── codecs (spec §13.4) ──────────────────────────────────────
 
 /// Why a codec rejected a value: a message for people, kept in the struct.
+/// A package's rule (packages.md §6) rejects with `rejectRule`, which says
+/// whose rule it is: the decoder reports it as `rule-rejected`, with
+/// `type_id` and `rule`; any other rejection is `codec-rejected`.
 pub const Reason = struct {
     buf: [160]u8 = undefined,
     len: usize = 0,
+    /// For a package's rule: the id of the type whose rule it is.
+    type_id: []const u8 = "",
+    /// For a package's rule: its name (`iso`). Empty for a codec's own rejection.
+    rule: []const u8 = "",
 
     pub fn message(r: *const Reason) []const u8 {
         return r.buf[0..r.len];
+    }
+
+    /// `reject` for a package's rule: the rule `rule_name` of the type
+    /// `type_id` (`@haus-fmt/money@1#Currency`, `iso`) rejects the value.
+    pub fn rejectRule(r: *Reason, type_id: []const u8, rule_name: []const u8, comptime fmt: []const u8, args: anytype) error{Rejected} {
+        r.type_id = type_id;
+        r.rule = rule_name;
+        return r.reject(fmt, args);
     }
 
     /// Sets the message and returns `error.Rejected`, for
@@ -427,6 +442,10 @@ pub const Issue = struct {
     message: []const u8 = "",
     line: u32 = 0,
     column: u32 = 0,
+    /// For `codec-rejected` and `rule-rejected`: the type id, and for
+    /// `rule-rejected` the rule's name (`Diagnostic.typeId`, `ruleName`).
+    type_id: []const u8 = "",
+    rule: []const u8 = "",
 };
 
 // ── places ───────────────────────────────────────────────────
@@ -574,7 +593,14 @@ fn CtxOf(comptime all_mode: bool) type {
         noinline fn collect(c: *Self, path: *const Path) Allocator.Error!void {
             const all = c.all.?;
             const d = c.diag.?;
-            try c.hints.?.append(c.arena, .{ .kind = .err, .code = d.code, .path = try path.toOwned(c.arena), .message = try c.arena.dupe(u8, d.message()) });
+            try c.hints.?.append(c.arena, .{
+                .kind = .err,
+                .code = d.code,
+                .path = try path.toOwned(c.arena),
+                .message = try c.arena.dupe(u8, d.message()),
+                .type_id = try c.arena.dupe(u8, d.typeId()),
+                .rule = try c.arena.dupe(u8, d.ruleName()),
+            });
             all.count += 1;
             if (all.max != 0 and all.count >= all.max) all.stopped = true;
         }
@@ -596,7 +622,8 @@ fn CtxOf(comptime all_mode: bool) type {
 
         /// Runs the codec for the type `id`, if the application has one, on
         /// what the schema decoded (spec §13.4): a rejection is
-        /// `codec-rejected` at the type's place.
+        /// `codec-rejected` at the type's place (`rule-rejected` for a
+        /// package's rule).
         fn withCodec(c: *Self, id: []const u8, d: Decoded, path: *const Path) Error!Decoded {
             const cs = c.codecs orelse return d;
             const codec = cs.get(id) orelse return d;
@@ -607,7 +634,11 @@ fn CtxOf(comptime all_mode: bool) type {
             var reason: Reason = .{};
             var out = codec.decode(c.arena, d, &reason) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.Rejected => return c.fail(.@"codec-rejected", path, "{s} rejects the value: {s}", .{ codec.id, reason.message() }),
+                // A package's rule: rule-rejected, with whose rule it is (packages.md §6).
+                error.Rejected => return if (reason.rule.len > 0)
+                    c.failRejected(.@"rule-rejected", path, reason.type_id, reason.rule, "{s} (rule {s}) rejects the value: {s}", .{ reason.type_id, reason.rule, reason.message() })
+                else
+                    c.failRejected(.@"codec-rejected", path, codec.id, "", "{s} rejects the value: {s}", .{ codec.id, reason.message() }),
             };
             if (out == .host) {
                 out.host.codec = codec;
@@ -622,8 +653,15 @@ fn CtxOf(comptime all_mode: bool) type {
         /// Never inlined: its buffer would grow the frames of the recursive
         /// decoder (spec §7, the stack needed at the supported depth).
         noinline fn fail(c: *Self, code: Code, path: *const Path, comptime fmt: []const u8, args: anytype) Error {
+            return c.failRejected(code, path, "", "", fmt, args);
+        }
+
+        /// `fail`, with the type id and the rule's name of a rejection
+        /// (`codec-rejected`, `rule-rejected`; empty for other errors).
+        noinline fn failRejected(c: *Self, code: Code, path: *const Path, type_id: []const u8, rule_name: []const u8, comptime fmt: []const u8, args: anytype) Error {
             if (c.diag) |d| {
                 d.set(code, fmt, args);
+                d.setRejection(type_id, rule_name);
                 d.line = 0;
                 d.column = 0;
                 d.offset = 0;
@@ -638,7 +676,9 @@ fn CtxOf(comptime all_mode: bool) type {
             return error.Haus;
         }
 
-        fn hint(c: *Self, code: Code, path: *const Path) Error!void {
+        /// Never inlined: its `Issue` would grow the frames of the recursive
+        /// decoder (spec §7, the stack needed at the supported depth).
+        noinline fn hint(c: *Self, code: Code, path: *const Path) Error!void {
             if (c.secret_depth > 0) return;
             const list = c.hints orelse return;
             try list.append(c.arena, .{ .kind = .hint, .code = code, .path = try path.toOwned(c.arena) });
@@ -1375,7 +1415,8 @@ pub fn check(gpa: Allocator, arena: Allocator, def: *const Def, text: []const u8
 
 pub const CheckOptions = struct {
     limits: v.Limits = .{},
-    /// Codecs whose rules the check applies too (`codec-rejected`).
+    /// Codecs whose rules the check applies too (`rule-rejected`, and
+    /// `codec-rejected` for a codec's own rejection).
     codecs: ?*const Codecs = null,
     /// Stop at the first error (`haus check --first`): the hints found
     /// before it, and that error.

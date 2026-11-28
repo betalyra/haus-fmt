@@ -22,10 +22,16 @@
 // doesn't list left out, and everything else as it was, each secret hidden
 // ([Decoded]). Errors are *haus.Error values with a code (spec §17) and the
 // path of the failing value ($.items[2].price). A package's [Rule] is
-// checked on that value, before any codec; std/time's types are checked by
-// their rule ([CheckTime]). [Codec] chooses host types (spec §13.4):
-// [Decode] and [DecodeAs] give them, [EncodeFrom] encodes them. [Secret]
-// holds a value that is never printed.
+// checked on that value, before any codec: a value it rejects is
+// rule-rejected, with the type's id and the rule's name in
+// [haus.Error.Type] and [haus.Error.Rule]. A compile fails with
+// missing-rule for a reached type whose rule the program has no
+// implementation of ([Package.WithRule], [Package.ShapeOnly]). std/time's
+// types are checked by their rule ([CheckTime]). [Codec] chooses host types
+// (spec §13.4): [Decode] and [DecodeAs] give them, [EncodeFrom] encodes
+// them; a codec's own error is codec-rejected, with the codec's type id and
+// the error as [haus.Error.Cause] (errors.As and errors.Is reach it).
+// [Secret] holds a value that is never printed.
 //
 // [Type.ToJSON] and [Type.FromJSON] write and read a type's schema-based
 // JSON (spec §16.3), the JSON a JSON consumer expects. [Schema.CheckText]

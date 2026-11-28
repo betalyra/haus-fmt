@@ -13,7 +13,7 @@ import (
 // have a rule (rules: { "Currency": "iso" }); the rule of a type is checked
 // on every value of it that is decoded or encoded, on the value the schema
 // decoded, before the type's codec and whatever codecs are set. A compile
-// fails with missing-codec for a reached type whose rule the program has no
+// fails with missing-rule for a reached type whose rule the program has no
 // implementation of, unless it takes the package shape-only.
 
 // ruleEntry is one entry of a manifest's rules field.
@@ -131,7 +131,7 @@ func (r ruleOf) implementation() (Rule, bool) {
 }
 
 // wireRules gives every instance of a type with a rule its implementation,
-// and fails with missing-codec for a type the application's files reach
+// and fails with missing-rule for a type the application's files reach
 // whose rule the program has no implementation of (spec/packages.md §7).
 func (l *loader) wireRules(rules map[string]ruleOf) error {
 	for _, inst := range l.instances {
@@ -155,7 +155,7 @@ func (l *loader) wireRules(rules map[string]ruleOf) error {
 	}
 	slices.Sort(missing)
 	r := rules[missing[0]]
-	return newError(haus.CodeMissingCodec, "%s has the rule %s, and this program has no implementation of it: add the "+
+	return newError(haus.CodeMissingRule, "%s has the rule %s, and this program has no implementation of it: add the "+
 		"package's rule (Package.WithRule), or take the package shape-only (Package.ShapeOnly)", missing[0], quote(r.rule))
 }
 

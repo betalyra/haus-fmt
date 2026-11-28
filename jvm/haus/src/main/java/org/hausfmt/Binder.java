@@ -801,8 +801,8 @@ final class Binder {
         return ZoneId.of(text);
       } catch (DateTimeException e) {
         path.index(0);
-        throw error(path, ErrorCode.CODEC_REJECTED, "the host type " + host.getSimpleName() + " can't hold " + name + " "
-            + SchemaText.quoted(text));
+        throw HausException.codecRejected(path.toString(), "std/time#" + name, e,
+            "the host type " + host.getSimpleName() + " can't hold " + name + " " + SchemaText.quoted(text));
       }
     }
 

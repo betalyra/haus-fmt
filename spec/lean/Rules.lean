@@ -20,7 +20,7 @@ package's schema and checker.
                                         as hex-encoded UTF-8): decode with the type of the rule's
                                         package, then the rule: `ok <canonical form of the encoded
                                         result>`, `err <place> <code> <reason>` when the schema
-                                        rejects it, or `err $ codec-rejected <reason>` when the
+                                        rejects it, or `err $ rule-rejected <reason>` when the
                                         rule does (fuzz/)
 
 `--profile` and `--profile-batch` are the same, under their names of
@@ -38,7 +38,7 @@ same value as `output`, or as `value` when there is no `output`: `output`
 decoded the same way gives the same encoding. An `output`, when given, must
 also be exactly what is written (§2): it says how the value is written back.
 A `Reject` passes when `value` is valid for the schema of `T` (the shape) and
-the rule rejects it, so the rejection comes from the rule; a `Reject` the
+the rule rejects it, with `rule-rejected`, so the rejection comes from the rule; a `Reject` the
 schema already rejects fails, with the schema's error.
 
 `looser` names types of the package for which the bindings run the `Reject`
@@ -75,9 +75,35 @@ structure Rule where
 /-- The checker of a type of the rule. -/
 def Rule.check? (p : Rule) (type : String) : Option (Typed → Bool) := p.checks.lookup type
 
-/-- Decoding a value of a type with the rule: the schema, then the checker. -/
+/--
+Decoding a value of a type with the rule: the schema, then the checker. A
+value the checker rejects is `rule-rejected` (packages.md §6). This model's
+checker is a predicate on the whole type, so its rejection is at the type
+decoded, with the reason naming the rule; a binding's is at the type whose
+rule it is, with its type id and the rule's name.
+-/
 def Rule.decode (p : Rule) (type : String) (check : Typed → Bool) (v : Value) : Except Error Typed :=
-  (Codec.check check).decode p.env (.ref type) v
+  match Schema.decode p.env (.ref type) v with
+  | .error e => .error e
+  | .ok x => if check x then .ok x else .error { Codec.ruleRejected with reason := s!"not accepted by {p.name}" }
+
+/--
+**The rule accepts what its check, as a codec, accepts** (§13.4): so every
+law of `Codec` for a check holds for it; only its rejection's code is the
+rule's (`rule-rejected`, not `codec-rejected`).
+-/
+theorem Rule.decode_ok (p : Rule) (type : String) (check : Typed → Bool) (v : Value) (x : Typed) :
+    p.decode type check v = .ok x ↔ (Codec.check check).decode p.env (.ref type) v = .ok x := by
+  rw [Codec.check_decode]
+  unfold Rule.decode
+  cases Schema.decode p.env (.ref type) v with
+  | error e => simp
+  | ok y => by_cases h : check y <;> simp [h] <;> grind
+
+/-- What the schema rejects, the rule rejects with the schema's error. -/
+theorem Rule.decode_error (p : Rule) (type : String) (check : Typed → Bool) (v : Value) (e : Error)
+    (he : Schema.decode p.env (.ref type) v = .error e) : p.decode type check v = .error e := by
+  simp [Rule.decode, he]
 
 /--
 Checking a value of a type with the rule, without decoding it to a host
@@ -87,7 +113,7 @@ the value the schema decoded.
 def Rule.checkOnly (p : Rule) (type : String) (check : Typed → Bool) (v : Value) : Except Error Unit :=
   match Schema.decode p.env (.ref type) v with
   | .error e => .error e
-  | .ok x => if check x then .ok () else .error Codec.rejected
+  | .ok x => if check x then .ok () else .error { Codec.ruleRejected with reason := s!"not accepted by {p.name}" }
 
 /--
 **Checking only is decoding, without the host value** (packages.md §6): the
@@ -96,7 +122,7 @@ exactly what decoding accepts and rejects the rest with the same error.
 -/
 theorem Rule.checkOnly_eq_decode (p : Rule) (type : String) (check : Typed → Bool) (v : Value) :
     p.checkOnly type check v = (p.decode type check v).map fun _ => () := by
-  unfold Rule.checkOnly Rule.decode Codec.decode Codec.check
+  unfold Rule.checkOnly Rule.decode
   cases Schema.decode p.env (.ref type) v with
   | error e => rfl
   | ok x => by_cases h : check x <;> simp [h, Except.map]
@@ -189,9 +215,9 @@ def Vector.run (p : Rule) (vec : Vector) : Except String String := do
   match p.decode vec.type check v, vec.accept with
   | .error e, true => throw (why e)
   | .error e, false =>
-    -- The rule's rejection has the code `codec-rejected` (§13.4).
-    if (Schema.decode p.env (.ref vec.type) v).toBool && e.code != some .codecRejected then
-      throw s!"rejected by the rule with {errorText e}, not codec-rejected"
+    -- The rule's rejection has the code `rule-rejected` (packages.md §6).
+    if (Schema.decode p.env (.ref vec.type) v).toBool && e.code != some .ruleRejected then
+      throw s!"rejected by the rule with {errorText e}, not rule-rejected"
     return why e
   | .ok x, false => throw s!"accepted, writes {canonicalText (Schema.encode x)}"
   | .ok x, true =>
@@ -252,7 +278,7 @@ def batchLine (p : Rule) (line : String) : String :=
       match Schema.decode p.env (.ref type) v, p.decode type check v with
       | _, .ok x => s!"ok {canonicalText (Schema.encode x)}"
       | .error e, _ => s!"err {e.place} {codeText e.code} {oneLine e.reason}"
-      | .ok _, .error _ => s!"err $ {Code.codecRejected.name} not accepted by {p.name}"
+      | .ok _, .error _ => s!"err $ {Code.ruleRejected.name} not accepted by {p.name}"
     | some _, .ok _ => "err $ - not a single value"
   | _ => "err $ - bad line"
 

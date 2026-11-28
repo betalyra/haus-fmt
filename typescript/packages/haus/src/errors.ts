@@ -71,7 +71,11 @@ export const payloadHint = (tag: string, takes: CasePayload): string => {
 /** Whether `s` is an error code of the catalogue (spec §17). */
 export const isErrorCode = (s: unknown): s is ErrorCode => typeof s === "string" && Object.hasOwn(ERROR_CODES, s)
 
-/** An error's JSON form (spec §17). `line`/`column` for errors in text, `path` for errors in a value. */
+/**
+ * An error's JSON form (spec §17). `line`/`column` for errors in text, `path`
+ * for errors in a value; `type` (and `rule`) for `rule-rejected` and
+ * `codec-rejected`.
+ */
 export interface ErrorJson {
   readonly code: ErrorCode
   readonly message: string
@@ -80,6 +84,10 @@ export interface ErrorJson {
   readonly path?: string
   readonly expected?: string
   readonly found?: string
+  /** `rule-rejected`, `codec-rejected`: the id of the type whose rule or codec rejected the value. */
+  readonly type?: string
+  /** `rule-rejected`: the name of the package's rule that rejected the value. */
+  readonly rule?: string
   readonly hint?: string
   readonly docs: string
 }
@@ -198,6 +206,116 @@ export class HausDecodeError extends Error {
   }
 }
 
+/**
+ * `rule-rejected` (packages.md §6): a value its type's schema accepts and a
+ * package's rule rejects. `type` is the id of the type whose rule it is
+ * (`@haus-fmt/money@1#Currency`), `rule` the rule's name (`iso`); the
+ * message is the rule's reason. Programs tell rejections apart by `type` and
+ * `rule`, not by the reason.
+ */
+export class HausRuleRejectedError extends Error {
+  override readonly name = "HausRuleRejectedError"
+  readonly code = "rule-rejected" as const
+  readonly hint: string
+
+  constructor(
+    /** The rule's reason, without the path. */
+    readonly reason: string,
+    /** The place of the type whose rule rejected the value. */
+    readonly path: Path,
+    /** The id of the type whose rule it is: `@haus-fmt/money@1#Currency`. */
+    readonly type: string,
+    /** The rule's name: `iso`. */
+    readonly rule: string,
+  ) {
+    super(`${reason} at ${formatPath(path)}`)
+    this.hint = errorHint("rule-rejected")
+  }
+
+  get docs(): string {
+    return errorDocs(this.code)
+  }
+
+  /** The same error at another place (a stream's item, a place in JSON). */
+  at(path: Path): HausRuleRejectedError {
+    return new HausRuleRejectedError(this.reason, path, this.type, this.rule)
+  }
+
+  /** The JSON form of spec §17: `{ code, message, path, type, rule, hint, docs }`. */
+  toJSON(): ErrorJson {
+    return { code: this.code, message: this.reason, path: formatPath(this.path), type: this.type, rule: this.rule, hint: this.hint, docs: this.docs }
+  }
+}
+
+/**
+ * The message of a codec's rejection, from the value it failed with: a
+ * string itself, an error's (or a tagged error's) message, else its tag or
+ * the value as a string.
+ */
+export const causeMessage = (cause: unknown): string => {
+  if (typeof cause === "string") return cause
+  if (typeof cause === "object" && cause !== null) {
+    const { message, _tag } = cause as { readonly message?: unknown; readonly _tag?: unknown }
+    if (typeof message === "string" && message !== "") return message
+    if (typeof _tag === "string") return _tag
+  }
+  return String(cause)
+}
+
+/**
+ * `codec-rejected` (spec §13.4): a value its type's schema (and its
+ * package's rule) accepts and the application's codec for the type rejects.
+ * `type` is the id the codec is set for; `cause` is the value the codec
+ * failed with (`E`), kept as it is; the message is derived from it. A
+ * package's rule's rejection is HausRuleRejectedError, never this.
+ */
+export class HausCodecRejectedError<E = unknown> extends Error {
+  override readonly name = "HausCodecRejectedError"
+  readonly code = "codec-rejected" as const
+  readonly hint: string
+  /** The value the codec failed with: the application's own error. */
+  override readonly cause: E
+
+  constructor(
+    /** The message, from the cause, without the path. */
+    readonly reason: string,
+    /** The place of the codec's type. */
+    readonly path: Path,
+    /** The id of the type the codec is set for. */
+    readonly type: string,
+    cause: E,
+  ) {
+    super(`${reason} at ${formatPath(path)}`)
+    this.cause = cause
+    this.hint = errorHint("codec-rejected")
+  }
+
+  get docs(): string {
+    return errorDocs(this.code)
+  }
+
+  /** The same error at another place (a stream's item, a place in JSON). */
+  at(path: Path): HausCodecRejectedError<E> {
+    return new HausCodecRejectedError(this.reason, path, this.type, this.cause)
+  }
+
+  /** The JSON form of spec §17: `{ code, message, path, type, hint, docs }`. The cause is a host value: no member. */
+  toJSON(): ErrorJson {
+    return { code: this.code, message: this.reason, path: formatPath(this.path), type: this.type, hint: this.hint, docs: this.docs }
+  }
+}
+
+/** An error of a value read: HausDecodeError, or a rule's or a codec's rejection. */
+export type ValueDecodeError<E = unknown> = HausDecodeError | HausRuleRejectedError | HausCodecRejectedError<E>
+
+/** Whether `e` is an error of a value read (`ValueDecodeError`). */
+export const isValueDecodeError = (e: unknown): e is ValueDecodeError =>
+  e instanceof HausDecodeError || e instanceof HausRuleRejectedError || e instanceof HausCodecRejectedError
+
+/** The same error of a value read at another place: a stream's item, a place in JSON. */
+export const decodeErrorAt = <E>(e: ValueDecodeError<E>, path: Path): ValueDecodeError<E> =>
+  e instanceof HausDecodeError ? new HausDecodeError(e.reason, path, e.code, { hint: e.hint, ...(e.expected !== undefined ? { expected: e.expected } : {}), ...(e.found !== undefined ? { found: e.found } : {}) }) : e.at(path)
+
 /** A value that can't be written (e.g. an Int that isn't a bigint, or a value with no JSON form). */
 export class HausEncodeError extends Error {
   override readonly name = "HausEncodeError"
@@ -232,7 +350,7 @@ export class HausEncodeError extends Error {
  * An error of the package layer that has no place in a file (spec
  * packages.md): a package's manifest or its `rules` field, two packages with
  * one name, an official package replaced, a rule the program doesn't
- * implement (`missing-codec`), a source given that breaks the limits.
+ * implement (`missing-rule`), a source given that breaks the limits.
  */
 export class HausPackageError extends Error {
   override readonly name = "HausPackageError"
@@ -275,15 +393,17 @@ export class HausConfigError extends Error {
 /**
  * Every error a fallible step of this package gives, as the failure of its
  * Result: syntax (HausSyntaxError, and HausSchemaFileError for schema files),
- * decoding (HausDecodeError), encoding and values built in code
- * (HausEncodeError), the package layer (HausPackageError), and the
- * program's configuration (HausConfigError, without a code).
+ * decoding (HausDecodeError; a package's rule's rejection,
+ * HausRuleRejectedError; a codec's, HausCodecRejectedError with the codec's
+ * error `E`), encoding and values built in code (HausEncodeError), the
+ * package layer (HausPackageError), and the program's configuration
+ * (HausConfigError, without a code).
  */
-export type HausError = HausSyntaxError | HausDecodeError | HausEncodeError | HausPackageError | HausConfigError
+export type HausError<E = unknown> = HausSyntaxError | HausDecodeError | HausRuleRejectedError | HausCodecRejectedError<E> | HausEncodeError | HausPackageError | HausConfigError
 
 /** Whether `e` is one of this package's errors (`HausError`). */
 export const isHausError = (e: unknown): e is HausError =>
-  e instanceof HausSyntaxError || e instanceof HausDecodeError || e instanceof HausEncodeError || e instanceof HausPackageError || e instanceof HausConfigError
+  e instanceof HausSyntaxError || isValueDecodeError(e) || e instanceof HausEncodeError || e instanceof HausPackageError || e instanceof HausConfigError
 
 /**
  * Whether `e` is the engine's stack overflow: V8's and JavaScriptCore's
@@ -325,7 +445,7 @@ export const limitsError = (message: string): RangeError & { readonly code: Erro
 
 /** The code of an error thrown by this package (spec §17), or undefined for any other value. */
 export function errorCode(e: unknown): ErrorCode | undefined {
-  if (e instanceof HausSyntaxError || e instanceof HausDecodeError || e instanceof HausEncodeError || e instanceof HausPackageError) return e.code
+  if (e instanceof HausSyntaxError || isValueDecodeError(e) || e instanceof HausEncodeError || e instanceof HausPackageError) return e.code
   const code = e instanceof RangeError ? (e as { code?: unknown }).code : undefined
   if (isErrorCode(code)) return code
   // The platform's UTF-8 decoder (TextDecoder with fatal: true), as used by parseStream.
@@ -336,15 +456,17 @@ export function errorCode(e: unknown): ErrorCode | undefined {
 /**
  * The JSON form of an error (spec §17), for tools and agents:
  *
- *   { code, message, line?, column?, path?, expected?, found?, hint, docs }
+ *   { code, message, line?, column?, path?, expected?, found?, type?, rule?, hint, docs }
  *
  * `line` and `column` for errors in text (syntax, schema files, JSON text),
- * `path` (`$.items[2].price`) for errors in a value. Works for every error
+ * `path` (`$.items[2].price`) for errors in a value, `type` and `rule` for
+ * `rule-rejected`, `type` for `codec-rejected` (its cause, a host value, is
+ * no member: the message comes from it). Works for every error
  * this package throws, and for the UTF-8 decoder's TypeError (code
  * `invalid-utf8`, no position); undefined for anything else.
  */
 export function errorJson(e: unknown): ErrorJson | undefined {
-  if (e instanceof HausSyntaxError || e instanceof HausDecodeError || e instanceof HausEncodeError || e instanceof HausPackageError) return e.toJSON()
+  if (e instanceof HausSyntaxError || isValueDecodeError(e) || e instanceof HausEncodeError || e instanceof HausPackageError) return e.toJSON()
   const code = errorCode(e)
   if (code === undefined) return undefined
   return { code, message: code === "invalid-utf8" ? "invalid UTF-8" : (e as Error).message, ...detailsJson(code, {}) }

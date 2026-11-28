@@ -23,7 +23,7 @@ The schema gives the shape; the package's rule, `wgs84` for `LatLng` and
 `BBox`, says which values are valid. The crate carries the rule
 (`haus_geo::rules::{Wgs84, Wgs84BBox}`), and the generated code checks it
 wherever such a value is decoded or encoded, before any codec:
-`LatLng(91, 0)` is rejected (`codec-rejected`) with or without codecs. Its
+`LatLng(91, 0)` is rejected (`rule-rejected`) with or without codecs. Its
 codecs are optional and give you Rust types for the values the rule accepts:
 
 ```rust

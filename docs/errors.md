@@ -32,9 +32,9 @@ Bindings also give each error as JSON, so tools and agents can act on it:
 
 **Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread)
 
-**Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [undeclared-package](#undeclared-package), [package-manifest](#package-manifest), [missing-codec](#missing-codec), [package-version](#package-version), [package-path](#package-path), [package-name](#package-name), [package-crate](#package-crate), [package-install-script](#package-install-script), [package-files](#package-files), [profile-vectors](#profile-vectors), [package-wrapper](#package-wrapper), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
+**Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [undeclared-package](#undeclared-package), [package-manifest](#package-manifest), [missing-rule](#missing-rule), [package-version](#package-version), [package-path](#package-path), [package-name](#package-name), [package-crate](#package-crate), [package-install-script](#package-install-script), [package-files](#package-files), [profile-vectors](#profile-vectors), [package-wrapper](#package-wrapper), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
 
-**Decoding and encoding:** [type-mismatch](#type-mismatch), [not-an-integer](#not-an-integer), [out-of-range](#out-of-range), [missing-field](#missing-field), [unknown-field](#unknown-field), [unknown-tag](#unknown-tag), [wrong-payload](#wrong-payload), [invalid-time](#invalid-time), [invalid-secret](#invalid-secret), [codec-rejected](#codec-rejected), [cannot-encode](#cannot-encode), [cyclic-value](#cyclic-value), [value-changed](#value-changed), [step-budget](#step-budget), [too-many-nodes](#too-many-nodes)
+**Decoding and encoding:** [type-mismatch](#type-mismatch), [not-an-integer](#not-an-integer), [out-of-range](#out-of-range), [missing-field](#missing-field), [unknown-field](#unknown-field), [unknown-tag](#unknown-tag), [wrong-payload](#wrong-payload), [invalid-time](#invalid-time), [invalid-secret](#invalid-secret), [rule-rejected](#rule-rejected), [codec-rejected](#codec-rejected), [cannot-encode](#cannot-encode), [cyclic-value](#cyclic-value), [value-changed](#value-changed), [step-budget](#step-budget), [too-many-nodes](#too-many-nodes)
 
 **JSON:** [json-syntax](#json-syntax), [unpaired-surrogate](#unpaired-surrogate), [haus-json-form](#haus-json-form), [haus-json-version](#haus-json-version), [haus-json-number](#haus-json-number), [haus-json-bytes](#haus-json-bytes), [invalid-tag](#invalid-tag), [invalid-base64](#invalid-base64), [missing-member](#missing-member), [unexpected-member](#unexpected-member), [no-json-form](#no-json-form)
 
@@ -935,7 +935,7 @@ For example: a package.haus with { name: "@Acme/Orders", version: "1" }.
 
 **Fix:** Write `{ name: "@org/name", version: "1.2.0" }`, in lowercase, with a full version. Give a rule only to a type the schema defines without parameters, as `rules: { "Code": "iso" }`, with its prose in `rules/iso.md`.
 
-## missing-codec
+## missing-rule
 
 *Imports.* The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package.
 
@@ -1200,15 +1200,25 @@ type Root = { key: Secret String }
 
 **Fix:** Write a value of the secret's type; the value isn't shown, so check it where it comes from.
 
+## rule-rejected
+
+*Decoding and encoding.* A value its type's schema accepts and a package's rule rejects (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`) and the rule (`rule`); its message is the rule's reason. A rule rejects the same value whatever codecs the application sets.
+
+**Reported at:** The place of the type whose rule rejects: `$[1]`, the currency, for `Money(1, US)`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type or rule.
+
+For example: Money(1, US) decoded with @haus-fmt/money: rule-rejected at $[1], type @haus-fmt/money@1#Currency, rule iso: US is no ISO 4217 currency.
+
+**Fix:** Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7).
+
 ## codec-rejected
 
-*Decoding and encoding.* A value its type's schema accepts and a codec or a package's rule rejects (§13.4, packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. At the place of the codec's or the rule's type.
+*Decoding and encoding.* A value its type's schema (and its package's rule, if it has one) accepts and the application's codec for the type rejects (§13.4). The error names the type id the codec is set for (`type`) and keeps the value the codec failed with (`cause`), from which its message comes. A package's rule's rejection is `rule-rejected`, never this.
 
-**Reported at:** The place of the codec's or the rule's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret.
+**Reported at:** The place of the codec's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
 
-For example: Money(1, US) decoded with @haus-fmt/money's rule iso: US is no ISO 4217 currency.
+For example: an application's codec for std/time#Instant to a host type without year 0000, given Instant("0000-01-01T00:00:00Z").
 
-**Fix:** Write a value the codec accepts; the package's rule (rules/<name>.md) or the codec's documentation says which.
+**Fix:** Write a value the application's codec accepts; the codec (its cause, in the error) says which.
 
 ## cannot-encode
 

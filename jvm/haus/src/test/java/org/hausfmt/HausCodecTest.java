@@ -1,6 +1,7 @@
 package org.hausfmt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -192,8 +193,15 @@ class HausCodecTest {
     assertEquals("{ total: Money(44.40, \"EUR\") }\n", c.encode(p, FormatOptions.COMPACT));
     HausException e = assertThrows(HausException.class, () -> c.decode("{ total: Money(44.405, \"EUR\") }"));
     assertEquals("$.total", e.path());
-    // A codec's rejection that isn't a HausException is codec-rejected (spec §13.4).
+    // A codec's rejection that isn't a HausException is codec-rejected (spec §13.4), with the
+    // codec's type id (a member of the JSON form) and the exception it failed with as its cause
+    // (not one).
     assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
+    assertEquals("shop#Money", e.type(), e.getMessage());
+    assertEquals(null, e.rule(), e.getMessage());
+    assertEquals(ArithmeticException.class, e.getCause().getClass(), e.getMessage());
+    assertTrue(e.toJson().contains("\"type\":\"shop#Money\""), e.toJson());
+    assertFalse(e.toJson().contains("\"rule\""), e.toJson());
   }
 
   record Zone(java.time.ZoneId zone) {}
@@ -205,6 +213,8 @@ class HausCodecTest {
     assertEquals(new Zone(java.time.ZoneId.of("Europe/Lisbon")), c.decode("{ zone: TimeZone(\"Europe/Lisbon\") }"));
     HausException e = assertThrows(HausException.class, () -> c.decode("{ zone: TimeZone(\"Europe/Atlantis\") }"));
     assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
+    assertEquals("std/time#TimeZone", e.type(), e.getMessage());
+    assertTrue(e.getCause() instanceof java.time.DateTimeException, e.getMessage());
   }
 
   record Point(long x, long y) {}

@@ -102,12 +102,26 @@ class Codec(Protocol):
 class CheckedCodec(Codec, Protocol):
     """A codec with a rule on the value the schema decoded: `check` gets the type's default host
     value decoded without any codec, the codecs of its parts included, and raises `ValueError` to
-    reject it (`codec-rejected`, at the codec's type). A profile's rule goes here (spec §13.4), so
+    reject it (`codec-rejected`, at the codec's type; `rule-rejected` for a `RuleRejected`). A profile's
+    rule goes here (spec §13.4), so
     that no codec set for a part (a looser `Currency`) can make a value pass it (`Money`).
     `check` runs before `decode`, after the codecs of the parts.
     """
 
     def check(self, value: object, /) -> None: ...
+
+
+class RuleRejected(ValueError):
+    """A package's rule rejects a value (packages.md §6): raised by the official packages' codecs, in
+    `check` or `decode`. `HausDecodeError` reports it as `rule-rejected`, with the id of the type whose
+    rule it is (`type`, `@haus-fmt/money@1#Currency`) and the rule's name (`rule`, `iso`); its message is
+    the rule's reason. Any other `ValueError` of a codec is `codec-rejected`.
+    """
+
+    def __init__(self, type_id: str, rule: str, reason: str) -> None:
+        super().__init__(reason)
+        self.type = type_id
+        self.rule = rule
 
 
 # ── where a node is applied ──────────────────────────────────
@@ -210,13 +224,24 @@ class _At:
         hint: str | None = None,
         expected: str | None = None,
         found: str | None = None,
+        type_id: str | None = None,
+        rule: str | None = None,
+        cause: BaseException | None = None,
     ) -> Never:
-        """Fail here (or at `child`) with `code`; by default `type-mismatch`, or `cannot-encode` when encoding."""
+        """Fail here (or at `child`) with `code`; by default `type-mismatch`, or `cannot-encode` when encoding.
+
+        `type_id` and `rule` are the error's `type` and `rule` (`codec-rejected`, `rule-rejected`); `cause`
+        becomes its `__cause__`."""
         path = self.path() if child is _NO_KEY else (*self.path(), _path_key(child))
         error = HausDecodeError if self.ctx.decoding else HausEncodeError
         if code is None:
             code = "type-mismatch" if self.ctx.decoding else "cannot-encode"
-        raise error(reason, path, code, hint=hint, expected=expected, found=found)
+        e = error(reason, path, code, hint=hint, expected=expected, found=found)
+        e.type = type_id
+        e.rule = rule
+        if cause is None:
+            raise e
+        raise e from cause
 
     def enter(self, obj: object) -> None:
         """Encoding: `obj` is being written here; meeting it again further down is a cycle."""
@@ -1554,15 +1579,23 @@ class _Coded(_Node):
             cast("CheckedCodec", self.codec).check(x)
             return
         except (ValueError, TypeError, OverflowError) as e:
-            reason = _short(str(e), 100)
-        at.fail(f"the codec for {self.id} rejects it: {reason}", code="codec-rejected")
+            error = e
+        self.rejected(error, at)
 
     def decoded(self, x: object, at: _At) -> object:
         try:
             return self.codec.decode(x)
         except (ValueError, TypeError, OverflowError) as e:
-            reason = _short(str(e), 100)
-        at.fail(f"the codec for {self.id} rejects it: {reason}", code="codec-rejected")
+            error = e
+        self.rejected(error, at)
+
+    def rejected(self, e: Exception, at: _At) -> Never:
+        """A package's rule's rejection is `rule-rejected`, with its type and rule (packages.md §6); any other
+        is `codec-rejected`, with the codec's type id and the codec's exception as `__cause__` (spec §13.4)."""
+        reason = _short(str(e), 100)
+        if isinstance(e, RuleRejected):
+            at.fail(f"{e.type} (rule {e.rule}) rejects it: {reason}", code="rule-rejected", type_id=e.type, rule=e.rule)
+        at.fail(f"the codec for {self.id} rejects it: {reason}", code="codec-rejected", type_id=self.id, cause=e)
 
     def encoded(self, x: object, at: _At) -> object:
         at.step()

@@ -11,7 +11,9 @@ of functions on decoded values (`Codec`); it never sees the text, and it
 can't change how the schema decodes.
 
 Packages' rules (packages.md §6) are the common case: a check that keeps the
-decoded value and only accepts or rejects it (`Codec.check`). For every codec
+decoded value and only accepts or rejects it (`Codec.check`); a rule's
+rejection has its own code, `rule-rejected` (`Codec.ruleRejected`), and an
+application's codec's `codec-rejected` (`Codec.rejected`). For every codec
 that keeps the value (`Codec.Keeps`, which every check does), the laws of
 §13.4 hold, proven here once, so a package's rule or an application's codec
 gets them without a proof of
@@ -53,8 +55,16 @@ namespace Codec
 
 variable {H : Type}
 
-/-- The error of a value the schema accepts and the codec doesn't (`codec-rejected`). Its message is the binding's. -/
+/-- The error of a value the schema accepts and the application's codec doesn't (`codec-rejected`). Its message is the binding's. -/
 def rejected : Error := { path := [], reason := "rejected by the codec", code := some .codecRejected }
+
+/--
+The error of a value the schema accepts and a package's rule doesn't
+(`rule-rejected`, packages.md §6), where the check is a package's rule: not
+`codec-rejected`, which is an application's codec's alone. Its message is the
+rule's reason.
+-/
+def ruleRejected : Error := { path := [], reason := "rejected by the rule", code := some .ruleRejected }
 
 /-- Decoding with a codec: the schema first, then the codec on what it decoded. -/
 def decode (c : Codec H) (env : Env) (t : Ty) (v : Value) : Except Error H :=

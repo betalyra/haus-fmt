@@ -31,7 +31,7 @@ import type { Value } from "./value.js"
 export { pipe, Result, type Failure, type Success } from "./result.js"
 export { isValue, Value, type HArray, type HBytes, type HNumber, type HRecord, type HString, type HVariant, type Located, type Part } from "./value.js"
 export {
-  ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, HausConfigError, HausDecodeError, HausEncodeError, HausPackageError, HausSyntaxError, isErrorCode, isHausError,
+  ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausPackageError, HausRuleRejectedError, HausSyntaxError, isErrorCode, isHausError,
   type ErrorCategory, type ErrorCode, type ErrorJson, type HausError, type Path,
 } from "./errors.js"
 export { HausSchemaFileError, type SchemaFile, type SchemaWarning } from "./schema-file.js"

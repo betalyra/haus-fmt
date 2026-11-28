@@ -251,7 +251,7 @@ class Instance:
         return f"Instance({self.key})"
 
 
-WarningKind: TypeAlias = Literal["unknown-attribute", "deprecated", "no-json-form", "missing-codec"]
+WarningKind: TypeAlias = Literal["unknown-attribute", "deprecated", "no-json-form", "missing-rule"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,13 +261,13 @@ class SchemaWarning:
     kind: WarningKind
     """`unknown-attribute`: `@since(…)` and the like; `deprecated`: a use of a `@deprecated` type;
     `no-json-form`: a record case with a field `_tag` or `_args`, which has no schema-based JSON form (spec §16);
-    `missing-codec`: a type of an official package with profiles that has no codec (spec §13.4)."""
+    `missing-rule`: a type of an official package with profiles that has no codec (spec §13.4)."""
     message: str
     offset: int
     """Code point offsets into the schema file, `end` exclusive."""
     end: int
     line: int
-    """1-based; 0 for a warning about no place in the file (`missing-codec`: about the codecs)."""
+    """1-based; 0 for a warning about no place in the file (`missing-rule`: about the codecs)."""
     column: int
 
     @property

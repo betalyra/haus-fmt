@@ -12,6 +12,8 @@
 package uuid
 
 import (
+	"errors"
+
 	haus "github.com/betalyra/haus-fmt/go"
 	"github.com/betalyra/haus-fmt/go/schema"
 )
@@ -31,11 +33,11 @@ const rejected = "not a UUID of the rule rfc9562: 32 digits 0–9, a–f in grou
 func decodeUUID(v haus.Value) (UUID, error) {
 	x, ok := v.(haus.Variant)
 	if !ok || x.Tag().String() != "Uuid" || x.Len() != 1 {
-		return "", &haus.Error{Code: haus.CodeCodecRejected, Message: "expected Uuid(text)"}
+		return "", errors.New("expected Uuid(text)")
 	}
 	text, ok := x.Arg(0).(haus.String)
 	if !ok || !Valid(text.String()) {
-		return "", &haus.Error{Code: haus.CodeCodecRejected, Message: rejected}
+		return "", errors.New(rejected)
 	}
 	return UUID(text.String()), nil
 }

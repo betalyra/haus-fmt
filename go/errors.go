@@ -64,21 +64,30 @@ type Error struct {
 	Found    string
 	// Hint is a concrete fix. Empty means the catalogue's fix for the code.
 	Hint string
-	// Rule is the package's rule that rejected the value (codec-rejected
-	// when decoding, cannot-encode when encoding); nil when no rule was
-	// involved. It is not part of the JSON form.
-	Rule *RuleRef
+	// Type is the id of the type whose package's rule (rule-rejected) or
+	// application's codec (codec-rejected) rejected the value, always set
+	// for those two codes and "" for every other (spec/packages.md §6):
+	// @haus-fmt/money@1#Currency.
+	Type string
+	// Rule is the name of the package's rule that rejected the value, as
+	// the package's manifest gives it: iso. Always set for rule-rejected,
+	// "" for every other code.
+	Rule string
+	// Cause is the error the application's codec rejected the value with,
+	// always set for codec-rejected and nil for every other code (spec
+	// §13.4); the message is the cause's. [Error.Unwrap] returns it, so
+	// [errors.As] and [errors.Is] reach it. It is not part of the JSON form.
+	Cause error
 }
 
-// RuleRef names a package's rule (spec/packages.md §6): the id of its type
-// and the rule's name, as the package's manifest gives it.
-type RuleRef struct {
-	TypeID string // @haus-fmt/money@1#Currency
-	Name   string // iso
-}
+// Unwrap returns the error the application's codec rejected the value with
+// (codec-rejected), or nil.
+func (e *Error) Unwrap() error { return e.Cause }
 
-// Error returns "file:line:column: message [code]", leaving out the parts
-// it doesn't have.
+// Error returns "file:line:column: path: message [code]", leaving out the
+// parts it doesn't have. A rule's or a codec's rejection names the type,
+// and the rule, before the message: "$.total[1]: type
+// @haus-fmt/money@1#Currency, rule iso: Eur is not a currency [rule-rejected]".
 func (e *Error) Error() string {
 	var b strings.Builder
 	if e.File != "" {
@@ -95,6 +104,15 @@ func (e *Error) Error() string {
 		b.WriteString(e.Path)
 		b.WriteString(": ")
 	}
+	if e.Type != "" {
+		b.WriteString("type ")
+		b.WriteString(e.Type)
+		if e.Rule != "" {
+			b.WriteString(", rule ")
+			b.WriteString(e.Rule)
+		}
+		b.WriteString(": ")
+	}
 	b.WriteString(e.Message)
 	b.WriteString(" [")
 	b.WriteString(string(e.Code))
@@ -103,8 +121,8 @@ func (e *Error) Error() string {
 }
 
 // MarshalJSON writes the error's JSON form (spec §17): code, message, line,
-// column, path, expected, found, hint and docs, leaving out members that
-// don't apply.
+// column, path, expected, found, hint, type, rule and docs, leaving out
+// members that don't apply. A codec's Cause is a host value and no member.
 func (e *Error) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteByte('{')
@@ -141,6 +159,12 @@ func (e *Error) MarshalJSON() ([]byte, error) {
 	}
 	if hint := e.hint(); hint != "" {
 		member("hint", str(hint))
+	}
+	if e.Type != "" {
+		member("type", str(e.Type))
+	}
+	if e.Rule != "" {
+		member("rule", str(e.Rule))
 	}
 	member("docs", str(e.Code.Docs()))
 	b.WriteByte('}')

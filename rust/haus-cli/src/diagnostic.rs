@@ -45,6 +45,9 @@ pub struct Diagnostic {
     pub expected: Option<String>,
     pub found: Option<String>,
     pub hint: String,
+    /// For `rule-rejected`: the id of the type whose package's rule rejected
+    /// the value (the member `type`), and the rule's name (packages.md §6).
+    pub rule: Option<(String, String)>,
     excerpt: Option<Excerpt>,
 }
 
@@ -67,6 +70,7 @@ impl Diagnostic {
             expected: None,
             found: None,
             hint: code.hint().to_owned(),
+            rule: None,
             excerpt: None,
         }
     }
@@ -98,6 +102,7 @@ impl Diagnostic {
             position: i.position.map(|p| (p.line, p.column)),
             path: Some(i.path_string()),
             hint: i.hint().to_owned(),
+            rule: i.rejection().and_then(|r| Some((r.type_id().to_owned(), r.rule()?.to_owned()))),
             excerpt: i.span.clone().map(|span| Excerpt::new(text, span)),
             ..Diagnostic::new(severity, i.code, &i.message)
         }
@@ -155,6 +160,10 @@ impl Diagnostic {
         m.opt("expected", self.expected.as_deref().map(s));
         m.opt("found", self.found.as_deref().map(s));
         m.add("hint", s(&self.hint));
+        if let Some((type_id, rule)) = &self.rule {
+            m.add("type", s(type_id));
+            m.add("rule", s(rule));
+        }
         m.add("docs", s(&self.code.docs()));
         m.into()
     }
@@ -192,6 +201,9 @@ impl Diagnostic {
         }
         if let Some(path) = &self.path {
             group = group.element(Level::NOTE.with_name("at").message(path));
+        }
+        if let Some((type_id, rule)) = &self.rule {
+            group = group.element(Level::NOTE.with_name("rule").message(format!("{rule} of {type_id}")));
         }
         let group = group
             .element(Level::HELP.with_name("hint").message(&self.hint))

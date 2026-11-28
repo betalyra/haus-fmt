@@ -1,7 +1,7 @@
 //! Package rules (packages.md §4, §6, §7), and packages and files as values
 //! (§2, §3): a compile takes values only, checks each reached package's
 //! `rules` field, and requires an implementation of every rule the schema
-//! reaches, unless its package is taken shape-only (`missing-codec`).
+//! reaches, unless its package is taken shape-only (`missing-rule`).
 //! Decoding checks the rules on the values the schema decoded.
 
 use haus::{ErrorCode, Rule, Value};
@@ -40,7 +40,7 @@ const APP: &str = "import @acme/codes@1 (Code)\ntype Root = { code: Code }";
 #[test]
 fn a_reached_rule_needs_an_implementation() {
     let e = compile(APP, [codes(r#"{ "Code": "iso" }"#)]).unwrap_err();
-    assert_eq!(e.code(), Some(ErrorCode::MissingCodec));
+    assert_eq!(e.code(), Some(ErrorCode::MissingRule));
     assert_eq!(
         e.reason(),
         "@acme/codes@1#Code has the rule iso, and this program has no implementation of it: add the package's rule \
@@ -59,7 +59,7 @@ fn only_the_rules_the_schema_reaches_are_required() {
     assert!(e.reason().contains("@acme/codes@1#Label") && !e.reason().contains("#Code"), "{e}");
     // Reached through another of the package's types.
     let e = compile("import @acme/codes@1 (Order)\ntype Root = { o: Order }", [codes(r#"{ "Code": "iso" }"#)]);
-    assert_eq!(e.unwrap_err().code(), Some(ErrorCode::MissingCodec));
+    assert_eq!(e.unwrap_err().code(), Some(ErrorCode::MissingRule));
     // Imported but used by no definition: still reached by nothing.
     assert!(compile("import @acme/codes@1 (Code)\ntype Root = Int", [codes(r#"{ "Code": "iso" }"#)]).is_ok());
 }
@@ -70,19 +70,31 @@ fn decoding_checks_the_rule_on_the_value_decoded() {
     let schema = compile(text, [codes(r#"{ "Code": "iso" }"#).with_rule::<Iso>()]).unwrap();
     let decode = |text: &str| schema.decode("Root", &haus::parse_one(text).unwrap());
     assert!(decode("{ code: EUR }").is_ok());
+    // rule-rejected, with the type's id and the rule's name; the message is the rule's reason.
     let e = decode("{ code: Eur }").unwrap_err();
-    assert_eq!((e.code, e.path_string()), (ErrorCode::CodecRejected, "$.code".to_owned()));
-    assert_eq!(e.message, "Eur is not three capital letters (the rule iso of @acme/codes@1#Code)");
-    // Inside a secret: at the secret, without the value.
+    assert_eq!((e.code, e.path_string()), (ErrorCode::RuleRejected, "$.code".to_owned()));
+    assert_eq!(e.message, "Eur is not three capital letters");
+    let rejection = e.rejection().expect("a rule's rejection");
+    assert_eq!((rejection.type_id(), rejection.rule()), ("@acme/codes@1#Code", Some("iso")));
+    let json = e.to_json();
+    assert!(json.contains(r#""type":"@acme/codes@1#Code","rule":"iso""#), "{json}");
+    // Inside a secret: at the secret, without the value, the type or the rule.
     let e = decode("{ code: EUR, key: Eur }").unwrap_err();
     assert_eq!((e.code, e.path_string()), (ErrorCode::InvalidSecret, "$.key".to_owned()));
     assert!(!e.message.contains("Eur"));
+    assert!(e.rejection().is_none() && !e.to_json().contains("iso"), "{}", e.to_json());
     // The checker reports it too, at its place.
     let issues = schema.check_text("Root", "{ code: Usd }");
-    assert_eq!(issues.iter().map(|i| i.code).collect::<Vec<_>>(), [ErrorCode::CodecRejected]);
+    assert_eq!(issues.iter().map(|i| i.code).collect::<Vec<_>>(), [ErrorCode::RuleRejected]);
+    assert_eq!(issues[0].rejection().and_then(haus::Rejection::rule), Some("iso"));
     // Shape-only: not checked.
     let loose = compile(text, [codes(r#"{ "Code": "iso" }"#).shape_only()]).unwrap();
-    assert!(loose.decode("Root", &haus::parse_one("{ code: Eur }").unwrap()).is_ok());
+    let decoded = loose.decode("Root", &haus::parse_one("{ code: Eur }").unwrap()).unwrap();
+    // Encoding a value the rule rejects: cannot-encode, which names the rule in its message.
+    let e = schema.encode("Root", &decoded).unwrap_err();
+    assert_eq!((e.code, e.path_string()), (ErrorCode::CannotEncode, "$.code".to_owned()));
+    assert_eq!(e.message, "Eur is not three capital letters (the rule iso of @acme/codes@1#Code)");
+    assert!(e.rejection().is_none());
 }
 
 /// `@acme/nums`: rules that take only one value each, in its decoded
@@ -136,7 +148,8 @@ fn checking_hands_a_rule_the_value_decoded_as_decoding_does() {
     let issues = schema.check_text("Root", data);
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!((issues[0].code, &issues[0].message, issues[0].path_string()), (e.code, &e.message, e.path_string()));
-    assert_eq!(e.message, "2.5 is not 1.5 (the rule half of @acme/nums@1#Ratio)");
+    assert_eq!(e.message, "2.5 is not 1.5");
+    assert_eq!(issues[0].rejection().map(|r| (r.type_id(), r.rule())), Some(("@acme/nums@1#Ratio", Some("half"))));
 }
 
 #[test]
@@ -217,7 +230,7 @@ fn tools_point_out_the_rules_they_dont_check() {
     let notes = rules::unchecked_rules(text, &schema);
     let shown: Vec<(Option<(usize, usize)>, &str)> = notes.iter().map(|n| (n.position(), n.reason())).collect();
     assert_eq!(shown, [(Some((2, 1)), "the rules of @acme/codes (Code: iso) are not checked here")]);
-    assert!(notes.iter().all(|n| n.code() == Some(ErrorCode::MissingCodec)));
+    assert!(notes.iter().all(|n| n.code() == Some(ErrorCode::MissingRule)));
     // With the rule built in, nothing to point out.
     let schema = Schema::compile_with(&sources, &[PackageRule::of::<Iso>()]).unwrap();
     assert!(rules::unchecked_rules(text, &schema).is_empty());

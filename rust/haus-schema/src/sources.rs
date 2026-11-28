@@ -144,7 +144,7 @@ impl Package {
 
     /// The same package, taken shape-only (packages.md §7): the rules of its
     /// types are not checked, their values are checked for their shape
-    /// only, and `missing-codec` is not reported for them.
+    /// only, and `missing-rule` is not reported for them.
     pub fn shape_only(self) -> Package {
         Package { shape_only: true, ..self }
     }
@@ -353,7 +353,7 @@ impl Schema {
     /// rule of core §13.3 and §14 is checked, each reached package's `rules`
     /// field, and that every rule the schema reaches has an implementation
     /// (supplied with [`Package::with_rule`]) or its package is taken
-    /// shape-only (`missing-codec`).
+    /// shape-only (`missing-rule`).
     pub fn compile(sources: &Sources) -> Result<Schema> {
         Schema::compile_options(sources, &Options::default())
     }

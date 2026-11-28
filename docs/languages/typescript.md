@@ -16,7 +16,7 @@ import { Effect } from "effect"
 
 const program = Effect.gen(function* () {
   const { schemas } = yield* Haus.readSources("order.schema.haus").pipe(Effect.flatMap(Haus.compile))
-  return yield* Haus.decode(schemas.Order!)(text)   // HausParseError | HausSchemaError, Money(1, Eur): codec-rejected
+  return yield* Haus.decode(schemas.Order!)(text)   // HausParseError | HausSchemaError | HausRuleRejected (Money(1, Eur): rule iso)
 }).pipe(Effect.provide(NodeSchemaFiles.layer))
 ```
 
@@ -90,7 +90,7 @@ Schema.decode(schema, Root)(text.replace("id: 7", `id: "7"`))
 
 ## Packages and rules
 
-The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with their rules on: `Money(44.40, Eur)` is rejected (`codec-rejected`), since `Eur` is not a currency of the rule iso. Nothing is looked for: every other package is given, as a library's value or a directory.
+The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with their rules on: `Money(44.40, Eur)` is rejected (`rule-rejected`), since `Eur` is not a currency of the rule iso. Nothing is looked for: every other package is given, as a library's value or a directory.
 
 ```ts
 import { Package, Sources } from "@haus-fmt/haus"
@@ -102,11 +102,20 @@ pipe(sources, Result.map(Sources.withPackage(Package.shapeOnly(money))))   // cu
 Package.withRule(acme, "Id", (id) => (typeof id === "string" && ulid.test(id) ? Result.void : Result.fail("not a ULID")))
 ```
 
-A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs an implementation of it in your program, or compiling fails with [`missing-codec`](/docs/errors#missing-codec): supply it with `Package.withRule`, use the library that publishes the package (its value carries the rule), or take the package with `Package.shapeOnly`.
+A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs an implementation of it in your program, or compiling fails with [`missing-rule`](/docs/errors#missing-rule): supply it with `Package.withRule`, use the library that publishes the package (its value carries the rule), or take the package with `Package.shapeOnly`.
 
-A rule is a `Rule`, `(value: unknown) => Result<void, string>`: `Result.void` accepts the value, `Result.fail(reason)` rejects it with one reason, for people. With a type's handle (`Package.withRule(acme, Id, …)`) the argument is typed. The rule is handed the value its type's schema decoded without any codec, also when you set codecs for the type or for types inside it: `BBox`'s rule sees its corners as decoded `LatLng`s, whatever your codec for `LatLng` makes of them. A value it rejects is [`codec-rejected`](/docs/errors#codec-rejected) at the type's place (inside a `Secret`, [`invalid-secret`](/docs/errors#invalid-secret)), with the reason in the message; encoding it is `cannot-encode`. The official rules are exported as `Rule`s too: `currencyRule` (`@haus-fmt/haus/money`), `latLngRule` and `bboxRule` (`/geo`), `uuidRule` (`/uuid`).
+A rule is a `Rule`, `(value: unknown) => Result<void, string>`: `Result.void` accepts the value, `Result.fail(reason)` rejects it with one reason, for people. With a type's handle (`Package.withRule(acme, Id, …)`) the argument is typed. The rule is handed the value its type's schema decoded without any codec, also when you set codecs for the type or for types inside it: `BBox`'s rule sees its corners as decoded `LatLng`s, whatever your codec for `LatLng` makes of them. A value it rejects is [`rule-rejected`](/docs/errors#rule-rejected) at the type's place (inside a `Secret`, [`invalid-secret`](/docs/errors#invalid-secret)): a `HausRuleRejectedError` with the type's id and the rule's name as fields, so you can map it to text of your own, and the reason as the message. Encoding it is `cannot-encode`. The official rules are exported as `Rule`s too: `currencyRule` (`@haus-fmt/haus/money`), `latLngRule` and `bboxRule` (`/geo`), `uuidRule` (`/uuid`).
 
-Checking only, as tools do (`checkText(schema.file, "Root", text, { rules: checkRules(schema) })`), runs the same rules on the same values: checking and decoding accept the same values and reject the others with the same code, at the same place.
+```ts
+const r = Schema.decode(schema, Root)(text.replace("EUR", "Eur"))
+if (Result.isFailure(r) && r.failure instanceof HausRuleRejectedError) {
+  r.failure.type   // "@haus-fmt/money@1#Currency"
+  r.failure.rule   // "iso"
+  r.failure.path   // ["total", 1]
+}
+```
+
+Checking only, as tools do (`checkText(schema, "Root", text)`), checks the same rules on the same values, on by default: checking and decoding accept the same values and reject the others with the same code, at the same place. Given a schema file alone, it checks the official packages' rules.
 
 ## Codecs
 
@@ -123,7 +132,19 @@ const withDates = Result.flatMap(schema, Schema.withCodec(instantAsDate))
 // Schema.decode(withDates, Root)(text): every Instant is a Date, in the types too
 ```
 
-Codecs run after the type's schema and its package rule, so they can reject more values, never fewer. Two for one type, or one for a type that can't have one (a generic type, a `Stream`), are mistakes of your configuration; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec).
+Codecs run after the type's schema and its package rule, so they can reject more values, never fewer. What `decode` fails with is your own error, kept and typed: decoding with the codec fails with a [`codec-rejected`](/docs/errors#codec-rejected) `HausCodecRejectedError<E>`, its `type` the codec's type id and its `cause` your error, from which its message comes.
+
+```ts
+class UnsupportedCurrency extends Error {}
+const shopCurrency = Codec.make(Currency, {
+  decode: (c) => (SHOP.has(c) ? Result.succeed(c) : Result.fail(new UnsupportedCurrency(`${c} is not sold here`))),
+  encode: Result.succeed,
+})
+const r = Result.flatMap(Schema.withCodec(schema, shopCurrency), (s) => Schema.decode(s, Root)(text))   // Result<Root, HausError<UnsupportedCurrency>>
+if (Result.isFailure(r) && r.failure instanceof HausCodecRejectedError) r.failure.cause   // UnsupportedCurrency
+```
+
+A value a package's rule rejects is the rule's (`rule-rejected`), never a codec's. Inside a `Secret` either is `invalid-secret`; a failing `encode` is `cannot-encode`. The JSON form (`errorJson`) has `type` (and `rule`), never the cause. Two for one type, or one for a type that can't have one (a generic type, a `Stream`), are mistakes of your configuration; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec).
 
 ## What else you need to know
 

@@ -20,10 +20,13 @@ public struct HausError: Error, Sendable, Hashable, CustomStringConvertible {
         let path: String?
         let expected: String?
         let found: String?
+        let type: String?
+        let rule: String?
+        let underlying: (any Error)?
 
         init(
             _ code: Code, _ message: String, _ position: SourcePosition?, _ path: String?, _ expected: String?,
-            _ found: String?
+            _ found: String?, type: String? = nil, rule: String? = nil, underlying: (any Error)? = nil
         ) {
             self.code = code
             self.message = message
@@ -31,9 +34,12 @@ public struct HausError: Error, Sendable, Hashable, CustomStringConvertible {
             self.path = path
             self.expected = expected
             self.found = found
+            self.type = type
+            self.rule = rule
+            self.underlying = underlying
         }
 
-        var members: [AnyHashable?] { [code, message, position, path, expected, found] }
+        var members: [AnyHashable?] { [code, message, position, path, expected, found, type, rule] }
     }
 
     private let details: Details
@@ -51,6 +57,15 @@ public struct HausError: Error, Sendable, Hashable, CustomStringConvertible {
     public var expected: String? { details.expected }
     /// What is there instead, where that is natural: `"'{'"`, `"end of input"`.
     public var found: String? { details.found }
+    /// The id of the type whose codec or package's rule rejected the value
+    /// (`@haus-fmt/money@1#Currency`), in `codec-rejected` and `rule-rejected`.
+    public var type: String? { details.type }
+    /// The name of the package's rule that rejected the value (`iso`), in
+    /// `rule-rejected`.
+    public var rule: String? { details.rule }
+    /// In `codec-rejected`, the error the codec threw (spec §13.4): its cause.
+    /// It is no member of ``json``.
+    public var underlyingError: (any Error)? { details.underlying }
 
     init(
         _ code: Code, _ message: String, position: SourcePosition? = nil, path: String? = nil,
@@ -58,6 +73,16 @@ public struct HausError: Error, Sendable, Hashable, CustomStringConvertible {
     ) {
         details = Details(code, message, position, path, expected, found)
     }
+
+    /// The error with the type id, the rule and the cause of a codec's or a
+    /// package's rule's rejection.
+    func rejected(type: String, rule: String? = nil, underlying: (any Error)? = nil) -> HausError {
+        HausError(
+            Details(
+                code, message, position, path, expected, found, type: type, rule: rule, underlying: underlying))
+    }
+
+    private init(_ details: Details) { self.details = details }
 
     public static func == (a: HausError, b: HausError) -> Bool { a.details.members == b.details.members }
     public func hash(into hasher: inout Hasher) { hasher.combine(details.members) }
@@ -75,9 +100,12 @@ public struct HausError: Error, Sendable, Hashable, CustomStringConvertible {
     }
 
     /// The error's JSON form (spec §17): code, message, line, column, path,
-    /// expected, found, hint and docs, leaving out members that don't apply.
+    /// expected, found, type, rule, hint and docs, leaving out members that
+    /// don't apply.
     public var json: String {
-        let strings: [(String, String?)] = [("path", path), ("expected", expected), ("found", found), ("hint", hint)]
+        let strings: [(String, String?)] = [
+            ("path", path), ("expected", expected), ("found", found), ("type", type), ("rule", rule), ("hint", hint),
+        ]
         var members = [("code", jsonString(code.rawValue)), ("message", jsonString(message))]
         if let position {
             members += [("line", String(position.line)), ("column", String(position.column))]

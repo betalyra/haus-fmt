@@ -60,8 +60,9 @@ func Official(name string) (Package, bool) {
 	return Package{d}, true
 }
 
+// rejectedBy is a rule's reason for rejecting a value.
 func rejectedBy(format string, args ...any) error {
-	return &haus.Error{Code: haus.CodeCodecRejected, Message: fmt.Sprintf(format, args...)}
+	return fmt.Errorf(format, args...)
 }
 
 // isoCurrency is the rule iso of @haus-fmt/money's Currency

@@ -98,7 +98,10 @@ class UuidTest {
         assertThrows(
             HausException.class,
             () -> user.decode(Haus.parse("{ id: Uuid(\"" + ID + "\"), friends: [Uuid(\"" + upper + "\")] }"), options));
-    assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
+    assertEquals(ErrorCode.RULE_REJECTED, e.code(), e.getMessage());
     assertEquals("$.friends[0]", e.path(), e.getMessage());
+    assertEquals(UuidCodecs.UUID_ID, e.type(), e.getMessage());
+    assertEquals("rfc9562", e.rule(), e.getMessage());
+    assertTrue(e.toJson().contains("\"type\":\"@haus-fmt/uuid@1#Uuid\",\"rule\":\"rfc9562\""), e.toJson());
   }
 }

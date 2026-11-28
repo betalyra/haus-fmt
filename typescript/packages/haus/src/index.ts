@@ -10,8 +10,8 @@ import { Parser, withDefaults, type Limits } from "./parser.js"
 import type { Value } from "./value.js"
 
 export {
-  ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, HausConfigError, HausDecodeError, HausEncodeError, HausPackageError, HausSyntaxError, isErrorCode, isHausError, payloadHint,
-  type CasePayload, type ErrorCategory, type ErrorCode, type ErrorDetails, type ErrorJson, type HausError, type Path,
+  ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, causeMessage, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausPackageError, HausSyntaxError, isErrorCode, isHausError, isValueDecodeError, payloadHint,
+  type CasePayload, type ErrorCategory, type ErrorCode, type ErrorDetails, type ErrorJson, type HausError, type Path, type ValueDecodeError,
 } from "./errors.js"
 export {
   equalsJson, fromHausJson, fromHausJsonLines, fromHausJsonValue, hausJsonDepth, importJson, importJsonLines, importJsonValue, isJsonObject, jsonDepth, jsonObject, JsonNumber,
@@ -84,7 +84,7 @@ export { importEdits, missingImports, type ImportEdit } from "./schema-imports.j
 export { BUILT_IN_TYPE_IDS, unusedCodecs, type CodecWarning } from "./codec-ids.js"
 export { Secret } from "./secret.js"
 export { checkStdTime, isStdTimeType, STD_TIME_TYPES, type StdTimeType } from "./std-time.js"
-export { checkData, checkText, describeType, MAX_ERRORS, type CheckIssue, type CheckOptions, type CheckReport } from "./check.js"
+export { checkData, checkText, describeType, MAX_ERRORS, type CheckIssue, type CheckOptions, type CheckReport, type CheckSchema } from "./check.js"
 export { contextOf, describeValue, hoverAt, hoverContext, hoverMarkdown, hoverText, TAG_NOTES, type HoverContext, type HoverInfo } from "./hover.js"
 export { completeAt, type Completion } from "./complete.js"
 export { HausValidationError, parseWith, parseWithAsync, type StandardSchemaV1 } from "./standard.js"
@@ -92,7 +92,7 @@ export { parsePlain, plainDeclarations, toPlain } from "./plain.js"
 export {
   compileSchemaFile, fromSchemaFile, schemaDeclarations, definitionDoc, deprecatedDoc, type Codec as EngineCodec, type CompiledSchemaFile, type CompileOptions, type DeclarationOptions, type FromSchemaFileOptions,
 } from "./schema-compile.js"
-export { checkRules, Codec, compileForTool, engineSchemaOf, parseOptionsOf, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type UncheckedRules, type WriteSchemaOptions } from "./compile.js"
+export { checkRules, Codec, officialCheckRules, compileForTool, engineSchemaOf, parseOptionsOf, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type CheckRule, type CheckRules, type UncheckedRules, type WriteSchemaOptions } from "./compile.js"
 export { Package, packageOf, readManifest, ruleTypes, type Manifest, type PackageData, type PackageOrigin, type Rule } from "./package.js"
 export { geo, money, OFFICIAL, uuid } from "./official.js"
 export { Prelude, StdTime, Type as TypeHandle, type Builtin as BuiltinLambda, type Const, type Host, type StreamType, type TypeLambda, type TypeOf } from "./types.js"

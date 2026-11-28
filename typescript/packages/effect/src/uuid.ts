@@ -9,14 +9,14 @@
  *   Haus.Package.shapeOnly(uuid)                                         // to check UUIDs for their shape only
  *
  * The rule is checked whatever the codecs (an uppercase UUID fails with
- * `codec-rejected`); the codec only chooses the host type: a `Uuid` is its
+ * `rule-rejected`); the codec only chooses the host type: a `Uuid` is its
  * text. The text is the UUID's one spelling, so the codec keeps the value
  * (spec §13.4).
  */
 import { UUID_ID, uuid, uuidRule } from "@haus-fmt/haus/uuid"
 import { Effect, Schema, SchemaIssue, SchemaTransformation } from "effect"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
-import { CODEC_REJECTED } from "./index.js"
+import { CODEC_REJECTED } from "./errors.js"
 
 export { uuid, UUID_ID, uuidRule }
 

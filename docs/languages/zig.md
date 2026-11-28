@@ -70,10 +70,11 @@ A `Decoded` is a tagged union that keeps every value: an integer as its decimal 
 var codecs = try haus.Codecs.init(gpa, &(haus.codecs.money.iso ++ haus.codecs.geo.wgs84));
 defer codecs.deinit(gpa);
 _ = try haus.decoding.decodeText(gpa, arena, root, text, .{ .codecs = &codecs, .diagnostic = &d });
-// Money(44.40, Eur): $.total[1]: @haus-fmt/money@1#Currency rejects the value: … [codec-rejected]
+// Money(44.40, Eur): $.total[1]: @haus-fmt/money@1#Currency (rule iso) rejects the value: … [rule-rejected]
+// d.typeId() is "@haus-fmt/money@1#Currency", d.ruleName() "iso"
 ```
 
-`haus.codecs.time` turns std/time values into Zig values (`time.date`, `time.instant`; `time.instant_timestamp` gives a `std.Io.Timestamp`, dropping the offset). `haus.Codec(T).init(id, decode, encode)` writes your own, for any named type, `prelude#Decimal` included. A profile's rule is checked on what the schema decoded, so a looser codec of your own for `Currency` doesn't let `Money(19.90, Bitcoin)` through. `decoding.unusedCodecs` (or `build.unusedCodecs`) gives the [`unused-codec`](/docs/errors#unused-codec) warning for a codec whose id no type has. There is no [`missing-codec`](/docs/errors#missing-codec) warning yet. [What haus checks](/docs/checks)
+`haus.codecs.time` turns std/time values into Zig values (`time.date`, `time.instant`; `time.instant_timestamp` gives a `std.Io.Timestamp`, dropping the offset). `haus.Codec(T).init(id, decode, encode)` writes your own, for any named type, `prelude#Decimal` included. A profile's rule is checked on what the schema decoded, so a looser codec of your own for `Currency` doesn't let `Money(19.90, Bitcoin)` through. `decoding.unusedCodecs` (or `build.unusedCodecs`) gives the [`unused-codec`](/docs/errors#unused-codec) warning for a codec whose id no type has. A rejection of a codec of your own is `codec-rejected`, with its type id in `d.typeId()`. There is no [`missing-rule`](/docs/errors#missing-rule) warning yet. [What haus checks](/docs/checks)
 
 - **Streams.** `StreamReader` takes chunks of bytes and gives values once their comma arrives; `TypedStreamReader` decodes them one at a time, with `$[i]` places, so an item's error comes before a syntax error in a later item. `format` and `stringifyAll` take `.stream = true` for a file that is a stream, so that a single item keeps its comma (`HAUS_STREAM` in C). [Logs and streams](/docs/tours/streams)
 - **JSON.** `json.toJson` and `json.fromJson` with a type, `json.importJson` for any JSON. [Coming from JSON](/docs/from-json)

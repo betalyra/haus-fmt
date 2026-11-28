@@ -1,4 +1,4 @@
-"""`missing-codec` (spec §13.4, "A profile without its codec"): the file's definitions reach a type that an
+"""`missing-rule` (spec §13.4, "A profile without its codec"): the file's definitions reach a type that an
 official profile has a rule for, and no codec is set for its id, so its values are checked for their shape
 only."""
 
@@ -34,7 +34,7 @@ def schema(tmp_path: Path, text: str, codecs: Mapping[str, Codec] | None = None)
 
 
 def missing(s: Schema) -> list[str]:
-    return [w.message.split(" ")[0] for w in s.warnings if w.code == "missing-codec"]
+    return [w.message.split(" ")[0] for w in s.warnings if w.code == "missing-rule"]
 
 
 ORDER = """import @haus-fmt/money (Money)
@@ -56,7 +56,7 @@ def test_each_listed_type_once(tmp_path: Path) -> None:
     assert w.hint.startswith("Use the library that publishes the package")
     # About the codecs, not a place in the file.
     assert (w.line, w.column) == (0, 0)
-    assert "line" not in w.to_json() and w.to_json()["code"] == "missing-codec"
+    assert "line" not in w.to_json() and w.to_json()["code"] == "missing-rule"
     # Only a warning: decoding works as before.
     assert s["Order"].parse("{ total: Money(1, Eur), at: Some(LatLng(91, 0)), area: [] }")["total"] is not None
 
@@ -84,5 +84,5 @@ def test_only_types_the_files_definitions_reach(tmp_path: Path) -> None:
 
 def test_after_the_file_warnings(tmp_path: Path) -> None:
     s = schema(tmp_path, ORDER + "@since(1)\ntype Other = Int\n")
-    assert [w.code for w in s.warnings] == ["unknown-attribute"] + ["missing-codec"] * 3
+    assert [w.code for w in s.warnings] == ["unknown-attribute"] + ["missing-rule"] * 3
     assert s.file.warnings == s.warnings[:1]

@@ -39,7 +39,7 @@ public final class Profiles {
           "@haus-fmt/uuid@1#Uuid", List.of("rfc9562"));
 
   /**
-   * The {@code missing-codec} warnings for decoding the types {@code roots} with {@code codecs}:
+   * The {@code missing-rule} warnings for decoding the types {@code roots} with {@code codecs}:
    * one for each type of {@link #PROFILED_TYPES} they reach without a codec, sorted by id, at no
    * place. A type reached only inside a type that has a codec doesn't count.
    */
@@ -134,7 +134,7 @@ public final class Profiles {
   static HausException missingCodec(String id) {
     String profiles = String.join(", ", PROFILED_TYPES.get(id));
     return HausException.of(
-        ErrorCode.MISSING_CODEC,
+        ErrorCode.MISSING_RULE,
         id
             + " has profiles ("
             + profiles

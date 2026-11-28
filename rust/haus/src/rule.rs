@@ -6,8 +6,10 @@
 //! it on the value the schema decoded, before any codec of the type runs and
 //! whichever codecs the application set, for the type or for any type inside
 //! it, so that no codec can make a value pass it, nor fail it. A value it
-//! rejects is `codec-rejected` when decoding and `cannot-encode` when
-//! encoding, at the place of the type. haus-fmt-schema's check-only mode
+//! rejects is `rule-rejected` when decoding, with the type's id and the
+//! rule's name ([`crate::DecodeError::rejection`]) and its reason as the
+//! message, and `cannot-encode` when encoding, at the place of the type
+//! (inside a `Secret`, `invalid-secret`). haus-fmt-schema's check-only mode
 //! (`Schema::check_text`) hands it the same value as decoding.
 //!
 //! ```

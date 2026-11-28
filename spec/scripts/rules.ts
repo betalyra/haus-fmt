@@ -72,8 +72,12 @@ function specRules(): Rule[] {
   const seen = new Map<string, string>()
   for (const { file, comment, prefix } of SOURCES) {
     const lines = readFileSync(join(root, file), "utf8").split("\n")
+    // Fenced code blocks hold examples, not rule comments (`{ code: "rule-rejected", rule: "iso" }`).
+    let fenced = false
     lines.forEach((line, i) => {
       const where = `${file}:${i + 1}`
+      if (line.trimStart().startsWith("```")) fenced = !fenced
+      if (fenced) return
       for (const [, id] of line.matchAll(comment)) {
         if (!ID.test(id!)) error(`${where}: malformed rule ID ${JSON.stringify(id)}`)
         const section = id!.split(".")[0]!

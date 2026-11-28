@@ -42,13 +42,26 @@ fn files_with_the_same_name_have_different_ids() {
 /// Money as integer cents.
 pub struct Cents;
 
+/// An amount with more than 2 decimal places: the codec's own error.
+#[derive(Debug, PartialEq)]
+pub struct TooPrecise(String);
+
+impl std::fmt::Display for TooPrecise {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} has more than 2 decimal places", self.0)
+    }
+}
+
+impl std::error::Error for TooPrecise {}
+
 impl Codec for Cents {
     const ID: &'static str = app_typed::up_shared_money::MoneyBase::ID;
     type Base = app_typed::up_shared_money::MoneyBase;
     type Target = (i128, String);
+    type Error = TooPrecise;
 
-    fn decode(money: Self::Base) -> Result<(i128, String), String> {
-        let cents = money.amount.scaled(2).ok_or("more than 2 decimal places")?;
+    fn decode(money: Self::Base) -> Result<(i128, String), TooPrecise> {
+        let cents = money.amount.scaled(2).ok_or_else(|| TooPrecise(money.amount.as_str().to_owned()))?;
         Ok((cents, money.currency))
     }
 
@@ -70,7 +83,7 @@ fn a_value_decoded_as_a_type_with_a_codec_runs_the_codec() {
     assert_eq!(to_string(&haus::Coded::<Cents>((150, "EUR".to_owned()))).unwrap(), EUROS);
     let e = from_str::<Money>(&EUROS.replace("1.50", "1.505")).unwrap_err();
     assert_eq!(e.code(), Some(haus::ErrorCode::CodecRejected), "{e}");
-    assert!(e.to_string().contains("more than 2 decimal places"), "{e}");
+    assert_eq!(e.to_string(), "1.505 has more than 2 decimal places");
     // The type without the codec takes it, as the schema alone does.
     assert_eq!(from_str::<MoneyBase>(&EUROS.replace("1.50", "1.505")).unwrap().amount.as_str(), "1.505");
     // In schema-based JSON too.
@@ -79,6 +92,54 @@ fn a_value_decoded_as_a_type_with_a_codec_runs_the_codec() {
     // Without a codec, the name is the type itself.
     let plain: app::up_shared_money::Money = from_str(EUROS).unwrap();
     assert_eq!(plain.amount.as_str(), "1.50");
+}
+
+#[test]
+fn a_codec_rejection_keeps_the_codecs_own_error() {
+    // Spec §13.4 (codecs.rules.cause): codec-rejected, with the type's id and
+    // the codec's error, which the application gets back by downcasting.
+    use app_typed::up_shared_money::{Money, MoneyBase};
+    use std::error::Error;
+    let Err(haus::Error::Decode(e)) = from_str::<Vec<Money>>(r#"[{ amount: 1.505, currency: "EUR" }]"#) else {
+        panic!("not rejected")
+    };
+    assert_eq!((e.code, e.place()), (haus::ErrorCode::CodecRejected, "$[0]".to_owned()));
+    let Some(haus::Rejection::Codec { type_id, cause }) = e.rejection() else { panic!("{e:?}") };
+    assert_eq!(type_id, MoneyBase::ID);
+    assert_eq!(cause.downcast_ref::<TooPrecise>(), Some(&TooPrecise("1.505".into())));
+    assert_eq!(e.source().and_then(|c| c.downcast_ref::<TooPrecise>()), Some(&TooPrecise("1.505".into())));
+    assert_eq!(e.rejection().and_then(haus::Rejection::rule), None);
+    // The JSON form: the member type, no rule, and the cause only as the message.
+    let json = e.to_json();
+    assert!(json.contains(&format!(r#""type":"{}""#, MoneyBase::ID)), "{json}");
+    assert!(json.contains(r#""message":"1.505 has more than 2 decimal places""#), "{json}");
+    assert!(!json.contains(r#""rule""#), "{json}");
+    // The same from schema-based JSON.
+    let e = haus::json::from_str::<Money>(r#"{"amount":"1.505","currency":"EUR"}"#).unwrap_err();
+    let haus::Error::Decode(e) = e else { panic!("{e}") };
+    assert_eq!(e.source().and_then(|c| c.downcast_ref::<TooPrecise>()), Some(&TooPrecise("1.505".into())));
+}
+
+#[test]
+fn a_codec_that_rejects_with_a_string() {
+    // A String is a codec's error too: the cause's message is the string.
+    struct Even;
+    impl Codec for Even {
+        const ID: &'static str = "prelude#Int64";
+        type Base = i64;
+        type Target = i64;
+        type Error = String;
+        fn decode(n: i64) -> Result<i64, String> {
+            if n % 2 == 0 { Ok(n) } else { Err(format!("{n} is odd")) }
+        }
+        fn encode(n: &i64) -> i64 {
+            *n
+        }
+    }
+    let Err(haus::Error::Decode(e)) = from_str::<haus::Coded<Even>>("3") else { panic!("not rejected") };
+    assert_eq!((e.code, e.to_string()), (haus::ErrorCode::CodecRejected, "3 is odd".to_owned()));
+    let cause = std::error::Error::source(&e).map(ToString::to_string);
+    assert_eq!(cause.as_deref(), Some("3 is odd"));
 }
 
 #[test]

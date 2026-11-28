@@ -894,14 +894,16 @@ A package's **rules**, definitions of its types that schema bindings check (§13
 <!-- rule: codecs.api.optional -->
 A schema binding MAY let applications choose the host type of a named type without arguments: a **codec**, selected by the type's id.
 <!-- rule: codecs.api.any-named-type -->
-Every such type can have one: a type of the prelude (`prelude#Decimal`), of a standard module (`std/time#Instant`), of a package, or of the application's own files. A codec for `prelude#Decimal` applies to every `Decimal`, in the types of every package too. How codecs are set (one per id), and what a binding reports about a codec that matches no type or a package rule the program doesn't implement (`unused-codec`, `missing-codec`), is the package layer: [`packages.md`](packages.md) §7.
+Every such type can have one: a type of the prelude (`prelude#Decimal`), of a standard module (`std/time#Instant`), of a package, or of the application's own files. A codec for `prelude#Decimal` applies to every `Decimal`, in the types of every package too. How codecs are set (one per id), and what a binding reports about a codec that matches no type or a package rule the program doesn't implement (`unused-codec`, `missing-rule`), is the package layer: [`packages.md`](packages.md) §7.
 
 A codec:
 
 <!-- rule: codecs.rules.after-schema -->
 <!-- rule: codecs.rules.rejected-code -->
 <!-- rule: codecs.rules.inside-secret -->
-- runs after the type's schema: it can reject more values, never fewer. A value the schema accepts and the codec rejects is the error `codec-rejected`, at the place of the codec's type (§15), and so is a value a package's rule rejects ([`packages.md`](packages.md) §6). Inside a `Secret` it is `invalid-secret` at the secret, as every error inside one (§15);
+- runs after the type's schema: it can reject more values, never fewer. A value the schema accepts and the codec rejects is the error `codec-rejected`, at the place of the codec's type (§15), with the type's id (`type`, §17), by which the codec was selected. A value a package's rule rejects is `rule-rejected` instead, never `codec-rejected` ([`packages.md`](packages.md) §6). Inside a `Secret` either is `invalid-secret` at the secret, with nothing of the value, no type and no rule, as every error inside one (§15);
+  <!-- rule: codecs.rules.cause -->
+- rejects with a value of the application's own (an exception, an error value: what the language fails with), which the binding keeps and hands back with the `codec-rejected` error, as its `cause`; the error's message is derived from it. How the cause is typed and retrieved is each binding's idiom. It is a host value, so an error's JSON form (§17) has its message only;
   <!-- rule: codecs.rules.encode-rejected -->
 - rejects, when encoding, a host value it can't write or doesn't accept, with `cannot-encode` at the place of the codec's type;
   <!-- rule: codecs.rules.round-trip -->
@@ -1420,9 +1422,11 @@ The catalogue is [`errors.md`](errors.md), generated from its machine-readable s
 | `path` | the place in the value (§15), for an error in a value: `$.items[2].price` |
 | `expected`, `found` | what should be there and what is, where that is natural |
 | `hint` | a concrete fix: the catalogue's fix for the code, or a better one for the case at hand |
+| `type` | the id of the type whose codec or package's rule rejected the value (§13.3, §13.4), in `codec-rejected` and `rule-rejected`, always: `@haus-fmt/money@1#Currency` |
+| `rule` | the name of the package's rule that rejected the value, in `rule-rejected`, always: `iso` ([`packages.md`](packages.md) §6) |
 | `docs` | the documentation of the code: `https://haus-fmt.org/docs/errors#<code>` |
 
-The package layer adds one member, `rule`, to a `codec-rejected` that a package's rule gives: which rule rejected the value ([`packages.md`](packages.md) §6). No error of this specification has it.
+A codec's rejection keeps the application's own value it failed with (`cause`, §13.4). It is a host value and is no member: the JSON form has the message derived from it.
 
 <!-- rule: errors.json.secret -->
 Members that don't apply are left out. An error of a decoder that has no place in text has `path` and no `line` or `column`; invalid UTF-8 has neither when the decoder doesn't say where it is. An error inside a `Secret` (§15) gives the code `invalid-secret` and nothing of the value, in any member.

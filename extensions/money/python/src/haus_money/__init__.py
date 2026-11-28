@@ -5,7 +5,7 @@
 
     s = schema.load_schema("order.schema.haus", packages=[haus_money.PACKAGE], codecs=haus_money.iso)
     s["Order"].parse("{ total: Money(19.90, EUR) }")  # {'total': Tagged(tag='Money', payload=('19.90', 'EUR'))}
-    s["Order"].parse("{ total: Money(19.90, Eur) }")  # HausDecodeError: not a currency of the iso profile
+    s["Order"].parse("{ total: Money(19.90, Eur) }")  # HausDecodeError, rule-rejected: not a currency of iso
 
 The profile's rule is `profiles/iso.md` in the package directory. The codec keeps the value (spec §13.4):
 the amount is the default host type, the exact `Decimal` text (`"19.90"`), and a `Currency` is its tag (`"EUR"`),
@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 from haus import Variant
-from haus.schema import CodecGroup, Tagged, Unknown
+from haus.schema import CodecGroup, RuleRejected, Tagged, Unknown
 
 __all__ = ["CURRENCY", "MONEY", "PACKAGE", "IsoCurrency", "IsoMoney", "is_currency", "iso"]
 
@@ -52,7 +52,7 @@ class IsoCurrency:
 
     def decode(self, value: object, /) -> str:
         if reason := _currency_error(value):
-            raise ValueError(reason)
+            raise RuleRejected(CURRENCY, "iso", reason)
         assert isinstance(value, Unknown)
         return value.value.tag
 
@@ -87,9 +87,9 @@ class IsoMoney:
     def check(self, value: object, /) -> None:
         payload = value.payload if isinstance(value, Tagged) else None
         if not isinstance(payload, tuple) or len(payload) != 2:
-            raise TypeError("expected a Money")
+            raise RuleRejected(CURRENCY, "iso", "expected a Money")
         if reason := _currency_error(payload[1]):
-            raise ValueError(reason)
+            raise RuleRejected(CURRENCY, "iso", reason)
 
     def decode(self, value: object, /) -> object:
         return value

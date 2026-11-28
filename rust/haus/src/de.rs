@@ -476,7 +476,14 @@ pub(crate) fn hidden(what: &str) -> DecodeError {
 
 /// A type decoded by a codec: its base type first, then the codec (spec §13.4).
 pub fn codec<C: Codec>(v: &Value, d: Decoder) -> R<C::Target> {
-    C::decode(C::Base::decode_with(v, d)?).map_err(|reason| DecodeError::new(Code::CodecRejected, reason))
+    C::decode(C::Base::decode_with(v, d)?).map_err(codec_rejected::<C>)
+}
+
+/// A value the codec `C` rejects with `cause`: `codec-rejected`, which keeps it (spec §13.4).
+#[cold]
+#[inline(never)]
+pub(crate) fn codec_rejected<C: Codec>(cause: C::Error) -> DecodeError {
+    DecodeError::codec_rejected(C::ID, cause)
 }
 
 /// [`codec`] for a type that contains other codecs' types: `Inner`, the
@@ -492,17 +499,22 @@ pub fn codec_inside_out<C: Codec, Inner: Decode>(v: &Value, d: Decoder) -> R<C::
 /// A value of a type with the package rule `Ru`, as the schema decoded it
 /// (`x`), checked by the rule (packages.md §6): on the value the schema
 /// decoded (what `x` encodes to, its secrets included), before any codec.
-/// A value the rule rejects is `codec-rejected`, at the place of the type.
+/// A value the rule rejects is `rule-rejected`, at the place of the type,
+/// with the type's id and the rule's name. The rules of the types inside
+/// `x` were checked when they were decoded: encoding it checks none.
 pub fn ruled<Ru: Rule, T: Encode>(x: T, d: Decoder) -> R<T> {
-    let rejected = |reason: String| DecodeError::new(Code::CodecRejected, reason);
-    let decoded = match x.encode_with(Encoder::new(d.limits()).reveal_secrets()) {
-        Ok(decoded) => decoded,
-        // A type that checks its rule itself when it is encoded: rejected there.
-        Err(e) if e.code == Code::CannotEncode => return Err(e.into_decode().with_code(Code::CodecRejected)),
-        Err(e) => return Err(e.into_decode()),
-    };
-    Ru::check(&decoded).map_err(|reason| rejected(crate::ser::rejected_by::<Ru>(&reason)))?;
-    Ok(x)
+    let decoded = x.encode_with(Encoder::new(d.limits()).reveal_secrets().without_rules());
+    match Ru::check(&decoded.map_err(crate::EncodeError::into_decode)?) {
+        Ok(()) => Ok(x),
+        Err(reason) => Err(rule_rejected::<Ru>(reason)),
+    }
+}
+
+/// A value the rule `Ru` rejects for `reason`: `rule-rejected` (packages.md §6).
+#[cold]
+#[inline(never)]
+fn rule_rejected<Ru: Rule>(reason: String) -> DecodeError {
+    DecodeError::rule_rejected(Ru::ID, Ru::NAME, reason)
 }
 
 /// A type with the package rule `Ru` and the codec `C`: its base type
@@ -510,7 +522,7 @@ pub fn ruled<Ru: Rule, T: Encode>(x: T, d: Decoder) -> R<T> {
 /// no codec can make a value pass a rule).
 pub fn codec_ruled<C: Codec, Ru: Rule>(v: &Value, d: Decoder) -> R<C::Target> {
     let base = ruled::<Ru, _>(C::Base::decode_with(v, d)?, d)?;
-    C::decode(base).map_err(|reason| DecodeError::new(Code::CodecRejected, reason))
+    C::decode(base).map_err(codec_rejected::<C>)
 }
 
 impl<T: Decode> Decode for Vec<T> {

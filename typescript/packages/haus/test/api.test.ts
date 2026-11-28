@@ -9,14 +9,14 @@ import {
 } from "../src/haus.js"
 import { Currency, money, Money } from "../src/money.js"
 import { LatLng } from "../src/geo.js"
-import { compileForTool } from "../src/index.js"
+import { checkText, compileForTool, errorJson, HausCodecRejectedError, HausRuleRejectedError, type CheckIssue } from "../src/index.js"
 
 /** The success of a Result, or the test fails with its error. */
 const ok = <A>(r: Result<A, HausError>): A => {
   if (r._tag === "Failure") throw new Error(`expected a success: ${r.failure.message}`)
   return r.success
 }
-const failure = <A>(r: Result<A, HausError>): HausError => {
+const failure = <A, E extends HausError<unknown>>(r: Result<A, E>): E => {
   if (r._tag === "Success") throw new Error("expected a failure")
   return r.failure
 }
@@ -90,13 +90,39 @@ describe("Schema.compile and typed decoding", () => {
 })
 
 describe("package rules, on by default (packages.md §6, §7)", () => {
-  it("the built-in rule iso: Money(1, Eur) is codec-rejected, on decoding and encoding", () => {
+  it("the built-in rule iso: Money(1, Eur) is rule-rejected, naming the type and the rule; encoding, cannot-encode", () => {
     const e = failure(Schema.decode(schema, Order)(text.replace("EUR", "Eur")))
-    expect(e.code).toBe("codec-rejected")
-    expect("path" in e && e.path).toEqual(["total", 1])
+    if (!(e instanceof HausRuleRejectedError)) throw new Error(`expected rule-rejected, got ${e.code}`)
+    expect(e.code).toBe("rule-rejected")
+    expect(e.path).toEqual(["total", 1])
+    expect(e.type).toBe("@haus-fmt/money@1#Currency")
+    expect(e.rule).toBe("iso")
+    // Its JSON form has the members type and rule (spec §17).
+    expect(errorJson(e)).toEqual({ code: "rule-rejected", message: e.reason, path: "$.total[1]", type: "@haus-fmt/money@1#Currency", rule: "iso", hint: e.hint, docs: e.docs })
     const order = ok(Schema.decode(schema, Order)(text))
     const bad = { ...order, total: { _tag: "Money" as const, values: ["1", "Eur"] as const } }
     expect(failure(Schema.encode(schema, Order)(bad)).code).toBe("cannot-encode")
+  })
+
+  it("inside a Secret, a rule's rejection is invalid-secret, with nothing of the value, no type and no rule", () => {
+    const secret = ok(Schema.compile(sources(`import @haus-fmt/money (Currency)\ntype Root = { c: Secret Currency }`)))
+    const Root = Type.make<Const<unknown>, "order#Root">("order#Root")
+    const e = failure(Schema.decode(secret, Root)(`{ c: Eur }`))
+    expect(e.code).toBe("invalid-secret")
+    expect(e).not.toHaveProperty("rule")
+    expect(e).not.toHaveProperty("type")
+    expect(e.message).not.toContain("Eur")
+  })
+
+  it("checking only checks the rules by default, as decoding does: a compiled schema's, or the official ones for a schema file", () => {
+    const bad = text.replace("EUR", "Eur")
+    const issues = (r: { readonly issues: readonly CheckIssue[] }) => r.issues.filter((i) => i.severity === "error").map((i) => [i.code, i.path, i.type, i.rule])
+    const expected = [["rule-rejected", "$.total[1]", "@haus-fmt/money@1#Currency", "iso"]]
+    expect(issues(checkText(schema, "Order", bad))).toEqual(expected)
+    expect(issues(checkText(schema.file, "Order", bad))).toEqual(expected)
+    // A package taken shape-only: not checked.
+    const loose = ok(Schema.compile(Sources.withPackage(sources(), Package.shapeOnly(money))))
+    expect(issues(checkText(loose, "Order", bad))).toEqual([])
   })
 
   it("Package.shapeOnly(money): currencies checked for their shape only", () => {
@@ -115,9 +141,9 @@ describe("package rules, on by default (packages.md §6, §7)", () => {
   const app = (pkg: Package, type = "Code") => Sources.withPackage(ok(Sources.make("app.schema.haus", { "app.schema.haus": `import @acme/codes (${type})\ntype Root = { c: ${type} }` })), pkg)
   const Code = Type.make<Const<string>, "@acme/codes@1#Code">("@acme/codes@1#Code")
 
-  it("a rule the program doesn't implement: missing-codec, naming the type and the rule", () => {
+  it("a rule the program doesn't implement: missing-rule, naming the type and the rule", () => {
     const e = failure(Schema.compile(app(codes())))
-    expect(e.code).toBe("missing-codec")
+    expect(e.code).toBe("missing-rule")
     expect(e.message).toContain("@acme/codes@1#Code has the rule iso")
     // Not reached: not required.
     expect(ok(Schema.compile(app(codes(), "Label")))).toBeDefined()
@@ -126,7 +152,7 @@ describe("package rules, on by default (packages.md §6, §7)", () => {
   it("withRule supplies it, by name or by handle; shapeOnly opts out", () => {
     const three = (c: string) => (/^[A-Z]{3}$/.test(c) ? Result.void : Result.fail("three capitals"))
     const s = ok(Schema.compile(app(ok(Package.withRule(codes(), Code, three)))))
-    expect(failure(Schema.decode(s, Code)("Abc")).code).toBe("codec-rejected")
+    expect(failure(Schema.decode(s, Code)("Abc"))).toMatchObject({ code: "rule-rejected", type: "@acme/codes@1#Code", rule: "iso", reason: "three capitals" })
     expect(ok(Schema.decode(s, Code)("ABC"))).toBe("ABC")
     expect(ok(Schema.compile(app(ok(pipe(codes(), Package.withRule("Code", (_: unknown) => Result.succeed(undefined)))))))).toBeDefined()
     // A typed handle types the rule's argument.
@@ -172,7 +198,57 @@ describe("codecs: typed pairs (spec §13.4, packages.md §7)", () => {
   it("rules run before codecs: a looser Currency codec doesn't let Money(1, Bitcoin) pass", () => {
     const anyCurrency = Codec.make(Currency, { decode: (c) => Result.succeed(c), encode: (c) => Result.succeed(c) })
     const s = ok(Schema.withCodec(schema, anyCurrency))
-    expect(failure(Schema.decode(s, Money)(`Money(1, Bitcoin)`)).code).toBe("codec-rejected")
+    expect(failure(Schema.decode(s, Money)(`Money(1, Bitcoin)`))).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency", rule: "iso" })
+  })
+
+  class UnsupportedCurrency extends Error {
+    constructor(readonly currency: string) {
+      super(`${currency} is not sold here`)
+    }
+  }
+  const SHOP = new Set(["EUR", "USD"])
+  const shopCurrency = Codec.make(Currency, {
+    decode: (c) => (typeof c === "string" && SHOP.has(c) ? Result.succeed(c as "EUR" | "USD") : Result.fail(new UnsupportedCurrency(typeof c === "string" ? c : c.tag))),
+    encode: (c) => Result.succeed(c),
+  })
+
+  it("a codec's rejection is codec-rejected, with the type's id and the codec's own error as its typed cause", () => {
+    const s = ok(Schema.withCodec(schema, shopCurrency))
+    const r = Schema.decode(s, Money)(`Money(1, CHF)`)
+    const e = failure(r)
+    if (!(e instanceof HausCodecRejectedError)) throw new Error(`expected codec-rejected, got ${e.code}`)
+    expectTypeOf(e.cause).toEqualTypeOf<UnsupportedCurrency>()
+    expect(e.code).toBe("codec-rejected")
+    expect(e.type).toBe("@haus-fmt/money@1#Currency")
+    expect(e.path).toEqual([1])
+    expect(e.cause).toBeInstanceOf(UnsupportedCurrency)
+    expect(e.cause.currency).toBe("CHF")
+    // The message comes from the cause; the JSON form has no cause (spec §17).
+    expect(e.reason).toBe("CHF is not sold here")
+    expect(e.toJSON()).toEqual({ code: "codec-rejected", message: "CHF is not sold here", path: "$[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
+    // A currency the rule rejects is the rule's, never the codec's.
+    expect(failure(Schema.decode(s, Money)(`Money(1, Chf)`)).code).toBe("rule-rejected")
+    // Without codecs, no codec can reject: the cause is never.
+    expectTypeOf(Schema.decode(schema, Money)).returns.toEqualTypeOf<Result<Money, HausError<never>>>()
+  })
+
+  it("a codec's rejection inside a Secret is invalid-secret; a codec's encode failing is cannot-encode", () => {
+    const secret = ok(Schema.compile(sources(`import @haus-fmt/money (Currency)\ntype Root = { c: Secret Currency }`)))
+    const Root = Type.make<Const<unknown>, "order#Root">("order#Root")
+    const e = failure(Schema.decode(ok(Schema.withCodec(secret, shopCurrency)), Root)(`{ c: CHF }`))
+    expect(e.code).toBe("invalid-secret")
+    expect(e).not.toHaveProperty("type")
+    expect(e.message).not.toContain("CHF")
+    const strict = Codec.make(Currency, { decode: (c) => Result.succeed(c), encode: (c) => (typeof c === "string" && SHOP.has(c) ? Result.succeed(c) : Result.fail(new UnsupportedCurrency(String(c)))) })
+    const written = failure(Schema.stringify(ok(Schema.withCodec(schema, strict)), Money)({ _tag: "Money", values: ["1", "CHF"] }))
+    expect(written.code).toBe("cannot-encode")
+    expect(written.message).toContain("CHF is not sold here")
+  })
+
+  it("a codec failing with a string: the string is the cause and the message", () => {
+    const s = ok(Schema.withCodec(schema, Codec.make(Currency, { decode: (c) => (c === "EUR" ? Result.succeed(c) : Result.fail(`only EUR, not ${c}`)), encode: Result.succeed })))
+    const e = failure(Schema.decode(s, Currency)(`USD`))
+    expect(e).toMatchObject({ code: "codec-rejected", cause: "only EUR, not USD", reason: "only EUR, not USD", type: "@haus-fmt/money@1#Currency" })
   })
 
   it("two for one id, or one for a type that can't have one, are mistakes of the configuration; an id no type has warns", () => {

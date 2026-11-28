@@ -36,7 +36,7 @@ use haus_schema::{Package, Schema, Sources};
 let sources = Sources::read("order.schema.haus")?
     .with_package(Package::make(haus_money::MANIFEST, haus_money::SCHEMA)?.with_rule::<haus_money::rules::Iso>())?
     .with_package(Package::read("vendor/acme-ids")?.shape_only())?;  // its rules not checked
-let schema = Schema::compile(&sources)?;                          // missing-codec if a rule is neither
+let schema = Schema::compile(&sources)?;                          // missing-rule if a rule is neither
 for issue in schema.check_text("Root", &text) {                  // every problem, with positions and hints
     let at = issue.position.unwrap();
     println!("{}:{}: {} {}", at.line, at.column, issue.severity, issue);
@@ -48,14 +48,17 @@ let value = decoded.reveal();                                    // a haus::Valu
 
 A package's rules (its manifest's `rules`, packages.md §4, §6) are checked
 when decoding, on the value the schema decoded: a value one rejects is
-`codec-rejected`. `check_text` and `check_report` check them on the same
+`rule-rejected`, whose message is the rule's reason, and
+`Issue::rejection()` names the type and the rule
+(`Rejection::Rule { type_id: "@haus-fmt/money@1#Currency", rule: "iso" }`,
+the members `type` and `rule` of its JSON form). `check_text` and `check_report` check them on the same
 value (numbers in their decoded spelling, open records without the fields
 they don't list), so checking and decoding accept the same values and reject
 the others with the same error, at the same place. The program supplies the implementation of each rule the
 schema reaches (`Package::with_rule::<R>()`, `R: haus::Rule`; the official
 crates export theirs, `haus_money::rules::Iso`), or takes the package
 shape-only (`Package::shape_only`); otherwise compiling fails with
-`missing-codec`, naming the type and its rule. `Schema::load` (the files and
+`missing-rule`, naming the type and its rule. `Schema::load` (the files and
 packages read and compiled in one step, with a `Locator`) stays for tools.
 
 `decode` gives a `haus_schema::Decoded`: the decoded value, in which every
@@ -126,8 +129,12 @@ deprecated types in a schema and record cases with a field named `_tag` or
 **Package rules** (packages.md §6, §7). A type whose package gives it a rule
 (its manifest's `rules`: `@haus-fmt/money@1#Currency` has `iso`) is checked
 by the generated code on every value the schema decodes, before any codec,
-whatever codecs are set: `Money(19.90, Bitcoin)` is `codec-rejected`, and
-encoding a value the rule rejects is `cannot-encode`. A codec for a type
+whatever codecs are set: `Money(19.90, Bitcoin)` is `rule-rejected`, and
+encoding a value the rule rejects is `cannot-encode` (inside a `Secret`,
+`invalid-secret`). `DecodeError::rejection()` says who rejected a value
+the schema accepts: `Rejection::Rule { type_id, rule }` for a package's
+rule, `Rejection::Codec { type_id, cause }` for an application's codec
+(`codec-rejected`). A codec for a type
 inside it doesn't change what the rule sees: the application's copy of a
 package's type with a rule (`BBox`, with a codec for `LatLng` inside) runs
 those codecs, then checks the rule on the package crate's own type, which
@@ -137,11 +144,11 @@ passed on through Cargo); an application supplies one for a package whose
 crate has none (`.with_rule("@acme/ids@1#Id", "crate::rules::Ulid")`, a type
 implementing `haus::Rule`) or takes the package shape-only
 (`.shape_only("@acme/ids")`). A reached rule with neither fails the build
-with `missing-codec`. A codec only chooses the Rust type (and may reject
+with `missing-rule`. A codec only chooses the Rust type (and may reject
 more); a codec for a type that can't have one (a generic type, a `Stream`
 definition) fails the build as a mistake of its configuration (`Log is a
 Stream: set the codec for Entry`). `haus-gen roc` keeps rules as codecs for
-now and warns (`missing-codec`) for each reached rule without a `--codec`.
+now and warns (`missing-rule`) for each reached rule without a `--codec`.
 
 Encoding a Rust value can fail, so `haus::to_string` returns a `Result`;
 writing a `haus::Value` can't (`haus::ser::write`, `write_minimised`,
@@ -278,6 +285,12 @@ from `Packages::files()`.
 - A codec gets the value as the schema decoded it (its `Base`), never what
   the codecs of its parts made of it, and a package's rule is checked before
   it, so a rule holds whatever codec you set for a type or a part.
+- A codec rejects with its own error type, `Codec::Error`: any
+  `std::error::Error + Send + Sync`, or just a `String` (`Infallible` for
+  one that never rejects). The value is `codec-rejected`, with the type's id,
+  and the error is its cause: `DecodeError::source()`, which you downcast
+  (`e.source().and_then(|c| c.downcast_ref::<MyError>())`). The message is
+  the cause's; the JSON form has the member `type`, not the cause.
 - A codec for a type that can't have one (a generic type, `prelude#Maybe`, a
   `Stream` definition) fails the build as a mistake of its configuration,
   naming why: `Log is a Stream: set the codec for Entry`.

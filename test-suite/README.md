@@ -359,7 +359,7 @@ make it skips these cases and says so; one that makes it must pass them.
 
 **Rules.** `packages/rules.haus` tests the package layer's compile
 ([`../spec/packages.md`](../spec/packages.md) §3, §4, §6, §7): the built-in
-official packages, the manifest's `rules` field and `missing-codec`. Its
+official packages, the manifest's `rules` field and `missing-rule`. Its
 cases have the format above (all `"core"`, `mode: Explicit`), with package
 manifests written as `File` entries, so that a case can hold a broken
 `rules` field, and a package's rule documents as files under its `rules/`.
@@ -401,12 +401,14 @@ default and with no codecs of the application's:
 - `Accept`: it is accepted, and encoding what was decoded writes exactly
   `output`, or `value` when there is none, in the compact layout (spec §11).
 - `Reject`: `value` is valid for the schema of `T` (the shape), and decoding
-  rejects it with `codec-rejected` (spec §13.4): the rule rejected it. Where
-  the binding's errors have the field `rule` (packages.md §6), it names the
-  vectors' rule and a type of its package.
+  rejects it with `rule-rejected` (packages.md §6): the rule rejected it.
+  The error's `rule` is the vectors' rule, and its `type` the id of a type
+  of the package (the type whose rule rejected, which may be inside `T`:
+  `@haus-fmt/money@1#Currency` for a `Money`).
 - `looser` (a `Reject` only): run it once more, with a codec of the
   application's for each type `U` named that accepts every value of `U`'s
-  schema. It is still rejected, with the same error.
+  schema. It is still rejected, with the same error: `rule-rejected`, at
+  the same place, with the same `type` and `rule`.
 - `reshaped` (an `Accept` only): run it once more, with a codec of the
   application's for each type `U` named that accepts every value of `U`'s
   schema, decodes it to a host value of another form than the binding's
@@ -417,7 +419,7 @@ default and with no codecs of the application's:
 A binding with a check-only mode, which checks a value against a schema
 without decoding it to host values, runs every vector through that mode too,
 with the vector's codecs where the mode takes codecs: an `Accept` passes the
-check, and a `Reject` fails it with `codec-rejected`, at the place decoding
+check, and a `Reject` fails it with `rule-rejected`, at the place decoding
 gives. The Lean reference runs the vectors with
 `haus-rules --rule NAME FILE` ([`../spec/lean/Rules.lean`](../spec/lean/Rules.lean)).
 

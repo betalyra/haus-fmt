@@ -72,6 +72,9 @@ pub struct Encoder {
     payload: bool,
     /// Secrets are written in full (spec §15, `revealSecrets`).
     reveal: bool,
+    /// Package rules are checked ([`ruled`]): not when a decoder encodes a
+    /// value whose rules it checked as it decoded it.
+    rules: bool,
     budget: Budget,
 }
 
@@ -135,7 +138,20 @@ impl Encoder {
     /// At the top, for a reader with `limits`, starting an encoding that may
     /// make at most `limits.max_nodes` values. Secrets are refused.
     pub fn new(limits: &Limits) -> Encoder {
-        Encoder { limits: *limits, depth: 0, payload: false, reveal: false, budget: Budget::new(max_nodes(limits)) }
+        Encoder {
+            limits: *limits,
+            depth: 0,
+            payload: false,
+            reveal: false,
+            rules: true,
+            budget: Budget::new(max_nodes(limits)),
+        }
+    }
+
+    /// The same encoder, checking no package rule: for the value a decoder
+    /// hands a rule ([`crate::de::ruled`]), whose parts' rules it checked.
+    pub(crate) fn without_rules(self) -> Encoder {
+        Encoder { rules: false, ..self }
     }
 
     /// The same encoder, writing every secret in full (spec §15,
@@ -403,25 +419,27 @@ pub fn codec<C: Codec>(x: &C::Target, e: Encoder) -> R {
     C::encode(x).encode_with(e)
 }
 
-/// A value of a type with the package rule `Ru`, encoded: the rule decides
-/// on the value encoded (packages.md §6), and a value it rejects is
+/// A value of a type with the package rule `Ru`, encoded with `e`: the rule
+/// decides on the value encoded (packages.md §6), and a value it rejects is
 /// `cannot-encode`, at the place of the type.
-pub fn ruled<Ru: Rule>(value: Value) -> R {
-    match Ru::check(&value) {
-        Ok(()) => Ok(value),
-        Err(reason) => Err(EncodeError::new(Code::CannotEncode, rejected_by::<Ru>(&reason))),
+pub fn ruled<Ru: Rule>(value: Value, e: Encoder) -> R {
+    match e.rules {
+        true => Ru::check(&value).map(|()| value).map_err(cannot_encode::<Ru>),
+        false => Ok(value),
     }
+}
+
+/// A value the rule `Ru` rejects for `reason`, when encoding.
+#[cold]
+#[inline(never)]
+fn cannot_encode<Ru: Rule>(reason: String) -> EncodeError {
+    EncodeError::new(Code::CannotEncode, format!("{reason} (the rule {} of {})", Ru::NAME, Ru::ID))
 }
 
 /// A type with the package rule `Ru` and the codec `C`: back to its base
 /// type, encoded, then checked by the rule.
 pub fn codec_ruled<C: Codec, Ru: Rule>(x: &C::Target, e: Encoder) -> R {
-    ruled::<Ru>(codec::<C>(x, e)?)
-}
-
-/// The message for a value the rule `Ru` rejects, for the reason it gives.
-pub(crate) fn rejected_by<Ru: Rule>(reason: &str) -> String {
-    format!("{reason} (the rule {} of {})", Ru::NAME, Ru::ID)
+    ruled::<Ru>(codec::<C>(x, e)?, e)
 }
 
 impl<T: Encode + ?Sized> Encode for &T {

@@ -76,6 +76,7 @@ impl Codec for Iso {
     const ID: &'static str = Money::ID;
     type Base = Money;
     type Target = IsoMoney;
+    type Error = String;
 
     fn decode(Money(amount, currency): Money) -> Result<IsoMoney, String> {
         Ok(IsoMoney { amount, currency: CurrencyCode::from_tag(&currency)? })
@@ -93,6 +94,7 @@ impl Codec for IsoCurrency {
     const ID: &'static str = CURRENCY_ID;
     type Base = Currency;
     type Target = CurrencyCode;
+    type Error = String;
 
     fn decode(currency: Currency) -> Result<CurrencyCode, String> {
         CurrencyCode::from_tag(&currency)

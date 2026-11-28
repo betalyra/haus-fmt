@@ -2,7 +2,8 @@
 //! spec §13.3 "Profiles") against this binding's codecs (`haus.codecs`):
 //! each `Accept` decodes with the codecs and encodes back to its `output`
 //! (or its `value`), and each `Reject` is valid for the schema and
-//! `codec-rejected` with the codecs. Run by `zig build test`.
+//! `rule-rejected` with the codecs, naming the profile's rule and a type of
+//! its package. Run by `zig build test`.
 
 const std = @import("std");
 const haus = @import("haus");
@@ -29,9 +30,14 @@ const accept_all = haus.Codec([]const u8).init("(set per type)", struct {
     }
 }.enc);
 
-/// Whether decoding `text` with `codecs` is `codec-rejected`.
-fn rejected(arena: Allocator, def: *const haus.schema.Def, text: []const u8, codecs: *const haus.Codecs, d: *haus.Diagnostic) bool {
-    _ = haus.decoding.decodeText(arena, arena, def, text, .{ .codecs = codecs, .diagnostic = d }) catch return d.code == .@"codec-rejected";
+/// Whether decoding `text` with `codecs` is `rule-rejected` (packages.md
+/// §6), by the rule `rule`, for a type of the package `module`.
+fn rejected(arena: Allocator, def: *const haus.schema.Def, text: []const u8, codecs: *const haus.Codecs, d: *haus.Diagnostic, rule: []const u8, module: []const u8) bool {
+    _ = haus.decoding.decodeText(arena, arena, def, text, .{ .codecs = codecs, .diagnostic = d }) catch {
+        const type_id = d.typeId();
+        return d.code == .@"rule-rejected" and std.mem.eql(u8, d.ruleName(), rule) and
+            type_id.len > module.len and std.mem.startsWith(u8, type_id, module) and type_id[module.len] == '#';
+    };
     return false;
 }
 
@@ -90,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
                 }
                 // Valid for the shape, rejected by the rule.
                 _ = haus.decoding.decodeText(arena, arena, def, text, .{ .diagnostic = &d }) catch break :blk false;
-                if (!rejected(arena, def, text, &codecs, &d)) break :blk false;
+                if (!rejected(arena, def, text, &codecs, &d, p.profile, module)) break :blk false;
                 // `looser: ["T", …]`: again with, for each T, a codec that
                 // accepts every value of T's schema (a host type of its
                 // own); the codec for `type` still rejects the value.
@@ -110,7 +116,7 @@ pub fn main(init: std.process.Init) !void {
                     try list.append(arena, c);
                 }
                 var with_looser = try haus.Codecs.init(arena, list.items);
-                break :blk rejected(arena, def, text, &with_looser, &d);
+                break :blk rejected(arena, def, text, &with_looser, &d, p.profile, module);
             };
             if (ok) passed += 1 else {
                 failures += 1;
