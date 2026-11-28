@@ -179,9 +179,15 @@ impl Reader<'_> {
         }
     }
 
+    /// A loop rather than `collect`, here and in [`Reader::record`]: collecting
+    /// into a `Result` adds three large frames per level.
     fn items(&self, items: &[Json], depth: usize) -> Result<Vec<Value>, DecodeError> {
         let depth = open(self.limits, depth)?;
-        items.iter().enumerate().map(|(i, x)| self.value(x, depth).map_err(|e| e.index(i))).collect()
+        let mut values = Vec::with_capacity(items.len());
+        for (i, x) in items.iter().enumerate() {
+            values.push(self.value(x, depth).map_err(|e| e.index(i))?);
+        }
+        Ok(values)
     }
 
     /// `"19.90"`: a normalized literal (spec §2), within the limits.
@@ -205,22 +211,13 @@ impl Reader<'_> {
             return Err(super::de::mismatch("an object", json).with_code(Code::HausJsonForm));
         };
         let depth = open(self.limits, depth)?;
-        // The reader already rejects duplicate names; a Json built in code may repeat one.
         let mut seen = HashSet::with_capacity(members.len());
-        members
-            .iter()
-            .map(|(k, v)| match seen.insert(k.as_str()) {
-                true => {
-                    key(k, self.limits)?;
-                    Ok((k.clone(), self.value(v, depth).map_err(|e| e.field(k))?))
-                }
-                false => Err(DecodeError::new(
-                    Code::DuplicateKey,
-                    format!("the key \"{}\" is used twice", crate::scan::shown(k)),
-                )),
-            })
-            .collect::<Result<_, _>>()
-            .map(|fields| Value::Record(Record::from_unique(fields)))
+        let mut fields = Vec::with_capacity(members.len());
+        for (k, v) in members.iter() {
+            new_key(&mut seen, k, self.limits)?;
+            fields.push((k.clone(), self.value(v, depth).map_err(|e| e.field(k))?));
+        }
+        Ok(Value::Record(Record::from_unique(fields)))
     }
 
     fn variant(&self, tag: &Json, args: &Json, depth: usize) -> R {
@@ -235,6 +232,19 @@ impl Reader<'_> {
             _ => return Err(bad_args(args)),
         };
         Ok(Value::Variant { tag, args: List::from_checked(args) })
+    }
+}
+
+/// A record key not in `seen` (the reader already rejects duplicate names;
+/// a Json built in code may repeat one), within the string limit. Kept out
+/// of [`Reader::record`], which recurses: its frame stays small.
+#[inline(never)]
+fn new_key<'a>(seen: &mut HashSet<&'a str>, k: &'a str, limits: &Limits) -> Result<(), DecodeError> {
+    match seen.insert(k) {
+        true => key(k, limits),
+        false => {
+            Err(DecodeError::new(Code::DuplicateKey, format!("the key \"{}\" is used twice", crate::scan::shown(k))))
+        }
     }
 }
 
