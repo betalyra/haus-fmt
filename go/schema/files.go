@@ -14,10 +14,10 @@ import (
 	haus "github.com/betalyra/haus-fmt/go"
 )
 
-// Reading the files imports name (spec §13.3): a [Locator] says where a
-// package is, and the rules here say whether it may be read. Resolution
-// happens when a schema is loaded, never while data is parsed, and never
-// over the network (§9.2).
+// Reading the files of a schema and of packages (spec §13.3): the rules here
+// say whether a file may be read. Reading happens in [ReadSources],
+// [ReadPackage] and [ReadPackages], never while a schema is compiled or data
+// is parsed, and never over the network (§9.2).
 //
 // Every file is a regular file, read the same way (spec §13.3, "Files
 // read"): lstat the path, open it without following a link at its last name
@@ -184,6 +184,10 @@ type fileCache struct {
 	opened   map[string]openResult
 	json     map[string]any // parsed package.json files; nil for one that isn't JSON
 	listings map[string]listing
+	// recording is set when the sources are read: what the relative imports
+	// gave is kept for the compile. replay is set when they are compiled:
+	// nothing is read, the imports give what reading kept.
+	recording, replay *replayed
 }
 
 func newFileCache(root string) *fileCache {
@@ -367,62 +371,9 @@ type source struct {
 // foundPackage is a package, with its manifest checked.
 type foundPackage struct {
 	manifest     Manifest
-	dir          string // its real path, or its key in a file tree
+	dir          string // as messages show it
 	manifestText string // copies of a package have the same
-}
-
-// openPackageFor finds the package name for the file at from (a real path)
-// with the locator and checks it: the manifest (package-manifest) and its
-// name (import-not-found), its version (package-version), its files
-// (package-path, file-too-large), and that a package found in a folder that
-// another locator has too is the same (duplicate-package).
-func openPackageFor(packages Locator, name, from string, files *fileCache) (*source, error) {
-	loc, err := packages.locate(name, from, files)
-	if err != nil {
-		return nil, err
-	}
-	src, err := openPackage(loc.place(), name, loc.Version, loc.hasVersion, files)
-	if err != nil {
-		return nil, err
-	}
-	if loc.sameAs != nil {
-		other, err := openPackage(loc.sameAs.place(), name, "", false, files)
-		if err != nil {
-			return nil, err
-		}
-		a, b := src.pkg, other.pkg
-		if a.dir != b.dir && (a.manifestText != b.manifestText || src.text != other.text) {
-			return nil, duplicate(a.manifest, files.show(a.dir), b.manifest, files.show(b.dir))
-		}
-	}
-	return src, nil
-}
-
-// openPackage reads the package at at, which must be called name, with the
-// version its package manager gives it, if any.
-func openPackage(at place, name, version string, hasVersion bool, files *fileCache) (*source, error) {
-	m, text, err := files.manifest(at)
-	if err != nil {
-		return nil, err
-	}
-	if m.Name != name {
-		return nil, notFound("%s names the package %s, not %s", files.show(at.file(ManifestFile)), quote(m.Name), name)
-	}
-	if hasVersion && version != m.Version {
-		if isSemver(version) {
-			return nil, newError(haus.CodePackageVersion, "the package.haus of %s says version %s, its package manager %s (%s)",
-				name, quote(m.Version), quote(version), files.show(at.dir))
-		}
-		return nil, newError(haus.CodePackageVersion, "the package.haus of %s says version %s, and the version its package "+
-			"manager gives isn't a semantic version (%s)", name, quote(m.Version), files.show(at.dir))
-	}
-	schema, err := files.schemaText(at, SchemaFile, kindPackageSchema, func() string {
-		return fmt.Sprintf("%s has no %s next to its manifest (%s)", name, SchemaFile, files.show(at.dir))
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &source{path: at.file(SchemaFile), text: schema, pkg: &foundPackage{manifest: m, dir: at.dir, manifestText: text}}, nil
+	data         *pkgData
 }
 
 // openRelative reads the file module (./common, ../shared/money, of the
@@ -451,6 +402,26 @@ func (c *fileCache) openRelative(module, from, pkg string) (*source, error) {
 	if pkg != "" {
 		return nil, newError(haus.CodePackagePath, "the schema of %s can't import files, only packages by name", pkg)
 	}
+	switch {
+	case c.replay != nil && c.replay.virtual != nil:
+		return c.virtualRelative(module, from)
+	case c.replay != nil:
+		r, ok := c.replay.rel[relKey(from, module)]
+		if !ok {
+			return nil, notFound("%s was not read with the schema's sources", quote(module))
+		}
+		return r.src, r.err
+	}
+	src, err := c.readRelative(module, from)
+	if c.recording != nil {
+		c.recording.rel[relKey(from, module)] = relResult{src, err}
+	}
+	return src, err
+}
+
+// readRelative reads the file of a relative import from the file system,
+// in the order of openRelative.
+func (c *fileCache) readRelative(module, from string) (*source, error) {
 	if isTreeKey(from) {
 		// Only packages are in file trees.
 		return nil, newError(haus.CodePackagePath, "the schema of the package in %s can't import files, only packages by name",
@@ -562,6 +533,9 @@ func (c *fileCache) isPackageSchema(path string) bool {
 // packageOfFile returns the package whose schema.haus is the file at path
 // (a real path), if it is one, with its manifest checked.
 func packageOfFile(path string, files *fileCache) (*foundPackage, error) {
+	if files.replay != nil {
+		return files.replay.entryPkg, nil
+	}
 	if !files.isPackageSchema(path) {
 		return nil, nil
 	}
@@ -570,7 +544,7 @@ func packageOfFile(path string, files *fileCache) (*foundPackage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &foundPackage{manifest: m, dir: dir, manifestText: text}, nil
+	return &foundPackage{manifest: m, dir: files.show(dir), manifestText: text}, nil
 }
 
 // relativeID returns the id of a file outside packages: its path from
@@ -582,23 +556,6 @@ func relativeID(base, path string) string {
 		rel = path
 	}
 	return strings.TrimSuffix(filepath.ToSlash(rel), Extension)
-}
-
-// sameFiles reports whether the packages at a and b are copies of one
-// package: their manifests and schema files are the same, byte for byte,
-// and regular files (spec §13.3).
-func sameFiles(a, b place) bool {
-	read := func(at place) ([]byte, []byte, bool) {
-		m := at.read(nil, ManifestFile, MaxManifest)
-		s := at.read(nil, SchemaFile, MaxFile)
-		return m.bytes, s.bytes, m.state == opened && s.state == opened
-	}
-	am, as, ok := read(a)
-	if !ok {
-		return false
-	}
-	bm, bs, ok := read(b)
-	return ok && string(am) == string(bm) && string(as) == string(bs)
 }
 
 func newError(code haus.ErrorCode, format string, args ...any) *haus.Error {

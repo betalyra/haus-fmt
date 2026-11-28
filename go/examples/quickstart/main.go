@@ -26,7 +26,8 @@ func examples() string {
 
 // comment is the record of a Comment { … }, which the schema checked.
 func comment(v haus.Value) haus.Record {
-	return v.(haus.Variant).Args[0].(haus.Record)
+	r, _ := v.(haus.Variant).Payload()
+	return r
 }
 
 func field(v haus.Value, key string) haus.Value {
@@ -36,7 +37,7 @@ func field(v haus.Value, key string) haus.Value {
 
 func likes(v haus.Value) *big.Int {
 	n, _ := field(v, "likes").(haus.Number).BigInt()
-	for _, r := range field(v, "replies").(haus.Array) {
+	for r := range field(v, "replies").(haus.Array).Values() {
 		n.Add(n, likes(r))
 	}
 	return n
@@ -44,7 +45,7 @@ func likes(v haus.Value) *big.Int {
 
 func depth(v haus.Value) int {
 	deepest := 0
-	for _, r := range field(v, "replies").(haus.Array) {
+	for r := range field(v, "replies").(haus.Array).Values() {
 		deepest = max(deepest, depth(r))
 	}
 	return 1 + deepest
@@ -52,15 +53,25 @@ func depth(v haus.Value) int {
 
 // oneLine writes a value on one line, in the compact layout.
 func oneLine(v haus.Value) string {
-	out, err := haus.FormatValue(v, haus.FormatOptions{Layout: haus.Compact})
-	if err != nil {
-		log.Fatal(err)
+	return strings.TrimSuffix(string(haus.FormatValue(v, haus.Compact.Options())), "\n")
+}
+
+// value is a decoded value that holds no secret.
+func value(d schema.Decoded) haus.Value {
+	v, ok := d.Value()
+	if !ok {
+		log.Fatal("a secret")
 	}
-	return strings.TrimSuffix(string(out), "\n")
+	return v
 }
 
 func main() {
-	s, err := schema.Load(filepath.Join(examples(), "thread.schema.haus"), schema.Options{})
+	// Read the schema file and what it imports, then compile it.
+	sources, err := schema.ReadSources(filepath.Join(examples(), "thread.schema.haus"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	s, err := schema.Compile(sources)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -72,39 +83,34 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	v, err := haus.Parse(text)
+	thread, err := root.Parse(text)
 	if err != nil {
 		log.Fatal(err)
 	}
-	thread, err := root.Decode(v)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("thread by %s: %d levels, %s likes\n", field(thread, "author"), depth(thread), likes(thread))
+	fmt.Printf("thread by %s: %d levels, %s likes\n", field(value(thread), "author"), depth(value(thread)), likes(value(thread)))
 
-	// 2. Decode haus text with the schema, change it, encode it back.
-	v, _ = haus.Parse([]byte(reply))
-	decoded, err := commentType.Decode(v)
+	// 2. Decode haus text with the schema, change it, encode it back. Values
+	// don't change: a new one is built.
+	decoded, err := commentType.Parse([]byte(reply))
 	if err != nil {
 		log.Fatal(err)
 	}
-	fields := comment(decoded).Fields()
+	fields := comment(value(decoded)).Fields()
 	for i, f := range fields {
 		if f.Key == "likes" {
 			n, _ := f.Value.(haus.Number).BigInt()
-			fields[i].Value = haus.NumberFromBigInt(n.Add(n, big.NewInt(1)))
+			fields[i].Value = haus.Must(haus.NumberFromBigInt(n.Add(n, big.NewInt(1))))
 		}
 	}
-	liked, _ := haus.NewRecord(fields...)
-	encoded, err := commentType.Encode(haus.Variant{Tag: haus.MustTag("Comment"), Args: []haus.Value{liked}})
+	liked := haus.Must(haus.NewVariant(haus.MustTag("Comment"), haus.Must(haus.NewRecord(fields...))))
+	encoded, err := commentType.Encode(liked)
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println(oneLine(encoded))
 
 	// 3. A value that doesn't match the schema is an error that says where.
-	v, _ = haus.Parse([]byte(strings.Replace(reply, "likes: 0", `likes: "lots"`, 1)))
-	if _, err := commentType.Decode(v); err != nil {
+	if _, err := commentType.Parse([]byte(strings.Replace(reply, "likes: 0", `likes: "lots"`, 1))); err != nil {
 		fmt.Printf("error: %v\n", err)
 	}
 }

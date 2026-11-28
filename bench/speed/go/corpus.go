@@ -121,13 +121,13 @@ func Sources(manifest string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, len(corpus))
-	for i, s := range corpus {
+	names := make([]string, corpus.Len())
+	for i, s := range corpus.All() {
 		name, err := field[haus.String](s, "name", manifest)
 		if err != nil {
 			return nil, err
 		}
-		names[i] = string(name)
+		names[i] = name.String()
 	}
 	return names, nil
 }
@@ -145,7 +145,7 @@ func LoadCorpus(out, source string) (*Corpus, error) {
 	}
 	str := func(v haus.Value, key string) (string, error) {
 		s, err := field[haus.String](v, key, indexPath)
-		return string(s), err
+		return s.String(), err
 	}
 	read := func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) }
 	c := &Corpus{}
@@ -164,7 +164,7 @@ func LoadCorpus(out, source string) (*Corpus, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range docs {
+	for d := range docs.Values() {
 		var doc Document
 		var file string
 		if doc.ID, err = str(d, "id"); err != nil {

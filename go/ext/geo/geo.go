@@ -1,12 +1,14 @@
-// Package geo has the codecs of the profile @haus-fmt/geo/wgs84 for the
-// types of the schema package @haus-fmt/geo (extensions/geo): LatLng, a
-// point, and BBox, a box, in degrees of WGS 84, latitude first.
+// Package geo has codecs that give the types of the official package
+// @haus-fmt/geo (extensions/geo) Go host types: LatLng, a point, and BBox,
+// a box, in degrees of WGS 84, latitude first.
 //
-// The schema fixes the shape; the profile's rule, which these codecs check,
-// is on the decoded floats (extensions/geo/profiles/wgs84.md): −90 ≤ lat ≤
-// 90 and −180 ≤ lng ≤ 180, so NaN and the infinities are rejected, and a
-// box's south-west corner is not north of its north-east one. Negative
-// zero is kept, and nothing is normalised.
+// The package itself and its rule are built into package schema
+// (spec/packages.md §3, §6): every compile checks the rule wgs84 on the
+// decoded floats (extensions/geo/profiles/wgs84.md), −90 ≤ lat ≤ 90 and −180
+// ≤ lng ≤ 180, so NaN and the infinities are rejected, and a box's
+// south-west corner is not north of its north-east one, whatever codecs are
+// set. These codecs choose the host type, and check the rule again when they
+// encode a host value. Negative zero is kept, and nothing is normalised.
 package geo
 
 import (
@@ -33,21 +35,19 @@ type BBox struct {
 	SW, NE LatLng
 }
 
-// Wgs84 is the codec of the wgs84 profile for LatLng, with the host type
-// [LatLng].
+// Wgs84 is the codec for LatLng, with the host type [LatLng].
 var Wgs84 = schema.NewCodec(LatLngID, decodeLatLng, encodeLatLng)
 
-// Wgs84BBox is the codec of the wgs84 profile for BBox, with the host type
-// [BBox]. It checks both corners itself.
+// Wgs84BBox is the codec for BBox, with the host type [BBox].
 var Wgs84BBox = schema.NewCodec(BBoxID, decodeBBox, encodeBBox)
 
 func decodeLatLng(v haus.Value) (LatLng, error) {
 	x, ok := v.(haus.Variant)
-	if !ok || x.Tag.String() != "LatLng" || len(x.Args) != 2 {
+	if !ok || x.Tag().String() != "LatLng" || x.Len() != 2 {
 		return LatLng{}, rejected("expected LatLng(lat, lng)")
 	}
-	lat, ok1 := float(x.Args[0])
-	lng, ok2 := float(x.Args[1])
+	lat, ok1 := float(x.Arg(0))
+	lng, ok2 := float(x.Arg(1))
 	if !ok1 || !ok2 {
 		return LatLng{}, rejected("a latitude and a longitude are finite numbers")
 	}
@@ -62,19 +62,19 @@ func encodeLatLng(p LatLng) (haus.Value, error) {
 	if msg := p.problem(); msg != "" {
 		return nil, &haus.Error{Code: haus.CodeCannotEncode, Message: msg}
 	}
-	return haus.Variant{Tag: haus.MustTag("LatLng"), Args: []haus.Value{haus.FloatValue(p.Lat), haus.FloatValue(p.Lng)}}, nil
+	return haus.NewVariant(haus.MustTag("LatLng"), haus.FloatValue(p.Lat), haus.FloatValue(p.Lng))
 }
 
 func decodeBBox(v haus.Value) (BBox, error) {
 	x, ok := v.(haus.Variant)
-	if !ok || x.Tag.String() != "BBox" || len(x.Args) != 2 {
+	if !ok || x.Tag().String() != "BBox" || x.Len() != 2 {
 		return BBox{}, rejected("expected BBox(sw, ne)")
 	}
-	sw, err := decodeLatLng(x.Args[0])
+	sw, err := decodeLatLng(x.Arg(0))
 	if err != nil {
 		return BBox{}, err
 	}
-	ne, err := decodeLatLng(x.Args[1])
+	ne, err := decodeLatLng(x.Arg(1))
 	if err != nil {
 		return BBox{}, err
 	}
@@ -97,7 +97,7 @@ func encodeBBox(b BBox) (haus.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	return haus.Variant{Tag: haus.MustTag("BBox"), Args: []haus.Value{sw, ne}}, nil
+	return haus.NewVariant(haus.MustTag("BBox"), sw, ne)
 }
 
 // float is a decoded Float64: a number in its one spelling, which reads

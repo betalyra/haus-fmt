@@ -172,14 +172,14 @@ func rootsOf(index string) ([]string, error) {
 		return nil, fmt.Errorf("%s: no documents", index)
 	}
 	var roots []string
-	for _, d := range arr {
+	for d := range arr.Values() {
 		r, ok := get(d, "root")
 		s, isStr := r.(haus.String)
 		if !ok || !isStr {
 			return nil, fmt.Errorf("%s: a document without a root", index)
 		}
-		if !slices.Contains(roots, string(s)) {
-			roots = append(roots, string(s))
+		if !slices.Contains(roots, s.String()) {
+			roots = append(roots, s.String())
 		}
 	}
 	return roots, nil

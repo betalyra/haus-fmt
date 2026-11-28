@@ -17,10 +17,10 @@ func addJSONSeeds(f *testing.F) {
 		}
 		values, _ := ParseAll(src)
 		for _, v := range values {
-			if x, ok := v.(Variant); ok && len(x.Args) == 1 {
-				if r, ok := x.Args[0].(Record); ok {
+			if x, ok := v.(Variant); ok {
+				if r, ok := x.Payload(); ok {
 					if j, ok := r.Get("json"); ok {
-						f.Add([]byte(j.(String)))
+						f.Add([]byte(j.(String).String()))
 					}
 				}
 			}
@@ -56,10 +56,7 @@ func FuzzJSON(f *testing.F) {
 			}
 		}
 		roundTrip := func(v Value) {
-			out, err := ToHausJSON(v)
-			if err != nil {
-				t.Fatalf("write %v: %v", v, err)
-			}
+			out := ToHausJSON(v)
 			back, err := FromHausJSON(out)
 			if err != nil {
 				t.Fatalf("read back %s: %v", out, err)
@@ -67,7 +64,7 @@ func FuzzJSON(f *testing.F) {
 			if !Equals(back, v) {
 				t.Fatalf("%s reads back to another value", out)
 			}
-			again, _ := ToHausJSON(back)
+			again := ToHausJSON(back)
 			if string(again) != string(out) {
 				t.Fatalf("two forms: %s and %s", out, again)
 			}

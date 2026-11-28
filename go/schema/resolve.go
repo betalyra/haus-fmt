@@ -24,33 +24,6 @@ const maxInstances = 10_000
 // generic is the prelude's types with parameters, and how many.
 var generic = map[string]int{"Array": 1, "Map": 1, "Maybe": 1, "Result": 2, "Secret": 1, "Stream": 1}
 
-// Options say how to load a schema.
-type Options struct {
-	// Packages finds the packages imports name (spec §13.3): an
-	// [*Explicit] set, or two with [Or]. Nil finds none: a schema that
-	// imports a package fails with the code import-unavailable.
-	Packages Locator
-	// Root is the build's root directory (spec §13.3, "The root"), resolved
-	// to its real path once: relative imports never go above it
-	// (import-outside-root) and follow no symbolic link (import-not-found),
-	// and messages show paths relative to it. Default: the directory of the
-	// real path of the file [Load] starts from; a relative Root is relative
-	// to that directory. A Root that doesn't contain that file is
-	// import-outside-root.
-	Root string
-	// ID is the root file's id, for the ids of its types (shop/order gives
-	// shop/order#Order). Default: from its manifest for a package's
-	// schema.haus, else as for any file outside packages.
-	ID string
-	// Project and ProjectDir set the ids of files outside packages:
-	// Project "shop" and ProjectDir dir give dir/src/common.schema.haus the
-	// id shop/src/common. Default: the path from the root file's directory.
-	Project, ProjectDir string
-	// WithoutAttributes leaves out the attributes of every file, as if they
-	// weren't written: decoding is the same (spec §15). For tests of that.
-	WithoutAttributes bool
-}
-
 // Definition is a type definition of the schema file, its own or imported.
 type Definition struct {
 	// Name is its name in the file (imported types keep their names).
@@ -67,17 +40,10 @@ type Definition struct {
 	template   *instance
 }
 
-// Package is a schema package a schema reaches, directly or through other
-// packages.
-type Package struct {
-	Name    string // @haus-fmt/money
-	Version string // the version of its manifest: 1.2.0
-	Dir     string // its directory, a real path
-}
-
-// Schema is a schema file, its imports resolved and every rule of spec §14
-// and §13.3 checked. Its types decode and encode values (spec §15). A Schema
-// is immutable and safe for concurrent use.
+// Schema is a compiled schema: a schema file, its imports resolved, every
+// rule of spec §14 and §13.3 checked, and the packages' rules and the codecs
+// wired (spec/packages.md). Its types decode and encode values (spec §15). A
+// Schema is immutable and safe for concurrent use.
 type Schema struct {
 	definitions []Definition // the file's own, in source order, then the imported ones by name
 	own         int
@@ -85,52 +51,9 @@ type Schema struct {
 	warnings    []*haus.Error
 	packages    []Package
 	// ids are the ids of the types of every file the schema loaded, its
-	// own and those of the files and packages it imports (UnusedCodecs).
-	ids map[string]bool
-}
-
-// Parse reads a schema from text. Its relative imports fail with the code
-// import-unavailable, as it has no place among files; packages are found by
-// opts.Packages.
-func Parse(src []byte, opts Options) (*Schema, error) {
-	l := newLoader(&opts, newFileCache(""))
-	return l.run(string(src), "")
-}
-
-// Load reads the schema file at path (the entry file, read at its real
-// path, a regular file), its relative imports next to it, inside the root
-// (opts.Root), and the packages it imports found by opts.Packages. Errors
-// in an imported file are reported at the import, with their place in that
-// file; messages show paths relative to the root.
-func Load(path string, opts Options) (*Schema, error) {
-	resolved, err := realPath(path)
-	if err != nil {
-		return nil, &haus.Error{Code: haus.CodeImportNotFound, Message: errorText(err), File: shown(filepath.Base(path))}
-	}
-	root := filepath.Dir(resolved)
-	if opts.Root != "" {
-		given := opts.Root
-		if !filepath.IsAbs(given) {
-			given = filepath.Join(root, given)
-		}
-		r, err := realPath(given)
-		if err != nil || !inside(r, resolved) {
-			return nil, newError(haus.CodeImportOutsideRoot, "the root option doesn't name a directory that contains %s, "+
-				"the schema file the build starts from", shown(filepath.Base(resolved)))
-		}
-		root = r
-	}
-	files := newFileCache(root)
-	text, err := files.entryText(resolved)
-	if err != nil {
-		return nil, inFile(err, files.show(resolved))
-	}
-	l := newLoader(&opts, files)
-	s, err := l.run(text, resolved)
-	if err != nil {
-		return nil, inFile(err, files.show(resolved))
-	}
-	return s, nil
+	// own and those of the files and packages it imports.
+	ids    map[string]bool
+	codecs map[string]Codec // by type id
 }
 
 // Definitions returns the file's own definitions, in source order.
@@ -140,13 +63,16 @@ func (s *Schema) Definitions() []Definition { return slices.Clone(s.definitions[
 // std/time), by the name they have in it.
 func (s *Schema) Imported() []Definition { return slices.Clone(s.definitions[s.own:]) }
 
-// Packages returns every schema package the schema reaches, by name.
+// Packages returns every schema package the schema reaches, by name: the
+// official ones it imports too.
 func (s *Schema) Packages() []Package { return slices.Clone(s.packages) }
 
 // Warnings returns what to point out in the file (not in the files it
 // imports), in source order: attributes this version doesn't define
 // (unknown-attribute), uses of deprecated types (deprecated), and record
-// cases with no schema-based JSON form (no-json-form, spec §16.3).
+// cases with no schema-based JSON form (no-json-form, spec §16.3); then,
+// at no place, a codec whose id no type has (unused-codec, spec/packages.md
+// §7), by id.
 func (s *Schema) Warnings() []*haus.Error { return slices.Clone(s.warnings) }
 
 // ── loading ──────────────────────────────────────────────────
@@ -210,8 +136,12 @@ type refAt struct {
 }
 
 type loader struct {
-	opts      *Options
-	packages  Locator
+	cfg *config
+	reg *registry // the packages; nil when reading the sources
+	// reading is set when the sources are read (ReadSources): only the
+	// files of relative imports are read and parsed, and nothing is checked
+	// that a compile checks.
+	reading   bool
 	units     []*unit
 	byPath    map[string]int
 	reached   map[string]*reached
@@ -234,18 +164,18 @@ type loader struct {
 	refs    []refAt
 }
 
-func newLoader(opts *Options, files *fileCache) *loader {
+func newLoader(cfg *config, files *fileCache, reg *registry) *loader {
 	return &loader{
-		opts:     opts,
-		packages: locatorOf(opts.Packages),
-		byPath:   map[string]int{},
-		reached:  map[string]*reached{},
-		files:    files,
-		copies:   map[string]bool{},
-		byKey:    map[string]int{},
-		shapes:   map[string]string{},
-		recKeys:  map[*recordType]string{},
-		vrtKeys:  map[*variantType]string{},
+		cfg:     cfg,
+		reg:     reg,
+		byPath:  map[string]int{},
+		reached: map[string]*reached{},
+		files:   files,
+		copies:  map[string]bool{},
+		byKey:   map[string]int{},
+		shapes:  map[string]string{},
+		recKeys: map[*recordType]string{},
+		vrtKeys: map[*variantType]string{},
 	}
 }
 
@@ -273,7 +203,10 @@ func (l *loader) lift(f *fail) *haus.Error {
 	}
 }
 
-func (l *loader) run(text, path string) (*Schema, error) {
+// run loads the entry file, text at path ("" for a schema given as text),
+// and what it imports, and compiles it; project and root set the ids of
+// files outside packages (Project). When reading, it only reads.
+func (l *loader) run(text, path, project, root string) (*Schema, error) {
 	var pkg *foundPackage
 	if path != "" {
 		var err error
@@ -282,18 +215,13 @@ func (l *loader) run(text, path string) (*Schema, error) {
 		}
 	}
 	switch {
-	case l.opts.Project != "":
-		dir := l.opts.ProjectDir
-		if resolved, err := realPath(dir); err == nil {
-			dir = resolved
-		}
-		l.base, l.baseDir, l.hasBase = l.opts.Project+"/", dir, true
+	case project != "":
+		l.base, l.baseDir, l.hasBase = project+"/", root, true
 	case path != "":
 		l.base, l.baseDir, l.hasBase = "", filepath.Dir(path), true
 	}
-	id := l.opts.ID
+	var id string
 	switch {
-	case id != "":
 	case pkg != nil:
 		id = pkg.manifest.ID()
 	case path != "":
@@ -304,14 +232,28 @@ func (l *loader) run(text, path string) (*Schema, error) {
 		name = pkg.manifest.Name
 		l.reached[name] = &reached{path: path, pkg: pkg, text: text}
 	}
-	root, err := l.load(text, path, name, id, nil)
-	if err != nil {
+	rootUnit, err := l.load(text, path, name, id, nil)
+	if err != nil || l.reading {
 		return nil, err
 	}
 	if f := l.evaluateAll(); f != nil {
 		return nil, l.lift(f)
 	}
-	return l.schema(root), nil
+	rules, err := l.packageRules()
+	if err != nil {
+		return nil, err
+	}
+	if err := l.wireRules(rules); err != nil {
+		return nil, err
+	}
+	s := l.schema(rootUnit)
+	codecs, warnings, err := l.checkCodecs(l.cfg.codecs, s.ids)
+	if err != nil {
+		return nil, err
+	}
+	s.codecs = codecs
+	s.warnings = append(s.warnings, warnings...)
+	return s, nil
 }
 
 // schema builds the result for the root file.
@@ -359,7 +301,11 @@ func (l *loader) schema(root int) *Schema {
 	slices.Sort(names)
 	for _, name := range names {
 		r := l.reached[name]
-		s.packages = append(s.packages, Package{Name: name, Version: r.pkg.manifest.Version, Dir: r.pkg.dir})
+		d := r.pkg.data
+		if d == nil { // the entry file, a package's schema.haus
+			d = &pkgData{manifest: r.pkg.manifest, manifestText: r.pkg.manifestText, schemaText: r.text, dir: r.pkg.dir, key: r.path}
+		}
+		s.packages = append(s.packages, Package{d})
 	}
 	return s
 }
@@ -411,7 +357,7 @@ func (l *loader) load(text, path, pkg, id string, from *origin) (int, error) {
 		return 0, l.lift(&fail{unit: from.unit, pos: from.pos, code: serr.code,
 			msg: fmt.Sprintf("%s (%d:%d): %s", from.label, line, col, serr.msg)})
 	}
-	if l.opts.WithoutAttributes {
+	if l.cfg.withoutAttributes {
 		withoutAttributes(f)
 	}
 	u := len(l.units)
@@ -426,6 +372,9 @@ func (l *loader) load(text, path, pkg, id string, from *origin) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if l.reading {
+		return u, nil
+	}
 	if f := l.ownTypes(u); f != nil {
 		return 0, l.lift(f)
 	}
@@ -436,6 +385,9 @@ func (l *loader) imports(u int) error {
 	for _, imp := range l.units[u].file.imports {
 		at := func(code haus.ErrorCode, format string, args ...any) error {
 			return l.lift(failIn(u, imp.pos, code, format, args...))
+		}
+		if l.reading && !strings.HasPrefix(imp.module, "./") && !strings.HasPrefix(imp.module, "../") {
+			continue // only the files of relative imports are read
 		}
 		if module, ok := strings.CutPrefix(imp.module, "std/"); ok {
 			names := make([]string, len(imp.names))
@@ -469,6 +421,9 @@ func (l *loader) imports(u int) error {
 		dep, err := l.importFrom(u, imp.pos, imp.module, imp.module, l.units[u].path)
 		if err != nil {
 			return err
+		}
+		if l.reading {
+			continue
 		}
 		for _, n := range imp.names {
 			d, ok := l.units[dep].own[n.name]
@@ -526,7 +481,7 @@ func (l *loader) importFrom(u, pos int, module, label, from string) (int, error)
 		err   error
 	)
 	if strings.HasPrefix(name, "@") {
-		found, err = openPackageFor(l.packages, name, from, l.files)
+		found, err = l.reg.open(name)
 	} else {
 		found, err = l.files.openRelative(name, from, l.units[u].pkg)
 	}

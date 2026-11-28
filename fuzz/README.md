@@ -229,7 +229,7 @@ code; reasons are not compared.
 | Rust | [`schema-rust/src/profile_runner.rs`](schema-rust/src/profile_runner.rs): `haus_money::{Iso, IsoCurrency}`, `haus_geo::{Wgs84, Wgs84BBox}`, `haus_uuid::Rfc9562` as generated code runs a codec (`haus::de::codec`) |
 | Roc | [`roc/profile_runner.roc`](roc/profile_runner.roc): `Iso`, `IsoCurrency`, `Wgs84`, `Wgs84BBox`, `Rfc9562` of `extensions/*/roc` with `Decode.codec` |
 | Python | [`python/fuzz/profile_runner.py`](../python/fuzz/profile_runner.py): `haus_money.iso`, `haus_geo.wgs84` and `haus_uuid.rfc9562` with `haus.schema.load_schema(…, codecs=…)` |
-| Go | [`go-runner --profile`](go/profile.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562` with `Type.DecodeWith` and `EncodeWith` |
+| Go | [`go-runner --profile`](go/profile.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562`, compiled in with `schema.WithCodec`, with `Type.Decode` and `Encode` (the built-in rules first) |
 | JVM | [`jvm-runner --profile`](jvm/src/main/java/org/hausfmt/fuzz/ProfileMode.java): `MoneyCodecs.ISO`, `ISO_CURRENCY`, `GeoCodecs.WGS84`, `WGS84_BBOX` and `UuidCodecs.RFC9562_AS_UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
 
 So far every binding agrees with Lean on every case generated.

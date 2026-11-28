@@ -64,6 +64,17 @@ type Error struct {
 	Found    string
 	// Hint is a concrete fix. Empty means the catalogue's fix for the code.
 	Hint string
+	// Rule is the package's rule that rejected the value (codec-rejected
+	// when decoding, cannot-encode when encoding); nil when no rule was
+	// involved. It is not part of the JSON form.
+	Rule *RuleRef
+}
+
+// RuleRef names a package's rule (spec/packages.md §6): the id of its type
+// and the rule's name, as the package's manifest gives it.
+type RuleRef struct {
+	TypeID string // @haus-fmt/money@1#Currency
+	Name   string // iso
 }
 
 // Error returns "file:line:column: message [code]", leaving out the parts

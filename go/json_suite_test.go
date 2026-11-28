@@ -25,7 +25,7 @@ func (c jsonCase) str(t *testing.T, key string) string {
 	if !ok {
 		t.Fatalf("case without %s", key)
 	}
-	return string(v.(String))
+	return v.(String).String()
 }
 
 func (c jsonCase) value(t *testing.T, keys ...string) Value {
@@ -48,7 +48,7 @@ func readJSONCases(t *testing.T, name string) []jsonCase {
 	cases := make([]jsonCase, len(values))
 	for i, v := range values {
 		x := v.(Variant)
-		cases[i] = jsonCase{x.Tag.String(), x.Args[0].(Record)}
+		cases[i] = jsonCase{x.Tag().String(), x.Arg(0).(Record)}
 	}
 	return cases
 }
@@ -86,7 +86,7 @@ func (c jsonCase) checkErr(t *testing.T, text string, err error) {
 		return
 	}
 	if want, ok := c.fields.Get("path"); ok {
-		if e := new(Error); !errors.As(err, &e) || e.Path != string(want.(String)) {
+		if e := new(Error); !errors.As(err, &e) || e.Path != want.(String).String() {
 			t.Errorf("%s: got %v, want the place %q", text, err, want.(String))
 		}
 	}
@@ -128,10 +128,7 @@ func TestSelfDescribingSuite(t *testing.T) {
 			} else if !Equals(got, input) {
 				t.Errorf("read %s: got %s", text, mustCanonical(t, got))
 			}
-			written, err := ToHausJSON(input)
-			if err != nil {
-				t.Errorf("write %s: %v", mustCanonical(t, input), err)
-			} else if !sameJSON(t, written, text) {
+			if written := ToHausJSON(input); !sameJSON(t, written, text) {
 				t.Errorf("write %s: got %s, want %s", mustCanonical(t, input), written, text)
 			}
 		case "Err":
@@ -172,11 +169,11 @@ func TestJSONLinesSuite(t *testing.T) {
 			name := fmt.Sprintf("%s (%s)", strconv.Quote(text), how)
 			switch c.tag {
 			case "Ok":
-				want := c.value(t, "output").(Array)
+				want := c.value(t, "output").(Array).Items()
 				if err != nil {
 					t.Errorf("%s: %v", name, err)
 				} else if !slices.EqualFunc(got, want, Equals) {
-					t.Errorf("%s: got %s", name, mustCanonical(t, Array(got)))
+					t.Errorf("%s: got %s", name, mustCanonical(t, mkArray(got)))
 				}
 			case "Err":
 				c.checkErr(t, name, err)
@@ -211,19 +208,12 @@ func TestValidSuiteJSONLines(t *testing.T) {
 			if !Equals(got[i], values[i]) {
 				t.Errorf("%s: value %d differs", name, i)
 			}
-			written, err := ToHausJSON(values[i])
-			if err != nil {
-				t.Errorf("%s: write value %d: %v", name, i, err)
-			} else if !sameJSON(t, written, lines[i]) {
+			if written := ToHausJSON(values[i]); !sameJSON(t, written, lines[i]) {
 				t.Errorf("%s: value %d written as %s", name, i, written)
 			}
 			n++
 		}
-		all, err := ToHausJSONLines(values)
-		if err != nil {
-			t.Fatal(err)
-		}
-		again, err := FromHausJSONLines(all)
+		again, err := FromHausJSONLines(ToHausJSONLines(values))
 		if err != nil || len(again) != len(values) {
 			t.Errorf("%s: JSON Lines round trip: %v", name, err)
 		}

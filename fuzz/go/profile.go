@@ -1,17 +1,14 @@
 package main
 
 // The profile fuzzer (`profiles.ts`): lines `TYPE HEX` (a value's haus text
-// as hex UTF-8). The value is decoded with the type of its package's schema
-// (extensions/money, extensions/geo, extensions/uuid) and the codecs of the
-// official profile (ext/money's Iso and IsoCurrency, ext/geo's Wgs84 and
-// Wgs84BBox, ext/uuid's Rfc9562), and what
-// was decoded is encoded again: `ok <canonical form>`, or
-// `err <place> <code> <reason>`. Encoding what was decoded must work, so an
-// encoding error is `crash …`.
+// as hex UTF-8). The value is decoded with the type of its official package
+// (@haus-fmt/money, @haus-fmt/geo, @haus-fmt/uuid), built into package
+// schema with its rule, and the codecs of ext/money (Iso, IsoCurrency),
+// ext/geo (Wgs84, Wgs84BBox) and ext/uuid (Rfc9562), and what was decoded is
+// encoded again: `ok <canonical form>`, or `err <place> <code> <reason>`.
+// Encoding what was decoded must work, so an encoding error is `crash …`.
 
 import (
-	"fmt"
-	"path/filepath"
 	"strings"
 
 	haus "github.com/betalyra/haus-fmt/go"
@@ -21,30 +18,21 @@ import (
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-// profiled is a type of a package's schema with its profile's codecs.
-type profiled struct {
-	ty   schema.Type
-	opts schema.DecodeOptions
-}
-
-// profileTypes loads each package's schema with its profile's codecs.
-func profileTypes() (map[string]profiled, error) {
-	out := map[string]profiled{}
+// profileTypes compiles each official package's types with its codecs.
+func profileTypes() (map[string]schema.Type, error) {
+	out := map[string]schema.Type{}
 	packages := []struct {
-		dir    string
+		name   string
 		types  []string
 		codecs []schema.Codec
 	}{
-		{"money", []string{"Money", "Currency"}, []schema.Codec{money.Iso, money.IsoCurrency}},
-		{"geo", []string{"LatLng", "BBox"}, []schema.Codec{geo.Wgs84, geo.Wgs84BBox}},
-		{"uuid", []string{"Uuid"}, []schema.Codec{uuid.Rfc9562}},
+		{"@haus-fmt/money", []string{"Money", "Currency"}, []schema.Codec{money.Iso, money.IsoCurrency}},
+		{"@haus-fmt/geo", []string{"LatLng", "BBox"}, []schema.Codec{geo.Wgs84, geo.Wgs84BBox}},
+		{"@haus-fmt/uuid", []string{"Uuid"}, []schema.Codec{uuid.Rfc9562}},
 	}
 	for _, p := range packages {
-		s, err := schema.Load(filepath.Join(root, "extensions", p.dir, "schema.haus"), schema.Options{})
-		if err != nil {
-			return nil, err
-		}
-		codecs, err := schema.NewCodecs(p.codecs...)
+		text := "import " + p.name + "@1 (" + strings.Join(p.types, ", ") + ")"
+		s, err := schema.Parse([]byte(text), schema.WithCodec(p.codecs...))
 		if err != nil {
 			return nil, err
 		}
@@ -53,7 +41,7 @@ func profileTypes() (map[string]profiled, error) {
 			if err != nil {
 				return nil, err
 			}
-			out[name] = profiled{ty, schema.DecodeOptions{Codecs: codecs}}
+			out[name] = ty
 		}
 	}
 	return out, nil
@@ -74,24 +62,21 @@ func profileLines() (func(string) string, error) {
 		if bad != "" {
 			return bad
 		}
-		return roundtrip(t.ty, v, t.opts)
+		return roundtrip(t, v)
 	}, nil
 }
 
-// roundtrip decodes v with the type and encodes what it decoded:
-// `ok <canonical form>`, `err …`, or `crash …` if encoding fails.
-func roundtrip(t schema.Type, v haus.Value, opts schema.DecodeOptions) string {
-	decoded, err := t.DecodeWith(v, opts)
+// roundtrip decodes v with the type and encodes what it decoded, its
+// secrets revealed: `ok <canonical form>`, `err …`, or `crash …` if
+// encoding fails.
+func roundtrip(t schema.Type, v haus.Value) string {
+	decoded, err := t.Decode(v)
 	if err != nil {
 		return placed(err)
 	}
-	encoded, err := t.EncodeWith(decoded, opts)
+	encoded, err := t.Encode(decoded.Reveal(), schema.RevealSecrets())
 	if err != nil {
 		return "crash encoding failed: " + err.Error()
 	}
-	c, err := haus.Canonical(encoded)
-	if err != nil {
-		return fmt.Sprintf("crash no canonical form: %v", err)
-	}
-	return "ok " + c
+	return "ok " + haus.Canonical(encoded)
 }

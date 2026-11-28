@@ -2,7 +2,7 @@
 
 **A data format for humans: friendly to write, pleasant to read, and at home in your code.**
 
-> **Highly experimental.** This module has the parser, the formatter, the stream reader, the canonical form and hashing, the three JSON mappings, schemas and checks (package `schema`), and the codecs of the official extensions (`ext/money`, `ext/geo`).
+> **Highly experimental.** This module has the parser, the formatter, the stream reader, the canonical form and hashing, the three JSON mappings, schemas, packages, rules and checks (package `schema`, with the official packages built in), and codecs onto Go types for the official packages (`ext/money`, `ext/geo`, `ext/uuid`).
 
 ```sh
 go get github.com/betalyra/haus-fmt/go
@@ -19,8 +19,9 @@ if err != nil {
 }
 order := v.(haus.Record)
 if s, ok := order.Get("status"); ok {
-	if st, ok := s.(haus.Variant); ok && st.Tag.String() == "Shipped" {
-		tracking, _ := st.Args[0].(haus.Record).Get("tracking")
+	if st, ok := s.(haus.Variant); ok && st.Tag().String() == "Shipped" {
+		payload, _ := st.Payload() // the record of Shipped { … }
+		tracking, _ := payload.Get("tracking")
 		fmt.Println("shipped:", tracking) // DE-4711
 	}
 }
@@ -33,14 +34,14 @@ values, err := haus.ParseAll([]byte("Log { a: 1 },\nHeartbeat,\n")) // a stream:
 
 Values are `haus.Number`, `haus.String`, `haus.Bytes`, `haus.Array`, `haus.Record` and `haus.Variant`, the six kinds of spec §1, behind the sealed interface `haus.Value`; use a type switch to tell them apart. A `Number` keeps its normalized literal (`0xFF` is `255`, `1E+05` is `1e5`, `19.90` stays `19.90`); `BigInt` gives an integer as a `*big.Int`, and converting to a float is up to you. A `Record` keeps its fields in source order, with `Get`, `Len`, `All` and `Fields`. `haus.Equals` is equality as in spec §2: field order doesn't matter, `1.0` and `1` differ, and `Tag { … }` equals `Tag({ … })`.
 
-Values built in code are checked when they are built (spec §11), for validity only, never against a limit: `haus.ParseNumber("0xFF")` gives `255` and fails only for text that isn't a number literal (`invalid-number`), however long it is; `haus.NewRecord` rejects a key twice (`duplicate-key`) or a key that isn't UTF-8 (`cannot-encode`); and a variant's tag is a `haus.Tag`, made by `haus.NewTag(name)` (`invalid-tag` unless it matches `[A-Z][A-Za-z0-9_]*`) or `haus.MustTag("Some")` for tags known when the program is written:
+A `Value` is always a valid haus value within the limits of spec §7: building one is the only step that can fail. The readers build valid values as they read (a parsed value is exempt from the node limit, as it was read within the limits); the constructors (`haus.NewString`, `haus.NewBytes`, `haus.ParseNumber`, `haus.NewTag`, `haus.NewArray`, `haus.NewRecord`, `haus.NewVariant`) check what they are given against every limit and fail with the code of the mistake: `invalid-number` for text that isn't a number literal, `duplicate-key` for a key twice, `invalid-tag` unless a tag matches `[A-Z][A-Za-z0-9_]*`, `nesting-too-deep` and `too-many-nodes`, and so on. `haus.MustTag("Some")` and `haus.Must` are for values known when the program is written:
 
 ```go
-some := haus.Variant{Tag: haus.MustTag("Some"), Args: []haus.Value{haus.NumberFromInt(1)}}
-if some.Tag == haus.MustTag("Some") { /* tags compare by name; some.Tag.String() is "Some" */ }
+some := haus.Must(haus.NewVariant(haus.MustTag("Some"), haus.NumberFromInt(1)))
+if some.Tag() == haus.MustTag("Some") { /* tags compare by name; some.Tag().String() is "Some" */ }
 ```
 
-So a variant with an invalid tag can't be built. Go still lets code build a few things past the constructors: a nil `Value`, a `Variant` with the zero `Tag`, a `haus.String` that isn't UTF-8, an array that contains itself. Writers and the canonical form reject those (`cannot-encode`, `cyclic-value`).
+Values don't change: their fields are unexported, constructors copy what they are given and accessors give copies or iterators, so a value can't be changed after it is built or contain itself; a changed value is a new one built from the parts. So writing a value (`FormatValue`, `ToHausJSON`), its canonical form, hash, equality and order (`Canonical`, `Hash`, `Equals`, `Compare`) never fail. The zero values are values (`0`, `""`, `x""`, `[]`, `{}`) but for the zero `Variant`, which has no tag: like a nil `Value`, it is no haus value, constructors reject it inside the values they build (`cannot-encode`), and the functions of the package panic when given one.
 
 ## Errors
 
@@ -97,11 +98,11 @@ s, _ := haus.Canonical(v) // Order{id:255,total:19.90,"x-y":1e5}
 h, _ := haus.Hash(v)      // SHA-256 of the canonical form, 64 hex digits
 ```
 
-`haus.HashAll(values)` hashes a whole file; the items of a stream are hashed one by one with `haus.Hash`. `haus.Compare` orders values by their canonical forms (and returns an error as `Canonical` does). The canonical form and hashing apply only the node limit (spec §12; `haus.CanonicalWith`, `haus.HashWith` and `haus.HashAllWith` take `Limits` for it): a value deeper or longer than a writer's limits still has a canonical form, at any depth (they don't use the call stack for nesting, and neither do `haus.Equals` and `haus.Compare`). The hash is unkeyed: don't publish the hash of a document with private content (spec §9).
+`haus.HashAll(values)` hashes a whole file; the items of a stream are hashed one by one with `haus.Hash`. `haus.Compare` orders values by their canonical forms. None of them can fail, and none uses the call stack for nesting. The hash is unkeyed: don't publish the hash of a document with private content (spec §9).
 
 ## Goroutines
 
-Parsing, writing, formatting, `Canonical`, `Hash` and `Equals` keep their state in the call (pooled parsers and buffers are taken for one call), and a `*schema.Schema`, its `Type`s and `*Codecs` don't change once built, so goroutines can share them; the tests check this under `-race`. A `StreamReader` belongs to one stream, and an `Explicit` is built before the loads that use it.
+Parsing, writing, formatting, `Canonical`, `Hash` and `Equals` keep their state in the call (pooled parsers and buffers are taken for one call), and values, `Sources`, `Package`s, a compiled `*schema.Schema`, its `Type`s and codecs don't change once built, so goroutines can share them; the tests check this under `-race`. A `StreamReader` belongs to one stream.
 
 ## Schemas
 
@@ -110,8 +111,9 @@ Package `schema` reads schema files (`.schema.haus`, spec §14) with their impor
 ```go
 import "github.com/betalyra/haus-fmt/go/schema"
 
-packages, err := schema.NewExplicit().Folder("schemas") // the packages in schemas/, each a directory
-s, err := schema.Load("order.schema.haus", schema.Options{Packages: packages})
+sources, err := schema.ReadSources("order.schema.haus") // the file and the files it imports
+acme, err := schema.ReadPackage("schemas/acme")           // a package's directory
+s, err := schema.Compile(sources, schema.WithPackage(acme)) // reads no file
 if err != nil {
 	log.Fatal(err) // order.schema.haus:3:12: unknown type Strin [unknown-type]
 }
@@ -124,18 +126,21 @@ if errors.As(err, &e) {
 }
 ```
 
-`Decode` gives the value an encoder writes back: integers in decimal (`-0` as `0`), floats in their one spelling (`0.10` as a `Float64` is `0.1`), the fields an open record doesn't list left out, and everything else as it was (sharing memory with the input). Errors have the code and the path of the failing value; an error inside a `Secret` is `invalid-secret`, at the secret, with nothing of its value. The value of a `Secret` type comes back hidden in a `haus.Secret` (kind `KindSecret`): it prints, formats, logs and marshals with `encoding/json` as `<redacted>`, `Reveal` gives it out, and the writers that don't apply its schema (`FormatValue`, `ToHausJSON`, `Canonical`, `Hash`) refuse it with `cannot-encode`; `Encode`, `Type.Format` and `Type.ToJSON` write it in full, so decoding and encoding again keeps it. `Encode` checks a value built in code against the type and also reports values that contain themselves (`cyclic-value`). `DecodeAll` and `DecodeStream` decode a file or a stream with a `Stream` definition; paths then start with the value's index, `$[3].total`.
+`Decode` gives the value an encoder writes back: integers in decimal (`-0` as `0`), floats in their one spelling (`0.10` as a `Float64` is `0.1`), the fields an open record doesn't list left out, and everything else as it was (sharing memory with the input). Errors have the code and the path of the failing value; an error inside a `Secret` is `invalid-secret`, at the secret, with nothing of its value. A secret is not a value: decoding gives a `schema.Decoded`, which prints, formats, logs and marshals with `encoding/json` each secret in it as `<redacted>`; `Value()` gives the `haus.Value` when it holds no secret, `Secrets()` their places, and `Reveal()` the value with its secrets. Encoding (`Encode`, `Type.Format`, `Type.ToJSON`) refuses a value of a `Secret` type with `cannot-encode`, at the secret, unless it is given `schema.RevealSecrets()`: a program that saves a document with a secret in it again sets it. `DecodeAll` and `DecodeStream` decode a file or a stream with a `Stream` definition; paths then start with the value's index, `$[3].total`.
 
 `Type.Parse` reads text and decodes it, as `haus.Parse` and `Decode` do, without checking again what the parser checked; `Type.Format` encodes a value and writes it, the text and errors of `Encode` and `haus.FormatValue`, in one pass in the compact and minimised layouts (it writes the value as it checks it, without building the encoded value):
 
 ```go
 decoded, err := order.Parse([]byte(`{ id: 0x10, total: 19.90 }`))
-text, err := order.Format(decoded, haus.FormatOptions{Layout: haus.Minimised}) // {id:16,total:19.90}
+v, _ := decoded.Value() // ok: an order holds no secret
+text, err := order.Format(v, haus.FormatOptions{Layout: haus.Minimised}) // {id:16,total:19.90}
 ```
 
-Every rule of spec §14 and §13.3 is checked when a schema loads: names, arities, spreads, guarded and non-growing recursion, attributes, imports. `std/time` is built in (`schema.CheckTime` is its profile). Packages are found by a `Locator`: `schema.NewExplicit().Package(dir)` and `.Folder(dir)` (packages given explicitly, on disk), `.PackageFS(fsys, dir)` and `.FolderFS(fsys, dir)` (the same in an `fs.FS`, such as the schema package a Go module embeds with `//go:embed`), or two locators with `schema.Or`. This binding doesn't look in `node_modules`: only implementations of the npm ecosystem do (spec §13.3), and a Go build declares its dependencies in `go.mod`. Relative imports stay inside the build's root (`Options.Root`, by default the real directory of the file `Load` starts from, a relative one relative to that directory; `..` names above it are `import-outside-root`, before anything is looked at), and messages show paths relative to it. The entry file and the root are resolved to real paths once; a relative import follows no symbolic link: each name of its path must be listed by its directory with that spelling and must not be a link (`import-not-found`, without saying where it points), and a file in a package's directory, looked for up to the root, is `package-path` (a directory there that can't be listed is `import-not-found`). Every file is a regular file, opened without following a link at its last name and without blocking (`O_NOFOLLOW | O_NONBLOCK` on Unix, `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and checked on the opened file; names are spelled as their directories list them; each file is read once, within the limits of spec §13.3 (64 KiB manifests, 1 MiB schema files, 256 files, 4096 entries per folder). A file tree follows no links. `schema.Parse` reads a schema from text; it imports std/time and packages, but no files.
+Every rule of spec §14 and §13.3 is checked when a schema is compiled: names, arities, spreads, guarded and non-growing recursion, attributes, imports. `std/time` is built in (`schema.CheckTime` is its rule), and so are the official packages `@haus-fmt/money`, `@haus-fmt/geo` and `@haus-fmt/uuid` (`schema.Official(name)`), which can't be replaced: a package given with one of their names must be the built-in one (`duplicate-package`). Reading is apart from compiling (spec/packages.md §2): `schema.ReadSources(file, opts…)` reads a schema file and the files its relative imports reach, `schema.ReadPackage(dir)` and `schema.ReadPackages(folder)` read packages (`ReadPackageFS` and `ReadPackagesFS` the same in an `fs.FS`, such as the schema package a Go module embeds with `//go:embed`), and `schema.NewSources(entry, files)` and `schema.NewPackage(manifest, schema)` make the same from plain data. `schema.Compile(sources, opts…)` reads no file, and nothing is ever looked for: every package that isn't official is given with `schema.WithPackage`. A package given by its directory or as a value wins over one of the same name found in a folder. `schema.Load(file, opts…)` is reading and compiling in one call. Relative imports stay inside the build's root (`schema.Root(dir)`, by default the real directory of the file `ReadSources` starts from, a relative one relative to that directory; `..` names above it are `import-outside-root`, before anything is looked at), and messages show paths relative to it. The entry file and the root are resolved to real paths once; a relative import follows no symbolic link: each name of its path must be listed by its directory with that spelling and must not be a link (`import-not-found`, without saying where it points), and a file in a package's directory, looked for up to the root, is `package-path` (a directory there that can't be listed is `import-not-found`). Every file is a regular file, opened without following a link at its last name and without blocking (`O_NOFOLLOW | O_NONBLOCK` on Unix, `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and checked on the opened file; names are spelled as their directories list them; each file is read once, within the limits of spec §13.3 (64 KiB manifests, 1 MiB schema files, 256 files, 4096 entries per folder). A file tree follows no links. `schema.Parse` compiles a schema from text; it imports std/time and packages, but no files.
 
-Codecs (`schema.Codec`, spec §13.4) choose host types for named types by their id; with the `Value` API they run after the schema and may reject more values (`DecodeOptions{Codecs: …}`), and `schema.DecodeAs` gives the host value. A codec can be for any named type without arguments: of your files, of a package, of std/time (`std/time#Instant`) or of the prelude (`prelude#Decimal`, which then applies to every `Decimal`, in packages' types too), also the type a value is decoded as. `NewCodecs` rejects two codecs for one id. An outer codec gets the value the schema decoded for a part with a codec of its own, so a looser codec for `Currency` doesn't make a `Money` pass `money.Iso`. A codec's error when encoding (`schema.EncodeFrom`) is `cannot-encode`, at `$`. `schema.InstantTime` is an opt-in codec from `Instant` to `time.Time`, which keeps the instant and its offset but not the spelling. `schema.Secret[T]` holds a value that prints, formats, logs and marshals as `<redacted>`, until `Reveal`.
+**Rules.** A package's manifest may give its types rules (`rules: { "Id": "ulid" }`, spec/packages.md §4). A rule is checked on by default, on the value the schema decoded, normalised and without codecs (an inner type's codec never changes what an outer type's rule sees), the same value in a check as when decoding, and before the type's codec. A rejection is `codec-rejected` at the type's place (`cannot-encode` when encoding), and the error's `Rule` (a `*haus.RuleRef`, also on a check's `Issue`) names the type's id and the rule. The official packages' rules are built in. For any other package, a compile fails with `missing-codec` when the schema reaches a type whose rule the program has no implementation of: supply one with `pkg.WithRule("Id", rule)` (a `schema.Rule`, `func(haus.Value) error`, whose message is the reason), or take the package with `pkg.ShapeOnly()`, which checks its values for their shape only (official packages too).
+
+**Codecs** (`schema.Codec`, spec §13.4) choose host types for named types by their id, given to the compile with `schema.WithCodec`. They run after the type's schema and its package's rule, and may reject more values, never fewer; `schema.Decode[T](t, text)` and `schema.DecodeAs[T](t, v)` give the host value of the type's codec, `schema.EncodeFrom(t, x)` encodes one. A codec can be for any named type without arguments: of your files, of a package, of std/time (`std/time#Instant`) or of the prelude (`prelude#Decimal`, which then applies to every `Decimal`, in packages' types too), also the type a value is decoded as. Two codecs for one id, or one for a type that can't have one (a generic type, a `Stream` definition), are a mistake of the configuration, which `Compile` returns as an error without a code; a codec whose id no type has is the warning `unused-codec` of `Schema.Warnings`. A codec's error when encoding (`schema.EncodeFrom`) is `cannot-encode`, at `$`. `schema.InstantTime` is an opt-in codec from `Instant` to `time.Time`, which keeps the instant and its offset but not the spelling. `schema.Secret[T]` holds a value that prints, formats, logs and marshals as `<redacted>`, until `Reveal`.
 
 ## JSON
 
@@ -157,7 +162,7 @@ j, err := order.ToJSON(v)     // {"id":"7",…,"total":{"_tag":"Money","values":
 d, err := order.FromJSON(j)   // the decoded value, as order.Decode gives it
 ```
 
-`Int`, `Int64`, `UInt64` and `Decimal` are strings, bytes base64, the prelude's `Maybe` is `null` or the value where that is unambiguous (tagged otherwise), a closed enum is its tag as a string, and other variants are objects with `"_tag"`. Reading applies the rules of decoding (open records ignore members, unknown tags of open variants are unknown values) and the codecs of `DecodeOptions`. `Type.ToJSONLines`, `FromJSONLines` and `ReadJSONLines` do the same for JSON Lines. A record case with a field named `_tag` or `_args` has no JSON form: converters fail on its values (`no-json-form`), and `Schema.Warnings` points at it when the schema loads.
+`Int`, `Int64`, `UInt64` and `Decimal` are strings, bytes base64, the prelude's `Maybe` is `null` or the value where that is unambiguous (tagged otherwise), a closed enum is its tag as a string, and other variants are objects with `"_tag"`. Reading applies the rules of decoding (open records ignore members, unknown tags of open variants are unknown values) and the packages' rules and codecs of the schema. `Type.ToJSONLines`, `FromJSONLines` and `ReadJSONLines` do the same for JSON Lines. A record case with a field named `_tag` or `_args` has no JSON form: converters fail on its values (`no-json-form`), and `Schema.Warnings` points at it when the schema loads.
 
 ## Checking data
 
@@ -175,14 +180,15 @@ The errors are those of spec §14, "Every error": each error once (a record miss
 
 ## The official extensions
 
-`github.com/betalyra/haus-fmt/go/ext/money`, `…/ext/geo` and `…/ext/uuid` hold the codecs of the profiles `@haus-fmt/money/iso` (`money.Iso`, `money.IsoCurrency`), `@haus-fmt/geo/wgs84` (`geo.Wgs84`, `geo.Wgs84BBox`) and `@haus-fmt/uuid/rfc9562` (`uuid.Rfc9562`, whose host type `uuid.UUID` is the checked text), tested against the profiles' vectors. The schemas themselves are given like any package's, with `schema.NewExplicit()`.
+The official packages are built into `schema`, with their rules (iso, wgs84, rfc9562), which are checked whatever codecs are set: `Money(44.40, Eur)` is `codec-rejected` with or without one. `github.com/betalyra/haus-fmt/go/ext/money`, `…/ext/geo` and `…/ext/uuid` hold codecs onto Go types: `money.Iso` and `money.IsoCurrency` (`money.Money`, `money.Currency`), `geo.Wgs84` and `geo.Wgs84BBox` (`geo.LatLng`, `geo.BBox`) and `uuid.Rfc9562` (whose host type `uuid.UUID` is the checked text), tested against the rules' vectors.
 
 ```go
-codecs, _ := schema.NewCodecs(money.Iso, geo.Wgs84)
-v, err := order.DecodeWith(value, schema.DecodeOptions{Codecs: codecs}) // $.total: … Eur is not a currency [codec-rejected]
+s, err := schema.Compile(sources, schema.WithCodec(money.Iso, geo.Wgs84))
+root, _ := s.Type("Root")
+_, err = root.Parse(text) // $.total[1]: … Eur is not a currency … [codec-rejected], with or without the codecs
 ```
 
-A package's rule is checked only where its codec is set. Codecs are given to each call, so ask for the warnings with them: `order.MissingCodecs(codecs)` (or `s.MissingCodecs(codecs)` for every type of the file) returns a `missing-codec` warning, like those of `Schema.Warnings`, for each type an official profile has a rule for (`@haus-fmt/money@1#Currency`, `@haus-fmt/geo@1#LatLng`, `@haus-fmt/geo@1#BBox`, `@haus-fmt/uuid@1#Uuid`, `schema.ProfiledTypes`) that the type reaches without a codec, so that its values are checked for their shape only (spec §13.4). A type reached only inside a type with a codec doesn't count: `money.Iso` covers the `Currency` of a `Money`. `s.UnusedCodecs(codecs)` returns an `unused-codec` warning for each codec whose id no type of the prelude, std/time, the schema's files or their packages has (a typo, or `@haus-fmt/money@2#Money` with a schema that imports major 1): such a codec never runs.
+`examples/order` writes codecs of its own onto these (cents, GeoJSON order) and one for the whole `Root`, decoded with `schema.Decode[Order]`.
 
 ## Examples
 

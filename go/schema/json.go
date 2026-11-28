@@ -17,8 +17,8 @@ import (
 // a JSON consumer expects, and read back with the type. Reading parses the
 // JSON as the import does (§16.1) and walks that value with the type, as
 // decoding walks haus values (§15), so that every rule of decoding, the
-// work budget and codecs apply alike; the result is the decoded value, the
-// one an encoder writes back.
+// work budget, packages' rules and codecs apply alike; the result is the
+// decoded value, the one an encoder writes back.
 
 var (
 	parseSchemaJSON      = hooks.ParseSchemaJSON.(func(string, haus.Limits, bool) (haus.Value, error))
@@ -30,27 +30,26 @@ var (
 )
 
 var (
-	noneValue haus.Value = haus.Variant{Tag: haus.MustTag("None")}
-	nanValue  haus.Value = haus.Variant{Tag: haus.MustTag("NaN")}
-	infValue  haus.Value = haus.Variant{Tag: haus.MustTag("Infinity")}
-	ninfValue haus.Value = haus.Variant{Tag: haus.MustTag("NegInfinity")}
+	noneValue haus.Value = variantOwned("None", nil)
+	nanValue  haus.Value = variantOwned("NaN", nil)
+	infValue  haus.Value = variantOwned("Infinity", nil)
+	ninfValue haus.Value = variantOwned("NegInfinity", nil)
 )
 
 // ── the API ──────────────────────────────────────────────────
 
 // ToJSON writes v as the type's schema-based JSON (spec §16.3), on one line
 // without spaces. v is checked and encoded as [Type.Encode] does first, so
-// it can be a value built in code; what an open record doesn't list is left
-// out. A value of a record case with a field named _tag or _args has no
-// schema-based form (no-json-form).
-func (t Type) ToJSON(v haus.Value) ([]byte, error) {
-	return t.AppendJSON(nil, v, DecodeOptions{})
+// a secret is written only with [RevealSecrets]; what an open record
+// doesn't list is left out. A value of a record case with a field named
+// _tag or _args has no schema-based form (no-json-form).
+func (t Type) ToJSON(v haus.Value, opts ...ValueOption) ([]byte, error) {
+	return t.AppendJSON(nil, v, opts...)
 }
 
-// AppendJSON appends the schema-based JSON of v to dst, with options (see
-// [Type.ToJSON]).
-func (t Type) AppendJSON(dst []byte, v haus.Value, opts DecodeOptions) ([]byte, error) {
-	out, err := t.run(v, opts, true, nil)
+// AppendJSON appends the schema-based JSON of v to dst (see [Type.ToJSON]).
+func (t Type) AppendJSON(dst []byte, v haus.Value, opts ...ValueOption) ([]byte, error) {
+	out, err := t.run(v, valueOptionsOf(opts), true, nil)
 	if err != nil {
 		return dst, err
 	}
@@ -61,52 +60,49 @@ func (t Type) AppendJSON(dst []byte, v haus.Value, opts DecodeOptions) ([]byte, 
 	return jw.b, nil
 }
 
-// FromJSON reads the type's schema-based JSON (spec §16.3) with the default
-// limits, and returns the decoded value: what [Type.Decode] gives for the
-// haus value the JSON stands for. The rules of decoding apply (§15): open
-// records ignore members they don't list, a tag an open variant doesn't
-// list reads as an unknown value. Errors in the JSON text have its
-// position; errors in the value have the path of the JSON member, such as
-// $.items[2].price.
-func (t Type) FromJSON(data []byte) (haus.Value, error) {
-	return t.FromJSONWith(data, DecodeOptions{})
-}
-
-// FromJSONWith is [Type.FromJSON] with options. The limits apply to the
-// value read (spec §16, "Limits"); the JSON nesting is limited to 4·d+1
-// for the depth limit d.
-func (t Type) FromJSONWith(data []byte, opts DecodeOptions) (haus.Value, error) {
-	lim, err := resolveLimits(opts.Limits)
+// FromJSON reads the type's schema-based JSON (spec §16.3), and returns the
+// decoded value: what [Type.Decode] gives for the haus value the JSON stands
+// for. The rules of decoding apply (§15): open records ignore members they
+// don't list, a tag an open variant doesn't list reads as an unknown value.
+// Errors in the JSON text have its position; errors in the value have the
+// path of the JSON member, such as $.items[2].price. The limits
+// ([WithLimits]) apply to the value read (spec §16, "Limits"); the JSON
+// nesting is limited to 4·d+1 for the depth limit d.
+func (t Type) FromJSON(data []byte, opts ...ValueOption) (Decoded, error) {
+	lim, err := resolveLimits(valueOptionsOf(opts).limits)
 	if err != nil {
-		return nil, err
+		return Decoded{}, err
 	}
-	return t.fromJSON(string(data), lim, opts, true, nil)
+	return t.fromJSON(string(data), lim, true, nil)
 }
 
-func (t Type) fromJSON(text string, lim haus.Limits, opts DecodeOptions, skipBOM bool, prefix []step) (haus.Value, error) {
+func (t Type) fromJSON(text string, lim haus.Limits, skipBOM bool, prefix []step) (Decoded, error) {
 	if t.t == nil {
-		return nil, newError(haus.CodeUnknownType, "a zero Type: get one with Schema.Type")
+		return Decoded{}, newError(haus.CodeUnknownType, "a zero Type: get one with Schema.Type")
 	}
 	j, err := parseSchemaJSON(text, lim, skipBOM)
 	if err != nil {
-		return nil, err
+		return Decoded{}, err
 	}
-	w := walker{lim: lim, reading: true, budget: budgetStart, root: j, codecs: opts.Codecs,
+	w := walker{lim: lim, reading: true, budget: budgetStart, root: j, codecs: t.codecs(),
 		path: make([]step, len(prefix), 16), prefix: len(prefix)}
 	copy(w.path, prefix)
 	out, _, err := w.value(j, t.t)
-	return out, err
+	if err != nil {
+		return Decoded{}, err
+	}
+	return Decoded{v: out, secrets: w.secrets}, nil
 }
 
 // ToJSONLines writes values as JSON Lines (spec §16, "Streams"): the
 // schema-based JSON of each, followed by a line feed. For a Stream
 // definition each value is one of the stream. An error's path starts with
 // the value's index, $[3].total.
-func (t Type) ToJSONLines(values []haus.Value) ([]byte, error) {
+func (t Type) ToJSONLines(values []haus.Value, opts ...ValueOption) ([]byte, error) {
 	var out []byte
 	for i, v := range values {
 		var err error
-		if out, err = t.AppendJSON(out, v, DecodeOptions{}); err != nil {
+		if out, err = t.AppendJSON(out, v, opts...); err != nil {
 			return nil, atIndex(err, i)
 		}
 		out = append(out, '\n')
@@ -116,9 +112,9 @@ func (t Type) ToJSONLines(values []haus.Value) ([]byte, error) {
 
 // FromJSONLines reads a whole text of JSON Lines with the type (see
 // [Type.ReadJSONLines]): every value, or the first error.
-func (t Type) FromJSONLines(data []byte) ([]haus.Value, error) {
-	var out []haus.Value
-	for v, err := range t.readJSONLines(bytes.NewReader(data), DecodeOptions{}) {
+func (t Type) FromJSONLines(data []byte, opts ...ValueOption) ([]Decoded, error) {
+	var out []Decoded
+	for v, err := range t.ReadJSONLines(bytes.NewReader(data), opts...) {
 		if err != nil {
 			return nil, err
 		}
@@ -130,21 +126,28 @@ func (t Type) FromJSONLines(data []byte) ([]haus.Value, error) {
 // ReadJSONLines reads JSON Lines from r (spec §16, "Streams"), each line
 // the schema-based JSON of a value of the type (of a stream's value, for a
 // Stream definition). It holds one line at a time; JSON Lines has no value
-// limit (spec §7), the limits of a JSON value apply. Errors in a line's text have the line's number; errors in a value have a path that
-// starts with its index, $[3].total. The iteration stops after the first
-// error.
-func (t Type) ReadJSONLines(r io.Reader, opts DecodeOptions) iter.Seq2[haus.Value, error] {
-	return t.readJSONLines(r, opts)
-}
-
-func (t Type) readJSONLines(r io.Reader, opts DecodeOptions) iter.Seq2[haus.Value, error] {
-	lim, err := resolveLimits(opts.Limits)
+// limit (spec §7), the limits of a JSON value apply. Errors in a line's
+// text have the line's number; errors in a value have a path that starts
+// with its index, $[3].total. The iteration stops after the first error.
+func (t Type) ReadJSONLines(r io.Reader, opts ...ValueOption) iter.Seq2[Decoded, error] {
+	lim, err := resolveLimits(valueOptionsOf(opts).limits)
 	if err != nil {
-		return func(yield func(haus.Value, error) bool) { yield(nil, err) }
+		return func(yield func(Decoded, error) bool) { yield(Decoded{}, err) }
 	}
-	return jsonLines(r, func(line string, i int) (haus.Value, error) {
-		return t.fromJSON(line, lim, opts, i == 0, nil)
-	})
+	return func(yield func(Decoded, error) bool) {
+		// The lines are read as values that hold the decoded ones; secrets
+		// are carried beside them.
+		var last Decoded
+		for _, err := range jsonLines(r, func(line string, i int) (haus.Value, error) {
+			d, err := t.fromJSON(line, lim, i == 0, nil)
+			last = d
+			return d.v, err
+		}) {
+			if !yield(last, err) || err != nil {
+				return
+			}
+		}
+	}
 }
 
 // atIndex puts the index of a stream's value before an error's path.
@@ -167,7 +170,7 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 	switch rt.kind {
 	case kString:
 		if s, ok := j.(haus.String); ok {
-			return s, w.length(string(s), haus.CodeStringTooLong, "string")
+			return s, w.length(s.String(), haus.CodeStringTooLong, "string")
 		}
 		return w.jsonMismatch(j, t, "a string")
 	case kTime:
@@ -175,25 +178,25 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if !ok {
 			return w.jsonMismatch(j, t, "a string")
 		}
-		if err := CheckTime(rt.name, string(s)); err != nil {
+		if err := CheckTime(rt.name, s.String()); err != nil {
 			return nil, w.fail(haus.CodeInvalidTime, "%v", err)
 		}
-		return haus.Variant{Tag: haus.MustTag(rt.name), Args: []haus.Value{s}}, nil
+		return variantOwned(rt.name, []haus.Value{s}), nil
 	case kBytes:
 		s, ok := j.(haus.String)
 		if !ok {
 			return w.jsonMismatch(j, t, "a string in base64 with padding")
 		}
-		b, ok := fromBase64(string(s))
+		b, ok := fromBase64(s.String())
 		if !ok {
 			return nil, w.fail(haus.CodeInvalidBase64, "expected base64 with padding (RFC 4648 §4), found %s", describeJSON(j))
 		}
 		if 2*len(b) > w.lim.MaxStringLength {
 			return nil, w.fail(haus.CodeStringTooLong, "a byte string of %d bytes, more than the limit of %d characters", len(b), w.lim.MaxStringLength)
 		}
-		return haus.Bytes(b), nil
+		return bytesOf(b), nil
 	case kBool:
-		if x, ok := j.(haus.Variant); ok && (x.Tag.String() == "True" || x.Tag.String() == "False") {
+		if x, ok := j.(haus.Variant); ok && (x.Tag().String() == "True" || x.Tag().String() == "False") {
 			return j, nil
 		}
 		return w.jsonMismatch(j, t, "true or false")
@@ -205,7 +208,7 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		return w.jsonMismatch(j, t, "a number")
 	case kInt, kInt64, kUInt64:
 		if s, ok := j.(haus.String); ok {
-			return w.intString(string(s), rt.kind)
+			return w.intString(s.String(), rt.kind)
 		}
 		return w.jsonMismatch(j, t, "a string of a decimal integer")
 	case kFloat32, kFloat64:
@@ -214,7 +217,7 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 			out, _, err := w.float(j, x, rt.kind)
 			return out, err
 		case haus.String:
-			switch x {
+			switch x.String() {
 			case "NaN":
 				return nanValue, nil
 			case "Infinity":
@@ -226,7 +229,7 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		return w.jsonMismatch(j, t, `a number, "NaN", "Infinity" or "-Infinity"`)
 	case kDecimal:
 		if s, ok := j.(haus.String); ok {
-			return w.decimalString(string(s))
+			return w.decimalString(s.String())
 		}
 		return w.jsonMismatch(j, t, "a string of a number")
 	case kAny:
@@ -236,15 +239,15 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if !ok {
 			return w.jsonMismatch(j, t, "an array")
 		}
-		out := make(haus.Array, len(a))
-		for i, x := range a {
+		out := make([]haus.Value, a.Len())
+		for i, x := range a.All() {
 			y, _, err := w.child(step{index: i}, x, rt.elem)
 			if err != nil {
 				return nil, err
 			}
 			out[i] = y
 		}
-		return out, nil
+		return arrayOwned(out), nil
 	case kMap:
 		r, ok := j.(haus.Record)
 		if !ok {
@@ -359,7 +362,7 @@ func (w *walker) readMaybe(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		return haus.Variant{Tag: haus.MustTag("Some"), Args: []haus.Value{y}}, nil
+		return variantOwned("Some", []haus.Value{y}), nil
 	}
 	r, ok := j.(haus.Record)
 	if !ok {
@@ -384,7 +387,7 @@ func (w *walker) readMaybe(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		return haus.Variant{Tag: haus.MustTag("Some"), Args: []haus.Value{y}}, nil
+		return variantOwned("Some", []haus.Value{y}), nil
 	}
 	return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected None or Some", quote(tag))
 }
@@ -400,10 +403,10 @@ func (w *walker) tagMember(r haus.Record) (string, error) {
 	if !ok {
 		return "", w.fail(haus.CodeInvalidTag, "expected a tag in '_tag', found %s", describeJSON(j))
 	}
-	if !isTagName(string(s)) {
-		return "", w.fail(haus.CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found %s", quote(shortText(string(s))))
+	if !isTagName(s.String()) {
+		return "", w.fail(haus.CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found %s", quote(shortText(s.String())))
 	}
-	return string(s), nil
+	return s.String(), nil
 }
 
 // member returns the member name of an object with "_tag" (and no other).
@@ -481,17 +484,17 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 		if !ok {
 			return w.jsonMismatch(j, t, "a string")
 		}
-		if !isTagName(string(s)) {
-			return nil, w.fail(haus.CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*), one of %s, found %s", tags(vt), quote(shortText(string(s))))
+		if !isTagName(s.String()) {
+			return nil, w.fail(haus.CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*), one of %s, found %s", tags(vt), quote(shortText(s.String())))
 		}
-		c := vt.caseOf(string(s))
+		c := vt.caseOf(s.String())
 		if c == nil {
-			return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected %s", quote(string(s)), tags(vt))
+			return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected %s", quote(s.String()), tags(vt))
 		}
 		if err := w.tagLength(c.tag); err != nil {
 			return nil, err
 		}
-		return haus.Variant{Tag: haus.MustTag(c.tag)}, nil
+		return variantOwned(c.tag, nil), nil
 	}
 	r, ok := j.(haus.Record)
 	if !ok {
@@ -516,7 +519,7 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 		if err := w.onlyMembers(r, ""); err != nil {
 			return nil, err
 		}
-		return haus.Variant{Tag: haus.MustTag(c.tag)}, nil
+		return variantOwned(c.tag, nil), nil
 	case payloadRecord, payloadNamed:
 		if err := w.reserved(c); err != nil {
 			return nil, err
@@ -537,7 +540,7 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 		if err != nil {
 			return nil, err
 		}
-		return haus.Variant{Tag: haus.MustTag(c.tag), Args: []haus.Value{y}}, nil
+		return variantOwned(c.tag, []haus.Value{y}), nil
 	}
 	if len(c.items) == 1 {
 		x, err := w.member(r, "value", tag)
@@ -548,7 +551,7 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 		if err != nil {
 			return nil, err
 		}
-		return haus.Variant{Tag: haus.MustTag(c.tag), Args: []haus.Value{y}}, nil
+		return variantOwned(c.tag, []haus.Value{y}), nil
 	}
 	x, err := w.member(r, "values", tag)
 	if err != nil {
@@ -559,12 +562,12 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 	if !ok {
 		return nil, w.fail(haus.CodeWrongPayload, "%s takes %d arguments, as an array in \"values\"; found %s", tag, len(c.items), describeJSON(x))
 	}
-	if len(a) != len(c.items) {
-		return nil, w.fail(haus.CodeWrongPayload, "%s takes %d arguments, found %d", tag, len(c.items), len(a))
+	if a.Len() != len(c.items) {
+		return nil, w.fail(haus.CodeWrongPayload, "%s takes %d arguments, found %d", tag, len(c.items), a.Len())
 	}
 	w.path = append(w.path, step{key: "values", index: -1})
-	args := make([]haus.Value, len(a))
-	for i, x := range a {
+	args := make([]haus.Value, a.Len())
+	for i, x := range a.All() {
 		y, _, err := w.child(step{index: i}, x, c.items[i])
 		if err != nil {
 			return nil, err
@@ -572,7 +575,7 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 		args[i] = y
 	}
 	w.path = w.path[:len(w.path)-1]
-	return haus.Variant{Tag: haus.MustTag(c.tag), Args: args}, nil
+	return variantOwned(c.tag, args), nil
 }
 
 // unknownJSON reads a tag an open variant doesn't list (§16.3): the bare
@@ -586,7 +589,7 @@ func (w *walker) unknownJSON(tag string, r haus.Record) (haus.Value, error) {
 		return nil, err
 	}
 	if r.Len() == 1 {
-		return haus.Variant{Tag: haus.MustTag(tag)}, nil
+		return variantOwned(tag, nil), nil
 	}
 	if args, ok := r.Get("_args"); ok && r.Len() == 2 {
 		return selfDescribingArgs(tag, args, w.lim, w.depth, pathString(w.path))
@@ -601,7 +604,7 @@ func (w *walker) unknownJSON(tag string, r haus.Record) (haus.Value, error) {
 	if err := w.imported(payload, w.depth); err != nil {
 		return nil, err
 	}
-	return haus.Variant{Tag: haus.MustTag(tag), Args: []haus.Value{payload}}, nil
+	return variantOwned(tag, []haus.Value{payload}), nil
 }
 
 // imported checks a value the import gave (§16.1) against the limits: its
@@ -610,12 +613,12 @@ func (w *walker) unknownJSON(tag string, r haus.Record) (haus.Value, error) {
 func (w *walker) imported(v haus.Value, depth int) error {
 	switch v := v.(type) {
 	case haus.String:
-		return w.length(string(v), haus.CodeStringTooLong, "string")
+		return w.length(v.String(), haus.CodeStringTooLong, "string")
 	case haus.Array:
-		if len(v) > 0 && depth >= w.lim.MaxDepth {
+		if v.Len() > 0 && depth >= w.lim.MaxDepth {
 			return w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
 		}
-		for i, x := range v {
+		for i, x := range v.All() {
 			w.path = append(w.path, step{index: i})
 			if err := w.imported(x, depth+1); err != nil {
 				return err
@@ -678,7 +681,7 @@ func reservedField(c *caseType) string {
 
 func isNull(j haus.Value) bool {
 	x, ok := j.(haus.Variant)
-	return ok && x.Tag.String() == "None"
+	return ok && x.Tag().String() == "None"
 }
 
 func isTagName(s string) bool {
@@ -802,7 +805,7 @@ func shortText(s string) string {
 func describeJSON(j haus.Value) string {
 	switch j := j.(type) {
 	case haus.String:
-		return "the string " + quote(shortText(string(j)))
+		return "the string " + quote(shortText(j.String()))
 	case haus.Number:
 		return "the number " + short(j.String())
 	case haus.Array:
@@ -813,7 +816,7 @@ func describeJSON(j haus.Value) string {
 		}
 		return "an object"
 	case haus.Variant:
-		switch j.Tag.String() {
+		switch j.Tag().String() {
 		case "True":
 			return "true"
 		case "False":
@@ -826,7 +829,7 @@ func describeJSON(j haus.Value) string {
 
 // ── writing ──────────────────────────────────────────────────
 
-// jsonWriter writes a decoded value with its type.
+// jsonWriter writes an encoded value with its type.
 type jsonWriter struct {
 	b    []byte
 	path []step
@@ -842,32 +845,32 @@ func (jw *jsonWriter) quoted(s string) {
 	jw.b = append(jw.b, '"')
 }
 
-// value writes v, which the type t decoded (or encoded).
+// value writes v, which the type t encoded.
 func (jw *jsonWriter) value(v haus.Value, t *typ) error {
 	rt := resolve(t)
 	switch rt.kind {
 	case kString:
 		if s, ok := v.(haus.String); ok {
-			jw.b = appendJSONString(jw.b, string(s))
+			jw.b = appendJSONString(jw.b, s.String())
 			return nil
 		}
 	case kTime:
-		if x, ok := v.(haus.Variant); ok && len(x.Args) == 1 {
-			if s, ok := x.Args[0].(haus.String); ok {
-				jw.b = appendJSONString(jw.b, string(s))
+		if x, ok := v.(haus.Variant); ok && x.Len() == 1 {
+			if s, ok := x.Arg(0).(haus.String); ok {
+				jw.b = appendJSONString(jw.b, s.String())
 				return nil
 			}
 		}
 	case kBytes:
 		if b, ok := v.(haus.Bytes); ok {
 			jw.b = append(jw.b, '"')
-			jw.b = base64.StdEncoding.AppendEncode(jw.b, b)
+			jw.b = base64.StdEncoding.AppendEncode(jw.b, b.Bytes())
 			jw.b = append(jw.b, '"')
 			return nil
 		}
 	case kBool:
 		if x, ok := v.(haus.Variant); ok {
-			if x.Tag.String() == "True" {
+			if x.Tag().String() == "True" {
 				jw.b = append(jw.b, "true"...)
 			} else {
 				jw.b = append(jw.b, "false"...)
@@ -890,7 +893,7 @@ func (jw *jsonWriter) value(v haus.Value, t *typ) error {
 			jw.b = append(jw.b, x.String()...)
 			return nil
 		case haus.Variant:
-			switch x.Tag.String() {
+			switch x.Tag().String() {
 			case "NaN":
 				jw.quoted("NaN")
 			case "Infinity":
@@ -906,7 +909,7 @@ func (jw *jsonWriter) value(v haus.Value, t *typ) error {
 	case kArray:
 		if a, ok := v.(haus.Array); ok {
 			jw.b = append(jw.b, '[')
-			for i, x := range a {
+			for i, x := range a.All() {
 				if i > 0 {
 					jw.b = append(jw.b, ',')
 				}
@@ -934,9 +937,7 @@ func (jw *jsonWriter) value(v haus.Value, t *typ) error {
 	case kMaybe:
 		return jw.maybe(v, rt)
 	case kSecret:
-		if s, ok := v.(haus.Secret); ok {
-			v = s.Reveal()
-		}
+		// Encoding refused it unless the secrets are revealed.
 		return jw.value(v, rt.elem)
 	case kRecord:
 		if r, ok := v.(haus.Record); ok {
@@ -987,25 +988,25 @@ func (jw *jsonWriter) fields(first *bool, r haus.Record, rt *recordType) error {
 
 func (jw *jsonWriter) maybe(v haus.Value, rt *typ) error {
 	x, ok := v.(haus.Variant)
-	if !ok || x.Tag.String() != "None" && len(x.Args) != 1 {
+	if !ok || x.Tag().String() != "None" && x.Len() != 1 {
 		return jw.fail(haus.CodeCannotEncode, "expected None or Some(…), found %s", found(v))
 	}
 	switch {
-	case x.Tag.String() == "None" && rt.jsonNull:
+	case x.Tag().String() == "None" && rt.jsonNull:
 		jw.b = append(jw.b, "null"...)
 		return nil
-	case x.Tag.String() == "None":
+	case x.Tag().String() == "None":
 		jw.b = append(jw.b, `{"_tag":"None"}`...)
 		return nil
 	}
 	jw.path = append(jw.path, step{index: 0})
 	if rt.jsonNull {
-		if err := jw.value(x.Args[0], rt.elem); err != nil {
+		if err := jw.value(x.Arg(0), rt.elem); err != nil {
 			return err
 		}
 	} else {
 		jw.b = append(jw.b, `{"_tag":"Some","value":`...)
-		if err := jw.value(x.Args[0], rt.elem); err != nil {
+		if err := jw.value(x.Arg(0), rt.elem); err != nil {
 			return err
 		}
 		jw.b = append(jw.b, '}')
@@ -1015,17 +1016,18 @@ func (jw *jsonWriter) maybe(v haus.Value, rt *typ) error {
 }
 
 func (jw *jsonWriter) variant(x haus.Variant, vt *variantType) error {
+	tag := x.Tag().String()
 	if vt.enum {
-		jw.b = appendJSONString(jw.b, x.Tag.String())
+		jw.b = appendJSONString(jw.b, tag)
 		return nil
 	}
 	jw.b = append(jw.b, `{"_tag":`...)
-	jw.b = appendJSONString(jw.b, x.Tag.String())
-	c := vt.caseOf(x.Tag.String())
+	jw.b = appendJSONString(jw.b, tag)
+	c := vt.caseOf(tag)
 	switch {
-	case c == nil && len(x.Args) > 0: // an unknown value
+	case c == nil && x.Len() > 0: // an unknown value
 		jw.b = append(jw.b, `,"_args":[`...)
-		for i, a := range x.Args {
+		for i, a := range x.All() {
 			if i > 0 {
 				jw.b = append(jw.b, ',')
 			}
@@ -1037,8 +1039,8 @@ func (jw *jsonWriter) variant(x haus.Variant, vt *variantType) error {
 		if f := reservedField(c); f != "" {
 			return jw.fail(haus.CodeNoJSONForm, "%s has a field named %s, so it has no schema-based JSON form", c.tag, f)
 		}
-		r, ok := x.Args[0].(haus.Record)
-		if !ok || len(x.Args) != 1 {
+		r, ok := x.Payload()
+		if !ok {
 			return jw.fail(haus.CodeCannotEncode, "%s takes one argument, a record", c.tag)
 		}
 		first := false
@@ -1048,13 +1050,13 @@ func (jw *jsonWriter) variant(x haus.Variant, vt *variantType) error {
 	case len(c.items) == 1:
 		jw.b = append(jw.b, `,"value":`...)
 		jw.path = append(jw.path, step{index: 0})
-		if err := jw.value(x.Args[0], c.items[0]); err != nil {
+		if err := jw.value(x.Arg(0), c.items[0]); err != nil {
 			return err
 		}
 		jw.path = jw.path[:len(jw.path)-1]
 	default:
 		jw.b = append(jw.b, `,"values":[`...)
-		for i, a := range x.Args {
+		for i, a := range x.All() {
 			if i > 0 {
 				jw.b = append(jw.b, ',')
 			}

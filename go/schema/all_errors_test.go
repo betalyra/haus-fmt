@@ -33,7 +33,7 @@ func errorCount(r schema.CheckResult) int {
 
 func checkResult(t *testing.T, src, data string, opts schema.CheckOptions) schema.CheckResult {
 	t.Helper()
-	s, err := schema.Parse([]byte(src), schema.Options{})
+	s, err := schema.Parse([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestSaysWhenItStoppedAtTheCap(t *testing.T) {
 	if len(more.Issues) != schema.MaxIssues || !more.Stopped || more.OK() {
 		t.Errorf("past the cap: %d issues, stopped %v", len(more.Issues), more.Stopped)
 	}
-	s, _ := schema.Parse([]byte("type Root = Array Int"), schema.Options{})
+	s, _ := schema.Parse([]byte("type Root = Array Int"))
 	values, _ := haus.ParseAll([]byte(items(schema.MaxIssues + 1)))
 	if r := s.CheckValues("Root", values, schema.CheckOptions{}); !r.Stopped || len(r.Issues) != schema.MaxIssues {
 		t.Errorf("values: %d issues, stopped %v", len(r.Issues), r.Stopped)

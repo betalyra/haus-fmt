@@ -2,7 +2,8 @@ package main
 
 // The schema-file fuzzer (`main.ts --schema-check`): lines `HEX`, a schema
 // file's bytes as hex. Each is read by schema.Parse (which imports std/time
-// and packages, but no files, and is given no packages): `ok` if it is a
+// and packages, but no files, and is given no packages but the official
+// ones, built in): `ok` if it is a
 // valid schema file (spec §14), or `err <line> <column> <code> <reason>`, the
 // position of the error (0 0 for none) and its code (spec §17).
 
@@ -15,7 +16,7 @@ import (
 )
 
 func checkLine(line string) string {
-	_, err := schema.Parse(unhex(line), schema.Options{})
+	_, err := schema.Parse(unhex(line))
 	if err == nil {
 		return "ok"
 	}

@@ -15,6 +15,11 @@ func codeOf(err error) ErrorCode {
 	return ""
 }
 
+// Values built in code for the tests.
+func str(s string) String                   { return Must(NewString(s)) }
+func arr(items ...Value) Array              { return Must(NewArray(items...)) }
+func vrt(tag string, args ...Value) Variant { return Must(NewVariant(MustTag(tag), args...)) }
+
 func TestPositions(t *testing.T) {
 	cases := []struct {
 		src       string
@@ -97,6 +102,8 @@ func TestLimits(t *testing.T) {
 		{"1e10", Limits{MaxExponent: 10}, ""},
 		{"1e-11", Limits{MaxExponent: 10}, CodeExponentTooLarge},
 		{"1e0000000000000000000010", Limits{MaxExponent: 10}, ""},
+		// Parsing doesn't apply the node limit (spec §7, limits.nodes.parsed).
+		{"[[1, 2], [3, 4]]", Limits{MaxNodes: 2}, ""},
 	}
 	for _, c := range cases {
 		_, err := ParseAllWith([]byte(c.src), c.lim)
@@ -135,34 +142,24 @@ func TestNumbers(t *testing.T) {
 	for lit, want := range map[string]string{
 		"1_000": "1000", "0xFF": "255", "-0x0": "-0", "0b1010": "10", "1E+05": "1e5",
 		"1e-07": "1e-7", "1e-0": "1e0", "19.90": "19.90", "-0": "-0", "1.5e00_1": "1.5e1",
+		"1E-0000000000000000000007": "1e-7",
 	} {
 		n, err := ParseNumber(lit)
 		if err != nil || n.String() != want {
 			t.Errorf("%s: %v %v, want %s", lit, n, err, want)
 		}
 	}
-	for _, bad := range []string{"", "1 ", "+1", "007", "1.", "0X1", "1e", "1__0", "-"} {
+	for _, bad := range []string{"", "1 ", "+1", "007", "1.", "0X1", "1e", "1__0", "-", "NaN", "01"} {
 		if _, err := ParseNumber(bad); codeOf(err) != CodeInvalidNumber {
 			t.Errorf("%q: %v", bad, err)
-		}
-	}
-	// The constructor applies no limits (spec §11): a writer does.
-	long := "1" + strings.Repeat("0", 2000)
-	for lit, want := range map[string]string{
-		long: long, "1e99999999999": "1e99999999999", "0x" + strings.Repeat("F", 900): "",
-		"1E-0000000000000000000007": "1e-7",
-	} {
-		n, err := ParseNumber(lit)
-		if err != nil || want != "" && n.String() != want {
-			t.Errorf("%.20s…: %.20s %v", lit, n, err)
 		}
 	}
 	if n := NumberFromInt(-42); n.String() != "-42" || !n.IsInteger() {
 		t.Error(n)
 	}
 	big1, _ := new(big.Int).SetString("123456789012345678901234567890", 10)
-	if n := NumberFromBigInt(big1); n.String() != big1.String() {
-		t.Error(n)
+	if n, err := NumberFromBigInt(big1); err != nil || n.String() != big1.String() {
+		t.Error(n, err)
 	}
 	if (Number{}).String() != "0" {
 		t.Error("zero Number")
@@ -183,13 +180,170 @@ func mustNumber(t *testing.T, s string) Number {
 	return n
 }
 
+// shared returns a value built in code whose arrays share one another: n
+// levels of [x, x], whose size is 2^(n+1)−1.
+func shared(n int) (Value, error) {
+	var v Value = NumberFromInt(1)
+	for range n {
+		a, err := NewArray(v, v)
+		if err != nil {
+			return nil, err
+		}
+		v = a
+	}
+	return v, nil
+}
+
+// TestConstructors: values built in code are checked when they are built,
+// with the code of the mistake and the default limits of spec §7, each one
+// past them refused where it is built (test-suite/README.md, "Values built
+// in code").
+func TestConstructors(t *testing.T) {
+	one := NumberFromInt(1)
+	longKey := strings.Repeat("k", DefaultMaxStringLength+1)
+	deepest := Value(one)
+	for range DefaultMaxDepth {
+		deepest = arr(deepest)
+	}
+	cases := map[string]struct {
+		build func() error
+		code  ErrorCode
+	}{
+		"a lowercase tag":        {func() error { _, err := NewTag("lower"); return err }, CodeInvalidTag},
+		"a tag that isn't UTF-8": {func() error { _, err := NewTag("A\xff"); return err }, CodeInvalidTag},
+		"a tag too long":         {func() error { _, err := NewTag("T" + strings.Repeat("a", DefaultMaxStringLength)); return err }, CodeTagTooLong},
+		"01":                     {func() error { _, err := ParseNumber("01"); return err }, CodeInvalidNumber},
+		"NaN":                    {func() error { _, err := ParseNumber("NaN"); return err }, CodeInvalidNumber},
+		"a key twice": {func() error {
+			_, err := NewRecord(Field{"a", str("x")}, Field{"a", str("y")})
+			return err
+		}, CodeDuplicateKey},
+		// An unpaired surrogate (U+D800 as WTF-8) has no UTF-8 form.
+		"a surrogate": {func() error { _, err := NewString("a\xed\xa0\x80"); return err }, CodeCannotEncode},
+		"a key that isn't UTF-8": {func() error {
+			_, err := NewRecord(Field{"\xff", one})
+			return err
+		}, CodeCannotEncode},
+		"a nil item":       {func() error { _, err := NewArray(one, nil); return err }, CodeCannotEncode},
+		"a nil field":      {func() error { _, err := NewRecord(Field{"a", nil}); return err }, CodeCannotEncode},
+		"the zero Variant": {func() error { _, err := NewVariant(MustTag("A"), Variant{}); return err }, CodeCannotEncode},
+		"the zero Tag":     {func() error { _, err := NewVariant(Tag{}); return err }, CodeCannotEncode},
+		"a string too long": {func() error {
+			_, err := NewString(strings.Repeat("é", DefaultMaxStringLength+1))
+			return err
+		}, CodeStringTooLong},
+		"bytes too long": {func() error { _, err := NewBytes(make([]byte, DefaultMaxStringLength/2+1)); return err }, CodeStringTooLong},
+		"a key too long": {func() error { _, err := NewRecord(Field{longKey, one}); return err }, CodeKeyTooLong},
+		"1001 digits":    {func() error { _, err := ParseNumber("1" + strings.Repeat("0", 1000)); return err }, CodeNumberTooLong},
+		"840 hex digits": {func() error { _, err := ParseNumber("0x" + strings.Repeat("f", 840)); return err }, CodeNumberTooLong},
+		"a big int": {func() error {
+			_, err := NumberFromBigInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(1000), nil))
+			return err
+		}, CodeNumberTooLong},
+		"1e6145":     {func() error { _, err := ParseNumber("1e6145"); return err }, CodeExponentTooLarge},
+		"257 levels": {func() error { _, err := NewArray(deepest); return err }, CodeNestingTooDeep},
+		"257 levels in a record": {func() error {
+			_, err := NewRecord(Field{"a", deepest})
+			return err
+		}, CodeNestingTooDeep},
+		"257 levels of a record payload": {func() error {
+			_, err := NewVariant(MustTag("T"), Must(NewRecord(Field{"a", deepest.(Array).At(0)})), NumberFromInt(1))
+			return err
+		}, CodeNestingTooDeep},
+		// x(n+1) = [xn, xn]: the first array over 64 Mi is refused where it is built.
+		"shared parts": {func() error { _, err := shared(27); return err }, CodeTooManyNodes},
+	}
+	for name, c := range cases {
+		if err := c.build(); codeOf(err) != c.code {
+			t.Errorf("%s: %v, want %s", name, err, c.code)
+		}
+	}
+	// One within each limit is built, and written and read back with the
+	// default limits.
+	fine := []Value{
+		deepest,
+		Must(ParseNumber("1" + strings.Repeat("0", 999))),
+		Must(ParseNumber("-1e6144")),
+		Must(ParseNumber(strings.Repeat("1_", 600) + "1")), // more than 1000 characters, 601 digits
+		Must(NewVariant(MustTag("T"), Must(NewRecord(Field{"a", Must(shared(12))})))),
+	}
+	// A record of size 64 Mi, the node limit, is built; a variant around it is one more.
+	atLimit := Must(NewRecord(Field{"a", Must(shared(25))}))
+	if sizeOf(atLimit) != DefaultMaxNodes {
+		t.Errorf("size %d", sizeOf(atLimit))
+	}
+	if _, err := NewVariant(MustTag("T"), atLimit); codeOf(err) != CodeTooManyNodes {
+		t.Errorf("over the node limit: %v", err)
+	}
+	for i, v := range fine {
+		for _, l := range []Layout{Pretty, Compact, Minimised} {
+			back, err := Parse(FormatValue(v, l.Options()))
+			if err != nil || !Equals(back, v) {
+				t.Errorf("%d %s: %v", i, l, err)
+			}
+		}
+		if err := CheckValue(v, Limits{}); err != nil {
+			t.Errorf("%d: %v", i, err)
+		}
+	}
+	if Must(shared(25)).(Array).size != 1<<26-1 {
+		t.Error("the size of x25")
+	}
+}
+
+// TestBuiltFromParsed: a container built from parsed parts counts their
+// size and depth, which parsing recorded (spec §7, limits.nodes.parsed).
+func TestBuiltFromParsed(t *testing.T) {
+	deep := strings.Repeat("[", 300) + strings.Repeat("]", 300)
+	v, err := ParseWith([]byte(deep), Limits{MaxDepth: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewArray(v); codeOf(err) != CodeNestingTooDeep {
+		t.Errorf("built on a deep parsed part: %v", err)
+	}
+	small, _ := Parse([]byte("[[1, 2], [3, 4]]"))
+	if sizeOf(small) != 7 || depthOf(small) != 2 {
+		t.Errorf("size %d, depth %d", sizeOf(small), depthOf(small))
+	}
+	if err := CheckValue(small, Limits{MaxNodes: 6}); codeOf(err) != CodeTooManyNodes {
+		t.Errorf("CheckValue: %v", err)
+	}
+	if a := arr(small, small); sizeOf(a) != 15 || depthOf(a) != 3 {
+		t.Errorf("size %d, depth %d", sizeOf(a), depthOf(a))
+	}
+	payload, _ := Parse([]byte("T { a: 1 }"))
+	if sizeOf(payload) != 3 || depthOf(payload) != 1 {
+		t.Errorf("T { a: 1 }: size %d, depth %d", sizeOf(payload), depthOf(payload))
+	}
+}
+
+// TestImmutable: a value can't be changed after it is built (spec §11):
+// constructors copy what they are given, and accessors give copies.
+func TestImmutable(t *testing.T) {
+	items := []Value{str("a"), str("b")}
+	a := arr(items...)
+	items[0] = str("changed")
+	a.Items()[1] = str("changed")
+	fields := []Field{{"x", NumberFromInt(1)}}
+	r := Must(NewRecord(fields...))
+	fields[0].Value = str("changed")
+	r.Fields()[0].Value = str("changed")
+	args := []Value{NumberFromInt(1)}
+	v := vrt("Some", args...)
+	args[0] = str("changed")
+	v.Args()[0] = str("changed")
+	raw := []byte{1, 2}
+	b := Must(NewBytes(raw))
+	raw[0] = 9
+	b.Bytes()[1] = 9
+	want := `[["a","b"],{x:1},Some(1),x"0102"]`
+	if got := Canonical(arr(a, r, v, b)); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 func TestRecords(t *testing.T) {
-	if _, err := NewRecord(Field{"a", String("x")}, Field{"a", String("y")}); codeOf(err) != CodeDuplicateKey {
-		t.Errorf("duplicate: %v", err)
-	}
-	if _, err := NewRecord(Field{"\xff", String("x")}); codeOf(err) != CodeCannotEncode {
-		t.Errorf("a key that isn't UTF-8: %v", err)
-	}
 	var fields []Field
 	for i := range 40 {
 		fields = append(fields, Field{string(rune('a'+i%26)) + strings.Repeat("x", i/26), NumberFromInt(int64(i))})
@@ -204,8 +358,11 @@ func TestRecords(t *testing.T) {
 	if _, ok := r.Get("zz"); ok {
 		t.Error("Get of a missing key")
 	}
+	if r.At(39).Key != "nx" || r.Len() != 40 {
+		t.Error("At")
+	}
 	// A large record with a duplicate is found by the parser too.
-	src := "{" + strings.Repeat("", 0)
+	src := "{"
 	for _, f := range fields {
 		src += f.Key + ": 1, "
 	}
@@ -216,8 +373,11 @@ func TestRecords(t *testing.T) {
 		t.Errorf("large duplicate: %v", err)
 	}
 	var empty Record
-	if empty.Len() != 0 {
+	if empty.Len() != 0 || Canonical(empty) != "{}" || !Equals(empty, Must(NewRecord())) {
 		t.Error("zero Record")
+	}
+	if !Equals(Array{}, arr()) || Canonical(Array{}) != "[]" || Canonical(String{}) != `""` || Canonical(Bytes{}) != `x""` {
+		t.Error("zero values")
 	}
 }
 
@@ -234,43 +394,48 @@ func TestCanonical(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := Canonical(v); err != nil || got != want {
-			t.Errorf("%s: %s %v, want %s", src, got, err, want)
+		if got := Canonical(v); got != want {
+			t.Errorf("%s: %s, want %s", src, got, want)
 		}
 	}
 	vs, _ := ParseAll([]byte(`1, "a", Order { id: 0xFF },`))
-	got, _ := HashAll(vs)
 	one, _ := ParseAll([]byte(`1,"a",Order{id:255}`))
-	want, _ := HashAll(one)
-	if got != want {
+	if HashAll(vs) != HashAll(one) {
 		t.Error("hashAll")
 	}
-	if h, _ := HashAll(nil); h != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+	if h := HashAll(nil); h != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
 		t.Errorf("empty hash %s", h)
 	}
 	v, _ := Parse([]byte("{ a: 1 }"))
-	h1, _ := Hash(v)
-	h2, _ := HashAll([]Value{v})
-	if h1 != h2 {
+	if Hash(v) != HashAll([]Value{v}) {
 		t.Error("hash(v) != hashAll([v])")
 	}
-	// What Go lets code build past the constructors has no text.
-	if _, err := Canonical(Variant{}); codeOf(err) != CodeCannotEncode {
-		t.Errorf("the zero Tag: %v", err)
+	// A value whose parts share one another, within the node limit: its
+	// canonical form writes each part as often as it occurs.
+	dag := Must(shared(3))
+	if got := Canonical(dag); got != "[[[1,1],[1,1]],[[1,1],[1,1]]]" {
+		t.Errorf("dag: %s", got)
 	}
-	if _, err := Canonical(String("\xff")); codeOf(err) != CodeCannotEncode {
-		t.Errorf("invalid UTF-8: %v", err)
-	}
-	cyclic := Array{nil}
-	cyclic[0] = cyclic
-	if _, err := Canonical(cyclic); codeOf(err) != CodeCyclicValue {
-		t.Errorf("cycle: %v", err)
-	}
-	if _, err := Compare(cyclic, cyclic); codeOf(err) != CodeCyclicValue {
-		t.Errorf("compare a cycle: %v", err)
-	}
-	if !Equals(cyclic, cyclic) {
-		t.Error("a value is equal to itself")
+}
+
+// TestNotAValue: a nil Value and the zero Variant are no values: the total
+// functions panic on them, as on a nil map (a programming error).
+func TestNotAValue(t *testing.T) {
+	for name, f := range map[string]func(){
+		"Canonical nil":       func() { Canonical(nil) },
+		"Hash zero Variant":   func() { Hash(Variant{}) },
+		"FormatValue nil":     func() { FormatValue(nil, DefaultFormatOptions()) },
+		"Equals zero Variant": func() { Equals(Variant{}, Variant{}) },
+		"ToHausJSON nil":      func() { ToHausJSON(nil) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s doesn't panic", name)
+				}
+			}()
+			f()
+		}()
 	}
 }
 
@@ -296,324 +461,82 @@ func TestTags(t *testing.T) {
 	MustTag("bad")
 }
 
-// shared returns a value built in code whose arrays share one another: n
-// levels of [x, x], which writes 2^(n+1)−1 values.
-func shared(n int) Value {
-	var v Value = NumberFromInt(1)
-	for range n {
-		v = Array{v, v}
+// TestAnyDepth: canonical, hash, hashAll, equals and compare work for a
+// value of any depth, bounded only by memory (spec §12): here, values
+// parsed at the deepest depth this binding supports.
+func TestAnyDepth(t *testing.T) {
+	nested := func(inner string) Value {
+		var b strings.Builder
+		for i := range MaxSupportedDepth / 2 {
+			if i%2 == 0 {
+				b.WriteString("[")
+			} else {
+				b.WriteString(`Node { "a b": "x", next: `)
+			}
+		}
+		b.WriteString(inner)
+		for i := MaxSupportedDepth/2 - 1; i >= 0; i-- {
+			if i%2 == 0 {
+				b.WriteString("]")
+			} else {
+				b.WriteString("}")
+			}
+		}
+		v, err := ParseWith([]byte(b.String()), Limits{MaxDepth: MaxSupportedDepth})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
 	}
-	return v
-}
-
-// TestNodeLimit: writers, CheckValue, the canonical form and hashing count
-// the values they write, each as often as it is written, for each
-// top-level value on its own (spec §7, "Values written").
-func TestNodeLimit(t *testing.T) {
-	dag := shared(10) // 2047 values
-	lim := Limits{MaxNodes: 2046}
+	a, b, c := nested("1"), nested("1"), nested("2")
+	ca := Canonical(a)
+	if Canonical(b) != ca {
+		t.Error("Canonical of a copy")
+	}
+	if !strings.HasPrefix(ca, `[Node{"a b":"x",next:[Node{"a b":"x",next:`) {
+		t.Errorf("Canonical: %.40s", ca)
+	}
+	if Hash(a) != Hash(b) || Hash(a) == Hash(c) {
+		t.Error("Hash")
+	}
+	if HashAll([]Value{a, c}) == HashAll([]Value{a, b}) {
+		t.Error("HashAll")
+	}
+	if !Equals(a, b) || Equals(a, c) {
+		t.Error("Equals")
+	}
+	if Compare(a, b) != 0 || Compare(a, c) != -1 || Compare(c, a) != 1 {
+		t.Error("Compare")
+	}
 	for _, l := range []Layout{Pretty, Compact, Minimised} {
-		if _, err := FormatValue(dag, withLimits(inLayout(l), lim)); codeOf(err) != CodeTooManyNodes || err.(*Error).Path != "$" {
+		if back, err := ParseWith(FormatValue(a, l.Options()), Limits{MaxDepth: MaxSupportedDepth}); err != nil || !Equals(back, a) {
 			t.Errorf("%s: %v", l, err)
 		}
-		if _, err := FormatValue(dag, withLimits(inLayout(l), Limits{MaxNodes: 2047})); err != nil {
-			t.Errorf("%s at the limit: %v", l, err)
-		}
-		// Each value of a stream has the limit to itself.
-		if _, err := FormatValues([]Value{dag, dag}, withLimits(inLayout(l), Limits{MaxNodes: 2047})); err != nil {
-			t.Errorf("%s stream: %v", l, err)
-		}
-		if _, err := FormatValues([]Value{String("a"), dag}, withLimits(inLayout(l), lim)); codeOf(err) != CodeTooManyNodes || err.(*Error).Path != "$[1]" {
-			t.Errorf("%s stream: %v", l, err)
-		}
-		// A writer of several values gives $[0] for a stream of one (spec §11).
-		if _, err := FormatValues([]Value{dag}, withLimits(inLayout(l), lim)); codeOf(err) != CodeTooManyNodes || err.(*Error).Path != "$[0]" {
-			t.Errorf("%s stream of one: %v", l, err)
-		}
 	}
-	if err := CheckValue(dag, lim); codeOf(err) != CodeTooManyNodes {
-		t.Errorf("CheckValue: %v", err)
-	}
-	if _, err := AppendHausJSON(nil, dag, lim); codeOf(err) != CodeTooManyNodes {
-		t.Errorf("self-describing JSON: %v", err)
-	}
-	if _, err := CanonicalWith(dag, lim); codeOf(err) != CodeTooManyNodes || err.(*Error).Path != "$" {
-		t.Errorf("CanonicalWith: %v", err)
-	}
-	if _, err := HashWith(dag, lim); codeOf(err) != CodeTooManyNodes || err.(*Error).Path != "$" {
-		t.Errorf("HashWith: %v", err)
-	}
-	// HashAll: at the place of the value among the values hashed.
-	if _, err := HashAllWith([]Value{String("a"), dag}, lim); codeOf(err) != CodeTooManyNodes || err.(*Error).Path != "$[1]" {
-		t.Errorf("HashAllWith: %v", err)
-	}
-	if _, err := HashAllWith([]Value{dag, dag}, Limits{MaxNodes: 2047}); err != nil {
-		t.Errorf("HashAllWith: %v", err)
-	}
-	if _, err := HashAllWith([]Value{dag}, lim); codeOf(err) != CodeTooManyNodes || err.(*Error).Path != "$[0]" {
-		t.Errorf("HashAllWith one value: %v", err)
-	}
-	// Tag { … } writes the variant and its record: Tag{a:1} is three values.
-	payload := Variant{Tag: MustTag("T"), Args: []Value{mustRecord(t, Field{"a", NumberFromInt(1)})}}
-	for maxNodes, code := range map[int]ErrorCode{2: CodeTooManyNodes, 3: ""} {
-		lim := Limits{MaxNodes: maxNodes}
-		if _, err := FormatValue(payload, withLimits(DefaultFormatOptions(), lim)); codeOf(err) != code {
-			t.Errorf("%d: format %v", maxNodes, err)
-		}
-		if _, err := FormatValue(payload, withLimits(inLayout(Minimised), lim)); codeOf(err) != code {
-			t.Errorf("%d: minimised %v", maxNodes, err)
-		}
-		if err := CheckValue(payload, lim); codeOf(err) != code {
-			t.Errorf("%d: check %v", maxNodes, err)
-		}
-		if _, err := CanonicalWith(payload, lim); codeOf(err) != code {
-			t.Errorf("%d: canonical %v", maxNodes, err)
-		}
-	}
-	// With the default limit, 2^27 values written is too many, though the
-	// value is small in memory.
-	if _, err := Hash(shared(26)); codeOf(err) != CodeTooManyNodes {
-		t.Errorf("default limit: %v", err)
-	}
-	if _, err := Compare(shared(26), dag); codeOf(err) != CodeTooManyNodes || err.(*Error).Path != "$" ||
-		!strings.Contains(err.(*Error).Message, "first") {
-		t.Errorf("Compare: %v", err)
-	}
-	if _, err := Compare(dag, shared(26)); codeOf(err) != CodeTooManyNodes || !strings.Contains(err.(*Error).Message, "second") {
-		t.Errorf("Compare, the second: %v", err)
-	}
-}
-
-// TestCanonicalOnlyNodeLimit: the canonical form and hashing apply no limit
-// but the node limit (spec §12): a value deeper or longer than a writer's
-// limits still has a canonical form.
-func TestCanonicalOnlyNodeLimit(t *testing.T) {
-	long := String(strings.Repeat("é", DefaultMaxStringLength+1))
-	key := mustRecord(t, Field{strings.Repeat("k", DefaultMaxStringLength+1), NumberFromInt(1)})
-	tag := Variant{Tag: MustTag("T" + strings.Repeat("a", DefaultMaxStringLength))}
-	wide, _ := ParseNumber("1" + strings.Repeat("0", DefaultMaxNumberLength))
-	exp, _ := ParseNumber("1e99999")
-	for name, v := range map[string]Value{
-		"deep": deepValue(DefaultMaxDepth + 1), "string": long, "key": key, "tag": tag,
-		"number": wide, "exponent": exp, "bytes": make(Bytes, DefaultMaxStringLength/2+1),
-	} {
-		if _, err := Canonical(v); err != nil {
-			t.Errorf("%s: Canonical %v", name, err)
-		}
-		if _, err := Hash(v); err != nil {
-			t.Errorf("%s: Hash %v", name, err)
-		}
-		if err := CheckValue(v, Limits{}); err == nil {
-			t.Errorf("%s: CheckValue accepts it", name)
-		}
-		if _, err := FormatValue(v, inLayout(Minimised)); err == nil {
-			t.Errorf("%s: FormatValue accepts it", name)
-		}
-	}
-}
-
-// TestWriterLimits: a writer checks every limit a value built in code can
-// break (spec §11), in every layout, and CheckValue the same.
-func TestWriterLimits(t *testing.T) {
-	cases := []struct {
-		v    Value
-		lim  Limits
-		code ErrorCode
-	}{
-		{String("abc"), Limits{MaxStringLength: 2}, CodeStringTooLong},
-		{String("éé"), Limits{MaxStringLength: 2}, ""},
-		{String("😀😀😀"), Limits{MaxStringLength: 2}, CodeStringTooLong},
-		{Bytes{1, 2}, Limits{MaxStringLength: 3}, CodeStringTooLong},
-		{Bytes{1, 2}, Limits{MaxStringLength: 4}, ""},
-		{mustRecord(t, Field{"abc", NumberFromInt(1)}), Limits{MaxStringLength: 2}, CodeKeyTooLong},
-		{mustRecord(t, Field{"a-c", NumberFromInt(1)}), Limits{MaxStringLength: 2}, CodeKeyTooLong},
-		{Variant{Tag: MustTag("Abc")}, Limits{MaxStringLength: 2}, CodeTagTooLong},
-		{mustNumber(t, "123"), Limits{MaxNumberLength: 2}, CodeNumberTooLong},
-		{mustNumber(t, "1e100"), Limits{MaxExponent: 99}, CodeExponentTooLarge},
-		{Array{Array{}}, Limits{MaxDepth: 1}, CodeNestingTooDeep},
-		{shared(3), Limits{MaxNodes: 14}, CodeTooManyNodes},
-		{Variant{}, Limits{}, CodeCannotEncode},
-	}
-	for i, c := range cases {
-		for _, l := range []Layout{Pretty, Compact, Minimised} {
-			if _, err := FormatValue(c.v, withLimits(inLayout(l), c.lim)); codeOf(err) != c.code {
-				t.Errorf("%d %s: %v, want %q", i, l, err, c.code)
-			}
-		}
-		if err := CheckValue(c.v, c.lim); codeOf(err) != c.code {
-			t.Errorf("%d check: %v, want %q", i, err, c.code)
-		}
-	}
-}
-
-// cyclicValues are values built in code that contain themselves: through an
-// array, a record, a positional payload and a record payload.
-func cyclicValues() map[string]Value {
-	arr := Array{String("a"), nil}
-	arr[1] = arr
-	inner := Array{nil}
-	rec, _ := NewRecord(Field{Key: "children", Value: inner})
-	inner[0] = rec
-	v := Variant{Tag: MustTag("Cons"), Args: []Value{NumberFromInt(1), nil}}
-	v.Args[1] = v
-	payload := Array{nil}
-	prec, _ := NewRecord(Field{Key: "next", Value: payload})
-	payload[0] = Variant{Tag: MustTag("Node"), Args: []Value{prec}}
-	// A sub-slice of itself: [a[:1]] contains a[:1] forever.
-	sub := Array{nil, nil}
-	sub[0] = sub[:1]
-	return map[string]Value{"array": arr, "record": rec, "payload": v, "record payload": payload, "sub-slice": sub}
-}
-
-// deepValue is an acyclic value nested n levels deep.
-func deepValue(n int) Value {
-	var v Value = NumberFromInt(0)
-	for range n {
-		v = Array{v}
-	}
-	return v
-}
-
-func TestCyclicValues(t *testing.T) {
-	for name, v := range cyclicValues() {
-		if _, err := Canonical(v); codeOf(err) != CodeCyclicValue {
-			t.Errorf("%s: Canonical: %v", name, err)
-		}
-		if _, err := Hash(v); codeOf(err) != CodeCyclicValue {
-			t.Errorf("%s: Hash: %v", name, err)
-		}
-		for _, l := range []Layout{Pretty, Compact, Minimised} {
-			if _, err := FormatValue(v, inLayout(l)); codeOf(err) != CodeCyclicValue {
-				t.Errorf("%s: FormatValue %s: %v", name, l, err)
-			}
-		}
-		if err := CheckValue(v, Limits{}); codeOf(err) != CodeCyclicValue {
-			t.Errorf("%s: CheckValue: %v", name, err)
-		}
-	}
-	// Deep but acyclic values keep the depth error.
-	deep := deepValue(DefaultMaxDepth + 1)
-	if _, err := FormatValue(deep, DefaultFormatOptions()); codeOf(err) != CodeNestingTooDeep {
-		t.Errorf("deep FormatValue: %v", err)
-	}
-	if err := CheckValue(deep, Limits{}); codeOf(err) != CodeNestingTooDeep {
-		t.Errorf("deep CheckValue: %v", err)
-	}
-	if _, err := Canonical(deep); err != nil {
-		t.Errorf("deep Canonical: %v", err)
-	}
-	// A cycle below a deep start is found too.
-	tail := Array{nil}
-	tail[0] = Array{Array{tail}}
-	var deepCyclic Value = tail
-	for range 5000 {
-		deepCyclic = Array{deepCyclic}
-	}
-	if _, err := Canonical(deepCyclic); codeOf(err) != CodeCyclicValue {
-		t.Errorf("deep cyclic Canonical: %v", err)
-	}
-	if Equals(deepCyclic, Array{deepCyclic}) {
-		t.Error("deep cyclic Equals: true")
-	}
-	// A value shared many times (a DAG) is not a cycle.
-	shared := Array{String("x")}
-	dag := Array{shared, shared, Array{shared, shared}}
-	if _, err := Canonical(dag); err != nil {
-		t.Errorf("dag: %v", err)
-	}
-	if err := CheckValue(dag, Limits{}); err != nil {
-		t.Errorf("dag: %v", err)
-	}
-}
-
-// veryDeep is a value built in code n levels deep, by turns an array, a
-// variant with arguments and a variant with a record payload, around inner.
-func veryDeep(t *testing.T, n int, inner Value) Value {
-	t.Helper()
-	v := inner
-	for i := range n {
-		switch i % 3 {
-		case 0:
-			v = Array{v}
-		case 1:
-			v = Variant{Tag: MustTag("Some"), Args: []Value{v, NumberFromInt(int64(i))}}
-		default:
-			r, err := NewRecord(Field{Key: "next", Value: v}, Field{Key: "a b", Value: String("x")})
-			if err != nil {
-				t.Fatal(err)
-			}
-			v = Variant{Tag: MustTag("Node"), Args: []Value{r}}
-		}
-	}
-	return v
-}
-
-// TestAnyDepth: canonical, hash, hashAll, equals and compare work for a
-// value of any depth, bounded only by memory (spec §12), on a goroutine of
-// its own.
-func TestAnyDepth(t *testing.T) {
-	const depth = 100_000
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a := veryDeep(t, depth, NumberFromInt(1))
-		b := veryDeep(t, depth, NumberFromInt(1))
-		c := veryDeep(t, depth, NumberFromInt(2))
-		ca, err := Canonical(a)
-		if err != nil {
-			t.Errorf("Canonical: %v", err)
-			return
-		}
-		if cb, err := Canonical(b); err != nil || cb != ca {
-			t.Errorf("Canonical of a copy: %v", err)
-		}
-		if !strings.HasPrefix(ca, `[Node{"a b":"x",next:Some([Node{"a b":"x",next:`) {
-			t.Errorf("Canonical: %.40s", ca)
-		}
-		ha, err := Hash(a)
-		if hb, errB := Hash(b); err != nil || errB != nil || ha != hb {
-			t.Errorf("Hash: %v %v", err, errB)
-		}
-		if hc, err := Hash(c); err != nil || hc == ha {
-			t.Errorf("Hash of another value: %v", err)
-		}
-		if _, err := HashAll([]Value{a, c}); err != nil {
-			t.Errorf("HashAll: %v", err)
-		}
-		if !Equals(a, b) {
-			t.Error("Equals of two copies: false")
-		}
-		if Equals(a, c) {
-			t.Error("Equals with another innermost value: true")
-		}
-		if n, err := Compare(a, b); err != nil || n != 0 {
-			t.Errorf("Compare of two copies: %d %v", n, err)
-		}
-		if n, err := Compare(a, c); err != nil || n != -1 {
-			t.Errorf("Compare: %d %v", n, err)
-		}
-	}()
-	<-done
 }
 
 func TestCheckValue(t *testing.T) {
-	huge, _ := ParseNumber("1e100")
-	rec, _ := NewRecord(Field{Key: "a-b", Value: Array{String("ok")}})
+	huge := mustNumber(t, "1e100")
+	rec := Must(NewRecord(Field{Key: "a-b", Value: arr(str("ok"))}))
 	cases := []struct {
 		v    Value
 		lim  Limits
 		code ErrorCode
 		path string
 	}{
-		{String("ok"), Limits{}, "", ""},
-		{Array{String("ok"), String("\xff")}, Limits{}, CodeCannotEncode, "$[1]"},
-		{Variant{}, Limits{}, CodeCannotEncode, "$"},
-		{Variant{Tag: MustTag("A"), Args: []Value{nil}}, Limits{}, CodeCannotEncode, "$[0]"},
+		{str("ok"), Limits{}, "", ""},
 		{huge, Limits{MaxExponent: 99}, CodeExponentTooLarge, "$"},
-		{String("abc"), Limits{MaxStringLength: 2}, CodeStringTooLong, "$"},
-		{Bytes{1, 2}, Limits{MaxStringLength: 3}, CodeStringTooLong, "$"},
+		{mustNumber(t, "123"), Limits{MaxNumberLength: 2}, CodeNumberTooLong, "$"},
+		{str("abc"), Limits{MaxStringLength: 2}, CodeStringTooLong, "$"},
+		{str("éé"), Limits{MaxStringLength: 2}, "", ""},
+		{Must(NewBytes([]byte{1, 2})), Limits{MaxStringLength: 3}, CodeStringTooLong, "$"},
+		{Must(NewRecord(Field{"abc", NumberFromInt(1)})), Limits{MaxStringLength: 2}, CodeKeyTooLong, "$.abc"},
+		{vrt("Abc"), Limits{MaxStringLength: 2}, CodeTagTooLong, "$"},
 		{rec, Limits{}, "", ""},
-		{Variant{Tag: MustTag("T"), Args: []Value{Array{Array{}}}}, Limits{MaxDepth: 1}, CodeNestingTooDeep, "$[0]"},
+		{vrt("T", arr(arr())), Limits{MaxDepth: 1}, CodeNestingTooDeep, "$[0]"},
+		{arr(str("a"), arr(str("abc"))), Limits{MaxStringLength: 2}, CodeStringTooLong, "$[1][0]"},
+		{Must(shared(3)), Limits{MaxNodes: 14}, CodeTooManyNodes, "$"},
+		{Must(shared(3)), Limits{MaxNodes: 15}, "", ""},
 	}
 	for i, c := range cases {
 		err := CheckValue(c.v, c.lim)
@@ -628,48 +551,37 @@ func TestCheckValue(t *testing.T) {
 	}
 	// An empty record, array or record payload is a level, as when parsing
 	// (spec §7): a value built in code and the same value parsed have the
-	// same depth. Writers check it so too.
-	empty, _ := NewRecord()
-	inRecord, _ := NewRecord(Field{Key: "a", Value: empty})
+	// same depth.
+	empty := Must(NewRecord())
+	inRecord := Must(NewRecord(Field{Key: "a", Value: empty}))
 	for _, c := range []struct {
 		v    Value
 		path string
 	}{
-		{Array{Array{}}, "$[0]"},
+		{arr(arr()), "$[0]"},
 		{inRecord, "$.a"},
-		{Array{Variant{Tag: MustTag("T"), Args: []Value{empty}}}, "$[0]"},
-		{Variant{Tag: MustTag("T"), Args: []Value{Array{}}}, "$[0]"},
+		{arr(vrt("T", empty)), "$[0]"},
+		{vrt("T", arr()), "$[0]"},
 	} {
 		one := Limits{MaxDepth: 1}
-		text, err := Canonical(c.v)
-		if err != nil {
-			t.Fatal(err)
-		}
+		text := Canonical(c.v)
 		if _, err := ParseWith([]byte(text), one); codeOf(err) != CodeNestingTooDeep {
 			t.Errorf("parse %s: %v", text, err)
 		}
+		if depthOf(c.v) != 2 {
+			t.Errorf("depth of %s: %d", text, depthOf(c.v))
+		}
 		if err := CheckValue(c.v, one); codeOf(err) != CodeNestingTooDeep || err.(*Error).Path != c.path {
 			t.Errorf("check %s: %v", text, err)
-		}
-		if _, err := FormatValue(c.v, withLimits(DefaultFormatOptions(), one)); codeOf(err) != CodeNestingTooDeep {
-			t.Errorf("format %s: %v", text, err)
-		}
-		if _, err := AppendHausJSON(nil, c.v, one); codeOf(err) != CodeNestingTooDeep {
-			t.Errorf("self-describing JSON %s: %v", text, err)
 		}
 		if err := CheckValue(c.v, Limits{MaxDepth: 2}); err != nil {
 			t.Errorf("check %s at depth 2: %v", text, err)
 		}
 	}
-	for _, v := range []Value{Array{}, empty, Variant{Tag: MustTag("T"), Args: []Value{empty}}} {
-		if err := CheckValue(v, Limits{MaxDepth: 1}); err != nil {
+	for _, v := range []Value{arr(), empty, vrt("T", empty), vrt("T", Must(NewRecord(Field{"a", NumberFromInt(1)})))} {
+		if err := CheckValue(v, Limits{MaxDepth: 1}); err != nil || depthOf(v) != 1 {
 			t.Errorf("%v at depth 1: %v", v, err)
 		}
-	}
-	// Tag { … } is one level, as when writing.
-	payload, _ := NewRecord(Field{Key: "a", Value: NumberFromInt(1)})
-	if err := CheckValue(Variant{Tag: MustTag("T"), Args: []Value{payload}}, Limits{MaxDepth: 1}); err != nil {
-		t.Errorf("record payload: %v", err)
 	}
 }
 
@@ -684,10 +596,10 @@ func TestEqualsCompare(t *testing.T) {
 	equal := [][2]string{
 		{"1_000", "1000"}, {"0xFF", "255"}, {"1E+05", "1e5"}, {"-0x0", "-0"},
 		{`"\u{41}"`, `"A"`}, {`x"0B 34"`, `x"0b34"`}, {"{ a: 1, b: 2 }", "{ b: 2, a: 1 }"},
-		{"Tag({ a: 1 })", "Tag { a: 1 }"},
+		{"Tag({ a: 1 })", "Tag { a: 1 }"}, {"[]", "[]"}, {"{}", "{}"},
 	}
 	for _, c := range equal {
-		if a, b := parse(c[0]), parse(c[1]); !Equals(a, b) || compare(t, a, b) != 0 {
+		if a, b := parse(c[0]), parse(c[1]); !Equals(a, b) || Compare(a, b) != 0 {
 			t.Errorf("%s = %s", c[0], c[1])
 		}
 	}
@@ -696,50 +608,44 @@ func TestEqualsCompare(t *testing.T) {
 		{"A", "A(1)"}, {"[1]", "[1, 2]"}, {"{ a: 1 }", "{ b: 1 }"},
 	}
 	for _, c := range differ {
-		if a, b := parse(c[0]), parse(c[1]); Equals(a, b) || compare(t, a, b) == 0 {
+		if a, b := parse(c[0]), parse(c[1]); Equals(a, b) || Compare(a, b) == 0 {
 			t.Errorf("%s ≠ %s", c[0], c[1])
 		}
 	}
-	if compare(t, parse("10"), parse("9")) >= 0 || compare(t, parse("1"), parse("10")) >= 0 {
+	if Compare(parse("10"), parse("9")) >= 0 || Compare(parse("1"), parse("10")) >= 0 {
 		t.Error("order")
+	}
+	// Built in code and parsed: the same values.
+	if !Equals(parse(`{ a: [1, "x"], b: T(x"01") }`), Must(NewRecord(
+		Field{"b", vrt("T", Must(NewBytes([]byte{1})))}, Field{"a", arr(NumberFromInt(1), str("x"))}))) {
+		t.Error("built and parsed")
 	}
 }
 
-// TestFormatStream: FormatOptions.Stream writes a comma after a single value
-// too, in every layout (spec §11); FormatValue writes one value and ignores it.
+// TestFormatStream: WithStream writes a comma after a single value too, in
+// every layout (spec §11); FormatValue writes one value and ignores it.
 func TestFormatStream(t *testing.T) {
-	v := Variant{Tag: MustTag("Paged"), Args: []Value{mustRecord(t, Field{"n", NumberFromInt(1)})}}
+	v := vrt("Paged", Must(NewRecord(Field{"n", NumberFromInt(1)})))
 	want := map[Layout]string{Pretty: "Paged {\n  n: 1,\n},\n", Compact: "Paged { n: 1 },\n", Minimised: "Paged{n:1},\n"}
 	for l, w := range want {
-		o := inLayout(l)
-		o.Stream = true
-		if got, err := FormatValues([]Value{v}, o); err != nil || string(got) != w {
-			t.Errorf("%s FormatValues: %q %v", l, got, err)
+		o := inLayout(l).WithStream(true)
+		if got := FormatValues([]Value{v}, o); string(got) != w {
+			t.Errorf("%s FormatValues: %q", l, got)
 		}
 		if got, err := Format([]byte("Paged { n: 1 }"), o); err != nil || string(got) != w {
 			t.Errorf("%s Format: %q %v", l, got, err)
 		}
-		if got, _ := FormatValue(v, o); strings.HasSuffix(strings.TrimSuffix(string(got), "\n"), ",") {
+		if got := FormatValue(v, o); strings.HasSuffix(strings.TrimSuffix(string(got), "\n"), ",") {
 			t.Errorf("%s FormatValue: %q", l, got)
 		}
 		// Two values, or none: as without it.
-		two, _ := FormatValues([]Value{v, v}, o)
-		if plain, _ := FormatValues([]Value{v, v}, inLayout(l)); string(two) != string(plain) {
+		if two, plain := FormatValues([]Value{v, v}, o), FormatValues([]Value{v, v}, inLayout(l)); string(two) != string(plain) {
 			t.Errorf("%s: two values %q, %q", l, two, plain)
 		}
-		if none, err := FormatValues(nil, o); err != nil || len(none) != 0 {
-			t.Errorf("%s: no values %q %v", l, none, err)
+		if none := FormatValues(nil, o); len(none) != 0 {
+			t.Errorf("%s: no values %q", l, none)
 		}
 	}
-}
-
-func compare(t *testing.T, a, b Value) int {
-	t.Helper()
-	c, err := Compare(a, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
 }
 
 // TestFormatComments: where comments and blank lines land, as the other
@@ -771,16 +677,16 @@ func TestFormatComments(t *testing.T) {
 }
 
 func TestFormatValue(t *testing.T) {
-	r, _ := NewRecord(
+	r := Must(NewRecord(
 		Field{"n", mustNumber(t, "0xFF")},
-		Field{"text", String("a\nb ")},
-		Field{"bytes", Bytes{0x0b, 0x34}},
-		Field{"content-type", String("x")},
-		Field{"shape", Variant{Tag: MustTag("Circle"), Args: []Value{mustRecord(t, Field{"r", NumberFromInt(1)})}}},
-		Field{"pair", Variant{Tag: MustTag("Pair"), Args: []Value{NumberFromInt(1), String("two")}}},
-		Field{"none", Variant{Tag: MustTag("None")}},
-		Field{"list", Array{}},
-	)
+		Field{"text", str("a\nb ")},
+		Field{"bytes", Must(NewBytes([]byte{0x0b, 0x34}))},
+		Field{"content-type", str("x")},
+		Field{"shape", vrt("Circle", Must(NewRecord(Field{"r", NumberFromInt(1)})))},
+		Field{"pair", vrt("Pair", NumberFromInt(1), str("two"))},
+		Field{"none", vrt("None")},
+		Field{"list", arr()},
+	))
 	want := `{
   n: 255,
   text: """
@@ -797,18 +703,17 @@ func TestFormatValue(t *testing.T) {
   list: [],
 }
 `
-	got, err := FormatValue(r, DefaultFormatOptions())
-	if err != nil || string(got) != want {
-		t.Errorf("pretty:\n%s%v", got, err)
+	if got := FormatValue(r, DefaultFormatOptions()); string(got) != want {
+		t.Errorf("pretty:\n%s", got)
 	}
-	got, _ = FormatValues([]Value{r, String("s")}, FormatOptions{Layout: Minimised})
+	got := FormatValues([]Value{r, str("s")}, Minimised.Options())
 	wantMin := `{n:255,text:"a\nb ",bytes:x"0b34","content-type":"x",shape:Circle{r:1},pair:Pair(1,"two"),none:None,list:[]},` + "\n" + `"s",` + "\n"
 	if string(got) != wantMin {
 		t.Errorf("minimised:\n%s", got)
 	}
 	// Formatting the output again changes nothing, and it parses back.
 	for _, l := range []Layout{Pretty, Compact, Minimised} {
-		out, _ := FormatValue(r, inLayout(l))
+		out := FormatValue(r, inLayout(l))
 		again, err := Format(out, inLayout(l))
 		if err != nil || string(again) != string(out) {
 			t.Errorf("%s: %s %v", l, again, err)
@@ -818,36 +723,10 @@ func TestFormatValue(t *testing.T) {
 			t.Errorf("%s: parses to another value", l)
 		}
 	}
-	bad := []struct {
-		v    Value
-		lim  Limits
-		code ErrorCode
-	}{
-		{Variant{}, Limits{}, CodeCannotEncode},
-		{String("\xff"), Limits{}, CodeCannotEncode},
-		{NumberFromBigInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(1000), nil)), Limits{}, CodeNumberTooLong},
-		// Every number, a decimal or an exponent too: what a parser with the same limits reads back.
-		{mustNumber(t, "1.0000000000"), Limits{MaxNumberLength: 10}, CodeNumberTooLong},
-		{mustNumber(t, "1e100"), Limits{MaxExponent: 99}, CodeExponentTooLarge},
-		{mustNumber(t, "-1.5e-100"), Limits{MaxExponent: 99}, CodeExponentTooLarge},
-		{Array{Array{}}, Limits{MaxDepth: 1}, CodeNestingTooDeep},
-		{Variant{Tag: MustTag("Some"), Args: []Value{mustRecord(t)}}, Limits{MaxDepth: 1}, ""},
-		{Array{nil}, Limits{}, CodeCannotEncode},
+	// A number built from another spelling is written normalized.
+	if got := FormatValue(arr(mustNumber(t, "1E+05"), mustNumber(t, "0b11")), Compact.Options()); string(got) != "[1e5, 3]\n" {
+		t.Errorf("numbers: %q", got)
 	}
-	for _, c := range bad {
-		_, err := FormatValue(c.v, withLimits(DefaultFormatOptions(), c.lim))
-		if codeOf(err) != c.code {
-			t.Errorf("%#v: %v, want %q", c.v, err, c.code)
-		}
-	}
-}
-
-func mustRecord(t *testing.T, fields ...Field) Record {
-	r, err := NewRecord(fields...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 func TestHasComments(t *testing.T) {

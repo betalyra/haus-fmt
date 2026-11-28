@@ -50,7 +50,7 @@ func jsonLines(mode string) (func(string) string, error) {
 			if bad != "" {
 				return bad
 			}
-			return okOr(haus.ToHausJSON(v))
+			return "ok " + string(haus.ToHausJSON(v))
 		}, nil
 	case "haus-json-read":
 		return func(line string) string { return canonicalOr(haus.FromHausJSON(unhex(line))) }, nil
@@ -69,7 +69,7 @@ func writeJSON(t schema.Type, data []byte) string {
 	if err != nil {
 		return placed(err)
 	}
-	return okOr(t.ToJSON(decoded))
+	return okOr(t.ToJSON(decoded.Reveal(), schema.RevealSecrets()))
 }
 
 func readJSON(t schema.Type, data []byte) string {
@@ -77,7 +77,7 @@ func readJSON(t schema.Type, data []byte) string {
 	if err != nil {
 		return placed(err)
 	}
-	encoded, err := t.Encode(read)
+	encoded, err := t.Encode(read.Reveal(), schema.RevealSecrets())
 	if err != nil {
 		return "crash encoding what was read failed: " + err.Error()
 	}
@@ -95,9 +95,5 @@ func canonicalOr(v haus.Value, err error) string {
 	if err != nil {
 		return placed(err)
 	}
-	c, err := haus.Canonical(v)
-	if err != nil {
-		return placed(err)
-	}
-	return "ok " + c
+	return "ok " + haus.Canonical(v)
 }

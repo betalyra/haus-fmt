@@ -1,0 +1,12 @@
+// @haus-fmt/geo: points and boxes on the earth.
+//
+//   import @haus-fmt/geo (LatLng, BBox)
+//
+// Degrees in WGS 84, latitude first. The schema fixes the shape; the ranges
+// are the wgs84 profile (profiles/wgs84.md), checked by codecs.
+
+// A point: LatLng(38.7223, -9.1393) is Lisbon.
+type LatLng = closed < LatLng Float64 Float64 >
+
+// A box from its south-west to its north-east corner.
+type BBox = closed < BBox LatLng LatLng >

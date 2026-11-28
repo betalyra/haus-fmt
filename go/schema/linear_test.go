@@ -73,7 +73,7 @@ func linearSchema(t *testing.T) *schema.Schema {
 		"type Open = Map Big\n" +
 		"type Deep = < Leaf | Node Deep >\n" +
 		"type Raw = { any: Any }\n"
-	s, err := schema.Parse([]byte(src), schema.Options{})
+	s, err := schema.Parse([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestTypedIsLinear(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		opts := schema.DecodeOptions{Limits: c.limits}
+		opts := schema.WithLimits(c.limits)
 		check := func(t *testing.T, err error) {
 			if (err != nil) != c.fails {
 				t.Fatalf("error: %v", err)
@@ -148,7 +148,7 @@ func TestTypedIsLinear(t *testing.T) {
 			assertLinear(t, c.n, func(n int) func() {
 				text := []byte(c.text(n))
 				return func() {
-					_, err := ty.ParseWith(text, opts)
+					_, err := ty.Parse(text, opts)
 					check(t, err)
 				}
 			})
@@ -161,9 +161,8 @@ func TestTypedIsLinear(t *testing.T) {
 						t.Fatal(err)
 					}
 					fopts := withLayout(layout)
-					fopts.Limits = c.limits
 					return func() {
-						_, err := ty.Format(v, fopts)
+						_, err := ty.Format(v, fopts, opts)
 						check(t, err)
 					}
 				})

@@ -35,7 +35,7 @@ func issues(is []schema.Issue) string {
 // field's value and a deprecated tag's at the tagged value, as
 // unlisted-field is (spec §14).
 func TestCheckText(t *testing.T) {
-	s, err := schema.Parse([]byte(checkSchema), schema.Options{})
+	s, err := schema.Parse([]byte(checkSchema))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestCheckText(t *testing.T) {
 }
 
 func TestCheckStreamsAndSyntax(t *testing.T) {
-	s, err := schema.Parse([]byte(checkSchema), schema.Options{})
+	s, err := schema.Parse([]byte(checkSchema))
 	if err != nil {
 		t.Fatal(err)
 	}

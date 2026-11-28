@@ -30,10 +30,10 @@ func Read(src []byte) ([]Entry, error) {
 	entries := make([]Entry, 0, len(values))
 	for i, v := range values {
 		code, ok := v.(haus.Variant)
-		if !ok || code.Tag.String() != "Code" || len(code.Args) != 1 {
+		if !ok || code.Tag().String() != "Code" {
 			return nil, fmt.Errorf("entry %d is not Code { … }", i)
 		}
-		rec, ok := code.Args[0].(haus.Record)
+		rec, ok := code.Payload()
 		if !ok {
 			return nil, fmt.Errorf("entry %d is not Code { … }", i)
 		}
@@ -43,7 +43,7 @@ func Read(src []byte) ([]Entry, error) {
 			if !ok || !isString {
 				return "", fmt.Errorf("entry %d: %s is not a string", i, key)
 			}
-			return string(s), nil
+			return s.String(), nil
 		}
 		var e Entry
 		if e.Code, err = str("code"); err != nil {
@@ -57,10 +57,10 @@ func Read(src []byte) ([]Entry, error) {
 		}
 		cat, _ := rec.Get("category")
 		c, isTag := cat.(haus.Variant)
-		if !isTag || len(c.Args) != 0 {
+		if !isTag || c.Len() != 0 {
 			return nil, fmt.Errorf("entry %d: category is not a tag", i)
 		}
-		e.Category = c.Tag.String()
+		e.Category = c.Tag().String()
 		entries = append(entries, e)
 	}
 	return entries, nil

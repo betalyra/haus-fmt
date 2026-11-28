@@ -6,42 +6,44 @@ import (
 	"testing"
 
 	haus "github.com/betalyra/haus-fmt/go"
+	"github.com/betalyra/haus-fmt/go/schema"
 )
 
 // withLayout is the default format options in a layout.
-func withLayout(l haus.Layout) haus.FormatOptions {
-	o := haus.DefaultFormatOptions()
-	o.Layout = l
-	return o
-}
+func withLayout(l haus.Layout) haus.FormatOptions { return l.Options() }
 
-// revealed is v with every secret a decoder hid in it revealed, for tests
-// that compare decoded values with the expected ones.
-func revealed(v haus.Value) haus.Value {
-	switch v := v.(type) {
-	case haus.Secret:
-		return revealed(v.Reveal())
-	case haus.Array:
-		out := make(haus.Array, len(v))
-		for i, x := range v {
-			out[i] = revealed(x)
-		}
-		return out
-	case haus.Record:
-		fields := make([]haus.Field, 0, v.Len())
-		for k, x := range v.All() {
-			fields = append(fields, haus.Field{Key: k, Value: revealed(x)})
-		}
-		r, _ := haus.NewRecord(fields...)
-		return r
-	case haus.Variant:
-		args := make([]haus.Value, len(v.Args))
-		for i, x := range v.Args {
-			args[i] = revealed(x)
-		}
-		return haus.Variant{Tag: v.Tag, Args: args}
+// revealed is the decoded value with its secrets, for tests that compare
+// decoded values with the expected ones.
+func revealed(d schema.Decoded) haus.Value { return d.Reveal() }
+
+// mustParse parses one value of haus text.
+func mustParse(t testing.TB, text string) haus.Value {
+	t.Helper()
+	v, err := haus.Parse([]byte(text))
+	if err != nil {
+		t.Fatalf("%s: %v", text, err)
 	}
 	return v
+}
+
+// mustSchema compiles a schema from text.
+func mustSchema(t testing.TB, text string, opts ...schema.Option) *schema.Schema {
+	t.Helper()
+	s, err := schema.Parse([]byte(text), opts...)
+	if err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+	return s
+}
+
+// mustType is the type name of a schema.
+func mustType(t testing.TB, s *schema.Schema, name string) schema.Type {
+	t.Helper()
+	ty, err := s.Type(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ty
 }
 
 // write creates a file and its directories, for tests on every platform.

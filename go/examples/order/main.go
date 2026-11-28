@@ -47,38 +47,35 @@ func (Pending) isStatus()   {}
 func (Shipped) isStatus()   {}
 func (Cancelled) isStatus() {}
 
-var codecs, _ = schema.NewCodecs(cents, geoJSON, date)
+// orders is the codec for the schema's Root, whose id it is given: an Order.
+// It gets the value the schema decoded, after the packages' rules and the
+// other codecs have checked it (errors have the place of the value), and
+// takes the fields' host values from their codecs.
+func orders(id string) schema.Codec { return schema.NewCodec(id, decodeOrder, encodeOrder) }
 
-// decodeOrder decodes v with the schema and the codecs, which check their
-// rules (errors have the place of the value), and then gives the codecs'
-// host values.
-func decodeOrder(t schema.Type, v haus.Value) (Order, error) {
-	d, err := t.DecodeWith(v, schema.DecodeOptions{Codecs: codecs})
-	if err != nil {
-		return Order{}, err
-	}
-	r := d.(haus.Record)
-	get := func(k string) haus.Value { x, _ := r.Get(k); return x }
-	o := Order{Customer: string(get("customer").(haus.Variant).Args[0].(haus.String))}
+func decodeOrder(r haus.Value) (Order, error) {
+	get := func(k string) haus.Value { x, _ := r.(haus.Record).Get(k); return x }
+	o := Order{Customer: get("customer").(haus.Variant).Arg(0).(haus.String).String()}
 	o.ID, _ = get("id").(haus.Number).BigInt()
 	placed, _ := date.Decode(get("placed"))
 	total, _ := cents.Decode(get("total"))
 	at, _ := geoJSON.Decode(get("deliverTo"))
 	o.Placed, o.Total, o.DeliverTo = placed.(time.Time), total.(Amount), at.([2]float64)
-	switch s := get("status").(haus.Variant); s.Tag.String() {
+	switch s := get("status").(haus.Variant); s.Tag().String() {
 	case "Pending":
 		o.Status = Pending{}
 	case "Cancelled":
 		o.Status = Cancelled{}
 	default:
-		tracking, _ := s.Args[0].(haus.Record).Get("tracking")
-		o.Status = Shipped{Tracking: string(tracking.(haus.String))}
+		payload, _ := s.Payload()
+		tracking, _ := payload.Get("tracking")
+		o.Status = Shipped{Tracking: tracking.(haus.String).String()}
 	}
 	return o, nil
 }
 
 // encodeOrder encodes an Order with the same codecs.
-func encodeOrder(t schema.Type, o Order) (haus.Value, error) {
+func encodeOrder(o Order) (haus.Value, error) {
 	placed, err := date.Encode(o.Placed)
 	if err != nil {
 		return nil, err
@@ -94,25 +91,33 @@ func encodeOrder(t schema.Type, o Order) (haus.Value, error) {
 	var status haus.Value
 	switch s := o.Status.(type) {
 	case Pending:
-		status = haus.Variant{Tag: haus.MustTag("Pending")}
+		status = haus.Must(haus.NewVariant(haus.MustTag("Pending")))
 	case Cancelled:
-		status = haus.Variant{Tag: haus.MustTag("Cancelled")}
+		status = haus.Must(haus.NewVariant(haus.MustTag("Cancelled")))
 	case Shipped:
-		r, _ := haus.NewRecord(haus.Field{Key: "tracking", Value: haus.String(s.Tracking)})
-		status = haus.Variant{Tag: haus.MustTag("Shipped"), Args: []haus.Value{r}}
+		tracking, err := haus.NewString(s.Tracking)
+		if err != nil {
+			return nil, err
+		}
+		r := haus.Must(haus.NewRecord(haus.Field{Key: "tracking", Value: tracking}))
+		status = haus.Must(haus.NewVariant(haus.MustTag("Shipped"), r))
 	}
-	v, err := haus.NewRecord(
-		haus.Field{Key: "id", Value: haus.NumberFromBigInt(o.ID)},
-		haus.Field{Key: "customer", Value: haus.Variant{Tag: haus.MustTag("UserId"), Args: []haus.Value{haus.String(o.Customer)}}},
+	id, err := haus.NumberFromBigInt(o.ID)
+	if err != nil {
+		return nil, err
+	}
+	customer, err := haus.NewString(o.Customer)
+	if err != nil {
+		return nil, err
+	}
+	return haus.NewRecord(
+		haus.Field{Key: "id", Value: id},
+		haus.Field{Key: "customer", Value: haus.Must(haus.NewVariant(haus.MustTag("UserId"), customer))},
 		haus.Field{Key: "placed", Value: placed},
 		haus.Field{Key: "total", Value: total},
 		haus.Field{Key: "deliverTo", Value: at},
 		haus.Field{Key: "status", Value: status},
 	)
-	if err != nil {
-		return nil, err
-	}
-	return t.EncodeWith(v, schema.DecodeOptions{Codecs: codecs})
 }
 
 func parse(text string) haus.Value {
@@ -128,18 +133,24 @@ func floats(xs [2]float64) string {
 }
 
 func main() {
-	// The packages the schema imports, @haus-fmt/money and @haus-fmt/geo,
-	// given by the folder of their directories (a Go module that embeds a
-	// package gives it with PackageFS instead).
-	packages, err := schema.NewExplicit().Folder(filepath.Join(root(), "extensions"))
+	// The schema imports the official packages @haus-fmt/money and
+	// @haus-fmt/geo, which are built in, with their rules: nothing gives them
+	// to the compile. Reading the files is a step of its own; compiling reads
+	// none.
+	sources, err := schema.ReadSources(filepath.Join(root(), "examples", "order.schema.haus"))
 	if err != nil {
 		log.Fatal(err)
 	}
-	s, err := schema.Load(filepath.Join(root(), "examples", "order.schema.haus"), schema.Options{Packages: packages})
+	plainSchema, err := schema.Compile(sources)
 	if err != nil {
 		log.Fatal(err)
 	}
-	rootType, _ := s.Type("Root")
+	plainType, _ := plainSchema.Type("Root")
+	typedSchema, err := schema.Compile(sources, schema.WithCodec(cents, geoJSON, date, orders(plainType.ID())))
+	if err != nil {
+		log.Fatal(err)
+	}
+	rootType, _ := typedSchema.Type("Root")
 	text, err := os.ReadFile(filepath.Join(root(), "examples", "order.haus"))
 	if err != nil {
 		log.Fatal(err)
@@ -147,16 +158,17 @@ func main() {
 	order := string(text)
 
 	// Without codecs: Money is Money(Decimal, Currency), the Decimal as its exact text.
-	plain, err := rootType.Decode(parse(order))
+	decoded, err := plainType.Decode(parse(order))
 	if err != nil {
 		log.Fatal(err)
 	}
+	plain, _ := decoded.Value()
 	get := func(k string) haus.Variant { x, _ := plain.(haus.Record).Get(k); return x.(haus.Variant) }
 	total := get("total")
-	fmt.Printf("plain:  %s pays %s %s\n", get("customer").Args[0].(haus.String), total.Args[0], total.Args[1].(haus.Variant).Tag.String())
+	fmt.Printf("plain:  %s pays %s %s\n", get("customer").Arg(0), total.Arg(0), total.Arg(1).(haus.Variant).Tag())
 
-	// With codecs: the fields have the codecs' types.
-	typed, err := decodeOrder(rootType, parse(order))
+	// With codecs: an Order, whose fields have the codecs' types.
+	typed, err := schema.Decode[Order](rootType, text)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -172,25 +184,19 @@ func main() {
 	}
 
 	// Encoding with the same codecs gives back the same haus text.
-	encoded, err := encodeOrder(rootType, typed)
+	encoded, err := schema.EncodeFrom(rootType, typed)
 	if err != nil {
 		log.Fatal(err)
 	}
-	out, err := haus.FormatValue(encoded, haus.FormatOptions{Layout: haus.Compact})
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Println(strings.TrimSuffix(string(out), "\n"))
+	fmt.Println(strings.TrimSuffix(string(haus.FormatValue(encoded, haus.Compact.Options())), "\n"))
 
-	// Codecs add rules on top of the schema's: Eur is a valid tag, but not ISO-shaped.
+	// The packages' rules are on by default: Eur is a valid tag, but not
+	// ISO-shaped, with codecs or without. Codecs add rules of their own.
 	eur := strings.Replace(order, "EUR", "Eur", 1)
-	if _, err := rootType.Decode(parse(eur)); err == nil {
-		fmt.Println("Eur without codecs: accepted")
+	if _, err := plainType.Decode(parse(eur)); err != nil {
+		fmt.Printf("Eur without codecs: %v\n", err)
 	}
-	if _, err := decodeOrder(rootType, parse(eur)); err != nil {
-		fmt.Printf("Eur with codecs: %v\n", err)
-	}
-	if _, err := decodeOrder(rootType, parse(strings.Replace(order, "44.40", "44.405", 1))); err != nil {
+	if _, err := schema.Decode[Order](rootType, []byte(strings.Replace(order, "44.40", "44.405", 1))); err != nil {
 		fmt.Printf("44.405 with codecs: %v\n", err)
 	}
 }

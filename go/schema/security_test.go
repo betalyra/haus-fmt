@@ -14,7 +14,7 @@ import (
 )
 
 // Import resolution beyond the package suite (spec §13.3): directories
-// that can't be listed, file ids, and packages given as file trees.
+// that can't be listed, file ids, and packages read from file trees.
 
 // wantCode fails unless err has the code want.
 func wantCode(t *testing.T, err error, want haus.ErrorCode) {
@@ -39,7 +39,7 @@ func TestUnlistableDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
-	_, err := schema.Load(filepath.Join(root, "app", "a.schema.haus"), schema.Options{})
+	_, err := schema.ReadSources(filepath.Join(root, "app", "a.schema.haus"))
 	wantCode(t, err, haus.CodeImportNotFound)
 }
 
@@ -49,7 +49,11 @@ func TestUnlistableDirectory(t *testing.T) {
 func TestFileIDsAreNotPackageIDs(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "x@1.schema.haus"), "type T = Int")
-	s, err := schema.Load(filepath.Join(root, "x@1.schema.haus"), schema.Options{Project: "@acme", ProjectDir: root})
+	sources, err := schema.ReadSources(filepath.Join(root, "x@1.schema.haus"), schema.Project("@acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := schema.Compile(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,19 +69,23 @@ func TestRootOption(t *testing.T) {
 	write(t, filepath.Join(root, "proj", "app", "a.schema.haus"), "import ../shared/s (S)\ntype Root = { s: S }")
 	write(t, filepath.Join(root, "proj", "shared", "s.schema.haus"), "type S = Int")
 	entry := filepath.Join(root, "proj", "app", "a.schema.haus")
-	_, err := schema.Load(entry, schema.Options{})
+	_, err := schema.ReadSources(entry)
 	wantCode(t, err, haus.CodeImportOutsideRoot)
 	if strings.Contains(err.Error(), root) {
 		t.Errorf("the message shows an absolute path: %v", err)
 	}
-	if _, err := schema.Load(entry, schema.Options{Root: filepath.Join(root, "proj")}); err != nil {
+	if _, err := schema.ReadSources(entry, schema.Root(filepath.Join(root, "proj"))); err != nil {
 		t.Fatal(err)
 	}
-	_, err = schema.Load(entry, schema.Options{Root: filepath.Join(root, "proj", "shared")})
+	_, err = schema.ReadSources(entry, schema.Root(filepath.Join(root, "proj", "shared")))
 	wantCode(t, err, haus.CodeImportOutsideRoot)
 	// A relative root is relative to the entry file's real directory, not
 	// the working directory.
-	if _, err := schema.Load(entry, schema.Options{Root: ".."}); err != nil {
+	sources, err := schema.ReadSources(entry, schema.Root(".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := schema.Compile(sources); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -93,7 +101,11 @@ func TestEntryBelowAPackageDirectory(t *testing.T) {
 	write(t, filepath.Join(root, "schema.haus"), "type Money = Decimal")
 	write(t, filepath.Join(root, "app", "main", "common.schema.haus"), "type Money = Decimal")
 	write(t, filepath.Join(root, "app", "main", "main.schema.haus"), "import ./common (Money)\ntype Root = Money")
-	s, err := schema.Load(filepath.Join(root, "app", "main", "main.schema.haus"), schema.Options{Root: ".."})
+	sources, err := schema.ReadSources(filepath.Join(root, "app", "main", "main.schema.haus"), schema.Root(".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := schema.Compile(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +114,7 @@ func TestEntryBelowAPackageDirectory(t *testing.T) {
 	}
 	// The package's own schema, read as the entry file, still imports no files.
 	write(t, filepath.Join(root, "schema.haus"), "import ./app/main/common (Money)\ntype Root = Money")
-	_, err = schema.Load(filepath.Join(root, "schema.haus"), schema.Options{})
+	_, err = schema.Load(filepath.Join(root, "schema.haus"))
 	wantCode(t, err, haus.CodePackagePath)
 	if !strings.Contains(err.Error(), "can't import files") {
 		t.Errorf("message: %v", err)
@@ -118,37 +130,35 @@ func moneyTree() fstest.MapFS {
 	}
 }
 
-func loadWith(t *testing.T, packages schema.Locator) (*schema.Schema, error) {
+func loadWith(t *testing.T, packages ...schema.Package) (*schema.Schema, error) {
 	t.Helper()
-	root := t.TempDir()
-	write(t, filepath.Join(root, "a.schema.haus"), "import @acme/money@1 (Money)\ntype Root = { total: Money }")
-	return schema.Load(filepath.Join(root, "a.schema.haus"), schema.Options{Packages: packages})
+	return schema.Parse([]byte("import @acme/money@1 (Money)\ntype Root = { total: Money }"), schema.WithPackage(packages...))
 }
 
-// TestPackageFS: a package given as a file tree is read under the rules of
+// TestPackageFS: a package read from a file tree is read under the rules of
 // a directory (spec §13.3, packages.explicit.file-tree).
 func TestPackageFS(t *testing.T) {
-	e, err := schema.NewExplicit().PackageFS(moneyTree(), "money")
+	p, err := schema.ReadPackageFS(moneyTree(), "money")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := loadWith(t, e)
+	s, err := loadWith(t, p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := s.Packages(); len(p) != 1 || p[0].Name != "@acme/money" || p[0].Version != "1.2.0" {
-		t.Errorf("packages %v", p)
+	if ps := s.Packages(); len(ps) != 1 || ps[0].Name() != "@acme/money" || ps[0].Version() != "1.2.0" {
+		t.Errorf("packages %v", ps)
 	}
 	if id := s.Imported()[0].ID; id != "@acme/money@1#Money" {
 		t.Errorf("id %s", id)
 	}
 
 	t.Run("folder", func(t *testing.T) {
-		e, err := schema.NewExplicit().FolderFS(moneyTree(), ".")
+		ps, err := schema.ReadPackagesFS(moneyTree(), ".")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := loadWith(t, e); err != nil {
+		if _, err := loadWith(t, ps...); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -156,54 +166,57 @@ func TestPackageFS(t *testing.T) {
 		tree := moneyTree()
 		tree["elsewhere.haus"] = &fstest.MapFile{Data: tree["money/schema.haus"].Data}
 		tree["money/schema.haus"] = &fstest.MapFile{Data: []byte("../elsewhere.haus"), Mode: fs.ModeSymlink}
-		e, err := schema.NewExplicit().PackageFS(tree, "money")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = loadWith(t, e)
+		_, err := schema.ReadPackageFS(tree, "money")
 		wantCode(t, err, haus.CodePackagePath)
 	})
 	t.Run("fifo", func(t *testing.T) {
 		tree := moneyTree()
 		tree["money/schema.haus"] = &fstest.MapFile{Mode: fs.ModeNamedPipe}
-		e, err := schema.NewExplicit().PackageFS(tree, "money")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = loadWith(t, e)
+		_, err := schema.ReadPackageFS(tree, "money")
 		wantCode(t, err, haus.CodePackagePath)
 	})
 	t.Run("wrong-case", func(t *testing.T) {
 		tree := moneyTree()
 		tree["money/Schema.haus"] = tree["money/schema.haus"]
 		delete(tree, "money/schema.haus")
-		e, err := schema.NewExplicit().PackageFS(tree, "money")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = loadWith(t, e)
+		_, err := schema.ReadPackageFS(tree, "money")
 		wantCode(t, err, haus.CodeImportNotFound)
 	})
 	t.Run("version", func(t *testing.T) {
 		tree := moneyTree()
 		tree["money/package.json"] = &fstest.MapFile{Data: []byte(`{ "version": "1.3.0" }`)}
-		e, err := schema.NewExplicit().PackageFS(tree, "money")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = loadWith(t, e)
+		_, err := schema.ReadPackageFS(tree, "money")
 		wantCode(t, err, haus.CodePackageVersion)
 	})
 	t.Run("imports-a-file", func(t *testing.T) {
 		tree := moneyTree()
 		tree["money/schema.haus"] = &fstest.MapFile{Data: []byte("import ./x (X)\ntype Money = X")}
 		tree["money/x.schema.haus"] = &fstest.MapFile{Data: []byte("type X = Int")}
-		e, err := schema.NewExplicit().PackageFS(tree, "money")
+		p, err := schema.ReadPackageFS(tree, "money")
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = loadWith(t, e)
+		_, err = loadWith(t, p)
 		wantCode(t, err, haus.CodePackagePath)
+	})
+	t.Run("rules", func(t *testing.T) {
+		tree := moneyTree()
+		tree["money/package.haus"] = &fstest.MapFile{Data: []byte(`{ name: "@acme/money", version: "1.2.0", rules: { "Money": "iso" } }`)}
+		p, err := schema.ReadPackageFS(tree, "money")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = loadWith(t, p.ShapeOnly())
+		wantCode(t, err, haus.CodePackageManifest) // no rules/iso.md
+		tree["money/rules/iso.md"] = &fstest.MapFile{Data: []byte("the rule")}
+		if p, err = schema.ReadPackageFS(tree, "money"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = loadWith(t, p)
+		wantCode(t, err, haus.CodeMissingCodec)
+		if _, err := loadWith(t, p.ShapeOnly()); err != nil {
+			t.Fatal(err)
+		}
 	})
 	t.Run("copy-on-disk", func(t *testing.T) {
 		// A tree and a directory with the same files are one package.
@@ -211,14 +224,15 @@ func TestPackageFS(t *testing.T) {
 		for name, f := range moneyTree() {
 			write(t, filepath.Join(dir, filepath.FromSlash(name)), string(f.Data))
 		}
-		e, err := schema.NewExplicit().PackageFS(moneyTree(), "money")
+		a, err := schema.ReadPackageFS(moneyTree(), "money")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e, err = e.Package(filepath.Join(dir, "money")); err != nil {
+		b, err := schema.ReadPackage(filepath.Join(dir, "money"))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := loadWith(t, e); err != nil {
+		if _, err := loadWith(t, a, b); err != nil {
 			t.Fatal(err)
 		}
 	})

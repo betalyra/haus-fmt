@@ -97,8 +97,7 @@ func newRecord(closed bool, fields []fieldType) *recordType {
 		if isIdent(f.key) {
 			f.written = f.key
 		} else {
-			b, _ := appendQuoted(nil, f.key)
-			f.written = string(b)
+			f.written = string(appendQuoted(nil, f.key))
 		}
 	}
 	return r
@@ -220,6 +219,11 @@ type instance struct {
 	// stream is set for `type Events = Stream Event`: a file of bodies.
 	stream bool
 	idx    int // its index among the schema's instances
+	// rule is the implementation of the package's rule of the type, for a
+	// named type without arguments whose package gives it one
+	// (spec/packages.md §6); nil if it has none, or is taken shape-only.
+	rule     Rule
+	ruleName string // the rule's name in the manifest: iso
 }
 
 // resolve follows references to the type they stand for.

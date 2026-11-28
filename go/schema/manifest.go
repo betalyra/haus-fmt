@@ -64,7 +64,7 @@ func parseManifest(text []byte) (m Manifest, why string) {
 	field := func(key string) (string, bool) {
 		v, _ := rec.Get(key)
 		s, ok := v.(haus.String)
-		return string(s), ok
+		return s.String(), ok
 	}
 	name, ok := field("name")
 	if !ok {
@@ -220,8 +220,7 @@ func quoteKey(k string) string {
 	if isIdent(k) {
 		return k
 	}
-	s, _ := haus.Canonical(haus.String(k))
-	return quote(s)
+	return quote(string(appendQuoted(nil, k)))
 }
 
 // isIdent reports whether k is a bare key: [a-z_][A-Za-z0-9_]*.
