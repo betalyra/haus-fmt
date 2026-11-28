@@ -52,7 +52,8 @@ def test_each_listed_type_once(tmp_path: Path) -> None:
         "@haus-fmt/money@1#Currency has profiles (iso), but no codec is set for it: "
         "its values are checked for their shape only"
     )
-    assert w.hint.startswith("Add the codec of the profile your application uses")
+    # The fix of the error catalog (spec/errors.haus).
+    assert w.hint.startswith("Use the library that publishes the package")
     # About the codecs, not a place in the file.
     assert (w.line, w.column) == (0, 0)
     assert "line" not in w.to_json() and w.to_json()["code"] == "missing-codec"

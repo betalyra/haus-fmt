@@ -658,7 +658,7 @@ expect JsonTest.schema_based(schema_based_cases, 49)
 # Err { type: "Raw", json: "{\"_haus\": 1, \"_value\": \"x\"}", code: "haus-json-form" },
 expect JsonTest.schema_based(schema_based_cases, 50)
 
-# Ok { type: "Key", input: "sk-1", json: "\"sk-1\"" },
+# Ok { type: "Key", input: "sk-1", json: "\"sk-1\"", secrets: ["$"] },
 expect JsonTest.schema_based(schema_based_cases, 51)
 
 # Ok { type: "Ints", input: [1, 2], json: "[1, 2]" },
@@ -862,10 +862,10 @@ expect JsonTest.schema_based(schema_based_cases, 117)
 # Ok { type: "InnerRec", input: { item: X { w: 1 } }, json: "{\"item\": {\"_tag\": \"X\", \"value\": {\"w\": 1}}}" },
 expect JsonTest.schema_based(schema_based_cases, 118)
 
-# Ok { type: "SecretBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}" },
+# Ok { type: "SecretBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}", secrets: ["$[0]"] },
 expect JsonTest.schema_based(schema_based_cases, 119)
 
-# Ok { type: "InlineSecretBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}" },
+# Ok { type: "InlineSecretBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}", secrets: ["$[0]"] },
 expect JsonTest.schema_based(schema_based_cases, 120)
 
 # Ok { type: "GenRec", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}" },

@@ -220,6 +220,11 @@ public final class ExplicitPackages extends PackageLocator {
         packages.put(m.name(), n);
       } else if (g.dir().equals(n.dir()) || SchemaFiles.sameFiles(g.dir(), g.resources(), n.dir(), n.resources())) {
         packages.put(m.name(), new Given(g.manifest(), g.dir(), g.scanned() && n.scanned(), g.resources(), g.shown()));
+      } else if (g.scanned() != n.scanned()) {
+        // A package given by its directory is used instead of one found in a folder (packages.md §2).
+        if (g.scanned()) {
+          packages.put(m.name(), n);
+        }
       } else {
         throw SchemaFiles.duplicate(g.manifest(), g.shown(), m, n.shown());
       }
