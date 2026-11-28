@@ -4,9 +4,11 @@
 //!
 //! A rule belongs to its type's id, not to a codec: generated code checks
 //! it on the value the schema decoded, before any codec of the type runs and
-//! whichever codecs the application set, so that no codec can make a value
-//! pass it. A value it rejects is `codec-rejected` when decoding and
-//! `cannot-encode` when encoding, at the place of the type.
+//! whichever codecs the application set, for the type or for any type inside
+//! it, so that no codec can make a value pass it, nor fail it. A value it
+//! rejects is `codec-rejected` when decoding and `cannot-encode` when
+//! encoding, at the place of the type. haus-fmt-schema's check-only mode
+//! (`Schema::check_text`) hands it the same value as decoding.
 //!
 //! ```
 //! use haus::{Rule, Value};

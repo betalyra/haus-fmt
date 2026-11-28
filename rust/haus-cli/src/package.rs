@@ -913,19 +913,20 @@ impl Package<'_> {
     }
 }
 
-/// What a vector is (spec §13.3): `Accept { type, value, output?, note? }`
-/// or `Reject { type, value, looser?, note? }`, the strings `value` and
-/// `output` each one haus value, `looser` an array of type names. With the
-/// package's `schema` (None if it doesn't load), `type` and each of
-/// `looser` name one of its types without parameters, and an accepted
+/// What a vector is (test-suite/README.md, "Rule vectors"): `Accept { type,
+/// value, output?, reshaped?, note? }` or `Reject { type, value, looser?,
+/// note? }`, the strings `value` and `output` each one haus value, `reshaped`
+/// and `looser` arrays of type names. With the package's `schema` (None if
+/// it doesn't load), `type` and each of `reshaped` and `looser` name one of
+/// its types without parameters, and an accepted
 /// `value` and its `output` are valid for it, since codecs run after the
 /// schema. The error, at the vector.
 fn vector(value: &Value, schema: Option<&Schema>) -> Result<(), Box<Diagnostic>> {
     let plain = |message: String| {
         Box::new(Diagnostic::new(Severity::Error, ErrorCode::ProfileVectors, message).with_hint(
-            "A vector is Accept { type: \"T\", value: \"…\", output: \"…\", note: \"…\" } or Reject { type: \"T\", \
-             value: \"…\", looser: [\"U\"], note: \"…\" }: values as haus text for the package's type T; output, \
-             looser and note optional.",
+            "A vector is Accept { type: \"T\", value: \"…\", output: \"…\", reshaped: [\"U\"], note: \"…\" } or \
+             Reject { type: \"T\", value: \"…\", looser: [\"U\"], note: \"…\" }: values as haus text for the \
+             package's type T; output, reshaped, looser and note optional.",
         ))
     };
     let (tag, fields) = match value {
@@ -935,14 +936,18 @@ fn vector(value: &Value, schema: Option<&Schema>) -> Result<(), Box<Diagnostic>>
         },
         _ => return Err(plain("a vector is Accept { … } or Reject { … }".into())),
     };
-    let allowed: &[&str] = match tag {
-        "Accept" => &["type", "value", "output", "note"],
-        _ => &["type", "value", "looser", "note"],
+    // `looser` on a Reject, `reshaped` on an Accept: the types whose codecs it is run again with.
+    let (allowed, codecs): (&[&str], &str) = match tag {
+        "Accept" => (&["type", "value", "output", "reshaped", "note"], "reshaped"),
+        _ => (&["type", "value", "looser", "note"], "looser"),
     };
     if let Some((key, _)) = fields.iter().find(|(key, _)| !allowed.contains(&key.as_str())) {
         return Err(plain(match key.as_str() {
             "output" => "only an Accept has an output: a rejected value encodes to nothing".to_owned(),
             "looser" => "only a Reject has looser: the types whose codecs are made looser".to_owned(),
+            "reshaped" => {
+                "only an Accept has reshaped: the types whose codecs give host values of another form".to_owned()
+            }
             key => format!("{tag} has an unknown field {key}: its fields are {}", allowed.join(", ")),
         }));
     }
@@ -953,16 +958,17 @@ fn vector(value: &Value, schema: Option<&Schema>) -> Result<(), Box<Diagnostic>>
         None => Ok(None),
     };
     string("note")?;
-    let looser: Vec<&str> = match field("looser") {
+    let not_names = || plain(format!("the {codecs} of {tag} is not an array of type names"));
+    let named_codecs: Vec<&str> = match field(codecs) {
         None => vec![],
         Some(Value::Array(items)) => items
             .iter()
             .map(|t| match t {
                 Value::String(s) => Ok(s.as_str()),
-                _ => Err(plain(format!("the looser of {tag} is not an array of type names"))),
+                _ => Err(not_names()),
             })
             .collect::<Result<_, _>>()?,
-        Some(_) => return Err(plain(format!("the looser of {tag} is not an array of type names"))),
+        Some(_) => return Err(not_names()),
     };
     let Some(type_name) = string("type")? else {
         return Err(plain(format!("{tag} has no type: the package's type its value is for")));
@@ -991,7 +997,7 @@ fn vector(value: &Value, schema: Option<&Schema>) -> Result<(), Box<Diagnostic>>
     let Some(schema) = schema else { return Ok(()) };
     let types: Vec<&str> =
         schema.definitions().iter().filter(|d| d.params.is_empty()).map(|d| d.name.as_str()).collect();
-    let mut named = [("type", type_name)].into_iter().chain(looser.iter().map(|t| ("looser", *t)));
+    let mut named = [("type", type_name)].into_iter().chain(named_codecs.iter().map(|t| (codecs, *t)));
     if let Some((key, name)) = named.find(|(_, name)| !types.contains(name)) {
         let why = match schema.definitions().iter().any(|d| d.name == name) {
             true => "a type with parameters",

@@ -4,9 +4,12 @@
 //! `haus_geo::Wgs84BBox` and `haus_uuid::Rfc9562`.
 //!
 //! Every test vector of the rules (read from extensions/*/profiles/ until
-//! that folder is renamed rules/), and the codecs in an application
+//! that folder is renamed rules/), with their `looser` and `reshaped`
+//! codecs, and each through the check-only mode too (haus-fmt-schema's
+//! `Schema::check_text`); and the codecs in an application
 //! (travel.schema.haus) whose package (packages/travel) uses the official
-//! packages: they apply inside that package's types too.
+//! packages: they apply inside that package's types too, and don't change
+//! what the rules see.
 
 /// travel.schema.haus with the crates' codecs (see build.rs).
 mod travel {
@@ -18,9 +21,20 @@ mod looser {
     haus::include_schema!("looser");
 }
 
+/// reshaped.schema.haus with [`WrappedLatLng`] (see build.rs).
+mod reshaped {
+    haus::include_schema!("reshaped");
+}
+
+/// reshaped.schema.haus with [`MirroredLatLng`] (see build.rs).
+mod mirrored {
+    haus::include_schema!("mirrored");
+}
+
 use haus::{Codec, Coded, Value};
 use haus_geo::{Bounds, Point, Wgs84, Wgs84BBox};
 use haus_money::{CurrencyCode, Iso, IsoCurrency, IsoMoney};
+use haus_schema::{Package, Schema, Sources};
 
 /// An application's codec for `Currency` that accepts every value of its
 /// schema: looser than the iso rule (the vectors' `looser`).
@@ -38,13 +52,55 @@ impl Codec for LooseCurrency {
     }
 }
 
+/// A host value of another form than the default one: a `LatLng` in a
+/// wrapper of the application's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wrapped(pub haus_geo::LatLng);
+
+/// An application's codec for `LatLng` that accepts every value of its
+/// schema and decodes it to [`Wrapped`], encoding it back to the value it
+/// was decoded from (the vectors' `reshaped`).
+pub struct WrappedLatLng;
+
+impl Codec for WrappedLatLng {
+    const ID: &'static str = haus_geo::LatLng::ID;
+    type Base = haus_geo::LatLng;
+    type Target = Wrapped;
+    fn decode(point: haus_geo::LatLng) -> Result<Wrapped, String> {
+        Ok(Wrapped(point))
+    }
+    fn encode(point: &Wrapped) -> haus_geo::LatLng {
+        point.0.clone()
+    }
+}
+
+/// An application's codec for `LatLng` whose host value is the point
+/// mirrored through the earth's centre, written as it is: it changes the
+/// value (breaking a codec's round trip on purpose, spec §13.4). A rule is
+/// checked on the values the schema decoded, so it sees no difference
+/// (packages.md §6).
+pub struct MirroredLatLng;
+
+impl Codec for MirroredLatLng {
+    const ID: &'static str = haus_geo::LatLng::ID;
+    type Base = haus_geo::LatLng;
+    type Target = haus_geo::LatLng;
+    fn decode(haus_geo::LatLng(lat, lng): haus_geo::LatLng) -> Result<haus_geo::LatLng, String> {
+        Ok(haus_geo::LatLng(-lat, -lng))
+    }
+    fn encode(point: &haus_geo::LatLng) -> haus_geo::LatLng {
+        point.clone()
+    }
+}
+
 // ── the vectors ──
 
 const MONEY: &str = include_str!("../../../extensions/money/profiles/iso.vectors.haus");
 const GEO: &str = include_str!("../../../extensions/geo/profiles/wgs84.vectors.haus");
 const UUID: &str = include_str!("../../../extensions/uuid/profiles/rfc9562.vectors.haus");
 
-/// A test vector: `Accept { type, value, output?, note? }` or `Reject { type, value, looser?, note? }`.
+/// A test vector: `Accept { type, value, output?, reshaped?, note? }` or
+/// `Reject { type, value, looser?, note? }` (test-suite/README.md, "Rule vectors").
 #[derive(Debug)]
 struct Vector {
     accept: bool,
@@ -53,6 +109,8 @@ struct Vector {
     output: Option<String>,
     /// The types whose codecs are made looser, for a Reject run again.
     looser: Vec<String>,
+    /// The types whose codecs give host values of another form, for an Accept run again.
+    reshaped: Vec<String>,
 }
 
 fn vectors(text: &str) -> Vec<Vector> {
@@ -80,6 +138,7 @@ fn vectors(text: &str) -> Vec<Vector> {
                 value: string(&args[0], "value").expect("a value"),
                 output: string(&args[0], "output"),
                 looser: strings(&args[0], "looser"),
+                reshaped: strings(&args[0], "reshaped"),
             },
             other => panic!("not a vector: {other:?}"),
         })
@@ -149,6 +208,87 @@ fn check_looser(v: &Vector) -> Result<(), String> {
     }
 }
 
+/// An Accept with `reshaped: ["LatLng"]`, run again with [`WrappedLatLng`]
+/// inside an application's type (reshaped.schema.haus): BBox's rule sees the
+/// values the schema decoded (packages.md §6), so the value is still
+/// accepted, and written back the same, in haus and in schema-based JSON.
+fn check_reshaped(v: &Vector) -> Result<(), String> {
+    if v.reshaped.is_empty() {
+        return Ok(());
+    }
+    if v.ty != "BBox" || v.reshaped != ["LatLng"] {
+        return Err(format!("no application type for {} with reshaped {:?}", v.ty, v.reshaped));
+    }
+    let root: reshaped::Root = haus::from_str(&format!("{{ value: {} }}", v.value))
+        .map_err(|e| format!("with a reshaped LatLng codec: {e}"))?;
+    let want = format!("{{ value: {} }}", normal::<Wgs84BBox>(v.output.as_deref().unwrap_or(&v.value))?);
+    let written = haus::to_string(&root).map_err(|e| e.to_string())?;
+    if written != want {
+        return Err(format!("with a reshaped LatLng codec, written as {written}, expected {want}"));
+    }
+    let json = haus::json::to_string(&root).map_err(|e| e.to_string())?;
+    match haus::json::from_str::<reshaped::Root>(&json) {
+        Ok(again) if again == root => Ok(()),
+        other => Err(format!("with a reshaped LatLng codec, its JSON {json} reads as {other:?}")),
+    }
+}
+
+/// A vector through the check-only mode ([`Schema::check_text`], which
+/// takes no codecs), with `package` (`id`) and its rules: an Accept passes
+/// the check, and a Reject fails it with one `codec-rejected`, at the place
+/// decoding gives (packages.md §6, "Checking only"). Decoding at run time
+/// ([`Schema::decode`]) writes an Accept back as the vector says.
+fn check_only(id: &str, package: Package, v: &Vector) -> Result<(), String> {
+    let app = format!("import {id} ({ty})\ntype Root = {{ value: {ty} }}", ty = v.ty);
+    let sources = Sources::make("app.schema.haus", [("app.schema.haus", app.as_str())])
+        .and_then(|s| s.with_packages([package]))
+        .map_err(|e| e.to_string())?;
+    let schema = Schema::compile(&sources).map_err(|e| e.to_string())?;
+    let data = format!("{{ value: {} }}", v.value);
+    let issues = schema.check_text("Root", &data);
+    let decoded = schema.decode("Root", &haus::parse_one(&data).map_err(|e| e.to_string())?);
+    match (v.accept, issues.as_slice(), decoded) {
+        (true, [], Ok(decoded)) => {
+            let value = schema.encode("Root", &decoded).map_err(|e| e.to_string())?;
+            let written = haus::to_string(&value).map_err(|e| e.to_string())?;
+            let want = format!("{{ value: {} }}", v.output.as_deref().unwrap_or(&v.value));
+            match written == want {
+                true => Ok(()),
+                false => Err(format!("decoded at run time, written as {written}, expected {want}")),
+            }
+        }
+        (false, [i], Err(e))
+            if i.code == haus::ErrorCode::CodecRejected
+                && (e.code, e.path_string()) == (i.code, i.path_string())
+                && e.message == i.message =>
+        {
+            Ok(())
+        }
+        (_, issues, decoded) => {
+            let issues: Vec<String> = issues.iter().map(|i| format!("{} {i}", i.code)).collect();
+            Err(format!("checking only gives {issues:?}; decoding {decoded:?}"))
+        }
+    }
+}
+
+/// `@haus-fmt/money` with its rules.
+fn money() -> Package {
+    Package::make(haus_money::MANIFEST, haus_money::SCHEMA).unwrap().with_rule::<haus_money::rules::Iso>()
+}
+
+/// `@haus-fmt/geo` with its rules.
+fn geo() -> Package {
+    Package::make(haus_geo::MANIFEST, haus_geo::SCHEMA)
+        .unwrap()
+        .with_rule::<haus_geo::rules::Wgs84>()
+        .with_rule::<haus_geo::rules::Wgs84BBox>()
+}
+
+/// `@haus-fmt/uuid` with its rules.
+fn uuid() -> Package {
+    Package::make(haus_uuid::MANIFEST, haus_uuid::SCHEMA).unwrap().with_rule::<haus_uuid::rules::Rfc9562>()
+}
+
 fn run(text: &str, check: impl Fn(&Vector) -> Result<(), String>) -> (usize, usize) {
     let vectors = vectors(text);
     let failures: Vec<String> = vectors
@@ -164,10 +304,13 @@ fn run(text: &str, check: impl Fn(&Vector) -> Result<(), String>) -> (usize, usi
 
 #[test]
 fn the_iso_vectors() {
-    let (accepted, rejected) = run(MONEY, |v| match v.ty.as_str() {
-        "Money" => check::<Iso>(v).and_then(|()| check_looser(v)),
-        "Currency" => check::<IsoCurrency>(v),
-        other => Err(format!("no codec for {other}")),
+    let (accepted, rejected) = run(MONEY, |v| {
+        match v.ty.as_str() {
+            "Money" => check::<Iso>(v).and_then(|()| check_looser(v)),
+            "Currency" => check::<IsoCurrency>(v),
+            other => Err(format!("no codec for {other}")),
+        }
+        .and_then(|()| check_only("@haus-fmt/money@1", money(), v))
     });
     assert!(accepted > 0 && rejected > 0, "{accepted} accepted, {rejected} rejected");
     assert!(vectors(MONEY).iter().any(|v| !v.looser.is_empty()), "a vector with looser");
@@ -187,21 +330,69 @@ fn a_value_decoded_as_a_codecs_type_runs_the_codec() {
 
 #[test]
 fn the_wgs84_vectors() {
-    let (accepted, rejected) = run(GEO, |v| match v.ty.as_str() {
-        "LatLng" => check::<Wgs84>(v),
-        "BBox" => check::<Wgs84BBox>(v),
-        other => Err(format!("no codec for {other}")),
+    let (accepted, rejected) = run(GEO, |v| {
+        match v.ty.as_str() {
+            "LatLng" => check::<Wgs84>(v),
+            "BBox" => check::<Wgs84BBox>(v).and_then(|()| check_reshaped(v)),
+            other => Err(format!("no codec for {other}")),
+        }
+        .and_then(|()| check_only("@haus-fmt/geo@1", geo(), v))
+    });
+    assert!(accepted > 0 && rejected > 0, "{accepted} accepted, {rejected} rejected");
+    assert!(vectors(GEO).iter().any(|v| !v.reshaped.is_empty()), "a vector with reshaped");
+}
+
+#[test]
+fn the_rfc9562_vectors() {
+    let (accepted, rejected) = run(UUID, |v| {
+        match v.ty.as_str() {
+            "Uuid" => check::<haus_uuid::Rfc9562>(v),
+            other => Err(format!("no codec for {other}")),
+        }
+        .and_then(|()| check_only("@haus-fmt/uuid@1", uuid(), v))
     });
     assert!(accepted > 0 && rejected > 0, "{accepted} accepted, {rejected} rejected");
 }
 
 #[test]
-fn the_rfc9562_vectors() {
-    let (accepted, rejected) = run(UUID, |v| match v.ty.as_str() {
-        "Uuid" => check::<haus_uuid::Rfc9562>(v),
-        other => Err(format!("no codec for {other}")),
-    });
-    assert!(accepted > 0 && rejected > 0, "{accepted} accepted, {rejected} rejected");
+fn a_codec_inside_a_type_doesnt_change_what_its_rule_sees() {
+    // MirroredLatLng makes LatLng(1, 2) the point (-1, -2): as the codec made
+    // them, the corners of this box would be the wrong way round.
+    let text = "{ value: BBox(LatLng(1, 2), LatLng(3, 4)) }";
+    let root: mirrored::Root = haus::from_str(text).unwrap();
+    assert_eq!((root.value.0.0, root.value.0.1), (-1.0, -2.0), "the codec ran");
+    // In schema-based JSON too. (Read with `FromJson` itself: `haus::json::from_str`
+    // also encodes what it read, which this codec writes as the mirrored box,
+    // and that the rule rejects, `cannot-encode`.)
+    let json = haus::json::to_string(&haus::from_str::<reshaped::Root>(text).unwrap()).unwrap();
+    let read = |json: &str| {
+        let limits = haus::Limits::default();
+        let json = haus::json::parse(json).unwrap();
+        <mirrored::Root as haus::FromJson>::from_json_with(&json, haus::Decoder::new(&limits))
+            .map_err(haus::Error::from)
+    };
+    assert_eq!(read(&json).unwrap(), root);
+    assert_eq!(haus::json::from_str::<mirrored::Root>(&json).unwrap_err().code(), Some(haus::ErrorCode::CannotEncode));
+    // Nor make a box the rule rejects pass, though as the codec made them its
+    // corners would be the right way round: rejected at the box.
+    let place = |result: Result<mirrored::Root, haus::Error>| match result {
+        Err(haus::Error::Decode(e)) if e.code == haus::ErrorCode::CodecRejected => e.place(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(place(haus::from_str("{ value: BBox(LatLng(3, 4), LatLng(1, 2)) }")), "$.value");
+    assert_eq!(place(haus::from_str("{ value: BBox(LatLng(3, 4), LatLng(-5, 2)) }")), "$.value");
+    // The corners swapped, in JSON.
+    let swapped: String = json
+        .chars()
+        .map(|c| match c {
+            '1' => '3',
+            '3' => '1',
+            '2' => '4',
+            '4' => '2',
+            c => c,
+        })
+        .collect();
+    assert_eq!(place(read(&swapped)), "$.value");
 }
 
 // ── the codecs inside another package's types (the codec closure) ──

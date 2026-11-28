@@ -1,0 +1,7 @@
+// An application with a codec of its own for LatLng and none for BBox
+// (build.rs): the geo vectors' `reshaped` with a codec that gives another
+// host value (`reshaped`), and with one that changes the value (`mirrored`).
+// BBox's rule sees the values the schema decoded either way (tests/rules.rs).
+import @haus-fmt/geo@1 (BBox)
+
+type Root = { value: BBox }

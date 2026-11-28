@@ -73,6 +73,12 @@ pub struct Input<'a> {
     /// Whether the file is the application's copy of a package's types (the
     /// codec closure): its types keep their names, as the codecs' inputs.
     pub copy: bool,
+    /// For a copy of a package's types, the path of the package's crate
+    /// (`haus_geo`), whose types are the package's without the
+    /// application's codecs: a copied type's package rule is checked on its
+    /// crate's type, so that no codec inside it changes what the rule sees
+    /// (packages.md §6).
+    pub package_crate: Option<&'a str>,
 }
 
 pub(crate) use crate::schema::unknown_type;
@@ -573,6 +579,11 @@ struct Item<'a> {
     /// The implementation of its package rule, if it has one: its `Decode`
     /// and `Encode` check it (packages.md §6).
     rule: Option<TokenStream>,
+    /// For a type with a rule in a copy of a package's types: the package's
+    /// crate's type, which decoding checks the rule on (the value the schema
+    /// decoded, without the application's codecs inside it), and whether
+    /// that type checks the rule itself.
+    original: Option<(TokenStream, bool)>,
 }
 
 impl Item<'_> {
@@ -611,9 +622,9 @@ impl Item<'_> {
         let (from_g, to_g) = (self.bounded("FromJson"), self.bounded("ToJson"));
         let Json { from, to, nullable } = json;
         // The package rule, on the value the schema decoded (packages.md §6).
-        let (decode, encode, from, to) = match &self.rule {
-            None => (decode, encode, from, to),
-            Some(rule) => (
+        let (decode, encode, from, to) = match (&self.rule, &self.original) {
+            (None, _) => (decode, encode, from, to),
+            (Some(rule), None) => (
                 quote! {
                     let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #decode };
                     ::haus::de::ruled::<#rule, Self>(shape?, __d)
@@ -631,6 +642,43 @@ impl Item<'_> {
                     #to
                 },
             ),
+            // A copy of a package's type: the codecs inside it run first, at
+            // their own places, then the rule is checked on the package's own
+            // type, which the codecs don't change.
+            (Some(rule), Some((original, checks_itself))) => {
+                let (check, check_json) = match checks_itself {
+                    true => (
+                        quote!(<#original as ::haus::Decode>::decode_with(v, __d)?;),
+                        quote!(<#original as ::haus::FromJson>::from_json_with(j, __d)?;),
+                    ),
+                    false => (
+                        quote!(::haus::de::ruled::<#rule, #original>(<#original as ::haus::Decode>::decode_with(v, __d)?, __d)?;),
+                        quote!(::haus::de::ruled::<#rule, #original>(<#original as ::haus::FromJson>::from_json_with(j, __d)?, __d)?;),
+                    ),
+                };
+                (
+                    quote! {
+                        let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #decode };
+                        let shape = shape?;
+                        #check
+                        Ok(shape)
+                    },
+                    quote! {
+                        let value: ::std::result::Result<::haus::Value, ::haus::EncodeError> = { #encode };
+                        ::haus::ser::ruled::<#rule>(value?)
+                    },
+                    quote! {
+                        let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #from };
+                        let shape = shape?;
+                        #check_json
+                        Ok(shape)
+                    },
+                    quote! {
+                        ::haus::Encode::encode_with(self, __e)?;
+                        #to
+                    },
+                )
+            }
         };
         let (from_null, to_null) = match nullable {
             Some((from, to)) => (quote!(const NULLABLE: bool = #from;), quote!(const NULLABLE: bool = #to;)),
@@ -715,14 +763,27 @@ impl<'a> Gen<'a> {
             Some(_) => format!("haus type `{id}` without its codec: [`{}`] decodes with the codec.", def.name),
             None => format!("haus type `{id}`."),
         };
+        // A struct or enum checks its package rule itself (an alias's uses do).
+        let rule = self.rules.get(id.as_str()).filter(|_| def.params.is_empty());
+        // In a copy, on its package's crate's type, which checks the rules its crate carries.
+        let original = match (rule, self.input.package_crate) {
+            (Some((_, program)), Some(krate)) => {
+                let path = format!("::{krate}::{}", def.name);
+                let path = rust_path(&path).ok_or_else(|| {
+                    error(self.input.text, def.pos, Code::UnknownType, format!("{path} is not a Rust path"))
+                })?;
+                Some((path, !program))
+            }
+            _ => None,
+        };
         let item = Item {
             name: format_ident!("{base}"),
             params: def.params.iter().map(|p| param(p)).collect(),
             doc: docs(def.doc.lines().chain(["", &note]).skip_while(|l| l.is_empty())),
             attrs: &def.attrs,
             at: At { owner: def, hint: def.name.clone(), contained: false },
-            // A struct or enum checks its package rule itself (an alias's uses do).
-            rule: self.rules.get(id.as_str()).filter(|_| def.params.is_empty()).map(|(rule, _)| rule.clone()),
+            rule: rule.map(|(rule, _)| rule.clone()),
+            original,
         };
         self.define(&item, &def.ty, Some(&id))?;
         if let Some((codec, base)) = codec {
@@ -954,6 +1015,7 @@ impl<'a> Gen<'a> {
             attrs: &[],
             at: At { hint: name, ..at.clone() },
             rule: None,
+            original: None,
         };
         self.define(&item, ty, None)?;
         let (ident, g) = (&item.name, item.generics());

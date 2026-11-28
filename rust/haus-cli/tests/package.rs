@@ -433,6 +433,29 @@ fn profile_vectors_parse() {
         vectors,
         "the looser of Reject, Nope, is not a type of the package",
     );
+    // Only an Accept has reshaped, an array of the package's types.
+    let dir = copy();
+    replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", reshaped: ["Order"] },"#)(dir.path());
+    let (exit, json) = run_json(dir.path(), &["good"]);
+    assert_eq!(exit, 0, "reshaped on an Accept: {json:?}");
+    error(
+        replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", reshaped: ["Order"] },"#),
+        "profile-vectors",
+        vectors,
+        "only an Accept has reshaped",
+    );
+    error(
+        replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", reshaped: [1] },"#),
+        "profile-vectors",
+        vectors,
+        "the reshaped of Accept is not an array of type names",
+    );
+    error(
+        replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", reshaped: ["Nope"] },"#),
+        "profile-vectors",
+        vectors,
+        "the reshaped of Accept, Nope, is not a type of the package",
+    );
     // The type is one of the package's own, without parameters.
     error(
         replace(r#"Accept { type: "Id", value: "1" },"#),
