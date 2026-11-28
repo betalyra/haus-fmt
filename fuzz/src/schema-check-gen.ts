@@ -261,11 +261,12 @@ const MISTAKES: readonly ((r: Rng, f: Parts) => void)[] = [
     "type Q a b = R b a\ntype R a b = Q a b", "type I a = a\ntype Q a = I (Q a)",
     "type Q a = { kids: Array (Q (Q a)) }", "type Nd a = { value: a, meta: Mt }\ntype Mt = { history: Nd String }", "type Q a = { x: R a }\ntype R b = { y: Q (Array b) }",
   ])),
-  // imports
+  // imports (a well-formed import names a package nothing gives: the official
+  // packages, built into a binding's library (packages.md §3), are valid imports there)
   (r, f) => f.imports.push(r.pick([
     "import std/time (Date, Date)", "import std/money (Money)", "import std/time (Day)", "import ./common (A9)", "import ../x/y (A9)",
-    "import @haus-fmt/money@1 (Money)", "import @haus-fmt/money@1.1 (Money)", "import @haus-fmt/money@01 (Money)", "import @haus-fmt/money@ (Money)",
-    "import @haus-fmt/money (Money)", "import std/time ()", "import std/time", "import std/time (date)",
+    "import @acme/money@1 (Money)", "import @haus-fmt/money@1.1 (Money)", "import @haus-fmt/money@01 (Money)", "import @haus-fmt/money@ (Money)",
+    "import @acme/money (Money)", "import std/time ()", "import std/time", "import std/time (date)",
     "import @Haus/money@1 (Money)", "import @haus-fmt/node_modules (Money)", "import @haus-fmt (Money)", "import .x (A9)", "import @a/b/c (A9)",
     "import std/ time (Date)", "import std /time (Date)", "import std/time/x (Date)", "import std (Date)", "import foo/bar (A9)", "import @a/b@1~x (A9)",
     "import std/time (Date)\nimport std/time (Date)", "import std/time(Date)", "import std/time (Date) import std/time (Time)",

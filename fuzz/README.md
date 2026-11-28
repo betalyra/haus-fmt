@@ -509,7 +509,11 @@ after the last alternative, spreads of the wrong kind or of themselves (also
 through nested spreads), `...r`, the attribute errors, `Stream` out of place,
 unguarded and growing recursion (also in types nothing uses), the import
 errors (unknown modules and names, package names, versions, whitespace in a
-module, packages and files, which nothing resolves here), the lexical errors
+module, packages and files, which nothing resolves here: a well-formed
+package import names `@acme/money`, as the official packages are built into
+Go's `schema.Parse` (packages.md §3), which reports a package nothing gives as
+`import-not-found` where Lean's checker, without a resolver, says
+`import-unavailable`), the lexical errors
 of data files, and nesting at the limit (128). A sixth of the rest are edited
 as text, a few get invalid UTF-8.
 

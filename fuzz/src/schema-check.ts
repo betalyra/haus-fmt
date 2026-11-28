@@ -94,6 +94,13 @@ async function effectRunner(): Promise<Runner> {
 
 const ALL_RUNNERS = ["lean", "typescript", "effect", "rust", "python", "go", "swift", "jvm", "zig"]
 
+/**
+ * The runners whose checker resolves packages: Go's schema.Parse has the
+ * official packages built in (packages.md §3) and imports them, so the
+ * generator's well-formed imports name a package nothing gives (@acme/money).
+ */
+const RESOLVES_PACKAGES: ReadonlySet<string> = new Set(["go"])
+
 async function runner(name: string): Promise<Runner> {
   switch (name) {
     case "lean": return external("lean", join(root, "spec/lean/.lake/build/bin/haus-ref"), ["--schema-check-batch"], false)
@@ -149,11 +156,18 @@ export async function run(argv: readonly string[]): Promise<number> {
   /** Who disagrees with Lean on accepting or rejecting (crashes included): empty if all agree. */
   const pattern = (rs: readonly Outcome[]) =>
     rs.slice(1).flatMap((o, i) => (verdict(o) === verdict(rs[0]!) ? [] : [`${runners[i + 1]!.name}: ${verdict(o)}`])).join(", ") || (rs[0]!.kind === "crash" ? "lean: crash" : "")
+  /**
+   * The code a runner should report where Lean reports `code`. Lean's checker
+   * has no module resolver: an import of a package is `import-unavailable`.
+   * A runner that resolves packages (the official ones built in, packages.md
+   * §3) reports a package nothing gives as `import-not-found` (spec §17).
+   */
+  const expected = (runner: string, code: string) => (code === "import-unavailable" && RESOLVES_PACKAGES.has(runner) ? ["import-unavailable", "import-not-found"] : [code])
   /** Who reports another code than Lean (for a file with one mistake). */
   const codePattern = (rs: readonly Outcome[]) => {
     const lean = rs[0]!
     if (lean.kind !== "err") return ""
-    return rs.slice(1).flatMap((o, i) => (o.kind === "err" && o.code !== lean.code ? [`${runners[i + 1]!.name}: ${o.code}, lean ${lean.code}`] : [])).join(", ")
+    return rs.slice(1).flatMap((o, i) => (o.kind === "err" && !expected(runners[i + 1]!.name, lean.code).includes(o.code) ? [`${runners[i + 1]!.name}: ${o.code}, lean ${lean.code}`] : [])).join(", ")
   }
 
   /** The shortest text with the same pattern of disagreement, by removing ever smaller slices. */
