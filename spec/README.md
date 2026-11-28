@@ -1422,6 +1422,8 @@ The catalogue is [`errors.md`](errors.md), generated from its machine-readable s
 | `hint` | a concrete fix: the catalogue's fix for the code, or a better one for the case at hand |
 | `docs` | the documentation of the code: `https://haus-fmt.org/docs/errors#<code>` |
 
+The package layer adds one member, `rule`, to a `codec-rejected` that a package's rule gives: which rule rejected the value ([`packages.md`](packages.md) §6). No error of this specification has it.
+
 <!-- rule: errors.json.secret -->
 Members that don't apply are left out. An error of a decoder that has no place in text has `path` and no `line` or `column`; invalid UTF-8 has neither when the decoder doesn't say where it is. An error inside a `Secret` (§15) gives the code `invalid-secret` and nothing of the value, in any member.
 

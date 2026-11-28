@@ -33,6 +33,9 @@ accepts a `BBox` exactly when:
 - both corners are accepted as `LatLng` (above), and
 - `sw.lat` ≤ `ne.lat`, compared as numbers (`-0` equals `0`).
 
+The corners are the `LatLng`s the schema decoded: a codec the application
+sets for `LatLng` doesn't change what this rule sees (packages.md §6).
+
 The longitudes are not ordered: a box with `sw.lng` > `ne.lng` crosses the
 antimeridian, as in GeoJSON (RFC 7946 §5.2). `BBox(LatLng(0, 170),
 LatLng(10, -170))` is the box 20 degrees wide around longitude 180.

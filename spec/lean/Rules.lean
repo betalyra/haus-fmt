@@ -28,7 +28,7 @@ package's schema and checker.
 
 A vectors file (`<name>.vectors.haus`) is a list of
 
-    Accept { type: "T", value: "<haus text>", output?: "<haus text>", note?: "…" }
+    Accept { type: "T", value: "<haus text>", output?: "<haus text>", reshaped?: ["U", …], note?: "…" }
     Reject { type: "T", value: "<haus text>", looser?: ["U", …], note?: "…" }
 
 `value` is haus text for the type `T` of the package's schema. An `Accept`
@@ -43,10 +43,24 @@ schema already rejects fails, with the schema's error.
 
 `looser` names types of the package for which the bindings run the `Reject`
 again with an application's codec that accepts every value of the type's
-schema. Here the rule is a check on the value the schema decoded (§13.4,
-`Codec.lean`; packages.md §6: a rule is checked before any codec), so no
-codec can change what the rule sees: the vector runs once, and its `looser`
-types must be types of the package.
+schema. `reshaped` names types of the package for which they run the
+`Accept` again with an application's codec that accepts every value of the
+type's schema and changes its host value (a wrapper around the default one),
+encoding it back to the value it decoded: the value must still be accepted
+and written back the same. A binding with a check-only mode runs every
+vector through it too (packages.md §6). Here the rule is a check on the
+value the schema decoded (§13.4, `Codec.lean`; packages.md §6: a rule is
+handed the schema-decoded value, free of codecs), so no codec can change what
+the rule sees: the vector runs once, and its `looser` and `reshaped` types
+must be types of the package.
+
+**Model fact, not a theorem.** That an inner type's codec never changes what
+an outer type's rule sees holds here by construction, and is not proven: a
+rule is a predicate on `Typed`, the value `Schema.decode` gives for the whole
+type, and this model has no codecs on a value's parts at all, so no host
+value of a part can reach a rule. What is proven (`checkOnly_eq_decode`) is
+that checking only, with no host value, hands the rule the same value as
+decoding and so gives the same verdict and the same error.
 -/
 
 namespace Haus.Rules
@@ -64,6 +78,28 @@ def Rule.check? (p : Rule) (type : String) : Option (Typed → Bool) := p.checks
 /-- Decoding a value of a type with the rule: the schema, then the checker. -/
 def Rule.decode (p : Rule) (type : String) (check : Typed → Bool) (v : Value) : Except Error Typed :=
   (Codec.check check).decode p.env (.ref type) v
+
+/--
+Checking a value of a type with the rule, without decoding it to a host
+value (a check-only mode, packages.md §6): the schema, then the checker on
+the value the schema decoded.
+-/
+def Rule.checkOnly (p : Rule) (type : String) (check : Typed → Bool) (v : Value) : Except Error Unit :=
+  match Schema.decode p.env (.ref type) v with
+  | .error e => .error e
+  | .ok x => if check x then .ok () else .error Codec.rejected
+
+/--
+**Checking only is decoding, without the host value** (packages.md §6): the
+check-only mode hands the rule the same value as decoding, so it accepts
+exactly what decoding accepts and rejects the rest with the same error.
+-/
+theorem Rule.checkOnly_eq_decode (p : Rule) (type : String) (check : Typed → Bool) (v : Value) :
+    p.checkOnly type check v = (p.decode type check v).map fun _ => () := by
+  unfold Rule.checkOnly Rule.decode Codec.decode Codec.check
+  cases Schema.decode p.env (.ref type) v with
+  | error e => rfl
+  | ok x => by_cases h : check x <;> simp [h, Except.map]
 
 def money : Rule where
   name := "@haus-fmt/money/iso"
@@ -93,6 +129,7 @@ structure Vector where
   value : String
   output : Option String
   looser : List String := []
+  reshaped : List String := []
 
 def strField (fs : List (String × Value)) (k : String) : Except String (Option String) :=
   match fs.lookup k with
@@ -106,15 +143,16 @@ def Vector.ofValue : Value → Except String Vector
     let accept ← if tag == "Accept" then pure true else if tag == "Reject" then pure false
       else throw s!"not Accept or Reject: {tag}"
     for (k, _) in fs do
-      unless ["type", "value", "output", "looser", "note"].contains k && (accept || k != "output") && (!accept || k != "looser") do
+      unless ["type", "value", "output", "looser", "reshaped", "note"].contains k
+          && (accept || (k != "output" && k != "reshaped")) && (!accept || k != "looser") do
         throw s!"unexpected field {k}"
     let some type ← strField fs "type" | throw "no type"
     let some value ← strField fs "value" | throw "no value"
-    let looser ← match fs.lookup "looser" with
+    let names (k : String) : Except String (List String) := match fs.lookup k with
       | none => pure []
-      | some (.arr xs) => xs.mapM fun | .str s => pure s | _ => throw "looser is not a list of strings"
-      | some _ => throw "looser is not a list of strings"
-    return { accept, type, value, output := ← strField fs "output", looser }
+      | some (.arr xs) => xs.mapM fun | .str s => pure s | _ => throw s!"{k} is not a list of strings"
+      | some _ => throw s!"{k} is not a list of strings"
+    return { accept, type, value, output := ← strField fs "output", looser := ← names "looser", reshaped := ← names "reshaped" }
   | _ => .error "not a vector"
 
 /-- Haus text that is exactly one value. -/
@@ -137,6 +175,7 @@ when it fails.
 def Vector.run (p : Rule) (vec : Vector) : Except String String := do
   let some check := p.check? vec.type | throw s!"{vec.type} is not a type of {p.name}"
   if let some t := vec.looser.find? (p.check? · |>.isNone) then throw s!"looser: {t} is not a type of {p.name}"
+  if let some t := vec.reshaped.find? (p.check? · |>.isNone) then throw s!"reshaped: {t} is not a type of {p.name}"
   let v ← (parseOne vec.value).mapError (s!"value: " ++ ·)
   -- A `Reject` must have the shape of its type, so that the rule rejects it.
   if !vec.accept then
