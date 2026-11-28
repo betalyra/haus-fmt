@@ -1,5 +1,5 @@
-// Test vectors for the profile @haus-fmt/geo/wgs84, version 1. The rule is
-// in wgs84.md; these are examples of it (spec §13.3).
+// Test vectors for the rule @haus-fmt/geo/wgs84, version 1. The rule is
+// in wgs84.md; these are examples of it (spec/packages.md §6).
 //
 // Accept: `value` (haus text for `type`) is accepted, and encoding what the
 // codec decoded writes exactly the text `output`, or `value` when there is no

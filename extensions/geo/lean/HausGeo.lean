@@ -3,7 +3,7 @@ import Haus.Schema.Codec
 /-!
 # The rule `wgs84` of `@haus-fmt/geo`, version 1 — X2
 
-The rule of [`profiles/wgs84.md`](../profiles/wgs84.md) (packages.md §6),
+The rule of [`rules/wgs84.md`](../rules/wgs84.md) (packages.md §6),
 stated on the values the schema decoded: a `Float64` is the
 float the literal rounds to (§15), so the ranges are checked on that float,
 as a number.

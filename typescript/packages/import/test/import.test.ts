@@ -5,8 +5,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
-import { Schema, type Schema as SchemaValue } from "@haus-fmt/haus/internal"
-import { readSourcesSync } from "@haus-fmt/haus/node"
+import { Schema, Sources, type Schema as SchemaValue } from "@haus-fmt/haus/internal"
+import { nodeFiles } from "@haus-fmt/haus/node"
 import { backend, moduleFor, optimizeOf, packagesOf, typesFor } from "../src/generate.js"
 import haus from "../src/vite.js"
 
@@ -161,7 +161,7 @@ console.log(JSON.stringify({ differences, origins, compared }))
   const files = readdirSync(suite).filter((f) => f.endsWith(".schema.haus"))
   it.each(files)("%s: built for every type, used without eval, the same as the generic path", async (file) => {
     const path = join(suite, file)
-    const sources = readSourcesSync(path)
+    const sources = Sources.readSync(path, nodeFiles)
     const compiled = sources._tag === "Success" ? Schema.compile(sources.success) : sources
     if (compiled._tag === "Failure") throw compiled.failure
     const types = compiled.success.file.definitions.filter((d) => d.params.length === 0).map((d) => d.name)

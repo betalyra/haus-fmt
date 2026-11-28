@@ -85,7 +85,7 @@ export const ERROR_CODES = {
   "package-crate": { category: "imports", hint: "Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names." },
   "package-install-script": { category: "imports", hint: "Remove the script: a schema package is its manifest, its schema and its rules, and needs nothing run." },
   "package-files": { category: "imports", hint: "List `package.haus`, `schema.haus` and `rules` in what the package manager ships." },
-  "profile-vectors": { category: "imports", hint: "Write the rule in `rules/<name>.md`, and each vector as `Accept { type: \"T\", value: \"…\" }` or `Reject { type: \"T\", value: \"…\" }`, with values valid for `T`." },
+  "rule-vectors": { category: "imports", hint: "Write the rule in `rules/<name>.md`, and each vector as `Accept { type: \"T\", value: \"…\" }` or `Reject { type: \"T\", value: \"…\" }`, with values valid for `T`." },
   "package-wrapper": { category: "imports", hint: "Fix the file so that its package manager can read it." },
   "codec-unreachable": { category: "imports", hint: "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs." },
   "file-too-large": { category: "imports", hint: "Split the schema into several files, or raise the limit if you trust the file." },

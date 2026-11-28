@@ -3,8 +3,7 @@
 //! `haus_money::Iso`, `haus_money::IsoCurrency`, `haus_geo::Wgs84`,
 //! `haus_geo::Wgs84BBox` and `haus_uuid::Rfc9562`.
 //!
-//! Every test vector of the rules (read from extensions/*/profiles/ until
-//! that folder is renamed rules/), with their `looser` and `reshaped`
+//! Every test vector of the rules (extensions/*/rules/), with their `looser` and `reshaped`
 //! codecs, and each through the check-only mode too (haus-fmt-schema's
 //! `Schema::check_text`); and the codecs in an application
 //! (travel.schema.haus) whose package (packages/travel) uses the official
@@ -99,9 +98,9 @@ impl Codec for MirroredLatLng {
 
 // ── the vectors ──
 
-const MONEY: &str = include_str!("../../../extensions/money/profiles/iso.vectors.haus");
-const GEO: &str = include_str!("../../../extensions/geo/profiles/wgs84.vectors.haus");
-const UUID: &str = include_str!("../../../extensions/uuid/profiles/rfc9562.vectors.haus");
+const MONEY: &str = include_str!("../../../extensions/money/rules/iso.vectors.haus");
+const GEO: &str = include_str!("../../../extensions/geo/rules/wgs84.vectors.haus");
+const UUID: &str = include_str!("../../../extensions/uuid/rules/rfc9562.vectors.haus");
 
 /// A test vector: `Accept { type, value, output?, reshaped?, note? }` or
 /// `Reject { type, value, looser?, note? }` (test-suite/README.md, "Rule vectors").
@@ -185,7 +184,7 @@ fn decode<C: Codec>(text: &str) -> Result<C::Target, haus::Error> {
 /// `text` decoded as the type of the codec `C`, whose package rule is `Ru`:
 /// the rule, then the codec, as generated code decodes a field of the type
 /// (packages.md §6). For a type whose Rust type is an alias (`Currency`),
-/// which can't check its rule itself.
+/// which can't check its rule itself: a field of it.
 fn decode_ruled<C: Codec, Ru: haus::Rule>(text: &str) -> Result<C::Target, haus::Error> {
     let limits = haus::Limits::default();
     Ok(haus::de::codec_ruled::<C, Ru>(&haus::parse_one(text)?, haus::Decoder::new(&limits))?)
@@ -356,7 +355,8 @@ fn the_iso_vectors() {
     let (accepted, rejected) = run(MONEY, |v| {
         match v.ty.as_str() {
             "Money" => check::<Iso>(ISO, v, decode::<Iso>).and_then(|()| check_looser(v)),
-            "Currency" => check::<IsoCurrency>(ISO, v, decode_ruled::<IsoCurrency, haus_money::rules::Iso>),
+            "Currency" => check::<IsoCurrency>(ISO, v, decode::<IsoCurrency>)
+                .and_then(|()| check::<IsoCurrency>(ISO, v, decode_ruled::<IsoCurrency, haus_money::rules::Iso>)),
             other => Err(format!("no codec for {other}")),
         }
         .and_then(|()| check_only(ISO, money(), v))
@@ -369,11 +369,12 @@ fn the_iso_vectors() {
 fn a_value_decoded_as_a_codecs_type_runs_the_codec() {
     // Spec §13.4: decoding CHF as a Currency runs the codec for Currency; the generated type is the base.
     assert_eq!(decode::<IsoCurrency>("CHF").unwrap(), code("CHF"));
-    // `Currency` is an alias in Rust, which checks no rule: the codec rejects
-    // on its own, `codec-rejected` with the type's id.
+    // `Currency` is an alias in Rust, which checks no rule; the codec's base,
+    // `CurrencyCode`, checks it: `rule-rejected` with the type's id and the rule's name.
     let Err(haus::Error::Decode(e)) = haus::from_str::<Coded<IsoCurrency>>("Bitcoin") else { panic!() };
-    assert_eq!(e.code, haus::ErrorCode::CodecRejected);
-    assert_eq!(e.rejection().map(haus::Rejection::type_id), Some(haus_money::CURRENCY_ID));
+    assert_eq!(e.code, haus::ErrorCode::RuleRejected);
+    let rejection = e.rejection().unwrap();
+    assert_eq!((rejection.type_id(), rejection.rule()), (haus_money::CURRENCY_ID, Some("iso")));
     // Decoded as generated code decodes a Currency field, the rule rejects first.
     let e = decode_ruled::<IsoCurrency, haus_money::rules::Iso>("Bitcoin").unwrap_err();
     assert_eq!(e.code(), Some(haus::ErrorCode::RuleRejected));

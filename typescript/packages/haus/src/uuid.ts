@@ -1,7 +1,7 @@
 /**
  * `@haus-fmt/uuid` (an official package, built into every compile):
  * universally unique identifiers, with the rule rfc9562
- * (extensions/uuid/profiles/rfc9562.md): the text form of RFC 9562 in
+ * (extensions/uuid/rules/rfc9562.md): the text form of RFC 9562 in
  * lowercase, 8-4-4-4-12, any version.
  *
  *   import { Uuid } from "@haus-fmt/haus/uuid"

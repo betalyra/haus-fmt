@@ -7,8 +7,8 @@ language-neutral package:
 |---|---|
 | `package.haus` | The manifest: name and version, and `rules`, which of its types have a rule (spec/packages.md §4). Name and version make the identity of its types, the same in every language: `@haus-fmt/money@1#Money`. |
 | `schema.haus` | The schema, the package's one schema file. Shape only, like every haus schema. |
-| `profiles/<name>.md` | A rule: a definition of the package's types, beyond the shape, which every binding checks (spec/packages.md §6). The directory becomes `rules/` when the bindings read it there. |
-| `profiles/<name>.vectors.haus` | The rule's test vectors: examples of the rule that every implementation must pass. They test the rule and don't define it. |
+| `rules/<name>.md` | A rule: a definition of the package's types, beyond the shape, which every binding checks (spec/packages.md §6). |
+| `rules/<name>.vectors.haus` | The rule's test vectors: examples of the rule that every implementation must pass. They test the rule and don't define it. |
 | `lean/` | The rule's reference model in Lean, built by `spec/lean` and run by its `haus-rules` executable. |
 
 The manifest's version is the package's version. Today `package.json`,
@@ -23,7 +23,7 @@ build script generates the Rust types), `python/` is a Python package (its
 build copies the files into the module), and `roc/` is a Roc package with the
 module generated from it (`roc/examples/gen.sh`).
 
-Each package also ships the codecs of its profiles, tested against the vectors:
+Each package also ships the codecs of its rules, tested against the vectors:
 
 | Language | Package | Codecs |
 |---|---|---|

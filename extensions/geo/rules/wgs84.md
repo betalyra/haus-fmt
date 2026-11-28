@@ -1,6 +1,6 @@
-# Profile `@haus-fmt/geo/wgs84`, version 1
+# Rule `@haus-fmt/geo/wgs84`, version 1
 
-The rule of this profile (spec §13.3, "Profiles"). The test vectors in
+The definition of this rule (spec/packages.md §6, "Packages' rules"). The test vectors in
 [`wgs84.vectors.haus`](wgs84.vectors.haus) are examples of it; where they
 disagree with this text, the vectors are wrong.
 
@@ -10,7 +10,7 @@ is the float the literal rounds to, never the literal itself.
 
 ## `LatLng(lat, lng)`
 
-A codec implementing this profile accepts a `LatLng` exactly when:
+The rule accepts a `LatLng` exactly when:
 
 - `lat` is a float with −90 ≤ `lat` ≤ 90, and
 - `lng` is a float with −180 ≤ `lng` ≤ 180.

@@ -1,7 +1,7 @@
 /**
  * `@haus-fmt/geo` (an official package, built into every compile): points
  * and boxes on the earth, in degrees of WGS 84, latitude first, with the rule
- * wgs84 (extensions/geo/profiles/wgs84.md): −90 ≤ lat ≤ 90,
+ * wgs84 (extensions/geo/rules/wgs84.md): −90 ≤ lat ≤ 90,
  * −180 ≤ lng ≤ 180, and a box's south-west corner not north of its
  * north-east one.
  *

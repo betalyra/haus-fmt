@@ -1,16 +1,20 @@
-import { HausSchemaFileError, parseSchemaFile } from "@haus-fmt/haus/internal"
+import { HausSchemaFileError, parseSchemaFile, Sources } from "@haus-fmt/haus/internal"
+import { nodeFiles } from "@haus-fmt/haus/node"
 import { describe, expect, it } from "@effect/vitest"
 import { DateTime, Effect, Exit, Option, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as Haus from "../src/index.js"
-import { NodeSchemaFiles } from "../src/node.js"
 import { compileText } from "./support.js"
 
 const repo = (path: string) => fileURLToPath(new URL(`../../../../${path}`, import.meta.url))
 const read = (path: string) => readFileSync(repo(path), "utf8")
-/** A schema file of the repo, read and compiled (the official packages are built in). */
-const compileFile = (path: string) => Effect.runSync(Haus.readSources(repo(path)).pipe(Effect.flatMap(Haus.compile), Effect.provide(NodeSchemaFiles.layer)))
+/** A schema file of the repo, read (synchronously, with `@haus-fmt/haus`'s `nodeFiles`) and compiled (the official packages are built in). */
+const compileFile = (path: string) => {
+  const sources = Sources.readSync(repo(path), nodeFiles)
+  if (sources._tag === "Failure") throw sources.failure
+  return Effect.runSync(Haus.compile(sources.success))
+}
 
 const compile = (text: string) => compileText(text).schemas
 const decodeWith = (text: string, name: string, data: string) => Effect.runSyncExit(Haus.decode(compile(text)[name]!)(data))

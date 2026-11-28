@@ -1,15 +1,15 @@
 /**
  * Differential testing of the official packages' rules (spec/packages.md §6;
- * extensions/money/profiles/iso.md, extensions/geo/profiles/wgs84.md,
- * extensions/uuid/profiles/rfc9562.md):
+ * extensions/money/rules/iso.md, extensions/geo/rules/wgs84.md,
+ * extensions/uuid/rules/rfc9562.md):
  * generated values and near misses through the Lean reference checkers
  * (extensions/<name>/lean/, run by spec/lean's haus-rules, proven to compute
  * the rules) and every binding's
- * codecs, reporting where they disagree. See ../README.md, "Profiles".
+ * codecs, reporting where they disagree. See ../README.md, "Rules".
  *
- *   node fuzz/src/profiles.ts [--count N] [--seed S] [--profiles iso,wgs84,rfc9562] [--runners lean,rust,…] [--out DIR]
+ *   node fuzz/src/rules.ts [--count N] [--seed S] [--rules iso,wgs84,rfc9562] [--runners lean,rust,…] [--out DIR]
  *
- * `--count` is the number of cases for each profile.
+ * `--count` is the number of cases for each rule.
  */
 import { mkdirSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -25,9 +25,9 @@ const { values: args } = parseArgs({
   options: {
     count: { type: "string", default: "5000" },
     seed: { type: "string", default: String(Date.now() % 1_000_000) },
-    profiles: { type: "string" },
+    rules: { type: "string" },
     runners: { type: "string" },
-    out: { type: "string", default: "fuzz/.out/profiles" },
+    out: { type: "string", default: "fuzz/.out/rules" },
   },
 })
 const count = Number(args.count)
@@ -35,10 +35,10 @@ const seed = Number(args.seed)
 const out = args.out!
 const root = new URL("../..", import.meta.url).pathname
 
-// ── the profiles ─────────────────────────────────────────────
+// ── the rules ─────────────────────────────────────────────
 
-interface Profile {
-  /** The rule's name, for `haus-rules --profile-batch`. */
+interface Rule {
+  /** The rule's name, for `haus-rules --rule-batch`. */
   readonly name: string
   readonly short: string
   /** The package's directory, under extensions/. */
@@ -46,7 +46,7 @@ interface Profile {
   readonly types: readonly string[]
 }
 
-const PROFILES: readonly Profile[] = [
+const RULES: readonly Rule[] = [
   { name: "@haus-fmt/money/iso", short: "iso", dir: "money", types: ["Money", "Currency"] },
   { name: "@haus-fmt/geo/wgs84", short: "wgs84", dir: "geo", types: ["LatLng", "BBox"] },
   { name: "@haus-fmt/uuid/rfc9562", short: "rfc9562", dir: "uuid", types: ["Uuid"] },
@@ -309,7 +309,7 @@ function tag(r: Rng): string {
   return s
 }
 
-/** A payload for a currency's tag: rejected by the profile, whatever it is. */
+/** A payload for a currency's tag: rejected by the rule, whatever it is. */
 const PAYLOADS = ["(1)", "(1, 2)", "()", " {}", "{ a: 1 }", "([])", '("x")', "(EUR)", "(USD(1))", "({})", "(-0)"]
 
 function currency(r: Rng): string {
@@ -459,9 +459,9 @@ const valueFor: Record<string, (r: Rng) => string> = {
   Uuid: uuid,
 }
 
-function generate(r: Rng, p: Profile): Case {
+function generate(r: Rng, p: Rule): Case {
   const type = r.pick(p.types)
-  // Sometimes a value made for the other type of the profile.
+  // Sometimes a value made for the other type of the rule.
   const text = valueFor[r.chance(0.08) ? r.pick(p.types) : type]!(r)
   const padded = r.chance(0.1) ? r.pick(["", " ", "\n", "﻿", "/* c */ "]) + text + r.pick(["", "\n", " // end\n", ","]) : text
   return { type, text: r.chance(0.08) ? mutate(r, padded) : padded }
@@ -487,18 +487,18 @@ const show = (o: Outcome) =>
 
 interface Runner {
   readonly name: string
-  run(p: Profile, file: string, cases: readonly Case[]): Outcome[]
+  run(p: Rule, file: string, cases: readonly Case[]): Outcome[]
 }
 
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
 const writeCases = (file: string, cases: readonly Case[]) => writeFileSync(file, cases.map((c) => `${c.type} ${hex(c.text)}\n`).join(""))
 
 /**
- * A runner that is a separate program: `program [...args(profile)] FILE`.
+ * A runner that is a separate program: `program [...args(rule)] FILE`.
  * When it crashes, the cases are split in halves until the ones that crash it are found.
  */
-function external(name: string, program: string, args: (p: Profile) => readonly string[] = () => []): Runner {
-  const run = (p: Profile, file: string, cases: readonly Case[]): Outcome[] => {
+function external(name: string, program: string, args: (p: Rule) => readonly string[] = () => []): Runner {
+  const run = (p: Rule, file: string, cases: readonly Case[]): Outcome[] => {
     const part = `${file}.${name}`
     writeCases(part, cases)
     const r = runProgram(name, program, [...args(p), part], timeoutFor(cases.length))
@@ -525,7 +525,7 @@ function single(text: string): { value: any } | { error: Outcome } {
 }
 
 /** A runner in this process: decode and encode one value, or throw. */
-function inProcess(name: string, roundtrip: (p: Profile, type: string, value: any) => Outcome): Runner {
+function inProcess(name: string, roundtrip: (p: Rule, type: string, value: any) => Outcome): Runner {
   return {
     name,
     run: (p, _file, cases) =>
@@ -568,7 +568,7 @@ function hRoundtrip(schema: h.Schema<unknown> | undefined, value: any): Outcome 
  */
 async function typescriptRunner(): Promise<Runner> {
   const compiled = new Map<string, Record<string, h.Schema<unknown>>>()
-  for (const p of PROFILES) {
+  for (const p of RULES) {
     const pkg = `@haus-fmt/${p.dir}`
     const sources = Sources.make("p.schema.haus", { "p.schema.haus": `import ${pkg}@1 (${p.types.join(", ")})\ntype Uses = { ${p.types.map((t, i) => `t${i}: ${t}`).join(", ")} }` })
     const schema = sources._tag === "Success" ? Schema.compile(sources.success) : sources
@@ -588,7 +588,7 @@ async function effectRunner(): Promise<Runner> {
   const Haus = await import(pathToFileURL(join(dir, "dist/index.js")).href)
   const { Effect, Exit, Cause, Option } = await import(pathToFileURL(createRequire(join(dir, "package.json")).resolve("effect")).href)
   const coders = new Map<string, Record<string, { decode: (v: unknown) => unknown; encode: (v: unknown) => unknown }>>()
-  for (const p of PROFILES) {
+  for (const p of RULES) {
     const pkg = `@haus-fmt/${p.dir}`
     const text = `import ${pkg}@1 (${p.types.join(", ")})\n${p.types.map((t) => `type T${t} = ${t}`).join("\n")}`
     const schemas = Effect.runSync(Effect.flatMap(Haus.Sources.make("p.schema.haus", { "p.schema.haus": text }), Haus.compile)).schemas
@@ -610,21 +610,21 @@ async function effectRunner(): Promise<Runner> {
 }
 
 const allRunners: Runner[] = [
-  external("lean", join(root, "spec/lean/.lake/build/bin/haus-rules"), (p) => ["--profile-batch", p.name]),
+  external("lean", join(root, "spec/lean/.lake/build/bin/haus-rules"), (p) => ["--rule-batch", p.name]),
   await typescriptRunner(),
   await effectRunner(),
-  external("rust", join(root, "fuzz/schema-rust/target/release/profile_runner")),
-  external("roc", join(root, "fuzz/.build/roc-profile-runner")),
-  external("python", join(root, "python/.venv/bin/python"), () => [join(root, "python/fuzz/profile_runner.py")]),
-  external("go", join(root, "fuzz/.build/go-runner"), () => ["--profile"]),
-  external("jvm", join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), () => ["--profile"]),
+  external("rust", join(root, "fuzz/schema-rust/target/release/rule_runner")),
+  external("roc", join(root, "fuzz/.build/roc-rule-runner")),
+  external("python", join(root, "python/.venv/bin/python"), () => [join(root, "python/fuzz/rule_runner.py")]),
+  external("go", join(root, "fuzz/.build/go-runner"), () => ["--rule"]),
+  external("jvm", join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), () => ["--rule"]),
 ]
 const wanted = args.runners?.split(",")
 const runners = allRunners.filter((r) => r.name === "lean" || !wanted || wanted.includes(r.name))
-const profiles = PROFILES.filter((p) => !args.profiles || args.profiles.split(",").some((s) => s === p.short || s === p.name))
+const rules = RULES.filter((p) => !args.rules || args.rules.split(",").some((s) => s === p.short || s === p.name))
 
 /** results[case][runner] */
-function runAll(p: Profile, cases: readonly Case[]): Outcome[][] {
+function runAll(p: Rule, cases: readonly Case[]): Outcome[][] {
   mkdirSync(out, { recursive: true })
   const file = join(out, `cases-${p.short}.txt`)
   const byRunner = runners.map((r) => r.run(p, file, cases))
@@ -633,40 +633,32 @@ function runAll(p: Profile, cases: readonly Case[]): Outcome[][] {
 
 // ── comparing ────────────────────────────────────────────────
 
-/**
- * Runners whose generated code can't yet tell a package's rule from an
- * application's codec, so a rule's rejection still comes back as
- * `codec-rejected`: Roc, until its packages-round rework (haus-gen and
- * extensions/<name>/roc).
- */
-const RULES_AS_CODECS: ReadonlySet<string> = new Set(["roc"])
-
-/** Lean rejects the value by the profile's rule (the schema accepts it). */
-const byProfile = (o: Outcome) => o.kind === "err" && o.code === "rule-rejected" && o.reason.startsWith("not accepted by")
+/** Lean rejects the value by the package's rule (the schema accepts it). */
+const byRule = (o: Outcome) => o.kind === "err" && o.code === "rule-rejected" && o.reason.startsWith("not accepted by")
 
 /**
  * What is wrong with a runner's outcome, against Lean's, or undefined. The
  * text written must be the same; error codes are compared where both give
- * one at the same place; a value the profile rejects is `rule-rejected`
- * (profiles/*.md, "Encoding"), wherever the binding reports it. Reasons are
+ * one at the same place; a value the rule rejects is `rule-rejected`
+ * (rules/*.md, "Encoding"), wherever the binding reports it. Reasons are
  * not compared.
  */
-function problem(name: string, lean: Outcome, o: Outcome): string | undefined {
+function problem(lean: Outcome, o: Outcome): string | undefined {
   if (lean.kind === "crash") return "lean crashed"
   if (o.kind === "crash") return "crash"
   if (lean.kind === "ok") return o.kind === "ok" ? (o.text === lean.text ? undefined : "writes another value") : "rejects"
-  if (o.kind === "ok") return byProfile(lean) ? "accepts what the profile rejects" : "accepts what the schema rejects"
-  if (byProfile(lean)) return o.code === "rule-rejected" || (o.code === "codec-rejected" && RULES_AS_CODECS.has(name)) ? undefined : `rejects with ${o.code}, not rule-rejected`
+  if (o.kind === "ok") return byRule(lean) ? "accepts what the rule rejects" : "accepts what the schema rejects"
+  if (byRule(lean)) return o.code === "rule-rejected" ? undefined : `rejects with ${o.code}, not rule-rejected`
   if (lean.code !== "-" && o.code !== "-" && lean.place === o.place && lean.code !== o.code) return `code ${o.code}, Lean ${lean.code}`
   return undefined
 }
 
 /** The pattern of a case's disagreements: which runners, and how. Empty when all agree. */
 const pattern = (rs: readonly Outcome[]) =>
-  rs.slice(1).map((o, i) => [runners[i + 1]!.name, problem(runners[i + 1]!.name, rs[0]!, o)] as const).filter(([, why]) => why !== undefined).map(([n, why]) => `${n}: ${why}`).join("; ")
+  rs.slice(1).map((o, i) => [runners[i + 1]!.name, problem(rs[0]!, o)] as const).filter(([, why]) => why !== undefined).map(([n, why]) => `${n}: ${why}`).join("; ")
 
 /** The shortest text with the same pattern of disagreement, by removing ever smaller slices. */
-function shrink(p: Profile, c: Case, want: string): Case {
+function shrink(p: Rule, c: Case, want: string): Case {
   let best = [...c.text]
   let size = Math.max(1, best.length >> 1)
   while (best.length > 0) {
@@ -684,13 +676,13 @@ function shrink(p: Profile, c: Case, want: string): Case {
 
 const BATCH = 50_000
 const SHRUNK_PER_PATTERN = 3
-console.log(`seed ${seed}: ${count} cases per profile (${profiles.map((p) => p.short).join(", ")}) through ${runners.map((r) => r.name).join(", ")}`)
-const found = new Map<string, { profile: Profile; case: Case; pattern: string; results: Outcome[] }>()
+console.log(`seed ${seed}: ${count} cases per rule (${rules.map((p) => p.short).join(", ")}) through ${runners.map((r) => r.name).join(", ")}`)
+const found = new Map<string, { rule: Rule; case: Case; pattern: string; results: Outcome[] }>()
 const shrunkPerPattern = new Map<string, number>()
 let compared = 0
-for (const p of profiles) {
+for (const p of rules) {
   const rng = new Rng(seed * 31 + p.name.length)
-  const stats = new Map(p.types.map((t) => [t, { accepted: 0, profile: 0, schema: 0, syntax: 0 }]))
+  const stats = new Map(p.types.map((t) => [t, { accepted: 0, rule: 0, schema: 0, syntax: 0 }]))
   for (let done = 0; done < count; done += BATCH) {
     const cases = Array.from({ length: Math.min(BATCH, count - done) }, () => generate(rng, p))
     runAll(p, cases).forEach((rs, i) => {
@@ -698,7 +690,7 @@ for (const p of profiles) {
       const s = stats.get(c.type)!
       const lean = rs[0]!
       if (lean.kind === "ok") s.accepted++
-      else if (byProfile(lean)) s.profile++
+      else if (byRule(lean)) s.rule++
       else if (lean.kind === "err" && lean.code !== "-") s.schema++
       else s.syntax++
       for (const o of rs.slice(1)) if (lean.kind === "err" && o.kind === "err" && lean.code !== "-" && o.code !== "-" && lean.place === o.place) compared++
@@ -709,12 +701,12 @@ for (const p of profiles) {
       shrunkPerPattern.set(want, n + 1)
       const small = shrink(p, c, want)
       const key = `${p.short} ${small.type}(${JSON.stringify(small.text)})`
-      if (!found.has(key)) found.set(key, { profile: p, case: small, pattern: want, results: runAll(p, [small])[0]! })
+      if (!found.has(key)) found.set(key, { rule: p, case: small, pattern: want, results: runAll(p, [small])[0]! })
     })
   }
   console.log(`${p.name}:`)
   for (const [t, s] of stats) {
-    console.log(`  ${t.padEnd(9)} ${s.accepted} accepted, ${s.profile} rejected by the profile, ${s.schema} by the schema, ${s.syntax} not one value (by lean)`)
+    console.log(`  ${t.padEnd(9)} ${s.accepted} accepted, ${s.rule} rejected by the rule, ${s.schema} by the schema, ${s.syntax} not one value (by lean)`)
   }
 }
 console.log(`${compared} error codes compared`)

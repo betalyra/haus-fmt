@@ -16,7 +16,7 @@ const dir = "../../../extensions/uuid"
 const id = "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"
 
 func TestRfc9562Vectors(t *testing.T) {
-	accepted, rejected := vectors.Run(t, "@haus-fmt/uuid", dir+"/profiles/rfc9562.vectors.haus",
+	accepted, rejected := vectors.Run(t, "@haus-fmt/uuid", dir+"/rules/rfc9562.vectors.haus",
 		map[string]schema.Codec{"Uuid": uuid.Rfc9562})
 	t.Logf("rfc9562: %d Accept, %d Reject", accepted, rejected)
 }

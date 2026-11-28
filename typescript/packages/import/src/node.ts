@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { fileURLToPath } from "node:url"
-import { isSchemaFile } from "@haus-fmt/haus/node"
+import { isSchemaFile } from "@haus-fmt/haus/internal"
 import { backend, moduleFor, optimizeOf, packagesOf, targetOf, type ImportOptions } from "./generate.js"
 
 export async function register(options: ImportOptions = {}): Promise<void> {

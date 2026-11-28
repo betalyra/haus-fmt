@@ -17,4 +17,4 @@ packages = ["fixture_good"]
 [tool.hatch.build.targets.wheel.force-include]
 "package.haus" = "fixture_good/package.haus"
 "schema.haus" = "fixture_good/schema.haus"
-"profiles" = "fixture_good/profiles"
+"rules" = "fixture_good/rules"

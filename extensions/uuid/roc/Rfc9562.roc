@@ -1,4 +1,4 @@
-## The profile @haus-fmt/uuid/rfc9562 (../profiles/rfc9562.md) as a codec
+## The profile @haus-fmt/uuid/rfc9562 (../rules/rfc9562.md) as a codec
 ## (spec §13.4) for `@haus-fmt/uuid@1#Uuid`: `Uuid("0190c7a8-…")` ↔
 ## `"0190c7a8-…"`. A Uuid is accepted exactly when its text is 32 digits
 ## 0–9, a–f in groups 8-4-4-4-12, joined by hyphens, lowercase only, of any

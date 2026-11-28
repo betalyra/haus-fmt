@@ -5,7 +5,7 @@
  *
  * <p>The schema fixes the shape; the profile's rule, which these codecs check, is that a currency
  * is three capital letters A–Z, the shape of an ISO 4217 code
- * (extensions/money/profiles/iso.md). Whether the code is assigned is not checked.
+ * (extensions/money/rules/iso.md). Whether the code is assigned is not checked.
  *
  * <p>The schema itself is found like any package's (spec §13.3), for example in a folder of
  * packages:

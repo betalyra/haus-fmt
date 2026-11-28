@@ -20,8 +20,8 @@
  * depends on (`bundles`: module specifiers, imported as the program imports
  * them).
  */
-import { readSourcesSync, isSchemaFile, type ReadSourcesOptions } from "@haus-fmt/haus/node"
-import { Package, parseSchemaFile, Result, Schema, schemaDeclarations, Sources, type HausError, type Package as PackageValue, type Sources as SourcesValue } from "@haus-fmt/haus/internal"
+import { nodeFiles } from "@haus-fmt/haus/node"
+import { isSchemaFile, Package, parseSchemaFile, type ReadSourcesOptions, Result, Schema, schemaDeclarations, Sources, type HausError, type Package as PackageValue, type Sources as SourcesValue } from "@haus-fmt/haus/internal"
 import { plainDeclarations, parsePlain } from "@haus-fmt/haus/internal"
 import { existsSync, realpathSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -185,7 +185,7 @@ export async function backend(target: Target, packages: PackageOptions = package
     if (!existsSync(dir)) throw new Error(`@haus-fmt/import: ${dir} doesn't exist`)
   }
   const sources = (fileName: string): SourcesValue =>
-    bundles.reduce((s, b) => Sources.withPackage(s, b.package), unwrap(readSourcesSync(fileName, readOptions(packages))))
+    bundles.reduce((s, b) => Sources.withPackage(s, b.package), unwrap(Sources.readSync(fileName, nodeFiles, readOptions(packages))))
   const compiled = (fileName: string) => unwrap(Schema.compile(sources(fileName)))
   if (target === "plain") {
     return {

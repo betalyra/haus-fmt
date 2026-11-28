@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { canonical, compileSchemaFile, HausSchemaFileError, parseOptionsOf, parseSchemaFile, schemaDeclarations, Sources, type EngineCodec as Codec, type ModuleResolver, type StandardSchemaV1 } from "../src/index.js"
-import { schemaFileAt } from "../src/node.js"
+import { canonical, compileSchemaFile, HausSchemaFileError, parseOptionsOf, parseSchemaFile, schemaDeclarations, schemaFileAt, Sources, type EngineCodec as Codec, type ModuleResolver, type StandardSchemaV1 } from "../src/index.js"
+import { nodeFiles } from "../src/node.js"
 import * as h from "../src/schema.js"
 
 const examples = join(import.meta.dirname, "../../../../examples")
 const read = (name: string) => readFileSync(join(examples, name), "utf8")
-const compile = (name: string) => compileSchemaFile(read(name), schemaFileAt(join(examples, name)).options)
+const compile = (name: string) => compileSchemaFile(read(name), schemaFileAt(join(examples, name), nodeFiles).options)
 
 /** A resolver with the built-in official packages, for a schema given as text. */
 const builtIns = (): ModuleResolver => {

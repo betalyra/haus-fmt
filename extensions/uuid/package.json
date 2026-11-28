@@ -26,13 +26,13 @@
     },
     "./package.haus": "./package.haus",
     "./schema.haus": "./schema.haus",
-    "./profiles/*": "./profiles/*",
+    "./rules/*": "./rules/*",
     "./package.json": "./package.json"
   },
   "files": [
     "package.haus",
     "schema.haus",
-    "profiles",
+    "rules",
     "dist",
     "ts/src"
   ],

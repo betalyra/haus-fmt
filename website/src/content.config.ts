@@ -31,12 +31,12 @@ const specs = [
     id: "docs/spec/packages",
     file: "spec/packages.md",
     title: "haus packages",
-    description: "The package layer, versioned on its own: where packages are found, manifests, profiles and how codecs are wired.",
+    description: "The package layer, versioned on its own: where packages are found, manifests, rules and how codecs are wired.",
   },
   {
     id: "docs/spec/time",
     file: "spec/std/time.md",
-    title: "The std/time profile",
+    title: "The std/time rule",
     description: "Which strings Date, Time, Instant, Duration and the other std/time types accept.",
   },
 ];

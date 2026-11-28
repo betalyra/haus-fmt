@@ -22,8 +22,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
-import { parseSchemaFile } from "../../typescript/packages/haus/dist/index.js"
-import { schemaFileAt as readSchemaFile } from "../../typescript/packages/haus/dist/node.js"
+import { parseSchemaFile, schemaFileAt } from "../../typescript/packages/haus/dist/index.js"
+import { nodeFiles } from "../../typescript/packages/haus/dist/node.js"
 import { Rng } from "./generate.ts"
 import { external, inProcess, type LineRunner } from "./lines.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
@@ -267,6 +267,9 @@ const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
 const unhex = (h: string) => Buffer.from(h, "hex").toString("utf8")
 
 const names = (xs: Iterable<string>) => [...xs].sort().join(",") || "-"
+
+/** The schema file at `path`, read from disk with its imports (`nodeFiles`). */
+const readSchemaFile = (path: string, options: Parameters<typeof schemaFileAt>[2]) => schemaFileAt(path, nodeFiles, options)
 
 type Compile = (text: string, options: ReturnType<typeof readSchemaFile>["options"]) => { definitions: readonly { name: string }[]; imported: ReadonlyMap<string, unknown> }
 

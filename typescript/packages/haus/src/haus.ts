@@ -3,8 +3,9 @@
  *
  * - The text layer: `parse`, `stringify`, `format`, `canonical`, `hash`,
  *   `equals`, `compare`, values built in code (`Value.record(…)`), JSON.
- * - Schemas: `Sources` (read with `readSources` from `@haus-fmt/haus/node`,
- *   or made from data), `Package`, `Schema.compile`, typed decoding and
+ * - Schemas: `Sources` (read with `Sources.read(path, files)` through file
+ *   access: `nodeFiles` from `@haus-fmt/haus/node`, `Files.fromMap`, your
+ *   own; or made from data), `Package`, `Schema.compile`, typed decoding and
  *   encoding with `Type` handles, `Codec`s, package rules.
  *
  * Every step that can fail gives a `Result` (`Result.match`, `pipe`); none
@@ -46,6 +47,8 @@ export type { ChunkSource, StreamOptions } from "./stream.js"
 export type { FormatStyle } from "./format.js"
 export { Codec, Schema, Sources, type DecodeOptions, type EncodeOptions, type Folder, type WriteSchemaOptions } from "./compile.js"
 export { Package, type PackageData, type PackageOrigin, type Rule } from "./package.js"
+export { Files, type FileKind, type FilesSync } from "./files.js"
+export { readPackage, readPackages, type ReadSourcesOptions } from "./read.js"
 export { Prelude, StdTime, Type, type Builtin, type Const, type Host, type StreamType, type TypeLambda, type TypeOf } from "./types.js"
 export type { CodecWarning } from "./codec-ids.js"
 export type { Unknown } from "./schema.js"

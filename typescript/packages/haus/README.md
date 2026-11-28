@@ -98,19 +98,44 @@ instead of hanging or writing something else.
 ## Schemas
 
 Schemas come from `.schema.haus` files. Reading is separate from compiling,
-and compiling reads no file:
+and compiling reads no file. Reading takes the file access as an argument, so
+this package never touches a file system itself and runs on the web, Bun and
+Node:
 
 ```ts
-import { pipe, Result, Schema, Sources } from "@haus-fmt/haus"
-import { readSources } from "@haus-fmt/haus/node"
+import { Files, pipe, Result, Schema, Sources } from "@haus-fmt/haus"
+import { nodeFiles } from "@haus-fmt/haus/node"
 
-// From the file system: the entry file, the files it imports relatively, the packages given.
-const sources = await readSources("order.schema.haus", { packages: ["vendor/acme"], folders: ["schemas"], root: ".." })
-// Or from data you have from anywhere (a database, a URL, memory), with the same checks but the file system's.
+// From disk (Node, Bun): the entry file, the files it imports relatively, the packages given.
+const sources = await Sources.read("order.schema.haus", nodeFiles, { packages: ["vendor/acme"], folders: ["schemas"], root: ".." })
+// From memory (the web, tests, a database): the same read, the same checks.
+const files = Files.fromMap({ "order.schema.haus": text, "common.schema.haus": common })
+const fromMemory = Sources.readSync("order.schema.haus", files)
+// Or the texts themselves.
 const fromData = Sources.make("order.schema.haus", { "order.schema.haus": text, "common.schema.haus": common })
 
 const schema = Result.flatMap(sources, Schema.compile)   // Result<Schema, HausError>
 ```
+
+A `Files` is two methods that may answer at once or with a Promise: `read(path, limit)`
+(a regular file's bytes, or `undefined`) and `list(dir)` (a directory's names, for the
+spelling checks of imports). A file system adds `kind` (`lstat`) and `realPath`. Over `fetch`:
+
+```ts
+const at = (path: string) => new URL(path.replace(/^\/+/, ""), "https://example.com/schemas/")
+const remote: Files = {
+  read: async (path) => { const r = await fetch(at(path)); return r.ok ? new Uint8Array(await r.arrayBuffer()) : undefined },
+  list: async (dir) => { const r = await fetch(at(`${dir}/index.json`)); return r.ok ? await r.json() : undefined },
+}
+const fetched = await Sources.read("order.schema.haus", remote)
+```
+
+The read (spec §13.3) is written once, whatever the file access: relative imports
+stay inside the build's root, each name is spelled as its directory lists it, a
+package's files are `package.haus` and `schema.haus`, sizes are checked, and
+messages show relative paths. `nodeFiles` adds what only a real file system
+needs: no link followed at the last name, regular files only, the file opened
+the one `lstat` saw, no blocking.
 
 A schema's types have handles, which carry their TypeScript types.
 [`@haus-fmt/import`](../import) declares them for a schema file
@@ -150,8 +175,8 @@ is ever looked for (no `node_modules` search): a compile has
 - packages given **as values**: `Sources.withPackage(pkg)`, a library's
   bundle (it carries its rules and the bundles it imports), or
   `Package.make({ manifest, schema })` from data;
-- packages read from **directories** given to `readSources` (`packages`,
-  `folders`), or with `readPackage(dir)` and `readPackages(folder)`.
+- packages read from **directories** given to `Sources.read` (`packages`,
+  `folders`), or with `readPackage(dir, files)` and `readPackages(folder, files)`.
 
 A package's manifest may give some of its types a rule
 (`{ name: "@acme/ids", version: "1.2.0", rules: { "Id": "ulid" } }`). Rules are
@@ -289,7 +314,7 @@ Result.match(parse("Heartbeat\n{ at: 1 }"), {
 | | |
 |---|---|
 | `@haus-fmt/haus` | everything above |
-| `@haus-fmt/haus/node` | `readSources`, `readPackage`, `readPackages`: the only reading of files |
+| `@haus-fmt/haus/node` | `nodeFiles`: file access for Node and Bun (`node:fs`), the only module that imports `node:*` |
 | `@haus-fmt/haus/money`, `/geo`, `/uuid` | the official packages: their values, handles and rule functions |
 | `@haus-fmt/haus/internal` | the internals for first-party tools (Effect, the import tool, the editor); not a stable API |
 

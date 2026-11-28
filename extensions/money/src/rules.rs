@@ -1,5 +1,5 @@
 //! The package's rule (packages.md §6): `iso` for `Currency`
-//! (profiles/iso.md), checked by the generated code on every value the
+//! (rules/iso.md), checked by the generated code on every value the
 //! schema decodes, before any codec, whatever codecs an application sets.
 //! `Money` is covered through its `Currency`.
 

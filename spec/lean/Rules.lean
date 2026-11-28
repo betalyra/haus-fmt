@@ -23,9 +23,6 @@ package's schema and checker.
                                         rejects it, or `err $ rule-rejected <reason>` when the
                                         rule does (fuzz/)
 
-`--profile` and `--profile-batch` are the same, under their names of
-`haus-ref` before the models moved.
-
 A vectors file (`<name>.vectors.haus`) is a list of
 
     Accept { type: "T", value: "<haus text>", output?: "<haus text>", reshaped?: ["U", …], note?: "…" }
@@ -292,6 +289,6 @@ def runBatch (name : String) (file : System.FilePath) : IO UInt32 := do
 end Haus.Rules
 
 def main : List String → IO UInt32
-  | ["--rule", name, file] | ["--profile", name, file] => Haus.Rules.runVectors name file
-  | ["--rule-batch", name, file] | ["--profile-batch", name, file] => Haus.Rules.runBatch name file
+  | ["--rule", name, file] => Haus.Rules.runVectors name file
+  | ["--rule-batch", name, file] => Haus.Rules.runBatch name file
   | _ => do IO.eprintln "usage: haus-rules --rule NAME FILE | --rule-batch NAME FILE"; return 2

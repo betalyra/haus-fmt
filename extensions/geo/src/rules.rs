@@ -1,5 +1,5 @@
 //! The package's rules (packages.md §6): `wgs84` for `LatLng` and `BBox`
-//! (profiles/wgs84.md), checked by the generated code on every value the
+//! (rules/wgs84.md), checked by the generated code on every value the
 //! schema decodes, before any codec, whatever codecs an application sets.
 
 use haus::{Rule, Value};

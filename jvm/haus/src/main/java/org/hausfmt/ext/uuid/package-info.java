@@ -4,7 +4,7 @@
  * Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")}.
  *
  * <p>The schema fixes the shape; the profile's rule, which these codecs check, is the text form of
- * RFC 9562 in lowercase (extensions/uuid/profiles/rfc9562.md): 32 digits 0–9, a–f in groups
+ * RFC 9562 in lowercase (extensions/uuid/rules/rfc9562.md): 32 digits 0–9, a–f in groups
  * 8-4-4-4-12, joined by hyphens. Any version and variant is accepted, the nil and the max UUID
  * too. {@link org.hausfmt.ext.uuid.UuidCodecs#RFC9562} gives the text, {@link
  * org.hausfmt.ext.uuid.UuidCodecs#RFC9562_AS_UUID} a {@link java.util.UUID}; both keep the value,

@@ -1,6 +1,6 @@
 /**
  * The package suite (test-suite/packages, spec §13.3, packages.md): file
- * trees read with `readSources` and compiled with `Schema.compile`. Runs
+ * trees read with `Sources.read` through `nodeFiles` and compiled with `Schema.compile`. Runs
  * cases.haus (where packages come from, the file rules) and rules.haus (the
  * built-in official packages, the manifest's `rules` field, `missing-rule`,
  * `shapeOnly` and `withRule`).
@@ -11,8 +11,8 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
-import { canonical, money, OFFICIAL, Package, parseAll, Result, Schema, Sources, sourcesOf, type HausError, type Value } from "../src/index.js"
-import { readSourcesSync, type ReadSourcesOptions } from "../src/node.js"
+import { canonical, money, OFFICIAL, Package, parseAll, Result, Schema, Sources, sourcesOf, type HausError, type ReadSourcesOptions, type Value } from "../src/index.js"
+import { nodeFiles } from "../src/node.js"
 
 const SUITE = join(import.meta.dirname, "../../../../test-suite/packages")
 
@@ -204,8 +204,8 @@ const readsWithoutBlocking = (path: string, options: ReadSourcesOptions): void =
   const internal = pathToFileURL(join(DIST, "index.js")).href
   const node = pathToFileURL(join(DIST, "node.js")).href
   expect(existsSync(join(DIST, "node.js")), "build the package first (pnpm build): the FIFO cases read in a child process").toBe(true)
-  const code = `const [{ Result, Schema }, { readSourcesSync }] = await Promise.all([import(${JSON.stringify(internal)}), import(${JSON.stringify(node)})]);
-Result.flatMap(readSourcesSync(${JSON.stringify(path)}, JSON.parse(process.argv[1])), Schema.compile)`
+  const code = `const [{ Result, Schema, Sources }, { nodeFiles }] = await Promise.all([import(${JSON.stringify(internal)}), import(${JSON.stringify(node)})]);
+Result.flatMap(Sources.readSync(${JSON.stringify(path)}, nodeFiles, JSON.parse(process.argv[1])), Schema.compile)`
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", code, JSON.stringify(options)], { timeout: 5000, killSignal: "SIGKILL" })
   expect(child.signal, "the build blocked (killed after 5 s)").toBeNull()
   expect(child.status, String(child.stderr)).toBe(0)
@@ -224,7 +224,7 @@ const programOf = (c: Case) => (p: Package): Package => {
 
 /** Read and compile the case: the schema, or the first error. */
 const compileCase = (c: Case, path: string, options: ReadSourcesOptions): Result<Schema, HausError> =>
-  Result.flatMap(readSourcesSync(path, options), (sources) => {
+  Result.flatMap(Sources.readSync(path, nodeFiles, options), (sources) => {
     const program = programOf(c)
     // Official packages taken shape-only are given as values (they are built in, never read).
     const official = c.shapeOnly.filter((n) => OFFICIAL.has(n)).map((n) => Package.shapeOnly(n === money.name ? money : OFFICIAL.get(n)!))

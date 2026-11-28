@@ -5,7 +5,7 @@
 //	go-runner --format STYLE [--indent N] [--width N] [--stream] DIR N   haus.Format
 //	go-runner --write STYLE [--indent N] [--width N] [--stream] DIR N    the value writers, haus.FormatValue and FormatValues
 //	go-runner --time FILE                            schema.CheckTime
-//	go-runner --profile FILE                         the codecs of ext/money and ext/geo
+//	go-runner --rule FILE                            the codecs of ext/money and ext/geo
 //	go-runner --schema FILE                          decoding with a schema (package schema)
 //	go-runner --json MODE FILE                       the JSON mappings
 //	go-runner --schema-check FILE                    schema files, as schema.Parse reads them
@@ -31,7 +31,7 @@ import (
 )
 
 const usage = "usage: go-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream] | --write STYLE [--indent N] [--width N] [--stream]] DIR N" +
-	" | --time FILE | --profile FILE | --schema FILE | --json MODE FILE | --schema-check FILE | --build FILE | --imports FILE"
+	" | --time FILE | --rule FILE | --schema FILE | --json MODE FILE | --schema-check FILE | --build FILE | --imports FILE"
 
 // root is the checkout this program was built from: the schema files and
 // extensions it reads are found there.
@@ -57,8 +57,8 @@ func run(args []string, out *bufio.Writer) error {
 	switch args[0] {
 	case "--time":
 		return perLine(args[1:], out, timeLine)
-	case "--profile":
-		return withLines(args[1:], out, profileLines)
+	case "--rule":
+		return withLines(args[1:], out, ruleLines)
 	case "--schema":
 		return withLines(args[1:], out, schemaLines)
 	case "--schema-check":

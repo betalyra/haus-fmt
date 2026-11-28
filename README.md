@@ -68,10 +68,10 @@ The documentation lives at [haus-fmt.org/docs](https://haus-fmt.org/docs):
 | [`rust/`](rust) | Parser, `haus-fmt-build` (Rust and Roc types from schemas, with codecs), examples |
 | [`roc/`](roc) | Parser, decoding, encoding, streams, examples |
 | [`python/`](python) | Parser, streams, canonical form and hashing |
-| [`go/`](go) | Parser, formatter, streams, canonical form and hashing, JSON, schemas and checks, the official profiles' codecs, examples |
+| [`go/`](go) | Parser, formatter, streams, canonical form and hashing, JSON, schemas and checks, the official rules' codecs, examples |
 | [`swift/`](swift) | Parser, formatter, streams, canonical form and hashing, JSON, schemas and typed decoding (Codable), examples |
-| [`jvm/`](jvm) | Java core and Kotlin wrapper (JVM, Android): parser, formatter, streams, canonical form, hashing, JSON, schemas, the official profiles' codecs, typed codecs (records, Kotlin data classes), examples |
-| [`zig/`](zig) | Written from the spec and the suites only, to check them: parser, formatter, streams, canonical form and hashing, JSON, schemas and packages, codecs (std/time, the official profiles), a C ABI (`libhaus`, `haus.h`), examples |
+| [`jvm/`](jvm) | Java core and Kotlin wrapper (JVM, Android): parser, formatter, streams, canonical form, hashing, JSON, schemas, the official rules' codecs, typed codecs (records, Kotlin data classes), examples |
+| [`zig/`](zig) | Written from the spec and the suites only, to check them: parser, formatter, streams, canonical form and hashing, JSON, schemas and packages, codecs (std/time, the official rules), a C ABI (`libhaus`, `haus.h`), examples |
 | [`extensions/`](extensions) | Official schema packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) |
 | [`editors/vscode/`](editors/vscode) | The VS Code extension |
 | [`fuzz/`](fuzz) | Differential fuzzing of all implementations against each other and `haus-ref` |

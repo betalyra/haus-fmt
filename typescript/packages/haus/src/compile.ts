@@ -3,15 +3,16 @@
  * packages.md): read, compile, decode, encode.
  *
  *   const schema = pipe(
- *     await readSources("order.schema.haus"),                  // @haus-fmt/haus/node; or Sources.make(…) from data
+ *     await Sources.read("order.schema.haus", nodeFiles),      // nodeFiles from @haus-fmt/haus/node; or Sources.make(…) from data
  *     Result.map(Sources.withPackage(Package.shapeOnly(acme))),
  *     Result.flatMap(Schema.compile),
  *     Result.flatMap(Schema.withCodec(instantAsDate)),
  *   )
  *   const order = Result.flatMap(schema, (s) => Schema.decode(s, Order)(text))   // Result<Order, HausError>
  *
- * Reading is the only step that touches files; `Sources.make` and
- * `Package.make` take plain data, so a compile can run with no file system.
+ * Reading is the only step that touches files, through the file access it
+ * is given (`Files`); `Sources.make` and `Package.make` take plain data, so a
+ * compile can run with no file system.
  * A compile has the official packages built in, the packages the sources
  * carry (values and directories read), and nothing else: it never looks for
  * a package (packages.md §2). It checks the `rules` field of each package
@@ -34,13 +35,15 @@ import { attempt, Result } from "./result.js"
 import * as h from "./schema.js"
 import { fromSchemaFile, type CompiledSchemaFile, type PackageRule } from "./schema-compile.js"
 import { ModuleError, parseSchemaFile, PRELUDE_ARITY, type Definition, type Instance, type ModuleResolver, type ParseSchemaOptions, type ResolvedModule, type SchemaFile, type SchemaWarning, type Type as SchemaType } from "./schema-file.js"
+import { readSources, readSourcesSync, type ReadSourcesOptions } from "./read.js"
+import type { FilesSync } from "./files.js"
 import type { StandardSchemaV1 } from "./standard.js"
 import type { StreamType, Type, TypeLambda, TypeOf } from "./types.js"
 import { isValue, type Value } from "./value.js"
 
 // ── Sources ──────────────────────────────────────────────────
 
-/** Why reading a relative import failed (`readSources`), replayed at the import when compiling. */
+/** Why reading a relative import failed (`Sources.read`), replayed at the import when compiling. */
 export interface ReadFailure {
   readonly code: ErrorCode | undefined
   readonly message: string
@@ -56,8 +59,9 @@ export interface Folder {
 /**
  * What a compile reads, as data: the schema's files (the entry file and the
  * files it imports relatively, by their paths from the build's root, spec
- * §13.3) and the packages given to it. Make one with `readSources` (from the
- * file system, `@haus-fmt/haus/node`) or `Sources.make` (from plain data).
+ * §13.3) and the packages given to it. Make one with `Sources.read` (through
+ * a `Files`: `nodeFiles` from `@haus-fmt/haus/node`, `Files.fromMap`) or
+ * `Sources.make` (from plain data).
  */
 export interface Sources {
   readonly _tag: "Sources"
@@ -69,9 +73,9 @@ export interface Sources {
   readonly id: string | undefined
   /** Relative imports that reading refused (`from \0 module`), reported at the import when compiling. */
   readonly failures: ReadonlyMap<string, ReadFailure>
-  /** Packages given: values (`withPackage`) and directories read (`readSources`' `packages`). */
+  /** Packages given: values (`withPackage`) and directories read (`Sources.read`'s `packages`). */
   readonly packages: readonly Package[]
-  /** Folders of packages read (`readSources`' `folders`): their packages don't replace a package given. */
+  /** Folders of packages read (`Sources.read`'s `folders`): their packages don't replace a package given. */
   readonly folders: readonly Folder[]
 }
 
@@ -113,11 +117,13 @@ const withPackage: {
   args.length === 2 ? sourcesOf({ ...args[0], packages: [...args[0].packages, args[1]] }) : (s: Sources) => sourcesOf({ ...s, packages: [...s.packages, args[0]] })) as never
 
 /**
- * Sources: `Sources.make(entry, files)` from plain data, and
- * `Sources.withPackage(pkg)` to give a compile a package as a value (a
- * library's bundle, `Package.shapeOnly(…)`, `Package.withRule(…)`).
+ * Sources: `Sources.read(path, files)` reads a schema through file access
+ * (`nodeFiles`, `Files.fromMap`, your own over `fetch`), `Sources.readSync`
+ * through file access that answers at once, `Sources.make(entry, files)`
+ * takes plain data, and `Sources.withPackage(pkg)` gives a compile a package
+ * as a value (a library's bundle, `Package.shapeOnly(…)`, `Package.withRule(…)`).
  */
-export const Sources = Object.freeze({ make, withPackage, is: isSources })
+export const Sources = Object.freeze({ read: readSources, readSync: readSourcesSync, make, withPackage, is: isSources })
 
 // ── Codecs ───────────────────────────────────────────────────
 
@@ -314,7 +320,7 @@ const resolverOf = (sources: Sources, collected: Collected, reached: Map<string,
     const p = collected.byName.get(module)
     if (p === undefined) {
       const skipped = collected.skipped.length === 0 ? "" : `; these packages could not be read: ${collected.skipped.join(", ")}`
-      throw new Error(`package not found: ${module} is not among the packages given (give it as a value with Sources.withPackage, or its directory to readSources)${skipped}`)
+      throw new Error(`package not found: ${module} is not among the packages given (give it as a value with Sources.withPackage, or its directory to Sources.read)${skipped}`)
     }
     reached.set(p.name, p)
     return { key: `pkg:${p.name}`, id: packageId(p), text: p.schema, version: p.version, package: p.name, manifest: p.manifest, path: p.name }
@@ -777,6 +783,18 @@ export const parseOptionsOf = (sources: Sources): { readonly text: string; reado
   text: sources.files.get(sources.entry)!,
   options: { key: sources.entry, id: sources.id ?? fileIdOf(sources.entry), resolver: resolverOf(sources, collect(sources), new Map()) },
 })
+
+/**
+ * @internal For first-party tools and tests: the schema file at `path` read
+ * through `files` with its sources, and the options to parse it with
+ * (`parseSchemaFile`), its imports answered as a compile answers them.
+ * Throws the read's HausError.
+ */
+export const schemaFileAt = (path: string, files: FilesSync, options: ReadSourcesOptions = {}): { readonly text: string; readonly options: ParseSchemaOptions } => {
+  const sources = readSourcesSync(path, files, options)
+  if (sources._tag === "Failure") throw sources.failure
+  return parseOptionsOf(sources.success)
+}
 
 /** A package whose rules a tool doesn't check (packages.md §7, "Tools"): its name and `Type: rule` list. */
 export interface UncheckedRules {

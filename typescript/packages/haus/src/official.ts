@@ -1,6 +1,6 @@
 /**
  * The official packages, built into every compile (packages.md §3), with
- * their rules (packages.md §6, `extensions/<name>/profiles/<rule>.md`):
+ * their rules (packages.md §6, `extensions/<name>/rules/<rule>.md`):
  *
  *   @haus-fmt/money  Currency: iso      a tag of three letters A–Z (Money through its Currency)
  *   @haus-fmt/geo    LatLng, BBox: wgs84  −90 ≤ lat ≤ 90, −180 ≤ lng ≤ 180; a box's south-west corner not north of its north-east one

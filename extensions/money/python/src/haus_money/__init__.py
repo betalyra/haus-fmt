@@ -1,4 +1,4 @@
-"""The haus schema package @haus-fmt/money (`Money`, `Currency`), with the codecs of its profile `iso`.
+"""The haus schema package @haus-fmt/money (`Money`, `Currency`), with the codecs of its rule `iso`.
 
     import haus_money
     from haus import schema
@@ -7,7 +7,7 @@
     s["Order"].parse("{ total: Money(19.90, EUR) }")  # {'total': Tagged(tag='Money', payload=('19.90', 'EUR'))}
     s["Order"].parse("{ total: Money(19.90, Eur) }")  # HausDecodeError, rule-rejected: not a currency of iso
 
-The profile's rule is `profiles/iso.md` in the package directory. The codec keeps the value (spec §13.4):
+The rule is `rules/iso.md` in the package directory. The codec keeps the value (spec §13.4):
 the amount is the default host type, the exact `Decimal` text (`"19.90"`), and a `Currency` is its tag (`"EUR"`),
 where the schema alone gives an `Unknown`.
 """
@@ -30,7 +30,7 @@ def _package() -> Path:
 
 
 PACKAGE: Path = _package()
-"""The schema package's directory (`package.haus`, `schema.haus`, `profiles/`): pass it as one of `packages`."""
+"""The schema package's directory (`package.haus`, `schema.haus`, `rules/`): pass it as one of `packages`."""
 
 MONEY = "@haus-fmt/money@1#Money"
 CURRENCY = "@haus-fmt/money@1#Currency"
@@ -39,12 +39,12 @@ _CODE = re.compile(r"[A-Z]{3}")
 
 
 def is_currency(tag: object) -> bool:
-    """Whether the iso profile accepts a currency tag: three characters, each `A` to `Z`."""
+    """Whether the iso rule accepts a currency tag: three characters, each `A` to `Z`."""
     return isinstance(tag, str) and _CODE.fullmatch(tag) is not None
 
 
 class IsoCurrency:
-    """`Currency` with the iso profile, as its tag: a `str` of three letters `A` to `Z`.
+    """`Currency` with the iso rule, as its tag: a `str` of three letters `A` to `Z`.
 
     It rejects a tag of another shape and a tag with a payload (`CHF(1)`). Applied wherever a `Currency` occurs,
     it also decides which `Money` is accepted: exactly those whose currency is.
@@ -58,7 +58,7 @@ class IsoCurrency:
 
     def encode(self, value: object, /) -> Unknown:
         if not is_currency(value):
-            raise ValueError("expected a currency of the iso profile: a str of three letters A to Z")
+            raise ValueError("expected a currency of the iso rule: a str of three letters A to Z")
         assert isinstance(value, str)
         return Unknown(Variant(value, ()))
 
@@ -70,16 +70,16 @@ def _currency_error(value: object) -> str:
     tag, args = value.value.tag, value.value.args
     if args or not is_currency(tag):
         shown = tag if len(tag) <= 20 else tag[:20] + "…"
-        return f"{shown}{'(…)' if args else ''} is not a currency of the iso profile: three letters A to Z"
+        return f"{shown}{'(…)' if args else ''} is not a currency of the iso rule: three letters A to Z"
     return ""
 
 
 class IsoMoney:
-    """`Money` with the iso profile: its host value is unchanged, `Tagged("Money", (amount, currency))`
+    """`Money` with the iso rule: its host value is unchanged, `Tagged("Money", (amount, currency))`
     with the currency as the codec for `Currency` made it.
 
     Its rule is checked on the value the schema decoded (`check`, spec §13.4): a `Money` is accepted
-    exactly when its currency is a currency of the iso profile, whatever codec the application sets for
+    exactly when its currency is a currency of the iso rule, whatever codec the application sets for
     `Currency`. With `IsoCurrency` the two agree; with a looser one of the application's, `Money(1, Bitcoin)`
     is still rejected.
     """
@@ -99,4 +99,4 @@ class IsoMoney:
 
 
 iso: CodecGroup = CodecGroup({CURRENCY: IsoCurrency(), MONEY: IsoMoney()})
-"""The profile's codecs, by type id. A group: a schema without a `Money` or `Currency` takes it too."""
+"""The rule's codecs, by type id. A group: a schema without a `Money` or `Currency` takes it too."""

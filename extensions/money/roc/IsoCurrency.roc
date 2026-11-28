@@ -1,4 +1,4 @@
-## The profile @haus-fmt/money/iso (../profiles/iso.md) as a codec (spec §13.4)
+## The profile @haus-fmt/money/iso (../rules/iso.md) as a codec (spec §13.4)
 ## for `@haus-fmt/money@1#Currency`: `EUR` ↔ `"EUR"`. A currency is accepted
 ## exactly when it is a tag of three letters A–Z without payload.
 import HausFmtMoney

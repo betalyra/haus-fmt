@@ -28,8 +28,7 @@ fn ids(warnings: &[haus_build::Warning]) -> Vec<String> {
 fn a_rule_without_an_implementation_is_an_error() {
     let packages = Explicit::new().package(repo("extensions/money")).unwrap();
     let text = "import @haus-fmt/money (Money)\ntype Order = { total: Money }";
-    // The money crate's documents are still profiles/iso.md, which the build leaves to `haus package check`.
-    let options = Options { packages: &packages, rule_documents: false, ..Options::default() };
+    let options = Options { packages: &packages, ..Options::default() };
     let e = Schema::parse_with(text, &options).unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::MissingRule));
     assert!(e.reason().starts_with("@haus-fmt/money@1#Currency has the rule iso"), "{e}");
@@ -60,7 +59,46 @@ fn roc_codecs() {
     let order = |config: &RocConfig| ids(&config.modules_and_warnings(&schema, "Order", "order").unwrap().1);
     assert_eq!(order(&config), ["@haus-fmt/geo@1#LatLng", "@haus-fmt/money@1#Currency"]);
     // Roc applies a package's rule with the codecs its Roc package ships.
-    let config =
-        config.codec("@haus-fmt/geo@1#LatLng", "geo.Wgs84").codec("@haus-fmt/money@1#Currency", "money.IsoCurrency");
-    assert_eq!(order(&config), [""; 0]);
+    let official = config
+        .clone()
+        .codec("@haus-fmt/geo@1#LatLng", "geo.Wgs84")
+        .codec("@haus-fmt/money@1#Currency", "money.IsoCurrency");
+    assert_eq!(order(&official), [""; 0]);
+    // An application's codec is no implementation of the rule.
+    let own =
+        config.codec("@haus-fmt/geo@1#LatLng", "GeoJson").codec("@haus-fmt/money@1#Currency", "money.IsoCurrency");
+    let warnings = own.modules_and_warnings(&schema, "Order", "order").unwrap().1;
+    assert_eq!(ids(&warnings), ["@haus-fmt/geo@1#LatLng"]);
+    assert!(warnings[0].reason().contains("its codec GeoJson is the application's"), "{}", warnings[0]);
+}
+
+/// A package's rule, checked by its package's codec, rejects with
+/// `rule-rejected` (`Decode.rule`); an application's codec with
+/// `codec-rejected` (`Decode.codec`, packages.md §6).
+#[test]
+fn roc_runs_a_packages_rule_apart_from_an_applications_codec() {
+    let schema = repo("examples/order.schema.haus");
+    let config = RocConfig::new()
+        .package(repo("extensions/geo"), "geo")
+        .package(repo("extensions/money"), "money")
+        .json()
+        .codec("@haus-fmt/geo@1#LatLng", "GeoJson")
+        .codec("@haus-fmt/money@1#Currency", "money.IsoCurrency");
+    let modules = config.modules(&schema, "Order", "order").unwrap();
+    let code: String = modules.iter().map(|(_, code)| code.as_str()).collect();
+    // The functions that run `codec`: each `…(x, reader, <codec>.decode)`'s.
+    let runs = |codec: &str| {
+        let mut runs: Vec<&str> = code
+            .match_indices(&format!(", {codec}.decode"))
+            .filter_map(|(at, _)| {
+                let call = &code[..code[..at].rfind('(')?];
+                Some(&call[call.rfind([' ', '(', '\t'])? + 1..])
+            })
+            .collect();
+        runs.sort();
+        runs.dedup();
+        runs
+    };
+    assert_eq!(runs("IsoCurrency"), ["Decode.rule", "FromJson.rule"], "{code}");
+    assert_eq!(runs("GeoJson"), ["Decode.codec", "FromJson.codec"], "{code}");
 }

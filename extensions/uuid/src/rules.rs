@@ -1,5 +1,5 @@
 //! The package's rule (packages.md §6): `rfc9562` for `Uuid`
-//! (profiles/rfc9562.md), checked by the generated code on every value the
+//! (rules/rfc9562.md), checked by the generated code on every value the
 //! schema decodes, before any codec, whatever codecs an application sets.
 
 use haus::{Rule, Value};

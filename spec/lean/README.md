@@ -49,9 +49,9 @@ lake build
 .lake/build/bin/haus-ref --json-suite ../../test-suite/json      # the JSON suite (spec §16)
 .lake/build/bin/haus-ref --packages ../../test-suite/packages/cases.haus  # the package suite (spec §13.3)
 .lake/build/bin/haus-ref --packages ../../test-suite/packages/rules.haus  # its rules cases (packages.md §3, §4, §7)
-.lake/build/bin/haus-rules --rule @haus-fmt/money/iso ../../extensions/money/profiles/iso.vectors.haus  # a rule's vectors
-.lake/build/bin/haus-rules --rule @haus-fmt/geo/wgs84 ../../extensions/geo/profiles/wgs84.vectors.haus
-.lake/build/bin/haus-rules --rule @haus-fmt/uuid/rfc9562 ../../extensions/uuid/profiles/rfc9562.vectors.haus
+.lake/build/bin/haus-rules --rule @haus-fmt/money/iso ../../extensions/money/rules/iso.vectors.haus  # a rule's vectors
+.lake/build/bin/haus-rules --rule @haus-fmt/geo/wgs84 ../../extensions/geo/rules/wgs84.vectors.haus
+.lake/build/bin/haus-rules --rule @haus-fmt/uuid/rfc9562 ../../extensions/uuid/rules/rfc9562.vectors.haus
 .lake/build/bin/haus-ref --stream-suite ../../test-suite/stream  # the stream suite (spec §6, §7, §15 "Streams")
 .lake/build/bin/haus-ref --positions ../../test-suite/positions/cases.haus  # error lines and columns (spec §8)
 .lake/build/bin/haus-ref --equality ../../test-suite/equality/cases.haus    # equals and compare (spec §2, §12)
@@ -105,8 +105,7 @@ Each prints `ok …` or `err …`. `haus-rules --rule-batch NAME FILE` does the
 same for an official package's rule (`TYPE HEX`, a haus value of a type of
 the rule's package): `ok <canonical form>` when it is accepted, `err PLACE
 CODE REASON` when the schema rejects it and `err $ rule-rejected REASON`
-when the rule does. (`haus-rules` also takes `--profile` and
-`--profile-batch`, the names `haus-ref` had for them.)
+when the rule does.
 
 Errors carry the code of spec §17 ([`Haus/ErrorCode.lean`](Haus/ErrorCode.lean)):
 the parser's (syntax and limits), the schema-file checker's, the schema
@@ -419,7 +418,7 @@ every check does):
 | `Codec.decode_encode_of` | A codec whose host type keeps less (a `Date` for an `Instant`) still has decode, encode, decode, when what it writes is a value of the type that reads back as the same host value |
 
 The official packages' rules (`extensions/<name>/lean/`, namespace
-`Haus.Rules`) state their prose (`extensions/*/profiles/*.md`) on the
+`Haus.Rules`) state their prose (`extensions/*/rules/*.md`) on the
 decoded value, with a checker
 proven to compute each (`Money.check_iff`, `Geo.check_iff`, `Uuid.check_iff`), and are codecs
 (`Money.codec_decode`, `Geo.codec_decode`, `Uuid.codec_decode`: the codec accepts exactly the

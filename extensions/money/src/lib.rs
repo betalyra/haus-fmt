@@ -8,7 +8,7 @@
 //! ```
 //!
 //! **The rule.** The package gives `Currency` the rule `iso` (its manifest's
-//! `rules`, profiles/iso.md): three letters `A`–`Z`. The generated code
+//! `rules`, rules/iso.md): three letters `A`–`Z`. The generated code
 //! checks it on every value of the type the schema decodes, before any
 //! codec, whatever codecs an application sets ([`rules::Iso`], packages.md
 //! §6), so `Money(19.90, Bitcoin)` is `rule-rejected` everywhere, with the
@@ -24,11 +24,17 @@
 //! assert_eq!((rejection.type_id(), rejection.rule()), (haus_money::CURRENCY_ID, Some("iso")));
 //! ```
 //!
+//! `Currency` is an alias of [`haus::AnyTag`] in Rust, the shape only: decoded
+//! on its own, it checks no rule. [`CurrencyCode`] is the `Currency` that
+//! checks it, so decode a bare currency as that (or as `Coded<IsoCurrency>`).
+//!
 //! **The codecs** choose Rust types (spec §13.4), which an application
 //! registers in its build script: [`Iso`] for `Money` and [`IsoCurrency`]
 //! for `Currency`. They apply wherever their types occur, inside other
 //! packages' types too, and keep the value: the amount is the exact
-//! [`haus::Decimal`], the currency a [`CurrencyCode`].
+//! [`haus::Decimal`], the currency a [`CurrencyCode`]. Neither changes
+//! what is rejected: a currency the rule rejects is `rule-rejected`
+//! through them too.
 //!
 //! ```ignore
 //! // build.rs

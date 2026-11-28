@@ -1,7 +1,7 @@
-"""The profile fuzzing runner (fuzz/README.md, "Profiles"): `profile_runner.py FILE`
+"""The rule fuzzing runner (fuzz/README.md, "Rules"): `rule_runner.py FILE`
 reads lines `TYPE HEX` (a value's haus text as hex-encoded UTF-8), decodes the
 value with the type of its package's schema and the codecs of the official
-profile (haus_money.iso for Money and Currency, haus_geo.wgs84 for LatLng and
+rule (haus_money.iso for Money and Currency, haus_geo.wgs84 for LatLng and
 BBox, haus_uuid.rfc9562 for Uuid), encodes the result, and prints one line each: `ok <canonical form>` or
 `err <place> <code> <reason>` (`-` for an input that isn't one value). Encoding
 what was decoded must work, so an encode error is printed as `crash …`."""
@@ -27,7 +27,7 @@ def package(name: str, codecs: str) -> tuple[Path, CodecGroup]:
 
 
 def schemas() -> dict[str, SchemaType]:
-    """Each type with a profile, from its package's schema file with the profile's codecs."""
+    """Each type with a rule, from its package's schema file with the rule's codecs."""
     money_dir, iso = package("haus_money", "iso")
     geo_dir, wgs84 = package("haus_geo", "wgs84")
     money = schema.load_schema(money_dir / "schema.haus", codecs=iso)
@@ -69,7 +69,7 @@ def main() -> None:
         case [file]:
             pass
         case _:
-            sys.exit("usage: profile_runner.py FILE")
+            sys.exit("usage: rule_runner.py FILE")
     types = schemas()
     out = sys.stdout
     out.reconfigure(encoding="utf-8", newline="\n")  # type: ignore[union-attr]

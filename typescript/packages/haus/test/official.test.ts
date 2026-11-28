@@ -1,7 +1,7 @@
 /**
  * The official packages built in (packages.md §3): their files byte for byte
  * those of extensions/<name>/, and their rules pass the test vectors
- * (extensions/<name>/profiles/<rule>.vectors.haus, packages.md §6).
+ * (extensions/<name>/rules/<rule>.vectors.haus, packages.md §6).
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -63,7 +63,7 @@ const text = (v: Value | undefined): string => (v?.kind === "string" ? v.value :
 
 for (const [name, rule] of [["money", "iso"], ["geo", "wgs84"], ["uuid", "rfc9562"]] as const) {
   describe(`the rule ${rule} of @haus-fmt/${name}: its vectors`, () => {
-    const vectors = parseAll(file(name, `profiles/${rule}.vectors.haus`))
+    const vectors = parseAll(file(name, `rules/${rule}.vectors.haus`))
     const schema = compile()
     const shapeOnly = compile(Package.shapeOnly(name === "money" ? money : name === "geo" ? geo : uuid))
     for (const v of vectors) {

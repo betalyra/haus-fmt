@@ -4,23 +4,29 @@
  * rules on by default, checked before any codec and whatever the codecs;
  * `missing-rule` at compile for a reached type whose rule the program
  * doesn't implement; `Package.shapeOnly` and `Package.withRule`; Sources and
- * Package values from plain data; reading as an Effect that needs
- * `SchemaFiles`, compiling as one that needs nothing.
+ * Package values from plain data; reading as an Effect that needs Effect's
+ * `FileSystem`, compiling as one that needs nothing.
  */
 import { canonical, parseAll, type Value } from "@haus-fmt/haus/internal"
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, Exit, Layer, Option, Result, Schema, SchemaTransformation } from "effect"
+import { ByteSize, Effect, Exit, FileSystem, Layer, Option, Result, Schema, SchemaTransformation } from "effect"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { geo, wgs84Types } from "../src/geo.js"
 import * as Haus from "../src/index.js"
 import { currencyAsString, money } from "../src/money.js"
-import { NodeSchemaFiles } from "../src/node.js"
+import { NodeFileSystem } from "@effect/platform-node"
 import { uuid, uuidAsString } from "../src/uuid.js"
 import { compileText, compileTextEffect, failureOf } from "./support.js"
 
 const REPO = join(import.meta.dirname, "../../../..")
 const EXTENSIONS = join(REPO, "extensions")
+
+/** File information with nothing but its type to say. */
+const INFO: FileSystem.File.Info = {
+  type: "File", mtime: Option.none(), atime: Option.none(), birthtime: Option.none(), dev: 1n, ino: Option.none(), mode: 0o644,
+  nlink: Option.none(), uid: Option.none(), gid: Option.none(), rdev: Option.none(), size: ByteSize.bytes(0), blksize: Option.none(), blocks: Option.none(),
+}
 
 const ALL = `import @haus-fmt/money (Money, Currency)
 import @haus-fmt/geo (LatLng, BBox)
@@ -44,7 +50,7 @@ const text = (v: Value | undefined): string => (v?.kind === "string" ? v.value :
 
 for (const [name, rule, pkg] of [["money", "iso", money], ["geo", "wgs84", geo], ["uuid", "rfc9562", uuid]] as const) {
   describe(`the rule ${rule} of @haus-fmt/${name}, on by default: its vectors`, () => {
-    const vectors = parseAll(readFileSync(join(EXTENSIONS, name, `profiles/${rule}.vectors.haus`), "utf8"))
+    const vectors = parseAll(readFileSync(join(EXTENSIONS, name, `rules/${rule}.vectors.haus`), "utf8"))
     const checked = typesOf()
     const shapeOnly = typesOf([Haus.Package.shapeOnly(pkg)])
     for (const v of vectors) {
@@ -255,7 +261,7 @@ describe("Sources and Package values; reading and compiling", () => {
     expect(Haus.errorJson(e)).toMatchObject({ code: e.code, line: 2, docs: expect.stringContaining(e.code) })
   })
 
-  it("reading needs SchemaFiles; NodeSchemaFiles reads with the core's file rules", async () =>
+  it("reading needs Effect's FileSystem; NodeFileSystem reads with the core's file rules", async () =>
     Effect.gen(function* () {
       const sources = yield* Haus.readSources(join(REPO, "examples/syntax-tour.schema.haus"))
       const { schemas, packages } = yield* Haus.compile(sources)
@@ -265,18 +271,29 @@ describe("Sources and Package values; reading and compiling", () => {
       expect(pkg.name).toBe("@haus-fmt/money")
       const missing = yield* Effect.flip(Haus.readSources(join(REPO, "no-such.schema.haus")))
       expect(missing).toMatchObject({ _tag: "HausCompileError", code: "import-not-found" })
-    }).pipe(Effect.provide(NodeSchemaFiles.layer), Effect.runPromise))
+    }).pipe(Effect.provide(NodeFileSystem.layer), Effect.runPromise))
 
-  it("SchemaFiles is a service: a program can read from anywhere (here, memory)", () =>
+  it("a FileSystem of one's own: a link at the last name is not followed, whatever the file system", async () =>
     Effect.gen(function* () {
-      const memory = Layer.succeed(Haus.SchemaFiles, Haus.SchemaFiles.of({
-        readSources: (path) => Haus.Sources.make(path, { [path]: "type Note = { text: String }" }),
-        readPackage: () => Haus.Package.make(CODES).pipe(Effect.orDie),
-        readPackages: (folder) => Effect.succeed({ path: folder, packages: [], skipped: [] }),
-      }))
-      const { schemas } = yield* Haus.readSources("note.schema.haus").pipe(Effect.flatMap(Haus.compile), Effect.provide(memory))
+      // The entry file's directory lists it, but lstat says it is a link: it is never opened.
+      const links = FileSystem.layerNoop({
+        realPath: (path) => Effect.succeed(path),
+        readDirectory: () => Effect.succeed(["note.schema.haus"]),
+        lstat: (path) => Effect.succeed({ ...INFO, type: path.endsWith(".schema.haus") ? "SymbolicLink" : "Directory" }),
+      })
+      const e = yield* Effect.flip(Haus.readSources("/app/note.schema.haus").pipe(Effect.provide(links)))
+      expect(e).toMatchObject({ _tag: "HausCompileError", code: "import-not-found" })
+    }).pipe(Effect.runPromise))
+
+  it("sources from anywhere: @haus-fmt/haus's Sources.read with a Files, compiled here", async () =>
+    Effect.gen(function* () {
+      const core = yield* Effect.promise(() => import("@haus-fmt/haus"))
+      const files = core.Files.fromMap({ "note.schema.haus": "import ./text (Text)\ntype Note = { text: Text }", "text.schema.haus": "type Text = String" })
+      const sources = yield* Effect.promise(() => core.Sources.read("note.schema.haus", files))
+      if (sources._tag === "Failure") return yield* Effect.die(sources.failure)
+      const { schemas } = yield* Haus.compile(sources.success)
       expect(yield* Haus.decode(schemas.Note!)(`{ text: "hi" }`)).toEqual({ text: "hi" })
-    }).pipe(Effect.runSync))
+    }).pipe(Effect.runPromise))
 
   it("fromSchema: the Effect schemas of a schema @haus-fmt/haus compiled, with its rules", async () => {
     const core = await import("@haus-fmt/haus")

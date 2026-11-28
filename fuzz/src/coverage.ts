@@ -775,7 +775,7 @@ function reportGo(raw: string): string {
     }
   })
   return writeReports("go", "Statements", files, [
-    "Built with `go build -cover`, `-coverpkg` the packages of go/ the runner uses (Go counts statements in blocks; it has no branch counters). ext/ (the profiles) and examples are left out.",
+    "Built with `go build -cover`, `-coverpkg` the packages of go/ the runner uses (Go counts statements in blocks; it has no branch counters). ext/ (the rules' codecs) and examples are left out.",
     "HTML: fuzz/.out/coverage/go/index.html. A line counts as covered when a block on it ran.",
   ])
 }

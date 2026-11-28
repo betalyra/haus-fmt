@@ -1,4 +1,4 @@
-"""The codecs of the profile @haus-fmt/uuid/rfc9562: its vectors (profiles/rfc9562.vectors.haus) and its edge cases."""
+"""The codecs of the rule @haus-fmt/uuid/rfc9562: its vectors (rules/rfc9562.vectors.haus) and its edge cases."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _VECTOR = schema.compile_schema("""
 """)["Vector"]
 VECTORS = [
     cast(Tagged, _VECTOR.decode(v))
-    for v in haus.parse_all((haus_uuid.PACKAGE / "profiles/rfc9562.vectors.haus").read_text())
+    for v in haus.parse_all((haus_uuid.PACKAGE / "rules/rfc9562.vectors.haus").read_text())
 ]
 
 
@@ -49,7 +49,7 @@ def test_the_vectors_are_read() -> None:
 def test_vector(vector: Tagged, codecs: CodecGroup) -> None:
     f = _fields(vector)
     coded, base = schema.load_schema(haus_uuid.PACKAGE / "schema.haus", codecs=codecs)[f["type"]], BASE[f["type"]]
-    base.parse(f["value"])  # valid under the schema: what the codec rejects, the profile rejects
+    base.parse(f["value"])  # valid under the schema: what the codec rejects, the rule rejects
     if vector.tag == "Reject":
         with pytest.raises(HausDecodeError) as e:
             coded.parse(f["value"])

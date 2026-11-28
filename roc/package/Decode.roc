@@ -348,6 +348,25 @@ Decode := [].{
 		codec(v, base, decode)
 	}
 
+	## A type with a package's rule, checked by the codec its Roc package
+	## ships (`money.IsoCurrency`): its base decoder first, then the codec,
+	## on the value the schema decoded. A value the codec rejects is the
+	## rule's rejection, `rule-rejected` (packages.md §6), never
+	## `codec-rejected`, which is an application's codec's alone.
+	rule : Value, (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
+	rule = |v, base, decode| match base(v) {
+		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.rule_rejected, reason, path: "" })
+		Err(e) => Err(e)
+	}
+
+	## `rule` for a type whose parts have codecs of their own: `check` runs
+	## them first, each at its own place, as in `codec_inside`.
+	rule_inside : Value, (Value -> Try({}, Error)), (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
+	rule_inside = |v, check, base, decode| {
+		check(v)?
+		rule(v, base, decode)
+	}
+
 	# The checks of a codec's type for the codecs of its parts: each runs
 	# `check` on the parts where it applies, and leaves a value of another
 	# shape to the base decoder, which runs next and reports it.
@@ -694,6 +713,9 @@ expect code_of("Date(\"2026-02-30\")", Decode.date) == "invalid-time at $[0]" an
 expect code_of("Date(\"2026-11-13\", \"x\")", Decode.date) == "type-mismatch at $" and code_of("[1, 2]", |v| Decode.secret(v, "Secret Int8", |x| Decode.list(x, Decode.i8))) == "ok"
 expect code_of("[1, 999]", |v| Decode.secret(v, "Secret (Array Int8)", |x| Decode.list(x, Decode.i8))) == "invalid-secret at $"
 expect code_of("1", |v| Decode.codec(v, Decode.i32, |_| Err("no"))) == "codec-rejected at $" and code_of("1, 2", Decode.any) == "not-one-value at $" and code_of("", Decode.any) == "not-one-value at $"
+# A package's rule is not a codec (packages.md §6): its rejection is `rule-rejected`, after the schema's own errors.
+expect code_of("1", |v| Decode.rule(v, Decode.i32, |_| Err("no"))) == "rule-rejected at $" and code_of("x\"00\"", |v| Decode.rule(v, Decode.i32, |_| Err("no"))) == "type-mismatch at $"
+expect code_of("[1, 2]", |v| Decode.rule_inside(v, |w| Decode.check_items(w, |_| Ok({})), |w| Decode.list(w, Decode.i32), |_| Err("no"))) == "rule-rejected at $"
 # Codecs run from the inside out (spec §13.4): a part's codec, checked first, rejects at its own place.
 expect {
 	currency = |c| Decode.codec(

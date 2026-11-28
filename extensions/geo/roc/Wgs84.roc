@@ -1,4 +1,4 @@
-## The profile @haus-fmt/geo/wgs84 (../profiles/wgs84.md) as a codec (spec
+## The profile @haus-fmt/geo/wgs84 (../rules/wgs84.md) as a codec (spec
 ## §13.4) for `@haus-fmt/geo@1#LatLng`: `LatLng(38.7223, -9.1393)` ↔
 ## `{ lat: 38.7223, lng: -9.1393 }`. A point is accepted exactly when
 ## −90 ≤ lat ≤ 90 and −180 ≤ lng ≤ 180 (so not NaN or an infinity). The

@@ -1,6 +1,6 @@
 package main
 
-// The profile fuzzer (`profiles.ts`): lines `TYPE HEX` (a value's haus text
+// The rule fuzzer (`rules.ts`): lines `TYPE HEX` (a value's haus text
 // as hex UTF-8). The value is decoded with the type of its official package
 // (@haus-fmt/money, @haus-fmt/geo, @haus-fmt/uuid), built into package
 // schema with its rule, and the codecs of ext/money (Iso, IsoCurrency),
@@ -18,8 +18,8 @@ import (
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-// profileTypes compiles each official package's types with its codecs.
-func profileTypes() (map[string]schema.Type, error) {
+// ruleTypes compiles each official package's types with its codecs.
+func ruleTypes() (map[string]schema.Type, error) {
 	out := map[string]schema.Type{}
 	packages := []struct {
 		name   string
@@ -47,8 +47,8 @@ func profileTypes() (map[string]schema.Type, error) {
 	return out, nil
 }
 
-func profileLines() (func(string) string, error) {
-	types, err := profileTypes()
+func ruleLines() (func(string) string, error) {
+	types, err := ruleTypes()
 	if err != nil {
 		return nil, err
 	}

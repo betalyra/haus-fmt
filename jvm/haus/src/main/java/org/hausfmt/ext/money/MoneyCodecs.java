@@ -6,7 +6,7 @@ import org.hausfmt.HausException;
 import org.hausfmt.Value;
 
 /**
- * The codecs of the profile {@code @haus-fmt/money/iso} (extensions/money/profiles/iso.md) and the
+ * The codecs of the profile {@code @haus-fmt/money/iso} (extensions/money/rules/iso.md) and the
  * ids of the package's types.
  */
 public final class MoneyCodecs {

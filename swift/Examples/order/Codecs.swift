@@ -27,7 +27,7 @@ enum LatLng: Codable {
 
 /// Integer cents, as payment APIs want them: `Money(44.40, EUR)` ↔
 /// `Amount(cents: 4440, currency: "EUR")`. More than 2 decimal places, or a
-/// currency that isn't ISO-shaped (the iso profile of @haus-fmt/money), is
+/// currency that isn't ISO-shaped (the rule iso of @haus-fmt/money), is
 /// an error.
 struct Amount: HausCodec {
     static let hausTypeID = "@haus-fmt/money@1#Money"
@@ -78,7 +78,7 @@ func decimal(_ n: Int, scale: Int) -> String {
 }
 
 /// GeoJSON order: `LatLng(38.7223, -9.1393)` ↔ `[-9.1393, 38.7223]`. The swap
-/// happens here, once, with the ranges of the wgs84 profile of @haus-fmt/geo.
+/// happens here, once, with the ranges of the rule wgs84 of @haus-fmt/geo.
 struct LngLat: HausCodec {
     static let hausTypeID = "@haus-fmt/geo@1#LatLng"
 

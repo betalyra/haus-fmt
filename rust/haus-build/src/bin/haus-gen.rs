@@ -24,9 +24,10 @@
 //!
 //! Warnings go to standard error: the schema's own, and `missing-rule` for
 //! each type with a package rule (its manifest's `rules`, packages.md §4)
-//! that the schema reaches without a `--codec` for it. Roc still checks a
-//! rule with a package's codec (`money.Iso`); rules apart from codecs, and
-//! `missing-rule` as an error, are not done in the Roc generator yet.
+//! that the schema reaches without a `--codec` of its package for it. Roc
+//! checks a rule with its package's codec (`money.IsoCurrency`), whose
+//! rejection is `rule-rejected`; rules apart from codecs, and `missing-rule`
+//! as an error, are not done in the Roc generator yet.
 
 use haus_build::roc::RocConfig;
 use std::io::{self, Write};
@@ -107,7 +108,12 @@ fn run(args: &[String]) -> Result<(), String> {
                     }
                 }
                 // Not about attributes: reported also with --without-attributes (spec §13.4, `missing-rule`).
-                missing.iter().for_each(|w| eprintln!("haus-gen: warning: {w}"));
+                for w in missing {
+                    match w.code() {
+                        Some(code) => eprintln!("haus-gen: warning: {}: {w}", code.as_str()),
+                        None => eprintln!("haus-gen: warning: {w}"),
+                    }
+                }
             }
             loaded.map(|(modules, _)| modules)
         }

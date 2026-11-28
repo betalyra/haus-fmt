@@ -165,8 +165,8 @@ Give `--package` for every package the schema reaches, so that these modules
 can import them ([`closure-test`](closure-test)). A type with a codec of its
 own isn't copied: its codec decodes the package's type.
 
-The official profiles (spec §13.3) are codecs of the official Roc packages.
-They reject what the profile rejects and keep the value (spec §13.4):
+The official rules (spec/packages.md §6) are codecs of the official Roc packages.
+They reject what the rule rejects and keep the value (spec §13.4):
 
 | Package | Codec | For | `Target` |
 |---|---|---|---|
@@ -183,7 +183,7 @@ haus-gen roc app.schema.haus --module App --out App.roc \
   --codec "@haus-fmt/geo@1#LatLng=geo.Wgs84" --codec "@haus-fmt/geo@1#BBox=geo.Wgs84BBox"
 ```
 
-[`profiles-test`](profiles-test) checks them against the profiles' test
+[`rules-test`](rules-test) checks them against the rules' test
 vectors, and inside the types of a package that uses the official ones.
 
 ## Values
@@ -279,9 +279,10 @@ for `Bool`, `Maybe`, `Result` and closed variants an unknown tag is
 is a record case's argument that isn't a record (`Circle(1.5)`, also for
 a record case by name, `Wrap(1)` with `Wrap Box`, at the
 variant, with the case in the message: "Circle takes one argument, a record"); anything
-inside a `Secret` is `invalid-secret`. A codec's error is `codec-rejected`,
-the official profiles' codecs' too for now: the codecs `haus-gen` wires in
-look alike, so this binding doesn't report `rule-rejected` yet.
+inside a `Secret` is `invalid-secret`. An official package's rule rejects
+with `rule-rejected` (`haus-gen` runs it with `Decode.rule`), your own codec
+with `codec-rejected`. The error record doesn't carry the type id and rule
+name as fields yet, only in its reason.
 
 `ErrorCode.roc` is partly generated from the catalogue,
 [`../spec/errors.haus`](../spec/errors.haus), by

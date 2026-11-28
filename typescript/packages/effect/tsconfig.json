@@ -11,7 +11,7 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "types": ["node"],
-    "plugins": [{ "name": "@effect/language-service", "allowedUnstableApis": ["@effect/vitest"] }]
+    "plugins": [{ "name": "@effect/language-service", "allowedUnstableApis": ["@effect/vitest", "@effect/platform-node", "effect/FileSystem", "effect/PlatformError", "effect/ByteSize"] }]
   },
   "include": ["src", "test"]
 }

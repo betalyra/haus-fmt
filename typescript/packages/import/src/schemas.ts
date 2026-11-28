@@ -7,10 +7,9 @@
 import { existsSync } from "node:fs"
 import { basename, dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { readSourcesSync } from "@haus-fmt/haus/node"
-import { checkData, definitionDoc, fromSchemaFile, HausSyntaxError, isHausError, parseWithLocations, Schema, Sources, type Schema as SchemaValue } from "@haus-fmt/haus/internal"
+import { nodeFiles } from "@haus-fmt/haus/node"
+import { checkData, definitionDoc, fromSchemaFile, HausSyntaxError, isHausError, isSchemaFile, parseWithLocations, Schema, Sources, type Schema as SchemaValue } from "@haus-fmt/haus/internal"
 import { generateCodecs } from "@haus-fmt/haus/codegen"
-import { isSchemaFile } from "@haus-fmt/haus/node"
 import type { Backend } from "./generate.js"
 import { unwrap } from "./generate.js"
 
@@ -62,7 +61,7 @@ export const identifier = (fileName: string): string => {
 /** The schema file read and compiled now, with the files read (to watch). Throws its HausError. */
 const compiled = (schemaPath: string, b: Backend): { readonly schema: SchemaValue; readonly files: string[]; readonly data: SourcesData } => {
   const files: string[] = []
-  const read = unwrap(readSourcesSync(schemaPath, { packages: b.packages.packages, folders: b.packages.folders, ...(b.packages.root === undefined ? {} : { root: b.packages.root }), onOpen: (p) => files.push(p) }))
+  const read = unwrap(Sources.readSync(schemaPath, nodeFiles, { packages: b.packages.packages, folders: b.packages.folders, ...(b.packages.root === undefined ? {} : { root: b.packages.root }), onOpen: (p) => files.push(p) }))
   const sources = b.bundles.reduce((s, bundle) => Sources.withPackage(s, bundle.package), read)
   const schema = unwrap(Schema.compile(sources))
   // Packages read from directories travel as their texts; bundles are imported by the module; official ones are built in.

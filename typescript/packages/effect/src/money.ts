@@ -1,6 +1,6 @@
 /**
  * `@haus-fmt/money` with Effect: the official package, built into every
- * compile with its rule iso (extensions/money/profiles/iso.md) on by default,
+ * compile with its rule iso (extensions/money/rules/iso.md) on by default,
  * and a codec for a host type.
  *
  *   import { currencyAsString, money } from "@haus-fmt/effect/money"

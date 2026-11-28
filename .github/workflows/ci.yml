@@ -4,7 +4,7 @@
 # budget; the nightly run fuzzes much longer, and so does a manual run with
 # `nightly` checked (`gh workflow run ci.yml -f nightly=true`). A fuzzing
 # failure prints its seed: `node fuzz/src/main.ts --seed S` (or
-# fuzz/src/time.ts, fuzz/src/profiles.ts) repeats it.
+# fuzz/src/time.ts, fuzz/src/rules.ts) repeats it.
 name: CI
 
 on:
@@ -149,9 +149,9 @@ jobs:
       - name: Rule vectors
         working-directory: spec/lean
         run: |
-          .lake/build/bin/haus-rules --rule @haus-fmt/money/iso ../../extensions/money/profiles/iso.vectors.haus
-          .lake/build/bin/haus-rules --rule @haus-fmt/geo/wgs84 ../../extensions/geo/profiles/wgs84.vectors.haus
-          .lake/build/bin/haus-rules --rule @haus-fmt/uuid/rfc9562 ../../extensions/uuid/profiles/rfc9562.vectors.haus
+          .lake/build/bin/haus-rules --rule @haus-fmt/money/iso ../../extensions/money/rules/iso.vectors.haus
+          .lake/build/bin/haus-rules --rule @haus-fmt/geo/wgs84 ../../extensions/geo/rules/wgs84.vectors.haus
+          .lake/build/bin/haus-rules --rule @haus-fmt/uuid/rfc9562 ../../extensions/uuid/rules/rfc9562.vectors.haus
 
   rust:
     name: Rust
@@ -250,7 +250,7 @@ jobs:
           (cd schema-test && roc test main.roc)
           (cd json-test && roc test main.roc)
           (cd closure-test && roc test main.roc)
-          (cd profiles-test && roc test main.roc)
+          (cd rules-test && roc test main.roc)
 
   python:
     name: Python
@@ -382,7 +382,7 @@ jobs:
           version: 0.17.1
       - name: Format
         run: zig fmt --check build.zig build.zig.zon src test examples
-      # The unit tests, the C ABI's tests (in Zig and from C), the official profiles'
+      # The unit tests, the C ABI's tests (in Zig and from C), the official rules'
       # vectors and the conformance suite (data, format, schema, schema/invalid,
       # stream/typed, check, json and packages), in a safe build mode.
       - name: Test
@@ -589,7 +589,7 @@ jobs:
             files: >-
               rust/target/release/examples/fuzz_runner rust/target/release/examples/time_runner
               fuzz/schema-rust/target/release/schema_runner fuzz/schema-rust/target/release/json_runner
-              fuzz/schema-rust/target/release/check_runner fuzz/schema-rust/target/release/profile_runner
+              fuzz/schema-rust/target/release/check_runner fuzz/schema-rust/target/release/rule_runner
               fuzz/schema-rust/target/release/schema_check_runner
               fuzz/schema-rust/target/release/build_runner fuzz/schema-rust/target/release/import_runner
           - part: typescript
@@ -605,7 +605,7 @@ jobs:
           - part: jvm
             files: fuzz/.build/jvm-runner
           - part: roc
-            files: fuzz/.build/roc-runner fuzz/.build/roc-time-runner fuzz/.build/roc-profile-runner fuzz/.build/roc-schema-runner fuzz/.build/roc-json-runner
+            files: fuzz/.build/roc-runner fuzz/.build/roc-time-runner fuzz/.build/roc-rule-runner fuzz/.build/roc-schema-runner fuzz/.build/roc-json-runner
           # The clean-room OCaml implementation (ocaml/), built with dune.
           - part: ocaml
             files: ocaml/_build/default/fuzz/runner.exe
@@ -698,8 +698,8 @@ jobs:
           - { mode: parser, run: "node fuzz/src/main.ts", pr: 100000, nightly: 1000000 }
           - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
-          # Cases for each official profile (iso, wgs84, rfc9562), through every binding's codecs.
-          - { mode: profiles, run: "node fuzz/src/profiles.ts", pr: 100000, nightly: 2000000 }
+          # Cases for each official rule (iso, wgs84, rfc9562), through every binding's codecs.
+          - { mode: rules, run: "node fuzz/src/rules.ts", pr: 100000, nightly: 2000000 }
           - { mode: schema, run: "node fuzz/src/main.ts --schema", pr: 20000, nightly: 500000 }
           - { mode: json, run: "node fuzz/src/main.ts --json", pr: 4000, nightly: 50000 }
           - { mode: format, run: "node fuzz/src/main.ts --format", pr: 5000, nightly: 100000 }

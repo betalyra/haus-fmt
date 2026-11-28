@@ -3,13 +3,13 @@
  * packages.md), as Effect schemas:
  *
  *   const program = Effect.gen(function* () {
- *     const sources = yield* Haus.readSources("order.schema.haus")           // needs SchemaFiles (a file system)
+ *     const sources = yield* Haus.readSources("order.schema.haus")           // needs FileSystem
  *     const { schemas } = yield* Haus.compile(Haus.Sources.withPackage(sources, Haus.Package.shapeOnly(acme)))
  *     return yield* Haus.decode(schemas.Order!)(text)
- *   }).pipe(Effect.provide(NodeSchemaFiles.layer))                          // @haus-fmt/effect/node
+ *   }).pipe(Effect.provide(NodeFileSystem.layer))                           // @effect/platform-node
  *
- * Reading is the only step that touches files: an Effect that needs the
- * `SchemaFiles` service. Compiling reads nothing: `Haus.compile` takes
+ * Reading is the only step that touches files: an Effect that needs Effect's
+ * `FileSystem`. Compiling reads nothing: `Haus.compile` takes
  * `Sources` (read, or made from plain data with `Haus.Sources.make`) and needs
  * no service. Everything haus decides comes from `@haus-fmt/haus`: the
  * schema files, the official packages built in, the packages given, their
@@ -20,9 +20,11 @@
 import {
   Package as CorePackage, Result, Schema as CoreSchema, Sources as CoreSources, type Folder, type Package as PackageValue, type Rule, type Schema as CompiledCore,
   type Sources as SourcesValue, type CodecWarning, type SchemaWarning, type TypeHandle, type TypeLambda as CoreTypeLambda, type TypeOf,
+  folderWalk, packageWalk, sourcesWalk,
 } from "@haus-fmt/haus/internal"
-import { Context, Effect } from "effect"
+import { Effect, type FileSystem } from "effect"
 import { compileErrorOf, HausCompileError, HausConfigError } from "./errors.js"
+import { runWalk, workingDirectory } from "./read.js"
 import { fromSchemaFile, type CompiledSchemaFile, type RuleCheck } from "./schema-file.js"
 
 // ── errors ───────────────────────────────────────────────────
@@ -132,42 +134,30 @@ export interface ReadSourcesOptions {
   readonly folders?: readonly string[]
 }
 
-/**
- * Reading schema files and packages (packages.md §2): the one step of the
- * package layer that touches files. `@haus-fmt/effect/node` provides it for
- * Node (`NodeSchemaFiles.layer`), with the file rules of core §13.3 as
- * `@haus-fmt/haus/node` applies them; a test can provide one that answers
- * from memory (`Haus.Sources.make`).
+/*
+ * Reading schema files and packages (packages.md §2) is the one step of the
+ * package layer that touches files: an Effect that needs Effect's
+ * `FileSystem` (provide `NodeFileSystem.layer` from `@effect/platform-node`,
+ * Bun's, or your own). The read is `@haus-fmt/haus`'s, with the file rules
+ * of core §13.3, answered by `FileSystem` (`./read.ts`). Sources from
+ * anywhere else: `Haus.Sources.make`, or `Sources.read` of `@haus-fmt/haus`
+ * with a `Files` (`Files.fromMap`, over `fetch`).
  */
-export class SchemaFiles extends Context.Service<SchemaFiles, {
-  /** The entry file at `path`, the files it imports relatively, and the packages and folders given. */
-  readonly readSources: (path: string, options?: ReadSourcesOptions) => Effect.Effect<SourcesValue, HausCompileError>
-  /** The schema package in the directory `dir`. */
-  readonly readPackage: (dir: string) => Effect.Effect<PackageValue, HausCompileError>
-  /** The packages of a folder: each subdirectory with a `package.haus`. */
-  readonly readPackages: (folder: string) => Effect.Effect<Folder, HausCompileError>
-}>()("@haus-fmt/effect/SchemaFiles") {}
 
-/** Read a schema: the entry file, its relative imports, the packages and folders of packages given (core §13.3, packages.md §2). */
-export const readSources = Effect.fn("Haus.readSources")(function* (path: string, options: ReadSourcesOptions = {}): Effect.fn.Return<SourcesValue, HausCompileError, SchemaFiles> {
-  const files = yield* SchemaFiles
-  return yield* files.readSources(path, options)
+/** Read a schema: the entry file, its relative imports, the packages and folders of packages given (core §13.3, packages.md §2). Relative paths are from the working directory. */
+export const readSources = Effect.fn("Haus.readSources")(function* (path: string, options: ReadSourcesOptions = {}): Effect.fn.Return<SourcesValue, HausCompileError, FileSystem.FileSystem> {
+  return yield* compiling(yield* runWalk(sourcesWalk(path, yield* workingDirectory, options)))
 })
 
 /** Read the schema package in the directory `dir`: a package value, without rules of its own (add them with `Haus.Package.withRule`). */
-export const readPackage = Effect.fn("Haus.readPackage")(function* (dir: string): Effect.fn.Return<PackageValue, HausCompileError, SchemaFiles> {
-  const files = yield* SchemaFiles
-  return yield* files.readPackage(dir)
+export const readPackage = Effect.fn("Haus.readPackage")(function* (dir: string): Effect.fn.Return<PackageValue, HausCompileError, FileSystem.FileSystem> {
+  return yield* compiling(yield* runWalk(packageWalk(dir, yield* workingDirectory)))
 })
 
 /** Read a folder of packages: its packages, and the subdirectories skipped. */
-export const readPackages = Effect.fn("Haus.readPackages")(function* (folder: string): Effect.fn.Return<Folder, HausCompileError, SchemaFiles> {
-  const files = yield* SchemaFiles
-  return yield* files.readPackages(folder)
+export const readPackages = Effect.fn("Haus.readPackages")(function* (folder: string): Effect.fn.Return<Folder, HausCompileError, FileSystem.FileSystem> {
+  return yield* compiling(yield* runWalk(folderWalk(folder, yield* workingDirectory)))
 })
-
-/** @internal A core read result as this package's. */
-export const readResult = compiling
 
 // ── compiling ────────────────────────────────────────────────
 

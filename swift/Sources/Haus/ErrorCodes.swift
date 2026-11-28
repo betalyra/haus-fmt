@@ -338,10 +338,10 @@ extension HausError {
         ///
         /// Reported at (informative): No place in text: the message names the package and the file.
         case packageFiles = "package-files"
-        /// `profile-vectors`: A rule's test vectors of a schema package are malformed (packages.md §6): the rule has no prose (`rules/<name>.md`) next to its vectors; a vector isn't `Accept { type, value, output?, reshaped?, note? }` or `Reject { type, value, looser?, note? }` with string fields, `reshaped` and `looser` lists of strings, and no others (only an `Accept` has an `output` and `reshaped`, only a `Reject` `looser`); its `type`, or a type that `reshaped` or `looser` names, isn't a type of the package without parameters; its `value` or `output` isn't one haus value; or an accepted value or its output isn't valid for its type, which a rule checked after the schema can't accept. Also a rule name that isn't `[a-z][a-z0-9-]*`, and a vectors file with no vectors.
+        /// `rule-vectors`: A rule's test vectors of a schema package are malformed (packages.md §6): the rule has no prose (`rules/<name>.md`) next to its vectors; a vector isn't `Accept { type, value, output?, reshaped?, note? }` or `Reject { type, value, looser?, note? }` with string fields, `reshaped` and `looser` lists of strings, and no others (only an `Accept` has an `output` and `reshaped`, only a `Reject` `looser`); its `type`, or a type that `reshaped` or `looser` names, isn't a type of the package without parameters; its `value` or `output` isn't one haus value; or an accepted value or its output isn't valid for its type, which a rule checked after the schema can't accept. Also a rule name that isn't `[a-z][a-z0-9-]*`, and a vectors file with no vectors.
         ///
         /// Reported at (informative): The vector's place in its file, or the rule when its prose is missing.
-        case profileVectors = "profile-vectors"
+        case ruleVectors = "rule-vectors"
         /// `package-wrapper`: A package manager's file of a schema package can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `[package]`. Reported by package checks such as `haus package check`.
         ///
         /// Reported at (informative): No place in text: the message names the file.
@@ -509,7 +509,7 @@ extension HausError.Code {
         case .nestingTooDeep, .numberTooLong, .exponentTooLarge, .stringTooLong, .keyTooLong, .tagTooLong, .valueTooLong, .unsupportedDepth: .limits
         case .notOneValue, .streamTruncated: .streams
         case .schemaSyntax, .unknownType, .wrongArity, .duplicateType, .redefinePrelude, .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag, .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream, .unguardedRecursion, .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace, .attributeOnSpread: .schemaFiles
-        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest, .missingRule, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .profileVectors, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
+        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest, .missingRule, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .ruleVectors, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
         case .typeMismatch, .notAnInteger, .outOfRange, .missingField, .unknownField, .unknownTag, .wrongPayload, .invalidTime, .invalidSecret, .ruleRejected, .codecRejected, .cannotEncode, .cyclicValue, .valueChanged, .stepBudget, .tooManyNodes: .decoding
         case .jsonSyntax, .unpairedSurrogate, .hausJsonForm, .hausJsonVersion, .hausJsonNumber, .hausJsonBytes, .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm: .json
         case .unknownAttribute, .deprecated, .unlistedField, .unlistedTag, .unusedCodec: .hints
@@ -602,7 +602,7 @@ extension HausError.Code {
         case .packageCrate: "Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names."
         case .packageInstallScript: "Remove the script: a schema package is its manifest, its schema and its rules, and needs nothing run."
         case .packageFiles: "List `package.haus`, `schema.haus` and `rules` in what the package manager ships."
-        case .profileVectors: "Write the rule in `rules/<name>.md`, and each vector as `Accept { type: \"T\", value: \"…\" }` or `Reject { type: \"T\", value: \"…\" }`, with values valid for `T`."
+        case .ruleVectors: "Write the rule in `rules/<name>.md`, and each vector as `Accept { type: \"T\", value: \"…\" }` or `Reject { type: \"T\", value: \"…\" }`, with values valid for `T`."
         case .packageWrapper: "Fix the file so that its package manager can read it."
         case .codecUnreachable: "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs."
         case .fileTooLarge: "Split the schema into several files, or raise the limit if you trust the file."

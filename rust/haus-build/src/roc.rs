@@ -31,6 +31,10 @@
 //! its functions keep their names (`decode_list`). A codec is a Roc module
 //! with `Target`, `decode : Base -> Try(Target, Str)` and `encode : Target -> Base`:
 //! the app's (`Cents`) or a package's (`money.Iso`, imported as `import money.Iso`).
+//! A codec of the type's own package (`money.IsoCurrency` for
+//! `@haus-fmt/money@1#Currency`) is the package's rule: generated code runs
+//! it with `Decode.rule`, so that its rejection is `rule-rejected`, and an
+//! application's with `Decode.codec`, `codec-rejected` (packages.md §6).
 //!
 //! Roc has no deprecation marker: a `@deprecated` type, field or tag gets a
 //! line in the type's doc comment (`## Deprecated field `mail`: use email.`).
@@ -177,11 +181,13 @@ impl RocConfig {
 
     /// [`RocConfig::modules`], and the `missing-rule` warnings: one for each
     /// type with a package rule (packages.md §4, `@haus-fmt/money@1#Currency`)
-    /// that the schema reaches and that has no codec. Roc applies a package's
-    /// rule with the codecs its Roc package ships (`money.Iso`), which a
-    /// program sets as codecs; a type without one is checked for its shape
-    /// only. (Roc keeps rules as codecs for now: packages.md §6's rule before
-    /// any codec is not done in the Roc generator.)
+    /// that the schema reaches and whose codec isn't its package's. Roc
+    /// applies a package's rule with the codecs its Roc package ships
+    /// (`money.IsoCurrency`), which a program sets as codecs, and reports
+    /// their rejections as `rule-rejected`; a type without one is checked
+    /// by its own codec or for its shape only. (Roc keeps rules as codecs
+    /// for now: packages.md §6's rule before an application's codec is not
+    /// done in the Roc generator.)
     pub fn modules_and_warnings(&self, schema: &Path, module: &str, id: &str) -> Result<(Modules, Vec<Warning>)> {
         let packages = self.packages.iter().map(|(dir, alias)| (dir.as_path(), alias.as_str()));
         let given = Given::new(packages, &self.folders)?;
@@ -197,7 +203,7 @@ impl RocConfig {
         let loaded = Schema::load_with(schema, &options)?;
         let units = graph::units(&loaded, self.without_attributes, &codec_ids(&self.codecs))?;
         let modules = generate_units(&loaded, &units, module, &given, &self.codecs, self.json)?;
-        Ok((modules, missing_rules(&loaded, &codec_ids(&self.codecs))))
+        Ok((modules, missing_rules(&loaded, &given, &self.codecs)))
     }
 
     /// The module for an application's schema file, named `module`, with id
@@ -266,6 +272,14 @@ impl Given {
         let alias = self.aliases.get(package).map_or("", String::as_str);
         format!("{alias}.{}", package_module(package))
     }
+
+    /// Whether `module` (`money.IsoCurrency`) is a module of the Roc package
+    /// of the schema package that has the type `id` (`@haus-fmt/money@1#Currency`).
+    fn ships(&self, id: &str, module: &str) -> bool {
+        let package = id.split_once('#').and_then(|(file, _)| file.rsplit_once('@')).map(|(name, _)| name);
+        let alias = package.and_then(|name| self.aliases.get(name));
+        matches!((alias, module.split_once('.')), (Some(alias), Some((prefix, _))) if prefix == alias)
+    }
 }
 
 /// `@haus-fmt/money` → `HausFmtMoney`: the organisation too, so the module's name
@@ -323,14 +337,31 @@ fn codec_ids(codecs: &[(String, String)]) -> Vec<&str> {
     codecs.iter().map(|(id, _)| id.as_str()).collect()
 }
 
+/// The ids whose codec is a module of their own package's Roc package
+/// (`money.IsoCurrency` for `@haus-fmt/money@1#Currency`): the package's
+/// implementation of its rules, whose rejections are `rule-rejected`
+/// (packages.md §6). Every other codec is the application's.
+fn rule_codecs(given: &Given, codecs: &[(String, String)]) -> HashSet<String> {
+    codecs.iter().filter(|(id, module)| given.ships(id, module)).map(|(id, _)| id.clone()).collect()
+}
+
 /// The `missing-rule` warnings of a Roc build: each type with a package
-/// rule that `schema` reaches and that none of `codecs` is for, at no place.
-fn missing_rules(schema: &Schema, codecs: &[&str]) -> Vec<Warning> {
-    let missing = schema.reached_rules().into_iter().filter(|(id, _, _)| !codecs.contains(&id.as_str()));
+/// rule that `schema` reaches and whose codec isn't its package's
+/// ([`rule_codecs`]), at no place.
+fn missing_rules(schema: &Schema, given: &Given, codecs: &[(String, String)]) -> Vec<Warning> {
+    let rules = rule_codecs(given, codecs);
+    let codec = |id: &str| codecs.iter().find(|(c, _)| c == id).map(|(_, module)| module);
+    let missing = schema.reached_rules().into_iter().filter(|(id, _, _)| !rules.contains(id));
     let warning = |(id, rule, _): (String, String, bool)| {
-        let reason = format!(
-            "{id} has the rule {rule}, but no codec is set for it: its values are checked for their shape only"
-        );
+        let reason = match codec(&id) {
+            None => format!(
+                "{id} has the rule {rule}, but no codec is set for it: its values are checked for their shape only"
+            ),
+            Some(module) => format!(
+                "{id} has the rule {rule}, but its codec {module} is the application's, not one of its package's: \
+                 the rule is not checked"
+            ),
+        };
         Error::new(Code::MissingRule, reason)
     };
     missing.map(warning).collect()
@@ -388,6 +419,7 @@ fn generate_units(
         .collect();
     let roc_names: Vec<HashMap<String, String>> =
         units.iter().enumerate().map(|(u, unit)| roc_names(&unit.file, &names[u], &roc_imports[u], json)).collect();
+    let rules = rule_codecs(given, codecs);
     units
         .iter()
         .enumerate()
@@ -424,6 +456,7 @@ fn generate_units(
                 roc_imports: &roc_imports[u],
                 roc_names: roc_names[u].clone(),
                 codecs,
+                rules: &rules,
                 json,
             };
             let code = generate_file(&unit.file, input).map_err(|e| match &unit.path {
@@ -448,6 +481,8 @@ struct Input<'a> {
     /// Each type's name in Roc.
     roc_names: HashMap<String, String>,
     codecs: &'a [(String, String)],
+    /// The ids whose codec is their package's rule ([`rule_codecs`]).
+    rules: &'a HashSet<String>,
     json: bool,
 }
 
@@ -476,7 +511,7 @@ fn roc_names(file: &schema::File, module: &str, roc_imports: &[String], json: bo
 }
 
 fn generate_file(file: &schema::File, input: Input) -> Result<String> {
-    let Input { schema, text, id, module, imports, roc_imports, roc_names, codecs, json } = input;
+    let Input { schema, text, id, module, imports, roc_imports, roc_names, codecs, rules, json } = input;
     // The ids of the types this module has: its own, and those it imports.
     let ids: HashSet<String> = file
         .types
@@ -518,6 +553,7 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         checks: HashMap::new(),
         fresh_check: 0,
         all_codecs: all_codecs.iter().map(|(i, m)| (i.clone(), codec_name(m).to_owned())).collect(),
+        rules,
         codec_checks: HashMap::new(),
     };
     let items = file.types.iter().map(|d| g.define(d)).collect::<Result<Vec<_>>>()?;
@@ -686,11 +722,20 @@ struct Gen<'a> {
     /// Every codec, by its type's id: those of types inside a codec's type
     /// apply there, whether or not this module has the type.
     all_codecs: HashMap<String, String>,
+    /// The ids whose codec is their package's rule ([`rule_codecs`]).
+    rules: &'a HashSet<String>,
     /// The checks of each codec's type, once made (see `codec_checks`).
     codec_checks: HashMap<InstanceId, (Option<String>, Option<String>)>,
 }
 
 impl Gen<'_> {
+    /// The function of `Decode` and `FromJson` that runs the codec of the
+    /// type `id`: `rule` for its package's rule, whose rejection is
+    /// `rule-rejected` (packages.md §6), `codec` for an application's codec.
+    fn run_codec(&self, id: &str) -> &'static str {
+        if self.rules.contains(id) { "rule" } else { "codec" }
+    }
+
     fn fail<T>(&self, pos: usize, code: Code, reason: impl Into<String>) -> Result<T> {
         Err(error(self.text, pos, code, reason).into())
     }
@@ -1027,13 +1072,14 @@ impl Gen<'_> {
                 let (de, from) = (self.value(&base.de), self.json_value(&base.from_json));
                 // Codecs of its parts run first, each at its own place (spec §13.4).
                 let (check, check_json) = self.codec_checks(&id, pos)?;
+                let run = self.run_codec(&id);
                 let de = match check {
-                    Some(c) => format!("Decode.codec_inside({{x}}, {c}, {de}, {codec}.decode)"),
-                    None => format!("Decode.codec({{x}}, {de}, {codec}.decode)"),
+                    Some(c) => format!("Decode.{run}_inside({{x}}, {c}, {de}, {codec}.decode)"),
+                    None => format!("Decode.{run}({{x}}, {de}, {codec}.decode)"),
                 };
                 let from = match check_json {
-                    Some(c) => format!("FromJson.codec_inside({{x}}, {c}, {from}, {codec}.decode)"),
-                    None => format!("FromJson.codec({{x}}, {from}, {codec}.decode)"),
+                    Some(c) => format!("FromJson.{run}_inside({{x}}, {c}, {from}, {codec}.decode)"),
+                    None => format!("FromJson.{run}({{x}}, {from}, {codec}.decode)"),
                 };
                 R::new(
                     &format!("{codec}.Target"),
@@ -1165,11 +1211,12 @@ impl Gen<'_> {
                 let body = match self.all_codecs.get(&inst.id).cloned() {
                     Some(codec) => {
                         let reader = self.codec_base(&inst.id, json, pos)?;
+                        let run = self.run_codec(&inst.id);
                         match self.check_fn(&inst.body, json, pos)? {
                             Some(c) => {
-                                format!("{m}.codec_inside({{x}}, {c}, {reader}, {codec}.decode).map_ok(|_| {{}})")
+                                format!("{m}.{run}_inside({{x}}, {c}, {reader}, {codec}.decode).map_ok(|_| {{}})")
                             }
-                            None => format!("{m}.codec({{x}}, {reader}, {codec}.decode).map_ok(|_| {{}})"),
+                            None => format!("{m}.{run}({{x}}, {reader}, {codec}.decode).map_ok(|_| {{}})"),
                         }
                     }
                     None => format!("{}({{x}})", self.check_fn(&inst.body, json, pos)?.unwrap_or_default()),

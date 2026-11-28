@@ -7,7 +7,7 @@ import org.hausfmt.HausException;
 import org.hausfmt.Value;
 
 /**
- * The codecs of the profile {@code @haus-fmt/geo/wgs84} (extensions/geo/profiles/wgs84.md) and the
+ * The codecs of the profile {@code @haus-fmt/geo/wgs84} (extensions/geo/rules/wgs84.md) and the
  * ids of the package's types.
  */
 public final class GeoCodecs {

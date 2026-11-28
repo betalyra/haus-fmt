@@ -62,7 +62,7 @@ public final class Order {
 
   /**
    * Money(44.40, EUR) ↔ Amount(4440, "EUR"). More than 2 decimal places, or a currency that isn't
-   * ISO-shaped (the iso profile, which MoneyCodecs.ISO checks), is an error.
+   * ISO-shaped (the rule iso, which MoneyCodecs.ISO checks), is an error.
    */
   static final Codec<Amount> CENTS = Codec.of(MoneyCodecs.MONEY_ID, Amount.class,
       v -> {
@@ -75,7 +75,7 @@ public final class Order {
       },
       a -> MoneyCodecs.ISO.encode(new Money(Value.number(new BigDecimal(a.cents(), 2)), new Currency(a.currency()))));
 
-  /** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223]: the swap happens here, once, on top of the wgs84 profile. */
+  /** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223]: the swap happens here, once, on top of the rule wgs84. */
   static final Codec<LngLat> GEOJSON = Codec.of(GeoCodecs.LATLNG_ID, LngLat.class,
       v -> {
         LatLng p = GeoCodecs.WGS84.decode(v);

@@ -38,8 +38,11 @@ import {
   type HoverContext,
   type Inference,
   type Value,
+  MANIFEST,
+  Sources as SourcesReader,
+  type ReadSourcesOptions,
 } from "@haus-fmt/haus/internal"
-import { MANIFEST, readSourcesSync, type ReadSourcesOptions } from "@haus-fmt/haus/node"
+import { nodeFiles } from "@haus-fmt/haus/node"
 import {
   CodeActionKind,
   CompletionItemKind,
@@ -159,7 +162,7 @@ class SettingsError extends Error {}
 
 /** The sources of the schema file at `path`, with the editor's `text` for it (unsaved changes count). Throws SettingsError. */
 function sourcesFor(text: string, path: string, onOpen?: (path: string) => void): Sources {
-  const read = readSourcesSync(path, optionsFor(path, onOpen))
+  const read = SourcesReader.readSync(path, nodeFiles, optionsFor(path, onOpen))
   if (read._tag === "Failure") throw new SettingsError(settingsMessage(read.failure))
   return sourcesOf({ ...read.success, files: new Map([...read.success.files, [read.success.entry, text]]) })
 }

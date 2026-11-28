@@ -171,25 +171,25 @@ above.
 | JVM | [`jvm-runner --time`](jvm/src/main/java/org/hausfmt/fuzz/TimeMode.java): `StdTime.check` |
 | Zig | [`zig-runner --time`](../zig/test/fuzz_schema.zig): `time.check` |
 
-## Profiles
+## Rules
 
-The same idea for the codecs of the official profiles (spec §13.3, §13.4;
+The same idea for the codecs of the official rules (spec/packages.md §6, spec §13.4;
 audit plan X3): `@haus-fmt/money/iso`
-([`iso.md`](../extensions/money/profiles/iso.md)), `@haus-fmt/geo/wgs84`
-([`wgs84.md`](../extensions/geo/profiles/wgs84.md)) and `@haus-fmt/uuid/rfc9562`
-([`rfc9562.md`](../extensions/uuid/profiles/rfc9562.md)). Generated values and
+([`iso.md`](../extensions/money/rules/iso.md)), `@haus-fmt/geo/wgs84`
+([`wgs84.md`](../extensions/geo/rules/wgs84.md)) and `@haus-fmt/uuid/rfc9562`
+([`rfc9562.md`](../extensions/uuid/rules/rfc9562.md)). Generated values and
 near misses of each type go through the Lean reference checkers
 (`extensions/<name>/lean/`, such as [`HausMoney.lean`](../extensions/money/lean/HausMoney.lean),
 run by `haus-rules`, proven to compute the rules) and every binding's codecs, which decode the value with the
-package's schema and the profile, and encode what they decoded.
+package's schema and the rule, and encode what they decoded.
 
 ```sh
-sh fuzz/build.sh                           # also builds the profile runners
-node fuzz/src/profiles.ts --count 200000   # cases per profile; about 75 seconds
-node fuzz/src/profiles.ts --seed 7 --profiles wgs84 --runners rust,python
+sh fuzz/build.sh                           # also builds the rule runners
+node fuzz/src/rules.ts --count 200000      # cases per rule; about 75 seconds
+node fuzz/src/rules.ts --seed 7 --rules wgs84 --runners rust,python
 ```
 
-[`src/profiles.ts`](src/profiles.ts) generates, for `Money` and `Currency`:
+[`src/rules.ts`](src/rules.ts) generates, for `Money` and `Currency`:
 currency tags of 1–6 characters, mostly 2–4 capitals, some with lowercase
 letters, digits, `_` or characters that can't be in a tag, and with payloads
 (`EUR(1)`, `EUR {}`, `EUR([])`); amounts in every spelling of a `Decimal`
@@ -209,28 +209,28 @@ and hyphens among them; hyphens moved, missing or replaced; one character
 more or less; braces, `urn:uuid:`, space around), some characters written as
 escapes. Near misses: the wrong number of
 arguments, record payloads, other tags, other kinds of values, the other type
-of the profile; a few are mutated as text. A disagreeing case is shrunk as
+of the rule; a few are mutated as text. A disagreeing case is shrunk as
 for std/time, to the smallest text with the same pattern of disagreement.
 
 Compared: accepting or rejecting, and the canonical form (§12) of what is
 written back. Where Lean and a binding report an error code at the same
-place, the codes must agree; a value the schema accepts and the profile
-rejects must be a `type-mismatch` (the profiles' "Encoding"), at any place
+place, the codes must agree; a value the schema accepts and the rule
+rejects must be a `type-mismatch` (the rules' "Encoding"), at any place
 (a binding may report a `BBox`'s corner, where Lean reports the box). Lean
-reports a profile's rejection as `err $ - not accepted by …`, without a
+reports a rule's rejection as `err $ - not accepted by …`, without a
 code; reasons are not compared.
 
 | Codecs | Runner (`FILE` of lines `TYPE HEX`, the value's text as hex UTF-8; prints `ok <canonical>` or `err <place> <code> <reason>`) |
 |---|---|
-| Lean | `haus-rules --profile-batch NAME FILE` ([`spec/lean/Rules.lean`](../spec/lean/Rules.lean)) |
+| Lean | `haus-rules --rule-batch NAME FILE` ([`spec/lean/Rules.lean`](../spec/lean/Rules.lean)) |
 | TypeScript | in this process: `@haus-fmt/money`'s `iso`, `@haus-fmt/geo`'s `wgs84` and `@haus-fmt/uuid`'s `rfc9562` with `compileSchemaFile(schema.haus, { codecs })`, `h.decode`, `h.encode` |
 | TypeScript (`typescript-h`) | in this process: the packages' `h.*` schemas `Money`, `Currency`, `LatLng`, `BBox`, `Uuid` |
 | Effect | in this process: the packages built in, rules on by default (`Haus.Sources.make`, `Haus.compile`), `Haus.decodeValue`, `Haus.encodeValue` |
-| Rust | [`schema-rust/src/profile_runner.rs`](schema-rust/src/profile_runner.rs): `haus_money::{Iso, IsoCurrency}`, `haus_geo::{Wgs84, Wgs84BBox}`, `haus_uuid::Rfc9562` as generated code runs a codec (`haus::de::codec`) |
-| Roc | [`roc/profile_runner.roc`](roc/profile_runner.roc): `Iso`, `IsoCurrency`, `Wgs84`, `Wgs84BBox`, `Rfc9562` of `extensions/*/roc` with `Decode.codec` |
-| Python | [`python/fuzz/profile_runner.py`](../python/fuzz/profile_runner.py): `haus_money.iso`, `haus_geo.wgs84` and `haus_uuid.rfc9562` with `haus.schema.load_schema(…, codecs=…)` |
-| Go | [`go-runner --profile`](go/profile.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562`, compiled in with `schema.WithCodec`, with `Type.Decode` and `Encode` (the built-in rules first) |
-| JVM | [`jvm-runner --profile`](jvm/src/main/java/org/hausfmt/fuzz/ProfileMode.java): `MoneyCodecs.ISO`, `ISO_CURRENCY`, `GeoCodecs.WGS84`, `WGS84_BBOX` and `UuidCodecs.RFC9562_AS_UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
+| Rust | [`schema-rust/src/rule_runner.rs`](schema-rust/src/rule_runner.rs): `haus_money::{Iso, IsoCurrency}`, `haus_geo::{Wgs84, Wgs84BBox}`, `haus_uuid::Rfc9562` as generated code runs a codec (`haus::de::codec`) |
+| Roc | [`roc/rule_runner.roc`](roc/rule_runner.roc): `Iso`, `IsoCurrency`, `Wgs84`, `Wgs84BBox`, `Rfc9562` of `extensions/*/roc` with `Decode.codec` |
+| Python | [`python/fuzz/rule_runner.py`](../python/fuzz/rule_runner.py): `haus_money.iso`, `haus_geo.wgs84` and `haus_uuid.rfc9562` with `haus.schema.load_schema(…, codecs=…)` |
+| Go | [`go-runner --rule`](go/rule.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562`, compiled in with `schema.WithCodec`, with `Type.Decode` and `Encode` (the built-in rules first) |
+| JVM | [`jvm-runner --rule`](jvm/src/main/java/org/hausfmt/fuzz/RuleMode.java): `MoneyCodecs.ISO`, `ISO_CURRENCY`, `GeoCodecs.WGS84`, `WGS84_BBOX` and `UuidCodecs.RFC9562_AS_UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
 
 So far every binding agrees with Lean on every case generated.
 
@@ -650,7 +650,7 @@ or `err CODE`.
 | Loader | Runner |
 |---|---|
 | Lean | `haus-ref --packages-batch FILE` ([`spec/lean/Main.lean`](../spec/lean/Main.lean)): `Packages.resolveIn` on the case's tree; `ok` or `err CODE` (no type names) |
-| TypeScript | in this process: `readSchemaFile` (`@haus-fmt/haus/node`) and `parseSchemaFile` |
+| TypeScript | in this process: `schemaFileAt` with `nodeFiles` (`@haus-fmt/haus/node`) and `parseSchemaFile` |
 | Effect | in this process: the TypeScript reader's options and its schema builder (`compileSchemaFile` of `dist/schema-file.js`) |
 | Rust | [`schema-rust/src/import_runner.rs`](schema-rust/src/import_runner.rs): `Schema::load_with` |
 | Python | [`python/fuzz/api_runner.py --imports`](../python/fuzz/api_runner.py): `haus.schema.load_schema` |
@@ -759,5 +759,5 @@ fuzzers' generation loops, with two differences: the formatter batches are
 250 cases (so a small corpus sees the other options), and the third of
 `read` that the JSON fuzzer seeds from Lean's JSON is seeded from
 TypeScript's (the fuzzer keeps them equal), so Lean needn't be built.
-std/time and the profiles (`time.ts`, `profiles.ts`) and the Effect runners
+std/time and the rules (`time.ts`, `rules.ts`) and the Effect runners
 are not measured.

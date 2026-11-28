@@ -1,7 +1,7 @@
 /**
  * Effect schemas from haus schema files (`.schema.haus`).
  *
- *   const { text, options } = readSchemaFile(path)   // from @haus-fmt/haus/node
+ *   const { text, options } = schemaFileAt(path, nodeFiles)   // @haus-fmt/haus/internal, @haus-fmt/haus/node
  *   const { schemas } = Haus.compileSchemaFile(text, options)
  *   const order = yield* Haus.decode(schemas.Order)(data)
  *

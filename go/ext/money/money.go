@@ -5,7 +5,7 @@
 // The package itself and its rule are built into package schema
 // (spec/packages.md §3, §6): a schema imports it by name, and every compile
 // checks the rule iso, that a currency is three capital letters A–Z, the
-// shape of an ISO 4217 code (extensions/money/profiles/iso.md), whatever
+// shape of an ISO 4217 code (extensions/money/rules/iso.md), whatever
 // codecs are set. These codecs only choose the host type, and check the rule
 // again when they encode a host value:
 //

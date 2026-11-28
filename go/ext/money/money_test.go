@@ -13,7 +13,7 @@ import (
 const dir = "../../../extensions/money"
 
 func TestIsoVectors(t *testing.T) {
-	accepted, rejected := vectors.Run(t, "@haus-fmt/money", dir+"/profiles/iso.vectors.haus",
+	accepted, rejected := vectors.Run(t, "@haus-fmt/money", dir+"/rules/iso.vectors.haus",
 		map[string]schema.Codec{"Money": money.Iso, "Currency": money.IsoCurrency})
 	t.Logf("iso: %d Accept, %d Reject", accepted, rejected)
 }

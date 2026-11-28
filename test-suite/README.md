@@ -385,7 +385,7 @@ The Lean reference (`haus-ref --packages ../../test-suite/packages/rules.haus`)
 runs both files with the same compile (`Haus.Packages.compile`).
 
 **Rule vectors.** The official packages' rules are tested by their vectors,
-which live with the packages, not here (`extensions/<name>/profiles/<rule>.vectors.haus`;
+which live with the packages, not here (`extensions/<name>/rules/<rule>.vectors.haus`;
 [`../spec/packages.md`](../spec/packages.md) §6). A vectors file is a list of
 
 ```

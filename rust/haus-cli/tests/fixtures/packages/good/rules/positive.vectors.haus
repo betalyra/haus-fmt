@@ -1,4 +1,4 @@
-// Test vectors for the profile @fixture/good/positive. The rule is in
+// Test vectors for the rule @fixture/good/positive. The rule is in
 // positive.md; these are examples of it.
 Accept { type: "Order", value: "{ id: 1, total: 5 }" },
 Accept { type: "Order", value: "{ id: 0x10, total: 5 }", output: "{ id: 16, total: 5 }", note: "written in decimal" },
