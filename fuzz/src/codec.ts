@@ -164,18 +164,21 @@ const decodeAll = (s: Schemas, text: string): { readonly generic: Outcome; reado
   return { generic }
 }
 
+/** Secrets are written in full, as the other runners write them (spec §15: only with revealSecrets). */
+const reveal = { revealSecrets: true } as const
+
 const encodeAll = (s: Schemas, value: unknown): { readonly generic: Outcome; readonly problem?: string } => {
   let first: Outcome | undefined
   for (const style of ["minimised", "compact"] as const) {
-    const generic = outcome(() => h.stringify(s.schema, value, withCodec({ style }, "generic")))
+    const generic = outcome(() => h.stringify(s.schema, value, withCodec({ style, ...reveal }, "generic")))
     codecStats.encodes++
     first ??= generic
     for (const path of paths(s)) {
-      const d = differ(outcome(() => h.stringify(path.schema, value, withCodec({ style }, path.codec))), generic)
+      const d = differ(outcome(() => h.stringify(path.schema, value, withCodec({ style, ...reveal }, path.codec))), generic)
       if (d !== undefined) return { generic, problem: `encoding (${style}, ${path.name}): ${d}` }
       const write = writerFor(path.schema, path.codec)
       if (generic.ok && write !== undefined) {
-        if (encodeCompiled(write, value, {}, style) === undefined) return { generic, problem: `the writer (${path.name}) gave up (${style})` }
+        if (encodeCompiled(write, value, reveal, style) === undefined) return { generic, problem: `the writer (${path.name}) gave up (${style})` }
         codecStats.compiledEncodes++
       }
     }

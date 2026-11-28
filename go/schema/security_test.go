@@ -24,6 +24,34 @@ func wantCode(t *testing.T, err error, want haus.ErrorCode) {
 	}
 }
 
+// TestParseImportsOnlyBuiltInPackages: a schema read from text alone
+// imports the official packages, built in (spec/packages.md §3), with or
+// without a major version; a package nothing gives is import-not-found, a
+// relative import import-unavailable, and a version that isn't a major
+// version import-version. The schema-check fuzzer's case, which Lean's
+// checker, without a resolver, rejects as import-unavailable.
+func TestParseImportsOnlyBuiltInPackages(t *testing.T) {
+	for _, text := range []string{
+		"import @haus-fmt/money@1 (Money)\ntype O = { b: Int64 }",
+		"import @haus-fmt/money (Money)\ntype O = { total: Money }",
+		"import std/time (DateTime)import@haus-fmt/money@1(Money)/**/type T = { at: DateTime }",
+	} {
+		if _, err := schema.Parse([]byte(text)); err != nil {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	for text, want := range map[string]haus.ErrorCode{
+		"import @acme/money@1 (Money)\ntype O = Money":       haus.CodeImportNotFound,
+		"import @acme/money (Money)\ntype O = Money":         haus.CodeImportNotFound,
+		"import ./common (A9)\ntype O = A9":                  haus.CodeImportUnavailable,
+		"import @haus-fmt/money@1.1 (Money)\ntype O = Money": haus.CodeImportVersion,
+		"import @haus-fmt/money@1 (Nope)\ntype O = Nope":     haus.CodeUnknownImport,
+	} {
+		_, err := schema.Parse([]byte(text))
+		wantCode(t, err, want)
+	}
+}
+
 // TestUnlistableDirectory: a directory that can't be listed can't show how
 // a name is spelled, so the name is not found there, although the file
 // could be opened (spec §13.3, "Spelling").

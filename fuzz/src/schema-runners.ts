@@ -131,7 +131,8 @@ export function typescriptRunner(texts: ReadonlyMap<string, string>): SchemaRunn
       throw e
     }
     try {
-      return { kind: "ok", text: canonical(h.encode(schema, decoded)) }
+      // Secrets written in full, as every runner writes them (spec §15: only with revealSecrets).
+      return { kind: "ok", text: canonical(h.encode(schema, decoded, { revealSecrets: true })) }
     } catch (e) {
       // Encoding what was decoded must work (spec §15): an encode error is a finding.
       if (e instanceof h.HausEncodeError) return { kind: "crash", reason: `CRASH: encoding failed: ${e.message}` }
@@ -154,19 +155,23 @@ export async function codecRunner(texts: ReadonlyMap<string, string>, dirs: read
   const compiled = new Map([...texts].map(([s, t]) => [s, compileSchemaFile(t).schemas as Record<string, h.Schema<unknown>>]))
   // Each schema file as @haus-fmt/import builds it for the plain target, codecs generated ahead for every type.
   const dist = join(root, "typescript/packages/import/dist")
-  const { backend, moduleFor, optimizeOf } = await import(pathToFileURL(join(dist, "generate.js")).href)
+  const { backend, moduleFor, optimizeOf, packagesOf } = await import(pathToFileURL(join(dist, "generate.js")).href)
   const built = new Map<string, Record<string, h.Schema<unknown>>>()
   for (const dir of dirs) {
     for (const f of readdirSync(dir).filter((f) => f.endsWith(".schema.haus"))) {
       const path = join(dir, f)
       const text = readFileSync(path, "utf8")
-      const plain = await backend("plain", {}, optimizeOf({ optimize: { [f]: Object.keys(compileSchemaFile(text).schemas) } }, dir))
+      // No packages but the official ones, which are built in (packages.md §2: none is looked for).
+      const plain = await backend("plain", packagesOf({}, dir), optimizeOf({ optimize: { [f]: Object.keys(compileSchemaFile(text).schemas) } }, dir))
       const { code } = moduleFor(text, path, plain, (p: string) => pathToFileURL(join(dist, `${p}.js`)).href)
       if (!code.includes("prebuilt(schema, ")) throw new Error(`${f}: @haus-fmt/import generated no codecs`)
       const file = join(out, `built-${f}.mjs`)
       writeFileSync(file, code)
-      // Every type is listed, so the module marks each as h.optimize does.
-      built.set(f.replace(".schema.haus", ""), await import(pathToFileURL(file).href))
+      // Every type is listed, so the module marks each as h.optimize does. The module
+      // exports the compiled schema and a handle for each type; the engine's schemas
+      // of the file's own types are the ones the generated code was registered for.
+      const mod = (await import(pathToFileURL(file).href)) as { schema: { engine(): { schemas: Record<string, h.Schema<unknown>> } } }
+      built.set(f.replace(".schema.haus", ""), mod.schema.engine().schemas)
     }
   }
   return {
@@ -215,7 +220,7 @@ export async function effectRunner(texts: ReadonlyMap<string, string>): Promise<
       const e = Option.getOrUndefined(Cause.findErrorOption(decoded.cause))
       return { kind: "err", reason: String(decoded.cause).slice(0, 300), ...(e?.code ? { code: e.code, place: e.place ?? "$" } : {}) }
     }
-    const encoded = Effect.runSyncExit(Haus.encodeValue(schema)(decoded.value))
+    const encoded = Effect.runSyncExit(Haus.encodeValue(schema)(decoded.value, { revealSecrets: true }))
     if (Exit.isFailure(encoded)) return { kind: "crash", reason: `CRASH: encoding failed: ${String(encoded.cause).slice(0, 300)}` }
     return { kind: "ok", text: canonical(encoded.value) }
   })
