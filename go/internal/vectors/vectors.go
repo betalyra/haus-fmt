@@ -4,8 +4,10 @@ package vectors
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,13 +21,20 @@ import (
 // with codecs, by type name:
 //
 //   - Accept: value (haus text of type) is accepted, and encoding what the
-//     codec decoded writes exactly output, or value when there is none.
+//     codec decoded writes exactly output, or value when there is none; with
+//     reshaped: ["T", …], also with a codec for each type T that accepts
+//     every value of its schema and decodes it to a host value of another
+//     form (a wrapper).
 //   - Reject: value is valid for the schema of type (the package taken
-//     shape-only), and the rule rejects it with codec-rejected, with the
-//     codecs and without; with looser: ["T", …], also with a codec for each
-//     type T that accepts every value of its schema.
+//     shape-only), and the rule rejects it with codec-rejected, naming the
+//     rule (the file's name) and a type of the package, with the codecs and
+//     without; with looser: ["T", …], also with a codec for each type T that
+//     accepts every value of its schema.
 //
-// It returns the number of Accept and Reject vectors.
+// Every vector is also checked with [schema.Schema.CheckValues], which
+// accepts what decoding accepts and rejects the rest with the same code,
+// place and rule. A key a vector doesn't know is an error. It returns the
+// number of Accept and Reject vectors.
 func Run(t *testing.T, name, file string, codecs map[string]schema.Codec) (accepted, rejected int) {
 	t.Helper()
 	names := slices.Sorted(maps.Keys(codecs))
@@ -59,9 +68,68 @@ func Run(t *testing.T, name, file string, codecs map[string]schema.Codec) (accep
 		}
 		return ty
 	}
+	// The rule's name is the vectors file's: wgs84.vectors.haus.
+	rule := strings.TrimSuffix(filepath.Base(file), ".vectors.haus")
+	// decode decodes value as typeName with s, and checks it with s too
+	// (spec/packages.md §6): the check accepts what decoding accepts and
+	// rejects the rest with the same code, at the same place.
+	decode := func(s *schema.Schema, what, typeName, text string, value haus.Value) error {
+		_, err := typeOf(s, typeName).Decode(value)
+		res := s.CheckValues(typeName, []haus.Value{value}, schema.CheckOptions{First: true})
+		var issue *schema.Issue
+		for i := range res.Issues {
+			if res.Issues[i].Severity == schema.SeverityError {
+				issue = &res.Issues[i]
+				break
+			}
+		}
+		var e *haus.Error
+		switch {
+		case err == nil && issue != nil:
+			t.Errorf("%s: %s, decoding accepts it, the check gives %v", text, what, issue)
+		case err != nil && issue == nil:
+			t.Errorf("%s: %s, decoding gives %v, the check accepts it", text, what, err)
+		case errors.As(err, &e) && (issue.Code != e.Code || issue.Path != e.Path || !sameRule(issue.Rule, e.Rule)):
+			t.Errorf("%s: %s, decoding gives %v (rule %v), the check %v (rule %v)", text, what, e, e.Rule, issue, issue.Rule)
+		}
+		return err
+	}
+	// rejected checks that err is the rule's codec-rejected, naming the
+	// vectors' rule and a type of the package.
+	rejectedBy := func(err error, what, text string) {
+		var e *haus.Error
+		switch {
+		case !errors.As(err, &e) || e.Code != haus.CodeCodecRejected:
+			t.Errorf("%s: %s, got %v, want codec-rejected", text, what, err)
+		case e.Rule == nil || e.Rule.Name != rule || !strings.HasPrefix(e.Rule.TypeID, name+"@1#"):
+			t.Errorf("%s: %s, rejected by rule %v, want %s of %s", text, what, e.Rule, rule, name)
+		}
+	}
+	// application's makes a codec of the application's for each type of
+	// the array of names l, with decode and encode.
+	application := func(l haus.Value, decode func(haus.Value) (any, error), encode func(any) (haus.Value, error)) map[string]schema.Codec {
+		m := map[string]schema.Codec{}
+		for n := range l.(haus.Array).Values() {
+			n := n.(haus.String).String()
+			m[n] = schema.NewCodec(typeOf(plain, n).ID(), decode, encode)
+		}
+		return m
+	}
 	for _, v := range vectors {
 		x := v.(haus.Variant)
 		r := x.Arg(0).(haus.Record)
+		known := map[string][]string{
+			"Accept": {"type", "value", "output", "reshaped", "note"},
+			"Reject": {"type", "value", "looser", "note"},
+		}[x.Tag().String()]
+		if known == nil {
+			t.Fatalf("unknown vector %s", x.Tag().String())
+		}
+		for k := range r.All() {
+			if !slices.Contains(known, k) {
+				t.Fatalf("%s: unknown key %s of %s", haus.Canonical(r), k, x.Tag().String())
+			}
+		}
 		get := func(k string) string {
 			s, _ := r.Get(k)
 			text, _ := s.(haus.String)
@@ -80,67 +148,91 @@ func Run(t *testing.T, name, file string, codecs map[string]schema.Codec) (accep
 		switch x.Tag().String() {
 		case "Accept":
 			accepted++
-			if _, err := typeOf(plain, typeName).Decode(value); err != nil {
+			if err := decode(plain, "without codecs", typeName, text, value); err != nil {
 				t.Errorf("%s: rejected by the rule: %v", text, err)
 			}
-			host, err := schema.DecodeAs[any](ty, value)
-			if err != nil {
+			if err := decode(withCodecs, "with the codecs", typeName, text, value); err != nil {
 				t.Errorf("%s: rejected: %v", text, err)
-				continue
-			}
-			encoded, err := codec.Encode(host)
-			if err != nil {
-				t.Errorf("%s: encode: %v", text, err)
-				continue
-			}
-			encoded, err = ty.Encode(encoded)
-			if err != nil {
-				t.Errorf("%s: encode: %v", text, err)
-				continue
 			}
 			want := get("output")
 			if want == "" {
 				want = text
 			}
-			out := haus.FormatValue(encoded, haus.DefaultFormatOptions())
-			if got := strings.TrimSuffix(string(out), "\n"); got != want {
-				t.Errorf("%s: encodes to %s, want %s", text, got, want)
+			roundTrip := func(what string, s *schema.Schema, codec schema.Codec) {
+				ty := typeOf(s, typeName)
+				host, err := schema.DecodeAs[any](ty, value)
+				if err != nil {
+					t.Errorf("%s: %s, rejected: %v", text, what, err)
+					return
+				}
+				encoded, err := codec.Encode(host)
+				if err != nil {
+					t.Errorf("%s: %s, encode: %v", text, what, err)
+					return
+				}
+				encoded, err = ty.Encode(encoded)
+				if err != nil {
+					t.Errorf("%s: %s, encode: %v", text, what, err)
+					return
+				}
+				out := haus.FormatValue(encoded, haus.DefaultFormatOptions())
+				if got := strings.TrimSuffix(string(out), "\n"); got != want {
+					t.Errorf("%s: %s, encodes to %s, want %s", text, what, got, want)
+				}
+			}
+			roundTrip("with the codecs", withCodecs, codec)
+			// With codecs of the application's for the types named that
+			// give host values of another form, it is still accepted and
+			// written back the same: a rule sees the values the schema
+			// decoded, never what an inner codec made of them
+			// (spec/packages.md §6).
+			if l, ok := r.Get("reshaped"); ok {
+				all := maps.Clone(codecs)
+				maps.Copy(all, application(l,
+					func(v haus.Value) (any, error) { return reshapedHost{v}, nil },
+					func(x any) (haus.Value, error) {
+						h, ok := x.(reshapedHost)
+						if !ok {
+							return nil, &haus.Error{Code: haus.CodeCannotEncode, Message: fmt.Sprintf("takes a reshaped host value, not a %T", x)}
+						}
+						return h.v, nil
+					}))
+				reshaped := compile(schema.WithCodec(slices.Collect(maps.Values(all))...))
+				if err := decode(reshaped, "with reshaping codecs", typeName, text, value); err != nil {
+					t.Errorf("%s: with reshaping codecs, rejected: %v", text, err)
+				}
+				roundTrip("with reshaping codecs", reshaped, all[typeName])
 			}
 		case "Reject":
 			rejected++
-			if _, err := typeOf(shapeOnly, typeName).Decode(value); err != nil {
+			if err := decode(shapeOnly, "shape-only", typeName, text, value); err != nil {
 				t.Errorf("%s: not valid for the schema: %v", text, err)
 			}
-			if _, err := typeOf(plain, typeName).Decode(value); !isRejected(err) {
-				t.Errorf("%s: without codecs, got %v, want codec-rejected", text, err)
-			}
-			if _, err := ty.Decode(value); !isRejected(err) {
-				t.Errorf("%s: with the codecs, got %v, want codec-rejected", text, err)
-			}
+			rejectedBy(decode(plain, "without codecs", typeName, text, value), "without codecs", text)
+			rejectedBy(decode(withCodecs, "with the codecs", typeName, text, value), "with the codecs", text)
 			// With looser codecs of the application's for the types named,
 			// the rule still rejects it: it is checked on the values the
 			// schema decoded (spec/packages.md §6).
 			if l, ok := r.Get("looser"); ok {
-				var loose []schema.Codec
-				for n := range l.(haus.Array).Values() {
-					loose = append(loose, schema.NewCodec(typeOf(plain, n.(haus.String).String()).ID(),
-						func(v haus.Value) (haus.Value, error) { return v, nil },
-						func(v haus.Value) (haus.Value, error) { return v, nil }))
-				}
-				looser := compile(schema.WithCodec(loose...))
-				if _, err := typeOf(looser, typeName).Decode(value); !isRejected(err) {
-					t.Errorf("%s: with looser codecs, got %v, want codec-rejected", text, err)
-				}
+				loose := application(l,
+					func(v haus.Value) (any, error) { return v, nil },
+					func(x any) (haus.Value, error) { return x.(haus.Value), nil })
+				looser := compile(schema.WithCodec(slices.Collect(maps.Values(loose))...))
+				rejectedBy(decode(looser, "with looser codecs", typeName, text, value), "with looser codecs", text)
 			}
-		default:
-			t.Fatalf("unknown vector %s", x.Tag().String())
 		}
 	}
 	return accepted, rejected
 }
 
-// isRejected reports whether err is codec-rejected.
-func isRejected(err error) bool {
-	var e *haus.Error
-	return errors.As(err, &e) && e.Code == haus.CodeCodecRejected
+// reshapedHost is the host value of a reshaping codec: the value in a
+// wrapper, another form than a codec's default one.
+type reshapedHost struct{ v haus.Value }
+
+// sameRule reports whether a and b name the same rule, or both none.
+func sameRule(a, b *haus.RuleRef) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
