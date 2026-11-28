@@ -7,7 +7,7 @@ description: Read and write haus in TypeScript and JavaScript, as plain values o
 
 ## With Effect (recommended)
 
-[`@haus-fmt/effect`](/docs/languages/effect) is the full-featured way: the same schemas, packages and rules, as Effect schemas. A compiled schema's types are Effect schemas, each package rule a check of its type, on by default and before any codec; codecs are ordinary Effect Schema transformations, secrets `Redacted`, errors Effect's, files of values `Stream`s. Reading files is an `Effect` that needs a file system; compiling needs nothing.
+[`@haus-fmt/effect`](/docs/languages/effect) is the full-featured way: the same schemas, packages and rules, as Effect schemas. A compiled schema's types are Effect schemas, each package rule checked on by default and before any codec, on the value as `@haus-fmt/haus` decodes it (one `Rule` serves both); codecs are ordinary Effect Schema transformations, secrets `Redacted`, errors Effect's, files of values `Stream`s. Reading files is an `Effect` that needs a file system; compiling needs nothing.
 
 ```ts
 import * as Haus from "@haus-fmt/effect"
@@ -44,7 +44,7 @@ Result.map(value, (v) => stringify(v, { style: "compact" }))  // Success: "{ id:
 
 Integers are `bigint` of any size, so a field's type never depends on its values. `None` is `{ _tag: "None" }`, not `null`, so `Some(None)` and `None` stay apart. `parse` takes one value; `parseAll` reads a file of several (a stream).
 
-`Result` has the shape and names of Effect's: `Result.succeed`, `fail`, `map`, `flatMap`, `match`, `isSuccess`, `isFailure`, data-first or data-last with `pipe`.
+`Result` has the shape and names of Effect's: `Result.succeed`, `fail`, `void`, `map`, `flatMap`, `match`, `isSuccess`, `isFailure`, data-first or data-last with `pipe`.
 
 ## Values
 
@@ -99,10 +99,14 @@ import { readSources } from "@haus-fmt/haus/node"
 
 const sources = await readSources("order.schema.haus", { packages: ["vendor/acme"], folders: ["schemas"] })
 pipe(sources, Result.map(Sources.withPackage(Package.shapeOnly(money))))   // currencies checked for their shape only
-Package.withRule(acme, "Id", (id) => (ulid.test(id) ? Result.succeed(id) : Result.fail("not a ULID")))
+Package.withRule(acme, "Id", (id) => (typeof id === "string" && ulid.test(id) ? Result.void : Result.fail("not a ULID")))
 ```
 
 A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs an implementation of it in your program, or compiling fails with [`missing-codec`](/docs/errors#missing-codec): supply it with `Package.withRule`, use the library that publishes the package (its value carries the rule), or take the package with `Package.shapeOnly`.
+
+A rule is a `Rule`, `(value: unknown) => Result<void, string>`: `Result.void` accepts the value, `Result.fail(reason)` rejects it with one reason, for people. With a type's handle (`Package.withRule(acme, Id, …)`) the argument is typed. The rule is handed the value its type's schema decoded without any codec, also when you set codecs for the type or for types inside it: `BBox`'s rule sees its corners as decoded `LatLng`s, whatever your codec for `LatLng` makes of them. A value it rejects is [`codec-rejected`](/docs/errors#codec-rejected) at the type's place (inside a `Secret`, [`invalid-secret`](/docs/errors#invalid-secret)), with the reason in the message; encoding it is `cannot-encode`. The official rules are exported as `Rule`s too: `currencyRule` (`@haus-fmt/haus/money`), `latLngRule` and `bboxRule` (`/geo`), `uuidRule` (`/uuid`).
+
+Checking only, as tools do (`checkText(schema.file, "Root", text, { rules: checkRules(schema) })`), runs the same rules on the same values: checking and decoding accept the same values and reject the others with the same code, at the same place.
 
 ## Codecs
 

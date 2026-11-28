@@ -9,7 +9,7 @@
  */
 import { canonical, OFFICIAL, parseAll, sourcesOf, type Value } from "@haus-fmt/haus/internal"
 import { describe, expect, it } from "@effect/vitest"
-import { Cause, Effect, Exit, Option } from "effect"
+import { Cause, Effect, Exit, Option, Result } from "effect"
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -169,7 +169,7 @@ const programOf = (c: Case) => (p: Haus.PackageType): Effect.Effect<Haus.Package
   Effect.reduce(
     c.withRule.filter((id) => id.startsWith(`${p.name}@`)),
     () => (c.shapeOnly.includes(p.name) ? Haus.Package.shapeOnly(p) : p),
-    (pkg, id) => Haus.Package.withRule(pkg, id, () => true),
+    (pkg, id) => Haus.Package.withRule(pkg, id, () => Result.succeed(undefined)),
   )
 
 /** Read and compile the case, as a program does: read, then make its choices, then compile. */

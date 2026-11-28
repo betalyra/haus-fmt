@@ -11,11 +11,11 @@
  * `money` is the package value: give `Package.shapeOnly(money)` to a compile
  * to check currencies for their shape only.
  */
-import { currencyProblem, money } from "./official.js"
+import { currencyRule, money } from "./official.js"
 import type { Unknown } from "./schema.js"
 import { Type, type Host, type TypeLambda } from "./types.js"
 
-export { currencyProblem, money }
+export { currencyRule, money }
 
 /** The ids of the package's types (spec §13.3, "Identity"). */
 export const MONEY_ID = "@haus-fmt/money@1#Money"

@@ -78,12 +78,13 @@ A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs i
 
 ```ts
 const acme = yield* Haus.readPackage("vendor/acme")
-const checked = yield* Haus.Package.withRule(acme, "Id", (id) => ulid.test(String(id)) || "not a ULID")
+const checked = yield* Haus.Package.withRule(acme, "Id", (id) =>
+  typeof id === "string" && ulid.test(id) ? Result.succeed(undefined) : Result.fail("not a ULID"))   // Result from "effect"
 // or Haus.Package.shapeOnly(acme): its types checked for their shape only
 const { schemas } = yield* Haus.compile(Haus.Sources.withPackage(sources, checked))
 ```
 
-A rule is a filter, as Effect's `Schema.makeFilter` takes one, checked on the value the type's schema decoded, before any codec. [What haus checks](/docs/checks)
+A rule is `@haus-fmt/haus`'s `Rule`, unchanged: `(value: unknown) => Result<void, string>`, accepting the value or rejecting it with one reason. Effect's `Result` has that shape, so a rule can return it (or `@haus-fmt/haus`'s `Result.void` and `Result.fail`), and one implementation of a rule serves both libraries. A rule is handed the value as `@haus-fmt/haus` decodes the type without codecs, not Effect's types: a `Maybe` is `{ _tag: "Some", value }` or `{ _tag: "None" }` (not an `Option`), a `Map` a `ReadonlyMap`, a `Secret` `@haus-fmt/haus`'s `Secret` (not a `Redacted`), an `Int` a `bigint`. It runs on the haus value before Effect decodes it, so before any codec, and a codec for the type or for a type inside it never changes what it sees. A value it rejects is `codec-rejected` at the type's place (inside a `Secret`, `invalid-secret`), with the reason in the message; encoding it, `cannot-encode`. [What haus checks](/docs/checks)
 
 ## What else you need to know
 

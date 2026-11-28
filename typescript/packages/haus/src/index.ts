@@ -92,7 +92,7 @@ export { parsePlain, plainDeclarations, toPlain } from "./plain.js"
 export {
   compileSchemaFile, fromSchemaFile, schemaDeclarations, definitionDoc, deprecatedDoc, type Codec as EngineCodec, type CompiledSchemaFile, type CompileOptions, type DeclarationOptions, type FromSchemaFileOptions,
 } from "./schema-compile.js"
-export { Codec, compileForTool, engineSchemaOf, parseOptionsOf, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type UncheckedRules, type WriteSchemaOptions } from "./compile.js"
+export { checkRules, Codec, compileForTool, engineSchemaOf, parseOptionsOf, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type UncheckedRules, type WriteSchemaOptions } from "./compile.js"
 export { Package, packageOf, readManifest, ruleTypes, type Manifest, type PackageData, type PackageOrigin, type Rule } from "./package.js"
 export { geo, money, OFFICIAL, uuid } from "./official.js"
 export { Prelude, StdTime, Type as TypeHandle, type Builtin as BuiltinLambda, type Const, type Host, type StreamType, type TypeLambda, type TypeOf } from "./types.js"

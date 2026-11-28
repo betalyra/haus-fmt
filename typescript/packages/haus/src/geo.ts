@@ -8,10 +8,10 @@
  *   import { LatLng } from "@haus-fmt/haus/geo"
  *   Schema.decode(schema, LatLng)(`LatLng(38.7223, -9.1393)`)   // { _tag: "LatLng", values: [38.7223, -9.1393] }
  */
-import { bboxProblem, geo, latLngProblem } from "./official.js"
+import { bboxRule, geo, latLngRule } from "./official.js"
 import { Type, type Host, type TypeLambda } from "./types.js"
 
-export { bboxProblem, geo, latLngProblem }
+export { bboxRule, geo, latLngRule }
 
 /** The ids of the package's types (spec §13.3, "Identity"). */
 export const LATLNG_ID = "@haus-fmt/geo@1#LatLng"

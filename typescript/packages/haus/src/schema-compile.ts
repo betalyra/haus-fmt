@@ -37,6 +37,7 @@ import * as h from "./schema.js"
 import {
   deprecation, HausSchemaFileError, parseSchemaFile, type Attribute, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions, type SchemaFile, type Type,
 } from "./schema-file.js"
+import type { Value } from "./value.js"
 
 export interface CompiledSchemaFile {
   readonly file: SchemaFile
@@ -53,7 +54,19 @@ export interface CompiledSchemaFile {
   readonly warnings: readonly CodecWarning[]
   /** The schema of any instance of the file's types (an imported package's type too), with its rules and codecs. */
   readonly schemaOf: (inst: Instance) => h.AnySchema
+  /**
+   * @internal The package rule of a type, if it has one, as a check of the
+   * haus value at the type's place: the value decoded by the type's schema
+   * without codecs (packages.md §6), and the rule run on that. Gives why the
+   * rule rejects it, or undefined; a value not of the type's schema at all is
+   * a HausDecodeError. For libraries built on this one (Effect), whose rules
+   * see this decoding.
+   */
+  readonly ruleOf: (inst: Instance) => ((value: Value, limits?: h.Limits) => string | undefined) | undefined
 }
+
+/** @internal A package's rule as the engine checks it: why it rejects the value its type's schema decoded, or undefined. */
+export type RuleCheck = (value: unknown) => string | undefined
 
 /**
  * A codec (spec §13.4): the application's host type for the named type `id`
@@ -80,11 +93,12 @@ export interface FromSchemaFileOptions {
   readonly codecs?: readonly Codec[] | undefined
   /**
    * The package rules to check (packages.md §6), by type id: each a check of
-   * the value the type's schema decoded, before its codec, giving why it
-   * rejects the value or undefined. A value it rejects is `codec-rejected`
-   * when decoding, `cannot-encode` when encoding.
+   * the value the type's schema decoded without any codec (an inner type's
+   * codec never changes what it sees), giving why it rejects the value or
+   * undefined. It runs before the type's codec. A value it rejects is
+   * `codec-rejected` when decoding, `cannot-encode` when encoding.
    */
-  readonly rules?: ReadonlyMap<string, (value: unknown) => string | undefined> | undefined
+  readonly rules?: ReadonlyMap<string, RuleCheck> | undefined
 }
 
 export interface CompileOptions extends ParseSchemaOptions, FromSchemaFileOptions {}
@@ -126,26 +140,144 @@ const builtin = (name: Builtin): h.AnySchema => {
   }
 }
 
+/**
+ * Whether a type reaches, through any of its parts, a type that has one of
+ * `byId`'s codecs: only those are built again with codecs, the others are
+ * shared with the schemas without codecs.
+ */
+const codecReach = (byId: ReadonlyMap<string, Codec>): { readonly instance: (inst: Instance) => boolean; readonly type: (t: Type) => boolean } => {
+  // Results of whole searches: a search that finds no codec finds none from anything it visited.
+  const known = new Map<Instance | Type, boolean>()
+  const search = (root: Instance | Type, visitRoot: (visitInstance: (i: Instance) => boolean, visitType: (t: Type) => boolean) => boolean): boolean => {
+    const found = known.get(root)
+    if (found !== undefined) return found
+    const seen = new Set<Instance | Type>()
+    const visitInstance = (i: Instance): boolean => {
+      const k = known.get(i)
+      if (k !== undefined) return k
+      if (seen.has(i)) return false
+      seen.add(i)
+      return (i.args.length === 0 && byId.has(i.definition.id)) || visitType(i.body)
+    }
+    const visitType = (t: Type): boolean => {
+      const k = known.get(t)
+      if (k !== undefined) return k
+      if (seen.has(t)) return false
+      seen.add(t)
+      switch (t.kind) {
+        case "builtin": return byId.has(`prelude#${t.name}`)
+        case "std": return byId.has(`std/time#${t.name}`)
+        case "array": case "maybe": case "secret": return visitType(t.item)
+        case "map": return visitType(t.value)
+        case "record": return t.fields.some((f) => visitType(f.type))
+        case "variant": return t.cases.some((c) =>
+          c.payload.kind === "positional" ? c.payload.items.some(visitType)
+          : c.payload.kind === "record" ? (c.payload.named ? visitType(c.payload.named) : c.payload.record.fields.some((f) => visitType(f.type)))
+          : false)
+        case "ref": return visitInstance(t.instance)
+        case "param": return false
+      }
+    }
+    const reaches = visitRoot(visitInstance, visitType)
+    if (reaches) known.set(root, true)
+    else for (const n of seen) known.set(n, false)
+    return reaches
+  }
+  return {
+    instance: (inst) => search(inst, (visitInstance) => visitInstance(inst)),
+    type: (t) => search(t, (_, visitType) => visitType(t)),
+  }
+}
+
+/**
+ * A type with a package's rule whose parts have codecs (packages.md §6): the
+ * value is decoded with them (`schema`), and again without any (`plain`, the
+ * type's schema without codecs), which is what the rule is handed. So an
+ * inner type's codec never changes what the rule sees. A value the rule
+ * rejects is `codec-rejected` (encoding: `cannot-encode`).
+ */
+const ruled = (schema: h.AnySchema, plain: h.AnySchema, rule: RuleCheck): h.AnySchema =>
+  h.withStandard<unknown, Omit<h.AnySchema, "~standard">>({
+    expected: schema.expected,
+    json: schema.json,
+    decode: (v, at) => {
+      const host: unknown = schema.decode(v, at)
+      const why = rule(plain.decode(v, at))
+      return why === undefined ? host : at.reject("codec-rejected", why)
+    },
+    encode: (host, at) => {
+      const v = schema.encode(host, at)
+      const why = rule(plain.decode(v, at))
+      return why === undefined ? v : at.fail(why)
+    },
+  })
+
+/** A file's schemas, built with some codecs (or none). */
+interface Builder {
+  readonly ref: (inst: Instance) => h.AnySchema
+  readonly build: (t: Type) => h.AnySchema
+}
+
 /** Build haus schemas for an already checked schema file. */
 export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions = {}): CompiledSchemaFile => {
   const byId = codecsById(options.codecs ?? [])
-  const rules = options.rules ?? new Map<string, (value: unknown) => string | undefined>()
+  const rules = options.rules ?? new Map<string, RuleCheck>()
+  // Rules and codecs target named types without arguments, by id.
+  const ruleFor = (inst: Instance): RuleCheck | undefined => (inst.args.length === 0 ? rules.get(inst.definition.id) : undefined)
+  // The schemas without codecs: what every rule is handed (packages.md §6).
+  const plain = builder(new Map(), ruleFor, undefined)
+  const engine = byId.size === 0 ? plain : builder(byId, ruleFor, plain)
+
+  const ruleChecks = new Map<Instance, ((value: Value, limits?: h.Limits) => string | undefined) | undefined>()
+  const ruleOf = (inst: Instance): ((value: Value, limits?: h.Limits) => string | undefined) | undefined => {
+    if (ruleChecks.has(inst)) return ruleChecks.get(inst)
+    const rule = ruleFor(inst)
+    const body = rule === undefined ? undefined : plain.build(inst.body)
+    const check = rule === undefined || body === undefined ? undefined : (value: Value, limits?: h.Limits): string | undefined => rule(h.decode(body, value, limits))
+    ruleChecks.set(inst, check)
+    return check
+  }
+
+  const schemas: Record<string, h.Schema<unknown>> = {}
+  const streams = new Set<string>()
+  for (const d of file.definitions) {
+    if (d.params.length > 0) continue // generic types have no schema of their own
+    Object.defineProperty(schemas, d.name, { value: engine.ref(d.template), enumerable: true })
+    if (d.template.stream) streams.add(d.name)
+  }
+  // Generated together when one of them is first used (codegen.ts).
+  groupSchemas(schemas)
+  return { file, schemas, streams, warnings: unusedCodecs(file, byId.keys()), schemaOf: engine.ref, ruleOf }
+}
+
+/**
+ * The schemas of a file's types with `byId`'s codecs. With codecs, `plain`
+ * are the schemas without: a type whose parts have no codec is plain's, and a
+ * type with a rule is handed plain's value (`ruled`).
+ */
+const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined): Builder => {
   const built = new Map<Instance, h.AnySchema>()
   const building = new Set<Instance>()
+  const reaches = plain === undefined ? undefined : codecReach(byId)
   /** The schema with the codec for `id` applied, if one is set. */
   const withCodec = (id: string, schema: h.AnySchema): h.AnySchema => byId.get(id)?.apply(schema) ?? schema
 
   const ref = (inst: Instance): h.AnySchema => {
+    if (plain !== undefined && !reaches!.instance(inst)) return plain.ref(inst)
     const done = built.get(inst)
     if (done) return done
     // A back edge of a recursive type (the checker made sure it is guarded),
     // limited only by the call's nesting depth (spec §9.9).
     if (building.has(inst)) return h.Recursive(inst.key, () => built.get(inst)!)
     building.add(inst)
-    // Rules and codecs target named types without arguments, by id: the rule on the value the schema decoded, then the codec.
-    const body = build(inst.body)
-    const rule = inst.args.length === 0 ? rules.get(inst.definition.id) : undefined
-    const checked = rule === undefined ? body : h.refine(body, rule)
+    // The rule on the value the schema decoded without codecs, then the type's codec.
+    const rule = ruleFor(inst)
+    let checked: h.AnySchema
+    if (plain !== undefined && !reaches!.type(inst.body)) checked = plain.ref(inst)
+    else {
+      const body = build(inst.body)
+      checked = rule === undefined ? body : plain === undefined ? h.refine(body, rule) : ruled(body, plain.build(inst.body), rule)
+    }
     const schema = inst.args.length === 0 ? withCodec(inst.definition.id, checked) : checked
     building.delete(inst)
     built.set(inst, schema)
@@ -176,7 +308,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     if (t.kind === "ref") return ref(t.instance)
     const known = builtTypes.get(t)
     if (known) return known
-    const schema = buildNew(t)
+    const schema = plain !== undefined && !reaches!.type(t) ? plain.build(t) : buildNew(t)
     builtTypes.set(t, schema)
     return schema
   }
@@ -225,16 +357,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     }
   }
 
-  const schemas: Record<string, h.Schema<unknown>> = {}
-  const streams = new Set<string>()
-  for (const d of file.definitions) {
-    if (d.params.length > 0) continue // generic types have no schema of their own
-    Object.defineProperty(schemas, d.name, { value: ref(d.template), enumerable: true })
-    if (d.template.stream) streams.add(d.name)
-  }
-  // Generated together when one of them is first used (codegen.ts).
-  groupSchemas(schemas)
-  return { file, schemas, streams, warnings: unusedCodecs(file, byId.keys()), schemaOf: ref }
+  return { ref, build }
 }
 
 // ── TypeScript declarations ──────────────────────────────────

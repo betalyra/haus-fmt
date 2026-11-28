@@ -9,10 +9,10 @@
  *
  * A codec can make it its text: `Codec.make(Uuid, { decode: (u) => Result.succeed(u.values[0]), encode: … })`.
  */
-import { uuid, uuidProblem } from "./official.js"
+import { uuid, uuidRule } from "./official.js"
 import { Type, type Host, type TypeLambda } from "./types.js"
 
-export { uuid, uuidProblem }
+export { uuid, uuidRule }
 
 /** The id of the package's type (spec §13.3, "Identity"). */
 export const UUID_ID = "@haus-fmt/uuid@1#Uuid"

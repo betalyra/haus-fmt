@@ -269,14 +269,20 @@ shape-only:
 
 ```ts
 const acme = yield* Haus.readPackage("vendor/acme")                                   // rules: { "Id": "ulid" }
-const checked = yield* Haus.Package.withRule(acme, "Id", (id) => ulid.test(String(id)) || "not a ULID")
+const checked = yield* Haus.Package.withRule(acme, "Id", (id) =>
+  typeof id === "string" && ulid.test(id) ? Result.succeed(undefined) : Result.fail("not a ULID"))   // Result from "effect"
 const sources = Haus.Sources.withPackage(yield* Haus.readSources("order.schema.haus"), checked)
 // or: Haus.Sources.withPackage(sources, Haus.Package.shapeOnly(acme)), its ids checked for their shape only
 ```
 
-A rule is a filter, as `Schema.makeFilter` takes one: `true` accepts, a
-message (or `false`) rejects. It sees the value as this package decodes the
-type without codecs. `Haus.Package.shapeOnly(money)` (from
+A rule is `@haus-fmt/haus`'s `Rule`, unchanged:
+`(value: unknown) => Result<void, string>`, which Effect's `Result` fits, so
+one implementation serves both libraries. It is handed the value as
+`@haus-fmt/haus` decodes the type without codecs, not Effect's types (a
+`Maybe` is `{ _tag: "Some", value }`, not an `Option`; a `Map` a
+`ReadonlyMap`; a `Secret` a `Secret`, not a `Redacted`), on the haus value
+before Effect decodes it, so before any codec: a codec for the type or a type
+inside it never changes what the rule sees. `Haus.Package.shapeOnly(money)` (from
 `@haus-fmt/effect/money`) takes an official package without its rule.
 Compile errors are `HausCompileError`s, with a `code`, and a `line` and
 `column` for a schema file's; a rule for a type its package gives none is a
