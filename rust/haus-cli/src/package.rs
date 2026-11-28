@@ -14,7 +14,7 @@ use crate::pieces::Pieces;
 use haus::json::Json;
 use haus::{ErrorCode, Limits, Value};
 use haus_schema::packages::{MANIFEST, SCHEMA, is_package_name};
-use haus_schema::{Explicit, Locator, Manifest, Schema, syntax};
+use haus_schema::{Explicit, Locator, Manifest, Options, Schema, syntax};
 use ignore::Match;
 use ignore::gitignore::GitignoreBuilder;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
 
 /// The largest wrapper (`package.json`, `Cargo.toml`, `pyproject.toml`) and
-/// profile read, in bytes (1 MiB, spec §13.3's limit for `package.json`).
+/// rule file read, in bytes (1 MiB, spec §13.3's limit for `package.json`).
 const MAX_FILE: u64 = 1024 * 1024;
 /// The most package directories followed through path dependencies, to
 /// find the packages a schema imports.
@@ -208,11 +208,11 @@ impl Package<'_> {
             return Report { diagnostics: p.out, ..report };
         }
         let manifest = p.manifest();
-        let profiles = p.profile_files();
-        // The package's files: the profiles' vectors, and their rules where they are (a missing one is reported once).
-        let rules = profiles.iter().map(|v| v.replace(".vectors.haus", ".md")).filter(|r| dir.join(r).is_file());
+        let vectors = p.vector_files();
+        // The package's files: the rules' vectors, and their prose where it is (a missing one is reported once).
+        let rules = vectors.iter().map(|v| v.replace(".vectors.haus", ".md")).filter(|r| dir.join(r).is_file());
         let shipped: Vec<String> =
-            [MANIFEST, SCHEMA].map(str::to_owned).into_iter().chain(profiles.clone()).chain(rules).collect();
+            [MANIFEST, SCHEMA].map(str::to_owned).into_iter().chain(vectors.clone()).chain(rules).collect();
         let declared: Vec<Declared> = [p.npm(manifest.as_ref(), &shipped), p.cargo(manifest.as_ref(), &shipped)]
             .into_iter()
             .chain([p.python(manifest.as_ref(), &shipped)])
@@ -223,7 +223,7 @@ impl Package<'_> {
             p.imports_declared(imports, &declared);
         }
         let schema = schema.and_then(|(schema, _)| schema);
-        for file in &profiles {
+        for file in &vectors {
             p.vectors(file, schema.as_ref());
         }
         report.manifest = manifest;
@@ -294,7 +294,9 @@ impl Package<'_> {
                 return None;
             }
         };
-        let (schema, text) = match Schema::load(&path, packages) {
+        // A tool: the packages' rules are not required (packages.md §7, "Tools").
+        let options = Options { packages, require_rules: false, ..Options::default() };
+        let (schema, text) = match Schema::load_with(&path, &options) {
             Ok(schema) => {
                 let text = schema.files()[0].text.clone();
                 for w in schema.warnings() {
@@ -444,42 +446,41 @@ impl Package<'_> {
     }
 
     // ── rules' vectors ──────────────────────────────────────────
-    // Read from `profiles/` until the folder is renamed `rules/`.
 
-    /// The rules' test vectors: `profiles/<name>.vectors.haus`, sorted.
-    fn profile_files(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(self.dir.join("profiles")) else { return vec![] };
+    /// The rules' test vectors: `rules/<name>.vectors.haus`, sorted.
+    fn vector_files(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.dir.join("rules")) else { return vec![] };
         let mut files: Vec<String> = entries
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .filter(|name| name.ends_with(".vectors.haus"))
-            .map(|name| format!("profiles/{name}"))
+            .map(|name| format!("rules/{name}"))
             .collect();
         files.sort();
         files
     }
 
     /// A rule's vectors (each one as [`vector`] says), and its prose,
-    /// `profiles/<name>.md`, next to them.
+    /// `rules/<name>.md`, next to them.
     fn vectors(&mut self, file: &str, schema: Option<&Schema>) {
         let path = self.dir.join(file);
-        let profile = file.trim_start_matches("profiles/").trim_end_matches(".vectors.haus");
-        if !is_package_name(&format!("@x/{profile}")) {
+        let name = file.trim_start_matches("rules/").trim_end_matches(".vectors.haus");
+        if !is_package_name(&format!("@x/{name}")) {
             self.error(
-                ErrorCode::ProfileVectors,
+                ErrorCode::RuleVectors,
                 file,
                 None,
-                format!("{profile} is not a rule name: like a package name's parts, a-z, 0-9, -, . and _"),
-                "Rename the file: profiles/<name>.vectors.haus, the name in lowercase.",
+                format!("{name} is not a rule name: like a package name's parts, a-z, 0-9, -, . and _"),
+                "Rename the file: rules/<name>.vectors.haus, the name in lowercase.",
             );
         }
-        let rule = format!("profiles/{profile}.md");
+        let rule = format!("rules/{name}.md");
         if !self.dir.join(&rule).symlink_metadata().is_ok_and(|m| m.is_file()) {
             self.error(
-                ErrorCode::ProfileVectors,
+                ErrorCode::RuleVectors,
                 file,
                 None,
-                format!("the rule {profile} has no prose: no {rule} next to its vectors"),
-                "Write the rule in prose in profiles/<name>.md: a rule is defined by its prose, and the vectors \
+                format!("the rule {name} has no prose: no {rule} next to its vectors"),
+                "Write the rule in prose in rules/<name>.md: a rule is defined by its prose, and the vectors \
                  are examples of it (packages.md §6).",
             );
         }
@@ -493,7 +494,7 @@ impl Package<'_> {
             Ok(input) => input,
             Err(why) => {
                 self.error(
-                    ErrorCode::ProfileVectors,
+                    ErrorCode::RuleVectors,
                     file,
                     None,
                     format!("cannot read the rule's vectors: {why}"),
@@ -514,7 +515,7 @@ impl Package<'_> {
                 }
                 Err(e) => {
                     self.error(
-                        ErrorCode::ProfileVectors,
+                        ErrorCode::RuleVectors,
                         file,
                         None,
                         format!("cannot read the rule's vectors: {e}"),
@@ -532,7 +533,7 @@ impl Package<'_> {
         }
         if vectors == 0 {
             self.error(
-                ErrorCode::ProfileVectors,
+                ErrorCode::RuleVectors,
                 file,
                 None,
                 "the rule has no vectors".into(),
@@ -923,7 +924,7 @@ impl Package<'_> {
 /// schema. The error, at the vector.
 fn vector(value: &Value, schema: Option<&Schema>) -> Result<(), Box<Diagnostic>> {
     let plain = |message: String| {
-        Box::new(Diagnostic::new(Severity::Error, ErrorCode::ProfileVectors, message).with_hint(
+        Box::new(Diagnostic::new(Severity::Error, ErrorCode::RuleVectors, message).with_hint(
             "A vector is Accept { type: \"T\", value: \"…\", output: \"…\", reshaped: [\"U\"], note: \"…\" } or \
              Reject { type: \"T\", value: \"…\", looser: [\"U\"], note: \"…\" }: values as haus text for the \
              package's type T; output, reshaped, looser and note optional.",
@@ -985,7 +986,7 @@ fn vector(value: &Value, schema: Option<&Schema>) -> Result<(), Box<Diagnostic>>
                     "the {key} of {tag} is not valid haus: {} ({}, at {}:{})",
                     e.reason, e.code, e.line, e.column
                 );
-                let d = Diagnostic::new(Severity::Error, ErrorCode::ProfileVectors, message).with_hint(e.hint());
+                let d = Diagnostic::new(Severity::Error, ErrorCode::RuleVectors, message).with_hint(e.hint());
                 return Err(Box::new(d));
             }
             Ok(values) if values.len() != 1 => {
@@ -1017,7 +1018,7 @@ fn vector(value: &Value, schema: Option<&Schema>) -> Result<(), Box<Diagnostic>>
                     i.path_string()
                 );
                 return Err(Box::new(
-                    Diagnostic::new(Severity::Error, ErrorCode::ProfileVectors, message)
+                    Diagnostic::new(Severity::Error, ErrorCode::RuleVectors, message)
                         .with_hint("Fix the value, or make it a Reject: rules add to the schema, they don't relax it."),
                 ));
             }

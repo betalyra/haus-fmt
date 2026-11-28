@@ -16,8 +16,8 @@ import @haus-fmt/money (Money)
 type Root = { total: Money }
 ```
 
-The schema gives the shape. The profile `iso` says which values are valid
-(`profiles/iso.md`). Pass its codecs when you compile and values that break the
+The schema gives the shape. The rule `iso` says which values are valid
+(`rules/iso.md`). Pass its codecs when you compile and values that break the
 rule are rejected (`rule-rejected`); the official packages are built into every binding, so the rule is checked by default.
 
 ```ts

@@ -417,7 +417,7 @@ pub const time = struct {
 
 // ── @haus-fmt/money/iso ──────────────────────────────────────
 
-/// The profile `@haus-fmt/money/iso` (extensions/money/profiles/iso.md):
+/// The profile `@haus-fmt/money/iso` (extensions/money/rules/iso.md):
 /// a currency is three letters A–Z with no payload, and a `Money` is
 /// accepted when its currency is. The host types stay the default ones.
 pub const money = struct {
@@ -455,7 +455,7 @@ pub const money = struct {
 
 // ── @haus-fmt/geo/wgs84 ──────────────────────────────────────
 
-/// The profile `@haus-fmt/geo/wgs84` (extensions/geo/profiles/wgs84.md):
+/// The profile `@haus-fmt/geo/wgs84` (extensions/geo/rules/wgs84.md):
 /// latitudes in −90…90 and longitudes in −180…180 (no NaN or infinity),
 /// and a box's south-west corner not north of its north-east one. The
 /// host types stay the default ones (two `f64`).

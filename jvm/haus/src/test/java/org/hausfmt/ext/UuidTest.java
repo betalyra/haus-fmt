@@ -25,7 +25,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-/** The codecs of the profile @haus-fmt/uuid/rfc9562 (extensions/uuid/profiles/rfc9562.md). */
+/** The codecs of the profile @haus-fmt/uuid/rfc9562 (extensions/uuid/rules/rfc9562.md). */
 class UuidTest {
   private static final String ID = "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57";
 

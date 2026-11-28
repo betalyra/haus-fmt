@@ -3,7 +3,7 @@ import Haus.Schema.Codec
 /-!
 # The rule `rfc9562` of `@haus-fmt/uuid`, version 1 — X2, X4
 
-The rule of [`profiles/rfc9562.md`](../profiles/rfc9562.md) (packages.md §6),
+The rule of [`rules/rfc9562.md`](../rules/rfc9562.md) (packages.md §6),
 stated on the values the schema decoded: a `Uuid` is
 `Uuid(text)` where the text is the RFC 9562 form in lowercase, 32
 hexadecimal digits `0`–`9`, `a`–`f` in groups of 8, 4, 4, 4 and 12, with a

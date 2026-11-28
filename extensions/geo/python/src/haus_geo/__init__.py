@@ -1,4 +1,4 @@
-"""The haus schema package @haus-fmt/geo (`LatLng`, `BBox`), with the codecs of its profile `wgs84`.
+"""The haus schema package @haus-fmt/geo (`LatLng`, `BBox`), with the codecs of its rule `wgs84`.
 
     import haus_geo
     from haus import schema
@@ -7,7 +7,7 @@
     s["Trip"].parse("{ to: LatLng(38.7223, -9.1393) }")  # {'to': Tagged(tag='LatLng', payload=(38.7223, -9.1393))}
     s["Trip"].parse("{ to: LatLng(91, 0) }")  # HausDecodeError: latitude out of range
 
-The profile's rule is `profiles/wgs84.md` in the package directory. The codecs keep the value and the default
+The rule is `rules/wgs84.md` in the package directory. The codecs keep the value and the default
 host type (spec §13.4): `Tagged("LatLng", (lat, lng))` of floats as decoded, `-0.0` included, the poles and the
 antimeridian not normalised. They only reject more.
 """
@@ -28,7 +28,7 @@ def _package() -> Path:
 
 
 PACKAGE: Path = _package()
-"""The schema package's directory (`package.haus`, `schema.haus`, `profiles/`): pass it as one of `packages`."""
+"""The schema package's directory (`package.haus`, `schema.haus`, `rules/`): pass it as one of `packages`."""
 
 LAT_LNG = "@haus-fmt/geo@1#LatLng"
 BBOX = "@haus-fmt/geo@1#BBox"
@@ -47,19 +47,19 @@ def _within(x: object, low: float, high: float) -> bool:
 
 
 def lat_lng_problem(point: object) -> str | None:
-    """Why the wgs84 profile rejects a `LatLng`, or None: -90 ≤ lat ≤ 90 and -180 ≤ lng ≤ 180."""
+    """Why the wgs84 rule rejects a `LatLng`, or None: -90 ≤ lat ≤ 90 and -180 ≤ lng ≤ 180."""
     if (p := _args(point, "LatLng")) is None:
         return "not a LatLng"
     lat, lng = p
     if not _within(lat, -90.0, 90.0):
-        return f"latitude {lat!r} out of range: the wgs84 profile takes -90 to 90"
+        return f"latitude {lat!r} out of range: the wgs84 rule takes -90 to 90"
     if not _within(lng, -180.0, 180.0):
-        return f"longitude {lng!r} out of range: the wgs84 profile takes -180 to 180"
+        return f"longitude {lng!r} out of range: the wgs84 rule takes -180 to 180"
     return None
 
 
 def bbox_problem(box: object) -> str | None:
-    """Why the wgs84 profile rejects a `BBox`, or None: both corners are accepted and `sw.lat` ≤ `ne.lat`.
+    """Why the wgs84 rule rejects a `BBox`, or None: both corners are accepted and `sw.lat` ≤ `ne.lat`.
 
     The longitudes aren't ordered: `sw.lng` > `ne.lng` crosses the antimeridian.
     """
@@ -78,7 +78,7 @@ def bbox_problem(box: object) -> str | None:
 
 
 class Wgs84LatLng:
-    """`LatLng` with the wgs84 profile: the default host type, `Tagged("LatLng", (lat, lng))`, checked."""
+    """`LatLng` with the wgs84 rule: the default host type, `Tagged("LatLng", (lat, lng))`, checked."""
 
     def decode(self, value: object, /) -> object:
         if (why := lat_lng_problem(value)) is not None:
@@ -89,7 +89,7 @@ class Wgs84LatLng:
 
 
 class Wgs84BBox:
-    """`BBox` with the wgs84 profile: the default host type, `Tagged("BBox", (sw, ne))`, checked, corners included."""
+    """`BBox` with the wgs84 rule: the default host type, `Tagged("BBox", (sw, ne))`, checked, corners included."""
 
     def decode(self, value: object, /) -> object:
         if (why := bbox_problem(value)) is not None:
@@ -103,4 +103,4 @@ class Wgs84BBox:
 
 
 wgs84: CodecGroup = CodecGroup({LAT_LNG: Wgs84LatLng(), BBOX: Wgs84BBox()})
-"""The profile's codecs, by type id. A group: a schema with only one of the types takes it too."""
+"""The rule's codecs, by type id. A group: a schema with only one of the types takes it too."""

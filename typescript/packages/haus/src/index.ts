@@ -92,7 +92,13 @@ export { parsePlain, plainDeclarations, toPlain } from "./plain.js"
 export {
   compileSchemaFile, fromSchemaFile, schemaDeclarations, definitionDoc, deprecatedDoc, type Codec as EngineCodec, type CompiledSchemaFile, type CompileOptions, type DeclarationOptions, type FromSchemaFileOptions,
 } from "./schema-compile.js"
-export { checkRules, Codec, officialCheckRules, compileForTool, engineSchemaOf, parseOptionsOf, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type CheckRule, type CheckRules, type UncheckedRules, type WriteSchemaOptions } from "./compile.js"
+export { Files, type FileKind, type FilesSync } from "./files.js"
+export { slashes } from "./paths.js"
+export {
+  folderWalk, isSchemaFile, MANIFEST, MAX_FOLDER_ENTRIES, MAX_PACKAGE_JSON_BYTES, MAX_READ, PACKAGE_SCHEMA, packageWalk, readPackage, readPackages, runAsync, runSync, sourcesWalk, UNANSWERED,
+  type FileRequest, type ReadSourcesOptions, type Walk,
+} from "./read.js"
+export { checkRules, Codec, officialCheckRules, compileForTool, engineSchemaOf, parseOptionsOf, schemaFileAt, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type CheckRule, type CheckRules, type UncheckedRules, type WriteSchemaOptions } from "./compile.js"
 export { Package, packageOf, readManifest, ruleTypes, type Manifest, type PackageData, type PackageOrigin, type Rule } from "./package.js"
 export { geo, money, OFFICIAL, uuid } from "./official.js"
 export { Prelude, StdTime, Type as TypeHandle, type Builtin as BuiltinLambda, type Const, type Host, type StreamType, type TypeLambda, type TypeOf } from "./types.js"

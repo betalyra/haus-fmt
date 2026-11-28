@@ -53,7 +53,7 @@ const cents = Haus.codec(MoneySchema, (base) =>
     encode: ({ minor, currency }) => Effect.succeed({ _tag: "Money" as const, values: [minorText(minor), currency] as const }),
   }))))
 
-/** Only the shape of ISO 4217 codes (the @haus-fmt/money/iso profile). */
+/** Only the shape of ISO 4217 codes (the @haus-fmt/money/iso rule). */
 const iso = Haus.codec(CurrencySchema, (base) =>
   base.pipe(Schema.check(Schema.makeFilter((c: string | Haus.Unknown) => (typeof c === "string" && /^[A-Z]{3}$/.test(c)) || "a currency is three letters A–Z"))))
 

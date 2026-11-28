@@ -695,11 +695,6 @@ fn colors() {
 
 // ── the conformance suite and the repository ─────────────────────
 
-/// The errors the repository has until the official packages' folder
-/// `profiles/` is renamed `rules/` (packages.md §4: a rule's prose is
-/// `rules/<name>.md`): one per official package, about its rule's document.
-const UNTIL_THE_RULES_FOLDER: &[&str] = &["rules/iso.md", "rules/wgs84.md", "rules/rfc9562.md"];
-
 #[test]
 fn the_repository_has_no_errors() {
     let errors = |json: &Json| -> Vec<String> {
@@ -709,14 +704,7 @@ fn the_repository_has_no_errors() {
         errors.map(|d| format!("{}: {}", str_of(d, "code"), str_of(d, "message"))).collect()
     };
     let (_, json) = check_json(&repo(), &["test-suite/valid", "extensions"]);
-    let mut found = errors(&json);
-    // Expected until the rename; once it is done, drop them from UNTIL_THE_RULES_FOLDER.
-    for document in UNTIL_THE_RULES_FOLDER {
-        let at = found.iter().position(|e| e.starts_with("package-manifest") && e.contains(document));
-        assert!(at.is_some(), "no error about {document} any more: drop it from UNTIL_THE_RULES_FOLDER");
-        found.remove(at.unwrap());
-    }
-    assert!(found.is_empty(), "{}", pretty(&json));
+    assert!(errors(&json).is_empty(), "{}", pretty(&json));
     let suite = array(&json, "files").len();
 
     // The examples import the official packages, which are built in.

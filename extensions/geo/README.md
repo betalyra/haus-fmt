@@ -16,8 +16,8 @@ import @haus-fmt/geo (LatLng)
 type Root = { at: LatLng }
 ```
 
-The schema gives the shape. The profile `wgs84` says which values are valid
-(`profiles/wgs84.md`). Pass its codecs when you compile and values that break the
+The schema gives the shape. The rule `wgs84` says which values are valid
+(`rules/wgs84.md`). Pass its codecs when you compile and values that break the
 rule are rejected (`rule-rejected`); the official packages are built into every binding, so the rule is checked by default.
 
 ```ts

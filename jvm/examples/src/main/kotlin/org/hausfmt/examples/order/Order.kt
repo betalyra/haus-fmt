@@ -55,7 +55,7 @@ public data class AppOrder(
     val status: Status,
 )
 
-/** Money(44.40, EUR) ↔ Amount(4440, "EUR"), on top of the iso profile. */
+/** Money(44.40, EUR) ↔ Amount(4440, "EUR"), on top of the rule iso. */
 private val cents = Codec.of(
     MoneyCodecs.MONEY_ID, Amount::class.java,
     { v ->
@@ -67,7 +67,7 @@ private val cents = Codec.of(
     { a -> MoneyCodecs.ISO.encode(Money(Value.number(BigDecimal(a.cents, 2)), Currency(a.currency))) },
 )
 
-/** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223], on top of the wgs84 profile. */
+/** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223], on top of the rule wgs84. */
 private val geoJson = Codec.of(
     GeoCodecs.LATLNG_ID, LngLat::class.java,
     { v -> GeoCodecs.WGS84.decode(v).let { LngLat(lng = it.lng(), lat = it.lat()) } },

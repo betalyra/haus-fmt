@@ -1,6 +1,6 @@
-# Profile `@haus-fmt/money/iso`, version 1
+# Rule `@haus-fmt/money/iso`, version 1
 
-The rule of this profile (spec §13.3, "Profiles"). The test vectors in
+The definition of this rule (spec/packages.md §6, "Packages' rules"). The test vectors in
 [`iso.vectors.haus`](iso.vectors.haus) are examples of it; where they disagree
 with this text, the vectors are wrong.
 
@@ -8,7 +8,7 @@ The rule is stated on the values the schema decoded (spec §15).
 
 ## `Currency`
 
-A codec implementing this profile accepts a `Currency` exactly when its tag
+The rule accepts a `Currency` exactly when its tag
 is three characters, each a capital letter `A`–`Z` (U+0041–U+005A), and it
 has no payload.
 

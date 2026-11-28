@@ -55,7 +55,7 @@ s["Order"].parse('{ id: 7, lines: [{ sku: "TEA-01", qty: -1 }] }')
 
 ## What else you need to know
 
-**Packages and codecs.** Python never searches for schema packages: give their directories. The official ones ship their profiles' codecs:
+**Packages and codecs.** Python never searches for schema packages: give their directories. The official ones ship their rules' codecs:
 
 ```python
 import haus_geo, haus_money  # pip install haus-fmt-money haus-fmt-geo
@@ -68,7 +68,7 @@ s = schema.load_schema(
 s["Root"].parse(text)  # Money(44.40, Eur): HausDecodeError, rule-rejected at $.total[1]
 ```
 
-The error's `type` is `@haus-fmt/money@1#Currency` and its `rule` `iso`. Without the codecs, `s.warnings` ends with a [`missing-rule`](/docs/errors#missing-rule) warning for each profiled type, and only the shape is checked. A codec of your own is any object with `decode` and `encode`; a `ValueError` it raises is `codec-rejected`, with the type id as `type` and your exception as `__cause__`. [What haus checks](/docs/checks)
+The error's `type` is `@haus-fmt/money@1#Currency` and its `rule` `iso`. Without the codecs, `s.warnings` ends with a [`missing-rule`](/docs/errors#missing-rule) warning for each type with a rule, and only the shape is checked. A codec of your own is any object with `decode` and `encode`; a `ValueError` it raises is `codec-rejected`, with the type id as `type` and your exception as `__cause__`. [What haus checks](/docs/checks)
 
 - **Other host types.** `DecimalCodec` gives `decimal.Decimal`, `DateCodec` `datetime.date`, `InstantCodec` an aware `datetime`. They keep less than the haus value, so they are opt-in: `codecs={"std/time#Date": schema.DateCodec()}`.
 - **Streams.** `haus.parse_stream(f)` yields each value as its comma arrives; `s["Events"].parse_stream(f)` decodes them too. `haus.StreamReader` does no I/O, for sockets and event loops. [Logs and streams](/docs/tours/streams)

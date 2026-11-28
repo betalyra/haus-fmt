@@ -16,7 +16,7 @@
  */
 import type { Plugin } from "vite"
 import { readFileSync } from "node:fs"
-import { isSchemaFile } from "@haus-fmt/haus/node"
+import { isSchemaFile } from "@haus-fmt/haus/internal"
 import { backend, moduleFor, optimizeOf, packagesOf, targetOf, type Backend, type ImportOptions } from "./generate.js"
 
 export default function haus(options: ImportOptions = {}): Plugin {

@@ -4,7 +4,7 @@
 //
 // The package itself and its rule are built into package schema
 // (spec/packages.md §3, §6): every compile checks the rule wgs84 on the
-// decoded floats (extensions/geo/profiles/wgs84.md), −90 ≤ lat ≤ 90 and −180
+// decoded floats (extensions/geo/rules/wgs84.md), −90 ≤ lat ≤ 90 and −180
 // ≤ lng ≤ 180, so NaN and the infinities are rejected, and a box's
 // south-west corner is not north of its north-east one, whatever codecs are
 // set. These codecs choose the host type, and check the rule again when they

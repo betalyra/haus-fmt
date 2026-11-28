@@ -37,11 +37,11 @@ type Order = { id: UInt64, coupon: Maybe String, note?: String }
 
 ### The schema describes shape
 
-A schema says which fields a record has, which tags a variant takes, and which type each value is. It has no syntax for rules about values: no `@min`, `@max`, patterns or defaults. The only rules about values are those of the built-in types, such as the range of `UInt8` or the [std/time profile](/docs/spec/time). The spec fixes them, they run in linear time, and they mean the same in every language.
+A schema says which fields a record has, which tags a variant takes, and which type each value is. It has no syntax for rules about values: no `@min`, `@max`, patterns or defaults. The only rules about values are those of the built-in types, such as the range of `UInt8` or the [std/time rule](/docs/spec/time). The spec fixes them, they run in linear time, and they mean the same in every language.
 
 The line is this: haus decides what a value is; your application decides whether it accepts it. `2026-02-30` is no date anywhere, so haus rejects it. "At most 9 passengers" or "only the currencies we sell in" is your business's choice, changes more often than the shape of your data, and belongs to the application that knows it. Rules in a schema would also have to behave the same in every binding: regex dialects differ between languages, and a backtracking regex can take exponential time on hostile input.
 
-What to do instead: pick a tighter type (`UInt8`, a closed variant, `Date`), check in your application or in a codec, use a package's profile where one defines the type (`@haus-fmt/money/iso`: a currency code is three letters A–Z), and write a comment for the people who read the schema. Which rules haus has, and where the others go: [What haus checks and what it doesn't](/docs/checks).
+What to do instead: pick a tighter type (`UInt8`, a closed variant, `Date`), check in your application or in a codec, use a package's rule where one defines the type (`@haus-fmt/money/iso`: a currency code is three letters A–Z), and write a comment for the people who read the schema. Which rules haus has, and where the others go: [What haus checks and what it doesn't](/docs/checks).
 
 ```haus-schema
 import std/time (Date)
@@ -187,7 +187,7 @@ The reference parser, written in Lean, is. Proven in Lean:
 - Every valid file has unique keys at every depth, no bidi controls, no control characters but tab, line feed and carriage return before a line feed, and only values within the limits.
 - The canonical form parses back to its value, and two values have the same canonical form exactly when they are equal.
 - The model of the stream readers gives the same result however the input is split into chunks.
-- The std/time checker computes exactly the profile's rules, with one spelling per date.
+- The std/time checker computes exactly the rule, with one spelling per date.
 - Schema decoding follows §15, and decoding what was encoded gives the same result. Both JSON mappings round-trip.
 
 Not proven:

@@ -11,7 +11,7 @@ from typing import Any
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
-FILES = ("package.haus", "schema.haus", "profiles")
+FILES = ("package.haus", "schema.haus", "rules")
 
 
 class SchemaPackageHook(BuildHookInterface):  # type: ignore[type-arg]

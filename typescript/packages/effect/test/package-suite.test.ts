@@ -1,7 +1,7 @@
 /**
  * The package suite (test-suite/packages, spec §13.3, packages.md) through
  * the Effect binding: each case's file tree read with `Haus.readSources`
- * (`NodeSchemaFiles`, the core's reader), the program's choices made with
+ * (the core's read on Effect's `FileSystem`, `NodeFileSystem`), the program's choices made with
  * `Haus.Package.shapeOnly` and `Haus.Package.withRule`, compiled with
  * `Haus.compile`. Runs cases.haus (where packages come from, the file rules)
  * and rules.haus (the built-in official packages, the manifest's `rules`
@@ -14,8 +14,8 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { NodeFileSystem } from "@effect/platform-node"
 import * as Haus from "../src/index.js"
-import { NodeSchemaFiles } from "../src/node.js"
 
 const SUITE = join(import.meta.dirname, "../../../../test-suite/packages")
 
@@ -189,12 +189,12 @@ const compileCase = (c: Case, dir: string) =>
       return p === undefined ? [] : [Haus.Package.shapeOnly(p)]
     })
     return yield* Haus.compile(sourcesOf({ ...sources, packages: [...packages, ...official], folders }))
-  }).pipe(Effect.provide(NodeSchemaFiles.layer))
+  }).pipe(Effect.provide(NodeFileSystem.layer))
 
-const run = (c: Case): void => {
+const run = async (c: Case): Promise<void> => {
   const dir = write(c.files)
   try {
-    const exit = Effect.runSyncExit(compileCase(c, dir))
+    const exit = await Effect.runPromiseExit(compileCase(c, dir))
     if (c.expect.ok) {
       if (Exit.isFailure(exit)) throw new Error(Cause.pretty(exit.cause))
       expect([...exit.value.packages.values()].map((p) => `${p.name}@${p.version}`).sort()).toEqual([...c.expect.packages].sort())
@@ -232,9 +232,9 @@ for (const file of Object.keys(TOTALS)) {
         skips.push(`${c.name} (${skip})`)
         it.skip(`${c.name}: ${skip}`, () => {})
       } else {
-        // A FIFO opened blocking would hang: the read must not (the core opens without blocking).
-        it(`${c.name}${c.should ? " (should)" : ""}`, { timeout: 5000 }, () => {
-          run(c)
+        // A FIFO opened blocking would hang: the read must not (lstat sees it is not a regular file, and it is never opened).
+        it(`${c.name}${c.should ? " (should)" : ""}`, { timeout: 5000 }, async () => {
+          await run(c)
           ran++
         })
       }

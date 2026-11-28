@@ -12,7 +12,7 @@ workspace = "../../rust"
 # Its library name: tells crates that depend on this one where its schema is,
 # and which crate has its types (haus_build::package).
 links = "haus_uuid"
-include = ["/Cargo.toml", "/build.rs", "/src", "/package.haus", "/schema.haus", "/profiles", "/README.rust.md"]
+include = ["/Cargo.toml", "/build.rs", "/src", "/package.haus", "/schema.haus", "/rules", "/README.rust.md"]
 
 # Imported as haus_uuid (the crate is haus-fmt-uuid: crates.io has no scopes).
 [lib]

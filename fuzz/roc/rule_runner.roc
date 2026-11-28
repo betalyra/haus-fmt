@@ -1,7 +1,7 @@
-## The Roc runner of the profile fuzzer (../README.md, "Profiles"):
-## `profile_runner FILE` reads lines `TYPE HEX` (a value's haus text as
+## The Roc runner of the rule fuzzer (../README.md, "Rules"):
+## `rule_runner FILE` reads lines `TYPE HEX` (a value's haus text as
 ## hex-encoded UTF-8), decodes the value with the codec of the official
-## profile for the type, as generated code runs a codec (`Decode.codec`):
+## rule for the type, as generated code runs a package's rule (`Decode.rule`):
 ## money.Iso for `Money`, money.IsoCurrency for `Currency`, geo.Wgs84 for
 ## `LatLng`, geo.Wgs84BBox for `BBox`, uuid.Rfc9562 for `Uuid`. It encodes the result and prints one
 ## line each: `ok <canonical form>` or `err <place> <code> <reason>` (`-` for
@@ -81,7 +81,7 @@ run = |line| {
 
 ## Decode with the base type's decoder and the codec, encode what it decoded.
 coded : Value, (Value -> Try(b, Decode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b -> Try(t, Str)), (t -> b) -> Str
-coded = |v, decode_base, encode_base, decode, encode| match Decode.codec(v, decode_base, decode) {
+coded = |v, decode_base, encode_base, decode, encode| match Decode.rule(v, decode_base, decode) {
 	Ok(x) => match Encode.value(encode(x), encode_base) {
 		Ok(encoded) => "ok ${Encode.canonical(encoded) ?? "(no canonical form)"}"
 		Err(e) => "crash encoding failed: ${one_line(Encode.message(e))}"

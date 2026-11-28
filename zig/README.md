@@ -53,10 +53,10 @@ it; it needs no libc.
 | Limits (§7) | `Limits`, the spec's defaults, all configurable; the depth this binding supports is 256 (`unsupported-depth` above): the parser, writers, formatter, decoder and JSON readers recurse once per level, and at 256 all of them run on a thread with a 512 KiB stack in ReleaseSafe and ReleaseFast (tested; decoding with codecs needs 1 MiB there, also tested); ReleaseSmall needs more than 512 KiB, and a Debug build about 2 MiB. `canonical`, `hash`, `equals` and `compare` take any depth |
 | Layouts (§11) | `format` (a document's text, spellings as written, comments in pretty), `stringify`, `stringifyAll` (values); pretty with `indent` and `width`, compact, minimised; `.stream = true` for `format` and `stringifyAll`: the file is a stream, so a single item has a comma after it too (a file of none or several is written as without it) |
 | Canonical form and hashes (§12) | `canonical`, `hash`, `hashAll` (SHA-256 of `std.crypto`) |
-| std/time (§13.2) | `time.check(kind, text)`: the std/time profile |
+| std/time (§13.2) | `time.check(kind, text)`: the std/time rule |
 | Schema files (§14) | `schema.load`: the grammar, names, arities, parameters, spreads, `Stream`, attributes, guarded and growing recursion; warnings (`unknown-attribute`, `deprecated`, `no-json-form`) with their line and column; every type's id (`Def.id`, §13.3 "Identity") |
 | Decoding (§15) | `decoding.decode` to a `Decoded` (a `Secret` is hidden, below), `decoding.encode`, `decoding.decodeText`, `TypedStreamReader` (`$[i]` places; items are read one at a time, so an item's error comes before a syntax error in a later item), `decoding.check` / `checkWith` / `checkReport` (as a checker reports them, §14 "Every error": the hints and every error, each once (two missing fields are two `missing-field` at the record); a document with a syntax or limit error has that one error; a `Stream` is checked item by item, the items' errors before the syntax error that ends it, which has a line and column and no path; nothing below a value that failed at its own level, any error inside a `Secret` one `invalid-secret` at it; `.first = true` stops at the first error, with the hints found before it; at most `max_errors` errors in the whole check, hints not counted, 200 by default, and `CheckReport.stopped` says when it stopped). Decoding still ends at the first error |
-| Codecs (§13.4) | `Codec(T)`, `decoding.rule`, `Codecs` by type id; std/time as Zig values and the official profiles' rules in `codecs` (below) |
+| Codecs (§13.4) | `Codec(T)`, `decoding.rule`, `Codecs` by type id; std/time as Zig values and the official packages' rules in `codecs` (below) |
 | JSON (§16) | `json.importJson` (§16.1), `json.toHausJson` / `fromHausJson` / `fromHausJsonLines` (§16.2), `json.toJson` / `fromJson` (§16.3) |
 | Packages (§13.3) | `packages.build(gpa, io, entry, options)`: packages given by directory, by folder, or as file trees in code (`packages.Tree`: files embedded with `@embedFile`, or a directory handle); the build's root (`import-outside-root`); no links followed in relative imports; regular files only, checked on the open handle; names spelled as their directory lists them; manifests, the version check, duplicates, cycles and the limits; messages show paths relative to the root. This binding belongs to no package manager's ecosystem: it never reads `node_modules` |
 | C ABI | `include/haus.h`, `src/c_api.zig` (below) |
@@ -154,7 +154,7 @@ The contract, as this binding keeps it:
   codecs inside its type (a `Money` codec sees the `Currency` codec's value),
   and each host value keeps what the schema decoded (`Decoded.schemaValue()`).
   The first rejection, the innermost, is the error.
-- A profile's rule is checked on what the schema decoded, never on what an
+- A package's rule is checked on what the schema decoded, never on what an
   inner codec made of it: `decoding.rule` gives its rule
   `Decoded.schemaView()`, and the shipped rules (`money.acceptsMoney`, …)
   look through host values. So with `money.iso_money`, `Money(19.90, Bitcoin)`
@@ -170,7 +170,7 @@ The contract, as this binding keeps it:
   `Secret`, `invalid-secret` at the secret, without the codec's reason), so
   decode, encode, decode is the same as decode.
 - `decoding.rule(id, accepts)` is a codec that keeps the default host type and
-  adds a rule (a profile). `Codecs.init` rejects two codecs for one id
+  adds a rule. `Codecs.init` rejects two codecs for one id
   (`error.DuplicateCodec`).
 - `decoding.unusedCodecs(arena, &codecs, schemas)` (or
   `build.unusedCodecs(arena, &codecs)`) gives the `unused-codec` warnings: a
@@ -199,7 +199,7 @@ None is on unless the application lists it.
 
 Where a codec drops something, encoding writes a value that means the same but
 isn't equal, with another canonical form and hash: hash and sign parsed values.
-The profile codecs pass their vectors (`../extensions/*/profiles/*.vectors.haus`,
+The rule codecs pass their vectors (`../extensions/*/rules/*.vectors.haus`,
 run by `zig build test`), and their rules are public (`money.acceptsMoney`,
 `geo.acceptsLatLng`, …) so that an application's own codec can build on them,
 as `examples/order.zig` does.
@@ -270,7 +270,7 @@ zig build examples          # all of them, their output checked against examples
 ## Build and test
 
 ```sh
-zig build test      # unit tests, the C ABI's tests (Zig and C), the profiles' vectors, the conformance suite
+zig build test      # unit tests, the C ABI's tests (Zig and C), the rules' vectors, the conformance suite
 zig build suite     # the conformance suite alone, with a count per file kind
 zig build examples  # the examples, their output checked
 zig build fuzz-runner -Doptimize=ReleaseSafe -Dcpu=baseline   # zig-out/bin/zig-runner, for ../fuzz

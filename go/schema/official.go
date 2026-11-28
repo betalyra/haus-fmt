@@ -66,7 +66,7 @@ func rejectedBy(format string, args ...any) error {
 }
 
 // isoCurrency is the rule iso of @haus-fmt/money's Currency
-// (extensions/money/profiles/iso.md): a tag of three letters A–Z, the shape
+// (extensions/money/rules/iso.md): a tag of three letters A–Z, the shape
 // of an ISO 4217 code, without a payload. Whether the code is assigned is
 // not checked. Money is covered through its Currency.
 func isoCurrency(v haus.Value) error {
@@ -96,7 +96,7 @@ func shortTag(s string) string {
 }
 
 // wgs84LatLng is the rule wgs84 of @haus-fmt/geo's LatLng
-// (extensions/geo/profiles/wgs84.md): −90 ≤ lat ≤ 90 and −180 ≤ lng ≤ 180,
+// (extensions/geo/rules/wgs84.md): −90 ≤ lat ≤ 90 and −180 ≤ lng ≤ 180,
 // on the decoded floats, so NaN and the infinities are rejected.
 func wgs84LatLng(v haus.Value) error {
 	lat, lng, ok := latLng(v)
@@ -159,7 +159,7 @@ func latLngProblem(lat, lng float64) error {
 }
 
 // rfc9562Uuid is the rule rfc9562 of @haus-fmt/uuid's Uuid
-// (extensions/uuid/profiles/rfc9562.md): the text form of RFC 9562 in
+// (extensions/uuid/rules/rfc9562.md): the text form of RFC 9562 in
 // lowercase, 32 digits 0–9, a–f in groups 8-4-4-4-12 joined by hyphens.
 // Any version and variant, the nil and the max UUID too.
 func rfc9562Uuid(v haus.Value) error {

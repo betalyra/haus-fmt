@@ -215,6 +215,22 @@ FromJson := [].{
 		codec(j, base, decode)
 	}
 
+	## A type with a package's rule, checked by the codec its Roc package
+	## ships: its base reader first, then the codec. A value the codec
+	## rejects is `rule-rejected` (packages.md §6, as `Decode.rule`).
+	rule : JsonValue, (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
+	rule = |j, base, decode| match base(j) {
+		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.rule_rejected, reason, path: "" })
+		Err(e) => Err(e)
+	}
+
+	## `rule` for a type whose parts have codecs of their own (as `codec_inside`).
+	rule_inside : JsonValue, (JsonValue -> Try({}, Decode.Error)), (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
+	rule_inside = |j, check, base, decode| {
+		check(j)?
+		rule(j, base, decode)
+	}
+
 	# The checks of a codec's type for the codecs of its parts, as
 	# `Decode.check_items` and the others do for haus values: JSON of another
 	# shape is left to the base reader, which runs next and reports it.
@@ -810,6 +826,8 @@ expect ["{\"_tag\": 1}", "{\"_tag\": null}", "{\"_tag\": [\"A\"]}", "{\"_tag\": 
 expect code_of("{\"_tag\": \"some\", \"value\": 1}", |j| FromJson.maybe(j, True, FromJson.i32)) == "invalid-tag at $" and code_of("{\"_tag\": true}", |j| FromJson.result(j, FromJson.i32, FromJson.str)) == "invalid-tag at $"
 expect ["5", "null", "{}", "[]", "[1]", "[1, 2, 3]"].map(|vs| code_of("{\"_tag\": \"Point\", \"values\": ${vs}}", |j| FromJson.args(FromJson.variant(j, "Shape")?.1, 2))) == ["wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $"]
 expect code_of("1", |_| FromJson.no_json_form("Odd", "_args")) == "no-json-form at $" and FromJson.within_depth(Null, |_| Ok(nest(257)), Encode.any).map_ok(|_| {}).map_err(|e| e.code) == Err("nesting-too-deep")
+# A package's rule is not a codec (packages.md §6): its rejection is `rule-rejected`.
+expect code_of("1", |j| FromJson.rule(j, FromJson.i32, |_| Err("no"))) == "rule-rejected at $" and code_of("\"1\"", |j| FromJson.rule(j, FromJson.i32, |_| Err("no"))) == "type-mismatch at $"
 # Codecs run from the inside out (spec §13.4): a part's codec, checked first,
 # rejects at its own place in the JSON.
 expect {

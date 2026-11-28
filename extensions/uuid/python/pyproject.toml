@@ -1,7 +1,7 @@
 [project]
 name = "haus-fmt-uuid"
 version = "1.0.1"
-description = "@haus-fmt/uuid: universally unique identifiers (a haus schema package), with the codecs of its profile rfc9562"
+description = "@haus-fmt/uuid: universally unique identifiers (a haus schema package), with the codecs of its rule rfc9562"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -19,7 +19,7 @@ Homepage = "https://haus-fmt.org"
 Repository = "https://github.com/betalyra/haus-fmt"
 
 # Installed as `haus-fmt-uuid`, imported as `haus_uuid`. The schema package's files (one
-# directory up: package.haus, schema.haus, profiles/) are copied into the module by
+# directory up: package.haus, schema.haus, rules/) are copied into the module by
 # hatch_build.py, so the wheel carries the same files as the npm package and the crate.
 [build-system]
 requires = ["hatchling>=1.27"]

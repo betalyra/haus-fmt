@@ -14,7 +14,7 @@ import (
 const dir = "../../../extensions/geo"
 
 func TestWgs84Vectors(t *testing.T) {
-	accepted, rejected := vectors.Run(t, "@haus-fmt/geo", dir+"/profiles/wgs84.vectors.haus",
+	accepted, rejected := vectors.Run(t, "@haus-fmt/geo", dir+"/rules/wgs84.vectors.haus",
 		map[string]schema.Codec{"LatLng": geo.Wgs84, "BBox": geo.Wgs84BBox})
 	t.Logf("wgs84: %d Accept, %d Reject", accepted, rejected)
 }

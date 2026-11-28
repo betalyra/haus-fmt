@@ -102,7 +102,7 @@ All the mappings: [host types](/docs/types#host-types-in-each-language).
 
 ## What else you need to know
 
-**Packages and codecs.** Packages are found only where you say: `PackageLocator.explicit()` with `packageDir`, `folder`, or `resources(classLoader, prefix)` for packages in a jar. The official profiles are codecs:
+**Packages and codecs.** Packages are found only where you say: `PackageLocator.explicit()` with `packageDir`, `folder`, or `resources(classLoader, prefix)` for packages in a jar. The official rules are codecs:
 
 ```java
 Schema schema = Schema.load(Path.of("order.schema.haus"),
@@ -111,11 +111,11 @@ SchemaType root = schema.type("Root");
 
 Codecs codecs = Codecs.of(MoneyCodecs.ISO, GeoCodecs.WGS84);   // org.hausfmt.ext.money, org.hausfmt.ext.geo
 root.decode(Haus.parse(text), DecodeOptions.DEFAULT.withCodecs(codecs));   // Money(1, Eur): rule-rejected
-root.missingCodecs(codecs);   // missing-rule warnings for profiled types left without a codec
+root.missingCodecs(codecs);   // missing-rule warnings for types with a rule left without a codec
 schema.unusedCodecs(codecs);  // unused-codec warnings for codecs whose id no type has
 ```
 
-`Codec.of(id, Host.class, decode, encode)` writes your own; its rejection is `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. A profile's rejection is `rule-rejected`, with `e.type()` and `e.rule()`. [What haus checks](/docs/checks), [`missing-rule`](/docs/errors#missing-rule)
+`Codec.of(id, Host.class, decode, encode)` writes your own; its rejection is `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. A rule's rejection is `rule-rejected`, with `e.type()` and `e.rule()`. [What haus checks](/docs/checks), [`missing-rule`](/docs/errors#missing-rule)
 
 - **Time.** std/time values are a `String`, their exact text. `LocalDate`, `Instant`, `OffsetDateTime`, `ZoneId` and the other `java.time` types work too, keeping the meaning but not the spelling.
 - **Decimals.** `Decimal` is a `BigDecimal`, or a `Value.Number` to keep `-0` and exponents as written.

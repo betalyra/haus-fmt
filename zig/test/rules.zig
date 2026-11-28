@@ -1,8 +1,8 @@
-//! The official profiles' test vectors (../extensions/*/profiles/*.vectors.haus,
-//! spec §13.3 "Profiles") against this binding's codecs (`haus.codecs`):
+//! The official rules' test vectors (../extensions/*/rules/*.vectors.haus,
+//! spec/packages.md §6) against this binding's codecs (`haus.codecs`):
 //! each `Accept` decodes with the codecs and encodes back to its `output`
 //! (or its `value`), and each `Reject` is valid for the schema and
-//! `rule-rejected` with the codecs, naming the profile's rule and a type of
+//! `rule-rejected` with the codecs, naming the package's rule and a type of
 //! its package. Run by `zig build test`.
 
 const std = @import("std");
@@ -16,7 +16,7 @@ fn field(val: Value, key: []const u8) ?[]const u8 {
     return null;
 }
 
-/// A looser codec than any profile's: every value its type's schema
+/// A looser codec than any rule's: every value its type's schema
 /// accepts, kept as a host value of its own (its canonical text).
 const accept_all = haus.Codec([]const u8).init("(set per type)", struct {
     fn dec(arena: Allocator, d: haus.Decoded, _: *haus.decoding.Reason) haus.decoding.CodecError![]const u8 {
@@ -46,7 +46,7 @@ fn looserList(vec: Value) ?[]const Value {
     return null;
 }
 
-const Package = struct { dir: []const u8, profile: []const u8, codecs: []const *const haus.AnyCodec };
+const Package = struct { dir: []const u8, rule: []const u8, codecs: []const *const haus.AnyCodec };
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -59,8 +59,8 @@ pub fn main(init: std.process.Init) !void {
     var failures: usize = 0;
 
     const packages = [_]Package{
-        .{ .dir = "money", .profile = "iso", .codecs = &haus.codecs.money.iso },
-        .{ .dir = "geo", .profile = "wgs84", .codecs = &haus.codecs.geo.wgs84 },
+        .{ .dir = "money", .rule = "iso", .codecs = &haus.codecs.money.iso },
+        .{ .dir = "geo", .rule = "wgs84", .codecs = &haus.codecs.geo.wgs84 },
     };
     for (packages) |p| {
         const dir = try std.fs.path.join(arena, &.{ build_options.extensions_dir, p.dir });
@@ -78,7 +78,7 @@ pub fn main(init: std.process.Init) !void {
         const s = try haus.schema.load(arena, schema_text, .{ .module = module });
         var codecs = try haus.Codecs.init(arena, p.codecs);
 
-        const vectors_path = try std.fmt.allocPrint(arena, "{s}/profiles/{s}.vectors.haus", .{ dir, p.profile });
+        const vectors_path = try std.fmt.allocPrint(arena, "{s}/rules/{s}.vectors.haus", .{ dir, p.rule });
         const vectors = (try haus.parseAll(arena, try cwd.readFileAlloc(io, vectors_path, arena, .unlimited), .{})).value;
         var passed: usize = 0;
         for (vectors, 0..) |vec, i| {
@@ -96,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
                 }
                 // Valid for the shape, rejected by the rule.
                 _ = haus.decoding.decodeText(arena, arena, def, text, .{ .diagnostic = &d }) catch break :blk false;
-                if (!rejected(arena, def, text, &codecs, &d, p.profile, module)) break :blk false;
+                if (!rejected(arena, def, text, &codecs, &d, p.rule, module)) break :blk false;
                 // `looser: ["T", …]`: again with, for each T, a codec that
                 // accepts every value of T's schema (a host type of its
                 // own); the codec for `type` still rejects the value.
@@ -116,14 +116,14 @@ pub fn main(init: std.process.Init) !void {
                     try list.append(arena, c);
                 }
                 var with_looser = try haus.Codecs.init(arena, list.items);
-                break :blk rejected(arena, def, text, &with_looser, &d, p.profile, module);
+                break :blk rejected(arena, def, text, &with_looser, &d, p.rule, module);
             };
             if (ok) passed += 1 else {
                 failures += 1;
                 try out.print("FAIL {s} #{d}: {s} {s} ({s}: {s})\n", .{ vectors_path, i, kind, text, d.code.name(), d.message() });
             }
         }
-        try out.print("{s}/profiles/{s}.vectors.haus: {d} passed, {d} failed\n", .{ p.dir, p.profile, passed, vectors.len - passed });
+        try out.print("{s}/rules/{s}.vectors.haus: {d} passed, {d} failed\n", .{ p.dir, p.rule, passed, vectors.len - passed });
     }
     try out.flush();
     if (failures > 0) std.process.exit(1);

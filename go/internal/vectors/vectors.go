@@ -1,5 +1,5 @@
 // Package vectors runs the test vectors of an official package's rule
-// (spec/packages.md §6): extensions/*/profiles/*.vectors.haus.
+// (spec/packages.md §6): extensions/*/rules/*.vectors.haus.
 package vectors
 
 import (

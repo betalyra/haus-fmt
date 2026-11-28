@@ -172,8 +172,8 @@ pub enum ErrorCode {
     PackageInstallScript,
     /// `package-files`: A package manager's configuration doesn't ship a file of the schema package: `package.haus`, `schema.haus`, or a rule's prose or vectors. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything. Reported at (informative): No place in text: the message names the package and the file.
     PackageFiles,
-    /// `profile-vectors`: A rule's test vectors of a schema package are malformed (packages.md §6): the rule has no prose (`rules/<name>.md`) next to its vectors; a vector isn't `Accept { type, value, output?, reshaped?, note? }` or `Reject { type, value, looser?, note? }` with string fields, `reshaped` and `looser` lists of strings, and no others (only an `Accept` has an `output` and `reshaped`, only a `Reject` `looser`); its `type`, or a type that `reshaped` or `looser` names, isn't a type of the package without parameters; its `value` or `output` isn't one haus value; or an accepted value or its output isn't valid for its type, which a rule checked after the schema can't accept. Also a rule name that isn't `\[a-z\]\[a-z0-9-\]*`, and a vectors file with no vectors. Reported at (informative): The vector's place in its file, or the rule when its prose is missing.
-    ProfileVectors,
+    /// `rule-vectors`: A rule's test vectors of a schema package are malformed (packages.md §6): the rule has no prose (`rules/<name>.md`) next to its vectors; a vector isn't `Accept { type, value, output?, reshaped?, note? }` or `Reject { type, value, looser?, note? }` with string fields, `reshaped` and `looser` lists of strings, and no others (only an `Accept` has an `output` and `reshaped`, only a `Reject` `looser`); its `type`, or a type that `reshaped` or `looser` names, isn't a type of the package without parameters; its `value` or `output` isn't one haus value; or an accepted value or its output isn't valid for its type, which a rule checked after the schema can't accept. Also a rule name that isn't `\[a-z\]\[a-z0-9-\]*`, and a vectors file with no vectors. Reported at (informative): The vector's place in its file, or the rule when its prose is missing.
+    RuleVectors,
     /// `package-wrapper`: A package manager's file of a schema package can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `\[package\]`. Reported by package checks such as `haus package check`. Reported at (informative): No place in text: the message names the file.
     PackageWrapper,
     /// `codec-unreachable`: A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4). Reported at (informative): The place of the codec's type in the schema, or in the value (§15).
@@ -364,7 +364,7 @@ impl ErrorCode {
         ErrorCode::PackageCrate,
         ErrorCode::PackageInstallScript,
         ErrorCode::PackageFiles,
-        ErrorCode::ProfileVectors,
+        ErrorCode::RuleVectors,
         ErrorCode::PackageWrapper,
         ErrorCode::CodecUnreachable,
         ErrorCode::FileTooLarge,
@@ -489,7 +489,7 @@ impl ErrorCode {
             ErrorCode::PackageCrate => "package-crate",
             ErrorCode::PackageInstallScript => "package-install-script",
             ErrorCode::PackageFiles => "package-files",
-            ErrorCode::ProfileVectors => "profile-vectors",
+            ErrorCode::RuleVectors => "rule-vectors",
             ErrorCode::PackageWrapper => "package-wrapper",
             ErrorCode::CodecUnreachable => "codec-unreachable",
             ErrorCode::FileTooLarge => "file-too-large",
@@ -615,7 +615,7 @@ impl ErrorCode {
             ErrorCode::PackageCrate => ErrorCategory::Imports,
             ErrorCode::PackageInstallScript => ErrorCategory::Imports,
             ErrorCode::PackageFiles => ErrorCategory::Imports,
-            ErrorCode::ProfileVectors => ErrorCategory::Imports,
+            ErrorCode::RuleVectors => ErrorCategory::Imports,
             ErrorCode::PackageWrapper => ErrorCategory::Imports,
             ErrorCode::CodecUnreachable => ErrorCategory::Imports,
             ErrorCode::FileTooLarge => ErrorCategory::Imports,
@@ -741,7 +741,7 @@ impl ErrorCode {
             ErrorCode::PackageCrate => "Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names.",
             ErrorCode::PackageInstallScript => "Remove the script: a schema package is its manifest, its schema and its rules, and needs nothing run.",
             ErrorCode::PackageFiles => "List `package.haus`, `schema.haus` and `rules` in what the package manager ships.",
-            ErrorCode::ProfileVectors => "Write the rule in `rules/<name>.md`, and each vector as `Accept { type: \"T\", value: \"…\" }` or `Reject { type: \"T\", value: \"…\" }`, with values valid for `T`.",
+            ErrorCode::RuleVectors => "Write the rule in `rules/<name>.md`, and each vector as `Accept { type: \"T\", value: \"…\" }` or `Reject { type: \"T\", value: \"…\" }`, with values valid for `T`.",
             ErrorCode::PackageWrapper => "Fix the file so that its package manager can read it.",
             ErrorCode::CodecUnreachable => "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs.",
             ErrorCode::FileTooLarge => "Split the schema into several files, or raise the limit if you trust the file.",

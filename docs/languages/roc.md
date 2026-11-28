@@ -58,11 +58,11 @@ encoded = Encode.value(liked, Thread.encode_comment)?
 Encode.to_str(encoded)?   # Comment { author: "ada", … }
 ```
 
-A record is a Roc record, a variant a tag union (an open one gets `Unknown(Str, List(Value))`), `Maybe` is `[None, Some(a)]`, and an optional field is `[Missing, Present(a)]`. `Int` is the package's integer of any size; `Decimal` and std/time values are their exact text, std/time checked by its profile. A value that doesn't fit is a `Decode.Error` with a `code` and a `path` (`$.likes`). All the mappings: [host types](/docs/types#host-types-in-each-language).
+A record is a Roc record, a variant a tag union (an open one gets `Unknown(Str, List(Value))`), `Maybe` is `[None, Some(a)]`, and an optional field is `[Missing, Present(a)]`. `Int` is the package's integer of any size; `Decimal` and std/time values are their exact text, std/time checked by its rule. A value that doesn't fit is a `Decode.Error` with a `code` and a `path` (`$.likes`). All the mappings: [host types](/docs/types#host-types-in-each-language).
 
 ## What else you need to know
 
-**Codecs** are Roc modules with a `Target` type, `decode` and `encode`, chosen when you generate. The official profiles are codecs of the Roc packages in `extensions/money/roc` and `extensions/geo/roc`:
+**Codecs** are Roc modules with a `Target` type, `decode` and `encode`, chosen when you generate. The official rules are codecs of the Roc packages in `extensions/money/roc` and `extensions/geo/roc`:
 
 ```sh
 haus-gen roc app.schema.haus --module App --out App.roc \
@@ -71,7 +71,7 @@ haus-gen roc app.schema.haus --module App --out App.roc \
   --codec "@haus-fmt/geo@1#LatLng=geo.Wgs84" --codec "@haus-fmt/geo@1#BBox=geo.Wgs84BBox"
 ```
 
-Without them, `haus-gen` prints a [`missing-rule`](/docs/errors#missing-rule) warning. A profile's rejection is still `codec-rejected` in Roc, not yet [`rule-rejected`](/docs/errors#rule-rejected). [What haus checks](/docs/checks)
+Without them, `haus-gen` prints a [`missing-rule`](/docs/errors#missing-rule) warning. A rule's rejection is [`rule-rejected`](/docs/errors#rule-rejected), your own codec's `codec-rejected`; Roc's error doesn't carry the type id and rule name as fields yet. [What haus checks](/docs/checks)
 
 - **No checker.** Roc decodes and stops at the first error; there is no call that lists every problem of a file. Use [`haus check`](/docs/cli) for that.
 - **Streams.** `Streaming.reader` takes chunks of bytes and gives each value as its comma arrives; it does no I/O. [Logs and streams](/docs/tours/streams)

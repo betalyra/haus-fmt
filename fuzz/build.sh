@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the parsers, std/time checkers, profile codecs, schema decoders, schema-file checkers, JSON converters and formatters under test (fuzz/README.md).
+# Build the parsers, std/time checkers, rule codecs, schema decoders, schema-file checkers, JSON converters and formatters under test (fuzz/README.md).
 # Needs a JDK 17 or later (JAVA_HOME) for the JVM runner.
 #
 #   sh fuzz/build.sh              everything
@@ -48,7 +48,7 @@ roc() {
   mkdir -p fuzz/.build
   (cd roc/fuzz && command roc build --output=../../fuzz/.build/roc-runner runner.roc >/dev/null)
   (cd roc/fuzz && command roc build --output=../../fuzz/.build/roc-time-runner time_runner.roc >/dev/null)
-  (cd fuzz/roc && command roc build --output=../.build/roc-profile-runner profile_runner.roc >/dev/null)
+  (cd fuzz/roc && command roc build --output=../.build/roc-rule-runner rule_runner.roc >/dev/null)
   node fuzz/roc/gen_schemas.ts >/dev/null
   (cd fuzz/roc && command roc build --output=../.build/roc-schema-runner schema_runner.roc >/dev/null)
   node fuzz/roc/gen_json_schemas.ts >/dev/null

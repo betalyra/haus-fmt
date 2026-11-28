@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { fileURLToPath } from "node:url"
-import { checkData, checkText, compileSchemaFile, MAX_ERRORS, parseSchemaFile, parseWithLocations } from "../src/index.js"
+import { checkData, checkText, compileSchemaFile, MAX_ERRORS, parseSchemaFile, parseWithLocations, schemaFileAt } from "../src/index.js"
 import * as h from "../src/schema.js"
-import { schemaFileAt } from "../src/node.js"
+import { nodeFiles } from "../src/node.js"
 
 const repo = (path: string) => fileURLToPath(new URL(`../../../../${path}`, import.meta.url))
 const read = (path: string) => readFileSync(repo(path), "utf8")
 /** Options for a schema file of the repo: the official packages are built in. */
-const options = (path: string) => schemaFileAt(repo(path)).options
+const options = (path: string) => schemaFileAt(repo(path), nodeFiles).options
 
 /** Issues as "severity text-at-location: message". */
 const issues = (schema: string, data: string, type = "Root") =>

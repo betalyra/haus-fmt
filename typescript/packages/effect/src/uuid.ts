@@ -1,6 +1,6 @@
 /**
  * `@haus-fmt/uuid` with Effect: the official package, built into every
- * compile with its rule rfc9562 (extensions/uuid/profiles/rfc9562.md) on by
+ * compile with its rule rfc9562 (extensions/uuid/rules/rfc9562.md) on by
  * default, and a codec for a host type.
  *
  *   import { uuid, uuidAsString } from "@haus-fmt/effect/uuid"

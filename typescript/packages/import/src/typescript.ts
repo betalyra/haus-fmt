@@ -11,7 +11,7 @@
  * `bundles` are imported from its directory.
  */
 import { HausSyntaxError, isHausError } from "@haus-fmt/haus"
-import { isSchemaFile } from "@haus-fmt/haus/node"
+import { isSchemaFile } from "@haus-fmt/haus/internal"
 import { dirname } from "node:path"
 import { runContentMapper, stringIndexToPosition } from "ts-content-mapper"
 import { backend, packagesOf, targetOf, typesFor, type Backend, type ImportOptions } from "./generate.js"

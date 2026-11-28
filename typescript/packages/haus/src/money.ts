@@ -1,7 +1,7 @@
 /**
  * `@haus-fmt/money` (an official package, built into every compile):
  * exact amounts with a currency, with the rule iso
- * (extensions/money/profiles/iso.md) for `Currency`: a tag of three letters
+ * (extensions/money/rules/iso.md) for `Currency`: a tag of three letters
  * A–Z. A `Money` is checked through its currency.
  *
  *   import { Money } from "@haus-fmt/haus/money"

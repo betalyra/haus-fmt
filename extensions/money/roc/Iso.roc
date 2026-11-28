@@ -1,4 +1,4 @@
-## The profile @haus-fmt/money/iso (../profiles/iso.md) as a codec (spec §13.4)
+## The profile @haus-fmt/money/iso (../rules/iso.md) as a codec (spec §13.4)
 ## for `@haus-fmt/money@1#Money`: `Money(19.90, EUR)` ↔
 ## `{ amount: "19.90", currency: "EUR" }`. A Money is accepted exactly when
 ## its currency is (IsoCurrency); any amount is. The value is kept: the

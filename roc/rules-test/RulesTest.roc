@@ -1,4 +1,4 @@
-## Tests of the official profiles' codecs: every test vector, the rules'
+## Tests of the official rules' codecs: every test vector, the rules'
 ## edge cases, and the codecs inside another package's types.
 import haus.Decode
 import haus.Encode
@@ -14,11 +14,11 @@ import uuid.HausFmtUuid
 import uuid.Rfc9562
 import travel.HausTestTravel
 import Travel
-import "../../extensions/money/profiles/iso.vectors.haus" as iso_vectors : Str
-import "../../extensions/geo/profiles/wgs84.vectors.haus" as wgs84_vectors : Str
-import "../../extensions/uuid/profiles/rfc9562.vectors.haus" as rfc9562_vectors : Str
+import "../../extensions/money/rules/iso.vectors.haus" as iso_vectors : Str
+import "../../extensions/geo/rules/wgs84.vectors.haus" as wgs84_vectors : Str
+import "../../extensions/uuid/rules/rfc9562.vectors.haus" as rfc9562_vectors : Str
 
-ProfilesTest := [].{
+RulesTest := [].{
 
 	## The vectors of a file that fail, with why. `Accept { type, value,
 	## output? }` decodes through the codec and encodes back to `output` (or
@@ -52,7 +52,7 @@ ProfilesTest := [].{
 	rfc9562 : Str
 	rfc9562 = rfc9562_vectors
 
-	## The same travel as rust/haus-build-tests/tests/profiles.rs.
+	## The same travel as rust/haus-build-tests/tests/rules.rs.
 	travel : Str
 	travel =
 		\\{ trips: [{ fare: Money(12.50, EUR), area: BBox(LatLng(0, 170), LatLng(10, -170)), stops: [LatLng(-0, 0), LatLng(38.7223, -9.1393)], legs: [Walk, Ride { fare: Money(3.10, EUR), from: LatLng(38.7, -9.1), to: LatLng(38.8, -9.2) }, Tip(CHF)] }], traveller: { name: "Ada" }, budget: Money(100.00, USD) }
@@ -111,7 +111,7 @@ encoded_text : b, (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 encoded_text = |x, encode| Encode.to_str(Encode.value(x, encode)?)
 
 ## Checks one vector with its type's decoder and encoder and its codec, as
-## generated code runs a codec (`Decode.codec`).
+## generated code runs its package's codec, the package's rule (`Decode.rule`).
 run : Str, Str, Str, (Value -> Try(b, Decode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b -> Try(t, Str)), (t -> b) -> Try({}, Str)
 run = |tag, value, output, decode_base, encode_base, decode, encode| {
 	# The one spelling of a text: decoded with the schema alone, encoded.
@@ -119,12 +119,12 @@ run = |tag, value, output, decode_base, encode_base, decode, encode| {
 		Ok(b) => encoded_text(b, encode_base).map_err(|e| "can't write it: ${Encode.message(e)}")
 		Err(_) => Err("the schema rejects ${s}")
 	}
-	coded = |s| Decode.one(s, |v| Decode.codec(v, decode_base, decode))
+	coded = |s| Decode.one(s, |v| Decode.rule(v, decode_base, decode))
 	write = |x| encoded_text(encode(x), encode_base).map_err(|e| "can't write it: ${Encode.message(e)}")
-	# Every vector is valid under the schema: what the codec rejects, the profile rejects.
+	# Every vector is valid under the schema: what the codec rejects, the rule rejects.
 	written = normal(value)?
 	match (tag, coded(value)) {
-		("Reject", Err(Decode(e))) if e.code == "codec-rejected" => Ok({})
+		("Reject", Err(Decode(e))) if e.code == "rule-rejected" => Ok({})
 		("Reject", Err(Decode(e))) => Err("rejected with ${e.code}: ${Decode.message(e)}")
 		("Reject", Ok(_)) => Err("accepted")
 		("Accept", Ok(x)) => {
@@ -151,12 +151,12 @@ run = |tag, value, output, decode_base, encode_base, decode, encode| {
 
 # ── the vectors ──
 
-expect ProfilesTest.failures(ProfilesTest.iso) == []
-expect ProfilesTest.failures(ProfilesTest.wgs84) == []
-expect ProfilesTest.failures(ProfilesTest.rfc9562) == []
+expect RulesTest.failures(RulesTest.iso) == []
+expect RulesTest.failures(RulesTest.wgs84) == []
+expect RulesTest.failures(RulesTest.rfc9562) == []
 expect {
-	((iso_accepted, iso_rejected), (wgs84_accepted, wgs84_rejected)) = (ProfilesTest.counts(ProfilesTest.iso), ProfilesTest.counts(ProfilesTest.wgs84))
-	(rfc9562_accepted, rfc9562_rejected) = ProfilesTest.counts(ProfilesTest.rfc9562)
+	((iso_accepted, iso_rejected), (wgs84_accepted, wgs84_rejected)) = (RulesTest.counts(RulesTest.iso), RulesTest.counts(RulesTest.wgs84))
+	(rfc9562_accepted, rfc9562_rejected) = RulesTest.counts(RulesTest.rfc9562)
 	iso_accepted > 0 and iso_rejected > 0 and wgs84_accepted > 0 and wgs84_rejected > 0 and rfc9562_accepted > 0 and rfc9562_rejected > 0
 }
 
@@ -169,7 +169,7 @@ expect Rfc9562.decode(Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")) == Ok("0190c
 
 # ── the iso rule's edge cases ──
 
-money = |s| Decode.one(s, |v| Decode.codec(v, HausFmtMoney.decode_money, Iso.decode))
+money = |s| Decode.one(s, |v| Decode.rule(v, HausFmtMoney.decode_money, Iso.decode))
 
 money_text = |s| money(s).map_ok(|m| encoded_text(Iso.encode(m), HausFmtMoney.encode_money))
 
@@ -189,11 +189,11 @@ expect IsoCurrency.decode(Other("CHF", [Value.num("1") ?? Value.text("")])).is_e
 
 # ── the wgs84 rule's edge cases ──
 
-point = |s| Decode.one(s, |v| Decode.codec(v, HausFmtGeo.decode_lat_lng, Wgs84.decode))
+point = |s| Decode.one(s, |v| Decode.rule(v, HausFmtGeo.decode_lat_lng, Wgs84.decode))
 
 point_text = |s| point(s).map_ok(|p| encoded_text(Wgs84.encode(p), HausFmtGeo.encode_lat_lng))
 
-box = |s| Decode.one(s, |v| Decode.codec(v, HausFmtGeo.decode_b_box, Wgs84BBox.decode))
+box = |s| Decode.one(s, |v| Decode.rule(v, HausFmtGeo.decode_b_box, Wgs84BBox.decode))
 
 # Checked on the decoded float: rounds to 90 (and 180), accepted, written as the float it is.
 expect point_text("LatLng(90.00000000000000001, 180.00000000000000001)") == Ok(Ok("LatLng(90, 180)"))
@@ -225,7 +225,7 @@ expect box("BBox(LatLng(0, 0), LatLng(91, 1))").is_err()
 # ── the codecs inside another package's types (the codec closure) ──
 
 expect {
-	match Decode.one(ProfilesTest.travel, Travel.decode_travel) {
+	match Decode.one(RulesTest.travel, Travel.decode_travel) {
 		Ok(t) =>
 			match t.trips {
 				[trip] =>
@@ -245,21 +245,22 @@ expect {
 
 # The types without the codecs' types are the package's own; encoded back to the same text.
 expect {
-	match Decode.one(ProfilesTest.travel, Travel.decode_travel) {
+	match Decode.one(RulesTest.travel, Travel.decode_travel) {
 		Ok(t) => {
 			traveller : HausTestTravel.Traveller
 			traveller = t.traveller
-			traveller.name == "Ada" and encoded_text(t, Travel.encode_travel) == Ok(ProfilesTest.travel)
+			traveller.name == "Ada" and encoded_text(t, Travel.encode_travel) == Ok(RulesTest.travel)
 		}
 		Err(_) => False
 	}
 }
 
-# The codecs reject what their profiles do, wherever the type is. Codecs run
-# from the inside out (spec §13.4): a currency's codec runs before the codec of
+# The rules reject wherever the type is, as `rule-rejected` (packages.md §6).
+# They run from the inside out (spec §13.4): a currency's rule runs before
 # the Money that holds it, and rejects at the currency's own place.
-rejected_at = |from, to| match Decode.one(ProfilesTest.travel.replace_first(from, to), Travel.decode_travel) {
-	Err(Decode({ path, code, .. })) if code == "codec-rejected" => ErrorCode.place(path)
+rejected_at = |from, to| match Decode.one(RulesTest.travel.replace_first(from, to), Travel.decode_travel) {
+	Err(Decode({ path, code, .. })) if code == "rule-rejected" => ErrorCode.place(path)
+	Err(Decode({ code, .. })) => code
 	_ => "accepted"
 }
 expect rejected_at("Money(3.10, EUR)", "Money(3.10, Eur)") == "$.trips[0].legs[1].fare[1]"

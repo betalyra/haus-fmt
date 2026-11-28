@@ -15,7 +15,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-/** The codecs of the profile @haus-fmt/geo/wgs84 (extensions/geo/profiles/wgs84.md). */
+/** The codecs of the profile @haus-fmt/geo/wgs84 (extensions/geo/rules/wgs84.md). */
 class GeoTest {
   @TestFactory
   Stream<DynamicTest> wgs84Vectors() {

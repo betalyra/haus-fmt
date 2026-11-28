@@ -1,4 +1,4 @@
-//! A codec for the type of the rule `rfc9562` (profiles/rfc9562.md, spec
+//! A codec for the type of the rule `rfc9562` (rules/rfc9562.md, spec
 //! §13.4): a Rust type for the values the rule accepts. The rule itself is
 //! [`crate::rules`], checked before any codec, this one included.
 
@@ -92,6 +92,21 @@ mod tests {
 
     fn decode(text: &str) -> Result<UuidText, String> {
         Rfc9562::decode(haus::from_str(text).map_err(|e| e.to_string())?)
+    }
+
+    /// `Uuid` is a struct, which checks its rule itself: decoded through the
+    /// codec, a UUID the rule rejects is `rule-rejected`, not the codec's.
+    #[test]
+    fn a_uuid_the_rule_rejects_is_rule_rejected_through_the_codec() {
+        let upper = format!("Uuid(\"{}\")", ID.to_uppercase());
+        for decoded in
+            [haus::from_str::<haus::Coded<Rfc9562>>(&upper).map(drop), haus::from_str::<Uuid>(&upper).map(drop)]
+        {
+            let Err(haus::Error::Decode(e)) = decoded else { panic!("{decoded:?}") };
+            assert_eq!(e.code, haus::ErrorCode::RuleRejected, "{e}");
+            let rejection = e.rejection().unwrap();
+            assert_eq!((rejection.type_id(), rejection.rule()), (Uuid::ID, Some("rfc9562")));
+        }
     }
 
     #[test]

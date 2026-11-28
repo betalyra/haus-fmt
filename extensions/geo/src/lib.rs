@@ -7,7 +7,7 @@
 //! ```
 //!
 //! **The rules.** The package gives `LatLng` and `BBox` the rule `wgs84`
-//! (its manifest's `rules`, profiles/wgs84.md). The generated code checks it
+//! (its manifest's `rules`, rules/wgs84.md). The generated code checks it
 //! on every value of the types the schema decodes, before any codec,
 //! whatever codecs an application sets ([`rules::Wgs84`],
 //! [`rules::Wgs84BBox`], packages.md §6). A value it rejects is

@@ -25,7 +25,7 @@ import org.hausfmt.SchemaType;
 import org.hausfmt.Value;
 import org.junit.jupiter.api.DynamicTest;
 
-/** The test vectors of a profile (spec §13.3, "Profiles"): extensions/*\/profiles/*.vectors.haus. */
+/** The test vectors of a rule (spec/packages.md §6): extensions/*\/rules/*.vectors.haus. */
 final class Vectors {
   private Vectors() {}
 
@@ -39,25 +39,25 @@ final class Vectors {
   }
 
   /**
-   * A test for each vector of the profile {@code profile} of the extension, with its codecs by
+   * A test for each vector of the rule {@code rule} of the extension, with its codecs by
    * type name:
    *
    * <ul>
    *   <li>{@code Accept}: {@code value} (haus text of {@code type}) is accepted, and encoding what
    *       the codec decoded writes exactly {@code output}, or {@code value} when there is none;
    *   <li>{@code Reject}: {@code value} is valid for the schema of {@code type}, and the codec
-   *       rejects it with {@code rule-rejected}, at the value, naming the rule {@code profile}
+   *       rejects it with {@code rule-rejected}, at the value, naming the rule {@code rule}
    *       and a type of the package; with {@code looser: ["T", …]},
    *       also with a codec for each type {@code T} that accepts every value of its schema.
    * </ul>
    */
-  static Stream<DynamicTest> run(String extension, String profile, Map<String, Codec<?>> codecs) {
+  static Stream<DynamicTest> run(String extension, String rule, Map<String, Codec<?>> codecs) {
     Path dir = extension(extension);
     Schema schema = Schema.load(dir.resolve("schema.haus"));
     Codecs all = Codecs.of(codecs.values());
     byte[] file;
     try {
-      file = Files.readAllBytes(dir.resolve("profiles").resolve(profile + ".vectors.haus"));
+      file = Files.readAllBytes(dir.resolve("rules").resolve(rule + ".vectors.haus"));
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
@@ -82,12 +82,12 @@ final class Vectors {
             // With the type's own codec, at the value; with all of them, a codec of a part may
             // reject it first, at the part.
             HausException e = assertThrows(HausException.class, () -> ty.decode(parsed, own));
-            assertRuleRejected(extension, profile, e);
+            assertRuleRejected(extension, rule, e);
             assertTrue(e.path() == null || e.path().equals("$"), e.getMessage());
             e = assertThrows(HausException.class, () -> ty.decode(parsed, DecodeOptions.DEFAULT.withCodecs(all)));
-            assertRuleRejected(extension, profile, e);
+            assertRuleRejected(extension, rule, e);
             // With looser codecs of the application's for the types named, the type's codec still
-            // rejects it: a profile's rule is checked on the values the schema decoded (spec §13.4).
+            // rejects it: a package's rule is checked on the values the schema decoded (spec §13.4).
             if (r.containsKey("looser")) {
               List<Codec<?>> loose = new ArrayList<>(List.of(codec));
               for (Value n : ((Value.Array) r.get("looser")).items()) {
@@ -96,7 +96,7 @@ final class Vectors {
               }
               DecodeOptions looser = DecodeOptions.DEFAULT.withCodecs(Codecs.of(loose));
               e = assertThrows(HausException.class, () -> ty.decode(parsed, looser));
-              assertRuleRejected(extension, profile, e);
+              assertRuleRejected(extension, rule, e);
               assertTrue(e.path() == null || e.path().equals("$"), e.getMessage());
             }
             break;

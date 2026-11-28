@@ -234,30 +234,33 @@ starts with it (`$[3].price`).
 
 Read a schema with its imports, compile it, and decode with its Effect
 schemas. Reading is the only step that touches files: an Effect that needs
-the `SchemaFiles` service, which `@haus-fmt/effect/node` provides for Node
-(with the file rules of spec §13.3). Compiling reads nothing and needs no
-service.
+Effect's own `FileSystem` (`effect/FileSystem`), which `NodeFileSystem.layer`
+of `@effect/platform-node` (or Bun's) provides. The read is `@haus-fmt/haus`'s,
+with the file rules of spec §13.3 and the checks of a real file system (no link
+followed, regular files only, the file opened the one `lstat` saw). Compiling
+reads nothing and needs no service.
 
 ```ts
 import * as Haus from "@haus-fmt/effect"
-import { NodeSchemaFiles } from "@haus-fmt/effect/node"
+import { NodeFileSystem } from "@effect/platform-node"
 import { Effect } from "effect"
 
 const program = Effect.gen(function* () {
   const sources = yield* Haus.readSources("order.schema.haus", { packages: ["vendor/acme"] })   // HausCompileError
   const { schemas } = yield* Haus.compile(sources)                                              // HausCompileError
   return yield* Haus.decode(schemas.Order!)(data)
-}).pipe(Effect.provide(NodeSchemaFiles.layer))
+}).pipe(Effect.provide(NodeFileSystem.layer))
 ```
 
 `Haus.Sources.make(entry, { "order.schema.haus": text, … })` makes the same
-sources from data you have from anywhere (a database, a URL, memory), and a
-`SchemaFiles` layer of your own can read from anywhere too. `Haus.fromSchema`
-gives the Effect schemas of a schema `@haus-fmt/haus` compiled.
+sources from texts you have from anywhere, and `@haus-fmt/haus`'s
+`Sources.read(path, files)` reads them through any `Files` (`Files.fromMap`,
+one over `fetch`) for `Haus.compile`. `Haus.fromSchema` gives the Effect
+schemas of a schema `@haus-fmt/haus` compiled.
 
 **Packages.** The official packages (`@haus-fmt/money`, `@haus-fmt/geo`,
 `@haus-fmt/uuid`) are built in. Nothing is looked for: any other package is
-given, as a directory (`readSources`' `packages` and `folders`,
+given, as a directory (`Haus.readSources`' `packages` and `folders`,
 `Haus.readPackage`) or as a value (`Haus.Package.make({ manifest, schema })`,
 a library's bundle), with `Haus.Sources.withPackage`.
 

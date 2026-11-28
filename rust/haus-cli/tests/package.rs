@@ -140,18 +140,12 @@ fn the_extensions_pass() {
     assert!(dirs.len() >= 2, "{dirs:?}");
     let args: Vec<&str> = dirs.iter().map(String::as_str).collect();
     let (_, json) = run_json(&repo(), &args);
-    // Until the official packages' folder `profiles/` is renamed `rules/`
-    // (packages.md §4), each has one problem: its rule's document is not at
-    // `rules/<name>.md`. Once it is, this test fails: then expect none.
     let problems: Vec<String> = array(&json, "packages")
         .iter()
         .flat_map(|p| array(p, "diagnostics"))
         .map(|d| format!("{}: {}", str_of(d, "code").unwrap_or(""), str_of(d, "message").unwrap_or("")))
         .collect();
-    let until_the_rename =
-        |p: &String| p.starts_with("package-manifest: ") && p.contains("has no rules/") && p.contains(".md");
-    assert!(problems.iter().all(until_the_rename), "{problems:#?}");
-    assert_eq!(problems.len(), dirs.len(), "{problems:#?}");
+    assert!(problems.is_empty(), "{problems:#?}");
 }
 
 // ── the manifest and the schema ─────────────────────────────
@@ -290,14 +284,9 @@ fn npm_runs_nothing_when_installed() {
 
 #[test]
 fn every_wrapper_ships_the_packages_files() {
-    let shipped = "profiles/positive.vectors.haus is not shipped";
-    error(
-        |d| edit(d, "package.json", r#""profiles"]"#, r#""profiles/*.md"]"#),
-        "package-files",
-        "package.json",
-        shipped,
-    );
-    error(|d| edit(d, "Cargo.toml", r#""profiles"]"#, r#""profiles/*.md"]"#), "package-files", "Cargo.toml", shipped);
+    let shipped = "rules/positive.vectors.haus is not shipped";
+    error(|d| edit(d, "package.json", r#""rules"]"#, r#""rules/*.md"]"#), "package-files", "package.json", shipped);
+    error(|d| edit(d, "Cargo.toml", r#""rules"]"#, r#""rules/*.md"]"#), "package-files", "Cargo.toml", shipped);
     error(
         |d| edit(d, "pyproject.toml", "\"schema.haus\" = \"fixture_good/schema.haus\"\n", ""),
         "package-files",
@@ -307,7 +296,7 @@ fn every_wrapper_ships_the_packages_files() {
     // Without files, npm ships what .npmignore doesn't exclude.
     error(
         |d| {
-            edit(d, "package.json", r#""files": ["package.haus", "schema.haus", "profiles"],"#, "");
+            edit(d, "package.json", r#""files": ["package.haus", "schema.haus", "rules"],"#, "");
             fs::write(d.join("good/.npmignore"), "*.vectors.haus\n").unwrap();
         },
         "package-files",
@@ -377,11 +366,11 @@ fn every_wrapper_declares_the_packages_the_schema_imports() {
     );
 }
 
-// ── profiles ────────────────────────────────────────────────
+// ── rules ────────────────────────────────────────────────
 
 #[test]
-fn profile_vectors_parse() {
-    let vectors = "profiles/positive.vectors.haus";
+fn rule_vectors_parse() {
+    let vectors = "rules/positive.vectors.haus";
     let first = r#"Accept { type: "Order", value: "{ id: 1, total: 5 }" },"#;
     let replace = |to: &'static str| move |d: &Path| edit(d, vectors, first, to);
     // The file is haus.
@@ -395,41 +384,41 @@ fn profile_vectors_parse() {
     // Each vector is Accept or Reject, with a type and a value, and no other fields.
     error(
         replace(r#"Maybe { type: "Order", value: "{ id: 1 }" },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "Accept { … } or Reject",
     );
-    error(replace(r#"Accept { type: "Order", note: "no value" },"#), "profile-vectors", vectors, "has no value");
-    error(replace(r#"Accept { value: "{ id: 1, total: 5 }" },"#), "profile-vectors", vectors, "has no type");
+    error(replace(r#"Accept { type: "Order", note: "no value" },"#), "rule-vectors", vectors, "has no value");
+    error(replace(r#"Accept { value: "{ id: 1, total: 5 }" },"#), "rule-vectors", vectors, "has no type");
     error(
         replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", why: "x" },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "unknown field why",
     );
     // Only an Accept has an output.
     error(
         replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", output: "{ id: -1, total: 5 }" },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "only an Accept has an output",
     );
     // Only a Reject has looser, an array of the package's types.
     error(
         replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", looser: ["Order"] },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "only a Reject has looser",
     );
     error(
         replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", looser: "Order" },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "the looser of Reject is not an array of type names",
     );
     error(
         replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", looser: ["Nope"] },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "the looser of Reject, Nope, is not a type of the package",
     );
@@ -440,63 +429,63 @@ fn profile_vectors_parse() {
     assert_eq!(exit, 0, "reshaped on an Accept: {json:?}");
     error(
         replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", reshaped: ["Order"] },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "only an Accept has reshaped",
     );
     error(
         replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", reshaped: [1] },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "the reshaped of Accept is not an array of type names",
     );
     error(
         replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", reshaped: ["Nope"] },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "the reshaped of Accept, Nope, is not a type of the package",
     );
     // The type is one of the package's own, without parameters.
     error(
         replace(r#"Accept { type: "Id", value: "1" },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "Id, is not a type of the package",
     );
     // The value and output are one haus value each; an accepted one is valid for the type.
     error(
         replace(r#"Accept { type: "Order", value: "{ id: 1," },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "the value of Accept is not valid haus: unclosed '{' (unclosed-bracket, at 1:1)",
     );
     error(
         replace(r#"Accept { type: "Order", value: "{ id: \"1\", total: 5 }" },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "(type-mismatch, at $.id)",
     );
     error(
         replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", output: "{ id: 1 }" },"#),
-        "profile-vectors",
+        "rule-vectors",
         vectors,
         "the output of Accept is not a valid Order",
     );
 }
 
 #[test]
-fn every_profile_has_its_rule_and_ships_it() {
+fn every_rule_has_its_prose_and_ships_it() {
     error(
-        |d| fs::remove_file(d.join("good/profiles/positive.md")).unwrap(),
-        "profile-vectors",
-        "profiles/positive.vectors.haus",
-        "no profiles/positive.md",
+        |d| fs::remove_file(d.join("good/rules/positive.md")).unwrap(),
+        "rule-vectors",
+        "rules/positive.vectors.haus",
+        "no rules/positive.md",
     );
     error(
-        |d| edit(d, "package.json", r#""profiles"]"#, r#""profiles/*.vectors.haus"]"#),
+        |d| edit(d, "package.json", r#""rules"]"#, r#""rules/*.vectors.haus"]"#),
         "package-files",
         "package.json",
-        "profiles/positive.md is not shipped",
+        "rules/positive.md is not shipped",
     );
 }
 

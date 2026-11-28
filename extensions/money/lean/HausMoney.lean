@@ -3,7 +3,7 @@ import Haus.Schema.Codec
 /-!
 # The rule `iso` of `@haus-fmt/money`, version 1 — X2
 
-The rule of [`profiles/iso.md`](../profiles/iso.md) (packages.md §6),
+The rule of [`rules/iso.md`](../rules/iso.md) (packages.md §6),
 stated on the values the schema decoded: a `Currency` is a bare
 tag of three capitals `A`–`Z`; a `Money` is any `Decimal` with such a
 currency. `Valid` is the rule, `check` computes it (`check_iff`), and

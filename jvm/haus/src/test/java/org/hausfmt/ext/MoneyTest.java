@@ -24,7 +24,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-/** The codecs of the profile @haus-fmt/money/iso (extensions/money/profiles/iso.md). */
+/** The codecs of the profile @haus-fmt/money/iso (extensions/money/rules/iso.md). */
 class MoneyTest {
   @TestFactory
   Stream<DynamicTest> isoVectors() {

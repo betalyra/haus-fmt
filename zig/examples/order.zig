@@ -25,7 +25,7 @@ const Amount = struct {
 };
 
 /// `Money(44.40, EUR)` ↔ `.{ .cents = 4440, .currency = "EUR" }`. More than
-/// 2 decimal places, or a currency that isn't ISO-shaped (the iso profile,
+/// 2 decimal places, or a currency that isn't ISO-shaped (the rule iso,
 /// `haus.codecs.money`), is an error.
 const cents = haus.Codec(Amount).init(haus.codecs.money.money_id, struct {
     fn dec(_: Allocator, d: Decoded, reason: *Reason) CodecError!Amount {
@@ -77,7 +77,7 @@ fn centsOf(literal: []const u8) ?i128 {
 }
 
 /// GeoJSON order: `LatLng(38.7223, -9.1393)` ↔ `.{ -9.1393, 38.7223 }`.
-/// The swap happens here, once, on top of the wgs84 profile.
+/// The swap happens here, once, on top of the rule wgs84.
 const geo_json = haus.Codec([2]f64).init(haus.codecs.geo.lat_lng_id, struct {
     fn dec(_: Allocator, d: Decoded, reason: *Reason) CodecError![2]f64 {
         try haus.codecs.geo.acceptsLatLng(d, reason);

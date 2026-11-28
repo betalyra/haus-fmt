@@ -54,19 +54,19 @@ Text that isn't haus is a `HausParseError`, with a line and column. A value a pa
 
 ## Schema files
 
-Reading is an `Effect` that needs a file system (the `SchemaFiles` service; `NodeSchemaFiles.layer` for Node). Compiling reads nothing:
+Reading is an `Effect` that needs Effect's own `FileSystem` (`effect/FileSystem`): provide `NodeFileSystem.layer` from `@effect/platform-node`, `BunFileSystem.layer` from `@effect/platform-bun`, or a layer of your own. Compiling reads nothing:
 
 ```ts
-import { NodeSchemaFiles } from "@haus-fmt/effect/node"
+import { NodeFileSystem } from "@effect/platform-node"
 
 const program = Effect.gen(function* () {
   const sources = yield* Haus.readSources("order.schema.haus")
   const { schemas } = yield* Haus.compile(sources)
   return yield* Haus.decode(schemas.Order!)(data)
-}).pipe(Effect.provide(NodeSchemaFiles.layer))
+}).pipe(Effect.provide(NodeFileSystem.layer))
 ```
 
-`Haus.Sources.make(entry, { "order.schema.haus": text, … })` makes sources from data you have from anywhere. Compile errors are a `HausCompileError`, at their line and column in a schema file.
+The read is `@haus-fmt/haus`'s, with every rule of spec §13.3 (the build's root, exact spelling, packages' files, sizes), and with the checks a real file system needs, made on `FileSystem`: no link followed at the last name, regular files only, the file opened the one `lstat` saw. `Haus.Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you have from anywhere; for files from memory or over `fetch`, read with `@haus-fmt/haus`'s `Sources.read(path, files)` and a `Files` ([TypeScript](/docs/languages/typescript#with-a-schema)), then `Haus.compile` the result. Compile errors are a `HausCompileError`, at their line and column in a schema file.
 
 Or import them: with [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import) and the target `"effect"`, `import { Order } from "./order.schema.haus"` gives Effect schemas, and `import order from "./order.haus"` the decoded data. `Int` is a `bigint`, `Decimal` and the std/time types their exact text, `Maybe` an `Option`. All of them: [host types](/docs/types#host-types-in-each-language).
 

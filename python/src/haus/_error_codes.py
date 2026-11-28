@@ -99,7 +99,7 @@ ErrorCode: TypeAlias = Literal[
     "package-crate",
     "package-install-script",
     "package-files",
-    "profile-vectors",
+    "rule-vectors",
     "package-wrapper",
     "codec-unreachable",
     "file-too-large",
@@ -315,7 +315,7 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "package-files": ErrorInfo(
             "imports", "List `package.haus`, `schema.haus` and `rules` in what the package manager ships."
         ),
-        "profile-vectors": ErrorInfo(
+        "rule-vectors": ErrorInfo(
             "imports",
             'Write the rule in `rules/<name>.md`, and each vector as `Accept { type: "T", value: "…" }` or `Reject { type: "T", value: "…" }`, with values valid for `T`.',
         ),

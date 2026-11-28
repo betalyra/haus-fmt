@@ -96,7 +96,7 @@ pub const Code = enum {
     @"package-crate",
     @"package-install-script",
     @"package-files",
-    @"profile-vectors",
+    @"rule-vectors",
     @"package-wrapper",
     @"codec-unreachable",
     @"file-too-large",

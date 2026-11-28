@@ -4,7 +4,7 @@
 //
 // The package itself and its rule are built into package schema
 // (spec/packages.md §3, §6): every compile checks the rule rfc9562, the text
-// form of RFC 9562 in lowercase (extensions/uuid/profiles/rfc9562.md), 32
+// form of RFC 9562 in lowercase (extensions/uuid/rules/rfc9562.md), 32
 // digits 0–9, a–f in groups 8-4-4-4-12, joined by hyphens, whatever codecs
 // are set. Any version and variant is accepted, the nil and the max UUID
 // too. The text is the UUID's one spelling, so the codec keeps the value; it

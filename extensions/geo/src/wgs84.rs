@@ -1,4 +1,4 @@
-//! Codecs for the types of the rule `wgs84` (profiles/wgs84.md, spec
+//! Codecs for the types of the rule `wgs84` (rules/wgs84.md, spec
 //! §13.4): Rust types for the values the rule accepts. The rule itself is
 //! [`crate::rules`], checked before any codec, these included.
 
@@ -158,6 +158,27 @@ mod tests {
 
     fn encode(p: &Point) -> String {
         haus::to_string(&Wgs84::encode(p)).unwrap()
+    }
+
+    /// The rule's rejection, as `rule-rejected` with the type's id and the rule's name.
+    fn rule_rejected<T: std::fmt::Debug>(decoded: Result<T, haus::Error>, id: &str, rule: &str) {
+        let Err(haus::Error::Decode(e)) = decoded else { panic!("{decoded:?}") };
+        assert_eq!(e.code, haus::ErrorCode::RuleRejected, "{e}");
+        let rejection = e.rejection().unwrap();
+        assert_eq!((rejection.type_id(), rejection.rule()), (id, Some(rule)));
+    }
+
+    /// `LatLng` and `BBox` are structs, which check their rules themselves:
+    /// decoded through the codecs, a value a rule rejects is `rule-rejected`,
+    /// not the codec's.
+    #[test]
+    fn a_value_the_rule_rejects_is_rule_rejected_through_the_codecs() {
+        rule_rejected(haus::from_str::<haus::Coded<Wgs84>>("LatLng(91, 0)"), LatLng::ID, "wgs84");
+        rule_rejected(haus::from_str::<LatLng>("LatLng(91, 0)"), LatLng::ID, "wgs84");
+        let inside = "BBox(LatLng(0, 0), LatLng(91, 0))";
+        rule_rejected(haus::from_str::<haus::Coded<Wgs84BBox>>(inside), LatLng::ID, "wgs84");
+        let south_of = "BBox(LatLng(10, 0), LatLng(0, 10))";
+        rule_rejected(haus::from_str::<haus::Coded<Wgs84BBox>>(south_of), BBox::ID, "wgs84");
     }
 
     #[test]

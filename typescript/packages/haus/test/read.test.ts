@@ -1,6 +1,6 @@
 /**
  * Reading from the file system (packages.md §2, "Reading is separate from
- * compiling"): `readSources`, `readPackage`, `readPackages`. What the package
+ * compiling"): `Sources.read`, `readPackage`, `readPackages` with `nodeFiles`. What the package
  * suite doesn't check: each file read once, a relative import that can't be
  * read reported at the import when compiling, file ids, no lookup.
  */
@@ -8,8 +8,12 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { Result, Schema, type HausError } from "../src/haus.js"
-import { readPackage, readPackages, readSources } from "../src/node.js"
+import { readPackage as readPackageWith, readPackages as readPackagesWith, Result, Schema, Sources, type HausError, type ReadSourcesOptions } from "../src/haus.js"
+import { nodeFiles } from "../src/node.js"
+
+const readSources = (path: string, options?: ReadSourcesOptions) => Sources.read(path, nodeFiles, options)
+const readPackage = (dir: string) => readPackageWith(dir, nodeFiles)
+const readPackages = (folder: string) => readPackagesWith(folder, nodeFiles)
 
 const tree = (files: Readonly<Record<string, string>>): string => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "haus-read-")))

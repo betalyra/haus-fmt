@@ -1,4 +1,4 @@
-## The profile @haus-fmt/geo/wgs84 (../profiles/wgs84.md) as a codec (spec
+## The profile @haus-fmt/geo/wgs84 (../rules/wgs84.md) as a codec (spec
 ## §13.4) for `@haus-fmt/geo@1#BBox`: `BBox(LatLng(0, 170), LatLng(10, -170))`
 ## ↔ `{ sw: { lat: 0, lng: 170 }, ne: { lat: 10, lng: -170 } }`. A box is
 ## accepted exactly when both corners are (Wgs84) and sw.lat ≤ ne.lat. The

@@ -1,6 +1,6 @@
 /**
  * `@haus-fmt/geo` with Effect: the official package, built into every
- * compile with its rule wgs84 (extensions/geo/profiles/wgs84.md) on by
+ * compile with its rule wgs84 (extensions/geo/rules/wgs84.md) on by
  * default, and a codec for host types.
  *
  *   import { geo, wgs84Types } from "@haus-fmt/effect/geo"

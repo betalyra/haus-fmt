@@ -798,7 +798,7 @@ export { HausKey, key, ValueEquivalence, ValueOrder } from "./equal.js"
 // ── schema files, packages and rules ─────────────────────────
 
 export {
-  compile, fromSchema, Package, readPackage, readPackages, readSources, SchemaFiles, Sources, type CompiledSchema, type Folder, type PackageData, type PackageType, type ReadSourcesOptions,
+  compile, fromSchema, Package, readPackage, readPackages, readSources, Sources, type CompiledSchema, type Folder, type PackageData, type PackageType, type ReadSourcesOptions,
   type Rule, type SourcesType,
 } from "./compile.js"
 export { HausCompileError, HausConfigError } from "./errors.js"

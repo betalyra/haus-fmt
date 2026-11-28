@@ -36,17 +36,17 @@ for f in $closure/money/HausTestMoney.roc $closure/ledger/HausTestLedger.roc $cl
   $closure/Shop.roc $closure/ShopHausTestOrders.roc $closure/ShopHausTestLedger.roc; do
   roc fmt "$f" >/dev/null
 done
-# The official profiles' codecs (the Roc modules of extensions/*/roc), inside
+# The official rules' codecs (the Roc modules of extensions/*/roc), inside
 # the types of a package that uses the official packages:
-# rust/haus-build-tests/travel.schema.haus (../profiles-test, `roc test main.roc` there).
-profiles=../profiles-test
+# rust/haus-build-tests/travel.schema.haus (../rules-test, `roc test main.roc` there).
+rules=../rules-test
 official="--package ../../extensions/money=money --package ../../extensions/geo=geo"
-gen roc-package $packages/travel $official --out $profiles/travel/HausTestTravel.roc
-gen roc ../../rust/haus-build-tests/travel.schema.haus --module Travel --id travel --out $profiles/Travel.roc \
+gen roc-package $packages/travel $official --out $rules/travel/HausTestTravel.roc
+gen roc ../../rust/haus-build-tests/travel.schema.haus --module Travel --id travel --out $rules/Travel.roc \
   --package $packages/travel=travel $official \
   --codec "@haus-fmt/money@1#Money=money.Iso" --codec "@haus-fmt/money@1#Currency=money.IsoCurrency" \
   --codec "@haus-fmt/geo@1#LatLng=geo.Wgs84" --codec "@haus-fmt/geo@1#BBox=geo.Wgs84BBox"
-for f in $profiles/travel/HausTestTravel.roc $profiles/Travel.roc $profiles/TravelHausTestTravel.roc; do
+for f in $rules/travel/HausTestTravel.roc $rules/Travel.roc $rules/TravelHausTestTravel.roc; do
   roc fmt "$f" >/dev/null
 done
 

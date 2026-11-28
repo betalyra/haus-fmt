@@ -5,7 +5,7 @@ description: Parse, check and decode haus in Zig 0.17, and from C or any languag
 
 Parse haus into a `Value`, decode it with a schema into a `Decoded` tree that keeps every value exactly, and pick Zig types for haus types with codecs. The same library builds `libhaus` with a C header, `haus.h`, for C and every language that can call C. It needs no libc.
 
-The Zig binding is the newest. It was written from the specification and the conformance suite alone, without reading another binding's code, to check that the specification says enough. It passes the conformance suite; its profile codecs pass their test vectors but aren't fuzzed yet.
+The Zig binding is the newest. It was written from the specification and the conformance suite alone, without reading another binding's code, to check that the specification says enough. It passes the conformance suite; its rule codecs pass their test vectors but aren't fuzzed yet.
 
 ## Install
 
@@ -74,7 +74,7 @@ _ = try haus.decoding.decodeText(gpa, arena, root, text, .{ .codecs = &codecs, .
 // d.typeId() is "@haus-fmt/money@1#Currency", d.ruleName() "iso"
 ```
 
-`haus.codecs.time` turns std/time values into Zig values (`time.date`, `time.instant`; `time.instant_timestamp` gives a `std.Io.Timestamp`, dropping the offset). `haus.Codec(T).init(id, decode, encode)` writes your own, for any named type, `prelude#Decimal` included. A profile's rule is checked on what the schema decoded, so a looser codec of your own for `Currency` doesn't let `Money(19.90, Bitcoin)` through. `decoding.unusedCodecs` (or `build.unusedCodecs`) gives the [`unused-codec`](/docs/errors#unused-codec) warning for a codec whose id no type has. A rejection of a codec of your own is `codec-rejected`, with its type id in `d.typeId()`. There is no [`missing-rule`](/docs/errors#missing-rule) warning yet. [What haus checks](/docs/checks)
+`haus.codecs.time` turns std/time values into Zig values (`time.date`, `time.instant`; `time.instant_timestamp` gives a `std.Io.Timestamp`, dropping the offset). `haus.Codec(T).init(id, decode, encode)` writes your own, for any named type, `prelude#Decimal` included. A package's rule is checked on what the schema decoded, so a looser codec of your own for `Currency` doesn't let `Money(19.90, Bitcoin)` through. `decoding.unusedCodecs` (or `build.unusedCodecs`) gives the [`unused-codec`](/docs/errors#unused-codec) warning for a codec whose id no type has. A rejection of a codec of your own is `codec-rejected`, with its type id in `d.typeId()`. There is no [`missing-rule`](/docs/errors#missing-rule) warning yet. [What haus checks](/docs/checks)
 
 - **Streams.** `StreamReader` takes chunks of bytes and gives values once their comma arrives; `TypedStreamReader` decodes them one at a time, with `$[i]` places, so an item's error comes before a syntax error in a later item. `format` and `stringifyAll` take `.stream = true` for a file that is a stream, so that a single item keeps its comma (`HAUS_STREAM` in C). [Logs and streams](/docs/tours/streams)
 - **JSON.** `json.toJson` and `json.fromJson` with a type, `json.importJson` for any JSON. [Coming from JSON](/docs/from-json)
@@ -101,7 +101,7 @@ haus_doc_free(doc);
 haus_schema_free(schema);
 ```
 
-A `haus_value` is borrowed from its `haus_doc` and freed with it; text the library returns is freed with `haus_free`. The library has no global state, and a schema can be read from several threads. In the C ABI, a decoded `Secret` is a value of its own kind that every writer, equality and order reject (`cannot-encode`, at the secret's place); `haus_secret_reveal` is the one call that gives it out. Codecs, including the profile codecs, are in the Zig API only, not yet in the C ABI.
+A `haus_value` is borrowed from its `haus_doc` and freed with it; text the library returns is freed with `haus_free`. The library has no global state, and a schema can be read from several threads. In the C ABI, a decoded `Secret` is a value of its own kind that every writer, equality and order reject (`cannot-encode`, at the secret's place); `haus_secret_reveal` is the one call that gives it out. Codecs, including the rule codecs, are in the Zig API only, not yet in the C ABI.
 
 ## More
 

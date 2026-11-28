@@ -62,8 +62,8 @@ pub fn build(b: *std.Build) void {
     const paths_module = paths.createModule();
 
     // `zig build test`: the unit tests, the C ABI's tests (in Zig and in
-    // C), the profiles' vectors and the conformance suite.
-    const test_step = b.step("test", "Run the unit tests, the C ABI's tests, the profiles' vectors and the conformance suite");
+    // C), the rules' vectors and the conformance suite.
+    const test_step = b.step("test", "Run the unit tests, the C ABI's tests, the rules' vectors and the conformance suite");
     const unit = b.addTest(.{ .root_module = haus });
     test_step.dependOn(&b.addRunArtifact(unit).step);
     const c_tests = b.addTest(.{ .root_module = c_module });
@@ -85,10 +85,10 @@ pub fn build(b: *std.Build) void {
     run_c_test.has_side_effects = true;
     test_step.dependOn(&run_c_test.step);
 
-    const profiles = b.addExecutable(.{
-        .name = "haus-profiles",
+    const rules = b.addExecutable(.{
+        .name = "haus-rule-vectors",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("test/profiles.zig"),
+            .root_source_file = b.path("test/rules.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -97,9 +97,9 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-    const run_profiles = b.addRunArtifact(profiles);
-    run_profiles.has_side_effects = true;
-    test_step.dependOn(&run_profiles.step);
+    const run_rules = b.addRunArtifact(rules);
+    run_rules.has_side_effects = true;
+    test_step.dependOn(&run_rules.step);
 
     // `zig build suite`: the conformance suite (../test-suite).
     const suite_options = b.addOptions();

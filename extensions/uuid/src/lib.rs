@@ -7,7 +7,7 @@
 //! ```
 //!
 //! **The rule.** The package gives `Uuid` the rule `rfc9562` (its
-//! manifest's `rules`, profiles/rfc9562.md): 32 digits `0`–`9`, `a`–`f` in
+//! manifest's `rules`, rules/rfc9562.md): 32 digits `0`–`9`, `a`–`f` in
 //! groups 8-4-4-4-12, lowercase only, any version. The generated code checks
 //! it on every value of the type the schema decodes, before any codec,
 //! whatever codecs an application sets ([`rules::Rfc9562`], packages.md §6).

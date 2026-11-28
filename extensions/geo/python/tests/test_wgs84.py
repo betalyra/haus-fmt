@@ -1,4 +1,4 @@
-"""The codecs of the profile @haus-fmt/geo/wgs84: its vectors (profiles/wgs84.vectors.haus) and its edge cases."""
+"""The codecs of the rule @haus-fmt/geo/wgs84: its vectors (rules/wgs84.vectors.haus) and its edge cases."""
 
 from __future__ import annotations
 
@@ -23,8 +23,7 @@ _VECTOR = schema.compile_schema("""
     >
 """)["Vector"]
 VECTORS = [
-    cast(Tagged, _VECTOR.decode(v))
-    for v in haus.parse_all((haus_geo.PACKAGE / "profiles/wgs84.vectors.haus").read_text())
+    cast(Tagged, _VECTOR.decode(v)) for v in haus.parse_all((haus_geo.PACKAGE / "rules/wgs84.vectors.haus").read_text())
 ]
 
 
@@ -49,7 +48,7 @@ def test_the_vectors_are_read() -> None:
 def test_vector(vector: Tagged) -> None:
     f = _fields(vector)
     coded, base = CODED[f["type"]], BASE[f["type"]]
-    base.parse(f["value"])  # valid under the schema: what the codec rejects, the profile rejects
+    base.parse(f["value"])  # valid under the schema: what the codec rejects, the rule rejects
     if vector.tag == "Reject":
         with pytest.raises(HausDecodeError) as e:
             coded.parse(f["value"])

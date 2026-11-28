@@ -7,17 +7,17 @@ description: Read and write haus in TypeScript and JavaScript, as plain values o
 
 ## With Effect (recommended)
 
-[`@haus-fmt/effect`](/docs/languages/effect) is the full-featured way: the same schemas, packages and rules, as Effect schemas. A compiled schema's types are Effect schemas, each package rule checked on by default and before any codec, on the value as `@haus-fmt/haus` decodes it (one `Rule` serves both); codecs are ordinary Effect Schema transformations, secrets `Redacted`, errors Effect's, files of values `Stream`s. Reading files is an `Effect` that needs a file system; compiling needs nothing.
+[`@haus-fmt/effect`](/docs/languages/effect) is the full-featured way: the same schemas, packages and rules, as Effect schemas. A compiled schema's types are Effect schemas, each package rule checked on by default and before any codec, on the value as `@haus-fmt/haus` decodes it (one `Rule` serves both); codecs are ordinary Effect Schema transformations, secrets `Redacted`, errors Effect's, files of values `Stream`s. Reading files is an `Effect` that needs Effect's `FileSystem`; compiling needs nothing.
 
 ```ts
 import * as Haus from "@haus-fmt/effect"
-import { NodeSchemaFiles } from "@haus-fmt/effect/node"
+import { NodeFileSystem } from "@effect/platform-node"
 import { Effect } from "effect"
 
 const program = Effect.gen(function* () {
   const { schemas } = yield* Haus.readSources("order.schema.haus").pipe(Effect.flatMap(Haus.compile))
   return yield* Haus.decode(schemas.Order!)(text)   // HausParseError | HausSchemaError | HausRuleRejected (Money(1, Eur): rule iso)
-}).pipe(Effect.provide(NodeSchemaFiles.layer))
+}).pipe(Effect.provide(NodeFileSystem.layer))
 ```
 
 It never decides anything about haus itself: parsing, schema files, packages, rules, values and their limits are this package's. The rest of this page is the barebones API.
@@ -69,15 +69,33 @@ Constructors check tags, numbers, Unicode, duplicate keys and every limit of the
 Schemas come from `.schema.haus` files. Read them with their imports, compile, and decode with a type handle:
 
 ```ts
-import { pipe, Result, Schema } from "@haus-fmt/haus"
-import { readSources } from "@haus-fmt/haus/node"
+import { pipe, Result, Schema, Sources } from "@haus-fmt/haus"
+import { nodeFiles } from "@haus-fmt/haus/node"
 import { Root } from "./order.schema.haus"      // with @haus-fmt/import: types and handles
 
-const schema = Result.flatMap(await readSources("order.schema.haus"), Schema.compile)
+const schema = Result.flatMap(await Sources.read("order.schema.haus", nodeFiles), Schema.compile)
 const order = Result.flatMap(schema, (s) => Schema.decode(s, Root)(text))   // Result<Root, HausError>
 ```
 
-`readSources` is the only step that reads files; `Sources.make(entry, { "order.schema.haus": text, … })` makes the same from data you have from anywhere. With [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import), a schema file is a module that exports its compiled `schema` and a handle per type, and a data file is a module, typed and checked by the schema next to it. It works with Node, tsx, Vite and `tsc` 7.1.
+`Sources.read` is the only step that reads files, and it reads them through the file access you give it: `@haus-fmt/haus` itself never touches a file system, so it runs on the web, Bun and Node alike. `nodeFiles` (from `@haus-fmt/haus/node`, for Node and Bun) reads from disk with every check of a real file system: no link followed, regular files only, the file opened the one looked at. Anything else is a `Files`, two methods (`read` and `list`) that may answer at once or with a Promise:
+
+```ts
+import { Files, Sources } from "@haus-fmt/haus"
+
+// From memory: the web, tests, a database.
+const files = Files.fromMap({ "order.schema.haus": order, "shared/address.schema.haus": address })
+const sources = Sources.readSync("order.schema.haus", files)   // Files.fromMap answers at once
+
+// Over fetch: paths from https://example.com/schemas/, each directory's names in its index.json.
+const at = (path: string) => new URL(path.replace(/^\/+/, ""), "https://example.com/schemas/")
+const remote: Files = {
+  read: async (path) => { const r = await fetch(at(path)); return r.ok ? new Uint8Array(await r.arrayBuffer()) : undefined },
+  list: async (dir) => { const r = await fetch(at(`${dir}/index.json`)); return r.ok ? await r.json() : undefined },
+}
+const fetched = await Sources.read("order.schema.haus", remote)
+```
+
+Whatever the file access, the read is the same (spec §13.3): relative imports stay inside the build's root, each name is listed by its directory with that spelling, a file inside a package is imported by the package's name, and sizes are checked. `Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you already have. With [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import), a schema file is a module that exports its compiled `schema` and a handle per type, and a data file is a module, typed and checked by the schema next to it. It works with Node, tsx, Vite and `tsc` 7.1.
 
 A value that doesn't fit is a `Failure` with its place and a code:
 
@@ -93,11 +111,12 @@ Schema.decode(schema, Root)(text.replace("id: 7", `id: "7"`))
 The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with their rules on: `Money(44.40, Eur)` is rejected (`rule-rejected`), since `Eur` is not a currency of the rule iso. Nothing is looked for: every other package is given, as a library's value or a directory.
 
 ```ts
-import { Package, Sources } from "@haus-fmt/haus"
+import { Package, readPackage, Sources } from "@haus-fmt/haus"
 import { money } from "@haus-fmt/haus/money"
-import { readSources } from "@haus-fmt/haus/node"
+import { nodeFiles } from "@haus-fmt/haus/node"
 
-const sources = await readSources("order.schema.haus", { packages: ["vendor/acme"], folders: ["schemas"] })
+const sources = await Sources.read("order.schema.haus", nodeFiles, { packages: ["vendor/acme"], folders: ["schemas"] })
+const acme = await readPackage("vendor/acme", nodeFiles)                    // a package value, to add rules to
 pipe(sources, Result.map(Sources.withPackage(Package.shapeOnly(money))))   // currencies checked for their shape only
 Package.withRule(acme, "Id", (id) => (typeof id === "string" && ulid.test(id) ? Result.void : Result.fail("not a ULID")))
 ```

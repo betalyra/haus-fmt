@@ -7,7 +7,7 @@ import org.hausfmt.HausException;
 import org.hausfmt.Value;
 
 /**
- * The codecs of the profile {@code @haus-fmt/uuid/rfc9562} (extensions/uuid/profiles/rfc9562.md)
+ * The codecs of the profile {@code @haus-fmt/uuid/rfc9562} (extensions/uuid/rules/rfc9562.md)
  * and the id of the package's type.
  */
 public final class UuidCodecs {

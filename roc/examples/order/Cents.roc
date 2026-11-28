@@ -15,7 +15,7 @@ Cents := [].{
 	encode = |{ cents, currency }| Money(from_cents(cents), Bare(currency))
 }
 
-## The @haus-fmt/money iso profile: a currency is three letters A–Z.
+## The @haus-fmt/money rule iso: a currency is three letters A–Z.
 iso : HausFmtMoney.Currency -> Try(Str, Str)
 iso = |currency| match currency {
 	Bare(code) if code.to_utf8().len() == 3 and code.to_utf8().all(|b| b >= 'A' and b <= 'Z') => Ok(code)

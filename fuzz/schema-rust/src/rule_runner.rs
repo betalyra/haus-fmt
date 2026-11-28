@@ -1,5 +1,5 @@
-//! The Rust runner of the profile fuzzer (fuzz/README.md, "Profiles"):
-//! `profile_runner FILE` reads lines `TYPE HEX` (a value's haus text as
+//! The Rust runner of the rule fuzzer (fuzz/README.md, "Rules"):
+//! `rule_runner FILE` reads lines `TYPE HEX` (a value's haus text as
 //! hex-encoded UTF-8), decodes the value with the codec of the official
 //! package for the type, as generated code runs a codec (`haus::de::codec`),
 //! after the type's rule (packages.md §6): `haus_money::Iso` for `Money`,
@@ -54,7 +54,7 @@ fn line(text: &str) -> String {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let file = env::args().nth(1).ok_or("usage: profile_runner FILE")?;
+    let file = env::args().nth(1).ok_or("usage: rule_runner FILE")?;
     let text = fs::read_to_string(file)?;
     let mut out = BufWriter::new(std::io::stdout().lock());
     for l in text.lines().filter(|l| !l.is_empty()) {

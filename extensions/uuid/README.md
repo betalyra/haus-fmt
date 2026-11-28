@@ -16,8 +16,8 @@ import @haus-fmt/uuid (Uuid)
 type Root = { id: Uuid }
 ```
 
-The schema gives the shape. The profile `rfc9562` says which values are valid
-(`profiles/rfc9562.md`). Pass its codecs when you compile and values that break the
+The schema gives the shape. The rule `rfc9562` says which values are valid
+(`rules/rfc9562.md`). Pass its codecs when you compile and values that break the
 rule are rejected (`rule-rejected`); the official packages are built into every binding, so the rule is checked by default.
 
 ```ts
