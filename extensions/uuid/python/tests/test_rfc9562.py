@@ -53,7 +53,7 @@ def test_vector(vector: Tagged, codecs: CodecGroup) -> None:
     if vector.tag == "Reject":
         with pytest.raises(HausDecodeError) as e:
             coded.parse(f["value"])
-        assert e.value.code == "codec-rejected"
+        assert (e.value.code, e.value.type, e.value.rule) == ("rule-rejected", haus_uuid.UUID, "rfc9562")
         return
     decoded = coded.parse(f["value"])
     encoded = coded.canonical(decoded)
@@ -115,7 +115,7 @@ def test_every_other_spelling_is_rejected(text: str, codecs: CodecGroup) -> None
     user = schema.compile_schema(USER, resolver=RESOLVER, codecs=codecs)["User"]
     with pytest.raises(HausDecodeError) as e:
         user.parse(f"{{ id: {_uuid_text(text)}, friends: [] }}")
-    assert e.value.code == "codec-rejected"
+    assert e.value.code == "rule-rejected"
 
 
 def test_no_version_is_checked() -> None:
@@ -127,7 +127,7 @@ def test_it_applies_inside_imported_types() -> None:
     user = schema.compile_schema(USER, resolver=RESOLVER, codecs=haus_uuid.rfc9562)["User"]
     with pytest.raises(HausDecodeError) as e:
         user.parse(f'{{ id: Uuid("{ID}"), friends: [Uuid("{ID.upper()}")] }}')
-    assert (e.value.code, e.value.path) == ("codec-rejected", ("friends", 0))
+    assert (e.value.code, e.value.path) == ("rule-rejected", ("friends", 0))
 
 
 def test_it_checks_what_it_encodes() -> None:

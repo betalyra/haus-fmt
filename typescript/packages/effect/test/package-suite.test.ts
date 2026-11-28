@@ -5,7 +5,7 @@
  * `Haus.Package.shapeOnly` and `Haus.Package.withRule`, compiled with
  * `Haus.compile`. Runs cases.haus (where packages come from, the file rules)
  * and rules.haus (the built-in official packages, the manifest's `rules`
- * field, `missing-codec`, `shapeOnly` and `withRule`).
+ * field, `missing-rule`, `shapeOnly` and `withRule`).
  */
 import { canonical, OFFICIAL, parseAll, sourcesOf, type Value } from "@haus-fmt/haus/internal"
 import { describe, expect, it } from "@effect/vitest"

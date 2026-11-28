@@ -215,7 +215,7 @@ const withRule: {
  *   from plain data (a file, a database, memory), checked as a directory's
  *   would be except for files: its manifest, the limits.
  * - `Package.shapeOnly(pkg)`: the program takes the package shape-only
- *   (packages.md §7): its rules are not checked, and `missing-codec` is not
+ *   (packages.md §7): its rules are not checked, and `missing-rule` is not
  *   reported for them. Official packages too.
  * - `Package.withRule(pkg, type, rule)` (or `Package.withRule(type, rule)(pkg)`):
  *   the program supplies the implementation of a rule the package's manifest

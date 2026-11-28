@@ -30,7 +30,8 @@ inductive Code
   | streamTruncated | notOneValue
   -- decoding with a schema (§15)
   | typeMismatch | notAnInteger | outOfRange | missingField | unknownField | unknownTag
-  | wrongPayload | invalidTime | invalidSecret | codecRejected | unguardedRecursion | unknownType
+  | wrongPayload | invalidTime | invalidSecret | ruleRejected | codecRejected | unguardedRecursion
+  | unknownType
   -- building values (§7, §11, §15): a value built in code over the node limit; a secret
   -- encoded without `revealSecrets`
   | tooManyNodes | cannotEncode
@@ -43,7 +44,7 @@ inductive Code
   | packageManifest | packageVersion | packagePath | fileTooLarge | tooManyFiles
   | importOutsideRoot
   -- the package layer's rules (packages.md §7): a package's rule the program doesn't implement
-  | missingCodec
+  | missingRule
   -- the static rules of schema files (§14), as the schema-file checker reports them
   | wrongArity | redefinePrelude | unknownParameter | invalidParameter | underscoreType
   | duplicateField | duplicateTag | closedEmptyVariant | invalidSpread | spreadCycle
@@ -107,6 +108,7 @@ def Code.name : Code → String
   | .wrongPayload => "wrong-payload"
   | .invalidTime => "invalid-time"
   | .invalidSecret => "invalid-secret"
+  | .ruleRejected => "rule-rejected"
   | .codecRejected => "codec-rejected"
   | .unguardedRecursion => "unguarded-recursion"
   | .unknownType => "unknown-type"
@@ -139,7 +141,7 @@ def Code.name : Code → String
   | .fileTooLarge => "file-too-large"
   | .tooManyFiles => "too-many-files"
   | .importOutsideRoot => "import-outside-root"
-  | .missingCodec => "missing-codec"
+  | .missingRule => "missing-rule"
   | .wrongArity => "wrong-arity"
   | .redefinePrelude => "redefine-prelude"
   | .unknownParameter => "unknown-parameter"
@@ -174,12 +176,12 @@ def Code.all : List Code := [
   .loneCarriageReturn, .unterminatedComment, .straySlash, .nestingTooDeep, .numberTooLong,
   .exponentTooLarge, .stringTooLong, .keyTooLong, .tagTooLong, .valueTooLong, .streamTruncated, .notOneValue,
   .typeMismatch, .notAnInteger, .outOfRange, .missingField, .unknownField, .unknownTag,
-  .wrongPayload, .invalidTime, .invalidSecret, .codecRejected, .unguardedRecursion, .unknownType, .tooManyNodes, .cannotEncode, .jsonSyntax,
+  .wrongPayload, .invalidTime, .invalidSecret, .ruleRejected, .codecRejected, .unguardedRecursion, .unknownType, .tooManyNodes, .cannotEncode, .jsonSyntax,
   .unpairedSurrogate, .hausJsonForm, .hausJsonVersion, .hausJsonNumber, .hausJsonBytes,
   .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm, .schemaSyntax,
   .unknownModule, .unknownImport, .duplicateImport, .duplicateType, .importNotFound,
   .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest,
-  .packageVersion, .packagePath, .fileTooLarge, .tooManyFiles, .importOutsideRoot, .missingCodec, .wrongArity, .redefinePrelude,
+  .packageVersion, .packagePath, .fileTooLarge, .tooManyFiles, .importOutsideRoot, .missingRule, .wrongArity, .redefinePrelude,
   .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag,
   .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream,
   .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace,

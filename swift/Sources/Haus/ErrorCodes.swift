@@ -310,10 +310,10 @@ extension HausError {
         ///
         /// Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory, and a `rules` field: no place.
         case packageManifest = "package-manifest"
-        /// `missing-codec`: The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package.
+        /// `missing-rule`: The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package.
         ///
         /// Reported at (informative): Nowhere: it is about the program's rules, reported once per type id. From a tool: the import of the package, as a hint.
-        case missingCodec = "missing-codec"
+        case missingRule = "missing-rule"
         /// `package-version`: A package's `package.haus` has another version than the package manager gives the package (the `version` of its `package.json`, its Cargo version). A check implementations SHOULD make (packages.md §4), also for a package given explicitly by its directory that has a `package.json` next to its manifest. A subdirectory of a folder of packages with such a version is skipped instead, like one with a broken manifest, and named when an import isn't found; a `package.json` beside a package given by its directory that can't be read is ignored, by every implementation.
         ///
         /// Reported at (informative): The import that reaches the package; the message names both versions.
@@ -394,9 +394,13 @@ extension HausError {
         ///
         /// Reported at: The secret itself, never a place inside it.
         case invalidSecret = "invalid-secret"
-        /// `codec-rejected`: A value its type's schema accepts and a codec or a package's rule rejects (§13.4, packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. At the place of the codec's or the rule's type.
+        /// `rule-rejected`: A value its type's schema accepts and a package's rule rejects (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`) and the rule (`rule`); its message is the rule's reason. A rule rejects the same value whatever codecs the application sets.
         ///
-        /// Reported at: The place of the codec's or the rule's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret.
+        /// Reported at: The place of the type whose rule rejects: `$[1]`, the currency, for `Money(1, US)`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type or rule.
+        case ruleRejected = "rule-rejected"
+        /// `codec-rejected`: A value its type's schema (and its package's rule, if it has one) accepts and the application's codec for the type rejects (§13.4). The error names the type id the codec is set for (`type`) and keeps the value the codec failed with (`cause`), from which its message comes. A package's rule's rejection is `rule-rejected`, never this.
+        ///
+        /// Reported at: The place of the codec's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
         case codecRejected = "codec-rejected"
         /// `cannot-encode`: Encoding: a value of the program's language that the type can't write, such as a JavaScript number for an `Int` that expects a bigint, or a string that is no valid `Date`, or a host value a codec rejects (§13.4). A decoded `Secret`, which an encoder writes only when told to reveal secrets (`revealSecrets`, §15, "Encoding a secret"). Building a value in code (§11): a string or key with an unpaired surrogate, which has no UTF-8 form, or, in a binding whose strings are bytes, one that isn't valid UTF-8; or something that is no haus value (an object of another type where a value or a number is expected). Rejected when the value is built.
         ///
@@ -505,8 +509,8 @@ extension HausError.Code {
         case .nestingTooDeep, .numberTooLong, .exponentTooLarge, .stringTooLong, .keyTooLong, .tagTooLong, .valueTooLong, .unsupportedDepth: .limits
         case .notOneValue, .streamTruncated: .streams
         case .schemaSyntax, .unknownType, .wrongArity, .duplicateType, .redefinePrelude, .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag, .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream, .unguardedRecursion, .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace, .attributeOnSpread: .schemaFiles
-        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest, .missingCodec, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .profileVectors, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
-        case .typeMismatch, .notAnInteger, .outOfRange, .missingField, .unknownField, .unknownTag, .wrongPayload, .invalidTime, .invalidSecret, .codecRejected, .cannotEncode, .cyclicValue, .valueChanged, .stepBudget, .tooManyNodes: .decoding
+        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest, .missingRule, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .profileVectors, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
+        case .typeMismatch, .notAnInteger, .outOfRange, .missingField, .unknownField, .unknownTag, .wrongPayload, .invalidTime, .invalidSecret, .ruleRejected, .codecRejected, .cannotEncode, .cyclicValue, .valueChanged, .stepBudget, .tooManyNodes: .decoding
         case .jsonSyntax, .unpairedSurrogate, .hausJsonForm, .hausJsonVersion, .hausJsonNumber, .hausJsonBytes, .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm: .json
         case .unknownAttribute, .deprecated, .unlistedField, .unlistedTag, .unusedCodec: .hints
         }
@@ -591,7 +595,7 @@ extension HausError.Code {
         case .duplicatePackage: "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`."
         case .undeclaredPackage: "Give the package to the build."
         case .packageManifest: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version. Give a rule only to a type the schema defines without parameters, as `rules: { \"Code\": \"iso\" }`, with its prose in `rules/iso.md`."
-        case .missingCodec: "Use the library that publishes the package (its bundle carries the rule), supply the rule (`Package.withRule`), or take the package shape-only (`Package.shapeOnly`) if your program checks its values itself."
+        case .missingRule: "Use the library that publishes the package (its bundle carries the rule), supply the rule (`Package.withRule`), or take the package shape-only (`Package.shapeOnly`) if your program checks its values itself."
         case .packageVersion: "Release both with the same version: change them together."
         case .packagePath: "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."
         case .packageName: "Publish the package under its manifest's name: make the `name` of `package.json` the same."
@@ -612,7 +616,8 @@ extension HausError.Code {
         case .wrongPayload: "Write the payload the schema gives the tag: none, one record, or its positional arguments; the message says which."
         case .invalidTime: "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type."
         case .invalidSecret: "Write a value of the secret's type; the value isn't shown, so check it where it comes from."
-        case .codecRejected: "Write a value the codec accepts; the package's rule (rules/<name>.md) or the codec's documentation says which."
+        case .ruleRejected: "Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7)."
+        case .codecRejected: "Write a value the application's codec accepts; the codec (its cause, in the error) says which."
         case .cannotEncode: "Pass a value of the host type the binding documents for the type. For a secret, encode with `revealSecrets` if the program means to write it."
         case .cyclicValue: "Break the cycle before encoding."
         case .valueChanged: "Don't change a value after it is built: build a new one from its parts."

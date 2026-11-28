@@ -435,9 +435,9 @@ pub const money = struct {
             // A host value made in code: no schema value to check.
             else => return,
         };
-        if (args != 0) return reason.reject("{s} has a payload: a currency is a bare tag", .{tag});
-        if (tag.len != 3) return reason.reject("{s} is not a currency: three letters A–Z (ISO 4217)", .{tag});
-        for (tag) |c| if (c < 'A' or c > 'Z') return reason.reject("{s} is not a currency: three letters A–Z (ISO 4217)", .{tag});
+        if (args != 0) return reason.rejectRule(currency_id, "iso", "{s} has a payload: a currency is a bare tag", .{tag});
+        if (tag.len != 3) return reason.rejectRule(currency_id, "iso", "{s} is not a currency: three letters A–Z (ISO 4217)", .{tag});
+        for (tag) |c| if (c < 'A' or c > 'Z') return reason.rejectRule(currency_id, "iso", "{s} is not a currency: three letters A–Z (ISO 4217)", .{tag});
     }
 
     /// The rule for a `Money`: its currency is accepted.
@@ -479,8 +479,8 @@ pub const geo = struct {
 
     pub fn acceptsLatLng(d: Decoded, reason: *Reason) error{Rejected}!void {
         const p = point(d) orelse return;
-        if (!(p.lat >= -90 and p.lat <= 90)) return reason.reject("the latitude {d} is outside −90…90", .{p.lat});
-        if (!(p.lng >= -180 and p.lng <= 180)) return reason.reject("the longitude {d} is outside −180…180", .{p.lng});
+        if (!(p.lat >= -90 and p.lat <= 90)) return reason.rejectRule(lat_lng_id, "wgs84", "the latitude {d} is outside −90…90", .{p.lat});
+        if (!(p.lng >= -180 and p.lng <= 180)) return reason.rejectRule(lat_lng_id, "wgs84", "the longitude {d} is outside −180…180", .{p.lng});
     }
 
     pub fn acceptsBBox(d0: Decoded, reason: *Reason) error{Rejected}!void {
@@ -492,7 +492,7 @@ pub const geo = struct {
         try acceptsLatLng(ne, reason);
         const a = point(sw) orelse return;
         const b = point(ne) orelse return;
-        if (a.lat > b.lat) return reason.reject("the south-west corner ({d}) is north of the north-east one ({d})", .{ a.lat, b.lat });
+        if (a.lat > b.lat) return reason.rejectRule(bbox_id, "wgs84", "the south-west corner ({d}) is north of the north-east one ({d})", .{ a.lat, b.lat });
     }
 
     pub const wgs84_lat_lng: AnyCodec = decoding.rule(lat_lng_id, acceptsLatLng);
@@ -616,6 +616,9 @@ test "a codec that rejects what its host type can't hold" {
     try testing.expectEqual(errors.Code.@"codec-rejected", diag.code);
     try testing.expectEqualStrings("$.a", diag.path());
     try testing.expect(std.mem.startsWith(u8, diag.message(), "std/time#Duration rejects the value: "));
+    // The codec's type id; no rule.
+    try testing.expectEqualStrings("std/time#Duration", diag.typeId());
+    try testing.expectEqualStrings("", diag.ruleName());
     // Without the codec it is a valid Duration.
     _ = try f.decode("T", "{ a: Duration(\"P1DT1H\") }", null, &diag);
     // A value the schema rejects never reaches the codec.
@@ -733,11 +736,14 @@ test "a profile's rule is checked on what the schema decoded, whatever the inner
     // The looser codec takes Bitcoin as a Currency of its own …
     const btc = try f.decode("Currency", "Bitcoin", &cs, &diag);
     try testing.expectEqualStrings("Bitcoin", any_currency.get(btc).?);
-    // … but Money's rule still rejects it, at the Money.
+    // … but Money's rule still rejects it, at the Money: the rule iso of
+    // Currency, rule-rejected (packages.md §6).
     try testing.expectError(error.Haus, f.decode("Money", "Money(19.90, Bitcoin)", &cs, &diag));
-    try testing.expectEqual(errors.Code.@"codec-rejected", diag.code);
+    try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
     try testing.expectEqualStrings("$", diag.path());
-    try testing.expect(std.mem.startsWith(u8, diag.message(), "@haus-fmt/money@1#Money rejects the value"));
+    try testing.expectEqualStrings(money.currency_id, diag.typeId());
+    try testing.expectEqualStrings("iso", diag.ruleName());
+    try testing.expect(std.mem.startsWith(u8, diag.message(), "@haus-fmt/money@1#Currency (rule iso) rejects the value"));
     const ok = try f.decode("Money", "Money(19.90, BTC)", &cs, &diag);
     try testing.expectEqualStrings("BTC", any_currency.get(ok.variant.args[1]).?);
     // The schema value is kept beside the host value.
@@ -777,9 +783,9 @@ test "a codec for any named type: the prelude's, inside a package's type, and th
     try testing.expectError(error.Haus, f.decode("Money", "Money(1.005, EUR)", &cs, &diag));
     try testing.expectEqual(errors.Code.@"codec-rejected", diag.code);
     try testing.expectEqualStrings("$[0]", diag.path());
-    // Decoding a value as a Currency runs the Currency codec.
+    // Decoding a value as a Currency runs the Currency codec, the rule iso.
     try testing.expectError(error.Haus, f.decode("Currency", "Eur", &cs, &diag));
-    try testing.expectEqual(errors.Code.@"codec-rejected", diag.code);
+    try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
     try testing.expectEqualStrings("$", diag.path());
 }
 
@@ -793,6 +799,12 @@ test "a codec's rejection inside a Secret is invalid-secret, when encoding too" 
     try testing.expectEqual(errors.Code.@"invalid-secret", diag.code);
     try testing.expectEqualStrings("$.k", diag.path());
     try testing.expect(std.mem.indexOf(u8, diag.message(), "GBP") == null);
+    try testing.expectEqualStrings("", diag.typeId());
+    // A package's rule's rejection too: no type, no rule.
+    try testing.expectError(error.Haus, f.decode("T", "{ k: Money(1, Gbp) }", &cs, &diag));
+    try testing.expectEqual(errors.Code.@"invalid-secret", diag.code);
+    try testing.expectEqualStrings("", diag.typeId());
+    try testing.expectEqualStrings("", diag.ruleName());
     // A host value its codec can't write, inside a Secret: at the secret,
     // without the codec's reason (the date isn't shown).
     var df = try Fixture.init("import std/time (Date)\ntype T = { k: Secret (Array Date) }", "local");

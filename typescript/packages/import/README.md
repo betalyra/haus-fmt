@@ -91,7 +91,7 @@ same options everywhere:
 | `root` | the directory relative imports of schema files stay in (default: each schema file's directory); `"src"` lets `src/app/order.schema.haus` import `../shared/money` |
 
 A package given by its directory carries no rules: if its manifest names one
-(`rules: { "Id": "ulid" }`), the import fails with `missing-codec` unless the
+(`rules: { "Id": "ulid" }`), the import fails with `missing-rule` unless the
 library's bundle is given instead. The `npm` option is gone.
 
 Paths are relative to the project root: the directory of `tsconfig.json` for

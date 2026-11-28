@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.Map;
 import java.util.stream.Stream;
+import org.hausfmt.ErrorCode;
 import org.hausfmt.Haus;
+import org.hausfmt.HausException;
 import org.hausfmt.ext.geo.BBox;
 import org.hausfmt.ext.geo.GeoCodecs;
 import org.hausfmt.ext.geo.LatLng;
@@ -47,10 +49,19 @@ class GeoTest {
 
   @Test
   void rejectionsSayWhy() {
-    IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+    // A package's rule's rejection, rule-rejected (packages.md §6), with the type whose rule it is.
+    HausException e = assertThrows(HausException.class,
         () -> GeoCodecs.WGS84_BBOX.decode(Haus.parse("BBox(LatLng(10, 0), LatLng(-0, 1))")));
-    assertEquals("the south-west corner (latitude 10) is north of the north-east one (-0)", e.getMessage());
-    e = assertThrows(IllegalArgumentException.class, () -> GeoCodecs.WGS84.decode(Haus.parse("LatLng(0, -180.5)")));
-    assertEquals("longitude -180.5 is outside −180 to 180", e.getMessage());
+    assertEquals("the south-west corner (latitude 10) is north of the north-east one (-0)", e.reason());
+    assertEquals(ErrorCode.RULE_REJECTED, e.code());
+    assertEquals(GeoCodecs.BBOX_ID, e.type());
+    assertEquals("wgs84", e.rule());
+    e = assertThrows(HausException.class, () -> GeoCodecs.WGS84.decode(Haus.parse("LatLng(0, -180.5)")));
+    assertEquals("longitude -180.5 is outside −180 to 180", e.reason());
+    assertEquals(GeoCodecs.LATLNG_ID, e.type());
+    // A corner of a BBox: the rule of LatLng.
+    e = assertThrows(HausException.class,
+        () -> GeoCodecs.WGS84_BBOX.decode(Haus.parse("BBox(LatLng(0, -180.5), LatLng(1, 1))")));
+    assertEquals(GeoCodecs.LATLNG_ID, e.type());
   }
 }

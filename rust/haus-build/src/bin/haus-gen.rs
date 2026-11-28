@@ -22,11 +22,11 @@
 //! `--json` also generates each type's schema-based JSON reader and writer
 //! (`from_json_<name>`, `to_json_<name>`, spec §16.3).
 //!
-//! Warnings go to standard error: the schema's own, and `missing-codec` for
+//! Warnings go to standard error: the schema's own, and `missing-rule` for
 //! each type with a package rule (its manifest's `rules`, packages.md §4)
 //! that the schema reaches without a `--codec` for it. Roc still checks a
 //! rule with a package's codec (`money.Iso`); rules apart from codecs, and
-//! `missing-codec` as an error, are not done in the Roc generator yet.
+//! `missing-rule` as an error, are not done in the Roc generator yet.
 
 use haus_build::roc::RocConfig;
 use std::io::{self, Write};
@@ -106,7 +106,7 @@ fn run(args: &[String]) -> Result<(), String> {
                         eprintln!("haus-gen: warning: {}:{w}", schema.display());
                     }
                 }
-                // Not about attributes: reported also with --without-attributes (spec §13.4, `missing-codec`).
+                // Not about attributes: reported also with --without-attributes (spec §13.4, `missing-rule`).
                 missing.iter().for_each(|w| eprintln!("haus-gen: warning: {w}"));
             }
             loaded.map(|(modules, _)| modules)

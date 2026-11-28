@@ -66,10 +66,12 @@ type pkgData struct {
 // decoded, normalised and without codecs (an inner type's codec never
 // changes what it sees), the same value in a check as when decoding. It
 // returns an error for a value the rule rejects, whose message is the one
-// reason why (its code, if any, is not used): decoding reports it as
-// codec-rejected at the place of the type, encoding as cannot-encode, with
-// the rule in [haus.Error.Rule]. It is checked whatever codecs are set,
-// before the type's codec, and must not change or keep the value.
+// reason why (its code, if any, is not used): decoding and checking report
+// it as rule-rejected at the place of the type, with the type's id in
+// [haus.Error.Type], the rule's name in [haus.Error.Rule] and the reason as
+// the message; encoding as cannot-encode; inside a Secret as
+// invalid-secret. It is checked whatever codecs are set, before the type's
+// codec, and must not change or keep the value.
 type Rule func(v haus.Value) error
 
 var packageKeys atomic.Uint64
@@ -162,7 +164,7 @@ func (p Package) with() *pkgData {
 
 // ShapeOnly returns the package taken shape-only (spec/packages.md §7): its
 // types' rules are not checked, their values are checked for their shape
-// only, and missing-codec is not reported for them. It applies to the
+// only, and missing-rule is not reported for them. It applies to the
 // official packages too. It doesn't excuse a broken rules field.
 func (p Package) ShapeOnly() Package {
 	if p.p == nil {

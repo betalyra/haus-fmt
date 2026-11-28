@@ -50,7 +50,7 @@ Haus.errorJson(error)
 //   path: "$.lines[0].qty", hint: "Write the integer without a fraction or exponent.", … }
 ```
 
-Text that isn't haus is a `HausParseError`, with a line and column.
+Text that isn't haus is a `HausParseError`, with a line and column. A value a package's rule rejects is a `HausRuleRejected`, and one your codec rejects a `HausCodecRejected` (below), so `Effect.catchTags` tells them apart.
 
 ## Schema files
 
@@ -72,9 +72,9 @@ Or import them: with [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/t
 
 ## Packages and rules
 
-The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with their rules on: `Money(1, Eur)` and `LatLng(91, 0)` fail with `codec-rejected`, whatever codecs you pass. Nothing is looked for: every other package is given, as a directory (`Haus.readSources(path, { packages, folders })`, `Haus.readPackage`) or a value (`Haus.Package.make({ manifest, schema })`), with `Haus.Sources.withPackage`.
+The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with their rules on: `Money(1, Eur)` and `LatLng(91, 0)` fail with `rule-rejected`, whatever codecs you pass. Nothing is looked for: every other package is given, as a directory (`Haus.readSources(path, { packages, folders })`, `Haus.readPackage`) or a value (`Haus.Package.make({ manifest, schema })`), with `Haus.Sources.withPackage`.
 
-A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs its implementation in your program, or compiling fails with [`missing-codec`](/docs/errors#missing-codec):
+A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs its implementation in your program, or compiling fails with [`missing-rule`](/docs/errors#missing-rule):
 
 ```ts
 const acme = yield* Haus.readPackage("vendor/acme")
@@ -84,11 +84,35 @@ const checked = yield* Haus.Package.withRule(acme, "Id", (id) =>
 const { schemas } = yield* Haus.compile(Haus.Sources.withPackage(sources, checked))
 ```
 
-A rule is `@haus-fmt/haus`'s `Rule`, unchanged: `(value: unknown) => Result<void, string>`, accepting the value or rejecting it with one reason. Effect's `Result` has that shape, so a rule can return it (or `@haus-fmt/haus`'s `Result.void` and `Result.fail`), and one implementation of a rule serves both libraries. A rule is handed the value as `@haus-fmt/haus` decodes the type without codecs, not Effect's types: a `Maybe` is `{ _tag: "Some", value }` or `{ _tag: "None" }` (not an `Option`), a `Map` a `ReadonlyMap`, a `Secret` `@haus-fmt/haus`'s `Secret` (not a `Redacted`), an `Int` a `bigint`. It runs on the haus value before Effect decodes it, so before any codec, and a codec for the type or for a type inside it never changes what it sees. A value it rejects is `codec-rejected` at the type's place (inside a `Secret`, `invalid-secret`), with the reason in the message; encoding it, `cannot-encode`. [What haus checks](/docs/checks)
+A rule is `@haus-fmt/haus`'s `Rule`, unchanged: `(value: unknown) => Result<void, string>`, accepting the value or rejecting it with one reason. Effect's `Result` has that shape, so a rule can return it (or `@haus-fmt/haus`'s `Result.void` and `Result.fail`), and one implementation of a rule serves both libraries. A rule is handed the value as `@haus-fmt/haus` decodes the type without codecs, not Effect's types: a `Maybe` is `{ _tag: "Some", value }` or `{ _tag: "None" }` (not an `Option`), a `Map` a `ReadonlyMap`, a `Secret` `@haus-fmt/haus`'s `Secret` (not a `Redacted`), an `Int` a `bigint`. It runs on the haus value before Effect decodes it, so before any codec, and a codec for the type or for a type inside it never changes what it sees. A value it rejects is a `HausRuleRejected` (`rule-rejected`) at the type's place, with `type` (the type's id, `@haus-fmt/money@1#Currency`) and `rule` (`iso`), and the reason as its message; inside a `Secret` it is a `HausSchemaError` `invalid-secret`; encoding it, `cannot-encode`. [What haus checks](/docs/checks)
+
+## Codecs
+
+A codec maps a haus type onto your own type, after the schema's checks and its package's rule. Written as a typed pair, its error is yours, typed, in the error channel:
+
+```ts
+import { Data, Effect, Result } from "effect"
+
+class UnsupportedCurrency extends Data.TaggedError("UnsupportedCurrency")<{ readonly currency: string }> {}
+const shopCurrency = Haus.codec(schemas.Currency!, {
+  decode: (c) => (SHOP.has(c) ? Result.succeed(c as "EUR" | "USD") : Result.fail(new UnsupportedCurrency({ currency: c }))),
+  encode: Result.succeed,
+})
+
+Haus.decode(schemas.Order!, shopCurrency)(text).pipe(
+  // Effect<Order, HausParseError | HausSchemaError | HausLimitsError | HausRuleRejected | HausCodecRejected<UnsupportedCurrency>>
+  Effect.catchTags({
+    HausRuleRejected: (e) => …,   // e.type, e.rule: a package's rule rejected it
+    HausCodecRejected: (e) => …,  // e.type, e.cause: your UnsupportedCurrency
+  }),
+)
+```
+
+A `HausCodecRejected` is at the codec's type's place, with its `type` and your error as `cause`, from which its message comes; its JSON form has no cause. Inside a `Secret` it is a `HausSchemaError` `invalid-secret`; a failing `encode` is `cannot-encode`. A codec can also be an ordinary Effect Schema transformation of the base schema, `Haus.codec(schemas.Money!, (base) => base.pipe(Schema.decodeTo(Cents, toCents)))`: what it rejects is a `HausCodecRejected<unknown>`, Effect's issue as the cause.
 
 ## What else you need to know
 
-**Codecs** map a haus type onto your own type, an ordinary Effect Schema transformation after the schema's checks and its package's rule: `Haus.codec(schemas.Money!, (base) => base.pipe(Schema.decodeTo(Cents, toCents)))`, then `Haus.decode(schemas.Order!, cents)(text)`. The official packages' modules (`@haus-fmt/effect/money`, `/geo`, `/uuid`) export their package values and codecs for host types: `currencyAsString`, `wgs84Types`, `uuidAsString`.
+**Codecs** go with the decoder: `Haus.decode(schemas.Order!, cents)(text)`. The official packages' modules (`@haus-fmt/effect/money`, `/geo`, `/uuid`) export their package values and codecs for host types: `currencyAsString`, `wgs84Types`, `uuidAsString`.
 
 - **Lossy types, by choice.** `Haus.DecimalAsBigDecimal` gives a `BigDecimal`, `Haus.InstantAsDateTime` a `DateTime.Utc`. Encoding them back can write another value with another hash, so they are opt-in.
 - **Streams.** `Haus.decodeStream(Event)(response.body!)` is a `Stream<Event, HausError>`; `Haus.encodeStream(Event)(events)` writes one value per chunk. [Logs and streams](/docs/tours/streams)

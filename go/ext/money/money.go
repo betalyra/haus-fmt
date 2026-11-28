@@ -14,6 +14,7 @@
 package money
 
 import (
+	"errors"
 	"fmt"
 
 	haus "github.com/betalyra/haus-fmt/go"
@@ -100,6 +101,8 @@ func short(s string) string {
 	return s
 }
 
+// rejected is the codec's own error for a value it rejects: decoding reports
+// it as codec-rejected, with this error as the cause.
 func rejected(msg string) error {
-	return &haus.Error{Code: haus.CodeCodecRejected, Message: msg}
+	return errors.New(msg)
 }

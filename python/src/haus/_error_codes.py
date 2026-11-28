@@ -92,7 +92,7 @@ ErrorCode: TypeAlias = Literal[
     "duplicate-package",
     "undeclared-package",
     "package-manifest",
-    "missing-codec",
+    "missing-rule",
     "package-version",
     "package-path",
     "package-name",
@@ -113,6 +113,7 @@ ErrorCode: TypeAlias = Literal[
     "wrong-payload",
     "invalid-time",
     "invalid-secret",
+    "rule-rejected",
     "codec-rejected",
     "cannot-encode",
     "cyclic-value",
@@ -291,7 +292,7 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
             "imports",
             'Write `{ name: "@org/name", version: "1.2.0" }`, in lowercase, with a full version. Give a rule only to a type the schema defines without parameters, as `rules: { "Code": "iso" }`, with its prose in `rules/iso.md`.',
         ),
-        "missing-codec": ErrorInfo(
+        "missing-rule": ErrorInfo(
             "imports",
             "Use the library that publishes the package (its bundle carries the rule), supply the rule (`Package.withRule`), or take the package shape-only (`Package.shapeOnly`) if your program checks its values itself.",
         ),
@@ -350,9 +351,12 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "invalid-secret": ErrorInfo(
             "decoding", "Write a value of the secret's type; the value isn't shown, so check it where it comes from."
         ),
-        "codec-rejected": ErrorInfo(
+        "rule-rejected": ErrorInfo(
             "decoding",
-            "Write a value the codec accepts; the package's rule (rules/<name>.md) or the codec's documentation says which.",
+            "Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7).",
+        ),
+        "codec-rejected": ErrorInfo(
+            "decoding", "Write a value the application's codec accepts; the codec (its cause, in the error) says which."
         ),
         "cannot-encode": ErrorInfo(
             "decoding",

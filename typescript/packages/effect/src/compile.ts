@@ -13,7 +13,7 @@
  * `Sources` (read, or made from plain data with `Haus.Sources.make`) and needs
  * no service. Everything haus decides comes from `@haus-fmt/haus`: the
  * schema files, the official packages built in, the packages given, their
- * `rules` fields and `missing-codec`. This module turns the compiled schema
+ * `rules` fields and `missing-rule`. This module turns the compiled schema
  * into Effect schemas. Each package rule runs on `@haus-fmt/haus`'s decoding
  * of its type's value, without codecs, before Effect builds its types.
  */
@@ -94,7 +94,7 @@ export interface PackageData {
  *   files. A bad manifest is a HausCompileError, a rule for a type the
  *   manifest gives none a HausConfigError.
  * - `Haus.Package.shapeOnly(pkg)`: the program takes the package shape-only
- *   (packages.md §7): its rules are not checked, and `missing-codec` is not
+ *   (packages.md §7): its rules are not checked, and `missing-rule` is not
  *   reported for them. Official packages too: `Package.shapeOnly(Haus.money)`.
  * - `Haus.Package.withRule(pkg, type, rule)` (or `withRule(type, rule)(pkg)`):
  *   the program implements a rule the package's manifest names.
@@ -187,12 +187,12 @@ export interface CompiledSchema extends CompiledSchemaFile {
  * §6), so a rule sees the same value in both libraries. Built when first run.
  */
 const ruleChecks = (schema: CompiledCore): ReadonlyMap<string, RuleCheck> =>
-  new Map([...schema.rules.keys()].flatMap((id) => {
+  new Map([...schema.rules].flatMap(([id, rule]) => {
     const inst = schema.instances.get(id)
     if (inst === undefined) return []
-    let check: RuleCheck | undefined
-    const run: RuleCheck = (value, limits) => (check ??= schema.engine().ruleOf(inst) ?? (() => undefined))(value, limits)
-    return [[id, run] as const]
+    let check: RuleCheck["check"] | undefined
+    const run: RuleCheck["check"] = (value, limits) => (check ??= schema.engine().ruleOf(inst) ?? (() => undefined))(value, limits)
+    return [[id, { type: id, rule: rule.name, check: run }] as const]
   }))
 
 /**
@@ -212,7 +212,7 @@ export const fromSchema = (schema: CompiledCore): CompiledSchema => ({
  * it imports, the official packages (built in) and the packages given; then
  * the Effect schemas of its types. Fails with a HausCompileError: a schema
  * file's error at its place, `duplicate-package`, `package-manifest`,
- * `missing-codec` (a rule of a reached type the program doesn't implement:
+ * `missing-rule` (a rule of a reached type the program doesn't implement:
  * `Haus.Package.withRule`, or take the package `Haus.Package.shapeOnly`).
  * Reads nothing: it needs no service.
  */

@@ -548,7 +548,7 @@ function hRoundtrip(schema: h.Schema<unknown> | undefined, value: any): Outcome 
   try {
     decoded = h.decode(schema, value)
   } catch (e) {
-    if (e instanceof h.HausDecodeError) return { kind: "err", place: h.formatPath(e.path), code: e.code ?? "-", reason: e.message }
+    if (e instanceof h.HausDecodeError || e instanceof h.HausRuleRejectedError || e instanceof h.HausCodecRejectedError) return { kind: "err", place: h.formatPath(e.path), code: e.code ?? "-", reason: e.message }
     throw e
   }
   try {
@@ -633,29 +633,37 @@ function runAll(p: Profile, cases: readonly Case[]): Outcome[][] {
 
 // ── comparing ────────────────────────────────────────────────
 
+/**
+ * Runners whose generated code can't yet tell a package's rule from an
+ * application's codec, so a rule's rejection still comes back as
+ * `codec-rejected`: Roc, until its packages-round rework (haus-gen and
+ * extensions/<name>/roc).
+ */
+const RULES_AS_CODECS: ReadonlySet<string> = new Set(["roc"])
+
 /** Lean rejects the value by the profile's rule (the schema accepts it). */
-const byProfile = (o: Outcome) => o.kind === "err" && o.code === "codec-rejected" && o.reason.startsWith("not accepted by")
+const byProfile = (o: Outcome) => o.kind === "err" && o.code === "rule-rejected" && o.reason.startsWith("not accepted by")
 
 /**
  * What is wrong with a runner's outcome, against Lean's, or undefined. The
  * text written must be the same; error codes are compared where both give
- * one at the same place; a value the profile rejects is `codec-rejected`
+ * one at the same place; a value the profile rejects is `rule-rejected`
  * (profiles/*.md, "Encoding"), wherever the binding reports it. Reasons are
  * not compared.
  */
-function problem(lean: Outcome, o: Outcome): string | undefined {
+function problem(name: string, lean: Outcome, o: Outcome): string | undefined {
   if (lean.kind === "crash") return "lean crashed"
   if (o.kind === "crash") return "crash"
   if (lean.kind === "ok") return o.kind === "ok" ? (o.text === lean.text ? undefined : "writes another value") : "rejects"
   if (o.kind === "ok") return byProfile(lean) ? "accepts what the profile rejects" : "accepts what the schema rejects"
-  if (byProfile(lean)) return o.code === "codec-rejected" ? undefined : `rejects with ${o.code}, not codec-rejected`
+  if (byProfile(lean)) return o.code === "rule-rejected" || (o.code === "codec-rejected" && RULES_AS_CODECS.has(name)) ? undefined : `rejects with ${o.code}, not rule-rejected`
   if (lean.code !== "-" && o.code !== "-" && lean.place === o.place && lean.code !== o.code) return `code ${o.code}, Lean ${lean.code}`
   return undefined
 }
 
 /** The pattern of a case's disagreements: which runners, and how. Empty when all agree. */
 const pattern = (rs: readonly Outcome[]) =>
-  rs.slice(1).map((o, i) => [runners[i + 1]!.name, problem(rs[0]!, o)] as const).filter(([, why]) => why !== undefined).map(([n, why]) => `${n}: ${why}`).join("; ")
+  rs.slice(1).map((o, i) => [runners[i + 1]!.name, problem(runners[i + 1]!.name, rs[0]!, o)] as const).filter(([, why]) => why !== undefined).map(([n, why]) => `${n}: ${why}`).join("; ")
 
 /** The shortest text with the same pattern of disagreement, by removing ever smaller slices. */
 function shrink(p: Profile, c: Case, want: string): Case {

@@ -185,7 +185,7 @@ where
 /// rule decides on the haus value `x` encodes to, and a value it rejects is
 /// `cannot-encode`, at the place of the type; then `x` is written.
 pub fn ruled<Ru: Rule, T: Encode + ToJson + ?Sized>(x: &T, e: Encoder) -> R {
-    crate::ser::ruled::<Ru>(x.encode_with(e)?)?;
+    crate::ser::ruled::<Ru>(x.encode_with(e)?, e)?;
     x.to_json_with(e)
 }
 

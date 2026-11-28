@@ -19,7 +19,7 @@
  * Types that contain themselves are declared with `h.Recursive`.
  */
 import { quoteText, TAG, unpairedSurrogate } from "./chars.js"
-import { checkWellFormed, decodeTooDeep, encodeTooDeep, guardStack, HausDecodeError, HausEncodeError, isStackOverflow, payloadHint, START, type CasePayload, type ErrorCode, type ErrorDetails, type Path } from "./errors.js"
+import { checkWellFormed, decodeTooDeep, encodeTooDeep, causeMessage, guardStack, HausCodecRejectedError, HausDecodeError, HausEncodeError, HausRuleRejectedError, isStackOverflow, isValueDecodeError, payloadHint, START, type CasePayload, type ErrorCode, type ErrorDetails, type Path } from "./errors.js"
 import { format, stringify as stringifyValue, stringifyAt, type FormatOptions } from "./format.js"
 import { INTEGER, normalizeNumber, numberLimitIssue } from "./number.js"
 import { checkLimits, longerThan, Parser, withDefaults, type Limits as ValueLimits } from "./parser.js"
@@ -39,7 +39,7 @@ export type { Json, JsonType, Value }
 
 // ── core ─────────────────────────────────────────────────────
 
-export { errorCode, errorJson, formatPath, HausDecodeError, HausEncodeError, type ErrorCode, type ErrorJson, type Path } from "./errors.js"
+export { errorCode, errorJson, formatPath, HausCodecRejectedError, HausDecodeError, HausEncodeError, HausRuleRejectedError, isValueDecodeError, type ErrorCode, type ErrorJson, type Path } from "./errors.js"
 
 /**
  * Limits for one decode or encode call. They hold whatever the schema looks
@@ -192,6 +192,26 @@ export class At {
     const { key, ...rest } = details
     const path = key === undefined ? this.path() : [...this.path(), key]
     throw this.ctx.mode === "decode" ? new HausDecodeError(reason, path, code, rest) : new HausEncodeError(reason, path, code, rest)
+  }
+
+  /**
+   * A package's rule rejects the value here (packages.md §6): when decoding
+   * `rule-rejected`, with the type's id and the rule's name; when encoding
+   * `cannot-encode`. `reason` is the rule's.
+   */
+  ruleRejected(type: string, rule: string, reason: string): never {
+    if (this.ctx.mode !== "decode") return this.reject("cannot-encode", reason)
+    throw new HausRuleRejectedError(reason, this.path(), type, rule)
+  }
+
+  /**
+   * A codec rejects the value here (spec §13.4): when decoding
+   * `codec-rejected`, with the type's id and the value the codec failed with
+   * (`cause`), whose message is the error's; when encoding `cannot-encode`.
+   */
+  codecRejected(type: string, cause: unknown): never {
+    if (this.ctx.mode !== "decode") return this.reject("cannot-encode", causeMessage(cause))
+    throw new HausCodecRejectedError(causeMessage(cause), this.path(), type, cause)
   }
 
   /** @internal Bookkeeping for `h.Recursive`. */
@@ -490,36 +510,67 @@ export const withStandard = <A, S extends Omit<Schema<A>, "~standard">>(schema: 
 }
 
 /**
- * `schema` with a rule beyond it, as a codec adds one (spec §13.4): a value
- * that `check` rejects is an error when decoding (`codec-rejected`: the
- * schema accepted it, the rule doesn't) and when encoding (`cannot-encode`).
- * `check` returns undefined, or why it rejects the value. Accepted values are
- * written as `schema` writes them.
- *
- *   const Currency = h.refine(h.AnyTag, (c) => (typeof c === "string" && /^[A-Z]{3}$/.test(c) ? undefined : "three letters A–Z"))
+ * Options of a codec written by hand (`h.refine`, `h.transform`): the id of
+ * the type the codec is for, which its rejections carry (`codec-rejected`'s
+ * `type`, spec §17). Without one, the schema's name for what it expects
+ * (`schema.expected`).
  */
-export const refine = <A>(schema: Schema<A>, check: (value: A) => string | undefined): Schema<A> =>
+export interface CodecOptions {
+  readonly type?: string
+}
+
+/** `schema` with `check` beyond it: what `check` rejects is `reject`ed, decoding and encoding. */
+const refined = <A>(schema: Schema<A>, check: (value: A) => string | undefined, reject: (at: At, why: string) => never): Schema<A> =>
   shaped(withStandard<A, Omit<Schema<A>, "~standard">>({
     expected: schema.expected,
     json: schema.json,
     decode: (v, at) => {
       const a = schema.decode(v, at)
       const why = check(a)
-      return why === undefined ? a : at.reject("codec-rejected", why)
+      return why === undefined ? a : reject(at, why)
     },
     encode: (a, at) => {
       const why = check(a)
-      return why === undefined ? schema.encode(a, at) : at.fail(why)
+      return why === undefined ? schema.encode(a, at) : reject(at, why)
     },
   }), { kind: "refine", inner: schema, check: check as (a: never) => string | undefined })
 
-/** Runs a codec's function; what it throws (other than haus's own errors and a stack overflow) is `onError` with its message. */
-const attempt = <T>(f: () => T, onError: (why: string) => never): T => {
+/**
+ * `schema` with a check beyond it, as a codec adds one (spec §13.4): a value
+ * that `check` rejects is an error when decoding (`codec-rejected`: the
+ * schema accepted it, the codec doesn't, with `options.type` and the reason
+ * as its cause) and when encoding (`cannot-encode`). `check` returns
+ * undefined, or why it rejects the value. Accepted values are written as
+ * `schema` writes them.
+ *
+ *   const Currency = h.refine(h.AnyTag, (c) => (typeof c === "string" && /^[A-Z]{3}$/.test(c) ? undefined : "three letters A–Z"))
+ */
+export const refine = <A>(schema: Schema<A>, check: (value: A) => string | undefined, options: CodecOptions = {}): Schema<A> =>
+  refined(schema, check, (at, why) => at.codecRejected(options.type ?? schema.expected, why))
+
+/**
+ * @internal `schema` with a package's rule (packages.md §6): a value `check`
+ * rejects is `rule-rejected` with the type's id and the rule's name, and
+ * `cannot-encode` when encoding.
+ */
+export const ruleChecked = <A>(schema: Schema<A>, type: string, rule: string, check: (value: A) => string | undefined): Schema<A> =>
+  refined(schema, check, (at, why) => at.ruleRejected(type, rule, why))
+
+/**
+ * @internal What a codec's function throws to fail with a value of its own
+ * (a Result's failure): `h.transform` reports `cause`, not this wrapper.
+ */
+export class CodecFailure {
+  constructor(readonly cause: unknown) {}
+}
+
+/** Runs a codec's function; what it throws (other than haus's own errors and a stack overflow) is `onError` with it, unwrapped. */
+const attempt = <T>(f: () => T, onError: (cause: unknown) => never): T => {
   try {
     return f()
   } catch (e) {
-    if (e instanceof HausDecodeError || e instanceof HausEncodeError || isStackOverflow(e)) throw e
-    return onError(e instanceof Error ? e.message : String(e))
+    if (isValueDecodeError(e) || e instanceof HausEncodeError || isStackOverflow(e)) throw e
+    return onError(e instanceof CodecFailure ? e.cause : e)
   }
 }
 
@@ -528,8 +579,9 @@ const attempt = <T>(f: () => T, onError: (why: string) => never): T => {
  * `decode` turns what `schema` decoded into the host value, and `encode` turns
  * a host value back into one that `schema` encodes. Like `h.refine`, it runs
  * after `schema`, so it can reject more values, never fewer: when `decode`
- * throws, the value is `codec-rejected` at its place, with the error's
- * message; when `encode` throws, `cannot-encode`.
+ * throws, the value is `codec-rejected` at its place, with `options.type`
+ * and what was thrown as its cause (the message is the error's); when
+ * `encode` throws, `cannot-encode`.
  *
  * Decoding what `encode` gave must give the same value (decode, encode,
  * decode is the same as decode), and `decode` must not change what a value
@@ -539,15 +591,15 @@ const attempt = <T>(f: () => T, onError: (why: string) => never): T => {
  *   // A URL object; "not a url" is codec-rejected (new URL throws). Written back as its href.
  *   const Link = h.transform(h.String, (s) => new URL(s), (u) => u.href)
  */
-export const transform = <A, B>(schema: Schema<A>, decode: (value: A) => B, encode: (value: B) => A): Schema<B> =>
+export const transform = <A, B>(schema: Schema<A>, decode: (value: A) => B, encode: (value: B) => A, options: CodecOptions = {}): Schema<B> =>
   shaped(withStandard<B, Omit<Schema<B>, "~standard">>({
     expected: schema.expected,
     json: schema.json,
     decode: (v, at) => {
       const a = schema.decode(v, at)
-      return attempt(() => decode(a), (why) => at.reject("codec-rejected", why))
+      return attempt(() => decode(a), (cause) => at.codecRejected(options.type ?? schema.expected, cause))
     },
-    encode: (b, at) => schema.encode(attempt(() => encode(b), (why) => at.reject("cannot-encode", why)), at),
+    encode: (b, at) => schema.encode(attempt(() => encode(b), (cause) => at.reject("cannot-encode", causeMessage(cause))), at),
   }), { kind: "transform", inner: schema, decode: decode as (a: never) => unknown, encode: encode as (b: never) => unknown })
 
 // ── shapes, for the compiled codecs ──────────────────────────
@@ -1357,7 +1409,7 @@ const concealed = <R>(expected: string, at: At, f: () => R): R => {
   try {
     return f()
   } catch (e) {
-    if (e instanceof HausDecodeError || e instanceof HausEncodeError) at.reject("invalid-secret", `expected ${expected} (a Secret: the value is not shown)`, { expected })
+    if (isValueDecodeError(e) || e instanceof HausEncodeError) at.reject("invalid-secret", `expected ${expected} (a Secret: the value is not shown)`, { expected })
     throw e
   }
 }
@@ -1700,7 +1752,7 @@ const decodeRead = <A>(decodeIt: () => A, read: (places: JsonPlaces) => Value, s
   try {
     return decodeIt()
   } catch (e) {
-    throw e instanceof HausDecodeError ? atJsonPlace(e, read, skip) : e
+    throw isValueDecodeError(e) ? atJsonPlace(e, read, skip) : e
   }
 }
 

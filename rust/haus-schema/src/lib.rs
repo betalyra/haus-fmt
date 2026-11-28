@@ -41,8 +41,10 @@
 //!   unless asked to reveal them ([`EncodeOptions::reveal_secrets`]).
 //! - Package rules (packages.md §6, §7): the program's implementations of
 //!   the rules of the packages it uses ([`Options::rules`], [`PackageRule`]),
-//!   checked when decoding on the value the schema decoded; a schema that
-//!   reaches a rule without one is `missing-codec`, unless its package is
+//!   checked when decoding on the value the schema decoded (a value one
+//!   rejects is `rule-rejected`: [`Issue::rejection`] names the type and
+//!   the rule); a schema that
+//!   reaches a rule without one is `missing-rule`, unless its package is
 //!   taken shape-only ([`Options::shape_only`]). Each package's manifest
 //!   `rules` field is checked when it is reached.
 //! - [`Schema::check_text`] and [`Schema::check`]: every problem in a data file
@@ -205,6 +207,8 @@ impl Error {
             expected: None,
             found: None,
             hint: self.hint(),
+            type_id: None,
+            rule: None,
         };
         Some(json.write())
     }

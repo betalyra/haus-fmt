@@ -29,6 +29,7 @@ import {
   type HausError,
   type ImportEdit,
   type MissingImport,
+  type Schema,
   type SchemaFile,
   type SchemaWarning,
   type Sources,
@@ -175,8 +176,13 @@ const stamp = (file: string): string => {
 }
 const fresh = (stamps: Stamps): boolean => [...stamps].every(([file, s]) => stamp(file) === s)
 
-/** A schema compiled for the editor: its file, and the packages whose rules it doesn't check. */
+/**
+ * A schema compiled for the editor: the compiled schema (whose packages'
+ * rules a data file's check checks: the official ones, and those of packages
+ * with implementations), its file, and the packages whose rules it doesn't check.
+ */
 interface Compiled {
+  readonly schema: Schema
   readonly file: SchemaFile
   readonly unchecked: readonly UncheckedRules[]
 }
@@ -198,7 +204,7 @@ function compileSchema(text: string, path: string): Compiled {
   const sources = sourcesFor(text, path, (file) => stamps.set(file, stamp(file)))
   const result = compileForTool(sources)
   if (result._tag === "Failure") throw result.failure
-  const compiled = { file: result.success.schema.file, unchecked: result.success.unchecked }
+  const compiled = { schema: result.success.schema, file: result.success.schema.file, unchecked: result.success.unchecked }
   schemaCache.set(key, { compiled, stamps })
   return compiled
 }
@@ -207,7 +213,7 @@ function compileSchema(text: string, path: string): Compiled {
 function compileAlone(text: string): Compiled {
   const result = compileForTool(sourcesOf({ entry: "untitled.schema.haus", files: new Map([["untitled.schema.haus", text]]), id: undefined, failures: new Map(), packages: [], folders: [] }))
   if (result._tag === "Failure") throw result.failure
-  return { file: result.success.schema.file, unchecked: result.success.unchecked }
+  return { schema: result.success.schema, file: result.success.schema.file, unchecked: result.success.unchecked }
 }
 
 /** All open documents, checked again (after `haus.packages` or `haus.root` changed). */
@@ -249,21 +255,23 @@ function schemaDiagnostics(document: TextDocument): { diagnostics: Diagnostic[];
   const name = link.path.split(/[\\/]/).pop()!
   const text = schemaText(link.path)
   if (text === undefined) return unchecked(`schema file not found: ${link.path}`)
-  let file: SchemaFile
+  let schema: Schema
   try {
-    file = compileSchema(text, link.path).file
+    schema = compileSchema(text, link.path).schema
   } catch (e) {
     if (e instanceof SettingsError) return unchecked(e.message)
     if (!isHausError(e)) throw e
     return unchecked(`${name}: ${e.message}`)
   }
-  const report = checkText(file, link.type, document.getText())
+  // The packages' rules are checked as when decoding (packages.md §6): the official ones, and those the editor has.
+  const report = checkText(schema, link.type, document.getText())
   const diagnostics = report.issues.map((issue): Diagnostic => ({
     range: range(issue.start, issue.end),
     severity: issue.severity === "error" ? DiagnosticSeverity.Error : DiagnosticSeverity.Hint,
     // A deprecated field or tag the data uses is struck through, at the field or the tag (spec §14);
-    // other hints are fields and tags not in the schema (dotted, see extension.ts).
-    ...(issue.code === "deprecated" ? { code: "deprecated", tags: [DiagnosticTag.Deprecated] } : issue.severity === "hint" ? { code: "not-in-schema" } : {}),
+    // other hints are fields and tags not in the schema (dotted, see extension.ts);
+    // a package's rule's rejection names the rule (packages.md §6).
+    ...(issue.code === "deprecated" ? { code: "deprecated", tags: [DiagnosticTag.Deprecated] } : issue.severity === "hint" ? { code: "not-in-schema" } : issue.code === "rule-rejected" ? { code: "rule-rejected" } : {}),
     // A syntax error of the data (no path) is the parser's, as without a schema.
     source: issue.path === undefined ? "haus" : `haus (${name})`,
     message: issue.message,
@@ -314,7 +322,7 @@ const warningDiagnostic = (document: TextDocument) => (w: SchemaWarning): Diagno
 /**
  * At each import of a package whose rules the editor has no implementation
  * of (not an official package: those are built in), a hint with the code
- * `missing-codec` (packages.md §7, "Tools").
+ * `missing-rule` (packages.md §7, "Tools").
  */
 const uncheckedDiagnostics = (document: TextDocument, unchecked: readonly UncheckedRules[]): Diagnostic[] => {
   if (unchecked.length === 0) return []
@@ -327,7 +335,7 @@ const uncheckedDiagnostics = (document: TextDocument, unchecked: readonly Unchec
       range: { start: document.positionAt(imp.pos), end: document.positionAt(imp.end) },
       severity: DiagnosticSeverity.Hint,
       source: "haus",
-      code: "missing-codec",
+      code: "missing-rule",
       message: `the rules of ${name} (${rules}) are not checked here`,
     }]
   })

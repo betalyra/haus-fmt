@@ -1,15 +1,17 @@
 //! The Rust runner of the profile fuzzer (fuzz/README.md, "Profiles"):
 //! `profile_runner FILE` reads lines `TYPE HEX` (a value's haus text as
 //! hex-encoded UTF-8), decodes the value with the codec of the official
-//! profile for the type, as generated code runs a codec (`haus::de::codec`):
-//! `haus_money::Iso` for `Money`, `haus_money::IsoCurrency` for `Currency`,
-//! `haus_geo::Wgs84` for `LatLng`, `haus_geo::Wgs84BBox` for `BBox`,
-//! `haus_uuid::Rfc9562` for `Uuid`. It
+//! package for the type, as generated code runs a codec (`haus::de::codec`),
+//! after the type's rule (packages.md §6): `haus_money::Iso` for `Money`,
+//! `haus_money::IsoCurrency` for `Currency` (an alias in Rust, whose rule
+//! `haus::de::codec_ruled` checks), `haus_geo::Wgs84` for `LatLng`,
+//! `haus_geo::Wgs84BBox` for `BBox`, `haus_uuid::Rfc9562` for `Uuid`. It
 //! encodes the result and prints one line each: `ok <canonical form>` or
 //! `err <place> <code> <reason>`, the place as `$[1]` and the code of spec
-//! §17 (`-` for none).
+//! §17 (`-` for none): a value the rule rejects is `rule-rejected`, as the
+//! Lean reference's `--rule-batch` prints.
 
-use haus::{Codec, Encode};
+use haus::{Codec, DecodeError, Decoder, Encode, Value};
 use std::io::{BufWriter, Write};
 use std::{env, fs};
 
@@ -22,9 +24,9 @@ fn one_line(s: &str) -> String {
     s.replace(['\n', '\r'], " ")
 }
 
-/// Decode with the codec `C`, encode what it decoded.
-fn run<C: Codec>(v: &haus::Value) -> String {
-    match haus::de::codec::<C>(v, haus::Decoder::default()) {
+/// Decode with `decode`, through the codec `C`, and encode what it decoded.
+fn run<C: Codec>(v: &Value, decode: fn(&Value, Decoder) -> Result<C::Target, DecodeError>) -> String {
+    match decode(v, Decoder::default()) {
         Ok(x) => match C::encode(&x).encode() {
             Ok(encoded) => format!("ok {}", haus::canonical(&encoded)),
             Err(e) => format!("crash encoding failed: {}", one_line(&e.to_string())),
@@ -40,11 +42,13 @@ fn line(text: &str) -> String {
         _ => return "err $ - not a single value".into(),
     };
     match ty {
-        "Money" => run::<haus_money::Iso>(&value),
-        "Currency" => run::<haus_money::IsoCurrency>(&value),
-        "LatLng" => run::<haus_geo::Wgs84>(&value),
-        "BBox" => run::<haus_geo::Wgs84BBox>(&value),
-        "Uuid" => run::<haus_uuid::Rfc9562>(&value),
+        "Money" => run::<haus_money::Iso>(&value, haus::de::codec::<haus_money::Iso>),
+        "Currency" => {
+            run::<haus_money::IsoCurrency>(&value, haus::de::codec_ruled::<haus_money::IsoCurrency, haus_money::rules::Iso>)
+        }
+        "LatLng" => run::<haus_geo::Wgs84>(&value, haus::de::codec::<haus_geo::Wgs84>),
+        "BBox" => run::<haus_geo::Wgs84BBox>(&value, haus::de::codec::<haus_geo::Wgs84BBox>),
+        "Uuid" => run::<haus_uuid::Rfc9562>(&value, haus::de::codec::<haus_uuid::Rfc9562>),
         _ => format!("crash no type {ty}"),
     }
 }

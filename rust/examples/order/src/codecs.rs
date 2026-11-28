@@ -6,6 +6,7 @@
 use haus::{AnyTag, Codec, Decimal, Tag, time};
 use haus_geo::LatLng;
 use haus_money::Money;
+use std::convert::Infallible;
 
 /// Integer cents, as payment APIs want them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,7 @@ impl Codec for Cents {
     const ID: &'static str = Money::ID;
     type Base = Money;
     type Target = Amount;
+    type Error = String;
 
     fn decode(Money(amount, currency): Money) -> Result<Amount, String> {
         let cents = amount.scaled(2).ok_or_else(|| format!("{} has more than 2 decimal places", amount.as_str()))?;
@@ -44,8 +46,9 @@ impl Codec for GeoJson {
     const ID: &'static str = LatLng::ID;
     type Base = LatLng;
     type Target = [f64; 2];
+    type Error = Infallible;
 
-    fn decode(LatLng(lat, lng): LatLng) -> Result<[f64; 2], String> {
+    fn decode(LatLng(lat, lng): LatLng) -> Result<[f64; 2], Infallible> {
         Ok([lng, lat])
     }
 
@@ -61,10 +64,12 @@ impl Codec for JiffDate {
     const ID: &'static str = time::Date::ID;
     type Base = time::Date;
     type Target = jiff::civil::Date;
+    // The error comes back as the codec-rejected error's cause (its source).
+    type Error = jiff::Error;
 
-    fn decode(date: time::Date) -> Result<jiff::civil::Date, String> {
+    fn decode(date: time::Date) -> Result<jiff::civil::Date, jiff::Error> {
         // std/time's checks already ran: this can't fail for a valid Date.
-        date.as_str().parse().map_err(|e: jiff::Error| e.to_string())
+        date.as_str().parse()
     }
 
     fn encode(date: &jiff::civil::Date) -> time::Date {

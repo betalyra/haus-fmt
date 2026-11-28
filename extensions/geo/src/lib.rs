@@ -10,11 +10,14 @@
 //! (its manifest's `rules`, profiles/wgs84.md). The generated code checks it
 //! on every value of the types the schema decodes, before any codec,
 //! whatever codecs an application sets ([`rules::Wgs84`],
-//! [`rules::Wgs84BBox`], packages.md §6).
+//! [`rules::Wgs84BBox`], packages.md §6). A value it rejects is
+//! `rule-rejected`, with the type's id and the rule's name.
 //!
 //! ```
-//! let e = haus::from_str::<haus_geo::LatLng>("LatLng(91, 0)").unwrap_err();
-//! assert_eq!(e.code(), Some(haus::ErrorCode::CodecRejected));
+//! let Err(haus::Error::Decode(e)) = haus::from_str::<haus_geo::LatLng>("LatLng(91, 0)") else { panic!() };
+//! assert_eq!(e.code, haus::ErrorCode::RuleRejected);
+//! let rejection = e.rejection().unwrap();
+//! assert_eq!((rejection.type_id(), rejection.rule()), ("@haus-fmt/geo@1#LatLng", Some("wgs84")));
 //! ```
 //!
 //! **The codecs** choose Rust types (spec §13.4), which an application

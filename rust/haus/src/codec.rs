@@ -10,14 +10,56 @@
 //!     const ID: &'static str = Date::ID;
 //!     type Base = Date;
 //!     type Target = (u16, u8, u8);
-//!     fn decode(d: Date) -> Result<Self::Target, String> {
+//!     type Error = std::num::ParseIntError;
+//!     fn decode(d: Date) -> Result<Self::Target, Self::Error> {
 //!         let p: Vec<&str> = d.as_str().split('-').collect();
-//!         Ok((p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap()))
+//!         Ok((p[0].parse()?, p[1].parse()?, p[2].parse()?))
 //!     }
 //!     fn encode(&(y, m, d): &Self::Target) -> Date {
 //!         Date::new(format!("{y:04}-{m:02}-{d:02}")).unwrap()
 //!     }
 //! }
+//! ```
+//!
+//! A value the codec rejects is `codec-rejected` (spec §13.4), with the
+//! type's id and the codec's own error, its cause: the error's
+//! [`source`](std::error::Error::source), to downcast. A codec that has no
+//! error type of its own rejects with a `String`.
+//!
+//! ```
+//! use haus::{Codec, Coded, ErrorCode, time::Date};
+//! use std::error::Error;
+//!
+//! #[derive(Debug)]
+//! pub struct Before2000(Date);
+//! impl std::fmt::Display for Before2000 {
+//!     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+//!         write!(f, "{} is before 2000", self.0.as_str())
+//!     }
+//! }
+//! impl Error for Before2000 {}
+//!
+//! /// std/time#Date, from 2000 on.
+//! pub struct Recent;
+//! impl Codec for Recent {
+//!     const ID: &'static str = Date::ID;
+//!     type Base = Date;
+//!     type Target = Date;
+//!     type Error = Before2000;
+//!     fn decode(d: Date) -> Result<Date, Before2000> {
+//!         if d.as_str() < "2000" { Err(Before2000(d)) } else { Ok(d) }
+//!     }
+//!     fn encode(d: &Date) -> Date {
+//!         d.clone()
+//!     }
+//! }
+//!
+//! let Err(haus::Error::Decode(e)) = haus::from_str::<Coded<Recent>>(r#"Date("1999-12-31")"#) else { panic!() };
+//! assert_eq!(e.code, ErrorCode::CodecRejected);
+//! assert_eq!(e.rejection().map(|r| r.type_id()), Some(Date::ID));
+//! assert_eq!(e.to_string(), "1999-12-31 is before 2000");
+//! let Before2000(day) = e.source().and_then(|c| c.downcast_ref::<Before2000>()).unwrap();
+//! assert_eq!(day.as_str(), "1999-12-31");
 //! ```
 //!
 //! haus-fmt-build replaces every use of the type `ID` with `Target`, and checks
@@ -37,6 +79,7 @@
 //! #     const ID: &'static str = Date::ID;
 //! #     type Base = Date;
 //! #     type Target = (u16, u8, u8);
+//! #     type Error = String;
 //! #     fn decode(d: Date) -> Result<Self::Target, String> {
 //! #         let p: Vec<&str> = d.as_str().split('-').collect();
 //! #         Ok((p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap()))
@@ -58,7 +101,15 @@ pub trait Codec {
     type Base: Decode + Encode;
     /// The type the application gets.
     type Target;
-    /// Runs after the base type has decoded: may reject more values, never fewer.
+    /// What [`Codec::decode`] rejects a value with: an error type of the
+    /// application's, or just its message, a `String` (or `&'static str`).
+    /// The `codec-rejected` error keeps it as its cause (spec §13.4): its
+    /// [`source`](std::error::Error::source), to downcast to this type
+    /// (a `String` comes back as an error whose message it is).
+    type Error: Into<Box<dyn std::error::Error + Send + Sync>>;
+    /// Runs after the base type has decoded: may reject more values, never
+    /// fewer. A value it rejects is `codec-rejected`, at the place of the
+    /// type, with the type's id and the error ([`crate::DecodeError::rejection`]).
     ///
     /// `base` is the value as the schema decoded it, never what the codecs of
     /// its parts made of them (spec §13.4 leaves this to the binding): a
@@ -67,7 +118,7 @@ pub trait Codec {
     /// before any codec of the type runs. Generated code runs the parts'
     /// codecs first (from the inside out), and the first that rejects gives
     /// the error.
-    fn decode(base: Self::Base) -> Result<Self::Target, String>;
+    fn decode(base: Self::Base) -> Result<Self::Target, Self::Error>;
     /// Back to the base type: encoding what was decoded gives an equal value.
     fn encode(value: &Self::Target) -> Self::Base;
 }

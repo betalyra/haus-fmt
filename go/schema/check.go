@@ -63,15 +63,17 @@ type Issue struct {
 	// Fix is a concrete fix for this case, better than the catalogue's for
 	// the code, or "".
 	Fix string
-	// Rule is the package's rule that rejected the value (codec-rejected);
-	// nil when no rule was involved.
-	Rule *haus.RuleRef
+	// Type and Rule are, for rule-rejected, the id of the type whose
+	// package's rule rejected the value and the rule's name, as in
+	// [haus.Error]; "" for every other code. A check runs no codecs.
+	Type, Rule string
 }
 
 // Err returns the issue as an *haus.Error, whose JSON form is that of spec
 // §17.
 func (i Issue) Err() *haus.Error {
-	return &haus.Error{Code: i.Code, Message: i.Message, Path: i.Path, Line: i.Line, Column: i.Column, Hint: i.Fix, Rule: i.Rule}
+	return &haus.Error{Code: i.Code, Message: i.Message, Path: i.Path, Line: i.Line, Column: i.Column, Hint: i.Fix,
+		Type: i.Type, Rule: i.Rule}
 }
 
 // String returns "line:column: path: message [code]", leaving out the parts
@@ -325,20 +327,18 @@ func (c *checker) add(is Issue) {
 }
 
 func (c *checker) report(sev Severity, code haus.ErrorCode, msg, fix string, sp span) {
-	c.reportRule(sev, code, msg, fix, sp, nil)
+	c.add(c.issue(sev, code, msg, fix, sp))
 }
 
-// reportRule reports an issue that the package's rule rule, if not nil, is
-// the cause of.
-func (c *checker) reportRule(sev Severity, code haus.ErrorCode, msg, fix string, sp span, rule *haus.RuleRef) {
+func (c *checker) issue(sev Severity, code haus.ErrorCode, msg, fix string, sp span) Issue {
 	if !c.located {
 		sp = span{}
 	}
 	if sp.end <= sp.start && sp != (span{}) {
 		sp.end = sp.start + 1
 	}
-	c.add(Issue{Severity: sev, Code: code, Message: msg, Path: pathString(c.w.path),
-		Offset: sp.start, End: sp.end, Fix: fix, Rule: rule})
+	return Issue{Severity: sev, Code: code, Message: msg, Path: pathString(c.w.path),
+		Offset: sp.start, End: sp.end, Fix: fix}
 }
 
 func (c *checker) errorAt(code haus.ErrorCode, msg string, l *loc) {
@@ -449,9 +449,9 @@ func (c *checker) rules(v haus.Value, t *typ, l *loc, before int) {
 			continue
 		}
 		if err := x.inst.rule(decoded); err != nil {
-			c.reportRule(SeverityError, haus.CodeCodecRejected,
-				fmt.Sprintf("%s is rejected by its package's rule: %s", x.inst.id, messageOf(err)), "", spanOf(l),
-				&haus.RuleRef{TypeID: x.inst.id, Name: x.inst.ruleName})
+			is := c.issue(SeverityError, haus.CodeRuleRejected, messageOf(err), "", spanOf(l))
+			is.Type, is.Rule = x.inst.id, x.inst.ruleName
+			c.add(is)
 			return
 		}
 	}

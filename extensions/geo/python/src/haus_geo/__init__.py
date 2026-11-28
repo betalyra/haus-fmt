@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from haus.schema import CodecGroup, Tagged
+from haus.schema import CodecGroup, RuleRejected, Tagged
 
 __all__ = ["BBOX", "LAT_LNG", "PACKAGE", "Wgs84BBox", "Wgs84LatLng", "bbox_problem", "lat_lng_problem", "wgs84"]
 
@@ -82,7 +82,7 @@ class Wgs84LatLng:
 
     def decode(self, value: object, /) -> object:
         if (why := lat_lng_problem(value)) is not None:
-            raise ValueError(why)
+            raise RuleRejected(LAT_LNG, "wgs84", why)
         return value
 
     encode = decode
@@ -93,7 +93,10 @@ class Wgs84BBox:
 
     def decode(self, value: object, /) -> object:
         if (why := bbox_problem(value)) is not None:
-            raise ValueError(why)
+            # A corner's problem is the rule of LatLng's (packages.md §6).
+            corners = _args(value, "BBox") or ()
+            corner = any(lat_lng_problem(c) is not None for c in corners)
+            raise RuleRejected(LAT_LNG if corner else BBOX, "wgs84", why)
         return value
 
     encode = decode

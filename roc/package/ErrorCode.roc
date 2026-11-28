@@ -321,9 +321,9 @@ ErrorCode := [].{
 	package_manifest : Str
 	package_manifest = "package-manifest"
 
-	## `missing-codec` (imports): The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package. Reported at (informative): Nowhere: it is about the program's rules, reported once per type id. From a tool: the import of the package, as a hint.
-	missing_codec : Str
-	missing_codec = "missing-codec"
+	## `missing-rule` (imports): The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package. Reported at (informative): Nowhere: it is about the program's rules, reported once per type id. From a tool: the import of the package, as a hint.
+	missing_rule : Str
+	missing_rule = "missing-rule"
 
 	## `package-version` (imports): A package's `package.haus` has another version than the package manager gives the package (the `version` of its `package.json`, its Cargo version). A check implementations SHOULD make (packages.md §4), also for a package given explicitly by its directory that has a `package.json` next to its manifest. A subdirectory of a folder of packages with such a version is skipped instead, like one with a broken manifest, and named when an import isn't found; a `package.json` beside a package given by its directory that can't be read is ignored, by every implementation. Reported at (informative): The import that reaches the package; the message names both versions.
 	package_version : Str
@@ -405,7 +405,11 @@ ErrorCode := [].{
 	invalid_secret : Str
 	invalid_secret = "invalid-secret"
 
-	## `codec-rejected` (decoding): A value its type's schema accepts and a codec or a package's rule rejects (§13.4, packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. At the place of the codec's or the rule's type. Reported at: The place of the codec's or the rule's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret.
+	## `rule-rejected` (decoding): A value its type's schema accepts and a package's rule rejects (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`) and the rule (`rule`); its message is the rule's reason. A rule rejects the same value whatever codecs the application sets. Reported at: The place of the type whose rule rejects: `$[1]`, the currency, for `Money(1, US)`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type or rule.
+	rule_rejected : Str
+	rule_rejected = "rule-rejected"
+
+	## `codec-rejected` (decoding): A value its type's schema (and its package's rule, if it has one) accepts and the application's codec for the type rejects (§13.4). The error names the type id the codec is set for (`type`) and keeps the value the codec failed with (`cause`), from which its message comes. A package's rule's rejection is `rule-rejected`, never this. Reported at: The place of the codec's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
 	codec_rejected : Str
 	codec_rejected = "codec-rejected"
 
@@ -495,7 +499,7 @@ ErrorCode := [].{
 
 	## Every code, in the catalogue's order.
 	all : List(Str)
-	all = ["invalid-utf8", "version-directive", "expected-value", "missing-comma", "payload-newline", "unexpected-closer", "unclosed-bracket", "null-literal", "boolean-literal", "bare-identifier", "expected-key", "uppercase-key", "block-string-key", "missing-colon", "duplicate-key", "empty-payload", "invalid-number", "unterminated-string", "string-line-break", "control-character", "bidi-control", "invalid-escape", "invalid-unicode-escape", "block-string-opening", "block-string-closing", "block-string-indent", "unterminated-block-string", "unterminated-bytes", "bytes-not-hex", "bytes-odd-digits", "lone-carriage-return", "unterminated-comment", "stray-slash", "nesting-too-deep", "number-too-long", "exponent-too-large", "string-too-long", "key-too-long", "tag-too-long", "value-too-long", "unsupported-depth", "not-one-value", "stream-truncated", "schema-syntax", "unknown-type", "wrong-arity", "duplicate-type", "redefine-prelude", "unknown-parameter", "invalid-parameter", "underscore-type", "duplicate-field", "duplicate-tag", "closed-empty-variant", "invalid-spread", "spread-cycle", "row-parameter", "misplaced-stream", "unguarded-recursion", "growing-recursion", "type-too-deep", "attribute-arguments", "attribute-twice", "attribute-space", "attribute-on-spread", "unknown-module", "unknown-import", "duplicate-import", "import-unavailable", "import-not-found", "import-outside-root", "import-version", "import-cycle", "duplicate-package", "undeclared-package", "package-manifest", "missing-codec", "package-version", "package-path", "package-name", "package-crate", "package-install-script", "package-files", "profile-vectors", "package-wrapper", "codec-unreachable", "file-too-large", "too-many-files", "type-mismatch", "not-an-integer", "out-of-range", "missing-field", "unknown-field", "unknown-tag", "wrong-payload", "invalid-time", "invalid-secret", "codec-rejected", "cannot-encode", "cyclic-value", "value-changed", "step-budget", "too-many-nodes", "json-syntax", "unpaired-surrogate", "haus-json-form", "haus-json-version", "haus-json-number", "haus-json-bytes", "invalid-tag", "invalid-base64", "missing-member", "unexpected-member", "no-json-form", "unknown-attribute", "deprecated", "unlisted-field", "unlisted-tag", "unused-codec"]
+	all = ["invalid-utf8", "version-directive", "expected-value", "missing-comma", "payload-newline", "unexpected-closer", "unclosed-bracket", "null-literal", "boolean-literal", "bare-identifier", "expected-key", "uppercase-key", "block-string-key", "missing-colon", "duplicate-key", "empty-payload", "invalid-number", "unterminated-string", "string-line-break", "control-character", "bidi-control", "invalid-escape", "invalid-unicode-escape", "block-string-opening", "block-string-closing", "block-string-indent", "unterminated-block-string", "unterminated-bytes", "bytes-not-hex", "bytes-odd-digits", "lone-carriage-return", "unterminated-comment", "stray-slash", "nesting-too-deep", "number-too-long", "exponent-too-large", "string-too-long", "key-too-long", "tag-too-long", "value-too-long", "unsupported-depth", "not-one-value", "stream-truncated", "schema-syntax", "unknown-type", "wrong-arity", "duplicate-type", "redefine-prelude", "unknown-parameter", "invalid-parameter", "underscore-type", "duplicate-field", "duplicate-tag", "closed-empty-variant", "invalid-spread", "spread-cycle", "row-parameter", "misplaced-stream", "unguarded-recursion", "growing-recursion", "type-too-deep", "attribute-arguments", "attribute-twice", "attribute-space", "attribute-on-spread", "unknown-module", "unknown-import", "duplicate-import", "import-unavailable", "import-not-found", "import-outside-root", "import-version", "import-cycle", "duplicate-package", "undeclared-package", "package-manifest", "missing-rule", "package-version", "package-path", "package-name", "package-crate", "package-install-script", "package-files", "profile-vectors", "package-wrapper", "codec-unreachable", "file-too-large", "too-many-files", "type-mismatch", "not-an-integer", "out-of-range", "missing-field", "unknown-field", "unknown-tag", "wrong-payload", "invalid-time", "invalid-secret", "rule-rejected", "codec-rejected", "cannot-encode", "cyclic-value", "value-changed", "step-budget", "too-many-nodes", "json-syntax", "unpaired-surrogate", "haus-json-form", "haus-json-version", "haus-json-number", "haus-json-bytes", "invalid-tag", "invalid-base64", "missing-member", "unexpected-member", "no-json-form", "unknown-attribute", "deprecated", "unlisted-field", "unlisted-tag", "unused-codec"]
 
 	## The catalogue's fix for a code, which errors report as their hint:
 	## `ErrorCode.hint("missing-comma")` is "Add a comma between the two values.".
@@ -578,7 +582,7 @@ ErrorCode := [].{
 		"duplicate-package" => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`."
 		"undeclared-package" => "Give the package to the build."
 		"package-manifest" => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version. Give a rule only to a type the schema defines without parameters, as `rules: { \"Code\": \"iso\" }`, with its prose in `rules/iso.md`."
-		"missing-codec" => "Use the library that publishes the package (its bundle carries the rule), supply the rule (`Package.withRule`), or take the package shape-only (`Package.shapeOnly`) if your program checks its values itself."
+		"missing-rule" => "Use the library that publishes the package (its bundle carries the rule), supply the rule (`Package.withRule`), or take the package shape-only (`Package.shapeOnly`) if your program checks its values itself."
 		"package-version" => "Release both with the same version: change them together."
 		"package-path" => "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."
 		"package-name" => "Publish the package under its manifest's name: make the `name` of `package.json` the same."
@@ -599,7 +603,8 @@ ErrorCode := [].{
 		"wrong-payload" => "Write the payload the schema gives the tag: none, one record, or its positional arguments; the message says which."
 		"invalid-time" => "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type."
 		"invalid-secret" => "Write a value of the secret's type; the value isn't shown, so check it where it comes from."
-		"codec-rejected" => "Write a value the codec accepts; the package's rule (rules/<name>.md) or the codec's documentation says which."
+		"rule-rejected" => "Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7)."
+		"codec-rejected" => "Write a value the application's codec accepts; the codec (its cause, in the error) says which."
 		"cannot-encode" => "Pass a value of the host type the binding documents for the type. For a secret, encode with `revealSecrets` if the program means to write it."
 		"cyclic-value" => "Break the cycle before encoding."
 		"value-changed" => "Don't change a value after it is built: build a new one from its parts."
@@ -705,7 +710,7 @@ ErrorCode := [].{
 		"duplicate-package" => "imports"
 		"undeclared-package" => "imports"
 		"package-manifest" => "imports"
-		"missing-codec" => "imports"
+		"missing-rule" => "imports"
 		"package-version" => "imports"
 		"package-path" => "imports"
 		"package-name" => "imports"
@@ -726,6 +731,7 @@ ErrorCode := [].{
 		"wrong-payload" => "decoding"
 		"invalid-time" => "decoding"
 		"invalid-secret" => "decoding"
+		"rule-rejected" => "decoding"
 		"codec-rejected" => "decoding"
 		"cannot-encode" => "decoding"
 		"cyclic-value" => "decoding"

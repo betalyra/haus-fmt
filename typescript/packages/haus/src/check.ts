@@ -14,7 +14,8 @@
  * is reported as one error at the secret, with its type and not its value.
  */
 import { deprecationNote, type Case, type Field, type Instance, type RecordType, type SchemaFile, type StdType, type Type, type VariantType } from "./schema-file.js"
-import { checkWellFormed, formatPath, HausDecodeError, HausSyntaxError, payloadHint, type CasePayload, type ErrorCode } from "./errors.js"
+import { checkWellFormed, formatPath, HausSyntaxError, isValueDecodeError, payloadHint, type CasePayload, type ErrorCode } from "./errors.js"
+import { checkRules, officialCheckRules, Schema, type CheckRules } from "./compile.js"
 import { Parser, withDefaults, type Limits } from "./parser.js"
 import { toFloat } from "./float.js"
 import { checkStdTime } from "./std-time.js"
@@ -27,6 +28,10 @@ export interface CheckIssue {
   readonly message: string
   /** A concrete fix, where the checker knows one (`wrong-payload`: what the tag's case takes); otherwise the catalogue's fix for the code applies. */
   readonly hint?: string
+  /** `rule-rejected`: the id of the type whose package's rule rejected the value (packages.md §6). */
+  readonly type?: string
+  /** `rule-rejected`: the name of the rule that rejected the value. */
+  readonly rule?: string
   /** The place of a problem with the data (spec §15): `$.items[2].price`. None for a syntax or limit error of the text. */
   readonly path?: string
   /** For a syntax or limit error of the text (`checkText`): its line and column (spec §8). */
@@ -163,15 +168,27 @@ export interface CheckOptions {
    */
   readonly first?: boolean
   /**
-   * The packages' rules to check (packages.md §6), as a compiled schema has
-   * them (`checkRules(schema)`): for a named type, a check of the value at
-   * its place, decoded without codecs as decoding does, or undefined when the
-   * type has no rule. A value of the right shape that a rule rejects is
-   * `codec-rejected` at the type's place, inside a `Secret` `invalid-secret`
-   * at the secret, as when decoding. Without it, no rule is checked.
+   * The packages' rules to check (packages.md §6), on by default: those of
+   * the compiled schema checked with (`checkRules(schema)`: every package's
+   * rule the program has, none of a package taken shape-only), or for a
+   * schema file alone the official packages' (built in). For a named type,
+   * its rule's name and a check of the value at its place, decoded without
+   * codecs as decoding does, or undefined when the type has no rule. A value
+   * of the right shape that a rule rejects is `rule-rejected` at the type's
+   * place, with the type's id and the rule's name, inside a `Secret`
+   * `invalid-secret` at the secret, as when decoding.
    */
-  readonly rules?: (inst: Instance) => ((value: Value) => string | undefined) | undefined
+  readonly rules?: CheckRules
 }
+
+/** What `checkData` and `checkText` check with: a compiled schema (its rules checked), or a schema file alone (the official packages' rules checked). */
+export type CheckSchema = SchemaFile | Schema<unknown, unknown>
+
+/** The schema file of `schema`, and the rules to check: those given, else its own. */
+const checkedWith = <O extends CheckOptions>(schema: CheckSchema, options: O): { readonly file: SchemaFile; readonly options: O } =>
+  Schema.is(schema)
+    ? { file: schema.file, options: options.rules === undefined ? { ...options, rules: checkRules(schema) } : options }
+    : { file: schema, options: options.rules === undefined ? { ...options, rules: officialCheckRules(schema) } : options }
 
 /** What a check found: the issues, as a set (their order is not specified, spec §14), and whether it stopped at MAX_ERRORS with more to check. */
 export interface CheckReport {
@@ -182,11 +199,13 @@ export interface CheckReport {
 
 /**
  * Check parsed values (with locations, see `parseWithLocations`) against
- * type `typeName` of a schema file. A Stream type checks every value; any
- * other type expects exactly one. To check a text (a stream item by item,
- * with its syntax error), use `checkText`.
+ * type `typeName` of a compiled schema (`Schema.compile`) or a schema file,
+ * its packages' rules included (packages.md §6). A Stream type checks every
+ * value; any other type expects exactly one. To check a text (a stream item
+ * by item, with its syntax error), use `checkText`.
  */
-export function checkData(file: SchemaFile, typeName: string, values: readonly Value[], options: CheckOptions = {}): CheckIssue[] {
+export function checkData(schema: CheckSchema, typeName: string, values: readonly Value[], checkOptions: CheckOptions = {}): CheckIssue[] {
+  const { file, options } = checkedWith(schema, checkOptions)
   const walk = walker(file, typeName, options)
   if (walk === undefined) return rootIssues(file, typeName)
   walk.document(values)
@@ -199,9 +218,11 @@ export function checkData(file: SchemaFile, typeName: string, values: readonly V
  * item, each item parsed then checked, so a syntax or limit error ends the
  * check after the errors of the items before it; any other type is parsed
  * whole first, and a syntax error is its only issue. A syntax or limit
- * error is an issue with its `line` and `column` and no `path`.
+ * error is an issue with its `line` and `column` and no `path`. The
+ * packages' rules are checked as `checkData` checks them.
  */
-export function checkText(file: SchemaFile, typeName: string, text: string, options: CheckOptions & { readonly limits?: Partial<Limits> } = {}): CheckReport {
+export function checkText(schema: CheckSchema, typeName: string, text: string, checkOptions: CheckOptions & { readonly limits?: Partial<Limits> } = {}): CheckReport {
+  const { file, options } = checkedWith(schema, checkOptions)
   const walk = walker(file, typeName, options)
   if (walk === undefined) return { issues: rootIssues(file, typeName), stopped: false }
   const parser = new Parser(text, undefined, withDefaults(options.limits ?? {}), true)
@@ -309,7 +330,8 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
   /**
    * A value whose shape is right, checked by the packages' rules of the named
    * types it is (an alias's target too), the innermost first: the first
-   * rejection is `codec-rejected` at its place (packages.md §6).
+   * rejection is `rule-rejected` at its place, with the type's id and the
+   * rule's name (packages.md §6); inside a `Secret`, `invalid-secret`.
    */
   const rules = (v: Value, instances: readonly Instance[]): void => {
     for (const inst of instances) {
@@ -317,12 +339,17 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
       if (rule === undefined) continue
       let why: string | undefined
       try {
-        why = rule(v)
+        why = rule.check(v)
       } catch (e) {
-        if (e instanceof HausDecodeError) return // not of the shape: reported already
+        if (isValueDecodeError(e)) return // not of the shape: reported already
         throw e
       }
-      if (why !== undefined) return report("error", "codec-rejected", why, ...at(v))
+      if (why === undefined) continue
+      // Inside a Secret, replaced by `invalid-secret` at the secret (below).
+      if (halt()) return
+      errors++
+      const [start, end] = at(v)
+      return void issues.push({ severity: "error", code: "rule-rejected", message: why, type: rule.type, rule: rule.rule, path: formatPath(path), start, end: Math.max(end, start + 1) })
     }
   }
 

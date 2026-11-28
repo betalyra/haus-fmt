@@ -46,7 +46,8 @@ final class Vectors {
    *   <li>{@code Accept}: {@code value} (haus text of {@code type}) is accepted, and encoding what
    *       the codec decoded writes exactly {@code output}, or {@code value} when there is none;
    *   <li>{@code Reject}: {@code value} is valid for the schema of {@code type}, and the codec
-   *       rejects it with {@code codec-rejected}, at the value; with {@code looser: ["T", …]},
+   *       rejects it with {@code rule-rejected}, at the value, naming the rule {@code profile}
+   *       and a type of the package; with {@code looser: ["T", …]},
    *       also with a codec for each type {@code T} that accepts every value of its schema.
    * </ul>
    */
@@ -81,10 +82,10 @@ final class Vectors {
             // With the type's own codec, at the value; with all of them, a codec of a part may
             // reject it first, at the part.
             HausException e = assertThrows(HausException.class, () -> ty.decode(parsed, own));
-            assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
+            assertRuleRejected(extension, profile, e);
             assertTrue(e.path() == null || e.path().equals("$"), e.getMessage());
             e = assertThrows(HausException.class, () -> ty.decode(parsed, DecodeOptions.DEFAULT.withCodecs(all)));
-            assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
+            assertRuleRejected(extension, profile, e);
             // With looser codecs of the application's for the types named, the type's codec still
             // rejects it: a profile's rule is checked on the values the schema decoded (spec §13.4).
             if (r.containsKey("looser")) {
@@ -95,7 +96,7 @@ final class Vectors {
               }
               DecodeOptions looser = DecodeOptions.DEFAULT.withCodecs(Codecs.of(loose));
               e = assertThrows(HausException.class, () -> ty.decode(parsed, looser));
-              assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
+              assertRuleRejected(extension, profile, e);
               assertTrue(e.path() == null || e.path().equals("$"), e.getMessage());
             }
             break;
@@ -104,6 +105,16 @@ final class Vectors {
         }
       });
     });
+  }
+
+  /**
+   * {@code e} is {@code rule-rejected} (packages.md §6), by the vectors' rule, for a type of the
+   * extension's package.
+   */
+  private static void assertRuleRejected(String extension, String rule, HausException e) {
+    assertEquals(ErrorCode.RULE_REJECTED, e.code(), e.getMessage());
+    assertEquals(rule, e.rule(), e.getMessage());
+    assertTrue(e.type() != null && e.type().startsWith("@haus-fmt/" + extension + "@1#"), e.getMessage());
   }
 
   /** Decodes with the type and its codec, encodes the host value back, and writes it on its line. */

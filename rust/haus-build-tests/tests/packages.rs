@@ -27,6 +27,7 @@ impl Codec for Cents {
     const ID: &'static str = haus_test_money::Money::ID;
     type Base = haus_test_money::Money;
     type Target = (i128, String);
+    type Error = String;
 
     fn decode(money: Self::Base) -> Result<(i128, String), String> {
         let cents = money.amount.scaled(2).ok_or("more than 2 decimal places")?;

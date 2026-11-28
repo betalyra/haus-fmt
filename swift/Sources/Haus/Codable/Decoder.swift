@@ -131,9 +131,12 @@ final class SchemaDecoder: Place, Decoder, SingleValueDecodingContainer {
 
     // ── codecs and errors ───────────────────────────────────────
 
-    /// A codec's rejection of the value (spec §13.4).
+    /// A codec's rejection of the value (spec §13.4): `codec-rejected`, with
+    /// the codec's type id and its error as the cause, or `invalid-secret`
+    /// inside a secret, with neither.
     func rejection(_ id: String, _ error: any Error) -> HausError {
-        place.fail(.codecRejected, "\(id) rejects the value: \(error)")
+        let failure = place.fail(.codecRejected, "\(id) rejects the value: \(error)")
+        return failure.code == .codecRejected ? failure.rejected(type: id, underlying: error) : failure
     }
 
     /// An error of a conformance, as a ``HausError`` at this value.

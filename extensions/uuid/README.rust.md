@@ -23,7 +23,7 @@ The schema gives the shape; the package's rule, `rfc9562` for `Uuid`, says
 which values are valid. The crate carries the rule
 (`haus_uuid::rules::Rfc9562`), and the generated code checks it wherever a
 `Uuid` is decoded or encoded, before any codec: an uppercase UUID is rejected
-(`codec-rejected`) with or without the codec. The codec is optional and
+(`rule-rejected`) with or without the codec. The codec is optional and
 gives you a Rust type for the values the rule accepts:
 
 ```rust

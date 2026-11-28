@@ -73,6 +73,7 @@ impl Codec for Rfc9562 {
     const ID: &'static str = Uuid::ID;
     type Base = Uuid;
     type Target = UuidText;
+    type Error = String;
 
     fn decode(uuid: Uuid) -> Result<UuidText, String> {
         uuid.try_into()

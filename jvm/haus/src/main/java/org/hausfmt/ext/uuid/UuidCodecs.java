@@ -57,10 +57,10 @@ public final class UuidCodecs {
 
   private static String decodeText(Value v) {
     if (!(v instanceof Value.Variant x) || !x.tag().equals("Uuid") || x.size() != 1) {
-      throw new IllegalArgumentException("expected Uuid(text)");
+      throw HausException.ruleRejected(UUID_ID, "rfc9562", "expected Uuid(text)");
     }
     if (!(x.get(0) instanceof Value.Text t) || !isValid(t.value())) {
-      throw new IllegalArgumentException(REJECTED);
+      throw HausException.ruleRejected(UUID_ID, "rfc9562", REJECTED);
     }
     return t.value();
   }

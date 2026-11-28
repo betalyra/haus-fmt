@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "@effect/vitest"
-import { BigDecimal, Effect, Exit, Schema, SchemaIssue, SchemaTransformation } from "effect"
+import { BigDecimal, Data, Effect, Exit, Result, Schema, SchemaIssue, SchemaTransformation } from "effect"
 import { geo } from "../src/geo.js"
 import * as Haus from "../src/index.js"
 import { money } from "../src/money.js"
@@ -99,8 +99,14 @@ describe("codecs", () => {
 
   it("codecs add rules; the schema's rules and the packages' stay", () => {
     // The rule iso of @haus-fmt/money is on by default (packages.md §6), whatever the codecs.
-    expect(Effect.runSync(Effect.flip(Haus.decode(Order)(text.replace("EUR", "Eur"))))).toMatchObject({ code: "codec-rejected", place: "$.total[1]" })
+    expect(Effect.runSync(Effect.flip(Haus.decode(Order)(text.replace("EUR", "Eur"))))).toMatchObject({
+      _tag: "HausRuleRejected", code: "rule-rejected", place: "$.total[1]", path: ["total", "values", 1], type: "@haus-fmt/money@1#Currency", rule: "iso",
+    })
     expect(Exit.isFailure(Effect.runSyncExit(Haus.decode(Order, cents)(text.replace("EUR", "Eur"))))).toBe(true)
+    // A codec's own rejection: codec-rejected, with the codec's type id, at its type's place.
+    expect(Effect.runSync(Effect.flip(Haus.decode(OrderShapeOnly, iso)(text.replace("EUR", "Eur"))))).toMatchObject({
+      _tag: "HausCodecRejected", code: "codec-rejected", place: "$.total[1]", type: "@haus-fmt/money@1#Currency",
+    })
     // Shape-only, the codec's own check is what rejects it.
     expect(Exit.isSuccess(Effect.runSyncExit(Haus.decode(OrderShapeOnly)(text.replace("EUR", "Eur"))))).toBe(true)
     expect(Exit.isFailure(Effect.runSyncExit(Haus.decode(OrderShapeOnly, iso)(text.replace("EUR", "Eur"))))).toBe(true)
@@ -184,5 +190,68 @@ describe("codecs", () => {
     expect(Haus.idOf(Haus.Date)).toBe("std/time#Date")
     expect(Haus.idOf(Order)).toBe("app/order#Order")
     expect(() => Haus.codec(Schema.String, (b) => b)).toThrow("named type")
+  })
+})
+
+describe("a codec as a typed pair: its error, typed, in the error channel (D15)", () => {
+  class UnsupportedCurrency extends Data.TaggedError("UnsupportedCurrency")<{ readonly currency: string }> {}
+  const SHOP = new Set(["EUR", "USD"])
+  const shopCurrency = Haus.codec(CurrencySchema, {
+    decode: (c) => (typeof c === "string" && SHOP.has(c) ? Result.succeed(c as "EUR" | "USD") : Result.fail(new UnsupportedCurrency({ currency: typeof c === "string" ? c : c.tag }))),
+    encode: Result.succeed,
+  })
+  const secret = compileText(`import @haus-fmt/money (Currency)\ntype Root = { c: Secret Currency }`).schemas.Root as unknown as Haus.Named<Schema.Codec<{ readonly c: unknown }>, "app#Root", never, "app#Root" | "@haus-fmt/money@1#Currency">
+
+  it("decodes to the host type; the error channel has the codec's error next to the rule's", () => {
+    const decode = Haus.decode(Order, shopCurrency)
+    expectTypeOf(decode).returns.toEqualTypeOf<Effect.Effect<Order<{ readonly "@haus-fmt/money@1#Currency": "EUR" | "USD" }>, Haus.HausParseError | Haus.DecodeError<[typeof shopCurrency]>>>()
+    expectTypeOf<Haus.DecodeError<[typeof shopCurrency]>>().toEqualTypeOf<Haus.HausSchemaError | Haus.HausLimitsError | Haus.HausRuleRejected | Haus.HausCodecRejected<UnsupportedCurrency>>()
+    expect(Effect.runSync(decode(text)).total.values[1]).toBe("EUR")
+  })
+
+  it("a codec's rejection: HausCodecRejected with the type's id and the application's error as its cause; catchTags tells it from a rule's", () => {
+    const e = Effect.runSync(Effect.flip(Haus.decode(Order, shopCurrency)(text.replace("EUR", "CHF"))))
+    if (!(e instanceof Haus.HausCodecRejected)) throw new Error(`expected a HausCodecRejected, got ${String(e)}`)
+    expectTypeOf(e.cause).toEqualTypeOf<UnsupportedCurrency>()
+    expect(e).toMatchObject({ _tag: "HausCodecRejected", code: "codec-rejected", type: "@haus-fmt/money@1#Currency", place: "$.total[1]" })
+    expect(e.cause).toBeInstanceOf(UnsupportedCurrency)
+    expect(e.cause.currency).toBe("CHF")
+    // The JSON form has the type and no cause (spec §17).
+    expect(Haus.errorJson(e)).toEqual({ code: "codec-rejected", message: e.message, path: "$.total[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
+    const told = (input: string) =>
+      Effect.runSync(Haus.decode(Order, shopCurrency)(input).pipe(
+        Effect.as("ok"),
+        Effect.catchTags({
+          HausRuleRejected: (r) => Effect.succeed(`rule ${r.rule} of ${r.type}`),
+          HausCodecRejected: (c) => Effect.succeed(`codec: ${c.cause.currency}`),
+          HausSchemaError: (s) => Effect.succeed(`schema ${s.code}`),
+          HausParseError: (p) => Effect.succeed(`parse ${p.code}`),
+          HausLimitsError: (l) => Effect.succeed(`limits ${l.code}`),
+        }),
+      ))
+    expect(told(text.replace("EUR", "CHF"))).toBe("codec: CHF")
+    expect(told(text.replace("EUR", "Chf"))).toBe("rule iso of @haus-fmt/money@1#Currency")
+    expect(told(text.replace("EUR", "1"))).toBe("schema type-mismatch")
+  })
+
+  it("inside a Secret either is invalid-secret, with nothing of the value; encoding, cannot-encode", () => {
+    for (const value of ["CHF", "Chf"]) {
+      const e = Effect.runSync(Effect.flip(Haus.decode(secret, shopCurrency)(`{ c: ${value} }`)))
+      expect(e).toMatchObject({ _tag: "HausSchemaError", code: "invalid-secret", place: "$.c" })
+      expect(e.message).not.toContain(value)
+      expect(e).not.toHaveProperty("rule")
+    }
+    const strict = Haus.codec(CurrencySchema, {
+      decode: Result.succeed,
+      encode: (c) => (typeof c === "string" && SHOP.has(c) ? Result.succeed(c) : Result.fail(new UnsupportedCurrency({ currency: String(c) }))),
+    })
+    const v = Effect.runSync(Haus.decode(Order, strict)(text))
+    expect(Effect.runSync(Effect.flip(Haus.encode(Order, strict)({ ...v, total: { ...v.total, values: ["1", "CHF"] } })))).toMatchObject({ _tag: "HausSchemaError", code: "cannot-encode" })
+  })
+
+  it("today's form, built from the base schema, keeps an untyped cause", () => {
+    const e = Effect.runSync(Effect.flip(Haus.decode(OrderShapeOnly, iso)(text.replace("EUR", "Eur"))))
+    expectTypeOf<Extract<typeof e, { readonly _tag: "HausCodecRejected" }>>().toEqualTypeOf<Haus.HausCodecRejected<unknown>>()
+    expect(e).toMatchObject({ _tag: "HausCodecRejected", type: "@haus-fmt/money@1#Currency" })
   })
 })

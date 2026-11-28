@@ -113,6 +113,7 @@ impl Codec for Wgs84 {
     const ID: &'static str = LatLng::ID;
     type Base = LatLng;
     type Target = Point;
+    type Error = String;
 
     fn decode(point: LatLng) -> Result<Point, String> {
         point.try_into()
@@ -132,6 +133,7 @@ impl Codec for Wgs84BBox {
     const ID: &'static str = BBox::ID;
     type Base = BBox;
     type Target = Bounds;
+    type Error = String;
 
     fn decode(bbox: BBox) -> Result<Bounds, String> {
         bbox.try_into()

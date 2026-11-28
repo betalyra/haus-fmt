@@ -351,7 +351,7 @@ func TestPackageSuite(t *testing.T) {
 
 // TestPackageRulesSuite runs packages/rules.haus (spec/packages.md §3, §4,
 // §6, §7): the built-in official packages, the manifest's rules field and
-// missing-codec, with the case's shapeOnly and withRule.
+// missing-rule, with the case's shapeOnly and withRule.
 func TestPackageRulesSuite(t *testing.T) {
 	cases := packageCases(t, "rules.haus")
 	for _, c := range cases {

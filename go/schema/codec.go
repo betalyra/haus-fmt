@@ -20,8 +20,10 @@ type Codec interface {
 	// std/time#Instant, @haus-fmt/money@1#Money.
 	TypeID() string
 	// Decode turns a value the type's schema decoded into the host value,
-	// or rejects it. An *haus.Error keeps its code; any other error is
-	// codec-rejected.
+	// or rejects it with an error of the application's own: decoding
+	// reports codec-rejected, with the type's id in [haus.Error.Type] and
+	// that error as its [haus.Error.Cause] (errors.As and errors.Is reach
+	// it), and the cause's message as its own.
 	Decode(v haus.Value) (any, error)
 	// Encode turns a host value back into a value of the type.
 	Encode(x any) (haus.Value, error)
@@ -84,16 +86,20 @@ func (w *walker) applyCodec(codec Codec, v haus.Value, changed bool) (haus.Value
 		return nil, false, errTwoPasses
 	}
 	if _, err := codec.Decode(v); err != nil {
-		code := codeOf(err)
-		switch {
-		case w.encoding:
-			code = haus.CodeCannotEncode // spec §13.4, codecs.rules.encode-rejected
-		case code == "":
-			code = haus.CodeCodecRejected
+		if w.encoding { // spec §13.4, codecs.rules.encode-rejected
+			return nil, false, w.fail(haus.CodeCannotEncode, "%s rejects the value: %s", codec.TypeID(), messageOf(err))
 		}
-		return nil, false, w.fail(code, "%s rejects the value: %s", codec.TypeID(), messageOf(err))
+		return nil, false, codecRejected(codec, err, pathString(w.path))
 	}
 	return v, changed, nil
+}
+
+// codecRejected is the error for a value the application's codec rejected
+// with err (spec §13.4): codec-rejected at path, with the codec's type id,
+// and err as its cause, whose message the error's is.
+func codecRejected(codec Codec, err error, path string) *haus.Error {
+	return &haus.Error{Code: haus.CodeCodecRejected, Message: messageOf(err), Path: path,
+		Type: codec.TypeID(), Cause: err}
 }
 
 // ID returns the type's id (spec §13.3): @haus-fmt/money@1#Money, or
@@ -147,11 +153,7 @@ func decodeHost[T any](t Type, decode func() (Decoded, error)) (T, error) {
 	}
 	x, err := codec.Decode(out.Reveal())
 	if err != nil {
-		code := codeOf(err)
-		if code == "" {
-			code = haus.CodeCodecRejected
-		}
-		return zero, &haus.Error{Code: code, Message: fmt.Sprintf("%s rejects the value: %s", codec.TypeID(), messageOf(err)), Path: "$"}
+		return zero, codecRejected(codec, err, "$")
 	}
 	host, ok := x.(T)
 	if !ok {

@@ -175,7 +175,7 @@ impl RocConfig {
         self.modules_and_warnings(schema, module, id).map(|(modules, _)| modules)
     }
 
-    /// [`RocConfig::modules`], and the `missing-codec` warnings: one for each
+    /// [`RocConfig::modules`], and the `missing-rule` warnings: one for each
     /// type with a package rule (packages.md §4, `@haus-fmt/money@1#Currency`)
     /// that the schema reaches and that has no codec. Roc applies a package's
     /// rule with the codecs its Roc package ships (`money.Iso`), which a
@@ -197,7 +197,7 @@ impl RocConfig {
         let loaded = Schema::load_with(schema, &options)?;
         let units = graph::units(&loaded, self.without_attributes, &codec_ids(&self.codecs))?;
         let modules = generate_units(&loaded, &units, module, &given, &self.codecs, self.json)?;
-        Ok((modules, missing_codecs(&loaded, &codec_ids(&self.codecs))))
+        Ok((modules, missing_rules(&loaded, &codec_ids(&self.codecs))))
     }
 
     /// The module for an application's schema file, named `module`, with id
@@ -323,15 +323,15 @@ fn codec_ids(codecs: &[(String, String)]) -> Vec<&str> {
     codecs.iter().map(|(id, _)| id.as_str()).collect()
 }
 
-/// The `missing-codec` warnings of a Roc build: each type with a package
+/// The `missing-rule` warnings of a Roc build: each type with a package
 /// rule that `schema` reaches and that none of `codecs` is for, at no place.
-fn missing_codecs(schema: &Schema, codecs: &[&str]) -> Vec<Warning> {
+fn missing_rules(schema: &Schema, codecs: &[&str]) -> Vec<Warning> {
     let missing = schema.reached_rules().into_iter().filter(|(id, _, _)| !codecs.contains(&id.as_str()));
     let warning = |(id, rule, _): (String, String, bool)| {
         let reason = format!(
             "{id} has the rule {rule}, but no codec is set for it: its values are checked for their shape only"
         );
-        Error::new(Code::MissingCodec, reason)
+        Error::new(Code::MissingRule, reason)
     };
     missing.map(warning).collect()
 }

@@ -1,5 +1,7 @@
 use crate::json::escape;
+use std::error::Error as StdError;
 use std::fmt;
+use std::sync::Arc;
 
 pub use crate::error_codes::{ErrorCategory, ErrorCode};
 
@@ -48,6 +50,73 @@ struct Extra {
     expected: Option<String>,
     found: Option<String>,
     hint: Option<String>,
+    rejected: Option<Rejected>,
+}
+
+/// What a codec rejected a value with (spec §13.4): the application's own error.
+type Cause = Arc<dyn StdError + Send + Sync + 'static>;
+
+/// Who rejected a value its type's schema accepts: [`Rejection`], owned.
+#[derive(Debug, Clone)]
+enum Rejected {
+    Rule { type_id: String, rule: String },
+    Codec { type_id: String, cause: Cause },
+}
+
+/// Two codecs' rejections are the same if their types and their causes'
+/// messages are: a cause is the application's value, which needn't compare.
+impl PartialEq for Rejected {
+    fn eq(&self, other: &Rejected) -> bool {
+        match (self, other) {
+            (Rejected::Rule { type_id: a, rule: r }, Rejected::Rule { type_id: b, rule: s }) => a == b && r == s,
+            (Rejected::Codec { type_id: a, cause: c }, Rejected::Codec { type_id: b, cause: d }) => {
+                a == b && c.to_string() == d.to_string()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Rejected {}
+
+/// Who rejected a value its type's schema accepts (spec §13.4, packages.md
+/// §6): a package's rule (`rule-rejected`) or the application's codec
+/// (`codec-rejected`). [`DecodeError::rejection`] gives it.
+///
+/// ```
+/// use haus::{DecodeError, Rejection};
+///
+/// let e = DecodeError::rule_rejected("@haus-fmt/money@1#Currency", "iso", "US is no ISO 4217 currency");
+/// assert!(matches!(e.rejection(), Some(Rejection::Rule { rule: "iso", .. })));
+/// assert_eq!(e.rejection().map(|r| r.type_id()), Some("@haus-fmt/money@1#Currency"));
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub enum Rejection<'a> {
+    /// `rule-rejected`: the package's rule `rule` (`iso`) of the type `type_id`
+    /// (`@haus-fmt/money@1#Currency`) rejects the value.
+    Rule { type_id: &'a str, rule: &'a str },
+    /// `codec-rejected`: the application's codec for the type `type_id`
+    /// rejects the value, with `cause`, the error the codec failed with.
+    /// [`std::error::Error::source`] gives the cause too: downcast it to the
+    /// codec's error type.
+    Codec { type_id: &'a str, cause: &'a (dyn StdError + Send + Sync + 'static) },
+}
+
+impl<'a> Rejection<'a> {
+    /// The id of the type whose rule or codec rejected the value.
+    pub fn type_id(self) -> &'a str {
+        match self {
+            Rejection::Rule { type_id, .. } | Rejection::Codec { type_id, .. } => type_id,
+        }
+    }
+
+    /// The name of the package's rule that rejected the value; None for a codec.
+    pub fn rule(self) -> Option<&'a str> {
+        match self {
+            Rejection::Rule { rule, .. } => Some(rule),
+            Rejection::Codec { .. } => None,
+        }
+    }
 }
 
 impl Details {
@@ -67,6 +136,9 @@ impl Details {
     }
     fn hint(&self) -> Option<&str> {
         self.extra().and_then(|e| e.hint.as_deref())
+    }
+    fn rejected(&self) -> Option<&Rejected> {
+        self.extra().and_then(|e| e.rejected.as_ref())
     }
 }
 
@@ -166,6 +238,8 @@ impl SyntaxError {
             expected: self.expected(),
             found: self.found(),
             hint: self.hint(),
+            type_id: None,
+            rule: None,
         })
     }
 }
@@ -183,11 +257,16 @@ pub struct ErrorJson<'a> {
     pub expected: Option<&'a str>,
     pub found: Option<&'a str>,
     pub hint: &'a str,
+    /// The member `type`: the id of the type whose codec or package's rule
+    /// rejected the value, in `codec-rejected` and `rule-rejected`.
+    pub type_id: Option<&'a str>,
+    /// The name of the package's rule that rejected the value, in `rule-rejected`.
+    pub rule: Option<&'a str>,
 }
 
 impl ErrorJson<'_> {
     /// The JSON text, on one line:
-    /// `{"code":…,"message":…,"line":…,"column":…,"path":…,"expected":…,"found":…,"hint":…,"docs":…}`,
+    /// `{"code":…,"message":…,"line":…,"column":…,"path":…,"expected":…,"found":…,"hint":…,"type":…,"rule":…,"docs":…}`,
     /// without the members that are None. Other crates' errors (schema files,
     /// checkers) use it to give the same form.
     pub fn write(&self) -> String {
@@ -221,6 +300,12 @@ fn json_form(e: &ErrorJson) -> String {
         member("found", found, true);
     }
     member("hint", e.hint, true);
+    if let Some(type_id) = e.type_id {
+        member("type", type_id, true);
+    }
+    if let Some(rule) = e.rule {
+        member("rule", rule, true);
+    }
     member("docs", &e.code.docs(), true);
     out.push('}');
     out
@@ -283,6 +368,49 @@ impl DecodeError {
         DecodeError { code, path: Vec::new(), reason: reason.into(), details: Details::default() }
     }
 
+    /// `rule-rejected` (packages.md §6): the package's rule `rule` of the
+    /// type `type_id` rejects a value its schema accepts, for `reason`, the
+    /// error's message.
+    pub fn rule_rejected(
+        type_id: impl Into<String>,
+        rule: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> DecodeError {
+        let rejected = Rejected::Rule { type_id: type_id.into(), rule: rule.into() };
+        DecodeError::new(ErrorCode::RuleRejected, reason).rejected_by(rejected)
+    }
+
+    /// `codec-rejected` (spec §13.4): the application's codec for the type
+    /// `type_id` rejects a value its schema accepts, with `cause`, which the
+    /// error keeps ([`DecodeError::rejection`], [`std::error::Error::source`])
+    /// and whose message is the error's.
+    pub fn codec_rejected(
+        type_id: impl Into<String>,
+        cause: impl Into<Box<dyn StdError + Send + Sync>>,
+    ) -> DecodeError {
+        let cause: Cause = Arc::from(cause.into());
+        let reason = cause.to_string();
+        DecodeError::new(ErrorCode::CodecRejected, reason)
+            .rejected_by(Rejected::Codec { type_id: type_id.into(), cause })
+    }
+
+    fn rejected_by(self, rejected: Rejected) -> DecodeError {
+        DecodeError { details: self.details.with(|e| e.rejected = Some(rejected)), ..self }
+    }
+
+    /// Who rejected the value, for `rule-rejected` (a package's rule, and
+    /// which) and `codec-rejected` (the application's codec, and what it
+    /// failed with); None for every other error.
+    pub fn rejection(&self) -> Option<Rejection<'_>> {
+        match (self.code, self.details.rejected()?) {
+            (ErrorCode::RuleRejected, Rejected::Rule { type_id, rule }) => Some(Rejection::Rule { type_id, rule }),
+            (ErrorCode::CodecRejected, Rejected::Codec { type_id, cause }) => {
+                Some(Rejection::Codec { type_id, cause: cause.as_ref() })
+            }
+            _ => None,
+        }
+    }
+
     /// The same error with another code: the same problem, which is another mistake here.
     pub fn with_code(self, code: ErrorCode) -> DecodeError {
         DecodeError { code, ..self }
@@ -316,8 +444,11 @@ impl DecodeError {
         place(&self.path)
     }
 
-    /// The JSON form of spec §17: `{ code, message, path, expected?, found?, hint, docs }`.
+    /// The JSON form of spec §17: `{ code, message, path, expected?, found?,
+    /// hint, type?, rule?, docs }`. A codec's cause is no member: the message
+    /// is its.
     pub fn to_json(&self) -> String {
+        let rejection = self.rejection();
         json_form(&ErrorJson {
             code: self.code,
             message: &self.reason,
@@ -326,6 +457,8 @@ impl DecodeError {
             expected: self.expected(),
             found: self.found(),
             hint: self.hint(),
+            type_id: rejection.map(Rejection::type_id),
+            rule: rejection.and_then(Rejection::rule),
         })
     }
 }
@@ -386,7 +519,16 @@ impl fmt::Display for DecodeError {
     }
 }
 
-impl std::error::Error for DecodeError {}
+/// The source of a `codec-rejected` is its cause, the error the application's
+/// codec failed with (spec §13.4): `e.source()?.downcast_ref::<MyError>()`.
+impl StdError for DecodeError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match self.rejection()? {
+            Rejection::Codec { cause, .. } => Some(cause),
+            Rejection::Rule { .. } => None,
+        }
+    }
+}
 
 /// A Rust value that can't be encoded, with where it is: `.data[3]: number
 /// literal longer than 100 characters`, and its code (spec §17): one beyond
@@ -444,6 +586,8 @@ impl EncodeError {
             expected: self.expected(),
             found: self.found(),
             hint: self.hint(),
+            type_id: None,
+            rule: None,
         })
     }
 
@@ -512,6 +656,8 @@ impl ValueError {
             expected: None,
             found: None,
             hint: self.hint(),
+            type_id: None,
+            rule: None,
         })
     }
 }

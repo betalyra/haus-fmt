@@ -156,9 +156,9 @@ is ever looked for (no `node_modules` search): a compile has
 A package's manifest may give some of its types a rule
 (`{ name: "@acme/ids", version: "1.2.0", rules: { "Id": "ulid" } }`). Rules are
 on by default: each is checked on every value of its type that is decoded
-(`codec-rejected`) or encoded (`cannot-encode`), on the value the schema
+(`rule-rejected`) or encoded (`cannot-encode`), on the value the schema
 decoded, before any codec. A rule of a type the schema reaches needs an
-implementation, else compiling fails with `missing-codec`:
+implementation, else compiling fails with `missing-rule`:
 
 ```ts
 import { money } from "@haus-fmt/haus/money"
@@ -171,13 +171,16 @@ Package.shapeOnly(money)       // the official ones too: Money(1, Eur) passes
 A rule is a `Rule`, `(value: unknown) => Result<void, string>` (typed by a
 type's handle: `Package.withRule(acme, Id, …)`): `Result.void` accepts,
 `Result.fail(reason)` rejects with one reason, reported in the error's
-message. It is handed the value the type's schema decoded without any codec,
+message: a `HausRuleRejectedError` (`rule-rejected`), with the type's id
+(`type`: `@haus-fmt/money@1#Currency`) and the rule's name (`rule`: `iso`)
+as fields and JSON members. It is handed the value the type's schema decoded without any codec,
 whatever codecs are set for the type or the types inside it (`BBox`'s rule
 sees its corners as decoded `LatLng`s, whatever a `LatLng` codec makes of
 them). `@haus-fmt/effect` takes the same `Rule` and hands it the same value.
 The official rules are exported as `Rule`s: `currencyRule`, `latLngRule`,
-`bboxRule`, `uuidRule`. Checking only (`checkText(schema.file, type, text, {
-rules: checkRules(schema) })`) runs the same rules on the same values.
+`bboxRule`, `uuidRule`. Checking only (`checkText(schema, type, text)`)
+checks the same rules on the same values, on by default (given a schema file
+alone, the official packages' rules).
 
 A broken `rules` field (a type the schema doesn't define, one with
 parameters, a `Stream`, a rule name that isn't `[a-z][a-z0-9-]*`, its prose
@@ -200,9 +203,25 @@ const withDates = Result.flatMap(schema, Schema.withCodec(instantAsDate))
 // Schema.decode(withDates, Order)(text): every Instant is a Date, in the types too
 ```
 
-A codec runs after the type's schema and its rule: it can reject more values
-(`codec-rejected`, at the type's place), never fewer; inside a `Secret` its
-rejection is `invalid-secret`. When codecs nest (a `Currency` codec inside a
+A codec runs after the type's schema and its rule: it can reject more values,
+never fewer. What `decode` fails with is your own error, kept and typed:
+decoding fails with a `HausCodecRejectedError<E>` (`codec-rejected`, at the
+type's place), its `type` the codec's type id and its `cause` your error,
+from which the message comes (the JSON form has no cause):
+
+```ts
+class UnsupportedCurrency extends Error {}
+const shopCurrency = Codec.make(Currency, {
+  decode: (c) => (SHOP.has(c) ? Result.succeed(c) : Result.fail(new UnsupportedCurrency(`${c} is not sold here`))),
+  encode: Result.succeed,
+})
+// Schema.decode(withShop, Order)(text): Result<Order, HausError<UnsupportedCurrency>>
+// failure instanceof HausCodecRejectedError → failure.cause: UnsupportedCurrency
+```
+
+A value the package's rule rejects is the rule's (`rule-rejected`), never the
+codec's. Inside a `Secret` either rejection is `invalid-secret`; a failing
+`encode` is `cannot-encode`. When codecs nest (a `Currency` codec inside a
 `Money` one), they run inside out, and the outer codec receives the inner
 part's host value. Two codecs for one id, or one for a type that can't have
 one (a generic type, a `Stream`), are a `HausConfigError`; a codec for an id

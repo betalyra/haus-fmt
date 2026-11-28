@@ -124,7 +124,8 @@ func (s *Schema) Decode(name string, v haus.Value, opts ...ValueOption) (Decoded
 // the first error: an *haus.Error with the code and the path of the failing
 // value ($.items[2].price). An error inside a Secret is invalid-secret, at
 // the secret. The rule of a package's type is checked on the value the
-// schema decoded, and then the type's codec (codec-rejected). For a Stream
+// schema decoded (rule-rejected), and then the type's codec
+// (codec-rejected). For a Stream
 // definition, v is one value of the stream.
 func (t Type) Decode(v haus.Value, opts ...ValueOption) (Decoded, error) {
 	return t.decode(v, valueOptionsOf(opts), nil)
@@ -391,6 +392,14 @@ func (w *walker) fail(code haus.ErrorCode, format string, args ...any) error {
 	return &haus.Error{Code: code, Message: fmt.Sprintf(format, args...), Path: pathString(w.path)}
 }
 
+// ruleRejected is the error for a value the package's rule of inst rejected
+// with err (spec/packages.md §6): rule-rejected, with the type's id and the
+// rule's name, and the rule's reason as the message.
+func (w *walker) ruleRejected(inst *instance, err error) error {
+	return &haus.Error{Code: haus.CodeRuleRejected, Message: messageOf(err), Path: pathString(w.path),
+		Type: inst.id, Rule: inst.ruleName}
+}
+
 // child decodes v with t one level deeper, at the step s.
 func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 	// A scalar decoded as it is takes a shorter way, with the same counts
@@ -571,13 +580,11 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 			return nil, false, errTwoPasses // checked on the value encoded
 		}
 		if rerr := x.inst.rule(out); rerr != nil {
-			code := haus.CodeCodecRejected
 			if w.encoding {
-				code = haus.CodeCannotEncode
+				return nil, false, w.fail(haus.CodeCannotEncode, "%s is rejected by its package's rule %s: %s",
+					x.inst.id, x.inst.ruleName, messageOf(rerr))
 			}
-			e := w.fail(code, "%s is rejected by its package's rule: %s", x.inst.id, messageOf(rerr)).(*haus.Error)
-			e.Rule = &haus.RuleRef{TypeID: x.inst.id, Name: x.inst.ruleName}
-			return nil, false, e
+			return nil, false, w.ruleRejected(x.inst, rerr)
 		}
 	}
 	if len(w.codecs) == 0 {

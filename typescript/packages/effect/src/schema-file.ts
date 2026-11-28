@@ -37,7 +37,7 @@ import {
   type SchemaFile, type StdType, type Type,
 } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
-import { entries, idOf, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
+import { applyCodec, entries, idOf, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
 import { BARE_TAG, CLOSED, NESTED, NUMBER, RULE, SECRET, STRICT, VALUES, type RuleCheck } from "./convert.js"
 import { CODE, schemaErrorOf } from "./errors.js"
 
@@ -170,7 +170,7 @@ export const withCodecs = (schema: Schema.Top, codecs: ReadonlyArray<AnyCodec>):
   const source = sources.get(schema)
   if (!source) {
     const own = byId.get(idOf(schema) ?? "")
-    if (own) return own.apply(schema)
+    if (own) return applyCodec(own, schema)
     throw new Error("Haus: codecs apply to schemas of .schema.haus files (and Haus.Date & co.); this schema has no schema file")
   }
   const key = [...byId.values()].map((e) => {
@@ -198,14 +198,14 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
   /** A named type with its codec, if there is one. */
   const named = (id: string, base: Schema.Top): Schema.Top => {
     const c = byId.get(id)
-    return c ? c.apply(base) : base
+    return c ? applyCodec(c, base) : base
   }
 
   /**
    * A named type with its package's rule, if it has one: run on the haus
    * value (convert.ts), as `@haus-fmt/haus` decodes it without codecs, before
    * Effect decodes it, and on the value encoded. A value it rejects is
-   * `codec-rejected` (encoding: `cannot-encode`) with the rule's reason
+   * `rule-rejected` (encoding: `cannot-encode`) with the rule's reason, type id and name
    * (packages.md §6, spec §17).
    */
   const checked = (id: string, base: Schema.Top): Schema.Top => {

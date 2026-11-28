@@ -18,7 +18,7 @@ type Root = { id: Uuid }
 
 The schema gives the shape. The profile `rfc9562` says which values are valid
 (`profiles/rfc9562.md`). Pass its codecs when you compile and values that break the
-rule are rejected; without them you get a `missing-codec` warning.
+rule are rejected (`rule-rejected`); the official packages are built into every binding, so the rule is checked by default.
 
 ```ts
 import { compileSchemaFile } from "@haus-fmt/haus"

@@ -139,9 +139,25 @@ final class Decoder {
     try {
       codec.decode(v);
     } catch (HausException e) {
+      if (encoding && (e.code() == ErrorCode.RULE_REJECTED || e.code() == ErrorCode.CODEC_REJECTED)) {
+        // When encoding, a rejection is cannot-encode (spec §13.4, packages.md §6).
+        throw fail(ErrorCode.CANNOT_ENCODE, codec.typeId() + " can't encode the value: " + e.reason());
+      }
+      if (e.code() == ErrorCode.RULE_REJECTED) {
+        // A package's rule (packages.md §6): its type and rule, at the place of the codec's type.
+        throw e.withPath(path.toString()).withReason(e.type() + " (rule " + e.rule() + ") rejects the value: " + e.reason());
+      }
+      if (e.code() == ErrorCode.CODEC_REJECTED) {
+        throw HausException.codecRejected(path.toString(), codec.typeId(), e,
+            codec.typeId() + " rejects the value: " + e.reason());
+      }
       throw fail(e.code(), codec.typeId() + " rejects the value: " + e.reason());
     } catch (RuntimeException e) {
-      throw fail(ErrorCode.CODEC_REJECTED, codec.typeId() + " rejects the value: " + e.getMessage());
+      if (encoding) {
+        throw fail(ErrorCode.CANNOT_ENCODE, codec.typeId() + " can't encode the value: " + e.getMessage());
+      }
+      throw HausException.codecRejected(path.toString(), codec.typeId(), e,
+          codec.typeId() + " rejects the value: " + e.getMessage());
     }
   }
 

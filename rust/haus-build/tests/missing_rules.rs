@@ -1,4 +1,4 @@
-//! `missing-codec` (packages.md §7) in the generators: an application's
+//! `missing-rule` (packages.md §7) in the generators: an application's
 //! schema reaches a type whose package gives it a rule (its manifest's
 //! `rules`), and the build has no implementation of it, nor takes the
 //! package shape-only. A codec is no implementation of a rule (§6). And a
@@ -18,7 +18,7 @@ fn ids(warnings: &[haus_build::Warning]) -> Vec<String> {
     warnings
         .iter()
         .map(|w| {
-            assert_eq!(w.code(), Some(ErrorCode::MissingCodec), "{w}");
+            assert_eq!(w.code(), Some(ErrorCode::MissingRule), "{w}");
             w.reason().split(' ').next().unwrap().to_owned()
         })
         .collect()
@@ -31,7 +31,7 @@ fn a_rule_without_an_implementation_is_an_error() {
     // The money crate's documents are still profiles/iso.md, which the build leaves to `haus package check`.
     let options = Options { packages: &packages, rule_documents: false, ..Options::default() };
     let e = Schema::parse_with(text, &options).unwrap_err();
-    assert_eq!(e.code(), Some(ErrorCode::MissingCodec));
+    assert_eq!(e.code(), Some(ErrorCode::MissingRule));
     assert!(e.reason().starts_with("@haus-fmt/money@1#Currency has the rule iso"), "{e}");
     // Implemented, or the package taken shape-only.
     let rule = PackageRule { id: "@haus-fmt/money@1#Currency".into(), name: "iso".into(), check: |_| Ok(()) };

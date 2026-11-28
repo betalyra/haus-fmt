@@ -347,7 +347,7 @@ fn check_has_the_official_rules_and_notes_the_others() {
         .iter()
         .map(|d| (str_of(d, "severity"), str_of(d, "code"), str_of(d, "message")))
         .collect();
-    assert_eq!(notes, [("hint", "missing-codec", "the rules of @acme/codes (Code: iso) are not checked here")]);
+    assert_eq!(notes, [("hint", "missing-rule", "the rules of @acme/codes (Code: iso) are not checked here")]);
     // Not on the data files checked against it; the official rules are checked there.
     write("x.haus", "{ total: Money(1, EUR), at: LatLng(1, 2), code: Anything }\n");
     let (code, json) = check_json(dir.path(), &[&packages[..], &["x.haus"]].concat());
@@ -355,7 +355,16 @@ fn check_has_the_official_rules_and_notes_the_others() {
     write("x.haus", "{ total: Money(1, Bitcoin), at: LatLng(91, 2), code: Anything }\n");
     let (code, json) = check_json(dir.path(), &[&packages[..], &["x.haus"]].concat());
     let codes: Vec<String> = found(&json).into_iter().map(|(_, c, _)| c).collect();
-    assert_eq!((code, codes), (1, vec!["codec-rejected".to_owned(), "codec-rejected".to_owned()]));
+    assert_eq!((code, codes), (1, vec!["rule-rejected".to_owned(), "rule-rejected".to_owned()]));
+    // The JSON form names the type and the rule (spec §17).
+    let rejected: Vec<(&str, &str, &str)> = array(&array(&json, "files")[0], "diagnostics")
+        .iter()
+        .map(|d| (str_of(d, "path"), str_of(d, "type"), str_of(d, "rule")))
+        .collect();
+    assert_eq!(
+        rejected,
+        [("$.total[1]", "@haus-fmt/money@1#Currency", "iso"), ("$.at", "@haus-fmt/geo@1#LatLng", "wgs84")]
+    );
 }
 
 #[test]

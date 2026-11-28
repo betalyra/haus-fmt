@@ -217,7 +217,8 @@ of Effect's own decoder, also in schemas you write by hand:
 | a missing key / an unknown field of a closed record | `missing-field` / `unknown-field` |
 | std/time text that the profile rejects (`Date("2026-02-30")`) | `invalid-time` |
 | anything inside a `Schema.Redacted` (a `Secret`): the error names its type, never the value | `invalid-secret` |
-| a package's rule rejecting a value its type's schema accepts (`Money(1, Eur)`), or a check or issue annotated `Haus.CODEC_REJECTED`: a codec rejecting one (`DateTime` for a zone `Intl` doesn't know) | `codec-rejected` |
+| a package's rule rejecting a value its type's schema accepts (`Money(1, Eur)`): a `HausRuleRejected` with `type` and `rule` | `rule-rejected` |
+| a codec rejecting a value its type's schema and rule accept (`DateTime` for a zone `Intl` doesn't know): a `HausCodecRejected` with `type` and your error as `cause` | `codec-rejected` |
 | any other check or transformation that fails | `type-mismatch` |
 | encoding a value the schema can't write | `cannot-encode` |
 | more than one value where one is expected | `not-one-value` |
@@ -262,9 +263,9 @@ a library's bundle), with `Haus.Sources.withPackage`.
 
 **Rules, on by default.** A package's rules (its manifest's
 `rules: { "Currency": "iso" }`) become checks of their types, before any
-codec and whatever the codecs: `Money(1, Eur)` fails with `codec-rejected` at
+codec and whatever the codecs: `Money(1, Eur)` fails with `rule-rejected` (a `HausRuleRejected`, `type` and `rule` its fields) at
 the currency. A reached type whose rule your program doesn't implement is
-`missing-codec` when compiling; supply the rule, or take the package
+`missing-rule` when compiling; supply the rule, or take the package
 shape-only:
 
 ```ts
@@ -310,9 +311,26 @@ const cents = Haus.codec(schemas.Money!, (base) => base.pipe(Schema.decodeTo(Cen
 const order = yield* Haus.decode(schemas.Order!, cents)(text)   // order.total: Cents
 ```
 
-A value the schema accepts and the codec rejects is `codec-rejected` when the
-codec's check says so: `Schema.refine(isCents, { message: "…", ...Haus.CODEC_REJECTED })`
-(otherwise Effect's failure is `type-mismatch`).
+A value the schema accepts and the codec rejects is a `HausCodecRejected`
+(`codec-rejected`) at the codec's type's place, with its `type` and, as
+`cause`, Effect's issue. Written as a typed pair, the codec's error is your
+own, typed in the error channel:
+
+```ts
+class UnsupportedCurrency extends Data.TaggedError("UnsupportedCurrency")<{ readonly currency: string }> {}
+const shopCurrency = Haus.codec(schemas.Currency!, {
+  decode: (c) => (SHOP.has(c) ? Result.succeed(c as "EUR" | "USD") : Result.fail(new UnsupportedCurrency({ currency: c }))),
+  encode: Result.succeed,
+})
+Haus.decode(schemas.Order!, shopCurrency)(text)
+// Effect<Order, HausParseError | HausSchemaError | HausLimitsError | HausRuleRejected | HausCodecRejected<UnsupportedCurrency>>
+//   Effect.catchTags({ HausRuleRejected: (e) => … e.rule …, HausCodecRejected: (e) => … e.cause.currency … })
+```
+
+A package's rule's rejection is a `HausRuleRejected`, never a codec's.
+Inside a `Secret` either is a `HausSchemaError` `invalid-secret`; a failing
+`encode` is `cannot-encode`. The JSON form (`Haus.errorJson`) has `type`
+(and `rule`), never the cause.
 
 See the [order example](../../examples/order) for a complete one.
 

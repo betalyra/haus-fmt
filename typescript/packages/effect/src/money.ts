@@ -9,14 +9,14 @@
  *   Haus.Package.shapeOnly(money)                                             // to check currencies for their shape only
  *
  * The rule is checked whatever the codecs (a `Money(1, Eur)` fails with
- * `codec-rejected`); the codec only chooses the host type: a `Currency`,
+ * `rule-rejected`); the codec only chooses the host type: a `Currency`,
  * `string | Haus.Unknown` without it, is its tag, a `string`. It keeps the
  * value (spec §13.4).
  */
 import { CURRENCY_ID, currencyRule, money, MONEY_ID } from "@haus-fmt/haus/money"
 import { Schema } from "effect"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
-import { CODEC_REJECTED } from "./index.js"
+import { CODEC_REJECTED } from "./errors.js"
 
 export { CURRENCY_ID, currencyRule, money, MONEY_ID }
 

@@ -308,7 +308,7 @@ pub fn codec<C: Codec>(json: &Json, d: Decoder) -> R<C::Target>
 where
     C::Base: FromJson,
 {
-    C::decode(C::Base::from_json_with(json, d)?).map_err(|reason| DecodeError::new(Code::CodecRejected, reason))
+    C::decode(C::Base::from_json_with(json, d)?).map_err(crate::de::codec_rejected::<C>)
 }
 
 /// [`codec`] for a type that contains other codecs' types, which run first
@@ -328,7 +328,7 @@ where
     C::Base: FromJson,
 {
     let base = crate::de::ruled::<Ru, _>(C::Base::from_json_with(json, d)?, d)?;
-    C::decode(base).map_err(|reason| DecodeError::new(Code::CodecRejected, reason))
+    C::decode(base).map_err(crate::de::codec_rejected::<C>)
 }
 
 impl<T: FromJson> FromJson for Vec<T> {

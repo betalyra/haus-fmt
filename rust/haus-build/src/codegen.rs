@@ -178,12 +178,12 @@ fn coded_ruled(codec: &TokenStream, rule: &TokenStream) -> Rs {
 }
 
 /// `rs` with the package rule at `rule` checked on the values it decodes
-/// and encodes (packages.md §6): `codec-rejected` and `cannot-encode`.
+/// and encodes (packages.md §6): `rule-rejected` and `cannot-encode`.
 fn ruled(rs: Rs, rule: &TokenStream) -> Rs {
     let (de, en, from) = (rs.de.call(quote!(x)), rs.en.encode(quote!(x)), rs.from_json.read(quote!(x)));
     Rs {
         de: Fun::Expr(quote!(#de.and_then(|__v| ::haus::de::ruled::<#rule, _>(__v, __d)))),
-        en: Fun::Expr(quote!(#en.and_then(::haus::ser::ruled::<#rule>))),
+        en: Fun::Expr(quote!(#en.and_then(|__v| ::haus::ser::ruled::<#rule>(__v, __e)))),
         from_json: Fun::Expr(quote!(#from.and_then(|__v| ::haus::de::ruled::<#rule, _>(__v, __d)))),
         to_json: Fun::Expr(quote!(::haus::json::ser::ruled::<#rule, _>(x, __e))),
         ..rs
@@ -631,7 +631,7 @@ impl Item<'_> {
                 },
                 quote! {
                     let value: ::std::result::Result<::haus::Value, ::haus::EncodeError> = { #encode };
-                    ::haus::ser::ruled::<#rule>(value?)
+                    ::haus::ser::ruled::<#rule>(value?, __e)
                 },
                 quote! {
                     let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #from };
@@ -665,7 +665,7 @@ impl Item<'_> {
                     },
                     quote! {
                         let value: ::std::result::Result<::haus::Value, ::haus::EncodeError> = { #encode };
-                        ::haus::ser::ruled::<#rule>(value?)
+                        ::haus::ser::ruled::<#rule>(value?, __e)
                     },
                     quote! {
                         let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #from };

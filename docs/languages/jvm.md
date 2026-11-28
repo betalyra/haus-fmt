@@ -110,12 +110,12 @@ Schema schema = Schema.load(Path.of("order.schema.haus"),
 SchemaType root = schema.type("Root");
 
 Codecs codecs = Codecs.of(MoneyCodecs.ISO, GeoCodecs.WGS84);   // org.hausfmt.ext.money, org.hausfmt.ext.geo
-root.decode(Haus.parse(text), DecodeOptions.DEFAULT.withCodecs(codecs));   // Money(1, Eur): codec-rejected
-root.missingCodecs(codecs);   // missing-codec warnings for profiled types left without a codec
+root.decode(Haus.parse(text), DecodeOptions.DEFAULT.withCodecs(codecs));   // Money(1, Eur): rule-rejected
+root.missingCodecs(codecs);   // missing-rule warnings for profiled types left without a codec
 schema.unusedCodecs(codecs);  // unused-codec warnings for codecs whose id no type has
 ```
 
-`Codec.of(id, Host.class, decode, encode)` writes your own. [What haus checks](/docs/checks), [`missing-codec`](/docs/errors#missing-codec)
+`Codec.of(id, Host.class, decode, encode)` writes your own; its rejection is `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. A profile's rejection is `rule-rejected`, with `e.type()` and `e.rule()`. [What haus checks](/docs/checks), [`missing-rule`](/docs/errors#missing-rule)
 
 - **Time.** std/time values are a `String`, their exact text. `LocalDate`, `Instant`, `OffsetDateTime`, `ZoneId` and the other `java.time` types work too, keeping the meaning but not the spelling.
 - **Decimals.** `Decimal` is a `BigDecimal`, or a `Value.Number` to keep `-0` and exponents as written.

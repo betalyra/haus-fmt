@@ -133,6 +133,9 @@ enum More {
     /// The syntax or limit error of the text this issue is (spec §8): its
     /// place is its line and column, not a path, and it ended the check.
     Syntax(SyntaxError),
+    /// The package's rule that rejected the value (`rule-rejected`,
+    /// packages.md §6): the type's id and the rule's name.
+    Rule { type_id: String, rule: String },
 }
 
 impl Issue {
@@ -158,6 +161,16 @@ impl Issue {
         Issue::new(Severity::Error, code, message, vec![])
     }
 
+    /// Which package's rule rejected the value, for `rule-rejected`
+    /// (packages.md §6): the type's id and the rule's name. None for every
+    /// other issue (a schema decodes with no codecs: no `codec-rejected`).
+    pub fn rejection(&self) -> Option<haus::Rejection<'_>> {
+        match (self.code, self.more.as_deref()) {
+            (Code::RuleRejected, Some(More::Rule { type_id, rule })) => Some(haus::Rejection::Rule { type_id, rule }),
+            _ => None,
+        }
+    }
+
     /// A concrete fix: the one for this case (`Point takes 2 arguments …`),
     /// or the catalogue's for the code (spec §17).
     pub fn hint(&self) -> &str {
@@ -172,8 +185,9 @@ impl Issue {
         self.code.docs()
     }
 
-    /// The JSON form of spec §17: `{ code, message, line?, column?, path, hint, docs }`.
+    /// The JSON form of spec §17: `{ code, message, line?, column?, path, hint, type?, rule?, docs }`.
     pub fn to_json(&self) -> String {
+        let rejection = self.rejection();
         haus::ErrorJson {
             code: self.code,
             message: &self.message,
@@ -182,6 +196,8 @@ impl Issue {
             expected: None,
             found: None,
             hint: self.hint(),
+            type_id: rejection.map(haus::Rejection::type_id),
+            rule: rejection.and_then(haus::Rejection::rule),
         }
         .write()
     }
@@ -263,11 +279,14 @@ impl Schema {
             return Err(Issue::new(Severity::Error, Code::CannotEncode, message.into(), path));
         }
         // A value a rule rejects can't be encoded (packages.md §6).
-        let rejected = |mut e: Issue| {
-            if e.code == Code::CodecRejected {
-                e.code = Code::CannotEncode;
-            }
-            e
+        let rejected = |e: Issue| match e.rejection() {
+            Some(haus::Rejection::Rule { type_id, rule }) => Issue {
+                code: Code::CannotEncode,
+                message: format!("{} (the rule {rule} of {type_id})", e.message),
+                more: None,
+                ..e.clone()
+            },
+            _ => e,
         };
         self.decode_with(name, &value.clone().reveal(), &options.limits).map(Decoded::reveal).map_err(rejected)
     }
@@ -778,7 +797,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     fn report(&mut self, severity: Severity, code: Code, message: String, span: Option<Range<usize>>) {
-        self.report_fix(severity, code, message, None, span);
+        self.report_more(severity, code, message, None, span);
     }
 
     fn report_fix(
@@ -787,6 +806,17 @@ impl<'s, 'v> Walker<'s, 'v> {
         code: Code,
         message: String,
         fix: Option<String>,
+        span: Option<Range<usize>>,
+    ) {
+        self.report_more(severity, code, message, fix.map(More::Fix), span);
+    }
+
+    fn report_more(
+        &mut self,
+        severity: Severity,
+        code: Code,
+        message: String,
+        more: Option<More>,
         span: Option<Range<usize>>,
     ) {
         if severity == Severity::Hint && self.decoding() {
@@ -801,7 +831,7 @@ impl<'s, 'v> Walker<'s, 'v> {
             let span = span.filter(|_| self.located).map(|s| s.start..s.end.max(s.start + 1));
             self.issues.push(Issue {
                 span,
-                more: fix.map(|fix| Box::new(More::Fix(fix))),
+                more: more.map(Box::new),
                 ..Issue::new(severity, code, message, self.path.iter().map(Step::segment).collect())
             });
         }
@@ -951,13 +981,15 @@ impl<'s, 'v> Walker<'s, 'v> {
 
     /// The rules of the types a value was decoded as (packages.md §6),
     /// checked on the value decoded (`out`), when decoding and when only
-    /// checking alike. A value a rule rejects is `codec-rejected`, at the
-    /// place of the type.
+    /// checking alike. A value a rule rejects is `rule-rejected`, at the
+    /// place of the type, with its id and the rule's name; the message is
+    /// the rule's reason.
     fn ruled(&mut self, rules: &[&PackageRule], out: Value, loc: Loc) -> Option<Value> {
         for rule in rules {
             if let Err(reason) = (rule.check)(&out) {
-                let message = format!("{reason} (the rule {} of {})", rule.name, rule.id);
-                return self.error(Code::CodecRejected, message, loc);
+                let rejected = More::Rule { type_id: rule.id.to_string(), rule: rule.name.to_string() };
+                self.report_more(Severity::Error, Code::RuleRejected, reason, Some(rejected), span(loc));
+                return None;
             }
         }
         Some(out)

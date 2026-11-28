@@ -161,7 +161,7 @@ order = s["Order"].parse('{ id: 7, total: 44.40, status: Shipped { tracking: "DE
 s["Order"].decode(value)  # a parsed haus.Value
 s["Order"].encode(order)  # back to a haus.Value
 s["Order"].canonical(order)  # … written in canonical form: valid haus text
-s.warnings  # unknown attributes, uses of @deprecated types, cases without schema-based JSON, missing-codec
+s.warnings  # unknown attributes, uses of @deprecated types, cases without schema-based JSON, missing-rule
 ```
 
 Errors are `HausSchemaFileError` (a `HausSyntaxError`, with line and column in the schema file), `HausDecodeError` and `HausEncodeError` (`ValueError`s with `reason` and `path`): `expected Decimal, found string "3" at $.items[2].price`.
@@ -295,7 +295,7 @@ s = schema.compile_schema(
 | `DateCodec` | nothing; it rejects the year 0000, which `datetime.date` lacks |
 | `InstantCodec` | fraction digits beyond microseconds, the fraction's spelling (`.25` → `.250000`), `Z` versus `+00:00` (written `Z`); rejects the year 0000 |
 
-A codec is any object with `decode(value)` and `encode(value)` working on the default host type; raise `ValueError` to reject, which `HausDecodeError` reports with the code `codec-rejected` (inside a `Secret`, `invalid-secret` at the secret), and `HausEncodeError` with `cannot-encode` at the codec's type. Codecs for your own types use their ids (`my-app/order#Money`); a codec for a prelude or std/time type applies wherever that type occurs, in packages' types too, and a value decoded *as* a type runs its codec. A codec for a type the schema doesn't have is a `ValueError`, except in a `schema.CodecGroup`: codecs given together, such as a profile's, combined with `|`; two codecs for one id are a `ValueError` too.
+A codec is any object with `decode(value)` and `encode(value)` working on the default host type; raise `ValueError` to reject, which `HausDecodeError` reports with the code `codec-rejected`, the codec's type id as `type` and your exception as `__cause__` (inside a `Secret`, `invalid-secret` at the secret). The official packages' codecs raise `schema.RuleRejected` instead: `rule-rejected`, with the id of the type whose rule it is as `type` and the rule's name as `rule`, both members of `to_json()`, and `HausEncodeError` with `cannot-encode` at the codec's type. Codecs for your own types use their ids (`my-app/order#Money`); a codec for a prelude or std/time type applies wherever that type occurs, in packages' types too, and a value decoded *as* a type runs its codec. A codec for a type the schema doesn't have is a `ValueError`, except in a `schema.CodecGroup`: codecs given together, such as a profile's, combined with `|`; two codecs for one id are a `ValueError` too.
 
 Codecs run from the inside out: a codec for `Money` gets the `Currency` as the codec for `Currency` made it. A rule that must hold of the value the schema decoded, whatever codecs the application sets for its parts (a profile's rule), goes in an optional `check(value)` (`schema.CheckedCodec`): it gets the value decoded without any codec, and raises `ValueError` to reject it.
 
@@ -312,7 +312,7 @@ s = schema.load_schema(
 s["Order"].parse(text)  # Money(1, Eur) or LatLng(91, 0): HausDecodeError
 ```
 
-A package's rule is checked only where its codec is set. When the schema file's definitions reach a type that an official profile has a rule for (`@haus-fmt/money@1#Currency`, `@haus-fmt/geo@1#LatLng`, `@haus-fmt/geo@1#BBox`, `@haus-fmt/uuid@1#Uuid`) without a codec for it, `s.warnings` ends with a `missing-codec` warning for that id (spec §13.4), at no place (`line` 0): its values are checked for their shape only. A type reached only inside a type with a codec doesn't count (a codec for `Money` covers its `Currency`). Decoding is the same with or without the warning.
+A package's rule is checked only where its codec is set. When the schema file's definitions reach a type that an official profile has a rule for (`@haus-fmt/money@1#Currency`, `@haus-fmt/geo@1#LatLng`, `@haus-fmt/geo@1#BBox`, `@haus-fmt/uuid@1#Uuid`) without a codec for it, `s.warnings` ends with a `missing-rule` warning for that id (spec §13.4), at no place (`line` 0): its values are checked for their shape only. A type reached only inside a type with a codec doesn't count (a codec for `Money` covers its `Currency`). Decoding is the same with or without the warning.
 
 ### Schema files for tools
 

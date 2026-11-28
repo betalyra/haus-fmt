@@ -56,7 +56,7 @@ describe("plain target", async () => {
     expect([...m.schema.packages.keys()]).toEqual(["@haus-fmt/geo", "@haus-fmt/money"])
     // Their rules are on: Eur is not a currency of the rule iso.
     const decoded = Schema.decode(m.schema, m.Root, read("order.haus").replace("EUR", "Eur"))
-    expect(decoded._tag === "Failure" && decoded.failure.code).toBe("codec-rejected")
+    expect(decoded._tag === "Failure" && decoded.failure).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency", rule: "iso" })
   })
 
   it("data with a schema: decoded with it", async () => {

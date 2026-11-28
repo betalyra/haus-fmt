@@ -24,7 +24,7 @@ changed, so its proofs hold as they are):
    directory, a regular file `rules/<name>.md` for each rule; else
    `package-manifest`. A built-in package is a value: it has no files to look
    at.
-4. **`missing-codec`** (packages.md §7): every type with a rule that the
+4. **`missing-rule`** (packages.md §7): every type with a rule that the
    schema reaches (`reachedTypes`: from the definitions of the application's
    schema files, through the types their definitions name, across imports)
    must have an implementation of that rule in the program, unless the
@@ -236,7 +236,7 @@ def checkRules (tree : Tree) (files : List Path) (classes : List Class) (p : Pro
       let id := typeIdOf c ty
       -- Only a type the schema reaches counts: a rule on a type nothing decodes lets nothing through.
       if reached.contains (.pkg c.name, ty) && !p.implements c id then
-        return some ⟨.missingCodec, s!"{id} has the rule {r} ({c.owner}), and this program has no implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)"⟩
+        return some ⟨.missingRule, s!"{id} has the rule {r} ({c.owner}), and this program has no implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)"⟩
   return none
 
 /--

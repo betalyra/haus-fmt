@@ -6,7 +6,7 @@
  *
  *   import { Money } from "@haus-fmt/haus/money"
  *   Schema.decode(schema, Money)(`Money(19.90, EUR)`)   // { _tag: "Money", values: ["19.90", "EUR"] }
- *   Schema.decode(schema, Money)(`Money(19.90, Eur)`)   // Failure: codec-rejected (the rule iso)
+ *   Schema.decode(schema, Money)(`Money(19.90, Eur)`)   // Failure: rule-rejected (type @haus-fmt/money@1#Currency, rule iso)
  *
  * `money` is the package value: give `Package.shapeOnly(money)` to a compile
  * to check currencies for their shape only.

@@ -9,14 +9,14 @@
  *   Haus.Package.shapeOnly(geo)                                        // to check coordinates for their shape only
  *
  * The rule is checked whatever the codecs (`LatLng(91, 0)` fails with
- * `codec-rejected`); the codecs give the types `LatLng` and `BBox` below and
+ * `rule-rejected`); the codecs give the types `LatLng` and `BBox` below and
  * keep the value (spec §13.4): the floats as decoded, `-0` included.
  */
 import { BBOX_ID, bboxRule, geo, LATLNG_ID, latLngRule } from "@haus-fmt/haus/geo"
 import type { Rule } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
-import { CODEC_REJECTED } from "./index.js"
+import { CODEC_REJECTED } from "./errors.js"
 
 export { BBOX_ID, bboxRule, geo, LATLNG_ID, latLngRule }
 

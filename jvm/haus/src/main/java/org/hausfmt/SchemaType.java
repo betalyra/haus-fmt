@@ -46,7 +46,7 @@ public final class SchemaType {
   }
 
   /**
-   * The {@code missing-codec} warnings for decoding with this type and {@code codecs} (spec §13.4):
+   * The {@code missing-rule} warnings for decoding with this type and {@code codecs} (spec §13.4):
    * one for each type an official profile has a rule for ({@link Profiles#PROFILED_TYPES}) that the
    * type reaches without a codec, so that its values are checked for their shape only. A type
    * reached only inside a type that has a codec doesn't count: a codec for {@code Money} covers its

@@ -18,7 +18,7 @@ form, and `Npm(dir, {…})` writes `dir/package.json` with each dependency
 list as an object from the names to `"*"`.
 
 `check` compiles a case (`Haus.Packages.compile`: the built-in official
-packages, the resolver, the `rules` fields and `missing-codec`, with the
+packages, the resolver, the `rules` fields and `missing-rule`, with the
 case's `shapeOnly` and `withRule` as the program's) and compares it with
 `expect`: the packages on `Ok`; on `Err`, the code, and the message must
 contain each of `mentions` and none of `hides`. It also checks two things the

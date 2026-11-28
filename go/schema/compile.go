@@ -184,7 +184,7 @@ func WithoutAttributes() Option {
 // Compile compiles a schema from its sources and the packages it is given
 // (spec §13, §14; spec/packages.md): imports resolved, every rule of the
 // schema language checked, the rules fields of the packages it reaches
-// checked (package-manifest), and missing-codec for a type it reaches whose
+// checked (package-manifest), and missing-rule for a type it reaches whose
 // package's rule the program has no implementation of, unless the package
 // is taken shape-only. It reads no file.
 func Compile(sources Sources, opts ...Option) (*Schema, error) {

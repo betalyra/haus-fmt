@@ -1,6 +1,6 @@
 //! Package rules for tools (packages.md §7, "Tools"). A program implements
 //! the rules of the packages it uses, or takes them shape-only, and a schema
-//! that reaches a rule it has neither is `missing-codec`, an error, when it
+//! that reaches a rule it has neither is `missing-rule`, an error, when it
 //! is compiled ([`crate::Options::require_rules`]). A tool that checks data
 //! without a program behind it (`haus check`, an editor) has the official
 //! rules built in, and for any other reached rule reports a hint instead, at
@@ -17,7 +17,7 @@ pub fn unchecked_note(name: &str, rules: &str) -> String {
     format!("the rules of {name} ({rules}) are not checked here")
 }
 
-/// For tools that can't supply rules: one `missing-codec` hint per import,
+/// For tools that can't supply rules: one `missing-rule` hint per import,
 /// in the schema file `text` (the root of `schema`, compiled with
 /// `require_rules: false`), of a package with a rule the schema reaches and
 /// the tool doesn't implement, at the import (its line and column), in the
@@ -38,7 +38,7 @@ pub fn unchecked_rules(text: &str, schema: &Schema) -> Vec<Warning> {
                 import.module.rsplit_once('@').filter(|(p, _)| p.contains('/')).map_or(&*import.module, |(p, _)| p);
             let rules = unchecked.get(module)?;
             let note = unchecked_note(module, &rules.join(", "));
-            Some(Error::from(crate::syntax::error(text, import.pos, ErrorCode::MissingCodec, note)))
+            Some(Error::from(crate::syntax::error(text, import.pos, ErrorCode::MissingRule, note)))
         })
         .collect()
 }

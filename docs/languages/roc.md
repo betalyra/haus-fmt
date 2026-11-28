@@ -71,7 +71,7 @@ haus-gen roc app.schema.haus --module App --out App.roc \
   --codec "@haus-fmt/geo@1#LatLng=geo.Wgs84" --codec "@haus-fmt/geo@1#BBox=geo.Wgs84BBox"
 ```
 
-Without them, `haus-gen` prints a [`missing-codec`](/docs/errors#missing-codec) warning. [What haus checks](/docs/checks)
+Without them, `haus-gen` prints a [`missing-rule`](/docs/errors#missing-rule) warning. A profile's rejection is still `codec-rejected` in Roc, not yet [`rule-rejected`](/docs/errors#rule-rejected). [What haus checks](/docs/checks)
 
 - **No checker.** Roc decodes and stops at the first error; there is no call that lists every problem of a file. Use [`haus check`](/docs/cli) for that.
 - **Streams.** `Streaming.reader` takes chunks of bytes and gives each value as its comma arrives; it does no I/O. [Logs and streams](/docs/tours/streams)

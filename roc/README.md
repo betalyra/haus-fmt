@@ -279,7 +279,9 @@ for `Bool`, `Maybe`, `Result` and closed variants an unknown tag is
 is a record case's argument that isn't a record (`Circle(1.5)`, also for
 a record case by name, `Wrap(1)` with `Wrap Box`, at the
 variant, with the case in the message: "Circle takes one argument, a record"); anything
-inside a `Secret` is `invalid-secret`. A codec's error is `codec-rejected`.
+inside a `Secret` is `invalid-secret`. A codec's error is `codec-rejected`,
+the official profiles' codecs' too for now: the codecs `haus-gen` wires in
+look alike, so this binding doesn't report `rule-rejected` yet.
 
 `ErrorCode.roc` is partly generated from the catalogue,
 [`../spec/errors.haus`](../spec/errors.haus), by

@@ -15,7 +15,9 @@
  * rejected, and the haus text never changes. Codecs find their type by its
  * id (`@haus-fmt/money@1#Money`), the same in every language.
  */
-import type { Schema } from "effect"
+import { causeMessage } from "@haus-fmt/haus/internal"
+import { Effect, Result, Schema, SchemaIssue, SchemaTransformation } from "effect"
+import { CAUSE, CODE, CODEC_TYPE, type HausCodecRejected } from "./errors.js"
 
 // ── type-level plumbing ──────────────────────────────────────
 
@@ -60,15 +62,17 @@ export interface CodecEntry {
 /**
  * Host types for named types: `M` maps ids to the types codecs produce.
  * `Target` is the id of a single codec (checked against the schema it is
- * used with); groups have `never`.
+ * used with); groups have `never`. `E` is what the codecs' `decode`s fail
+ * with: a decoder with the codecs fails with `HausCodecRejected<E>`.
  */
-export interface Codec<M = {}, Target extends string = string> {
+export interface Codec<M = {}, Target extends string = string, E = never> {
   readonly [CodecTypeId]: ReadonlyArray<CodecEntry>
   readonly "~haus.map"?: M
   readonly "~haus.target"?: Target
+  readonly "~haus.errors"?: E
 }
 
-export type AnyCodec = Codec<any, any>
+export type AnyCodec = Codec<any, any, any>
 
 export const isCodec = (u: unknown): u is AnyCodec => typeof u === "object" && u !== null && CodecTypeId in u
 
@@ -87,33 +91,117 @@ export const idOf = (schema: Schema.Top): string | undefined => ids.get(schema)
 type IdOf<S> = S extends { readonly "~haus.id"?: infer Id } ? (NonNullable<Id> extends infer I extends string ? I : string) : string
 
 /**
- * A codec for the named type `target`: `f` builds the host type's schema
- * from the type's base schema. It must keep the encoded side (build on
- * `base`, e.g. with `Schema.decodeTo`, `Schema.check`, `Schema.brand`).
+ * A codec as a typed pair: `decode` turns the value the type's schema
+ * decoded (`A`) into the host value (`B`), or fails with an error of the
+ * application's (`E`); `encode` turns a host value back. Effect's `Result`
+ * (`Result.succeed`, `Result.fail`).
  */
-export const codec = <S extends Schema.Top, T extends Schema.Codec<any, S["Encoded"], any, any>>(
-  target: S,
-  f: (base: S) => T,
-): Codec<{ readonly [K in IdOf<S>]: T["Type"] }, IdOf<S>> => {
+export interface CodecPair<A, B, E> {
+  readonly decode: (a: A) => Result.Result<B, E>
+  readonly encode: (b: B) => Result.Result<A, unknown>
+}
+
+/**
+ * The issue of a codec's rejection: marked with the codec's type id and the
+ * application's error, which `issueError` gives back as a HausCodecRejected
+ * (at the codec's type's place).
+ */
+const rejection = (id: string, cause: unknown, message: string = causeMessage(cause)): SchemaIssue.Issue =>
+  new SchemaIssue.InvalidValue({ message, [CODE]: "codec-rejected", [CODEC_TYPE]: id, [CAUSE]: cause })
+
+/** Any host value: the codec's own `decode` makes it, nothing else checks it. */
+const host = Schema.declare((_: unknown): _ is unknown => true)
+
+/** A typed pair as a codec's schema, on the base schema: `decode`'s failure a codec's rejection, `encode`'s `cannot-encode`. */
+const fromPair = (id: string, pair: CodecPair<unknown, unknown, unknown>) => (base: Schema.Top): Schema.Top =>
+  (base as Schema.Codec<unknown>).pipe(
+    Schema.decodeTo(
+      host,
+      SchemaTransformation.transformEffect({
+        decode: (a: unknown) => {
+          const r = pair.decode(a)
+          return Result.isSuccess(r) ? Effect.succeed(r.success) : Effect.fail(rejection(id, r.failure))
+        },
+        encode: (b: unknown) => {
+          const r = pair.encode(b)
+          return Result.isSuccess(r) ? Effect.succeed(r.success) : Effect.fail(new SchemaIssue.InvalidValue({ message: causeMessage(r.failure) }))
+        },
+      }),
+    ),
+  )
+
+/**
+ * A codec built from the base schema, its rejections marked as the codec's
+ * (spec §13.4): an issue of its decoding that isn't an inner codec's
+ * already is `codec-rejected` with its type id, the issue as its cause.
+ */
+const marked = (id: string, f: (base: Schema.Top) => Schema.Top) => (base: Schema.Top): Schema.Top =>
+  f(base).pipe(
+    Schema.catchDecoding((issue) => Effect.fail(isCodecRejection(issue) ? issue : rejection(id, issue, issueMessage(issue)))),
+  )
+
+/** Whether an issue holds a codec's rejection (an inner codec's, or a typed pair's). */
+const isCodecRejection = (issue: unknown): boolean => {
+  let node = issue as { readonly issue?: unknown; readonly issues?: ReadonlyArray<unknown>; readonly annotations?: { readonly [key: string]: unknown } } | undefined
+  for (let i = 0; node && i < 1000; i++) {
+    if (typeof node.annotations?.[CODEC_TYPE] === "string") return true
+    node = (node.issue ?? node.issues?.[0]) as typeof node
+  }
+  return false
+}
+
+/** The message of an issue of a codec built from the base schema: Effect's. */
+const issueMessage = (issue: SchemaIssue.Issue): string => String(issue)
+
+/**
+ * A codec for the named type `target`, in one of two forms:
+ *
+ * - a typed pair, `{ decode, encode }` with Effect's `Result`: `decode`
+ *   receives what the type's schema decoded and fails with an error of your
+ *   own (`E`), which a decoder with the codec gives back as the `cause` of a
+ *   `HausCodecRejected<E>`, typed, in its error channel;
+ * - `f`, building the host type's schema from the type's base schema. It must
+ *   keep the encoded side (build on `base`, e.g. with `Schema.decodeTo`,
+ *   `Schema.check`, `Schema.brand`). Its rejections are `HausCodecRejected`
+ *   with Effect's issue as the cause (`unknown`).
+ *
+ *   class UnsupportedCurrency extends Data.TaggedError("UnsupportedCurrency")<{ readonly currency: string }> {}
+ *   const shopCurrency = Haus.codec(Currency, {
+ *     decode: (c) => (SHOP.has(c) ? Result.succeed(c as "EUR" | "USD") : Result.fail(new UnsupportedCurrency({ currency: c }))),
+ *     encode: Result.succeed,
+ *   })
+ */
+export function codec<S extends Schema.Top, B, E = never>(target: S, pair: CodecPair<S["Type"], B, E>): Codec<{ readonly [K in IdOf<S>]: B }, IdOf<S>, E>
+export function codec<S extends Schema.Top, T extends Schema.Codec<any, S["Encoded"], any, any>>(target: S, f: (base: S) => T): Codec<{ readonly [K in IdOf<S>]: T["Type"] }, IdOf<S>, unknown>
+export function codec(target: Schema.Top, how: ((base: Schema.Top) => Schema.Top) | CodecPair<unknown, unknown, unknown>): AnyCodec {
   const id = idOf(target)
   if (id === undefined) {
     throw new Error("Haus.codec: the target must be a named type's schema (from a .schema.haus file, or Haus.Date & co.)")
   }
-  return { [CodecTypeId]: [{ id, apply: f as unknown as (base: Schema.Top) => Schema.Top }] }
+  return { [CodecTypeId]: [{ id, apply: typeof how === "function" ? how : fromPair(id, how) }] }
 }
 
+/** A codec applied to its type's base schema, its rejections marked as the codec's (`codec-rejected`, with its type id). */
+export const applyCodec = (entry: CodecEntry, base: Schema.Top): Schema.Top => marked(entry.id, entry.apply)(base)
+
 type Merge<C extends ReadonlyArray<AnyCodec>> = C extends readonly [infer H, ...infer R extends ReadonlyArray<AnyCodec>]
-  ? (H extends Codec<infer M, any> ? M : {}) & Merge<R>
+  ? (H extends Codec<infer M, any, any> ? M : {}) & Merge<R>
   : {}
 
 /** The map of host types by id for a list of codecs. */
 export type CodecMap<C extends ReadonlyArray<AnyCodec>> = Merge<C>
 
+/** What the decoders of a list of codecs fail with (`never` for none). */
+export type CodecErrors<C extends ReadonlyArray<AnyCodec>> = C[number] extends infer K ? (K extends Codec<any, any, infer E> ? E : never) : never
+
+/** The codecs' rejections in a decoder's error channel: none without codecs that can fail. */
+export type CodecRejectedOf<C extends ReadonlyArray<AnyCodec>> = [CodecErrors<C>] extends [never] ? never : HausCodecRejected<CodecErrors<C>>
+
 /**
  * Several codecs as one (e.g. all of a library's codecs). Unlike a single
  * codec, a group may contain codecs for types a schema doesn't use.
  */
-export const codecs = <const C extends ReadonlyArray<AnyCodec>>(...members: C): Codec<CodecMap<C>, never> => ({
+export const codecs = <const C extends ReadonlyArray<AnyCodec>>(...members: C): Codec<CodecMap<C>, never, CodecErrors<C>> => ({
   [CodecTypeId]: members.flatMap((c) => c[CodecTypeId]),
 })
 
@@ -138,7 +226,7 @@ type IdsOf<S> = S extends { readonly "~haus.ids"?: infer Ids } ? (NonNullable<Id
 
 /** Each single codec must target a type the schema contains; groups may contain others. */
 export type Checked<S, C extends ReadonlyArray<AnyCodec>> = {
-  readonly [K in keyof C]: C[K] extends Codec<any, infer Target>
+  readonly [K in keyof C]: C[K] extends Codec<any, infer Target, any>
     ? [Target] extends [never] ? C[K] : Target extends IdsOf<S> ? C[K] : NotInSchema<Target>
     : C[K]
 }

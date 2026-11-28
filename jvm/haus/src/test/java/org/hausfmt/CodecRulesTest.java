@@ -77,6 +77,12 @@ class CodecRulesTest {
     HausException e = fails(() -> s.type("Root").decode(Haus.parse("{ key: CHF }"),
         DecodeOptions.DEFAULT.withCodecs(Codecs.of(rejecting(MoneyCodecs.CURRENCY_ID)))), ErrorCode.INVALID_SECRET, "$.key");
     assertFalse(e.getMessage().contains("CHF"), e.getMessage());
+    assertEquals(null, e.type(), e.getMessage());
+    // A package's rule's rejection too, with no type or rule.
+    e = fails(() -> s.type("Root").decode(Haus.parse("{ key: Chf }"),
+        DecodeOptions.DEFAULT.withCodecs(Codecs.of(MoneyCodecs.ISO_CURRENCY))), ErrorCode.INVALID_SECRET, "$.key");
+    assertEquals(null, e.type(), e.getMessage());
+    assertEquals(null, e.rule(), e.getMessage());
   }
 
   record Bill(BigDecimal total) {}

@@ -53,7 +53,8 @@ def test_vector(vector: Tagged) -> None:
     if vector.tag == "Reject":
         with pytest.raises(HausDecodeError) as e:
             coded.parse(f["value"])
-        assert e.value.code == "codec-rejected"
+        assert (e.value.code, e.value.rule) == ("rule-rejected", "wgs84")
+        assert e.value.type in (haus_geo.LAT_LNG, haus_geo.BBOX)
         return
     decoded = coded.parse(f["value"])
     encoded = coded.canonical(decoded)

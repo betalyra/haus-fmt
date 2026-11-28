@@ -20,10 +20,26 @@ public final class HausException extends RuntimeException {
   private final String path;
   private final String expected;
   private final String found;
+  private final String type;
+  private final String rule;
 
   HausException(
       ErrorCode code, String reason, int line, int column, String path, String expected, String found) {
-    super(null, null, false, false);
+    this(code, reason, line, column, path, expected, found, null, null, null);
+  }
+
+  private HausException(
+      ErrorCode code,
+      String reason,
+      int line,
+      int column,
+      String path,
+      String expected,
+      String found,
+      String type,
+      String rule,
+      Throwable cause) {
+    super(null, cause, false, false);
     this.code = code;
     this.reason = reason;
     this.line = line;
@@ -31,6 +47,8 @@ public final class HausException extends RuntimeException {
     this.path = path;
     this.expected = expected;
     this.found = found;
+    this.type = type;
+    this.rule = rule;
   }
 
   /**
@@ -41,24 +59,41 @@ public final class HausException extends RuntimeException {
     return new HausException(code, reason, 0, 0, null, null, null);
   }
 
+  /**
+   * A package's rule's rejection, {@code rule-rejected} (packages.md §6): the rule {@code rule} of
+   * the type {@code type} (its id, {@code @haus-fmt/money@1#Currency}) rejects the value, for
+   * {@code reason}. The official packages' codecs reject with it; the decoder places it at the value.
+   */
+  public static HausException ruleRejected(String type, String rule, String reason) {
+    return new HausException(ErrorCode.RULE_REJECTED, reason, 0, 0, null, null, null, type, rule, null);
+  }
+
   /** An error at a place in a value. */
   static HausException at(String path, ErrorCode code, String reason) {
     return new HausException(code, reason, 0, 0, path, null, null);
   }
 
+  /**
+   * An application's codec's rejection, {@code codec-rejected} (spec §13.4), at {@code path}: the
+   * codec of the type {@code type} failed with {@code cause}.
+   */
+  static HausException codecRejected(String path, String type, Throwable cause, String reason) {
+    return new HausException(ErrorCode.CODEC_REJECTED, reason, 0, 0, path, null, null, type, null, cause);
+  }
+
   /** The error at another place in a value. */
   HausException withPath(String newPath) {
-    return new HausException(code, reason, line, column, newPath, expected, found);
+    return new HausException(code, reason, line, column, newPath, expected, found, type, rule, getCause());
   }
 
   /** The error with another message for people. */
   HausException withReason(String newReason) {
-    return new HausException(code, newReason, line, column, path, expected, found);
+    return new HausException(code, newReason, line, column, path, expected, found, type, rule, getCause());
   }
 
   /** The error at another place in text. */
   HausException withPosition(int newLine, int newColumn) {
-    return new HausException(code, reason, newLine, newColumn, path, expected, found);
+    return new HausException(code, reason, newLine, newColumn, path, expected, found, type, rule, getCause());
   }
 
   /** The code of the mistake (spec §17). */
@@ -96,6 +131,21 @@ public final class HausException extends RuntimeException {
     return found;
   }
 
+  /**
+   * The id of the type whose codec or package's rule rejected the value, such as {@code @haus-fmt/money@1#Currency},
+   * in {@code codec-rejected} and {@code rule-rejected}; else null. In {@code codec-rejected},
+   * {@link #getCause()} is what the application's codec failed with (spec §13.4); it is no member
+   * of {@link #toJson()}.
+   */
+  public String type() {
+    return type;
+  }
+
+  /** The name of the package's rule that rejected the value ({@code iso}), in {@code rule-rejected}; else null. */
+  public String rule() {
+    return rule;
+  }
+
   /** A concrete fix: the catalogue's fix for the code. */
   public String hint() {
     return code.hint();
@@ -114,8 +164,8 @@ public final class HausException extends RuntimeException {
   }
 
   /**
-   * The error as JSON (spec §17): code, message, line, column, path, expected, found, hint and
-   * docs, leaving out members that don't apply.
+   * The error as JSON (spec §17): code, message, line, column, path, expected, found, type, rule,
+   * hint and docs, leaving out members that don't apply.
    */
   public String toJson() {
     StringBuilder b = new StringBuilder("{");
@@ -127,6 +177,8 @@ public final class HausException extends RuntimeException {
     member(b, "path", path);
     member(b, "expected", expected);
     member(b, "found", found);
+    member(b, "type", type);
+    member(b, "rule", rule);
     member(b, "hint", hint());
     member(b, "docs", code.docs());
     return b.append('}').toString();

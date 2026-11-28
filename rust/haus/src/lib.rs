@@ -73,7 +73,7 @@ pub use canonical::{hash, hash_all};
 pub use codec::{Codec, Coded, same_id};
 pub use de::{AnyTag, Bytes, Decimal, Decode, Decoder, Int, Unknown};
 pub use error::{
-    DecodeError, EncodeError, Error, ErrorCategory, ErrorCode, ErrorJson, Segment, SyntaxError, ValueError,
+    DecodeError, EncodeError, Error, ErrorCategory, ErrorCode, ErrorJson, Rejection, Segment, SyntaxError, ValueError,
 };
 pub use formatter::{FormatOptions, Style, format, has_comments};
 pub use json::{FromJson, Json, ToJson};

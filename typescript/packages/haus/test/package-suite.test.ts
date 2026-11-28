@@ -2,7 +2,7 @@
  * The package suite (test-suite/packages, spec §13.3, packages.md): file
  * trees read with `readSources` and compiled with `Schema.compile`. Runs
  * cases.haus (where packages come from, the file rules) and rules.haus (the
- * built-in official packages, the manifest's `rules` field, `missing-codec`,
+ * built-in official packages, the manifest's `rules` field, `missing-rule`,
  * `shapeOnly` and `withRule`).
  */
 import { spawnSync } from "node:child_process"

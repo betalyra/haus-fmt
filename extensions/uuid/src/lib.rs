@@ -11,10 +11,11 @@
 //! groups 8-4-4-4-12, lowercase only, any version. The generated code checks
 //! it on every value of the type the schema decodes, before any codec,
 //! whatever codecs an application sets ([`rules::Rfc9562`], packages.md §6).
+//! A value it rejects is `rule-rejected`, with the type's id and the rule's name.
 //!
 //! ```
 //! let e = haus::from_str::<haus_uuid::Uuid>(r#"Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57")"#).unwrap_err();
-//! assert_eq!(e.code(), Some(haus::ErrorCode::CodecRejected));
+//! assert_eq!(e.code(), Some(haus::ErrorCode::RuleRejected));
 //! ```
 //!
 //! **The codec** [`Rfc9562`] gives a [`UuidText`], which an application

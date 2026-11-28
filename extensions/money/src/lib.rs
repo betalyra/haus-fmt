@@ -11,14 +11,17 @@
 //! `rules`, profiles/iso.md): three letters `A`–`Z`. The generated code
 //! checks it on every value of the type the schema decodes, before any
 //! codec, whatever codecs an application sets ([`rules::Iso`], packages.md
-//! §6), so `Money(19.90, Bitcoin)` is `codec-rejected` everywhere. An
-//! application that wants another definition takes the package shape-only
+//! §6), so `Money(19.90, Bitcoin)` is `rule-rejected` everywhere, with the
+//! type's id and the rule's name. An application that wants another
+//! definition takes the package shape-only
 //! (`haus_build::Config::shape_only("@haus-fmt/money")`), or defines a type
 //! of its own.
 //!
 //! ```
-//! let e = haus::from_str::<haus_money::Money>("Money(19.90, Eur)").unwrap_err();
-//! assert_eq!(e.code(), Some(haus::ErrorCode::CodecRejected));
+//! let Err(haus::Error::Decode(e)) = haus::from_str::<haus_money::Money>("Money(19.90, Eur)") else { panic!() };
+//! assert_eq!((e.code, e.place()), (haus::ErrorCode::RuleRejected, "$[1]".to_owned()));
+//! let rejection = e.rejection().unwrap();
+//! assert_eq!((rejection.type_id(), rejection.rule()), (haus_money::CURRENCY_ID, Some("iso")));
 //! ```
 //!
 //! **The codecs** choose Rust types (spec §13.4), which an application

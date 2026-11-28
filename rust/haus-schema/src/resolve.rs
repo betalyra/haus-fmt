@@ -63,13 +63,13 @@ pub struct Options<'a> {
     /// The implementations of package rules this program has (packages.md
     /// §6, §7): decoding checks them on the values of their types, and a
     /// type the schema reaches whose package gives it a rule must have one,
-    /// else the schema is `missing-codec`.
+    /// else the schema is `missing-rule`.
     pub rules: &'a [PackageRule],
     /// The packages taken shape-only (packages.md §7, by name): the rules of
     /// their types are not checked, and not required.
     pub shape_only: &'a [&'a str],
     /// Whether a rule the schema reaches without an implementation is an
-    /// error (`missing-codec`, the default). Tools without a program to
+    /// error (`missing-rule`, the default). Tools without a program to
     /// supply rules (`haus check`, editors) set it to false and point the
     /// rules out instead ([`SchemaPackage::rules`], packages.md §7, "Tools").
     pub require_rules: bool,
@@ -369,7 +369,7 @@ impl Schema {
     }
 }
 
-/// `missing-codec` (packages.md §7) for the types `schema` reaches whose
+/// `missing-rule` (packages.md §7) for the types `schema` reaches whose
 /// package gives them a rule the program has no implementation of, once per
 /// type id, at no place.
 fn missing_rules(schema: &Schema) -> Result<()> {
@@ -381,11 +381,11 @@ fn missing_rules(schema: &Schema) -> Result<()> {
         .collect();
     match missing.is_empty() {
         true => Ok(()),
-        false => Err(Error::new(Code::MissingCodec, missing.join("; "))),
+        false => Err(Error::new(Code::MissingRule, missing.join("; "))),
     }
 }
 
-/// The message of `missing-codec` for the type `id` with the rule `rule`.
+/// The message of `missing-rule` for the type `id` with the rule `rule`.
 pub fn missing_rule(id: &str, rule: &str) -> String {
     format!(
         "{id} has the rule {rule}, and this program has no implementation of it: add the package's rule \
