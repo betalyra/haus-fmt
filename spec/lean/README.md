@@ -444,8 +444,14 @@ resolves `extensions/*/schema.haus` (compared by hand, not in CI). `haus-rules -
 value as `output` (or `value`), and exactly `output` when one is given; a
 `Reject` when `value` is valid for the schema of its type (the shape) and
 the rule rejects it, so the rejection comes from the rule: a `Reject` the
-schema already rejects fails, with the schema's error. All three vectors
-files pass.
+schema already rejects fails, with the schema's error. A vector's `looser`
+and `reshaped` types (the runs with an application's codec, packages.md §6)
+must be types of the package, and the vector runs once: a rule here is a
+predicate on the value the schema decoded, and the model has no codecs on a
+value's parts, so that no inner codec changes what a rule sees is a model
+fact, true by construction, not a theorem. Checking only hands the rule the
+same value as decoding (`Rule.checkOnly_eq_decode`). All three vectors files
+pass.
 
 **About JSON** (spec §16), in [`Haus/Json/`](Haus/Json). JSON is modelled
 as data (`JSON`): numbers keep their text, and `JSON.Equiv` compares as §16

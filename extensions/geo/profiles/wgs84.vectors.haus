@@ -5,6 +5,14 @@
 // codec decoded writes exactly the text `output`, or `value` when there is no
 // `output`, in the compact layout (spec §11). Reject: `value` is valid for the
 // schema of `type` (the shape), and the codec rejects it (the rule).
+//
+// `reshaped: ["T", …]` on an Accept: run it again with, for each type `T`
+// named, a codec of the application's that accepts every value of `T`'s
+// schema and gives a host value of another form than the default one (the
+// default one in a wrapper, say), encoding it back to the value it decoded.
+// `value` is still accepted and written back the same: a rule sees the values
+// the schema decoded, never what an inner codec made of them (packages.md §6).
+// The format: test-suite/README.md, "Rule vectors".
 
 // ── LatLng ──
 Accept { type: "LatLng", value: "LatLng(38.7223, -9.1393)" },
@@ -24,5 +32,6 @@ Reject { type: "LatLng", value: "LatLng(0, NegInfinity)" },
 Accept { type: "BBox", value: "BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09))", output: "BBox(LatLng(38.69, -9.23), LatLng(38.8, -9.09))", note: "a Float64 is written in its one spelling" },
 Accept { type: "BBox", value: "BBox(LatLng(0, 170), LatLng(10, -170))", note: "crosses the antimeridian" },
 Accept { type: "BBox", value: "BBox(LatLng(5, 5), LatLng(5, 5))", note: "a single point" },
+Accept { type: "BBox", value: "BBox(LatLng(1, 2), LatLng(3, 4))", reshaped: ["LatLng"], note: "a codec that changes LatLng's host value doesn't change what BBox's rule sees" },
 Reject { type: "BBox", value: "BBox(LatLng(10, 0), LatLng(0, 1))", note: "south of the south-west corner is north of the north-east one" },
 Reject { type: "BBox", value: "BBox(LatLng(0, 0), LatLng(91, 1))", note: "a corner out of range" },
