@@ -213,7 +213,7 @@ struct SchemaTests {
         ("import std/time (Date, Date)\ntype A = Date", "duplicate-import"),
         ("import std/time (Date)\ntype Date = Int", "duplicate-type"),
         ("import ./common (A)\ntype B = A", "import-unavailable"),
-        ("import @acme/common (A)\ntype B = A", "import-unavailable"),
+        ("import @acme/common (A)\ntype B = A", "import-not-found"),
         ("import @Acme/common (A)\ntype B = A", "unknown-module"),
         ("import acme (A)\ntype B = A", "schema-syntax"),
         // A file path has no `~` (grammar `path`); a package's version may, and is checked as one.

@@ -134,18 +134,57 @@ struct PackageSuiteTests {
         return done.wait(timeout: .now() + .seconds(seconds)) == .timedOut ? nil : box.result
     }
 
-    /// Loads the case's root: the packages reached, as `name@version`, sorted.
+    /// Reads the packages the case gives, as this binding reads them, then
+    /// compiles its root with them, the built-in official packages, and the
+    /// case's `shapeOnly` and `withRule`: the packages reached, as
+    /// `name@version`, sorted.
     static func load(_ root: String, _ c: Case, tree: Bool) throws(HausError) -> [String] {
         let (given, folders) = c.given
-        let locator =
-            tree
-            ? try PackageLocator.explicit(in: Bundle(path: root)!, packages: given, folders: folders)
-            : try PackageLocator.explicit(
-                packages: given.map { root + "/" + $0 }, folders: folders.map { root + "/" + $0 })
+        var packages: [HausPackage] = []
+        if tree {
+            let bundle = Bundle(path: root)!
+            for p in given { packages.append(try HausPackage.read(p, in: bundle)) }
+            for f in folders { packages += try HausPackage.read(folder: f, in: bundle) }
+        } else {
+            for p in given { packages.append(try HausPackage.read(root + "/" + p)) }
+            for f in folders { packages += try HausPackage.read(folder: root + "/" + f) }
+        }
+        let shapeOnly = Set(strings(c.fields["shapeOnly"]))
+        packages += HausPackage.official.filter { shapeOnly.contains($0.name) }
+        let withRule = strings(c.fields["withRule"])
+        packages = packages.map { p in
+            var p = shapeOnly.contains(p.name) ? p.shapeOnly() : p
+            for id in withRule where id.hasPrefix(p.name + "@") {
+                let type = String(id[id.index(after: id.firstIndex(of: "#")!)...])
+                p = (try? p.with(rule: { _ in nil }, for: type)) ?? p
+            }
+            return p
+        }
         let rootDir = c.fields["rootDir"] == nil ? nil : root + "/" + c.string("rootDir")
-        let schema = try HausSchema(
-            contentsOf: root + "/" + c.string("root"), options: .init(packages: locator, root: rootDir))
-        return schema.packages.map { "\($0.name)@\($0.version)" }.sorted()
+        let sources = try HausSources.read(root + "/" + c.string("root"), root: rootDir).with(packages: packages)
+        return try HausSchema.compile(sources).packages.map { "\($0.name)@\($0.version)" }.sorted()
+    }
+}
+
+/// The compile suite of the package layer (test-suite/packages/rules.haus,
+/// spec/packages.md §3, §4, §6, §7): the built-in official packages, the
+/// manifest's `rules` field and `missing-rule`.
+struct PackageRulesSuiteTests {
+    static let cases: [PackageSuiteTests.Case] = {
+        let values = (try? parseAll(bytes: read(suite.appendingPathComponent("packages/rules.haus")))) ?? []
+        return values.map { v in
+            guard case .variant("Case", let args) = v, case .record(let r) = args.first else {
+                fatalError("every entry is Case { … }: \(v)")
+            }
+            return PackageSuiteTests.Case(fields: r)
+        }
+    }()
+
+    @Test func some() { #expect(Self.cases.count > 10) }
+
+    @Test(arguments: cases.filter { PackageSuiteTests.skipped($0) == nil })
+    func run(_ c: PackageSuiteTests.Case) throws {
+        try PackageSuiteTests.check(c, tree: false)
     }
 }
 
@@ -239,11 +278,20 @@ struct TemporaryTree {
 struct SchemaFileTests {
     static let examples = repository.appendingPathComponent("examples").path
 
+    /// Reads the schema file at `path` and compiles it with `packages`.
+    static func compile(_ path: String, _ packages: [HausPackage] = [], root: String? = nil) throws(HausError)
+        -> HausSchema
+    {
+        try HausSchema.compile(HausSources.read(path, root: root).with(packages: packages))
+    }
+
+    /// The official packages are built in; copies given in a folder, byte
+    /// for byte the same, are the same packages.
     @Test func orderWithExplicitPackages() throws {
-        let packages = try PackageLocator.explicit(folders: [repository.appendingPathComponent("extensions").path])
-        let schema = try HausSchema(
-            contentsOf: Self.examples + "/order.schema.haus", options: .init(packages: packages))
+        let packages = try HausPackage.read(folder: repository.appendingPathComponent("extensions").path)
+        let schema = try Self.compile(Self.examples + "/order.schema.haus", packages)
         #expect(schema.packages.map(\.name) == ["@haus-fmt/geo", "@haus-fmt/money"])
+        #expect(schema.packages.allSatisfy { $0.directory == nil })
         #expect(schema.imported.map(\.name) == ["LatLng", "Money"])
         #expect(schema.imported.first { $0.name == "Money" }?.id == "@haus-fmt/money@1#Money")
         #expect(schema.definitions.first { $0.name == "Root" }?.id == "order#Root")
@@ -258,20 +306,24 @@ struct SchemaFileTests {
         #expect(try schema.type("Money").decode(money) == money)
     }
 
-    @Test func orderWithoutPackages() {
-        let error = #expect(throws: HausError.self) { try HausSchema(contentsOf: Self.examples + "/order.schema.haus") }
-        #expect(error?.code == .importUnavailable)
-        #expect(error?.position?.line == 4)
+    @Test func orderWithoutPackages() throws {
+        let schema = try Self.compile(Self.examples + "/order.schema.haus")
+        #expect(schema.packages.map { "\($0.name)@\($0.version)" } == ["@haus-fmt/geo@1.0.1", "@haus-fmt/money@1.0.1"])
+        let other = #expect(throws: HausError.self) {
+            try HausSchema(parsing: "import @acme/x (X)\ntype Root = X")
+        }
+        #expect(other?.code == .importNotFound)
+        #expect(other?.position?.line == 1)
     }
 
     @Test func thread() throws {
-        let schema = try HausSchema(contentsOf: Self.examples + "/thread.schema.haus")
+        let schema = try Self.compile(Self.examples + "/thread.schema.haus")
         #expect(!schema.definitions.isEmpty)
         #expect(schema.packages.isEmpty)
     }
 
     @Test func missingFile() {
-        let error = #expect(throws: HausError.self) { try HausSchema(contentsOf: Self.examples + "/nope.schema.haus") }
+        let error = #expect(throws: HausError.self) { try HausSources.read(Self.examples + "/nope.schema.haus") }
         #expect(error?.code == .importNotFound)
     }
 
@@ -281,12 +333,12 @@ struct SchemaFileTests {
         defer { root.remove() }
         try root.file("app.schema.haus", "// app\nimport ./common (Address)\ntype Root = { home: Address }")
         try root.file("common.schema.haus", "type Address = { city: Strin }")
-        let error = #expect(throws: HausError.self) { try HausSchema(contentsOf: root.path + "/app.schema.haus") }
+        let error = #expect(throws: HausError.self) { try Self.compile(root.path + "/app.schema.haus") }
         #expect(error?.code == .unknownType)
         #expect(error?.position == SourcePosition(line: 2, column: 1))
         #expect(error?.message.hasPrefix("./common (1:24): ") == true)
         try root.file("common.schema.haus", "type Address = { city: String }")
-        let schema = try HausSchema(contentsOf: root.path + "/app.schema.haus")
+        let schema = try Self.compile(root.path + "/app.schema.haus")
         #expect(schema.imported.map(\.id) == ["common#Address"])
         #expect(try schema.type("Root").decode(["home": ["city": "Graz"]]) == ["home": ["city": "Graz"]])
         let text = #expect(throws: HausError.self) {
@@ -304,25 +356,25 @@ struct SchemaFileTests {
         try root.file("vendor/x/package.haus", #"{ name: "@acme/x", version: "1.0.0" }"#)
         try root.file("vendor/x/schema.haus", "type X = { a: Strin }")
         try root.file("vendor/x/package.json", String(repeating: " ", count: SchemaFileLimits.maxFile + 1))
-        let packages = try PackageLocator.explicit(packages: [root.path + "/vendor/x"])
         let error = #expect(throws: HausError.self) {
-            try HausSchema(contentsOf: root.path + "/app/a.schema.haus", options: .init(packages: packages))
+            try Self.compile(root.path + "/app/a.schema.haus", [HausPackage.read(root.path + "/vendor/x")])
         }
         #expect(error?.code == .unknownType)
         try root.file("vendor/x/schema.haus", "import ./y (Y)\ntype X = Int")
         let again = #expect(throws: HausError.self) {
-            try HausSchema(contentsOf: root.path + "/app/a.schema.haus", options: .init(packages: packages))
+            try Self.compile(root.path + "/app/a.schema.haus", [HausPackage.read(root.path + "/vendor/x")])
         }
         #expect(again?.code == .packagePath)
         try root.file("vendor/x/schema.haus", "type X = Int")
         try root.file("vendor/x/package.json", #"{ "version": "1.0.1" }"#)
         let version = #expect(throws: HausError.self) {
-            try HausSchema(contentsOf: root.path + "/app/a.schema.haus", options: .init(packages: packages))
+            try Self.compile(root.path + "/app/a.schema.haus", [HausPackage.read(root.path + "/vendor/x")])
         }
         #expect(version?.code == .packageVersion)
-        #expect(version?.message.contains("(../vendor/x)") == true, "\(version!)")
+        // Read before any build: the path is from the directory it is given in.
+        #expect(version?.message.contains("(x)") == true, "\(version!)")
         try root.file("app/b.schema.haus", "import ./missing (M)\ntype B = M")
-        let missing = #expect(throws: HausError.self) { try HausSchema(contentsOf: root.path + "/app/b.schema.haus") }
+        let missing = #expect(throws: HausError.self) { try Self.compile(root.path + "/app/b.schema.haus") }
         #expect(missing?.message.contains("file not found: missing.schema.haus") == true, "\(missing!)")
         for e in [error, again, version, missing] {
             #expect(e?.description.contains(realPath(root.path)!) == false, "\(e!)")
@@ -341,7 +393,7 @@ struct SchemaFileTests {
         try FileManager.default.createDirectory(atPath: root.path + "/app/lib", withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(
             atPath: root.path + "/app/lib/x.schema.haus", withDestinationPath: "../@acme/x@1.schema.haus")
-        let error = #expect(throws: HausError.self) { try HausSchema(contentsOf: root.path + "/app/a.schema.haus") }
+        let error = #expect(throws: HausError.self) { try Self.compile(root.path + "/app/a.schema.haus") }
         #expect(error?.code == .importNotFound)
         #expect(error?.message.contains("lib/x.schema.haus is a symbolic link") == true, "\(error!)")
         #expect(error?.message.contains("@acme") == false, "\(error!)")
@@ -353,7 +405,7 @@ struct SchemaFileTests {
         let root = try TemporaryTree()
         defer { root.remove() }
         try root.file("app/@acme@1.schema.haus", "type Root = Int")
-        let schema = try HausSchema(contentsOf: root.path + "/app/@acme@1.schema.haus")
+        let schema = try Self.compile(root.path + "/app/@acme@1.schema.haus")
         #expect(schema.definitions.map(\.id) == ["./@acme@1#Root"])
     }
 
@@ -368,15 +420,13 @@ struct SchemaFileTests {
         try FileManager.default.createSymbolicLink(atPath: root.path + "/current", withDestinationPath: "proj/app")
         let entry = root.path + "/current/a.schema.haus"
         for given in ["..", "../../proj"] {
-            let schema = try HausSchema(contentsOf: entry, options: .init(root: given))
+            let schema = try Self.compile(entry, root: given)
             #expect(schema.imported.map(\.id) == ["../shared/s#S"], "\(given)")
         }
-        let narrow = #expect(throws: HausError.self) { try HausSchema(contentsOf: entry, options: .init(root: ".")) }
+        let narrow = #expect(throws: HausError.self) { try Self.compile(entry, root: ".") }
         #expect(narrow?.code == .importOutsideRoot)
         #expect(narrow?.position?.line == 1)
-        let outside = #expect(throws: HausError.self) {
-            try HausSchema(contentsOf: entry, options: .init(root: "../shared"))
-        }
+        let outside = #expect(throws: HausError.self) { try Self.compile(entry, root: "../shared") }
         #expect(outside?.code == .importOutsideRoot)
         #expect(outside?.position == nil)
     }
@@ -393,18 +443,16 @@ struct SchemaFileTests {
             atPath: root.path + "/tree/geo", withDestinationPath: "../outside/geo")
         try root.file("app.schema.haus", "import @acme/money@1 (Money)\ntype Root = { m: Money }")
         let tree = URL(fileURLWithPath: root.path + "/tree")
-        let packages = try PackageLocator.explicit(in: tree, packages: ["money"])
-        let schema = try HausSchema(contentsOf: root.path + "/app.schema.haus", options: .init(packages: packages))
+        let schema = try Self.compile(root.path + "/app.schema.haus", [HausPackage.read("money", in: tree)])
         #expect(schema.packages.map(\.name) == ["@acme/money"])
-        let folder = try PackageLocator.explicit(in: tree, folders: ["."])
-        let found = try HausSchema(contentsOf: root.path + "/app.schema.haus", options: .init(packages: folder))
+        let found = try Self.compile(root.path + "/app.schema.haus", HausPackage.read(folder: ".", in: tree))
         #expect(found.packages.map(\.name) == ["@acme/money"])
         for given in ["geo", "../outside/geo", "/geo"] {
-            let error = #expect(throws: HausError.self) { try PackageLocator.explicit(in: tree, packages: [given]) }
+            let error = #expect(throws: HausError.self) { try HausPackage.read(given, in: tree) }
             #expect(error?.code == .packagePath, "\(given)")
         }
         let bundle = try #require(Bundle(path: root.path + "/tree"))
-        #expect(throws: Never.self) { try PackageLocator.explicit(in: bundle, packages: ["money"]) }
+        #expect(throws: Never.self) { try HausPackage.read("money", in: bundle) }
     }
 
     @Test func manifests() throws {

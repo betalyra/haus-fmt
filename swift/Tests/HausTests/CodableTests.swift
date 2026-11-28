@@ -218,7 +218,7 @@ struct CodableTests {
         }
         #expect(rejected?.code == .codecRejected)
         #expect(rejected?.path == "$.total")
-        #expect(rejected?.message == "Money rejects the value: not two decimal places")
+        #expect(rejected?.message == "type Money: not two decimal places")
         // The codec's type id, a member of the JSON form, and its error as the cause, which is none.
         #expect(rejected?.type == "Money")
         #expect(rejected?.rule == nil)

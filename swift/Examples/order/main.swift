@@ -20,7 +20,18 @@ enum Status: Codable {
     case cancelled
 }
 
-/// The schema's Root with its own types: Money is Money(Decimal, Currency).
+/// @haus-fmt/money's `Money(Decimal, Currency)`: the amount exactly, and the
+/// currency (`< >`, any tag) by its tag.
+enum Money: Codable {
+    case money(HausNumber, String)
+}
+
+/// @haus-fmt/geo's `LatLng(Float64, Float64)`: latitude first.
+enum LatLng: Codable {
+    case latLng(Double, Double)
+}
+
+/// The schema's Root with its own types.
 struct PlainOrder: Codable {
     let id: Int
     let customer: UserId
@@ -34,35 +45,34 @@ struct PlainOrder: Codable {
 struct Order: Codable {
     let id: Int
     let customer: UserId
-    let placed: Day
+    let placed: Date
     let total: Amount
     let deliverTo: LngLat
     let status: Status
 }
 
 do {
-    // The packages the schema imports, @haus-fmt/money and @haus-fmt/geo,
-    // given in a folder (a Swift package can ship them as resources:
-    // PackageLocator.explicit(in: Bundle.module, folders: […])).
-    let packages = try PackageLocator.explicit(folders: [root.appendingPathComponent("extensions").path])
-    let schema = try HausSchema(
-        contentsOf: root.appendingPathComponent("examples/order.schema.haus").path,
-        options: HausSchema.Options(packages: packages))
-    let rootType = try schema.type("Root")
+    // The schema imports the official packages @haus-fmt/money and
+    // @haus-fmt/geo, which are built in, with their rules: nothing gives them
+    // to the compile. Reading the files is a step of its own; compiling reads
+    // none.
+    let sources = try HausSources.read(root.appendingPathComponent("examples/order.schema.haus").path)
+    let plainSchema = try HausSchema.compile(sources)
+    let schema = try plainSchema.with(codec: Cents()).with(codec: GeoJSON()).with(codec: DayAsDate())
     let order = try String(contentsOf: root.appendingPathComponent("examples/order.haus"), encoding: .utf8)
 
     // Without codecs: Money is Money(Decimal, Currency), the Decimal as its exact text.
-    let plain = try rootType.decode(PlainOrder.self, fromText: order)
+    let plain = try plainSchema.decode(PlainOrder.self, from: order, as: "Root")
     if case .money(let amount, let currency) = plain.total {
         print("plain:  \(plain.customer.id) pays \(amount) \(currency)")
     }
 
     // With codecs: the fields have the codecs' types.
-    let typed = try rootType.decode(Order.self, fromText: order)
+    let typed = try schema.decode(Order.self, from: order, as: "Root")
     print(
         "typed:  \(typed.customer.id) pays \(typed.total.cents) cents, deliver to [lng, lat] [\(typed.deliverTo.lng), \(typed.deliverTo.lat)]"
     )
-    print("placed: \(typed.placed.hausBase), a \(typed.placed.weekday)")
+    print("placed: \(DayAsDate.text(typed.placed)), a \(DayAsDate.weekday(typed.placed))")
 
     // Variants are enums: switch on them.
     switch typed.status {
@@ -71,20 +81,18 @@ do {
     }
 
     // Encoding with the same codecs gives back the same haus text.
-    print(try rootType.stringify(typed, FormatOptions(layout: .compact)), terminator: "")
+    print(try schema.type("Root").stringify(typed, FormatOptions(layout: .compact)), terminator: "")
 
-    // Codecs add rules on top of the schema's: Eur is a valid tag, but not ISO-shaped.
-    let eur = order.replacingOccurrences(of: "EUR", with: "Eur")
-    if (try? rootType.decode(PlainOrder.self, fromText: eur)) != nil {
-        print("Eur without codecs: accepted")
-    }
+    // The packages' rules are on by default: Eur is a valid tag, but not
+    // ISO-shaped, with codecs or without. Codecs add rules of their own.
     do {
-        _ = try rootType.decode(Order.self, fromText: eur)
+        _ = try plainSchema.decode(
+            PlainOrder.self, from: order.replacingOccurrences(of: "EUR", with: "Eur"), as: "Root")
     } catch {
-        print("Eur with codecs: \(error)")
+        print("Eur without codecs: \(error)")
     }
     do {
-        _ = try rootType.decode(Order.self, fromText: order.replacingOccurrences(of: "44.40", with: "44.405"))
+        _ = try schema.decode(Order.self, from: order.replacingOccurrences(of: "44.40", with: "44.405"), as: "Root")
     } catch {
         print("44.405 with codecs: \(error)")
     }

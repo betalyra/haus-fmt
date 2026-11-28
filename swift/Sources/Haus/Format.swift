@@ -37,6 +37,11 @@ public struct FormatOptions: Sendable, Hashable {
     /// The limits of the text read (``format(_:_:)``), or of the reader the
     /// text is written for (``stringify(_:_:)``, ``stringifyAll(_:_:)``).
     public var limits: Limits
+    /// Whether ``stringify(_:_:)`` and ``stringifyAll(_:_:)`` write a
+    /// ``HausValue/secret(_:)`` as the value it hides. Secrets are not values
+    /// (spec §15): without it, a writer refuses one (`cannot-encode`), so
+    /// that a log or a file never shows it by accident. Default `false`.
+    public var revealSecrets = false
 
     /// Options with the default indent (2) and width (80).
     public init(layout: Layout = .pretty, stream: Bool = false, limits: Limits = Limits()) {
@@ -130,10 +135,30 @@ public func stringifyAll(_ values: [HausValue], _ options: FormatOptions = Forma
     try write(values, options, indexed: true)
 }
 
+/// `value` with each secret replaced by the value it hides, for
+/// ``FormatOptions/revealSecrets``. Past the depth and node limits, where
+/// writing fails anyway, the rest is left as it is.
+func revealingSecrets(_ value: HausValue, _ limits: Limits) -> HausValue {
+    var budget = limits.maxNodes + 1
+    func reveal(_ v: HausValue, _ depth: Int) -> HausValue {
+        budget -= 1
+        guard budget > 0, depth <= limits.maxDepth + 1 else { return v }
+        switch v {
+        case .secret(let s): return reveal(s.reveal(), depth)
+        case .array(let items): return .array(items.map { reveal($0, depth + 1) })
+        case .variant(let tag, let args) where !args.isEmpty: return .variant(tag, args.map { reveal($0, depth + 1) })
+        case .record(let r): return .record(HausRecord(keysOf: r, values: r.fields.map { reveal($0.value, depth + 1) }))
+        default: return v
+        }
+    }
+    return reveal(value, 0)
+}
+
 /// Writes values as a file; with `indexed`, an error's path starts with the
 /// index of its value.
 private func write(_ values: [HausValue], _ options: FormatOptions, indexed: Bool) throws(HausError) -> String {
     let limits = try options.limits.checked()
+    let values = options.revealSecrets ? values.map { revealingSecrets($0, limits) } : values
     guard options.layout == .pretty else {
         return try writeLines(values, options.layout, limits, stream: options.stream, indexed: indexed)
     }

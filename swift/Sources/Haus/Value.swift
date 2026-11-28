@@ -1,5 +1,11 @@
 /// A haus value (spec §1).
 ///
+/// `HausValue` is a value type, immutable like Swift's arrays and strings:
+/// a value never changes after it is built, so no code can make it contain
+/// itself or change under a writer, and values are safe to share between
+/// tasks. A ``Secret`` inside one (``secret(_:)``) is not a value of its
+/// own: the writers refuse it unless ``FormatOptions/revealSecrets`` is set.
+///
 /// Equality and hashing are haus equality (spec §2): numbers by their
 /// normalized literals, strings by code points (not by Swift's canonical
 /// equivalence: `"café"` in NFC and in NFD are different values), records by

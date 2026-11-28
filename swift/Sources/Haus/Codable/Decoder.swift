@@ -27,6 +27,7 @@ func decodeSpecial<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder) throws -> T
     case .maybe(let element)?: return try decodeMaybe(type, d, element)
     case .secret(let item)?: return try decodeSecret(type, d, item)
     default:
+        if !d.state.codecs.isEmpty, let node = d.node, let x = try decodeWithCodec(type, d, node) { return x }
         if T.self == HausValue.self { return (d.value as! T) }
         return T.self == HausNumber.self ? (try d.number() as! T) : nil
     }
@@ -135,7 +136,7 @@ final class SchemaDecoder: Place, Decoder, SingleValueDecodingContainer {
     /// the codec's type id and its error as the cause, or `invalid-secret`
     /// inside a secret, with neither.
     func rejection(_ id: String, _ error: any Error) -> HausError {
-        let failure = place.fail(.codecRejected, "\(id) rejects the value: \(error)")
+        let failure = place.fail(.codecRejected, "type \(id): \(error)")
         return failure.code == .codecRejected ? failure.rejected(type: id, underlying: error) : failure
     }
 

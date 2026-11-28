@@ -43,14 +43,14 @@ struct Line: Codable { let sku: String; let qty: UInt16 }
 enum Status: Codable { case pending, shipped(tracking: String) }
 struct Order: Codable { let id: Int; let lines: [Line]; let status: Status }
 
-let schema = try HausSchema(contentsOf: "order.schema.haus")
-let orderType = try schema.type("Order")
+let schema = try HausSchema.compile(HausSources.read("order.schema.haus"))
+let order = try schema.decode(Order.self, from: text)   // the type named like your Swift type
 
-let order = try orderType.decode(Order.self, fromText: text)
+let orderType = try schema.type("Order")
 print(try orderType.stringify(order, FormatOptions(layout: .compact)), terminator: "")
 ```
 
-The schema checks the value first, then your types are filled. A record is a struct, a variant an enum whose cases are the tags with a lowercase first letter (`Shipped` is `shipped`), `Maybe` an `Optional`. Integers are any fixed-width integer; a value that doesn't fit is `out-of-range`. Errors carry their code and place:
+Reading the files is a step of its own (`HausSources.read`); compiling reads none. The schema checks the value first, then your types are filled. A record is a struct, a variant an enum whose cases are the tags with a lowercase first letter (`Shipped` is `shipped`), `Maybe` an `Optional`. Integers are any fixed-width integer; a value that doesn't fit is `out-of-range`. Errors carry their code and place:
 
 ```swift
 do {
@@ -64,18 +64,18 @@ All the mappings: [host types](/docs/types#host-types-in-each-language).
 
 ## What else you need to know
 
-- **Packages.** Give them with a `PackageLocator`: `.explicit(folders:)` for directories, `.explicit(in: Bundle.module, …)` for packages a Swift package ships as resources.
-- **Codecs.** A type that conforms to `HausCodec` chooses its own host type for a haus type, by its id: Foundation's `Date` for `std/time#Date`, integer cents for `@haus-fmt/money@1#Money`.
-- **No rule codecs yet.** Swift ships no codecs for `@haus-fmt/money/iso` or `@haus-fmt/geo/wgs84`, and doesn't warn about them: `Money(1, Eur)` decodes unless your own codec rejects it. [What haus checks](/docs/checks)
+- **Packages.** The official ones (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in: `import @haus-fmt/money (Money)` just works. Give others as values with the sources: `HausSources.read("order.schema.haus").with(package: try HausPackage.read("vendor/acme"))`, `HausPackage.read(folder:)` for a folder of packages, `HausPackage.read(_:in: Bundle.module)` for packages a Swift package ships as resources, or `HausPackage(manifest:schema:)` from texts you have. Nothing is ever searched for.
+- **Rules.** A package's rules are on by default, checked on the value the schema decoded, before any codec: `Money(19.90, Bitcoin)` is [`rule-rejected`](/docs/errors#rule-rejected) whatever codecs you set, and a codec for `LatLng` doesn't change what `BBox`'s rule sees. The error's `type` and `rule` (`"@haus-fmt/money@1#Currency"`, `"iso"`) let you map it to a message of your own. A third-party package whose manifest gives a reached type a rule needs it: supply it (`acme.with(rule: { value in … }, for: "Id")`, handed the `HausValue` the schema decoded, returning nil or the reason) or take the package shape-only (`acme.shapeOnly()`), else the compile fails with [`missing-rule`](/docs/errors#missing-rule). `SchemaType.check` checks a value, rules included, without Swift types. [What haus checks](/docs/checks)
+- **Codecs.** Set them on the compiled schema: `schema.with(codec: InstantAsDate())`, a `SchemaCodec` that maps a haus type, by its id, to the Swift type of your fields: Foundation's `Date` for `std/time#Instant`, integer cents for `@haus-fmt/money@1#Money`. A codec may reject more than the rules, never less; its rejection is [`codec-rejected`](/docs/errors#codec-rejected), with your error as `underlyingError`. Two codecs for one id, or one for a `Stream` or a generic type, throws a `HausConfigurationError`; one for an id no type has is the warning `unused-codec`.
 - **Streams.** `StreamReader` takes chunks and gives values as they complete; `HausValues(chunks)` is the same as an `AsyncSequence`. For a log that may hold one entry so far, `FormatOptions(stream: true)` makes `format` and `stringifyAll` keep the comma after it. [Logs and streams](/docs/tours/streams)
 - **JSON.** `orderType.toJSON(order)` writes schema-based JSON, `decode(_:fromJSON:)` reads it. `importJSON` reads any JSON as haus. [Coming from JSON](/docs/from-json)
 - **Hashes.** `hash` uses CryptoKit, so it exists on Apple platforms; on Linux, hash `canonical(value)` with a SHA-256 of your choice.
-- **Secrets.** `Secret<T>` holds a value that is never printed, and that only the schema's encoder writes (`JSONEncoder` fails on it). Decoding into a `HausValue` hides a secret as `.secret(…)`, which `stringify` and `canonical` refuse. [Config and secrets](/docs/tours/secrets)
+- **Secrets.** `Secret<T>` holds a value that is never printed, and that only the schema's encoder writes (`JSONEncoder` fails on it). Decoding into a `HausValue` hides a secret as `.secret(…)`, which `stringify` and `canonical` refuse unless you ask for it (`FormatOptions.revealSecrets`). [Config and secrets](/docs/tours/secrets)
 - **Concurrency.** Values, schemas and their types are `Sendable`: tasks can share one schema.
 - **Errors.** A `HausError` with a `code`, a `position` for text and `json` for the JSON form. [Error codes](/docs/errors)
 
 ## More
 
 - [README of the Swift package](https://github.com/betalyra/haus-fmt/tree/main/swift): limits, streams, JSON and Codable in full.
-- [Examples](https://github.com/betalyra/haus-fmt/tree/main/swift/Examples): `quickstart` and `order` (codecs). Run `swift run order` in `swift/`.
+- [Examples](https://github.com/betalyra/haus-fmt/tree/main/swift/Examples): `quickstart` and `order` (packages, rules and codecs). Run `swift run order` in `swift/`.
 - [A tour of haus](/docs/tour).

@@ -1,7 +1,7 @@
 // Codecs: the application chooses Swift types for named haus types (spec
-// §13.4). Each one is decoded from the value the schema decoded, so the
-// schema's rules always run, and encodes back to it, so the haus text never
-// changes.
+// §13.4), set on the compiled schema. Each one is handed the value the
+// schema decoded, after the packages' rules, and encodes back to it, so the
+// haus text never changes.
 import Foundation
 import Haus
 
@@ -10,46 +10,34 @@ struct Rejection: Error, CustomStringConvertible {
     let description: String
 }
 
-// ── the schema's own types ──────────────────────────────────────
-
-/// @haus-fmt/money's `Money(Decimal, Currency)`: the amount exactly, and the
-/// currency (`< >`, any tag) by its tag.
-enum Money: Codable {
-    case money(HausNumber, String)
-}
-
-/// @haus-fmt/geo's `LatLng(Float64, Float64)`: latitude first.
-enum LatLng: Codable {
-    case latLng(Double, Double)
-}
-
-// ── the codecs ──────────────────────────────────────────────────
-
 /// Integer cents, as payment APIs want them: `Money(44.40, EUR)` ↔
-/// `Amount(cents: 4440, currency: "EUR")`. More than 2 decimal places, or a
-/// currency that isn't ISO-shaped (the rule iso of @haus-fmt/money), is
-/// an error.
-struct Amount: HausCodec {
-    static let hausTypeID = "@haus-fmt/money@1#Money"
-
+/// `Amount(cents: 4440, currency: "EUR")`.
+struct Amount: Codable {
     let cents: Int
-    /// An ISO 4217 code: three letters A–Z.
+    /// An ISO 4217 code: the rule iso of @haus-fmt/money checked it.
     let currency: String
+}
 
-    init(hausBase: Money) throws {
-        guard case .money(let amount, let currency) = hausBase else { throw Rejection(description: "not Money") }
-        guard currency.utf8.count == 3, currency.utf8.allSatisfy({ (65...90).contains($0) }) else {
-            throw Rejection(description: "\(currency) is not a currency: three letters A–Z (ISO 4217)")
-        }
+/// The codec of @haus-fmt/money's `Money` for ``Amount``: more than 2
+/// decimal places is an error. The currency's shape is the package's rule
+/// `iso`, built in and checked before any codec.
+struct Cents: SchemaCodec {
+    let typeID = "@haus-fmt/money@1#Money"
+
+    func decode(_ value: HausValue) throws -> Amount {
+        guard case .variant(_, let args) = value, case .number(let amount) = args[0],
+            case .variant(let currency, _) = args[1]
+        else { throw Rejection(description: "not Money") }
         guard let cents = scaled(amount.literal, by: 2) else {
             throw Rejection(description: "\(amount.literal) has more than 2 decimal places")
         }
-        self.cents = cents
-        self.currency = currency
+        return Amount(cents: cents, currency: currency.name)
     }
 
-    var hausBase: Money {
-        get throws { .money(try HausNumber(decimal(cents, scale: 2)), currency) }
+    func encode(_ amount: Amount) throws -> HausValue {
+        .variant(
+            "Money",
+            [.number(try HausNumber(decimal(amount.cents, scale: 2))), .variant(try HausTag(amount.currency), [])])
     }
 }
 
@@ -77,29 +65,34 @@ func decimal(_ n: Int, scale: Int) -> String {
     return (n < 0 ? "-" : "") + padded.dropLast(scale) + "." + padded.suffix(scale)
 }
 
-/// GeoJSON order: `LatLng(38.7223, -9.1393)` ↔ `[-9.1393, 38.7223]`. The swap
-/// happens here, once, with the ranges of the rule wgs84 of @haus-fmt/geo.
-struct LngLat: HausCodec {
-    static let hausTypeID = "@haus-fmt/geo@1#LatLng"
-
+/// A point in GeoJSON order, longitude first.
+struct LngLat: Codable {
     let lng: Double
     let lat: Double
+}
 
-    init(hausBase: LatLng) throws {
-        guard case .latLng(let lat, let lng) = hausBase else { throw Rejection(description: "not LatLng") }
-        guard (-90...90).contains(lat), (-180...180).contains(lng) else {
-            throw Rejection(description: "LatLng(\(lat), \(lng)) is outside the earth's degrees")
-        }
-        (self.lng, self.lat) = (lng, lat)
+/// The codec of @haus-fmt/geo's `LatLng` for ``LngLat``: `LatLng(38.7223,
+/// -9.1393)` ↔ `[-9.1393, 38.7223]`. The swap happens here, once; the ranges
+/// are the package's rule `wgs84`, built in.
+struct GeoJSON: SchemaCodec {
+    let typeID = "@haus-fmt/geo@1#LatLng"
+
+    func decode(_ value: HausValue) throws -> LngLat {
+        guard case .variant(_, let args) = value, case .number(let lat) = args[0], case .number(let lng) = args[1],
+            let latitude = Double(lat.literal), let longitude = Double(lng.literal)
+        else { throw Rejection(description: "not LatLng") }
+        return LngLat(lng: longitude, lat: latitude)
     }
 
-    var hausBase: LatLng { .latLng(lat, lng) }
+    func encode(_ point: LngLat) throws -> HausValue {
+        .variant("LatLng", [.number(try HausNumber("\(point.lat)")), .number(try HausNumber("\(point.lng)"))])
+    }
 }
 
 /// std/time types take codecs too: `Date("2026-11-09")` ↔ a Foundation `Date`
 /// at midnight UTC.
-struct Day: HausCodec {
-    static let hausTypeID = "std/time#Date"
+struct DayAsDate: SchemaCodec {
+    let typeID = "std/time#Date"
     static let calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
@@ -107,21 +100,29 @@ struct Day: HausCodec {
         return calendar
     }()
 
-    let date: Date
-
-    init(hausBase text: String) throws {
-        // The std/time profile already ran: this can't fail for a valid Date.
+    func decode(_ value: HausValue) throws -> Date {
+        // std/time already checked the date: this can't fail for a valid Date.
+        guard case .variant(_, let args) = value, case .string(let text) = args[0] else {
+            throw Rejection(description: "not a Date")
+        }
         let parts = text.split(separator: "-").compactMap { Int($0) }
         let components = DateComponents(year: parts[0], month: parts[1], day: parts[2])
         guard let date = Self.calendar.date(from: components) else { throw Rejection(description: "no such day") }
-        self.date = date
+        return date
     }
 
-    var hausBase: String {
-        let c = Self.calendar.dateComponents([.year, .month, .day], from: date)
+    func encode(_ date: Date) throws -> HausValue {
+        .variant("Date", [.string(Self.text(date))])
+    }
+
+    /// `2026-11-09`.
+    static func text(_ date: Date) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
 
     /// The name of the day of the week: `Monday`.
-    var weekday: String { Self.calendar.weekdaySymbols[Self.calendar.component(.weekday, from: date) - 1] }
+    static func weekday(_ date: Date) -> String {
+        calendar.weekdaySymbols[calendar.component(.weekday, from: date) - 1]
+    }
 }

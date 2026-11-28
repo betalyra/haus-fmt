@@ -105,19 +105,35 @@ Readers take I-JSON: duplicate member names are `duplicate-key`, unpaired surrog
 
 ## Schemas
 
-`HausSchema` reads a schema file (spec §14) with its imports: `std/time`, files next to it, and schema packages (§13.3), given explicitly with a `PackageLocator`: `.explicit(packages:folders:)` takes directories on disk, `.explicit(in:packages:folders:)` a read-only file tree, such as a SwiftPM resource bundle (`Bundle.module`, so a Swift package can publish schema packages as resources) or a directory URL, and `a.or(b)` puts two together. A tree follows no links. Like every implementation outside the npm ecosystem, this one never looks in `node_modules`. Every rule of §13.3 and §14 is checked when it loads, so a type decodes in time linear in the input.
+Reading files and compiling are two steps (spec/packages.md §2). `HausSources.read(path, root:)` reads a schema file (spec §14) and the files its relative imports reach; `HausSchema.compile(sources)` resolves its imports, `std/time`, those files and schema packages (§13.3), and reads no file. Every rule of §13.3 and §14 is checked when it compiles, so a type decodes in time linear in the input. `HausSchema(parsing:)` compiles a schema given as text.
 
-Relative imports stay inside the build's root (`import-outside-root`): by default the directory of the schema file, or `Options.root`, a directory that contains it, such as a repository's schema folder (a relative one is from the schema file's directory). The schema file and the root are resolved to real paths once, and may be reached through links; a relative import follows none: each name on its path is listed by its directory with that spelling, also on file systems that ignore case, and a link anywhere on it is `import-not-found`. Every file read is a regular file, opened without following a link at its last name and without blocking, and checked on the opened file. Messages show paths relative to the root (`../vendor/money` for a package outside it).
+Packages are values (`HausPackage`), given with the sources: `sources.with(package:)`. The official packages, `@haus-fmt/money`, `@haus-fmt/geo` and `@haus-fmt/uuid`, are built in with their rules (`HausPackage.money`, `.geo`, `.uuid`) and part of every compile; a package given with an official name must be byte for byte the built-in one (`duplicate-package`). Others come from wherever the program has them: `HausPackage.read(dir)` reads a package's directory, `HausPackage.read(folder:)` a folder of packages (a subdirectory whose manifest can't be read is skipped, and named when an import isn't found), `read(_:in:)` and `read(folder:in:)` a read-only file tree, such as a SwiftPM resource bundle (`Bundle.module`, so a Swift package can publish schema packages as resources), and `HausPackage(manifest:schema:)` takes the two texts from anywhere. A tree follows no links. A package given by its directory is used instead of one with its name found in a folder; any other two packages with one name and other texts are `duplicate-package`. `with(dependencies:)` makes a bundle: a package with the packages its schema imports. Nothing is ever searched for: not `node_modules`, not a global place, not the network.
+
+Relative imports stay inside the build's root (`import-outside-root`): by default the directory of the schema file, or the `root` given to `HausSources.read`, a directory that contains it, such as a repository's schema folder (a relative one is from the schema file's directory). The schema file and the root are resolved to real paths once, and may be reached through links; a relative import follows none: each name on its path is listed by its directory with that spelling, also on file systems that ignore case, and a link anywhere on it is `import-not-found`. Every file read is a regular file, opened without following a link at its last name and without blocking, and checked on the opened file. Messages show paths relative to the root.
 
 ```swift
-let packages = try PackageLocator.explicit(in: Bundle.module, folders: ["schemas"])
-let schema = try HausSchema(contentsOf: "order.schema.haus", options: .init(packages: packages, root: "."))
+let acme = try HausPackage.read("schemas/acme", in: Bundle.module)
+let schema = try HausSchema.compile(HausSources.read("order.schema.haus", root: ".").with(package: acme))
 let order = try schema.type("Order")
 let decoded = try order.decode(try parse(text))  // the value an encoder writes back (§15)
 let json = try order.toJSON(decoded)             // schema-based JSON (§16.3)
 ```
 
-Errors have a code and the place of the failing value, `$.items[2].price`. `checkTime("Date", "2026-02-30")` checks a std/time text by its rule, and `Secret<T>` holds a value that is never printed. Decoding into a `HausValue` gives a `Secret` type's value as `.secret(Secret<HausValue>)`, hidden: `stringify`, `canonical` and hashing refuse it (`cannot-encode`), and `SchemaType.encode` writes it in full. A `Secret` is written only by the schema's encoder: Foundation's `JSONEncoder` fails on it.
+### Packages' rules
+
+A package's manifest may give its types rules (`rules: { "Currency": "iso" }`, spec/packages.md §4, §6). They are on by default, and checked on every value of the type that is decoded, checked (`SchemaType.check`) or encoded, on the value the schema decoded, before any codec, so no codec makes a value pass a rule or fail one: `Money(19.90, Bitcoin)` is `rule-rejected` at `$[1]`, with the error's `type` `@haus-fmt/money@1#Currency` and `rule` `iso`, and a `BBox` whose `LatLng`s a codec reshapes is still checked on the decoded `LatLng`s. Encoding a value a rule rejects is `cannot-encode`; inside a `Secret` either is `invalid-secret`. The built-in rules follow `extensions/*/rules/*.md`, and the tests run their vectors.
+
+A rule is handed one representation, a `HausValue`: the value its type's schema decoded (numbers in their decoded spelling, floats in their one spelling), and returns nil to accept it or the reason it rejects it (`HausRule = @Sendable (HausValue) -> String?`). A compile fails with `missing-rule` when the schema reaches a type whose package gives it a rule this program doesn't implement; supply it, or opt out where the package is given:
+
+```swift
+let ids = try HausPackage.read("vendor/ids")
+let sources = try HausSources.read("order.schema.haus")
+    .with(package: ids.with(rule: { v in isULID(v) ? nil : "not a ULID" }, for: "Id"))   // or ids.shapeOnly()
+```
+
+A rule supplied for a type whose manifest gives it none, or for an official package (its rules are built in), throws a `HausConfigurationError`, as does a codec mistake below: a mistake of the program, not of the data, with no error code.
+
+Errors have a code and the place of the failing value, `$.items[2].price`. `checkTime("Date", "2026-02-30")` checks a std/time text by its rule, and `Secret<T>` holds a value that is never printed. Decoding into a `HausValue` gives a `Secret` type's value as `.secret(Secret<HausValue>)`, hidden: `stringify`, `canonical` and hashing refuse it (`cannot-encode`), unless `FormatOptions.revealSecrets` asks the writers for it, and `SchemaType.encode` writes it in full. A `Secret` is written only by the schema's encoder: Foundation's `JSONEncoder` fails on it.
 
 ### Swift types
 
@@ -128,11 +144,25 @@ struct UserId: Codable { let id: String }                  // UserId("usr_ada"):
 enum Status: Codable { case pending, shipped(tracking: String), cancelled }
 struct Order: Codable { let id: Int; let customer: UserId; let status: Status }
 
-let order = try schema.type("Order").decode(Order.self, fromText: text)
+let order = try schema.decode(Order.self, from: text)     // the type named like the Swift type
 let value = try schema.type("Order").encode(order)       // a HausValue the type accepts
 ```
 
-Records are structs (or `[String: V]` for a `Map`), variants enums whose cases are the tags with a lowercase first letter (`Shipped` is `shipped`, `HTTPError` `httpError`), with the fields of a record case as labelled values and positional arguments as `_0`, `_1`. A payload-less closed variant can also be a `String` raw-value enum. `Maybe` is an `Optional`, integers any fixed-width integer (range checked, `out-of-range`), `Float64` a `Double`, `Decimal` a `HausNumber` (exact), `Bytes` `[UInt8]`, a std/time value its text, `Any` a `HausValue`. An enum with a case `unknown(HausValue)` keeps the tags an open variant doesn't list; without it, they are `unknown-tag`. A `HausCodec` chooses another host type for a named type by its id (§13.4), such as Foundation's `Date` for `std/time#Date`; an error of its `hausBase` when encoding is `cannot-encode`. Its `HausBase` decides what it gets for a part with a codec of its own: that codec's Swift value, or, with the part's base type, the value the schema decoded, which a codec that checks a package's rule should use.
+Records are structs (or `[String: V]` for a `Map`), variants enums whose cases are the tags with a lowercase first letter (`Shipped` is `shipped`, `HTTPError` `httpError`), with the fields of a record case as labelled values and positional arguments as `_0`, `_1`. A payload-less closed variant can also be a `String` raw-value enum. `Maybe` is an `Optional`, integers any fixed-width integer (range checked, `out-of-range`), `Float64` a `Double`, `Decimal` a `HausNumber` (exact), `Bytes` `[UInt8]`, a std/time value its text, `Any` a `HausValue`. An enum with a case `unknown(HausValue)` keeps the tags an open variant doesn't list; without it, they are `unknown-tag`.
+
+**Codecs** (§13.4, spec/packages.md §7) choose another Swift type for a named type, by its id, and are set on the compiled schema, which returns a new one:
+
+```swift
+struct InstantAsDate: SchemaCodec {
+    let typeID = "std/time#Instant"
+    func decode(_ value: HausValue) throws -> Date { … }   // throw to reject the value
+    func encode(_ date: Date) throws -> HausValue { … }
+}
+let schema = try HausSchema.compile(HausSources.read("log.schema.haus")).with(codec: InstantAsDate())
+let entry = try schema.decode(Entry.self, from: text)    // Entry's `at: Date` field goes through the codec
+```
+
+A codec runs where a `Codable` type has a field of its `Host` type at a value of its type (or of a type defined as it, `type At = Instant`). It is handed the value the schema decoded, after the packages' rules; a codec of a type inside it doesn't change it. Its error is `codec-rejected` at the value's place, with the id as `type` and the error as `underlyingError` (`HausError`'s equality and hash leave that out); when encoding, `cannot-encode`. A `Host` the coders read themselves (`String`, `Int`, `Double`, `Bool`) isn't routed through a codec. Two codecs for one id, or one for a generic type or a `Stream` definition (`Log is a Stream: set the codec for Entry`), throw a `HausConfigurationError`; one for an id no type has adds the warning `unused-codec` to `schema.warnings`. A Swift type can also be its own codec, whatever the schema: a `HausCodec` converts itself from a `HausBase`, the type's value as another `Codable` type.
 
 [`Examples/quickstart`](Examples/quickstart/main.swift) and [`Examples/order`](Examples/order/main.swift) do the same as the other bindings' examples, on the same files: `swift run quickstart`, `swift run order`.
 

@@ -88,14 +88,31 @@ struct SchemaWalker {
     /// level deeper, so that the recursion has one frame per level.
     mutating func value(_ v: HausValue, _ t: SchemaNode) throws(HausError) -> HausValue? {
         var out: HausValue?
-        guard let parts = try parts(v, t, &out) else { return out }
-        var results: [HausValue]?
-        for i in 0..<parts.count {
-            guard let type = try enter(parts, i) else { continue }
-            let y = try value(parts.item(i), type)
-            try leave(parts, i, y, &results)
+        if let parts = try parts(v, t, &out) {
+            var results: [HausValue]?
+            for i in 0..<parts.count {
+                guard let type = try enter(parts, i) else { continue }
+                let y = try value(parts.item(i), type)
+                try leave(parts, i, y, &results)
+            }
+            out = parts.assemble(results, fresh: reading)
         }
-        return parts.assemble(results, fresh: reading)
+        if case .ref(let inst) = t.kind, !inst.rules.isEmpty { try checkRules(out ?? v, inst) }
+        return out
+    }
+
+    /// Checks the packages' rules of `inst` on `v`, the value its schema
+    /// decoded (spec/packages.md §6): a rejection is `rule-rejected` here,
+    /// with the type's id and the rule's name, and `cannot-encode` when
+    /// encoding.
+    @inline(never)
+    func checkRules(_ v: HausValue, _ inst: Instance) throws(HausError) {
+        for r in inst.rules {
+            guard let why = r.check(v) else { continue }
+            let message = "type \(r.type), rule \(r.name): \(why)"
+            if encoding { throw fail(.cannotEncode, message) }
+            throw fail(.ruleRejected, message).rejected(type: r.type, rule: r.name)
+        }
     }
 
     /// The parts of `v` to decode one level deeper with `t`; nil if it has

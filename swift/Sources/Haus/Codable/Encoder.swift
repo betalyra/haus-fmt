@@ -25,6 +25,7 @@ func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue
     case .maybe(let element)?: return try encodeMaybe(x, e, element)
     case .secret(let item)?: return try encodeSecret(x, e, item)
     default:
+        if !e.state.codecs.isEmpty, let node = e.node, let v = try encodeWithCodec(x, e, node) { return v }
         if let v = x as? HausValue { return v }
         return (x as? HausNumber).map { .number($0) }
     }
