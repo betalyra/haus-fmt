@@ -2,8 +2,8 @@
 
 Each case is a file tree written into a fresh temporary directory, a root
 schema file loaded with `load_schema`, and the result. Python gives packages
-explicitly (`packages=`, `package_folders=`) and reads no `node_modules`: it
-runs the `core` cases and skips the `npm` ones, with a count. Of the version
+explicitly (`packages=`, `package_folders=`) and reads no `node_modules`; no
+implementation searches for packages, so every case is `core`. Of the version
 cases (`should: True`), it runs the explicit ones: the version of a
 `package.json` next to a given package's manifest is checked (spec §13.3).
 `rootDir` is the `root` option. Cases with `os: "unix"` are skipped on
@@ -319,15 +319,13 @@ TREES = [c for c in RUN if isinstance(c.mode, Explicit) and (c.mode.packages or 
 
 
 def test_the_suite_runs_core_cases() -> None:
-    npm = [c for c in ALL if c.ecosystem == "npm"]
     print(
         f"package suite: {len(ALL)} cases, {len(RUN)} run (core), {len(SKIPPED)} skipped"
-        f" ({len(npm)} npm, {len(SKIPPED) - len(npm)} for the OS or the user);"
-        f" {len(TREES) - len(TREE_SKIPPED)} run again with file trees"
+        f" for the OS or the user; {len(TREES) - len(TREE_SKIPPED)} run again with file trees"
     )
-    assert len(ALL) == 136, "test-suite/packages/cases.haus has 136 cases"
-    assert len([c for c in ALL if c.ecosystem == "core"]) == 90
-    assert len(npm) == 46
+    assert len(ALL) == 93, "test-suite/packages/cases.haus has 93 cases"
+    # No implementation searches for packages (packages.md §2): every case is core.
+    assert all(c.ecosystem == "core" for c in ALL)
     assert len({c.name for c in ALL}) == len(ALL), "case names are unique"
     assert all(isinstance(c.mode, Explicit) for c in RUN)
     assert set(TREE_SKIPPED) <= {c.name for c in TREES}

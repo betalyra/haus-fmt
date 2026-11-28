@@ -6,9 +6,8 @@ import Testing
 /// The package suite (test-suite/packages, spec §13.3): each case is a file
 /// tree, written into a temporary directory, a schema file loaded from it
 /// with packages given explicitly, and the result. See test-suite/README.md,
-/// "Package suite". This binding is no implementation of the npm ecosystem
-/// (it never reads `node_modules`): it runs the `core` cases and skips the
-/// `npm` ones, with a count.
+/// "Package suite". No implementation searches for packages (packages.md
+/// §2): every case is of the `core` ecosystem, and this binding runs them all.
 struct PackageSuiteTests {
     struct Case: CustomTestStringConvertible, Sendable {
         let fields: HausRecord
@@ -44,7 +43,7 @@ struct PackageSuiteTests {
 
     /// Why this binding skips a case, or nil if it runs it.
     static func skipped(_ c: Case) -> String? {
-        if c.string("ecosystem") != "core" { return "ecosystem \(c.string("ecosystem")) (no node_modules here)" }
+        if c.string("ecosystem") != "core" { return "ecosystem \(c.string("ecosystem"))" }
         #if os(Windows)
             if c.string("os") == "unix" { return "Unix only" }
         #endif
@@ -55,9 +54,8 @@ struct PackageSuiteTests {
     static let core = cases.filter { skipped($0) == nil }
 
     @Test func everyCase() {
-        #expect(Self.cases.count == 136)
-        #expect(Self.cases.filter { $0.string("ecosystem") == "core" }.count == 90)
-        #expect(Self.cases.filter { $0.string("ecosystem") == "npm" }.count == 46)
+        #expect(Self.cases.count == 93)
+        #expect(Self.cases.allSatisfy { $0.string("ecosystem") == "core" })
         let reasons = Dictionary(grouping: Self.cases.compactMap(Self.skipped), by: { $0 }).mapValues(\.count)
         print("package suite: \(Self.core.count) cases run, skipped: \(reasons)")
     }

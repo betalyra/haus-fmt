@@ -249,10 +249,13 @@ struct ExplicitPackages: Sendable {
             return
         }
         let given = packages[i]
-        guard given.dir == dir || sameFiles(given.dir, dir, files: files) else {
-            throw files.duplicatePackage(given.manifest, given.dir, m, dir)
+        if given.dir == dir || sameFiles(given.dir, dir, files: files) {
+            packages[i].scanned = given.scanned && scanned
+            return
         }
-        packages[i].scanned = given.scanned && scanned
+        // A package given by its directory is used instead of one found in a folder (packages.md §2).
+        guard given.scanned != scanned else { throw files.duplicatePackage(given.manifest, given.dir, m, dir) }
+        if given.scanned { packages[i] = Given(manifest: m, dir: dir, scanned: false) }
     }
 
     func locate(_ name: String, files: SchemaFiles) throws(HausError) -> Location {

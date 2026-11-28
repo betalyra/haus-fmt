@@ -311,7 +311,7 @@ expect SchemaTest.check(attributes_cases, 9, SchemaTest.attributes)
 expect SchemaTest.check(attributes_cases, 9, SchemaTest.attributes_bare)
 
 # builtins.cases.haus
-expect SchemaTest.count(builtins_cases) == 83
+expect SchemaTest.count(builtins_cases) == 85
 
 # Ok { type: "S", input: "" },
 expect SchemaTest.check(builtins_cases, 0, SchemaTest.builtins)
@@ -532,7 +532,7 @@ expect SchemaTest.check(builtins_cases, 71, SchemaTest.builtins)
 # Ok { type: "Payload", input: -0 },
 expect SchemaTest.check(builtins_cases, 72, SchemaTest.builtins)
 
-# Ok { type: "Key", input: "sk-123" },
+# Ok { type: "Key", input: "sk-123", secrets: ["$"] },
 expect SchemaTest.check(builtins_cases, 73, SchemaTest.builtins)
 
 # Err { type: "Key", input: 123, code: "invalid-secret", path: "$" },
@@ -541,10 +541,10 @@ expect SchemaTest.check(builtins_cases, 74, SchemaTest.builtins)
 # Err { type: "Key", input: Secret("sk-123"), code: "invalid-secret", path: "$" },
 expect SchemaTest.check(builtins_cases, 75, SchemaTest.builtins)
 
-# Ok { type: "Config", input: { name: "a", key: "sk-1", extra: {} } },
+# Ok { type: "Config", input: { name: "a", key: "sk-1", extra: {} }, secrets: ["$.key"] },
 expect SchemaTest.check(builtins_cases, 76, SchemaTest.builtins)
 
-# Ok { type: "Config", input: { name: "a", key: "sk-1", pin: 1234, extra: [1, X(2)] } },
+# Ok { type: "Config", input: { name: "a", key: "sk-1", pin: 1234, extra: [1, X(2)] }, secrets: ["$.key", "$.pin"] },
 expect SchemaTest.check(builtins_cases, 77, SchemaTest.builtins)
 
 # Err { type: "Config", input: { name: "a", key: "sk-1", pin: "1234", extra: 1 }, code: "invalid-secret", path: "$.pin" },
@@ -553,14 +553,20 @@ expect SchemaTest.check(builtins_cases, 78, SchemaTest.builtins)
 # Err { type: "Config", input: { name: "a", key: "sk-1" }, code: "missing-field", path: "$" },
 expect SchemaTest.check(builtins_cases, 79, SchemaTest.builtins)
 
-# Ok { type: "Vault", input: { a: { id: 1 } } },
+# Ok { type: "Vault", input: { a: { id: 1 } }, secrets: ["$.a"] },
 expect SchemaTest.check(builtins_cases, 80, SchemaTest.builtins)
 
-# Err { type: "Vault", input: { a: { id: "x" } }, code: "invalid-secret", path: "$.a" },
+# Ok { type: "Vault", input: { b: { id: 2 }, a: { id: 1 } }, secrets: ["$.a", "$.b"] },
 expect SchemaTest.check(builtins_cases, 81, SchemaTest.builtins)
 
-# Err { type: "Vault", input: { a: { } }, code: "invalid-secret", path: "$.a" },
+# Ok { type: "Vault", input: {} },
 expect SchemaTest.check(builtins_cases, 82, SchemaTest.builtins)
+
+# Err { type: "Vault", input: { a: { id: "x" } }, code: "invalid-secret", path: "$.a" },
+expect SchemaTest.check(builtins_cases, 83, SchemaTest.builtins)
+
+# Err { type: "Vault", input: { a: { } }, code: "invalid-secret", path: "$.a" },
+expect SchemaTest.check(builtins_cases, 84, SchemaTest.builtins)
 
 # numbers.cases.haus
 expect SchemaTest.count(numbers_cases) == 91

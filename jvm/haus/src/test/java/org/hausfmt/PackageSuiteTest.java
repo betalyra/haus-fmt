@@ -33,18 +33,16 @@ import org.junit.jupiter.api.io.TempDir;
  * tree, written into a temporary directory, a schema file loaded from it with the packages given
  * explicitly, and the result.
  *
- * <p>This binding is no implementation of the npm ecosystem and doesn't read node_modules: it runs
- * every {@code ecosystem: "core"} case and skips the {@code "npm"} ones, counting them. Cases with
- * {@code os: "unix"} are skipped on Windows, and those with a {@code Mode} entry when the tests run
+ * <p>No implementation searches for packages (spec/packages.md §2), so every case is of the
+ * {@code "core"} ecosystem and gives its packages explicitly. Cases with {@code os: "unix"} are skipped on Windows, and those with a {@code Mode} entry when the tests run
  * as root, which permissions don't stop; both are counted. The core cases whose packages are given
  * by their directories run a second time with each package given as classpath resources, through
  * a class loader over the temporary directory (spec §13.3, a file tree given by code); those with
  * folders of packages can't (a class loader lists no directories).
  */
 class PackageSuiteTest {
-  /** The cases in the suite, and how many of them are of the npm ecosystem. */
-  private static final int CASES = 136;
-  private static final int NPM_CASES = 46;
+  /** The cases in the suite. */
+  private static final int CASES = 93;
   /** How long a case may take: a resolver that opens a FIFO blocking would hang. */
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
   private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");
@@ -56,7 +54,6 @@ class PackageSuiteTest {
   List<DynamicTest> packageSuite() {
     List<Value.Variant> cases = Suite.cases(Suite.suite("packages", "cases.haus"));
     List<DynamicTest> tests = new ArrayList<>();
-    int npm = 0;
     int core = 0;
     int otherOs = 0;
     int asRoot = 0;
@@ -68,13 +65,8 @@ class PackageSuiteTest {
       Value.Record r = c.payload();
       String ecosystem = text(r.get("ecosystem"));
       String mode = ((Value.Variant) r.get("mode")).tag();
-      assertEquals(ecosystem.equals("npm") ? "Npm" : "Explicit", mode, "the mode of an ecosystem's case");
-      if (ecosystem.equals("npm")) {
-        // The npm ecosystem: packages from node_modules, which this binding must not read.
-        npm++;
-        continue;
-      }
       assertEquals("core", ecosystem, "unknown ecosystem");
+      assertEquals("Explicit", mode, "every case gives its packages explicitly");
       core++;
       if (r.get("os") != null && WINDOWS) {
         assertEquals("unix", text(r.get("os")));
@@ -99,10 +91,9 @@ class PackageSuiteTest {
       }
     }
     assertEquals(CASES, cases.size(), "cases in the suite");
-    assertEquals(NPM_CASES, npm, "npm cases skipped");
     System.out.println("package suite: " + core + " core cases (" + otherOs + " skipped on this OS, " + asRoot
         + " skipped as root, " + asResources + " run again as classpath resources, " + withFolders
-        + " with folders not), " + npm + " npm cases skipped");
+        + " with folders not)");
     return tests;
   }
 
