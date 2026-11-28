@@ -18,11 +18,11 @@
 use crate::decoded::{Decoded, hide};
 use crate::locate::{Lines, Node, locate};
 use crate::resolve::{PackageRule, Schema, tags};
-use crate::types::{Builtin, Case, Instance, Payload, Record, Type, Variant};
+use crate::types::{Builtin, Case, Deprecation, Instance, Payload, Record, Type, Variant};
 use haus::stream::{Options as StreamOptions, Reader};
 use haus::{Encode, EncodeError, Encoder, ErrorCode as Code, Limits, Number, SyntaxError, Tag, Value};
-use std::fmt;
 use std::ops::Range;
+use std::{fmt, iter};
 
 /// At most this many errors are reported for one check, a stream's every
 /// item together (spec §14, "Every error"); hints don't count. The check
@@ -880,7 +880,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     fn child<T>(&mut self, segment: Step<'v>, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
         self.path.push(segment);
         let out = match self.depth >= self.limits.max_depth {
-            true => self.fatal(Code::NestingTooDeep, format!("nesting deeper than {} levels", self.limits.max_depth)),
+            true => self.too_deep(),
             false => {
                 self.depth += 1;
                 let out = f(self);
@@ -892,6 +892,13 @@ impl<'s, 'v> Walker<'s, 'v> {
         out
     }
 
+    /// A child past the depth limit: the walk stops.
+    #[inline(never)]
+    fn too_deep<T>(&mut self) -> Option<T> {
+        let message = format!("nesting deeper than {} levels", self.limits.max_depth);
+        self.fatal(Code::NestingTooDeep, message)
+    }
+
     /// What the decoded value keeps of `v`: all of it when it is built.
     fn keep(&self, v: &Value) -> Value {
         match self.building() {
@@ -900,6 +907,13 @@ impl<'s, 'v> Walker<'s, 'v> {
         }
     }
 
+    // The walk recurses through `value`, `shape`, `child` and the containers'
+    // methods once per level of the value, so these keep their frames small
+    // (the depth limit must fit a thread's stack in a debug build too): work
+    // done only after a problem, or for a type with a package rule, is in
+    // methods of its own, and the parts of a container are walked by plain
+    // loops, not iterator adapters, whose calls would each add a frame.
+
     /// `v` with type `ty`: the value decoded (when it is built), or None after a problem.
     fn value(&mut self, v: &'v Value, ty: &Type, loc: Loc) -> Option<Value> {
         if self.stopped() {
@@ -907,17 +921,31 @@ impl<'s, 'v> Walker<'s, 'v> {
         }
         self.step()?;
         let schema = self.schema;
+        let mut t = ty;
+        while let Type::Ref(id) = t {
+            let instance = schema.instance(*id);
+            if schema.rule_of(instance).is_some() {
+                return self.with_rules(v, ty, loc);
+            }
+            t = &instance.body;
+        }
+        self.shape(v, t, ty, loc)
+    }
+
+    /// [`Walker::value`] for a type with package rules (packages.md §6): the
+    /// value decoded is built, also when only checking, and handed to them.
+    #[inline(never)]
+    fn with_rules(&mut self, v: &'v Value, ty: &Type, loc: Loc) -> Option<Value> {
+        let schema = self.schema;
         let (mut t, mut rules) = (ty, vec![]);
         while let Type::Ref(id) = t {
             let instance = schema.instance(*id);
             rules.extend(schema.rule_of(instance));
             t = &instance.body;
         }
-        // A rule is handed the value decoded, also when only checking.
-        let ruled = usize::from(!rules.is_empty());
-        self.in_rules += ruled;
+        self.in_rules += 1;
         let out = self.shape(v, t, ty, loc);
-        self.in_rules -= ruled;
+        self.in_rules -= 1;
         self.ruled(&rules, out?, loc)
     }
 
@@ -942,49 +970,15 @@ impl<'s, 'v> Walker<'s, 'v> {
             Type::Time(name) => self.time(v, name, ty, loc),
             Type::Array(item) => match v {
                 Value::Array(items) => {
-                    let out: Vec<Option<Value>> = items
-                        .iter()
-                        .enumerate()
-                        .map(|(i, x)| self.child(Step::Index(i), |w| w.value(x, item, item_of(loc, i))))
-                        .collect();
-                    out.into_iter().collect::<Option<Vec<_>>>().map(|xs| self.out(|| array(xs)))
+                    self.items(items.iter().zip(iter::repeat(&**item)), loc).map(|xs| self.out(|| array(xs)))
                 }
                 _ => self.mismatch(v, ty, loc),
             },
             Type::Map(value) => match v {
-                Value::Record(fields) => {
-                    let out: Vec<Option<(String, Value)>> = fields
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (k, x))| {
-                            let at = field_of(loc, i).map(|(_, n)| n);
-                            self.child(Step::Field(k), |w| w.value(x, value, at)).map(|x| (k.clone(), x))
-                        })
-                        .collect();
-                    out.into_iter().collect::<Option<Vec<_>>>().map(|fs| self.out(|| Value::Record(unique(fs))))
-                }
+                Value::Record(fields) => self.entries(fields.as_slice(), value, loc),
                 _ => self.mismatch(v, ty, loc),
             },
-            Type::Maybe(item) => match v {
-                Value::Variant { tag, args } if tag == "None" && args.is_empty() => Some(self.keep(v)),
-                Value::Variant { tag, args } if tag == "Some" && args.len() == 1 => {
-                    let x = self.child(Step::Index(0), |w| w.value(&args[0], item, item_of(loc, 0)))?;
-                    Some(self.out(|| variant(tag, vec![x])))
-                }
-                _ => {
-                    let message =
-                        format!("expected None or Some(…) ({}), found {}", self.schema.describe(ty), found(v));
-                    let fix = match v {
-                        Value::Variant { tag, .. } if tag == "None" => Some(self.payload_fix(tag, &Payload::None)),
-                        Value::Variant { tag, .. } if tag == "Some" => {
-                            Some(self.payload_fix(tag, &Payload::Positional(vec![(**item).clone()])))
-                        }
-                        _ => None,
-                    };
-                    self.report_fix(Severity::Error, not_case(v, &["None", "Some"]), message, fix, span(loc));
-                    None
-                }
-            },
+            Type::Maybe(item) => self.maybe(v, item, ty, loc),
             Type::Secret(item) => self.secret(v, item, loc),
             Type::Record(r) => match v {
                 Value::Record(fields) => self.record(fields.as_slice(), r, loc),
@@ -993,6 +987,60 @@ impl<'s, 'v> Walker<'s, 'v> {
             Type::Variant(var) => self.variant(v, var, ty, loc),
             Type::Param(_) | Type::Ref(_) => Some(self.keep(v)),
         }
+    }
+
+    /// The parts of an array or a positional payload, each with its type, at
+    /// the indices 0, 1, …: each one is walked, also after a problem in one
+    /// before it, and None if any had a problem.
+    fn items<'t>(&mut self, parts: impl Iterator<Item = (&'v Value, &'t Type)>, loc: Loc) -> Option<Vec<Value>> {
+        let (mut out, mut ok) = (Vec::with_capacity(parts.size_hint().0), true);
+        for (i, (x, t)) in parts.enumerate() {
+            match self.child(Step::Index(i), |w| w.value(x, t, item_of(loc, i))) {
+                Some(x) => out.push(x),
+                None => ok = false,
+            }
+        }
+        ok.then_some(out)
+    }
+
+    /// A map's entries, each value with the type `value`, walked as [`Walker::items`] walks parts.
+    fn entries(&mut self, fields: &'v [(String, Value)], value: &Type, loc: Loc) -> Option<Value> {
+        let (mut out, mut ok) = (Vec::with_capacity(fields.len()), true);
+        for (i, (k, x)) in fields.iter().enumerate() {
+            let at = field_of(loc, i).map(|(_, n)| n);
+            match self.child(Step::Field(k), |w| w.value(x, value, at)) {
+                Some(x) => out.push((k.clone(), x)),
+                None => ok = false,
+            }
+        }
+        ok.then(|| self.out(|| Value::Record(unique(out))))
+    }
+
+    /// `v` with the type `ty`, `Maybe item`.
+    fn maybe(&mut self, v: &'v Value, item: &Type, ty: &Type, loc: Loc) -> Option<Value> {
+        match v {
+            Value::Variant { tag, args } if tag == "None" && args.is_empty() => Some(self.keep(v)),
+            Value::Variant { tag, args } if tag == "Some" && args.len() == 1 => {
+                let x = self.child(Step::Index(0), |w| w.value(&args[0], item, item_of(loc, 0)))?;
+                Some(self.out(|| variant(tag, vec![x])))
+            }
+            _ => self.not_maybe(v, item, ty, loc),
+        }
+    }
+
+    /// `v` with the type `ty`, `Maybe item`, isn't `None` or `Some(…)`.
+    #[inline(never)]
+    fn not_maybe(&mut self, v: &Value, item: &Type, ty: &Type, loc: Loc) -> Option<Value> {
+        let message = format!("expected None or Some(…) ({}), found {}", self.schema.describe(ty), found(v));
+        let fix = match v {
+            Value::Variant { tag, .. } if tag == "None" => Some(self.payload_fix(tag, &Payload::None)),
+            Value::Variant { tag, .. } if tag == "Some" => {
+                Some(self.payload_fix(tag, &Payload::Positional(vec![item.clone()])))
+            }
+            _ => None,
+        };
+        self.report_fix(Severity::Error, not_case(v, &["None", "Some"]), message, fix, span(loc));
+        None
     }
 
     /// The decoded value made by `f`, when it is built.
@@ -1160,33 +1208,17 @@ impl<'s, 'v> Walker<'s, 'v> {
 
     /// [`Walker::record`], with the record's fields marked at `mark`.
     fn record_fields(&mut self, fields: &'v [(String, Value)], r: &Record, mark: Mark, loc: Loc) -> Option<Value> {
-        // Each missing field is an error of its own, all at the record (spec §14, "Every error").
-        let missing: Vec<String> = (r.required().iter())
-            .filter(|&&i| !self.marks.has(mark, r, i))
-            .map(|&i| quote_key(&r.fields[i].key))
-            .collect();
-        let mut ok = missing.is_empty();
-        for key in missing {
-            if self.stopped() {
-                return None;
-            }
-            let start = loc.map(|n| n.start..n.start + 1);
-            self.report(Severity::Error, Code::MissingField, format!("missing field {key}"), start);
-        }
+        let mut ok = self.missing_fields(r, mark, loc)?;
         let mut out = Vec::with_capacity(fields.len());
         for (i, (key, x)) in fields.iter().enumerate() {
             if self.stopped() {
                 return None;
             }
             let at = field_of(loc, i);
-            let key_span = at.map(|((s, e), _)| *s..*e).or_else(|| span(loc));
             match self.marks.place(mark, i).map(|place| &r.fields[place]) {
                 Some(f) => {
                     if let Some(d) = &f.deprecated {
-                        // At the field's value, as `unlisted-field` is (spec §14).
-                        self.path.push(Step::Field(key));
-                        self.report(Severity::Hint, Code::Deprecated, d.note(&quote_key(key)), key_span);
-                        self.path.pop();
+                        self.deprecated_field(key, d, key_span(at, loc));
                     }
                     match self.child(Step::Field(key), |w| w.value(x, &f.ty, at.map(|(_, n)| n))) {
                         Some(x) => out.push((key.clone(), x)),
@@ -1194,55 +1226,86 @@ impl<'s, 'v> Walker<'s, 'v> {
                     }
                 }
                 None if self.decoding() && !r.closed => {}
-                None => {
-                    let unused = (r.fields.iter().enumerate())
-                        .filter(|&(i, _)| !self.marks.has(mark, r, i))
-                        .map(|(_, f)| f.key.as_str());
-                    let hint = suggest(key, unused);
-                    self.path.push(Step::Field(key));
-                    if r.closed {
-                        self.report(
-                            Severity::Error,
-                            Code::UnknownField,
-                            format!("{} is not a field of this closed record.{hint}", quote_key(key)),
-                            key_span,
-                        );
-                        ok = false;
-                    } else {
-                        let message = format!("{} is not in the schema; a reader ignores it.{hint}", quote_key(key));
-                        self.report(Severity::Hint, Code::UnlistedField, message, key_span);
-                    }
-                    self.path.pop();
-                }
+                None => ok &= self.unlisted_field(key, r, mark, key_span(at, loc)),
             }
         }
         ok.then(|| self.out(|| Value::Record(unique(out))))
     }
 
+    /// Each required field missing from the record marked at `mark` is an
+    /// error of its own, all at the record (spec §14, "Every error"): whether
+    /// none is, or None if the walk stopped.
+    #[inline(never)]
+    fn missing_fields(&mut self, r: &Record, mark: Mark, loc: Loc) -> Option<bool> {
+        let missing: Vec<String> = (r.required().iter())
+            .filter(|&&i| !self.marks.has(mark, r, i))
+            .map(|&i| quote_key(&r.fields[i].key))
+            .collect();
+        for key in &missing {
+            if self.stopped() {
+                return None;
+            }
+            let start = loc.map(|n| n.start..n.start + 1);
+            self.report(Severity::Error, Code::MissingField, format!("missing field {key}"), start);
+        }
+        Some(missing.is_empty())
+    }
+
+    /// The hint for the deprecated field `key`, at the field's value, as `unlisted-field` is (spec §14).
+    #[inline(never)]
+    fn deprecated_field(&mut self, key: &'v str, d: &Deprecation, key_span: Option<Range<usize>>) {
+        self.path.push(Step::Field(key));
+        self.report(Severity::Hint, Code::Deprecated, d.note(&quote_key(key)), key_span);
+        self.path.pop();
+    }
+
+    /// The field `key`, which the record's type doesn't list: an error in a
+    /// closed record, else a hint. Whether it is allowed.
+    #[inline(never)]
+    fn unlisted_field(&mut self, key: &'v str, r: &Record, mark: Mark, key_span: Option<Range<usize>>) -> bool {
+        let unused =
+            (r.fields.iter().enumerate()).filter(|&(i, _)| !self.marks.has(mark, r, i)).map(|(_, f)| f.key.as_str());
+        let hint = suggest(key, unused);
+        self.path.push(Step::Field(key));
+        if r.closed {
+            let message = format!("{} is not a field of this closed record.{hint}", quote_key(key));
+            self.report(Severity::Error, Code::UnknownField, message, key_span);
+        } else {
+            let message = format!("{} is not in the schema; a reader ignores it.{hint}", quote_key(key));
+            self.report(Severity::Hint, Code::UnlistedField, message, key_span);
+        }
+        self.path.pop();
+        !r.closed
+    }
+
     fn variant(&mut self, v: &'v Value, var: &Variant, ty: &Type, loc: Loc) -> Option<Value> {
         let Value::Variant { tag, args } = v else { return self.mismatch(v, ty, loc) };
-        let tag_span = loc.map(|n| n.start..n.tag_end);
-        let Some(case) = var.case(tag) else {
-            if var.open && self.decoding() {
-                return self.raw(v, loc);
-            }
-            let hint = suggest(tag, var.cases.iter().map(|c| c.tag.as_str()));
-            if var.open {
-                // `< >` lists no tags: any tag is meant, so there is nothing to hint.
-                if !var.cases.is_empty() {
-                    let message = format!("{tag} is not in the schema; a reader keeps it as an unknown value.{hint}");
-                    self.report(Severity::Hint, Code::UnlistedTag, message, tag_span);
-                }
-                return self.raw(v, loc);
-            }
-            let message = format!("{tag} is not allowed here: expected {}.{hint}", tags(var));
-            self.report(Severity::Error, Code::UnknownTag, message, tag_span);
-            return None;
-        };
+        let Some(case) = var.case(tag) else { return self.unlisted_tag(v, tag, var, loc) };
         if let Some(d) = &case.deprecated {
-            self.report(Severity::Hint, Code::Deprecated, d.note(tag), tag_span);
+            self.report(Severity::Hint, Code::Deprecated, d.note(tag), tag_span(loc));
         }
         self.payload(tag, args, case, loc)
+    }
+
+    /// The variant `v`, whose `tag` isn't a case of `var`: kept as an
+    /// unknown value if `var` is open (with a hint when checking), else an error.
+    #[inline(never)]
+    fn unlisted_tag(&mut self, v: &Value, tag: &Tag, var: &Variant, loc: Loc) -> Option<Value> {
+        if var.open && self.decoding() {
+            return self.raw(v, loc);
+        }
+        let hint = suggest(tag, var.cases.iter().map(|c| c.tag.as_str()));
+        if var.open {
+            // `< >` lists no tags: any tag is meant, so there is nothing to hint.
+            if !var.cases.is_empty() {
+                let message = format!("{tag} is not in the schema; a reader keeps it as an unknown value.{hint}");
+                self.report(Severity::Hint, Code::UnlistedTag, message, tag_span(loc));
+            }
+            return self.raw(v, loc);
+        }
+        let message = format!("{tag} is not allowed here: expected {}.{hint}", tags(var));
+        self.report(Severity::Error, Code::UnknownTag, message, tag_span(loc));
+        None
     }
 
     /// A record case's payload that isn't one record: the wrong payload (spec §15).
@@ -1259,45 +1322,40 @@ impl<'s, 'v> Walker<'s, 'v> {
     fn payload(&mut self, tag: &Tag, args: &'v [Value], case: &Case, loc: Loc) -> Option<Value> {
         match &case.payload {
             Payload::None if args.is_empty() => Some(self.out(|| Value::from(tag.clone()))),
-            Payload::None => {
-                let fix = self.payload_fix(tag, &case.payload);
-                self.wrong_payload(format!("{tag} takes no payload"), fix, loc)
+            Payload::Positional(items) if items.len() == args.len() => {
+                self.items(args.iter().zip(items), loc).map(|xs| self.out(|| variant(tag, xs)))
             }
-            Payload::Record(r) => match args {
-                // `Tag { … }`: the record is at the variant's level and place.
-                [Value::Record(fields)] => {
-                    let x = self.record(fields.as_slice(), r, item_of(loc, 0))?;
-                    Some(self.out(|| variant(tag, vec![x])))
-                }
-                // Anything else, `Circle(1.5)` too, is the wrong payload (spec §15).
-                _ => self.not_one_record(tag, args, case, loc),
-            },
+            Payload::None | Payload::Positional(_) => self.wrong_count(tag, args, case, loc),
+            Payload::Record(_) | Payload::Named(_) => self.record_payload(tag, args, case, loc),
+        }
+    }
+
+    /// The payload of a record case, `Tag { … }`: the record is at the variant's level and place.
+    fn record_payload(&mut self, tag: &Tag, args: &'v [Value], case: &Case, loc: Loc) -> Option<Value> {
+        let x = match (&case.payload, args) {
+            (Payload::Record(r), [Value::Record(fields)]) => self.record(fields.as_slice(), r, item_of(loc, 0))?,
             // A record case too: `Wrap Box` takes `Wrap { … }`, and errors are at the same places.
-            Payload::Named(t) => match args {
-                [x @ Value::Record(_)] => {
-                    let x = self.value(x, t, item_of(loc, 0))?;
-                    Some(self.out(|| variant(tag, vec![x])))
-                }
-                _ => self.not_one_record(tag, args, case, loc),
-            },
-            Payload::Positional(items) if items.len() != args.len() => {
+            (Payload::Named(t), [x @ Value::Record(_)]) => self.value(x, t, item_of(loc, 0))?,
+            // Anything else, `Circle(1.5)` too, is the wrong payload (spec §15).
+            _ => return self.not_one_record(tag, args, case, loc),
+        };
+        Some(self.out(|| variant(tag, vec![x])))
+    }
+
+    /// `args`, of a case with no payload or a positional one, are too many or too few.
+    #[inline(never)]
+    fn wrong_count(&mut self, tag: &Tag, args: &[Value], case: &Case, loc: Loc) -> Option<Value> {
+        let message = match &case.payload {
+            Payload::Positional(items) => {
                 let n = items.len();
                 let described: Vec<String> = items.iter().map(|t| self.schema.describe(t)).collect();
                 let s = if n == 1 { "" } else { "s" };
-                let message = format!("{tag} takes {n} argument{s} ({}), found {}", described.join(", "), args.len());
-                let fix = self.payload_fix(tag, &case.payload);
-                self.wrong_payload(message, fix, loc)
+                format!("{tag} takes {n} argument{s} ({}), found {}", described.join(", "), args.len())
             }
-            Payload::Positional(items) => {
-                let out: Vec<Option<Value>> = args
-                    .iter()
-                    .zip(items)
-                    .enumerate()
-                    .map(|(i, (x, t))| self.child(Step::Index(i), |w| w.value(x, t, item_of(loc, i))))
-                    .collect();
-                out.into_iter().collect::<Option<Vec<_>>>().map(|xs| self.out(|| variant(tag, xs)))
-            }
-        }
+            _ => format!("{tag} takes no payload"),
+        };
+        let fix = self.payload_fix(tag, &case.payload);
+        self.wrong_payload(message, fix, loc)
     }
 }
 
@@ -1356,12 +1414,22 @@ fn span(loc: Loc) -> Option<Range<usize>> {
     loc.map(|n| n.start..n.end)
 }
 
+/// The span of a variant's tag.
+fn tag_span(loc: Loc) -> Option<Range<usize>> {
+    loc.map(|n| n.start..n.tag_end)
+}
+
 fn item_of<'n>(loc: Loc<'n>, i: usize) -> Loc<'n> {
     loc.and_then(|n| n.item(i))
 }
 
 fn field_of<'n>(loc: Loc<'n>, i: usize) -> Option<&'n ((usize, usize), Node)> {
     loc.and_then(|n| n.field(i))
+}
+
+/// The span of a record field's key (`at`, [`field_of`]), else of the record.
+fn key_span(at: Option<&((usize, usize), Node)>, loc: Loc) -> Option<Range<usize>> {
+    at.map(|((s, e), _)| *s..*e).or_else(|| span(loc))
 }
 
 /// The range of an integer type.
