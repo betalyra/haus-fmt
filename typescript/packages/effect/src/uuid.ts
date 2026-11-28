@@ -13,12 +13,12 @@
  * text. The text is the UUID's one spelling, so the codec keeps the value
  * (spec §13.4).
  */
-import { UUID_ID, uuid, uuidProblem as taggedProblem } from "@haus-fmt/haus/uuid"
+import { UUID_ID, uuid, uuidRule } from "@haus-fmt/haus/uuid"
 import { Effect, Schema, SchemaIssue, SchemaTransformation } from "effect"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
 import { CODEC_REJECTED } from "./index.js"
 
-export { uuid, UUID_ID }
+export { uuid, UUID_ID, uuidRule }
 
 /** A UUID the rule rfc9562 accepts, as its text. */
 export type Uuid = string
@@ -30,7 +30,10 @@ interface Tagged {
 }
 
 /** Why the rule rfc9562 rejects a UUID's text, or undefined. */
-export const uuidProblem = (text: unknown): string | undefined => taggedProblem({ _tag: "Uuid", values: [text] })
+export const uuidProblem = (text: unknown): string | undefined => {
+  const r = uuidRule({ _tag: "Uuid", values: [text] })
+  return r._tag === "Failure" ? r.failure : undefined
+}
 
 /** Whether the rule rfc9562 accepts a UUID's text. */
 export const isUuid = (text: unknown): text is Uuid => uuidProblem(text) === undefined

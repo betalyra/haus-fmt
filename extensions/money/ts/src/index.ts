@@ -3,9 +3,9 @@
  * `@haus-fmt/haus/money`), with its rule iso on by default; with Effect,
  * `@haus-fmt/effect/money`. This module is no longer published.
  */
-import { CURRENCY_ID, currencyProblem, MONEY_ID } from "@haus-fmt/haus/money"
+import { CURRENCY_ID, currencyRule, MONEY_ID } from "@haus-fmt/haus/money"
 
-export { CURRENCY_ID, currencyProblem, MONEY_ID }
+export { CURRENCY_ID, currencyRule, MONEY_ID }
 
 /** A currency the rule iso accepts: its tag, three letters A–Z. */
 export type Currency = string
@@ -17,4 +17,4 @@ export interface Money {
 }
 
 /** Whether the rule iso accepts a `Currency` as decoded by its schema. */
-export const isCurrency = (currency: unknown): currency is Currency => currencyProblem(currency) === undefined
+export const isCurrency = (currency: unknown): currency is Currency => currencyRule(currency)._tag === "Success"

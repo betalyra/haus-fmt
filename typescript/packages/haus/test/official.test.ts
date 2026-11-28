@@ -6,11 +6,11 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { Codec, Package, Result, Schema, Sources, type HausError, type Type } from "../src/haus.js"
+import { Codec, Package, Prelude, Result, Schema, Sources, Type as HausType, type Const, type HausError, type Type } from "../src/haus.js"
 import { BBox, geo, LatLng } from "../src/geo.js"
 import { Currency, money, Money } from "../src/money.js"
 import { uuid, Uuid } from "../src/uuid.js"
-import { canonical, parseAll, type Value } from "../src/index.js"
+import { canonical, checkRules, checkText, formatPath, parseAll, type Value } from "../src/index.js"
 
 const EXTENSIONS = join(import.meta.dirname, "../../../../extensions")
 const file = (name: string, path: string) => readFileSync(join(EXTENSIONS, name, path), "utf8")
@@ -32,7 +32,12 @@ const ok = <A>(r: Result<A, HausError>): A => {
 const SCHEMA = `import @haus-fmt/money (Money, Currency)
 import @haus-fmt/geo (LatLng, BBox)
 import @haus-fmt/uuid (Uuid)
-type All = { m: Money, c: Currency, l: LatLng, b: BBox, u: Uuid }`
+type All = { m: Money, c: Currency, l: LatLng, b: BBox, u: Uuid }
+type Money1 = Money
+type Currency1 = Currency
+type LatLng1 = LatLng
+type BBox1 = BBox
+type Uuid1 = Uuid`
 
 const compile = (...packages: readonly Package[]) =>
   ok(Schema.compile(packages.reduce((s, p) => Sources.withPackage(s, p), ok(Sources.make("v.schema.haus", { "v.schema.haus": SCHEMA })))))
@@ -41,6 +46,17 @@ const HANDLES: Readonly<Record<string, Type>> = { Money, Currency, LatLng, BBox,
 
 /** A codec that accepts every value of its type (looser than any rule). */
 const accepting = (type: Type) => Codec.make(type, { decode: (a: unknown) => Result.succeed(a), encode: (b: unknown) => Result.succeed(b) })
+
+/** A codec that accepts every value of its type and gives a host value of another form: the default one in a wrapper. */
+const reshaping = (type: Type) =>
+  Codec.make(type, {
+    decode: (a: unknown): Result<unknown, string> => Result.succeed({ wrapped: a }),
+    encode: (b: unknown) => (typeof b === "object" && b !== null && "wrapped" in b ? Result.succeed(b.wrapped) : Result.fail("not a wrapped value")),
+  })
+
+/** `schema` with a codec of `make` for each type named in the vector's list `names`. */
+const withCodecs = (schema: Schema, names: Value, make: (type: Type) => ReturnType<typeof accepting>): Schema =>
+  names.kind === "array" ? names.items.reduce((acc, t) => ok(Schema.withCodec(acc, make(HANDLES[text(t)]!))), schema) : schema
 
 const field = (v: Value, key: string): Value | undefined => (v.kind === "record" ? v.fields.get(key) : undefined)
 const text = (v: Value | undefined): string => (v?.kind === "string" ? v.value : "")
@@ -57,23 +73,77 @@ for (const [name, rule] of [["money", "iso"], ["geo", "wgs84"], ["uuid", "rfc956
       const value = text(field(fields, "value"))
       const note = text(field(fields, "note"))
       it(`${v.tag} ${type.name}: ${value}${note ? ` (${note})` : ""}`, () => {
+        // Checking only (checkText) accepts and rejects as decoding does, at the same place, with the same code.
+        const errors = checkText(schema.file, `${type.name}1`, value, { rules: checkRules(schema) }).issues.filter((i) => i.severity === "error")
         if (v.tag === "Accept") {
+          expect(errors, canonical(v)).toEqual([])
+          const output = text(field(fields, "output")) || value
           const decoded = ok(Schema.decode(schema, type)(value))
-          expect(ok(Schema.stringify(schema, type)(decoded, { style: "compact" }))).toBe(text(field(fields, "output")) || value)
+          expect(ok(Schema.stringify(schema, type)(decoded, { style: "compact" }))).toBe(output)
+          // Codecs that give the types named host values of another form don't change what the rules see (packages.md §6).
+          const reshaped = field(fields, "reshaped")
+          if (reshaped !== undefined) {
+            const s = withCodecs(schema, reshaped, reshaping)
+            const again = ok(Schema.decode(s, type)(value))
+            expect(ok(Schema.stringify(s, type)(again, { style: "compact" })), canonical(v)).toBe(output)
+          }
           return
         }
         // The shape is valid, and the rule rejects it: codec-rejected.
         expect(Schema.decode(shapeOnly, type)(value)._tag).toBe("Success")
         const rejected = Schema.decode(schema, type)(value)
         expect(rejected._tag === "Failure" && rejected.failure.code).toBe("codec-rejected")
-        // A looser codec of the application's doesn't change that (spec §13.4).
+        expect(errors.map((i) => [i.code, i.path]), canonical(v)).toEqual([["codec-rejected", rejected._tag === "Failure" && "path" in rejected.failure ? formatPath(rejected.failure.path) : ""]])
+        // A looser codec of the application's doesn't change that (spec §13.4): the same error.
         const looser = field(fields, "looser")
-        if (looser?.kind === "array") {
-          const s = looser.items.reduce((acc, t) => ok(Schema.withCodec(acc, accepting(HANDLES[text(t)]!))), schema)
-          const again = Schema.decode(s, type)(value)
-          expect(again._tag === "Failure" && again.failure.code, canonical(v)).toBe("codec-rejected")
+        if (looser !== undefined) {
+          const again = Schema.decode(withCodecs(schema, looser, accepting), type)(value)
+          expect(again._tag === "Failure" && again.failure, canonical(v)).toEqual(rejected._tag === "Failure" && rejected.failure)
         }
       })
     }
   })
 }
+
+describe("a rule is handed the value without codecs (packages.md §6)", () => {
+  const point = Codec.make(LatLng, {
+    decode: (p) => Result.succeed({ lat: p.values[0], lng: p.values[1] }),
+    encode: (p: { readonly lat: number; readonly lng: number }) => Result.succeed({ _tag: "LatLng" as const, values: [p.lat, p.lng] as const }),
+  })
+
+  it("a codec for LatLng doesn't change what BBox's rule sees", () => {
+    const schema = ok(Schema.withCodec(compile(), point))
+    const box = ok(Schema.decode(schema, BBox)("BBox(LatLng(1, 2), LatLng(3, 4))"))
+    expect(box).toEqual({ _tag: "BBox", values: [{ lat: 1, lng: 2 }, { lat: 3, lng: 4 }] })
+    expect(ok(Schema.stringify(schema, BBox)(box, { style: "compact" }))).toBe("BBox(LatLng(1, 2), LatLng(3, 4))")
+    const north = Schema.decode(schema, BBox)("BBox(LatLng(5, 2), LatLng(3, 4))")
+    expect(north._tag === "Failure" && north.failure.code).toBe("codec-rejected")
+    // Encoding: a box the rule rejects is cannot-encode.
+    const written = Schema.stringify(schema, BBox)({ _tag: "BBox", values: [{ lat: 5, lng: 2 }, { lat: 3, lng: 4 }] })
+    expect(written._tag === "Failure" && written.failure.code).toBe("cannot-encode")
+  })
+
+  it("Maybe, Map and Secret reach a rule as the plain library decodes them, also with codecs", () => {
+    const seen: unknown[] = []
+    const acme = ok(Package.make({
+      manifest: `{ name: "@acme/box", version: "1.0.0", rules: { "Box": "box" } }`,
+      schema: `type Box = { a: Maybe Int, m: Map Int, s: Secret String }`,
+      rules: { Box: (v: unknown) => (seen.push(v), Result.void) },
+    }))
+    const sources = Sources.withPackage(ok(Sources.make("b.schema.haus", { "b.schema.haus": `import @acme/box (Box)\ntype Root = Box` })), acme)
+    const schema = ok(Schema.compile(sources))
+    const Root = HausType.make<Const<unknown>, "b#Root">("b#Root")
+    const text = `{ a: Some(1), m: { x: 2 }, s: "hidden" }`
+    ok(Schema.decode(schema, Root)(text))
+    // A codec for an inner type: the rule still sees the value without it.
+    const ints = Codec.make(Prelude.Int, { decode: (n) => Result.succeed(Number(n)), encode: (n: number) => Result.succeed(BigInt(n)) })
+    ok(Schema.decode(ok(Schema.withCodec(schema, ints)), Root)(text))
+    expect(seen).toHaveLength(2)
+    for (const v of seen) {
+      const box = v as { readonly a: unknown; readonly m: unknown; readonly s: { expose(): unknown } }
+      expect(box.a).toEqual({ _tag: "Some", value: 1n })
+      expect(box.m).toEqual(new Map([["x", 2n]]))
+      expect(box.s.expose()).toBe("hidden")
+    }
+  })
+})

@@ -13,12 +13,12 @@
  * `string | Haus.Unknown` without it, is its tag, a `string`. It keeps the
  * value (spec §13.4).
  */
-import { CURRENCY_ID, currencyProblem, money, MONEY_ID } from "@haus-fmt/haus/money"
+import { CURRENCY_ID, currencyRule, money, MONEY_ID } from "@haus-fmt/haus/money"
 import { Schema } from "effect"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
 import { CODEC_REJECTED } from "./index.js"
 
-export { CURRENCY_ID, currencyProblem, money, MONEY_ID }
+export { CURRENCY_ID, currencyRule, money, MONEY_ID }
 
 /** A currency the rule iso accepts: its tag, three letters A–Z. */
 export type Currency = string
@@ -30,7 +30,7 @@ export interface Money {
 }
 
 /** Whether the rule iso accepts a `Currency` as decoded. */
-export const isCurrency = (currency: unknown): currency is Currency => currencyProblem(currency) === undefined
+export const isCurrency = (currency: unknown): currency is Currency => currencyRule(currency)._tag === "Success"
 
 const currency: Codec<{ readonly [CURRENCY_ID]: Currency }, typeof CURRENCY_ID> = {
   [CodecTypeId]: [{

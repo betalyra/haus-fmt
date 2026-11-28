@@ -163,10 +163,21 @@ implementation, else compiling fails with `missing-codec`:
 ```ts
 import { money } from "@haus-fmt/haus/money"
 
-Package.withRule(acme, "Id", (id: string) => (ulid.test(id) ? Result.succeed(id) : Result.fail("not a ULID")))
+Package.withRule(acme, "Id", (id) => (typeof id === "string" && ulid.test(id) ? Result.void : Result.fail("not a ULID")))
 Package.shapeOnly(acme)        // its rules not checked, and not required
 Package.shapeOnly(money)       // the official ones too: Money(1, Eur) passes
 ```
+
+A rule is a `Rule`, `(value: unknown) => Result<void, string>` (typed by a
+type's handle: `Package.withRule(acme, Id, …)`): `Result.void` accepts,
+`Result.fail(reason)` rejects with one reason, reported in the error's
+message. It is handed the value the type's schema decoded without any codec,
+whatever codecs are set for the type or the types inside it (`BBox`'s rule
+sees its corners as decoded `LatLng`s, whatever a `LatLng` codec makes of
+them). `@haus-fmt/effect` takes the same `Rule` and hands it the same value.
+The official rules are exported as `Rule`s: `currencyRule`, `latLngRule`,
+`bboxRule`, `uuidRule`. Checking only (`checkText(schema.file, type, text, {
+rules: checkRules(schema) })`) runs the same rules on the same values.
 
 A broken `rules` field (a type the schema doesn't define, one with
 parameters, a `Stream`, a rule name that isn't `[a-z][a-z0-9-]*`, its prose

@@ -14,7 +14,7 @@
  * is reported as one error at the secret, with its type and not its value.
  */
 import { deprecationNote, type Case, type Field, type Instance, type RecordType, type SchemaFile, type StdType, type Type, type VariantType } from "./schema-file.js"
-import { checkWellFormed, formatPath, HausSyntaxError, payloadHint, type CasePayload, type ErrorCode } from "./errors.js"
+import { checkWellFormed, formatPath, HausDecodeError, HausSyntaxError, payloadHint, type CasePayload, type ErrorCode } from "./errors.js"
 import { Parser, withDefaults, type Limits } from "./parser.js"
 import { toFloat } from "./float.js"
 import { checkStdTime } from "./std-time.js"
@@ -162,6 +162,15 @@ export interface CheckOptions {
    * up to MAX_ERRORS errors per check (hints don't count).
    */
   readonly first?: boolean
+  /**
+   * The packages' rules to check (packages.md §6), as a compiled schema has
+   * them (`checkRules(schema)`): for a named type, a check of the value at
+   * its place, decoded without codecs as decoding does, or undefined when the
+   * type has no rule. A value of the right shape that a rule rejects is
+   * `codec-rejected` at the type's place, inside a `Secret` `invalid-secret`
+   * at the secret, as when decoding. Without it, no rule is checked.
+   */
+  readonly rules?: (inst: Instance) => ((value: Value) => string | undefined) | undefined
 }
 
 /** What a check found: the issues, as a set (their order is not specified, spec §14), and whether it stopped at MAX_ERRORS with more to check. */
@@ -297,7 +306,47 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
   /** How many `Secret`s the value being checked is inside. */
   let hidden = 0
 
+  /**
+   * A value whose shape is right, checked by the packages' rules of the named
+   * types it is (an alias's target too), the innermost first: the first
+   * rejection is `codec-rejected` at its place (packages.md §6).
+   */
+  const rules = (v: Value, instances: readonly Instance[]): void => {
+    for (const inst of instances) {
+      const rule = options.rules?.(inst)
+      if (rule === undefined) continue
+      let why: string | undefined
+      try {
+        why = rule(v)
+      } catch (e) {
+        if (e instanceof HausDecodeError) return // not of the shape: reported already
+        throw e
+      }
+      if (why !== undefined) return report("error", "codec-rejected", why, ...at(v))
+    }
+  }
+
+  /** The named types `type` is, the innermost first: `L` of `type L = LatLng` is LatLng, then L. */
+  const namedChain = (type: Type): Instance[] => {
+    const chain: Instance[] = []
+    for (let t = type, i = 0; t.kind === "ref" && i < 10_000; t = t.instance.body, i++) chain.unshift(t.instance)
+    return chain
+  }
+
   const check = (v: Value, type: Type): void => {
+    const before = errors
+    checkShape(v, type)
+    if (options.rules !== undefined && type.kind === "ref" && errors === before && !halt()) rules(v, namedChain(type))
+  }
+
+  /** A value of the type checked: its body, then the type's own rule. */
+  const checkRoot = (v: Value): void => {
+    const before = errors
+    check(v, root.body)
+    if (options.rules !== undefined && errors === before && !halt()) rules(v, [root])
+  }
+
+  const checkShape = (v: Value, type: Type): void => {
     const t = resolve(type)
     options.onValue?.(v, type, hidden > 0 || t.kind === "secret")
     if (halt()) return
@@ -457,7 +506,7 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
       else if (values.length !== 1) {
         const extra = values[1]
         report("error", "not-one-value", `expected one value (${typeName} is not a Stream), found ${values.length}`, ...(extra ? at(extra) : [0, 1] as const))
-      } else check(values[0]!, root.body)
+      } else checkRoot(values[0]!)
     },
     syntax: (e) => {
       if (halt()) return

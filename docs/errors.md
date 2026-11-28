@@ -1007,7 +1007,7 @@ For example: a package.json with "files": ["schema.haus"], without package.haus.
 
 ## profile-vectors
 
-*Imports.* A rule's test vectors of a schema package are malformed (packages.md §6): the rule has no prose (`rules/<name>.md`) next to its vectors; a vector isn't `Accept { type, value, output?, note? }` or `Reject { type, value, note? }` with string fields and no others (only an `Accept` has an `output`); its `type` isn't a type of the package without parameters; its `value` or `output` isn't one haus value; or an accepted value or its output isn't valid for its type, which a rule checked after the schema can't accept. Also a rule name that isn't `[a-z][a-z0-9-]*`, and a vectors file with no vectors.
+*Imports.* A rule's test vectors of a schema package are malformed (packages.md §6): the rule has no prose (`rules/<name>.md`) next to its vectors; a vector isn't `Accept { type, value, output?, reshaped?, note? }` or `Reject { type, value, looser?, note? }` with string fields, `reshaped` and `looser` lists of strings, and no others (only an `Accept` has an `output` and `reshaped`, only a `Reject` `looser`); its `type`, or a type that `reshaped` or `looser` names, isn't a type of the package without parameters; its `value` or `output` isn't one haus value; or an accepted value or its output isn't valid for its type, which a rule checked after the schema can't accept. Also a rule name that isn't `[a-z][a-z0-9-]*`, and a vectors file with no vectors.
 
 **Reported at:** The vector's place in its file, or the rule when its prose is missing. *(Informative, §8.)*
 

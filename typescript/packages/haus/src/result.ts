@@ -29,6 +29,8 @@ export type Result<A, E = never> = Success<A> | Failure<E>
 
 const succeed = <A>(success: A): Result<A, never> => Object.freeze({ _tag: "Success", success })
 const fail = <E>(failure: E): Result<never, E> => Object.freeze({ _tag: "Failure", failure })
+/** A success without a value: what a check that passes gives (a package's `Rule`). */
+const void_: Result<void, never> = succeed(undefined)
 const isSuccess = <A, E>(r: Result<A, E>): r is Success<A> => r._tag === "Success"
 const isFailure = <A, E>(r: Result<A, E>): r is Failure<E> => r._tag === "Failure"
 
@@ -61,8 +63,8 @@ const match: {
 } = dual(2, <A, E, B, C>(self: Result<A, E>, cases: { readonly onSuccess: (a: A) => B; readonly onFailure: (e: E) => C }): B | C =>
   isSuccess(self) ? cases.onSuccess(self.success) : cases.onFailure(self.failure))
 
-/** The Result functions, as a namespace: `Result.succeed`, `Result.map`, … */
-export const Result = Object.freeze({ succeed, fail, map, flatMap, match, isSuccess, isFailure, isResult })
+/** The Result functions, as a namespace: `Result.succeed`, `Result.void`, `Result.map`, … */
+export const Result = Object.freeze({ succeed, fail, void: void_, map, flatMap, match, isSuccess, isFailure, isResult })
 
 // ── pipe ─────────────────────────────────────────────────────
 

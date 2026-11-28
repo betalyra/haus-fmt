@@ -124,11 +124,16 @@ describe("package rules, on by default (packages.md §6, §7)", () => {
   })
 
   it("withRule supplies it, by name or by handle; shapeOnly opts out", () => {
-    const three = (c: string) => (/^[A-Z]{3}$/.test(c) ? Result.succeed(c) : Result.fail("three capitals"))
+    const three = (c: string) => (/^[A-Z]{3}$/.test(c) ? Result.void : Result.fail("three capitals"))
     const s = ok(Schema.compile(app(ok(Package.withRule(codes(), Code, three)))))
     expect(failure(Schema.decode(s, Code)("Abc")).code).toBe("codec-rejected")
     expect(ok(Schema.decode(s, Code)("ABC"))).toBe("ABC")
     expect(ok(Schema.compile(app(ok(pipe(codes(), Package.withRule("Code", (_: unknown) => Result.succeed(undefined)))))))).toBeDefined()
+    // A typed handle types the rule's argument.
+    Package.withRule(codes(), Code, (c) => {
+      expectTypeOf(c).toEqualTypeOf<string>()
+      return Result.void
+    })
     expect(ok(Schema.compile(app(Package.shapeOnly(codes()))))).toBeDefined()
     // For a type the manifest gives no rule: a mistake of the configuration.
     expect(failure(Package.withRule(codes(), "Label", () => Result.succeed(undefined))).code).toBeUndefined()

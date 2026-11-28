@@ -27,12 +27,12 @@ import { quoteText } from "./chars.js"
 import { checkWellFormed, HausConfigError, HausDecodeError, HausPackageError, isHausError, START, type ErrorCode, type HausError } from "./errors.js"
 import type { FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
-import { checkSchemaText, RULE_NAME, sameTexts, shownPackage, type Package } from "./package.js"
+import { checkSchemaText, RULE_NAME, sameTexts, shownPackage, type Package, type Rule } from "./package.js"
 import { Parser, withDefaults } from "./parser.js"
 import { BUILT_IN_TYPE_IDS, type CodecWarning } from "./codec-ids.js"
 import { attempt, Result } from "./result.js"
 import * as h from "./schema.js"
-import { fromSchemaFile, type CompiledSchemaFile } from "./schema-compile.js"
+import { fromSchemaFile, type CompiledSchemaFile, type RuleCheck } from "./schema-compile.js"
 import { ModuleError, parseSchemaFile, PRELUDE_ARITY, type Definition, type Instance, type ModuleResolver, type ParseSchemaOptions, type ResolvedModule, type SchemaFile, type SchemaWarning, type Type as SchemaType } from "./schema-file.js"
 import type { StandardSchemaV1 } from "./standard.js"
 import type { StreamType, Type, TypeLambda, TypeOf } from "./types.js"
@@ -175,7 +175,7 @@ const engineCodec = (c: Codec<string, unknown, unknown>) => ({
 // ── Schema ───────────────────────────────────────────────────
 
 /** Why a rule rejects a value, or undefined: a package's rule as the engine checks it. */
-type Check = (value: unknown) => string | undefined
+type Check = RuleCheck
 
 /**
  * A compiled schema: the entry file's types, the packages it reaches with
@@ -395,7 +395,7 @@ const rulesOf = (p: Package, resolver: ModuleResolver): ReadonlyMap<string, stri
 }
 
 /** A rule's implementation as the engine checks it: a Result's failure is why it rejects the value. */
-const checkOf = (rule: (value: unknown) => Result<unknown, string>): Check => (value) => {
+const checkOf = (rule: Rule): Check => (value) => {
   const r = rule(value)
   return r._tag === "Failure" ? r.failure : undefined
 }
@@ -700,6 +700,18 @@ export const Schema = Object.freeze({ compile, withCodec, decode, decodeValue, e
 
 /** @internal The engine's schema of a type in a compiled schema (for first-party tools: @haus-fmt/effect, @haus-fmt/import). */
 export const engineSchemaOf = (schema: Schema<unknown>, type: Type | StreamType): h.AnySchema => engineSchema(schema, type)
+
+/**
+ * The packages' rules of a compiled schema, for checking only
+ * (`checkData(schema.file, type, values, { rules: checkRules(schema) })`,
+ * packages.md §6): each type's rule run on the value as decoding hands it,
+ * without codecs, so checking and decoding accept the same values.
+ */
+export const checkRules = (schema: Schema<unknown>) => (inst: Instance): ((value: Value) => string | undefined) | undefined => {
+  if (!schema.rules.has(inst.definition.id) || inst.args.length > 0) return undefined
+  const check = schema.engine().ruleOf(inst)
+  return check === undefined ? undefined : (value) => check(value)
+}
 
 /**
  * @internal The entry file's text and the options to parse it with

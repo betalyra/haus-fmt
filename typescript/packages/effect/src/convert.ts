@@ -72,6 +72,22 @@ export const NUMBER = "hausNumber"
 export type NumberType = "Int" | FloatType
 
 /**
+ * Annotation on a named type's schema: its package's rule (packages.md §6),
+ * a `RuleCheck`. It runs on the haus value at the type's place, after the
+ * value inside is converted (so errors inside come first) and before Effect
+ * decodes it, so before any codec; and on the value encoded.
+ */
+export const RULE = "hausRule"
+
+/**
+ * A package's rule as `@haus-fmt/haus` runs it: a check of the haus value at
+ * the type's place, which it decodes as `@haus-fmt/haus` does without codecs
+ * and hands to the rule. Gives why the rule rejects it, or undefined (also
+ * for a value not of the type's schema, which Effect reports).
+ */
+export type RuleCheck = (value: Value, limits?: h.Limits) => string | undefined
+
+/**
  * Thrown during conversion; `decodeValue` turns it into a HausSchemaError.
  * `code` is its error code (spec §17), `path` is where, as in Effect's issues
  * (a number on a variant: its argument).
@@ -839,7 +855,23 @@ export const compile = (ast: AST): Converter => {
 /** `Haus.Any`: the parsed value as it is. */
 const asValue: Converter = (v) => v
 
-const compileNode = (ast: AST): Converter => (ast.annotations?.[VALUE] === true ? asValue : compileByTag(ast))
+const compileNode = (ast: AST): Converter => {
+  const convert = ast.annotations?.[VALUE] === true ? asValue : compileByTag(ast)
+  const rule = ast.annotations?.[RULE] as RuleCheck | undefined
+  if (rule === undefined) return convert
+  return (v) => {
+    const out = convert(v)
+    let why: string | undefined
+    try {
+      why = rule(v, guard.limits)
+    } catch (e) {
+      // Not a value of the type's schema: Effect's decoder reports that, at its place.
+      if (!(e instanceof h.HausDecodeError)) throw e
+    }
+    if (why !== undefined) throw new ConversionError(why, "codec-rejected")
+    return out
+  }
+}
 
 const compileByTag: (ast: AST) => Converter = Match.type<AST>().pipe(
   Match.tag("String", "TemplateLiteral", compileString),
@@ -1289,7 +1321,24 @@ const encodeValue: Encoder = (js) => {
   }
 }
 
-const encodeNode = (ast: AST): Encoder => (ast.annotations?.[VALUE] === true ? encodeValue : encodeByTag(ast))
+const encodeNode = (ast: AST): Encoder => {
+  const encode = ast.annotations?.[VALUE] === true ? encodeValue : encodeByTag(ast)
+  const rule = ast.annotations?.[RULE] as RuleCheck | undefined
+  if (rule === undefined) return encode
+  return (js) => {
+    const v = encode(js)
+    let why: string | undefined
+    try {
+      why = rule(v, guard.limits)
+    } catch (e) {
+      // What was written is not a value of the type's schema (a tag `eur`): nothing else checks that here.
+      if (e instanceof h.HausDecodeError) throw new ConversionError(e.reason, "cannot-encode", e.path)
+      throw e
+    }
+    if (why !== undefined) throw new ConversionError(why, "cannot-encode")
+    return v
+  }
+}
 
 const encodeByTag: (ast: AST) => Encoder = Match.type<AST>().pipe(
   Match.tag("String", "TemplateLiteral", (ast): Encoder => {

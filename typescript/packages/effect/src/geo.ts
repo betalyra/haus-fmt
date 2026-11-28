@@ -12,12 +12,19 @@
  * `codec-rejected`); the codecs give the types `LatLng` and `BBox` below and
  * keep the value (spec §13.4): the floats as decoded, `-0` included.
  */
-import { BBOX_ID, bboxProblem, geo, LATLNG_ID, latLngProblem } from "@haus-fmt/haus/geo"
+import { BBOX_ID, bboxRule, geo, LATLNG_ID, latLngRule } from "@haus-fmt/haus/geo"
+import type { Rule } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
 import { CODEC_REJECTED } from "./index.js"
 
-export { BBOX_ID, bboxProblem, geo, LATLNG_ID, latLngProblem }
+export { BBOX_ID, bboxRule, geo, LATLNG_ID, latLngRule }
+
+/** A rule as an Effect filter: true, or why it rejects the value. */
+const filterOf = (rule: Rule) => (value: unknown): true | string => {
+  const r = rule(value)
+  return r._tag === "Success" ? true : r.failure
+}
 
 /** A point, latitude first, in degrees. */
 export interface LatLng {
@@ -31,15 +38,15 @@ export interface BBox {
   readonly values: readonly [sw: LatLng, ne: LatLng]
 }
 
-export const isLatLng = (point: unknown): point is LatLng => latLngProblem(point) === undefined
-export const isBBox = (box: unknown): box is BBox => bboxProblem(box) === undefined
+export const isLatLng = (point: unknown): point is LatLng => latLngRule(point)._tag === "Success"
+export const isBBox = (box: unknown): box is BBox => bboxRule(box)._tag === "Success"
 
 const latLng: Codec<{ readonly [LATLNG_ID]: LatLng }, typeof LATLNG_ID> = {
-  [CodecTypeId]: [{ id: LATLNG_ID, apply: (base) => base.pipe(Schema.check(Schema.makeFilter(latLngProblem, CODEC_REJECTED))) }],
+  [CodecTypeId]: [{ id: LATLNG_ID, apply: (base) => base.pipe(Schema.check(Schema.makeFilter(filterOf(latLngRule), CODEC_REJECTED))) }],
 }
 
 const bbox: Codec<{ readonly [BBOX_ID]: BBox }, typeof BBOX_ID> = {
-  [CodecTypeId]: [{ id: BBOX_ID, apply: (base) => base.pipe(Schema.check(Schema.makeFilter(bboxProblem, CODEC_REJECTED))) }],
+  [CodecTypeId]: [{ id: BBOX_ID, apply: (base) => base.pipe(Schema.check(Schema.makeFilter(filterOf(bboxRule), CODEC_REJECTED))) }],
 }
 
 /**

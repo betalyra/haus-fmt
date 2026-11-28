@@ -7,7 +7,7 @@
  *
  *   const acme = Package.make({ manifest, schema })               // Result<Package, …>
  *   Package.shapeOnly(acme)                                        // its rules not checked
- *   Package.withRule(acme, "Id", (id) => (ulid.test(id) ? Result.succeed(id) : Result.fail("not a ULID")))
+ *   Package.withRule(acme, "Id", (id) => (typeof id === "string" && ulid.test(id) ? Result.void : Result.fail("not a ULID")))
  *
  * A library that publishes a schema package exports one (a *bundle*), with
  * its rules; a program gives it to a compile (`Sources.withPackage`). The
@@ -35,10 +35,18 @@ export const RULE_NAME = /^[a-z][a-z0-9-]*$/
 
 /**
  * The implementation of a package's rule (packages.md §6): a check of the
- * value the type's schema decoded (before any codec), succeeding when the
- * rule accepts it, failing with why it doesn't.
+ * value the type's schema decoded, free of codecs (an inner type's codec
+ * never changes it), succeeding (`Result.void`) when the rule accepts it,
+ * failing with one reason, for people, when it doesn't. `@haus-fmt/effect`
+ * takes the same type and hands the same value; Effect's own `Result` has
+ * this shape too.
+ *
+ *   const ulid: Rule = (id) => (typeof id === "string" && ULID.test(id) ? Result.void : Result.fail("not a ULID"))
+ *
+ * `A` types the value where the type is known (`Package.withRule` with a
+ * type's handle).
  */
-export type Rule<A = unknown> = (value: A) => Result<unknown, string>
+export type Rule<A = unknown> = (value: A) => Result<void, string>
 
 /** Where a package came from, for messages and for which one wins (packages.md §2). */
 export type PackageOrigin =

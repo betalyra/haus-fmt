@@ -38,11 +38,9 @@ import {
 } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
 import { entries, idOf, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
-import { BARE_TAG, CLOSED, NESTED, NUMBER, SECRET, STRICT, VALUES } from "./convert.js"
+import { BARE_TAG, CLOSED, NESTED, NUMBER, RULE, SECRET, STRICT, VALUES, type RuleCheck } from "./convert.js"
 import { CODE, schemaErrorOf } from "./errors.js"
 
-/** Annotation on a package rule's check: the type id whose rule it is. */
-export const RULE = "hausRule"
 // Circular import: only used when a schema file is compiled, after both modules have loaded.
 import * as Haus from "./index.js"
 
@@ -54,13 +52,12 @@ export interface CompiledSchemaFile {
   readonly streams: ReadonlySet<string>
 }
 
-/** A package's rule as the core compiled it (packages.md §6): why it rejects a value, or undefined. */
-export type RuleCheck = (value: unknown) => string | undefined
+export type { RuleCheck }
 
 export interface FromSchemaFileOptions {
   /** Codecs whose types replace the named types they target. */
   readonly codecs?: ReadonlyArray<AnyCodec>
-  /** The package rules to check, by type id: on the value the type's schema decodes, before its codec. */
+  /** The package rules to check, by type id: on the haus value, before Effect decodes it (so before any codec). */
   readonly rules?: ReadonlyMap<string, RuleCheck>
 }
 
@@ -205,13 +202,15 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
   }
 
   /**
-   * A named type with its package's rule, if it has one: a check of the
-   * value its schema decoded (and of the value encoded), failing with
-   * `codec-rejected` and the rule's reason (packages.md §6, spec §17).
+   * A named type with its package's rule, if it has one: run on the haus
+   * value (convert.ts), as `@haus-fmt/haus` decodes it without codecs, before
+   * Effect decodes it, and on the value encoded. A value it rejects is
+   * `codec-rejected` (encoding: `cannot-encode`) with the rule's reason
+   * (packages.md §6, spec §17).
    */
   const checked = (id: string, base: Schema.Top): Schema.Top => {
     const rule = options.rules?.get(id)
-    return rule === undefined ? base : base.check(Schema.makeFilter((value: unknown) => rule(value) ?? true, { [CODE]: "codec-rejected", [RULE]: id }))
+    return rule === undefined ? base : base.annotate({ [RULE]: rule })
   }
 
   const std = (name: StdType): Schema.Top => named(stdId(name), Haus[name])
