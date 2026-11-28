@@ -155,6 +155,10 @@ export default defineConfig({
       alias: [
         { find: /^@haus-fmt\/haus$/, replacement: hausSrc('index.ts') },
         { find: /^@haus-fmt\/haus\/schema$/, replacement: hausSrc('schema.ts') },
+        { find: /^@haus-fmt\/haus\/internal$/, replacement: hausSrc('index.ts') },
+        { find: /^@haus-fmt\/haus\/money$/, replacement: hausSrc('money.ts') },
+        { find: /^@haus-fmt\/haus\/geo$/, replacement: hausSrc('geo.ts') },
+        { find: /^@haus-fmt\/haus\/uuid$/, replacement: hausSrc('uuid.ts') },
       ],
       dedupe: ['effect'],
     },
