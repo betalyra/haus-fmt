@@ -336,6 +336,7 @@ dependencies = [
  "haus-fmt-build",
  "haus-fmt-geo",
  "haus-fmt-money",
+ "haus-fmt-schema",
  "haus-fmt-uuid",
  "haus-test-money",
  "haus-test-orders",

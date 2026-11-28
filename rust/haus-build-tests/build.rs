@@ -27,7 +27,9 @@
 //! official packages: tests/rules.rs uses its types with the codecs of
 //! their crates (`haus_money::Iso`, `haus_geo::Wgs84`, …), and
 //! looser.schema.haus with iso's codec for Money and a looser one of its
-//! own for Currency (the vectors' `looser`).
+//! own for Currency (the vectors' `looser`), and reshaped.schema.haus with
+//! codecs of its own for LatLng inside the geo package's BBox (the vectors'
+//! `reshaped`, and one that changes the value).
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -53,6 +55,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .codec("@haus-fmt/money@1#Money", "haus_money::Iso")
         .codec("@haus-fmt/money@1#Currency", "crate::LooseCurrency")
         .compile_as("looser.schema.haus", "looser")?;
+    haus_build::Config::new()
+        .codec("@haus-fmt/geo@1#LatLng", "crate::WrappedLatLng")
+        .compile_as("reshaped.schema.haus", "reshaped")?;
+    haus_build::Config::new()
+        .codec("@haus-fmt/geo@1#LatLng", "crate::MirroredLatLng")
+        .compile_as("reshaped.schema.haus", "mirrored")?;
 
     let suite = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("../../test-suite/schema");
     println!("cargo::rerun-if-changed={}", suite.display());

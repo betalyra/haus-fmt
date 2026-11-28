@@ -85,6 +85,60 @@ fn decoding_checks_the_rule_on_the_value_decoded() {
     assert!(loose.decode("Root", &haus::parse_one("{ code: Eur }").unwrap()).is_ok());
 }
 
+/// `@acme/nums`: rules that take only one value each, in its decoded
+/// spelling, so that a rule handed the value as written rejects it.
+struct OneAndAHalf;
+
+impl Rule for OneAndAHalf {
+    const ID: &'static str = "@acme/nums@1#Ratio";
+    const NAME: &'static str = "half";
+    fn check(value: &Value) -> Result<(), String> {
+        match value.as_number().map(|n| n.as_str()) {
+            Some("1.5") => Ok(()),
+            _ => Err(format!("{} is not 1.5", haus::canonical(value))),
+        }
+    }
+}
+
+struct Zero;
+
+impl Rule for Zero {
+    const ID: &'static str = "@acme/nums@1#Count";
+    const NAME: &'static str = "zero";
+    fn check(value: &Value) -> Result<(), String> {
+        match value {
+            Value::Variant { tag, args } if tag == "Count" => match args.as_slice() {
+                [n] if n.as_number().is_some_and(|n| n.as_str() == "0") => Ok(()),
+                _ => Err(format!("{} is not Count(0)", haus::canonical(value))),
+            },
+            _ => Err(format!("{} is not Count(0)", haus::canonical(value))),
+        }
+    }
+}
+
+#[test]
+fn checking_hands_a_rule_the_value_decoded_as_decoding_does() {
+    let manifest = r#"{ name: "@acme/nums", version: "1.0.0", rules: { "Ratio": "half", "Count": "zero" } }"#;
+    let nums = Package::make(manifest, "type Ratio = Float64\ntype Count = closed < Count Int >").unwrap();
+    let text = "import @acme/nums@1 (Ratio, Count)\ntype Root = { r: Ratio, c: Count }";
+    let schema = compile(text, [nums.with_rule::<OneAndAHalf>().with_rule::<Zero>()]).unwrap();
+    // Written otherwise than decoded: `1.50` is the Float64 1.5, `-0` and `0x0` the Int 0.
+    for data in ["{ r: 1.50, c: Count(-0) }", "{ r: 15e-1, c: Count(0x0) }", "{ r: 1.5, c: Count(0) }"] {
+        assert!(schema.decode("Root", &haus::parse_one(data).unwrap()).is_ok(), "decoding {data}");
+        let issues = schema.check_text("Root", data);
+        assert!(issues.is_empty(), "checking {data}: {issues:?}");
+        let report = schema.check_report("Root", &haus::parse(data).unwrap(), &Default::default());
+        assert!(report.ok(), "checking {data} as values: {:?}", report.issues);
+    }
+    // Rejected alike, with the same error at the same place.
+    let data = "{ r: 2.50, c: Count(-0) }";
+    let e = schema.decode("Root", &haus::parse_one(data).unwrap()).unwrap_err();
+    let issues = schema.check_text("Root", data);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!((issues[0].code, &issues[0].message, issues[0].path_string()), (e.code, &e.message, e.path_string()));
+    assert_eq!(e.message, "2.5 is not 1.5 (the rule half of @acme/nums@1#Ratio)");
+}
+
 #[test]
 fn encoding_refuses_what_a_rule_rejects_and_secrets() {
     let text = "import @acme/codes@1 (Code)\ntype Root = { code: Code, key?: Secret String }";

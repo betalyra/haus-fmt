@@ -582,6 +582,10 @@ struct Walker<'s, 'v> {
     marks: Marks,
     /// When decoding: the paths of the secrets decoded, to hide them in the result.
     secrets: Vec<Vec<Segment>>,
+    /// When only checking: how many types with a package rule the walk is
+    /// inside. Their values are built as decoding builds them, so that a
+    /// rule is handed the same value either way (packages.md §6).
+    in_rules: usize,
 }
 
 /// For the records being walked, innermost last: which of its type's fields
@@ -675,6 +679,7 @@ impl<'s, 'v> Walker<'s, 'v> {
             located: nodes.is_some(),
             marks: Marks::default(),
             secrets: vec![],
+            in_rules: 0,
         }
     }
 
@@ -755,6 +760,12 @@ impl<'s, 'v> Walker<'s, 'v> {
 
     fn decoding(&self) -> bool {
         self.mode == Mode::Decode
+    }
+
+    /// Whether the walk builds the value decoded: when decoding, and inside
+    /// a type with a package rule, which is handed that value.
+    fn building(&self) -> bool {
+        self.decoding() || self.in_rules > 0
     }
 
     /// Whether to stop: after a fatal error, the first error when decoding
@@ -881,15 +892,15 @@ impl<'s, 'v> Walker<'s, 'v> {
         out
     }
 
-    /// What the decoded value keeps of `v`: all of it when decoding.
+    /// What the decoded value keeps of `v`: all of it when it is built.
     fn keep(&self, v: &Value) -> Value {
-        match self.decoding() {
+        match self.building() {
             true => v.clone(),
             false => NOTHING,
         }
     }
 
-    /// `v` with type `ty`: the value decoded (when decoding), or None after a problem.
+    /// `v` with type `ty`: the value decoded (when it is built), or None after a problem.
     fn value(&mut self, v: &'v Value, ty: &Type, loc: Loc) -> Option<Value> {
         if self.stopped() {
             return None;
@@ -902,17 +913,21 @@ impl<'s, 'v> Walker<'s, 'v> {
             rules.extend(schema.rule_of(instance));
             t = &instance.body;
         }
-        let out = self.shape(v, t, ty, loc)?;
-        self.ruled(&rules, v, out, loc)
+        // A rule is handed the value decoded, also when only checking.
+        let ruled = usize::from(!rules.is_empty());
+        self.in_rules += ruled;
+        let out = self.shape(v, t, ty, loc);
+        self.in_rules -= ruled;
+        self.ruled(&rules, out?, loc)
     }
 
-    /// The rules of the types `v` was decoded as (packages.md §6), checked
-    /// on the value decoded (`out`); when only checking, on `v` itself. A
-    /// value a rule rejects is `codec-rejected`, at the place of the type.
-    fn ruled(&mut self, rules: &[&PackageRule], v: &Value, out: Value, loc: Loc) -> Option<Value> {
+    /// The rules of the types a value was decoded as (packages.md §6),
+    /// checked on the value decoded (`out`), when decoding and when only
+    /// checking alike. A value a rule rejects is `codec-rejected`, at the
+    /// place of the type.
+    fn ruled(&mut self, rules: &[&PackageRule], out: Value, loc: Loc) -> Option<Value> {
         for rule in rules {
-            let decoded = if self.decoding() { &out } else { v };
-            if let Err(reason) = (rule.check)(decoded) {
+            if let Err(reason) = (rule.check)(&out) {
                 let message = format!("{reason} (the rule {} of {})", rule.name, rule.id);
                 return self.error(Code::CodecRejected, message, loc);
             }
@@ -980,9 +995,9 @@ impl<'s, 'v> Walker<'s, 'v> {
         }
     }
 
-    /// The decoded value made by `f`, when decoding.
+    /// The decoded value made by `f`, when it is built.
     fn out(&self, f: impl FnOnce() -> Value) -> Value {
-        match self.decoding() {
+        match self.building() {
             true => f(),
             false => NOTHING,
         }
@@ -1089,7 +1104,7 @@ impl<'s, 'v> Walker<'s, 'v> {
         loc: Loc,
     ) -> Option<Value> {
         match parsed {
-            Ok(x) if x.finite() => match self.decoding() {
+            Ok(x) if x.finite() => match self.building() {
                 true => match x.encode_with(Encoder::new(&self.limits)) {
                     Ok(out) => Some(out),
                     Err(e) => self.encode_error(e, loc),

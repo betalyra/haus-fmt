@@ -428,6 +428,7 @@ fn generate_units(
                     )
                 })
                 .collect::<HashMap<_, _>>();
+            let package_crate = unit.package.as_deref().map(krate);
             let input = codegen::Input {
                 text: &unit.text,
                 id: &unit.id,
@@ -436,6 +437,7 @@ fn generate_units(
                 rules,
                 check_codecs: u == 0,
                 copy: unit.package.is_some(),
+                package_crate: package_crate.as_deref(),
             };
             let items = codegen::generate(&unit.file, &input).map_err(|e| {
                 let e = Error::from(e);

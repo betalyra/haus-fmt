@@ -103,8 +103,9 @@ fn package_crates_and_their_dependents() {
     assert!(code.contains("pub mod __haus_deps {\n    pub use ::haus_ids;\n}"), "{code}");
     let graph = fs::read_to_string(orders_out.join("haus_graph.haus")).unwrap();
     let ids_dir = ids.canonicalize().unwrap();
+    // @acme/ids has no rules: no `rules` field.
     let entry = format!(
-        "[{{ dir: {:?}, krate: \"haus_ids\", name: \"@acme/ids\", rules: \"\", version: \"1.0.0\" }}]",
+        "[{{ dir: {:?}, krate: \"haus_ids\", name: \"@acme/ids\", version: \"1.0.0\" }}]",
         ids_dir.display().to_string()
     );
     assert_eq!(graph, entry);

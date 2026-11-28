@@ -48,7 +48,10 @@ let value = decoded.reveal();                                    // a haus::Valu
 
 A package's rules (its manifest's `rules`, packages.md §4, §6) are checked
 when decoding, on the value the schema decoded: a value one rejects is
-`codec-rejected`. The program supplies the implementation of each rule the
+`codec-rejected`. `check_text` and `check_report` check them on the same
+value (numbers in their decoded spelling, open records without the fields
+they don't list), so checking and decoding accept the same values and reject
+the others with the same error, at the same place. The program supplies the implementation of each rule the
 schema reaches (`Package::with_rule::<R>()`, `R: haus::Rule`; the official
 crates export theirs, `haus_money::rules::Iso`), or takes the package
 shape-only (`Package::shape_only`); otherwise compiling fails with
@@ -124,7 +127,11 @@ deprecated types in a schema and record cases with a field named `_tag` or
 (its manifest's `rules`: `@haus-fmt/money@1#Currency` has `iso`) is checked
 by the generated code on every value the schema decodes, before any codec,
 whatever codecs are set: `Money(19.90, Bitcoin)` is `codec-rejected`, and
-encoding a value the rule rejects is `cannot-encode`. The implementation is
+encoding a value the rule rejects is `cannot-encode`. A codec for a type
+inside it doesn't change what the rule sees: the application's copy of a
+package's type with a rule (`BBox`, with a codec for `LatLng` inside) runs
+those codecs, then checks the rule on the package crate's own type, which
+has no codecs. The implementation is
 the package crate's (`haus_build::Config::with_rule` in its build script,
 passed on through Cargo); an application supplies one for a package whose
 crate has none (`.with_rule("@acme/ids@1#Id", "crate::rules::Ulid")`, a type

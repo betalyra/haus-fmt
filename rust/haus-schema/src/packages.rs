@@ -28,9 +28,11 @@ pub const SCHEMA: &str = "schema.haus";
 /// The largest manifest, in bytes (64 KiB).
 pub const MAX_MANIFEST: u64 = 64 * 1024;
 /// The file in a package crate's `OUT_DIR` that lists the packages its
-/// schema reaches, other than itself: `[{ name, dir, krate, version }]`,
+/// schema reaches, other than itself: `[{ name, dir, krate, version, rules? }]`,
 /// `krate` being the path of the package's crate from this one
-/// (`haus_money`, `haus_ledger::__haus_deps::haus_money`).
+/// (`haus_money`, `haus_ledger::__haus_deps::haus_money`), and `rules`, for
+/// a package whose crate carries implementations of its rules, the type ids
+/// and their paths in that crate ([`rules_metadata`]).
 pub const GRAPH: &str = "haus_graph.haus";
 /// The module of a package crate that re-exports the crates of the schema
 /// packages it depends on, for the code generated in crates that depend on
@@ -309,14 +311,18 @@ impl Packages {
                 let dir = p.dir.to_str().ok_or_else(|| {
                     Error::at(&p.dir, ErrorCode::ImportNotFound, "the directory of a schema package must be UTF-8")
                 })?;
-                let rules = rules_metadata(p.rules.iter().map(|(id, path)| (id.as_str(), path.as_str())));
-                Ok(BTreeMap::from([
+                let mut entry = BTreeMap::from([
                     ("name".to_owned(), name.to_owned()),
                     ("dir".to_owned(), dir.to_owned()),
                     ("krate".to_owned(), p.krate.clone()),
                     ("version".to_owned(), version),
-                    ("rules".to_owned(), rules),
-                ]))
+                ]);
+                // A package without rules has no `rules` field.
+                if !p.rules.is_empty() {
+                    let rules = rules_metadata(p.rules.iter().map(|(id, path)| (id.as_str(), path.as_str())));
+                    entry.insert("rules".to_owned(), rules);
+                }
+                Ok(entry)
             })
             .collect::<Result<Vec<_>>>()?;
         haus::to_string(&entries).map_err(|e| Error::new(ErrorCode::ImportNotFound, e.to_string()))
