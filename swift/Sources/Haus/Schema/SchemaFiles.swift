@@ -1,7 +1,8 @@
-// Reading the files imports name (spec §13.3): a ``PackageLocator`` says
-// where a package is, and the rules here say whether it may be read.
-// Resolution happens when a schema is loaded, never while data is parsed,
-// and never over the network (§9.2).
+// Reading the files imports name (spec §13.3): ``HausSources/read(_:root:)``
+// reads a schema file and its relative imports, ``HausPackage`` reads
+// packages, and the rules here say whether a file may be read. Reading is a
+// step of its own, before a compile, never while data is parsed, and never
+// over the network (§9.2).
 //
 // Every file read (the entry file, the files of relative imports, a
 // package's package.haus, schema.haus and package.json) is a regular file:
@@ -410,68 +411,26 @@ func entryText(_ path: String, files: SchemaFiles) throws(HausError) -> [UInt8] 
 // ── sources ─────────────────────────────────────────────────────
 
 /// A package, with its manifest checked.
-struct FoundPackage {
+struct FoundPackage: Sendable {
     let manifest: HausManifest
-    /// Its directory, a real path.
+    /// Its directory, a real path; "" for a package with no files.
     let dir: String
     /// Copies of a package have the same.
     let manifestText: [UInt8]
+    /// The rules whose document its directory has; nil for no files.
+    var documents: Set<String>? = nil
+    /// The implementations of its rules the program has, by type name.
+    var rules: [String: HausRule] = [:]
+    var shapeOnly = false
 }
 
 /// A schema file an import names, read.
-struct SchemaSource {
+struct SchemaSource: Sendable {
     /// Its real path: two imports reach the same file when it is the same.
     let path: String
     let text: [UInt8]
     /// For a package's schema.haus.
     let package: FoundPackage?
-}
-
-/// Finds the package `name` for the file at `from` (a real path; nil for a
-/// schema given as text) with `locator` and checks it: the manifest
-/// (`package-manifest`) and its name (`import-not-found`), its version
-/// (`package-version`), its files (`package-path`, `file-too-large`), and that
-/// a package found in a folder that another locator has too is the same
-/// (`duplicate-package`).
-func openPackage(
-    for name: String, from: String?, with locator: PackageLocator, files: SchemaFiles
-) throws(HausError) -> SchemaSource {
-    let location = try locator.kind.locate(name, from: from, files: files)
-    let source = try openPackage(location.dir, name: name, version: location.version, files: files)
-    guard let other = location.sameAs else { return source }
-    let copy = try openPackage(other, name: name, version: nil, files: files)
-    let (a, b) = (source.package!, copy.package!)
-    if a.dir != b.dir && (a.manifestText != b.manifestText || source.text != copy.text) {
-        throw files.duplicatePackage(a.manifest, a.dir, b.manifest, b.dir)
-    }
-    return source
-}
-
-/// Reads the package in `dir`, which must be called `name`, with the
-/// version its package manager gives it, if it gives one.
-func openPackage(_ dir: String, name: String, version: String?, files: SchemaFiles) throws(HausError)
-    -> SchemaSource
-{
-    guard let resolved = realPath(dir) else { throw notFound("\(files.show(dir)): \(systemError())") }
-    let (m, text) = try files.manifest(resolved)
-    guard m.name == name else {
-        let at = files.show(FilePath.join(resolved, PackageFile.manifest))
-        throw notFound("\(at) names the package \(quoteFromFile(m.name)), not \(name)")
-    }
-    if let given = version, given != m.version {
-        let other =
-            isSemanticVersion(given)
-            ? "its package manager \(quoteFromFile(given))"
-            : "and the version its package manager gives isn't a semantic version"
-        throw HausError(
-            .packageVersion,
-            "the package.haus of \(name) says version \(quoteFromFile(m.version)), \(other) (\(files.show(resolved)))")
-    }
-    let path = FilePath.join(resolved, PackageFile.schema)
-    let schema = try files.schemaText(path, .packageSchema) {
-        "\(name) has no \(PackageFile.schema) next to its manifest (\(files.show(resolved)))"
-    }
-    return SchemaSource(path: path, text: schema, package: FoundPackage(manifest: m, dir: resolved, manifestText: text))
 }
 
 /// Reads the file `module` (`./common`, `../shared/money`, a path of the
@@ -595,20 +554,6 @@ func ancestors(of dir: String) -> some Sequence<String> {
         let parent = FilePath.dir(d)
         return parent == d ? nil : parent
     }
-}
-
-/// Whether the packages in `a` and `b` are copies of one package: their
-/// manifests and schema files are the same, byte for byte, and regular files
-/// (spec §13.3).
-func sameFiles(_ a: String, _ b: String, files: SchemaFiles) -> Bool {
-    func read(_ dir: String) -> (manifest: [UInt8], schema: [UInt8])? {
-        let m = files.read(FilePath.join(dir, PackageFile.manifest), .manifest)
-        let s = files.read(FilePath.join(dir, PackageFile.schema), .packageSchema)
-        guard case .bytes(let manifest) = m, case .bytes(let schema) = s else { return nil }
-        return (manifest, schema)
-    }
-    guard let x = read(a), let y = read(b) else { return false }
-    return x.manifest == y.manifest && x.schema == y.schema
 }
 
 // ── errors ──────────────────────────────────────────────────────

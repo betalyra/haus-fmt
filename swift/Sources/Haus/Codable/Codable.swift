@@ -52,7 +52,7 @@ extension SchemaType {
         throws(HausError) -> [T]
     {
         let decoded = try decodeAll(values, limits: limits)
-        let state = CodingState()
+        let state = CodingState(codecs: codecs)
         var out: [T] = []
         out.reserveCapacity(decoded.count)
         for (i, v) in decoded.enumerated() {
@@ -83,14 +83,14 @@ extension SchemaType {
     }
 
     func decodeTyped<T: Decodable>(
-        _ type: T.Type, _ decoded: HausValue, prefix: [PathStep], state: CodingState = CodingState()
+        _ type: T.Type, _ decoded: HausValue, prefix: [PathStep], state: CodingState? = nil
     ) throws(HausError) -> T {
-        let decoder = SchemaDecoder(root: decoded, node, state, prefix: prefix)
+        let decoder = SchemaDecoder(root: decoded, node, state ?? CodingState(codecs: codecs), prefix: prefix)
         return try catching { try decodeValue(type, decoder) }
     }
 
     func encodeTyped(_ value: some Encodable) throws(HausError) -> HausValue {
-        let encoder = SchemaEncoder(root: node, CodingState())
+        let encoder = SchemaEncoder(root: node, CodingState(codecs: codecs))
         return try catching(.cannotEncode) { try encodeValue(value, encoder) }
     }
 }
@@ -285,6 +285,12 @@ func tagName(_ caseName: String) -> String {
 final class CodingState {
     private var names: [String: String] = [:]
     private var tags: [ObjectIdentifier: [String: String]] = [:]
+    /// The schema's codecs, by type id.
+    let codecs: [String: any SchemaCodec]
+
+    init(codecs: [String: any SchemaCodec] = [:]) {
+        self.codecs = codecs
+    }
 
     /// The case name of `tag` (``caseName(_:)``).
     func name(_ tag: String) -> String {

@@ -26,7 +26,9 @@ func depth(_ c: Comment) -> Int { 1 + (c.replies.map(depth).max() ?? 0) }
 let reply = #"Comment { author: "me", at: Instant("2026-11-16T09:00:00Z"), text: "+1", likes: 0, replies: [] }"#
 
 do {
-    let schema = try HausSchema(contentsOf: examples.appendingPathComponent("thread.schema.haus").path)
+    // Reading the files is a step of its own; compiling reads none.
+    let sources = try HausSources.read(examples.appendingPathComponent("thread.schema.haus").path)
+    let schema = try HausSchema.compile(sources)
     let comment = try schema.type("Comment")
 
     // 1. The thread, as typed data: Root is a Comment, a struct; replies are [Comment].

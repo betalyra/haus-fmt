@@ -1,6 +1,14 @@
 /// An error reported by this package. Every error has a ``Code`` from the
 /// catalogue (spec §17); an error in text has a ``position`` (spec §8), one in
-/// a value written from code a ``path`` (`$.items[2]`).
+/// a value written from code a ``path`` (`$.items[2]`). A package's rule's
+/// rejection (`rule-rejected`) carries the type id and the rule's name
+/// (``type``, ``rule``); a codec's (`codec-rejected`) the type id and the
+/// codec's error (``underlyingError``).
+///
+/// `HausError` is `Hashable` and `Sendable`: two errors are equal when their
+/// code, message, position, path, expected, found, type and rule are; the
+/// ``underlyingError``, an application's value, takes no part in equality
+/// or hashing.
 ///
 /// ```swift
 /// do {

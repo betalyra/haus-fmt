@@ -100,9 +100,18 @@ final class SchemaLoader {
     /// The references to named types, and where they are written.
     var references: [(instance: Instance, unit: Int, pos: Int)] = []
 
-    init(options: HausSchema.Options, files: SchemaFiles) {
+    /// The files read, and the packages given.
+    let sources: HausSources
+    /// The packages of this compile, one per name.
+    let registry: PackageRegistry
+
+    /// A loader that reads no file: the files are those of `sources`, and
+    /// the packages those of `registry` (spec/packages.md §2).
+    init(options: HausSchema.Options, sources: HausSources, registry: PackageRegistry) {
         self.options = options
-        self.files = files
+        self.files = SchemaFiles(root: sources.root)
+        self.sources = sources
+        self.registry = registry
     }
 
     /// The root file.
@@ -136,11 +145,8 @@ final class SchemaLoader {
     /// Loads the root file, at `path` (a real path; nil for a schema given
     /// as text), with its imports, and resolves every definition.
     func run(_ text: [UInt8], path: String?) throws(HausError) {
-        var package: FoundPackage?
-        if let path {
-            package = try packageOfFile(path, files: files)
-            baseDir = FilePath.dir(path)
-        }
+        let package = sources.package
+        if let path { baseDir = FilePath.dir(path) }
         if let package, let path {
             reached[package.manifest.name] = Reached(path: path, package: package, text: text)
         }
@@ -263,10 +269,7 @@ final class SchemaLoader {
         let (name, wanted) = splitMajor(module)
         let found: SchemaSource
         do throws(HausError) {
-            found =
-                name.hasPrefix("@")
-                ? try openPackage(for: name, from: from, with: options.packages, files: files)
-                : try openRelative(name, from: from, fromPackage: units[u].isPackage, files: files)
+            found = name.hasPrefix("@") ? try openPackage(name) : try openRelative(name, from: from, unit: u)
         } catch {
             throw at(error.code, "can't import \(label): \(error.message)")
         }
@@ -302,6 +305,36 @@ final class SchemaLoader {
         }
         reached[p.manifest.name] = Reached(path: path, package: p, text: found.text)
         return try load(found.text, path: path, id: p.manifest.id, isPackage: true, origin: origin)
+    }
+
+    /// The package called `name`, from the packages of this compile.
+    func openPackage(_ name: String) throws(HausError) -> SchemaSource {
+        let entry = try registry.open(name)
+        let d = entry.data
+        let dir = d.directory ?? ""
+        let found = FoundPackage(
+            manifest: d.manifest, dir: dir, manifestText: d.manifestText, documents: d.documents, rules: entry.rules,
+            shapeOnly: entry.shapeOnly)
+        // A package with no files has a path of its own, which no file has.
+        let path = dir.isEmpty ? "\u{0}" + name : FilePath.join(dir, PackageFile.schema)
+        return SchemaSource(path: path, text: d.schemaText, package: found)
+    }
+
+    /// The file the relative import `module` of unit `u` (at `from`) names,
+    /// as ``HausSources/read(_:root:)`` read it. A package imports no files
+    /// (`package-path`), and a schema given as text none (`import-unavailable`).
+    func openRelative(_ module: String, from: String?, unit u: Int) throws(HausError) -> SchemaSource {
+        if units[u].isPackage {
+            throw HausError(.packagePath, "the schema of \(units[u].id) can't import files, only packages by name")
+        }
+        guard let from else {
+            throw HausError(
+                .importUnavailable, "a schema given as text imports no files (read it from its file: HausSources.read)")
+        }
+        guard let read = sources.relative[importKey(from, module)] else {
+            throw notFound("\(module) was not read (read the schema with HausSources.read)")
+        }
+        return try read.get()
     }
 
     /// Resolves the imports of a copy of a package (its schema.haus at
