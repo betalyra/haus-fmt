@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
+from haus._resolve import FileResolver
 from haus.schema import (
     MAX_FOLDER_ENTRIES,
-    FileResolver,
     HausSchemaFileError,
     ModuleError,
     ModuleResolver,

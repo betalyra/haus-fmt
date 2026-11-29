@@ -937,9 +937,9 @@ For example: a package.haus with { name: "@Acme/Orders", version: "1" }.
 
 ## missing-rule
 
-*Imports.* The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package.
+*Imports.* The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. One error lists every type id the program lacks a rule for, as its field `missing` (each entry `type` and `rule`, sorted by type id; a member of its JSON form). Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package.
 
-**Reported at:** Nowhere: it is about the program's rules, reported once per type id. From a tool: the import of the package, as a hint. *(Informative, §8.)*
+**Reported at:** Nowhere: it is about the program's rules, one error naming every such type id. From a tool: the import of the package, as a hint. *(Informative, §8.)*
 
 For example: a schema that imports @acme/ids, whose manifest has rules: { "Id": "ulid" }, compiled from a directory with no implementation of ulid: `@acme/ids@1#Id has the rule ulid, and this program has no implementation of it`.
 

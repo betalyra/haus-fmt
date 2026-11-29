@@ -36,7 +36,7 @@ public final class Schema {
   private final List<Instance> templates;
   private final int own;
   private final List<HausException> warnings;
-  private final List<SchemaPackage> packages;
+  private final List<HausPackage> packages;
   private final Map<String, Integer> byName = new HashMap<>();
   /**
    * The ids of the types of every file compiled (its own, and those of the files and packages it
@@ -47,12 +47,12 @@ public final class Schema {
   private final Codecs codecs;
 
   Schema(List<SchemaDefinition> definitions, List<Instance> templates, int own, List<HausException> warnings,
-      List<SchemaPackage> packages, Map<String, String> ids) {
+      List<HausPackage> packages, Map<String, String> ids) {
     this(definitions, templates, own, warnings, packages, Map.copyOf(ids), Codecs.NONE);
   }
 
   private Schema(List<SchemaDefinition> definitions, List<Instance> templates, int own, List<HausException> warnings,
-      List<SchemaPackage> packages, Map<String, String> ids, Codecs codecs) {
+      List<HausPackage> packages, Map<String, String> ids, Codecs codecs) {
     this.definitions = List.copyOf(definitions);
     this.templates = List.copyOf(templates);
     this.own = own;
@@ -206,7 +206,7 @@ public final class Schema {
   }
 
   /** Every schema package the schema reaches, by name: the values it was given, and the official ones. */
-  public List<SchemaPackage> packages() {
+  public List<HausPackage> packages() {
     return packages;
   }
 

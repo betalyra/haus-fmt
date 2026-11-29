@@ -153,10 +153,14 @@ func (l *loader) wireRules(rules map[string]ruleOf) error {
 	if len(missing) == 0 {
 		return nil
 	}
+	// Every type without its rule, sorted, in one error: the program can supply them all at once.
 	slices.Sort(missing)
-	r := rules[missing[0]]
-	return newError(haus.CodeMissingRule, "%s has the rule %s, and this program has no implementation of it: add the "+
-		"package's rule (Package.WithRule), or take the package shape-only (Package.ShapeOnly)", missing[0], quote(r.rule))
+	each := make([]string, len(missing))
+	for i, id := range missing {
+		each[i] = fmt.Sprintf("%s has the rule %s, and this program has no implementation of it: add the "+
+			"package's rule (Package.WithRule), or take the package shape-only (Package.ShapeOnly)", id, quote(rules[id].rule))
+	}
+	return newError(haus.CodeMissingRule, "%s", strings.Join(each, "; "))
 }
 
 // reachedIDs returns the ids of the named types without parameters that

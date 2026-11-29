@@ -10,7 +10,7 @@ dependencies {
 }
 
 // The official packages, built in (spec/packages.md §3): the manifests and schemas of
-// extensions/ at the version this library ships, as resources of org.hausfmt.SchemaPackage.
+// extensions/ at the version this library ships, as resources of org.hausfmt.HausPackage.
 val officialPackages by tasks.registering(Copy::class) {
     for (name in listOf("money", "geo", "uuid")) {
         from(rootDir.parentFile.resolve("extensions/$name")) {

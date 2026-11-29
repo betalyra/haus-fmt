@@ -177,16 +177,16 @@ class PackageSuiteTest {
    */
   private static List<String> load(Path root, Value.Record c, boolean resources, boolean[] loading) throws IOException {
     Value.Variant mode = (Value.Variant) c.get("mode");
-    List<SchemaPackage> packages = new ArrayList<>();
+    List<HausPackage> packages = new ArrayList<>();
     Value.Record given = mode.payload();
     Path rootDir = c.get("rootDir") != null ? root.resolve(text(c.get("rootDir"))) : null;
     try (URLClassLoader loader = new URLClassLoader(new URL[] {root.toUri().toURL()}, null)) {
       if (given != null) {
         for (String dir : strings(given.get("packages"))) {
-          packages.add(resources ? SchemaPackage.readResources(loader, dir) : SchemaPackage.read(root.resolve(dir)));
+          packages.add(resources ? HausPackage.readResources(loader, dir) : HausPackage.read(root.resolve(dir)));
         }
         for (String dir : strings(given.get("folders"))) {
-          packages.addAll(SchemaPackage.readFolder(root.resolve(dir)));
+          packages.addAll(HausPackage.readFolder(root.resolve(dir)));
         }
       }
       loading[0] = true;
@@ -202,9 +202,9 @@ class PackageSuiteTest {
    * that accepts every value for each type id of {@code withRule}. An official package taken
    * shape-only is given as the built-in one.
    */
-  private static List<SchemaPackage> program(List<SchemaPackage> packages, List<String> shapeOnly, List<String> withRule) {
-    List<SchemaPackage> out = new ArrayList<>();
-    for (SchemaPackage p : packages) {
+  private static List<HausPackage> program(List<HausPackage> packages, List<String> shapeOnly, List<String> withRule) {
+    List<HausPackage> out = new ArrayList<>();
+    for (HausPackage p : packages) {
       if (shapeOnly.contains(p.name())) {
         p = p.shapeOnly();
       }
@@ -216,7 +216,7 @@ class PackageSuiteTest {
       out.add(p);
     }
     for (String name : shapeOnly) {
-      SchemaPackage.official(name).ifPresent(p -> out.add(p.shapeOnly()));
+      HausPackage.official(name).ifPresent(p -> out.add(p.shapeOnly()));
     }
     return out;
   }

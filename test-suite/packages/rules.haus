@@ -24,7 +24,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code", "iso"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code", "iso"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
 },
 
 Case {
@@ -87,7 +87,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], hides: ["@acme/codes@1#Tag"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], hides: ["@acme/codes@1#Tag"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
 },
 
 Case {
@@ -102,7 +102,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
 },
 
 Case {
@@ -118,7 +118,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/orders", "vendor/codes"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
 },
 
 Case {
@@ -133,7 +133,49 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { folders: ["schemas"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"] },
+  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
+},
+
+Case {
+  name: "rules-missing-two",
+  about: "two reached types with rules, neither implemented: one error lists both, sorted by type id",
+  files: [
+    File("app/app.schema.haus", "import @acme/codes@1 (Tag, Code)\ntype Root = { tag: Tag, code: Code }"),
+    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Tag\": \"short\", \"Code\": \"iso\" } }"),
+    File("vendor/codes/schema.haus", "type Code = < >\ntype Tag = String"),
+    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
+    File("vendor/codes/rules/short.md", "A Tag has at most 8 characters."),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/codes"] },
+  expect: Err {
+    code: "missing-rule",
+    mentions: ["@acme/codes@1#Code", "iso", "@acme/codes@1#Tag", "short"],
+    missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }, Missing { type: "@acme/codes@1#Tag", rule: "short" }],
+  },
+},
+
+Case {
+  name: "rules-missing-one-of-two",
+  about: "the same, with Code's rule supplied: only Tag is missing",
+  files: [
+    File("app/app.schema.haus", "import @acme/codes@1 (Tag, Code)\ntype Root = { tag: Tag, code: Code }"),
+    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Tag\": \"short\", \"Code\": \"iso\" } }"),
+    File("vendor/codes/schema.haus", "type Code = < >\ntype Tag = String"),
+    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
+    File("vendor/codes/rules/short.md", "A Tag has at most 8 characters."),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/codes"] },
+  withRule: ["@acme/codes@1#Code"],
+  expect: Err {
+    code: "missing-rule",
+    mentions: ["@acme/codes@1#Tag", "short"],
+    hides: ["@acme/codes@1#Code"],
+    missing: [Missing { type: "@acme/codes@1#Tag", rule: "short" }],
+  },
 },
 
 // ── the rules field (packages.md §4) ────────────────────────────────────────

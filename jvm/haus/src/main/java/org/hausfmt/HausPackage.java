@@ -46,13 +46,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>Immutable and safe for concurrent use: the {@code with…} methods return new values.
  *
  * <pre>{@code
- * SchemaPackage acme = SchemaPackage.read(Path.of("vendor/acme"))
+ * HausPackage acme = HausPackage.read(Path.of("vendor/acme"))
  *     .withRule("Id", v -> v instanceof Value.Text t && t.value().length() == 26
  *         ? Optional.empty() : Optional.of("an id is 26 characters"));
  * Schema schema = Schema.compile(Sources.read(Path.of("order.schema.haus")).withPackage(acme));
  * }</pre>
  */
-public final class SchemaPackage {
+public final class HausPackage {
   private static final AtomicLong KEYS = new AtomicLong();
 
   final SchemaFiles.FoundPackage found;
@@ -70,12 +70,12 @@ public final class SchemaPackage {
   final Map<String, Rule> rules;
   final boolean supplied;
   final boolean shapeOnly;
-  final List<SchemaPackage> dependencies;
+  final List<HausPackage> dependencies;
   final boolean official;
 
-  private SchemaPackage(SchemaFiles.FoundPackage found, SchemaFiles.Opened schema, String key, String label,
+  private HausPackage(SchemaFiles.FoundPackage found, SchemaFiles.Opened schema, String key, String label,
       Set<String> documents, boolean inFolder, HausException skipped, Map<String, Rule> rules, boolean supplied,
-      boolean shapeOnly, List<SchemaPackage> dependencies, boolean official) {
+      boolean shapeOnly, List<HausPackage> dependencies, boolean official) {
     this.found = found;
     this.schema = schema;
     this.key = key;
@@ -90,9 +90,9 @@ public final class SchemaPackage {
     this.official = official;
   }
 
-  private static SchemaPackage of(SchemaFiles.FoundPackage found, SchemaFiles.Opened schema, String key, String label,
+  private static HausPackage of(SchemaFiles.FoundPackage found, SchemaFiles.Opened schema, String key, String label,
       Set<String> documents, boolean inFolder) {
-    return new SchemaPackage(found, schema, key, label, documents, inFolder, null, Map.of(), false, false, List.of(),
+    return new HausPackage(found, schema, key, label, documents, inFolder, null, Map.of(), false, false, List.of(),
         false);
   }
 
@@ -107,12 +107,12 @@ public final class SchemaPackage {
    * @throws HausException {@code package-manifest} for an invalid manifest, {@code file-too-large}
    *     for a schema over 1 MiB
    */
-  public static SchemaPackage of(String manifest, String schema) {
+  public static HausPackage of(String manifest, String schema) {
     return of(Source.utf8(Objects.requireNonNull(manifest, "manifest")), Source.utf8(Objects.requireNonNull(schema, "schema")));
   }
 
   /** {@link #of(String, String)} of UTF-8 bytes. */
-  public static SchemaPackage of(byte[] manifest, byte[] schema) {
+  public static HausPackage of(byte[] manifest, byte[] schema) {
     SchemaFiles.FoundPackage found = SchemaFiles.manifestOf(manifest.clone(), "a package value");
     if (schema.length > SchemaFiles.MAX_FILE) {
       throw HausException.of(ErrorCode.FILE_TOO_LARGE, "the schema of " + found.manifest.name() + " has "
@@ -133,7 +133,7 @@ public final class SchemaPackage {
    *
    * @throws HausException if the package can't be read
    */
-  public static SchemaPackage read(Path dir) {
+  public static HausPackage read(Path dir) {
     String resolved;
     try {
       resolved = SchemaFiles.realPath(dir.toString());
@@ -158,7 +158,7 @@ public final class SchemaPackage {
    * @throws HausException if the package can't be read: no {@code package.haus} is {@code
    *     import-not-found}
    */
-  public static SchemaPackage readResources(ClassLoader loader, String prefix) {
+  public static HausPackage readResources(ClassLoader loader, String prefix) {
     Objects.requireNonNull(loader, "loader");
     String p = Objects.requireNonNull(prefix, "prefix");
     while (p.startsWith("/")) {
@@ -181,7 +181,7 @@ public final class SchemaPackage {
       } catch (URISyntaxException | IllegalArgumentException e) {
         throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, SchemaFiles.shown(res.label()) + ": it can't be read");
       }
-      SchemaPackage pkg = read(manifest != null ? path.getParent() : path);
+      HausPackage pkg = read(manifest != null ? path.getParent() : path);
       return pkg.withLabel(res.label());
     }
     if (manifest == null) {
@@ -205,7 +205,7 @@ public final class SchemaPackage {
    * @throws HausException {@code import-not-found} if the folder can't be read, {@code
    *     too-many-files} if it has more than 4096 entries
    */
-  public static List<SchemaPackage> readFolder(Path folder) {
+  public static List<HausPackage> readFolder(Path folder) {
     String shownFolder = SchemaFiles.shown(folder.toString());
     List<String> dirs = new ArrayList<>();
     int entries = 0;
@@ -232,7 +232,7 @@ public final class SchemaPackage {
       throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, shownFolder + ": " + SchemaFiles.describe(e.getCause()));
     }
     Collections.sort(dirs);
-    List<SchemaPackage> out = new ArrayList<>();
+    List<HausPackage> out = new ArrayList<>();
     for (String dir : dirs) {
       Path entryName = Path.of(dir).getFileName();
       String named = realName == null ? entryName.toString() : realName.resolve(entryName).toString();
@@ -251,8 +251,8 @@ public final class SchemaPackage {
     return List.copyOf(out);
   }
 
-  private static SchemaPackage skippedDir(String named, HausException why) {
-    return new SchemaPackage(null, null, null, named, null, true, why, Map.of(), false, false, List.of(), false);
+  private static HausPackage skippedDir(String named, HausException why) {
+    return new HausPackage(null, null, null, named, null, true, why, Map.of(), false, false, List.of(), false);
   }
 
   /**
@@ -274,16 +274,16 @@ public final class SchemaPackage {
 
   /** The official packages, built in: their files are those of extensions/ at the version shipped. */
   private static final class Official {
-    static final Map<String, SchemaPackage> BY_NAME = load();
+    static final Map<String, HausPackage> BY_NAME = load();
 
-    private static Map<String, SchemaPackage> load() {
-      Map<String, SchemaPackage> out = new LinkedHashMap<>();
+    private static Map<String, HausPackage> load() {
+      Map<String, HausPackage> out = new LinkedHashMap<>();
       for (String name : List.of("money", "geo", "uuid")) {
         byte[] manifest = resource(name, SchemaFiles.MANIFEST_FILE);
         byte[] schema = resource(name, SchemaFiles.SCHEMA_FILE);
         SchemaFiles.FoundPackage found = SchemaFiles.manifestOf(manifest, "@haus-fmt/" + name);
         String key = "official:" + found.manifest.name() + "/" + SchemaFiles.SCHEMA_FILE;
-        out.put(found.manifest.name(), new SchemaPackage(found, SchemaFiles.opened(schema, SchemaFiles.MAX_FILE), key,
+        out.put(found.manifest.name(), new HausPackage(found, SchemaFiles.opened(schema, SchemaFiles.MAX_FILE), key,
             "this library", null, false, null, OfficialRules.of(found.manifest.name()), false, false, List.of(), true));
       }
       return Collections.unmodifiableMap(out);
@@ -291,7 +291,7 @@ public final class SchemaPackage {
 
     private static byte[] resource(String name, String file) {
       String path = "official/" + name + "/" + file;
-      try (InputStream in = SchemaPackage.class.getResourceAsStream(path)) {
+      try (InputStream in = HausPackage.class.getResourceAsStream(path)) {
         if (in == null) {
           throw new IllegalStateException("the official package " + name + " is missing from this library: " + path);
         }
@@ -304,15 +304,15 @@ public final class SchemaPackage {
 
   /**
    * The official package {@code name} ({@code @haus-fmt/money}), built in with its rules: to take
-   * it shape-only, {@code SchemaPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()}.
+   * it shape-only, {@code HausPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()}.
    * Every compile has the official packages without it.
    */
-  public static Optional<SchemaPackage> official(String name) {
+  public static Optional<HausPackage> official(String name) {
     return Optional.ofNullable(Official.BY_NAME.get(name));
   }
 
   /** The official packages, built in: {@code @haus-fmt/money}, {@code @haus-fmt/geo}, {@code @haus-fmt/uuid}. */
-  public static List<SchemaPackage> official() {
+  public static List<HausPackage> official() {
     return List.copyOf(Official.BY_NAME.values());
   }
 
@@ -323,8 +323,8 @@ public final class SchemaPackage {
    * values are checked for their shape only, and {@code missing-rule} is not reported for them.
    * It applies to the official packages too. It doesn't excuse a broken {@code rules} field.
    */
-  public SchemaPackage shapeOnly() {
-    return new SchemaPackage(found, schema, key, label, documents, inFolder, skipped, rules, supplied, true, dependencies,
+  public HausPackage shapeOnly() {
+    return new HausPackage(found, schema, key, label, documents, inFolder, skipped, rules, supplied, true, dependencies,
         official);
   }
 
@@ -335,10 +335,10 @@ public final class SchemaPackage {
    * in, is a mistake of the program's configuration, which {@link Schema#compile} reports with an
    * {@link IllegalArgumentException}.
    */
-  public SchemaPackage withRule(String typeName, Rule rule) {
+  public HausPackage withRule(String typeName, Rule rule) {
     Map<String, Rule> more = new HashMap<>(rules);
     more.put(Objects.requireNonNull(typeName, "typeName"), Objects.requireNonNull(rule, "rule"));
-    return new SchemaPackage(found, schema, key, label, documents, inFolder, skipped, Map.copyOf(more), true, shapeOnly,
+    return new HausPackage(found, schema, key, label, documents, inFolder, skipped, Map.copyOf(more), true, shapeOnly,
         dependencies, official);
   }
 
@@ -346,15 +346,15 @@ public final class SchemaPackage {
    * The package as a library's bundle (spec/packages.md §3): with the packages its schema imports,
    * which a compile given the bundle is given too. A bundle never carries an official package.
    */
-  public SchemaPackage withDependencies(SchemaPackage... packages) {
-    List<SchemaPackage> deps = new ArrayList<>(dependencies);
+  public HausPackage withDependencies(HausPackage... packages) {
+    List<HausPackage> deps = new ArrayList<>(dependencies);
     deps.addAll(Arrays.asList(packages));
-    return new SchemaPackage(found, schema, key, label, documents, inFolder, skipped, rules, supplied, shapeOnly,
+    return new HausPackage(found, schema, key, label, documents, inFolder, skipped, rules, supplied, shapeOnly,
         List.copyOf(deps), official);
   }
 
-  private SchemaPackage withLabel(String value) {
-    return new SchemaPackage(found, schema, key, value, documents, inFolder, skipped, rules, supplied, shapeOnly,
+  private HausPackage withLabel(String value) {
+    return new HausPackage(found, schema, key, value, documents, inFolder, skipped, rules, supplied, shapeOnly,
         dependencies, official);
   }
 
@@ -399,27 +399,27 @@ public final class SchemaPackage {
   }
 
   /** Whether its manifest and schema texts are byte for byte the other's. */
-  boolean sameTexts(SchemaPackage other) {
+  boolean sameTexts(HausPackage other) {
     return found.manifestText.equals(other.found.manifestText) && schema.state() == SchemaFiles.State.OPENED
         && other.schema.state() == SchemaFiles.State.OPENED && Arrays.equals(schema.bytes(), other.schema.bytes());
   }
 
   /** This package and a copy of it given again: shape-only if either is, with the rules of both. */
-  SchemaPackage merged(SchemaPackage other) {
+  HausPackage merged(HausPackage other) {
     Map<String, Rule> both = new HashMap<>(rules);
     both.putAll(other.rules);
-    return new SchemaPackage(found, schema, key, label, documents, inFolder, skipped, Map.copyOf(both),
+    return new HausPackage(found, schema, key, label, documents, inFolder, skipped, Map.copyOf(both),
         supplied || other.supplied, shapeOnly || other.shapeOnly, dependencies, official);
   }
 
   /** The package whose schema.haus is the file a build starts from, read with it. */
-  static SchemaPackage entry(SchemaFiles.FoundPackage found, String path, String schemaText) {
+  static HausPackage entry(SchemaFiles.FoundPackage found, String path, String schemaText) {
     return of(found, SchemaFiles.opened(schemaText.getBytes(StandardCharsets.UTF_8), Integer.MAX_VALUE), path, null, null,
         false);
   }
 
   @Override
   public String toString() {
-    return skipped != null ? "SchemaPackage(skipped " + label + ")" : "SchemaPackage(" + name() + "@" + version() + ")";
+    return skipped != null ? "HausPackage(skipped " + label + ")" : "HausPackage(" + name() + "@" + version() + ")";
   }
 }

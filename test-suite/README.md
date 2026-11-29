@@ -371,6 +371,10 @@ Two optional fields are the program's:
   program implements (`Package.withRule`). The runner supplies a rule that
   accepts every value: the cases only check that the rule is there.
 
+An `Err` of `missing-rule` here also has `missing`, the error's field of
+that name (spec/packages.md §7): a list of `Missing { type, rule }`, sorted
+by type id, which the runner compares with the error's, in order.
+
 A runner needs one hook: read the packages the case gives (by directory and
 in folders) as its binding reads them, then compile `root` with them, its
 binding's built-in official packages, and the case's `shapeOnly` and
