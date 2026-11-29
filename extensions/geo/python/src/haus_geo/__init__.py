@@ -1,24 +1,35 @@
-"""The haus schema package @haus-fmt/geo (`LatLng`, `BBox`), with the codecs of its rule `wgs84`.
+"""Deprecated: `@haus-fmt/geo` and its rule `wgs84` are built into `haus` (packages.md §3), and this
+package only re-exports them for programs written against it. It is not published as 1.0.1.
 
-    import haus_geo
-    from haus import schema
+    import haus
 
-    s = schema.load_schema("trip.schema.haus", packages=[haus_geo.PACKAGE], codecs=haus_geo.wgs84)
-    s["Trip"].parse("{ to: LatLng(38.7223, -9.1393) }")  # {'to': Tagged(tag='LatLng', payload=(38.7223, -9.1393))}
-    s["Trip"].parse("{ to: LatLng(91, 0) }")  # HausDecodeError: latitude out of range
+    s = haus.compile(haus.read_sources("trip.schema.haus"))      # @haus-fmt/geo built in, wgs84 on
+    s.decode("Trip", "{ to: LatLng(91, 0) }")                    # HausDecodeError, rule-rejected
 
-The rule is `rules/wgs84.md` in the package directory. The codecs keep the value and the default
-host type (spec §13.4): `Tagged("LatLng", (lat, lng))` of floats as decoded, `-0.0` included, the poles and the
-antimeridian not normalised. They only reject more.
+The rule is `rules/wgs84.md` in the package directory, implemented by `haus.schema.lat_lng_rule` and
+`haus.schema.bbox_rule`. The default host type is kept: `Tagged("LatLng", (lat, lng))` of floats as decoded,
+`-0.0` included, the poles and the antimeridian not normalised; `wgs84` sets no codec.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Final
 
-from haus.schema import CodecGroup, RuleRejected, Tagged
+from haus import Codec, Package
+from haus.schema import bbox_rule, lat_lng_rule, official_packages
 
-__all__ = ["BBOX", "LAT_LNG", "PACKAGE", "Wgs84BBox", "Wgs84LatLng", "bbox_problem", "lat_lng_problem", "wgs84"]
+__all__ = [
+    "BBOX",
+    "LAT_LNG",
+    "PACKAGE",
+    "bbox_problem",
+    "bbox_rule",
+    "lat_lng_problem",
+    "lat_lng_rule",
+    "package",
+    "wgs84",
+]
 
 
 def _package() -> Path:
@@ -28,79 +39,19 @@ def _package() -> Path:
 
 
 PACKAGE: Path = _package()
-"""The schema package's directory (`package.haus`, `schema.haus`, `rules/`): pass it as one of `packages`."""
+"""The schema package's directory: byte for byte the package built into `haus`, so giving it changes nothing."""
 
-LAT_LNG = "@haus-fmt/geo@1#LatLng"
-BBOX = "@haus-fmt/geo@1#BBox"
+package: Final[Package] = official_packages()["@haus-fmt/geo"]
+"""The package as a value: the one built into `haus` (`package.shape_only()` turns its rule off)."""
 
+LAT_LNG: Final = "@haus-fmt/geo@1#LatLng"
+BBOX: Final = "@haus-fmt/geo@1#BBox"
 
-def _args(value: object, tag: str) -> tuple[object, ...] | None:
-    """The two arguments of `Tag(a, b)` as the schema decodes it, if `value` is one."""
-    if isinstance(value, Tagged) and value.tag == tag and isinstance(value.payload, tuple) and len(value.payload) == 2:
-        return value.payload
-    return None
+lat_lng_problem = lat_lng_rule
+"""Why the wgs84 rule rejects a `LatLng`, or None (the name this package gave `haus.schema.lat_lng_rule`)."""
+bbox_problem = bbox_rule
+"""Why the wgs84 rule rejects a `BBox`, or None (the name this package gave `haus.schema.bbox_rule`)."""
 
-
-def _within(x: object, low: float, high: float) -> bool:
-    """A float in [low, high]; NaN and the infinities are not."""
-    return isinstance(x, float) and low <= x <= high
-
-
-def lat_lng_problem(point: object) -> str | None:
-    """Why the wgs84 rule rejects a `LatLng`, or None: -90 ≤ lat ≤ 90 and -180 ≤ lng ≤ 180."""
-    if (p := _args(point, "LatLng")) is None:
-        return "not a LatLng"
-    lat, lng = p
-    if not _within(lat, -90.0, 90.0):
-        return f"latitude {lat!r} out of range: the wgs84 rule takes -90 to 90"
-    if not _within(lng, -180.0, 180.0):
-        return f"longitude {lng!r} out of range: the wgs84 rule takes -180 to 180"
-    return None
-
-
-def bbox_problem(box: object) -> str | None:
-    """Why the wgs84 rule rejects a `BBox`, or None: both corners are accepted and `sw.lat` ≤ `ne.lat`.
-
-    The longitudes aren't ordered: `sw.lng` > `ne.lng` crosses the antimeridian.
-    """
-    if (b := _args(box, "BBox")) is None:
-        return "not a BBox"
-    sw, ne = b
-    if (corner := lat_lng_problem(sw) or lat_lng_problem(ne)) is not None:
-        return f"a corner: {corner}"
-    assert isinstance(sw, Tagged) and isinstance(ne, Tagged) and isinstance(sw.payload, tuple)
-    assert isinstance(ne.payload, tuple)
-    sw_lat, ne_lat = sw.payload[0], ne.payload[0]
-    assert isinstance(sw_lat, float) and isinstance(ne_lat, float)
-    if sw_lat > ne_lat:
-        return f"the south-west corner (latitude {sw_lat!r}) is north of the north-east one ({ne_lat!r})"
-    return None
-
-
-class Wgs84LatLng:
-    """`LatLng` with the wgs84 rule: the default host type, `Tagged("LatLng", (lat, lng))`, checked."""
-
-    def decode(self, value: object, /) -> object:
-        if (why := lat_lng_problem(value)) is not None:
-            raise RuleRejected(LAT_LNG, "wgs84", why)
-        return value
-
-    encode = decode
-
-
-class Wgs84BBox:
-    """`BBox` with the wgs84 rule: the default host type, `Tagged("BBox", (sw, ne))`, checked, corners included."""
-
-    def decode(self, value: object, /) -> object:
-        if (why := bbox_problem(value)) is not None:
-            # A corner's problem is the rule of LatLng's (packages.md §6).
-            corners = _args(value, "BBox") or ()
-            corner = any(lat_lng_problem(c) is not None for c in corners)
-            raise RuleRejected(LAT_LNG if corner else BBOX, "wgs84", why)
-        return value
-
-    encode = decode
-
-
-wgs84: CodecGroup = CodecGroup({LAT_LNG: Wgs84LatLng(), BBOX: Wgs84BBox()})
-"""The rule's codecs, by type id. A group: a schema with only one of the types takes it too."""
+wgs84: Final[tuple[Codec[object], ...]] = ()
+"""The codecs this package used to give with the rule: none now, the rule is built in and the host type is the
+default one (`schema.with_codec(*haus_geo.wgs84)` changes nothing)."""

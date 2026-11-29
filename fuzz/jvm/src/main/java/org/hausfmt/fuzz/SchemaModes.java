@@ -137,7 +137,7 @@ final class SchemaModes {
   static Function<String, String> schemaCheck() {
     return line -> {
       try {
-        Schema.parse(Runner.unhex(line), org.hausfmt.SchemaOptions.DEFAULT);
+        Schema.parse(Runner.unhex(line));
         return "ok";
       } catch (HausException e) {
         return "err " + e.line() + " " + e.column() + " " + e.code() + " " + e.reason();

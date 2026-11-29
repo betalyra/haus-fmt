@@ -11,17 +11,19 @@ from typing import TypeVar
 
 import pytest
 
+import haus
 from haus import HausError, Variant
 from haus.schema import (
-    FileResolver,
     HausSchemaFileError,
     PositionalPayload,
     RecordType,
     ResolvedModule,
+    Sources,
     Tagged,
     Unknown,
     VariantType,
     compile_schema,
+    from_schema_file,
     identify,
     load_schema,
     parse_schema_file,
@@ -408,9 +410,11 @@ def test_imports() -> None:
             "@haus-fmt/money": ("type Money = < Money Decimal Currency >\ntype Currency = < >", "1.2.0"),
         }
     )
-    s = compile_schema(
-        "import ./common (Address)\nimport @haus-fmt/money@1 (Money)\ntype Order = { to: Address, total: Money }",
-        resolver=resolver,
+    s = from_schema_file(
+        parse_schema_file(
+            "import ./common (Address)\nimport @haus-fmt/money@1 (Money)\ntype Order = { to: Address, total: Money }",
+            resolver=resolver,
+        )
     )
     assert s["Order"].parse('{ to: { city: "Paris" }, total: Money(1.50, EUR) }') == {
         "to": {"city": "Paris"},
@@ -527,9 +531,11 @@ def test_spreading_a_known_type_that_cannot_be_spread_says_why(text: str, reason
 
 
 def test_imported_records_and_variants_can_be_spread() -> None:
-    s = compile_schema(
-        "import @acme/geo (Point, Shape)\ntype P = { z: Int, ...Point }\ntype S = < Dot | ...Shape >",
-        resolver=GEO,
+    s = from_schema_file(
+        parse_schema_file(
+            "import @acme/geo (Point, Shape)\ntype P = { z: Int, ...Point }\ntype S = < Dot | ...Shape >",
+            resolver=GEO,
+        )
     )
     assert s["P"].parse("{ z: 1, x: 2, y: 3 }") == {"z": 1, "x": 2, "y": 3}
     assert s["S"].parse("Circle(1)") == Tagged("Circle", (1,))
@@ -547,28 +553,26 @@ def test_load_schema_with_files_and_packages(tmp_path: Path) -> None:
     (app / "pyproject.toml").write_text('[project]\nname = "my-app"\n')
     (app / "schemas" / "common.schema.haus").write_text("type Address = { city: String }\n")
     (app / "schemas" / "order.schema.haus").write_text(
-        "import ./common (Address)\nimport @haus-fmt/money@1 (Money)\ntype Root = { to: Address, total: Money }\n"
+        "import ./common (Address)\nimport @acme/money@1 (Money)\ntype Root = { to: Address, total: Money }\n"
     )
     money = tmp_path / "vendor" / "money"
     money.mkdir(parents=True)
-    (money / "package.haus").write_text('{ name: "@haus-fmt/money", version: "1.0.0" }')
+    (money / "package.haus").write_text('{ name: "@acme/money", version: "1.0.0" }')
     (money / "schema.haus").write_text("type Money = < Money Decimal String >\n")
 
-    s = load_schema(app / "schemas" / "order.schema.haus", packages={"@haus-fmt/money": money})
+    s = load_schema(app / "schemas" / "order.schema.haus", packages={"@acme/money": money})
     assert s["Root"].id == "my-app/schemas/order#Root"
-    assert s.file.imported["Money"].id == "@haus-fmt/money@1#Money"
+    assert s.file.imported["Money"].id == "@acme/money@1#Money"
     assert s.file.imported["Address"].id == "my-app/schemas/common#Address"
     assert s["Root"].parse('{ to: { city: "Paris" }, total: Money(1.50, "EUR") }')["total"] == Tagged(
         "Money", ("1.50", "EUR")
     )
-    assert identify(money / "schema.haus") == "@haus-fmt/money@1"
+    assert identify(money / "schema.haus") == "@acme/money@1"
 
     with pytest.raises(HausSchemaFileError, match="not among the packages"):
         load_schema(app / "schemas" / "order.schema.haus")
-    with pytest.raises(HausSchemaFileError, match="names the package @haus-fmt/money, not @haus-fmt/geo"):
-        compile_schema(
-            "import @haus-fmt/geo (Point)",
-            resolver=FileResolver(tmp_path, {"@haus-fmt/geo": money}),
-        )
+    with pytest.raises(HausSchemaFileError, match="names the package @acme/money, not @acme/geo"):
+        load_schema(app / "schemas" / "order.schema.haus", packages={"@acme/geo": money})
+    package = haus.read_package(money)
     with pytest.raises(HausSchemaFileError, match="wants major version 2"):
-        compile_schema("import @haus-fmt/money@2 (Money)", resolver=FileResolver(tmp_path, {"@haus-fmt/money": money}))
+        haus.compile(Sources.make("import @acme/money@2 (Money)").with_package(package))

@@ -6,7 +6,7 @@ package org.hausfmt;
  */
 final class ValueCheck extends WriteCheck {
   private ValueCheck(Limits lim) {
-    super(lim, true);
+    super(lim, true, true, false);
   }
 
   static void check(Value v, Limits lim) {

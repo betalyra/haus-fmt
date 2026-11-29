@@ -1,97 +1,25 @@
-"""The codecs of the rule @haus-fmt/money/iso: its vectors (rules/iso.vectors.haus) and its edge cases."""
+"""The compatibility package haus_money: the rule iso is built into `haus`, its codec gives a currency's tag.
+The rule's vectors run in `python/tests/test_rule_vectors.py`."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import cast
-
 import haus
 import pytest
-from haus import schema
 from haus.schema import HausDecodeError, HausEncodeError, Tagged
 
 import haus_money
 
-BASE = schema.load_schema(haus_money.PACKAGE / "schema.haus")
-CODED = schema.load_schema(haus_money.PACKAGE / "schema.haus", codecs=haus_money.iso)
-
-_VECTOR = schema.compile_schema("""
-    type Vector = closed <
-      Accept { type: String, value: String, output?: String, note?: String }
-      | Reject { type: String, value: String, looser?: Array String, note?: String }
-    >
-""")["Vector"]
-
-
-class _Looser:
-    """An application's codec that accepts every value of its type's schema: looser than the rule."""
-
-    def decode(self, value: object, /) -> object:
-        return value
-
-    def encode(self, value: object, /) -> object:
-        return value
-
-
-def _with_looser(types: tuple[str, ...]) -> schema.Schema:
-    """The iso codecs, with a looser codec of the application's for each type named (`looser`)."""
-    looser = {f"@haus-fmt/money@1#{t}": _Looser() for t in types}
-    codecs = {i: c for i, c in haus_money.iso.items() if i not in looser} | looser
-    return schema.load_schema(haus_money.PACKAGE / "schema.haus", codecs=codecs)
-
-
-VECTORS = [
-    cast(Tagged, _VECTOR.decode(v)) for v in haus.parse_all((haus_money.PACKAGE / "rules/iso.vectors.haus").read_text())
-]
-
-
-def _fields(v: Tagged) -> Mapping[str, str]:
-    return cast(Mapping[str, str], v.payload)
-
-
-def _name(v: Tagged) -> str:
-    return f"{v.tag} {_fields(v)['type']} {_fields(v)['value']}"
-
-
-def _normal(type: str, text: str) -> str:
-    """The value's canonical text, decoded with the schema alone (spec §15)."""
-    return BASE[type].canonical(BASE[type].parse(text))
-
-
-def test_the_vectors_are_read() -> None:
-    assert {v.tag for v in VECTORS} == {"Accept", "Reject"}
-
-
-@pytest.mark.parametrize("vector", VECTORS, ids=_name)
-def test_vector(vector: Tagged) -> None:
-    f = _fields(vector)
-    coded, base = CODED[f["type"]], BASE[f["type"]]
-    base.parse(f["value"])  # valid under the schema: what the codec rejects, the rule rejects
-    if vector.tag == "Reject":
-        with pytest.raises(HausDecodeError) as e:
-            coded.parse(f["value"])
-        rejected = ("rule-rejected", haus_money.CURRENCY, "iso")
-        assert (e.value.code, e.value.type, e.value.rule) == rejected
-        if looser := cast(tuple[str, ...], f.get("looser", ())):
-            # A package's rule is checked on the values the schema decoded (spec §13.4): the same error.
-            # (Its place is Money's here, where the rule's codec for Money checks the currency.)
-            with pytest.raises(HausDecodeError) as e:
-                _with_looser(looser)[f["type"]].parse(f["value"])
-            assert (e.value.code, e.value.type, e.value.rule) == rejected
-        return
-    decoded = coded.parse(f["value"])
-    encoded = coded.canonical(decoded)
-    assert encoded == _normal(f["type"], f.get("output", f["value"]))
-    # The codec changes no value: it writes what the schema alone decodes; decode, encode, decode is decode.
-    assert encoded == _normal(f["type"], f["value"])
-    assert coded.parse(encoded) == decoded
-
-
-ORDER = schema.compile_schema(
-    "import @haus-fmt/money (Money)\ntype Order = { total: Money, refunds: Array Money }",
-    resolver=schema.FileResolver(".", [haus_money.PACKAGE]),
-    codecs=haus_money.iso,
+ORDER = haus.compile("import @haus-fmt/money (Money)\ntype Order = { total: Money, refunds: Array Money }").with_codec(
+    *haus_money.iso
 )["Order"]
+
+
+def test_the_package_is_the_one_built_in() -> None:
+    assert haus_money.package.name == "@haus-fmt/money"
+    assert haus_money.package.manifest == (haus_money.PACKAGE / "package.haus").read_text("utf-8")
+    assert haus_money.package.schema == (haus_money.PACKAGE / "schema.haus").read_text("utf-8")
+    given = haus.read_sources(haus_money.PACKAGE / "schema.haus", packages=[haus_money.PACKAGE])
+    assert haus.compile(given)["Money"].id == haus_money.MONEY  # the same files: one package
 
 
 def test_the_currency_is_its_tag() -> None:
@@ -107,11 +35,11 @@ def test_the_amount_is_kept_exactly(amount: str) -> None:
     assert ORDER.canonical(ORDER.parse(text)) == f"{{refunds:[],total:Money({amount},EUR)}}"
 
 
-def test_it_applies_inside_imported_types() -> None:
+def test_the_rule_applies_inside_imported_types() -> None:
     with pytest.raises(HausDecodeError, match="Usd is not a currency of the iso rule") as e:
         ORDER.parse("{ total: Money(1, EUR), refunds: [Money(1, Usd)] }")
     assert (e.value.code, e.value.path) == ("rule-rejected", ("refunds", 0, 1))
-    assert e.value.to_json()["type"] == haus_money.CURRENCY and e.value.to_json()["rule"] == "iso"
+    assert (e.value.type, e.value.rule) == (haus_money.CURRENCY, "iso")
 
 
 @pytest.mark.parametrize("currency", ["Eur", "EURO", "EU", "E1R", "EUR(1)", "EUR { x: 1 }", "E_R"])
@@ -132,5 +60,6 @@ def test_json_goes_through_the_codec() -> None:
     assert ORDER.from_json(ORDER.to_json(order)) == order
 
 
-def test_a_group_takes_schemas_without_its_types() -> None:
-    assert schema.compile_schema("type T = { n: Int }", codecs=haus_money.iso)["T"].parse("{ n: 1 }") == {"n": 1}
+def test_the_rule_is_haus_own() -> None:
+    assert haus_money.currency_rule is haus.schema.currency_rule
+    assert haus_money.is_currency("EUR") and not haus_money.is_currency("Eur")

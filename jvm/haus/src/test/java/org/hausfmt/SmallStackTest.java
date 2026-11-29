@@ -57,33 +57,46 @@ class SmallStackTest {
         assertEquals(v, Haus.parse(Haus.canonical(v), deepest));
         Haus.hash(v);
         // Self-describing JSON: up to 4·256+2 levels.
-        assertEquals(v, HausJson.fromHausJson(HausJson.toHausJson(v, deepest), deepest));
+        assertEquals(v, HausJson.fromHausJson(HausJson.toHausJson(v), deepest));
         assertEquals(ErrorCode.NESTING_TOO_DEEP, assertThrows(HausException.class,
             () -> Haus.parse(deep(Limits.MAX_SUPPORTED_DEPTH + 1, brackets[0], brackets[1]), deepest)).code());
       }
     });
   }
 
-  /** hashCode, equals and toString of a value built in code 100,000 levels deep. */
+  /**
+   * A value at the deepest depth a value built in code has, by turns an array, a variant with
+   * arguments and a variant with a record payload, around {@code inner}.
+   */
+  private static Value deepest(Value inner) {
+    Value v = inner;
+    for (int i = 0; i < Limits.MAX_SUPPORTED_DEPTH; i++) {
+      switch (i % 3) {
+        case 0 -> v = Value.array(v);
+        case 1 -> v = Value.variant("Some", v, Value.number(i));
+        default -> v = Value.variant("Node", Value.record(Value.field("next", v), Value.field("a b", Value.string("x"))));
+      }
+    }
+    return v;
+  }
+
+  /** hashCode, equals, toString and the writers of a value built in code at the deepest depth. */
   @Test
   void hostHooksAtAnyDepth() throws InterruptedException {
     inSmallStack(() -> {
-      Value a = ApiTest.veryDeep(100_000, Value.number(1));
-      Value b = ApiTest.veryDeep(100_000, Value.number(1));
-      Value c = ApiTest.veryDeep(100_000, Value.number(2));
-      assertEquals(100_000, a.depth());
+      Value a = deepest(Value.number(1));
+      Value b = deepest(Value.number(1));
+      Value c = deepest(Value.number(2));
+      assertEquals(Limits.MAX_SUPPORTED_DEPTH, a.depth());
       assertEquals(a.hashCode(), b.hashCode());
       assertEquals(a.hashCode(), a.hashCode());
       assertTrue(a.equals(b));
       assertFalse(a.equals(c));
       assertNotEquals(Haus.hash(a), Haus.hash(c));
-      // Cut off below the supported depth, as debug output may be.
       String shown = a.toString();
       assertTrue(shown.startsWith("[Node { next: Some([Node"), shown.substring(0, 40));
-      assertTrue(shown.contains("…"), "cut off");
-      assertTrue(shown.length() < 100_000, "cut off");
-      // The writers check the depth before they go deeper.
-      assertEquals(ErrorCode.NESTING_TOO_DEEP, assertThrows(HausException.class, () -> Haus.write(a)).code());
+      // A value built in code is no deeper than the default depth limit: the writers write it whole.
+      assertEquals(a, Haus.parse(Haus.write(a)));
       // Hash codes of equal values built differently agree: a record's fields in another order.
       Value r1 = Value.record(Value.field("a", Value.number(1)), Value.field("b", Value.array()));
       Value r2 = Value.record(Value.field("b", Value.array()), Value.field("a", Value.number(1)));

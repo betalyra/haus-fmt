@@ -36,7 +36,7 @@ class SchemaSuiteTest {
       String text = Suite.text(dir.resolve(name + ".schema.haus"));
       List<Value.Variant> cases = Suite.cases(dir.resolve(name + ".cases.haus"));
       for (boolean without : new boolean[] {false, true}) {
-        Schema s = Schema.parse(text, SchemaOptions.DEFAULT.withoutAttributes(without));
+        Schema s = Schema.compile(without ? Sources.of(text).withoutAttributes() : Sources.of(text));
         for (Value.Variant c : cases) {
           count++;
           String label = name + ": " + c.tag() + " " + Suite.str(c, "type") + " " + Haus.canonical(field(c, "input"))
@@ -98,7 +98,7 @@ class SchemaSuiteTest {
     List<String> failures = new ArrayList<>();
     for (String name : Suite.names(dir, ".schema.haus")) {
       String want = Suite.text(dir.resolve(name + ".error")).trim();
-      HausException e = catching(() -> Schema.parse(Suite.bytes(dir.resolve(name + ".schema.haus")), SchemaOptions.DEFAULT));
+      HausException e = catching(() -> Schema.parse(Suite.bytes(dir.resolve(name + ".schema.haus"))));
       if (e == null || !code(e).equals(want)) {
         failures.add(name + ": " + (e == null ? "accepted" : e.getMessage()) + ", expected " + want);
       }
@@ -112,7 +112,7 @@ class SchemaSuiteTest {
     String text = Suite.text(dir.resolve("schema-based.schema.haus"));
     List<String> failures = new ArrayList<>();
     for (boolean without : new boolean[] {false, true}) {
-      Schema s = Schema.parse(text, SchemaOptions.DEFAULT.withoutAttributes(without));
+      Schema s = Schema.compile(without ? Sources.of(text).withoutAttributes() : Sources.of(text));
       for (Value.Variant c : Suite.cases(dir.resolve("schema-based.cases.haus"))) {
         SchemaType t = s.type(Suite.str(c, "type"));
         String json = Suite.str(c, "json");

@@ -4,7 +4,7 @@
     >>> s = schema.compile_schema('''
     ...     type User = { id: Int, name: String, nick?: String, note?: Maybe String }
     ... ''')
-    >>> user = s["User"].parse('{ id: 1, name: "Ada", note: None }')
+    >>> user = s.decode("User", '{ id: 1, name: "Ada", note: None }')
     >>> user
     {'id': 1, 'name': 'Ada', 'note': Nothing()}
     >>> s["User"].canonical(user)
@@ -13,6 +13,15 @@
     '{"id":"1","name":"Ada","note":null}'
     >>> s["User"].from_json('{"id": "1", "name": "Ada", "note": null}') == user
     True
+
+A build reads, then compiles (packages.md §2): `haus.read_sources` reads a schema file, the files it
+imports and the packages given by their directories; `haus.compile` takes the sources and reads nothing.
+The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with their
+rules on; every other package is given, as a value (`Sources.with_package`) or a directory.
+
+    s = haus.compile(haus.read_sources("order.schema.haus").with_package(acme.shape_only()))
+    s = s.with_codec(schema.instant_as_datetime)
+    order = s.decode("Order", text)
 
 Host types (the defaults keep the value, spec §13.4):
 
@@ -23,22 +32,27 @@ Host types (the defaults keep the value, spec §13.4):
     Maybe a → Some(x) | Nothing()
     variants → Tagged(tag), Tagged(tag, {fields}), Tagged(tag, (args, …)); open ones also Unknown(raw)
     Any → the parsed Value     Secret a → Secret (shows <redacted>; expose())
+
+These are also what a package's rule is handed (packages.md §6): the value the type's schema decoded,
+without codecs, the same for every Python library.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from types import MappingProxyType
+from typing import Any, cast
 
 from . import _decode
 from ._canonical import canonical as _canonical
 from ._canonical import canonical_at
-from ._codecs import CodecGroup, DateCodec, DecimalCodec, InstantCodec, optional_codecs
-from ._decode import CheckedCodec, Codec, RuleRejected
+from ._codecs import date_as_date, decimal_as_decimal, instant_as_datetime
+from ._decode import Codec, Rule, Rules
 from ._errors import HausDecodeError, HausEncodeError, HausJsonError, format_path
 from ._host import Maybe, Nothing, Secret, Some, Tagged, Unknown
 from ._json import Json, read_json, read_lines, schema_json_depth, write_json
+from ._packages import Package, Resolver, Sources, official_packages, read_package, read_sources, rules_of
 from ._parser import DEFAULT_LIMITS, Limits, Parser
 from ._resolve import (
     MANIFEST,
@@ -52,11 +66,10 @@ from ._resolve import (
     PackageSource,
     StrPath,
     identify,
-    installed_package,
     read_manifest,
-    read_module,
     schema_path,
 )
+from ._rules import bbox_rule, currency_rule, lat_lng_rule, uuid_rule
 from ._schema_file import (
     ATTRIBUTES,
     BUILTINS,
@@ -102,17 +115,12 @@ __all__ = [
     "MAX_MANIFEST_SIZE",
     "MAX_SCHEMA_SIZE",
     "PACKAGE_SCHEMA",
-    "PROFILED_TYPES",
     "STD_MODULES",
     "ArrayType",
     "Attribute",
     "BuiltinType",
     "Case",
-    "CheckedCodec",
     "Codec",
-    "CodecGroup",
-    "DateCodec",
-    "DecimalCodec",
     "Definition",
     "Field",
     "FileResolver",
@@ -121,7 +129,6 @@ __all__ = [
     "HausJsonError",
     "HausSchemaFileError",
     "Instance",
-    "InstantCodec",
     "Manifest",
     "MapType",
     "Maybe",
@@ -130,6 +137,7 @@ __all__ = [
     "ModuleResolver",
     "NoPayload",
     "Nothing",
+    "Package",
     "PackageSource",
     "Packages",
     "ParamType",
@@ -139,7 +147,7 @@ __all__ = [
     "RecordType",
     "RefType",
     "ResolvedModule",
-    "RuleRejected",
+    "Rule",
     "Schema",
     "SchemaFile",
     "SchemaType",
@@ -147,24 +155,33 @@ __all__ = [
     "Secret",
     "SecretType",
     "Some",
+    "Sources",
     "StdType",
     "StrPath",
     "Tagged",
     "Type",
     "Unknown",
     "VariantType",
+    "bbox_rule",
+    "compile",
     "compile_schema",
+    "currency_rule",
+    "date_as_date",
+    "decimal_as_decimal",
     "deprecation",
     "format_path",
     "from_schema_file",
     "identify",
-    "installed_package",
+    "instant_as_datetime",
+    "lat_lng_rule",
     "load_schema",
-    "missing_codecs",
+    "official_packages",
     "parse_schema_file",
     "read_manifest",
-    "read_module",
+    "read_package",
+    "read_sources",
     "schema_path",
+    "uuid_rule",
     "without_attributes",
 ]
 
@@ -175,7 +192,8 @@ class SchemaType:
 
     Every call has the parser's limits (`limits`, also used for the nesting depth and
     for raw values written again) and a work budget: by default 16 steps per value of
-    the input when decoding, 16 Mi steps when encoding (`max_steps`).
+    the input when decoding, 16 Mi steps when encoding (`max_steps`). Encoding refuses a
+    `Secret` (`cannot-encode`, at the secret) unless `reveal_secrets=True` (spec §15).
     """
 
     name: str
@@ -202,13 +220,21 @@ class SchemaType:
             )
         return self.decode(values[0], limits=limits, max_steps=max_steps)
 
-    def encode(self, value: object, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> Value:
-        """A Python value as a haus value of this type. Raises `HausEncodeError`."""
-        return _decode.encode(self._node, value, limits, max_steps)
+    def encode(
+        self,
+        value: object,
+        *,
+        limits: Limits = DEFAULT_LIMITS,
+        max_steps: int | None = None,
+        reveal_secrets: bool = False,
+    ) -> Value:
+        """A Python value as a haus value of this type, checked as the constructors check one, with `limits`
+        (spec §7, §15). Raises `HausEncodeError`."""
+        return _decode.encode(self._node, value, limits, max_steps, reveal_secrets=reveal_secrets)
 
-    def canonical(self, value: object, *, limits: Limits = DEFAULT_LIMITS) -> str:
+    def canonical(self, value: object, *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False) -> str:
         """Encode, and write the result in canonical form (spec §12): valid haus text, on one line."""
-        return _canonical(self.encode(value, limits=limits), limits=limits)
+        return _canonical(self.encode(value, limits=limits, reveal_secrets=reveal_secrets))
 
     def decode_all(self, values: Iterable[Value], *, limits: Limits = DEFAULT_LIMITS) -> Iterator[Any]:
         """Decode each value of a stream on its own; errors carry its index first in their path."""
@@ -229,20 +255,30 @@ class SchemaType:
         )
         return self.decode_all(values, limits=limits)
 
-    def encode_all(self, values: Iterable[object], *, limits: Limits = DEFAULT_LIMITS) -> Iterator[str]:
+    def encode_all(
+        self, values: Iterable[object], *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False
+    ) -> Iterator[str]:
         """Encode values as stream items, each in canonical form followed by `,\\n`."""
         for i, v in enumerate(values):
-            yield canonical_at(_decode.encode(self._node, v, limits, None, i), limits.max_nodes, (i,)) + ",\n"
+            encoded = _decode.encode(self._node, v, limits, None, i, reveal_secrets=reveal_secrets)
+            yield canonical_at(encoded, (i,)) + ",\n"
 
     # ── JSON (spec §16.3) ──
 
-    def to_json(self, value: object, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> str:
+    def to_json(
+        self,
+        value: object,
+        *,
+        limits: Limits = DEFAULT_LIMITS,
+        max_steps: int | None = None,
+        reveal_secrets: bool = False,
+    ) -> str:
         """A Python value as its schema-based JSON (spec §16.3), on one line. Raises `HausEncodeError`.
 
         Integers beyond 32 bits, decimals and `NaN`/`Infinity` are strings, bytes are base64,
         `Maybe` is `null` or the value where that is unambiguous, variants carry `"_tag"`.
         """
-        return write_json(_decode.to_schema_json(self._node, value, limits, max_steps))
+        return write_json(_decode.to_schema_json(self._node, value, limits, max_steps, reveal_secrets=reveal_secrets))
 
     def from_json(self, text: str | bytes, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> Any:
         """Read a JSON text of this type's schema-based JSON (spec §16.3) as its Python value.
@@ -254,13 +290,17 @@ class SchemaType:
         j = read_json(text, limits, schema_json_depth(limits))
         return _decode.from_schema_json(self._node, j, limits, max_steps)
 
-    def to_json_lines(self, values: Iterable[object], *, limits: Limits = DEFAULT_LIMITS) -> Iterator[str]:
+    def to_json_lines(
+        self, values: Iterable[object], *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False
+    ) -> Iterator[str]:
         """Each value's schema-based JSON followed by a line feed: JSON Lines.
 
         Errors carry its index first in their path.
         """
         for i, v in enumerate(values):
-            yield write_json(_decode.to_schema_json(self._node, v, limits, None, i)) + "\n"
+            yield (
+                write_json(_decode.to_schema_json(self._node, v, limits, None, i, reveal_secrets=reveal_secrets)) + "\n"
+            )
 
     def from_json_lines(
         self,
@@ -279,17 +319,24 @@ class SchemaType:
         return read_lines(source, limits, schema_json_depth(limits), convert)
 
 
+_NO_RULES: Rules = MappingProxyType({})
+
+
 @dataclass(frozen=True, slots=True)
 class Schema:
-    """A checked schema file, with its types ready to decode with: `schema["Order"].parse(text)`."""
+    """A compiled schema, with its types ready to decode with: `schema.decode("Order", text)`, or a type's
+    handle, `schema["Order"]`. Immutable, so threads can share it; `with_codec` gives a new one."""
 
     file: SchemaFile
     types: Mapping[str, SchemaType]
     """The types without parameters, own and imported, by name."""
+    rules: Rules = field(default=_NO_RULES, repr=False)
+    """The packages' rules it checks, by type id (packages.md §6): their names and implementations."""
+    codecs: tuple[Codec[Any], ...] = ()
+    """The codecs set, in the order they were set."""
     codec_warnings: tuple[SchemaWarning, ...] = ()
-    """`missing-rule` (spec §13.4): a type an official profile has a rule for that the file's own
-    definitions reach, with no codec for its id, so its values are checked for their shape only. One per
-    id, sorted by id, at no place in the file (`line` 0)."""
+    """`unused-codec` (packages.md §7): a codec for an id no type of the schema has, once per id, at no place
+    (`line` 0)."""
 
     def __getitem__(self, name: str) -> SchemaType:
         try:
@@ -303,32 +350,80 @@ class Schema:
     @property
     def warnings(self) -> tuple[SchemaWarning, ...]:
         """The schema file's warnings (unknown attributes, uses of deprecated types, cases without a
-        schema-based JSON form), then `missing-rule` for the codecs it was built with."""
+        schema-based JSON form), then `unused-codec` for the codecs it was given."""
         return self.file.warnings + self.codec_warnings
 
+    def with_codec(self, *codecs: Codec[Any]) -> Schema:
+        """This schema with more codecs (spec §13.4), each for the type with its id. Two codecs for one id, or
+        one for a type that can't have one (a generic type, a `Stream`), are a `ValueError`; one for an id no type
+        has gives the warning `unused-codec`."""
+        return from_schema_file(self.file, rules=self.rules, codecs=(*self.codecs, *codecs))
 
-PROFILED_TYPES: Mapping[str, tuple[str, ...]] = {
-    "@haus-fmt/money@1#Currency": ("iso",),
-    "@haus-fmt/geo@1#LatLng": ("wgs84",),
-    "@haus-fmt/geo@1#BBox": ("wgs84",),
-    "@haus-fmt/uuid@1#Uuid": ("rfc9562",),
-}
-"""The types official profiles have a rule for, by id, with the profiles (spec §13.4). `iso`'s rule for
-`Money` is its currency's, so `Currency` stands for it. A build reads only a package's `package.haus` and
-`schema.haus`, so the binding keeps this table itself."""
+    def type(self, type: str | SchemaType) -> SchemaType:
+        """The handle of a type, by name or by a handle of a schema compiled from the same sources."""
+        return self[type if isinstance(type, str) else type.name]
+
+    def decode(
+        self,
+        type: str | SchemaType,
+        data: str | Value,
+        *,
+        limits: Limits = DEFAULT_LIMITS,
+        max_steps: int | None = None,
+    ) -> Any:
+        """Decode haus text holding exactly one value, or a parsed `Value`, as `type` (spec §15). Raises
+        `HausSyntaxError` for text that isn't haus, `HausDecodeError` for a value the type rejects."""
+        t = self.type(type)
+        if isinstance(data, str):
+            return t.parse(data, limits=limits, max_steps=max_steps)
+        return t.decode(data, limits=limits, max_steps=max_steps)
+
+    def encode(
+        self,
+        type: str | SchemaType,
+        value: object,
+        *,
+        limits: Limits = DEFAULT_LIMITS,
+        max_steps: int | None = None,
+        reveal_secrets: bool = False,
+    ) -> Value:
+        """A Python value as a haus value of `type`. Raises `HausEncodeError`."""
+        return self.type(type).encode(value, limits=limits, max_steps=max_steps, reveal_secrets=reveal_secrets)
 
 
-def missing_codecs(file: SchemaFile, codecs: Iterable[str]) -> tuple[SchemaWarning, ...]:
-    """`missing-rule` (spec §13.4): the types of `PROFILED_TYPES` that the file's own definitions reach
-    without a codec in `codecs` (ids), once per id, sorted by id, at no place (`line` 0). A type reached
-    only inside a type that has a codec doesn't count: that codec decides which values it holds (a codec
-    for `Money` covers its `Currency`)."""
-    coded = set(codecs)
-    missing: set[str] = set()
+_PRELUDE_GENERIC = ("Array", "Map", "Maybe", "Result", "Secret", "Stream")
+
+
+def _codec_table(file: SchemaFile, codecs: Iterable[Codec[Any]]) -> dict[str, Codec[Any]]:
+    """The codecs by id: one per id, and none for a type that can't have one (packages.md §7)."""
+    by_id: dict[str, Codec[Any]] = {}
+    given = tuple(codecs)
+    instances: dict[str, Instance] = {}
+    for reached in _instances(file) if given else ():
+        instances.setdefault(reached.definition.id, reached)
+    for codec in given:
+        if not isinstance(cast("object", codec), Codec):
+            raise TypeError(f"a codec is a haus.Codec, not {type(codec).__name__}")
+        if codec.type in by_id:
+            raise ValueError(f"two codecs for {codec.type}: set one codec per type")
+        if codec.type.removeprefix("prelude#") in _PRELUDE_GENERIC and codec.type.startswith("prelude#"):
+            raise ValueError(f"{codec.type} is a generic type: a codec is for a named type without parameters")
+        if (inst := instances.get(codec.type)) is not None:
+            name = inst.definition.name
+            if inst.stream:
+                item = inst.body.instance.definition.name if isinstance(inst.body, RefType) else "its item type"
+                raise ValueError(f"{name} is a Stream: set the codec for {item}")
+            if inst.definition.params:
+                raise ValueError(f"{name} is a generic type: a codec is for a named type without parameters")
+        by_id[codec.type] = codec
+    return by_id
+
+
+def _instances(file: SchemaFile) -> Iterator[Instance]:
+    """Every named type the schema's definitions reach, with or without arguments."""
     seen: set[int] = set()
-    stack: list[Type] = [inst.body for d in file.definitions if (inst := file.instances.get(d.name)) is not None]
-    # An explicit stack: types nest as deep as schema files allow, and instances form cycles.
-    while stack:
+    stack: list[Type] = [RefType(inst) for inst in file.instances.values()]
+    while stack:  # each type object once: a type is shared along exponentially many paths (`P a a` in `P a a`)
         t = stack.pop()
         if id(t) in seen:
             continue
@@ -338,11 +433,7 @@ def missing_codecs(file: SchemaFile, codecs: Iterable[str]) -> tuple[SchemaWarni
                 if id(inst) in seen:
                     continue
                 seen.add(id(inst))
-                type_id = inst.definition.id
-                if not inst.args and type_id in coded:
-                    continue
-                if not inst.args and type_id in PROFILED_TYPES:
-                    missing.add(type_id)
+                yield inst
                 stack.append(inst.body)
             case ArrayType(item) | MaybeType(item) | SecretType(item):
                 stack.append(item)
@@ -361,78 +452,58 @@ def missing_codecs(file: SchemaFile, codecs: Iterable[str]) -> tuple[SchemaWarni
                             pass
             case _:
                 pass
-    return tuple(missing_codec(i) for i in sorted(missing))
 
 
-def missing_codec(type_id: str) -> SchemaWarning:
-    """The `missing-rule` warning for a type of `PROFILED_TYPES` that has no codec."""
-    profiles = ", ".join(PROFILED_TYPES[type_id])
-    message = (
-        f"{type_id} has profiles ({profiles}), but no codec is set for it: its values are checked for their shape only"
-    )
-    return SchemaWarning("missing-rule", message, 0, 0, 0, 0)
-
-
-def from_schema_file(file: SchemaFile, *, codecs: Mapping[str, Codec] | None = None) -> Schema:
-    """The decoders of a checked schema file. `codecs` choose host types by type id (spec §13.4).
-
-    A codec for a type the schema doesn't have is a `ValueError`, unless it is in a `CodecGroup`.
-    A type an official profile has a rule for that the file's definitions reach without its codec
-    gets a `missing-rule` warning in `Schema.warnings` (`missing_codecs`).
-    """
-    builder = _decode.Builder(codecs or {})
+def from_schema_file(file: SchemaFile, *, rules: Rules | None = None, codecs: Iterable[Codec[Any]] = ()) -> Schema:
+    """The decoders of a checked schema file, with the packages' `rules` to check (by type id) and `codecs`."""
+    given = tuple(codecs)
+    by_id = _codec_table(file, given)
+    builder = _decode.Builder(by_id, rules or _NO_RULES)
     types: dict[str, SchemaType] = {}
     for name in file.instances:
         if (inst := file.instance(name)) is not None:
             types[name] = SchemaType(name, inst.definition.id, inst.stream, builder.ref(inst))
-    if unused := set(builder.codecs) - builder.used - optional_codecs(builder.codecs):
-        raise ValueError(f"codecs for {', '.join(sorted(unused))}, but the schema has no such type")
-    return Schema(file, types, missing_codecs(file, builder.codecs))
+    unused = sorted(set(by_id) - builder.used)
+    warnings = tuple(
+        SchemaWarning("unused-codec", f"no type of the schema has the id {i}: its codec never runs", 0, 0, 0, 0)
+        for i in unused
+    )
+    return Schema(file, MappingProxyType(types), rules or _NO_RULES, given, warnings)
 
 
-def compile_schema(
-    text: str,
-    *,
-    resolver: ModuleResolver | None = None,
-    key: str | None = None,
-    id: str | None = None,
-    codecs: Mapping[str, Codec] | None = None,
-) -> Schema:
-    """Parse and check a schema file (spec §14) and build its decoders.
+def compile(sources: Sources | str) -> Schema:
+    """Check a schema and build its decoders (spec §14, packages.md §7): from `Sources` (`read_sources`,
+    `Sources.make`), or the text of a schema that imports no files. Reads nothing.
 
-    Without a `resolver`, only standard modules can be imported. Raises `HausSchemaFileError`.
+    The official packages are built in, with their rules; every other package is one the sources are given. A
+    type the schema reaches whose package gives it a rule needs an implementation (`Package.with_rule`), unless
+    the package is taken shape-only (`Package.shape_only`): `missing-rule` otherwise. Raises
+    `HausSchemaFileError`.
+
+        s = haus.compile(haus.read_sources("order.schema.haus"))
     """
-    return from_schema_file(parse_schema_file(text, resolver=resolver, key=key, id=id), codecs=codecs)
+    if isinstance(sources, str):
+        sources = Sources.make(sources)
+    resolver = Resolver(sources)
+    entry = sources.entry
+    file = parse_schema_file(entry.text, resolver=resolver, key=entry.key or None, id=entry.id or None)
+    return from_schema_file(file, rules=rules_of(file, resolver))
+
+
+def compile_schema(text: str, *, id: str | None = None) -> Schema:
+    """`compile` of a schema's text: it imports the standard modules and the official packages only."""
+    return compile(Sources.make(text, id=id))
 
 
 def load_schema(
     path: StrPath,
     *,
-    packages: Packages | None = None,
+    packages: Packages = (),
     package_folders: Iterable[PackageSource] = (),
-    codecs: Mapping[str, Codec] | None = None,
     root: StrPath | None = None,
 ) -> Schema:
-    """Read a schema file, with its relative imports next to it and the schema packages it is given.
+    """`read_sources`, then `compile`: one call that reads and compiles (packages.md §2).
 
-    `packages` are package directories, each named by its manifest, or a mapping
-    from each package name to its directory (the name must be the manifest's).
-    Each of `package_folders` is a directory whose direct subdirectories with a
-    `package.haus` are packages. A package or a folder may also be a read-only
-    file tree given in code, an `importlib.resources` `Traversable`. `root` is the
-    build's root directory (spec §13.3): relative imports reach only files inside
-    it (`import-outside-root`) and follow no symbolic link (`import-not-found`);
-    by default the schema file's real directory, and it must contain the schema
-    file. A relative `root` and relative directories are
-    relative to the schema file's real directory. Raises `HausSchemaFileError`,
-    also for a package directory without `package.haus`, a folder that doesn't
-    exist or a `root` that doesn't contain the schema file (at 1:1, before any
-    import), and `OSError` for a schema file that can't be read.
-
-    schema = load_schema("order.schema.haus", packages=["vendor/money"], package_folders=["schemas"])
+    schema = load_schema("order.schema.haus", packages=["vendor/acme-ids"], package_folders=["schemas"])
     """
-    try:
-        module, resolver = FileResolver.for_root(path, packages or (), folders=package_folders, root=root)
-    except ModuleError as e:  # the root file (too large, not a file) or the configuration
-        raise HausSchemaFileError(str(e), 0, 1, 1, e.code) from None
-    return compile_schema(module.text, resolver=resolver, key=module.key, id=module.id, codecs=codecs)
+    return compile(read_sources(path, packages=packages, folders=package_folders, root=root))

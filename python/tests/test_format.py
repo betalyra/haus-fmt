@@ -187,16 +187,16 @@ def test_written_values() -> None:
     assert haus.stringify_all(iter([Variant("A")]), style="compact") == "A\n"
 
 
-def encode_error(values: list[Any], limits: Limits = haus.DEFAULT_LIMITS) -> HausEncodeError:
+def encode_error(values: list[Any]) -> HausEncodeError:
     """The error writing `values`: one value with `stringify` (at `$`), several with `stringify_all`
     (at `$[i]`), in every style. `stringify_all` of one value puts the error under `$[0]` (spec §11)."""
 
     def write(style: haus.Style) -> HausEncodeError:
         with pytest.raises(HausEncodeError) as e:
             if len(values) == 1:
-                haus.stringify(values[0], style=style, limits=limits)
+                haus.stringify(values[0], style=style)
             else:
-                haus.stringify_all(values, style=style, limits=limits)
+                haus.stringify_all(values, style=style)
         return e.value
 
     e = write("pretty")
@@ -205,42 +205,31 @@ def encode_error(values: list[Any], limits: Limits = haus.DEFAULT_LIMITS) -> Hau
         assert (again.code, again.path) == (e.code, e.path)
     if len(values) == 1:
         with pytest.raises(HausEncodeError) as all_:
-            haus.stringify_all(values, limits=limits)
+            haus.stringify_all(values)
         assert (all_.value.code, all_.value.path) == (e.code, (0, *e.path))
     return e
 
 
-def test_values_outside_the_limits() -> None:
-    # Values are haus values by construction (spec §11): what fails is the limits.
-    def fails(value: Any, code: str, path: tuple[str | int, ...] = (), limits: Limits = haus.DEFAULT_LIMITS) -> None:
-        e = encode_error([value], limits)
-        assert (e.code, e.path) == (code, path), e.reason
-
-    fails(Array((Number("1" * 1001),)), "number-too-long", (0,))
-    fails(Number("1e7000"), "exponent-too-large")
-    fails(Array((Array(()),)), "nesting-too-deep", (0,), Limits(max_depth=1))
-    fails(Variant("T", (Record({"a": Array(())}),)), "nesting-too-deep", ("a",), Limits(max_depth=1))
-    assert haus.stringify(Variant("T", (Record({}),)), limits=Limits(max_depth=1)) == "T {}"
-    # In a stream, the path starts with the value's index.
-    e = encode_error([Variant("A"), Number("1e7000")])
-    assert (e.code, e.path) == ("exponent-too-large", (1,))
+def test_writers_apply_no_limits() -> None:
+    """Spec §11: a value is within the limits it was built with, so the writers write it whole: one parsed with
+    larger limits too, which only a reader with such limits reads back."""
+    loose = Limits(max_depth=300, max_number_length=2000, max_exponent=9000, max_string_length=1 << 26)
+    text = '[[1e7000, "' + "x" * (1 << 25) + '", ' + "1" * 1500 + ", " + "[" * 290 + "]" * 290 + "]]"
+    v = haus.parse(text, limits=loose)
+    written = haus.stringify(v, style="minimised")
+    assert haus.equals(haus.parse(written, limits=loose), v)
+    with pytest.raises(haus.HausSyntaxError):
+        haus.parse(written)
+    assert haus.stringify(Variant("T", (Record({}),))) == "T {}"
 
 
-def test_writers_check_the_string_key_and_tag_lengths() -> None:
-    """Spec §11: in code points, as the parser counts them; a byte string as its hex digits."""
-    short = Limits(max_string_length=3)
-
-    def fails(value: Any, code: str, path: tuple[str | int, ...] = ()) -> None:
-        e = encode_error([value], short)
-        assert (e.code, e.path) == (code, path), e.reason
-
-    fails(Array((String("abcd"),)), "string-too-long", (0,))
-    fails(Record({"abcd": Number("1")}), "key-too-long")
-    fails(Record({"a": Variant("Abcd")}), "tag-too-long", ("a",))
-    fails(Variant("T", (Bytes(b"ab"),)), "string-too-long", (0,))
-    # An emoji is one character, also where a language stores it as two units.
-    within = Array((String("😀😀😀"), Bytes(b"a"), Variant("Abc"), Record({"abc": String("")})))
-    assert haus.stringify(within, style="minimised", limits=short) == '["😀😀😀",x"61",Abc,{abc:""}]'
+def test_a_changed_value_is_value_changed() -> None:
+    """Spec §11, the safety net: a value changed after it was built (a programming error) stops the writers."""
+    a = Array((Number("1"), Number("2")))
+    object.__setattr__(a, "items", (a, a))
+    assert (encode_error([a]).code, encode_error([a]).path) == ("value-changed", ())
+    e = encode_error([Variant("A"), a])
+    assert (e.code, e.path) == ("value-changed", (1,))
 
 
 def shared(levels: int) -> Value:
@@ -251,19 +240,12 @@ def shared(levels: int) -> Value:
     return v
 
 
-def test_writers_count_each_place_a_shared_part_is_in() -> None:
-    """Spec §7, "Values written": the value, and every element, field value and argument, each as often
-    as it is written; at most `max_nodes` for each top-level value, else `too-many-nodes` at it."""
-    assert haus.stringify(shared(2), style="minimised", limits=Limits(max_nodes=7)) == "[[[],[]],[[],[]]]"
-    e = encode_error([shared(2)], Limits(max_nodes=6))
-    assert (e.code, e.path) == ("too-many-nodes", ())
-    # A record payload is an argument: `T { a: 1 }` writes three values.
+def test_writers_write_each_place_a_shared_part_is_in() -> None:
+    """Spec §7, "Size": the constructors keep the size within 64 Mi values, so writing a shared part again
+    needs no check."""
+    assert haus.stringify(shared(2), style="minimised") == "[[[],[]],[[],[]]]"
     payload = Variant("T", (Record({"a": Number("1")}),))
-    assert haus.stringify(payload, style="compact", limits=Limits(max_nodes=3)) == "T { a: 1 }"
-    assert encode_error([payload], Limits(max_nodes=2)).code == "too-many-nodes"
-    # Each top-level value on its own, at its index in a stream.
-    assert haus.stringify_all([shared(2), shared(2)], style="minimised", limits=Limits(max_nodes=7))
-    e = encode_error([Number("1"), shared(3)], Limits(max_nodes=7))
-    assert (e.code, e.path) == ("too-many-nodes", (1,))
-    # The default is 64 Mi values.
-    assert haus.DEFAULT_LIMITS.max_nodes == 64 * 1024 * 1024
+    assert haus.stringify_all([payload, shared(1)], style="compact") == "T { a: 1 },\n[[], []],\n"
+    # An emoji is one character, also where a language stores it as two units.
+    within = Array((String("😀😀😀"), Bytes(b"a"), Variant("Abc"), Record({"abc": String("")})))
+    assert haus.stringify(within, style="minimised") == '["😀😀😀",x"61",Abc,{abc:""}]'

@@ -9,11 +9,16 @@ Without a schema, `parse_all` reads any haus text into `Value`s:
 This is a parser in the sense of spec §13.1: it reads the syntax and knows no
 types. `Date("2026-02-30")` is just a tag with a string.
 
-Values built in code are checked when they are built (spec §11), so writing,
-comparing and hashing them never fails for what they hold:
+Values built in code are checked when they are built (spec §7, §11), so writing,
+comparing and hashing them never fails:
 
     >>> haus.canonical(haus.Record({"b": haus.Number("1E+05"), "a": haus.Variant("Ok")}))
     '{a:Ok,b:1e5}'
+
+With a schema: read, then compile (the compile reads nothing), then decode:
+
+    schema = haus.compile(haus.read_sources("order.schema.haus"))
+    order = schema.decode("Order", text)
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ from ._json_api import (
 from ._parser import DEFAULT_LIMITS, MAX_SUPPORTED_DEPTH, Limits, Parser
 from ._stream import DEFAULT_MAX_VALUE_LENGTH, Readable, StreamReader, parse_stream
 from ._value import Array, Bytes, Number, Record, String, Value, Variant
+from .schema import Codec, Package, Rule, Schema, SchemaType, Sources, compile, read_package, read_sources
 
 __version__ = "0.0.1"
 
@@ -51,6 +57,7 @@ __all__ = [
     "MAX_SUPPORTED_DEPTH",
     "Array",
     "Bytes",
+    "Codec",
     "ErrorCategory",
     "ErrorCode",
     "ErrorInfo",
@@ -61,8 +68,13 @@ __all__ = [
     "HausSyntaxError",
     "Limits",
     "Number",
+    "Package",
     "Readable",
     "Record",
+    "Rule",
+    "Schema",
+    "SchemaType",
+    "Sources",
     "StreamReader",
     "String",
     "Style",
@@ -71,6 +83,7 @@ __all__ = [
     "__version__",
     "canonical",
     "compare",
+    "compile",
     "equals",
     "error_docs",
     "format",
@@ -86,6 +99,8 @@ __all__ = [
     "parse_all",
     "parse_bytes",
     "parse_stream",
+    "read_package",
+    "read_sources",
     "stringify",
     "stringify_all",
     "to_haus_json",

@@ -56,8 +56,14 @@ public fun InputStream.hausValues(
 
 // ── Writing ──
 
-private fun options(layout: Layout, indent: Int, width: Int, limits: Limits, stream: Boolean = false) =
-    FormatOptions(layout, indent, width, limits, stream)
+private fun options(
+    layout: Layout,
+    indent: Int,
+    width: Int,
+    limits: Limits = Limits.DEFAULT,
+    stream: Boolean = false,
+    revealSecrets: Boolean = false,
+) = FormatOptions(layout, indent, width, limits, stream, revealSecrets)
 
 /**
  * This haus text, reformatted in a standard layout (spec §11); see [Haus.format]. With [stream],
@@ -73,14 +79,15 @@ public fun String.formatHaus(
 
 /**
  * This value as haus text, in the compact layout by default, without the line break that ends a
- * file; see [Haus.write].
+ * file; see [Haus.write]. Writing applies no limits and can't fail, but for a secret a schema
+ * decoded, which is written only with [revealSecrets].
  */
 public fun Value.toHaus(
     layout: Layout = Layout.COMPACT,
     indent: Int = 2,
     width: Int = 80,
-    limits: Limits = Limits.DEFAULT,
-): String = Haus.write(this, options(layout, indent, width, limits)).removeSuffix("\n")
+    revealSecrets: Boolean = false,
+): String = Haus.write(this, options(layout, indent, width, revealSecrets = revealSecrets)).removeSuffix("\n")
 
 /**
  * These values as a haus file: one alone, more as a stream with a comma after each; with [stream],
@@ -90,15 +97,11 @@ public fun Iterable<Value>.toHaus(
     layout: Layout = Layout.COMPACT,
     indent: Int = 2,
     width: Int = 80,
-    limits: Limits = Limits.DEFAULT,
     stream: Boolean = false,
-): String = Haus.writeAll(toList(), options(layout, indent, width, limits, stream))
+    revealSecrets: Boolean = false,
+): String = Haus.writeAll(toList(), options(layout, indent, width, stream = stream, revealSecrets = revealSecrets))
 
-/** The canonical form of this value (spec §12); see [Haus.canonical]. */
-public val Value.canonical: String get() = Haus.canonical(this)
-
-/** The SHA-256 of this value's canonical form, as 64 lowercase hex digits (spec §12); see [Haus.hash]. */
-public val Value.hash: String get() = Haus.hash(this)
+// The canonical form and the hash of a value are its members: value.canonical(), value.hash().
 
 /** The hash of these values, such as a whole file (spec §12); see [Haus.hashAll]. */
 public fun Iterable<Value>.hashAll(): String = Haus.hashAll(toList())
@@ -106,7 +109,7 @@ public fun Iterable<Value>.hashAll(): String = Haus.hashAll(toList())
 // ── JSON (spec §16) ──
 
 /** This value as self-describing JSON (§16.2); see [HausJson.toHausJson]. */
-public fun Value.toHausJson(limits: Limits = Limits.DEFAULT): String = HausJson.toHausJson(this, limits)
+public fun Value.toHausJson(): String = HausJson.toHausJson(this)
 
 /** The value of this self-describing JSON (§16.2); see [HausJson.fromHausJson]. */
 public fun String.fromHausJson(limits: Limits = Limits.DEFAULT): Value = HausJson.fromHausJson(this, limits)

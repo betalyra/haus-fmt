@@ -12,8 +12,6 @@ import pytest
 import haus
 from haus import Array, Bytes, HausJsonError, Limits, Number, Record, String, Variant
 from haus.schema import (
-    DateCodec,
-    DecimalCodec,
     HausDecodeError,
     HausEncodeError,
     Nothing,
@@ -22,6 +20,8 @@ from haus.schema import (
     Tagged,
     Unknown,
     compile_schema,
+    date_as_date,
+    decimal_as_decimal,
 )
 
 SCHEMA = compile_schema("""
@@ -399,8 +399,8 @@ def test_self_describing_rejects_invalid_values_built_in_code() -> None:
         haus.to_haus_json(Number("01"))
     with pytest.raises(HausEncodeError):
         haus.to_haus_json(String("\ud800"))
-    with pytest.raises(HausEncodeError):
-        haus.to_haus_json(Array((Array(()),)), limits=Limits(max_depth=1))
+    # A value that exists is written whole: the writer applies no limits (spec §11).
+    assert haus.to_haus_json(Array((Array(()),))) == enveloped("[[]]")
     # Number literals built in code are normalized, as the parser would.
     assert haus.to_haus_json(Number("1E+05")) == enveloped('{"_num":"1e5"}')
 
@@ -481,7 +481,6 @@ def test_the_string_limit_counts_keys_and_tags_in_values_built_in_code() -> None
     raw = SCHEMA["Raw"]
     ok = Variant("Abcd", (Record({"abcd": Array(())}),))
     assert raw.encode(ok, limits=four) == ok
-    assert haus.to_haus_json(ok, limits=four) == enveloped('{"_tag":"Abcd","_args":[{"_rec":{"abcd":[]}}]}')
     for value, reason in (
         (Record({"abcde": Array(())}), "key longer than 4 characters"),
         (Array((Variant("Abcde"),)), "tag longer than 4 characters"),
@@ -489,8 +488,6 @@ def test_the_string_limit_counts_keys_and_tags_in_values_built_in_code() -> None
     ):
         with pytest.raises(HausEncodeError, match=reason):
             raw.encode(value, limits=four)
-        with pytest.raises(HausEncodeError, match=reason):
-            haus.to_haus_json(value, limits=four)
     # Read from JSON, they count as keys and tags too, not as JSON strings (spec §16 "Limits").
     with pytest.raises(HausJsonError, match="tag longer than 4 characters"):
         haus.from_haus_json(enveloped('{"_tag": "Abcde"}'), limits=four)
@@ -507,8 +504,8 @@ def test_deepest_values_at_the_supported_depth() -> None:
             return nested(frames - 1)
         deep = haus.parse("T { a: " * 511 + "[1]" + " }" * 511, limits=limits)
         assert haus.canonical(deep) == "T{a:" * 511 + "[1]" + "}" * 511
-        assert haus.equals(haus.from_haus_json(haus.to_haus_json(deep, limits=limits), limits=limits), deep)
-        lines = list(haus.to_haus_json_lines([deep], limits=limits))
+        assert haus.equals(haus.from_haus_json(haus.to_haus_json(deep), limits=limits), deep)
+        lines = list(haus.to_haus_json_lines([deep]))
         assert [haus.canonical(v) for v in haus.from_haus_json_lines(lines[0], limits=limits)] == [haus.canonical(deep)]
         assert haus.equals(
             haus.import_json("[" * 512 + "]" * 512, limits=limits), haus.parse("[" * 512 + "]" * 512, limits=limits)
@@ -541,10 +538,10 @@ def test_self_describing_integers_within_the_number_limit() -> None:
     with pytest.raises(HausJsonError) as info:
         haus.from_haus_json(enveloped(f'{{"_num":"{"1" + "0" * 1000}"}}'))
     assert info.value.code == "number-too-long"
-    # A writer for a reader with a smaller limit has no hex to fall back on.
-    with pytest.raises(haus.HausError) as written:
-        haus.to_haus_json(Number("1000000000000"), limits=Limits(max_number_length=12))
-    assert written.value.code == "number-too-long"
+    # A reader with a smaller limit than the value was built with refuses what the writer wrote (spec §7).
+    with pytest.raises(HausJsonError) as read:
+        haus.from_haus_json(haus.to_haus_json(Number("1000000000000")), limits=Limits(max_number_length=12))
+    assert read.value.code == "number-too-long"
 
 
 # ── schema-based (§16.3) ─────────────────────────────────────
@@ -655,8 +652,8 @@ def test_schema_based_maybe_through_a_secret() -> None:
     """`Maybe (Secret (Maybe Int32))`: the secret's JSON can be null, so the outer Maybe is tagged."""
     t = SCHEMA["Hidden"]
     assert t.to_json(Nothing()) == '{"_tag":"None"}'
-    assert t.to_json(Some(Secret(Nothing()))) == '{"_tag":"Some","value":null}'
-    assert t.to_json(Some(Secret(Some(5)))) == '{"_tag":"Some","value":5}'
+    assert t.to_json(Some(Secret(Nothing())), reveal_secrets=True) == '{"_tag":"Some","value":null}'
+    assert t.to_json(Some(Secret(Some(5))), reveal_secrets=True) == '{"_tag":"Some","value":5}'
     read = t.from_json('{"_tag":"Some","value":5}')
     assert isinstance(read, Some)
     assert read.value.expose() == Some(5)  # pyright: ignore[reportUnknownMemberType]
@@ -776,7 +773,7 @@ def test_schema_based_secrets_never_leak() -> None:
     config = SCHEMA["Config"]
     value = config.from_json('{"name": "prod", "key": "sk-123", "pins": {"a": 1}}')
     assert value["key"].expose() == "sk-123"
-    assert config.to_json(value) == '{"name":"prod","key":"sk-123","pins":{"a":1}}'
+    assert config.to_json(value, reveal_secrets=True) == '{"name":"prod","key":"sk-123","pins":{"a":1}}'
     for text in ['{"name": "p", "key": 12345}', '{"name": "p", "key": "k", "pins": {"sk-secret-key": "sk-123"}}']:
         with pytest.raises(HausDecodeError) as e:
             config.from_json(text)
@@ -784,7 +781,7 @@ def test_schema_based_secrets_never_leak() -> None:
         assert "12345" not in message and "sk-" not in message
         assert e.value.__context__ is None and e.value.__cause__ is None
     with pytest.raises(HausEncodeError) as f:
-        config.to_json({"name": "p", "key": Secret(12345)})
+        config.to_json({"name": "p", "key": Secret(12345)}, reveal_secrets=True)
     assert "12345" not in str(f.value) and f.value.__context__ is None
     with pytest.raises(HausEncodeError) as g:
         config.to_json({"name": "p", "key": "sk-123"})
@@ -841,9 +838,8 @@ def test_schema_based_with_codecs() -> None:
         """
         import std/time (Date)
         type Price = { amount: Decimal, on: Date }
-        """,
-        codecs={"prelude#Decimal": DecimalCodec(), "std/time#Date": DateCodec()},
-    )
+        """
+    ).with_codec(decimal_as_decimal, date_as_date)
     t = s["Price"]
     value = t.from_json('{"amount": "19.90", "on": "2026-11-13"}')
     assert value == {"amount": Decimal("19.90"), "on": dt.date(2026, 11, 13)}

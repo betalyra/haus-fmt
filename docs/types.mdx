@@ -125,10 +125,10 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | TypeScript | `string`, the checked text | `h.InstantAsDate`: a `Date`, in `h.*` schemas (lossy); a codec of your own with `h.transform` | `iso`, `wgs84`: the same values, checked |
 | Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | `iso`, `wgs84` from `./effect`: the same values, checked |
 | Rust | `haus::time::Date`, …: the checked text | a codec of your own (to `jiff`, say) | `Iso` → `IsoMoney`, `IsoCurrency` → `CurrencyCode`, `Wgs84` → `Point`, `Wgs84BBox` → `Bounds` |
-| Python | `str`, the checked text | `DateCodec` → `datetime.date`, `InstantCodec` → `datetime.datetime` (lossy) | `haus_money.iso`, `haus_geo.wgs84`: the same values, a currency as `"EUR"` |
+| Python | `str`, the checked text | `schema.date_as_date` → `datetime.date`, `schema.instant_as_datetime` → `datetime.datetime` (lossy) | built into `haus`, rules on by default: the same values, a currency as `"EUR"` |
 | Go | the checked `haus.Value` | `schema.InstantTime` → `time.Time` (lossy) | `money.Iso` → `money.Money`, `geo.Wgs84` → `geo.LatLng`, `geo.Wgs84BBox` → `geo.BBox` |
-| Swift | `String`, the checked text | a `HausCodec` of your own (Foundation's `Date`, say) | none yet |
-| JVM | `String`, the checked text | `LocalDate`, `YearMonth`, `LocalTime`, `LocalDateTime`, `Instant`, `OffsetDateTime`, `ZoneId` (lossy) | `MoneyCodecs.ISO` → `Money`, `GeoCodecs.WGS84` → `LatLng`, `WGS84_BBOX` → `BBox` |
+| Swift | `String`, the checked text | a `SchemaCodec` of your own (Foundation's `Date`, say) | built in, rules on by default: the same values, checked |
+| JVM | `String`, the checked text | `LocalDate`, `YearMonth`, `LocalTime`, `LocalDateTime`, `Instant`, `OffsetDateTime`, `ZoneId` (lossy) | built in, rules on by default; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
 | Roc | `Str`, the checked text | a codec module of your own | `Iso` → `{ amount : Str, currency : Str }`, `Wgs84` → `{ lat : F64, lng : F64 }`, `Wgs84BBox` |
 | Zig | `Decoded`, the checked text | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | `haus.codecs.money.iso`, `haus.codecs.geo.wgs84`: the same values, checked |
 
@@ -137,10 +137,10 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | TypeScript | `rfc9562`: `string`, the checked text |
 | Effect | `rfc9562` from `./effect`: `string`, the checked text |
 | Rust | `Rfc9562` → `UuidText`, the checked text |
-| Python | `haus_uuid.rfc9562`: `str`, the checked text; `haus_uuid.rfc9562_as_uuid` → `uuid.UUID` |
+| Python | built into `haus`: `str`, the checked text |
 | Go | `uuid.Rfc9562` → `uuid.UUID`, the checked text |
-| Swift | none yet |
-| JVM | `UuidCodecs.RFC9562` → `String`, the checked text; `UuidCodecs.RFC9562_AS_UUID` → `java.util.UUID` |
+| Swift | built in: `String`, the checked text |
+| JVM | `UuidCodecs.TEXT` → `String`, the checked text; `UuidCodecs.UUID` → `java.util.UUID` |
 | Roc | `Rfc9562` → `Str`, the checked text |
 | Zig | none yet |
 

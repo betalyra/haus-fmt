@@ -1,39 +1,24 @@
-# haus-fmt-money
+# haus-fmt-money (deprecated)
 
-The haus schema package [`@haus-fmt/money`](https://github.com/betalyra/haus-fmt/tree/main/extensions/money)
-(`Money`, `Currency`) for Python, with the codecs of its rule `iso`. Imported as `haus_money`.
-
-```sh
-pip install haus-fmt-money
-```
-
-```haus-schema
-// order.schema.haus
-import @haus-fmt/money (Money)
-type Order = { total: Money }
-```
+`@haus-fmt/money` (`Money`, `Currency`) and its rule `iso` are built into
+[`haus-fmt`](https://github.com/betalyra/haus-fmt/tree/main/python) (spec/packages.md §3): a schema imports
+the package by name, and nothing gives it to the build. This package only re-exports what it used to give,
+for programs written against it, and is not published as 1.0.1. Imported as `haus_money`.
 
 ```python
-import haus_money
-from haus import schema
+import haus
 
-s = schema.load_schema("order.schema.haus", packages=[haus_money.PACKAGE], codecs=haus_money.iso)
-s["Order"].parse("{ total: Money(19.90, EUR) }")  # {'total': Tagged(tag='Money', payload=('19.90', 'EUR'))}
-s["Order"].parse("{ total: Money(19.90, Eur) }")  # HausDecodeError: Eur is not a currency of the iso rule
+s = haus.compile(haus.read_sources("order.schema.haus"))  # import @haus-fmt/money (Money)
+s.decode("Order", "{ total: Money(19.90, EUR) }")  # {'total': Tagged(tag='Money', payload=('19.90', Unknown(…)))}
+s.decode("Order", "{ total: Money(19.90, Eur) }")  # HausDecodeError, rule-rejected: Eur is not a currency
 ```
 
-`haus_money.PACKAGE` is the package's directory (`package.haus`, `schema.haus`, `rules/`).
-`haus_money.iso` is the rule's codecs (a `schema.CodecGroup`; combine groups with `|`): a
-`Currency` is accepted when its tag is three letters `A`–`Z` without payload, wherever it occurs,
-so a `Money` is accepted exactly when its currency is. The codec keeps the value: the amount is
-its exact `Decimal` text (`"19.90"`), and a currency is its tag (`"EUR"`) instead of the
-`Unknown` the schema alone gives. The rule: [`rules/iso.md`](https://github.com/betalyra/haus-fmt/tree/main/extensions/money/rules/iso.md).
+What is left here, all thin:
 
-The group has a codec for each type (`IsoCurrency`, `IsoMoney`). `IsoMoney` keeps the `Money` as it
-is, and checks the rule on the `Money` the schema decoded (its `check`), so an application that sets
-a codec of its own for `Currency` keeps the rule for `Money`: `Money(19.90, Bitcoin)` is rejected
-whatever that codec accepts.
+- `haus_money.package`: the built-in package value (`haus_money.package.shape_only()` turns the rule off);
+  `haus_money.PACKAGE`: its directory, byte for byte the same files.
+- `haus_money.iso`: the codec giving a `Currency` as its tag, a `str` (`"EUR"`), for
+  `schema.with_codec(*haus_money.iso)`. The rule itself is built in and runs before it.
+- `haus_money.currency_rule` (`haus.schema.currency_rule`), `is_currency`, and the ids `MONEY` and `CURRENCY`.
 
-```python
-codecs = {haus_money.CURRENCY: MyCurrency(), haus_money.MONEY: haus_money.IsoMoney()}
-```
+The rule: [`rules/iso.md`](https://github.com/betalyra/haus-fmt/tree/main/extensions/money/rules/iso.md).

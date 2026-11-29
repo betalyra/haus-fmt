@@ -21,10 +21,21 @@ from haus.schema import (
     ModuleError,
     ModuleResolver,
     ResolvedModule,
-    compile_schema,
+    Schema,
+    from_schema_file,
     identify,
     load_schema,
+    parse_schema_file,
 )
+
+
+def compile_schema(
+    text: str, *, resolver: ModuleResolver | None = None, key: str | None = None, id: str | None = None
+) -> Schema:
+    """A schema's text compiled with the file reader resolving its imports as they are met: the reading rules
+    of spec §13.3 on their own (`read_sources` reads through the same reader, before compiling)."""
+    return from_schema_file(parse_schema_file(text, resolver=resolver, key=key, id=id))
+
 
 SECRET = "API_TOKEN=hunter2"
 MONEY = "type Money = closed < Money Decimal Currency >\ntype Currency = < >\n"
@@ -617,7 +628,8 @@ def test_a_file_in_two_roles_is_read_once(tmp_path: Path, monkeypatch: pytest.Mo
     with pytest.raises(HausSchemaFileError) as info:
         load_schema(app / "a.schema.haus", packages=[money])
     assert info.value.code == "import-cycle"
-    assert sorted(opened) == ["a.schema.haus", "x.schema.haus"]
+    # Read before compiling: the package given too (packages.md §2, reading is separate from compiling).
+    assert sorted(opened) == ["a.schema.haus", "package.haus", "schema.haus", "x.schema.haus"]
     # A package's manifest that is a link to a file read as a schema is still refused, unread as a manifest.
     write(app / "x.schema.haus", "type X = Int")
     (money / "package.haus").unlink()

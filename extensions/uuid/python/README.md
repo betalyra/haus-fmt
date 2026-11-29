@@ -1,31 +1,26 @@
-# haus-fmt-uuid
+# haus-fmt-uuid (deprecated)
 
-The haus schema package [`@haus-fmt/uuid`](https://github.com/betalyra/haus-fmt/tree/main/extensions/uuid)
-(`Uuid`) for Python, with the codecs of its rule `rfc9562`. Imported as `haus_uuid`.
-
-```sh
-pip install haus-fmt-uuid
-```
-
-```haus-schema
-// user.schema.haus
-import @haus-fmt/uuid (Uuid)
-type User = { id: Uuid }
-```
+`@haus-fmt/uuid` (`Uuid`) and its rule `rfc9562` are built into
+[`haus-fmt`](https://github.com/betalyra/haus-fmt/tree/main/python) (spec/packages.md §3): a schema imports
+the package by name, and nothing gives it to the build. This package only re-exports what it used to give,
+for programs written against it, and is not published as 1.0.1. Imported as `haus_uuid`.
 
 ```python
+import haus
 import haus_uuid
-from haus import schema
 
-s = schema.load_schema("user.schema.haus", packages=[haus_uuid.PACKAGE], codecs=haus_uuid.rfc9562)
-s["User"].parse('{ id: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57") }')  # {'id': '0190c7a8-…'}
-s["User"].parse('{ id: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57") }')  # HausDecodeError: not a UUID
+s = haus.compile(haus.read_sources("user.schema.haus")).with_codec(*haus_uuid.rfc9562_as_uuid)
+s.decode("User", '{ id: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57") }')  # {'id': UUID('0190c7a8-…')}
+s.decode("User", '{ id: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57") }')  # HausDecodeError, rule-rejected
 ```
 
-`haus_uuid.PACKAGE` is the package's directory (`package.haus`, `schema.haus`, `rules/`).
-`haus_uuid.rfc9562` is the rule's codec (a `schema.CodecGroup`; combine groups with `|`): a
-`Uuid` is accepted when its text is 32 digits `0`-`9`, `a`-`f` in groups 8-4-4-4-12, joined by
-hyphens, lowercase only, of any version, and it decodes to that text, a `str`.
-`haus_uuid.rfc9562_as_uuid` checks the same and decodes to a `uuid.UUID` instead. Both keep the
-value: the text is the UUID's one spelling, and `str()` of a `uuid.UUID` writes it. The rule:
-[`rules/rfc9562.md`](https://github.com/betalyra/haus-fmt/tree/main/extensions/uuid/rules/rfc9562.md).
+What is left here, all thin:
+
+- `haus_uuid.package`: the built-in package value (`haus_uuid.package.shape_only()` turns the rule off);
+  `haus_uuid.PACKAGE`: its directory, byte for byte the same files.
+- `haus_uuid.rfc9562` (the text as a `str`) and `rfc9562_as_uuid` (a `uuid.UUID`): codecs for
+  `schema.with_codec(*…)`. The text is the UUID's one spelling, so both keep the value. The rule itself
+  (32 digits `0`-`9`, `a`-`f` in groups 8-4-4-4-12, lowercase, any version) is built in and runs before them.
+- `haus_uuid.uuid_rule` (`haus.schema.uuid_rule`), `is_uuid`, and the id `UUID`.
+
+The rule: [`rules/rfc9562.md`](https://github.com/betalyra/haus-fmt/tree/main/extensions/uuid/rules/rfc9562.md).

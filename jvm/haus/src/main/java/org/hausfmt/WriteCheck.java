@@ -1,25 +1,35 @@
 package org.hausfmt;
 
 /**
- * What the writers of values share: the checks that a value can be written within the limits of
- * the reader it is written for (spec §7, §11), in one order, so that every layout fails with the
- * same error at the same place.
+ * What the writers of values and {@link Haus#check} share. The writers apply no limits (spec §11,
+ * "Writers apply no limits"): a value that exists is within the limits it was built with, so they
+ * write it whole. {@link Haus#check} checks a value against limits, in one order.
  */
 abstract class WriteCheck {
   final Limits lim;
   final Path path = new Path();
-  /** Whether to check; without, the writer writes what it can (for {@link Value#toString}). */
+  /**
+   * Whether this is a writer of text, which refuses a {@link Value.Secret} unless it reveals
+   * secrets; without, it writes what it can (for {@link Value#toString}).
+   */
   final boolean check;
+  /** Whether to check the limits: {@link Haus#check} does, the writers don't. */
+  final boolean limits;
+  /** Whether a {@link Value.Secret} is written as its hidden value ({@link FormatOptions#revealSecrets}). */
+  final boolean reveal;
+
+  WriteCheck(Limits lim, boolean check, boolean limits, boolean reveal) {
+    this.lim = lim;
+    this.check = check;
+    this.limits = limits;
+    this.reveal = reveal;
+  }
 
   /** The values written for the current top-level value, against the node limit. */
   private int nodes;
   /** The steps of the current top-level value's path: 0, or 1 in a stream ({@code $[i]}). */
   private int top;
 
-  WriteCheck(Limits lim, boolean check) {
-    this.lim = lim;
-    this.check = check;
-  }
 
   /** Starts the top-level value {@code i}, of a stream or alone. */
   final void start(int i, boolean stream) {
@@ -36,7 +46,10 @@ abstract class WriteCheck {
    * node limit, at the top-level value.
    */
   final void node() {
-    if (++nodes > lim.maxNodes() && check) {
+    if (!limits) {
+      return;
+    }
+    if (++nodes > lim.maxNodes()) {
       path.truncate(top);
       throw tooManyNodes(path, lim);
     }
@@ -50,7 +63,7 @@ abstract class WriteCheck {
 
   /** A string or key within the string limit, in code points. */
   final void checkLength(String s, ErrorCode code, String what) {
-    if (check && s.length() > lim.maxStringLength() && s.codePointCount(0, s.length()) > lim.maxStringLength()) {
+    if (limits && s.length() > lim.maxStringLength() && s.codePointCount(0, s.length()) > lim.maxStringLength()) {
       throw path.error(
           code,
           "a " + what + " of " + s.codePointCount(0, s.length()) + " characters, more than the limit of "
@@ -60,7 +73,7 @@ abstract class WriteCheck {
 
   /** A tag within the string limit; its characters are ASCII. */
   final void checkTag(String tag) {
-    if (check && tag.length() > lim.maxStringLength()) {
+    if (limits && tag.length() > lim.maxStringLength()) {
       throw path.error(
           ErrorCode.TAG_TOO_LONG,
           "a tag of " + tag.length() + " characters, more than the limit of " + lim.maxStringLength());
@@ -69,7 +82,7 @@ abstract class WriteCheck {
 
   /** A byte string within the string limit: two characters between the quotes per byte. */
   final void checkBytes(Value.Bytes v) {
-    if (check && 2L * v.size() > lim.maxStringLength()) {
+    if (limits && 2L * v.size() > lim.maxStringLength()) {
       throw path.error(
           ErrorCode.STRING_TOO_LONG,
           "a byte string of " + v.size() + " bytes, more than the limit of " + lim.maxStringLength() + " characters");
@@ -78,7 +91,7 @@ abstract class WriteCheck {
 
   /** Starts a container at {@code depth} (its parent's), one level deeper. */
   final void enter(int depth) {
-    if (check && depth + 1 > lim.maxDepth()) {
+    if (limits && depth + 1 > lim.maxDepth()) {
       throw path.error(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than the limit of " + lim.maxDepth());
     }
   }
@@ -89,7 +102,7 @@ abstract class WriteCheck {
    */
   final String literal(Value.Number n) {
     String text = n.literal();
-    if (check) {
+    if (limits) {
       HausException e = Numbers.overLimits(text, lim);
       if (e != null) {
         throw path.error(e.code(), e.reason());

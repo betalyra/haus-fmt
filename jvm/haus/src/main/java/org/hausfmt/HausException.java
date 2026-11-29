@@ -62,9 +62,9 @@ public final class HausException extends RuntimeException {
   /**
    * A package's rule's rejection, {@code rule-rejected} (packages.md §6): the rule {@code rule} of
    * the type {@code type} (its id, {@code @haus-fmt/money@1#Currency}) rejects the value, for
-   * {@code reason}. The official packages' codecs reject with it; the decoder places it at the value.
+   * {@code reason}. Only the decoder makes it, from a {@link Rule}'s answer, at the value.
    */
-  public static HausException ruleRejected(String type, String rule, String reason) {
+  static HausException ruleRejected(String type, String rule, String reason) {
     return new HausException(ErrorCode.RULE_REJECTED, reason, 0, 0, null, null, null, type, rule, null);
   }
 

@@ -34,14 +34,13 @@ import pytest
 
 import haus
 from haus import Array, Number, Record, String, Value, Variant
+from haus._packages import Resolver
 from haus.schema import (
-    FileResolver,
     HausSchemaFileError,
     PackageSource,
-    ResolvedModule,
-    compile_schema,
     load_schema,
-    read_module,
+    parse_schema_file,
+    read_sources,
 )
 
 CASES = Path(__file__).resolve().parents[2] / "test-suite" / "packages" / "cases.haus"
@@ -276,20 +275,6 @@ class DirTree(Traversable):
         return f"<tree {self._path.name}>"
 
 
-@dataclass(frozen=True, slots=True)
-class Recording:
-    """A resolver that notes every package it finds, as `name@version`."""
-
-    resolver: FileResolver
-    found: set[str]
-
-    def resolve(self, module: str, from_key: str | None) -> ResolvedModule:
-        r = self.resolver.resolve(module, from_key)
-        if r.version is not None:
-            self.found.add(f"{r.id.rsplit('@', 1)[0]}@{r.version}")
-        return r
-
-
 BROKEN: dict[str, str] = {}
 """Cases that are wrong, by name: they must fail until fixed (`strict`), then leave this list."""
 
@@ -357,12 +342,13 @@ def check(case: Case, tmp_path: Path, packages: list[PackageSource], folders: li
     root_dir = tmp_path / case.root_dir if case.root_dir is not None else None
     match case.expect:
         case Ok(expected):
+            sources = read_sources(root, packages=packages, folders=folders, root=root_dir)
+            # The compile, by hand, to see which packages it took: it reads nothing.
+            resolver = Resolver(sources)
+            entry = sources.entry
+            parse_schema_file(entry.text, resolver=resolver, key=entry.key or None, id=entry.id or None)
+            assert sorted(f"{p.name}@{p.version}" for p in resolver.used.values()) == list(expected)
             load_schema(root, packages=packages, package_folders=folders, root=root_dir)
-            module = read_module(root)
-            found: set[str] = set()
-            resolver = Recording(FileResolver(root.parent, packages, folders=folders, root=root_dir), found)
-            compile_schema(module.text, resolver=resolver, key=module.key, id=module.id)
-            assert sorted(found) == list(expected)
         case Err(code, mentions, hides):
             with pytest.raises(HausSchemaFileError) as info:
                 load_schema(root, packages=packages, package_folders=folders, root=root_dir)

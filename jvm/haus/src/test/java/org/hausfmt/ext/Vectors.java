@@ -15,17 +15,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.hausfmt.Codec;
-import org.hausfmt.Codecs;
-import org.hausfmt.DecodeOptions;
 import org.hausfmt.ErrorCode;
+import org.hausfmt.FormatOptions;
 import org.hausfmt.Haus;
+import org.hausfmt.HausCodec;
 import org.hausfmt.HausException;
 import org.hausfmt.Schema;
+import org.hausfmt.SchemaPackage;
 import org.hausfmt.SchemaType;
+import org.hausfmt.Sources;
 import org.hausfmt.Value;
 import org.junit.jupiter.api.DynamicTest;
 
-/** The test vectors of a rule (spec/packages.md §6): extensions/*\/rules/*.vectors.haus. */
+/**
+ * The test vectors of a rule (spec/packages.md §6, test-suite/README.md "Rule vectors"):
+ * extensions/*\/rules/*.vectors.haus, run against the rule built into this library.
+ */
 final class Vectors {
   private Vectors() {}
 
@@ -38,26 +43,32 @@ final class Vectors {
     return Paths.get(root, "extensions", name);
   }
 
+  /** A host value of another form than the binding's: a wrapper of the runner's. */
+  record Wrapped(Value value) {}
+
   /**
-   * A test for each vector of the rule {@code rule} of the extension, with its codecs by
-   * type name:
+   * A test for each vector of the rule {@code rule} of the official package {@code @haus-fmt/NAME},
+   * with the binding's codec of each of its types (by name). Each vector is decoded as a {@link
+   * Value} (the check: no host values) and with its type's codec, rules on by default:
    *
    * <ul>
-   *   <li>{@code Accept}: {@code value} (haus text of {@code type}) is accepted, and encoding what
-   *       the codec decoded writes exactly {@code output}, or {@code value} when there is none;
-   *   <li>{@code Reject}: {@code value} is valid for the schema of {@code type}, and the codec
-   *       rejects it with {@code rule-rejected}, at the value, naming the rule {@code rule}
-   *       and a type of the package; with {@code looser: ["T", …]},
-   *       also with a codec for each type {@code T} that accepts every value of its schema.
+   *   <li>{@code Accept}: accepted, and encoding what was decoded writes exactly {@code output}, or
+   *       {@code value}; with {@code reshaped: [U, …]}, also with a codec for each U that decodes
+   *       to a {@link Wrapped} host value and encodes it back;
+   *   <li>{@code Reject}: valid for the schema of its type (the package taken shape-only accepts
+   *       it), and rejected with {@code rule-rejected}, the rule's name and a type of the package;
+   *       with {@code looser: [U, …]}, also with a codec for each U that accepts every value of
+   *       its schema, with the same error at the same place.
    * </ul>
    */
   static Stream<DynamicTest> run(String extension, String rule, Map<String, Codec<?>> codecs) {
-    Path dir = extension(extension);
-    Schema schema = Schema.load(dir.resolve("schema.haus"));
-    Codecs all = Codecs.of(codecs.values());
+    String imports = "import @haus-fmt/" + extension + "@1 (" + String.join(", ", codecs.keySet()) + ")";
+    Schema schema = Schema.parse(imports);
+    Schema shape = Schema.compile(Sources.of(imports)
+        .withPackage(SchemaPackage.official("@haus-fmt/" + extension).orElseThrow().shapeOnly()));
     byte[] file;
     try {
-      file = Files.readAllBytes(dir.resolve("rules").resolve(rule + ".vectors.haus"));
+      file = Files.readAllBytes(extension(extension).resolve("rules").resolve(rule + ".vectors.haus"));
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
@@ -68,43 +79,58 @@ final class Vectors {
       String value = text(r, "value");
       String output = r.containsKey("output") ? text(r, "output") : value;
       return dynamicTest(x.tag() + " " + value, () -> {
-        SchemaType ty = schema.type(name);
         Codec<?> codec = codecs.get(name);
-        assertTrue(codec != null && codec.typeId().equals(ty.id()), "no codec for " + name + " (" + ty.id() + ")");
+        assertTrue(codec != null && codec.typeId().equals(schema.type(name).id()), "no codec for " + name);
         Value parsed = Haus.parse(value);
-        DecodeOptions own = DecodeOptions.DEFAULT.withCodecs(Codecs.of(codec));
         switch (x.tag()) {
-          case "Accept":
-            assertEquals(output, written(ty, parsed, codec, own, DecodeOptions.DEFAULT.withCodecs(all)));
-            break;
-          case "Reject":
-            ty.decode(parsed);
-            // With the type's own codec, at the value; with all of them, a codec of a part may
-            // reject it first, at the part.
-            HausException e = assertThrows(HausException.class, () -> ty.decode(parsed, own));
-            assertRuleRejected(extension, rule, e);
-            assertTrue(e.path() == null || e.path().equals("$"), e.getMessage());
-            e = assertThrows(HausException.class, () -> ty.decode(parsed, DecodeOptions.DEFAULT.withCodecs(all)));
-            assertRuleRejected(extension, rule, e);
-            // With looser codecs of the application's for the types named, the type's codec still
-            // rejects it: a package's rule is checked on the values the schema decoded (spec §13.4).
-            if (r.containsKey("looser")) {
-              List<Codec<?>> loose = new ArrayList<>(List.of(codec));
-              for (Value n : ((Value.Array) r.get("looser")).items()) {
-                String id = schema.type(((Value.Text) n).value()).id();
-                loose.add(Codec.of(id, Value.class, part -> part, part -> part));
+          case "Accept" -> {
+            assertEquals(output, written(schema.type(name), parsed));
+            assertEquals(output, typed(schema.withCodec(codec), name, codec.hostType(), value));
+            if (r.containsKey("reshaped")) {
+              Schema reshaped = schema.withCodecs(reshaping(schema, r.get("reshaped")));
+              assertEquals(output, written(reshaped.type(name), parsed));
+              if (reshaped.codecs().containsKey(codec.typeId())) {
+                assertEquals(output, typed(reshaped, name, Wrapped.class, value));
               }
-              DecodeOptions looser = DecodeOptions.DEFAULT.withCodecs(Codecs.of(loose));
-              e = assertThrows(HausException.class, () -> ty.decode(parsed, looser));
-              assertRuleRejected(extension, rule, e);
-              assertTrue(e.path() == null || e.path().equals("$"), e.getMessage());
             }
-            break;
-          default:
-            throw new AssertionError("unknown vector " + x.tag());
+          }
+          case "Reject" -> {
+            shape.type(name).decode(parsed);
+            HausException e = assertThrows(HausException.class, () -> schema.type(name).decode(parsed));
+            assertRuleRejected(extension, rule, e);
+            HausException typed = assertThrows(HausException.class,
+                () -> schema.withCodec(codec).codec(name, codec.hostType()).decode(value));
+            assertSame(e, typed);
+            if (r.containsKey("looser")) {
+              List<Codec<?>> loose = new ArrayList<>();
+              for (Value n : ((Value.Array) r.get("looser")).items()) {
+                loose.add(Codec.of(schema.type(((Value.Text) n).value()).id(), Value.class, part -> part, part -> part));
+              }
+              Schema looser = schema.withCodecs(loose);
+              assertSame(e, assertThrows(HausException.class, () -> looser.type(name).decode(parsed)));
+            }
+          }
+          default -> throw new AssertionError("unknown vector " + x.tag());
         }
       });
     });
+  }
+
+  /** Codecs for the types named that decode every value of their schema to a {@link Wrapped}. */
+  private static List<Codec<?>> reshaping(Schema schema, Value names) {
+    List<Codec<?>> out = new ArrayList<>();
+    for (Value n : ((Value.Array) names).items()) {
+      out.add(Codec.of(schema.type(((Value.Text) n).value()).id(), Wrapped.class, Wrapped::new, Wrapped::value));
+    }
+    return out;
+  }
+
+  /** The same error: code, place, type and rule. */
+  private static void assertSame(HausException want, HausException got) {
+    assertEquals(want.code(), got.code(), got.getMessage());
+    assertEquals(want.path(), got.path(), got.getMessage());
+    assertEquals(want.type(), got.type(), got.getMessage());
+    assertEquals(want.rule(), got.rule(), got.getMessage());
   }
 
   /**
@@ -117,10 +143,18 @@ final class Vectors {
     assertTrue(e.type() != null && e.type().startsWith("@haus-fmt/" + extension + "@1#"), e.getMessage());
   }
 
-  /** Decodes with the type and its codec, encodes the host value back, and writes it on its line. */
-  private static <T> String written(SchemaType ty, Value v, Codec<T> codec, DecodeOptions own, DecodeOptions all) {
-    T host = codec.decode(ty.decode(v, own));
-    String out = Haus.write(ty.encode(codec.encode(host), all));
+  /** Decodes with the type, encodes the value back, and writes it on its line. */
+  private static String written(SchemaType ty, Value v) {
+    return line(Haus.write(ty.encode(ty.decode(v)), FormatOptions.COMPACT));
+  }
+
+  /** Decodes the text to the host type with the schema's codecs, and encodes it back on its line. */
+  private static <T> String typed(Schema schema, String name, Class<T> host, String text) {
+    HausCodec<T> c = schema.codec(name, host);
+    return line(c.encode(c.decode(text), FormatOptions.COMPACT));
+  }
+
+  private static String line(String out) {
     return out.endsWith("\n") ? out.substring(0, out.length() - 1) : out;
   }
 

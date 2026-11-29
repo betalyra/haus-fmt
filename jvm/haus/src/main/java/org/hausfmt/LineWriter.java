@@ -13,12 +13,8 @@ final class LineWriter extends WriteCheck {
   /** The depth at which a container is written as {@code …}: for {@link Value#toString}, which doesn't throw. */
   private final int cutAt;
 
-  private LineWriter(StringBuilder b, Limits lim, boolean check, boolean minimised) {
-    this(b, lim, check, minimised, Integer.MAX_VALUE);
-  }
-
-  private LineWriter(StringBuilder b, Limits lim, boolean check, boolean minimised, int cutAt) {
-    super(lim, check);
+  private LineWriter(StringBuilder b, boolean check, boolean reveal, boolean minimised, int cutAt) {
+    super(Limits.DEFAULT, check, false, reveal);
     this.b = b;
     this.minimised = minimised;
     this.cutAt = cutAt;
@@ -26,11 +22,12 @@ final class LineWriter extends WriteCheck {
 
   /**
    * Values as a file in the compact or minimised layout; {@code told}: a stream, so a comma after
-   * a single value too; {@code indexed}: errors at {@code $[i]}.
+   * a single value too; {@code indexed}: errors at {@code $[i]}; {@code reveal}: a secret written
+   * as its hidden value.
    */
-  static String file(List<Value> values, Limits lim, boolean minimised, boolean told, boolean indexed) {
+  static String file(List<Value> values, boolean reveal, boolean minimised, boolean told, boolean indexed) {
     StringBuilder b = new StringBuilder();
-    LineWriter w = new LineWriter(b, lim, true, minimised);
+    LineWriter w = new LineWriter(b, true, reveal, minimised, Integer.MAX_VALUE);
     boolean stream = told || values.size() > 1;
     for (int i = 0; i < values.size(); i++) {
       w.start(i, indexed);
@@ -51,7 +48,7 @@ final class LineWriter extends WriteCheck {
    */
   static String toText(Value v) {
     StringBuilder b = new StringBuilder();
-    new LineWriter(b, Limits.DEFAULT, false, false, Limits.MAX_SUPPORTED_DEPTH).value(v, 0);
+    new LineWriter(b, false, false, false, Limits.MAX_SUPPORTED_DEPTH).value(v, 0);
     return b.toString();
   }
 
@@ -88,7 +85,11 @@ final class LineWriter extends WriteCheck {
     } else if (v instanceof Value.Array) {
       enter(depth);
       items('[', ']', ((Value.Array) v).unsafeItems(), depth);
-    } else if (v instanceof Value.Secret) {
+    } else if (v instanceof Value.Secret s) {
+      if (reveal) {
+        value(s.reveal(), depth);
+        return;
+      }
       if (check) {
         throw secretRefused(path);
       }

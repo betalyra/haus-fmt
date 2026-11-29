@@ -1,4 +1,5 @@
-"""The codecs of the rule @haus-fmt/geo/wgs84: its vectors (rules/wgs84.vectors.haus) and its edge cases."""
+"""The compatibility package haus_geo: the rule wgs84, built into `haus`, on its edge cases. The rule's
+vectors run in `python/tests/test_rule_vectors.py`."""
 
 from __future__ import annotations
 
@@ -8,66 +9,19 @@ from typing import cast
 
 import haus
 import pytest
-from haus import schema
 from haus.schema import HausDecodeError, HausEncodeError, Tagged
 
 import haus_geo
 
-BASE = schema.load_schema(haus_geo.PACKAGE / "schema.haus")
-CODED = schema.load_schema(haus_geo.PACKAGE / "schema.haus", codecs=haus_geo.wgs84)
-
-_VECTOR = schema.compile_schema("""
-    type Vector = closed <
-      Accept { type: String, value: String, output?: String, note?: String }
-      | Reject { type: String, value: String, note?: String }
-    >
-""")["Vector"]
-VECTORS = [
-    cast(Tagged, _VECTOR.decode(v)) for v in haus.parse_all((haus_geo.PACKAGE / "rules/wgs84.vectors.haus").read_text())
-]
-
-
-def _fields(v: Tagged) -> Mapping[str, str]:
-    return cast(Mapping[str, str], v.payload)
-
-
-def _name(v: Tagged) -> str:
-    return f"{v.tag} {_fields(v)['type']} {_fields(v)['value']}"
-
-
-def _normal(type: str, text: str) -> str:
-    """The value's canonical text, decoded with the schema alone (spec §15): `38.80` is the float 38.8."""
-    return BASE[type].canonical(BASE[type].parse(text))
-
-
-def test_the_vectors_are_read() -> None:
-    assert {v.tag for v in VECTORS} == {"Accept", "Reject"}
-
-
-@pytest.mark.parametrize("vector", VECTORS, ids=_name)
-def test_vector(vector: Tagged) -> None:
-    f = _fields(vector)
-    coded, base = CODED[f["type"]], BASE[f["type"]]
-    base.parse(f["value"])  # valid under the schema: what the codec rejects, the rule rejects
-    if vector.tag == "Reject":
-        with pytest.raises(HausDecodeError) as e:
-            coded.parse(f["value"])
-        assert (e.value.code, e.value.rule) == ("rule-rejected", "wgs84")
-        assert e.value.type in (haus_geo.LAT_LNG, haus_geo.BBOX)
-        return
-    decoded = coded.parse(f["value"])
-    encoded = coded.canonical(decoded)
-    assert encoded == _normal(f["type"], f.get("output", f["value"]))
-    # The codec changes no value: it writes what the schema alone decodes; decode, encode, decode is decode.
-    assert encoded == _normal(f["type"], f["value"])
-    assert coded.parse(encoded) == decoded
-
-
-TRIP = schema.compile_schema(
-    "import @haus-fmt/geo (LatLng, BBox)\ntype Trip = { to: LatLng, area: BBox }",
-    resolver=schema.FileResolver(".", [haus_geo.PACKAGE]),
-    codecs=haus_geo.wgs84,
+TRIP = haus.compile("import @haus-fmt/geo (LatLng, BBox)\ntype Trip = { to: LatLng, area: BBox }").with_codec(
+    *haus_geo.wgs84
 )["Trip"]
+
+
+def test_the_package_is_the_one_built_in() -> None:
+    assert haus_geo.package.schema == (haus_geo.PACKAGE / "schema.haus").read_text("utf-8")
+    assert haus_geo.lat_lng_problem(Tagged("LatLng", (91.0, 0.0))) is not None
+    assert haus_geo.bbox_problem is haus.schema.bbox_rule
 
 
 def _at(point: str, area: str = "BBox(LatLng(0, 0), LatLng(1, 1))") -> str:
@@ -145,13 +99,3 @@ def test_json_goes_through_the_codecs() -> None:
             '{"to": {"_tag": "LatLng", "values": [91, 0]}, "area": {"_tag": "BBox", "values": '
             '[{"_tag": "LatLng", "values": [0, 0]}, {"_tag": "LatLng", "values": [1, 1]}]}}'
         )
-
-
-def test_a_group_takes_schemas_with_some_of_its_types() -> None:
-    point = schema.compile_schema(
-        "import @haus-fmt/geo (LatLng)\ntype P = { at: LatLng }",
-        resolver=schema.FileResolver(".", [haus_geo.PACKAGE]),
-        codecs=haus_geo.wgs84,
-    )["P"]
-    with pytest.raises(HausDecodeError):
-        point.parse("{ at: LatLng(0, 200) }")

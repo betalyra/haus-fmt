@@ -67,7 +67,7 @@ def outcome(compiled: dict[str, Schema], mode: str, line: str) -> str:
                 if isinstance(v, str):
                     return v
                 try:
-                    return "ok " + t.to_json(t.decode(v))
+                    return "ok " + t.to_json(t.decode(v), reveal_secrets=True)
                 except ERRORS as e:
                     return err(e)
             try:
@@ -75,7 +75,7 @@ def outcome(compiled: dict[str, Schema], mode: str, line: str) -> str:
             except ERRORS as e:
                 return err(e)
             try:
-                return "ok " + haus.canonical(t.encode(read))
+                return "ok " + haus.canonical(t.encode(read, reveal_secrets=True))
             except HausEncodeError as e:
                 return f"crash encoding what was read failed: {e}"
         case "haus-json-write", [hex_text]:

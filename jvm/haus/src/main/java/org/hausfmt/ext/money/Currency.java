@@ -3,10 +3,10 @@ package org.hausfmt.ext.money;
 import java.util.Objects;
 
 /**
- * An ISO-shaped currency code: {@code EUR}. Any string can be held, as a host value can be built
- * from anything; the codecs check the profile's rule when they encode it.
+ * A currency code: {@code EUR}. Any string can be held, as a host value can be built from
+ * anything; the package's rule {@code iso} is checked when it is encoded with a schema.
  *
- * @param code the code, three letters A–Z for the profile
+ * @param code the code, three letters A–Z for the rule iso
  */
 public record Currency(String code) {
   /** A currency; the code may not be null. */

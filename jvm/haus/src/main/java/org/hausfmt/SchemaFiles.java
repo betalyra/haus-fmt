@@ -34,8 +34,8 @@ import java.util.function.Supplier;
 import java.util.jar.JarEntry;
 
 /**
- * Reading the files a schema imports (spec §13.3), the same wherever a package is found: a {@link
- * PackageLocator} says where a package is, and the rules here say whether it may be read.
+ * Reading the files a schema imports (spec §13.3), and the files of packages (spec/packages.md §2): reading is the one step that touches
+ * files, and a compile replays what it found ({@link Sources}) and reads nothing.
  * Resolution happens when a schema is loaded, never while data is parsed, and never over the
  * network (§9).
  *
@@ -58,7 +58,7 @@ import java.util.jar.JarEntry;
  * finds no name.
  *
  * <p>A build has a root (§13.3, "The root"): the directory of the entry file's real path, or the
- * {@link SchemaOptions#root() root option}; both are resolved to real paths once, at the start. A
+ * root given to {@link Sources#read(java.nio.file.Path, java.nio.file.Path)}; both are resolved to real paths once, at the start. A
  * relative import follows no link: each of its names is listed by its directory and is no
  * symbolic link (else {@code import-not-found}), so a relative import stays inside the root when
  * its {@code ..} names do; one whose {@code ..} names go above it is {@code import-outside-root}
@@ -100,7 +100,7 @@ final class SchemaFiles {
   private static final Set<OpenOption> READ_NOFOLLOW = Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
 
   /** Which file is read, and so its limit. */
-  private enum Kind {
+  enum Kind {
     /** A package's package.haus: at most 64 KiB. */
     MANIFEST(MAX_MANIFEST),
     /** A package's schema.haus. */
@@ -118,7 +118,7 @@ final class SchemaFiles {
   }
 
   /** What opening a file gave. */
-  private enum State {
+  enum State {
     OPENED,
     MISSING,
     /** A symbolic link, a directory, a FIFO, …: not read. */
@@ -128,7 +128,7 @@ final class SchemaFiles {
   }
 
   /** A file opened: its bytes, its size if too large, or why it failed. */
-  private record Opened(State state, byte[] bytes, long size, String why) {
+  record Opened(State state, byte[] bytes, long size, String why) {
     static final Opened MISSING = new Opened(State.MISSING, null, 0, null);
     static final Opened NOT_REGULAR = new Opened(State.NOT_REGULAR, null, 0, null);
 
@@ -220,19 +220,67 @@ final class SchemaFiles {
 
   /** The files read, by real path (or URL). */
   private final Map<String, Opened> opened = new HashMap<>();
-  /** The package.json files parsed, by real path; null for one that isn't JSON. */
-  private final Map<String, Value> json = new HashMap<>();
   /** The packages whose schema.haus has been read, by its path: they import no files. */
   private final Map<String, FoundPackage> packageSchemas = new HashMap<>();
-  /** How messages name the paths of packages of classpath resources in a jar. */
+  /** How messages name the paths of packages of classpath resources in a jar, and of package values. */
   private final Map<String, String> labels = new HashMap<>();
   /** The root (a real path); null until the entry file is read, and for a schema given as text. */
   private String root;
   /** The entry file as messages show it. */
   private String entry;
+  /**
+   * What reading the sources found, which a compile replays without reading ({@link Sources}):
+   * the result of each relative import, by {@link #relKey}, a {@link Source} or a {@link
+   * HausException}; and the entry's package, if it is a package's schema.haus. Null while reading.
+   */
+  private Map<String, Object> replay;
 
-  /** A cache for one schema: each file is read at most once, by its real path. */
+  private Object entryPackage;
+  /** The schema files of plain data, by their paths relative to the root; null for files on disk. */
+  private Map<String, String> virtual;
+
+  /** A cache for reading one schema's sources: each file is read at most once, by its real path. */
   SchemaFiles() {}
+
+  /**
+   * The files of a compile, which reads none: it replays what reading the sources found ({@code
+   * relative}, {@code entryPackage}), or resolves relative imports among {@code virtual} files.
+   */
+  static SchemaFiles replaying(String root, String entry, Map<String, Object> relative, Object entryPackage,
+      Map<String, String> virtual) {
+    SchemaFiles f = new SchemaFiles();
+    f.root = root;
+    f.entry = entry;
+    f.replay = relative;
+    f.entryPackage = entryPackage;
+    f.virtual = virtual;
+    return f;
+  }
+
+  /** The key of the relative import {@code module} of the file at {@code from}. */
+  static String relKey(String from, String module) {
+    return from + "\u0000" + module;
+  }
+
+  /** The root, a real path; null for sources of text. */
+  String root() {
+    return root;
+  }
+
+  /** The entry file as messages show it; null for sources of text. */
+  String entry() {
+    return entry;
+  }
+
+  /** Names {@code path} (a package's directory or schema) {@code label} in messages. */
+  void label(String path, String label) {
+    labels.put(path, label);
+  }
+
+  /** Notes that the schema.haus at {@code path} is the package's: it imports no files. */
+  void notePackage(String path, FoundPackage pkg) {
+    packageSchemas.put(path, pkg);
+  }
 
   // ── reading files ──
 
@@ -378,37 +426,95 @@ final class SchemaFiles {
    * be read (a link, not a regular file, too large, not JSON) is ignored, and is no error (spec
    * §13.3, "Package versions").
    */
-  Version lenientVersion(String dir) {
-    return versionOf(open(join(dir, PACKAGE_JSON), Kind.PACKAGE_JSON));
+  static Version lenientVersion(String dir) {
+    String path = join(dir, PACKAGE_JSON);
+    return versionOf(listed(path) ? readFile(path, MAX_FILE) : Opened.MISSING);
   }
 
   /** {@link #lenientVersion} for a package of classpath resources in a jar. */
-  Version lenientVersion(Resources res) {
-    return versionOf(openResource(res, PACKAGE_JSON, Kind.PACKAGE_JSON));
+  static Version lenientVersion(Resources res) {
+    return versionOf(readResource(res.url(PACKAGE_JSON), MAX_FILE));
   }
 
-  private Version versionOf(Keyed k) {
-    Opened r = k.file();
+  private static Version versionOf(Opened r) {
     if (r.state() != State.OPENED) {
       return Version.NONE;
     }
+    // The core's JSON import: a package.json that it rejects (not UTF-8, not JSON, a key twice)
+    // gives no version.
     Value doc;
-    if (json.containsKey(k.key())) {
-      doc = json.get(k.key());
-    } else {
-      // The core's JSON import: a package.json that it rejects (not UTF-8, not JSON, a key twice)
-      // gives no version.
-      try {
-        doc = HausJson.importJson(r.bytes(), Limits.DEFAULT);
-      } catch (HausException e) {
-        doc = null;
-      }
-      json.put(k.key(), doc);
+    try {
+      doc = HausJson.importJson(r.bytes(), Limits.DEFAULT);
+    } catch (HausException e) {
+      doc = null;
     }
     if (doc instanceof Value.Record rec && rec.get("version") instanceof Value.Text version) {
       return new Version(version.value(), true);
     }
     return Version.NONE;
+  }
+
+  /**
+   * A package's files, read (spec/packages.md §2): its manifest, checked; its schema.haus as
+   * opened, whose error, if any, is reported when the package is imported; and which of the rule
+   * documents its manifest names it has ({@code rules/<name>.md}, null for a package of plain
+   * data, which isn't checked for them).
+   */
+  record PackageFiles(FoundPackage pkg, Opened schema, Set<String> documents) {}
+
+  /**
+   * Reads the package in dir (a real path); {@code display} names it in messages, as the
+   * application gave it. A missing or invalid manifest is an error now.
+   */
+  static PackageFiles readPackage(String dir, String display) {
+    String manifest = join(dir, MANIFEST_FILE);
+    FoundPackage pkg = manifestOf(dir, shown(display), listed(manifest) ? readFile(manifest, MAX_MANIFEST) : Opened.MISSING);
+    String schema = join(dir, SCHEMA_FILE);
+    Set<String> docs = new java.util.TreeSet<>();
+    for (String rule : Manifest.ruleNames(pkg.manifestText)) {
+      Path rules = Paths.get(dir, "rules");
+      String doc = rules.resolve(rule + ".md").toString();
+      if (listed(rules.toString()) && isDirectory(rules) && listed(doc) && isRegular(Paths.get(doc))) {
+        docs.add(rule);
+      }
+    }
+    return new PackageFiles(pkg, listed(schema) ? readFile(schema, MAX_FILE) : Opened.MISSING, docs);
+  }
+
+  /** Reads a package of classpath resources in a jar, as {@link #readPackage(String, String)} a directory. */
+  static PackageFiles readPackage(Resources res) {
+    URL manifest = res.url(MANIFEST_FILE);
+    String dir = Resources.dirOf(manifest);
+    FoundPackage pkg = manifestOf(dir, shown(res.label()), readResource(manifest, MAX_MANIFEST));
+    Set<String> docs = new java.util.TreeSet<>();
+    for (String rule : Manifest.ruleNames(pkg.manifestText)) {
+      URL doc = res.url("rules/" + rule + ".md");
+      if (doc != null && readResource(doc, MAX_FILE).state() == State.OPENED) {
+        docs.add(rule);
+      }
+    }
+    return new PackageFiles(pkg, readResource(res.url(SCHEMA_FILE), MAX_FILE), docs);
+  }
+
+  private static boolean isDirectory(Path p) {
+    try {
+      return Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW).isDirectory();
+    } catch (IOException e) {
+      return false;
+    }
+  }
+
+  private static boolean isRegular(Path p) {
+    try {
+      return Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW).isRegularFile();
+    } catch (IOException e) {
+      return false;
+    }
+  }
+
+  /** A package's text of plain data, opened as a file of {@code limit} bytes at most would be. */
+  static Opened opened(byte[] bytes, int limit) {
+    return Opened.read(bytes, limit);
   }
 
   /** Checks the manifest of a package, opened; {@code shown} names the package in messages, escaped. */
@@ -445,19 +551,9 @@ final class SchemaFiles {
     return HausException.of(ErrorCode.PACKAGE_MANIFEST, file + ": " + why);
   }
 
-  /**
-   * Reads the manifest of the package in dir (a real path) on its own, outside any schema's
-   * cache; {@code display} names the package in messages, as the application gave it.
-   */
-  static Manifest readManifest(String dir, String display) {
-    String path = join(dir, MANIFEST_FILE);
-    Opened r = listed(path) ? readFile(path, MAX_MANIFEST) : Opened.MISSING;
-    return manifestOf(dir, shown(display), r).manifest;
-  }
-
-  /** Reads the manifest of a package of classpath resources in a jar on its own. */
-  static Manifest readManifest(Resources res) {
-    return manifestOf(null, shown(res.label()), readResource(res.url(MANIFEST_FILE), MAX_MANIFEST)).manifest;
+  /** Checks the manifest of a package of plain data; {@code display} names it in messages. */
+  static FoundPackage manifestOf(byte[] text, String display) {
+    return manifestOf(null, shown(display), Opened.read(text, MAX_MANIFEST));
   }
 
   /**
@@ -468,7 +564,7 @@ final class SchemaFiles {
     return schemaText(open(path, kind).file(), path, kind, missingWhy);
   }
 
-  private String schemaText(Opened r, String path, Kind kind, Supplier<String> missingWhy) {
+  String schemaText(Opened r, String path, Kind kind, Supplier<String> missingWhy) {
     switch (r.state()) {
       case OPENED:
         return text(r.bytes());
@@ -501,78 +597,6 @@ final class SchemaFiles {
   // ── packages ──
 
   /**
-   * Finds the package name for the file at from (a real path, or null for a schema given as text)
-   * with the locator and checks it: the manifest ({@code package-manifest}) and its name ({@code
-   * import-not-found}), its version ({@code package-version}), its files ({@code package-path},
-   * {@code file-too-large}), and that a package found in a folder that the next locator has too
-   * is the same ({@code duplicate-package}).
-   */
-  Source openPackageFor(PackageLocator packages, String name, String from) {
-    PackageLocator.Location loc = packages.locate(name, from, this);
-    Source src = loc.resources() != null
-        ? openResources(loc.resources(), name, loc.version(), loc.hasVersion())
-        : openPackage(loc.dir(), name, loc.version(), loc.hasVersion());
-    if (loc.sameAs() != null) {
-      Source other = openPackage(loc.sameAs(), name, null, false);
-      FoundPackage a = src.pkg;
-      FoundPackage b = other.pkg;
-      if (!a.dir.equals(b.dir) && (!a.manifestText.equals(b.manifestText) || !src.text.equals(other.text))) {
-        throw duplicate(a, b);
-      }
-    }
-    return src;
-  }
-
-  /** Reads the package in dir, which must be called name, with the version its package manager gives it, if any. */
-  private Source openPackage(String dir, String name, String version, boolean hasVersion) {
-    String resolved;
-    try {
-      resolved = realPath(dir);
-    } catch (IOException e) {
-      throw notFound(show(dir) + ": " + describe(e));
-    }
-    FoundPackage pkg = manifestOf(resolved, show(resolved), open(join(resolved, MANIFEST_FILE), Kind.MANIFEST).file());
-    String path = join(resolved, SCHEMA_FILE);
-    checkPackage(pkg, name, version, hasVersion);
-    String schema = schemaText(path, Kind.PACKAGE_SCHEMA,
-        () -> name + " has no " + SCHEMA_FILE + " next to its manifest (" + show(resolved) + ")");
-    packageSchemas.put(path, pkg);
-    return new Source(path, schema, pkg);
-  }
-
-  /** Reads a package of classpath resources in a jar, as {@link #openPackage} a directory. */
-  private Source openResources(Resources res, String name, String version, boolean hasVersion) {
-    URL manifest = res.url(MANIFEST_FILE);
-    String dir = manifest == null ? res.label() : Resources.dirOf(manifest);
-    labels.put(dir, res.label());
-    FoundPackage pkg = manifestOf(dir, shown(res.label()), openResource(res, MANIFEST_FILE, Kind.MANIFEST).file());
-    checkPackage(pkg, name, version, hasVersion);
-    Keyed k = openResource(res, SCHEMA_FILE, Kind.PACKAGE_SCHEMA);
-    labels.put(k.key(), res.label() + "/" + SCHEMA_FILE);
-    String schema = schemaText(k.file(), k.key(), Kind.PACKAGE_SCHEMA,
-        () -> name + " has no " + SCHEMA_FILE + " next to its manifest (" + shown(res.label()) + ")");
-    packageSchemas.put(k.key(), pkg);
-    return new Source(k.key(), schema, pkg);
-  }
-
-  /** The name and the version of a package found. */
-  private void checkPackage(FoundPackage pkg, String name, String version, boolean hasVersion) {
-    Manifest m = pkg.manifest;
-    if (!m.name().equals(name)) {
-      throw notFound("the manifest of " + show(pkg.dir) + " names the package " + Quoting.forMessage(m.name())
-          + ", not " + name);
-    }
-    if (hasVersion && !version.equals(m.version())) {
-      // Text from package.json is quoted only if it is a version (spec §9).
-      String given = Manifest.isSemver(version)
-          ? "its package manager " + Quoting.forMessage(version)
-          : "and the version its package manager gives isn't a semantic version";
-      throw HausException.of(ErrorCode.PACKAGE_VERSION, "the package.haus of " + name + " says version "
-          + Quoting.forMessage(m.version()) + ", " + given + " (" + show(pkg.dir) + ")");
-    }
-  }
-
-  /**
    * Reads the file module ({@code ./common}, {@code ../shared/money}, a path by grammar {@code
    * path}) imports, next to the file at from (a real path; null for a schema given as text, which
    * imports no files). A package imports no files ({@code package-path}). The other checks come in
@@ -591,6 +615,20 @@ final class SchemaFiles {
       throw HausException.of(ErrorCode.PACKAGE_PATH, "the schema of " + importer.manifest.name()
           + " can't import files, only packages by name");
     }
+    if (virtual != null) {
+      return virtualRelative(module, from);
+    }
+    if (replay != null) {
+      Object r = replay.get(relKey(from, module));
+      if (r instanceof Source s) {
+        return s;
+      }
+      if (r instanceof HausException e) {
+        throw e;
+      }
+      // Reading stops past the most files a build reads.
+      throw HausException.of(ErrorCode.TOO_MANY_FILES, "more than " + MAX_FILES + " schema files are imported");
+    }
     // `..` only at the start (grammar `path`), and no link is followed: going up from the real
     // directory of the importing file means the same on the text and on the file system.
     List<String> names = List.of((module + EXTENSION).split("/", -1));
@@ -606,6 +644,34 @@ final class SchemaFiles {
     String path = walkNames(top, names.subList(first, names.size())).toString();
     checkOutsidePackages(path);
     String text = schemaText(path, Kind.SCHEMA, () -> "file not found: " + show(path));
+    return new Source(path, text, null);
+  }
+
+  /**
+   * Resolves a relative import among the files of plain data, by the names it spells, from the
+   * directory of {@code from}; never above the root ({@code import-outside-root}).
+   */
+  private Source virtualRelative(String module, String from) {
+    List<String> base = new java.util.ArrayList<>(List.of(from.split("/", -1)));
+    base.remove(base.size() - 1);
+    for (String name : (module + EXTENSION).split("/", -1)) {
+      if (name.equals(".")) {
+        continue;
+      }
+      if (name.equals("..")) {
+        if (base.isEmpty()) {
+          throw outsideRoot(shown(module) + " goes above the root of the build's files: a relative import stays inside it");
+        }
+        base.remove(base.size() - 1);
+      } else {
+        base.add(name);
+      }
+    }
+    String path = String.join("/", base);
+    String text = virtual.get(path);
+    if (text == null) {
+      throw notFound("file not found: " + shown(path));
+    }
     return new Source(path, text, null);
   }
 
@@ -824,39 +890,26 @@ final class SchemaFiles {
    * or null if the file is no package's schema.haus.
    */
   FoundPackage packageOfFile(String path) {
-    if (!isPackageSchema(path)) {
+    FoundPackage pkg;
+    if (virtual != null) {
       return null;
     }
-    String dir = parent(path);
-    FoundPackage pkg = manifestOf(dir, show(dir), open(join(dir, MANIFEST_FILE), Kind.MANIFEST).file());
-    packageSchemas.put(path, pkg);
+    if (replay != null) {
+      if (entryPackage instanceof HausException e) {
+        throw e;
+      }
+      pkg = (FoundPackage) entryPackage;
+    } else {
+      if (!isPackageSchema(path)) {
+        return null;
+      }
+      String dir = parent(path);
+      pkg = manifestOf(dir, show(dir), open(join(dir, MANIFEST_FILE), Kind.MANIFEST).file());
+    }
+    if (pkg != null) {
+      packageSchemas.put(path, pkg);
+    }
     return pkg;
-  }
-
-  /**
-   * Whether two packages are copies of one package: their manifests and schema files are the
-   * same, byte for byte, and regular files (spec §13.3). Each is a real directory, or classpath
-   * resources in a jar ({@code res} not null). Read outside any schema's cache, when packages are
-   * given.
-   */
-  static boolean sameFiles(String a, Resources ares, String b, Resources bres) {
-    Opened am = packageFile(a, ares, MANIFEST_FILE, MAX_MANIFEST);
-    Opened as = packageFile(a, ares, SCHEMA_FILE, MAX_FILE);
-    if (am.state() != State.OPENED || as.state() != State.OPENED) {
-      return false;
-    }
-    Opened bm = packageFile(b, bres, MANIFEST_FILE, MAX_MANIFEST);
-    Opened bs = packageFile(b, bres, SCHEMA_FILE, MAX_FILE);
-    return bm.state() == State.OPENED && bs.state() == State.OPENED
-        && Arrays.equals(am.bytes(), bm.bytes()) && Arrays.equals(as.bytes(), bs.bytes());
-  }
-
-  private static Opened packageFile(String dir, Resources res, String file, int limit) {
-    if (res != null) {
-      return readResource(res.url(file), limit);
-    }
-    String path = join(dir, file);
-    return listed(path) ? readFile(path, limit) : Opened.MISSING;
   }
 
   // ── paths ──

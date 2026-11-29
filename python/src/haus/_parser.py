@@ -70,6 +70,11 @@ from ._scan import (
     quote_for_message,
 )
 from ._value import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_EXPONENT,
+    DEFAULT_MAX_NODES,
+    DEFAULT_MAX_NUMBER_LENGTH,
+    DEFAULT_MAX_STRING_LENGTH,
     Bytes,
     Number,
     Record,
@@ -95,26 +100,27 @@ depth (`make_room`). A `max_depth` above this is rejected when the `Limits` are 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Limits:
-    """Resource limits, enforced while parsing (spec §7), and by the writers of values (spec §11).
+    """Resource limits, enforced while parsing and reading JSON, and by the encoders with a schema (spec §7).
 
-    Writers of values built in code apply every limit; the canonical form and hashing only `max_nodes`.
+    The constructors of values apply the defaults; the writers, the canonical form and hashing apply none,
+    as a value is within its limits once it exists (spec §11).
 
     Raises `HausLimitsError` (a `ValueError`, code `unsupported-depth`) for a `max_depth` above
     `MAX_SUPPORTED_DEPTH` (512), or not a whole number.
     """
 
-    max_depth: int = 256
+    max_depth: int = DEFAULT_MAX_DEPTH
     """Nesting depth of records, arrays and payloads: at most `MAX_SUPPORTED_DEPTH` (512)."""
-    max_number_length: int = 1000
+    max_number_length: int = DEFAULT_MAX_NUMBER_LENGTH
     """Characters in one number literal, including sign, separators and exponent."""
-    max_exponent: int = 6144
+    max_exponent: int = DEFAULT_MAX_EXPONENT
     """Largest absolute exponent: 6144 allows `1e6144` but not `1e6145`."""
-    max_string_length: int = 16 * 1024 * 1024
+    max_string_length: int = DEFAULT_MAX_STRING_LENGTH
     """Characters in one decoded string, record key or tag, or between the quotes of a byte string."""
-    max_nodes: int = 64 * 1024 * 1024
-    """Values written for one top-level value (spec §7, "Values written"): the value and every element,
-    field value and argument inside it, each as often as it is written. Applied by the writers of values,
-    the canonical form and hashing (`too-many-nodes`), never by the parser: a value built in code whose
+    max_nodes: int = DEFAULT_MAX_NODES
+    """The size of one top-level value (spec §7, "Size"): the value and every element, field value and
+    argument inside it, each as often as it is written. Applied by the encoders with a schema
+    (`too-many-nodes`), never by the parser; the constructors apply the default: a value built in code whose
     parts share each other would otherwise expand without bound when written."""
 
     def __post_init__(self) -> None:

@@ -9,21 +9,17 @@ import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
 import org.hausfmt.Codec
-import org.hausfmt.Codecs
-import org.hausfmt.DecodeOptions
 import org.hausfmt.FormatOptions
 import org.hausfmt.HausException
-import org.hausfmt.PackageLocator
 import org.hausfmt.Schema
-import org.hausfmt.SchemaOptions
+import org.hausfmt.Sources
 import org.hausfmt.Value
 import org.hausfmt.examples.SharedFiles
 import org.hausfmt.ext.geo.GeoCodecs
-import org.hausfmt.ext.geo.LatLng
-import org.hausfmt.ext.money.Currency
-import org.hausfmt.ext.money.Money
 import org.hausfmt.ext.money.MoneyCodecs
 import org.hausfmt.kotlin.codec
+import org.hausfmt.kotlin.component1
+import org.hausfmt.kotlin.component2
 import org.hausfmt.kotlin.decodeHaus
 import org.hausfmt.kotlin.get
 import org.hausfmt.kotlin.string
@@ -55,40 +51,45 @@ public data class AppOrder(
     val status: Status,
 )
 
-/** Money(44.40, EUR) ↔ Amount(4440, "EUR"), on top of the rule iso. */
+/**
+ * Money(44.40, EUR) ↔ Amount(4440, "EUR"). The package's rule iso has checked the currency
+ * before the codec runs; the codec adds a rule of its own: at most 2 decimal places.
+ */
 private val cents = Codec.of(
     MoneyCodecs.MONEY_ID, Amount::class.java,
     { v ->
-        val m = MoneyCodecs.ISO.decode(v)
-        val cents = m.amount().toBigDecimal().movePointRight(2)
-        require(cents.stripTrailingZeros().scale() <= 0) { "${m.amount().literal()} has more than 2 decimal places" }
-        Amount(cents.toBigIntegerExact(), m.currency().code())
+        val (_, args) = v as Value.Variant
+        val amount = args[0] as Value.Number
+        val cents = amount.toBigDecimal().movePointRight(2)
+        require(cents.stripTrailingZeros().scale() <= 0) { "${amount.literal()} has more than 2 decimal places" }
+        Amount(cents.toBigIntegerExact(), (args[1] as Value.Variant).tag())
     },
-    { a -> MoneyCodecs.ISO.encode(Money(Value.number(BigDecimal(a.cents, 2)), Currency(a.currency))) },
+    { a -> Value.variant("Money", Value.number(BigDecimal(a.cents, 2)), Value.variant(a.currency)) },
 )
 
-/** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223], on top of the rule wgs84. */
+/** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223]; the rule wgs84 has checked the point. */
 private val geoJson = Codec.of(
     GeoCodecs.LATLNG_ID, LngLat::class.java,
-    { v -> GeoCodecs.WGS84.decode(v).let { LngLat(lng = it.lng(), lat = it.lat()) } },
-    { p -> GeoCodecs.WGS84.encode(LatLng(p.lat, p.lng)) },
+    { v -> (v as Value.Variant).args().map { (it as Value.Number).toDouble() }.let { (lat, lng) -> LngLat(lng, lat) } },
+    { p -> Value.variant("LatLng", Value.float64(p.lat), Value.float64(p.lng)) },
 )
 
 public fun main() {
-    // The packages the schema imports, @haus-fmt/money and @haus-fmt/geo, given by their folder.
-    val packages = PackageLocator.explicit().folder(SharedFiles.root().resolve("extensions"))
-    val schema = Schema.load(SharedFiles.path("order.schema.haus"), SchemaOptions.DEFAULT.withPackages(packages))
-    val root = schema.type("Root")
+    // The schema imports @haus-fmt/money and @haus-fmt/geo: official packages, built into the
+    // library with their rules, so nothing gives them. Reading is apart from compiling.
+    val plain = Schema.compile(Sources.read(SharedFiles.path("order.schema.haus")))
+    val root = plain.type("Root")
     val order = SharedFiles.read("order.haus").decodeToString()
 
     // Without codecs: Money is Money(Decimal, Currency), the Decimal as its exact text.
-    val plain = order.decodeHaus(root)
-    val total = plain["total"] as Value.Variant
-    println("plain:  ${plain["customer"]?.get(0)?.string} pays ${total[0]} ${(total[1] as Value.Variant).tag()}")
+    val value = order.decodeHaus(root)
+    val total = value["total"] as Value.Variant
+    println("plain:  ${value["customer"]?.get(0)?.string} pays ${total[0]} ${(total[1] as Value.Variant).tag()}")
 
-    // With codecs: the fields have the codecs' types.
-    val orders = schema.codec<AppOrder>("Root", DecodeOptions.DEFAULT.withCodecs(Codecs.of(cents, geoJson)))
-    val typed = orders.decode(order)
+    // With codecs, set on the compiled schema: the fields have the codecs' types.
+    val schema = plain.withCodec(cents, geoJson)
+    val orders = schema.codec<AppOrder>("Root")
+    val typed: AppOrder = orders.decode(order)
     println("typed:  ${typed.customer.id} pays ${typed.total.cents} cents, deliver to [lng, lat] ${typed.deliverTo}")
     println("placed: ${typed.placed}, a ${typed.placed.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)}")
 
@@ -101,14 +102,13 @@ public fun main() {
     // Encoding with the same codecs gives back the same haus text.
     print(orders.encode(typed, FormatOptions.COMPACT))
 
-    // Codecs add rules on top of the schema's: Eur is a valid tag, but not ISO-shaped.
+    // The packages' rules are on by default: Eur is a valid tag, but not ISO-shaped, with codecs
+    // or without. Codecs add rules of their own.
     val eur = order.replaceFirst("EUR", "Eur")
-    eur.decodeHaus(root)
-    println("Eur without codecs: accepted")
     try {
-        orders.decode(eur)
+        eur.decodeHaus(root)
     } catch (e: HausException) {
-        println("Eur with codecs: ${e.message}")
+        println("Eur without codecs: ${e.message}")
     }
     try {
         orders.decode(order.replaceFirst("44.40", "44.405"))
@@ -116,3 +116,4 @@ public fun main() {
         println("44.405 with codecs: ${e.message}")
     }
 }
+

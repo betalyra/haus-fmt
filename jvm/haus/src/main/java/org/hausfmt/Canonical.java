@@ -89,13 +89,11 @@ final class Canonical {
   }
 
   /**
-   * Counts one more value written: {@code too-many-nodes} above the node limit, at {@code $}, or at
-   * {@code $[i]} for value i of {@code hashAll}.
+   * Counts one more value written. No limit applies (spec §12: the canonical form is total): a
+   * value is within the node limit it was built with.
    */
   private void node() {
-    if (++nodes > lim.maxNodes()) {
-      throw WriteCheck.tooManyNodes(new Path(place), lim);
-    }
+    nodes++;
   }
 
   /**

@@ -40,14 +40,14 @@ target-version = "py311"
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.pyright]
-include = ["src", "tests", "fuzz"]
+include = ["src", "tests", "fuzz", "examples"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
 
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src", "tests"]
+files = ["src", "tests", "examples"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "src"]

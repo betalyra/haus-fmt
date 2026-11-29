@@ -23,16 +23,23 @@ import org.hausfmt.SchemaTypes.Typ;
 public final class SchemaType {
   private final Typ t;
   private final String name;
+  private final Codecs codecs;
 
-  SchemaType(Instance inst, String name) {
+  SchemaType(Instance inst, String name, Codecs codecs) {
     Typ ref = new Typ(Kind.REF);
     ref.inst = inst;
     this.t = ref;
     this.name = name;
+    this.codecs = codecs;
   }
 
   Typ typ() {
     return t;
+  }
+
+  /** The codecs of the schema the type is from. */
+  Codecs codecs() {
+    return codecs;
   }
 
   /** The type's name in the schema. */
@@ -43,17 +50,6 @@ public final class SchemaType {
   /** The type's id (spec §13.3): {@code @haus-fmt/money@1#Money}. */
   public String id() {
     return t.inst.id;
-  }
-
-  /**
-   * The {@code missing-rule} warnings for decoding with this type and {@code codecs} (spec §13.4):
-   * one for each type an official profile has a rule for ({@link Profiles#PROFILED_TYPES}) that the
-   * type reaches without a codec, so that its values are checked for their shape only. A type
-   * reached only inside a type that has a codec doesn't count: a codec for {@code Money} covers its
-   * {@code Currency}. Sorted by id, at no place, like {@link Schema#warnings()}.
-   */
-  public List<HausException> missingCodecs(Codecs codecs) {
-    return Profiles.missingCodecs(List.of(t), Objects.requireNonNull(codecs, "codecs"));
   }
 
   /**
@@ -77,7 +73,7 @@ public final class SchemaType {
 
   /** {@link #decode(Value)} with options: limits and codecs. */
   public Value decode(Value v, DecodeOptions options) {
-    return Decoder.run(t, Objects.requireNonNull(v, "value"), options, false, "$");
+    return Decoder.run(t, codecs, Objects.requireNonNull(v, "value"), options, false, "$");
   }
 
   /**
@@ -91,7 +87,7 @@ public final class SchemaType {
 
   /** {@link #encode(Value)} with options. */
   public Value encode(Value v, DecodeOptions options) {
-    return Decoder.run(t, Objects.requireNonNull(v, "value"), options, true, "$");
+    return Decoder.run(t, codecs, Objects.requireNonNull(v, "value"), options, true, "$");
   }
 
   /**
@@ -109,7 +105,7 @@ public final class SchemaType {
     }
     List<Value> out = new ArrayList<>(values.size());
     for (int i = 0; i < values.size(); i++) {
-      out.add(Decoder.run(t, values.get(i), DecodeOptions.DEFAULT, false, "$[" + i + "]"));
+      out.add(Decoder.run(t, codecs, values.get(i), DecodeOptions.DEFAULT, false, "$[" + i + "]"));
     }
     return Collections.unmodifiableList(out);
   }
@@ -123,7 +119,7 @@ public final class SchemaType {
     StreamReader reader = new StreamReader(in, options);
     DecodeOptions opts = DecodeOptions.DEFAULT.withLimits(options.limits());
     int[] index = {0};
-    return reader.stream().map(v -> Decoder.run(t, v, opts, false, "$[" + index[0]++ + "]"));
+    return reader.stream().map(v -> Decoder.run(t, codecs, v, opts, false, "$[" + index[0]++ + "]"));
   }
 
   // ── Schema-based JSON (§16.3) ──
@@ -162,7 +158,7 @@ public final class SchemaType {
 
   private Value fromJson(Source src, DecodeOptions options, boolean skipBom, String root) {
     Value j = JsonReader.read(src, options.limits(), JsonReader.Mode.SCHEMA, skipBom);
-    return Decoder.readJson(t, j, options, root);
+    return Decoder.readJson(t, codecs, j, options, root);
   }
 
   /**

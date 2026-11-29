@@ -106,13 +106,13 @@ def test_schema_based(case: Case) -> None:
     match case.kind:
         case "Ok":
             assert case.input is not None
-            written = t.to_json(t.decode(case.input))
+            written = t.to_json(t.decode(case.input), reveal_secrets=True)
             assert data(written) == data(case.json)
             read = t.from_json(case.json)
-            assert canonical(t.encode(read)) == canonical(case.output)
-            assert data(t.to_json(read)) == data(case.json)  # round trip (§16.3)
+            assert canonical(t.encode(read, reveal_secrets=True)) == canonical(case.output)
+            assert data(t.to_json(read, reveal_secrets=True)) == data(case.json)  # round trip (§16.3)
         case "Read":
-            assert canonical(t.encode(t.from_json(case.json))) == canonical(case.output)
+            assert canonical(t.encode(t.from_json(case.json), reveal_secrets=True)) == canonical(case.output)
         case _:
             with pytest.raises((HausDecodeError, HausJsonError)) as e:
                 t.from_json(case.json)

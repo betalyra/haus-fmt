@@ -1,17 +1,18 @@
-"""Resolving schema imports from the file system (spec §13.3).
+"""Reading schema files and packages from the file system (spec §13.3, packages.md §2): the only part of
+the package layer that touches files. `haus.read_sources` and `haus.read_package` use it; compiling reads
+nothing.
 
     import ./common (Address)      → common.schema.haus, next to the importing file
-    import @haus-fmt/money (Money) → the package given for "@haus-fmt/money"
+    import @acme/ids (Id)          → the package given for "@acme/ids"
 
-Python has no scoped package names, so packages are never searched for (no
-`node_modules`, no global folders): the application gives its schema packages
+Packages are never searched for (no `node_modules`, no `site-packages`, no
+global folders, packages.md §2): the application gives its schema packages
 explicitly, as directories (`packages=`, named by their manifests), as a
 mapping from names to directories, or as folders whose direct subdirectories
 are packages (`folders=`). Given packages count as declared dependencies.
 A package or a folder may also be a read-only file tree that code provides, an
 `importlib.resources` `Traversable` (such as `importlib.resources.files("acme_ids") / "schema"`
-inside a zip file), read by the same rules. `installed_package` finds the
-directory of an installed Python package that ships one, without importing it.
+inside a zip file), read by the same rules.
 A package directory holds a manifest, `package.haus`, and one schema file,
 `schema.haus`:
 
@@ -60,7 +61,6 @@ same bytes, and the checks of each role still apply to it.
 from __future__ import annotations
 
 import errno
-import importlib.util
 import json
 import os
 import re
@@ -279,6 +279,16 @@ def _read_manifest(path: StrPath, files: _Files) -> Manifest:
         path, MAX_MANIFEST_SIZE, f"the manifest {shown}", irregular="package-path", too_large="package-manifest"
     )
     return _parse_manifest(data, shown, path.parent)
+
+
+def decode_text(data: bytes, what: str) -> str:
+    """UTF-8 `data` as text; `invalid-utf8` (a `ModuleError`) otherwise."""
+    return _decode(data, what)
+
+
+def parse_manifest(data: bytes, shown: str) -> Manifest:
+    """A manifest's text (a package value's, packages.md §3), checked as one read from a file (spec §13.3)."""
+    return _parse_manifest(data, shown, Path())
 
 
 def _parse_manifest(data: bytes, shown: str, directory: Path | Traversable) -> Manifest:
@@ -543,6 +553,42 @@ class _Tree:
 
 
 _Source: TypeAlias = _Directory | _Tree
+
+RULES_DIR = "rules"
+"""Where a package's rule documents are, `rules/<name>.md` (packages.md §4)."""
+
+
+def has_rule_document(source: _Source, rule: str) -> bool:
+    """Whether a package read from files has `rules/<rule>.md` as a regular file, not a link (packages.md §4).
+    Looked at, not read."""
+    name = f"{rule}.md"
+    if isinstance(source, _Tree):
+        rules = source.entries().get(RULES_DIR)
+        try:
+            return rules is not None and rules.is_dir() and any(e.name == name and e.is_file() for e in rules.iterdir())
+        except (OSError, ValueError):
+            return False
+    if not source.has(RULES_DIR):
+        return False
+    try:
+        directory = Path(os.path.realpath(source.path)) / RULES_DIR
+        if not stat.S_ISDIR(os.lstat(directory).st_mode) or name not in os.listdir(directory):
+            return False
+        return stat.S_ISREG(os.lstat(directory / name).st_mode)
+    except OSError:
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class ReadPackage:
+    """A package's files as read from a directory or a file tree: its manifest's and schema's bytes, where it is
+    (for messages), and its source, to look at its rule documents."""
+
+    manifest: Manifest
+    manifest_bytes: bytes
+    schema_bytes: bytes
+    shown: str
+    source: _Source
 
 
 def _manifest_of(source: _Source) -> Manifest:
@@ -954,26 +1000,56 @@ class FileResolver:
             resolver._package_keys[module.key] = quote(package.name)
         return module, resolver
 
+    def read_given(self) -> tuple[list[ReadPackage], dict[str, list[ReadPackage | Exception]], list[str]]:
+        """Every package given, read (packages.md §2, "Reading is separate from compiling"): those given by their
+        directories (or a mapping) with their files, checked now (`package-version` for another version in a
+        `package.json`); those found in folders by name, each read or the error reading it (raised if the package
+        is imported); and the subdirectories of folders that were skipped, as `folder/name`."""
+        self._given()
+        direct: list[ReadPackage] = []
+        for name, source in self._named:
+            manifest = _manifest_of(source)
+            if manifest.name != name:
+                raise ModuleError(
+                    "import-not-found",
+                    f"{source.where(MANIFEST)} names the package {quote(manifest.name)}, not {quote(name)}",
+                )
+            direct.append(self._read_package(_Given(manifest, name, source)))
+        for source in self._dirs:
+            direct.append(self._read_package(_Given(_manifest_of(source), None, source)))
+        found: dict[str, list[ReadPackage | Exception]] = {}
+        direct_names = {p.manifest.name for p in direct}
+        for name, given in (self._by_name or {}).items():
+            if name in direct_names:
+                continue
+            for g in given:
+                try:
+                    found.setdefault(name, []).append(self._read_package(g))
+                except (OSError, ModuleError, LookupError) as e:
+                    found.setdefault(name, []).append(e)
+        return direct, found, list(self._invalid)
+
+    def _read_package(self, given: _Given) -> ReadPackage:
+        if (mismatch := self._version_mismatch(given.source, given.manifest)) is not None:
+            raise ModuleError("package-version", mismatch)
+        try:
+            manifest, schema = self._package_files(given)
+        except FileNotFoundError as e:
+            raise ModuleError("import-not-found", str(e)) from None
+        return ReadPackage(given.manifest, manifest, schema, given.source.shown, given.source)
+
+    def read_file(self, module: str, from_key: str | None) -> ResolvedModule:
+        """A relative import's file, read (`_file`), as `resolve` reads it."""
+        with self._lock:
+            return self._file(module, from_key)
+
+    def entry_is_package_schema(self, key: str) -> bool:
+        """Whether the entry file was read as a package's schema (`schema.haus` next to a manifest)."""
+        return key in self._package_keys
+
     def resolve(self, module: str, from_key: str | None) -> ResolvedModule:
         with self._lock:
             if module.startswith(("./", "../")):
                 return self._file(module, from_key)
             # The package directory may be a symbolic link (pnpm, workspaces); its files may not be.
             return self._package(module)
-
-
-def installed_package(name: str) -> Path:
-    """The directory of an installed Python package (e.g. one that ships a schema package), without importing it.
-
-    FileResolver(packages=[installed_package("haus_money")])
-
-    For a package installed inside a zip file, give `importlib.resources.files(name)` (a file tree) instead.
-    """
-    spec = importlib.util.find_spec(name)
-    if spec is None:
-        raise LookupError(f"no installed Python package {name}")
-    if spec.submodule_search_locations:
-        return Path(next(iter(spec.submodule_search_locations)))
-    if spec.origin is None:
-        raise LookupError(f"Python package {name} has no location")
-    return Path(spec.origin).parent

@@ -1,31 +1,25 @@
-# haus-fmt-geo
+# haus-fmt-geo (deprecated)
 
-The haus schema package [`@haus-fmt/geo`](https://github.com/betalyra/haus-fmt/tree/main/extensions/geo)
-(`LatLng`, `BBox`) for Python, with the codecs of its rule `wgs84`. Imported as `haus_geo`.
-
-```sh
-pip install haus-fmt-geo
-```
-
-```haus-schema
-// trip.schema.haus
-import @haus-fmt/geo (LatLng, BBox)
-type Trip = { to: LatLng, area: BBox }
-```
+`@haus-fmt/geo` (`LatLng`, `BBox`) and its rule `wgs84` are built into
+[`haus-fmt`](https://github.com/betalyra/haus-fmt/tree/main/python) (spec/packages.md §3): a schema imports
+the package by name, and nothing gives it to the build. This package only re-exports what it used to give,
+for programs written against it, and is not published as 1.0.1. Imported as `haus_geo`.
 
 ```python
-import haus_geo
-from haus import schema
+import haus
 
-s = schema.load_schema("trip.schema.haus", packages=[haus_geo.PACKAGE], codecs=haus_geo.wgs84)
-s["Trip"].parse("{ to: LatLng(38.7223, -9.1393), area: BBox(LatLng(0, 170), LatLng(10, -170)) }")
-s["Trip"].parse("{ to: LatLng(91, 0), area: … }")  # HausDecodeError: latitude 91.0 out of range
+s = haus.compile(haus.read_sources("trip.schema.haus"))  # import @haus-fmt/geo (LatLng)
+s.decode("Trip", "{ to: LatLng(38.7223, -9.1393) }")  # {'to': Tagged(tag='LatLng', payload=(38.7223, -9.1393))}
+s.decode("Trip", "{ to: LatLng(91, 0) }")  # HausDecodeError, rule-rejected: latitude 91.0 out of range
 ```
 
-`haus_geo.PACKAGE` is the package's directory (`package.haus`, `schema.haus`, `rules/`).
-`haus_geo.wgs84` is the rule's codecs (a `schema.CodecGroup`; combine groups with `|`): a
-`LatLng` is accepted when −90 ≤ lat ≤ 90 and −180 ≤ lng ≤ 180 (NaN and the infinities are not), a
-`BBox` when both corners are and `sw.lat` ≤ `ne.lat` (a box with `sw.lng` > `ne.lng` crosses the
-antimeridian). The range is checked on the decoded float: `LatLng(90.00000000000000001, 0)` is the
-float 90 and accepted. The codecs keep the value and the default host type,
-`Tagged("LatLng", (lat, lng))` of floats, `-0.0` included. The rule: [`rules/wgs84.md`](https://github.com/betalyra/haus-fmt/tree/main/extensions/geo/rules/wgs84.md).
+What is left here, all thin:
+
+- `haus_geo.package`: the built-in package value (`haus_geo.package.shape_only()` turns the rule off);
+  `haus_geo.PACKAGE`: its directory, byte for byte the same files.
+- `haus_geo.wgs84`: no codecs any more (the default host type is kept, `-0.0` included), so
+  `schema.with_codec(*haus_geo.wgs84)` changes nothing.
+- `haus_geo.lat_lng_problem` and `bbox_problem`: the rule's checks, `haus.schema.lat_lng_rule` and
+  `haus.schema.bbox_rule`; the ids `LAT_LNG` and `BBOX`.
+
+The rule: [`rules/wgs84.md`](https://github.com/betalyra/haus-fmt/tree/main/extensions/geo/rules/wgs84.md).

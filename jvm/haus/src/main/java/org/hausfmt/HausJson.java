@@ -48,16 +48,11 @@ public final class HausJson {
 
   /**
    * Writes a value as self-describing JSON in its envelope, {@code {"_haus":1,"_value":…}}, on one
-   * line without spaces, after checking it as {@link Haus#check} does with the default limits.
-   * Strings are written with controls, DEL, C1 and bidi controls and U+2028 and U+2029 escaped.
+   * line without spaces. Strings are written with controls, DEL, C1 and bidi controls and U+2028
+   * and U+2029 escaped. It applies no limits and can't fail (spec §11), but for a {@link
+   * Value.Secret} a schema decoded, which is no haus value: {@code cannot-encode}.
    */
   public static String toHausJson(Value value) {
-    return toHausJson(value, Limits.DEFAULT);
-  }
-
-  /** {@link #toHausJson(Value)}, checking the value against {@code limits}. */
-  public static String toHausJson(Value value, Limits limits) {
-    Haus.check(value, limits);
     StringBuilder b = new StringBuilder();
     JsonWriter.appendEnvelope(b, value);
     return b.toString();

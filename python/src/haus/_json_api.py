@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 
-from ._decode import checked
+from ._canonical import unchanged
 from ._json import (
     Json,
     envelope,
@@ -22,7 +22,7 @@ from ._json import (
 )
 from ._parser import DEFAULT_LIMITS, Limits, make_room
 from ._stream import Readable
-from ._value import Value
+from ._value import Value, depth_of
 
 # ── the JSON import (§16.1) ──────────────────────────────────
 
@@ -61,18 +61,18 @@ def import_json_lines(
 # ── self-describing JSON (§16.2) ─────────────────────────────
 
 
-def to_haus_json(value: Value, *, limits: Limits = DEFAULT_LIMITS) -> str:
+def to_haus_json(value: Value) -> str:
     """The self-describing JSON of a haus value (spec §16.2), on one line: every value has exactly one.
 
         >>> import haus
         >>> haus.to_haus_json(haus.parse('Circle { r: 1.50 }'))
         '{"_haus":1,"_value":{"_tag":"Circle","_args":[{"_rec":{"r":{"_num":"1.50"}}}]}}'
 
-    Raises `haus.HausEncodeError` for a value outside `limits`.
+    Total, as the other writers (spec §11): it applies no limits, and raises only `haus.HausEncodeError`
+    `value-changed` for a value changed after it was built.
     """
-    value = checked(value, limits, json=True)
-    make_room(limits.max_depth)
-    return write_json(envelope(self_describing(value)))
+    make_room(depth_of(value))
+    return write_json(envelope(self_describing(unchanged(value, ()))))
 
 
 def from_haus_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Value:
@@ -86,12 +86,12 @@ def from_haus_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Val
     return from_envelope(read_json(text, limits, haus_json_depth(limits), strict=True), limits)
 
 
-def to_haus_json_lines(values: Iterable[Value], *, limits: Limits = DEFAULT_LIMITS) -> Iterator[str]:
-    """Each value's self-describing JSON (its own envelope) followed by a line feed: JSON Lines."""
+def to_haus_json_lines(values: Iterable[Value]) -> Iterator[str]:
+    """Each value's self-describing JSON (its own envelope) followed by a line feed: JSON Lines. Total, as
+    `to_haus_json` (`value-changed` at the value's index)."""
     for i, v in enumerate(values):
-        value = checked(v, limits, i, json=True)
-        make_room(limits.max_depth)
-        yield write_json(envelope(self_describing(value))) + "\n"
+        make_room(depth_of(v))
+        yield write_json(envelope(self_describing(unchanged(v, (i,))))) + "\n"
 
 
 def from_haus_json_lines(

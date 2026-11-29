@@ -13,10 +13,78 @@ public final class Manifest {
 
   private final String name;
   private final String version;
+  /** The field {@code rules} as written, or null: checked when a compile reaches the package. */
+  private final Value rules;
 
-  private Manifest(String name, String version) {
+  private Manifest(String name, String version, Value rules) {
     this.name = name;
     this.version = version;
+    this.rules = rules;
+  }
+
+  /**
+   * The package's rules (spec/packages.md §4): from a type's name to its rule's name, empty without
+   * the field {@code rules}.
+   *
+   * @throws HausException with the code {@code package-manifest} if the field isn't a record of
+   *     strings, each a rule's name {@code [a-z][a-z0-9-]*}
+   */
+  public java.util.Map<String, String> rules() {
+    java.util.Map<String, String> out = new java.util.TreeMap<>();
+    if (rules == null) {
+      return out;
+    }
+    if (!(rules instanceof Value.Record rec)) {
+      throw invalid("the rules of " + name + " are a record from a type's name to its rule's name: rules: { \"Code\": \"iso\" }");
+    }
+    for (Value.Field f : rec) {
+      if (!(f.value() instanceof Value.Text rule)) {
+        throw invalid("the rule of " + Quoting.forMessage(f.key()) + " in the rules of " + name
+            + " is not a string: a type has one rule, named by a string");
+      }
+      if (!isRuleName(rule.value())) {
+        throw invalid(Quoting.forMessage(rule.value()) + ", the rule of " + Quoting.forMessage(f.key()) + " in the rules of "
+            + name + ", is not a rule's name: [a-z][a-z0-9-]*");
+      }
+      out.put(f.key(), rule.value());
+    }
+    return out;
+  }
+
+  /** Whether {@code s} is a rule's name: {@code [a-z][a-z0-9-]*}. */
+  static boolean isRuleName(String s) {
+    if (s.isEmpty() || s.charAt(0) < 'a' || s.charAt(0) > 'z') {
+      return false;
+    }
+    for (int i = 1; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (!(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * The names of the rules a manifest's field {@code rules} gives, read leniently: those that are
+   * rules' names, for finding the rule documents; none for a field that breaks §4, which a
+   * compile reports.
+   */
+  static java.util.Set<String> ruleNames(String manifestText) {
+    java.util.Set<String> out = new java.util.TreeSet<>();
+    try {
+      Value.Record rec = (Value.Record) Haus.parseAll(manifestText).get(0);
+      if (rec.get("rules") instanceof Value.Record rules) {
+        for (Value.Field f : rules) {
+          if (f.value() instanceof Value.Text t && isRuleName(t.value())) {
+            out.add(t.value());
+          }
+        }
+      }
+    } catch (RuntimeException e) {
+      // A manifest checked already: nothing to find.
+    }
+    return out;
   }
 
   /** The package's name, such as {@code @haus-fmt/money}. */
@@ -75,7 +143,7 @@ public final class Manifest {
     if (!isSemver(version.value())) {
       throw invalid(Quoting.forMessage(version.value()) + " is not a semantic version, like 1.2.0");
     }
-    return new Manifest(name.value(), version.value());
+    return new Manifest(name.value(), version.value(), rec.get("rules"));
   }
 
   private static HausException invalid(String why) {
