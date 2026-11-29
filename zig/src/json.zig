@@ -237,9 +237,16 @@ const Reader = struct {
         return .{ .object = members.items };
     }
 
+    /// Exactly four hex digits (spec §16): no sign, no `_`, no prefix,
+    /// which `std.fmt.parseInt` would accept.
     fn hex4(r: *Reader, at: usize) ?u16 {
         if (at + 4 > r.text.len) return null;
-        return std.fmt.parseInt(u16, r.text[at .. at + 4], 16) catch null;
+        var x: u16 = 0;
+        for (r.text[at .. at + 4]) |c| {
+            const d = std.fmt.charToDigit(c, 16) catch return null;
+            x = x * 16 + d;
+        }
+        return x;
     }
 
     fn string(r: *Reader) Error![]const u8 {
@@ -351,7 +358,8 @@ fn numberLimitCode(token: []const u8, limits: Limits) ?Code {
         var digits = token[e + 1 ..];
         if (digits.len > 0 and (digits[0] == '+' or digits[0] == '-')) digits = digits[1..];
         const trimmed = std.mem.trimStart(u8, digits, "0");
-        if (trimmed.len > 9) return .@"exponent-too-large";
+        // More digits than any u32 limit has: beyond it, without parsing.
+        if (trimmed.len > 10) return .@"exponent-too-large";
         const x = std.fmt.parseInt(u64, if (trimmed.len == 0) "0" else trimmed, 10) catch return .@"exponent-too-large";
         if (x > limits.max_exponent) return .@"exponent-too-large";
     }
@@ -1334,4 +1342,27 @@ test "JSON is read with three of I-JSON's restrictions only (spec §16)" {
     try std.testing.expectEqualStrings("1e400", big.array[1].number);
     const hj = try fromHausJson(a, a, "{\"_haus\": 1, \"_value\": \"\u{FFFE}\"}", .{});
     try std.testing.expectEqualStrings("\u{FFFE}", hj.string);
+}
+
+test "a \\u escape is exactly four hex digits (spec §16, Z52)" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const ok = try importJson(a, a, "[\"\\u0041\", \"\\u00e9\", \"\\uABCD\", \"\\u0000\"]", .{});
+    try std.testing.expectEqualStrings("A", ok.array[0].string);
+    try std.testing.expectEqualStrings("\u{E9}", ok.array[1].string);
+    try std.testing.expectEqualStrings("\u{ABCD}", ok.array[2].string);
+    try std.testing.expectEqualStrings("\x00", ok.array[3].string);
+    // A sign, a separator, a prefix, too few digits, a non-hex digit, and
+    // the same in the low half of a pair.
+    const bad = [_][]const u8{
+        "\"\\u-000\"", "\"\\u+000\"",        "\"\\u-0\"",          "\"\\u0_00\"", "\"\\u_000\"",
+        "\"\\u0x41\"", "\"\\u004\"",         "\"\\u00G1\"",        "\"\\u{41}\"", "\"\\u 041\"",
+        "\"\\u004",    "\"\\uD800\\u-C00\"", "\"\\uD800\\uDC_0\"",
+    };
+    for (bad) |text| {
+        var d: Diagnostic = .{};
+        try std.testing.expectError(error.Haus, importJson(a, a, text, .{ .diagnostic = &d }));
+        try std.testing.expectEqual(Code.@"invalid-unicode-escape", d.code);
+    }
 }

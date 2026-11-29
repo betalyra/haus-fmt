@@ -162,10 +162,13 @@ int haus_number_double(const haus_value *v, double *out, haus_error *err);
 /* ── building values (spec §11, "Values built in code") ──── */
 
 /* Each puts a new value into doc and sets *out to it. Builders check that the
- * value is a haus value, never a limit (the writers check those). */
+ * value is a haus value; of the limits, only the number builder checks its own
+ * (the writers check the others). */
 
 /* A number from a literal in any spelling ("0xFF", "1E+05", "1_000"),
- * normalized as the parser does; one that isn't a literal is "invalid-number". */
+ * normalized as the parser does; one that isn't a literal is "invalid-number".
+ * The default number limits are checked on the normalized literal:
+ * "number-too-long" (1000 characters), "exponent-too-large" (6144). */
 int haus_new_number(haus_doc *doc, const char *literal, size_t len, const haus_value **out, haus_error *err);
 /* A string, copied; one that isn't UTF-8 is "cannot-encode". */
 int haus_new_string(haus_doc *doc, const char *s, size_t len, const haus_value **out, haus_error *err);
