@@ -13,7 +13,8 @@ pub const Scanned = struct {
     base: Base,
     /// Hex or binary digits, `_` not counted.
     digits: usize,
-    /// The absolute value of the exponent, saturated.
+    /// The absolute value of the exponent, saturated at maxInt(u64): an
+    /// exponent of any length compares correctly against a limit (a u32).
     exponent: u64,
 };
 
@@ -59,45 +60,67 @@ fn digitRun(text: []const u8, start: usize, comptime class: fn (u8) bool, count:
 /// against the limits: `invalid-number`, `number-too-long` or
 /// `exponent-too-large`.
 pub fn scan(text: []const u8, start: usize, limits: Limits) ScanResult {
+    const s = scanLiteral(text, start) orelse return .{ .err = .@"invalid-number" };
+    if (checkLimits(s, start, limits)) |code| return .{ .err = code };
+    return .{ .ok = s };
+}
+
+/// Whether `text` as a whole is a number literal (grammar `number`), in
+/// any spelling and of any length: no limit is checked.
+pub fn isLiteral(text: []const u8) bool {
+    const s = scanLiteral(text, 0) orelse return false;
+    return s.end == text.len;
+}
+
+/// The limit a literal scanned from `start` breaks, if any:
+/// `number-too-long` or `exponent-too-large` (spec §7).
+pub fn checkLimits(s: Scanned, start: usize, limits: Limits) ?Code {
+    if (s.end - start > limits.max_number_length) return .@"number-too-long";
+    if (s.base == .hex and s.digits > limits.maxHexDigits()) return .@"number-too-long";
+    if (s.exponent > limits.max_exponent) return .@"exponent-too-large";
+    return null;
+}
+
+/// The literal starting at `start`, scanned without limits; null if it
+/// isn't one (`invalid-number`).
+fn scanLiteral(text: []const u8, start: usize) ?Scanned {
+    const invalid: ?Scanned = null;
     var i = start;
     if (i < text.len and text[i] == '-') i += 1;
-    if (i >= text.len) return .{ .err = .@"invalid-number" };
+    if (i >= text.len) return invalid;
     var digits: usize = 0;
     var base: Base = .decimal;
     var exponent: u64 = 0;
     if (text[i] == '0' and i + 1 < text.len and text[i + 1] == 'x') {
         base = .hex;
-        i = digitRun(text, i + 2, isHex, &digits) orelse return .{ .err = .@"invalid-number" };
+        i = digitRun(text, i + 2, isHex, &digits) orelse return invalid;
     } else if (text[i] == '0' and i + 1 < text.len and text[i + 1] == 'b') {
         base = .binary;
-        i = digitRun(text, i + 2, isBin, &digits) orelse return .{ .err = .@"invalid-number" };
+        i = digitRun(text, i + 2, isBin, &digits) orelse return invalid;
     } else {
         var ignored: usize = 0;
         if (text[i] == '0') {
             i += 1;
         } else if (text[i] >= '1' and text[i] <= '9') {
-            i = digitRun(text, i, isDigit, &ignored) orelse return .{ .err = .@"invalid-number" };
-        } else return .{ .err = .@"invalid-number" };
+            i = digitRun(text, i, isDigit, &ignored) orelse return invalid;
+        } else return invalid;
         if (i < text.len and text[i] == '.') {
-            i = digitRun(text, i + 1, isDigit, &ignored) orelse return .{ .err = .@"invalid-number" };
+            i = digitRun(text, i + 1, isDigit, &ignored) orelse return invalid;
         }
         if (i < text.len and (text[i] == 'e' or text[i] == 'E')) {
             i += 1;
             if (i < text.len and (text[i] == '+' or text[i] == '-')) i += 1;
             const from = i;
-            i = digitRun(text, i, isDigit, &ignored) orelse return .{ .err = .@"invalid-number" };
+            i = digitRun(text, i, isDigit, &ignored) orelse return invalid;
+            // Saturating: once past any u32 limit, it stays past it.
             for (text[from..i]) |c| {
                 if (c == '_') continue;
-                exponent = std.math.mul(u64, exponent, 10) catch std.math.maxInt(u64);
-                exponent = std.math.add(u64, exponent, c - '0') catch std.math.maxInt(u64);
+                exponent = exponent *| 10 +| (c - '0');
             }
         }
     }
-    if (i < text.len and isNumberTail(text[i])) return .{ .err = .@"invalid-number" };
-    if (i - start > limits.max_number_length) return .{ .err = .@"number-too-long" };
-    if (base == .hex and digits > limits.maxHexDigits()) return .{ .err = .@"number-too-long" };
-    if (exponent > limits.max_exponent) return .{ .err = .@"exponent-too-large" };
-    return .{ .ok = .{ .end = i, .base = base, .digits = digits, .exponent = exponent } };
+    if (i < text.len and isNumberTail(text[i])) return invalid;
+    return .{ .end = i, .base = base, .digits = digits, .exponent = exponent };
 }
 
 /// Appends the normalized literal (spec §2) of a valid literal: separators
@@ -235,4 +258,28 @@ test "scan" {
     try std.testing.expectEqual(Code.@"exponent-too-large", scan("1e6145", 0, l).err);
     try std.testing.expectEqual(@as(usize, 6), scan("1e6144,", 0, l).ok.end);
     try std.testing.expectEqual(@as(usize, 1), scan("1-2", 0, l).ok.end);
+}
+
+test "exponents of any length" {
+    const l = Limits{};
+    // The boundary, both signs.
+    try std.testing.expectEqual(@as(u64, 6144), scan("1e6144", 0, l).ok.exponent);
+    try std.testing.expectEqual(@as(u64, 6144), scan("1e-6144", 0, l).ok.exponent);
+    try std.testing.expectEqual(@as(u64, 6144), scan("1e0_006_144", 0, l).ok.exponent);
+    // Just beyond, both signs.
+    try std.testing.expectEqual(Code.@"exponent-too-large", scan("1e6145", 0, l).err);
+    try std.testing.expectEqual(Code.@"exponent-too-large", scan("1e-6145", 0, l).err);
+    // Beyond u32 and u64: saturated, still compared, never an overflow.
+    try std.testing.expectEqual(Code.@"exponent-too-large", scan("1e4294967296", 0, l).err);
+    try std.testing.expectEqual(Code.@"exponent-too-large", scan("1e-99999999999999999999999999", 0, l).err);
+    const huge = Limits{ .max_number_length = std.math.maxInt(u32), .max_exponent = std.math.maxInt(u32) };
+    try std.testing.expectEqual(@as(u64, 4294967295), scan("1e4294967295", 0, huge).ok.exponent);
+    try std.testing.expectEqual(Code.@"exponent-too-large", scan("1e4294967296", 0, huge).err);
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), scanLiteral("1e99999999999999999999999999", 0).?.exponent);
+    // Syntax alone, no limit.
+    try std.testing.expect(isLiteral("1e99999999999999999999999999"));
+    try std.testing.expect(isLiteral("-0x1_F"));
+    try std.testing.expect(!isLiteral("1e"));
+    try std.testing.expect(!isLiteral("1 "));
+    try std.testing.expect(!isLiteral(""));
 }

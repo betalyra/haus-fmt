@@ -504,23 +504,31 @@ pub export fn haus_number_double(value: ?*const haus_value, out: ?*f64, err: ?*h
 
 /// A number from a literal in any spelling (`0xFF`, `1E+05`, `1_000`),
 /// normalized as the parser does (spec §2); one that isn't a literal is
-/// `invalid-number`. No limit is checked here (spec §11: writers do).
+/// `invalid-number`. The default number limits are checked on the
+/// normalized literal (spec §7 "Values built in code", §11):
+/// `number-too-long`, `exponent-too-large`.
 pub export fn haus_new_number(doc: ?*haus_doc, literal: ?[*]const u8, len: usize, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     clear(err);
     const d = docOf(doc) orelse return HAUS_INVALID_ARGUMENT;
     const lit = input(literal, len) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
-    const unlimited: haus.Limits = .{ .max_number_length = std.math.maxInt(u32), .max_exponent = std.math.maxInt(u32) };
-    const ok = switch (haus.number.scan(lit, 0, unlimited)) {
-        .ok => |s| s.end == lit.len,
-        .err => false,
-    };
-    if (!ok or lit.len == 0) {
+    if (!haus.number.isLiteral(lit)) {
         var buf: [64]u8 = undefined;
         return failWith(err, .@"invalid-number", "{s} is not a number literal", .{haus.errors.quoteText(&buf, lit)});
     }
     var text: std.ArrayList(u8) = .empty;
     haus.number.appendNormalized(d.a(), &text, lit) catch return HAUS_OUT_OF_MEMORY;
+    const limits: haus.Limits = .{};
+    switch (haus.number.scan(text.items, 0, limits)) {
+        .ok => {},
+        .err => |code| {
+            text.deinit(d.a());
+            return switch (code) {
+                .@"exponent-too-large" => failWith(err, code, "exponent larger than {d}", .{limits.max_exponent}),
+                else => failWith(err, .@"number-too-long", "number longer than {d} characters", .{limits.max_number_length}),
+            };
+        },
+    }
     o.* = d.put(.{ .number = text.items }) orelse return HAUS_OUT_OF_MEMORY;
     return HAUS_OK;
 }
@@ -1464,6 +1472,32 @@ test "canonical through the C ABI" {
     const got = (try callCanonical("Order { total: 19.90, id: 0xFF },\n\"a\\u{0}b\",", &err)).?;
     defer haus_free(got.ptr, got.len);
     try std.testing.expectEqualStrings("Order{id:255,total:19.90}\n\"a\\u{0}b\"\n", got);
+}
+
+test "a number built in code meets the default number limits (Z51)" {
+    const doc = haus_doc_new();
+    defer haus_doc_free(doc);
+    var err: haus_error = undefined;
+    var n: ?*const haus_value = null;
+    const Case = struct { lit: []const u8, code: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .lit = "1e6144", .code = null },
+        .{ .lit = "-1e-6144", .code = null },
+        .{ .lit = "1E+0_006_144", .code = null },
+        .{ .lit = "1e6145", .code = "exponent-too-large" },
+        .{ .lit = "1e-6145", .code = "exponent-too-large" },
+        .{ .lit = "1e4294967296", .code = "exponent-too-large" },
+        .{ .lit = "1e99999999999999999999999999999999", .code = "exponent-too-large" },
+        .{ .lit = "1e", .code = "invalid-number" },
+        .{ .lit = "01", .code = "invalid-number" },
+    };
+    for (cases) |c| {
+        const status = haus_new_number(doc, c.lit.ptr, c.lit.len, &n, &err);
+        if (c.code) |code| {
+            try std.testing.expectEqual(HAUS_ERROR, status);
+            try std.testing.expectEqualStrings(code, std.mem.sliceTo(&err.code, 0));
+        } else try std.testing.expectEqual(HAUS_OK, status);
+    }
 }
 
 test "errors through the C ABI" {

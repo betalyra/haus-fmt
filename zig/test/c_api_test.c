@@ -177,14 +177,33 @@ static void test_build_and_write(void) {
     CHECK(haus_new_number(doc, S(""), &n, &err) == HAUS_ERROR && code_is(&err, "invalid-number"));
     CHECK(haus_new_number(doc, S("1 "), &n, &err) == HAUS_ERROR && code_is(&err, "invalid-number"));
     CHECK(haus_new_number(doc, S("NaN"), &n, &err) == HAUS_ERROR && code_is(&err, "invalid-number"));
-    /* A number longer than the writers' limit is still a number. */
+    /* A number beyond the default limits is a number, refused when it is
+     * built with the limit's code (spec §7, §11); the limits are measured on
+     * the normalized literal. */
     char long_number[1200];
     memset(long_number, '7', sizeof long_number);
     const haus_value *too_long = NULL;
-    CHECK(haus_new_number(doc, long_number, sizeof long_number, &too_long, &err) == HAUS_OK);
+    CHECK(haus_new_number(doc, long_number, sizeof long_number, &too_long, &err) == HAUS_ERROR && code_is(&err, "number-too-long"));
+    CHECK(too_long == NULL);
+    CHECK(haus_new_number(doc, long_number, 1000, &too_long, &err) == HAUS_OK);
+    char separated[1199]; /* 600 digits with a '_' between each two: 1000 when normalized */
+    for (size_t i = 0; i < sizeof separated; i++) separated[i] = i % 2 ? '_' : '7';
+    CHECK(haus_new_number(doc, separated, sizeof separated, &n, &err) == HAUS_OK);
+    char hex[842]; /* 0x and 840 f's: more than 1000 digits in decimal */
+    memset(hex, 'f', sizeof hex);
+    hex[0] = '0';
+    hex[1] = 'x';
+    CHECK(haus_new_number(doc, hex, sizeof hex, &n, &err) == HAUS_ERROR && code_is(&err, "number-too-long"));
+    CHECK(haus_new_number(doc, S("1e6144"), &n, &err) == HAUS_OK && canonical_is(n, "1e6144"));
+    CHECK(haus_new_number(doc, S("1e-6144"), &n, &err) == HAUS_OK);
+    CHECK(haus_new_number(doc, S("1E+006144"), &n, &err) == HAUS_OK && canonical_is(n, "1e6144"));
+    CHECK(haus_new_number(doc, S("1e6145"), &n, &err) == HAUS_ERROR && code_is(&err, "exponent-too-large"));
+    CHECK(haus_new_number(doc, S("1e-6145"), &n, &err) == HAUS_ERROR && code_is(&err, "exponent-too-large"));
+    CHECK(haus_new_number(doc, S("1e4294967296"), &n, &err) == HAUS_ERROR && code_is(&err, "exponent-too-large"));
+    CHECK(haus_new_number(doc, S("-1.5e-99999999999999999999999"), &n, &err) == HAUS_ERROR && code_is(&err, "exponent-too-large"));
+    CHECK(haus_new_number(doc, S("1e"), &n, &err) == HAUS_ERROR && code_is(&err, "invalid-number"));
     char *out = NULL;
     size_t len = 0;
-    CHECK(haus_stringify(too_long, HAUS_COMPACT, 2, 80, &out, &len, &err) == HAUS_ERROR && code_is(&err, "number-too-long"));
     CHECK(haus_new_number(NULL, S("1"), &n, &err) == HAUS_INVALID_ARGUMENT);
     CHECK(haus_new_number(doc, S("1"), NULL, &err) == HAUS_INVALID_ARGUMENT);
     CHECK(haus_new_number(doc, S("42"), &n, &err) == HAUS_OK);
