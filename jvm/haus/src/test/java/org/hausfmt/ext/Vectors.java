@@ -21,7 +21,7 @@ import org.hausfmt.Haus;
 import org.hausfmt.HausCodec;
 import org.hausfmt.HausException;
 import org.hausfmt.Schema;
-import org.hausfmt.SchemaPackage;
+import org.hausfmt.HausPackage;
 import org.hausfmt.SchemaType;
 import org.hausfmt.Sources;
 import org.hausfmt.Value;
@@ -65,7 +65,7 @@ final class Vectors {
     String imports = "import @haus-fmt/" + extension + "@1 (" + String.join(", ", codecs.keySet()) + ")";
     Schema schema = Schema.parse(imports);
     Schema shape = Schema.compile(Sources.of(imports)
-        .withPackage(SchemaPackage.official("@haus-fmt/" + extension).orElseThrow().shapeOnly()));
+        .withPackage(HausPackage.official("@haus-fmt/" + extension).orElseThrow().shapeOnly()));
     byte[] file;
     try {
       file = Files.readAllBytes(extension(extension).resolve("rules").resolve(rule + ".vectors.haus"));

@@ -167,8 +167,8 @@ final class SchemaLoader {
    * The packages' rules (spec/packages.md §4, §7): the {@code rules} field of every package
    * reached is checked first; then each type the application's files reach, through any type of
    * any package, whose package gives it a rule gets the program's implementation of it, unless the
-   * package is taken shape-only, or the compile fails with {@code missing-rule}, once per type id,
-   * at no place (the first by id).
+   * package is taken shape-only, or the compile fails with {@code missing-rule}, at no place, one
+   * error naming every such type id (sorted).
    */
   private void wireRules() {
     // The packages' units, by name: their types are checked against the rules fields.
@@ -181,10 +181,10 @@ final class SchemaLoader {
     }
     // The rule of each type id: [rule name, package].
     Map<String, String> ruleOf = new HashMap<>();
-    Map<String, SchemaPackage> pkgOf = new HashMap<>();
+    Map<String, HausPackage> pkgOf = new HashMap<>();
     for (Map.Entry<String, Reached> e : reached.entrySet()) {
       Reached r = e.getValue();
-      SchemaPackage p = packageOf(e.getKey(), r);
+      HausPackage p = packageOf(e.getKey(), r);
       Map<String, String> rules = r.pkg.manifest.rules();
       Integer u = unitOf.get(e.getKey());
       for (Map.Entry<String, String> rule : rules.entrySet()) {
@@ -244,7 +244,7 @@ final class SchemaLoader {
           }
           String rule = inst.args.isEmpty() ? ruleOf.get(inst.id) : null;
           if (rule != null) {
-            SchemaPackage p = pkgOf.get(inst.id);
+            HausPackage p = pkgOf.get(inst.id);
             if (!p.shapeOnly && p.rules.get(typeName(inst.id)) == null) {
               missing.add(inst.id);
             }
@@ -278,9 +278,13 @@ final class SchemaLoader {
       }
     }
     if (!missing.isEmpty()) {
-      String id = missing.iterator().next();
-      throw HausException.of(ErrorCode.MISSING_RULE, id + " has the rule " + ruleOf.get(id) + ", and this program has no "
-          + "implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)");
+      // Every type without its rule, sorted, in one error: the program can supply them all at once.
+      List<String> each = new ArrayList<>();
+      for (String id : missing) {
+        each.add(id + " has the rule " + ruleOf.get(id) + ", and this program has no implementation of it: add the "
+            + "package's rule (withRule), or take the package shape-only (shapeOnly)");
+      }
+      throw HausException.of(ErrorCode.MISSING_RULE, String.join("; ", each));
     }
     // Every instance of a ruled type gets its rule: the decoder checks it on every value of the type.
     for (Instance inst : instances) {
@@ -308,12 +312,12 @@ final class SchemaLoader {
   }
 
   /** The package value of a package reached: the registry's, or the entry file's own. */
-  private SchemaPackage packageOf(String name, Reached r) {
-    SchemaPackage p = packages.get(name);
+  private HausPackage packageOf(String name, Reached r) {
+    HausPackage p = packages.get(name);
     if (p != null && p.key.equals(r.path)) {
       return p;
     }
-    return SchemaPackage.entry(r.pkg, r.path, r.text);
+    return HausPackage.entry(r.pkg, r.path, r.text);
   }
 
   private static String parent(String path) {
@@ -347,7 +351,7 @@ final class SchemaLoader {
     }
     warnings.addAll(noJsonForms(root));
     warnings.sort(Comparator.comparingInt(HausException::line).thenComparingInt(HausException::column));
-    List<SchemaPackage> pkgs = new ArrayList<>();
+    List<HausPackage> pkgs = new ArrayList<>();
     for (Map.Entry<String, Reached> e : reached.entrySet()) {
       pkgs.add(packageOf(e.getKey(), e.getValue()));
     }

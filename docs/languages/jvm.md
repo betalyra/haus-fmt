@@ -102,11 +102,11 @@ All the mappings: [host types](/docs/types#host-types-in-each-language).
 
 ## What else you need to know
 
-**Packages, rules and codecs.** A compile has the packages it is given and looks for none. The official packages (`@haus-fmt/money`, `geo`, `uuid`) are built in, with their rules, which are on by default. Others are values: `SchemaPackage.of(manifest, schema)` from plain data, or read with `SchemaPackage.read(dir)`, `readFolder(folder)` or `readResources(classLoader, prefix)` for a package in a jar. Packages go with the sources, codecs on the compiled schema:
+**Packages, rules and codecs.** A compile has the packages it is given and looks for none. The official packages (`@haus-fmt/money`, `geo`, `uuid`) are built in, with their rules, which are on by default. Others are values: `HausPackage.of(manifest, schema)` from plain data, or read with `HausPackage.read(dir)`, `readFolder(folder)` or `readResources(classLoader, prefix)` for a package in a jar. Packages go with the sources, codecs on the compiled schema:
 
 ```java
 Schema schema = Schema.compile(Sources.read("order.schema.haus")
-        .withPackage(SchemaPackage.read(Path.of("vendor/acme")).shapeOnly()))   // its rules not checked
+        .withPackage(HausPackage.read(Path.of("vendor/acme")).shapeOnly()))   // its rules not checked
     .withCodec(MoneyCodecs.MONEY);                                              // org.hausfmt.ext.money
 
 schema.decode("Root", Haus.parse(text));   // Money(1, Eur): rule-rejected, with or without codecs
@@ -116,7 +116,7 @@ schema.warnings();                         // unused-codec for a codec whose id 
 A type the schema reaches whose package gives it a rule needs an implementation: a compile without one fails with `missing-rule`, unless you take the package shape-only (`pkg.shapeOnly()`) or supply the rule, a `Rule` that gets the value the schema decoded and returns the reason it rejects it:
 
 ```java
-SchemaPackage ids = SchemaPackage.read(Path.of("vendor/ids")).withRule("Id", v ->
+HausPackage ids = HausPackage.read(Path.of("vendor/ids")).withRule("Id", v ->
     ((Value.Text) v).value().length() == 26 ? Optional.empty() : Optional.of("an id has 26 characters"));
 ```
 

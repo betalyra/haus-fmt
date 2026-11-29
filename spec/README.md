@@ -1424,6 +1424,7 @@ The catalogue is [`errors.md`](errors.md), generated from its machine-readable s
 | `hint` | a concrete fix: the catalogue's fix for the code, or a better one for the case at hand |
 | `type` | the id of the type whose codec or package's rule rejected the value (§13.3, §13.4), in `codec-rejected` and `rule-rejected`, always: `@haus-fmt/money@1#Currency` |
 | `rule` | the name of the package's rule that rejected the value, in `rule-rejected`, always: `iso` ([`packages.md`](packages.md) §6) |
+| `missing` | the types whose package's rule the program has no implementation of, in `missing-rule`, always: a list sorted by `type`, each `{ "type": "@acme/ids@1#Id", "rule": "ulid" }` ([`packages.md`](packages.md) §7) |
 | `docs` | the documentation of the code: `https://haus-fmt.org/docs/errors#<code>` |
 
 A codec's rejection keeps the application's own value it failed with (`cause`, §13.4). It is a host value and is no member: the JSON form has the message derived from it.

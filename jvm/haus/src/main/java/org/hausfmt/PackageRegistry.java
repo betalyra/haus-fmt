@@ -14,9 +14,9 @@ import java.util.Set;
  * those the sources were given, with the bundles they hold. It reads no file.
  */
 final class PackageRegistry {
-  private final Map<String, SchemaPackage> byName = new LinkedHashMap<>();
+  private final Map<String, HausPackage> byName = new LinkedHashMap<>();
   /** The subdirectories of folders that are no packages, named when an import isn't found. */
-  private final List<SchemaPackage> skipped = new ArrayList<>();
+  private final List<HausPackage> skipped = new ArrayList<>();
   private final SchemaFiles files;
 
   /**
@@ -26,22 +26,22 @@ final class PackageRegistry {
    * built-in one. A rule supplied for a type the package's manifest gives no rule, or for an
    * official package, is a mistake of the configuration ({@link IllegalArgumentException}).
    */
-  PackageRegistry(List<SchemaPackage> given, SchemaFiles files) {
+  PackageRegistry(List<HausPackage> given, SchemaFiles files) {
     this.files = files;
-    for (SchemaPackage p : SchemaPackage.official()) {
+    for (HausPackage p : HausPackage.official()) {
       byName.put(p.name(), p);
     }
-    List<SchemaPackage> all = new ArrayList<>();
+    List<HausPackage> all = new ArrayList<>();
     collect(given, all, Collections.newSetFromMap(new IdentityHashMap<>()));
     // Packages given by their directories or as values first: they come before those found in folders.
     all.sort(Comparator.comparing(p -> p.inFolder));
-    for (SchemaPackage p : all) {
+    for (HausPackage p : all) {
       if (p.skipped != null) {
         skipped.add(p);
         continue;
       }
       checkSupplied(p);
-      SchemaPackage old = byName.get(p.name());
+      HausPackage old = byName.get(p.name());
       if (old == null) {
         byName.put(p.name(), p);
       } else if (old.official) {
@@ -61,8 +61,8 @@ final class PackageRegistry {
     }
   }
 
-  private static void collect(List<SchemaPackage> ps, List<SchemaPackage> out, Set<SchemaPackage> seen) {
-    for (SchemaPackage p : ps) {
+  private static void collect(List<HausPackage> ps, List<HausPackage> out, Set<HausPackage> seen) {
+    for (HausPackage p : ps) {
       if (seen.add(p)) {
         out.add(p);
         collect(p.dependencies, out, seen);
@@ -71,7 +71,7 @@ final class PackageRegistry {
   }
 
   /** The rules the program supplies are for types the manifest gives a rule, of a package not official. */
-  private static void checkSupplied(SchemaPackage p) {
+  private static void checkSupplied(HausPackage p) {
     if (!p.supplied) {
       return;
     }
@@ -95,7 +95,7 @@ final class PackageRegistry {
   }
 
   /** A package's place, for a message. */
-  String where(SchemaPackage p) {
+  String where(HausPackage p) {
     if (p.official) {
       return "this library";
     }
@@ -106,20 +106,20 @@ final class PackageRegistry {
   }
 
   /** The package called {@code name}, or null. */
-  SchemaPackage get(String name) {
+  HausPackage get(String name) {
     return byName.get(name);
   }
 
   /** The schema of the package called {@code name}, to import: its text, read when it was given. */
   SchemaFiles.Source open(String name) {
-    SchemaPackage p = byName.get(name);
+    HausPackage p = byName.get(name);
     if (p == null) {
       StringBuilder why = new StringBuilder("package ").append(name).append(" is not among the packages given (give it ")
-          .append("with Sources.withPackage: a package value, or one read with SchemaPackage.read or readFolder)");
+          .append("with Sources.withPackage: a package value, or one read with HausPackage.read or readFolder)");
       if (!skipped.isEmpty()) {
         why.append("; packages in the folders given that could not be read: ");
         for (int i = 0; i < skipped.size(); i++) {
-          SchemaPackage s = skipped.get(i);
+          HausPackage s = skipped.get(i);
           why.append(i > 0 ? ", " : "").append(SchemaFiles.shown(s.label)).append(" (").append(s.skipped.reason()).append(')');
         }
       }

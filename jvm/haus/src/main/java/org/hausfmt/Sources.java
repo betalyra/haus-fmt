@@ -24,7 +24,7 @@ import java.util.Set;
  *
  * <pre>{@code
  * Schema schema = Schema.compile(Sources.read(Path.of("order.schema.haus"))
- *     .withPackage(SchemaPackage.read(Path.of("vendor/acme")).shapeOnly()));
+ *     .withPackage(HausPackage.read(Path.of("vendor/acme")).shapeOnly()));
  * }</pre>
  *
  * <p>Immutable and safe for concurrent use: the {@code with…} methods return new sources.
@@ -44,14 +44,14 @@ public final class Sources {
   final Object entryPackage;
   /** The files of plain data, by their paths from the root; null for files read. */
   final Map<String, String> virtual;
-  final List<SchemaPackage> packages;
+  final List<HausPackage> packages;
   final String id;
   final String project;
   final String projectDir;
   final boolean withoutAttributes;
 
   private Sources(String text, String entry, String root, String shownEntry, Map<String, Object> relative,
-      Object entryPackage, Map<String, String> virtual, List<SchemaPackage> packages, String id, String project,
+      Object entryPackage, Map<String, String> virtual, List<HausPackage> packages, String id, String project,
       String projectDir, boolean withoutAttributes) {
     this.text = text;
     this.entry = entry;
@@ -216,14 +216,14 @@ public final class Sources {
    * hold, and packages read from directories or folders. The official packages are built in and
    * need not be given.
    */
-  public Sources withPackage(SchemaPackage... more) {
+  public Sources withPackage(HausPackage... more) {
     return withPackages(Arrays.asList(more));
   }
 
-  /** {@link #withPackage} of a collection, such as {@link SchemaPackage#readFolder}'s. */
-  public Sources withPackages(Collection<SchemaPackage> more) {
-    List<SchemaPackage> all = new ArrayList<>(packages);
-    for (SchemaPackage p : more) {
+  /** {@link #withPackage} of a collection, such as {@link HausPackage#readFolder}'s. */
+  public Sources withPackages(Collection<HausPackage> more) {
+    List<HausPackage> all = new ArrayList<>(packages);
+    for (HausPackage p : more) {
       all.add(Objects.requireNonNull(p, "package"));
     }
     return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, List.copyOf(all), id, project,
@@ -272,7 +272,7 @@ public final class Sources {
   }
 
   /** The packages given. */
-  public List<SchemaPackage> packages() {
+  public List<HausPackage> packages() {
     return packages;
   }
 }

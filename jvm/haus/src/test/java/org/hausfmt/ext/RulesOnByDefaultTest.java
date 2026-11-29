@@ -8,7 +8,7 @@ import org.hausfmt.ErrorCode;
 import org.hausfmt.Haus;
 import org.hausfmt.HausException;
 import org.hausfmt.Schema;
-import org.hausfmt.SchemaPackage;
+import org.hausfmt.HausPackage;
 import org.hausfmt.Sources;
 import org.hausfmt.Value;
 import org.hausfmt.ext.money.MoneyCodecs;
@@ -40,17 +40,17 @@ class RulesOnByDefaultTest {
 
   @Test
   void throughAnotherPackage() {
-    SchemaPackage shop = SchemaPackage.of("{ name: \"@acme/shop\", version: \"1.0.0\" }",
+    HausPackage shop = HausPackage.of("{ name: \"@acme/shop\", version: \"1.0.0\" }",
         "import @haus-fmt/money@1 (Money)\ntype Price = { amount: Money }");
     Schema s = Schema.compile(Sources.of("import @acme/shop@1 (Price)\ntype Order = { p: Price }").withPackage(shop));
     HausException e = rejected(s, "{ p: { amount: Money(1, Bitcoin) } }");
     assertEquals("$.p.amount[1]", e.path());
-    assertEquals(List.of("@acme/shop", "@haus-fmt/money"), s.packages().stream().map(SchemaPackage::name).toList());
+    assertEquals(List.of("@acme/shop", "@haus-fmt/money"), s.packages().stream().map(HausPackage::name).toList());
   }
 
   @Test
   void offForAPackageTakenShapeOnly() {
-    Schema s = Schema.compile(Sources.of(ORDERS).withPackage(SchemaPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()));
+    Schema s = Schema.compile(Sources.of(ORDERS).withPackage(HausPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()));
     Value v = Haus.parse("{ total: Money(1, Bitcoin), lines: [] }");
     assertEquals(v, s.decode("Order", v));
   }

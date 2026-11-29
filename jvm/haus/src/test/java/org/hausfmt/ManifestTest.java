@@ -142,17 +142,17 @@ class ManifestTest {
 
   @Test
   void packagesOfPlainData() {
-    SchemaPackage common = SchemaPackage.of(COMMON, ADDRESS);
+    HausPackage common = HausPackage.of(COMMON, ADDRESS);
     assertEquals("@acme/common", common.name());
     assertEquals("1.2.0", common.version());
     assertTrue(common.dir().isEmpty());
-    fails("package-manifest", () -> SchemaPackage.of("{ name: \"acme\" }", ""));
-    fails("file-too-large", () -> SchemaPackage.of(COMMON, " ".repeat((1 << 20) + 1)));
+    fails("package-manifest", () -> HausPackage.of("{ name: \"acme\" }", ""));
+    fails("file-too-large", () -> HausPackage.of(COMMON, " ".repeat((1 << 20) + 1)));
     assertEquals(List.of("@acme/common@1.2.0"), names(Schema.compile(Sources.of(APP).withPackage(common))));
     // Other texts with one name are two packages with one name; the same texts are one package.
-    SchemaPackage other = SchemaPackage.of(COMMON, "type Address = { town: String }");
+    HausPackage other = HausPackage.of(COMMON, "type Address = { town: String }");
     fails("duplicate-package", () -> Schema.compile(Sources.of("type A = Int").withPackage(common, other)));
-    Schema.compile(Sources.of(APP).withPackage(common, SchemaPackage.of(COMMON, ADDRESS)));
+    Schema.compile(Sources.of(APP).withPackage(common, HausPackage.of(COMMON, ADDRESS)));
     // A package not given is not found, and the message says how to give one.
     HausException e = fails("import-not-found", () -> Schema.parse(APP));
     assertTrue(e.getMessage().contains("withPackage"), e.getMessage());
@@ -160,8 +160,8 @@ class ManifestTest {
 
   @Test
   void bundlesCarryTheirDependencies() {
-    SchemaPackage orders = SchemaPackage.of("{ name: \"@acme/orders\", version: \"1.0.0\" }",
-        "import @acme/common@1 (Address)\ntype Order = { to: Address }").withDependencies(SchemaPackage.of(COMMON, ADDRESS));
+    HausPackage orders = HausPackage.of("{ name: \"@acme/orders\", version: \"1.0.0\" }",
+        "import @acme/common@1 (Address)\ntype Order = { to: Address }").withDependencies(HausPackage.of(COMMON, ADDRESS));
     Schema s = Schema.compile(Sources.of("import @acme/orders@1 (Order)\ntype Root = Order").withPackage(orders));
     assertEquals(List.of("@acme/common@1.2.0", "@acme/orders@1.0.0"), names(s));
   }
@@ -172,7 +172,7 @@ class ManifestTest {
     assertEquals("@haus-fmt/money", s.packages().get(0).name());
     assertTrue(s.packages().get(0).isOfficial());
     // A copy that differs can't replace one, also when no schema imports it.
-    SchemaPackage fake = SchemaPackage.of("{ name: \"@haus-fmt/money\", version: \"1.0.1\" }", "type Money = String");
+    HausPackage fake = HausPackage.of("{ name: \"@haus-fmt/money\", version: \"1.0.1\" }", "type Money = String");
     HausException e = fails("duplicate-package", () -> Schema.compile(Sources.of("type A = Int").withPackage(fake)));
     assertTrue(e.getMessage().contains("official"), e.getMessage());
     // Its rule is on by default, whatever codecs are set; shape-only turns it off.
@@ -182,13 +182,13 @@ class ManifestTest {
     assertEquals("iso", r.rule());
     assertEquals("$[1]", r.path());
     Schema loose = Schema.compile(Sources.of("import @haus-fmt/money@1 (Money)\ntype Price = Money")
-        .withPackage(SchemaPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()));
+        .withPackage(HausPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()));
     assertEquals(bitcoin, loose.decode("Price", bitcoin));
   }
 
   @Test
   void rulesOfOtherPackages() {
-    SchemaPackage codes = SchemaPackage.of("{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"short\" } }",
+    HausPackage codes = HausPackage.of("{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"short\" } }",
         "type Code = String");
     String app = "import @acme/codes@1 (Code)\ntype Root = { code: Code, pin: Secret Code }";
     HausException e = fails("missing-rule", () -> Schema.compile(Sources.of(app).withPackage(codes)));
@@ -209,7 +209,7 @@ class ManifestTest {
     // A rule for a type the manifest gives none, or for an official package: the configuration's mistake.
     assertThrows(IllegalArgumentException.class, () -> Schema.compile(Sources.of(app).withPackage(codes.withRule("Kode", shortCode))));
     assertThrows(IllegalArgumentException.class, () -> Schema.compile(Sources.of(app).withPackage(codes.withRule("Code", shortCode),
-        SchemaPackage.official("@haus-fmt/money").orElseThrow().withRule("Currency", shortCode))));
+        HausPackage.official("@haus-fmt/money").orElseThrow().withRule("Currency", shortCode))));
   }
 
   @Test
@@ -217,14 +217,14 @@ class ManifestTest {
     pkg(temp.resolve("vendor/common"), "@acme/common", "1.0.0", ADDRESS);
     write(temp.resolve("app/a.schema.haus"), "import ./b (B)\nimport @acme/common@1 (Address)\ntype A = { b: B, home: Address }");
     write(temp.resolve("app/b.schema.haus"), "type B = Int");
-    Sources sources = Sources.read(temp.resolve("app/a.schema.haus")).withPackage(SchemaPackage.read(temp.resolve("vendor/common")));
+    Sources sources = Sources.read(temp.resolve("app/a.schema.haus")).withPackage(HausPackage.read(temp.resolve("vendor/common")));
     assertEquals("a.schema.haus", sources.entry().orElseThrow());
     // Files changed after reading change nothing: a compile reads none.
     write(temp.resolve("app/b.schema.haus"), "type B = ???");
     write(temp.resolve("vendor/common/schema.haus"), "???");
     Value v = Haus.parse("{ b: 1, home: { city: \"Lisbon\" } }");
     assertEquals(v, Schema.compile(sources).decode("A", v));
-    fails("import-not-found", () -> SchemaPackage.read(temp.resolve("missing")));
+    fails("import-not-found", () -> HausPackage.read(temp.resolve("missing")));
     fails("import-not-found", () -> Sources.read(temp.resolve("missing.schema.haus")));
   }
 
@@ -247,27 +247,27 @@ class ManifestTest {
     pkg(temp.resolve("schemas/common"), "@acme/common", "1.0.0", ADDRESS);
     write(temp.resolve("schemas/broken/package.haus"), "{ name: \"broken\" }");
     pkg(temp.resolve("vendor/common"), "@acme/common", "1.1.0", "type Address = { city: String, zip: String }");
-    List<SchemaPackage> folder = SchemaPackage.readFolder(temp.resolve("schemas"));
+    List<HausPackage> folder = HausPackage.readFolder(temp.resolve("schemas"));
     assertEquals(2, folder.size());
     assertTrue(folder.get(0).skipped().isPresent());
     // A package given by its directory is used instead of one found in a folder, in any order …
-    Schema s = Schema.compile(Sources.of(APP).withPackages(folder).withPackage(SchemaPackage.read(temp.resolve("vendor/common"))));
+    Schema s = Schema.compile(Sources.of(APP).withPackages(folder).withPackage(HausPackage.read(temp.resolve("vendor/common"))));
     assertEquals(List.of("@acme/common@1.1.0"), names(s));
     // … but a package found in a folder replaces no value: two packages with one name.
-    fails("duplicate-package", () -> Schema.compile(Sources.of(APP).withPackages(folder).withPackage(SchemaPackage.of(COMMON, ADDRESS))));
+    fails("duplicate-package", () -> Schema.compile(Sources.of(APP).withPackages(folder).withPackage(HausPackage.of(COMMON, ADDRESS))));
     HausException e = fails("import-not-found", () -> Schema.compile(Sources.of("import @acme/x@1 (X)\ntype R = X").withPackages(folder)));
     assertTrue(e.getMessage().contains("schemas/broken"), e.getMessage());
-    fails("import-not-found", () -> SchemaPackage.readFolder(temp.resolve("missing")));
+    fails("import-not-found", () -> HausPackage.readFolder(temp.resolve("missing")));
   }
 
   @Test
   void packagesAsClasspathResources() throws IOException {
     pkg(temp.resolve("res/schemas/common"), "@acme/common", "1.2.0", ADDRESS);
     try (URLClassLoader loader = new URLClassLoader(new URL[] {temp.resolve("res").toUri().toURL()}, null)) {
-      SchemaPackage common = SchemaPackage.readResources(loader, "/schemas/common/");
+      HausPackage common = HausPackage.readResources(loader, "/schemas/common/");
       assertEquals("@acme/common", common.name());
       assertEquals(List.of("@acme/common@1.2.0"), names(Schema.compile(Sources.of(APP).withPackage(common))));
-      fails("import-not-found", () -> SchemaPackage.readResources(loader, "schemas/missing"));
+      fails("import-not-found", () -> HausPackage.readResources(loader, "schemas/missing"));
     }
   }
 
