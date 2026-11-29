@@ -166,7 +166,9 @@ pub fn build(b: *std.Build) void {
     examples_step.dependOn(&checked_c.step);
 
     // The runner of the differential fuzzer (../fuzz). It finds the schema
-    // files of the schema and JSON fuzzers in the checkout it is built from.
+    // files of the schema and JSON fuzzers, and the official packages of the
+    // rule fuzzer, in the checkout it is built from; values built in code
+    // go through the C ABI's builders (`c_api`) too.
     const runner_options = b.addOptions();
     runner_options.addOption([]const u8, "repo_dir", b.pathResolve(&.{b.root.joinString(b.graph.arena, "..") catch @panic("OOM")}));
     const runner = b.addExecutable(.{
@@ -177,6 +179,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "haus", .module = haus },
+                .{ .name = "c_api", .module = c_module },
                 .{ .name = "build_options", .module = runner_options.createModule() },
             },
         }),

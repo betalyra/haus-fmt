@@ -13,6 +13,15 @@
 ## JSON strings; an encoding error is `err 0 0 <code> <reason>`. `--write
 ## STYLE --stream` (the file is a stream, spec §11) prints the same: the
 ## stream writers put a comma after every value, a single one too.
+##
+## `runner --build FILE` (the fuzzer of values built in code, `main.ts
+## --build`) reads build instructions, a case a line (see `build`), builds
+## each value with the constructors `Value.num`, `text`, `bytes`, `arr`, `rec`
+## and `tag`, and prints `err <code>` if one refuses it, else `ok C H W`: the
+## canonical form (`Encode.canonical`, as hex), the hash (`Encode.hash`) and
+## the compact writer's text (`Encode.to_str`, as hex), each `!<code>` if it
+## fails; `na` for text that isn't UTF-8 (a lone surrogate), which a `Str`
+## can't hold.
 app [main!] {
 	haus: "../package/main.roc",
 	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.26.0/GddgvsGjiNXrHFW6au5i5dUDbTs8FinQdrgE2Gqmw53t.tar.zst",
@@ -28,6 +37,10 @@ import haus.Value
 
 main! : List(OsStr) => Try({}, _)
 main! = |args| {
+	match args.map(|a| OsStr.to_str_try(a) ?? "") {
+		["--build", file] => return build_file!(file)
+		_ => {}
+	}
 	(mode, dir, n) = match args.map(|a| OsStr.to_str_try(a) ?? "") {
 		["--stream", d, count] => (Stream, d, U64.from_str(count) ?? 0)
 		["--canonical", d, count] => (Canonical, d, U64.from_str(count) ?? 0)
@@ -41,9 +54,7 @@ main! = |args| {
 	}
 	var $i = 0
 	while $i < n {
-		path : Path
-		path = "${dir}/${pad($i)}.haus"
-		bytes = path.read_bytes!()?
+		bytes = Path.unix("${dir}/${pad($i)}.haus").read_bytes!()?
 		output = match mode {
 			Stream => line(streamed(bytes, $i))
 			Canonical => canonical_line(Value.parse_bytes(bytes))
@@ -129,6 +140,216 @@ streamed = |bytes, i| {
 		$values = $values.concat(completed)
 	}
 	Ok($values.concat(Streaming.finish($reader)?))
+}
+
+## `--build FILE`: a line printed for each line of the file.
+build_file! : Str => Try({}, _)
+build_file! = |file| {
+	bytes = Path.unix(file).read_bytes!()?
+	var $line = []
+	for b in bytes {
+		if b == '\n' {
+			if $line.len() > 0 {
+				Stdout.line!(build_line($line))?
+			}
+			$line = []
+		} else {
+			$line = $line.append(b)
+		}
+	}
+	Ok({})
+}
+
+## One case: build instructions in prefix order, separated by spaces. `n:HEX`
+## a number from the text of a literal, `s:HEX` a string, `b:HEX` a byte
+## string, `a:N` an array of the N values that follow, `r:N` a record of N
+## fields (`k:HEX` and a value each), `v:HEX:N` a variant and its N
+## arguments; text as hex of generalized UTF-8.
+build_line : List(U8) -> Str
+build_line = |instructions| {
+	tokens = words(instructions)
+	if tokens.any(non_str) {
+		return "na"
+	}
+	match build(tokens, 0) {
+		Ok((v, _)) => {
+			c = part(Encode.canonical(v), |s| to_hex(s.to_utf8()))
+			h = part(Encode.hash(v), |s| s)
+			w = part(Encode.to_str(v), |s| to_hex(s.to_utf8()))
+			"ok ${c} ${h} ${w}"
+		}
+		Err(Refused(code)) => "err ${code}"
+		Err(NotStr) => "na"
+		Err(Bad) => "crash bad instructions"
+	}
+}
+
+## Why a value wasn't built: a constructor's error code, text that isn't UTF-8, or a line that isn't instructions.
+BuildErr : [Refused(Str), NotStr, Bad]
+
+## The value whose instructions start at token `i`, and the token after them.
+build : List(List(U8)), U64 -> Try((Value, U64), BuildErr)
+build = |tokens, i| {
+	token = tokens.get(i) ?? []
+	kind = at(token, 0)
+	if kind == 'n' {
+		match Value.num(text(field(token, 1))?) {
+			Ok(v) => Ok((v, i + 1))
+			Err({ code, .. }) => Err(Refused(code))
+		}
+	} else if kind == 's' {
+		Ok((Value.text(text(field(token, 1))?), i + 1))
+	} else if kind == 'b' {
+		Ok((Value.bytes(unhex(field(token, 1))), i + 1))
+	} else if kind == 'a' {
+		(items, next) = build_all(tokens, i + 1, count(field(token, 1)))?
+		Ok((Value.arr(items), next))
+	} else if kind == 'v' {
+		name = text(field(token, 1))?
+		(args, next) = build_all(tokens, i + 1, count(field(token, 2)))?
+		match Value.tag(name, args) {
+			Ok(v) => Ok((v, next))
+			Err({ code, .. }) => Err(Refused(code))
+		}
+	} else if kind == 'r' {
+		n = count(field(token, 1))
+		var $fields = []
+		var $at = i + 1
+		var $k = 0
+		while $k < n {
+			key_token = tokens.get($at) ?? []
+			if at(key_token, 0) != 'k' {
+				return Err(Bad)
+			}
+			key = text(field(key_token, 1))?
+			(v, next) = build(tokens, $at + 1)?
+			$fields = $fields.append((key, v))
+			$at = next
+			$k = $k + 1
+		}
+		match Value.rec($fields) {
+			Ok(v) => Ok((v, $at))
+			Err({ code, .. }) => Err(Refused(code))
+		}
+	} else {
+		Err(Bad)
+	}
+}
+
+## The `n` values whose instructions start at token `start`, and the token after them.
+build_all : List(List(U8)), U64, U64 -> Try((List(Value), U64), BuildErr)
+build_all = |tokens, start, n| {
+	var $items = []
+	var $at = start
+	var $k = 0
+	while $k < n {
+		(v, next) = build(tokens, $at)?
+		$items = $items.append(v)
+		$at = next
+		$k = $k + 1
+	}
+	Ok(($items, $at))
+}
+
+## A writer's text shown by `show`, or `!<code>`.
+part : Try(Str, Encode.Error), (Str -> Str) -> Str
+part = |result, show| match result {
+	Ok(s) => show(s)
+	Err({ code, .. }) => "!${code}"
+}
+
+## The words of a line.
+words : List(U8) -> List(List(U8))
+words = |bytes| {
+	var $out = []
+	var $word = []
+	for b in bytes {
+		if b == ' ' {
+			if $word.len() > 0 {
+				$out = $out.append($word)
+			}
+			$word = []
+		} else {
+			$word = $word.append(b)
+		}
+	}
+	if $word.len() > 0 {
+		$out = $out.append($word)
+	}
+	$out
+}
+
+## Part `i` of a token, its parts separated by `:`.
+field : List(U8), U64 -> List(U8)
+field = |token, i| {
+	var $parts = []
+	var $cur = []
+	for b in token {
+		if b == ':' {
+			$parts = $parts.append($cur)
+			$cur = []
+		} else {
+			$cur = $cur.append(b)
+		}
+	}
+	$parts = $parts.append($cur)
+	$parts.get(i) ?? []
+}
+
+## Whether a token's text isn't UTF-8: a `Str` can't hold it.
+non_str : List(U8) -> Bool
+non_str = |token| {
+	kind = at(token, 0)
+	if kind == 'n' or kind == 's' or kind == 'k' or kind == 'v' {
+		match Str.from_utf8(unhex(field(token, 1))) {
+			Ok(_) => False
+			Err(_) => True
+		}
+	} else {
+		False
+	}
+}
+
+## The text of hex UTF-8.
+text : List(U8) -> Try(Str, BuildErr)
+text = |hex| match Str.from_utf8(unhex(hex)) {
+	Ok(s) => Ok(s)
+	Err(_) => Err(NotStr)
+}
+
+count : List(U8) -> U64
+count = |digits| U64.from_str(Str.from_utf8(digits) ?? "") ?? 0
+
+unhex : List(U8) -> List(U8)
+unhex = |hex| {
+	var $out = []
+	var $i = 0
+	while $i + 1 < hex.len() {
+		$out = $out.append(nibble(at(hex, $i)) * 16 + nibble(at(hex, $i + 1)))
+		$i = $i + 2
+	}
+	$out
+}
+
+nibble : U8 -> U8
+nibble = |c| if (c >= 'a') c - 'a' + 10 else c - '0'
+
+to_hex : List(U8) -> Str
+to_hex = |bytes| {
+	var $out = []
+	for b in bytes {
+		$out = $out.append(hex_char(b // 16)).append(hex_char(b % 16))
+	}
+	Str.from_utf8($out) ?? ""
+}
+
+hex_char : U8 -> U8
+hex_char = |d| if (d < 10) d + '0' else d - 10 + 'a'
+
+at : List(U8), U64 -> U8
+at = |s, i| match s.get(i) {
+	Ok(b) => b
+	Err(_) => 0
 }
 
 ## 7 → "00007"

@@ -8,6 +8,8 @@
 //   swift-runner --schema-check FILE  `HEX` (a schema file): `ok`, or `err <line> <column> <code> <reason>`
 //   swift-runner --json MODE FILE     the JSON mappings: write, read, haus-json-write,
 //                                     haus-json-read, import (fuzz/src/json-runners.ts)
+//   swift-runner --build FILE         values built in code (Api.swift)
+//   swift-runner --imports FILE       relative imports on file trees (Api.swift)
 //
 // Errors of a value are `err <place> <code> <reason>`: the place in the value
 // (`$.items[2].price`, `$` for an error in the text) and the code (spec §17;
@@ -31,6 +33,8 @@ func lineMode(_ args: ArraySlice<String>) -> (file: String, one: (String) -> Str
         return (flags[1], { line in typed(line, suites, roundtrip) })
     case "--json" where flags.count == 3:
         return (flags[2], jsonLine(flags[1]))
+    case "--build" where flags.count == 2: return (flags[1], buildLine)
+    case "--imports" where flags.count == 2: return (flags[1], importsLine)
     default: return nil
     }
 }

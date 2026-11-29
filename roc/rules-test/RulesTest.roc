@@ -75,12 +75,13 @@ check = |vector| match vector.view() {
 		if !looser.is_empty() and (tag != "Reject" or ty != "Money" or looser != ["Currency"]) {
 			return Err("no looser codecs ${Str.join_with(looser, ", ")} for a ${tag} of ${ty}")
 		}
+		# A Money is checked through its Currency's rule (packages.md §6), as generated code names it.
 		match ty {
-			"Money" => run(tag, value, output, HausFmtMoney.decode_money, HausFmtMoney.encode_money, Iso.decode, Iso.encode)
-			"Currency" => run(tag, value, output, HausFmtMoney.decode_currency, HausFmtMoney.encode_currency, IsoCurrency.decode, IsoCurrency.encode)
-			"LatLng" => run(tag, value, output, HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng, Wgs84.decode, Wgs84.encode)
-			"BBox" => run(tag, value, output, HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box, Wgs84BBox.decode, Wgs84BBox.encode)
-			"Uuid" => run(tag, value, output, HausFmtUuid.decode_uuid, HausFmtUuid.encode_uuid, Rfc9562.decode, Rfc9562.encode)
+			"Money" => run(tag, value, output, iso_rule, HausFmtMoney.decode_money, HausFmtMoney.encode_money, Iso.decode, Iso.encode)
+			"Currency" => run(tag, value, output, iso_rule, HausFmtMoney.decode_currency, HausFmtMoney.encode_currency, IsoCurrency.decode, IsoCurrency.encode)
+			"LatLng" => run(tag, value, output, { type: "@haus-fmt/geo@1#LatLng", rule: "wgs84" }, HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng, Wgs84.decode, Wgs84.encode)
+			"BBox" => run(tag, value, output, { type: "@haus-fmt/geo@1#BBox", rule: "wgs84" }, HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box, Wgs84BBox.decode, Wgs84BBox.encode)
+			"Uuid" => run(tag, value, output, { type: "@haus-fmt/uuid@1#Uuid", rule: "rfc9562" }, HausFmtUuid.decode_uuid, HausFmtUuid.encode_uuid, Rfc9562.decode, Rfc9562.encode)
 			_ => Err("no codec for ${ty}")
 		}
 	}
@@ -110,21 +111,26 @@ names = |fields, key| match fields.find_first(|(k, _)| k == key) {
 encoded_text : b, (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Str, Encode.Error)
 encoded_text = |x, encode| Encode.to_str(Encode.value(x, encode)?)
 
+## The rule of `Currency`, which also checks a `Money` (packages.md §6).
+iso_rule : { type : Str, rule : Str }
+iso_rule = { type: "@haus-fmt/money@1#Currency", rule: "iso" }
+
 ## Checks one vector with its type's decoder and encoder and its codec, as
-## generated code runs its package's codec, the package's rule (`Decode.rule`).
-run : Str, Str, Str, (Value -> Try(b, Decode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b -> Try(t, Str)), (t -> b) -> Try({}, Str)
-run = |tag, value, output, decode_base, encode_base, decode, encode| {
+## generated code runs its package's codec, the package's rule (`Decode.rule`),
+## whose rejection names the type id and the rule (`named`).
+run : Str, Str, Str, { type : Str, rule : Str }, (Value -> Try(b, Decode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b -> Try(t, Str)), (t -> b) -> Try({}, Str)
+run = |tag, value, output, named, decode_base, encode_base, decode, encode| {
 	# The one spelling of a text: decoded with the schema alone, encoded.
 	normal = |s| match Decode.one(s, decode_base) {
 		Ok(b) => encoded_text(b, encode_base).map_err(|e| "can't write it: ${Encode.message(e)}")
 		Err(_) => Err("the schema rejects ${s}")
 	}
-	coded = |s| Decode.one(s, |v| Decode.rule(v, decode_base, decode))
+	coded = |s| Decode.one(s, |v| Decode.rule(v, named.type, named.rule, decode_base, decode))
 	write = |x| encoded_text(encode(x), encode_base).map_err(|e| "can't write it: ${Encode.message(e)}")
 	# Every vector is valid under the schema: what the codec rejects, the rule rejects.
 	written = normal(value)?
 	match (tag, coded(value)) {
-		("Reject", Err(Decode(e))) if e.code == "rule-rejected" => Ok({})
+		("Reject", Err(Decode(e))) if e.code == "rule-rejected" and e.detail == Rule(named) => Ok({})
 		("Reject", Err(Decode(e))) => Err("rejected with ${e.code}: ${Decode.message(e)}")
 		("Reject", Ok(_)) => Err("accepted")
 		("Accept", Ok(x)) => {
@@ -169,7 +175,7 @@ expect Rfc9562.decode(Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")) == Ok("0190c
 
 # ── the iso rule's edge cases ──
 
-money = |s| Decode.one(s, |v| Decode.rule(v, HausFmtMoney.decode_money, Iso.decode))
+money = |s| Decode.one(s, |v| Decode.rule(v, iso_rule.type, iso_rule.rule, HausFmtMoney.decode_money, Iso.decode))
 
 money_text = |s| money(s).map_ok(|m| encoded_text(Iso.encode(m), HausFmtMoney.encode_money))
 
@@ -189,11 +195,11 @@ expect IsoCurrency.decode(Other("CHF", [Value.num("1") ?? Value.text("")])).is_e
 
 # ── the wgs84 rule's edge cases ──
 
-point = |s| Decode.one(s, |v| Decode.rule(v, HausFmtGeo.decode_lat_lng, Wgs84.decode))
+point = |s| Decode.one(s, |v| Decode.rule(v, "@haus-fmt/geo@1#LatLng", "wgs84", HausFmtGeo.decode_lat_lng, Wgs84.decode))
 
 point_text = |s| point(s).map_ok(|p| encoded_text(Wgs84.encode(p), HausFmtGeo.encode_lat_lng))
 
-box = |s| Decode.one(s, |v| Decode.rule(v, HausFmtGeo.decode_b_box, Wgs84BBox.decode))
+box = |s| Decode.one(s, |v| Decode.rule(v, "@haus-fmt/geo@1#BBox", "wgs84", HausFmtGeo.decode_b_box, Wgs84BBox.decode))
 
 # Checked on the decoded float: rounds to 90 (and 180), accepted, written as the float it is.
 expect point_text("LatLng(90.00000000000000001, 180.00000000000000001)") == Ok(Ok("LatLng(90, 180)"))
@@ -267,6 +273,22 @@ expect rejected_at("Money(3.10, EUR)", "Money(3.10, Eur)") == "$.trips[0].legs[1
 expect rejected_at("Tip(CHF)", "Tip(CHFR)") == "$.trips[0].legs[2][0]"
 expect rejected_at("LatLng(-0, 0)", "LatLng(-0, 181)") == "$.trips[0].stops[0]"
 expect rejected_at("LatLng(38.8, -9.2)", "LatLng(NaN, -9.2)") == "$.trips[0].legs[1].to"
+# Each rejection names the type id and the rule (packages.md §6), as fields
+# of the error and in its JSON form.
+rejected_by = |from, to| match Decode.one(RulesTest.travel.replace_first(from, to), Travel.decode_travel) {
+	Err(Decode(e)) => Ok(e.detail)
+	_ => Err({})
+}
+expect rejected_by("Money(3.10, EUR)", "Money(3.10, Eur)") == Ok(Rule({ type: "@haus-fmt/money@1#Currency", rule: "iso" }))
+expect rejected_by("Money(100.00, USD)", "Money(100.00, Usd)") == Ok(Rule({ type: "@haus-fmt/money@1#Currency", rule: "iso" }))
+expect rejected_by("LatLng(-0, 0)", "LatLng(-0, 181)") == Ok(Rule({ type: "@haus-fmt/geo@1#LatLng", rule: "wgs84" }))
+expect rejected_by("BBox(LatLng(0, 170), LatLng(10, -170))", "BBox(LatLng(10, 170), LatLng(0, -170))") == Ok(Rule({ type: "@haus-fmt/geo@1#BBox", rule: "wgs84" }))
+expect {
+	match Decode.one(RulesTest.travel.replace_first("Tip(CHF)", "Tip(CHFR)"), Travel.decode_travel) {
+		Err(Decode(e)) => Decode.error_json(e).contains("\"path\":\"$.trips[0].legs[2][0]\",\"type\":\"@haus-fmt/money@1#Currency\",\"rule\":\"iso\",")
+		_ => False
+	}
+}
 expect rejected_at("LatLng(10, -170)", "LatLng(-10, -170)") == "$.trips[0].area"
 expect rejected_at("LatLng(10, -170)", "LatLng(91, -170)") == "$.trips[0].area[1]"
 expect rejected_at("Money(100.00, USD)", "Money(100.00, US)") == "$.budget[1]"

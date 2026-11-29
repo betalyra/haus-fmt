@@ -21,7 +21,7 @@ Shop := [].{
 	read_value_shop : Value -> Try(Shop_, Decode.Error)
 	read_value_shop = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ orders: Decode.field(fs, "orders", |x1| Decode.list(x1, ShopHausTestOrders.read_value_order))?, customer: Decode.field(fs, "customer", HausTestOrders.read_value_customer)?, price: Decode.field(fs, "price", |x2| Decode.codec(x2, HausTestMoney.read_value_money, Cents.decode))?, rate: Decode.field(fs, "rate", HausTestMoney.read_value_rate)? })
+		Ok({ orders: Decode.field(fs, "orders", |x1| Decode.list(x1, ShopHausTestOrders.read_value_order))?, customer: Decode.field(fs, "customer", HausTestOrders.read_value_customer)?, price: Decode.field(fs, "price", |x2| Decode.codec(x2, "@haus-test/money@1#Money", HausTestMoney.read_value_money, Cents.decode))?, rate: Decode.field(fs, "rate", HausTestMoney.read_value_rate)? })
 	}
 
 	encode_shop : Shop_, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
@@ -33,7 +33,7 @@ Shop := [].{
 	read_json_shop : JsonValue -> Try(Shop_, Decode.Error)
 	read_json_shop = |j| {
 		fs = FromJson.object(j, "Shop")?
-		Ok({ orders: FromJson.field(fs, "orders", |y1| FromJson.list(y1, ShopHausTestOrders.read_json_order))?, customer: FromJson.field(fs, "customer", HausTestOrders.read_json_customer)?, price: FromJson.field(fs, "price", |y2| FromJson.codec(y2, HausTestMoney.read_json_money, Cents.decode))?, rate: FromJson.field(fs, "rate", HausTestMoney.read_json_rate)? })
+		Ok({ orders: FromJson.field(fs, "orders", |y1| FromJson.list(y1, ShopHausTestOrders.read_json_order))?, customer: FromJson.field(fs, "customer", HausTestOrders.read_json_customer)?, price: FromJson.field(fs, "price", |y2| FromJson.codec(y2, "@haus-test/money@1#Money", HausTestMoney.read_json_money, Cents.decode))?, rate: FromJson.field(fs, "rate", HausTestMoney.read_json_rate)? })
 	}
 
 	to_json_shop : Shop_, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)

@@ -100,7 +100,7 @@ FromJson := [].{
 	## `Bytes`: base64 with padding (RFC 4648 §4), canonical only.
 	bytes : JsonValue -> Try(List(U8), Decode.Error)
 	bytes = |j| match j {
-		String(s) => JsonValue.from_base64(s).map_err(|_| { code: ErrorCode.invalid_base64, reason: "not base64 with padding (Bytes)", path: "" })
+		String(s) => JsonValue.from_base64(s).map_err(|_| { code: ErrorCode.invalid_base64, reason: "not base64 with padding (Bytes)", path: "", detail: None })
 		_ => expected("a base64 string (Bytes)", j)
 	}
 
@@ -141,7 +141,7 @@ FromJson := [].{
 	int : JsonValue -> Try(Int, Decode.Error)
 	int = |j| {
 		v = built(Value.num(integer(j, "Int")?))?
-		_ = Encode.to_str(v).map_err(|e| { code: e.code, reason: e.reason, path: "" })?
+		_ = Encode.to_str(v).map_err(|e| { code: e.code, reason: e.reason, path: "", detail: None })?
 		Decode.int(v)
 	}
 
@@ -160,7 +160,7 @@ FromJson := [].{
 	decimal = |j| match j {
 		String(s) if JsonValue.is_number(s) => {
 			v = built(Value.num(s))?
-			_ = Encode.to_str(v).map_err(|e| { code: e.code, reason: e.reason, path: "" })?
+			_ = Encode.to_str(v).map_err(|e| { code: e.code, reason: e.reason, path: "", detail: None })?
 			Decode.decimal(v)
 		}
 		String(_) => Decode.fail(ErrorCode.invalid_number, "expected a number in a string (Decimal)")
@@ -171,7 +171,7 @@ FromJson := [].{
 	time : Str -> (JsonValue -> Try(Str, Decode.Error))
 	time = |name| |j| match j {
 		String(s) => {
-			Time.check(name, s).map_err(|reason| { code: ErrorCode.invalid_time, reason, path: "" })?
+			Time.check(name, s).map_err(|reason| { code: ErrorCode.invalid_time, reason, path: "", detail: None })?
 			Ok(s)
 		}
 		_ => expected("a string (${name})", j)
@@ -199,36 +199,39 @@ FromJson := [].{
 		Err(_) => Decode.fail(ErrorCode.invalid_secret, "not a valid ${what} (the value is hidden)")
 	}
 
-	## A type with a codec: its base reader first, then the codec (spec §13.4).
-	codec : JsonValue, (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
-	codec = |j, base, decode| match base(j) {
-		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.type_mismatch, reason, path: "" })
+	## A type with a codec, set for the type id `type`: its base reader
+	## first, then the codec (spec §13.4). A value the codec rejects is
+	## `codec-rejected`, with `Codec({ type })` (as `Decode.codec`).
+	codec : JsonValue, Str, (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
+	codec = |j, type, base, decode| match base(j) {
+		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.codec_rejected, reason, path: "", detail: Codec({ type: type }) })
 		Err(e) => Err(e)
 	}
 
 	## A type with a codec whose parts have codecs of their own: `check`
 	## runs the parts' codecs first, each at its own place in the JSON, then
 	## the base reader and the codec run (spec §13.4, as `Decode.codec_inside`).
-	codec_inside : JsonValue, (JsonValue -> Try({}, Decode.Error)), (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
-	codec_inside = |j, check, base, decode| {
+	codec_inside : JsonValue, Str, (JsonValue -> Try({}, Decode.Error)), (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
+	codec_inside = |j, type, check, base, decode| {
 		check(j)?
-		codec(j, base, decode)
+		codec(j, type, base, decode)
 	}
 
 	## A type with a package's rule, checked by the codec its Roc package
 	## ships: its base reader first, then the codec. A value the codec
-	## rejects is `rule-rejected` (packages.md §6, as `Decode.rule`).
-	rule : JsonValue, (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
-	rule = |j, base, decode| match base(j) {
-		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.rule_rejected, reason, path: "" })
+	## rejects is `rule-rejected`, with `Rule({ type, rule: name })`
+	## (packages.md §6, as `Decode.rule`).
+	rule : JsonValue, Str, Str, (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
+	rule = |j, type, name, base, decode| match base(j) {
+		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.rule_rejected, reason, path: "", detail: Rule({ type, rule: name }) })
 		Err(e) => Err(e)
 	}
 
 	## `rule` for a type whose parts have codecs of their own (as `codec_inside`).
-	rule_inside : JsonValue, (JsonValue -> Try({}, Decode.Error)), (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
-	rule_inside = |j, check, base, decode| {
+	rule_inside : JsonValue, Str, Str, (JsonValue -> Try({}, Decode.Error)), (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
+	rule_inside = |j, type, name, check, base, decode| {
 		check(j)?
-		rule(j, base, decode)
+		rule(j, type, name, base, decode)
 	}
 
 	# The checks of a codec's type for the codecs of its parts, as
@@ -526,12 +529,12 @@ FromJson := [].{
 ## `within_limits`, with at most `max_nodes` values in `json`.
 read_within : JsonValue, (JsonValue -> Try(a, Decode.Error)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), Value.Limits, U64 -> Try(a, Decode.Error)
 read_within = |json, reader, encode, limits, max_nodes| {
-	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "" })?
+	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "", detail: None })?
 	nests_within(json, 4 * limits.max_depth + 1, max_nodes)?
 	x = reader(json)?
 	match encode(x, Encode.top_with(limits)) {
 		Ok(_) => Ok(x)
-		Err(e) => Err({ ..e, path: "" })
+		Err(e) => Err(Decode.error(e.code, e.reason))
 	}
 }
 
@@ -598,7 +601,7 @@ item = |j, i| match j {
 
 ## A value a constructor built, or why it didn't, at the current place.
 built : Try(Value, Value.ValueError) -> Try(Value, Decode.Error)
-built = |result| result.map_err(|e| { code: e.code, reason: e.reason, path: "" })
+built = |result| result.map_err(|e| { code: e.code, reason: e.reason, path: "", detail: None })
 
 ## Prefix the path of an error coming out of a nested reader.
 at : Try(a, Decode.Error), Str -> Try(a, Decode.Error)
@@ -794,6 +797,14 @@ code_of_lines = |text, reader| match FromJson.lines(text, reader) {
 	Err(Syntax(e)) => "${e.code} at line ${e.line.to_str()}"
 }
 
+# The whole error of reading `text`, if any.
+read : Str, (JsonValue -> Try(a, Decode.Error)) -> Try({}, Decode.Error)
+read = |text, reader| match FromJson.one(text, reader) {
+	Ok(_) => Ok({})
+	Err(Decode(e)) => Err(e)
+	Err(Syntax(e)) => Err(Decode.error(e.code, e.reason))
+}
+
 # Error codes (spec §17) of schema-based JSON.
 code_of : Str, (JsonValue -> Try(a, Decode.Error)) -> Str
 code_of = |text, reader| match FromJson.one(text, reader) {
@@ -827,12 +838,23 @@ expect code_of("{\"_tag\": \"some\", \"value\": 1}", |j| FromJson.maybe(j, True,
 expect ["5", "null", "{}", "[]", "[1]", "[1, 2, 3]"].map(|vs| code_of("{\"_tag\": \"Point\", \"values\": ${vs}}", |j| FromJson.args(FromJson.variant(j, "Shape")?.1, 2))) == ["wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $"]
 expect code_of("1", |_| FromJson.no_json_form("Odd", "_args")) == "no-json-form at $" and FromJson.within_depth(Null, |_| Ok(nest(257)), Encode.any).map_ok(|_| {}).map_err(|e| e.code) == Err("nesting-too-deep")
 # A package's rule is not a codec (packages.md §6): its rejection is `rule-rejected`.
-expect code_of("1", |j| FromJson.rule(j, FromJson.i32, |_| Err("no"))) == "rule-rejected at $" and code_of("\"1\"", |j| FromJson.rule(j, FromJson.i32, |_| Err("no"))) == "type-mismatch at $"
+expect code_of("1", |j| FromJson.rule(j, "@acme/ids@1#Id", "ulid", FromJson.i32, |_| Err("no"))) == "rule-rejected at $" and code_of("\"1\"", |j| FromJson.rule(j, "@acme/ids@1#Id", "ulid", FromJson.i32, |_| Err("no"))) == "type-mismatch at $"
+# An application's codec's rejection is `codec-rejected` (spec §13.4), never `type-mismatch`; each carries its type id (and a rule's its name).
+expect code_of("1", |j| FromJson.codec(j, "@acme/ids@1#Id", FromJson.i32, |_| Err("no"))) == "codec-rejected at $" and code_of("\"1\"", |j| FromJson.codec(j, "@acme/ids@1#Id", FromJson.i32, |_| Err("no"))) == "type-mismatch at $"
+expect {
+	read("[1]", |j| FromJson.list(j, |x| FromJson.codec(x, "@acme/ids@1#Id", FromJson.i32, |_| Err("too small"))))
+		== Err({ code: "codec-rejected", reason: "too small", path: "[0]", detail: Codec({ type: "@acme/ids@1#Id" }) })
+		and read("1", |j| FromJson.rule_inside(j, "@haus-fmt/money@1#Currency", "iso", |_| Ok({}), FromJson.i32, |_| Err("not ISO 4217")))
+			== Err({ code: "rule-rejected", reason: "not ISO 4217", path: "", detail: Rule({ type: "@haus-fmt/money@1#Currency", rule: "iso" }) })
+		and read("1", |j| FromJson.secret(j, "Secret Id", |x| FromJson.codec(x, "@acme/ids@1#Id", FromJson.i32, |_| Err("no"))))
+			== Err({ code: "invalid-secret", reason: "not a valid Secret Id (the value is hidden)", path: "", detail: None })
+}
 # Codecs run from the inside out (spec §13.4): a part's codec, checked first,
 # rejects at its own place in the JSON.
 expect {
 	currency = |c| FromJson.codec(
 		c,
+		"@haus-fmt/money@1#Currency",
 		FromJson.any_tag,
 		|t| match t {
 			Bare("EUR") => Ok({})
@@ -842,6 +864,7 @@ expect {
 	check = |j| FromJson.check_cases(j, [("Money", Args([|_| Ok({}), currency]))])
 	money = |j| FromJson.codec_inside(
 		j,
+		"@haus-fmt/money@1#Money",
 		check,
 		FromJson.any_tag,
 		|t| match t {
@@ -850,7 +873,7 @@ expect {
 		},
 	)
 	m = |c| "{\"_tag\": \"Money\", \"values\": [\"1\", {\"_tag\": \"${c}\"}]}"
-	code_of("[${m("EUR")}, ${m("Eur")}]", |j| FromJson.list(j, money)) == "type-mismatch at $[1].values[1]" and code_of("[${m("EUR")}]", |j| FromJson.list(j, money)) == "ok"
+	code_of("[${m("EUR")}, ${m("Eur")}]", |j| FromJson.list(j, money)) == "codec-rejected at $[1].values[1]" and code_of("[${m("EUR")}]", |j| FromJson.list(j, money)) == "ok"
 }
 expect {
 	fails = |_| Decode.fail("type-mismatch", "no")
@@ -891,7 +914,7 @@ expect {
 		$j = Array([$j])
 		$i = $i + 1
 	}
-	FromJson.within_depth($j, |x| FromJson.list(x, |_| Ok({})), |_, e| Encode.made(num("0"), e)).map_ok(|_| {}) == Err({ code: "nesting-too-deep", reason: "JSON nested deeper than 1025 levels", path: "" })
+	FromJson.within_depth($j, |x| FromJson.list(x, |_| Ok({})), |_, e| Encode.made(num("0"), e)).map_ok(|_| {}) == Err({ code: "nesting-too-deep", reason: "JSON nested deeper than 1025 levels", path: "", detail: None })
 }
 
 ## `n` nested `{"_tag": "Some", "value": …}` around `{"_tag": "None"}`.
@@ -931,7 +954,7 @@ values_in = |j| FromJson.list(j, values_in).map_ok(|counts| counts.fold(1, |a, b
 encode_count : U64, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 encode_count = |n, e| Encode.list(List.repeat(n, 0), e, |_, e1| Encode.list([], e1, |_, e2| Encode.number("0", e2)))
 
-expect read_within(shared_json(40), values_in, encode_count, Value.default_limits, 100_000).map_ok(|_| {}) == Err({ code: "too-many-nodes", reason: "JSON value has more than 100000 nodes", path: "" })
+expect read_within(shared_json(40), values_in, encode_count, Value.default_limits, 100_000).map_ok(|_| {}) == Err({ code: "too-many-nodes", reason: "JSON value has more than 100000 nodes", path: "", detail: None })
 # A shared part counts each time it is reached: 2^4 − 1 for three levels, at the limit and one under, read as the tree it stands for.
 expect {
 	tree = JsonValue.parse("[[[[],[]],[[],[]]],[[[],[]],[[],[]]]]") ?? Null

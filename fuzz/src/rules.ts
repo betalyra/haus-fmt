@@ -469,11 +469,16 @@ function generate(r: Rng, p: Rule): Case {
 
 // ── running ──────────────────────────────────────────────────
 
-/** `ok` with the canonical form of what the codec writes, `err` at a place with a code (`-` for none), or a crash. */
+/**
+ * `ok` with the canonical form of what the codec writes, `err` at a place
+ * with a code (`-` for none), a crash, or `na` from a runner whose binding
+ * has no codecs for the rule (not compared).
+ */
 type Outcome =
   | { readonly kind: "ok"; readonly text: string }
   | { readonly kind: "err"; readonly place: string; readonly code: string; readonly reason: string }
   | { readonly kind: "crash"; readonly reason: string }
+  | { readonly kind: "na" }
 
 function parseOutcome(line: string): Outcome {
   if (line.startsWith("ok ")) return { kind: "ok", text: line.slice(3) }
@@ -483,7 +488,7 @@ function parseOutcome(line: string): Outcome {
 }
 
 const show = (o: Outcome) =>
-  o.kind === "ok" ? `ok ${o.text}` : o.kind === "err" ? `err ${o.place} ${o.code} ${o.reason}`.slice(0, 300) : o.reason
+  o.kind === "ok" ? `ok ${o.text}` : o.kind === "err" ? `err ${o.place} ${o.code} ${o.reason}`.slice(0, 300) : o.kind === "na" ? "na (no codecs for this rule)" : o.reason
 
 interface Runner {
   readonly name: string
@@ -496,9 +501,11 @@ const writeCases = (file: string, cases: readonly Case[]) => writeFileSync(file,
 /**
  * A runner that is a separate program: `program [...args(rule)] FILE`.
  * When it crashes, the cases are split in halves until the ones that crash it are found.
+ * `only`: the rules (short names) its binding has codecs for; the others are `na`.
  */
-function external(name: string, program: string, args: (p: Rule) => readonly string[] = () => []): Runner {
+function external(name: string, program: string, args: (p: Rule) => readonly string[] = () => [], only?: readonly string[]): Runner {
   const run = (p: Rule, file: string, cases: readonly Case[]): Outcome[] => {
+    if (only !== undefined && !only.includes(p.short)) return cases.map(() => ({ kind: "na" }))
     const part = `${file}.${name}`
     writeCases(part, cases)
     const r = runProgram(name, program, [...args(p), part], timeoutFor(cases.length))
@@ -618,6 +625,8 @@ const allRunners: Runner[] = [
   external("python", join(root, "python/.venv/bin/python"), () => [join(root, "python/fuzz/rule_runner.py")]),
   external("go", join(root, "fuzz/.build/go-runner"), () => ["--rule"]),
   external("jvm", join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), () => ["--rule"]),
+  // Zig's codecs: `codecs.money.iso` and `codecs.geo.wgs84`; it has none for @haus-fmt/uuid.
+  external("zig", join(root, "zig/zig-out/bin/zig-runner"), () => ["--rule"], ["iso", "wgs84"]),
 ]
 const wanted = args.runners?.split(",")
 const runners = allRunners.filter((r) => r.name === "lean" || !wanted || wanted.includes(r.name))
@@ -644,6 +653,7 @@ const byRule = (o: Outcome) => o.kind === "err" && o.code === "rule-rejected" &&
  * not compared.
  */
 function problem(lean: Outcome, o: Outcome): string | undefined {
+  if (o.kind === "na" || lean.kind === "na") return undefined
   if (lean.kind === "crash") return "lean crashed"
   if (o.kind === "crash") return "crash"
   if (lean.kind === "ok") return o.kind === "ok" ? (o.text === lean.text ? undefined : "writes another value") : "rejects"

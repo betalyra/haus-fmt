@@ -557,7 +557,8 @@ interface Writer {
  */
 let WRITERS: readonly Writer[] = [
   { name: "rust", program: RUST, args: (s) => (s === "pretty" ? undefined : ["--write", s]), stream: true },
-  { name: "roc", program: ROC, args: (s) => (s === "pretty" ? undefined : ["--write", s]) },
+  // Its stream writers put a comma after every value already: `--stream` changes nothing, and `"stream"` stays the key.
+  { name: "roc", program: ROC, args: (s) => (s === "pretty" ? undefined : ["--write", s]), stream: true },
   { name: "go", program: GO, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
   { name: "swift", program: SWIFT, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
   { name: "jvm", program: JVM, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },

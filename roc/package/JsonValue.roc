@@ -798,7 +798,7 @@ imported = |json, depth, limits| match json {
 ## A value a constructor built, or why it didn't (a `JsonValue` built in
 ## code may hold what is no haus value), at the current place.
 built : Try(Value, Value.ValueError) -> Try(Value, Decode.Error)
-built = |result| result.map_err(|e| { code: e.code, reason: e.reason, path: "" })
+built = |result| result.map_err(|e| Decode.error(e.code, e.reason))
 
 ## A member name as a record key: within the string limit (spec §7).
 key : Str, Value.Limits -> Try({}, Decode.Error)
@@ -890,7 +890,7 @@ described_number = |json, limits| match json {
 		match v.view() {
 			Num(normalized) if normalized == n => {
 				# A literal beyond the limits has the limit's code.
-				_ = Encode.to_str_with(v, limits).map_err(|e| { code: e.code, reason: e.reason, path: "" })?
+				_ = Encode.to_str_with(v, limits).map_err(|e| Decode.error(e.code, e.reason))?
 				Ok(v)
 			}
 			_ => Decode.fail(ErrorCode.haus_json_number, "${quote_str(n)} is not a normalized number literal")

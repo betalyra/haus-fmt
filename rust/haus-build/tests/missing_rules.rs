@@ -101,4 +101,7 @@ fn roc_runs_a_packages_rule_apart_from_an_applications_codec() {
     };
     assert_eq!(runs("IsoCurrency"), ["Decode.rule", "FromJson.rule"], "{code}");
     assert_eq!(runs("GeoJson"), ["Decode.codec", "FromJson.codec"], "{code}");
+    // Each rejection names the type id, a rule's also the rule (packages.md §6).
+    assert!(code.contains("Decode.rule(x1, \"@haus-fmt/money@1#Currency\", \"iso\", "), "{code}");
+    assert!(code.contains("FromJson.codec(y2, \"@haus-fmt/geo@1#LatLng\", "), "{code}");
 }
