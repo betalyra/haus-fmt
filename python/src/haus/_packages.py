@@ -17,7 +17,7 @@ from types import MappingProxyType
 from typing import Final, Literal
 
 from ._decode import Rule, Rules
-from ._errors import HausError
+from ._errors import HausError, MissingRule
 from ._parser import Parser
 from ._resolve import (
     EXTENSION,
@@ -209,10 +209,15 @@ class Sources:
     def make(schema: str, files: Mapping[str, str] | None = None, *, id: str | None = None) -> Sources:
         """Sources from texts you already have: the entry schema, and the files it imports relatively, by path
         (`"common.schema.haus"`, `"lib/address.schema.haus"`), from the entry file's directory, which is the
-        build's root: an import above it is `import-outside-root`."""
+        build's root: an import above it is `import-outside-root`. Without `files`, the schema imports no files:
+        a relative import is `import-unavailable`."""
         texts = dict(files or {})
 
         def read(module: str, from_key: str | None) -> ResolvedModule:
+            if files is None:
+                raise ModuleError(
+                    "import-unavailable", "a schema read from text imports no files (load it from its file)"
+                )
             base = posixpath.dirname(from_key) if from_key else ""
             path = posixpath.normpath(posixpath.join(base, module + EXTENSION))
             if path.startswith("../") or path == "..":
@@ -417,8 +422,12 @@ def _rules_field(p: Package) -> dict[str, str]:
     types: Mapping[str, tuple[int, bool]] = found.types if found is not None else {}
     out: dict[str, str] = {}
     for type_name, rule in raw.fields.items():
-        if not isinstance(rule, String) or _RULE_NAME.fullmatch(rule.value) is None:
+        if not isinstance(rule, String):
             raise broken(f"gives {escape(type_name)} no rule name of the form [a-z][a-z0-9-]*")
+        if _RULE_NAME.fullmatch(rule.value) is None:
+            raise broken(
+                f"gives {escape(type_name)} {quote(rule.value)}, which is no rule name of the form [a-z][a-z0-9-]*"
+            )
         match types.get(type_name):
             case None:
                 raise broken(f"names {escape(type_name)}, which its schema doesn't define")
@@ -482,7 +491,7 @@ def rules_of(file: SchemaFile, resolver: Resolver) -> Rules:
         if unknown := sorted(set(p.rules) - set(fields[name])):
             raise ValueError(f"{name}: its manifest gives {', '.join(unknown)} no rule, so there is no rule to supply")
     out: dict[str, tuple[str, Rule]] = {}
-    missing: list[str] = []
+    missing: list[MissingRule] = []
     for type_id in sorted(reached(file)):
         name, _, type_name = type_id.partition("#")
         package = name.rpartition("@")[0]
@@ -492,12 +501,18 @@ def rules_of(file: SchemaFile, resolver: Resolver) -> Rules:
             continue
         impl = taken.rules.get(type_name) or OFFICIAL_RULES.get(package, {}).get(type_name)
         if impl is None:
-            missing.append(
-                f"{type_id} has the rule {rule}, and this program has no implementation of it: add the package's"
-                " rule (with_rule), or take the package shape-only (shape_only)"
-            )
+            missing.append(MissingRule(type_id, rule))
             continue
         out[type_id] = (rule, impl)
     if missing:
-        raise _error("missing-rule", "; ".join(missing))
+        e = _error(
+            "missing-rule",
+            "; ".join(
+                f"{m.type} has the rule {m.rule}, and this program has no implementation of it: add the package's"
+                " rule (with_rule), or take the package shape-only (shape_only)"
+                for m in missing
+            ),
+        )
+        e.missing = tuple(missing)
+        raise e
     return MappingProxyType(out)

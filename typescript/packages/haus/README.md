@@ -183,7 +183,10 @@ A package's manifest may give some of its types a rule
 on by default: each is checked on every value of its type that is decoded
 (`rule-rejected`) or encoded (`cannot-encode`), on the value the schema
 decoded, before any codec. A rule of a type the schema reaches needs an
-implementation, else compiling fails with `missing-rule`:
+implementation, else compiling fails with `missing-rule`, a
+`HausPackageError` that lists every type lacking its rule in `missing`
+(`[{ type: "@acme/ids@1#Id", rule: "ulid" }]`, sorted by type id; also a
+JSON member):
 
 ```ts
 import { money } from "@haus-fmt/haus/money"

@@ -576,3 +576,22 @@ def test_load_schema_with_files_and_packages(tmp_path: Path) -> None:
     package = haus.read_package(money)
     with pytest.raises(HausSchemaFileError, match="wants major version 2"):
         haus.compile(Sources.make("import @acme/money@2 (Money)").with_package(package))
+
+
+@pytest.mark.parametrize("module", ["./common", "../x/y"])
+def test_a_schema_from_text_imports_no_files(module: str) -> None:
+    """A schema compiled from text alone, with no files given, has no way to find a file: import-unavailable.
+    Given files, a file not among them is import-not-found, one above the root import-outside-root."""
+    text = f"import {module} (A9)\ntype A = A9"
+    compiles: list[Callable[[str], object]] = [compile_schema, haus.compile, lambda t: haus.compile(Sources.make(t))]
+    for compile_text in compiles:
+        with pytest.raises(HausSchemaFileError) as info:
+            compile_text(text)
+        assert info.value.code == "import-unavailable" and "imports no files" in str(info.value)
+    with pytest.raises(HausSchemaFileError) as info:
+        haus.compile(Sources.make(text, {}))
+    assert info.value.code == ("import-not-found" if module == "./common" else "import-outside-root")
+    # A package nothing gives is still import-not-found.
+    with pytest.raises(HausSchemaFileError) as info:
+        compile_schema("import @acme/nope@1 (A9)\ntype A = A9")
+    assert info.value.code == "import-not-found"

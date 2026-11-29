@@ -69,7 +69,7 @@ acme, _ := schema.ReadPackage("vendor/acme-ids")
 s, err := schema.Compile(sources, schema.WithPackage(acme.ShapeOnly()))   // its rules not checked
 ```
 
-A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs an implementation of it in your program, or compiling fails with [`missing-rule`](/docs/errors#missing-rule): supply it with `acme.WithRule("Id", ulid)` (a `func(haus.Value) error`), or take the package with `ShapeOnly()`. A rule sees the value the schema decoded, before any codec, the same in a check as when decoding; a rejection is `rule-rejected` at the type's place, the error's `Type` and `Rule` name the type's id and the rule (`@haus-fmt/money@1#Currency`, `iso`), and its message is the rule's reason. When encoding it is `cannot-encode`, inside a `Secret` `invalid-secret`.
+A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs an implementation of it in your program, or compiling fails with [`missing-rule`](/docs/errors#missing-rule): supply it with `acme.WithRule("Id", ulid)` (a `func(haus.Value) error`), or take the package with `ShapeOnly()`. The error lists every type that lacks its rule in `Missing` (a `[]haus.MissingRule`, each `Type` and `Rule`, sorted by type id; `missing` in its JSON form). A rule sees the value the schema decoded, before any codec, the same in a check as when decoding; a rejection is `rule-rejected` at the type's place, the error's `Type` and `Rule` name the type's id and the rule (`@haus-fmt/money@1#Currency`, `iso`), and its message is the rule's reason. When encoding it is `cannot-encode`, inside a `Secret` `invalid-secret`.
 
 A codec chooses the host type of a named type, by its id:
 

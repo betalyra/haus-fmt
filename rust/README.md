@@ -58,7 +58,9 @@ the others with the same error, at the same place. The program supplies the impl
 schema reaches (`Package::with_rule::<R>()`, `R: haus::Rule`; the official
 crates export theirs, `haus_money::rules::Iso`), or takes the package
 shape-only (`Package::shape_only`); otherwise compiling fails with
-`missing-rule`, naming the type and its rule. `Schema::load` (the files and
+`missing-rule`, one error for every type that lacks its rule:
+`Error::missing()` lists them (`MissingRule { type_id, rule }`, sorted by
+type id; the member `missing` of its JSON form). `Schema::load` (the files and
 packages read and compiled in one step, with a `Locator`) stays for tools.
 
 `decode` gives a `haus_schema::Decoded`: the decoded value, in which every

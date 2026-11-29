@@ -5,6 +5,7 @@ a message (`reason`), a hint, and a JSON form for tools and agents (`to_json`).
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from ._error_codes import ERROR_CODES, ErrorCode
 from ._scan import BARE_KEY, quote
@@ -49,6 +50,17 @@ def error_docs(code: ErrorCode) -> str:
     return f"{DOCS}#{code}"
 
 
+@dataclass(frozen=True, slots=True)
+class MissingRule:
+    """A type the schema reaches whose package's rule the program has no implementation of, an entry of a
+    `missing-rule` error's `missing` (packages.md §7): the type's id and the rule's name."""
+
+    type: str
+    """The type's id: `@acme/ids@1#Id`."""
+    rule: str
+    """The rule's name, as the package's manifest gives it: `ulid`."""
+
+
 class HausError(ValueError):
     """Every error haus reports (spec §17): a stable `code`, a `reason`, a `hint` and `to_json()`.
 
@@ -69,6 +81,9 @@ class HausError(ValueError):
     `__cause__`, which is no member of `to_json()`."""
     rule: str | None = None
     """The name of the package's rule that rejected the value (`iso`), in `rule-rejected`."""
+    missing: tuple[MissingRule, ...] = ()
+    """Every type the schema reaches whose package's rule the program has no implementation of, sorted by type
+    id, in `missing-rule`; empty in every other error."""
 
     def __init__(
         self,
@@ -98,7 +113,7 @@ class HausError(ValueError):
 
     def to_json(self) -> dict[str, object]:
         """The JSON form of spec §17: `{ code, message, line?, column?, path?, expected?, found?, type?, rule?,
-        hint, docs }`.
+        missing?, hint, docs }`.
 
         Members that don't apply are left out. `json.dumps(e.to_json())` gives the text.
         """
@@ -111,6 +126,8 @@ class HausError(ValueError):
             out["type"] = self.type
         if self.rule is not None:
             out["rule"] = self.rule
+        if self.missing:
+            out["missing"] = [{"type": m.type, "rule": m.rule} for m in self.missing]
         out["hint"] = self.hint
         out["docs"] = self.docs
         return out

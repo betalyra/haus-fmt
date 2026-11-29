@@ -10,7 +10,7 @@ import pytest
 
 import haus
 from haus import Codec, Package, Sources, Variant
-from haus.schema import HausDecodeError, HausEncodeError, HausSchemaFileError, Secret, Tagged, Unknown
+from haus.schema import HausDecodeError, HausEncodeError, HausSchemaFileError, MissingRule, Secret, Tagged, Unknown
 
 ACME_MANIFEST = '{ name: "@acme/ids", version: "1.0.0", rules: { "Id": "ulid" } }'
 ACME_SCHEMA = "type Id = closed < Id String >\ntype Other = Int\n"
@@ -97,6 +97,9 @@ def test_missing_rule_shape_only_and_with_rule() -> None:
     e = error(lambda: haus.compile(sources.with_package(ACME)))
     assert e.code == "missing-rule" and (e.line, e.column) == (1, 1)
     assert "@acme/ids@1#Id has the rule ulid" in str(e) and "with_rule" in str(e) and "shape_only" in str(e)
+    assert e.missing == (MissingRule("@acme/ids@1#Id", "ulid"),)
+    assert e.to_json()["missing"] == [{"type": "@acme/ids@1#Id", "rule": "ulid"}]
+    assert "missing" not in error(lambda: haus.compile(Sources.make("type T = Nope"))).to_json()
     loose = haus.compile(sources.with_package(ACME.shape_only()))
     assert loose.decode("Order", '{ id: Id("x") }') == {"id": Tagged("Id", ("x",))}
     strict = haus.compile(sources.with_package(ACME.with_rule("Id", ulid)))

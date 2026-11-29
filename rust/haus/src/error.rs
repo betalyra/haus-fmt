@@ -119,6 +119,17 @@ impl<'a> Rejection<'a> {
     }
 }
 
+/// A type the program lacks a rule for, in a `missing-rule` error
+/// (packages.md §7): `haus_schema::Error::missing` lists them, sorted by type
+/// id, and its JSON form has them as the member `missing`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MissingRule {
+    /// The type's id: `@acme/ids@1#Id` (the member `type`).
+    pub type_id: String,
+    /// The name of its package's rule: `ulid`.
+    pub rule: String,
+}
+
 impl Details {
     fn extra(&self) -> Option<&Extra> {
         self.0.as_deref()
@@ -240,6 +251,7 @@ impl SyntaxError {
             hint: self.hint(),
             type_id: None,
             rule: None,
+            missing: &[],
         })
     }
 }
@@ -262,11 +274,14 @@ pub struct ErrorJson<'a> {
     pub type_id: Option<&'a str>,
     /// The name of the package's rule that rejected the value, in `rule-rejected`.
     pub rule: Option<&'a str>,
+    /// The member `missing`: the types the program lacks a rule for, in
+    /// `missing-rule` (packages.md §7); left out when empty.
+    pub missing: &'a [MissingRule],
 }
 
 impl ErrorJson<'_> {
     /// The JSON text, on one line:
-    /// `{"code":…,"message":…,"line":…,"column":…,"path":…,"expected":…,"found":…,"hint":…,"type":…,"rule":…,"docs":…}`,
+    /// `{"code":…,"message":…,"line":…,"column":…,"path":…,"expected":…,"found":…,"hint":…,"type":…,"rule":…,"missing":[{"type":…,"rule":…}],"docs":…}`,
     /// without the members that are None. Other crates' errors (schema files,
     /// checkers) use it to give the same form.
     pub fn write(&self) -> String {
@@ -305,6 +320,21 @@ fn json_form(e: &ErrorJson) -> String {
     }
     if let Some(rule) = e.rule {
         member("rule", rule, true);
+    }
+    if !e.missing.is_empty() {
+        let mut list = String::from("[");
+        for (i, m) in e.missing.iter().enumerate() {
+            if i > 0 {
+                list.push(',');
+            }
+            list.push_str("{\"type\":");
+            escape(&m.type_id, &mut list);
+            list.push_str(",\"rule\":");
+            escape(&m.rule, &mut list);
+            list.push('}');
+        }
+        list.push(']');
+        member("missing", &list, false);
     }
     member("docs", &e.code.docs(), true);
     out.push('}');
@@ -459,6 +489,7 @@ impl DecodeError {
             hint: self.hint(),
             type_id: rejection.map(Rejection::type_id),
             rule: rejection.and_then(Rejection::rule),
+            missing: &[],
         })
     }
 }
@@ -588,6 +619,7 @@ impl EncodeError {
             hint: self.hint(),
             type_id: None,
             rule: None,
+            missing: &[],
         })
     }
 
@@ -658,6 +690,7 @@ impl ValueError {
             hint: self.hint(),
             type_id: None,
             rule: None,
+            missing: &[],
         })
     }
 }

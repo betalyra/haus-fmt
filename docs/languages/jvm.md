@@ -120,7 +120,7 @@ HausPackage ids = HausPackage.read(Path.of("vendor/ids")).withRule("Id", v ->
     ((Value.Text) v).value().length() == 26 ? Optional.empty() : Optional.of("an id has 26 characters"));
 ```
 
-A rule's rejection is `rule-rejected`, with `e.type()` and `e.rule()`. `Codec.of(id, Host.class, decode, encode)` chooses a host type; it runs after the rule and may reject more: `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. Two codecs for one id, or one for a generic type or a `Stream`, throw `IllegalArgumentException`. [What haus checks](/docs/checks), [`missing-rule`](/docs/errors#missing-rule)
+A `missing-rule` lists every type that lacks its rule in `e.missing()` (`HausException.MissingRule` records, `type()` and `rule()`, sorted by type id; `missing` in `toJson()`). A rule's rejection is `rule-rejected`, with `e.type()` and `e.rule()`. `Codec.of(id, Host.class, decode, encode)` chooses a host type; it runs after the rule and may reject more: `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. Two codecs for one id, or one for a generic type or a `Stream`, throw `IllegalArgumentException`. [What haus checks](/docs/checks), [`missing-rule`](/docs/errors#missing-rule)
 
 - **Values.** Values are checked when they are built: `Value.number`, `string`, `array`, `record` and `variant` apply the default limits (`number-too-long`, `nesting-too-deep` past 256 levels, `too-many-nodes`, …). They are immutable, so writing them, `value.canonical()`, `value.hash()`, `equals` and `Haus.compare` never fail.
 

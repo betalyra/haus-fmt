@@ -151,6 +151,15 @@ class PackageSuiteTest {
           fail("the message doesn't mention \"" + m + "\": " + message);
         }
       }
+      // The types a missing-rule lacks rules for, in order (packages.md §7).
+      if (want.get("missing") != null) {
+        List<HausException.MissingRule> expected = new ArrayList<>();
+        for (Value m : (Value.Array) want.get("missing")) {
+          Value.Record r = ((Value.Variant) m).payload();
+          expected.add(new HausException.MissingRule(text(r.get("type")), text(r.get("rule"))));
+        }
+        assertEquals(expected, e.missing(), message);
+      }
       for (String h : strings(want.get("hides"))) {
         if (message.contains(h)) {
           fail("the message shows \"" + h + "\": " + message);

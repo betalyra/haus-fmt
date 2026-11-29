@@ -25,7 +25,7 @@
  * after it was built is a programming error, `value-changed`).
  */
 import { quoteText } from "./chars.js"
-import { checkWellFormed, decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, START, type ErrorCode, type HausError } from "./errors.js"
+import { checkWellFormed, decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, START, type ErrorCode, type HausError, type MissingRule } from "./errors.js"
 import type { FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
 import { checkSchemaText, RULE_NAME, ruleTypes, sameTexts, shownPackage, type Package, type Rule } from "./package.js"
@@ -453,17 +453,21 @@ const compile = (sources: Sources): Result<Schema, HausError> =>
     const { instances, definitions } = reach(file)
     // Every rule of a reached type needs an implementation, unless its package is taken shape-only (packages.md §7).
     const rules = new Map<string, Check>()
-    const missing: string[] = []
+    const missing: MissingRule[] = []
     for (const id of instances.keys()) {
       const rule = ruleNames.get(id)
       if (rule === undefined) continue
       const p = reached.get(packageOfId(id))!
       if (p.shapeOnly) continue
       const implementation = p.rules.get(id.slice(id.indexOf("#") + 1))
-      if (implementation === undefined) missing.push(missingMessage(id, rule))
+      if (implementation === undefined) missing.push({ type: id, rule })
       else rules.set(id, checkOf(rule, implementation))
     }
-    if (missing.length > 0) throw new HausPackageError(missing.join("; "), "missing-rule")
+    // One error listing every type the program lacks a rule for, sorted by type id.
+    if (missing.length > 0) {
+      missing.sort((a, b) => (a.type < b.type ? -1 : a.type > b.type ? 1 : 0))
+      throw new HausPackageError(missing.map((m) => missingMessage(m.type, m.rule)).join("; "), "missing-rule", missing)
+    }
     const packages = new Map([...reached.values()].sort((a, b) => (a.name < b.name ? -1 : 1)).map((p) => [p.name, p]))
     return schemaOf<{}, never>({ file, packages, warnings: file.warnings, rules, codecs: new Map(), instances, definitions })
   }, isHausError)

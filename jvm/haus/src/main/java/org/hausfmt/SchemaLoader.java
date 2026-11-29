@@ -280,11 +280,13 @@ final class SchemaLoader {
     if (!missing.isEmpty()) {
       // Every type without its rule, sorted, in one error: the program can supply them all at once.
       List<String> each = new ArrayList<>();
+      List<HausException.MissingRule> list = new ArrayList<>();
       for (String id : missing) {
         each.add(id + " has the rule " + ruleOf.get(id) + ", and this program has no implementation of it: add the "
             + "package's rule (withRule), or take the package shape-only (shapeOnly)");
+        list.add(new HausException.MissingRule(id, ruleOf.get(id)));
       }
-      throw HausException.of(ErrorCode.MISSING_RULE, String.join("; ", each));
+      throw HausException.missingRule(list, String.join("; ", each));
     }
     // Every instance of a ruled type gets its rule: the decoder checks it on every value of the type.
     for (Instance inst : instances) {

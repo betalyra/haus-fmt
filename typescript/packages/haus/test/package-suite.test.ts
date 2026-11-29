@@ -11,7 +11,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
-import { canonical, money, OFFICIAL, Package, parseAll, Result, Schema, Sources, sourcesOf, type HausError, type ReadSourcesOptions, type Value } from "../src/index.js"
+import { canonical, errorJson, HausPackageError, money, OFFICIAL, Package, parseAll, Result, Schema, Sources, sourcesOf, type HausError, type ReadSourcesOptions, type Value } from "../src/index.js"
 import { nodeFiles } from "../src/node.js"
 
 const SUITE = join(import.meta.dirname, "../../../../test-suite/packages")
@@ -33,7 +33,14 @@ interface Mode {
 
 type Expect =
   | { readonly ok: true; readonly packages: readonly string[] }
-  | { readonly ok: false; readonly code: string; readonly mentions: readonly string[]; readonly hides: readonly string[] }
+  | {
+      readonly ok: false
+      readonly code: string
+      readonly mentions: readonly string[]
+      readonly hides: readonly string[]
+      /** `missing-rule`: the error's list, in order, when the case gives it. */
+      readonly missing: readonly { readonly type: string; readonly rule: string }[] | undefined
+    }
 
 type Ecosystem = "core" | "cargo"
 
@@ -54,7 +61,7 @@ interface Case {
 }
 
 /** The number of cases in each file: a reader that drops some fails. */
-const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 22 }
+const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 24 }
 
 /** Cases that are wrong in the suite, and why (kept short: they fail this test once fixed). */
 const BROKEN: Readonly<Record<string, string>> = {}
@@ -110,8 +117,20 @@ const expectation = (v: Value | undefined): Expect => {
   const e = variant(v)
   const f = fields(e.args[0])
   if (e.tag === "Ok") return { ok: true, packages: strings(f.get("packages")) }
-  if (e.tag === "Err") return { ok: false, code: string(f.get("code")), mentions: strings(f.get("mentions")), hides: strings(f.get("hides")) }
+  if (e.tag === "Err") {
+    const listed = f.get("missing")
+    const missing = listed === undefined ? undefined : listed.kind === "array" ? listed.items.map(missingEntry) : bad(listed)
+    return { ok: false, code: string(f.get("code")), mentions: strings(f.get("mentions")), hides: strings(f.get("hides")), missing }
+  }
   return bad(e)
+}
+
+/** An entry of an `Err`'s `missing`: `Missing { type, rule }`. */
+const missingEntry = (v: Value): { readonly type: string; readonly rule: string } => {
+  const m = variant(v)
+  if (m.tag !== "Missing") bad(m)
+  const f = fields(m.args[0])
+  return { type: string(f.get("type")), rule: string(f.get("rule")) }
 }
 
 const readCases = (file: string): Case[] =>
@@ -252,6 +271,11 @@ const run = (c: Case): void => {
     expect(e.code, e.message).toBe(c.expect.code)
     for (const m of c.expect.mentions) expect(e.message.replaceAll("\\", "/")).toContain(m)
     for (const h of c.expect.hides) expect(e.message).not.toContain(h)
+    // A missing-rule error's list, in order, also in its JSON form (packages.md §7).
+    if (c.expect.missing !== undefined) {
+      expect(e instanceof HausPackageError && e.missing).toEqual(c.expect.missing)
+      expect(errorJson(e)?.missing).toEqual(c.expect.missing)
+    }
     // Messages show paths relative to the root, never the temporary directory's (spec §13.3).
     expect(e.message).not.toContain(dir)
   } finally {

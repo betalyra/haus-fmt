@@ -89,7 +89,17 @@ export interface ErrorJson {
   /** `rule-rejected`: the name of the package's rule that rejected the value. */
   readonly rule?: string
   readonly hint?: string
+  /** `missing-rule`: the types the program lacks a rule for, sorted by type id. */
+  readonly missing?: ReadonlyArray<MissingRule>
   readonly docs: string
+}
+
+/** A type the program lacks a rule for, in `missing-rule` (packages.md §7): its id and its rule's name. */
+export interface MissingRule {
+  /** The type's id: `@acme/ids@1#Id`. */
+  readonly type: string
+  /** Its package's rule: `ulid`. */
+  readonly rule: string
 }
 
 const detailsJson = (code: ErrorCode, d: ErrorDetails) => ({
@@ -351,6 +361,7 @@ export class HausEncodeError extends Error {
  * packages.md): a package's manifest or its `rules` field, two packages with
  * one name, an official package replaced, a rule the program doesn't
  * implement (`missing-rule`), a source given that breaks the limits.
+ * `missing-rule` lists every type the program lacks a rule for in `missing`.
  */
 export class HausPackageError extends Error {
   override readonly name = "HausPackageError"
@@ -360,6 +371,8 @@ export class HausPackageError extends Error {
     readonly reason: string,
     /** The error's code (spec §17). */
     readonly code: ErrorCode,
+    /** `missing-rule`: the types the program lacks a rule for, sorted by type id; empty for every other error. */
+    readonly missing: ReadonlyArray<MissingRule> = [],
   ) {
     super(reason)
     this.hint = errorHint(code)
@@ -369,9 +382,10 @@ export class HausPackageError extends Error {
     return errorDocs(this.code)
   }
 
-  /** The JSON form of spec §17: `{ code, message, hint, docs }`. */
+  /** The JSON form of spec §17: `{ code, message, hint, missing?, docs }`. */
   toJSON(): ErrorJson {
-    return { code: this.code, message: this.reason, ...detailsJson(this.code, {}) }
+    const { hint, docs } = detailsJson(this.code, {})
+    return { code: this.code, message: this.reason, hint, ...(this.missing.length > 0 ? { missing: this.missing.map(({ type, rule }) => ({ type, rule })) } : {}), docs }
   }
 }
 

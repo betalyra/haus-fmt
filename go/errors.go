@@ -73,11 +73,22 @@ type Error struct {
 	// the package's manifest gives it: iso. Always set for rule-rejected,
 	// "" for every other code.
 	Rule string
+	// Missing lists every type the schema reaches whose package's rule the
+	// program has no implementation of, sorted by type id: always set for
+	// missing-rule and nil for every other code (spec/packages.md §7).
+	Missing []MissingRule
 	// Cause is the error the application's codec rejected the value with,
 	// always set for codec-rejected and nil for every other code (spec
 	// §13.4); the message is the cause's. [Error.Unwrap] returns it, so
 	// [errors.As] and [errors.Is] reach it. It is not part of the JSON form.
 	Cause error
+}
+
+// MissingRule is a type whose package's rule the program has no
+// implementation of, an entry of [Error.Missing] (missing-rule): the
+// type's id (@acme/ids@1#Id) and the rule's name (ulid).
+type MissingRule struct {
+	Type, Rule string
 }
 
 // Unwrap returns the error the application's codec rejected the value with
@@ -121,7 +132,7 @@ func (e *Error) Error() string {
 }
 
 // MarshalJSON writes the error's JSON form (spec §17): code, message, line,
-// column, path, expected, found, hint, type, rule and docs, leaving out
+// column, path, expected, found, hint, type, rule, missing and docs, leaving out
 // members that don't apply. A codec's Cause is a host value and no member.
 func (e *Error) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
@@ -165,6 +176,18 @@ func (e *Error) MarshalJSON() ([]byte, error) {
 	}
 	if e.Rule != "" {
 		member("rule", str(e.Rule))
+	}
+	if len(e.Missing) > 0 {
+		var list strings.Builder
+		list.WriteByte('[')
+		for i, m := range e.Missing {
+			if i > 0 {
+				list.WriteByte(',')
+			}
+			list.WriteString(`{"type":` + str(m.Type) + `,"rule":` + str(m.Rule) + `}`)
+		}
+		list.WriteByte(']')
+		member("missing", list.String())
 	}
 	member("docs", str(e.Code.Docs()))
 	b.WriteByte('}')

@@ -22,6 +22,19 @@ fn strings(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array).map(|items| items.iter().map(|s| string(s).to_owned()).collect()).unwrap_or_default()
 }
 
+/// An `Err`'s `missing`: `[Missing { type, rule }, …]`, as (type id, rule).
+fn missing_entries(v: &Value) -> Vec<(String, String)> {
+    let entries = v.as_array().unwrap_or_else(|| panic!("missing: not a list: {v:?}"));
+    let entry = |e: &Value| match e.as_variant() {
+        Some((tag, [m])) if tag == "Missing" => {
+            let get = |k: &str| string(m.get(k).unwrap_or_else(|| panic!("Missing without {k}"))).to_owned();
+            (get("type"), get("rule"))
+        }
+        _ => panic!("not a Missing {{ type, rule }}: {e:?}"),
+    };
+    entries.iter().map(entry).collect()
+}
+
 /// Writes the case's file tree into `dir`: `File`, `Package` and `Link` entries.
 fn write_tree(dir: &Path, files: &[Value]) {
     let (links, others): (Vec<&Value>, Vec<&Value>) =
@@ -130,9 +143,16 @@ fn rules_suite() {
                     .into_iter()
                     .filter(|h| message.contains(h.as_str()))
                     .collect();
+                // A missing-rule error's list, in order (packages.md §7).
+                let listed: Vec<(String, String)> =
+                    e.missing().iter().map(|m| (m.type_id.clone(), m.rule.clone())).collect();
+                let want = fields.and_then(|f| f.get("missing")).map(missing_entries);
                 match (e.code().map(|c| c.as_str()) == Some(code), missing.is_empty(), shown.is_empty()) {
-                    (true, true, true) => None,
                     (false, _, _) => Some(format!("failed with {:?}, expected {code}: {message}", e.code())),
+                    (true, true, true) => match want {
+                        Some(want) if want != listed => Some(format!("missing {listed:?}, expected {want:?}")),
+                        _ => None,
+                    },
                     _ => Some(format!("{message}: doesn't mention {missing:?}, or shows {shown:?}")),
                 }
             }

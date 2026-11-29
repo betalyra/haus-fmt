@@ -5,7 +5,7 @@
 //! Decoding checks the rules on the values the schema decoded.
 
 use haus::{ErrorCode, Rule, Value};
-use haus_schema::{Options, Package, PackageRule, Schema, Sources, rules};
+use haus_schema::{MissingRule, Options, Package, PackageRule, Schema, Sources, rules};
 
 /// `@acme/codes`: `Code` has the rule `iso`, three capital letters.
 struct Iso;
@@ -46,6 +46,10 @@ fn a_reached_rule_needs_an_implementation() {
         "@acme/codes@1#Code has the rule iso, and this program has no implementation of it: add the package's rule \
          (with_rule), or take the package shape-only (shape_only)"
     );
+    let missing = MissingRule { type_id: "@acme/codes@1#Code".into(), rule: "iso".into() };
+    assert_eq!(e.missing(), [missing]);
+    let json = e.to_json().unwrap();
+    assert!(json.contains(r#","missing":[{"type":"@acme/codes@1#Code","rule":"iso"}],"docs":"#), "{json}");
     // Supplied, or taken shape-only.
     assert!(compile(APP, [codes(r#"{ "Code": "iso" }"#).with_rule::<Iso>()]).is_ok());
     assert!(compile(APP, [codes(r#"{ "Code": "iso" }"#).shape_only()]).is_ok());

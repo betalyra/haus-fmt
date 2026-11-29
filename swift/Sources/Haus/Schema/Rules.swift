@@ -44,14 +44,13 @@ extension SchemaLoader {
             return !r.package.shapeOnly && r.package.rules[r.typeName] == nil
         }.sorted(by: precedes)
         // Every type without its rule, in one error: the program can supply them all at once.
-        let each = missing.compactMap { id in
-            rules[id].map { r in
-                "\(id) has the rule \(r.rule), and this program has no implementation of it: add the "
-                    + "package's rule (HausPackage.with(rule:for:)), or take the package shape-only (HausPackage.shapeOnly())"
-            }
+        let list = missing.compactMap { id in rules[id].map { HausError.MissingRule(type: id, rule: $0.rule) } }
+        if list.isEmpty { return }
+        let each = list.map { m in
+            "\(m.type) has the rule \(m.rule), and this program has no implementation of it: add the "
+                + "package's rule (HausPackage.with(rule:for:)), or take the package shape-only (HausPackage.shapeOnly())"
         }
-        if each.isEmpty { return }
-        throw HausError(.missingRule, each.joined(separator: "; "))
+        throw HausError.missingRule(list, each.joined(separator: "; "))
     }
 
     /// The rules of the packages the schema reaches, by type id, with each
