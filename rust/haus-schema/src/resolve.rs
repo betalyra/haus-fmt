@@ -14,7 +14,7 @@ use crate::locator::{Locator, NoImports, duplicate};
 use crate::sources::Sources;
 use crate::syntax::{self, Attribute, STD_TIME, Ty, deprecation, unknown_type};
 use crate::types::{Builtin, Case, Deprecation, Field, Instance, InstanceId, Payload, Record, Type, Variant};
-use crate::{Error, Result, Warning, quote, shown};
+use crate::{Error, MissingRule, Result, Warning, quote, shown};
 use haus::ErrorCode as Code;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -370,18 +370,18 @@ impl Schema {
 }
 
 /// `missing-rule` (packages.md §7) for the types `schema` reaches whose
-/// package gives them a rule the program has no implementation of, once per
-/// type id, at no place.
+/// package gives them a rule the program has no implementation of: one
+/// error, at no place, listing every such type id ([`Error::missing`]).
 fn missing_rules(schema: &Schema) -> Result<()> {
-    let missing: Vec<String> = schema
+    let missing: Vec<MissingRule> = schema
         .reached_rules()
         .into_iter()
         .filter(|(_, _, implemented)| !implemented)
-        .map(|(id, rule, _)| missing_rule(&id, &rule))
+        .map(|(type_id, rule, _)| MissingRule { type_id, rule })
         .collect();
     match missing.is_empty() {
         true => Ok(()),
-        false => Err(Error::new(Code::MissingRule, missing.join("; "))),
+        false => Err(Error::missing_rules(missing)),
     }
 }
 

@@ -95,11 +95,11 @@ async function effectRunner(): Promise<Runner> {
 const ALL_RUNNERS = ["lean", "typescript", "effect", "rust", "python", "go", "swift", "jvm", "zig"]
 
 /**
- * The runners whose checker resolves packages: Go's schema.Parse has the
- * official packages built in (packages.md §3) and imports them, so the
+ * The runners whose checker resolves packages: Go, Python, Swift and the JVM
+ * compile text with the official packages built in (packages.md §3), so the
  * generator's well-formed imports name a package nothing gives (@acme/money).
  */
-const RESOLVES_PACKAGES: ReadonlySet<string> = new Set(["go"])
+const RESOLVES_PACKAGES: ReadonlySet<string> = new Set(["go", "python", "swift", "jvm"])
 
 async function runner(name: string): Promise<Runner> {
   switch (name) {

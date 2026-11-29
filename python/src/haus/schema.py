@@ -49,7 +49,7 @@ from ._canonical import canonical as _canonical
 from ._canonical import canonical_at
 from ._codecs import date_as_date, decimal_as_decimal, instant_as_datetime
 from ._decode import Codec, Rule, Rules
-from ._errors import HausDecodeError, HausEncodeError, HausJsonError, format_path
+from ._errors import HausDecodeError, HausEncodeError, HausJsonError, MissingRule, format_path
 from ._host import Maybe, Nothing, Secret, Some, Tagged, Unknown
 from ._json import Json, read_json, read_lines, schema_json_depth, write_json
 from ._packages import Package, Resolver, Sources, official_packages, read_package, read_sources, rules_of
@@ -131,6 +131,7 @@ __all__ = [
     "MapType",
     "Maybe",
     "MaybeType",
+    "MissingRule",
     "ModuleError",
     "ModuleResolver",
     "NoPayload",

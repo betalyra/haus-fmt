@@ -198,6 +198,7 @@ impl Issue {
             hint: self.hint(),
             type_id: rejection.map(haus::Rejection::type_id),
             rule: rejection.and_then(haus::Rejection::rule),
+            missing: &[],
         }
         .write()
     }

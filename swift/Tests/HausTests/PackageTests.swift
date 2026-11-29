@@ -110,6 +110,16 @@ struct PackageSuiteTests {
             #expect(.string(error.code.rawValue) == want["code"], "\(message)")
             for m in strings(want["mentions"]) { #expect(message.contains(m), "doesn't mention \(m): \(message)") }
             for h in strings(want["hides"]) { #expect(!message.contains(h), "shows \(h): \(message)") }
+            // The types a missing-rule lacks rules for, in order (spec/packages.md §7).
+            if case .array(let items)? = want["missing"] {
+                let expected = items.compactMap { item -> HausError.MissingRule? in
+                    guard case .variant("Missing", let args) = item, case .record(let r) = args.first,
+                        case .string(let type)? = r["type"], case .string(let rule)? = r["rule"]
+                    else { return nil }
+                    return HausError.MissingRule(type: type, rule: rule)
+                }
+                #expect(expected.count == items.count && error.missing == expected, "\(message)")
+            }
             // Messages show paths relative to the root, never absolute ones (spec §13.3).
             for absolute in [root.path, realPath(root.path) ?? root.path] {
                 #expect(!message.contains(absolute), "shows an absolute path: \(message)")

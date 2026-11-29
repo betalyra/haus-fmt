@@ -178,6 +178,8 @@ struct OfficialPackageTests {
         }
         #expect(missing?.code == .missingRule)
         #expect(missing?.message.contains("@acme/ids@1#Id has the rule ulid, and") == true, "\(missing!)")
+        #expect(missing?.missing == [HausError.MissingRule(type: "@acme/ids@1#Id", rule: "ulid")])
+        #expect(missing?.json.contains(#""missing":[{"type":"@acme/ids@1#Id","rule":"ulid"}]"#) == true)
         #expect(throws: Never.self) { try HausSchema.compile(HausSources(text: text).with(package: acme.shapeOnly())) }
         let ulid = try acme.with(rule: { v in v[0] == .string("x") ? nil : "not x" }, for: "Id")
         let schema = try HausSchema.compile(HausSources(text: text).with(package: ulid))

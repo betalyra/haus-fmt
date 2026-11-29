@@ -2,6 +2,7 @@ package schema_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -267,6 +268,22 @@ func failure(t *testing.T, c haus.Record, h how) string {
 	for _, m := range strs(get(want, "mentions")) {
 		if !strings.Contains(strings.ReplaceAll(message, `\`, "/"), m) {
 			return fmt.Sprintf("the message doesn't mention %q: %s", m, message)
+		}
+	}
+	// The types a missing-rule lacks rules for, in order (spec/packages.md §7).
+	if list, ok := get(want, "missing").(haus.Array); ok {
+		var e *haus.Error
+		errors.As(err, &e)
+		var got, expected []haus.MissingRule
+		if e != nil {
+			got = e.Missing
+		}
+		for m := range list.Values() {
+			r := m.(haus.Variant).Arg(0).(haus.Record)
+			expected = append(expected, haus.MissingRule{Type: str(get(r, "type")), Rule: str(get(r, "rule"))})
+		}
+		if !slices.Equal(got, expected) {
+			return fmt.Sprintf("missing %v, expected %v", got, expected)
 		}
 	}
 	for _, h := range strs(get(want, "hides")) {

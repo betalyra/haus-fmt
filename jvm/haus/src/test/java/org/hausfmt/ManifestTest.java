@@ -193,6 +193,8 @@ class ManifestTest {
     String app = "import @acme/codes@1 (Code)\ntype Root = { code: Code, pin: Secret Code }";
     HausException e = fails("missing-rule", () -> Schema.compile(Sources.of(app).withPackage(codes)));
     assertTrue(e.getMessage().contains("@acme/codes@1#Code") && e.getMessage().contains("short"), e.getMessage());
+    assertEquals(List.of(new HausException.MissingRule("@acme/codes@1#Code", "short")), e.missing());
+    assertTrue(e.toJson().contains("\"missing\":[{\"type\":\"@acme/codes@1#Code\",\"rule\":\"short\"}]"), e.toJson());
     Schema.compile(Sources.of(app).withPackage(codes.shapeOnly()));
     Rule shortCode = v -> ((Value.Text) v).value().length() <= 3 ? Optional.empty() : Optional.of("at most 3 characters");
     Schema s = Schema.compile(Sources.of(app).withPackage(codes.withRule("Code", shortCode)));

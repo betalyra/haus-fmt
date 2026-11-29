@@ -268,8 +268,9 @@ a library's bundle), with `Haus.Sources.withPackage`.
 `rules: { "Currency": "iso" }`) become checks of their types, before any
 codec and whatever the codecs: `Money(1, Eur)` fails with `rule-rejected` (a `HausRuleRejected`, `type` and `rule` its fields) at
 the currency. A reached type whose rule your program doesn't implement is
-`missing-rule` when compiling; supply the rule, or take the package
-shape-only:
+`missing-rule` when compiling, a `HausCompileError` whose `missing` lists
+every such type (`{ type, rule }`, sorted by type id; also a JSON member);
+supply the rule, or take the package shape-only:
 
 ```ts
 const acme = yield* Haus.readPackage("vendor/acme")                                   // rules: { "Id": "ulid" }

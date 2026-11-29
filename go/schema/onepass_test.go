@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func sameError(a, b error) bool {
 	if !errors.As(a, &x) || !errors.As(b, &y) {
 		return a.Error() == b.Error()
 	}
-	return *x == *y
+	return reflect.DeepEqual(*x, *y)
 }
 
 // onePassLimits are the limits the one-pass paths are compared with: the

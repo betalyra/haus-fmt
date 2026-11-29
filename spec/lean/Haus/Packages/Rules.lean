@@ -31,8 +31,9 @@ changed, so its proofs hold as they are):
    program takes the package shape-only (`Program.shapeOnly`). The program
    has the rules of the built-in packages (a library implements every rule of
    the official packages it has built in) and those it supplies
-   (`Program.withRule`, type ids). Reported once per type id, at no place;
-   here, the first.
+   (`Program.withRule`, type ids). One error, at no place, for every type id
+   the program lacks a rule for; the error carries them (`Compiled.missing`),
+   sorted by type id, and its message names each, joined by `; `.
 
 The checks of 3 and 4 run after resolution has succeeded: with one mistake
 in a case, the order among them doesn't matter, and the resolver and its
@@ -221,23 +222,34 @@ private def exReached := reachedTypes exTree [["app", "app.schema.haus"], ["app"
 
 end Examples
 
-/-- Steps 3 and 4 on the packages a schema reached (`classes`), the application's schema files being `files`: the first error, if any. -/
-def checkRules (tree : Tree) (files : List Path) (classes : List Class) (p : Program) : Option Err := Id.run do
+/--
+Steps 3 and 4 on the packages a schema reached (`classes`), the application's
+schema files being `files`: the first error, if any, with the list a
+`missing-rule` error carries (packages.md §7: each type id the program lacks a
+rule for, with the rule's name, sorted by type id; empty for any other error).
+-/
+def checkRules (tree : Tree) (files : List Path) (classes : List Class) (p : Program) : Option (Err × List (String × String)) := Id.run do
   -- Every package's field first: a broken manifest is reported before a rule that is missing.
   let mut all : List (Class × List (String × String)) := []
   for c in classes do
     match checkRulesField tree c with
-    | .error e => return some e
+    | .error e => return some (e, [])
     | .ok rules => all := all ++ [(c, rules)]
   let reached := reachedTypes tree files classes
+  let mut missing : List (String × String × String) := []
   for (c, rules) in all do
     if p.shapeOnly.contains c.name then continue
     for (ty, r) in rules do
       let id := typeIdOf c ty
       -- Only a type the schema reaches counts: a rule on a type nothing decodes lets nothing through.
       if reached.contains (.pkg c.name, ty) && !p.implements c id then
-        return some ⟨.missingRule, s!"{id} has the rule {r} ({c.owner}), and this program has no implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)"⟩
-  return none
+        missing := missing ++ [(id, r, c.owner)]
+  -- One error for all of them, sorted by type id, so the program can supply them at once.
+  let sorted := missing.mergeSort fun a b => compare a.1 b.1 != .gt
+  if sorted.isEmpty then return none
+  let message := "; ".intercalate (sorted.map fun (id, r, owner) =>
+    s!"{id} has the rule {r} ({owner}), and this program has no implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)")
+  return some (⟨.missingRule, message⟩, sorted.map fun (id, r, _) => (id, r))
 
 /--
 Step 1: a package given to the compile whose name is an official package's
@@ -260,22 +272,31 @@ def Config.withOfficial (config : Config) : Config :=
   { config with mode := { config.mode with packages := official.map (·.path) ++ config.mode.packages } }
 
 /--
+A compile's outcome: the resolver's (`Outcome`, whose `Err` has a code and a
+message only), and the list a `missing-rule` error carries (packages.md §7):
+the type ids the program lacks a rule for, each with its rule's name, sorted
+by type id; empty on success and for any other error.
+-/
+structure Compiled extends Outcome where
+  missing : List (String × String) := []
+
+/--
 A compile with packages (steps 1–4): on success the packages reached, as
 `name@version`, sorted, the built-in ones among them when reached.
 -/
-def compile (tree : Tree) (config : Config) (root : Path) (p : Program := {}) (w : Walk := .file) : Outcome :=
+def compile (tree : Tree) (config : Config) (root : Path) (p : Program := {}) (w : Walk := .file) : Compiled :=
   match officialCopies tree config with
-  | some e => ⟨.error e, [], .empty⟩
+  | some e => { result := .error e, reads := [], classes := .empty }
   | none =>
     let tree := withOfficial tree
     let o := resolveIn tree config.withOfficial root w
     match o.result with
-    | .error _ => o
+    | .error _ => { toOutcome := o }
     | .ok _ =>
       -- The application's schema files: those read whose name ends in `.schema.haus` (a package's is `schema.haus`).
       let files := o.reads.filter fun r => r.getLast?.any (·.endsWith ".schema.haus")
       match checkRules tree files o.classes.list p with
-      | some e => { o with result := .error e }
-      | none => o
+      | some (e, missing) => { o with result := .error e, missing }
+      | none => { toOutcome := o }
 
 end Haus.Packages

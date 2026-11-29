@@ -8,7 +8,7 @@
  * given the code the core would report for the same value (see `issueError`).
  */
 import {
-  causeMessage, ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausSyntaxError, parseAll, type ErrorCode, type ErrorJson,
+  causeMessage, ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausPackageError, HausSyntaxError, parseAll, type ErrorCode, type ErrorJson,
   type HausError as CoreHausError, type Path, type Value,
 } from "@haus-fmt/haus/internal"
 import { Data, Option, Schema, SchemaAST } from "effect"
@@ -222,12 +222,15 @@ export const isValueError = (e: unknown): e is ValueError => e instanceof HausSc
  * schema file's error, at its `line` and `column` (in the file the message
  * names); or an error of the package layer, without a place: a file or
  * package that can't be read, a manifest or its `rules` field, two packages
- * with one name, an official package replaced, `missing-rule`.
+ * with one name, an official package replaced, `missing-rule`, which lists
+ * every type the program lacks a rule for in `missing`.
  */
 export class HausCompileError extends Schema.TaggedError<HausCompileError, { readonly brand: unique symbol }>()("HausCompileError", {
   message: Schema.String,
   line: Schema.optionalKey(Schema.Int),
   column: Schema.optionalKey(Schema.Int),
+  /** `missing-rule` (packages.md §7): the types the program lacks a rule for, each its id `type` and its rule's name `rule`, sorted by type id. */
+  missing: Schema.optionalKey(Schema.Array(Schema.Struct({ type: Schema.String, rule: Schema.String }))),
   ...details,
 }) {
   /** `https://haus-fmt.org/docs/errors#<code>` */
@@ -235,7 +238,7 @@ export class HausCompileError extends Schema.TaggedError<HausCompileError, { rea
     return errorDocs(this.code)
   }
 
-  /** The JSON form of spec §17: `{ code, message, line?, column?, hint, docs }`. */
+  /** The JSON form of spec §17: `{ code, message, line?, column?, hint, missing?, docs }`. */
   override toJSON(): ErrorJson {
     return {
       code: this.code,
@@ -243,6 +246,7 @@ export class HausCompileError extends Schema.TaggedError<HausCompileError, { rea
       ...(this.line !== undefined && this.column !== undefined ? { line: this.line, column: this.column } : {}),
       ...detailsJson(this),
       hint: this.hint,
+      ...(this.missing !== undefined ? { missing: this.missing.map(({ type, rule }) => ({ type, rule })) } : {}),
       docs: this.docs,
     }
   }
@@ -261,6 +265,8 @@ export class HausConfigError extends Schema.TaggedError<HausConfigError, { reado
 export const compileErrorOf = (e: CoreHausError): HausCompileError | HausConfigError =>
   e instanceof CoreConfigError ? new HausConfigError({ message: e.reason })
   : e instanceof HausSyntaxError ? new HausCompileError({ message: e.reason, line: e.line, column: e.column, ...withCode(e.code, e) })
+  : e instanceof HausPackageError && e.missing.length > 0
+    ? new HausCompileError({ message: e.reason, missing: e.missing.map(({ type, rule }) => ({ type, rule })), ...withCode(e.code, { hint: e.hint }) })
   : new HausCompileError({ message: e.reason, ...withCode(e.code, "hint" in e ? { hint: e.hint } : {}) })
 
 /**

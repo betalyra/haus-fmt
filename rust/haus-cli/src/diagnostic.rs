@@ -4,7 +4,7 @@
 use crate::json::{Members, n, s};
 use annotate_snippets::{AnnotationKind, Group, Level, Origin, Renderer, Snippet};
 use haus::json::Json;
-use haus::{ErrorCode, SyntaxError};
+use haus::{ErrorCode, MissingRule, SyntaxError};
 use haus_schema::Issue;
 use std::ops::Range;
 
@@ -48,6 +48,9 @@ pub struct Diagnostic {
     /// For `rule-rejected`: the id of the type whose package's rule rejected
     /// the value (the member `type`), and the rule's name (packages.md §6).
     pub rule: Option<(String, String)>,
+    /// For `missing-rule` (packages.md §7): the types the program lacks a
+    /// rule for, sorted by type id (the member `missing`).
+    pub missing: Vec<MissingRule>,
     excerpt: Option<Excerpt>,
 }
 
@@ -71,6 +74,7 @@ impl Diagnostic {
             found: None,
             hint: code.hint().to_owned(),
             rule: None,
+            missing: Vec::new(),
             excerpt: None,
         }
     }
@@ -117,6 +121,7 @@ impl Diagnostic {
         Diagnostic {
             position: e.position(),
             hint: e.hint().to_owned(),
+            missing: e.missing().to_vec(),
             excerpt,
             ..Diagnostic::new(severity, schema_code(e), e.reason())
         }
@@ -163,6 +168,15 @@ impl Diagnostic {
         if let Some((type_id, rule)) = &self.rule {
             m.add("type", s(type_id));
             m.add("rule", s(rule));
+        }
+        if !self.missing.is_empty() {
+            let entry = |e: &MissingRule| {
+                let mut m = Members::default();
+                m.add("type", s(&e.type_id));
+                m.add("rule", s(&e.rule));
+                Json::from(m)
+            };
+            m.add("missing", Json::Array(self.missing.iter().map(entry).collect()));
         }
         m.add("docs", s(&self.code.docs()));
         m.into()

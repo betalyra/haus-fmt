@@ -84,6 +84,8 @@ const checked = yield* Haus.Package.withRule(acme, "Id", (id) =>
 const { schemas } = yield* Haus.compile(Haus.Sources.withPackage(sources, checked))
 ```
 
+The `HausCompileError` lists every type that lacks its rule in `missing` (`[{ type: "@acme/ids@1#Id", rule: "ulid" }]`, sorted by type id; also in its JSON form), so you can supply them all at once.
+
 A rule is `@haus-fmt/haus`'s `Rule`, unchanged: `(value: unknown) => Result<void, string>`, accepting the value or rejecting it with one reason. Effect's `Result` has that shape, so a rule can return it (or `@haus-fmt/haus`'s `Result.void` and `Result.fail`), and one implementation of a rule serves both libraries. A rule is handed the value as `@haus-fmt/haus` decodes the type without codecs, not Effect's types: a `Maybe` is `{ _tag: "Some", value }` or `{ _tag: "None" }` (not an `Option`), a `Map` a `ReadonlyMap`, a `Secret` `@haus-fmt/haus`'s `Secret` (not a `Redacted`), an `Int` a `bigint`. It runs on the haus value before Effect decodes it, so before any codec, and a codec for the type or for a type inside it never changes what it sees. A value it rejects is a `HausRuleRejected` (`rule-rejected`) at the type's place, with `type` (the type's id, `@haus-fmt/money@1#Currency`) and `rule` (`iso`), and the reason as its message; inside a `Secret` it is a `HausSchemaError` `invalid-secret`; encoding it, `cannot-encode`. [What haus checks](/docs/checks)
 
 ## Codecs

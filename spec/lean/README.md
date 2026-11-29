@@ -640,8 +640,11 @@ that the schema reaches (`reachedTypes`: from the application files'
 definitions through the types they name, across imports) and that the
 program doesn't implement (built in for the
 official packages, `Program.withRule`) and doesn't take shape-only
-(`Program.shapeOnly`). `haus-ref --packages` runs `cases.haus` and
-`rules.haus` with it. Nothing about it is proven yet.
+(`Program.shapeOnly`): one error, at no place, for all such types, whose
+list (`Compiled.missing`: each type id with its rule, sorted by type id) the
+compile returns beside the resolver's `Outcome`, whose `Err` stays a code and
+a message. `haus-ref --packages` runs `cases.haus` and `rules.haus` with it,
+comparing a case's `missing` with that list. Nothing about it is proven yet.
 
 With two mistakes in one schema, the error reported does depend on the
 order (`Order.lean`); the spec doesn't say which one is reported, and R3 is

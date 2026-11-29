@@ -30,7 +30,14 @@ type Entry =
 
 type Expect =
   | { readonly ok: true; readonly packages: readonly string[] }
-  | { readonly ok: false; readonly code: string; readonly mentions: readonly string[]; readonly hides: readonly string[] }
+  | {
+      readonly ok: false
+      readonly code: string
+      readonly mentions: readonly string[]
+      readonly hides: readonly string[]
+      /** `missing-rule`: the error's list, in order, when the case gives it. */
+      readonly missing: readonly { readonly type: string; readonly rule: string }[] | undefined
+    }
 
 interface Case {
   readonly name: string
@@ -48,7 +55,7 @@ interface Case {
 }
 
 /** The number of cases in each file: a reader that drops some fails. */
-const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 22 }
+const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 24 }
 
 // ── reading the cases ────────────────────────────────────────
 
@@ -110,9 +117,21 @@ const readCases = (file: string): Case[] =>
       withRule: strings(f.get("withRule")),
       expect: e.tag === "Ok"
         ? { ok: true, packages: strings(ef.get("packages")) }
-        : { ok: false, code: string(ef.get("code")), mentions: strings(ef.get("mentions")), hides: strings(ef.get("hides")) },
+        : { ok: false, code: string(ef.get("code")), mentions: strings(ef.get("mentions")), hides: strings(ef.get("hides")), missing: missingOf(ef.get("missing")) },
     }
   })
+
+/** An `Err`'s `missing`: `[Missing { type, rule }, …]`, if given. */
+const missingOf = (v: Value | undefined): { readonly type: string; readonly rule: string }[] | undefined => {
+  if (v === undefined) return undefined
+  if (v.kind !== "array") return bad(v)
+  return v.items.map((item) => {
+    const m = variant(item)
+    if (m.tag !== "Missing") bad(m)
+    const f = fields(m.args[0])
+    return { type: string(f.get("type")), rule: string(f.get("rule")) }
+  })
+}
 
 // ── running a case ───────────────────────────────────────────
 
@@ -207,6 +226,11 @@ const run = async (c: Case): Promise<void> => {
     expect(e._tag === "HausCompileError" ? e.code : undefined, e.message).toBe(c.expect.code)
     for (const m of c.expect.mentions) expect(e.message.replaceAll("\\", "/")).toContain(m)
     for (const h of c.expect.hides) expect(e.message).not.toContain(h)
+    // A missing-rule error's list, in order, also in its JSON form (packages.md §7).
+    if (c.expect.missing !== undefined) {
+      expect(e._tag === "HausCompileError" ? e.missing : undefined).toEqual(c.expect.missing)
+      expect(Haus.errorJson(e)?.missing).toEqual(c.expect.missing)
+    }
     // Messages show paths relative to the root, never the temporary directory's (spec §13.3).
     expect(e.message).not.toContain(dir)
   } finally {

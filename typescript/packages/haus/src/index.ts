@@ -11,7 +11,7 @@ import type { Value } from "./value.js"
 
 export {
   ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, causeMessage, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausPackageError, HausSyntaxError, isErrorCode, isHausError, isValueDecodeError, payloadHint,
-  type CasePayload, type ErrorCategory, type ErrorCode, type ErrorDetails, type ErrorJson, type HausError, type Path, type ValueDecodeError,
+  type CasePayload, type ErrorCategory, type ErrorCode, type ErrorDetails, type ErrorJson, type HausError, type MissingRule, type Path, type ValueDecodeError,
 } from "./errors.js"
 export {
   equalsJson, fromHausJson, fromHausJsonLines, fromHausJsonValue, hausJsonDepth, importJson, importJsonLines, importJsonValue, isJsonObject, jsonDepth, jsonObject, JsonNumber,

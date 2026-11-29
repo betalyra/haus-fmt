@@ -119,6 +119,8 @@ const _: () = {
     shared::<syntax::File>();
 };
 
+pub use haus::MissingRule;
+
 use haus::ErrorCode;
 use std::env;
 use std::fmt::{self, Display};
@@ -135,18 +137,42 @@ pub struct Error {
     reason: String,
     code: Option<ErrorCode>,
     hint: Option<String>,
+    /// For `missing-rule`: the types the program lacks a rule for.
+    missing: Box<[MissingRule]>,
 }
 
 impl Error {
     /// An error without a place.
     pub fn new(code: ErrorCode, reason: impl Display) -> Error {
-        Error { path: None, position: None, reason: reason.to_string(), code: Some(code), hint: None }
+        Error { code: Some(code), ..Error::config(reason) }
     }
 
     /// A mistake in how a build is configured, not in a schema or data,
     /// so without a code of §17: two codecs for one id (spec §13.4).
     pub fn config(reason: impl Display) -> Error {
-        Error { path: None, position: None, reason: reason.to_string(), code: None, hint: None }
+        Error {
+            path: None,
+            position: None,
+            reason: reason.to_string(),
+            code: None,
+            hint: None,
+            missing: Box::default(),
+        }
+    }
+
+    /// `missing-rule` (packages.md §7): the program lacks a rule for each
+    /// of `missing`, which the error keeps sorted by type id
+    /// ([`Error::missing`]) and its message names, joined by `; `.
+    pub fn missing_rules(mut missing: Vec<MissingRule>) -> Error {
+        missing.sort();
+        let reason: Vec<String> = missing.iter().map(|m| missing_rule(&m.type_id, &m.rule)).collect();
+        Error { missing: missing.into(), ..Error::new(ErrorCode::MissingRule, reason.join("; ")) }
+    }
+
+    /// For `missing-rule`, the types the program lacks a rule for, each with
+    /// its rule's name, sorted by type id; empty for every other error.
+    pub fn missing(&self) -> &[MissingRule] {
+        &self.missing
     }
 
     /// An error about the file at `path`.
@@ -196,7 +222,7 @@ impl Error {
         self.code.map(|c| c.docs())
     }
 
-    /// The JSON form of spec §17: `{ code, message, line?, column?, hint, docs }`;
+    /// The JSON form of spec §17: `{ code, message, line?, column?, hint, missing?, docs }`;
     /// None for a mistake in the configuration of a build, which has no code.
     pub fn to_json(&self) -> Option<String> {
         let json = haus::ErrorJson {
@@ -209,6 +235,7 @@ impl Error {
             hint: self.hint(),
             type_id: None,
             rule: None,
+            missing: &self.missing,
         };
         Some(json.write())
     }

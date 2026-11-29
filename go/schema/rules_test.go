@@ -1,9 +1,11 @@
 package schema_test
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -200,6 +202,11 @@ func TestMissingRule(t *testing.T) {
 	if !errors.As(err, &e) || e.Code != haus.CodeMissingRule || e.Line != 0 || !strings.Contains(e.Message, "@acme/codes@1#Code") ||
 		!strings.Contains(e.Message, "WithRule") || !strings.Contains(e.Message, "ShapeOnly") {
 		t.Errorf("missing-rule: %v", err)
+	}
+	if want := []haus.MissingRule{{Type: "@acme/codes@1#Code", Rule: "iso"}}; e == nil || !slices.Equal(e.Missing, want) {
+		t.Errorf("missing-rule's missing: %v", err)
+	} else if j, _ := json.Marshal(e); !strings.Contains(string(j), `"missing":[{"type":"@acme/codes@1#Code","rule":"iso"}]`) {
+		t.Errorf("missing-rule's JSON form: %s", j)
 	}
 	// A type the schema doesn't reach needs no implementation.
 	if _, err := schema.Parse([]byte("import @acme/codes@1 (Label)\ntype Root = Label"), schema.WithPackage(acme(t, acmeManifest))); err != nil {
