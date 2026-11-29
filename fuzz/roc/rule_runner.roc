@@ -66,11 +66,11 @@ run = |line| {
 	match Str.from_utf8($bytes) {
 		Ok(input) => match Value.parse_all(input) {
 			Ok([v]) => match ty {
-				"Money" => coded(v, HausFmtMoney.decode_money, HausFmtMoney.encode_money, Iso.decode, Iso.encode)
-				"Currency" => coded(v, HausFmtMoney.decode_currency, HausFmtMoney.encode_currency, IsoCurrency.decode, IsoCurrency.encode)
-				"LatLng" => coded(v, HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng, Wgs84.decode, Wgs84.encode)
-				"BBox" => coded(v, HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box, Wgs84BBox.decode, Wgs84BBox.encode)
-				"Uuid" => coded(v, HausFmtUuid.decode_uuid, HausFmtUuid.encode_uuid, Rfc9562.decode, Rfc9562.encode)
+				"Money" => coded(v, ("@haus-fmt/money@1#Currency", "iso"), HausFmtMoney.decode_money, HausFmtMoney.encode_money, Iso.decode, Iso.encode)
+				"Currency" => coded(v, ("@haus-fmt/money@1#Currency", "iso"), HausFmtMoney.decode_currency, HausFmtMoney.encode_currency, IsoCurrency.decode, IsoCurrency.encode)
+				"LatLng" => coded(v, ("@haus-fmt/geo@1#LatLng", "wgs84"), HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng, Wgs84.decode, Wgs84.encode)
+				"BBox" => coded(v, ("@haus-fmt/geo@1#BBox", "wgs84"), HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box, Wgs84BBox.decode, Wgs84BBox.encode)
+				"Uuid" => coded(v, ("@haus-fmt/uuid@1#Uuid", "rfc9562"), HausFmtUuid.decode_uuid, HausFmtUuid.encode_uuid, Rfc9562.decode, Rfc9562.encode)
 				_ => "crash no type ${ty}"
 			}
 			_ => "err $ - not a single value"
@@ -79,9 +79,10 @@ run = |line| {
 	}
 }
 
-## Decode with the base type's decoder and the codec, encode what it decoded.
-coded : Value, (Value -> Try(b, Decode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b -> Try(t, Str)), (t -> b) -> Str
-coded = |v, decode_base, encode_base, decode, encode| match Decode.rule(v, decode_base, decode) {
+## Decode with the base type's decoder and the codec, as the rule `name` of
+## the type `type` (a Money's is its Currency's), encode what it decoded.
+coded : Value, (Str, Str), (Value -> Try(b, Decode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b -> Try(t, Str)), (t -> b) -> Str
+coded = |v, (type, name), decode_base, encode_base, decode, encode| match Decode.rule(v, type, name, decode_base, decode) {
 	Ok(x) => match Encode.value(encode(x), encode_base) {
 		Ok(encoded) => "ok ${Encode.canonical(encoded) ?? "(no canonical form)"}"
 		Err(e) => "crash encoding failed: ${one_line(Encode.message(e))}"

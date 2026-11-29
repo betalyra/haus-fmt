@@ -238,7 +238,7 @@ Every error has a code (spec §17): a short name for the mistake, such as
 |---|---|---|
 | `Value.ParseError` (parser, stream reader, JSON text) | `code`, `reason`, `line`, `column` | `missing-comma`, `null-literal`, `json-syntax` |
 | `Value.ValueError` (building a value) | `code`, `reason` | `invalid-number`, `invalid-tag`, `duplicate-key` |
-| `Decode.Error` (decoding, reading JSON) | `code`, `reason`, `path` | `type-mismatch`, `unknown-tag`, `missing-member` |
+| `Decode.Error` (decoding, reading JSON) | `code`, `reason`, `path`, `detail` | `type-mismatch`, `unknown-tag`, `missing-member` |
 | `Encode.Error` (writing haus or JSON) | `code`, `reason`, `path` | `cannot-encode`, `invalid-tag`, `string-too-long` |
 
 ```roc
@@ -281,8 +281,27 @@ a record case by name, `Wrap(1)` with `Wrap Box`, at the
 variant, with the case in the message: "Circle takes one argument, a record"); anything
 inside a `Secret` is `invalid-secret`. An official package's rule rejects
 with `rule-rejected` (`haus-gen` runs it with `Decode.rule`), your own codec
-with `codec-rejected`. The error record doesn't carry the type id and rule
-name as fields yet, only in its reason.
+with `codec-rejected` (`Decode.codec`, `FromJson.codec` for JSON), and
+`detail` says which (packages.md §6):
+
+```roc
+Detail : [None, Rule({ type : Str, rule : Str }), Codec({ type : Str })]
+
+match Decode.one(text, Travel.decode_travel) {
+    Err(Decode({ detail: Rule({ type, rule }), .. })) => "${type} breaks the rule ${rule}"
+    # "@haus-fmt/money@1#Currency breaks the rule iso"
+    Err(Decode({ detail: Codec(c), reason, .. })) => "${c.type}: ${reason}"
+    _ => "…"
+}
+```
+
+`Rule` names the type id whose rule it is and the rule; a `Money` checked by
+`money.Iso` names its `Currency`'s rule, which checks it. `Codec` names the
+type id the codec is set for, and the codec's own `Str` error is the
+`reason` (the spec's `cause`). Every other error has `None`, so only a
+`rule-rejected` has a rule; inside a `Secret` either is `invalid-secret`
+with `None`. `Decode.error_json` writes them as `"type"` and `"rule"` after
+the path.
 
 `ErrorCode.roc` is partly generated from the catalogue,
 [`../spec/errors.haus`](../spec/errors.haus), by

@@ -20,8 +20,10 @@
  * arguments. Text is hex of generalized UTF-8 (a lone surrogate as the three
  * bytes UTF-8 would give it). A runner prints `err CODE` when a constructor
  * rejects the value, else `ok C H W`: the canonical form (hex of its UTF-8),
- * the hash and the compact writer's text (hex), each `!CODE` if it fails;
- * `na` if its strings can't hold the text (a lone surrogate in Rust).
+ * the hash and the compact writer's text (hex), each `!CODE` if it fails,
+ * or `-` where the binding has no such operation (Swift's hash without
+ * CryptoKit); `na` if its strings can't hold the text (a lone surrogate in
+ * Rust, Swift and Roc).
  *
  * Lean has no constructors: where every runner builds the value, its
  * canonical form must be what Lean gives for the value written as text, and
@@ -387,7 +389,9 @@ const typescript: LineRunner & { runAsync(lines: readonly string[]): Promise<str
   },
 }
 
-const ALL = ["lean", "typescript", "rust", "python", "go", "jvm"]
+const ALL = ["lean", "typescript", "rust", "python", "go", "jvm", "zig", "zig-value", "swift", "roc"]
+
+const ZIG = join(root, "zig/zig-out/bin/zig-runner")
 
 function runner(name: string): LineRunner {
   switch (name) {
@@ -396,8 +400,13 @@ function runner(name: string): LineRunner {
     case "python": return external("python", join(root, "python/.venv/bin/python"), [join(root, "python/fuzz/api_runner.py"), "--build"])
     case "go": return external("go", join(root, "fuzz/.build/go-runner"), ["--build"])
     case "jvm": return external("jvm", join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), ["--build"])
+    // The C ABI's builders (`haus_new_*`), and a Zig `Value` made directly, which only the writers check (Z1).
+    case "zig": return external("zig", ZIG, ["--build"])
+    case "zig-value": return external("zig-value", ZIG, ["--build-value"])
+    case "swift": return external("swift", join(root, "fuzz/.build/swift-runner"), ["--build"])
+    case "roc": return external("roc", join(root, "fuzz/.build/roc-runner"), ["--build"])
   }
-  throw new Error(`unknown runner ${name} (${ALL.join(", ")}; Zig: TODO, see fuzz/README.md)`)
+  throw new Error(`unknown runner ${name} (${ALL.join(", ")})`)
 }
 
 // ── Lean, through the text of the value ──────────────────────
@@ -490,12 +499,14 @@ function pattern(names: readonly string[], outs: readonly string[], f: Facts): s
   parsed.forEach((p, i) => {
     if (typeof p === "string" && p !== "na") problems.push(`${names[i]}: ${p.startsWith("crash") ? "crash" : "bad output"}`)
   })
-  const triples = parsed.flatMap((p, i) => (Array.isArray(p) ? [[names[i]!, p] as const] : []))
+  const all = parsed.flatMap((p, i) => (Array.isArray(p) ? [[names[i]!, p] as const] : []))
   // The codes the spec allows (§11, §17): a value with several mistakes or limits may fail with any of them.
   const codes = allowed(f)
   const expected = [...codes].sort().join("|")
   const token = (x: string) => (x.startsWith("!") ? "!err" : "ok")
   for (let op = 0; op < 3; op++) {
+    // `-`: the binding has no such operation (Swift's hash where CryptoKit isn't, on Linux).
+    const triples = all.filter(([, t]) => t[op] !== "-")
     // Every runner builds the value, or every runner refuses it.
     const kinds = new Map<string, string[]>()
     for (const [n, t] of triples) kinds.set(token(t[op]!), [...(kinds.get(token(t[op]!)) ?? []), n])

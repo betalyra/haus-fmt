@@ -371,7 +371,7 @@ fn a_codec_applies_inside_other_packages_roc_modules() {
                 "import money.HausFmtMoney\nimport ledger.AcmeLedger\nimport Cents\n",
                 "Entry : { amount : Cents.Target, note : AcmeLedger.Note }",
                 "Move := [Credit(Cents.Target), Debit({ amount : Cents.Target }), Memo(AcmeLedger.Note), Unknown(Str, List(Value))]",
-                "Decode.codec(x1, HausFmtMoney.read_value_money, Cents.decode)",
+                "Decode.codec(x1, \"@haus-fmt/money@1#Money\", HausFmtMoney.read_value_money, Cents.decode)",
             ][..],
         ),
     ] {

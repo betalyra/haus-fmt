@@ -20,7 +20,7 @@ ShopHausTestLedger := [].{
 	read_value_entry : Value -> Try(Entry, Decode.Error)
 	read_value_entry = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ amount: Decode.field(fs, "amount", |x1| Decode.codec(x1, HausTestMoney.read_value_money, Cents.decode))?, note: Decode.field(fs, "note", HausTestLedger.read_value_note)? })
+		Ok({ amount: Decode.field(fs, "amount", |x1| Decode.codec(x1, "@haus-test/money@1#Money", HausTestMoney.read_value_money, Cents.decode))?, note: Decode.field(fs, "note", HausTestLedger.read_value_note)? })
 	}
 
 	encode_entry : Entry, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
@@ -32,7 +32,7 @@ ShopHausTestLedger := [].{
 	read_json_entry : JsonValue -> Try(Entry, Decode.Error)
 	read_json_entry = |j| {
 		fs = FromJson.object(j, "Entry")?
-		Ok({ amount: FromJson.field(fs, "amount", |y1| FromJson.codec(y1, HausTestMoney.read_json_money, Cents.decode))?, note: FromJson.field(fs, "note", HausTestLedger.read_json_note)? })
+		Ok({ amount: FromJson.field(fs, "amount", |y1| FromJson.codec(y1, "@haus-test/money@1#Money", HausTestMoney.read_json_money, Cents.decode))?, note: FromJson.field(fs, "note", HausTestLedger.read_json_note)? })
 	}
 
 	to_json_entry : Entry, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
@@ -46,12 +46,12 @@ ShopHausTestLedger := [].{
 
 	read_value_move : Value -> Try(Move, Decode.Error)
 	read_value_move = |v| match v.view() {
-		Tag("Credit", [p]) => Ok(Credit(Decode.record_arg("Credit", p, |x3| Decode.codec(x3, HausTestMoney.read_value_money, Cents.decode))?))
+		Tag("Credit", [p]) => Ok(Credit(Decode.record_arg("Credit", p, |x3| Decode.codec(x3, "@haus-test/money@1#Money", HausTestMoney.read_value_money, Cents.decode))?))
 		Tag("Debit", [p]) => Decode.payload(
 			"Debit",
 			p,
 			|fs| {
-				Ok(Debit({ amount: Decode.field(fs, "amount", |x5| Decode.codec(x5, HausTestMoney.read_value_money, Cents.decode))? }))
+				Ok(Debit({ amount: Decode.field(fs, "amount", |x5| Decode.codec(x5, "@haus-test/money@1#Money", HausTestMoney.read_value_money, Cents.decode))? }))
 			},
 		)
 		Tag("Fee", [p]) => Ok(Fee(Decode.record_arg("Fee", p, HausTestMoney.read_value_rate)?))
@@ -80,9 +80,9 @@ ShopHausTestLedger := [].{
 	read_json_move = |j| {
 		(tag, ms) = FromJson.variant(j, "Move")?
 		match tag {
-			"Credit" => Ok(Credit(FromJson.record_case(ms, |y3| FromJson.codec(y3, HausTestMoney.read_json_money, Cents.decode))?))
+			"Credit" => Ok(Credit(FromJson.record_case(ms, |y3| FromJson.codec(y3, "@haus-test/money@1#Money", HausTestMoney.read_json_money, Cents.decode))?))
 			"Debit" => {
-				Ok(Debit({ amount: FromJson.field(ms, "amount", |y5| FromJson.codec(y5, HausTestMoney.read_json_money, Cents.decode))? }))
+				Ok(Debit({ amount: FromJson.field(ms, "amount", |y5| FromJson.codec(y5, "@haus-test/money@1#Money", HausTestMoney.read_json_money, Cents.decode))? }))
 			}
 			"Fee" => Ok(Fee(FromJson.record_case(ms, HausTestMoney.read_json_rate)?))
 			"Memo" => Ok(Memo(FromJson.record_case(ms, HausTestLedger.read_json_note)?))

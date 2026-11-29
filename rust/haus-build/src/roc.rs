@@ -97,7 +97,7 @@ use crate::{Error, Result, Warning};
 use haus::ErrorCode as Code;
 use haus_schema::packages::MANIFEST;
 use haus_schema::{Explicit, InstanceId, Manifest, Options as LoadOptions, Packages, Schema, Type};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -345,6 +345,19 @@ fn rule_codecs(given: &Given, codecs: &[(String, String)]) -> HashSet<String> {
     codecs.iter().filter(|(id, module)| given.ships(id, module)).map(|(id, _)| id.clone()).collect()
 }
 
+/// Every type of the schema's packages that has a rule, by its id, with
+/// the rule's name (`@haus-fmt/money@1#Currency` → `iso`, packages.md §4).
+fn package_rules(schema: &Schema) -> HashMap<String, String> {
+    schema
+        .packages()
+        .iter()
+        .flat_map(|p| {
+            let id = format!("{}@{}", p.name, p.version.split('.').next().unwrap_or_default());
+            p.rules.iter().map(move |(ty, rule)| (format!("{id}#{ty}"), rule.clone()))
+        })
+        .collect()
+}
+
 /// The `missing-rule` warnings of a Roc build: each type with a package
 /// rule that `schema` reaches and whose codec isn't its package's
 /// ([`rule_codecs`]), at no place.
@@ -420,6 +433,7 @@ fn generate_units(
     let roc_names: Vec<HashMap<String, String>> =
         units.iter().enumerate().map(|(u, unit)| roc_names(&unit.file, &names[u], &roc_imports[u], json)).collect();
     let rules = rule_codecs(given, codecs);
+    let package_rules = package_rules(schema);
     units
         .iter()
         .enumerate()
@@ -457,6 +471,7 @@ fn generate_units(
                 roc_names: roc_names[u].clone(),
                 codecs,
                 rules: &rules,
+                package_rules: &package_rules,
                 json,
             };
             let code = generate_file(&unit.file, input).map_err(|e| match &unit.path {
@@ -483,6 +498,8 @@ struct Input<'a> {
     codecs: &'a [(String, String)],
     /// The ids whose codec is their package's rule ([`rule_codecs`]).
     rules: &'a HashSet<String>,
+    /// The packages' types with a rule, and its name ([`package_rules`]).
+    package_rules: &'a HashMap<String, String>,
     json: bool,
 }
 
@@ -511,7 +528,7 @@ fn roc_names(file: &schema::File, module: &str, roc_imports: &[String], json: bo
 }
 
 fn generate_file(file: &schema::File, input: Input) -> Result<String> {
-    let Input { schema, text, id, module, imports, roc_imports, roc_names, codecs, rules, json } = input;
+    let Input { schema, text, id, module, imports, roc_imports, roc_names, codecs, rules, package_rules, json } = input;
     // The ids of the types this module has: its own, and those it imports.
     let ids: HashSet<String> = file
         .types
@@ -554,6 +571,7 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         fresh_check: 0,
         all_codecs: all_codecs.iter().map(|(i, m)| (i.clone(), codec_name(m).to_owned())).collect(),
         rules,
+        package_rules,
         codec_checks: HashMap::new(),
     };
     let items = file.types.iter().map(|d| g.define(d)).collect::<Result<Vec<_>>>()?;
@@ -724,16 +742,70 @@ struct Gen<'a> {
     all_codecs: HashMap<String, String>,
     /// The ids whose codec is their package's rule ([`rule_codecs`]).
     rules: &'a HashSet<String>,
+    /// The packages' types with a rule, and its name ([`package_rules`]).
+    package_rules: &'a HashMap<String, String>,
     /// The checks of each codec's type, once made (see `codec_checks`).
     codec_checks: HashMap<InstanceId, (Option<String>, Option<String>)>,
 }
 
 impl Gen<'_> {
     /// The function of `Decode` and `FromJson` that runs the codec of the
-    /// type `id`: `rule` for its package's rule, whose rejection is
-    /// `rule-rejected` (packages.md §6), `codec` for an application's codec.
-    fn run_codec(&self, id: &str) -> &'static str {
-        if self.rules.contains(id) { "rule" } else { "codec" }
+    /// type `id`, and the arguments that name what rejects in its errors:
+    /// `rule`, the type id and the rule's name for its package's rule,
+    /// whose rejection is `rule-rejected` (packages.md §6); `codec` and the
+    /// type id for an application's codec, `codec-rejected`. The `_inside`
+    /// forms take the same arguments.
+    fn run_codec(&self, id: &str) -> (&'static str, String) {
+        match self.rules.contains(id).then(|| self.rule_checked(id)).flatten() {
+            Some((ty, rule)) => ("rule", format!("\"{}\", \"{}\"", escape(&ty), escape(&rule))),
+            None => ("codec", format!("\"{}\"", escape(id))),
+        }
+    }
+
+    /// The rule a package's codec for the type `id` checks: the type's own,
+    /// or, for a type that holds a type with a rule and has none of its own
+    /// (`Money`, which holds a `Currency`, packages.md §6), that type's id
+    /// and rule, if it holds one such type. None otherwise.
+    fn rule_checked(&self, id: &str) -> Option<(String, String)> {
+        if let Some(rule) = self.package_rules.get(id) {
+            return Some((id.to_owned(), rule.clone()));
+        }
+        let own = id.strip_prefix('#');
+        let definition = self.schema.files().iter().flat_map(|f| f.definitions());
+        let template = definition.into_iter().find(|d| d.id == id || own == Some(d.id.as_str()))?.template;
+        let mut held = BTreeSet::new();
+        self.held_rules(&self.schema.instance(template).body, &mut HashSet::new(), &mut held);
+        let mut held = held.into_iter();
+        match (held.next(), held.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
+    }
+
+    /// The types with a rule that `ty` holds, with their rules: not those
+    /// inside them, which their own rules cover.
+    fn held_rules(&self, ty: &Type, seen: &mut HashSet<InstanceId>, out: &mut BTreeSet<(String, String)>) {
+        match ty {
+            Type::Builtin(_) | Type::Param(_) | Type::Time(_) => {}
+            Type::Array(a) | Type::Map(a) | Type::Maybe(a) | Type::Secret(a) => self.held_rules(a, seen, out),
+            Type::Record(r) => r.fields.iter().for_each(|f| self.held_rules(&f.ty, seen, out)),
+            Type::Variant(v) => v.cases.iter().for_each(|c| match &c.payload {
+                haus_schema::Payload::None => {}
+                haus_schema::Payload::Record(r) => r.fields.iter().for_each(|f| self.held_rules(&f.ty, seen, out)),
+                haus_schema::Payload::Named(t) => self.held_rules(t, seen, out),
+                haus_schema::Payload::Positional(ts) => ts.iter().for_each(|t| self.held_rules(t, seen, out)),
+            }),
+            Type::Ref(id) => {
+                let inst = self.schema.instance(*id);
+                match self.package_rules.get(&inst.id) {
+                    Some(rule) => {
+                        out.insert((inst.id.clone(), rule.clone()));
+                    }
+                    None if seen.insert(*id) => self.held_rules(&inst.body, seen, out),
+                    None => {}
+                }
+            }
+        }
     }
 
     fn fail<T>(&self, pos: usize, code: Code, reason: impl Into<String>) -> Result<T> {
@@ -1072,14 +1144,14 @@ impl Gen<'_> {
                 let (de, from) = (self.value(&base.de), self.json_value(&base.from_json));
                 // Codecs of its parts run first, each at its own place (spec §13.4).
                 let (check, check_json) = self.codec_checks(&id, pos)?;
-                let run = self.run_codec(&id);
+                let (run, named) = self.run_codec(&id);
                 let de = match check {
-                    Some(c) => format!("Decode.{run}_inside({{x}}, {c}, {de}, {codec}.decode)"),
-                    None => format!("Decode.{run}({{x}}, {de}, {codec}.decode)"),
+                    Some(c) => format!("Decode.{run}_inside({{x}}, {named}, {c}, {de}, {codec}.decode)"),
+                    None => format!("Decode.{run}({{x}}, {named}, {de}, {codec}.decode)"),
                 };
                 let from = match check_json {
-                    Some(c) => format!("FromJson.{run}_inside({{x}}, {c}, {from}, {codec}.decode)"),
-                    None => format!("FromJson.{run}({{x}}, {from}, {codec}.decode)"),
+                    Some(c) => format!("FromJson.{run}_inside({{x}}, {named}, {c}, {from}, {codec}.decode)"),
+                    None => format!("FromJson.{run}({{x}}, {named}, {from}, {codec}.decode)"),
                 };
                 R::new(
                     &format!("{codec}.Target"),
@@ -1211,12 +1283,12 @@ impl Gen<'_> {
                 let body = match self.all_codecs.get(&inst.id).cloned() {
                     Some(codec) => {
                         let reader = self.codec_base(&inst.id, json, pos)?;
-                        let run = self.run_codec(&inst.id);
+                        let (run, named) = self.run_codec(&inst.id);
                         match self.check_fn(&inst.body, json, pos)? {
-                            Some(c) => {
-                                format!("{m}.{run}_inside({{x}}, {c}, {reader}, {codec}.decode).map_ok(|_| {{}})")
-                            }
-                            None => format!("{m}.{run}({{x}}, {reader}, {codec}.decode).map_ok(|_| {{}})"),
+                            Some(c) => format!(
+                                "{m}.{run}_inside({{x}}, {named}, {c}, {reader}, {codec}.decode).map_ok(|_| {{}})"
+                            ),
+                            None => format!("{m}.{run}({{x}}, {named}, {reader}, {codec}.decode).map_ok(|_| {{}})"),
                         }
                     }
                     None => format!("{}({{x}})", self.check_fn(&inst.body, json, pos)?.unwrap_or_default()),
@@ -1225,7 +1297,7 @@ impl Gen<'_> {
             }
             Type::Time(name) => {
                 let codec = self.all_codecs[&format!("std/time#{name}")].clone();
-                format!("{m}.codec({{x}}, {m}.time(\"{name}\"), {codec}.decode).map_ok(|_| {{}})")
+                format!("{m}.codec({{x}}, \"std/time#{name}\", {m}.time(\"{name}\"), {codec}.decode).map_ok(|_| {{}})")
             }
             Type::Array(a) => format!("{m}.check_items({{x}}, {})", parts(self, &[a])?.join("")),
             Type::Map(a) => format!("{m}.check_entries({{x}}, {})", parts(self, &[a])?.join("")),

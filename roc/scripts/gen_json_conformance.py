@@ -387,7 +387,7 @@ same = |a, b| Encode.equals(a, b) == Ok(True)
 
 ## The value read, encoded as haus.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |read_value, encode| Encode.value(read_value?, encode)
+encoded = |read_value, encode| Encode.value(read_value?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
 
 ## The decoded value written as JSON text.
 written : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Str, Str)

@@ -8,6 +8,7 @@
 //!   (with `--stream` too: formatted and written with the stream option of spec §11; `"file"` stays the key)
 //!   A writer's error has no place in text: `err 0 0 CODE REASON`.
 //!   zig-runner --schema FILE | --schema-check FILE | --time FILE | --json MODE FILE   (fuzz_schema.zig)
+//!   zig-runner --build FILE | --build-value FILE | --imports FILE | --rule FILE    (fuzz_api.zig)
 //!
 //! Values are printed in the suite's JSON encoding with the keys the
 //! fuzzer's in-process runner uses (`num`, `bytes`, `rec`, `tag`, `args`).
@@ -18,6 +19,7 @@ const Value = haus.Value;
 const Allocator = std.mem.Allocator;
 
 const fuzz_schema = @import("fuzz_schema.zig");
+const fuzz_api = @import("fuzz_api.zig");
 
 const Mode = enum { parse, stream, canonical, format, write };
 
@@ -183,10 +185,9 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len == 3) {
-        if (std.meta.stringToEnum(fuzz_schema.FileMode, if (args[1].len > 2) args[1][2..] else "")) |m| {
-            if (std.mem.startsWith(u8, args[1], "--")) return fuzz_schema.run(io, gpa, m, args[2]);
-        }
+    if (args.len == 3 and std.mem.startsWith(u8, args[1], "--")) {
+        if (std.meta.stringToEnum(fuzz_schema.FileMode, args[1][2..])) |m| return fuzz_schema.run(io, gpa, m, args[2]);
+        if (std.meta.stringToEnum(fuzz_api.Mode, args[1][2..])) |m| return fuzz_api.run(io, gpa, m, args[2]);
     }
     if (args.len == 4 and std.mem.eql(u8, args[1], "--json")) return fuzz_schema.runJson(io, gpa, args[2], args[3]);
     var mode: Mode = .parse;

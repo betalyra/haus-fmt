@@ -770,13 +770,20 @@ ErrorCode := [].{
 	## `Value.error_json`, `Decode.error_json` and `Encode.error_json` give it
 	## for their errors.
 	json : { code : Str, message : Str, at : [Position(U64, U64), Path(Str)] } -> Str
-	json = |{ code, message, at }| {
+	json = |e| json_with(e, [])
+
+	## `json` with string members of the error's own after its place, such as
+	## `"type"` and `"rule"` of a `rule-rejected` (packages.md §6):
+	## `{"code":…,"message":…,"path":…,"type":…,"rule":…,"hint":…,"docs":…}`.
+	json_with : { code : Str, message : Str, at : [Position(U64, U64), Path(Str)] }, List((Str, Str)) -> Str
+	json_with = |{ code, message, at }, own| {
 		location = match at {
 			Position(line, column) => [("line", line.to_str()), ("column", column.to_str())]
 			Path(path) => [("path", quote(place(path)))]
 		}
 		members = [("code", quote(code)), ("message", quote(message))]
 			.concat(location)
+			.concat(own.map(|(name, value)| (name, quote(value))))
 			.concat([("hint", quote(hint(code))), ("docs", quote(docs(code)))])
 		"{${Str.join_with(members.map(|(name, value)| "\"${name}\":${value}"), ",")}}"
 	}

@@ -69,7 +69,7 @@ Decode := [].{
 		values = Value.parse_all_with(text, limits).map_err(|e| Syntax(e))?
 		match values {
 			[v] => decoder(v).map_err(|e| Decode(e))
-			_ => Err(Decode({ code: ErrorCode.not_one_value, reason: "expected exactly one value, found ${values.len().to_str()}", path: "" }))
+			_ => Err(Decode({ code: ErrorCode.not_one_value, reason: "expected exactly one value, found ${values.len().to_str()}", path: "", detail: None }))
 		}
 	}
 
@@ -117,7 +117,7 @@ Decode := [].{
 	## `Int`: an integer of any size, kept as its digits (see `Int`).
 	int : Value -> Try(Int, Error)
 	int = |v| match v.view() {
-		Num(text) => Int.from_str(text).map_err(|_| { code: ErrorCode.not_an_integer, reason: "expected a whole number (Int), found ${ErrorCode.shown(text)}", path: "" })
+		Num(text) => Int.from_str(text).map_err(|_| { code: ErrorCode.not_an_integer, reason: "expected a whole number (Int), found ${ErrorCode.shown(text)}", path: "", detail: None })
 		_ => expected("a number (Int)", v)
 	}
 
@@ -150,7 +150,7 @@ Decode := [].{
 	## a Float64 is an error, not an infinity.
 	f64 : Value -> Try(F64, Error)
 	f64 = |v| match v.view() {
-		Num(text) => F64.from_str(text).map_err(|_| { code: ErrorCode.out_of_range, reason: "${ErrorCode.shown(text)} is too large for Float64", path: "" })
+		Num(text) => F64.from_str(text).map_err(|_| { code: ErrorCode.out_of_range, reason: "${ErrorCode.shown(text)} is too large for Float64", path: "", detail: None })
 		Tag("NaN", []) => Ok(0.0 / 0.0)
 		Tag("Infinity", []) => Ok(1.0 / 0.0)
 		Tag("NegInfinity", []) => Ok(-1.0 / 0.0)
@@ -162,7 +162,7 @@ Decode := [].{
 	## `NaN`, `Infinity`, `NegInfinity`. Too large for a Float32 is an error.
 	f32 : Value -> Try(F32, Error)
 	f32 = |v| match v.view() {
-		Num(text) => F32.from_str(text).map_err(|_| { code: ErrorCode.out_of_range, reason: "${ErrorCode.shown(text)} is too large for Float32", path: "" })
+		Num(text) => F32.from_str(text).map_err(|_| { code: ErrorCode.out_of_range, reason: "${ErrorCode.shown(text)} is too large for Float32", path: "", detail: None })
 		Tag("NaN", []) => Ok(0.0 / 0.0)
 		Tag("Infinity", []) => Ok(1.0 / 0.0)
 		Tag("NegInfinity", []) => Ok(-1.0 / 0.0)
@@ -197,7 +197,7 @@ Decode := [].{
 	time : Str -> (Value -> Try(Str, Error))
 	time = |name| |v| {
 		text = tagged_string(name, v)?
-		Time.check(name, text).map_err(|reason| { code: ErrorCode.invalid_time, reason, path: "(${name})[0]" })?
+		Time.check(name, text).map_err(|reason| { code: ErrorCode.invalid_time, reason, path: "(${name})[0]", detail: None })?
 		Ok(text)
 	}
 
@@ -329,11 +329,13 @@ Decode := [].{
 		_ => fail(ErrorCode.wrong_payload, "${tag} takes one argument, a record, found ${describe(v)}: write `${tag} { … }`")
 	}
 
-	## A type with a codec: its base decoder first, then the codec (spec §13.4).
-	## A value the codec rejects is `codec-rejected`.
-	codec : Value, (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
-	codec = |v, base, decode| match base(v) {
-		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.codec_rejected, reason, path: "" })
+	## A type with a codec, set for the type id `type`
+	## (`@haus-fmt/money@1#Currency`): its base decoder first, then the codec
+	## (spec §13.4). A value the codec rejects is `codec-rejected`, with
+	## `Codec({ type })` and the codec's reason.
+	codec : Value, Str, (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
+	codec = |v, type, base, decode| match base(v) {
+		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.codec_rejected, reason, path: "", detail: Codec({ type: type }) })
 		Err(e) => Err(e)
 	}
 
@@ -342,29 +344,31 @@ Decode := [].{
 	## own place, then the base decoder and the codec run (spec §13.4:
 	## codecs run from the inside out, and the first that rejects gives the
 	## error). Generated code builds `check` from the `check_*` functions below.
-	codec_inside : Value, (Value -> Try({}, Error)), (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
-	codec_inside = |v, check, base, decode| {
+	codec_inside : Value, Str, (Value -> Try({}, Error)), (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
+	codec_inside = |v, type, check, base, decode| {
 		check(v)?
-		codec(v, base, decode)
+		codec(v, type, base, decode)
 	}
 
 	## A type with a package's rule, checked by the codec its Roc package
 	## ships (`money.IsoCurrency`): its base decoder first, then the codec,
-	## on the value the schema decoded. A value the codec rejects is the
-	## rule's rejection, `rule-rejected` (packages.md §6), never
-	## `codec-rejected`, which is an application's codec's alone.
-	rule : Value, (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
-	rule = |v, base, decode| match base(v) {
-		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.rule_rejected, reason, path: "" })
+	## on the value the schema decoded. `type` is the type's id
+	## (`@haus-fmt/money@1#Currency`), `name` its rule's (`iso`). A value the
+	## codec rejects is the rule's rejection, `rule-rejected` with
+	## `Rule({ type, rule: name })` (packages.md §6), never `codec-rejected`,
+	## which is an application's codec's alone.
+	rule : Value, Str, Str, (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
+	rule = |v, type, name, base, decode| match base(v) {
+		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.rule_rejected, reason, path: "", detail: Rule({ type, rule: name }) })
 		Err(e) => Err(e)
 	}
 
 	## `rule` for a type whose parts have codecs of their own: `check` runs
 	## them first, each at its own place, as in `codec_inside`.
-	rule_inside : Value, (Value -> Try({}, Error)), (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
-	rule_inside = |v, check, base, decode| {
+	rule_inside : Value, Str, Str, (Value -> Try({}, Error)), (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
+	rule_inside = |v, type, name, check, base, decode| {
 		check(v)?
-		rule(v, base, decode)
+		rule(v, type, name, base, decode)
 	}
 
 	# The checks of a codec's type for the codecs of its parts: each runs
@@ -478,16 +482,30 @@ Decode := [].{
 	## The JSON form of an error (spec §17), on one line, with its place as
 	## `$.items[2].price` (see `ErrorCode.place`):
 	## `{"code":"missing-field","message":"missing field 'id'","path":"$[0]","hint":…,"docs":…}`.
+	## A rule's rejection has `"type"` and `"rule"` after the path, a codec's
+	## `"type"` (packages.md §6).
 	error_json : Error -> Str
-	error_json = |e| ErrorCode.json({ code: e.code, message: e.reason, at: Path(e.path) })
+	error_json = |e| {
+		own = match e.detail {
+			None => []
+			Rule({ type, rule: name }) => [("type", type), ("rule", name)]
+			Codec(codec_type) => [("type", codec_type.type)]
+		}
+		ErrorCode.json_with({ code: e.code, message: e.reason, at: Path(e.path) }, own)
+	}
 
 	## Fail with a code (spec §17, `ErrorCode`) and a reason, at the current position.
 	fail : Str, Str -> Try(a, Error)
-	fail = |code, reason| Err({ code, reason, path: "" })
+	fail = |code, reason| Err(error(code, reason))
+
+	## An error with a code and a reason, at the current position, with no
+	## `detail`: what `fail` fails with.
+	error : Str, Str -> Error
+	error = |code, reason| { code, reason, path: "", detail: None }
 
 	## Fail with "expected …, found …": a `type-mismatch`.
 	expected : Str, Value -> Try(a, Error)
-	expected = |what, v| Err({ code: ErrorCode.type_mismatch, reason: "expected ${what}, found ${describe(v)}", path: "" })
+	expected = |what, v| fail(ErrorCode.type_mismatch, "expected ${what}, found ${describe(v)}")
 }
 
 ## A whole number in range for `name`, converted with `from_str`.
@@ -499,7 +517,7 @@ whole = |v, name, min, max, from_str| match v.view() {
 			return Decode.fail(ErrorCode.not_an_integer, "expected a whole number (${name}), found ${ErrorCode.shown(text)}")
 		}
 		# `-0` is 0, also for the unsigned types.
-		from_str(if (text == "-0") "0" else text).map_err(|_| { code: ErrorCode.out_of_range, reason: "${ErrorCode.shown(text)} is out of range for ${name} (${min} to ${max})", path: "" })
+		from_str(if (text == "-0") "0" else text).map_err(|_| { code: ErrorCode.out_of_range, reason: "${ErrorCode.shown(text)} is out of range for ${name} (${min} to ${max})", path: "", detail: None })
 	}
 	_ => Decode.expected("a number (${name})", v)
 }
@@ -507,7 +525,17 @@ whole = |v, name, min, max, from_str| match v.view() {
 ## What's wrong: its code (spec §17, `ErrorCode`) and reason, and where in
 ## the value (`.total(Money)[1]`, empty at the root; a key that isn't an
 ## identifier as `["pt-BR"]`). The same paths as the Rust binding.
-Error : { code : Str, reason : Str, path : Str }
+##
+## `detail` says who rejected a value its schema accepts (packages.md §6):
+## `Rule({ type, rule })` for `rule-rejected`, the id of the type whose
+## package's rule it is and the rule's name; `Codec({ type })` for
+## `codec-rejected`, the id of the type the application's codec is set for,
+## whose own error (the cause) is the `reason`. `None` for every other error,
+## also inside a `Secret`, where either is `invalid-secret`.
+Error : { code : Str, reason : Str, path : Str, detail : Detail }
+
+## Who rejected a value its schema accepts: see `Error`.
+Detail : [None, Rule({ type : Str, rule : Str }), Codec({ type : Str })]
 
 ## `within_limits` with at most `max_nodes` values: what `decoder` gives for
 ## `v` if `v` nests within `limits.max_depth` levels, counted as the parser
@@ -518,8 +546,8 @@ Error : { code : Str, reason : Str, path : Str }
 ## given (`$`, or `[i]` for item `i` of a stream), not a place in it (spec §15).
 decode_within : Value, (Value -> Try(a, Error)), Value.Limits, U64 -> Try(a, Error)
 decode_within = |v, decoder, limits, max_nodes| {
-	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "" })?
-	Value.within_bounds(v, limits.max_depth, max_nodes).map_err(|e| if (e.code == ErrorCode.too_many_nodes) { ..e, path: "" } else e)?
+	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "", detail: None })?
+	Value.within_bounds(v, limits.max_depth, max_nodes).map_err(|e| { ..Decode.error(e.code, e.reason), path: if (e.code == ErrorCode.too_many_nodes) "" else e.path })?
 	decoder(v)
 }
 
@@ -606,9 +634,9 @@ order = |v| {
 expect Decode.one("{ id: 1, coupon: None, prices: [19.90], paid: True }", order) == Ok({ id: 1, note: Missing, coupon: None, prices: ["19.90"], paid: True })
 expect Decode.one("{ id: 1, note: \"hi\", coupon: Some(\"X1\"), prices: [], paid: False }", order) == Ok({ id: 1, note: Present("hi"), coupon: Some("X1"), prices: [], paid: False })
 # A Maybe must be written; an optional field is never None.
-expect Decode.one("{ id: 1, prices: [], paid: True }", order) == Err(Decode({ code: "missing-field", reason: "missing field 'coupon'", path: "" }))
-expect Decode.one("{ id: 1, note: None, coupon: None, prices: [], paid: True }", order) == Err(Decode({ code: "type-mismatch", reason: "expected String, found variant None", path: ".note" }))
-expect Decode.one("{ id: 1, coupon: None, prices: [1, Two], paid: True }", order) == Err(Decode({ code: "type-mismatch", reason: "expected a number, found variant Two", path: ".prices[1]" }))
+expect Decode.one("{ id: 1, prices: [], paid: True }", order) == Err(Decode({ code: "missing-field", reason: "missing field 'coupon'", path: "", detail: None }))
+expect Decode.one("{ id: 1, note: None, coupon: None, prices: [], paid: True }", order) == Err(Decode({ code: "type-mismatch", reason: "expected String, found variant None", path: ".note", detail: None }))
+expect Decode.one("{ id: 1, coupon: None, prices: [1, Two], paid: True }", order) == Err(Decode({ code: "type-mismatch", reason: "expected a number, found variant Two", path: ".prices[1]", detail: None }))
 # A stream is read item by item: an item's error comes before a later item's syntax error (spec §15).
 stream_place : [Syntax(Value.ParseError), Decode(Error)] -> (Str, Str)
 stream_place = |e| match e {
@@ -619,21 +647,21 @@ stream_place = |e| match e {
 expect Decode.all("1,\n\"ok\",\n\"ok\" \"oops\"", Decode.str).map_err(stream_place) == Err(("type-mismatch", "[0]"))
 expect Decode.all("\"a\",\n\"ok\" \"oops\"", Decode.str).map_err(stream_place) == Err(("missing-comma", "2:6"))
 expect Decode.all("\"a\", \"b\",\n\"c\"", Decode.str) == Ok(["a", "b", "c"])
-expect Decode.message({ code: "missing-field", reason: "missing field 'id'", path: "" }) == "missing field 'id'"
-expect Decode.message({ code: "type-mismatch", reason: "expected a string", path: ".total" }) == ".total: expected a string"
-expect Decode.one("300", Decode.u8) == Err(Decode({ code: "out-of-range", reason: "300 is out of range for UInt8 (0 to 255)", path: "" }))
-expect Decode.one("1.5", Decode.i64) == Err(Decode({ code: "not-an-integer", reason: "expected a whole number (Int64), found 1.5", path: "" }))
+expect Decode.message({ code: "missing-field", reason: "missing field 'id'", path: "", detail: None }) == "missing field 'id'"
+expect Decode.message({ code: "type-mismatch", reason: "expected a string", path: ".total", detail: None }) == ".total: expected a string"
+expect Decode.one("300", Decode.u8) == Err(Decode({ code: "out-of-range", reason: "300 is out of range for UInt8 (0 to 255)", path: "", detail: None }))
+expect Decode.one("1.5", Decode.i64) == Err(Decode({ code: "not-an-integer", reason: "expected a whole number (Int64), found 1.5", path: "", detail: None }))
 expect Decode.one("-12", Decode.int) == Ok(Int.from_i64(-12))
-expect Decode.one("1.5", Decode.int) == Err(Decode({ code: "not-an-integer", reason: "expected a whole number (Int), found 1.5", path: "" }))
+expect Decode.one("1.5", Decode.int) == Err(Decode({ code: "not-an-integer", reason: "expected a whole number (Int), found 1.5", path: "", detail: None }))
 # Int has no size limit, and writes back unchanged (2^128 + 1).
 expect Decode.one("340282366920938463463374607431768211457", Decode.int).map_ok(|n| n.to_str()) == Ok("340282366920938463463374607431768211457")
-expect Decode.one("Date(\"2026-02-30\")", Decode.date) == Err(Decode({ code: "invalid-time", reason: "\"2026-02-30\" is not a valid Date: 2026-02 has no day 30", path: "(Date)[0]" }))
-expect Decode.one("{ id: 1, coupon: Some(1), prices: [], paid: True }", order) == Err(Decode({ code: "type-mismatch", reason: "expected String, found number 1", path: ".coupon[0]" }))
-expect Decode.one("{ id: 1, coupon: None, prices: [], paid: Yes }", order) == Err(Decode({ code: "unknown-tag", reason: "expected True | False, found variant Yes", path: ".paid" }))
+expect Decode.one("Date(\"2026-02-30\")", Decode.date) == Err(Decode({ code: "invalid-time", reason: "\"2026-02-30\" is not a valid Date: 2026-02 has no day 30", path: "(Date)[0]", detail: None }))
+expect Decode.one("{ id: 1, coupon: Some(1), prices: [], paid: True }", order) == Err(Decode({ code: "type-mismatch", reason: "expected String, found number 1", path: ".coupon[0]", detail: None }))
+expect Decode.one("{ id: 1, coupon: None, prices: [], paid: Yes }", order) == Err(Decode({ code: "unknown-tag", reason: "expected True | False, found variant Yes", path: ".paid", detail: None }))
 expect Decode.one("{ hash: x\"9f86 D0\" }", |v| Decode.field(Decode.record(v)?, "hash", Decode.bytes)) == Ok([0x9f, 0x86, 0xd0])
 expect Decode.one("x\"\"", Decode.bytes) == Ok([])
-expect Decode.one("x\"00\"", Decode.str) == Err(Decode({ code: "type-mismatch", reason: "expected String, found bytes", path: "" }))
-expect Decode.one("\"00\"", Decode.bytes) == Err(Decode({ code: "type-mismatch", reason: "expected Bytes, found a string", path: "" }))
+expect Decode.one("x\"00\"", Decode.str) == Err(Decode({ code: "type-mismatch", reason: "expected String, found bytes", path: "", detail: None }))
+expect Decode.one("\"00\"", Decode.bytes) == Err(Decode({ code: "type-mismatch", reason: "expected Bytes, found a string", path: "", detail: None }))
 # In a stream, the place of an error in an item starts with the item's index (spec §15).
 expect {
 	price = |v| Decode.field(Decode.record(v)?, "price", Decode.u64)
@@ -663,17 +691,17 @@ expect Decode.one("{ nickname: Some(\"J\") }", user_update) == Ok({ name: Missin
 # Floats are rounded to their type, and too large for it is an error (spec §15).
 expect Decode.one("1.000000059604644775390625", Decode.f32) == Ok(1.0)
 expect Decode.one("1e-400", Decode.f64) == Ok(0.0)
-expect Decode.one("1e400", Decode.f64) == Err(Decode({ code: "out-of-range", reason: "1e400 is too large for Float64", path: "" }))
-expect Decode.one("3.4028236e38", Decode.f32) == Err(Decode({ code: "out-of-range", reason: "3.4028236e38 is too large for Float32", path: "" }))
+expect Decode.one("1e400", Decode.f64) == Err(Decode({ code: "out-of-range", reason: "1e400 is too large for Float64", path: "", detail: None }))
+expect Decode.one("3.4028236e38", Decode.f32) == Err(Decode({ code: "out-of-range", reason: "3.4028236e38 is too large for Float32", path: "", detail: None }))
 # `-0` is 0, also for the unsigned types.
 expect Decode.one("-0", Decode.u8) == Ok(0)
 # `-0x0` is `-0` (spec §2): an integer 0, a negative zero float.
 expect Decode.one("-0x0", Decode.u8) == Ok(0) and Decode.one("-0b0", Decode.int).map_ok(|n| n.to_str()) == Ok("0")
 expect Decode.one("-0x0", Decode.f64).map_ok(|x| 1.0 / x) == Ok(-1.0 / 0.0) and Decode.one("0x0", Decode.f64).map_ok(|x| 1.0 / x) == Ok(1.0 / 0.0)
 expect Decode.one("-0b0", Decode.f32).map_ok(|x| 1.0 / x) == Ok(-1.0 / 0.0)
-expect Decode.one("-1", Decode.u8) == Err(Decode({ code: "out-of-range", reason: "-1 is out of range for UInt8 (0 to 255)", path: "" }))
+expect Decode.one("-1", Decode.u8) == Err(Decode({ code: "out-of-range", reason: "-1 is out of range for UInt8 (0 to 255)", path: "", detail: None }))
 # A variant with a record payload is not a record.
-expect Decode.one("User { id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.len())) == Err(Decode({ code: "type-mismatch", reason: "expected a record, found variant User", path: "" }))
+expect Decode.one("User { id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.len())) == Err(Decode({ code: "type-mismatch", reason: "expected a record, found variant User", path: "", detail: None }))
 expect Decode.one("{ id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.len())) == Ok(1)
 
 # Any keeps the value; Secret hides it, from inspection and from errors.
@@ -682,7 +710,7 @@ expect Decode.one("\"sk-1\"", |v| Decode.secret(v, "Secret String", Decode.str))
 expect Decode.one("\"sk-1\"", |v| Decode.secret(v, "Secret String", Decode.str)).map_ok(Str.inspect) == Ok("<redacted>")
 expect {
 	pin = |v| Decode.field(Decode.record(v)?, "pin", |p| Decode.secret(p, "Secret UInt8", Decode.u8))
-	Decode.one("{ pin: 9999 }", pin).map_ok(|s| s.expose()) == Err(Decode({ code: "invalid-secret", reason: "not a valid Secret UInt8 (the value is hidden)", path: ".pin" }))
+	Decode.one("{ pin: 9999 }", pin).map_ok(|s| s.expose()) == Err(Decode({ code: "invalid-secret", reason: "not a valid Secret UInt8 (the value is hidden)", path: ".pin", detail: None }))
 }
 
 # Your own parser limits: at the limit, and just past it.
@@ -712,14 +740,26 @@ expect code_of("1e3", Decode.i32) == "not-an-integer at $" and code_of("1.0", De
 expect code_of("Date(\"2026-02-30\")", Decode.date) == "invalid-time at $[0]" and code_of("Instant(\"2026-11-13T10:00:00Z\")", Decode.date) == "type-mismatch at $"
 expect code_of("Date(\"2026-11-13\", \"x\")", Decode.date) == "type-mismatch at $" and code_of("[1, 2]", |v| Decode.secret(v, "Secret Int8", |x| Decode.list(x, Decode.i8))) == "ok"
 expect code_of("[1, 999]", |v| Decode.secret(v, "Secret (Array Int8)", |x| Decode.list(x, Decode.i8))) == "invalid-secret at $"
-expect code_of("1", |v| Decode.codec(v, Decode.i32, |_| Err("no"))) == "codec-rejected at $" and code_of("1, 2", Decode.any) == "not-one-value at $" and code_of("", Decode.any) == "not-one-value at $"
+expect code_of("1", |v| Decode.codec(v, "@acme/ids@1#Id", Decode.i32, |_| Err("no"))) == "codec-rejected at $" and code_of("1, 2", Decode.any) == "not-one-value at $" and code_of("", Decode.any) == "not-one-value at $"
 # A package's rule is not a codec (packages.md §6): its rejection is `rule-rejected`, after the schema's own errors.
-expect code_of("1", |v| Decode.rule(v, Decode.i32, |_| Err("no"))) == "rule-rejected at $" and code_of("x\"00\"", |v| Decode.rule(v, Decode.i32, |_| Err("no"))) == "type-mismatch at $"
-expect code_of("[1, 2]", |v| Decode.rule_inside(v, |w| Decode.check_items(w, |_| Ok({})), |w| Decode.list(w, Decode.i32), |_| Err("no"))) == "rule-rejected at $"
+expect code_of("1", |v| Decode.rule(v, "@acme/ids@1#Id", "ulid", Decode.i32, |_| Err("no"))) == "rule-rejected at $" and code_of("x\"00\"", |v| Decode.rule(v, "@acme/ids@1#Id", "ulid", Decode.i32, |_| Err("no"))) == "type-mismatch at $"
+expect code_of("[1, 2]", |v| Decode.rule_inside(v, "@acme/ids@1#Ids", "ulid", |w| Decode.check_items(w, |_| Ok({})), |w| Decode.list(w, Decode.i32), |_| Err("no"))) == "rule-rejected at $"
+# A rule's rejection carries the type id and the rule's name, a codec's the type id and its reason (packages.md §6), also in the JSON form.
+expect {
+	rejected = Decode.one("[1]", |v| Decode.list(v, |w| Decode.rule(w, "@haus-fmt/money@1#Currency", "iso", Decode.i32, |_| Err("not an ISO 4217 code"))))
+	rejected == Err(Decode({ code: "rule-rejected", reason: "not an ISO 4217 code", path: "[0]", detail: Rule({ type: "@haus-fmt/money@1#Currency", rule: "iso" }) }))
+}
+expect Decode.one("1", |v| Decode.codec(v, "@acme/ids@1#Id", Decode.i32, |_| Err("too small"))) == Err(Decode({ code: "codec-rejected", reason: "too small", path: "", detail: Codec({ type: "@acme/ids@1#Id" }) }))
+expect Decode.error_json({ code: "rule-rejected", reason: "no", path: "[1]", detail: Rule({ type: "@haus-fmt/money@1#Currency", rule: "iso" }) }) == "{\"code\":\"rule-rejected\",\"message\":\"no\",\"path\":\"$[1]\",\"type\":\"@haus-fmt/money@1#Currency\",\"rule\":\"iso\",\"hint\":\"Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7).\",\"docs\":\"https://haus-fmt.org/docs/errors#rule-rejected\"}"
+expect Decode.error_json({ code: "codec-rejected", reason: "no", path: "", detail: Codec({ type: "@acme/ids@1#Id" }) }) == "{\"code\":\"codec-rejected\",\"message\":\"no\",\"path\":\"$\",\"type\":\"@acme/ids@1#Id\",\"hint\":\"Write a value the application's codec accepts; the codec (its cause, in the error) says which.\",\"docs\":\"https://haus-fmt.org/docs/errors#codec-rejected\"}"
+# Inside a `Secret` either is `invalid-secret`, with no type or rule.
+expect Decode.one("1", |v| Decode.secret(v, "Secret Id", |w| Decode.rule(w, "@acme/ids@1#Id", "ulid", Decode.i32, |_| Err("no")))).map_ok(|_| {}) == Err(Decode({ code: "invalid-secret", reason: "not a valid Secret Id (the value is hidden)", path: "", detail: None }))
+expect Decode.one("1", |v| Decode.check_secret(v, "Secret Id", |w| Decode.codec(w, "@acme/ids@1#Id", Decode.i32, |_| Err("no")).map_ok(|_| {}))) == Err(Decode({ code: "invalid-secret", reason: "not a valid Secret Id (the value is hidden)", path: "", detail: None }))
 # Codecs run from the inside out (spec §13.4): a part's codec, checked first, rejects at its own place.
 expect {
 	currency = |c| Decode.codec(
 		c,
+		"@haus-fmt/money@1#Currency",
 		Decode.any,
 		|x| match x.view() {
 			Tag("EUR", []) => Ok({})
@@ -729,6 +769,7 @@ expect {
 	check = |v| Decode.check_cases(v, [("Money", Args([|_| Ok({}), currency]))])
 	money = |v| Decode.codec_inside(
 		v,
+		"@haus-fmt/money@1#Money",
 		check,
 		Decode.any,
 		|x| match x.view() {
@@ -765,7 +806,7 @@ expect {
 	}
 	code_of("{ id: 1, extra: 2 }", closed) == "unknown-field at $.extra" and code_of("{ id: 1, \"pt-BR\": 2 }", closed) == "unknown-field at $[\"pt-BR\"]"
 }
-expect Decode.one("{ \"pt-BR\": \"x\" }", |v| Decode.map(v, Decode.i32)) == Err(Decode({ code: "type-mismatch", reason: "expected a number (Int32), found a string", path: "[\"pt-BR\"]" }))
+expect Decode.one("{ \"pt-BR\": \"x\" }", |v| Decode.map(v, Decode.i32)) == Err(Decode({ code: "type-mismatch", reason: "expected a number (Int32), found a string", path: "[\"pt-BR\"]", detail: None }))
 expect {
 	shape = |v| match v.view() {
 		Tag("Shape", [p]) => Decode.payload("Shape", p, |fs| Decode.field(fs, "r", Decode.i32))
@@ -778,9 +819,9 @@ expect {
 		Tag("Circle", [p]) => Decode.payload("Circle", p, |fs| Decode.field(fs, "r", Decode.f64))
 		_ => Decode.expected("Circle { … }", v)
 	}
-	Decode.one("Circle(1.5)", shape) == Err(Decode({ code: "wrong-payload", reason: "Circle takes one argument, a record, found number 1.5: write `Circle { … }`", path: "" }))
+	Decode.one("Circle(1.5)", shape) == Err(Decode({ code: "wrong-payload", reason: "Circle takes one argument, a record, found number 1.5: write `Circle { … }`", path: "", detail: None }))
 }
-expect Decode.error_json({ code: "missing-field", reason: "missing field 'id'", path: "[2](Item)" }) == "{\"code\":\"missing-field\",\"message\":\"missing field 'id'\",\"path\":\"$[2]\",\"hint\":\"Add the field, or mark it optional in the schema with `?` after its name.\",\"docs\":\"https://haus-fmt.org/docs/errors#missing-field\"}"
+expect Decode.error_json({ code: "missing-field", reason: "missing field 'id'", path: "[2](Item)", detail: None }) == "{\"code\":\"missing-field\",\"message\":\"missing field 'id'\",\"path\":\"$[2]\",\"hint\":\"Add the field, or mark it optional in the schema with `?` after its name.\",\"docs\":\"https://haus-fmt.org/docs/errors#missing-field\"}"
 # A record case by name: one record, as `Tag { … }`; anything else is the wrong payload.
 expect Decode.record_arg("Wrap", rec([("w", num("1"))]), |v| Decode.field(Decode.record(v)?, "w", Decode.i32)) == Ok(1)
 expect Decode.record_arg("Wrap", num("1"), |v| Decode.i32(v)).map_err(|e| e.code) == Err("wrong-payload")
@@ -818,7 +859,7 @@ expect [(|x| Value.arr([x]), "[0]"), (|x| rec([("a", x)]), ".a"), (|x| variant("
 	|(wrap, place)| {
 		at_limit = deep(255, wrap)
 		decoded = Decode.within_depth(wrap(at_limit), Decode.any).map_ok(|_| {})
-		Decode.within_depth(at_limit, Decode.any).is_ok() and decoded == Err({ code: "nesting-too-deep", reason: "nesting deeper than 256 levels", path: place.repeat(256) })
+		Decode.within_depth(at_limit, Decode.any).is_ok() and decoded == Err({ code: "nesting-too-deep", reason: "nesting deeper than 256 levels", path: place.repeat(256), detail: None })
 	},
 )
 expect Decode.within_depth(deep(3, |x| variant("A", [rec([("pt-BR", x)])])), Decode.any).is_ok()
@@ -826,7 +867,7 @@ expect Decode.within_depth(deep(3, |x| variant("A", [rec([("pt-BR", x)])])), Dec
 expect {
 	three = { ..Value.default_limits, max_depth: 3 }
 	ok = Decode.within_limits(deep(2, |x| Value.arr([x])), decode_nest, three).is_ok()
-	ok and Decode.within_limits(deep(3, |x| Value.arr([x])), decode_nest, three).map_ok(|_| {}) == Err({ code: "nesting-too-deep", reason: "nesting deeper than 3 levels", path: "[0][0][0]" })
+	ok and Decode.within_limits(deep(3, |x| Value.arr([x])), decode_nest, three).map_ok(|_| {}) == Err({ code: "nesting-too-deep", reason: "nesting deeper than 3 levels", path: "[0][0][0]", detail: None })
 }
 expect Decode.within_limits(deep(1023, |x| Value.arr([x])), decode_nest, { ..Value.default_limits, max_depth: 1024 }).is_ok()
 expect Decode.within_limits(num("1"), Decode.any, { ..Value.default_limits, max_depth: 1025 }).map_err(|e| e.code).map_ok(|_| {}) == Err("unsupported-depth")

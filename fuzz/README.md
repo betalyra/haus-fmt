@@ -20,8 +20,7 @@ node fuzz/src/main.ts --seed 7         # repeat a run
 ```
 
 The modes with their own sections below run their own runners and say which
-binding sits out; Zig, Swift and Roc are missing from `--build`, `--imports`
-and `--strings` (TODO: [Not in these three modes yet](#not-in-these-three-modes-yet)).
+binding sits out (Zig, Swift and Roc: [Where they sit out](#where-zig-swift-and-roc-sit-out)).
 
 Needs Node 23.6 or later (it runs the TypeScript directly), Lean (elan),
 Rust, Roc, Python (uv), Go, Swift, Zig 0.17.1 and a JDK 17 or later (`JAVA_HOME`). The Go runner, [`go/`](go), is one program
@@ -215,7 +214,7 @@ for std/time, to the smallest text with the same pattern of disagreement.
 Compared: accepting or rejecting, and the canonical form (§12) of what is
 written back. Where Lean and a binding report an error code at the same
 place, the codes must agree; a value the schema accepts and the rule
-rejects must be a `type-mismatch` (the rules' "Encoding"), at any place
+rejects must be a `rule-rejected` (the rules' "Encoding"), at any place
 (a binding may report a `BBox`'s corner, where Lean reports the box). Lean
 reports a rule's rejection as `err $ - not accepted by …`, without a
 code; reasons are not compared.
@@ -231,7 +230,10 @@ code; reasons are not compared.
 | Python | [`python/fuzz/rule_runner.py`](../python/fuzz/rule_runner.py): the packages built into `haus` with their rules (`haus.compile`), `SchemaType.decode` and `encode` |
 | Go | [`go-runner --rule`](go/rule.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562`, compiled in with `schema.WithCodec`, with `Type.Decode` and `Encode` (the built-in rules first) |
 | JVM | [`jvm-runner --rule`](jvm/src/main/java/org/hausfmt/fuzz/RuleMode.java): the packages built in with their rules, and `MoneyCodecs.MONEY`, `CURRENCY`, `GeoCodecs.LATLNG`, `BBOX` and `UuidCodecs.UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
+| Zig | [`zig-runner --rule`](../zig/test/fuzz_api.zig): `codecs.money.iso` and `codecs.geo.wgs84` with `schema.load` (the package's module), `decoding.decode` and `decoding.encode`; no codecs for `rfc9562`, whose cases it sits out (`na` in `rules.ts`) |
 
+Swift isn't in this mode yet: its library has the official packages built
+in with their rules, but `swift-runner` has no `--rule` mode.
 So far every binding agrees with Lean on every case generated.
 
 ## Schema decoding
@@ -391,7 +393,7 @@ of [`spec/lean/PLAN.md`](../spec/lean/PLAN.md)). Generated documents go
 through Lean's model of the formatter (`haus-ref --format-batch`, the reference)
 and the TypeScript, Rust, Go, Swift, JVM, Python and Zig formatters in the pretty,
 compact and minimised layouts; the values they hold go through the value writers
-of TypeScript, Rust, Roc, Go, Swift, the JVM and Python, which must write what
+of TypeScript, Rust, Roc, Go, Swift, the JVM, Python and Zig, which must write what
 Lean's layout writers write.
 
 ```sh
@@ -417,7 +419,8 @@ that mostly makes them invalid), and a few are mutated. Most batches use the
 default options; some use another indentation and width (down to 0 and 0).
 Every fourth batch, the second first, is formatted and written as streams
 (`--stream`, spec §11: a comma after a single item too), by Lean, TypeScript
-and the runners that take the flag: all but Roc (its writers always write a stream). Every check below
+and the runners that take the flag: all of them (Roc's writers always write a
+stream, so `--stream` changes nothing there). Every check below
 holds for them too, a single item then with its comma. To add a runner, make
 its `--format` and `--write` take `--stream` after their other arguments and
 set `stream: true` in its entry of `FORMATTERS` and `WRITERS` in
@@ -467,12 +470,12 @@ the check, what was seen, and every formatter's output in every layout.
 | TypeScript | in this process: `parseDocument`, `format(values, { style, indent, width, stream, source, comments })`, `stringify` |
 | Lean | `haus-ref --format-batch STYLE INDENT WIDTH [--stream] DIR N`; `haus-ref --write-batch LAYOUT [--stream] DIR N` ([`spec/lean/Main.lean`](../spec/lean/Main.lean)): `ok {"values": […], "file": …}` |
 | Rust | [`fuzz_runner`](../rust/haus/examples/fuzz_runner.rs) `--format STYLE --indent N --width N [--stream]`: `haus::format`; `--write STYLE [--stream]`: `ok {"values": […], "stream": …}` |
-| Roc | [`runner.roc`](../roc/fuzz/runner.roc) `--write STYLE`: `ok {"values": […], "stream": …}` |
+| Roc | [`runner.roc`](../roc/fuzz/runner.roc) `--write STYLE [--stream]`: `ok {"values": […], "stream": …}` (`--stream` changes nothing: its writers always write a stream) |
 | Go | [`go-runner`](go/parse.go) `--format STYLE --indent N --width N [--stream]`: `haus.Format`; `--write STYLE --indent N --width N [--stream]`: `ok {"values": […], "file": …}`, every option, 0 included |
-| Swift | [`swift-runner`](swift-runner/Sources/swift-runner/main.swift) `--format STYLE --indent N --width N`: `format`; `--write STYLE --indent N --width N`: `ok {"values": […], "file": …}` |
+| Swift | [`swift-runner`](swift-runner/Sources/swift-runner/main.swift) `--format STYLE --indent N --width N [--stream]`: `format`; `--write STYLE --indent N --width N [--stream]`: `ok {"values": […], "file": …}` |
 | JVM | [`jvm-runner`](jvm/src/main/java/org/hausfmt/fuzz/Runner.java) `--format STYLE --indent N --width N`: `Haus.format`; `--write STYLE --indent N --width N`: `ok {"values": […], "file": …}`, every option, 0 included |
 | Python | [`python/fuzz/runner.py`](../python/fuzz/runner.py) `--format STYLE --indent N --width N`: `haus.format`; `--write STYLE --indent N --width N`: `ok {"values": […], "file": …}`, every option, 0 included |
-| Zig | [`zig-runner`](../zig/test/fuzz_runner.zig) `--format STYLE --indent N --width N`: `format`; `--write STYLE --indent N --width N`: `ok {"values": […], "file": …}` |
+| Zig | [`zig-runner`](../zig/test/fuzz_runner.zig) `--format STYLE --indent N --width N [--stream]`: `format`; `--write STYLE --indent N --width N [--stream]`: `ok {"values": […], "file": …}` |
 
 [`src/format.test.ts`](src/format.test.ts) tests the generator and the
 checks (`node --test fuzz/src/`): the format suite's expected files keep
@@ -561,13 +564,14 @@ code of one of its mistakes or limits; one that isn't must be built, and
 writing it never fails (§11).
 
 ```sh
-sh fuzz/build.sh lean rust typescript python go jvm
+sh fuzz/build.sh lean rust typescript python go jvm zig swift roc
 node fuzz/src/main.ts --build --count 20000      # about ten seconds
 node fuzz/src/main.ts --build --seed 7 --runners lean,typescript,go
 node fuzz/src/main.ts --build --shrink-seconds 30  # time for shrinking (default 120)
 ```
 
-CI runs `--runners lean,typescript,rust,go,python,jvm`.
+CI runs `--runners lean,typescript,rust,go,python,jvm`: not yet Zig, Swift
+and Roc, which disagree on values built too deep (below).
 
 [`src/build.ts`](src/build.ts) generates trees of numbers (the parser
 fuzzer's literals and spellings such as `1E+05`, `0xFF`, `-0.0`, `1_000`,
@@ -597,7 +601,9 @@ the N values that follow, `r:N` a record of N fields (`k:HEX` and a value
 each), `v:HEX:N` a variant with N arguments. Text is hex of generalized
 UTF-8, a lone surrogate as the three bytes UTF-8 would give it. A runner
 prints `err CODE` if a constructor rejects the value, else `ok C H W`, each
-`!CODE` if it fails, or `na` if its strings can't hold the text.
+`!CODE` if it fails or `-` if the binding has no such operation (Swift's hash
+where there is no CryptoKit, on Linux: not compared), or `na` if its strings
+can't hold the text.
 
 | Constructors | Runner |
 |---|---|
@@ -607,6 +613,16 @@ prints `err CODE` if a constructor rejects the value, else `ok C H W`, each
 | Python | [`python/fuzz/api_runner.py --build`](../python/fuzz/api_runner.py): `Number`, `String`, `Bytes`, `Array`, `Record`, `Variant`; `canonical`, `hash`, `stringify` |
 | Go | [`go-runner --build`](go/api.go): `ParseNumber`, `NewRecord`, `NewTag`, `String`; `Canonical`, `Hash`, `FormatValue` (a lone surrogate's bytes are a `String` that isn't UTF-8) |
 | JVM | [`jvm-runner --build`](jvm/src/main/java/org/hausfmt/fuzz/ApiModes.java): `Value.number`, `string`, `bytes`, `array`, `record`, `variant`; `Haus.canonical`, `hash`, `write` |
+| Zig | [`zig-runner --build`](../zig/test/fuzz_api.zig): the C ABI's builders `haus_new_number`, `_string`, `_bytes`, `_array`, `_record`, `_variant`; `haus_value_canonical`, `haus_value_hash`, `haus_stringify` (a lone surrogate's bytes are a string that isn't UTF-8: `cannot-encode`) |
+| Zig (`zig-value`) | [`zig-runner --build-value`](../zig/test/fuzz_api.zig): a Zig `Value` made directly, with no constructor (a number literal normalized as `haus_new_number` does, else kept as written); `canonical`, `hash`, `stringify` must find every mistake (finding Z1) |
+| Swift | [`swift-runner --build`](swift-runner/Sources/swift-runner/Api.swift): `HausNumber(_:)`, `HausRecord(_:)`, `HausTag(_:)`; `canonical`, `hash` (`-` without CryptoKit), `stringify` (`na` for a lone surrogate) |
+| Roc | [`runner.roc --build`](../roc/fuzz/runner.roc): `Value.num`, `text`, `bytes`, `arr`, `rec`, `tag`; `Encode.canonical`, `hash`, `to_str` (`na` for a lone surrogate) |
+
+Known, not yet in CI: values nested too deep (§7, a chain of 257 or more
+containers built in code). TypeScript and Go refuse them when they are
+built (`nesting-too-deep`); Swift's constructors and Zig's (`--build` and
+`--build-value`) build them, and their canonical form and hash take them,
+where only their writers refuse them (`nesting-too-deep`).
 
 ## Relative imports
 
@@ -653,6 +669,10 @@ or `err CODE`.
 | Python | [`python/fuzz/api_runner.py --imports`](../python/fuzz/api_runner.py): `haus.schema.load_schema` |
 | Go | [`go-runner --imports`](go/api.go): `schema.Load` |
 | JVM | [`jvm-runner --imports`](jvm/src/main/java/org/hausfmt/fuzz/ApiModes.java): `Schema.load` |
+| Zig | [`zig-runner --imports`](../zig/test/fuzz_api.zig): `packages.build` with the `root` option; the root schema's `defs` and `imported` |
+| Swift | [`swift-runner --imports`](swift-runner/Sources/swift-runner/Api.swift): `HausSources.read(_:root:)` and `HausSchema.compile`; `definitions` and `imported` |
+
+Roc has no schema loader of its own (its types are generated by `haus-gen`), so it sits out.
 
 Known, not counted: Lean's resolver reads imports with a scanner of its own
 ([`Haus/Packages/SchemaFile.lean`](../spec/lean/Haus/Packages/SchemaFile.lean)),
@@ -694,19 +714,25 @@ A runner reads lines `KIND HEX`, the text as hex of its UTF-16 code units;
 | Python | [`python/fuzz/api_runner.py --strings`](../python/fuzz/api_runner.py): `parse_all`, `format`, `compile_schema`, `import_json`; `String`, `Record`, `Variant` with `canonical`, `hash`, `stringify` |
 | JVM | [`jvm-runner --strings`](jvm/src/main/java/org/hausfmt/fuzz/ApiModes.java): `Haus.parseAll(String)`, `Haus.format(String, …)`, `Schema.parse(String)`, `HausJson.importJson(String)`; `Value.string`, `record`, `variant` with `Haus.canonical`, `hash`, `write` |
 
-### Not in these three modes yet
+### Where Zig, Swift and Roc sit out
 
-- **Zig** (TODO): `zig-runner` needs `--build` (values built from the
-  instructions, through the C ABI's builders or Zig's `Value`, which checks
-  in its writers, Z1) and `--imports` (`schema.load` with a root option);
-  then an entry in `runner()` of `build.ts` and `imports.ts`. Zig strings are
-  bytes: like Go, it builds a lone surrogate's bytes and its writers must
-  reject them (`cannot-encode`, Z2). It sits out `--strings`.
-- **Swift**: SwiftPM executables can't be linked in the sandbox these modes
-  were written in; `swift-runner` needs the same two modes.
-- **Roc**: its runners don't build with Roc nightlies newer than CI's; Roc's
-  values are built by generated code, so `--build` would need a Roc runner of
-  its own.
+Each of them runs in every mode its library has the API for:
+
+| Mode | Zig | Swift | Roc |
+|---|---|---|---|
+| `--build` | yes, twice: the C ABI's builders, and a `Value` made directly (`zig-value`) | yes | yes |
+| `--imports` | yes | yes | no schema loader (types generated by `haus-gen`) |
+| `--strings` | strings are bytes: the byte fuzzers cover a lone surrogate's bytes (`cannot-encode`, Z2) | strings are Unicode scalars | `Str` is UTF-8 |
+| `--schema-check` | yes | yes | no schema-file checker |
+| `--format` | yes | yes | writers only (`--write`): no formatter of documents, no pretty writer |
+| rules | `iso`, `wgs84` (no codecs for `rfc9562`) | not yet: no `--rule` mode in `swift-runner` | yes |
+
+Known, counted: `haus_new_number` (and so `zig-runner --build`, and
+`--build-value`, which normalizes literals the same way) rejects a literal
+whose exponent doesn't fit 32 bits (`1e-9223372036`, `1E+18446744073709551616`)
+as `invalid-number`; it is a number, which writers reject with
+`exponent-too-large` (§11, F3 below), as every other binding does. The C
+ABI's scan takes a `max_exponent` of `u32`, which can't say "no limit".
 
 ### Round C (2026-11-23)
 
