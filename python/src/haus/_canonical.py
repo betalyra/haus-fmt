@@ -13,13 +13,13 @@ with their numbers normalized.
     >>> haus.canonical(haus.Number("1E+05")) == haus.canonical(haus.parse("1e5"))
     True
 
-They have one limit, the node limit (spec §7, `Limits.max_nodes`): a value built in code whose
-parts share each other (an array holding the same array twice, nested) is small in memory but
-writes each shared part once for every place it is in. Above the limit, `HausEncodeError` with
-the code `too-many-nodes`, at the value. No other limit applies: a value deeper or longer than a
-writer's limits still has a canonical form. There is no maximum depth: `canonical`, `hash`,
-`hash_all`, `equals` and `compare` walk a value with a stack of their own, not Python's call
-stack, so any depth works (spec §7, §12).
+They are total (spec §11, §12): a value is within the limits when it is built, so they apply
+none and never raise for a value used as it was built. There is no maximum depth: `canonical`,
+`hash`, `hash_all`, `equals` and `compare` walk a value with a stack of their own, not Python's
+call stack, so any depth works (spec §7, §12). Their one error is the safety net of spec §11:
+a value changed after it was built (with `object.__setattr__`, a programming error), which
+contains itself or has another size than when it was built, stops them with `HausEncodeError`
+`value-changed` rather than hang.
 """
 
 from __future__ import annotations
@@ -30,9 +30,8 @@ from itertools import chain, repeat
 from typing import Final
 
 from ._errors import HausEncodeError, PathKey
-from ._parser import DEFAULT_LIMITS, Limits
 from ._scan import ESCAPED, key_text, quote
-from ._value import Array, Number, Record, String, Value, Variant
+from ._value import Array, Number, Record, String, Value, Variant, size_of
 
 _Children = Iterator[tuple[str, Value]]
 """What is left to write of a container: each child with the text before it (`,`, `key:`, `,key:`)."""
@@ -78,33 +77,55 @@ def _numbers(values: tuple[Value, ...]) -> list[str] | None:
     return texts if len(texts) == len(values) else None
 
 
-def _too_many(max_nodes: int, path: tuple[PathKey, ...], operand: str) -> HausEncodeError:
+def changed(path: tuple[PathKey, ...], operand: str = "") -> HausEncodeError:
+    """`value-changed` (spec §11): the value has more parts than it had when it was built, or contains itself."""
     return HausEncodeError(
-        f"{operand}more than {max_nodes} values to write (parts that share each other are written each time)",
+        f"{operand}the value was changed after it was built: it has more parts than then, or contains itself",
         path,
-        "too-many-nodes",
+        "value-changed",
     )
 
 
-def canonical(value: Value, *, limits: Limits = DEFAULT_LIMITS) -> str:
+def unchanged(value: Value, path: tuple[PathKey, ...]) -> Value:
+    """`value`, after counting its values up to the size it had when it was built, for writers that recurse:
+    `value-changed` at `path` for one changed since (spec §11), before they could recurse without end."""
+    budget = size_of(value) - 1
+    todo: list[Value] = [value]
+    while todo:
+        v = todo.pop()
+        if type(v) is Array:
+            parts: Iterable[Value] = v.items
+        elif type(v) is Record:
+            parts = v.fields.values()
+        elif type(v) is Variant:
+            parts = v.args
+        else:
+            continue
+        before = len(todo)
+        todo.extend(parts)
+        budget -= len(todo) - before
+        if budget < 0:
+            raise changed(path)
+    return value
+
+
+def canonical(value: Value) -> str:
     """The canonical form of a value (spec §12): integers are written in decimal, however long.
 
     Iterative, with a stack of the open containers, so any depth works. Scalars are written where
     they are met; a container is opened, and its children are written before the rest of its parent's.
-
-    Raises `HausEncodeError` (`too-many-nodes`) for a value that would write more values than
-    `limits.max_nodes`, counting each place a shared part is in; no other limit applies.
+    Total: never raises for a value used as it was built (see the module's documentation).
     """
-    return canonical_at(value, limits.max_nodes, ())
+    return canonical_at(value, ())
 
 
-def canonical_at(value: Value, max_nodes: int, path: tuple[PathKey, ...], operand: str = "") -> str:
-    """`canonical`, with the node limit, failing at `path`. The values are counted a container's children at a time.
+def canonical_at(value: Value, path: tuple[PathKey, ...], operand: str = "") -> str:
+    """`canonical`, failing at `path` for a changed value: the values are counted a container's children at a
+    time, up to the size recorded when it was built (spec §11, `value-changed`).
 
     `operand` starts the error's message: which value of `equals` or `compare` it is."""
+    max_nodes = size_of(value)
     nodes = 1  # the value itself
-    if nodes > max_nodes:
-        raise _too_many(max_nodes, path, operand)
     out: list[str] = []
     write = out.append
     escaped = ESCAPED.search
@@ -152,7 +173,7 @@ def canonical_at(value: Value, max_nodes: int, path: tuple[PathKey, ...], operan
                 write(f'x"{v.data.hex()}"')
                 continue
             if nodes > max_nodes:
-                raise _too_many(max_nodes, path, operand)
+                raise changed(path, operand)
             stack.append((children, closer))
             children, closer = inner, inner_closer
             break
@@ -163,44 +184,37 @@ def canonical_at(value: Value, max_nodes: int, path: tuple[PathKey, ...], operan
             children, closer = stack.pop()
 
 
-def equals(a: Value, b: Value, *, limits: Limits = DEFAULT_LIMITS) -> bool:
+def equals(a: Value, b: Value) -> bool:
     """Whether two values are equal (spec §2): the same normalized literals, and so the same canonical form.
 
-    Compares canonical forms, so it has their node limit (`too-many-nodes` at `$`, its message
-    saying which value, see `canonical`).
+    Total, as `canonical` (`value-changed` at `$` for a changed value, its message saying which one).
     """
-    max_nodes = limits.max_nodes
-    return canonical_at(a, max_nodes, (), "the first value: ") == canonical_at(b, max_nodes, (), "the second value: ")
+    return canonical_at(a, (), "the first value: ") == canonical_at(b, (), "the second value: ")
 
 
-def compare(a: Value, b: Value, *, limits: Limits = DEFAULT_LIMITS) -> int:
+def compare(a: Value, b: Value) -> int:
     """Orders values by the bytes of their canonical forms (spec §12): -1, 0 or 1.
 
     A total order consistent with `equals`, for sorting
     (`sorted(values, key=functools.cmp_to_key(compare))`) and ordered maps.
-    Not numeric order: `10` sorts before `9`. Has the node limit of `canonical` (as `equals`).
+    Not numeric order: `10` sorts before `9`. Total, as `equals`.
     """
-    max_nodes = limits.max_nodes
-    x, y = canonical_at(a, max_nodes, (), "the first value: "), canonical_at(b, max_nodes, (), "the second value: ")
+    x, y = canonical_at(a, (), "the first value: "), canonical_at(b, (), "the second value: ")
     return (x > y) - (x < y)
 
 
-def hash(value: Value, *, limits: Limits = DEFAULT_LIMITS) -> str:
-    """The SHA-256 digest of the canonical form, as 64 lowercase hex digits (spec §12).
-
-    Has the node limit of `canonical` (`too-many-nodes`).
-    """
-    return hashlib.sha256(canonical(value, limits=limits).encode("utf-8")).hexdigest()
+def hash(value: Value) -> str:
+    """The SHA-256 digest of the canonical form, as 64 lowercase hex digits (spec §12). Total, as `canonical`."""
+    return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
 
 
-def hash_all(values: Iterable[Value], *, limits: Limits = DEFAULT_LIMITS) -> str:
+def hash_all(values: Iterable[Value]) -> str:
     """The hash of a list of values, such as a whole file (spec §12).
 
     The SHA-256 digest of their canonical forms joined by `,`. A list of one
     value hashes like the value: `hash_all([v]) == hash(v)`. The items of a
-    stream are hashed one by one with `hash`. The node limit of `canonical`
-    applies to each value on its own (`too-many-nodes` at its index).
+    stream are hashed one by one with `hash`. Total, as `canonical` (a changed
+    value is `value-changed` at its index).
     """
-    max_nodes = limits.max_nodes
-    text = ",".join(canonical_at(v, max_nodes, (i,)) for i, v in enumerate(values))
+    text = ",".join(canonical_at(v, (i,)) for i, v in enumerate(values))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()

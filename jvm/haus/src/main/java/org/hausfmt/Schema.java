@@ -2,23 +2,30 @@ package org.hausfmt;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
+import java.util.TreeSet;
 import org.hausfmt.SchemaTypes.Instance;
 
 /**
- * A schema file (spec §14) with its imports (spec §13.3) resolved and every rule of §14 and §13.3
- * checked, so that its types decode in time linear in the input. Immutable and safe for
- * concurrent use.
+ * A compiled schema (spec §14, spec/packages.md): its files' imports resolved, every rule of §14
+ * and of the package layer checked, so that its types decode in time linear in the input, and the
+ * packages' rules of the types it reaches wired. Immutable and safe for concurrent use.
  *
  * <pre>{@code
- * Schema s = Schema.load(Path.of("order.schema.haus"),
- *     SchemaOptions.DEFAULT.withPackages(PackageLocator.explicit().folder(Path.of("schemas"))));
- * Value order = s.type("Order").decode(Haus.parse(text));
+ * Schema schema = Schema.compile(Sources.read(Path.of("order.schema.haus"))
+ *         .withPackage(acme.shapeOnly()))
+ *     .withCodec(InstantAsJavaTime.CODEC);
+ * Order order = schema.codec("Order", Order.class).decode(text);
  * }</pre>
+ *
+ * <p>Packages go with the sources, before the compile ({@link Sources#withPackage}); codecs go on
+ * the compiled schema ({@link #withCodec}), and every type, typed codec and decode of it uses them.
  *
  * <p>Errors are {@link HausException}s with a code (spec §17) and, for a mistake in a schema file,
  * its line and column; a mistake in an imported file is reported at the import, with its place in
@@ -31,69 +38,128 @@ public final class Schema {
   private final List<HausException> warnings;
   private final List<SchemaPackage> packages;
   private final Map<String, Integer> byName = new HashMap<>();
-  /** The ids of the types of every file loaded: its own, and those of the files and packages it imports. */
-  private final Set<String> ids;
+  /**
+   * The ids of the types of every file compiled (its own, and those of the files and packages it
+   * imports), each with why it can have no codec ("" if it can).
+   */
+  private final Map<String, String> ids;
+
+  private final Codecs codecs;
 
   Schema(List<SchemaDefinition> definitions, List<Instance> templates, int own, List<HausException> warnings,
-      List<SchemaPackage> packages, Set<String> ids) {
+      List<SchemaPackage> packages, Map<String, String> ids) {
+    this(definitions, templates, own, warnings, packages, Map.copyOf(ids), Codecs.NONE);
+  }
+
+  private Schema(List<SchemaDefinition> definitions, List<Instance> templates, int own, List<HausException> warnings,
+      List<SchemaPackage> packages, Map<String, String> ids, Codecs codecs) {
     this.definitions = List.copyOf(definitions);
     this.templates = List.copyOf(templates);
     this.own = own;
     this.warnings = List.copyOf(warnings);
     this.packages = List.copyOf(packages);
-    this.ids = Set.copyOf(ids);
+    this.ids = ids;
+    this.codecs = codecs;
     for (int i = 0; i < definitions.size(); i++) {
       byName.put(definitions.get(i).name(), i);
     }
   }
 
   /**
-   * Reads a schema from text, which imports std/time and the packages {@code options} finds;
-   * relative imports fail ({@code import-unavailable}), as text has no place among files.
-   */
-  public static Schema parse(String text, SchemaOptions options) {
-    return SchemaLoader.parse(text, options);
-  }
-
-  /** {@link #parse(String, SchemaOptions)} with the default options. */
-  public static Schema parse(String text) {
-    return parse(text, SchemaOptions.DEFAULT);
-  }
-
-  /** {@link #parse(String, SchemaOptions)} of UTF-8 bytes. */
-  public static Schema parse(byte[] text, SchemaOptions options) {
-    Source src = new Source(text);
-    try {
-      src.checkUtf8();
-    } catch (SyntaxError e) {
-      throw src.error(e);
-    }
-    return parse(Scan.utf8(text, 0, text.length), options);
-  }
-
-  /**
-   * Reads the schema file at {@code path}, its relative imports next to it, and the packages it
-   * imports, found by {@code options}' locator. Errors in an imported file are reported at the
-   * import, with their place in that file.
+   * Compiles the sources with the packages they were given and the official ones: imports
+   * resolved, every rule of the schema language checked, the {@code rules} fields of the packages
+   * it reaches checked ({@code package-manifest}), and {@code missing-rule} for a type it reaches
+   * whose package's rule the program has no implementation of, unless the package is taken
+   * shape-only. It reads no file.
    *
-   * <p>Relative imports stay inside the build's root (spec §13.3): the directory of the file's
-   * real path, or {@code options}' {@link SchemaOptions#root() root}; one that leaves it is {@code
-   * import-outside-root}. Messages show paths relative to the root. Every file read is a regular
-   * file, opened without following a link at its last name; the type is checked just before the
-   * open, as Java can't open a file without blocking, so a file swapped for a FIFO in between can
-   * block the load (only someone who may write to the schema's directories can do that).
+   * @throws HausException for a mistake in the schema or its packages
+   * @throws IllegalArgumentException for a mistake of the program's configuration: a rule supplied
+   *     for a type whose package gives it none, or for an official package
    */
-  public static Schema load(Path path, SchemaOptions options) {
-    return SchemaLoader.load(path.toString(), Objects.requireNonNull(options, "options"));
+  public static Schema compile(Sources sources) {
+    return SchemaLoader.compile(Objects.requireNonNull(sources, "sources"));
   }
 
-  /** {@link #load(Path, SchemaOptions)} with the default options: no packages. */
+  /** {@link #compile} of the schema text alone ({@link Sources#of(String)}). */
+  public static Schema parse(String text) {
+    return compile(Sources.of(text));
+  }
+
+  /** {@link #compile} of the schema text alone, as UTF-8 bytes ({@link Sources#of(byte[])}). */
+  public static Schema parse(byte[] text) {
+    return compile(Sources.of(text));
+  }
+
+  /** Reads the schema file at {@code path} ({@link Sources#read(Path)}) and compiles it without packages but the official ones. */
   public static Schema load(Path path) {
-    return load(path, SchemaOptions.DEFAULT);
+    return compile(Sources.read(path));
   }
 
   /**
-   * The definition called {@code name}, which must have no parameters.
+   * This schema with codecs (spec §13.4): each chooses the host type of the named type whose id it
+   * gives, runs after the type's schema and its package's rule, and may reject more values, never
+   * fewer. Every type, typed codec and decode of the new schema uses them.
+   *
+   * <p>A codec whose id no type has never runs: the new schema's {@link #warnings()} have an {@code
+   * unused-codec} for it.
+   *
+   * @throws IllegalArgumentException if two codecs are for one id, also one set before (spec
+   *     packages.md §7), or one is for a type that can't have one: a generic type ({@code
+   *     prelude#Maybe}) or a {@code Stream} definition
+   */
+  public Schema withCodec(Codec<?>... more) {
+    return withCodecs(Arrays.asList(more));
+  }
+
+  /** {@link #withCodec} of a collection. */
+  public Schema withCodecs(Collection<? extends Codec<?>> more) {
+    List<Codec<?>> all = new ArrayList<>(codecs.all());
+    for (Codec<?> c : more) {
+      String id = Objects.requireNonNull(c, "codec").typeId();
+      String why = ids.get(id);
+      if (why != null && !why.isEmpty()) {
+        throw new IllegalArgumentException("a codec for " + id + " never runs: " + why);
+      }
+      if (id.startsWith("prelude#") && SchemaLoader.GENERIC.containsKey(id.substring("prelude#".length()))) {
+        throw new IllegalArgumentException("a codec for " + id + " never runs: " + id.substring("prelude#".length())
+            + " is generic: a codec is for a named type without parameters");
+      }
+      all.add(c);
+    }
+    Codecs set = Codecs.of(all);
+    List<HausException> out = new ArrayList<>(warnings);
+    out.removeIf(w -> w.code() == ErrorCode.UNUSED_CODEC);
+    out.addAll(unusedCodecs(set));
+    return new Schema(definitions, templates, own, out, packages, ids, set);
+  }
+
+  /**
+   * The {@code unused-codec} warnings (spec §13.4, "A codec that matches no type"): one for each
+   * codec whose id is no type of the prelude, of std/time, nor of the schema's files and the
+   * packages they import, such as a typo or {@code @haus-fmt/money@2#Money} when the schema imports
+   * major 1. Sorted by id, at no place.
+   */
+  private List<HausException> unusedCodecs(Codecs set) {
+    List<HausException> out = new ArrayList<>();
+    for (String id : new TreeSet<>(set.ids())) {
+      if (!ids.containsKey(id) && !standardId(id)) {
+        out.add(HausException.of(ErrorCode.UNUSED_CODEC, "a codec is set for " + id
+            + ", but no type has that id: it never runs, and its values are checked by the schema only"));
+      }
+    }
+    return out;
+  }
+
+  /** Whether {@code id} is the id of a type of the prelude or of std/time. */
+  private static boolean standardId(String id) {
+    if (id.startsWith("prelude#")) {
+      return SchemaTypes.BUILTINS.containsKey(id.substring("prelude#".length()));
+    }
+    return id.startsWith("std/time#") && StdTime.TYPES.contains(id.substring("std/time#".length()));
+  }
+
+  /**
+   * The definition called {@code name}, which must have no parameters, with the schema's codecs.
    *
    * @throws HausException {@code unknown-type} if there is none, {@code wrong-arity} if it has
    *     parameters
@@ -106,7 +172,7 @@ public final class Schema {
     if (!definitions.get(i).params().isEmpty()) {
       throw HausException.of(ErrorCode.WRONG_ARITY, name + " needs arguments, so it can't describe a whole file");
     }
-    return new SchemaType(templates.get(i), name);
+    return new SchemaType(templates.get(i), name, codecs);
   }
 
   /** Decodes {@code v} with the type called {@code name}; see {@link SchemaType#decode}. */
@@ -115,7 +181,8 @@ public final class Schema {
   }
 
   /**
-   * The typed codec of the type called {@code name} as the host class; see {@link HausCodec}.
+   * The typed codec of the type called {@code name} as the host class, with the schema's codecs;
+   * see {@link HausCodec}.
    *
    * @throws IllegalArgumentException if the class doesn't fit the type
    */
@@ -123,7 +190,7 @@ public final class Schema {
     return HausCodec.of(type(name), host);
   }
 
-  /** {@link #codec(String, Class)} with options: limits, and codecs for named types. */
+  /** {@link #codec(String, Class)} with options: limits. */
   public <T> HausCodec<T> codec(String name, Class<T> host, DecodeOptions options) {
     return HausCodec.of(type(name), host, options);
   }
@@ -138,40 +205,27 @@ public final class Schema {
     return definitions.subList(own, definitions.size());
   }
 
-  /** Every schema package the schema reaches, by name. */
+  /** Every schema package the schema reaches, by name: the values it was given, and the official ones. */
   public List<SchemaPackage> packages() {
     return packages;
   }
 
   /**
-   * What to point out in the file (not in the files it imports), in source order: attributes this
-   * version doesn't define ({@code unknown-attribute}), uses of deprecated types ({@code
-   * deprecated}), and record cases with no schema-based JSON form ({@code no-json-form}).
+   * What to point out: in the file (not in the files it imports), in source order, attributes
+   * this version doesn't define ({@code unknown-attribute}), uses of deprecated types ({@code
+   * deprecated}), and record cases with no schema-based JSON form ({@code no-json-form}); then, at
+   * no place and sorted by id, the codecs that match no type ({@code unused-codec}).
    */
   public List<HausException> warnings() {
     return warnings;
   }
 
-  /**
-   * The {@code missing-rule} warnings of {@link SchemaType#missingCodecs} for every type the file's
-   * own definitions reach, decoded with {@code codecs} (spec §13.4).
-   */
-  public List<HausException> missingCodecs(Codecs codecs) {
-    List<SchemaTypes.Typ> roots = new ArrayList<>();
-    for (Instance template : templates.subList(0, own)) {
-      roots.add(template.body);
+  /** The codecs set, by type id. */
+  public Map<String, Codec<?>> codecs() {
+    Map<String, Codec<?>> out = new LinkedHashMap<>();
+    for (Codec<?> c : codecs.all()) {
+      out.put(c.typeId(), c);
     }
-    return Profiles.missingCodecs(roots, Objects.requireNonNull(codecs, "codecs"));
-  }
-
-  /**
-   * The {@code unused-codec} warnings for decoding the schema's types with {@code codecs} (spec
-   * §13.4, "A codec that matches no type"): one for each codec whose id is no type of the prelude,
-   * of std/time, nor of the schema's files and the packages they import, such as a typo or {@code
-   * @haus-fmt/money@2#Money} when the schema imports major 1. Such a codec never runs, and the
-   * values it was meant to check pass. Sorted by id, at no place, like {@link #warnings()}.
-   */
-  public List<HausException> unusedCodecs(Codecs codecs) {
-    return Profiles.unusedCodecs(ids, Objects.requireNonNull(codecs, "codecs"));
+    return java.util.Collections.unmodifiableMap(out);
   }
 }

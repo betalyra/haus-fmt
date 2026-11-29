@@ -19,7 +19,6 @@ import org.hausfmt.FormatOptions;
 import org.hausfmt.Haus;
 import org.hausfmt.HausJson;
 import org.hausfmt.Schema;
-import org.hausfmt.SchemaOptions;
 import org.hausfmt.SchemaType;
 import org.hausfmt.Value;
 
@@ -60,7 +59,7 @@ final class Inputs {
     if (c.documents().isEmpty()) {
       throw new IllegalStateException(c.source() + ": no documents: run convert first");
     }
-    Schema schema = Schema.parse(c.schema(), SchemaOptions.DEFAULT);
+    Schema schema = Schema.parse(c.schema());
     Map<String, SchemaType> byRoot = new HashMap<>();
     List<SchemaType> types = new ArrayList<>();
     List<Value> values = new ArrayList<>();

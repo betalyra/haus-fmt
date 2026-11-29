@@ -62,7 +62,7 @@ def schema_cases(text: str) -> list[Case]:
 def run(schema: Schema, case: Case) -> None:
     t = schema[case.type]
     if case.ok:
-        assert haus.canonical(t.encode(t.decode(case.input))) == haus.canonical(case.output)
+        assert haus.canonical(t.encode(t.decode(case.input), reveal_secrets=True)) == haus.canonical(case.output)
     else:
         with pytest.raises(HausDecodeError) as e:
             t.decode(case.input)

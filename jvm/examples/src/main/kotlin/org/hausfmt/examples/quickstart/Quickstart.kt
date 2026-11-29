@@ -7,6 +7,7 @@ import java.math.BigInteger
 import org.hausfmt.FormatOptions
 import org.hausfmt.HausException
 import org.hausfmt.Schema
+import org.hausfmt.Sources
 import org.hausfmt.examples.SharedFiles
 import org.hausfmt.kotlin.codec
 
@@ -28,7 +29,8 @@ public data class Comment(
 }
 
 public fun main() {
-    val schema = Schema.load(SharedFiles.path("thread.schema.haus"))
+    // Reading the schema files is apart from compiling them: the compile reads nothing.
+    val schema = Schema.compile(Sources.read(SharedFiles.path("thread.schema.haus")))
     val comments = schema.codec<Comment>("Comment")
 
     // 1. The thread, checked with its schema: Root is a Comment, whose replies are Comments.

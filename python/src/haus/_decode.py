@@ -16,8 +16,9 @@ import re
 import struct
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Final, Never, Protocol, TypeVar, cast
+from typing import Any, Final, Generic, Never, TypeAlias, TypeVar, cast
 
 from ._error_codes import ErrorCode
 from ._errors import HausDecodeError, HausEncodeError, HausJsonError, PathKey
@@ -76,63 +77,53 @@ _SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 T = TypeVar("T")
 V = TypeVar("V")
+H = TypeVar("H")
+
+Rule: TypeAlias = Callable[[object], "str | None"]
+"""A package's rule (packages.md §6): the value the type's schema decoded, without codecs, to the reason it
+is rejected (one string, for people), or None when it is accepted."""
+
+Rules: TypeAlias = Mapping[str, tuple[str, Rule]]
+"""The rules a decoder checks, by type id: the rule's name and its implementation."""
 
 STEPS_PER_VALUE: Final = 16
 DEFAULT_ENCODE_STEPS: Final = 16 * 1024 * 1024
 
 
-class Codec(Protocol):
-    """A host type chosen by the application for a named type without arguments (spec §13.4).
+@dataclass(frozen=True, slots=True)
+class Codec(Generic[H]):
+    """A host type chosen by the application for a named type without parameters, by its id (spec §13.4):
+    `Codec("std/time#Instant", decode, encode)`.
 
-    `decode` runs after the type's own decoding, on its default host value, and may reject
-    more values (raise `ValueError`: a `HausDecodeError` with the code `codec-rejected`);
-    `encode` gives back a default host value.
+    `decode` runs after the type's own decoding and its package's rule, on its default host value, and may
+    reject more values, never fewer: an exception it raises (`ValueError`, `TypeError`) is a `HausDecodeError`
+    with the code `codec-rejected`, the codec's type id as `type` and the exception as `__cause__`. `encode`
+    gives back a default host value.
 
-    What an outer codec receives for a part that has a codec of its own is that part's host
-    value, as the part's codec made it (spec §13.4 leaves this to the binding): a codec for
-    `Money` sees the `Currency` codec's result. A rule that must hold of the value the schema
-    decoded goes in an optional `check` (`CheckedCodec`).
+    What an outer codec receives for a part that has a codec of its own is that part's host value, as the
+    part's codec made it (spec §13.4 leaves this to the binding); a package's rule never does: it sees the
+    value the schema decoded, without codecs (packages.md §6).
     """
 
-    def decode(self, value: object, /) -> object: ...
-
-    def encode(self, value: object, /) -> object: ...
-
-
-class CheckedCodec(Codec, Protocol):
-    """A codec with a rule on the value the schema decoded: `check` gets the type's default host
-    value decoded without any codec, the codecs of its parts included, and raises `ValueError` to
-    reject it (`codec-rejected`, at the codec's type; `rule-rejected` for a `RuleRejected`). A profile's
-    rule goes here (spec §13.4), so
-    that no codec set for a part (a looser `Currency`) can make a value pass it (`Money`).
-    `check` runs before `decode`, after the codecs of the parts.
-    """
-
-    def check(self, value: object, /) -> None: ...
-
-
-class RuleRejected(ValueError):
-    """A package's rule rejects a value (packages.md §6): raised by the official packages' codecs, in
-    `check` or `decode`. `HausDecodeError` reports it as `rule-rejected`, with the id of the type whose
-    rule it is (`type`, `@haus-fmt/money@1#Currency`) and the rule's name (`rule`, `iso`); its message is
-    the rule's reason. Any other `ValueError` of a codec is `codec-rejected`.
-    """
-
-    def __init__(self, type_id: str, rule: str, reason: str) -> None:
-        super().__init__(reason)
-        self.type = type_id
-        self.rule = rule
+    type: str
+    """The id of the type: `@haus-fmt/money@1#Money`, `prelude#Decimal`, `std/time#Instant`, `app#Order`."""
+    decode: Callable[[Any], H]
+    encode: Callable[[H], object]
 
 
 # ── where a node is applied ──────────────────────────────────
 
 
 class _Context:
-    __slots__ = ("ancestors", "decoding", "json", "limits", "max_steps", "nodes", "steps")
+    __slots__ = ("ancestors", "decoding", "json", "limits", "max_steps", "nodes", "reveal_secrets", "steps")
 
-    def __init__(self, *, decoding: bool, limits: Limits, max_steps: int, json: bool = False) -> None:
+    def __init__(
+        self, *, decoding: bool, limits: Limits, max_steps: int, json: bool = False, reveal_secrets: bool = False
+    ) -> None:
         self.decoding = decoding
         self.json = json
+        self.reveal_secrets = reveal_secrets
+        """Encoding: write each secret in full (spec §15, "Encoding a secret"); without it, a secret is refused."""
         """Reading or writing JSON (spec §16): what has no JSON form is `no-json-form`."""
         self.limits = limits
         self.max_steps = max_steps
@@ -1074,6 +1065,8 @@ class _Secret(_Node):
         if not isinstance(x, Secret):
             # Not even a short description of what was given instead: it may be the secret itself.
             at.fail(f"expected a Secret, got a {type(x).__name__}")
+        if not at.ctx.reveal_secrets:
+            at.fail("a secret is written only with reveal_secrets=True (spec §15)", code="cannot-encode")
         return x.expose()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
 
     def decode(self, v: Value, at: _At) -> object:
@@ -1559,69 +1552,102 @@ class _BackRef(_Node):
 
 
 class _Coded(_Node):
-    """A codec around a named type's own node (spec §13.4): after it when decoding, before it when encoding.
+    """A codec around a named type's own node (spec §13.4): after it when decoding, before it when encoding."""
 
-    `plain` is the type's node without any codec, for a codec with a `check`: its rule runs on the value the
-    schema decoded, never on what the codecs inside made of it (spec §13.4).
-    """
+    __slots__ = ("codec", "id", "inner")
 
-    __slots__ = ("codec", "id", "inner", "plain")
-
-    def __init__(self, inner: _Node, codec: Codec, id: str, plain: _Node | None = None) -> None:
+    def __init__(self, inner: _Node, codec: Codec[Any], id: str) -> None:
         super().__init__(inner.expected)
         self.inner = inner
         self.codec = codec
         self.id = id
-        self.plain = plain
-
-    def checked(self, x: object, at: _At) -> None:
-        try:
-            cast("CheckedCodec", self.codec).check(x)
-            return
-        except (ValueError, TypeError, OverflowError) as e:
-            error = e
-        self.rejected(error, at)
 
     def decoded(self, x: object, at: _At) -> object:
+        """The codec's host value; anything it raises is `codec-rejected`, with the codec's type id and its
+        exception as `__cause__` (spec §13.4)."""
         try:
             return self.codec.decode(x)
-        except (ValueError, TypeError, OverflowError) as e:
+        except (ValueError, TypeError, OverflowError, ArithmeticError) as e:
             error = e
-        self.rejected(error, at)
-
-    def rejected(self, e: Exception, at: _At) -> Never:
-        """A package's rule's rejection is `rule-rejected`, with its type and rule (packages.md §6); any other
-        is `codec-rejected`, with the codec's type id and the codec's exception as `__cause__` (spec §13.4)."""
-        reason = _short(str(e), 100)
-        if isinstance(e, RuleRejected):
-            at.fail(f"{e.type} (rule {e.rule}) rejects it: {reason}", code="rule-rejected", type_id=e.type, rule=e.rule)
-        at.fail(f"the codec for {self.id} rejects it: {reason}", code="codec-rejected", type_id=self.id, cause=e)
+        at.fail(
+            f"the codec for {self.id} rejects it: {_short(str(error), 100)}",
+            code="codec-rejected",
+            type_id=self.id,
+            cause=error,
+        )
 
     def encoded(self, x: object, at: _At) -> object:
         at.step()
         try:
             return self.codec.encode(x)
-        except (ValueError, TypeError, OverflowError) as e:
+        except (ValueError, TypeError, OverflowError, ArithmeticError) as e:
             reason = _short(str(e), 100)
         at.fail(f"the codec for {self.id} can't encode it: {reason}")
 
     def decode(self, v: Value, at: _At) -> object:
-        host = self.inner.decode(v, at)
-        if self.plain is not None:
-            self.checked(self.plain.decode(v, at), at)
-        return self.decoded(host, at)
+        return self.decoded(self.inner.decode(v, at), at)
 
     def encode(self, x: object, at: _At) -> Value:
         return self.inner.encode(self.encoded(x, at), at)
 
     def read_json(self, j: Json, at: _At) -> object:
-        host = self.inner.read_json(j, at)
-        if self.plain is not None:
-            self.checked(self.plain.read_json(j, at), at)
-        return self.decoded(host, at)
+        return self.decoded(self.inner.read_json(j, at), at)
 
     def write_json(self, x: object, at: _At) -> Json:
         return self.inner.write_json(self.encoded(x, at), at)
+
+
+class _Ruled(_Node):
+    """A package's rule on a named type's node (packages.md §6), checked before any codec of the type.
+
+    The rule gets the value the schema decoded, without codecs: `inner`'s own value when no codec is set
+    (`plain` None), else what `plain`, the type's node without any codec, decodes, so that no codec inside can
+    change what the rule sees. Rejected: `rule-rejected` when decoding, `cannot-encode` when encoding (the
+    encoded value is decoded again, without codecs, for the rule); inside a `Secret`, `invalid-secret`."""
+
+    __slots__ = ("id", "inner", "name", "plain", "rule")
+
+    def __init__(self, inner: _Node, id: str, name: str, rule: Rule, plain: _Node | None) -> None:
+        super().__init__(inner.expected)
+        self.inner = inner
+        self.id = id
+        self.name = name
+        self.rule = rule
+        self.plain = plain
+
+    def checked(self, x: object, at: _At) -> None:
+        if (reason := self.rule(x)) is None:
+            return
+        message = f"{self.id} (rule {self.name}) rejects it: {_short(str(reason), 100)}"
+        if at.ctx.decoding:
+            at.fail(message, code="rule-rejected", type_id=self.id, rule=self.name)
+        at.fail(message, code="cannot-encode")
+
+    def decode(self, v: Value, at: _At) -> object:
+        if self.plain is None:
+            x = self.inner.decode(v, at)
+            self.checked(x, at)
+            return x
+        self.checked(self.plain.decode(v, at), at)
+        return self.inner.decode(v, at)
+
+    def read_json(self, j: Json, at: _At) -> object:
+        if self.plain is None:
+            x = self.inner.read_json(j, at)
+            self.checked(x, at)
+            return x
+        self.checked(self.plain.read_json(j, at), at)
+        return self.inner.read_json(j, at)
+
+    def encode(self, x: object, at: _At) -> Value:
+        v = self.inner.encode(x, at)
+        self.checked((self.plain or self.inner).decode(v, at), at)
+        return v
+
+    def write_json(self, x: object, at: _At) -> Json:
+        j = self.inner.write_json(x, at)
+        self.checked((self.plain or self.inner).read_json(j, at), at)
+        return j
 
 
 def _null_step(node: _Node) -> _Node | None:
@@ -1629,7 +1655,7 @@ def _null_step(node: _Node) -> _Node | None:
     match node:
         case _Maybe() | _Secret():
             return node.item
-        case _Coded():
+        case _Coded() | _Ruled():
             return node.inner
         case _BackRef():
             return node.resolved()
@@ -1694,8 +1720,10 @@ _BUILTINS: Final[Mapping[str, _Node]] = {
 class Builder:
     """Builds the nodes of resolved types, once per instance; recursion becomes back references."""
 
-    def __init__(self, codecs: Mapping[str, Codec]) -> None:
+    def __init__(self, codecs: Mapping[str, Codec[Any]], rules: Rules | None = None) -> None:
         self.codecs = codecs
+        self.rules: Rules = rules or {}
+        self._plain: Builder | None = None
         self.built: dict[_Instance, _Node] = {}
         self.building: set[_Instance] = set()
         self.back: dict[_Instance, list[_BackRef]] = {}
@@ -1706,13 +1734,28 @@ class Builder:
         shared, not copied: a type written once can be reached along exponentially many paths (`P a a` inside
         `P a a` …) and is built once."""
 
-    def coded(self, node: _Node, id: str, plain: Callable[[], _Node]) -> _Node:
-        """`node` with the codec for `id`, if one is set; `plain` builds the node without codecs, for a
-        codec whose rule checks the value the schema decoded (`CheckedCodec`)."""
+    def coded(self, node: _Node, id: str) -> _Node:
+        """`node` with the codec for `id`, if one is set."""
         if (codec := self.codecs.get(id)) is None:
             return node
         self.used.add(id)
-        return _Coded(node, codec, id, plain() if callable(getattr(codec, "check", None)) else None)
+        return _Coded(node, codec, id)
+
+    def plain(self) -> Builder:
+        """The builder of the nodes without any codec, with the same rules: what a rule is handed."""
+        if not self.codecs:
+            return self
+        if self._plain is None:
+            self._plain = Builder({}, self.rules)
+        return self._plain
+
+    def ruled(self, node: _Node, inst: _Instance) -> _Node:
+        """`node` with its package's rule, if its type has one: before the type's codec (packages.md §6)."""
+        id = inst.definition.id
+        if (rule := self.rules.get(id)) is None:
+            return node
+        plain = None if not self.codecs else self.plain().ref(inst)
+        return _Ruled(node, id, rule[0], rule[1], plain)
 
     def ref(self, inst: _Instance) -> _Node:
         if (done := self.built.get(inst)) is not None:
@@ -1724,7 +1767,7 @@ class Builder:
         self.building.add(inst)
         node = self.build(inst.body)
         if not inst.args:
-            node = self.coded(node, inst.definition.id, lambda: Builder({}).build(inst.body))
+            node = self.coded(self.ruled(node, inst), inst.definition.id)
         self.building.discard(inst)
         self.built[inst] = node
         for back in self.back.pop(inst, []):
@@ -1743,9 +1786,9 @@ class Builder:
     def build_new(self, t: Type) -> _Node:
         match t:
             case BuiltinType(name):
-                return self.coded(_BUILTINS[name], f"prelude#{name}", lambda: _BUILTINS[name])
+                return self.coded(_BUILTINS[name], f"prelude#{name}")
             case StdType(name):
-                return self.coded(_StdTime(name), f"std/time#{name}", lambda: _StdTime(name))
+                return self.coded(_StdTime(name), f"std/time#{name}")
             case ArrayType(item):
                 return _Array(self.build(item))
             case MapType(value):
@@ -1841,11 +1884,19 @@ def decode(node: _Node, value: Value, limits: Limits, max_steps: int | None, key
 
 
 def encode(
-    node: _Node, x: object, limits: Limits, max_steps: int | None, key: PathKey | None = None, *, json: bool = False
+    node: _Node,
+    x: object,
+    limits: Limits,
+    max_steps: int | None,
+    key: PathKey | None = None,
+    *,
+    json: bool = False,
+    reveal_secrets: bool = False,
 ) -> Value:
     make_room(limits.max_depth)
     steps = DEFAULT_ENCODE_STEPS if max_steps is None else max_steps
-    at = _At(_Context(decoding=False, limits=limits, max_steps=steps, json=json), None, key, 0)
+    ctx = _Context(decoding=False, limits=limits, max_steps=steps, json=json, reveal_secrets=reveal_secrets)
+    at = _At(ctx, None, key, 0)
     try:
         return node.encode(x, at)
     except RecursionError:
@@ -1879,11 +1930,20 @@ def from_schema_json(node: _Node, j: Json, limits: Limits, max_steps: int | None
     _too_deep(at)
 
 
-def to_schema_json(node: _Node, x: object, limits: Limits, max_steps: int | None, key: PathKey | None = None) -> Json:
+def to_schema_json(
+    node: _Node,
+    x: object,
+    limits: Limits,
+    max_steps: int | None,
+    key: PathKey | None = None,
+    *,
+    reveal_secrets: bool = False,
+) -> Json:
     """A Python value of a type as its schema-based JSON (spec §16.3)."""
     make_room(limits.max_depth)
     steps = DEFAULT_ENCODE_STEPS if max_steps is None else max_steps
-    at = _At(_Context(decoding=False, limits=limits, max_steps=steps, json=True), None, key, 0)
+    ctx = _Context(decoding=False, limits=limits, max_steps=steps, json=True, reveal_secrets=reveal_secrets)
+    at = _At(ctx, None, key, 0)
     try:
         return node.write_json(x, at)
     except RecursionError:

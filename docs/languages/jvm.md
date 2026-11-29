@@ -70,7 +70,7 @@ record Pending() implements Status {}
 record Shipped(String tracking) implements Status {}
 record Order(long id, List<Line> lines, Status status) {}
 
-Schema schema = Schema.load(Path.of("order.schema.haus"));
+Schema schema = Schema.compile(Sources.read("order.schema.haus"));   // reading is apart from compiling
 HausCodec<Order> orders = schema.codec("Order", Order.class);
 
 Order o = orders.decode(text);                          // parse, check with the schema, build the records
@@ -102,26 +102,33 @@ All the mappings: [host types](/docs/types#host-types-in-each-language).
 
 ## What else you need to know
 
-**Packages and codecs.** Packages are found only where you say: `PackageLocator.explicit()` with `packageDir`, `folder`, or `resources(classLoader, prefix)` for packages in a jar. The official rules are codecs:
+**Packages, rules and codecs.** A compile has the packages it is given and looks for none. The official packages (`@haus-fmt/money`, `geo`, `uuid`) are built in, with their rules, which are on by default. Others are values: `SchemaPackage.of(manifest, schema)` from plain data, or read with `SchemaPackage.read(dir)`, `readFolder(folder)` or `readResources(classLoader, prefix)` for a package in a jar. Packages go with the sources, codecs on the compiled schema:
 
 ```java
-Schema schema = Schema.load(Path.of("order.schema.haus"),
-    SchemaOptions.DEFAULT.withPackages(PackageLocator.explicit().folder(Path.of("schemas"))));
-SchemaType root = schema.type("Root");
+Schema schema = Schema.compile(Sources.read("order.schema.haus")
+        .withPackage(SchemaPackage.read(Path.of("vendor/acme")).shapeOnly()))   // its rules not checked
+    .withCodec(MoneyCodecs.MONEY);                                              // org.hausfmt.ext.money
 
-Codecs codecs = Codecs.of(MoneyCodecs.ISO, GeoCodecs.WGS84);   // org.hausfmt.ext.money, org.hausfmt.ext.geo
-root.decode(Haus.parse(text), DecodeOptions.DEFAULT.withCodecs(codecs));   // Money(1, Eur): rule-rejected
-root.missingCodecs(codecs);   // missing-rule warnings for types with a rule left without a codec
-schema.unusedCodecs(codecs);  // unused-codec warnings for codecs whose id no type has
+schema.decode("Root", Haus.parse(text));   // Money(1, Eur): rule-rejected, with or without codecs
+schema.warnings();                         // unused-codec for a codec whose id no type has
 ```
 
-`Codec.of(id, Host.class, decode, encode)` writes your own; its rejection is `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. A rule's rejection is `rule-rejected`, with `e.type()` and `e.rule()`. [What haus checks](/docs/checks), [`missing-rule`](/docs/errors#missing-rule)
+A type the schema reaches whose package gives it a rule needs an implementation: a compile without one fails with `missing-rule`, unless you take the package shape-only (`pkg.shapeOnly()`) or supply the rule, a `Rule` that gets the value the schema decoded and returns the reason it rejects it:
+
+```java
+SchemaPackage ids = SchemaPackage.read(Path.of("vendor/ids")).withRule("Id", v ->
+    ((Value.Text) v).value().length() == 26 ? Optional.empty() : Optional.of("an id has 26 characters"));
+```
+
+A rule's rejection is `rule-rejected`, with `e.type()` and `e.rule()`. `Codec.of(id, Host.class, decode, encode)` chooses a host type; it runs after the rule and may reject more: `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. Two codecs for one id, or one for a generic type or a `Stream`, throw `IllegalArgumentException`. [What haus checks](/docs/checks), [`missing-rule`](/docs/errors#missing-rule)
+
+- **Values.** Values are checked when they are built: `Value.number`, `string`, `array`, `record` and `variant` apply the default limits (`number-too-long`, `nesting-too-deep` past 256 levels, `too-many-nodes`, …). They are immutable, so writing them, `value.canonical()`, `value.hash()`, `equals` and `Haus.compare` never fail.
 
 - **Time.** std/time values are a `String`, their exact text. `LocalDate`, `Instant`, `OffsetDateTime`, `ZoneId` and the other `java.time` types work too, keeping the meaning but not the spelling.
 - **Decimals.** `Decimal` is a `BigDecimal`, or a `Value.Number` to keep `-0` and exponents as written.
 - **Streams.** `new StreamReader(in, StreamOptions.DEFAULT.withStrict(true))` reads one value at a time; it is an `Iterator<Value>` with `stream()`. In Kotlin, `input.hausValues()` is a `Sequence`. For a log that may hold one entry so far, `FormatOptions.withStream(true)` makes `Haus.format` and `Haus.writeAll` keep the comma after it (Kotlin: `stream = true`). [Logs and streams](/docs/tours/streams)
 - **JSON.** `orders.toJson(o)` writes schema-based JSON; `HausJson.importJson` reads any JSON as haus. [Coming from JSON](/docs/from-json)
-- **Secrets.** `Secret a` is a `Secret<A>` in a typed codec, and a `Value.Secret` from `decode`; both show `<redacted>`, `Haus.write`, `canonical` and `hash` refuse a `Value.Secret`, encoding with the schema writes it in full, and errors inside never show the value. `Secret<A>` hides it from `toString` only: don't give it to a JSON library that reads fields by reflection. [Config and secrets](/docs/tours/secrets)
+- **Secrets.** `Secret a` is a `Secret<A>` in a typed codec, and a `Value.Secret` from `decode`; both show `<redacted>`, a `Value.Secret` is no haus value: `Haus.write` refuses it unless `FormatOptions.withRevealSecrets(true)`, `canonical` and `hash` refuse it, encoding with the schema writes it in full, and errors inside never show the value. `Secret<A>` hides it from `toString` only: don't give it to a JSON library that reads fields by reflection. [Config and secrets](/docs/tours/secrets)
 - **Threads.** Values, schemas and codecs are immutable and safe to share.
 - **Errors.** `HausException` is unchecked, with `code()`, `hint()` and `toJson()` for tools. [Error codes](/docs/errors)
 

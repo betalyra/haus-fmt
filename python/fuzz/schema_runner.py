@@ -45,7 +45,7 @@ def outcome(compiled: dict[str, Schema], line: str) -> str:
     except HausDecodeError as e:
         return f"err {format_path(e.path)} {e.code} {e.reason}"
     try:
-        return "ok " + haus.canonical(t.encode(decoded))
+        return "ok " + haus.canonical(t.encode(decoded, reveal_secrets=True))
     except HausEncodeError as e:
         return f"crash encoding failed: {e}"
 

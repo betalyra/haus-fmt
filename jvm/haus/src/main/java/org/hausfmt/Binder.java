@@ -821,7 +821,7 @@ final class Binder {
       } else if (t instanceof ZoneId) {
         text = ((ZoneId) t).getId();
       } else {
-        text = t.toString(); // LocalDate, YearMonth, Instant: the ISO forms of the profile
+        text = t.toString(); // LocalDate, YearMonth, Instant: the ISO forms of std/time
       }
       return new Value.Variant(name, new Value[] {new Value.Text(text)});
     }

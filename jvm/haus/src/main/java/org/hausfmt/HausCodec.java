@@ -76,9 +76,9 @@ public final class HausCodec<T> {
     return of(type, host, DecodeOptions.DEFAULT);
   }
 
-  /** {@link #of(SchemaType, Class)} with options: limits, and codecs for named types. */
+  /** {@link #of(SchemaType, Class)} with options: limits. The codecs are the schema's ({@link Schema#withCodec}). */
   public static <T> HausCodec<T> of(SchemaType type, Class<T> host, DecodeOptions options) {
-    return new HausCodec<>(type, Binder.of(type.typ(), host, options.codecs()), options);
+    return new HausCodec<>(type, Binder.of(type.typ(), host, type.codecs()), options);
   }
 
   /**
@@ -87,7 +87,7 @@ public final class HausCodec<T> {
    * typeOf<…>().javaType}).
    */
   public static HausCodec<Object> of(SchemaType type, Type host, DecodeOptions options) {
-    return new HausCodec<>(type, Binder.of(type.typ(), host, options.codecs()), options);
+    return new HausCodec<>(type, Binder.of(type.typ(), host, type.codecs()), options);
   }
 
   /** The schema type. */

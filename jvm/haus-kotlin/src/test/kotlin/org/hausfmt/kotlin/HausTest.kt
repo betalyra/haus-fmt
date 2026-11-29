@@ -46,8 +46,8 @@ class HausTest {
         assertEquals("""{id:7,total:Money(44.40,EUR),status:Shipped{tracking:"DE-4711"}}""", v.toHaus(Layout.MINIMISED))
         assertEquals("1,\n2,\n", listOf(1.haus, 2.haus).toHaus())
         assertEquals("[\n  1,\n]\n", "[1]".formatHaus())
-        assertEquals("Order{id:255}", "Order { id: 0xFF }".parseHaus().canonical)
-        assertEquals(v.hash, listOf(v).hashAll())
+        assertEquals("Order{id:255}", "Order { id: 0xFF }".parseHaus().canonical())
+        assertEquals(v.hash(), listOf(v).hashAll())
     }
 
     @Test

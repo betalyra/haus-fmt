@@ -7,10 +7,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** A set of {@link Codec}s, at most one per type id. Immutable. */
-public final class Codecs {
+/** A set of {@link Codec}s, at most one per type id (spec/packages.md §7), as a {@link Schema} holds them. Immutable. */
+final class Codecs {
   /** No codecs. */
-  public static final Codecs NONE = new Codecs(Map.of());
+  static final Codecs NONE = new Codecs(Map.of());
 
   private final Map<String, Codec<?>> byId;
 
@@ -23,28 +23,28 @@ public final class Codecs {
    *
    * @throws IllegalArgumentException if two codecs are for the same type
    */
-  public static Codecs of(Codec<?>... codecs) {
+  static Codecs of(Codec<?>... codecs) {
     return of(List.of(codecs));
   }
 
   /** {@link #of(Codec...)} of a collection. */
-  public static Codecs of(Collection<? extends Codec<?>> codecs) {
+  static Codecs of(Collection<? extends Codec<?>> codecs) {
     Map<String, Codec<?>> byId = new LinkedHashMap<>();
     for (Codec<?> c : codecs) {
       if (byId.putIfAbsent(c.typeId(), c) != null) {
-        throw new IllegalArgumentException("two codecs for the type " + c.typeId());
+        throw new IllegalArgumentException("two codecs are set for " + c.typeId() + ": an application sets at most one codec per type id");
       }
     }
     return new Codecs(Collections.unmodifiableMap(byId));
   }
 
   /** The codec for the type id, or null. */
-  public Codec<?> get(String typeId) {
+  Codec<?> get(String typeId) {
     return byId.get(typeId);
   }
 
   /** Whether the set is empty. */
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return byId.isEmpty();
   }
 
@@ -78,6 +78,11 @@ public final class Codecs {
       }
     }
     return Collections.unmodifiableMap(ids);
+  }
+
+  /** The codecs, in the order they were given. */
+  Collection<Codec<?>> all() {
+    return byId.values();
   }
 
   /** The type ids of the codecs, in the order they were given. */

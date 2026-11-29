@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.DynamicTest;
@@ -52,7 +53,20 @@ class PackageSuiteTest {
 
   @TestFactory
   List<DynamicTest> packageSuite() {
-    List<Value.Variant> cases = Suite.cases(Suite.suite("packages", "cases.haus"));
+    return suite("cases.haus", CASES);
+  }
+
+  /**
+   * packages/rules.haus: the built-in official packages, the manifest's {@code rules} field and
+   * {@code missing-rule}, with the program's {@code shapeOnly} and {@code withRule}.
+   */
+  @TestFactory
+  List<DynamicTest> rulesSuite() {
+    return suite("rules.haus", -1);
+  }
+
+  private List<DynamicTest> suite(String file, int expected) {
+    List<Value.Variant> cases = Suite.cases(Suite.suite("packages", file));
     List<DynamicTest> tests = new ArrayList<>();
     int core = 0;
     int otherOs = 0;
@@ -78,20 +92,22 @@ class PackageSuiteTest {
         continue;
       }
       String name = Suite.str(c, "name");
-      Path root = temp.resolve("case" + i);
+      Path root = temp.resolve(file + i);
       tests.add(dynamicTest(name, () -> assertTimeoutPreemptively(TIMEOUT, () -> run(root, r, false))));
       Value.Record given = ((Value.Variant) r.get("mode")).payload();
       if (given != null && given.get("folders") != null) {
         withFolders++;
       } else {
         asResources++;
-        Path again = temp.resolve("case" + i + "-resources");
+        Path again = temp.resolve(file + i + "-resources");
         tests.add(dynamicTest(name + " (classpath resources)",
             () -> assertTimeoutPreemptively(TIMEOUT, () -> run(again, r, true))));
       }
     }
-    assertEquals(CASES, cases.size(), "cases in the suite");
-    System.out.println("package suite: " + core + " core cases (" + otherOs + " skipped on this OS, " + asRoot
+    if (expected >= 0) {
+      assertEquals(expected, cases.size(), "cases in the suite");
+    }
+    System.out.println("package suite, " + file + ": " + core + " core cases (" + otherOs + " skipped on this OS, " + asRoot
         + " skipped as root, " + asResources + " run again as classpath resources, " + withFolders
         + " with folders not)");
     return tests;
@@ -161,25 +177,48 @@ class PackageSuiteTest {
    */
   private static List<String> load(Path root, Value.Record c, boolean resources, boolean[] loading) throws IOException {
     Value.Variant mode = (Value.Variant) c.get("mode");
-    ExplicitPackages packages = PackageLocator.explicit();
+    List<SchemaPackage> packages = new ArrayList<>();
     Value.Record given = mode.payload();
-    SchemaOptions options = SchemaOptions.DEFAULT;
-    if (c.get("rootDir") != null) {
-      options = options.withRoot(root.resolve(text(c.get("rootDir"))));
-    }
+    Path rootDir = c.get("rootDir") != null ? root.resolve(text(c.get("rootDir"))) : null;
     try (URLClassLoader loader = new URLClassLoader(new URL[] {root.toUri().toURL()}, null)) {
       if (given != null) {
         for (String dir : strings(given.get("packages"))) {
-          packages = resources ? packages.resources(loader, dir) : packages.packageDir(root.resolve(dir));
+          packages.add(resources ? SchemaPackage.readResources(loader, dir) : SchemaPackage.read(root.resolve(dir)));
         }
         for (String dir : strings(given.get("folders"))) {
-          packages = packages.folder(root.resolve(dir));
+          packages.addAll(SchemaPackage.readFolder(root.resolve(dir)));
         }
       }
       loading[0] = true;
-      Schema s = Schema.load(root.resolve(text(c.get("root"))), options.withPackages(packages));
+      Sources sources = Sources.read(root.resolve(text(c.get("root"))), rootDir)
+          .withPackages(program(packages, strings(c.get("shapeOnly")), strings(c.get("withRule"))));
+      Schema s = Schema.compile(sources);
       return s.packages().stream().map(p -> p.name() + "@" + p.version()).sorted().collect(Collectors.toList());
     }
+  }
+
+  /**
+   * The packages as the program gives them (packages/rules.haus): shape-only by name, with a rule
+   * that accepts every value for each type id of {@code withRule}. An official package taken
+   * shape-only is given as the built-in one.
+   */
+  private static List<SchemaPackage> program(List<SchemaPackage> packages, List<String> shapeOnly, List<String> withRule) {
+    List<SchemaPackage> out = new ArrayList<>();
+    for (SchemaPackage p : packages) {
+      if (shapeOnly.contains(p.name())) {
+        p = p.shapeOnly();
+      }
+      for (String id : withRule) {
+        if (id.substring(0, id.lastIndexOf('@')).equals(p.name())) {
+          p = p.withRule(id.substring(id.indexOf('#') + 1), v -> Optional.empty());
+        }
+      }
+      out.add(p);
+    }
+    for (String name : shapeOnly) {
+      SchemaPackage.official(name).ifPresent(p -> out.add(p.shapeOnly()));
+    }
+    return out;
   }
 
   /** Writes a case's files under root: links once their targets exist, permissions last. */

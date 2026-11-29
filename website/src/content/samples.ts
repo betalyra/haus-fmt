@@ -195,7 +195,7 @@ struct Comment: Codable {      // from thread.schema.haus
     let replies: [Comment]     // Array Comment → [Comment]
 }
 
-let schema = try HausSchema(contentsOf: "thread.schema.haus")
+let schema = try HausSchema.compile(HausSources.read("thread.schema.haus"))
 let root = try schema.type("Root")
 let data = try String(contentsOfFile: "thread.haus", encoding: .utf8)
 var thread = try root.decode(Comment.self, fromText: data)  // checked against its schema

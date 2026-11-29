@@ -251,7 +251,7 @@ class Instance:
         return f"Instance({self.key})"
 
 
-WarningKind: TypeAlias = Literal["unknown-attribute", "deprecated", "no-json-form", "missing-rule"]
+WarningKind: TypeAlias = Literal["unknown-attribute", "deprecated", "no-json-form", "unused-codec"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,13 +261,13 @@ class SchemaWarning:
     kind: WarningKind
     """`unknown-attribute`: `@since(…)` and the like; `deprecated`: a use of a `@deprecated` type;
     `no-json-form`: a record case with a field `_tag` or `_args`, which has no schema-based JSON form (spec §16);
-    `missing-rule`: a type of an official package with profiles that has no codec (spec §13.4)."""
+    `unused-codec`: a codec set for an id no type of the schema has (packages.md §7)."""
     message: str
     offset: int
     """Code point offsets into the schema file, `end` exclusive."""
     end: int
     line: int
-    """1-based; 0 for a warning about no place in the file (`missing-rule`: about the codecs)."""
+    """1-based; 0 for a warning about no place in the file (`unused-codec`: about the codecs)."""
     column: int
 
     @property
@@ -1843,3 +1843,41 @@ def parse_schema_file(
     Raises `HausSchemaFileError`.
     """
     return _Checker(resolver).check(text, key, id)
+
+
+@dataclass(frozen=True, slots=True)
+class Declarations:
+    """What a schema file imports and defines, read without checking it (for reading its relative files, and for
+    a package's `rules` field, packages.md §4)."""
+
+    imports: tuple[str, ...]
+    """The modules imported, as written."""
+    types: Mapping[str, tuple[int, bool]]
+    """Each type defined: its number of parameters, and whether it is a `Stream`."""
+
+
+class _Unparsed(Exception):
+    pass
+
+
+def declarations(text: str) -> Declarations | None:
+    """The imports and type definitions of a schema file, or None for one that doesn't parse (checking it
+    reports why)."""
+
+    def fail(
+        code: ErrorCode,
+        reason: str,
+        pos: int,
+        *,
+        hint: str | None = None,
+        expected: str | None = None,
+        found: str | None = None,
+    ) -> Never:
+        raise _Unparsed
+
+    try:
+        imports, types = _SchemaParser(text, fail).parse_file()
+    except (_Unparsed, RecursionError):
+        return None
+    stream = {d.name for d in types if isinstance(d.body, _App) and d.body.head == "Stream"}
+    return Declarations(tuple(i.module for i in imports), {d.name: (len(d.params), d.name in stream) for d in types})

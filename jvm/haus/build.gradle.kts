@@ -9,6 +9,22 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+// The official packages, built in (spec/packages.md §3): the manifests and schemas of
+// extensions/ at the version this library ships, as resources of org.hausfmt.SchemaPackage.
+val officialPackages by tasks.registering(Copy::class) {
+    for (name in listOf("money", "geo", "uuid")) {
+        from(rootDir.parentFile.resolve("extensions/$name")) {
+            include("package.haus", "schema.haus")
+            into("org/hausfmt/official/$name")
+        }
+    }
+    into(layout.buildDirectory.dir("generated/official"))
+}
+
+sourceSets.main {
+    resources.srcDir(officialPackages)
+}
+
 // The paths that recurse once per level, at the supported depth on a 512 KiB thread (spec §7),
 // interpreted: the interpreter's frames are the largest.
 val smallStackTest by tasks.registering(Test::class) {

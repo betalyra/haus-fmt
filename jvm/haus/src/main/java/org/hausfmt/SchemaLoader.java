@@ -1,6 +1,5 @@
 package org.hausfmt;
 
-import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -72,8 +71,8 @@ final class SchemaLoader {
 
   private record RefAt(Instance inst, int unit, int pos) {}
 
-  private final SchemaOptions opts;
-  private final PackageLocator packages;
+  private final Sources opts;
+  private final PackageRegistry packages;
   private final SchemaFiles files;
   private final List<Unit> units = new ArrayList<>();
   private final Map<String, Integer> byPath = new HashMap<>();
@@ -94,24 +93,22 @@ final class SchemaLoader {
   private final ArrayDeque<Integer> queue = new ArrayDeque<>();
   private final List<RefAt> refs = new ArrayList<>();
 
-  SchemaLoader(SchemaOptions opts, SchemaFiles files) {
+  SchemaLoader(Sources opts, SchemaFiles files, PackageRegistry packages) {
     this.opts = opts;
-    this.packages = opts.packages() == null ? PackageLocator.none() : opts.packages();
+    this.packages = packages;
     this.files = files;
   }
 
-  /** Reads a schema from text; its relative imports fail, as it has no place among files. */
-  static Schema parse(String text, SchemaOptions opts) {
-    Source.checkSurrogates(text); // text with no UTF-8 form is invalid-utf8, as in a file (spec §4)
-    return new SchemaLoader(opts, new SchemaFiles()).run(text, null);
-  }
-
-  /** Reads the schema file at {@code path}, its imports, and the packages it imports. */
-  static Schema load(String path, SchemaOptions opts) {
-    SchemaFiles files = new SchemaFiles();
-    String[] root = files.rootSource(path, opts.root());
+  /**
+   * Compiles the sources with the packages they were given and the official ones: imports
+   * resolved, every rule of spec §14 checked, the {@code rules} fields of the packages reached
+   * checked, and the rules of the types reached wired, or {@code missing-rule}. Reads no file.
+   */
+  static Schema compile(Sources src) {
+    SchemaFiles files = SchemaFiles.replaying(src.root, src.shownEntry, src.relative, src.entryPackage, src.virtual);
     try {
-      return new SchemaLoader(opts, files).run(root[1], root[0]);
+      PackageRegistry packages = new PackageRegistry(src.packages, files);
+      return new SchemaLoader(src, files, packages).run(src.text, src.entry);
     } catch (HausException e) {
       throw files.inFile(e);
     }
@@ -139,21 +136,15 @@ final class SchemaLoader {
 
   private Schema run(String text, String path) {
     SchemaFiles.FoundPackage pkg = path != null ? files.packageOfFile(path) : null;
-    if (opts.project() != null) {
-      String dir = opts.projectDir();
-      try {
-        dir = SchemaFiles.realPath(dir);
-      } catch (IOException | RuntimeException e) {
-        // the directory as given
-      }
-      base = opts.project() + "/";
-      baseDir = dir;
+    if (opts.project != null) {
+      base = opts.project + "/";
+      baseDir = opts.projectDir;
       hasBase = true;
     } else if (path != null) {
-      baseDir = parent(path);
+      baseDir = opts.virtual != null ? (path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "") : parent(path);
       hasBase = true;
     }
-    String id = opts.id();
+    String id = opts.id;
     if (id == null) {
       id = pkg != null ? pkg.manifest.id() : path != null ? appId(path) : "";
     }
@@ -168,7 +159,161 @@ final class SchemaLoader {
     } catch (Fail f) {
       throw lift(f);
     }
+    wireRules();
     return schema(root);
+  }
+
+  /**
+   * The packages' rules (spec/packages.md §4, §7): the {@code rules} field of every package
+   * reached is checked first; then each type the application's files reach, through any type of
+   * any package, whose package gives it a rule gets the program's implementation of it, unless the
+   * package is taken shape-only, or the compile fails with {@code missing-rule}, once per type id,
+   * at no place (the first by id).
+   */
+  private void wireRules() {
+    // The packages' units, by name: their types are checked against the rules fields.
+    Map<String, Integer> unitOf = new HashMap<>();
+    for (int u = 0; u < units.size(); u++) {
+      Reached r = units.get(u).path == null ? null : reachedAt(units.get(u).path);
+      if (r != null) {
+        unitOf.putIfAbsent(r.pkg.manifest.name(), u);
+      }
+    }
+    // The rule of each type id: [rule name, package].
+    Map<String, String> ruleOf = new HashMap<>();
+    Map<String, SchemaPackage> pkgOf = new HashMap<>();
+    for (Map.Entry<String, Reached> e : reached.entrySet()) {
+      Reached r = e.getValue();
+      SchemaPackage p = packageOf(e.getKey(), r);
+      Map<String, String> rules = r.pkg.manifest.rules();
+      Integer u = unitOf.get(e.getKey());
+      for (Map.Entry<String, String> rule : rules.entrySet()) {
+        String type = rule.getKey();
+        Integer d = u == null ? null : units.get(u).own.get(type);
+        if (d == null) {
+          throw HausException.of(ErrorCode.PACKAGE_MANIFEST, "the rules of " + e.getKey() + " name the type "
+              + Quoting.forMessage(type) + ", which its schema.haus doesn't define");
+        }
+        TypeDef def = units.get(u).file.types.get(d);
+        if (!def.params.isEmpty()) {
+          throw HausException.of(ErrorCode.PACKAGE_MANIFEST, "the rules of " + e.getKey() + " name the type " + type
+              + ", which has parameters: a rule decides on one value of a type without parameters");
+        }
+        Integer t = byKey.get(templateKey(u, d, def.params));
+        if (t != null && instances.get(t).stream) {
+          throw HausException.of(ErrorCode.PACKAGE_MANIFEST, "the rules of " + e.getKey() + " name the type " + type
+              + ", which is a Stream: a rule decides on one value of its type");
+        }
+        if (p.documents != null && !p.documents.contains(rule.getValue())) {
+          throw HausException.of(ErrorCode.PACKAGE_MANIFEST, e.getKey() + " has no rules/" + rule.getValue()
+              + ".md for its rule " + rule.getValue() + " (a regular file, not a symbolic link)");
+        }
+        ruleOf.put(defId(u, d), rule.getValue());
+        pkgOf.put(defId(u, d), p);
+      }
+    }
+    if (ruleOf.isEmpty()) {
+      return;
+    }
+    // The types the application's files reach: every definition of each file outside packages.
+    Set<String> missing = new java.util.TreeSet<>();
+    Set<Object> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    ArrayDeque<Typ> stack = new ArrayDeque<>();
+    for (int u = 0; u < units.size(); u++) {
+      if (units.get(u).path != null && reachedAt(units.get(u).path) != null) {
+        continue;
+      }
+      for (int d = 0; d < units.get(u).file.types.size(); d++) {
+        TypeDef def = units.get(u).file.types.get(d);
+        Integer t = byKey.get(templateKey(u, d, def.params));
+        if (t != null) {
+          stack.push(instances.get(t).body);
+        }
+      }
+    }
+    while (!stack.isEmpty()) {
+      Typ t = stack.pop();
+      if (t == null || !seen.add(t)) {
+        continue;
+      }
+      switch (t.kind) {
+        case REF -> {
+          Instance inst = t.inst;
+          if (!seen.add(inst)) {
+            continue;
+          }
+          String rule = inst.args.isEmpty() ? ruleOf.get(inst.id) : null;
+          if (rule != null) {
+            SchemaPackage p = pkgOf.get(inst.id);
+            if (!p.shapeOnly && p.rules.get(typeName(inst.id)) == null) {
+              missing.add(inst.id);
+            }
+          }
+          stack.push(inst.body);
+        }
+        case ARRAY, MAP, MAYBE, SECRET -> stack.push(t.elem);
+        case RECORD -> {
+          for (FieldType f : t.rec.fields) {
+            stack.push(f.typ());
+          }
+        }
+        case VARIANT -> {
+          for (CaseType c : t.vrt.cases) {
+            if (c.rec != null) {
+              for (FieldType f : c.rec.fields) {
+                stack.push(f.typ());
+              }
+            }
+            if (c.named != null) {
+              stack.push(c.named);
+            }
+            if (c.items != null) {
+              for (Typ item : c.items) {
+                stack.push(item);
+              }
+            }
+          }
+        }
+        default -> {}
+      }
+    }
+    if (!missing.isEmpty()) {
+      String id = missing.iterator().next();
+      throw HausException.of(ErrorCode.MISSING_RULE, id + " has the rule " + ruleOf.get(id) + ", and this program has no "
+          + "implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)");
+    }
+    // Every instance of a ruled type gets its rule: the decoder checks it on every value of the type.
+    for (Instance inst : instances) {
+      String rule = inst.args.isEmpty() ? ruleOf.get(inst.id) : null;
+      if (rule != null && !pkgOf.get(inst.id).shapeOnly) {
+        inst.rule = pkgOf.get(inst.id).rules.get(typeName(inst.id));
+        inst.ruleName = rule;
+      }
+    }
+  }
+
+  /** The name of the type with the id {@code @org/name@1#Type}: {@code Type}. */
+  private static String typeName(String id) {
+    return id.substring(id.lastIndexOf('#') + 1);
+  }
+
+  /** The package reached whose schema.haus is at {@code path}, or null. */
+  private Reached reachedAt(String path) {
+    for (Reached r : reached.values()) {
+      if (r.path.equals(path)) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /** The package value of a package reached: the registry's, or the entry file's own. */
+  private SchemaPackage packageOf(String name, Reached r) {
+    SchemaPackage p = packages.get(name);
+    if (p != null && p.key.equals(r.path)) {
+      return p;
+    }
+    return SchemaPackage.entry(r.pkg, r.path, r.text);
   }
 
   private static String parent(String path) {
@@ -204,14 +349,22 @@ final class SchemaLoader {
     warnings.sort(Comparator.comparingInt(HausException::line).thenComparingInt(HausException::column));
     List<SchemaPackage> pkgs = new ArrayList<>();
     for (Map.Entry<String, Reached> e : reached.entrySet()) {
-      Reached r = e.getValue();
-      pkgs.add(new SchemaPackage(e.getKey(), r.pkg.manifest.version(), r.pkg.dir));
+      pkgs.add(packageOf(e.getKey(), e.getValue()));
     }
-    // The ids of the types of every file loaded, for unused-codec (spec §13.4).
-    Set<String> ids = new HashSet<>();
+    // The ids of the types of every file loaded, for unused-codec (spec §13.4), and why those that
+    // can't have a codec can't (packages.md §7): a generic type, a Stream definition.
+    Map<String, String> ids = new HashMap<>();
     for (int unit = 0; unit < units.size(); unit++) {
       for (int d = 0; d < units.get(unit).file.types.size(); d++) {
-        ids.add(defId(unit, d));
+        TypeDef def = units.get(unit).file.types.get(d);
+        String why = "";
+        Integer t = byKey.get(templateKey(unit, d, def.params));
+        if (!def.params.isEmpty()) {
+          why = def.name + " is generic: a codec is for a named type without parameters";
+        } else if (t != null && instances.get(t).stream) {
+          why = def.name + " is a Stream: set the codec for " + SchemaTypes.describe(instances.get(t).body);
+        }
+        ids.put(defId(unit, d), why);
       }
     }
     return new Schema(defs, templates, own, warnings, pkgs, ids);
@@ -254,7 +407,7 @@ final class SchemaLoader {
       }
       throw lift(new Fail(from.unit, from.pos, e.code, from.label + " (" + lc[0] + ":" + lc[1] + "): " + e.msg));
     }
-    if (opts.withoutAttributes()) {
+    if (opts.withoutAttributes) {
       SchemaSyntax.withoutAttributes(f);
     }
     int u = units.size();
@@ -355,7 +508,7 @@ final class SchemaLoader {
     }
     SchemaFiles.Source found;
     try {
-      found = name.startsWith("@") ? files.openPackageFor(packages, name, from) : files.openRelative(name, from);
+      found = name.startsWith("@") ? packages.open(name) : files.openRelative(name, from);
     } catch (HausException e) {
       throw lift(failIn(u, pos, e.code(), "can't import " + label + ": " + e.reason()));
     }

@@ -1,14 +1,13 @@
 package org.hausfmt.ext.uuid;
 
-import java.util.UUID;
 import org.hausfmt.Codec;
 import org.hausfmt.ErrorCode;
 import org.hausfmt.HausException;
 import org.hausfmt.Value;
 
 /**
- * The codecs of the profile {@code @haus-fmt/uuid/rfc9562} (extensions/uuid/rules/rfc9562.md)
- * and the id of the package's type.
+ * Codecs for the type {@code Uuid} of the official package {@code @haus-fmt/uuid}, and its id. Its
+ * rule {@code rfc9562} (extensions/uuid/rules/rfc9562.md) is built in and checked before any codec.
  */
 public final class UuidCodecs {
   private UuidCodecs() {}
@@ -16,29 +15,19 @@ public final class UuidCodecs {
   /** The id of the type {@code Uuid} (spec §13.3). */
   public static final String UUID_ID = "@haus-fmt/uuid@1#Uuid";
 
+  /** {@code Uuid} as the host type {@link String}: the text, {@code 0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57}. */
+  public static final Codec<String> TEXT = Codec.of(UUID_ID, String.class, UuidCodecs::decodeText, UuidCodecs::encodeText);
+
   /**
-   * The codec of the rfc9562 profile for {@code Uuid}, with the host type {@link String}: the text,
-   * {@code 0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57}, checked to be 32 digits 0–9, a–f in groups
-   * 8-4-4-4-12, lowercase only, of any version.
+   * {@code Uuid} as the host type {@link java.util.UUID}. It keeps the value: the text is the UUID's
+   * one spelling, and {@link java.util.UUID#toString()} writes it.
    */
-  public static final Codec<String> RFC9562 =
-      Codec.of(UUID_ID, String.class, UuidCodecs::decodeText, UuidCodecs::encodeText);
+  public static final Codec<java.util.UUID> UUID = Codec.of(UUID_ID, java.util.UUID.class,
+      v -> java.util.UUID.fromString(decodeText(v)), u -> encodeText(u.toString()));
 
   /**
-   * The codec of the rfc9562 profile for {@code Uuid}, with the host type {@link UUID}. It checks
-   * the same rule and keeps the value: the text is the UUID's one spelling, and {@link
-   * UUID#toString()} writes it.
-   */
-  public static final Codec<UUID> RFC9562_AS_UUID =
-      Codec.of(UUID_ID, UUID.class, v -> UUID.fromString(decodeText(v)), u -> encodeText(u.toString()));
-
-  /** Why the profile rejects a text; it doesn't quote the text, which can be anything. */
-  private static final String REJECTED =
-      "not a UUID of the rfc9562 profile: 32 digits 0–9, a–f in groups of 8-4-4-4-12, joined by hyphens";
-
-  /**
-   * Whether the rfc9562 profile accepts {@code s}: 36 characters, hyphens at 8, 13, 18 and 23, and
-   * 0–9, a–f everywhere else.
+   * Whether the rule {@code rfc9562} accepts {@code s}: 36 characters, hyphens at 8, 13, 18 and
+   * 23, and 0–9, a–f everywhere else.
    */
   public static boolean isValid(String s) {
     if (s.length() != 36) {
@@ -56,20 +45,16 @@ public final class UuidCodecs {
   }
 
   private static String decodeText(Value v) {
-    if (!(v instanceof Value.Variant x) || !x.tag().equals("Uuid") || x.size() != 1) {
-      throw HausException.ruleRejected(UUID_ID, "rfc9562", "expected Uuid(text)");
-    }
-    if (!(x.get(0) instanceof Value.Text t) || !isValid(t.value())) {
-      throw HausException.ruleRejected(UUID_ID, "rfc9562", REJECTED);
-    }
-    return t.value();
+    return ((Value.Text) ((Value.Variant) v).get(0)).value();
   }
 
   private static Value encodeText(String s) {
-    // The rule is checked here too: a host value can be any string.
-    if (!isValid(s)) {
-      throw HausException.of(ErrorCode.CANNOT_ENCODE, REJECTED);
+    // A host value can be any string; the rule is checked when it is encoded with the schema. A
+    // string with no UTF-8 form can't be a value at all.
+    try {
+      return Value.variant("Uuid", Value.string(s));
+    } catch (HausException e) {
+      throw HausException.of(ErrorCode.CANNOT_ENCODE, e.reason());
     }
-    return Value.variant("Uuid", Value.string(s));
   }
 }

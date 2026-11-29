@@ -2,26 +2,19 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import logging
 import pickle
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from decimal import Decimal
-from typing import cast
 
 import pytest
 
 import haus
 from haus import Array, Bytes, Limits, Number, Record, String, Variant
 from haus.schema import (
-    CodecGroup,
-    DateCodec,
-    DecimalCodec,
     HausDecodeError,
     HausEncodeError,
-    InstantCodec,
     Nothing,
-    RuleRejected,
     Schema,
     Secret,
     Some,
@@ -183,14 +176,12 @@ def test_any_is_checked_before_writing() -> None:
     with pytest.raises(HausEncodeError, match="haus value"):
         t.encode(42)
     with pytest.raises(HausEncodeError, match="exponent"):
-        t.encode(Number("1e9999"))
+        t.encode(Number("1e9999"), limits=Limits(max_exponent=9000))
     with pytest.raises(HausEncodeError, match="longer than 3"):
         t.encode(String("abcd"), limits=Limits(max_string_length=3))
     with pytest.raises(HausEncodeError, match="key longer than 3"):
         t.encode(Record({"abcd": Number("1")}), limits=Limits(max_string_length=3))
-    deep: haus.Value = Number("1")
-    for _ in range(300):
-        deep = Array((deep,))
+    deep = haus.parse("[" * 300 + "1" + "]" * 300, limits=Limits(max_depth=300))
     with pytest.raises(HausEncodeError, match="nesting deeper than 256"):
         t.encode(deep)
 
@@ -274,25 +265,38 @@ def test_secret_errors_never_show_the_value() -> None:
 def test_secret_encode_errors_never_show_the_value() -> None:
     t = SCHEMA["Config"]
     with pytest.raises(HausEncodeError) as e:
-        t.encode({"name": "a", "key": Secret(987654321)})
+        t.encode({"name": "a", "key": Secret(987654321)}, reveal_secrets=True)
     assert e.value.path == ("key",) and "987654321" not in str(e.value)
     assert e.value.__context__ is None
     with pytest.raises(HausEncodeError) as e:
-        t.encode({"name": "a", "key": "sk-plain-value"})
+        t.encode({"name": "a", "key": "sk-plain-value"}, reveal_secrets=True)
     assert "sk-plain-value" not in str(e.value)
     with pytest.raises(HausEncodeError) as e:
         t.encode(
-            {"name": "a", "key": Secret("k"), "raw": Secret(String("sk-raw-value"))}, limits=Limits(max_string_length=5)
+            {"name": "a", "key": Secret("k"), "raw": Secret(String("sk-raw-value"))},
+            limits=Limits(max_string_length=5),
+            reveal_secrets=True,
         )
     assert e.value.path == ("raw",) and "sk-raw" not in str(e.value)
 
 
-def test_secret_encodes_in_full() -> None:
+def test_a_secret_is_written_only_with_reveal_secrets() -> None:
+    """Spec §15: encoding refuses a secret (`cannot-encode`, at the secret) unless `reveal_secrets`."""
     t = SCHEMA["Config"]
-    assert (
-        t.canonical({"name": "a", "key": Secret("sk-1"), "pins": Secret({"a": 1})})
-        == '{key:"sk-1",name:"a",pins:{a:1}}'
+    config = {"name": "a", "key": Secret("sk-1"), "pins": Secret({"a": 1})}
+    writes: tuple[Callable[[], object], ...] = (
+        lambda: t.encode(config),
+        lambda: t.canonical(config),
+        lambda: t.to_json(config),
+        lambda: list(t.encode_all([config])),
+        lambda: list(t.to_json_lines([config])),
     )
+    for write in writes:
+        with pytest.raises(HausEncodeError) as e:
+            write()
+        assert e.value.code == "cannot-encode" and e.value.path[-1] == "key" and "sk-1" not in str(e.value)
+    assert t.canonical(config, reveal_secrets=True) == '{key:"sk-1",name:"a",pins:{a:1}}'
+    assert t.to_json(config, reveal_secrets=True) == '{"name":"a","key":"sk-1","pins":{"a":"1"}}'
     assert pickle.loads(pickle.dumps(Secret("x"))).expose() == "x"
 
 
@@ -328,7 +332,7 @@ def test_closed_records_reject_other_fields_both_ways() -> None:
     with pytest.raises(HausDecodeError, match="unexpected field 'extra'"):
         SCHEMA["Config"].parse('{ name: "a", key: "k", extra: 1 }')
     with pytest.raises(HausEncodeError, match="unexpected field"):
-        SCHEMA["Config"].encode({"name": "a", "key": Secret("k"), "extra": 1})
+        SCHEMA["Config"].encode({"name": "a", "key": Secret("k"), "extra": 1}, reveal_secrets=True)
 
 
 # ── limits ───────────────────────────────────────────────────
@@ -348,10 +352,8 @@ def test_recursion_is_limited_by_the_nesting_depth_only() -> None:
         t.decode(haus.parse(cons(20)), limits=Limits(max_depth=10))
 
 
-def test_a_value_built_in_code_beyond_the_depth_is_rejected() -> None:
-    value: haus.Value = Variant("Nil")
-    for i in range(400):
-        value = Variant("Cons", (Number(str(i)), value))
+def test_a_value_beyond_the_depth_is_rejected() -> None:
+    value = haus.parse("Cons(0, " * 400 + "Nil" + ")" * 400, limits=Limits(max_depth=400))
     with pytest.raises(HausDecodeError, match="deeper than 256"):
         SCHEMA["List"].decode(value)
 
@@ -420,45 +422,6 @@ def test_an_error_in_stream_item_3_is_at_its_index_then_its_place() -> None:
     with pytest.raises(HausEncodeError) as f:
         list(t.encode_all([item, item, item, {"price": 1.0, "sizes": [0.5]}]))
     assert (f.value.code, format_path(f.value.path)) == ("cannot-encode", "$[3].sizes[0]")
-
-
-def test_codecs_are_opt_in_host_types() -> None:
-    text = "import std/time (Date, Instant)\ntype T = { d: Date, at: Instant, amount: Decimal }"
-    s = compile_schema(
-        text,
-        codecs={"std/time#Date": DateCodec(), "std/time#Instant": InstantCodec(), "prelude#Decimal": DecimalCodec()},
-    )
-    t = s["T"].parse('{ d: Date("2026-11-13"), at: Instant("2026-11-13T10:00:00.250+01:00"), amount: 15e2 }')
-    assert t["d"] == dt.date(2026, 11, 13)
-    assert t["at"] == dt.datetime(2026, 11, 13, 9, 0, 0, 250000, tzinfo=dt.UTC)
-    assert t["amount"] == Decimal("1500")
-    # Lossy, as documented: the fraction's spelling and the exponent change.
-    assert s["T"].canonical(t) == '{amount:1.5e3,at:Instant("2026-11-13T10:00:00.250000+01:00"),d:Date("2026-11-13")}'
-    with pytest.raises(HausDecodeError, match="codec for std/time#Date") as e:
-        s["T"].parse('{ d: Date("0000-01-01"), at: Instant("2026-11-13T10:00:00Z"), amount: 1 }')
-    assert (e.value.code, e.value.path) == ("codec-rejected", ("d",))  # datetime.date has no year 0
-    with pytest.raises(HausEncodeError, match="codec"):
-        s["T"].encode({"d": "2026-11-13", "at": t["at"], "amount": Decimal(1)})
-    with pytest.raises(ValueError, match="no such type"):
-        compile_schema(text, codecs={"std/time#Duration": DateCodec()})
-
-
-def test_codec_groups_may_have_members_the_schema_lacks() -> None:
-    text = "import std/time (Date)\ntype T = { d: Date }"
-    group = CodecGroup({"std/time#Date": DateCodec(), "std/time#Instant": InstantCodec()})
-    assert compile_schema(text, codecs=group)["T"].parse('{ d: Date("2026-11-13") }') == {"d": dt.date(2026, 11, 13)}
-    # Combined with `|`: a plain mapping's members stay checked, a group's don't.
-    decimal = CodecGroup({"prelude#Decimal": DecimalCodec()})
-    both = group | decimal
-    assert isinstance(both, CodecGroup)
-    assert dict(both).keys() == {"std/time#Date", "std/time#Instant", "prelude#Decimal"}
-    assert compile_schema(text, codecs=both)["T"].parse('{ d: Date("2026-11-13") }') == {"d": dt.date(2026, 11, 13)}
-    with pytest.raises(ValueError, match="no such type"):
-        compile_schema(text, codecs=group | {"prelude#Decimal": DecimalCodec()})
-    with pytest.raises(ValueError, match="no such type"):
-        compile_schema(text, codecs={"prelude#Decimal": DecimalCodec()} | group)
-    with pytest.raises(ValueError, match="two codecs for std/time#Date"):
-        _ = group | {"std/time#Date": DateCodec()}
 
 
 # ── record cases (spec §15, §16.3) ───────────────────────────
@@ -551,209 +514,6 @@ def test_record_cases_by_name_keep_their_errors_and_recursion() -> None:
     assert e.value.code == "unknown-field"
 
 
-def test_a_codec_applies_to_a_record_case_by_name() -> None:
-    class Width:
-        def decode(self, value: object, /) -> int:
-            return cast("int", cast("Mapping[str, object]", value)["w"])
-
-        def encode(self, value: object, /) -> object:
-            return {"w": value}
-
-    s = compile_schema("type R = { w: Int32 }\ntype V = < Box R >", codecs={"R": Width()})
-    assert s["V"].parse("Box { w: 7 }") == Tagged("Box", cast("dict[str, object]", 7))
-    assert s["V"].to_json(Tagged("Box", cast("dict[str, object]", 7))) == '{"_tag":"Box","w":7}'
-    assert s["V"].from_json('{"_tag":"Box","w":7}') == Tagged("Box", cast("dict[str, object]", 7))
-
-
-def test_codecs_in_one_value_run_inside_out() -> None:
-    """Spec §13.4: a part's codec runs before the codec of the value that holds it; the first that
-    rejects gives the error, at its own place (`$[1]` for the currency inside the money)."""
-    ran: list[str] = []
-
-    class Currency:
-        def decode(self, value: object, /) -> str:
-            ran.append("Currency")
-            assert isinstance(value, Unknown)
-            if len(value.value.tag) != 3:
-                raise ValueError(f"{value.value.tag} is not a currency")
-            return value.value.tag
-
-        def encode(self, value: object, /) -> object:
-            return Unknown(Variant(str(value)))
-
-    class Money:
-        def decode(self, value: object, /) -> object:
-            ran.append("Money")
-            assert isinstance(value, Tagged) and isinstance(value.payload, tuple)
-            amount = value.payload[0]
-            if isinstance(amount, str) and amount.startswith("-"):
-                raise ValueError("a negative amount")
-            return value.payload
-
-        def encode(self, value: object, /) -> object:
-            assert isinstance(value, tuple)
-            return Tagged("Money", cast("tuple[object, ...]", value))
-
-    s = compile_schema(
-        "type Money = closed < Money Decimal Currency >\ntype Currency = < >\ntype Order = { total: Money }",
-        codecs={"Money": Money(), "Currency": Currency()},
-    )
-    order = s["Order"]
-    assert order.parse("{ total: Money(19.90, EUR) }") == {"total": ("19.90", "EUR")}
-    assert ran == ["Currency", "Money"]
-    for text, path in [
-        ("{ total: Money(-1, EURO) }", "$.total[1]"),  # both reject: the inner one first
-        ("{ total: Money(-1, EUR) }", "$.total"),
-    ]:
-        with pytest.raises(HausDecodeError) as e:
-            order.parse(text)
-        assert e.value.to_json()["path"] == path, text
-        assert e.value.code == "codec-rejected"
-    for json, path in [
-        ('{"total": {"_tag": "Money", "values": ["-1", {"_tag": "EURO"}]}}', "$.total.values[1]"),
-        ('{"total": {"_tag": "Money", "values": ["-1", {"_tag": "EUR"}]}}', "$.total"),
-    ]:
-        with pytest.raises(HausDecodeError) as e:
-            order.from_json(json)
-        assert e.value.to_json()["path"] == path, json
-        assert e.value.code == "codec-rejected"
-
-
-class _ThreeLetters:
-    """A codec for `type Currency = < >`: the tag, of three letters."""
-
-    def decode(self, value: object, /) -> str:
-        assert isinstance(value, Unknown)
-        if len(value.value.tag) != 3:
-            raise ValueError("not three letters")
-        return value.value.tag
-
-    def encode(self, value: object, /) -> object:
-        if not isinstance(value, str) or len(value) != 3:
-            raise ValueError("not three letters")
-        return Unknown(Variant(value))
-
-
-_MONEY = "type Money = closed < Money Decimal Currency >\ntype Currency = < >"
-
-
-def test_the_codec_of_the_type_decoded_with_runs() -> None:
-    """Spec §13.4: decoding `CHF` as a `Currency` runs the codec for `Currency`, as JSON does."""
-    currency = compile_schema(_MONEY, codecs={"Currency": _ThreeLetters()})["Currency"]
-    assert currency.parse("CHF") == "CHF"
-    assert currency.canonical("CHF") == "CHF"
-    runs: tuple[Callable[[], object], ...] = (
-        lambda: currency.parse("EURO"),
-        lambda: currency.from_json('{"_tag":"EURO"}'),
-    )
-    for run in runs:
-        with pytest.raises(HausDecodeError) as e:
-            run()
-        assert (e.value.code, e.value.path) == ("codec-rejected", ())
-        # The codec's type id, a JSON member; the codec's own exception as the cause, which is none.
-        assert (e.value.type, e.value.rule) == ("Currency", None)
-        assert isinstance(e.value.__cause__, ValueError) and str(e.value.__cause__) == "not three letters"
-        assert e.value.to_json()["type"] == "Currency" and "rule" not in e.value.to_json()
-
-
-def test_a_package_rule_rejection_is_rule_rejected() -> None:
-    """packages.md §6: a `RuleRejected` of a codec is `rule-rejected`, with the type id and the rule's name;
-    inside a `Secret` it is `invalid-secret`, with neither."""
-
-    class Iso:
-        def decode(self, value: object, /) -> str:
-            assert isinstance(value, Unknown)
-            if len(value.value.tag) != 3:
-                raise RuleRejected("Currency", "iso", "not three letters")
-            return value.value.tag
-
-        def encode(self, value: object, /) -> object:
-            return Unknown(Variant(str(value)))
-
-    s = compile_schema(_MONEY + "\ntype Key = { k: Secret Currency }", codecs={"Currency": Iso()})
-    with pytest.raises(HausDecodeError) as e:
-        s["Money"].parse("Money(1, EURO)")
-    assert (e.value.code, e.value.path, e.value.type, e.value.rule) == ("rule-rejected", (1,), "Currency", "iso")
-    assert e.value.to_json()["type"] == "Currency" and e.value.to_json()["rule"] == "iso"
-    with pytest.raises(HausDecodeError) as e:
-        s["Key"].parse("{ k: EURO }")
-    assert (e.value.code, e.value.type, e.value.rule) == ("invalid-secret", None, None)
-
-
-def test_a_check_sees_the_value_the_schema_decoded() -> None:
-    """Spec §13.4: a rule checked on the schema's value can't be passed through a looser codec of a part."""
-
-    class Loose:
-        def decode(self, value: object, /) -> object:
-            return "any"
-
-        def encode(self, value: object, /) -> object:
-            return Unknown(Variant("Xyz"))
-
-    class Rule:
-        def check(self, value: object, /) -> None:
-            assert isinstance(value, Tagged) and isinstance(value.payload, tuple)
-            currency = value.payload[1]
-            assert isinstance(currency, Unknown)
-            if len(currency.value.tag) != 3:
-                raise ValueError("not three letters")
-
-        def decode(self, value: object, /) -> object:
-            return value
-
-        def encode(self, value: object, /) -> object:
-            return value
-
-    money = compile_schema(_MONEY, codecs={"Currency": Loose(), "Money": Rule()})["Money"]
-    assert money.parse("Money(1, EUR)") == Tagged("Money", ("1", "any"))  # decode gets the part's host value
-    bitcoin = '{"_tag":"Money","values":["1",{"_tag":"Bitcoin"}]}'
-    runs: tuple[Callable[[], object], ...] = (
-        lambda: money.parse("Money(1, Bitcoin)"),
-        lambda: money.from_json(bitcoin),
-    )
-    for run in runs:
-        with pytest.raises(HausDecodeError) as e:
-            run()
-        assert (e.value.code, e.value.path) == ("codec-rejected", ())
-
-
-def test_codecs_for_the_prelude_and_std_apply_inside_every_type() -> None:
-    """Spec §13.4: a codec for `prelude#Decimal` applies to every `Decimal`, a package's included."""
-    s = compile_schema(
-        _MONEY + "\nimport std/time (Instant)\ntype Paid = { at: Instant, total: Money }",
-        codecs={"prelude#Decimal": DecimalCodec(), "std/time#Instant": InstantCodec()},
-    )
-    paid = s["Paid"].parse('{ at: Instant("2026-11-13T10:00:00Z"), total: Money(19.90, EUR) }')
-    assert paid["at"] == dt.datetime(2026, 11, 13, 10, tzinfo=dt.UTC)
-    assert paid["total"] == Tagged("Money", (Decimal("19.90"), Unknown(Variant("EUR"))))
-
-
-def test_a_codec_rejecting_inside_a_secret_is_invalid_secret() -> None:
-    """Spec §13.4, §15: every error inside a `Secret` is `invalid-secret` at the secret."""
-    s = compile_schema(_MONEY + "\ntype T = { key: Secret Currency }", codecs={"Currency": _ThreeLetters()})
-    with pytest.raises(HausDecodeError) as e:
-        s["T"].parse("{ key: EURO }")
-    assert (e.value.code, e.value.path) == ("invalid-secret", ("key",))
-    assert "EURO" not in str(e.value)
-
-
-def test_a_codec_that_cant_encode_is_cannot_encode_at_its_type() -> None:
-    """Spec §13.4: a host value a codec rejects when encoding is `cannot-encode` at the codec's type's place."""
-    s = compile_schema(_MONEY, codecs={"Currency": _ThreeLetters()})
-    with pytest.raises(HausEncodeError) as e:
-        s["Money"].encode(Tagged("Money", ("1", "EURO")))
-    assert (e.value.code, e.value.path) == ("cannot-encode", (1,))
-
-
-def test_two_codecs_for_one_id_and_a_codec_for_no_type_are_rejected() -> None:
-    """Spec §13.4: one codec per id (a mapping can't hold two; groups refuse to merge them), and this binding
-    rejects a codec whose id is no type (`unused-codec` is allowed to be an error instead)."""
-    with pytest.raises(ValueError, match="two codecs for Currency"):
-        _ = CodecGroup({"Currency": _ThreeLetters()}) | {"Currency": _ThreeLetters()}
-    with pytest.raises(ValueError, match="no such type"):
-        compile_schema(_MONEY, codecs={"@haus-fmt/money@2#Money": _ThreeLetters()})
-
-
 def test_values_built_in_code_count_empty_containers_as_levels() -> None:
     """Spec §7: an empty record, array or record payload is a level, in values built in code as when parsed."""
     one = Limits(max_depth=1)
@@ -780,6 +540,4 @@ def test_values_built_in_code_count_empty_containers_as_levels() -> None:
             s["X"].encode(v, limits=one)
         with pytest.raises(HausEncodeError, match="nesting"):
             s["X"].to_json(v, limits=one)
-        with pytest.raises(HausEncodeError, match="nesting"):
-            haus.to_haus_json(v, limits=one)
-        assert haus.to_haus_json(v, limits=Limits(max_depth=2))
+        assert s["X"].encode(v, limits=Limits(max_depth=2)) == v

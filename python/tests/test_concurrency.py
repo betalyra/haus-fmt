@@ -8,16 +8,14 @@ from __future__ import annotations
 
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pytest
 
 import haus
-from haus import _resolve  # pyright: ignore[reportPrivateUsage]
-from haus.schema import Codec, DateCodec, DecimalCodec, FileResolver, InstantCodec, Schema, SchemaType, compile_schema
+from haus.schema import Package, Schema, SchemaType, Sources, compile_schema, date_as_date, decimal_as_decimal
+from haus.schema import instant_as_datetime as instant
 
 SCHEMA = """
 import std/time (Instant, Date)
@@ -142,12 +140,7 @@ def test_a_shared_schema_and_inputs() -> None:
 
 
 def test_a_shared_schema_with_codecs() -> None:
-    codecs: dict[str, Codec] = {
-        "std/time#Date": DateCodec(),
-        "std/time#Instant": InstantCodec(),
-        "prelude#Decimal": DecimalCodec(),
-    }
-    schema = compile_schema(SCHEMA, codecs=codecs)
+    schema = compile_schema(SCHEMA).with_codec(date_as_date, instant, decimal_as_decimal)
     same_everywhere(lambda: everything(schema))
 
 
@@ -156,36 +149,12 @@ def test_schemas_built_at_once() -> None:
     same_everywhere(lambda: everything(compile_schema(SCHEMA)))
 
 
-def test_a_shared_resolver_reads_each_file_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Threads loading schemas with one new FileResolver: each file is read once, and every schema is the same."""
-    for name in ("money", "geo"):
-        package = tmp_path / "packages" / name
-        package.mkdir(parents=True)
-        (package / "package.haus").write_text(f'{{ name: "@acme/{name}", version: "1.0.0" }}', "utf-8")
-        (package / "schema.haus").write_text(f"type {name.title()} = < {name.title()} String >\n", "utf-8")
-    text = "import @acme/money (Money)\nimport @acme/geo (Geo)\ntype T = { m: Money, g: Geo }"
-
-    def load(resolver: FileResolver) -> str:
-        return outcome(lambda: compile_schema(text, resolver=resolver)["T"].parse('{ m: Money("EUR"), g: Geo("x") }'))
-
-    want = load(FileResolver(tmp_path, folders=[tmp_path / "packages"]))
-    reads: list[str] = []
-    read_file = _resolve._read_file  # pyright: ignore[reportPrivateUsage]
-
-    def slow_read(path: Path, *args: object, **kwargs: object) -> bytes:
-        reads.append(str(path))
-        time.sleep(0.002)  # a slow disk: the threads meet here
-        return read_file(path, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(_resolve, "_read_file", slow_read)
-    shared = FileResolver(tmp_path, folders=[tmp_path / "packages"])
-    start = threading.Barrier(THREADS)
-
-    def each(_: int) -> str:
-        start.wait()
-        return load(shared)
-
-    with ThreadPoolExecutor(THREADS) as pool:
-        assert list(pool.map(each, range(THREADS))) == [want] * THREADS
-    assert len(reads) == 4  # two manifests, two schemas
-    assert sorted(reads) == sorted(set(reads))
+def test_shared_sources_compiled_at_once() -> None:
+    """Sources and packages are values: threads compile them at once, reading nothing, and get one schema."""
+    acme = Package.make(manifest='{ name: "@acme/ids", version: "1.0.0" }', schema="type Id = < Id String >")
+    sources = Sources.make("import @acme/ids (Id)\nimport @haus-fmt/money (Money)\ntype T = { id: Id, m: Money }")
+    shared = sources.with_package(acme)
+    results = same_everywhere(
+        lambda: [outcome(lambda: haus.compile(shared).decode("T", '{ id: Id("x"), m: Money(1, EUR) }'))]
+    )
+    assert results[0].startswith("{")

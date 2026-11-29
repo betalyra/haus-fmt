@@ -9,19 +9,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Manifests, package names and versions, packages given explicitly, and the rules for reading a
- * package's files (spec §13.3), without a schema: the package suite tests them through {@code
- * Schema.load}.
+ * Manifests, package names and versions, packages as values (plain data, directories, folders,
+ * classpath resources), sources, and codecs on a compiled schema (spec/packages.md); the package
+ * suite tests the files through {@code Schema.compile}.
  */
 class ManifestTest {
   @TempDir Path temp;
@@ -127,366 +130,163 @@ class ManifestTest {
     }
   }
 
-  // ── packages given explicitly ──
+  // ── packages as values (spec/packages.md §2, §3) ──
 
-  @Test
-  void packageDirectories() {
-    Path common = pkg(temp.resolve("vendor/common"), "@acme/common", "1.0.0", "type Address = { city: String }");
-    ExplicitPackages empty = PackageLocator.explicit();
-    ExplicitPackages one = empty.packageDir(common);
-    SchemaFiles files = new SchemaFiles();
-    fails("import-not-found", () -> files.openPackageFor(empty, "@acme/common", null));
-    SchemaFiles.Source found = files.openPackageFor(one, "@acme/common", null);
-    assertEquals("type Address = { city: String }", found.text);
-    assertEquals("@acme/common@1", found.pkg.manifest.id());
-    assertEquals(found.pkg.dir, Paths.get(found.path).getParent().toString());
+  private static final String COMMON = "{ name: \"@acme/common\", version: \"1.2.0\" }";
+  private static final String ADDRESS = "type Address = { city: String }";
+  private static final String APP = "import @acme/common@1 (Address)\ntype Root = Address";
 
-    // A copy is the same package; another package with the name isn't.
-    Path copy = pkg(temp.resolve("b/common"), "@acme/common", "1.0.0", "type Address = { city: String }");
-    one.packageDir(copy);
-    Path other = pkg(temp.resolve("c/common"), "@acme/common", "1.1.0", "type Address = { city: String }");
-    HausException e = fails("duplicate-package", () -> one.packageDir(other));
-    assertTrue(e.reason().contains("\"1.0.0\"") && e.reason().contains("\"1.1.0\""), e.reason());
-
-    fails("import-not-found", () -> empty.packageDir(temp.resolve("missing")));
-    write(temp.resolve("empty/x.txt"), "");
-    fails("import-not-found", () -> empty.packageDir(temp.resolve("empty")));
-    write(temp.resolve("broken/package.haus"), "{ name: \"@Acme/Broken\" ");
-    HausException broken = fails("package-manifest", () -> empty.packageDir(temp.resolve("broken")));
-    assertTrue(broken.reason().contains("package.haus: "), broken.reason());
+  private static List<String> names(Schema s) {
+    return s.packages().stream().map(p -> p.name() + "@" + p.version()).toList();
   }
 
   @Test
-  void foldersOfPackages() throws IOException {
-    Path folder = temp.resolve("schemas");
-    pkg(folder.resolve("common"), "@acme/common", "1.0.0", "type Address = { city: String }");
-    pkg(folder.resolve("deeper/money"), "@acme/money", "1.0.0", "type Money = { amount: Decimal }");
-    write(folder.resolve("broken/package.haus"), "{ name: \"@Acme/Broken\" ");
-    write(folder.resolve("notes.txt"), "not a package");
-    pkg(temp.resolve("elsewhere/orders"), "@acme/orders", "1.0.0", "type Order = { id: Int }");
-    Files.createSymbolicLink(folder.resolve("orders"), Paths.get("../elsewhere/orders"));
-
-    ExplicitPackages packages = PackageLocator.explicit().folder(folder);
-    SchemaFiles files = new SchemaFiles();
-    assertEquals("@acme/common", files.openPackageFor(packages, "@acme/common", null).pkg.manifest.name());
-    // A subdirectory that is a link to a package is one.
-    assertEquals("@acme/orders", files.openPackageFor(packages, "@acme/orders", null).pkg.manifest.name());
-    // Not deeper; and an import that isn't found names the subdirectories that couldn't be read.
-    HausException e = fails("import-not-found", () -> files.openPackageFor(packages, "@acme/money", null));
-    assertTrue(e.reason().replace('\\', '/').contains("schemas/broken ("), e.reason());
-
-    fails("import-not-found", () -> PackageLocator.explicit().folder(temp.resolve("missing")));
-    // Two packages in a folder with one name and other files.
-    pkg(folder.resolve("common2"), "@acme/common", "1.0.0", "type Address = { city: String, zip: String }");
-    fails("duplicate-package", () -> PackageLocator.explicit().folder(folder));
+  void packagesOfPlainData() {
+    SchemaPackage common = SchemaPackage.of(COMMON, ADDRESS);
+    assertEquals("@acme/common", common.name());
+    assertEquals("1.2.0", common.version());
+    assertTrue(common.dir().isEmpty());
+    fails("package-manifest", () -> SchemaPackage.of("{ name: \"acme\" }", ""));
+    fails("file-too-large", () -> SchemaPackage.of(COMMON, " ".repeat((1 << 20) + 1)));
+    assertEquals(List.of("@acme/common@1.2.0"), names(Schema.compile(Sources.of(APP).withPackage(common))));
+    // Other texts with one name are two packages with one name; the same texts are one package.
+    SchemaPackage other = SchemaPackage.of(COMMON, "type Address = { town: String }");
+    fails("duplicate-package", () -> Schema.compile(Sources.of("type A = Int").withPackage(common, other)));
+    Schema.compile(Sources.of(APP).withPackage(common, SchemaPackage.of(COMMON, ADDRESS)));
+    // A package not given is not found, and the message says how to give one.
+    HausException e = fails("import-not-found", () -> Schema.parse(APP));
+    assertTrue(e.getMessage().contains("withPackage"), e.getMessage());
   }
 
   @Test
-  void foldersHaveAtMost4096Entries() throws IOException {
-    Path folder = Files.createDirectories(temp.resolve("many"));
-    for (int i = 0; i < SchemaFiles.MAX_FOLDER_ENTRIES; i++) {
-      Files.createFile(folder.resolve("f" + i));
-    }
-    PackageLocator.explicit().folder(folder);
-    Files.createFile(folder.resolve("one-more"));
-    fails("too-many-files", () -> PackageLocator.explicit().folder(folder));
+  void bundlesCarryTheirDependencies() {
+    SchemaPackage orders = SchemaPackage.of("{ name: \"@acme/orders\", version: \"1.0.0\" }",
+        "import @acme/common@1 (Address)\ntype Order = { to: Address }").withDependencies(SchemaPackage.of(COMMON, ADDRESS));
+    Schema s = Schema.compile(Sources.of("import @acme/orders@1 (Order)\ntype Root = Order").withPackage(orders));
+    assertEquals(List.of("@acme/common@1.2.0", "@acme/orders@1.0.0"), names(s));
   }
 
   @Test
-  void aPackageGivenByItsDirectoryComesFirst() {
-    Path shared = temp.resolve("shared");
-    pkg(shared.resolve("common"), "@acme/common", "1.0.0", "type Address = { city: String, note?: String }");
-    Path local = pkg(temp.resolve("local/common"), "@acme/common", "1.1.0", "type Address = { city: String }");
-    ExplicitPackages folder = PackageLocator.explicit().folder(shared);
-    ExplicitPackages dir = PackageLocator.explicit().packageDir(local);
-    SchemaFiles files = new SchemaFiles();
-    // Given by its directory, first: it wins.
-    assertEquals("1.1.0", files.openPackageFor(PackageLocator.or(dir, folder), "@acme/common", null).pkg.manifest.version());
-    // Found in a folder, first: the next locator's package has other files.
-    fails("duplicate-package", () -> files.openPackageFor(PackageLocator.or(folder, dir), "@acme/common", null));
-    // The next locator doesn't have it: the folder's is used.
-    assertEquals("1.0.0", files.openPackageFor(PackageLocator.or(folder, PackageLocator.explicit()), "@acme/common", null)
-        .pkg.manifest.version());
-    fails("import-unavailable", () -> files.openPackageFor(PackageLocator.none(), "@acme/common", null));
-    HausException neither = fails("import-not-found",
-        () -> files.openPackageFor(PackageLocator.or(PackageLocator.explicit(), PackageLocator.explicit()), "@acme/x", null));
-    assertTrue(neither.reason().contains("; "), neither.reason());
-  }
-
-  // ── reading a package's files ──
-
-  @Test
-  void packageFilesAreNeverLinks() throws IOException {
-    Path orders = temp.resolve("vendor/orders");
-    write(orders.resolve("package.haus"), "{ name: \"@acme/orders\", version: \"1.0.0\" }");
-    write(orders.resolve("v1.haus"), "type Order = { id: Int }");
-    Files.createSymbolicLink(orders.resolve("schema.haus"), Paths.get("v1.haus"));
-    ExplicitPackages packages = PackageLocator.explicit().packageDir(orders);
-    fails("package-path", () -> new SchemaFiles().openPackageFor(packages, "@acme/orders", null));
-
-    Path linked = temp.resolve("vendor/linked");
-    write(temp.resolve("secret/creds.haus"), "{ name: \"@acme/linked\", version: \"1.0.0\", token: \"do-not-print\" }");
-    Files.createDirectories(linked);
-    Files.createSymbolicLink(linked.resolve("package.haus"), Paths.get("../../secret/creds.haus"));
-    HausException e = fails("package-path", () -> PackageLocator.explicit().packageDir(linked));
-    assertFalse(e.getMessage().contains("do-not-print"), e.getMessage());
-
-    // A package.json that is a link isn't read either: beside a package given explicitly (outside
-    // npm mode) it gives no version, and is no error (spec §13.3).
-    Path common = pkg(temp.resolve("vendor/common"), "@acme/common", "1.0.0", "type Address = { city: String }");
-    write(temp.resolve("secret/package.json"), "{ \"version\": \"9.9.9-do-not-print\" }");
-    Files.createSymbolicLink(common.resolve("package.json"), Paths.get("../../secret/package.json"));
-    ExplicitPackages withJson = PackageLocator.explicit().packageDir(common);
-    new SchemaFiles().openPackageFor(withJson, "@acme/common", null);
+  void theOfficialPackagesAreBuiltIn() {
+    Schema s = Schema.parse("import @haus-fmt/money@1 (Money)\ntype Price = Money");
+    assertEquals("@haus-fmt/money", s.packages().get(0).name());
+    assertTrue(s.packages().get(0).isOfficial());
+    // A copy that differs can't replace one, also when no schema imports it.
+    SchemaPackage fake = SchemaPackage.of("{ name: \"@haus-fmt/money\", version: \"1.0.1\" }", "type Money = String");
+    HausException e = fails("duplicate-package", () -> Schema.compile(Sources.of("type A = Int").withPackage(fake)));
+    assertTrue(e.getMessage().contains("official"), e.getMessage());
+    // Its rule is on by default, whatever codecs are set; shape-only turns it off.
+    Value bitcoin = Haus.parse("Money(19.90, Bitcoin)");
+    HausException r = fails("rule-rejected", () -> s.decode("Price", bitcoin));
+    assertEquals("@haus-fmt/money@1#Currency", r.type());
+    assertEquals("iso", r.rule());
+    assertEquals("$[1]", r.path());
+    Schema loose = Schema.compile(Sources.of("import @haus-fmt/money@1 (Money)\ntype Price = Money")
+        .withPackage(SchemaPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()));
+    assertEquals(bitcoin, loose.decode("Price", bitcoin));
   }
 
   @Test
-  void versionsOfPackageJson() {
-    Path common = pkg(temp.resolve("vendor/common"), "@acme/common", "1.0.0", "type Address = { city: String }");
-    ExplicitPackages packages = PackageLocator.explicit().packageDir(common);
-    write(common.resolve("package.json"), "{ \"name\": \"@acme/common\", \"version\": \"1.1.0\" }");
-    HausException e = fails("package-version", () -> new SchemaFiles().openPackageFor(packages, "@acme/common", null));
-    assertTrue(e.reason().contains("\"1.0.0\"") && e.reason().contains("\"1.1.0\""), e.reason());
-    write(common.resolve("package.json"), "{ \"version\": \"1.0.0 do-not-print\" }");
-    e = fails("package-version", () -> new SchemaFiles().openPackageFor(packages, "@acme/common", null));
-    assertFalse(e.reason().contains("do-not-print"), e.reason());
-    // Not JSON, or no string version: no version to check.
-    write(common.resolve("package.json"), "{ \"version\": 1 ");
-    new SchemaFiles().openPackageFor(packages, "@acme/common", null);
-    write(common.resolve("package.json"), "{ \"version\": 1 }");
-    new SchemaFiles().openPackageFor(packages, "@acme/common", null);
-    write(common.resolve("package.json"), "{ \"version\": \"1.0.0\" }");
-    new SchemaFiles().openPackageFor(packages, "@acme/common", null);
-    // Larger than its limit: beside a package given explicitly, ignored (spec §13.3).
-    write(common.resolve("package.json"), "{\"version\": \"1.1.0\", \"x\": \"" + "x".repeat(1 << 20) + "\"}");
-    new SchemaFiles().openPackageFor(packages, "@acme/common", null);
+  void rulesOfOtherPackages() {
+    SchemaPackage codes = SchemaPackage.of("{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"short\" } }",
+        "type Code = String");
+    String app = "import @acme/codes@1 (Code)\ntype Root = { code: Code, pin: Secret Code }";
+    HausException e = fails("missing-rule", () -> Schema.compile(Sources.of(app).withPackage(codes)));
+    assertTrue(e.getMessage().contains("@acme/codes@1#Code") && e.getMessage().contains("short"), e.getMessage());
+    Schema.compile(Sources.of(app).withPackage(codes.shapeOnly()));
+    Rule shortCode = v -> ((Value.Text) v).value().length() <= 3 ? Optional.empty() : Optional.of("at most 3 characters");
+    Schema s = Schema.compile(Sources.of(app).withPackage(codes.withRule("Code", shortCode)));
+    s.decode("Root", Haus.parse("{ code: \"abc\", pin: \"123\" }"));
+    HausException r = fails("rule-rejected", () -> s.decode("Root", Haus.parse("{ code: \"abcd\", pin: \"123\" }")));
+    assertEquals("$.code", r.path());
+    assertEquals("@acme/codes@1#Code", r.type());
+    assertEquals("short", r.rule());
+    assertTrue(r.getMessage().contains("at most 3 characters"), r.getMessage());
+    HausException secret = fails("invalid-secret", () -> s.decode("Root", Haus.parse("{ code: \"abc\", pin: \"1234\" }")));
+    assertNull(secret.type());
+    assertFalse(secret.getMessage().contains("1234"), secret.getMessage());
+    fails("cannot-encode", () -> s.type("Root").encode(Haus.parse("{ code: \"abcd\", pin: \"123\" }")));
+    // A rule for a type the manifest gives none, or for an official package: the configuration's mistake.
+    assertThrows(IllegalArgumentException.class, () -> Schema.compile(Sources.of(app).withPackage(codes.withRule("Kode", shortCode))));
+    assertThrows(IllegalArgumentException.class, () -> Schema.compile(Sources.of(app).withPackage(codes.withRule("Code", shortCode),
+        SchemaPackage.official("@haus-fmt/money").orElseThrow().withRule("Currency", shortCode))));
   }
 
   @Test
-  void eachFileIsReadOnce() {
-    Path common = pkg(temp.resolve("vendor/common"), "@acme/common", "1.0.0", "type Address = { city: String }");
-    ExplicitPackages packages = PackageLocator.explicit().packageDir(common);
-    SchemaFiles files = new SchemaFiles();
-    String first = files.openPackageFor(packages, "@acme/common", null).text;
-    write(common.resolve("schema.haus"), "type Address = { changed: String }");
-    assertEquals(first, files.openPackageFor(packages, "@acme/common", null).text);
-    assertEquals("type Address = { changed: String }", new SchemaFiles().openPackageFor(packages, "@acme/common", null).text);
+  void readingIsSeparateFromCompiling() {
+    pkg(temp.resolve("vendor/common"), "@acme/common", "1.0.0", ADDRESS);
+    write(temp.resolve("app/a.schema.haus"), "import ./b (B)\nimport @acme/common@1 (Address)\ntype A = { b: B, home: Address }");
+    write(temp.resolve("app/b.schema.haus"), "type B = Int");
+    Sources sources = Sources.read(temp.resolve("app/a.schema.haus")).withPackage(SchemaPackage.read(temp.resolve("vendor/common")));
+    assertEquals("a.schema.haus", sources.entry().orElseThrow());
+    // Files changed after reading change nothing: a compile reads none.
+    write(temp.resolve("app/b.schema.haus"), "type B = ???");
+    write(temp.resolve("vendor/common/schema.haus"), "???");
+    Value v = Haus.parse("{ b: 1, home: { city: \"Lisbon\" } }");
+    assertEquals(v, Schema.compile(sources).decode("A", v));
+    fails("import-not-found", () -> SchemaPackage.read(temp.resolve("missing")));
+    fails("import-not-found", () -> Sources.read(temp.resolve("missing.schema.haus")));
   }
 
   @Test
-  void schemaFilesOfAtMost1MiB() {
-    Path big = temp.resolve("big.schema.haus");
-    write(big, "type A = Int\n" + "// padding\n".repeat(100_000));
-    fails("file-too-large", () -> new SchemaFiles().rootSource(big.toString()));
-    fails("import-not-found", () -> new SchemaFiles().rootSource(temp.resolve("missing.schema.haus").toString()));
-    Path bad = temp.resolve("bad.schema.haus");
-    try {
-      Files.write(bad, new byte[] {'t', 'y', 'p', 'e', '\n', (byte) 0xFF});
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
-    HausException e = fails("invalid-utf8", () -> new SchemaFiles().rootSource(bad.toString()));
-    assertEquals(2, e.line());
-    assertTrue(e.reason().contains("bad.schema.haus: invalid UTF-8"), e.reason());
-  }
-
-  // ── relative imports ──
-
-  @Test
-  void relativeImports() throws IOException {
-    Path app = temp.resolve("app");
-    write(app.resolve("app.schema.haus"), "import ./billing/common (Iban)");
-    write(app.resolve("billing/common.schema.haus"), "type Iban = { number: String }");
-    write(app.resolve("shared.schema.haus"), "type Address = { city: String }");
-    SchemaFiles files = new SchemaFiles();
-    String[] root = files.rootSource(app.resolve("app.schema.haus").toString(), temp.toString());
-    assertEquals("import ./billing/common (Iban)", root[1]);
-    assertNull(files.packageOfFile(root[0]));
-    SchemaFiles.Source common = files.openRelative("./billing/common", root[0]);
-    assertEquals("type Iban = { number: String }", common.text);
-    assertNull(common.pkg);
-    assertEquals("type Address = { city: String }", files.openRelative("../shared", common.path).text);
-    assertEquals("billing/common", SchemaFiles.relativeID(Paths.get(root[0]).getParent().toString(), common.path));
-
-    fails("import-unavailable", () -> files.openRelative("./common", null));
-    fails("import-not-found", () -> files.openRelative("./missing", root[0]));
-    // Names are spelled as the directory lists them, also where the file system ignores case.
-    HausException e = fails("import-not-found", () -> files.openRelative("./Billing/common", root[0]));
-    assertTrue(e.reason().contains("\"Billing\""), e.reason());
-    // A relative import follows no link: nothing behind it is read, and the message doesn't say where it points.
-    write(temp.resolve("secret/creds.txt"), "API_TOKEN=do-not-print");
-    Files.createSymbolicLink(app.resolve("pins.schema.haus"), Paths.get("../secret/creds.txt"));
-    e = fails("import-not-found", () -> files.openRelative("./pins", root[0]));
-    assertTrue(e.getMessage().contains("pins.schema.haus is a symbolic link"), e.getMessage());
-    assertFalse(e.getMessage().contains("do-not-print") || e.getMessage().contains("creds"), e.getMessage());
+  void sourcesOfPlainData() {
+    Map<String, String> files = Map.of(
+        "order.schema.haus", "import ./common/money (Price)\ntype Order = { total: Price }",
+        "common/money.schema.haus", "type Price = Decimal",
+        "common/up.schema.haus", "import ../../x (X)\ntype U = X",
+        "common/lost.schema.haus", "import ./missing (X)\ntype U = X");
+    Schema s = Schema.compile(Sources.of("order.schema.haus", files));
+    assertEquals("common/money#Price", s.imported().get(0).id());
+    fails("import-outside-root", () -> Schema.compile(Sources.of("common/up.schema.haus", files)));
+    fails("import-not-found", () -> Schema.compile(Sources.of("common/lost.schema.haus", files)));
+    assertThrows(IllegalArgumentException.class, () -> Sources.of("x.schema.haus", files));
   }
 
   @Test
-  void packagesAndFilesDontMix() {
-    Path orders = pkg(temp.resolve("vendor/orders"), "@acme/orders", "1.0.0", "import ./common (Address)");
-    write(orders.resolve("common.schema.haus"), "type Address = { city: String }");
-    write(temp.resolve("app/app.schema.haus"), "import ../vendor/orders/common (Address)");
-    SchemaFiles files = new SchemaFiles();
-    String[] root = files.rootSource(orders.resolve("schema.haus").toString());
-    SchemaFiles.FoundPackage pkg = files.packageOfFile(root[0]);
-    assertEquals("@acme/orders", pkg.manifest.name());
-    assertEquals("{ name: \"@acme/orders\", version: \"1.0.0\" }", pkg.manifestText);
-    HausException e = fails("package-path", () -> files.openRelative("./common", root[0]));
-    assertTrue(e.reason().contains("@acme/orders"), e.reason());
-    // With the root at temp, ../vendor is inside it.
-    String[] app = files.rootSource(temp.resolve("app/app.schema.haus").toString(), temp.toString());
-    fails("package-path", () -> files.openRelative("../vendor/orders/common", app[0]));
-    // With the default root, app, ../vendor is above it: nothing is looked at.
-    String[] alone = files.rootSource(temp.resolve("app/app.schema.haus").toString());
-    fails("import-outside-root", () -> files.openRelative("../vendor/orders/common", alone[0]));
+  void foldersAndDirectories() {
+    pkg(temp.resolve("schemas/common"), "@acme/common", "1.0.0", ADDRESS);
+    write(temp.resolve("schemas/broken/package.haus"), "{ name: \"broken\" }");
+    pkg(temp.resolve("vendor/common"), "@acme/common", "1.1.0", "type Address = { city: String, zip: String }");
+    List<SchemaPackage> folder = SchemaPackage.readFolder(temp.resolve("schemas"));
+    assertEquals(2, folder.size());
+    assertTrue(folder.get(0).skipped().isPresent());
+    // A package given by its directory is used instead of one found in a folder, in any order …
+    Schema s = Schema.compile(Sources.of(APP).withPackages(folder).withPackage(SchemaPackage.read(temp.resolve("vendor/common"))));
+    assertEquals(List.of("@acme/common@1.1.0"), names(s));
+    // … but a package found in a folder replaces no value: two packages with one name.
+    fails("duplicate-package", () -> Schema.compile(Sources.of(APP).withPackages(folder).withPackage(SchemaPackage.of(COMMON, ADDRESS))));
+    HausException e = fails("import-not-found", () -> Schema.compile(Sources.of("import @acme/x@1 (X)\ntype R = X").withPackages(folder)));
+    assertTrue(e.getMessage().contains("schemas/broken"), e.getMessage());
+    fails("import-not-found", () -> SchemaPackage.readFolder(temp.resolve("missing")));
   }
 
-  // ── messages ──
-
-  @Test
-  void messages() {
-    assertEquals("/a/\\u{202E}b\\u{200F}c\\u{A}", SchemaFiles.shown("/a/\u202Eb\u200Fc\n"));
-    assertEquals("/plain/path", SchemaFiles.shown("/plain/path"));
-    HausException placed = new HausException(ErrorCode.UNKNOWN_TYPE, "unknown type X", 3, 5, null, null, null);
-    HausException in = SchemaFiles.inFile(placed, "/app/app.schema.haus");
-    assertEquals("/app/app.schema.haus: unknown type X", in.reason());
-    assertEquals(3, in.line());
-    assertSame(in, SchemaFiles.inFile(in, "/app/app.schema.haus"));
-    HausException unplaced = HausException.of(ErrorCode.IMPORT_NOT_FOUND, "file not found: /x");
-    assertSame(unplaced, SchemaFiles.inFile(unplaced, "/app/app.schema.haus"));
-    Manifest a = Manifest.parse(utf8("{ name: \"@acme/ids\", version: \"3.1.0\" }"));
-    Manifest b = Manifest.parse(utf8("{ name: \"@acme/ids\", version: \"3.1.0\" }"));
-    assertEquals("two packages are called \"@acme/ids\": \"3.1.0\" in /a and \"3.1.0\" in /b (two copies of \"3.1.0\" "
-        + "whose files or imports differ)", SchemaFiles.duplicate(a, "/a", b, "/b").reason());
-  }
-
-  /** Messages of a load show paths relative to the root, never absolute ones (spec §13.3, "The root"). */
-  @Test
-  void messagesShowPathsFromTheRoot() throws IOException {
-    write(temp.resolve("proj/app/a.schema.haus"), "import ./sub/b (B)\ntype Root = { b: B }");
-    write(temp.resolve("proj/app/sub/b.schema.haus"), "import ../../shared/missing (M)\ntype B = { m: M }");
-    pkg(temp.resolve("vendor/common"), "@acme/common", "1.0.0", "import ./x (X)\ntype Address = { city: String }");
-    String abs = temp.toRealPath().toString();
-    SchemaOptions root = SchemaOptions.DEFAULT.withRoot(temp.resolve("proj"));
-    HausException e = fails("import-not-found", () -> Schema.load(temp.resolve("proj/app/a.schema.haus"), root));
-    assertTrue(e.getMessage().contains("shared/missing.schema.haus"), e.getMessage());
-    assertFalse(e.getMessage().contains(abs), e.getMessage());
-    // Without the option, ../../shared goes above the root, app.
-    e = fails("import-outside-root", () -> Schema.load(temp.resolve("proj/app/a.schema.haus")));
-    assertFalse(e.getMessage().contains(abs), e.getMessage());
-    // A package outside the root is shown from the root: ../../vendor/common.
-    write(temp.resolve("proj/app/c.schema.haus"), "import @acme/common@1 (Address)\ntype C = { a: Address }");
-    SchemaOptions withPackage = root.withPackages(PackageLocator.explicit().packageDir(temp.resolve("vendor/common")));
-    e = fails("package-path", () -> Schema.load(temp.resolve("proj/app/c.schema.haus"), withPackage));
-    assertFalse(e.getMessage().contains(abs), e.getMessage());
-    // A root option that doesn't contain the entry file.
-    e = fails("import-outside-root",
-        () -> Schema.load(temp.resolve("proj/app/a.schema.haus"), SchemaOptions.DEFAULT.withRoot(temp.resolve("vendor"))));
-    assertFalse(e.getMessage().contains(abs), e.getMessage());
-    assertEquals(0, e.line());
-  }
-
-  /**
-   * A relative root option is from the entry file's real directory, not from the current
-   * directory or the path the entry file is given by (spec §13.3, "The root").
-   */
-  @Test
-  void relativeRootOption() throws IOException {
-    write(temp.resolve("proj/app/a.schema.haus"), "import ../shared/s (S)\ntype Root = { s: S }");
-    write(temp.resolve("proj/shared/s.schema.haus"), "type S = Int");
-    Files.createSymbolicLink(temp.resolve("current"), Paths.get("proj/app"));
-    Path entry = temp.resolve("current/a.schema.haus");
-    for (String given : List.of("..", "../../proj")) {
-      Schema schema = Schema.load(entry, SchemaOptions.DEFAULT.withRoot(Paths.get(given)));
-      assertEquals(1, schema.imported().size(), given);
-    }
-    HausException e = fails("import-outside-root", () -> Schema.load(entry, SchemaOptions.DEFAULT.withRoot(Paths.get("."))));
-    assertEquals(1, e.line());
-    e = fails("import-outside-root", () -> Schema.load(entry, SchemaOptions.DEFAULT.withRoot(Paths.get("../shared"))));
-    assertEquals(0, e.line());
-  }
-
-  /** The names a build looks up itself are spelled exactly (spec §13.3, "Spelling"). */
-  @Test
-  void exactNames() {
-    Path orders = temp.resolve("vendor/orders");
-    write(orders.resolve("Package.haus"), "{ name: \"@acme/orders\", version: \"1.0.0\" }");
-    write(orders.resolve("schema.haus"), "type Order = { id: Int }");
-    fails("import-not-found", () -> PackageLocator.explicit().packageDir(orders));
-    // Package.haus doesn't make a package directory: ./lib/x is a file outside packages.
-    write(temp.resolve("app/lib/Package.haus"), "{ name: \"@acme/lib\", version: \"1.0.0\" }");
-    write(temp.resolve("app/lib/x.schema.haus"), "type X = Int");
-    write(temp.resolve("app/a.schema.haus"), "import ./lib/x (X)\ntype Root = { x: X }");
-    Schema.load(temp.resolve("app/a.schema.haus"));
-  }
-
-  /** A file's id never has the form of a package's id, @org/name@N (spec §13.3, "Identity"). */
-  @Test
-  void fileIdsAreNotPackageIds() {
-    write(temp.resolve("app/orders@1.schema.haus"), "type T = Int");
-    Schema s = Schema.load(temp.resolve("app/orders@1.schema.haus"),
-        SchemaOptions.DEFAULT.withProject("@acme", temp.resolve("app").toString()));
-    assertEquals("./@acme/orders@1#T", s.definitions().get(0).id());
-    assertEquals("./@x", SchemaFiles.fileId("@x"));
-    assertEquals("billing/common", SchemaFiles.fileId("billing/common"));
-  }
-
-  /** Writes a jar with the entries, a name ending in / for a directory. */
-  private Path jar(String name, String... entries) throws IOException {
-    Path jar = temp.resolve(name);
-    try (java.util.jar.JarOutputStream out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
-      for (int i = 0; i < entries.length; i += 2) {
-        out.putNextEntry(new java.util.jar.JarEntry(entries[i]));
-        out.write(utf8(entries[i + 1]));
-        out.closeEntry();
-      }
-    }
-    return jar;
-  }
-
-  /** A package given as classpath resources in a jar (spec §13.3, a file tree given by code). */
   @Test
   void packagesAsClasspathResources() throws IOException {
-    Path jar = jar("schemas.jar",
-        "schemas/orders/package.haus", "{ name: \"@acme/orders\", version: \"1.0.0\" }",
-        "schemas/orders/schema.haus", "import @acme/common@1 (Address)\ntype Order = { to: Address }",
-        "schemas/common/package.haus", "{ name: \"@acme/common\", version: \"1.0.0\" }",
-        "schemas/common/schema.haus", "type Address = { city: String }",
-        "schemas/common/package.json", "{ \"version\": \"1.0.0\" }",
-        "schemas/files/package.haus", "{ name: \"@acme/files\", version: \"1.0.0\" }",
-        "schemas/files/schema.haus", "import ./x (X)\ntype F = { x: X }",
-        "schemas/files/x.schema.haus", "type X = Int",
-        "schemas/dir/package.haus", "{ name: \"@acme/dir\", version: \"1.0.0\" }",
-        "schemas/dir/schema.haus/", "",
-        "schemas/case/package.haus", "{ name: \"@acme/case\", version: \"1.0.0\" }",
-        "schemas/case/Schema.haus", "type C = Int",
-        "schemas/version/package.haus", "{ name: \"@acme/version\", version: \"1.0.0\" }",
-        "schemas/version/schema.haus", "type V = Int",
-        "schemas/version/package.json", "{ \"version\": \"1.1.0\" }");
-    write(temp.resolve("app/a.schema.haus"), "import @acme/orders@1 (Order)\ntype Root = { o: Order }");
-    try (java.net.URLClassLoader loader = new java.net.URLClassLoader(new java.net.URL[] {jar.toUri().toURL()}, null)) {
-      ExplicitPackages packages = PackageLocator.explicit()
-          .resources(loader, "schemas/orders").resources(loader, "/schemas/common/");
-      Schema s = Schema.load(temp.resolve("app/a.schema.haus"), SchemaOptions.DEFAULT.withPackages(packages));
-      assertEquals(2, s.packages().size());
-      assertTrue(s.packages().get(0).dir().startsWith("jar:"), s.packages().get(0).dir());
-      // A package imports no files; a directory is no schema.haus; Schema.haus is not schema.haus.
-      for (String[] c : new String[][] {
-        {"files", "package-path"}, {"dir", "package-path"}, {"case", "import-not-found"}, {"version", "package-version"},
-      }) {
-        write(temp.resolve("app/" + c[0] + ".schema.haus"), "import @acme/" + c[0] + "@1 (X)\ntype Root = { x: X }");
-        ExplicitPackages p = PackageLocator.explicit().resources(loader, "schemas/" + c[0]);
-        HausException e = fails(c[1], () -> Schema.load(temp.resolve("app/" + c[0] + ".schema.haus"),
-            SchemaOptions.DEFAULT.withPackages(p)));
-        assertTrue(e.getMessage().contains("classpath:schemas/" + c[0]) || c[0].equals("files"), e.getMessage());
-        assertFalse(e.getMessage().contains(temp.toString()), e.getMessage());
-      }
-      fails("import-not-found", () -> PackageLocator.explicit().resources(loader, "schemas/missing"));
-      // The same package from a jar and from a directory: copies, one package.
-      Path common = pkg(temp.resolve("vendor/common"), "@acme/common", "1.0.0", "type Address = { city: String }");
-      packages.packageDir(common);
-      Path other = pkg(temp.resolve("vendor/other"), "@acme/common", "1.0.0", "type Address = { street: String }");
-      fails("duplicate-package", () -> packages.packageDir(other));
+    pkg(temp.resolve("res/schemas/common"), "@acme/common", "1.2.0", ADDRESS);
+    try (URLClassLoader loader = new URLClassLoader(new URL[] {temp.resolve("res").toUri().toURL()}, null)) {
+      SchemaPackage common = SchemaPackage.readResources(loader, "/schemas/common/");
+      assertEquals("@acme/common", common.name());
+      assertEquals(List.of("@acme/common@1.2.0"), names(Schema.compile(Sources.of(APP).withPackage(common))));
+      fails("import-not-found", () -> SchemaPackage.readResources(loader, "schemas/missing"));
     }
+  }
+
+  @Test
+  void codecsGoOnTheCompiledSchema() {
+    Schema s = Schema.parse("type Log = Stream Entry\ntype Entry = { at: Int }\ntype Pair a = { a: a }");
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("Log")));
+    assertTrue(e.getMessage().contains("Log is a Stream: set the codec for Entry"), e.getMessage());
+    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("Pair")));
+    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("prelude#Maybe")));
+    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("Entry"), codec("Entry")));
+    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("Entry")).withCodec(codec("Entry")));
+    Schema typo = s.withCodec(codec("Entri"));
+    assertEquals(List.of(ErrorCode.UNUSED_CODEC), typo.warnings().stream().map(HausException::code).toList());
+    assertTrue(s.warnings().isEmpty());
+    assertSame(s.withCodec(codec("Entry")).codecs().get("Entry").typeId(), "Entry");
+  }
+
+  private static Codec<Value> codec(String id) {
+    return Codec.of(id, Value.class, v -> v, v -> v);
   }
 }

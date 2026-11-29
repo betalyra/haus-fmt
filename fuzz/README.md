@@ -227,10 +227,10 @@ code; reasons are not compared.
 | TypeScript (`typescript-h`) | in this process: the packages' `h.*` schemas `Money`, `Currency`, `LatLng`, `BBox`, `Uuid` |
 | Effect | in this process: the packages built in, rules on by default (`Haus.Sources.make`, `Haus.compile`), `Haus.decodeValue`, `Haus.encodeValue` |
 | Rust | [`schema-rust/src/rule_runner.rs`](schema-rust/src/rule_runner.rs): `haus_money::{Iso, IsoCurrency}`, `haus_geo::{Wgs84, Wgs84BBox}`, `haus_uuid::Rfc9562` as generated code runs a codec (`haus::de::codec`) |
-| Roc | [`roc/rule_runner.roc`](roc/rule_runner.roc): `Iso`, `IsoCurrency`, `Wgs84`, `Wgs84BBox`, `Rfc9562` of `extensions/*/roc` with `Decode.codec` |
-| Python | [`python/fuzz/rule_runner.py`](../python/fuzz/rule_runner.py): `haus_money.iso`, `haus_geo.wgs84` and `haus_uuid.rfc9562` with `haus.schema.load_schema(…, codecs=…)` |
+| Roc | [`roc/rule_runner.roc`](roc/rule_runner.roc): `Iso`, `IsoCurrency`, `Wgs84`, `Wgs84BBox`, `Rfc9562` of `extensions/*/roc` with `Decode.rule` |
+| Python | [`python/fuzz/rule_runner.py`](../python/fuzz/rule_runner.py): the packages built into `haus` with their rules (`haus.compile`), `SchemaType.decode` and `encode` |
 | Go | [`go-runner --rule`](go/rule.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562`, compiled in with `schema.WithCodec`, with `Type.Decode` and `Encode` (the built-in rules first) |
-| JVM | [`jvm-runner --rule`](jvm/src/main/java/org/hausfmt/fuzz/RuleMode.java): `MoneyCodecs.ISO`, `ISO_CURRENCY`, `GeoCodecs.WGS84`, `WGS84_BBOX` and `UuidCodecs.RFC9562_AS_UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
+| JVM | [`jvm-runner --rule`](jvm/src/main/java/org/hausfmt/fuzz/RuleMode.java): the packages built in with their rules, and `MoneyCodecs.MONEY`, `CURRENCY`, `GeoCodecs.LATLNG`, `BBOX` and `UuidCodecs.UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
 
 So far every binding agrees with Lean on every case generated.
 
@@ -567,10 +567,7 @@ node fuzz/src/main.ts --build --seed 7 --runners lean,typescript,go
 node fuzz/src/main.ts --build --shrink-seconds 30  # time for shrinking (default 120)
 ```
 
-CI runs `--runners lean,typescript,rust,go`: Python and the JVM still check
-the limits in their writers, not when a value is built, so they sit out
-until their rounds implement the values model (§7, §11), and come back into
-CI's list then. They still run with `--runners` (and by default).
+CI runs `--runners lean,typescript,rust,go,python,jvm`.
 
 [`src/build.ts`](src/build.ts) generates trees of numbers (the parser
 fuzzer's literals and spellings such as `1E+05`, `0xFF`, `-0.0`, `1_000`,

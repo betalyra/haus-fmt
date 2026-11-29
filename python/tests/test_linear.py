@@ -16,6 +16,7 @@ import pytest
 
 import haus
 from haus import Limits, Record, String, Value, Variant
+from haus._value import array_unchecked, variant_unchecked
 from haus.schema import compile_schema
 
 RUNS = 5
@@ -118,9 +119,10 @@ def test_canonical_is_linear() -> None:
         return Record({f"key {i}": String("a\tb") for i in range(n)})
 
     def nested(n: int) -> Value:
+        """Deeper than a constructor builds (spec §7): made as the encoders make values."""
         v: Value = haus.Array(())
         for _ in range(n):
-            v = Variant("Some", (haus.Array((v,)),))
+            v = variant_unchecked("Some", (array_unchecked((v,)),))
         return v
 
     assert_linear(5_000, lambda n: (lambda v: lambda: haus.canonical(v))(record(n)))
@@ -170,13 +172,14 @@ def test_writing_is_linear(style: haus.Style) -> None:
         return Record({f"key {i}": String("a\tb") for i in range(n)})
 
     def nested(n: int) -> Value:
+        """Up to 480 levels, as a parser with the largest depth limit reads them (spec §7)."""
         v: Value = Variant("Leaf", (haus.Number("1"),))
         for i in range(n):
-            v = Variant("Some", (haus.Array((v,)), haus.Number(str(i))))
+            v = variant_unchecked("Some", (array_unchecked((v,)), haus.Number(str(i))))
         return v
 
     def writing(v: Value) -> Callable[[], object]:
-        return lambda: haus.stringify(v, style=style, indent=0, limits=DEEP)
+        return lambda: haus.stringify(v, style=style, indent=0)
 
     assert_linear(5_000, lambda n: writing(record(n)))
     assert_linear(60, lambda n: writing(nested(n)))  # two levels each

@@ -178,8 +178,8 @@ class HausCodecTest {
 
   @Test
   void codecsGiveHostTypes() {
-    Schema s = Schema.parse("type Money = < Money Decimal String >\ntype Price = { total: Money }",
-        SchemaOptions.DEFAULT.withId("shop"));
+    Schema s = Schema.compile(Sources.of("type Money = < Money Decimal String >\ntype Price = { total: Money }"
+        ).withId("shop"));
     Codec<Amount> cents = Codec.of("shop#Money", Amount.class,
         v -> {
           Value.Variant m = (Value.Variant) v;
@@ -187,7 +187,7 @@ class HausCodecTest {
               ((Value.Text) m.get(1)).value());
         },
         a -> Value.variant("Money", Value.number(new BigDecimal(a.cents(), 2)), Value.string(a.currency())));
-    HausCodec<Price> c = s.codec("Price", Price.class, DecodeOptions.DEFAULT.withCodecs(Codecs.of(cents)));
+    HausCodec<Price> c = s.withCodec(cents).codec("Price", Price.class);
     Price p = c.decode("{ total: Money(44.40, \"EUR\") }");
     assertEquals(new Price(new Amount(BigInteger.valueOf(4440), "EUR")), p);
     assertEquals("{ total: Money(44.40, \"EUR\") }\n", c.encode(p, FormatOptions.COMPACT));

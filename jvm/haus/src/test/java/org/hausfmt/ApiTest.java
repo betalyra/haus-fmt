@@ -95,6 +95,7 @@ class ApiTest {
     assertEquals("\"\uD83D\uDE00\"", Haus.canonical(Value.string("\uD83D\uDE00")));
   }
 
+  /** The constructors check what they are given and apply the default limits (spec \u00A77, \u00A711). */
   @Test
   void valuesBuiltInCodeAreChecked() {
     assertEquals(ErrorCode.INVALID_NUMBER, code(() -> Value.number("01")));
@@ -103,21 +104,47 @@ class ApiTest {
     assertEquals(ErrorCode.INVALID_TAG, code(() -> Value.variant("lower")));
     assertEquals(ErrorCode.DUPLICATE_KEY,
         code(() -> Value.record(Value.field("a", Value.number(1)), Value.field("a", Value.number(2)))));
-    // A literal that isn't normalized is the value of its normalized literal (spec §2).
-    assertEquals("1e5", Haus.canonical(Value.number("1e+05")));
-    assertEquals(Haus.hash(Value.number("1e5")), Haus.hash(Value.number("1E+05")));
+    // A literal that isn't normalized is the value of its normalized literal (spec \u00A72).
+    assertEquals("1e5", Value.number("1e+05").canonical());
+    assertEquals(Value.number("1e5").hash(), Value.number("1E+05").hash());
     assertEquals("255", Haus.canonical(Value.number("0xFF")));
     assertEquals("1000", Haus.canonical(Value.number("1_000")));
-    // The constructor applies no limits (spec §11): a writer does.
-    String longNumber = "1" + repeat("0", 2000);
-    assertEquals(longNumber, Value.number(longNumber).literal());
-    assertEquals("1e99999999999", Value.number("1E+99999999999").literal());
-    assertEquals("1e-7", Value.number("1e-0000000000000000000007").literal());
-    Value.number("0x" + repeat("F", 900));
-    assertEquals("1e99999", Value.number(new BigDecimal("1E+99999")).literal());
+    // The number limits, on the normalized literal.
+    Value.number(repeat("9", 1000));
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(repeat("9", 1001))));
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(BigInteger.TEN.pow(1000))));
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number("0x" + repeat("f", 840))));
+    Value.number(String.join("_", Collections.nCopies(600, "1")));
+    assertEquals(ErrorCode.EXPONENT_TOO_LARGE, code(() -> Value.number("1e6145")));
+    assertEquals(ErrorCode.EXPONENT_TOO_LARGE, code(() -> Value.number(new BigDecimal("1E+99999"))));
+    Value.number("1e6144");
+    // Strings, keys, tags and byte strings.
+    int max = Limits.DEFAULT.maxStringLength();
+    assertEquals(ErrorCode.STRING_TOO_LONG, code(() -> Value.string(repeat("\u00E9", max + 1))));
+    Value.string(repeat("\u00E9", max));
+    assertEquals(ErrorCode.KEY_TOO_LONG, code(() -> Value.record(Value.field(repeat("k", max + 1), Value.number(1)))));
+    assertEquals(ErrorCode.TAG_TOO_LONG, code(() -> Value.variant("T" + repeat("a", max))));
+    assertEquals(ErrorCode.STRING_TOO_LONG, code(() -> Value.bytes(new byte[max / 2 + 1])));
+    // The depth: 256 levels, a record payload counting one.
+    Value deepest = nest(256);
+    assertEquals(256, deepest.depth());
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Value.array(deepest)));
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Value.variant("T", Value.record(Value.field("a", deepest)))));
+    // The size: a value whose parts share one another, written as more than 64 Mi values.
+    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> shared(26)));
+    shared(25);
   }
 
-  /** A value built in code whose arrays share one another: n levels of [x, x], 2^(n+1)−1 values. */
+  /** {@code n} levels of arrays and record payloads, around 1. */
+  private static Value nest(int n) {
+    Value v = Value.number(1);
+    for (int i = 0; i < n; i++) {
+      v = i % 2 == 0 ? Value.array(v) : Value.variant("T", Value.record(Value.field("a", v)));
+    }
+    return v;
+  }
+
+  /** A value built in code whose arrays share one another: n levels of [x, x], 2^(n+1)\u22121 values. */
   private static Value shared(int n) {
     Value v = Value.number(1);
     for (int i = 0; i < n; i++) {
@@ -127,172 +154,56 @@ class ApiTest {
   }
 
   /**
-   * Writers, {@link Haus#check}, the canonical form and hashing count the values they write, each
-   * as often as it is written, for each top-level value on its own (spec §7, "Values written").
+   * A value that exists is written, and has a canonical form, a hash and an order, without fail
+   * (spec \u00A711, "Writers apply no limits"); a reader with the default limits reads every value built
+   * by the constructors back.
    */
   @Test
-  void nodeLimit() {
-    Value dag = shared(10); // 2047 values
-    Limits under = Limits.DEFAULT.withMaxNodes(2046);
-    Limits at = Limits.DEFAULT.withMaxNodes(2047);
+  void writingIsTotal() {
+    Value atTheLimits = Value.array(nest(255), Value.number(repeat("9", 1000)), Value.number("1e-6144"));
     for (Layout l : Layout.values()) {
-      HausException e = assertThrows(HausException.class, () -> Haus.write(dag, FormatOptions.of(l).withLimits(under)));
-      assertEquals(ErrorCode.TOO_MANY_NODES, e.code(), l.toString());
-      assertEquals("$", e.path(), l.toString());
-      Haus.write(dag, FormatOptions.of(l).withLimits(at));
-      Haus.writeAll(List.of(dag, dag), FormatOptions.of(l).withLimits(at)); // each value on its own
-      e = assertThrows(HausException.class,
-          () -> Haus.writeAll(List.of(Value.string("a"), dag), FormatOptions.of(l).withLimits(under)));
-      assertEquals(ErrorCode.TOO_MANY_NODES, e.code());
-      assertEquals("$[1]", e.path());
-      // A writer of several values gives $[0] for a stream of one (spec §11).
-      e = assertThrows(HausException.class, () -> Haus.writeAll(List.of(dag), FormatOptions.of(l).withLimits(under)));
-      assertEquals("$[0]", e.path(), l.toString());
+      assertEquals(atTheLimits, Haus.parse(Haus.write(atTheLimits, FormatOptions.of(l))));
     }
-    // compare: at $, and the message says which value (spec §12).
-    HausException second = assertThrows(HausException.class, () -> Haus.compare(Value.number(1), dag, under));
-    assertEquals("$", second.path());
-    assertTrue(second.reason().startsWith("the second value"), second.reason());
-    assertTrue(assertThrows(HausException.class, () -> Haus.compare(dag, Value.number(1), under)).reason()
-        .startsWith("the first value"));
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> Haus.check(dag, under)));
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> HausJson.toHausJson(dag, under)));
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> Haus.canonical(dag, under)));
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> Haus.hash(dag, under)));
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> Haus.compare(dag, dag, under)));
-    Haus.hashAll(List.of(dag, dag), at);
-    // At the value given ($); hashAll at the value's index, even of one value.
-    assertEquals("$", assertThrows(HausException.class, () -> Haus.canonical(dag, under)).path());
-    assertEquals("$", assertThrows(HausException.class, () -> Haus.hash(dag, under)).path());
-    assertEquals("$[0]", assertThrows(HausException.class, () -> Haus.hashAll(List.of(dag), under)).path());
-    assertEquals(
-        "$[1]", assertThrows(HausException.class, () -> Haus.hashAll(List.of(Value.string("a"), dag), under)).path());
-    // Tag { … } writes the variant and its record: Tag { a: 1 } is three values.
-    Value payload = Value.variant("T", Value.record(Value.field("a", Value.number(1))));
-    Limits two = Limits.DEFAULT.withMaxNodes(2);
-    Limits three = Limits.DEFAULT.withMaxNodes(3);
-    for (Layout l : Layout.values()) {
-      assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> Haus.write(payload, FormatOptions.of(l).withLimits(two))));
-      Haus.write(payload, FormatOptions.of(l).withLimits(three));
-    }
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> Haus.check(payload, two)));
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> Haus.canonical(payload, two)));
-    Haus.check(payload, three);
-    Haus.canonical(payload, three);
-    // With the default limit, 2^27 values written is too many, though the value is small.
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> Haus.hash(shared(26))));
+    assertEquals(atTheLimits, Haus.parse(atTheLimits.canonical()));
+    assertEquals(64, atTheLimits.hash().length());
+    assertEquals(0, Haus.compare(atTheLimits, Haus.parse(atTheLimits.canonical())));
+    assertEquals(atTheLimits, HausJson.fromHausJson(HausJson.toHausJson(atTheLimits)));
+    // A value whose parts share one another, within the node limit, is written whole.
+    Value dag = shared(10);
+    assertEquals(dag, Haus.parse(Haus.write(dag, FormatOptions.MINIMISED)));
+    assertEquals(64, Haus.hashAll(List.of(dag, dag)).length());
   }
 
-  /**
-   * A value {@code n} levels deep, by turns an array, a variant with arguments and a variant with a
-   * record payload, around {@code inner}, built with the public constructors, which take any depth
-   * (spec §7).
-   */
-  static Value veryDeep(int n, Value inner) {
-    Value v = inner;
-    for (int i = 0; i < n; i++) {
-      switch (i % 3) {
-        case 0 -> v = Value.array(v);
-        case 1 -> v = Value.variant("Some", v, Value.number(i));
-        default -> v = Value.variant("Node", Value.record(Value.field("next", v), Value.field("a b", Value.string("x"))));
-      }
-    }
-    return v;
-  }
-
-  /**
-   * The canonical form, hashing, equality and order work at any depth (spec §12), on a thread with
-   * the default stack: 100,000 levels.
-   */
+  /** {@link Haus#check} checks a value against limits, as a reader with them would read it. */
   @Test
-  void anyDepth() throws InterruptedException {
-    AtomicReference<Throwable> failed = new AtomicReference<>();
-    Thread thread = new Thread(() -> {
-      try {
-        Value a = veryDeep(100_000, Value.number(1));
-        Value b = veryDeep(100_000, Value.number(1));
-        Value c = veryDeep(100_000, Value.number(2));
-        String ca = Haus.canonical(a);
-        assertTrue(ca.startsWith("[Node{\"a b\":\"x\",next:Some([Node{\"a b\":\"x\",next:"), ca.substring(0, 40));
-        assertEquals(ca, Haus.canonical(b));
-        assertNotEquals(ca, Haus.canonical(c));
-        assertEquals(Haus.hash(a), Haus.hash(b));
-        assertNotEquals(Haus.hash(a), Haus.hash(c));
-        assertEquals(64, Haus.hashAll(List.of(a, c)).length());
-        assertTrue(a.equals(b));
-        assertFalse(a.equals(c));
-        assertEquals(0, Haus.compare(a, b));
-        assertTrue(Haus.compare(a, c) < 0);
-      } catch (Throwable e) {
-        failed.set(e);
-      }
-    });
-    thread.start();
-    thread.join();
-    if (failed.get() != null) {
-      throw new AssertionError(failed.get());
-    }
-  }
-
-  /** A writer checks every limit a value built in code can break (spec §11), and check() the same. */
-  @Test
-  void writerLimits() {
+  void checkLimits() {
     Limits d = Limits.DEFAULT;
     Object[][] cases = {
       {Value.string("abc"), d.withMaxStringLength(2), ErrorCode.STRING_TOO_LONG},
-      {Value.string("éé"), d.withMaxStringLength(2), null},
-      {Value.string("😀😀"), d.withMaxStringLength(2), null},
-      {Value.string("😀😀😀"), d.withMaxStringLength(2), ErrorCode.STRING_TOO_LONG},
+      {Value.string("\uD83D\uDE00\uD83D\uDE00"), d.withMaxStringLength(2), null},
       {Value.bytes(new byte[] {1, 2}), d.withMaxStringLength(3), ErrorCode.STRING_TOO_LONG},
-      {Value.bytes(new byte[] {1, 2}), d.withMaxStringLength(4), null},
       {Value.record(Value.field("abc", Value.number(1))), d.withMaxStringLength(2), ErrorCode.KEY_TOO_LONG},
-      {Value.record(Value.field("a-c", Value.number(1))), d.withMaxStringLength(2), ErrorCode.KEY_TOO_LONG},
       {Value.variant("Abc"), d.withMaxStringLength(2), ErrorCode.TAG_TOO_LONG},
       {Value.number("123"), d.withMaxNumberLength(2), ErrorCode.NUMBER_TOO_LONG},
       {Value.number("1e100"), d.withMaxExponent(99), ErrorCode.EXPONENT_TOO_LARGE},
       {Value.array(Value.array()), d.withMaxDepth(1), ErrorCode.NESTING_TOO_DEEP},
       {shared(3), d.withMaxNodes(14), ErrorCode.TOO_MANY_NODES},
       {shared(3), d.withMaxNodes(15), null},
+      {Value.variant("T", Value.record(Value.field("a", Value.number(1)))), d.withMaxNodes(2), ErrorCode.TOO_MANY_NODES},
+      {Value.variant("T", Value.record(Value.field("a", Value.number(1)))), d.withMaxNodes(3), null},
     };
     for (Object[] c : cases) {
       Value v = (Value) c[0];
       Limits lim = (Limits) c[1];
-      for (Layout l : Layout.values()) {
-        Executable write = () -> Haus.write(v, FormatOptions.of(l).withLimits(lim));
-        if (c[2] == null) {
-          Haus.write(v, FormatOptions.of(l).withLimits(lim));
-        } else {
-          assertEquals(c[2], code(write), v + " " + l);
-        }
-      }
       if (c[2] == null) {
         Haus.check(v, lim);
       } else {
         assertEquals(c[2], code(() -> Haus.check(v, lim)), v.toString());
       }
-    }
-  }
-
-  /**
-   * The canonical form and hashing apply no limit but the node limit (spec §12): a value longer than
-   * a writer's limits still has a canonical form.
-   */
-  @Test
-  void canonicalAppliesOnlyTheNodeLimit() {
-    int max = Limits.DEFAULT.maxStringLength();
-    Value[] values = {
-      Value.string(repeat("é", max + 1)),
-      Value.record(Value.field(repeat("k", max + 1), Value.number(1))),
-      Value.variant("T" + repeat("a", max)),
-      Value.number("1" + repeat("0", Limits.DEFAULT.maxNumberLength())),
-      Value.number("1e99999"),
-      Value.bytes(new byte[max / 2 + 1]),
-    };
-    for (Value v : values) {
-      Haus.canonical(v);
-      Haus.hash(v);
-      assertThrows(HausException.class, () -> Haus.check(v, Limits.DEFAULT));
-      assertThrows(HausException.class, () -> Haus.write(v, FormatOptions.MINIMISED));
+      // The writers apply no limits.
+      for (Layout l : Layout.values()) {
+        Haus.write(v, FormatOptions.of(l).withLimits(lim));
+      }
     }
   }
 
@@ -304,7 +215,7 @@ class ApiTest {
     assertEquals("{\n  a: Point(\n    1,\n    2,\n  ),\n}\n", Haus.format("{ a: Point(1, 2) }", FormatOptions.PRETTY.withWidth(0)));
     assertThrows(IllegalArgumentException.class, () -> FormatOptions.PRETTY.withWidth(-1));
     assertThrows(IllegalArgumentException.class, () -> FormatOptions.PRETTY.withIndent(-1));
-    assertThrows(IllegalArgumentException.class, () -> new FormatOptions(Layout.PRETTY, -2, 40, Limits.DEFAULT));
+    assertThrows(IllegalArgumentException.class, () -> new FormatOptions(Layout.PRETTY, -2, 40, Limits.DEFAULT, false, false));
   }
 
   @Test
@@ -432,23 +343,16 @@ class ApiTest {
       }
       assertEquals(v, Haus.parse(Haus.canonical(v), deepest));
       Haus.hash(v);
-      assertEquals(v, HausJson.fromHausJson(HausJson.toHausJson(v, deepest), deepest));
+      assertEquals(v, HausJson.fromHausJson(HausJson.toHausJson(v), deepest));
       assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.parse(deep(Limits.MAX_SUPPORTED_DEPTH + 1, brackets[0], brackets[1]), deepest)));
     }
-    Value v = Value.number(0);
-    for (int i = 0; i < Limits.MAX_SUPPORTED_DEPTH; i++) {
-      v = Value.array(v);
-    }
-    Value deepestValue = v;
-    // A value built in code may be deeper than the supported depth (spec §7); the writers and
-    // check() reject it.
-    Value deeper = Value.array(deepestValue);
-    assertEquals(Limits.MAX_SUPPORTED_DEPTH + 1, deeper.depth());
-    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.write(deeper, FormatOptions.of(Layout.COMPACT).withLimits(deepest))));
-    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.check(deeper, deepest)));
-    // A configured depth below the value's depth is reported by the writers.
-    FormatOptions shallower = FormatOptions.of(Layout.COMPACT).withLimits(Limits.DEFAULT.withMaxDepth(Limits.MAX_SUPPORTED_DEPTH - 1));
-    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.write(deepestValue, shallower)));
+    // A value built in code is no deeper than the default depth limit (spec §7); check() reports
+    // a shallower limit, the writers write it whole.
+    Value deepestValue = nest(Limits.MAX_SUPPORTED_DEPTH);
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Value.array(deepestValue)));
+    assertEquals(ErrorCode.NESTING_TOO_DEEP,
+        code(() -> Haus.check(deepestValue, Limits.DEFAULT.withMaxDepth(Limits.MAX_SUPPORTED_DEPTH - 1))));
+    assertEquals(deepestValue, Haus.parse(Haus.write(deepestValue, FormatOptions.COMPACT)));
   }
 
   @Test
@@ -595,8 +499,6 @@ class ApiTest {
       assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.parse(text, one)), text);
       HausException e = assertThrows(HausException.class, () -> Haus.check(v, one));
       assertEquals(c[1], e.path(), text);
-      assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.write(v, FormatOptions.PRETTY.withLimits(one))), text);
-      assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> HausJson.toHausJson(v, one)), text);
       Haus.check(v, d.withMaxDepth(2));
     }
     for (Value v : new Value[] {Value.array(), empty, Value.variant("T", empty), Value.variant("T", Value.record(Value.field("a", Value.number(1))))}) {
@@ -685,16 +587,9 @@ class ApiTest {
       assertEquals(out, Haus.format(out, FormatOptions.of(l)));
       assertEquals(r, Haus.parse(out));
     }
-    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Haus.write(Value.number(BigInteger.TEN.pow(1000)))));
-    // Every number, a decimal or an exponent too: what a parser with the same limits reads back.
-    for (Layout l : Layout.values()) {
-      FormatOptions small = FormatOptions.of(l).withLimits(Limits.DEFAULT.withMaxNumberLength(10).withMaxExponent(99));
-      assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Haus.write(Value.number("1.0000000000"), small)));
-      assertEquals(ErrorCode.EXPONENT_TOO_LARGE, code(() -> Haus.write(Value.number("1e100"), small)));
-      assertEquals(ErrorCode.EXPONENT_TOO_LARGE, code(() -> Haus.write(Value.number("-1.5e-100"), small)));
-    }
-    assertEquals(ErrorCode.NESTING_TOO_DEEP,
-        code(() -> Haus.write(Value.array(Value.array()), FormatOptions.PRETTY.withLimits(Limits.DEFAULT.withMaxDepth(1)))));
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(BigInteger.TEN.pow(1000))));
+    // The writers apply no limits: the limits of FormatOptions are those Haus.format reads with.
+    Haus.write(Value.number("1e100"), FormatOptions.COMPACT.withLimits(Limits.DEFAULT.withMaxExponent(99)));
     Haus.write(Value.variant("Some", Value.record()), FormatOptions.PRETTY.withLimits(Limits.DEFAULT.withMaxDepth(1)));
     assertEquals("", Haus.writeAll(Collections.emptyList(), FormatOptions.COMPACT));
   }

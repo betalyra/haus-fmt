@@ -6,6 +6,7 @@ import org.hausfmt.FormatOptions;
 import org.hausfmt.HausCodec;
 import org.hausfmt.HausException;
 import org.hausfmt.Schema;
+import org.hausfmt.Sources;
 
 /**
  * The quickstart: the steps of go/examples/quickstart and rust/examples/quickstart, on the same
@@ -36,7 +37,8 @@ public final class Quickstart {
   }
 
   public static void main(String[] args) {
-    Schema schema = Schema.load(SharedFiles.path("thread.schema.haus"));
+    // Reading the schema files is apart from compiling them: the compile reads nothing.
+    Schema schema = Schema.compile(Sources.read(SharedFiles.path("thread.schema.haus")));
     HausCodec<Comment> comments = schema.codec("Comment", Comment.class);
 
     // 1. The thread, checked with its schema: Root is a Comment, whose replies are Comments.

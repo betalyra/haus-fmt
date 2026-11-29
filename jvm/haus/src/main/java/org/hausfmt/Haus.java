@@ -158,11 +158,10 @@ public final class Haus {
    * written normalized and in decimal, byte strings in lowercase hex without spaces, and strings
    * with the fewest escapes. The text ends with a line break.
    *
-   * @throws HausException for a value that has no text within the limits of {@code options}: a
-   *     number longer than the number limit ({@code number-too-long}) or with an exponent over the
-   *     exponent limit ({@code exponent-too-large}), nesting deeper than the
-   *     depth limit ({@code nesting-too-deep}, a record payload counting one level), or a string or
-   *     key with an unpaired surrogate ({@code cannot-encode}); the error's path says where
+   * <p>Writing applies no limits and can't fail (spec §11): a value is within the limits it was
+   * built with, and values are immutable. The one exception is a {@link Value.Secret} a schema
+   * decoded, which is no haus value: {@code cannot-encode} at its place, unless {@link
+   * FormatOptions#revealSecrets} is set.
    */
   public static String write(Value value, FormatOptions options) {
     return write(Collections.singletonList(value), options.withStream(false), false);
@@ -181,10 +180,10 @@ public final class Haus {
   /** Writes values as a file; with {@code indexed}, an error's path starts with its value's index. */
   private static String write(List<Value> values, FormatOptions options, boolean indexed) {
     if (options.layout() == Layout.PRETTY) {
-      return Printer.print(TreeBuilder.file(values, options.limits(), indexed), options);
+      return Printer.print(TreeBuilder.file(values, options.revealSecrets(), indexed), options);
     }
     return LineWriter.file(
-        values, options.limits(), options.layout() == Layout.MINIMISED, options.stream(), indexed);
+        values, options.revealSecrets(), options.layout() == Layout.MINIMISED, options.stream(), indexed);
   }
 
   /**
@@ -209,70 +208,38 @@ public final class Haus {
    * exactly when their canonical forms are identical. Records are sorted by key, numbers
    * normalized and in decimal, and there is no whitespace outside strings.
    *
-   * <p>One limit applies, the default node limit (spec §7; {@link #canonical(Value, Limits)} sets
-   * another): a value whose parts share one another so much that its canonical form would hold
-   * more values fails with {@code too-many-nodes}. No other limit applies: a value deeper or longer
-   * than a writer's limits still has a canonical form.
-   *
-   * @throws HausException with the code {@code too-many-nodes} above the node limit, or {@code
-   *     cannot-encode} for a string or key with an unpaired surrogate, which has no text
+   * <p>It is total (spec §12): every value has one, and no limit applies. A {@link Value.Secret}
+   * a schema decoded is no haus value and has none: {@code cannot-encode}.
    */
   public static String canonical(Value value) {
-    return canonical(value, Limits.DEFAULT);
+    return Canonical.of(value, Limits.DEFAULT);
   }
 
   /**
-   * The canonical form of a value with the node limit of {@code limits} ({@link
-   * Limits#maxNodes}); see {@link #canonical(Value)}. The other limits don't apply to it.
-   */
-  public static String canonical(Value value, Limits limits) {
-    return Canonical.of(value, limits);
-  }
-
-  /**
-   * The SHA-256 digest of the canonical form of a value, as 64 lowercase hex digits (spec §12). It
-   * fails as {@link #canonical} does. The hash is unkeyed: don't publish the hash of a document
-   * with private content (spec §9).
+   * The SHA-256 digest of the canonical form of a value, as 64 lowercase hex digits (spec §12),
+   * total as {@link #canonical} is. The hash is unkeyed: don't publish the hash of a document with
+   * private content (spec §9).
    */
   public static String hash(Value value) {
-    return hash(value, Limits.DEFAULT);
-  }
-
-  /** {@link #hash(Value)} with the node limit of {@code limits} ({@link Limits#maxNodes}). */
-  public static String hash(Value value, Limits limits) {
-    return Canonical.sha256(Canonical.of(value, limits));
+    return Canonical.sha256(Canonical.of(value, Limits.DEFAULT));
   }
 
   /**
    * The hash of a list of values, such as a whole file (spec §12): the SHA-256 digest of their
    * canonical forms joined by {@code ,}. A list of one value hashes like the value, and the empty
    * list to the digest of the empty text. The items of a stream are hashed one by one with {@link
-   * #hash}. The node limit applies to each value on its own: {@code too-many-nodes} at {@code
-   * $[i]} for value i.
+   * #hash}. Total, as {@link #canonical} is.
    */
   public static String hashAll(List<Value> values) {
-    return hashAll(values, Limits.DEFAULT);
-  }
-
-  /** {@link #hashAll(List)} with the node limit of {@code limits} ({@link Limits#maxNodes}). */
-  public static String hashAll(List<Value> values, Limits limits) {
-    return Canonical.sha256(Canonical.ofAll(values, limits));
+    return Canonical.sha256(Canonical.ofAll(values, Limits.DEFAULT));
   }
 
   /**
    * Orders values by the UTF-8 bytes of their canonical forms, shorter first when one is a prefix
    * of the other (spec §12): a total order consistent with equality, for sorting. It is not
-   * numeric order: {@code 10} sorts before {@code 9}.
-   *
-   * @throws HausException with the code {@code too-many-nodes} for a value over the default node
-   *     limit, as {@link #canonical} does
+   * numeric order: {@code 10} sorts before {@code 9}. Total, as {@link #canonical} is.
    */
   public static int compare(Value a, Value b) {
-    return compare(a, b, Limits.DEFAULT);
-  }
-
-  /** {@link #compare(Value, Value)} with the node limit of {@code limits} ({@link Limits#maxNodes}). */
-  public static int compare(Value a, Value b, Limits limits) {
-    return Canonical.compare(a, b, limits);
+    return Canonical.compare(a, b, Limits.DEFAULT);
   }
 }

@@ -5,9 +5,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import org.hausfmt.Codec;
-import org.hausfmt.Codecs;
-import org.hausfmt.DecodeOptions;
 import org.hausfmt.Haus;
+import org.hausfmt.HausCodec;
 import org.hausfmt.HausException;
 import org.hausfmt.Schema;
 import org.hausfmt.SchemaType;
@@ -19,34 +18,34 @@ import org.hausfmt.ext.uuid.UuidCodecs;
 /**
  * The rule fuzzer's mode ({@code rules.ts}), as the Go runner's (fuzz/go/rule.go): lines
  * {@code TYPE HEX} (a value's haus text as hex UTF-8). The value is decoded with the type of its
- * package's schema (extensions/money, extensions/geo, extensions/uuid) and the codecs of the
- * official rule ({@link MoneyCodecs#ISO} and {@link MoneyCodecs#ISO_CURRENCY}, {@link
- * GeoCodecs#WGS84} and {@link GeoCodecs#WGS84_BBOX}, {@link UuidCodecs#RFC9562_AS_UUID}, which
- * runs the rule and {@code java.util.UUID} both ways), turned into the host value by the type's codec and encoded again: {@code
- * ok <canonical form>}, or {@code err <place> <code> <reason>}. Encoding what was decoded must
- * work, so an encoding error is {@code crash …}.
+ * official package, built into the library with its rules (iso, wgs84, rfc9562), and the
+ * package's codecs ({@link MoneyCodecs#MONEY} and {@link MoneyCodecs#CURRENCY}, {@link
+ * GeoCodecs#LATLNG} and {@link GeoCodecs#BBOX}, {@link UuidCodecs#UUID}, which runs {@code
+ * java.util.UUID} both ways), turned into the host value by the type's codec and encoded again:
+ * {@code ok <canonical form>}, or {@code err <place> <code> <reason>}. Encoding what was decoded
+ * must work, so an encoding error is {@code crash …}.
  */
 final class RuleMode {
   private RuleMode() {}
 
-  /** A type of a package's schema, its codec and its rule's codecs. */
-  private record Checked(SchemaType type, Codec<?> codec, DecodeOptions options) {}
+  /** A type of an official package, with its schema's codecs. */
+  private record Checked(SchemaType type, Codec<?> codec) {}
 
-  /** A package and its rule's codecs, by type name. */
-  private record Extension(String dir, Map<String, Codec<?>> codecs) {}
+  /** An official package and its codecs, by type name. */
+  private record Extension(String name, Map<String, Codec<?>> codecs) {}
 
   private static final List<Extension> EXTENSIONS = List.of(
-      new Extension("money", Map.of("Money", MoneyCodecs.ISO, "Currency", MoneyCodecs.ISO_CURRENCY)),
-      new Extension("geo", Map.of("LatLng", GeoCodecs.WGS84, "BBox", GeoCodecs.WGS84_BBOX)),
-      new Extension("uuid", Map.of("Uuid", UuidCodecs.RFC9562_AS_UUID)));
+      new Extension("money", Map.of("Money", MoneyCodecs.MONEY, "Currency", MoneyCodecs.CURRENCY)),
+      new Extension("geo", Map.of("LatLng", GeoCodecs.LATLNG, "BBox", GeoCodecs.BBOX)),
+      new Extension("uuid", Map.of("Uuid", UuidCodecs.UUID)));
 
-  /** Each package's schema with its rule's codecs, by type name. */
+  /** Each package's types with its codecs, by type name. */
   private static Map<String, Checked> types() {
     Map<String, Checked> out = new HashMap<>();
     for (Extension p : EXTENSIONS) {
-      Schema s = Schema.load(SchemaModes.root().resolve("extensions").resolve(p.dir).resolve("schema.haus"));
-      DecodeOptions options = DecodeOptions.DEFAULT.withCodecs(Codecs.of(p.codecs.values()));
-      p.codecs.forEach((name, codec) -> out.put(name, new Checked(s.type(name), codec, options)));
+      Schema s = Schema.parse("import @haus-fmt/" + p.name + "@1 (" + String.join(", ", p.codecs.keySet()) + ")")
+          .withCodecs(p.codecs.values());
+      p.codecs.forEach((name, codec) -> out.put(name, new Checked(s.type(name), codec)));
     }
     return out;
   }
@@ -66,24 +65,25 @@ final class RuleMode {
       } catch (SchemaModes.NotOne e) {
         return e.line;
       }
-      return roundtrip(t.type, t.codec, v, t.options);
+      return roundtrip(t.type, t.codec, v);
     };
   }
 
   /**
-   * Decodes {@code v} with the type and the codecs, and encodes it again through the host value:
-   * the type's codec decodes what the schema decoded and encodes it back, so both directions of
-   * the codec run, then the type encodes that value with the codecs.
+   * Decodes {@code v} with the type, its rules and codecs, and encodes it again through the host
+   * value: the typed codec decodes what the schema decoded and encodes it back, so both directions
+   * of the codec run, then the type encodes that value.
    */
-  private static <T> String roundtrip(SchemaType t, Codec<T> codec, Value v, DecodeOptions options) {
-    Value decoded;
+  private static <T> String roundtrip(SchemaType t, Codec<T> codec, Value v) {
+    HausCodec<T> typed = HausCodec.of(t, codec.hostType());
+    T host;
     try {
-      decoded = t.decode(v, options);
+      host = typed.fromValue(v);
     } catch (HausException e) {
       return Runner.placed(e);
     }
     try {
-      return "ok " + Haus.canonical(t.encode(codec.encode(codec.decode(decoded)), options));
+      return "ok " + Haus.canonical(typed.toValue(host));
     } catch (RuntimeException e) {
       return "crash encoding failed: " + e;
     }

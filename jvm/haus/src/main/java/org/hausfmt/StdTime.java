@@ -3,12 +3,12 @@ package org.hausfmt;
 import java.util.List;
 
 /**
- * The std/time profile (spec/std/time.md): which strings each type of std/time accepts. These are
+ * The std/time grammar (spec/std/time.md): which strings each type of std/time accepts. These are
  * built-in rules, like the range of {@code UInt8}, and a schema binding checks exactly these. Each
  * type reads its whole shape first, then checks the values, so that a string of the wrong shape
  * says how to write the type, whatever its values.
  *
- * <p>The profile is a strict grammar of ASCII characters, read character by character in one pass:
+ * <p>The grammar is a strict one of ASCII characters, read character by character in one pass:
  * any other character, a lone surrogate included, is simply not part of it. Nothing here parses
  * with {@code java.time}, which accepts other spellings.
  */

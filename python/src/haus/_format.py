@@ -7,10 +7,12 @@ values alongside, finds the comments and line breaks around every entry and buil
 tree (`_Scanner`), which the printer writes in a layout (`_Printer`).
 
 `stringify` and `stringify_all` write values built in code: the same tree, built from the
-values (`_Builder`, which checks that they are within the limits), through the same printer.
+values (`_Builder`, which checks nothing: a value is within its limits when it exists), through
+the same printer.
 
 Both passes and the printer recurse, a few Python frames per level of nesting; `make_room`
-raises Python's recursion limit for the depth the limits allow, as the parser does. A
+raises Python's recursion limit for the depth the limits allow (for values, the depth each
+recorded when it was built), as the parser does. A
 positional payload's width on one line is measured once (`_Node.iw`), so formatting stays
 linear in the text.
 
@@ -28,11 +30,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Final, Literal, Never
+from typing import Final, Literal
 
-from ._error_codes import ErrorCode
-from ._errors import HausEncodeError, HausSyntaxError, PathKey
-from ._number import number_limit_issue
+from ._canonical import changed
+from ._errors import HausSyntaxError, PathKey
 from ._parser import DEFAULT_LIMITS, Limits, Parser, make_room
 from ._scan import (
     BIDI,
@@ -47,7 +48,7 @@ from ._scan import (
     never_fails,
     quote,
 )
-from ._value import Array, Bytes, Number, Record, String, Value, Variant
+from ._value import Array, Bytes, Number, Record, String, Value, Variant, depth_of, size_of
 
 Style = Literal["pretty", "compact", "minimised"]
 """The layouts of spec §11:
@@ -413,63 +414,49 @@ class _Scanner:
 
 
 class _Builder:
-    """The tree of values built in code, checked against every limit a value can break (spec §11): the
-    depth (a record payload is one level, an empty container is one too), the length of each string, key,
-    tag and byte string, the number limits, and the node limit for each top-level value (`value`). Values
-    are haus values by construction, so nothing else is checked."""
+    """The tree of values that exist (built in code or parsed): they are within the limits they were built with,
+    so nothing is checked (spec §11, "Writers apply no limits"), but for the safety net: a value changed after
+    it was built, with more values or more levels than it had then, is `value-changed` at the top-level value."""
 
-    __slots__ = ("limits", "nodes", "path", "root")
+    __slots__ = ("max_depth", "max_nodes", "nodes", "root")
 
-    def __init__(self, limits: Limits) -> None:
-        self.limits = limits
-        self.path: list[PathKey] = []
+    def __init__(self) -> None:
         self.root: tuple[PathKey, ...] = ()
-        """The path of the top-level value being written: where `too-many-nodes` is reported."""
+        """The path of the top-level value being written: where `value-changed` is reported."""
         self.nodes = 0
         """The values written so far for the top-level value."""
-
-    def fail(self, code: ErrorCode, reason: str) -> Never:
-        raise HausEncodeError(reason, tuple(self.path), code)
+        self.max_nodes = 0
+        self.max_depth = 0
+        """The size and depth the top-level value had when it was built."""
 
     def value(self, v: Value, root: tuple[PathKey, ...]) -> _Node:
         """The tree of one top-level value, at `root`: its nodes are counted on their own."""
         self.root = root
-        self.path = list(root)
         self.nodes = 0
+        self.max_nodes, self.max_depth = size_of(v), depth_of(v)
         self.count(1)
         return self.node(v, 0)
 
     def count(self, n: int) -> None:
         """`n` more values written (spec §7): counted a container's children at a time, before they are built."""
         self.nodes += n
-        if self.nodes > self.limits.max_nodes:
-            raise HausEncodeError(
-                f"more than {self.limits.max_nodes} values to write (parts that share each other are written"
-                " each time)",
-                self.root,
-                "too-many-nodes",
-            )
+        if self.nodes > self.max_nodes:
+            raise changed(self.root)
 
     def enter(self, depth: int) -> None:
         """Start a container at `depth`, one level deeper."""
-        if depth + 1 > self.limits.max_depth:
-            self.fail("nesting-too-deep", f"nesting deeper than the limit of {self.limits.max_depth}")
+        if depth + 1 > self.max_depth:
+            raise changed(self.root)
 
     def node(self, v: Value, depth: int) -> _Node:
         match v:
             case String(s):
-                if len(s) > self.limits.max_string_length:
-                    self.fail("string-too-long", f"string longer than {self.limits.max_string_length} characters")
                 node = _Node(_STRING)
                 node.string = s
                 return node
             case Number(text):
-                if (issue := number_limit_issue(text, self.limits)) is not None:
-                    self.fail(issue[0], f"{issue[1]}: {len(text)} characters")
                 return _Node(_NUMBER, text)
             case Bytes(data):
-                if 2 * len(data) > self.limits.max_string_length:
-                    self.fail("string-too-long", f"byte string longer than {self.limits.max_string_length} characters")
                 return _Node(_BYTES, f'x"{data.hex()}"')
             case Array(items):
                 self.enter(depth)
@@ -478,8 +465,6 @@ class _Builder:
                 self.enter(depth)
                 return self.fields(fields, _Node(_RECORD), depth)
             case Variant(tag, args):
-                if len(tag) > self.limits.max_string_length:
-                    self.fail("tag-too-long", f"tag longer than {self.limits.max_string_length} characters")
                 node = _Node(_VARIANT)
                 node.tag = tag
                 if not args:
@@ -496,29 +481,20 @@ class _Builder:
     def sequence(self, values: tuple[Value, ...], node: _Node, depth: int) -> _Node:
         self.count(len(values))
         items = node.items
-        path = self.path
-        for i, v in enumerate(values):
-            path.append(i)
+        for v in values:
             item = _Item(False, [])
             item.node = self.node(v, depth + 1)
             items.append(item)
-            path.pop()
         return node
 
     def fields(self, fields: Mapping[str, Value], node: _Node, depth: int) -> _Node:
         self.count(len(fields))
         items = node.items
-        path = self.path
-        max_key = self.limits.max_string_length
         for key, v in fields.items():
-            if len(key) > max_key:
-                self.fail("key-too-long", f"key longer than {max_key} characters")
-            path.append(key)
             item = _Item(False, [])
             item.key = key
             item.node = self.node(v, depth + 1)
             items.append(item)
-            path.pop()
         return node
 
 
@@ -859,7 +835,6 @@ def stringify_all(
     indent: int = 2,
     width: int = 80,
     stream: bool = False,
-    limits: Limits = DEFAULT_LIMITS,
 ) -> str:
     """Write values as a file (spec §6, §11): one value alone, two or more as a stream with a comma after
     each, and a line break after each; no values, an empty file. With `stream=True`, a single value
@@ -875,28 +850,21 @@ def stringify_all(
         >>> stringify_all([Variant("Ping")], style="compact", stream=True)
         'Ping,\\n'
 
-    Every value is a haus value (its constructors check it, spec §11), so the only errors are the
-    limits of `limits` (spec §7), `haus.HausEncodeError` (a `ValueError`, with the `path` of the value):
-    a number longer than the number limit (`number-too-long`) or with a larger exponent
-    (`exponent-too-large`); a string or byte string (`string-too-long`), key (`key-too-long`) or tag
-    (`tag-too-long`) longer than the string limit; nesting deeper than the depth limit
-    (`nesting-too-deep`; a record payload is one level, an empty container is one too); and a value that
-    would write more values than `max_nodes` (`too-many-nodes`, at the top-level value: its parts share
-    each other, and each place writes them again). The node limit applies to each value on its own. An
-    error in the i-th value is at `$[i]`, also when there is one value (`$[0]`, spec §11).
+    Every value is a haus value within the limits it was built with (its constructors and the parser check
+    it, spec §7, §11), so writing is total: the only error is an option that isn't one (`ValueError`), and
+    the safety net for a value changed after it was built (`haus.HausEncodeError` `value-changed`, at
+    `$[i]` for the i-th value, also when there is one value, `$[0]`).
     """
-    return _written(values, style, indent, width, stream, limits, indexed=True)
+    return _written(values, style, indent, width, stream, indexed=True)
 
 
-def _written(
-    values: Iterable[Value], style: Style, indent: int, width: int, stream: bool, limits: Limits, *, indexed: bool
-) -> str:
+def _written(values: Iterable[Value], style: Style, indent: int, width: int, stream: bool, *, indexed: bool) -> str:
     """`stringify_all`; its errors under `$[i]` if `indexed`, else (one value, `stringify`) under `$`."""
     _options(style, indent, width, stream)
-    make_room(limits.max_depth)
-    builder = _Builder(limits)
+    builder = _Builder()
     items: list[_Item] = []
     for i, v in enumerate(values):
+        make_room(depth_of(v))
         item = _Item(False, [])
         item.node = builder.value(v, (i,) if indexed else ())
         items.append(item)
@@ -910,7 +878,6 @@ def stringify(
     style: Style = "pretty",
     indent: int = 2,
     width: int = 80,
-    limits: Limits = DEFAULT_LIMITS,
 ) -> str:
     """Write one value in a layout (spec §11), without a line break after it.
 
@@ -926,4 +893,4 @@ def stringify(
 
     See `stringify_all` for the options and errors.
     """
-    return _written((value,), style, indent, width, False, limits, indexed=False)[:-1]
+    return _written((value,), style, indent, width, False, indexed=False)[:-1]

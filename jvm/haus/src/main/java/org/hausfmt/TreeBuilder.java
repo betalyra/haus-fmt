@@ -11,13 +11,13 @@ import org.hausfmt.Syntax.Node;
  * strings with the fewest escapes.
  */
 final class TreeBuilder extends WriteCheck {
-  private TreeBuilder(Limits lim) {
-    super(lim, true);
+  private TreeBuilder(boolean reveal) {
+    super(Limits.DEFAULT, true, false, reveal);
   }
 
-  /** The values as a file: one alone, two or more as a stream. */
-  static Syntax.File file(List<Value> values, Limits lim, boolean indexed) {
-    TreeBuilder builder = new TreeBuilder(lim);
+  /** The values as a file: one alone, two or more as a stream; {@code reveal}: secrets written as their hidden values. */
+  static Syntax.File file(List<Value> values, boolean reveal, boolean indexed) {
+    TreeBuilder builder = new TreeBuilder(reveal);
     Syntax.File f = new Syntax.File();
     for (int i = 0; i < values.size(); i++) {
       builder.start(i, indexed);
@@ -50,6 +50,9 @@ final class TreeBuilder extends WriteCheck {
         enter(depth);
         return fields(new Node(v, null), (Value.Record) v, depth);
       case SECRET:
+        if (reveal) {
+          return node(((Value.Secret) v).reveal(), depth);
+        }
         throw secretRefused(path);
       default:
         Value.Variant variant = (Value.Variant) v;

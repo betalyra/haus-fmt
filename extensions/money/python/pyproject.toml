@@ -1,7 +1,7 @@
 [project]
 name = "haus-fmt-money"
 version = "1.0.1"
-description = "@haus-fmt/money: exact amounts with a currency (a haus schema package), with the codecs of its rule iso"
+description = "@haus-fmt/money: exact amounts with a currency (a haus schema package): deprecated, built into haus-fmt with its rule iso"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

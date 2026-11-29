@@ -65,13 +65,13 @@ final class Decoder {
   }
 
   /** Decodes {@code v} with {@code t}, or checks it for encoding; error paths start at {@code root}. */
-  static Value run(Typ t, Value v, DecodeOptions opts, boolean encoding, String root) {
-    return new Decoder(opts.limits(), encoding, false, opts.codecs(), root).value(v, t);
+  static Value run(Typ t, Codecs codecs, Value v, DecodeOptions opts, boolean encoding, String root) {
+    return new Decoder(opts.limits(), encoding, false, codecs, root).value(v, t);
   }
 
   /** Reads JSON {@code j} (as the import reads it) with {@code t}. */
-  static Value readJson(Typ t, Value j, DecodeOptions opts, String root) {
-    return new Decoder(opts.limits(), false, true, opts.codecs(), root).value(j, t);
+  static Value readJson(Typ t, Codecs codecs, Value j, DecodeOptions opts, String root) {
+    return new Decoder(opts.limits(), false, true, codecs, root).value(j, t);
   }
 
   private HausException fail(ErrorCode code, String reason) {
@@ -120,6 +120,13 @@ final class Decoder {
       // it has nothing in it to nest.
       throw fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
     }
+    // A package's rule (packages.md §6), on the value the schema decoded, before any codec: the
+    // decoder's values are free of codecs, so an inner codec never changes what a rule sees.
+    for (Typ x = t; x.kind == Kind.REF; x = x.inst.body) {
+      if (x.inst.rule != null) {
+        applyRule(x.inst, out);
+      }
+    }
     if (codecs.isEmpty()) {
       return out;
     }
@@ -135,6 +142,23 @@ final class Decoder {
     }
   }
 
+  /**
+   * Checks the package's rule of the type {@code inst} on {@code v}: a rejection is {@code
+   * rule-rejected} at the place of the type, with its id and the rule's name, or {@code
+   * cannot-encode} when encoding (packages.md §6).
+   */
+  private void applyRule(SchemaTypes.Instance inst, Value v) {
+    java.util.Optional<String> why = inst.rule.check(v);
+    if (why == null || why.isEmpty()) {
+      return;
+    }
+    if (encoding) {
+      throw fail(ErrorCode.CANNOT_ENCODE, inst.id + " (rule " + inst.ruleName + ") can't encode the value: " + why.get());
+    }
+    throw HausException.ruleRejected(inst.id, inst.ruleName, inst.id + " (rule " + inst.ruleName + ") rejects the value: "
+        + why.get()).withPath(path.toString());
+  }
+
   private void applyCodec(Codec<?> codec, Value v) {
     try {
       codec.decode(v);
@@ -143,11 +167,8 @@ final class Decoder {
         // When encoding, a rejection is cannot-encode (spec §13.4, packages.md §6).
         throw fail(ErrorCode.CANNOT_ENCODE, codec.typeId() + " can't encode the value: " + e.reason());
       }
-      if (e.code() == ErrorCode.RULE_REJECTED) {
-        // A package's rule (packages.md §6): its type and rule, at the place of the codec's type.
-        throw e.withPath(path.toString()).withReason(e.type() + " (rule " + e.rule() + ") rejects the value: " + e.reason());
-      }
-      if (e.code() == ErrorCode.CODEC_REJECTED) {
+      if (e.code() == ErrorCode.CODEC_REJECTED || e.code() == ErrorCode.RULE_REJECTED) {
+        // An application's codec's rejection is codec-rejected, never rule-rejected (packages.md §6).
         throw HausException.codecRejected(path.toString(), codec.typeId(), e,
             codec.typeId() + " rejects the value: " + e.reason());
       }

@@ -13,6 +13,7 @@ import pytest
 
 import haus
 from haus import Array, Bytes, HausEncodeError, Limits, Number, Record, String, Value, Variant
+from haus._value import array_unchecked, record_unchecked, string_unchecked, variant_unchecked
 from haus.schema import compile_schema
 
 
@@ -91,17 +92,18 @@ def test_writes_a_huge_hex_integer_in_decimal() -> None:
 
 def test_writes_every_integer_in_decimal_whatever_its_length() -> None:
     # Every value has a canonical form (spec §12): an integer of any size is written with all its digits.
-    assert haus.canonical(Number("1" + "0" * 1000)) == "1" + "0" * 1000
-    assert haus.canonical(Number("1." + "0" * 1000)) == "1." + "0" * 1000
-    huge = "-" + "9" * 5000  # built in code, past int's str limit
-    assert haus.canonical(Number(huge)) == huge
+    loose = haus.Limits(max_number_length=6000)
+    assert haus.canonical(haus.parse("1" + "0" * 1000, limits=loose)) == "1" + "0" * 1000
+    assert haus.canonical(haus.parse("1." + "0" * 1000, limits=loose)) == "1." + "0" * 1000
+    huge = "-" + "9" * 5000  # past int's str limit
+    assert haus.canonical(haus.parse(huge, limits=loose)) == huge
 
 
 def test_a_1300_digit_integer_has_a_decimal_canonical_form_and_hash() -> None:
-    # Only a parser with a raised number limit, or code, makes one; the reader's limits don't matter.
+    # Only a parser with a raised number limit makes one; a container built from it keeps it (spec §7).
     digits = "1" + "0" * 1299
     parsed = haus.parse(digits, limits=haus.Limits(max_number_length=2000))
-    built = Record({"a": Number(digits)})
+    built = Record({"a": parsed})
     assert haus.canonical(parsed) == digits
     assert haus.canonical(built) == "{a:" + digits + "}"
     want = hashlib.sha256(digits.encode()).hexdigest()
@@ -111,7 +113,7 @@ def test_a_1300_digit_integer_has_a_decimal_canonical_form_and_hash() -> None:
     ]
     for h in hashers:
         assert h(parsed) == want
-    assert haus.equals(parsed, Number(digits))
+    assert haus.equals(parsed, haus.parse(digits, limits=haus.Limits(max_number_length=2000)))
     assert not haus.equals(parsed, Number("0"))
     assert haus.compare(parsed, Number("2")) == -1
 
@@ -164,11 +166,12 @@ def test_hash_is_the_same_for_equal_values() -> None:
         (Number("-0x0"), "-0"),
         (Number("1_000"), "1000"),
         (Array((Number("1"), Number("1e+05"))), "[1,1e5]"),
-        (Number("1e99999"), "1e99999"),  # beyond the writer's exponent limit: the canonical form has none
+        (Number("1e6144"), "1e6144"),
+        (Number("1" + "_0" * 600), "1" + "0" * 600),  # 1201 characters, 601 normalized
     ],
 )
 def test_numbers_built_in_code_are_normalized(value: Value, text: str) -> None:
-    parsed = haus.parse(text, limits=Limits(max_exponent=1 << 20))
+    parsed = haus.parse(text)
     assert haus.canonical(value) == text
     assert value == parsed
     assert haus.equals(value, parsed)
@@ -176,25 +179,25 @@ def test_numbers_built_in_code_are_normalized(value: Value, text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("literal", "text"),
+    ("literal", "code"),
     [
-        ("3E70955681357760880162", "3e70955681357760880162"),
-        ("1e+99999999999999999999", "1e99999999999999999999"),
-        ("1_0e-0099999999999999999999", "10e-99999999999999999999"),
+        ("3E70955681357760880162", "exponent-too-large"),
+        ("1e+99999999999999999999", "exponent-too-large"),
+        ("1_0e-0099999999999999999999", "exponent-too-large"),
+        ("1e6145", "exponent-too-large"),
+        ("1" * 1001, "number-too-long"),
+        ("0x" + "f" * 840, "number-too-long"),  # its decimal form is longer than 1000
     ],
 )
-def test_numbers_built_in_code_have_exponents_of_any_size(literal: str, text: str) -> None:
-    # An exponent past 2^62 is still a literal: the writer has the limit (fuzz round C, F3; it was invalid-number).
-    n = Number(literal)
-    assert haus.canonical(n) == text
-    assert n == Number(text)
+def test_numbers_built_in_code_are_within_the_number_limits(literal: str, code: str) -> None:
+    # Spec §11: a literal past the limits is a number, refused for its length when it is built (fuzz round C, F3).
     with pytest.raises(HausEncodeError) as e:
-        haus.stringify(n)
-    assert e.value.code == "exponent-too-large"
-    # A parser with limits of its own keeps them.
+        Number(literal)
+    assert e.value.code == code
+    # A parser with the default limits refuses it with the same code.
     with pytest.raises(haus.HausSyntaxError) as p:
-        haus.parse(literal, limits=Limits(max_exponent=1 << 62))
-    assert p.value.code == "exponent-too-large"
+        haus.parse(literal)
+    assert p.value.code == code
 
 
 def test_built_values_have_a_canonical_form_hash_and_order() -> None:
@@ -282,20 +285,61 @@ def test_a_lone_surrogate_never_hashes_like_its_replacement() -> None:
     assert haus.hash(String("x�y")) == hashlib.sha256('"x�y"'.encode()).hexdigest()
 
 
-def test_a_value_built_in_code_may_nest_any_depth() -> None:
+def nested(levels: int, wrap: Callable[[Value], Value]) -> Value:
     v: Value = Number("1")
-    for _ in range(100_000):
-        v = Array((v,))
-    assert haus.canonical(v) == "[" * 100_000 + "1" + "]" * 100_000
-    assert haus.equals(v, v)
+    for _ in range(levels):
+        v = wrap(v)
+    return v
 
 
-def test_only_the_node_limit_applies() -> None:
-    """Spec §12: a value deeper or longer than a writer's limits still has a canonical form."""
-    tight = Limits(max_depth=1, max_string_length=1, max_number_length=2, max_exponent=1)
-    v = Record({"key": Array((Array((String("long"), Number("1e99"), Variant("Tag"))),))})
-    assert haus.canonical(v, limits=tight) == '{key:[["long",1e99,Tag]]}'
-    assert haus.hash(v, limits=tight) == haus.hash(v)
+WRAPS: list[tuple[Callable[[Value], Value], int]] = [
+    (lambda v: Array((v,)), 256),
+    (lambda v: Record({"a": v}), 256),
+    (lambda v: Variant("T", (v,)), 256),
+    (lambda v: Variant("T", (Record({"a": v}),)), 256),  # a record payload is one level (spec §7)
+    (lambda v: Variant("T", (v, Variant("U"))), 256),  # a tag alone is none
+]
+
+
+@pytest.mark.parametrize(("wrap", "levels"), WRAPS)
+def test_a_value_built_in_code_is_at_most_256_deep(wrap: Callable[[Value], Value], levels: int) -> None:
+    """Spec §7, §11: the constructors check the default depth limit, counted as for values built in code."""
+    v = nested(levels, wrap)
+    assert haus.equals(haus.parse(haus.canonical(v)), v)
+    with pytest.raises(HausEncodeError) as e:
+        wrap(v)
+    assert (e.value.code, e.value.path) == ("nesting-too-deep", ())
+    assert Array(()) == haus.parse("[]") and Record({}) == haus.parse("{}")
+
+
+@pytest.mark.parametrize(
+    ("build", "code"),
+    [
+        (lambda: String("x" * (16 * 1024 * 1024 + 1)), "string-too-long"),
+        (lambda: Bytes(bytes(8 * 1024 * 1024 + 1)), "string-too-long"),
+        (lambda: Record({"k" * (16 * 1024 * 1024 + 1): Number("1")}), "key-too-long"),
+        (lambda: Variant("T" * (16 * 1024 * 1024 + 1)), "tag-too-long"),
+    ],
+)
+def test_a_constructor_applies_the_default_string_limit(build: Callable[[], Value], code: str) -> None:
+    with pytest.raises(HausEncodeError) as e:
+        build()
+    assert (e.value.code, e.value.path) == (code, ())
+
+
+def test_writers_apply_no_limits() -> None:
+    """Spec §11, §12: a value parsed with larger limits is written whole, by every writer and the canonical form."""
+    loose = Limits(max_depth=512, max_number_length=4000, max_exponent=1 << 20)
+    text = "[" * 300 + "1" + "0" * 2000 + "e99999" + "]" * 300
+    v = haus.parse(text, limits=loose)
+    assert haus.canonical(v) == text
+    assert haus.stringify(v, style="minimised") == text
+    assert haus.hash(v) == haus.hash_all([v])
+    assert haus.equals(haus.from_haus_json(haus.to_haus_json(v), limits=loose), v)
+    # A container built from it keeps its depth: 301 levels are more than a constructor's limit.
+    with pytest.raises(HausEncodeError) as e:
+        Array((v,))
+    assert e.value.code == "nesting-too-deep"
 
 
 def shared(levels: int) -> Value:
@@ -307,10 +351,11 @@ def shared(levels: int) -> Value:
 
 
 def deep(levels: int, innermost: str) -> Value:
-    """A value built in code `levels` deep: arrays and variants with record payloads, in turn."""
-    v: Value = String(innermost)
+    """A value `levels` deep, arrays and variants with record payloads in turn: deeper than any value that exists
+    can be (spec §7), so made as the encoders and readers make values, without the constructors' checks."""
+    v: Value = string_unchecked(innermost)
     for i in range(levels):
-        v = Array((v,)) if i % 2 == 0 else Variant("T", (Record({"a": v}),))
+        v = array_unchecked((v,)) if i % 2 == 0 else variant_unchecked("T", (record_unchecked({"a": v}),))
     return v
 
 
@@ -334,7 +379,11 @@ def test_any_depth_has_python_equality_hash_and_repr() -> None:
     x: Value = Number("1")
     y: Value = Number("1")
     for i in range(100_000):
-        x, y = (Array((x,)), Array((y,))) if i % 2 else (Variant("T", (x,)), Variant("T", (y,)))
+        x, y = (
+            (array_unchecked((x,)), array_unchecked((y,)))
+            if i % 2
+            else (variant_unchecked("T", (x,)), variant_unchecked("T", (y,)))
+        )
     assert hash(x) == hash(y)
     with pytest.raises(TypeError, match="unhashable"):
         hash(a)  # it holds records
@@ -364,23 +413,24 @@ def test_equality_hash_and_repr_are_the_dataclass_ones() -> None:
 SMALL_STACK = """
 import sys, threading
 import haus
-from haus import Array, Number, Variant
+from haus import Number
+from haus._value import array_unchecked as array, variant_unchecked as variant
 
 MAX = haus.Limits(max_depth=haus.MAX_SUPPORTED_DEPTH)
 done = []
 
 def run():
     text = "[" * 512 + "]" * 512
-    haus.stringify(haus.parse(text, limits=MAX), limits=MAX)
+    haus.stringify(haus.parse(text, limits=MAX))
     haus.format(text, limits=MAX)
     try:  # read by recursive descent, which raises the recursion limit
         haus.parse("[" * 511 + "x" + "]" * 511, limits=MAX)
     except haus.HausSyntaxError:
         pass
-    haus.from_haus_json(haus.to_haus_json(haus.parse(text, limits=MAX), limits=MAX), limits=MAX)
+    haus.from_haus_json(haus.to_haus_json(haus.parse(text, limits=MAX)), limits=MAX)
     a, b = Number("1"), Number("1")
-    for i in range(100_000):
-        a, b = (Array((a,)), Array((b,))) if i % 2 else (Variant("T", (a,)), Variant("T", (b,)))
+    for i in range(100_000):  # deeper than any value that exists, as the encoders make values
+        a, b = (array((a,)), array((b,))) if i % 2 else (variant("T", (a,)), variant("T", (b,)))
     assert a == b and hash(a) == hash(b) and repr(a).endswith("))")
     haus.canonical(a)
     del a, b
@@ -409,27 +459,37 @@ def node_error(f: Callable[[], object]) -> tuple[str, tuple[str | int, ...]]:
 
 
 def test_the_node_limit_counts_each_place_a_shared_part_is_in() -> None:
-    """Spec §7, "Values written": `too-many-nodes`, at the value, above `max_nodes`."""
-    seven, six = Limits(max_nodes=7), Limits(max_nodes=6)
-    assert haus.canonical(shared(2), limits=seven) == "[[[],[]],[[],[]]]"
-    assert node_error(lambda: haus.canonical(shared(2), limits=six)) == ("too-many-nodes", ())
-    assert node_error(lambda: haus.hash(shared(2), limits=six)) == ("too-many-nodes", ())
-    assert node_error(lambda: haus.equals(shared(2), shared(2), limits=six)) == ("too-many-nodes", ())
-    assert node_error(lambda: haus.compare(shared(2), shared(1), limits=six)) == ("too-many-nodes", ())
-    # The message says which operand (spec §12).
-    with pytest.raises(HausEncodeError, match="second"):
-        haus.equals(shared(1), shared(2), limits=six)
-    with pytest.raises(HausEncodeError, match="first"):
-        haus.compare(shared(2), shared(1), limits=six)
-    # Each value of a list on its own, at its index.
-    assert haus.hash_all([shared(2), shared(2)], limits=seven) == haus.hash_all([shared(2), shared(2)])
-    assert node_error(lambda: haus.hash_all([shared(1), shared(2)], limits=six)) == ("too-many-nodes", (1,))
-    # Numbers, written at once, count too; a record payload is one value, its field values more.
-    assert node_error(lambda: haus.canonical(Array((Number("1"),) * 7), limits=seven)) == ("too-many-nodes", ())
-    payload = Variant("T", (Record({"a": Number("1"), "b": Number("2")}),))
-    assert haus.canonical(payload, limits=Limits(max_nodes=4)) == "T{a:1,b:2}"
-    assert node_error(lambda: haus.canonical(payload, limits=Limits(max_nodes=3)))[0] == "too-many-nodes"
+    """Spec §7, "Size": a constructor refuses a container written as more than 64 Mi values (`too-many-nodes`)."""
+    assert haus.canonical(shared(2)) == "[[[],[]],[[],[]]]"
+    biggest = shared(25)  # 2**26 - 1 values written: built, as it is within the limit
+    with pytest.raises(HausEncodeError) as e:
+        Array((biggest, biggest))
+    assert (e.value.code, e.value.path) == ("too-many-nodes", ())
+    with pytest.raises(HausEncodeError) as e:  # a record payload is one value, its field values more
+        Variant("T", (Record({"a": biggest, "b": Number("1")}),))
+    assert e.value.code == "too-many-nodes"
     assert haus.DEFAULT_LIMITS.max_nodes == 64 * 1024 * 1024
+
+
+def changed_value() -> Value:
+    """An array that contains itself, made past the constructors: a programming error, which spec §11's safety
+    net stops."""
+    a = Array((Number("1"),))
+    object.__setattr__(a, "items", (a,))
+    return a
+
+
+def test_a_value_changed_after_it_was_built_is_value_changed() -> None:
+    """Spec §11: the writers, canonical form, hash, equality and order count what they visit, and stop."""
+    v = changed_value()
+    for write in (haus.canonical, haus.hash, haus.stringify, haus.to_haus_json):
+        assert node_error(lambda write=write: write(v)) == ("value-changed", ())  # type: ignore[misc]
+    assert node_error(lambda: haus.hash_all([Number("1"), v])) == ("value-changed", (1,))
+    assert node_error(lambda: haus.stringify_all([Number("1"), v])) == ("value-changed", (1,))
+    with pytest.raises(HausEncodeError, match="second"):  # the message says which operand (spec §12)
+        haus.equals(Number("1"), v)
+    with pytest.raises(HausEncodeError, match="first"):
+        haus.compare(v, Number("1"))
 
 
 def test_encoders_with_a_schema_have_the_node_limit_too() -> None:
@@ -440,8 +500,7 @@ def test_encoders_with_a_schema_have_the_node_limit_too() -> None:
     assert node_error(lambda: list(items)) == ("too-many-nodes", (1,))
 
 
-def test_the_json_writer_has_the_node_limit_too() -> None:
-    assert haus.to_haus_json(shared(1), limits=Limits(max_nodes=3)) == '{"_haus":1,"_value":[[],[]]}'
-    assert node_error(lambda: haus.to_haus_json(shared(2), limits=Limits(max_nodes=6))) == ("too-many-nodes", ())
-    lines = haus.to_haus_json_lines([shared(1), shared(2)], limits=Limits(max_nodes=6))
-    assert node_error(lambda: list(lines)) == ("too-many-nodes", (1,))
+def test_the_json_writer_writes_shared_parts_each_time() -> None:
+    assert haus.to_haus_json(shared(1)) == '{"_haus":1,"_value":[[],[]]}'
+    assert list(haus.to_haus_json_lines([shared(1)])) == ['{"_haus":1,"_value":[[],[]]}\n']
+    assert node_error(lambda: list(haus.to_haus_json_lines([shared(1), changed_value()]))) == ("value-changed", (1,))

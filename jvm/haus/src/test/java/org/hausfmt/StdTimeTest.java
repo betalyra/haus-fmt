@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
 /**
- * The std/time profile (spec/std/time.md), with the vectors of the Go and TypeScript tests, which
+ * The std/time grammar (spec/std/time.md), with the vectors of the Go and TypeScript tests, which
  * cover every row of the spec's table, and the strings of the schema suite's std/time cases.
  */
 class StdTimeTest {
@@ -135,7 +135,7 @@ class StdTimeTest {
     {"TimeZone", "Z", "the offset letter"},
     {"ZonedDateTime", "2027-03-29T10:00:00Z[Z]", "the offset letter"},
     {"ZonedDateTime", "2027-03-29T10:00:00+00:00[Z]", "the offset letter"},
-    // Only ASCII: a digit or letter of another script is not one of the profile.
+    // Only ASCII: a digit or letter of another script is not one of the grammar.
     {"Date", "２026-11-09", "write it like"}, // a fullwidth 2
     {"Date", "2026-11-0٩", "write it like"}, // an Arabic-Indic 9
     {"Time", "14:30:00.٥", "write it like"},
@@ -143,7 +143,7 @@ class StdTimeTest {
     {"TimeZone", "Europe/Lisbön", "not an IANA zone name"},
     {"TimeZone", "Éurope/Lisbon", "not an IANA zone name"},
     {"TimeZone", "Europe/😀", "not an IANA zone name"},
-    // Lone surrogates, which no UTF-8 text holds, are characters outside the profile too.
+    // Lone surrogates, which no UTF-8 text holds, are characters outside the grammar too.
     {"TimeZone", "Europe/\uD800", "not an IANA zone name"},
     {"Date", "2026-11-0\uDC00", "write it like"},
     {"Duration", "PT1\uD800S", "write it like"},

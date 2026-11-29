@@ -118,7 +118,7 @@ haus.equals(haus.parse("1.0"), haus.parse("1"))  # False: different numbers
 sorted(values, key=functools.cmp_to_key(haus.compare))  # by canonical form, not numeric: 10 before 9
 ```
 
-Every value has a canonical form: an integer is written in decimal with all its digits, however long (a parser with a larger number limit, or code, can make one longer than 1000 characters), and no limit of the parser applies. `canonical`, `hash`, `hash_all`, `equals` and `compare` have one limit, the node limit (`limits=haus.Limits(max_nodes=…)`, 64 Mi values by default): a value built in code whose parts share each other so much that its canonical form would hold more values raises `haus.HausEncodeError` with the code `too-many-nodes`. A number built in code is normalized when it is built, so `Number("1E+05")` is written `1e5` and equals the parsed `1e5`.
+Every value has a canonical form: an integer is written in decimal with all its digits, however long (a parser with a larger number limit can make one longer than 1000 characters). Values are checked when they are built (spec §7, §11): the constructors (`Number`, `String`, `Bytes`, `Array`, `Record`, `Variant`) refuse what isn't a haus value and anything past the default limits, with the limit's code (`number-too-long`, `exponent-too-large`, `string-too-long`, `key-too-long`, `tag-too-long`, `nesting-too-deep`, and `too-many-nodes` for a container whose parts share each other so much that it would be written as more than 64 Mi values). Each container records its depth and size when it is built, so this costs one step per part. Once a value exists, `canonical`, `hash`, `hash_all`, `equals` (a `bool`), `compare` and every writer are total: they apply no limit and never raise. Values are frozen (tuples and a read-only mapping inside); one changed past the constructors anyway (`object.__setattr__`, a programming error) stops them with `value-changed` instead of hanging. A number built in code is normalized when it is built, so `Number("1E+05")` is written `1e5` and equals the parsed `1e5`.
 
 A whole file has one hash too: `haus.hash_all(values)` hashes the canonical forms joined by `,` (a file of one value hashes like the value). The items of a stream are hashed one by one with `haus.hash`.
 
@@ -147,22 +147,24 @@ Streams are JSON Lines, one JSON text per line (in self-describing JSON, an enve
 
 ## Schemas
 
-`haus.schema` reads schema files (`.schema.haus`, spec §14), checks them, and decodes and encodes values with their types (spec §15):
+A build reads, then compiles (spec/packages.md §2): `haus.read_sources` reads a schema file (`.schema.haus`, spec §14), the files it imports and the packages given by their directories; `haus.compile` checks it and builds its decoders, and reads nothing. Then decode and encode values with its types (spec §15):
 
 ```python
-from haus import schema
+import haus
 from haus.schema import Nothing, Secret, Some, Tagged, Unknown
 
-s = schema.load_schema("order.schema.haus")  # imports ./files next to it; packages: see below
-# or: schema.compile_schema(text)            # std/time imports only, without a resolver
+s = haus.compile(haus.read_sources("order.schema.haus"))  # imports ./files next to it; packages: see below
+# or: haus.compile(text), haus.compile(haus.Sources.make(text, {"common.schema.haus": common}))
 
-order = s["Order"].parse('{ id: 7, total: 44.40, status: Shipped { tracking: "DE-4711" } }')
+order = s.decode("Order", '{ id: 7, total: 44.40, status: Shipped { tracking: "DE-4711" } }')
 # {'id': 7, 'total': '44.40', 'status': Tagged(tag='Shipped', payload={'tracking': 'DE-4711'})}
-s["Order"].decode(value)  # a parsed haus.Value
-s["Order"].encode(order)  # back to a haus.Value
-s["Order"].canonical(order)  # … written in canonical form: valid haus text
-s.warnings  # unknown attributes, uses of @deprecated types, cases without schema-based JSON, missing-rule
+s.decode("Order", value)  # a parsed haus.Value
+s.encode("Order", order)  # back to a haus.Value
+s["Order"].canonical(order)  # a type's handle: … written in canonical form, valid haus text
+s.warnings  # unknown attributes, uses of @deprecated types, cases without schema-based JSON, unused-codec
 ```
+
+`Sources`, `Package` and `Schema` are frozen values: `with_package`, `with_rule`, `shape_only` and `with_codec` return new ones, so threads share them freely. `schema.load_schema(path, packages=…, package_folders=…)` is the two steps in one call.
 
 Errors are `HausSchemaFileError` (a `HausSyntaxError`, with line and column in the schema file), `HausDecodeError` and `HausEncodeError` (`ValueError`s with `reason` and `path`): `expected Decimal, found string "3" at $.items[2].price`.
 
@@ -207,7 +209,7 @@ match user.get("note"):
         ...  # Some(text): set it
 ```
 
-A secret's errors give its place and type, never the value or a path into it (a map key could be the secret), when decoding and when encoding: `expected String (a Secret: the value is not shown) at $.apiKey`. Secrets are equal only to themselves. Encode one with `Secret("sk-…")`.
+A secret's errors give its place and type, never the value or a path into it (a map key could be the secret), when decoding and when encoding: `expected String (a Secret: the value is not shown) at $.apiKey`. Secrets are equal only to themselves. A secret is not a `haus.Value`: encoding refuses one (`cannot-encode`, at the secret) unless you pass `reveal_secrets=True` (`encode`, `canonical`, `encode_all`, `to_json`, `to_json_lines`), as a program that saves a configuration file with its secrets again does: `s["Config"].encode({"apiKey": Secret("sk-…")}, reveal_secrets=True)`.
 
 ### Limits
 
@@ -254,14 +256,12 @@ Reading follows §15: an open record or payload ignores members it doesn't list 
 
 ### Imports and packages
 
-`import ./common (Address)` reads `common.schema.haus` next to the importing file. Python has no scoped package names, so schema packages are never searched for (spec §13.3): give them explicitly. A package is a directory holding a `package.haus` manifest and the package's `schema.haus`, and its manifest names it. `packages` lists package directories (or maps each name to its directory), and each of `package_folders` is a directory whose subdirectories with a `package.haus` are packages. `installed_package` finds the directory of an installed Python package that ships one, without importing it:
+`import ./common (Address)` reads `common.schema.haus` next to the importing file. Schema packages are never searched for (spec/packages.md §2: no `site-packages`, no entry points, nothing above the schema): the official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built into `haus`, with their rules, and every other package is given. A package is a manifest, `package.haus`, and a schema, `schema.haus`; its manifest names it. Give it as a value, made from any texts (`Package.make(manifest=…, schema=…)`) or read from a directory or an `importlib.resources` file tree (`haus.read_package(path)`), or by its directory when reading the sources: `packages` lists package directories (or maps each name to its directory), and each of `folders` is a directory whose subdirectories with a `package.haus` are packages. A package given by its directory wins over one with its name found in a folder; two different packages with one name are `duplicate-package`, and so is a copy of an official package that isn't byte for byte the built-in one:
 
 ```python
-s = schema.load_schema(
-    "order.schema.haus",
-    packages=["../extensions/money", schema.installed_package("acme_ids")],
-    package_folders=["../schemas"],
-)
+acme = haus.read_package("vendor/acme-ids")  # or a library's bundle: acme_ids.package
+sources = haus.read_sources("order.schema.haus", folders=["../schemas"]).with_package(acme)
+s = haus.compile(sources)
 ```
 
 A package or a folder may also be a read-only file tree that code provides, an `importlib.resources` `Traversable` that isn't a path, such as `importlib.resources.files("acme_ids") / "schema"` for a package installed as a zip file: it is read by the same rules (its `package.haus` and `schema.haus` spelled exactly as it lists them, regular files by `is_file`, the version check, the limits), and a tree follows no links (spec §13.3, `packages.explicit.file-tree`).
@@ -272,47 +272,47 @@ Relative directories are relative to the schema file's real directory. Given pac
 
 A package that is also an npm package has a `package.json` next to its manifest: when its `version` is a string, it must be the manifest's (`package-version`, spec §13.3), also for a package given explicitly. A `package.json` that isn't valid JSON or isn't an object gives no version.
 
-Files are read as spec §13.3 says. Every file read (the schema file, relative imports, a package's `package.haus`, `schema.haus` and `package.json`, a `pyproject.toml`) is a regular file: it is opened in its real directory without following a link at its last name and without blocking (`O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`; a FIFO or a device never hangs the build), checked on the opened file and read from it (a schema file that isn't regular is `import-not-found`). A package's `package.haus`, `schema.haus` and `package.json` are never symbolic links (`package-path`; the package's directory may be a link), and a `pyproject.toml` that is a link names no project. The names looked up (`package.haus`, `schema.haus`, `package.json`, `pyproject.toml` and each name of a relative import) must be spelled as their directory lists them, also on file systems that ignore case (`Package.haus` makes no package), and a directory that can't be listed has none of them. A schema file and a `package.json` are at most 1 MiB (`file-too-large`), a schema reaches at most 256 schema files, the root included (`too-many-files`), and each file is read once, by its real path, also when it is needed in two roles (each role's checks still apply). Text that messages quote from files is escaped and at most 40 characters long. Types have the ids of spec §13.3: `@haus-fmt/money@1#Money` in a package, `<project name>/<path>#Name` for other files (the nearest `pyproject.toml`'s `[project] name`), or without a project their path from the root schema file's directory (`billing/common#Address`). A file's id never has the form of a package's: one that would start with `@` (a project called `@acme`, a schema file `money@1.schema.haus`) starts with `./@`. Two imports reach the same file when its real path is the same. `schema.FileResolver(base, packages, folders=…, root=…)` is the resolver `load_schema` uses (its root is `base` unless given) (`FileResolver.for_root(path, …)` gives the root file read through it and the resolver); any other way of finding files is a `ModuleResolver`: an object with `resolve(module, from_key) -> ResolvedModule`, passed to `compile_schema(text, resolver=…, key=…, id=…)`.
+Files are read as spec §13.3 says. Every file read (the schema file, relative imports, a package's `package.haus`, `schema.haus` and `package.json`, a `pyproject.toml`) is a regular file: it is opened in its real directory without following a link at its last name and without blocking (`O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`; a FIFO or a device never hangs the build), checked on the opened file and read from it (a schema file that isn't regular is `import-not-found`). A package's `package.haus`, `schema.haus` and `package.json` are never symbolic links (`package-path`; the package's directory may be a link), and a `pyproject.toml` that is a link names no project. The names looked up (`package.haus`, `schema.haus`, `package.json`, `pyproject.toml` and each name of a relative import) must be spelled as their directory lists them, also on file systems that ignore case (`Package.haus` makes no package), and a directory that can't be listed has none of them. A schema file and a `package.json` are at most 1 MiB (`file-too-large`), a schema reaches at most 256 schema files, the root included (`too-many-files`), and each file is read once, by its real path, also when it is needed in two roles (each role's checks still apply). Text that messages quote from files is escaped and at most 40 characters long. Types have the ids of spec §13.3: `@haus-fmt/money@1#Money` in a package, `<project name>/<path>#Name` for other files (the nearest `pyproject.toml`'s `[project] name`), or without a project their path from the root schema file's directory (`billing/common#Address`). A file's id never has the form of a package's: one that would start with `@` (a project called `@acme`, a schema file `money@1.schema.haus`) starts with `./@`. Two imports reach the same file when its real path is the same. `schema.FileResolver(base, packages, folders=…, root=…)` is the reader `read_sources` uses (its root is `base` unless given); the checker's lower level, `schema.parse_schema_file(text, resolver=…)`, takes any `ModuleResolver` (an object with `resolve(module, from_key) -> ResolvedModule`).
+
+### Packages' rules
+
+A package's manifest may give some of its types a rule (`rules: { "Currency": "iso" }`, spec/packages.md §4). Rules are on by default and belong to type ids: the official ones are built in (`Money(44.40, Eur)` is rejected, since `Eur` is not a currency of the rule iso), and a rule is checked on every value of its type, before any codec, on the value the schema decoded without codecs: the plain Python value of the table above, the same for every Python library. So no codec can make a value pass a rule or fail one: a `BBox`'s rule sees its corners as decoded `LatLng`s, whatever your codec for `LatLng` makes of them. A rejection is `HausDecodeError` `rule-rejected` at the type's place, with the type's id as `type` and the rule's name as `rule` (both members of `to_json()`) and the rule's reason as its message; inside a `Secret` `invalid-secret`; when encoding `cannot-encode`.
+
+A rule is a function of that value to its one reason, or `None` when it accepts the value (`haus.Rule`, `Callable[[object], str | None]`). A package whose manifest gives a reached type a rule needs an implementation, or compiling fails with `missing-rule`: supply it, or take the package shape-only (its rules not checked, also for an official package):
+
+```python
+def ulid(value: object) -> str | None:
+    match value:
+        case Tagged("Id", (str(text),)) if ULID.fullmatch(text):
+            return None
+        case _:
+            return "not a ULID"
+
+
+sources.with_package(acme.with_rule("Id", ulid))  # or acme.shape_only()
+```
+
+The official rules are `schema.currency_rule`, `schema.lat_lng_rule`, `schema.bbox_rule` and `schema.uuid_rule`; `schema.official_packages()` gives the built-in packages as values.
 
 ### Codecs: other host types
 
-A codec chooses the host type of a named type, by its id (spec §13.4). It runs after the type's own decoding, so it can reject more values but never fewer. The ones here keep less than the haus value, so they are opt-in:
+A codec chooses the host type of a named type, by its id (spec §13.4): `haus.Codec(type_id, decode, encode)`, set on a compiled schema with `with_codec`. It runs after the type's own decoding and its package's rule, so it can reject more values but never fewer. The ones here keep less than the haus value, so they are opt-in:
 
 ```python
-s = schema.compile_schema(
-    text,
-    codecs={
-        "prelude#Decimal": schema.DecimalCodec(),  # decimal.Decimal
-        "std/time#Date": schema.DateCodec(),  # datetime.date
-        "std/time#Instant": schema.InstantCodec(),  # aware datetime.datetime
-    },
+s = haus.compile(sources).with_codec(
+    schema.decimal_as_decimal,  # prelude#Decimal as decimal.Decimal
+    schema.date_as_date,  # std/time#Date as datetime.date
+    schema.instant_as_datetime,  # std/time#Instant as an aware datetime.datetime
 )
 ```
 
 | Codec | Drops |
 |---|---|
-| `DecimalCodec` | the spelling of the exponent: `15e2` and `1.5e3` are both `Decimal('1.5E+3')`, written `1.5e3`. `Decimal`'s `==` also ignores scale (`19.90 == 19.9`), unlike haus |
-| `DateCodec` | nothing; it rejects the year 0000, which `datetime.date` lacks |
-| `InstantCodec` | fraction digits beyond microseconds, the fraction's spelling (`.25` → `.250000`), `Z` versus `+00:00` (written `Z`); rejects the year 0000 |
+| `decimal_as_decimal` | the spelling of the exponent: `15e2` and `1.5e3` are both `Decimal('1.5E+3')`, written `1.5e3`. `Decimal`'s `==` also ignores scale (`19.90 == 19.9`), unlike haus |
+| `date_as_date` | nothing; it rejects the year 0000, which `datetime.date` lacks |
+| `instant_as_datetime` | fraction digits beyond microseconds, the fraction's spelling (`.25` → `.250000`), `Z` versus `+00:00` (written `Z`); rejects the year 0000 |
 
-A codec is any object with `decode(value)` and `encode(value)` working on the default host type; raise `ValueError` to reject, which `HausDecodeError` reports with the code `codec-rejected`, the codec's type id as `type` and your exception as `__cause__` (inside a `Secret`, `invalid-secret` at the secret). The official packages' codecs raise `schema.RuleRejected` instead: `rule-rejected`, with the id of the type whose rule it is as `type` and the rule's name as `rule`, both members of `to_json()`, and `HausEncodeError` with `cannot-encode` at the codec's type. Codecs for your own types use their ids (`my-app/order#Money`); a codec for a prelude or std/time type applies wherever that type occurs, in packages' types too, and a value decoded *as* a type runs its codec. A codec for a type the schema doesn't have is a `ValueError`, except in a `schema.CodecGroup`: codecs given together, such as a rule's, combined with `|`; two codecs for one id are a `ValueError` too.
-
-Codecs run from the inside out: a codec for `Money` gets the `Currency` as the codec for `Currency` made it. A rule that must hold of the value the schema decoded, whatever codecs the application sets for its parts (a package's rule), goes in an optional `check(value)` (`schema.CheckedCodec`): it gets the value decoded without any codec, and raises `ValueError` to reject it.
-
-The official packages ship the codecs of their rules: [`haus-fmt-money`](../extensions/money/python) (`haus_money.iso`: currencies are three letters A–Z), [`haus-fmt-geo`](../extensions/geo/python) (`haus_geo.wgs84`: latitudes and longitudes in range) and [`haus-fmt-uuid`](../extensions/uuid/python) (`haus_uuid.rfc9562`: a UUID in its lowercase text form, any version). They keep the value: a currency becomes its tag (`"EUR"`, instead of an `Unknown`), a `LatLng` stays `Tagged("LatLng", (lat, lng))`, `-0.0` included, and a `Uuid` becomes its text, a `str` (`haus_uuid.rfc9562_as_uuid`: a `uuid.UUID`).
-
-```python
-import haus_geo, haus_money
-
-s = schema.load_schema(
-    "order.schema.haus",
-    packages=[haus_money.PACKAGE, haus_geo.PACKAGE],
-    codecs=haus_money.iso | haus_geo.wgs84,
-)
-s["Order"].parse(text)  # Money(1, Eur) or LatLng(91, 0): HausDecodeError
-```
-
-A package's rule is checked only where its codec is set. When the schema file's definitions reach a type that an official package has a rule for (`@haus-fmt/money@1#Currency`, `@haus-fmt/geo@1#LatLng`, `@haus-fmt/geo@1#BBox`, `@haus-fmt/uuid@1#Uuid`) without a codec for it, `s.warnings` ends with a `missing-rule` warning for that id (spec §13.4), at no place (`line` 0): its values are checked for their shape only. A type reached only inside a type with a codec doesn't count (a codec for `Money` covers its `Currency`). Decoding is the same with or without the warning.
+`decode` and `encode` work on the default host type; an exception `decode` raises (`ValueError`, `TypeError`) is `HausDecodeError` `codec-rejected`, with the codec's type id as `type` and your exception as `__cause__` (inside a `Secret`, `invalid-secret` at the secret); one `encode` raises is `cannot-encode` at the codec's type. Codecs for your own types use their ids (`my-app/order#Money`, `schema["Root"].id`); a codec for a prelude or std/time type applies wherever that type occurs, in packages' types too, and a value decoded *as* a type runs its codec. Codecs run from the inside out: a codec for `Money` gets the `Currency` as the codec for `Currency` made it. Two codecs for one id, or one for a type that can't have one (a generic type, a `Stream`: `Log is a Stream: set the codec for Entry`), are a `ValueError`; one for an id no type has gives the warning `unused-codec`. [`examples/order.py`](examples/order.py) decodes the same order with the schema's own types and with codecs onto the app's dataclasses.
 
 ### Schema files for tools
 
@@ -320,7 +320,7 @@ A package's rule is checked only where its codec is set. When the schema file's 
 
 ## Threads
 
-Parsing, writing, formatting, the canonical form, hashing and the JSON functions keep their state in the call, and a built `Schema` and its types don't change, so threads can share them, also on free-threaded CPython (the test suite passes on 3.14t). A `FileResolver` may be shared by threads loading schemas: it resolves one import at a time. A `StreamReader` belongs to one stream.
+Parsing, writing, formatting, the canonical form, hashing and the JSON functions keep their state in the call, and a built `Schema` and its types don't change, so threads can share them, also on free-threaded CPython (the test suite passes on 3.14t). `Sources`, `Package` and `Schema` are frozen values: threads compile and decode with them at once, and compiling reads no file. A `StreamReader` belongs to one stream.
 
 ## Error codes
 

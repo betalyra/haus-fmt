@@ -12,7 +12,7 @@ import org.hausfmt.HausException;
 import org.hausfmt.HausJson;
 import org.hausfmt.Schema;
 import org.hausfmt.SchemaDefinition;
-import org.hausfmt.SchemaOptions;
+import org.hausfmt.Sources;
 import org.hausfmt.Value;
 
 /**
@@ -163,12 +163,9 @@ final class ApiModes {
   static String importLine(String line) {
     String[] parts = line.split(" ");
     String entry = new String(HEX.parseHex(parts[0]), StandardCharsets.UTF_8);
-    SchemaOptions options = SchemaOptions.DEFAULT;
-    if (!parts[1].equals("-")) {
-      options = options.withRoot(Path.of(new String(HEX.parseHex(parts[1]), StandardCharsets.UTF_8)));
-    }
+    Path root = parts[1].equals("-") ? null : Path.of(new String(HEX.parseHex(parts[1]), StandardCharsets.UTF_8));
     try {
-      Schema s = Schema.load(Path.of(entry), options);
+      Schema s = Schema.compile(Sources.read(Path.of(entry), root));
       return "ok " + names(s.definitions()) + " " + names(s.imported());
     } catch (HausException e) {
       return "err " + e.code().code();

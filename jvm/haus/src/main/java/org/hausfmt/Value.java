@@ -13,20 +13,33 @@ import java.util.Objects;
 
 /**
  * A haus value (spec §1): a {@link Number}, {@link Text}, {@link Bytes}, {@link Array}, {@link
- * Record} or {@link Variant}. The set is closed, and every value is immutable. A {@link Secret} is
- * the one more kind a decoder applying a schema gives: the hidden value of a {@code Secret} type.
+ * Record} or {@link Variant}. The set is closed. A {@link Secret} is the one more kind a decoder
+ * applying a schema gives: the hidden value of a {@code Secret} type, which is no haus value, so
+ * that the writers, the canonical form and the hash refuse it ({@code cannot-encode}) unless a
+ * writer is told to reveal secrets ({@link FormatOptions#revealSecrets}); its {@code toString} is
+ * redacted.
  *
  * <p>{@code equals} is haus equality (spec §2): numbers by their normalized literals, strings by
  * code points, records by their sets of keys whatever the order, {@code Tag { … }} and {@code
  * Tag({ … })} alike. {@code toString} is the value in the compact layout, on one line.
  *
- * <p>Values are built with the static methods, {@code Value.record(Value.field("id",
- * Value.number(7)))}, or read by {@link Haus#parse}. A value built in code may nest as deeply as
- * memory allows (spec §7): {@code equals}, {@code hashCode} (computed once per container, without
- * recursion), {@link Haus#canonical canonical}, {@link Haus#hash hash} and {@link Haus#compare
- * compare} take any depth, {@code toString} writes containers deeper than {@link
- * Limits#MAX_SUPPORTED_DEPTH} as {@code …}, and the writers, checks and codecs, which recurse once
- * per level, reject one deeper than their depth limit with {@code nesting-too-deep}.
+ * <p><b>Values are checked when they are built</b> (spec §7, §11), with the static methods,
+ * {@code Value.record(Value.field("id", Value.number(7)))}, or read by {@link Haus#parse}. Building
+ * is the one step that can fail: the constructors check what they are given and apply the default
+ * limits of §7 ({@code number-too-long}, {@code exponent-too-large} on the normalized literal,
+ * {@code string-too-long}, {@code key-too-long}, {@code tag-too-long}, {@code nesting-too-deep}
+ * past 256 levels, {@code too-many-nodes} for a value written as more than 64 Mi values, its parts
+ * shared). Each container records its depth and its size. A parsed value is within the limits it
+ * was read with, and isn't checked against the node limit, which it can't break; a container built
+ * from parsed parts counts their depth and size, and doesn't check their lengths again.
+ *
+ * <p><b>Values are immutable</b>: every kind is a final class whose parts are kept in arrays no
+ * one else holds, and whose lists are unmodifiable. So no code can change a value after it is
+ * built, and the safety net of spec §11 for changed values ({@code value-changed}) is not needed:
+ * the writers, {@link Haus#canonical canonical}, {@link Haus#hash hash}, {@code equals} and {@link
+ * Haus#compare compare} are total, with no error for a value that exists. {@code hashCode} is
+ * computed once per container, without recursion; {@code toString} writes containers deeper than
+ * {@link Limits#MAX_SUPPORTED_DEPTH} as {@code …}.
  */
 public sealed interface Value
     permits Value.Number, Value.Text, Value.Bytes, Value.Array, Value.Record, Value.Variant, Value.Secret {
@@ -55,18 +68,29 @@ public sealed interface Value
    */
   int depth();
 
+  /** The canonical form of the value (spec §12); see {@link Haus#canonical}. */
+  default String canonical() {
+    return Haus.canonical(this);
+  }
+
+  /** The SHA-256 digest of the value's canonical form, 64 lowercase hex digits (spec §12); see {@link Haus#hash}. */
+  default String hash() {
+    return Haus.hash(this);
+  }
+
   // ── Building values ──
 
   /**
    * The number written {@code literal} in any spelling: {@code "19.90"}, {@code "0xFF"}, {@code
    * "1_000"}, {@code "1E+05"} (spec §3), normalized as the parser does ({@code 255} for {@code
-   * "0xFF"}). No limit applies (spec §11, "Values built in code"): a number longer than the number
-   * limit, or with a larger exponent, is still a number, which a writer with those limits rejects.
+   * "0xFF"}). The default number limits apply to the normalized literal (spec §11): {@code 0x}
+   * and 840 {@code f}s is {@code number-too-long}, 600 digits with separators are not.
    *
-   * @throws HausException if it isn't a number literal ({@code invalid-number})
+   * @throws HausException if it isn't a number literal ({@code invalid-number}), or is beyond the
+   *     number limits ({@code number-too-long}, {@code exponent-too-large})
    */
   static Number number(String literal) {
-    return Number.parse(literal);
+    return withinNumberLimits(Number.parse(literal));
   }
 
   /** The integer {@code n}. */
@@ -74,14 +98,89 @@ public sealed interface Value
     return new Number(Long.toString(n));
   }
 
-  /** The integer {@code n}. */
+  /**
+   * The integer {@code n}.
+   *
+   * @throws HausException {@code number-too-long} for more than the default number limit
+   */
   static Number number(BigInteger n) {
-    return new Number(n.toString());
+    return withinNumberLimits(new Number(n.toString()));
   }
 
-  /** The exact decimal {@code n}, scale included: {@code 19.90} stays {@code 19.90}. */
+  /**
+   * The exact decimal {@code n}, scale included: {@code 19.90} stays {@code 19.90}.
+   *
+   * @throws HausException {@code number-too-long} or {@code exponent-too-large} beyond the default
+   *     number limits
+   */
   static Number number(BigDecimal n) {
-    return Number.parse(n.toString());
+    return withinNumberLimits(Number.parse(n.toString()));
+  }
+
+  /** {@code n}, within the default number limits on its normalized literal (spec §11). */
+  private static Number withinNumberLimits(Number n) {
+    HausException e = Numbers.overLimits(n.literal(), Limits.DEFAULT);
+    if (e != null) {
+      throw e;
+    }
+    return n;
+  }
+
+  /**
+   * A container built in code, within the default depth and node limits (spec §7, §11): {@code
+   * nesting-too-deep} deeper than 256 levels (a record payload counting one), {@code
+   * too-many-nodes} for one written as more than 64 Mi values (its parts shared many times).
+   */
+  private static <V extends Value> V built(V v) {
+    if (v.depth() > Limits.DEFAULT.maxDepth()) {
+      throw HausException.of(ErrorCode.NESTING_TOO_DEEP,
+          "a value nested " + v.depth() + " levels deep, deeper than the limit of " + Limits.DEFAULT.maxDepth());
+    }
+    if (sizeOf(v) > Limits.DEFAULT.maxNodes()) {
+      throw HausException.of(ErrorCode.TOO_MANY_NODES, "the value writes more than " + Limits.DEFAULT.maxNodes()
+          + " values, the node limit: its parts share one another");
+    }
+    return v;
+  }
+
+  /** A string, key or tag within the default string limit, in code points (spec §7). */
+  private static String withinLength(String s, ErrorCode code, String what) {
+    int max = Limits.DEFAULT.maxStringLength();
+    if (s.length() > max && s.codePointCount(0, s.length()) > max) {
+      throw HausException.of(code, "a " + what + " of " + s.codePointCount(0, s.length())
+          + " characters, more than the limit of " + max);
+    }
+    return s;
+  }
+
+  /**
+   * The size of a value (spec §7, "Size"): the values it is written as, itself and every element,
+   * field value and argument at any depth, each as often as it is written. Counted up to {@link
+   * #MAX_SIZE}.
+   */
+  static long sizeOf(Value v) {
+    if (v instanceof Array a) {
+      return a.size;
+    }
+    if (v instanceof Record r) {
+      return r.size;
+    }
+    if (v instanceof Variant x) {
+      return x.size;
+    }
+    return 1;
+  }
+
+  /** Where sizes stop being counted: far above any node limit. */
+  long MAX_SIZE = 1L << 60;
+
+  /** The size of a container of {@code items}: one more than theirs, up to {@link #MAX_SIZE}. */
+  private static long containerSize(Value[] items) {
+    long n = 1;
+    for (Value v : items) {
+      n = Math.min(MAX_SIZE, n + sizeOf(v));
+    }
+    return n;
   }
 
   /**
@@ -115,7 +214,7 @@ public sealed interface Value
    *     surrogate, which has no UTF-8 form (spec §11)
    */
   static Text string(String s) {
-    return new Text(encodable(Objects.requireNonNull(s, "value"), "string"));
+    return new Text(withinLength(encodable(Objects.requireNonNull(s, "value"), "string"), ErrorCode.STRING_TOO_LONG, "string"));
   }
 
   /** {@code s}, if it has a UTF-8 form: else {@code cannot-encode}, with no place (spec §11). */
@@ -127,19 +226,33 @@ public sealed interface Value
     return s;
   }
 
-  /** The byte string holding a copy of {@code bytes}. */
+  /**
+   * The byte string holding a copy of {@code bytes}.
+   *
+   * @throws HausException {@code string-too-long} for more bytes than the default string limit
+   *     holds, at two characters each
+   */
   static Bytes bytes(byte[] bytes) {
+    if (2L * bytes.length > Limits.DEFAULT.maxStringLength()) {
+      throw HausException.of(ErrorCode.STRING_TOO_LONG, "a byte string of " + bytes.length
+          + " bytes, more than the limit of " + Limits.DEFAULT.maxStringLength() + " characters");
+    }
     return new Bytes(bytes.clone());
   }
 
-  /** The array of {@code items}. */
+  /**
+   * The array of {@code items}.
+   *
+   * @throws HausException {@code nesting-too-deep} or {@code too-many-nodes} beyond the default
+   *     limits (spec §7)
+   */
   static Array array(Value... items) {
-    return new Array(copyOf(items));
+    return built(new Array(copyOf(items)));
   }
 
-  /** The array of {@code items}. */
+  /** The array of {@code items}. See {@link #array(Value...)}. */
   static Array array(List<? extends Value> items) {
-    return new Array(copyOf(items.toArray(new Value[0])));
+    return built(new Array(copyOf(items.toArray(new Value[0]))));
   }
 
   /** A field of a record. */
@@ -160,8 +273,9 @@ public sealed interface Value
   /**
    * The record of {@code fields}, in order.
    *
-   * @throws HausException with the code {@code duplicate-key} if two fields have the same key, or
-   *     {@code cannot-encode} if a key has an unpaired surrogate
+   * @throws HausException with the code {@code duplicate-key} if two fields have the same key,
+   *     {@code cannot-encode} if a key has an unpaired surrogate, {@code key-too-long}, {@code
+   *     nesting-too-deep} or {@code too-many-nodes} beyond the default limits
    */
   static Record record(List<Field> fields) {
     int n = fields.size();
@@ -169,16 +283,17 @@ public sealed interface Value
     Value[] values = new Value[n];
     for (int i = 0; i < n; i++) {
       Field f = fields.get(i);
-      keys[i] = encodable(f.key(), "key");
+      keys[i] = withinLength(encodable(f.key(), "key"), ErrorCode.KEY_TOO_LONG, "key");
       values[i] = f.value();
     }
-    return Record.withUniqueKeys(keys, values);
+    return built(Record.withUniqueKeys(keys, values));
   }
 
   /**
    * The record of the entries of {@code fields}, in its order.
    *
-   * @throws HausException with the code {@code cannot-encode} if a key has an unpaired surrogate
+   * @throws HausException with the code {@code cannot-encode} if a key has an unpaired surrogate,
+   *     or a limit's code beyond the default limits; see {@link #record(List)}
    */
   static Record record(Map<String, ? extends Value> fields) {
     int n = fields.size();
@@ -186,11 +301,11 @@ public sealed interface Value
     Value[] values = new Value[n];
     int i = 0;
     for (Map.Entry<String, ? extends Value> e : fields.entrySet()) {
-      keys[i] = encodable(Objects.requireNonNull(e.getKey(), "key"), "key");
+      keys[i] = withinLength(encodable(Objects.requireNonNull(e.getKey(), "key"), "key"), ErrorCode.KEY_TOO_LONG, "key");
       values[i] = Objects.requireNonNull(e.getValue(), "value");
       i++;
     }
-    return new Record(keys, values, Keys.of(keys, n));
+    return built(new Record(keys, values, Keys.of(keys, n)));
   }
 
   /**
@@ -198,15 +313,17 @@ public sealed interface Value
    * {@code Circle { r: 1 }} as a tag with one record argument.
    *
    * @throws HausException with the code {@code invalid-tag} if the tag isn't {@code
-   *     [A-Z][A-Za-z0-9_]*}
+   *     [A-Z][A-Za-z0-9_]*}, {@code tag-too-long}, {@code nesting-too-deep} or {@code
+   *     too-many-nodes} beyond the default limits
    */
   static Variant variant(String tag, Value... args) {
-    return new Variant(Variant.checkTag(tag), copyOf(args));
+    return built(new Variant(withinLength(Variant.checkTag(tag), ErrorCode.TAG_TOO_LONG, "tag"), copyOf(args)));
   }
 
   /** The variant {@code tag} with the arguments {@code args}. See {@link #variant(String, Value...)}. */
   static Variant variant(String tag, List<? extends Value> args) {
-    return new Variant(Variant.checkTag(tag), copyOf(args.toArray(new Value[0])));
+    return built(new Variant(withinLength(Variant.checkTag(tag), ErrorCode.TAG_TOO_LONG, "tag"),
+        copyOf(args.toArray(new Value[0]))));
   }
 
   /** The tag {@code True} or {@code False} of the prelude's {@code Bool}. */
@@ -528,6 +645,7 @@ public sealed interface Value
   final class Array implements Value, Iterable<Value> {
     private final Value[] items;
     private final int depth;
+    final long size;
     /** The hash code, once computed; 0 before. */
     int hash;
 
@@ -540,6 +658,7 @@ public sealed interface Value
     Array(Value[] items, int depth) {
       this.items = items;
       this.depth = depth;
+      this.size = containerSize(items);
     }
 
     @Override
@@ -612,6 +731,7 @@ public sealed interface Value
     /** The fields by key, for records of {@link Keys#FEW} fields or more; null for smaller ones. */
     private final Keys index;
     private final int depth;
+    final long size;
     /**
      * Whether every key is known to be an identifier, written bare (the parser read each as one);
      * false where that isn't known, and each key is looked at when it is written.
@@ -636,6 +756,7 @@ public sealed interface Value
       this.values = values;
       this.index = index;
       this.depth = depth;
+      this.size = containerSize(values);
       this.bareKeys = bareKeys;
     }
 
@@ -775,6 +896,7 @@ public sealed interface Value
     private final String tag;
     private final Value[] args;
     private final int depth;
+    final long size;
     /** The hash code, once computed; 0 before. */
     int hash;
 
@@ -788,6 +910,7 @@ public sealed interface Value
       this.tag = tag;
       this.args = args;
       this.depth = depth;
+      this.size = containerSize(args);
     }
 
     private static int depthOf(Value[] args) {

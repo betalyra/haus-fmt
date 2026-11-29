@@ -5,9 +5,11 @@ import java.util.function.Function;
 
 /**
  * Chooses the host type of a named type without arguments (spec §13.4), selected by the type's
- * id. A codec runs after the type's schema: it can reject more values, never fewer; it encodes
- * back to the type's values, so that decode, encode, decode is the same as decode; and it never
- * changes what a value means. Codecs are part of the application, not of the schema.
+ * id. A codec runs after the type's schema and its package's rule ({@link Rule}): it can reject
+ * more values, never fewer; it encodes back to the type's values, so that decode, encode, decode
+ * is the same as decode; and it never changes what a value means. Codecs are part of the
+ * application, not of the schema: they are set on a compiled schema ({@link Schema#withCodec}).
+ * A codec for a generic type or a {@code Stream} definition never runs, and is refused there.
  *
  * <p>A typed codec ({@link HausCodec}) uses a codec wherever its type occurs and the host type is
  * asked for: a record component of type {@code Amount} for a field of type {@code Money}, with a
@@ -23,10 +25,11 @@ public interface Codec<T> {
   Class<T> hostType();
 
   /**
-   * Turns a value the type's schema decoded into the host value, or rejects it by throwing: a
-   * {@link HausException} keeps its code, any other exception is {@code codec-rejected}, with the
-   * codec's type id ({@link HausException#type()}) and the exception as its cause. The official
-   * packages' codecs reject with {@code rule-rejected} ({@link HausException#ruleRejected}).
+   * Turns a value the type's schema decoded (free of codecs: its parts as the schema decoded
+   * them) into the host value, or rejects it by throwing: {@code codec-rejected}, with the codec's
+   * type id ({@link HausException#type()}) and the exception as its cause ({@code getCause()}); a
+   * {@link HausException} of another code than {@code rule-rejected} keeps its code. A codec's
+   * rejection is never {@code rule-rejected}, which is a package's rule's alone.
    */
   T decode(Value v);
 
