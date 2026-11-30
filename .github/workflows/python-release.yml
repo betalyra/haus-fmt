@@ -1,9 +1,9 @@
-# A release of the Python packages: haus-fmt (python/) and the schema packages
-# haus-fmt-money, -geo and -uuid (extensions/*/python/). A push to main that
-# changes a pyproject.toml publishes every package whose version isn't on PyPI
-# yet: bumping a version in a PR is the decision to release. The schema
-# packages have the version of their npm package, which the npm release PR
-# sets (typescript/scripts/sync-versions.mts).
+# A release of the Python package haus-fmt (python/). A push to main that
+# changes its pyproject.toml publishes it if its version isn't on PyPI yet:
+# bumping the version in a PR is the decision to release. The schema packages
+# haus-fmt-money, -geo and -uuid (extensions/*/python/) are no longer
+# released: their packages are built into haus-fmt, and 1.0.0 on PyPI is
+# deprecated (PUBLISHING.md).
 #
 # Trusted publishing: PyPI takes this workflow's OIDC token, so no token is
 # stored, and the upload carries attestations. Each project lists this
@@ -17,7 +17,6 @@ on:
     branches: [main]
     paths:
       - "python/pyproject.toml"
-      - "extensions/*/python/pyproject.toml"
       - ".github/workflows/python-release.yml"
   # A re-run, e.g. to finish a partial release: published versions are skipped.
   workflow_dispatch:
@@ -31,7 +30,7 @@ concurrency:
 
 env:
   # The published projects, each a folder with its pyproject.toml.
-  PROJECTS: "python extensions/money/python extensions/geo/python extensions/uuid/python"
+  PROJECTS: "python"
 
 jobs:
   build:

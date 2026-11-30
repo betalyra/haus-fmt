@@ -210,12 +210,13 @@ Four projects: `haus-fmt` (`python/`, built with uv) and the schema packages
 hatchling, which copies the schema files into the module). The official
 packages are built into `haus-fmt` now, so the schema
 packages are deprecated: their 1.0.0 stays on PyPI, and they are not
-published again. Their `pyproject.toml` still has the package's version,
-which [sync-versions.mts](typescript/scripts/sync-versions.mts) writes.
+published again (the release workflow no longer lists them). Their
+`pyproject.toml` still has the package's version, which
+[sync-versions.mts](typescript/scripts/sync-versions.mts) writes.
 
-A release is a PR that bumps a version. Merged, it runs
+A release is a PR that bumps `haus-fmt`'s version. Merged, it runs
 [python-release.yml](.github/workflows/python-release.yml): it checks PyPI for
-each project's version, and for each new one runs its tests and builds it.
+the version, and if it is new runs the tests and builds it.
 A second job, the only one with the OIDC permission, uploads what was built,
 with attestations. A failed release: run the workflow by hand (Actions →
 Python release → Run workflow).
