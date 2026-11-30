@@ -35,6 +35,23 @@ fn missing_entries(v: &Value) -> Vec<(String, String)> {
     entries.iter().map(entry).collect()
 }
 
+/// A symbolic link at `path` to `target`, relative to the link's directory,
+/// as `ln -s`. On Windows a link to a directory must be made as one, and the
+/// target is written with `\`.
+fn symlink(target: &str, path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, path);
+    #[cfg(windows)]
+    {
+        let target = target.replace('/', "\\");
+        if path.parent().unwrap().join(&target).is_dir() {
+            std::os::windows::fs::symlink_dir(target, path)
+        } else {
+            std::os::windows::fs::symlink_file(target, path)
+        }
+    }
+}
+
 /// Writes the case's file tree into `dir`: `File`, `Package` and `Link` entries.
 fn write_tree(dir: &Path, files: &[Value]) {
     let (links, others): (Vec<&Value>, Vec<&Value>) =
@@ -55,8 +72,7 @@ fn write_tree(dir: &Path, files: &[Value]) {
                 fs::write(dir.join("package.haus"), manifest).unwrap();
                 fs::write(dir.join("schema.haus"), string(schema)).unwrap();
             }
-            #[cfg(unix)]
-            ("Link", [path, target]) => std::os::unix::fs::symlink(string(target), at(path)).unwrap(),
+            ("Link", [path, target]) => symlink(string(target), &at(path)).unwrap(),
             other => panic!("an entry this runner doesn't write: {other:?}"),
         }
     }
