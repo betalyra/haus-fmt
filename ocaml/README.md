@@ -1,17 +1,47 @@
 # haus in OCaml (clean-room test implementation)
 
-An implementation of the haus text core (spec §1–§12), written from
-[`spec/`](../spec) and the [conformance suite](../test-suite) only, without
-looking at any other binding. Its purpose is to test the specification: where
-the spec text was ambiguous or silent, the choice made is a finding in
+An implementation of haus written from [`spec/`](../spec) and the
+[conformance suite](../test-suite) only, without looking at any other
+binding. Its purpose is to test the specification: where the spec text was
+ambiguous or silent, the choice made is a finding in
 [`plans/ocaml-findings.md`](../plans/ocaml-findings.md). It is not published.
 
-Phase 1 covers: the parser (every syntax and limit error with its code and
-line and column), the chunked stream reader with strict mode and the value
-limit, the pretty, compact and minimised layouts of documents (comments kept
-in pretty) and of values built in code, checking constructors, the canonical
-form, `hash`, `hashAll`, `equals` and `compare`. Schemas, decoding, packages
-and JSON are not implemented.
+**Phase 1, the text core (§1–§12):** the parser (every syntax and limit error
+with its code and line and column), the chunked stream reader with strict mode
+and the value limit, the pretty, compact and minimised layouts of documents
+(comments kept in pretty) and of values built in code, checking constructors,
+the canonical form, `hash`, `hashAll`, `equals` and `compare`.
+
+**Phase 2, schemas, decoding and packages (§13–§15, packages 0.2):**
+
+- schema files (`Schema_parser`, `Schema`): every error of §14 and of the
+  schema grammar, the warnings of a schema file (`unknown-attribute`,
+  `deprecated`, `no-json-form`) at their line and column; the prelude and
+  `std/time` built in;
+- decoding with a schema (`Decode`) into a generic decoded tree (OCaml has
+  no code generator): every built-in type, records, variants, unknown values,
+  generic and recursive types, floats rounded from their exact decimal and
+  written in their one spelling, the std/time rule (`Time_rule`), `Secret`
+  (held in a closure, refused by `encode` without `~reveal_secrets`,
+  `invalid-secret` at the secret), encoding back to values; the check-only
+  mode (`Decode.read_text`) with every error or the first, hints, and
+  streams checked item by item through the stream reader;
+- packages (`Packages`): package values from directories, folders or plain
+  data (`read_dir`, `read_folder`, `make`), the official packages built in
+  byte for byte (`Official`), the manifest's `rules` field and rule
+  documents, relative imports with the root option, links, exact spellings
+  and the file checks of §13.3 (`compile`), `missing-rule` with its list,
+  shape-only packages and supplied rules;
+- the official rules `iso`, `wgs84` and `rfc9562` (`Rules`), on by default
+  on the codec-free decoded value: `rule-rejected` with the type id and the
+  rule.
+
+Not implemented: JSON (§16); codecs beyond what the rule vectors need (a
+codec is a function on the decoded tree whose host value is a wrapper,
+`Decode.Hosted`; no `unused-codec`, `codec-unreachable` or `cannot-encode`
+from a codec); the `missing-rule` hint of tools that check without a
+program; `step-budget` and the error cap of `haus check` (every error is
+reported).
 
 The parser and the writers recurse once per nesting level. OCaml 5 runs OCaml
 code on stacks that grow on demand, on every domain, so the supported depth
@@ -20,19 +50,30 @@ limit is 100,000 (`Limits.max_supported_depth`; a larger one is
 recurse and take any depth.
 
 Needs OCaml 5 with dune and [digestif](https://github.com/mirage/digestif)
-(SHA-256), its only dependency.
+(SHA-256), its only dependency besides OCaml's own `unix` library (for the
+file checks of packages).
 
 ```sh
 cd ocaml
 dune build                    # library (src/), tests (test/), fuzz runner (fuzz/)
-dune test                     # the conformance suite's text-core directories and unit tests
+dune test                     # the conformance suite and unit tests
 ./_build/default/test/suite.exe   # the suite alone, pass counts per directory (VERBOSE=1 for every failure)
 ```
+
+The suite runner covers `valid/`, `invalid/`, `positions/`, `equality/`,
+`stream/` (with `typed`), `format/`, `schema/` (also with every attribute
+removed) and `schema/invalid/`, `check/`, `packages/cases.haus` and
+`packages/rules.haus` (file trees written once under the temporary
+directory, by a digest of the case), the official packages' texts against
+`extensions/`, and the rule vectors of `extensions/*/rules/` (also with their
+`looser` and `reshaped` codecs, and through the check-only mode).
 
 The fuzz runner, `_build/default/fuzz/runner.exe`, follows
 [`fuzz/README.md`](../fuzz/README.md): `DIR N`, `--stream`, `--canonical`,
 `--format STYLE` and `--write STYLE` (with `--indent N --width N`, and
 `--stream` for the stream option of spec §11: `Layout.options ~stream:true`,
 taken by `Layout.format` and `Layout.write_all`, writes a comma after a single
-item too; `--write` applies it to its `"file"`). Every mode's
-error line is `err LINE COLUMN CODE REASON`, `0 0` where there is no place.
+item too; `--write` applies it to its `"file"`); and `--schema FILE`,
+`--schema-check FILE` and `--rule FILE` for the schema decoder, the
+schema-file checker and the official rules. Every parser mode's error line is
+`err LINE COLUMN CODE REASON`, `0 0` where there is no place.
