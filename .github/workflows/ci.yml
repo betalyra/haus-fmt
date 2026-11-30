@@ -403,6 +403,29 @@ jobs:
           cc -std=c11 -Wall -Werror examples/c/quickstart.c -Izig-out/include zig-out/lib/libhaus.a -o quickstart-c
           ./quickstart-c ../examples | diff - examples/quickstart.out
 
+  # The OCaml test implementation (ocaml/, written from the spec and the suites
+  # only, so that it checks them). Not published. Its one dependency is digestif.
+  ocaml:
+    name: OCaml
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ocaml
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.4"
+      - name: Dependencies
+        run: opam install --yes dune digestif
+      - name: Build
+        run: opam exec -- dune build
+      # The unit tests and the conformance suite's directories it covers.
+      - name: Test
+        run: opam exec -- dune test
+
   jvm:
     name: JVM (Java and Kotlin)
     needs: changes
@@ -706,7 +729,7 @@ jobs:
           # Schema files through every binding's schema-file checker (Roc has none of its own).
           - { mode: schema-check, run: "node fuzz/src/main.ts --schema-check", pr: 20000, nightly: 500000 }
           # Values built with each binding's constructors, then written (spec §11 "Values built in code").
-          - { mode: build, run: "node fuzz/src/main.ts --build --runners lean,typescript,rust,go,python,jvm", pr: 50000, nightly: 1000000 }
+          - { mode: build, run: "node fuzz/src/main.ts --build --runners lean,typescript,rust,go,python,jvm,zig,zig-value", pr: 50000, nightly: 1000000 }
           # Relative imports on file trees with links, through every binding's schema loader (Unix).
           - { mode: imports, run: "node fuzz/src/main.ts --imports", pr: 1500, nightly: 20000 }
           # Text with lone surrogates through the string APIs of TypeScript, Effect, Python and the JVM.

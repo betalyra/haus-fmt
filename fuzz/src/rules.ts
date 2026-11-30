@@ -626,8 +626,10 @@ const allRunners: Runner[] = [
   external("go", join(root, "fuzz/.build/go-runner"), () => ["--rule"]),
   external("jvm", join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), () => ["--rule"]),
   external("swift", join(root, "fuzz/.build/swift-runner"), () => ["--rule"]),
-  // Zig's codecs: `codecs.money.iso` and `codecs.geo.wgs84`; it has none for @haus-fmt/uuid.
-  external("zig", join(root, "zig/zig-out/bin/zig-runner"), () => ["--rule"], ["iso", "wgs84"]),
+  // Zig's built-in rules (`haus.rules`: iso, wgs84, rfc9562), on by default.
+  external("zig", join(root, "zig/zig-out/bin/zig-runner"), () => ["--rule"]),
+  // OCaml (ocaml/fuzz/runner.ml): the official packages built in, their rules on by default.
+  external("ocaml", join(root, "ocaml/_build/default/fuzz/runner.exe"), () => ["--rule"]),
 ]
 const wanted = args.runners?.split(",")
 const runners = allRunners.filter((r) => r.name === "lean" || !wanted || wanted.includes(r.name))

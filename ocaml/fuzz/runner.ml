@@ -7,6 +7,11 @@
      runner --format STYLE [--indent N] [--width N] DIR N    ok <the formatted text as a JSON string>
      runner --write STYLE [--indent N] [--width N] DIR N     ok {"values": [...], "file": ...}
      (with --stream too: formatted and written with the stream option of spec §11; "file" stays the key)
+     runner --schema-check FILE         lines HEX, schema files: ok | err LINE COLUMN CODE REASON
+     runner --rule FILE                 lines TYPE HEX, values of the official packages' types:
+                                        ok <canonical> | err <place> <code> <reason>
+     runner --schema FILE               lines SUITE TYPE HEX, values decoded with the suite's schema:
+                                        ok <canonical> | err <place> <code> <reason>
    Every mode's error is err LINE COLUMN CODE REASON, 0 0 where there is no place.
 
    Values are printed in the fuzzer's JSON encoding (num, bytes, rec, tag,
@@ -48,8 +53,30 @@ let style_of = function
   | "minimised" | "minimized" -> Layout.Minimised
   | s -> failwith ("unknown style " ^ s)
 
+let lines file = In_channel.with_open_bin file In_channel.input_all |> String.split_on_char '\n' |> List.filter (( <> ) "")
+
+let of_hex h = String.init (String.length h / 2) (fun i -> Char.chr (int_of_string ("0x" ^ String.sub h (2 * i) 2)))
+
+(* --schema-check FILE: lines HEX, a schema file's bytes; ok | err LINE COLUMN CODE REASON *)
+let schema_check file =
+  List.iter
+    (fun h ->
+      let line =
+        match Lines.compile_schema_text (of_hex h) with
+        | () -> "ok"
+        | exception Error.Haus_error e -> err e
+        | exception e -> "err 0 0 crash " ^ one_line (Printexc.to_string e)
+      in
+      print_endline line)
+    (lines file)
+
 let () =
   let args = List.tl (Array.to_list Sys.argv) in
+  match args with
+  | [ "--schema-check"; file ] -> schema_check file
+  | [ "--rule"; file ] -> Lines.rule_batch (lines file) |> List.iter print_endline
+  | [ "--schema"; file ] -> Lines.schema_batch (lines file) |> List.iter print_endline
+  | _ ->
   let mode = ref `Parse and indent = ref None and width = ref None and stream = ref false in
   let rec opts = function
     | "--stream" :: r -> stream := true; opts r
