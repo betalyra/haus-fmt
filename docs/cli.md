@@ -102,7 +102,10 @@ define, uses of deprecated types), which don't fail the check. An import of
 a package whose manifest gives a type the schema reaches a rule that `haus
 check` doesn't have (any package but the official ones) gets a hint
 (`missing-rule`): its values are checked for their shape only (`the rules of
-@acme/ids (Id: ulid) are not checked here`, packages.md §7).
+@acme/ids (Id: ulid) are not checked here`, packages.md §7). A data file
+checked against such a schema is checked the same way, for those types'
+shapes only, without the hint: check the schema file to see which rules
+are left out.
 
 ```text
 error[type-mismatch]: expected Int, found the string "7"

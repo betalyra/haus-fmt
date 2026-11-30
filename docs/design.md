@@ -159,7 +159,7 @@ Not yet. The spec is draft 0.1, and anything may still change, so don't build on
 
 ### Can I use my own types for dates or money?
 
-Yes, with a codec: your application chooses the host type of a named type, such as Python's `datetime.date` for a `Date` or `decimal.Decimal` for a `Decimal`. A codec runs after the schema, can reject more values but never fewer, and never changes what a value means. Every binding's default host types keep the value exactly, so decoding and encoding give back an equal value. A host type that keeps less, like a JavaScript `Date`, which forgets the offset an instant was written with, is always a choice you make explicitly (`h.InstantAsDate` in TypeScript), and its documentation says what it drops. The host types of each binding: [Where types come from](/docs/types#host-types-in-each-language). [§13.4](/docs/spec#134-codecs)
+Yes, with a codec: your application chooses the host type of a named type, such as Python's `datetime.date` for a `Date` or `decimal.Decimal` for a `Decimal`. A codec runs after the schema, can reject more values but never fewer, and never changes what a value means. Every binding's default host types keep the value exactly, so decoding and encoding give back an equal value. A host type that keeps less, like a JavaScript `Date`, which forgets the offset an instant was written with, is always a choice you make explicitly (a codec you set, such as `Haus.InstantAsDateTime` with Effect), and its documentation says what it drops. The host types of each binding: [Where types come from](/docs/types#host-types-in-each-language). [§13.4](/docs/spec#134-codecs)
 
 ### How do I keep secrets out of logs?
 

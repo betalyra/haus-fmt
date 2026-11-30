@@ -27,7 +27,7 @@ import { parseStream } from "@haus-fmt/haus"
 const response = await fetch("/pages")
 
 for await (const entry of parseStream(response.body!)) {
-  console.log(entry)
+  if (entry._tag === "Success") console.log(entry.success)
 }
 `,
 `
@@ -40,19 +40,18 @@ const entries = parseStream(response.body!, {
 })
 
 for await (const entry of entries) {
-  console.log(entry)
+  if (entry._tag === "Failure") console.error(entry.failure.code)   // stream-truncated
+  else console.log(entry.success)
 }
 `,
 `
-import * as h from "@haus-fmt/haus/schema"
+import { Schema } from "@haus-fmt/haus"
+// type Log = Stream Entry
+// type Entry = < Paged { to: String, at: Instant } | Acknowledged { by: String, at: Instant } >
+import { Log, schema } from "./pages.schema.haus"
 
-const Entry = h.OpenVariant({
-  Paged: h.Record({ to: h.String, at: h.Instant }),
-  Acknowledged: h.Record({ by: h.String, at: h.Instant }),
-})
-
-for await (const entry of h.decodeStream(Entry, response.body!)) {
-  if (entry._tag === "Paged") console.log(entry.to)
+for await (const entry of Schema.decodeStream(schema, Log, response.body!)) {
+  if (entry._tag === "Success" && entry.success._tag === "Paged") console.log(entry.success.to)
 }
 `,
 ];
@@ -109,7 +108,7 @@ It catches a cut inside an entry. A cut right after a comma leaves a valid strea
 
 ### Typed entries
 
-With a schema, each entry is checked as it arrives. `OpenVariant` lets new kinds through as `Unknown`.
+With a schema, each entry is checked as it arrives. The variant is open, so new kinds come through as `Unknown`.
 
 </Step>
 

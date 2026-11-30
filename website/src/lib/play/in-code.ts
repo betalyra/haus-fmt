@@ -432,7 +432,7 @@ function parsed(input: CodeInput, target: Target): string {
       `import { parsePlain } from "@haus-fmt/haus";`,
       "",
       use,
-      "const data = parsePlain(text);  // unknown",
+      "const data = parsePlain(text);  // Result<unknown, HausSyntaxError>",
       "",
       "// Nothing says what received data is, so TypeScript only knows",
       "// `unknown`. Give it a schema (Infer a schema → Use as schema),",
@@ -446,17 +446,16 @@ function parsed(input: CodeInput, target: Target): string {
   const item = body ? printType(body, target) : name;
   const head = target === "effect"
     ? [`import * as Haus from "@haus-fmt/effect";`, `import { ${name} } from "./data.schema.haus";  // an Effect schema`, "", use]
-    : [`import * as h from "@haus-fmt/haus/schema";`, `import { ${name} } from "./data.schema.haus";`, "", use];
+    : [`import { Schema } from "@haus-fmt/haus";`, `import { ${name}, schema } from "./data.schema.haus";`, "", use];
   const call = target === "effect"
     ? stream
       ? [`const items = Haus.decodeStream(${name})(response.body!);`, "// Stream<Item, HausError>: each item checked as it arrives"]
       : [`const data = yield* Haus.decode(${name})(text);`, "// fails with HausParseError | HausSchemaError, never throws"]
     : stream
-      ? [`for await (const item of h.decodeStream(${name}, response.body!)) { … }`, "// each item checked as it arrives; throws HausDecodeError"]
-      : [`const data = h.parse(${name}, text);`, "// throws HausDecodeError on a mismatch, with the path"];
+      ? [`for await (const item of Schema.decodeStream(schema, ${name}, response.body!)) { … }`, "// a Result per item, each checked as it arrives"]
+      : [`const data = Schema.decode(schema, ${name})(text);`, "// a Result: a HausError on a mismatch, with the path; never throws"];
   if (!input.fits) {
-    const failure = target === "effect" ? "fails" : "throws";
-    return [...head, ...call, "", `// With this data it ${failure}:`, `//   ${input.error ?? `the data doesn't match ${name}`}`].join("\n");
+    return [...head, ...call, "", "// With this data it fails:", `//   ${input.error ?? `the data doesn't match ${name}`}`].join("\n");
   }
   return [...head, ...call, "", typedView(input, target, "parse")].join("\n");
 }

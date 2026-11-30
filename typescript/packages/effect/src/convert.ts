@@ -204,6 +204,8 @@ interface Guard {
   readonly limits: h.Limits
   /** Encoding: write every secret in full (spec §15, "Encoding a secret"); off, a secret is `cannot-encode`. */
   readonly revealSecrets: boolean
+  /** Encoding: check the packages' rules (`cannot-encode`); off only when the value is decoded right after, which checks them. */
+  readonly checkRules: boolean
 }
 
 /** Nested converter calls per level of a value: schema wrappers plus the value's own level. */
@@ -224,7 +226,7 @@ const nodesOf = (limits: h.Limits): number => limits.maxNodes ?? DEFAULT_LIMITS.
 /** The nesting limit of a call (spec §7): `maxDepth`, 256 by default. */
 const depthOf = (limits: h.Limits): number => limits.maxDepth ?? MAX_DEPTH
 
-let guard: Guard = { steps: 0, maxSteps: Infinity, depth: 0, maxNesting: maxNesting(MAX_DEPTH), limits: {}, revealSecrets: false }
+let guard: Guard = { steps: 0, maxSteps: Infinity, depth: 0, maxNesting: maxNesting(MAX_DEPTH), limits: {}, revealSecrets: false, checkRules: true }
 
 /**
  * The engine's stack overflow: V8's and JavaScriptCore's RangeError "Maximum
@@ -239,9 +241,9 @@ export const isStackOverflow = (e: unknown): boolean =>
  * stack overflow (on a small stack: JavaScript can't choose its own) is
  * `nesting-too-deep` (spec §7), not a RangeError.
  */
-const guarded = <R>(limits: h.Limits, maxSteps: number, f: () => R, revealSecrets = false): R => {
+const guarded = <R>(limits: h.Limits, maxSteps: number, f: () => R, revealSecrets = false, checkRules = true): R => {
   const saved = guard
-  guard = { steps: 0, maxSteps, depth: 0, maxNesting: maxNesting(depthOf(limits)), limits, revealSecrets }
+  guard = { steps: 0, maxSteps, depth: 0, maxNesting: maxNesting(depthOf(limits)), limits, revealSecrets, checkRules }
   try {
     return f()
   } catch (e) {
@@ -370,10 +372,11 @@ export const decoding = <R>(value: Value, limits: h.Limits, convert: (value: Val
 /**
  * Encode with `encode`, within `limits`: a budget of `maxSteps` (16 Mi by
  * default), and a value nested at most `maxDepth` levels, as the parser reads
- * it. A secret is written only with `revealSecrets` (spec §15).
+ * it. A secret is written only with `revealSecrets` (spec §15). Without
+ * `checkRules`, the packages' rules are left to the decoding that follows.
  */
-export const encoding = (limits: h.Limits, encode: () => Value, revealSecrets = false): Value => {
-  const value = guarded(limits, limits.maxSteps ?? DEFAULT_ENCODE_STEPS, encode, revealSecrets)
+export const encoding = (limits: h.Limits, encode: () => Value, revealSecrets = false, checkRules = true): Value => {
+  const value = guarded(limits, limits.maxSteps ?? DEFAULT_ENCODE_STEPS, encode, revealSecrets, checkRules)
   countValues(value, depthOf(limits), nodesOf(limits))
   return value
 }
@@ -1345,6 +1348,7 @@ const encodeNode = (ast: AST): Encoder => {
   if (rule === undefined) return encode
   return (js) => {
     const v = encode(js)
+    if (!guard.checkRules) return v
     let why: string | undefined
     try {
       why = rule.check(v, guard.limits)

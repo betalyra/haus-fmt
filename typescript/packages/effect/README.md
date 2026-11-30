@@ -267,7 +267,11 @@ a library's bundle), with `Haus.Sources.withPackage`.
 **Rules, on by default.** A package's rules (its manifest's
 `rules: { "Currency": "iso" }`) become checks of their types, before any
 codec and whatever the codecs: `Money(1, Eur)` fails with `rule-rejected` (a `HausRuleRejected`, `type` and `rule` its fields) at
-the currency. A reached type whose rule your program doesn't implement is
+the currency. Every decoder checks them, and so does `Haus.convert`, which
+gives a value decoded without codecs (a typed import) its codecs: it fails
+on such a value as `Haus.decode` would on its text. The checks run in the
+haus decoders, not in the Effect schemas themselves: Effect's own
+`Schema.decodeUnknown` on a compiled schema checks the shape only. A reached type whose rule your program doesn't implement is
 `missing-rule` when compiling, a `HausCompileError` whose `missing` lists
 every such type (`{ type, rule }`, sorted by type id; also a JSON member);
 supply the rule, or take the package shape-only:

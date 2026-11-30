@@ -95,9 +95,9 @@ const program = Effect.gen(function* () {
 `;
 
 export const codeTsPlain = `
-import * as h from "@haus-fmt/haus/schema"
+import { Schema } from "@haus-fmt/haus"
 import thread from "./thread.haus"     // checked against its schema
-import { Comment } from "./thread.schema.haus"
+import { Comment, schema } from "./thread.schema.haus"
 
 thread.author      // String        → string
 thread.at          // Instant       → string, checked and exact
@@ -105,7 +105,7 @@ thread.likes       // Int           → bigint, no size limit
 thread.replies     // Array Comment → Comment[]
 
 const liked = { ...thread, likes: thread.likes + 1n }
-console.log(h.stringify(Comment, liked))
+const text = Schema.stringify(schema, Comment)(liked)   // Result<string, HausError>
 `;
 
 export const codePython = `

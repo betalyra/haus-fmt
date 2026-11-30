@@ -95,10 +95,13 @@ def test_missing_rule_shape_only_and_with_rule() -> None:
     """packages.md §7: a reached type with a rule needs its implementation, or the package taken shape-only."""
     sources = Sources.make(USES_ACME)
     e = error(lambda: haus.compile(sources.with_package(ACME)))
-    assert e.code == "missing-rule" and (e.line, e.column) == (1, 1)
+    # At no place (packages.md §7): no position in the message, no line or column in the JSON.
+    assert e.code == "missing-rule" and (e.line, e.column) == (0, 0)
     assert "@acme/ids@1#Id has the rule ulid" in str(e) and "with_rule" in str(e) and "shape_only" in str(e)
+    assert str(e) == e.reason
     assert e.missing == (MissingRule("@acme/ids@1#Id", "ulid"),)
     assert e.to_json()["missing"] == [{"type": "@acme/ids@1#Id", "rule": "ulid"}]
+    assert "line" not in e.to_json() and "column" not in e.to_json()
     assert "missing" not in error(lambda: haus.compile(Sources.make("type T = Nope"))).to_json()
     loose = haus.compile(sources.with_package(ACME.shape_only()))
     assert loose.decode("Order", '{ id: Id("x") }') == {"id": Tagged("Id", ("x",))}

@@ -418,17 +418,26 @@ export const decode = <S extends Schema.Top, const C extends ReadonlyArray<AnyCo
 /**
  * Apply codecs to a value already decoded without them, e.g. a typed data
  * import (`import order from "./order.haus"`): `Haus.convert(Root, cents)(order)`.
+ * The value goes through haus as `Haus.decodeValue` takes it, so the packages'
+ * rules of the types it reaches are checked, before the codecs, as when
+ * decoding (packages.md §6): a rejection is a HausRuleRejected at its place
+ * (inside a `Secret`, a HausSchemaError `invalid-secret`).
  */
 export const convert = <S extends Schema.Top, const C extends ReadonlyArray<AnyCodec> = []>(schema: S, ...codecs: C & Checked<S, C>) => {
+  const ast = SchemaAST.toEncoded(schema.ast)
+  checkSchema(ast)
+  const toValue = compileEncoder(ast)
   const encode = Schema.encodeEffect(schema as unknown as Schema.Codec<S["Type"], S["Encoded"]>)
-  const decode = Schema.decodeUnknownEffect(target(schema, codecs))
-  return (value: S["Type"]): Effect.Effect<Decoded<S, C>, HausSchemaError | CodecRejectedOf<C>> =>
+  const fromValue = valueDecoder<S, C>(schema, codecs)
+  return (value: S["Type"]): Effect.Effect<Decoded<S, C>, HausSchemaError | HausRuleRejected | CodecRejectedOf<C>> =>
     // Bounded before Effect's encoder walks the value (see `checkEncodable`).
     fromSync(() => checkEncodable(value, schema.ast, {}), conversionErrorOf()).pipe(
       Effect.flatMap(() => withinStack(encode(value))),
       Effect.mapError((e) => (isValueError(e) ? e : issueError(e, undefined, "encode"))),
-      Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions)).pipe(Effect.mapError((e) => (isValueError(e) ? e : issueError(e, undefined, "decode"))))),
-    ) as Effect.Effect<Decoded<S, C>, HausSchemaError | CodecRejectedOf<C>>
+      // The haus value, secrets included (it is never written), its rules left to the decoding, which checks them (and reports rule-rejected).
+      Effect.flatMap((encoded) => fromSync(() => encoding({}, () => toValue(encoded), true, false), encodeErrorOf)),
+      Effect.flatMap((v) => fromValue(v)),
+    ) as Effect.Effect<Decoded<S, C>, HausSchemaError | HausRuleRejected | CodecRejectedOf<C>>
 }
 
 /** An error of the source stream, carried through the parser unchanged. */
