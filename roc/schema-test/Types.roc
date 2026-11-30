@@ -225,11 +225,11 @@ Types := [].{
 	encode_apply = |v, e, encode_a| Encode.record(e, [("f", Encode.required(v.f, encode_a)), ("args", Present(|e21| Encode.list(v.args, e21, encode_code)))])
 
 	## haus type `types#Swap`.
-	Swap(a, b) := [S(a, Swap(b, a)), E, Unknown(Str, List(Value))]
+	Swap(a, b) := [S(a, Swap_1(a, b)), E, Unknown(Str, List(Value))]
 
 	decode_swap : Value, (Value -> Try(a, Decode.Error)), (Value -> Try(b, Decode.Error)) -> Try(Swap(a, b), Decode.Error)
 	decode_swap = |v, decode_a, decode_b| match v.view() {
-		Tag("S", [a0, a1]) => Ok(S(Decode.arg("S", 0, a0, decode_a)?, Decode.arg("S", 1, a1, |x22| decode_swap(x22, decode_b, decode_a))?))
+		Tag("S", [a0, a1]) => Ok(S(Decode.arg("S", 0, a0, decode_a)?, Decode.arg("S", 1, a1, |x22| decode_swap_1(x22, decode_a, decode_b))?))
 		Tag("E", []) => Ok(E)
 		Tag("S", _) => Decode.arity("S", 2)
 		Tag("E", _) => Decode.arity("E", 0)
@@ -239,7 +239,27 @@ Types := [].{
 
 	encode_swap : Swap(a, b), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_swap = |v, e, encode_a, encode_b| match v {
-		S(a0, a1) => Encode.tagged_args("S", e, [|e23| encode_a(a0, e23), |e24| encode_swap(a1, e24, encode_b, encode_a)])
+		S(a0, a1) => Encode.tagged_args("S", e, [|e23| encode_a(a0, e23), |e24| encode_swap_1(a1, e24, encode_a, encode_b)])
+		E => Encode.tag("E", e)
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	## haus type `types#Swap` inside itself with its parameters in another order (a recursive Roc type passes them on in order).
+	Swap_1(a, b) := [S(b, Swap(a, b)), E, Unknown(Str, List(Value))]
+
+	decode_swap_1 : Value, (Value -> Try(a, Decode.Error)), (Value -> Try(b, Decode.Error)) -> Try(Swap_1(a, b), Decode.Error)
+	decode_swap_1 = |v, decode_a, decode_b| match v.view() {
+		Tag("S", [a0, a1]) => Ok(S(Decode.arg("S", 0, a0, decode_b)?, Decode.arg("S", 1, a1, |x25| decode_swap(x25, decode_a, decode_b))?))
+		Tag("E", []) => Ok(E)
+		Tag("S", _) => Decode.arity("S", 2)
+		Tag("E", _) => Decode.arity("E", 0)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (Swap)", v)
+	}
+
+	encode_swap_1 : Swap_1(a, b), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_swap_1 = |v, e, encode_a, encode_b| match v {
+		S(a0, a1) => Encode.tagged_args("S", e, [|e26| encode_b(a0, e26), |e27| encode_swap(a1, e27, encode_a, encode_b)])
 		E => Encode.tag("E", e)
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
@@ -261,7 +281,7 @@ Types := [].{
 
 	decode_k : Value, (Value -> Try(a, Decode.Error)) -> Try(K(a), Decode.Error)
 	decode_k = |v, decode_a| match v.view() {
-		Tag("X", [a0]) => Ok(X(Decode.arg("X", 0, a0, |x25| decode_k(x25, Decode.int))?))
+		Tag("X", [a0]) => Ok(X(Decode.arg("X", 0, a0, |x28| decode_k(x28, Decode.int))?))
 		Tag("Y", [a0]) => Ok(Y(Decode.arg("Y", 0, a0, decode_a)?))
 		Tag("X", _) => Decode.arity("X", 1)
 		Tag("Y", _) => Decode.arity("Y", 1)
@@ -271,8 +291,8 @@ Types := [].{
 
 	encode_k : K(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_k = |v, e, encode_a| match v {
-		X(a0) => Encode.tagged("X", e, |e26| encode_k(a0, e26, Encode.int))
-		Y(a0) => Encode.tagged("Y", e, |e27| encode_a(a0, e27))
+		X(a0) => Encode.tagged("X", e, |e29| encode_k(a0, e29, Encode.int))
+		Y(a0) => Encode.tagged("Y", e, |e30| encode_a(a0, e30))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -293,7 +313,7 @@ Types := [].{
 
 	decode_up : Value, (Value -> Try(a, Decode.Error)) -> Try(Up(a), Decode.Error)
 	decode_up = |v, decode_a| match v.view() {
-		Tag("Lift", [a0]) => Ok(Lift(Decode.arg("Lift", 0, a0, |x30| decode_down(x30, |x28| Decode.list(x28, decode_a)))?))
+		Tag("Lift", [a0]) => Ok(Lift(Decode.arg("Lift", 0, a0, |x33| decode_down(x33, |x31| Decode.list(x31, decode_a)))?))
 		Tag("Lift", _) => Decode.arity("Lift", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (Up)", v)
@@ -301,7 +321,7 @@ Types := [].{
 
 	encode_up : Up(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_up = |v, e, encode_a| match v {
-		Lift(a0) => Encode.tagged("Lift", e, |e31| encode_down(a0, e31, |x29, e29| Encode.list(x29, e29, encode_a)))
+		Lift(a0) => Encode.tagged("Lift", e, |e34| encode_down(a0, e34, |x32, e32| Encode.list(x32, e32, encode_a)))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -311,7 +331,7 @@ Types := [].{
 	decode_down : Value, (Value -> Try(b, Decode.Error)) -> Try(Down(b), Decode.Error)
 	decode_down = |v, decode_b| match v.view() {
 		Tag("Val", [a0]) => Ok(Val(Decode.arg("Val", 0, a0, decode_b)?))
-		Tag("Restart", [a0]) => Ok(Restart(Decode.arg("Restart", 0, a0, |x33| decode_up(x33, Decode.int))?))
+		Tag("Restart", [a0]) => Ok(Restart(Decode.arg("Restart", 0, a0, |x36| decode_up(x36, Decode.int))?))
 		Tag("Val", _) => Decode.arity("Val", 1)
 		Tag("Restart", _) => Decode.arity("Restart", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
@@ -320,8 +340,8 @@ Types := [].{
 
 	encode_down : Down(b), Encode.Encoder, (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_down = |v, e, encode_b| match v {
-		Val(a0) => Encode.tagged("Val", e, |e32| encode_b(a0, e32))
-		Restart(a0) => Encode.tagged("Restart", e, |e34| encode_up(a0, e34, Encode.int))
+		Val(a0) => Encode.tagged("Val", e, |e35| encode_b(a0, e35))
+		Restart(a0) => Encode.tagged("Restart", e, |e37| encode_up(a0, e37, Encode.int))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 

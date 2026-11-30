@@ -1,9 +1,9 @@
 #!/bin/sh
-# Install the Roc nightly named by $ROC_NIGHTLY (see workflows/ci.yml) and
+# Install the Roc release named by $ROC_VERSION (see workflows/ci.yml) and
 # put it on the PATH of the following steps.
 set -eu
-asset="roc_nightly-linux_x86_64-${ROC_NIGHTLY#nightly-}.tar.gz"
-curl -fsSL -o /tmp/roc.tar.gz "https://github.com/roc-lang/nightlies/releases/download/$ROC_NIGHTLY/$asset"
+asset="roc-linux_x86_64-$ROC_VERSION.tar.gz"
+curl -fsSL -o /tmp/roc.tar.gz "https://github.com/roc-lang/roc/releases/download/$ROC_VERSION/$asset"
 mkdir -p "$HOME/roc"
 tar -xzf /tmp/roc.tar.gz -C "$HOME/roc"
 # Find the binary rather than assume the archive's layout.

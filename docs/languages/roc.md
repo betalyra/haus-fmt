@@ -5,7 +5,7 @@ description: Decode haus into Roc types generated from your schema, with tag uni
 
 Decode haus into Roc tag unions and records that `haus-gen` generates from your schema, or work with any value as a `Value`. The package is pure: no effects and no mutable state.
 
-Roc changes quickly, and so does this binding: it is built against the Roc nightly of 2026-11-03 and basic-cli 0.26.0.
+The binding is built against Roc 0.1.0 and basic-cli 0.28.1.
 
 ## Install
 
@@ -14,7 +14,7 @@ There is no release yet. Point your app at the package in a checkout of the [rep
 ```python
 app [main!] {
 	haus: "../haus-fmt/roc/package/main.roc",
-	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.26.0/GddgvsGjiNXrHFW6au5i5dUDbTs8FinQdrgE2Gqmw53t.tar.zst",
+	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
 }
 ```
 

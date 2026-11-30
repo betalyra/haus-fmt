@@ -439,15 +439,15 @@ Value :: [
 		Tag(name, []) => "{\"tag\":${json_str(name)}}"
 		Tag(name, args) => "{\"tag\":${json_str(name)},\"args\":[${Str.join_with(args.map(to_test_json), ",")}]}"
 	}
+
+	## A syntax error: its code (spec §17, `ErrorCode`), what is wrong, and where
+	## (1-based, columns in code points).
+	ParseError : { code : Str, reason : Str, line : U64, column : U64 }
+
+	## Why a constructor didn't build a value: its code (spec §17, `ErrorCode`:
+	## `invalid-number`, `invalid-tag` or `duplicate-key`) and what is wrong.
+	ValueError : { code : Str, reason : Str }
 }
-
-## A syntax error: its code (spec §17, `ErrorCode`), what is wrong, and where
-## (1-based, columns in code points).
-ParseError : { code : Str, reason : Str, line : U64, column : U64 }
-
-## Why a constructor didn't build a value: its code (spec §17, `ErrorCode`:
-## `invalid-number`, `invalid-tag` or `duplicate-key`) and what is wrong.
-ValueError : { code : Str, reason : Str }
 
 Fail : { code : Str, reason : Str, pos : U64 }
 
