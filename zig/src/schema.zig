@@ -17,6 +17,7 @@ const Diagnostic = errors.Diagnostic;
 const Error = errors.Error;
 const Parser = @import("parser.zig").Parser;
 pub const time = @import("time.zig");
+const rules = @import("rules.zig");
 
 /// Type expressions nest at most this deep (spec §14): each parenthesized
 /// type, record and variant is a level.
@@ -228,6 +229,12 @@ pub const Def = struct {
     /// schema's `module` and the name otherwise (`local#Order`). Codecs
     /// (§13.4) are selected by it.
     id: []const u8 = "",
+    /// The package's rule of the type (packages.md §6), checked on every
+    /// value of the type decoded, encoded or checked, before its codec.
+    /// `load` sets the official packages' built-in rules by id; a build
+    /// (`packages.build`) sets the rules of the packages it compiles, and
+    /// none for a package taken shape-only.
+    rule: ?*const rules.Rule = null,
 };
 
 pub const Visit = enum { unvisited, visiting, done };
@@ -1580,6 +1587,9 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
         d.id = try typeId(arena, module, d.name);
         const body = d.body.strip();
         d.stream = body.kind == .name and std.mem.eql(u8, body.kind.name.name, "Stream");
+        // A package's rule belongs to its type id (packages.md §6): the
+        // official packages' rules are built in.
+        if (d.params.len == 0 and !d.stream) d.rule = rules.builtIn(d.id);
     }
     s.defs = r.defs.items;
 

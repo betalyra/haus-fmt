@@ -130,7 +130,7 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | Swift | `String`, the checked text | a `SchemaCodec` of your own (Foundation's `Date`, say) | built in, rules on by default: the same values, checked |
 | JVM | `String`, the checked text | `LocalDate`, `YearMonth`, `LocalTime`, `LocalDateTime`, `Instant`, `OffsetDateTime`, `ZoneId` (lossy) | built in, rules on by default; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
 | Roc | `Str`, the checked text | a codec module of your own | `Iso` → `{ amount : Str, currency : Str }`, `Wgs84` → `{ lat : F64, lng : F64 }`, `Wgs84BBox` |
-| Zig | `Decoded`, the checked text | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | `haus.codecs.money.iso`, `haus.codecs.geo.wgs84`: the same values, checked |
+| Zig | `Decoded`, the checked text | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules on by default (`haus.rules`): the same values, checked |
 
 | | `@haus-fmt/uuid` (`rfc9562`) |
 |---|---|
@@ -142,7 +142,7 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | Swift | built in: `String`, the checked text |
 | JVM | `UuidCodecs.TEXT` → `String`, the checked text; `UuidCodecs.UUID` → `java.util.UUID` |
 | Roc | `Rfc9562` → `Str`, the checked text |
-| Zig | none yet |
+| Zig | built in: `Decoded`, the variant with the checked text |
 
 Python's `uuid.UUID` and Java's `java.util.UUID` keep the value too: the rule allows one spelling per UUID, and that is the one they write.
 

@@ -252,16 +252,37 @@ static void test_build_and_write(void) {
     CHECK(haus_stringify(var, 5, 2, 80, &out, &len, &err) == HAUS_INVALID_ARGUMENT);
     CHECK(haus_stringify(NULL, HAUS_PRETTY, 2, 80, &out, &len, &err) == HAUS_INVALID_ARGUMENT);
 
-    /* Nesting deeper than the writers' depth limit (spec §7); canonical takes any depth. */
+    /* The default limits apply when a value is built (spec §7, §11): 256
+     * levels are built, and written; the 257th is refused where it is built. */
     const haus_value *deep = n;
-    for (int i = 0; i < 300; i++) {
+    for (int i = 0; i < 256; i++) {
         const haus_value *one[] = {deep};
         CHECK(haus_new_array(doc, one, 1, &deep, &err) == HAUS_OK);
     }
-    CHECK(haus_stringify(deep, HAUS_MINIMISED, 0, 0, &out, &len, &err) == HAUS_ERROR && code_is(&err, "nesting-too-deep"));
+    {
+        const haus_value *one[] = {deep};
+        const haus_value *deeper = NULL;
+        CHECK(haus_new_array(doc, one, 1, &deeper, &err) == HAUS_ERROR && code_is(&err, "nesting-too-deep"));
+        CHECK(haus_new_variant(doc, S("T"), one, 1, &deeper, &err) == HAUS_ERROR && code_is(&err, "nesting-too-deep"));
+    }
+    CHECK(haus_stringify(deep, HAUS_MINIMISED, 0, 0, &out, &len, &err) == HAUS_OK);
+    haus_free(out, len);
     char hash[65];
     CHECK(haus_value_hash(deep, hash, &err) == HAUS_OK && strlen(hash) == 64);
     CHECK(haus_value_hash(NULL, hash, &err) == HAUS_INVALID_ARGUMENT);
+    /* x(n+1) = [x(n), x(n)]: its size more than doubles at each step; the
+     * first one over the node limit is refused where it is built. */
+    {
+        const haus_value *x = NULL;
+        CHECK(haus_new_array(doc, NULL, 0, &x, &err) == HAUS_OK);
+        int built = 0;
+        for (;;) {
+            const haus_value *two[] = {x, x};
+            if (haus_new_array(doc, two, 2, &x, &err) != HAUS_OK) break;
+            built++;
+        }
+        CHECK(built == 25 && code_is(&err, "too-many-nodes"));
+    }
 
     /* Equality and order, against a parsed value. */
     haus_doc *parsed = NULL;
@@ -546,13 +567,17 @@ static void test_build(const char *extensions, const char *examples, const char 
     haus_schema *schema = NULL;
     char entry[1024];
     snprintf(entry, sizeof entry, "%s/order.schema.haus", examples);
-    /* Without its packages, the import isn't found. */
-    CHECK(haus_schema_build(entry, NULL, &schema, &err) == HAUS_SCHEMA_ERROR && code_is(&err, "import-not-found"));
+    /* The official packages it imports are built in. */
+    CHECK(haus_schema_build(entry, NULL, &schema, &err) == HAUS_OK);
+    haus_schema_free(schema);
+    /* Copies of them given, byte for byte the same: the same packages. */
     const char *folders[] = {extensions};
     haus_build_options options = {0};
     options.folders = folders;
     options.folders_len = 1;
-    CHECK(haus_schema_build(entry, &options, &schema, &err) == HAUS_OK);
+    int built = haus_schema_build(entry, &options, &schema, &err);
+    CHECK(built == HAUS_OK);
+    if (built != HAUS_OK) fprintf(stderr, "  %s %s\n", err.code, err.message);
     const haus_type *root = haus_schema_type(schema, "Root");
     size_t len = 0;
     CHECK(eq(haus_type_id(root, &len), len, "./order.schema.haus#Root"));
@@ -615,6 +640,92 @@ static void test_build(const char *extensions, const char *examples, const char 
     CHECK(haus_schema_build("no/such/file.schema.haus", NULL, &schema, &err) == HAUS_SCHEMA_ERROR && code_is(&err, "import-not-found"));
 }
 
+/* A package's rule supplied from C: a distance is not negative. */
+static int not_negative(void *ctx, const haus_value *value, char *reason, size_t reason_cap) {
+    int *calls = (int *)ctx;
+    *calls += 1;
+    double x = 0;
+    haus_error err;
+    if (haus_number_double(haus_variant_arg(value, 0), &x, &err) != HAUS_OK) {
+        snprintf(reason, reason_cap, "not a number");
+        return 1;
+    }
+    if (x < 0) {
+        snprintf(reason, reason_cap, "a distance is not negative");
+        return 1;
+    }
+    return 0;
+}
+
+static void test_rules(const char *examples, const char *tests) {
+    haus_error err;
+    haus_schema *schema = NULL;
+    char app[1024];
+    snprintf(app, sizeof app, "%s/c_api_app.schema.haus", tests);
+    /* A package given as a value, whose manifest gives Meters a rule. */
+    static const char manifest[] = "{ name: \"@acme/units\", version: \"2.1.0\", rules: { \"Meters\": \"positive\" } }";
+    static const char units[] = "type Meters = closed < Meters Float64 >";
+    haus_package_value value = {manifest, sizeof manifest - 1, units, sizeof units - 1};
+    haus_build_options options = {0};
+    options.values = &value;
+    options.values_len = 1;
+    /* No implementation of the rule: missing-rule, with the list. */
+    CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_SCHEMA_ERROR && code_is(&err, "missing-rule"));
+    CHECK(strcmp(err.missing, "@acme/units@2#Meters positive\n") == 0);
+    char *json = NULL;
+    size_t json_len = 0;
+    CHECK(haus_error_json(&err, &json, &json_len) == HAUS_OK);
+    CHECK(json != NULL && strstr(json, "\"missing\":[{\"type\":\"@acme/units@2#Meters\",\"rule\":\"positive\"}]") != NULL);
+    haus_free(json, json_len);
+    /* Taken shape-only: no rule, no error. */
+    const char *shape_only[] = {"@acme/units"};
+    options.shape_only = shape_only;
+    options.shape_only_len = 1;
+    CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_OK);
+    haus_doc *doc = NULL;
+    const haus_value *v = NULL;
+    CHECK(haus_decode_text(haus_schema_type(schema, "Run"), S("{ distance: Meters(-5) }"), &doc, &v, &err) == HAUS_OK);
+    haus_doc_free(doc);
+    haus_schema_free(schema);
+    options.shape_only_len = 0;
+    /* The rule supplied: checked on every value of the type. */
+    int calls = 0;
+    haus_rule rule = {"@acme/units@2#Meters", NULL, not_negative, &calls};
+    options.rules = &rule;
+    options.rules_len = 1;
+    CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_OK);
+    const haus_type *run = haus_schema_type(schema, "Run");
+    CHECK(haus_decode_text(run, S("{ distance: Meters(5) }"), &doc, &v, &err) == HAUS_OK);
+    haus_doc_free(doc);
+    CHECK(haus_decode_text(run, S("{ distance: Meters(-5) }"), &doc, &v, &err) == HAUS_ERROR && code_is(&err, "rule-rejected"));
+    CHECK(strcmp(err.path, "$.distance") == 0 && strcmp(err.type_id, "@acme/units@2#Meters") == 0 && strcmp(err.rule, "positive") == 0);
+    CHECK(strstr(err.message, "a distance is not negative") != NULL);
+    CHECK(haus_error_json(&err, &json, &json_len) == HAUS_OK);
+    CHECK(json != NULL && strstr(json, "\"type\":\"@acme/units@2#Meters\",\"rule\":\"positive\"") != NULL);
+    haus_free(json, json_len);
+    CHECK(calls == 2);
+    /* The check-only mode checks it too, with the type and the rule. */
+    haus_issues *issues = NULL;
+    CHECK(haus_check_text(run, S("{ distance: Meters(-5) }"), &issues, &err) == HAUS_OK);
+    haus_issue issue;
+    CHECK(haus_issues_count(issues) == 1 && haus_issues_get(issues, 0, &issue) == HAUS_OK);
+    CHECK(eq(issue.rule, issue.rule_len, "positive") && eq(issue.type_id, issue.type_len, "@acme/units@2#Meters"));
+    haus_issues_free(issues);
+    haus_schema_free(schema);
+    /* A rule supplied for a type its package gives no rule: a mistake of the configuration. */
+    haus_rule other = {"@acme/units@2#Meters", "another", not_negative, &calls};
+    options.rules = &other;
+    CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_CONFIGURATION_ERROR && err.code[0] == 0);
+    CHECK(haus_error_json(&err, &json, &json_len) == HAUS_INVALID_ARGUMENT);
+    /* The official packages' rules are built in and on. */
+    char entry[1024];
+    snprintf(entry, sizeof entry, "%s/order.schema.haus", examples);
+    CHECK(haus_schema_build(entry, NULL, &schema, &err) == HAUS_OK);
+    CHECK(haus_decode_text(haus_schema_type(schema, "Root"), S("{ id: 7, customer: UserId(\"u\"), placed: Date(\"2026-11-09\"), total: Money(1, Eur), deliverTo: LatLng(0, 0), status: Pending }"), &doc, &v, &err) == HAUS_ERROR);
+    CHECK(code_is(&err, "rule-rejected") && strcmp(err.type_id, "@haus-fmt/money@1#Currency") == 0 && strcmp(err.rule, "iso") == 0 && strcmp(err.path, "$.total[1]") == 0);
+    haus_schema_free(schema);
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) {
         fprintf(stderr, "usage: c_api_test EXTENSIONS_DIR EXAMPLES_DIR TEST_DIR\n");
@@ -626,6 +737,7 @@ int main(int argc, char **argv) {
     test_schema();
     test_plain_stream();
     test_build(argv[1], argv[2], argv[3]);
+    test_rules(argv[2], argv[3]);
     printf("C ABI from C: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
