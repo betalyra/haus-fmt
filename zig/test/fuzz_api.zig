@@ -6,16 +6,17 @@
 //!                                  builders (`haus_new_number`, `_string`, `_bytes`,
 //!                                  `_array`, `_record`, `_variant`) and written with
 //!                                  `haus_value_canonical`, `haus_value_hash`, `haus_stringify`
-//!   zig-runner --build-value FILE  the same instructions as a Zig `Value` made directly,
-//!                                  with no constructor: `canonical`, `hash` and
-//!                                  `stringify` must find each mistake (finding Z1)
+//!   zig-runner --build-value FILE  the same instructions built with Zig's constructors
+//!                                  (`haus.values`: `number`, `string`, `bytes`, `array`,
+//!                                  `record`, `variant`) and written with `canonical`,
+//!                                  `hash` and `stringify`
 //!   zig-runner --imports FILE      lines `ENTRY ROOT` (hex of UTF-8, `-` for no root):
 //!                                  `packages.build` with no packages: `ok OWN IMPORTED`
 //!                                  (type names sorted, joined by `,`, `-` for none) or `err CODE`
-//!   zig-runner --rule FILE         lines `TYPE HEX`: the value decoded with its package's
-//!                                  schema and the rule's codecs (`codecs.money.iso`,
-//!                                  `codecs.geo.wgs84`), encoded again: `ok <canonical form>`
-//!                                  or `err PLACE CODE REASON`
+//!   zig-runner --rule FILE         lines `TYPE HEX`: the value decoded with its official
+//!                                  package's schema (`haus.official`) and its built-in
+//!                                  rules (`haus.rules`: iso, wgs84, rfc9562), encoded
+//!                                  again: `ok <canonical form>` or `err PLACE CODE REASON`
 //!
 //! The build instructions, in prefix order: `n:HEX` a number from the text
 //! of a literal, `s:HEX` a string, `b:HEX` a byte string, `a:N` an array of
@@ -90,35 +91,36 @@ fn normalized(arena: Allocator, text: []const u8) !?[]const u8 {
     return out.items;
 }
 
-/// `--build-value`: the value as a Zig `Value`, made directly. A number
-/// that isn't a literal keeps its text, which no writer takes.
-fn plainValue(arena: Allocator, t: *Tokens) !Value {
+/// `--build-value`: the value built with Zig's constructors
+/// (`haus.values`), children first; null with the diagnostic set when one
+/// refuses it.
+fn zigValue(arena: Allocator, t: *Tokens, d: *haus.Diagnostic) !?haus.values.Built {
     const tok = try t.next();
-    switch (tok.kind) {
-        'n' => return .{ .number = try normalized(arena, tok.text) orelse tok.text },
-        's' => return .{ .string = tok.text },
-        'b' => return .{ .bytes = tok.text },
-        'a' => {
-            const items = try arena.alloc(Value, tok.count);
-            for (items) |*x| x.* = try plainValue(arena, t);
-            return .{ .array = items };
+    const V = haus.values;
+    const built = switch (tok.kind) {
+        'n' => V.number(arena, tok.text, d),
+        's' => V.string(tok.text, d),
+        'b' => V.bytes(tok.text, d),
+        'a', 'v' => blk: {
+            const items = try arena.alloc(V.Built, tok.count);
+            for (items) |*x| x.* = try zigValue(arena, t, d) orelse return null;
+            break :blk if (tok.kind == 'a') V.array(arena, items, d) else V.variant(arena, tok.text, items, d);
         },
-        'r' => {
-            const fields = try arena.alloc(haus.Field, tok.count);
+        'r' => blk: {
+            const fields = try arena.alloc(V.FieldIn, tok.count);
             for (fields) |*f| {
                 const key = try t.next();
                 if (key.kind != 'k') return error.BadInstructions;
-                f.* = .{ .key = key.text, .value = try plainValue(arena, t) };
+                f.* = .{ .key = key.text, .value = try zigValue(arena, t, d) orelse return null };
             }
-            return .{ .record = fields };
-        },
-        'v' => {
-            const args = try arena.alloc(Value, tok.count);
-            for (args) |*x| x.* = try plainValue(arena, t);
-            return .{ .variant = .{ .tag = tok.text, .args = args } };
+            break :blk V.record(arena, fields, d);
         },
         else => return error.BadInstructions,
-    }
+    };
+    return built catch |e| switch (e) {
+        error.Haus => null,
+        else => e,
+    };
 }
 
 /// A builder's outcome: the value, or the status and error of the first
@@ -218,8 +220,8 @@ fn buildCase(arena: Allocator, out: *std.Io.Writer, line: []const u8) !void {
 
 fn buildValueCase(arena: Allocator, out: *std.Io.Writer, line: []const u8) !void {
     var tokens: Tokens = .{ .items = try tokenize(arena, line) };
-    const v = try plainValue(arena, &tokens);
     var d: haus.Diagnostic = .{};
+    const v = (try zigValue(arena, &tokens, &d) orelse return out.print("err {s}\n", .{d.code.name()})).value;
     try out.writeAll("ok ");
     if (haus.canonical(arena, v, .{ .diagnostic = &d })) |text| try hex(out, text) else |e| switch (e) {
         error.Haus => try out.print("!{s}", .{d.code.name()}),
@@ -280,45 +282,28 @@ fn importsCase(arena: Allocator, gpa: Allocator, io: std.Io, out: *std.Io.Writer
 
 // ── rules ────────────────────────────────────────────────────
 
-/// A package's schema, loaded with its module (`@haus-fmt/money@1`), and the
-/// codecs of its rule.
-const Profile = struct {
-    schema: *haus.schema.Schema,
-    codecs: haus.Codecs,
-};
-
-fn loadProfile(arena: Allocator, io: std.Io, dir_name: []const u8, list: []const *const haus.AnyCodec) !Profile {
-    const cwd = std.Io.Dir.cwd();
-    const dir = try std.fs.path.join(arena, &.{ build_options.repo_dir, "extensions", dir_name });
-    const manifest = try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ dir, "package.haus" }), arena, .unlimited);
-    const m = (try haus.parse(arena, manifest, .{})).value;
-    var name: []const u8 = "";
-    var version: []const u8 = "";
-    for (m.record) |f| {
-        if (std.mem.eql(u8, f.key, "name")) name = f.value.string;
-        if (std.mem.eql(u8, f.key, "version")) version = f.value.string;
-    }
-    const major = version[0 .. std.mem.indexOfScalar(u8, version, '.') orelse version.len];
-    const module = try std.fmt.allocPrint(arena, "{s}@{s}", .{ name, major });
-    const text = try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ dir, "schema.haus" }), arena, .unlimited);
-    return .{ .schema = try haus.schema.load(arena, text, .{ .module = module }), .codecs = try haus.Codecs.init(arena, list) };
+/// An official package's schema, built in (`haus.official`), loaded with
+/// its module (`@haus-fmt/money@1`): its types have their built-in rules,
+/// by type id, on by default (packages.md §3, §6). No codecs.
+fn loadProfile(arena: Allocator, o: *const haus.official.File) !*haus.schema.Schema {
+    return haus.schema.load(arena, o.schema, .{ .module = try std.fmt.allocPrint(arena, "{s}@1", .{o.name}) });
 }
 
-fn profileCase(arena: Allocator, profiles: []const Profile, out: *std.Io.Writer, line: []const u8) !void {
+fn profileCase(arena: Allocator, profiles: []const *haus.schema.Schema, out: *std.Io.Writer, line: []const u8) !void {
     var parts = std.mem.splitScalar(u8, line, ' ');
     const type_name = parts.next() orelse "";
     const text = try fuzz_schema.hexDecode(arena, parts.next() orelse "");
-    const p, const def = for (profiles) |*q| {
-        if (q.schema.get(type_name)) |found| break .{ q, found };
-    } else return out.print("err $ - no codecs for {s} in this binding\n", .{type_name});
+    const def = for (profiles) |q| {
+        if (q.get(type_name)) |found| break found;
+    } else return out.print("err $ - no type {s} in the official packages\n", .{type_name});
     var d: haus.Diagnostic = .{};
     const parsed = haus.parseAll(arena, text, .{ .diagnostic = &d }) catch return out.writeAll("err $ - not a single value\n");
     if (parsed.value.len != 1) return out.writeAll("err $ - not a single value\n");
-    const decoded = haus.decoding.decode(arena, def, parsed.value[0], .{ .codecs = &p.codecs, .diagnostic = &d }) catch |e| switch (e) {
+    const decoded = haus.decoding.decode(arena, def, parsed.value[0], .{ .diagnostic = &d }) catch |e| switch (e) {
         error.Haus => return fuzz_schema.errPlace(out, &d),
         else => return e,
     };
-    const encoded = haus.decoding.encode(arena, def, decoded, .{ .codecs = &p.codecs, .diagnostic = &d }) catch |e| switch (e) {
+    const encoded = haus.decoding.encode(arena, def, decoded, .{ .diagnostic = &d }) catch |e| switch (e) {
         // Encoding what was decoded must work (the rules' "Encoding").
         error.Haus => return out.print("crash encoding failed: {s} at {s}\n", .{ d.code.name(), d.path() }),
         else => return e,
@@ -337,9 +322,10 @@ pub fn run(io: std.Io, gpa: Allocator, mode: Mode, path: []const u8) !void {
     const out = &stdout.interface;
     var profile_arena: std.heap.ArenaAllocator = .init(gpa);
     defer profile_arena.deinit();
-    const profiles: []const Profile = if (mode == .rule) &.{
-        try loadProfile(profile_arena.allocator(), io, "money", &haus.codecs.money.iso),
-        try loadProfile(profile_arena.allocator(), io, "geo", &haus.codecs.geo.wgs84),
+    const profiles: []const *haus.schema.Schema = if (mode == .rule) &.{
+        try loadProfile(profile_arena.allocator(), &haus.official.money),
+        try loadProfile(profile_arena.allocator(), &haus.official.geo),
+        try loadProfile(profile_arena.allocator(), &haus.official.uuid),
     } else &.{};
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {

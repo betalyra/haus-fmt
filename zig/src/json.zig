@@ -987,6 +987,11 @@ pub fn toJson(gpa: Allocator, def: *const Def, d: Decoded, options: WriteJsonOpt
     var w: Writer = .{ .arena = arena_state.allocator(), .gpa = gpa, .out = &out, .diag = options.diagnostic };
     // Host values of codecs (§13.4) are written as their codec encodes them.
     const plain = try decode_mod.lower(arena_state.allocator(), d, options.diagnostic);
+    // A value a package's rule rejects is not written (packages.md §6:
+    // `cannot-encode`, at the type's place).
+    if (try decode_mod.reachesRule(arena_state.allocator(), def)) {
+        _ = try decode_mod.encode(arena_state.allocator(), def, plain, .{ .diagnostic = options.diagnostic });
+    }
     try w.write(.{ .e = def.body, .env = null }, plain, &Path.root);
     return out.toOwnedSlice(gpa);
 }
@@ -1018,7 +1023,59 @@ const JsonReader = struct {
         return r.fail(.@"type-mismatch", path, "expected " ++ expected ++ ", found {s}", .{kindName(j)});
     }
 
+    /// Reads `j` as a value of `t0`, then checks the packages' rules of the
+    /// named types `t0` is written with (packages.md §6: a rule is checked
+    /// where a binding decodes haus JSON), from the inside out.
     fn read(r: *JsonReader, t0: Typed, j: Json, path: *const Path) Error!Decoded {
+        const d = try r.readValue(t0, j, path);
+        if (namesRule(t0)) try r.rules(t0, d, path);
+        return d;
+    }
+
+    /// Whether `t` is written with a named type that has a rule (cheap: no
+    /// allocation, the names only).
+    fn namesRule(t0: Typed) bool {
+        var e = t0.e;
+        var steps: usize = 0;
+        while (steps < 1 << 16) : (steps += 1) switch (e.kind) {
+            .paren => |inner| e = inner,
+            .name => |n| switch (n.ref) {
+                .def => |d| {
+                    if (d.prelude != .none) return false;
+                    if (d.rule != null) return true;
+                    e = d.body;
+                },
+                else => return false,
+            },
+            // A parameter's type has its own rules, checked where it is read.
+            else => return false,
+        };
+        return false;
+    }
+
+    /// The rules of the names `t` is written with, the innermost first.
+    noinline fn rules(r: *JsonReader, t: Typed, d: Decoded, path: *const Path) Error!void {
+        const e = t.e.strip();
+        if (e.kind != .name or e.kind.name.ref != .def) return;
+        const def = e.kind.name.ref.def;
+        if (def.prelude != .none) return;
+        try r.rules(.{ .e = def.body, .env = null }, d, path);
+        if (e.kind.name.args.len > 0) return;
+        try r.checkRule(def, d, path);
+    }
+
+    /// The package's rule of `def`, if it has one.
+    noinline fn checkRule(r: *JsonReader, def: *const Def, d: Decoded, path: *const Path) Error!void {
+        const rule = def.rule orelse return;
+        var reason: decode_mod.Reason = .{ .context = rule.context };
+        rule.check(d, &reason) catch {
+            const err = r.fail(.@"rule-rejected", path, "{s} (rule {s}) rejects the value: {s}", .{ rule.type_id, rule.name, reason.message() });
+            if (r.diag) |dg| dg.setRejection(rule.type_id, rule.name);
+            return err;
+        };
+    }
+
+    fn readValue(r: *JsonReader, t0: Typed, j: Json, path: *const Path) Error!Decoded {
         const t = try unfold(r.arena, t0, false);
         switch (t.e.kind) {
             .record => |rec| {
@@ -1204,6 +1261,8 @@ const JsonReader = struct {
                 const entries = try r.recordFields(target.rec, target.env, j.object, path, "_tag");
                 const args = try r.arena.alloc(Decoded, 1);
                 args[0] = .{ .record = entries };
+                // The rules of the names the payload is written with.
+                if (namesRule(.{ .e = case.args[0], .env = case_env })) try r.rules(.{ .e = case.args[0], .env = case_env }, args[0], path);
                 return .{ .variant = .{ .tag = tag, .args = args } };
             },
             .positional => {
@@ -1311,9 +1370,32 @@ pub fn fromJson(arena: Allocator, gpa: Allocator, def: *const Def, text: []const
     const j = try readJson(arena, gpa, text, .{ .strict_controls = false, .max_depth = 4 * options.limits.max_depth + 1 }, options);
     var r: JsonReader = .{ .arena = arena, .diag = options.diagnostic, .options = options };
     const d = try r.read(.{ .e = def.body, .env = null }, j, &Path.root);
+    // The definition's own rule, as where its name is used.
+    if (def.params.len == 0 and !def.stream) try r.checkRule(def, d, &Path.root);
     // The limits apply to the value the result encodes to (§16 "Limits").
     try checkDepth(try decode_mod.toValueRevealed(arena, d, options.diagnostic), options.limits, options.diagnostic);
     return d;
+}
+
+test "packages' rules are checked reading and writing schema-based JSON" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s = try schema_mod.load(a, "type Money = closed < Money Decimal Currency >\ntype Currency = < >\ntype T = { m: Money, c: Currency }", .{ .module = "@haus-fmt/money@1" });
+    var d: Diagnostic = .{};
+    const t = s.get("T").?;
+    const ok = try decode_mod.decodeText(a, a, t, "{ m: Money(1.5, EUR), c: CHF }", .{ .diagnostic = &d });
+    const text = try toJson(a, t, ok, .{ .diagnostic = &d });
+    _ = try fromJson(a, a, t, text, .{ .diagnostic = &d });
+    try std.testing.expectError(error.Haus, fromJson(a, a, t, try std.mem.replaceOwned(u8, a, text, "CHF", "Chf"), .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"rule-rejected", d.code);
+    try std.testing.expectEqualStrings("$.c", d.path());
+    try std.testing.expectEqualStrings("iso", d.ruleName());
+    try std.testing.expectError(error.Haus, fromJson(a, a, s.get("Currency").?, "{\"_tag\": \"Chf\"}", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"rule-rejected", d.code);
+    const bad: Decoded = .{ .record = &.{ .{ .key = "m", .value = ok.get("m").? }, .{ .key = "c", .value = .{ .unknown = .{ .tag = "Chf" } } } } };
+    try std.testing.expectError(error.Haus, toJson(a, t, bad, .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"cannot-encode", d.code);
 }
 
 test "base64 is canonical" {

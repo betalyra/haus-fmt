@@ -1,6 +1,6 @@
-//! Codecs this binding ships (spec §13.4): std/time types as Zig values,
-//! and the rules of the official profiles, `@haus-fmt/money/iso` and
-//! `@haus-fmt/geo/wgs84` (spec §13.3, "Profiles").
+//! Codecs this binding ships (spec §13.4): std/time types as Zig values.
+//! (The official packages' rules are no codecs: they are built in and on
+//! by default, `rules.zig`.)
 //!
 //! None of them is on by default: without a codec a std/time value decodes
 //! to its checked text (`Decoded.time`), which keeps the value. An
@@ -8,7 +8,6 @@
 //!
 //!     var codecs = try haus.decoding.Codecs.init(gpa, &.{
 //!         haus.codecs.time.date.erased(),
-//!         &haus.codecs.money.iso_money,
 //!     });
 //!     defer codecs.deinit(gpa);
 //!     const d = try haus.decoding.decode(arena, def, value, .{ .codecs = &codecs });
@@ -415,92 +414,6 @@ pub const time = struct {
     pub const all = [_]*const AnyCodec{ date.erased(), year_month.erased(), time_of_day.erased(), date_time.erased(), instant.erased() };
 };
 
-// ── @haus-fmt/money/iso ──────────────────────────────────────
-
-/// The profile `@haus-fmt/money/iso` (extensions/money/rules/iso.md):
-/// a currency is three letters A–Z with no payload, and a `Money` is
-/// accepted when its currency is. The host types stay the default ones.
-pub const money = struct {
-    pub const money_id = "@haus-fmt/money@1#Money";
-    pub const currency_id = "@haus-fmt/money@1#Currency";
-
-    /// The rule for a `Currency`, as the schema decoded it (an unknown tag
-    /// of `< >`). For a host value of an application's Currency codec, the
-    /// value that codec was given (spec §13.4: a looser codec doesn't make
-    /// `Bitcoin` pass).
-    pub fn acceptsCurrency(d: Decoded, reason: *Reason) error{Rejected}!void {
-        const tag, const args = switch (d.schemaValue()) {
-            .unknown => |u| .{ u.tag, u.args.len },
-            .variant => |t| .{ t.tag, t.args.len },
-            // A host value made in code: no schema value to check.
-            else => return,
-        };
-        if (args != 0) return reason.rejectRule(currency_id, "iso", "{s} has a payload: a currency is a bare tag", .{tag});
-        if (tag.len != 3) return reason.rejectRule(currency_id, "iso", "{s} is not a currency: three letters A–Z (ISO 4217)", .{tag});
-        for (tag) |c| if (c < 'A' or c > 'Z') return reason.rejectRule(currency_id, "iso", "{s} is not a currency: three letters A–Z (ISO 4217)", .{tag});
-    }
-
-    /// The rule for a `Money`: its currency is accepted.
-    pub fn acceptsMoney(d: Decoded, reason: *Reason) error{Rejected}!void {
-        const m = d.schemaValue();
-        if (m != .variant) return;
-        return acceptsCurrency(m.variant.args[1], reason);
-    }
-
-    pub const iso_money: AnyCodec = decoding.rule(money_id, acceptsMoney);
-    pub const iso_currency: AnyCodec = decoding.rule(currency_id, acceptsCurrency);
-    /// Both codecs of the profile.
-    pub const iso = [_]*const AnyCodec{ &iso_money, &iso_currency };
-};
-
-// ── @haus-fmt/geo/wgs84 ──────────────────────────────────────
-
-/// The profile `@haus-fmt/geo/wgs84` (extensions/geo/rules/wgs84.md):
-/// latitudes in −90…90 and longitudes in −180…180 (no NaN or infinity),
-/// and a box's south-west corner not north of its north-east one. The
-/// host types stay the default ones (two `f64`).
-pub const geo = struct {
-    pub const lat_lng_id = "@haus-fmt/geo@1#LatLng";
-    pub const bbox_id = "@haus-fmt/geo@1#BBox";
-
-    pub const Point = struct { lat: f64, lng: f64 };
-
-    /// The latitude and longitude of a decoded `LatLng`.
-    /// What the schema decoded counts (`Decoded.schemaValue`), also for a
-    /// host value of an application's own codec.
-    pub fn point(d0: Decoded) ?Point {
-        const d = d0.schemaValue();
-        if (d != .variant or d.variant.args.len != 2) return null;
-        const lat = d.variant.args[0].schemaValue();
-        const lng = d.variant.args[1].schemaValue();
-        if (lat != .float64 or lng != .float64) return null;
-        return .{ .lat = lat.float64, .lng = lng.float64 };
-    }
-
-    pub fn acceptsLatLng(d: Decoded, reason: *Reason) error{Rejected}!void {
-        const p = point(d) orelse return;
-        if (!(p.lat >= -90 and p.lat <= 90)) return reason.rejectRule(lat_lng_id, "wgs84", "the latitude {d} is outside −90…90", .{p.lat});
-        if (!(p.lng >= -180 and p.lng <= 180)) return reason.rejectRule(lat_lng_id, "wgs84", "the longitude {d} is outside −180…180", .{p.lng});
-    }
-
-    pub fn acceptsBBox(d0: Decoded, reason: *Reason) error{Rejected}!void {
-        const d = d0.schemaValue();
-        if (d != .variant or d.variant.args.len != 2) return;
-        const sw = d.variant.args[0];
-        const ne = d.variant.args[1];
-        try acceptsLatLng(sw, reason);
-        try acceptsLatLng(ne, reason);
-        const a = point(sw) orelse return;
-        const b = point(ne) orelse return;
-        if (a.lat > b.lat) return reason.rejectRule(bbox_id, "wgs84", "the south-west corner ({d}) is north of the north-east one ({d})", .{ a.lat, b.lat });
-    }
-
-    pub const wgs84_lat_lng: AnyCodec = decoding.rule(lat_lng_id, acceptsLatLng);
-    pub const wgs84_bbox: AnyCodec = decoding.rule(bbox_id, acceptsBBox);
-    /// Both codecs of the profile.
-    pub const wgs84 = [_]*const AnyCodec{ &wgs84_lat_lng, &wgs84_bbox };
-};
-
 // ── tests: the codec contract (spec §13.4) ───────────────────
 
 const testing = std.testing;
@@ -626,15 +539,18 @@ test "a codec that rejects what its host type can't hold" {
     try testing.expectEqual(errors.Code.@"invalid-time", diag.code);
 }
 
-/// A Currency as a Zig enum: an application's own codec for a package's type.
+const money_rules = @import("rules.zig").money;
+const geo_rules = @import("rules.zig").geo;
+
+/// A Currency as a Zig enum: an application's own codec for a package's
+/// type. The rule iso has run before it.
 const Iso = enum { EUR, USD, CHF };
-const currency_enum = Codec(Iso).init(money.currency_id, struct {
-    fn dec(_: Allocator, d: Decoded, reason: *Reason) CodecError!Iso {
-        try money.acceptsCurrency(d, reason);
-        return std.meta.stringToEnum(Iso, d.unknown.tag) orelse reason.reject("{s} is not a currency this shop takes", .{d.unknown.tag});
+const currency_enum = Codec(Iso).init(money_rules.currency_id, struct {
+    fn dec(_: Allocator, d: Decoded, reason: *Reason) !Iso {
+        return std.meta.stringToEnum(Iso, d.unknown.tag) orelse reason.fail(error.NotTaken, "{s} is not a currency this shop takes", .{d.unknown.tag});
     }
 }.dec, struct {
-    fn enc(_: Allocator, x: Iso, _: *Reason) CodecError!Decoded {
+    fn enc(_: Allocator, x: Iso, _: *Reason) !Decoded {
         return .{ .unknown = .{ .tag = @tagName(x) } };
     }
 }.enc);
@@ -644,38 +560,42 @@ const money_schema =
     \\type Currency = < >
 ;
 
-test "codecs run from the inside out, the first rejection at its own place" {
+test "codecs run from the inside out, the first rejection at its own place, with its cause" {
     var f = try Fixture.init(money_schema, "@haus-fmt/money@1");
     defer f.deinit();
-    var cs = try decoding.Codecs.init(testing.allocator, &.{ currency_enum.erased(), &money.iso_money });
+    var cs = try decoding.Codecs.init(testing.allocator, &.{currency_enum.erased()});
     defer cs.deinit(testing.allocator);
     var diag: errors.Diagnostic = .{};
     const d = try f.decode("Money", "Money(19.90, CHF)", &cs, &diag);
-    // The Money rule ran; the Money value holds the Currency's host value.
+    // The Money value holds the Currency's host value.
     try testing.expectEqual(Iso.CHF, currency_enum.get(d.variant.args[1]).?);
     try testing.expectEqualStrings("Money(19.90,CHF)", try f.encode("Money", d, &cs, &diag));
-    // The inner codec rejects first, at its place.
+    // The inner codec rejects first, at its place, with its own error.
     try testing.expectError(error.Haus, f.decode("Money", "Money(1, GBP)", &cs, &diag));
     try testing.expectEqual(errors.Code.@"codec-rejected", diag.code);
     try testing.expectEqualStrings("$[1]", diag.path());
-    try testing.expect(std.mem.startsWith(u8, diag.message(), "@haus-fmt/money@1#Currency rejects the value"));
-    // The same file read as another package: its ids differ, no codec applies.
+    try testing.expect(std.mem.startsWith(u8, diag.message(), "@haus-fmt/money@1#Currency rejects the value: GBP is not"));
+    try testing.expectEqual(@as(?anyerror, error.NotTaken), diag.cause);
+    // The rule runs before the codec: `rule-rejected`, never `codec-rejected`.
+    try testing.expectError(error.Haus, f.decode("Money", "Money(1, Gbp)", &cs, &diag));
+    try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
+    try testing.expectEqual(@as(?anyerror, null), diag.cause);
+    // The same file read as another package: its ids differ, no codec or rule applies.
     var other = try Fixture.init(money_schema, "@acme/money@1");
     defer other.deinit();
-    _ = try other.decode("Money", "Money(1, GBP)", &cs, &diag);
+    _ = try other.decode("Money", "Money(1, Gbp)", &cs, &diag);
 }
 
 test "a rule is checked when encoding too" {
     var f = try Fixture.init(money_schema, "@haus-fmt/money@1");
     defer f.deinit();
-    var cs = try decoding.Codecs.init(testing.allocator, &money.iso);
-    defer cs.deinit(testing.allocator);
     var diag: errors.Diagnostic = .{};
-    const d = try f.decode("Money", "Money(19.90, EUR)", &cs, &diag);
-    try testing.expectEqualStrings("Money(19.90,EUR)", try f.encode("Money", d, &cs, &diag));
+    const d = try f.decode("Money", "Money(19.90, EUR)", null, &diag);
+    try testing.expectEqualStrings("Money(19.90,EUR)", try f.encode("Money", d, null, &diag));
     const bad: Decoded = .{ .variant = .{ .tag = "Money", .args = &.{ .{ .decimal = "1" }, .{ .unknown = .{ .tag = "Eur" } } } } };
-    try testing.expectError(error.Haus, f.encode("Money", bad, &cs, &diag));
+    try testing.expectError(error.Haus, f.encode("Money", bad, null, &diag));
     try testing.expectEqual(errors.Code.@"cannot-encode", diag.code);
+    try testing.expectEqualStrings("$[1]", diag.path());
     // A host value whose codec rejects it is not written either.
     const a = f.arena_state.allocator();
     var date_f = try Fixture.init("import std/time (Date)\ntype T = Array Date", "local");
@@ -693,67 +613,89 @@ test "codecs on record payloads, inside secrets, and one per id" {
         \\type LatLng = closed < LatLng Float64 Float64 >
     , "@haus-fmt/geo@1");
     defer f.deinit();
-    const base_codec = Codec(geo.Point).init("@haus-fmt/geo@1#Base", struct {
-        fn dec(_: Allocator, d: Decoded, _: *Reason) CodecError!geo.Point {
+    const base_codec = Codec(geo_rules.Point).init("@haus-fmt/geo@1#Base", struct {
+        fn dec(_: Allocator, d: Decoded, _: *Reason) !geo_rules.Point {
             return .{ .lat = d.get("lat").?.float64, .lng = d.get("lng").?.float64 };
         }
     }.dec, struct {
-        fn enc(arena: Allocator, p: geo.Point, _: *Reason) CodecError!Decoded {
+        fn enc(arena: Allocator, p: geo_rules.Point, _: *Reason) !Decoded {
             const e = try arena.dupe(Decoded.Entry, &.{ .{ .key = "lat", .value = .{ .float64 = p.lat } }, .{ .key = "lng", .value = .{ .float64 = p.lng } } });
             return .{ .record = e };
         }
     }.enc);
-    var cs = try decoding.Codecs.init(testing.allocator, &.{ base_codec.erased(), &geo.wgs84_lat_lng });
+    var cs = try decoding.Codecs.init(testing.allocator, &.{base_codec.erased()});
     defer cs.deinit(testing.allocator);
     var diag: errors.Diagnostic = .{};
     const d = try f.decode("Shape", "At { lat: 1.5, lng: 2 }", &cs, &diag);
-    try testing.expectEqual(geo.Point{ .lat = 1.5, .lng = 2 }, base_codec.get(d.variant.args[0]).?);
+    try testing.expectEqual(geo_rules.Point{ .lat = 1.5, .lng = 2 }, base_codec.get(d.variant.args[0]).?);
     try testing.expectEqualStrings("At{lat:1.5,lng:2}", try f.encode("Shape", d, &cs, &diag));
-    // An error inside a Secret is at the secret (§15).
+    // An error inside a Secret is at the secret (§15): the rule wgs84 of LatLng.
     try testing.expectError(error.Haus, f.decode("Shape", "Hidden(LatLng(91, 0))", &cs, &diag));
     try testing.expectEqual(errors.Code.@"invalid-secret", diag.code);
     try testing.expectEqualStrings("$[0]", diag.path());
-    try testing.expectError(error.DuplicateCodec, decoding.Codecs.init(testing.allocator, &.{ &geo.wgs84_lat_lng, &geo.wgs84_lat_lng }));
+    try testing.expectError(error.DuplicateCodec, decoding.Codecs.init(testing.allocator, &.{ base_codec.erased(), base_codec.erased() }));
+    // A rule of the payload's type checks the payload, at the variant's place.
+    const north = struct {
+        fn check(x: Decoded, reason: *Reason) error{Rejected}!void {
+            if (x.get("lat").?.float64 > 90) return reason.reject("too far north", .{});
+        }
+    };
+    const rule: @import("rules.zig").Rule = .{ .type_id = "@haus-fmt/geo@1#Base", .name = "north", .check = north.check };
+    f.s.get("Base").?.rule = &rule;
+    try testing.expectError(error.Haus, f.decode("Shape", "At { lat: 91, lng: 2 }", &cs, &diag));
+    try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
+    try testing.expectEqualStrings("$", diag.path());
+    try testing.expectEqualStrings("north", diag.ruleName());
+    try testing.expectError(error.Haus, f.decode("Shape", "At { lat: 91, lng: 2 }", null, &diag));
+    try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
 }
 
-/// A Currency codec looser than the profile: any tag, as its name.
-const any_currency = Codec([]const u8).init(money.currency_id, struct {
-    fn dec(_: Allocator, d: Decoded, _: *Reason) CodecError![]const u8 {
+/// A Currency codec looser than the rule: any tag, as its name.
+const any_currency = Codec([]const u8).init(money_rules.currency_id, struct {
+    fn dec(_: Allocator, d: Decoded, _: *Reason) ![]const u8 {
         return d.unknown.tag;
     }
 }.dec, struct {
-    fn enc(_: Allocator, x: []const u8, _: *Reason) CodecError!Decoded {
+    fn enc(_: Allocator, x: []const u8, _: *Reason) !Decoded {
         return .{ .unknown = .{ .tag = x } };
     }
 }.enc);
 
-test "a profile's rule is checked on what the schema decoded, whatever the inner codec" {
+test "a package's rule is checked on what the schema decoded, before any codec" {
     var f = try Fixture.init(money_schema, "@haus-fmt/money@1");
     defer f.deinit();
-    var cs = try decoding.Codecs.init(testing.allocator, &.{ any_currency.erased(), &money.iso_money });
+    var cs = try decoding.Codecs.init(testing.allocator, &.{any_currency.erased()});
     defer cs.deinit(testing.allocator);
     var diag: errors.Diagnostic = .{};
-    // The looser codec takes Bitcoin as a Currency of its own …
-    const btc = try f.decode("Currency", "Bitcoin", &cs, &diag);
-    try testing.expectEqualStrings("Bitcoin", any_currency.get(btc).?);
-    // … but Money's rule still rejects it, at the Money: the rule iso of
-    // Currency, rule-rejected (packages.md §6).
+    // The looser codec can't take Bitcoin: the rule iso of Currency runs
+    // first, at the currency's place (packages.md §6).
+    try testing.expectError(error.Haus, f.decode("Currency", "Bitcoin", &cs, &diag));
+    try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
     try testing.expectError(error.Haus, f.decode("Money", "Money(19.90, Bitcoin)", &cs, &diag));
     try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
-    try testing.expectEqualStrings("$", diag.path());
-    try testing.expectEqualStrings(money.currency_id, diag.typeId());
+    try testing.expectEqualStrings("$[1]", diag.path());
+    try testing.expectEqualStrings(money_rules.currency_id, diag.typeId());
     try testing.expectEqualStrings("iso", diag.ruleName());
     try testing.expect(std.mem.startsWith(u8, diag.message(), "@haus-fmt/money@1#Currency (rule iso) rejects the value"));
     const ok = try f.decode("Money", "Money(19.90, BTC)", &cs, &diag);
     try testing.expectEqualStrings("BTC", any_currency.get(ok.variant.args[1]).?);
     // The schema value is kept beside the host value.
     try testing.expectEqualStrings("BTC", ok.variant.args[1].schemaValue().unknown.tag);
-    // Encoding: the rule runs on the value written, `cannot-encode` at the Money.
+    // Encoding: the rule runs on the value written, `cannot-encode` at the currency.
     const a = f.arena_state.allocator();
     const bad: Decoded = .{ .variant = .{ .tag = "Money", .args = &.{ .{ .decimal = "1" }, try any_currency.wrap(a, "Bitcoin") } } };
     try testing.expectError(error.Haus, f.encode("Money", bad, &cs, &diag));
     try testing.expectEqual(errors.Code.@"cannot-encode", diag.code);
-    try testing.expectEqualStrings("$", diag.path());
+    try testing.expectEqualStrings("$[1]", diag.path());
+    // In the check-only mode too, with the same error at the same place.
+    const a2 = f.arena_state.allocator();
+    const issues = try decoding.checkWith(testing.allocator, a2, f.s.get("Money").?, "Money(19.90, Bitcoin)", .{ .codecs = &cs });
+    // The hint `unlisted-tag` (Currency is open), then the error.
+    try testing.expectEqual(2, issues.len);
+    try testing.expectEqual(errors.Code.@"unlisted-tag", issues[0].code);
+    try testing.expectEqual(errors.Code.@"rule-rejected", issues[1].code);
+    try testing.expectEqualStrings("$[1]", issues[1].path);
+    try testing.expectEqualStrings("iso", issues[1].rule);
 }
 
 test "a codec for any named type: the prelude's, inside a package's type, and the decoded type itself" {
@@ -761,20 +703,21 @@ test "a codec for any named type: the prelude's, inside a package's type, and th
     defer f.deinit();
     // Decimal amounts in cents (two decimals at most).
     const cents = Codec(i64).init("prelude#Decimal", struct {
-        fn dec(_: Allocator, d: Decoded, reason: *Reason) CodecError!i64 {
+        fn dec(_: Allocator, d: Decoded, reason: *Reason) !i64 {
             const x = std.fmt.parseFloat(f64, d.decimal) catch return reason.reject("not a number", .{});
             const c = @round(x * 100);
-            if (@abs(c - x * 100) > 1e-6 or @abs(c) > 1e15) return reason.reject("not a whole number of cents", .{});
+            // Without a reason, the message is the error's name.
+            if (@abs(c - x * 100) > 1e-6 or @abs(c) > 1e15) return error.NotWholeCents;
             return @intFromFloat(c);
         }
     }.dec, struct {
-        fn enc(arena: Allocator, x: i64, _: *Reason) CodecError!Decoded {
+        fn enc(arena: Allocator, x: i64, _: *Reason) !Decoded {
             const sign: []const u8 = if (x < 0) "-" else "";
             const m: u64 = @abs(x);
             return .{ .decimal = try std.fmt.allocPrint(arena, "{s}{d}.{d:0>2}", .{ sign, m / 100, m % 100 }) };
         }
     }.enc);
-    var cs = try decoding.Codecs.init(testing.allocator, &.{ cents.erased(), &money.iso_currency });
+    var cs = try decoding.Codecs.init(testing.allocator, &.{cents.erased()});
     defer cs.deinit(testing.allocator);
     var diag: errors.Diagnostic = .{};
     const d = try f.decode("Money", "Money(19.9, EUR)", &cs, &diag);
@@ -783,7 +726,9 @@ test "a codec for any named type: the prelude's, inside a package's type, and th
     try testing.expectError(error.Haus, f.decode("Money", "Money(1.005, EUR)", &cs, &diag));
     try testing.expectEqual(errors.Code.@"codec-rejected", diag.code);
     try testing.expectEqualStrings("$[0]", diag.path());
-    // Decoding a value as a Currency runs the Currency codec, the rule iso.
+    try testing.expectEqualStrings("prelude#Decimal rejects the value: NotWholeCents", diag.message());
+    try testing.expectEqual(@as(?anyerror, error.NotWholeCents), diag.cause);
+    // Decoding a value as a Currency runs the Currency's rule, iso.
     try testing.expectError(error.Haus, f.decode("Currency", "Eur", &cs, &diag));
     try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
     try testing.expectEqualStrings("$", diag.path());
@@ -792,10 +737,11 @@ test "a codec for any named type: the prelude's, inside a package's type, and th
 test "a codec's rejection inside a Secret is invalid-secret, when encoding too" {
     var f = try Fixture.init("type T = { k: Secret Money }\ntype Money = closed < Money Decimal Currency >\ntype Currency = < >", "@haus-fmt/money@1");
     defer f.deinit();
-    var cs = try decoding.Codecs.init(testing.allocator, &.{ currency_enum.erased(), &money.iso_money });
+    var cs = try decoding.Codecs.init(testing.allocator, &.{currency_enum.erased()});
     defer cs.deinit(testing.allocator);
     var diag: errors.Diagnostic = .{};
     try testing.expectError(error.Haus, f.decode("T", "{ k: Money(1, GBP) }", &cs, &diag));
+    try testing.expectEqual(@as(?anyerror, null), diag.cause);
     try testing.expectEqual(errors.Code.@"invalid-secret", diag.code);
     try testing.expectEqualStrings("$.k", diag.path());
     try testing.expect(std.mem.indexOf(u8, diag.message(), "GBP") == null);

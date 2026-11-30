@@ -1092,11 +1092,26 @@ fn runCase(arena: Allocator, case_dir: []const u8, case: Value, as_trees: bool) 
     options.trees = trees.items;
     options.folders = folders.items;
     if (get(case, "rootDir")) |r| options.root = try std.fmt.allocPrint(arena, "{s}/{s}", .{ case_dir, r.string });
+    // The program's opt-outs and rules (packages/rules.haus): a rule that
+    // accepts every value, for each type id of `withRule`.
+    var shape_only: std.ArrayList([]const u8) = .empty;
+    if (get(case, "shapeOnly")) |ns| for (ns.array) |n| try shape_only.append(arena, n.string);
+    options.shape_only = shape_only.items;
+    var with_rule: std.ArrayList(*const haus.Rule) = .empty;
+    if (get(case, "withRule")) |ids| for (ids.array) |id| {
+        const r = try arena.create(haus.Rule);
+        r.* = .{ .type_id = id.string, .name = "", .check = acceptEvery };
+        try with_rule.append(arena, r);
+    };
+    options.rules = with_rule.items;
     var d: haus.Diagnostic = .{};
     options.diagnostic = &d;
+    var conf: haus.Configuration = .{};
+    options.configuration = &conf;
     const root = try std.fmt.allocPrint(arena, "{s}/{s}", .{ case_dir, get(case, "root").?.string });
     const expect = get(case, "expect").?.variant;
     const got = haus.packages.build(gpa, io, root, options);
+    if (got) |_| {} else |e| if (e == error.Configuration) return try std.fmt.allocPrint(arena, "a configuration error: {s}", .{conf.message()});
     if (std.mem.eql(u8, expect.tag, "Ok")) {
         const b = got catch return try std.fmt.allocPrint(arena, "rejected: {f}", .{d});
         defer b.deinit();
@@ -1123,8 +1138,22 @@ fn runCase(arena: Allocator, case_dir: []const u8, case: Value, as_trees: bool) 
     if (get(expect.args[0], "hides")) |hs| for (hs.array) |h| {
         if (std.mem.indexOf(u8, message, h.string) != null) return try std.fmt.allocPrint(arena, "{f}: shows {s}", .{ d, h.string });
     };
+    // `missing` (missing-rule), compared in order.
+    if (get(expect.args[0], "missing")) |ms| {
+        var it = d.missing();
+        for (ms.array) |m| {
+            const want_type = get(m.variant.args[0], "type").?.string;
+            const want_rule = get(m.variant.args[0], "rule").?.string;
+            const have = it.next() orelse return try std.fmt.allocPrint(arena, "{f}: missing has no {s} {s}", .{ d, want_type, want_rule });
+            if (!std.mem.eql(u8, have.type, want_type) or !std.mem.eql(u8, have.rule, want_rule)) return try std.fmt.allocPrint(arena, "{f}: missing has {s} {s}, want {s} {s}", .{ d, have.type, have.rule, want_type, want_rule });
+        }
+        if (it.next()) |extra| return try std.fmt.allocPrint(arena, "{f}: missing has {s} too", .{ d, extra.type });
+    }
     return null;
 }
+
+/// The rule the runner supplies for `withRule`: it accepts every value.
+fn acceptEvery(_: haus.Decoded, _: *haus.decoding.Reason) error{Rejected}!void {}
 
 /// What `runCase` gives for a case that doesn't apply.
 const skipped: []const u8 = "(skipped)";
@@ -1179,19 +1208,24 @@ fn hasEntry(case: Value, tag: []const u8) bool {
 }
 
 fn packagesSuite() !void {
+    try packageFile("packages/cases.haus", "haus-zig-packages");
+    try packageFile("packages/rules.haus", "haus-zig-rules");
+}
+
+fn packageFile(comptime file: []const u8, comptime dir_name: []const u8) !void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var tally = Tally{ .name = "packages/cases.haus" };
-    var as_trees = Tally{ .name = "packages/cases.haus, packages given as file trees" };
+    var tally = Tally{ .name = file };
+    var as_trees = Tally{ .name = file ++ ", packages given as file trees" };
     var other_ecosystem: usize = 0;
     var other_os: usize = 0;
     var as_root: usize = 0;
     // A fresh directory for the trees (left in place: nothing is deleted).
     const tmp = environ.get("TMPDIR") orelse environ.get("TEMP") orelse environ.get("TMP") orelse "/tmp";
     const now = std.Io.Clock.real.now(io).nanoseconds;
-    const base = try std.fmt.allocPrint(arena, "{s}/haus-zig-packages-{d}", .{ std.mem.trimEnd(u8, tmp, "/\\"), now });
-    const cases = try readCases(arena, "packages/cases.haus");
+    const base = try std.fmt.allocPrint(arena, "{s}/" ++ dir_name ++ "-{d}", .{ std.mem.trimEnd(u8, tmp, "/\\"), now });
+    const cases = try readCases(arena, file);
     for (cases, 0..) |case, i| {
         const fields = case.variant.args[0];
         const name = get(fields, "name").?.string;

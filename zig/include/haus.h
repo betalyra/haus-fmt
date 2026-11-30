@@ -29,8 +29,9 @@
  * Statuses
  *   Every function that can fail returns a status. On HAUS_ERROR and
  *   HAUS_SCHEMA_ERROR the haus_error (which may be NULL) has the code of
- *   spec §17, the position and a message; out parameters are left as they
- *   were.
+ *   spec §17, the position and a message (and type_id, rule and missing
+ *   where they apply); on HAUS_CONFIGURATION_ERROR a message only; out
+ *   parameters are left as they were.
  */
 #ifndef HAUS_H
 #define HAUS_H
@@ -49,6 +50,8 @@ extern "C" {
 #define HAUS_INVALID_ARGUMENT 3 /* a NULL pointer, a negative indent or width, an unknown layout,
                                    a type that doesn't fit the call, an index past the end */
 #define HAUS_SCHEMA_ERROR 4     /* a mistake in a schema file or a build (spec §13.3, §14): see haus_error */
+#define HAUS_CONFIGURATION_ERROR 5 /* a mistake of the program's configuration (packages.md §7):
+                                      no code; a message in haus_error */
 
 /* Layouts (spec §11). */
 #define HAUS_PRETTY 0
@@ -75,7 +78,17 @@ typedef struct haus_error {
     char message[192];  /* for people, NUL-terminated */
     char path[256];     /* the place in a value (spec §15: "$.items[2].price"),
                            for an error of a decoder, encoder or JSON reader; else empty */
+    char type_id[256];  /* "codec-rejected", "rule-rejected": the type's id; else empty */
+    char rule[64];      /* "rule-rejected": the package rule's name ("iso"); else empty */
+    char missing[1024]; /* "missing-rule": "TYPE RULE\n" for each type id whose package
+                           rule the program lacks, sorted by type id (whole lines that
+                           fit); else empty */
 } haus_error;
+
+/* The JSON form of an error (spec §17): code, message, line and column, path,
+ * type, rule, missing where they apply, and docs. HAUS_INVALID_ARGUMENT for
+ * an error without a code. Free *out with haus_free. */
+int haus_error_json(const haus_error *err, char **out, size_t *out_len);
 
 typedef struct haus_doc haus_doc;         /* values and their memory */
 typedef struct haus_value haus_value;     /* a value, borrowed from its doc */
@@ -162,8 +175,13 @@ int haus_number_double(const haus_value *v, double *out, haus_error *err);
 /* ── building values (spec §11, "Values built in code") ──── */
 
 /* Each puts a new value into doc and sets *out to it. Builders check that the
- * value is a haus value; of the limits, only the number builder checks its own
- * (the writers check the others). */
+ * value is a haus value and the default limits of spec §7, when it is built:
+ * a string, byte string, key or tag longer than the string limit
+ * ("string-too-long", "key-too-long", "tag-too-long"), a number past the
+ * number limits, a container nested deeper than 256 levels ("nesting-too-deep";
+ * Tag { … } is one level with its record) or written as more than 64 Mi values
+ * ("too-many-nodes": parts shared in several places count each time). So the
+ * writers, the canonical form and the hash never fail on a value built here. */
 
 /* A number from a literal in any spelling ("0xFF", "1E+05", "1_000"),
  * normalized as the parser does; one that isn't a literal is "invalid-number".
@@ -191,8 +209,10 @@ int haus_new_variant(haus_doc *doc, const char *tag, size_t tag_len, const haus_
 
 /* ── writing and comparing values ────────────────────────── */
 
-/* One value in a layout (spec §11), without a line break after it. The
- * writers check the limits of spec §7 ("nesting-too-deep", "number-too-long", …). */
+/* One value in a layout (spec §11), without a line break after it. A value
+ * built or parsed with the default limits is always written; a value parsed
+ * with larger ones is checked against the default limits of spec §7
+ * ("nesting-too-deep", "number-too-long", …). */
 int haus_stringify(const haus_value *v, int layout, int indent, int width, char **out, size_t *out_len, haus_error *err);
 /* The top-level values of a doc as a file (spec §6, §11); with HAUS_STREAM
  * or'ed into layout, as a stream: a comma after every value, a single one too. */
@@ -219,7 +239,8 @@ int haus_to_haus_json(const haus_value *v, char **out, size_t *out_len, haus_err
 int haus_schema_load(const char *text, size_t len, haus_schema **out, haus_error *err);
 
 /* A package given as files in memory (spec §13.3, a file tree): its
- * package.haus and schema.haus, and maybe a package.json. Copied by the build. */
+ * package.haus and schema.haus, maybe a package.json, and its rules'
+ * documents as "rules/NAME.md". Copied by the build. */
 typedef struct haus_package_file {
     const char *name;       /* "package.haus", NUL-terminated */
     const uint8_t *bytes;
@@ -232,18 +253,48 @@ typedef struct haus_package_tree {
     size_t files_len;
 } haus_package_tree;
 
+/* A package given as a value (packages.md §3): a manifest's text and a
+ * schema's text, from anywhere. No files: no rules documents, no
+ * package.json. Copied by the build. */
+typedef struct haus_package_value {
+    const char *manifest; size_t manifest_len;
+    const char *schema; size_t schema_len;
+} haus_package_value;
+
+/* A package's rule the program supplies (packages.md §7, "withRule"), for a
+ * type whose package's rules field gives it a rule. check is called with ctx
+ * and the value the type's schema decoded, as haus_decode gives it (borrowed
+ * for the call); it returns 0 to accept the value, anything else to reject
+ * it ("rule-rejected"), with a reason for people written into reason (UTF-8,
+ * NUL-terminated, at most reason_cap bytes). */
+typedef struct haus_rule {
+    const char *type_id;    /* "@acme/ids@1#Id" */
+    const char *name;       /* the rule's name, or NULL: the one the rules field gives */
+    int (*check)(void *ctx, const haus_value *value, char *reason, size_t reason_cap);
+    void *ctx;              /* must outlive the schema */
+} haus_rule;
+
 typedef struct haus_build_options {
     const char *const *packages; size_t packages_len; /* package directories */
     const char *const *folders; size_t folders_len;   /* folders of package directories */
     const haus_package_tree *trees; size_t trees_len;
     const char *root;           /* the build's root; NULL: the entry file's directory */
     int skip_version_check;     /* 0: check a manifest's version against its package.json */
+    const haus_package_value *values; size_t values_len;  /* packages given as values */
+    const char *const *shape_only; size_t shape_only_len; /* package names taken shape-only */
+    const haus_rule *rules; size_t rules_len;              /* rules the program supplies */
 } haus_build_options;
 
 /* Builds the schema of the schema file at the path entry, with what it
- * imports (spec §13.3). options may be NULL. This binding never looks in
- * node_modules: packages are the ones given. Types of a package have the
- * ids "@org/name@N#Name"; those of other files "./path/from/root.schema.haus#Name". */
+ * imports (spec §13.3, packages.md). options may be NULL. This binding
+ * never looks in node_modules: packages are the ones given, and the
+ * official packages (@haus-fmt/money, @haus-fmt/geo, @haus-fmt/uuid) are
+ * built in, with their rules. Every package's rules are checked when
+ * decoding, encoding and checking with the schema's types ("rule-rejected");
+ * a reached type with a rule the program has no implementation of fails the
+ * build ("missing-rule", see haus_error.missing), unless its package is
+ * taken shape-only. Types of a package have the ids "@org/name@N#Name";
+ * those of other files "./path/from/root.schema.haus#Name". */
 int haus_schema_build(const char *entry, const haus_build_options *options, haus_schema **out, haus_error *err);
 void haus_schema_free(haus_schema *schema);
 
@@ -296,6 +347,8 @@ typedef struct haus_issue {
     const char *path; size_t path_len;
     const char *message; size_t message_len;  /* empty for a hint */
     uint32_t line, column;  /* for an error in the text; else 0 */
+    const char *type_id; size_t type_len; /* "codec-rejected", "rule-rejected": the type's id */
+    const char *rule; size_t rule_len;    /* "rule-rejected": the rule's name */
 } haus_issue;
 
 size_t haus_issues_count(const haus_issues *issues);

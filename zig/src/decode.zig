@@ -21,6 +21,7 @@ const time = @import("time.zig");
 const canonical = @import("canonical.zig");
 const number = @import("number.zig");
 const StreamReader = @import("stream.zig").StreamReader;
+const rules_mod = @import("rules.zig");
 
 /// A decoded value: what a type accepts, as this binding keeps it. Every
 /// result encodes back to a value the type accepts (`encode`); the only
@@ -104,7 +105,7 @@ pub const Decoded = union(enum) {
     }
 
     /// `d` with every host value inside replaced by what the schema decoded
-    /// (`schemaValue`), at every level: the value a profile rule checks.
+    /// (`schemaValue`), at every level: the value a package's rule checks.
     /// Host values made in code are kept.
     pub fn schemaView(d: Decoded, arena: Allocator) Allocator.Error!Decoded {
         return switch (d) {
@@ -199,33 +200,37 @@ pub const Decoded = union(enum) {
 
 // ── codecs (spec §13.4) ──────────────────────────────────────
 
-/// Why a codec rejected a value: a message for people, kept in the struct.
-/// A package's rule (packages.md §6) rejects with `rejectRule`, which says
-/// whose rule it is: the decoder reports it as `rule-rejected`, with
-/// `type_id` and `rule`; any other rejection is `codec-rejected`.
+/// Why a codec or a package's rule rejected a value: a message for people,
+/// kept in the struct. A rule's rejection is `rule-rejected` (packages.md
+/// §6), a codec's `codec-rejected` (§13.4), whose cause is the error the
+/// codec failed with.
 pub const Reason = struct {
     buf: [160]u8 = undefined,
     len: usize = 0,
-    /// For a package's rule: the id of the type whose rule it is.
-    type_id: []const u8 = "",
-    /// For a package's rule: its name (`iso`). Empty for a codec's own rejection.
-    rule: []const u8 = "",
+    /// For a package's rule: the rule's `context`.
+    context: ?*const anyopaque = null,
 
     pub fn message(r: *const Reason) []const u8 {
         return r.buf[0..r.len];
     }
 
-    /// `reject` for a package's rule: the rule `rule_name` of the type
-    /// `type_id` (`@haus-fmt/money@1#Currency`, `iso`) rejects the value.
-    pub fn rejectRule(r: *Reason, type_id: []const u8, rule_name: []const u8, comptime fmt: []const u8, args: anytype) error{Rejected} {
-        r.type_id = type_id;
-        r.rule = rule_name;
-        return r.reject(fmt, args);
+    /// Sets the message and returns `err`, the codec's own error, which
+    /// the decoder keeps as the rejection's cause (`Diagnostic.cause`):
+    /// `return reason.fail(error.UnknownCurrency, "{s} is not taken", .{tag});`.
+    pub fn fail(r: *Reason, err: anytype, comptime fmt: []const u8, args: anytype) @TypeOf(err) {
+        r.say(fmt, args);
+        return err;
     }
 
     /// Sets the message and returns `error.Rejected`, for
     /// `return reason.reject("{s} is not …", .{x});`.
     pub fn reject(r: *Reason, comptime fmt: []const u8, args: anytype) error{Rejected} {
+        r.say(fmt, args);
+        return error.Rejected;
+    }
+
+    /// Sets the message (cut to the buffer, the cut marked).
+    pub fn say(r: *Reason, comptime fmt: []const u8, args: anytype) void {
         const out = std.fmt.bufPrint(&r.buf, fmt, args) catch blk: {
             const cut = "…";
             var w = std.Io.Writer.fixed(r.buf[0 .. r.buf.len - cut.len]);
@@ -236,25 +241,25 @@ pub const Reason = struct {
             break :blk r.buf[0 .. n + cut.len];
         };
         r.len = out.len;
-        return error.Rejected;
     }
 };
 
-/// What a codec's functions return: a value, or a rejection (with its
-/// `Reason`), or no memory.
-pub const CodecError = error{ Rejected, OutOfMemory };
+/// What a codec's functions fail with: the codec's own error, kept as the
+/// cause of `codec-rejected` (§13.4: `Diagnostic.cause`), with the message
+/// of its `Reason` (or, without one, the error's name); or
+/// `error.OutOfMemory`. `reason.reject(…)` fails with `error.Rejected`.
+pub const CodecError = anyerror;
 
 /// A codec with its host type erased, as `Codecs` keeps it (spec §13.4).
-/// Make one with `Codec(T).init` (a host type of its own) or `rule` (the
-/// default host type, with a rule added).
+/// Make one with `Codec(T).init`.
 pub const AnyCodec = struct {
     /// The id of the type it is for (`@haus-fmt/money@1#Money`,
     /// `std/time#Date`): a named type without arguments (§13.3, "Identity").
     id: []const u8,
-    /// `@typeName` of the host type (`Decoded` for a rule).
+    /// `@typeName` of the host type.
     host_type: []const u8,
     /// Takes what the schema decoded (inner codecs already applied) and
-    /// gives the host value (a `.host`), or the value itself for a rule.
+    /// gives the host value (a `.host`).
     decode: *const fn (arena: Allocator, d: Decoded, reason: *Reason) CodecError!Decoded,
     /// The other way: from what `decode` gave (or a value of the type's
     /// default host type) to the value the schema encodes.
@@ -266,6 +271,12 @@ pub const AnyCodec = struct {
 /// type's decoded value, so that decoding it again gives the same `T`.
 /// It never changes what a value means. A codec for a type that holds
 /// other codecs' types receives their host values (inner codecs run first).
+/// A package's rule of the type has run before it, on what the schema
+/// decoded (packages.md §6): a codec chooses the host type and may reject
+/// more, never less.
+///
+/// Both functions may fail with any error of their own (`!T`), which is
+/// the rejection's cause; `reason` holds its message.
 ///
 ///     const date = haus.decoding.Codec(Date).init("std/time#Date", decodeDate, encodeDate);
 ///     var codecs = try haus.decoding.Codecs.init(gpa, &.{date.erased()});
@@ -276,11 +287,9 @@ pub fn Codec(comptime T: type) type {
         const Self = @This();
         pub const Host = T;
 
-        pub fn init(
-            id: []const u8,
-            comptime decodeFn: fn (arena: Allocator, d: Decoded, reason: *Reason) CodecError!T,
-            comptime encodeFn: fn (arena: Allocator, x: T, reason: *Reason) CodecError!Decoded,
-        ) Self {
+        /// `decodeFn: fn (Allocator, Decoded, *Reason) !T` and
+        /// `encodeFn: fn (Allocator, T, *Reason) !Decoded`.
+        pub fn init(id: []const u8, comptime decodeFn: anytype, comptime encodeFn: anytype) Self {
             const W = struct {
                 fn dec(arena: Allocator, d: Decoded, reason: *Reason) CodecError!Decoded {
                     const p = try arena.create(T);
@@ -324,28 +333,14 @@ pub fn Codec(comptime T: type) type {
     };
 }
 
-/// A codec that keeps the type's default host type and adds a rule (a
-/// profile, spec §13.3): `accepts` rejects what the rule doesn't accept,
-/// when decoding and when encoding. The rule sees what the schema decoded
-/// (`Decoded.schemaView`), never what inner codecs made of it (spec
-/// §13.4), so no codec of a part can make a value pass it.
-pub fn rule(id: []const u8, comptime accepts: fn (d: Decoded, reason: *Reason) error{Rejected}!void) AnyCodec {
-    const W = struct {
-        fn run(arena: Allocator, d: Decoded, reason: *Reason) CodecError!Decoded {
-            try accepts(try d.schemaView(arena), reason);
-            return d;
-        }
-    };
-    return .{ .id = id, .host_type = @typeName(Decoded), .decode = W.run, .encode = W.run };
-}
-
 /// The codecs of an application, by type id (spec §13.4): one per id.
 pub const Codecs = struct {
     map: std.StringHashMapUnmanaged(*const AnyCodec) = .empty,
 
     pub const InitError = error{ OutOfMemory, DuplicateCodec };
 
-    /// Two codecs for one id are `error.DuplicateCodec`.
+    /// Two codecs for one id are `error.DuplicateCodec` (a mistake of the
+    /// program's configuration, packages.md §7).
     pub fn init(gpa: Allocator, list: []const *const AnyCodec) InitError!Codecs {
         var c: Codecs = .{};
         errdefer c.map.deinit(gpa);
@@ -355,6 +350,47 @@ pub const Codecs = struct {
             gop.value_ptr.* = x;
         }
         return c;
+    }
+
+    /// Rejects a codec for a type that can't have one (packages.md §7,
+    /// `codecs.api.no-codec-types`): a generic type (`@acme/lib@1#Pair`,
+    /// `prelude#Maybe`) or a `Stream` definition, of the prelude or of
+    /// `schemas`. Such a codec would never run. A mistake of the program's
+    /// configuration, not of the data: `error.Configuration`, with the
+    /// message in `conf` (`Log is a Stream: set the codec for Entry`).
+    /// `packages.Build.codecs` makes a set of codecs and checks it.
+    pub fn check(c: *const Codecs, gpa: Allocator, schemas: []const *const Schema, conf: ?*errors.Configuration) error{ Configuration, OutOfMemory }!void {
+        var ids: std.ArrayList([]const u8) = .empty;
+        defer ids.deinit(gpa);
+        var it = c.map.keyIterator();
+        while (it.next()) |k| try ids.append(gpa, k.*);
+        // In the order of the ids, so that the first is always the same.
+        std.mem.sort([]const u8, ids.items, {}, struct {
+            fn less(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.order(u8, a, b) == .lt;
+            }
+        }.less);
+        for (ids.items) |id| {
+            if (std.mem.startsWith(u8, id, "prelude#")) {
+                const name = id["prelude#".len..];
+                if (std.mem.eql(u8, name, "Maybe") or std.mem.eql(u8, name, "Result") or std.mem.eql(u8, name, "Array") or std.mem.eql(u8, name, "Map") or std.mem.eql(u8, name, "Secret")) {
+                    return errors.Configuration.fail(conf, "a codec is set for {s}, a generic type: codecs are for named types without parameters, so it would never run", .{id});
+                }
+                if (std.mem.eql(u8, name, "Stream")) {
+                    return errors.Configuration.fail(conf, "a codec is set for {s}, which is no value of its own: set the codec for the type of its items", .{id});
+                }
+                continue;
+            }
+            for (schemas) |s| for (s.defs) |d| {
+                if (!std.mem.eql(u8, d.id, id)) continue;
+                if (d.params.len > 0) return errors.Configuration.fail(conf, "a codec is set for {s}: {s} is a generic type, and codecs are for named types without parameters, so it would never run", .{ id, d.name });
+                if (d.stream) {
+                    const item = streamItem(d).?.strip();
+                    const item_name = if (item.kind == .name) item.kind.name.name else "its items";
+                    return errors.Configuration.fail(conf, "a codec is set for {s}: {s} is a Stream: set the codec for {s}", .{ id, d.name, item_name });
+                }
+            };
+        }
     }
 
     pub fn deinit(c: *Codecs, gpa: Allocator) void {
@@ -408,17 +444,47 @@ pub fn unusedCodecs(arena: Allocator, codecs: *const Codecs, schemas: []const *c
     return out.items;
 }
 
+/// A codec whose host value is the decoded value itself (tests).
+fn keepCodec(id: []const u8) AnyCodec {
+    return Codec(Decoded).init(id, struct {
+        fn dec(_: Allocator, d: Decoded, _: *Reason) !Decoded {
+            return d;
+        }
+    }.dec, struct {
+        fn enc(_: Allocator, x: Decoded, _: *Reason) !Decoded {
+            return x;
+        }
+    }.enc).any;
+}
+
+test "a codec for a generic or a Stream type is a mistake of the configuration" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const t = std.testing;
+    const s = try schema_mod.load(a, "type Pair a = { x: a, y: a }\ntype Entry = { at: Int }\ntype Log = Stream Entry\ntype Ok = Int", .{ .module = "@acme/lib@1" });
+    var conf: errors.Configuration = .{};
+    inline for (.{ "@acme/lib@1#Pair", "@acme/lib@1#Log", "prelude#Maybe" }, .{ "generic", "Log is a Stream: set the codec for Entry", "generic" }) |id, says| {
+        const c = keepCodec(id);
+        var cs = try Codecs.init(t.allocator, &.{&c});
+        defer cs.deinit(t.allocator);
+        try t.expectError(error.Configuration, cs.check(t.allocator, &.{s}, &conf));
+        try t.expect(std.mem.indexOf(u8, conf.message(), says) != null);
+    }
+    const ok = keepCodec("@acme/lib@1#Ok");
+    var cs = try Codecs.init(t.allocator, &.{&ok});
+    defer cs.deinit(t.allocator);
+    try cs.check(t.allocator, &.{s}, &conf);
+}
+
 test "unused-codec: a codec for an id no type has" {
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();
     const a = state.allocator();
     const t = std.testing;
     const s = try schema_mod.load(a, "type Money = closed < Money Decimal Currency >\ntype Currency = < >", .{ .module = "@haus-fmt/money@1" });
-    const keep = struct {
-        fn ok(_: Decoded, _: *Reason) error{Rejected}!void {}
-    }.ok;
-    const used = [_]AnyCodec{ rule("@haus-fmt/money@1#Money", keep), rule("prelude#Decimal", keep), rule("prelude#Bool", keep), rule("std/time#Date", keep) };
-    const unused = [_]AnyCodec{ rule("@haus-fmt/money@2#Money", keep), rule("@haus-fmt/money@1#Mony", keep), rule("std/time#Daet", keep) };
+    const used = [_]AnyCodec{ keepCodec("@haus-fmt/money@1#Money"), keepCodec("prelude#Decimal"), keepCodec("prelude#Bool"), keepCodec("std/time#Date") };
+    const unused = [_]AnyCodec{ keepCodec("@haus-fmt/money@2#Money"), keepCodec("@haus-fmt/money@1#Mony"), keepCodec("std/time#Daet") };
     var cs = try Codecs.init(t.allocator, &.{ &used[0], &used[1], &used[2], &used[3], &unused[0], &unused[1], &unused[2] });
     defer cs.deinit(t.allocator);
     const ws = try unusedCodecs(a, &cs, &.{s});
@@ -605,25 +671,41 @@ fn CtxOf(comptime all_mode: bool) type {
             if (all.max != 0 and all.count >= all.max) all.stopped = true;
         }
 
-        /// A named type without arguments, decoded and then given to its
-        /// codec, if the application has one (spec §13.4).
+        /// A named type without arguments, decoded, then checked with its
+        /// package's rule (packages.md §6), then given to its codec, if the
+        /// application has one (spec §13.4).
         noinline fn named(c: *Self, ref: schema_mod.Ref, val: Value, path: *const Path) Error!Decoded {
             // Nothing inlined here: this is a step of the recursion.
-            const id, const d = switch (ref) {
-                .builtin => |b| .{ schema_mod.builtinId(b), try @call(.never_inline, Self.builtin, .{ c, b, &.{}, null, val, path }) },
-                .time => |k| .{ schema_mod.timeId(k), try @call(.never_inline, Self.timeValue, .{ c, k, val, path }) },
-                .def => |def| .{ def.id, try @call(.never_inline, Self.decode, .{ c, def.body, null, val, path }) },
+            switch (ref) {
+                .builtin => |b| return c.withCodec(schema_mod.builtinId(b), try @call(.never_inline, Self.builtin, .{ c, b, &.{}, null, val, path }), path),
+                .time => |k| return c.withCodec(schema_mod.timeId(k), try @call(.never_inline, Self.timeValue, .{ c, k, val, path }), path),
+                .def => |def| return c.finishDef(def, try @call(.never_inline, Self.decode, .{ c, def.body, null, val, path }), path),
                 .unresolved => unreachable,
-            };
-            const cs = c.codecs orelse return d;
-            const codec = cs.get(id) orelse return d;
-            return c.applyCodec(codec, d, path);
+            }
+        }
+
+        /// What a value of the named type `def` (without arguments) goes
+        /// through once its schema decoded it: its package's rule, on the
+        /// value free of codecs, then its codec, if the application set one.
+        fn finishDef(c: *Self, def: *const Def, d: Decoded, path: *const Path) Error!Decoded {
+            if (def.rule) |r| try c.checkRule(r, d, path);
+            return c.withCodec(def.id, d, path);
+        }
+
+        /// A package's rule (packages.md §6): a rejection is `rule-rejected`
+        /// at the type's place, with the type's id and the rule's name.
+        noinline fn checkRule(c: *Self, r: *const rules_mod.Rule, d: Decoded, path: *const Path) Error!void {
+            // Inner codecs may have made host values: the rule sees what the
+            // schema decoded.
+            const view = if (c.codecs != null) try d.schemaView(c.arena) else d;
+            var reason: Reason = .{ .context = r.context };
+            r.check(view, &reason) catch
+                return c.failRejected(.@"rule-rejected", path, r.type_id, r.name, null, "{s} (rule {s}) rejects the value: {s}", .{ r.type_id, r.name, reason.message() });
         }
 
         /// Runs the codec for the type `id`, if the application has one, on
         /// what the schema decoded (spec §13.4): a rejection is
-        /// `codec-rejected` at the type's place (`rule-rejected` for a
-        /// package's rule).
+        /// `codec-rejected` at the type's place.
         fn withCodec(c: *Self, id: []const u8, d: Decoded, path: *const Path) Error!Decoded {
             const cs = c.codecs orelse return d;
             const codec = cs.get(id) orelse return d;
@@ -634,11 +716,8 @@ fn CtxOf(comptime all_mode: bool) type {
             var reason: Reason = .{};
             var out = codec.decode(c.arena, d, &reason) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
-                // A package's rule: rule-rejected, with whose rule it is (packages.md §6).
-                error.Rejected => return if (reason.rule.len > 0)
-                    c.failRejected(.@"rule-rejected", path, reason.type_id, reason.rule, "{s} (rule {s}) rejects the value: {s}", .{ reason.type_id, reason.rule, reason.message() })
-                else
-                    c.failRejected(.@"codec-rejected", path, codec.id, "", "{s} rejects the value: {s}", .{ codec.id, reason.message() }),
+                // The codec's own error is the cause (§13.4).
+                else => return c.failRejected(.@"codec-rejected", path, codec.id, "", e, "{s} rejects the value: {s}", .{ codec.id, if (reason.len > 0) reason.message() else @errorName(e) }),
             };
             if (out == .host) {
                 out.host.codec = codec;
@@ -653,15 +732,17 @@ fn CtxOf(comptime all_mode: bool) type {
         /// Never inlined: its buffer would grow the frames of the recursive
         /// decoder (spec §7, the stack needed at the supported depth).
         noinline fn fail(c: *Self, code: Code, path: *const Path, comptime fmt: []const u8, args: anytype) Error {
-            return c.failRejected(code, path, "", "", fmt, args);
+            return c.failRejected(code, path, "", "", null, fmt, args);
         }
 
-        /// `fail`, with the type id and the rule's name of a rejection
-        /// (`codec-rejected`, `rule-rejected`; empty for other errors).
-        noinline fn failRejected(c: *Self, code: Code, path: *const Path, type_id: []const u8, rule_name: []const u8, comptime fmt: []const u8, args: anytype) Error {
+        /// `fail`, with the type id, the rule's name and the cause of a
+        /// rejection (`codec-rejected`, `rule-rejected`; empty for other
+        /// errors).
+        noinline fn failRejected(c: *Self, code: Code, path: *const Path, type_id: []const u8, rule_name: []const u8, cause: ?anyerror, comptime fmt: []const u8, args: anytype) Error {
             if (c.diag) |d| {
                 d.set(code, fmt, args);
                 d.setRejection(type_id, rule_name);
+                d.cause = cause;
                 d.line = 0;
                 d.column = 0;
                 d.offset = 0;
@@ -709,9 +790,10 @@ fn CtxOf(comptime all_mode: bool) type {
                 .record => |rec| return c.record(rec, env, val, path),
                 .variant => |vt| return c.variant(vt, env, val, path),
                 .name => |n| {
-                    // With codecs, a step of its own (it keeps the frame of
-                    // this recursive function as small as without, spec §7).
-                    if (c.codecs != null and n.args.len == 0) return c.named(n.ref, val, path);
+                    // With codecs, or a package's rule, a step of its own
+                    // (it keeps the frame of this recursive function as
+                    // small as without, spec §7).
+                    if (n.args.len == 0 and (c.codecs != null or (n.ref == .def and n.ref.def.rule != null))) return c.named(n.ref, val, path);
                     switch (n.ref) {
                         .builtin => |b| return c.builtin(b, n.args, env, val, path),
                         .time => |k| return c.timeValue(k, val, path),
@@ -729,12 +811,13 @@ fn CtxOf(comptime all_mode: bool) type {
             }
         }
 
-        /// The codecs of the named types a record case's payload is written
-        /// with (`Shipped Address`, `type Address = Base`), applied from the
-        /// inside out: the payload is a decoded value of its own here, so a
-        /// codec reaches it (never `codec-unreachable`, spec §13.4).
-        noinline fn payloadCodecs(c: *Self, e0: *const Expr, env0: ?*const Env, slot: *Decoded, path: *const Path) Error!void {
-            var ids: std.ArrayList([]const u8) = .empty;
+        /// The rules and codecs of the named types a record case's payload
+        /// is written with (`Shipped Address`, `type Address = Base`),
+        /// applied from the inside out: the payload is a decoded value of
+        /// its own here, so a codec reaches it (never `codec-unreachable`,
+        /// spec §13.4), and a rule checks it (packages.md §6).
+        noinline fn payloadSteps(c: *Self, e0: *const Expr, env0: ?*const Env, slot: *Decoded, path: *const Path) Error!void {
+            var defs: std.ArrayList(*const Def) = .empty;
             var e = e0;
             var env = env0;
             while (true) switch (e.kind) {
@@ -751,17 +834,17 @@ fn CtxOf(comptime all_mode: bool) type {
                         en.* = .{ .args = n.args, .parent = env };
                         env = en;
                     } else {
-                        try ids.append(c.arena, d.id);
+                        if (d.rule != null or (c.codecs != null and c.codecs.?.get(d.id) != null)) try defs.append(c.arena, d);
                         env = null;
                     }
                     e = d.body;
                 },
                 else => break,
             };
-            var i = ids.items.len;
+            var i = defs.items.len;
             while (i > 0) {
                 i -= 1;
-                slot.* = try c.withCodec(ids.items[i], slot.*, path);
+                slot.* = try c.finishDef(defs.items[i], slot.*, path);
             }
         }
 
@@ -970,7 +1053,7 @@ fn CtxOf(comptime all_mode: bool) type {
                     const target = unfoldRecord(c.arena, case.args[0], case_env) catch return error.OutOfMemory;
                     const args = try c.arena.alloc(Decoded, 1);
                     args[0] = try c.record(target.rec, target.env, x.args[0], path);
-                    if (c.codecs != null) try c.payloadCodecs(case.args[0], case_env, &args[0], path);
+                    try c.payloadSteps(case.args[0], case_env, &args[0], path);
                     return .{ .variant = .{ .tag = x.tag, .args = args } };
                 },
                 .positional => {
@@ -1029,8 +1112,9 @@ pub fn decode(arena: Allocator, def: *const Def, val: Value, options: DecodeOpti
     const base = options.base orelse &Path.root;
     try checkDepth(&c, val, options.limits, base);
     const d = try c.decode(def.body, null, val, base);
-    // The definition's own codec (§13.4), as where its name is used.
-    return if (def.params.len == 0 and !def.stream) c.withCodec(def.id, d, base) else d;
+    // The definition's own rule and codec (packages.md §6, §13.4), as
+    // where its name is used.
+    return if (def.params.len == 0 and !def.stream) c.finishDef(def, d, base) else d;
 }
 
 /// `decode` of a value already known to be within the depth limit, which
@@ -1040,7 +1124,7 @@ fn decodeWithin(arena: Allocator, def: *const Def, val: Value, options: DecodeOp
     var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs };
     const base = options.base orelse &Path.root;
     const d = try c.decode(def.body, null, val, base);
-    return if (def.params.len == 0 and !def.stream) c.withCodec(def.id, d, base) else d;
+    return if (def.params.len == 0 and !def.stream) c.finishDef(def, d, base) else d;
 }
 
 /// Decodes `val` with a type expression read in `env` (for bindings that
@@ -1139,10 +1223,10 @@ noinline fn encodeHost(arena: Allocator, h: Decoded.Host, diag: ?*Diagnostic, pa
     var reason: Reason = .{};
     return h.codec.encode(arena, .{ .host = h }, &reason) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.Rejected => {
+        else => {
             var c: Ctx = .{ .arena = arena, .diag = diag, .hints = null };
             if (mode == .inside) return c.fail(.@"invalid-secret", path, "the value of this Secret can't be written for its type (the value is not shown)", .{});
-            return c.fail(.@"cannot-encode", path, "{s} can't encode the value: {s}", .{ h.codec.id, reason.message() });
+            return c.fail(.@"cannot-encode", path, "{s} can't encode the value: {s}", .{ h.codec.id, if (reason.len > 0) reason.message() else @errorName(e) });
         },
     };
 }
@@ -1282,6 +1366,33 @@ pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOpti
     return val;
 }
 
+/// Whether decoding a value of `def` can run a package's rule: `def` or
+/// a type it names, directly or through other types, has one.
+pub fn reachesRule(arena: Allocator, def: *const Def) Allocator.Error!bool {
+    var seen: std.AutoHashMapUnmanaged(*const Def, void) = .empty;
+    var work: std.ArrayList(*const Def) = .empty;
+    try work.append(arena, def);
+    try seen.put(arena, def, {});
+    while (work.pop()) |d| {
+        if (d.rule != null) return true;
+        try namedDefs(arena, &seen, &work, d.body);
+    }
+    return false;
+}
+
+fn namedDefs(arena: Allocator, seen: *std.AutoHashMapUnmanaged(*const Def, void), work: *std.ArrayList(*const Def), e: *const Expr) Allocator.Error!void {
+    switch (e.kind) {
+        .paren => |inner| try namedDefs(arena, seen, work, inner),
+        .param => {},
+        .name => |n| {
+            if (n.ref == .def and !(try seen.getOrPut(arena, n.ref.def)).found_existing) try work.append(arena, n.ref.def);
+            for (n.args) |a| try namedDefs(arena, seen, work, a);
+        },
+        .record => |rec| for (rec.fields) |f| try namedDefs(arena, seen, work, f.type),
+        .variant => |vt| for (vt.cases) |c| for (c.args) |a| try namedDefs(arena, seen, work, a),
+    }
+}
+
 /// Runs the codecs of `options` on a result decoded without them, such as
 /// `json.fromJson`'s: the result `decode` would have given with them.
 pub fn applyCodecs(arena: Allocator, def: *const Def, d: Decoded, options: DecodeOptions) Error!Decoded {
@@ -1415,8 +1526,8 @@ pub fn check(gpa: Allocator, arena: Allocator, def: *const Def, text: []const u8
 
 pub const CheckOptions = struct {
     limits: v.Limits = .{},
-    /// Codecs whose rules the check applies too (`rule-rejected`, and
-    /// `codec-rejected` for a codec's own rejection).
+    /// Codecs the check runs too (`codec-rejected`). The packages' rules
+    /// are checked with or without them (`rule-rejected`, packages.md §6).
     codecs: ?*const Codecs = null,
     /// Stop at the first error (`haus check --first`): the hints found
     /// before it, and that error.
@@ -1570,7 +1681,7 @@ fn checkOne(c: anytype, def: *const Def, val: Value, path: *const Path, limits: 
     }
     // The parser has checked the depth limit, as for `decodeText`.
     const d = try c.decode(def.body, null, val, path);
-    if (def.params.len == 0) _ = try c.withCodec(def.id, d, path);
+    if (def.params.len == 0) _ = try c.finishDef(def, d, path);
 }
 
 /// The issues of a check as `Error code path; Hint code path; `.

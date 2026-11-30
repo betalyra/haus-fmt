@@ -91,6 +91,9 @@ pub const Code = enum {
     @"undeclared-package",
     @"package-manifest",
     @"package-version",
+    /// A reached type's package rule that the program has no
+    /// implementation of (packages.md §7): `Diagnostic.missing`.
+    @"missing-rule",
     @"package-path",
     @"package-name",
     @"package-crate",
@@ -154,7 +157,7 @@ pub const Diagnostic = struct {
     column: u32 = 0,
     /// Byte offset of the error in the text (0 where there is no position).
     offset: usize = 0,
-    message_buf: [160]u8 = undefined,
+    message_buf: [512]u8 = undefined,
     message_len: usize = 0,
     /// The place in a value (spec §15), for an error of a decoder or a
     /// JSON reader: `$.items[2].price`. Empty for an error in text.
@@ -168,10 +171,52 @@ pub const Diagnostic = struct {
     type_len: usize = 0,
     rule_buf: [rule_capacity]u8 = undefined,
     rule_len: usize = 0,
+    /// In `codec-rejected`: the error the application's codec failed with
+    /// (spec §13.4, "cause"), `error.Rejected` for `reason.reject`. Null
+    /// for every other error.
+    cause: ?anyerror = null,
+    /// In `missing-rule`: each type id and its rule's name, `type rule`,
+    /// one a line, sorted by type id (`missing`).
+    missing_buf: [missing_capacity]u8 = undefined,
+    missing_len: usize = 0,
 
     pub const path_capacity = 4096;
     pub const type_capacity = 256;
     pub const rule_capacity = 64;
+    pub const missing_capacity = 4096;
+
+    /// A type whose package's rule the program lacks (packages.md §7).
+    pub const Missing = struct { type: []const u8, rule: []const u8 };
+
+    pub const MissingIterator = struct {
+        lines: std.mem.SplitIterator(u8, .scalar),
+
+        pub fn next(it: *MissingIterator) ?Missing {
+            while (it.lines.next()) |line| {
+                if (line.len == 0) continue;
+                const sp = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+                return .{ .type = line[0..sp], .rule = line[sp + 1 ..] };
+            }
+            return null;
+        }
+    };
+
+    /// In `missing-rule`, the types whose package's rule the program has
+    /// no implementation of, sorted by type id; none for other errors.
+    /// (Entries past `missing_capacity` bytes are left out; the message
+    /// names them all as far as it goes.)
+    pub fn missing(d: *const Diagnostic) MissingIterator {
+        return .{ .lines = std.mem.splitScalar(u8, d.missing_buf[0..d.missing_len], '\n') };
+    }
+
+    /// Adds an entry to `missing`, if it fits whole.
+    pub fn addMissing(d: *Diagnostic, type_id: []const u8, rule_name: []const u8) void {
+        const n = type_id.len + 1 + rule_name.len + 1;
+        if (d.missing_len + n > missing_capacity) return;
+        var w = std.Io.Writer.fixed(d.missing_buf[d.missing_len..]);
+        w.print("{s} {s}\n", .{ type_id, rule_name }) catch return;
+        d.missing_len += n;
+    }
 
     pub fn path(d: *const Diagnostic) []const u8 {
         return d.path_buf[0..d.path_len];
@@ -213,6 +258,8 @@ pub const Diagnostic = struct {
         d.path_len = 0;
         d.type_len = 0;
         d.rule_len = 0;
+        d.cause = null;
+        d.missing_len = 0;
         const out = std.fmt.bufPrint(&d.message_buf, fmt, args) catch blk: {
             // Too long: cut, and mark the cut.
             const cut = "…";
@@ -232,7 +279,110 @@ pub const Diagnostic = struct {
     pub fn format(d: *const Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
         try w.print("{s} {d}:{d} {s}", .{ @tagName(d.code), d.line, d.column, d.message() });
     }
+
+    /// Writes the error's JSON form (spec §17, `errors.json.object`):
+    /// `code`, `message`, `line` and `column` for an error in text, `path`
+    /// for an error in a value, `type` (and `rule`) for `codec-rejected` and
+    /// `rule-rejected`, `missing` for `missing-rule`, and `docs`. Members
+    /// that don't apply are left out; a codec's cause is no member (its
+    /// message is the error's).
+    pub fn writeJson(d: *const Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.writeAll("{\"code\":");
+        try jsonString(w, @tagName(d.code));
+        try w.writeAll(",\"message\":");
+        try jsonString(w, d.message());
+        if (d.line > 0) try w.print(",\"line\":{d},\"column\":{d}", .{ d.line, d.column });
+        if (d.path_len > 0) {
+            try w.writeAll(",\"path\":");
+            try jsonString(w, d.path());
+        }
+        if (d.type_len > 0) {
+            try w.writeAll(",\"type\":");
+            try jsonString(w, d.typeId());
+        }
+        if (d.rule_len > 0) {
+            try w.writeAll(",\"rule\":");
+            try jsonString(w, d.ruleName());
+        }
+        if (d.code == .@"missing-rule") {
+            try w.writeAll(",\"missing\":[");
+            var it = d.missing();
+            var first = true;
+            while (it.next()) |m| : (first = false) {
+                if (!first) try w.writeByte(',');
+                try w.writeAll("{\"type\":");
+                try jsonString(w, m.type);
+                try w.writeAll(",\"rule\":");
+                try jsonString(w, m.rule);
+                try w.writeByte('}');
+            }
+            try w.writeByte(']');
+        }
+        try w.print(",\"docs\":\"https://haus-fmt.org/docs/errors#{s}\"}}", .{@tagName(d.code)});
+    }
 };
+
+/// A JSON string: `"` and `\` escaped, control characters as `\u00XX`.
+fn jsonString(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!void {
+    try w.writeByte('"');
+    for (s) |c| switch (c) {
+        '"' => try w.writeAll("\\\""),
+        '\\' => try w.writeAll("\\\\"),
+        0...0x1F, 0x7F => try w.print("\\u{x:0>4}", .{c}),
+        else => try w.writeByte(c),
+    };
+    try w.writeByte('"');
+}
+
+/// A mistake of the program's configuration, not of the data (packages.md
+/// §7: two codecs for one id, a codec for a type that can't have one, a
+/// rule supplied for a type its package gives no rule): no code of §17,
+/// a message for people. Calls that can find one fail with
+/// `error.Configuration` and fill this in.
+pub const Configuration = struct {
+    message_buf: [256]u8 = undefined,
+    message_len: usize = 0,
+
+    pub fn message(c: *const Configuration) []const u8 {
+        return c.message_buf[0..c.message_len];
+    }
+
+    /// Sets the message (if `c` is given) and returns `error.Configuration`.
+    pub fn fail(c: ?*Configuration, comptime fmt: []const u8, args: anytype) error{Configuration} {
+        if (c) |out| {
+            const s = std.fmt.bufPrint(&out.message_buf, fmt, args) catch blk: {
+                var w = std.Io.Writer.fixed(out.message_buf[0 .. out.message_buf.len - 3]);
+                w.print(fmt, args) catch {};
+                var n = w.end;
+                while (n > 0 and (out.message_buf[n] & 0xC0) == 0x80) n -= 1;
+                @memcpy(out.message_buf[n .. n + 3], "…");
+                break :blk out.message_buf[0 .. n + 3];
+            };
+            out.message_len = s.len;
+        }
+        return error.Configuration;
+    }
+};
+
+test "the JSON form of an error" {
+    var d: Diagnostic = .{};
+    d.set(.@"missing-rule", "@acme/ids@1#Id has the rule ulid", .{});
+    d.addMissing("@acme/ids@1#Id", "ulid");
+    var buf: [512]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try d.writeJson(&w);
+    try std.testing.expectEqualStrings(
+        \\{"code":"missing-rule","message":"@acme/ids@1#Id has the rule ulid","missing":[{"type":"@acme/ids@1#Id","rule":"ulid"}],"docs":"https://haus-fmt.org/docs/errors#missing-rule"}
+    , w.buffered());
+    d.set(.@"rule-rejected", "a \"b\"\n", .{});
+    d.setRejection("@haus-fmt/money@1#Currency", "iso");
+    d.setPath("$.total[1]");
+    w = std.Io.Writer.fixed(&buf);
+    try d.writeJson(&w);
+    try std.testing.expectEqualStrings(
+        \\{"code":"rule-rejected","message":"a \"b\"\u000a","path":"$.total[1]","type":"@haus-fmt/money@1#Currency","rule":"iso","docs":"https://haus-fmt.org/docs/errors#rule-rejected"}
+    , w.buffered());
+}
 
 /// Writes `cp` for a message, as spec §9 item 2 asks of quoted text: control
 /// and bidi characters (and U+2028, U+2029) escaped, everything else as itself.
