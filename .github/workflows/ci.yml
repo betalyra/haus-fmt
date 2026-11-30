@@ -28,8 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The Roc compiler is pre-release: pin the nightly the code is written for.
-  ROC_NIGHTLY: nightly-2026-11-03-34bd006
+  # The Roc release the code is written for (with basic-cli 0.28.1).
+  ROC_VERSION: 0.1.0
   NODE_VERSION: "26"
   PNPM_VERSION: "12.4.1"
 

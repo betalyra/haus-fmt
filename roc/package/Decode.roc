@@ -506,6 +506,21 @@ Decode := [].{
 	## Fail with "expected …, found …": a `type-mismatch`.
 	expected : Str, Value -> Try(a, Error)
 	expected = |what, v| fail(ErrorCode.type_mismatch, "expected ${what}, found ${describe(v)}")
+
+	## What's wrong: its code (spec §17, `ErrorCode`) and reason, and where in
+	## the value (`.total(Money)[1]`, empty at the root; a key that isn't an
+	## identifier as `["pt-BR"]`). The same paths as the Rust binding.
+	##
+	## `detail` says who rejected a value its schema accepts (packages.md §6):
+	## `Rule({ type, rule })` for `rule-rejected`, the id of the type whose
+	## package's rule it is and the rule's name; `Codec({ type })` for
+	## `codec-rejected`, the id of the type the application's codec is set for,
+	## whose own error (the cause) is the `reason`. `None` for every other error,
+	## also inside a `Secret`, where either is `invalid-secret`.
+	Error : { code : Str, reason : Str, path : Str, detail : Detail }
+
+	## Who rejected a value its schema accepts: see `Error`.
+	Detail : [None, Rule({ type : Str, rule : Str }), Codec({ type : Str })]
 }
 
 ## A whole number in range for `name`, converted with `from_str`.
@@ -521,21 +536,6 @@ whole = |v, name, min, max, from_str| match v.view() {
 	}
 	_ => Decode.expected("a number (${name})", v)
 }
-
-## What's wrong: its code (spec §17, `ErrorCode`) and reason, and where in
-## the value (`.total(Money)[1]`, empty at the root; a key that isn't an
-## identifier as `["pt-BR"]`). The same paths as the Rust binding.
-##
-## `detail` says who rejected a value its schema accepts (packages.md §6):
-## `Rule({ type, rule })` for `rule-rejected`, the id of the type whose
-## package's rule it is and the rule's name; `Codec({ type })` for
-## `codec-rejected`, the id of the type the application's codec is set for,
-## whose own error (the cause) is the `reason`. `None` for every other error,
-## also inside a `Secret`, where either is `invalid-secret`.
-Error : { code : Str, reason : Str, path : Str, detail : Detail }
-
-## Who rejected a value its schema accepts: see `Error`.
-Detail : [None, Rule({ type : Str, rule : Str }), Codec({ type : Str })]
 
 ## `within_limits` with at most `max_nodes` values: what `decoder` gives for
 ## `v` if `v` nests within `limits.max_depth` levels, counted as the parser

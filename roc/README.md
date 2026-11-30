@@ -1,6 +1,6 @@
 # haus for Roc
 
-Built against the Roc nightly compiler (2026-11-03) and basic-cli 0.26.0.
+Built against Roc 0.1.0 and basic-cli 0.28.1.
 
 | Path | Contents |
 |---|---|
@@ -65,6 +65,12 @@ themselves (`Tree := { name : Str, children : List(Tree) }`). A type named
 like a Roc builtin or an imported module gets a `_` in Roc (`type List a`
 is `List_(a)`, `type F64 = Float64` is `F64_`); its functions keep their
 names (`decode_list`).
+
+A recursive Roc type passes its parameters on in order, so a type that refers
+to itself with them in another order is unfolded into one Roc type for each
+order: `type Swap a b = < S a (Swap b a) | E >` is `Swap(a, b) := [S(a,
+Swap_1(a, b)), E, …]` and `Swap_1(a, b) := [S(b, Swap(a, b)), E, …]`, with
+`decode_swap_1` and `encode_swap_1`.
 
 A `Secret` is written in full when encoded, but an error inside it, decoding
 or encoding, names only its place and type (`.pin: not a valid Secret Int

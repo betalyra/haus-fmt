@@ -430,8 +430,9 @@ fn generate_units(
             })
         })
         .collect();
+    let files: Vec<(schema::File, HashMap<String, String>)> = units.iter().map(|unit| unfold(&unit.file)).collect();
     let roc_names: Vec<HashMap<String, String>> =
-        units.iter().enumerate().map(|(u, unit)| roc_names(&unit.file, &names[u], &roc_imports[u], json)).collect();
+        files.iter().enumerate().map(|(u, (file, _))| roc_names(file, &names[u], &roc_imports[u], json)).collect();
     let rules = rule_codecs(given, codecs);
     let package_rules = package_rules(schema);
     units
@@ -473,8 +474,9 @@ fn generate_units(
                 rules: &rules,
                 package_rules: &package_rules,
                 json,
+                unfolded: &files[u].1,
             };
-            let code = generate_file(&unit.file, input).map_err(|e| match &unit.path {
+            let code = generate_file(&files[u].0, input).map_err(|e| match &unit.path {
                 Some(path) if e.path().is_none() => e.in_file(path),
                 _ => e,
             })?;
@@ -501,6 +503,123 @@ struct Input<'a> {
     /// The packages' types with a rule, and its name ([`package_rules`]).
     package_rules: &'a HashMap<String, String>,
     json: bool,
+    /// The types [`unfold`] added, and the type each unfolds.
+    unfolded: &'a HashMap<String, String>,
+}
+
+/// Roc's recursive types pass their parameters on in order (`Tree(a)` inside
+/// `Tree(a)`), so a type that refers to itself with its parameters in another
+/// order (`type Swap a b = < S a (Swap b a) | E >`) is unfolded: one Roc type
+/// for each order its recursion reaches, all taking the parameters in the
+/// type's own order (`Swap(a, b) := [S(a, Swap_1(a, b)), …]` and `Swap_1(a, b)
+/// := [S(b, Swap(a, b)), …]`). The file with those types added after the
+/// type, and the type each added one unfolds.
+fn unfold(file: &schema::File) -> (schema::File, HashMap<String, String>) {
+    let mut out = file.clone();
+    let mut unfolded = HashMap::new();
+    let mut taken: HashSet<String> = file.types.iter().map(|d| d.name.clone()).collect();
+    for def in &file.types {
+        let reordered = reorderings(def);
+        // The orders of the parameters its recursion reaches, its own first.
+        let mut orders = vec![def.params.clone()];
+        let mut i = 0;
+        while i < orders.len() {
+            for args in &reordered {
+                let order = reorder(def, &orders[i], args);
+                if !orders.contains(&order) {
+                    orders.push(order);
+                }
+            }
+            i += 1;
+        }
+        if orders.len() == 1 {
+            continue;
+        }
+        let mut names = vec![def.name.clone()];
+        for j in 1..orders.len() {
+            let mut name = format!("{}_{j}", def.name);
+            while !taken.insert(name.clone()) {
+                name.push('_');
+            }
+            names.push(name);
+        }
+        let at = out.types.iter().position(|d| d.name == def.name).unwrap_or(out.types.len());
+        out.types[at].ty = unfolded_ty(&def.ty, def, &orders[0], &orders, &names);
+        for j in 1..orders.len() {
+            let ty = unfolded_ty(&def.ty, def, &orders[j], &orders, &names);
+            let copy = TypeDef { name: names[j].clone(), ty, doc: String::new(), attrs: Vec::new(), ..def.clone() };
+            out.types.insert(at + j, copy);
+            unfolded.insert(names[j].clone(), def.name.clone());
+        }
+    }
+    (out, unfolded)
+}
+
+/// The arguments of each reference of `def` to itself with its parameters in another order.
+fn reorderings(def: &TypeDef) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    walk(&def.ty, &mut |t| {
+        if let Some(args) = passed_on(t, def)
+            && args != def.params
+            && !out.contains(&args)
+        {
+            out.push(args);
+        }
+    });
+    out
+}
+
+/// `Swap b a` inside `Swap a b`: the parameters it passes, if `ty` refers to
+/// `def` with each of its parameters once, in any order.
+fn passed_on(ty: &Ty, def: &TypeDef) -> Option<Vec<String>> {
+    let Ty::Name { name, args, .. } = ty else { return None };
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| match a {
+            Ty::Param { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let permutes = args.len() == def.params.len() && def.params.iter().all(|p| args.contains(p));
+    (name == &def.name && permutes).then_some(args)
+}
+
+/// The order of the parameters that `def`'s reference `args` gives at `order`.
+fn reorder(def: &TypeDef, order: &[String], args: &[String]) -> Vec<String> {
+    args.iter().map(|a| order[def.params.iter().position(|p| p == a).unwrap_or(0)].clone()).collect()
+}
+
+/// `ty`, the body of `def`, with its parameters in `order`, and each
+/// reference to itself that passes them on one to the type for the order it reaches.
+fn unfolded_ty(ty: &Ty, def: &TypeDef, order: &[String], orders: &[Vec<String>], names: &[String]) -> Ty {
+    let again = |t: &Ty| unfolded_ty(t, def, order, orders, names);
+    match ty {
+        Ty::Param { name, pos } => {
+            let name = def.params.iter().position(|p| p == name).map_or(name, |i| &order[i]).clone();
+            Ty::Param { name, pos: *pos }
+        }
+        Ty::Name { name, args, pos } => match passed_on(ty, def) {
+            Some(passed) => {
+                let reached = reorder(def, order, &passed);
+                let to = orders.iter().position(|o| *o == reached).map_or(name, |i| &names[i]).clone();
+                let args = def.params.iter().map(|p| Ty::Param { name: p.clone(), pos: *pos }).collect();
+                Ty::Name { name: to, args, pos: *pos }
+            }
+            None => Ty::Name { name: name.clone(), args: args.iter().map(again).collect(), pos: *pos },
+        },
+        Ty::Record { closed, fields, spreads, pos } => Ty::Record {
+            closed: *closed,
+            fields: fields.iter().map(|f| Field { ty: again(&f.ty), ..f.clone() }).collect(),
+            spreads: spreads.clone(),
+            pos: *pos,
+        },
+        Ty::Variant { closed, cases, spreads, pos } => Ty::Variant {
+            closed: *closed,
+            cases: cases.iter().map(|c| Case { payload: c.payload.iter().map(again).collect(), ..c.clone() }).collect(),
+            spreads: spreads.clone(),
+            pos: *pos,
+        },
+    }
 }
 
 /// Each type's name in Roc: a type named like a Roc builtin, a haus module,
@@ -528,7 +647,20 @@ fn roc_names(file: &schema::File, module: &str, roc_imports: &[String], json: bo
 }
 
 fn generate_file(file: &schema::File, input: Input) -> Result<String> {
-    let Input { schema, text, id, module, imports, roc_imports, roc_names, codecs, rules, package_rules, json } = input;
+    let Input {
+        schema,
+        text,
+        id,
+        module,
+        imports,
+        roc_imports,
+        roc_names,
+        codecs,
+        rules,
+        package_rules,
+        json,
+        unfolded,
+    } = input;
     // The ids of the types this module has: its own, and those it imports.
     let ids: HashSet<String> = file
         .types
@@ -573,6 +705,7 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         rules,
         package_rules,
         codec_checks: HashMap::new(),
+        unfolded,
     };
     let items = file.types.iter().map(|d| g.define(d)).collect::<Result<Vec<_>>>()?;
     let haus = HAUS_MODULES
@@ -746,9 +879,16 @@ struct Gen<'a> {
     package_rules: &'a HashMap<String, String>,
     /// The checks of each codec's type, once made (see `codec_checks`).
     codec_checks: HashMap<InstanceId, (Option<String>, Option<String>)>,
+    /// The types [`unfold`] added, and the type each unfolds.
+    unfolded: &'a HashMap<String, String>,
 }
 
 impl Gen<'_> {
+    /// The haus name of a type in messages: `Swap` for `Swap_1` (see [`unfold`]).
+    fn shown<'n>(&'n self, name: &'n str) -> &'n str {
+        self.unfolded.get(name).map_or(name, String::as_str)
+    }
+
     /// The function of `Decode` and `FromJson` that runs the codec of the
     /// type `id`, and the arguments that name what rejects in its errors:
     /// `rule`, the type id and the rule's name for its package's rule,
@@ -956,10 +1096,18 @@ impl Gen<'_> {
         self.defining = def.name.clone();
         self.nullables_used.clear();
         let deprecations = deprecations(def);
+        let what = match self.unfolded.get(&def.name) {
+            // See `unfold`.
+            Some(of) => format!(
+                "haus type `{}#{of}` inside itself with its parameters in another order (a recursive Roc type passes them on in order).",
+                self.id
+            ),
+            None => format!("haus type `{}#{}`.", self.id, def.name),
+        };
         let doc: String = def
             .doc
             .lines()
-            .chain(["", &format!("haus type `{}#{}`.", self.id, def.name)])
+            .chain(["", &what])
             // A message may have line breaks; each line needs its `##`.
             .chain(deprecations.iter().flat_map(|d| d.split('\n')))
             .skip_while(|l| l.is_empty())
@@ -1571,7 +1719,7 @@ impl Gen<'_> {
             en: format!("Encode.record(e, {})", parts.encoded),
             from_json: format!(
                 "{{\n\t\t{fs_name} = FromJson.object(j, \"{}\")?\n{}\t\tOk({read})\n\t}}",
-                escape(owner),
+                escape(self.shown(owner)),
                 check("FromJson")
             ),
             to_json: format!("ToJson.object(e, {})", parts.written),
@@ -1837,19 +1985,20 @@ impl Gen<'_> {
             from.push("_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))".into());
             to.push("Unknown(tag, args) => ToJson.unknown(tag, args, e)".into());
         }
-        de.push(format!("_ => Decode.expected(\"a variant ({owner})\", v)"));
+        let shown = escape(self.shown(owner));
+        de.push(format!("_ => Decode.expected(\"a variant ({shown})\", v)"));
         let arms = |arms: &[String], indent: &str| arms.iter().map(|a| format!("{indent}{a}\n")).collect::<String>();
         let from_json = if names_only {
             format!(
                 "{{\n\t\ttag = FromJson.tag_name(j, \"{}\")?\n\t\tmatch tag {{\n{}\t\t}}\n\t}}",
-                escape(owner),
+                shown,
                 arms(&from, "\t\t\t")
             )
         } else {
             let ms = if reads_members { "ms" } else { "_ms" };
             format!(
                 "{{\n\t\t(tag, {ms}) = FromJson.variant(j, \"{}\")?\n\t\tmatch tag {{\n{}\t\t}}\n\t}}",
-                escape(owner),
+                shown,
                 arms(&from, "\t\t\t")
             )
         };
@@ -1859,7 +2008,7 @@ impl Gen<'_> {
         let no_value = closed && cases.is_empty();
         let writes = |arms_: &[String]| match no_value {
             true => {
-                format!("Err({{ code: \"cannot-encode\", reason: \"{} has no values\", path: \"\" }})", escape(owner))
+                format!("Err({{ code: \"cannot-encode\", reason: \"{shown} has no values\", path: \"\" }})")
             }
             false => format!("match v {{\n{}\t}}", arms(arms_, "\t\t")),
         };
@@ -2432,5 +2581,17 @@ mod tests {
         assert!(code.contains("Tree := { kids : List(Tree) }"), "{code}");
         assert!(code.contains("List_(a) := [Nil, Cons(a, List_(a)), Unknown(Str, List(Value))]"), "{code}");
         assert!(code.contains("N := [N(List(N))]"), "{code}");
+    }
+
+    #[test]
+    fn a_type_that_reorders_its_parameters_inside_itself_is_unfolded() {
+        let code = roc("type Swap a b = < S a (Swap b a) | E >\ntype R a b c = < R a (R b c a) | Q (R a b c) | E >");
+        assert!(code.contains("Swap(a, b) := [S(a, Swap_1(a, b)), E, Unknown(Str, List(Value))]"), "{code}");
+        assert!(code.contains("Swap_1(a, b) := [S(b, Swap(a, b)), E, Unknown(Str, List(Value))]"), "{code}");
+        assert!(code.contains("decode_swap_1(x"), "{code}");
+        assert!(code.contains("Decode.expected(\"a variant (Swap)\", v)"), "{code}");
+        assert!(code.contains("R(a, b, c) := [R(a, R_1(a, b, c)), Q(R(a, b, c)), E"), "{code}");
+        assert!(code.contains("R_1(a, b, c) := [R(b, R_2(a, b, c)), Q(R_1(a, b, c)), E"), "{code}");
+        assert!(code.contains("R_2(a, b, c) := [R(c, R(a, b, c)), Q(R_2(a, b, c)), E"), "{code}");
     }
 }

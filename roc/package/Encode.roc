@@ -440,6 +440,27 @@ Encode := [].{
 		Bare(name) => unknown(name, [], e)
 		Other(name, args) => unknown(name, args, e)
 	}
+
+	## What's wrong: its code (spec §17, `ErrorCode`) and reason, and where in the
+	## value (`.extra[1]`, empty at the root): the same paths as `Decode.Error`.
+	## What is beyond the limits has the limit's code (`string-too-long`). An
+	## encoder that builds a value checks it as the constructors do (spec §11,
+	## "Values built in code"): a tag that isn't a tag name is `invalid-tag`, a
+	## key used twice `duplicate-key`, and a host number type's text that isn't
+	## a number literal, such as a `Decimal`'s, `cannot-encode`.
+	Error : { code : Str, reason : Str, path : Str }
+
+	## Where a value is encoded (spec §7, §9.8): for a reader with `limits`,
+	## inside `depth` containers (records, arrays, payloads), counted as the
+	## writer counts them, after `steps` values made so far. `payload`: the
+	## value is a tag's only argument, so a record here is written `Tag { … }`
+	## and takes no level of its own. Start with `Encode.top` or
+	## `Encode.top_with(limits)`; containers take `Encode.nested`.
+	Encoder : { limits : Value.Limits, depth : U64, payload : Bool, steps : U64 }
+
+	## What an encoder gives: the value it made, and the steps taken so far,
+	## its own included, for the next value to count on from.
+	Encoded(a) : { value : a, steps : U64 }
 }
 
 ## Roc's float text (`1e20`, `1e-6`, `-0`, `0.30000000000000004`) laid out as
@@ -487,15 +508,6 @@ layout = |d, n| {
 	}
 }
 
-## What's wrong: its code (spec §17, `ErrorCode`) and reason, and where in the
-## value (`.extra[1]`, empty at the root): the same paths as `Decode.Error`.
-## What is beyond the limits has the limit's code (`string-too-long`). An
-## encoder that builds a value checks it as the constructors do (spec §11,
-## "Values built in code"): a tag that isn't a tag name is `invalid-tag`, a
-## key used twice `duplicate-key`, and a host number type's text that isn't
-## a number literal, such as a `Decimal`'s, `cannot-encode`.
-Error : { code : Str, reason : Str, path : Str }
-
 ## A value a constructor built, or why it didn't, at the current place.
 constructed : Try(Value, Value.ValueError) -> Try(Value, Error)
 constructed = |result| result.map_err(|e| { code: e.code, reason: e.reason, path: "" })
@@ -506,18 +518,6 @@ within = |result, segment| result.map_err(|e| { ..e, path: "${segment}${e.path}"
 
 fail : Str, Str -> Try(a, Error)
 fail = |code, reason| Err({ code, reason, path: "" })
-
-## Where a value is encoded (spec §7, §9.8): for a reader with `limits`,
-## inside `depth` containers (records, arrays, payloads), counted as the
-## writer counts them, after `steps` values made so far. `payload`: the
-## value is a tag's only argument, so a record here is written `Tag { … }`
-## and takes no level of its own. Start with `Encode.top` or
-## `Encode.top_with(limits)`; containers take `Encode.nested`.
-Encoder : { limits : Value.Limits, depth : U64, payload : Bool, steps : U64 }
-
-## What an encoder gives: the value it made, and the steps taken so far,
-## its own included, for the next value to count on from.
-Encoded(a) : { value : a, steps : U64 }
 
 ## The steps after one more value made, after `steps`: `step-budget` beyond
 ## `limits.max_steps` (spec §9.8).
