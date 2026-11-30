@@ -258,7 +258,7 @@ class ManifestTest {
     // … but a package found in a folder replaces no value: two packages with one name.
     fails("duplicate-package", () -> Schema.compile(Sources.of(APP).withPackages(folder).withPackage(HausPackage.of(COMMON, ADDRESS))));
     HausException e = fails("import-not-found", () -> Schema.compile(Sources.of("import @acme/x@1 (X)\ntype R = X").withPackages(folder)));
-    assertTrue(e.getMessage().contains("schemas/broken"), e.getMessage());
+    assertTrue(e.getMessage().replace('\\', '/').contains("schemas/broken"), e.getMessage());
     fails("import-not-found", () -> HausPackage.readFolder(temp.resolve("missing")));
   }
 

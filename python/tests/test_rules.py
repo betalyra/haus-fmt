@@ -146,8 +146,9 @@ def test_packages_are_values_and_reading_is_apart_from_compiling(tmp_path: Path)
     for where, version in (("vendor/ids", "1.0.0"), ("schemas/ids", "1.1.0")):
         d = tmp_path / where
         (d / "rules").mkdir(parents=True)
-        (d / "package.haus").write_text(ACME_MANIFEST.replace("1.0.0", version))
-        (d / "schema.haus").write_text(ACME_SCHEMA)
+        # newline="": the files' bytes equal the value's text (no \r\n on Windows), so the two are one package.
+        (d / "package.haus").write_text(ACME_MANIFEST.replace("1.0.0", version), newline="")
+        (d / "schema.haus").write_text(ACME_SCHEMA, newline="")
         (d / "rules" / "ulid.md").write_text("# ulid\n")
     (tmp_path / "a.schema.haus").write_text(USES_ACME)
     sources = haus.read_sources(tmp_path / "a.schema.haus", packages=[tmp_path / "vendor/ids"], folders=["schemas"])
