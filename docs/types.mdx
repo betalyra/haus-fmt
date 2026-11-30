@@ -106,7 +106,7 @@ What a value becomes in your code. Every default keeps the value exactly: encodi
 
 | | `Int` | `Int8` … `UInt64` | `Decimal` | `Bytes` | `Maybe a` |
 |---|---|---|---|---|---|
-| TypeScript | `bigint` | `number`; `bigint` for `Int64`, `UInt64` | `string`, the exact literal | `Uint8Array` | `h.Maybe<A>` |
+| TypeScript | `bigint` | `number`; `bigint` for `Int64`, `UInt64` | `string`, the exact literal | `Uint8Array` | `Maybe<A>`: `{ _tag: "None" }` or `{ _tag: "Some", value }` |
 | Effect | `bigint` | `number`; `bigint` for `Int64`, `UInt64` | `string`, the exact literal; `BigDecimal` with `Haus.DecimalAsBigDecimal` (lossy) | `Uint8Array` | `Option<A>` |
 | Rust | `haus::Int` | `i8` … `u64` | `haus::Decimal`, the exact literal | `haus::Bytes` | `Option<A>` |
 | Python | `int` | `int` | `str`, the exact literal; `decimal.Decimal` with `DecimalCodec` (lossy) | `bytes` | `Some(x)`, `Nothing()` |
@@ -122,8 +122,8 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 
 | | std/time | std/time, other host types | `@haus-fmt/money` (`iso`), `@haus-fmt/geo` (`wgs84`) |
 |---|---|---|---|
-| TypeScript | `string`, the checked text | `h.InstantAsDate`: a `Date`, in `h.*` schemas (lossy); a codec of your own with `h.transform` | `iso`, `wgs84`: the same values, checked |
-| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | `iso`, `wgs84` from `./effect`: the same values, checked |
+| TypeScript | `string`, the checked text | a codec of your own: `Codec.make(StdTime.Instant, …)` to a `Date` (lossy), set with `Schema.withCodec` | built in, rules on by default: the same values, checked |
+| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | built in, rules on by default; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `wgs84Types` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox` |
 | Rust | `haus::time::Date`, …: the checked text | a codec of your own (to `jiff`, say) | `Iso` → `IsoMoney`, `IsoCurrency` → `CurrencyCode`, `Wgs84` → `Point`, `Wgs84BBox` → `Bounds` |
 | Python | `str`, the checked text | `schema.date_as_date` → `datetime.date`, `schema.instant_as_datetime` → `datetime.datetime` (lossy) | built into `haus`, rules on by default: the same values, a currency as `"EUR"` |
 | Go | the checked `haus.Value` | `schema.InstantTime` → `time.Time` (lossy) | `money.Iso` → `money.Money`, `geo.Wgs84` → `geo.LatLng`, `geo.Wgs84BBox` → `geo.BBox` |
@@ -134,8 +134,8 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 
 | | `@haus-fmt/uuid` (`rfc9562`) |
 |---|---|
-| TypeScript | `rfc9562`: `string`, the checked text |
-| Effect | `rfc9562` from `./effect`: `string`, the checked text |
+| TypeScript | built in: `{ _tag: "Uuid", values: [text] }`, the checked text |
+| Effect | built in; `uuidAsString` (`@haus-fmt/effect/uuid`) → `string`, the checked text |
 | Rust | `Rfc9562` → `UuidText`, the checked text |
 | Python | built into `haus`: `str`, the checked text |
 | Go | `uuid.Rfc9562` → `uuid.UUID`, the checked text |

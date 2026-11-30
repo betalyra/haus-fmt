@@ -11,23 +11,26 @@ language-neutral package:
 | `rules/<name>.vectors.haus` | The rule's test vectors: examples of the rule that every implementation must pass. They test the rule and don't define it. |
 | `lean/` | The rule's reference model in Lean, built by `spec/lean` and run by its `haus-rules` executable. |
 
-The manifest's version is the package's version. Today `package.json`,
-`Cargo.toml` and `python/pyproject.toml` carry the same version, which
-changesets bumps in `package.json` and `typescript/scripts/sync-versions.mts`
-copies into the others (and `package.haus`); that changes when the official
-packages move into the bindings' libraries (packages round).
+The manifest's version is the package's version. `package.json`,
+`Cargo.toml` and `python/pyproject.toml` carry the same version:
+`typescript/scripts/sync-versions.mts` copies the one in `package.json` into
+the others (and `package.haus`).
 
-The same schema is published for each language from this one source: the
-`package.json` publishes it to npm, the `Cargo.toml` makes it a crate (its
-build script generates the Rust types), `python/` is a Python package (its
-build copies the files into the module), and `roc/` is a Roc package with the
-module generated from it (`roc/examples/gen.sh`).
+The official packages are built into every binding's library, with their
+rules, and can't be replaced (spec/packages.md §3): a copy given to a compile
+must be byte for byte the built-in one. Rust is the exception: there they are
+crates, as Cargo finds them without a search. Zig doesn't have them built in
+yet: there they are given as packages. The `Cargo.toml` makes each one
+a crate (its build script generates the Rust types), and `roc/` is a Roc
+package with the module generated from it (`roc/examples/gen.sh`). The npm
+packages (`package.json`, `ts/`) and the Python packages (`python/`) were the
+earlier form; they are deprecated and not published again.
 
-Each package also ships the codecs of its rules, tested against the vectors:
+Codecs for host types, tested against the vectors:
 
 | Language | Package | Codecs |
 |---|---|---|
-| TypeScript, `h.*` schemas | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid` (`ts/`) | `import { iso } from "@haus-fmt/money"`, `{ wgs84 }` from `"@haus-fmt/geo"`, `{ rfc9562 }` from `"@haus-fmt/uuid"`: `compileSchemaFile(text, { …, codecs: [...iso, ...wgs84, ...rfc9562] })` |
+| TypeScript | built into `@haus-fmt/haus`, rules on by default (`Schema.compile`); handles, package values and rules in `@haus-fmt/haus/money`, `/geo`, `/uuid`; the npm packages `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid` (`ts/`) are no longer published | none needed: the values stay plain values; a codec of your own with `Codec.make(Currency, …)`, set with `Schema.withCodec` ([typescript/packages/haus/README.md](../typescript/packages/haus/README.md)) |
 | TypeScript, Effect | built into `@haus-fmt/effect`, rules on by default (`Haus.compile`) | host-type codecs from `@haus-fmt/effect/money`, `/geo`, `/uuid`: `Haus.decode(Order, currencyAsString, wgs84Types, uuidAsString)` |
 | Python | built into `haus`, rules on by default (`haus.compile(haus.read_sources(path))`); `haus_money`, `haus_geo`, `haus_uuid` (`python/`) are deprecated | none needed: the values stay plain Python values ([python/README.md](../python/README.md)) |
 | Rust | the crates `haus-fmt-money`, `haus-fmt-geo`, `haus-fmt-uuid` (`src/`), imported as `haus_money`, `haus_geo`, `haus_uuid` | in `build.rs`: `.codec("@haus-fmt/money@1#Money", "haus_money::Iso")`, `haus_money::IsoCurrency`, `haus_geo::Wgs84`, `haus_geo::Wgs84BBox`, `haus_uuid::Rfc9562` ([rust/README.md](../rust/README.md)) |
@@ -36,11 +39,14 @@ Each package also ships the codecs of its rules, tested against the vectors:
 | JVM | built into the `haus` library, rules on by default; host-type codecs in `org.hausfmt.ext.*` | `schema.withCodec(MoneyCodecs.MONEY, MoneyCodecs.CURRENCY, GeoCodecs.LATLNG, GeoCodecs.BBOX, UuidCodecs.UUID)` ([jvm/README.md](../jvm/README.md)) |
 | Zig | in the Zig package (`zig/src/codecs.zig`) | `haus.Codecs.init(gpa, &(haus.codecs.money.iso ++ haus.codecs.geo.wgs84))`, passed as `.codecs = &codecs` ([zig/README.md](../zig/README.md)); the schemas are given as packages (`packages.Options.folders`, or embedded as a `packages.Tree`); none for `@haus-fmt/uuid` yet |
 
-There is no haus registry (spec §13.3, *Distribution*). Anyone can publish a
+There is no haus registry (spec/packages.md §5). Anyone can publish a
 schema package as an ordinary dependency: to npm, crates.io, PyPI or a private
-registry, as a git dependency, or as a copy in the project. Name it after
+registry, as a git dependency, or as a copy in the project. Nothing looks for
+it: a program gives it to a build, as a library's bundle (its package value,
+with its rules' implementations) or by its directory. Name it after
 something you own (`@your-domain/…`, `@your-github-org/…`), give it no install
-scripts, and publish every language from one source.
+scripts, publish every language from one source, and check it with
+`haus package check` before each release ([PUBLISHING.md](../PUBLISHING.md#a-schema-package-of-your-own)).
 
 | Package | Types | Rules |
 |---|---|---|

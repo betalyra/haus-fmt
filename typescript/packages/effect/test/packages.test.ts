@@ -131,6 +131,31 @@ describe("rules on by default (packages.md §6)", () => {
     expect(failureOf(Haus.decode(C, anything)("Eur")).code).toBe("rule-rejected")
   })
 
+  it("Haus.convert checks them too: a value decoded without codecs, given its codecs", () => {
+    const M = compileText(`import @haus-fmt/money (Money)\ntype M = Money`).schemas.M!
+    const loose = compileText(`import @haus-fmt/money (Money)\ntype M = Money`, { packages: [Haus.Package.shapeOnly(money)] }).schemas.M!
+    // The same plain value as a typed import gives it, its currency one the rule iso rejects.
+    const bad = Effect.runSync(Haus.decode(loose)("Money(1.00, Eur)"))
+    const good = Effect.runSync(Haus.decode(M)("Money(1.00, EUR)"))
+    // Without codecs, and with a codec for Currency, which runs after the rule.
+    for (const convert of [Haus.convert(M), Haus.convert(M, currencyAsString)]) {
+      const rejected = failureOf(convert(bad))
+      if (!(rejected instanceof Haus.HausRuleRejected)) throw new Error(`expected a HausRuleRejected, got ${String(rejected)}`)
+      expect(rejected).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency", rule: "iso", place: "$[1]" })
+      expect(Exit.isSuccess(Effect.runSyncExit(convert(good)))).toBe(true)
+    }
+    // Shape-only, the package's rule is off: the value passes.
+    expect(Effect.runSync(Haus.convert(loose)(bad))).toEqual(bad)
+  })
+
+  it("Haus.convert: a rule's rejection inside a Secret is invalid-secret", () => {
+    const S = compileText(`import @haus-fmt/money (Currency)\ntype S = { c: Secret Currency }`).schemas.S!
+    const loose = compileText(`import @haus-fmt/money (Currency)\ntype S = { c: Secret Currency }`, { packages: [Haus.Package.shapeOnly(money)] }).schemas.S!
+    const bad = Effect.runSync(Haus.decode(loose)(`{ c: Eur }`))
+    expect(failureOf(Haus.convert(S)(bad))).toMatchObject({ _tag: "HausSchemaError", code: "invalid-secret", place: "$.c" })
+    expect(Exit.isSuccess(Effect.runSyncExit(Haus.convert(S)(Effect.runSync(Haus.decode(S)(`{ c: EUR }`)))))).toBe(true)
+  })
+
   it("shape-only: the program takes an official package without its rule (packages.md §7)", () => {
     const loose = compileText(ALL, { packages: [Haus.Package.shapeOnly(money)] }).schemas.All!
     expect(Exit.isSuccess(Effect.runSyncExit(Haus.decode(loose)(ok.replace("EUR", "Eur"))))).toBe(true)

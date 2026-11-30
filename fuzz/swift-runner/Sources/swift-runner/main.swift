@@ -15,14 +15,15 @@
 //   and `stringifyAll` put a comma after a single item too)
 //
 // and the modes that read a FILE of lines (Lines.swift, Api.swift): --time,
-// --schema, --schema-check, --json MODE, --build and --imports.
+// --schema, --schema-check, --rule, --json MODE, --build and --imports.
 import Foundation
 import Haus
 
 let usage =
     "usage: swift-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream]"
     + " | --write STYLE [--indent N] [--width N] [--stream]] DIR N"
-    + " | --time FILE | --schema FILE | --schema-check FILE | --json MODE FILE | --build FILE | --imports FILE"
+    + " | --time FILE | --schema FILE | --schema-check FILE | --rule FILE | --json MODE FILE | --build FILE"
+    + " | --imports FILE"
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))

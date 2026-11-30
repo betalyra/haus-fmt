@@ -7,7 +7,7 @@ Every library reads and writes the same haus. They all run one [conformance suit
 
 | Language | Install | With a schema, you get |
 |---|---|---|
-| [TypeScript](/docs/languages/typescript) | `npm install @haus-fmt/haus` | typed values from `h.*` schemas or `.schema.haus` files; any Standard Schema works too |
+| [TypeScript](/docs/languages/typescript) | `npm install @haus-fmt/haus` | typed values from `.schema.haus` files; any Standard Schema works too |
 | [Effect](/docs/languages/effect) | `npm install @haus-fmt/effect effect` | Effect schemas, `Stream`s, errors in the error channel |
 | [Rust](/docs/languages/rust) | `cargo add haus-fmt` | structs and enums, generated in `build.rs` |
 | [Python](/docs/languages/python) | `pip install haus-fmt` | `dict`s, `tuple`s and `Tagged` values to `match` on |

@@ -505,13 +505,17 @@ def rules_of(file: SchemaFile, resolver: Resolver) -> Rules:
             continue
         out[type_id] = (rule, impl)
     if missing:
-        e = _error(
-            "missing-rule",
+        # At no place (line 0): the schema is fine, the program lacks the rules.
+        e = HausSchemaFileError(
             "; ".join(
                 f"{m.type} has the rule {m.rule}, and this program has no implementation of it: add the package's"
                 " rule (with_rule), or take the package shape-only (shape_only)"
                 for m in missing
             ),
+            0,
+            0,
+            0,
+            "missing-rule",
         )
         e.missing = tuple(missing)
         raise e

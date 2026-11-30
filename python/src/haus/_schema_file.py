@@ -34,7 +34,29 @@ _T = TypeVar("_T")
 
 
 class HausSchemaFileError(HausSyntaxError):
-    """A schema file that can't be used (spec §14): a syntax error, or a rule it breaks."""
+    """A schema file that can't be used (spec §14): a syntax error, or a rule it breaks.
+
+    `line` is 1-based, and 0 for an error at no place in a file (`missing-rule`, packages.md §7): its message
+    then has no position, and `to_json()` leaves out `line` and `column`."""
+
+    def __init__(
+        self,
+        reason: str,
+        offset: int,
+        line: int,
+        column: int,
+        code: ErrorCode,
+        *,
+        hint: str | None = None,
+        expected: str | None = None,
+        found: str | None = None,
+    ) -> None:
+        super().__init__(reason, offset, line, column, code, hint=hint, expected=expected, found=found)
+        if not line:
+            self.args = (reason,)
+
+    def _place(self) -> dict[str, object]:
+        return super()._place() if self.line else {}
 
 
 # ── resolved types ───────────────────────────────────────────

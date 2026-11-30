@@ -7,10 +7,10 @@ supports it, so no registry token is stored in the repository's secrets.
 | Language | Packages | Where | How | Status |
 |---|---|---|---|---|
 | TypeScript | `@haus-fmt/haus`, `@haus-fmt/effect`, `@haus-fmt/import` | npm | changesets, [release.yml](.github/workflows/release.yml) | published, 0.1.0 |
-| Schema packages | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid` | npm | the same | published, 1.0.0 |
+| Schema packages | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid` | npm | | 1.0.0 published, deprecated: built into `@haus-fmt/haus` |
 | Zig, C | the Zig package, `libhaus` | GitHub release | tag `zig-vX.Y.Z`, [zig-release.yml](.github/workflows/zig-release.yml) | published, 0.1.0 |
 | Rust | `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build`, `haus-fmt-cli`; `haus-fmt-money`, `-geo`, `-uuid` | crates.io | a version bump merged to main, [rust-release.yml](.github/workflows/rust-release.yml) | published, 0.2.0 (schema crates 1.0.0) |
-| Python | `haus-fmt`; `haus-fmt-money`, `-geo`, `-uuid` | PyPI | a version bump merged to main, [python-release.yml](.github/workflows/python-release.yml) | published, 0.1.0 (schema packages 1.0.0) |
+| Python | `haus-fmt`; `haus-fmt-money`, `-geo`, `-uuid` | PyPI | a version bump merged to main, [python-release.yml](.github/workflows/python-release.yml) | published, 0.1.0 (schema packages 1.0.0, deprecated: built into `haus-fmt`) |
 | Go | `github.com/betalyra/haus-fmt/go` | the Go proxy, from git tags | tag `go/vX.Y.Z` | published, v0.1.0 |
 | Swift | `Haus` (root `Package.swift`) | SwiftPM, from git tags | tag `vX.Y.Z` | published, 0.1.0 |
 | JVM | `org.haus-fmt:haus`, `org.haus-fmt:haus-kotlin` | Maven Central | a version bump merged to main, [jvm-release.yml](.github/workflows/jvm-release.yml) (secrets, no OIDC) | published, 0.1.0 |
@@ -20,16 +20,19 @@ supports it, so no registry token is stored in the repository's secrets.
 
 ## npm
 
-Six packages from the pnpm workspace in `typescript/`:
+Three packages from the pnpm workspace in `typescript/`:
 
 - `@haus-fmt/haus`, `@haus-fmt/effect` and `@haus-fmt/import` share one version
   (a `fixed` group in [typescript/.changeset/config.json](typescript/.changeset/config.json)).
-- The schema packages `@haus-fmt/money`, `@haus-fmt/geo` and `@haus-fmt/uuid`
-  have their own versions. The major version is part of their types' identity
+- The official schema packages `@haus-fmt/money`, `@haus-fmt/geo` and
+  `@haus-fmt/uuid` are built into `@haus-fmt/haus` (`@haus-fmt/haus/money`, …)
+  and `@haus-fmt/effect` (spec/packages.md §3), byte for byte the files in
+  `extensions/`. Their npm packages are private now and not published again;
+  their 1.0.0 on npm is deprecated with `npm deprecate`, naming the new
+  import. Their version is still in `extensions/<name>/package.json`, set by
+  hand: the major version is part of their types' identity
   (`@haus-fmt/money@1#Money`), so it changes only for a change that breaks the
-  schema, never because haus had a release: their peer ranges on haus are
-  `>=0.1.0`, and changesets bumps a peer dependent only when it falls out of
-  range.
+  schema, never because haus had a release.
 
 ### A release
 
@@ -129,14 +132,19 @@ Seven crates from the Cargo workspace in `rust/`:
   dependencies on each other name it too (`version = "0.2.0"` next to
   `path`): bump those with it.
 - The schema crates `haus-fmt-money`, `-geo` and `-uuid` (in `extensions/`)
-  have the version of their npm package, which the npm release PR writes into
-  their `Cargo.toml`. Their README on crates.io is `README.rust.md`.
+  are the official packages in Rust, which has no built-in copy of them
+  (spec/packages.md §3, "Cargo"). Each has its package's version: the one in
+  `extensions/<name>/package.json`, which
+  [sync-versions.mts](typescript/scripts/sync-versions.mts) writes into its
+  `Cargo.toml` and `package.haus` (`node scripts/sync-versions.mts` in
+  `typescript/`; the npm release PR runs it too). Their README on crates.io is
+  `README.rust.md`.
 
 A release is a PR that bumps a version. Merged, it runs
 [rust-release.yml](.github/workflows/rust-release.yml): it checks crates.io for
 each crate's version, and when one is new, runs the Rust tests and publishes
-the new ones, each after the crates it depends on. Merging the npm release PR
-that bumps a schema package publishes its crate the same way. A failed
+the new ones, each after the crates it depends on. A PR that bumps a schema
+package's version publishes its crate the same way. A failed
 release: run the workflow by hand (Actions → Rust release → Run workflow).
 
 Before a PR: `cargo publish --workspace --dry-run` in `rust/` packages and
@@ -199,9 +207,11 @@ secret: a fine-grained token that can write the contents of
 
 Four projects: `haus-fmt` (`python/`, built with uv) and the schema packages
 `haus-fmt-money`, `-geo` and `-uuid` (`extensions/*/python/`, built with
-hatchling, which copies the schema files into the module). The schema packages
-have the version of their npm package, which the npm release PR writes into
-their `pyproject.toml`.
+hatchling, which copies the schema files into the module). The official
+packages are built into `haus-fmt` now, so the schema
+packages are deprecated: their 1.0.0 stays on PyPI, and they are not
+published again. Their `pyproject.toml` still has the package's version,
+which [sync-versions.mts](typescript/scripts/sync-versions.mts) writes.
 
 A release is a PR that bumps a version. Merged, it runs
 [python-release.yml](.github/workflows/python-release.yml): it checks PyPI for
@@ -327,10 +337,53 @@ Central when you press Publish (central.sonatype.com → Deployments); the
 workflow sets `CENTRAL_PUBLISHING_TYPE=AUTOMATIC` instead. It is on Maven Central
 within about 30 minutes; a version can't be changed or removed afterwards.
 
+## A schema package of your own
+
+There is no haus registry (spec/packages.md §5): a schema package goes out
+the way its users get libraries, to npm, crates.io, PyPI, a private registry
+or a git dependency, or as a copy in their project. What it is:
+
+| File | |
+|---|---|
+| `package.haus` | the manifest: `name`, `version`, and `rules` when some of its types have a rule (`rules: { "Id": "ulid" }`, packages.md §4) |
+| `schema.haus` | the schema; it imports packages by name, never files |
+| `rules/<name>.md` | each rule the manifest names, in prose: which values of the type it accepts (packages.md §6); required for a package read from files |
+| `rules/<name>.vectors.haus` | the rule's test vectors: examples every implementation of it must pass |
+
+- **Nothing looks for it.** No binding or tool searches `node_modules`, Cargo
+  or Python projects. A program gives a compile its packages: as values (a
+  library's bundle, below), by a package's directory, or in a folder of
+  packages (`haus check --package`, `--packages`).
+- **A bundle per language.** A library that publishes the package for a
+  language exports its package value, a bundle: the manifest and schema
+  texts, the implementations of its rules in that language, and the bundles
+  of the packages its schema imports, which it gets through its language's
+  own imports. In TypeScript `Package.make({ manifest, schema, rules,
+  dependencies })`; in Rust the crate is the package (a build script and
+  `links`, as in `extensions/money`). A program that gets the package
+  without rule implementations (from a directory, say) must supply them or
+  take the package shape-only, else its compile fails with `missing-rule`.
+- **The official packages are built in.** `@haus-fmt/money`, `@haus-fmt/geo`
+  and `@haus-fmt/uuid` are part of every compile and can't be replaced: a
+  copy given with one of their names must be byte for byte the built-in
+  one (`duplicate-package`). A bundle never carries them; a schema that
+  imports one names it, and the built-in one is used.
+- **Names and installs.** Use a name you own (`@your-domain/…`,
+  `@your-github-org/…`), no install scripts, every language from one
+  source, and on npm the libraries of imported schema packages as
+  `peerDependencies`.
+
+Before each release, `haus package check` in the package's directory
+checks it as its users will see it: the manifest and its `rules` field, the
+schema, each rule's prose in `rules/`, the vectors, and the
+`package.json`, `Cargo.toml` and `pyproject.toml` next to it (versions,
+files shipped, dependencies, no install scripts). See
+[docs/cli.md](docs/cli.md#haus-package-check).
+
 ## Not published yet
 
 - **Roc:** Roc packages are URLs of bundles (`.tar.br`), built with
   `roc build --bundle`, attached to a GitHub release.
 
-Each language has its own version and releases on its own; the schema
-packages have the version of their npm package in every language.
+Each language has its own version and releases on its own; an official
+schema package has one version in every language, its manifest's.

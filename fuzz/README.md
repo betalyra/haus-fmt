@@ -231,9 +231,8 @@ code; reasons are not compared.
 | Go | [`go-runner --rule`](go/rule.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562`, compiled in with `schema.WithCodec`, with `Type.Decode` and `Encode` (the built-in rules first) |
 | JVM | [`jvm-runner --rule`](jvm/src/main/java/org/hausfmt/fuzz/RuleMode.java): the packages built in with their rules, and `MoneyCodecs.MONEY`, `CURRENCY`, `GeoCodecs.LATLNG`, `BBOX` and `UuidCodecs.UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
 | Zig | [`zig-runner --rule`](../zig/test/fuzz_api.zig): `codecs.money.iso` and `codecs.geo.wgs84` with `schema.load` (the package's module), `decoding.decode` and `decoding.encode`; no codecs for `rfc9562`, whose cases it sits out (`na` in `rules.ts`) |
+| Swift | [`swift-runner --rule`](swift-runner/Sources/swift-runner/Lines.swift): the packages built in with their rules (`HausSources(text:)` of a schema that imports them, `HausSchema.compile`), `SchemaType.decode` and `encode` |
 
-Swift isn't in this mode yet: its library has the official packages built
-in with their rules, but `swift-runner` has no `--rule` mode.
 So far every binding agrees with Lean on every case generated.
 
 ## Schema decoding
@@ -725,7 +724,7 @@ Each of them runs in every mode its library has the API for:
 | `--strings` | strings are bytes: the byte fuzzers cover a lone surrogate's bytes (`cannot-encode`, Z2) | strings are Unicode scalars | `Str` is UTF-8 |
 | `--schema-check` | yes | yes | no schema-file checker |
 | `--format` | yes | yes | writers only (`--write`): no formatter of documents, no pretty writer |
-| rules | `iso`, `wgs84` (no codecs for `rfc9562`) | not yet: no `--rule` mode in `swift-runner` | yes |
+| rules | `iso`, `wgs84` (no codecs for `rfc9562`) | yes | yes |
 
 Known, counted: `haus_new_number` (and so `zig-runner --build`, and
 `--build-value`, which normalizes literals the same way) rejects a literal

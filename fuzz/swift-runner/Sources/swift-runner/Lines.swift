@@ -6,6 +6,8 @@
 //   swift-runner --schema FILE        `SUITE TYPE HEX` (haus text): decode with the type of the
 //                                     schema file SUITE, encode what was decoded: `ok <canonical form>`
 //   swift-runner --schema-check FILE  `HEX` (a schema file): `ok`, or `err <line> <column> <code> <reason>`
+//   swift-runner --rule FILE          `TYPE HEX` (haus text): decode with the type of its official
+//                                     package, its rule on, encode what was decoded: `ok <canonical form>`
 //   swift-runner --json MODE FILE     the JSON mappings: write, read, haus-json-write,
 //                                     haus-json-read, import (fuzz/src/json-runners.ts)
 //   swift-runner --build FILE         values built in code (Api.swift)
@@ -31,6 +33,7 @@ func lineMode(_ args: ArraySlice<String>) -> (file: String, one: (String) -> Str
     case "--schema" where flags.count == 2:
         let suites = schemas(["test-suite/schema", "fuzz/schema"])
         return (flags[1], { line in typed(line, suites, roundtrip) })
+    case "--rule" where flags.count == 2: return (flags[1], ruleLine(ruleTypes()))
     case "--json" where flags.count == 3:
         return (flags[2], jsonLine(flags[1]))
     case "--build" where flags.count == 2: return (flags[1], buildLine)
@@ -163,6 +166,38 @@ func roundtrip(_ type: SchemaType, _ bytes: [UInt8]) -> String {
         } catch {
             return "crash encoding failed: \(error)"
         }
+    }
+}
+
+// ── the official packages' rules ────────────────────────────────
+
+/// The types of the official packages (@haus-fmt/money, @haus-fmt/geo,
+/// @haus-fmt/uuid), built in with their rules, on by default
+/// (spec/packages.md §6): from a schema that imports them, compiled.
+func ruleTypes() -> [String: SchemaType] {
+    let packages = [
+        ("@haus-fmt/money", ["Money", "Currency"]), ("@haus-fmt/geo", ["LatLng", "BBox"]), ("@haus-fmt/uuid", ["Uuid"]),
+    ]
+    var out: [String: SchemaType] = [:]
+    for (package, names) in packages {
+        do throws(HausError) {
+            let source = HausSources(text: "import \(package)@1 (\(names.joined(separator: ", ")))")
+            let schema = try HausSchema.compile(source)
+            for name in names { out[name] = try schema.type(name) }
+        } catch {
+            fail("can't compile a schema that imports \(package): \(error)")
+        }
+    }
+    return out
+}
+
+/// The result of a line `TYPE HEX` of the rules fuzzer (fuzz/src/rules.ts):
+/// the value decoded with the package's type, and what was decoded encoded.
+func ruleLine(_ types: [String: SchemaType]) -> (String) -> String {
+    { line in
+        let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let type = types[String(parts[0])] else { return "crash no type \(parts[0])" }
+        return roundtrip(type, parts.count == 2 ? unhex(parts[1]) : [])
     }
 }
 

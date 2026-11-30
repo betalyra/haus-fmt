@@ -625,6 +625,7 @@ const allRunners: Runner[] = [
   external("python", join(root, "python/.venv/bin/python"), () => [join(root, "python/fuzz/rule_runner.py")]),
   external("go", join(root, "fuzz/.build/go-runner"), () => ["--rule"]),
   external("jvm", join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), () => ["--rule"]),
+  external("swift", join(root, "fuzz/.build/swift-runner"), () => ["--rule"]),
   // Zig's codecs: `codecs.money.iso` and `codecs.geo.wgs84`; it has none for @haus-fmt/uuid.
   external("zig", join(root, "zig/zig-out/bin/zig-runner"), () => ["--rule"], ["iso", "wgs84"]),
 ]
