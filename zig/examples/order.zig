@@ -9,27 +9,25 @@ const paths = @import("paths");
 const Decoded = haus.Decoded;
 const Allocator = std.mem.Allocator;
 const Reason = haus.decoding.Reason;
-const CodecError = haus.decoding.CodecError;
 const Date = haus.codecs.time.Date;
 
 // ── codecs: the application chooses Zig types for named haus types ──
 //
-// Each one takes the value the schema decoded, so the schema's rules always
-// run, and encodes back to it, so the haus text never changes.
+// Each one takes the value the schema decoded, after the packages' rules
+// (on by default: the currency is ISO-shaped, the point on the earth), and
+// encodes back to it, so the haus text never changes.
 
 /// Integer cents, as payment APIs want them.
 const Amount = struct {
     cents: i128,
-    /// An ISO 4217 code: three letters A–Z.
+    /// An ISO 4217 code: three letters A–Z (the rule iso has checked it).
     currency: [3]u8,
 };
 
 /// `Money(44.40, EUR)` ↔ `.{ .cents = 4440, .currency = "EUR" }`. More than
-/// 2 decimal places, or a currency that isn't ISO-shaped (the rule iso,
-/// `haus.codecs.money`), is an error.
-const cents = haus.Codec(Amount).init(haus.codecs.money.money_id, struct {
-    fn dec(_: Allocator, d: Decoded, reason: *Reason) CodecError!Amount {
-        try haus.codecs.money.acceptsMoney(d, reason);
+/// 2 decimal places is an error of this codec's (`codec-rejected`).
+const cents = haus.Codec(Amount).init(haus.rules.money.money_id, struct {
+    fn dec(_: Allocator, d: Decoded, reason: *Reason) !Amount {
         const amount = d.variant.args[0].decimal;
         return .{
             .cents = centsOf(amount) orelse return reason.reject("{s} has more than 2 decimal places", .{amount}),
@@ -37,7 +35,7 @@ const cents = haus.Codec(Amount).init(haus.codecs.money.money_id, struct {
         };
     }
 }.dec, struct {
-    fn enc(arena: Allocator, a: Amount, _: *Reason) CodecError!Decoded {
+    fn enc(arena: Allocator, a: Amount, _: *Reason) !Decoded {
         const sign = if (a.cents < 0) "-" else "";
         const abs = @abs(a.cents);
         const amount = try std.fmt.allocPrint(arena, "{s}{d}.{d:0>2}", .{ sign, abs / 100, abs % 100 });
@@ -77,15 +75,14 @@ fn centsOf(literal: []const u8) ?i128 {
 }
 
 /// GeoJSON order: `LatLng(38.7223, -9.1393)` ↔ `.{ -9.1393, 38.7223 }`.
-/// The swap happens here, once, on top of the rule wgs84.
-const geo_json = haus.Codec([2]f64).init(haus.codecs.geo.lat_lng_id, struct {
-    fn dec(_: Allocator, d: Decoded, reason: *Reason) CodecError![2]f64 {
-        try haus.codecs.geo.acceptsLatLng(d, reason);
-        const p = haus.codecs.geo.point(d).?;
+/// The swap happens here, once, after the rule wgs84.
+const geo_json = haus.Codec([2]f64).init(haus.rules.geo.lat_lng_id, struct {
+    fn dec(_: Allocator, d: Decoded, _: *Reason) ![2]f64 {
+        const p = haus.rules.geo.point(d).?;
         return .{ p.lng, p.lat };
     }
 }.dec, struct {
-    fn enc(arena: Allocator, lng_lat: [2]f64, _: *Reason) CodecError!Decoded {
+    fn enc(arena: Allocator, lng_lat: [2]f64, _: *Reason) !Decoded {
         const args = try arena.dupe(Decoded, &.{ .{ .float64 = lng_lat[1] }, .{ .float64 = lng_lat[0] } });
         return .{ .variant = .{ .tag = "LatLng", .args = args } };
     }
@@ -165,11 +162,9 @@ pub fn main(init: std.process.Init) !void {
     const out = &stdout.interface;
 
     // The packages the schema imports, @haus-fmt/money and @haus-fmt/geo,
-    // given by the folder of their directories (a Zig package that embeds
-    // a schema package gives it as a `packages.Tree` instead).
-    const build = try haus.packages.build(gpa, io, try std.fs.path.join(arena, &.{ paths.examples_dir, "order.schema.haus" }), .{
-        .folders = &.{paths.extensions_dir},
-    });
+    // are official: built in, with their rules (a library's package is
+    // given as its bundle, a `haus.Package`, or as files).
+    const build = try haus.packages.build(gpa, io, try std.fs.path.join(arena, &.{ paths.examples_dir, "order.schema.haus" }), .{});
     defer build.deinit();
     const root = build.root.get("Root").?;
     const order = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ paths.examples_dir, "order.haus" }), arena, .unlimited);
@@ -200,14 +195,13 @@ pub fn main(init: std.process.Init) !void {
     const encoded = try encodeOrder(arena, root, typed, &codecs);
     try out.print("{s}\n", .{try haus.stringify(arena, encoded, .{ .layout = .compact })});
 
-    // Codecs add rules on top of the schema's: Eur is a valid tag, but not ISO-shaped.
+    // The packages' rules are on by default, with codecs or without: Eur
+    // is a tag, but not ISO-shaped (the rule iso of Currency).
     const eur = try std.mem.replaceOwned(u8, arena, order, "EUR", "Eur");
-    if (haus.decoding.decodeText(gpa, arena, root, eur, .{})) |_| {
-        try out.print("Eur without codecs: accepted\n", .{});
-    } else |_| {}
-    if (decodeOrder(arena, root, eur, &codecs, &d)) |_| {} else |_| {
-        try out.print("Eur with codecs: {s}: {s} [{s}]\n", .{ d.path(), d.message(), d.code.name() });
+    if (haus.decoding.decodeText(gpa, arena, root, eur, .{ .diagnostic = &d })) |_| {} else |_| {
+        try out.print("Eur: {s}: {s} [{s}]\n", .{ d.path(), d.message(), d.code.name() });
     }
+    // Codecs may reject more: a Money codec of integer cents.
     const precise = try std.mem.replaceOwned(u8, arena, order, "44.40", "44.405");
     if (decodeOrder(arena, root, precise, &codecs, &d)) |_| {} else |_| {
         try out.print("44.405 with codecs: {s}: {s} [{s}]\n", .{ d.path(), d.message(), d.code.name() });

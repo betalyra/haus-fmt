@@ -23,9 +23,14 @@ pub const decoding = @import("decode.zig");
 pub const json = @import("json.zig");
 pub const packages = @import("packages.zig");
 pub const files = @import("files.zig");
-/// Codecs this binding ships: std/time as Zig values, and the official
-/// profiles' rules (spec §13.3, §13.4).
+/// The constructors of values built in code (spec §7, §11).
+pub const values = @import("values.zig");
+/// Codecs this binding ships: std/time as Zig values (spec §13.4).
 pub const codecs = @import("codecs.zig");
+/// Packages' rules (packages.md §6): the official packages' rules, built in.
+pub const rules = @import("rules.zig");
+/// The official packages' files, built in (packages.md §3).
+pub const official = @import("official.zig");
 
 pub const Value = value.Value;
 pub const Field = value.Field;
@@ -42,6 +47,9 @@ pub const Decoded = decoding.Decoded;
 pub const Codec = decoding.Codec;
 pub const AnyCodec = decoding.AnyCodec;
 pub const Codecs = decoding.Codecs;
+pub const Rule = rules.Rule;
+pub const Package = packages.Package;
+pub const Configuration = errors.Configuration;
 
 pub const canonical = canonical_form.canonical;
 pub const hash = canonical_form.hash;
@@ -97,8 +105,8 @@ pub fn parseAll(gpa: Allocator, text: []const u8, options: ParseOptions) Error!P
     errdefer arena.deinit();
     var p = parser.Parser.init(arena.allocator(), gpa, text, options.limits, options.diagnostic);
     defer p.deinit();
-    const values = try p.parseFile();
-    return .{ .arena = arena, .value = values };
+    const vals = try p.parseFile();
+    return .{ .arena = arena, .value = vals };
 }
 
 /// Parses a single document: exactly one value, a comma after it allowed;
@@ -149,8 +157,8 @@ pub fn parseDocument(gpa: Allocator, text: []const u8, options: ParseOptions) Er
     var p = parser.Parser.init(arena.allocator(), gpa, text, options.limits, options.diagnostic);
     defer p.deinit();
     p.syntax = &syntax;
-    const values = try p.parseFile();
-    return .{ .arena = arena, .text = text, .values = values, .syntax = syntax };
+    const vals = try p.parseFile();
+    return .{ .arena = arena, .text = text, .values = vals, .syntax = syntax };
 }
 
 test {
@@ -170,6 +178,9 @@ test {
     _ = packages;
     _ = files;
     _ = codecs;
+    _ = rules;
+    _ = official;
+    _ = values;
 }
 
 /// Every path that recurses per level, at the supported depth (spec §7,
@@ -241,10 +252,21 @@ fn withCodecsAtSupportedDepth() !void {
     for (0..depth / 2 - 1) |_| try text.appendSlice(arena, "])");
     const s = try schema.load(arena, "type T = < A (Array T) | B Int >", .{});
     const def = s.get("T").?;
-    const rule = decoding.rule("local#T", struct {
+    // A rule and a codec on every level.
+    const rule: Rule = .{ .type_id = "local#T", .name = "any", .check = struct {
         fn ok(_: Decoded, _: *decoding.Reason) error{Rejected}!void {}
-    }.ok);
-    var cs = try Codecs.init(arena, &.{&rule});
+    }.ok };
+    def.rule = &rule;
+    const codec = Codec(Decoded).init("local#T", struct {
+        fn dec(_: Allocator, d: Decoded, _: *decoding.Reason) !Decoded {
+            return d;
+        }
+    }.dec, struct {
+        fn enc(_: Allocator, x: Decoded, _: *decoding.Reason) !Decoded {
+            return x;
+        }
+    }.enc);
+    var cs = try Codecs.init(arena, &.{codec.erased()});
     const decoded = try decoding.decodeText(arena, arena, def, text.items, .{ .codecs = &cs });
     _ = try decoding.encode(arena, def, decoded, .{ .codecs = &cs });
     try std.testing.expectEqual(0, (try decoding.checkReport(arena, arena, def, text.items, .{ .codecs = &cs })).issues.len);

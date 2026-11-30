@@ -59,7 +59,7 @@ Never an attribute. haus has no `@min`, `@max`, `@pattern` or `@default`, and wo
 
 The prelude's rules and the `std/time` rule are in the spec. A package's rule is written in prose in its package (`iso.md`), and that text is the definition; its test vectors only test it, so where the two disagree, the vectors are wrong. A binding passes a vector that rejects a value with `rule-rejected`, naming the rule and a type of its package.
 
-`std/time` and the official packages' rules, `iso`, `wgs84` and `rfc9562`, each have a reference checker in Lean, proven to compute exactly their rule. In CI, generated values are fuzzed through the reference checker and through every binding's `std/time` check or packages' rules (TypeScript, Effect, Rust, Python, Go, JVM, Swift and Roc for the packages, and Zig for `iso` and `wgs84`, the two it ships).
+`std/time` and the official packages' rules, `iso`, `wgs84` and `rfc9562`, each have a reference checker in Lean, proven to compute exactly their rule. In CI, generated values are fuzzed through the reference checker and through every binding's `std/time` check or packages' rules (TypeScript, Effect, Rust, Python, Go, JVM, Swift, Roc and Zig).
 
 ## Where a type goes
 
