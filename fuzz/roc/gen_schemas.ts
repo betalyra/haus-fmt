@@ -70,7 +70,7 @@ ${codecs.join("\n")}}
 
 ## The decoded value, encoded again.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |decoded, encode| Encode.value(decoded?, encode)
+encoded = |decoded, encode| Encode.value(decoded?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
 `,
 )
 console.log(`wrote ${out}: ${modules.join(", ")}`)
