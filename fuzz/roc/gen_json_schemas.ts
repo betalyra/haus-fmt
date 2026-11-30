@@ -51,7 +51,7 @@ for (const path of schemas) {
       types.map((t) => `\t${roc(t)} => Written(written(${module}.decode_${snake(t)}(v), ${module}.to_json_${snake(t)}))\n`).join("") +
       `\t_ => NoType\n}\n\n` +
       `read_${s} : Str, JsonValue -> [Read(Try(Value, Str)), NoType]\nread_${s} = |ty, j| match ty {\n` +
-      types.map((t) => `\t${roc(t)} => Read(encoded(${module}.from_json_${snake(t)}(j), ${module}.encode_${snake(t)}).map_err(failure))\n`).join("") +
+      types.map((t) => `\t${roc(t)} => Read(encoded(${module}.from_json_${snake(t)}(j), ${module}.encode_${snake(t)}).map_err(decode_failure))\n`).join("") +
       `\t_ => NoType\n}\n`,
   )
 }
@@ -82,7 +82,7 @@ ${reads.join("")}\t\t_ => NoType
 
 ## The value read, encoded as haus.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |read_value, encode| Encode.value(read_value?, encode)
+encoded = |read_value, encode| Encode.value(read_value?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
 
 ## The decoded value written as JSON text.
 written : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Str, Str)
@@ -91,12 +91,16 @@ written = |decoded, to_json| match decoded {
 \t\tOk(j) => JsonValue.to_str(j).map_err(failure)
 \t\tErr(e) => Err(failure({ ..e, reason: "can't write it: \${e.reason}" }))
 \t}
-\tErr(e) => Err(failure({ ..e, reason: "can't decode: \${e.reason}" }))
+\tErr(e) => Err(failure({ code: e.code, path: e.path, reason: "can't decode: \${e.reason}" }))
 }
 
 ## An error as the runner prints it: its place (spec §17), its code and its reason.
 failure : { code : Str, reason : Str, path : Str } -> Str
 failure = |e| "\${ErrorCode.place(e.path)} \${e.code} \${e.reason}"
+
+## A decoding error as the runner prints it (its detail isn't printed).
+decode_failure : Decode.Error -> Str
+decode_failure = |e| failure({ code: e.code, reason: e.reason, path: e.path })
 
 ${codecs.join("\n")}`,
 )
