@@ -100,6 +100,8 @@ pub struct FnDef {
     pub line: Line,
     /// The deepest nesting of its expressions (checked in step 4, not while parsing).
     pub depth: u32,
+    /// Each reference to a named pattern or function, with the source nesting where it stands.
+    pub refs: Vec<(String, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +111,8 @@ pub struct PatDef {
     pub conds: Vec<Cond>,
     pub line: Line,
     pub depth: u32,
+    /// Each reference to a named pattern or function, with the source nesting where it stands.
+    pub refs: Vec<(String, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +180,8 @@ pub struct TypeDef {
     pub line: Line,
     /// The deepest nesting of its clauses' patterns and expressions.
     pub depth: u32,
+    /// Each reference to a named pattern or function, with the source nesting where it stands.
+    pub refs: Vec<(String, u32)>,
 }
 
 /// One item of a class: a character, a range, or a class.

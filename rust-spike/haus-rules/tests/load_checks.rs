@@ -296,18 +296,33 @@ fn size_limits() {
 }
 
 #[test]
-fn reference_chains_are_bounded() {
-    // Not in the draft: chains of named patterns or calls deeper than 128.
-    let mut src = String::from("pattern p0 = \"a\"\n");
-    for i in 1..=129 {
-        src += &format!("pattern p{i} = p{}\n", i - 1);
-    }
-    fails(&src, Code::TooLarge, "nested more than 128 deep");
-    let mut src = String::from("fn f0(x) = x\n");
-    for i in 1..=129 {
-        src += &format!("fn f{i}(x) = f{}(x)\n", i - 1);
-    }
-    fails(&format!("{src}{}", clause("f129(len(s)) == 1")), Code::TooLarge, "nested more than 128 deep");
+fn references_and_calls_nest() {
+    // Each reference to a named pattern and each call counts one level.
+    let chain = |n: usize| {
+        let mut src = String::from("pattern p0 = \"a\"\n");
+        for i in 1..=n {
+            src += &format!("pattern p{i} = p{}\n", i - 1);
+        }
+        src
+    };
+    loads(&chain(128));
+    fails(&chain(129), Code::TooLarge, "nested more than 128 levels deep");
+    let calls = |n: usize| {
+        let mut src = String::from("fn f0(x) = x\n");
+        for i in 1..=n {
+            src += &format!("fn f{i}(x) = f{}(x)\n", i - 1);
+        }
+        format!("{src}{}", clause(&format!("f{n}(len(s)) == 1")))
+    };
+    loads(&calls(127)); // the clause's call is one more level: 128
+    fails(&calls(128), Code::TooLarge, "nested more than 128 levels deep");
+    // Source nesting and references add up: 127 groups around a reference to a pattern nested 1 deep.
+    let deep =
+        |groups: usize| format!("pattern a = (\"a\")\npattern b = {}a{}", "(".repeat(groups), ")".repeat(groups));
+    loads(&deep(126)); // 126 + 1 + 1 = 128
+    fails(&deep(127), Code::TooLarge, "nested more than 128 levels deep");
+    // Reported in source order, as a step-4 error of the definition that exceeds it.
+    fails(&format!("pattern q = digit* digit*\n{}", chain(129)), Code::Invalid, "ambiguous");
 }
 
 #[test]
@@ -412,12 +427,45 @@ fn the_shape_is_parsed_by_the_schema_grammar() {
 #[test]
 fn examples_are_haus_values() {
     let ex = |ok: &str| format!("type T = closed < T String > by \"t\" where T(s): s is \"a\" ok {ok} bad T(\"b\")");
-    // Not valid haus: a syntax error.
-    for bad in ["T(\"a\"", "1(\"ba\")", "T(\"aa\")..", "T()", "T\"a\")", "(T(\"a\")"] {
+    // Not valid haus: a syntax error (numbers by spec/grammar.ebnf `number`).
+    for bad in [
+        "007",
+        "1_",
+        "1a",
+        "0x",
+        "1e",
+        "1__0",
+        "0b12",
+        "T(01)",
+        "1.5.5",
+        "- 1",
+        "T(\"a\"",
+        "1(\"ba\")",
+        "T(\"aa\")..",
+        "T()",
+        "T\"a\")",
+        "(T(\"a\")",
+    ] {
         fails(&ex(bad), Code::Syntax, "");
     }
     // Valid haus of another shape: rule-invalid.
-    for other in ["T(1)", "[1, 2]", "{ a: 1 }", "x\"00ff\"", "1.5", "-2e3", "T(\"a\", \"b\")", "U(\"a\")", "T"] {
+    for other in [
+        "T(1)",
+        "[1, 2]",
+        "{ a: 1 }",
+        "x\"00ff\"",
+        "1.5",
+        "-2e3",
+        "T(\"a\", \"b\")",
+        "U(\"a\")",
+        "T",
+        "1_000",
+        "0x1F",
+        "0b101",
+        "-2.5e-3",
+        "0",
+        "T(-0.5)",
+    ] {
         fails(&ex(other), Code::Invalid, "not a value");
     }
 }
@@ -436,6 +484,10 @@ fn which_error_comes_first() {
     // Limits apply where a named pattern is defined, used or not.
     let caps = (0..33).map(|i| format!("{{c{i}: \"a\"}}")).collect::<Vec<_>>().join(" ");
     fails(&format!("pattern big = {caps}"), Code::TooLarge, "captures");
+    // Counted as if used alone: its own marker counts when it has conditions.
+    let caps32 = (0..32).map(|i| format!("{{c{i}: \"a\"}}")).collect::<Vec<_>>().join(" ");
+    loads(&format!("pattern ok32 = {caps32}"));
+    fails(&format!("pattern big = {caps32} where 1 == 1"), Code::TooLarge, "captures");
     fails("pattern n = {x: digit*19 in 0..1}", Code::TooLarge, "18 digits");
 }
 
