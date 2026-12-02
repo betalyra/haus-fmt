@@ -74,6 +74,8 @@ function compare(o: Runner, mine: readonly string[] | undefined, theirs: readonl
   if (o.name === "ref") {
     if (theirs === undefined || theirs[0]!.endsWith(" skip")) return undefined
     if (mine === undefined) return `${primary.name} crashed`
+    // The reference doesn't judge sizes: a size error comes before an ambiguity (draft v3, Compiling).
+    if (mine[0]!.endsWith("load err rule-too-large")) return undefined
     if (theirs[0] !== mine[0]) return theirs[0]!.endsWith("load ok") && mine[0]!.endsWith("load err rule-invalid") ? "unconfirmed" : `load: ${o.name} ${theirs[0]!.slice(6)}, ${primary.name} ${mine[0]!.slice(6)}`
     const diff = theirs.findIndex((l, i) => !l.endsWith(" skip") && l !== mine[i])
     return diff < 0 ? undefined : `case ${diff - 1}: ${o.name} "${theirs[diff]!.slice(6)}", ${primary.name} "${mine[diff]?.slice(6)}"`
