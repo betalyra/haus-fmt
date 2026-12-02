@@ -3,7 +3,10 @@
  * the Lean model (spec/lean/Haus/Time) and the TypeScript, Rust, Roc,
  * Python, Go, Swift and JVM checkers, reporting where they disagree. See ../README.md.
  *
- *   node fuzz/src/time.ts [--count N] [--seed S] [--out DIR] [--runners lean,go,…]
+ *   node fuzz/src/time.ts [--count N] [--seed S] [--out DIR] [--runners lean,go,…] [--lean PATH]
+ *
+ * `--lean PATH`: the haus-ref binary (default spec/lean/.lake/build/bin/haus-ref), e.g. the
+ * main checkout's from a worktree without a Lean build.
  */
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -18,6 +21,7 @@ const { values: args } = parseArgs({
     seed: { type: "string", default: String(Date.now() % 1_000_000) },
     out: { type: "string", default: "fuzz/.out/time" },
     runners: { type: "string" }, // a subset, lean first; default: all
+    lean: { type: "string" }, // the haus-ref binary
   },
 })
 const count = Number(args.count)
@@ -163,7 +167,7 @@ function external(program: string, args: readonly string[] = []): (file: string,
 }
 
 const ALL_RUNNERS: ReadonlyArray<{ readonly name: string; run(file: string, cases: readonly Case[]): Outcome[] }> = [
-  { name: "lean", run: external(join(root, "spec/lean/.lake/build/bin/haus-ref"), ["--time-batch"]) },
+  { name: "lean", run: external(args.lean ?? join(root, "spec/lean/.lake/build/bin/haus-ref"), ["--time-batch"]) },
   { name: "typescript", run: (_f, cases) => cases.map((c) => (checkStdTime(c.type, c.text) === undefined ? "ok" : "no")) },
   { name: "rust", run: external(join(root, "rust/target/release/examples/time_runner")) },
   { name: "roc", run: external(join(root, "fuzz/.build/roc-time-runner")) },
@@ -172,6 +176,9 @@ const ALL_RUNNERS: ReadonlyArray<{ readonly name: string; run(file: string, case
   { name: "swift", run: external(join(root, "fuzz/.build/swift-runner"), ["--time"]) },
   { name: "jvm", run: external(join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), ["--time"]) },
   { name: "zig", run: external(join(root, "zig/zig-out/bin/zig-runner"), ["--time"]) },
+  // The clean-room rule-language spike (rust-spike/haus-rules with rust-spike/time.rules):
+  // cargo build --release --manifest-path rust-spike/haus-rules/Cargo.toml
+  { name: "rules-rust", run: external(join(root, "rust-spike/haus-rules/target/release/time-runner")) },
 ]
 const wanted = args.runners?.split(",") ?? ALL_RUNNERS.map((r) => r.name)
 if (wanted[0] !== "lean") throw new Error("--runners must start with lean, the reference")

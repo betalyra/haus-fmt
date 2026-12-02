@@ -1,0 +1,174 @@
+//! The syntax tree of a rules file, as parsed.
+
+pub type Line = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassName {
+    Digit,
+    Upper,
+    Lower,
+    Alpha,
+    Alnum,
+}
+
+#[derive(Clone, Debug)]
+pub enum Pat {
+    /// A quoted string: its code points in sequence (`""` is the empty text).
+    Lit(Vec<char>),
+    Range(char, char),
+    Class(ClassName),
+    Seq(Vec<Pat>),
+    Alt(Vec<Pat>),
+    Opt(Box<Pat>),
+    /// `p*`, `p*n`, `p*n..m`, `p*n..`: at least `min`, at most `max` (`None`: no bound).
+    Rep(Box<Pat>, u32, Option<u32>),
+    Cap(Box<Capture>),
+    Ref(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Capture {
+    pub name: String,
+    pub body: Pat,
+    pub range: Option<(Expr, Expr)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lit {
+    Num(i64),
+    Str(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum Expr {
+    Num(i64),
+    Str(String),
+    Var(String),
+    Call(String, Vec<Expr>),
+    Has(String),
+    Len(Box<Expr>),
+    Default(String, Lit),
+    Neg(Box<Expr>),
+    Bin(BinOp, Box<Expr>, Box<Expr>),
+    Cmp(CmpOp, Box<Expr>, Box<Expr>),
+    InRange(Box<Expr>, Box<Expr>, Box<Expr>),
+    InSet(Box<Expr>, Vec<Lit>),
+    Not(Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Clone, Debug)]
+pub enum Test {
+    Is(String, Pat),
+    Expr(Expr),
+}
+
+#[derive(Clone, Debug)]
+pub struct Cond {
+    pub test: Test,
+    pub otherwise: Option<String>,
+    pub line: Line,
+}
+
+#[derive(Clone, Debug)]
+pub struct FnDef {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: Expr,
+    pub line: Line,
+}
+
+#[derive(Clone, Debug)]
+pub struct PatDef {
+    pub name: String,
+    pub body: Pat,
+    pub conds: Vec<Cond>,
+    pub line: Line,
+}
+
+#[derive(Clone, Debug)]
+pub enum Sub {
+    Skip,
+    Name(String),
+    Binder(Binder),
+}
+
+#[derive(Clone, Debug)]
+pub struct Binder {
+    pub tag: String,
+    pub subs: Vec<Sub>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Clause {
+    pub binder: Binder,
+    pub conds: Vec<Cond>,
+    pub line: Line,
+}
+
+/// One alternative of a variant: a case with its payload's type names, or a tag pattern.
+#[derive(Clone, Debug)]
+pub enum Alt {
+    Case { tag: String, args: Vec<String> },
+    TagPattern(Pat),
+}
+
+#[derive(Clone, Debug)]
+pub enum Shape {
+    Variant(Vec<Alt>),
+    /// Anything else (records, applications, `Stream …`): read loosely, never a rule type.
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub enum Value {
+    Tag(String, Vec<Value>),
+    Str(String),
+    Num(i64),
+}
+
+#[derive(Clone, Debug)]
+pub struct Example {
+    pub ok: bool,
+    pub value: Value,
+    pub line: Line,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeDef {
+    pub name: String,
+    pub params: Vec<String>,
+    pub shape: Shape,
+    pub by: Option<String>,
+    pub clauses: Vec<Clause>,
+    pub examples: Vec<Example>,
+    pub line: Line,
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Fn(FnDef),
+    Pattern(PatDef),
+    Type(TypeDef),
+}

@@ -1,0 +1,18 @@
+[package]
+name = "haus-rules"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Clean-room spike: the proposed haus rule language (std/time only)"
+
+# Stands alone: not part of the rust/ workspace.
+[workspace]
+
+[dependencies]
+
+[[bin]]
+name = "time-runner"
+path = "src/bin/time_runner.rs"
+
+[profile.release]
+debug = false
