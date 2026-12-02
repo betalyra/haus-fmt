@@ -11,13 +11,15 @@
  *
  * `--count` is the number of cases for each rule.
  */
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
-import { canonical, engineSchemaOf, parseAll, Schema, Sources, TypeHandle } from "../../typescript/packages/haus/dist/index.js"
+import { canonical, engineSchemaOf, OFFICIAL, parseAll, Schema, Sources, TypeHandle } from "../../typescript/packages/haus/dist/index.js"
 import * as h from "../../typescript/packages/haus/dist/schema.js"
+import { checkOwn, compileRules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
+import { withRules } from "../../typescript/packages/haus/dist/rules-spike/values.js"
 import { COMMENTS, Rng } from "./generate.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 
@@ -28,6 +30,7 @@ const { values: args } = parseArgs({
     rules: { type: "string" },
     runners: { type: "string" },
     out: { type: "string", default: "fuzz/.out/rules" },
+    lean: { type: "string" }, // the haus-rules binary, if not this checkout's
   },
 })
 const count = Number(args.count)
@@ -586,6 +589,27 @@ async function typescriptRunner(): Promise<Runner> {
 }
 
 /**
+ * The rule-language spike: the same compile and decoder as the typescript
+ * runner, with each official package's rules replaced by the interpreter
+ * running spec-spike/<dir>.rules (plans/haus-rule-language-design-draft.md).
+ */
+async function rulesSpikeRunner(): Promise<Runner> {
+  const compiled = new Map<string, Record<string, h.Schema<unknown>>>()
+  for (const p of RULES) {
+    const pkg = `@haus-fmt/${p.dir}`
+    const rules = compileRules(readFileSync(join(root, `spec-spike/${p.dir}.rules`), "utf8"))
+    if (!rules.ok) throw rules.error
+    const spiked = withRules(OFFICIAL.get(pkg)!, (type, value) => checkOwn(rules.rules, type, value))
+    const text = `import ${pkg}@1 (${p.types.join(", ")})\ntype Uses = { ${p.types.map((t, i) => `t${i}: ${t}`).join(", ")} }`
+    const sources = Sources.make("p.schema.haus", { "p.schema.haus": text })
+    const schema = sources._tag === "Success" ? Schema.compile(Sources.withPackage(sources.success, spiked)) : sources
+    if (schema._tag === "Failure") throw schema.failure
+    compiled.set(p.name, Object.fromEntries(p.types.map((t) => [t, engineSchemaOf(schema.success, TypeHandle.make(`${pkg}@1#${t}`))])))
+  }
+  return inProcess("rules-spike", (p, type, value) => hRoundtrip(compiled.get(p.name)![type], value))
+}
+
+/**
  * @haus-fmt/effect, which has the packages built in: a schema that imports
  * the package, compiled (`Haus.Sources.make`, `Haus.compile`), its rules on
  * by default (packages.md §6); each type by an alias of it, `decodeValue`, `encodeValue`.
@@ -617,8 +641,9 @@ async function effectRunner(): Promise<Runner> {
 }
 
 const allRunners: Runner[] = [
-  external("lean", join(root, "spec/lean/.lake/build/bin/haus-rules"), (p) => ["--rule-batch", p.name]),
+  external("lean", args.lean ?? join(root, "spec/lean/.lake/build/bin/haus-rules"), (p) => ["--rule-batch", p.name]),
   await typescriptRunner(),
+  await rulesSpikeRunner(),
   await effectRunner(),
   external("rust", join(root, "fuzz/schema-rust/target/release/rule_runner")),
   external("roc", join(root, "fuzz/.build/roc-rule-runner")),

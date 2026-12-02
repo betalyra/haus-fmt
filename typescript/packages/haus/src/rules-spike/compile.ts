@@ -1,329 +1,37 @@
 /**
- * Rule-language spike: the load checks and the evaluator. `compileRules`
- * reads a rules file (scope, kinds, absent captures, sizes, 64-bit
- * intervals, pattern ambiguity) and `checkRule` checks a value with it, with
- * the signature of today's `checkStdTime`.
+ * Rule-language spike: loading a rules file and checking values with it.
+ * `compileRules` runs every load check (scope, kinds, absent captures, sizes,
+ * 64-bit intervals, pattern ambiguity, tag patterns, binders, examples);
+ * `checkOwn` checks a type's own rule on a value its schema decoded (what
+ * the schema engine calls for each type, parts first), `checkValue` the rules
+ * of its parts too, and `checkRule` has the signature of today's `checkStdTime`.
  */
-import { alt, ambiguity, automaton, cap, CLASSES, chars, lengths, match, onlyDigits, opt, positions, rep, seq, text, type Pat } from "./pattern.js"
-import { parse, RuleError, type Cond, type Expr, type Item, type PatAst } from "./syntax.js"
+import {
+  CLASSES, alt, ambiguity, automaton, boundedMax, cap, chars, declaredMax, lengths, match, onlyDigits, opt, positions, rep, seq, tagOnly, text,
+  type Automaton, type Pat,
+} from "./pattern.js"
+import {
+  BIG, BUILTINS, LIMITS, TEXT_MAX, capNumber, capText, checkNames, codePoints, constant, evaluator, floatArgs, inline, invalid, kindOf, maxB, minB,
+  present, sizeForm, tooLarge, type ArgType, type Capture, type Env, type Fn, type Interval, type Scope,
+} from "./expr.js"
+import { parse, RuleError, WORDS, type Binder, type Cond, type Expr, type Item, type PatAst, type Shape } from "./syntax.js"
+import { decodeExample } from "./values.js"
 
-export { RuleError }
+export { LIMITS, RuleError }
 
-export const LIMITS = { positions: 1024, count: 255, captures: 32, digits: 18, nodes: 4096 } as const
-const I64: Interval = [-(2n ** 63n), 2n ** 63n - 1n]
-const SAFE = 2n ** 53n - 1n
-const TEXT_MAX = 2n ** 53n - 1n
-
-type Interval = readonly [bigint, bigint]
-interface Capture {
-  readonly slot: number
-  readonly match: number
-  readonly int: boolean
-  readonly maxLen: number
-  readonly absent: boolean
-  readonly iv: Interval
-}
-type Var = { readonly k: "cap"; readonly c: Capture } | { readonly k: "arg"; readonly index: number }
-type Scope = Map<string, Var>
-
-/** One check of a value; the message when it fails. */
-interface Env { readonly args: readonly string[]; readonly texts: string[]; readonly caps: (readonly number[])[] }
 type Step = (env: Env) => string | undefined
-
-interface Fn { readonly params: readonly string[]; readonly body: Expr; readonly size: Form }
 interface NamedPattern { readonly ast: PatAst; readonly conds: readonly Cond[]; readonly plain: Pat | undefined }
-interface Defs { readonly fns: Map<string, Fn>; readonly patterns: Map<string, NamedPattern> }
-
-const invalid = (msg: string): never => {
-  throw new RuleError("rule-invalid", msg)
-}
-const tooLarge = (msg: string): never => {
-  throw new RuleError("rule-too-large", msg)
-}
-
-// ── sizes of conditions after inlining, without inlining ────
-
-/** A size linear in a function's parameters: `c + Σ k[i]·size(arg i)`, capped above the limit. */
-interface Form { readonly c: number; readonly k: readonly number[] }
-const CAP = LIMITS.nodes + 1
-const plus = (a: Form, b: Form): Form => ({ c: Math.min(CAP, a.c + b.c), k: a.k.map((x, i) => Math.min(CAP, x + b.k[i]!)) })
-const times = (n: number, f: Form): Form => ({ c: Math.min(CAP, n * f.c), k: f.k.map((x) => Math.min(CAP, n * x)) })
-
-function sizeForm(e: Expr, params: readonly string[], fns: Map<string, Fn>): Form {
-  const zero: Form = { c: 0, k: params.map(() => 0) }
-  const node = (...xs: Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, { ...zero, c: 1 })
-  switch (e.k) {
-    case "num": case "str": return { ...zero, c: 1 }
-    case "var": case "dflt": {
-      const i = params.indexOf(e.name)
-      return i < 0 ? { ...zero, c: e.k === "dflt" ? 2 : 1 } : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
-    }
-    case "call": {
-      const fn = fns.get(e.name)
-      if (fn === undefined) return node(...e.args)
-      return fn.size.k.reduce((acc, k, j) => plus(acc, times(k, sizeForm(e.args[j]!, params, fns))), { ...zero, c: fn.size.c })
-    }
-    case "bin": return node(e.a, e.b)
-    case "not": case "neg": return node(e.a)
-    case "if": return node(e.c, e.t, e.e)
-    case "inr": return node(e.a, e.lo, e.hi)
-    case "ins": return node(e.a, ...e.set)
-    case "is": return { ...zero, c: 1 }
-  }
+interface Defs {
+  readonly fns: Map<string, Fn>
+  readonly patterns: Map<string, NamedPattern>
+  readonly types: Map<string, TypeDef>
+  /** Functions some rule calls, directly or through another: a function no rule calls is an error. */
+  readonly used: Set<string>
 }
 
-// ── scope and inlining ───────────────────────────────────────
-
-const BUILTINS: Record<string, number> = { has: 1, len: 1 }
-
-/** Every name used is a parameter (in a function) or bound; every call is to a function defined before. */
-function checkNames(e: Expr, known: (name: string) => boolean, fns: Map<string, Fn>): void {
-  const go = (x: Expr): void => checkNames(x, known, fns)
-  switch (e.k) {
-    case "var": case "dflt":
-      if (!known(e.name)) invalid(`${e.name} is not defined here`)
-      if (e.k === "dflt") go(e.v)
-      return
-    case "call": {
-      const arity = fns.get(e.name)?.params.length ?? BUILTINS[e.name]
-      if (arity === undefined) invalid(`function ${e.name} is not defined before its use`)
-      if (arity !== e.args.length) invalid(`${e.name} takes ${arity} arguments`)
-      return e.args.forEach(go)
-    }
-    case "bin": go(e.a); return go(e.b)
-    case "not": case "neg": return go(e.a)
-    case "if": go(e.c); go(e.t); return go(e.e)
-    case "inr": go(e.a); go(e.lo); return go(e.hi)
-    case "ins": go(e.a); return e.set.forEach(go)
-    case "num": case "str": return
-    case "is": return invalid("`is` stands only at the start of a condition")
-  }
-}
-
-/** The expression with every function call replaced by the function's body. */
-function inline(e: Expr, fns: Map<string, Fn>, sub: ReadonlyMap<string, Expr> = new Map()): Expr {
-  const go = (x: Expr) => inline(x, fns, sub)
-  switch (e.k) {
-    case "var": return sub.get(e.name) ?? e
-    case "dflt": {
-      const s = sub.get(e.name)
-      if (s === undefined) return e
-      return s.k === "var" ? { ...e, name: s.name } : invalid("?? needs a capture")
-    }
-    case "call": {
-      const args = e.args.map(go)
-      const fn = fns.get(e.name)
-      return fn === undefined ? { ...e, args } : inline(fn.body, fns, new Map(fn.params.map((p, i) => [p, args[i]!])))
-    }
-    case "bin": return { ...e, a: go(e.a), b: go(e.b) }
-    case "not": case "neg": return { ...e, a: go(e.a) }
-    case "if": return { ...e, c: go(e.c), t: go(e.t), e: go(e.e) }
-    case "inr": return { ...e, a: go(e.a), lo: go(e.lo), hi: go(e.hi) }
-    case "ins": return { ...e, a: go(e.a), set: e.set.map(go) }
-    case "num": case "str": case "is": return e
-  }
-}
-
-// ── kinds and intervals ──────────────────────────────────────
-
-type Kind = { readonly k: "int"; readonly iv: Interval } | { readonly k: "bool" } | { readonly k: "text" }
-const BOOL: Kind = { k: "bool" }
-const TEXT: Kind = { k: "text" }
-const minB = (...xs: bigint[]) => xs.reduce((a, b) => (a < b ? a : b))
-const maxB = (...xs: bigint[]) => xs.reduce((a, b) => (a > b ? a : b))
-const floorDiv = (a: bigint, b: bigint) => (a % b < 0n ? a / b - 1n : a / b)
-
-/** A literal number, possibly negated: the only operand `*`, `div` and `mod` take on one side. */
-const literal = (e: Expr): bigint | undefined => (e.k === "num" ? e.v : e.k === "neg" && e.a.k === "num" ? -e.a.v : undefined)
-
-/** The kind of an inlined expression, with the interval of an integer; checks it fits 64 bits. */
-function kindOf(e: Expr, scope: Scope, widest: { v: bigint }): Kind {
-  const int = (iv: Interval): Kind => {
-    if (iv[0] < I64[0] || iv[1] > I64[1]) invalid(`an intermediate value may leave 64 bits: ${iv[0]}..${iv[1]}`)
-    widest.v = maxB(widest.v, -iv[0], iv[1])
-    return { k: "int", iv }
-  }
-  const go = (x: Expr) => kindOf(x, scope, widest)
-  const ints = (...xs: Expr[]) => xs.map((x) => {
-    const k = go(x)
-    return k.k === "int" ? k.iv : invalid(`expected an integer, found ${k.k}`)
-  })
-  const bools = (...xs: Expr[]) => xs.forEach((x) => go(x).k === "bool" || invalid("expected a condition"))
-  const capture = (name: string) => {
-    const v = scope.get(name)
-    return v?.k === "cap" ? v.c : invalid(`${name} is not a capture`)
-  }
-  switch (e.k) {
-    case "num": return int([e.v, e.v])
-    case "str": return TEXT
-    case "var": {
-      const v = scope.get(e.name) ?? invalid(`${e.name} is not defined here`)
-      if (v.k === "arg") return TEXT
-      if (v.c.absent) invalid(`${e.name} may be absent: write has(${e.name}) or ${e.name} ?? …`)
-      return v.c.int ? int(v.c.iv) : TEXT
-    }
-    case "dflt": {
-      const c = capture(e.name)
-      if (c.int && e.v.k === "num") return int([minB(c.iv[0], e.v.v), maxB(c.iv[1], e.v.v)])
-      return !c.int && e.v.k === "str" ? TEXT : invalid(`the default of ${e.name} is of another kind`)
-    }
-    case "call":
-      if (e.name === "has") return e.args[0]!.k === "var" && capture(e.args[0]!.name) ? BOOL : invalid("has takes a capture")
-      if (go(e.args[0]!).k !== "text") invalid("len takes a text")
-      return int([0n, e.args[0]!.k === "var" ? lenMax(scope, e.args[0]!.name) : TEXT_MAX])
-    case "not": bools(e.a); return BOOL
-    case "neg": {
-      const [[lo, hi]] = ints(e.a) as [Interval]
-      return int([-hi, -lo])
-    }
-    case "if": {
-      bools(e.c)
-      const [t, f] = [go(e.t), go(e.e)]
-      if (t.k === "bool" && f.k === "bool") return BOOL
-      if (t.k === "int" && f.k === "int") return int([minB(t.iv[0], f.iv[0]), maxB(t.iv[1], f.iv[1])])
-      return invalid("if chooses between two integers or two conditions")
-    }
-    case "inr": ints(e.a, e.lo, e.hi); return BOOL
-    case "ins": {
-      const k = go(e.a).k
-      const ok = e.set.every((x) => (k === "int" ? literal(x) !== undefined : k === "text" && x.k === "str"))
-      return ok ? BOOL : invalid("in { … } takes literals of the kind on its left")
-    }
-    case "is": return invalid("`is` stands only at the start of a condition")
-    case "bin": {
-      if (e.op === "and" || e.op === "or") return bools(e.a, e.b), BOOL
-      if (e.op === "==" || e.op === "!=") {
-        const [a, b] = [go(e.a), go(e.b)]
-        return a.k === b.k && a.k !== "bool" ? BOOL : invalid(`${e.op} compares two integers or two texts`)
-      }
-      if (["<", "<=", ">", ">="].includes(e.op)) return ints(e.a, e.b), BOOL
-      const [[a0, a1], [b0, b1]] = ints(e.a, e.b) as [Interval, Interval]
-      if (e.op === "+") return int([a0 + b0, a1 + b1])
-      if (e.op === "-") return int([a0 - b1, a1 - b0])
-      if (e.op === "*") {
-        const k = literal(e.b) ?? literal(e.a) ?? invalid("* takes a literal on one side")
-        const [lo, hi] = literal(e.b) !== undefined ? [a0, a1] : [b0, b1]
-        return int([minB(lo * k, hi * k), maxB(lo * k, hi * k)])
-      }
-      const k = literal(e.b)
-      if (k === undefined || k <= 0n) return invalid(`${e.op} takes a positive literal on its right`)
-      if (e.op === "div") return int([floorDiv(a0, k), floorDiv(a1, k)])
-      return int(a0 >= 0n && a1 < k ? [a0, a1] : [0n, k - 1n])
-    }
-  }
-}
-const lenMax = (scope: Scope, name: string): bigint => {
-  const v = scope.get(name)
-  return v?.k === "cap" ? BigInt(Math.min(Number(TEXT_MAX), v.c.maxLen)) : TEXT_MAX
-}
-
-/** A constant integer expression (the ends of a capture's range). */
-const constant = (e: Expr, defs: Defs): bigint => {
-  const x = inline(e, defs.fns)
-  checkNames(x, () => false, defs.fns)
-  const k = kindOf(x, new Map(), { v: 0n })
-  return k.k === "int" && k.iv[0] === k.iv[1] ? k.iv[0] : invalid("a range's ends are constant integers")
-}
-
-// ── evaluation ───────────────────────────────────────────────
-
-/** Integers as numbers when every value of a condition is below 2^53, else as BigInt. */
-interface Ops<T> {
-  readonly lit: (v: bigint | number) => T
-  readonly int: (c: Capture) => (env: Env) => T
-  readonly add: (a: T, b: T) => T
-  readonly sub: (a: T, b: T) => T
-  readonly mul: (a: T, b: T) => T
-  readonly div: (a: T, b: T) => T
-  readonly mod: (a: T, b: T) => T
-  readonly neg: (a: T) => T
-}
-const NUM: Ops<number> = {
-  lit: Number, int: (c) => capNumber(c), add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, neg: (a) => -a,
-  div: (a, b) => { const r = a % b; return (a - r) / b - (r < 0 ? 1 : 0) },
-  mod: (a, b) => ((a % b) + b) % b,
-}
-const BIG: Ops<bigint> = {
-  lit: BigInt, int: (c) => { const t = capText(c); return (env) => BigInt(t(env)) },
-  add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, neg: (a) => -a, div: floorDiv, mod: (a, b) => ((a % b) + b) % b,
-}
-
-type Value = number | bigint | boolean | string
-type Eval = (env: Env) => Value
-
-const codePoints = (s: string) => {
-  let n = 0
-  for (let i = 0; i < s.length; i++) if ((s.charCodeAt(i) & 0xfc00) !== 0xdc00) n++
-  return n
-}
-const capText = (c: Capture) => (env: Env) => {
-  const caps = env.caps[c.match]!
-  return env.texts[c.match]!.slice(caps[2 * c.slot]!, caps[2 * c.slot + 1]!)
-}
-/** The value of an integer capture of at most 15 digits, read in place. */
-const capNumber = (c: Capture) => (env: Env) => {
-  const [caps, s] = [env.caps[c.match]!, env.texts[c.match]!]
-  let v = 0
-  for (let i = caps[2 * c.slot]!, end = caps[2 * c.slot + 1]!; i < end; i++) v = v * 10 + s.charCodeAt(i) - 48
-  return v
-}
-const present = (c: Capture) => (env: Env) => env.caps[c.match]![2 * c.slot]! >= 0
-
-function evaluator<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>): Eval {
-  const go = (x: Expr) => evaluator(x, scope, ops)
-  const capOf = (name: string) => (scope.get(name) as { c: Capture }).c
-  const val = (x: Expr): Value => (x.k === "str" ? x.v : ops.lit(literal(x)!))
-  switch (e.k) {
-    case "num": { const v = ops.lit(e.v); return () => v }
-    case "str": { const v = e.v; return () => v }
-    case "var": {
-      const v = scope.get(e.name)!
-      if (v.k === "arg") return (env) => env.args[v.index]!
-      const t = capText(v.c)
-      return v.c.int ? ops.int(v.c) : t
-    }
-    case "dflt": {
-      const c = capOf(e.name)
-      const [has, t, d] = [present(c), capText(c), val(e.v)]
-      if (!c.int) return (env) => (has(env) ? t(env) : d)
-      const n = ops.int(c)
-      return (env) => (has(env) ? n(env) : d)
-    }
-    case "call": {
-      if (e.name === "has") return present(capOf((e.args[0] as { name: string }).name))
-      const s = go(e.args[0]!)
-      return (env) => ops.lit(codePoints(s(env) as string))
-    }
-    case "not": { const a = go(e.a); return (env) => !a(env) }
-    case "neg": { const a = go(e.a); return (env) => ops.neg(a(env) as T) }
-    case "if": { const [c, t, f] = [go(e.c), go(e.t), go(e.e)]; return (env) => (c(env) ? t(env) : f(env)) }
-    case "inr": {
-      const [a, lo, hi] = [go(e.a), go(e.lo), go(e.hi)]
-      return (env) => { const v = a(env); return lo(env) <= v && v <= hi(env) }
-    }
-    case "ins": { const [a, set] = [go(e.a), e.set.map(val)]; return (env) => set.includes(a(env)) }
-    case "is": return invalid("`is` stands only at the start of a condition")
-    case "bin": {
-      const [a, b] = [go(e.a), go(e.b)]
-      const arith = (f: (x: T, y: T) => T): Eval => (env) => f(a(env) as T, b(env) as T)
-      switch (e.op) {
-        case "and": return (env) => (a(env) as boolean) && (b(env) as boolean)
-        case "or": return (env) => (a(env) as boolean) || (b(env) as boolean)
-        case "==": return (env) => a(env) === b(env)
-        case "!=": return (env) => a(env) !== b(env)
-        case "<": return (env) => a(env) < b(env)
-        case "<=": return (env) => a(env) <= b(env)
-        case ">": return (env) => a(env) > b(env)
-        case ">=": return (env) => a(env) >= b(env)
-        case "+": return arith(ops.add)
-        case "-": return arith(ops.sub)
-        case "*": return arith(ops.mul)
-        case "div": return arith(ops.div)
-        default: return arith(ops.mod)
-      }
-    }
-  }
-}
+/** A type of the rules file: its shape, and its own rule on a decoded value (undefined when it has none). */
+interface TypeDef { readonly shape: Shape; readonly own: ((value: unknown) => string | undefined) | undefined }
+export interface Rules { readonly types: ReadonlyMap<string, TypeDef> }
 
 // ── patterns ─────────────────────────────────────────────────
 
@@ -339,7 +47,7 @@ const codePoint = (s: string): number => ([...s].length === 1 ? s.codePointAt(0)
 const kindOfChar = (c: number) => (c >= 0x30 && c <= 0x39 ? 1 : c >= 0x41 && c <= 0x5a ? 2 : c >= 0x61 && c <= 0x7a ? 3 : c > 0x7f ? 4 : 0)
 const allocate = (ctx: Ctx) => (ctx.slots.n < LIMITS.captures ? ctx.slots.n++ : tooLarge(`more than ${LIMITS.captures} captures in one pattern`))
 
-/** A pattern's syntax as a `Pat`, with captures given slots and their checks added to `ctx`, in the order of the text. */
+/** A pattern's syntax as a `Pat`, with captures given slots and their checks added to `ctx` in post-order. */
 function resolve(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved {
   const none = new Set<string>()
   const go = (p: PatAst, c: Ctx = ctx) => resolve(p, scope, c, defs)
@@ -381,23 +89,24 @@ function resolve(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved {
       const int = onlyDigits(r.pat) && min >= 1 && max <= LIMITS.digits
       const maxLen = Number.isFinite(max) ? max : Number(TEXT_MAX)
       const width: Interval = [0n, int ? 10n ** BigInt(maxLen) - 1n : 0n]
-      const range = ast.range?.map((x) => constant(x, defs))
+      const range = ast.range?.map((x) => constant(x, defs.fns, defs.used))
       if (range !== undefined && !int) invalid(`${ast.name} has a range and is not an integer capture`)
       const iv: Interval = range ? [maxB(width[0], range[0]!), minB(width[1], range[1]!)] : width
       const c: Capture = { slot: allocate(ctx), match: ctx.match, int, maxLen, absent: false, iv }
       scope.set(ast.name, { k: "cap", c })
-      if (range !== undefined) {
-        const [lo, hi] = range as [bigint, bigint]
-        const msg = `${ast.name} is not in ${lo}..${hi}`
-        const [has, num, big, nlo, nhi] = [present(c), capNumber(c), BIG.int(c), Number(lo), Number(hi)]
-        const inRange = maxLen <= 15
-          ? (env: Env) => { const x = num(env); return x >= nlo && x <= nhi }
-          : (env: Env) => { const x = big(env); return x >= lo && x <= hi }
-        ctx.checks.push((env) => (!has(env) || inRange(env) ? undefined : msg))
-      }
+      if (range !== undefined) ctx.checks.push(rangeCheck(ast.name, c, range as [bigint, bigint]))
       return { pat: cap(c.slot, r.pat), always: new Set([...r.always, ast.name]) }
     }
   }
+}
+
+const rangeCheck = (name: string, c: Capture, [lo, hi]: readonly [bigint, bigint]): Step => {
+  const msg = `${name} is not in ${lo}..${hi}`
+  const [has, num, big, nlo, nhi] = [present(c), capNumber(c), BIG.int(c), Number(lo), Number(hi)]
+  const inRange = c.maxLen <= 15
+    ? (env: Env) => { const x = num(env); return x >= nlo && x <= nhi }
+    : (env: Env) => { const x = big(env); return x >= lo && x <= hi }
+  return (env) => (!has(env) || inRange(env) ? undefined : msg)
 }
 
 /** One use of a named pattern with captures or conditions: its own scope and slots, its conditions checked when it took part. */
@@ -409,11 +118,41 @@ function instance(def: NamedPattern, ctx: Ctx, defs: Defs): Pat {
   if (marker === undefined) return r.pat
   const took = (env: Env) => env.caps[ctx.match]![2 * marker] !== -1
   for (const step of conditions(def.conds, scope, defs, false)) ctx.checks.push((env) => (took(env) ? step(env) : undefined))
-  return cap(marker, r.pat)
+  const p = cap(marker, r.pat)
+  const bound = lengthBound(def.conds, scope, r.pat)
+  if (bound !== undefined) declaredMax.set(p, bound)
+  return p
+}
+
+/** `n` from a condition `len(c) <= n` (or `n >= len(c)`) where the capture `c` spans the whole pattern: length first. */
+function lengthBound(conds: readonly Cond[], scope: Scope, body: Pat): number | undefined {
+  if (body.k !== "cap") return undefined
+  const spans = (e: Expr) => {
+    if (e.k !== "call" || e.name !== "len" || e.args[0]?.k !== "var") return false
+    const v = scope.get(e.args[0].name)
+    return v?.k === "cap" && v.c.slot === body.slot
+  }
+  const bounds = conds.flatMap(({ e }) => {
+    if (e.k !== "bin") return []
+    if (e.op === "<=" && spans(e.a) && e.b.k === "num") return [Number(e.b.v)]
+    if (e.op === ">=" && spans(e.b) && e.a.k === "num") return [Number(e.a.v)]
+    return []
+  })
+  return bounds.length > 0 ? Math.min(...bounds) : undefined
 }
 
 const markAbsent = (scope: Scope, always: ReadonlySet<string>) => {
   for (const [name, v] of scope) if (v.k === "cap" && !always.has(name)) scope.set(name, { k: "cap", c: { ...v.c, absent: true } })
+}
+
+/** The automaton of a pattern: within the position limits, and unambiguous. */
+function compilePattern(p: Pat, slots: number): Automaton {
+  const limit = slots > 0 ? LIMITS.positionsWithCaptures : LIMITS.positions
+  if (positions(p) > limit) tooLarge(`a pattern ${slots > 0 ? "with captures or conditions " : ""}of more than ${limit} positions`)
+  const auto = automaton(p, slots)
+  const witness = ambiguity(auto)
+  if (witness !== undefined) invalid(`the pattern is ambiguous: ${JSON.stringify(witness)} has two readings`)
+  return auto
 }
 
 // ── conditions ───────────────────────────────────────────────
@@ -429,19 +168,21 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, allowIs: b
       return patternStep(e.name, e.p, cond.msg, scope, defs, matches.n++)
     }
     checkNames(e, (n) => scope.has(n), defs.fns)
-    const x = inline(e, defs.fns)
+    const x = inline(e, defs.fns, defs.used)
     const widest = { v: 0n }
     if (kindOf(x, scope, widest).k !== "bool") invalid(`"${cond.src}" is not a condition`)
-    const f = widest.v <= SAFE ? evaluator(x, scope, NUM) : evaluator(x, scope, BIG)
+    const f = evaluator(x, scope, widest.v)
     const msg = cond.msg ?? `${cond.src} does not hold`
-    return (env) => (f(env) ? undefined : msg)
+    const floats = floatArgs(x, scope)
+    if (floats.length === 0) return (env) => (f(env) ? undefined : msg)
+    return (env) => (floats.some((i) => Number.isNaN(env.args[i])) || !f(env) ? msg : undefined)
   })
 }
 
 function patternStep(name: string, ast: PatAst, msg: string | undefined, scope: Scope, defs: Defs, m: number): Step {
   const v = scope.get(name) ?? invalid(`${name} is not defined here`)
-  if (v.k === "cap" && (v.c.int || v.c.absent)) invalid(`${name} is not a text that is always present`)
-  const subject = v.k === "arg" ? (env: Env) => env.args[v.index]! : capText(v.c)
+  if (v.k === "cap" ? v.c.int || v.c.absent : v.t.k !== "text") invalid(`${name} is not a text that is always present`)
+  const subject = v.k === "arg" ? (env: Env) => env.args[v.index] as string : capText(v.c)
   const ctx: Ctx = { match: m, slots: { n: 0 }, checks: [], inRep: false }
   const local: Scope = new Map()
   const r = resolve(ast, local, ctx, defs)
@@ -452,8 +193,11 @@ function patternStep(name: string, ast: PatAst, msg: string | undefined, scope: 
   }
   const auto = compilePattern(r.pat, ctx.slots.n)
   const fail = msg ?? `${name} does not have the form`
+  const limit = boundedMax(r.pat)
+  const tooLong = `${name} is longer than ${limit} characters`
   return (env) => {
     const s = subject(env)
+    if (s.length > limit && codePoints(s) > limit) return tooLong
     const caps = match(auto, s)
     if (caps === undefined) return fail
     env.texts[m] = s
@@ -466,30 +210,120 @@ function patternStep(name: string, ast: PatAst, msg: string | undefined, scope: 
   }
 }
 
-/**
- * Every pattern is checked for ambiguity, also one without captures (a change
- * to the draft, which checks only patterns with captures): in an unambiguous
- * automaton no two live paths enter one position, so matching takes at most
- * `positions` steps per character. An ambiguous one can take `positions²`.
- */
-export const ALL_PATTERNS_UNAMBIGUOUS = true
+// ── types ────────────────────────────────────────────────────
 
-function compilePattern(p: Pat, slots: number) {
-  if (positions(p) > LIMITS.positions) tooLarge(`a pattern of more than ${LIMITS.positions} positions`)
-  const auto = automaton(p, slots)
-  const witness = slots > 0 || ALL_PATTERNS_UNAMBIGUOUS ? ambiguity(auto) : undefined
-  if (witness !== undefined) invalid(`the pattern is ambiguous: ${JSON.stringify(witness)} has two readings`)
-  return auto
+const intType = (lo: bigint, hi: bigint): ArgType => ({ k: "int", iv: [lo, hi] })
+/** What a name in a binder binds, by the argument's prelude type; other types can only be skipped or taken apart. */
+const PRELUDE: Readonly<Record<string, ArgType>> = {
+  String: { k: "text" }, Bytes: { k: "bytes" },
+  Int8: intType(-128n, 127n), Int16: intType(-32768n, 32767n), Int32: intType(-(2n ** 31n), 2n ** 31n - 1n), Int64: intType(-(2n ** 63n), 2n ** 63n - 1n),
+  UInt8: intType(0n, 255n), UInt16: intType(0n, 65535n), UInt32: intType(0n, 2n ** 32n - 1n),
+  Int: { k: "cmp", num: "Int" }, UInt64: { k: "cmp", num: "UInt64" }, Decimal: { k: "cmp", num: "Decimal" },
+  Float32: { k: "cmp", num: "Float32" }, Float64: { k: "cmp", num: "Float64" },
+}
+const OTHER_PRELUDE = new Set(["Bool", "Any"])
+
+/** Binds the names of a binder: each to the path of its argument in the decoded value (`values[i]`, case by case). */
+function bind(b: Binder, args: readonly string[], defs: Defs, path: readonly number[], scope: Scope, paths: (readonly number[])[]): void {
+  if (b.subs.length !== args.length) invalid(`${b.tag} has ${args.length} arguments, the binder ${b.subs.length}`)
+  b.subs.forEach((sub, i) => {
+    const type = args[i]!
+    if (sub === "_") return
+    if (typeof sub === "string") {
+      const t = PRELUDE[type] ?? invalid(`${sub}: an argument of type ${type} can only be skipped (_) or taken apart`)
+      if (scope.has(sub)) invalid(`${sub} is bound twice`)
+      scope.set(sub, { k: "arg", index: paths.length, t })
+      paths.push([...path, i])
+      return
+    }
+    const inner = defs.types.get(type)?.shape
+    if (inner === undefined || !inner.closed || inner.open || inner.tag !== undefined || inner.cases.size !== 1 || !inner.cases.has(sub.tag)) {
+      invalid(`${sub.tag}(…) takes apart only a closed variant with that one case; ${type} isn't`)
+    }
+    bind(sub, inner!.cases.get(sub.tag)!, defs, [...path, i], scope, paths)
+  })
+}
+
+const at = (value: unknown, path: readonly number[]): unknown =>
+  path.reduce((v, i) => (v as { readonly values: readonly unknown[] }).values[i], value)
+
+/** A clause: its binder's arguments read from the decoded value, then its steps. */
+function clause(name: string, shape: Shape, c: { readonly binder: Binder; readonly conds: readonly Cond[] }, defs: Defs): (value: unknown) => string | undefined {
+  const args = shape.cases.get(c.binder.tag) ?? invalid(`${name} has no case ${c.binder.tag}`)
+  const scope: Scope = new Map()
+  const paths: (readonly number[])[] = []
+  bind(c.binder, args, defs, [], scope, paths)
+  const steps = conditions(c.conds, scope, defs, true)
+  const width = steps.length
+  return (value) => {
+    const env: Env = { args: paths.map((p) => at(value, p)), texts: new Array(width), caps: new Array(width) }
+    for (const step of steps) {
+      const why = step(env)
+      if (why !== undefined) return why
+    }
+    return undefined
+  }
+}
+
+/** A tag pattern's check: a bare tag the pattern accepts. */
+function tagRule(name: string, ast: PatAst, defs: Defs): (value: unknown) => string | undefined {
+  const ctx: Ctx = { match: 0, slots: { n: 0 }, checks: [], inRep: false }
+  const r = resolve(ast, new Map(), ctx, defs)
+  if (ctx.slots.n > 0) invalid(`the tag pattern of ${name} has captures or conditions`)
+  const auto = compilePattern(r.pat, 0)
+  if (!tagOnly(auto)) invalid(`the tag pattern of ${name} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)`)
+  return (value) =>
+    typeof value !== "string" ? `not a tag of ${name}: a tag without payload`
+    : match(auto, value) === undefined ? `${value} is not a tag of ${name}`
+    : undefined
+}
+
+function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
+  const { name, shape } = item
+  for (const t of [...shape.cases.values()].flat()) {
+    if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t)) invalid(`${name}: type ${t} is not defined before its use`)
+  }
+  const byCase = new Map<string, (value: unknown) => string | undefined>()
+  for (const c of item.clauses) {
+    if (byCase.has(c.binder.tag)) invalid(`two clauses for ${name}(${c.binder.tag})`)
+    byCase.set(c.binder.tag, clause(name, shape, c, defs))
+  }
+  const tag = shape.tag === undefined ? undefined : tagRule(name, shape.tag, defs)
+  if (tag === undefined && byCase.size === 0) return { shape, own: undefined }
+  if (item.by === undefined) invalid(`${name} has a rule and no by "…"`)
+  const own = (value: unknown): string | undefined => {
+    if (typeof value === "string" || (value as { _tag?: unknown })._tag === "@unknown") return tag?.(value)
+    return byCase.get((value as { _tag: string })._tag)?.(value)
+  }
+  return { shape, own }
+}
+
+// ── examples ─────────────────────────────────────────────────
+
+/** Every example decodes by the type's shape; an `ok` passes the rules of the value and its parts, a `bad` fails one. */
+function checkExamples(item: Item & { readonly k: "type" }, rules: Rules): void {
+  const fail = (msg: string): never => {
+    throw new RuleError("rule-example", `${item.name}: ${msg}`)
+  }
+  const [oks, bads] = [item.examples.filter((x) => x.ok), item.examples.filter((x) => !x.ok)]
+  if (rules.types.get(item.name)!.own === undefined) return void (item.examples.length > 0 && fail("examples for a type without a rule"))
+  if (oks.length === 0 || bads.length === 0) fail("a rule needs at least one ok and one bad example")
+  if (oks.length > 64 || bads.length > 64) tooLarge(`${item.name}: more than 64 examples of a kind`)
+  const shapes = new Map([...rules.types].map(([n, t]) => [n, t.shape]))
+  for (const x of item.examples) {
+    const d = decodeExample(shapes, item.name, x.text)
+    if ("error" in d) fail(`the example ${x.text} doesn't have the type's shape: ${d.error}`)
+    const why = checkValue(rules, item.name, (d as { value: unknown }).value)
+    if (x.ok && why !== undefined) fail(`ok ${x.text} is rejected: ${why}`)
+    if (!x.ok && why === undefined) fail(`bad ${x.text} is accepted`)
+  }
 }
 
 // ── items ────────────────────────────────────────────────────
 
-export type Clause = (args: readonly string[]) => string | undefined
-export interface Rules { readonly types: ReadonlyMap<string, ReadonlyMap<string, Clause>> }
-
-function define(item: Item, defs: Defs, types: Map<string, Map<string, Clause>>): void {
-  const taken = (n: string) => defs.fns.has(n) || defs.patterns.has(n) || types.has(n) || n in CLASSES || n in BUILTINS
-  if (taken(item.name)) invalid(`${item.name} is defined twice or is built in`)
+function define(item: Item, defs: Defs): void {
+  const taken = (n: string) => defs.fns.has(n) || defs.patterns.has(n) || defs.types.has(n) || n in CLASSES || n in BUILTINS || WORDS.has(n)
+  if (taken(item.name)) invalid(`${item.name} is defined twice, built in or a word of the language`)
   switch (item.k) {
     case "fn": {
       if (new Set(item.params).size !== item.params.length) invalid(`a parameter of ${item.name} is named twice`)
@@ -506,46 +340,50 @@ function define(item: Item, defs: Defs, types: Map<string, Map<string, Clause>>)
       defs.patterns.set(item.name, ctx.slots.n === 0 ? { ...named, plain: p } : named)
       return
     }
-    case "type": {
-      const clauses = new Map<string, Clause>()
-      for (const c of item.clauses) {
-        if (clauses.has(c.tag)) invalid(`two clauses for ${item.name}(${c.tag})`)
-        const scope: Scope = new Map(c.args.flatMap((a, index) => (a === "_" ? [] : [[a, { k: "arg", index } as Var]])))
-        const steps = conditions(c.conds, scope, defs, true)
-        const width = steps.length
-        clauses.set(c.tag, (args) => {
-          const env: Env = { args, texts: new Array(width), caps: new Array(width) }
-          for (const step of steps) {
-            const why = step(env)
-            if (why !== undefined) return why
-          }
-          return undefined
-        })
-      }
-      types.set(item.name, clauses)
-    }
+    case "type":
+      defs.types.set(item.name, defineType(item, defs))
   }
 }
 
 export type Compiled = { readonly ok: true; readonly rules: Rules } | { readonly ok: false; readonly error: RuleError }
 
-/** Reads a rules file: every load check, then a checker per type. Never reads a file itself. */
+/** Reads a rules file: every load check, the examples, then a checker per type. Never reads a file itself. */
 export function compileRules(source: string): Compiled {
   try {
-    const defs: Defs = { fns: new Map(), patterns: new Map() }
-    const types = new Map<string, Map<string, Clause>>()
-    for (const item of parse(source)) define(item, defs, types)
-    return { ok: true, rules: { types } }
+    const defs: Defs = { fns: new Map(), patterns: new Map(), types: new Map(), used: new Set() }
+    const items = parse(source)
+    for (const item of items) define(item, defs)
+    const unused = [...defs.fns.keys()].filter((f) => !defs.used.has(f))
+    if (unused.length > 0) invalid(`no rule calls the function ${unused.join(", ")}`)
+    const rules: Rules = { types: defs.types }
+    for (const item of items) if (item.k === "type") checkExamples(item, rules)
+    return { ok: true, rules }
   } catch (e) {
     if (e instanceof RuleError) return { ok: false, error: e }
     throw e
   }
 }
 
-/** Why `text` is not a valid value of the single-string type `type`, or undefined if it is (today's `checkStdTime` signature). */
+/** Why the type's own rule rejects a value its schema decoded (its parts already checked), or undefined. */
+export const checkOwn = (rules: Rules, type: string, value: unknown): string | undefined => rules.types.get(type)?.own?.(value)
+
+/** Why a decoded value of `type` is rejected by its rule or a rule of its parts, parts first; or undefined. */
+export function checkValue(rules: Rules, type: string, value: unknown): string | undefined {
+  const def = rules.types.get(type)
+  if (def === undefined) return undefined
+  const v = value as { readonly _tag?: string; readonly values?: readonly unknown[] }
+  const args = typeof v === "object" && v !== null && v._tag !== undefined ? def.shape.cases.get(v._tag) : undefined
+  for (const [i, t] of (args ?? []).entries()) {
+    const why = checkValue(rules, t, v.values?.[i])
+    if (why !== undefined) return why
+  }
+  return def.own?.(value)
+}
+
+/** Why `text` is not a valid value of the type `type` with one string argument, or undefined (today's `checkStdTime` signature). */
 export function checkRule(rules: Rules, type: string, value: string): string | undefined {
-  const clause = rules.types.get(type)?.get(type)
-  if (clause === undefined) return `${type} has no rule`
-  const why = clause([value])
+  const own = rules.types.get(type)?.own
+  if (own === undefined) return `${type} has no rule`
+  const why = own({ _tag: type, values: [value] })
   return why === undefined ? undefined : `${JSON.stringify(value)} is not a valid ${type}: ${why}`
 }

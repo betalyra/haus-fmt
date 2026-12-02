@@ -1,0 +1,429 @@
+/**
+ * Rule-language spike: conditions. Sizes after inlining (computed without
+ * inlining), scope, inlining, kinds with 64-bit intervals, and the evaluator
+ * (doubles when a condition stays within 2^53, BigInt otherwise).
+ */
+import { RuleError, type Expr } from "./syntax.js"
+
+export const LIMITS = { positions: 1024, positionsWithCaptures: 256, count: 255, captures: 32, digits: 18, nodes: 4096 } as const
+export type Interval = readonly [bigint, bigint]
+const I64: Interval = [-(2n ** 63n), 2n ** 63n - 1n]
+const SAFE = 2n ** 53n - 1n
+/** `len` of a value that isn't a bounded capture: at most the string limit of core §7. */
+export const TEXT_MAX = 16n * 1024n * 1024n
+
+export interface Capture {
+  readonly slot: number
+  readonly match: number
+  readonly int: boolean
+  readonly maxLen: number
+  readonly absent: boolean
+  readonly iv: Interval
+}
+/** Numbers that are compared only: with one of their own type, or with an integer literal. */
+export type CmpNum = "Int" | "UInt64" | "Decimal" | "Float32" | "Float64"
+export type ArgType = { readonly k: "text" } | { readonly k: "bytes" } | { readonly k: "int"; readonly iv: Interval } | { readonly k: "cmp"; readonly num: CmpNum }
+export type Var = { readonly k: "cap"; readonly c: Capture } | { readonly k: "arg"; readonly index: number; readonly t: ArgType }
+export type Scope = Map<string, Var>
+
+/** What a check reads: the clause's arguments, and for each `is` its text and capture offsets. */
+export interface Env { readonly args: readonly unknown[]; readonly texts: string[]; readonly caps: (readonly number[])[] }
+export interface Fn { readonly params: readonly string[]; readonly body: Expr; readonly size: Form }
+
+export const invalid = (msg: string): never => {
+  throw new RuleError("rule-invalid", msg)
+}
+export const tooLarge = (msg: string): never => {
+  throw new RuleError("rule-too-large", msg)
+}
+
+// ── sizes after inlining, without inlining ───────────────────
+
+/** A size linear in a function's parameters: `c + Σ k[i]·size(arg i)`, capped above the limit. */
+interface Form { readonly c: number; readonly k: readonly number[] }
+const CAP = LIMITS.nodes + 1
+const plus = (a: Form, b: Form): Form => ({ c: Math.min(CAP, a.c + b.c), k: a.k.map((x, i) => Math.min(CAP, x + b.k[i]!)) })
+const times = (n: number, f: Form): Form => ({ c: Math.min(CAP, n * f.c), k: f.k.map((x) => Math.min(CAP, n * x)) })
+
+export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>): Form {
+  const zero: Form = { c: 0, k: params.map(() => 0) }
+  const node = (...xs: Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, { ...zero, c: 1 })
+  switch (e.k) {
+    case "num": case "str": case "is": return { ...zero, c: 1 }
+    case "var": case "dflt": {
+      const i = params.indexOf(e.name)
+      return i < 0 ? { ...zero, c: e.k === "dflt" ? 2 : 1 } : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
+    }
+    case "call": {
+      const fn = fns.get(e.name)
+      if (fn === undefined) return node(...e.args)
+      return fn.size.k.reduce((acc, k, j) => plus(acc, times(k, sizeForm(e.args[j]!, params, fns))), { ...zero, c: fn.size.c })
+    }
+    case "bin": return node(e.a, e.b)
+    case "not": case "neg": return node(e.a)
+    case "if": return node(e.c, e.t, e.e)
+    case "inr": return node(e.a, e.lo, e.hi)
+    case "ins": return node(e.a, ...e.set)
+  }
+}
+
+// ── scope and inlining ───────────────────────────────────────
+
+export const BUILTINS: Readonly<Record<string, number>> = { has: 1, len: 1 }
+
+/** Every name used is a parameter (in a function) or bound; every call is to a function defined before. */
+export function checkNames(e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<string, Fn>): void {
+  const go = (x: Expr): void => checkNames(x, known, fns)
+  switch (e.k) {
+    case "var": case "dflt":
+      if (!known(e.name)) invalid(`${e.name} is not defined here`)
+      if (e.k === "dflt") go(e.v)
+      return
+    case "call": {
+      const arity = fns.get(e.name)?.params.length ?? BUILTINS[e.name]
+      if (arity === undefined) invalid(`function ${e.name} is not defined before its use`)
+      if (arity !== e.args.length) invalid(`${e.name} takes ${arity} arguments`)
+      return e.args.forEach(go)
+    }
+    case "bin": go(e.a); return go(e.b)
+    case "not": case "neg": return go(e.a)
+    case "if": go(e.c); go(e.t); return go(e.e)
+    case "inr": go(e.a); go(e.lo); return go(e.hi)
+    case "ins": go(e.a); return e.set.forEach(go)
+    case "num": case "str": return
+    case "is": return invalid("`is` stands only at the start of a condition")
+  }
+}
+
+/** The expression with every function call replaced by the function's body; `used` collects the functions called. */
+export function inline(e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, sub: ReadonlyMap<string, Expr> = new Map()): Expr {
+  const go = (x: Expr) => inline(x, fns, used, sub)
+  switch (e.k) {
+    case "var": return sub.get(e.name) ?? e
+    case "dflt": {
+      const s = sub.get(e.name)
+      if (s === undefined) return e
+      return s.k === "var" ? { ...e, name: s.name } : invalid("?? needs a capture")
+    }
+    case "call": {
+      const args = e.args.map(go)
+      const fn = fns.get(e.name)
+      if (fn === undefined) return { ...e, args }
+      used.add(e.name)
+      return inline(fn.body, fns, used, new Map(fn.params.map((p, i) => [p, args[i]!])))
+    }
+    case "bin": return { ...e, a: go(e.a), b: go(e.b) }
+    case "not": case "neg": return { ...e, a: go(e.a) }
+    case "if": return { ...e, c: go(e.c), t: go(e.t), e: go(e.e) }
+    case "inr": return { ...e, a: go(e.a), lo: go(e.lo), hi: go(e.hi) }
+    case "ins": return { ...e, a: go(e.a), set: e.set.map(go) }
+    case "num": case "str": case "is": return e
+  }
+}
+
+// ── kinds and intervals ──────────────────────────────────────
+
+export type Kind =
+  | { readonly k: "int"; readonly iv: Interval }
+  | { readonly k: "bool" }
+  | { readonly k: "text" }
+  | { readonly k: "bytes" }
+  | { readonly k: "cmp"; readonly num: CmpNum }
+const BOOL: Kind = { k: "bool" }
+const TEXT: Kind = { k: "text" }
+const BYTES: Kind = { k: "bytes" }
+export const minB = (...xs: bigint[]) => xs.reduce((a, b) => (a < b ? a : b))
+export const maxB = (...xs: bigint[]) => xs.reduce((a, b) => (a > b ? a : b))
+const floorDiv = (a: bigint, b: bigint) => (a % b < 0n ? a / b - 1n : a / b)
+
+/** A literal number, possibly negated: the only operand `*`, `div` and `mod` take on one side. */
+const literal = (e: Expr): bigint | undefined => (e.k === "num" ? e.v : e.k === "neg" && e.a.k === "num" ? -e.a.v : undefined)
+
+/** A float's literal is an integer the float type holds exactly. */
+const FLOAT_EXACT: Partial<Record<CmpNum, bigint>> = { Float64: 2n ** 53n, Float32: 2n ** 24n }
+const literalFor = (num: CmpNum, e: Expr): bigint => {
+  const v = literal(e) ?? invalid(`a ${num} compares with another ${num} or with a literal`)
+  const exact = FLOAT_EXACT[num]
+  if (exact !== undefined && (v > exact || v < -exact)) invalid(`${v} is not exactly a ${num}`)
+  return v
+}
+
+/** The kind of an inlined expression, with the interval of an integer; checks it fits 64 bits. */
+export function kindOf(e: Expr, scope: Scope, widest: { v: bigint }): Kind {
+  const int = (iv: Interval): Kind => {
+    if (iv[0] < I64[0] || iv[1] > I64[1]) invalid(`an intermediate value may leave 64 bits: ${iv[0]}..${iv[1]}`)
+    widest.v = maxB(widest.v, -iv[0], iv[1])
+    return { k: "int", iv }
+  }
+  const go = (x: Expr) => kindOf(x, scope, widest)
+  const ints = (...xs: Expr[]) => xs.map((x) => {
+    const k = go(x)
+    return k.k === "int" ? k.iv : k.k === "cmp" ? invalid(`a ${k.num} is compared only`) : invalid(`expected an integer, found ${k.k}`)
+  })
+  const bools = (...xs: Expr[]) => xs.forEach((x) => go(x).k === "bool" || invalid("expected a condition"))
+  const capture = (name: string) => {
+    const v = scope.get(name)
+    return v?.k === "cap" ? v.c : invalid(`${name} is not a capture`)
+  }
+  /** A comparison: two integers, two texts (== and != only), or a compared-only number with its own type or a literal. */
+  const compare = (a: Expr, b: Expr, ordered: boolean): Kind => {
+    const [ka, kb] = [go(a), go(b)]
+    if (ka.k === "cmp" || kb.k === "cmp") {
+      const num = ka.k === "cmp" ? ka.num : (kb as { num: CmpNum }).num
+      if (ka.k === "cmp" && kb.k === "cmp" && ka.num !== kb.num) invalid(`a ${ka.num} compares with a ${kb.num}`)
+      if (ka.k !== "cmp") literalFor(num, a)
+      if (kb.k !== "cmp") literalFor(num, b)
+      return BOOL
+    }
+    if (ka.k === "int" && kb.k === "int") return BOOL
+    return !ordered && ka.k === "text" && kb.k === "text" ? BOOL : invalid(`${ka.k} and ${kb.k} can't be compared${ordered ? " by order" : ""}`)
+  }
+  switch (e.k) {
+    case "num": return int([e.v, e.v])
+    case "str": return TEXT
+    case "var": {
+      const v = scope.get(e.name) ?? invalid(`${e.name} is not defined here`)
+      if (v.k === "arg") return v.t.k === "int" ? int(v.t.iv) : v.t.k === "text" ? TEXT : v.t.k === "bytes" ? BYTES : v.t
+      if (v.c.absent) invalid(`${e.name} may be absent: write has(${e.name}) or ${e.name} ?? …`)
+      return v.c.int ? int(v.c.iv) : TEXT
+    }
+    case "dflt": {
+      const c = capture(e.name)
+      if (c.int && e.v.k === "num") return int([minB(c.iv[0], e.v.v), maxB(c.iv[1], e.v.v)])
+      return !c.int && e.v.k === "str" ? TEXT : invalid(`the default of ${e.name} is of another kind`)
+    }
+    case "call": {
+      if (e.name === "has") return e.args[0]!.k === "var" && capture(e.args[0]!.name) ? BOOL : invalid("has takes a capture")
+      const k = go(e.args[0]!).k
+      if (k !== "text" && k !== "bytes") invalid("len takes a text or bytes")
+      return int([0n, e.args[0]!.k === "var" ? lenMax(scope, e.args[0]!.name) : TEXT_MAX])
+    }
+    case "not": bools(e.a); return BOOL
+    case "neg": {
+      const [[lo, hi]] = ints(e.a) as [Interval]
+      return int([-hi, -lo])
+    }
+    case "if": {
+      bools(e.c)
+      const [t, f] = [go(e.t), go(e.e)]
+      if (t.k === "bool" && f.k === "bool") return BOOL
+      if (t.k === "int" && f.k === "int") return int([minB(t.iv[0], f.iv[0]), maxB(t.iv[1], f.iv[1])])
+      return invalid("if chooses between two integers or two conditions")
+    }
+    case "inr": compare(e.a, e.lo, true); compare(e.a, e.hi, true); return BOOL
+    case "ins": {
+      const k = go(e.a)
+      const ok = e.set.every((x) => (k.k === "int" ? literal(x) !== undefined : k.k === "cmp" ? literalFor(k.num, x) !== undefined : k.k === "text" && x.k === "str"))
+      return ok ? BOOL : invalid("in { … } takes literals of the kind on its left")
+    }
+    case "is": return invalid("`is` stands only at the start of a condition")
+    case "bin": {
+      if (e.op === "and" || e.op === "or") return bools(e.a, e.b), BOOL
+      if (e.op === "==" || e.op === "!=") return compare(e.a, e.b, false)
+      if (["<", "<=", ">", ">="].includes(e.op)) return compare(e.a, e.b, true)
+      const [[a0, a1], [b0, b1]] = ints(e.a, e.b) as [Interval, Interval]
+      if (e.op === "+") return int([a0 + b0, a1 + b1])
+      if (e.op === "-") return int([a0 - b1, a1 - b0])
+      if (e.op === "*") {
+        const k = literal(e.b) ?? literal(e.a) ?? invalid("* takes a literal on one side")
+        const [lo, hi] = literal(e.b) !== undefined ? [a0, a1] : [b0, b1]
+        return int([minB(lo * k, hi * k), maxB(lo * k, hi * k)])
+      }
+      const k = literal(e.b)
+      if (k === undefined || k <= 0n) return invalid(`${e.op} takes a positive literal on its right`)
+      if (e.op === "div") return int([floorDiv(a0, k), floorDiv(a1, k)])
+      return int(a0 >= 0n && a1 < k ? [a0, a1] : [0n, k - 1n])
+    }
+  }
+}
+const lenMax = (scope: Scope, name: string): bigint => {
+  const v = scope.get(name)
+  return v?.k === "cap" ? minB(TEXT_MAX, BigInt(Math.min(Number(TEXT_MAX), v.c.maxLen))) : TEXT_MAX
+}
+
+/** A constant integer expression (the ends of a capture's range). */
+export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): bigint => {
+  const x = inline(e, fns, used)
+  checkNames(x, () => false, fns)
+  const k = kindOf(x, new Map(), { v: 0n })
+  return k.k === "int" && k.iv[0] === k.iv[1] ? k.iv[0] : invalid("a range's ends are constant integers")
+}
+
+/** The float arguments an expression compares: a NaN among them rejects the value, whatever the condition says. */
+export const floatArgs = (e: Expr, scope: Scope): number[] => {
+  const out = new Set<number>()
+  const walk = (x: Expr): void => {
+    if (x.k === "var") {
+      const v = scope.get(x.name)
+      if (v?.k === "arg" && v.t.k === "cmp" && (v.t.num === "Float64" || v.t.num === "Float32")) out.add(v.index)
+    }
+    for (const c of Object.values(x)) if (typeof c === "object" && c !== null && "k" in c) walk(c as Expr)
+    if (x.k === "call") x.args.forEach(walk)
+    if (x.k === "ins") x.set.forEach(walk)
+  }
+  walk(e)
+  return [...out]
+}
+
+// ── evaluation ───────────────────────────────────────────────
+
+/** Integers as numbers when every value of a condition is below 2^53, else as BigInt. */
+interface Ops<T> {
+  readonly lit: (v: bigint | number) => T
+  readonly int: (c: Capture) => (env: Env) => T
+  readonly add: (a: T, b: T) => T
+  readonly sub: (a: T, b: T) => T
+  readonly mul: (a: T, b: T) => T
+  readonly div: (a: T, b: T) => T
+  readonly mod: (a: T, b: T) => T
+  readonly neg: (a: T) => T
+}
+const NUM: Ops<number> = {
+  lit: Number, int: (c) => capNumber(c), add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, neg: (a) => -a,
+  div: (a, b) => { const r = a % b; return (a - r) / b - (r < 0 ? 1 : 0) },
+  mod: (a, b) => ((a % b) + b) % b,
+}
+export const BIG: Ops<bigint> = {
+  lit: BigInt, int: (c) => { const t = capText(c); return (env) => BigInt(t(env)) },
+  add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, neg: (a) => -a, div: floorDiv, mod: (a, b) => ((a % b) + b) % b,
+}
+
+type Value = unknown
+type Eval = (env: Env) => Value
+
+export const codePoints = (s: string) => {
+  let n = 0
+  for (let i = 0; i < s.length; i++) if ((s.charCodeAt(i) & 0xfc00) !== 0xdc00) n++
+  return n
+}
+export const capText = (c: Capture) => (env: Env) => {
+  const caps = env.caps[c.match]!
+  return env.texts[c.match]!.slice(caps[2 * c.slot]!, caps[2 * c.slot + 1]!)
+}
+/** The value of an integer capture whose value is below 2^53, read in place. */
+export const capNumber = (c: Capture) => (env: Env) => {
+  const [caps, s] = [env.caps[c.match]!, env.texts[c.match]!]
+  let v = 0
+  for (let i = caps[2 * c.slot]!, end = caps[2 * c.slot + 1]!; i < end; i++) v = v * 10 + s.charCodeAt(i) - 48
+  return v
+}
+export const present = (c: Capture) => (env: Env) => env.caps[c.match]![2 * c.slot]! >= 0
+
+/** A decimal literal's value as `m · 10^e`. */
+const decimalParts = (s: string): readonly [bigint, number] => {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s)
+  if (m === null) return [0n, 0]
+  const frac = m[3] ?? ""
+  const mant = BigInt(m[2]! + frac) * (m[1] === "-" ? -1n : 1n)
+  return [mant, Number(m[4] ?? 0) - frac.length]
+}
+const sign = (x: bigint) => (x < 0n ? -1 : x > 0n ? 1 : 0)
+/** Two decimals compared by value: `19.90` equals `19.9`, `-0` equals `0`. */
+export const decimalCmp = (a: string, b: string): number => {
+  const [[ma, ea], [mb, eb]] = [decimalParts(a), decimalParts(b)]
+  const e = Math.min(ea, eb)
+  return sign(ma * 10n ** BigInt(ea - e) - mb * 10n ** BigInt(eb - e))
+}
+const order = (a: Value, b: Value) => ((a as number) < (b as number) ? -1 : (a as number) > (b as number) ? 1 : 0)
+const COMPARE: Record<CmpNum, (a: Value, b: Value) => number> = {
+  Float64: order, Float32: order, Int: order, UInt64: order, Decimal: (a, b) => decimalCmp(a as string, b as string),
+}
+const LITERAL: Record<CmpNum, (v: bigint) => Value> = { Float64: Number, Float32: Number, Int: (v) => v, UInt64: (v) => v, Decimal: String }
+const TEST: Record<string, (c: number) => boolean> = {
+  "==": (c) => c === 0, "!=": (c) => c !== 0, "<": (c) => c < 0, "<=": (c) => c <= 0, ">": (c) => c > 0, ">=": (c) => c >= 0,
+}
+
+export function evaluator(e: Expr, scope: Scope, widest: bigint): Eval {
+  return widest <= SAFE ? evaluate(e, scope, NUM) : evaluate(e, scope, BIG)
+}
+
+function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>): Eval {
+  const go = (x: Expr) => evaluate(x, scope, ops)
+  const capOf = (name: string) => (scope.get(name) as { c: Capture }).c
+  const val = (x: Expr): Value => (x.k === "str" ? x.v : ops.lit(literal(x)!))
+  const cmpNum = (x: Expr): CmpNum | undefined => {
+    const k = kindOf(x, scope, { v: 0n })
+    return k.k === "cmp" ? k.num : undefined
+  }
+  /** A comparison of a compared-only number: both sides as that type's values. */
+  const compared = (num: CmpNum, x: Expr): Eval => {
+    const v = literal(x)
+    if (v === undefined) return go(x)
+    const c = LITERAL[num](v)
+    return () => c
+  }
+  switch (e.k) {
+    case "num": { const v = ops.lit(e.v); return () => v }
+    case "str": { const v = e.v; return () => v }
+    case "var": {
+      const v = scope.get(e.name)!
+      if (v.k === "arg") {
+        const i = v.index
+        return v.t.k === "int" ? (env) => ops.lit(env.args[i] as number) : (env) => env.args[i]
+      }
+      return v.c.int ? ops.int(v.c) : capText(v.c)
+    }
+    case "dflt": {
+      const c = capOf(e.name)
+      const [has, t, d] = [present(c), capText(c), val(e.v)]
+      if (!c.int) return (env) => (has(env) ? t(env) : d)
+      const n = ops.int(c)
+      return (env) => (has(env) ? n(env) : d)
+    }
+    case "call": {
+      if (e.name === "has") return present(capOf((e.args[0] as { name: string }).name))
+      const s = go(e.args[0]!)
+      return (env) => {
+        const x = s(env)
+        return ops.lit(typeof x === "string" ? codePoints(x) : (x as Uint8Array).length)
+      }
+    }
+    case "not": { const a = go(e.a); return (env) => !a(env) }
+    case "neg": { const a = go(e.a); return (env) => ops.neg(a(env) as T) }
+    case "if": { const [c, t, f] = [go(e.c), go(e.t), go(e.e)]; return (env) => (c(env) ? t(env) : f(env)) }
+    case "inr": {
+      const num = cmpNum(e.a)
+      if (num !== undefined) {
+        const [a, lo, hi, cmp] = [go(e.a), compared(num, e.lo), compared(num, e.hi), COMPARE[num]]
+        return (env) => { const v = a(env); return cmp(lo(env), v) <= 0 && cmp(v, hi(env)) <= 0 }
+      }
+      const [a, lo, hi] = [go(e.a), go(e.lo), go(e.hi)]
+      return (env) => { const v = a(env) as T; return (lo(env) as T) <= v && v <= (hi(env) as T) }
+    }
+    case "ins": {
+      const num = cmpNum(e.a)
+      if (num !== undefined) {
+        const [a, set, cmp] = [go(e.a), e.set.map((x) => LITERAL[num](literal(x)!)), COMPARE[num]]
+        return (env) => { const v = a(env); return set.some((x) => cmp(v, x) === 0) }
+      }
+      const [a, set] = [go(e.a), e.set.map(val)]
+      return (env) => set.includes(a(env))
+    }
+    case "is": return invalid("`is` stands only at the start of a condition")
+    case "bin": {
+      const test = TEST[e.op]
+      const num = test === undefined ? undefined : cmpNum(e.a) ?? cmpNum(e.b)
+      if (test !== undefined && num !== undefined) {
+        const [a, b, cmp] = [compared(num, e.a), compared(num, e.b), COMPARE[num]]
+        return (env) => test(cmp(a(env), b(env)))
+      }
+      const [a, b] = [go(e.a), go(e.b)]
+      const arith = (f: (x: T, y: T) => T): Eval => (env) => f(a(env) as T, b(env) as T)
+      switch (e.op) {
+        case "and": return (env) => (a(env) as boolean) && (b(env) as boolean)
+        case "or": return (env) => (a(env) as boolean) || (b(env) as boolean)
+        case "==": return (env) => a(env) === b(env)
+        case "!=": return (env) => a(env) !== b(env)
+        case "<": return (env) => (a(env) as T) < (b(env) as T)
+        case "<=": return (env) => (a(env) as T) <= (b(env) as T)
+        case ">": return (env) => (a(env) as T) > (b(env) as T)
+        case ">=": return (env) => (a(env) as T) >= (b(env) as T)
+        case "+": return arith(ops.add)
+        case "-": return arith(ops.sub)
+        case "*": return arith(ops.mul)
+        case "div": return arith(ops.div)
+        default: return arith(ops.mod)
+      }
+    }
+  }
+}

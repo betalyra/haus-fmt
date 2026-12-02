@@ -1,6 +1,7 @@
 // std/time in the proposed rule language (spike; plans/haus-rule-language-design-draft.md).
 // The sketch of the design draft, with one fix, marked FIX below: the zero
 // duration branch took no capture, so "at least one part" rejected PT0S.
+// Round 2: `by` and examples added (required in standard modules too).
 
 fn leap(y) = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
 fn days_in(y, m) = if m == 2 then (if leap(y) then 29 else 28)
@@ -21,21 +22,41 @@ pattern zone_name = {name: alpha zone_char* ("/" zone_part)*}
   where len(name) <= 255, name != "Z", name != "z"
 pattern zone = zone_name | num_offset
 
-type Date          = closed < Date String >           where Date(s): s is date
-type Time          = closed < Time String >           where Time(s): s is clock
-type DateTime      = closed < DateTime String >       where DateTime(s): s is date "T" clock
-type Instant       = closed < Instant String >        where Instant(s): s is date "T" clock offset
+type Date = closed < Date String >
+  by "RFC 3339 full-date, years 0000-9999, proleptic Gregorian"
+  where Date(s): s is date
+  ok Date("2024-02-29")   bad Date("2026-02-29")
+type Time = closed < Time String >
+  by "RFC 3339 partial-time, seconds required, no leap second"
+  where Time(s): s is clock
+  ok Time("23:59:59.999999999")   bad Time("24:00:00")
+type DateTime = closed < DateTime String >
+  by "RFC 3339 date-time without offset"
+  where DateTime(s): s is date "T" clock
+  ok DateTime("2026-11-09T14:30:00")   bad DateTime("2026-11-09t14:30:00")
+type Instant = closed < Instant String >
+  by "RFC 3339 date-time"
+  where Instant(s): s is date "T" clock offset
+  ok Instant("2026-11-09T14:30:00.5-23:59")   bad Instant("2026-11-09T14:30:00-00:00")
 type ZonedDateTime = closed < ZonedDateTime String >
+  by "RFC 9557, one zone, IANA name syntax"
   where ZonedDateTime(s): s is date "T" clock offset "[" zone "]"
-type YearMonth     = closed < YearMonth String >
+  ok ZonedDateTime("2027-03-29T10:00:00+01:00[Europe/Lisbon]")   bad ZonedDateTime("2024-01-01T00:00:00Z[Z]")
+type YearMonth = closed < YearMonth String >
+  by "RFC 3339 date-fullyear and date-month"
   where YearMonth(s): s is digit*4 "-" {month: digit*2 in 1..12}
-type TimeZone      = closed < TimeZone String >       where TimeZone(s): s is zone
+  ok YearMonth("2026-11")   bad YearMonth("2026-13")
+type TimeZone = closed < TimeZone String >
+  by "IANA zone name syntax, or an offset"
+  where TimeZone(s): s is zone
+  ok TimeZone("Etc/GMT+1")   bad TimeZone("Europe/../etc")
 
 pattern count = "1".."9" digit*0..15                  // a whole number: not zero, no leading zero
 pattern part_of_a_second = "0." {digits: "0"* "1".."9" digit*}
   where len(digits) <= 9
 
 type Duration = closed < Duration String >
+  by "ISO 8601 durations, one spelling per value"
   where Duration(s):
     s is {zero: "PT0" ("." "0"*1..9)? "S"}             // the zero duration, alone (FIX: a capture, for the next condition)
        | "-"? "P" ({years:  count in 1..4294967295} "Y")?
@@ -53,3 +74,4 @@ type Duration = closed < Duration String >
                                                        otherwise "T is followed by a time part",
     (days ?? 0) * 86400 + (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0)
       <= 9007199254740991                              otherwise "days and time together are below 2^53 seconds"
+  ok Duration("PT0S")   ok Duration("PT9007199254740991.999999999S")   bad Duration("P1DT0S")   bad Duration("P104249991375D")

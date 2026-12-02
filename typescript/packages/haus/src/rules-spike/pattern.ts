@@ -78,6 +78,21 @@ export const lengths = memo<readonly [number, number]>((p, self) => {
   }
 })
 
+/** Bounds a named pattern's conditions put on its length (`len(c) <= n` for a capture spanning it). */
+export const declaredMax = new WeakMap<Pat, number>()
+
+/** The longest text that can pass: `lengths`, also bounded by `declaredMax` (length first). */
+export const boundedMax = memo<number>((p, self) => {
+  const own = declaredMax.get(p) ?? Infinity
+  switch (p.k) {
+    case "chars": return 1
+    case "seq": return Math.min(own, p.items.reduce((n, q) => n + self(q), 0))
+    case "alt": return Math.min(own, p.items.reduce((n, q) => Math.max(n, self(q)), 0))
+    case "opt": case "cap": return Math.min(own, self(p.p))
+    case "rep": return Math.min(own, p.max === undefined ? (self(p.p) === 0 ? 0 : Infinity) : self(p.p) * p.max)
+  }
+})
+
 /** Whether every text of the pattern is ASCII digits. */
 export const onlyDigits = memo<boolean>((p, self) => {
   switch (p.k) {
@@ -295,6 +310,13 @@ export function ambiguity(a: Automaton): string | undefined {
     }
   }
   return undefined
+}
+
+/** Whether every text of the automaton is a tag, `[A-Z][A-Za-z0-9_]*`: a first position reads capitals, the others tag characters. */
+export function tagOnly(a: Automaton): boolean {
+  const within = (rs: readonly Range[], allowed: readonly Range[]) => rs.every(([lo, hi]) => allowed.some(([a0, a1]) => lo >= a0 && hi <= a1))
+  const rest: Range[] = [...CLASSES.alnum!, [0x5f, 0x5f]]
+  return a.final[0]!.length === 0 && a.edges.every((es, p) => es.every((e) => within(a.classes[e.to]!, p === 0 ? CLASSES.upper! : rest)))
 }
 
 // ── matching ─────────────────────────────────────────────────
