@@ -1,9 +1,10 @@
-// @haus-fmt/money in the proposed rule language (spike). The draft's sketch,
-// with `by` and the examples the draft requires added to Currency. Money has
-// no rule of its own: its currency is checked as a Currency (parts first).
+// @haus-fmt/money in the proposed rule language (spike). Currency keeps the
+// package's shape, `< >` (any tag), and its rule is a tag clause. Money has no
+// rule of its own: its currency is checked as a Currency (parts first).
 
-type Currency = closed < tag upper*3 >
+type Currency = < >
   by "the form of an ISO 4217 code: three letters A-Z, not membership in the list"
+  where tag is upper*3
   ok  EUR
   ok  BTC
   bad Eur

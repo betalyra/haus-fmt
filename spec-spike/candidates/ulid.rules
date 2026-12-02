@@ -1,0 +1,16 @@
+// ULID: a 128-bit identifier as 26 characters of Crockford's base32.
+// Upper case only, so each ULID has one spelling (the spec's readers also take
+// lower case; a writer that produces it is rejected, like an upper-case Uuid).
+
+// Crockford's alphabet: digits and capitals without I, L, O and U.
+pattern crockford = digit | "A".."H" | "J" | "K" | "M" | "N" | "P".."T" | "V".."Z"
+
+type Ulid = closed < Ulid String >
+  by "ULID specification (github.com/ulid/spec), canonical text form, upper case only"
+  // 26 characters carry 130 bits; the first is 0-7 so the value fits 128.
+  where Ulid(s): s is "0".."7" crockford*25
+  ok  Ulid("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+  ok  Ulid("7ZZZZZZZZZZZZZZZZZZZZZZZZZ")
+  bad Ulid("01arz3ndektsv4rrffq69g5fav")
+  bad Ulid("81ARZ3NDEKTSV4RRFFQ69G5FAV")
+  bad Ulid("01ARZ3NDEKTSV4RRFFQ69G5FAI")

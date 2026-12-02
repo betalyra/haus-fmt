@@ -1,0 +1,33 @@
+// A language tag that is well-formed by BCP 47 (RFC 5646 section 2.1):
+// langtag or privateuse. Any case (RFC 5646 section 2.1.1: tags are
+// case-insensitive). Not checked: validity (registry), duplicate variants or
+// singletons (section 2.2.9 counts those as well-formed but invalid).
+// Grandfathered tags: the regular ones (zh-min-nan, art-lojban, …) are
+// well-formed langtags already; the irregular ones (i-klingon, en-GB-oed, …)
+// are left out: listing them needs case-insensitive literals.
+
+// The RFC's ABNF from the bottom up: a name is defined before its use.
+pattern alphanum = alnum
+pattern extlang  = alpha*3 ("-" alpha*3)*0..2
+pattern language = alpha*2..3 ("-" extlang)? | alpha*4 | alpha*5..8
+pattern script   = alpha*4
+pattern region   = alpha*2 | digit*3
+pattern variant  = alphanum*5..8 | digit alphanum*3
+// A singleton is any one alphanumeric character but x.
+pattern singleton = digit | "a".."w" | "y".."z" | "A".."W" | "Y".."Z"
+pattern extension = singleton ("-" alphanum*2..8)*1..
+pattern privateuse = ("x" | "X") ("-" alphanum*1..8)*1..
+pattern langtag  = language ("-" script)? ("-" region)? ("-" variant)* ("-" extension)* ("-" privateuse)?
+
+type LanguageTag = closed < LanguageTag String >
+  by "BCP 47 (RFC 5646) section 2.1, Language-Tag without grandfathered irregular tags; well-formed, not validated"
+  where LanguageTag(s): s is langtag | privateuse
+  ok  LanguageTag("en")
+  ok  LanguageTag("zh-Hant-TW")
+  ok  LanguageTag("sr-Latn-RS-1996-u-ca-gregory-x-private")
+  ok  LanguageTag("zh-yue-HK")
+  ok  LanguageTag("x-whatever")
+  bad LanguageTag("en_US")
+  bad LanguageTag("e")
+  bad LanguageTag("en-x")
+  bad LanguageTag("en-a")

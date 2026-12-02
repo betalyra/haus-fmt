@@ -1,0 +1,14 @@
+// IPv4 in dotted-decimal: four octets 0-255, no leading zeros (so one spelling).
+
+pattern octet = {n: "0" | "1".."9" digit*0..2 in 0..255}
+
+type IPv4 = closed < IPv4 String >
+  by "RFC 791 addresses in the dotted-decimal form of RFC 3986 section 3.2.2 (dec-octet)"
+  // Four times by hand: a pattern with a capture can't stand in a repetition.
+  where IPv4(s): s is octet "." octet "." octet "." octet
+  ok  IPv4("192.168.0.1")
+  ok  IPv4("0.0.0.0")
+  ok  IPv4("255.255.255.255")
+  bad IPv4("256.0.0.1")
+  bad IPv4("01.2.3.4")
+  bad IPv4("1.2.3")

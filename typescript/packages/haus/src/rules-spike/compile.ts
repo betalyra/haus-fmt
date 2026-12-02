@@ -14,7 +14,7 @@ import {
   BIG, BUILTINS, LIMITS, TEXT_MAX, capNumber, capText, checkNames, codePoints, constant, evaluator, floatArgs, inline, invalid, kindOf, maxB, minB,
   present, sizeForm, tooLarge, type ArgType, type Capture, type Env, type Fn, type Interval, type Scope,
 } from "./expr.js"
-import { parse, RuleError, WORDS, type Binder, type Cond, type Expr, type Item, type PatAst, type Shape } from "./syntax.js"
+import { parse, RuleError, WORDS, type Binder, type Cond, type Expr, type Item, type PatAst, type Shape, type TagClause } from "./syntax.js"
 import { decodeExample } from "./values.js"
 
 export { LIMITS, RuleError }
@@ -27,11 +27,15 @@ interface Defs {
   readonly types: Map<string, TypeDef>
   /** Functions some rule calls, directly or through another: a function no rule calls is an error. */
   readonly used: Set<string>
+  /** Per type, the size of each pattern it matches: positions and capture slots. */
+  readonly stats: Map<string, PatternStats[]>
+  readonly current: { name: string }
 }
 
 /** A type of the rules file: its shape, and its own rule on a decoded value (undefined when it has none). */
 interface TypeDef { readonly shape: Shape; readonly own: ((value: unknown) => string | undefined) | undefined }
-export interface Rules { readonly types: ReadonlyMap<string, TypeDef> }
+export interface PatternStats { readonly positions: number; readonly captures: number }
+export interface Rules { readonly types: ReadonlyMap<string, TypeDef>; readonly stats: ReadonlyMap<string, readonly PatternStats[]> }
 
 // ── patterns ─────────────────────────────────────────────────
 
@@ -192,9 +196,10 @@ function patternStep(name: string, ast: PatAst, msg: string | undefined, scope: 
     scope.set(n, x)
   }
   const auto = compilePattern(r.pat, ctx.slots.n)
+  defs.stats.get(defs.current.name)?.push({ positions: positions(r.pat), captures: ctx.slots.n })
   const fail = msg ?? `${name} does not have the form`
   const limit = boundedMax(r.pat)
-  const tooLong = `${name} is longer than ${limit} characters`
+  const tooLong = `longer than ${limit} characters`
   return (env) => {
     const s = subject(env)
     // A code point is one or two UTF-16 units: past twice the limit, no need to count.
@@ -238,7 +243,7 @@ function bind(b: Binder, args: readonly string[], defs: Defs, path: readonly num
       return
     }
     const inner = defs.types.get(type)?.shape
-    if (inner === undefined || !inner.closed || inner.open || inner.tag !== undefined || inner.cases.size !== 1 || !inner.cases.has(sub.tag)) {
+    if (inner === undefined || !inner.closed || inner.open || inner.cases.size !== 1 || !inner.cases.has(sub.tag)) {
       invalid(`${sub.tag}(…) takes apart only a closed variant with that one case; ${type} isn't`)
     }
     bind(sub, inner!.cases.get(sub.tag)!, defs, [...path, i], scope, paths)
@@ -266,21 +271,25 @@ function clause(name: string, shape: Shape, c: { readonly binder: Binder; readon
   }
 }
 
-/** A tag pattern's check: a bare tag the pattern accepts. */
-function tagRule(name: string, ast: PatAst, defs: Defs): (value: unknown) => string | undefined {
+/** `where tag is PATTERN` on `< >`: a bare tag the pattern accepts. */
+function tagRule(name: string, shape: Shape, clause: TagClause, defs: Defs): (value: unknown) => string | undefined {
+  if (shape.closed || shape.cases.size > 0) invalid(`${name}: where tag is … stands only on < >`)
   const ctx: Ctx = { match: 0, slots: { n: 0 }, checks: [], inRep: false }
-  const r = resolve(ast, new Map(), ctx, defs)
+  const r = resolve(clause.p, new Map(), ctx, defs)
   if (ctx.slots.n > 0) invalid(`the tag pattern of ${name} has captures or conditions`)
   const auto = compilePattern(r.pat, 0)
+  defs.stats.get(name)?.push({ positions: positions(r.pat), captures: 0 })
   if (!tagOnly(auto)) invalid(`the tag pattern of ${name} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)`)
   return (value) =>
-    typeof value !== "string" ? `not a tag of ${name}: a tag without payload`
-    : match(auto, value) === undefined ? `${value} is not a tag of ${name}`
+    typeof value !== "string" ? clause.msg ?? `not a tag of ${name}: a tag without payload`
+    : match(auto, value) === undefined ? clause.msg ?? `${value} is not a tag of ${name}`
     : undefined
 }
 
 function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
   const { name, shape } = item
+  defs.current.name = name
+  defs.stats.set(name, [])
   for (const t of [...shape.cases.values()].flat()) {
     if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t)) invalid(`${name}: type ${t} is not defined before its use`)
   }
@@ -289,7 +298,7 @@ function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
     if (byCase.has(c.binder.tag)) invalid(`two clauses for ${name}(${c.binder.tag})`)
     byCase.set(c.binder.tag, clause(name, shape, c, defs))
   }
-  const tag = shape.tag === undefined ? undefined : tagRule(name, shape.tag, defs)
+  const tag = item.tag === undefined ? undefined : tagRule(name, shape, item.tag, defs)
   if (tag === undefined && byCase.size === 0) return { shape, own: undefined }
   if (item.by === undefined) invalid(`${name} has a rule and no by "…"`)
   const own = (value: unknown): string | undefined => {
@@ -351,12 +360,12 @@ export type Compiled = { readonly ok: true; readonly rules: Rules } | { readonly
 /** Reads a rules file: every load check, the examples, then a checker per type. Never reads a file itself. */
 export function compileRules(source: string): Compiled {
   try {
-    const defs: Defs = { fns: new Map(), patterns: new Map(), types: new Map(), used: new Set() }
+    const defs: Defs = { fns: new Map(), patterns: new Map(), types: new Map(), used: new Set(), stats: new Map(), current: { name: "" } }
     const items = parse(source)
     for (const item of items) define(item, defs)
     const unused = [...defs.fns.keys()].filter((f) => !defs.used.has(f))
     if (unused.length > 0) invalid(`no rule calls the function ${unused.join(", ")}`)
-    const rules: Rules = { types: defs.types }
+    const rules: Rules = { types: defs.types, stats: defs.stats }
     for (const item of items) if (item.k === "type") checkExamples(item, rules)
     return { ok: true, rules }
   } catch (e) {

@@ -1,8 +1,8 @@
 /**
  * Rule-language spike: the parser. Reads `fn`, `pattern … [where …]` and
- * `type NAME = [closed] < Case Type… | tag PATTERN | _ > [by "…"] [where
- * Tag(binders): conds…]… [ok VALUE]… [bad VALUE]…`. An example's value is
- * kept as its haus text.
+ * `type NAME = [closed] < Case Type… | _ > [by "…"] [where Tag(binders):
+ * conds…]… [where tag is PATTERN] [ok VALUE]… [bad VALUE]…`. An example's
+ * value is kept as its haus text.
  */
 
 export class RuleError extends Error {
@@ -38,13 +38,14 @@ export interface Cond { readonly e: Expr; readonly msg: string | undefined; read
 export type Sub = string | Binder
 export interface Binder { readonly tag: string; readonly subs: readonly Sub[] }
 export interface Clause { readonly binder: Binder; readonly conds: readonly Cond[] }
-/** A variant's shape: its cases with their argument types, a tag pattern, and whether it is open. */
+/** A variant's shape: its cases with their argument types, and whether it is open. `< >` has no case: any tag. */
 export interface Shape {
   readonly closed: boolean
   readonly open: boolean
   readonly cases: ReadonlyMap<string, readonly string[]>
-  readonly tag: PatAst | undefined
 }
+/** `where tag is PATTERN [otherwise "…"]`: the tags a `< >` type accepts, without payload. */
+export interface TagClause { readonly p: PatAst; readonly msg: string | undefined }
 export interface Example { readonly ok: boolean; readonly text: string }
 export type Item =
   | { readonly k: "fn"; readonly name: string; readonly params: readonly string[]; readonly body: Expr }
@@ -55,6 +56,7 @@ export type Item =
     readonly shape: Shape
     readonly by: string | undefined
     readonly clauses: readonly Clause[]
+    readonly tag: TagClause | undefined
     readonly examples: readonly Example[]
   }
 
@@ -273,20 +275,16 @@ export function parse(src: string): Item[] {
     const sub = (): Sub => (is("_") ? (i++, "_") : peek().t === "id" && is("(", 1) ? binder() : fresh())
     return { tag, subs: list(sub, ")") }
   })
-  /** `[closed] < Case Type… | tag PATTERN | _ >`. A tag pattern takes every `|` after it, so it comes last. */
+  /** `[closed] < Case Type… | _ >`. */
   const shape = (): Shape => {
     const closed = is("closed") ? (i++, true) : false
     eat("<")
     const cases = new Map<string, readonly string[]>()
     let open = false
-    let tagPat: PatAst | undefined
     while (!is(">")) {
       if (is("_")) [i, open] = [i + 1, true]
-      else if (is("tag")) {
-        i++
-        tagPat = pattern()
-      } else {
-        const name = ident()
+      else {
+        const name = fresh()
         if (cases.has(name)) fail(`the case ${name} twice`)
         const args: string[] = []
         while (peek().t === "id") args.push(ident())
@@ -295,7 +293,7 @@ export function parse(src: string): Item[] {
       if (!is(">")) eat("|")
     }
     eat(">")
-    return { closed, open, cases, tag: tagPat }
+    return { closed, open, cases }
   }
   /** `ok VALUE` / `bad VALUE`: the value's haus text, up to the next word that starts a part of the rule. */
   const example = (): Example => {
@@ -328,19 +326,26 @@ export function parse(src: string): Item[] {
     const clauses: Clause[] = []
     const examples: Example[] = []
     let by: string | undefined
+    let tag: TagClause | undefined
     for (;;) {
       if (is("by")) {
         i++
         by = string()
       } else if (is("ok") || is("bad")) examples.push(example())
-      else if (is("where")) {
+      else if (is("where") && is("tag", 1)) {
+        i += 2
+        eat("is")
+        if (tag !== undefined) fail("a second tag clause")
+        const p = pattern()
+        tag = { p, msg: is("otherwise") ? (i++, string()) : undefined }
+      } else if (is("where")) {
         i++
         const b = binder()
         eat(":")
         clauses.push({ binder: b, conds: conds() })
       } else break
     }
-    return { k: "type", name, shape: sh, by, clauses, examples }
+    return { k: "type", name, shape: sh, by, clauses, tag, examples }
   }
   const items: Item[] = []
   while (peek().t !== "end") items.push(item())

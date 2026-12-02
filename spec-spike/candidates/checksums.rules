@@ -1,0 +1,26 @@
+// Checksums, to show the limit.
+//
+// ISBN-13 fits, check digit included: the length is fixed, so each digit can
+// be its own capture, and the check is a weighted sum modulo 10.
+//
+// IBAN fits only by its general shape: a country, two check digits, 11-30
+// letters or digits. Not expressible: the length per country (a table, or one
+// alternative per country), and the mod-97 check, which runs over a text of
+// variable length with letters counted as 10-35 (a sum over a repetition).
+
+type Isbn13 = closed < Isbn13 String >
+  by "ISO 2108, ISBN-13 without hyphens; the check digit makes the weighted sum a multiple of 10"
+  where Isbn13(s):
+    s is {prefix: "978" | "979"} {d4: digit} {d5: digit} {d6: digit} {d7: digit} {d8: digit}
+         {d9: digit} {d10: digit} {d11: digit} {d12: digit} {d13: digit},
+    // Weights 1, 3, 1, 3, …: the prefix contributes 9 + 3·7 + 8 = 38 (978) or 9 + 21 + 9 = 39 (979).
+    ((if prefix == 978 then 38 else 39) + d4 * 3 + d5 + d6 * 3 + d7 + d8 * 3 + d9 + d10 * 3 + d11 + d12 * 3 + d13) mod 10 == 0
+      otherwise "the check digit doesn't match"
+  ok  Isbn13("9780306406157")
+  bad Isbn13("9780306406158")
+
+type IbanShape = closed < IbanShape String >
+  by "ISO 13616 IBAN, electronic form: its general shape only, no length per country, no mod-97 check"
+  where IbanShape(s): s is upper*2 digit*2 (upper | digit)*11..30
+  ok  IbanShape("DE89370400440532013000")
+  bad IbanShape("de89370400440532013000")

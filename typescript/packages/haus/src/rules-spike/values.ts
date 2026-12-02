@@ -42,7 +42,7 @@ export function shapeSchema(shapes: ReadonlyMap<string, Shape>, name: string): h
   if (shape === undefined) throw new Error(`no type ${name}`)
   if (shape.cases.size === 0) return h.AnyTag
   const cases = Object.fromEntries([...shape.cases].map(([tag, args]) => [tag, args.length === 0 ? h.Unit : h.Tuple(...args.map((a) => shapeSchema(shapes, a)))]))
-  return (shape.closed && !shape.open && shape.tag === undefined ? h.Variant(cases) : h.OpenVariant(cases))
+  return shape.closed && !shape.open ? h.Variant(cases) : h.OpenVariant(cases)
 }
 
 /** An example's haus text decoded by its type's shape, or why it doesn't decode. */
