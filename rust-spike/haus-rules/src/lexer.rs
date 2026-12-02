@@ -19,6 +19,8 @@ pub enum Tok {
 pub struct Token {
     pub tok: Tok,
     pub line: Line,
+    /// A blank or comment comes right before it (`p*n..m` and `"a".."f"` allow none inside).
+    pub spaced: bool,
 }
 
 const SYMBOLS: [&str; 24] = [
@@ -29,9 +31,11 @@ const SYMBOLS: [&str; 24] = [
 pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
     let cs: Vec<char> = src.chars().collect();
     let (mut i, mut line, mut out) = (0, 1, Vec::new());
+    let mut spaced = true;
     while i < cs.len() {
         let c = cs[i];
         let err = |m: &str| Error::new(Code::Syntax, line, m);
+        let before = out.len();
         if c == '\n' {
             line += 1;
             i += 1;
@@ -47,7 +51,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 .ok_or_else(|| Error::new(Code::Syntax, start, "unterminated comment"))?;
         } else if c == '"' {
             let (s, next) = string(&cs, i + 1).map_err(|m| err(&m))?;
-            out.push(Token { tok: Tok::Str(s), line });
+            out.push(Token { tok: Tok::Str(s), line, spaced });
             i = next;
         } else if c.is_ascii_digit() {
             let start = i;
@@ -56,7 +60,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             }
             let text: String = cs[start..i].iter().collect();
             let n = text.parse().map_err(|_| err("number too large"))?;
-            out.push(Token { tok: Tok::Num(n), line });
+            out.push(Token { tok: Tok::Num(n), line, spaced });
         } else if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
             while i < cs.len() && (cs[i].is_ascii_alphanumeric() || cs[i] == '_') {
@@ -64,17 +68,18 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             }
             let word: String = cs[start..i].iter().collect();
             let tok = if c.is_ascii_uppercase() { Tok::Up(word) } else { Tok::Low(word) };
-            out.push(Token { tok, line });
+            out.push(Token { tok, line, spaced });
         } else {
             let sym = SYMBOLS
                 .iter()
                 .find(|s| s.chars().enumerate().all(|(k, sc)| cs.get(i + k) == Some(&sc)))
                 .ok_or_else(|| err(&format!("unexpected character {c:?}")))?;
-            out.push(Token { tok: Tok::Sym(sym), line });
+            out.push(Token { tok: Tok::Sym(sym), line, spaced });
             i += sym.chars().count();
         }
+        spaced = out.len() == before;
     }
-    out.push(Token { tok: Tok::Eof, line });
+    out.push(Token { tok: Tok::Eof, line, spaced });
     Ok(out)
 }
 

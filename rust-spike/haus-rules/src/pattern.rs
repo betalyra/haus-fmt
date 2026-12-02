@@ -4,7 +4,7 @@
 //! State 0 is the start; positions are 1..=n. An edge is identified by its
 //! source, target and tag sequence (draft, Compiling step 6): two ways between
 //! the same states with the same tags are one edge, with different tags two.
-//! The empty text's readings are a list (`("" | "")` has two).
+//! This holds for the empty text too: `("" | "")` reads it once; `p*` reads it once.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -42,6 +42,14 @@ impl Class {
         })
     }
 
+    pub fn ranges(&self) -> &[(u32, u32)] {
+        &self.ranges
+    }
+
+    pub fn digits_only(&self) -> bool {
+        self.ranges.iter().all(|&(lo, hi)| (48..=57).contains(&lo) && (48..=57).contains(&hi))
+    }
+
     #[inline]
     pub fn contains(&self, c: char) -> bool {
         let c = c as u32;
@@ -69,8 +77,6 @@ pub struct Glu {
     first: Vec<(u32, Tags)>,
     last: Vec<(u32, Tags)>,
     null: Vec<Tags>,
-    /// The empty text has two identical readings.
-    null_dup: bool,
 }
 
 /// Adds an entry, merging an identical one; at most two per position are kept
@@ -88,9 +94,7 @@ fn push_entry(list: &mut Vec<(u32, Tags)>, pos: u32, tags: Tags) {
 }
 
 fn push_null(g: &mut Glu, tags: Tags) {
-    if g.null.contains(&tags) {
-        g.null_dup = true;
-    } else if g.null.len() < 2 {
+    if !g.null.contains(&tags) && g.null.len() < 2 {
         g.null.push(tags);
     }
 }
@@ -157,14 +161,12 @@ impl Builder {
                 push_null(&mut g, cat(x, y));
             }
         }
-        g.null_dup |= (a.null_dup && !b.null.is_empty()) || (b.null_dup && !a.null.is_empty());
         g
     }
 
     pub fn alt(&mut self, mut a: Glu, b: Glu) -> Glu {
         a.first.extend(b.first);
         a.last.extend(b.last);
-        a.null_dup |= b.null_dup;
         for t in b.null {
             push_null(&mut a, t);
         }
@@ -183,7 +185,7 @@ impl Builder {
                 self.edge(*p, *q, cat(tp, tq));
             }
         }
-        Glu { first: a.first, last: a.last, null: vec![Vec::new()], null_dup: false }
+        Glu { first: a.first, last: a.last, null: vec![Vec::new()] }
     }
 
     pub fn wrap(&mut self, a: Glu, slot: u16) -> Glu {
@@ -192,7 +194,6 @@ impl Builder {
             first: a.first.into_iter().map(|(p, t)| (p, cat(&o, &t))).collect(),
             last: a.last.into_iter().map(|(p, t)| (p, cat(&t, &c))).collect(),
             null: a.null.iter().map(|t| cat(&cat(&o, t), &c)).collect(),
-            null_dup: a.null_dup,
         }
     }
 
@@ -209,7 +210,7 @@ impl Builder {
                 Some(old) => fin_double[p as usize] |= *old != t,
             }
         }
-        fin_double[0] = top.null.len() > 1 || top.null_dup;
+        fin_double[0] = top.null.len() > 1;
         fin[0] = top.null.into_iter().next();
         let auto = Automaton { classes: self.classes, out: self.out, fin, slots: slots as usize };
         match auto.ambiguity(&self.doubles, &fin_double) {

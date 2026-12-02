@@ -1,14 +1,15 @@
-//! The parser: recursive descent over the draft's grammar.
+//! The parser: recursive descent over the draft's grammar (draft 3).
 
 use crate::ast::*;
 use crate::lexer::{Tok, Token, lex};
 use crate::{Code, Error};
 
 /// The words of the language and the class names: never a name (draft, "Patterns").
-pub const RESERVED: [&str; 26] = [
+pub const RESERVED: [&str; 27] = [
     "type",
     "fn",
     "pattern",
+    "class",
     "where",
     "is",
     "otherwise",
@@ -35,8 +36,10 @@ pub const RESERVED: [&str; 26] = [
 ];
 
 /// Words that end a condition list: the start of the next clause, example or definition.
-const STOPS: [&str; 6] = ["where", "ok", "bad", "type", "fn", "pattern"];
+const STOPS: [&str; 7] = ["where", "ok", "bad", "type", "fn", "pattern", "class"];
 
+/// Nesting of patterns and expressions: groups, captures, parentheses, call
+/// arguments, `not`, unary `-` and `if` each count one level.
 pub const MAX_NESTING: u32 = 128;
 
 pub fn parse(src: &str) -> Result<Vec<Item>, Error> {
@@ -67,14 +70,23 @@ impl Parser {
         self.toks[self.i].line
     }
 
+    /// Whether a blank or comment stands before the next token.
+    fn spaced(&self) -> bool {
+        self.toks[self.i].spaced
+    }
+
     fn bump(&mut self) -> Tok {
         let t = self.toks[self.i].tok.clone();
         self.i = (self.i + 1).min(self.toks.len() - 1);
         t
     }
 
+    fn err<T>(&self, code: Code, m: &str) -> Result<T, Error> {
+        Err(Error::new(code, self.line(), m))
+    }
+
     fn fail<T>(&self, what: &str) -> Result<T, Error> {
-        Err(Error::new(Code::Syntax, self.line(), &format!("expected {what}, found {:?}", self.peek())))
+        self.err(Code::Syntax, &format!("expected {what}, found {:?}", self.peek()))
     }
 
     fn is_sym(&self, s: &str) -> bool {
@@ -107,6 +119,11 @@ impl Parser {
         if self.eat_word(w) { Ok(()) } else { self.fail(&format!("`{w}`")) }
     }
 
+    /// The next token, which must follow the previous one without a blank.
+    fn glued(&self, what: &str) -> Result<(), Error> {
+        if self.spaced() { self.err(Code::Syntax, &format!("no blank is allowed inside {what}")) } else { Ok(()) }
+    }
+
     fn at_stop(&self) -> bool {
         self.peek() == &Tok::Eof || STOPS.iter().any(|w| self.is_word(w))
     }
@@ -115,7 +132,7 @@ impl Parser {
     fn name(&mut self) -> Result<String, Error> {
         match self.peek().clone() {
             Tok::Low(w) if w == "_" || RESERVED.contains(&w.as_str()) => {
-                Err(Error::new(Code::Syntax, self.line(), &format!("`{w}` is reserved, not a name")))
+                self.err(Code::Syntax, &format!("`{w}` is reserved, not a name"))
             }
             Tok::Low(w) => {
                 self.bump();
@@ -126,32 +143,33 @@ impl Parser {
     }
 
     fn up(&mut self) -> Result<String, Error> {
-        match self.bump() {
-            Tok::Up(w) => Ok(w),
-            _ => {
-                self.i -= 1;
-                self.fail("a type name or tag")
+        match self.peek().clone() {
+            Tok::Up(w) => {
+                self.bump();
+                Ok(w)
             }
+            _ => self.fail("a type name or tag"),
         }
     }
 
     fn string(&mut self) -> Result<String, Error> {
-        match self.bump() {
-            Tok::Str(s) => Ok(s),
-            _ => {
-                self.i -= 1;
-                self.fail("a string")
+        match self.peek().clone() {
+            Tok::Str(s) => {
+                self.bump();
+                Ok(s)
             }
+            _ => self.fail("a string"),
         }
     }
 
     fn nat(&mut self) -> Result<u64, Error> {
-        match self.bump() {
-            Tok::Num(n) => Ok(n),
-            _ => {
-                self.i -= 1;
-                self.fail("a number")
+        match self.peek() {
+            Tok::Num(n) => {
+                let n = *n;
+                self.bump();
+                Ok(n)
             }
+            _ => self.fail("a number"),
         }
     }
 
@@ -160,11 +178,16 @@ impl Parser {
         i64::try_from(self.nat()?).map_err(|_| Error::new(Code::Syntax, line, "number too large"))
     }
 
-    /// Runs `f` one nesting level deeper (draft limit: 128).
+    /// A number literal, possibly negated.
+    fn signed(&mut self) -> Result<i64, Error> {
+        if self.eat_sym("-") { Ok(-self.num()?) } else { self.num() }
+    }
+
+    /// Runs `f` one nesting level deeper.
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         self.depth += 1;
         if self.depth > MAX_NESTING {
-            return Err(Error::new(Code::TooLarge, self.line(), "nested more than 128 levels deep"));
+            return self.err(Code::TooLarge, &format!("nested more than {MAX_NESTING} levels deep"));
         }
         let r = f(self);
         self.depth -= 1;
@@ -188,11 +211,45 @@ impl Parser {
             let body = self.pattern()?;
             let conds = if self.eat_word("where") { self.conds()? } else { Vec::new() };
             Ok(Item::Pattern(PatDef { name, body, conds, line }))
+        } else if self.eat_word("class") {
+            let name = self.name()?;
+            self.sym("=")?;
+            let mut items = vec![self.class_item()?];
+            while self.eat_sym("|") {
+                items.push(self.class_item()?);
+            }
+            Ok(Item::Class(ClassDef { name, items, line }))
         } else if self.eat_word("type") {
             self.typedef(line).map(Item::Type)
         } else {
-            self.fail("`fn`, `pattern` or `type`")
+            self.fail("`fn`, `pattern`, `class` or `type`")
         }
+    }
+
+    fn class_item(&mut self) -> Result<ClassItem, Error> {
+        match self.peek().clone() {
+            Tok::Str(_) => {
+                let (lo, hi) = self.char_range()?;
+                Ok(hi.map_or(ClassItem::Char(lo.clone()), |hi| ClassItem::Range(lo, hi)))
+            }
+            Tok::Low(w) => {
+                self.bump();
+                Ok(ClassItem::Class(w))
+            }
+            _ => self.fail("a character, a range or a class"),
+        }
+    }
+
+    /// `"a"` or `"a".."f"`, without blanks inside the range.
+    fn char_range(&mut self) -> Result<(String, Option<String>), Error> {
+        let lo = self.string()?;
+        if !self.is_sym("..") {
+            return Ok((lo, None));
+        }
+        self.glued("a range")?;
+        self.bump();
+        self.glued("a range")?;
+        Ok((lo, Some(self.string()?)))
     }
 
     /// `a, b, …` up to `close` (consumed); empty allowed.
@@ -215,24 +272,45 @@ impl Parser {
         }
         self.sym("=")?;
         let shape = self.shape()?;
-        let by = if self.eat_word("by") { Some(self.string()?) } else { None };
-        let mut clauses = Vec::new();
-        while self.is_word("where") {
-            clauses.push(self.clause()?);
+        let mut t = TypeDef {
+            name,
+            params,
+            shape,
+            by: None,
+            clauses: Vec::new(),
+            tag_clause: None,
+            examples: Vec::new(),
+            line,
+        };
+        // rule ::= "by" basic_string clause* example+
+        if !self.eat_word("by") {
+            return match self.peek() {
+                Tok::Low(w) if ["where", "ok", "bad"].contains(&w.as_str()) => self.fail("`by` before a rule"),
+                _ => Ok(t),
+            };
         }
-        let mut examples = Vec::new();
+        t.by = Some(self.string()?);
+        while self.is_word("where") {
+            if self.peek2() == &Tok::Low("tag".into()) {
+                t.tag_clause = Some(self.tag_clause()?);
+            } else {
+                t.clauses.push(self.clause()?);
+            }
+        }
         while self.is_word("ok") || self.is_word("bad") {
             let line = self.line();
             let ok = self.bump() == Tok::Low("ok".into());
-            examples.push(Example { ok, value: self.value()?, line });
+            t.examples.push(Example { ok, value: self.value()?, line });
         }
-        Ok(TypeDef { name, params, shape, by, clauses, examples, line })
+        if t.examples.is_empty() {
+            return self.fail("an `ok` or `bad` example");
+        }
+        Ok(t)
     }
 
     /// A variant `[closed] < … >`, or any other type read loosely up to the rule.
     fn shape(&mut self) -> Result<Shape, Error> {
-        let closed = self.is_word("closed") && self.peek2() == &Tok::Sym("<");
-        if closed {
+        if self.is_word("closed") && self.peek2() == &Tok::Sym("<") {
             self.bump();
         }
         if !self.eat_sym("<") {
@@ -241,28 +319,23 @@ impl Parser {
             }
             return Ok(Shape::Other);
         }
-        let mut alts = Vec::new();
-        loop {
-            if self.eat_word("tag") {
-                alts.push(Alt::TagPattern(self.pattern()?));
-            } else if !self.is_sym(">") {
-                let tag = self.up()?;
-                let mut args = Vec::new();
-                while !self.is_sym("|") && !self.is_sym(">") {
-                    args.push(match self.bump() {
-                        Tok::Up(t) => t,
-                        Tok::Eof => return self.fail("`>`"),
-                        _ => "?".to_string(), // a parameter or a compound type: only skipped
-                    });
-                }
-                alts.push(Alt::Case { tag, args });
+        let mut cases = Vec::new();
+        while !self.eat_sym(">") {
+            if !cases.is_empty() {
+                self.sym("|")?;
             }
-            if !self.eat_sym("|") {
-                break;
+            let tag = self.up()?;
+            let mut args = Vec::new();
+            while !self.is_sym("|") && !self.is_sym(">") {
+                args.push(match self.bump() {
+                    Tok::Up(t) => t,
+                    Tok::Eof => return self.fail("`>`"),
+                    _ => "?".to_string(), // a parameter or a compound type: only skipped
+                });
             }
+            cases.push(Case { tag, args });
         }
-        self.sym(">")?;
-        Ok(Shape::Variant(alts))
+        Ok(Shape::Variant(cases))
     }
 
     fn clause(&mut self) -> Result<Clause, Error> {
@@ -273,6 +346,16 @@ impl Parser {
         Ok(Clause { binder, conds: self.conds()?, line })
     }
 
+    fn tag_clause(&mut self) -> Result<Cond, Error> {
+        let line = self.line();
+        self.word("where")?;
+        self.word("tag")?;
+        self.word("is")?;
+        let test = Test::Is("tag".into(), self.pattern()?);
+        let otherwise = if self.eat_word("otherwise") { Some(self.string()?) } else { None };
+        Ok(Cond { test, otherwise, line })
+    }
+
     fn binder(&mut self) -> Result<Binder, Error> {
         let tag = self.up()?;
         let subs = if self.eat_sym("(") { self.list(")", Self::sub)? } else { Vec::new() };
@@ -280,8 +363,7 @@ impl Parser {
     }
 
     fn sub(&mut self) -> Result<Sub, Error> {
-        if self.is_word("_") {
-            self.bump();
+        if self.eat_word("_") {
             Ok(Sub::Skip)
         } else if let Tok::Up(_) = self.peek() {
             self.binder().map(Sub::Binder)
@@ -321,24 +403,18 @@ impl Parser {
                 Ok(Value::Tag(tag, args))
             }
             Tok::Str(_) => self.string().map(Value::Str),
-            Tok::Sym("-") => {
-                self.bump();
-                Ok(Value::Num(-self.num()?))
-            }
-            _ => self.num().map(Value::Num),
+            _ => self.signed().map(Value::Num),
         }
     }
 
     // ── patterns ────────────────────────────────────────────────
 
     fn pattern(&mut self) -> Result<Pat, Error> {
-        self.nested(|p| {
-            let mut alts = vec![p.pseq()?];
-            while p.eat_sym("|") {
-                alts.push(p.pseq()?);
-            }
-            Ok(if alts.len() == 1 { alts.pop().unwrap() } else { Pat::Alt(alts) })
-        })
+        let mut alts = vec![self.pseq()?];
+        while self.eat_sym("|") {
+            alts.push(self.pseq()?);
+        }
+        Ok(if alts.len() == 1 { alts.pop().unwrap() } else { Pat::Alt(alts) })
     }
 
     fn starts_pprim(&self) -> bool {
@@ -357,39 +433,39 @@ impl Parser {
         Ok(if seq.len() == 1 { seq.pop().unwrap() } else { Pat::Seq(seq) })
     }
 
+    /// `p`, `p?`, `p*`, `p*n`, `p*n..m`, `p*n..`: no blank inside the suffix.
     fn prep(&mut self) -> Result<Pat, Error> {
         let p = self.pprim()?;
+        if !self.is_sym("?") && !self.is_sym("*") {
+            return Ok(p);
+        }
+        self.glued("a repetition")?;
         if self.eat_sym("?") {
             return Ok(Pat::Opt(Box::new(p)));
         }
-        if !self.eat_sym("*") {
-            return Ok(p);
-        }
+        self.bump();
         let Tok::Num(_) = self.peek() else { return Ok(Pat::Rep(Box::new(p), 0, None)) };
+        self.glued("a repetition")?;
         let line = self.line();
         let count = |n: u64| u32::try_from(n).map_err(|_| Error::new(Code::TooLarge, line, "count too large"));
         let n = count(self.nat()?)?;
-        if !self.eat_sym("..") {
+        if !self.is_sym("..") {
             return Ok(Pat::Rep(Box::new(p), n, Some(n)));
         }
-        let m = if let Tok::Num(_) = self.peek() { Some(count(self.nat()?)?) } else { None };
-        Ok(Pat::Rep(Box::new(p), n, m))
+        self.glued("a repetition")?;
+        self.bump();
+        let Tok::Num(_) = self.peek() else { return Ok(Pat::Rep(Box::new(p), n, None)) };
+        self.glued("a repetition")?;
+        let m = count(self.nat()?)?;
+        Ok(Pat::Rep(Box::new(p), n, Some(m)))
     }
 
     fn pprim(&mut self) -> Result<Pat, Error> {
         match self.peek().clone() {
-            Tok::Str(s) => {
-                self.bump();
-                if !self.eat_sym("..") {
-                    return Ok(Pat::Lit(s.chars().collect()));
-                }
-                let line = self.line();
-                let hi = self.string()?;
-                match (one_char(&s), one_char(&hi)) {
-                    (Some(a), Some(b)) => Ok(Pat::Range(a, b)),
-                    _ => Err(Error::new(Code::Invalid, line, "a range's ends are single characters")),
-                }
-            }
+            Tok::Str(_) => match self.char_range()? {
+                (lo, None) => Ok(Pat::Lit(lo.chars().collect())),
+                (lo, Some(hi)) => Ok(Pat::Range(lo, hi)),
+            },
             Tok::Low(w) if class(&w).is_some() => {
                 self.bump();
                 Ok(Pat::Class(class(&w).unwrap()))
@@ -397,7 +473,7 @@ impl Parser {
             Tok::Low(_) => self.name().map(Pat::Ref),
             Tok::Sym("(") => {
                 self.bump();
-                let p = self.pattern()?;
+                let p = self.nested(Self::pattern)?;
                 self.sym(")")?;
                 Ok(p)
             }
@@ -425,10 +501,10 @@ impl Parser {
     // ── expressions ─────────────────────────────────────────────
 
     fn expr(&mut self) -> Result<Expr, Error> {
+        if !self.eat_word("if") {
+            return self.disj();
+        }
         self.nested(|p| {
-            if !p.eat_word("if") {
-                return p.disj();
-            }
             let c = p.expr()?;
             p.word("then")?;
             let a = p.expr()?;
@@ -485,11 +561,7 @@ impl Parser {
     fn lit(&mut self) -> Result<Lit, Error> {
         match self.peek() {
             Tok::Str(_) => self.string().map(Lit::Str),
-            Tok::Sym("-") => {
-                self.bump();
-                Ok(Lit::Num(-self.num()?))
-            }
-            _ => self.num().map(Lit::Num),
+            _ => self.signed().map(Lit::Num),
         }
     }
 
@@ -536,7 +608,7 @@ impl Parser {
             }
             Tok::Sym("(") => {
                 self.bump();
-                let e = self.expr()?;
+                let e = self.nested(Self::expr)?;
                 self.sym(")")?;
                 Ok(e)
             }
@@ -550,21 +622,17 @@ impl Parser {
             Tok::Low(w) if w == "len" => {
                 self.bump();
                 self.sym("(")?;
-                let e = self.expr()?;
+                let e = self.nested(Self::expr)?;
                 self.sym(")")?;
                 Ok(Expr::Len(Box::new(e)))
             }
             Tok::Low(_) => {
                 let n = self.name()?;
                 if self.eat_sym("(") {
-                    let args = self.list(")", Self::expr)?;
+                    let args = self.nested(|p| p.list(")", Self::expr))?;
                     Ok(Expr::Call(n, args))
                 } else if self.eat_sym("??") {
-                    let line = self.line();
-                    match self.lit()? {
-                        Lit::Num(d) if d < 0 => Err(Error::new(Code::Syntax, line, "a default is a literal")),
-                        d => Ok(Expr::Default(n, d)),
-                    }
+                    Ok(Expr::Default(n, self.lit()?))
                 } else {
                     Ok(Expr::Var(n))
                 }
@@ -583,9 +651,4 @@ fn class(w: &str) -> Option<ClassName> {
         "alnum" => Some(ClassName::Alnum),
         _ => None,
     }
-}
-
-fn one_char(s: &str) -> Option<char> {
-    let mut cs = s.chars();
-    cs.next().filter(|_| cs.next().is_none())
 }

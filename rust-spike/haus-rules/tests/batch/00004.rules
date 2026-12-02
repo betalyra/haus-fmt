@@ -1,0 +1,21 @@
+// Classes, named patterns with conditions, functions, `??` with a negative
+// default, a call without arguments, two types and one without a rule.
+class hex = digit | "a".."f"
+
+fn limit() = 3
+fn twice(x) = x + x
+
+pattern pair = {a: hex} {b: hex}
+  where a != b                                otherwise "pair",
+
+type Pairs = closed < Pairs String >
+  by "pairs of different hex digits"
+  where Pairs(p):
+    len(p) > 0                                otherwise "empty",
+    p is pair ("-" pair)? ({tail: "!"*1..})?  otherwise "is",
+    twice(len(tail ?? "")) <= limit() * 2      otherwise "tail",
+    (if has(tail) then 1 else -1) != 0        otherwise "never",
+  ok  Pairs("ab")
+  bad Pairs("aa")
+
+type Plain = closed < Plain String >

@@ -9,7 +9,8 @@
 //   only "no such day".
 // - fraction: a named pattern, shared by clock and Duration's seconds.
 // - num_offset: the condition written positively (`sign == "+" or …`).
-// - zone_part: `".." zone_char*1..` for "two dots and more", `plain` for `no_dot`.
+// - zone_char, plain: classes (one position each), `plain` for `no_dot`;
+//   zone_part: `".." zone_char*1..` for "two dots and more".
 // - Duration: no named pattern part_of_a_second; the capture `frac` and a
 //   clause condition `len(frac ?? "") <= 11` ("0." and at most 9 digits).
 // - `by` and one `ok` and one `bad` example per type are written out.
@@ -22,7 +23,7 @@ fn days_in(y, m) =
 
 // ── dates and times ─────────────────────────────────────────────
 
-pattern date = {year: digit*4} "-" {month: digit*2 in 1..12} "-" {day: digit*2 in 1..31}
+pattern date = {year: digit*4 in 0..9999} "-" {month: digit*2 in 1..12} "-" {day: digit*2 in 1..31}
   where day <= days_in(year, month)          otherwise "the month has no such day"
 
 pattern fraction = "." digit*1..9            // nanoseconds at most
@@ -37,8 +38,8 @@ pattern offset = "Z" | num_offset
 
 // ── zones ───────────────────────────────────────────────────────
 
-pattern zone_char = alnum | "." | "_" | "+" | "-"
-pattern plain     = alnum | "_" | "+" | "-"            // a zone character other than "."
+class zone_char = alnum | "." | "_" | "+" | "-"
+class plain     = alnum | "_" | "+" | "-"            // a zone character other than "."
 
 // A part: not empty, not "." or "..".
 pattern zone_part = plain zone_char*

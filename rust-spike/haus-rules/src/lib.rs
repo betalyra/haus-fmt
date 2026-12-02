@@ -1,4 +1,4 @@
-//! A clean-room spike of the proposed haus rule language (design draft 2), for
+//! A clean-room spike of the proposed haus rule language (design draft 3), for
 //! `std/time` only: string arguments, no number arguments, nested binders, tag
 //! patterns or examples run.
 //!

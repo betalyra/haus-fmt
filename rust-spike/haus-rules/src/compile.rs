@@ -18,6 +18,10 @@ pub const MAX_NODES: u64 = 4096;
 /// Nodes of a pattern after expanding counts and inlining: not in the draft (see the report).
 pub const MAX_EXPANDED: u64 = 1 << 16;
 pub const MAX_EXAMPLES: usize = 64;
+/// Chains of named patterns or of function calls: not in the draft, which bounds
+/// only source nesting; without it a chain of 100,000 one-line definitions
+/// passes every limit and overflows a recursive implementation's stack.
+pub const MAX_DEPTH: u64 = 128;
 /// The string limit of core §7: the bound of `len` for the 64-bit check.
 const MAX_STRING: i128 = 16 * 1024 * 1024;
 
@@ -68,6 +72,8 @@ pub struct FnInfo {
     name: String,
     arity: usize,
     size: Affine,
+    /// The longest chain of calls from this function's body, itself included.
+    depth: u64,
     callees: Vec<usize>,
     used: bool,
     line: Line,
@@ -86,6 +92,8 @@ struct Stats {
     /// The longest text, also counting `len(c) <= n` of a named pattern's whole capture.
     bound: Option<u64>,
     cond_nodes: u64,
+    /// The longest chain of named-pattern references (not in the draft: see MAX_DEPTH).
+    refs: u64,
 }
 
 #[derive(Debug)]
@@ -109,10 +117,8 @@ enum Check {
 struct Matcher {
     auto: Automaton,
     checks: Vec<Check>,
-    /// Length first: a longer text is rejected before matching, with the
-    /// message of the `len` condition that gave the bound, if one did.
+    /// Length first: a longer text is rejected before matching ("longer than N characters").
     bound: Option<u64>,
-    bound_msg: Option<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -164,6 +170,7 @@ impl Rules {
             match item {
                 Item::Fn(f) => c.def_fn(f)?,
                 Item::Pattern(p) => c.def_pattern(p)?,
+                Item::Class(k) => c.def_class(k)?,
                 Item::Type(t) => c.def_type(t)?,
             }
         }
@@ -191,8 +198,8 @@ impl Rules {
             match test {
                 Test::Is(arg, m) => {
                     let s = args[*arg];
-                    if m.bound.is_some_and(|b| too_long(s, b)) {
-                        return Err(reject(m.bound_msg.as_ref().unwrap_or(msg), "the text is too long"));
+                    if let Some(b) = m.bound.filter(|&b| too_long(s, b)) {
+                        return Err(reject(&None, &format!("longer than {b} characters")));
                     }
                     let offsets = m.auto.run(s).ok_or_else(|| reject(msg, &format!("not a {}", ty.tag)))?;
                     runs.push((s, offsets));
@@ -250,6 +257,7 @@ fn too_long(s: &str, bound: u64) -> bool {
 struct Compiler {
     fns: Vec<FnInfo>,
     pats: Vec<PatInfo>,
+    classes: Vec<Class>,
     names: HashMap<String, Def>,
     types: HashMap<String, RuleType>,
     kinds: HashMap<(usize, Vec<Kind>), Kind>,
@@ -259,6 +267,7 @@ struct Compiler {
 enum Def {
     Fn(usize),
     Pat(usize),
+    Class(usize),
 }
 
 /// What names an expression may use.
@@ -293,8 +302,10 @@ impl Compiler {
         let sc = Scope { args: &[], caps: &[], params: &f.params };
         let body = self.resolve(&f.body, &sc, &mut callees, f.line)?;
         let size = self.affine(&body, f.params.len());
+        let depth = 1 + self.call_depth(&body);
         self.define(&f.name, Def::Fn(self.fns.len()), f.line)?;
-        let info = FnInfo { body, name: f.name, arity: f.params.len(), size, callees, used: false, line: f.line };
+        let info =
+            FnInfo { body, name: f.name, arity: f.params.len(), size, depth, callees, used: false, line: f.line };
         self.fns.push(info);
         Ok(())
     }
@@ -314,7 +325,8 @@ impl Compiler {
         }
         // Size.
         let stats = self.stats(&p.body);
-        self.check_limits(&p.body, &stats, !conds.is_empty(), p.line)?;
+        self.check_limits(&p.body, &stats, !conds.is_empty(), false, p.line)?;
+        self.check_call_depth(conds.iter().map(|c| &c.0), p.line)?;
         let own_nodes = conds.iter().fold(0u64, |n, (e, _)| n.saturating_add(self.affine(e, 0).c));
         if own_nodes.saturating_add(stats.cond_nodes) > MAX_NODES {
             return too_large(p.line, format!("the conditions of {} have more than {MAX_NODES} nodes", p.name));
@@ -323,7 +335,7 @@ impl Compiler {
         for (e, _) in &conds {
             self.interval(e, &caps, &[], p.line)?;
         }
-        let bound = len_bound(&p.body, &caps, conds.iter(), stats.bound);
+        let bound = len_bound(&p.body, &caps, conds.iter().map(|c| &c.0), stats.bound);
         // Patterns.
         self.automaton(&p.body, 0, &mut Vec::new(), p.line)?;
         self.define(&p.name, Def::Pat(self.pats.len()), p.line)?;
@@ -331,43 +343,65 @@ impl Compiler {
         Ok(())
     }
 
+    /// `class name = …`: a set of code points, one position wherever it is used.
+    fn def_class(&mut self, k: ClassDef) -> Result<(), Error> {
+        let mut ranges = Vec::new();
+        for item in &k.items {
+            match item {
+                ClassItem::Char(c) => {
+                    let c = one_char(c, k.line)? as u32;
+                    ranges.push((c, c));
+                }
+                ClassItem::Range(lo, hi) => {
+                    let (lo, hi) = range_chars(lo, hi, k.line)?;
+                    ranges.push((lo as u32, hi as u32));
+                }
+                ClassItem::Class(name) => match (builtin_class(name), self.names.get(name)) {
+                    (Some(c), _) => ranges.extend(c.ranges().iter().copied()),
+                    (None, Some(Def::Class(j))) => ranges.extend(self.classes[*j].ranges().iter().copied()),
+                    _ => return invalid(k.line, format!("no class {name} is defined before")),
+                },
+            }
+        }
+        self.define(&k.name, Def::Class(self.classes.len()), k.line)?;
+        self.classes.push(Class::from_ranges(ranges));
+        Ok(())
+    }
+
     fn def_type(&mut self, t: TypeDef) -> Result<(), Error> {
-        let cases: Vec<(&String, &Vec<String>)> = match &t.shape {
-            Shape::Variant(alts) => alts
-                .iter()
-                .filter_map(|a| match a {
-                    Alt::Case { tag, args } => Some((tag, args)),
-                    Alt::TagPattern(_) => None,
-                })
-                .collect(),
-            Shape::Other => Vec::new(),
+        let Some(_) = t.by else {
+            // No rule: shape only, every value of it passes.
+            self.types.insert(t.name, RuleType { tag: String::new(), clause: None });
+            return Ok(());
         };
-        let has_rule = !t.clauses.is_empty() || !t.examples.is_empty() || t.by.is_some();
-        if has_rule && !t.params.is_empty() {
+        let Shape::Variant(cases) = &t.shape else {
+            return invalid(t.line, "a rule is written only on a variant type");
+        };
+        if !t.params.is_empty() {
             return invalid(t.line, "a rule on a type with parameters");
         }
-        if has_rule && !matches!(t.shape, Shape::Variant(_)) {
-            return invalid(t.line, "a rule is written only on a variant type");
-        }
-        if matches!(&t.shape, Shape::Variant(alts) if alts.iter().any(|a| matches!(a, Alt::TagPattern(_)))) {
+        if t.tag_clause.is_some() {
             return invalid(t.line, "tag patterns are not supported by this spike");
         }
-        check_examples(&t, &cases)?;
+        if t.clauses.is_empty() {
+            return invalid(t.line, "`by` with no clause");
+        }
+        check_examples(&t, cases)?;
         let mut clause = None;
         for (k, c) in t.clauses.iter().enumerate() {
-            let Some((_, types)) = cases.iter().find(|(tag, _)| **tag == c.binder.tag) else {
+            let Some(case) = cases.iter().find(|case| case.tag == c.binder.tag) else {
                 return invalid(c.line, format!("{} has no case {}", t.name, c.binder.tag));
             };
             if t.clauses[..k].iter().any(|o| o.binder.tag == c.binder.tag) {
                 return invalid(c.line, format!("a second clause for {}", c.binder.tag));
             }
-            let args = bind(&c.binder, types, c.line)?;
+            let args = bind(&c.binder, &case.args, c.line)?;
             let compiled = self.clause(&args, &c.conds, c.line)?;
             if cases.len() == 1 {
                 clause = Some(compiled);
             }
         }
-        let tag = cases.first().map(|c| c.0.clone()).unwrap_or_default();
+        let tag = cases.first().map(|c| c.tag.clone()).unwrap_or_default();
         self.types.insert(t.name, RuleType { tag, clause });
         Ok(())
     }
@@ -402,7 +436,7 @@ impl Compiler {
             nodes = nodes.saturating_add(match t {
                 Ok((_, pat)) => {
                     let stats = self.stats(pat);
-                    self.check_limits(pat, &stats, false, line)?;
+                    self.check_limits(pat, &stats, false, true, line)?;
                     stats.cond_nodes
                 }
                 Err(e) => self.affine(e, 0).c,
@@ -411,6 +445,7 @@ impl Compiler {
         if nodes > MAX_NODES {
             return too_large(line, format!("the clause's conditions have more than {MAX_NODES} nodes"));
         }
+        self.check_call_depth(tests.iter().filter_map(|t| t.as_ref().err()), line)?;
         // Intervals.
         for t in &tests {
             if let Err(e) = t {
@@ -427,7 +462,7 @@ impl Compiler {
                     Ok((arg, pat)) => {
                         let (auto, checks) = self.automaton(pat, m, &mut table, c.line)?;
                         m += 1;
-                        Test::Is(arg, Matcher { auto, checks, bound: self.stats(pat).bound, bound_msg: None })
+                        Test::Is(arg, Matcher { auto, checks, bound: self.stats(pat).bound })
                     }
                     Err(e) => Test::Expr(e),
                 },
@@ -454,7 +489,7 @@ impl Compiler {
     ) -> Result<(), Error> {
         match p {
             Pat::Lit(_) | Pat::Class(_) => Ok(()),
-            Pat::Range(a, b) => check_range(*a, *b, line),
+            Pat::Range(a, b) => range_chars(a, b, line).map(|_| ()),
             Pat::Seq(ps) | Pat::Alt(ps) => ps.iter().try_for_each(|q| self.scope_pattern(q, in_rep, taken, caps, line)),
             Pat::Opt(q) => self.scope_pattern(q, in_rep, taken, caps, line),
             Pat::Rep(q, min, max) => {
@@ -470,19 +505,31 @@ impl Compiler {
                 if taken.contains(&c.name.as_str()) || caps.iter().any(|v| v.name == c.name) {
                     return invalid(line, format!("{} is bound twice", c.name));
                 }
-                let s = self.stats(&c.body);
-                let int = s.digits && s.min >= 1 && s.max.is_some_and(|m| m <= MAX_DIGITS);
+                // An integer capture exactly when written with `in a..b`.
+                let int = c.range.is_some();
                 let iv = match &c.range {
-                    Some(_) if !int => {
-                        return invalid(line, format!("{} has a range but is not an integer capture", c.name));
+                    Some((lo, hi)) => {
+                        let s = self.stats(&c.body);
+                        if !s.digits || s.min < 1 {
+                            return invalid(
+                                line,
+                                format!("{}: an integer capture accepts only digits, at least one", c.name),
+                            );
+                        }
+                        if s.max.is_none_or(|m| m > MAX_DIGITS) {
+                            return too_large(
+                                line,
+                                format!("{}: an integer capture has at most {MAX_DIGITS} digits", c.name),
+                            );
+                        }
+                        let iv = (self.constant(lo, line)? as i128, self.constant(hi, line)? as i128);
+                        if iv.0 > iv.1 {
+                            return invalid(line, format!("the range of {} is empty", c.name));
+                        }
+                        iv
                     }
-                    Some((lo, hi)) => (self.constant(lo, line)? as i128, self.constant(hi, line)? as i128),
-                    None if int => (0, 10i128.pow(s.max.unwrap() as u32) - 1),
                     None => (0, 0),
                 };
-                if iv.0 > iv.1 {
-                    return invalid(line, format!("the range of {} is empty", c.name));
-                }
                 caps.push(CapVar { name: c.name.clone(), int, absent: false, iv });
                 self.scope_pattern(&c.body, in_rep, taken, caps, line)
             }
@@ -490,8 +537,8 @@ impl Compiler {
                 Some(Def::Pat(i)) if in_rep && (self.pats[*i].stats.tracked || !self.pats[*i].conds.is_empty()) => {
                     invalid(line, format!("{name} has captures or conditions and is inside a repetition"))
                 }
-                Some(Def::Pat(_)) => Ok(()),
-                _ => invalid(line, format!("no pattern {name} is defined before")),
+                Some(Def::Pat(_) | Def::Class(_)) => Ok(()),
+                _ => invalid(line, format!("no pattern or class {name} is defined before")),
             },
         }
     }
@@ -720,10 +767,11 @@ impl Compiler {
             max: Some(n),
             bound: Some(n),
             cond_nodes: 0,
+            refs: 0,
         };
         match p {
             Pat::Lit(cs) => leaf(cs.len() as u64, cs.iter().all(char::is_ascii_digit)),
-            Pat::Range(a, b) => leaf(1, a.is_ascii_digit() && b.is_ascii_digit()),
+            Pat::Range(a, b) => leaf(1, a.chars().chain(b.chars()).all(|c| c.is_ascii_digit())),
             Pat::Class(c) => leaf(1, *c == ClassName::Digit),
             Pat::Seq(ps) => ps
                 .iter()
@@ -738,6 +786,7 @@ impl Compiler {
                     max: sum_opt(a.max, b.max),
                     bound: sum_opt(a.bound, b.bound),
                     cond_nodes: a.cond_nodes.saturating_add(b.cond_nodes),
+                    refs: a.refs.max(b.refs),
                 })
                 .unwrap(),
             Pat::Alt(ps) => ps
@@ -753,6 +802,7 @@ impl Compiler {
                     max: a.max.zip(b.max).map(|(x, y)| x.max(y)),
                     bound: a.bound.zip(b.bound).map(|(x, y)| x.max(y)),
                     cond_nodes: a.cond_nodes.saturating_add(b.cond_nodes),
+                    refs: a.refs.max(b.refs),
                 })
                 .unwrap(),
             Pat::Opt(q) => Stats { min: 0, nodes: self.stats(q).nodes.saturating_add(1), ..self.stats(q) },
@@ -777,35 +827,63 @@ impl Compiler {
                 let s = self.stats(&c.body);
                 Stats { captures: s.captures.saturating_add(1), tracked: true, nodes: s.nodes.saturating_add(1), ..s }
             }
-            Pat::Ref(name) => {
-                let Some(Def::Pat(i)) = self.names.get(name) else { unreachable!("scope is checked first") };
-                let info = &self.pats[*i];
-                let conds = !info.conds.is_empty();
-                Stats {
-                    captures: if conds { 1 } else { info.stats.captures },
-                    tracked: info.stats.tracked || conds,
-                    bound: info.bound,
-                    cond_nodes: info.stats.cond_nodes.saturating_add(info.own_nodes),
-                    ..info.stats
+            Pat::Ref(name) => match self.names.get(name) {
+                Some(Def::Class(k)) => leaf(1, self.classes[*k].digits_only()),
+                Some(Def::Pat(i)) => {
+                    let info = &self.pats[*i];
+                    let conds = !info.conds.is_empty();
+                    Stats {
+                        // Inner captures, and one marker for a named pattern with conditions.
+                        captures: info.stats.captures.saturating_add(u64::from(conds)),
+                        tracked: info.stats.tracked || conds,
+                        bound: info.bound,
+                        cond_nodes: info.stats.cond_nodes.saturating_add(info.own_nodes),
+                        refs: info.stats.refs + 1,
+                        ..info.stats
+                    }
                 }
-            }
+                _ => unreachable!("scope is checked first"),
+            },
         }
     }
 
-    fn check_limits(&self, p: &Pat, s: &Stats, own_conds: bool, line: Line) -> Result<(), Error> {
+    /// The limits of one pattern; the capture limit applies to the pattern of an `is`.
+    fn check_limits(&self, p: &Pat, s: &Stats, own_conds: bool, is: bool, line: Line) -> Result<(), Error> {
         max_count(p, line)?;
+        if s.refs > MAX_DEPTH {
+            return too_large(line, format!("named patterns nested more than {MAX_DEPTH} deep"));
+        }
         let tracked = s.tracked || own_conds;
         let limit = if tracked { MAX_POSITIONS_TRACKED } else { MAX_POSITIONS };
         if s.positions > limit {
             return too_large(line, format!("the pattern has {} positions, more than {limit}", s.positions));
         }
-        if s.captures > MAX_CAPTURES {
+        if is && s.captures > MAX_CAPTURES {
             return too_large(line, format!("the pattern has more than {MAX_CAPTURES} captures"));
         }
         if s.nodes > MAX_EXPANDED {
             return too_large(line, format!("the pattern expands to more than {MAX_EXPANDED} nodes"));
         }
         Ok(())
+    }
+
+    /// The longest chain of calls in `e`.
+    fn call_depth(&self, e: &RExpr) -> u64 {
+        let d = |e: &RExpr| self.call_depth(e);
+        match e {
+            RExpr::Call(f, args) => args.iter().map(d).max().unwrap_or(0).max(self.fns[*f].depth),
+            RExpr::Len(a) | RExpr::Neg(a) | RExpr::Not(a) | RExpr::InSet(a, _) => d(a),
+            RExpr::Bin(_, a, b) | RExpr::Cmp(_, a, b) | RExpr::And(a, b) | RExpr::Or(a, b) => d(a).max(d(b)),
+            RExpr::InRange(a, b, c) | RExpr::If(a, b, c) => d(a).max(d(b)).max(d(c)),
+            _ => 0,
+        }
+    }
+
+    fn check_call_depth<'a>(&self, es: impl Iterator<Item = &'a RExpr>, line: Line) -> Result<(), Error> {
+        match es.map(|e| self.call_depth(e)).max() {
+            Some(d) if d > MAX_DEPTH => too_large(line, format!("function calls nested more than {MAX_DEPTH} deep")),
+            _ => Ok(()),
+        }
     }
 
     // ── intervals ───────────────────────────────────────────────
@@ -899,7 +977,10 @@ impl Compiler {
                 let pos = b.position(Class::from_ranges(vec![(*c as u32, *c as u32)]));
                 b.seq(g, pos)
             }),
-            Pat::Range(lo, hi) => b.position(Class::from_ranges(vec![(*lo as u32, *hi as u32)])),
+            Pat::Range(lo, hi) => {
+                let (lo, hi) = range_chars(lo, hi, 0).expect("checked in scope");
+                b.position(Class::from_ranges(vec![(lo as u32, hi as u32)]))
+            }
             Pat::Class(c) => b.position(Class::named(*c)),
             Pat::Seq(ps) => {
                 let gs: Vec<Glu> = ps.iter().map(|q| self.expand(q, b, x, table)).collect();
@@ -926,7 +1007,11 @@ impl Compiler {
                 b.wrap(g, slot as u16)
             }
             Pat::Ref(name) => {
-                let Some(Def::Pat(i)) = self.names.get(name) else { unreachable!() };
+                let i = match self.names.get(name) {
+                    Some(Def::Pat(i)) => i,
+                    Some(Def::Class(k)) => return b.position(self.classes[*k].clone()),
+                    _ => unreachable!("scope is checked first"),
+                };
                 let info = &self.pats[*i];
                 let mut own = Vec::new();
                 let g = self.expand(&info.body, b, x, &mut own);
@@ -998,8 +1083,10 @@ fn test_of(c: &Cond) -> Test_<'_> {
     }
 }
 
-/// Both ends of a range are digits, lowercase or uppercase letters, or outside ASCII.
-fn check_range(a: char, b: char, line: Line) -> Result<(), Error> {
+/// A range's ends: one character each, both digits, lowercase or uppercase
+/// letters, or outside ASCII, and in order.
+fn range_chars(a: &str, b: &str, line: Line) -> Result<(char, char), Error> {
+    let (a, b) = (one_char(a, line)?, one_char(b, line)?);
     let kind = |c: char| match c {
         '0'..='9' => 0,
         'a'..='z' => 1,
@@ -1013,7 +1100,16 @@ fn check_range(a: char, b: char, line: Line) -> Result<(), Error> {
     if a > b {
         return invalid(line, format!("the range {a:?}..{b:?} is empty"));
     }
-    Ok(())
+    Ok((a, b))
+}
+
+/// A string that must be exactly one character (a range's end, a class's item).
+fn one_char(s: &str, line: Line) -> Result<char, Error> {
+    let mut cs = s.chars();
+    match (cs.next(), cs.next()) {
+        (Some(c), None) => Ok(c),
+        _ => invalid(line, format!("{s:?} is not one character")),
+    }
 }
 
 fn max_count(p: &Pat, line: Line) -> Result<(), Error> {
@@ -1050,51 +1146,42 @@ fn mark_absent(p: &Pat, caps: &mut [CapVar]) {
     caps.iter_mut().for_each(|c| c.absent = !present.contains(&c.name.as_str()));
 }
 
-/// The longest text of a pattern whose body is one capture `c` with a condition `len(c) <= n`.
-/// The tightest condition `len(c) <= n` on a capture `c` that is the whole of `body`, with its message.
-fn len_limit<'a>(
-    body: &Pat,
-    caps: &[CapVar],
-    conds: impl Iterator<Item = &'a (RExpr, Option<String>)>,
-) -> Option<(u64, Option<String>)> {
+/// The tightest condition `len(c) <= n` (this literal form only) on a capture
+/// `c` that is the whole of `body`.
+fn len_limit<'a>(body: &Pat, caps: &[CapVar], conds: impl Iterator<Item = &'a RExpr>) -> Option<u64> {
     let Pat::Cap(c) = body else { return None };
     let whole = caps.iter().position(|v| v.name == c.name);
-    let limits = conds.filter_map(|(e, msg)| match e {
+    let limits = conds.filter_map(|e| match e {
         RExpr::Cmp(CmpOp::Le, a, n) => match (&**a, &**n) {
             (RExpr::Len(x), RExpr::Int(n)) if matches!(**x, RExpr::Cap(i) if Some(i) == whole) => {
-                u64::try_from(*n).ok().map(|n| (n, msg.clone()))
+                u64::try_from(*n).ok()
             }
             _ => None,
         },
         _ => None,
     });
-    limits.min_by_key(|l| l.0)
+    limits.min()
 }
 
-fn tighter(bound: Option<u64>, n: u64) -> bool {
-    bound.is_none_or(|b| n < b)
-}
-
-/// The longest text of a named pattern: its own, or a `len` condition's.
+/// A pattern's longest text, tightened by a `len` condition on its whole capture.
 fn len_bound<'a>(
     body: &Pat,
     caps: &[CapVar],
-    conds: impl Iterator<Item = &'a (RExpr, Option<String>)>,
+    conds: impl Iterator<Item = &'a RExpr>,
     bound: Option<u64>,
 ) -> Option<u64> {
-    match len_limit(body, caps, conds) {
-        Some((n, _)) if tighter(bound, n) => Some(n),
-        _ => bound,
+    match (len_limit(body, caps, conds), bound) {
+        (Some(n), Some(b)) => Some(n.min(b)),
+        (n, b) => n.or(b),
     }
 }
 
-/// Length first for a clause: `s is {c: …}` with a condition `len(c) <= n`
-/// of the clause rejects a longer text with that condition's message.
+/// Length first for a clause: `s is {c: …}` with a clause condition `len(c) <= n`.
 fn clause_bound(out: Vec<(Test, Option<String>)>, caps: &[CapVar], conds: &[Cond]) -> Vec<(Test, Option<String>)> {
-    let exprs: Vec<(RExpr, Option<String>)> = out
+    let exprs: Vec<RExpr> = out
         .iter()
-        .filter_map(|(t, msg)| match t {
-            Test::Expr(e) => Some((e.clone(), msg.clone())),
+        .filter_map(|(t, _)| match t {
+            Test::Expr(e) => Some(e.clone()),
             Test::Is(..) => None,
         })
         .collect();
@@ -1102,9 +1189,7 @@ fn clause_bound(out: Vec<(Test, Option<String>)>, caps: &[CapVar], conds: &[Cond
         .zip(conds)
         .map(|((t, msg), c)| match (t, &c.test) {
             (Test::Is(arg, mut m), crate::ast::Test::Is(_, pat)) => {
-                if let Some((n, len_msg)) = len_limit(pat, caps, exprs.iter()).filter(|l| tighter(m.bound, l.0)) {
-                    (m.bound, m.bound_msg) = (Some(n), Some(len_msg));
-                }
+                m.bound = len_bound(pat, caps, exprs.iter(), m.bound);
                 (Test::Is(arg, m), msg)
             }
             (t, _) => (t, msg),
@@ -1132,19 +1217,23 @@ fn bind(b: &Binder, types: &[String], line: Line) -> Result<Vec<(String, usize)>
     Ok(out)
 }
 
-/// Examples are parsed and checked against the type's shape, never run here.
-fn check_examples(t: &TypeDef, cases: &[(&String, &Vec<String>)]) -> Result<(), Error> {
+/// Examples: at least one of each kind, at most 64, values of the type's shape; never run here.
+fn check_examples(t: &TypeDef, cases: &[Case]) -> Result<(), Error> {
     for ok in [true, false] {
-        if t.examples.iter().filter(|e| e.ok == ok).count() > MAX_EXAMPLES {
-            return too_large(t.line, format!("more than {MAX_EXAMPLES} examples of one kind"));
+        match t.examples.iter().filter(|e| e.ok == ok).count() {
+            0 => return invalid(t.line, format!("{} has no `{}` example", t.name, if ok { "ok" } else { "bad" })),
+            n if n > MAX_EXAMPLES => {
+                return too_large(t.line, format!("more than {MAX_EXAMPLES} examples of one kind"));
+            }
+            _ => {}
         }
     }
     for ex in &t.examples {
         let fits = match &ex.value {
-            Value::Tag(tag, args) => cases.iter().any(|(ct, types)| {
-                *ct == tag
-                    && types.len() == args.len()
-                    && types.iter().zip(args).all(|(ty, a)| ty != "String" || matches!(a, Value::Str(_)))
+            Value::Tag(tag, args) => cases.iter().any(|c| {
+                c.tag == *tag
+                    && c.args.len() == args.len()
+                    && c.args.iter().zip(args).all(|(ty, a)| ty != "String" || matches!(a, Value::Str(_)))
             }),
             _ => false,
         };
@@ -1153,4 +1242,16 @@ fn check_examples(t: &TypeDef, cases: &[(&String, &Vec<String>)]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+fn builtin_class(name: &str) -> Option<Class> {
+    let c = match name {
+        "digit" => ClassName::Digit,
+        "upper" => ClassName::Upper,
+        "lower" => ClassName::Lower,
+        "alpha" => ClassName::Alpha,
+        "alnum" => ClassName::Alnum,
+        _ => return None,
+    };
+    Some(Class::named(c))
 }

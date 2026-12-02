@@ -205,6 +205,10 @@ fn messages() {
     assert_eq!(msg("Duration", "P1DT"), "T is followed by a time part");
     assert_eq!(msg("Duration", "PT0.1234567890S"), "a fraction has at most 9 digits");
     assert_eq!(msg("Duration", "P104249991375D"), "not a duration"); // the range of days
+    // Length first, with the fixed message: a zone name is at most 255 characters.
+    assert_eq!(msg("TimeZone", &"a".repeat(256)), "longer than 255 characters");
+    assert_eq!(msg("TimeZone", &"a".repeat(16 * 1024 * 1024)), "longer than 255 characters");
+    assert_eq!(msg("Date", "2026-11-09T"), "longer than 10 characters");
 }
 
 /// The examples in time.rules, run as `haus package check` would (never at runtime).

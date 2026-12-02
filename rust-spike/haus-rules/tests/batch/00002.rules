@@ -1,0 +1,6 @@
+// Ambiguous: two empty readings with different tags.
+type T = closed < T String >
+  by "t"
+  where T(s): s is "x" ({a: ""} | {b: ""})  otherwise "is"
+  ok  T("x")
+  bad T("y")

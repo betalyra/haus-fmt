@@ -4,7 +4,7 @@
 use haus_rules::{Code, Rules};
 
 fn rule(conds: &str) -> Rules {
-    let src = format!("type T = closed < T String > where T(s): {conds}");
+    let src = format!("type T = closed < T String > by \"t\" where T(s): {conds} ok T(\"a\") bad T(\"b\")");
     Rules::compile(&src).unwrap_or_else(|e| panic!("{e}\n{src}"))
 }
 
@@ -14,7 +14,7 @@ fn ok(r: &Rules, t: &str) -> bool {
 
 /// The witness of an ambiguous pattern, from the error message.
 fn witness(pattern: &str) -> String {
-    let src = format!("type T = closed < T String > where T(s): s is {pattern}");
+    let src = format!("type T = closed < T String > by \"t\" where T(s): s is {pattern} ok T(\"a\") bad T(\"b\")");
     let e = Rules::compile(&src).expect_err(pattern);
     assert_eq!(e.code, Code::Invalid, "{e}");
     let (_, rest) = e.message.split_once("ambiguous: ").unwrap_or_else(|| panic!("{e}"));
@@ -23,7 +23,7 @@ fn witness(pattern: &str) -> String {
 }
 
 fn unambiguous(pattern: &str) {
-    let src = format!("type T = closed < T String > where T(s): s is {pattern}");
+    let src = format!("type T = closed < T String > by \"t\" where T(s): s is {pattern} ok T(\"a\") bad T(\"b\")");
     if let Err(e) = Rules::compile(&src) {
         panic!("{pattern} should be unambiguous: {e}");
     }
@@ -58,7 +58,9 @@ fn counts() {
 
 #[test]
 fn integer_and_text_captures() {
-    let r = rule("s is {a: digit*1..3} \"-\" {b: digit*1..3} {c: alpha*1..}?, a < b, (c ?? \"x\") != \"no\"");
+    let r = rule(
+        "s is {a: digit*1..3 in 0..999} \"-\" {b: digit*1..3 in 0..999} {c: alpha*1..}?, a < b, (c ?? \"x\") != \"no\"",
+    );
     assert!(ok(&r, "12-13"));
     assert!(ok(&r, "012-13"));
     assert!(!ok(&r, "13-12"));
@@ -69,8 +71,9 @@ fn integer_and_text_captures() {
 
 #[test]
 fn has_and_defaults() {
-    let r =
-        rule("s is ({x: digit} | {y: alpha}) {z: \"!\"}?, has(x) or (y ?? \"\") == \"q\", (x ?? 5) != 7, not has(z)");
+    let r = rule(
+        "s is ({x: digit in 0..9} | {y: alpha}) {z: \"!\"}?, has(x) or (y ?? \"\") == \"q\", (x ?? 5) != 7, not has(z)",
+    );
     assert!(ok(&r, "3"));
     assert!(ok(&r, "q"));
     assert!(!ok(&r, "r"));
@@ -90,9 +93,9 @@ fn ranges_after_matching() {
 #[test]
 fn named_patterns_carry_their_conditions() {
     let src = r#"
-        pattern even = {d: digit} where d mod 2 == 0   otherwise "odd"
+        pattern even = {d: digit in 0..9} where d mod 2 == 0   otherwise "odd"
         pattern pair = even "," even
-        type T = closed < T String > where T(s): s is pair | "x" even?   otherwise "outer"
+        type T = closed < T String > by "t" where T(s): s is pair | "x" even?   otherwise "outer" ok T("x") bad T("y")
     "#;
     let r = Rules::compile(src).unwrap();
     assert!(r.check("T", "2,4").is_ok());
@@ -108,9 +111,9 @@ fn named_patterns_carry_their_conditions() {
 fn post_order_innermost_first() {
     // The inner pattern's condition is checked before the outer one's.
     let src = r#"
-        pattern inner = {a: digit} where a != 1   otherwise "inner"
-        pattern outer = {b: inner digit} where b != 12 and b != 13  otherwise "outer"
-        type T = closed < T String > where T(s): s is outer, len(s) == 3  otherwise "clause"
+        pattern inner = {a: digit in 0..9} where a != 1   otherwise "inner"
+        pattern outer = {b: inner digit} where b != "12" and b != "13"  otherwise "outer"
+        type T = closed < T String > by "t" where T(s): s is outer, len(s) == 3  otherwise "clause" ok T("x") bad T("y")
     "#;
     let r = Rules::compile(src).unwrap();
     assert_eq!(r.check("T", "12").unwrap_err().message, "inner");
@@ -134,12 +137,12 @@ fn length_first() {
     let r = rule("s is digit*1..4 otherwise \"form\"");
     let huge = "1".repeat(16 * 1024 * 1024);
     let t = std::time::Instant::now();
-    assert_eq!(r.check("T", &huge).unwrap_err().message, "form");
+    assert_eq!(r.check("T", &huge).unwrap_err().message, "longer than 4 characters");
     assert!(t.elapsed().as_millis() < 50, "{:?}", t.elapsed());
     // From a `len` condition on a capture that spans the whole text.
     let r = rule("s is {n: alpha*}, len(n) <= 3 otherwise \"long\"");
     let t = std::time::Instant::now();
-    assert_eq!(r.check("T", &"a".repeat(16 * 1024 * 1024)).unwrap_err().message, "long");
+    assert_eq!(r.check("T", &"a".repeat(16 * 1024 * 1024)).unwrap_err().message, "longer than 3 characters");
     assert!(t.elapsed().as_millis() < 50, "{:?}", t.elapsed());
     assert!(ok(&r, "abc"));
 }
@@ -149,7 +152,10 @@ fn ambiguous_patterns_with_witnesses() {
     assert_eq!(witness("digit* digit*"), "0");
     assert_eq!(witness("\"a\" | \"a\""), "a");
     assert_eq!(witness("{x: \"a\"} (\"b\" | \"b\")"), "ab");
-    assert_eq!(witness("\"\" | \"\""), "");
+    assert_eq!(witness("{x: \"\"} | \"\""), "");
+    assert_eq!(witness("({a: \"\"} | {b: \"\"}) \"x\""), "x");
+    assert_eq!(witness("\"x\" ({a: \"\"} | {b: \"\"})"), "x");
+    assert_eq!(witness("{c: alpha*}?"), "");
     assert_eq!(witness("\"a\"? \"a\"?"), "a");
     assert_eq!(witness("(alpha | lower)*"), "a");
     assert_eq!(witness("digit*1..3 digit*1..3"), "000");
@@ -159,7 +165,7 @@ fn ambiguous_patterns_with_witnesses() {
     assert_eq!(witness("{x: \"a\"}? \"a\"*"), "a");
     assert_eq!(witness("\"a\"*2..3 \"a\"*0..1"), "aaa");
     // Ambiguity in a named pattern is found where it is defined.
-    let e = Rules::compile("pattern p = (digit | \"0\".. \"5\")").unwrap_err();
+    let e = Rules::compile("pattern p = (digit | \"0\"..\"5\")").unwrap_err();
     assert!(e.message.contains("\"0\" has two readings"), "{e}");
 }
 
@@ -175,6 +181,10 @@ fn unambiguous_patterns() {
     unambiguous("(\"a\"?)*");
     // Two ways between the same positions with the same tags are one edge (draft, step 6).
     unambiguous("(\"\" | \"\") \"a\"");
+    unambiguous("\"\" | \"\"");
+    unambiguous("\"a\" (\"\" | \"\")");
+    unambiguous("(\"\" | \"\")*");
+    assert_eq!(witness("(\"a\"?)*0..2"), "a"); // two positions for one "a", not empty readings
     unambiguous("(\"a\"*)*");
 }
 

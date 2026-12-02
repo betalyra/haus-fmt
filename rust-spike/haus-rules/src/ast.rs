@@ -15,7 +15,8 @@ pub enum ClassName {
 pub enum Pat {
     /// A quoted string: its code points in sequence (`""` is the empty text).
     Lit(Vec<char>),
-    Range(char, char),
+    /// `"a".."f"`: the ends as written (each must be one character).
+    Range(String, String),
     Class(ClassName),
     Seq(Vec<Pat>),
     Alt(Vec<Pat>),
@@ -127,16 +128,16 @@ pub struct Clause {
     pub line: Line,
 }
 
-/// One alternative of a variant: a case with its payload's type names, or a tag pattern.
+/// A case of a variant: its tag and its payload's type names (`?` for a compound type).
 #[derive(Clone, Debug)]
-pub enum Alt {
-    Case { tag: String, args: Vec<String> },
-    TagPattern(Pat),
+pub struct Case {
+    pub tag: String,
+    pub args: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Shape {
-    Variant(Vec<Alt>),
+    Variant(Vec<Case>),
     /// Anything else (records, applications, `Stream …`): read loosely, never a rule type.
     Other,
 }
@@ -162,7 +163,24 @@ pub struct TypeDef {
     pub shape: Shape,
     pub by: Option<String>,
     pub clauses: Vec<Clause>,
+    /// `where tag is PATTERN [otherwise "…"]`, the clause of a tag pattern.
+    pub tag_clause: Option<Cond>,
     pub examples: Vec<Example>,
+    pub line: Line,
+}
+
+/// One item of a class: a character, a range, or a class.
+#[derive(Clone, Debug)]
+pub enum ClassItem {
+    Char(String),
+    Range(String, String),
+    Class(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ClassDef {
+    pub name: String,
+    pub items: Vec<ClassItem>,
     pub line: Line,
 }
 
@@ -170,5 +188,6 @@ pub struct TypeDef {
 pub enum Item {
     Fn(FnDef),
     Pattern(PatDef),
+    Class(ClassDef),
     Type(TypeDef),
 }
