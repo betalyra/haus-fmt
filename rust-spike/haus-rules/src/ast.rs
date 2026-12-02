@@ -98,6 +98,8 @@ pub struct FnDef {
     pub params: Vec<String>,
     pub body: Expr,
     pub line: Line,
+    /// The deepest nesting of its expressions (checked in step 4, not while parsing).
+    pub depth: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +108,7 @@ pub struct PatDef {
     pub body: Pat,
     pub conds: Vec<Cond>,
     pub line: Line,
+    pub depth: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -144,9 +147,13 @@ pub enum Shape {
 
 #[derive(Clone, Debug)]
 pub enum Value {
+    /// A tag and its payload (`Tag { … }` is `Tag({ … })`).
     Tag(String, Vec<Value>),
     Str(String),
-    Num(i64),
+    Num(String),
+    Bytes,
+    Array(Vec<Value>),
+    Record(Vec<(String, Value)>),
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +174,8 @@ pub struct TypeDef {
     pub tag_clause: Option<Cond>,
     pub examples: Vec<Example>,
     pub line: Line,
+    /// The deepest nesting of its clauses' patterns and expressions.
+    pub depth: u32,
 }
 
 /// One item of a class: a character, a range, or a class.

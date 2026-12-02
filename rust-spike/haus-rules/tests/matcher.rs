@@ -133,6 +133,20 @@ fn first_failing_condition_in_source_order() {
 }
 
 #[test]
+fn length_first_bounds_are_exact_and_the_smallest_wins() {
+    // `p*0` accepts only the empty text, whatever `p` is: N is 0, not the `len` condition's 3.
+    let r = rule("s is {x0: (\"a\"..\"c\"* | \"ab\"?)*0} otherwise \"m0\", len(x0) <= 3 otherwise \"m1\"");
+    assert!(ok(&r, ""));
+    assert_eq!(r.check("T", "a").unwrap_err().message, "longer than 0 characters");
+    // A `len` bound holds whatever the capture contains, stars included.
+    let r = rule("s is {n: (upper \"A\")* \"b\"}, len(n) <= 1 otherwise \"m1\", len(n) <= 3 otherwise \"m2\"");
+    assert_eq!(r.check("T", "AAb").unwrap_err().message, "longer than 1 characters");
+    // Only the literal form counts: `len(n) < 4` gives no bound, so the condition's message.
+    let r = rule("s is {n: alpha*}, len(n) < 4 otherwise \"m1\"");
+    assert_eq!(r.check("T", "abcde").unwrap_err().message, "m1");
+}
+
+#[test]
 fn length_first() {
     let r = rule("s is digit*1..4 otherwise \"form\"");
     let huge = "1".repeat(16 * 1024 * 1024);

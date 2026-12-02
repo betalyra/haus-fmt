@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::eval::{CapLoc, Env, RExpr, Val, digits, eval};
-use crate::parser::parse;
+use crate::parser::{MAX_NESTING, parse};
 use crate::pattern::{Automaton, Builder, Class, Glu};
 use crate::{Code, Error, Rejected};
 
@@ -301,6 +301,7 @@ impl Compiler {
         let mut callees = Vec::new();
         let sc = Scope { args: &[], caps: &[], params: &f.params };
         let body = self.resolve(&f.body, &sc, &mut callees, f.line)?;
+        nesting(f.depth, f.line)?;
         let size = self.affine(&body, f.params.len());
         let depth = 1 + self.call_depth(&body);
         self.define(&f.name, Def::Fn(self.fns.len()), f.line)?;
@@ -325,7 +326,8 @@ impl Compiler {
         }
         // Size.
         let stats = self.stats(&p.body);
-        self.check_limits(&p.body, &stats, !conds.is_empty(), false, p.line)?;
+        nesting(p.depth, p.line)?;
+        self.check_limits(&p.body, &stats, !conds.is_empty(), p.line)?;
         self.check_call_depth(conds.iter().map(|c| &c.0), p.line)?;
         let own_nodes = conds.iter().fold(0u64, |n, (e, _)| n.saturating_add(self.affine(e, 0).c));
         if own_nodes.saturating_add(stats.cond_nodes) > MAX_NODES {
@@ -396,7 +398,7 @@ impl Compiler {
                 return invalid(c.line, format!("a second clause for {}", c.binder.tag));
             }
             let args = bind(&c.binder, &case.args, c.line)?;
-            let compiled = self.clause(&args, &c.conds, c.line)?;
+            let compiled = self.clause(&args, &c.conds, t.depth, c.line)?;
             if cases.len() == 1 {
                 clause = Some(compiled);
             }
@@ -406,7 +408,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn clause(&mut self, args: &[(String, usize)], conds: &[Cond], line: Line) -> Result<Clause, Error> {
+    fn clause(&mut self, args: &[(String, usize)], conds: &[Cond], depth: u32, line: Line) -> Result<Clause, Error> {
         // Scope and kinds, in source order: an `is` brings its captures into scope.
         let mut caps: Vec<CapVar> = Vec::new();
         let mut tests = Vec::new();
@@ -431,12 +433,13 @@ impl Compiler {
             }
         }
         // Size.
+        nesting(depth, line)?;
         let mut nodes = 0u64;
         for t in &tests {
             nodes = nodes.saturating_add(match t {
                 Ok((_, pat)) => {
                     let stats = self.stats(pat);
-                    self.check_limits(pat, &stats, false, true, line)?;
+                    self.check_limits(pat, &stats, false, line)?;
                     stats.cond_nodes
                 }
                 Err(e) => self.affine(e, 0).c,
@@ -514,12 +517,6 @@ impl Compiler {
                             return invalid(
                                 line,
                                 format!("{}: an integer capture accepts only digits, at least one", c.name),
-                            );
-                        }
-                        if s.max.is_none_or(|m| m > MAX_DIGITS) {
-                            return too_large(
-                                line,
-                                format!("{}: an integer capture has at most {MAX_DIGITS} digits", c.name),
                             );
                         }
                         let iv = (self.constant(lo, line)? as i128, self.constant(hi, line)? as i128);
@@ -809,7 +806,9 @@ impl Compiler {
             Pat::Rep(q, lo, hi) => {
                 let s = self.stats(q);
                 let copies = u64::from(hi.unwrap_or(lo.saturating_add(1)));
+                // Exact: `p*0` accepts only the empty text, whatever `p` is.
                 let times = |m: Option<u64>| match hi {
+                    Some(0) => Some(0),
                     Some(h) => m.map(|m| m.saturating_mul(u64::from(*h))),
                     None => m.filter(|&m| m == 0),
                 };
@@ -847,9 +846,10 @@ impl Compiler {
         }
     }
 
-    /// The limits of one pattern; the capture limit applies to the pattern of an `is`.
-    fn check_limits(&self, p: &Pat, s: &Stats, own_conds: bool, is: bool, line: Line) -> Result<(), Error> {
+    /// The limits of one pattern (step 4), where it is defined and where it is used.
+    fn check_limits(&self, p: &Pat, s: &Stats, own_conds: bool, line: Line) -> Result<(), Error> {
         max_count(p, line)?;
+        self.integer_digits(p, line)?;
         if s.refs > MAX_DEPTH {
             return too_large(line, format!("named patterns nested more than {MAX_DEPTH} deep"));
         }
@@ -858,13 +858,28 @@ impl Compiler {
         if s.positions > limit {
             return too_large(line, format!("the pattern has {} positions, more than {limit}", s.positions));
         }
-        if is && s.captures > MAX_CAPTURES {
+        if s.captures > MAX_CAPTURES {
             return too_large(line, format!("the pattern has more than {MAX_CAPTURES} captures"));
         }
         if s.nodes > MAX_EXPANDED {
             return too_large(line, format!("the pattern expands to more than {MAX_EXPANDED} nodes"));
         }
         Ok(())
+    }
+
+    /// Integer captures have at most 18 digits (a step-4 limit).
+    fn integer_digits(&self, p: &Pat, line: Line) -> Result<(), Error> {
+        match p {
+            Pat::Cap(c) => {
+                if c.range.is_some() && self.stats(&c.body).max.is_none_or(|m| m > MAX_DIGITS) {
+                    return too_large(line, format!("{}: an integer capture has at most {MAX_DIGITS} digits", c.name));
+                }
+                self.integer_digits(&c.body, line)
+            }
+            Pat::Seq(ps) | Pat::Alt(ps) => ps.iter().try_for_each(|q| self.integer_digits(q, line)),
+            Pat::Opt(q) | Pat::Rep(q, ..) => self.integer_digits(q, line),
+            Pat::Lit(_) | Pat::Range(..) | Pat::Class(_) | Pat::Ref(_) => Ok(()),
+        }
     }
 
     /// The longest chain of calls in `e`.
@@ -1110,6 +1125,14 @@ fn one_char(s: &str, line: Line) -> Result<char, Error> {
         (Some(c), None) => Ok(c),
         _ => invalid(line, format!("{s:?} is not one character")),
     }
+}
+
+/// Nesting of patterns and expressions over 128: an error of step 4.
+fn nesting(depth: u32, line: Line) -> Result<(), Error> {
+    if depth > MAX_NESTING {
+        return too_large(line, format!("nested more than {MAX_NESTING} levels deep"));
+    }
+    Ok(())
 }
 
 fn max_count(p: &Pat, line: Line) -> Result<(), Error> {

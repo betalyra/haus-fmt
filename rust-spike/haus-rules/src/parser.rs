@@ -39,11 +39,16 @@ pub const RESERVED: [&str; 27] = [
 const STOPS: [&str; 7] = ["where", "ok", "bad", "type", "fn", "pattern", "class"];
 
 /// Nesting of patterns and expressions: groups, captures, parentheses, call
-/// arguments, `not`, unary `-` and `if` each count one level.
+/// arguments, `not`, unary `-` and `if` each count one level. Over 128 is an
+/// error of step 4 (the compiler reports it); the parser only records it.
 pub const MAX_NESTING: u32 = 128;
 
+/// Deeper than this the parser stops at once (`rule-too-large`), to keep its
+/// recursion bounded: not in the draft, see the report.
+const PARSER_DEPTH_CAP: u32 = 2000;
+
 pub fn parse(src: &str) -> Result<Vec<Item>, Error> {
-    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0 };
+    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0, max_depth: 0 };
     let mut items = Vec::new();
     while p.peek() != &Tok::Eof {
         items.push(p.item()?);
@@ -55,6 +60,8 @@ struct Parser {
     toks: Vec<Token>,
     i: usize,
     depth: u32,
+    /// The deepest nesting in the current definition.
+    max_depth: u32,
 }
 
 impl Parser {
@@ -186,8 +193,9 @@ impl Parser {
     /// Runs `f` one nesting level deeper.
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         self.depth += 1;
-        if self.depth > MAX_NESTING {
-            return self.err(Code::TooLarge, &format!("nested more than {MAX_NESTING} levels deep"));
+        self.max_depth = self.max_depth.max(self.depth);
+        if self.depth > PARSER_DEPTH_CAP {
+            return self.err(Code::TooLarge, &format!("nested more than {PARSER_DEPTH_CAP} levels deep"));
         }
         let r = f(self);
         self.depth -= 1;
@@ -198,19 +206,20 @@ impl Parser {
 
     fn item(&mut self) -> Result<Item, Error> {
         let line = self.line();
+        self.max_depth = 0;
         if self.eat_word("fn") {
             let name = self.name()?;
             self.sym("(")?;
             let params = self.list(")", Self::name)?;
             self.sym("=")?;
             let body = self.expr()?;
-            Ok(Item::Fn(FnDef { name, params, body, line }))
+            Ok(Item::Fn(FnDef { name, params, body, line, depth: self.max_depth }))
         } else if self.eat_word("pattern") {
             let name = self.name()?;
             self.sym("=")?;
             let body = self.pattern()?;
             let conds = if self.eat_word("where") { self.conds()? } else { Vec::new() };
-            Ok(Item::Pattern(PatDef { name, body, conds, line }))
+            Ok(Item::Pattern(PatDef { name, body, conds, line, depth: self.max_depth }))
         } else if self.eat_word("class") {
             let name = self.name()?;
             self.sym("=")?;
@@ -281,6 +290,7 @@ impl Parser {
             tag_clause: None,
             examples: Vec::new(),
             line,
+            depth: 0,
         };
         // rule ::= "by" basic_string clause* example+
         if !self.eat_word("by") {
@@ -305,37 +315,151 @@ impl Parser {
         if t.examples.is_empty() {
             return self.fail("an `ok` or `bad` example");
         }
+        t.depth = self.max_depth;
         Ok(t)
     }
 
-    /// A variant `[closed] < … >`, or any other type read loosely up to the rule.
+    /// The type of a definition (spec/grammar.ebnf, `type`): a variant alone is
+    /// a possible rule type; anything else is only parsed.
     fn shape(&mut self) -> Result<Shape, Error> {
-        if self.is_word("closed") && self.peek2() == &Tok::Sym("<") {
+        let start = self.i;
+        if let Tok::Up(_) = self.peek()
+            && self.starts_atom_at(self.i + 1)
+        {
             self.bump();
-        }
-        if !self.eat_sym("<") {
-            while !self.at_stop() && !self.is_word("by") {
-                self.bump();
+            while self.starts_atom_at(self.i) {
+                self.atom()?;
             }
             return Ok(Shape::Other);
         }
-        let mut cases = Vec::new();
-        while !self.eat_sym(">") {
-            if !cases.is_empty() {
-                self.sym("|")?;
+        let atom = self.atom()?;
+        Ok(if self.i > start { atom } else { Shape::Other })
+    }
+
+    /// Whether the token at `k` can start an atom of a type.
+    fn starts_atom_at(&self, k: usize) -> bool {
+        match &self.toks[k.min(self.toks.len() - 1)].tok {
+            Tok::Up(_) | Tok::Sym("(") | Tok::Sym("{") | Tok::Sym("<") => true,
+            Tok::Low(w) => {
+                w == "closed"
+                    || !["type", "import", "by", "where", "ok", "bad", "fn", "pattern", "class"].contains(&w.as_str())
             }
-            let tag = self.up()?;
-            let mut args = Vec::new();
-            while !self.is_sym("|") && !self.is_sym(">") {
-                args.push(match self.bump() {
-                    Tok::Up(t) => t,
-                    Tok::Eof => return self.fail("`>`"),
-                    _ => "?".to_string(), // a parameter or a compound type: only skipped
-                });
-            }
-            cases.push(Case { tag, args });
+            _ => false,
         }
+    }
+
+    fn atom(&mut self) -> Result<Shape, Error> {
+        match self.peek().clone() {
+            Tok::Up(_) => {
+                self.bump();
+                Ok(Shape::Other)
+            }
+            Tok::Low(w) if w == "closed" => {
+                self.bump();
+                match self.peek() {
+                    Tok::Sym("{") => self.record_type(),
+                    Tok::Sym("<") => self.variant_type(),
+                    _ => self.fail("`{` or `<` after `closed`"),
+                }
+            }
+            Tok::Low(w) if w != "type" && w != "import" => {
+                self.bump(); // a parameter
+                Ok(Shape::Other)
+            }
+            Tok::Sym("(") => {
+                self.bump();
+                self.shape()?;
+                self.sym(")")?;
+                Ok(Shape::Other)
+            }
+            Tok::Sym("{") => self.record_type(),
+            Tok::Sym("<") => self.variant_type(),
+            _ => self.fail("a type"),
+        }
+    }
+
+    fn record_type(&mut self) -> Result<Shape, Error> {
+        self.sym("{")?;
+        while !self.eat_sym("}") {
+            self.attributes()?;
+            if !self.spread()? {
+                match self.bump() {
+                    Tok::Low(_) | Tok::Str(_) => {}
+                    _ => {
+                        self.i -= 1;
+                        return self.fail("a field");
+                    }
+                }
+                self.eat_sym("?");
+                self.sym(":")?;
+                self.shape()?;
+            }
+            if !self.eat_sym(",") {
+                self.sym("}")?;
+                break;
+            }
+        }
+        Ok(Shape::Other)
+    }
+
+    fn variant_type(&mut self) -> Result<Shape, Error> {
+        self.sym("<")?;
+        let mut cases = Vec::new();
+        if self.eat_sym(">") {
+            return Ok(Shape::Variant(cases));
+        }
+        self.eat_sym("|");
+        loop {
+            self.attributes()?;
+            if !self.spread()? {
+                let tag = self.up()?;
+                let mut args = Vec::new();
+                while self.starts_atom_at(self.i) {
+                    let named = matches!(self.peek(), Tok::Up(_));
+                    let text = if let Tok::Up(t) = self.peek() { t.clone() } else { String::new() };
+                    self.atom()?;
+                    args.push(if named { text } else { "?".to_string() }); // a compound type: only skipped
+                }
+                cases.push(Case { tag, args });
+            }
+            if !self.eat_sym("|") {
+                break;
+            }
+        }
+        self.sym(">")?;
         Ok(Shape::Variant(cases))
+    }
+
+    /// `...Name`, one token.
+    fn spread(&mut self) -> Result<bool, Error> {
+        if !self.eat_sym("...") {
+            return Ok(false);
+        }
+        self.glued("a spread")?;
+        self.up()?;
+        Ok(true)
+    }
+
+    /// `@name` or `@name(value, …)`: metadata, parsed and dropped.
+    fn attributes(&mut self) -> Result<(), Error> {
+        while self.eat_sym("@") {
+            self.glued("an attribute")?;
+            match self.bump() {
+                Tok::Low(_) => {}
+                _ => {
+                    self.i -= 1;
+                    return self.fail("an attribute name");
+                }
+            }
+            if self.is_sym("(") && !self.spaced() {
+                self.bump();
+                let values = self.list(")", Self::value)?;
+                if values.is_empty() {
+                    return self.fail("a value");
+                }
+            }
+        }
+        Ok(())
     }
 
     fn clause(&mut self) -> Result<Clause, Error> {
@@ -395,15 +519,88 @@ impl Parser {
         Ok(Cond { test, otherwise, line })
     }
 
+    /// A haus value (spec/grammar.ebnf, `value`): an example of the type.
     fn value(&mut self) -> Result<Value, Error> {
         match self.peek().clone() {
-            Tok::Up(_) => {
-                let tag = self.up()?;
-                let args = if self.eat_sym("(") { self.list(")", Self::value)? } else { Vec::new() };
-                Ok(Value::Tag(tag, args))
+            Tok::Up(tag) => {
+                let line = self.line();
+                self.bump();
+                let same_line = self.line() == line;
+                if same_line && self.is_sym("(") {
+                    self.bump();
+                    let args = self.list(")", Self::value)?;
+                    if args.is_empty() {
+                        return self.fail("a value (`Tag()` is written `Tag`)");
+                    }
+                    Ok(Value::Tag(tag, args))
+                } else if same_line && self.is_sym("{") {
+                    Ok(Value::Tag(tag, vec![self.value()?]))
+                } else {
+                    Ok(Value::Tag(tag, Vec::new()))
+                }
             }
             Tok::Str(_) => self.string().map(Value::Str),
-            _ => self.signed().map(Value::Num),
+            Tok::Low(w) if w == "x" && matches!(self.peek2(), Tok::Str(_)) && !self.toks[self.i + 1].spaced => {
+                self.bump();
+                let bytes = self.string()?;
+                let hex: String = bytes.chars().filter(|c| *c != ' ' && *c != '\t').collect();
+                if !hex.len().is_multiple_of(2) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return self.err(Code::Syntax, "not a byte string");
+                }
+                Ok(Value::Bytes)
+            }
+            Tok::Sym("[") => {
+                self.bump();
+                let mut items = Vec::new();
+                while !self.eat_sym("]") {
+                    items.push(self.value()?);
+                    if !self.eat_sym(",") {
+                        self.sym("]")?;
+                        break;
+                    }
+                }
+                Ok(Value::Array(items))
+            }
+            Tok::Sym("{") => {
+                self.bump();
+                let mut fields = Vec::new();
+                while !self.eat_sym("}") {
+                    let key = match self.bump() {
+                        Tok::Low(k) | Tok::Str(k) => k,
+                        _ => {
+                            self.i -= 1;
+                            return self.fail("a key");
+                        }
+                    };
+                    self.sym(":")?;
+                    fields.push((key, self.value()?));
+                    if !self.eat_sym(",") {
+                        self.sym("}")?;
+                        break;
+                    }
+                }
+                Ok(Value::Record(fields))
+            }
+            Tok::Sym("-") => {
+                self.bump();
+                self.glued("a number")?;
+                self.number().map(|n| Value::Num(format!("-{n}")))
+            }
+            _ => self.number().map(Value::Num),
+        }
+    }
+
+    fn number(&mut self) -> Result<String, Error> {
+        match self.peek().clone() {
+            Tok::Num(n) => {
+                self.bump();
+                Ok(n.to_string())
+            }
+            Tok::OtherNum(n) => {
+                self.bump();
+                Ok(n)
+            }
+            _ => self.fail("a value"),
         }
     }
 

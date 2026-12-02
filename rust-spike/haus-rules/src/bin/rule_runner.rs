@@ -9,6 +9,7 @@
 //! can't be read.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::Path;
 
 use haus_rules::Rules;
@@ -64,9 +65,21 @@ fn run(dir: &Path, n: usize) -> Result<(), String> {
     let read = |name: String| std::fs::read_to_string(dir.join(&name)).map_err(|e| format!("{name}: {e}"));
     (0..n).try_for_each(|k| {
         let k = format!("{k:05}");
-        print!("{}", run_one(&k, &read(format!("{k}.rules"))?, &read(format!("{k}.cases"))?));
+        emit(&run_one(&k, &read(format!("{k}.rules"))?, &read(format!("{k}.cases"))?));
         Ok(())
     })
+}
+
+/// Writes to standard output; a reader that closed it early ends the run quietly.
+fn emit(text: &str) {
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("rule_runner: {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
 }
 
 fn main() {

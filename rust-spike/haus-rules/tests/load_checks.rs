@@ -390,6 +390,56 @@ fn expanded_size_is_bounded() {
 }
 
 #[test]
+fn the_shape_is_parsed_by_the_schema_grammar() {
+    let with = |shape: &str| format!("type T0 = {shape} by \"t\" where T0(s): s is \"a\" ok T0(\"a\") bad T0(\"b\")");
+    for bad in [
+        "closed( < T0 String >",
+        "closed < T0} String >",
+        "close d < T0 String >",
+        "closed < T0 String |>",
+        "closed < T0 (String >",
+        "( closed < T0 String >",
+        "closed < T0 String.. >",
+        "closed < T0 S,tring >",
+    ] {
+        fails(&with(bad), Code::Syntax, "");
+    }
+    loads(&with("closed < T0 String >"));
+    loads(&with("< | T0 String | U { a: Int, b?: Array (Maybe String), ...Base } | @deprecated V >"));
+    loads("type R = closed { a: String, \"b c\" ?: Int, }\ntype A = Map String (Array Int)");
+}
+
+#[test]
+fn examples_are_haus_values() {
+    let ex = |ok: &str| format!("type T = closed < T String > by \"t\" where T(s): s is \"a\" ok {ok} bad T(\"b\")");
+    // Not valid haus: a syntax error.
+    for bad in ["T(\"a\"", "1(\"ba\")", "T(\"aa\")..", "T()", "T\"a\")", "(T(\"a\")"] {
+        fails(&ex(bad), Code::Syntax, "");
+    }
+    // Valid haus of another shape: rule-invalid.
+    for other in ["T(1)", "[1, 2]", "{ a: 1 }", "x\"00ff\"", "1.5", "-2e3", "T(\"a\", \"b\")", "U(\"a\")", "T"] {
+        fails(&ex(other), Code::Invalid, "not a value");
+    }
+}
+
+#[test]
+fn which_error_comes_first() {
+    let deep = format!("pattern e = {}\"a\"{}", "(".repeat(129), ")".repeat(129));
+    // The whole file is parsed first: a syntax error anywhere wins.
+    fails(&format!("{deep}\nfn tag() = 1"), Code::Syntax, "reserved");
+    // Then definitions in source order: an earlier ambiguity before a later nesting error.
+    fails(&format!("pattern p0 = ({{x1: digit}} | \"0\")\n{deep}"), Code::Invalid, "ambiguous");
+    fails(&format!("{deep}\npattern p0 = ({{x1: digit}} | \"0\")"), Code::TooLarge, "128");
+    // Within one definition, the earlier step: a kind error (3) before 19 digits (4).
+    fails(&clause("s is {x: digit*19 in 0..1}, s + 1 == 1"), Code::Invalid, "arithmetic");
+    fails(&clause("s is {x: digit*19 in 0..1}, len(s) == 1"), Code::TooLarge, "18 digits");
+    // Limits apply where a named pattern is defined, used or not.
+    let caps = (0..33).map(|i| format!("{{c{i}: \"a\"}}")).collect::<Vec<_>>().join(" ");
+    fails(&format!("pattern big = {caps}"), Code::TooLarge, "captures");
+    fails("pattern n = {x: digit*19 in 0..1}", Code::TooLarge, "18 digits");
+}
+
+#[test]
 fn all_patterns_unambiguous_even_unused() {
     fails("pattern p = digit* digit*", Code::Invalid, "ambiguous");
 }

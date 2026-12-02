@@ -7,6 +7,9 @@ use crate::{Code, Error};
 pub enum Tok {
     Str(String),
     Num(u64),
+    /// Any other number literal (`1.5`, `1e3`, `0x1F`, `1_000`, one beyond `u64`):
+    /// valid only in an example value.
+    OtherNum(String),
     /// `[a-z_][A-Za-z0-9_]*`: names and the words of the language.
     Low(String),
     /// `[A-Z][A-Za-z0-9_]*`: type names and tags.
@@ -55,12 +58,13 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             i = next;
         } else if c.is_ascii_digit() {
             let start = i;
-            while i < cs.len() && cs[i].is_ascii_digit() {
-                i += 1;
-            }
+            i = number_end(&cs, i);
             let text: String = cs[start..i].iter().collect();
-            let n = text.parse().map_err(|_| err("number too large"))?;
-            out.push(Token { tok: Tok::Num(n), line, spaced });
+            let tok = match text.parse() {
+                Ok(n) => Tok::Num(n),
+                Err(_) => Tok::OtherNum(text),
+            };
+            out.push(Token { tok, line, spaced });
         } else if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
             while i < cs.len() && (cs[i].is_ascii_alphanumeric() || cs[i] == '_') {
@@ -81,6 +85,30 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
     }
     out.push(Token { tok: Tok::Eof, line, spaced });
     Ok(out)
+}
+
+/// The end of a number literal starting at `i`: digits with `_`, `0x`/`0b`
+/// prefixes, a fraction (`.` and a digit, so `1..9` stays a range) and an exponent.
+fn number_end(cs: &[char], mut i: usize) -> usize {
+    let at = |k: usize| cs.get(k).copied().unwrap_or(' ');
+    let run = |mut k: usize, ok: fn(char) -> bool| {
+        while ok(at(k)) || (at(k) == '_' && ok(at(k + 1))) {
+            k += 1;
+        }
+        k
+    };
+    if at(i) == '0' && (at(i + 1) == 'x' || at(i + 1) == 'b') {
+        return run(i + 2, |c| c.is_ascii_hexdigit());
+    }
+    i = run(i, |c| c.is_ascii_digit());
+    if at(i) == '.' && at(i + 1).is_ascii_digit() {
+        i = run(i + 1, |c| c.is_ascii_digit());
+    }
+    let sign = usize::from(matches!(at(i + 1), '+' | '-'));
+    if matches!(at(i), 'e' | 'E') && at(i + 1 + sign).is_ascii_digit() {
+        i = run(i + 1 + sign, |c| c.is_ascii_digit());
+    }
+    i
 }
 
 /// Skips a nested block comment starting at `i`; the index after it.
