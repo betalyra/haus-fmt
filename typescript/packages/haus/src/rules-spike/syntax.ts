@@ -1,8 +1,8 @@
 /**
- * Rule-language spike: the parser. Reads `fn`, `pattern … [where …]` and
- * `type NAME = [closed] < Case Type… | _ > [by "…"] [where Tag(binders):
- * conds…]… [where tag is PATTERN] [ok VALUE]… [bad VALUE]…`. An example's
- * value is kept as its haus text.
+ * Rule-language spike: the parser (draft v3, "Grammar"). Reads `class`,
+ * `fn`, `pattern … [where …]` and `type NAME = [closed] < Case Type… | _ >
+ * [by "…" (where Tag(binders): conds… | where tag is PATTERN)… (ok|bad VALUE)…]`.
+ * An example's value is kept as its haus text.
  */
 
 export class RuleError extends Error {
@@ -11,7 +11,8 @@ export class RuleError extends Error {
   }
 }
 
-export type PatAst =
+/** `group` / `paren`: how many parentheses directly enclose the node, for the nesting limit (draft v3). */
+export type PatAst = (
   | { readonly k: "str"; readonly text: string }
   | { readonly k: "range"; readonly lo: string; readonly hi: string }
   | { readonly k: "ref"; readonly name: string }
@@ -19,8 +20,9 @@ export type PatAst =
   | { readonly k: "opt"; readonly p: PatAst }
   | { readonly k: "rep"; readonly p: PatAst; readonly min: number; readonly max: number | undefined }
   | { readonly k: "cap"; readonly name: string; readonly p: PatAst; readonly range: readonly [Expr, Expr] | undefined }
+) & { readonly group?: number }
 
-export type Expr =
+export type Expr = (
   | { readonly k: "num"; readonly v: bigint }
   | { readonly k: "str"; readonly v: string }
   | { readonly k: "var"; readonly name: string }
@@ -32,6 +34,7 @@ export type Expr =
   | { readonly k: "inr"; readonly a: Expr; readonly lo: Expr; readonly hi: Expr }
   | { readonly k: "ins"; readonly a: Expr; readonly set: readonly Expr[] }
   | { readonly k: "is"; readonly name: string; readonly p: PatAst }
+) & { readonly paren?: number }
 
 export interface Cond { readonly e: Expr; readonly msg: string | undefined; readonly src: string }
 /** What a clause's binder puts in an argument: a name, `_`, or the case of an inner closed variant. */
@@ -47,49 +50,61 @@ export interface Shape {
 /** `where tag is PATTERN [otherwise "…"]`: the tags a `< >` type accepts, without payload. */
 export interface TagClause { readonly p: PatAst; readonly msg: string | undefined }
 export interface Example { readonly ok: boolean; readonly text: string }
+/** An item of a class definition: one character, a range, or a class. */
+export type ClassItem = { readonly k: "char"; readonly s: string } | { readonly k: "range"; readonly lo: string; readonly hi: string } | { readonly k: "ref"; readonly name: string }
 export type Item =
+  | { readonly k: "class"; readonly name: string; readonly items: readonly ClassItem[] }
   | { readonly k: "fn"; readonly name: string; readonly params: readonly string[]; readonly body: Expr }
   | { readonly k: "pattern"; readonly name: string; readonly p: PatAst; readonly conds: readonly Cond[] }
   | {
     readonly k: "type"
     readonly name: string
     readonly shape: Shape
+    /** Present exactly when the type has a rule: `by`, clauses, examples, in that order. */
     readonly by: string | undefined
     readonly clauses: readonly Clause[]
     readonly tag: TagClause | undefined
     readonly examples: readonly Example[]
   }
 
-interface Token { readonly t: "id" | "num" | "str" | "op" | "end"; readonly v: string; readonly at: number }
+/** A token, with where it starts and ends in the source (some tokens may have no blank between them). */
+interface Token { readonly t: "id" | "num" | "str" | "op" | "end"; readonly v: string; readonly at: number; readonly end: number }
 
 const OPS = ["..", "??", "==", "!=", "<=", ">=", "(", ")", "{", "}", "[", "]", "<", ">", ",", ":", "|", "?", "*", "=", "+", "-", "."]
 const ESCAPES: Record<string, string> = { '"': '"', "\\": "\\", n: "\n", r: "\r", t: "\t" }
+/** A haus basic string has no raw control characters (C0, DEL, C1) and no raw bidirectional controls. */
+const RAW_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/
 
 function lex(src: string): Token[] {
   const out: Token[] = []
   const fail = (at: number, what: string): never => {
     throw new RuleError("schema-syntax", `line ${src.slice(0, at).split("\n").length}: ${what}`)
   }
+  const word = (re: RegExp, at: number) => ((re.lastIndex = at), re.exec(src)![0])
   let i = 0
   while (i < src.length) {
     const c = src[i]!
     if (/\s/.test(c)) i++
     else if (src.startsWith("//", i)) while (i < src.length && src[i] !== "\n") i++
     else if (/[A-Za-z_]/.test(c)) {
-      const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i, i + 256))![0]
-      out.push({ t: "id", v: m, at: i })
+      const m = word(/[A-Za-z_][A-Za-z0-9_]*/y, i)
+      out.push({ t: "id", v: m, at: i, end: i + m.length })
       i += m.length
     } else if (/[0-9]/.test(c)) {
-      const m = /^[0-9]+/.exec(src.slice(i, i + 64))![0]
-      out.push({ t: "num", v: m, at: i })
+      const m = word(/[0-9]+/y, i)
+      out.push({ t: "num", v: m, at: i, end: i + m.length })
       i += m.length
     } else if (c === '"') {
       const at = i++
       let v = ""
       while (src[i] !== '"') {
-        if (i >= src.length || src[i] === "\n") fail(at, "unterminated string")
-        if (src[i] !== "\\") v += src[i++]
-        else if (src[i + 1] === "u") {
+        if (i >= src.length) fail(at, "unterminated string")
+        if (src[i] !== "\\") {
+          const ch = String.fromCodePoint(src.codePointAt(i)!)
+          if (RAW_FORBIDDEN.test(ch)) fail(i, "a control character in a string: write it as an escape")
+          v += ch
+          i += ch.length
+        } else if (src[i + 1] === "u") {
           const m = /^\\u\{([0-9A-Fa-f]{1,6})\}/.exec(src.slice(i, i + 10)) ?? fail(i, "bad \\u escape")
           const cp = parseInt(m[1]!, 16)
           if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) fail(i, "\\u escape is not a scalar value")
@@ -101,26 +116,27 @@ function lex(src: string): Token[] {
         }
       }
       i++
-      out.push({ t: "str", v, at })
+      out.push({ t: "str", v, at, end: i })
     } else {
       // Any other character is a token of its own, an error only where the parser meets it (examples are haus text).
       const op = OPS.find((o) => src.startsWith(o, i)) ?? String.fromCodePoint(src.codePointAt(i)!)
-      out.push({ t: "op", v: op, at: i })
+      out.push({ t: "op", v: op, at: i, end: i + op.length })
       i += op.length
     }
   }
-  out.push({ t: "end", v: "", at: src.length })
+  out.push({ t: "end", v: "", at: src.length, end: src.length })
   return out
 }
 
-/** The words of the rule language: they end a pattern and can't name anything. */
+/** The words of the rule language (draft v3): they end a pattern and can't name anything. */
 export const WORDS: ReadonlySet<string> = new Set([
-  "type", "fn", "pattern", "import", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag",
-  "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len", "closed",
+  "type", "fn", "pattern", "class", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag",
+  "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len",
 ])
-const TOP = new Set(["type", "fn", "pattern", "import"])
-const EXAMPLE_END = new Set(["type", "fn", "pattern", "import", "where", "by", "ok", "bad"])
-const MAX_NESTING = 128
+const TOP = new Set(["type", "fn", "pattern", "class"])
+const EXAMPLE_END = new Set(["type", "fn", "pattern", "class", "where", "by", "ok", "bad"])
+/** A guard for the parser's stack only: the nesting limit (128) is a size check, after inlining (compile.ts). */
+const MAX_NESTING = 4096
 
 export function parse(src: string): Item[] {
   const ts = lex(src)
@@ -134,10 +150,13 @@ export function parse(src: string): Item[] {
   }
   const eat = (v: string) => (is(v) ? ts[i++]! : fail(`expected ${v}`))
   const ident = () => (peek().t === "id" ? ts[i++]!.v : fail("expected a name"))
-  /** A name being defined or bound: not a word of the language. */
-  const fresh = () => (isWord() ? fail("a word of the rule language can't be a name") : ident())
+  /** A name being defined or bound: not a word of the language, not `_`. */
+  const fresh = () => (isWord() || is("_") ? fail("a word of the rule language or _ can't be a name") : ident())
   const string = () => (peek().t === "str" ? ts[i++]!.v : fail("expected a string"))
   const nat = () => (peek().t === "num" ? Number(ts[i++]!.v) : fail("expected a number"))
+  /** The next token follows the last one without a blank. */
+  const touching = () => ts[i - 1]!.end === peek().at
+  /** One level of nesting: groups, captures, parentheses, call arguments, `not`, unary `-`, `if` (draft v3, Limits). */
   const nested = <T>(f: () => T): T => {
     if (++depth > MAX_NESTING) throw new RuleError("rule-too-large", `nesting deeper than ${MAX_NESTING}`)
     const v = f()
@@ -152,64 +171,71 @@ export function parse(src: string): Item[] {
   }
 
   // ── patterns ──
-  const pattern = (): PatAst => nested(() => {
+  const pattern = (): PatAst => {
     const items = [pseq()]
     while (is("|")) { i++; items.push(pseq()) }
     return items.length === 1 ? items[0]! : { k: "alt", items }
-  })
+  }
   const startsPrim = () => peek().t === "str" || is("(") || is("{") || (peek().t === "id" && !isWord())
   const pseq = (): PatAst => {
     const items = [prep()]
     while (startsPrim()) items.push(prep())
     return items.length === 1 ? items[0]! : { k: "seq", items }
   }
+  /** `p?`, `p*`, `p*n`, `p*n..m`, `p*n..`: written without blanks. */
   const prep = (): PatAst => {
     const p = pprim()
+    if ((is("?") || is("*")) && !touching()) fail("no blank before ? or *")
     if (is("?")) return i++, { k: "opt", p }
     if (!is("*")) return p
     i++
-    if (peek().t !== "num") return { k: "rep", p, min: 0, max: undefined }
+    if (peek().t !== "num" || !touching()) return { k: "rep", p, min: 0, max: undefined }
     const min = nat()
-    if (!is("..")) return { k: "rep", p, min, max: min }
+    if (!is("..") || !touching()) return { k: "rep", p, min, max: min }
     i++
-    return { k: "rep", p, min, max: peek().t === "num" ? nat() : undefined }
+    return { k: "rep", p, min, max: peek().t === "num" && touching() ? nat() : undefined }
   }
   const pprim = (): PatAst => {
     if (peek().t === "str") {
       const lo = string()
-      if (!is("..")) return { k: "str", text: lo }
+      if (!is("..") || !touching()) return { k: "str", text: lo }
       i++
+      if (peek().t !== "str" || !touching()) fail('a range is written "a".."f", without blanks')
       return { k: "range", lo, hi: string() }
     }
     if (is("(")) {
       i++
-      const p = pattern()
+      const p = nested(pattern)
       eat(")")
-      return p
+      return { ...p, group: (p.group ?? 0) + 1 }
     }
     if (is("{")) {
       i++
-      const name = fresh()
-      eat(":")
-      const p = pattern()
-      const range = is("in") ? (i++, [sum(), (eat(".."), sum())] as const) : undefined
-      eat("}")
-      return { k: "cap", name, p, range }
+      return nested(() => {
+        const name = fresh()
+        eat(":")
+        const p = pattern()
+        const range = is("in") ? (i++, [sum(), (eat(".."), sum())] as const) : undefined
+        eat("}")
+        return { k: "cap", name, p, range }
+      })
     }
     if (!startsPrim()) fail("expected a pattern")
     return { k: "ref", name: ident() }
   }
 
   // ── expressions ──
-  const expr = (): Expr => nested(() => {
+  const expr = (): Expr => {
     if (!is("if")) return disj()
     i++
-    const c = expr()
-    eat("then")
-    const t = expr()
-    eat("else")
-    return { k: "if", c, t, e: expr() }
-  })
+    return nested(() => {
+      const c = expr()
+      eat("then")
+      const t = expr()
+      eat("else")
+      return { k: "if", c, t, e: expr() }
+    })
+  }
   const binary = (ops: readonly string[], next: () => Expr) => (): Expr => {
     let a = next()
     while (ops.some((o) => is(o))) {
@@ -236,14 +262,20 @@ export function parse(src: string): Item[] {
     if (tk.t === "str") return i++, { k: "str", v: tk.v }
     if (is("(")) {
       i++
-      const e = expr()
+      const e = nested(expr)
       eat(")")
-      return e
+      return { ...e, paren: (e.paren ?? 0) + 1 }
     }
     const name = is("has") || is("len") ? ident() : fresh()
-    if (is("(")) return i++, { k: "call", name, args: list(expr, ")") }
-    if (is("??")) return i++, { k: "dflt", name, v: unary() }
-    return { k: "var", name }
+    if (is("(")) {
+      i++
+      return { k: "call", name, args: is(")") ? (i++, []) : nested(() => list(expr, ")")) }
+    }
+    if (!is("??")) return { k: "var", name }
+    i++
+    const negative = is("-") ? (i++, true) : false
+    const v = peek().t === "num" ? { k: "num" as const, v: BigInt(ts[i++]!.v) } : peek().t === "str" && !negative ? { k: "str" as const, v: string() } : fail("?? takes a number or a string")
+    return { k: "dflt", name, v: negative ? { k: "neg", a: v } : v }
   }
   const term = binary(["*", "div", "mod"], unary)
   const sum = binary(["+", "-"], term)
@@ -259,22 +291,23 @@ export function parse(src: string): Item[] {
     const msg = is("otherwise") ? (i++, string()) : undefined
     return { e, msg, src: src.slice(from, to).trim().replace(/\s+/g, " ") }
   }
+  /** Conditions separated by commas, a trailing comma allowed. */
   const conds = (): Cond[] => {
     const cs = [cond()]
     while (is(",")) {
       i++
-      if (peek().t === "end" || TOP.has(peek().v) || is("ok") || is("bad") || is("where")) break
+      if (peek().t === "end" || (peek().t === "id" && (TOP.has(peek().v) || is("ok") || is("bad") || is("where")))) break
       cs.push(cond())
     }
     return cs
   }
-  const binder = (): Binder => nested(() => {
+  const binder = (): Binder => {
     const tag = ident()
     if (!is("(")) return { tag, subs: [] }
     i++
     const sub = (): Sub => (is("_") ? (i++, "_") : peek().t === "id" && is("(", 1) ? binder() : fresh())
     return { tag, subs: list(sub, ")") }
-  })
+  }
   /** `[closed] < Case Type… | _ >`. */
   const shape = (): Shape => {
     const closed = is("closed") ? (i++, true) : false
@@ -303,9 +336,24 @@ export function parse(src: string): Item[] {
     while (peek().t !== "end" && !(peek().t === "id" && EXAMPLE_END.has(peek().v)))
     return { ok, text: src.slice(from, peek().at).trim() }
   }
+  const classItem = (): ClassItem => {
+    if (peek().t !== "str") return { k: "ref", name: ident() }
+    const lo = string()
+    if (!is("..") || !touching()) return { k: "char", s: lo }
+    i++
+    if (peek().t !== "str" || !touching()) fail('a range is written "a".."f", without blanks')
+    return { k: "range", lo, hi: string() }
+  }
 
   const item = (): Item => {
     const kw = ident()
+    if (kw === "class") {
+      const name = fresh()
+      eat("=")
+      const items = [classItem()]
+      while (is("|")) { i++; items.push(classItem()) }
+      return { k: "class", name, items }
+    }
     if (kw === "fn") {
       const name = fresh()
       eat("(")
@@ -319,32 +367,31 @@ export function parse(src: string): Item[] {
       const p = pattern()
       return { k: "pattern", name, p, conds: is("where") ? (i++, conds()) : [] }
     }
-    if (kw !== "type") return fail(`expected fn, pattern or type`)
+    if (kw !== "type") return fail(`expected class, fn, pattern or type`)
     const name = fresh()
     eat("=")
     const sh = shape()
+    if (!is("by")) return { k: "type", name, shape: sh, by: undefined, clauses: [], tag: undefined, examples: [] }
+    i++
+    const by = string()
     const clauses: Clause[] = []
-    const examples: Example[] = []
-    let by: string | undefined
     let tag: TagClause | undefined
-    for (;;) {
-      if (is("by")) {
-        i++
-        by = string()
-      } else if (is("ok") || is("bad")) examples.push(example())
-      else if (is("where") && is("tag", 1)) {
+    while (is("where")) {
+      i++
+      if (is("tag") && is("is", 1)) {
         i += 2
-        eat("is")
         if (tag !== undefined) fail("a second tag clause")
         const p = pattern()
         tag = { p, msg: is("otherwise") ? (i++, string()) : undefined }
-      } else if (is("where")) {
-        i++
+      } else {
         const b = binder()
         eat(":")
         clauses.push({ binder: b, conds: conds() })
-      } else break
+      }
     }
+    if (!is("ok") && !is("bad")) fail("a rule ends with its examples (ok …, bad …)")
+    const examples: Example[] = []
+    while (is("ok") || is("bad")) examples.push(example())
     return { k: "type", name, shape: sh, by, clauses, tag, examples }
   }
   const items: Item[] = []

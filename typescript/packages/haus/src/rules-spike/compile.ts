@@ -1,41 +1,114 @@
 /**
- * Rule-language spike: loading a rules file and checking values with it.
- * `compileRules` runs every load check (scope, kinds, absent captures, sizes,
- * 64-bit intervals, pattern ambiguity, tag patterns, binders, examples);
- * `checkOwn` checks a type's own rule on a value its schema decoded (what
- * the schema engine calls for each type, parts first), `checkValue` the rules
- * of its parts too, and `checkRule` has the signature of today's `checkStdTime`.
+ * Rule-language spike: loading a rules file and checking values with it
+ * (draft v3). `compileRules` runs the load checks of "Compiling" for each
+ * definition in source order, its errors in the order of the steps (scope
+ * and kinds, size, intervals, patterns, examples), unused functions last.
+ * `checkOwn` checks a type's own rule on a value its schema decoded (what the
+ * schema engine calls for each type, parts first), `checkValue` the rules of
+ * its parts too, and `checkRule` has the signature of today's `checkStdTime`.
  */
 import {
-  CLASSES, alt, ambiguity, automaton, boundedMax, cap, chars, declaredMax, lengths, match, onlyDigits, opt, positions, rep, seq, tagOnly, text,
-  type Automaton, type Pat,
+  CLASSES, alt, ambiguity, automaton, boundedMax, cap, charClass, chars, declaredMax, lengths, markers, match, onlyDigits, opt, positions, rep, seq,
+  tagOnly, text, type Automaton, type Pat, type Range,
 } from "./pattern.js"
 import {
-  BIG, BUILTINS, LIMITS, TEXT_MAX, capNumber, capText, checkNames, codePoints, constant, evaluator, floatArgs, inline, invalid, kindOf, maxB, minB,
-  present, sizeForm, tooLarge, type ArgType, type Capture, type Env, type Fn, type Interval, type Scope,
+  BIG, BUILTINS, LIMITS, capNumber, capText, checkNames, codePoints, constant, depthForm, evaluator, floatArgs, inline, invalid, kindOf, present, sizeForm,
+  type ArgType, type Capture, type Env, type Fn, type Scope, type Widest,
 } from "./expr.js"
-import { parse, RuleError, WORDS, type Binder, type Cond, type Expr, type Item, type PatAst, type Shape, type TagClause } from "./syntax.js"
+import {
+  parse, RuleError, WORDS, type Binder, type ClassItem, type Cond, type Expr, type Item, type PatAst, type Shape, type TagClause,
+} from "./syntax.js"
 import { decodeExample } from "./values.js"
 
 export { LIMITS, RuleError }
 
+/** The steps of "Compiling" whose errors wait for the earlier steps of the same definition. */
+const SIZE = 4
+const INTERVALS = 5
+const PATTERNS = 6
+const EXAMPLES = 7
+const LIMIT_NODES = 65_536
+const LIMIT_NESTING = 128
+
 type Step = (env: Env) => string | undefined
-interface NamedPattern { readonly ast: PatAst; readonly conds: readonly Cond[]; readonly plain: Pat | undefined }
+interface NamedPattern {
+  readonly ast: PatAst
+  readonly conds: readonly Cond[]
+  readonly plain: Pat | undefined
+  /** Its body's nodes and nesting, which a reference to it counts (draft v3, Limits). */
+  readonly nodes: number
+  readonly depth: number
+}
 interface Defs {
   readonly fns: Map<string, Fn>
   readonly patterns: Map<string, NamedPattern>
+  readonly classes: Map<string, readonly Range[]>
   readonly types: Map<string, TypeDef>
   /** Functions some rule calls, directly or through another: a function no rule calls is an error. */
   readonly used: Set<string>
   /** Per type, the size of each pattern it matches: positions and capture slots. */
   readonly stats: Map<string, PatternStats[]>
   readonly current: { name: string }
+  /** The current definition's errors of the later steps, the first of each step. */
+  readonly deferred: Map<number, RuleError>
 }
 
 /** A type of the rules file: its shape, and its own rule on a decoded value (undefined when it has none). */
 interface TypeDef { readonly shape: Shape; readonly own: ((value: unknown) => string | undefined) | undefined }
 export interface PatternStats { readonly positions: number; readonly captures: number }
 export interface Rules { readonly types: ReadonlyMap<string, TypeDef>; readonly stats: ReadonlyMap<string, readonly PatternStats[]> }
+
+/** Records an error of a later step; the definition's earliest step wins when it ends. */
+const defer = (defs: Defs, step: number, code: "rule-invalid" | "rule-too-large", msg: string): void => {
+  if (!defs.deferred.has(step)) defs.deferred.set(step, new RuleError(code, msg))
+}
+
+const FIXED = { match: "does not match", range: "a capture is out of its range", cond: "a condition does not hold" }
+
+// ── sizes on the syntax: nodes and nesting ───────────────────
+
+/**
+ * Nodes of a pattern after expanding counts (the 65,536 limit): a literal 1
+ * plus its characters, every range, class, sequence, alternative, option,
+ * star and capture 1, a reference its body. `p*n..m` is m copies and m − n
+ * options, `p*n..` n copies and a star.
+ */
+function astNodes(ast: PatAst, defs: Defs): number {
+  const cap = (n: number) => Math.min(n, LIMIT_NODES + 1)
+  const go = (x: PatAst) => astNodes(x, defs)
+  switch (ast.k) {
+    case "str": return 1 + [...ast.text].length
+    case "range": return 1
+    case "ref": return ast.name in CLASSES || defs.classes.has(ast.name) ? 1 : defs.patterns.get(ast.name)?.nodes ?? 1
+    case "seq": case "alt": return cap(1 + ast.items.reduce((n, x) => n + go(x), 0))
+    case "opt": case "cap": return cap(1 + go(ast.p))
+    case "rep": {
+      const n = go(ast.p)
+      return cap(ast.max === undefined ? (ast.min + 1) * n + 1 : ast.max * n + (ast.max - ast.min))
+    }
+  }
+}
+
+/** Nesting of a pattern: a group or a capture is a level (and a capture's range expressions inside it); a reference its body's. */
+function astDepth(ast: PatAst, defs: Defs): number {
+  const go = (x: PatAst) => astDepth(x, defs)
+  const base = (): number => {
+    switch (ast.k) {
+      case "str": case "range": return 0
+      case "ref": return defs.patterns.get(ast.name)?.depth ?? 0
+      case "seq": case "alt": return Math.max(0, ...ast.items.map(go))
+      case "opt": case "rep": return go(ast.p)
+      case "cap": return 1 + Math.max(go(ast.p), ...(ast.range ?? []).map((e) => exprDepth(e, defs)))
+    }
+  }
+  return (ast.group ?? 0) + base()
+}
+
+const exprDepth = (e: Expr, defs: Defs): number => Math.max(0, depthForm(e, [], defs.fns, (p) => astDepth(p, defs)).c)
+
+const checkNesting = (depth: number, defs: Defs) => {
+  if (depth > LIMIT_NESTING) defer(defs, SIZE, "rule-too-large", `nesting deeper than ${LIMIT_NESTING} after inlining`)
+}
 
 // ── patterns ─────────────────────────────────────────────────
 
@@ -44,12 +117,24 @@ interface Ctx {
   readonly slots: { n: number }
   readonly checks: Step[]
   readonly inRep: boolean
+  /** The `is` condition's message: for a failed range and a named pattern's condition without its own. */
+  readonly isMsg: string | undefined
+  /** Condition nodes of the clause, named patterns' conditions included. */
+  readonly nodes: { n: number }
 }
 interface Resolved { readonly pat: Pat; readonly always: ReadonlySet<string> }
 
-const codePoint = (s: string): number => ([...s].length === 1 ? s.codePointAt(0)! : invalid(`a range's ends are single characters: "${s}"`))
+const codePoint = (s: string): number => ([...s].length === 1 ? s.codePointAt(0)! : invalid(`one character, not "${s}"`))
 const kindOfChar = (c: number) => (c >= 0x30 && c <= 0x39 ? 1 : c >= 0x41 && c <= 0x5a ? 2 : c >= 0x61 && c <= 0x7a ? 3 : c > 0x7f ? 4 : 0)
-const allocate = (ctx: Ctx) => (ctx.slots.n < LIMITS.captures ? ctx.slots.n++ : tooLarge(`more than ${LIMITS.captures} captures in one pattern`))
+const charRange = (lo: string, hi: string): Range => {
+  const [a, b] = [codePoint(lo), codePoint(hi)]
+  if (kindOfChar(a) === 0 || kindOfChar(a) !== kindOfChar(b) || a > b) invalid(`"${lo}".."${hi}" is not a range of one kind`)
+  return [a, b]
+}
+const allocate = (ctx: Ctx, defs: Defs) => {
+  if (ctx.slots.n >= LIMITS.captures) defer(defs, SIZE, "rule-too-large", `more than ${LIMITS.captures} captures in one pattern`)
+  return ctx.slots.n++
+}
 
 /** A pattern's syntax as a `Pat`, with captures given slots and their checks added to `ctx` in post-order. */
 function resolve(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved {
@@ -57,11 +142,7 @@ function resolve(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved {
   const go = (p: PatAst, c: Ctx = ctx) => resolve(p, scope, c, defs)
   switch (ast.k) {
     case "str": return { pat: text(ast.text), always: none }
-    case "range": {
-      const [lo, hi] = [codePoint(ast.lo), codePoint(ast.hi)]
-      if (kindOfChar(lo) === 0 || kindOfChar(lo) !== kindOfChar(hi) || lo > hi) invalid(`"${ast.lo}".."${ast.hi}" is not a range of one kind`)
-      return { pat: chars([lo, hi]), always: none }
-    }
+    case "range": return { pat: chars(charRange(ast.lo, ast.hi)), always: none }
     case "seq": {
       const rs = ast.items.map((p) => go(p))
       return { pat: seq(...rs.map((r) => r.pat)), always: new Set(rs.flatMap((r) => [...r.always])) }
@@ -72,14 +153,14 @@ function resolve(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved {
     }
     case "opt": return { pat: opt(go(ast.p).pat), always: none }
     case "rep": {
-      if ((ast.max ?? ast.min) > LIMITS.count) tooLarge(`a count above ${LIMITS.count}`)
       if (ast.max !== undefined && ast.max < ast.min) invalid(`*${ast.min}..${ast.max} counts down`)
+      if ((ast.max ?? ast.min) > LIMITS.count) defer(defs, SIZE, "rule-too-large", `a count above ${LIMITS.count}`)
       const r = go(ast.p, { ...ctx, inRep: true })
       return { pat: rep(r.pat, ast.min, ast.max), always: ast.min > 0 ? r.always : none }
     }
     case "ref": {
-      const builtin = CLASSES[ast.name]
-      if (builtin !== undefined) return { pat: chars(...builtin), always: none }
+      const cls = CLASSES[ast.name] ?? defs.classes.get(ast.name)
+      if (cls !== undefined) return { pat: charClass(cls), always: none }
       const def = defs.patterns.get(ast.name) ?? invalid(`pattern ${ast.name} is not defined before its use`)
       if (def.plain !== undefined) return { pat: def.plain, always: none }
       if (ctx.inRep) invalid(`pattern ${ast.name} has captures or conditions and stands inside a repetition`)
@@ -90,22 +171,28 @@ function resolve(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved {
       if (scope.has(ast.name)) invalid(`${ast.name} is bound twice`)
       const r = go(ast.p)
       const [min, max] = lengths(r.pat)
-      const int = onlyDigits(r.pat) && min >= 1 && max <= LIMITS.digits
-      const maxLen = Number.isFinite(max) ? max : Number(TEXT_MAX)
-      const width: Interval = [0n, int ? 10n ** BigInt(maxLen) - 1n : 0n]
-      const range = ast.range?.map((x) => constant(x, defs.fns, defs.used))
-      if (range !== undefined && !int) invalid(`${ast.name} has a range and is not an integer capture`)
-      const iv: Interval = range ? [maxB(width[0], range[0]!), minB(width[1], range[1]!)] : width
-      const c: Capture = { slot: allocate(ctx), match: ctx.match, int, maxLen, absent: false, iv }
+      const maxLen = Number.isFinite(max) ? max : Number.MAX_SAFE_INTEGER
+      // An integer capture is written with its range; every other capture is text.
+      const range = ast.range === undefined ? undefined : integerRange(ast.name, r.pat, ast.range, defs)
+      const c: Capture = { slot: allocate(ctx, defs), match: ctx.match, int: range !== undefined, maxLen, absent: false, iv: range ?? [0n, 0n] }
+      if (range !== undefined && min < 1) invalid(`the integer capture ${ast.name} can be empty`)
       scope.set(ast.name, { k: "cap", c })
-      if (range !== undefined) ctx.checks.push(rangeCheck(ast.name, c, range as [bigint, bigint]))
+      if (range !== undefined) ctx.checks.push(rangeCheck(c, range, ctx.isMsg ?? FIXED.range))
       return { pat: cap(c.slot, r.pat), always: new Set([...r.always, ast.name]) }
     }
   }
 }
 
-const rangeCheck = (name: string, c: Capture, [lo, hi]: readonly [bigint, bigint]): Step => {
-  const msg = `${name} is not in ${lo}..${hi}`
+/** `{name: p in a..b}`: p accepts only ASCII digits, at most 18; the ends are constants, not reversed. */
+function integerRange(name: string, p: Pat, [lo, hi]: readonly [Expr, Expr], defs: Defs): readonly [bigint, bigint] {
+  if (!onlyDigits(p)) invalid(`the integer capture ${name} accepts more than digits`)
+  if (lengths(p)[1] > LIMITS.digits) defer(defs, SIZE, "rule-too-large", `the integer capture ${name} has more than ${LIMITS.digits} digits`)
+  const range = [constant(lo, defs.fns, defs.used), constant(hi, defs.fns, defs.used)] as const
+  if (range[0] > range[1]) invalid(`the range of ${name} is empty`)
+  return range
+}
+
+const rangeCheck = (c: Capture, [lo, hi]: readonly [bigint, bigint], msg: string): Step => {
   const [has, num, big, nlo, nhi] = [present(c), capNumber(c), BIG.int(c), Number(lo), Number(hi)]
   const inRange = c.maxLen <= 15
     ? (env: Env) => { const x = num(env); return x >= nlo && x <= nhi }
@@ -115,33 +202,27 @@ const rangeCheck = (name: string, c: Capture, [lo, hi]: readonly [bigint, bigint
 
 /** One use of a named pattern with captures or conditions: its own scope and slots, its conditions checked when it took part. */
 function instance(def: NamedPattern, ctx: Ctx, defs: Defs): Pat {
-  const marker = def.conds.length > 0 ? allocate(ctx) : undefined
+  const marker = def.conds.length > 0 ? allocate(ctx, defs) : undefined
   const scope: Scope = new Map()
   const r = resolve(def.ast, scope, { ...ctx, inRep: false }, defs)
   markAbsent(scope, r.always)
   if (marker === undefined) return r.pat
   const took = (env: Env) => env.caps[ctx.match]![2 * marker] !== -1
-  for (const step of conditions(def.conds, scope, defs, false)) ctx.checks.push((env) => (took(env) ? step(env) : undefined))
+  for (const step of conditions(def.conds, scope, defs, { fallback: ctx.isMsg, nodes: ctx.nodes })) {
+    ctx.checks.push((env) => (took(env) ? step(env) : undefined))
+  }
   const p = cap(marker, r.pat)
-  const bound = lengthBound(def.conds, scope, r.pat)
+  markers.add(p)
+  const bound = def.ast.k === "cap" ? lengthBound(def.conds, def.ast.name) : undefined
   if (bound !== undefined) declaredMax.set(p, bound)
   return p
 }
 
-/** `n` from a condition `len(c) <= n` (or `n >= len(c)`) where the capture `c` spans the whole pattern: length first. */
-function lengthBound(conds: readonly Cond[], scope: Scope, body: Pat): number | undefined {
-  if (body.k !== "cap") return undefined
-  const spans = (e: Expr) => {
-    if (e.k !== "call" || e.name !== "len" || e.args[0]?.k !== "var") return false
-    const v = scope.get(e.args[0].name)
-    return v?.k === "cap" && v.c.slot === body.slot
-  }
-  const bounds = conds.flatMap(({ e }) => {
-    if (e.k !== "bin") return []
-    if (e.op === "<=" && spans(e.a) && e.b.k === "num") return [Number(e.b.v)]
-    if (e.op === ">=" && spans(e.b) && e.a.k === "num") return [Number(e.a.v)]
-    return []
-  })
+/** `n` from a condition `len(c) <= n`, written in exactly this form (length first). */
+const lengthBound = (conds: readonly Cond[], name: string): number | undefined => {
+  const bounds = conds.flatMap(({ e }) =>
+    e.k === "bin" && e.op === "<=" && e.a.k === "call" && e.a.name === "len" && e.a.args[0]?.k === "var" && e.a.args[0].name === name && e.b.k === "num"
+      ? [Number(e.b.v)] : [])
   return bounds.length > 0 ? Math.min(...bounds) : undefined
 }
 
@@ -149,62 +230,95 @@ const markAbsent = (scope: Scope, always: ReadonlySet<string>) => {
   for (const [name, v] of scope) if (v.k === "cap" && !always.has(name)) scope.set(name, { k: "cap", c: { ...v.c, absent: true } })
 }
 
-/** The automaton of a pattern: within the position limits, and unambiguous. */
-function compilePattern(p: Pat, slots: number): Automaton {
+/** The automaton of a pattern, or undefined when a size limit failed (reported as that). Ambiguity is reported after sizes. */
+function compilePattern(p: Pat, slots: number, defs: Defs, nodeCount: number): Automaton | undefined {
+  const before = defs.deferred.has(SIZE)
   const limit = slots > 0 ? LIMITS.positionsWithCaptures : LIMITS.positions
-  if (positions(p) > limit) tooLarge(`a pattern ${slots > 0 ? "with captures or conditions " : ""}of more than ${limit} positions`)
+  if (nodeCount > LIMIT_NODES) defer(defs, SIZE, "rule-too-large", `a pattern of more than ${LIMIT_NODES} nodes`)
+  else if (positions(p) > limit) defer(defs, SIZE, "rule-too-large", `a pattern ${slots > 0 ? "with captures or conditions " : ""}of more than ${limit} positions`)
+  if (defs.deferred.has(SIZE) && !before) return undefined
+  if (slots > LIMITS.captures) return undefined
   const auto = automaton(p, slots)
   const witness = ambiguity(auto)
-  if (witness !== undefined) invalid(`the pattern is ambiguous: ${JSON.stringify(witness)} has two readings`)
+  if (witness !== undefined) defer(defs, PATTERNS, "rule-invalid", `the pattern is ambiguous: ${JSON.stringify(witness)} has two readings`)
   return auto
 }
 
 // ── conditions ───────────────────────────────────────────────
 
-/** The steps of a list of conditions; `x is p` binds the captures of p for the conditions after it. */
-function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, allowIs: boolean, matches = { n: 0 }): Step[] {
-  const total = conds.reduce((n, c) => n + sizeForm(c.e, [], defs.fns).c, 0)
-  if (total > LIMITS.nodes) tooLarge(`conditions of more than ${LIMITS.nodes} nodes after inlining`)
+interface CondOptions {
+  readonly fallback: string | undefined
+  readonly nodes: { n: number }
+  /** The `is` conditions' match slots, and the length bounds a clause's `len(c) <= n` puts on them. */
+  readonly matches?: { n: number }
+  readonly bounds?: ReadonlyMap<string, number>
+}
+
+/** The steps of a list of conditions in source order; `s is p` binds the captures of p for the conditions after it. */
+function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: CondOptions): Step[] {
   return conds.map((cond): Step => {
     const e = cond.e
     if (e.k === "is") {
-      if (!allowIs) invalid("`is` in the conditions of a pattern is not in the spike")
-      return patternStep(e.name, e.p, cond.msg, scope, defs, matches.n++)
+      if (opts.matches === undefined) invalid("`is` stands only in a type's clause, not in a named pattern's where")
+      return patternStep(e, cond.msg, scope, defs, opts.matches!.n++, opts.nodes, opts.bounds?.get(e.p.k === "cap" ? e.p.name : ""))
     }
+    opts.nodes.n += sizeForm(e, [], defs.fns).c
     checkNames(e, (n) => scope.has(n), defs.fns)
+    noAbsentArguments(e, scope, defs.fns)
     const x = inline(e, defs.fns, defs.used)
-    const widest = { v: 0n }
+    const widest: Widest = { v: 0n }
     if (kindOf(x, scope, widest).k !== "bool") invalid(`"${cond.src}" is not a condition`)
-    const f = evaluator(x, scope, widest.v)
-    const msg = cond.msg ?? `${cond.src} does not hold`
+    if (widest.overflow !== undefined) defer(defs, INTERVALS, "rule-invalid", widest.overflow)
+    const f = evaluator(x, scope, widest.overflow === undefined ? widest.v : 2n ** 64n)
+    const msg = cond.msg ?? opts.fallback ?? FIXED.cond
     const floats = floatArgs(x, scope)
     if (floats.length === 0) return (env) => (f(env) ? undefined : msg)
     return (env) => (floats.some((i) => Number.isNaN(env.args[i])) || !f(env) ? msg : undefined)
   })
 }
 
-function patternStep(name: string, ast: PatAst, msg: string | undefined, scope: Scope, defs: Defs, m: number): Step {
-  const v = scope.get(name) ?? invalid(`${name} is not defined here`)
-  if (v.k === "cap" ? v.c.int || v.c.absent : v.t.k !== "text") invalid(`${name} is not a text that is always present`)
-  const subject = v.k === "arg" ? (env: Env) => env.args[v.index] as string : capText(v.c)
-  const ctx: Ctx = { match: m, slots: { n: 0 }, checks: [], inRep: false }
+/** A capture that may be absent can't be passed to a function: only `has` and `??` take it. */
+function noAbsentArguments(e: Expr, scope: Scope, fns: ReadonlyMap<string, Fn>): void {
+  const walk = (x: Expr): void => {
+    if (x.k === "call" && fns.has(x.name)) {
+      for (const a of x.args) {
+        const v = a.k === "var" ? scope.get(a.name) : undefined
+        if (v?.k === "cap" && v.c.absent) invalid(`${(a as { name: string }).name} may be absent and is passed to ${x.name}`)
+      }
+    }
+    for (const c of Object.values(x)) if (typeof c === "object" && c !== null && "k" in c) walk(c as Expr)
+    if (x.k === "call") x.args.forEach(walk)
+    if (x.k === "ins") x.set.forEach(walk)
+  }
+  walk(e)
+}
+
+/** `s is p`, one unit: length first, the match, then the ranges and named patterns' conditions inside it, in post-order. */
+function patternStep(
+  e: Expr & { readonly k: "is" }, msg: string | undefined, scope: Scope, defs: Defs, m: number, condNodes: { n: number }, bound: number | undefined,
+): Step {
+  const v = scope.get(e.name) ?? invalid(`${e.name} is not defined here`)
+  if (v.k !== "arg" || v.t.k !== "text") invalid(`is stands only on a bound String argument, not on ${e.name}`)
+  const index = (v as { index: number }).index
+  const ctx: Ctx = { match: m, slots: { n: 0 }, checks: [], inRep: false, isMsg: msg, nodes: condNodes }
   const local: Scope = new Map()
-  const r = resolve(ast, local, ctx, defs)
+  const r = resolve(e.p, local, ctx, defs)
   markAbsent(local, r.always)
   for (const [n, x] of local) {
     if (scope.has(n)) invalid(`${n} is bound twice`)
     scope.set(n, x)
   }
-  const auto = compilePattern(r.pat, ctx.slots.n)
+  if (bound !== undefined) declaredMax.set(r.pat, bound)
+  const auto = compilePattern(r.pat, ctx.slots.n, defs, astNodes(e.p, defs))
   defs.stats.get(defs.current.name)?.push({ positions: positions(r.pat), captures: ctx.slots.n })
-  const fail = msg ?? `${name} does not have the form`
+  const fail = msg ?? FIXED.match
   const limit = boundedMax(r.pat)
   const tooLong = `longer than ${limit} characters`
   return (env) => {
-    const s = subject(env)
+    const s = env.args[index] as string
     // A code point is one or two UTF-16 units: past twice the limit, no need to count.
     if (s.length > limit && (s.length > 2 * limit || codePoints(s) > limit)) return tooLong
-    const caps = match(auto, s)
+    const caps = match(auto!, s)
     if (caps === undefined) return fail
     env.texts[m] = s
     env.caps[m] = caps
@@ -253,13 +367,22 @@ function bind(b: Binder, args: readonly string[], defs: Defs, path: readonly num
 const at = (value: unknown, path: readonly number[]): unknown =>
   path.reduce((v, i) => (v as { readonly values: readonly unknown[] }).values[i], value)
 
-/** A clause: its binder's arguments read from the decoded value, then its steps. */
+/** A clause: its binder's arguments read from the decoded value, then its conditions in source order. */
 function clause(name: string, shape: Shape, c: { readonly binder: Binder; readonly conds: readonly Cond[] }, defs: Defs): (value: unknown) => string | undefined {
-  const args = shape.cases.get(c.binder.tag) ?? invalid(`${name} has no case ${c.binder.tag}`)
+  const args = shape.cases.get(c.binder.tag)!
   const scope: Scope = new Map()
   const paths: (readonly number[])[] = []
   bind(c.binder, args, defs, [], scope, paths)
-  const steps = conditions(c.conds, scope, defs, true)
+  // `s is {c: …}` with a condition `len(c) <= n` anywhere in the clause: a length bound for that `is`.
+  const bounds = new Map(c.conds.flatMap(({ e }) => {
+    if (e.k !== "is" || e.p.k !== "cap") return []
+    const n = lengthBound(c.conds, e.p.name)
+    return n === undefined ? [] : [[e.p.name, n] as const]
+  }))
+  const nodeCount = { n: 0 }
+  checkNesting(Math.max(0, ...c.conds.map((x) => exprDepth(x.e, defs))), defs)
+  const steps = conditions(c.conds, scope, defs, { fallback: undefined, nodes: nodeCount, matches: { n: 0 }, bounds })
+  if (nodeCount.n > LIMITS.nodes) defer(defs, SIZE, "rule-too-large", `conditions of more than ${LIMITS.nodes} nodes after inlining`)
   const width = steps.length
   return (value) => {
     const env: Env = { args: paths.map((p) => at(value, p)), texts: new Array(width), caps: new Array(width) }
@@ -274,15 +397,16 @@ function clause(name: string, shape: Shape, c: { readonly binder: Binder; readon
 /** `where tag is PATTERN` on `< >`: a bare tag the pattern accepts. */
 function tagRule(name: string, shape: Shape, clause: TagClause, defs: Defs): (value: unknown) => string | undefined {
   if (shape.closed || shape.cases.size > 0) invalid(`${name}: where tag is … stands only on < >`)
-  const ctx: Ctx = { match: 0, slots: { n: 0 }, checks: [], inRep: false }
+  const ctx: Ctx = { match: 0, slots: { n: 0 }, checks: [], inRep: false, isMsg: clause.msg, nodes: { n: 0 } }
   const r = resolve(clause.p, new Map(), ctx, defs)
   if (ctx.slots.n > 0) invalid(`the tag pattern of ${name} has captures or conditions`)
-  const auto = compilePattern(r.pat, 0)
+  checkNesting(astDepth(clause.p, defs), defs)
+  const auto = compilePattern(r.pat, 0, defs, astNodes(clause.p, defs))
   defs.stats.get(name)?.push({ positions: positions(r.pat), captures: 0 })
-  if (!tagOnly(auto)) invalid(`the tag pattern of ${name} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)`)
+  if (auto !== undefined && !tagOnly(auto)) defer(defs, PATTERNS, "rule-invalid", `the tag pattern of ${name} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)`)
   return (value) =>
     typeof value !== "string" ? clause.msg ?? `not a tag of ${name}: a tag without payload`
-    : match(auto, value) === undefined ? clause.msg ?? `${value} is not a tag of ${name}`
+    : match(auto!, value) === undefined ? clause.msg ?? `${value} is not a tag of ${name}`
     : undefined
 }
 
@@ -293,14 +417,17 @@ function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
   for (const t of [...shape.cases.values()].flat()) {
     if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t)) invalid(`${name}: type ${t} is not defined before its use`)
   }
-  const byCase = new Map<string, (value: unknown) => string | undefined>()
+  if (item.by === undefined) return { shape, own: undefined }
+  if (item.clauses.length === 0 && item.tag === undefined) invalid(`${name} has by "…" and no clause`)
+  // Place: every clause names a case of the type, once.
+  const seen = new Set<string>()
   for (const c of item.clauses) {
-    if (byCase.has(c.binder.tag)) invalid(`two clauses for ${name}(${c.binder.tag})`)
-    byCase.set(c.binder.tag, clause(name, shape, c, defs))
+    if (!shape.cases.has(c.binder.tag)) invalid(`${name} has no case ${c.binder.tag}`)
+    if (seen.has(c.binder.tag)) invalid(`two clauses for ${name}(${c.binder.tag})`)
+    seen.add(c.binder.tag)
   }
+  const byCase = new Map(item.clauses.map((c) => [c.binder.tag, clause(name, shape, c, defs)] as const))
   const tag = item.tag === undefined ? undefined : tagRule(name, shape, item.tag, defs)
-  if (tag === undefined && byCase.size === 0) return { shape, own: undefined }
-  if (item.by === undefined) invalid(`${name} has a rule and no by "…"`)
   const own = (value: unknown): string | undefined => {
     if (typeof value === "string" || (value as { _tag?: unknown })._tag === "@unknown") return tag?.(value)
     return byCase.get((value as { _tag: string })._tag)?.(value)
@@ -310,64 +437,92 @@ function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
 
 // ── examples ─────────────────────────────────────────────────
 
-/** Every example decodes by the type's shape; an `ok` passes the rules of the value and its parts, a `bad` fails one. */
-function checkExamples(item: Item & { readonly k: "type" }, rules: Rules): void {
-  const fail = (msg: string): never => {
-    throw new RuleError("rule-example", `${item.name}: ${msg}`)
-  }
+/** Every example has the type's shape, at least one of each kind, at most 64; with `run`, an `ok` passes the rules and a `bad` fails one. */
+function checkExamples(item: Item & { readonly k: "type" }, defs: Defs, run: boolean): void {
+  if (item.by === undefined) return
   const [oks, bads] = [item.examples.filter((x) => x.ok), item.examples.filter((x) => !x.ok)]
-  if (rules.types.get(item.name)!.own === undefined) return void (item.examples.length > 0 && fail("examples for a type without a rule"))
-  if (oks.length === 0 || bads.length === 0) fail("a rule needs at least one ok and one bad example")
-  if (oks.length > 64 || bads.length > 64) tooLarge(`${item.name}: more than 64 examples of a kind`)
-  const shapes = new Map([...rules.types].map(([n, t]) => [n, t.shape]))
+  if (oks.length === 0 || bads.length === 0) return defer(defs, EXAMPLES, "rule-invalid", `${item.name}: a rule needs at least one ok and one bad example`)
+  if (oks.length > 64 || bads.length > 64) return defer(defs, EXAMPLES, "rule-too-large", `${item.name}: more than 64 examples of a kind`)
+  const shapes = new Map([...defs.types].map(([n, t]) => [n, t.shape]))
+  const rules: Rules = { types: defs.types, stats: defs.stats }
   for (const x of item.examples) {
     const d = decodeExample(shapes, item.name, x.text)
-    if ("error" in d) fail(`the example ${x.text} doesn't have the type's shape: ${d.error}`)
-    const why = checkValue(rules, item.name, (d as { value: unknown }).value)
-    if (x.ok && why !== undefined) fail(`ok ${x.text} is rejected: ${why}`)
-    if (!x.ok && why === undefined) fail(`bad ${x.text} is accepted`)
+    if ("error" in d) return defer(defs, EXAMPLES, "rule-invalid", `${item.name}: the example ${x.text} doesn't have the type's shape: ${d.error}`)
+    if (!run) continue
+    const why = checkValue(rules, item.name, d.value)
+    if (x.ok && why !== undefined) throw new RuleError("rule-example", `${item.name}: ok ${x.text} is rejected: ${why}`)
+    if (!x.ok && why === undefined) throw new RuleError("rule-example", `${item.name}: bad ${x.text} is accepted`)
   }
 }
 
 // ── items ────────────────────────────────────────────────────
 
-function define(item: Item, defs: Defs): void {
-  const taken = (n: string) => defs.fns.has(n) || defs.patterns.has(n) || defs.types.has(n) || n in CLASSES || n in BUILTINS || WORDS.has(n)
-  if (taken(item.name)) invalid(`${item.name} is defined twice, built in or a word of the language`)
+function classRanges(item: Item & { readonly k: "class" }, defs: Defs): readonly Range[] {
+  const one = (x: ClassItem): readonly Range[] => {
+    if (x.k === "char") return [[codePoint(x.s), codePoint(x.s)]]
+    if (x.k === "range") return [charRange(x.lo, x.hi)]
+    return CLASSES[x.name] ?? defs.classes.get(x.name) ?? invalid(`class ${x.name} is not defined before its use`)
+  }
+  return item.items.flatMap(one)
+}
+
+function define(item: Item, defs: Defs, runExamples: boolean): void {
+  defs.deferred.clear()
+  // Classes, patterns and functions share one namespace; types have their own.
+  const taken = item.k === "type"
+    ? defs.types.has(item.name)
+    : defs.fns.has(item.name) || defs.patterns.has(item.name) || defs.classes.has(item.name) || item.name in CLASSES || item.name in BUILTINS || WORDS.has(item.name)
+  if (taken) invalid(`${item.name} is defined twice, built in or a word of the language`)
   switch (item.k) {
+    case "class":
+      defs.classes.set(item.name, classRanges(item, defs))
+      break
     case "fn": {
       if (new Set(item.params).size !== item.params.length) invalid(`a parameter of ${item.name} is named twice`)
-      checkNames(item.body, (n) => item.params.includes(n), defs.fns)
-      defs.fns.set(item.name, { params: item.params, body: item.body, size: sizeForm(item.body, item.params, defs.fns) })
-      return
+      checkNames(item.body, (n) => item.params.includes(n), defs.fns, new Set(item.params))
+      const depth = depthForm(item.body, item.params, defs.fns, (p) => astDepth(p, defs))
+      defs.fns.set(item.name, { params: item.params, body: item.body, size: sizeForm(item.body, item.params, defs.fns), depth })
+      break
     }
     case "pattern": {
       // Checked once on its own; a use with captures or conditions resolves it again, with its own slots.
-      const ctx: Ctx = { match: 0, slots: { n: 0 }, checks: [], inRep: false }
-      const named: NamedPattern = { ast: item.p, conds: item.conds, plain: undefined }
+      const nodeCount = { n: 0 }
+      const ctx: Ctx = { match: 0, slots: { n: 0 }, checks: [], inRep: false, isMsg: undefined, nodes: nodeCount }
+      const [nodes, depth] = [astNodes(item.p, defs), astDepth(item.p, defs)]
+      const named: NamedPattern = { ast: item.p, conds: item.conds, plain: undefined, nodes, depth }
+      checkNesting(Math.max(depth, ...item.conds.map((x) => exprDepth(x.e, defs))), defs)
       const p = instance(named, ctx, defs)
-      compilePattern(p, ctx.slots.n)
+      if (nodeCount.n > LIMITS.nodes) defer(defs, SIZE, "rule-too-large", `conditions of more than ${LIMITS.nodes} nodes after inlining`)
+      compilePattern(p, ctx.slots.n, defs, nodes)
       defs.patterns.set(item.name, ctx.slots.n === 0 ? { ...named, plain: p } : named)
-      return
+      break
     }
-    case "type":
-      defs.types.set(item.name, defineType(item, defs))
+    case "type": {
+      const def = defineType(item, defs)
+      defs.types.set(item.name, def)
+      checkExamples(item, defs, runExamples)
+    }
   }
+  const first = [...defs.deferred.entries()].sort(([a], [b]) => a - b)[0]
+  if (first !== undefined) throw first[1]
 }
 
 export type Compiled = { readonly ok: true; readonly rules: Rules } | { readonly ok: false; readonly error: RuleError }
+export interface CompileOptions {
+  /** Run the examples (tools and tests); a runtime compile only checks their shape (draft v3). */
+  readonly runExamples?: boolean
+}
 
-/** Reads a rules file: every load check, the examples, then a checker per type. Never reads a file itself. */
-export function compileRules(source: string): Compiled {
+/** Reads a rules file: every load check, then a checker per type. Never reads a file itself. */
+export function compileRules(source: string, options: CompileOptions = {}): Compiled {
   try {
-    const defs: Defs = { fns: new Map(), patterns: new Map(), types: new Map(), used: new Set(), stats: new Map(), current: { name: "" } }
-    const items = parse(source)
-    for (const item of items) define(item, defs)
+    const defs: Defs = {
+      fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), stats: new Map(), current: { name: "" }, deferred: new Map(),
+    }
+    for (const item of parse(source)) define(item, defs, options.runExamples ?? false)
     const unused = [...defs.fns.keys()].filter((f) => !defs.used.has(f))
     if (unused.length > 0) invalid(`no rule calls the function ${unused.join(", ")}`)
-    const rules: Rules = { types: defs.types, stats: defs.stats }
-    for (const item of items) if (item.k === "type") checkExamples(item, rules)
-    return { ok: true, rules }
+    return { ok: true, rules: { types: defs.types, stats: defs.stats } }
   } catch (e) {
     if (e instanceof RuleError) return { ok: false, error: e }
     throw e

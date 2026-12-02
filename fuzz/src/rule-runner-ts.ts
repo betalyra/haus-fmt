@@ -1,0 +1,70 @@
+/**
+ * The TypeScript prototype's runner for the differential rule fuzz (draft v3,
+ * "Differential rule fuzz: batch format"):
+ *
+ *   node fuzz/src/rule-runner-ts.ts DIR N
+ *
+ * For each k in 0…N−1 (five digits): DIR/k.rules and DIR/k.cases in, then on
+ * standard output `k load ok` or `k load err CODE`, and after `load ok` one
+ * line per case: `k i ok` or `k i no HEX` (the message as hex of its UTF-8).
+ * An internal error is written to standard error and leaves no line for that
+ * k, so the harness reports it as a crash.
+ */
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { checkOwn, compileRules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
+
+const [dir, count] = [process.argv[2], Number(process.argv[3])]
+if (dir === undefined || !Number.isInteger(count)) {
+  console.error("usage: node fuzz/src/rule-runner-ts.ts DIR N")
+  process.exit(2)
+}
+
+const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
+const utf8 = new TextDecoder("utf-8", { fatal: true })
+
+/** A case's string from its hex, or the error the format gives for it. */
+const argument = (h: string): { readonly s: string } | { readonly err: string } => {
+  if (!/^(?:[0-9a-f]{2})*$/.test(h)) return { err: "bad-hex" }
+  try {
+    return { s: utf8.decode(Buffer.from(h, "hex")) }
+  } catch {
+    return { err: "invalid-utf8" }
+  }
+}
+
+/** The verdict lines for one file's cases (blank lines skipped and not counted). */
+function cases(k: string, rules: Parameters<typeof checkOwn>[0], text: string): string[] {
+  return text.split("\n").filter((l) => l.trim() !== "").map((line, i) => {
+    const [type = "", h = ""] = line.split(" ")
+    const a = argument(h)
+    if ("err" in a) return `${k} ${i} err ${a.err}`
+    if (!rules.types.has(type)) return `${k} ${i} no ${hex("not a type of these rules")}`
+    const why = checkOwn(rules, type, { _tag: type, values: [a.s] })
+    return why === undefined ? `${k} ${i} ok` : `${k} ${i} no ${hex(why)}`
+  })
+}
+
+const out: string[] = []
+const flush = () => process.stdout.write(out.splice(0).map((l) => `${l}\n`).join(""))
+for (let n = 0; n < count; n++) {
+  const k = String(n).padStart(5, "0")
+  let source: string
+  let caseText: string
+  try {
+    source = readFileSync(join(dir, `${k}.rules`), "utf8")
+    caseText = readFileSync(join(dir, `${k}.cases`), "utf8")
+  } catch (e) {
+    // A file that can't be read: what was read so far, then failure.
+    flush()
+    console.error(`${k}: ${e instanceof Error ? e.message : String(e)}`)
+    process.exit(1)
+  }
+  try {
+    const compiled = compileRules(source)
+    out.push(...(compiled.ok ? [`${k} load ok`, ...cases(k, compiled.rules, caseText)] : [`${k} load err ${compiled.error.code}`]))
+  } catch (e) {
+    console.error(`${k}: ${e instanceof Error ? e.stack : String(e)}`)
+  }
+}
+flush()

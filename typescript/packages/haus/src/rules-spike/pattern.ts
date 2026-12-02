@@ -28,7 +28,17 @@ export const opt = (p: Pat): Pat => ({ k: "opt", p })
 export const rep = (p: Pat, min: number, max: number | undefined): Pat => ({ k: "rep", p, min, max })
 export const star = (p: Pat): Pat => rep(p, 0, undefined)
 export const cap = (slot: number, p: Pat): Pat => ({ k: "cap", slot, p })
-export const text = (s: string): Pat => seq(...[...s].map((c) => chars([c.codePointAt(0)!, c.codePointAt(0)!])))
+/** The empty literal `""`: a node of its own, counted by `nodes` (draft v3, Limits). */
+export const EPS: Pat = { k: "seq", items: [] }
+export const text = (s: string): Pat => (s === "" ? EPS : seq(...[...s].map((c) => chars([c.codePointAt(0)!, c.codePointAt(0)!]))))
+/** A class: a set of code points, one position; its ranges sorted and merged. */
+export const charClass = (ranges: readonly Range[]): Pat =>
+  chars(...[...ranges].sort((a, b) => a[0] - b[0]).reduce<Range[]>((out, [lo, hi]) => {
+    const last = out[out.length - 1]
+    if (last !== undefined && lo <= last[1] + 1) out[out.length - 1] = [last[0], Math.max(last[1], hi)]
+    else out.push([lo, hi])
+    return out
+  }, []))
 
 const r = (a: string, b: string): Range => [a.codePointAt(0)!, b.codePointAt(0)!]
 export const CLASSES: Readonly<Record<string, readonly Range[]>> = {
@@ -59,7 +69,18 @@ export const positions = memo<number>((p, self) => {
     case "chars": return 1
     case "seq": case "alt": return p.items.reduce((n, q) => n + self(q), 0)
     case "opt": case "cap": return self(p.p)
-    case "rep": return self(p.p) * Math.max(1, p.max ?? p.min + 1)
+    case "rep": return self(p.p) * (p.max ?? p.min + 1)
+  }
+})
+
+/** Nodes after expanding counts, for the 65,536 limit: character positions and empty literals `""`. */
+export const nodes = memo<number>((p, self) => {
+  if (p === EPS) return 1
+  switch (p.k) {
+    case "chars": return 1
+    case "seq": case "alt": return p.items.reduce((n, q) => n + self(q), 0)
+    case "opt": case "cap": return self(p.p)
+    case "rep": return self(p.p) * (p.max ?? p.min + 1)
   }
 })
 
@@ -78,18 +99,24 @@ export const lengths = memo<readonly [number, number]>((p, self) => {
   }
 })
 
-/** Bounds a named pattern's conditions put on its length (`len(c) <= n` for a capture spanning it). */
+/** Bounds from `len(c) <= n` on a capture spanning a named pattern or a clause's `is` (length first). */
 export const declaredMax = new WeakMap<Pat, number>()
+/** The hidden captures that mark where a named pattern with conditions took part: not syntax, so transparent here. */
+export const markers = new WeakSet<Pat>()
 
-/** The longest text that can pass: `lengths`, also bounded by `declaredMax` (length first). */
+/**
+ * The longest text that can pass (draft v3, Checking, step 2): a declared
+ * bound, carried through sequence, alternation, options, bounded counts and
+ * captures; not through `p*` or `p*n..`, where it is the longest text.
+ */
 export const boundedMax = memo<number>((p, self) => {
   const own = declaredMax.get(p) ?? Infinity
   switch (p.k) {
-    case "chars": return 1
+    case "chars": return Math.min(own, 1)
     case "seq": return Math.min(own, p.items.reduce((n, q) => n + self(q), 0))
     case "alt": return Math.min(own, p.items.reduce((n, q) => Math.max(n, self(q)), 0))
     case "opt": case "cap": return Math.min(own, self(p.p))
-    case "rep": return Math.min(own, p.max === undefined ? (self(p.p) === 0 ? 0 : Infinity) : self(p.p) * p.max)
+    case "rep": return Math.min(own, p.max === undefined ? lengths(p)[1] : self(p.p) * p.max)
   }
 })
 

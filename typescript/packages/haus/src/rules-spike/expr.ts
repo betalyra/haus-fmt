@@ -3,7 +3,7 @@
  * inlining), scope, inlining, kinds with 64-bit intervals, and the evaluator
  * (doubles when a condition stays within 2^53, BigInt otherwise).
  */
-import { RuleError, type Expr } from "./syntax.js"
+import { RuleError, type Expr, type PatAst } from "./syntax.js"
 
 export const LIMITS = { positions: 1024, positionsWithCaptures: 256, count: 255, captures: 32, digits: 18, nodes: 4096 } as const
 export type Interval = readonly [bigint, bigint]
@@ -28,7 +28,7 @@ export type Scope = Map<string, Var>
 
 /** What a check reads: the clause's arguments, and for each `is` its text and capture offsets. */
 export interface Env { readonly args: readonly unknown[]; readonly texts: string[]; readonly caps: (readonly number[])[] }
-export interface Fn { readonly params: readonly string[]; readonly body: Expr; readonly size: Form }
+export interface Fn { readonly params: readonly string[]; readonly body: Expr; readonly size: Form; readonly depth: DepthForm }
 
 export const invalid = (msg: string): never => {
   throw new RuleError("rule-invalid", msg)
@@ -49,10 +49,13 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
   const zero: Form = { c: 0, k: params.map(() => 0) }
   const node = (...xs: Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, { ...zero, c: 1 })
   switch (e.k) {
-    case "num": case "str": case "is": return { ...zero, c: 1 }
-    case "var": case "dflt": {
+    // `s is p` is not an expression: its pattern's named conditions are counted where it is resolved.
+    case "is": return zero
+    case "num": case "str": return { ...zero, c: 1 }
+    case "dflt": return node(e.v)
+    case "var": {
       const i = params.indexOf(e.name)
-      return i < 0 ? { ...zero, c: e.k === "dflt" ? 2 : 1 } : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
+      return i < 0 ? { ...zero, c: 1 } : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
     }
     case "call": {
       const fn = fns.get(e.name)
@@ -67,25 +70,77 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
   }
 }
 
+// ── nesting after inlining, without inlining ─────────────────
+
+/**
+ * A nesting depth as a max-plus form in a function's parameters:
+ * `max(c, max_i(w[i] + depth(arg i)))`, -Infinity for none. A level each:
+ * parentheses, call arguments (`len(…)` included, `has(x)` none), `not`,
+ * unary `-`, `if`; inlined calls keep their argument level, so chains count.
+ */
+export interface DepthForm { readonly c: number; readonly w: readonly number[] }
+const NONE = -Infinity
+const dmax = (a: DepthForm, b: DepthForm): DepthForm => ({ c: Math.max(a.c, b.c), w: a.w.map((x, i) => Math.max(x, b.w[i]!)) })
+const shift = (f: DepthForm, k: number): DepthForm => ({ c: f.c + k, w: f.w.map((x) => x + k) })
+
+export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>, patDepth: (p: PatAst) => number): DepthForm {
+  const go = (x: Expr) => depthForm(x, params, fns, patDepth)
+  const leaf = (c: number): DepthForm => ({ c, w: params.map(() => NONE) })
+  const all = (xs: readonly Expr[]) => xs.map(go).reduce(dmax, leaf(0))
+  const base = (): DepthForm => {
+    switch (e.k) {
+      case "num": case "str": case "dflt": return leaf(0)
+      case "var": {
+        const i = params.indexOf(e.name)
+        return i < 0 ? leaf(0) : { c: NONE, w: params.map((_, j) => (j === i ? 0 : NONE)) }
+      }
+      case "call": {
+        if (e.name === "has") return leaf(0)
+        const fn = fns.get(e.name)
+        if (fn === undefined) return shift(all(e.args), 1)
+        return e.args.reduce((acc, a, j) => dmax(acc, shift(go(a), fn.depth.w[j]! + 1)), leaf(fn.depth.c))
+      }
+      case "bin": return all([e.a, e.b])
+      case "inr": return all([e.a, e.lo, e.hi])
+      case "ins": return all([e.a, ...e.set])
+      case "not": case "neg": return shift(go(e.a), 1)
+      case "if": return shift(all([e.c, e.t, e.e]), 1)
+      case "is": return leaf(patDepth(e.p))
+    }
+  }
+  return shift(base(), e.paren ?? 0)
+}
+
 // ── scope and inlining ───────────────────────────────────────
 
 export const BUILTINS: Readonly<Record<string, number>> = { has: 1, len: 1 }
 
-/** Every name used is a parameter (in a function) or bound; every call is to a function defined before. */
-export function checkNames(e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<string, Fn>): void {
-  const go = (x: Expr): void => checkNames(x, known, fns)
+/**
+ * Scope and the syntactic kind rules, on an expression as written (a
+ * function body before any inlining): every name is a parameter or bound,
+ * every call is to a function defined before; `*` has a literal on one side
+ * and `div`, `mod` a positive literal on the right, written there; `has` and
+ * `??` take a capture, never a function's parameter.
+ */
+export function checkNames(e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<string, Fn>, params: ReadonlySet<string> = new Set()): void {
+  const go = (x: Expr): void => checkNames(x, known, fns, params)
   switch (e.k) {
     case "var": case "dflt":
       if (!known(e.name)) invalid(`${e.name} is not defined here`)
-      if (e.k === "dflt") go(e.v)
+      if (e.k === "dflt" && params.has(e.name)) invalid(`?? takes a capture, not the parameter ${e.name}`)
       return
     case "call": {
       const arity = fns.get(e.name)?.params.length ?? BUILTINS[e.name]
       if (arity === undefined) invalid(`function ${e.name} is not defined before its use`)
       if (arity !== e.args.length) invalid(`${e.name} takes ${arity} arguments`)
+      if (e.name === "has" && (e.args[0]!.k !== "var" || params.has(e.args[0]!.name))) invalid("has takes a capture")
       return e.args.forEach(go)
     }
-    case "bin": go(e.a); return go(e.b)
+    case "bin":
+      if (e.op === "*" && literal(e.a) === undefined && literal(e.b) === undefined) invalid("* takes a literal on one side")
+      if ((e.op === "div" || e.op === "mod") && !((literal(e.b) ?? 0n) > 0n)) invalid(`${e.op} takes a positive literal on its right`)
+      go(e.a)
+      return go(e.b)
     case "not": case "neg": return go(e.a)
     case "if": go(e.c); go(e.t); return go(e.e)
     case "inr": go(e.a); go(e.lo); return go(e.hi)
@@ -149,9 +204,12 @@ const literalFor = (num: CmpNum, e: Expr): bigint => {
 }
 
 /** The kind of an inlined expression, with the interval of an integer; checks it fits 64 bits. */
-export function kindOf(e: Expr, scope: Scope, widest: { v: bigint }): Kind {
+/** The widest integer an expression reaches, and the first interval that leaves 64 bits (an error of the interval step, reported after kinds). */
+export interface Widest { v: bigint; overflow?: string }
+
+export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
   const int = (iv: Interval): Kind => {
-    if (iv[0] < I64[0] || iv[1] > I64[1]) invalid(`an intermediate value may leave 64 bits: ${iv[0]}..${iv[1]}`)
+    if ((iv[0] < I64[0] || iv[1] > I64[1]) && widest.overflow === undefined) widest.overflow = `an intermediate value may leave 64 bits: ${iv[0]}..${iv[1]}`
     widest.v = maxB(widest.v, -iv[0], iv[1])
     return { k: "int", iv }
   }
@@ -189,7 +247,8 @@ export function kindOf(e: Expr, scope: Scope, widest: { v: bigint }): Kind {
     }
     case "dflt": {
       const c = capture(e.name)
-      if (c.int && e.v.k === "num") return int([minB(c.iv[0], e.v.v), maxB(c.iv[1], e.v.v)])
+      const d = literal(e.v)
+      if (c.int && d !== undefined) return int([minB(c.iv[0], d), maxB(c.iv[1], d)])
       return !c.int && e.v.k === "str" ? TEXT : invalid(`the default of ${e.name} is of another kind`)
     }
     case "call": {
@@ -245,7 +304,9 @@ const lenMax = (scope: Scope, name: string): bigint => {
 export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): bigint => {
   const x = inline(e, fns, used)
   checkNames(x, () => false, fns)
-  const k = kindOf(x, new Map(), { v: 0n })
+  const widest: Widest = { v: 0n }
+  const k = kindOf(x, new Map(), widest)
+  if (widest.overflow !== undefined) invalid(widest.overflow)
   return k.k === "int" && k.iv[0] === k.iv[1] ? k.iv[0] : invalid("a range's ends are constant integers")
 }
 

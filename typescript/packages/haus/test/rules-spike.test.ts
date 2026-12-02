@@ -63,19 +63,19 @@ describe("rule spike: std/time from spec-spike/time.rules", () => {
     expect(check(type, text)).toBeDefined()
     expect(checkStdTime(type, text)).toBeDefined()
   })
-  it("gives the rules file's messages", () => {
+  it("gives the rules file's messages, or a fixed text (draft v3)", () => {
     expect(check("Date", "2026-02-30")).toContain("the month has no such day")
-    expect(check("Date", "2026-13-01")).toContain("month is not in 1..12")
+    expect(check("Date", "2026-13-01")).toContain("a capture is out of its range")
     expect(check("Instant", "2026-11-09T14:30:00-00:00")).toContain("write Z, not -00:00")
     expect(check("Duration", "P1DT")).toContain("T is followed by a time part")
     expect(check("Duration", "P")).toContain("a duration has at least one part")
-    expect(check("Duration", "P104249991375D")).toContain("days is not in 1..104249991374")
-    expect(check("TimeZone", "Z")).toContain('name != "Z" does not hold')
+    expect(check("Duration", "P104249991375D")).toContain("a capture is out of its range")
+    expect(check("TimeZone", "Z")).toContain("a condition does not hold")
   })
 })
 
-const rejects = (src: string, code: string, text: string | RegExp) => {
-  const r = compileRules(src)
+const rejects = (src: string, code: string, text: string | RegExp, options = {}) => {
+  const r = compileRules(src, options)
   expect(r.ok).toBe(false)
   if (!r.ok) {
     expect(r.error.code).toBe(code)
@@ -83,88 +83,122 @@ const rejects = (src: string, code: string, text: string | RegExp) => {
   }
 }
 const accepts = (src: string) => {
-  const r = compileRules(src)
+  const r = compileRules(src, { runExamples: true })
   if (!r.ok) throw r.error
   return r.rules
 }
 /** A type `T` with one string, the clause `where T(s): …`, and its examples. */
 const T = (where: string, ok = "", bad = "") =>
   `type T = closed < T String > by "test" where T(s): ${where} ok T(${JSON.stringify(ok)}) bad T(${JSON.stringify(bad)})`
+const N18 = "in 0..999999999999999999"
 
-describe("rule spike: load checks", () => {
+describe("rule spike: load checks (draft v3)", () => {
   it("scope: names are defined before their use, so nothing recurses", () => {
     rejects(`pattern a = b\npattern b = "x"`, "rule-invalid", "pattern b is not defined before its use")
     rejects(`pattern a = "x" a`, "rule-invalid", "pattern a is not defined before its use")
     rejects(`fn f(x) = f(x)`, "rule-invalid", "function f is not defined before its use")
     rejects(`fn f(x) = y`, "rule-invalid", "y is not defined here")
     rejects(T("len(t) > 1"), "rule-invalid", "t is not defined here")
+    rejects(`class c = h\nclass h = "x"`, "rule-invalid", "class h is not defined before its use")
   })
-  it("reserved words and unused functions", () => {
-    rejects(`pattern tag = "x"`, "schema-syntax", "a word of the rule language can't be a name")
+  it("reserved words, _, one namespace, unused functions", () => {
+    rejects(`pattern tag = "x"`, "schema-syntax", "a word of the rule language")
     rejects(`fn f(len) = 1`, "schema-syntax", "a word of the rule language")
+    rejects(`class class = "x"`, "schema-syntax", "a word of the rule language")
+    rejects(`pattern _ = "x"`, "schema-syntax", "or _ can't be a name")
     rejects(T("s is {mod: digit}"), "schema-syntax", "a word of the rule language")
     rejects(`pattern digit = "x"`, "rule-invalid", "built in")
+    rejects(`class p = "x"\npattern p = "y"`, "rule-invalid", "defined twice")
     rejects(`fn f(x) = x + 1`, "rule-invalid", "no rule calls the function f")
     rejects(`fn f(x) = x + 1\nfn g(x) = f(x)`, "rule-invalid", "no rule calls the function f, g")
   })
-  it("kinds", () => {
+  it("syntax: no blanks inside *n..m and \"a\"..\"f\", examples last, by before clauses", () => {
+    rejects(`pattern p = digit *3`, "schema-syntax", "no blank before")
+    rejects(`pattern p = "a" .. "f"`, "schema-syntax", "")
+    rejects(`pattern p = "a".. "f"`, "schema-syntax", "without blanks")
+    rejects(`type T = closed < T String > where T(s): s is "x" ok T("x") bad T("y")`, "schema-syntax", "")
+    rejects(`type T = closed < T String > by "t" where T(s): s is "x"`, "schema-syntax", "examples")
+    rejects(`type T = closed < T String > by "t" ok T("x") bad T("y")`, "rule-invalid", "no clause")
+  })
+  it("kinds: integer captures are written with their range", () => {
     rejects(T("s + 1 > 2"), "rule-invalid", "expected an integer")
-    rejects(T("s is {n: digit*3}, n * n > 2"), "rule-invalid", "literal on one side")
-    rejects(T("s is {n: digit*3}, n mod 0 == 1"), "rule-invalid", "positive literal")
-    rejects(T('s is {n: digit*3}, n == "1"'), "rule-invalid", "can't be compared")
+    rejects(T(`s is {n: digit*3 ${N18}}, n * n > 2`), "rule-invalid", "literal on one side")
+    rejects(T(`s is {n: digit*3 ${N18}}, n mod 0 == 1`), "rule-invalid", "positive literal")
+    rejects(T(`s is {n: digit*3 ${N18}}, n == "1"`), "rule-invalid", "can't be compared")
     rejects(`pattern p = "a".."Z"`, "rule-invalid", "not a range of one kind")
-    rejects(T("s is {n: alpha in 1..2}"), "rule-invalid", "not an integer capture")
-    // Integer captures are never empty: `digit*0..3` is text.
-    rejects(T("s is {n: digit*0..3}, n > 1"), "rule-invalid", "can't be compared")
+    rejects(T("s is {n: alpha in 1..2}"), "rule-invalid", "accepts more than digits")
+    rejects(T("s is {n: digit*0..3 in 0..9}"), "rule-invalid", "can be empty")
+    rejects(T("s is {n: digit*19 in 0..9}"), "rule-too-large", "more than 18 digits")
+    rejects(T("s is {n: digit in 5..4}"), "rule-invalid", "empty")
+    // Without a range a capture is text, digits or not.
+    rejects(T("s is {n: digit*3}, n > 1"), "rule-invalid", "can't be compared")
     accepts(T("s is {n: digit*0..3}, len(n) > 1", "12", "1"))
   })
-  it("captures: not inside a repetition, not twice, absent ones only through has and ??", () => {
-    rejects(`pattern p = ({d: digit} "x")*`, "rule-invalid", "capture d stands inside a repetition")
-    rejects(`pattern q = {d: digit} where d > 1\npattern p = q*2`, "rule-invalid", "inside a repetition")
-    rejects(`pattern p = {d: digit} {d: digit}`, "rule-invalid", "d is bound twice")
-    rejects(T('s is ({d: digit} "x")?, d > 1'), "rule-invalid", "d may be absent")
-    rejects(T('s is {a: "x"} | {d: digit}, d > 1'), "rule-invalid", "d may be absent")
-    // No narrowing: `has(d)` doesn't make `d` usable in the rest of the condition.
-    rejects(T('s is ({d: digit} "x")?, not has(d) or d != 4'), "rule-invalid", "d may be absent")
-    const r = accepts(T('s is ({d: digit} "x")?, (d ?? 0) != 3 otherwise "no 3", (d ?? 0) != 4', "", "3x"))
-    expect([checkRule(r, "T", ""), checkRule(r, "T", "3x"), checkRule(r, "T", "4x"), checkRule(r, "T", "5x")])
-      .toEqual([undefined, '"3x" is not a valid T: no 3', '"4x" is not a valid T: (d ?? 0) != 4 does not hold', undefined])
+  it("functions: literals of *, div, mod in the body; has and ?? on captures only; no absent capture as an argument", () => {
+    rejects(`fn f(x, k) = x * k\n${T(`s is {n: digit ${N18}}, f(n, 3) > 1`)}`, "rule-invalid", "literal on one side")
+    rejects(`fn f(x) = has(x)\n${T("s is {n: digit}?, f(n)")}`, "rule-invalid", "has takes a capture")
+    rejects(`fn f(x) = (x ?? 0) > 1\n${T("s is {n: digit in 0..9}?, f(n)")}`, "rule-invalid", "?? takes a capture")
+    rejects(`fn f(x) = len(x) > 1\n${T("s is {n: digit}?, f(n)")}`, "rule-invalid", "may be absent and is passed to f")
+    accepts(`fn f() = 3\nfn g(x) = x > f()\n${T("s is {n: digit in 0..9}?, g(n ?? -1)", "5", "1")}`)
   })
-  it("ambiguity, with a text that has two readings, for every pattern", () => {
+  it("captures: not inside a repetition (*1 included), not twice, absent ones only through has and ??", () => {
+    rejects(`pattern p = ({d: digit} "x")*`, "rule-invalid", "capture d stands inside a repetition")
+    rejects(`pattern p = {d: digit}*1`, "rule-invalid", "capture d stands inside a repetition")
+    rejects(`pattern q = {d: digit in 0..9} where d > 1\npattern p = q*2`, "rule-invalid", "inside a repetition")
+    rejects(`pattern p = {d: digit} {d: digit}`, "rule-invalid", "d is bound twice")
+    rejects(`pattern p = {x: "a"} | {x: "b"}`, "rule-invalid", "x is bound twice")
+    rejects(T('s is ({d: digit in 0..9} "x")?, d > 1'), "rule-invalid", "d may be absent")
+    // No narrowing: `has(d)` doesn't make `d` usable in the rest of the condition.
+    rejects(T('s is ({d: digit in 0..9} "x")?, not has(d) or d != 4'), "rule-invalid", "d may be absent")
+    rejects(T('s is {c: "x"}, c is "x"'), "rule-invalid", "is stands only on a bound String argument")
+    rejects(`pattern p = {c: "x"} where c is "x"`, "rule-invalid", "is` stands only in a type's clause")
+  })
+  it("ambiguity, exactly as v3 defines it, for every pattern", () => {
     rejects(T("s is {a: digit*} digit*"), "rule-invalid", 'ambiguous: "0"')
-    rejects(`pattern p = {a: digit*1..3} digit*0..2`, "rule-invalid", 'ambiguous: "00"')
     rejects(`pattern p = {a: "x"} | "x"`, "rule-invalid", 'ambiguous: "x"')
     rejects(`pattern p = ("a" | "ab") ("c" | "bc")`, "rule-invalid", 'ambiguous: "abc"')
+    rejects(`class hex = digit | "a".."f"\npattern p = hex | digit`, "rule-invalid", 'ambiguous: "0"')
+    for (const p of ['({x: ""} | "")', '({a: ""} | {b: ""}) "x"', '"x" ({a: ""} | {b: ""})', "{c: alpha*}?"]) rejects(`pattern p = ${p}`, "rule-invalid", "ambiguous")
+    for (const p of ['("" | "")', '"a" ("" | "")', '("a"*)*']) accepts(`pattern p = ${p}`)
   })
-  it("64 bits, by intervals", () => {
-    rejects(T("s is {n: digit*18}, n * 10 > 1"), "rule-invalid", "may leave 64 bits")
-    accepts(T("s is {n: digit*18}, n * 9 > 1", "000000000000000001", "000000000000000000"))
-    const big = accepts(T('s is {n: digit*18}, n * 9 div 9 == n otherwise "no"', "999999999999999999", "x"))
+  it("64 bits, by intervals, after kinds", () => {
+    rejects(T(`s is {n: digit*18 ${N18}}, n * 10 > 1`), "rule-invalid", "may leave 64 bits")
+    accepts(T(`s is {n: digit*18 ${N18}}, n * 9 > 1`, "000000000000000001", "000000000000000000"))
+    const big = accepts(T(`s is {n: digit*18 ${N18}}, n * 9 div 9 == n otherwise "no"`, "999999999999999999", "x"))
     expect(checkRule(big, "T", "999999999999999999")).toBeUndefined()
+    // A kind error comes before an interval error, whatever the order in the clause.
+    rejects(T(`s is {n: digit*18 ${N18}}, n * 10 > 1, s > 1`), "rule-invalid", "can't be compared")
   })
-  it("named patterns: their conditions travel with them, their captures stay inside", () => {
-    const r = accepts(`pattern two = {n: digit*2} where n <= 12 otherwise "at most 12"\n${T('s is two "-" two', "12-01", "12-13")}`)
-    expect([checkRule(r, "T", "12-01"), checkRule(r, "T", "12-13")]).toEqual([undefined, '"12-13" is not a valid T: at most 12'])
+  it("named patterns: their conditions travel with them; messages fall back to the is condition's", () => {
+    const r = accepts(`pattern two = {n: digit*2 in 0..99} where n <= 12\n${T('s is two "-" two otherwise "not two numbers"', "12-01", "12-13")}`)
+    expect([checkRule(r, "T", "12-01"), checkRule(r, "T", "12-13"), checkRule(r, "T", "x")])
+      .toEqual([undefined, '"12-13" is not a valid T: not two numbers', '"x" is not a valid T: not two numbers'])
     rejects(`pattern two = {n: digit*2}\n${T("s is two, n > 1")}`, "rule-invalid", "n is not defined here")
   })
-  it("length first: a len condition on a capture spanning the whole text bounds it before matching", () => {
-    const r = accepts(`pattern word = {w: alpha*} where len(w) <= 3\n${T("s is word", "abc", "abcd")}`)
-    expect(checkRule(r, "T", "abcd")).toContain(": longer than 3 characters")
-    expect(checkRule(r, "T", "abc")).toBeUndefined()
+  it("length first: len(c) <= n on a capture spanning the whole text, carried through sequence and alternation", () => {
+    const r = accepts(`pattern word = {w: alpha*} where len(w) <= 3\n${T('s is word ("-" | "+") word', "abc-d", "abcd")}`)
+    expect(checkRule(r, "T", "abcd-abcd")).toContain(": longer than 7 characters")
+    const c = accepts(T("s is {c: alpha*}, len(c) <= 2", "ab", "abc"))
+    expect(checkRule(c, "T", "abc")).toContain(": longer than 2 characters")
   })
-  it("limits", () => {
+  it("limits, and their order: size before intervals before patterns", () => {
     rejects(`pattern p = digit*256`, "rule-too-large", "count above 255")
     rejects(`pattern p = (digit*255) (digit*255) (digit*255) (digit*255) digit*5`, "rule-too-large", "more than 1024 positions")
     accepts(`pattern p = (digit*255) (digit*255) (digit*255) (digit*255) digit*4`)
     rejects(`pattern p = {c: digit*255 "x"} digit`, "rule-too-large", "with captures or conditions of more than 256 positions")
     accepts(`pattern p = {c: digit*255 "x"}`)
+    rejects(`pattern p = ((("" "")*255)*255)*255`, "rule-too-large", "65536 nodes")
     const caps = (n: number) => Array.from({ length: n }, (_, i) => `{c${i}: "x"}`).join(" ")
     accepts(`pattern p = ${caps(32)}`)
     rejects(`pattern p = ${caps(33)}`, "rule-too-large", "more than 32 captures")
-    rejects(`pattern p = ${"(".repeat(130)}"x"${")".repeat(130)}`, "rule-too-large", "nesting")
+    rejects(`pattern q = {a: "x"} where len(a) == 1\npattern p = ${caps(31)} q`, "rule-too-large", "more than 32 captures")
+    rejects(`pattern p = ${"(".repeat(129)}"x"${")".repeat(129)}`, "rule-too-large", "nesting")
+    accepts(`pattern p = ${"(".repeat(128)}"x"${")".repeat(128)}`)
     const doubling = Array.from({ length: 13 }, (_, i) => `fn f${i + 1}(x) = f${i}(x) + f${i}(x)`).join("\n")
     rejects(`fn f0(x) = x\n${doubling}\n${T("f13(len(s)) > 1")}`, "rule-too-large", "4096 nodes")
     accepts(`fn f0(x) = x\n${doubling.split("\n").slice(0, 9).join("\n")}\n${T("f9(len(s) mod 10) > 1", "a", "")}`)
+    // A size error comes before an ambiguity in the same definition.
+    rejects(`pattern p = {a: digit*} digit* digit*256`, "rule-too-large", "count above 255")
   })
 })
 
@@ -175,12 +209,11 @@ describe("rule spike: numbers, binders, tag patterns, examples", () => {
     expect(checkOwn(r, "P", { _tag: "P", values: [-0, 0] })).toBeUndefined()
     expect(checkOwn(r, "P", { _tag: "P", values: [NaN, 1] })).toBe("a > b")
     expect(checkOwn(r, "P", { _tag: "P", values: [-Infinity, Infinity] })).toBeUndefined()
-    // NaN is rejected even where the condition would hold: not (a > b).
     const neg = accepts(`type P = closed < P Float64 > by "t" where P(a): not (a > 90) ok P(1) bad P(91)`)
     expect(checkOwn(neg, "P", { _tag: "P", values: [NaN] })).toBeDefined()
     rejects(`type P = closed < P Float64 > by "t" where P(a): a <= 9007199254740993 ok P(1) bad P(2)`, "rule-invalid", "not exactly a Float64")
-    rejects(`type P = closed < P Float32 Float64 > by "t" where P(a, b): a <= b`, "rule-invalid", "a Float32 compares with a Float64")
-    rejects(`type P = closed < P Float64 > by "t" where P(a): a + 1 > 2`, "rule-invalid", "compared only")
+    rejects(`type P = closed < P Float32 Float64 > by "t" where P(a, b): a <= b ok P(1, 2) bad P(2, 1)`, "rule-invalid", "a Float32 compares with a Float64")
+    rejects(`type P = closed < P Float64 > by "t" where P(a): a + 1 > 2 ok P(1) bad P(2)`, "rule-invalid", "compared only")
     const dec = accepts(`type M = closed < M Decimal > by "t" where M(a): a >= 0 ok M(19.90) bad M(-0.01)`)
     expect(checkOwn(dec, "M", { _tag: "M", values: ["-0"] })).toBeUndefined()
     expect(checkOwn(dec, "M", { _tag: "M", values: ["-1e-6144"] })).toBeDefined()
@@ -192,8 +225,8 @@ describe("rule spike: numbers, binders, tag patterns, examples", () => {
       type B = closed < B L L > by "t" where B(L(s, _), L(n, _)): s <= n ok B(L(0, 9), L(1, 0)) bad B(L(1, 0), L(0, 0))`
     const r = accepts(src)
     expect(checkOwn(r, "B", { _tag: "B", values: [{ _tag: "L", values: [5, 0] }, { _tag: "L", values: [5, 1] }] })).toBeUndefined()
-    rejects(`type L = < L Float64 Float64 >\ntype B = closed < B L > by "t" where B(L(s, _)): s <= 1`, "rule-invalid", "takes apart only a closed variant")
-    rejects(`type B = closed < B Bool > by "t" where B(x): x == 1`, "rule-invalid", "can only be skipped")
+    rejects(`type L = < L Float64 Float64 >\ntype B = closed < B L > by "t" where B(L(s, _)): s <= 1 ok B(L(0, 0)) bad B(L(2, 0))`, "rule-invalid", "takes apart only a closed variant")
+    rejects(`type B = closed < B Bool > by "t" where B(x): x == 1 ok B(True) bad B(False)`, "rule-invalid", "can only be skipped")
   })
   it("tag patterns accept only tags, and only bare ones", () => {
     const r = accepts(`type C = < > by "t" where tag is upper*3 ok EUR bad Eur`)
@@ -202,11 +235,11 @@ describe("rule spike: numbers, binders, tag patterns, examples", () => {
     rejects(`type C = < > by "t" where tag is digit*3 ok EUR bad Eur`, "rule-invalid", "accepts texts that aren't tags")
     rejects(`type C = < > by "t" where tag is upper* ok EUR bad Eur`, "rule-invalid", "aren't tags")
   })
-  it("examples: required, decoded by the shape, checked at every compile", () => {
-    rejects(`type C = < > by "t" where tag is upper*3 ok EUR`, "rule-example", "at least one ok and one bad")
-    rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad EURO ok EURO`, "rule-example", "ok EURO is rejected")
-    rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad USD`, "rule-example", "bad USD is accepted")
-    rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad "EUR"`, "rule-example", "doesn't have the type's shape")
-    rejects(`type C = < > where tag is upper*3 ok EUR bad Eur`, "rule-invalid", 'no by "…"')
+  it("examples: required, shape checked at every compile; run by tools (runExamples)", () => {
+    rejects(`type C = < > by "t" where tag is upper*3 ok EUR`, "rule-invalid", "at least one ok and one bad")
+    rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad "EUR"`, "rule-invalid", "doesn't have the type's shape")
+    expect(compileRules(`type C = < > by "t" where tag is upper*3 ok EUR bad USD`).ok).toBe(true)
+    rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad EURO ok EURO`, "rule-example", "ok EURO is rejected", { runExamples: true })
+    rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad USD`, "rule-example", "bad USD is accepted", { runExamples: true })
   })
 })

@@ -45,7 +45,7 @@ describe("rule spike: pattern engine", () => {
     const ms = performance.now() - t0
     expect(w).toBeUndefined()
     console.log(`Duration: ${positions(duration)} positions, automaton + ambiguity check ${ms.toFixed(2)} ms`)
-    expect(ms).toBeLessThan(50)
+    expect(ms).toBeLessThan(250) // about 3 ms alone; generous for a loaded machine
   })
 
   it("matches Duration with captures", () => {

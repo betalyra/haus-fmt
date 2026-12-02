@@ -11,8 +11,8 @@
 type Isbn13 = closed < Isbn13 String >
   by "ISO 2108, ISBN-13 without hyphens; the check digit makes the weighted sum a multiple of 10"
   where Isbn13(s):
-    s is {prefix: "978" | "979"} {d4: digit} {d5: digit} {d6: digit} {d7: digit} {d8: digit}
-         {d9: digit} {d10: digit} {d11: digit} {d12: digit} {d13: digit},
+    s is {prefix: "978" | "979" in 978..979} {d4: digit in 0..9} {d5: digit in 0..9} {d6: digit in 0..9} {d7: digit in 0..9} {d8: digit in 0..9}
+         {d9: digit in 0..9} {d10: digit in 0..9} {d11: digit in 0..9} {d12: digit in 0..9} {d13: digit in 0..9},
     // Weights 1, 3, 1, 3, …: the prefix contributes 9 + 3·7 + 8 = 38 (978) or 9 + 21 + 9 = 39 (979).
     ((if prefix == 978 then 38 else 39) + d4 * 3 + d5 + d6 * 3 + d7 + d8 * 3 + d9 + d10 * 3 + d11 + d12 * 3 + d13) mod 10 == 0
       otherwise "the check digit doesn't match"
