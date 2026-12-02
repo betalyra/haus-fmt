@@ -1,0 +1,8 @@
+// A pattern with an integer capture and conditions; length first.
+type Code = closed < Code String >
+  by "a letter, a dash and 1-3 digits below 500"
+  where Code(s):
+    s is upper "-" {n: digit*1..3 in 0..999}  otherwise "is",
+    n < 500                                    otherwise "small"
+  ok  Code("A-12")
+  bad Code("a-12")

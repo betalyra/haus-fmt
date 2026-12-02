@@ -3,9 +3,12 @@
  * the Lean model (spec/lean/Haus/Time) and the TypeScript, Rust, Roc,
  * Python, Go, Swift and JVM checkers, reporting where they disagree. See ../README.md.
  *
- *   node fuzz/src/time.ts [--count N] [--seed S] [--out DIR] [--runners lean,go,…] [--lean PATH/haus-ref]
+ *   node fuzz/src/time.ts [--count N] [--seed S] [--out DIR] [--runners lean,go,…] [--lean PATH]
  *
- * `rules-spike` is the rule-language prototype checking spec-spike/time.rules.
+ * `--lean PATH`: the haus-ref binary (default spec/lean/.lake/build/bin/haus-ref), e.g. the
+ * main checkout's from a worktree without a Lean build.
+ * `rules-spike` is the rule-language prototype checking spec-spike/time.rules;
+ * `rules-rust` is the Rust clean room checking rust-spike/time.rules.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -184,6 +187,9 @@ const ALL_RUNNERS: ReadonlyArray<{ readonly name: string; run(file: string, case
   { name: "swift", run: external(join(root, "fuzz/.build/swift-runner"), ["--time"]) },
   { name: "jvm", run: external(join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), ["--time"]) },
   { name: "zig", run: external(join(root, "zig/zig-out/bin/zig-runner"), ["--time"]) },
+  // The clean-room rule-language spike (rust-spike/haus-rules with rust-spike/time.rules):
+  // cargo build --release --manifest-path rust-spike/haus-rules/Cargo.toml
+  { name: "rules-rust", run: external(join(root, "rust-spike/haus-rules/target/release/time-runner")) },
 ]
 const wanted = args.runners?.split(",") ?? ALL_RUNNERS.map((r) => r.name)
 if (wanted[0] !== "lean") throw new Error("--runners must start with lean, the reference")

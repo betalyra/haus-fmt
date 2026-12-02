@@ -1,0 +1,6 @@
+// A syntax error: a blank inside a count.
+type T = closed < T String >
+  by "t"
+  where T(s): s is digit *2  otherwise "is"
+  ok  T("12")
+  bad T("1")
