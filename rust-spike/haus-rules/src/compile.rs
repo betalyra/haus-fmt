@@ -18,10 +18,6 @@ pub const MAX_NODES: u64 = 4096;
 /// Nodes of a pattern after expanding counts and inlining: not in the draft (see the report).
 pub const MAX_EXPANDED: u64 = 1 << 16;
 pub const MAX_EXAMPLES: usize = 64;
-/// Chains of named patterns or of function calls: not in the draft, which bounds
-/// only source nesting; without it a chain of 100,000 one-line definitions
-/// passes every limit and overflows a recursive implementation's stack.
-pub const MAX_DEPTH: u64 = 128;
 /// The string limit of core §7: the bound of `len` for the 64-bit check.
 const MAX_STRING: i128 = 16 * 1024 * 1024;
 
@@ -72,8 +68,8 @@ pub struct FnInfo {
     name: String,
     arity: usize,
     size: Affine,
-    /// The longest chain of calls from this function's body, itself included.
-    depth: u64,
+    /// Its body's nesting after inlining (each call counts one level).
+    nest: u64,
     callees: Vec<usize>,
     used: bool,
     line: Line,
@@ -92,8 +88,6 @@ struct Stats {
     /// The longest text, also counting `len(c) <= n` of a named pattern's whole capture.
     bound: Option<u64>,
     cond_nodes: u64,
-    /// The longest chain of named-pattern references (not in the draft: see MAX_DEPTH).
-    refs: u64,
 }
 
 #[derive(Debug)]
@@ -104,6 +98,8 @@ struct PatInfo {
     stats: Stats,
     own_nodes: u64,
     bound: Option<u64>,
+    /// Its nesting after inlining, for the levels below a reference to it.
+    nest: u64,
 }
 
 /// A check after matching, in post-order: a capture's range, or a named pattern's conditions.
@@ -301,12 +297,11 @@ impl Compiler {
         let mut callees = Vec::new();
         let sc = Scope { args: &[], caps: &[], params: &f.params };
         let body = self.resolve(&f.body, &sc, &mut callees, f.line)?;
-        nesting(f.depth, f.line)?;
+        let nest = self.nest(f.depth, &f.refs);
+        nesting(nest, f.line)?;
         let size = self.affine(&body, f.params.len());
-        let depth = 1 + self.call_depth(&body);
         self.define(&f.name, Def::Fn(self.fns.len()), f.line)?;
-        let info =
-            FnInfo { body, name: f.name, arity: f.params.len(), size, depth, callees, used: false, line: f.line };
+        let info = FnInfo { body, name: f.name, arity: f.params.len(), size, nest, callees, used: false, line: f.line };
         self.fns.push(info);
         Ok(())
     }
@@ -326,9 +321,11 @@ impl Compiler {
         }
         // Size.
         let stats = self.stats(&p.body);
-        nesting(p.depth, p.line)?;
-        self.check_limits(&p.body, &stats, !conds.is_empty(), p.line)?;
-        self.check_call_depth(conds.iter().map(|c| &c.0), p.line)?;
+        let nest = self.nest(p.depth, &p.refs);
+        nesting(nest, p.line)?;
+        // As if used alone (`s is p`): its own marker counts when it has conditions.
+        let alone = Stats { captures: stats.captures.saturating_add(u64::from(!conds.is_empty())), ..stats };
+        self.check_limits(&p.body, &alone, !conds.is_empty(), p.line)?;
         let own_nodes = conds.iter().fold(0u64, |n, (e, _)| n.saturating_add(self.affine(e, 0).c));
         if own_nodes.saturating_add(stats.cond_nodes) > MAX_NODES {
             return too_large(p.line, format!("the conditions of {} have more than {MAX_NODES} nodes", p.name));
@@ -341,7 +338,7 @@ impl Compiler {
         // Patterns.
         self.automaton(&p.body, 0, &mut Vec::new(), p.line)?;
         self.define(&p.name, Def::Pat(self.pats.len()), p.line)?;
-        self.pats.push(PatInfo { body: p.body, caps, conds, stats, own_nodes, bound });
+        self.pats.push(PatInfo { body: p.body, caps, conds, stats, own_nodes, bound, nest });
         Ok(())
     }
 
@@ -398,7 +395,7 @@ impl Compiler {
                 return invalid(c.line, format!("a second clause for {}", c.binder.tag));
             }
             let args = bind(&c.binder, &case.args, c.line)?;
-            let compiled = self.clause(&args, &c.conds, t.depth, c.line)?;
+            let compiled = self.clause(&args, &c.conds, self.nest(t.depth, &t.refs), c.line)?;
             if cases.len() == 1 {
                 clause = Some(compiled);
             }
@@ -408,7 +405,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn clause(&mut self, args: &[(String, usize)], conds: &[Cond], depth: u32, line: Line) -> Result<Clause, Error> {
+    fn clause(&mut self, args: &[(String, usize)], conds: &[Cond], depth: u64, line: Line) -> Result<Clause, Error> {
         // Scope and kinds, in source order: an `is` brings its captures into scope.
         let mut caps: Vec<CapVar> = Vec::new();
         let mut tests = Vec::new();
@@ -448,7 +445,6 @@ impl Compiler {
         if nodes > MAX_NODES {
             return too_large(line, format!("the clause's conditions have more than {MAX_NODES} nodes"));
         }
-        self.check_call_depth(tests.iter().filter_map(|t| t.as_ref().err()), line)?;
         // Intervals.
         for t in &tests {
             if let Err(e) = t {
@@ -764,7 +760,6 @@ impl Compiler {
             max: Some(n),
             bound: Some(n),
             cond_nodes: 0,
-            refs: 0,
         };
         match p {
             Pat::Lit(cs) => leaf(cs.len() as u64, cs.iter().all(char::is_ascii_digit)),
@@ -783,7 +778,6 @@ impl Compiler {
                     max: sum_opt(a.max, b.max),
                     bound: sum_opt(a.bound, b.bound),
                     cond_nodes: a.cond_nodes.saturating_add(b.cond_nodes),
-                    refs: a.refs.max(b.refs),
                 })
                 .unwrap(),
             Pat::Alt(ps) => ps
@@ -799,7 +793,6 @@ impl Compiler {
                     max: a.max.zip(b.max).map(|(x, y)| x.max(y)),
                     bound: a.bound.zip(b.bound).map(|(x, y)| x.max(y)),
                     cond_nodes: a.cond_nodes.saturating_add(b.cond_nodes),
-                    refs: a.refs.max(b.refs),
                 })
                 .unwrap(),
             Pat::Opt(q) => Stats { min: 0, nodes: self.stats(q).nodes.saturating_add(1), ..self.stats(q) },
@@ -837,7 +830,6 @@ impl Compiler {
                         tracked: info.stats.tracked || conds,
                         bound: info.bound,
                         cond_nodes: info.stats.cond_nodes.saturating_add(info.own_nodes),
-                        refs: info.stats.refs + 1,
                         ..info.stats
                     }
                 }
@@ -850,9 +842,6 @@ impl Compiler {
     fn check_limits(&self, p: &Pat, s: &Stats, own_conds: bool, line: Line) -> Result<(), Error> {
         max_count(p, line)?;
         self.integer_digits(p, line)?;
-        if s.refs > MAX_DEPTH {
-            return too_large(line, format!("named patterns nested more than {MAX_DEPTH} deep"));
-        }
         let tracked = s.tracked || own_conds;
         let limit = if tracked { MAX_POSITIONS_TRACKED } else { MAX_POSITIONS };
         if s.positions > limit {
@@ -882,23 +871,18 @@ impl Compiler {
         }
     }
 
-    /// The longest chain of calls in `e`.
-    fn call_depth(&self, e: &RExpr) -> u64 {
-        let d = |e: &RExpr| self.call_depth(e);
-        match e {
-            RExpr::Call(f, args) => args.iter().map(d).max().unwrap_or(0).max(self.fns[*f].depth),
-            RExpr::Len(a) | RExpr::Neg(a) | RExpr::Not(a) | RExpr::InSet(a, _) => d(a),
-            RExpr::Bin(_, a, b) | RExpr::Cmp(_, a, b) | RExpr::And(a, b) | RExpr::Or(a, b) => d(a).max(d(b)),
-            RExpr::InRange(a, b, c) | RExpr::If(a, b, c) => d(a).max(d(b)).max(d(c)),
-            _ => 0,
-        }
-    }
-
-    fn check_call_depth<'a>(&self, es: impl Iterator<Item = &'a RExpr>, line: Line) -> Result<(), Error> {
-        match es.map(|e| self.call_depth(e)).max() {
-            Some(d) if d > MAX_DEPTH => too_large(line, format!("function calls nested more than {MAX_DEPTH} deep")),
-            _ => Ok(()),
-        }
+    /// Nesting after inlining: a reference to a named pattern or a call of a
+    /// function counts one level, and the definition's own nesting below it.
+    fn nest(&self, own: u32, refs: &[(String, u32)]) -> u64 {
+        let inner = refs.iter().filter_map(|(name, at)| {
+            let below = match self.names.get(name)? {
+                Def::Pat(i) => self.pats[*i].nest,
+                Def::Fn(i) => self.fns[*i].nest,
+                Def::Class(_) => return None,
+            };
+            Some(u64::from(*at) + 1 + below)
+        });
+        inner.fold(u64::from(own), u64::max)
     }
 
     // ── intervals ───────────────────────────────────────────────
@@ -1128,8 +1112,8 @@ fn one_char(s: &str, line: Line) -> Result<char, Error> {
 }
 
 /// Nesting of patterns and expressions over 128: an error of step 4.
-fn nesting(depth: u32, line: Line) -> Result<(), Error> {
-    if depth > MAX_NESTING {
+fn nesting(depth: u64, line: Line) -> Result<(), Error> {
+    if depth > u64::from(MAX_NESTING) {
         return too_large(line, format!("nested more than {MAX_NESTING} levels deep"));
     }
     Ok(())

@@ -48,7 +48,7 @@ pub const MAX_NESTING: u32 = 128;
 const PARSER_DEPTH_CAP: u32 = 2000;
 
 pub fn parse(src: &str) -> Result<Vec<Item>, Error> {
-    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0, max_depth: 0 };
+    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0, max_depth: 0, refs: Vec::new() };
     let mut items = Vec::new();
     while p.peek() != &Tok::Eof {
         items.push(p.item()?);
@@ -62,6 +62,8 @@ struct Parser {
     depth: u32,
     /// The deepest nesting in the current definition.
     max_depth: u32,
+    /// The current definition's references to named patterns and functions, with their depth.
+    refs: Vec<(String, u32)>,
 }
 
 impl Parser {
@@ -207,19 +209,34 @@ impl Parser {
     fn item(&mut self) -> Result<Item, Error> {
         let line = self.line();
         self.max_depth = 0;
+        self.refs.clear();
         if self.eat_word("fn") {
             let name = self.name()?;
             self.sym("(")?;
             let params = self.list(")", Self::name)?;
             self.sym("=")?;
             let body = self.expr()?;
-            Ok(Item::Fn(FnDef { name, params, body, line, depth: self.max_depth }))
+            Ok(Item::Fn(FnDef {
+                name,
+                params,
+                body,
+                line,
+                depth: self.max_depth,
+                refs: std::mem::take(&mut self.refs),
+            }))
         } else if self.eat_word("pattern") {
             let name = self.name()?;
             self.sym("=")?;
             let body = self.pattern()?;
             let conds = if self.eat_word("where") { self.conds()? } else { Vec::new() };
-            Ok(Item::Pattern(PatDef { name, body, conds, line, depth: self.max_depth }))
+            Ok(Item::Pattern(PatDef {
+                name,
+                body,
+                conds,
+                line,
+                depth: self.max_depth,
+                refs: std::mem::take(&mut self.refs),
+            }))
         } else if self.eat_word("class") {
             let name = self.name()?;
             self.sym("=")?;
@@ -291,6 +308,7 @@ impl Parser {
             examples: Vec::new(),
             line,
             depth: 0,
+            refs: Vec::new(),
         };
         // rule ::= "by" basic_string clause* example+
         if !self.eat_word("by") {
@@ -316,6 +334,7 @@ impl Parser {
             return self.fail("an `ok` or `bad` example");
         }
         t.depth = self.max_depth;
+        t.refs = std::mem::take(&mut self.refs);
         Ok(t)
     }
 
@@ -590,18 +609,24 @@ impl Parser {
         }
     }
 
+    /// A haus number (spec/grammar.ebnf `number`), not directly followed by
+    /// `[A-Za-z0-9_.]`.
     fn number(&mut self) -> Result<String, Error> {
-        match self.peek().clone() {
-            Tok::Num(n) => {
-                self.bump();
-                Ok(n.to_string())
-            }
-            Tok::OtherNum(n) => {
-                self.bump();
-                Ok(n)
-            }
-            _ => self.fail("a value"),
+        let text = match self.peek().clone() {
+            Tok::Num(n) => n.to_string(),
+            Tok::OtherNum(n) if haus_number(&n) => n,
+            Tok::OtherNum(n) => return self.err(Code::Syntax, &format!("{n} is not a haus number")),
+            _ => return self.fail("a value"),
+        };
+        self.bump();
+        let follows = matches!(
+            self.peek(),
+            Tok::Low(_) | Tok::Up(_) | Tok::Num(_) | Tok::OtherNum(_) | Tok::Sym("..") | Tok::Sym("...")
+        );
+        if follows && !self.spaced() {
+            return self.err(Code::Syntax, &format!("a number is directly followed by {:?}", self.peek()));
         }
+        Ok(text)
     }
 
     // ── patterns ────────────────────────────────────────────────
@@ -667,7 +692,11 @@ impl Parser {
                 self.bump();
                 Ok(Pat::Class(class(&w).unwrap()))
             }
-            Tok::Low(_) => self.name().map(Pat::Ref),
+            Tok::Low(_) => {
+                let n = self.name()?;
+                self.refs.push((n.clone(), self.depth));
+                Ok(Pat::Ref(n))
+            }
             Tok::Sym("(") => {
                 self.bump();
                 let p = self.nested(Self::pattern)?;
@@ -826,6 +855,7 @@ impl Parser {
             Tok::Low(_) => {
                 let n = self.name()?;
                 if self.eat_sym("(") {
+                    self.refs.push((n.clone(), self.depth));
                     let args = self.nested(|p| p.list(")", Self::expr))?;
                     Ok(Expr::Call(n, args))
                 } else if self.eat_sym("??") {
@@ -837,6 +867,38 @@ impl Parser {
             _ => self.fail("an expression"),
         }
     }
+}
+
+/// `decimal | hex | binary` of spec/grammar.ebnf, without the sign.
+fn haus_number(s: &str) -> bool {
+    // Digits of a kind, `_` only between two of them.
+    fn run(s: &str, ok: fn(char) -> bool) -> bool {
+        let cs: Vec<char> = s.chars().collect();
+        !cs.is_empty()
+            && ok(cs[0])
+            && ok(cs[cs.len() - 1])
+            && cs.iter().all(|&c| ok(c) || c == '_')
+            && !s.contains("__")
+    }
+    let digit = |c: char| c.is_ascii_digit();
+    if let Some(h) = s.strip_prefix("0x") {
+        return run(h, |c| c.is_ascii_hexdigit());
+    }
+    if let Some(b) = s.strip_prefix("0b") {
+        return run(b, |c| c == '0' || c == '1');
+    }
+    let (mantissa, exp) = match s.find(['e', 'E']) {
+        Some(k) => (&s[..k], Some(&s[k + 1..])),
+        None => (s, None),
+    };
+    let (int, frac) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (mantissa, None),
+    };
+    let int_ok = int == "0" || (run(int, digit) && !int.starts_with('0'));
+    let frac_ok = frac.is_none_or(|f| run(f, digit));
+    let exp_ok = exp.is_none_or(|e| run(e.strip_prefix(['+', '-']).unwrap_or(e), digit));
+    int_ok && frac_ok && exp_ok
 }
 
 fn class(w: &str) -> Option<ClassName> {

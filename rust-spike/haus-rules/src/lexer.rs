@@ -60,9 +60,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             let start = i;
             i = number_end(&cs, i);
             let text: String = cs[start..i].iter().collect();
+            // A leading zero (`007`) keeps its text, so a value can refuse it.
             let tok = match text.parse() {
-                Ok(n) => Tok::Num(n),
-                Err(_) => Tok::OtherNum(text),
+                Ok(n) if !(text.len() > 1 && text.starts_with('0')) => Tok::Num(n),
+                _ => Tok::OtherNum(text),
             };
             out.push(Token { tok, line, spaced });
         } else if c.is_ascii_alphabetic() || c == '_' {
