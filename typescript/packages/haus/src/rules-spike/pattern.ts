@@ -1,0 +1,352 @@
+/**
+ * Rule-language spike: the pattern engine (plans/haus-rule-language-design-draft.md,
+ * "Patterns", "Meaning", "Compiling", "Checking a value").
+ *
+ * A pattern is a regular expression over code points with captures. It is
+ * compiled to a Glushkov position automaton whose edges carry capture tags,
+ * checked for ambiguity (two different paths for one text), and matched in
+ * one pass with a set of live positions, each with its capture offsets.
+ */
+
+/** A set of code points: sorted, disjoint, inclusive ranges. */
+export type Range = readonly [number, number]
+
+export type Pat =
+  | { readonly k: "chars"; readonly ranges: readonly Range[] }
+  | { readonly k: "seq"; readonly items: readonly Pat[] } // the empty sequence is ε
+  | { readonly k: "alt"; readonly items: readonly Pat[] }
+  | { readonly k: "opt"; readonly p: Pat }
+  | { readonly k: "rep"; readonly p: Pat; readonly min: number; readonly max: number | undefined }
+  | { readonly k: "cap"; readonly slot: number; readonly p: Pat }
+
+// ── building ─────────────────────────────────────────────────
+
+export const chars = (...ranges: Range[]): Pat => ({ k: "chars", ranges })
+export const seq = (...items: Pat[]): Pat => (items.length === 1 ? items[0]! : { k: "seq", items })
+export const alt = (...items: Pat[]): Pat => (items.length === 1 ? items[0]! : { k: "alt", items })
+export const opt = (p: Pat): Pat => ({ k: "opt", p })
+export const rep = (p: Pat, min: number, max: number | undefined): Pat => ({ k: "rep", p, min, max })
+export const star = (p: Pat): Pat => rep(p, 0, undefined)
+export const cap = (slot: number, p: Pat): Pat => ({ k: "cap", slot, p })
+export const text = (s: string): Pat => seq(...[...s].map((c) => chars([c.codePointAt(0)!, c.codePointAt(0)!])))
+
+const r = (a: string, b: string): Range => [a.codePointAt(0)!, b.codePointAt(0)!]
+export const CLASSES: Readonly<Record<string, readonly Range[]>> = {
+  digit: [r("0", "9")],
+  upper: [r("A", "Z")],
+  lower: [r("a", "z")],
+  alpha: [r("A", "Z"), r("a", "z")],
+  alnum: [r("0", "9"), r("A", "Z"), r("a", "z")],
+}
+
+// ── measures, computed without expanding (memoised: patterns are DAGs) ──
+
+const memo = <T>(f: (p: Pat, self: (p: Pat) => T) => T): ((p: Pat) => T) => {
+  const cache = new WeakMap<Pat, T>()
+  const self = (p: Pat): T => {
+    const hit = cache.get(p)
+    if (hit !== undefined) return hit
+    const v = f(p, self)
+    cache.set(p, v)
+    return v
+  }
+  return self
+}
+
+/** Positions after expanding counts: the size of the automaton. */
+export const positions = memo<number>((p, self) => {
+  switch (p.k) {
+    case "chars": return 1
+    case "seq": case "alt": return p.items.reduce((n, q) => n + self(q), 0)
+    case "opt": case "cap": return self(p.p)
+    case "rep": return self(p.p) * Math.max(1, p.max ?? p.min + 1)
+  }
+})
+
+/** Shortest and longest text (Infinity when unbounded). */
+export const lengths = memo<readonly [number, number]>((p, self) => {
+  switch (p.k) {
+    case "chars": return [1, 1]
+    case "seq": return p.items.map(self).reduce(([a, b], [c, d]) => [a + c, b + d], [0, 0])
+    case "alt": return p.items.map(self).reduce(([a, b], [c, d]) => [Math.min(a, c), Math.max(b, d)], [Infinity, 0])
+    case "opt": return [0, self(p.p)[1]]
+    case "cap": return self(p.p)
+    case "rep": {
+      const [a, b] = self(p.p)
+      return [a * p.min, p.max === undefined ? (b === 0 ? 0 : Infinity) : b * p.max]
+    }
+  }
+})
+
+/** Whether every text of the pattern is ASCII digits. */
+export const onlyDigits = memo<boolean>((p, self) => {
+  switch (p.k) {
+    case "chars": return p.ranges.every(([a, b]) => a >= 0x30 && b <= 0x39)
+    case "seq": case "alt": return p.items.every(self)
+    case "opt": case "cap": case "rep": return self(p.p)
+  }
+})
+
+// ── the position automaton ──────────────────────────────────
+
+/** Capture tags: index `2·slot` opens, `2·slot + 1` closes, at the current offset. */
+type Tags = readonly number[]
+interface Entry { readonly pos: number; readonly tags: Tags }
+interface Frag { readonly first: readonly Entry[]; readonly last: readonly Entry[]; readonly empty: readonly Tags[] }
+export interface Edge { readonly to: number; readonly tags: Tags }
+
+export interface Automaton {
+  /** States: 0 is the start, 1… are positions. `classes[q]` is what position q reads. */
+  readonly classes: readonly (readonly Range[])[]
+  readonly edges: readonly (readonly Edge[])[]
+  /** Tags to run when the text ends in that state; empty if it can't end there. */
+  readonly final: readonly (readonly Tags[])[]
+  /** Atom boundaries: atom i is [bounds[i], bounds[i+1]). */
+  readonly bounds: readonly number[]
+  /** `step[state][atom]`: the edges taken on a code point of that atom. */
+  readonly step: readonly (readonly (readonly Edge[] | undefined)[])[]
+  /** The atom of each ASCII code point, -1 for none. */
+  readonly ascii: Int16Array
+  readonly width: number
+  readonly maxLength: number
+  /** Scratch space of `match`, reused between calls. */
+  readonly scratch: Scratch
+}
+/** Capture offsets: `[2·slot]` where a capture starts, `[2·slot + 1]` where it ends, -1 if it took no part. */
+export type Caps = number[]
+/** Capture vectors are shared between live states and copied only when an edge's tags change one. */
+interface Scratch { cur: Int32Array; next: Int32Array; curCaps: Caps[]; nextCaps: Caps[]; readonly mark: Int32Array; readonly none: Caps; stamp: number }
+const scratchFor = (n: number, w: number): Scratch => ({
+  cur: new Int32Array(n), next: new Int32Array(n), curCaps: new Array(n), nextCaps: new Array(n), mark: new Int32Array(n), none: new Array<number>(w).fill(-1), stamp: 0,
+})
+
+const keyOf = (pos: number, tags: Tags) => `${pos}|${tags.join(",")}`
+
+/**
+ * Entries without duplicates, at most two readings per position: two are
+ * enough to show ambiguity, and the bound keeps hostile patterns from
+ * multiplying readings.
+ */
+const union = (...lists: (readonly Entry[])[]): Entry[] => {
+  const per = new Map<number, Tags[]>()
+  const out: Entry[] = []
+  for (const list of lists) for (const e of list) {
+    const seen = per.get(e.pos)
+    if (seen === undefined) per.set(e.pos, [e.tags])
+    else if (seen.length >= 2 || seen.some((t) => sameTags(t, e.tags))) continue
+    else seen.push(e.tags)
+    out.push(e)
+  }
+  return out
+}
+const sameTags = (a: Tags, b: Tags) => a.length === b.length && a.every((t, i) => t === b[i])
+const unionTags = (...lists: (readonly Tags[])[]): Tags[] => {
+  const seen = new Map<string, Tags>()
+  for (const t of lists.flat()) if (seen.size < 2) seen.set(t.join(","), t)
+  return [...seen.values()]
+}
+const before = (tags: Tags, es: readonly Entry[]) => es.map((e) => ({ pos: e.pos, tags: [...tags, ...e.tags] }))
+const after = (es: readonly Entry[], tags: Tags) => es.map((e) => ({ pos: e.pos, tags: [...e.tags, ...tags] }))
+
+/** `p*n..m` as n copies and m − n nested options; `p*n..` as n copies and a star. */
+const expand = (p: Pat & { k: "rep" }): Pat => {
+  const copies = Array.from({ length: p.min }, () => p.p)
+  if (p.max === undefined) return seq(...copies, { k: "rep", p: p.p, min: 0, max: undefined })
+  const nest = (k: number): Pat => (k === 0 ? seq() : opt(seq(p.p, nest(k - 1))))
+  return seq(...copies, nest(p.max - p.min))
+}
+
+export function automaton(pattern: Pat, slots: number): Automaton {
+  const classes: (readonly Range[])[] = [[]]
+  const edges: Edge[][] = [[]]
+  const edgeKeys: Set<string | number>[] = [new Set()]
+  const link = (from: readonly Entry[], to: readonly Entry[]) => {
+    for (const a of from) for (const b of to) {
+      const tags = a.tags.length + b.tags.length === 0 ? a.tags : [...a.tags, ...b.tags]
+      const key = tags.length === 0 ? b.pos : keyOf(b.pos, tags)
+      if (edgeKeys[a.pos]!.has(key)) continue
+      edgeKeys[a.pos]!.add(key)
+      edges[a.pos]!.push({ to: b.pos, tags })
+    }
+  }
+  const build = (p: Pat): Frag => {
+    switch (p.k) {
+      case "chars": {
+        const pos = classes.push(p.ranges) - 1
+        edges.push([])
+        edgeKeys.push(new Set())
+        const e = [{ pos, tags: [] }]
+        return { first: e, last: e, empty: [] }
+      }
+      case "seq": return p.items.map(build).reduce((a, b) => {
+        link(a.last, b.first)
+        return {
+          first: union(a.first, ...a.empty.map((t) => before(t, b.first))),
+          last: union(b.last, ...b.empty.map((t) => after(a.last, t))),
+          empty: unionTags(a.empty.flatMap((s) => b.empty.map((t) => [...s, ...t]))),
+        }
+      }, { first: [], last: [], empty: [[]] } as Frag)
+      case "alt": {
+        const fs = p.items.map(build)
+        return { first: union(...fs.map((f) => f.first)), last: union(...fs.map((f) => f.last)), empty: unionTags(...fs.map((f) => f.empty)) }
+      }
+      case "opt": {
+        const f = build(p.p)
+        return { first: f.first, last: f.last, empty: unionTags(f.empty, [[]]) }
+      }
+      case "cap": {
+        const f = build(p.p)
+        const [open, close] = [2 * p.slot, 2 * p.slot + 1]
+        return { first: before([open], f.first), last: after(f.last, [close]), empty: f.empty.map((t) => [open, ...t, close]) }
+      }
+      case "rep": {
+        if (p.min !== 0 || p.max !== undefined) return build(expand(p))
+        const f = build(p.p)
+        link(f.last, f.first)
+        return { first: f.first, last: f.last, empty: [[]] }
+      }
+    }
+  }
+  const top = build(pattern)
+  link([{ pos: 0, tags: [] }], top.first)
+  const final: Tags[][] = classes.map(() => [])
+  for (const e of top.last) final[e.pos]!.push(e.tags)
+  final[0] = [...top.empty]
+  const bounds = [...new Set(classes.flat().flatMap(([a, b]) => [a, b + 1]))].sort((a, b) => a - b)
+  const atomsOf = (rs: readonly Range[]) =>
+    rs.flatMap(([a, b]) => bounds.flatMap((lo, i) => (lo >= a && lo <= b && i < bounds.length - 1 ? [i] : [])))
+  const atomSets = classes.map(atomsOf)
+  const step = edges.map((es) => {
+    const row: Edge[][] = []
+    for (const e of es) for (const a of atomSets[e.to]!) (row[a] ??= []).push(e)
+    return row
+  })
+  const ascii = Int16Array.from({ length: 128 }, (_, c) => atomOf(bounds, c))
+  const width = 2 * slots
+  return { classes, edges, final, bounds, step, ascii, width, maxLength: lengths(pattern)[1], scratch: scratchFor(classes.length, width) }
+}
+
+/** The atom of a code point, or -1 if no class has it. */
+const atomOf = (bounds: readonly number[], c: number): number => {
+  let lo = 0
+  let hi = bounds.length - 1
+  if (c < bounds[0]! || c >= bounds[hi]!) return -1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1
+    if (c >= bounds[mid]!) lo = mid
+    else hi = mid
+  }
+  return lo
+}
+
+// ── ambiguity ────────────────────────────────────────────────
+
+/**
+ * A text with two different paths through the automaton, or undefined if
+ * there is none. Searches pairs of states reached by one text: `same` while
+ * both paths are one, then `diverged` pairs; a diverged pair where both
+ * states can end, or one state with two ways to end, is a witness.
+ */
+export function ambiguity(a: Automaton): string | undefined {
+  const n = a.classes.length
+  const atoms = a.bounds.length - 1
+  // Pair keys: same(p) = p, diverged(p, q) = n + p·n + q with p ≤ q.
+  const parent = new Int32Array(n + n * n).fill(-2)
+  const via = new Int32Array(n + n * n)
+  const queue: number[] = [0]
+  parent[0] = -1
+  const push = (key: number, from: number, atom: number) => {
+    if (parent[key] !== -2) return
+    parent[key] = from
+    via[key] = atom
+    queue.push(key)
+  }
+  const witness = (key: number) => {
+    const cs: number[] = []
+    for (let k = key; parent[k]! >= 0; k = parent[k]!) cs.push(a.bounds[via[k]!]!)
+    return String.fromCodePoint(...cs.reverse())
+  }
+  const diverged = (p: number, q: number) => (p <= q ? n + p * n + q : n + q * n + p)
+  for (let i = 0; i < queue.length; i++) {
+    const key = queue[i]!
+    if (key < n) {
+      if (a.final[key]!.length > 1) return witness(key)
+      const row = a.step[key]!
+      for (let t = 0; t < atoms; t++) {
+        const es = row[t]
+        if (es === undefined) continue
+        for (let x = 0; x < es.length; x++) {
+          push(es[x]!.to, key, t)
+          for (let y = x + 1; y < es.length; y++) push(diverged(es[x]!.to, es[y]!.to), key, t)
+        }
+      }
+    } else {
+      const p = Math.floor((key - n) / n)
+      const q = (key - n) % n
+      if (a.final[p]!.length > 0 && a.final[q]!.length > 0) return witness(key)
+      const rp = a.step[p]!
+      const rq = a.step[q]!
+      for (let t = 0; t < atoms; t++) {
+        const ep = rp[t]
+        const eq = rq[t]
+        if (ep === undefined || eq === undefined) continue
+        for (const x of ep) for (const y of eq) push(diverged(x.to, y.to), key, t)
+      }
+    }
+  }
+  return undefined
+}
+
+// ── matching ─────────────────────────────────────────────────
+
+/**
+ * Matches `s` in one pass: the capture offsets (UTF-16 indices, -1 when a
+ * capture took no part) of the match, or undefined. Where two paths meet in
+ * one position the first is kept, which in an unambiguous pattern is the only
+ * one that can still reach the end.
+ */
+export function match(a: Automaton, s: string): Caps | undefined {
+  if (s.length > 2 * a.maxLength) return undefined // more UTF-16 units than twice the code points
+  const sc = a.scratch
+  let { cur, next, curCaps, nextCaps } = sc
+  const mark = sc.mark
+  cur[0] = 0
+  curCaps[0] = sc.none
+  let live = 1
+  let points = 0
+  for (let i = 0; i < s.length; ) {
+    const c = s.codePointAt(i)!
+    const atom = c < 128 ? a.ascii[c]! : atomOf(a.bounds, c)
+    if (atom < 0 || ++points > a.maxLength) return undefined
+    if (sc.stamp > 2 ** 30) [sc.stamp] = [0, mark.fill(0)]
+    const stamp = ++sc.stamp
+    let count = 0
+    for (let k = 0; k < live; k++) {
+      const p = cur[k]!
+      const es = a.step[p]![atom]
+      if (es === undefined) continue
+      for (const e of es) {
+        const q = e.to
+        if (mark[q] === stamp) continue
+        mark[q] = stamp
+        next[count++] = q
+        nextCaps[q] = e.tags.length === 0 ? curCaps[p]! : tagged(curCaps[p]!, e.tags, i)
+      }
+    }
+    if (count === 0) return undefined
+    ;[cur, next, curCaps, nextCaps, live] = [next, cur, nextCaps, curCaps, count]
+    i += c > 0xffff ? 2 : 1
+  }
+  for (let k = 0; k < live; k++) {
+    const p = cur[k]!
+    const tags = a.final[p]![0]
+    if (tags !== undefined) return tagged(curCaps[p]!, tags, s.length)
+  }
+  return undefined
+}
+
+const tagged = (caps: Caps, tags: Tags, at: number): Caps => {
+  const out = caps.slice()
+  for (const t of tags) out[t] = at
+  return out
+}

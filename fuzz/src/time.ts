@@ -3,12 +3,15 @@
  * the Lean model (spec/lean/Haus/Time) and the TypeScript, Rust, Roc,
  * Python, Go, Swift and JVM checkers, reporting where they disagree. See ../README.md.
  *
- *   node fuzz/src/time.ts [--count N] [--seed S] [--out DIR] [--runners lean,go,…]
+ *   node fuzz/src/time.ts [--count N] [--seed S] [--out DIR] [--runners lean,go,…] [--lean PATH/haus-ref]
+ *
+ * `rules-spike` is the rule-language prototype checking spec-spike/time.rules.
  */
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { checkStdTime, STD_TIME_TYPES, type StdTimeType } from "../../typescript/packages/haus/dist/index.js"
+import { checkRule, compileRules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
 import { Rng } from "./generate.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 
@@ -18,6 +21,7 @@ const { values: args } = parseArgs({
     seed: { type: "string", default: String(Date.now() % 1_000_000) },
     out: { type: "string", default: "fuzz/.out/time" },
     runners: { type: "string" }, // a subset, lean first; default: all
+    lean: { type: "string" }, // the haus-ref binary, if not this checkout's
   },
 })
 const count = Number(args.count)
@@ -162,9 +166,17 @@ function external(program: string, args: readonly string[] = []): (file: string,
   }
 }
 
+/** The rule-language spike: spec-spike/time.rules through one interpreter (plans/haus-rule-language-design-draft.md). */
+function rulesSpike(): (file: string, cases: readonly Case[]) => Outcome[] {
+  const compiled = compileRules(readFileSync(join(root, "spec-spike/time.rules"), "utf8"))
+  if (!compiled.ok) throw compiled.error
+  return (_f, cases) => cases.map((c) => (checkRule(compiled.rules, c.type, c.text) === undefined ? "ok" : "no"))
+}
+
 const ALL_RUNNERS: ReadonlyArray<{ readonly name: string; run(file: string, cases: readonly Case[]): Outcome[] }> = [
-  { name: "lean", run: external(join(root, "spec/lean/.lake/build/bin/haus-ref"), ["--time-batch"]) },
+  { name: "lean", run: external(args.lean ?? join(root, "spec/lean/.lake/build/bin/haus-ref"), ["--time-batch"]) },
   { name: "typescript", run: (_f, cases) => cases.map((c) => (checkStdTime(c.type, c.text) === undefined ? "ok" : "no")) },
+  { name: "rules-spike", run: rulesSpike() },
   { name: "rust", run: external(join(root, "rust/target/release/examples/time_runner")) },
   { name: "roc", run: external(join(root, "fuzz/.build/roc-time-runner")) },
   { name: "python", run: external(join(root, "python/.venv/bin/python"), [join(root, "python/fuzz/time_runner.py")]) },

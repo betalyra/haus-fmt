@@ -1,0 +1,55 @@
+// std/time in the proposed rule language (spike; plans/haus-rule-language-design-draft.md).
+// The sketch of the design draft, with one fix, marked FIX below: the zero
+// duration branch took no capture, so "at least one part" rejected PT0S.
+
+fn leap(y) = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
+fn days_in(y, m) = if m == 2 then (if leap(y) then 29 else 28)
+                   else if m in { 4, 6, 9, 11 } then 30 else 31
+
+pattern date = {year: digit*4} "-" {month: digit*2 in 1..12} "-" {day: digit*2}
+  where day in 1..days_in(year, month)              otherwise "the month has no such day"
+pattern clock = {hour: digit*2 in 0..23} ":" {minute: digit*2 in 0..59} ":" {second: digit*2 in 0..59}
+                ("." digit*1..9)?
+pattern num_offset = {sign: "+" | "-"} {hours: digit*2 in 0..23} ":" {minutes: digit*2 in 0..59}
+  where not (sign == "-" and hours == 0 and minutes == 0)   otherwise "write Z, not -00:00"
+pattern offset = "Z" | num_offset
+
+pattern zone_char = alnum | "." | "_" | "+" | "-"
+pattern no_dot    = alnum | "_" | "+" | "-"
+pattern zone_part = no_dot zone_char* | "." (no_dot zone_char* | "." zone_char zone_char*)   // not "." or ".."
+pattern zone_name = {name: alpha zone_char* ("/" zone_part)*}
+  where len(name) <= 255, name != "Z", name != "z"
+pattern zone = zone_name | num_offset
+
+type Date          = closed < Date String >           where Date(s): s is date
+type Time          = closed < Time String >           where Time(s): s is clock
+type DateTime      = closed < DateTime String >       where DateTime(s): s is date "T" clock
+type Instant       = closed < Instant String >        where Instant(s): s is date "T" clock offset
+type ZonedDateTime = closed < ZonedDateTime String >
+  where ZonedDateTime(s): s is date "T" clock offset "[" zone "]"
+type YearMonth     = closed < YearMonth String >
+  where YearMonth(s): s is digit*4 "-" {month: digit*2 in 1..12}
+type TimeZone      = closed < TimeZone String >       where TimeZone(s): s is zone
+
+pattern count = "1".."9" digit*0..15                  // a whole number: not zero, no leading zero
+pattern part_of_a_second = "0." {digits: "0"* "1".."9" digit*}
+  where len(digits) <= 9
+
+type Duration = closed < Duration String >
+  where Duration(s):
+    s is {zero: "PT0" ("." "0"*1..9)? "S"}             // the zero duration, alone (FIX: a capture, for the next condition)
+       | "-"? "P" ({years:  count in 1..4294967295} "Y")?
+                  ({months: count in 1..4294967295} "M")?
+                  ({weeks:  count in 1..4294967295} "W")?
+                  ({days:   count in 1..9007199254740991 div 86400} "D")?
+         ({t: "T"} ({hours:   count in 1..9007199254740991 div 3600} "H")?
+                   ({minutes: count in 1..9007199254740991 div 60} "M")?
+                   (({seconds: count in 1..9007199254740991} ("." digit*1..9)?
+                     | {fraction: part_of_a_second}) "S")?)?,
+    has(zero) or has(years) or has(months) or has(weeks) or has(days)    // FIX: has(zero)
+      or has(hours) or has(minutes) or has(seconds) or has(fraction)
+                                                       otherwise "a duration has at least one part",
+    not has(t) or has(hours) or has(minutes) or has(seconds) or has(fraction)
+                                                       otherwise "T is followed by a time part",
+    (days ?? 0) * 86400 + (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0)
+      <= 9007199254740991                              otherwise "days and time together are below 2^53 seconds"
