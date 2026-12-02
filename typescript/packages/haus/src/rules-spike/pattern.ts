@@ -118,8 +118,14 @@ export interface Automaton {
   readonly final: readonly (readonly Tags[])[]
   /** Atom boundaries: atom i is [bounds[i], bounds[i+1]). */
   readonly bounds: readonly number[]
-  /** `step[state][atom]`: the edges taken on a code point of that atom. */
-  readonly step: readonly (readonly (readonly Edge[] | undefined)[])[]
+  readonly atoms: number
+  /**
+   * The edges taken from state p on a code point of atom t, as flat arrays:
+   * `dst[j]` and `tagsAt[j]` (undefined for none) for j in [off[p·atoms + t], off[p·atoms + t + 1]).
+   */
+  readonly off: Int32Array
+  readonly dst: Int32Array
+  readonly tagsAt: readonly (Tags | undefined)[]
   /** The atom of each ASCII code point, -1 for none. */
   readonly ascii: Int16Array
   readonly width: number
@@ -231,21 +237,29 @@ export function automaton(pattern: Pat, slots: number): Automaton {
   const atomsOf = (rs: readonly Range[]) =>
     rs.flatMap(([a, b]) => bounds.flatMap((lo, i) => (lo >= a && lo <= b && i < bounds.length - 1 ? [i] : [])))
   const atomSets = classes.map(atomsOf)
-  const step = edges.map((es) => {
-    const row: Edge[][] = []
-    for (const e of es) for (const a of atomSets[e.to]!) (row[a] ??= []).push(e)
-    return row
-  })
+  // The edges of each (state, atom), flat: counted, then placed.
+  const atoms = Math.max(0, bounds.length - 1)
+  const off = new Int32Array(classes.length * atoms + 1)
+  edges.forEach((es, p) => es.forEach((e) => atomSets[e.to]!.forEach((t) => off[p * atoms + t + 1]!++)))
+  for (let k = 1; k < off.length; k++) off[k]! += off[k - 1]!
+  const dst = new Int32Array(off[off.length - 1]!)
+  const tagsAt: (Tags | undefined)[] = new Array(dst.length)
+  const fill = off.slice(0, -1)
+  edges.forEach((es, p) => es.forEach((e) => atomSets[e.to]!.forEach((t) => {
+    const j = fill[p * atoms + t]!++
+    dst[j] = e.to
+    tagsAt[j] = e.tags.length === 0 ? undefined : e.tags
+  })))
   const ascii = Int16Array.from({ length: 128 }, (_, c) => atomOf(bounds, c))
   const width = 2 * slots
-  return { classes, edges, final, bounds, step, ascii, width, maxLength: lengths(pattern)[1], scratch: scratchFor(classes.length, width) }
+  return { classes, edges, final, bounds, atoms, off, dst, tagsAt, ascii, width, maxLength: lengths(pattern)[1], scratch: scratchFor(classes.length, width) }
 }
 
 /** The atom of a code point, or -1 if no class has it. */
 const atomOf = (bounds: readonly number[], c: number): number => {
   let lo = 0
   let hi = bounds.length - 1
-  if (c < bounds[0]! || c >= bounds[hi]!) return -1
+  if (hi < 1 || c < bounds[0]! || c >= bounds[hi]!) return -1
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1
     if (c >= bounds[mid]!) lo = mid
@@ -264,7 +278,7 @@ const atomOf = (bounds: readonly number[], c: number): number => {
  */
 export function ambiguity(a: Automaton): string | undefined {
   const n = a.classes.length
-  const atoms = a.bounds.length - 1
+  const { atoms, off, dst } = a
   // Pair keys: same(p) = p, diverged(p, q) = n + p·n + q with p ≤ q.
   const parent = new Int32Array(n + n * n).fill(-2)
   const via = new Int32Array(n + n * n)
@@ -286,26 +300,20 @@ export function ambiguity(a: Automaton): string | undefined {
     const key = queue[i]!
     if (key < n) {
       if (a.final[key]!.length > 1) return witness(key)
-      const row = a.step[key]!
       for (let t = 0; t < atoms; t++) {
-        const es = row[t]
-        if (es === undefined) continue
-        for (let x = 0; x < es.length; x++) {
-          push(es[x]!.to, key, t)
-          for (let y = x + 1; y < es.length; y++) push(diverged(es[x]!.to, es[y]!.to), key, t)
+        const [from, to] = [off[key * atoms + t]!, off[key * atoms + t + 1]!]
+        for (let x = from; x < to; x++) {
+          push(dst[x]!, key, t)
+          for (let y = x + 1; y < to; y++) push(diverged(dst[x]!, dst[y]!), key, t)
         }
       }
     } else {
       const p = Math.floor((key - n) / n)
       const q = (key - n) % n
       if (a.final[p]!.length > 0 && a.final[q]!.length > 0) return witness(key)
-      const rp = a.step[p]!
-      const rq = a.step[q]!
       for (let t = 0; t < atoms; t++) {
-        const ep = rp[t]
-        const eq = rq[t]
-        if (ep === undefined || eq === undefined) continue
-        for (const x of ep) for (const y of eq) push(diverged(x.to, y.to), key, t)
+        const [pf, pt, qf, qt] = [off[p * atoms + t]!, off[p * atoms + t + 1]!, off[q * atoms + t]!, off[q * atoms + t + 1]!]
+        for (let x = pf; x < pt; x++) for (let y = qf; y < qt; y++) push(diverged(dst[x]!, dst[y]!), key, t)
       }
     }
   }
@@ -329,7 +337,53 @@ export function tagOnly(a: Automaton): boolean {
  */
 export function match(a: Automaton, s: string): Caps | undefined {
   if (s.length > 2 * a.maxLength) return undefined // more UTF-16 units than twice the code points
-  const sc = a.scratch
+  return a.width === 0 ? accepts(a, s) : withCaptures(a, s)
+}
+
+/** The atom of the code point at `i`, -1 if no position reads it. */
+const atomAt = (a: Automaton, c: number) => (c < 128 ? a.ascii[c]! : atomOf(a.bounds, c))
+const nextStamp = (sc: Scratch) => {
+  if (sc.stamp > 2 ** 30) [sc.stamp] = [0, sc.mark.fill(0)]
+  return ++sc.stamp
+}
+
+/** A pattern without captures: the set of live positions only, on flat arrays. */
+function accepts(a: Automaton, s: string): Caps | undefined {
+  const { off, dst, atoms, scratch: sc } = a
+  let { cur, next } = sc
+  const mark = sc.mark
+  cur[0] = 0
+  let live = 1
+  let points = 0
+  for (let i = 0; i < s.length; ) {
+    const c = s.codePointAt(i)!
+    const atom = atomAt(a, c)
+    if (atom < 0 || ++points > a.maxLength) return undefined
+    const stamp = nextStamp(sc)
+    let count = 0
+    for (let k = 0; k < live; k++) {
+      const base = cur[k]! * atoms + atom
+      for (let j = off[base]!, end = off[base + 1]!; j < end; j++) {
+        const q = dst[j]!
+        if (mark[q] === stamp) continue
+        mark[q] = stamp
+        next[count++] = q
+      }
+    }
+    if (count === 0) return undefined
+    const t = cur
+    cur = next
+    next = t
+    live = count
+    i += c > 0xffff ? 2 : 1
+  }
+  for (let k = 0; k < live; k++) if (a.final[cur[k]!]!.length > 0) return sc.none
+  return undefined
+}
+
+/** A pattern with captures: each live position with its capture vector, shared until an edge's tags change it. */
+function withCaptures(a: Automaton, s: string): Caps | undefined {
+  const { off, dst, tagsAt, atoms, scratch: sc } = a
   let { cur, next, curCaps, nextCaps } = sc
   const mark = sc.mark
   cur[0] = 0
@@ -338,25 +392,29 @@ export function match(a: Automaton, s: string): Caps | undefined {
   let points = 0
   for (let i = 0; i < s.length; ) {
     const c = s.codePointAt(i)!
-    const atom = c < 128 ? a.ascii[c]! : atomOf(a.bounds, c)
+    const atom = atomAt(a, c)
     if (atom < 0 || ++points > a.maxLength) return undefined
-    if (sc.stamp > 2 ** 30) [sc.stamp] = [0, mark.fill(0)]
-    const stamp = ++sc.stamp
+    const stamp = nextStamp(sc)
     let count = 0
     for (let k = 0; k < live; k++) {
       const p = cur[k]!
-      const es = a.step[p]![atom]
-      if (es === undefined) continue
-      for (const e of es) {
-        const q = e.to
+      const base = p * atoms + atom
+      for (let j = off[base]!, end = off[base + 1]!; j < end; j++) {
+        const q = dst[j]!
         if (mark[q] === stamp) continue
         mark[q] = stamp
         next[count++] = q
-        nextCaps[q] = e.tags.length === 0 ? curCaps[p]! : tagged(curCaps[p]!, e.tags, i)
+        const tags = tagsAt[j]
+        nextCaps[q] = tags === undefined ? curCaps[p]! : tagged(curCaps[p]!, tags, i)
       }
     }
     if (count === 0) return undefined
-    ;[cur, next, curCaps, nextCaps, live] = [next, cur, nextCaps, curCaps, count]
+    const [t, tc] = [cur, curCaps]
+    cur = next
+    next = t
+    curCaps = nextCaps
+    nextCaps = tc
+    live = count
     i += c > 0xffff ? 2 : 1
   }
   for (let k = 0; k < live; k++) {

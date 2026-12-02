@@ -52,27 +52,28 @@ for (const [what, s] of [
   console.log(`TimeZone, ${what}: rules ${fmt(t)} ms (${why === undefined ? "accepted" : "rejected"}), std-time.ts ${fmt(h)} ms`)
 }
 
-// ── hostile rules: each limit at its edge ──
-const T = (pattern, conds = "") => `type T = closed < T String > where T(s): s is ${pattern}${conds}`
+
+// ── hostile rules: each limit at its edge (round 2: 1024 positions without captures, 256 with) ──
+const T = (pattern, ok, bad, conds = "") =>
+  `type T = closed < T String > by "t" where T(s): s is ${pattern}${conds} ok T(${JSON.stringify(ok)}) bad T(${JSON.stringify(bad)})`
+const uni = (i) => `"\\u{${(0x100 + i).toString(16)}}"`
 const caps32 = Array.from({ length: 32 }, (_, i) => `{c${i}: "x"}`).join(" ")
 const doubling = (n) => ["fn f0(x) = x", ...Array.from({ length: n }, (_, i) => `fn f${i + 1}(x) = f${i}(x) + f${i}(x)`)].join("\n")
-const disjoint = Array.from({ length: 1024 }, (_, i) => `"\\u{${(0x100 + i).toString(16)}}"`).join(" | ")
-const overlapping = Array.from({ length: 1023 }, () => "alnum").join(" | ")
-const branches = Array.from({ length: 30 }, (_, i) => `{b${i}: (alnum | "_")* "!" "${String.fromCharCode(65 + (i % 26))}${i}"}`).join(" | ")
-const widest = Array.from({ length: 512 }, (_, i) => {
-  const branch = `alnum* "\\u{${(0x100 + i).toString(16)}}"`
-  return i < 32 ? `{w${i}: ${branch}}` : branch
-}).join(" | ")
+const disjoint = (n) => Array.from({ length: n }, (_, i) => uni(i)).join(" | ")
+/** n alternatives `alnum* "<one character>"`, the first `captured` of them captured: n live positions on every letter. */
+const widest = (n, captured) => Array.from({ length: n }, (_, i) => (i < captured ? `{w${i}: alnum* ${uni(i)}}` : `alnum* ${uni(i)}`)).join(" | ")
+const counted = `digit*255 "x" digit*255 "y" digit*255 "z" digit*254`
 const hostile = {
-  "1024 positions, counts at 255": [T("{a: digit*255} \"x\" digit*255 \"y\" digit*255 \"z\" digit*254"), "1".repeat(254) + "x"],
-  "32 captures": [T(caps32), "x".repeat(32)],
-  "1024 positions, coprime cycles (260k pairs)": [T('{a: (alnum*255 alnum*254)* "!"} | (alnum*255 alnum*255 alnum)* "?" alnum*2'), "a".repeat(509 * 511) + "?ab"],
-  "1024 disjoint characters, starred, captured": [T(`{a: (${disjoint})*}`), "Āā".repeat(1000)],
-  "1023 overlapping classes, starred, no capture": [T(`(${overlapping})*`), "a".repeat(1000)],
-  "30 captured branches with stars (live states)": [T(`${branches}`), "a".repeat(100000) + "!A0"],
-  "512 live states, 32 captures (the matcher's worst case)": [T(widest), "a".repeat(20000) + "Ā"],
-  "conditions: 4096 nodes": [`${doubling(9)}\n${T("{n: digit*1..9}", ", f9(n) >= 0")}`, "123"],
-  "nesting 128": [T(`${"(".repeat(126)}"x"${")".repeat(126)}`), "x"],
+  "1024 positions, counts at 255": [T(counted, `${"1".repeat(255)}x${"1".repeat(255)}y${"1".repeat(255)}z${"1".repeat(254)}`, "x"), "1".repeat(254) + "x"],
+  "32 captures": [T(caps32, "x".repeat(32), "x"), "x".repeat(32)],
+  "1024 positions, coprime cycles (260k pairs), no captures": [T('(alnum*255 alnum*254)* "!" | (alnum*255 alnum*255 alnum)* "?" alnum*2', "!", "?"), "a".repeat(509 * 511) + "?ab"],
+  "255 positions, coprime cycles (16k pairs), captured": [T('{a: (alnum*127)* "!"} | (alnum*126)* "?"', "!", "!!"), "a".repeat(127 * 126) + "?"],
+  "1024 disjoint characters, starred": [T(`(${disjoint(1024)})*`, "", "a"), "Āā".repeat(1000)],
+  "256 disjoint characters, starred, captured": [T(`{a: (${disjoint(256)})*}`, "", "a"), "Āā".repeat(1000)],
+  "512 live positions, no captures (worst case without captures)": [T(widest(512, 0), "aĀ", "a"), "a".repeat(20000) + "Ā"],
+  "128 live positions, 32 captures (worst case with captures)": [T(widest(128, 32), "aĀ", "a"), "a".repeat(20000) + "Ā"],
+  "conditions: 4096 nodes": [`${doubling(9)}\n${T("{n: digit*1..9}", "1", "x", ", f9(n) >= 0")}`, "123"],
+  "nesting 128": [T(`${"(".repeat(125)}"x"${")".repeat(125)}`, "x", "y"), "x"],
 }
 for (const [what, [src, input]] of Object.entries(hostile)) {
   const [t, c] = ms(() => compileRules(src))

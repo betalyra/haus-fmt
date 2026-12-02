@@ -197,7 +197,8 @@ function patternStep(name: string, ast: PatAst, msg: string | undefined, scope: 
   const tooLong = `${name} is longer than ${limit} characters`
   return (env) => {
     const s = subject(env)
-    if (s.length > limit && codePoints(s) > limit) return tooLong
+    // A code point is one or two UTF-16 units: past twice the limit, no need to count.
+    if (s.length > limit && (s.length > 2 * limit || codePoints(s) > limit)) return tooLong
     const caps = match(auto, s)
     if (caps === undefined) return fail
     env.texts[m] = s
