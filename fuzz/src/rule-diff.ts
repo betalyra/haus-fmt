@@ -137,6 +137,7 @@ for (let done = 0; done < count; done += batch) {
     const lines = mine.get(k)
     const verdict = lines?.[0]?.slice(6) ?? "crash"
     verdicts.set(verdict, (verdicts.get(verdict) ?? 0) + 1)
+    if (lines === undefined && found.length < 200) found.push({ runner: primary.name, why: `${primary.name} crashed (no output)`, file: f })
     cases += Math.max(0, (lines?.length ?? 1) - 1)
     runners.forEach((o, i) => {
       if (o === primary) return

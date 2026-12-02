@@ -412,7 +412,9 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
   const caps: Cap[] = []
   let present = new Set<string>()
   if (st.ref) {
-    const g = r.chance(0.2) ? { k: "cap" as const, name: fresh(st, "x"), p: pattern(st, 3, false, undefined, false) } : pattern(st, 3, false, caps, false)
+    // A capture spanning the text, sometimes around `p*0` (it reads only the empty text, whatever p reads).
+    const body = (): G => (r.chance(0.25) ? { k: "seq", items: [{ k: "rep", p: pattern(st, 2, true, undefined, false), min: 0, max: 0 }, pattern(st, 2, false, undefined, false)] } : pattern(st, 3, false, undefined, false))
+    const g = r.chance(0.3) ? { k: "cap" as const, name: fresh(st, "x"), p: body() } : pattern(st, 3, false, caps, false)
     if (g.k === "cap" && caps.length === 0) caps.push({ name: g.name, int: false })
     const isMsg = message(st)
     conds.push(`s is ${print(g)} otherwise "${isMsg}"`)
@@ -458,9 +460,20 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
     }
   }
   // Examples are checked for their shape only; outside the reference's scope one is sometimes missing or of another shape.
-  const broken = !st.ref && r.chance(0.04)
-  const examples = broken && r.chance(0.5) ? `ok ${name}(${quote(strings[0] ?? "")})` : `ok ${name}(${quote(strings[0] ?? "")})\n  bad ${name}(${broken ? "1" : quote("bad")})`
-  st.lines.push(`type ${name} = closed < ${name} String >\n  by "generated"\n  where ${name}(s):\n    ${conds.join(",\n    ")}${r.chance(0.1) ? "," : ""}\n  ${examples}`)
+  // Outside the reference's scope, sometimes: a missing example, one of another shape, one that isn't haus, a broken shape.
+  const pick = st.ref ? -1 : r.chance(0.06) ? r.int(6) : -1
+  const brokenShape = pick === 5
+  const broken = brokenShape ? 0 : pick
+  const ok = `ok ${name}(${quote(strings[0] ?? "")})`
+  const examples = [
+    `${ok}\n  bad ${name}(${quote("bad")})`, // fine
+    ok, // no bad: rule-invalid
+    `${ok}\n  bad ${name}(1)`, // another shape: rule-invalid
+    `${ok}\n  bad }${name}("bad")`, // not haus: schema-syntax
+    `ok ${name}(${quote(strings[0] ?? "")}\n  bad ${name}("bad")`, // unclosed: schema-syntax
+  ][Math.max(0, broken)]!
+  const shape = brokenShape ? `closed < ${name} String` : `closed < ${name} String >`
+  st.lines.push(`type ${name} = ${shape}\n  by "generated"\n  where ${name}(s):\n    ${conds.join(",\n    ")}${r.chance(0.1) ? "," : ""}\n  ${examples}`)
   const tests = [...strings, ...strings.map((s) => nearMiss(st, s)), "", r.pick(ALPHABET).repeat(1 + r.int(300))]
   for (const s of tests) cases.push({ type: name, s })
 }
@@ -471,7 +484,17 @@ function edge(st: State): void {
   const over = r.chance(0.5) ? 1 : 0
   const name = fresh(st, "e")
   const caps = (n: number) => Array.from({ length: n }, (_, i) => `{${name}c${i}: "a"}`).join(" ")
-  switch (r.int(7)) {
+  switch (r.int(12)) {
+    // A chain of references, each a level of nesting (128 at most).
+    case 7: return void st.lines.push([`pattern ${name}0 = "a"`, ...Array.from({ length: 128 + over }, (_, i) => `pattern ${name}${i + 1} = ${name}${i}`)].join("\n\n"))
+    // A chain of calls, each a level and its argument another.
+    case 8: return void st.lines.push([`fn ${name}0(x) = x`, ...Array.from({ length: 62 + over }, (_, i) => `fn ${name}${i + 1}(x) = ${name}${i}(x)`), `type ${name}T = closed < ${name}T String >\n  by "generated"\n  where ${name}T(s):\n    ${name}${62 + over}(len(s)) > 1 otherwise "m"\n  ok ${name}T("aa")\n  bad ${name}T("")`].join("\n\n"))
+    // A rule on a parenthesised variant: rule-invalid.
+    case 9: return void st.lines.push(`type ${name}P = (closed < ${name}P String >)\n  by "generated"\n  where ${name}P(s):\n    s is "a" otherwise "m"\n  ok ${name}P("a")\n  bad ${name}P("b")`)
+    // A number with a leading zero, in a count or a range: schema-syntax.
+    case 10: return void st.lines.push(r.chance(0.5) ? `pattern ${name} = "a"*0${1 + r.int(9)}` : `pattern ${name} = {${name}n: digit in 0${r.int(9)}..9}`)
+    // A named pattern with 32 captures and a condition: its marker is the 33rd.
+    case 11: return void st.lines.push(`pattern ${name} = ${caps(31 + over)}\n  where len(${name}c0) == 1 otherwise "m"`)
     case 0: return void st.lines.push(`pattern ${name} = {${name}x: "a"} "b"*${255 + over}`)
     case 1: return void st.lines.push(`pattern ${name} = ("a"*255)*4 "b"*${4 + over}`)
     case 2: return void st.lines.push(`pattern ${name} = ${caps(32 + over)}`)
@@ -509,7 +532,7 @@ export function generateFile(r: Rng): GenFile {
   if (types === 0) genType(st, types++, cases, refTypes)
   if (!ref) {
     // Functions no rule calls stay, sometimes: an error of the file.
-    if (r.chance(0.05)) edge(st)
+    if (r.chance(0.08)) edge(st)
     if (r.chance(0.02)) badName(st)
   }
   let text = st.lines.join("\n\n") + "\n"

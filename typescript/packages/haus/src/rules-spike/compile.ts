@@ -95,7 +95,7 @@ function astDepth(ast: PatAst, defs: Defs): number {
   const base = (): number => {
     switch (ast.k) {
       case "str": case "range": return 0
-      case "ref": return defs.patterns.get(ast.name)?.depth ?? 0
+      case "ref": return defs.patterns.has(ast.name) ? 1 + defs.patterns.get(ast.name)!.depth : 0
       case "seq": case "alt": return Math.max(0, ...ast.items.map(go))
       case "opt": case "rep": return go(ast.p)
       case "cap": return 1 + Math.max(go(ast.p), ...(ast.range ?? []).map((e) => exprDepth(e, defs)))
@@ -414,18 +414,19 @@ function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
   const { name, shape } = item
   defs.current.name = name
   defs.stats.set(name, [])
-  for (const t of [...shape.cases.values()].flat()) {
-    if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t)) invalid(`${name}: type ${t} is not defined before its use`)
-  }
-  if (item.by === undefined) return { shape, own: undefined }
-  if (item.clauses.length === 0 && item.tag === undefined) invalid(`${name} has by "…" and no clause`)
-  // Place: every clause names a case of the type, once.
+  // Place: a rule stands on a variant written directly as the type; every clause names a case of it, once.
+  if (item.by !== undefined && shape.parenthesized) invalid(`${name}: a rule stands only on a variant written directly as the type, not in parentheses`)
+  if (item.by !== undefined && item.clauses.length === 0 && item.tag === undefined) invalid(`${name} has by "…" and no clause`)
   const seen = new Set<string>()
   for (const c of item.clauses) {
     if (!shape.cases.has(c.binder.tag)) invalid(`${name} has no case ${c.binder.tag}`)
     if (seen.has(c.binder.tag)) invalid(`two clauses for ${name}(${c.binder.tag})`)
     seen.add(c.binder.tag)
   }
+  for (const t of [...shape.cases.values()].flat()) {
+    if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t) && !/^[({[]/.test(t)) invalid(`${name}: type ${t} is not defined before its use`)
+  }
+  if (item.by === undefined) return { shape, own: undefined }
   const byCase = new Map(item.clauses.map((c) => [c.binder.tag, clause(name, shape, c, defs)] as const))
   const tag = item.tag === undefined ? undefined : tagRule(name, shape, item.tag, defs)
   const own = (value: unknown): string | undefined => {

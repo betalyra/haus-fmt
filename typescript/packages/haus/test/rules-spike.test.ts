@@ -107,7 +107,9 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(`class class = "x"`, "schema-syntax", "a word of the rule language")
     rejects(`pattern _ = "x"`, "schema-syntax", "or _ can't be a name")
     rejects(T("s is {mod: digit}"), "schema-syntax", "a word of the rule language")
-    rejects(`pattern digit = "x"`, "rule-invalid", "built in")
+    rejects(`pattern digit = "x"`, "schema-syntax", "a class name")
+    rejects(`pattern q = {alnum: "a"}`, "schema-syntax", "a class name")
+    rejects(`fn tag() = 1`, "schema-syntax", "a word of the rule language")
     rejects(`class p = "x"\npattern p = "y"`, "rule-invalid", "defined twice")
     rejects(`fn f(x) = x + 1`, "rule-invalid", "no rule calls the function f")
     rejects(`fn f(x) = x + 1\nfn g(x) = f(x)`, "rule-invalid", "no rule calls the function f, g")
@@ -119,6 +121,21 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(`type T = closed < T String > where T(s): s is "x" ok T("x") bad T("y")`, "schema-syntax", "")
     rejects(`type T = closed < T String > by "t" where T(s): s is "x"`, "schema-syntax", "examples")
     rejects(`type T = closed < T String > by "t" ok T("x") bad T("y")`, "rule-invalid", "no clause")
+    // An example that isn't one haus value is a syntax error, before any other check of the file.
+    rejects(`${T("s is digit*")}\npattern p = {a: "x"} | "x"`.replace('bad T("")', 'bad }T("x")'), "schema-syntax", "not a haus value")
+    rejects(T("s is digit*").replace('ok T("")', 'ok T(""'), "schema-syntax", "")
+    rejects(T("s is digit*").replace('bad T("")', 'bad T("a") T("b")'), "schema-syntax", "")
+    // Numbers of the rule language have no leading zero.
+    rejects(`pattern p = "a"*01`, "schema-syntax", "leading zero")
+    rejects(T("s is {n: digit in 01..5}"), "schema-syntax", "leading zero")
+    accepts(T("s is {n: digit*1..2 in 0..1_0}, n > 0", "10", "0"))
+    // Class references are not a nesting level.
+    accepts(`class c0 = "x"\n${Array.from({ length: 140 }, (_, i) => `class c${i + 1} = c${i}`).join("\n")}\npattern p = ${"(".repeat(127)}c140${")".repeat(127)}`)
+    // Example values follow the haus grammar strictly.
+    for (const bad of ["007", "1_"]) rejects(`type B = closed < B Int32 > by "t" where B(x): x > 1 ok B(2) bad B(${bad})`, "schema-syntax", "not a haus value")
+    // A rule stands only on a variant written directly as the type.
+    rejects(`type T = (closed < T String >) by "t" where T(s): s is "x" ok T("x") bad T("y")`, "rule-invalid", "not in parentheses")
+    accepts('type T = (closed < T String >)\ntype U = closed < U String > by "t" where U(s): s is "x" ok U("x") bad U("y")')
   })
   it("kinds: integer captures are written with their range", () => {
     rejects(T("s + 1 > 2"), "rule-invalid", "expected an integer")
@@ -180,6 +197,16 @@ describe("rule spike: load checks (draft v3)", () => {
     expect(checkRule(r, "T", "abcd-abcd")).toContain(": longer than 7 characters")
     const c = accepts(T("s is {c: alpha*}, len(c) <= 2", "ab", "abc"))
     expect(checkRule(c, "T", "abc")).toContain(": longer than 2 characters")
+    // p*0 reads only the empty text, whatever p reads: the smallest bound is 0.
+    const zero = accepts(T('s is {x: ("a".."c"* | "ab"?)*0} otherwise "m0", len(x) <= 3 otherwise "m1"', "", "a"))
+    expect(checkRule(zero, "T", "abcd")).toContain(": longer than 0 characters")
+    // A bounded capture or named pattern can't stand in a repetition, so a bound never meets a star around it.
+    rejects(`pattern w = {v: alpha*} where len(v) <= 2\npattern p = ("-" w)*`, "rule-invalid", "inside a repetition")
+  })
+  it("binders: a name binds a String, Bytes or a prelude number; arrays, records, Maybe only _ or a binder", () => {
+    for (const t of ["(Array String)", "(Maybe String)", "{ a: Int32 }", "Bool"]) {
+      rejects(`type B = closed < B ${t} > by "t" where B(x): len(x) > 1 ok B(1) bad B(2)`, "rule-invalid", "can only be skipped")
+    }
   })
   it("limits, and their order: size before intervals before patterns", () => {
     rejects(`pattern p = digit*256`, "rule-too-large", "count above 255")
@@ -194,6 +221,15 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(`pattern q = {a: "x"} where len(a) == 1\npattern p = ${caps(31)} q`, "rule-too-large", "more than 32 captures")
     rejects(`pattern p = ${"(".repeat(129)}"x"${")".repeat(129)}`, "rule-too-large", "nesting")
     accepts(`pattern p = ${"(".repeat(128)}"x"${")".repeat(128)}`)
+    // Each reference to a named pattern and each call of a function is a level too.
+    const chain = (n: number) => ['pattern p0 = "x"', ...Array.from({ length: n }, (_, i) => `pattern p${i + 1} = p${i}`)].join("\n")
+    accepts(chain(128))
+    rejects(chain(129), "rule-too-large", "nesting")
+    const calls = (n: number) => ["fn f0(x) = x", ...Array.from({ length: n }, (_, i) => `fn f${i + 1}(x) = f${i}(x)`)].join("\n")
+    rejects(`${calls(70)}\n${T("f70(len(s)) > 1")}`, "rule-too-large", "nesting")
+    accepts(`${calls(40)}\n${T("f40(len(s)) > 1", "ab", "")}`)
+    // A named pattern's limits are counted as if it were used alone: its marker counts, used or not.
+    rejects(`pattern q = ${caps(32)} where len(c0) == 1`, "rule-too-large", "more than 32 captures")
     const doubling = Array.from({ length: 13 }, (_, i) => `fn f${i + 1}(x) = f${i}(x) + f${i}(x)`).join("\n")
     rejects(`fn f0(x) = x\n${doubling}\n${T("f13(len(s)) > 1")}`, "rule-too-large", "4096 nodes")
     accepts(`fn f0(x) = x\n${doubling.split("\n").slice(0, 9).join("\n")}\n${T("f9(len(s) mod 10) > 1", "a", "")}`)

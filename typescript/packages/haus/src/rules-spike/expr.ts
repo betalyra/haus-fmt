@@ -75,7 +75,8 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
 /**
  * A nesting depth as a max-plus form in a function's parameters:
  * `max(c, max_i(w[i] + depth(arg i)))`, -Infinity for none. A level each:
- * parentheses, call arguments (`len(…)` included, `has(x)` none), `not`,
+ * parentheses, call arguments (`len(…)` included, `has(x)` none), each call of
+ * a function (its arguments one more), `not`,
  * unary `-`, `if`; inlined calls keep their argument level, so chains count.
  */
 export interface DepthForm { readonly c: number; readonly w: readonly number[] }
@@ -98,7 +99,7 @@ export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<s
         if (e.name === "has") return leaf(0)
         const fn = fns.get(e.name)
         if (fn === undefined) return shift(all(e.args), 1)
-        return e.args.reduce((acc, a, j) => dmax(acc, shift(go(a), fn.depth.w[j]! + 1)), leaf(fn.depth.c))
+        return shift(e.args.reduce((acc, a, j) => dmax(acc, shift(go(a), fn.depth.w[j]! + 1)), leaf(fn.depth.c)), 1)
       }
       case "bin": return all([e.a, e.b])
       case "inr": return all([e.a, e.lo, e.hi])

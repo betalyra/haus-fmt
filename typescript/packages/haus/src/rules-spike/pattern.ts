@@ -84,6 +84,9 @@ export const nodes = memo<number>((p, self) => {
   }
 })
 
+/** A length times a count, exactly: `p*0` reads only the empty text, whatever p reads (Infinity × 0 is 0, not NaN). */
+const times = (length: number, count: number) => (count === 0 ? 0 : length * count)
+
 /** Shortest and longest text (Infinity when unbounded). */
 export const lengths = memo<readonly [number, number]>((p, self) => {
   switch (p.k) {
@@ -94,7 +97,7 @@ export const lengths = memo<readonly [number, number]>((p, self) => {
     case "cap": return self(p.p)
     case "rep": {
       const [a, b] = self(p.p)
-      return [a * p.min, p.max === undefined ? (b === 0 ? 0 : Infinity) : b * p.max]
+      return [a * p.min, p.max === undefined ? (b === 0 ? 0 : Infinity) : times(b, p.max)]
     }
   }
 })
@@ -116,7 +119,7 @@ export const boundedMax = memo<number>((p, self) => {
     case "seq": return Math.min(own, p.items.reduce((n, q) => n + self(q), 0))
     case "alt": return Math.min(own, p.items.reduce((n, q) => Math.max(n, self(q)), 0))
     case "opt": case "cap": return Math.min(own, self(p.p))
-    case "rep": return Math.min(own, p.max === undefined ? lengths(p)[1] : self(p.p) * p.max)
+    case "rep": return Math.min(own, p.max === undefined ? lengths(p)[1] : times(self(p.p), p.max))
   }
 })
 
