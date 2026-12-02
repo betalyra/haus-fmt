@@ -110,7 +110,7 @@ function longest(p: RP): number {
     case "seq": return p.items.reduce((n, q) => n + longest(q), 0)
     case "alt": return p.items.reduce((n, q) => Math.max(n, longest(q)), 0)
     case "opt": case "cap": return longest(p.p)
-    case "rep": return p.max === null ? (longest(p.p) === 0 ? 0 : Infinity) : longest(p.p) * p.max
+    case "rep": return p.max === null ? (longest(p.p) === 0 ? 0 : Infinity) : p.max === 0 ? 0 : longest(p.p) * p.max
   }
 }
 

@@ -45,6 +45,9 @@ function cases(k: string, rules: Parameters<typeof checkOwn>[0], text: string): 
   })
 }
 
+// A reader that stops early closes the pipe: exit quietly.
+process.stdout.on("error", (e: NodeJS.ErrnoException) => (e.code === "EPIPE" ? process.exit(0) : process.exit(1)))
+
 const out: string[] = []
 const flush = () => process.stdout.write(out.splice(0).map((l) => `${l}\n`).join(""))
 for (let n = 0; n < count; n++) {

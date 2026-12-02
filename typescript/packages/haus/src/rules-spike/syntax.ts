@@ -5,6 +5,8 @@
  * An example's value is kept as its haus text.
  */
 
+import { parseAll } from "../index.js"
+
 export class RuleError extends Error {
   constructor(readonly code: "schema-syntax" | "rule-invalid" | "rule-too-large" | "rule-example", message: string) {
     super(message)
@@ -46,6 +48,8 @@ export interface Shape {
   readonly closed: boolean
   readonly open: boolean
   readonly cases: ReadonlyMap<string, readonly string[]>
+  /** Written in parentheses, `(closed < T String >)`: such a type can't have a rule (draft v3). */
+  readonly parenthesized: boolean
 }
 /** `where tag is PATTERN [otherwise "…"]`: the tags a `< >` type accepts, without payload. */
 export interface TagClause { readonly p: PatAst; readonly msg: string | undefined }
@@ -91,8 +95,9 @@ function lex(src: string): Token[] {
       out.push({ t: "id", v: m, at: i, end: i + m.length })
       i += m.length
     } else if (/[0-9]/.test(c)) {
-      const m = word(/[0-9]+/y, i)
-      out.push({ t: "num", v: m, at: i, end: i + m.length })
+      // An integer as haus writes one: digits with single `_` between them; its value without them.
+      const m = word(/[0-9](?:_?[0-9])*/y, i)
+      out.push({ t: "num", v: m.replaceAll("_", ""), at: i, end: i + m.length })
       i += m.length
     } else if (c === '"') {
       const at = i++
@@ -134,6 +139,8 @@ export const WORDS: ReadonlySet<string> = new Set([
   "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len",
 ])
 const TOP = new Set(["type", "fn", "pattern", "class"])
+/** The built-in classes: they can't name anything either. */
+const CLASS_NAMES = new Set(["digit", "upper", "lower", "alpha", "alnum"])
 const EXAMPLE_END = new Set(["type", "fn", "pattern", "class", "where", "by", "ok", "bad"])
 /** A guard for the parser's stack only: the nesting limit (128) is a size check, after inlining (compile.ts). */
 const MAX_NESTING = 4096
@@ -151,9 +158,15 @@ export function parse(src: string): Item[] {
   const eat = (v: string) => (is(v) ? ts[i++]! : fail(`expected ${v}`))
   const ident = () => (peek().t === "id" ? ts[i++]!.v : fail("expected a name"))
   /** A name being defined or bound: not a word of the language, not `_`. */
-  const fresh = () => (isWord() || is("_") ? fail("a word of the rule language or _ can't be a name") : ident())
+  const fresh = () => (isWord() || is("_") || (peek().t === "id" && CLASS_NAMES.has(peek().v)) ? fail("a word of the rule language, a class name or _ can't be a name") : ident())
   const string = () => (peek().t === "str" ? ts[i++]!.v : fail("expected a string"))
-  const nat = () => (peek().t === "num" ? Number(ts[i++]!.v) : fail("expected a number"))
+  /** An integer of the rule language: no leading zero (spec/grammar.ebnf `int`: `007` is not a number). */
+  const number = (): string => {
+    if (peek().t !== "num") return fail("expected a number")
+    if (/^0[0-9_]/.test(src.slice(peek().at, peek().end))) fail("a number has no leading zero")
+    return ts[i++]!.v
+  }
+  const nat = () => Number(number())
   /** The next token follows the last one without a blank. */
   const touching = () => ts[i - 1]!.end === peek().at
   /** One level of nesting: groups, captures, parentheses, call arguments, `not`, unary `-`, `if` (draft v3, Limits). */
@@ -258,7 +271,7 @@ export function parse(src: string): Item[] {
   const unary = (): Expr => {
     const tk = peek()
     if (is("-")) return i++, { k: "neg", a: nested(unary) }
-    if (tk.t === "num") return i++, { k: "num", v: BigInt(tk.v) }
+    if (tk.t === "num") return { k: "num", v: BigInt(number()) }
     if (tk.t === "str") return i++, { k: "str", v: tk.v }
     if (is("(")) {
       i++
@@ -274,7 +287,7 @@ export function parse(src: string): Item[] {
     if (!is("??")) return { k: "var", name }
     i++
     const negative = is("-") ? (i++, true) : false
-    const v = peek().t === "num" ? { k: "num" as const, v: BigInt(ts[i++]!.v) } : peek().t === "str" && !negative ? { k: "str" as const, v: string() } : fail("?? takes a number or a string")
+    const v = peek().t === "num" ? { k: "num" as const, v: BigInt(number()) } : peek().t === "str" && !negative ? { k: "str" as const, v: string() } : fail("?? takes a number or a string")
     return { k: "dflt", name, v: negative ? { k: "neg", a: v } : v }
   }
   const term = binary(["*", "div", "mod"], unary)
@@ -308,8 +321,14 @@ export function parse(src: string): Item[] {
     const sub = (): Sub => (is("_") ? (i++, "_") : peek().t === "id" && is("(", 1) ? binder() : fresh())
     return { tag, subs: list(sub, ")") }
   }
-  /** `[closed] < Case Type… | _ >`. */
+  /** `[closed] < Case Type… | _ >`, perhaps in parentheses. */
   const shape = (): Shape => {
+    if (is("(")) {
+      i++
+      const inner = nested(shape)
+      eat(")")
+      return { ...inner, parenthesized: true }
+    }
     const closed = is("closed") ? (i++, true) : false
     eat("<")
     const cases = new Map<string, readonly string[]>()
@@ -320,21 +339,44 @@ export function parse(src: string): Item[] {
         const name = fresh()
         if (cases.has(name)) fail(`the case ${name} twice`)
         const args: string[] = []
-        while (peek().t === "id") args.push(ident())
+        while (peek().t === "id" || is("(") || is("{") || is("[")) args.push(typeArg())
         cases.set(name, args)
       }
       if (!is(">")) eat("|")
     }
     eat(">")
-    return { closed, open, cases }
+    return { closed, open, cases, parenthesized: false }
   }
   /** `ok VALUE` / `bad VALUE`: the value's haus text, up to the next word that starts a part of the rule. */
+  /** An argument's type, read loosely: a name, or a parenthesised, record or array type kept as its text. */
+  const typeArg = (): string => {
+    if (peek().t === "id") return ident()
+    const from = peek().at
+    const close: Record<string, string> = { "(": ")", "{": "}", "[": "]" }
+    const stack: string[] = []
+    do {
+      if (peek().t === "end") fail("an unclosed type")
+      const t = ts[i++]!
+      if (t.t === "op" && t.v in close) stack.push(close[t.v]!)
+      else if (t.t === "op" && t.v === stack[stack.length - 1]) stack.pop()
+    } while (stack.length > 0)
+    return src.slice(from, ts[i - 1]!.end)
+  }
   const example = (): Example => {
     const ok = ts[i++]!.v === "ok"
     const from = peek().at
     do i++
     while (peek().t !== "end" && !(peek().t === "id" && EXAMPLE_END.has(peek().v)))
-    return { ok, text: src.slice(from, peek().at).trim() }
+    const text = src.slice(from, peek().at).trim()
+    // An example is one haus value: anything else is a syntax error of the schema (draft v3).
+    let values: readonly unknown[] = []
+    try {
+      values = parseAll(text)
+    } catch {
+      fail(`the example ${JSON.stringify(text)} is not a haus value`)
+    }
+    if (values.length !== 1) fail(`the example ${JSON.stringify(text)} is not one haus value`)
+    return { ok, text }
   }
   const classItem = (): ClassItem => {
     if (peek().t !== "str") return { k: "ref", name: ident() }
