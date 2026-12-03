@@ -151,9 +151,20 @@ export function checkNames(e: Expr, known: (name: string) => boolean, fns: Reado
   }
 }
 
-/** The expression with every function call replaced by the function's body; `used` collects the functions called. */
-export function inline(e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, sub: ReadonlyMap<string, Expr> = new Map()): Expr {
-  const go = (x: Expr) => inline(x, fns, used, sub)
+/** What a caller checks on each argument of a call, as written in its scope, whether or not the body uses its parameter. */
+export type ArgumentCheck = (arg: Expr, fn: string) => void
+
+/**
+ * The expression with every function call replaced by the function's body;
+ * `used` collects the functions called. `argument` sees each argument of a
+ * call before the body is inlined, its parameters already substituted, so in
+ * the caller's scope: "as if inlined" is about the body, an argument is
+ * checked where it is written.
+ */
+export function inline(
+  e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argument: ArgumentCheck = () => {}, sub: ReadonlyMap<string, Expr> = new Map(),
+): Expr {
+  const go = (x: Expr) => inline(x, fns, used, argument, sub)
   switch (e.k) {
     case "var": return sub.get(e.name) ?? e
     case "dflt": {
@@ -166,7 +177,8 @@ export function inline(e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>,
       const fn = fns.get(e.name)
       if (fn === undefined) return { ...e, args }
       used.add(e.name)
-      return inline(fn.body, fns, used, new Map(fn.params.map((p, i) => [p, args[i]!])))
+      args.forEach((a) => argument(a, e.name))
+      return inline(fn.body, fns, used, argument, new Map(fn.params.map((p, i) => [p, args[i]!])))
     }
     case "bin": return { ...e, a: go(e.a), b: go(e.b) }
     case "not": case "neg": return { ...e, a: go(e.a) }
@@ -303,9 +315,9 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
 
 /** A constant integer expression (the ends of a capture's range). */
 export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): bigint => {
-  const x = inline(e, fns, used)
-  checkNames(x, () => false, fns)
+  checkNames(e, () => false, fns)
   const widest: Widest = { v: 0n }
+  const x = inline(e, fns, used, (a) => void kindOf(a, new Map(), widest))
   const k = kindOf(x, new Map(), widest)
   if (widest.overflow !== undefined) invalid(widest.overflow)
   return k.k === "int" && k.iv[0] === k.iv[1] ? k.iv[0] : invalid("a range's ends are constant integers")

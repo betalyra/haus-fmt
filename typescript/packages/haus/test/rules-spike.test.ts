@@ -306,6 +306,28 @@ describe("rule spike: the Lean clean room's decisions (phase 1)", () => {
   it("a named pattern with conditions in an alternative with an empty branch is ambiguous", () => {
     rejects(`pattern e = "" where 1 == 1\n${T('s is (e | "")')}`, "rule-invalid", "ambiguous")
   })
+  it("an argument is checked where it is written, also when the body doesn't use its parameter", () => {
+    // The three-way smoke's file: Rust and Lean say rule-invalid.
+    rejects(`fn f0(a1) = 0 mod 1 >= 18
+
+type T0 = closed < T0 String >
+  by "generated"
+  where T0(s):
+    s is {x2: digit*1..3 in 8..116}? otherwise "m0",
+    f0(15 + x2) otherwise "m1"
+  ok T0("208")
+  bad T0("bad")
+`, "rule-invalid", "x2 may be absent")
+    const unused = "fn f(a) = 1 > 0"
+    rejects(`${unused}\n${T("s is {x: digit in 0..9}?, f(x)")}`, "rule-invalid", "x may be absent and is passed to f")
+    rejects(`${unused}\n${T('f(len(s) + "a")')}`, "rule-invalid", "expected an integer")
+    rejects(`${unused}\n${T("f(y)")}`, "rule-invalid", "y is not defined here")
+    // Through another function: the argument as substituted, in the caller's scope.
+    rejects(`${unused}\nfn g(b) = f(b + 1)\n${T('g("a")')}`, "rule-invalid", "expected an integer")
+    // In a capture's range too.
+    rejects(`fn c(a) = 9\n${T('s is {n: digit in 0..c("a" + 1)}')}`, "rule-invalid", "expected an integer")
+    accepts(`${unused}\n${T("s is {x: digit in 0..9}?, f(len(s) + (x ?? 0))", "1", "a")}`)
+  })
 })
 
 describe("rule spike: numbers, binders, tag patterns, examples", () => {

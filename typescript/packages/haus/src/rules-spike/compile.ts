@@ -264,9 +264,14 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: Cond
     }
     opts.nodes.n += sizeForm(e, [], defs.fns).c
     checkNames(e, (n) => scope.has(n), defs.fns)
-    noAbsentArguments(e, scope, defs.fns)
-    const x = inline(e, defs.fns, defs.used)
     const widest: Widest = { v: 0n }
+    // Every argument is checked where it is written, also one whose parameter the body ignores; an absent capture
+    // can't be one (only `has` and `??` take it).
+    const x = inline(e, defs.fns, defs.used, (a, fn) => {
+      const v = a.k === "var" ? scope.get(a.name) : undefined
+      if (a.k === "var" && v?.k === "cap" && v.c.absent) invalid(`${a.name} may be absent and is passed to ${fn}`)
+      kindOf(a, scope, widest)
+    })
     if (kindOf(x, scope, widest).k !== "bool") invalid(`"${cond.src}" is not a condition`)
     if (widest.overflow !== undefined) defer(defs, INTERVALS, "rule-invalid", widest.overflow)
     const f = evaluator(x, scope, widest.overflow === undefined ? widest.v : 2n ** 64n)
@@ -275,22 +280,6 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: Cond
     if (floats.length === 0) return (env) => (f(env) ? undefined : msg)
     return (env) => (floats.some((i) => Number.isNaN(env.args[i])) || !f(env) ? msg : undefined)
   })
-}
-
-/** A capture that may be absent can't be passed to a function: only `has` and `??` take it. */
-function noAbsentArguments(e: Expr, scope: Scope, fns: ReadonlyMap<string, Fn>): void {
-  const walk = (x: Expr): void => {
-    if (x.k === "call" && fns.has(x.name)) {
-      for (const a of x.args) {
-        const v = a.k === "var" ? scope.get(a.name) : undefined
-        if (v?.k === "cap" && v.c.absent) invalid(`${(a as { name: string }).name} may be absent and is passed to ${x.name}`)
-      }
-    }
-    for (const c of Object.values(x)) if (typeof c === "object" && c !== null && "k" in c) walk(c as Expr)
-    if (x.k === "call") x.args.forEach(walk)
-    if (x.k === "ins") x.set.forEach(walk)
-  }
-  walk(e)
 }
 
 /** `s is p`, one unit: length first, the match, then the ranges and named patterns' conditions inside it, in post-order. */
