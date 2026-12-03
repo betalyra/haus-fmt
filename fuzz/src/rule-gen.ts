@@ -654,7 +654,7 @@ function edge(st: State): void {
     case 23: {
       const big = `pattern ${name}b = {${name}c: upper} where len(${name}c)${" + -1".repeat(2000)} > 0 otherwise "m"`
       const set = `pattern ${name}l = {${name}d: upper} where 0 in {0${Array.from({ length: 89 + over }, (_, i) => `, ${i + 1}`).join("")}} otherwise "n"`
-      return void st.lines.push(`${big}\n\n${set}\n\ntype ${name}C = < >\n  by "generated"\n  where tag is ${name}b ${name}l otherwise "t"\n  ok AB\n  bad Ab`)
+      return void st.lines.push(`${big}\n\n${set}\n\ntype C${name} = < >\n  by "generated"\n  where tag is ${name}b ${name}l otherwise "t"\n  ok AB\n  bad Ab`)
     }
     // Negative literals: `-5` is one node and no level, `-x` and `-(5)` a unary minus (two nodes, a level). Exactly at a
     // limit, or one over.
@@ -705,7 +705,7 @@ function edge(st: State): void {
       return void st.lines.push(over ? `${deep}\n\n${type(`${name}U`, name)}` : deep)
     }
     // A rule on `closed < >`: rule-invalid.
-    case 13: return void st.lines.push(`type ${name}C = closed < >\n  by "generated"\n  where ${r.chance(0.5) ? `${name}C(s): s is "a"` : "tag is upper*3"}\n  ok ${name}C("a")\n  bad ${name}C("b")`)
+    case 13: return void st.lines.push(`type C${name} = closed < >\n  by "generated"\n  where ${r.chance(0.5) ? `C${name}(s): s is "a"` : "tag is upper*3"}\n  ok C${name}("a")\n  bad C${name}("b")`)
     // A name defined twice: rule-invalid.
     case 14: return void st.lines.push(r.pick([`pattern ${name} = "a"\n\npattern ${name} = "b"`, `chars ${name} = "a"\n\npattern ${name} = "b"`, `${type(`${name}T`, '"x"')}\n\n${type(`${name}T`, '"y"')}`]))
     // A `chars` item longer than one character: rule-invalid.

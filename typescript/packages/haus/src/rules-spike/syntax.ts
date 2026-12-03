@@ -546,7 +546,7 @@ export function parse(src: string): Item[] {
       return { k: "pattern", name, p, conds: is("where") ? (i++, conds()) : [] }
     }
     if (kw !== "type") return fail(`expected chars, fn, pattern, type or import`)
-    const name = fresh()
+    const name = peek().t === "id" && /^[A-Z][A-Za-z0-9_]*$/.test(peek().v) ? ts[i++]!.v : fail("expected a type name")
     eat("=")
     const sh = shape()
     if (!is("by")) return { k: "type", name, shape: sh, by: undefined, clauses: [], tag: undefined, examples: [] }
