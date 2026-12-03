@@ -39,12 +39,20 @@ export const tooLarge = (msg: string): never => {
 
 // ── sizes after inlining, without inlining ───────────────────
 
-/** A size linear in a function's parameters: `c + Σ k[i]·size(arg i)`, capped above the limit. */
+/**
+ * A size linear in a function's parameters: `c + Σ k[i]·size(arg i)`, capped above the limit.
+ * `k[i]` is 0 exactly when the body doesn't use parameter i: every use counts at least once.
+ */
 interface Form { readonly c: number; readonly k: readonly number[] }
 const CAP = LIMITS.nodes + 1
 const plus = (a: Form, b: Form): Form => ({ c: Math.min(CAP, a.c + b.c), k: a.k.map((x, i) => Math.min(CAP, x + b.k[i]!)) })
 const times = (n: number, f: Form): Form => ({ c: Math.min(CAP, n * f.c), k: f.k.map((x) => Math.min(CAP, n * x)) })
 
+/**
+ * Nodes after inlining: a call is its body with each parameter replaced by
+ * its argument; an argument whose parameter the body doesn't use counts
+ * once, as written (inlining drops it, the count doesn't).
+ */
 export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>): Form {
   const zero: Form = { c: 0, k: params.map(() => 0) }
   const node = (...xs: Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, { ...zero, c: 1 })
@@ -60,7 +68,8 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
     case "call": {
       const fn = fns.get(e.name)
       if (fn === undefined) return node(...e.args)
-      return fn.size.k.reduce((acc, k, j) => plus(acc, times(k, sizeForm(e.args[j]!, params, fns))), { ...zero, c: fn.size.c })
+      const copies = (k: number) => (k === 0 ? 1 : k)
+      return fn.size.k.reduce((acc, k, j) => plus(acc, times(copies(k), sizeForm(e.args[j]!, params, fns))), { ...zero, c: fn.size.c })
     }
     case "bin": return node(e.a, e.b)
     case "not": case "neg": return node(e.a)
@@ -78,6 +87,8 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
  * parentheses, call arguments (`len(…)` included, `has(x)` none), each call of
  * a function (its arguments one more), `not`,
  * unary `-`, `if`; inlined calls keep their argument level, so chains count.
+ * An argument whose parameter the body doesn't use (`w[i]` none) counts at
+ * the call, as written: the call's level plus the argument's own depth.
  */
 export interface DepthForm { readonly c: number; readonly w: readonly number[] }
 const NONE = -Infinity
@@ -99,7 +110,8 @@ export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<s
         if (e.name === "has") return leaf(0)
         const fn = fns.get(e.name)
         if (fn === undefined) return shift(all(e.args), 1)
-        return shift(e.args.reduce((acc, a, j) => dmax(acc, shift(go(a), fn.depth.w[j]! + 1)), leaf(fn.depth.c)), 1)
+        const at = (w: number) => (w === NONE ? 0 : w + 1)
+        return shift(e.args.reduce((acc, a, j) => dmax(acc, shift(go(a), at(fn.depth.w[j]!))), leaf(fn.depth.c)), 1)
       }
       case "bin": return all([e.a, e.b])
       case "inr": return all([e.a, e.lo, e.hi])
