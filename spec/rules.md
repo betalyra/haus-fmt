@@ -1064,7 +1064,9 @@ rules can be compared across implementations.
 **Scope.** Rules on a closed variant type `T` whose case `T String` (the
 tag is the type's name) carries a clause; the type may have other cases
 without a rule (`closed < T String | Other (Maybe String) >`), which are
-read and checked for their shape and not tested. Tag clauses, through
+read and checked for their shape and not tested. A `TYPE` line on a case
+that doesn't take one `String` is outside this scope: a runner answers it
+somehow (it doesn't crash), and the answer is not compared. Tag clauses, through
 `@TYPE` lines (below). Covered: `String`
 arguments, patterns, conditions, functions, named patterns, character sets.
 Every other rule (other argument types, nested binders, parts with rules of
@@ -1149,10 +1151,12 @@ reported by the harness, not by the format.
 **What a runner leaves out.** A runner applies this chapter, not the rest of
 core §14: it reads `import` lines for their syntax only and resolves nothing,
 and reports no error of core §14 when loading (`closed < >` without a rule
-loads). It still resolves the file's types as the core does (spreads, aliases,
+loads, and so does a file whose types don't resolve, such as `type R = R`:
+its `=` lines give that error's code). It still resolves the file's types as the core does (spreads, aliases,
 record cases) where a step needs them, such as examples against the shape and
-`=` lines. A type with a rule whose shape names a type the file doesn't
-define (a typo, or an imported type) is `rule-invalid`, in its first step
+`=` lines. A type with a rule whose shape reaches a type the file doesn't
+define (a typo, or an imported type), directly or through the types it names
+(`type X = Strig` and a case `U X`), is `rule-invalid`, in its first step
 (place); a type without a rule may, and the file loads (its `=` lines give
 `err unknown-type`, as above). A type defined twice is `rule-invalid` there, in the first step of
 the second definition (in a schema binding, `duplicate-type`), and
