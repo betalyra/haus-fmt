@@ -134,6 +134,11 @@ describe("rule spike: load checks (draft v3)", () => {
       rejects(`type T = closed ${shape}`, "schema-syntax", "")
     }
     accepts("type A = closed < A (Maybe String) closed { a: Int32 } (Array (Maybe String)) < X | Y > a >")
+    // Examples are checked against the shape also when another case has an applied argument type.
+    const other = (bad: string) => `type T3 = closed < T3 String | Other (Maybe String) (Array Int32) >\n  by "g"\n  where T3(s): s is "ab" | "b"\n  ok T3("ab")\n  bad ${bad}`
+    for (const bad of ['T3("bad")', 'Other(Some("x"), [1, 2])', "Other(None, [])"]) expect(compileRules(other(bad)).ok).toBe(true)
+    rejects(other("Other(Some(1), [])"), "rule-invalid", "doesn't have the type's shape")
+    rejects(other('Other(None, ["x"])'), "rule-invalid", "doesn't have the type's shape")
     // Numbers of the rule language have no leading zero.
     rejects(`pattern p = "a"*01`, "schema-syntax", "leading zero")
     rejects(T("s is {n: digit in 01..5}"), "schema-syntax", "leading zero")
