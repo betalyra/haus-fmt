@@ -124,6 +124,35 @@ fn post_order_innermost_first() {
 }
 
 #[test]
+fn fixed_texts_without_otherwise() {
+    // Without any `otherwise`: the draft's fixed texts.
+    let src = r#"
+        pattern even = {d: digit in 0..9} where d mod 2 == 0
+        type T = closed < T String > by "t"
+          where T(s): s is {n: digit*2 in 10..20} "-" even, len(s) <= 4
+          ok T("12-4") bad T("x")
+    "#;
+    let r = Rules::compile(src).unwrap();
+    let msg = |t: &str| r.check("T", t).unwrap_err().message;
+    assert_eq!(msg("x"), "does not match");
+    assert_eq!(msg("99-4"), "a capture is out of its range");
+    assert_eq!(msg("12-5"), "a condition does not hold"); // the named pattern's condition
+    assert_eq!(msg("12-4-"), "longer than 4 characters");
+    let r = rule("len(s) > 1");
+    assert_eq!(r.check("T", "a").unwrap_err().message, "a condition does not hold");
+    // With the `is` condition's message: it stands for the match, ranges and conditions without their own.
+    let with_is = src.replace("\"-\" even,", "\"-\" even otherwise \"is\",");
+    let r = Rules::compile(&with_is).unwrap();
+    let msg = |t: &str| r.check("T", t).unwrap_err().message;
+    assert_eq!(msg("x"), "is");
+    assert_eq!(msg("99-4"), "is");
+    assert_eq!(msg("12-5"), "is");
+    // A named pattern's own message wins over the `is` condition's.
+    let own = with_is.replace("d mod 2 == 0", "d mod 2 == 0 otherwise \"odd\"");
+    assert_eq!(Rules::compile(&own).unwrap().check("T", "12-5").unwrap_err().message, "odd");
+}
+
+#[test]
 fn first_failing_condition_in_source_order() {
     let r = rule("len(s) > 3 otherwise \"short\", s is digit* otherwise \"digits\", len(s) < 6 otherwise \"long\"");
     assert_eq!(r.check("T", "ab").unwrap_err().message, "short");
