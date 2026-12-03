@@ -158,3 +158,113 @@ T 31 "1"
 === expected
 00012 load ok
 00012 0 ok
+
+=== rules three quotes in a pattern: "" followed by "a" (Swift clean room; Lean, Rust)
+type T = closed < T String >
+  by "test"
+  where T(s): s is """a"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00013 load ok
+00013 0 ok
+00013 1 no 646f6573206e6f74206d61746368
+
+=== rules len of a string literal in a capture range end (Swift clean room)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..len("ab")}
+  ok  T("1")
+  bad T("a")
+=== cases
+T 32 "2"
+T 33 "3"
+=== expected
+00014 load ok
+00014 0 ok
+00014 1 no 612063617074757265206973206f7574206f66206974732072616e6765
+
+=== rules capture range ends count as condition nodes: f12(0) is 4095, with the lower end 4096 (Swift clean room)
+fn f1(x) = x
+fn f2(x) = f1(x) + f1(x)
+fn f3(x) = f2(x) + f2(x)
+fn f4(x) = f3(x) + f3(x)
+fn f5(x) = f4(x) + f4(x)
+fn f6(x) = f5(x) + f5(x)
+fn f7(x) = f6(x) + f6(x)
+fn f8(x) = f7(x) + f7(x)
+fn f9(x) = f8(x) + f8(x)
+fn f10(x) = f9(x) + f9(x)
+fn f11(x) = f10(x) + f10(x)
+fn f12(x) = f11(x) + f11(x)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..f12(0)}
+  ok  T("0")
+  bad T("a")
+=== cases
+T 30 "0"
+=== expected
+00015 load ok
+00015 0 ok
+
+=== rules the same with f13(0): 8191 nodes, rule-too-large before evaluating
+fn f1(x) = x
+fn f2(x) = f1(x) + f1(x)
+fn f3(x) = f2(x) + f2(x)
+fn f4(x) = f3(x) + f3(x)
+fn f5(x) = f4(x) + f4(x)
+fn f6(x) = f5(x) + f5(x)
+fn f7(x) = f6(x) + f6(x)
+fn f8(x) = f7(x) + f7(x)
+fn f9(x) = f8(x) + f8(x)
+fn f10(x) = f9(x) + f9(x)
+fn f11(x) = f10(x) + f10(x)
+fn f12(x) = f11(x) + f11(x)
+fn f13(x) = f12(x) + f12(x)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..f13(0)}
+  ok  T("0")
+  bad T("a")
+=== cases
+=== expected
+00016 load err rule-too-large
+
+=== rules a type with a rule whose shape names an undefined type (Python and Swift clean rooms)
+type T = closed < T Strig >
+  by "test"
+  where T(_): 1 == 1
+  ok  T("a")
+  bad T("b")
+=== cases
+=== expected
+00017 load err rule-invalid
+
+=== rules the same in a case without a clause
+type T = closed < T String | U Strig >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+=== expected
+00018 load err rule-invalid
+
+=== rules an undefined type in a type without a rule: the file loads, = lines give its code
+type X = Strig
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+=T 5428226122290a "T("a")"
+T 61 "a"
+=== expected
+00019 load ok
+00019 0 err unknown-type
+00019 1 ok

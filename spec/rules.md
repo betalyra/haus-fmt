@@ -169,9 +169,9 @@ A number may not be followed by a digit, a `_`, or a `.` that doesn't start
 
 **Strings** are basic strings of the core grammar (`"…"`, with the escapes
 of core §4), never block strings. Their value is the code points after the
-escapes. Three quotes in a row (`"""`) where a rule's string may start are
-`schema-syntax`, never `""` followed by a string (examples are haus values,
-§4.4, where the core reads them).
+escapes. A string ends at its first unescaped quote, so `"""a"` in a pattern
+is `""` followed by `"a"` (blanks may be empty), never a block string
+(examples are haus values, §4.4, where the core reads them).
 
 ### 3.3 Grammar
 
@@ -396,8 +396,10 @@ For an integer capture:
   (`{d: digit*19 in 0..9}`, and `{d: digit*1.. in 0..9}`, which has no
   longest text);
 - `a` and `b` are constant integer expressions: literals, operators, `if`,
-  and calls whose arguments are constant (`1..9007199254740991 div 86400`),
-  evaluated when the schema is loaded. An end with a name in it, or of
+  `len` of a string literal, and calls whose arguments are constant
+  (`1..9007199254740991 div 86400`, `0..len("ab")`), evaluated when the
+  schema is loaded, after the size step: their nodes count as conditions
+  (§7.4), so no constant takes more than the condition limit to evaluate. An end with a name in it, or of
   another kind, is `rule-invalid`, and so is an empty range (`a` above `b`),
   or an end outside 64 bits (§6.5);
 - its value is the number its digits spell in decimal, leading zeros
@@ -582,7 +584,7 @@ is `rule-invalid`. So no binding can overflow, wrap or round. The intervals:
 | a number literal `n` | `n..n`; `n` itself must fit, before a minus: `-9223372036854775808` can't be written (write `-9223372036854775807 - 1`) |
 | a binder name of `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16` or `UInt32` | the type's range |
 | an integer capture | its range `a..b` |
-| `x ?? d` on an integer capture | the hull of its range and `d`, which must fit |
+| `x ?? d` on an integer capture | the hull of its range and `d`; `d` is a literal, so its `n` must fit before the minus, as above |
 | `len(x)` | `0..16777216` (the string limit of core §7), whatever `x` |
 | `-a` | `−hi..−lo` |
 | `a + b`, `a - b` | `lo₁ + lo₂..hi₁ + hi₂`, `lo₁ − hi₂..hi₁ − lo₂` |
@@ -697,14 +699,19 @@ counts 1023 + 1024 × 2 + 2 = 3073 and loads, and `f12(len(s)) == 1` doesn't.
 
 The nodes of one **clause** are the nodes of its expression conditions, and,
 for each `s is p`, the nodes of the conditions of the named patterns `p`
-uses, each use counted, nested uses included; `s is p` counts nothing itself,
-and capture ranges count nothing. A tag clause's nodes are those of the named
-patterns its pattern uses, counted the same way. `len(s) + -1 + … + -1 > 0` with `t` terms
+uses, each use counted, nested uses included, and the nodes of both ends of
+every capture range in `p` and in those named patterns, counted the same way;
+`s is p` counts nothing itself. A tag clause's nodes are those of the named
+patterns and capture ranges its pattern uses, counted the same way. So
+`s is {d: digit in 0..f(0)}`, with `fn f1(x) = x` and
+`fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` (`f_i(0)` has 2^i − 1 nodes), loads
+with `f12` (1 + 4095 = 4096 nodes) and is `rule-too-large` with `f13`, before
+anything is evaluated. `len(s) + -1 + … + -1 > 0` with `t` terms
 has 2 + 2t + 2 nodes: 2046 terms load, 2047 don't; with terms `-len(s)`
 (a unary minus, 3 nodes each, and its `+`) it has 2 + 4t + 2: 1023 terms
 load, 1024 don't. The nodes of a **named pattern** are those of its own
-conditions and of the named patterns its body uses, and are limited where it
-is defined too.
+conditions, its capture ranges' ends, and the named patterns its body uses,
+and are limited where it is defined too.
 
 ### 7.5 Nesting
 
@@ -1062,7 +1069,8 @@ digits (`00000`) in file names and in the output:
   example, checked as §8 says (not run).
 - `DIR/k.cases`: one line per test, `TYPE HEX`: a type of the file, a space,
   and the string argument as lowercase hex of its UTF-8 bytes (empty for the
-  empty string; a trailing space is allowed). A line is split at its spaces;
+  empty string; a trailing space is allowed). A line is split at each space,
+so two spaces in a row leave an empty field between them;
   the first field is `TYPE`, the second `HEX` (empty when missing), and
   further fields are ignored. Lines of only whitespace are skipped, and not
   counted.
@@ -1085,7 +1093,7 @@ patterns' conditions, without length first); a type without a tag clause
 accepts it. So types like `type C = < > where tag is …` are covered too. On these two kinds of line the runner checks the rule only, not the
 value's shape: a type without a rule, or without a clause for that case,
 accepts every line. A `TYPE` (or the type of an `@TYPE` line) that isn't a type of the file gives
-`k i no` with the hex of `not a type of these rules`, after the hex is checked; bad hex (an odd number of
+`k i no` with the hex of `not a type of these rules`, after the hex and its UTF-8 are checked; bad hex (an odd number of
 digits, or a character other than `0`–`9` and `a`–`f`) gives `k i err bad-hex`,
 and bytes that aren't UTF-8 `k i err invalid-utf8`.
 
@@ -1133,7 +1141,10 @@ core §14: it reads `import` lines for their syntax only and resolves nothing,
 and reports no error of core §14 when loading (`closed < >` without a rule
 loads). It still resolves the file's types as the core does (spreads, aliases,
 record cases) where a step needs them, such as examples against the shape and
-`=` lines. A type defined twice is `rule-invalid` there, in the first step of
+`=` lines. A type with a rule whose shape names a type the file doesn't
+define (a typo, or an imported type) is `rule-invalid`, in its first step
+(place); a type without a rule may, and the file loads (its `=` lines give
+`err unknown-type`, as above). A type defined twice is `rule-invalid` there, in the first step of
 the second definition (in a schema binding, `duplicate-type`), and
 `closed < >` with a rule is `rule-invalid` (the clause names no case; in a
 schema binding also `closed-empty-variant`). A runner reports the errors of
