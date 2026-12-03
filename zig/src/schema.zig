@@ -940,6 +940,14 @@ const Checker = struct {
         try c.warnings.append(c.arena, .{ .code = code, .line = pos.line, .column = pos.column, .offset = @intCast(offset) });
     }
 
+    /// The batch runner loads a file whose types don't resolve (spec/rules.md,
+    /// Appendix A): the error's code is kept for decoding. Elsewhere `e`.
+    fn deferError(c: *Checker, e: Error) Error!void {
+        if (!c.rule_runner or e != error.Haus) return e;
+        const d = c.p.diag orelse return e;
+        if (c.schema.deferred == null) c.schema.deferred = d.code;
+    }
+
     // ── names ────────────────────────────────────────────────
 
     fn lookup(c: *Checker, name: []const u8) ?Ref {
@@ -980,6 +988,12 @@ const Checker = struct {
                     for (n.args) |a| try c.resolve(def, a, false);
                     return;
                 };
+                if (ref == .unresolved) {
+                    // An imported name in the batch runner, which resolves
+                    // no import: no error of its own (Appendix A).
+                    for (n.args) |a| try c.resolve(def, a, false);
+                    return;
+                }
                 n.ref = ref;
                 const want: usize = switch (ref) {
                     .builtin => |b| b.arity(),
@@ -1611,7 +1625,7 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
             // Read for its syntax only: the names stand for any value.
             for (imp.names) |n| {
                 if ((try imported.fetchPut(arena, n.name, {})) != null) return c.fail(.@"duplicate-import", n.at, "{s} imported twice", .{n.name});
-                try s.scope.put(arena, n.name, .{ .builtin = .Any });
+                try s.scope.put(arena, n.name, .unresolved);
             }
             continue;
         }
@@ -1672,9 +1686,9 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
     for (s.defs) |d| try c.resolveDef(d);
     try c.checkSpreadCycles();
     for (s.defs) |d| try c.expandAll(d.body);
-    for (s.defs) |d| _ = try c.defHead(d);
+    for (s.defs) |d| _ = c.defHead(d) catch |e| try c.deferError(e);
     for (s.defs) |d| c.classifyCases(d.body);
-    try c.checkGrowing();
+    c.checkGrowing() catch |e| try c.deferError(e);
     for (s.defs) |d| try c.jsonFormWarnings(d.body);
 
     // The rules (spec/rules.md §8), once the types are resolved.

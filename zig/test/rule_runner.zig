@@ -116,6 +116,9 @@ fn runLine(gpa: Allocator, arena: Allocator, out: *std.Io.Writer, s: *const haus
         .whole => {
             // A file that breaks core §14 can't be decoded with.
             if (s.deferred) |code| return out.print("err {s}", .{@tagName(code)});
+            // A shape that reaches an imported type: the runner resolves
+            // no import (these lines are not defined for it).
+            if (try rulelang.check.namesUnknown(gpa, def)) return out.writeAll("err unknown-type");
             var d: haus.Diagnostic = .{};
             _ = haus.decoding.decodeText(gpa, arena, def, bytes, .{ .diagnostic = &d }) catch |e| switch (e) {
                 error.Haus => {

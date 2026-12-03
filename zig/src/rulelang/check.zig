@@ -1285,7 +1285,7 @@ const TypeCheck = struct {
 /// Whether the shape of `def`, through the types it names, names a type
 /// that isn't resolved (an unknown type, which only the batch runner
 /// loads).
-fn namesUnknown(gpa: Allocator, def: *const schema.Def) Allocator.Error!bool {
+pub fn namesUnknown(gpa: Allocator, def: *const schema.Def) Allocator.Error!bool {
     var work: std.ArrayList(*const schema.Expr) = .empty;
     defer work.deinit(gpa);
     var seen: std.AutoHashMapUnmanaged(*const schema.Def, void) = .empty;
