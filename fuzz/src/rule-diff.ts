@@ -57,6 +57,25 @@ function writeBatch(dir: string, files: readonly GenFile[]): void {
 }
 
 /** A runner's lines, by file key; a file with no lines crashed the runner. */
+/**
+ * A runner's lines for a batch, by file key. When its output stops before the
+ * batch ends (a crash takes the process down), each missing file is run again
+ * alone: only a file that crashes alone has no lines, so one crash isn't
+ * reported as a crash of every later file.
+ */
+function runBatch(r: Runner, dir: string, files: readonly GenFile[]): Map<string, string[]> {
+  const byKey = run(r, dir, files.length)
+  const alone = join(out, `alone-${r.name}`)
+  files.forEach((f, n) => {
+    const k = key(n)
+    if (byKey.has(k)) return
+    writeBatch(alone, [f])
+    const lines = run(r, alone, 1).get(key(0))
+    if (lines !== undefined) byKey.set(k, lines.map((l) => k + l.slice(5)))
+  })
+  return byKey
+}
+
 function run(r: Runner, dir: string, n: number): Map<string, string[]> {
   const p = spawnSync(r.command[0]!, [...r.command.slice(1), dir, String(n)], { encoding: "utf8", maxBuffer: 1 << 30 })
   if (p.error) throw new Error(`${r.name}: ${p.error.message}`)
@@ -126,18 +145,25 @@ const scratch = join(out, "shrink")
 const verdicts = new Map<string, number>()
 const found: { readonly runner: string; readonly why: string; readonly file: GenFile }[] = []
 const unconfirmed: GenFile[] = []
+/** Every disagreement is counted; the first 200 are kept (shrunk where possible) and written out. */
+let total = 0
+type Found = (typeof found)[number]
+const report = (d: Found, finish: (d: Found) => Found = (x) => x) => {
+  total++
+  if (found.length < 200) found.push(finish(d))
+}
 let [cases, judged, refCases] = [0, 0, 0]
 for (let done = 0; done < count; done += batch) {
   const files = Array.from({ length: Math.min(batch, count - done) }, () => generateFile(r))
   writeBatch(dir, files)
-  const results = runners.map((x) => run(x, dir, files.length))
+  const results = runners.map((x) => runBatch(x, dir, files))
   const mine = results[runners.indexOf(primary)]!
   files.forEach((f, n) => {
     const k = key(n)
     const lines = mine.get(k)
     const verdict = lines?.[0]?.slice(6) ?? "crash"
     verdicts.set(verdict, (verdicts.get(verdict) ?? 0) + 1)
-    if (lines === undefined && found.length < 200) found.push({ runner: primary.name, why: `${primary.name} crashed (no output)`, file: f })
+    if (lines === undefined) report({ runner: primary.name, why: `${primary.name} crashed (no output, alone too)`, file: f })
     cases += Math.max(0, (lines?.length ?? 1) - 1)
     runners.forEach((o, i) => {
       if (o === primary) return
@@ -149,8 +175,7 @@ for (let done = 0; done < count; done += batch) {
       const why = compare(o, lines, theirs)
       if (why === undefined) return
       if (why === "unconfirmed") return void unconfirmed.push(f)
-      if (found.length >= 200) return
-      found.push({ runner: o.name, why, file: shrink(f, o, scratch, why.split(":")[0]!) })
+      report({ runner: o.name, why, file: f }, (d) => ({ ...d, file: shrink(f, o, scratch, why.split(":")[0]!) }))
     })
   })
 }
@@ -174,7 +199,7 @@ function byWitness(files: readonly GenFile[]): GenFile[] {
     const c = compileRules(f.text)
     const m = c.ok ? undefined : /ambiguous: (".*") has two readings/.exec(c.error.message)
     const two = m && f.ref ? hasTwoReadings(f.ref, JSON.parse(m[1]!) as string) : undefined
-    if (two === false) found.push({ runner: "ref", why: `witness: the prototype's witness ${m![1]} has fewer than two readings`, file: f })
+    if (two === false) report({ runner: "ref", why: `witness: the prototype's witness ${m![1]} has fewer than two readings`, file: f })
     return two === undefined
   })
 }
@@ -186,7 +211,7 @@ console.log(`${cases} cases checked by ${primary.name}; the reference judged ${j
 console.log(`${unconfirmed.length} rejections as rule-invalid the reference didn't find at first: ${unconfirmed.length - deeper.length} confirmed with longer texts, ${deeper.length - stillUnconfirmed.length} by the prototype's witness; ${stillUnconfirmed.length} unconfirmed (not counted, written out)`)
 mkdirSync(out, { recursive: true })
 stillUnconfirmed.slice(0, 20).forEach((f, n) => writeFileSync(join(out, `unconfirmed-${seed}-${n}.rules`), f.text))
-if (found.length === 0) console.log("no disagreements")
+console.log(total === 0 ? "no disagreements" : `${total} disagreements${total > found.length ? `, the first ${found.length} written out` : ""}`)
 found.forEach((d, n) => {
   const name = join(out, `fail-${seed}-${n}`)
   mkdirSync(name, { recursive: true })

@@ -122,9 +122,18 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(`type T = closed < T String > by "t" where T(s): s is "x"`, "schema-syntax", "examples")
     rejects(`type T = closed < T String > by "t" ok T("x") bad T("y")`, "rule-invalid", "no clause")
     // An example that isn't one haus value is a syntax error, before any other check of the file.
-    rejects(`${T("s is digit*")}\npattern p = {a: "x"} | "x"`.replace('bad T("")', 'bad }T("x")'), "schema-syntax", "not a haus value")
+    rejects(`${T("s is digit*")}\npattern p = {a: "x"} | "x"`.replace('bad T("")', 'bad }T("x")'), "schema-syntax", "not one haus value")
     rejects(T("s is digit*").replace('ok T("")', 'ok T(""'), "schema-syntax", "")
     rejects(T("s is digit*").replace('bad T("")', 'bad T("a") T("b")'), "schema-syntax", "")
+    // Examples follow `( ws example )+`: no comma between them.
+    rejects(T("s is digit*").replace(' bad T("")', ' ,bad T("")'), "schema-syntax", "not one haus value")
+    // The shape by the core grammar: a leading bar is fine; after a bar comes a new case, a tag.
+    accepts('type T = closed <| T String > by "t" where T(s): s is "x" ok T("x") bad T("y")')
+    accepts("type E = closed <| >\ntype F = < >")
+    for (const shape of ["< T St|ring >", "< T Str|ing >", "< t String >", "< T String | >", "< T closed >", "< T (String >"]) {
+      rejects(`type T = closed ${shape}`, "schema-syntax", "")
+    }
+    accepts("type A = closed < A (Maybe String) closed { a: Int32 } (Array (Maybe String)) < X | Y > a >")
     // Numbers of the rule language have no leading zero.
     rejects(`pattern p = "a"*01`, "schema-syntax", "leading zero")
     rejects(T("s is {n: digit in 01..5}"), "schema-syntax", "leading zero")
@@ -132,7 +141,7 @@ describe("rule spike: load checks (draft v3)", () => {
     // Class references are not a nesting level.
     accepts(`class c0 = "x"\n${Array.from({ length: 140 }, (_, i) => `class c${i + 1} = c${i}`).join("\n")}\npattern p = ${"(".repeat(127)}c140${")".repeat(127)}`)
     // Example values follow the haus grammar strictly.
-    for (const bad of ["007", "1_"]) rejects(`type B = closed < B Int32 > by "t" where B(x): x > 1 ok B(2) bad B(${bad})`, "schema-syntax", "not a haus value")
+    for (const bad of ["007", "1_"]) rejects(`type B = closed < B Int32 > by "t" where B(x): x > 1 ok B(2) bad B(${bad})`, "schema-syntax", "not one haus value")
     // A rule stands only on a variant written directly as the type.
     rejects(`type T = (closed < T String >) by "t" where T(s): s is "x" ok T("x") bad T("y")`, "rule-invalid", "not in parentheses")
     accepts('type T = (closed < T String >)\ntype U = closed < U String > by "t" where U(s): s is "x" ok U("x") bad U("y")')
