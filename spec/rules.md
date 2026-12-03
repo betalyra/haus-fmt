@@ -1085,15 +1085,23 @@ stops at its first error, or none:
 - `k i no HEX`: `TYPE`'s own rule rejects it (at `$`), with its message;
 - `k i at PATH HEX`: the rule of a part rejects it, at `PATH` (core §15,
   `$[1]`, `$.from`), with that rule's message: `BBox(LatLng(0, 0), LatLng(91,
-  1))` gives `at $[1]` and the message of `LatLng`'s rule;
+  1))` gives `at $[1]` and the message of `LatLng`'s rule. The rule of
+  another type that rejects at `$` gives `at $` (`type Alias = Pos` and
+  `=Alias` with a value `Pos`'s rule rejects); a part's rule inside a
+  `Secret` gives `err invalid-secret` (§9.5);
 - `k i err CODE`: any other error, with its code: the text is not one haus
   value (`unterminated-string`, …) or doesn't fit the shape
   (`type-mismatch`, `missing-field`, …). Only the code is compared; core
   §17 leaves these messages open.
 
 An unknown `TYPE`, bad hex and bytes that aren't UTF-8 are answered as on the
-other lines. These lines are defined for types whose shapes name no imported
-type, as the runner resolves no import; the suite has no other. They also run
+other lines. Decoding needs the file's types resolved: a file that loads but
+breaks core §14 (`unknown-type`, `duplicate-type`, …) gives `k i err CODE`
+with that error's code on every `=` line. These lines are defined for types
+whose shapes name no imported type, as the runner resolves no import, and for
+values with at most one error: which of two errors a decoder reports first is
+open (core §17; fields in text or schema order, missing fields first or
+last). The suite has no other. They also run
 examples as tests: an `ok` example is an `=` line that must give `ok`, a
 `bad` example one that must give `no` (§10).
 
