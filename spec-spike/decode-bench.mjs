@@ -6,17 +6,17 @@
 //
 // Configurations, same documents:
 //   today        std/time built in (checkStdTime) and the official packages' hand-written rules
-//   rules        the time types from a package @bench/time (`closed < Instant String >` …) and the
-//                official packages, all checked by the interpreter (spec-spike/*.rules)
+//   rules        the time types and the official packages' types from packages whose schemas are
+//                spec-spike/*.rules (@rules/time, @rules/money, …), their rules inline, checked by the
+//                binding's rule language
 //   hand-pkg     @bench/time with checkStdTime as its rules, official rules hand-written:
 //                isolates the interpreter from the time types being a package variant
 //   shape-only   @bench/time and the official packages shape-only: no rule checked
 import { readFileSync } from "node:fs"
 import { checkStdTime, OFFICIAL } from "../typescript/packages/haus/dist/index.js"
 import { bboxRule, currencyRule, latLngRule, uuidRule } from "../typescript/packages/haus/dist/official.js"
-import { Package, Schema, Sources, Type } from "../typescript/packages/haus/dist/haus.js"
-import { checkOwn, compileRules } from "../typescript/packages/haus/dist/rules-spike/compile.js"
-import { withRules } from "../typescript/packages/haus/dist/rules-spike/values.js"
+import { Package, Result, Schema, Sources, Type } from "../typescript/packages/haus/dist/haus.js"
+import { checkOwn, loadRules } from "../typescript/packages/haus/dist/rules/batch.js"
 
 const ORDERS = Number(process.argv[2] ?? 20000)
 const ROUNDS = 7
@@ -38,9 +38,9 @@ const order = (i) => `{ id: ${i}, key: Uuid("${hex(8)}-${hex(4)}-${hex(4)}-${hex
 const text = `[${Array.from({ length: ORDERS }, (_, i) => order(i)).join(",\n")}]`
 
 // ── schemas ──
-const appSchema = (time) => `import @haus-fmt/money (Money)
-import @haus-fmt/geo (LatLng)
-import @haus-fmt/uuid (Uuid)
+const appSchema = (time, scope = "@haus-fmt") => `import ${scope}/money (Money)
+import ${scope}/geo (LatLng)
+import ${scope}/uuid (Uuid)
 import ${time} (Instant, Date, Duration)
 type Item = { sku: String, qty: Int, price: Money }
 type Order = { id: Int, key: Uuid, customer: String, placed: Instant, due: Date, shipped: Maybe Instant, window: Duration, total: Money, at: LatLng, express: Bool, items: Array Item, note: String }
@@ -51,15 +51,17 @@ const benchTime = ok(Package.make({
   manifest: `{ name: "@bench/time", version: "1.0.0", rules: { "Instant": "time", "Date": "time", "Duration": "time" } }`,
   schema: "type Instant = closed < Instant String >\ntype Date = closed < Date String >\ntype Duration = closed < Duration String >",
 }))
-const compiled = (name) => { const r = compileRules(read(name)); if (!r.ok) throw r.error; return r.rules }
+const compiled = (name) => { const r = loadRules(read(name)); if (!r.ok) throw new Error(r.error.message); return r.rules }
 const timeRules = compiled("time.rules")
-const spiked = (dir) => withRules(OFFICIAL.get(`@haus-fmt/${dir}`), ((rules) => (type, value) => checkOwn(rules, type, value))(compiled(`${dir}.rules`)))
-const handTime = withRules(benchTime, (type, value) => checkStdTime(type, value.values[0]))
-const compile = (time, packages) => ok(Schema.compile(packages.reduce((s, p) => Sources.withPackage(s, p), ok(Sources.make("orders.schema.haus", { "orders.schema.haus": appSchema(time) })))))
+/** A package whose schema is a spike rules file, its rules inline. */
+const ruled = (dir) => ok(Package.make({ manifest: `{ name: "@rules/${dir}", version: "1.0.0" }`, schema: read(`${dir}.rules`) }))
+const handTime = ok(Package.withRule(benchTime, "Instant", (v) => (checkStdTime("Instant", v.values[0]) === undefined ? Result.void : Result.fail("not an Instant"))))
+const withHand = ["Date", "Duration"].reduce((p, t) => ok(Package.withRule(p, t, (v) => (checkStdTime(t, v.values[0]) === undefined ? Result.void : Result.fail(`not a ${t}`)))), handTime)
+const compile = (time, packages, scope) => ok(Schema.compile(packages.reduce((s, p) => Sources.withPackage(s, p), ok(Sources.make("orders.schema.haus", { "orders.schema.haus": appSchema(time, scope) })))))
 const configs = {
   today: compile("std/time", []),
-  rules: compile("@bench/time", [withRules(benchTime, (type, value) => checkOwn(timeRules, type, value)), spiked("money"), spiked("geo"), spiked("uuid")]),
-  "hand-pkg": compile("@bench/time", [handTime]),
+  rules: compile("@rules/time", ["time", "money", "geo", "uuid"].map(ruled), "@rules"),
+  "hand-pkg": compile("@bench/time", [withHand]),
   "shape-only": compile("@bench/time", [Package.shapeOnly(benchTime), ...["money", "geo", "uuid"].map((d) => Package.shapeOnly(OFFICIAL.get(`@haus-fmt/${d}`)))]),
 }
 const Orders = Type.make("orders#Orders")

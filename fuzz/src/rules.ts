@@ -16,10 +16,8 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
-import { canonical, engineSchemaOf, OFFICIAL, parseAll, Schema, Sources, TypeHandle } from "../../typescript/packages/haus/dist/index.js"
+import { canonical, engineSchemaOf, OFFICIAL, Package, parseAll, Schema, Sources, TypeHandle } from "../../typescript/packages/haus/dist/index.js"
 import * as h from "../../typescript/packages/haus/dist/schema.js"
-import { checkOwn, compileRules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
-import { withRules } from "../../typescript/packages/haus/dist/rules-spike/values.js"
 import { COMMENTS, Rng } from "./generate.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 
@@ -589,20 +587,20 @@ async function typescriptRunner(): Promise<Runner> {
 }
 
 /**
- * The rule-language spike: the same compile and decoder as the typescript
- * runner, with each official package's rules replaced by the interpreter
- * running spec-spike/<dir>.rules (plans/haus-rule-language-design-draft.md).
+ * The rule language: the same compile and decoder as the typescript runner,
+ * with each official package's schema replaced by spec-spike/<dir>.rules, its
+ * rules written inline, as a package of its own (`@rules-spike/<dir>`): the
+ * official packages carry no rules in their schemas until the switch-over.
  */
 async function rulesSpikeRunner(): Promise<Runner> {
   const compiled = new Map<string, Record<string, h.Schema<unknown>>>()
   for (const p of RULES) {
-    const pkg = `@haus-fmt/${p.dir}`
-    const rules = compileRules(readFileSync(join(root, `spec-spike/${p.dir}.rules`), "utf8"))
-    if (!rules.ok) throw rules.error
-    const spiked = withRules(OFFICIAL.get(pkg)!, (type, value) => checkOwn(rules.rules, type, value))
+    const pkg = `@rules-spike/${p.dir}`
+    const value = Package.make({ manifest: `{ name: "${pkg}", version: "1.0.0" }`, schema: readFileSync(join(root, `spec-spike/${p.dir}.rules`), "utf8") })
+    if (value._tag === "Failure") throw value.failure
     const text = `import ${pkg}@1 (${p.types.join(", ")})\ntype Uses = { ${p.types.map((t, i) => `t${i}: ${t}`).join(", ")} }`
     const sources = Sources.make("p.schema.haus", { "p.schema.haus": text })
-    const schema = sources._tag === "Success" ? Schema.compile(Sources.withPackage(sources.success, spiked)) : sources
+    const schema = sources._tag === "Success" ? Schema.compile(Sources.withPackage(sources.success, value.success)) : sources
     if (schema._tag === "Failure") throw schema.failure
     compiled.set(p.name, Object.fromEntries(p.types.map((t) => [t, engineSchemaOf(schema.success, TypeHandle.make(`${pkg}@1#${t}`))])))
   }

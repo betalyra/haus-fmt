@@ -1,6 +1,6 @@
 /**
- * The TypeScript prototype's runner for the differential rule fuzz (draft v3,
- * "Differential rule fuzz: batch format"):
+ * The TypeScript binding's runner for the differential rule fuzz (spec/rules.md
+ * Appendix A, the batch format):
  *
  *   node fuzz/src/rule-runner-ts.ts DIR N
  *
@@ -13,7 +13,7 @@
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { checkOwn, checkTag, compileRules, type Rules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
+import { checkOwn, checkTag, loadRules, type Rules } from "../../typescript/packages/haus/dist/rules/batch.js"
 
 const [dir, count] = [process.argv[2], Number(process.argv[3])]
 if (dir === undefined || !Number.isInteger(count)) {
@@ -70,7 +70,7 @@ for (let n = 0; n < count; n++) {
     process.exit(1)
   }
   try {
-    const compiled = compileRules(source)
+    const compiled = loadRules(source)
     out.push(...(compiled.ok ? [`${k} load ok`, ...cases(k, compiled.rules, caseText)] : [`${k} load err ${compiled.error.code}`]))
   } catch (e) {
     console.error(`${k}: ${e instanceof Error ? e.stack : String(e)}`)

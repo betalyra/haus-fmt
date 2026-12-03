@@ -2,7 +2,7 @@
 // Build typescript/packages/haus first. Run: node spec-spike/bench.mjs
 import { readFileSync } from "node:fs"
 import { checkStdTime } from "../typescript/packages/haus/dist/index.js"
-import { checkRule, compileRules } from "../typescript/packages/haus/dist/rules-spike/compile.js"
+import { checkRule, loadRules as compileRules } from "../typescript/packages/haus/dist/rules/batch.js"
 
 const source = readFileSync(new URL("time.rules", import.meta.url), "utf8")
 const ms = (f) => { const t = performance.now(); const v = f(); return [performance.now() - t, v] }
@@ -10,7 +10,7 @@ const fmt = (x) => (x < 0.01 ? x.toFixed(4) : x < 10 ? x.toFixed(2) : x.toFixed(
 
 // ── compiling std/time ──
 const [cold, first] = ms(() => compileRules(source))
-if (!first.ok) throw first.error
+if (!first.ok) throw new Error(first.error.message)
 const N = 200
 const [warm] = ms(() => { for (let i = 0; i < N; i++) compileRules(source) })
 console.log(`compile time.rules: first ${fmt(cold)} ms, then ${fmt(warm / N)} ms per compile (mean of ${N})`)

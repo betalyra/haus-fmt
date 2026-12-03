@@ -24,7 +24,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { compileRules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
+import { loadRules } from "../../typescript/packages/haus/dist/rules/batch.js"
 import { generateFile, rng, type GenFile } from "./rule-gen.ts"
 import { hasTwoReadings } from "./rule-ref.ts"
 
@@ -204,7 +204,7 @@ function recheck(files: readonly GenFile[]): GenFile[] {
  */
 function byWitness(files: readonly GenFile[]): GenFile[] {
   return files.filter((f) => {
-    const c = compileRules(f.text)
+    const c = loadRules(f.text)
     const m = c.ok ? undefined : /ambiguous: (".*") has two readings/.exec(c.error.message)
     const two = m && f.ref ? hasTwoReadings(f.ref, JSON.parse(m[1]!) as string) : undefined
     if (two === false) report({ runner: "ref", why: `witness: the prototype's witness ${m![1]} has fewer than two readings`, file: f })

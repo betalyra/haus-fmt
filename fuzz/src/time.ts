@@ -7,14 +7,14 @@
  *
  * `--lean PATH`: the haus-ref binary (default spec/lean/.lake/build/bin/haus-ref), e.g. the
  * main checkout's from a worktree without a Lean build.
- * `rules-spike` is the rule-language prototype checking spec-spike/time.rules;
+ * `rules-spike` is the TypeScript binding's rule language checking spec-spike/time.rules;
  * `rules-rust` is the Rust clean room checking rust-spike/time.rules.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { checkStdTime, STD_TIME_TYPES, type StdTimeType } from "../../typescript/packages/haus/dist/index.js"
-import { checkRule, compileRules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
+import { checkRule, loadRules } from "../../typescript/packages/haus/dist/rules/batch.js"
 import { Rng } from "./generate.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 
@@ -169,10 +169,10 @@ function external(program: string, args: readonly string[] = []): (file: string,
   }
 }
 
-/** The rule-language spike: spec-spike/time.rules through one interpreter (plans/haus-rule-language-design-draft.md). */
+/** The rule language: spec-spike/time.rules loaded alone (spec/rules.md Appendix A), each case checked by its type's rule. */
 function rulesSpike(): (file: string, cases: readonly Case[]) => Outcome[] {
-  const compiled = compileRules(readFileSync(join(root, "spec-spike/time.rules"), "utf8"))
-  if (!compiled.ok) throw compiled.error
+  const compiled = loadRules(readFileSync(join(root, "spec-spike/time.rules"), "utf8"))
+  if (!compiled.ok) throw new Error(compiled.error.message)
   return (_f, cases) => cases.map((c) => (checkRule(compiled.rules, c.type, c.text) === undefined ? "ok" : "no"))
 }
 
