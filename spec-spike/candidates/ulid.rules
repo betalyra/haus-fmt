@@ -3,7 +3,7 @@
 // lower case; a writer that produces it is rejected, like an upper-case Uuid).
 
 // Crockford's alphabet: digits and capitals without I, L, O and U.
-class crockford = digit | "A".."H" | "J" | "K" | "M" | "N" | "P".."T" | "V".."Z"
+chars crockford = digit | "A".."H" | "J" | "K" | "M" | "N" | "P".."T" | "V".."Z"
 
 type Ulid = closed < Ulid String >
   by "ULID specification (github.com/ulid/spec), canonical text form, upper case only"

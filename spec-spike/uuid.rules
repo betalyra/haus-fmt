@@ -1,6 +1,6 @@
 // @haus-fmt/uuid in the proposed rule language (spike): the draft's sketch, as written.
 
-class hexl = digit | "a".."f"
+chars hexl = digit | "a".."f"
 
 type Uuid = closed < Uuid String >
   by "RFC 9562 section 4, lowercase only"

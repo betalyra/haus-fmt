@@ -1,5 +1,5 @@
 /**
- * Rule-language spike: the parser (draft v3, "Grammar"). Reads `class`,
+ * Rule-language spike: the parser (draft v3, "Grammar"). Reads `chars`,
  * `fn`, `pattern … [where …]` and `type NAME = [closed] < Case Type… | _ >
  * [by "…" (where Tag(binders): conds… | where tag is PATTERN)… (ok|bad VALUE)…]`.
  * An example's value is kept as its haus text.
@@ -104,7 +104,7 @@ export interface Shape {
 /** `where tag is PATTERN [otherwise "…"]`: the tags a `< >` type accepts, without payload. */
 export interface TagClause { readonly p: PatAst; readonly msg: string | undefined }
 export interface Example { readonly ok: boolean; readonly text: string }
-/** An item of a class definition: one character, a range, or a class. */
+/** An item of a `chars` definition: one character, a range, or a character set. */
 export type ClassItem = { readonly k: "char"; readonly s: string } | { readonly k: "range"; readonly lo: string; readonly hi: string } | { readonly k: "ref"; readonly name: string }
 export type Item =
   | { readonly k: "class"; readonly name: string; readonly items: readonly ClassItem[] }
@@ -185,13 +185,13 @@ function lex(src: string): Token[] {
 
 /** The words of the rule language (draft v3): they end a pattern and can't name anything. */
 export const WORDS: ReadonlySet<string> = new Set([
-  "type", "fn", "pattern", "class", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag",
+  "type", "fn", "pattern", "chars", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag",
   "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len",
 ])
-const TOP = new Set(["type", "fn", "pattern", "class"])
-/** The built-in classes: they can't name anything either. */
+const TOP = new Set(["type", "fn", "pattern", "chars"])
+/** The built-in character sets: they can't name anything either. */
 const CLASS_NAMES = new Set(["digit", "upper", "lower", "alpha", "alnum"])
-const EXAMPLE_END = new Set(["type", "fn", "pattern", "class", "where", "by", "ok", "bad"])
+const EXAMPLE_END = new Set(["type", "fn", "pattern", "chars", "where", "by", "ok", "bad"])
 /**
  * The nesting depth at which parsing stops with `rule-too-large` (draft: "a binding may stop parsing beyond a
  * nesting depth it documents, at least 2000"). A guard for the stack only: the nesting limit (128) is a size check,
@@ -217,11 +217,11 @@ export function parse(src: string): Item[] {
   const eat = (v: string) => (is(v) ? ts[i++]! : fail(`expected ${v}`))
   const ident = () => (peek().t === "id" ? ts[i++]!.v : fail("expected a name"))
   /** A name being defined or bound: not a word of the language, not `_`. */
-  const fresh = () => (isWord() || is("_") || (peek().t === "id" && CLASS_NAMES.has(peek().v)) ? fail("a word of the rule language, a class name or _ can't be a name") : ident())
-  /** The names of the file's classes, patterns and functions: one namespace, so no capture or parameter takes one. */
+  const fresh = () => (isWord() || is("_") || (peek().t === "id" && CLASS_NAMES.has(peek().v)) ? fail("a word of the rule language, a built-in character set or _ can't be a name") : ident())
+  /** The names of the file's character sets, patterns and functions: one namespace, so no capture or parameter takes one. */
   const defined = new Set(ts.flatMap((t, k) => (t.t === "id" && TOP.has(t.v) && t.v !== "type" && ts[k + 1]?.t === "id" ? [ts[k + 1]!.v] : [])))
-  /** A capture's or a parameter's name: as `fresh`, and not a class, pattern or function of the file. */
-  const bound = () => (peek().t === "id" && defined.has(peek().v) ? fail("a class, pattern or function name can't name a capture or a parameter") : fresh())
+  /** A capture's or a parameter's name: as `fresh`, and not a character set, pattern or function of the file. */
+  const bound = () => (peek().t === "id" && defined.has(peek().v) ? fail("a character set, pattern or function name can't name a capture or a parameter") : fresh())
   const string = () => (peek().t === "str" ? ts[i++]!.v : fail("expected a string"))
   /** An integer of the rule language: no leading zero (spec/grammar.ebnf `int`: `007` is not a number). */
   const number = (): string => {
@@ -377,7 +377,7 @@ export function parse(src: string): Item[] {
       eat(")")
       return { ...e, paren: (e.paren ?? 0) + 1 }
     }
-    // `has` and `len` stand only as calls; any other word of the language or class name is no name here either.
+    // `has` and `len` stand only as calls; any other word of the language or built-in character set is no name here either.
     const builtin = (is("has") || is("len")) && is("(", 1)
     const name = builtin ? ident() : fresh()
     if (is("(")) {
@@ -517,7 +517,7 @@ export function parse(src: string): Item[] {
 
   const item = (): Item => {
     const kw = ident()
-    if (kw === "class") {
+    if (kw === "chars") {
       const name = fresh()
       eat("=")
       const items = [classItem()]
@@ -537,7 +537,7 @@ export function parse(src: string): Item[] {
       const p = pattern()
       return { k: "pattern", name, p, conds: is("where") ? (i++, conds()) : [] }
     }
-    if (kw !== "type") return fail(`expected class, fn, pattern or type`)
+    if (kw !== "type") return fail(`expected chars, fn, pattern or type`)
     const name = fresh()
     eat("=")
     const sh = shape()

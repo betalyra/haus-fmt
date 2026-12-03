@@ -2,7 +2,7 @@
  * A PARTIAL reference for the differential rule fuzz: the naive derivation
  * semantics of round 2, in the batch format of draft v3. It doesn't parse
  * rules files; it reads the meaning the generator wrote beside a file in its
- * scope (DIR/k.ref.json: classes as ranges, named patterns inlined, one `is`
+ * scope (DIR/k.ref.json: character sets as ranges, named patterns inlined, one `is`
  * per type and simple conditions on its captures) and prints `k skip` for
  * any other file.
  *
@@ -12,7 +12,7 @@
  * - the load verdict on ambiguity: a pattern is ambiguous when some text has
  *   two derivations with different events (positions read, capture tags
  *   crossed), searched over every text up to a few characters, one character
- *   per atom of the pattern's classes. It can miss an ambiguity whose
+ *   per atom of the pattern's character sets. It can miss an ambiguity whose
  *   shortest witness is longer: `load ok` from it means "none found";
  * - for each case: length first, acceptance, the captures (through the
  *   ranges and conditions that read them), the message.
@@ -77,7 +77,7 @@ function readings(p: Node, s: readonly number[], budget: { n: number }): (readon
 const leaves = (p: Node): Range[] =>
   p.k === "leaf" ? [...p.ranges] : p.k === "seq" || p.k === "alt" ? p.items.flatMap(leaves) : leaves(p.p)
 
-/** One character per atom of the pattern's classes: enough to find every ambiguity up to a length. */
+/** One character per atom of the pattern's character sets: enough to find every ambiguity up to a length. */
 function alphabet(p: Node): number[] {
   const rs = leaves(p)
   const bounds = [...new Set(rs.flatMap(([a, b]) => [a, b + 1]))].sort((a, b) => a - b)

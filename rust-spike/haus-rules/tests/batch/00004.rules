@@ -1,6 +1,6 @@
 // Classes, named patterns with conditions, functions, `??` with a negative
 // default, a call without arguments, two types and one without a rule.
-class hex = digit | "a".."f"
+chars hex = digit | "a".."f"
 
 fn limit() = 3
 fn twice(x) = x + x

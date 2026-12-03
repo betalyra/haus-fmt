@@ -50,12 +50,15 @@ fn syntax() {
 
 #[test]
 fn reserved_words() {
-    for w in ["if", "len", "digit", "alnum", "is", "otherwise", "tag", "by", "class"] {
+    for w in ["if", "len", "digit", "alnum", "is", "otherwise", "tag", "by", "chars"] {
         fails(&format!("pattern {w} = \"a\""), Code::Syntax, "reserved");
         fails(&clause(&format!("s is {{{w}: digit}}")), Code::Syntax, "reserved");
         fails(&format!("fn f({w}) = 1"), Code::Syntax, "reserved");
-        fails(&format!("class {w} = \"a\""), Code::Syntax, "reserved");
+        fails(&format!("chars {w} = \"a\""), Code::Syntax, "reserved");
     }
+    // `class` is no word: an ordinary name, also of a capture.
+    loads(&clause("s is {class: digit}, len(class) == 1"));
+    loads(&format!("chars class = \"a\"..\"f\"\n{}", clause("s is class*2")));
     fails(
         "type T = closed < T String > by \"t\" where T(len): len is \"a\" ok T(\"a\") bad T(\"b\")",
         Code::Syntax,
@@ -114,8 +117,8 @@ fn place() {
 
 #[test]
 fn scope() {
-    fails(&clause("s is p"), Code::Invalid, "no pattern or class p");
-    fails(&format!("{}\npattern p = \"a\"", clause("s is p")), Code::Invalid, "no pattern or class p");
+    fails(&clause("s is p"), Code::Invalid, "no pattern or character set p");
+    fails(&format!("{}\npattern p = \"a\"", clause("s is p")), Code::Invalid, "no pattern or character set p");
     fails(&clause("f(1) == 1"), Code::Invalid, "no function f");
     fails("fn f(x) = f(x)", Code::Invalid, "no function f"); // recursion can't be written
     fails(&clause("x == 1"), Code::Invalid, "not defined");
@@ -123,7 +126,7 @@ fn scope() {
     fails(&clause("s is {x: digit}, has(y)"), Code::Invalid, "not a capture");
     fails("fn f(x, x) = 1", Code::Invalid, "named twice");
     fails("pattern p = \"a\"\npattern p = \"b\"", Code::Invalid, "defined twice");
-    fails("class p = \"a\"\npattern p = \"b\"", Code::Invalid, "defined twice"); // one namespace
+    fails("chars p = \"a\"\npattern p = \"b\"", Code::Invalid, "defined twice"); // one namespace
     fails("fn f(x) = x\n fn g(y) = x", Code::Invalid, "not defined");
     // A named pattern's captures are its own: visible only in its conditions.
     fails(&format!("pattern p = {{x: digit in 0..9}}\n{}", clause("s is p, x == 1")), Code::Invalid, "not defined");
@@ -131,8 +134,8 @@ fn scope() {
     // Captures are in scope after their `is`, not before.
     fails(&clause("x == 1, s is {x: digit in 0..9}"), Code::Invalid, "not defined");
     fails("pattern p = \"a\" where s is \"a\"", Code::Invalid, "`is`");
-    // Unused named patterns and classes are allowed (functions are not).
-    loads("pattern p = \"a\"\nclass c = \"x\"");
+    // Unused named patterns and character sets are allowed (functions are not).
+    loads("pattern p = \"a\"\nchars c = \"x\"");
 }
 
 #[test]
@@ -174,8 +177,8 @@ fn integer_captures_are_explicit() {
     fails(&clause("s is {x: alpha in 1..2}"), Code::Invalid, "only digits");
     fails(&clause("s is {x: digit in 5..1}"), Code::Invalid, "empty");
     loads(&clause("s is {x: \"0\"..\"5\" digit in 0..59}, x > 0"));
-    loads("class d = \"0\"..\"7\"\n".to_string().as_str());
-    loads(&format!("class oct = \"0\"..\"7\"\n{}", clause("s is {x: oct*3 in 0..777}, x > 0")));
+    loads("chars d = \"0\"..\"7\"\n".to_string().as_str());
+    loads(&format!("chars oct = \"0\"..\"7\"\n{}", clause("s is {x: oct*3 in 0..777}, x > 0")));
 }
 
 #[test]
@@ -189,18 +192,18 @@ fn ranges_of_characters() {
 }
 
 #[test]
-fn classes() {
-    let hex = "class hex = digit | \"a\"..\"f\" | \"A\"..\"F\"\n";
+fn character_sets() {
+    let hex = "chars hex = digit | \"a\"..\"f\" | \"A\"..\"F\"\n";
     loads(&format!("{hex}{}", clause("s is hex*4")));
     fails(&format!("{hex}{}", clause("s is hex | digit")), Code::Invalid, "ambiguous");
-    loads(&format!("{hex}class hexl = hex | \"x\"\n{}", clause("s is hexl")));
-    fails("class c = \"ab\"", Code::Invalid, "one character");
-    fails("class c = \"A\"..\"z\"", Code::Invalid, "mixes");
-    fails("pattern p = \"a\"\nclass c = p", Code::Invalid, "no class p");
-    fails("class c = d\nclass d = \"a\"", Code::Invalid, "no class d");
-    fails(&format!("{}\nclass hex = digit", clause("s is hex")), Code::Invalid, "no pattern or class hex");
-    // One position per character: 300 classes of 4 alternatives would be 1,200 positions as patterns.
-    let alts = "class k = digit | upper | lower | \"_\"\n";
+    loads(&format!("{hex}chars hexl = hex | \"x\"\n{}", clause("s is hexl")));
+    fails("chars c = \"ab\"", Code::Invalid, "one character");
+    fails("chars c = \"A\"..\"z\"", Code::Invalid, "mixes");
+    fails("pattern p = \"a\"\nchars c = p", Code::Invalid, "no character set p");
+    fails("chars c = d\nchars d = \"a\"", Code::Invalid, "no character set d");
+    fails(&format!("{}\nchars hex = digit", clause("s is hex")), Code::Invalid, "no pattern or character set hex");
+    // One position per character: 300 character sets of 4 alternatives would be 1,200 positions as patterns.
+    let alts = "chars k = digit | upper | lower | \"_\"\n";
     loads(&format!("{alts}{}", clause("s is k*255 k*255 k*255 k*255 k*4")));
 }
 
@@ -549,12 +552,12 @@ fn which_error_comes_first() {
 #[test]
 fn unknown_names_inside_captures() {
     // Cross-fuzz 2: an unknown name inside an integer capture panicked; it is an unknown name.
-    fails(&clause("s is {x2: dgit*1..3 in 661..774}"), Code::Invalid, "no pattern or class dgit");
-    fails(&clause("s is {x: (\"1\" dgit)? digit in 0..9}"), Code::Invalid, "no pattern or class dgit");
-    fails(&clause("s is {x: {y: dgit} in 0..9}"), Code::Invalid, "no pattern or class dgit");
-    fails(&clause("s is {x: dgit}"), Code::Invalid, "no pattern or class dgit");
+    fails(&clause("s is {x2: dgit*1..3 in 661..774}"), Code::Invalid, "no pattern or character set dgit");
+    fails(&clause("s is {x: (\"1\" dgit)? digit in 0..9}"), Code::Invalid, "no pattern or character set dgit");
+    fails(&clause("s is {x: {y: dgit} in 0..9}"), Code::Invalid, "no pattern or character set dgit");
+    fails(&clause("s is {x: dgit}"), Code::Invalid, "no pattern or character set dgit");
     fails(&clause("s is {x: digit in 0..nine()}"), Code::Invalid, "no function nine");
-    fails("pattern p = {x: dgit in 0..9}", Code::Invalid, "no pattern or class dgit");
+    fails("pattern p = {x: dgit in 0..9}", Code::Invalid, "no pattern or character set dgit");
     fails("pattern p = {x: digit in 0..9} where y == 1", Code::Invalid, "not defined");
     fails("pattern p = {x: digit in 0..9} where f(x)", Code::Invalid, "no function f");
 }
@@ -651,10 +654,10 @@ fn a_literal_is_a_number_optionally_negated_without_parentheses() {
 #[test]
 fn definition_names_cannot_name_captures_parameters_or_binders() {
     fails("pattern e5 = \"a\"\npattern e5q = {e5: \"x\"}", Code::Syntax, "e5 names a definition");
-    fails("class e3 = \"a\"\nfn f(e3) = e3 + 1", Code::Syntax, "e3 names a definition");
+    fails("chars e3 = \"a\"\nfn f(e3) = e3 + 1", Code::Syntax, "e3 names a definition");
     // Against every definition in the file, also later ones.
     fails(&format!("{}\nfn s() = 1", clause("len(s) > 0")), Code::Syntax, "s names a definition");
-    fails(&format!("{}\nclass x = \"a\"", clause("s is {x: \"a\"}")), Code::Syntax, "x names a definition");
+    fails(&format!("{}\nchars x = \"a\"", clause("s is {x: \"a\"}")), Code::Syntax, "x names a definition");
     fails("pattern p = {q: \"a\"}\nfn q(a) = a", Code::Syntax, "q names a definition");
     // Before any rule-invalid of an earlier definition.
     fails("pattern amb = digit* digit*\npattern e5 = \"a\"\npattern e5q = {e5: \"x\"}", Code::Syntax, "e5");
@@ -676,7 +679,7 @@ fn closed_variant_without_cases_and_types_defined_twice() {
     fails("type T = closed < > by \"t\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")", Code::Invalid, ""); // no case T (examples are checked first)
     fails("type T = closed < T String >\ntype T = closed < T String >", Code::Invalid, "defined twice");
     fails("pattern p = \"a\"\nfn p() = 1", Code::Invalid, "defined twice");
-    fails("class k = \"ab\"", Code::Invalid, "one character");
+    fails("chars k = \"ab\"", Code::Invalid, "one character");
 }
 
 #[test]
