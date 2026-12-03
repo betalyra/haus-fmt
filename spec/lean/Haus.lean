@@ -112,3 +112,4 @@ import Haus.Packages.Walk
 import Haus.Packages.Folders
 import Haus.Packages.Official
 import Haus.Packages.Rules
+import Haus.RuleLang.Proofs

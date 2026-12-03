@@ -1,0 +1,16 @@
+import Haus.RuleLang.Proofs.Glushkov
+import Haus.RuleLang.Proofs.Auto
+import Haus.RuleLang.Proofs.Match
+
+/-!
+# The rule language: proofs about the model (phase 2)
+
+Machine-checked claims about the reference model of `Haus.RuleLang`, each
+with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
+
+| Claim | Module |
+|---|---|
+| Glushkov's sets read what the pattern reads | `Haus.RuleLang.Proofs.Glushkov` |
+| The stored automaton is Glushkov's; numbering changes no text | `Haus.RuleLang.Proofs.Auto` |
+| Matching is sound and complete for acceptance | `Haus.RuleLang.Proofs.Match` |
+-/
