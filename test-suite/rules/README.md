@@ -5,10 +5,12 @@ every implementation of it through its batch runner (Appendix A). The suite
 has two halves:
 
 - the schemas of `std/time`, `std/uuid`, `@haus-fmt/money` and `@haus-fmt/geo`
-  with their rules written inline, and cases for them;
+  with their rules written inline, and cases for them, every `ok` and `bad`
+  example among them;
 - hand-written cases for the language itself: every limit of §7 on both sides
-  of its edge, the order of load errors, the messages, and one case for each
-  disagreement the spike's cross-fuzz and clean rooms found.
+  of its edge, the order of load errors, the messages, whole values of any
+  type (`values.batch`), and one case for each disagreement the spike's
+  cross-fuzz and clean rooms found.
 
 Every expected output is written from the spec: see "Where the expected
 output comes from" below.
@@ -18,6 +20,7 @@ output comes from" below.
 ```sh
 node test-suite/rules/check.ts -- rust-spike/haus-rules/target/release/rule_runner
 node test-suite/rules/check.ts -- spec/lean/.lake/build/bin/haus-rulelang
+node test-suite/rules/check.ts -- node fuzz/src/rule-runner-ts.ts   # after building typescript/packages/haus
 node test-suite/rules/check.ts messages syntax -- RUNNER-COMMAND…   # some files only
 node test-suite/rules/check.ts --keep -- RUNNER-COMMAND…            # keep the batch directories
 ```
@@ -60,16 +63,18 @@ lines left out; so a rules file always ends with one line break, and a rules
 file without one is written with `rules-hex`. No body line may start with
 `=== `.
 
-The cases are the lines of Appendix A as they are, `TYPE HEX` or `@TYPE HEX`.
-Runners ignore the fields after `HEX`, and the files use them for notes: the
-text itself when it is short and plain (`"2026-11-09"`), and where a case
-comes from (`(time.cases.haus:8)`).
+The cases are the lines of Appendix A as they are, `TYPE HEX`, `@TYPE HEX` or
+`=TYPE HEX` (haus text, a whole value). Runners ignore the fields after `HEX`,
+and the files use them for notes: the text itself when it is short and plain
+(`"2026-11-09"`, `LatLng(91, 0)`), and where a case comes from
+(`(time.cases.haus:8)`, `(bad example, geo.schema.haus:32)`).
 
 The expected output is the exact output of a runner for that section,
 `k` included: `k load ok` and a line per counted case line (`k i ok`,
-`k i no HEX`, `k i err CODE`), or `k load err CODE` alone. Messages are part of
-it, as lowercase hex. Blank lines are ignored. Joined in order, the expected
-sections of a file are the runner's whole output for its batch directory.
+`k i no HEX`, `k i at PATH HEX` for an `=` line whose part's rule rejects it,
+`k i err CODE`), or `k load err CODE` alone. Messages are part of it, as
+lowercase hex. Blank lines are ignored. Joined in order, the expected sections
+of a file are the runner's whole output for its batch directory.
 
 Most sections define one type `T` with one clause and give every condition
 its own `otherwise` message (`"m"`, `"m2"`), so a message names the condition
@@ -81,10 +86,10 @@ in a comment how they are built.
 
 | File | Sections | Load ok / err | Case lines | What |
 |---|---|---|---|---|
-| `std-time.batch` | 1 | 1 / 0 | 310 | `schemas/std-time.schema.haus` |
-| `std-uuid.batch` | 1 | 1 / 0 | 26 | `schemas/std-uuid.schema.haus` |
-| `money.batch` | 1 | 1 / 0 | 22 | `schemas/money.schema.haus` |
-| `geo.batch` | 1 | 1 / 0 | 0 | `schemas/geo.schema.haus` loads (its arguments are floats: see "Values other than strings") |
+| `std-time.batch` | 2 | 2 / 0 | 361 | `schemas/std-time.schema.haus`: 310 `String` lines; its 51 examples as `=` lines |
+| `std-uuid.batch` | 2 | 2 / 0 | 34 | `schemas/std-uuid.schema.haus`: 26 `String` lines; its 8 examples as `=` lines |
+| `money.batch` | 2 | 2 / 0 | 33 | `schemas/money.schema.haus`: 22 `@`/`String` lines; its 11 examples as `=` lines |
+| `geo.batch` | 1 | 1 / 0 | 42 | `schemas/geo.schema.haus`, `=` lines: its 19 examples, the vector failing at `$[1]`, NaN, `-0`, infinities, errors |
 | `limits-positions.batch` | 22 | 10 / 12 | 20 | 1024 and 256 positions (§7.3) |
 | `limits-pattern-nodes.batch` | 20 | 10 / 10 | 14 | 65,536 nodes of a pattern (§7.2) |
 | `limits-condition-nodes.batch` | 27 | 14 / 13 | 29 | 4096 nodes of a clause's conditions (§7.4) |
@@ -100,7 +105,8 @@ in a comment how they are built.
 | `error-order.batch` | 29 | 0 / 29 | 0 | the order of load errors (§8) |
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
-| **Total** | **406** | **165 / 241** | **683** | |
+| `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
+| **Total** | **425** | **184 / 241** | **975** (291 `=`) | |
 
 ## Where the expected output comes from
 
@@ -121,6 +127,20 @@ bounds worked out by hand (`Date` 10, `Time` 18, `Instant` 35,
 `ZonedDateTime` 292, `Duration` 132, `YearMonth` 7, `TimeZone` 255, `Uuid` 36),
 the others by the condition their text names.
 
+The `=` lines were written from the spec too, and their expected output is
+where the TypeScript runner (the binding's own decoder, `wholeValues` in
+`typescript/packages/haus/src/rules/batch.ts`) and the Lean runner
+(`Haus.RuleLang.Whole`, the reference decoder with the rules inside out)
+agree, every line checked against the text. Every `ok` example gives `ok` and
+every `bad` example `no` (§10). They disagreed on four values only, each with
+two errors in different fields of a record (`{ c: 1, a: Pos(0), b: "x" }` for
+`closed { a: Pos, b: String }`): TypeScript decodes a record's fields in the
+type's order and reports missing and unknown fields after them, Lean in the
+text's order with missing fields first. Core §17 leaves open which of several
+errors comes first, so those values are not in the suite, nor is any value with
+errors in two parts (`BBox(LatLng(-91, 0), LatLng(91, 1))`). What one clause
+checks first is fixed (§9.1) and tested.
+
 The order of errors within one step of one definition (§8.1) is not tested:
 every step but size reports `rule-invalid`, so the batch format can't see it.
 Nor are files deeper than 2000 levels whose first error comes earlier (§7.7
@@ -128,17 +148,23 @@ leaves them open).
 
 ## Known failures
 
-Both runners were built and run on every file (`cargo build --release
+The three runners were built and run on every file (`cargo build --release
 --manifest-path rust-spike/haus-rules/Cargo.toml`, `cd spec/lean && lake build
-haus-rulelang`).
+haus-rulelang`, `cd typescript/packages/haus && npx tsc -p
+tsconfig.build.json`).
 
-**Lean (`haus-rulelang`)**: none. All 406 sections give exactly the expected
-output.
+**Lean (`haus-rulelang`)** and **TypeScript (`fuzz/src/rule-runner-ts.ts`)**:
+none. All 425 sections give exactly the expected output.
 
-**Rust spike (`rule_runner`)**: 15 of 406 sections fail.
+**Rust spike (`rule_runner`)**: 34 of 425 sections fail: 19 because it has no
+`=` lines yet (B2 adds them; it reads `=T` as a type name), and the 15 known
+before (`geo` [0] has `=` lines now, and failed before them).
 
 | File [section] | Case | Rust gives | The spec says |
 |---|---|---|---|
+| `std-time` [1], `std-uuid` [1], `money` [1] | the examples as `=` lines | `no` with "not a type of these rules" on every line | `ok` and `no` from the whole value. No `=` lines yet |
+| `values` [0]–[13] | whole values with arguments other than `String` | `load err rule-invalid` | load, then the values' verdicts. Known gap: only `String` arguments; and no `=` lines yet |
+| `values` [14], [15] | whole values of `String` types | `no` with "not a type of these rules" on the `=` lines | the values' verdicts. No `=` lines yet |
 | `geo` [0] | `schemas/geo.schema.haus` | `load err rule-invalid` | loads: `Float64` binder names (§4.2). Known gap: only `String` arguments |
 | `meaning` [93] | a nested binder | `load err rule-invalid` | loads (§4.2). Same gap |
 | `error-order` [19] | a named pattern: step 4 (an empty range) before a step-3 error | `rule-invalid` | `rule-too-large`: an empty range is step 4, after size (§8.2). Known gap: capture ranges evaluated in step 2 |
@@ -206,6 +232,8 @@ the findings fixed since. Titles are section titles of the files.
 | An uppercase word after a pattern (cross-fuzz 2300) | syntax: "an uppercase word ends a pattern" |
 | A type named before it is defined | syntax: "a type named before it is defined"; money.batch |
 | `class` became `chars` | syntax: "class is an ordinary name", "chars is a word" |
+| Spreads count for nested binders (§4.2): fixed in the TypeScript batch loader and the Lean model with the `=` lines | values: "a nested binder into a case copied by a spread" |
+| `=TYPE` lines (Appendix A, "Whole values") | values; geo; the second sections of std-time, std-uuid, money |
 
 Attributes inside a rule type's shape (the TypeScript spike's known gap) have
 no case: a batch runner leaves core §14 out, and which attributes it accepts
@@ -217,12 +245,23 @@ The `String` lines can't write `LatLng(91, 0)`, a nested binder, `NaN`, `-0`
 and the infinities, `Decimal` comparison (`19.90` and `19.9`), the literal
 bounds of compared-only numbers or `len` on `Bytes`. These are tested by
 `=TYPE HEX` lines, which decode a whole value: `spec/rules.md` Appendix A,
-"Whole values". No runner implements them yet; geo's cases and every `ok` and
-`bad` example of `schemas/` join the suite as such lines once the production
-engines (B1 TypeScript, B2 Rust, the A5 clean rooms) and the Lean runner do.
-Hex keeps one rule for splitting lines; the rest of the line as value text
-(`=LatLng LatLng(91, 0)`) reads better but makes generators escape line
-breaks and leaves trailing blanks ambiguous.
+"Whole values". The TypeScript runner (B1, with the binding's own decoder)
+and the Lean runner implement them; the Rust runner (B2) and the A5 clean
+rooms don't yet. They are `values.batch`, geo's cases, and every `ok` and
+`bad` example of `schemas/` (89: the second sections of `std-time`,
+`std-uuid` and `money`, and `geo`). Hex keeps one rule for splitting lines;
+the rest of the line as value text (`=LatLng LatLng(91, 0)`) reads better but
+makes generators escape line breaks and leaves trailing blanks ambiguous.
+
+How the runners read "Whole values" where the text leaves room:
+
+- The file's types are compiled as a schema file is, the core checks of §14
+  included (the runner leaves them out for loading only); a file whose types
+  can't be compiled gives that error's code on every `=` line. A generic type
+  has no schema of its own: `err unknown-type`. The suite has neither.
+- `no` is for `TYPE`'s own rule only. A rule rejecting at `$` that belongs to
+  another type, as in `type Alias = Pos`, is `at $`.
+- Inside a `Secret`, a part's rule gives `err invalid-secret` (§9.5).
 
 ## The official schemas
 
@@ -257,12 +296,16 @@ vectors (`extensions/*/rules/*.vectors.haus`) and cover the rule rows of
   rule of its own, and a value's parts are checked first. The batch format
   can't write `CHF(1)`. A value with a payload is tested by the line
   `Currency 31`, the value `Currency("1")`.
-- `geo`: there are no cases. The batch format tests `String` arguments only,
-  and `LatLng` and `BBox` take `Float64`s. The vectors of
-  `rules/wgs84.vectors.haus` are the rules' `ok` and `bad` examples, which
-  tools run (`spec/rules.md` §10). One vector is not an example:
+- `geo`: `=` lines, as `LatLng` and `BBox` take `Float64`s. The vectors of
+  `rules/wgs84.vectors.haus` are the rules' `ok` and `bad` examples, all of
+  them `=` lines here. One vector is not an example:
   `BBox(LatLng(0, 0), LatLng(91, 1))` fails at `$[1]`, by `LatLng`'s rule, and
-  a `bad` example must fail at `$` (§10). `LatLng(91, 0)` covers that case.
+  a `bad` example must fail at `$` (§10); it is a case of its own
+  (`at $[1]`). Then extra cases: NaN, `-0`, the infinities, literals that
+  round to a bound (`90.000000000000001`), and shape and syntax errors.
+- Every file: the schema's `ok` and `bad` examples, as `=` lines, in a
+  section of their own (geo's in its one section), so a runner without `=`
+  lines still runs the `String` lines.
 
 ### `Currency` and the old `iso` profile
 

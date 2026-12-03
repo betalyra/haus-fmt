@@ -266,9 +266,9 @@ theorem eval_lenCond {fns : Fns} {fuel : Nat} {env : List (String × Val)} {c : 
     (∃ s, env.lookup c = some (.text s) ∧ s.length ≤ n) ∨ (∃ k, env.lookup c = some (.bytes k) ∧ k ≤ n) := by
   obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 3 := ⟨fuel - 3, by omega⟩
   cases hl : env.lookup c with
-  | none => simp [lenCond, evalExpr, hl, Val.isTrue] at h
+  | none => simp [lenCond, evalExpr, hl, Val.isTrue, cmpNums, Val.num?] at h
   | some v =>
-    cases v <;> simp [lenCond, evalExpr, hl, Val.isTrue, CmpOp.int] at h
+    cases v <;> simp [lenCond, evalExpr, hl, Val.isTrue, CmpOp.int, cmpNums, Val.num?] at h
     · exact .inl ⟨_, rfl, by omega⟩
     · exact .inr ⟨_, rfl, by omega⟩
 

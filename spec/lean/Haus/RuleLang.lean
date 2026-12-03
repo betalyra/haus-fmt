@@ -5,6 +5,7 @@ import Haus.RuleLang.Interval
 import Haus.RuleLang.Eval
 import Haus.RuleLang.Load
 import Haus.RuleLang.Check
+import Haus.RuleLang.Whole
 import Haus.RuleLang.Enum
 import Haus.RuleLang.Tests
 
@@ -26,8 +27,10 @@ start of the proofs.
 | Expressions | `Haus.RuleLang.Eval` |
 | Loading: place, scope and kinds, sizes, intervals, patterns, examples | `Haus.RuleLang.Load` |
 | Checking a value: length first, matching, conditions, messages | `Haus.RuleLang.Check` |
+| Whole values: decoding with every rule, inside out (`=TYPE` lines) | `Haus.RuleLang.Whole` |
 | Hand-written cases, the draft's decided corners | `Haus.RuleLang.Tests` |
 
-It depends only on the data parser (`Haus.Parser`), so it builds without
-the proof modules.
+It depends on the data parser (`Haus.Parser`) and, for whole values, on the
+schema-file reader and the reference decoder (`Haus.SchemaFile.Instances`,
+`Haus.Schema.Decode`); it builds without the proof modules.
 -/

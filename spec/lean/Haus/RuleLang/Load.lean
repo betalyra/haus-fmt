@@ -870,12 +870,36 @@ def Ty.strip : Ty → Ty
 /-- A type definition of the file: name, parameters, body. -/
 abbrev Types := List (String × List String × Ty)
 
-/-- The case `tag` of a closed variant with that one case. -/
+/--
+A variant's cases with their argument types, its spreads copied in where
+they are written (core §9); none when a spread names no variant of the file
+or the spreads go deeper than `fuel` (a cycle, which core §14 rejects).
+-/
+def spreadCases (types : Types) : Nat → List Alt → List Ty → Option (List (String × List Ty))
+  | 0, _, _ => none
+  | _ + 1, [], _ => some []
+  | n + 1, .case t k :: as, ks => do
+    let rest ← spreadCases types (n + 1) as (ks.drop k)
+    return (t, ks.take k) :: rest
+  | n + 1, .spread s :: as, ks => do
+    let copied ← match types.lookup s with
+      | some (_, body) => match body.strip with
+        | .variant _ as' ks' => spreadCases types n as' ks'
+        | _ => none
+      | none => none
+    let rest ← spreadCases types (n + 1) as ks
+    return copied ++ rest
+termination_by n as => (n, as.length)
+
+/-- The case `tag` of a closed variant with that one case, its spreads counted (rules.md §4.2). -/
 def oneCase? (types : Types) (ty : Ty) (tag : String) : Option (List Ty) :=
   match ty.strip with
   | .ref n [] => match types.lookup n with
     | some (_, body) => match body with
-      | .variant true [.case t _] ks => if t == tag then some ks else none
+      | .variant true as ks =>
+        match spreadCases types (types.length + 1) as ks with
+        | some [(t, args)] => if t == tag then some args else none
+        | _ => none
       | _ => none
     | none => none
   | _ => none

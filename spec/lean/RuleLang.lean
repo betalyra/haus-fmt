@@ -8,16 +8,20 @@ import Haus.RuleLang
 For each `k` in `0 … N−1` (five digits): `DIR/k.rules`, a rules file, and
 `DIR/k.cases`, one line `TYPE HEX` per test (`HEX`: the string argument as
 lowercase hex of its UTF-8), or `@TYPE HEX` (the value without payload whose
-tag is that text, through the type's tag clause only). On standard output,
+tag is that text, through the type's tag clause only), or `=TYPE HEX` (`HEX`:
+haus text, one value, decoded with `TYPE` as a schema binding does, every
+rule included: `Haus.RuleLang.Whole`). On standard output,
 in order: `k load ok` or `k load err CODE`, and after `load ok` one line per
 case: `k i ok`, or
-`k i no HEX` with the message as hex of its UTF-8; `k i err bad-hex` or
+`k i no HEX` with the message as hex of its UTF-8; for an `=` line also
+`k i at PATH HEX` (a part's rule rejects the value) and `k i err CODE` (any
+other error of decoding); `k i err bad-hex` or
 `k i err invalid-utf8` for a case that can't be read. Blank lines of
 `k.cases` are skipped and not counted. Exit status 0, or 1 when an input
 file can't be read (after printing what was read so far).
 
 Reading the files is this executable's only I/O: the model
-(`Haus.RuleLang.load`, `checkCase`) takes text and returns data.
+(`Haus.RuleLang.load`, `checkCase`, `checkWhole`) takes text and returns data.
 -/
 
 open Haus Haus.RuleLang
@@ -48,8 +52,17 @@ def caseVerdict (R : Rules) (first s : String) : Option String :=
   | '@' :: type => checkTag R (String.ofList type) s
   | _ => checkCase R first [.text s]
 
-/-- The output line for one case. -/
-def caseLine (R : Rules) (k : String) (i : Nat) (line : String) : String :=
+/-- The verdict of an `=TYPE HEX` line: the haus text `s` decoded with `TYPE`, every rule included. -/
+def wholeVerdict (R : Rules) (ds : List Def) (type s : String) : String :=
+  if !R.types.any (·.name == type) then s!"no {hexOf "not a type of these rules"}"
+  else match checkWhole R ds type s with
+    | .ok => "ok"
+    | .no m => s!"no {hexOf m}"
+    | .at p m => s!"at {p} {hexOf m}"
+    | .err c => s!"err {c}"
+
+/-- The output line for one case; `ds` are the file's definitions, for `=TYPE` lines. -/
+def caseLine (R : Rules) (k : String) (i : Nat) (line : String) (ds : List Def := []) : String :=
   let parts := line.splitOn " "
   let first := parts.headD ""
   let h := (parts.drop 1).headD ""
@@ -57,9 +70,11 @@ def caseLine (R : Rules) (k : String) (i : Nat) (line : String) : String :=
   | none => s!"{k} {i} err bad-hex"
   | some bytes => match String.fromUTF8? bytes with
     | none => s!"{k} {i} err invalid-utf8"
-    | some s => match caseVerdict R first s with
-      | none => s!"{k} {i} ok"
-      | some m => s!"{k} {i} no {hexOf m}"
+    | some s => match first.toList with
+      | '=' :: type => s!"{k} {i} {wholeVerdict R ds (String.ofList type) s}"
+      | _ => match caseVerdict R first s with
+        | none => s!"{k} {i} ok"
+        | some m => s!"{k} {i} no {hexOf m}"
 
 -- `@TYPE` lines (rules.md Appendix A): any tag, through the tag clause only.
 section
@@ -75,6 +90,25 @@ private def tagRules : Rules :=
 #guard caseLine tagRules "00000" 5 "@EUR 4" == "00000 5 err bad-hex"
 end
 
+-- `=TYPE` lines (rules.md Appendix A, "Whole values"): decoded with every rule, inside out.
+section
+private def geoText : String :=
+  "type LatLng = closed < LatLng Float64 Float64 >\n  by \"t\"\n  where LatLng(lat, lng): lat in -90..90 otherwise \"lat\", lng in -180..180 otherwise \"lng\"\n  ok LatLng(0, 0)\n  bad LatLng(91, 0)\n" ++
+  "type BBox = closed < BBox LatLng LatLng >\n  by \"t\"\n  where BBox(LatLng(s, _), LatLng(n, _)): s <= n otherwise \"order\"\n  ok BBox(LatLng(0, 0), LatLng(1, 0))\n  bad BBox(LatLng(1, 0), LatLng(0, 0))\n"
+private def geoRules : Rules := (load geoText.toList).toOption.getD default
+private def geoDefs : List Def := (parseFile geoText.toList).toOption.getD []
+private def whole (type text : String) : String := caseLine geoRules "00000" 0 s!"={type} {hexOf text}" geoDefs
+#guard whole "LatLng" "LatLng(90, -180)" == "00000 0 ok"
+#guard whole "LatLng" "LatLng(91, 0)" == s!"00000 0 no {hexOf "lat"}"
+#guard whole "LatLng" "LatLng(NaN, 0)" == s!"00000 0 no {hexOf "lat"}"
+#guard whole "LatLng" "LatLng(0, NegInfinity)" == s!"00000 0 no {hexOf "lng"}"
+#guard whole "BBox" "BBox(LatLng(0, 0), LatLng(91, 1))" == s!"00000 0 at $[1] {hexOf "lat"}"
+#guard whole "BBox" "BBox(LatLng(1, 0), LatLng(-0, 0))" == s!"00000 0 no {hexOf "order"}"
+#guard whole "LatLng" "LatLng(\"a\", 0)" == "00000 0 err type-mismatch"
+#guard whole "LatLng" "LatLng(1, 2), LatLng(1, 2)" == "00000 0 err not-one-value"
+#guard whole "Point" "Point(1, 2)" == s!"00000 0 no {hexOf "not a type of these rules"}"
+end
+
 /-- The output lines for one rules file and its cases. -/
 def fileLines (k : String) (rules : ByteArray) (cases : String) : List String :=
   match String.fromUTF8? rules with
@@ -82,8 +116,9 @@ def fileLines (k : String) (rules : ByteArray) (cases : String) : List String :=
   | some text => match load text.toList with
     | .error e => [s!"{k} load err {e.code.name}"]
     | .ok R =>
+      let ds := (parseFile text.toList).toOption.getD []
       let lines := (cases.splitOn "\n").filter fun l => !l.toList.all Char.isWhitespace
-      s!"{k} load ok" :: (lines.zipIdx.map fun (l, i) => caseLine R k i l)
+      s!"{k} load ok" :: (lines.zipIdx.map fun (l, i) => caseLine R k i l ds)
 
 def key (n : Nat) : String := let d := toString n; String.ofList (List.replicate (5 - d.length) '0') ++ d
 

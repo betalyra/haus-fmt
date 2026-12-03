@@ -212,7 +212,7 @@ theorem runConds_none_len (R : Rules) (hf : 3 ≤ R.fuel) : ∀ (cs : List CCond
     · next ht =>
       rcases List.mem_cons.mp hm with he | hm
       · cases he
-        rcases eval_lenCond hf ht with ⟨s, hs, hsn⟩ | ⟨k, hk, hkn⟩
+        rcases eval_lenCond hf (Bool.and_eq_true_iff.mp ht).2 with ⟨s, hs, hsn⟩ | ⟨k, hk, hkn⟩
         · rw [hv] at hs; cases hs; exact .inl ⟨s, rfl, hsn⟩
         · rw [hv] at hk; cases hk; exact .inr ⟨k, rfl, hkn⟩
       · exact runConds_none_len R hf rest env h x n m hm v hv
@@ -307,7 +307,7 @@ theorem condsLen (R : Rules) (hf : 3 ≤ R.fuel) (envL : Env) (henv : EnvOk envL
               · exact hpast x n m hm
               · simp only [List.mem_singleton, Cond.mk.injEq, CondBody.expr.injEq] at hm
                 obtain ⟨rfl, -⟩ := hm
-                rcases eval_lenCond hf ht with ⟨s, hs, _⟩ | ⟨k, hk, _⟩
+                rcases eval_lenCond hf (Bool.and_eq_true_iff.mp ht).2 with ⟨s, hs, _⟩ | ⟨k, hk, _⟩
                 · exact ⟨_, hs⟩
                 · exact ⟨_, hk⟩
           · cases hrun

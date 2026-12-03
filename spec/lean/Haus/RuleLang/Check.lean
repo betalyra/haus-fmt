@@ -14,8 +14,12 @@ match. The first condition that fails gives the message: its own
 `otherwise`, or the `is` condition's for a failed match, capture range or
 a named pattern's condition without its own, or a fixed text.
 
-`checkCase` returns `none` when the value is accepted, or the message;
-`checkTag` does the same for a value without payload and its tag clause.
+A NaN fails every condition in which its name is written (§6.6). Nested
+binders take a one-case argument apart (§4.2).
+
+`checkCase` returns `none` when `TYPE(s)` of the batch format is accepted,
+or the message; `checkValue` does the same for any value of a type, and
+`checkTag` for a value without payload and its tag clause.
 -/
 
 namespace Haus.RuleLang
@@ -76,11 +80,27 @@ where
       | some m => .error m
       | none => .ok (env ++ c.caps.map fun ci => (ci.name, capVal w caps ci))
 
+/-- The names written in an expression, the arguments of its calls included (not the bodies of the functions). -/
+def Expr.names : Expr → List String
+  | .num _ | .str _ => []
+  | .var x | .dflt x _ => [x]
+  | .call _ as => as.attach.flatMap fun ⟨a, _⟩ => a.names
+  | .paren a | .neg a | .not a | .set a _ => a.names
+  | .bin _ a b | .cmp _ a b | .and a b | .or a b => a.names ++ b.names
+  | .range a b c | .ite a b c => a.names ++ b.names ++ c.names
+
+/--
+Whether a NaN's name is written in the condition: then it fails, whatever it
+says (rules.md §6.6: `not (lat > 90)` doesn't let `NaN` through).
+-/
+def nanIn (env : List (String × Val)) (e : Expr) : Bool :=
+  e.names.any fun x => env.lookup x == some (.num .nan)
+
 /-- A clause's conditions, in order. -/
 def runConds (R : Rules) : List (String × Val) → List CCond → Option String
   | _, [] => none
   | env, .expr e m :: rest =>
-    if (evalExpr R.fns R.fuel env e).isTrue then runConds R env rest else some (m.getD doesNotHold)
+    if !nanIn env e && (evalExpr R.fns R.fuel env e).isTrue then runConds R env rest else some (m.getD doesNotHold)
   | env, .is c :: rest =>
     match runIs R env c with
     | .ok env' => runConds R env' rest
@@ -91,6 +111,29 @@ def bindArgs : List Sub → List Val → List (String × Val)
   | .name x :: ss, v :: vs => (x, v) :: bindArgs ss vs
   | _ :: ss, _ :: vs => bindArgs ss vs
   | _, _ => []
+
+/--
+An argument as a binder sees it: a scalar's value, or, for a nested binder
+(rules.md §4.2), the case of its one-case type with that case's arguments.
+-/
+inductive Arg where
+  | val (v : Val)
+  | case (args : List Arg)
+  deriving Inhabited
+
+/--
+The names a binder binds to the arguments, nested binders taken apart
+(`BBox(LatLng(south, _), LatLng(north, _))`); on scalars, `bindArgs`. A
+binder deeper than `fuel` binds nothing more; the load checks bound the
+nesting by 128.
+-/
+def bindNested : Nat → List Sub → List Arg → List (String × Val)
+  | 0, _, _ => []
+  | n + 1, .name x :: ss, .val v :: as => (x, v) :: bindNested (n + 1) ss as
+  | n + 1, .bind b :: ss, .case xs :: as => bindNested n b.subs xs ++ bindNested (n + 1) ss as
+  | n + 1, _ :: ss, _ :: as => bindNested (n + 1) ss as
+  | _ + 1, _, _ => []
+termination_by n ss => (n, ss.length)
 
 /--
 A tag clause (rules.md §4.3): the tag is checked as `s is p` checks a
@@ -123,6 +166,29 @@ where
   clauses (t : CType) : Option String :=
     match t.cases.find? (·.1.tag == type) with
     | some (b, conds) => runConds R (bindArgs b.subs args) conds
+    | none => none
+
+/--
+**Checking a value of `type`** whose tag is `tag`, with these arguments
+(rules.md §9.1): `checkCase` for any tag, with nested binders. The type's
+tag clause, if it has one, rejects a value with a payload; then the clause
+of the case `tag`, if any, applies.
+-/
+def checkValue (R : Rules) (type tag : String) (args : List Arg) : Option String :=
+  match R.types.find? (·.name == type) with
+  | none => some "not a type of these rules"
+  | some t =>
+    match t.tagRule with
+    | some c =>
+      if !args.isEmpty then some (c.msg.getD noMatch)
+      else match runTag R c tag with
+        | some m => some m
+        | none => clauses t
+    | none => clauses t
+where
+  clauses (t : CType) : Option String :=
+    match t.cases.find? (·.1.tag == tag) with
+    | some (b, conds) => runConds R (bindNested R.fuel b.subs args) conds
     | none => none
 
 /--
