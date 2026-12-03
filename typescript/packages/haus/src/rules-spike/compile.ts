@@ -40,6 +40,8 @@ interface NamedPattern {
   readonly depth: number
 }
 interface Defs {
+  /** Every type the file defines: a shape may name a type defined later (core §14). */
+  readonly typeNames: ReadonlySet<string>
   readonly fns: Map<string, Fn>
   readonly patterns: Map<string, NamedPattern>
   readonly classes: Map<string, readonly Range[]>
@@ -464,7 +466,7 @@ function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
     seen.add(c.binder.tag)
   }
   for (const t of [...shape.cases.values()].flat()) {
-    if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t) && !/^[({<a-z]/.test(t)) invalid(`${name}: type ${t} is not defined before its use`)
+    if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.typeNames.has(t) && !/^[({<a-z]/.test(t)) invalid(`${name}: type ${t} is not defined in this file`)
   }
   if (item.by === undefined) return { shape, own: undefined, tag: undefined }
   const byCase = new Map(item.clauses.map((c) => [c.binder.tag, clause(name, shape, c, defs)] as const))
@@ -561,10 +563,12 @@ export interface CompileOptions {
 /** Reads a rules file: every load check, then a checker per type. Never reads a file itself. */
 export function compileRules(source: string, options: CompileOptions = {}): Compiled {
   try {
+    const items = parse(source)
     const defs: Defs = {
+      typeNames: new Set(items.flatMap((item) => (item.k === "type" ? [item.name] : []))),
       fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), stats: new Map(), current: { name: "" }, deferred: new Map(),
     }
-    for (const item of parse(source)) define(item, defs, options.runExamples ?? false)
+    for (const item of items) define(item, defs, options.runExamples ?? false)
     const unused = [...defs.fns.keys()].filter((f) => !defs.used.has(f))
     if (unused.length > 0) invalid(`no rule calls the function ${unused.join(", ")}`)
     return { ok: true, rules: { types: defs.types, stats: defs.stats } }

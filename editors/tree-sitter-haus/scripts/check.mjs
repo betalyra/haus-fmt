@@ -364,7 +364,10 @@ const isSchema = (path) => path.endsWith('.schema.haus') || path.endsWith('/sche
 const formatOutput = /\/test-suite\/format\/.*\.(pretty|compact|minimised)$/;
 
 const dataFiles = tracked.filter((p) => (p.endsWith('.haus') && !isSchema(p)) || formatOutput.test(p)).sort();
-const schemaFiles = tracked.filter(isSchema).sort();
+// Schemas with rules (spec/rules.md) wait for the grammar to learn rule syntax
+// in the rule-language integration's phase B.
+const withRules = /\/test-suite\/rules\//;
+const schemaFiles = tracked.filter((p) => isSchema(p) && !withRules.test(p)).sort();
 
 const groups = new Map();
 const record = (group, file, result) => {
