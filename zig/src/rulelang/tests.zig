@@ -1,0 +1,168 @@
+//! Tests of the rule language through `schema.load`: every allocation is
+//! freed (`std.testing.allocator`), and text nested far deeper than the
+//! limits, chains of any length and long chains of functions are read and
+//! checked without recursion (rules.md §7.7).
+
+const std = @import("std");
+const testing = std.testing;
+const schema = @import("../schema.zig");
+const errors = @import("../errors.zig");
+const eval = @import("eval.zig");
+
+fn loadError(text: []const u8) !errors.Code {
+    var d: errors.Diagnostic = .{};
+    if (schema.load(testing.allocator, text, .{ .diagnostic = &d })) |s| {
+        s.deinit();
+        return error.TestUnexpectedSuccess;
+    } else |e| {
+        try testing.expectEqual(error.Haus, e);
+        return d.code;
+    }
+}
+
+fn checkString(s: *const schema.Schema, type_name: []const u8, text: []const u8) !eval.Verdict {
+    const rule = s.get(type_name).?.lang_rule.?;
+    const tag = try eval.checkTag(rule, testing.allocator, type_name, true);
+    if (tag != .ok) return tag;
+    const case = rule.caseFor(type_name) orelse return .ok;
+    var binders = [_]eval.RVal{.{ .text = text }};
+    return eval.checkCase(case, rule.file, testing.allocator, &binders);
+}
+
+fn expectRejected(v: eval.Verdict, message: []const u8) !void {
+    var buf: [128]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try testing.expect(v == .rejected);
+    try v.rejected.format(&w);
+    try testing.expectEqualStrings(message, w.buffered());
+}
+
+const calendar =
+    \\fn leap(y)       = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
+    \\fn days_in(y, m) = if m == 2 then (if leap(y) then 29 else 28)
+    \\                   else if m in { 4, 6, 9, 11 } then 30 else 31
+    \\
+    \\pattern date = {year: digit*4 in 0..9999} "-" {month: digit*2 in 1..12} "-" {day: digit*2 in 1..31}
+    \\  where day in 1..days_in(year, month)        otherwise "the month has no such day"
+    \\
+    \\type Date = closed < Date String >
+    \\  by "RFC 3339, section 5.6"
+    \\  where Date(s): s is date
+    \\  ok  Date("2024-02-29")
+    \\  bad Date("2025-02-29")
+    \\
+    \\type Currency = < >
+    \\  by "ISO 4217, the form of a code"
+    \\  where tag is upper*3
+    \\  ok  EUR
+    \\  bad Eur
+    \\
+    \\type LatLng = closed < LatLng Float64 Float64 >
+    \\  by "WGS 84, degrees, latitude first"
+    \\  where LatLng(lat, lng):
+    \\    lat in -90..90                            otherwise "the latitude is out of range",
+    \\    lng in -180..180                          otherwise "the longitude is out of range"
+    \\  ok  LatLng(38.7223, -9.1393)
+    \\  bad LatLng(91, 0)
+;
+
+test "the overview's rules load and check values" {
+    const s = try schema.load(testing.allocator, calendar, .{});
+    defer s.deinit();
+    try testing.expect(try checkString(s, "Date", "2024-02-29") == .ok);
+    try expectRejected(try checkString(s, "Date", "2025-02-29"), "the month has no such day");
+    try expectRejected(try checkString(s, "Date", "2025-13-01"), "a capture is out of its range");
+    try expectRejected(try checkString(s, "Date", "2025-1-01"), "does not match");
+    try expectRejected(try checkString(s, "Date", "2025-02-290"), "longer than 10 characters");
+    const currency = s.get("Currency").?.lang_rule.?;
+    try testing.expect(try eval.checkTag(currency, testing.allocator, "EUR", false) == .ok);
+    try expectRejected(try eval.checkTag(currency, testing.allocator, "Eur", false), "does not match");
+    try expectRejected(try eval.checkTag(currency, testing.allocator, "EUR", true), "does not match");
+    const lat_lng = s.get("LatLng").?.lang_rule.?;
+    const case = lat_lng.caseFor("LatLng").?;
+    var nan = [_]eval.RVal{ .{ .num = .{ .float = std.math.nan(f64) } }, .{ .num = .{ .float = 0 } } };
+    try expectRejected(try eval.checkCase(case, lat_lng.file, testing.allocator, &nan), "the latitude is out of range");
+    var ok = [_]eval.RVal{ .{ .num = .{ .float = -90 } }, .{ .num = .{ .float = 180 } } };
+    try testing.expect(try eval.checkCase(case, lat_lng.file, testing.allocator, &ok) == .ok);
+}
+
+test "load errors free everything" {
+    try testing.expectEqual(errors.Code.@"rule-invalid", try loadError("fn u() = 1\ntype T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"\n  ok T(\"a\")\n  bad T(\"b\")\n"));
+    try testing.expectEqual(errors.Code.@"rule-invalid", try loadError("type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"* \"a\"*\n  ok T(\"a\")\n  bad T(\"b\")\n"));
+    try testing.expectEqual(errors.Code.@"rule-too-large", try loadError("type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"*256\n  ok T(\"a\")\n  bad T(\"b\")\n"));
+    try testing.expectEqual(errors.Code.@"schema-syntax", try loadError("type T = closed < T String >\n  where T(s): s is \"a\"\n  ok T(\"a\")\n  bad T(\"b\")\n"));
+    try testing.expectEqual(errors.Code.@"rule-invalid", try loadError("type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"\n  ok T(1)\n  bad T(\"b\")\n"));
+}
+
+/// A rule whose one condition is `head`, `open` n times, `middle`, `close`
+/// n times, then `tail`.
+fn deepRule(gpa: std.mem.Allocator, head: []const u8, open: []const u8, middle: []const u8, close: []const u8, tail: []const u8, n: usize) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, "type T = closed < T String >\n  by \"t\"\n  where T(s): ");
+    try out.appendSlice(gpa, head);
+    for (0..n) |_| try out.appendSlice(gpa, open);
+    try out.appendSlice(gpa, middle);
+    for (0..n) |_| try out.appendSlice(gpa, close);
+    try out.appendSlice(gpa, tail);
+    try out.appendSlice(gpa, " otherwise \"m\"\n  ok T(\"a\")\n  bad T(\"b\")\n");
+    return out.toOwnedSlice(gpa);
+}
+
+test "text nested to the cap of 2000 levels and far beyond: no recursion" {
+    const gpa = testing.allocator;
+    const Case = struct { head: []const u8 = "", open: []const u8, middle: []const u8, close: []const u8 = "", tail: []const u8 = "" };
+    const cases = [_]Case{
+        .{ .open = "(", .middle = "len(s) == 1", .close = ")" },
+        .{ .open = "not ", .middle = "len(s) == 1" },
+        .{ .open = "-(", .middle = "len(s)", .close = ")", .tail = " < 0" },
+        .{ .head = "s is ", .open = "(", .middle = "\"a\"", .close = ")" },
+        .{ .head = "s is ", .open = "(", .middle = "\"a\"", .close = ")?" },
+    };
+    for ([_]usize{ 2000, 100_000 }) |n| {
+        for (cases) |c| {
+            const text = try deepRule(gpa, c.head, c.open, c.middle, c.close, c.tail, n);
+            defer gpa.free(text);
+            try testing.expectEqual(errors.Code.@"rule-too-large", try loadError(text));
+        }
+    }
+    // At the limit, 128 levels (len adds one), it loads and evaluates.
+    const text = try deepRule(gpa, "", "(", "len(s) == 1", ")", "", 127);
+    defer gpa.free(text);
+    const s = try schema.load(gpa, text, .{});
+    defer s.deinit();
+    try testing.expect(try checkString(s, "T", "x") == .ok);
+    try expectRejected(try checkString(s, "T", "xy"), "m");
+}
+
+test "a chain of 20,000 operators and one of 5,000 functions" {
+    const gpa = testing.allocator;
+    {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+        try text.appendSlice(gpa, "type T = closed < T String >\n  by \"t\"\n  where T(s): len(s)");
+        for (0..20_000) |_| try text.appendSlice(gpa, " + 1");
+        try text.appendSlice(gpa, " > 0\n  ok T(\"a\")\n  bad T(\"b\")\n");
+        try testing.expectEqual(errors.Code.@"rule-too-large", try loadError(text.items));
+    }
+    {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+        try text.appendSlice(gpa, "fn f0(x) = x\n");
+        for (1..5000) |i| try text.print(gpa, "fn f{d}(x) = f{d}(x)\n", .{ i, i - 1 });
+        try text.appendSlice(gpa, "type T = closed < T String >\n  by \"t\"\n  where T(s): f4999(len(s)) > 0\n  ok T(\"a\")\n  bad T(\"b\")\n");
+        try testing.expectEqual(errors.Code.@"rule-too-large", try loadError(text.items));
+    }
+    {
+        // Doubling chains: each body once per combination (§6.4), also in
+        // a capture's range, whose nodes are not counted.
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+        try text.appendSlice(gpa, "fn g0(x) = x\n");
+        for (1..60) |i| try text.print(gpa, "fn g{d}(x) = g{d}(x) + g{d}(x) - g{d}(x)\n", .{ i, i - 1, i - 1, i - 1 });
+        try text.appendSlice(gpa, "type T = closed < T String >\n  by \"t\"\n  where T(s): s is {d: digit in 0..g59(9)}\n  ok T(\"a\")\n  bad T(\"b\")\n");
+        const s = try schema.load(gpa, text.items, .{});
+        defer s.deinit();
+        try testing.expect(try checkString(s, "T", "9") == .ok);
+    }
+}

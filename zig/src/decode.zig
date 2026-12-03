@@ -581,6 +581,10 @@ pub const DecodeOptions = struct {
     /// The application's codecs (spec §13.4): each runs, after the schema,
     /// wherever its type occurs.
     codecs: ?*const Codecs = null,
+    /// Whether the types' rules are checked (spec/rules.md §9): always,
+    /// except where only the shape is asked for (a rule's examples when a
+    /// schema is loaded, §4.4).
+    rules: bool = true,
 };
 
 /// Whether `val` is nested deeper than `max` levels, as values built in
