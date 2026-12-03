@@ -774,6 +774,12 @@ def lenBound (c : String) : Expr → Option Nat
 def condsBound (c : String) (es : List Expr) : Option Nat :=
   es.foldl (fun b e => minO b (lenBound c e)) none
 
+/-- The `len` bound of a pattern that is exactly `{c: …}`, from the conditions `es` (rules.md §9.2). -/
+def wholeBound (p : Pat) (es : List Expr) : Option Nat :=
+  match p with
+  | .cap c _ _ => condsBound c es
+  | _ => none
+
 /-- Compiles a pattern: expands it, builds its automaton, rejects it when ambiguous. -/
 def compilePat (env : Env) (fuel : Nat) (p : Pat) (k : Nat := 0) : Load Expanded × Auto :=
   let x := expand env fuel k p
@@ -819,9 +825,7 @@ def loadPat (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond) : Load Pat
   let own := es.foldl (fun n e => n + exprNodes env e) 0
   let bf := patFacts env body
   let hasConds := !conds.isEmpty
-  let spans := match body with
-    | .cap c _ _ => condsBound c es
-    | _ => none
+  let spans := wholeBound body es
   let facts := { bf with
     caps := bf.caps + (if hasConds then 1 else 0)
     bound := minO bf.bound spans
@@ -1055,10 +1059,7 @@ def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List
         | .is x p =>
           let (ex, A) := compilePat env fuel p
           let ex ← ex
-          let whole := match p with
-            | .cap c _ _ => condsBound c es
-            | _ => none
-          out := out ++ [.is ⟨x, A, ex.next, minO (patFacts env p).bound whole, ex.checks, ex.caps, cd.msg⟩]
+          out := out ++ [.is ⟨x, A, ex.next, minO (patFacts env p).bound (wholeBound p es), ex.checks, ex.caps, cd.msg⟩]
       compiled := compiled ++ [(b, out)]
   -- Step 7: examples
   for e in r.examples do

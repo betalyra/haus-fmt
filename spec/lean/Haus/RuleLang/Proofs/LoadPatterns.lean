@@ -1,4 +1,4 @@
-import Haus.RuleLang.Proofs.Longest
+import Haus.RuleLang.Proofs.Bound
 import Haus.RuleLang.Proofs.Ambiguity
 import Haus.RuleLang.Proofs.Intervals
 
@@ -344,6 +344,8 @@ structure PatEntry.Ok (P : PatEntry) : Prop where
   checks0 : P.facts.tagged = false → P.checks = []
   /-- Every capture range it checks is on a capture of at most `maxDigits` characters. -/
   ranges : ∀ k lo hi, PostCheck.range k lo hi ∈ P.checks → ∃ a, TagSub k a P.core ∧ Within (some maxDigits) a
+  /-- Its length-first bound bounds every reading whose spans its checks vouch for. -/
+  bound : WithinB (JOf P.checks) P.facts.bound P.core
 
 def Entry.Ok : Entry → Prop
   | .cls s => s.Ok
@@ -976,6 +978,147 @@ theorem expand_ranges (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {
       (fun p hp => ih p hp (hall ⟨p, hp⟩ (List.mem_attach _ _))) hm
     exact ⟨a, hs.alts (List.mem_map_of_mem hx), hw⟩
 
+/-! ## The length-first bound -/
+
+theorem seqFacts_bound (fs : List PatFacts) :
+    (seqFacts fs).bound = (fs.map (·.bound)).foldl addO (some 0) := by
+  unfold seqFacts; rw [foldl_proj _ (·.bound) addO (fun _ _ => rfl)]; rfl
+
+theorem altFacts_bound (f : PatFacts) (fs : List PatFacts) :
+    (altFacts (f :: fs)).bound = (fs.map (·.bound)).foldl maxO f.bound := by
+  unfold altFacts; rw [foldl_proj _ (·.bound) maxO (fun _ _ => rfl)]
+
+theorem reads_alts : ∀ {cs : List Core} {u : List Ev}, cs ≠ [] → Reads (Core.alts cs) u → ∃ c ∈ cs, Reads c u
+  | [], _, h, _ => absurd rfl h
+  | [c], _, _, h => ⟨c, List.mem_singleton_self _, h⟩
+  | c :: c' :: cs, u, _, h => by
+    change Reads (.alt c (Core.alts (c' :: cs))) u at h
+    cases h with
+    | altL h => exact ⟨c, List.mem_cons_self, h⟩
+    | altR h =>
+      obtain ⟨d, hd, h⟩ := reads_alts (cs := c' :: cs) (by simp) h
+      exact ⟨d, List.mem_cons_of_mem _ hd, h⟩
+
+theorem withinB_seqs {J : Nat → Nat → Nat → Prop} : ∀ {cs : List Core} {ns : List (Option Nat)},
+    Pairs (fun c n => WithinB J n c) cs ns → (∀ c ∈ cs, c.StarsUntagged) → (cs.flatMap Core.tagList).Nodup →
+    WithinB J (ns.foldl addO (some 0)) (Core.seqs cs)
+  | [], [], _, _, _ => withinB_of_within within_eps
+  | [c], [n], .cons h .nil, _, _ => by
+    cases n with
+    | none => exact withinB_none _ _
+    | some x => simpa [addO, Core.seqs] using h
+  | c :: c' :: cs, n :: n' :: ns, .cons h hs, hst, hnd => by
+    change WithinB J _ (.seq c (Core.seqs (c' :: cs)))
+    have hnd' : (c.tagList ++ (Core.seqs (c' :: cs)).tagList).Nodup := by
+      rw [seqs_tagList]; simpa [List.flatMap_cons] using hnd
+    have ih := withinB_seqs hs (fun d hd => hst d (List.mem_cons_of_mem _ hd))
+      (by simp only [List.flatMap_cons] at hnd; exact (List.nodup_append.mp hnd).2.1)
+    have := withinB_seq h ih (hst c List.mem_cons_self)
+      (seqs_stars _ fun d hd => hst d (List.mem_cons_of_mem _ hd)) hnd'
+    rw [List.foldl_cons]
+    cases n with
+    | none =>
+      have : ∀ l : List (Option Nat), l.foldl addO none = none := by
+        intro l; induction l with
+        | nil => rfl
+        | cons _ _ ih => exact ih
+      rw [show addO (some 0) none = none from rfl, this]; exact withinB_none _ _
+    | some x =>
+      rw [show addO (some 0) (some x) = some x by simp [addO], foldl_addO_some]
+      exact this
+
+theorem withinB_alts {J : Nat → Nat → Nat → Prop} {c : Core} {cs : List Core} {n : Option Nat}
+    {ns : List (Option Nat)} (h : WithinB J n c) (hs : Pairs (fun c n => WithinB J n c) cs ns) :
+    WithinB J (ns.foldl maxO n) (Core.alts (c :: cs)) := by
+  intro m hm u hu hsp
+  obtain ⟨d, hd, hdu⟩ := reads_alts (by simp) hu
+  have hall := foldl_maxO_le ns n m hm
+  rcases List.mem_cons.mp hd with rfl | hd
+  · obtain ⟨y, hy, hym⟩ := hall n List.mem_cons_self
+    exact Nat.le_trans (h y hy u hdu hsp) hym
+  · obtain ⟨x, hx, hxd⟩ := hs.mem d hd
+    obtain ⟨y, hy, hym⟩ := hall x (List.mem_cons_of_mem _ hx)
+    exact Nat.le_trans (hxd y hy u hdu hsp) hym
+
+theorem pairs_withinB {env : Env} {fuel : Nat} {ps : List Pat} {xs : List Expanded}
+    (hp : Pairs (fun x p => ∃ k, x = expand env fuel k p) xs ps)
+    (ih : ∀ p ∈ ps, ∀ k, WithinB (JOf (expand env fuel k p).checks) (patFacts env p).bound (expand env fuel k p).core)
+    (L : List PostCheck) (hL : ∀ x ∈ xs, ∀ pc ∈ x.checks, pc ∈ L) :
+    Pairs (fun c n => WithinB (JOf L) n c) (xs.map (·.core)) (ps.map fun p => (patFacts env p).bound) := by
+  induction hp with
+  | nil => exact .nil
+  | cons hx _ ihp =>
+    obtain ⟨k, rfl⟩ := hx
+    exact .cons ((ih _ List.mem_cons_self k).mono fun g t n hj => hj.mono (hL _ List.mem_cons_self))
+      (ihp (fun p hp => ih p (List.mem_cons_of_mem _ hp)) fun x hx => hL x (List.mem_cons_of_mem _ hx))
+
+/--
+**The length-first bound is sound**: every reading of the expanded pattern
+in which the spans its checks vouch for hold (the named patterns' own
+`len(c) <= n`) has at most `(patFacts env p).bound` characters.
+-/
+theorem expand_bound (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : Pat} (hwf : PatWF env rep p) :
+    ∀ k, WithinB (JOf (expand env fuel k p).checks) (patFacts env p).bound (expand env fuel k p).core := by
+  induction hwf with
+  | @lit _ s =>
+    intro k; rw [patFacts, expand]
+    have := within_lit s.toList; rw [String.length_toList] at this
+    exact withinB_of_within this
+  | range => intro k; rw [patFacts, expand]; exact withinB_of_within (within_sym _ _)
+  | cls h => intro k; rw [patFacts, expand, h]; exact withinB_of_within (within_sym _ _)
+  | @pat _ n P hc hl _ =>
+    intro k
+    have hP : P.Ok := henv.lookup hl
+    rw [patFacts, hc, expand, hc]; simp only [hl]
+    exact withinB_shift hP.bound k fun g t n' hj => hj.shift k
+  | group _ ih => intro k; rw [patFacts, expand]; exact ih k
+  | opt _ ih => intro k; rw [patFacts, expand]; exact withinB_opt (ih k)
+  | @star _ p hwf' _ =>
+    intro k; rw [patFacts, expand]
+    exact withinB_of_within (within_star (expand_longest env fuel henv hwf' k))
+  | @count _ p lo hi hwf' hord ih =>
+    intro k
+    cases hi with
+    | some hi =>
+      rw [patFacts, expand]
+      have hu := ((expand_ok env fuel henv hwf').2 k).untagged ((expand_ok env fuel henv hwf').1 rfl)
+      exact withinB_of_within (within_count_some (within_of_untagged hu (ih k)) (by simpa using hord))
+    | none =>
+      rw [patFacts, expand]
+      exact withinB_of_within (within_count_none (expand_longest env fuel henv hwf' k) lo)
+  | @cap x p r hwf' ih =>
+    intro k
+    have hx := (expand_ok env fuel henv hwf').2 (k + 1)
+    have hk : k ∉ (expand env fuel (k + 1) p).core.tagList := fun h => by have := (hx.range k h).1; omega
+    rcases r with _ | ⟨lo, hi⟩ <;> rw [patFacts, expand] <;>
+      exact withinB_tag hk hx.stars ((ih (k + 1)).mono fun g t n hj => hj.mono fun pc hpc => List.mem_append_left _ hpc)
+  | @seq _ ps hps ih =>
+    intro k
+    obtain ⟨xs, hp, h1, h2⟩ := expand_parts env fuel k ps
+    have hinv := (fold_parts env fuel k ps fun p hp => (expand_ok env fuel henv (hps p hp)).2).1
+    have hst : ∀ c ∈ xs.map (·.core), c.StarsUntagged := fun c hc => (hinv.ok c (h1 ▸ hc)).2
+    have hnd : ((xs.map (·.core)).flatMap Core.tagList).Nodup := h1 ▸ hinv.nodup
+    rw [patFacts_seq, seqFacts_bound, expand_seq]
+    dsimp only
+    rw [h1, h2, List.map_map]
+    exact withinB_seqs (pairs_withinB hp ih _ fun x hx pc hpc => List.mem_flatMap.mpr ⟨x, hx, hpc⟩) hst hnd
+  | @alt _ ps _ ih =>
+    intro k
+    obtain ⟨xs, hp, h1, h2⟩ := expand_parts env fuel k ps
+    rw [patFacts_alt, expand_alt]
+    dsimp only
+    rw [h1, h2]
+    have hL : ∀ x ∈ xs, ∀ pc ∈ x.checks, pc ∈ xs.flatMap (·.checks) :=
+      fun x hx pc hpc => List.mem_flatMap.mpr ⟨x, hx, hpc⟩
+    cases hp with
+    | nil => exact withinB_of_within within_eps
+    | cons hx hp =>
+      obtain ⟨k', rfl⟩ := hx
+      rw [List.map_cons, altFacts_bound, List.map_cons, List.map_map]
+      exact withinB_alts ((ih _ List.mem_cons_self k').mono fun g t n hj => hj.mono (hL _ List.mem_cons_self))
+        (pairs_withinB hp (fun p hp => ih p (List.mem_cons_of_mem _ hp)) _
+          fun x hx => hL x (List.mem_cons_of_mem _ hx))
+
 /-! ## Compiling a pattern -/
 
 theorem compilePat_ok {env : Env} {fuel : Nat} {p : Pat} {k : Nat} {x : Expanded}
@@ -1015,7 +1158,7 @@ theorem loadPat_ok {env : Env} {fuel : Nat} {body : Pat} {conds : List Cond} {P 
     simp only [hc, ite_true] at *
     have := hexp 1
     refine ⟨this.sets, this.stars, ?_, ?_, fun ht => by simp at ht, within_tag (hlong 1),
-      fun ht => by simp at ht, fun k lo hi hm => ?_⟩
+      fun ht => by simp at ht, fun k lo hi hm => ?_, ?_⟩
     · refine List.nodup_cons.mpr ⟨fun h => ?_, this.nodup⟩
       have := this.range 0 h; omega
     · intro t ht
@@ -1026,15 +1169,45 @@ theorem loadPat_ok {env : Env} {fuel : Nat} {body : Pat} {conds : List Cond} {P 
       · obtain ⟨a, hs, hw⟩ := hrng 1 k lo hi hm
         exact ⟨a, .tag hs, hw⟩
       · simp at hm
+    · refine withinB_minO (withinB_tag (fun h => by have := (this.range 0 h).1; omega) this.stars
+        ((expand_bound env fuel henv hwf 1).mono fun g t n hj => hj.mono fun pc hpc => List.mem_append_left _ hpc)) ?_
+      cases hbody : body with
+      | cap c q r =>
+        simp only [wholeBound]
+        cases hsp : condsBound c (condExprs conds) with
+        | none => exact withinB_none _ _
+        | some n =>
+          obtain ⟨e, he, hle⟩ := condsBound_some hsp
+          have he' := lenBound_some hle
+          subst he'
+          obtain ⟨cd, hcd, hcde⟩ := List.mem_filterMap.mp he
+          have hcb : cd.body = .expr (lenCond c n) := by
+            revert hcde; cases cd.body <;> simp
+          subst hbody
+          have hq : PatWF env false q := by cases hwf with | cap h => exact h
+          have hxq := (expand_ok env fuel henv hq).2 2
+          have hcore : (expand env fuel 1 (.cap c q r)).core = .tag 1 (expand env fuel 2 q).core := by
+            rcases r with _ | ⟨lo, hi⟩ <;> rw [expand]
+          have hcaps : (expand env fuel 1 (.cap c q r)).caps = ⟨c, 1, r.isSome⟩ :: (expand env fuel 2 q).caps := by
+            rcases r with _ | ⟨lo, hi⟩ <;> rw [expand]
+          rw [hcaps, hcore]
+          refine withinB_tag2 (g := 0) (t := 1) ⟨_, List.mem_append_right _ (List.mem_singleton_self _),
+            justified_len (m := cd.msg) ?_⟩ (by omega) (fun h => by have := (hxq.range 1 h).1; omega) hxq.stars
+          exact List.mem_filterMap.mpr ⟨cd, hcd, by rw [hcb]⟩
+      | _ => exact withinB_none _ _
   · next hc =>
     cases h
     simp only [Bool.not_eq_true] at hc
+    have hnil : conds = [] := by simpa using hc
     simp only [hc] at *
     have := hexp 0
-    refine ⟨this.sets, this.stars, this.nodup, fun t ht => ?_, fun ht => ?_, hlong 0, fun ht => ?_, hrng 0⟩
+    refine ⟨this.sets, this.stars, this.nodup, fun t ht => ?_, fun ht => ?_, hlong 0, fun ht => ?_, hrng 0, ?_⟩
     · have h1 := this.range t ht; have h2 := this.next; simp only; omega
     · simp only [Bool.or_false] at ht; simpa using this.caps0 ht
     · simp only [Bool.or_false] at ht
       exact expand_checks_nil env fuel henv hwf ht 0
+    · subst hnil
+      refine withinB_minO (expand_bound env fuel henv hwf 0) ?_
+      unfold wholeBound; split <;> exact withinB_none _ _
 
 end Haus.RuleLang

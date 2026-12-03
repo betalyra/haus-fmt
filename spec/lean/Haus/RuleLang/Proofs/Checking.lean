@@ -285,40 +285,6 @@ theorem postFits_append (R : Rules) (w : List Char) (caps : Caps) (msg : Option 
       simp only [ht, ↓reduceIte, Bool.false_eq_true] at h₁ h₂
       exact postFits_append R w caps msg L₂ L₁ h₁ h₂
 
-/-- The capture vector seen from tag `n` on: what a named pattern's checks, shifted by `n`, read. -/
-def unshift (caps : Caps) (n : Nat) : Caps := (caps.toList.drop (2 * n)).toArray
-
-theorem getD_unshift (caps : Caps) (n i : Nat) : (unshift caps n).getD i none = caps.getD (i + 2 * n) none := by
-  simp only [unshift, Array.getD_eq_getD_getElem?, List.getElem?_toArray, List.getElem?_drop, Array.getElem?_toList]
-  rw [Nat.add_comm]
-
-theorem tookPart_unshift (caps : Caps) (n k : Nat) : tookPart (unshift caps n) k = tookPart caps (k + n) := by
-  simp only [tookPart, getD_unshift]
-  congr 2; omega
-
-theorem capVal_unshift (w : List Char) (caps : Caps) (n : Nat) (c : CapInfo) :
-    capVal w (unshift caps n) c = capVal w caps { c with tag := c.tag + n } := by
-  simp only [capVal, getD_unshift]
-  have h1 : 2 * c.tag + 2 * n = 2 * (c.tag + n) := by omega
-  have h2 : 2 * c.tag + 1 + 2 * n = 2 * (c.tag + n) + 1 := by omega
-  rw [h1, h2]
-
-@[simp] theorem shift_range (k n : Nat) (lo hi : Int) : (PostCheck.range k lo hi).shift n = .range (k + n) lo hi := rfl
-@[simp] theorem shift_conds (k n : Nat) (scope : List CapInfo) (cs : List (Expr × Option String)) :
-    (PostCheck.conds k scope cs).shift n = .conds (k + n) (scope.map fun c => { c with tag := c.tag + n }) cs := rfl
-
-theorem postChecks_shift (R : Rules) (w : List Char) (caps : Caps) (msg : Option String) (n : Nat) :
-    ∀ L, postChecks R w caps msg (L.map (·.shift n)) = postChecks R w (unshift caps n) msg L
-  | [] => rfl
-  | .range k lo hi :: L => by
-    simp only [List.map_cons, shift_range, postChecks, tookPart_unshift, capVal_unshift,
-      postChecks_shift R w caps msg n L]
-  | .conds k scope cs :: L => by
-    have he : (scope.map fun c => ({ c with tag := c.tag + n } : CapInfo)).map (fun c => (c.name, capVal w caps c)) =
-        scope.map fun c => (c.name, capVal w (unshift caps n) c) := by
-      simp [List.map_map, capVal_unshift]
-    simp only [List.map_cons, shift_conds, postChecks, tookPart_unshift, postChecks_shift R w caps msg n L, he]
-
 theorem postFits_shift (R : Rules) (w : List Char) (caps : Caps) (msg : Option String) (n : Nat) :
     ∀ L, PostFits R w (unshift caps n) msg L → PostFits R w caps msg (L.map (·.shift n))
   | [], _ => trivial

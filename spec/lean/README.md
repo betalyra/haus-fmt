@@ -719,7 +719,9 @@ automaton of an `s is p` (`c.auto.run c.tags`, inside `runIs`), a tag rule's
 
 ### Phase 4: the remaining assumptions, the spec's chapter, length first
 
-In [`Longest`](Haus/RuleLang/Proofs/Longest.lean) and the files above.
+In [`Longest`](Haus/RuleLang/Proofs/Longest.lean),
+[`Bound`](Haus/RuleLang/Proofs/Bound.lean),
+[`LengthFirst`](Haus/RuleLang/Proofs/LengthFirst.lean) and the files above.
 
 | Theorem | Says | Hypotheses |
 |---|---|---|
@@ -757,8 +759,20 @@ what the runner reports:
 
 Tests guard both (`Tests.lean`, "The Rules chapter").
 
+**Length first** (rules.md §9.2):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `load_lengthFirst` (LengthFirst) | For every rule that loads, `checkCase R type args` accepts exactly when `checkCase R.noBounds type args` does: rejecting a text longer than an `is`'s bound N before matching gives the verdict of matching and then checking (`Rules.noBounds`, every bound taken out); only a rejection's message may differ | — |
+| `expand_bound` (LoadPatterns), `withinB_seq`, `withinB_tag2`, `withinB_shift`, … (Bound) | The pattern's bound (`patFacts`' `bound`: its longest text, or less by a named pattern's own `len(c) <= n`) bounds every reading in which the spans the checks vouch for hold (`WithinB`, `JOf`); named patterns are stored that way (`PatEntry.Ok.bound`) | the pattern passed step 3 |
+| `justified_len` (Bound) | A named pattern's `len(c) <= n`, `c` its whole body, passing after a match bounds the span of `c` (`Justified`) | — |
+| `expand_run_bound` (LengthFirst) | So a text that matches and passes the checks after the match is within the pattern's bound | the pattern passed step 3 |
+| `run_whole`, `runConds_none_len`, `condsLen` (LengthFirst) | A whole-text `len(c) <= n` of the clause: `c` spans the whole text (`run_whole`); written after the `is` and passing, it bounds the text; written before, `c` is not bound yet (`KeysSub`, step 3's fresh names) and it fails. So a clause passes without length first only if it passes with it | step 3's facts (`ClauseLoaded`, now with `PatWF` and the compiled bound) |
+
+Definition change for it, behaviour identical: `wholeBound`, the whole-text
+`len` bound of a pattern, is a named function now (it was written inline
+twice, in `loadPat` and `loadType`).
+
 Open:
 
-* **Inlining** ("as if inlined" preserves meaning) and **length first**
-  (rejecting on `len(c) <= n` agrees with matching then checking): not
-  attempted.
+* **Inlining** ("as if inlined" preserves meaning): not attempted yet.

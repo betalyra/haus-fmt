@@ -195,7 +195,8 @@ def Fact3 (env : Env) (fuel : Nat) (L : Prop) (ctx : List (String × Var)) (cd :
   match cd.body with
   | .expr e => L → HasKind env.fns (kinds ctx) e .bool
   | .is x p => (∃ v, ctx.lookup x = some v ∧ v.kind = .text) ∧ (L → RangesKinded env.fns p) ∧
-      ((expand env fuel 0 p).caps.map (·.name)).Nodup ∧ ∀ y ∈ (expand env fuel 0 p).caps.map (·.name), y ∉ ctx.map (·.1)
+      ((expand env fuel 0 p).caps.map (·.name)).Nodup ∧ (∀ y ∈ (expand env fuel 0 p).caps.map (·.name), y ∉ ctx.map (·.1)) ∧
+      PatWF env false p
 
 /-- Step 5 for one condition, with the names before it. -/
 def Fact5 (env : Env) (fuel : Nat) (ctx : List (String × Var)) (cd : Cond) : Prop :=
@@ -203,18 +204,21 @@ def Fact5 (env : Env) (fuel : Nat) (ctx : List (String × Var)) (cd : Cond) : Pr
   | .expr e => ∃ r, ivOf env fuel ctx e = .ok r
   | .is _ p => capRanges env fuel p = .ok ()
 
-/-- Step 6 for one condition. -/
-def CompiledAs (env : Env) (fuel : Nat) (cd : Cond) (cc : CCond) : Prop :=
+/-- Step 6 for one condition, `es` the clause's condition expressions. -/
+def CompiledAs (env : Env) (fuel : Nat) (es : List Expr) (cd : Cond) (cc : CCond) : Prop :=
   match cd.body, cc with
   | .expr e, .expr e' _ => e' = e
-  | .is x p, .is c => c.arg = x ∧ c.checks = (expand env fuel 0 p).checks ∧ c.caps = (expand env fuel 0 p).caps
+  | .is x p, .is c => c.arg = x ∧ c.checks = (expand env fuel 0 p).checks ∧ c.caps = (expand env fuel 0 p).caps ∧
+      c.auto = (expand env fuel 0 p).core.auto ∧ c.tags = (expand env fuel 0 p).next ∧
+      c.bound = minO (patFacts env p).bound (wholeBound p es)
   | _, _ => False
 
 /-- A case clause, as loaded: its binder fits, and every condition passed steps 3, 5 and 6 with the names before it. -/
 def ClauseLoaded (env : Env) (fuel : Nat) (types : Types) (cases : List (String × List Ty)) (L : Prop)
     (b : Binder) (conds : List Cond) (out : List CCond) : Prop :=
   ∃ bs args, cases.lookup b.tag = some args ∧ binderFits types (fuel + 1) b args = .ok bs ∧ (bs.map (·.1)).Nodup ∧
-    out.length = conds.length ∧ (∀ (i : Nat) cd cc, conds[i]? = some cd → out[i]? = some cc → CompiledAs env fuel cd cc) ∧
+    out.length = conds.length ∧
+    (∀ (i : Nat) cd cc, conds[i]? = some cd → out[i]? = some cc → CompiledAs env fuel (condExprs conds) cd cc) ∧
     ∀ (i : Nat) cd, conds[i]? = some cd →
       Fact3 env fuel L (ctxAt env fuel (ctx0 bs) (conds.take i)) cd ∧ Fact5 env fuel (ctxAt env fuel (ctx0 bs) (conds.take i)) cd
 
@@ -275,8 +279,8 @@ def Clause5 (env : Env) (fuel : Nat) (cb : Clause × List (String × String)) : 
     ∀ (i : Nat) cd, conds[i]? = some cd → Fact5 env fuel (ctxAt env fuel (ctx0 cb.2) (conds.take i)) cd
 
 /-- Step 6 for one clause. -/
-def Clause6 (env : Env) (fuel : Nat) (conds : List Cond) (out : List CCond) : Prop :=
-  out.length = conds.length ∧ ∀ (i : Nat) cd cc, conds[i]? = some cd → out[i]? = some cc → CompiledAs env fuel cd cc
+def Clause6 (env : Env) (fuel : Nat) (es : List Expr) (conds : List Cond) (out : List CCond) : Prop :=
+  out.length = conds.length ∧ ∀ (i : Nat) cd cc, conds[i]? = some cd → out[i]? = some cc → CompiledAs env fuel es cd cc
 
 /-- **A type's rule, clause by clause**: what steps 2, 3, 5 and 6 established for each case clause. -/
 theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String} {ps : List String} {body : Ty}
@@ -388,6 +392,7 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
               have hrk := fun hL => scopePat_ranges env fuel hnd hL.1 p false _ u1 caps u2
                 (by rw [e2]; exact hJ.1 hL) (hlc hL) g2
               obtain ⟨hc1, hc2, hc3⟩ := scopePat_caps env fuel p false _ u1 caps u2 g2
+              have hwfp := scopePat_wf env fuel p false _ u1 caps u2 g2
               cases hg
               have hkeys := keys_of_shape hJ.2.1
               refine ⟨_, rfl, hu2, ?_, idx_snoc (P := fun pre cd => Fact3 env fuel L (ctxAt env fuel (ctx0 bs) pre) cd) hJ.2.2 ?_⟩
@@ -404,7 +409,8 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
                   simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hl
                   have hnames : ∀ y ∈ (expand env fuel 0 p).caps.map (·.name), y ∉ caps.map (·.1) → False := by
                     intro y hy hn; apply hn; rw [← hc1 0]; simpa [List.map_map, CapInfo.key] using hy
-                  refine ⟨⟨v', hl', by rw [← hl.1]; exact hvk.2⟩, hrk, ?_, fun y hy hm => ?_⟩
+                  refine ⟨⟨v', hl', by rw [← hl.1]; exact hvk.2⟩, hrk, ?_, fun y hy hm => ?_,
+                    hwfp⟩
                   · rw [← hc1 0] at hc2; simpa [List.map_map, CapInfo.key, Function.comp_def] using hc2
                   · have hy' : y ∈ caps.map (·.1) := by rw [← hc1 0]; simpa [List.map_map, CapInfo.key] using hy
                     exact hc3 y hy' (by rw [hkeys]; exact hm)
@@ -461,7 +467,7 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
           exact H.2
     -- Step 6
     have H6 := forIn_inv _ _ (fun pre (st : Option IsC × List (Binder × List CCond)) =>
-      ∀ bc ∈ st.2, ∃ conds, Clause.case bc.1 conds ∈ pre ∧ Clause6 env fuel conds bc.2)
+      ∀ bc ∈ st.2, ∃ conds, Clause.case bc.1 conds ∈ pre ∧ Clause6 env fuel (condExprs conds) conds bc.2)
       ?s6 _ (fun _ h => (by cases h)) _ h6
     case s6 =>
       intro pre a rest s r' hcl hI hf
@@ -476,7 +482,7 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
       | case b conds =>
         obtain ⟨out, hout, hf⟩ := bind_ok hf
         cases hf
-        have H := forIn_inv _ _ (fun pre' (out : List CCond) => Clause6 env fuel pre' out) ?s6' _
+        have H := forIn_inv _ _ (fun pre' (out : List CCond) => Clause6 env fuel (condExprs conds) pre' out) ?s6' _
           ⟨rfl, fun _ _ _ h => (by cases h)⟩ _ hout
         case s6' =>
           intro pre' cd rest' out' r'' hconds hJ hg
@@ -489,7 +495,7 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
             obtain ⟨ex, hex, hg⟩ := bind_ok hg
             cases hg
             obtain ⟨rfl, _⟩ := compilePat_ok hex
-            exact ⟨_, rfl, pair_snoc hJ.1 hJ.2 ⟨rfl, rfl, rfl⟩⟩
+            exact ⟨_, rfl, pair_snoc hJ.1 hJ.2 ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
         refine ⟨_, rfl, fun bc hbc => ?_⟩
         rcases List.mem_append.mp hbc with hbc | hbc
         · obtain ⟨conds', h1, h2⟩ := hI bc hbc
@@ -581,9 +587,9 @@ condition `runConds` evaluates computes only integers that fit 64 bits.
 theorem condsFit (R : Rules) (envL : Env) (fuel : Nat) (more : Fns) (hR : R.fns = envL.fns ++ more)
     (hRf : R.fuel = fuel)
     (hag : AgreeFns envL envL.fns) (hpat : ∀ n P, envL.lookup n = some (.pat P) → ChecksFit envL.fns fuel P.checks)
-    (L : Prop) (hL : L) (c0 : List (String × Var)) :
+    (L : Prop) (hL : L) (c0 : List (String × Var)) (es : List Expr) :
     ∀ (conds : List Cond) (out : List CCond) (pre : List Cond) (env : List (String × Val)),
-      (∀ c, CCond.is c ∈ out → c.Ok) → Clause6 envL fuel conds out →
+      (∀ c, CCond.is c ∈ out → c.Ok) → Clause6 envL fuel es conds out →
       (∀ (i : Nat) cd, conds[i]? = some cd →
         Fact3 envL fuel L (ctxAt envL fuel c0 (pre ++ conds.take i)) cd ∧
         Fact5 envL fuel (ctxAt envL fuel c0 (pre ++ conds.take i)) cd) →
@@ -597,7 +603,7 @@ theorem condsFit (R : Rules) (envL : Env) (fuel : Nat) (more : Fns) (hR : R.fns 
     | nil => cases hlen
     | cons cc out' =>
       have hcd := hcomp 0 cd cc rfl rfl
-      have h6' : Clause6 envL fuel rest out' :=
+      have h6' : Clause6 envL fuel es rest out' :=
         ⟨by simpa using hlen, fun i x y hx hy => hcomp (i + 1) x y (by simpa using hx) (by simpa using hy)⟩
       have hf0 := hf 0 cd rfl
       simp only [List.take_zero, List.append_nil] at hf0
@@ -607,7 +613,7 @@ theorem condsFit (R : Rules) (envL : Env) (fuel : Nat) (more : Fns) (hR : R.fns 
         intro i cd' h'
         have := hf (i + 1) cd' (by simpa using h')
         simpa [List.take_succ_cons, List.append_assoc] using this
-      have ih := condsFit R envL fuel more hR hRf hag hpat L hL c0 rest out' (pre ++ [cd])
+      have ih := condsFit R envL fuel more hR hRf hag hpat L hL c0 es rest out' (pre ++ [cd])
       obtain ⟨body', msg'⟩ := cd
       cases body' with
       | expr e =>
@@ -631,8 +637,8 @@ theorem condsFit (R : Rules) (envL : Env) (fuel : Nat) (more : Fns) (hR : R.fns 
         cases cc with
         | expr _ _ => cases hcd
         | is c =>
-          obtain ⟨harg, hchk, hcaps⟩ := hcd
-          obtain ⟨⟨_, hrk, hnd, hdisj⟩, hcr⟩ := hf0
+          obtain ⟨harg, hchk, hcaps, -⟩ := hcd
+          obtain ⟨⟨_, hrk, hnd, hdisj, -⟩, hcr⟩ := hf0
           refine ⟨fun s caps hs hrun => ⟨isC_capsFit (hok c List.mem_cons_self) hrun, ?_⟩, fun env' hrun => ?_⟩
           · rw [hchk]
             exact expand_checksFit envL fuel hpat p 0 R more hR hRf _ caps c.msg (text_len hrel hs)
@@ -810,7 +816,7 @@ theorem loadType_fits {env : Env} {types : Types} {fuel : Nat} {name : String} {
   obtain ⟨hrel, hivs⟩ := args_envRel hbf hnd (hargs tys hlook)
   have hL : (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ ∀ c ∈ r.clauses, c.LitsOk := ⟨hfl.fn?, hcl⟩
   refine condsFit R env fuel more hR hRf (agreeFns henv.nodup) (fun n P hl => hpats n P (mem_of_lookup hl)) _ hL
-    (ctx0 bs) conds out [] _ (fun c hc => (loadType_ok henv h).is _ hmem c hc) ⟨hlen, hcomp⟩
+    (ctx0 bs) _ conds out [] _ (fun c hc => (loadType_ok henv h).is _ hmem c hc) ⟨hlen, hcomp⟩
     (fun i cd hcd => by simpa using hfacts i cd hcd) ?_ ?_
   · simpa [ctxAt] using hrel
   · simpa [ctxAt] using hivs
@@ -852,17 +858,24 @@ theorem FnLits.cons {env : Env} {n : String} {e : Entry} (h : FnLits env) (he : 
   · cases he'; exact he F rfl
   · exact h f F hm
 
-/-- What a compiled type guarantees: its tag clause's checks and its rule's integers fit, for arguments of the types of its definition. -/
-def TypeFits (ds : List Def) (envT : Env) (fuel : Nat) (T : CType) : Prop :=
-  (∀ c, T.tagRule = some c → c.Ok ∧ ChecksFit envT.fns fuel c.checks) ∧
-  (T.cases = [] ∨ ∃ cl as ks r, Def.type T.name [] (.variant cl as ks) (some r) ∈ ds ∧
+/--
+What a compiled type guarantees: its tag clause's checks and its rule's
+integers fit, for arguments of the types of its definition; and, for later
+claims, what loading established of each case clause.
+-/
+structure TypeFits (ds : List Def) (envT : Env) (fuel : Nat) (T : CType) : Prop where
+  tag : ∀ c, T.tagRule = some c → c.Ok ∧ ChecksFit envT.fns fuel c.checks
+  clauses : T.cases = [] ∨ ∃ cl as ks r, Def.type T.name [] (.variant cl as ks) (some r) ∈ ds ∧
     ∀ (R : Rules) more, R.fns = envT.fns ++ more → R.fuel = fuel → ∀ args,
-      (∀ tys, (caseArgs as ks).lookup T.name = some tys → ArgsFit args tys) → ClausesFit R T T.name args)
+      (∀ tys, (caseArgs as ks).lookup T.name = some tys → ArgsFit args tys) → ClausesFit R T T.name args
+  env : EnvOk envT
+  loaded : ∀ bc ∈ T.cases, ∃ (types : Types) (cs : List (String × List Ty)) (L : Prop) (conds : List Cond),
+    ClauseLoaded envT fuel types cs L bc.1 conds bc.2
 
 theorem TypeFits.sub {ds ds' : List Def} {envT : Env} {fuel : Nat} {T : CType} (h : TypeFits ds envT fuel T)
     (hs : ∀ d ∈ ds, d ∈ ds') : TypeFits ds' envT fuel T := by
-  refine ⟨h.1, ?_⟩
-  rcases h.2 with h | ⟨cl, as, ks, r, hm, h⟩
+  refine ⟨h.tag, ?_, h.env, h.loaded⟩
+  rcases h.clauses with h | ⟨cl, as, ks, r, hm, h⟩
   · exact .inl h
   · exact .inr ⟨cl, as, ks, r, hs _ hm, h⟩
 
@@ -932,16 +945,20 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
-          refine .inr ⟨env, [], rfl, loadType_tagFits henv hpats hT, .inr ⟨cl, as, ks, r, ?_, ?_⟩⟩
+          obtain ⟨_, _, _, _, _, _, hcls⟩ := loadType_clauses henv.nodup hT
+          refine .inr ⟨env, [], rfl, loadType_tagFits henv hpats hT, .inr ⟨cl, as, ks, r, ?_, ?_⟩, henv,
+            fun bc hbc => ?_⟩
           · rw [hname, ← hps, ← hb]; exact List.mem_cons_self
           · rw [hname]; exact hfit
+          · obtain ⟨conds, _, hc⟩ := hcls bc hbc
+            exact ⟨_, _, _, conds, hc⟩
       | none =>
         simp only at h
         refine lift env (acc ++ [⟨n, none, []⟩]) _ henv hfl hpats ⟨[], rfl⟩ (fun T' hT' => ?_) h
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
-          exact .inr ⟨env, [], rfl, fun _ h => (by cases h), .inl rfl⟩
+          exact .inr ⟨env, [], rfl, fun _ h => (by cases h), .inl rfl, henv, fun _ h => (by cases h)⟩
     | imp =>
       simp only [loadDefs] at h
       exact lift env acc seen henv hfl hpats ⟨[], rfl⟩ (fun T hT => .inl hT) h
@@ -1023,10 +1040,10 @@ theorem load_intsFit {input : Text} {R : Rules} {ds : List Def} (h : load input 
     ht | ⟨envT, more, rfl, hok⟩
   · cases ht
   · refine ⟨fun c hc hlen caps hrun => ?_, ?_⟩
-    · obtain ⟨hok', hchk⟩ := hok.1 c hc
+    · obtain ⟨hok', hchk⟩ := hok.tag c hc
       exact ⟨isC_capsFit hok' hrun, hchk _ _ (by simp only; rw [fns_append]) rfl _ caps c.msg
         (by rw [String.length_toList]; exact hlen)⟩
-    rcases hok.2 with hc | ⟨cl, as, ks, r, hdef, hfit⟩
+    rcases hok.clauses with hc | ⟨cl, as, ks, r, hdef, hfit⟩
     · intro b out hf
       rw [hc] at hf; cases hf
     · rw [← hname]
