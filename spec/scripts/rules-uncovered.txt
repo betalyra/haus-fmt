@@ -10,6 +10,7 @@ prelude.rules.language
 packages.limits.manifest
 packages.limits.file-size
 packages.limits.folder-entries
+packages.duplicates.eager
 schema.rules.where
 schema.rules.definitions
 decode.rules.checked

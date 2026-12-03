@@ -4,9 +4,9 @@ The syntax is defined in [`grammar.ebnf`](grammar.ebnf). This document defines
 what the syntax means and the rules every implementation must follow. The
 standard types are in [`prelude.schema.haus`](prelude.schema.haus) and [`std/`](std) (§13), and
 [`../test-suite`](../test-suite) holds the conformance tests. The package layer (how a
-build is given the packages a schema imports, a package's rules, how codecs are wired) is
+build is given the packages a schema imports, a manifest's fields, how codecs are wired) is
 the companion document [`packages.md`](packages.md), with its own version (§10). The rule
-language, in which packages and standard modules write rules about values (§13.1, §14), is
+language, in which schema files write rules about values (§13.1, §14), is
 the chapter [`rules.md`](rules.md), a draft.
 
 "MUST", "SHOULD" and "MAY" are used as in RFC 2119.
@@ -312,7 +312,7 @@ An error inside a string is at the character that is wrong, in a block string to
 - In a stream reader, `value-too-long` is at the start of the value's text (the character after the previous top-level comma, or the start of the stream), and `stream-truncated` at the end of the stream.
 - An error in JSON text (§16) is at `$`, with the line and column of its place in the text, found as in haus text: a duplicate member name at the second name, a number at its first character, an unterminated string at its opening quote, an escape at its backslash, a syntax error at the token found or at the end of the text.
 - A schema file's errors (§14, §13.3) are at what they are about: a name, parameter, field, tag or attribute (a second one at the second), a definition as a whole at its `type`, a module at its `import`. These places are informative for now, and so is the catalogue's column for them: they come from one checker, and become normative once the fuzzer has compared them across bindings. Warnings about schema files (§14) are not affected: the conformance suite pins their places.
-- The errors of the package layer ([`packages.md`](packages.md): the packages given to a build, a manifest's fields beyond `name` and `version`, a package's version, rules and codecs) are informative too, as long as that document is a draft (§10).
+- The errors of the package layer ([`packages.md`](packages.md): the packages given to a build, a manifest's fields beyond `name` and `version`, a package's version, and codecs) are informative too, as long as that document is a draft (§10).
 
 <!-- rule: positions.error.invalid-utf8 -->
 **Invalid UTF-8** has an informative place: bytes that aren't UTF-8 are no character to point at. An implementation SHOULD give the line and column of the first byte of the maximal ill-formed subsequence (Unicode §3.9), counting the characters before it as for any other place, and of an unpaired surrogate in a host string, the surrogate (§4); it MAY give none. The conformance suites and the fuzzer compare its code only.
@@ -387,7 +387,7 @@ This specification is versioned. Versions 0.x are drafts, in which anything may 
 **No version header.** A file doesn't say which version it is written in: every version reads every earlier version's text the same way. Files whose first character (after a byte order mark) is `#` are reserved for a version directive, such as `#haus 2`, should a version that breaks compatibility ever become unavoidable. Such a version would require the directive in every file, and a file without one would always be read by the rules of 1.x. Parsers SHOULD report a file starting with `#haus` (whatever follows it: `#haus 2`, `#haus2`, `#hausfoo`) as needing a newer version of haus (`version-directive`), rather than as an ordinary syntax error; a file starting with any other `#` is an ordinary syntax error (`expected-value`).
 
 <!-- rule: versions.scope.core -->
-**What 1.0 freezes.** The rules above apply to this document from 1.0 on: the data syntax, the layouts, the canonical form and the hash, the error codes, the prelude, `std/time`, the schema language with relative imports, the import syntax and type ids. The package layer (how a build is given packages; a manifest's fields beyond `name` and `version`; a package's rules; how codecs are wired to types and what is reported without one) is the companion document [`packages.md`](packages.md). It has its own version, 0.x while it is a draft, and may still change after this document's 1.0.
+**What 1.0 freezes.** The rules above apply to this document from 1.0 on: the data syntax, the layouts, the canonical form and the hash, the error codes, the prelude, `std/time`, the schema language with relative imports, the import syntax and type ids. The package layer (how a build is given packages; a manifest's fields beyond `name` and `version`; how codecs are wired to types and what is reported without one) is the companion document [`packages.md`](packages.md). It has its own version, 0.x while it is a draft, and may still change after this document's 1.0.
 
 <!-- rule: versions.conformance.statement -->
 **Conformance.** An implementation states the version it implements ("haus 1.1"), and, if it finds packages, the version of the package layer too: "haus 1.0, packages 0.3". The conformance suite (`../test-suite`) is tagged for each version; its package cases are kept apart (test-suite/README.md, "Package suite"). Media types MAY carry the version as a parameter: `application/vnd.haus; version=1.1`.
@@ -703,7 +703,7 @@ Types come from three tiers:
 |---|---|---|---|
 | **Prelude** ([`prelude.schema.haus`](prelude.schema.haus)) | the data model: `Bool`, `Maybe`, `Result`, `String`, `Bytes`, `Array a`, `Map v`, records, `Stream a` (only as the whole type of a definition, §14), `Int`, `Int8`…`UInt64`, `Float32`, `Float64`, `Decimal`, `Any`, `Secret a` | built in (ranges of `Int8`…) | MUST support |
 | **Standard modules** ([`std/`](std)) | [`std/time`](std/time.schema.haus) and `std/uuid` | built in: the [std/time rule](std/time.md) | MUST support |
-| **Schema packages** (§13.3) | the official extensions ([`../extensions`](../extensions)): `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`; packages of any other organisation | rules in the rule language, in the package's schema ([`rules.md`](rules.md)), which schema bindings check; the package rules of [`packages.md`](packages.md) §6, which they replace (§13.1) | MAY offer codecs |
+| **Schema packages** (§13.3) | the official extensions ([`../extensions`](../extensions)): `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`; packages of any other organisation | rules in the rule language, in the package's schema ([`rules.md`](rules.md)), which every schema binding checks | MAY offer codecs |
 
 The official extensions are schema packages like any other, under the scope `@haus-fmt/`, which is reserved for them (§13.3).
 
@@ -722,22 +722,20 @@ A domain goes in a module even when it is built in: the prelude reserves its nam
 ### 13.1 Rules about values
 
 <!-- rule: prelude.rules.language -->
-**Rules about values are written in the rule language.** The rules of built-in types (the range of `UInt8`, the digits of a `Decimal`) are fixed by this specification. Every other rule about values is written in the rule language ([`rules.md`](rules.md)), beside its type's definition, in any schema file: a standard module, a package's `schema.haus`, or an application's own files. Every rule runs in linear time and means the same in every implementation. Where a rule stands decides who it speaks for: a rule in a standard module or a package defines a type for everyone who imports it and meets the four requirements below; a rule in an application's own schema is that application's decision and may state a preference ([`rules.md`](rules.md) §2.1).
-
-> **Note.** The rule language replaces the package rules of [`packages.md`](packages.md) §4, §6 and §7: a rule defined in prose with its test vectors, implemented in each binding, and the machinery around it (the manifest's `rules` field, `missing-rule`, rules supplied by the program, packages taken shape-only). That text stays until it is removed in a later draft of the package layer; this section's other paragraphs still mention it.
+**Rules about values are written in the rule language.** The rules of built-in types (the range of `UInt8`, the digits of a `Decimal`) are fixed by this specification. Every other rule about values is written in the rule language ([`rules.md`](rules.md)), beside its type's definition, in any schema file: a standard module, a package's `schema.haus`, or an application's own files. Every rule runs in linear time and means the same in every implementation. Where a rule stands decides who it speaks for: a rule in a standard module or a package defines a type for everyone who imports it and meets the four requirements below; a rule in an application's own schema is that application's decision and may state a preference ([`rules.md`](rules.md) §2.1). A package's rules are part of its schema, and every schema binding checks them, always, with no codec needed ([`packages.md`](packages.md) §6).
 
 <!-- rule: prelude.rules.line -->
-**The line.** A rule about values, at every tier (the prelude, a standard module, a package's rule, [`packages.md`](packages.md) §6), decides what a value is, never whether an application accepts it: haus decides what a value is; the application decides whether it accepts it. The test: if two services disagreed about a check, would they disagree about what the data is (a rule for haus, which meets the four requirements below), or only about whether it is acceptable (the application's)? Bounds and relations that are a choice (at most 9 passengers, a booking's end after its start), patterns, lists of allowed values, and checks against the clock, a database or a locale are the application's, which checks them after decoding or in a codec (§13.4), never with attributes (§14).
+**The line.** A rule about values in the prelude, a standard module or a package decides what a value is, never whether an application accepts it: haus decides what a value is; the application decides whether it accepts it. The test: if two services disagreed about a check, would they disagree about what the data is (a rule for haus, which meets the four requirements below), or only about whether it is acceptable (the application's)? Bounds and relations that are a choice (at most 9 passengers, a booking's end after its start), patterns, lists of allowed values, and checks against the clock, a database or a locale are the application's, which checks them after decoding, in a codec (§13.4), or, where the rule language can say it, in a rule of its own schema ([`rules.md`](rules.md) §2.1), never with attributes (§14).
 
 <!-- rule: prelude.rules.admission -->
-**What a rule about values is.** Every rule about values that haus has, at every tier (the prelude, a standard module, a package's rule), meets four requirements:
+**What a rule about values is.** Every rule about values of the prelude, a standard module or a package meets four requirements:
 
 1. **It defines the type.** Without it, the text is no value of the type: no such date (`2026-02-30`), no such `Int8` (`300`), no such point on earth (a latitude of 91). It rests on the published definition of the thing, not on a host type (those differ between languages), and not on a subset someone prefers (UUIDs of version 7 only).
 2. **It needs only the one value.** No other field, clock, database, locale or registry lookup. Relations inside the one value count: a `BBox`'s south edge is not north of its north edge.
 3. **It is specified exactly.** This specification defines the rules of built-in types; any other rule is its text in the rule language ([`rules.md`](rules.md)), with examples that test it. It runs in linear time and gives the same result in every binding.
 4. **One spelling per value where possible.** A rule never changes equality, the canonical form or the hash (below), so two spellings of one value that it accepts stay two haus values. Its grammar leaves one spelling per value, with the exceptions it lists, as the std/time rule does.
 
-A check that has several legitimate definitions (which codes are currencies: ISO 4217, a shop's own list, crypto currencies) has a rule per definition, each a package's rule ([`packages.md`](packages.md) §6), and the application picks one. A check that is a preference (at most 9 passengers, UUIDs of version 7 only, email addresses of one domain) is the application's. Which tier a type's rule belongs to is §13.2's question.
+A check that has several legitimate definitions (which codes are currencies: ISO 4217, a shop's own list, crypto currencies) is a type per definition, each with its own rule (in a package of its own, or beside the others in one package under a name of its own), and the application picks one by the type it imports. A check that is a preference (at most 9 passengers, UUIDs of version 7 only, email addresses of one domain) is the application's. Which tier a type's rule belongs to is §13.2's question.
 
 There are two conformance classes:
 
@@ -745,7 +743,7 @@ There are two conformance classes:
 - A **parser** reads the syntax (§1–§8). It knows no types: `Date("2026-02-30")` and `Int8`-sized numbers are just a tag with a string and a number. A parser MUST NOT apply rules about values.
   <!-- rule: prelude.binding.checks-rules -->
   <!-- rule: prelude.binding.host-types -->
-- A **schema binding** decodes values with a schema. It MUST support the prelude and every standard module completely, and MUST check their rules: `Int8(300)` and `Date("2026-02-30")` are errors. Applications MAY choose other host types for standard types (§13.4), but never change what is valid.
+- A **schema binding** decodes values with a schema. It MUST support the prelude and every standard module completely, and MUST check their rules and the rules of every schema it loads, a package's included: `Int8(300)` and `Date("2026-02-30")` are errors. Applications MAY choose other host types for standard types (§13.4), but never change what is valid.
 
 <!-- rule: prelude.rules.equality-unchanged -->
 Rules about values never change haus equality (§2), the canonical form or the hash (§12): those compare values as written. Two strings a standard type considers the same time (`.250` and `.25`, or the offsets `Z` and `+00:00`) are different haus values, as `19.90` and `19.9` are different numbers that a `Float64` decodes alike.
@@ -788,7 +786,7 @@ A **schema package** is a directory with two files: a manifest, `package.haus`, 
   <!-- rule: packages.schema.imports-packages-only -->
 - `schema.haus` is an ordinary schema file, which may also give its types rules in the rule language (§14, [`rules.md`](rules.md)). It imports standard modules and other packages, never files. Packages change no syntax: `Money(19.99, EUR)` is valid haus with or without `@haus-fmt/money`.
   <!-- rule: packages.layout.other-files-unread -->
-- The directory may hold other files, such as the prose of its rules ([`packages.md`](packages.md) §4, §6) and the wrappers of package managers (`package.json`, `Cargo.toml`). No import reads them (the package layer may check the version they give, [`packages.md`](packages.md) §4).
+- The directory may hold other files, such as documentation and the wrappers of package managers (`package.json`, `Cargo.toml`). No import reads them (the package layer may check the version they give, [`packages.md`](packages.md) §4).
 
 Which package an import reaches, and from where (the official packages built in, packages given as values or read from directories given explicitly, never searched for, never global locations or the network), is the package layer: [`packages.md`](packages.md) §2–§4. This section says what holds for every package, however it was found.
 
@@ -853,7 +851,7 @@ A file's id MUST NOT have the form of a package's id, `@org/name@N` (§13.3, gra
   <!-- rule: packages.imports.reject-duplicate-name -->
 - a name imported twice, or imported and also defined;
   <!-- rule: packages.imports.reject-two-packages -->
-- two different packages with the same name in one schema, such as `@acme/ids` 3.1.0 and 3.2.0 found in different places, two major versions of it (`@acme/ids@2` and `@acme/ids@3`), or two packages that both call themselves `@acme/ids`. Copies whose `package.haus` and `schema.haus` are byte for byte the same, and whose imports reach the same packages, are one package;
+- two different packages with the same name in one schema, such as `@acme/ids` 3.1.0 and 3.2.0 found in different places, two major versions of it (`@acme/ids@2` and `@acme/ids@3`), or two packages that both call themselves `@acme/ids`. Copies whose `package.haus` and `schema.haus` are byte for byte the same, and whose imports reach the same packages, are one package. The package layer checks this on every package given to a compile, imported or not ([`packages.md`](packages.md) §3);
   <!-- rule: packages.imports.reject-wrong-major -->
 - `@org/name@N` when the package found has another major version, and a version that isn't a major version: `@1.1`, `@01`;
   <!-- rule: packages.imports.reject-bad-manifest -->
@@ -895,21 +893,21 @@ A field or tag that an open type doesn't list is reserved for later versions of 
 <!-- rule: packages.imports.major-only -->
 An import names at most a major version, `@N` without leading zeros. A minimum minor version (a package relying on a type, field or tag added in 1.2) goes in the package manager's dependency range on the library that carries the package ([`packages.md`](packages.md) §3): `^1.2` (npm), `1.2` (Cargo), `>=1.2,<2` (Python).
 
-A package's **rules**, definitions of its types that schema bindings check (§13.4), are written in its `schema.haus` in the rule language ([`rules.md`](rules.md)); a change to the set of values a rule accepts is a major version ([`rules.md`](rules.md) §11). The package rules of [`packages.md`](packages.md) §6, which they replace (§13.1), are the package layer.
+A package's **rules**, definitions of its types, are written in its `schema.haus` in the rule language ([`rules.md`](rules.md)), and every schema binding checks them, always ([`packages.md`](packages.md) §6); a change to the set of values a rule accepts is a major version ([`rules.md`](rules.md) §11).
 
 ### 13.4 Codecs
 
 <!-- rule: codecs.api.optional -->
 A schema binding MAY let applications choose the host type of a named type without arguments: a **codec**, selected by the type's id.
 <!-- rule: codecs.api.any-named-type -->
-Every such type can have one: a type of the prelude (`prelude#Decimal`), of a standard module (`std/time#Instant`), of a package, or of the application's own files. A codec for `prelude#Decimal` applies to every `Decimal`, in the types of every package too. How codecs are set (one per id), and what a binding reports about a codec that matches no type or a package rule the program doesn't implement (`unused-codec`, `missing-rule`), is the package layer: [`packages.md`](packages.md) §7.
+Every such type can have one: a type of the prelude (`prelude#Decimal`), of a standard module (`std/time#Instant`), of a package, or of the application's own files. A codec for `prelude#Decimal` applies to every `Decimal`, in the types of every package too. How codecs are set (one per id), and what a binding reports about a codec that matches no type (`unused-codec`), is the package layer: [`packages.md`](packages.md) §7.
 
 A codec:
 
 <!-- rule: codecs.rules.after-schema -->
 <!-- rule: codecs.rules.rejected-code -->
 <!-- rule: codecs.rules.inside-secret -->
-- runs after the type's schema: it can reject more values, never fewer. A value the schema accepts and the codec rejects is the error `codec-rejected`, at the place of the codec's type (§15), with the type's id (`type`, §17), by which the codec was selected. A value a package's rule rejects is `rule-rejected` instead, never `codec-rejected` ([`packages.md`](packages.md) §6). Inside a `Secret` either is `invalid-secret` at the secret, with nothing of the value, no type and no rule, as every error inside one (§15);
+- runs after the type's schema is checked, the type's rule included ([`rules.md`](rules.md) §9.1): it can reject more values, never fewer. A value the schema accepts and the codec rejects is the error `codec-rejected`, at the place of the codec's type (§15), with the type's id (`type`, §17), by which the codec was selected. A value the type's rule rejects is `rule-rejected` instead, never `codec-rejected`, and doesn't reach the codec. Inside a `Secret` either is `invalid-secret` at the secret, with nothing of the value and no type, as every error inside one (§15);
   <!-- rule: codecs.rules.cause -->
 - rejects with a value of the application's own (an exception, an error value: what the language fails with), which the binding keeps and hands back with the `codec-rejected` error, as its `cause`; the error's message is derived from it. How the cause is typed and retrieved is each binding's idiom. It is a host value, so an error's JSON form (§17) has its message only;
   <!-- rule: codecs.rules.encode-rejected -->
@@ -930,15 +928,17 @@ A codec applies wherever its type occurs: inside the types of imported packages 
 <!-- rule: codecs.apply.inside-out -->
 When codecs apply at several places in one value (a codec for `Currency` inside one for `Money`), decoding runs them from the inside out: a part's codec runs before the codec of the value that holds it, and the first that rejects gives the error, at its own place (`$[1]` for the currency).
 <!-- rule: codecs.apply.outer-input -->
-What an outer codec receives for a part that has a codec of its own (the part's host value, or the value the schema decoded) is the binding's choice, which it documents. A package's rule is checked on the values the schema decoded, whatever the inner codecs made of them ([`packages.md`](packages.md) §6).
+What an outer codec receives for a part that has a codec of its own (the part's host value, or the value the schema decoded) is the binding's choice, which it documents.
+<!-- rule: codecs.apply.rules-on-schema-values -->
+A rule is checked on the values the shape decoded, whatever the inner codecs made of them ([`rules.md`](rules.md) §2.3), so no codec can make a value pass a rule, nor fail one: a `BBox` of `@haus-fmt/geo` whose corners the rule accepts is accepted also when the application's codec for `LatLng` makes its host value `{ lat, lng }`.
 
-Codecs are part of the application, not of the schema. Two applications reading the same file with different codecs agree on what the file says, and may disagree only on what they accept. A codec for a standard type changes the host type only (§13.1).
+Codecs are part of the application, not of the schema. Two applications reading the same file with different codecs agree on what the file says, and may disagree only on what they accept. Codecs carry no rules: a type's rule is in its schema, and every schema binding checks it without a codec. A codec for a standard type changes the host type only (§13.1).
 
 ## 14. Schema files
 
 <!-- rule: schema.lexical.as-data -->
 <!-- rule: schema.keys.escapes -->
-A schema file (`.schema.haus`, grammar in [`grammar.ebnf`](grammar.ebnf)) is a list of imports (§13) and type definitions, and, in a package's `schema.haus` and a standard module, the definitions of the rule language ("Rules" below). It has the same comments, whitespace and quoted strings as data files (§4 and the grammar), with the same rules and error codes: a lone carriage return, a raw control or bidi character in a comment, invalid UTF-8, an unterminated string or comment, and a bad escape in a quoted field key are reported as in data (`lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `unterminated-string`, `unterminated-comment`, `invalid-escape`), and a quoted field key takes every escape a data string does.
+A schema file (`.schema.haus`, grammar in [`grammar.ebnf`](grammar.ebnf)) is a list of imports (§13), type definitions, and the definitions of the rule language ("Rules" below). It has the same comments, whitespace and quoted strings as data files (§4 and the grammar), with the same rules and error codes: a lone carriage return, a raw control or bidi character in a comment, invalid UTF-8, an unterminated string or comment, and a bad escape in a quoted field key are reported as in data (`lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `unterminated-string`, `unterminated-comment`, `invalid-escape`), and a quoted field key takes every escape a data string does.
 <!-- rule: schema.lexical.no-directive -->
 The version directive of §10 is a rule of data files: a schema file starting with `#haus` is `schema-syntax`, as one starting with any other `#` is.
 
@@ -1453,8 +1453,6 @@ The catalogue is [`errors.md`](errors.md), generated from its machine-readable s
 | `expected`, `found` | what should be there and what is, where that is natural |
 | `hint` | a concrete fix: the catalogue's fix for the code, or a better one for the case at hand |
 | `type` | the id of the type whose codec or rule rejected the value (§13.3, §13.4, §15), in `codec-rejected` and `rule-rejected`, always: `@haus-fmt/money@1#Currency` |
-| `rule` | the name of the package's rule that rejected the value, in `rule-rejected` for a package rule of [`packages.md`](packages.md) §6: `iso`. A rule written in the rule language has no name, and its `rule-rejected` has no `rule` ([`rules.md`](rules.md) §9.5) |
-| `missing` | the types whose package's rule the program has no implementation of, in `missing-rule`, always: a list sorted by `type`, each `{ "type": "@acme/ids@1#Id", "rule": "ulid" }` ([`packages.md`](packages.md) §7) |
 | `docs` | the documentation of the code: `https://haus-fmt.org/docs/errors#<code>` |
 
 A codec's rejection keeps the application's own value it failed with (`cause`, §13.4). It is a host value and is no member: the JSON form has the message derived from it.
