@@ -447,6 +447,8 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
     const before = r.chance(0.3)
     if (before) conds.push(`${boolExpr(st, { ...NO_VARS, arg: "s" }, 1)} otherwise "${message(st)}"`)
     if (r.chance(0.04)) conds.push(`${boolExpr(st, varsOf([{ name: "x0", int: true }], new Set(["x0"])), 1)} otherwise "${message(st)}"`) // a capture used before it is bound
+    // A bare word of the language or class name in an expression (schema-syntax), an empty set (schema-syntax), `len()` (rule-invalid).
+    if (r.chance(0.03)) conds.push(`${r.pick(["len > 1", "has", "len,(s) mod 5 == 1", "digit == 3", "alnum != 0", "len(s) in {}", "len() > 1", "not tag"])} otherwise "${message(st)}"`)
     for (let n = 1 + (r.chance(0.2) ? 1 : 0); n > 0; n--) {
       const mine: Cap[] = []
       const g = pattern(st, 3, false, mine, r.chance(0.02))
@@ -461,7 +463,7 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
   }
   // Examples are checked for their shape only. Outside the reference's scope, sometimes: a missing example, one of
   // another shape, one that isn't haus, a comma between them; a shape by the core grammar, valid or not.
-  const pick = st.ref ? -1 : r.chance(0.08) ? r.int(10) : -1
+  const pick = st.ref ? -1 : r.chance(0.1) ? r.int(13) : -1
   const ok = `ok ${name}(${quote(strings[0] ?? "")})`
   const examples = [
     `${ok}\n  bad ${name}(${quote("bad")})`, // fine
@@ -470,13 +472,17 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
     `${ok}\n  bad }${name}("bad")`, // not haus: schema-syntax
     `ok ${name}(${quote(strings[0] ?? "")}\n  bad ${name}("bad")`, // unclosed: schema-syntax
     `${ok}\n  ,bad ${name}("bad")`, // a comma between examples: schema-syntax
-  ][pick >= 0 && pick <= 5 ? pick : 0]!
+    // Trailing commas inside a payload, an array, a record: valid haus; the last two not of the shape (rule-invalid).
+    `ok ${name}(${quote(strings[0] ?? "")},)\n  bad ${name}(${quote("bad")},)`,
+    `${ok}\n  bad ${name}(["a", "b",],)`,
+    `${ok}\n  bad ${name}({ a: 1, b: "x", },)`,
+  ][pick >= 0 && pick <= 8 ? pick : 0]!
   const shape = [
     `closed < ${name} String`, // unclosed: schema-syntax
     `closed <| ${name} String >`, // a leading bar: fine
     `closed < ${name} St|ring >`, // after a bar, a case: schema-syntax
     `closed < ${name} String | Other (Maybe String) >`, // another case, an applied type: fine
-  ][pick - 6] ?? `closed < ${name} String >`
+  ][pick - 9] ?? `closed < ${name} String >`
   st.lines.push(`type ${name} = ${shape}\n  by "generated"\n  where ${name}(s):\n    ${conds.join(",\n    ")}${r.chance(0.1) ? "," : ""}\n  ${examples}`)
   const tests = [...strings, ...strings.map((s) => nearMiss(st, s)), "", r.pick(ALPHABET).repeat(1 + r.int(300))]
   for (const s of tests) cases.push({ type: name, s })

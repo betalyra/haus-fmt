@@ -139,6 +139,15 @@ describe("rule spike: load checks (draft v3)", () => {
     for (const bad of ['T3("bad")', 'Other(Some("x"), [1, 2])', "Other(None, [])"]) expect(compileRules(other(bad)).ok).toBe(true)
     rejects(other("Other(Some(1), [])"), "rule-invalid", "doesn't have the type's shape")
     rejects(other('Other(None, ["x"])'), "rule-invalid", "doesn't have the type's shape")
+    // Words of the language stand only as themselves: `len` and `has` only as calls, class names never in expressions.
+    rejects(T('4 div 5 != len,(s) mod 5 otherwise "m2"'), "schema-syntax", "a word of the rule language")
+    rejects(T("len > 1"), "schema-syntax", "a word of the rule language")
+    rejects(T("s is {x: digit}?, has"), "schema-syntax", "a word of the rule language")
+    rejects(T("digit == 3"), "schema-syntax", "a class name")
+    rejects(T("len() > 1"), "rule-invalid", "len takes 1 arguments")
+    // A set has at least one literal; an example's payload may end in a comma.
+    rejects(T('s is {x: "a"}, x in {}'), "schema-syntax", "")
+    expect(compileRules(T('s is "a"', "a", "b").replace('ok T("a")', 'ok T("a",)')).ok).toBe(true)
     // Numbers of the rule language have no leading zero.
     rejects(`pattern p = "a"*01`, "schema-syntax", "leading zero")
     rejects(T("s is {n: digit in 01..5}"), "schema-syntax", "leading zero")
