@@ -1,18 +1,46 @@
-"""The rule fuzzing runner (fuzz/README.md, "Rules"): `rule_runner.py FILE`
-reads lines `TYPE HEX` (a value's haus text as hex-encoded UTF-8), decodes the
-value with the type of its official package, built into `haus` with its rule
-(iso for Money and Currency, wgs84 for LatLng and BBox, rfc9562 for Uuid),
-encodes the result, and prints one line each: `ok <canonical form>` or
-`err <place> <code> <reason>` (`-` for an input that isn't one value). Encoding
-what was decoded must work, so an encode error is printed as `crash …`."""
+"""The rule runners.
+
+`rule_runner.py DIR N`: the batch format of the rule language (spec/rules.md, Appendix A), for the
+rules conformance suite (`node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py`)
+and the differential fuzzer. For each `k` below `N`, `DIR/k.rules` is read as a schema file with
+rules, and each line of `DIR/k.cases` (`TYPE HEX`, `@TYPE HEX`, `=TYPE HEX`) checked with it.
+
+`rule_runner.py FILE` (fuzz/README.md, "Rules"): reads lines `TYPE HEX` (a value's haus text as
+hex-encoded UTF-8), decodes the value with the type of its official package, built into `haus` with
+its rule (iso for Money and Currency, wgs84 for LatLng and BBox, rfc9562 for Uuid), encodes the
+result, and prints one line each: `ok <canonical form>` or `err <place> <code> <reason>` (`-` for an
+input that isn't one value). Encoding what was decoded must work, so an encode error is printed as
+`crash …`.
+"""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import TextIO
+
+# The binding beside this file, so that plain `python3 python/fuzz/rule_runner.py` runs it.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import haus
+from haus._rule_batch import section
 from haus.schema import HausDecodeError, HausEncodeError, SchemaType, format_path
+
+# ── the batch format (spec/rules.md, Appendix A) ──────────────
+
+
+def run_batch(directory: Path, count: int, out: TextIO) -> None:
+    for k in range(count):
+        key = f"{k:05d}"
+        cases = directory / f"{key}.cases"
+        lines = section(
+            key, (directory / f"{key}.rules").read_bytes(), cases.read_text("utf-8") if cases.exists() else ""
+        )
+        out.write("".join(line + "\n" for line in lines))
+        out.flush()
+
+
+# ── the official packages' rules (fuzz/README.md, "Rules") ────
 
 
 def schemas() -> dict[str, SchemaType]:
@@ -45,17 +73,18 @@ def outcome(types: dict[str, SchemaType], line: str) -> str:
 
 
 def main() -> None:
-    match sys.argv[1:]:
-        case [file]:
-            pass
-        case _:
-            sys.exit("usage: rule_runner.py FILE")
-    types = schemas()
     out = sys.stdout
     out.reconfigure(encoding="utf-8", newline="\n")  # type: ignore[union-attr]
-    for line in Path(file).read_text("utf-8").splitlines():
-        if line:
-            out.write(outcome(types, line).replace("\n", " ").replace("\r", " ") + "\n")
+    match sys.argv[1:]:
+        case [directory, count] if count.isdigit():
+            run_batch(Path(directory), int(count), out)
+        case [file]:
+            types = schemas()
+            for line in Path(file).read_text("utf-8").splitlines():
+                if line:
+                    out.write(outcome(types, line).replace("\n", " ").replace("\r", " ") + "\n")
+        case _:
+            sys.exit("usage: rule_runner.py DIR N | rule_runner.py FILE")
 
 
 if __name__ == "__main__":

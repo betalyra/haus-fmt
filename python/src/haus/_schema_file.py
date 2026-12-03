@@ -26,6 +26,18 @@ from typing import Literal, Never, Protocol, TypeAlias, TypeVar
 from ._error_codes import ERROR_CODES, ErrorCode
 from ._errors import UNPAIRED_SURROGATE, HausSyntaxError, error_docs, unpaired_surrogate
 from ._parser import Parser
+from ._rulelang import (
+    RESERVED,
+    RULE_DEFINITIONS,
+    Arg,
+    CaseShape,
+    CompiledRule,
+    RuleDef,
+    RuleParser,
+    TypeInfo,
+    load_rules,
+)
+from ._rulelang import Rule as _Rule
 from ._scan import escape_for_message, quote_for_message
 from ._time import STD_TIME_TYPES
 from ._value import String, Value
@@ -330,6 +342,8 @@ class SchemaFile:
     schema-based JSON form, in this file only."""
     instances: Mapping[str, Instance]
     """The template instance of each definition (own and imported), by name here."""
+    rules: Mapping[str, CompiledRule] = field(default_factory=dict[str, CompiledRule])
+    """The rule of each type that has one (rules.md), in this file and the files it imports, by type id."""
 
     def definition(self, name: str) -> Definition | None:
         """The definition named `name` here, own or imported."""
@@ -637,6 +651,12 @@ class _TypeDecl:
     doc_start: int
     doc: str
     attributes: tuple[Attribute, ...]
+    rule: _Rule | None = None
+    """Its rule (rules.md), if it has one."""
+    direct_variant: bool = False
+    """The body is a variant written directly, not in parentheses (rules.md §2.2)."""
+    closed_empty: int | None = None
+    """Where `closed < >` is in it, when the parser was asked to let it pass (a batch runner, rules.md App. A)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -652,11 +672,16 @@ _KEYWORDS = frozenset({"type", "import", "closed"})
 class _SchemaParser:
     """Recursive descent over the tokens, following spec/grammar.ebnf."""
 
-    def __init__(self, text: str, fail: Fail) -> None:
+    def __init__(self, text: str, fail: Fail, *, runner: bool = False) -> None:
         if (at := unpaired_surrogate(text)) is not None:
             fail("invalid-utf8", UNPAIRED_SURROGATE, at)  # a str can hold one; UTF-8 can't (spec §4)
         self.text = text
         self.fail = fail
+        self.runner = runner
+        """A batch runner's reading (rules.md Appendix A): `closed < >` is left to the rule checks."""
+        self.closed_empty: int | None = None
+        self.items: list[_TypeDecl | RuleDef] = []
+        """The type definitions and the rule language's definitions, in source order."""
         self.lexer = _Lexer(text, fail)
         self.tok = self.lexer.next()
         self.depth = 0
@@ -706,13 +731,28 @@ class _SchemaParser:
             kw = self.keyword()
             if kw == "type":
                 types.append(self.parse_type(attributes))
+                self.items.append(types[-1])
             elif attributes:
                 self.unexpected("a type definition after the attribute (attributes go before a type, a field or a tag)")
             elif kw == "import":
                 imports.append(self.parse_import())
+            elif self.kind() == "lower" and self.tok.value in RULE_DEFINITIONS:
+                parser = self.rule_parser()
+                self.items.append(parser.definition())
+                self.resume(parser.prev_end)
             else:
-                self.unexpected("'type' or 'import'")
+                self.unexpected("'type', 'import', 'chars', 'pattern' or 'fn'")
         return imports, types
+
+    def rule_parser(self) -> RuleParser:
+        """The rule language's parser, from the current token (rules.md §3)."""
+        return RuleParser(self.text, self.tok.pos, self.lexer.data, self.fail)
+
+    def resume(self, end: int) -> None:
+        """Goes on after the rule language's text, which ends at `end`."""
+        self.lexer.pos = end
+        self.last_end = end
+        self.tok = self.lexer.next()
 
     # ── attributes ──
 
@@ -848,14 +888,30 @@ class _SchemaParser:
             self.unexpected("a type name (starting with a capital letter)")
         name = self.advance().value
         params: list[tuple[str, int]] = []
-        while self.kind() == "lower" and not self.keyword():
+        while self.kind() == "lower" and not self.keyword() and self.tok.value not in RESERVED:
             t = self.advance()
             params.append((t.value, t.pos))
         self.expect("=")
+        direct = self.is_("<") or (self.kind() == "lower" and self.tok.value == "closed")
+        self.closed_empty = None
         body = self.parse_app()
+        end = self.last_end
+        closed_empty = self.closed_empty
+        rule = None
+        if self.kind() == "lower" and self.tok.value == "by":
+            parser = self.rule_parser()
+            rule = parser.rule()
+            self.resume(parser.prev_end)
+        elif closed_empty is not None:
+            self.fail(
+                "closed-empty-variant",
+                "a closed variant needs at least one tag (closed < > would accept nothing)",
+                closed_empty,
+            )
         doc_start, doc = _doc_comment(self.text, attributes[0].pos if attributes else pos)
         attrs = tuple(a.attribute for a in attributes)
-        return _TypeDecl(name, tuple(params), body, pos, self.last_end, doc_start, doc, attrs)
+        direct = direct and isinstance(body, _VariantNode)
+        return _TypeDecl(name, tuple(params), body, pos, end, doc_start, doc, attrs, rule, direct, closed_empty)
 
     # ── types ──
 
@@ -880,7 +936,7 @@ class _SchemaParser:
             case "upper":
                 return True
             case "lower":
-                return self.keyword() is None or t.value == "closed"
+                return (self.keyword() is None and t.value not in RESERVED) or t.value == "closed"
             case "punct":
                 return t.value in ("(", "{", "<")
             case _:
@@ -898,7 +954,7 @@ class _SchemaParser:
             if self.is_("<"):
                 return self.inner(t.pos, lambda: self.parse_variant(closed=True))
             self.unexpected("a record { … } or a variant < … > after 'closed'")
-        if t.kind == "lower" and not self.keyword():
+        if t.kind == "lower" and not self.keyword() and t.value not in RESERVED:
             if t.value == "_":
                 self.fail(
                     "underscore-type",
@@ -1019,9 +1075,14 @@ class _SchemaParser:
                 self.unexpected("a tag or ...Name after '|'")
         self.advance()
         if closed and not cases and not spreads:
-            self.fail(
-                "closed-empty-variant", "a closed variant needs at least one tag (closed < > would accept nothing)", pos
-            )
+            if not self.runner:
+                self.fail(
+                    "closed-empty-variant",
+                    "a closed variant needs at least one tag (closed < > would accept nothing)",
+                    pos,
+                )
+            if self.closed_empty is None:
+                self.closed_empty = pos
         return _VariantNode(tuple(cases), tuple(spreads), closed, pos)
 
 
@@ -1119,6 +1180,8 @@ class _Unit:
     scope: dict[str, _Def] = field(default_factory=dict[str, "_Def"])
     """Every named type in scope: its own and imported ones."""
     std: dict[str, str] = field(default_factory=dict[str, str])
+    items: list[_TypeDecl | RuleDef] = field(default_factory=list["_TypeDecl | RuleDef"])
+    """Its type definitions and rule-language definitions, in source order (rules.md §8.1)."""
 
 
 @dataclass(slots=True, eq=False)
@@ -1288,8 +1351,13 @@ def _check_expansive_cycles(defs: Sequence[_Def]) -> None:
 class _Checker:
     """Loads every file, then evaluates every definition: the rules of spec §13.3 and §14."""
 
-    def __init__(self, resolver: ModuleResolver | None) -> None:
+    def __init__(self, resolver: ModuleResolver | None, *, runner: bool = False) -> None:
         self.resolver = resolver
+        self.runner = runner
+        """A batch runner's reading (rules.md Appendix A): imports read for their syntax only, a type defined
+        twice and `closed < >` with a rule left to the rule checks (`rule-invalid`)."""
+        self.loaded: list[_Unit] = []
+        """Every file, once loaded, the files it imports before it."""
         self.units: dict[str, _Unit] = {}
         self.loading: list[str] = []
         self.all_defs: list[_Def] = []
@@ -1312,19 +1380,22 @@ class _Checker:
     def load(self, text: str, key: str | None, id: str | None, fail: Fail, *, root: bool) -> _Unit:
         if len(self.units) >= _MAX_FILES:
             fail("too-many-files", f"more than {_MAX_FILES} schema files are imported", 0)
-        parser = _SchemaParser(text, fail)
+        parser = _SchemaParser(text, fail, runner=self.runner)
         imports, types = parser.parse_file()
-        unit = _Unit(root, id, text, fail, parser.warnings)
+        unit = _Unit(root, id, text, fail, parser.warnings, items=parser.items)
         if key is not None:
             self.units[key] = unit
         self.loading.append(key or "")
         try:
-            for imp in imports:
+            for imp in imports if not self.runner else ():
                 self.import_into(unit, imp, key)
             for decl in types:
+                if self.runner and decl.name in unit.own:
+                    continue  # rule-invalid, at its place among the rule checks
                 self.define(unit, decl)
         finally:
             self.loading.pop()
+        self.loaded.append(unit)
         return unit
 
     def import_into(self, unit: _Unit, imp: _ImportDecl, key: str | None) -> None:
@@ -1798,6 +1869,10 @@ class _Checker:
             self.current = self.def_of[inst].unit
             self.resolve_ref(RefType(inst), inst.definition.offset, through_secret=True)
         self.current = None
+        rules: dict[str, CompiledRule] = {}
+        for unit in self.loaded:
+            for name, rule in self.unit_rules(unit, templates).items():
+                rules[self.definition_of(unit.own[name]).id] = rule
 
         definitions = tuple(self.definition_of(d) for d in root.own.values())
         imported = {name: self.definition_of(d) for name, d in root.scope.items() if d.unit is not root}
@@ -1805,7 +1880,84 @@ class _Checker:
         raw = [*root.warnings, *_deprecated_uses(root), *_without_json_form(self.root_cases)]
         located = ((w, HausSyntaxError.at(text, w.pos, w.kind, w.message)) for w in sorted(raw, key=lambda w: w.pos))
         warnings = tuple(SchemaWarning(w.kind, w.message, at.offset, w.end, at.line, at.column) for w, at in located)
-        return SchemaFile(definitions, dict(root.std), imported, id, warnings, instances)
+        return SchemaFile(definitions, dict(root.std), imported, id, warnings, instances, rules)
+
+    # ── rules (rules.md) ──
+
+    def unit_rules(self, unit: _Unit, templates: Mapping[_Def, Instance]) -> dict[str, CompiledRule]:
+        """Checks the rules of one file in the order of rules.md §8.1, and compiles them, by type name."""
+
+        def info(decl: _TypeDecl) -> TypeInfo:
+            d = unit.own[decl.name]
+            duplicate = d.decl is not decl
+            if decl.closed_empty is not None and decl.rule is None:
+                unit.fail(
+                    "closed-empty-variant",
+                    "a closed variant needs at least one tag (closed < > would accept nothing)",
+                    decl.closed_empty,
+                )
+            inst = templates[d]
+            body = inst.body if not duplicate else None
+            cases = {c.tag: self.case_shape(c.payload) for c in body.cases} if isinstance(body, VariantType) else {}
+            own = frozenset(c.tag for c in decl.body.cases) if isinstance(decl.body, _VariantNode) else frozenset[str]()
+            return TypeInfo(
+                decl.name,
+                self.definition_of(d).id,
+                decl.pos,
+                decl.rule,
+                bool(decl.params),
+                decl.direct_variant,
+                own,
+                cases,
+                lambda value: self.example_problem(inst, value),
+                duplicate,
+            )
+
+        definitions = [info(item) if isinstance(item, _TypeDecl) else item for item in unit.items]
+        return load_rules(definitions, lambda code, reason, pos: unit.fail(code, reason, pos))
+
+    def case_shape(self, p: Payload) -> CaseShape:
+        match p:
+            case NoPayload():
+                return CaseShape(None)
+            case RecordPayload():
+                return CaseShape((Arg(None),))
+            case PositionalPayload(items) as positional:
+                if positional.record is not None:
+                    return CaseShape((Arg(None),))
+                return CaseShape(tuple(self.arg(t) for t in items))
+
+    def arg(self, t: Type) -> Arg:
+        match t:
+            case BuiltinType(name):
+                return Arg(name)
+            case RefType(inst):
+                return Arg(None, lambda: self.single_case(inst))
+            case _:
+                return Arg(None)
+
+    def single_case(self, inst: Instance) -> tuple[str, CaseShape] | None:
+        """The one case of a type name defined directly as a closed variant with exactly one case (rules.md §4.2)."""
+        d = self.def_of[inst]
+        if not d.decl.direct_variant or not isinstance(d.decl.body, _VariantNode) or not d.decl.body.closed:
+            return None
+        template = self.instance(d, tuple(ParamType(p) for p in d.params), d.decl.pos)
+        body = template.body
+        if not isinstance(body, VariantType) or len(body.cases) != 1:
+            return None
+        return body.cases[0].tag, self.case_shape(body.cases[0].payload)
+
+    def example_problem(self, inst: Instance, value: Value) -> str | None:
+        """Why `value` is no value of the type's shape, rules not applied (rules.md §4.4), or None."""
+        from ._decode import Builder, decode
+        from ._errors import HausDecodeError
+        from ._parser import DEFAULT_LIMITS
+
+        try:
+            decode(Builder({}, None).ref(inst), value, DEFAULT_LIMITS, None)
+        except HausDecodeError as e:
+            return e.reason
+        return None
 
 
 def _in_order(own: Sequence[_T], spreads: Sequence[_Spread], spread: Callable[[_Spread], list[_T]]) -> list[_T]:
@@ -1903,3 +2055,10 @@ def declarations(text: str) -> Declarations | None:
         return None
     stream = {d.name for d in types if isinstance(d.body, _App) and d.body.head == "Stream"}
     return Declarations(tuple(i.module for i in imports), {d.name: (len(d.params), d.name in stream) for d in types})
+
+
+def parse_rules_file(text: str) -> SchemaFile:
+    """Read a rules file as a batch runner does (rules.md Appendix A): a schema file whose imports are read for
+    their syntax only, where a type defined twice and `closed < >` with a rule are the rule checks' errors
+    (`rule-invalid`). Raises `HausSchemaFileError`."""
+    return _Checker(None, runner=True).check(text, None, None)
