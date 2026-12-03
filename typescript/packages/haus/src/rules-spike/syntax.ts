@@ -5,7 +5,19 @@
  * An example's value is kept as its haus text.
  */
 
-import { parseAll } from "../index.js"
+import { parseDocument } from "../index.js"
+
+/** Exactly one haus value, with nothing after it but blanks and comments: no separator (`rule ::= … ( ws example )+`). */
+function isOneValue(text: string): boolean {
+  try {
+    const { values, comments } = parseDocument(text)
+    if (values.length !== 1) return false
+    const blanked = comments.reduce((t, [a, b]) => t.slice(0, a) + " ".repeat(b - a) + t.slice(b), text)
+    return blanked.slice(values[0]!.end).trim() === ""
+  } catch {
+    return false
+  }
+}
 
 export class RuleError extends Error {
   constructor(readonly code: "schema-syntax" | "rule-invalid" | "rule-too-large" | "rule-example", message: string) {
@@ -330,38 +342,60 @@ export function parse(src: string): Item[] {
       return { ...inner, parenthesized: true }
     }
     const closed = is("closed") ? (i++, true) : false
+    const cases = variantCases()
+    return { closed, open: !closed, cases, parenthesized: false }
+  }
+  /** Core `variant_type ::= "<" ws [ "|" ws ] [ alt ( ws "|" ws alt )* ] ws ">"`, each alt a case `tag ( ws atom )*`. */
+  const variantCases = (): Map<string, readonly string[]> => {
     eat("<")
+    if (is("|")) i++
     const cases = new Map<string, readonly string[]>()
-    let open = false
-    while (!is(">")) {
-      if (is("_")) [i, open] = [i + 1, true]
-      else {
-        const name = fresh()
-        if (cases.has(name)) fail(`the case ${name} twice`)
-        const args: string[] = []
-        while (peek().t === "id" || is("(") || is("{") || is("[")) args.push(typeArg())
-        cases.set(name, args)
-      }
-      if (!is(">")) eat("|")
+    if (is(">")) return i++, cases
+    for (;;) {
+      if (peek().t !== "id" || !/^[A-Z][A-Za-z0-9_]*$/.test(peek().v)) fail("expected a case: a tag")
+      const name = ident()
+      if (cases.has(name)) fail(`the case ${name} twice`)
+      const args: string[] = []
+      while (startsAtom()) args.push(atom())
+      cases.set(name, args)
+      if (is(">")) return i++, cases
+      eat("|")
     }
-    eat(">")
-    return { closed, open, cases, parenthesized: false }
+  }
+  /** Core `atom ::= type_name | param | "(" ws type ws ")" | [ "closed" ws ] record_type | [ "closed" ws ] variant_type`, kept as its text. */
+  const startsAtom = () => (peek().t === "id" && !(is("closed") && !(is("{", 1) || is("<", 1)))) || is("(") || is("{") || is("<")
+  const atom = (): string => {
+    const from = peek().at
+    if (is("closed")) i++
+    if (is("<")) return nested(variantCases), src.slice(from, ts[i - 1]!.end)
+    if (is("{")) return nested(recordType), src.slice(from, ts[i - 1]!.end)
+    if (is("(")) {
+      i++
+      nested(() => {
+        // type ::= type_name ( ws atom )+ | atom
+        if (peek().t === "id" && /^[A-Z]/.test(peek().v) && !is("closed")) {
+          i++
+          while (startsAtom()) atom()
+        } else atom()
+      })
+      eat(")")
+      return src.slice(from, ts[i - 1]!.end)
+    }
+    const name = ident()
+    if (!/^[A-Z][A-Za-z0-9_]*$/.test(name) && (!/^[a-z][A-Za-z0-9_]*$/.test(name) || ["type", "import", "closed"].includes(name))) fail(`${name} is not a type`)
+    return name
+  }
+  /** A record type, its members read loosely up to the matching brace (the rule language never looks inside). */
+  const recordType = (): void => {
+    eat("{")
+    for (let depth = 1; depth > 0;) {
+      if (peek().t === "end") fail("an unclosed record type")
+      const t = ts[i++]!
+      if (t.t === "op" && t.v === "{") depth++
+      if (t.t === "op" && t.v === "}") depth--
+    }
   }
   /** `ok VALUE` / `bad VALUE`: the value's haus text, up to the next word that starts a part of the rule. */
-  /** An argument's type, read loosely: a name, or a parenthesised, record or array type kept as its text. */
-  const typeArg = (): string => {
-    if (peek().t === "id") return ident()
-    const from = peek().at
-    const close: Record<string, string> = { "(": ")", "{": "}", "[": "]" }
-    const stack: string[] = []
-    do {
-      if (peek().t === "end") fail("an unclosed type")
-      const t = ts[i++]!
-      if (t.t === "op" && t.v in close) stack.push(close[t.v]!)
-      else if (t.t === "op" && t.v === stack[stack.length - 1]) stack.pop()
-    } while (stack.length > 0)
-    return src.slice(from, ts[i - 1]!.end)
-  }
   const example = (): Example => {
     const ok = ts[i++]!.v === "ok"
     const from = peek().at
@@ -369,13 +403,7 @@ export function parse(src: string): Item[] {
     while (peek().t !== "end" && !(peek().t === "id" && EXAMPLE_END.has(peek().v)))
     const text = src.slice(from, peek().at).trim()
     // An example is one haus value: anything else is a syntax error of the schema (draft v3).
-    let values: readonly unknown[] = []
-    try {
-      values = parseAll(text)
-    } catch {
-      fail(`the example ${JSON.stringify(text)} is not a haus value`)
-    }
-    if (values.length !== 1) fail(`the example ${JSON.stringify(text)} is not one haus value`)
+    if (!isOneValue(text)) fail(`the example ${JSON.stringify(text)} is not one haus value`)
     return { ok, text }
   }
   const classItem = (): ClassItem => {

@@ -459,11 +459,9 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
       for (let m = r.int(3); m > 0; m--) conds.push(`${boolExpr(st, vars, 2)} otherwise "${message(st)}"`)
     }
   }
-  // Examples are checked for their shape only; outside the reference's scope one is sometimes missing or of another shape.
-  // Outside the reference's scope, sometimes: a missing example, one of another shape, one that isn't haus, a broken shape.
-  const pick = st.ref ? -1 : r.chance(0.06) ? r.int(6) : -1
-  const brokenShape = pick === 5
-  const broken = brokenShape ? 0 : pick
+  // Examples are checked for their shape only. Outside the reference's scope, sometimes: a missing example, one of
+  // another shape, one that isn't haus, a comma between them; a shape by the core grammar, valid or not.
+  const pick = st.ref ? -1 : r.chance(0.08) ? r.int(10) : -1
   const ok = `ok ${name}(${quote(strings[0] ?? "")})`
   const examples = [
     `${ok}\n  bad ${name}(${quote("bad")})`, // fine
@@ -471,8 +469,14 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
     `${ok}\n  bad ${name}(1)`, // another shape: rule-invalid
     `${ok}\n  bad }${name}("bad")`, // not haus: schema-syntax
     `ok ${name}(${quote(strings[0] ?? "")}\n  bad ${name}("bad")`, // unclosed: schema-syntax
-  ][Math.max(0, broken)]!
-  const shape = brokenShape ? `closed < ${name} String` : `closed < ${name} String >`
+    `${ok}\n  ,bad ${name}("bad")`, // a comma between examples: schema-syntax
+  ][pick >= 0 && pick <= 5 ? pick : 0]!
+  const shape = [
+    `closed < ${name} String`, // unclosed: schema-syntax
+    `closed <| ${name} String >`, // a leading bar: fine
+    `closed < ${name} St|ring >`, // after a bar, a case: schema-syntax
+    `closed < ${name} String | Other (Maybe String) >`, // another case, an applied type: fine
+  ][pick - 6] ?? `closed < ${name} String >`
   st.lines.push(`type ${name} = ${shape}\n  by "generated"\n  where ${name}(s):\n    ${conds.join(",\n    ")}${r.chance(0.1) ? "," : ""}\n  ${examples}`)
   const tests = [...strings, ...strings.map((s) => nearMiss(st, s)), "", r.pick(ALPHABET).repeat(1 + r.int(300))]
   for (const s of tests) cases.push({ type: name, s })

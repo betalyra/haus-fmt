@@ -424,7 +424,7 @@ function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
     seen.add(c.binder.tag)
   }
   for (const t of [...shape.cases.values()].flat()) {
-    if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t) && !/^[({[]/.test(t)) invalid(`${name}: type ${t} is not defined before its use`)
+    if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t) && !/^[({<a-z]/.test(t)) invalid(`${name}: type ${t} is not defined before its use`)
   }
   if (item.by === undefined) return { shape, own: undefined }
   const byCase = new Map(item.clauses.map((c) => [c.binder.tag, clause(name, shape, c, defs)] as const))
