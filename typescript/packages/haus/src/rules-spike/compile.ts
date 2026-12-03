@@ -12,8 +12,8 @@ import {
   tagOnly, text, type Automaton, type Pat, type Range,
 } from "./pattern.js"
 import {
-  BIG, BUILTINS, LIMITS, capNumber, capText, checkNames, codePoints, constant, depthForm, evaluator, floatArgs, inline, invalid, kindOf, present, sizeForm,
-  type ArgType, type Capture, type Env, type Fn, type Scope, type Widest,
+  BIG, BUILTINS, LIMITS, capNumber, capText, checkNames, codePoints, constant, depthForm, evaluator, floatArgs, inline, invalid, kindOf, newWidest, present, sizeForm,
+  type ArgType, type Capture, type Env, type Fn, type Scope,
 } from "./expr.js"
 import {
   parse, RuleError, WORDS, type Binder, type ClassItem, type Cond, type Expr, type Item, type PatAst, type Shape, type TagClause,
@@ -264,7 +264,7 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: Cond
     }
     opts.nodes.n += sizeForm(e, [], defs.fns).c
     checkNames(e, (n) => scope.has(n), defs.fns)
-    const widest: Widest = { v: 0n }
+    const widest = newWidest()
     // Every argument is checked where it is written, also one whose parameter the body ignores; an absent capture
     // can't be one (only `has` and `??` take it).
     const x = inline(e, defs.fns, defs.used, (a, fn) => {
@@ -274,8 +274,11 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: Cond
     })
     if (kindOf(x, scope, widest).k !== "bool") invalid(`"${cond.src}" is not a condition`)
     if (widest.overflow !== undefined) defer(defs, INTERVALS, "rule-invalid", widest.overflow)
-    const f = evaluator(x, scope, widest.overflow === undefined ? widest.v : 2n ** 64n)
     const msg = cond.msg ?? opts.fallback ?? FIXED.cond
+    // The definition fails whatever follows: no evaluator, whose tree may be as deep or as large (shared parts
+    // counted at each use) as the limits it broke. The step never runs.
+    if (defs.deferred.size > 0 || opts.nodes.n > LIMITS.nodes) return () => msg
+    const f = evaluator(x, scope, widest.v)
     const floats = floatArgs(x, scope)
     if (floats.length === 0) return (env) => (f(env) ? undefined : msg)
     return (env) => (floats.some((i) => Number.isNaN(env.args[i])) || !f(env) ? msg : undefined)
