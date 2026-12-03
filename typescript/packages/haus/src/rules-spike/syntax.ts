@@ -42,7 +42,14 @@ export type Expr = (
   | { readonly k: "var"; readonly name: string }
   | { readonly k: "call"; readonly name: string; readonly args: readonly Expr[] }
   | { readonly k: "dflt"; readonly name: string; readonly v: Expr }
+  /** A comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`. */
   | { readonly k: "bin"; readonly op: string; readonly a: Expr; readonly b: Expr }
+  /**
+   * Operators of one precedence level in a row (`a + b - c`, `x and y and z`): left-associative, one node per
+   * operator and no level, kept flat so that every pass loops over it, however long. `ops[i]` joins the value of
+   * `xs[0..i]` with `xs[i + 1]`; at least one operator.
+   */
+  | { readonly k: "chain"; readonly xs: readonly Expr[]; readonly ops: readonly string[] }
   | { readonly k: "not" | "neg"; readonly a: Expr }
   | { readonly k: "if"; readonly c: Expr; readonly t: Expr; readonly e: Expr }
   | { readonly k: "inr"; readonly a: Expr; readonly lo: Expr; readonly hi: Expr }
@@ -265,13 +272,15 @@ export function parse(src: string): Item[] {
       return { k: "if", c, t, e: expr() }
     })
   }
+  /** One precedence level: its operands and operators in a flat chain (a single operand stands alone). */
   const binary = (ops: readonly string[], next: () => Expr) => (): Expr => {
-    let a = next()
+    const xs = [next()]
+    const found: string[] = []
     while (ops.some((o) => is(o))) {
-      const op = ts[i++]!.v
-      a = { k: "bin", op, a, b: next() }
+      found.push(ts[i++]!.v)
+      xs.push(next())
     }
-    return a
+    return found.length === 0 ? xs[0]! : { k: "chain", xs, ops: found }
   }
   const neg = (): Expr => (is("not") ? (i++, { k: "not", a: nested(neg) }) : cmp())
   const cmp = (): Expr => {
