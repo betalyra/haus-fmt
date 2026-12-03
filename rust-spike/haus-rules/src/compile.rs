@@ -131,8 +131,10 @@ struct Clause {
 
 #[derive(Debug)]
 struct RuleType {
-    tag: String,
-    clause: Option<Clause>,
+    /// The tags of its cases (none when the type isn't a variant).
+    cases: Vec<String>,
+    /// The compiled clause of each case that has one.
+    clauses: HashMap<String, Clause>,
 }
 
 /// A compiled rules file.
@@ -186,8 +188,13 @@ impl Rules {
             type_name: type_name.to_string(),
             message: m.clone().unwrap_or_else(|| fixed.to_string()),
         };
-        let ty = self.types.get(type_name).ok_or_else(|| reject(&None, "not a type of these rules"))?;
-        let Some(clause) = &ty.clause else { return Ok(()) };
+        // The value is TYPE(text): the case whose tag is the type's name, with that case's clause.
+        let not_a_type = || reject(&None, "not a type of these rules");
+        let ty = self.types.get(type_name).ok_or_else(not_a_type)?;
+        if !ty.cases.iter().any(|tag| tag == type_name) {
+            return Err(not_a_type());
+        }
+        let Some(clause) = ty.clauses.get(type_name) else { return Ok(()) };
         let args = [text];
         let mut runs: Vec<(&str, Vec<usize>)> = Vec::new();
         for (test, msg) in &clause.conds {
@@ -197,7 +204,7 @@ impl Rules {
                     if let Some(b) = m.bound.filter(|&b| too_long(s, b)) {
                         return Err(reject(&None, &format!("longer than {b} characters")));
                     }
-                    let offsets = m.auto.run(s).ok_or_else(|| reject(msg, &format!("not a {}", ty.tag)))?;
+                    let offsets = m.auto.run(s).ok_or_else(|| reject(msg, &format!("not a {type_name}")))?;
                     runs.push((s, offsets));
                     self.post_order(m, &args, &runs)
                         .map_err(|inner| reject(if inner.is_some() { inner } else { msg }, "a condition fails"))?;
@@ -370,7 +377,11 @@ impl Compiler {
     fn def_type(&mut self, t: TypeDef) -> Result<(), Error> {
         let Some(_) = t.by else {
             // No rule: shape only, every value of it passes.
-            self.types.insert(t.name, RuleType { tag: String::new(), clause: None });
+            let cases = match &t.shape {
+                Shape::Variant(cases) => cases.iter().map(|c| c.tag.clone()).collect(),
+                Shape::Other => Vec::new(),
+            };
+            self.types.insert(t.name, RuleType { cases, clauses: HashMap::new() });
             return Ok(());
         };
         let Shape::Variant(cases) = &t.shape else {
@@ -386,7 +397,7 @@ impl Compiler {
             return invalid(t.line, "`by` with no clause");
         }
         check_examples(&t, cases)?;
-        let mut clause = None;
+        let mut clauses = HashMap::new();
         for (k, c) in t.clauses.iter().enumerate() {
             let Some(case) = cases.iter().find(|case| case.tag == c.binder.tag) else {
                 return invalid(c.line, format!("{} has no case {}", t.name, c.binder.tag));
@@ -396,12 +407,10 @@ impl Compiler {
             }
             let args = bind(&c.binder, &case.args, c.line)?;
             let compiled = self.clause(&args, &c.conds, self.nest(t.depth, &t.refs), c.line)?;
-            if cases.len() == 1 {
-                clause = Some(compiled);
-            }
+            clauses.insert(c.binder.tag.clone(), compiled);
         }
-        let tag = cases.first().map(|c| c.tag.clone()).unwrap_or_default();
-        self.types.insert(t.name, RuleType { tag, clause });
+        let cases = cases.iter().map(|c| c.tag.clone()).collect();
+        self.types.insert(t.name, RuleType { cases, clauses });
         Ok(())
     }
 
