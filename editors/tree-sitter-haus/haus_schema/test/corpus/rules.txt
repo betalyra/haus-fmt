@@ -1,0 +1,496 @@
+================================================================================
+Character sets
+================================================================================
+
+chars hex = digit | "a".."f" | "A".."F"
+chars zone_char = alnum | "." | "\u{2d}"
+
+--------------------------------------------------------------------------------
+
+(schema_file
+  (chars_definition
+    name: (pattern_name)
+    (pattern_name)
+    (character_range
+      from: (string
+        (string_content))
+      to: (string
+        (string_content)))
+    (character_range
+      from: (string
+        (string_content))
+      to: (string
+        (string_content))))
+  (chars_definition
+    name: (pattern_name)
+    (pattern_name)
+    (string
+      (string_content))
+    (string
+      (escape_sequence))))
+
+================================================================================
+Named patterns with conditions
+================================================================================
+
+pattern date = {year: digit*4 in 0..9999} "-" {month: digit*2 in 1..12} "-" {day: digit*2 in 1..31}
+  where day in 1..days_in(year, month) otherwise "the month has no such day",
+
+--------------------------------------------------------------------------------
+
+(schema_file
+  (pattern_definition
+    name: (pattern_name)
+    pattern: (pattern_sequence
+      (capture
+        name: (identifier)
+        pattern: (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        low: (integer)
+        high: (integer))
+      (string
+        (string_content))
+      (capture
+        name: (identifier)
+        pattern: (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        low: (integer)
+        high: (integer))
+      (string
+        (string_content))
+      (capture
+        name: (identifier)
+        pattern: (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        low: (integer)
+        high: (integer)))
+    (condition
+      (membership
+        left: (identifier)
+        right: (range
+          low: (integer)
+          high: (call
+            function: (identifier)
+            argument: (identifier)
+            argument: (identifier))))
+      message: (string
+        (string_content)))))
+
+================================================================================
+Quantifiers, groups and alternatives
+================================================================================
+
+pattern p = hex? hex* hex*2 hex*1..4 hex*2.. ("x" | "y")*0..1 | ""
+pattern big = {n: "1".."9" digit*0..15 in 1..9007199254740991 div 86400}
+
+--------------------------------------------------------------------------------
+
+(schema_file
+  (pattern_definition
+    name: (pattern_name)
+    pattern: (pattern_alternative
+      (pattern_sequence
+        (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        (pattern_repetition
+          pattern: (pattern_group
+            (pattern_alternative
+              (string
+                (string_content))
+              (string
+                (string_content))))
+          quantifier: (quantifier)))
+      (string)))
+  (pattern_definition
+    name: (pattern_name)
+    pattern: (capture
+      name: (identifier)
+      pattern: (pattern_sequence
+        (character_range
+          from: (string
+            (string_content))
+          to: (string
+            (string_content)))
+        (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier)))
+      low: (integer)
+      high: (binary_expression
+        left: (integer)
+        right: (integer)))))
+
+================================================================================
+Functions
+================================================================================
+
+fn leap(y) = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
+fn days_in(y, m) = if m == 2 then (if leap(y) then 29 else 28)
+                   else if m in { 4, 6, 9, 11 } then 30 else 31
+fn zero() = 0
+
+--------------------------------------------------------------------------------
+
+(schema_file
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (identifier))
+    body: (binary_expression
+      left: (comparison
+        left: (binary_expression
+          left: (identifier)
+          right: (integer))
+        right: (integer))
+      right: (parenthesized_expression
+        (binary_expression
+          left: (comparison
+            left: (binary_expression
+              left: (identifier)
+              right: (integer))
+            right: (integer))
+          right: (comparison
+            left: (binary_expression
+              left: (identifier)
+              right: (integer))
+            right: (integer))))))
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (identifier)
+      (identifier))
+    body: (if_expression
+      condition: (comparison
+        left: (identifier)
+        right: (integer))
+      consequence: (parenthesized_expression
+        (if_expression
+          condition: (call
+            function: (identifier)
+            argument: (identifier))
+          consequence: (integer)
+          alternative: (integer)))
+      alternative: (if_expression
+        condition: (membership
+          left: (identifier)
+          right: (set
+            (integer)
+            (integer)
+            (integer)
+            (integer)))
+        consequence: (integer)
+        alternative: (integer))))
+  (function_definition
+    name: (identifier)
+    parameters: (parameters)
+    body: (integer)))
+
+================================================================================
+A rule with case clauses
+================================================================================
+
+type BBox = closed < BBox LatLng LatLng >
+  by "RFC 7946, section 5"
+  where BBox(LatLng(south, _), LatLng(north, _)):
+    south <= north otherwise "the south edge is north of the north edge",
+    not south > 90 or -north >= -90,
+  ok  BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09))
+  bad BBox(LatLng(10, 0), LatLng(0, 1))
+
+--------------------------------------------------------------------------------
+
+(schema_file
+  (type_definition
+    name: (type_name)
+    type: (variant_type
+      (case
+        tag: (tag)
+        argument: (type_name)
+        argument: (type_name)))
+    rule: (rule
+      source: (string
+        (string_content))
+      (case_clause
+        binder: (binder
+          tag: (tag)
+          argument: (binder
+            tag: (tag)
+            argument: (identifier)
+            argument: (wildcard))
+          argument: (binder
+            tag: (tag)
+            argument: (identifier)
+            argument: (wildcard)))
+        (condition
+          (comparison
+            left: (identifier)
+            right: (identifier))
+          message: (string
+            (string_content)))
+        (condition
+          (binary_expression
+            left: (unary_expression
+              operand: (comparison
+                left: (identifier)
+                right: (integer)))
+            right: (comparison
+              left: (unary_expression
+                operand: (identifier))
+              right: (unary_expression
+                operand: (integer))))))
+      (example
+        value: (variant
+          tag: (tag)
+          payload: (arguments
+            (variant
+              tag: (tag)
+              payload: (arguments
+                (number)
+                (number)))
+            (variant
+              tag: (tag)
+              payload: (arguments
+                (number)
+                (number))))))
+      (example
+        value: (variant
+          tag: (tag)
+          payload: (arguments
+            (variant
+              tag: (tag)
+              payload: (arguments
+                (number)
+                (number)))
+            (variant
+              tag: (tag)
+              payload: (arguments
+                (number)
+                (number)))))))))
+
+================================================================================
+Captures that may be absent
+================================================================================
+
+type Duration = closed < Duration String >
+  by "ISO 8601"
+  where Duration(s):
+    s is {zero: "PT0" ("." "0"*1..9)? "S"} | "-"? "P" ({days: digit*1..9 in 1..99} "D")?
+      otherwise "not a duration",
+    has(zero) or has(days),
+    (days ?? 0) * 86400 + 1 - 2 <= 9007199254740991, len(s) in 0..5otherwise "too long",
+    (days ?? -1) in {-1, 2}
+  ok  Duration("PT1H")
+  bad Duration("P")
+
+--------------------------------------------------------------------------------
+
+(schema_file
+  (type_definition
+    name: (type_name)
+    type: (variant_type
+      (case
+        tag: (tag)
+        argument: (type_name)))
+    rule: (rule
+      source: (string
+        (string_content))
+      (case_clause
+        binder: (binder
+          tag: (tag)
+          argument: (identifier))
+        (condition
+          (pattern_match
+            subject: (identifier)
+            pattern: (pattern_alternative
+              (capture
+                name: (identifier)
+                pattern: (pattern_sequence
+                  (string
+                    (string_content))
+                  (pattern_repetition
+                    pattern: (pattern_group
+                      (pattern_sequence
+                        (string
+                          (string_content))
+                        (pattern_repetition
+                          pattern: (string
+                            (string_content))
+                          quantifier: (quantifier))))
+                    quantifier: (quantifier))
+                  (string
+                    (string_content))))
+              (pattern_sequence
+                (pattern_repetition
+                  pattern: (string
+                    (string_content))
+                  quantifier: (quantifier))
+                (string
+                  (string_content))
+                (pattern_repetition
+                  pattern: (pattern_group
+                    (pattern_sequence
+                      (capture
+                        name: (identifier)
+                        pattern: (pattern_repetition
+                          pattern: (pattern_name)
+                          quantifier: (quantifier))
+                        low: (integer)
+                        high: (integer))
+                      (string
+                        (string_content))))
+                  quantifier: (quantifier)))))
+          message: (string
+            (string_content)))
+        (condition
+          (binary_expression
+            left: (call
+              argument: (identifier))
+            right: (call
+              argument: (identifier))))
+        (condition
+          (comparison
+            left: (binary_expression
+              left: (binary_expression
+                left: (binary_expression
+                  left: (parenthesized_expression
+                    (coalesce
+                      name: (identifier)
+                      default: (integer)))
+                  right: (integer))
+                right: (integer))
+              right: (integer))
+            right: (integer)))
+        (condition
+          (membership
+            left: (call
+              argument: (identifier))
+            right: (range
+              low: (integer)
+              high: (integer)))
+          message: (string
+            (string_content)))
+        (condition
+          (membership
+            left: (parenthesized_expression
+              (coalesce
+                name: (identifier)
+                default: (integer)))
+            right: (set
+              (integer)
+              (integer)))))
+      (example
+        value: (variant
+          tag: (tag)
+          payload: (arguments
+            (string
+              (string_content)))))
+      (example
+        value: (variant
+          tag: (tag)
+          payload: (arguments
+            (string
+              (string_content))))))))
+
+================================================================================
+A tag clause, and a rule after attributes
+================================================================================
+
+type Currency = < >
+  by "ISO 4217"
+  where tag is upper*3 otherwise "three letters A-Z"
+  ok  EUR
+  ok  Note({ok: "a", where: 1, type: [True]})
+  bad Eur
+@deprecated("use Currency")
+type Code = < Code String >
+  by "x"
+  where Code: 1 == 1
+  ok Code("a")
+  bad Code("b")
+
+--------------------------------------------------------------------------------
+
+(schema_file
+  (type_definition
+    name: (type_name)
+    type: (variant_type)
+    rule: (rule
+      source: (string
+        (string_content))
+      (tag_clause
+        pattern: (pattern_repetition
+          pattern: (pattern_name)
+          quantifier: (quantifier))
+        message: (string
+          (string_content)))
+      (example
+        value: (variant
+          tag: (tag)))
+      (example
+        value: (variant
+          tag: (tag)
+          payload: (arguments
+            (record
+              (field
+                key: (identifier)
+                value: (string
+                  (string_content)))
+              (field
+                key: (identifier)
+                value: (number))
+              (field
+                key: (identifier)
+                value: (array
+                  (variant
+                    tag: (tag))))))))
+      (example
+        value: (variant
+          tag: (tag)))))
+  (type_definition
+    (attribute
+      name: (identifier)
+      arguments: (attribute_arguments
+        (string
+          (string_content))))
+    name: (type_name)
+    type: (variant_type
+      (case
+        tag: (tag)
+        argument: (type_name)))
+    rule: (rule
+      source: (string
+        (string_content))
+      (case_clause
+        binder: (binder
+          tag: (tag))
+        (condition
+          (comparison
+            left: (integer)
+            right: (integer))))
+      (example
+        value: (variant
+          tag: (tag)
+          payload: (arguments
+            (string
+              (string_content)))))
+      (example
+        value: (variant
+          tag: (tag)
+          payload: (arguments
+            (string
+              (string_content))))))))
