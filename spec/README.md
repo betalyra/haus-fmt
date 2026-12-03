@@ -5,7 +5,9 @@ what the syntax means and the rules every implementation must follow. The
 standard types are in [`prelude.schema.haus`](prelude.schema.haus) and [`std/`](std) (§13), and
 [`../test-suite`](../test-suite) holds the conformance tests. The package layer (how a
 build is given the packages a schema imports, a package's rules, how codecs are wired) is
-the companion document [`packages.md`](packages.md), with its own version (§10).
+the companion document [`packages.md`](packages.md), with its own version (§10). The rule
+language, in which packages and standard modules write rules about values (§13.1, §14), is
+the chapter [`rules.md`](rules.md), a draft.
 
 "MUST", "SHOULD" and "MAY" are used as in RFC 2119.
 
@@ -358,7 +360,7 @@ When an input has several mistakes, which is reported is not fixed (§17), excep
    <!-- rule: security.recursion.smaller-limit -->
 9. **Recursive types** (a type that contains itself, like a tree) are allowed but MUST be explicit (e.g. `h.Recursive`). Every cycle MUST pass through a record field, array element or variant payload, so that each level of recursion consumes a level of input. A schema that applies itself to the same value again MUST fail. By default, recursive values are limited only by the nesting depth of §7 (256), so every binding accepts the same values; bindings MAY let applications set a smaller limit for a recursive type.
    <!-- rule: security.schemas.expansive-cycle -->
-10. **Schemas are declarative.** The schema language describes structure only: records, arrays, variants, prelude types and recursion. Generic types MUST NOT grow without bound through their references (the *expansive-cycle* rule of .NET generics): draw a graph with one node per type parameter of every definition, and for each reference `B t₁ … tₙ` in the body of a definition `A`, an edge from each parameter `a` of `A` that occurs in `tᵢ` to the i-th parameter of `B`, marked *expanding* when `tᵢ` isn't `a` itself (`a` sits inside `Pair a a`, `Array a`, `{ x: a }`, …). A schema in which an expanding edge lies on a cycle of this graph is invalid (`growing-recursion`), and every other schema has finitely many instances. So `type List a = < Nil | Cons a (List a) >`, `Tree a` with `type Forest a = Array (Tree a)`, `type Swap a b = < S (Swap b a) | E >` and `type Node a = { value: a, meta: Meta }` with `type Meta = { history: Node String }` are fine, while `type T a = < X (T (Pair a a)) >` and `type A a = < X (B (P a a)) >` with `type B a = < Y (A (P a a)) >` are not: their instances double in size at every step. There are no type-level functions, conditions on values, references between values, or user code in schemas, and no syntax for rules about values: the only such rules are those of built-in types (§13.1), which run in linear time. Checking a value against a schema then always terminates in linear time; anything more belongs in application code, where the work budget (item 8) still applies.
+10. **Schemas are declarative.** The schema language describes structure: records, arrays, variants, prelude types and recursion, and, in packages and standard modules, rules about values in a language without loops (below). Generic types MUST NOT grow without bound through their references (the *expansive-cycle* rule of .NET generics): draw a graph with one node per type parameter of every definition, and for each reference `B t₁ … tₙ` in the body of a definition `A`, an edge from each parameter `a` of `A` that occurs in `tᵢ` to the i-th parameter of `B`, marked *expanding* when `tᵢ` isn't `a` itself (`a` sits inside `Pair a a`, `Array a`, `{ x: a }`, …). A schema in which an expanding edge lies on a cycle of this graph is invalid (`growing-recursion`), and every other schema has finitely many instances. So `type List a = < Nil | Cons a (List a) >`, `Tree a` with `type Forest a = Array (Tree a)`, `type Swap a b = < S (Swap b a) | E >` and `type Node a = { value: a, meta: Meta }` with `type Meta = { history: Node String }` are fine, while `type T a = < X (T (Pair a a)) >` and `type A a = < X (B (P a a)) >` with `type B a = < Y (A (P a a)) >` are not: their instances double in size at every step. There are no type-level functions, references between values, or user code in schemas. Rules about values are those of built-in types and those that packages and standard modules write in the rule language (§13.1, [`rules.md`](rules.md)), which has no loops or recursion, and whose every size is bounded when the schema is loaded: they run in linear time. Checking a value against a schema then always terminates in linear time; anything more belongs in application code, where the work budget (item 8) still applies.
     <!-- rule: security.hash.hides-nothing -->
 11. **A hash hides nothing.** `hash` and `hashAll` (§12) are unkeyed: anyone who can guess a document's content can compute its hash and confirm the guess. A value with little entropy (a short password, a PIN, an email address, an amount) inside an otherwise predictable document is exposed by publishing the document's hash, whether or not a schema marks it `Secret` (§15), since the hash doesn't depend on a schema. Don't publish hashes or signatures of documents with private content on their own; use a keyed hash (HMAC) or keep the hash as private as the data.
     <!-- rule: security.calls.independent -->
@@ -701,7 +703,7 @@ Types come from three tiers:
 |---|---|---|---|
 | **Prelude** ([`prelude.schema.haus`](prelude.schema.haus)) | the data model: `Bool`, `Maybe`, `Result`, `String`, `Bytes`, `Array a`, `Map v`, records, `Stream a` (only as the whole type of a definition, §14), `Int`, `Int8`…`UInt64`, `Float32`, `Float64`, `Decimal`, `Any`, `Secret a` | built in (ranges of `Int8`…) | MUST support |
 | **Standard modules** ([`std/`](std)) | [`std/time`](std/time.schema.haus) only | built in: the [std/time rule](std/time.md) | MUST support |
-| **Schema packages** (§13.3) | the official extensions ([`../extensions`](../extensions)): `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`; packages of any other organisation | none in the schema; package rules, which schema bindings check ([`packages.md`](packages.md) §6) | MAY offer codecs |
+| **Schema packages** (§13.3) | the official extensions ([`../extensions`](../extensions)): `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`; packages of any other organisation | rules in the rule language, in the package's schema ([`rules.md`](rules.md)), which schema bindings check; the package rules of [`packages.md`](packages.md) §6, which they replace (§13.1) | MAY offer codecs |
 
 The official extensions are schema packages like any other, under the scope `@haus-fmt/`, which is reserved for them (§13.3).
 
@@ -719,7 +721,10 @@ A domain goes in a module even when it is built in: the prelude reserves its nam
 
 ### 13.1 Rules about values
 
-**The schema language has no syntax for rules about values.** A schema describes structure (§9.10). The only rules about values are those of built-in types: the range of `UInt8`, the digits of a `Decimal`, the std/time rule. They are fixed by this specification, run in linear time, and mean the same in every implementation.
+<!-- rule: prelude.rules.language -->
+**Rules about values are written in the rule language, and only where types are defined for everyone.** An application's schema describes structure only (§9.10). The rules of built-in types (the range of `UInt8`, the digits of a `Decimal`, the std/time rule) are fixed by this specification. Every other rule about values is written in the rule language ([`rules.md`](rules.md)), beside its type's definition, in a package's `schema.haus` or a standard module, never in an application's schema files (`rule-outside-package`). Every rule runs in linear time and means the same in every implementation.
+
+> **Note.** The rule language replaces the package rules of [`packages.md`](packages.md) §4, §6 and §7: a rule defined in prose with its test vectors, implemented in each binding, and the machinery around it (the manifest's `rules` field, `missing-rule`, rules supplied by the program, packages taken shape-only). That text stays until it is removed in a later draft of the package layer; this section's other paragraphs still mention it.
 
 <!-- rule: prelude.rules.line -->
 **The line.** A rule about values, at every tier (the prelude, a standard module, a package's rule, [`packages.md`](packages.md) §6), decides what a value is, never whether an application accepts it: haus decides what a value is; the application decides whether it accepts it. The test: if two services disagreed about a check, would they disagree about what the data is (a rule for haus, which meets the four requirements below), or only about whether it is acceptable (the application's)? Bounds and relations that are a choice (at most 9 passengers, a booking's end after its start), patterns, lists of allowed values, and checks against the clock, a database or a locale are the application's, which checks them after decoding or in a codec (§13.4), never with attributes (§14).
@@ -729,7 +734,7 @@ A domain goes in a module even when it is built in: the prelude reserves its nam
 
 1. **It defines the type.** Without it, the text is no value of the type: no such date (`2026-02-30`), no such `Int8` (`300`), no such point on earth (a latitude of 91). It rests on the published definition of the thing, not on a host type (those differ between languages), and not on a subset someone prefers (UUIDs of version 7 only).
 2. **It needs only the one value.** No other field, clock, database, locale or registry lookup. Relations inside the one value count: a `BBox`'s south edge is not north of its north edge.
-3. **It is specified exactly.** A rule in prose defines it, and test vectors test it; it runs in linear time and gives the same result in every binding.
+3. **It is specified exactly.** This specification defines the rules of built-in types; any other rule is its text in the rule language ([`rules.md`](rules.md)), with examples that test it. It runs in linear time and gives the same result in every binding.
 4. **One spelling per value where possible.** A rule never changes equality, the canonical form or the hash (below), so two spellings of one value that it accepts stay two haus values. Its grammar leaves one spelling per value, with the exceptions it lists, as the std/time rule does.
 
 A check that has several legitimate definitions (which codes are currencies: ISO 4217, a shop's own list, crypto currencies) has a rule per definition, each a package's rule ([`packages.md`](packages.md) §6), and the application picks one. A check that is a preference (at most 9 passengers, UUIDs of version 7 only, email addresses of one domain) is the application's. Which tier a type's rule belongs to is §13.2's question.
@@ -778,7 +783,7 @@ A **schema package** is a directory with two files: a manifest, `package.haus`, 
 - `version` is a semantic version (below).
 - A manifest is at most 64 KiB ("Files and limits" below). Its other fields belong to the package layer ([`packages.md`](packages.md) §4).
   <!-- rule: packages.schema.imports-packages-only -->
-- `schema.haus` is an ordinary schema file: shape only, like every schema. It imports standard modules and other packages, never files. Packages change no syntax: `Money(19.99, EUR)` is valid haus with or without `@haus-fmt/money`.
+- `schema.haus` is an ordinary schema file, which may also give its types rules in the rule language (§14, [`rules.md`](rules.md)). It imports standard modules and other packages, never files. Packages change no syntax: `Money(19.99, EUR)` is valid haus with or without `@haus-fmt/money`.
   <!-- rule: packages.layout.other-files-unread -->
 - The directory may hold other files, such as the prose of its rules ([`packages.md`](packages.md) §4, §6) and the wrappers of package managers (`package.json`, `Cargo.toml`). No import reads them (the package layer may check the version they give, [`packages.md`](packages.md) §4).
 
@@ -887,7 +892,7 @@ A field or tag that an open type doesn't list is reserved for later versions of 
 <!-- rule: packages.imports.major-only -->
 An import names at most a major version, `@N` without leading zeros. A minimum minor version (a package relying on a type, field or tag added in 1.2) goes in the package manager's dependency range on the library that carries the package ([`packages.md`](packages.md) §3): `^1.2` (npm), `1.2` (Cargo), `>=1.2,<2` (Python).
 
-A package's **rules**, definitions of its types that schema bindings check (§13.4), are the package layer: [`packages.md`](packages.md) §6.
+A package's **rules**, definitions of its types that schema bindings check (§13.4), are written in its `schema.haus` in the rule language ([`rules.md`](rules.md)); a change to the set of values a rule accepts is a major version ([`rules.md`](rules.md) §11). The package rules of [`packages.md`](packages.md) §6, which they replace (§13.1), are the package layer.
 
 ### 13.4 Codecs
 
@@ -930,7 +935,7 @@ Codecs are part of the application, not of the schema. Two applications reading 
 
 <!-- rule: schema.lexical.as-data -->
 <!-- rule: schema.keys.escapes -->
-A schema file (`.schema.haus`, grammar in [`grammar.ebnf`](grammar.ebnf)) is a list of imports (§13) and type definitions. It has the same comments, whitespace and quoted strings as data files (§4 and the grammar), with the same rules and error codes: a lone carriage return, a raw control or bidi character in a comment, invalid UTF-8, an unterminated string or comment, and a bad escape in a quoted field key are reported as in data (`lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `unterminated-string`, `unterminated-comment`, `invalid-escape`), and a quoted field key takes every escape a data string does.
+A schema file (`.schema.haus`, grammar in [`grammar.ebnf`](grammar.ebnf)) is a list of imports (§13) and type definitions, and, in a package's `schema.haus` and a standard module, the definitions of the rule language ("Rules" below). It has the same comments, whitespace and quoted strings as data files (§4 and the grammar), with the same rules and error codes: a lone carriage return, a raw control or bidi character in a comment, invalid UTF-8, an unterminated string or comment, and a bad escape in a quoted field key are reported as in data (`lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `unterminated-string`, `unterminated-comment`, `invalid-escape`), and a quoted field key takes every escape a data string does.
 <!-- rule: schema.lexical.no-directive -->
 The version directive of §10 is a rule of data files: a schema file starting with `#haus` is `schema-syntax`, as one starting with any other `#` is.
 
@@ -1017,6 +1022,23 @@ An attribute is added to this list only if it passes three tests: it doesn't cha
 <!-- rule: schema.attributes.none-of-own -->
 Tools MUST accept an attribute this version doesn't define, MUST NOT give it a meaning, and SHOULD warn about it, so that a schema using an attribute of a later version still works with older tools. Implementations MUST NOT define attributes of their own.
 
+<!-- rule: schema.rules.where -->
+<!-- rule: schema.rules.definitions -->
+<!-- rule: schema.rules.outside-package -->
+**Rules.** In a package's `schema.haus` and in a standard module, a type definition may end with a **rule** ([`rules.md`](rules.md)): `by` and the published definition it rests on, `where` clauses with the conditions on the type's values, and `ok` and `bad` examples. A rule stands only on a variant written directly as the type, without parameters, and changes nothing about the type's shape or its data:
+
+```
+type LatLng = closed < LatLng Float64 Float64 >
+  by "WGS 84, degrees, latitude first"
+  where LatLng(lat, lng):
+    lat in -90..90    otherwise "the latitude is out of range",
+    lng in -180..180  otherwise "the longitude is out of range"
+  ok  LatLng(38.7223, -9.1393)
+  bad LatLng(91, 0)
+```
+
+Such a file may also define, at its top level and before their use, character classes (`class hex = digit | "a".."f"`), named patterns (`pattern date = …`, with conditions of their own) and functions (`fn leap(y) = …`) for its rules; they are local to the file and can't be imported. A rule, or a `class`, `pattern` or `fn` definition, in any other schema file is `rule-outside-package`. The rule language's words (`by`, `where`, `in`, …, [`rules.md`](rules.md) §3.1) can't be type parameters. When a schema is loaded, its rules are checked as [`rules.md`](rules.md) §8 says (`rule-invalid`, `rule-too-large`).
+
 <!-- rule: schema.warnings.places -->
 A warning about a schema file is at what it is about (§8): an unknown attribute at its `@`, a use of a deprecated type at the type's name (after `...` for a spread), a case without a schema-based JSON form (`no-json-form`, §16.3) at its tag. A case copied by a spread is warned about once, where it is defined.
 
@@ -1050,7 +1072,8 @@ Implementations MUST reject:
   <!-- rule: schema.reject.misplaced-stream -->
   <!-- rule: schema.reject.stream-arity-first -->
 - `Stream a` anywhere but as the whole type of a definition, and references to such a definition. Its number of arguments is checked first: `type Q = Stream` and `{ e: Stream }` are the wrong number of arguments (`wrong-arity`), not a misplaced stream;
-- the import errors of §13.3.
+- the import errors of §13.3;
+- the errors of rules ([`rules.md`](rules.md) §8.3).
 
 <!-- rule: schema.which-schema.tools-may -->
 **Which schema describes a file.** The reader decides (§9.2): an application passes its schema to the decoder, and tools take one when given (`--schema`). Without one, tools MAY use the type `Root` of the schema file `x.schema.haus` next to a data file `x.haus`. A data file never names its schema.
@@ -1190,6 +1213,11 @@ An encoder takes an option, `revealSecrets` (spelled as the language spells its 
 Tools that show data, such as editors and `haus check`, SHOULD mask values of a `Secret` type.
 
 `Secret` protects against accidental exposure in a program, not against anyone who sees the data: it is not encryption, the text holds the value in full, and a hash of the document can confirm a guess of it (§9.11).
+
+<!-- rule: decode.rules.checked -->
+<!-- rule: decode.rules.order -->
+<!-- rule: decode.rules.rejected -->
+**Rules.** A type with a rule ([`rules.md`](rules.md)) accepts the values its shape accepts and its rule accepts. A schema binding checks the rule on every value of the type it decodes or encodes, on the value the shape decoded: after the value's parts are decoded and checked (their own rules and codecs, inside out, §13.4), and before the type's codec. A value the rule rejects is `rule-rejected`, at the place of the type, with the type's id (`type`) and the rule's message ([`rules.md`](rules.md) §9); inside a `Secret` it is `invalid-secret` at the secret, and when encoding `cannot-encode` at the place of the type. A value whose shape or parts fail is not checked by its type's rule. A check-only mode checks rules too, and a binding's host types describe the shape only.
 
 <!-- rule: decode.general.attributes-ignored -->
 **Attributes don't matter.** Decoding and encoding are the same with and without the attributes of a schema (§14).
@@ -1396,7 +1424,7 @@ The catalogue is [`errors.md`](errors.md), generated from its machine-readable s
   <!-- rule: errors.code.one-mistake -->
 - A code names one mistake that its user can fix, not one message: a missing comma between two values is `missing-comma`, and a payload on the line after its tag is `payload-newline`, although both are found as "no comma where one is needed".
   <!-- rule: errors.code.same-everywhere -->
-- Which error is reported when an input has several is not fixed, except where this specification fixes it: invalid UTF-8 is reported before anything in the text it is found in (§4); a block string's errors come in a fixed order (§4), and a comment's are read left to right (§4); and a duplicate key is reported at its name, before its value, in haus text and in JSON (§8, §16). For an input with one mistake, every implementation reports the same code, at the same place (§8); the conformance suite checks this (test-suite/README.md).
+- Which error is reported when an input has several is not fixed, except where this specification fixes it: invalid UTF-8 is reported before anything in the text it is found in (§4); a block string's errors come in a fixed order (§4), and a comment's are read left to right (§4); a duplicate key is reported at its name, before its value, in haus text and in JSON (§8, §16); and the errors of a schema file's rules come in the order of [`rules.md`](rules.md) §8.1 (syntax errors first, then the definitions in source order and the steps of each, then functions that no definition calls). For an input with one mistake, every implementation reports the same code, at the same place (§8); the conformance suite checks this (test-suite/README.md).
 
 <!-- rule: errors.json.object -->
 **JSON form.** An implementation that reports errors to programs, as a library or a command-line tool, SHOULD offer each error as a JSON object:
@@ -1422,8 +1450,8 @@ The catalogue is [`errors.md`](errors.md), generated from its machine-readable s
 | `path` | the place in the value (§15), for an error in a value: `$.items[2].price` |
 | `expected`, `found` | what should be there and what is, where that is natural |
 | `hint` | a concrete fix: the catalogue's fix for the code, or a better one for the case at hand |
-| `type` | the id of the type whose codec or package's rule rejected the value (§13.3, §13.4), in `codec-rejected` and `rule-rejected`, always: `@haus-fmt/money@1#Currency` |
-| `rule` | the name of the package's rule that rejected the value, in `rule-rejected`, always: `iso` ([`packages.md`](packages.md) §6) |
+| `type` | the id of the type whose codec or rule rejected the value (§13.3, §13.4, §15), in `codec-rejected` and `rule-rejected`, always: `@haus-fmt/money@1#Currency` |
+| `rule` | the name of the package's rule that rejected the value, in `rule-rejected` for a package rule of [`packages.md`](packages.md) §6: `iso`. A rule written in the rule language has no name, and its `rule-rejected` has no `rule` ([`rules.md`](rules.md) §9.5) |
 | `missing` | the types whose package's rule the program has no implementation of, in `missing-rule`, always: a list sorted by `type`, each `{ "type": "@acme/ids@1#Id", "rule": "ulid" }` ([`packages.md`](packages.md) §7) |
 | `docs` | the documentation of the code: `https://haus-fmt.org/docs/errors#<code>` |
 

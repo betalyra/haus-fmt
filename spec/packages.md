@@ -165,6 +165,11 @@ What this means for users:
 
 ## 6. Packages' rules
 
+> **Note.** The package rules of this section, of §4 (`rules`) and of §7 are
+> being replaced by rules written in the package's `schema.haus`, in the rule
+> language ([`rules.md`](rules.md); core §13.1), and will be removed in a
+> later draft.
+
 <!-- rule: packages.rules.definitions -->
 A package MAY give some of its types a **rule** (its manifest's `rules`, §4): a definition of the type, which of the values its schema accepts are values of the type. In this document, "rule" alone means such a package's rule, never a requirement of this document. A package's rule meets the four requirements of core §13.1, as every rule about values does. Rules are how the official packages say what "valid money" means without putting rules into the schema language. A type has at most one rule. Where a domain has several legitimate definitions (which codes are currencies), a package's rule is one of them: an application that wants another takes the package shape-only and checks its own (§7), or defines a type of its own.
 
