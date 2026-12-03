@@ -30,6 +30,8 @@ struct SchemaWalker {
     var nodes = 0
     var steps = 0
     var budget = budgetStart
+    /// Whether the types' rules are checked: not on a rule's examples (spec/rules.md §4.4).
+    var rules = true
 
     init(limits: Limits, encoding: Bool = false, reading: Bool = false, path: [PathStep] = []) {
         self.limits = limits
@@ -97,7 +99,7 @@ struct SchemaWalker {
             }
             out = parts.assemble(results, fresh: reading)
         }
-        if case .ref(let inst) = t.kind, !inst.rules.isEmpty { try checkRules(out ?? v, inst) }
+        if rules, case .ref(let inst) = t.kind, !inst.rules.isEmpty { try checkRules(out ?? v, inst) }
         return out
     }
 
