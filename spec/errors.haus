@@ -697,7 +697,7 @@ Code {
 Code {
   code: "missing-rule",
   category: Imports,
-  means: "Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); then it is never reported, and the code is kept, unused, until the catalogue's 1.0, so that it isn't reused for another mistake.",
+  means: "Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); the code is deleted then (nothing has shipped).",
   at: "No place.",
   example: Text("(none in this specification: only bindings of packages.md 0.2 report it)"),
   fix: "Use a binding that checks rules in the rule language.",
@@ -705,7 +705,7 @@ Code {
 Code {
   code: "rule-vectors",
   category: Imports,
-  means: "Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; then it is never reported, and the code is kept, unused, until the catalogue's 1.0.",
+  means: "Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; the code is deleted then.",
   at: "The vector's place in its file.",
   example: Text("(none in this specification: only bindings of packages.md 0.2 report it)"),
   fix: "Write the rule's cases as `ok` and `bad` examples of the type.",
@@ -713,7 +713,7 @@ Code {
 Code {
   code: "package-manifest",
   category: Imports,
-  means: "A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB. Other fields are ignored (packages.md §4).",
+  means: "A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).",
   at: "The import that reaches the package; the message names the manifest. A package given by its directory: no place.",
   example: Text("a package.haus with { name: \"@Acme/Orders\", version: \"1\" }"),
   fix: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version.",

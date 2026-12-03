@@ -36,7 +36,7 @@ Draft 0.3 changes draft 0.2 in these points:
   ([`rules.md`](rules.md)), and every schema binding checks them, always
   (§6). A rule is no longer prose with test vectors and code in each binding.
 - So these are gone: the manifest's `rules` field (a manifest that still has
-  one is read as if it hadn't, §4), the `rules/` documents and their vectors,
+  one is `package-manifest`, §4), the `rules/` documents and their vectors,
   the error codes `missing-rule` and `rule-vectors`, packages taken
   shape-only, rules supplied by the program, and the `rule` member of
   `rule-rejected`. Profiles, such as the rule `iso` of `@haus-fmt/money`, are
@@ -135,7 +135,7 @@ A bundle never carries an official package: a library whose schema imports one r
 ## 4. Manifests and package versions
 
 <!-- rule: packages.manifest.other-fields-ignored -->
-A manifest's fields other than `name` and `version` (core §13.3) are ignored, so later versions of this document can add some. The field `rules` of draft 0.2 is one of them now: it gives no type a rule, and isn't checked.
+A manifest's fields other than `name` and `version` (core §13.3) are ignored, so later versions of this document can add some. The one exception is the field `rules` of draft 0.2: a manifest that has it is `package-manifest`, since rules are written in the package's `schema.haus` ([`rules.md`](rules.md)) and a package that still lists them would otherwise load with its rules unchecked.
 
 <!-- rule: packages.version.check-manager -->
 **Package versions** (`package-version`): where a package read from files comes with a version of its package manager, implementations SHOULD check that it equals the manifest's `version`: the `version` of a `package.json` beside the package's `package.haus`, or Cargo's package version of a package crate (§3). The check catches publishing mistakes and doesn't change what a schema means. A package value has no such version (§3).

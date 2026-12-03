@@ -957,7 +957,7 @@ For example: (none: no input has this error).
 
 ## missing-rule
 
-*Imports.* Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); then it is never reported, and the code is kept, unused, until the catalogue's 1.0, so that it isn't reused for another mistake.
+*Imports.* Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); the code is deleted then (nothing has shipped).
 
 **Reported at:** No place. *(Informative, §8.)*
 
@@ -967,7 +967,7 @@ For example: (none in this specification: only bindings of packages.md 0.2 repor
 
 ## rule-vectors
 
-*Imports.* Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; then it is never reported, and the code is kept, unused, until the catalogue's 1.0.
+*Imports.* Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; the code is deleted then.
 
 **Reported at:** The vector's place in its file. *(Informative, §8.)*
 
@@ -977,7 +977,7 @@ For example: (none in this specification: only bindings of packages.md 0.2 repor
 
 ## package-manifest
 
-*Imports.* A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB. Other fields are ignored (packages.md §4).
+*Imports.* A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
 
 **Reported at:** The import that reaches the package; the message names the manifest. A package given by its directory: no place. *(Informative, §8.)*
 
