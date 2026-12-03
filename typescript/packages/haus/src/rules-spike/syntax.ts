@@ -291,7 +291,9 @@ export function parse(src: string): Item[] {
       eat(")")
       return { ...e, paren: (e.paren ?? 0) + 1 }
     }
-    const name = is("has") || is("len") ? ident() : fresh()
+    // `has` and `len` stand only as calls; any other word of the language or class name is no name here either.
+    const builtin = (is("has") || is("len")) && is("(", 1)
+    const name = builtin ? ident() : fresh()
     if (is("(")) {
       i++
       return { k: "call", name, args: is(")") ? (i++, []) : nested(() => list(expr, ")")) }
