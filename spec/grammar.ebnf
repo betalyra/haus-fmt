@@ -226,7 +226,7 @@ unary       ::= "-" ws unary | nat | basic_string | "(" ws expr ws ")"
 args        ::= [ expr ( ws "," ws expr )* ws ]
 literal     ::= "-"? nat | basic_string                  (* "-5": no blank after "-" *)
 
-name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, or a built-in character set name *)
+name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, "import", or a built-in character set name *)
 pname       ::= [a-z_] [A-Za-z0-9_]*   (* a character set or a named pattern: not "_", a word, or "import" *)
 nat         ::= "0" | [1-9] ( "_"? [0-9] )*
                 (* not followed by a digit, "_", or a "." that doesn't start "..";

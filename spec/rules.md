@@ -134,9 +134,9 @@ directly by a word: `2in` is the number 2 and the word `in`.
 
 - A **name** (of a character set, named pattern, function, parameter,
   capture, or a binder's argument) is `[a-z_][A-Za-z0-9_]*`, and not `_`, a
-  word, or the name of a built-in character set. A word or built-in
-  character set name where a name is written is `schema-syntax` (a capture
-  `{alnum: "a"}`, a function `fn tag() = 1`).
+  word, `import`, or the name of a built-in character set. A word, `import`
+  or a built-in character set name where a name is written is `schema-syntax`
+  (a capture `{alnum: "a"}`, a function `fn tag() = 1`, `pattern import = "a"`).
 - Character sets, named patterns and functions share one namespace. A
   capture, parameter or binder name that is the name of a character set,
   named pattern or function defined anywhere in the file, also after it, is
@@ -218,7 +218,7 @@ unary       ::= "-" ws unary | nat | basic_string | "(" ws expr ws ")"
 args        ::= [ expr ( ws "," ws expr )* ws ]
 literal     ::= "-"? nat | basic_string
 
-name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, or a built-in character set name *)
+name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, "import", or a built-in character set name *)
 pname       ::= [a-z_] [A-Za-z0-9_]*   (* a character set or a named pattern: not "_", a word, or "import" *)
 nat         ::= "0" | [1-9] ( "_"? [0-9] )*
 ```
