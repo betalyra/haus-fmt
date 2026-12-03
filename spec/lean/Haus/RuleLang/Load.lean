@@ -27,6 +27,9 @@ draft's order, each over the whole definition:
    capture ranges evaluated, never empty.
 6. **Patterns**: expanded (`expand`), the position automaton built, and
    ambiguity decided (`Auto.ambiguous`); a tag pattern accepts only tags.
+   A tag clause's pattern goes through steps 3 to 6 as an `is` pattern does,
+   and its named patterns' conditions count toward the condition nodes
+   (rules.md §4.3, §7.4).
 7. **Examples**: each `ok` and `bad` value fits the type's shape (`fits`);
    they are not run here (draft: only tools and tests run them).
 
@@ -750,7 +753,8 @@ inductive CCond where
 /-- A type's rule, compiled: its clauses per case, and its tag pattern. -/
 structure CType where
   name : String
-  tagRule : Option (Auto × Option String)
+  /-- The tag clause, compiled as an `is` on the tag, without length first (`bound` is none). -/
+  tagRule : Option IsC
   cases : List (Binder × List CCond)
   deriving Inhabited
 
@@ -769,6 +773,12 @@ def lenBound (c : String) : Expr → Option Nat
 /-- The smallest `len(c) <= n` bound among conditions, for a capture spanning the whole text. -/
 def condsBound (c : String) (es : List Expr) : Option Nat :=
   es.foldl (fun b e => minO b (lenBound c e)) none
+
+/-- The `len` bound of a pattern that is exactly `{c: …}`, from the conditions `es` (rules.md §9.2). -/
+def wholeBound (p : Pat) (es : List Expr) : Option Nat :=
+  match p with
+  | .cap c _ _ => condsBound c es
+  | _ => none
 
 /-- Compiles a pattern: expands it, builds its automaton, rejects it when ambiguous. -/
 def compilePat (env : Env) (fuel : Nat) (p : Pat) (k : Nat := 0) : Load Expanded × Auto :=
@@ -815,9 +825,7 @@ def loadPat (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond) : Load Pat
   let own := es.foldl (fun n e => n + exprNodes env e) 0
   let bf := patFacts env body
   let hasConds := !conds.isEmpty
-  let spans := match body with
-    | .cap c _ _ => condsBound c es
-    | _ => none
+  let spans := wholeBound body es
   let facts := { bf with
     caps := bf.caps + (if hasConds then 1 else 0)
     bound := minO bf.bound spans
@@ -1000,7 +1008,10 @@ def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List
   -- Step 4: size
   for c in r.clauses do
     match c with
-    | .tag p _ => patLimits env (patFacts env p) p
+    | .tag p _ =>
+      let f := patFacts env p
+      patLimits env f p
+      check (f.condNodes ≤ maxCondNodes) .tooLarge s!"conditions of more than {maxCondNodes} nodes"
     | .case _ conds =>
       let mut nodes := 0
       for cd in conds do
@@ -1030,15 +1041,15 @@ def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List
             fun (x, v) => (x, { v with iv := ivs.lookup x })
         | .expr e => let _ ← ivOf env fuel ctx e
   -- Step 6: patterns
-  let mut tagRule : Option (Auto × Option String) := none
+  let mut tagRule : Option IsC := none
   let mut compiled : List (Binder × List CCond) := []
   for c in r.clauses do
     match c with
     | .tag p msg =>
       let (x, A) := compilePat env fuel p
-      let _ ← x
+      let x ← x
       check A.onlyTags .invalid "a tag pattern accepts a text that isn't a tag"
-      tagRule := some (A, msg)
+      tagRule := some ⟨"", A, x.next, none, x.checks, [], msg⟩
     | .case b conds =>
       let es := condExprs conds
       let mut out : List CCond := []
@@ -1048,10 +1059,7 @@ def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List
         | .is x p =>
           let (ex, A) := compilePat env fuel p
           let ex ← ex
-          let whole := match p with
-            | .cap c _ _ => condsBound c es
-            | _ => none
-          out := out ++ [.is ⟨x, A, ex.next, minO (patFacts env p).bound whole, ex.checks, ex.caps, cd.msg⟩]
+          out := out ++ [.is ⟨x, A, ex.next, minO (patFacts env p).bound (wholeBound p es), ex.checks, ex.caps, cd.msg⟩]
       compiled := compiled ++ [(b, out)]
   -- Step 7: examples
   for e in r.examples do
@@ -1121,9 +1129,58 @@ def loadDefs (types : Types) (fuel : Nat) : Env → List CType → List String �
       | none => loadDefs types fuel env (acc ++ [⟨n, none, []⟩]) (n :: seenTypes) ds
     | .imp => loadDefs types fuel env acc seenTypes ds
 
+/-! ## Text literals -/
+
+/-- The text literals of an expression (`"…"` and the default of `x ?? "…"`). -/
+def Expr.texts : Expr → List String
+  | .str s => [s]
+  | .dflt _ (.str s) => [s]
+  | .call _ as => as.attach.flatMap fun ⟨a, _⟩ => a.texts
+  | .paren a | .neg a | .not a | .set a _ => a.texts
+  | .bin _ a b | .cmp _ a b | .and a b | .or a b => a.texts ++ b.texts
+  | .range a b c | .ite a b c => a.texts ++ b.texts ++ c.texts
+  | _ => []
+termination_by e => sizeOf e
+decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
+
+/-- The text literals of a pattern: those of its capture ranges' ends. -/
+def Pat.texts : Pat → List String
+  | .cap _ p r => p.texts ++ (match r with | some (lo, hi) => lo.texts ++ hi.texts | none => [])
+  | .group p | .opt p | .star p | .count p _ _ => p.texts
+  | .seq ps | .alt ps => ps.attach.flatMap fun ⟨p, _⟩ => p.texts
+  | _ => []
+termination_by p => sizeOf p
+decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
+
+def Cond.texts (cd : Cond) : List String :=
+  match cd.body with
+  | .is _ p => p.texts
+  | .expr e => e.texts
+
+/-- The text literals of a definition's expressions: function bodies, conditions, capture ranges. -/
+def Def.texts : Def → List String
+  | .fn _ _ body => body.texts
+  | .pat _ body conds => body.texts ++ conds.flatMap Cond.texts
+  | .type _ _ _ (some r) => r.clauses.flatMap fun
+    | .tag p _ => p.texts
+    | .case _ conds => conds.flatMap Cond.texts
+  | _ => []
+
+/--
+Every text literal of the file's expressions is within the string limit of
+core §7. The parser's `basicString` already rejects a longer string with the
+same code, so this check never fires and changes no verdict. It is here so
+that the proofs read the limit off `load`, which the kinds and the 64-bit
+intervals of `len` rest on, instead of off the parser.
+-/
+def checkTexts (ds : List Def) : Load Unit :=
+  let limit := ({} : Limits).maxStringLength
+  check ((ds.flatMap Def.texts).all (·.length ≤ limit)) .syntax s!"string longer than {limit} characters"
+
 /-- **Loading a rules file**: its compiled rules, or the first error (draft, "Which error is reported first"). -/
 def load (input : Text) : Load Rules := do
   let ds ← parseFile input
+  checkTexts ds
   let types : Types := ds.filterMap fun
     | .type n ps body _ => some (n, ps, body)
     | _ => none

@@ -21,19 +21,7 @@ open Haus
 
 /-! ## Text literals -/
 
-/-- The text literals of an expression (`"…"` and the default of `x ?? "…"`). -/
-def Expr.texts : Expr → List String
-  | .str s => [s]
-  | .dflt _ (.str s) => [s]
-  | .call _ as => as.attach.flatMap fun ⟨a, _⟩ => a.texts
-  | .paren a | .neg a | .not a | .set a _ => a.texts
-  | .bin _ a b | .cmp _ a b | .and a b | .or a b => a.texts ++ b.texts
-  | .range a b c | .ite a b c => a.texts ++ b.texts ++ c.texts
-  | _ => []
-termination_by e => sizeOf e
-decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
-
-/-- Every text literal is within the string limit of core §7 (the parser's `basicString` checks it). -/
+/-- Every text literal (`Expr.texts`) is within the string limit of core §7 (`load` checks it: `checkTexts`). -/
 def Expr.LitsOk (e : Expr) : Prop := ∀ s ∈ e.texts, s.length ≤ maxText
 
 theorem Expr.texts_call (f : String) (as : List Expr) : (Expr.call f as).texts = as.flatMap Expr.texts := by
@@ -394,15 +382,6 @@ theorem kindOf_hasKind (env : Env) (hnd : (env.map (·.1)).Nodup)
       · exact (bad_ok h).elim
 
 /-! ## Patterns: the capture ranges' ends -/
-
-/-- The text literals of a pattern: those of its capture ranges' ends. -/
-def Pat.texts : Pat → List String
-  | .cap _ p r => p.texts ++ (match r with | some (lo, hi) => lo.texts ++ hi.texts | none => [])
-  | .group p | .opt p | .star p | .count p _ _ => p.texts
-  | .seq ps | .alt ps => ps.attach.flatMap fun ⟨p, _⟩ => p.texts
-  | _ => []
-termination_by p => sizeOf p
-decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
 
 def Pat.LitsOk (p : Pat) : Prop := ∀ s ∈ p.texts, s.length ≤ maxText
 

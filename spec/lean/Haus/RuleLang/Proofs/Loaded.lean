@@ -22,6 +22,40 @@ def Def.LitsOk : Def → Prop
   | .type _ _ _ (some r) => ∀ c ∈ r.clauses, c.LitsOk
   | _ => True
 
+theorem Cond.litsOk_of {cd : Cond} (h : ∀ s ∈ cd.texts, s.length ≤ maxText) : cd.LitsOk := by
+  obtain ⟨b, m⟩ := cd
+  cases b <;> exact h
+
+theorem Def.litsOk_of {d : Def} (h : ∀ s ∈ d.texts, s.length ≤ maxText) : d.LitsOk := by
+  cases d with
+  | fn _ _ body => exact h
+  | pat _ body conds =>
+    refine ⟨fun s hs => h s (List.mem_append_left _ hs), fun cd hcd => Cond.litsOk_of fun s hs => ?_⟩
+    exact h s (List.mem_append_right _ (List.mem_flatMap.mpr ⟨cd, hcd, hs⟩))
+  | type _ _ _ r =>
+    cases r with
+    | none => trivial
+    | some r =>
+      intro c hc
+      have hc' : ∀ s, s ∈ (match c with | .tag p _ => p.texts | .case _ conds => conds.flatMap Cond.texts) →
+          s.length ≤ maxText := fun s hs => h s (List.mem_flatMap.mpr ⟨c, hc, hs⟩)
+      cases c with
+      | tag p _ => exact hc'
+      | case _ conds => exact fun cd hcd => Cond.litsOk_of fun s hs => hc' s (List.mem_flatMap.mpr ⟨cd, hcd, hs⟩)
+  | cls | imp => trivial
+
+/-- **The file's text literals are within the string limit**, read off `load`'s check (`checkTexts`). -/
+theorem checkTexts_ok {ds : List Def} {u : Unit} (h : checkTexts ds = .ok u) : ∀ d ∈ ds, d.LitsOk := by
+  unfold checkTexts check at h
+  dsimp only at h
+  split at h
+  · next hall =>
+    intro d hd
+    refine Def.litsOk_of fun s hs => ?_
+    have := List.all_eq_true.mp hall s (List.mem_flatMap.mpr ⟨d, hd, hs⟩)
+    simpa [maxText] using this
+  · cases h
+
 /-- Every function body's text literals are within the limit. -/
 def FnLits (env : Env) : Prop := ∀ f F, (f, Entry.fn F) ∈ env → F.body.LitsOk
 
@@ -30,17 +64,19 @@ theorem FnLits.fn? {env : Env} (h : FnLits env) : ∀ f F, env.fn? f = some F �
 
 /-! ## Compiled rules -/
 
-/-- A compiled `s is p`: the automaton of a core with no tag in a repetition, well-formed sets, distinct tags below `tags`, unambiguous. -/
+/--
+A compiled `s is p`: the automaton of a core with no tag in a repetition,
+well-formed sets, distinct tags below `tags`, unambiguous; every capture
+range it checks is on a tag whose body reads at most `maxDigits` characters.
+-/
 def IsC.Ok (c : IsC) : Prop :=
   ∃ e : Core, c.auto = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ e.tagList.Nodup ∧ (∀ k ∈ e.tagList, k < c.tags) ∧
-    c.auto.ambiguous = false
-
-/-- A compiled tag pattern. -/
-def TagOk (A : Auto) : Prop := ∃ e : Core, A = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ A.ambiguous = false
+    c.auto.ambiguous = false ∧
+    ∀ k lo hi, PostCheck.range k lo hi ∈ c.checks → ∃ a, TagSub k a e ∧ Within (some maxDigits) a
 
 /-- A compiled type's rule: its patterns well formed, its condition expressions kinded (given the text literals' limit `L`). -/
 structure CType.Ok (L : Prop) (fns : Fns) (T : CType) : Prop where
-  tag : ∀ A m, T.tagRule = some (A, m) → TagOk A
+  tag : ∀ c, T.tagRule = some c → c.Ok
   is : ∀ bc ∈ T.cases, ∀ c, CCond.is c ∈ bc.2 → c.Ok
   expr : L → ∀ bc ∈ T.cases, ∀ e m, CCond.expr e m ∈ bc.2 → ∃ Γ, HasKind fns Γ e .bool
 
@@ -85,16 +121,23 @@ theorem CType.Ok.append {L : Prop} {fns : Fns} {T : CType} (h : T.Ok L fns) (mor
 theorem loadType_ok {env : Env} {types : Types} {fuel : Nat} {name : String} {ps : List String} {body : Ty}
     {r : Rule} {T : CType} (henv : EnvOk env) (h : loadType env types fuel name ps body r = .ok T) :
     T.Ok (FnLits env ∧ ∀ c ∈ r.clauses, c.LitsOk) env.fns := by
-  obtain ⟨h3, h6t, h6c⟩ := loadType_steps henv.nodup h
-  refine ⟨fun A m hA => ?_, fun bc hbc c hc => ?_, fun hL bc hbc e m hm => ?_⟩
-  · obtain ⟨p, msg, hmem, rfl, hamb⟩ := h6t A m hA
-    have hx := ((expand_ok env fuel henv (h3 _ hmem)).2 0)
-    exact ⟨_, rfl, hx.stars, hx.sets, hamb⟩
+  obtain ⟨h3, h4, h6t, h6c⟩ := loadType_steps henv.nodup h
+  refine ⟨fun c hc => ?_, fun bc hbc c hc => ?_, fun hL bc hbc e m hm => ?_⟩
+  · obtain ⟨p, msg, hmem, hauto, htags, hamb, hchk⟩ := h6t c hc
+    have hwf : PatWF env false p := h3 _ hmem
+    have hx := (expand_ok env fuel henv hwf).2 0
+    refine ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb,
+      fun k lo hi hm => ?_⟩
+    rw [hchk] at hm
+    exact expand_ranges env fuel henv hwf (h4 _ hmem) 0 k lo hi hm
   · obtain ⟨conds, hmem, hcc⟩ := h6c bc hbc
-    obtain ⟨p, msg, hcd, hauto, htags, hamb⟩ := hcc _ hc
+    obtain ⟨p, msg, hcd, hauto, htags, hamb, hchk⟩ := hcc _ hc
     have hwf : PatWF env false p := h3 _ hmem _ hcd
     have hx := (expand_ok env fuel henv hwf).2 0
-    exact ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb⟩
+    refine ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb,
+      fun k lo hi hm => ?_⟩
+    rw [hchk] at hm
+    exact expand_ranges env fuel henv hwf (h4 _ hmem _ hcd) 0 k lo hi hm
   · obtain ⟨conds, hmem, hcc⟩ := h6c bc hbc
     obtain ⟨msg, hcd⟩ := hcc _ hm
     exact h3 _ hmem _ hcd ⟨hL.1.fn?, hL.2⟩
@@ -203,7 +246,8 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
       simp only [loadDefs] at h
       obtain ⟨_, hfr, h⟩ := bind_ok h
       obtain ⟨F, hF, h⟩ := bind_ok h
-      refine lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from trivial)) ⟨[_], rfl⟩ ?_ (fun T hT => .inl hT) h
+      refine lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from loadFn_inlinable hF)) ⟨[_], rfl⟩ ?_
+        (fun T hT => .inl hT) h
       intro hf hd f F' hm
       rcases List.mem_cons.mp hm with he | hm
       · cases he
@@ -241,7 +285,7 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
-          exact .inr ⟨env, ⟨[], rfl⟩, henv, ⟨fun _ _ h => (by cases h), fun _ h => (by cases h),
+          exact .inr ⟨env, ⟨[], rfl⟩, henv, ⟨fun _ h => (by cases h), fun _ h => (by cases h),
             fun _ _ h => (by cases h)⟩⟩
     | imp =>
       simp only [loadDefs] at h

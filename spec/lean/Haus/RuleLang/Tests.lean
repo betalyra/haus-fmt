@@ -428,4 +428,35 @@ def argOf (k : Nat) : String :=
 #guard isOk (unused ++ "\nfn g(x) = f(x) and f(x)") s!"g({argOf 2044})" == "ok"
 #guard isOk (unused ++ "\nfn g(x) = f(x) and f(x)") s!"g({argOf 2045})" == "rule-too-large"
 
+/-! ## The Rules chapter (rules.md), after phase 3 -/
+
+-- `pname` excludes `import` (§3.3): a named pattern ends where an import follows.
+#guard loads "pattern p = \"a\"\nimport std/time (Date)\n" == "ok"
+#guard loads "pattern p = \"a\" | \"b\" import std/time (Date)\n" == "ok"
+#guard loads "pattern p = \"a\" where len(x) > 0\nimport std/time (Date)\n" == "rule-invalid"
+
+/-- A type named `name`, an open variant, with the tag clause `where tag is PAT otherwise "no code"`. -/
+def tagged (defs pat : String) (name : String := "EUR") : String :=
+  defs ++ s!"\ntype {name} = < >\n  by \"test\"\n  where tag is {pat} otherwise \"no code\"\n  ok EUR\n  bad Eur\n"
+
+/-- The tag clause checks the type's own name (`checkCase R type []`). -/
+def tagVerdict (src type : String) : String :=
+  match load src.toList with
+  | .ok R => (checkCase R type []).getD "ok"
+  | .error e => s!"load {e.code.name}: {e.reason}"
+
+-- A tag clause checks as an `is` does (§4.3): named patterns' conditions, with their messages ...
+def codes : String := "pattern code = {c: upper*3} where c != \"XXX\" otherwise \"not XXX\""
+#guard tagVerdict (tagged codes "code" "EUR") "EUR" == "ok"
+#guard tagVerdict (tagged codes "code" "XXX") "XXX" == "not XXX"
+#guard tagVerdict (tagged codes "code" "Eu") "Eu" == "no code"
+-- ... and capture ranges, with the clause's message.
+#guard tagVerdict (tagged "" "\"X\" {d: digit*2 in 10..20}" "X15") "X15" == "ok"
+#guard tagVerdict (tagged "" "\"X\" {d: digit*2 in 10..20}" "X99") "X99" == "no code"
+-- Its named patterns' conditions count toward the condition nodes (§7.4): 2 + 2 · 1100 + 2 = 2204 each.
+def bigCond : String :=
+  "pattern big = {c: upper} where len(c)" ++ String.join (List.replicate 1100 " + -1") ++ " > 0"
+#guard loads (tagged bigCond "big upper") == "ok"
+#guard loads (tagged bigCond "big big") == "rule-too-large"
+
 end Haus.RuleLang.Tests

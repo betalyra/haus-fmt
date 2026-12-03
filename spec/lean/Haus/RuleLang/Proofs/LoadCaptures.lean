@@ -362,15 +362,6 @@ theorem fold_checksFit (env : Env) (fuel : Nat) (fns : Fns) {ps : List Pat} :
     exact fold_checksFit env fuel fns l _ (fun q' hq' => h q' (List.mem_cons_of_mem _ hq'))
       (ha.append (h q List.mem_cons_self _))
 
-theorem forM_ok {α : Type} (f : α → Load Unit) : ∀ (l : List α), l.forM f = .ok () → ∀ x ∈ l, f x = .ok ()
-  | [], _, _, hx => by cases hx
-  | a :: l, h, x, hx => by
-    simp only [List.forM_eq_forM, List.forM_cons] at h
-    obtain ⟨u, h1, h2⟩ := bind_ok h
-    rcases List.mem_cons.mp hx with rfl | hx
-    · cases u; exact h1
-    · exact forM_ok f l h2 x hx
-
 /-! ## Integer captures and their ranges -/
 
 /--
