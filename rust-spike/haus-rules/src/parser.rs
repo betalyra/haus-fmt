@@ -62,7 +62,7 @@ struct Parser {
     depth: u32,
     /// The deepest nesting in the current definition.
     max_depth: u32,
-    /// The current definition's references to named patterns and functions, with their depth.
+    /// The current definition's references to named patterns and classes, with their depth.
     refs: Vec<(String, u32)>,
 }
 
@@ -216,14 +216,7 @@ impl Parser {
             let params = self.list(")", Self::name)?;
             self.sym("=")?;
             let body = self.expr()?;
-            Ok(Item::Fn(FnDef {
-                name,
-                params,
-                body,
-                line,
-                depth: self.max_depth,
-                refs: std::mem::take(&mut self.refs),
-            }))
+            Ok(Item::Fn(FnDef { name, params, body, line, depth: self.max_depth }))
         } else if self.eat_word("pattern") {
             let name = self.name()?;
             self.sym("=")?;
@@ -729,7 +722,7 @@ impl Parser {
                         None
                     };
                     p.sym("}")?;
-                    Ok(Pat::Cap(Box::new(Capture { name, body, range })))
+                    Ok(Pat::Cap(Box::new(Capture { name, body, range, level: p.depth })))
                 })
             }
             _ => self.fail("a pattern"),
@@ -870,7 +863,6 @@ impl Parser {
             Tok::Low(_) => {
                 let n = self.name()?;
                 if self.eat_sym("(") {
-                    self.refs.push((n.clone(), self.depth));
                     let args = self.nested(|p| p.list(")", Self::expr))?;
                     Ok(Expr::Call(n, args))
                 } else if self.eat_sym("??") {
