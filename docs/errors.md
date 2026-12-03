@@ -30,7 +30,7 @@ Bindings also give each error as JSON, so tools and agents can act on it:
 
 **Streams:** [not-one-value](#not-one-value), [stream-truncated](#stream-truncated)
 
-**Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread)
+**Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread), [rule-outside-package](#rule-outside-package), [rule-invalid](#rule-invalid), [rule-too-large](#rule-too-large), [rule-example](#rule-example)
 
 **Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [undeclared-package](#undeclared-package), [package-manifest](#package-manifest), [missing-rule](#missing-rule), [package-version](#package-version), [package-path](#package-path), [package-name](#package-name), [package-crate](#package-crate), [package-install-script](#package-install-script), [package-files](#package-files), [rule-vectors](#rule-vectors), [package-wrapper](#package-wrapper), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
 
@@ -810,6 +810,46 @@ type A = { @deprecated ...B }
 
 **Fix:** Put the attribute on the fields or tags in the spread type.
 
+## rule-outside-package
+
+*Schema files.* A rule, or a `class`, `pattern` or `fn` definition of the rule language, in a schema file that is neither a package's `schema.haus` nor a standard module, such as an application's (rules.md §2.1). Rules about values are written only where types are defined for everyone (§13.1).
+
+**Reported at:** The rule's `by`, or the definition's first word. *(Informative, §8.)*
+
+For example: an application's schema file with `type Code = closed < Code String > by "x" where Code(s): s is upper*3 ok Code("ABC") bad Code("x")`.
+
+**Fix:** Put the type with its rule in a package (a directory with `package.haus` and `schema.haus`) and import it, or check the values in your application.
+
+## rule-invalid
+
+*Schema files.* A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls. Reported in the order of rules.md §8.1.
+
+**Reported at:** What it is about: the definition, the clause, the condition or the pattern. *(Informative, §8.)*
+
+For example: `where T(s): s is {x: "a"}?, x == "a"`: the capture x may be absent, so write `(x ?? "") == "a"`.
+
+**Fix:** Change the rule as the message says; for an ambiguous pattern, restructure it so that the text the message gives has one reading.
+
+## rule-too-large
+
+*Schema files.* A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, patterns or expressions nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind; also text nested too deep to read (at least 2000 levels).
+
+**Reported at:** What it is about: the definition, the clause, the condition or the pattern. *(Informative, §8.)*
+
+For example: `where T(s): s is "a"*256`: a count over 255.
+
+**Fix:** Split the pattern or the conditions, or name inner parts with definitions of their own; the message names the limit.
+
+## rule-example
+
+*Schema files.* An example of a rule that doesn't hold, found by a tool that runs examples (`haus package check`, `haus check`, editors, the conformance suite; rules.md §10): an `ok` value that doesn't decode as the type, or a `bad` value that doesn't fail with `rule-rejected` at `$` for the type's own rule. A binding's runtime compile doesn't run examples.
+
+**Reported at:** The example. *(Informative, §8.)*
+
+For example: `bad Date("2024-02-29")`, a date the rule accepts.
+
+**Fix:** Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects.
+
 ## unknown-module
 
 *Imports.* An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that breaks npm's rules (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf).
@@ -1202,7 +1242,7 @@ type Root = { key: Secret String }
 
 ## rule-rejected
 
-*Decoding and encoding.* A value its type's schema accepts and a package's rule rejects (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`) and the rule (`rule`); its message is the rule's reason. A rule rejects the same value whatever codecs the application sets.
+*Decoding and encoding.* A value its type's shape accepts and the type's rule rejects: a rule written in the rule language (rules.md §9), or a package's rule (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`); its message is the failing condition's message (rules.md §9.3), or a package rule's reason. A package's rule's error also names the rule (`rule`); a rule of the rule language has no name. A rule rejects the same value whatever codecs the application sets.
 
 **Reported at:** The place of the type whose rule rejects: `$[1]`, the currency, for `Money(1, US)`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type or rule.
 
