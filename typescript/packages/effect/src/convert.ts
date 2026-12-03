@@ -72,31 +72,32 @@ export const NUMBER = "hausNumber"
 export type NumberType = "Int" | FloatType
 
 /**
- * Annotation on a named type's schema: its package's rule (packages.md §6),
- * a `RuleCheck`. It runs on the haus value at the type's place, after the
+ * Annotation on a named type's schema: its rule (spec/rules.md, or a
+ * package's rule implemented by the program until the switch-over), a
+ * `RuleCheck`. It runs on the haus value at the type's place, after the
  * value inside is converted (so errors inside come first) and before Effect
  * decodes it, so before any codec; and on the value encoded.
  */
 export const RULE = "hausRule"
 
 /**
- * A package's rule as `@haus-fmt/haus` runs it: a check of the haus value at
- * the type's place, which it decodes as `@haus-fmt/haus` does without codecs
- * and hands to the rule. Gives why the rule rejects it, or undefined (also
- * for a value not of the type's schema, which Effect reports).
+ * A type's rule as `@haus-fmt/haus` runs it: a check of the haus value at the
+ * type's place, which it decodes as `@haus-fmt/haus` does without codecs and
+ * hands to the rule. Gives why the rule rejects it, or undefined (also for a
+ * value not of the type's schema, which Effect reports).
  */
 export interface RuleCheck {
   /** The id of the type whose rule it is. */
   readonly type: string
-  /** The rule's name. */
-  readonly rule: string
+  /** A package rule's name (packages draft 0.2); none for a rule of the rule language. */
+  readonly rule: string | undefined
   readonly check: (value: Value, limits?: h.Limits) => string | undefined
 }
 
-/** Which package's rule rejected a value: the type's id and the rule's name. */
+/** Which type's rule rejected a value: the type's id, and a package rule's name. */
 export interface RuleOf {
   readonly type: string
-  readonly rule: string
+  readonly rule: string | undefined
 }
 
 /**

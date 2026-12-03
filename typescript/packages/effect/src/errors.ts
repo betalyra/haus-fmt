@@ -116,20 +116,22 @@ export class HausLimitsError extends Schema.TaggedError<HausLimitsError, { reado
 }
 
 /**
- * `rule-rejected` (packages.md §6): a value its type's schema accepts and a
- * package's rule rejects. `type` is the id of the type whose rule it is
- * (`@haus-fmt/money@1#Currency`), `rule` the rule's name (`iso`), `place`
- * where it is in the haus value (`$.total[1]`) and `path` in the decoded
- * value; the message is the rule's reason. Programs tell rejections apart
- * by `type` and `rule`. Inside a `Secret` a rule's rejection is a
- * HausSchemaError `invalid-secret` instead; when encoding, `cannot-encode`.
+ * `rule-rejected` (spec/rules.md §9.5): a value its type's shape accepts and
+ * the type's rule rejects. `type` is the id of the type whose rule it is
+ * (`@haus-fmt/geo@1#LatLng`), `place` where it is in the haus value
+ * (`$.total[1]`) and `path` in the decoded value; the message is the rule's.
+ * A rule of the rule language has no name; a package's rule implemented by
+ * the program (packages draft 0.2, until the switch-over) has it as `rule`
+ * (`iso`). Programs tell rejections apart by `type`. Inside a `Secret` a
+ * rule's rejection is a HausSchemaError `invalid-secret` instead; when
+ * encoding, `cannot-encode`.
  */
 export class HausRuleRejected extends Schema.TaggedError<HausRuleRejected, { readonly brand: unique symbol }>()("HausRuleRejected", {
   message: Schema.String,
   /** The id of the type whose rule it is. */
   type: Schema.String,
-  /** The rule's name. */
-  rule: Schema.String,
+  /** A package rule's name (packages draft 0.2); none for a rule of the rule language. */
+  rule: Schema.optionalKey(Schema.String),
   /** Where in the decoded value: field names and array indexes. */
   path: Schema.Array(Schema.Union([Schema.String, Schema.Int])),
   /** Where in the haus value, as spec §17 writes it: `$.total[1]`. */
@@ -143,14 +145,14 @@ export class HausRuleRejected extends Schema.TaggedError<HausRuleRejected, { rea
     return errorDocs(this.code)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path, type, rule, hint, docs }`, and the `index` of a stream element. */
+  /** The JSON form of spec §17: `{ code, message, path, type, rule?, hint, docs }`, and the `index` of a stream element. */
   override toJSON(): ErrorJson & { readonly index?: number } {
     return {
       code: this.code,
       message: this.message,
       path: this.place,
       type: this.type,
-      rule: this.rule,
+      ...(this.rule !== undefined ? { rule: this.rule } : {}),
       hint: this.hint,
       docs: this.docs,
       ...(this.index !== undefined ? { index: this.index } : {}),
@@ -315,12 +317,12 @@ export const atIndex = <X extends ValueError>(e: X, index: number): X =>
 /** A rule's or a codec's rejection at another place (and the index of a stream element). */
 const rejectionAt = (e: HausRuleRejected | HausCodecRejected, place: string, index = e.index): HausRuleRejected | HausCodecRejected => {
   const at = { message: e.message, type: e.type, path: e.path, place, ...(index !== undefined ? { index } : {}), hint: e.hint }
-  return e instanceof HausRuleRejected ? new HausRuleRejected({ ...at, rule: e.rule, code: e.code }) : new HausCodecRejected({ ...at, cause: e.cause, code: e.code })
+  return e instanceof HausRuleRejected ? new HausRuleRejected({ ...at, ...(e.rule !== undefined ? { rule: e.rule } : {}), code: e.code }) : new HausCodecRejected({ ...at, cause: e.cause, code: e.code })
 }
 
-/** A package's rule's rejection (packages.md §6) at `path` in the decoded value, decoding `input`. */
-export const ruleRejected = (message: string, type: string, rule: string, path: ReadonlyArray<Key>, input: Value | undefined): HausRuleRejected =>
-  new HausRuleRejected({ message, type, rule, path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "rule-rejected")), code: "rule-rejected", hint: errorHint("rule-rejected") })
+/** A rule's rejection (spec/rules.md §9.5) at `path` in the decoded value, decoding `input`. */
+export const ruleRejected = (message: string, type: string, rule: string | undefined, path: ReadonlyArray<Key>, input: Value | undefined): HausRuleRejected =>
+  new HausRuleRejected({ message, type, ...(rule !== undefined ? { rule } : {}), path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "rule-rejected")), code: "rule-rejected", hint: errorHint("rule-rejected") })
 
 /** A place as spec §17 writes it (`formatPath`) read back as a path; undefined for anything else. */
 const parsePlace = (place: string): Path | undefined => {

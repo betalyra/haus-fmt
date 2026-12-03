@@ -172,9 +172,11 @@ export interface CompiledSchema extends CompiledSchemaFile {
 }
 
 /**
- * The packages' rules of a compiled schema, by type id, as `@haus-fmt/haus`
- * runs them: on its decoding of the haus value, without codecs (packages.md
- * §6), so a rule sees the same value in both libraries. Built when first run.
+ * The rules of a compiled schema, by type id, as `@haus-fmt/haus` runs them
+ * (the rules of its schema files, in the rule language, and the package rules
+ * the program implements): on its decoding of the haus value, without codecs
+ * (spec/rules.md §2.3), so a rule sees the same value in both libraries.
+ * Built when first run.
  */
 const ruleChecks = (schema: CompiledCore): ReadonlyMap<string, RuleCheck> =>
   new Map([...schema.rules].flatMap(([id, rule]) => {
