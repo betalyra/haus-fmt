@@ -1037,7 +1037,7 @@ type LatLng = closed < LatLng Float64 Float64 >
   bad LatLng(91, 0)
 ```
 
-Such a file may also define, at its top level and before their use, character classes (`class hex = digit | "a".."f"`), named patterns (`pattern date = …`, with conditions of their own) and functions (`fn leap(y) = …`) for its rules; they are local to the file and can't be imported. A rule, or a `class`, `pattern` or `fn` definition, in any other schema file is `rule-outside-package`. The rule language's words (`by`, `where`, `in`, …, [`rules.md`](rules.md) §3.1) can't be type parameters. When a schema is loaded, its rules are checked as [`rules.md`](rules.md) §8 says (`rule-invalid`, `rule-too-large`).
+Such a file may also define, at its top level and before their use, character sets (`chars hex = digit | "a".."f"`), named patterns (`pattern date = …`, with conditions of their own) and functions (`fn leap(y) = …`) for its rules; they are local to the file and can't be imported. A rule, or a `chars`, `pattern` or `fn` definition, in any other schema file is `rule-outside-package`. The rule language's words (`by`, `where`, `in`, …, [`rules.md`](rules.md) §3.1) can't be type parameters. When a schema is loaded, its rules are checked as [`rules.md`](rules.md) §8 says (`rule-invalid`, `rule-too-large`).
 
 <!-- rule: schema.warnings.places -->
 A warning about a schema file is at what it is about (§8): an unknown attribute at its `@`, a use of a deprecated type at the type's name (after `...` for a spread), a case without a schema-based JSON form (`no-json-form`, §16.3) at its tag. A case copied by a spread is warned about once, where it is defined.

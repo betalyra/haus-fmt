@@ -1,11 +1,11 @@
 /**
  * Random rules files for the differential rule fuzz (draft v3, "Differential
  * rule fuzz: batch format"): `closed < T String >` types with clauses of
- * patterns, conditions, functions, named patterns and classes, aimed at the
+ * patterns, conditions, functions, named patterns and character sets, aimed at the
  * corners of the language, with test strings for each type.
  *
  * A file in the reference's scope (about half) also comes with its meaning as
- * data (`RefFile`) for the partial reference in rule-ref.ts: classes,
+ * data (`RefFile`) for the partial reference in rule-ref.ts: character sets,
  * named patterns without captures or conditions, and one clause per type of
  * one `is` and simple conditions on its captures.
  */
@@ -36,7 +36,7 @@ export type G =
   | { readonly k: "rep"; readonly p: G; readonly min: number; readonly max: number | null }
   | { readonly k: "cap"; readonly name: string; readonly p: G; readonly range?: readonly [string, string] }
 
-/** A pattern resolved for the reference: classes as code point ranges, named patterns inlined. */
+/** A pattern resolved for the reference: character sets as code point ranges, named patterns inlined. */
 export type RP =
   | { readonly k: "chars"; readonly ranges: readonly (readonly [number, number])[] }
   | { readonly k: "lit"; readonly s: string }
@@ -62,7 +62,7 @@ export interface GenFile { readonly text: string; readonly cases: readonly { rea
 const BUILTIN: Readonly<Record<string, readonly (readonly [number, number])[]>> = {
   digit: [[48, 57]], upper: [[65, 90]], lower: [[97, 122]], alpha: [[65, 90], [97, 122]], alnum: [[48, 57], [65, 90], [97, 122]],
 }
-const WORDS = ["type", "fn", "pattern", "class", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag", "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len"]
+const WORDS = ["type", "fn", "pattern", "chars", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag", "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len"]
 const LITS = ["a", "b", "c", "ab", "ba", "aa", "0", "1", "9", "", "-", "é", "A"]
 const RANGES: readonly (readonly [string, string])[] = [["a", "c"], ["0", "5"], ["A", "C"], ["b", "b"], ["1", "9"], ["à", "ê"]]
 const ALPHABET = ["a", "b", "c", "d", "0", "1", "5", "9", "A", "B", "-", "é", " ", "x"]
@@ -113,7 +113,7 @@ const suffix = (st: State, text: string, msg: string | undefined): string =>
 /** As `suffix`, with a message of its own or none. */
 const withMessage = (st: State, text: string): string => suffix(st, text, maybeMessage(st))
 
-/** Characters of a range of one kind, or a class. */
+/** Characters of a range of one kind, or a character set. */
 function leaf(st: State, inRep: boolean): G {
   const { r } = st
   const x = r.int(10)
@@ -380,7 +380,7 @@ function genClass(st: State): void {
     }
   }
   st.classes.set(name, ranges)
-  st.lines.push(`class ${name} = ${items.join(" | ")}`)
+  st.lines.push(`chars ${name} = ${items.join(" | ")}`)
 }
 
 function genFn(st: State): void {
@@ -465,7 +465,7 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
     const before = r.chance(0.3)
     if (before) conds.push(withMessage(st, boolExpr(st, { ...NO_VARS, arg: "s" }, 1)))
     if (r.chance(0.04)) conds.push(withMessage(st, boolExpr(st, varsOf([{ name: "x0", int: true }], new Set(["x0"])), 1))) // a capture used before it is bound
-    // A bare word of the language or class name in an expression (schema-syntax), an empty set (schema-syntax), `len()` (rule-invalid).
+    // A bare word of the language or built-in character set in an expression (schema-syntax), an empty set (schema-syntax), `len()` (rule-invalid).
     if (r.chance(0.03)) conds.push(withMessage(st, r.pick(["len > 1", "has", "len,(s) mod 5 == 1", "digit == 3", "alnum != 0", "len(s) in {}", "len() > 1", "not tag"])))
     for (let n = 1 + (r.chance(0.2) ? 1 : 0); n > 0; n--) {
       const mine: Cap[] = []
@@ -565,11 +565,11 @@ function edge(st: State): void {
     // A rule on `closed < >`: rule-invalid.
     case 13: return void st.lines.push(`type ${name}C = closed < >\n  by "generated"\n  where ${r.chance(0.5) ? `${name}C(s): s is "a"` : "tag is upper*3"}\n  ok ${name}C("a")\n  bad ${name}C("b")`)
     // A name defined twice: rule-invalid.
-    case 14: return void st.lines.push(r.pick([`pattern ${name} = "a"\n\npattern ${name} = "b"`, `class ${name} = "a"\n\npattern ${name} = "b"`, `${type(`${name}T`, '"x"')}\n\n${type(`${name}T`, '"y"')}`]))
-    // A class item longer than one character: rule-invalid.
-    case 15: return void st.lines.push(`class ${name} = "ab" | digit`)
-    // A pattern or class name as a capture's or a parameter's name: schema-syntax.
-    case 16: return void st.lines.push(r.pick([`pattern ${name} = "a"\n\npattern ${name}q = {${name}: "x"}`, `class ${name} = "a"\n\nfn ${name}f(${name}) = ${name} + 1`]))
+    case 14: return void st.lines.push(r.pick([`pattern ${name} = "a"\n\npattern ${name} = "b"`, `chars ${name} = "a"\n\npattern ${name} = "b"`, `${type(`${name}T`, '"x"')}\n\n${type(`${name}T`, '"y"')}`]))
+    // A `chars` item longer than one character: rule-invalid.
+    case 15: return void st.lines.push(`chars ${name} = "ab" | digit`)
+    // A pattern or character set name as a capture's or a parameter's name: schema-syntax.
+    case 16: return void st.lines.push(r.pick([`pattern ${name} = "a"\n\npattern ${name}q = {${name}: "x"}`, `chars ${name} = "a"\n\nfn ${name}f(${name}) = ${name} + 1`]))
     // A named pattern with conditions beside an empty branch: the reading decides whether they run, so ambiguous.
     case 17: return void st.lines.push(`pattern ${name} = "" where 1 == 1\n\n${type(`${name}A`, `(${name} | "")`)}`)
     // A chain of references, each a level of nesting (128 at most).
@@ -602,11 +602,11 @@ function edge(st: State): void {
   }
 }
 
-/** A name that a definition can't have: a word of the language, a class name, `_`. */
+/** A name that a definition can't have: a word of the language, a built-in character set, `_`. */
 function badName(st: State): void {
   const { r } = st
   const w = r.pick([...WORDS, "_", "digit", "alnum"])
-  st.lines.push(r.pick([`pattern ${w} = "a"`, `class ${w} = "a"`, `fn ${w}() = 1`, `pattern q${st.names++} = {${w}: "a"}`]))
+  st.lines.push(r.pick([`pattern ${w} = "a"`, `chars ${w} = "a"`, `fn ${w}() = 1`, `pattern q${st.names++} = {${w}: "a"}`]))
 }
 
 /** One random file: definitions in order, its test cases, and, in the reference's scope, its meaning. */

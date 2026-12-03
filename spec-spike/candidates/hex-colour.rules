@@ -1,7 +1,7 @@
 // A CSS hex colour: "#" and 3, 4, 6 or 8 hex digits, either case
 // (CSS Color 4 section 5.2 takes both; #ABC and #abc are two spellings).
 
-class hex = digit | "a".."f" | "A".."F"
+chars hex = digit | "a".."f" | "A".."F"
 
 type HexColour = closed < HexColour String >
   by "CSS Color Module Level 4, section 5.2 (the hex-color notation)"

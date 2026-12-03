@@ -14,7 +14,7 @@ pattern script   = alpha*4
 pattern region   = alpha*2 | digit*3
 pattern variant  = alphanum*5..8 | digit alphanum*3
 // A singleton is any one alphanumeric character but x.
-class singleton = digit | "a".."w" | "y".."z" | "A".."W" | "Y".."Z"
+chars singleton = digit | "a".."w" | "y".."z" | "A".."W" | "Y".."Z"
 pattern extension = singleton ("-" alphanum*2..8)*1..
 pattern privateuse = ("x" | "X") ("-" alphanum*1..8)*1..
 pattern langtag  = language ("-" script)? ("-" region)? ("-" variant)* ("-" extension)* ("-" privateuse)?

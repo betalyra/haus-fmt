@@ -99,18 +99,21 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(`fn f(x) = f(x)`, "rule-invalid", "function f is not defined before its use")
     rejects(`fn f(x) = y`, "rule-invalid", "y is not defined here")
     rejects(T("len(t) > 1"), "rule-invalid", "t is not defined here")
-    rejects(`class c = h\nclass h = "x"`, "rule-invalid", "class h is not defined before its use")
+    rejects(`chars c = h\nchars h = "x"`, "rule-invalid", "no character set h defined before its use")
   })
   it("reserved words, _, one namespace, unused functions", () => {
     rejects(`pattern tag = "x"`, "schema-syntax", "a word of the rule language")
     rejects(`fn f(len) = 1`, "schema-syntax", "a word of the rule language")
-    rejects(`class class = "x"`, "schema-syntax", "a word of the rule language")
+    rejects(`chars chars = "x"`, "schema-syntax", "a word of the rule language")
     rejects(`pattern _ = "x"`, "schema-syntax", "or _ can't be a name")
     rejects(T("s is {mod: digit}"), "schema-syntax", "a word of the rule language")
-    rejects(`pattern digit = "x"`, "schema-syntax", "a class name")
-    rejects(`pattern q = {alnum: "a"}`, "schema-syntax", "a class name")
+    rejects(`pattern digit = "x"`, "schema-syntax", "a built-in character set")
+    rejects(`pattern q = {alnum: "a"}`, "schema-syntax", "a built-in character set")
     rejects(`fn tag() = 1`, "schema-syntax", "a word of the rule language")
-    rejects(`class p = "x"\npattern p = "y"`, "rule-invalid", "defined twice")
+    // `chars` is a word, `class` an ordinary name.
+    rejects(`pattern q = {chars: "a"}`, "schema-syntax", "a word of the rule language")
+    accepts(T('s is {class: digit}, len(class) == 1', "1", "a"))
+    rejects(`chars p = "x"\npattern p = "y"`, "rule-invalid", "defined twice")
     rejects(`fn f(x) = x + 1`, "rule-invalid", "no rule calls the function f")
     rejects(`fn f(x) = x + 1\nfn g(x) = f(x)`, "rule-invalid", "no rule calls the function f, g")
   })
@@ -139,11 +142,11 @@ describe("rule spike: load checks (draft v3)", () => {
     for (const bad of ['T3("bad")', 'Other(Some("x"), [1, 2])', "Other(None, [])"]) expect(compileRules(other(bad)).ok).toBe(true)
     rejects(other("Other(Some(1), [])"), "rule-invalid", "doesn't have the type's shape")
     rejects(other('Other(None, ["x"])'), "rule-invalid", "doesn't have the type's shape")
-    // Words of the language stand only as themselves: `len` and `has` only as calls, class names never in expressions.
+    // Words of the language stand only as themselves: `len` and `has` only as calls, built-in character sets never in expressions.
     rejects(T('4 div 5 != len,(s) mod 5 otherwise "m2"'), "schema-syntax", "a word of the rule language")
     rejects(T("len > 1"), "schema-syntax", "a word of the rule language")
     rejects(T("s is {x: digit}?, has"), "schema-syntax", "a word of the rule language")
-    rejects(T("digit == 3"), "schema-syntax", "a class name")
+    rejects(T("digit == 3"), "schema-syntax", "a built-in character set")
     rejects(T("len() > 1"), "rule-invalid", "len takes 1 arguments")
     // A set has at least one literal; an example's payload may end in a comma.
     rejects(T('s is {x: "a"}, x in {}'), "schema-syntax", "")
@@ -152,8 +155,8 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(`pattern p = "a"*01`, "schema-syntax", "leading zero")
     rejects(T("s is {n: digit in 01..5}"), "schema-syntax", "leading zero")
     accepts(T("s is {n: digit*1..2 in 0..1_0}, n > 0", "10", "0"))
-    // Class references are not a nesting level.
-    accepts(`class c0 = "x"\n${Array.from({ length: 140 }, (_, i) => `class c${i + 1} = c${i}`).join("\n")}\npattern p = ${"(".repeat(127)}c140${")".repeat(127)}`)
+    // Character set references are not a nesting level.
+    accepts(`chars c0 = "x"\n${Array.from({ length: 140 }, (_, i) => `chars c${i + 1} = c${i}`).join("\n")}\npattern p = ${"(".repeat(127)}c140${")".repeat(127)}`)
     // Example values follow the haus grammar strictly.
     for (const bad of ["007", "1_"]) rejects(`type B = closed < B Int32 > by "t" where B(x): x > 1 ok B(2) bad B(${bad})`, "schema-syntax", "not one haus value")
     // A rule stands only on a variant written directly as the type.
@@ -197,7 +200,7 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(T("s is {a: digit*} digit*"), "rule-invalid", 'ambiguous: "0"')
     rejects(`pattern p = {a: "x"} | "x"`, "rule-invalid", 'ambiguous: "x"')
     rejects(`pattern p = ("a" | "ab") ("c" | "bc")`, "rule-invalid", 'ambiguous: "abc"')
-    rejects(`class hex = digit | "a".."f"\npattern p = hex | digit`, "rule-invalid", 'ambiguous: "0"')
+    rejects(`chars hex = digit | "a".."f"\npattern p = hex | digit`, "rule-invalid", 'ambiguous: "0"')
     for (const p of ['({x: ""} | "")', '({a: ""} | {b: ""}) "x"', '"x" ({a: ""} | {b: ""})', "{c: alpha*}?"]) rejects(`pattern p = ${p}`, "rule-invalid", "ambiguous")
     for (const p of ['("" | "")', '"a" ("" | "")', '("a"*)*']) accepts(`pattern p = ${p}`)
   })
@@ -286,12 +289,12 @@ describe("rule spike: the Lean clean room's decisions (phase 1)", () => {
     accepts(deep)
     rejects(`${deep}\n${T("s is e")}`, "rule-too-large", "nesting")
   })
-  it("names: defined twice, class items, capture and parameter names, closed < > with a rule", () => {
+  it("names: defined twice, chars items, capture and parameter names, closed < > with a rule", () => {
     rejects(`pattern p = "a"\npattern p = "b"`, "rule-invalid", "defined twice")
     rejects(`type T = closed < T String >\ntype T = closed < T String >`, "rule-invalid", "defined twice")
-    rejects(`class c = "ab"`, "rule-invalid", "one character")
+    rejects(`chars c = "ab"`, "rule-invalid", "one character")
     rejects(`pattern p = "a"\npattern q = {p: "x"}`, "schema-syntax", "can't name a capture or a parameter")
-    rejects(`class c = "a"\nfn f(c) = c + 1`, "schema-syntax", "can't name a capture or a parameter")
+    rejects(`chars c = "a"\nfn f(c) = c + 1`, "schema-syntax", "can't name a capture or a parameter")
     rejects(`type C = closed < > by "t" where tag is upper*3 ok EUR bad Eur`, "rule-invalid", "stands only on < >")
     rejects(`type C = closed < > by "t" where C(s): s is "x" ok C bad D`, "rule-invalid", "has no case C")
   })

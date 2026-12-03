@@ -4,12 +4,12 @@ use crate::ast::*;
 use crate::lexer::{Tok, Token, lex};
 use crate::{Code, Error};
 
-/// The words of the language and the class names: never a name (draft, "Patterns").
+/// The words of the language and the built-in character sets: never a name (draft, "Patterns").
 pub const RESERVED: [&str; 27] = [
     "type",
     "fn",
     "pattern",
-    "class",
+    "chars",
     "where",
     "is",
     "otherwise",
@@ -36,7 +36,7 @@ pub const RESERVED: [&str; 27] = [
 ];
 
 /// Words that end a condition list: the start of the next clause, example or definition.
-const STOPS: [&str; 7] = ["where", "ok", "bad", "type", "fn", "pattern", "class"];
+const STOPS: [&str; 7] = ["where", "ok", "bad", "type", "fn", "pattern", "chars"];
 
 /// Nesting of patterns and expressions: groups, captures, parentheses, call
 /// arguments, `not`, unary `-` and `if` each count one level. Over 128 is an
@@ -62,7 +62,7 @@ struct Parser {
     depth: u32,
     /// The deepest nesting in the current definition.
     max_depth: u32,
-    /// The current definition's references to named patterns and classes, with their depth.
+    /// The current definition's references to named patterns and character sets, with their depth.
     refs: Vec<(String, u32)>,
 }
 
@@ -230,7 +230,7 @@ impl Parser {
                 depth: self.max_depth,
                 refs: std::mem::take(&mut self.refs),
             }))
-        } else if self.eat_word("class") {
+        } else if self.eat_word("chars") {
             let name = self.name()?;
             self.sym("=")?;
             let mut items = vec![self.class_item()?];
@@ -241,7 +241,7 @@ impl Parser {
         } else if self.eat_word("type") {
             self.typedef(line).map(Item::Type)
         } else {
-            self.fail("`fn`, `pattern`, `class` or `type`")
+            self.fail("`fn`, `pattern`, `chars` or `type`")
         }
     }
 
@@ -255,7 +255,7 @@ impl Parser {
                 self.bump();
                 Ok(ClassItem::Class(w))
             }
-            _ => self.fail("a character, a range or a class"),
+            _ => self.fail("a character, a range or a character set"),
         }
     }
 
@@ -354,7 +354,7 @@ impl Parser {
             Tok::Up(_) | Tok::Sym("(") | Tok::Sym("{") | Tok::Sym("<") => true,
             Tok::Low(w) => {
                 w == "closed"
-                    || !["type", "import", "by", "where", "ok", "bad", "fn", "pattern", "class"].contains(&w.as_str())
+                    || !["type", "import", "by", "where", "ok", "bad", "fn", "pattern", "chars"].contains(&w.as_str())
             }
             _ => false,
         }

@@ -120,8 +120,8 @@ block_comment ::= "/*" ( block_comment | text_char | newline )* "*/"
    ───────────────────────────────────────────────────────────────────── *)
 
 (* rule: grammar.schema.imports *)
-schema_file ::= ws ( ( import | typedef | fndef | patdef | classdef ) ws )*
-                (* fndef, patdef and classdef, and a typedef's rule, are the
+schema_file ::= ws ( ( import | typedef | fndef | patdef | charsdef ) ws )*
+                (* fndef, patdef and charsdef, and a typedef's rule, are the
                    rule language (spec/rules.md), below; they stand only in
                    a package's schema.haus and in standard modules. *)
 import      ::= "import" ws module ws "(" ws type_name ( ws "," ws type_name )* ws [ "," ws ] ")"
@@ -175,8 +175,8 @@ spread      ::= "..." type_name                           (* ...UserEvent: copy 
                                                              one token: no ws or comment after "..." *)
 type_name   ::= [A-Z] [A-Za-z0-9_]*
 param       ::= [a-z] [A-Za-z0-9_]*                       (* not "type", "import" or "closed", nor a word
-                                                             of the rule language or a built-in class
-                                                             name (spec/rules.md §3.1) *)
+                                                             of the rule language or a built-in character
+                                                             set name (spec/rules.md §3.1) *)
 
 (* ─────────────────────────────────────────────────────────────────────
    The rule language (spec/rules.md; the same productions are in its
@@ -196,7 +196,7 @@ example     ::= ( "ok" | "bad" ) ws value
 fndef       ::= "fn" ws name ws "(" ws [ name ( ws "," ws name )* ws ] ")" ws "=" ws expr
 patdef      ::= "pattern" ws name ws "=" ws pattern
                 [ ws "where" ws cond ( ws "," ws cond )* [ ws "," ] ]
-classdef    ::= "class" ws name ws "=" ws citem ( ws "|" ws citem )*
+charsdef    ::= "chars" ws name ws "=" ws citem ( ws "|" ws citem )*
 citem       ::= basic_string [ ".." basic_string ] | pname
 
 (* rule: grammar.schema.patterns *)
@@ -226,15 +226,15 @@ unary       ::= "-" ws unary | nat | basic_string | "(" ws expr ws ")"
 args        ::= [ expr ( ws "," ws expr )* ws ]
 literal     ::= "-"? nat | basic_string                  (* "-5": no blank after "-" *)
 
-name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, or a built-in class name *)
-pname       ::= [a-z_] [A-Za-z0-9_]*   (* a class or a named pattern: not "_", a word, or "import" *)
+name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, or a built-in character set name *)
+pname       ::= [a-z_] [A-Za-z0-9_]*   (* a character set or a named pattern: not "_", a word, or "import" *)
 nat         ::= "0" | [1-9] ( "_"? [0-9] )*
                 (* not followed by a digit, "_", or a "." that doesn't start "..";
                    a letter may follow: 2in is 2 and in *)
-                (* The words: type fn pattern class where is otherwise in by ok
+                (* The words: type fn pattern chars where is otherwise in by ok
                    bad tag if then else and or not div mod has len. The
-                   built-in classes: digit upper lower alpha alnum. A word is
-                   a whole run of [A-Za-z0-9_]. *)
+                   built-in character sets: digit upper lower alpha alnum. A
+                   word is a whole run of [A-Za-z0-9_]. *)
 
 (* ─────────────────────────────────────────────────────────────────────
    Semantic rules: see spec/README.md (data model, equality, numbers,

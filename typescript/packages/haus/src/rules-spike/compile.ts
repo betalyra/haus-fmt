@@ -69,7 +69,7 @@ const FIXED = { match: "does not match", range: "a capture is out of its range",
 
 /**
  * Nodes of a pattern after expanding counts (the 65,536 limit): a literal 1
- * plus its characters, every range, class, sequence, alternative, option,
+ * plus its characters, every range, character set, sequence, alternative, option,
  * star and capture 1, a reference its body. `p*n..m` is m copies and m − n
  * options, `p*n..` n copies and a star.
  */
@@ -470,14 +470,14 @@ function classRanges(item: Item & { readonly k: "class" }, defs: Defs): readonly
   const one = (x: ClassItem): readonly Range[] => {
     if (x.k === "char") return [[codePoint(x.s), codePoint(x.s)]]
     if (x.k === "range") return [charRange(x.lo, x.hi)]
-    return CLASSES[x.name] ?? defs.classes.get(x.name) ?? invalid(`class ${x.name} is not defined before its use`)
+    return CLASSES[x.name] ?? defs.classes.get(x.name) ?? invalid(`no character set ${x.name} defined before its use`)
   }
   return item.items.flatMap(one)
 }
 
 function define(item: Item, defs: Defs, runExamples: boolean): void {
   defs.deferred.clear()
-  // Classes, patterns and functions share one namespace; types have their own.
+  // Character sets, patterns and functions share one namespace; types have their own.
   const taken = item.k === "type"
     ? defs.types.has(item.name)
     : defs.fns.has(item.name) || defs.patterns.has(item.name) || defs.classes.has(item.name) || item.name in CLASSES || item.name in BUILTINS || WORDS.has(item.name)

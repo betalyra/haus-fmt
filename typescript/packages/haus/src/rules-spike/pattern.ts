@@ -33,7 +33,7 @@ export const cap = (slot: number, p: Pat): Pat => ({ k: "cap", slot, p })
 /** The empty literal `""`: a node of its own, counted by `nodes` (draft v3, Limits). */
 export const EPS: Pat = { k: "seq", items: [] }
 export const text = (s: string): Pat => (s === "" ? EPS : seq(...[...s].map((c) => chars([c.codePointAt(0)!, c.codePointAt(0)!]))))
-/** A class: a set of code points, one position; its ranges sorted and merged. */
+/** A character set: a set of code points, one position; its ranges sorted and merged. */
 export const charClass = (ranges: readonly Range[]): Pat =>
   chars(...[...ranges].sort((a, b) => a[0] - b[0]).reduce<Range[]>((out, [lo, hi]) => {
     const last = out[out.length - 1]
@@ -326,7 +326,7 @@ export function automaton(pattern: Pat, slots: number): Automaton {
   return { classes, edges, final, bounds, atoms, off, dst, tagsAt, ascii, width, maxLength: lengths(pattern)[1], scratch: scratchFor(classes.length, width) }
 }
 
-/** The atom of a code point, or -1 if no class has it. */
+/** The atom of a code point, or -1 if no position's set has it. */
 const atomOf = (bounds: readonly number[], c: number): number => {
   let lo = 0
   let hi = bounds.length - 1

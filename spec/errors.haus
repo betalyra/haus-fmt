@@ -590,7 +590,7 @@ Code {
 Code {
   code: "rule-outside-package",
   category: SchemaFiles,
-  means: "A rule, or a `class`, `pattern` or `fn` definition of the rule language, in a schema file that is neither a package's `schema.haus` nor a standard module, such as an application's (rules.md §2.1). Rules about values are written only where types are defined for everyone (§13.1).",
+  means: "A rule, or a `chars`, `pattern` or `fn` definition of the rule language, in a schema file that is neither a package's `schema.haus` nor a standard module, such as an application's (rules.md §2.1). Rules about values are written only where types are defined for everyone (§13.1).",
   at: "The rule's `by`, or the definition's first word.",
   example: Text("an application's schema file with `type Code = closed < Code String > by \"x\" where Code(s): s is upper*3 ok Code(\"ABC\") bad Code(\"x\")`"),
   fix: "Put the type with its rule in a package (a directory with `package.haus` and `schema.haus`) and import it, or check the values in your application.",

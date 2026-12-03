@@ -111,7 +111,7 @@ pub struct PatDef {
     pub conds: Vec<Cond>,
     pub line: Line,
     pub depth: u32,
-    /// Each reference to a named pattern or class, with the source nesting where it stands
+    /// Each reference to a named pattern or character set, with the source nesting where it stands
     /// (calls are followed in the expressions themselves).
     pub refs: Vec<(String, u32)>,
 }
@@ -181,12 +181,12 @@ pub struct TypeDef {
     pub line: Line,
     /// The deepest nesting of its clauses' patterns and expressions.
     pub depth: u32,
-    /// Each reference to a named pattern or class, with the source nesting where it stands
+    /// Each reference to a named pattern or character set, with the source nesting where it stands
     /// (calls are followed in the expressions themselves).
     pub refs: Vec<(String, u32)>,
 }
 
-/// One item of a class: a character, a range, or a class.
+/// One item of a `chars` definition: a character, a range, or a character set.
 #[derive(Clone, Debug)]
 pub enum ClassItem {
     Char(String),

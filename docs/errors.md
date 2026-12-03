@@ -812,7 +812,7 @@ type A = { @deprecated ...B }
 
 ## rule-outside-package
 
-*Schema files.* A rule, or a `class`, `pattern` or `fn` definition of the rule language, in a schema file that is neither a package's `schema.haus` nor a standard module, such as an application's (rules.md §2.1). Rules about values are written only where types are defined for everyone (§13.1).
+*Schema files.* A rule, or a `chars`, `pattern` or `fn` definition of the rule language, in a schema file that is neither a package's `schema.haus` nor a standard module, such as an application's (rules.md §2.1). Rules about values are written only where types are defined for everyone (§13.1).
 
 **Reported at:** The rule's `by`, or the definition's first word. *(Informative, §8.)*
 

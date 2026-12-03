@@ -402,7 +402,7 @@ impl Compiler {
         Ok(())
     }
 
-    /// `class name = …`: a set of code points, one position wherever it is used.
+    /// `chars name = …`: a set of code points, one position wherever it is used.
     fn def_class(&mut self, k: ClassDef) -> Result<(), Error> {
         let mut ranges = Vec::new();
         for item in &k.items {
@@ -418,7 +418,7 @@ impl Compiler {
                 ClassItem::Class(name) => match (builtin_class(name), self.names.get(name)) {
                     (Some(c), _) => ranges.extend(c.ranges().iter().copied()),
                     (None, Some(Def::Class(j))) => ranges.extend(self.classes[*j].ranges().iter().copied()),
-                    _ => return invalid(k.line, format!("no class {name} is defined before")),
+                    _ => return invalid(k.line, format!("no character set {name} is defined before")),
                 },
             }
         }
@@ -603,7 +603,7 @@ impl Compiler {
                     invalid(line, format!("{name} has captures or conditions and is inside a repetition"))
                 }
                 Some(Def::Pat(_) | Def::Class(_)) => Ok(()),
-                _ => invalid(line, format!("no pattern or class {name} is defined before")),
+                _ => invalid(line, format!("no pattern or character set {name} is defined before")),
             },
         }
     }
@@ -1246,7 +1246,7 @@ fn range_chars(a: &str, b: &str, line: Line) -> Result<(char, char), Error> {
     Ok((a, b))
 }
 
-/// A string that must be exactly one character (a range's end, a class's item).
+/// A string that must be exactly one character (a range's end, an item of a `chars`).
 fn one_char(s: &str, line: Line) -> Result<char, Error> {
     let mut cs = s.chars();
     match (cs.next(), cs.next()) {
@@ -1404,7 +1404,7 @@ fn builtin_class(name: &str) -> Option<Class> {
     Some(Class::named(c))
 }
 
-/// Names of classes, patterns and functions (one namespace) can't name a
+/// Names of character sets, patterns and functions (one namespace) can't name a
 /// capture, parameter or binder: `schema-syntax`, like reserved words, checked
 /// once the whole file is parsed, against every definition in the file.
 fn definition_names_as_names(items: &[Item]) -> Result<(), Error> {

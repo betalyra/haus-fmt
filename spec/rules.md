@@ -77,10 +77,10 @@ clock) is not part of the type: it stays in the application.
 
 ### 2.1 Files
 
-A rule, and the definitions it uses (classes, named patterns and functions,
-§3), are written only in a schema package's `schema.haus` (core §13.3) and in
-a standard module (core §13.2). In any other schema file, such as an
-application's, a rule or a `class`, `pattern` or `fn` definition is
+A rule, and the definitions it uses (character sets, named patterns and
+functions, §3), are written only in a schema package's `schema.haus` (core
+§13.3) and in a standard module (core §13.2). In any other schema file, such
+as an application's, a rule or a `chars`, `pattern` or `fn` definition is
 `rule-outside-package`. An application that needs a type with a rule makes a
 package for it.
 
@@ -116,29 +116,30 @@ changes nothing about equality, the canonical form or the hash (core §2,
 
 These are the **words** of the rule language:
 
-`type` `fn` `pattern` `class` `where` `is` `otherwise` `in` `by` `ok` `bad`
+`type` `fn` `pattern` `chars` `where` `is` `otherwise` `in` `by` `ok` `bad`
 `tag` `if` `then` `else` `and` `or` `not` `div` `mod` `has` `len`
 
-and these the names of the **built-in classes**: `digit` `upper` `lower`
-`alpha` `alnum`.
+and these the names of the **built-in character sets**: `digit` `upper`
+`lower` `alpha` `alnum`.
 
 A word or name is a whole run of `[A-Za-z0-9_]` that starts with a letter or
 `_`: `index` is a name, not `in` followed by `dex`. A number may be followed
 directly by a word: `2in` is the number 2 and the word `in`.
 
-- A **name** (of a class, named pattern, function, parameter, capture, or a
-  binder's argument) is `[a-z_][A-Za-z0-9_]*`, and not `_`, a word, or the
-  name of a built-in class. A word or built-in class name where a name is
-  written is `schema-syntax` (a capture `{alnum: "a"}`, a function `fn tag() = 1`).
-- Classes, named patterns and functions share one namespace. A capture,
-  parameter or binder name that is the name of a class, named pattern or
-  function defined anywhere in the file, also after it, is `schema-syntax`
-  (checked once the whole file is read). A class, pattern or function
-  defined twice is `rule-invalid`.
+- A **name** (of a character set, named pattern, function, parameter,
+  capture, or a binder's argument) is `[a-z_][A-Za-z0-9_]*`, and not `_`, a
+  word, or the name of a built-in character set. A word or built-in
+  character set name where a name is written is `schema-syntax` (a capture
+  `{alnum: "a"}`, a function `fn tag() = 1`).
+- Character sets, named patterns and functions share one namespace. A
+  capture, parameter or binder name that is the name of a character set,
+  named pattern or function defined anywhere in the file, also after it, is
+  `schema-syntax` (checked once the whole file is read). A character set,
+  pattern or function defined twice is `rule-invalid`.
 - `len` and `has` stand only as calls: `len(s)`. A bare `len` in an
   expression, or `digit == 3`, is `schema-syntax`.
-- In a schema file, the words and the built-in class names can't be type
-  parameters (core §14): `type T in = …` is `schema-syntax`.
+- In a schema file, the words and the built-in character set names can't be
+  type parameters (core §14): `type T in = …` is `schema-syntax`.
 
 ### 3.2 Blanks, numbers and strings
 
@@ -148,8 +149,8 @@ or `*`, and may be empty where nothing else separates the tokens:
 `len(s) in 0..5otherwise "m"` is valid. They separate parts and never count:
 a space in a text is written `" "`. These are single tokens, with no blank
 inside: a count `*n`, `*n..m`, `*n..`; a range of
-characters `"a".."f"`, in patterns and classes; a negative literal `-5` in a
-set or after `??`; and the operators `==`, `!=`, `<=`, `>=` and `??`. In
+characters `"a".."f"`, in patterns and character sets; a negative literal
+`-5` in a set or after `??`; and the operators `==`, `!=`, `<=`, `>=` and `??`. In
 `a in x..y` and in a capture's range, blanks may stand around `..`.
 
 **Numbers** of the rule language (literals, counts, range ends) are decimal
@@ -170,7 +171,7 @@ The rule language adds these productions to the schema file grammar of
 and `import` are the core's.
 
 ```
-schema_file ::= ws ( ( import | typedef | fndef | patdef | classdef ) ws )*
+schema_file ::= ws ( ( import | typedef | fndef | patdef | charsdef ) ws )*
 typedef     ::= ( attribute ws )* "type" ws type_name ( ws param )* ws "=" ws type [ ws rule ]
 
 rule        ::= "by" ws basic_string ( ws clause )* ( ws example )+
@@ -184,7 +185,7 @@ example     ::= ( "ok" | "bad" ) ws value
 fndef       ::= "fn" ws name ws "(" ws [ name ( ws "," ws name )* ws ] ")" ws "=" ws expr
 patdef      ::= "pattern" ws name ws "=" ws pattern
                 [ ws "where" ws cond ( ws "," ws cond )* [ ws "," ] ]
-classdef    ::= "class" ws name ws "=" ws citem ( ws "|" ws citem )*
+charsdef    ::= "chars" ws name ws "=" ws citem ( ws "|" ws citem )*
 citem       ::= basic_string [ ".." basic_string ] | pname
 
 pattern     ::= pseq ( ws "|" ws pseq )*
@@ -211,8 +212,8 @@ unary       ::= "-" ws unary | nat | basic_string | "(" ws expr ws ")"
 args        ::= [ expr ( ws "," ws expr )* ws ]
 literal     ::= "-"? nat | basic_string
 
-name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, or a built-in class name *)
-pname       ::= [a-z_] [A-Za-z0-9_]*   (* a class or a named pattern: not "_", a word, or "import" *)
+name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, or a built-in character set name *)
+pname       ::= [a-z_] [A-Za-z0-9_]*   (* a character set or a named pattern: not "_", a word, or "import" *)
 nat         ::= "0" | [1-9] ( "_"? [0-9] )*
 ```
 
@@ -225,7 +226,7 @@ Where the grammar allows several readings, these decide:
   `"a" ?` is `schema-syntax`.
 - After a comma, a clause's conditions end where `where`, `ok` or `bad`
   follows (a comma after the last condition); a named pattern's conditions
-  end where `type`, `fn`, `pattern`, `class`, `import`, `@` or the end of the
+  end where `type`, `fn`, `pattern`, `chars`, `import`, `@` or the end of the
   file follows.
 - In a `cond`, a name followed by the word `is` starts `name is pattern`;
   anything else is an expression.
@@ -311,8 +312,8 @@ match.
 |---|---|
 | `"text"` | that text, code point by code point; `""` is the empty text |
 | `"a".."f"` | one code point from the first to the second, both included. Each end is one code point, and both are digits, or both lowercase ASCII letters, or both uppercase ASCII letters, or both outside ASCII (U+0080 and above), the first not after the second; otherwise `rule-invalid` (`"A".."z"`, `"f".."a"`) |
-| `digit` `upper` `lower` `alpha` `alnum` | the built-in classes: `0`–`9`; `A`–`Z`; `a`–`z`; `upper` and `lower`; `digit`, `upper` and `lower` |
-| a class name | one code point of the class (§5.2) |
+| `digit` `upper` `lower` `alpha` `alnum` | the built-in character sets: `0`–`9`; `A`–`Z`; `a`–`z`; `upper` and `lower`; `digit`, `upper` and `lower` |
+| a character set name | one code point of the set (§5.2) |
 | `p q` | `p`, then `q` |
 | `p \| q` | `p` or `q` |
 | `p?` | `p` or the empty text |
@@ -330,18 +331,19 @@ A count `n` or `m` is at most 255 (else `rule-too-large`), and in `p*n..m`,
 `"ab"*2` is `abab`. There are no backreferences, lookarounds, anchors,
 flags, wildcards, intersection or complement.
 
-### 5.2 Classes
+### 5.2 Character sets (`chars`)
 
-`class name = item | item | …` defines a set of code points, at the top
-level of the file. An item is one character (a string of exactly one code
-point), a range `"a".."f"` with the rules of §5.1, or a built-in class or a
-class defined before. An item of another length, a bad range, or a name that
-is not a class defined before is `rule-invalid`. Items may overlap.
+`chars name = item | item | …` defines a set of characters (code points), at
+the top level of the file. An item is one character (a string of exactly one
+code point), a range `"a".."f"` with the rules of §5.1, or a built-in
+character set or a `chars` defined before. An item of another length, a bad
+range, or a name that is not a character set defined before is
+`rule-invalid`. Items may overlap.
 
-A class always reads one character: it is **one position** (§5.5), whatever
-its items. An alternation of classes or characters is not: `hex | digit`,
-with `class hex = digit | "a".."f" | "A".."F"`, is two positions and
-ambiguous on `7`. Unused classes are allowed.
+A character set always reads one character: it is **one position** (§5.5),
+whatever its items. An alternation of character sets or characters is not:
+`hex | digit`, with `chars hex = digit | "a".."f" | "A".."F"`, is two
+positions and ambiguous on `7`. Unused character sets are allowed.
 
 ### 5.3 Named patterns
 
@@ -392,8 +394,8 @@ be absent is used only as `has(name)` or `name ?? default` (§6.3).
 
 ### 5.5 Readings and ambiguity
 
-**Expansion.** A pattern's meaning is defined on its expansion: classes and
-ranges become sets of code points, each named pattern its body, and each
+**Expansion.** A pattern's meaning is defined on its expansion: character
+sets and ranges become sets of code points, each named pattern its body, and each
 count copies:
 
 - `p*n`, and `p*n..m` with `m` = `n`: `n` copies of `p` in a sequence (`p*0`
@@ -403,7 +405,7 @@ count copies:
   `p*1..3` is `p (p (p)?)?`;
 - `p*n..`: `n` copies, followed by `p*`.
 
-In the expansion, each character of a literal and each class or range is a
+In the expansion, each character of a literal and each character set or range is a
 **position**, which reads one character of its set. Every position is its
 own, also in copies and in each use of a named pattern. Each capture, and
 each use of a named pattern with conditions, is a **tag** around its
@@ -536,7 +538,7 @@ steps).
 A function that no definition of the file calls (a rule, a named pattern, a
 capture range, or another function, used or not) is `rule-invalid`,
 reported after every definition (§8.1). Functions, like named patterns and
-classes, are local to their file and can't be imported.
+character sets, are local to their file and can't be imported.
 
 ### 6.5 Integers and the 64-bit check
 
@@ -611,7 +613,7 @@ inlined:
 | Part | Nodes |
 |---|---|
 | a literal `"text"` | 1 plus its code points; `""` counts 1 |
-| a range, a class (built-in or defined) | 1 |
+| a range, a character set (built-in or defined) | 1 |
 | a sequence `p q …` of two or more, an alternative `p \| q \| …` of two or more | 1 plus its parts |
 | `p?`, `p*`, a capture `{x: p}` (also with a range) | 1 plus `p` |
 | `( p )` | `p` |
@@ -626,7 +628,7 @@ So `"a" "b"` has 5 nodes, `p*0..2` (`(p (p)?)?`) has 3 + 2 × `p`, and
 ### 7.3 Positions and captures
 
 The **positions** of a pattern are those of its expansion (§5.5): a literal
-has one per code point (`""` none), a class or range one, a reference its
+has one per code point (`""` none), a character set or range one, a reference its
 body's, `p*n..m` and `p*n` m × `p`'s, and `p*n..` (n + 1) × `p`'s. The
 smaller limit, 256, applies when the pattern has a capture or a use of a
 named pattern with conditions anywhere in it, following references; the
@@ -677,7 +679,7 @@ The **depth** of a pattern:
 
 | Pattern | Depth |
 |---|---|
-| a literal, a range, a class | 0 |
+| a literal, a range, a character set | 0 |
 | `( p )` | 1 + `p` |
 | `{x: p}` | 1 + `p`; with a range `in a..b`, 1 + the deepest of `p`, `a` and `b` |
 | a reference to a named pattern | 1 + its body |
@@ -766,7 +768,7 @@ rule's, is not specified (core §17).
 
 ### 8.2 The steps
 
-For a **class**: `rule-outside-package` (§2.1); its name defined twice
+For a **character set** (`chars`): `rule-outside-package` (§2.1); its name defined twice
 (`rule-invalid`); its items (§5.2).
 
 For a **function**: `rule-outside-package`; its name defined twice; its
@@ -776,8 +778,8 @@ call.
 For a **named pattern**, as if it were used alone:
 
 1. `rule-outside-package`; its name defined twice.
-2. Scope and kinds (`rule-invalid`): every name in its body is a class or a
-   named pattern defined before; ranges of characters (§5.1); counts not
+2. Scope and kinds (`rule-invalid`): every name in its body is a character set
+   or a named pattern defined before; ranges of characters (§5.1); counts not
    reversed; captures neither in a repetition nor bound twice; named
    patterns with captures or conditions not in a repetition; integer
    captures (digits only, never empty, range ends constant integer
@@ -810,8 +812,8 @@ For a **type with a rule**:
 
 | Code | When |
 |---|---|
-| `schema-syntax` | the grammar (§3); a word or built-in class name as a name; a capture, parameter or binder named like a class, pattern or function of the file; a missing `by`; a rule without examples; an example that is not a valid haus value |
-| `rule-outside-package` | a rule, or a `class`, `pattern` or `fn` definition, in a schema file that is neither a package's `schema.haus` nor a standard module (§2.1) |
+| `schema-syntax` | the grammar (§3); a word or built-in character set name as a name; a capture, parameter or binder named like a character set, pattern or function of the file; a missing `by`; a rule without examples; an example that is not a valid haus value |
+| `rule-outside-package` | a rule, or a `chars`, `pattern` or `fn` definition, in a schema file that is neither a package's `schema.haus` nor a standard module (§2.1) |
 | `rule-invalid` | a rule that breaks the rules of §2, §4, §5 or §6: its place, its names and kinds, a capture, a range or count, the 64-bit check, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the shape, a missing `ok` or `bad`, a name defined twice, a function no definition calls |
 | `rule-too-large` | a limit of §7: positions, nodes, captures, counts, digits of an integer capture, condition nodes, nesting, examples; text nested too deep to read (§7.7) |
 | `rule-rejected` | a value a rule rejects (§9.5) |
@@ -872,7 +874,7 @@ the clause's later conditions.
 | Pattern | Bound |
 |---|---|
 | a literal | its code points |
-| a range, a class | 1 |
+| a range, a character set | 1 |
 | `( p )`, `p?`, a capture `{x: p}` | that of `p` |
 | `p q` | the sum; none if either has none |
 | `p \| q` | the larger; none if either has none |
@@ -994,13 +996,13 @@ rules can be compared across implementations.
 tag is the type's name) carries a clause; the type may have other cases
 without a rule (`closed < T String | Other (Maybe String) >`), which are
 read and checked for their shape and not tested. Covered: `String`
-arguments, patterns, conditions, functions, named patterns, classes.
+arguments, patterns, conditions, functions, named patterns, character sets.
 
 **Invocation.** `RUNNER DIR N`. For each `k` in `0 … N−1`, written with five
 digits (`00000`) in file names and in the output:
 
 - `DIR/k.rules`: a UTF-8 rules file, read as a package's `schema.haus`
-  (§2.1): optional `class`, `pattern` and `fn` definitions and `type`
+  (§2.1): optional `chars`, `pattern` and `fn` definitions and `type`
   definitions, each type with `by` and at least one `ok` and one `bad`
   example, checked as §8 says (not run).
 - `DIR/k.cases`: one line per test, `TYPE HEX`: a type of the file, a space,

@@ -9,7 +9,7 @@
 //   only "no such day".
 // - fraction: a named pattern, shared by clock and Duration's seconds.
 // - num_offset: the condition written positively (`sign == "+" or …`).
-// - zone_char, plain: classes (one position each), `plain` for `no_dot`;
+// - zone_char, plain: character sets (one position each), `plain` for `no_dot`;
 //   zone_part: `".." zone_char*1..` for "two dots and more".
 // - Duration: no named pattern part_of_a_second; the capture `frac` and a
 //   clause condition `len(frac ?? "") <= 11` ("0." and at most 9 digits).
@@ -38,8 +38,8 @@ pattern offset = "Z" | num_offset
 
 // ── zones ───────────────────────────────────────────────────────
 
-class zone_char = alnum | "." | "_" | "+" | "-"
-class plain     = alnum | "_" | "+" | "-"            // a zone character other than "."
+chars zone_char = alnum | "." | "_" | "+" | "-"
+chars plain     = alnum | "_" | "+" | "-"            // a zone character other than "."
 
 // A part: not empty, not "." or "..".
 pattern zone_part = plain zone_char*
