@@ -626,7 +626,8 @@ class _Loader:
                 else:
                     written = tuple(sorted(n for n in _names(cond.expr) if n in floats))
                     steps.append(ExprStep(compile_expr(cond.expr, self.functions), cond.otherwise, written))
-            clauses[c.binder.tag] = CompiledClause(tuple((n, path) for n, (_, path) in names.items()), tuple(steps))
+            binders = tuple((n, path, v.kind == "num:Decimal") for n, (v, path) in names.items())
+            clauses[c.binder.tag] = CompiledClause(binders, tuple(steps))
         return CompiledRule(t.id, tag_clause, clauses)
 
 

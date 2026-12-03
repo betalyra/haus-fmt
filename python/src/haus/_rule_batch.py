@@ -7,10 +7,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from functools import cache
 
 from ._error_codes import ERROR_CODES
+from ._errors import HausDecodeError, HausSyntaxError, format_path
 from ._host import Tagged
 from ._schema_file import HausSchemaFileError, SchemaFile, parse_rules_file
+from .schema import Schema, from_schema_file
 
 _HEX = re.compile(r"(?:[0-9a-f]{2})*")
 NOT_A_TYPE = "not a type of these rules"
@@ -40,10 +44,11 @@ def section(key: str, rules: bytes, cases: str) -> list[str]:
         return [f"{key} load err {load_code(e)}"]
     lines = (line.removesuffix("\r") for line in cases.split("\n"))
     counted = [line for line in lines if line.strip()]
-    return [f"{key} load ok", *(f"{key} {i} {case(file, line)}" for i, line in enumerate(counted))]
+    decoders = cache(lambda: from_schema_file(file))
+    return [f"{key} load ok", *(f"{key} {i} {case(file, line, decoders)}" for i, line in enumerate(counted))]
 
 
-def case(file: SchemaFile, line: str) -> str:
+def case(file: SchemaFile, line: str, decoders: Callable[[], Schema]) -> str:
     """The outcome of one case line: `ok`, `no HEX`, `at PATH HEX` or `err CODE`."""
     fields = line.split(" ")
     first, hex_text = fields[0], fields[1] if len(fields) > 1 else ""
@@ -58,7 +63,7 @@ def case(file: SchemaFile, line: str) -> str:
     if name not in {d.name for d in file.definitions}:
         return f"no {_hex(NOT_A_TYPE)}"
     if prefix == "=":
-        return whole_value(file, name, text)
+        return whole_value(decoders, name, text)
     rule = file.rules.get(name)
     if rule is None:
         return "ok"
@@ -66,7 +71,24 @@ def case(file: SchemaFile, line: str) -> str:
     return "ok" if message is None else f"no {_hex(message)}"
 
 
-def whole_value(file: SchemaFile, name: str, text: str) -> str:
-    """An `=TYPE` line: the value's haus text decoded with the type, every rule included."""
-    del file, name, text
-    return "err unsupported"
+def whole_value(decoders: Callable[[], Schema], name: str, text: str) -> str:
+    """An `=TYPE` line: the value's haus text decoded with the type as a schema binding does, every rule included,
+    stopping at the first error: `no` for the type's own rule (at `$`), `at PATH` for a part's, `err CODE` else."""
+    try:
+        schema = decoders()
+    except HausSchemaFileError as e:
+        return f"err {e.code}"
+    if name not in schema:
+        return "err unknown-type"  # a generic type has no decoder of its own
+    t = schema[name]
+    try:
+        t.parse(text)
+    except HausSyntaxError as e:
+        return f"err {e.code}"
+    except HausDecodeError as e:
+        if e.code != "rule-rejected":
+            return f"err {e.code}"
+        if e.type == t.id and not e.path:
+            return f"no {_hex(e.reason)}"
+        return f"at {format_path(e.path)} {_hex(e.reason)}"
+    return "ok"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 
 from .._host import Tagged, Unknown
 from ._automaton import Matcher
@@ -100,8 +101,9 @@ Step = IsStep | ExprStep
 
 @dataclass(frozen=True, slots=True)
 class CompiledClause:
-    binds: Sequence[tuple[str, tuple[int, ...]]]
-    """Each binder name, and the path to its argument through the payloads (`BBox(LatLng(south, _), …)`: (0, 0))."""
+    binds: Sequence[tuple[str, tuple[int, ...], bool]]
+    """Each binder name, the path to its argument through the payloads (`BBox(LatLng(south, _), …)`: (0, 0)), and
+    whether it is a `Decimal` (decoded as its text, compared as its number)."""
     steps: Sequence[Step]
 
 
@@ -154,7 +156,10 @@ class CompiledRule:
 
 
 def check_clause(clause: CompiledClause, value: Tagged) -> str | None:
-    env: dict[str, object] = {name: _argument(value, path) for name, path in clause.binds}
+    env: dict[str, object] = {}
+    for name, path, decimal in clause.binds:
+        x = _argument(value, path)
+        env[name] = Decimal(x) if decimal and isinstance(x, str) else x
     for step in clause.steps:
         if isinstance(step, IsStep):
             text = env[step.name]

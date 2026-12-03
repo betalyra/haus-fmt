@@ -7,15 +7,24 @@ The conformance suite (test-suite/rules) runs here through the batch runner (App
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
-from haus import String, Variant
+from haus import Codec, String, Variant
 from haus._rule_batch import section
 from haus._schema_file import parse_rules_file
-from haus.schema import HausSchemaFileError, Tagged, Unknown, parse_schema_file
+from haus.schema import (
+    HausDecodeError,
+    HausEncodeError,
+    HausSchemaFileError,
+    Tagged,
+    Unknown,
+    from_schema_file,
+    parse_schema_file,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITE = ROOT / "test-suite" / "rules"
@@ -140,6 +149,89 @@ def test_imported_files_have_their_rules() -> None:
     assert "@haus-fmt/geo@1#LatLng" in f.rules
 
 
+# ── rules on the decode paths (rules.md §9.1, §9.5) ────────────
+
+APP = GEO + "\ntype Trip = { from: LatLng, to: LatLng, note?: Secret LatLng, box?: BBox }\n"
+
+
+def decode_error(run: Callable[[], object]) -> HausDecodeError:
+    with pytest.raises(HausDecodeError) as e:
+        run()
+    return e.value
+
+
+def test_a_rule_rejects_at_the_value_s_place_with_the_type_and_the_message() -> None:
+    s = from_schema_file(parse_schema_file(APP, id="app"))
+    trip = s["Trip"]
+    assert trip.parse("{ from: LatLng(0, 0), to: LatLng(1, 1) }")["to"] == Tagged("LatLng", (1.0, 1.0))
+    e = decode_error(lambda: trip.parse("{ from: LatLng(0, 0), to: LatLng(91, 0) }"))
+    assert (e.code, e.path, e.type, e.reason) == (
+        "rule-rejected",
+        ("to",),
+        "app#LatLng",
+        "the latitude is out of range",
+    )
+    assert e.to_json()["type"] == "app#LatLng" and e.to_json()["path"] == "$.to"
+    # The parts first (inside out): the box's corner, then the box.
+    box = "{ from: LatLng(0, 0), to: LatLng(1, 1), box: BBox(LatLng(0, 0), LatLng(91, 1)) }"
+    e = decode_error(lambda: trip.parse(box))
+    assert (e.path, e.type) == (("box", 1), "app#LatLng")
+    box = "{ from: LatLng(0, 0), to: LatLng(1, 1), box: BBox(LatLng(9, 0), LatLng(1, 1)) }"
+    e = decode_error(lambda: trip.parse(box))
+    assert (e.path, e.type, e.reason) == (("box",), "app#BBox", "the south edge is north of the north edge")
+    # A value whose shape fails is not checked by its rule.
+    assert decode_error(lambda: trip.parse('{ from: LatLng(91, "x"), to: LatLng(1, 1) }')).code == "type-mismatch"
+
+
+def test_inside_a_secret_a_rule_is_invalid_secret() -> None:
+    trip = from_schema_file(parse_schema_file(APP))["Trip"]
+    e = decode_error(lambda: trip.parse("{ from: LatLng(0, 0), to: LatLng(1, 1), note: LatLng(91, 0) }"))
+    assert (e.code, e.path, e.type) == ("invalid-secret", ("note",), None)
+    assert "91" not in str(e)
+
+
+def test_rules_in_schema_based_json() -> None:
+    trip = from_schema_file(parse_schema_file(APP))["Trip"]
+    ok = '{"from": {"_tag": "LatLng", "values": [0, 0]}, "to": {"_tag": "LatLng", "values": [1, 1]}}'
+    assert trip.from_json(ok)["from"] == Tagged("LatLng", (0.0, 0.0))
+    bad = ok.replace("[1, 1]", "[1, 181]")
+    e = decode_error(lambda: trip.from_json(bad))
+    assert (e.code, e.path, e.reason) == ("rule-rejected", ("to",), "the longitude is out of range")
+    e = decode_error(lambda: list(trip.from_json_lines(ok + "\n" + bad + "\n")))
+    assert (e.code, e.path) == ("rule-rejected", (1, "to"))
+
+
+def test_encoding_a_value_the_rule_rejects_is_cannot_encode() -> None:
+    trip = from_schema_file(parse_schema_file(APP))["Trip"]
+    with pytest.raises(HausEncodeError) as e:
+        trip.encode({"from": Tagged("LatLng", (0.0, 0.0)), "to": Tagged("LatLng", (99.0, 0.0))})
+    assert (e.value.code, e.value.path) == ("cannot-encode", ("to",))
+
+
+def test_the_rule_runs_before_the_codec_on_the_value_the_shape_decoded() -> None:
+    seen: list[object] = []
+
+    def to_pair(x: Tagged) -> tuple[object, ...]:
+        seen.append(x)
+        assert isinstance(x.payload, tuple)
+        return x.payload
+
+    s = from_schema_file(parse_schema_file(APP), codecs=[Codec("LatLng", to_pair, lambda p: Tagged("LatLng", p))])
+    box = s["BBox"]
+    assert box.parse("BBox(LatLng(0, 0), LatLng(1, 1))") == Tagged("BBox", ((0.0, 0.0), (1.0, 1.0)))
+    # The box's rule sees the corners as the shape decoded them, not as the codec made them.
+    e = decode_error(lambda: box.parse("BBox(LatLng(5, 0), LatLng(1, 1))"))
+    assert (e.code, e.type) == ("rule-rejected", "BBox")
+    seen.clear()
+    assert decode_error(lambda: s["LatLng"].parse("LatLng(91, 0)")).code == "rule-rejected"
+    assert seen == []  # a rejected value never reaches the codec
+
+
+def test_examples_are_checked_against_the_shape_not_run() -> None:
+    assert parse_schema_file(rule_text('s is "a"').replace('ok  T("a")', 'ok  T("zzz")')).rules
+    assert load_error(rule_text('s is "a"').replace('ok  T("a")', "ok  T(1)")).code == "rule-invalid"
+
+
 # ── stack safety (rules.md §7.7) ───────────────────────────────
 
 
@@ -228,21 +320,6 @@ def _rules_bytes(s: _Section) -> bytes:
 @pytest.mark.parametrize("path", sorted((SUITE / "cases").glob("*.batch")), ids=lambda p: p.stem)
 def test_the_conformance_suite(path: Path) -> None:
     sections = _sections(path)
-    for s in sections:  # phase 1: no whole values (`=TYPE` lines) yet
-        kept = [i for i, line in enumerate(c for c in s.cases if c.strip()) if not line.startswith("=")]
-        s.expected = [
-            line
-            for line in s.expected
-            if not line.strip() or len(line.split()) < 3 or line.split()[1] == "load" or int(line.split()[1]) in kept
-        ]
-        s.cases = [c for c in s.cases if not c.startswith("=")]
-        renumbered: list[str] = []
-        for line in s.expected:
-            w = line.split(" ")
-            if len(w) >= 3 and w[1] != "load":
-                w[1] = str(kept.index(int(w[1])))
-            renumbered.append(" ".join(w))
-        s.expected = renumbered
     got = [line for k, s in enumerate(sections) for line in section(f"{k:05d}", _rules_bytes(s), _body(s.cases))]
     expected = [line for s in sections for line in s.expected if line.strip()]
     assert got == expected
