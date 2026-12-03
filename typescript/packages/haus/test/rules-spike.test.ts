@@ -390,6 +390,24 @@ describe("rule spike: the Lean clean room's proofs (phase 2)", () => {
     accepts(optional(`(x ?? -5) > -6 or ${set(4090)}`))
     rejects(optional(`(x ?? -5) > -6 or ${set(4091)}`), "rule-too-large", "4096 nodes")
   })
+  it("parsing stops beyond 2000 levels; up to 2000, every pass reaches the 128-level check with the default stack", () => {
+    // n levels of parentheses, of `-(…)` (two levels each), of `not`, of pattern groups.
+    const parens = (n: number) => `${"(".repeat(n)}1${")".repeat(n)}`
+    const negs = (n: number) => `${"-(".repeat(Math.floor(n / 2))}${n % 2 === 1 ? "(1)" : "1"}${")".repeat(Math.floor(n / 2))}`
+    const nots = (n: number) => `${"not ".repeat(n)}1 > 0`
+    const groups = (n: number) => `pattern p = ${"(".repeat(n)}"x"${")".repeat(n)}`
+    const rule = (cond: string) => T(`s is "a", ${cond}`, "a", "b")
+    for (const [n, text] of [[2000, /nesting deeper than 128/], [2001, /nesting deeper than 2000/], [5000, /nesting deeper than 2000/]] as const) {
+      rejects(rule(`len(s) > ${parens(n)}`), "rule-too-large", text)
+      rejects(rule(`len(s) > ${negs(n)}`), "rule-too-large", text)
+      rejects(rule(nots(n)), "rule-too-large", text)
+      rejects(groups(n), "rule-too-large", text)
+    }
+    // Up to 2000 levels the whole file is parsed first: a later syntax error wins.
+    rejects(`${rule(`len(s) > ${negs(2000)}`)}\npattern = "x"`, "schema-syntax", "expected a name")
+    // A kind error at 2000 levels comes before the nesting (step 3 before step 4).
+    rejects(rule(`len(s) > ${negs(1998)} + "a"`), "rule-invalid", "expected an integer")
+  })
   it("a flat chain of operators at 4096 nodes loads and evaluates with the default stack, for +, and, or", () => {
     // `s is {x: "a"}? "b"?`: "", "a", "b" and "ab". Each chain is 2n + 4 nodes; n = 2046 makes 4096.
     const chained = (cond: string, ok: string, bad: string) => T(`s is {x: "a"}? "b"?, ${cond}`, ok, bad)

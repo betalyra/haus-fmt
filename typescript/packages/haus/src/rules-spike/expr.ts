@@ -82,7 +82,8 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
     }
     case "bin": return node(e.a, e.b)
     case "chain": return nodes(e.ops.length, e.xs)
-    case "not": case "neg": return node(e.a)
+    // One frame per level: 2000 levels of `-` or `not` fit the default stack.
+    case "not": case "neg": return plus(one, sizeForm(e.a, params, fns))
     case "if": return node(e.c, e.t, e.e)
     case "inr": return node(e.a, e.lo, e.hi)
     case "ins": return node(e.a, ...e.set)
@@ -129,7 +130,7 @@ export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<s
       case "chain": return all(e.xs)
       case "inr": return all([e.a, e.lo, e.hi])
       case "ins": return all([e.a, ...e.set])
-      case "not": case "neg": return negativeLiteral(e) ? leaf(0) : shift(go(e.a), 1)
+      case "not": case "neg": return negativeLiteral(e) ? leaf(0) : shift(depthForm(e.a, params, fns, patDepth), 1)
       case "if": return shift(all([e.c, e.t, e.e]), 1)
       case "is": return leaf(patDepth(e.p))
     }
@@ -259,12 +260,14 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
     return iv
   }
   const int = (iv: Interval): Kind => ({ k: "int", iv: fits(iv) })
+  // A level of nesting costs at most two frames here (kindOf and one of these), so 2000 levels fit the default stack.
   const go = (x: Expr) => kindOf(x, scope, widest)
-  const ints = (...xs: Expr[]) => xs.map((x) => {
-    const k = go(x)
+  const intOf = (x: Expr): Interval => {
+    const k = kindOf(x, scope, widest)
     return k.k === "int" ? k.iv : k.k === "cmp" ? invalid(`a ${k.num} is compared only`) : invalid(`expected an integer, found ${k.k}`)
-  })
-  const bools = (...xs: Expr[]) => xs.forEach((x) => go(x).k === "bool" || invalid("expected a condition"))
+  }
+  const bool = (x: Expr): void => void (kindOf(x, scope, widest).k === "bool" || invalid("expected a condition"))
+  const bools = (xs: readonly Expr[]) => xs.forEach(bool)
   const capture = (name: string) => {
     const v = scope.get(name)
     return v?.k === "cap" ? v.c : invalid(`${name} is not a capture`)
@@ -304,13 +307,20 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
       // Always 0..16 Mi: a tighter interval would change which rules load (draft v3, decided).
       return int([0n, TEXT_MAX])
     }
-    case "not": bools(e.a); return BOOL
+    // A run of `not` or of unary `-` is a loop: no frame per level.
+    case "not": {
+      let x = e.a
+      while (x.k === "not") x = x.a
+      bool(x)
+      return BOOL
+    }
     case "neg": {
-      const [[lo, hi]] = ints(e.a) as [Interval]
-      return int([-hi, -lo])
+      let [x, n] = [e.a, 1]
+      while (x.k === "neg") [x, n] = [x.a, n + 1]
+      return { k: "int", iv: Array.from({ length: n }).reduce<Interval>(([lo, hi]) => fits([-hi, -lo]), intOf(x)) }
     }
     case "if": {
-      bools(e.c)
+      bool(e.c)
       const [t, f] = [go(e.t), go(e.e)]
       if (t.k === "bool" && f.k === "bool") return BOOL
       if (t.k === "int" && f.k === "int") return int([minB(t.iv[0], f.iv[0]), maxB(t.iv[1], f.iv[1])])
@@ -325,14 +335,10 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
     case "is": return invalid("`is` stands only at the start of a condition")
     case "bin": return compare(e.a, e.b, !(e.op === "==" || e.op === "!="))
     case "chain": {
-      if (e.ops[0] === "and" || e.ops[0] === "or") return bools(...e.xs), BOOL
+      if (e.ops[0] === "and" || e.ops[0] === "or") return bools(e.xs), BOOL
       // Left to right, each operator on the interval so far and the next operand's, each result checked.
       const [head, ...tail] = e.xs
-      const [first] = ints(head!) as [Interval]
-      const last = tail.reduce<Interval>((acc, x, i) => {
-        const [next] = ints(x) as [Interval]
-        return fits(arith(e.ops[i]!, acc, next, operands(e, i)))
-      }, first)
+      const last = tail.reduce<Interval>((acc, x, i) => fits(arith(e.ops[i]!, acc, intOf(x), operands(e, i))), intOf(head!))
       return { k: "int", iv: last }
     }
   }
