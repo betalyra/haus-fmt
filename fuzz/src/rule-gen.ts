@@ -513,7 +513,20 @@ function edge(st: State): void {
   const name = fresh(st, "e")
   const caps = (n: number) => Array.from({ length: n }, (_, i) => `{${name}c${i}: "a"}`).join(" ")
   const type = (n: string, is: string) => `type ${n} = closed < ${n} String >\n  by "generated"\n  where ${n}(s):\n    s is ${is} otherwise "m"\n  ok ${n}("x")\n  bad ${n}("y")`
-  switch (r.int(19)) {
+  switch (r.int(20)) {
+    // A call whose parameter the body doesn't use: its argument counts once, as written, at the edge of a limit.
+    case 19: {
+      const fn = `fn ${name}f(${name}a) = 1 > 0`
+      const arg = r.pick([
+        // Nodes: `1 > 0` is 3, `0 in {1, …, n}` is n + 2: 4096 in all, or one more.
+        `0 in {${Array.from({ length: 4091 + over }, (_, i) => i + 1).join(", ")}}`,
+        // Nesting: the call is a level, each group one more: 128, or 129.
+        `${"(".repeat(127 + over)}1${")".repeat(127 + over)}`,
+        // `-(` is two levels: 63 of them and the inner groups.
+        `${"-(".repeat(63)}${"(".repeat(1 + over)}1${")".repeat(64 + over)}`,
+      ])
+      return void st.lines.push(`${fn}\n\n${type(`${name}T`, '"x"').replace(' otherwise "m"', ` otherwise "m",\n    ${name}f(${arg}) otherwise "n"`)}`)
+    }
     // A call whose parameter the body doesn't use: its argument is checked where it is written all the same.
     case 18: {
       const x = `${name}x`

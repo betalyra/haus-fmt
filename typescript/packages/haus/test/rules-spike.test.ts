@@ -330,6 +330,32 @@ type T0 = closed < T0 String >
   })
 })
 
+describe("rule spike: the Lean clean room's proofs (phase 2)", () => {
+  // The body doesn't use its parameter, so inlining drops the argument; it counts once, as written.
+  const unused = "fn f(a) = 1 > 0"
+  const call = (arg: string) => `${unused}\n${T(`s is "a", f(${arg})`, "a", "b")}`
+  it("an unused parameter's argument counts toward the 4096 condition nodes", () => {
+    // `1 > 0` is 3 nodes; `0 in {1, …, n}` is n + 2, flat.
+    const set = (n: number) => `0 in {${Array.from({ length: n }, (_, i) => i + 1).join(", ")}}`
+    accepts(call(set(4091)))
+    rejects(call(set(4092)), "rule-too-large", "4096 nodes")
+    // Through another function whose body passes it on: still once.
+    const through = (n: number) => `${unused}\nfn g(b) = f(b)\n${T(`s is "a", g(${set(n)})`, "a", "b")}`
+    accepts(through(4091))
+    rejects(through(4092), "rule-too-large", "4096 nodes")
+  })
+  it("an unused parameter's argument counts at the call toward 128 levels: the call's level and the argument's depth", () => {
+    const parens = (n: number) => `${"(".repeat(n)}1${")".repeat(n)}`
+    accepts(call(parens(127)))
+    rejects(call(parens(128)), "rule-too-large", "nesting")
+    // The proofs' example: 300 levels of `-(…)` loaded before.
+    rejects(call(`${"-(".repeat(300)}1${")".repeat(300)}`), "rule-too-large", "nesting")
+    // `-(` is two levels: 63 of them and one more group is 127, the call 128.
+    accepts(call(`${"-(".repeat(63)}(1)${")".repeat(63)}`))
+    rejects(call(`${"-(".repeat(63)}((1))${")".repeat(63)}`), "rule-too-large", "nesting")
+  })
+})
+
 describe("rule spike: numbers, binders, tag patterns, examples", () => {
   it("compared-only numbers: same type or a literal, NaN rejects, -0 equals 0, float literals exact", () => {
     const geo = `type P = closed < P Float64 Float64 > by "t" where P(a, b): a <= b otherwise "a > b" ok P(1, 2) bad P(2, 1)`
