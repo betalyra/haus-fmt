@@ -1348,7 +1348,6 @@ fn lenBound(pat: Pattern, conds: []const syntax.Cond) ?u64 {
     return best;
 }
 
-
 /// The kind of a binder name of an argument written as `String`, `Bytes`
 /// or a number type of the prelude, in parentheses or not (§4.2, §6.1).
 fn bindable(arg: *const schema.Expr) ?Kind {

@@ -7,6 +7,8 @@ const std = @import("std");
 const testing = std.testing;
 const schema = @import("../schema.zig");
 const errors = @import("../errors.zig");
+const decoding = @import("../decode.zig");
+const json = @import("../json.zig");
 const eval = @import("eval.zig");
 
 fn loadError(text: []const u8) !errors.Code {
@@ -165,4 +167,47 @@ test "a chain of 20,000 operators and one of 5,000 functions" {
         defer s.deinit();
         try testing.expect(try checkString(s, "T", "9") == .ok);
     }
+}
+
+test "rules on the decode paths: text, check-only, JSON, encoding, Secret" {
+    const gpa = testing.allocator;
+    const text =
+        \\type Pos = closed < Pos Int32 >
+        \\  by "test"
+        \\  where Pos(n): n > 0 otherwise "pos"
+        \\  ok  Pos(1)
+        \\  bad Pos(0)
+        \\type Rec = { a: Pos, list: Array Pos, s?: Secret Pos }
+    ;
+    const s = try schema.load(gpa, text, .{});
+    defer s.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const rec = s.get("Rec").?;
+    var d: errors.Diagnostic = .{};
+    _ = try decoding.decodeText(gpa, arena, rec, "{ a: Pos(1), list: [Pos(2)] }", .{ .diagnostic = &d });
+    try testing.expectError(error.Haus, decoding.decodeText(gpa, arena, rec, "{ a: Pos(1), list: [Pos(2), Pos(0)] }", .{ .diagnostic = &d }));
+    try testing.expectEqual(errors.Code.@"rule-rejected", d.code);
+    try testing.expectEqualStrings("$.list[1]", d.path());
+    try testing.expectEqualStrings("local#Pos", d.typeId());
+    try testing.expectEqualStrings("pos", d.message());
+    // Inside a Secret: invalid-secret, nothing of the value.
+    try testing.expectError(error.Haus, decoding.decodeText(gpa, arena, rec, "{ a: Pos(1), list: [], s: Pos(0) }", .{ .diagnostic = &d }));
+    try testing.expectEqual(errors.Code.@"invalid-secret", d.code);
+    // Check-only, every error: the same errors.
+    const issues = try decoding.check(gpa, arena, rec, "{ a: Pos(0), list: [Pos(0)] }");
+    try testing.expectEqual(@as(usize, 2), issues.len);
+    try testing.expectEqual(errors.Code.@"rule-rejected", issues[0].code);
+    try testing.expectEqualStrings("$.a", issues[0].path);
+    try testing.expectEqualStrings("$.list[0]", issues[1].path);
+    // Schema-based JSON.
+    try testing.expectError(error.Haus, json.fromJson(arena, gpa, rec, "{\"a\":{\"_tag\":\"Pos\",\"value\":0},\"list\":[]}", .{ .diagnostic = &d }));
+    try testing.expectEqual(errors.Code.@"rule-rejected", d.code);
+    try testing.expectEqualStrings("$.a", d.path());
+    // Encoding: cannot-encode at the type's place.
+    const pos = s.get("Pos").?;
+    const zero: decoding.Decoded = .{ .variant = .{ .tag = "Pos", .args = &.{.{ .int = "0" }} } };
+    try testing.expectError(error.Haus, decoding.encode(arena, pos, zero, .{ .diagnostic = &d }));
+    try testing.expectEqual(errors.Code.@"cannot-encode", d.code);
 }
