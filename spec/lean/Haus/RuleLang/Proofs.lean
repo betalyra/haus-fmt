@@ -6,6 +6,7 @@ import Haus.RuleLang.Proofs.Search
 import Haus.RuleLang.Proofs.MeetingPairs
 import Haus.RuleLang.Proofs.Ambiguity
 import Haus.RuleLang.Proofs.Intervals
+import Haus.RuleLang.Proofs.Cost
 
 /-!
 # The rule language: proofs about the model (phase 2)
@@ -23,4 +24,5 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | `pairStep` computes `pairStepSpec` (the interval join) | `Haus.RuleLang.Proofs.MeetingPairs` |
 | The ambiguity check is sound and complete | `Haus.RuleLang.Proofs.Ambiguity` |
 | Intervals are sound; every intermediate integer fits 64 bits | `Haus.RuleLang.Proofs.Intervals` |
+| Matching costs at most one live entry per position per character | `Haus.RuleLang.Proofs.Cost` |
 -/
