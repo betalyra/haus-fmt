@@ -21,6 +21,7 @@ import json
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Literal, Never, Protocol, TypeAlias, TypeVar
 
 from ._error_codes import ERROR_CODES, ErrorCode
@@ -1350,6 +1351,8 @@ class _Checker:
         self.runner = runner
         """A batch runner's reading (rules.md Appendix A): imports read for their syntax only, a type defined
         twice and `closed < >` with a rule left to the rule checks (`rule-invalid`)."""
+        self.core_error: ErrorCode | None = None
+        """In a batch runner, the code of the first error of core §14, which it doesn't report when loading."""
         self.loaded: list[_Unit] = []
         """Every file, once loaded, the files it imports before it."""
         self.units: dict[str, _Unit] = {}
@@ -1840,28 +1843,18 @@ class _Checker:
 
     def check(self, text: str, key: str | None, id: str | None) -> SchemaFile:
         root = self.load(text, key, id, _fail_in(text), root=True)
-        for d in self.all_defs:
-            self.check_params(d)
-        _check_expansive_cycles(self.all_defs)
+        self.core(self.check_all_params)
+        self.core(lambda: _check_expansive_cycles(self.all_defs))
         # Evaluate every definition of every file (templates for generic ones), so all errors surface.
         templates: dict[_Def, Instance] = {}
         for d in self.all_defs:
-            self.current = d.unit
-            templates[d] = self.instance(d, tuple(ParamType(p) for p in d.params), d.decl.pos)
-            while self.queue:
-                inst, owner = self.queue.pop(0)
-                self.evaluate_instance(inst, owner)
-        for inst, pos, unit in self.pending_streams:
-            if inst.stream:
-                unit.fail(
-                    "misplaced-stream",
-                    f"{inst.name} is a Stream; a stream can only be the whole file, not part of a type",
-                    pos,
-                )
+            if self.undefined_name(d.decl, d.unit) is not None:
+                self.core_error = self.core_error or "unknown-type"
+                continue  # a batch runner's type naming one the file lacks: its rule's error, or unknown-type
+            self.core(partial(self.evaluate_template, d, templates))
+        self.core(self.check_streams)
         # §9.9: every cycle passes through a record, array or variant.
-        for inst in list(self.instances.values()):
-            self.current = self.def_of[inst].unit
-            self.resolve_ref(RefType(inst), inst.definition.offset, through_secret=True)
+        self.core(self.check_guarded)
         self.current = None
         rules: dict[str, CompiledRule] = {}
         for unit in self.loaded:
@@ -1870,13 +1863,65 @@ class _Checker:
 
         definitions = tuple(self.definition_of(d) for d in root.own.values())
         imported = {name: self.definition_of(d) for name, d in root.scope.items() if d.unit is not root}
-        instances = {name: templates[d] for name, d in root.scope.items()}
+        instances = {name: templates[d] for name, d in root.scope.items() if d in templates}
         raw = [*root.warnings, *_deprecated_uses(root), *_without_json_form(self.root_cases)]
         located = ((w, HausSyntaxError.at(text, w.pos, w.kind, w.message)) for w in sorted(raw, key=lambda w: w.pos))
         warnings = tuple(SchemaWarning(w.kind, w.message, at.offset, w.end, at.line, at.column) for w, at in located)
         return SchemaFile(definitions, dict(root.std), imported, id, warnings, instances, rules)
 
+    def core(self, step: Callable[[], object]) -> None:
+        """A check of core §14. A batch runner reports none of their errors when loading (rules.md Appendix A): it
+        keeps the first one's code for its `=` lines."""
+        if not self.runner:
+            step()
+            return
+        try:
+            step()
+        except HausSchemaFileError as e:
+            self.core_error = self.core_error or e.code
+            self.queue.clear()
+
+    def check_all_params(self) -> None:
+        for d in self.all_defs:
+            self.check_params(d)
+
+    def evaluate_template(self, d: _Def, templates: dict[_Def, Instance]) -> None:
+        self.current = d.unit
+        templates[d] = self.instance(d, tuple(ParamType(p) for p in d.params), d.decl.pos)
+        while self.queue:
+            inst, owner = self.queue.pop(0)
+            self.evaluate_instance(inst, owner)
+
+    def check_streams(self) -> None:
+        for inst, pos, unit in self.pending_streams:
+            if inst.stream:
+                unit.fail(
+                    "misplaced-stream",
+                    f"{inst.name} is a Stream; a stream can only be the whole file, not part of a type",
+                    pos,
+                )
+
+    def check_guarded(self) -> None:
+        for inst in list(self.instances.values()):
+            self.current = self.def_of[inst].unit
+            self.resolve_ref(RefType(inst), inst.definition.offset, through_secret=True)
+
     # ── rules (rules.md) ──
+
+    def undefined_name(self, decl: _TypeDecl, unit: _Unit, *, reach: bool = False) -> str | None:
+        """In a batch runner, the first type name `decl`'s shape names that its file lacks (rules.md App. A)."""
+        if not self.runner:
+            return None
+        bodies, seen = [decl.body], set[str]()
+        while bodies:  # with `reach`, through the types it names too
+            for name, _ in _names_in(bodies.pop()):
+                if (d := unit.scope.get(name)) is not None:
+                    if reach and name not in seen:
+                        seen.add(name)
+                        bodies.append(d.decl.body)
+                elif name not in BUILTINS and name not in _PRELUDE_GENERIC:
+                    return name
+        return None
 
     def unit_rules(self, unit: _Unit, templates: Mapping[_Def, Instance]) -> dict[str, CompiledRule]:
         """Checks the rules of one file in the order of rules.md §8.1, and compiles them, by type name."""
@@ -1884,8 +1929,8 @@ class _Checker:
         def info(decl: _TypeDecl) -> TypeInfo:
             d = unit.own[decl.name]
             duplicate = d.decl is not decl
-            inst = templates[d]
-            body = inst.body if not duplicate else None
+            inst = templates.get(d)
+            body = inst.body if inst is not None and not duplicate else None
             cases = {c.tag: self.case_shape(c.payload) for c in body.cases} if isinstance(body, VariantType) else {}
             own = frozenset(c.tag for c in decl.body.cases) if isinstance(decl.body, _VariantNode) else frozenset[str]()
             return TypeInfo(
@@ -1897,8 +1942,9 @@ class _Checker:
                 decl.direct_variant,
                 own,
                 cases,
-                lambda value: self.example_problem(inst, value),
+                lambda value: self.example_problem(inst, value) if inst is not None else "no shape",
                 duplicate,
+                self.undefined_name(decl, unit, reach=decl.rule is not None),
             )
 
         definitions = [info(item) if isinstance(item, _TypeDecl) else item for item in unit.items]
@@ -2045,8 +2091,16 @@ def declarations(text: str) -> Declarations | None:
     return Declarations(tuple(i.module for i in imports), {d.name: (len(d.params), d.name in stream) for d in types})
 
 
-def parse_rules_file(text: str) -> SchemaFile:
+def read_rules_file(text: str) -> tuple[SchemaFile, ErrorCode | None]:
     """Read a rules file as a batch runner does (rules.md Appendix A): a schema file whose imports are read for
     their syntax only, where a type defined twice and `closed < >` with a rule are the rule checks' errors
-    (`rule-invalid`). Raises `HausSchemaFileError`."""
-    return _Checker(None, runner=True).check(text, None, None)
+    (`rule-invalid`), and whose errors of core §14 aren't reported: the file, and the first such error's code (its
+    types don't compile). Raises `HausSchemaFileError`."""
+    checker = _Checker(None, runner=True)
+    file = checker.check(text, None, None)
+    return file, checker.core_error
+
+
+def parse_rules_file(text: str) -> SchemaFile:
+    """`read_rules_file`'s file."""
+    return read_rules_file(text)[0]

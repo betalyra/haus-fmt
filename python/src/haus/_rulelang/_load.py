@@ -119,6 +119,9 @@ class TypeInfo:
     """Decodes an example with the type's shape, without rules: None, or why it is no value of it (§4.4)."""
     duplicate: bool = False
     """A type defined twice, in a batch runner (Appendix A): `rule-invalid` there."""
+    undefined: str | None = None
+    """A type its shape names that the file doesn't define, in a batch runner (Appendix A): `rule-invalid` for a type
+    with a rule."""
 
 
 Definition = RuleDef | TypeInfo
@@ -322,13 +325,17 @@ class _Loader:
         return m
 
     def condition_nodes(self, p: Pattern) -> int:
-        """The nodes of the conditions of the named patterns `p` uses, each use counted (§7.4)."""
+        """The nodes of the conditions of the named patterns `p` uses and of its capture ranges' ends, each use
+        counted (§7.4)."""
 
         def walk(p: Pattern) -> Step[int]:
             match p:
                 case PName(name) if name in self.patterns:
                     return self.patterns[name].condition_nodes
-                case PGroup(inner) | PCapture(inner=inner) | PRep(inner):
+                case PCapture(inner=inner, lo=lo, hi=hi):
+                    ends = sum(self.nodes(e) for e in (lo, hi) if e is not None)
+                    return ends + (yield walk(inner))
+                case PGroup(inner) | PRep(inner):
                     return (yield walk(inner))
                 case PSeq(items) | PAlt(items):
                     total = 0
@@ -479,6 +486,8 @@ class _Loader:
             self.invalid(f"type {t.name} is defined twice", t.pos)
         if rule is None:
             return None
+        if t.undefined is not None:
+            self.invalid(f"{t.name}'s shape reaches {t.undefined}, which this file doesn't define", t.pos)
         clauses = rule.clauses
         if not t.direct_variant:
             self.invalid("a rule stands only on a variant written directly as the type's definition", rule.pos)
