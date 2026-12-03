@@ -902,12 +902,6 @@ class _SchemaParser:
             parser = self.rule_parser()
             rule = parser.rule()
             self.resume(parser.prev_end)
-        elif closed_empty is not None:
-            self.fail(
-                "closed-empty-variant",
-                "a closed variant needs at least one tag (closed < > would accept nothing)",
-                closed_empty,
-            )
         doc_start, doc = _doc_comment(self.text, attributes[0].pos if attributes else pos)
         attrs = tuple(a.attribute for a in attributes)
         direct = direct and isinstance(body, _VariantNode)
@@ -1890,12 +1884,6 @@ class _Checker:
         def info(decl: _TypeDecl) -> TypeInfo:
             d = unit.own[decl.name]
             duplicate = d.decl is not decl
-            if decl.closed_empty is not None and decl.rule is None:
-                unit.fail(
-                    "closed-empty-variant",
-                    "a closed variant needs at least one tag (closed < > would accept nothing)",
-                    decl.closed_empty,
-                )
             inst = templates[d]
             body = inst.body if not duplicate else None
             cases = {c.tag: self.case_shape(c.payload) for c in body.cases} if isinstance(body, VariantType) else {}

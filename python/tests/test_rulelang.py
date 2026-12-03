@@ -334,3 +334,11 @@ def test_a_rules_file_read_as_a_runner_does() -> None:
     with pytest.raises(HausSchemaFileError) as e:
         parse_rules_file('type C = closed < >\n  by "x"\n  where tag is upper*3\n  ok  EUR\n  bad Eur\n')
     assert e.value.code == "rule-invalid"
+    # No error of core §14 when loading: `closed < >` without a rule loads.
+    assert not parse_rules_file("type E = closed < >\n").rules
+
+
+def test_digits_only_is_judged_as_written() -> None:
+    """rules.md §5.4: every literal, range and set of an integer capture holds only digits, also under `p*0`."""
+    assert load_error(rule_text('s is {d: alpha*0 "1" in 0..9}')).code == "rule-invalid"
+    assert parse_schema_file(rule_text('s is {d: ""* "1" in 0..9}')).rules
