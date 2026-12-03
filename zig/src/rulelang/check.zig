@@ -845,7 +845,12 @@ const Loader = struct {
                         if (s[c.child].longest == null or s[c.child].longest.? > limits.integer_digits) {
                             return l.tooLarge(n.at, "an integer capture has at most {d} digits", .{limits.integer_digits});
                         }
-                        depth = @max(depth, (try l.exprSize(r.lo, cap.lo_callees)).depth, (try l.exprSize(r.hi, cap.hi_callees)).depth);
+                        // Its ends count as condition nodes (§7.4), before
+                        // anything is evaluated.
+                        const lo = try l.exprSize(r.lo, cap.lo_callees);
+                        const hi = try l.exprSize(r.hi, cap.hi_callees);
+                        depth = @max(depth, lo.depth, hi.depth);
+                        x.cond_nodes +|= lo.nodes +| hi.nodes;
                     }
                     cap_index += 1;
                     x.depth = depth +| 1;
@@ -1065,6 +1070,9 @@ const TypeCheck = struct {
         const rule = t.rule;
         if (def.body.kind != .variant) return l.invalid(rule.at, "a rule stands only on a variant written directly as the type", .{});
         if (def.params.len > 0) return l.invalid(rule.at, "a rule stands only on a type without parameters", .{});
+        // Only in the batch runner, which loads a file with unknown types
+        // (Appendix A): a type with a rule needs its shape.
+        if (try namesUnknown(l.gpa, def)) return l.invalid(def.at, "{s} has a rule, and its shape names a type the file doesn't define", .{def.name});
         if (rule.clauses.len == 0) return l.invalid(rule.at, "a rule has at least one clause (where …)", .{});
         var ok = false;
         var bad = false;
@@ -1273,6 +1281,39 @@ const TypeCheck = struct {
 };
 
 // ── helpers ──────────────────────────────────────────────────
+
+/// Whether the shape of `def`, through the types it names, names a type
+/// that isn't resolved (an unknown type, which only the batch runner
+/// loads).
+fn namesUnknown(gpa: Allocator, def: *const schema.Def) Allocator.Error!bool {
+    var work: std.ArrayList(*const schema.Expr) = .empty;
+    defer work.deinit(gpa);
+    var seen: std.AutoHashMapUnmanaged(*const schema.Def, void) = .empty;
+    defer seen.deinit(gpa);
+    try seen.put(gpa, def, {});
+    try work.append(gpa, def.body);
+    while (work.pop()) |e| switch (e.kind) {
+        .param => {},
+        .paren => |inner| try work.append(gpa, inner),
+        .name => |n| {
+            switch (n.ref) {
+                .unresolved => return true,
+                .def => |d| if (!(try seen.getOrPut(gpa, d)).found_existing) try work.append(gpa, d.body),
+                else => {},
+            }
+            try work.appendSlice(gpa, n.args);
+        },
+        .record => |rec| for (rec.members) |m| switch (m) {
+            .field => |f| try work.append(gpa, f.type),
+            .spread => |s| if (s.ref == .def and !(try seen.getOrPut(gpa, s.ref.def)).found_existing) try work.append(gpa, s.ref.def.body),
+        },
+        .variant => |vt| for (vt.alts) |a| switch (a) {
+            .case => |cd| try work.appendSlice(gpa, cd.args),
+            .spread => |s| if (s.ref == .def and !(try seen.getOrPut(gpa, s.ref.def)).found_existing) try work.append(gpa, s.ref.def.body),
+        },
+    };
+    return false;
+}
 
 fn paramIndex(d: *const syntax.FnDef, name: []const u8) ?usize {
     for (d.params, 0..) |prm, i| if (std.mem.eql(u8, prm.name, name)) return i;

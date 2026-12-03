@@ -278,6 +278,10 @@ pub const Schema = struct {
     /// The rule language's definitions of the file that its rules use when
     /// checking values (spec/rules.md), if it has rules.
     lang: ?*const rulelang.FileRules = null,
+    /// With `LoadOptions.rule_runner`: the error of core §14 the file has
+    /// (an unknown type), which the runner's batch format reports when
+    /// decoding instead of when loading (spec/rules.md, Appendix A).
+    deferred: ?Code = null,
 
     pub fn deinit(s: *Schema) void {
         const gpa = s.arena.child_allocator;
@@ -968,7 +972,14 @@ const Checker = struct {
             },
             .name => |*n| {
                 var buf: [64]u8 = undefined;
-                const ref = c.lookup(n.name) orelse return c.fail(.@"unknown-type", e.at, "unknown type {s}", .{errors.quoteText(&buf, n.name)});
+                const ref = c.lookup(n.name) orelse {
+                    if (!c.rule_runner) return c.fail(.@"unknown-type", e.at, "unknown type {s}", .{errors.quoteText(&buf, n.name)});
+                    // The batch runner loads the file: the name stays
+                    // unresolved, and decoding gives this code (Appendix A).
+                    if (c.schema.deferred == null) c.schema.deferred = .@"unknown-type";
+                    for (n.args) |a| try c.resolve(def, a, false);
+                    return;
+                };
                 n.ref = ref;
                 const want: usize = switch (ref) {
                     .builtin => |b| b.arity(),
@@ -1327,7 +1338,8 @@ const Checker = struct {
                         .param => |i| c.exprHead(n.args[i]),
                     };
                 },
-                .unresolved => unreachable,
+                // An unknown type in the batch runner (see `resolve`).
+                .unresolved => return .guarded,
             },
         }
     }

@@ -114,6 +114,8 @@ fn runLine(gpa: Allocator, arena: Allocator, out: *std.Io.Writer, s: *const haus
             return verdict(out, try rulelang.eval.checkTag(rule, gpa, bytes, false));
         },
         .whole => {
+            // A file that breaks core §14 can't be decoded with.
+            if (s.deferred) |code| return out.print("err {s}", .{@tagName(code)});
             var d: haus.Diagnostic = .{};
             _ = haus.decoding.decodeText(gpa, arena, def, bytes, .{ .diagnostic = &d }) catch |e| switch (e) {
                 error.Haus => {

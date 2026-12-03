@@ -156,16 +156,23 @@ test "a chain of 20,000 operators and one of 5,000 functions" {
         try testing.expectEqual(errors.Code.@"rule-too-large", try loadError(text.items));
     }
     {
-        // Doubling chains: each body once per combination (§6.4), also in
-        // a capture's range, whose nodes are not counted.
-        var text: std.ArrayList(u8) = .empty;
-        defer text.deinit(gpa);
-        try text.appendSlice(gpa, "fn g0(x) = x\n");
-        for (1..60) |i| try text.print(gpa, "fn g{d}(x) = g{d}(x) + g{d}(x) - g{d}(x)\n", .{ i, i - 1, i - 1, i - 1 });
-        try text.appendSlice(gpa, "type T = closed < T String >\n  by \"t\"\n  where T(s): s is {d: digit in 0..g59(9)}\n  ok T(\"a\")\n  bad T(\"b\")\n");
-        const s = try schema.load(gpa, text.items, .{});
-        defer s.deinit();
-        try testing.expect(try checkString(s, "T", "9") == .ok);
+        // Doubling chains in a capture's range: its ends count as
+        // condition nodes (§7.4), with saturating counts, so a long chain
+        // is too large before anything is evaluated, and a short one loads.
+        for ([_]usize{ 60, 6 }) |n| {
+            var text: std.ArrayList(u8) = .empty;
+            defer text.deinit(gpa);
+            try text.appendSlice(gpa, "fn g0(x) = x\n");
+            for (1..n) |i| try text.print(gpa, "fn g{d}(x) = g{d}(x) + g{d}(x) - g{d}(x)\n", .{ i, i - 1, i - 1, i - 1 });
+            try text.print(gpa, "type T = closed < T String >\n  by \"t\"\n  where T(s): s is {{d: digit in 0..g{d}(9)}}\n  ok T(\"a\")\n  bad T(\"b\")\n", .{n - 1});
+            if (n == 60) {
+                try testing.expectEqual(errors.Code.@"rule-too-large", try loadError(text.items));
+                continue;
+            }
+            const s = try schema.load(gpa, text.items, .{});
+            defer s.deinit();
+            try testing.expect(try checkString(s, "T", "9") == .ok);
+        }
     }
 }
 
