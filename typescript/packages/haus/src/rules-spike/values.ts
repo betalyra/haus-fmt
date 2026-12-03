@@ -40,7 +40,8 @@ export function shapeSchema(shapes: ReadonlyMap<string, Shape>, name: string): h
   if (prelude !== undefined) return prelude
   const shape = shapes.get(name)
   if (shape === undefined) throw new Error(`no type ${name}`)
-  if (shape.cases.size === 0) return h.AnyTag
+  // `< >` takes any tag; `closed < >` has no value at all.
+  if (shape.cases.size === 0) return shape.closed ? h.Variant({}) : h.AnyTag
   const cases = Object.fromEntries([...shape.cases].map(([tag, args]) => [tag, args.length === 0 ? h.Unit : h.Tuple(...args.map((a) => argumentSchema(shapes, a)))]))
   return shape.closed && !shape.open ? h.Variant(cases) : h.OpenVariant(cases)
 }
