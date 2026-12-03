@@ -460,7 +460,7 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
           intro b' conds' he; cases he
           exact H.2
     -- Step 6
-    have H6 := forIn_inv _ _ (fun pre (st : Option (Auto × Option String) × List (Binder × List CCond)) =>
+    have H6 := forIn_inv _ _ (fun pre (st : Option IsC × List (Binder × List CCond)) =>
       ∀ bc ∈ st.2, ∃ conds, Clause.case bc.1 conds ∈ pre ∧ Clause6 env fuel conds bc.2)
       ?s6 _ (fun _ h => (by cases h)) _ h6
     case s6 =>
@@ -815,6 +815,27 @@ theorem loadType_fits {env : Env} {types : Types} {fuel : Nat} {name : String} {
   · simpa [ctxAt] using hrel
   · simpa [ctxAt] using hivs
 
+/--
+Every integer a tag clause computes fits 64 bits, for a tag within the
+string limit of core §7 (as every parsed tag is): its integer captures' own
+values, and its named patterns' conditions after the match.
+-/
+def TagFits (R : Rules) (t : CType) (type : String) : Prop :=
+  ∀ c, t.tagRule = some c → type.length ≤ maxText → ∀ caps, c.auto.run c.tags type.toList = some caps →
+    CapsFit type.toList caps c.checks ∧ PostFits R type.toList caps c.msg c.checks
+
+/-- **A tag clause loads as an `is` does**: well formed, its checks computing only integers that fit. -/
+theorem loadType_tagFits {env : Env} {types : Types} {fuel : Nat} {name : String} {ps : List String} {body : Ty}
+    {r : Rule} {T : CType} (henv : EnvOk env) (hpats : PatsFit env fuel)
+    (h : loadType env types fuel name ps body r = .ok T) :
+    ∀ c, T.tagRule = some c → c.Ok ∧ ChecksFit env.fns fuel c.checks := by
+  intro c hc
+  refine ⟨(loadType_ok henv h).tag c hc, ?_⟩
+  obtain ⟨_, _, h6t, _⟩ := loadType_steps henv.nodup h
+  obtain ⟨p, _, _, _, _, _, hchk⟩ := h6t c hc
+  rw [hchk]
+  exact expand_checksFit env fuel (fun n P hl => hpats n P (mem_of_lookup hl)) p 0
+
 theorem PatsFit.cons {env : Env} {fuel : Nat} {n : String} {e : Entry} (h : PatsFit env fuel)
     (he : ∀ P, e = .pat P → ChecksFit env.fns fuel P.checks) : PatsFit ((n, e) :: env) fuel := by
   have hf : Env.fns ((n, e) :: env) = env.fns ++ Env.fns [(n, e)] := fns_append [(n, e)] env
@@ -831,15 +852,17 @@ theorem FnLits.cons {env : Env} {n : String} {e : Entry} (h : FnLits env) (he : 
   · cases he'; exact he F rfl
   · exact h f F hm
 
-/-- What a compiled type guarantees: its rule's integers fit, for arguments of the types of its definition. -/
+/-- What a compiled type guarantees: its tag clause's checks and its rule's integers fit, for arguments of the types of its definition. -/
 def TypeFits (ds : List Def) (envT : Env) (fuel : Nat) (T : CType) : Prop :=
-  T.cases = [] ∨ ∃ cl as ks r, Def.type T.name [] (.variant cl as ks) (some r) ∈ ds ∧
+  (∀ c, T.tagRule = some c → c.Ok ∧ ChecksFit envT.fns fuel c.checks) ∧
+  (T.cases = [] ∨ ∃ cl as ks r, Def.type T.name [] (.variant cl as ks) (some r) ∈ ds ∧
     ∀ (R : Rules) more, R.fns = envT.fns ++ more → R.fuel = fuel → ∀ args,
-      (∀ tys, (caseArgs as ks).lookup T.name = some tys → ArgsFit args tys) → ClausesFit R T T.name args
+      (∀ tys, (caseArgs as ks).lookup T.name = some tys → ArgsFit args tys) → ClausesFit R T T.name args)
 
 theorem TypeFits.sub {ds ds' : List Def} {envT : Env} {fuel : Nat} {T : CType} (h : TypeFits ds envT fuel T)
     (hs : ∀ d ∈ ds, d ∈ ds') : TypeFits ds' envT fuel T := by
-  rcases h with h | ⟨cl, as, ks, r, hm, h⟩
+  refine ⟨h.1, ?_⟩
+  rcases h.2 with h | ⟨cl, as, ks, r, hm, h⟩
   · exact .inl h
   · exact .inr ⟨cl, as, ks, r, hs _ hm, h⟩
 
@@ -909,7 +932,7 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
-          refine .inr ⟨env, [], rfl, .inr ⟨cl, as, ks, r, ?_, ?_⟩⟩
+          refine .inr ⟨env, [], rfl, loadType_tagFits henv hpats hT, .inr ⟨cl, as, ks, r, ?_, ?_⟩⟩
           · rw [hname, ← hps, ← hb]; exact List.mem_cons_self
           · rw [hname]; exact hfit
       | none =>
@@ -918,7 +941,7 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
-          exact .inr ⟨env, [], rfl, .inl rfl⟩
+          exact .inr ⟨env, [], rfl, fun _ h => (by cases h), .inl rfl⟩
     | imp =>
       simp only [loadDefs] at h
       exact lift env acc seen henv hfl hpats ⟨[], rfl⟩ (fun T hT => .inl hT) h
@@ -976,14 +999,15 @@ A binding that evaluates in 64 bits never overflows, wraps or rounds.
 with that fuel along every path evaluation can take (`ivOf_enough`); with
 `evalExpr_stable`, a condition's value is the one any larger fuel gives.
 
-Stated for `checkCase R type args`: the compiled type it finds, and the
-clause on the case it checks (`runConds`, from the binder's names on).
+Stated for `checkCase R type args`: the compiled type it finds, its tag
+clause (`runTag`, for a tag within the string limit), and the clause on the
+case it checks (`runConds`, from the binder's names on).
 -/
 theorem load_intsFit {input : Text} {R : Rules} {ds : List Def} (h : load input = .ok R)
     (hds : parseFile input = .ok ds) (type : String) (args : List Val)
     (hargs : ∀ cl as ks r tys, Def.type type [] (.variant cl as ks) (some r) ∈ ds →
       (caseArgs as ks).lookup type = some tys → ArgsFit args tys) :
-    ∀ t, R.types.find? (·.name == type) = some t → ClausesFit R t type args := by
+    ∀ t, R.types.find? (·.name == type) = some t → TagFits R t type ∧ ClausesFit R t type args := by
   unfold load at h
   obtain ⟨ds', hds', h⟩ := bind_ok h
   rw [hds] at hds'; cases hds'
@@ -998,7 +1022,11 @@ theorem load_intsFit {input : Text} {R : Rules} {ds : List Def} (h : load input 
       (fun _ _ h => (by cases h)) (fun _ _ h => (by cases h)) (checkTexts_ok hlits) hdefs t hmem with
     ht | ⟨envT, more, rfl, hok⟩
   · cases ht
-  · rcases hok with hc | ⟨cl, as, ks, r, hdef, hfit⟩
+  · refine ⟨fun c hc hlen caps hrun => ?_, ?_⟩
+    · obtain ⟨hok', hchk⟩ := hok.1 c hc
+      exact ⟨isC_capsFit hok' hrun, hchk _ _ (by simp only; rw [fns_append]) rfl _ caps c.msg
+        (by rw [String.length_toList]; exact hlen)⟩
+    rcases hok.2 with hc | ⟨cl, as, ks, r, hdef, hfit⟩
     · intro b out hf
       rw [hc] at hf; cases hf
     · rw [← hname]

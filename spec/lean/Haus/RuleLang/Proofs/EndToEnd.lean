@@ -36,17 +36,23 @@ theorem load_spec {input : Text} {R : Rules} (h : load input = .ok R) :
 
 /-! ## Goal 1 and 2, as stated on `load` -/
 
+/-- A compiled pattern of a type's rule: its tag clause's, or an `s is p` of a case clause. -/
+def CType.HasPat (T : CType) (c : IsC) : Prop := T.tagRule = some c ∨ ∃ bc ∈ T.cases, CCond.is c ∈ bc.2
+
 /--
 **Every pattern that loads is well formed.** For every compiled `s is p`,
-the automaton is that of a core pattern with no tag inside a repetition,
-every range of every set written low to high from a character, its tags
-distinct and below the tag count matching is run with; and for a tag
-pattern, the same without the tags.
+and the tag clause's pattern, the automaton is that of a core pattern with
+no tag inside a repetition, every range of every set written low to high
+from a character, its tags distinct and below the tag count matching is run
+with, not ambiguous; every capture range it checks is on a capture of at
+most 18 characters.
 -/
 theorem load_patterns {input : Text} {R : Rules} (h : load input = .ok R) :
-    ∀ T ∈ R.types, (∀ A m, T.tagRule = some (A, m) → TagOk A) ∧ ∀ bc ∈ T.cases, ∀ c, CCond.is c ∈ bc.2 → c.Ok := by
+    ∀ T ∈ R.types, ∀ c, T.HasPat c → c.Ok := by
   obtain ⟨ds, env, _, _, _, _, _, hts⟩ := load_spec h
-  exact fun T hT => ⟨(hts T hT).tag, (hts T hT).is⟩
+  rintro T hT c (hc | ⟨bc, hbc, hc⟩)
+  · exact (hts T hT).tag c hc
+  · exact (hts T hT).is bc hbc c hc
 
 /--
 **Every condition that loads is kinded**, by the rules `HasKind` states
@@ -73,17 +79,11 @@ pattern, expanded (named patterns inlined, counts written out), reads it;
 nothing is lost and nothing is added. The same holds for a tag pattern.
 -/
 theorem load_run_iff {input : Text} {R : Rules} (h : load input = .ok R) :
-    ∀ T ∈ R.types,
-      (∀ A m, T.tagRule = some (A, m) → ∃ e : Core, A = e.auto ∧ ∀ w, A.run 0 w ≠ none ↔ Accepts e w) ∧
-      ∀ bc ∈ T.cases, ∀ c, CCond.is c ∈ bc.2 →
-        ∃ e : Core, c.auto = e.auto ∧ ∀ w, c.auto.run c.tags w ≠ none ↔ Accepts e w := by
-  intro T hT
-  obtain ⟨htag, his⟩ := load_patterns h T hT
-  refine ⟨fun A m hA => ?_, fun bc hbc c hc => ?_⟩
-  · obtain ⟨e, rfl, hst, _, _⟩ := htag A m hA
-    exact ⟨e, rfl, run_ne_none_iff e hst 0⟩
-  · obtain ⟨e, hA, hst, _⟩ := his bc hbc c hc
-    exact ⟨e, hA, fun w => by rw [hA]; exact run_ne_none_iff e hst c.tags w⟩
+    ∀ T ∈ R.types, ∀ c, T.HasPat c →
+      ∃ e : Core, c.auto = e.auto ∧ ∀ w, c.auto.run c.tags w ≠ none ↔ Accepts e w := by
+  intro T hT c hc
+  obtain ⟨e, hA, hst, _⟩ := load_patterns h T hT c hc
+  exact ⟨e, hA, fun w => by rw [hA]; exact run_ne_none_iff e hst c.tags w⟩
 
 /--
 **Captures are those of the one reading.** For a rule author: every pattern
@@ -92,11 +92,11 @@ each capture's text is fixed by the text alone: the offsets matching reports
 are those of the one reading, whichever path the matcher kept.
 -/
 theorem load_captures {input : Text} {R : Rules} (h : load input = .ok R) :
-    ∀ T ∈ R.types, ∀ bc ∈ T.cases, ∀ c, CCond.is c ∈ bc.2 →
+    ∀ T ∈ R.types, ∀ c, T.HasPat c →
       ∃ e : Core, c.auto = e.auto ∧ Unambiguous e.numbered ∧
         ∀ w cs, c.auto.run c.tags w = some cs → ∀ u, Reads e.numbered u → Ev.text u = w → cs = capsOf c.tags u := by
-  intro T hT bc hbc c hc
-  obtain ⟨e, hA, hst, hsets, hnd, hlt, hamb, -⟩ := (load_patterns h T hT).2 bc hbc c hc
+  intro T hT c hc
+  obtain ⟨e, hA, hst, hsets, hnd, hlt, hamb, -⟩ := load_patterns h T hT c hc
   have hun : Unambiguous e.numbered := (ambiguous_eq_false_iff e hst hsets).mp (hA ▸ hamb)
   refine ⟨e, hA, hun, fun w cs hrun => ?_⟩
   rw [hA] at hrun

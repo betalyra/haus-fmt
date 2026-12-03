@@ -95,6 +95,11 @@ def CCondFrom (env : Env) (fuel : Nat) (conds : List Cond) : CCond → Prop
       c.tags = (expand env fuel 0 p).next ∧ c.auto.ambiguous = false ∧ c.checks = (expand env fuel 0 p).checks
   | .expr e _ => ∃ msg, (⟨.expr e, msg⟩ : Cond) ∈ conds
 
+/-- Step 6 for a tag clause: compiled from its pattern as an `is` is. -/
+def TagFrom (env : Env) (fuel : Nat) (clauses : List Clause) (c : IsC) : Prop :=
+  ∃ p msg, Clause.tag p msg ∈ clauses ∧ c.auto = (expand env fuel 0 p).core.auto ∧
+    c.tags = (expand env fuel 0 p).next ∧ c.auto.ambiguous = false ∧ c.checks = (expand env fuel 0 p).checks
+
 theorem mem_zip_of_length {α β : Type} : ∀ {l : List α} {l' : List β} {a : α},
     l.length ≤ l'.length → a ∈ l → ∃ b, (a, b) ∈ l.zip l'
   | [], _, _, _, h => by cases h
@@ -111,8 +116,7 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
     (h : loadType env types fuel name ps body r = .ok T) :
     let L := (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ ∀ c ∈ r.clauses, c.LitsOk
     (∀ c ∈ r.clauses, ClauseOk3 env L c) ∧ (∀ c ∈ r.clauses, ClauseOk4 env c) ∧
-    (∀ A m, T.tagRule = some (A, m) → ∃ p msg, Clause.tag p msg ∈ r.clauses ∧
-      A = (expand env fuel 0 p).core.auto ∧ A.ambiguous = false) ∧
+    (∀ c, T.tagRule = some c → TagFrom env fuel r.clauses c) ∧
     (∀ bc ∈ T.cases, ∃ conds, Clause.case bc.1 conds ∈ r.clauses ∧ ∀ cc ∈ bc.2, CCondFrom env fuel conds cc) := by
   intro L
   unfold loadType at h
@@ -139,6 +143,7 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
       cases a with
       | tag p msg =>
         obtain ⟨_, h1, hf⟩ := bind_ok hf
+        obtain ⟨_, _, hf⟩ := bind_ok hf
         cases hf
         refine ⟨_, rfl, fun c hc => ?_⟩
         rcases List.mem_append.mp hc with hc | hc
@@ -256,11 +261,10 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
     · obtain ⟨bs, hbs⟩ := mem_zip_of_length (Nat.le_of_eq H2.symm) hc
       exact H3.2 _ hbs
     -- Step 6: every compiled condition comes from its clause
-    have H6 := forIn_inv _ _ (fun pre (st : Option (Auto × Option String) × List (Binder × List CCond)) =>
-      (∀ A m, st.1 = some (A, m) → ∃ p msg, Clause.tag p msg ∈ pre ∧
-        A = (expand env fuel 0 p).core.auto ∧ A.ambiguous = false) ∧
+    have H6 := forIn_inv _ _ (fun pre (st : Option IsC × List (Binder × List CCond)) =>
+      (∀ c, st.1 = some c → TagFrom env fuel pre c) ∧
       (∀ bc ∈ st.2, ∃ conds, Clause.case bc.1 conds ∈ pre ∧ ∀ cc ∈ bc.2, CCondFrom env fuel conds cc))
-      ?s6 _ ⟨fun _ _ h => (by cases h), fun _ h => by cases h⟩ _ h6
+      ?s6 _ ⟨fun _ h => (by cases h), fun _ h => by cases h⟩ _ h6
     case s6 =>
       intro pre a rest s r' hcl hI hf
       cases a with
@@ -268,10 +272,10 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
         obtain ⟨x, hx, hf⟩ := bind_ok hf
         obtain ⟨_, _, hf⟩ := bind_ok hf
         cases hf
-        obtain ⟨_, hamb⟩ := compilePat_ok hx
-        refine ⟨_, rfl, fun A m hA => ?_, fun bc hbc => ?_⟩
-        · cases hA
-          exact ⟨p, msg, by simp, rfl, hamb⟩
+        obtain ⟨rfl, hamb⟩ := compilePat_ok hx
+        refine ⟨_, rfl, fun c hc => ?_, fun bc hbc => ?_⟩
+        · cases hc
+          exact ⟨p, msg, by simp, rfl, rfl, hamb, rfl⟩
         · obtain ⟨conds, h1, h2⟩ := hI.2 bc hbc
           exact ⟨conds, by simp [h1], h2⟩
       | case b conds =>
@@ -305,8 +309,8 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
             · exact mono cc hcc
             · simp only [List.mem_singleton] at hcc; subst hcc
               exact ⟨p, msg', by simp, rfl, rfl, hamb, rfl⟩
-        refine ⟨_, rfl, fun A m hA => ?_, fun bc hbc => ?_⟩
-        · obtain ⟨p, msg, h1, h2⟩ := hI.1 A m hA
+        refine ⟨_, rfl, fun c hc => ?_, fun bc hbc => ?_⟩
+        · obtain ⟨p, msg, h1, h2⟩ := hI.1 c hc
           exact ⟨p, msg, by simp [h1], h2⟩
         · rcases List.mem_append.mp hbc with hbc | hbc
           · obtain ⟨conds', h1, h2⟩ := hI.2 bc hbc

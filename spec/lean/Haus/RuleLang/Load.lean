@@ -27,6 +27,9 @@ draft's order, each over the whole definition:
    capture ranges evaluated, never empty.
 6. **Patterns**: expanded (`expand`), the position automaton built, and
    ambiguity decided (`Auto.ambiguous`); a tag pattern accepts only tags.
+   A tag clause's pattern goes through steps 3 to 6 as an `is` pattern does,
+   and its named patterns' conditions count toward the condition nodes
+   (rules.md §4.3, §7.4).
 7. **Examples**: each `ok` and `bad` value fits the type's shape (`fits`);
    they are not run here (draft: only tools and tests run them).
 
@@ -750,7 +753,8 @@ inductive CCond where
 /-- A type's rule, compiled: its clauses per case, and its tag pattern. -/
 structure CType where
   name : String
-  tagRule : Option (Auto × Option String)
+  /-- The tag clause, compiled as an `is` on the tag, without length first (`bound` is none). -/
+  tagRule : Option IsC
   cases : List (Binder × List CCond)
   deriving Inhabited
 
@@ -1000,7 +1004,10 @@ def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List
   -- Step 4: size
   for c in r.clauses do
     match c with
-    | .tag p _ => patLimits env (patFacts env p) p
+    | .tag p _ =>
+      let f := patFacts env p
+      patLimits env f p
+      check (f.condNodes ≤ maxCondNodes) .tooLarge s!"conditions of more than {maxCondNodes} nodes"
     | .case _ conds =>
       let mut nodes := 0
       for cd in conds do
@@ -1030,15 +1037,15 @@ def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List
             fun (x, v) => (x, { v with iv := ivs.lookup x })
         | .expr e => let _ ← ivOf env fuel ctx e
   -- Step 6: patterns
-  let mut tagRule : Option (Auto × Option String) := none
+  let mut tagRule : Option IsC := none
   let mut compiled : List (Binder × List CCond) := []
   for c in r.clauses do
     match c with
     | .tag p msg =>
       let (x, A) := compilePat env fuel p
-      let _ ← x
+      let x ← x
       check A.onlyTags .invalid "a tag pattern accepts a text that isn't a tag"
-      tagRule := some (A, msg)
+      tagRule := some ⟨"", A, x.next, none, x.checks, [], msg⟩
     | .case b conds =>
       let es := condExprs conds
       let mut out : List CCond := []

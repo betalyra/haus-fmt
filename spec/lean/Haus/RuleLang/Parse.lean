@@ -258,14 +258,18 @@ end
 
 /-! ## Patterns -/
 
-/-- Whether a pattern part (`prep`) starts here: a string, `(`, `{`, or a name or class. -/
+/--
+Whether a pattern part (`prep`) starts here: a string, `(`, `{`, or a name
+or class (`pname`: not `_`, a word, or `import`, so a named pattern ends
+where an import follows; rules.md §3.3).
+-/
 def startsPart (t : Text) : Bool :=
   match t with
   | c :: _ =>
     if c == '"' || c == '(' || c == '{' then true
     else if isLowerStart c then
       let w := wordAt t
-      w != "_" && (!keywords.contains w)
+      w != "_" && w != "import" && (!keywords.contains w)
     else false
   | [] => false
 

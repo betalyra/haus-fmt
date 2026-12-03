@@ -74,12 +74,9 @@ def IsC.Ok (c : IsC) : Prop :=
     c.auto.ambiguous = false ∧
     ∀ k lo hi, PostCheck.range k lo hi ∈ c.checks → ∃ a, TagSub k a e ∧ Within (some maxDigits) a
 
-/-- A compiled tag pattern. -/
-def TagOk (A : Auto) : Prop := ∃ e : Core, A = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ A.ambiguous = false
-
 /-- A compiled type's rule: its patterns well formed, its condition expressions kinded (given the text literals' limit `L`). -/
 structure CType.Ok (L : Prop) (fns : Fns) (T : CType) : Prop where
-  tag : ∀ A m, T.tagRule = some (A, m) → TagOk A
+  tag : ∀ c, T.tagRule = some c → c.Ok
   is : ∀ bc ∈ T.cases, ∀ c, CCond.is c ∈ bc.2 → c.Ok
   expr : L → ∀ bc ∈ T.cases, ∀ e m, CCond.expr e m ∈ bc.2 → ∃ Γ, HasKind fns Γ e .bool
 
@@ -125,10 +122,14 @@ theorem loadType_ok {env : Env} {types : Types} {fuel : Nat} {name : String} {ps
     {r : Rule} {T : CType} (henv : EnvOk env) (h : loadType env types fuel name ps body r = .ok T) :
     T.Ok (FnLits env ∧ ∀ c ∈ r.clauses, c.LitsOk) env.fns := by
   obtain ⟨h3, h4, h6t, h6c⟩ := loadType_steps henv.nodup h
-  refine ⟨fun A m hA => ?_, fun bc hbc c hc => ?_, fun hL bc hbc e m hm => ?_⟩
-  · obtain ⟨p, msg, hmem, rfl, hamb⟩ := h6t A m hA
-    have hx := ((expand_ok env fuel henv (h3 _ hmem)).2 0)
-    exact ⟨_, rfl, hx.stars, hx.sets, hamb⟩
+  refine ⟨fun c hc => ?_, fun bc hbc c hc => ?_, fun hL bc hbc e m hm => ?_⟩
+  · obtain ⟨p, msg, hmem, hauto, htags, hamb, hchk⟩ := h6t c hc
+    have hwf : PatWF env false p := h3 _ hmem
+    have hx := (expand_ok env fuel henv hwf).2 0
+    refine ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb,
+      fun k lo hi hm => ?_⟩
+    rw [hchk] at hm
+    exact expand_ranges env fuel henv hwf (h4 _ hmem) 0 k lo hi hm
   · obtain ⟨conds, hmem, hcc⟩ := h6c bc hbc
     obtain ⟨p, msg, hcd, hauto, htags, hamb, hchk⟩ := hcc _ hc
     have hwf : PatWF env false p := h3 _ hmem _ hcd
@@ -283,7 +284,7 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
-          exact .inr ⟨env, ⟨[], rfl⟩, henv, ⟨fun _ _ h => (by cases h), fun _ h => (by cases h),
+          exact .inr ⟨env, ⟨[], rfl⟩, henv, ⟨fun _ h => (by cases h), fun _ h => (by cases h),
             fun _ _ h => (by cases h)⟩⟩
     | imp =>
       simp only [loadDefs] at h

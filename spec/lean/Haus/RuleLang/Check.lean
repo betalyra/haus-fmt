@@ -92,6 +92,17 @@ def bindArgs : List Sub → List Val → List (String × Val)
   | _, _ => []
 
 /--
+A tag clause (rules.md §4.3): the tag is checked as `s is p` checks a
+string, without length first: the match, then the capture ranges and the
+named patterns' conditions of the parts that took part, with the messages
+of an `is` (§9.3).
+-/
+def runTag (R : Rules) (c : IsC) (tag : String) : Option String :=
+  match runIs.matchIt R [] c tag.toList with
+  | .ok _ => none
+  | .error m => some m
+
+/--
 **Checking `TYPE(args)`**: the case whose tag is the type's name, with every
 clause on that case applied. A tag pattern accepts tags without a payload,
 so it rejects a case with arguments (draft: `CHF(1)` is `rule-rejected`).
@@ -101,8 +112,11 @@ def checkCase (R : Rules) (type : String) (args : List Val) : Option String :=
   | none => some "not a type of these rules"
   | some t =>
     match t.tagRule with
-    | some (A, m) =>
-      if !args.isEmpty || (A.run 0 type.toList).isNone then some (m.getD noMatch) else clauses t
+    | some c =>
+      if !args.isEmpty then some (c.msg.getD noMatch)
+      else match runTag R c type with
+        | some m => some m
+        | none => clauses t
     | none => clauses t
 where
   clauses (t : CType) : Option String :=

@@ -698,14 +698,14 @@ In [`LoadPatterns`](Haus/RuleLang/Proofs/LoadPatterns.lean),
 for them. The theorems on `load`
 are stated on what it returns (`Rules`) and what `checkCase` runs: the
 automaton of an `s is p` (`c.auto.run c.tags`, inside `runIs`), a tag rule's
-(`A.run 0`), and the condition expressions.
+(since phase 4 an `IsC` too, run by `runTag`), and the condition expressions.
 
 | Theorem | Says | Hypotheses |
 |---|---|---|
-| `load_patterns` (EndToEnd) | Every compiled `s is p` is the automaton of a core (`IsC.Ok`): no tag inside a repetition, every range of every set from a character low to high, tags distinct and below the tag count `run` is given, not ambiguous; a tag rule the same without tags | — |
+| `load_patterns` (EndToEnd) | Every compiled `s is p` is the automaton of a core (`IsC.Ok`): no tag inside a repetition, every range of every set from a character low to high, tags distinct and below the tag count `run` is given, not ambiguous; since phase 4 the same for the tag clause's pattern (`CType.HasPat`), and every capture range it checks is on a capture of at most 18 characters | — |
 | `load_kinds` (EndToEnd) | Every compiled condition expression is `HasKind … .bool` with the functions evaluation calls (`R.fns`) | — (until phase 4: the file's text literals within the string limit, `Def.LitsOk`) |
 | `load_agreeFns` (EndToEnd) | `R.fns` is `env.fns` of definitions with each name once, and `AgreeFns env R.fns` | — |
-| `load_run_iff` (EndToEnd) | For every loaded `s is p` there is a core `e` with `c.auto = e.auto` and `c.auto.run c.tags w ≠ none ↔ Accepts e w`; the same for a tag rule with `A.run 0` | — |
+| `load_run_iff` (EndToEnd) | For every loaded `s is p` there is a core `e` with `c.auto = e.auto` and `c.auto.run c.tags w ≠ none ↔ Accepts e w`; the same for the tag clause's pattern | — |
 | `load_captures` (EndToEnd) | … and `Unambiguous e.numbered`, and the captures `run` reports are those of the one reading (`capsOf c.tags u`) | — |
 | `scopePat_wf`, `expand_ok`, `loadPat_ok` (LoadPatterns) | Step 3's scoping gives `PatWF`; expanding such a pattern gives a well-formed core with tags `k … next − 1`, each once, `next − k` its count of captures and markers; named patterns are stored that way (`EnvOk`) | — |
 | `kindOf_hasKind`, `scopePat_table`, `agreeFns` (LoadKinds) | `kindOf` accepting gives `HasKind` with `Env.fns`, and keeps its table of checked calls valid (`TableOk`); with each name once, `Env.fns` agrees with `Env.fn?` | text literals within the limit |
@@ -737,6 +737,25 @@ parser's `basicString` already rejects such a file, so the check never
 fires and no verdict changes; it is the shortcut, chosen over proving the
 invariant through the mutual parser. `Expr.texts` and `Pat.texts` moved from
 the proofs to `Load.lean` for it.
+| `loadType_tagFits`, `load_intsFit` (IntsFit) | The tag clause now runs its pattern's checks (below), so `load_intsFit` covers it too (`TagFits`): its integer captures' own values and its named patterns' conditions fit 64 bits | the tag within the string limit, as every parsed tag is |
+| `load_patterns`, `load_run_iff`, `load_captures` (EndToEnd) | Stated for every compiled pattern of a type, the tag clause's included (`CType.HasPat`) | — |
+
+Definition changes for the Rules chapter (`spec/rules.md`), which change
+what the runner reports:
+
+* **`import` ends a pattern** (§3.3, `pname` excludes `import`):
+  `startsPart` no longer reads `import` as a pattern reference, so
+  `pattern p = "a" import std/time (Date)` is a named pattern followed by an
+  import (it was `schema-syntax`).
+* **A tag clause is checked as an `is`, without length first** (§4.3, §7.4,
+  §9.3): the tag rule is compiled to an `IsC` (`CType.tagRule`), and
+  `checkCase` runs it with `runTag` (the match, then in post-order its
+  capture ranges and its named patterns' conditions, with the messages of
+  an `is`); before, only the match ran, with no tag. Step 4 limits its named
+  patterns' condition nodes to 4096 (`rule-too-large`); before, a tag clause's
+  conditions were not counted.
+
+Tests guard both (`Tests.lean`, "The Rules chapter").
 
 Open:
 
