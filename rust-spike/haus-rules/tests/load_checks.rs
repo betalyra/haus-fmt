@@ -514,6 +514,16 @@ fn binder_parentheses_hold_a_sub() {
 }
 
 #[test]
+fn has_counts_no_nesting_level_and_len_one() {
+    // 128 `not`s around `has(x)`: 128 levels, at the limit; 129 if `has` counted. It must load.
+    let nots = |n: usize, inner: &str| format!("s is {{x: \"a\"}}?, {}{inner}", "not ".repeat(n));
+    loads(&clause(&nots(128, "has(x)")));
+    // `len(…)` counts one level with its argument: 128 `not`s around it are 129.
+    loads(&clause(&nots(127, "len(s) == 1")));
+    fails(&clause(&nots(128, "len(s) == 1")), Code::TooLarge, "128");
+}
+
+#[test]
 fn arity_is_checked_in_step_3() {
     // `ident "(" [ expr ( "," expr )* ] ")"` parses with any number of arguments.
     fails(&clause("len() == 0"), Code::Invalid, "len takes 1 argument");

@@ -845,9 +845,11 @@ impl Parser {
             }
             Tok::Low(w) if (w == "has" || w == "len") && self.peek2() == &Tok::Sym("(") => {
                 // Calls by the grammar; their arguments are checked in step 3.
+                // `len(…)` counts a nesting level with its arguments; `has(…)` none.
                 self.bump();
                 self.bump();
-                let args = self.nested(|p| p.list(")", Self::expr))?;
+                let args =
+                    if w == "len" { self.nested(|p| p.list(")", Self::expr))? } else { self.list(")", Self::expr)? };
                 Ok(Expr::Call(w, args))
             }
             Tok::Low(_) => {
