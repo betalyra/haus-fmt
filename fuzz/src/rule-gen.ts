@@ -513,7 +513,23 @@ function edge(st: State): void {
   const name = fresh(st, "e")
   const caps = (n: number) => Array.from({ length: n }, (_, i) => `{${name}c${i}: "a"}`).join(" ")
   const type = (n: string, is: string) => `type ${n} = closed < ${n} String >\n  by "generated"\n  where ${n}(s):\n    s is ${is} otherwise "m"\n  ok ${n}("x")\n  bad ${n}("y")`
-  switch (r.int(20)) {
+  switch (r.int(21)) {
+    // Negative literals: `-5` is one node and no level, `-x` and `-(5)` a unary minus (two nodes, a level). Exactly at a
+    // limit, or one over.
+    case 20: {
+      const cond = r.pick([
+        // `len(s) + -1 + … < 0`: 2 + 2n + 2 nodes.
+        `len(s)${" + -1".repeat(2046 + over)} < 0`,
+        // `len(s) + -len(s) + … < 1`: 2 + 4n + 2 nodes.
+        `len(s)${" + -len(s)".repeat(1023 + over)} < 1`,
+        // `0 in {0, -1, …}` with n literals: n + 2 nodes.
+        `0 in {0${Array.from({ length: 4093 + over }, (_, i) => `, -${i + 1}`).join("")}}`,
+        // Parentheses around a negative literal, or around `-(5)`: 128 levels, or 129.
+        `len(s) > ${"(".repeat(128 + over)}-5${")".repeat(128 + over)}`,
+        `len(s) > ${"(".repeat(126 + over)}-(5)${")".repeat(126 + over)}`,
+      ])
+      return void st.lines.push(type(`${name}T`, '"x"').replace(' otherwise "m"', ` otherwise "m",\n    ${cond} otherwise "n"`))
+    }
     // A call whose parameter the body doesn't use: its argument counts once, as written, at the edge of a limit.
     case 19: {
       const fn = `fn ${name}f(${name}a) = 1 > 0`

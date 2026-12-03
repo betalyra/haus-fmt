@@ -48,24 +48,31 @@ const CAP = LIMITS.nodes + 1
 const plus = (a: Form, b: Form): Form => ({ c: Math.min(CAP, a.c + b.c), k: a.k.map((x, i) => Math.min(CAP, x + b.k[i]!)) })
 const times = (n: number, f: Form): Form => ({ c: Math.min(CAP, n * f.c), k: f.k.map((x) => Math.min(CAP, n * x)) })
 
+/** `-5`: a negative number literal, one literal (`-x` and `-(5)` are a unary minus). */
+const negativeLiteral = (e: Expr): boolean => e.k === "neg" && e.a.k === "num" && !e.a.paren
+
 /**
- * Nodes after inlining: a call is its body with each parameter replaced by
- * its argument; an argument whose parameter the body doesn't use counts
- * once, as written (inlining drops it, the count doesn't).
+ * Nodes after inlining: every node and every literal of a set 1, a negative
+ * literal `-5` included, `has(x)` and `x ?? d` 1 each; a call is its body
+ * with each parameter replaced by its argument; an argument whose parameter
+ * the body doesn't use counts once, as written (inlining drops it, the count
+ * doesn't).
  */
 export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>): Form {
   const zero: Form = { c: 0, k: params.map(() => 0) }
-  const node = (...xs: Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, { ...zero, c: 1 })
+  const one: Form = { ...zero, c: 1 }
+  const node = (...xs: Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, one)
+  if (negativeLiteral(e)) return one
   switch (e.k) {
     // `s is p` is not an expression: its pattern's named conditions are counted where it is resolved.
     case "is": return zero
-    case "num": case "str": return { ...zero, c: 1 }
-    case "dflt": return node(e.v)
+    case "num": case "str": case "dflt": return one
     case "var": {
       const i = params.indexOf(e.name)
-      return i < 0 ? { ...zero, c: 1 } : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
+      return i < 0 ? one : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
     }
     case "call": {
+      if (e.name === "has") return one
       const fn = fns.get(e.name)
       if (fn === undefined) return node(...e.args)
       const copies = (k: number) => (k === 0 ? 1 : k)
@@ -84,7 +91,7 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
 /**
  * A nesting depth as a max-plus form in a function's parameters:
  * `max(c, max_i(w[i] + depth(arg i)))`, -Infinity for none. A level each:
- * parentheses, `not`, unary `-`, `if`, and a call (of a function or of `len`,
+ * parentheses, `not`, unary `-` (a negative literal `-5` none), `if`, and a call (of a function or of `len`,
  * `has(x)` none) together with its arguments, with no extra level for the
  * argument list. After inlining, so chains count: an argument stands at its
  * parameter's place in the body, so `fn f1(x) = x`, `fn f_i(x) = f_(i-1)(x)`
@@ -118,7 +125,7 @@ export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<s
       case "bin": return all([e.a, e.b])
       case "inr": return all([e.a, e.lo, e.hi])
       case "ins": return all([e.a, ...e.set])
-      case "not": case "neg": return shift(go(e.a), 1)
+      case "not": case "neg": return negativeLiteral(e) ? leaf(0) : shift(go(e.a), 1)
       case "if": return shift(all([e.c, e.t, e.e]), 1)
       case "is": return leaf(patDepth(e.p))
     }

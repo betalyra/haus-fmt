@@ -363,6 +363,33 @@ describe("rule spike: the Lean clean room's proofs (phase 2)", () => {
     accepts(call(`${"-(".repeat(63)}(1)${")".repeat(63)}`))
     rejects(call(`${"-(".repeat(63)}((1))${")".repeat(63)}`), "rule-too-large", "nesting")
   })
+  it("a negative literal -5 is one node and no level; -x and -(5) are a unary minus, two nodes and a level", () => {
+    const rule = (cond: string) => T(`s is "a", ${cond}`, "a", "b")
+    // `len(s) + -1 + … + -1 < 0` with n terms: 2 + 2n + 2 nodes.
+    const minusOnes = (n: number) => rule(`len(s)${" + -1".repeat(n)} < 0`)
+    accepts(minusOnes(2046))
+    rejects(minusOnes(2047), "rule-too-large", "4096 nodes")
+    // `len(s) + -len(s) + … < 1`: 2 + 4n + 2 nodes; 1023 terms make 4096.
+    const minusLens = (n: number) => rule(`len(s)${" + -len(s)".repeat(n)} < 1`)
+    accepts(minusLens(1023))
+    rejects(minusLens(1024), "rule-too-large", "4096 nodes")
+    // `len(s) > ((…(X)…))`: the parentheses, and X's own levels.
+    const parens = (n: number, x: string) => rule(`len(s) > ${"(".repeat(n)}${x}${")".repeat(n)}`)
+    accepts(parens(128, "-5"))
+    rejects(parens(129, "-5"), "rule-too-large", "nesting")
+    accepts(parens(126, "-(5)"))
+    rejects(parens(127, "-(5)"), "rule-too-large", "nesting")
+    rejects(parens(128, "-len(s)"), "rule-too-large", "nesting")
+    // In a set, and `has(x)` and `x ?? d`: one node each. `0 in {…}` with n literals is n + 2.
+    const set = (n: number) => `0 in {0${Array.from({ length: n - 1 }, (_, i) => `, -${i + 1}`).join("")}}`
+    accepts(rule(set(4094)))
+    rejects(rule(set(4095)), "rule-too-large", "4096 nodes")
+    const optional = (cond: string) => T(`s is {x: digit in 0..9}?, ${cond}`, "1", "a")
+    accepts(optional(`has(x) or ${set(4092)}`))
+    rejects(optional(`has(x) or ${set(4093)}`), "rule-too-large", "4096 nodes")
+    accepts(optional(`(x ?? -5) > -6 or ${set(4090)}`))
+    rejects(optional(`(x ?? -5) > -6 or ${set(4091)}`), "rule-too-large", "4096 nodes")
+  })
 })
 
 describe("rule spike: numbers, binders, tag patterns, examples", () => {
