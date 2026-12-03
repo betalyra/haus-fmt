@@ -654,3 +654,51 @@ order (`Order.lean`); the spec doesn't say which one is reported, and R3 is
 about success, failure and the packages. R6 is about two successful runs: a
 folder can turn a success into an error (a second copy of a package with
 other files is `duplicate-package`), as intended.
+
+## The rule language: what is proven (phase 2)
+
+Proofs about the rule language's model (`Haus/RuleLang/`, design draft 3),
+in [`Haus/RuleLang/Proofs/`](Haus/RuleLang/Proofs), imported by
+`Haus.RuleLang.Proofs` and built with the library. No `sorry`, no axiom
+beyond Lean's own (`propext`, `Classical.choice`, `Quot.sound`). A pattern
+is a `Core`; `e.numbered` is it with its positions numbered from 0, as
+`e.auto` reads it (ambiguity is defined on positions numbered once).
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `reads_iff_path` (Glushkov) | The event lists a pattern reads (`Reads`) are exactly the paths of Glushkov's sets, tags included: `first`, `follow`, `last` and the empty readings match the meaning | positions numbered once; position `i` reads `σ i`; no tag inside a repetition |
+| `reads_iff_auto`, `accepts_numbered` (Auto) | The stored automaton (`groupFollow`, the `last` table, the sets) has Glushkov's edges, so its paths are the readings of `e.numbered`; numbering changes no accepted text | no tag inside a repetition |
+| `run_ne_none_iff` (Match) | `e.auto.run tags w ≠ none ↔ Accepts e w`: one-pass matching is sound and complete, for any `tags` | no tag inside a repetition |
+| `run_captures` (Captures) | If `Unambiguous e.numbered` and `run` returns `cs`, then `cs = capsOf tags u` for every reading `u` of `w`: the captures are those of the one reading | no tag inside a repetition; tags distinct and below `tags` |
+| `ambiguous_eq_false_iff` (Ambiguity) | `e.auto.ambiguous = false ↔ Unambiguous e.numbered`: the check decides the draft's definition, tags included (named-pattern markers and inner captures are tags) | no tag inside a repetition; every range of every set starts at a character and is written low to high (`Core.SetsOk`) |
+| `ambiguous_iff_reach`, `reach_iff_twoPaths` (Search) | The worklist search visits exactly the reachable pair states, its fuel never runs out, and a reachable state ends two ways exactly when two different paths read one text | edges lead to positions in range; `pairStep` steps on shared characters |
+| `pairStep_iff_spec`, `mem_meetingPairs` (MeetingPairs) | `pairStep` and `pairStepSpec` give the same pair states (as sets); the interval join lists exactly the index pairs whose sets meet | ranges written low to high |
+| `ivOf_sound`, `ivOf_fits`, `intsFit` (Intervals) | When `ivOf` accepts an expression, every integer `evalExpr` computes lies in the computed interval, the interval fits 64 bits, and so every intermediate integer, at every node and inside called functions, fits a signed 64-bit integer | the expression is kinded (`HasKind`: the step-3 rules the claim needs); each integer name's value lies in its interval (captures in their ranges, arguments in their types); the functions `evalExpr` calls are those `ivOf` reads (`AgreeFns`) |
+| `ivOf_mod`, `ivOf_len`, `ofType_fits`, `const_fits` | `a mod k` is `0..k−1` and `len` is `0..16 Mi`, whatever the operand; argument types and capture range ends fit 64 bits | — |
+| `step_live`, `runCost_le`, `auto_runCost_le` (Cost) | After every step the live entries have distinct states in range (one per position); `run` costs at most `(|w|+1)·(positions+1)·(d+1)` units in a step-count model (one per live entry and per edge followed), `d` the edges out of a state | edges in range (always true of `e.auto`) |
+
+Definition change made for the proofs: `meetingPairs` sorts with
+`List.mergeSort` instead of `Array.qsort` (core has lemmas for the first,
+none for the second). Its output is the same list (a sorted, deduplicated
+list of the same pairs; compared on 20,000 random inputs), the build-time
+checks pass and the engine check (`--engine 1 3000`) agrees.
+
+Open:
+
+* **The link from `load` to the hypotheses.** That loading builds patterns
+  with no tag inside a repetition, sets of ranges from a character low to
+  high, and distinct tags below `next`; that a rule passing step 3 is
+  `HasKind`; that `Env.fns` agrees with `Env.fn?` (a name is defined once):
+  checked by the build-time tests and the fuzz, not proven.
+* **Fuel for `evalExpr` on loaded rules** (`load` gives `4 · |file| + 64`).
+  Wanted: for a loaded rule `R` and a condition `e` of it, `evalExpr R.fns
+  R.fuel env e` never reaches its `0` case. The limits don't give it:
+  binary operators are not nesting levels, so `1 + 1 + … + 1` needs fuel up
+  to its node count (at most 4096), and an argument of a parameter the
+  function doesn't use counts neither as nodes nor as nesting, so only the
+  file's length bounds its depth. A proof needs the parser: every node at
+  least one character, and along any evaluation path the bodies of
+  distinct functions.
+* **Inlining** ("as if inlined" preserves meaning) and **length first**
+  (rejecting on `len(c) <= n` agrees with matching then checking): not
+  attempted.
