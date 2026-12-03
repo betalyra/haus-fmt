@@ -211,40 +211,18 @@ Attributes inside a rule type's shape (the TypeScript spike's known gap) have
 no case: a batch runner leaves core §14 out, and which attributes it accepts
 is not the chapter's to say.
 
-## Values other than strings (proposal, not implemented)
+## Values other than strings
 
-The batch format tests `String` arguments only, so `LatLng(91, 0)`, a nested
-binder, `NaN`, `-0` and the infinities, `Decimal` comparison (`19.90` and
-`19.9`), the literal bounds of compared-only numbers and `len` on `Bytes` are
-tested only through examples, which runners don't run. Proposed: a third kind
-of case line,
-
-```
-=TYPE HEX
-```
-
-where `HEX` is the haus text of one value, as lowercase hex of its UTF-8
-bytes (`=LatLng 4c61744c6e672839312c203029 "LatLng(91, 0)"`; notes after it as
-for the other lines). The runner reads the text as a haus value and decodes it
-with `TYPE` as a schema binding does (core §15): the shape, the parts' rules
-inside out, then the type's own rule (§9.1). Output:
-
-- `k i ok`: the value decodes, every rule included.
-- `k i no HEX`: `TYPE`'s own rule rejects it, at `$`, with that message.
-- `k i at PATH HEX`: a part's rule rejects it at `PATH` (`$[1]`), with that
-  message; `BBox(LatLng(0, 0), LatLng(91, 1))` gives `at $[1]` and the
-  latitude's message.
-- `k i err CODE`: the text is no haus value, or doesn't fit the shape
-  (`type-mismatch`, …). Only the code is compared; core §17 leaves messages
-  open.
-
-Runners already decode values against a type's shape, for the examples
-(§4.4), so the line reuses that decoder. It also runs examples as tests: an
-`ok` example is a line that must give `ok`, a `bad` example one that must
-give `no` (§10), and the suite could check every example of `schemas/` this
-way. Hex keeps one rule for splitting lines; the alternative, the rest of the
-line as the value text (`=LatLng LatLng(91, 0)`), reads better but makes
-generators escape line breaks and leaves trailing blanks ambiguous.
+The `String` lines can't write `LatLng(91, 0)`, a nested binder, `NaN`, `-0`
+and the infinities, `Decimal` comparison (`19.90` and `19.9`), the literal
+bounds of compared-only numbers or `len` on `Bytes`. These are tested by
+`=TYPE HEX` lines, which decode a whole value: `spec/rules.md` Appendix A,
+"Whole values". No runner implements them yet; geo's cases and every `ok` and
+`bad` example of `schemas/` join the suite as such lines once the production
+engines (B1 TypeScript, B2 Rust, the A5 clean rooms) and the Lean runner do.
+Hex keeps one rule for splitting lines; the rest of the line as value text
+(`=LatLng LatLng(91, 0)`) reads better but makes generators escape line
+breaks and leaves trailing blanks ambiguous.
 
 ## The official schemas
 

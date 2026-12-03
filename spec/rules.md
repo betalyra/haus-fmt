@@ -275,8 +275,9 @@ one `sub` per argument of the case (a record case has one argument). Each
   only be skipped;
 - a nested binder `Tag2(…)`, for an argument whose type is a type name
   defined directly as a closed variant with exactly one case, whose tag is
-  `Tag2` (`BBox(LatLng(south, _), LatLng(north, _))`). The inner type's own
-  rule is checked before (§9.1).
+  `Tag2` (`BBox(LatLng(south, _), LatLng(north, _))`). Its cases are
+  counted after spreads are resolved (core §9), so a case copied by a spread
+  counts. The inner type's own rule is checked before (§9.1).
 
 A binder whose tag is not a case of the type, whose number of `sub`s is not
 the case's, that names an argument of another type, or that binds one name
@@ -294,7 +295,8 @@ They are checked in source order (§9.1), and each may end with
 A tag clause, `where tag is pattern [otherwise "message"]`, gives the tags a
 type's values may have: `type Currency = < >` with `where tag is upper*3`
 accepts `EUR` and rejects `Eur`, and `EUR(1)`, a value with a payload, is
-rejected too, all with `rule-rejected`. The pattern MUST accept only tags:
+rejected too, all with `rule-rejected`. A record case's value (`T {}`,
+`T { a: 1 }`) has a payload, even an empty one. The pattern MUST accept only tags:
 every text it accepts matches `[A-Z][A-Za-z0-9_]*`, and it doesn't accept
 the empty text; otherwise it is `rule-invalid`. This is judged on the
 pattern alone (its expansion, §5.5), not on its named patterns' conditions or
@@ -504,6 +506,13 @@ Anything else is `rule-invalid`.
 | `has(x)`, `x ?? d` | a capture (§6.3) | condition; the capture's |
 | `f(a, …)` | §6.4 | that of `f`'s body |
 | `( e )` | any | that of `e` |
+
+The elements of `in { … }` and the default after `??` are the grammar's
+`literal` (§3.3), with no blank after a minus, so anything else there
+(`{(3)}`, `{- 5}`, `?? - 1`) is `schema-syntax`, not a kind error. The other
+literals of the table (the ends of `in x..y` for compared-only numbers, the
+literal of `*`, the `k` of `div` and `mod`) are judged by kind: `a * (3)` is
+`rule-invalid`.
 
 `a in x..y` holds when `x <= a` and `a <= y`: both ends are included, here
 as in counts and capture ranges. `div` rounds down, and `mod` gives
@@ -762,7 +771,8 @@ error in this order:
 
 1. The whole file is read first: any syntax error is reported before
    anything else, the first in source order (`schema-syntax`, with the
-   codes of core §14 for comments, whitespace and strings). Nesting beyond
+   codes of core §14 for comments, whitespace and strings, also inside an
+   example: an unterminated string there is `unterminated-string`). Nesting beyond
    128 and an integer capture of more than 18 digits are never syntax
    errors, wherever a binding finds them (except as §7.7 allows).
 2. Then the definitions, in source order. Within one definition, the steps
@@ -1023,6 +1033,8 @@ without a rule (`closed < T String | Other (Maybe String) >`), which are
 read and checked for their shape and not tested. Tag clauses, through
 `@TYPE` lines (below). Covered: `String`
 arguments, patterns, conditions, functions, named patterns, character sets.
+Every other rule (other argument types, nested binders, parts with rules of
+their own) through `=TYPE` lines (below), which decode a whole value.
 
 **Invocation.** `RUNNER DIR N`. For each `k` in `0 … N−1`, written with five
 digits (`00000`) in file names and in the output:
@@ -1053,12 +1065,37 @@ whose tag is `TYPE`, if any. A line whose first field is `@TYPE` instead
 tests the value without payload whose tag is `s` (§4.3): the type's tag
 clause only, as §9 checks it (the pattern, then its capture ranges and named
 patterns' conditions, without length first); a type without a tag clause
-accepts it. So types like `type C = < > where tag is …` are covered too. The runner checks the rule only, not the
+accepts it. So types like `type C = < > where tag is …` are covered too. On these two kinds of line the runner checks the rule only, not the
 value's shape: a type without a rule, or without a clause for that case,
 accepts every line. A `TYPE` (or the type of an `@TYPE` line) that isn't a type of the file gives
 `k i no` with the hex of `not a type of these rules`, after the hex is checked; bad hex (an odd number of
 digits, or a character other than `0`–`9` and `a`–`f`) gives `k i err bad-hex`,
 and bytes that aren't UTF-8 `k i err invalid-utf8`.
+
+**Whole values.** A line whose first field is `=TYPE` tests a whole value of
+any type of the file, of any shape: `HEX` is haus text, a document of one
+value (core §4), as lowercase hex of its UTF-8 bytes
+(`=LatLng 4c61744c6e672839312c203029` is `LatLng(91, 0)`). The runner decodes
+it with `TYPE` as a schema binding does (core §15), with the default limits
+and no codecs: the shape, the parts' rules inside out, then the type's own
+rule (§9.1). The output is the first error such a decoder reports when it
+stops at its first error, or none:
+
+- `k i ok`: the value decodes, every rule included;
+- `k i no HEX`: `TYPE`'s own rule rejects it (at `$`), with its message;
+- `k i at PATH HEX`: the rule of a part rejects it, at `PATH` (core §15,
+  `$[1]`, `$.from`), with that rule's message: `BBox(LatLng(0, 0), LatLng(91,
+  1))` gives `at $[1]` and the message of `LatLng`'s rule;
+- `k i err CODE`: any other error, with its code: the text is not one haus
+  value (`unterminated-string`, …) or doesn't fit the shape
+  (`type-mismatch`, `missing-field`, …). Only the code is compared; core
+  §17 leaves these messages open.
+
+An unknown `TYPE`, bad hex and bytes that aren't UTF-8 are answered as on the
+other lines. These lines are defined for types whose shapes name no imported
+type, as the runner resolves no import; the suite has no other. They also run
+examples as tests: an `ok` example is an `=` line that must give `ok`, a
+`bad` example one that must give `no` (§10).
 
 The generator gives every condition and every `is` its own `otherwise`
 message, so that messages identify the failing condition, apart from the
