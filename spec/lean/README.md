@@ -692,6 +692,13 @@ unchanged) and spreads counted for them (`oneCase?`, `spreadCases`). The
 proofs changed only where they spell these out: `ValOk` gives a number a
 compared-only kind, and `eval_lenCond` and its uses read past the NaN test.
 
+The clean rooms' decisions (rules.md §5.4, §7.4, Appendix A): a capture
+range's ends count as condition nodes (`patFacts`' `condNodes`), so the size
+step rejects a doubling function chain in a range end before step 5
+evaluates it; and a type with a rule whose shape reaches a type the file
+doesn't define is `rule-invalid` in step 2 (`undefinedOf`, folded into the
+match on the type's body, so the proofs over `loadType` keep their shape).
+
 ### Phase 3: from `load` to the hypotheses, end to end
 
 In [`LoadPatterns`](Haus/RuleLang/Proofs/LoadPatterns.lean),
