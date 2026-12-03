@@ -106,7 +106,8 @@ in a comment how they are built.
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
 | `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
-| **Total** | **425** | **184 / 241** | **975** (291 `=`) | |
+| `clean-rooms.batch` | 13 | 6 / 7 | 8 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""`, chained `*`, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
+| **Total** | **438** | **190 / 248** | **983** (291 `=`) | |
 
 ## Where the expected output comes from
 
@@ -154,7 +155,7 @@ haus-rulelang`, `cd typescript/packages/haus && npx tsc -p
 tsconfig.build.json`).
 
 **Lean (`haus-rulelang`)** and **TypeScript (`fuzz/src/rule-runner-ts.ts`)**:
-none. All 425 sections give exactly the expected output.
+none. All 438 sections give exactly the expected output.
 
 **Rust spike (`rule_runner`)**: 34 of 425 sections fail: 19 because it has no
 `=` lines yet (B2 adds them; it reads `=T` as a type name), and the 15 known
