@@ -1,0 +1,308 @@
+import Haus.RuleLang.Check
+
+/-!
+# Hand-written cases
+
+The draft's examples and the corners its spike results decided, run at
+build time (`#guard`). `loads src` is the load verdict (`ok` or the error
+code); `verdict src type s` checks `type(s)` and gives `ok` or the message.
+-/
+
+namespace Haus.RuleLang.Tests
+open Haus
+
+def loads (src : String) : String :=
+  match load src.toList with
+  | .ok _ => "ok"
+  | .error e => e.code.name
+
+def verdict (src type s : String) : String :=
+  match load src.toList with
+  | .ok R => (checkCase R type [.text s]).getD "ok"
+  | .error e => s!"load {e.code.name}: {e.reason}"
+
+/-- A rules file with one type `T` whose clause is `where T(s): CONDS`. -/
+def withRule (defs conds : String) : String :=
+  defs ++ "\ntype T = closed < T String >\n  by \"test\"\n  where T(s): " ++ conds ++ "\n  ok T(\"a\")\n  bad T(\"b\")\n"
+
+def isOk (defs conds : String) : String := loads (withRule defs conds)
+
+/-! ## The draft's std/time sketch, verbatim (examples added) -/
+
+def time : String := "
+fn leap(y) = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
+fn days_in(y, m) = if m == 2 then (if leap(y) then 29 else 28)
+                   else if m in { 4, 6, 9, 11 } then 30 else 31
+
+pattern date = {year: digit*4 in 0..9999} \"-\" {month: digit*2 in 1..12} \"-\" {day: digit*2 in 1..31}
+  where day in 1..days_in(year, month)              otherwise \"the month has no such day\"
+pattern clock = {hour: digit*2 in 0..23} \":\" {minute: digit*2 in 0..59} \":\" {second: digit*2 in 0..59}
+                (\".\" digit*1..9)?
+pattern num_offset = {sign: \"+\" | \"-\"} {hours: digit*2 in 0..23} \":\" {minutes: digit*2 in 0..59}
+  where not (sign == \"-\" and hours == 0 and minutes == 0)   otherwise \"write Z, not -00:00\"
+pattern offset = \"Z\" | num_offset
+
+pattern zone_char = alnum | \".\" | \"_\" | \"+\" | \"-\"
+pattern no_dot    = alnum | \"_\" | \"+\" | \"-\"
+pattern zone_part = no_dot zone_char* | \".\" (no_dot zone_char* | \".\" zone_char zone_char*)   // not \".\" or \"..\"
+pattern zone_name = {name: alpha zone_char* (\"/\" zone_part)*}
+  where len(name) <= 255, name != \"Z\", name != \"z\"
+pattern zone = zone_name | num_offset
+
+type Date          = closed < Date String >    by \"x\" where Date(s): s is date otherwise \"no date\"   ok Date(\"2024-02-29\") bad Date(\"2025-02-29\")
+type Time          = closed < Time String >    by \"x\" where Time(s): s is clock otherwise \"no time\"   ok Time(\"00:00:00\") bad Time(\"24:00:00\")
+type DateTime      = closed < DateTime String > by \"x\" where DateTime(s): s is date \"T\" clock  ok DateTime(\"2024-02-29T00:00:00\") bad DateTime(\"x\")
+type Instant       = closed < Instant String > by \"x\" where Instant(s): s is date \"T\" clock offset  ok Instant(\"2024-02-29T00:00:00Z\") bad Instant(\"x\")
+type ZonedDateTime = closed < ZonedDateTime String > by \"x\"
+  where ZonedDateTime(s): s is date \"T\" clock offset \"[\" zone \"]\"
+  ok ZonedDateTime(\"2024-02-29T00:00:00Z[Europe/Lisbon]\") bad ZonedDateTime(\"x\")
+type YearMonth     = closed < YearMonth String > by \"x\"
+  where YearMonth(s): s is digit*4 \"-\" {month: digit*2 in 1..12}
+  ok YearMonth(\"2024-02\") bad YearMonth(\"2024-13\")
+type TimeZone      = closed < TimeZone String >  by \"x\" where TimeZone(s): s is zone  ok TimeZone(\"UTC\") bad TimeZone(\"Z\")
+
+pattern count = \"1\"..\"9\" digit*0..15                  // a whole number: not zero, no leading zero
+pattern part_of_a_second = \"0.\" {digits: \"0\"* \"1\"..\"9\" digit*}
+  where len(digits) <= 9
+
+type Duration = closed < Duration String > by \"x\"
+  where Duration(s):
+    s is {zero: \"PT0\" (\".\" \"0\"*1..9)? \"S\"}             // the zero duration, alone
+       | \"-\"? \"P\" ({years:  count in 1..4294967295} \"Y\")?
+                  ({months: count in 1..4294967295} \"M\")?
+                  ({weeks:  count in 1..4294967295} \"W\")?
+                  ({days:   count in 1..9007199254740991 div 86400} \"D\")?
+         ({t: \"T\"} ({hours:   count in 1..9007199254740991 div 3600} \"H\")?
+                   ({minutes: count in 1..9007199254740991 div 60} \"M\")?
+                   (({seconds: count in 1..9007199254740991} (\".\" digit*1..9)?
+                     | {fraction: part_of_a_second}) \"S\")?)? otherwise \"no duration\",
+    has(zero) or has(years) or has(months) or has(weeks) or has(days)
+      or has(hours) or has(minutes) or has(seconds) or has(fraction)
+                                                       otherwise \"a duration has at least one part\",
+    not has(t) or has(hours) or has(minutes) or has(seconds) or has(fraction)
+                                                       otherwise \"T is followed by a time part\",
+    (days ?? 0) * 86400 + (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0)
+      <= 9007199254740991                              otherwise \"days and time together are below 2^53 seconds\"
+  ok Duration(\"PT0S\") bad Duration(\"P\")
+"
+
+#guard loads time == "ok"
+#guard verdict time "Date" "2024-02-29" == "ok"
+#guard verdict time "Date" "2025-02-29" == "the month has no such day"
+#guard verdict time "Date" "2025-13-01" == "no date"
+#guard verdict time "Date" "2025-1-01" == "longer than 10 characters" || verdict time "Date" "2025-1-01" == "no date"
+#guard verdict time "Date" "2025-01-011" == "longer than 10 characters"
+#guard verdict time "Time" "23:59:59.123456789" == "ok"
+#guard verdict time "Instant" "2024-02-29T00:00:00-00:00" == "write Z, not -00:00"
+#guard verdict time "Instant" "2024-02-29T00:00:00+00:00" == "ok"
+#guard verdict time "TimeZone" "Europe/Lisbon" == "ok"
+#guard verdict time "TimeZone" "Z" == "not accepted by the rule"
+#guard verdict time "TimeZone" "+01:00" == "ok"
+#guard verdict time "TimeZone" (String.ofList (List.replicate 300 'a')) == "longer than 255 characters"
+#guard verdict time "ZonedDateTime" "2024-02-29T00:00:00Z[Europe/Lisbon]" == "ok"
+#guard verdict time "Duration" "PT0S" == "ok"
+#guard verdict time "Duration" "PT0.000S" == "ok"
+#guard verdict time "Duration" "P" == "a duration has at least one part"
+#guard verdict time "Duration" "PT" == "a duration has at least one part"
+#guard verdict time "Duration" "P1DT" == "T is followed by a time part"
+#guard verdict time "Duration" "P1Y2M3W4DT5H6M7.5S" == "ok"
+#guard verdict time "Duration" "PT0.5S" == "ok"
+#guard verdict time "Duration" "PT0.0000000001S" == "no duration"
+#guard verdict time "Duration" "P104249991374D" == "ok"
+#guard verdict time "Duration" "P104249991375D" == "no duration"
+#guard verdict time "Duration" "P104249991374DT27391S" == "ok"
+#guard verdict time "Duration" "P104249991374DT27392S" == "days and time together are below 2^53 seconds"
+#guard verdict time "YearMonth" "2024-13" == "not accepted by the rule"
+#guard verdict time "Nope" "x" == "not a type of these rules"
+
+/-! ## The official rules, rewritten (draft, "The existing rules") -/
+
+def uuid : String := "
+pattern hexl = digit | \"a\"..\"f\"
+type Uuid = closed < Uuid String >
+  by \"RFC 9562 section 4, lowercase only\"
+  where Uuid(s): s is hexl*8 \"-\" hexl*4 \"-\" hexl*4 \"-\" hexl*4 \"-\" hexl*12 otherwise \"no uuid\"
+  ok  Uuid(\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\")
+  bad Uuid(\"0190C7A8-5b6e-7d3f-9a41-6c2e8f1b0d57\")
+"
+#guard verdict uuid "Uuid" "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57" == "ok"
+#guard verdict uuid "Uuid" "0190C7A8-5b6e-7d3f-9a41-6c2e8f1b0d57" == "no uuid"
+#guard verdict uuid "Uuid" "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d571" == "longer than 36 characters"
+
+def money : String := "
+type Currency = < >
+  by \"ISO 4217, the form of a code\"
+  where tag is upper*3 otherwise \"no code\"
+  ok  EUR
+  bad Eur
+type Money = closed < Money Decimal Currency >
+"
+#guard loads money == "ok"
+#guard verdict money "Currency" "x" == "no code"
+
+def geo : String := "
+type LatLng = closed < LatLng Float64 Float64 >
+  by \"WGS 84, degrees, latitude first\"
+  where LatLng(lat, lng):
+    lat in -90..90                            otherwise \"the latitude is out of range\",
+    lng in -180..180                          otherwise \"the longitude is out of range\"
+  ok  LatLng(38.7223, -9.1393)
+  bad LatLng(91, 0)
+type BBox = closed < BBox LatLng LatLng >
+  by \"RFC 7946, section 5\"
+  where BBox(LatLng(south, _), LatLng(north, _)):
+    south <= north                            otherwise \"the south edge is north of the north edge\"
+  ok  BBox(LatLng(0, 170), LatLng(10, -170))
+  bad BBox(LatLng(10, 0), LatLng(0, 0))
+"
+#guard loads geo == "ok"
+
+/-! ## Ambiguity (draft, Compiling step 6, and the spike's corrections) -/
+
+#guard isOk "" "s is (\"\" | \"\")" == "ok"
+#guard isOk "" "s is \"a\" (\"\" | \"\")" == "ok"
+#guard isOk "" "s is (\"a\"*)*" == "ok"
+#guard isOk "" "s is ({x: \"\"} | \"\")" == "rule-invalid"
+#guard isOk "" "s is ({a: \"\"} | {b: \"\"}) \"x\"" == "rule-invalid"
+#guard isOk "" "s is \"x\" ({a: \"\"} | {b: \"\"})" == "rule-invalid"
+#guard isOk "" "s is {c: alpha*}?" == "rule-invalid"
+#guard isOk "" "s is {x: \"a\"} (\"b\" | \"b\")" == "rule-invalid"
+#guard isOk "" "s is (\"a\"?)*0..2" == "rule-invalid"
+#guard isOk "" "s is \"a\"*0..2" == "ok"
+#guard isOk "" "s is hex | digit" == "rule-invalid"
+#guard isOk "class hex = digit | \"a\"..\"f\" | \"A\"..\"F\"" "s is hex | \"g\"" == "ok"
+#guard isOk "class hex = digit | \"a\"..\"f\" | \"A\"..\"F\"" "s is hex | digit" == "rule-invalid"
+#guard isOk "" "s is digit* digit" == "ok"
+#guard isOk "" "s is \"a\"* \"a\"*" == "rule-invalid"
+
+/-! ## Scope and kinds -/
+
+#guard isOk "" "s is {x: \"a\"} | {x: \"b\"}" == "rule-invalid"
+#guard isOk "" "s is {x: \"a\"}*" == "rule-invalid"
+#guard isOk "" "s is {x: \"a\"}*1" == "rule-invalid"
+#guard isOk "" "s is {x: \"a\"}?, x == \"a\"" == "rule-invalid"
+#guard isOk "" "s is {x: \"a\"}?, (x ?? \"\") == \"a\"" == "ok"
+#guard isOk "" "s is {x: \"a\"}?, not has(x) or x != \"a\"" == "rule-invalid"
+#guard isOk "" "s is {d: digit*0..8}, d == 1" == "rule-invalid"
+#guard isOk "" "s is {d: digit*1..8 in 0..99999999}, d == 1" == "ok"
+#guard isOk "" "s is {d: alpha in 0..9}" == "rule-invalid"
+#guard isOk "" "s is {d: digit? in 0..9}" == "rule-invalid"
+#guard isOk "" "s is {d: digit*19 in 0..9}" == "rule-too-large"
+#guard isOk "" "s is {d: digit*1.. in 0..9}" == "rule-too-large"
+#guard isOk "" "s is {d: digit in 5..1}" == "rule-invalid"
+#guard isOk "" "s is \"A\"..\"z\"" == "rule-invalid"
+#guard isOk "" "s is \"f\"..\"a\"" == "rule-invalid"
+#guard isOk "" "s is \"a\"*3..2" == "rule-invalid"
+#guard isOk "" "s is \"a\"*256" == "rule-too-large"
+#guard isOk "" "s is \"a\"*01" == "schema-syntax"
+#guard isOk "" "s is {alnum: \"a\"}" == "schema-syntax"
+#guard isOk "" "len == 1" == "schema-syntax"
+#guard isOk "" "digit == 3" == "schema-syntax"
+#guard isOk "" "len() == 1" == "rule-invalid"
+#guard isOk "" "len(s) in {}" == "schema-syntax"
+#guard isOk "" "len(s) == 1.5" == "schema-syntax"
+#guard isOk "" "len(s) * len(s) == 1" == "rule-invalid"
+#guard isOk "" "len(s) div 0 == 1" == "rule-invalid"
+#guard isOk "" "len(s) mod 3 == 1, len(s) div 2 >= 0, len(s) * 2 < 9" == "ok"
+#guard isOk "" "s == 1" == "rule-invalid"
+#guard isOk "" "s < \"a\"" == "rule-invalid"
+#guard isOk "" "s in {\"a\", \"b\"}" == "ok"
+#guard isOk "fn f(x) = x + 1" "f(len(s)) == 2" == "ok"
+#guard isOk "fn f(x) = x + 1" "len(s) == 2" == "rule-invalid"
+#guard isOk "fn f(x) = x + 1" "f(s) == 2" == "rule-invalid"
+#guard isOk "fn f() = 3" "f() == len(s)" == "ok"
+#guard isOk "" "f(1) == 2" == "rule-invalid"
+#guard isOk "fn f(x) = f(x)" "len(s) == 2" == "rule-invalid"
+
+/-! ## Intervals -/
+
+#guard isOk "" "len(s) * 549755813887 > 0" == "ok"
+#guard isOk "" "len(s) * 549755813888 > 0" == "rule-invalid"
+#guard isOk "" "s is {d: digit*1..18 in 0..999999999999999999}, d + d > 0" == "ok"
+#guard isOk "" "s is {d: digit*1..18 in 0..999999999999999999}, d * 10 > 0" == "rule-invalid"
+#guard isOk "" "9223372036854775807 > len(s)" == "ok"
+#guard isOk "" "9223372036854775808 > len(s)" == "rule-invalid"
+
+/-! ## Place -/
+
+#guard loads "type T = (closed < T String >) by \"x\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")" == "rule-invalid"
+#guard loads "type T = closed < T String > by \"x\" ok T(\"a\") bad T(\"b\")" == "rule-invalid"
+#guard loads "type T = closed < T String > by \"x\" where T(s): s is \"a\" ok T(\"a\")" == "rule-invalid"
+#guard loads "type T = closed < T String > by \"x\" where T(s): s is \"a\"" == "schema-syntax"
+#guard loads "type T = closed < T String > where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")" == "schema-syntax"
+#guard loads "type T = closed < T String > by \"x\" where U(s): s is \"a\" ok T(\"a\") bad T(\"b\")" == "rule-invalid"
+#guard loads "type T = closed < T String > by \"x\" where T(s, t): s is \"a\" ok T(\"a\") bad T(\"b\")" == "rule-invalid"
+#guard loads "type T = closed < T String > by \"x\" where T(): s is \"a\" ok T(\"a\") bad T(\"b\")" == "schema-syntax"
+#guard loads "type T = closed < T String > by \"x\" where T(s): s is \"a\" ok T(\"a\") , bad T(\"b\")" == "schema-syntax"
+#guard loads "type T = closed <| T String > by \"x\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")" == "ok"
+#guard loads "type T = closed < T St|ring > by \"x\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")" == "schema-syntax"
+#guard loads "type T = closed < T String > by \"x\" where T(s): s is \"a\" ok T(\"a\",) bad T(\"b\")" == "ok"
+#guard loads "type T = closed < T String > by \"x\" where T(s): s is \"a\" ok T(1) bad T(\"b\")" == "rule-invalid"
+#guard loads "type T = closed < T String > by \"x\" where T(s): s is \"a\" ok T(007) bad T(\"b\")" == "schema-syntax"
+#guard loads "type T = closed < T String | Other (Maybe String) > by \"x\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\") ok Other(Some(\"x\"))" == "ok"
+#guard loads "type T = closed < T (Maybe String) > by \"x\" where T(s): len(s) == 1 ok T(None) bad T(None)" == "rule-invalid"
+
+/-! ## Limits and their order -/
+
+/-- `pattern p_1 = "a"`, `pattern p_i = p_(i-1)` up to `n`. -/
+def chain (n : Nat) : String :=
+  "pattern p1 = \"a\"\n" ++ String.join ((List.range (n - 1)).map fun i => s!"pattern p{i + 2} = p{i + 1}\n")
+
+#guard loads (chain 128) == "ok"
+#guard loads (chain 129) == "rule-too-large"
+/-- `fn f_1(x) = x`, `fn f_i(x) = f_(i-1)(x)`, all called from a rule. -/
+def fnChain (n : Nat) : String :=
+  "fn f1(x) = x\n" ++ String.join ((List.range (n - 1)).map fun i => s!"fn f{i + 2}(x) = f{i + 1}(x)\n")
+#guard isOk (fnChain 128) "f128(1) == len(s)" == "ok"
+#guard isOk (fnChain 129) "f129(1) == len(s)" == "rule-too-large"
+#guard isOk (fnChain 128) "f128(len(s)) == 1" == "rule-too-large"
+/-- `fn f_i(x) = f_(i-1)(x) + f_(i-1)(x)`: 2^40 nodes, never inlined. -/
+def doubling (n : Nat) : String :=
+  "fn f1(x) = x\n" ++ String.join ((List.range (n - 1)).map fun i => s!"fn f{i + 2}(x) = f{i + 1}(x) + f{i + 1}(x)\n")
+#guard isOk (doubling 40) "f40(len(s)) == 1" == "rule-too-large"
+#guard isOk (doubling 11) "f11(len(s)) == 1" == "ok"
+#guard isOk (doubling 12) "f12(len(s)) == 1" == "rule-too-large"
+#guard isOk "" "s is \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4" == "ok"
+#guard isOk "" "s is \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*5" == "rule-too-large"
+#guard isOk "" "s is {x: \"a\"*255 \"b\"}" == "ok"
+#guard isOk "" "s is {x: \"a\"*255 \"b\"*2}" == "rule-too-large"
+-- An unused named pattern is checked where it is defined: 33 captures are too many.
+def caps (n : Nat) : String :=
+  "pattern p = " ++ " ".intercalate ((List.range n).map fun i => s!"\{c{i}: \"a\"}")
+#guard isOk (caps 32) "len(s) == 1" == "ok"
+#guard isOk (caps 33) "len(s) == 1" == "rule-too-large"
+#guard isOk (caps 32 ++ " where len(c0) == 1") "len(s) == 1" == "rule-too-large"
+-- Unused functions are reported last.
+#guard loads "fn f(x) = x\ntype T = closed < T String > by \"x\" where T(s): s is \"a\"*256 ok T(\"a\") bad T(\"b\")" == "rule-too-large"
+#guard loads "fn f(x) = x\ntype T = closed < T String > by \"x\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")" == "rule-invalid"
+-- The whole file is parsed first.
+#guard loads (chain 200 ++ "pattern alnum = \"a\"") == "schema-syntax"
+
+/-! ## Length first -/
+
+#guard verdict (withRule "" "s is {c: alpha*} otherwise \"m\", len(c) <= 3 otherwise \"n\"") "T" "abcd" == "longer than 3 characters"
+#guard verdict (withRule "" "s is {c: alpha*} otherwise \"m\", len(c) <= 3 otherwise \"n\"") "T" "ab1" == "m"
+#guard verdict (withRule "" "s is {c: \"a\"*0} otherwise \"m\"") "T" "a" == "longer than 0 characters"
+#guard verdict (withRule "" "s is \"a\"* otherwise \"m\"") "T" "aab" == "m"
+#guard verdict (withRule "" "len(s) > 1 otherwise \"short\", s is \"ab\" otherwise \"m\"") "T" "a" == "short"
+
+/-! ## Post-order checks and messages -/
+
+def post : String := withRule "pattern p = {a: digit in 1..5} where a != 3 otherwise \"three\"
+pattern q = {b: p} where len(b) == 1" "s is p p otherwise \"m\", s != \"11\" otherwise \"eleven\""
+#guard verdict post "T" "39" == "three"
+#guard verdict post "T" "93" == "m"
+#guard verdict post "T" "12" == "ok"
+#guard verdict post "T" "11" == "eleven"
+#guard verdict post "T" "123" == "longer than 2 characters"
+-- A named pattern's condition without a message has the `is` condition's message.
+def post2 : String := withRule "pattern q = {b: digit} where b != \"0\"" "s is q \"-\" q otherwise \"m\""
+#guard verdict post2 "T" "1-0" == "m"
+#guard verdict post2 "T" "1-1" == "ok"
+-- The inner pattern's captures are its own: one pattern used twice.
+#guard verdict post2 "T" "0-1" == "m"
+-- A marker is a tag: whether the conditions run depends on the reading.
+#guard isOk "pattern e = \"\" where 1 == 1" "s is (e | \"\")" == "rule-invalid"
+#guard isOk "pattern e = \"\"" "s is (e | \"\")" == "ok"
+
+end Haus.RuleLang.Tests

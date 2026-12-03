@@ -1,0 +1,362 @@
+import Haus.RuleLang.Syntax
+
+/-!
+# Patterns: meaning, position automaton, matching, ambiguity (draft, "Meaning"; "Compiling", step 6; "Checking a value")
+
+A pattern after loading is a `Core`: classes resolved to sets, named
+patterns inlined, counts expanded, every character position numbered once
+(`number`), and every capture and named pattern with conditions a numbered
+`tag`. A tag `k` is crossed twice: its opening `2k` and its closing
+`2k + 1`.
+
+**Meaning.** `Reads e u` says that `e` reads the event list `u`: the
+positions it passes, each with the character it reads there, and the tags
+it crosses, in order. The text of `u` is its characters (`Ev.text`). A
+pattern accepts a text when it reads some event list with that text, and it
+is **unambiguous** when no two different event lists have the same text
+(`Unambiguous`). An event list is exactly a path of the draft's position
+automaton: its positions are the states, and the tags between two positions
+are the edge's tag sequence, so two paths that differ in an edge, or in the
+final tag sequence, are two different event lists, and two ways with the
+same triple are one list (`("" | "")`, `("a"*)*`). The captures of a text
+are read off its one event list (`Ev.offsets`).
+
+**The automaton** (`glushkov`, `Auto`): Glushkov's construction with tags
+on the edges, as sets of triples: `first` (start → position), `follow`
+(position → position) and `last` (position → end), each with the tags
+crossed, and `empty`, the tag sequences of the readings of the empty text.
+`p*` reads the empty text once. Tags never stand inside a repetition (the
+load checks reject it), which is what makes the star's edges tag-free.
+
+**Matching** (`Auto.run`) keeps one capture vector per live position and
+reads the text once; **ambiguity** (`Auto.ambiguous`) searches the pairs of
+states `(p, q)`, `p = q` included, with a flag for "the two paths have
+differed", exactly the draft's definition.
+-/
+
+namespace Haus.RuleLang
+open Haus
+
+/-! ## Core patterns and their meaning -/
+
+/-- A pattern after loading. -/
+inductive Core where
+  /-- The empty text. -/
+  | eps
+  /-- Position `i`, reading one character of `s`. -/
+  | sym (i : Nat) (s : CharSet)
+  | seq (a b : Core)
+  | alt (a b : Core)
+  | opt (a : Core)
+  | star (a : Core)
+  /-- A capture or a named pattern with conditions, numbered `k`. -/
+  | tag (k : Nat) (a : Core)
+  deriving Repr, Inhabited
+
+/-- What a reading passes: a position reading a character, or a tag (`2k` opens `k`, `2k + 1` closes it). -/
+inductive Ev where
+  | chr (i : Nat) (c : Char)
+  | tg (t : Nat)
+  deriving Repr, DecidableEq, Inhabited
+
+/-- `Reads e u`: the pattern `e` reads the event list `u`. -/
+inductive Reads : Core → List Ev → Prop
+  | eps : Reads .eps []
+  | sym {i : Nat} {s : CharSet} {c : Char} : s.mem c = true → Reads (.sym i s) [.chr i c]
+  | seq {a b : Core} {u v : List Ev} : Reads a u → Reads b v → Reads (.seq a b) (u ++ v)
+  | altL {a b : Core} {u : List Ev} : Reads a u → Reads (.alt a b) u
+  | altR {a b : Core} {u : List Ev} : Reads b u → Reads (.alt a b) u
+  | none {a : Core} : Reads (.opt a) []
+  | some {a : Core} {u : List Ev} : Reads a u → Reads (.opt a) u
+  | stop {a : Core} : Reads (.star a) []
+  | more {a : Core} {u v : List Ev} : Reads a u → Reads (.star a) v → Reads (.star a) (u ++ v)
+  | tag {k : Nat} {a : Core} {u : List Ev} : Reads a u → Reads (.tag k a) (.tg (2 * k) :: u ++ [.tg (2 * k + 1)])
+
+/-- The text of an event list. -/
+def Ev.text : List Ev → List Char
+  | [] => []
+  | .chr _ c :: u => c :: Ev.text u
+  | .tg _ :: u => Ev.text u
+
+/-- Whether `e` accepts the text `w`. -/
+def Accepts (e : Core) (w : List Char) : Prop := ∃ u, Reads e u ∧ Ev.text u = w
+
+/-- No text has two readings (draft, "Every pattern must be unambiguous"). -/
+def Unambiguous (e : Core) : Prop := ∀ u v, Reads e u → Reads e v → Ev.text u = Ev.text v → u = v
+
+/-- The offset (in characters) at which each tag is crossed: `offsets u t`, or none. -/
+def Ev.offsets (u : List Ev) (t : Nat) : Option Nat :=
+  let rec go : List Ev → Nat → Option Nat
+    | [], _ => none
+    | .chr _ _ :: u, i => go u (i + 1)
+    | .tg t' :: u, i => if t' == t then some i else go u i
+  go u 0
+
+/-! ## Building core patterns -/
+
+/-- A literal: one position per character (positions numbered later). -/
+def Core.lit (cs : List Char) : Core :=
+  match cs with
+  | [] => .eps
+  | [c] => .sym 0 [(c.toNat, c.toNat)]
+  | c :: r => .seq (.sym 0 [(c.toNat, c.toNat)]) (Core.lit r)
+
+/-- `p p … p` (`n` copies). -/
+def Core.copies (p : Core) : Nat → Core
+  | 0 => .eps
+  | 1 => p
+  | n + 1 => .seq p (Core.copies p n)
+
+/-- `(p (p (…)?)?)?`: up to `n` more copies, nested, so that a text has one reading. -/
+def Core.upTo (p : Core) : Nat → Core
+  | 0 => .eps
+  | 1 => .opt p
+  | n + 1 => .opt (.seq p (Core.upTo p n))
+
+/-- `p*n..m` (`hi = some m`) or `p*n..` (`hi = none`): `n` copies, then nested options or a star. -/
+def Core.count (p : Core) (lo : Nat) : Option Nat → Core
+  | some hi => if hi ≤ lo then Core.copies p lo else
+      if lo == 0 then Core.upTo p (hi - lo) else .seq (Core.copies p lo) (Core.upTo p (hi - lo))
+  | none => if lo == 0 then .star p else .seq (Core.copies p lo) (.star p)
+
+/-- Numbers the positions from `n` on, left to right: the pattern and the next free number. -/
+def Core.number : Core → Nat → Core × Nat
+  | .eps, n => (.eps, n)
+  | .sym _ s, n => (.sym n s, n + 1)
+  | .seq a b, n => let (a, n) := a.number n; let (b, n) := b.number n; (.seq a b, n)
+  | .alt a b, n => let (a, n) := a.number n; let (b, n) := b.number n; (.alt a b, n)
+  | .opt a, n => let (a, n) := a.number n; (.opt a, n)
+  | .star a, n => let (a, n) := a.number n; (.star a, n)
+  | .tag k a, n => let (a, n) := a.number n; (.tag k a, n)
+
+/-- The sets of the positions, in order. -/
+def Core.sets : Core → List CharSet
+  | .eps => []
+  | .sym _ s => [s]
+  | .seq a b | .alt a b => a.sets ++ b.sets
+  | .opt a | .star a | .tag _ a => a.sets
+
+/-! ## The position automaton -/
+
+/--
+Tag sequences, as sets: duplicates removed. Only the readings of the empty
+text need it (`("" | "")`): positions are numbered once, and two parts of a
+sequence have tags of their own, so `first`, `last` and the products of
+`seq` never repeat an entry when `empty` doesn't; `follow` can (`("a"*)*`),
+and `groupFollow` removes its repeats.
+-/
+def dedup {α : Type} [BEq α] (xs : List α) : List α := xs.eraseDups
+
+/-- Glushkov's sets, with the tags crossed. -/
+structure Gl where
+  /-- The tag sequences of the readings of the empty text. -/
+  empty : List (List Nat)
+  /-- `(q, t)`: a reading can start at position `q`, crossing `t` before it. -/
+  first : List (Nat × List Nat)
+  /-- `(p, t)`: a reading can end at position `p`, crossing `t` after it. -/
+  last : List (Nat × List Nat)
+  /-- `(p, q, t)`: position `q` can follow `p`, crossing `t` between them. -/
+  follow : List (Nat × Nat × List Nat)
+  deriving Inhabited
+
+/-- `(p, q, t ++ t')` for every `(p, t)` and `(q, t')`. -/
+def cross (ls fs : List (Nat × List Nat)) : List (Nat × Nat × List Nat) :=
+  ls.flatMap fun (p, t) => fs.map fun (q, t') => (p, q, t ++ t')
+
+def glushkov : Core → Gl
+  | .eps => ⟨[[]], [], [], []⟩
+  | .sym i _ => ⟨[], [(i, [])], [(i, [])], []⟩
+  | .seq a b =>
+    let A := glushkov a
+    let B := glushkov b
+    { empty := A.empty.flatMap fun t => B.empty.map (t ++ ·)
+      first := A.first ++ A.empty.flatMap fun t => B.first.map fun (q, t') => (q, t ++ t')
+      last := B.last ++ A.last.flatMap fun (p, t) => B.empty.map fun t' => (p, t ++ t')
+      follow := A.follow ++ B.follow ++ cross A.last B.first }
+  | .alt a b =>
+    let A := glushkov a
+    let B := glushkov b
+    ⟨dedup (A.empty ++ B.empty), A.first ++ B.first, A.last ++ B.last, A.follow ++ B.follow⟩
+  | .opt a =>
+    let A := glushkov a
+    { A with empty := dedup ([] :: A.empty) }
+  | .star a =>
+    let A := glushkov a
+    ⟨[[]], A.first, A.last, A.follow ++ cross A.last A.first⟩
+  | .tag k a =>
+    let A := glushkov a
+    { empty := A.empty.map fun t => 2 * k :: t ++ [2 * k + 1]
+      first := A.first.map fun (q, t) => (q, 2 * k :: t)
+      last := A.last.map fun (p, t) => (p, t ++ [2 * k + 1])
+      follow := A.follow }
+
+/-- The position automaton of a numbered pattern with `size` positions. -/
+structure Auto where
+  size : Nat
+  sets : Array CharSet
+  empty : List (List Nat)
+  first : List (Nat × List Nat)
+  /-- Per position: the edges out of it, each once. -/
+  follow : Array (List (Nat × List Nat))
+  /-- Per position: the final tag sequences, each once. -/
+  last : Array (List (List Nat))
+  deriving Inhabited
+
+/-- The edges grouped by source, each triple once. -/
+def groupFollow (size : Nat) (es : List (Nat × Nat × List Nat)) : Array (List (Nat × List Nat)) :=
+  let bySource := es.foldl (fun (acc : Array (List (Nat × List Nat))) (p, q, t) =>
+    if p < size then acc.modify p ((q, t) :: ·) else acc) (Array.replicate size [])
+  bySource.map fun out =>
+    -- Untagged edges are deduplicated with a table of targets; tagged ones (few) by comparison.
+    let (_, kept) := out.reverse.foldl (fun ((seen : Array Bool), (kept : List (Nat × List Nat))) (q, t) =>
+      if t.isEmpty then
+        if seen.getD q false then (seen, kept) else (seen.set! q true, (q, t) :: kept)
+      else if kept.contains (q, t) then (seen, kept) else (seen, (q, t) :: kept)) (Array.replicate size false, [])
+    kept.reverse
+
+/-- The automaton of a core pattern: its positions numbered from 0, then Glushkov's sets. -/
+def Core.auto (e : Core) : Auto :=
+  let (e, size) := e.number 0
+  let g := glushkov e
+  { size
+    sets := e.sets.toArray
+    empty := g.empty
+    first := g.first
+    follow := groupFollow size g.follow
+    last := g.last.foldl (fun (acc : Array (List (List Nat))) (p, t) =>
+      if p < size then acc.modify p fun ts => if ts.contains t then ts else ts ++ [t] else acc)
+      (Array.replicate size []) }
+
+/-! ## Matching -/
+
+/-- The offset of each tag on the path, or none. -/
+abbrev Caps := Array (Option Nat)
+
+def setTags (cs : Caps) (ts : List Nat) (i : Nat) : Caps := ts.foldl (fun cs t => cs.set! t (some i)) cs
+
+namespace Auto
+
+/-- The edges out of a state: the start (`none`) or a position. -/
+def out (A : Auto) : Option Nat → List (Nat × List Nat)
+  | none => A.first
+  | some p => A.follow.getD p []
+
+/-- The final tag sequences of a state. -/
+def finals (A : Auto) : Option Nat → List (List Nat)
+  | none => A.empty
+  | some p => A.last.getD p []
+
+/--
+One character `c` at offset `i`: every live state follows its edges to the
+positions that read `c`, setting the edges' tags at `i`. A position reached
+twice keeps the first path (in an unambiguous pattern only one can lead
+to a match: draft, "at most one path enters each position").
+-/
+def step (A : Auto) (c : Char) (i : Nat) (live : List (Option Nat × Caps)) : List (Option Nat × Caps) :=
+  let next := live.foldl (fun (acc : List (Option Nat × Caps)) (p, cs) =>
+    (A.out p).foldl (fun acc (q, t) =>
+      if (A.sets.getD q []).mem c && !acc.any (·.1 == some q) then (some q, setTags cs t i) :: acc
+      else acc) acc) []
+  next.reverse
+
+/-- Reads the rest of the text from offset `i`: the capture vector of the accepting path, if any. -/
+def go (A : Auto) : List Char → Nat → List (Option Nat × Caps) → Option Caps
+  | [], i, live => live.findSome? fun (p, cs) => (A.finals p).head?.map (setTags cs · i)
+  | c :: w, i, live =>
+    match A.step c i live with
+    | [] => none
+    | next => A.go w (i + 1) next
+
+/-- **Matching**: one pass over the text; the tags' offsets on its path, or none. -/
+def run (A : Auto) (tags : Nat) (w : List Char) : Option Caps :=
+  A.go w 0 [(none, Array.replicate (2 * tags) none)]
+
+/-! ## Ambiguity -/
+
+/-- A state as a number: 0 the start, `p + 1` position `p`. -/
+def stateNum : Option Nat → Nat
+  | none => 0
+  | some p => p + 1
+
+/-- Two paths ending here can accept with readings that differ (`d`: they differed before). -/
+def endsTwo (A : Auto) (p q : Option Nat) (d : Bool) : Bool :=
+  (A.finals p).any fun t => (A.finals q).any fun t' => d || t != t'
+
+/-- The pair state two edges lead to; with `d'` the order doesn't matter, so the smaller comes first. -/
+def pairOf (d : Bool) : (Nat × List Nat) → (Nat × List Nat) → Option Nat × Option Nat × Bool
+  | (p', t), (q', t') =>
+    let d' := d || p' != q' || t != t'
+    if d' && q' < p' then (some q', some p', d') else (some p', some q', d')
+
+/--
+The pair states that one character leads to from `(p, q, d)`: every pair
+of edges whose targets share a character. The definition; `pairStep`
+computes the same states without trying every pair.
+-/
+def pairStepSpec (A : Auto) (p q : Option Nat) (d : Bool) : List (Option Nat × Option Nat × Bool) :=
+  (A.out p).flatMap fun e => (A.out q).filterMap fun e' =>
+    if (A.sets.getD e.1 []).meets (A.sets.getD e'.1 []) then some (pairOf d e e') else none
+
+/--
+The pairs `(i, j)` whose sets `xs[i]` and `ys[j]` share a code point, each
+once: one sweep over all their ranges sorted by start, pairing each range
+with the other side's ranges still open (the interval join), so pairs of
+disjoint sets cost nothing.
+-/
+def meetingPairs (xs ys : Array CharSet) : List (Nat × Nat) :=
+  let ranges (side : Bool) (ss : Array CharSet) : List (Nat × Nat × Bool × Nat) :=
+    ss.toList.zipIdx.flatMap fun (s, i) => s.map fun (lo, hi) => (lo, hi, side, i)
+  let events := (ranges false xs ++ ranges true ys).toArray.qsort (fun a b => a.1 < b.1)
+  let (_, _, pairs) := events.foldl (fun (open1, open2, ps) (lo, hi, side, i) =>
+    let open1 := open1.filter fun (h, _) => lo ≤ h
+    let open2 := open2.filter fun (h, _) => lo ≤ h
+    if side then (open1, (hi, i) :: open2, open1.map (fun (_, j) => (j, i)) ++ ps)
+    else ((hi, i) :: open1, open2, open2.map (fun (_, j) => (i, j)) ++ ps))
+    (([] : List (Nat × Nat)), ([] : List (Nat × Nat)), ([] : List (Nat × Nat)))
+  let sorted := pairs.toArray.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))
+  (sorted.foldl (fun (acc : List (Nat × Nat)) x => if acc.head? == some x then acc else x :: acc) []).reverse
+
+/-- `pairStepSpec`, computed with `meetingPairs`. -/
+def pairStep (A : Auto) (p q : Option Nat) (d : Bool) : List (Option Nat × Option Nat × Bool) :=
+  let es := (A.out p).toArray
+  let es' := (A.out q).toArray
+  let sets (xs : Array (Nat × List Nat)) := xs.map fun e => A.sets.getD e.1 []
+  (meetingPairs (sets es) (sets es')).filterMap fun (i, j) =>
+    match es[i]?, es'[j]? with
+    | some e, some e' => some (pairOf d e e')
+    | _, _ => none
+
+/-- The index of a pair state in the table of seen states. -/
+def pairIndex (A : Auto) (p q : Option Nat) (d : Bool) : Nat :=
+  (stateNum p * (A.size + 1) + stateNum q) * 2 + (if d then 1 else 0)
+
+/-- The search over the pair states reachable from `work`; true when two paths can end differently. -/
+def search (A : Auto) : Nat → List (Option Nat × Option Nat × Bool) → Array Bool → Bool
+  | 0, _, _ => true -- never reached: the fuel is the number of pair states
+  | _, [], _ => false
+  | fuel + 1, (p, q, d) :: work, seen =>
+    if A.endsTwo p q d then true
+    else
+      let (seen, work) := (A.pairStep p q d).foldl (fun (seen, work) s@(p', q', d') =>
+        let i := A.pairIndex p' q' d'
+        if seen.getD i true then (seen, work) else (seen.set! i true, s :: work)) (seen, work)
+      A.search fuel work seen
+
+/--
+**Ambiguity** (draft, Compiling step 6): some text is accepted along two
+paths that differ in at least one edge or in their final tag sequence.
+-/
+def ambiguous (A : Auto) : Bool :=
+  let states := 2 * (A.size + 1) * (A.size + 1)
+  A.search (states + 1) [(none, none, false)] ((Array.replicate states false).set! (A.pairIndex none none false) true)
+
+/-- Every text the automaton accepts is a tag, `[A-Z][A-Za-z0-9_]*` (draft, step 6). -/
+def onlyTags (A : Auto) : Bool :=
+  let ident : CharSet := [(48, 57), (65, 90), (95, 95), (97, 122)]
+  A.empty.isEmpty
+    && A.first.all (fun (q, _) => (A.sets.getD q []).within upperSet)
+    && A.follow.all (·.all fun (q, _) => (A.sets.getD q []).within ident)
+
+end Auto
+
+end Haus.RuleLang
