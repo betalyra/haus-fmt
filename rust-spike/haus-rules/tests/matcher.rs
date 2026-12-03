@@ -207,3 +207,52 @@ fn std_time_patterns_are_unambiguous() {
     // Compiling time.rules checks every pattern, Duration and zone included.
     Rules::compile(include_str!("../../time.rules")).unwrap();
 }
+
+// A type with several cases: the value TYPE(text) is the case named like the
+// type, checked with that case's clause; the other cases need no rule.
+
+fn compile(src: &str) -> Rules {
+    Rules::compile(src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
+#[test]
+fn the_case_named_like_the_type_is_checked() {
+    for shape in [
+        "closed < T0 String | Other (Maybe String) >",
+        "closed < Other (Maybe String) | T0 String >",
+        "closed < A Int | T0 String | B { x: String } >",
+        "< T0 String | Other >",
+    ] {
+        let src =
+            format!("type T0 = {shape} by \"g\" where T0(s): s is \"b\" otherwise \"is\" ok T0(\"b\") bad T0(\"bad\")");
+        let r = compile(&src);
+        assert!(r.check("T0", "b").is_ok(), "{shape}");
+        assert_eq!(r.check("T0", "x").unwrap_err().message, "is", "{shape}");
+        assert_eq!(r.check("T0", "xx").unwrap_err().message, "longer than 1 characters", "{shape}");
+    }
+}
+
+#[test]
+fn clauses_on_two_cases_check_the_right_one() {
+    let src = r#"
+        type T0 = closed < Other String | T0 String >
+          by "g"
+          where Other(o): o is digit*  otherwise "other"
+          where T0(s): s is alpha*     otherwise "t0"
+          ok T0("ab") bad T0("12")
+    "#;
+    let r = compile(src);
+    assert!(r.check("T0", "ab").is_ok());
+    assert_eq!(r.check("T0", "12").unwrap_err().message, "t0");
+}
+
+#[test]
+fn a_type_without_a_case_of_its_name() {
+    let r = compile(
+        "type T0 = closed < A String | B String > by \"g\" where A(s): s is \"a\" ok A(\"a\") bad A(\"b\")\n\
+         type R = { a: String }\ntype P = closed < P String >",
+    );
+    assert_eq!(r.check("T0", "a").unwrap_err().message, "not a type of these rules");
+    assert_eq!(r.check("R", "a").unwrap_err().message, "not a type of these rules");
+    assert!(r.check("P", "anything").is_ok()); // no rule: shape only
+}
