@@ -16,7 +16,8 @@
  *   shortest witness is longer: `load ok` from it means "none found";
  * - for each case: length first, acceptance, the captures (through the
  *   ranges and conditions that read them), the message.
- * A case whose derivations exceed a budget is `k i skip`.
+ * A case whose derivations exceed a budget is `k i skip`, and so is a case
+ * of a tag clause (`@TYPE`), which it doesn't judge.
  */
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -185,7 +186,9 @@ function run(dir: string, k: string): string[] {
   const cases = readFileSync(join(dir, `${k}.cases`), "utf8").split("\n").filter((l) => l !== "")
   return [`${k} load ok`, ...cases.map((line, i) => {
     const [type, h = ""] = line.split(" ")
-    const x = byName.get(type!)!
+    // Tag clauses (`@TYPE` lines) and types outside its meaning: not judged.
+    const x = byName.get(type!)
+    if (x === undefined) return `${k} ${i} skip`
     const v = check(x.t, x.p, Buffer.from(h, "hex").toString("utf8"))
     return v === undefined ? `${k} ${i} skip` : v === "ok" ? `${k} ${i} ok` : `${k} ${i} no ${hex(v)}`
   })]

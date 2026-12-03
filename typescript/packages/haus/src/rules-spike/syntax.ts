@@ -1,7 +1,8 @@
 /**
  * Rule-language spike: the parser (draft v3, "Grammar"). Reads `chars`,
  * `fn`, `pattern … [where …]` and `type NAME = [closed] < Case Type… | _ >
- * [by "…" (where Tag(binders): conds… | where tag is PATTERN)… (ok|bad VALUE)…]`.
+ * [by "…" (where Tag(binders): conds… | where tag is PATTERN)… (ok|bad VALUE)…]`,
+ * and reads and drops `import module (Name, …)` (rules.md §3.3).
  * An example's value is kept as its haus text.
  */
 
@@ -189,9 +190,11 @@ export const WORDS: ReadonlySet<string> = new Set([
   "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len",
 ])
 const TOP = new Set(["type", "fn", "pattern", "chars"])
+/** Not a word, and no name either (rules.md §3.1): it ends a pattern, a named pattern's conditions and an example. */
+const IMPORT = "import"
 /** The built-in character sets: they can't name anything either. */
 const CLASS_NAMES = new Set(["digit", "upper", "lower", "alpha", "alnum"])
-const EXAMPLE_END = new Set(["type", "fn", "pattern", "chars", "where", "by", "ok", "bad"])
+const EXAMPLE_END = new Set(["type", "fn", "pattern", "chars", IMPORT, "where", "by", "ok", "bad"])
 /**
  * The nesting depth at which parsing stops with `rule-too-large` (draft: "a binding may stop parsing beyond a
  * nesting depth it documents, at least 2000"). A guard for the stack only: the nesting limit (128) is a size check,
@@ -216,8 +219,11 @@ export function parse(src: string): Item[] {
   }
   const eat = (v: string) => (is(v) ? ts[i++]! : fail(`expected ${v}`))
   const ident = () => (peek().t === "id" ? ts[i++]!.v : fail("expected a name"))
-  /** A name being defined or bound: not a word of the language, not `_`. */
-  const fresh = () => (isWord() || is("_") || (peek().t === "id" && CLASS_NAMES.has(peek().v)) ? fail("a word of the rule language, a built-in character set or _ can't be a name") : ident())
+  /** A name being defined or bound: not a word of the language, `import`, a built-in character set or `_`. */
+  const fresh = () =>
+    isWord() || is("_") || is(IMPORT) || (peek().t === "id" && CLASS_NAMES.has(peek().v))
+      ? fail("a word of the rule language, import, a built-in character set or _ can't be a name")
+      : ident()
   /** The names of the file's character sets, patterns and functions: one namespace, so no capture or parameter takes one. */
   const defined = new Set(ts.flatMap((t, k) => (t.t === "id" && TOP.has(t.v) && t.v !== "type" && ts[k + 1]?.t === "id" ? [ts[k + 1]!.v] : [])))
   /** A capture's or a parameter's name: as `fresh`, and not a character set, pattern or function of the file. */
@@ -253,7 +259,9 @@ export function parse(src: string): Item[] {
       i++
     }
   }
-  const startsPrim = () => peek().t === "str" || is("(") || is("{") || (peek().t === "id" && !isWord())
+  /** A character set or named pattern (`pname`): not `_`, a word, or `import`, so a pattern ends at an import. */
+  const isPname = () => peek().t === "id" && !isWord() && !is("_") && !is(IMPORT)
+  const startsPrim = () => peek().t === "str" || is("(") || is("{") || isPname()
   /** `p?`, `p*`, `p*n`, `p*n..m`, `p*n..`: written without blanks. */
   const postfix = (p: PatAst): PatAst => {
     if ((is("?") || is("*")) && !touching()) fail("no blank before ? or *")
@@ -421,7 +429,7 @@ export function parse(src: string): Item[] {
     const cs = [cond()]
     while (is(",")) {
       i++
-      if (peek().t === "end" || (peek().t === "id" && (TOP.has(peek().v) || is("ok") || is("bad") || is("where")))) break
+      if (peek().t === "end" || (peek().t === "id" && (TOP.has(peek().v) || is(IMPORT) || is("ok") || is("bad") || is("where")))) break
       cs.push(cond())
     }
     return cs
@@ -507,7 +515,7 @@ export function parse(src: string): Item[] {
     return { ok, text }
   }
   const classItem = (): ClassItem => {
-    if (peek().t !== "str") return { k: "ref", name: ident() }
+    if (peek().t !== "str") return isPname() ? { k: "ref", name: ident() } : fail("expected a character, a range or a character set")
     const lo = string()
     if (!is("..") || !touching()) return { k: "char", s: lo }
     i++
@@ -537,7 +545,7 @@ export function parse(src: string): Item[] {
       const p = pattern()
       return { k: "pattern", name, p, conds: is("where") ? (i++, conds()) : [] }
     }
-    if (kw !== "type") return fail(`expected chars, fn, pattern or type`)
+    if (kw !== "type") return fail(`expected chars, fn, pattern, type or import`)
     const name = fresh()
     eat("=")
     const sh = shape()
@@ -564,7 +572,30 @@ export function parse(src: string): Item[] {
     while (is("ok") || is("bad")) examples.push(example())
     return { k: "type", name, shape: sh, by, clauses, tag, examples }
   }
+  /** A type name of the core grammar. */
+  const typeName = () => (peek().t === "id" && /^[A-Z][A-Za-z0-9_]*$/.test(peek().v) ? ts[i++]!.v : fail("expected a type name"))
+  /**
+   * `import module ( Name, … [,] )`, read and dropped: the rule language reads no other file, and its definitions are
+   * local to their file. The module is one token, up to a blank or `(`.
+   */
+  const importDecl = (): void => {
+    i++
+    if (is("(") || peek().t === "end") fail("expected a module")
+    do i++
+    while (touching() && !is("(") && peek().t !== "end")
+    eat("(")
+    typeName()
+    while (is(",")) {
+      i++
+      if (is(")")) break
+      typeName()
+    }
+    eat(")")
+  }
   const items: Item[] = []
-  while (peek().t !== "end") items.push(item())
+  while (peek().t !== "end") {
+    if (is(IMPORT)) importDecl()
+    else items.push(item())
+  }
   return items
 }

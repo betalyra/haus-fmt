@@ -53,8 +53,15 @@ interface Defs {
   readonly deferred: Map<number, RuleError>
 }
 
-/** A type of the rules file: its shape, and its own rule on a decoded value (undefined when it has none). */
-interface TypeDef { readonly shape: Shape; readonly own: ((value: unknown) => string | undefined) | undefined }
+/**
+ * A type of the rules file: its shape, its own rule on a decoded value (undefined when it has none), and its tag
+ * clause on the tag of a value without payload (undefined when it has none).
+ */
+interface TypeDef {
+  readonly shape: Shape
+  readonly own: ((value: unknown) => string | undefined) | undefined
+  readonly tag: ((tag: string) => string | undefined) | undefined
+}
 export interface PatternStats { readonly positions: number; readonly captures: number }
 export interface Rules { readonly types: ReadonlyMap<string, TypeDef>; readonly stats: ReadonlyMap<string, readonly PatternStats[]> }
 
@@ -300,31 +307,32 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: Cond
   })
 }
 
-/** `s is p`, one unit: length first, the match, then the ranges and named patterns' conditions inside it, in post-order. */
-function patternStep(
-  e: Expr & { readonly k: "is" }, msg: string | undefined, scope: Scope, defs: Defs, m: number, condNodes: { n: number }, bound: number | undefined,
-): Step {
-  const v = scope.get(e.name) ?? invalid(`${e.name} is not defined here`)
-  if (v.k !== "arg" || v.t.k !== "text") invalid(`is stands only on a bound String argument, not on ${e.name}`)
-  const index = (v as { index: number }).index
+/** A pattern compiled to be matched as one unit: its automaton (none when a size failed) and its test of a text. */
+interface Matcher {
+  readonly pat: Pat
+  readonly auto: Automaton | undefined
+  /** The match, then the ranges and named patterns' conditions inside it, in post-order (§9.2 steps 2–3). */
+  readonly test: (env: Env, s: string) => string | undefined
+}
+
+/**
+ * The pattern of an `is` or a tag clause: its captures bound in `scope` (each once), the conditions of the named
+ * patterns it uses counted in `condNodes`, its match kept as match `m` of the env.
+ */
+function matcher(p: PatAst, msg: string | undefined, scope: Scope, defs: Defs, m: number, condNodes: { n: number }, bound: number | undefined): Matcher {
   const ctx: Ctx = { match: m, slots: { n: 0 }, checks: [], inRep: false, isMsg: msg, nodes: condNodes }
   const local: Scope = new Map()
-  const r = resolve(e.p, local, ctx, defs)
+  const r = resolve(p, local, ctx, defs)
   markAbsent(local, r.always)
   for (const [n, x] of local) {
     if (scope.has(n)) invalid(`${n} is bound twice`)
     scope.set(n, x)
   }
   if (bound !== undefined) declaredMax.set(r.pat, bound)
-  const auto = compilePattern(r.pat, ctx.slots.n, defs, astNodes(e.p, defs))
+  const auto = compilePattern(r.pat, ctx.slots.n, defs, astNodes(p, defs))
   defs.stats.get(defs.current.name)?.push({ positions: positions(r.pat), captures: ctx.slots.n })
   const fail = msg ?? FIXED.match
-  const limit = boundedMax(r.pat)
-  const tooLong = `longer than ${limit} characters`
-  return (env) => {
-    const s = env.args[index] as string
-    // A code point is one or two UTF-16 units: past twice the limit, no need to count.
-    if (s.length > limit && (s.length > 2 * limit || codePoints(s) > limit)) return tooLong
+  const test = (env: Env, s: string): string | undefined => {
     const caps = match(auto!, s)
     if (caps === undefined) return fail
     env.texts[m] = s
@@ -334,6 +342,25 @@ function patternStep(
       if (why !== undefined) return why
     }
     return undefined
+  }
+  return { pat: r.pat, auto, test }
+}
+
+/** `s is p`, one unit: length first, the match, then the ranges and named patterns' conditions inside it, in post-order. */
+function patternStep(
+  e: Expr & { readonly k: "is" }, msg: string | undefined, scope: Scope, defs: Defs, m: number, condNodes: { n: number }, bound: number | undefined,
+): Step {
+  const v = scope.get(e.name) ?? invalid(`${e.name} is not defined here`)
+  if (v.k !== "arg" || v.t.k !== "text") invalid(`is stands only on a bound String argument, not on ${e.name}`)
+  const index = (v as { index: number }).index
+  const { pat, test } = matcher(e.p, msg, scope, defs, m, condNodes, bound)
+  const limit = boundedMax(pat)
+  const tooLong = `longer than ${limit} characters`
+  return (env) => {
+    const s = env.args[index] as string
+    // A code point is one or two UTF-16 units: past twice the limit, no need to count.
+    if (s.length > limit && (s.length > 2 * limit || codePoints(s) > limit)) return tooLong
+    return test(env, s)
   }
 }
 
@@ -401,20 +428,26 @@ function clause(name: string, shape: Shape, c: { readonly binder: Binder; readon
   }
 }
 
-/** `where tag is PATTERN` on `< >`: a bare tag the pattern accepts. */
-function tagRule(name: string, shape: Shape, clause: TagClause, defs: Defs): (value: unknown) => string | undefined {
-  if (shape.closed || shape.cases.size > 0) invalid(`${name}: where tag is … stands only on < >`)
-  const ctx: Ctx = { match: 0, slots: { n: 0 }, checks: [], inRep: false, isMsg: clause.msg, nodes: { n: 0 } }
-  const r = resolve(clause.p, new Map(), ctx, defs)
-  if (ctx.slots.n > 0) invalid(`the tag pattern of ${name} has captures or conditions`)
+/**
+ * `where tag is PATTERN [otherwise "…"]` (§4.3), on any variant: the tag of a value without payload, checked as an
+ * `is` checks a string without length first, its capture ranges and named patterns' conditions included (their
+ * nodes count toward the clause's limit).
+ */
+function tagRule(name: string, clause: TagClause, defs: Defs): (tag: string) => string | undefined {
   checkNesting(astDepth(clause.p, defs), defs)
-  const auto = compilePattern(r.pat, 0, defs, astNodes(clause.p, defs))
-  defs.stats.get(name)?.push({ positions: positions(r.pat), captures: 0 })
+  const nodes = { n: 0 }
+  const { auto, test } = matcher(clause.p, clause.msg, new Map(), defs, 0, nodes, undefined)
+  if (nodes.n > LIMITS.nodes) defer(defs, SIZE, "rule-too-large", `conditions of more than ${LIMITS.nodes} nodes after inlining`)
   if (auto !== undefined && !tagOnly(auto)) defer(defs, PATTERNS, "rule-invalid", `the tag pattern of ${name} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)`)
-  return (value) =>
-    typeof value !== "string" ? clause.msg ?? `not a tag of ${name}: a tag without payload`
-    : match(auto!, value) === undefined ? clause.msg ?? `${value} is not a tag of ${name}`
-    : undefined
+  return (tag) => test({ args: [], texts: [], caps: [] }, tag)
+}
+
+/** A decoded variant value's tag, and whether it has a payload: a `< >` tag decodes to its name, an unknown value keeps the variant it was. */
+function tagOf(value: unknown): { readonly tag: string; readonly payload: boolean } {
+  if (typeof value === "string") return { tag: value, payload: false }
+  const v = value as { readonly _tag: string; readonly tag?: string; readonly value?: { readonly args?: readonly unknown[] } }
+  if (v._tag === "@unknown") return { tag: v.tag!, payload: (v.value?.args?.length ?? 0) > 0 }
+  return { tag: v._tag, payload: Object.keys(v).some((k) => k !== "_tag") }
 }
 
 function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
@@ -433,14 +466,17 @@ function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
   for (const t of [...shape.cases.values()].flat()) {
     if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.types.has(t) && !/^[({<a-z]/.test(t)) invalid(`${name}: type ${t} is not defined before its use`)
   }
-  if (item.by === undefined) return { shape, own: undefined }
+  if (item.by === undefined) return { shape, own: undefined, tag: undefined }
   const byCase = new Map(item.clauses.map((c) => [c.binder.tag, clause(name, shape, c, defs)] as const))
-  const tag = item.tag === undefined ? undefined : tagRule(name, shape, item.tag, defs)
+  const tag = item.tag === undefined ? undefined : tagRule(name, item.tag, defs)
+  const withPayload = item.tag?.msg ?? FIXED.match
+  // §9.1: the tag clause first (a value with a payload fails it), then the clause of the value's case.
   const own = (value: unknown): string | undefined => {
-    if (typeof value === "string" || (value as { _tag?: unknown })._tag === "@unknown") return tag?.(value)
-    return byCase.get((value as { _tag: string })._tag)?.(value)
+    const t = tagOf(value)
+    const why = tag === undefined ? undefined : t.payload ? withPayload : tag(t.tag)
+    return why ?? byCase.get(t.tag)?.(value)
   }
-  return { shape, own }
+  return { shape, own, tag }
 }
 
 // ── examples ─────────────────────────────────────────────────
@@ -540,6 +576,9 @@ export function compileRules(source: string, options: CompileOptions = {}): Comp
 
 /** Why the type's own rule rejects a value its schema decoded (its parts already checked), or undefined. */
 export const checkOwn = (rules: Rules, type: string, value: unknown): string | undefined => rules.types.get(type)?.own?.(value)
+
+/** Why the type's tag clause rejects the value without payload whose tag is `tag`, or undefined (also without a tag clause). */
+export const checkTag = (rules: Rules, type: string, tag: string): string | undefined => rules.types.get(type)?.tag?.(tag)
 
 /** Why a decoded value of `type` is rejected by its rule or a rule of its parts, parts first; or undefined. */
 export function checkValue(rules: Rules, type: string, value: unknown): string | undefined {

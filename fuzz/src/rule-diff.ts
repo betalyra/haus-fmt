@@ -131,7 +131,8 @@ function shrink(f: GenFile, o: Runner, dir: string, kind: string): GenFile {
     for (let i = 0; i < blocks.length && blocks.length > 1; i++) {
       const text = [...blocks.slice(0, i), ...blocks.slice(i + 1)].join("\n\n") + "\n"
       const types = new Set([...text.matchAll(/^type (\w+)/gm)].map((m) => m[1]))
-      const g = { text, cases: best.cases.filter((c) => types.has(c.type)) }
+      // A case `@TYPE` (a tag through TYPE's tag clause) stays with its type.
+      const g = { text, cases: best.cases.filter((c) => types.has(c.type.replace(/^@/, ""))) }
       if (same(g)) [best, progress] = [g, true]
       if (progress) break
     }
