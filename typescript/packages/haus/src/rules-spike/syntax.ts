@@ -171,6 +171,10 @@ export function parse(src: string): Item[] {
   const ident = () => (peek().t === "id" ? ts[i++]!.v : fail("expected a name"))
   /** A name being defined or bound: not a word of the language, not `_`. */
   const fresh = () => (isWord() || is("_") || (peek().t === "id" && CLASS_NAMES.has(peek().v)) ? fail("a word of the rule language, a class name or _ can't be a name") : ident())
+  /** The names of the file's classes, patterns and functions: one namespace, so no capture or parameter takes one. */
+  const defined = new Set(ts.flatMap((t, k) => (t.t === "id" && TOP.has(t.v) && t.v !== "type" && ts[k + 1]?.t === "id" ? [ts[k + 1]!.v] : [])))
+  /** A capture's or a parameter's name: as `fresh`, and not a class, pattern or function of the file. */
+  const bound = () => (peek().t === "id" && defined.has(peek().v) ? fail("a class, pattern or function name can't name a capture or a parameter") : fresh())
   const string = () => (peek().t === "str" ? ts[i++]!.v : fail("expected a string"))
   /** An integer of the rule language: no leading zero (spec/grammar.ebnf `int`: `007` is not a number). */
   const number = (): string => {
@@ -237,7 +241,7 @@ export function parse(src: string): Item[] {
     if (is("{")) {
       i++
       return nested(() => {
-        const name = fresh()
+        const name = bound()
         eat(":")
         const p = pattern()
         const range = is("in") ? (i++, [sum(), (eat(".."), sum())] as const) : undefined
@@ -332,7 +336,7 @@ export function parse(src: string): Item[] {
     const tag = ident()
     if (!is("(")) return { tag, subs: [] }
     i++
-    const sub = (): Sub => (is("_") ? (i++, "_") : peek().t === "id" && is("(", 1) ? binder() : fresh())
+    const sub = (): Sub => (is("_") ? (i++, "_") : peek().t === "id" && is("(", 1) ? binder() : bound())
     return { tag, subs: list(sub, ")") }
   }
   /** `[closed] < Case Type… | _ >`, perhaps in parentheses. */
@@ -429,7 +433,7 @@ export function parse(src: string): Item[] {
     if (kw === "fn") {
       const name = fresh()
       eat("(")
-      const params = is(")") ? (i++, []) : list(fresh, ")")
+      const params = is(")") ? (i++, []) : list(bound, ")")
       eat("=")
       return { k: "fn", name, params, body: expr() }
     }

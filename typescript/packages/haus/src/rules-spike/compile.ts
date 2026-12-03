@@ -221,7 +221,7 @@ function instance(def: NamedPattern, ctx: Ctx, defs: Defs): Pat {
 /** `n` from a condition `len(c) <= n`, written in exactly this form (length first). */
 const lengthBound = (conds: readonly Cond[], name: string): number | undefined => {
   const bounds = conds.flatMap(({ e }) =>
-    e.k === "bin" && e.op === "<=" && e.a.k === "call" && e.a.name === "len" && e.a.args[0]?.k === "var" && e.a.args[0].name === name && e.b.k === "num"
+    e.k === "bin" && e.op === "<=" && !e.paren && e.a.k === "call" && !e.a.paren && e.a.name === "len" && e.a.args[0]?.k === "var" && !e.a.args[0].paren && e.a.args[0].name === name && e.b.k === "num" && !e.b.paren
       ? [Number(e.b.v)] : [])
   return bounds.length > 0 ? Math.min(...bounds) : undefined
 }

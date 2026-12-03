@@ -193,7 +193,9 @@ export const maxB = (...xs: bigint[]) => xs.reduce((a, b) => (a > b ? a : b))
 const floorDiv = (a: bigint, b: bigint) => (a % b < 0n ? a / b - 1n : a / b)
 
 /** A literal number, possibly negated: the only operand `*`, `div` and `mod` take on one side. */
-const literal = (e: Expr): bigint | undefined => (e.k === "num" ? e.v : e.k === "neg" && e.a.k === "num" ? -e.a.v : undefined)
+/** A number literal, optionally negated, written without parentheses: `(3)` is not a literal (draft v3, decided). */
+const literal = (e: Expr): bigint | undefined =>
+  e.paren ? undefined : e.k === "num" ? e.v : e.k === "neg" && e.a.k === "num" && !e.a.paren ? -e.a.v : undefined
 
 /** A float's literal is an integer the float type holds exactly. */
 const FLOAT_EXACT: Partial<Record<CmpNum, bigint>> = { Float64: 2n ** 53n, Float32: 2n ** 24n }
@@ -256,7 +258,8 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
       if (e.name === "has") return e.args[0]!.k === "var" && capture(e.args[0]!.name) ? BOOL : invalid("has takes a capture")
       const k = go(e.args[0]!).k
       if (k !== "text" && k !== "bytes") invalid("len takes a text or bytes")
-      return int([0n, e.args[0]!.k === "var" ? lenMax(scope, e.args[0]!.name) : TEXT_MAX])
+      // Always 0..16 Mi: a tighter interval would change which rules load (draft v3, decided).
+      return int([0n, TEXT_MAX])
     }
     case "not": bools(e.a); return BOOL
     case "neg": {
@@ -292,13 +295,10 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
       const k = literal(e.b)
       if (k === undefined || k <= 0n) return invalid(`${e.op} takes a positive literal on its right`)
       if (e.op === "div") return int([floorDiv(a0, k), floorDiv(a1, k)])
-      return int(a0 >= 0n && a1 < k ? [a0, a1] : [0n, k - 1n])
+      // Always 0..k−1, whatever the operand's interval (draft v3, decided).
+      return int([0n, k - 1n])
     }
   }
-}
-const lenMax = (scope: Scope, name: string): bigint => {
-  const v = scope.get(name)
-  return v?.k === "cap" ? minB(TEXT_MAX, BigInt(Math.min(Number(TEXT_MAX), v.c.maxLen))) : TEXT_MAX
 }
 
 /** A constant integer expression (the ends of a capture's range). */
