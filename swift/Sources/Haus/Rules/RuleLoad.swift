@@ -120,11 +120,7 @@ public struct RuleBatchFile {
         // doesn't define stands for any value: no error of core §14 at load.
         var shapesFile = plain
         for (d, def) in plain.types.enumerated() where !undefinedNames(def, in: plain).isEmpty {
-            var any = TypeDef(
-                name: def.name, params: def.params, type: TypeExpr(.name("Any"), pos: def.type.pos), pos: def.pos,
-                attrs: [])
-            any.rule = def.rule
-            shapesFile.types[d] = any
+            shapesFile.types[d] = anyType(def)
         }
         func resolve(_ f: SchemaFile) -> Result<SchemaLoader, HausError> {
             Result { () throws(HausError) in
@@ -136,7 +132,25 @@ public struct RuleBatchFile {
                 return l
             }
         }
-        let loader = resolve(shapesFile)
+        // Types without a rule that don't resolve (`type R = R`) stand for any
+        // value too: first one at a time, then all of them.
+        var loader = resolve(shapesFile)
+        if case .failure = loader {
+            let unruled = shapesFile.types.indices.filter { shapesFile.types[$0].rule == nil }
+            let tries =
+                unruled.map { d -> SchemaFile in
+                    var f = shapesFile
+                    f.types[d] = anyType(f.types[d])
+                    return f
+                } + [unruled.reduce(into: shapesFile) { f, d in f.types[d] = anyType(f.types[d]) }]
+            for f in tries {
+                let attempt = resolve(f)
+                if case .success = attempt {
+                    loader = attempt
+                    break
+                }
+            }
+        }
         let shapes: RuleShapes
         switch loader {
         case .success(let l): shapes = l.ruleShapes(unit: 0)
@@ -301,4 +315,13 @@ func unhex(_ s: Substring) -> [UInt8]? {
         i += 2
     }
     return out
+}
+
+/// `def` standing for any value, its rule kept: for the steps of a runner's
+/// rules, a type whose shape doesn't resolve (Appendix A).
+func anyType(_ def: TypeDef) -> TypeDef {
+    var any = TypeDef(
+        name: def.name, params: def.params, type: TypeExpr(.name("Any"), pos: def.type.pos), pos: def.pos, attrs: [])
+    any.rule = def.rule
+    return any
 }
