@@ -204,15 +204,19 @@ impl Rules {
                     if let Some(b) = m.bound.filter(|&b| too_long(s, b)) {
                         return Err(reject(&None, &format!("longer than {b} characters")));
                     }
-                    let offsets = m.auto.run(s).ok_or_else(|| reject(msg, &format!("not a {type_name}")))?;
+                    let offsets = m.auto.run(s).ok_or_else(|| reject(msg, NO_MATCH))?;
                     runs.push((s, offsets));
-                    self.post_order(m, &args, &runs)
-                        .map_err(|inner| reject(if inner.is_some() { inner } else { msg }, "a condition fails"))?;
+                    self.post_order(m, &args, &runs).map_err(|failed| match failed {
+                        // Without a message of its own, the `is` condition's, else the fixed text.
+                        Failed::Range => reject(msg, OUT_OF_RANGE),
+                        Failed::Cond(Some(own)) => reject(&Some(own.clone()), NOT_HOLDING),
+                        Failed::Cond(None) => reject(msg, NOT_HOLDING),
+                    })?;
                 }
                 Test::Expr(e) => {
                     let env = Env { fns: &self.fns, args: &args, runs: &runs, table: &clause.table, params: &[] };
                     if eval(e, &env) != Val::Bool(true) {
-                        return Err(reject(msg, "a condition fails"));
+                        return Err(reject(msg, NOT_HOLDING));
                     }
                 }
             }
@@ -226,7 +230,7 @@ impl Rules {
         m: &'a Matcher,
         args: &'a [&'a str],
         runs: &'a [(&'a str, Vec<usize>)],
-    ) -> Result<(), &'a Option<String>> {
+    ) -> Result<(), Failed<'a>> {
         let (text, offsets) = runs.last().unwrap();
         let took_part = |slot: usize| offsets[2 * slot] != crate::pattern::NONE;
         for check in &m.checks {
@@ -234,14 +238,14 @@ impl Rules {
                 Check::Range { slot, lo, hi } if took_part(*slot) => {
                     let v = digits(&text[offsets[2 * slot]..offsets[2 * slot + 1]]);
                     if v < *lo || v > *hi {
-                        return Err(&None);
+                        return Err(Failed::Range);
                     }
                 }
                 Check::Conds { slot, pat, table } if took_part(*slot) => {
                     let env = Env { fns: &self.fns, args, runs, table, params: &[] };
                     if let Some((_, msg)) = self.pats[*pat].conds.iter().find(|(e, _)| eval(e, &env) != Val::Bool(true))
                     {
-                        return Err(msg);
+                        return Err(Failed::Cond(msg));
                     }
                 }
                 _ => {}
@@ -249,6 +253,17 @@ impl Rules {
         }
         Ok(())
     }
+}
+
+/// The fixed texts of a condition without `otherwise` (and of length first, above).
+const NO_MATCH: &str = "does not match";
+const OUT_OF_RANGE: &str = "a capture is out of its range";
+const NOT_HOLDING: &str = "a condition does not hold";
+
+/// What failed after a match: a capture's range, or a named pattern's condition (with its message).
+enum Failed<'a> {
+    Range,
+    Cond(&'a Option<String>),
 }
 
 /// Whether `s` has more than `bound` code points, counting at most `bound + 1`.
