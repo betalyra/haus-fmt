@@ -1,0 +1,42 @@
+// @haus-fmt/money: exact amounts with a currency.
+//
+//   import @haus-fmt/money (Money, Currency)
+//
+// An official package: an ordinary schema, maintained with haus. A currency is
+// a bare tag of three capital letters, the form of an ISO 4217 code. Whether
+// the code is assigned is not checked: the list changes, and which currencies
+// an application takes (a shop's own list, BTC) is the application's choice,
+// made in its own code or with a type of its own. An application that takes
+// other codes (Bitcoin, Eur) defines a type of its own.
+//
+// This file replaces extensions/money/schema.haus and the rule iso
+// (extensions/money/rules/iso.md) at the end of phase B of the rule language;
+// until then it is an input of the rules conformance suite
+// (test-suite/rules/README.md).
+//
+// The iso rule was a rule option ("profile") on Currency, on by default. It
+// is now the rule of Currency itself: the set of values is the one the
+// package already gives by default, so this is no major version, and Money
+// keeps one definition. (The alternative, an unrestricted Currency beside an
+// IsoCurrency, is in test-suite/rules/README.md.)
+
+// An exact amount: Money(19.99, EUR). The scale is kept (19.90 is not 19.9).
+// Any Decimal: negative amounts, zero and any scale. Money has no rule of its
+// own: its currency is checked as a Currency (a value's parts first).
+type Money = closed < Money Decimal Currency >
+
+// A currency, written as a bare tag: EUR, USD, BTC.
+type Currency = < >
+  by "ISO 4217, the form of a code: three letters A-Z, not membership in the list"
+  where tag is upper*3                                otherwise "a currency is three capital letters A-Z, without payload"
+  ok  EUR
+  ok  USD
+  ok  CHF
+  ok  JPY
+  ok  BTC
+  bad Eur
+  bad EURO
+  bad E1R
+  bad US
+  bad Bitcoin
+  bad CHF(1)

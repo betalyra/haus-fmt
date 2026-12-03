@@ -1,0 +1,22 @@
+ok iso.vectors.haus:15 (its Currency)
+ok iso.vectors.haus:16 (its Currency)
+ok iso.vectors.haus:17 (its Currency)
+ok iso.vectors.haus:18 (its Currency)
+no iso.vectors.haus:19 (its Currency)
+no iso.vectors.haus:20 (its Currency)
+no iso.vectors.haus:21 (its Currency)
+ok iso.vectors.haus:22
+no iso.vectors.haus:23 (a payload: the value Currency("1"))
+no iso.vectors.haus:24 (its Currency)
+no iso.vectors.haus:25 (its Currency)
+no extra
+no extra
+no extra
+no extra
+no extra
+no extra
+ok extra
+ok extra
+ok extra
+no extra
+no extra

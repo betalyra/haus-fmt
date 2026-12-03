@@ -1,0 +1,31 @@
+// std/uuid: universally unique identifiers.
+//
+//   import std/uuid (Uuid)
+//
+// RFC 9562's text form, in lowercase only: 32 hexadecimal digits in groups of
+// 8, 4, 4, 4 and 12. One spelling per value (RFC 9562 asks for lowercase
+// output), so haus equality, the canonical form and the hash agree with UUID
+// equality. The version and the variant are not checked, so a new UUID
+// version never changes the type; the nil and max UUIDs are valid. An
+// application that takes version 7 only checks that itself.
+//
+// This file is the rule of std/uuid (spec §13.2), replacing the package
+// @haus-fmt/uuid and its rule rfc9562 (extensions/uuid/rules/rfc9562.md) at
+// the end of phase B of the rule language; until then it is an input of the
+// rules conformance suite (test-suite/rules/README.md).
+
+chars hex_lower = digit | "a".."f"
+
+// A UUID: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57").
+type Uuid = closed < Uuid String >
+  by "RFC 9562, section 4: the text form, in lowercase"
+  where Uuid(s): s is hex_lower*8 "-" hex_lower*4 "-" hex_lower*4 "-" hex_lower*4 "-" hex_lower*12
+                                                      otherwise "not a UUID: 8-4-4-4-12 lowercase hexadecimal digits"
+  ok  Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")
+  ok  Uuid("00000000-0000-0000-0000-000000000000")
+  ok  Uuid("ffffffff-ffff-ffff-ffff-ffffffffffff")
+  ok  Uuid("0190c7a8-5b6e-fd3f-ea41-6c2e8f1b0d57")
+  bad Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57")
+  bad Uuid("{0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57}")
+  bad Uuid("0190c7a85b6e7d3f9a416c2e8f1b0d57")
+  bad Uuid("")
