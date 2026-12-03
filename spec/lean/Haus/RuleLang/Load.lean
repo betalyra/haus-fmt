@@ -792,7 +792,7 @@ def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do
   scopeFn env ps body
   return ⟨ps, body, sizeForm env ps body, depthForm env ps body⟩
 
-/-- A named pattern (steps 3–6, as if used alone: `s is p`). -/
+/-- A named pattern (steps 3–6, as if used alone: `s is p`, its marker included, the reference level not). -/
 def loadPat (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond) : Load PatEntry := do
   -- Step 3
   let (ctx, _) ← (do
@@ -815,7 +815,9 @@ def loadPat (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond) : Load Pat
     bound := minO bf.bound spans
     condNodes := bf.condNodes + own
     tagged := bf.tagged || hasConds }
-  patLimits env { facts with depth := facts.depth + 1 } body
+  -- As if used alone, but the nesting is the body's own: the reference level of `s is p`
+  -- is not counted here, so a body 128 levels deep loads (and a use of it is too deep).
+  patLimits env facts body
   check (facts.condNodes ≤ maxCondNodes) .tooLarge s!"conditions of more than {maxCondNodes} nodes"
   for e in es do check (exprDepth env e ≤ maxNesting) .tooLarge s!"nested deeper than {maxNesting} levels"
   -- Step 5

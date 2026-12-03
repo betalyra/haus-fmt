@@ -81,13 +81,15 @@ def tagName (what : String) : P String := do
 
 /--
 A decimal integer of the rule language, haus `int`: `0` or
-`[1-9]("_"?[0-9])*`. It may not run into a letter, a digit, `_` or a `.`
-that doesn't start `..` (`p*01`, `1_`, `0x1`, `1.5` are syntax errors).
+`[1-9]("_"?[0-9])*`. It may not run into a digit, `_` or a `.` that
+doesn't start `..` (`p*01`, `1_`, `1.5` are syntax errors). A letter may
+follow: `ws` may be empty, so `0..5otherwise` and `2in` are a number and a
+word (draft, "Compiling"; `0x1` fails where the `x1` stands).
 -/
 def nat : P Nat := do
   match lexInt (← get) with
   | some (ds, r) =>
-    if r.head?.any isIdentChar || (r.head? == some '.' && (r.drop 1).head? != some '.') then
+    if r.head?.any (fun c => isDigit c || c == '_') || (r.head? == some '.' && (r.drop 1).head? != some '.') then
       expected "a whole number (decimal, no leading zeros)"
     else
       set r
@@ -467,7 +469,6 @@ def tyVariant : Nat → Bool → P Ty
   | n + 1, closed => do
     if ← isNext '|' then skip
     let (as, ks) ← tyAlts n [] []
-    if closed && as.isEmpty then fail .schemaSyntax "a closed variant needs at least one tag"
     return .variant closed as ks
 
 def tyAlts : Nat → List Alt → List Ty → P (List Alt × List Ty)
@@ -735,14 +736,48 @@ def defs (n : Nat) : Nat → List Def → P (List Def)
 
 end Parse
 
-/-- A rules file's definitions, or its first syntax error (always `schema-syntax`). -/
+/-- The capture names written in a pattern. -/
+def Pat.captures : Pat → List String
+  | .cap x p _ => x :: p.captures
+  | .group p | .opt p | .star p | .count p _ _ => p.captures
+  | .seq ps | .alt ps => ps.attach.flatMap fun ⟨p, _⟩ => p.captures
+  | _ => []
+termination_by p => sizeOf p
+decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
+
+def Cond.captures (c : Cond) : List String :=
+  match c.body with
+  | .is _ p => p.captures
+  | .expr _ => []
+
+/-- The capture and parameter names a definition writes. -/
+def Def.localNames : Def → List String
+  | .fn _ ps _ => ps
+  | .pat _ body conds => body.captures ++ conds.flatMap Cond.captures
+  | .type _ _ _ (some r) => r.clauses.flatMap fun
+    | .case _ cs => cs.flatMap Cond.captures
+    | .tag p _ => p.captures
+  | _ => []
+
+/--
+A rules file's definitions, or its first syntax error (always
+`schema-syntax`). Pattern and class names share one namespace with the
+reserved words: a capture or parameter named like a pattern or class of the
+file is a syntax error too (draft, decisions of the Lean clean room).
+-/
 def parseFile (input : Text) : Load (List Def) :=
   let t := match input with
     | '﻿' :: r => r
     | r => r
   let fuel := 16 * (t.length + 2)
   match (Parse.defs fuel fuel []).run' t with
-  | .ok ds => .ok ds
+  | .ok ds =>
+    let global := ds.filterMap fun
+      | .pat n _ _ | .cls n _ => some n
+      | _ => none
+    match (ds.flatMap Def.localNames).find? global.contains with
+    | some x => .error ⟨.syntax, s!"{x} names a pattern or class and can't name a capture or parameter"⟩
+    | none => .ok ds
   | .error e => .error ⟨.syntax, e.reason⟩
 
 end Haus.RuleLang
