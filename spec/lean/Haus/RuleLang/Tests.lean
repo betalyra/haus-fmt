@@ -377,4 +377,25 @@ def post2 : String := withRule "pattern q = {b: digit} where b != \"0\"" "s is q
 -- A type with no rule: accepted without a check.
 #guard verdict "type U = closed < U Int32 >" "U" "x" == "ok"
 
+/-! ## A negative literal: one node, no nesting level -/
+
+/-- `len(s) + -1 + … + -1 > 0` with `n` terms `-1`: 2 + 2n + 2 nodes (`-1` is one). -/
+def minusOnes (n : Nat) : String :=
+  "len(s)" ++ String.join (List.replicate n " + -1") ++ " > 0"
+#guard isOk "" (minusOnes 2046) == "ok"
+#guard isOk "" (minusOnes 2047) == "rule-too-large"
+/-- `-x` stays a unary minus: `len(s) + -len(s) + …` counts 1 + 3 per term. -/
+def minusLens (n : Nat) : String :=
+  "len(s)" ++ String.join (List.replicate n " + -len(s)") ++ " > 0"
+-- 2 + 4n + 2 nodes: 1022 terms make 4092, 1023 make 4096, 1024 make 4100.
+#guard isOk "" (minusLens 1023) == "ok"
+#guard isOk "" (minusLens 1024) == "rule-too-large"
+/-- `len(s) > ((…(X)…))` with `n` parentheses. -/
+def parens (n : Nat) (x : String) : String :=
+  "len(s) > " ++ String.ofList (List.replicate n '(') ++ x ++ String.ofList (List.replicate n ')')
+#guard isOk "" (parens 128 "-5") == "ok"
+#guard isOk "" (parens 127 "-(5)") == "rule-too-large"
+#guard isOk "" (parens 126 "-(5)") == "ok"
+#guard isOk "" (parens 128 "-len(s)") == "rule-too-large"
+
 end Haus.RuleLang.Tests
