@@ -206,6 +206,14 @@ struct WiredRule: Sendable {
     let check: HausRule
 }
 
+/// The rule of a type in the rule language (spec/rules.md), compiled: the
+/// type's id, and its file's rules with the type's definition there.
+struct TypeRule: Sendable {
+    let type: String
+    let rules: CompiledRules
+    let def: Int
+}
+
 final class Instance: @unchecked Sendable {
     let name: String
     /// The type's id (spec §13.3): `@haus-fmt/money@1#Money`, `Order`.
@@ -222,6 +230,10 @@ final class Instance: @unchecked Sendable {
     /// §6): its type's, and those of the types it is defined as (`type A =
     /// Money`), outermost first. Set while the schema is compiled.
     var rules: [WiredRule] = []
+    /// The rules in the rule language a value of it is checked with
+    /// (spec/rules.md §9): its type's, and those of the types it is defined
+    /// as (`type A = Pos`), outermost first. Set while the schema is compiled.
+    var typeRules: [TypeRule] = []
 
     init(name: String, id: String, args: [SchemaNode], index: Int) {
         self.name = name

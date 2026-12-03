@@ -79,13 +79,7 @@ struct RuleSuiteTests {
         let key = String(repeating: "0", count: 5 - String(s.index).count) + String(s.index)
         let (lines, read) = RuleBatchFile.output(key: key, rules: s.rules, cases: { s.cases })
         #expect(read)
-        // Whole values (=TYPE lines) are not decoded yet: leave them out.
-        let counted = String(decoding: s.cases, as: UTF8.self).split(separator: "\n").filter {
-            !$0.allSatisfy { $0 == " " || $0 == "\t" }
-        }
-        let skip = Set(counted.indices.filter { counted[$0].hasPrefix("=") }.map { $0 + 1 })
-        let keep = { (lines: [String]) in lines.enumerated().filter { !skip.contains($0.offset) }.map(\.element) }
-        #expect(keep(lines) == keep(s.expected))
+        #expect(lines == s.expected)
     }
 
     @Test func everyFile() {
@@ -127,6 +121,106 @@ struct RuleSchemaTests {
     func wordsAreNoParameters(_ text: String) {
         let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
         #expect(error?.code == .schemaSyntax)
+    }
+}
+
+/// Rules checked wherever the binding decodes or encodes haus (spec/rules.md
+/// §9.5): text, a parsed value, check-only, schema-based JSON, Codable;
+/// `cannot-encode` when encoding; `invalid-secret` inside a `Secret`.
+struct RuleDecodeTests {
+    static let schema = try! HausSchema(
+        parsing: readText(suite.appendingPathComponent("rules/schemas/geo.schema.haus")) + """
+
+            type Trip = { at: LatLng, box: Maybe BBox, hidden: Maybe (Secret LatLng) }
+            """)
+    static let trip = try! schema.type("Trip")
+
+    static func expectLatitude(_ error: HausError?, at path: String) {
+        #expect(error?.code == .ruleRejected)
+        #expect(error?.path == path)
+        #expect(error?.type == "LatLng")
+        #expect(error?.message == "the latitude is not between -90 and 90")
+    }
+
+    @Test func decodingText() {
+        let error = #expect(throws: HausError.self) {
+            try Self.trip.decode(parse("{ at: LatLng(91, 0), box: None, hidden: None }"))
+        }
+        Self.expectLatitude(error, at: "$.at")
+        let inBox = #expect(throws: HausError.self) {
+            try Self.trip.decode(
+                parse("{ at: LatLng(0, 0), box: Some(BBox(LatLng(0, 0), LatLng(91, 1))), hidden: None }"))
+        }
+        Self.expectLatitude(inBox, at: "$.box[0][1]")
+        let order = #expect(throws: HausError.self) {
+            try Self.trip.decode(
+                parse("{ at: LatLng(0, 0), box: Some(BBox(LatLng(10, 0), LatLng(0, 1))), hidden: None }"))
+        }
+        #expect(order?.type == "BBox")
+        #expect(order?.path == "$.box[0]")
+        #expect(throws: Never.self) {
+            try Self.trip.decode(parse("{ at: LatLng(90.00000000000000001, -0), box: None, hidden: None }"))
+        }
+    }
+
+    @Test func checkOnly() {
+        let error = #expect(throws: HausError.self) {
+            try Self.trip.check(parse("{ at: LatLng(NaN, 0), box: None, hidden: None }"))
+        }
+        Self.expectLatitude(error, at: "$.at")
+    }
+
+    @Test func schemaBasedJSON() throws {
+        let json = try Self.trip.toJSON(parse("{ at: LatLng(1, 0), box: None, hidden: None }"))
+        let bad = json.replacingOccurrences(of: "[1,", with: "[91,")
+        #expect(bad != json)
+        let error = #expect(throws: HausError.self) { try Self.trip.fromJSON(bad) }
+        Self.expectLatitude(error, at: "$.at")
+    }
+
+    @Test func encoding() {
+        let error = #expect(throws: HausError.self) {
+            try Self.trip.encode(parse("{ at: LatLng(91, 0), box: None, hidden: None }"))
+        }
+        #expect(error?.code == .cannotEncode)
+        #expect(error?.path == "$.at")
+    }
+
+    @Test func insideASecret() {
+        let error = #expect(throws: HausError.self) {
+            try Self.trip.decode(parse("{ at: LatLng(0, 0), box: None, hidden: Some(LatLng(91, 0)) }"))
+        }
+        #expect(error?.code == .invalidSecret)
+        #expect(error?.type == nil)
+        #expect(error?.path == "$.hidden[0]")
+    }
+
+    struct Point: Codable {
+        let at: LatLng
+        enum LatLng: Codable { case latLng(Double, Double) }
+    }
+
+    @Test func codable() throws {
+        let schema = try HausSchema(
+            parsing: readText(suite.appendingPathComponent("rules/schemas/geo.schema.haus"))
+                + "\ntype Point = { at: LatLng }\n")
+        let ok = try schema.decode(Point.self, from: "{ at: LatLng(1, 2) }")
+        guard case .latLng(let lat, _) = ok.at else { return }
+        #expect(lat == 1)
+        let error = #expect(throws: HausError.self) { try schema.decode(Point.self, from: "{ at: LatLng(1, 200) }") }
+        #expect(error?.code == .ruleRejected)
+        #expect(error?.message == "the longitude is not between -180 and 180")
+    }
+
+    @Test func aRuleOfAnImportedFile() throws {
+        // std/time has its own built-in checks; a package's or a file's rules apply wherever its types are used.
+        let error = #expect(throws: HausError.self) {
+            try HausSchema(parsing: readText(suite.appendingPathComponent("rules/schemas/std-time.schema.haus")))
+                .decode("Date", parse(#"Date("2025-02-29")"#))
+        }
+        #expect(error?.code == .ruleRejected)
+        #expect(error?.message == "the month has no such day")
+        #expect(error?.path == "$")
     }
 }
 

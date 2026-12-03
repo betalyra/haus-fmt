@@ -46,7 +46,8 @@ extension SchemaLoader {
     /// The instance of a definition without its parameters applied.
     func template(_ ref: DefRef) -> Instance { instances[byKey[templateKey(ref)]!] }
 
-    /// Checks the rules of every file loaded (§8), and keeps them compiled.
+    /// Checks the rules of every file loaded (§8), keeps them compiled, and
+    /// gives each instance the rules its values are checked with.
     func compileRules() throws(HausError) {
         for (u, unit) in units.enumerated() where !unit.file.rules.isEmpty {
             var c = RuleCompiler(file: unit.file, shapes: ruleShapes(unit: u), runner: false)
@@ -55,6 +56,31 @@ extension SchemaLoader {
             } catch {
                 throw fail(u, error.pos, error.code, error.message)
             }
+        }
+        wireTypeRules()
+    }
+
+    /// Gives each instance the rules of its type and of the types it is
+    /// defined as (`type A = Pos`), outermost first.
+    func wireTypeRules() {
+        var own: [Int: TypeRule] = [:]
+        for (u, unit) in units.enumerated() {
+            guard let rules = unit.rules else { continue }
+            for d in rules.types.keys {
+                let inst = template(DefRef(unit: u, def: d))
+                own[inst.index] = TypeRule(type: inst.id, rules: rules, def: d)
+            }
+        }
+        guard !own.isEmpty else { return }
+        for inst in instances {
+            var chain: [TypeRule] = []
+            var next: Instance? = inst
+            var seen = Set<Int>()
+            while let i = next, seen.insert(i.index).inserted {
+                if let r = own[i.index] { chain.append(r) }
+                if case .ref(let body) = i.body.kind { next = body } else { next = nil }
+            }
+            inst.typeRules = chain
         }
     }
 }
@@ -104,11 +130,24 @@ public struct RuleBatchFile {
             shapes = RuleShapes(instance: { _ in .failure(e) }, definition: { _ in nil }, decode: { _, _ in e })
         }
         var c = RuleCompiler(file: file, shapes: shapes, runner: true)
+        let rules: CompiledRules
         do throws(SchemaFailure) {
-            return RuleBatchFile(file: file, rules: try c.run(), loader: loader)
+            rules = try c.run()
         } catch {
             throw HausError(error.code, error.message)
         }
+        // Decoding needs the file's types resolved, and core §14 kept (Appendix A).
+        let decoder: Result<SchemaLoader, HausError> = loader.flatMap { l in
+            do throws(SchemaFailure) {
+                _ = try checkSchemaFile(shapesFile)
+            } catch {
+                return .failure(HausError(error.code, error.message))
+            }
+            l.units[0].rules = rules
+            l.wireTypeRules()
+            return .success(l)
+        }
+        return RuleBatchFile(file: file, rules: rules, loader: decoder)
     }
 
     /// The definition of the type `name`, if the file has one.
@@ -155,7 +194,21 @@ public struct RuleBatchFile {
     /// Decodes `text`, a document of one value, with `type`, as a schema
     /// binding does (an `=TYPE HEX` line).
     public func check(type: String, text: String) -> ValueVerdict {
-        .error("unsupported")
+        guard let d = definition(type) else { return .rejected("not a type of these rules") }
+        let l: SchemaLoader
+        switch loader {
+        case .success(let ok): l = ok
+        case .failure(let e): return .error(e.code.rawValue)
+        }
+        let inst = l.template(SchemaLoader.DefRef(unit: 0, def: d))
+        let t = SchemaType(node: SchemaNode(.ref(inst)), name: inst.name, isStream: inst.stream, codecs: [:])
+        do throws(HausError) {
+            _ = try t.decode(parse(text))
+            return .ok
+        } catch {
+            guard error.code == .ruleRejected, let path = error.path else { return .error(error.code.rawValue) }
+            return error.type == inst.id && path == "$" ? .rejected(error.message) : .rejectedAt(path, error.message)
+        }
     }
 
     /// The output of a batch runner for one rules file and its cases
@@ -184,7 +237,7 @@ public struct RuleBatchFile {
 
     /// The answer to one case line, after its number: `ok`, `no HEX`, `at PATH HEX` or `err CODE`.
     func answer(_ line: Substring) -> String {
-        let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+        let fields = line.split(separator: " ", omittingEmptySubsequences: false)
         let first = fields.first.map(String.init) ?? ""
         guard let bytes = unhex(fields.count > 1 ? fields[1] : "") else { return "err bad-hex" }
         let s = String(decoding: bytes, as: UTF8.self)
