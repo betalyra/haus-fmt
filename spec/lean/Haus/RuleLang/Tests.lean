@@ -390,12 +390,37 @@ def minusLens (n : Nat) : String :=
 -- 2 + 4n + 2 nodes: 1022 terms make 4092, 1023 make 4096, 1024 make 4100.
 #guard isOk "" (minusLens 1023) == "ok"
 #guard isOk "" (minusLens 1024) == "rule-too-large"
+/-- `((…(X)…))` with `n` parentheses. -/
+def nested (n : Nat) (x : String) : String :=
+  String.ofList (List.replicate n '(') ++ x ++ String.ofList (List.replicate n ')')
 /-- `len(s) > ((…(X)…))` with `n` parentheses. -/
-def parens (n : Nat) (x : String) : String :=
-  "len(s) > " ++ String.ofList (List.replicate n '(') ++ x ++ String.ofList (List.replicate n ')')
+def parens (n : Nat) (x : String) : String := "len(s) > " ++ nested n x
 #guard isOk "" (parens 128 "-5") == "ok"
 #guard isOk "" (parens 127 "-(5)") == "rule-too-large"
 #guard isOk "" (parens 126 "-(5)") == "ok"
 #guard isOk "" (parens 128 "-len(s)") == "rule-too-large"
+
+/-! ## An argument whose parameter is unused: counted once, as written -/
+
+/-- `f`'s body is 3 nodes, at depth 0; it doesn't use `a`. -/
+def unused : String := "fn f(a) = 1 > 0"
+/-- An argument of exactly `k ≥ 2` nodes: `len(s) + 1 + …`, or `-len(s) + 1 + …` for odd `k`. -/
+def argOf (k : Nat) : String :=
+  let (head, rest) := if k % 2 == 0 then ("len(s)", k - 2) else ("-len(s)", k - 3)
+  head ++ String.join (List.replicate (rest / 2) " + 1")
+-- Nodes: the body's 3 and the argument's, 4093 or 4094.
+#guard isOk unused s!"f({argOf 4093})" == "ok"
+#guard isOk unused s!"f({argOf 4094})" == "rule-too-large"
+-- Nesting: the call's level and the argument's own depth, 127 or 128 parentheses.
+#guard isOk unused s!"f({nested 127 "1"})" == "ok"
+#guard isOk unused s!"f({nested 128 "1"})" == "rule-too-large"
+-- The draft's case: 300 levels of unary minus (`-(` is two) no longer load.
+#guard isOk unused ("f(" ++ String.join (List.replicate 150 "-(") ++ "1" ++ String.ofList (List.replicate 150 ')') ++ ")") == "rule-too-large"
+-- Passed on, the parameter is used: `g(x) = f(x)` puts `x` one call deep, and
+-- `f(x) and f(x)` takes it twice (7 nodes and twice the argument's: 4095, then 4097).
+#guard isOk (unused ++ "\nfn g(x) = f(x)") s!"g({nested 126 "1"})" == "ok"
+#guard isOk (unused ++ "\nfn g(x) = f(x)") s!"g({nested 127 "1"})" == "rule-too-large"
+#guard isOk (unused ++ "\nfn g(x) = f(x) and f(x)") s!"g({argOf 2044})" == "ok"
+#guard isOk (unused ++ "\nfn g(x) = f(x) and f(x)") s!"g({argOf 2045})" == "rule-too-large"
 
 end Haus.RuleLang.Tests

@@ -229,8 +229,9 @@ def unitVec (n i : Nat) : List Nat := (List.range n).map fun j => if j == i then
 The node count of `e` as an affine form in the parameters `ps` (draft:
 "every expression node and every literal of a set counts 1; `has(x)` and
 `x ?? d` count 1 each; a call contributes its body with each parameter
-replaced by its argument, and no node of its own"). Parentheses are no
-node; `len(x)` counts one, like an operator; a negative literal `-5` counts one
+replaced by its argument, and no node of its own; an argument whose parameter
+the body doesn't use counts once, as written"). Parentheses are no node;
+`len(x)` counts one, like an operator; a negative literal `-5` counts one
 (`-x` and `-(5)` are a unary minus: one node and its operand).
 -/
 def sizeForm (env : Env) (ps : List String) : Expr → Nat × List Nat
@@ -256,7 +257,8 @@ def sizeForm (env : Env) (ps : List String) : Expr → Nat × List Nat
     let forms := as.attach.map fun ⟨a, _⟩ => sizeForm env ps a
     match env.fn? f with
     | some F =>
-      let coeffs := F.size.2
+      -- A parameter used k times takes its argument k times; an unused one, once.
+      let coeffs := F.size.2.map (max 1)
       let c := F.size.1 + (coeffs.zip forms).foldl (fun s (k, (c, _)) => s + k * c) 0
       let ks := (coeffs.zip forms).foldl (fun s (k, (_, v)) => vadd s (v.map (k * ·))) (List.replicate ps.length 0)
       (c, ks)
@@ -270,8 +272,10 @@ decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; om
 The nesting of `e` after inlining, as a form in the parameters: a constant
 and, per parameter, the depth it stands at (draft: "groups, captures,
 parentheses, `not`, unary `-` and `if` each count one level; a call, of a
-function or of `len`, counts one level together with its arguments; `has(x)`
-none"). A parameter that isn't used contributes nothing.
+function or of `len`, counts one level together with its arguments; an
+argument whose parameter the body doesn't use counts at the call, as written;
+`has(x)` none"). The form's own entry for a parameter is `none` while the
+expression doesn't use it.
 -/
 def depthForm (env : Env) (ps : List String) : Expr → Nat × List (Option Nat)
   | .num _ | .str _ | .dflt _ _ => (0, List.replicate ps.length none)
@@ -301,10 +305,11 @@ def depthForm (env : Env) (ps : List String) : Expr → Nat × List (Option Nat)
     let none' := List.replicate ps.length (none : Option Nat)
     match env.fn? f with
     | some F =>
-      -- 1 + max(D_f, max over used parameters j of (d_j + depth of argument j))
-      let used := (F.depth.2.zip forms).filterMap fun (d?, form) => d?.map fun d => (d, form)
-      let c := 1 + used.foldl (fun m (d, (c, _)) => max m (d + c)) F.depth.1
-      let ks := used.foldl (fun s (d, (_, v)) => List.zipWith omax s (v.map (·.map (· + d + 1)))) none'
+      -- 1 + max(D_f, max over parameters j of (d_j + depth of argument j)), where an
+      -- unused parameter's argument stands at the call itself (d_j = 0)
+      let args := (F.depth.2.zip forms).map fun (d?, form) => (d?.getD 0, form)
+      let c := 1 + args.foldl (fun m (d, (c, _)) => max m (d + c)) F.depth.1
+      let ks := args.foldl (fun s (d, (_, v)) => List.zipWith omax s (v.map (·.map (· + d + 1)))) none'
       (c, ks)
     | none =>
       let (c, ks) := forms.foldl (fun (c, k) (c', k') => (max c c', List.zipWith omax k k')) (0, none')
