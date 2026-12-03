@@ -29,6 +29,7 @@ and a reference parser that computes it.
 | [`Haus/Json/`](Haus/Json) | The JSON mappings (spec §16): JSON as data and as text, base64 and hex, the JSON import, self-describing and schema-based JSON, and the proofs that they round-trip and are unique, that naming a record case's record changes nothing, that an older reader reads a newer writer's JSON (§13.3), and that the readers return no duplicate keys |
 | [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §7; `Rules.lean`, `Official.lean`): the built-in official packages, the manifest's `rules` field and `missing-rule` |
 | [`Main.lean`](Main.lean) | `haus-ref`, the parser, the layout writers, the schema-file reader and the decoders on the command line |
+| [`Haus/RuleLang/`](Haus/RuleLang), [`RuleLang.lean`](RuleLang.lean) | A model of the proposed rule language (design draft 3, a spike): the parser, the load checks (scope and kinds, sizes, 64-bit intervals, the position automaton and its exact ambiguity check), the one-pass matcher and the conditions. Written clean-room from the draft; it imports only the data parser, so it builds in seconds. `RuleLang.lean` is `haus-rulelang`, the runner of the differential rule fuzz (`DIR N`, the draft's batch format) and of an engine check against the patterns' meaning (`--engine SEED COUNT`) |
 | [`scripts/schema-types.ts`](scripts/schema-types.ts), [`schema-suite.json`](schema-suite.json), [`json-suite.json`](json-suite.json) | The schema suite's and the JSON suite's types, resolved by the TypeScript binding's schema-file parser: `--json-suite` decodes with them, `--schema-suite` compares them with the Lean reader's on every case; a record case written by name keeps the name, and the model finds the record itself |
 
 It needs [elan](https://github.com/leanprover/elan) (`brew install elan-init`);
@@ -58,6 +59,8 @@ lake build
 .lake/build/bin/haus-ref --format-options ../../test-suite/format/options.cases.haus  # the pretty layout's options (spec §11)
 .lake/build/bin/haus-ref --format-suite ../../test-suite/format  # the format suite with the standard formatter (spec §11)
 .lake/build/bin/haus-ref --format-batch pretty 2 80 DIR N  # the standard formatter for fuzz/: each file reformatted, as JSON
+.lake/build/bin/haus-rulelang DIR N               # the rule language's batch runner (fuzz/src/rule-diff.ts --runner lean=…)
+.lake/build/bin/haus-rulelang --engine 1 3000     # matcher, captures and ambiguity against the enumerated meaning
 ```
 
 The other suites: `--stream-suite` reads each case of `limits.cases.haus`

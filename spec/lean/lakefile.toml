@@ -1,6 +1,6 @@
 name = "haus"
 version = "0.1.0"
-defaultTargets = ["Haus", "haus-ref", "haus-rules"]
+defaultTargets = ["Haus", "haus-ref", "haus-rules", "haus-rulelang"]
 
 [[lean_lib]]
 name = "Haus"
@@ -26,3 +26,9 @@ root = "Main"
 [[lean_exe]]
 name = "haus-rules"
 root = "Rules"
+
+# The rule language's reference model (design draft 3) and its batch runner
+# for the differential rule fuzz; it needs only the data parser.
+[[lean_exe]]
+name = "haus-rulelang"
+root = "RuleLang"
