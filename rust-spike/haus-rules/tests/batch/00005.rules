@@ -1,8 +1,0 @@
-// No `otherwise` anywhere: the fixed texts.
-pattern even = {d: digit in 0..9} where d mod 2 == 0
-
-type T = closed < T String >
-  by "fixed texts"
-  where T(s): s is {n: digit*2 in 10..20} "-" even, len(s) <= 4
-  ok  T("12-4")
-  bad T("x")

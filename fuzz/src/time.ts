@@ -8,7 +8,8 @@
  * `--lean PATH`: the haus-ref binary (default spec/lean/.lake/build/bin/haus-ref), e.g. the
  * main checkout's from a worktree without a Lean build.
  * `rules-spike` is the TypeScript binding's rule language checking spec-spike/time.rules;
- * `rules-rust` is the Rust clean room checking rust-spike/time.rules.
+ * `rules-rust` is haus-fmt-schema's rule language checking the suite's std/time schema
+ * (test-suite/rules/schemas/std-time.schema.haus).
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -187,9 +188,12 @@ const ALL_RUNNERS: ReadonlyArray<{ readonly name: string; run(file: string, case
   { name: "swift", run: external(join(root, "fuzz/.build/swift-runner"), ["--time"]) },
   { name: "jvm", run: external(join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), ["--time"]) },
   { name: "zig", run: external(join(root, "zig/zig-out/bin/zig-runner"), ["--time"]) },
-  // The clean-room rule-language spike (rust-spike/haus-rules with rust-spike/time.rules):
-  // cargo build --release --manifest-path rust-spike/haus-rules/Cargo.toml
-  { name: "rules-rust", run: external(join(root, "rust-spike/haus-rules/target/release/time-runner")) },
+  // haus-fmt-schema's rule language with the suite's std/time schema:
+  // cargo build --release --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner
+  {
+    name: "rules-rust",
+    run: external(join(root, "rust/target/release/examples/rule_runner"), ["--time", join(root, "test-suite/rules/schemas/std-time.schema.haus")]),
+  },
 ]
 const wanted = args.runners?.split(",") ?? ALL_RUNNERS.map((r) => r.name)
 if (wanted[0] !== "lean") throw new Error("--runners must start with lean, the reference")

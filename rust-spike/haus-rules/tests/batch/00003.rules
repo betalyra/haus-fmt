@@ -1,6 +1,0 @@
-// Too large: 19 digits in an integer capture.
-type T = closed < T String >
-  by "t"
-  where T(s): s is {n: digit*19 in 0..1}  otherwise "is"
-  ok  T("0")
-  bad T("1")

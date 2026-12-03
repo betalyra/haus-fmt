@@ -18,7 +18,7 @@ output comes from" below.
 ## Running it
 
 ```sh
-node test-suite/rules/check.ts -- rust-spike/haus-rules/target/release/rule_runner
+node test-suite/rules/check.ts -- rust/target/release/examples/rule_runner     # after cargo build --release -p haus-fmt-schema --example rule_runner
 node test-suite/rules/check.ts -- spec/lean/.lake/build/bin/haus-rulelang
 node test-suite/rules/check.ts -- node fuzz/src/rule-runner-ts.ts   # after building typescript/packages/haus
 node test-suite/rules/check.ts messages syntax -- RUNNER-COMMAND…   # some files only
@@ -150,40 +150,18 @@ leaves them open).
 ## Known failures
 
 The three runners were built and run on every file (`cargo build --release
---manifest-path rust-spike/haus-rules/Cargo.toml`, `cd spec/lean && lake build
+--manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner`, `cd spec/lean && lake build
 haus-rulelang`, `cd typescript/packages/haus && npx tsc -p
 tsconfig.build.json`).
 
 **Lean (`haus-rulelang`)** and **TypeScript (`fuzz/src/rule-runner-ts.ts`)**:
 none. All 445 sections give exactly the expected output, except `clean-rooms.batch` [13]–[23] (2026-12-03 decisions, being implemented: see below).
 
-**Rust spike (`rule_runner`)**: 34 of 425 sections fail: 19 because it has no
-`=` lines yet (B2 adds them; it reads `=T` as a type name), and the 15 known
-before (`geo` [0] has `=` lines now, and failed before them).
-
-| File [section] | Case | Rust gives | The spec says |
-|---|---|---|---|
-| `std-time` [1], `std-uuid` [1], `money` [1] | the examples as `=` lines | `no` with "not a type of these rules" on every line | `ok` and `no` from the whole value. No `=` lines yet |
-| `values` [0]–[13] | whole values with arguments other than `String` | `load err rule-invalid` | load, then the values' verdicts. Known gap: only `String` arguments; and no `=` lines yet |
-| `values` [14], [15] | whole values of `String` types | `no` with "not a type of these rules" on the `=` lines | the values' verdicts. No `=` lines yet |
-| `geo` [0] | `schemas/geo.schema.haus` | `load err rule-invalid` | loads: `Float64` binder names (§4.2). Known gap: only `String` arguments |
-| `meaning` [93] | a nested binder | `load err rule-invalid` | loads (§4.2). Same gap |
-| `error-order` [19] | a named pattern: step 4 (an empty range) before a step-3 error | `rule-invalid` | `rule-too-large`: an empty range is step 4, after size (§8.2). Known gap: capture ranges evaluated in step 2 |
-| `limits-nesting` [31] | a named pattern's condition at 128 levels, used (`s is e`) | `load err rule-too-large` | loads: a named pattern's conditions are limited on their own, at the definition, and not counted inside the pattern that uses it (§7.5 end, §7.6) |
-| `limits-nesting` [32] | the same with `e` in 127 parentheses | `load err rule-too-large` | loads (same) |
-| `limits-counts` [7] | `"a"*99999999999999999999` | `schema-syntax` | `rule-too-large`: a count is a `nat` of any length (§3.3), above 255 too large (§5.1) |
-| `meaning` [13] | `len(s) < 9223372036854775808` | `schema-syntax` | `rule-invalid`: a literal must fit 64 bits (§6.5), and `nat` has any length |
-| `meaning` [14] | `len(s) > -9223372036854775808` | `schema-syntax` | `rule-invalid` (§6.5: it can't be written) |
-| `meaning` [16] | `len(s) in {99999999999999999999, 1}` | `schema-syntax` | loads: the literals of a set are not checked (§6.5) |
-| `syntax` [6] | `len(s) < 1_000` | `schema-syntax` | loads: single `_` between digits (§3.2) |
-| `syntax` [15] | `len(s) in {- 5, 1}` | loads | `schema-syntax`: a negative literal in a set is one token (§3.2) |
-| `syntax` [16] | `(n ?? - 1) == 1` | loads | `schema-syntax`: likewise after `??` (§3.2) |
-| `syntax` [46] | `ok  T /* c */ ("a")` | loads | `schema-syntax`: only spaces and tabs between a tag and its payload (core grammar `variant`); the design record's known gap |
-| `batch-format` [0] | the line `T 4A` | `00000 5 no 6d` (reads uppercase hex) | `00000 5 err bad-hex`: only `0`-`9` and `a`-`f` (Appendix A) |
-| `batch-format` [4] | a rules file that is not UTF-8 | nothing, and exit status 1 | `00004 load err invalid-utf8` (Appendix A). It is the last section of its file, so the others still run |
-
-The known gap "stack depth on very long operator chains" doesn't show: the
-spike reads and evaluates every chain here (20,000 terms, 4096 nodes).
+**Rust (`haus-fmt-schema`, `rust/target/release/examples/rule_runner`)**:
+none. All 449 sections give exactly the expected output; `cargo test -p
+haus-fmt-schema --test rules_suite` runs them in process. (The Rust spike,
+`rust-spike/haus-rules`, is gone: its 15 known failures were fixed in the
+production crate.)
 
 ## Regressions
 

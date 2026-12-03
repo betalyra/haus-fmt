@@ -12,7 +12,7 @@
  * its scope and says `skip` for the others. Other implementations are added
  * with `--runner NAME=COMMAND`:
  *
- *   --runner rust=rust-spike/haus-rules/target/release/rule_runner
+ *   --runner rust=rust/target/release/examples/rule_runner   (cargo build --release -p haus-fmt-schema --example rule_runner)
  *   --runner lean=spec/lean/.lake/build/bin/haus-rulelang
  *
  * The first runner other than `ref` is the one the others are compared with.
