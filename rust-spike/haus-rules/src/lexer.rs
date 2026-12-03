@@ -98,8 +98,13 @@ fn number_end(cs: &[char], mut i: usize) -> usize {
         }
         k
     };
-    if at(i) == '0' && (at(i + 1) == 'x' || at(i + 1) == 'b') {
+    // A prefix only with a digit of its base after it: `0bad` is `0` and `bad`
+    // (no blank is needed before a keyword).
+    if at(i) == '0' && at(i + 1) == 'x' && at(i + 2).is_ascii_hexdigit() {
         return run(i + 2, |c| c.is_ascii_hexdigit());
+    }
+    if at(i) == '0' && at(i + 1) == 'b' && matches!(at(i + 2), '0' | '1') {
+        return run(i + 2, |c| c == '0' || c == '1');
     }
     i = run(i, |c| c.is_ascii_digit());
     if at(i) == '.' && at(i + 1).is_ascii_digit() {

@@ -838,6 +838,11 @@ impl Parser {
 
     fn unary(&mut self) -> Result<Expr, Error> {
         match self.peek().clone() {
+            // `-5` is one literal (one node, no level); `-x` and `-(5)` are a unary minus.
+            Tok::Sym("-") if matches!(self.peek2(), Tok::Num(_)) => {
+                self.bump();
+                self.num().map(|n| Expr::Num(-n))
+            }
             Tok::Sym("-") => {
                 self.bump();
                 self.nested(|p| Ok(Expr::Neg(Box::new(p.unary()?))))
@@ -851,7 +856,7 @@ impl Parser {
                 self.bump();
                 let e = self.nested(Self::expr)?;
                 self.sym(")")?;
-                Ok(e)
+                Ok(Expr::Group(Box::new(e)))
             }
             Tok::Low(w) if (w == "has" || w == "len") && self.peek2() == &Tok::Sym("(") => {
                 // Calls by the grammar; their arguments are checked in step 3.

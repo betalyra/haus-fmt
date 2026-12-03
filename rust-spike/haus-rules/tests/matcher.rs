@@ -176,6 +176,17 @@ fn length_first_bounds_are_exact_and_the_smallest_wins() {
 }
 
 #[test]
+fn length_first_only_from_the_bare_whole_condition() {
+    // Not in parentheses, not inside `and`, not `n >= len(c)`: then the condition's own message.
+    for cond in ["(len(c) <= 3)", "len(c) <= 3 and len(c) >= 0", "3 >= len(c)", "len((c)) <= 3", "len(c) <= (3)"] {
+        let r = rule(&format!("s is {{c: alpha*}}, {cond} otherwise \"m\""));
+        assert_eq!(r.check("T", "abcd").unwrap_err().message, "m", "{cond}");
+    }
+    let r = rule("s is {c: alpha*}, len(c) <= 3 otherwise \"m\"");
+    assert_eq!(r.check("T", "abcd").unwrap_err().message, "longer than 3 characters");
+}
+
+#[test]
 fn length_first() {
     let r = rule("s is digit*1..4 otherwise \"form\"");
     let huge = "1".repeat(16 * 1024 * 1024);
