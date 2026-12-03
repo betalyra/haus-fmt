@@ -8,6 +8,8 @@
  * one pass with a set of live positions, each with its capture offsets.
  */
 
+import { run, sub, type Task } from "./syntax.js"
+
 /** A set of code points: sorted, disjoint, inclusive ranges. */
 export type Range = readonly [number, number]
 
@@ -51,36 +53,48 @@ export const CLASSES: Readonly<Record<string, readonly Range[]>> = {
 
 // ── measures, computed without expanding (memoised: patterns are DAGs) ──
 
-const memo = <T>(f: (p: Pat, self: (p: Pat) => T) => T): ((p: Pat) => T) => {
+/**
+ * A measure of patterns: memoised (patterns are DAGs) and run on an explicit stack (`run`), since a pattern
+ * nests as deep as its rule. `task` is the measure as a task, for another measure or pass to ask for.
+ */
+const measure = <T>(f: (p: Pat, self: (q: Pat) => Task<T>) => Task<T>): ((p: Pat) => T) & { readonly task: (p: Pat) => Task<T> } => {
   const cache = new WeakMap<Pat, T>()
-  const self = (p: Pat): T => {
+  function* self(p: Pat): Task<T> {
     const hit = cache.get(p)
     if (hit !== undefined) return hit
-    const v = f(p, self)
+    const v = yield* f(p, self)
     cache.set(p, v)
     return v
   }
-  return self
+  return Object.assign((p: Pat): T => run(self(p)), { task: self })
 }
 
 /** Positions after expanding counts: the size of the automaton. */
-export const positions = memo<number>((p, self) => {
+export const positions = measure<number>(function* (p, self): Task<number> {
   switch (p.k) {
     case "chars": return 1
-    case "seq": case "alt": return p.items.reduce((n, q) => n + self(q), 0)
-    case "opt": case "cap": return self(p.p)
-    case "rep": return self(p.p) * (p.max ?? p.min + 1)
+    case "seq": case "alt": {
+      let n = 0
+      for (const q of p.items) n += yield* sub(self(q))
+      return n
+    }
+    case "opt": case "cap": return yield* sub(self(p.p))
+    case "rep": return (yield* sub(self(p.p))) * (p.max ?? p.min + 1)
   }
 })
 
 /** Nodes after expanding counts, for the 65,536 limit: character positions and empty literals `""`. */
-export const nodes = memo<number>((p, self) => {
+export const nodes = measure<number>(function* (p, self): Task<number> {
   if (p === EPS) return 1
   switch (p.k) {
     case "chars": return 1
-    case "seq": case "alt": return p.items.reduce((n, q) => n + self(q), 0)
-    case "opt": case "cap": return self(p.p)
-    case "rep": return self(p.p) * (p.max ?? p.min + 1)
+    case "seq": case "alt": {
+      let n = 0
+      for (const q of p.items) n += yield* sub(self(q))
+      return n
+    }
+    case "opt": case "cap": return yield* sub(self(p.p))
+    case "rep": return (yield* sub(self(p.p))) * (p.max ?? p.min + 1)
   }
 })
 
@@ -88,15 +102,31 @@ export const nodes = memo<number>((p, self) => {
 const times = (length: number, count: number) => (count === 0 ? 0 : length * count)
 
 /** Shortest and longest text (Infinity when unbounded). */
-export const lengths = memo<readonly [number, number]>((p, self) => {
+export const lengths = measure<readonly [number, number]>(function* (p, self): Task<readonly [number, number]> {
   switch (p.k) {
     case "chars": return [1, 1]
-    case "seq": return p.items.map(self).reduce(([a, b], [c, d]) => [a + c, b + d], [0, 0])
-    case "alt": return p.items.map(self).reduce(([a, b], [c, d]) => [Math.min(a, c), Math.max(b, d)], [Infinity, 0])
-    case "opt": return [0, self(p.p)[1]]
-    case "cap": return self(p.p)
+    case "seq": {
+      let [a, b] = [0, 0]
+      for (const q of p.items) {
+        const [c, d] = yield* sub(self(q))
+        a += c
+        b += d
+      }
+      return [a, b]
+    }
+    case "alt": {
+      let [a, b] = [Infinity, 0]
+      for (const q of p.items) {
+        const [c, d] = yield* sub(self(q))
+        a = Math.min(a, c)
+        b = Math.max(b, d)
+      }
+      return [a, b]
+    }
+    case "opt": return [0, (yield* sub(self(p.p)))[1]]
+    case "cap": return yield* sub(self(p.p))
     case "rep": {
-      const [a, b] = self(p.p)
+      const [a, b] = yield* sub(self(p.p))
       return [a * p.min, p.max === undefined ? (b === 0 ? 0 : Infinity) : times(b, p.max)]
     }
   }
@@ -112,23 +142,34 @@ export const markers = new WeakSet<Pat>()
  * bound, carried through sequence, alternation, options, bounded counts and
  * captures; not through `p*` or `p*n..`, where it is the longest text.
  */
-export const boundedMax = memo<number>((p, self) => {
+export const boundedMax = measure<number>(function* (p, self): Task<number> {
   const own = declaredMax.get(p) ?? Infinity
   switch (p.k) {
     case "chars": return Math.min(own, 1)
-    case "seq": return Math.min(own, p.items.reduce((n, q) => n + self(q), 0))
-    case "alt": return Math.min(own, p.items.reduce((n, q) => Math.max(n, self(q)), 0))
-    case "opt": case "cap": return Math.min(own, self(p.p))
-    case "rep": return Math.min(own, p.max === undefined ? lengths(p)[1] : times(self(p.p), p.max))
+    case "seq": {
+      let n = 0
+      for (const q of p.items) n += yield* sub(self(q))
+      return Math.min(own, n)
+    }
+    case "alt": {
+      let n = 0
+      for (const q of p.items) n = Math.max(n, yield* sub(self(q)))
+      return Math.min(own, n)
+    }
+    case "opt": case "cap": return Math.min(own, yield* sub(self(p.p)))
+    case "rep": return Math.min(own, p.max === undefined ? (yield* sub(lengths.task(p)))[1] : times(yield* sub(self(p.p)), p.max))
   }
 })
 
 /** Whether every text of the pattern is ASCII digits. */
-export const onlyDigits = memo<boolean>((p, self) => {
+export const onlyDigits = measure<boolean>(function* (p, self): Task<boolean> {
   switch (p.k) {
     case "chars": return p.ranges.every(([a, b]) => a >= 0x30 && b <= 0x39)
-    case "seq": case "alt": return p.items.every(self)
-    case "opt": case "cap": case "rep": return self(p.p)
+    case "seq": case "alt": {
+      for (const q of p.items) if (!(yield* sub(self(q)))) return false
+      return true
+    }
+    case "opt": case "cap": case "rep": return yield* sub(self(p.p))
   }
 })
 

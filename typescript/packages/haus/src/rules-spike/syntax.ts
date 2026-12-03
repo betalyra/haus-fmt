@@ -25,6 +25,37 @@ export class RuleError extends Error {
   }
 }
 
+// ── an explicit stack ────────────────────────────────────────
+
+/**
+ * A computation that asks for sub-computations by yielding them (`yield* sub(task)`): `run` keeps them on an
+ * explicit stack, so the passes over a rule nest as deep as the rule (2000 levels) on the heap, whatever the
+ * host's stack.
+ */
+export type Task<T> = Generator<Task<unknown>, T, unknown>
+
+/** A sub-computation's result, typed: `const x = yield* sub(task)`. */
+export function* sub<T>(task: Task<T>): Generator<Task<unknown>, T, unknown> {
+  return (yield task) as T
+}
+
+/** Runs a task and the tasks it asks for, depth first, in a loop. */
+export function run<T>(task: Task<T>): T {
+  const stack: Task<unknown>[] = [task]
+  let input: unknown
+  for (;;) {
+    const step = stack[stack.length - 1]!.next(input)
+    if (!step.done) {
+      stack.push(step.value)
+      input = undefined
+      continue
+    }
+    stack.pop()
+    if (stack.length === 0) return step.value as T
+    input = step.value
+  }
+}
+
 /** `group` / `paren`: how many parentheses directly enclose the node, for the nesting limit (draft v3). */
 export type PatAst = (
   | { readonly k: "str"; readonly text: string }
@@ -164,9 +195,8 @@ const EXAMPLE_END = new Set(["type", "fn", "pattern", "class", "where", "by", "o
 /**
  * The nesting depth at which parsing stops with `rule-too-large` (draft: "a binding may stop parsing beyond a
  * nesting depth it documents, at least 2000"). A guard for the stack only: the nesting limit (128) is a size check,
- * after inlining (compile.ts). The parser takes at most two frames per level (parentheses, calls, groups,
- * captures, `if`; one for unary `-` and `not`), and so do the passes after it (expr.ts), so 2000 levels fit
- * Node's default stack.
+ * after inlining (compile.ts). The parser and the passes after it nest on an explicit stack (`run`), so their use
+ * of the JavaScript stack doesn't grow with the nesting.
  */
 const MAX_NESTING = 2000
 
@@ -202,29 +232,21 @@ export function parse(src: string): Item[] {
   const nat = () => Number(number())
   /** The next token follows the last one without a blank. */
   const touching = () => ts[i - 1]!.end === peek().at
-  /**
-   * One level of nesting: groups, captures, parentheses, call arguments, `not`, unary `-`, `if` (draft v3, Limits).
-   * `enter` and `leave` bracket it where the parser recurses level by level (no frame of their own); `nested` elsewhere.
-   */
+  /** One level of nesting: groups, captures, parentheses, call arguments, `not`, unary `-`, `if` (draft v3, Limits). */
   const enter = (): void => {
     if (++depth > MAX_NESTING) throw new RuleError("rule-too-large", `nesting deeper than ${MAX_NESTING}`)
   }
   const leave = <T>(v: T): T => (depth--, v)
   const nested = <T>(f: () => T): T => (enter(), leave(f()))
-  const list = <T>(item: () => T, close: string): T[] => {
-    const xs = [item()]
-    while (is(",")) { i++; xs.push(item()) }
-    eat(close)
-    return xs
-  }
 
   // ── patterns ──
-  // The parser recurses two frames per level (pattern, pprim): alternatives, sequences and counts are loops.
-  const pattern = (): PatAst => {
+  // Tasks on an explicit stack (`run`): a pattern nests on the heap, not on the JavaScript stack. Alternatives,
+  // sequences and counts are loops.
+  function* patternT(): Task<PatAst> {
     const alts: PatAst[] = []
     for (;;) {
       const items: PatAst[] = []
-      do items.push(postfix(pprim()))
+      do items.push(postfix(yield* sub(pprimT())))
       while (startsPrim())
       alts.push(items.length === 1 ? items[0]! : { k: "seq", items })
       if (!is("|")) return alts.length === 1 ? alts[0]! : { k: "alt", items: alts }
@@ -244,7 +266,7 @@ export function parse(src: string): Item[] {
     i++
     return { k: "rep", p, min, max: peek().t === "num" && touching() ? nat() : undefined }
   }
-  const pprim = (): PatAst => {
+  function* pprimT(): Task<PatAst> {
     if (peek().t === "str") {
       const lo = string()
       if (!is("..") || !touching()) return { k: "str", text: lo }
@@ -255,7 +277,7 @@ export function parse(src: string): Item[] {
     if (is("(")) {
       i++
       enter()
-      const p = leave(pattern())
+      const p = leave(yield* sub(patternT()))
       eat(")")
       return { ...p, group: (p.group ?? 0) + 1 }
     }
@@ -264,8 +286,8 @@ export function parse(src: string): Item[] {
       enter()
       const name = bound()
       eat(":")
-      const p = pattern()
-      const range = is("in") ? (i++, [operand(SUM), (eat(".."), operand(SUM))] as const) : undefined
+      const p = yield* sub(patternT())
+      const range = is("in") ? [(i++, yield* sub(operandT(SUM))), (eat(".."), yield* sub(operandT(SUM)))] as const : undefined
       eat("}")
       return leave({ k: "cap", name, p, range })
     }
@@ -276,68 +298,82 @@ export function parse(src: string): Item[] {
   // ── expressions ──
   // Precedence climbing over the grammar's levels, loosest first: `or` chains of `and` chains of `not` or a
   // comparison, a comparison of sums, sums of terms, terms of unary operands. Each level's operators are a loop;
-  // the parser recurses two frames per level of parentheses (unary, operand) and one per unary `-` or `not`.
-  const expr = (): Expr => (is("if") ? ifExpr() : operand(OR))
-  const ifExpr = (): Expr => {
+  // nesting is a task on the explicit stack.
+  function* exprT(): Task<Expr> {
+    return is("if") ? yield* sub(ifT()) : yield* sub(operandT(OR))
+  }
+  function* ifT(): Task<Expr> {
     i++
     enter()
-    const c = expr()
+    const c = yield* sub(exprT())
     eat("then")
-    const t = expr()
+    const t = yield* sub(exprT())
     eat("else")
-    return leave({ k: "if", c, t, e: expr() })
+    return leave({ k: "if", c, t, e: yield* sub(exprT()) })
   }
   /** An expression of level `min`: a `not` where the level allows one, or a unary operand, and the operators after it. */
-  const operand = (min: Level): Expr => {
+  function* operandT(min: Level): Task<Expr> {
     if (min <= NOT && is("not")) {
       i++
       enter()
-      return climb({ k: "not", a: leave(operand(NOT)) }, AND, min)
+      const a = leave(yield* sub(operandT(NOT)))
+      return yield* sub(climbT({ k: "not", a }, AND, min))
     }
-    return climb(unary(), TERM, min)
+    return yield* sub(climbT(yield* sub(unaryT()), TERM, min))
   }
   /** The operators after `first`, an operand of level `from`, through level `min`: each level a flat chain, a comparison one operator. */
-  const climb = (first: Expr, from: Level, min: Level): Expr => {
+  function* climbT(first: Expr, from: Level, min: Level): Task<Expr> {
     const at = (level: Level) => from >= level && min <= level
-    const t = at(TERM) ? chain(first, ["*", "div", "mod"], unary) : first
-    const s = at(SUM) ? chain(t, ["+", "-"], () => operand(TERM)) : t
-    const c = at(NOT) ? comparison(s) : s
-    const a = at(AND) ? chain(c, ["and"], () => operand(NOT)) : c
-    return min <= OR ? chain(a, ["or"], () => operand(AND)) : a
+    const t = at(TERM) ? yield* sub(chainT(first, ["*", "div", "mod"], unaryT)) : first
+    const s = at(SUM) ? yield* sub(chainT(t, ["+", "-"], () => operandT(TERM))) : t
+    const c = at(NOT) ? yield* sub(comparisonT(s)) : s
+    const a = at(AND) ? yield* sub(chainT(c, ["and"], () => operandT(NOT))) : c
+    return min <= OR ? yield* sub(chainT(a, ["or"], () => operandT(AND))) : a
   }
   /** One precedence level: its operands and operators in a flat chain (a single operand stands alone). */
-  const chain = (first: Expr, ops: readonly string[], next: () => Expr): Expr => {
+  function* chainT(first: Expr, ops: readonly string[], next: () => Task<Expr>): Task<Expr> {
     const xs = [first]
     const found: string[] = []
     while (ops.some((o) => is(o))) {
       found.push(ts[i++]!.v)
-      xs.push(next())
+      xs.push(yield* sub(next()))
     }
     return found.length === 0 ? first : { k: "chain", xs, ops: found }
   }
-  const comparison = (a: Expr): Expr => {
-    if (["==", "!=", "<", "<=", ">", ">="].some((o) => is(o))) return { k: "bin", op: ts[i++]!.v, a, b: operand(SUM) }
+  function* comparisonT(a: Expr): Task<Expr> {
+    if (["==", "!=", "<", "<=", ">", ">="].some((o) => is(o))) {
+      const op = ts[i++]!.v
+      return { k: "bin", op, a, b: yield* sub(operandT(SUM)) }
+    }
     if (!is("in")) return a
     i++
-    if (is("{")) return i++, { k: "ins", a, set: list(unary, "}") }
-    const lo = operand(SUM)
+    if (is("{")) {
+      i++
+      const set = [yield* sub(unaryT())]
+      while (is(",")) {
+        i++
+        set.push(yield* sub(unaryT()))
+      }
+      eat("}")
+      return { k: "ins", a, set }
+    }
+    const lo = yield* sub(operandT(SUM))
     eat("..")
-    return { k: "inr", a, lo, hi: operand(SUM) }
+    return { k: "inr", a, lo, hi: yield* sub(operandT(SUM)) }
   }
-  const unary = (): Expr => {
+  function* unaryT(): Task<Expr> {
     const tk = peek()
     if (is("-")) {
       i++
       enter()
-      return { k: "neg", a: leave(unary()) }
+      return { k: "neg", a: leave(yield* sub(unaryT())) }
     }
     if (tk.t === "num") return { k: "num", v: BigInt(number()) }
     if (tk.t === "str") return i++, { k: "str", v: tk.v }
     if (is("(")) {
       i++
       enter()
-      // `expr()`, written out: one frame less per level.
-      const e = leave(is("if") ? ifExpr() : operand(OR))
+      const e = leave(yield* sub(exprT()))
       eat(")")
       return { ...e, paren: (e.paren ?? 0) + 1 }
     }
@@ -348,11 +384,10 @@ export function parse(src: string): Item[] {
       i++
       if (is(")")) return i++, { k: "call", name, args: [] }
       enter()
-      // `list(expr, ")")`, written out: two frames per level of calls (unary, operand), as for parentheses.
-      const args = [is("if") ? ifExpr() : operand(OR)]
+      const args = [yield* sub(exprT())]
       while (is(",")) {
         i++
-        args.push(is("if") ? ifExpr() : operand(OR))
+        args.push(yield* sub(exprT()))
       }
       eat(")")
       return { k: "call", name, args: leave(args) }
@@ -362,6 +397,14 @@ export function parse(src: string): Item[] {
     const negative = is("-") ? (i++, true) : false
     const v = peek().t === "num" ? { k: "num" as const, v: BigInt(number()) } : peek().t === "str" && !negative ? { k: "str" as const, v: string() } : fail("?? takes a number or a string")
     return { k: "dflt", name, v: negative ? { k: "neg", a: v } : v }
+  }
+  const expr = (): Expr => run(exprT())
+  const pattern = (): PatAst => run(patternT())
+  const list = <T>(item: () => T, close: string): T[] => {
+    const xs = [item()]
+    while (is(",")) { i++; xs.push(item()) }
+    eat(close)
+    return xs
   }
 
   // ── conditions, binders, shapes, examples ──

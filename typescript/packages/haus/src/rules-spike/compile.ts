@@ -16,7 +16,7 @@ import {
   type ArgType, type Capture, type Env, type Fn, type Scope,
 } from "./expr.js"
 import {
-  parse, RuleError, WORDS, type Binder, type ClassItem, type Cond, type Expr, type Item, type PatAst, type Shape, type TagClause,
+  parse, RuleError, run, sub, WORDS, type Binder, type ClassItem, type Cond, type Expr, type Item, type PatAst, type Shape, type TagClause, type Task,
 } from "./syntax.js"
 import { decodeExample } from "./values.js"
 
@@ -73,35 +73,44 @@ const FIXED = { match: "does not match", range: "a capture is out of its range",
  * star and capture 1, a reference its body. `p*n..m` is m copies and m − n
  * options, `p*n..` n copies and a star.
  */
-function astNodes(ast: PatAst, defs: Defs): number {
+const astNodes = (ast: PatAst, defs: Defs): number => run(astNodesT(ast, defs))
+
+// The passes over a pattern's syntax are tasks on an explicit stack (`run`): a pattern nests as deep as its rule.
+function* astNodesT(ast: PatAst, defs: Defs): Task<number> {
   const cap = (n: number) => Math.min(n, LIMIT_NODES + 1)
-  const go = (x: PatAst) => astNodes(x, defs)
   switch (ast.k) {
     case "str": return 1 + [...ast.text].length
     case "range": return 1
     case "ref": return ast.name in CLASSES || defs.classes.has(ast.name) ? 1 : defs.patterns.get(ast.name)?.nodes ?? 1
-    case "seq": case "alt": return cap(1 + ast.items.reduce((n, x) => n + go(x), 0))
-    case "opt": case "cap": return cap(1 + go(ast.p))
+    case "seq": case "alt": {
+      let n = 1
+      for (const x of ast.items) n = cap(n + (yield* sub(astNodesT(x, defs))))
+      return n
+    }
+    case "opt": case "cap": return cap(1 + (yield* sub(astNodesT(ast.p, defs))))
     case "rep": {
-      const n = go(ast.p)
+      const n = yield* sub(astNodesT(ast.p, defs))
       return cap(ast.max === undefined ? (ast.min + 1) * n + 1 : ast.max * n + (ast.max - ast.min))
     }
   }
 }
 
 /** Nesting of a pattern: a group or a capture is a level (and a capture's range expressions inside it); a reference its body's. */
-function astDepth(ast: PatAst, defs: Defs): number {
-  const go = (x: PatAst) => astDepth(x, defs)
-  const base = (): number => {
-    switch (ast.k) {
-      case "str": case "range": return 0
-      case "ref": return defs.patterns.has(ast.name) ? 1 + defs.patterns.get(ast.name)!.depth : 0
-      case "seq": case "alt": return Math.max(0, ...ast.items.map(go))
-      case "opt": case "rep": return go(ast.p)
-      case "cap": return 1 + Math.max(go(ast.p), ...(ast.range ?? []).map((e) => exprDepth(e, defs)))
+const astDepth = (ast: PatAst, defs: Defs): number => run(astDepthT(ast, defs))
+
+function* astDepthT(ast: PatAst, defs: Defs): Task<number> {
+  const group = ast.group ?? 0
+  switch (ast.k) {
+    case "str": case "range": return group
+    case "ref": return group + (defs.patterns.has(ast.name) ? 1 + defs.patterns.get(ast.name)!.depth : 0)
+    case "seq": case "alt": {
+      let d = 0
+      for (const x of ast.items) d = Math.max(d, yield* sub(astDepthT(x, defs)))
+      return group + d
     }
+    case "opt": case "rep": return group + (yield* sub(astDepthT(ast.p, defs)))
+    case "cap": return group + 1 + Math.max(yield* sub(astDepthT(ast.p, defs)), ...(ast.range ?? []).map((e) => exprDepth(e, defs)))
   }
-  return (ast.group ?? 0) + base()
 }
 
 const exprDepth = (e: Expr, defs: Defs): number => Math.max(0, depthForm(e, [], defs.fns, (p) => astDepth(p, defs)).c)
@@ -137,25 +146,29 @@ const allocate = (ctx: Ctx, defs: Defs) => {
 }
 
 /** A pattern's syntax as a `Pat`, with captures given slots and their checks added to `ctx` in post-order. */
-function resolve(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved {
+const resolve = (ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved => run(resolveT(ast, scope, ctx, defs))
+
+function* resolveT(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Task<Resolved> {
   const none = new Set<string>()
-  const go = (p: PatAst, c: Ctx = ctx) => resolve(p, scope, c, defs)
+  const go = (p: PatAst, c: Ctx = ctx) => sub(resolveT(p, scope, c, defs))
   switch (ast.k) {
     case "str": return { pat: text(ast.text), always: none }
     case "range": return { pat: chars(charRange(ast.lo, ast.hi)), always: none }
     case "seq": {
-      const rs = ast.items.map((p) => go(p))
+      const rs: Resolved[] = []
+      for (const p of ast.items) rs.push(yield* go(p))
       return { pat: seq(...rs.map((r) => r.pat)), always: new Set(rs.flatMap((r) => [...r.always])) }
     }
     case "alt": {
-      const rs = ast.items.map((p) => go(p))
+      const rs: Resolved[] = []
+      for (const p of ast.items) rs.push(yield* go(p))
       return { pat: alt(...rs.map((r) => r.pat)), always: new Set([...rs[0]!.always].filter((n) => rs.every((r) => r.always.has(n)))) }
     }
-    case "opt": return { pat: opt(go(ast.p).pat), always: none }
+    case "opt": return { pat: opt((yield* go(ast.p)).pat), always: none }
     case "rep": {
       if (ast.max !== undefined && ast.max < ast.min) invalid(`*${ast.min}..${ast.max} counts down`)
       if ((ast.max ?? ast.min) > LIMITS.count) defer(defs, SIZE, "rule-too-large", `a count above ${LIMITS.count}`)
-      const r = go(ast.p, { ...ctx, inRep: true })
+      const r = yield* go(ast.p, { ...ctx, inRep: true })
       return { pat: rep(r.pat, ast.min, ast.max), always: ast.min > 0 ? r.always : none }
     }
     case "ref": {
@@ -164,12 +177,12 @@ function resolve(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Resolved {
       const def = defs.patterns.get(ast.name) ?? invalid(`pattern ${ast.name} is not defined before its use`)
       if (def.plain !== undefined) return { pat: def.plain, always: none }
       if (ctx.inRep) invalid(`pattern ${ast.name} has captures or conditions and stands inside a repetition`)
-      return { pat: instance(def, ctx, defs), always: none }
+      return { pat: yield* sub(instanceT(def, ctx, defs)), always: none }
     }
     case "cap": {
       if (ctx.inRep) invalid(`capture ${ast.name} stands inside a repetition`)
       if (scope.has(ast.name)) invalid(`${ast.name} is bound twice`)
-      const r = go(ast.p)
+      const r = yield* go(ast.p)
       const [min, max] = lengths(r.pat)
       const maxLen = Number.isFinite(max) ? max : Number.MAX_SAFE_INTEGER
       // An integer capture is written with its range; every other capture is text.
@@ -201,10 +214,12 @@ const rangeCheck = (c: Capture, [lo, hi]: readonly [bigint, bigint], msg: string
 }
 
 /** One use of a named pattern with captures or conditions: its own scope and slots, its conditions checked when it took part. */
-function instance(def: NamedPattern, ctx: Ctx, defs: Defs): Pat {
+const instance = (def: NamedPattern, ctx: Ctx, defs: Defs): Pat => run(instanceT(def, ctx, defs))
+
+function* instanceT(def: NamedPattern, ctx: Ctx, defs: Defs): Task<Pat> {
   const marker = def.conds.length > 0 ? allocate(ctx, defs) : undefined
   const scope: Scope = new Map()
-  const r = resolve(def.ast, scope, { ...ctx, inRep: false }, defs)
+  const r = yield* sub(resolveT(def.ast, scope, { ...ctx, inRep: false }, defs))
   markAbsent(scope, r.always)
   if (marker === undefined) return r.pat
   const took = (env: Env) => env.caps[ctx.match]![2 * marker] !== -1
@@ -232,12 +247,12 @@ const markAbsent = (scope: Scope, always: ReadonlySet<string>) => {
 
 /** The automaton of a pattern, or undefined when a size limit failed (reported as that). Ambiguity is reported after sizes. */
 function compilePattern(p: Pat, slots: number, defs: Defs, nodeCount: number): Automaton | undefined {
-  const before = defs.deferred.has(SIZE)
   const limit = slots > 0 ? LIMITS.positionsWithCaptures : LIMITS.positions
   if (nodeCount > LIMIT_NODES) defer(defs, SIZE, "rule-too-large", `a pattern of more than ${LIMIT_NODES} nodes`)
   else if (positions(p) > limit) defer(defs, SIZE, "rule-too-large", `a pattern ${slots > 0 ? "with captures or conditions " : ""}of more than ${limit} positions`)
-  if (defs.deferred.has(SIZE) && !before) return undefined
-  if (slots > LIMITS.captures) return undefined
+  // The definition fails on a size, reported before an ambiguity: no automaton (the pattern may nest deeper than
+  // its 128 levels, and the automaton is built recursively).
+  if (defs.deferred.has(SIZE) || slots > LIMITS.captures) return undefined
   const auto = automaton(p, slots)
   const witness = ambiguity(auto)
   if (witness !== undefined) defer(defs, PATTERNS, "rule-invalid", `the pattern is ambiguous: ${JSON.stringify(witness)} has two readings`)
@@ -441,7 +456,8 @@ function checkExamples(item: Item & { readonly k: "type" }, defs: Defs, run: boo
   for (const x of item.examples) {
     const d = decodeExample(shapes, item.name, x.text)
     if ("error" in d) return defer(defs, EXAMPLES, "rule-invalid", `${item.name}: the example ${x.text} doesn't have the type's shape: ${d.error}`)
-    if (!run) continue
+    // Run only on a definition that passed the earlier steps: its error comes first, and its checks may not be built.
+    if (!run || defs.deferred.size > 0) continue
     const why = checkValue(rules, item.name, d.value)
     if (x.ok && why !== undefined) throw new RuleError("rule-example", `${item.name}: ok ${x.text} is rejected: ${why}`)
     if (!x.ok && why === undefined) throw new RuleError("rule-example", `${item.name}: bad ${x.text} is accepted`)
