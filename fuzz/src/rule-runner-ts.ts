@@ -7,12 +7,13 @@
  * For each k in 0…N−1 (five digits): DIR/k.rules and DIR/k.cases in, then on
  * standard output `k load ok` or `k load err CODE`, and after `load ok` one
  * line per case: `k i ok` or `k i no HEX` (the message as hex of its UTF-8).
+ * A case `@TYPE HEX` tests a tag without payload through TYPE's tag clause.
  * An internal error is written to standard error and leaves no line for that
  * k, so the harness reports it as a crash.
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { checkOwn, compileRules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
+import { checkOwn, checkTag, compileRules, type Rules } from "../../typescript/packages/haus/dist/rules-spike/compile.js"
 
 const [dir, count] = [process.argv[2], Number(process.argv[3])]
 if (dir === undefined || !Number.isInteger(count)) {
@@ -33,14 +34,19 @@ const argument = (h: string): { readonly s: string } | { readonly err: string } 
   }
 }
 
-/** The verdict lines for one file's cases (blank lines skipped and not counted). */
-function cases(k: string, rules: Parameters<typeof checkOwn>[0], text: string): string[] {
+/**
+ * The verdict lines for one file's cases (blank lines skipped and not counted). `TYPE HEX` tests the value
+ * `TYPE(s)`; `@TYPE HEX` the value without payload whose tag is `s`, through the type's tag clause only.
+ */
+function cases(k: string, rules: Rules, text: string): string[] {
   return text.split("\n").filter((l) => l.trim() !== "").map((line, i) => {
-    const [type = "", h = ""] = line.split(" ")
+    const [first = "", h = ""] = line.split(" ")
+    const tagOnly = first.startsWith("@")
+    const type = tagOnly ? first.slice(1) : first
     const a = argument(h)
     if ("err" in a) return `${k} ${i} err ${a.err}`
     if (!rules.types.has(type)) return `${k} ${i} no ${hex("not a type of these rules")}`
-    const why = checkOwn(rules, type, { _tag: type, values: [a.s] })
+    const why = tagOnly ? checkTag(rules, type, a.s) : checkOwn(rules, type, { _tag: type, values: [a.s] })
     return why === undefined ? `${k} ${i} ok` : `${k} ${i} no ${hex(why)}`
   })
 }

@@ -2,7 +2,8 @@
  * Random rules files for the differential rule fuzz (draft v3, "Differential
  * rule fuzz: batch format"): `closed < T String >` types with clauses of
  * patterns, conditions, functions, named patterns and character sets, aimed at the
- * corners of the language, with test strings for each type.
+ * corners of the language, with test strings for each type; and types with a
+ * tag clause (`< >`, `closed < A | B >`), tested through `@TYPE` lines.
  *
  * A file in the reference's scope (about half) also comes with its meaning as
  * data (`RefFile`) for the partial reference in rule-ref.ts: character sets,
@@ -57,6 +58,7 @@ export type RCond =
 export interface RefType { readonly name: string; readonly is: RP; readonly isMsg?: string; readonly bound?: number; readonly conds: readonly { readonly c: RCond; readonly msg?: string }[] }
 export interface RefFile { readonly patterns: readonly RP[]; readonly types: readonly RefType[] }
 
+/** A test case: `type` is a type of the file (the value `TYPE(s)`), or `@` and a type (the tag `s`, through its tag clause). */
 export interface GenFile { readonly text: string; readonly cases: readonly { readonly type: string; readonly s: string }[]; readonly ref?: RefFile }
 
 const BUILTIN: Readonly<Record<string, readonly (readonly [number, number])[]>> = {
@@ -506,6 +508,125 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
   for (const s of tests) cases.push({ type: name, s })
 }
 
+// ── tag clauses ──────────────────────────────────────────────
+
+const builtin = (name: string): G => ({ k: "ref", name })
+const [UPPER, DIGIT, LOWER, ALNUM] = [builtin("upper"), builtin("digit"), builtin("lower"), builtin("alnum")]
+const count = (p: G, min: number, max: number | null): G => ({ k: "rep", p, min, max })
+const lit = (s: string): G => ({ k: "lit", s })
+
+/** `{x: p}`, a text capture, recorded in `caps`. */
+function textCapture(st: State, caps: Cap[], p: G): G {
+  const name = fresh(st, "x")
+  caps.push({ name, int: false })
+  return { k: "cap", name, p }
+}
+
+/** An integer capture of digits, recorded in `caps`. */
+function digitCapture(st: State, caps: Cap[]): G {
+  const c = integerCapture(st, fresh(st, "x"))
+  caps.push({ name: c.name, int: true, lo: BigInt(c.range![0]), hi: BigInt(c.range![1]) })
+  return c
+}
+
+/**
+ * A named pattern for a tag clause, its body from `body`, with conditions over its captures now and then (also
+ * without captures: `pattern q = lower where 1 == 1`). Its definition goes into the file; its name is returned.
+ */
+function tagNamed(st: State, body: (caps: Cap[]) => G): string {
+  const name = fresh(st, "p")
+  const caps: Cap[] = []
+  const g = body(caps)
+  const vars = varsOf(caps, always(g))
+  const conds = st.r.chance(0.6) ? Array.from({ length: 1 + st.r.int(2) }, () => withMessage(st, boolExpr(st, vars, 2))) : []
+  st.patterns.set(name, { g, plain: caps.length === 0 && conds.length === 0 })
+  st.lines.push(`pattern ${name} = ${print(g)}${conds.length > 0 ? `\n  where ${conds.join(",\n    ")}` : ""}`)
+  return name
+}
+
+/** Uppercase letters only, never empty. */
+const upperRun = (st: State): G => st.r.pick<G>([UPPER, count(UPPER, 1, 3), count(UPPER, 3, 3), { k: "seq", items: [{ k: "range", lo: "A", hi: "C" }, { k: "opt", p: UPPER }] }])
+
+/** The first part of a tag: uppercase letters, never empty; in a named pattern or a capture now and then. */
+function tagHead(st: State, caps: Cap[]): G {
+  const { r } = st
+  switch (r.int(7)) {
+    case 0: return UPPER
+    case 1: return { k: "range", lo: "A", hi: "C" }
+    case 2: return lit(r.pick(["E", "EU", "USD", "X"]))
+    case 3: return count(UPPER, 1 + r.int(2), r.pick([null, 3]))
+    case 4: return { k: "alt", items: [lit("A"), lit("B"), lit("ZZ")] }
+    case 5: return { k: "ref", name: tagNamed(st, (cs) => (r.chance(0.6) ? textCapture(st, cs, upperRun(st)) : upperRun(st))) }
+    default: return textCapture(st, caps, upperRun(st))
+  }
+}
+
+/** Digits after the head, perhaps none: counted, an integer capture (its range checked after the match), or a named pattern. */
+function tagDigits(st: State, caps: Cap[]): G | undefined {
+  const { r } = st
+  switch (r.int(5)) {
+    case 0: return undefined
+    case 1: return count(DIGIT, r.int(2), 1 + r.int(3))
+    case 2: return digitCapture(st, caps)
+    case 3: return { k: "ref", name: tagNamed(st, (cs) => (r.chance(0.7) ? digitCapture(st, cs) : count(DIGIT, 1, 2))) }
+    default: return { k: "opt", p: count(DIGIT, 2, 2) }
+  }
+}
+
+/** Lowercase letters after the digits, perhaps none. */
+function tagLower(st: State, caps: Cap[]): G | undefined {
+  const { r } = st
+  switch (r.int(5)) {
+    case 0: return undefined
+    case 1: return count(LOWER, 0, 2)
+    case 2: return { k: "opt", p: textCapture(st, caps, count(LOWER, 1, 2)) }
+    case 3: return { k: "ref", name: tagNamed(st, (cs) => (r.chance(0.5) ? textCapture(st, cs, LOWER) : LOWER)) }
+    default: return { k: "opt", p: LOWER }
+  }
+}
+
+/** The end of a tag: `_` and more, perhaps nothing. */
+const tagTail = (st: State): G | undefined =>
+  st.r.pick<G | undefined>([undefined, { k: "opt", p: { k: "seq", items: [lit("_"), count(ALNUM, 0, 3)] } }, { k: "seq", items: [lit("_"), DIGIT] }])
+
+/** Something that makes a tag pattern accept a text that isn't a tag (rule-invalid): an empty head, a lowercase head, a `-`, a blank. */
+const notTag = (st: State, items: readonly G[]): G[] =>
+  st.r.pick<G[]>([
+    [{ k: "opt", p: UPPER }, ...items.slice(1)],
+    [LOWER, ...items.slice(1)],
+    [...items, lit(st.r.pick(["-", " ", "é"]))],
+    [lit(""), ...items.slice(1)],
+  ])
+
+/**
+ * A tag clause's pattern: a head of uppercase letters, then digits, lowercase letters and a tail of `_` and
+ * more, in that order, so that it accepts only tags (`[A-Z][A-Za-z0-9_]*`, never empty) and is mostly
+ * unambiguous. Now and then its parts are put in reverse (perhaps ambiguous, perhaps not only tags) or broken.
+ */
+function tagPattern(st: State): G {
+  const caps: Cap[] = []
+  const parts = [tagHead(st, caps), tagDigits(st, caps), tagLower(st, caps), tagTail(st)].filter((g): g is G => g !== undefined)
+  const items = st.r.chance(0.05) ? notTag(st, parts) : st.r.chance(0.05) ? [...parts].reverse() : parts
+  return items.length === 1 ? items[0]! : { k: "seq", items }
+}
+
+/**
+ * A type with a tag clause, on `< >` or `closed < A | B >`; its cases are `@TYPE` lines, tags the pattern
+ * (probably) accepts, near misses, the empty text and a long text (no length first), and one `TYPE` line, a value
+ * with a payload, which the tag clause rejects.
+ */
+function genTagType(st: State, k: number, cases: { type: string; s: string }[]): void {
+  const { r } = st
+  const name = `C${k}`
+  const g = tagPattern(st)
+  const shape = r.chance(0.5) ? "< >" : "closed < A | B >"
+  st.lines.push(`type ${name} = ${shape}\n  by "generated"\n  where ${suffix(st, `tag is ${print(g)}`, maybeMessage(st))}\n  ok A\n  bad B`)
+  const samples = Array.from({ length: 4 }, () => sample(st, g))
+  const tags = [...samples, ...samples.map((s) => nearMiss(st, s)), "", "a", r.pick(["A", "Z", "_", "1"]).repeat(1 + r.int(300))]
+  for (const s of tags) cases.push({ type: `@${name}`, s })
+  cases.push({ type: name, s: samples[0]! })
+}
+
 /** A definition at one of the limits, on one side of it or the other. */
 function edge(st: State): void {
   const { r } = st
@@ -513,7 +634,28 @@ function edge(st: State): void {
   const name = fresh(st, "e")
   const caps = (n: number) => Array.from({ length: n }, (_, i) => `{${name}c${i}: "a"}`).join(" ")
   const type = (n: string, is: string) => `type ${n} = closed < ${n} String >\n  by "generated"\n  where ${n}(s):\n    s is ${is} otherwise "m"\n  ok ${n}("x")\n  bad ${n}("y")`
-  switch (r.int(21)) {
+  switch (r.int(24)) {
+    // `import` ends a named pattern (its body or its conditions) and a type's examples: the file loads.
+    case 21: {
+      const imp = r.pick(["import std/time (Date)", "import std/time (Date, Time)", "import @haus-fmt/money@1 (Currency)", "import ./common (Thing)"])
+      return void st.lines.push(r.pick([
+        `pattern ${name} = "a"\n${imp}`,
+        `pattern ${name} = "a" | "b" ${imp}`,
+        `pattern ${name} = {${name}x: lower} where len(${name}x) == 1 otherwise "m"\n${imp}`,
+        `pattern ${name} = "a" where 1 == 1,\n${imp}`,
+        `${type(`${name}T`, '"x"')}\n${imp}`,
+      ]))
+    }
+    // `import` is no name: schema-syntax.
+    case 22: return void st.lines.push(r.pick([
+      `pattern import = "a"`, `chars import = "a"`, `fn import() = 1`, `pattern ${name} = {import: "a"}`, `pattern ${name} = "a" import`,
+    ]))
+    // A tag clause's named patterns' conditions count toward the 4096 nodes: 4004 + 92 nodes, or one more.
+    case 23: {
+      const big = `pattern ${name}b = {${name}c: upper} where len(${name}c)${" + -1".repeat(2000)} > 0 otherwise "m"`
+      const set = `pattern ${name}l = {${name}d: upper} where 0 in {0${Array.from({ length: 89 + over }, (_, i) => `, ${i + 1}`).join("")}} otherwise "n"`
+      return void st.lines.push(`${big}\n\n${set}\n\ntype ${name}C = < >\n  by "generated"\n  where tag is ${name}b ${name}l otherwise "t"\n  ok AB\n  bad Ab`)
+    }
     // Negative literals: `-5` is one node and no level, `-x` and `-(5)` a unary minus (two nodes, a level). Exactly at a
     // limit, or one over.
     case 20: {
@@ -605,7 +747,7 @@ function edge(st: State): void {
 /** A name that a definition can't have: a word of the language, a built-in character set, `_`. */
 function badName(st: State): void {
   const { r } = st
-  const w = r.pick([...WORDS, "_", "digit", "alnum"])
+  const w = r.pick([...WORDS, "import", "_", "digit", "alnum"])
   st.lines.push(r.pick([`pattern ${w} = "a"`, `chars ${w} = "a"`, `fn ${w}() = 1`, `pattern q${st.names++} = {${w}: "a"}`]))
 }
 
@@ -624,6 +766,8 @@ export function generateFile(r: Rng): GenFile {
       genNamed(st)
       if (ref) refPatterns.push(resolveRef(st, [...st.patterns.values()].at(-1)!.g))
     } else if (x < 5 && !ref) genFn(st)
+    // Tag clauses are outside the reference's meaning.
+    else if (!ref && r.chance(0.25)) genTagType(st, types++, cases)
     else genType(st, types++, cases, refTypes)
   }
   if (types === 0) genType(st, types++, cases, refTypes)

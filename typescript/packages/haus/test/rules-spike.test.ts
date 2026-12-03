@@ -5,8 +5,9 @@
  */
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
-import { checkStdTime, type StdTimeType } from "../src/index.js"
-import { checkOwn, checkRule, compileRules, type Rules } from "../src/rules-spike/compile.js"
+import { checkStdTime, parseAll, type StdTimeType } from "../src/index.js"
+import { checkOwn, checkRule, checkTag, compileRules, type Rules } from "../src/rules-spike/compile.js"
+import * as h from "../src/schema.js"
 
 const source = readFileSync(new URL("../../../../spec-spike/time.rules", import.meta.url), "utf8")
 const compiled = compileRules(source)
@@ -295,7 +296,8 @@ describe("rule spike: the Lean clean room's decisions (phase 1)", () => {
     rejects(`chars c = "ab"`, "rule-invalid", "one character")
     rejects(`pattern p = "a"\npattern q = {p: "x"}`, "schema-syntax", "can't name a capture or a parameter")
     rejects(`chars c = "a"\nfn f(c) = c + 1`, "schema-syntax", "can't name a capture or a parameter")
-    rejects(`type C = closed < > by "t" where tag is upper*3 ok EUR bad Eur`, "rule-invalid", "stands only on < >")
+    // A tag clause may stand on any variant: on `closed < >` no example has its shape.
+    rejects(`type C = closed < > by "t" where tag is upper*3 ok EUR bad Eur`, "rule-invalid", "doesn't have the type's shape")
     rejects(`type C = closed < > by "t" where C(s): s is "x" ok C bad D`, "rule-invalid", "has no case C")
   })
   it("* by a literal: (3) is not one; mod and len give their fixed intervals", () => {
@@ -506,8 +508,10 @@ describe("rule spike: numbers, binders, tag patterns, examples", () => {
   })
   it("tag patterns accept only tags, and only bare ones", () => {
     const r = accepts(`type C = < > by "t" where tag is upper*3 ok EUR bad Eur`)
-    expect([checkOwn(r, "C", "EUR"), checkOwn(r, "C", "EURO"), checkOwn(r, "C", { _tag: "@unknown", tag: "CHF" })])
-      .toEqual([undefined, "EURO is not a tag of C", "not a tag of C: a tag without payload"])
+    const withPayload = h.decode(h.AnyTag, parseAll("CHF(1)")[0]!)
+    expect([checkOwn(r, "C", "EUR"), checkOwn(r, "C", "EURO"), checkOwn(r, "C", withPayload)]).toEqual([undefined, "does not match", "does not match"])
+    const told = accepts(`type C = < > by "t" where tag is upper*3 otherwise "a code" ok EUR bad Eur`)
+    expect([checkOwn(told, "C", "EURO"), checkOwn(told, "C", withPayload)]).toEqual(["a code", "a code"])
     rejects(`type C = < > by "t" where tag is digit*3 ok EUR bad Eur`, "rule-invalid", "accepts texts that aren't tags")
     rejects(`type C = < > by "t" where tag is upper* ok EUR bad Eur`, "rule-invalid", "aren't tags")
   })
@@ -517,5 +521,64 @@ describe("rule spike: numbers, binders, tag patterns, examples", () => {
     expect(compileRules(`type C = < > by "t" where tag is upper*3 ok EUR bad USD`).ok).toBe(true)
     rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad EURO ok EURO`, "rule-example", "ok EURO is rejected", { runExamples: true })
     rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad USD`, "rule-example", "bad USD is accepted", { runExamples: true })
+  })
+})
+
+describe("rule spike: import (rules.md §3)", () => {
+  it("ends a named pattern, its conditions and a type's examples", () => {
+    accepts(`pattern p = "a"\nimport std/time (Date)\n`)
+    accepts(`pattern p = "a" | "b" import std/time (Date)\n`)
+    rejects(`pattern p = "a" where len(x) > 0\nimport std/time (Date)\n`, "rule-invalid", "x is not defined")
+    accepts(`pattern p = {c: lower} where len(c) == 1,\nimport @haus-fmt/money@1 (Currency, Money,)\n${T("s is p", "a", "ab")}`)
+    accepts(`${T('s is "a"', "a", "b")}\nimport ./common (Thing)`)
+    rejects(`import std/time Date`, "schema-syntax", "expected (")
+    rejects(`import (Date)`, "schema-syntax", "expected a module")
+    rejects(`import std/time (date)`, "schema-syntax", "expected a type name")
+  })
+  it("is no name, and no pattern either", () => {
+    rejects(`pattern import = "a"`, "schema-syntax", "import, a built-in character set or _ can't be a name")
+    rejects(`chars import = "a"`, "schema-syntax", "can't be a name")
+    rejects(`fn import() = 1`, "schema-syntax", "can't be a name")
+    rejects(`pattern q = {import: "a"}`, "schema-syntax", "can't be a name")
+    rejects(T("len(import) > 0"), "schema-syntax", "can't be a name")
+    rejects(T("s is import"), "schema-syntax", "expected a pattern")
+    rejects(`chars c = import`, "schema-syntax", "expected a character, a range or a character set")
+    // `_` is no character set or named pattern either (`pname`).
+    rejects(`pattern p = "a" _`, "schema-syntax", "expected chars, fn, pattern, type or import")
+    rejects(`chars c = _`, "schema-syntax", "expected a character, a range or a character set")
+  })
+})
+
+describe("rule spike: tag clauses (rules.md §4.3)", () => {
+  const C = (defs: string, pattern: string, ok = "EUR", bad = "Eur") => `${defs}\ntype C = < > by "t" where tag is ${pattern} ok ${ok} bad ${bad}`
+  it("take named patterns with captures and with conditions", () => {
+    const q1 = accepts(C("pattern q1 = {x: lower}", "upper q1", "Ab", "AB"))
+    expect(["Ab", "AB"].map((t) => checkTag(q1, "C", t))).toEqual([undefined, "does not match"])
+    const q2 = accepts(C('pattern q2 = lower where 1 == 1 otherwise "never"', "upper q2", "Ab", "AB"))
+    expect(["Ab", "AB"].map((t) => checkTag(q2, "C", t))).toEqual([undefined, "does not match"])
+  })
+  it("are checked as an is: the match, then capture ranges and named patterns' conditions, with an is's messages", () => {
+    const codes = 'pattern code = {c: upper*3} where c != "XXX" otherwise "not XXX"'
+    const told = accepts(C(codes, '(code | "X" {d: digit*2 in 10..20}) otherwise "no code"', "EUR", "XXX"))
+    expect(["EUR", "XXX", "Eu", "X15", "X99"].map((t) => checkTag(told, "C", t))).toEqual([undefined, "not XXX", "no code", undefined, "no code"])
+    const fixed = accepts(C('pattern code = {c: upper*3} where c != "XXX"', 'code | "X" {d: digit*2 in 10..20}', "EUR", "XXX"))
+    expect(["XXX", "X99", "Eu"].map((t) => checkTag(fixed, "C", t))).toEqual(["a condition does not hold", "a capture is out of its range", "does not match"])
+    // No length first: a tag longer than the longest the pattern accepts doesn't match.
+    expect(checkTag(fixed, "C", "A".repeat(300))).toBe("does not match")
+  })
+  it("check the tag first, then the clause of the value's case; on any variant", () => {
+    const r = accepts(`type C = closed < A | B | Cc String > by "t" where tag is "A" | "B" otherwise "m" where B: 1 > 2 otherwise "n" ok A bad B`)
+    expect([checkOwn(r, "C", { _tag: "A" }), checkOwn(r, "C", { _tag: "B" }), checkOwn(r, "C", { _tag: "Cc", values: ["x"] })]).toEqual([undefined, "n", "m"])
+    expect(checkTag(r, "C", "Cc")).toBe("m")
+    // A type without a tag clause has nothing to say about a tag.
+    expect(checkTag(accepts(T('s is "a"', "a", "b")), "T", "anything")).toBeUndefined()
+  })
+  it("count their named patterns' condition nodes toward 4096", () => {
+    const big = `pattern big = {c: upper} where len(c)${" + -1".repeat(2000)} > 0`
+    const set = (n: number) => `pattern lits = {d: upper} where 0 in {0${Array.from({ length: n }, (_, i) => `, ${i + 1}`).join("")}}`
+    // 4 + 2 · 2000 nodes, and 3 + n.
+    expect(compileRules(C(`${big}\n${set(89)}`, "big lits", "AB", "Ab")).ok).toBe(true)
+    rejects(C(`${big}\n${set(90)}`, "big lits", "AB", "Ab"), "rule-too-large", "conditions of more than 4096 nodes")
+    rejects(C(big, "big big", "AB", "Ab"), "rule-too-large", "conditions of more than 4096 nodes")
   })
 })
