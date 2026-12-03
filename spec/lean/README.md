@@ -769,10 +769,24 @@ Tests guard both (`Tests.lean`, "The Rules chapter").
 | `expand_run_bound` (LengthFirst) | So a text that matches and passes the checks after the match is within the pattern's bound | the pattern passed step 3 |
 | `run_whole`, `runConds_none_len`, `condsLen` (LengthFirst) | A whole-text `len(c) <= n` of the clause: `c` spans the whole text (`run_whole`); written after the `is` and passing, it bounds the text; written before, `c` is not bound yet (`KeysSub`, step 3's fresh names) and it fails. So a clause passes without length first only if it passes with it | step 3's facts (`ClauseLoaded`, now with `PatWF` and the compiled bound) |
 
+**Inlining** (rules.md §6.4, "as if inlined"), in
+[`Inlinable`](Haus/RuleLang/Proofs/Inlinable.lean) and
+[`Inline`](Haus/RuleLang/Proofs/Inline.lean):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `eval_inline` (Inline) | A call `f(a₁, …, aₙ)` evaluated with fuel `n + 1` that suffices (`Enough`) has the value of `f`'s body with each parameter replaced by its argument (`Expr.subst`), evaluated in the call's place with any fuel from `2n` on | `f` is not `has` or `len`; as many arguments as parameters; the body names only its parameters, with no `??` or `has` (`Expr.Inlinable`) |
+| `eval_subst` (Inline) | The same for any expression over the parameters, with the arguments' values bound | as above |
+| `scopeFn_inlinable`, `loadFn_inlinable` (Inlinable), `load_inlinable` (Inline) | Step 3 (`scopeFn`) leaves every function body inlinable; so every function of a loaded file (`R.fns`) is (`Entry.Ok` of a function now says so) | — |
+
 Definition change for it, behaviour identical: `wholeBound`, the whole-text
 `len` bound of a pattern, is a named function now (it was written inline
 twice, in `loadPat` and `loadType`).
 
 Open:
 
-* **Inlining** ("as if inlined" preserves meaning): not attempted yet.
+* **Inlining at the level of the limits**: `eval_inline` is about values.
+  That the inlined body's node count and nesting are what `sizeForm` and
+  `depthForm` compute (§7.4, §7.5), and that step 3 and step 5 checking the
+  body once per combination of argument kinds equals checking the inlined
+  body, are not proven.

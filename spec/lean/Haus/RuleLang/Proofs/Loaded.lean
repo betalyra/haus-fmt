@@ -246,7 +246,8 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
       simp only [loadDefs] at h
       obtain ⟨_, hfr, h⟩ := bind_ok h
       obtain ⟨F, hF, h⟩ := bind_ok h
-      refine lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from trivial)) ⟨[_], rfl⟩ ?_ (fun T hT => .inl hT) h
+      refine lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from loadFn_inlinable hF)) ⟨[_], rfl⟩ ?_
+        (fun T hT => .inl hT) h
       intro hf hd f F' hm
       rcases List.mem_cons.mp hm with he | hm
       · cases he

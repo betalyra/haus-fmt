@@ -20,6 +20,8 @@ import Haus.RuleLang.Proofs.IntsFit
 import Haus.RuleLang.Proofs.Longest
 import Haus.RuleLang.Proofs.Bound
 import Haus.RuleLang.Proofs.LengthFirst
+import Haus.RuleLang.Proofs.Inlinable
+import Haus.RuleLang.Proofs.Inline
 
 /-!
 # The rule language: proofs about the model (phases 2 to 4)
@@ -51,4 +53,6 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | The longest text bounds what a core accepts; a tag's span in a reading | `Haus.RuleLang.Proofs.Longest` |
 | The length-first bound bounds every reading whose named patterns' `len` conditions hold | `Haus.RuleLang.Proofs.Bound` |
 | Length first changes no verdict | `Haus.RuleLang.Proofs.LengthFirst` |
+| Function bodies name only their parameters (step 3) | `Haus.RuleLang.Proofs.Inlinable` |
+| A call means its body with the arguments substituted ("as if inlined") | `Haus.RuleLang.Proofs.Inline` |
 -/

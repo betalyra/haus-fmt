@@ -1,4 +1,5 @@
 import Haus.RuleLang.Proofs.Bound
+import Haus.RuleLang.Proofs.Inlinable
 import Haus.RuleLang.Proofs.Ambiguity
 import Haus.RuleLang.Proofs.Intervals
 
@@ -350,7 +351,7 @@ structure PatEntry.Ok (P : PatEntry) : Prop where
 def Entry.Ok : Entry → Prop
   | .cls s => s.Ok
   | .pat P => P.Ok
-  | .fn _ => True
+  | .fn F => F.body.Inlinable F.params
 
 /-- The definitions loaded so far: each name once, every class and named pattern well-formed. -/
 structure EnvOk (env : Env) : Prop where

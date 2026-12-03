@@ -920,7 +920,7 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
         obtain ⟨_, _, hF⟩ := bind_ok hF
         obtain ⟨_, _, hF⟩ := bind_ok hF
         cases hF; rfl
-      exact lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from trivial))
+      exact lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from loadFn_inlinable hF))
         (hfl.cons fun F' he => by cases he; rw [hbody]; exact hl _ List.mem_cons_self)
         (hpats.cons fun _ h => (by cases h)) ⟨[_], rfl⟩ (fun T hT => .inl hT) h
     | pat n body conds =>
