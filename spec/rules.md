@@ -294,7 +294,9 @@ type's values may have: `type Currency = < >` with `where tag is upper*3`
 accepts `EUR` and rejects `Eur`, and `EUR(1)`, a value with a payload, is
 rejected too, all with `rule-rejected`. The pattern MUST accept only tags:
 every text it accepts matches `[A-Z][A-Za-z0-9_]*`, and it doesn't accept
-the empty text; otherwise it is `rule-invalid`. The tag is checked as
+the empty text; otherwise it is `rule-invalid`. This is judged on the
+pattern alone (its expansion, §5.5), not on its named patterns' conditions or
+capture ranges, which can only reject more. The tag is checked as
 `s is pattern` checks a string (§9.2), without length first.
 
 ### 4.4 Examples
@@ -1033,8 +1035,8 @@ clause only, as §9 checks it (the pattern, then its capture ranges and named
 patterns' conditions, without length first); a type without a tag clause
 accepts it. So types like `type C = < > where tag is …` are covered too. The runner checks the rule only, not the
 value's shape: a type without a rule, or without a clause for that case,
-accepts every line. A `TYPE` that isn't a type of the file gives `k i no`
-with the hex of `not a type of these rules`; bad hex (an odd number of
+accepts every line. A `TYPE` (or the type of an `@TYPE` line) that isn't a type of the file gives
+`k i no` with the hex of `not a type of these rules`, after the hex is checked; bad hex (an odd number of
 digits, or a character other than `0`–`9` and `a`–`f`) gives `k i err bad-hex`,
 and bytes that aren't UTF-8 `k i err invalid-utf8`.
 
