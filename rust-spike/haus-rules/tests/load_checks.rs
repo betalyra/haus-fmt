@@ -581,6 +581,84 @@ fn reserved_words_are_no_names_in_expressions() {
     loads(&clause("s is {x: \"a\"}?, has(x), len(s) == 1"));
 }
 
+// ── the Lean clean room's decided points ──────────────────────────
+
+#[test]
+fn a_literal_is_a_number_optionally_negated_without_parentheses() {
+    fails(&clause("len(s) * (3) > 1"), Code::Invalid, "literal");
+    fails(&clause("len(s) * -(3) > 1"), Code::Invalid, "literal");
+    fails(&clause("len(s) div (2) > 1"), Code::Invalid, "literal");
+    fails(&clause("len(s) mod (2) > 1"), Code::Invalid, "literal");
+    fails(&clause("len(s) div -2 > 1"), Code::Invalid, "positive literal");
+    loads(&clause("len(s) * -3 > -10, -3 * len(s) < 1, (len(s)) * 3 > 1, (len(s) + 1) div 2 > 0"));
+}
+
+#[test]
+fn definition_names_cannot_name_captures_parameters_or_binders() {
+    fails("pattern e5 = \"a\"\npattern e5q = {e5: \"x\"}", Code::Syntax, "e5 names a definition");
+    fails("class e3 = \"a\"\nfn f(e3) = e3 + 1", Code::Syntax, "e3 names a definition");
+    // Against every definition in the file, also later ones.
+    fails(&format!("{}\nfn s() = 1", clause("len(s) > 0")), Code::Syntax, "s names a definition");
+    fails(&format!("{}\nclass x = \"a\"", clause("s is {x: \"a\"}")), Code::Syntax, "x names a definition");
+    fails("pattern p = {q: \"a\"}\nfn q(a) = a", Code::Syntax, "q names a definition");
+    // Before any rule-invalid of an earlier definition.
+    fails("pattern amb = digit* digit*\npattern e5 = \"a\"\npattern e5q = {e5: \"x\"}", Code::Syntax, "e5");
+    // Type names are another namespace.
+    loads("type T = closed < T String >\npattern p = {t: \"a\"}");
+}
+
+#[test]
+fn mod_and_len_intervals_are_never_narrowed() {
+    // `x mod 1000` is 0..999 even for x in 0..9: 999 × 10^16 leaves 64 bits.
+    fails(&clause("s is {x: digit in 0..9}, (x mod 1000) * 10000000000000000 >= 0"), Code::Invalid, "64 bits");
+    loads(&clause("s is {x: digit in 0..9}, (x mod 100) * 10000000000000000 >= 0"));
+    // `len` is 0..16 Mi even when the pattern bounds the text.
+    fails(&clause("s is \"a\", len(s) * 1000000000000 > 0"), Code::Invalid, "64 bits");
+}
+
+#[test]
+fn closed_variant_without_cases_and_types_defined_twice() {
+    fails("type T = closed < > by \"t\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")", Code::Invalid, ""); // no case T (examples are checked first)
+    fails("type T = closed < T String >\ntype T = closed < T String >", Code::Invalid, "defined twice");
+    fails("pattern p = \"a\"\nfn p() = 1", Code::Invalid, "defined twice");
+    fails("class k = \"ab\"", Code::Invalid, "one character");
+}
+
+#[test]
+fn has_and_defaults_on_a_present_capture_are_allowed() {
+    loads(&clause("s is {x: digit in 0..9}, has(x), (x ?? 0) > 0"));
+}
+
+#[test]
+fn named_pattern_markers_are_tags_for_ambiguity() {
+    // Whether `e`'s conditions run depends on the reading.
+    fails(&format!("pattern e = \"\" where 1 == 1\n{}", clause("s is (e | \"\")")), Code::Invalid, "ambiguous");
+    loads(&format!("pattern e = \"\"\n{}", clause("s is (e | \"\")")));
+}
+
+#[test]
+fn counts_expand_to_nested_options() {
+    loads(&clause("s is \"a\"*0..2"));
+    loads(&clause("s is \"a\"*1..3 \"b\""));
+}
+
+#[test]
+fn pattern_nodes_by_the_table() {
+    // ("" "") is a sequence (1) of two literals (1 each): 3; *255 is a sequence (1) of 255 copies: 766;
+    // e*85 is 1 + 85 × 766 = 65,111, e*86 is 65,877.
+    let e = "pattern e = (\"\" \"\")*255\n";
+    loads(&format!("{e}pattern f = e*85"));
+    fails(&format!("{e}pattern f = e*86"), Code::TooLarge, "expands");
+}
+
+#[test]
+fn no_blank_is_needed_before_a_keyword() {
+    loads(&clause("len(s) in 0..5otherwise \"m\""));
+    loads(&clause("s is {x: digit*2in 10..99}otherwise \"m\""));
+    loads("type T = closed < T String > by \"t\" where T(s): len(s) == 1ok T(\"a\") bad T(\"b\")");
+    loads("type T = closed < T String > by \"t\" where T(s): len(s) >= 0bad T(\"a\") ok T(\"b\")");
+}
+
 #[test]
 fn all_patterns_unambiguous_even_unused() {
     fails("pattern p = digit* digit*", Code::Invalid, "ambiguous");

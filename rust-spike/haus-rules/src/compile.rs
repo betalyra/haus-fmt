@@ -1,7 +1,7 @@
 //! Compiling a rules file: the load checks of the draft's "Compiling a schema
 //! with rules" (scope and kinds, size, intervals, patterns), and checking a value.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::eval::{CapLoc, Env, RExpr, Val, digits, eval};
@@ -157,14 +157,12 @@ fn sum_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     Some(a?.saturating_add(b?))
 }
 
-fn is_lit(e: &RExpr) -> bool {
-    matches!(e, RExpr::Int(_)) || matches!(e, RExpr::Neg(a) if matches!(**a, RExpr::Int(_)))
-}
-
 impl Rules {
     pub fn compile(src: &str) -> Result<Rules, Error> {
         let mut c = Compiler::default();
-        for item in parse(src)? {
+        let items = parse(src)?;
+        definition_names_as_names(&items)?;
+        for item in items {
             match item {
                 Item::Fn(f) => c.def_fn(f)?,
                 Item::Pattern(p) => c.def_pattern(p)?,
@@ -356,7 +354,11 @@ impl Compiler {
         for (e, _) in &conds {
             self.interval(e, &caps, &[], p.line)?;
         }
-        let bound = len_bound(&p.body, &caps, conds.iter().map(|c| &c.0), stats.bound);
+        let exprs = p.conds.iter().filter_map(|c| match &c.test {
+            crate::ast::Test::Expr(e) => Some(e),
+            crate::ast::Test::Is(..) => None,
+        });
+        let bound = len_bound(&p.body, exprs, stats.bound);
         // Patterns.
         self.automaton(&p.body, 0, &mut Vec::new(), p.line)?;
         self.define(&p.name, Def::Pat(self.pats.len()), p.line)?;
@@ -390,6 +392,9 @@ impl Compiler {
     }
 
     fn def_type(&mut self, t: TypeDef) -> Result<(), Error> {
+        if self.types.contains_key(&t.name) {
+            return invalid(t.line, format!("the type {} is defined twice", t.name));
+        }
         let Some(_) = t.by else {
             // No rule: shape only, every value of it passes.
             let cases = match &t.shape {
@@ -492,7 +497,7 @@ impl Compiler {
                 c.otherwise.clone(),
             ));
         }
-        let out = clause_bound(out, &caps, conds);
+        let out = clause_bound(out, conds);
         for (loc, var) in table.iter_mut().zip(&caps) {
             loc.int = var.int;
         }
@@ -644,7 +649,18 @@ impl Compiler {
             }
             Expr::Neg(a) => RExpr::Neg(r(a)?),
             Expr::Not(a) => RExpr::Not(r(a)?),
-            Expr::Bin(op, a, b) => RExpr::Bin(*op, r(a)?, r(b)?),
+            Expr::Bin(op, a, b) => {
+                let ok = match op {
+                    BinOp::Add | BinOp::Sub => true,
+                    BinOp::Mul => matches!(**a, Expr::Num(_)) || matches!(**b, Expr::Num(_)),
+                    BinOp::Div | BinOp::Mod => matches!(**b, Expr::Num(n) if n > 0),
+                };
+                if !ok {
+                    return invalid(line, "`*` takes a literal, `div` and `mod` a positive literal");
+                }
+                RExpr::Bin(*op, r(a)?, r(b)?)
+            }
+            Expr::Group(e) => return self.resolve(e, sc, calls, line),
             Expr::Cmp(op, a, b) => RExpr::Cmp(*op, r(a)?, r(b)?),
             Expr::And(a, b) => RExpr::And(r(a)?, r(b)?),
             Expr::Or(a, b) => RExpr::Or(r(a)?, r(b)?),
@@ -690,17 +706,10 @@ impl Compiler {
                 want(k(a)?, Int, "-")?;
                 Int
             }
-            RExpr::Bin(op, a, b) => {
+            // The literal of `*`, `div` and `mod` is checked on the syntax, in `resolve`.
+            RExpr::Bin(_, a, b) => {
                 want(k(a)?, Int, "arithmetic")?;
                 want(k(b)?, Int, "arithmetic")?;
-                let ok = match op {
-                    BinOp::Add | BinOp::Sub => true,
-                    BinOp::Mul => is_lit(a) || is_lit(b),
-                    BinOp::Div | BinOp::Mod => matches!(**b, RExpr::Int(n) if n > 0),
-                };
-                if !ok {
-                    return invalid(line, "`*` takes a literal, `div` and `mod` a positive literal");
-                }
                 Int
             }
             RExpr::Cmp(op, a, b) => {
@@ -786,9 +795,9 @@ impl Compiler {
     }
 
     fn stats(&self, p: &Pat) -> Stats {
-        let leaf = |n: u64, digits: bool| Stats {
+        let leaf = |n: u64, nodes: u64, digits: bool| Stats {
             positions: n,
-            nodes: 1 + n,
+            nodes,
             captures: 0,
             tracked: false,
             digits,
@@ -798,9 +807,10 @@ impl Compiler {
             cond_nodes: 0,
         };
         match p {
-            Pat::Lit(cs) => leaf(cs.len() as u64, cs.iter().all(char::is_ascii_digit)),
-            Pat::Range(a, b) => leaf(1, a.chars().chain(b.chars()).all(|c| c.is_ascii_digit())),
-            Pat::Class(c) => leaf(1, *c == ClassName::Digit),
+            Pat::Lit(cs) => leaf(cs.len() as u64, 1 + cs.len() as u64, cs.iter().all(char::is_ascii_digit)),
+            Pat::Range(a, b) => leaf(1, 1, a.chars().chain(b.chars()).all(|c| c.is_ascii_digit())),
+            Pat::Class(c) => leaf(1, 1, *c == ClassName::Digit),
+            // A sequence and an alternative count 1 besides their parts.
             Pat::Seq(ps) => ps
                 .iter()
                 .map(|q| self.stats(q))
@@ -815,6 +825,7 @@ impl Compiler {
                     bound: sum_opt(a.bound, b.bound),
                     cond_nodes: a.cond_nodes.saturating_add(b.cond_nodes),
                 })
+                .map(|s| Stats { nodes: s.nodes.saturating_add(1), ..s })
                 .unwrap(),
             Pat::Alt(ps) => ps
                 .iter()
@@ -830,6 +841,7 @@ impl Compiler {
                     bound: a.bound.zip(b.bound).map(|(x, y)| x.max(y)),
                     cond_nodes: a.cond_nodes.saturating_add(b.cond_nodes),
                 })
+                .map(|s| Stats { nodes: s.nodes.saturating_add(1), ..s })
                 .unwrap(),
             Pat::Opt(q) => Stats { min: 0, nodes: self.stats(q).nodes.saturating_add(1), ..self.stats(q) },
             Pat::Rep(q, lo, hi) => {
@@ -841,9 +853,15 @@ impl Compiler {
                     Some(h) => m.map(|m| m.saturating_mul(u64::from(*h))),
                     None => m.filter(|&m| m == 0),
                 };
+                // One sequence of the copies: `p*n..m` with the last m − n inside nested
+                // options, `p*n..` with a star of one more copy.
+                let wrappers = match hi {
+                    Some(h) => u64::from(h.saturating_sub(*lo)),
+                    None => 1,
+                };
                 Stats {
                     positions: s.positions.saturating_mul(copies),
-                    nodes: s.nodes.saturating_add(1).saturating_mul(copies).saturating_add(1),
+                    nodes: s.nodes.saturating_mul(copies).saturating_add(wrappers).saturating_add(1),
                     min: s.min.saturating_mul(u64::from(*lo)),
                     max: times(s.max),
                     bound: times(s.bound),
@@ -856,7 +874,7 @@ impl Compiler {
                 Stats { captures: s.captures.saturating_add(1), tracked: true, nodes: s.nodes.saturating_add(1), ..s }
             }
             Pat::Ref(name) => match self.names.get(name) {
-                Some(Def::Class(k)) => leaf(1, self.classes[*k].digits_only()),
+                Some(Def::Class(k)) => leaf(1, 1, self.classes[*k].digits_only()),
                 Some(Def::Pat(i)) => {
                     let info = &self.pats[*i];
                     let conds = !info.conds.is_empty();
@@ -1189,14 +1207,16 @@ fn mark_absent(p: &Pat, caps: &mut [CapVar]) {
     caps.iter_mut().for_each(|c| c.absent = !present.contains(&c.name.as_str()));
 }
 
-/// The tightest condition `len(c) <= n` (this literal form only) on a capture
-/// `c` that is the whole of `body`.
-fn len_limit<'a>(body: &Pat, caps: &[CapVar], conds: impl Iterator<Item = &'a RExpr>) -> Option<u64> {
+/// The tightest condition `len(c) <= n` on a capture `c` that is the whole of
+/// `body`: only this bare whole condition, not inside `and`, not `n >= len(c)`,
+/// not in parentheses.
+fn len_limit<'a>(body: &Pat, conds: impl Iterator<Item = &'a Expr>) -> Option<u64> {
     let Pat::Cap(c) = body else { return None };
-    let whole = caps.iter().position(|v| v.name == c.name);
     let limits = conds.filter_map(|e| match e {
-        RExpr::Cmp(CmpOp::Le, a, n) => match (&**a, &**n) {
-            (RExpr::Len(x), RExpr::Int(n)) if matches!(**x, RExpr::Cap(i) if Some(i) == whole) => {
+        Expr::Cmp(CmpOp::Le, a, n) => match (&**a, &**n) {
+            (Expr::Call(f, args), Expr::Num(n))
+                if f == "len" && matches!(args.as_slice(), [Expr::Var(x)] if *x == c.name) =>
+            {
                 u64::try_from(*n).ok()
             }
             _ => None,
@@ -1207,32 +1227,27 @@ fn len_limit<'a>(body: &Pat, caps: &[CapVar], conds: impl Iterator<Item = &'a RE
 }
 
 /// A pattern's longest text, tightened by a `len` condition on its whole capture.
-fn len_bound<'a>(
-    body: &Pat,
-    caps: &[CapVar],
-    conds: impl Iterator<Item = &'a RExpr>,
-    bound: Option<u64>,
-) -> Option<u64> {
-    match (len_limit(body, caps, conds), bound) {
+fn len_bound<'a>(body: &Pat, conds: impl Iterator<Item = &'a Expr>, bound: Option<u64>) -> Option<u64> {
+    match (len_limit(body, conds), bound) {
         (Some(n), Some(b)) => Some(n.min(b)),
         (n, b) => n.or(b),
     }
 }
 
 /// Length first for a clause: `s is {c: …}` with a clause condition `len(c) <= n`.
-fn clause_bound(out: Vec<(Test, Option<String>)>, caps: &[CapVar], conds: &[Cond]) -> Vec<(Test, Option<String>)> {
-    let exprs: Vec<RExpr> = out
+fn clause_bound(out: Vec<(Test, Option<String>)>, conds: &[Cond]) -> Vec<(Test, Option<String>)> {
+    let exprs: Vec<&Expr> = conds
         .iter()
-        .filter_map(|(t, _)| match t {
-            Test::Expr(e) => Some(e.clone()),
-            Test::Is(..) => None,
+        .filter_map(|c| match &c.test {
+            crate::ast::Test::Expr(e) => Some(e),
+            crate::ast::Test::Is(..) => None,
         })
         .collect();
     out.into_iter()
         .zip(conds)
         .map(|((t, msg), c)| match (t, &c.test) {
             (Test::Is(arg, mut m), crate::ast::Test::Is(_, pat)) => {
-                m.bound = len_bound(pat, caps, exprs.iter(), m.bound);
+                m.bound = len_bound(pat, exprs.iter().copied(), m.bound);
                 (Test::Is(arg, m), msg)
             }
             (t, _) => (t, msg),
@@ -1297,4 +1312,78 @@ fn builtin_class(name: &str) -> Option<Class> {
         _ => return None,
     };
     Some(Class::named(c))
+}
+
+/// Names of classes, patterns and functions (one namespace) can't name a
+/// capture, parameter or binder: `schema-syntax`, like reserved words, checked
+/// once the whole file is parsed, against every definition in the file.
+fn definition_names_as_names(items: &[Item]) -> Result<(), Error> {
+    let defs: HashSet<&str> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Fn(f) => Some(f.name.as_str()),
+            Item::Pattern(p) => Some(p.name.as_str()),
+            Item::Class(k) => Some(k.name.as_str()),
+            Item::Type(_) => None,
+        })
+        .collect();
+    let clash = |names: Vec<&str>, line: Line| match names.into_iter().find(|n| defs.contains(n)) {
+        Some(n) => Err(Error::new(
+            Code::Syntax,
+            line,
+            &format!("{n} names a definition, so it can't name a capture, parameter or binder"),
+        )),
+        None => Ok(()),
+    };
+    for item in items {
+        match item {
+            Item::Fn(f) => clash(f.params.iter().map(String::as_str).collect(), f.line)?,
+            Item::Pattern(p) => {
+                clash(capture_names(&p.body), p.line)?;
+                cond_captures(&p.conds).into_iter().try_for_each(|(n, l)| clash(n, l))?;
+            }
+            Item::Class(_) => {}
+            Item::Type(t) => {
+                for c in &t.clauses {
+                    clash(binder_names(&c.binder), c.line)?;
+                    cond_captures(&c.conds).into_iter().try_for_each(|(n, l)| clash(n, l))?;
+                }
+                if let Some(c) = &t.tag_clause {
+                    cond_captures(std::slice::from_ref(c)).into_iter().try_for_each(|(n, l)| clash(n, l))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The capture names of each `is` among conditions, with its line.
+fn cond_captures(conds: &[Cond]) -> Vec<(Vec<&str>, Line)> {
+    conds
+        .iter()
+        .filter_map(|c| match &c.test {
+            crate::ast::Test::Is(_, p) => Some((capture_names(p), c.line)),
+            crate::ast::Test::Expr(_) => None,
+        })
+        .collect()
+}
+
+fn capture_names(p: &Pat) -> Vec<&str> {
+    match p {
+        Pat::Cap(c) => std::iter::once(c.name.as_str()).chain(capture_names(&c.body)).collect(),
+        Pat::Seq(ps) | Pat::Alt(ps) => ps.iter().flat_map(capture_names).collect(),
+        Pat::Opt(q) | Pat::Rep(q, ..) => capture_names(q),
+        Pat::Lit(_) | Pat::Range(..) | Pat::Class(_) | Pat::Ref(_) => Vec::new(),
+    }
+}
+
+fn binder_names(b: &Binder) -> Vec<&str> {
+    b.subs
+        .iter()
+        .flat_map(|s| match s {
+            Sub::Name(n) => vec![n.as_str()],
+            Sub::Binder(inner) => binder_names(inner),
+            Sub::Skip => Vec::new(),
+        })
+        .collect()
 }

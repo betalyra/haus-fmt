@@ -67,6 +67,8 @@ pub enum Expr {
     Call(String, Vec<Expr>),
     Default(String, Lit),
     Neg(Box<Expr>),
+    /// `( e )`: kept, since `(3)` is not a literal and `(len(c) <= 3)` not the bare form.
+    Group(Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Cmp(CmpOp, Box<Expr>, Box<Expr>),
     InRange(Box<Expr>, Box<Expr>, Box<Expr>),
