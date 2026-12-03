@@ -998,7 +998,8 @@ rules can be compared across implementations.
 **Scope.** Rules on a closed variant type `T` whose case `T String` (the
 tag is the type's name) carries a clause; the type may have other cases
 without a rule (`closed < T String | Other (Maybe String) >`), which are
-read and checked for their shape and not tested. Covered: `String`
+read and checked for their shape and not tested. Tag clauses, through
+`@TYPE` lines (below). Covered: `String`
 arguments, patterns, conditions, functions, named patterns, character sets.
 
 **Invocation.** `RUNNER DIR N`. For each `k` in `0 … N−1`, written with five
@@ -1026,7 +1027,11 @@ digits (`00000`) in file names and in the output:
 
 A line tests the value `TYPE(s)`: the type's tag clause, if it has one
 (which rejects the value, as it has a payload), and the clause of the case
-whose tag is `TYPE`, if any. The runner checks the rule only, not the
+whose tag is `TYPE`, if any. A line whose first field is `@TYPE` instead
+tests the value without payload whose tag is `s` (§4.3): the type's tag
+clause only, as §9 checks it (the pattern, then its capture ranges and named
+patterns' conditions, without length first); a type without a tag clause
+accepts it. So types like `type C = < > where tag is …` are covered too. The runner checks the rule only, not the
 value's shape: a type without a rule, or without a clause for that case,
 accepts every line. A `TYPE` that isn't a type of the file gives `k i no`
 with the hex of `not a type of these rules`; bad hex (an odd number of
