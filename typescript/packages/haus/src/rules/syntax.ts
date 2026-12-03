@@ -410,10 +410,10 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     take()
     if (is("{")) {
       take()
-      const set = [yield* sub(unaryT())]
+      const set = [literal()]
       while (is(",")) {
         take()
-        set.push(yield* sub(unaryT()))
+        set.push(literal())
       }
       eat("}")
       return { k: "ins", a, set }
@@ -455,9 +455,18 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     }
     if (!is("??")) return { k: "var", name }
     take()
-    const negative = is("-") ? (take(), true) : false
-    const v = peek().t === "num" ? { k: "num" as const, v: BigInt(number()) } : peek().t === "str" && !negative ? { k: "str" as const, v: string() } : syntax("?? takes a number or a string")
-    return { k: "dflt", name, v: negative ? { k: "neg", a: v } : v }
+    return { k: "dflt", name, v: literal() }
+  }
+  /**
+   * `literal ::= "-"? nat | basic_string`: an element of a set and the default after `??`. A negative literal is
+   * one token, `-5`, with no blank inside (rules.md §3.2).
+   */
+  const literal = (): Expr => {
+    if (peek().t === "str") return { k: "str", v: string() }
+    if (!is("-")) return { k: "num", v: BigInt(number()) }
+    take()
+    if (peek().t !== "num" || !touching()) syntax("a negative literal is written -5, without a blank")
+    return { k: "neg", a: { k: "num", v: BigInt(number()) } }
   }
   const expr = (): Expr => run(exprT())
   const pattern = (): PatAst => run(patternT())

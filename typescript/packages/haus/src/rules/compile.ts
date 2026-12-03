@@ -119,7 +119,8 @@ const FIXED = { match: "does not match", range: "a capture is out of its range",
 /**
  * Nodes of a pattern after expanding counts (the 65,536 limit, rules.md §7.2): a literal 1 plus its characters,
  * every range, character set, sequence, alternative, option, star and capture 1, a reference its body. `p*n..m`
- * is m copies and m − n options, `p*n..` n copies and a star.
+ * is a sequence of m copies, the last m − n in options (1 + m·p + (m − n)); `p*n` is `p*n..n`; `p*n..` a
+ * sequence of n copies and a star of one more (1 + n·p + 1 + p).
  */
 const astNodes = (ast: PatAst, defs: Defs): number => run(astNodesT(ast, defs))
 
@@ -138,7 +139,7 @@ function* astNodesT(ast: PatAst, defs: Defs): Task<number> {
     case "opt": case "cap": return cap(1 + (yield* sub(astNodesT(ast.p, defs))))
     case "rep": {
       const n = yield* sub(astNodesT(ast.p, defs))
-      return cap(ast.max === undefined ? (ast.min + 1) * n + 1 : ast.max * n + (ast.max - ast.min))
+      return cap(ast.max === undefined ? 2 + (ast.min + 1) * n : 1 + ast.max * n + (ast.max - ast.min))
     }
   }
 }
@@ -244,13 +245,18 @@ function* resolveT(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Task<Resolv
   }
 }
 
-/** `{name: p in a..b}` (rules.md §5.4): p accepts only ASCII digits, at most 18; the ends are constants, not reversed. */
+/**
+ * `{name: p in a..b}` (rules.md §5.4): p accepts only ASCII digits (scope and kinds), at most 18 (size); the ends
+ * are constants (scope and kinds) within 64 bits, not reversed (intervals, §8.2).
+ */
 function integerRange(name: string, p: Pat, [lo, hi]: readonly [Expr, Expr], defs: Defs): readonly [bigint, bigint] {
   if (!onlyDigits(p)) invalid(`the integer capture ${name} accepts more than digits`)
   if (lengths(p)[1] > LIMITS.digits) defer(defs, SIZE, "rule-too-large", `the integer capture ${name} has more than ${LIMITS.digits} digits`)
-  const range = [constant(lo, defs.fns, defs.used), constant(hi, defs.fns, defs.used)] as const
-  if (range[0] > range[1]) invalid(`the range of ${name} is empty`)
-  return range
+  const [a, b] = [constant(lo, defs.fns, defs.used), constant(hi, defs.fns, defs.used)]
+  const overflow = a.overflow ?? b.overflow
+  if (overflow !== undefined) defer(defs, INTERVALS, "rule-invalid", overflow)
+  else if (a.value > b.value) defer(defs, INTERVALS, "rule-invalid", `the range of ${name} is empty`)
+  return [a.value, b.value]
 }
 
 const rangeCheck = (c: Capture, [lo, hi]: readonly [bigint, bigint], msg: string): Step => {

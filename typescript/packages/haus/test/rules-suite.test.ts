@@ -4,11 +4,12 @@
  * rules inline, loaded as ordinary schema files under module paths of their
  * own (std/time and the official packages stay as they are until the
  * switch-over): std-time as an application's file, the others as packages.
- * Every case of `NAME.cases` is decoded with `Schema.decodeValue` and must
- * give the verdict of `NAME.expected`; every vector of the official packages'
- * rules (extensions/<name>/rules/*.vectors.haus) is decoded and written back;
- * every `ok` example decodes and every `bad` example fails with
- * `rule-rejected` at `$` (rules.md §10).
+ * Every case of `cases/NAME.batch` (rules.md Appendix A) is decoded with
+ * `Schema.decodeValue` and must give the verdict and the message of its
+ * expected output; every vector of the official packages' rules
+ * (extensions/<name>/rules/*.vectors.haus) is decoded and written back; every
+ * `ok` example decodes and every `bad` example fails with `rule-rejected` at
+ * `$` (rules.md §10).
  */
 import { readdirSync, readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
@@ -46,31 +47,50 @@ const schema = (() => {
 const idOf = (name: Name, type: string) => `${SUITE[name].id}#${type}`
 const nameOf = (type: string): Name => (Object.keys(SUITE) as Name[]).find((n) => (SUITE[n].types as readonly string[]).includes(type))!
 
-/** `ok`, `no` (rejected by a rule: `rule-rejected`, with the type whose rule it is, at `path`), or the unexpected error. */
-const verdict = (type: string, value: Value, path = "$"): string => {
-  const r = Schema.decodeValue(schema, TypeHandle.make(idOf(nameOf(type), type)), value)
+const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
+
+/**
+ * `ok`; `no HEX` (rejected by the type's own rule: `rule-rejected` at `$` with the type's id, its message as
+ * hex, as the batch format writes it); or the unexpected error. With `path`, a rejection at that place.
+ */
+const verdict = (type: string, value: Value, path: readonly (string | number)[] = []): string => {
+  const id = idOf(nameOf(type), type)
+  const r = Schema.decodeValue(schema, TypeHandle.make(id), value)
   if (r._tag === "Success") return "ok"
-  const e = r.failure as { readonly code: string; readonly path?: readonly (string | number)[]; readonly type?: string }
-  return e.code === "rule-rejected" && (path === "*" || JSON.stringify(e.path) === JSON.stringify(path === "$" ? [] : path)) ? "no" : `err ${e.code} ${JSON.stringify(e.path)}`
+  const e = r.failure as { readonly code: string; readonly reason: string; readonly path?: readonly (string | number)[]; readonly type?: string }
+  const at = JSON.stringify(e.path) === JSON.stringify(path)
+  return e.code === "rule-rejected" && at && (path.length > 0 || e.type === id) ? `no ${hex(e.reason)}` : `err ${e.code} ${JSON.stringify(e.path)} ${e.type ?? ""}`
 }
 
 const TAG = /^[A-Z][A-Za-z0-9_]*$/
-const lines = (text: string) => text.split("\n").filter((l) => l.trim() !== "")
-const utf8 = new TextDecoder("utf-8", { fatal: true })
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
-describe.each(["std-time", "std-uuid", "money"] as const)("rules suite: %s cases through Schema.decodeValue", (name) => {
-  const cases = lines(read(`test-suite/rules/schemas/${name}.cases`))
-  const expected = lines(read(`test-suite/rules/schemas/${name}.expected`)).map((l) => l.split(" ")[0])
-  it("has one verdict per case", () => expect(expected.length).toBe(cases.length))
-  it.each(cases.map((line, i) => [i, line] as const))("case %i: %s", (i, line) => {
-    const [first = "", hex = ""] = line.split(" ")
-    const s = utf8.decode(Buffer.from(hex, "hex"))
+/** The one section of a suite schema's `.batch` file: its case lines and each one's expected verdict (`ok`, `no HEX`). */
+const batch = (name: Name): readonly (readonly [string, string])[] => {
+  const text = read(`test-suite/rules/cases/${name}.batch`)
+  const body = (marker: string) => {
+    const from = text.indexOf(`\n=== ${marker}\n`)
+    if (from < 0) return []
+    const rest = text.slice(from + marker.length + 6)
+    const end = rest.indexOf("\n=== ")
+    return (end < 0 ? rest : rest.slice(0, end)).split("\n").filter((l) => l.trim() !== "")
+  }
+  const cases = body("cases")
+  const expected = body("expected").slice(1).map((l) => l.split(" ").slice(2).join(" "))
+  if (expected.length !== cases.length) throw new Error(`${name}.batch: ${cases.length} cases, ${expected.length} expected lines`)
+  return cases.map((c, i) => [c, expected[i]!] as const)
+}
+
+describe.each(["std-time", "std-uuid", "money"] as const)("rules suite: cases/%s.batch through Schema.decodeValue", (name) => {
+  it.each(batch(name).map(([line, want], i) => [i, line, want] as const))("case %i: %s", (_, line, want) => {
+    const [first = "", h = ""] = line.split(" ")
+    const s = utf8.decode(Buffer.from(h, "hex"))
     if (first.startsWith("@")) {
       // A tag without payload: a text that is no tag can't be written as haus, and no tag clause accepts it.
-      if (!TAG.test(s)) return expect(expected[i]).toBe("no")
-      return expect(verdict(first.slice(1), variant(s))).toBe(expected[i])
+      if (!TAG.test(s)) return expect(want.startsWith("no ")).toBe(true)
+      return expect(verdict(first.slice(1), variant(s))).toBe(want)
     }
-    expect(verdict(first, variant(first, [str(s)]))).toBe(expected[i])
+    expect(verdict(first, variant(first, [str(s)]))).toBe(want)
   })
 })
 
@@ -105,6 +125,6 @@ describe.each(["money", "geo", "uuid"])("rules suite: the vectors of @haus-fmt/%
 describe.each(Object.keys(SUITE) as Name[])("rules suite: the examples of %s (rules.md §10)", (name) => {
   const examples = parseSchemaSyntax(schemaText(name)).types.flatMap((t) => (t.rule?.examples ?? []).map((x) => [t.name, x.ok ? "ok" : "bad", x.text, x.value] as const))
   it.each(examples)("%s: %s %s", (type, kind, _, value) => {
-    expect(verdict(type, value)).toBe(kind === "ok" ? "ok" : "no")
+    expect(verdict(type, value)).toMatch(kind === "ok" ? /^ok$/ : /^no /)
   })
 })

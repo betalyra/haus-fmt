@@ -380,14 +380,17 @@ function arith(op: string, [a0, a1]: Interval, [b0, b1]: Interval, [left, right]
 const operands = (e: Extract<Expr, { readonly k: "chain" }>, i: number): readonly [bigint | undefined, bigint | undefined] =>
   [i === 0 ? literal(e.xs[0]!) : undefined, literal(e.xs[i + 1]!)]
 
-/** A constant integer expression (the ends of a capture's range). */
-export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): bigint => {
+/**
+ * A constant integer expression (the ends of a capture's range, rules.md §5.4): its exact value, and the first
+ * interval that leaves 64 bits, which the caller reports at the intervals step (§8.2). Not a constant integer
+ * is `rule-invalid` at once (the step of scope and kinds).
+ */
+export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): { readonly value: bigint; readonly overflow: string | undefined } => {
   checkNames(e, () => false, fns)
   const widest = newWidest()
   const x = inline(e, fns, used, (a) => void kindOf(a, new Map(), widest))
   const k = kindOf(x, new Map(), widest)
-  if (widest.overflow !== undefined) invalid(widest.overflow)
-  return k.k === "int" && k.iv[0] === k.iv[1] ? k.iv[0] : invalid("a range's ends are constant integers")
+  return k.k === "int" && k.iv[0] === k.iv[1] ? { value: k.iv[0], overflow: widest.overflow } : invalid("a range's ends are constant integers")
 }
 
 /** The float arguments an expression compares: a NaN among them rejects the value, whatever the condition says. */

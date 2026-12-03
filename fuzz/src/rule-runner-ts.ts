@@ -22,7 +22,8 @@ if (dir === undefined || !Number.isInteger(count)) {
 }
 
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
-const utf8 = new TextDecoder("utf-8", { fatal: true })
+// A byte order mark is a character like any other here: kept, never dropped.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 /** A case's string from its hex, or the error the format gives for it. */
 const argument = (h: string): { readonly s: string } | { readonly err: string } => {
@@ -58,10 +59,10 @@ const out: string[] = []
 const flush = () => process.stdout.write(out.splice(0).map((l) => `${l}\n`).join(""))
 for (let n = 0; n < count; n++) {
   const k = String(n).padStart(5, "0")
-  let source: string
+  let source: Buffer
   let caseText: string
   try {
-    source = readFileSync(join(dir, `${k}.rules`), "utf8")
+    source = readFileSync(join(dir, `${k}.rules`))
     caseText = readFileSync(join(dir, `${k}.cases`), "utf8")
   } catch (e) {
     // A file that can't be read: what was read so far, then failure.
@@ -69,8 +70,16 @@ for (let n = 0; n < count; n++) {
     console.error(`${k}: ${e instanceof Error ? e.message : String(e)}`)
     process.exit(1)
   }
+  let text: string
   try {
-    const compiled = loadRules(source)
+    text = utf8.decode(source)
+  } catch {
+    // A rules file that isn't UTF-8 (Appendix A).
+    out.push(`${k} load err invalid-utf8`)
+    continue
+  }
+  try {
+    const compiled = loadRules(text)
     out.push(...(compiled.ok ? [`${k} load ok`, ...cases(k, compiled.rules, caseText)] : [`${k} load err ${compiled.error.code}`]))
   } catch (e) {
     console.error(`${k}: ${e instanceof Error ? e.stack : String(e)}`)
