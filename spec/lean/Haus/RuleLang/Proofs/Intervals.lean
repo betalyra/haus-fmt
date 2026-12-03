@@ -179,6 +179,7 @@ def ValOk : Val → Kind → Prop
   | .text s, k => k = .text ∧ s.length ≤ maxText
   | .bool _, k => k = .bool
   | .bytes n, k => k = .bytes ∧ n ≤ maxText
+  | .num _, k => ∃ t, k = .cmp t
   | .absent, _ => True
   | .other, _ => True
 
@@ -602,7 +603,7 @@ theorem ivOf_sound (env : Env) (fns : Fns) (hfns : AgreeFns env fns) :
           simp only [hl, Lit.val, Val.int.injEq] at he; subst he; exact Iv.hull_mem_right (Iv.point_mem _)
         | int z' =>
           simp only [hl, Val.int.injEq] at he; subst he; exact Iv.hull_mem_left (hag.mem x _ I hl hI)
-        | text _ | bool _ | bytes _ | other => simp [hl] at he
+        | text _ | bool _ | bytes _ | num _ | other => simp [hl] at he
     | @dfltStr _ x _ hx _ =>
       simp only [evalExpr] at he
       cases hl : vs.lookup x with
@@ -611,7 +612,7 @@ theorem ivOf_sound (env : Env) (fns : Fns) (hfns : AgreeFns env fns) :
         cases v with
         | absent => simp [hl, Lit.val] at he
         | int z' => have := hag.vals _ _ _ hl hx; simp [ValOk] at this
-        | text _ | bool _ | bytes _ | other => simp [hl] at he
+        | text _ | bool _ | bytes _ | num _ | other => simp [hl] at he
     | len ha _ =>
       obtain ⟨_, _, h2⟩ := bind_ok (show List.mapM _ _ >>= _ = _ from h)
       refine ⟨_, (Except.ok.inj h2).symm, ?_⟩

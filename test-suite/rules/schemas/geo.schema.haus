@@ -13,8 +13,8 @@
 // (extensions/geo/rules/wgs84.md) at the end of phase B of the rule language;
 // until then it is an input of the rules conformance suite
 // (test-suite/rules/README.md). The examples below are the vectors of
-// wgs84.vectors.haus: the batch format of spec/rules.md Appendix A tests
-// String arguments only, so these rules are tested through their examples.
+// wgs84.vectors.haus; the suite runs them, and more cases, as whole values
+// (the =TYPE lines of spec/rules.md Appendix A: cases/geo.batch).
 
 // A point: LatLng(38.7223, -9.1393) is Lisbon.
 type LatLng = closed < LatLng Float64 Float64 >

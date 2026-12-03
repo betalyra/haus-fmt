@@ -269,8 +269,11 @@ public struct SchemaType: Sendable {
         return values[0]
     }
 
-    func run(_ value: HausValue, limits: Limits, encoding: Bool, path: [PathStep]) throws(HausError) -> HausValue {
+    func run(
+        _ value: HausValue, limits: Limits, encoding: Bool, path: [PathStep], rules: Bool = true
+    ) throws(HausError) -> HausValue {
         var walker = SchemaWalker(limits: try limits.checked(), encoding: encoding, path: path)
+        walker.rules = rules
         return try walker.value(value, node) ?? value
     }
 }

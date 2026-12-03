@@ -92,12 +92,13 @@ function rulesBytes(file: string, s: Section): Buffer {
   return Buffer.from(hex, "hex")
 }
 
-/** `00003 1 no 6d…` with the message decoded, for people. */
+/** `00003 1 no 6d…` and `00003 1 at $[1] 6d…` with the message decoded, for people. */
 function show(line: string | undefined): string {
   if (line === undefined) return "(nothing)"
   const w = line.split(" ")
-  if (w.length === 4 && w[2] === "no" && /^([0-9a-f]{2})*$/.test(w[3])) {
-    return `${line}   "${Buffer.from(w[3], "hex").toString("utf8")}"`
+  const message = (w.length === 4 && w[2] === "no") || (w.length === 5 && w[2] === "at") ? w[w.length - 1] : undefined
+  if (message !== undefined && /^([0-9a-f]{2})*$/.test(message)) {
+    return `${line}   "${Buffer.from(message, "hex").toString("utf8")}"`
   }
   return line.length > 200 ? line.slice(0, 200) + "…" : line
 }

@@ -7,13 +7,16 @@
  * For each k in 0…N−1 (five digits): DIR/k.rules and DIR/k.cases in, then on
  * standard output `k load ok` or `k load err CODE`, and after `load ok` one
  * line per case: `k i ok` or `k i no HEX` (the message as hex of its UTF-8).
- * A case `@TYPE HEX` tests a tag without payload through TYPE's tag clause.
+ * A case `@TYPE HEX` tests a tag without payload through TYPE's tag clause;
+ * a case `=TYPE HEX` a whole value, haus text decoded with TYPE by the
+ * binding's decoder, every rule included: `k i ok`, `k i no HEX`,
+ * `k i at PATH HEX` (a part's rule) or `k i err CODE`.
  * An internal error is written to standard error and leaves no line for that
  * k, so the harness reports it as a crash.
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { checkOwn, checkTag, loadRules, type Rules } from "../../typescript/packages/haus/dist/rules/batch.js"
+import { checkOwn, checkTag, loadRules, wholeValues, type Rules, type Whole } from "../../typescript/packages/haus/dist/rules/batch.js"
 
 const [dir, count] = [process.argv[2], Number(process.argv[3])]
 if (dir === undefined || !Number.isInteger(count)) {
@@ -37,20 +40,26 @@ const argument = (h: string): { readonly s: string } | { readonly err: string } 
 
 /**
  * The verdict lines for one file's cases (blank lines skipped and not counted). `TYPE HEX` tests the value
- * `TYPE(s)`; `@TYPE HEX` the value without payload whose tag is `s`, through the type's tag clause only.
+ * `TYPE(s)`; `@TYPE HEX` the value without payload whose tag is `s`, through the type's tag clause only;
+ * `=TYPE HEX` the haus text `s` as a whole value of the type.
  */
-function cases(k: string, rules: Rules, text: string): string[] {
+function cases(k: string, rules: Rules, whole: (type: string, value: string) => Whole, text: string): string[] {
   return text.split("\n").filter((l) => l.trim() !== "").map((line, i) => {
     const [first = "", h = ""] = line.split(" ")
-    const tagOnly = first.startsWith("@")
-    const type = tagOnly ? first.slice(1) : first
+    const mark = first[0]
+    const type = mark === "@" || mark === "=" ? first.slice(1) : first
     const a = argument(h)
     if ("err" in a) return `${k} ${i} err ${a.err}`
     if (!rules.types.has(type)) return `${k} ${i} no ${hex("not a type of these rules")}`
-    const why = tagOnly ? checkTag(rules, type, a.s) : checkOwn(rules, type, { _tag: type, values: [a.s] })
+    if (mark === "=") return `${k} ${i} ${wholeLine(whole(type, a.s))}`
+    const why = mark === "@" ? checkTag(rules, type, a.s) : checkOwn(rules, type, { _tag: type, values: [a.s] })
     return why === undefined ? `${k} ${i} ok` : `${k} ${i} no ${hex(why)}`
   })
 }
+
+/** The verdict of an `=TYPE HEX` line, after `k i`. */
+const wholeLine = (w: Whole): string =>
+  w.k === "ok" ? "ok" : w.k === "no" ? `no ${hex(w.message)}` : w.k === "at" ? `at ${w.path} ${hex(w.message)}` : `err ${w.code}`
 
 // A reader that stops early closes the pipe: exit quietly.
 process.stdout.on("error", (e: NodeJS.ErrnoException) => (e.code === "EPIPE" ? process.exit(0) : process.exit(1)))
@@ -80,7 +89,7 @@ for (let n = 0; n < count; n++) {
   }
   try {
     const compiled = loadRules(text)
-    out.push(...(compiled.ok ? [`${k} load ok`, ...cases(k, compiled.rules, caseText)] : [`${k} load err ${compiled.error.code}`]))
+    out.push(...(compiled.ok ? [`${k} load ok`, ...cases(k, compiled.rules, wholeValues(text), caseText)] : [`${k} load err ${compiled.error.code}`]))
   } catch (e) {
     console.error(`${k}: ${e instanceof Error ? e.stack : String(e)}`)
   }

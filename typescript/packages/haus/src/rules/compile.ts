@@ -282,7 +282,7 @@ function* instanceT(def: NamedPattern, ctx: Ctx, defs: Defs): Task<Pat> {
   }
   const p = cap(marker, r.pat)
   markers.add(p)
-  const bound = def.ast.k === "cap" ? lengthBound(def.conds, def.ast.name) : undefined
+  const bound = def.ast.k === "cap" && !def.ast.group ? lengthBound(def.conds, def.ast.name) : undefined
   if (bound !== undefined) declaredMax.set(p, bound)
   return p
 }
@@ -461,9 +461,9 @@ function caseClause(args: readonly Arg[], c: Extract<Clause, { k: "case" }>, def
   const scope: Scope = new Map()
   const paths: (readonly number[])[] = []
   bind(c.binder, args, [], scope, paths)
-  // `s is {c: …}` with a condition `len(c) <= n` anywhere in the clause: a length bound for that `is`.
+  // `s is {c: …}`, not in parentheses, with a condition `len(c) <= n` anywhere in the clause: a length bound for that `is`.
   const bounds = new Map(c.conds.flatMap(({ e }) => {
-    if (e.k !== "is" || e.p.k !== "cap") return []
+    if (e.k !== "is" || e.p.k !== "cap" || e.p.group) return []
     const n = lengthBound(c.conds, e.p.name)
     return n === undefined ? [] : [[e.p.name, n] as const]
   }))

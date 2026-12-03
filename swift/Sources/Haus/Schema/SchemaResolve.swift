@@ -51,6 +51,8 @@ final class SchemaLoader {
         var scope: [String: DefRef] = [:]
         /// The types imported from std/time.
         var std: [String: String] = [:]
+        /// Its rules (spec/rules.md), checked and compiled; nil if it has none.
+        var rules: CompiledRules?
 
         init(text: [UInt8], file: SchemaFile, path: String?, id: String, isPackage: Bool, origin: Origin?) {
             self.text = text
@@ -153,6 +155,7 @@ final class SchemaLoader {
         let id = package?.manifest.id ?? path.map(appID) ?? ""
         try load(text, path: path, id: id, isPackage: package != nil, origin: nil)
         try evaluateAll()
+        try compileRules()
     }
 
     /// The id of a file outside packages (spec §13.3): its path from the
@@ -181,6 +184,14 @@ final class SchemaLoader {
             throw fail(
                 origin.unit, origin.pos, error.code, "\(origin.label) (\(at.line):\(at.column)): \(error.message)")
         }
+        return try load(parsed: parsed, text: text, path: path, id: id, isPackage: isPackage, origin: origin)
+    }
+
+    /// Loads a file already parsed: its imports, and its types in scope.
+    @discardableResult
+    func load(
+        parsed: SchemaFile, text: [UInt8], path: String?, id: String, isPackage: Bool, origin: Origin?
+    ) throws(HausError) -> Int {
         let u = units.count
         if let path { byPath[CodePointKey(string: path)] = u }
         let file = options.withoutAttributes ? parsed.withoutAttributes() : parsed

@@ -10,8 +10,9 @@
  *
  * A schema binding loads rules with its schemas instead (schema-file.ts).
  */
-import { HausSchemaFileError, type ErrorCode } from "../errors.js"
+import { formatPath, HausRuleRejectedError, HausSchemaFileError, HausSyntaxError, isValueDecodeError, type ErrorCode } from "../errors.js"
 import * as h from "../schema.js"
+import { compileSchemaFile, type CompiledSchemaFile } from "../schema-compile.js"
 import { parseSchemaSyntax, type SyntaxNode, type SyntaxType } from "../schema-file.js"
 import { compileRules, PlacedRuleError, type Arg, type CompileOptions, type Item, type Rules, type SingleCase, type TypeItem } from "./compile.js"
 
@@ -29,6 +30,22 @@ const APPLIED: Readonly<Record<string, (a: h.AnySchema) => h.AnySchema>> = { May
 const shapes = (types: readonly SyntaxType[]) => {
   const local = new Map(types.map((t) => [t.name, t] as const))
   const casesOf = (t: SyntaxType) => (t.body.t === "variant" ? t.body.cases : [])
+  type CaseNode = ReturnType<typeof casesOf>[number]
+  /**
+   * A variant's cases with its spreads copied in, in the written order (core §9): undefined when a spread doesn't
+   * name a variant of the file, or spreads itself (core §14's errors, which the batch format leaves out).
+   */
+  const spreadCases = (t: SyntaxType, seen: ReadonlySet<string> = new Set()): readonly CaseNode[] | undefined => {
+    if (t.body.t !== "variant") return undefined
+    const { cases, spreads } = t.body
+    const copied = spreads.map((sp) => {
+      const target = local.get(sp.name)
+      return target === undefined || seen.has(sp.name) ? undefined : spreadCases(target, new Set([...seen, t.name]))
+    })
+    if (copied.some((c) => c === undefined)) return undefined
+    const at = (i: number) => spreads.flatMap((sp, j) => (sp.at === i ? copied[j]! : []))
+    return [...cases.flatMap((c, i) => [...at(i), c]), ...at(cases.length)]
+  }
 
   const argOf = (n: SyntaxNode): Arg => {
     if (n.t !== "name") return { k: "other" }
@@ -36,9 +53,12 @@ const shapes = (types: readonly SyntaxType[]) => {
     const t = local.get(n.name)
     return t === undefined ? { k: "undefined", name: n.name } : { k: "named", name: n.name, single: () => single(t) }
   }
+  /** The one case of a type defined directly as a closed variant with one case, spreads counted (rules.md §4.2). */
   const single = (t: SyntaxType): SingleCase | undefined => {
-    if (!t.direct || t.body.t !== "variant" || !t.body.closed || t.body.spreads.length > 0 || t.body.cases.length !== 1) return undefined
-    const [only] = t.body.cases
+    if (!t.direct || t.body.t !== "variant" || !t.body.closed) return undefined
+    const cases = spreadCases(t)
+    if (cases === undefined || cases.length !== 1) return undefined
+    const [only] = cases
     return { tag: only!.tag, args: only!.args.map(argOf) }
   }
 
@@ -60,8 +80,10 @@ const shapes = (types: readonly SyntaxType[]) => {
   }
   const bodySchema = (t: SyntaxType): h.AnySchema => {
     if (t.body.t !== "variant") return nodeSchema(t.body)
-    const { closed } = t.body
-    const cases = casesOf(t)
+    // Spreads copied in; one that can't be resolved (core §14 is left out here) takes any other tag.
+    const spread = spreadCases(t)
+    const closed = t.body.closed && spread !== undefined
+    const cases = spread ?? casesOf(t)
     // `< >` takes any tag; `closed < >` has no value at all.
     if (cases.length === 0) return closed ? h.Variant(Object.fromEntries<h.AnySchema>([])) : h.AnyTag
     const schemas = Object.fromEntries(cases.map((c) => [c.tag, c.args.length === 0 ? h.Unit : h.Tuple(...c.args.map(nodeSchema))]))
@@ -122,4 +144,53 @@ export function checkRule(rules: Rules, type: string, value: string): string | u
   if (own === undefined) return `${type} has no rule`
   const why = own({ _tag: type, values: [value] })
   return why === undefined ? undefined : `${JSON.stringify(value)} is not a valid ${type}: ${why}`
+}
+
+/**
+ * What an `=TYPE HEX` line of the batch format gives (rules.md Appendix A, "Whole values"): the value decodes, every
+ * rule included; the type's own rule rejects it (at `$`); the rule of a part rejects it, at `path` (at `$` too, when
+ * the rule is that of a type the type names: `type A = LatLng`); or another error, by its code.
+ */
+export type Whole =
+  | { readonly k: "ok" }
+  | { readonly k: "no"; readonly message: string }
+  | { readonly k: "at"; readonly path: string; readonly message: string }
+  | { readonly k: "err"; readonly code: ErrorCode }
+
+/**
+ * Whole values of one rules file's types, decoded as a schema binding decodes them (rules.md Appendix A, "Whole
+ * values"): the file compiled by the schema file's compiler (once, when first used), the text read as one document
+ * and decoded with the type, default limits, no codecs, every rule checked inside out; the first error is the
+ * answer. Nothing is imported: a file whose types name an import's fails to compile, and every value then gives
+ * that error. Never reads a file itself.
+ */
+export function wholeValues(text: string): (type: string, value: string) => Whole {
+  const compile = (): { readonly file: CompiledSchemaFile } | { readonly code: ErrorCode } => {
+    try {
+      return { file: compileSchemaFile(text) }
+    } catch (e) {
+      if (e instanceof HausSchemaFileError) return { code: e.code }
+      throw e
+    }
+  }
+  let compiled: ReturnType<typeof compile> | undefined
+  return (type, value) => {
+    compiled ??= compile()
+    if ("code" in compiled) return { k: "err", code: compiled.code }
+    const { file } = compiled
+    // A generic type has no schema of its own: it is answered as a name no schema defines.
+    const schema = file.schemas[type]
+    if (schema === undefined) return { k: "err", code: "unknown-type" }
+    try {
+      h.parse(schema, value)
+      return { k: "ok" }
+    } catch (e) {
+      if (e instanceof HausRuleRejectedError) {
+        const own = e.path.length === 0 && e.type === file.file.definition(type)?.id
+        return own ? { k: "no", message: e.reason } : { k: "at", path: formatPath(e.path), message: e.reason }
+      }
+      if (e instanceof HausSyntaxError || isValueDecodeError(e)) return { k: "err", code: e.code }
+      throw e
+    }
+  }
 }

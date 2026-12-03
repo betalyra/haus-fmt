@@ -457,7 +457,7 @@ def from_schema_file(file: SchemaFile, *, rules: Rules | None = None, codecs: It
     """The decoders of a checked schema file, with the packages' `rules` to check (by type id) and `codecs`."""
     given = tuple(codecs)
     by_id = _codec_table(file, given)
-    builder = _decode.Builder(by_id, rules or _NO_RULES)
+    builder = _decode.Builder(by_id, rules or _NO_RULES, file.rules)
     types: dict[str, SchemaType] = {}
     for name in file.instances:
         if (inst := file.instance(name)) is not None:

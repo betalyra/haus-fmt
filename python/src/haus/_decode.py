@@ -38,6 +38,7 @@ from ._json import (
 )
 from ._number import INTEGER, UNLIMITED, int_text, normalize_number, number_limit_issue, to_int
 from ._parser import Limits, make_room
+from ._rulelang import CompiledRule
 from ._scan import TAG, quote_for_message
 from ._schema_file import (
     ArrayType,
@@ -1650,12 +1651,62 @@ class _Ruled(_Node):
         return j
 
 
+class _Checked(_Node):
+    """A type's rule in the rule language (rules.md §9) on its named type's node, checked on the value the shape
+    decoded (`plain` when codecs are set, as for `_Ruled`), after its parts and before the type's codec.
+
+    Rejected: `rule-rejected` at the type's place, with the type's id and the failure's message; `cannot-encode`
+    when encoding; inside a `Secret`, `invalid-secret` (§9.5)."""
+
+    __slots__ = ("id", "inner", "plain", "rule")
+
+    def __init__(self, inner: _Node, id: str, rule: CompiledRule, plain: _Node | None) -> None:
+        super().__init__(inner.expected)
+        self.inner = inner
+        self.id = id
+        self.rule = rule
+        self.plain = plain
+
+    def checked(self, x: object, at: _At) -> None:
+        if (message := self.rule.check(x)) is None:
+            return
+        if at.ctx.decoding:
+            at.fail(message, code="rule-rejected", type_id=self.id)
+        at.fail(f"{self.id} rejects it: {message}", code="cannot-encode")
+
+    def decode(self, v: Value, at: _At) -> object:
+        if self.plain is None:
+            x = self.inner.decode(v, at)
+            self.checked(x, at)
+            return x
+        self.checked(self.plain.decode(v, at), at)
+        return self.inner.decode(v, at)
+
+    def read_json(self, j: Json, at: _At) -> object:
+        if self.plain is None:
+            x = self.inner.read_json(j, at)
+            self.checked(x, at)
+            return x
+        self.checked(self.plain.read_json(j, at), at)
+        return self.inner.read_json(j, at)
+
+    def encode(self, x: object, at: _At) -> Value:
+        v = self.inner.encode(x, at)
+        self.checked((self.plain or self.inner).decode(v, at), at)
+        return v
+
+    def write_json(self, x: object, at: _At) -> Json:
+        j = self.inner.write_json(x, at)
+        self.checked((self.plain or self.inner).read_json(j, at), at)
+        return j
+
+
 def _null_step(node: _Node) -> _Node | None:
     """The node whose JSON `node` writes in place, if any: through a `Maybe` (its `Some`), `Secret`, codec or name."""
     match node:
         case _Maybe() | _Secret():
             return node.item
-        case _Coded() | _Ruled():
+        case _Coded() | _Ruled() | _Checked():
             return node.inner
         case _BackRef():
             return node.resolved()
@@ -1720,9 +1771,16 @@ _BUILTINS: Final[Mapping[str, _Node]] = {
 class Builder:
     """Builds the nodes of resolved types, once per instance; recursion becomes back references."""
 
-    def __init__(self, codecs: Mapping[str, Codec[Any]], rules: Rules | None = None) -> None:
+    def __init__(
+        self,
+        codecs: Mapping[str, Codec[Any]],
+        rules: Rules | None = None,
+        checked: Mapping[str, CompiledRule] | None = None,
+    ) -> None:
         self.codecs = codecs
         self.rules: Rules = rules or {}
+        self.checked: Mapping[str, CompiledRule] = checked or {}
+        """The rules in the rule language (rules.md), by type id."""
         self._plain: Builder | None = None
         self.built: dict[_Instance, _Node] = {}
         self.building: set[_Instance] = set()
@@ -1746,7 +1804,7 @@ class Builder:
         if not self.codecs:
             return self
         if self._plain is None:
-            self._plain = Builder({}, self.rules)
+            self._plain = Builder({}, self.rules, self.checked)
         return self._plain
 
     def ruled(self, node: _Node, inst: _Instance) -> _Node:
@@ -1756,6 +1814,14 @@ class Builder:
             return node
         plain = None if not self.codecs else self.plain().ref(inst)
         return _Ruled(node, id, rule[0], rule[1], plain)
+
+    def ruled_by_language(self, node: _Node, inst: _Instance) -> _Node:
+        """`node` with its type's rule in the rule language, if it has one: before the type's codec (rules.md §9.1)."""
+        id = inst.definition.id
+        if (rule := self.checked.get(id)) is None:
+            return node
+        plain = None if not self.codecs else self.plain().ref(inst)
+        return _Checked(node, id, rule, plain)
 
     def ref(self, inst: _Instance) -> _Node:
         if (done := self.built.get(inst)) is not None:
@@ -1767,7 +1833,7 @@ class Builder:
         self.building.add(inst)
         node = self.build(inst.body)
         if not inst.args:
-            node = self.coded(self.ruled(node, inst), inst.definition.id)
+            node = self.coded(self.ruled_by_language(self.ruled(node, inst), inst), inst.definition.id)
         self.building.discard(inst)
         self.built[inst] = node
         for back in self.back.pop(inst, []):

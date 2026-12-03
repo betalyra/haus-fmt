@@ -94,6 +94,10 @@ struct TypeDef {
     /// The `//` lines directly above.
     var doc = ""
     var attrs: [Attribute]
+    /// Its rule (spec/rules.md §4), if it has one.
+    var rule: RuleText? = nil
+    /// Whether its type is written in parentheses: `type T = (closed < … >)`.
+    var parenthesized = false
 }
 
 struct NameAt {
@@ -111,6 +115,9 @@ struct SchemaFile {
     var imports: [ImportDecl] = []
     var types: [TypeDef] = []
     var warnings: [SchemaFailure] = []
+    /// The rule language of the file (spec/rules.md): character sets, named
+    /// patterns, functions, and the order of every definition.
+    var rules = RuleFile()
 
     /// The file without attributes, as if none were written: decoding is the same (spec §15).
     func withoutAttributes() -> SchemaFile {
@@ -145,6 +152,12 @@ let maxTypeNesting = 128
 /// The keywords, which are no type parameters.
 let schemaKeywords: Set<String> = ["type", "import", "closed"]
 
+/// Whether `w` is a keyword, or a word or built-in character set of the rule
+/// language, none of which is a type parameter (spec/rules.md §3.1).
+func isReservedWord(_ w: String) -> Bool {
+    schemaKeywords.contains(w) || ruleWords.contains(w) || builtinCharSets.contains(w)
+}
+
 /// Parses a schema file and checks what the grammar allows but the spec
 /// doesn't (§14). Spreads, names and arities need the other files and are
 /// checked when the schema is resolved.
@@ -155,6 +168,7 @@ func parseSchemaFile(_ text: [UInt8]) throws(SchemaFailure) -> SchemaFile {
     var p = SchemaParser(text)
     if text.starts(with: byteOrderMark) { p.pos = byteOrderMark.count }
     var file = try p.file()
+    try checkRuleNames(file)
     file.warnings = try checkSchemaFile(file) + deprecatedUses(file)
     file.types = file.types.map { d in
         var d = d
@@ -313,10 +327,12 @@ struct SchemaParser {
         guard try symbol(sym) else { throw expected("'\(sym)'") }
     }
 
-    /// Whether a lowercase word that can be a type parameter is here.
+    /// Whether a lowercase word that can be a type parameter is here: not a
+    /// keyword, nor a word or built-in character set of the rule language
+    /// (spec/rules.md §3.1).
     func atParam() -> Bool {
         guard let c = byte(pos), isLower(c) || c == ASCII.underscore else { return false }
-        return !schemaKeywords.contains(peekWord())
+        return !isReservedWord(peekWord())
     }
 
     // ── structure ───────────────────────────────────────────────
@@ -325,10 +341,21 @@ struct SchemaParser {
         var f = SchemaFile()
         try ws()
         while pos < s.count {
-            if peekWord() == "import" {
+            switch peekWord() {
+            case "import":
                 f.imports.append(try importDecl())
-            } else {
-                f.types.append(try typeDef())
+            case "fn":
+                f.rules.items.append(.fn(f.rules.fns.count))
+                f.rules.fns.append(try fnDef(&f.rules))
+            case "pattern":
+                f.rules.items.append(.pattern(f.rules.patternDefs.count))
+                f.rules.patternDefs.append(try patternDef(&f.rules))
+            case "chars":
+                f.rules.items.append(.chars(f.rules.chars.count))
+                f.rules.chars.append(try charsDef())
+            default:
+                f.rules.items.append(.type(f.types.count))
+                f.types.append(try typeDef(&f.rules))
             }
         }
         return f
@@ -388,7 +415,7 @@ struct SchemaParser {
         return ImportDecl(module: module, names: names, pos: at)
     }
 
-    mutating func typeDef() throws(SchemaFailure) -> TypeDef {
+    mutating func typeDef(_ rules: inout RuleFile) throws(SchemaFailure) -> TypeDef {
         let attrs = try attributes()
         guard try keyword("type") else {
             throw expected(attrs.isEmpty ? "'type' or 'import'" : "'type' after the attributes")
@@ -399,7 +426,14 @@ struct SchemaParser {
             params.append(try word { _ in true }!)
         }
         try need("=")
-        return TypeDef(name: name.name, params: params, type: try type(), pos: name.pos, attrs: attrs)
+        let parenthesized = byte(pos) == ASCII.openParen
+        var def = TypeDef(name: name.name, params: params, type: try type(), pos: name.pos, attrs: attrs)
+        def.parenthesized = parenthesized
+        if peekWord() == "by" {
+            def.rule = try rule(&rules)
+            rules.hasRules = true
+        }
+        return def
     }
 
     /// The attributes before a type, field or tag.
@@ -554,7 +588,7 @@ struct SchemaParser {
                 default: throw expected("'{' or '<' after closed")
                 }
             }
-            if schemaKeywords.contains(w) { return nil }
+            if isReservedWord(w) { return nil }
             pos += w.utf8.count
             try ws()
             return .leaf(TypeExpr(.param(w), pos: at))

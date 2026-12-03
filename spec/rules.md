@@ -169,7 +169,9 @@ A number may not be followed by a digit, a `_`, or a `.` that doesn't start
 
 **Strings** are basic strings of the core grammar (`"…"`, with the escapes
 of core §4), never block strings. Their value is the code points after the
-escapes.
+escapes. A string ends at its first unescaped quote, so `"""a"` in a pattern
+is `""` followed by `"a"` (blanks may be empty), never a block string
+(examples are haus values, §4.4, where the core reads them).
 
 ### 3.3 Grammar
 
@@ -373,7 +375,9 @@ where they are defined (§8).
 A **capture** `{name: p}` names the text `p` matched. It may stand inside an
 option or an alternative, never inside a repetition (`p*`, `p*n`, `p*n..m`,
 `p*n..`, also `p*1` and `p*0..1`: write `p` and `p?`), else `rule-invalid`.
-Nor may a named pattern that has captures or conditions. A name is bound
+Nor may a named pattern that has captures or conditions, also through
+other named patterns (`pattern q = p`, with `p` having conditions: `q*` is
+`rule-invalid`). A name is bound
 once in a clause: a capture named like a binder name or an earlier capture
 of the clause, or bound twice in a pattern (`{x: "a"} | {x: "b"}`), is
 `rule-invalid`. A capture is visible to the conditions after its `is`.
@@ -384,13 +388,18 @@ visible where it is written, never inferred from what its pattern accepts.
 For an integer capture:
 
 - its pattern reads digits only (`0`–`9`) and doesn't accept the empty text,
-  else `rule-invalid` (`{d: alpha in 0..9}`, `{d: digit? in 0..9}`);
+  else `rule-invalid` (`{d: alpha in 0..9}`, `{d: digit? in 0..9}`). Digits
+  only is judged as written: every literal, range and character set in it,
+  through named patterns, holds only digits (`""` does), so
+  `{d: alpha*0 "1" in 0..9}` is `rule-invalid`;
 - its pattern's longest text is at most 18 characters, else `rule-too-large`
   (`{d: digit*19 in 0..9}`, and `{d: digit*1.. in 0..9}`, which has no
   longest text);
 - `a` and `b` are constant integer expressions: literals, operators, `if`,
-  and calls whose arguments are constant (`1..9007199254740991 div 86400`),
-  evaluated when the schema is loaded. An end with a name in it, or of
+  `len` of a string literal, and calls whose arguments are constant
+  (`1..9007199254740991 div 86400`, `0..len("ab")`), evaluated when the
+  schema is loaded, after the size step: their nodes count as conditions
+  (§7.4), so no constant takes more than the condition limit to evaluate. An end with a name in it, or of
   another kind, is `rule-invalid`, and so is an empty range (`a` above `b`),
   or an end outside 64 bits (§6.5);
 - its value is the number its digits spell in decimal, leading zeros
@@ -512,7 +521,8 @@ The elements of `in { … }` and the default after `??` are the grammar's
 (`{(3)}`, `{- 5}`, `?? - 1`) is `schema-syntax`, not a kind error. The other
 literals of the table (the ends of `in x..y` for compared-only numbers, the
 literal of `*`, the `k` of `div` and `mod`) are judged by kind: `a * (3)` is
-`rule-invalid`.
+`rule-invalid`, and so is `2 * 3 * len(s)`, as `*` groups to the left and
+`2 * 3` is no literal.
 
 `a in x..y` holds when `x <= a` and `a <= y`: both ends are included, here
 as in counts and capture ranges. `div` rounds down, and `mod` gives
@@ -540,9 +550,14 @@ literal they are `rule-invalid`.
 may have no parameters (`fn f() = 3`). Its parameters are distinct names
 (else `rule-invalid`). Its body may use its parameters, `len`, and functions
 defined before it, each called with as many arguments as it has parameters,
-and `*`, `div` and `mod` with their literals (§6.2); not `has` or `??`, which
+and `*`, `div` and `mod` with their literals (§6.2), which are written in the
+body: a parameter is never a literal (`fn f(x, k) = x * k` is `rule-invalid`);
+not `has` or `??`, which
 apply to captures only. So no function can call itself, directly or not.
 Anything else in a body is `rule-invalid` where the function is defined.
+Kinds are not judged there (a body's parameters have none, below): a kind
+error in a body, such as `fn f(x) = x and 1`, is `rule-invalid` at each call,
+and a function nobody calls is reported only as uncalled.
 
 A function's parameters have no declared kinds: each call is checked as if
 the body were written there with each parameter replaced by its argument
@@ -569,9 +584,9 @@ is `rule-invalid`. So no binding can overflow, wrap or round. The intervals:
 | Expression | Interval |
 |---|---|
 | a number literal `n` | `n..n`; `n` itself must fit, before a minus: `-9223372036854775808` can't be written (write `-9223372036854775807 - 1`) |
-| a binder name of `Int8` … `UInt32` | the type's range |
+| a binder name of `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16` or `UInt32` | the type's range |
 | an integer capture | its range `a..b` |
-| `x ?? d` on an integer capture | the hull of its range and `d`, which must fit |
+| `x ?? d` on an integer capture | the hull of its range and `d`; `d` is a literal, so its `n` must fit before the minus, as above |
 | `len(x)` | `0..16777216` (the string limit of core §7), whatever `x` |
 | `-a` | `−hi..−lo` |
 | `a + b`, `a - b` | `lo₁ + lo₂..hi₁ + hi₂`, `lo₁ − hi₂..hi₁ − lo₂` |
@@ -587,6 +602,9 @@ one beyond 64 bits matches no value of kind integer. A capture's
 interval is its declared range: that is sound because the range is checked
 before any condition reads the capture (§9.2). With `len(s) * 549755813887 > 0`
 a rule loads; with `len(s) * 549755813888 > 0` it is `rule-invalid`.
+An `Int64` binder name spans all 64 bits, so `g + 1`, `g - 1` and `-g` are
+`rule-invalid`; it can be compared, and `g div k`, `g mod k` and `g * 1`
+load.
 
 ### 6.6 Compared-only numbers
 
@@ -596,8 +614,10 @@ and `19.9` as `Decimal`s are equal); one compares with a number literal,
 possibly negated, on either side; the ends of `in a..b` and the elements of
 `in {…}` on them are such literals, not expressions. A literal compared with
 a `Float64` is at most 2⁵³ in magnitude, and with a `Float32` at most 2²⁴,
-so that the float type holds it exactly; else `rule-invalid`. A literal in a
-comparison or a range is also subject to the 64-bit check of §6.5.
+so that the float type holds it exactly, set elements included
+(`lat in {9007199254740993}` is invalid); else `rule-invalid`, in the step
+of kinds (§8.2). A literal in a comparison or a range is also subject to the
+64-bit check of §6.5; set elements are not (§6.5).
 
 A float compares as its value: `-0` equals `0`, and `Infinity` and
 `NegInfinity` compare as the infinities. A **NaN** fails every condition in
@@ -611,6 +631,10 @@ doesn't let `NaN` through.
 
 Every limit is fixed, computed on the rule when the schema is loaded,
 without expanding anything, and gives `rule-too-large` when it is exceeded.
+The counts can grow far beyond any limit before they are compared (a
+parameter used twice in each of a chain of functions, counts of 255 nested):
+a binding counts with saturating arithmetic, or stops counting once a limit is
+passed.
 
 | Limit | Value | Loads | Doesn't |
 |---|---|---|---|
@@ -637,7 +661,7 @@ inlined:
 | `p?`, `p*`, a capture `{x: p}` (also with a range) | 1 plus `p` |
 | `( p )` | `p` |
 | a reference to a named pattern | its body; the reference itself counts nothing |
-| `p*n..m` | 1 + m × `p` + (m − n): one sequence of `m` copies, the last `m − n` in options |
+| `p*n..m` | 1 + m × `p` + (m − n): one sequence of `m` copies, the last `m − n` in options, one node each, as counted here whatever the nesting of §5.5 |
 | `p*n` | as `p*n..n`: 1 + n × `p` (`p*0` counts 1) |
 | `p*n..` | 1 + n × `p` + 1 + `p`: one sequence of `n` copies, and a star of one more |
 
@@ -671,9 +695,12 @@ The nodes of an expression are counted after inlining functions:
 | `a in { l₁, …, lₖ }` | 1 plus `a` plus k |
 | `f(a₁, …, aₙ)` | `f`'s body with each parameter replaced by its argument; the call itself counts nothing |
 
-For a call: a parameter that occurs `u` times in the body (after inlining
-the body's own calls) counts its argument `u` times, and a parameter the
-body doesn't use counts its argument once, as written. So with
+For a call: the body is counted with each occurrence of a parameter replaced
+by its argument, and the body's own calls are counted the same way, so an
+argument counts once for each place it ends up in; an argument whose
+parameter the function doesn't use counts once, as written, at that call
+(also inside a body: with `fn f(x) = 1` and `fn g(a) = f(a) + f(a)`, `g(X)`
+counts 3 + 2 × `X`). So with
 `fn f(a) = 1 > 0` (3 nodes), `f(x)` with an argument of 4093 nodes counts
 4096 and loads, with one of 4094 it doesn't; with
 `fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` and `fn f_1(x) = x`, `f11(len(s)) == 1`
@@ -681,14 +708,19 @@ counts 1023 + 1024 × 2 + 2 = 3073 and loads, and `f12(len(s)) == 1` doesn't.
 
 The nodes of one **clause** are the nodes of its expression conditions, and,
 for each `s is p`, the nodes of the conditions of the named patterns `p`
-uses, each use counted, nested uses included; `s is p` counts nothing itself,
-and capture ranges count nothing. A tag clause's nodes are those of the named
-patterns its pattern uses, counted the same way. `len(s) + -1 + … + -1 > 0` with `t` terms
+uses, each use counted, nested uses included, and the nodes of both ends of
+every capture range in `p` and in those named patterns, counted the same way;
+`s is p` counts nothing itself. A tag clause's nodes are those of the named
+patterns and capture ranges its pattern uses, counted the same way. So
+`s is {d: digit in 0..f(0)}`, with `fn f1(x) = x` and
+`fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` (`f_i(0)` has 2^i − 1 nodes), loads
+with `f12` (1 + 4095 = 4096 nodes) and is `rule-too-large` with `f13`, before
+anything is evaluated. `len(s) + -1 + … + -1 > 0` with `t` terms
 has 2 + 2t + 2 nodes: 2046 terms load, 2047 don't; with terms `-len(s)`
 (a unary minus, 3 nodes each, and its `+`) it has 2 + 4t + 2: 1023 terms
 load, 1024 don't. The nodes of a **named pattern** are those of its own
-conditions and of the named patterns its body uses, and are limited where it
-is defined too.
+conditions, its capture ranges' ends, and the named patterns its body uses,
+and are limited where it is defined too.
 
 ### 7.5 Nesting
 
@@ -719,8 +751,9 @@ A call counts **one** level together with its arguments, and each argument
 counts at its parameter's place in the inlined body, not where it is
 written: 1 + max(D, max over j of (dⱼ + depth of aⱼ)), where D is the depth
 of `f`'s body with its parameters counted as names, and dⱼ the deepest level
-at which parameter j stands in it. An argument whose parameter the body
-doesn't use counts at the call, as written (dⱼ = 0). With `fn f1(x) = x` and
+at which parameter j stands in it, or is passed to a parameter its callee
+doesn't use (at that call's level). An argument whose parameter the body
+doesn't use at all counts at the call, as written (dⱼ = 0). With `fn f1(x) = x` and
 `fn f_i(x) = f_(i−1)(x)`:
 
 - `f128(1)` has 128 levels and loads; `f129(1)`, `f128(len(s))` and
@@ -833,7 +866,8 @@ For a **type with a rule**:
    use; the kinds of §6; captures that may be absent (§6.3).
 3. Size (`rule-too-large`): the limits of §7 for each `is` and tag clause,
    and for each clause's conditions; at most 64 examples of each kind.
-4. Intervals (`rule-invalid`, §6.5).
+4. Intervals (`rule-invalid`, §6.5): capture ranges are evaluated and not
+   empty, and every expression fits 64 bits.
 5. Patterns (`rule-invalid`): ambiguity (§5.5); a tag clause's pattern
    accepts only tags (§4.3).
 6. Examples (`rule-invalid`): each is a value of the type's shape (§4.4).
@@ -919,7 +953,7 @@ number literal, as a whole condition of the clause (not inside `and`, not
 `n >= len(c)`, not in parentheses, with or without `otherwise`), where `c`
 is a capture that spans the whole text: the pattern of the `is` is exactly
 `{c: …}`, or a named pattern's body is exactly `{c: …}` and the condition is
-one of its own. Such a bound applies whatever the capture contains, stars
+one of its own, not in parentheses (`s is ({c: digit*})` has no bound). Such a bound applies whatever the capture contains, stars
 included, also when it is written after the `is`; when several apply, the
 smallest. A named pattern's bound is the smaller of its body's and its own
 `len` bound; the `is`'s N is the smaller of its pattern's and the clause's
@@ -1045,7 +1079,8 @@ digits (`00000`) in file names and in the output:
   example, checked as §8 says (not run).
 - `DIR/k.cases`: one line per test, `TYPE HEX`: a type of the file, a space,
   and the string argument as lowercase hex of its UTF-8 bytes (empty for the
-  empty string; a trailing space is allowed). A line is split at its spaces;
+  empty string; a trailing space is allowed). A line is split at each space,
+so two spaces in a row leave an empty field between them;
   the first field is `TYPE`, the second `HEX` (empty when missing), and
   further fields are ignored. Lines of only whitespace are skipped, and not
   counted.
@@ -1068,7 +1103,7 @@ patterns' conditions, without length first); a type without a tag clause
 accepts it. So types like `type C = < > where tag is …` are covered too. On these two kinds of line the runner checks the rule only, not the
 value's shape: a type without a rule, or without a clause for that case,
 accepts every line. A `TYPE` (or the type of an `@TYPE` line) that isn't a type of the file gives
-`k i no` with the hex of `not a type of these rules`, after the hex is checked; bad hex (an odd number of
+`k i no` with the hex of `not a type of these rules`, after the hex and its UTF-8 are checked; bad hex (an odd number of
 digits, or a character other than `0`–`9` and `a`–`f`) gives `k i err bad-hex`,
 and bytes that aren't UTF-8 `k i err invalid-utf8`.
 
@@ -1085,15 +1120,23 @@ stops at its first error, or none:
 - `k i no HEX`: `TYPE`'s own rule rejects it (at `$`), with its message;
 - `k i at PATH HEX`: the rule of a part rejects it, at `PATH` (core §15,
   `$[1]`, `$.from`), with that rule's message: `BBox(LatLng(0, 0), LatLng(91,
-  1))` gives `at $[1]` and the message of `LatLng`'s rule;
+  1))` gives `at $[1]` and the message of `LatLng`'s rule. The rule of
+  another type that rejects at `$` gives `at $` (`type Alias = Pos` and
+  `=Alias` with a value `Pos`'s rule rejects); a part's rule inside a
+  `Secret` gives `err invalid-secret` (§9.5);
 - `k i err CODE`: any other error, with its code: the text is not one haus
   value (`unterminated-string`, …) or doesn't fit the shape
   (`type-mismatch`, `missing-field`, …). Only the code is compared; core
   §17 leaves these messages open.
 
 An unknown `TYPE`, bad hex and bytes that aren't UTF-8 are answered as on the
-other lines. These lines are defined for types whose shapes name no imported
-type, as the runner resolves no import; the suite has no other. They also run
+other lines. Decoding needs the file's types resolved: a file that loads but
+breaks core §14 (`unknown-type`, `duplicate-type`, …) gives `k i err CODE`
+with that error's code on every `=` line. These lines are defined for types
+whose shapes name no imported type, as the runner resolves no import, and for
+values with at most one error: which of two errors a decoder reports first is
+open (core §17; fields in text or schema order, missing fields first or
+last). The suite has no other. They also run
 examples as tests: an `ok` example is an `=` line that must give `ok`, a
 `bad` example one that must give `no` (§10).
 
@@ -1104,7 +1147,15 @@ read its input; then it prints what it read so far and exits 1. A crash is
 reported by the harness, not by the format.
 
 **What a runner leaves out.** A runner applies this chapter, not the rest of
-core §14: it reads `import` lines for their syntax only and resolves nothing; a type defined twice is `rule-invalid` there (in a schema binding,
-`duplicate-type`), and `closed < >` with a rule is `rule-invalid` (the clause
-names no case; in a schema binding also `closed-empty-variant`). A runner MAY
-report the errors of comments, whitespace and strings as `schema-syntax`.
+core §14: it reads `import` lines for their syntax only and resolves nothing,
+and reports no error of core §14 when loading (`closed < >` without a rule
+loads). It still resolves the file's types as the core does (spreads, aliases,
+record cases) where a step needs them, such as examples against the shape and
+`=` lines. A type with a rule whose shape names a type the file doesn't
+define (a typo, or an imported type) is `rule-invalid`, in its first step
+(place); a type without a rule may, and the file loads (its `=` lines give
+`err unknown-type`, as above). A type defined twice is `rule-invalid` there, in the first step of
+the second definition (in a schema binding, `duplicate-type`), and
+`closed < >` with a rule is `rule-invalid` (the clause names no case; in a
+schema binding also `closed-empty-variant`). A runner reports the errors of
+comments, whitespace and strings, also inside examples, as `schema-syntax`.
