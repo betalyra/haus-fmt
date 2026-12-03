@@ -538,6 +538,50 @@ fn arity_is_checked_in_step_3() {
 }
 
 #[test]
+fn a_set_has_at_least_one_literal() {
+    // Cross-fuzz 3: `"{" literal ( "," literal )* "}"`.
+    fails(&clause("18 * 1 in {} otherwise \"m5\""), Code::Syntax, "");
+    fails(&clause("len(s) in { 1, }"), Code::Syntax, "");
+    loads(&clause("len(s) in { 1 }"));
+}
+
+#[test]
+fn examples_take_trailing_commas_where_haus_does() {
+    // Cross-fuzz 3: `payload ::= "(" value ( "," value )* [ "," ] ")"`, and arrays and records alike.
+    let ex =
+        |ok: &str| format!("type T0 = closed < T0 String > by \"t\" where T0(s): s is \"a\" ok {ok} bad T0(\"b\")");
+    loads(&ex("T0(\"63\",)"));
+    loads(&ex("T0(\"63\" , )"));
+    // Valid haus of another shape: they parse, and are rule-invalid.
+    for other in [
+        "T0(\"a\", \"b\",)",
+        "[1, 2,]",
+        "[]",
+        "{ a: 1, }",
+        "{}",
+        "T0(U(1,),)",
+        "T0([1,],)",
+        "T0({ a: [1,], },)",
+        "T0 { a: 1, }",
+    ] {
+        fails(&ex(other), Code::Invalid, "not a value");
+    }
+    for bad in ["T0(,)", "T0(\"a\",,)", "[,]", "[1,,]", "{ , }", "{ a: 1,, }", "T0()"] {
+        fails(&ex(bad), Code::Syntax, "");
+    }
+    // Attribute arguments, too.
+    loads("type R = { @deprecated(\"use b\",) a: String }");
+}
+
+#[test]
+fn reserved_words_are_no_names_in_expressions() {
+    for e in ["len == 1", "has", "digit == 3", "s == alnum", "not tag", "len(s) == by"] {
+        fails(&clause(e), Code::Syntax, "reserved");
+    }
+    loads(&clause("s is {x: \"a\"}?, has(x), len(s) == 1"));
+}
+
+#[test]
 fn all_patterns_unambiguous_even_unused() {
     fails("pattern p = digit* digit*", Code::Invalid, "ambiguous");
 }

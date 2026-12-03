@@ -472,10 +472,7 @@ impl Parser {
             }
             if self.is_sym("(") && !self.spaced() {
                 self.bump();
-                let values = self.list(")", Self::value)?;
-                if values.is_empty() {
-                    return self.fail("a value");
-                }
+                self.values(")")?;
             }
         }
         Ok(())
@@ -543,6 +540,20 @@ impl Parser {
         Ok(Cond { test, otherwise, line })
     }
 
+    /// `value ( "," value )* [ "," ] close`: a payload or an attribute's arguments
+    /// (spec/grammar.ebnf). `Tag()` has no value, so it fails here.
+    fn values(&mut self, close: &str) -> Result<Vec<Value>, Error> {
+        let mut out = vec![self.value()?];
+        while self.eat_sym(",") {
+            if self.eat_sym(close) {
+                return Ok(out);
+            }
+            out.push(self.value()?);
+        }
+        self.sym(close)?;
+        Ok(out)
+    }
+
     /// A haus value (spec/grammar.ebnf, `value`): an example of the type.
     fn value(&mut self) -> Result<Value, Error> {
         match self.peek().clone() {
@@ -552,11 +563,7 @@ impl Parser {
                 let same_line = self.line() == line;
                 if same_line && self.is_sym("(") {
                     self.bump();
-                    let args = self.list(")", Self::value)?;
-                    if args.is_empty() {
-                        return self.fail("a value (`Tag()` is written `Tag`)");
-                    }
-                    Ok(Value::Tag(tag, args))
+                    Ok(Value::Tag(tag, self.values(")")?))
                 } else if same_line && self.is_sym("{") {
                     Ok(Value::Tag(tag, vec![self.value()?]))
                 } else {
@@ -777,6 +784,9 @@ impl Parser {
                 self.bump();
                 if self.eat_sym("{") {
                     let lits = self.list("}", Self::lit)?;
+                    if lits.is_empty() {
+                        return self.fail("a literal (a set has at least one)");
+                    }
                     return Ok(Expr::InSet(Box::new(a), lits));
                 }
                 let lo = self.sum()?;
