@@ -20,8 +20,11 @@ a named pattern's condition without its own, or a fixed text.
 namespace Haus.RuleLang
 open Haus
 
-/-- The message of a condition without `otherwise` (the draft says only "a fixed text"). -/
-def fixedMessage : String := "not accepted by the rule"
+/-! The fixed texts of a condition without `otherwise` (draft, "Conditions"). -/
+
+def noMatch : String := "does not match"
+def outOfRange : String := "a capture is out of its range"
+def doesNotHold : String := "a condition does not hold"
 
 /-- Whether the capture or marker `k` took part in the match. -/
 def tookPart (caps : Caps) (k : Nat) : Bool := (caps.getD (2 * k) none).isSome
@@ -34,39 +37,41 @@ def capVal (w : List Char) (caps : Caps) (c : CapInfo) : Val :=
     if c.int then .int (digitsValue 10 s) else .text (String.ofList s)
   | _, _ => .absent
 
-/-- The checks after the match, in post-order: the first that fails gives its message. -/
-def postChecks (R : Rules) (w : List Char) (caps : Caps) (msg : String) : List PostCheck → Option String
+/--
+The checks after the match, in post-order: the first that fails gives its
+message, else the `is` condition's (`msg`), else a fixed text.
+-/
+def postChecks (R : Rules) (w : List Char) (caps : Caps) (msg : Option String) : List PostCheck → Option String
   | [] => none
   | .range k lo hi :: rest =>
     if tookPart caps k then
       match capVal w caps ⟨"", k, true⟩ with
-      | .int v => if lo ≤ v && v ≤ hi then postChecks R w caps msg rest else some msg
-      | _ => some msg
+      | .int v => if lo ≤ v && v ≤ hi then postChecks R w caps msg rest else some (msg.getD outOfRange)
+      | _ => some (msg.getD outOfRange)
     else postChecks R w caps msg rest
   | .conds k scope cs :: rest =>
     if tookPart caps k then
       let env := scope.map fun c => (c.name, capVal w caps c)
       match cs.find? fun (e, _) => !(evalExpr R.fns R.fuel env e).isTrue with
-      | some (_, m) => some (m.getD msg)
+      | some (_, m) => some (m.getD (msg.getD doesNotHold))
       | none => postChecks R w caps msg rest
     else postChecks R w caps msg rest
 
 /-- `s is p`: the captures it adds to the names, or the message it rejects with. -/
 def runIs (R : Rules) (env : List (String × Val)) (c : IsC) : Except String (List (String × Val)) :=
-  let msg := c.msg.getD fixedMessage
   match env.lookup c.arg with
   | some (.text s) =>
     let w := s.toList
     match c.bound with
-    | some n => if w.length > n then .error s!"longer than {n} characters" else matchIt msg w
-    | none => matchIt msg w
-  | _ => .error msg
+    | some n => if w.length > n then .error s!"longer than {n} characters" else matchIt w
+    | none => matchIt w
+  | _ => .error (c.msg.getD noMatch)
 where
-  matchIt (msg : String) (w : List Char) : Except String (List (String × Val)) :=
+  matchIt (w : List Char) : Except String (List (String × Val)) :=
     match c.auto.run c.tags w with
-    | none => .error msg
+    | none => .error (c.msg.getD noMatch)
     | some caps =>
-      match postChecks R w caps msg c.checks with
+      match postChecks R w caps c.msg c.checks with
       | some m => .error m
       | none => .ok (env ++ c.caps.map fun ci => (ci.name, capVal w caps ci))
 
@@ -74,7 +79,7 @@ where
 def runConds (R : Rules) : List (String × Val) → List CCond → Option String
   | _, [] => none
   | env, .expr e m :: rest =>
-    if (evalExpr R.fns R.fuel env e).isTrue then runConds R env rest else some (m.getD fixedMessage)
+    if (evalExpr R.fns R.fuel env e).isTrue then runConds R env rest else some (m.getD doesNotHold)
   | env, .is c :: rest =>
     match runIs R env c with
     | .ok env' => runConds R env' rest
@@ -97,7 +102,7 @@ def checkCase (R : Rules) (type : String) (args : List Val) : Option String :=
   | some t =>
     match t.tagRule with
     | some (A, m) =>
-      if !args.isEmpty || (A.run 0 type.toList).isNone then some (m.getD fixedMessage) else clauses t
+      if !args.isEmpty || (A.run 0 type.toList).isNone then some (m.getD noMatch) else clauses t
     | none => clauses t
 where
   clauses (t : CType) : Option String :=

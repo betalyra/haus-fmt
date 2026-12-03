@@ -96,7 +96,7 @@ type Duration = closed < Duration String > by \"x\"
 #guard verdict time "Instant" "2024-02-29T00:00:00-00:00" == "write Z, not -00:00"
 #guard verdict time "Instant" "2024-02-29T00:00:00+00:00" == "ok"
 #guard verdict time "TimeZone" "Europe/Lisbon" == "ok"
-#guard verdict time "TimeZone" "Z" == "not accepted by the rule"
+#guard verdict time "TimeZone" "Z" == "a condition does not hold"
 #guard verdict time "TimeZone" "+01:00" == "ok"
 #guard verdict time "TimeZone" (String.ofList (List.replicate 300 'a')) == "longer than 255 characters"
 #guard verdict time "ZonedDateTime" "2024-02-29T00:00:00Z[Europe/Lisbon]" == "ok"
@@ -112,7 +112,8 @@ type Duration = closed < Duration String > by \"x\"
 #guard verdict time "Duration" "P104249991375D" == "no duration"
 #guard verdict time "Duration" "P104249991374DT27391S" == "ok"
 #guard verdict time "Duration" "P104249991374DT27392S" == "days and time together are below 2^53 seconds"
-#guard verdict time "YearMonth" "2024-13" == "not accepted by the rule"
+#guard verdict time "YearMonth" "2024-13" == "a capture is out of its range"
+#guard verdict time "YearMonth" "2024-1x" == "does not match"
 #guard verdict time "Nope" "x" == "not a type of these rules"
 
 /-! ## The official rules, rewritten (draft, "The existing rules") -/
@@ -248,8 +249,19 @@ type BBox = closed < BBox LatLng LatLng >
 def chain (n : Nat) : String :=
   "pattern p1 = \"a\"\n" ++ String.join ((List.range (n - 1)).map fun i => s!"pattern p{i + 2} = p{i + 1}\n")
 
-#guard loads (chain 128) == "ok"
-#guard loads (chain 129) == "rule-too-large"
+-- At the definition, nesting is the body's own (the reference level of `s is p` is not
+-- counted): `p129`'s body is 128 levels deep and loads, `p130`'s is 129; a use of `p129` is 129.
+#guard loads (chain 129) == "ok"
+#guard loads (chain 130) == "rule-too-large"
+#guard isOk (chain 129) "s is p128" == "ok"
+#guard isOk (chain 129) "s is p129" == "rule-too-large"
+/-- A named pattern whose body is `"a"` inside `n` groups. -/
+def groups (n : Nat) : String :=
+  "pattern g = " ++ String.ofList (List.replicate n '(') ++ "\"a\"" ++ String.ofList (List.replicate n ')') ++ "\n"
+#guard loads (groups 128) == "ok"
+#guard loads (groups 129) == "rule-too-large"
+#guard isOk (groups 128) "s is g" == "rule-too-large"
+#guard isOk (groups 127) "s is g" == "ok"
 /-- `fn f_1(x) = x`, `fn f_i(x) = f_(i-1)(x)`, all called from a rule. -/
 def fnChain (n : Nat) : String :=
   "fn f1(x) = x\n" ++ String.join ((List.range (n - 1)).map fun i => s!"fn f{i + 2}(x) = f{i + 1}(x)\n")
@@ -304,5 +316,53 @@ def post2 : String := withRule "pattern q = {b: digit} where b != \"0\"" "s is q
 -- A marker is a tag: whether the conditions run depends on the reading.
 #guard isOk "pattern e = \"\" where 1 == 1" "s is (e | \"\")" == "rule-invalid"
 #guard isOk "pattern e = \"\"" "s is (e | \"\")" == "ok"
+
+/-! ## The decisions after phase 1 (draft, "Lean clean room, phase 1") -/
+
+-- `ws` may be empty: a word may follow a number directly.
+#guard isOk "" "len(s) in 0..5otherwise \"m5\"" == "ok"
+#guard isOk "" "15 * 2in 4..16" == "ok"
+#guard isOk "" "len(s) == 1and len(s) < 2" == "ok"
+#guard isOk "" "s is {d: digit in 1..9}otherwise \"m\"" == "ok"
+#guard isOk "" "s is \"a\"*2otherwise \"m\"" == "ok"
+#guard verdict (withRule "" "len(s) in 0..5otherwise \"m5\"") "T" "abcdef" == "m5"
+-- Still no leading zeros, no `_` at the end, no fraction.
+#guard isOk "" "len(s) == 01" == "schema-syntax"
+#guard isOk "" "len(s) == 1_" == "schema-syntax"
+#guard isOk "" "len(s) == 0x1" == "schema-syntax"
+
+-- The fixed texts.
+#guard verdict (withRule "" "s is \"a\"") "T" "b" == "does not match"
+#guard verdict (withRule "" "s is {d: digit in 1..5}") "T" "7" == "a capture is out of its range"
+#guard verdict (withRule "" "len(s) == 1") "T" "ab" == "a condition does not hold"
+#guard verdict (withRule "pattern p = {d: digit} where d != \"0\"" "s is p") "T" "0" == "a condition does not hold"
+#guard verdict (withRule "pattern p = {d: digit} where d != \"0\"" "s is p otherwise \"m\"") "T" "0" == "m"
+#guard verdict (withRule "" "s is {d: digit in 1..5} otherwise \"m\"") "T" "7" == "m"
+
+-- `closed < >` is a valid shape; a clause can't name a case of it.
+#guard loads "type T = closed < >" == "ok"
+#guard loads "type T = closed < > by \"x\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")" == "rule-invalid"
+
+-- Pattern and class names can't name a capture or a parameter: one namespace.
+#guard isOk "pattern p = \"a\"" "s is {p: \"a\"}" == "schema-syntax"
+#guard isOk "class c = \"a\"" "s is {c: \"a\"}" == "schema-syntax"
+#guard isOk "pattern p = \"a\"\nfn f(p) = p" "f(len(s)) == 1" == "schema-syntax"
+#guard isOk "pattern p = \"a\"" "s is {q: \"a\"}" == "ok"
+-- Defined twice: rule-invalid.
+#guard isOk "pattern p = \"a\"\nclass p = \"b\"" "len(s) == 1" == "rule-invalid"
+#guard loads "type U = String\ntype U = Int" == "rule-invalid"
+-- `has` and `??` on a capture that is always present.
+#guard isOk "" "s is {x: \"a\"}, has(x), (x ?? \"\") == \"a\"" == "ok"
+-- A class item of more than one character.
+#guard isOk "class c = \"ab\"" "s is c" == "rule-invalid"
+-- `*` by a literal, optionally negated; `(3)` is not a literal.
+#guard isOk "" "len(s) * -3 < 0" == "ok"
+#guard isOk "" "len(s) * (3) < 0" == "rule-invalid"
+-- Length first: the literal form only.
+#guard verdict (withRule "" "s is {c: alpha*} otherwise \"m\", 3 >= len(c) otherwise \"n\"") "T" "abcd" == "n"
+#guard verdict (withRule "" "s is {c: alpha*} otherwise \"m\", len(c) <= 3 and 1 == 1 otherwise \"n\"") "T" "abcd" == "n"
+#guard verdict (withRule "" "s is {c: alpha*} otherwise \"m\", (len(c) <= 3) otherwise \"n\"") "T" "abcd" == "n"
+-- A type with no rule: accepted without a check.
+#guard verdict "type U = closed < U Int32 >" "U" "x" == "ok"
 
 end Haus.RuleLang.Tests
