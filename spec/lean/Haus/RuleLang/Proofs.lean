@@ -15,6 +15,7 @@ import Haus.RuleLang.Proofs.Loaded
 import Haus.RuleLang.Proofs.EndToEnd
 import Haus.RuleLang.Proofs.Checking
 import Haus.RuleLang.Proofs.LoadCaptures
+import Haus.RuleLang.Proofs.LoadFuel
 import Haus.RuleLang.Proofs.IntsFit
 
 /-!
@@ -42,5 +43,6 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | End to end: matching and captures for every loaded rule | `Haus.RuleLang.Proofs.EndToEnd` |
 | Checking a value: the checks after a match, names and values | `Haus.RuleLang.Proofs.Checking` |
 | Captures: step 3, step 5 and expanding agree | `Haus.RuleLang.Proofs.LoadCaptures` |
-| End to end: every integer checking computes fits 64 bits | `Haus.RuleLang.Proofs.IntsFit` |
+| The fuel `load` gives is enough (step 5 visits every path) | `Haus.RuleLang.Proofs.LoadFuel` |
+| End to end: every integer checking computes fits 64 bits; the fuel is enough | `Haus.RuleLang.Proofs.IntsFit` |
 -/

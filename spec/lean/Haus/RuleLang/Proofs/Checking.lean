@@ -1,5 +1,6 @@
 import Haus.RuleLang.Check
 import Haus.RuleLang.Proofs.LoadKinds
+import Haus.RuleLang.Proofs.LoadFuel
 
 /-!
 # Checking a value: what it computes, and the names it reads
@@ -19,7 +20,7 @@ open Haus
 
 /-! ## What checking a value computes -/
 
-/-- Every integer the checks after a match compute (a named pattern's conditions, for the parts that took part) fits 64 bits. -/
+/-- Every integer the checks after a match compute (a named pattern's conditions, for the parts that took part) fits 64 bits, and their fuel is enough. -/
 def PostFits (R : Rules) (w : List Char) (caps : Caps) (msg : Option String) : List PostCheck → Prop
   | [] => True
   | .range k lo hi :: rest =>
@@ -31,7 +32,7 @@ def PostFits (R : Rules) (w : List Char) (caps : Caps) (msg : Option String) : L
   | .conds k scope cs :: rest =>
     if tookPart caps k then
       let env := scope.map fun c => (c.name, capVal w caps c)
-      (∀ ec ∈ cs, IntsFit R.fns R.fuel env ec.1) ∧
+      (∀ ec ∈ cs, IntsFit R.fns R.fuel env ec.1 ∧ Enough R.fns R.fuel env ec.1) ∧
         (cs.find? (fun (e, _) => !(evalExpr R.fns R.fuel env e).isTrue) = none → PostFits R w caps msg rest)
     else PostFits R w caps msg rest
 
@@ -347,25 +348,26 @@ theorem postFits_shift (R : Rules) (w : List Char) (caps : Caps) (msg : Option S
       exact ⟨h.1, fun hf => postFits_shift R w caps msg n L (h.2 hf)⟩
     · next ht => simp only [ht, ↓reduceIte, Bool.false_eq_true] at h; exact postFits_shift R w caps msg n L h
 
-/-- Every integer a list of checks computes fits 64 bits, with the functions `fns` or more after them. -/
-def ChecksFit (fns : Fns) (L : List PostCheck) : Prop :=
-  ∀ (R : Rules) (more : Fns), R.fns = fns ++ more → ∀ w caps msg, w.length ≤ maxText → PostFits R w caps msg L
+/-- Every integer a list of checks computes fits 64 bits, and its fuel is enough, with the functions `fns` or more after them and the fuel `fuel`. -/
+def ChecksFit (fns : Fns) (fuel : Nat) (L : List PostCheck) : Prop :=
+  ∀ (R : Rules) (more : Fns), R.fns = fns ++ more → R.fuel = fuel →
+    ∀ w caps msg, w.length ≤ maxText → PostFits R w caps msg L
 
-theorem ChecksFit.nil (fns : Fns) : ChecksFit fns [] := fun _ _ _ _ _ _ _ => trivial
+theorem ChecksFit.nil (fns : Fns) (fuel : Nat) : ChecksFit fns fuel [] := fun _ _ _ _ _ _ _ _ => trivial
 
-theorem ChecksFit.append {fns : Fns} {L₁ L₂ : List PostCheck} (h₁ : ChecksFit fns L₁) (h₂ : ChecksFit fns L₂) :
-    ChecksFit fns (L₁ ++ L₂) := fun R more hR w caps msg hw =>
-  postFits_append R w caps msg L₂ L₁ (h₁ R more hR w caps msg hw) fun _ => h₂ R more hR w caps msg hw
+theorem ChecksFit.append {fns : Fns} {fuel : Nat} {L₁ L₂ : List PostCheck} (h₁ : ChecksFit fns fuel L₁)
+    (h₂ : ChecksFit fns fuel L₂) : ChecksFit fns fuel (L₁ ++ L₂) := fun R more hR hf w caps msg hw =>
+  postFits_append R w caps msg L₂ L₁ (h₁ R more hR hf w caps msg hw) fun _ => h₂ R more hR hf w caps msg hw
 
-theorem ChecksFit.shift {fns : Fns} {L : List PostCheck} (h : ChecksFit fns L) (n : Nat) :
-    ChecksFit fns (L.map (·.shift n)) := fun R more hR w caps msg hw =>
-  postFits_shift R w caps msg n L (h R more hR w _ msg hw)
+theorem ChecksFit.shift {fns : Fns} {fuel : Nat} {L : List PostCheck} (h : ChecksFit fns fuel L) (n : Nat) :
+    ChecksFit fns fuel (L.map (·.shift n)) := fun R more hR hf w caps msg hw =>
+  postFits_shift R w caps msg n L (h R more hR hf w _ msg hw)
 
-theorem ChecksFit.more {fns : Fns} {L : List PostCheck} (h : ChecksFit fns L) (more : Fns) :
-    ChecksFit (fns ++ more) L := fun R more' hR => h R (more ++ more') (by rw [hR, List.append_assoc])
+theorem ChecksFit.more {fns : Fns} {fuel : Nat} {L : List PostCheck} (h : ChecksFit fns fuel L) (more : Fns) :
+    ChecksFit (fns ++ more) fuel L := fun R more' hR => h R (more ++ more') (by rw [hR, List.append_assoc])
 
-theorem ChecksFit.range (fns : Fns) (k : Nat) (lo hi : Int) : ChecksFit fns [.range k lo hi] := by
-  intro R _ _ w caps msg _
+theorem ChecksFit.range (fns : Fns) (fuel k : Nat) (lo hi : Int) : ChecksFit fns fuel [.range k lo hi] := by
+  intro R _ _ _ w caps msg _
   simp only [PostFits]
   split
   · split

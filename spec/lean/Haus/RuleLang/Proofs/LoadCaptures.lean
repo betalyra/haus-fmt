@@ -354,8 +354,8 @@ theorem fold_keys (env : Env) (fuel : Nat) {ps : List Pat} :
     rfl
 
 theorem fold_checksFit (env : Env) (fuel : Nat) (fns : Fns) {ps : List Pat} :
-    ∀ (l : List {p // p ∈ ps}) (acc : ExpAcc), (∀ q ∈ l, ∀ k, ChecksFit fns (expand env fuel k q.1).checks) →
-      ChecksFit fns acc.2.1 → ChecksFit fns (l.foldl (expandStep env fuel) acc).2.1
+    ∀ (l : List {p // p ∈ ps}) (acc : ExpAcc), (∀ q ∈ l, ∀ k, ChecksFit fns fuel (expand env fuel k q.1).checks) →
+      ChecksFit fns fuel acc.2.1 → ChecksFit fns fuel (l.foldl (expandStep env fuel) acc).2.1
   | [], _, _, ha => ha
   | q :: l, acc, h, ha => by
     rw [List.foldl_cons]
@@ -514,17 +514,17 @@ pattern, when the named patterns' checks do (`hpat`): a pattern's checks
 are its captures' range checks and its named patterns' checks, shifted.
 -/
 theorem expand_checksFit (env : Env) (fuel : Nat)
-    (hpat : ∀ n P, env.lookup n = some (.pat P) → ChecksFit env.fns P.checks) :
-    ∀ (p : Pat) (k : Nat), ChecksFit env.fns (expand env fuel k p).checks
-  | .lit _, k => by rw [expand]; exact ChecksFit.nil _
-  | .range _ _, k => by rw [expand]; exact ChecksFit.nil _
+    (hpat : ∀ n P, env.lookup n = some (.pat P) → ChecksFit env.fns fuel P.checks) :
+    ∀ (p : Pat) (k : Nat), ChecksFit env.fns fuel (expand env fuel k p).checks
+  | .lit _, k => by rw [expand]; exact ChecksFit.nil _ _
+  | .range _ _, k => by rw [expand]; exact ChecksFit.nil _ _
   | .name n, k => by
     rw [expand]
     split
-    · exact ChecksFit.nil _
+    · exact ChecksFit.nil _ _
     · split
       · next P hP => exact (hpat n P hP).shift k
-      · exact ChecksFit.nil _
+      · exact ChecksFit.nil _ _
   | .group p, k => by rw [expand]; exact expand_checksFit env fuel hpat p k
   | .opt p, k => by rw [expand]; exact expand_checksFit env fuel hpat p k
   | .star p, k => by rw [expand]; exact expand_checksFit env fuel hpat p k
@@ -535,16 +535,16 @@ theorem expand_checksFit (env : Env) (fuel : Nat)
     rw [expand]
     dsimp only
     split
-    · exact (expand_checksFit env fuel hpat p (k + 1)).append (ChecksFit.range _ _ _ _)
+    · exact (expand_checksFit env fuel hpat p (k + 1)).append (ChecksFit.range _ _ _ _ _)
     · simpa using expand_checksFit env fuel hpat p (k + 1)
   | .seq ps, k => by
     rw [expand_seq]
     exact fold_checksFit env fuel env.fns ps.attach _
-      (fun q _ k => by have := q.2; exact expand_checksFit env fuel hpat q.1 k) (ChecksFit.nil _)
+      (fun q _ k => by have := q.2; exact expand_checksFit env fuel hpat q.1 k) (ChecksFit.nil _ _)
   | .alt ps, k => by
     rw [expand_alt]
     exact fold_checksFit env fuel env.fns ps.attach _
-      (fun q _ k => by have := q.2; exact expand_checksFit env fuel hpat q.1 k) (ChecksFit.nil _)
+      (fun q _ k => by have := q.2; exact expand_checksFit env fuel hpat q.1 k) (ChecksFit.nil _ _)
 termination_by p => sizeOf p
 decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
 
