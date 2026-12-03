@@ -499,9 +499,14 @@ impl Parser {
         Ok(Cond { test, otherwise, line })
     }
 
+    /// `Tag` or `Tag(sub, …)`: parentheses hold at least one sub.
     fn binder(&mut self) -> Result<Binder, Error> {
         let tag = self.up()?;
-        let subs = if self.eat_sym("(") { self.list(")", Self::sub)? } else { Vec::new() };
+        let subs =
+            if self.eat_sym("(") { self.list(")", Self::sub)? } else { return Ok(Binder { tag, subs: Vec::new() }) };
+        if subs.is_empty() {
+            return self.fail("a name, `_` or a binder in the parentheses");
+        }
         Ok(Binder { tag, subs })
     }
 
@@ -838,19 +843,12 @@ impl Parser {
                 self.sym(")")?;
                 Ok(e)
             }
-            Tok::Low(w) if w == "has" => {
+            Tok::Low(w) if (w == "has" || w == "len") && self.peek2() == &Tok::Sym("(") => {
+                // Calls by the grammar; their arguments are checked in step 3.
                 self.bump();
-                self.sym("(")?;
-                let n = self.name()?;
-                self.sym(")")?;
-                Ok(Expr::Has(n))
-            }
-            Tok::Low(w) if w == "len" => {
                 self.bump();
-                self.sym("(")?;
-                let e = self.nested(Self::expr)?;
-                self.sym(")")?;
-                Ok(Expr::Len(Box::new(e)))
+                let args = self.nested(|p| p.list(")", Self::expr))?;
+                Ok(Expr::Call(w, args))
             }
             Tok::Low(_) => {
                 let n = self.name()?;

@@ -65,7 +65,17 @@ fn run(dir: &Path, n: usize) -> Result<(), String> {
     let read = |name: String| std::fs::read_to_string(dir.join(&name)).map_err(|e| format!("{name}: {e}"));
     (0..n).try_for_each(|k| {
         let k = format!("{k:05}");
-        emit(&run_one(&k, &read(format!("{k}.rules"))?, &read(format!("{k}.cases"))?));
+        let (src, cases) = (read(format!("{k}.rules"))?, read(format!("{k}.cases"))?);
+        // A panic is a bug of this implementation: nothing for this file, the
+        // panic on stderr (the default hook prints it), and on to the next file.
+        // RULE_RUNNER_PANIC_ON=k makes file k panic: a test of this recovery.
+        let planted = std::env::var("RULE_RUNNER_PANIC_ON").is_ok_and(|p| p == k);
+        match std::panic::catch_unwind(
+            || if planted { panic!("planted panic in {k}") } else { run_one(&k, &src, &cases) },
+        ) {
+            Ok(lines) => emit(&lines),
+            Err(_) => eprintln!("rule_runner: {k}: panicked, no output for this file"),
+        }
         Ok(())
     })
 }

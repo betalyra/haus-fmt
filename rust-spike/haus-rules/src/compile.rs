@@ -504,6 +504,11 @@ impl Compiler {
                 if taken.contains(&c.name.as_str()) || caps.iter().any(|v| v.name == c.name) {
                     return invalid(line, format!("{} is bound twice", c.name));
                 }
+                // Its body first (pre-order: the capture, then the ones inside it), so
+                // every name in it is known before its statistics are computed.
+                let at = caps.len();
+                caps.push(CapVar { name: c.name.clone(), int: false, absent: false, iv: (0, 0) });
+                self.scope_pattern(&c.body, in_rep, taken, caps, line)?;
                 // An integer capture exactly when written with `in a..b`.
                 let int = c.range.is_some();
                 let iv = match &c.range {
@@ -523,8 +528,8 @@ impl Compiler {
                     }
                     None => (0, 0),
                 };
-                caps.push(CapVar { name: c.name.clone(), int, absent: false, iv });
-                self.scope_pattern(&c.body, in_rep, taken, caps, line)
+                caps[at] = CapVar { name: c.name.clone(), int, absent: false, iv };
+                Ok(())
             }
             Pat::Ref(name) => match self.names.get(name) {
                 Some(Def::Pat(i)) if in_rep && (self.pats[*i].stats.tracked || !self.pats[*i].conds.is_empty()) => {
@@ -587,14 +592,22 @@ impl Compiler {
                     return invalid(line, format!("{n} is not defined here"));
                 }
             }
-            Expr::Has(n) | Expr::Default(n, _) => {
+            Expr::Default(n, d) => {
                 let Some(i) = cap(n) else { return invalid(line, format!("{n} is not a capture")) };
-                match e {
-                    Expr::Has(_) => RExpr::Has(i),
-                    Expr::Default(_, d) => RExpr::Default(i, d.clone()),
-                    _ => unreachable!(),
-                }
+                RExpr::Default(i, d.clone())
             }
+            Expr::Call(f, args) if f == "len" => match args.as_slice() {
+                [a] => RExpr::Len(r(a)?),
+                _ => return invalid(line, "len takes 1 argument"),
+            },
+            Expr::Call(f, args) if f == "has" => match args.as_slice() {
+                [Expr::Var(n)] => match cap(n) {
+                    Some(i) => RExpr::Has(i),
+                    None => return invalid(line, format!("{n} is not a capture")),
+                },
+                [_] => return invalid(line, "has takes a capture"),
+                _ => return invalid(line, "has takes 1 argument"),
+            },
             Expr::Call(f, args) => {
                 let Some(&Def::Fn(i)) = self.names.get(f) else {
                     return invalid(line, format!("no function {f} is defined before"));
@@ -605,7 +618,6 @@ impl Compiler {
                 calls.push(i);
                 RExpr::Call(i, args.iter().map(|a| self.resolve(a, sc, calls, line)).collect::<Result<_, _>>()?)
             }
-            Expr::Len(a) => RExpr::Len(r(a)?),
             Expr::Neg(a) => RExpr::Neg(r(a)?),
             Expr::Not(a) => RExpr::Not(r(a)?),
             Expr::Bin(op, a, b) => RExpr::Bin(*op, r(a)?, r(b)?),

@@ -65,8 +65,6 @@ pub enum Expr {
     Str(String),
     Var(String),
     Call(String, Vec<Expr>),
-    Has(String),
-    Len(Box<Expr>),
     Default(String, Lit),
     Neg(Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),

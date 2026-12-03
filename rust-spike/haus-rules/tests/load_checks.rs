@@ -492,6 +492,42 @@ fn which_error_comes_first() {
 }
 
 #[test]
+fn unknown_names_inside_captures() {
+    // Cross-fuzz 2: an unknown name inside an integer capture panicked; it is an unknown name.
+    fails(&clause("s is {x2: dgit*1..3 in 661..774}"), Code::Invalid, "no pattern or class dgit");
+    fails(&clause("s is {x: (\"1\" dgit)? digit in 0..9}"), Code::Invalid, "no pattern or class dgit");
+    fails(&clause("s is {x: {y: dgit} in 0..9}"), Code::Invalid, "no pattern or class dgit");
+    fails(&clause("s is {x: dgit}"), Code::Invalid, "no pattern or class dgit");
+    fails(&clause("s is {x: digit in 0..nine()}"), Code::Invalid, "no function nine");
+    fails("pattern p = {x: dgit in 0..9}", Code::Invalid, "no pattern or class dgit");
+    fails("pattern p = {x: digit in 0..9} where y == 1", Code::Invalid, "not defined");
+    fails("pattern p = {x: digit in 0..9} where f(x)", Code::Invalid, "no function f");
+}
+
+#[test]
+fn binder_parentheses_hold_a_sub() {
+    fails(
+        "type T0 = closed < T0 String > by \"t\" where T0(): \"a\" == \"a\" ok T0(\"a\") bad T0(\"b\")",
+        Code::Syntax,
+        "",
+    );
+}
+
+#[test]
+fn arity_is_checked_in_step_3() {
+    // `ident "(" [ expr ( "," expr )* ] ")"` parses with any number of arguments.
+    fails(&clause("len() == 0"), Code::Invalid, "len takes 1 argument");
+    fails(&clause("len(s, s) == 0"), Code::Invalid, "len takes 1 argument");
+    fails(&clause("s is {x: \"a\"}?, has()"), Code::Invalid, "has takes 1 argument");
+    fails(&clause("s is {x: \"a\"}?, has(x, x)"), Code::Invalid, "has takes 1 argument");
+    fails(&clause("s is {x: \"a\"}?, has(1)"), Code::Invalid, "has takes a capture");
+    let f = "fn f(a) = a + 1\n";
+    fails(&format!("{f}{}", clause("f() == 1")), Code::Invalid, "f takes 1 arguments");
+    fails(&format!("{f}{}", clause("f(1, 2) == 1")), Code::Invalid, "f takes 1 arguments");
+    fails(&format!("fn g() = 1\n{}", clause("g(1) == 1")), Code::Invalid, "g takes 0 arguments");
+}
+
+#[test]
 fn all_patterns_unambiguous_even_unused() {
     fails("pattern p = digit* digit*", Code::Invalid, "ambiguous");
 }
