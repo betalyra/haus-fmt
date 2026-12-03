@@ -1,0 +1,72 @@
+"""The batch format of the rule language (spec/rules.md, Appendix A): a testing interface, not a feature.
+
+`section` gives the output lines for one rules file and its cases; the runner
+(`python/fuzz/rule_runner.py DIR N`) reads the files and prints them.
+"""
+
+from __future__ import annotations
+
+import re
+
+from ._error_codes import ERROR_CODES
+from ._host import Tagged
+from ._schema_file import HausSchemaFileError, SchemaFile, parse_rules_file
+
+_HEX = re.compile(r"(?:[0-9a-f]{2})*")
+NOT_A_TYPE = "not a type of these rules"
+
+
+def _hex(text: str) -> str:
+    return text.encode("utf-8").hex()
+
+
+def load_code(e: HausSchemaFileError) -> str:
+    """The code a runner prints for a rules file that doesn't load: the errors of comments, whitespace and strings
+    as `schema-syntax`, which Appendix A allows (and the suite expects)."""
+    if e.code != "invalid-utf8" and ERROR_CODES[e.code].category == "syntax":
+        return "schema-syntax"
+    return e.code
+
+
+def section(key: str, rules: bytes, cases: str) -> list[str]:
+    """The output for `k.rules` and `k.cases`, `key` being `k` in five digits."""
+    try:
+        text = rules.decode("utf-8")
+    except UnicodeDecodeError:
+        return [f"{key} load err invalid-utf8"]
+    try:
+        file = parse_rules_file(text)
+    except HausSchemaFileError as e:
+        return [f"{key} load err {load_code(e)}"]
+    lines = (line.removesuffix("\r") for line in cases.split("\n"))
+    counted = [line for line in lines if line.strip()]
+    return [f"{key} load ok", *(f"{key} {i} {case(file, line)}" for i, line in enumerate(counted))]
+
+
+def case(file: SchemaFile, line: str) -> str:
+    """The outcome of one case line: `ok`, `no HEX`, `at PATH HEX` or `err CODE`."""
+    fields = line.split(" ")
+    first, hex_text = fields[0], fields[1] if len(fields) > 1 else ""
+    if not _HEX.fullmatch(hex_text):
+        return "err bad-hex"
+    try:
+        text = bytes.fromhex(hex_text).decode("utf-8")
+    except UnicodeDecodeError:
+        return "err invalid-utf8"
+    prefix = first[:1] if first[:1] in ("@", "=") else ""
+    name = first[len(prefix) :]
+    if name not in {d.name for d in file.definitions}:
+        return f"no {_hex(NOT_A_TYPE)}"
+    if prefix == "=":
+        return whole_value(file, name, text)
+    rule = file.rules.get(name)
+    if rule is None:
+        return "ok"
+    message = rule.check_tag(text) if prefix == "@" else rule.check(Tagged(name, (text,)))
+    return "ok" if message is None else f"no {_hex(message)}"
+
+
+def whole_value(file: SchemaFile, name: str, text: str) -> str:
+    """An `=TYPE` line: the value's haus text decoded with the type, every rule included."""
+    del file, name, text
+    return "err unsupported"
