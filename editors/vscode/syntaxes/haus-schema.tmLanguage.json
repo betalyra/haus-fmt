@@ -7,6 +7,18 @@
       "include": "source.haus#comments"
     },
     {
+      "include": "#fn-def"
+    },
+    {
+      "include": "#pattern-def"
+    },
+    {
+      "include": "#chars-def"
+    },
+    {
+      "include": "#rule"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -80,6 +92,485 @@
     "keywords": {
       "match": "\\b(closed|import)\\b|\\.\\.\\.",
       "name": "keyword.other.haus"
+    },
+
+    "fn-def": {
+      "comment": "Rule language (spec/rules.md §3): `fn name(a, b) = expr`, up to the next top-level definition. A word may follow a number directly (`5in`), hence (?<=[0-9]) beside \\b.",
+      "begin": "(?:(?<=[0-9])|\\b)(fn)\\s+([a-z_][A-Za-z0-9_]*)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.fn.haus"
+        },
+        "2": {
+          "name": "entity.name.function.haus"
+        }
+      },
+      "end": "(?=(?:(?<=[0-9])|\\b)(?:type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
+      "patterns": [
+        {
+          "include": "source.haus#comments"
+        },
+        {
+          "begin": "\\G\\s*(\\()",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.parameters.begin.haus"
+            }
+          },
+          "end": "\\)",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.parameters.end.haus"
+            }
+          },
+          "patterns": [
+            {
+              "include": "source.haus#comments"
+            },
+            {
+              "name": "variable.parameter.haus",
+              "match": "\\b[a-z_][A-Za-z0-9_]*\\b"
+            },
+            {
+              "name": "punctuation.separator.comma.haus",
+              "match": ","
+            }
+          ]
+        },
+        {
+          "include": "#assignment"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "pattern-def": {
+      "comment": "`pattern name = pattern [where conditions]`.",
+      "begin": "(?:(?<=[0-9])|\\b)(pattern)\\s+([a-z_][A-Za-z0-9_]*)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.pattern.haus"
+        },
+        "2": {
+          "name": "entity.name.type.pattern.haus"
+        }
+      },
+      "end": "(?=(?:(?<=[0-9])|\\b)(?:type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
+      "patterns": [
+        {
+          "include": "source.haus#comments"
+        },
+        {
+          "begin": "(?:(?<=[0-9])|\\b)(where)\\b",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.where.haus"
+            }
+          },
+          "end": "(?=(?:(?<=[0-9])|\\b)(?:type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
+          "patterns": [
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "include": "#assignment"
+        },
+        {
+          "include": "#pattern"
+        }
+      ]
+    },
+    "chars-def": {
+      "comment": "`chars name = item | item | …`.",
+      "begin": "(?:(?<=[0-9])|\\b)(chars)\\s+([a-z_][A-Za-z0-9_]*)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.chars.haus"
+        },
+        "2": {
+          "name": "entity.name.type.chars.haus"
+        }
+      },
+      "end": "(?=(?:(?<=[0-9])|\\b)(?:type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
+      "patterns": [
+        {
+          "include": "#assignment"
+        },
+        {
+          "include": "#pattern"
+        }
+      ]
+    },
+    "rule": {
+      "comment": "The rule of a type: `by \"…\"`, its clauses and its examples, up to the next top-level definition.",
+      "begin": "(?:(?<=[0-9])|\\b)(by)\\b(?!\\??\\s*:)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.by.haus"
+        }
+      },
+      "end": "(?=(?:(?<=[0-9])|\\b)(?:type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
+      "patterns": [
+        {
+          "include": "source.haus#comments"
+        },
+        {
+          "include": "#where-clause"
+        },
+        {
+          "include": "#example"
+        },
+        {
+          "include": "source.haus#string"
+        }
+      ]
+    },
+    "where-clause": {
+      "comment": "`where Tag(a, b): conditions` or `where tag is pattern [otherwise \"…\"]`, up to the next clause or example.",
+      "begin": "(?:(?<=[0-9])|\\b)(where)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.where.haus"
+        }
+      },
+      "end": "(?=(?:(?<=[0-9])|\\b)(?:where|ok|bad|type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
+      "patterns": [
+        {
+          "include": "source.haus#comments"
+        },
+        {
+          "name": "variable.language.tag.haus",
+          "match": "\\btag\\b"
+        },
+        {
+          "include": "#binder"
+        },
+        {
+          "name": "constant.other.variant.haus",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        },
+        {
+          "include": "#is-pattern"
+        },
+        {
+          "name": "punctuation.separator.key-value.haus",
+          "match": ":"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "binder": {
+      "comment": "`Tag(a, _, Inner(b, _))`: names bind the case's arguments.",
+      "begin": "\\b([A-Z][A-Za-z0-9_]*)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "constant.other.variant.haus"
+        },
+        "2": {
+          "name": "punctuation.definition.parameters.begin.haus"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.parameters.end.haus"
+        }
+      },
+      "patterns": [
+        {
+          "include": "source.haus#comments"
+        },
+        {
+          "include": "#binder"
+        },
+        {
+          "name": "constant.other.variant.haus",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "variable.language.wildcard.haus",
+          "match": "\\b_\\b"
+        },
+        {
+          "name": "variable.parameter.haus",
+          "match": "\\b[a-z_][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "punctuation.separator.comma.haus",
+          "match": ","
+        }
+      ]
+    },
+    "is-pattern": {
+      "comment": "`s is pattern`: the pattern ends at a comma, a word or the next definition (spec/rules.md §3.3).",
+      "begin": "(?:(?<=[0-9])|\\b)(is)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.operator.is.haus"
+        }
+      },
+      "end": "(?=,|(?:(?<=[0-9])|\\b)(?:import|type|fn|pattern|chars|where|is|otherwise|in|by|ok|bad|tag|if|then|else|and|or|not|div|mod|has|len)\\b|@)",
+      "patterns": [
+        {
+          "include": "#pattern"
+        }
+      ]
+    },
+    "example": {
+      "comment": "`ok VALUE` / `bad VALUE`: the value is highlighted as haus data.",
+      "begin": "(?:(?<=[0-9])|\\b)(?:(ok)|(bad))\\b(?!\\??\\s*:)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.example.ok.haus"
+        },
+        "2": {
+          "name": "keyword.other.example.bad.haus"
+        }
+      },
+      "end": "(?=(?:(?<=[0-9])|\\b)(?:where|ok|bad|type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
+      "patterns": [
+        {
+          "include": "source.haus#value"
+        }
+      ]
+    },
+    "assignment": {
+      "name": "keyword.operator.assignment.haus",
+      "match": "(?<![=!<>])=(?!=)"
+    },
+
+    "pattern": {
+      "comment": "Pattern syntax (spec/rules.md §5.1).",
+      "patterns": [
+        {
+          "include": "source.haus#comments"
+        },
+        {
+          "include": "source.haus#string"
+        },
+        {
+          "name": "keyword.operator.range.haus",
+          "match": "\\.\\."
+        },
+        {
+          "include": "#pattern-group"
+        },
+        {
+          "include": "#pattern-capture"
+        },
+        {
+          "include": "#quantifier"
+        },
+        {
+          "name": "keyword.operator.alternation.haus",
+          "match": "\\|"
+        },
+        {
+          "name": "support.constant.character-set.haus",
+          "match": "\\b(?:digit|upper|lower|alpha|alnum)\\b"
+        },
+        {
+          "name": "entity.name.type.pattern.haus",
+          "match": "\\b(?!(?:import|type|fn|pattern|chars|where|is|otherwise|in|by|ok|bad|tag|if|then|else|and|or|not|div|mod|has|len)\\b)[a-z_][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "pattern-group": {
+      "begin": "\\(",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.group.begin.haus"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.group.end.haus"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#pattern"
+        }
+      ]
+    },
+    "pattern-capture": {
+      "comment": "`{name: pattern}` and `{name: pattern in a..b}`.",
+      "begin": "(\\{)\\s*([a-z_][A-Za-z0-9_]*)\\s*(:)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.section.capture.begin.haus"
+        },
+        "2": {
+          "name": "variable.parameter.capture.haus"
+        },
+        "3": {
+          "name": "punctuation.separator.key-value.haus"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.capture.end.haus"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "(?:(?<=[0-9])|\\b)(in)\\b",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.operator.in.haus"
+            }
+          },
+          "end": "(?=\\})",
+          "patterns": [
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "include": "#pattern"
+        }
+      ]
+    },
+    "quantifier": {
+      "comment": "A suffix right after its part: `?`, `*`, `*n`, `*n..m`, `*n..`.",
+      "match": "(\\?)|(\\*)(?:(0|[1-9](?:_?[0-9])*)(?:(\\.\\.)(0|[1-9](?:_?[0-9])*)?)?)?",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.quantifier.haus"
+        },
+        "2": {
+          "name": "keyword.operator.quantifier.haus"
+        },
+        "3": {
+          "name": "constant.numeric.decimal.haus"
+        },
+        "4": {
+          "name": "keyword.operator.range.haus"
+        },
+        "5": {
+          "name": "constant.numeric.decimal.haus"
+        }
+      }
+    },
+
+    "expression": {
+      "comment": "Condition syntax (spec/rules.md §6).",
+      "patterns": [
+        {
+          "include": "source.haus#comments"
+        },
+        {
+          "include": "source.haus#string"
+        },
+        {
+          "include": "#set"
+        },
+        {
+          "name": "keyword.control.otherwise.haus",
+          "match": "(?:(?<=[0-9])|\\b)otherwise\\b"
+        },
+        {
+          "name": "keyword.control.conditional.haus",
+          "match": "(?:(?<=[0-9])|\\b)(?:if|then|else)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.haus",
+          "match": "(?:(?<=[0-9])|\\b)(?:and|or|not)\\b"
+        },
+        {
+          "name": "keyword.operator.arithmetic.haus",
+          "match": "(?:(?<=[0-9])|\\b)(?:div|mod)\\b"
+        },
+        {
+          "name": "keyword.operator.in.haus",
+          "match": "(?:(?<=[0-9])|\\b)in\\b"
+        },
+        {
+          "name": "keyword.operator.is.haus",
+          "match": "(?:(?<=[0-9])|\\b)is\\b"
+        },
+        {
+          "name": "support.function.builtin.haus",
+          "match": "\\b(?:len|has)\\b"
+        },
+        {
+          "name": "entity.name.function.haus",
+          "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        },
+        {
+          "name": "keyword.operator.coalesce.haus",
+          "match": "\\?\\?"
+        },
+        {
+          "name": "keyword.operator.comparison.haus",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "comment": "`-` after an operand is subtraction (`x -5` is `x - 5`); elsewhere `-5` is a negative literal.",
+          "match": "(?<=[A-Za-z0-9_)\"])(?<!\\bin|\\bif|\\bthen|\\belse|\\band|\\bor|\\bnot|\\bdiv|\\bmod)\\s*(-)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.arithmetic.haus"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.decimal.haus",
+          "match": "(?<![A-Za-z0-9_])-?(?:0|[1-9](?:_?[0-9])*)"
+        },
+        {
+          "name": "keyword.operator.arithmetic.haus",
+          "match": "[-+*]"
+        },
+        {
+          "name": "keyword.operator.range.haus",
+          "match": "\\.\\."
+        },
+        {
+          "name": "variable.other.haus",
+          "match": "\\b(?!(?:import|type|fn|pattern|chars|where|by|ok|bad|tag)\\b)[a-z_][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "punctuation.section.parens.begin.haus",
+          "match": "\\("
+        },
+        {
+          "name": "punctuation.section.parens.end.haus",
+          "match": "\\)"
+        },
+        {
+          "name": "punctuation.separator.comma.haus",
+          "match": ","
+        }
+      ]
+    },
+    "set": {
+      "comment": "A set literal `{1, 2}` after `in`.",
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.set.begin.haus"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.set.end.haus"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#expression"
+        }
+      ]
     }
   }
 }

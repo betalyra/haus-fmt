@@ -5,7 +5,7 @@
 // highlight.js class names, so the colours follow the preview's theme.
 
 /** A token class: a highlight.js scope name, or plain text. */
-type Kind = "comment" | "string" | "number" | "attr" | "type" | "keyword" | "plain"
+type Kind = "comment" | "string" | "number" | "attr" | "type" | "keyword" | "built_in" | "plain"
 
 const rules: readonly (readonly [Kind, RegExp])[] = [
   ["comment", /\/\/[^\n]*/y],
@@ -22,8 +22,13 @@ const rules: readonly (readonly [Kind, RegExp])[] = [
   ["plain", /[a-z_][A-Za-z0-9_]*|\s+|[^\s"/A-Za-z0-9_-]+|./y],
 ]
 
-/** Words that are keywords in a schema (`type`, `closed`, `import`). */
-const schemaKeywords = new Set(["type", "closed", "import"])
+/** Words that are keywords in a schema: `type`, `closed`, `import` and the words of the rule language (spec/rules.md §3.1). */
+const schemaKeywords = new Set(
+  "type closed import fn pattern chars where is otherwise in by ok bad tag if then else and or not div mod has len".split(" "),
+)
+
+/** The built-in character sets of the rule language. */
+const charSets = new Set(["digit", "upper", "lower", "alpha", "alnum"])
 
 const escape = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
 
@@ -51,6 +56,7 @@ const token = (code: string, at: number, schema: boolean): [Kind, string] => {
     const m = re.exec(code)
     if (m && m[0].length > 0) {
       if (kind === "plain" && schema && schemaKeywords.has(m[0])) return ["keyword", m[0]]
+      if (kind === "plain" && schema && charSets.has(m[0])) return ["built_in", m[0]]
       return [kind, m[0]]
     }
   }

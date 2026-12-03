@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Highlighting for the rule language in schema files (and in ` ```haus-schema ` blocks of Markdown files): `chars`, `pattern` and `fn` definitions, a type's rule (`by`, `where` clauses with their binders, `where tag is …`, `ok`/`bad` examples highlighted as haus values), patterns (strings and ranges, the character sets `digit` `upper` `lower` `alpha` `alnum`, captures `{name: … in a..b}`, groups, `|`, `?`, `*`, `*n`, `*n..m`, `*n..`) and conditions (`is`, `otherwise`, `in`, `if`/`then`/`else`, `and`/`or`/`not`, `div`/`mod`, `len`, `has`, `??`, comparisons, arithmetic, negative numbers, sets, calls). The Markdown preview shows the rule words as keywords.
 - Packages are never looked for in `node_modules` any more (packages 0.2): the official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with their rules checked (`Money(1, Eur)` is an error, `rule-rejected`), and every other package comes from `haus.packages`. An import of a package whose manifest names rules the editor has no implementation of gets a hint (`missing-rule`) that they are not checked here; official packages no longer do. A data file checked with a schema has its packages' rules checked, as when decoding: a value a rule rejects is an error (`rule-rejected`), at its place.
 
 - Formatting a data file whose schema next to it (`x.schema.haus` for `x.haus`) has a `Stream` root writes it as a stream: a comma after a single item too, so that the next can be appended (spec §11). Other files format as before.

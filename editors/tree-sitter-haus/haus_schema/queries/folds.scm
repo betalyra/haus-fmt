@@ -9,4 +9,7 @@
   (arguments)
   (block_string)
   (block_comment)
+  (rule)
+  (function_definition)
+  (pattern_definition)
 ] @fold

@@ -7,6 +7,9 @@
   (block_comment)
 ] @comment @spell
 
+; Names in rules (spec/rules.md): variables unless a pattern below says more
+(identifier) @variable
+
 "type" @keyword.type
 
 "import" @keyword.import
@@ -71,6 +74,70 @@
   "@" @attribute
   name: (identifier) @attribute)
 
+; Rules (spec/rules.md): definitions, clauses, patterns and conditions
+"fn" @keyword.function
+
+[
+  "pattern"
+  "chars"
+] @keyword.type
+
+[
+  "by"
+  "where"
+  "ok"
+  "bad"
+  "otherwise"
+] @keyword
+
+[
+  "if"
+  "then"
+  "else"
+] @keyword.conditional
+
+"tag" @variable.builtin
+
+(function_definition
+  name: (identifier) @function)
+
+(parameters
+  (identifier) @variable.parameter)
+
+(call
+  function: (identifier) @function.call)
+
+[
+  "len"
+  "has"
+] @function.builtin
+
+(pattern_name) @type
+
+((pattern_name) @constant.builtin
+  (#any-of? @constant.builtin "digit" "upper" "lower" "alpha" "alnum"))
+
+(pattern_definition
+  name: (pattern_name) @type.definition)
+
+(chars_definition
+  name: (pattern_name) @type.definition)
+
+(binder
+  tag: (tag) @constructor)
+
+(binder
+  argument: (identifier) @variable.parameter)
+
+(wildcard) @character.special
+
+(capture
+  name: (identifier) @variable.parameter)
+
+(integer) @number
+
+(quantifier) @operator
+
 [
   "="
   "|"
@@ -91,3 +158,29 @@
   ","
   ":"
 ] @punctuation.delimiter
+
+; Operators of conditions, after the brackets: `<` and `>` compare here.
+(comparison
+  operator: _ @operator)
+
+(binary_expression
+  operator: _ @operator)
+
+(unary_expression
+  operator: _ @operator)
+
+[
+  ".."
+  "??"
+] @operator
+
+; Word operators, after the operator fields above (a later pattern wins).
+[
+  "is"
+  "in"
+  "and"
+  "or"
+  "not"
+  "div"
+  "mod"
+] @keyword.operator
