@@ -459,4 +459,38 @@ def bigCond : String :=
 #guard loads (tagged bigCond "big upper") == "ok"
 #guard loads (tagged bigCond "big big") == "rule-too-large"
 
+/-! ## `import` is not a name (§3.1) -/
+
+#guard loads "pattern import = \"a\"\n" == "schema-syntax"
+#guard loads "fn import() = 1\n" == "schema-syntax"
+#guard loads "chars import = \"a\"\n" == "schema-syntax"
+#guard loads "fn f(import) = 1\n" == "schema-syntax"
+#guard isOk "" "s is {import: \"a\"}" == "schema-syntax"
+#guard loads "type T = closed < T String >\n  by \"test\"\n  where T(import): len(import) > 0\n  ok T(\"a\")\n  bad T(\"\")\n" == "schema-syntax"
+-- A name that only starts with `import` is a name.
+#guard isOk "chars importx = \"a\"\npattern imports = importx\nfn import_(x) = x" "s is imports, import_(len(s)) > 0" == "ok"
+#guard isOk "" "s is {imports: \"a\"}" == "ok"
+
+/-! ## The batch format's `@TYPE` lines (Appendix A): the tag clause only -/
+
+/-- `@type HEX`: the value without payload whose tag is `tag`, through `type`'s tag clause. -/
+def tagOnly (src type tag : String) : String :=
+  match load src.toList with
+  | .ok R => (checkTag R type tag).getD "ok"
+  | .error e => s!"load {e.code.name}: {e.reason}"
+
+-- Any tag, not only the type's name; the pattern, then named patterns' conditions and capture ranges.
+#guard tagOnly (tagged codes "code") "EUR" "CHF" == "ok"
+#guard tagOnly (tagged codes "code") "EUR" "XXX" == "not XXX"
+#guard tagOnly (tagged codes "code") "EUR" "Chf" == "no code"
+#guard tagOnly (tagged codes "code") "EUR" "" == "no code"
+#guard tagOnly (tagged "" "\"X\" {d: digit*2 in 10..20}") "EUR" "X15" == "ok"
+#guard tagOnly (tagged "" "\"X\" {d: digit*2 in 10..20}") "EUR" "X99" == "no code"
+-- Without length first: a long tag is matched, not rejected for its length.
+#guard tagOnly (tagged "" "upper*3") "EUR" "ABCD" == "no code"
+-- A type without a tag clause accepts every tag; a name that isn't a type of the file is rejected.
+#guard tagOnly (withRule "" "len(s) > 0") "T" "Anything" == "ok"
+#guard tagOnly (withRule "" "len(s) > 0") "T" "" == "ok"
+#guard tagOnly (tagged codes "code") "USD" "EUR" == "not a type of these rules"
+
 end Haus.RuleLang.Tests

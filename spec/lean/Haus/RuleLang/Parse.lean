@@ -61,7 +61,7 @@ def punct (c : Char) : P Unit := do
 
 def isNext (c : Char) : P Bool := do ws; return (← get).head? == some c
 
-/-- A name (`[a-z_][A-Za-z0-9_]*`, after `ws`): not `_` and not a reserved word. -/
+/-- A name (`[a-z_][A-Za-z0-9_]*`, after `ws`): not `_` and not a reserved word (`import` included). -/
 def name (what : String) : P String := do
   ws
   let t ← get
@@ -372,9 +372,9 @@ end
 
 /-! ## Shapes (the core schema grammar, `type`) -/
 
-/-- A lowercase word that can be a type parameter here: not a word of the rule language. -/
+/-- A lowercase word that can be a type parameter here: not a word of the rule language or `import`. -/
 def isParamWord (w : String) : Bool :=
-  w != "" && w != "closed" && w != "import" && w != "_" && !reserved w
+  w != "" && w != "closed" && w != "_" && !reserved w
 
 /-- Whether a type atom starts here. -/
 def startsAtom (t : Text) : Bool :=
