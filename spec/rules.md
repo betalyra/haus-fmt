@@ -550,7 +550,9 @@ literal they are `rule-invalid`.
 may have no parameters (`fn f() = 3`). Its parameters are distinct names
 (else `rule-invalid`). Its body may use its parameters, `len`, and functions
 defined before it, each called with as many arguments as it has parameters,
-and `*`, `div` and `mod` with their literals (§6.2); not `has` or `??`, which
+and `*`, `div` and `mod` with their literals (§6.2), which are written in the
+body: a parameter is never a literal (`fn f(x, k) = x * k` is `rule-invalid`);
+not `has` or `??`, which
 apply to captures only. So no function can call itself, directly or not.
 Anything else in a body is `rule-invalid` where the function is defined.
 Kinds are not judged there (a body's parameters have none, below): a kind
@@ -600,6 +602,9 @@ one beyond 64 bits matches no value of kind integer. A capture's
 interval is its declared range: that is sound because the range is checked
 before any condition reads the capture (§9.2). With `len(s) * 549755813887 > 0`
 a rule loads; with `len(s) * 549755813888 > 0` it is `rule-invalid`.
+An `Int64` binder name spans all 64 bits, so `g + 1`, `g - 1` and `-g` are
+`rule-invalid`; it can be compared, and `g div k`, `g mod k` and `g * 1`
+load.
 
 ### 6.6 Compared-only numbers
 
@@ -626,6 +631,10 @@ doesn't let `NaN` through.
 
 Every limit is fixed, computed on the rule when the schema is loaded,
 without expanding anything, and gives `rule-too-large` when it is exceeded.
+The counts can grow far beyond any limit before they are compared (a
+parameter used twice in each of a chain of functions, counts of 255 nested):
+a binding counts with saturating arithmetic, or stops counting once a limit is
+passed.
 
 | Limit | Value | Loads | Doesn't |
 |---|---|---|---|
@@ -652,7 +661,7 @@ inlined:
 | `p?`, `p*`, a capture `{x: p}` (also with a range) | 1 plus `p` |
 | `( p )` | `p` |
 | a reference to a named pattern | its body; the reference itself counts nothing |
-| `p*n..m` | 1 + m × `p` + (m − n): one sequence of `m` copies, the last `m − n` in options |
+| `p*n..m` | 1 + m × `p` + (m − n): one sequence of `m` copies, the last `m − n` in options, one node each, as counted here whatever the nesting of §5.5 |
 | `p*n` | as `p*n..n`: 1 + n × `p` (`p*0` counts 1) |
 | `p*n..` | 1 + n × `p` + 1 + `p`: one sequence of `n` copies, and a star of one more |
 
@@ -857,7 +866,8 @@ For a **type with a rule**:
    use; the kinds of §6; captures that may be absent (§6.3).
 3. Size (`rule-too-large`): the limits of §7 for each `is` and tag clause,
    and for each clause's conditions; at most 64 examples of each kind.
-4. Intervals (`rule-invalid`, §6.5).
+4. Intervals (`rule-invalid`, §6.5): capture ranges are evaluated and not
+   empty, and every expression fits 64 bits.
 5. Patterns (`rule-invalid`): ambiguity (§5.5); a tag clause's pattern
    accepts only tags (§4.3).
 6. Examples (`rule-invalid`): each is a value of the type's shape (§4.4).
@@ -1139,7 +1149,8 @@ reported by the harness, not by the format.
 **What a runner leaves out.** A runner applies this chapter, not the rest of
 core §14: it reads `import` lines for their syntax only and resolves nothing,
 and reports no error of core §14 when loading (`closed < >` without a rule
-loads). It still resolves the file's types as the core does (spreads, aliases,
+loads, and so does a file whose types don't resolve, such as `type R = R`:
+its `=` lines give that error's code). It still resolves the file's types as the core does (spreads, aliases,
 record cases) where a step needs them, such as examples against the shape and
 `=` lines. A type with a rule whose shape names a type the file doesn't
 define (a typo, or an imported type) is `rule-invalid`, in its first step
