@@ -230,7 +230,8 @@ The node count of `e` as an affine form in the parameters `ps` (draft:
 "every expression node and every literal of a set counts 1; `has(x)` and
 `x ?? d` count 1 each; a call contributes its body with each parameter
 replaced by its argument, and no node of its own"). Parentheses are no
-node; `len(x)` counts one, like an operator.
+node; `len(x)` counts one, like an operator; a negative literal `-5` counts one
+(`-x` and `-(5)` are a unary minus: one node and its operand).
 -/
 def sizeForm (env : Env) (ps : List String) : Expr → Nat × List Nat
   | .num _ | .str _ | .dflt _ _ => (1, List.replicate ps.length 0)
@@ -238,6 +239,7 @@ def sizeForm (env : Env) (ps : List String) : Expr → Nat × List Nat
     | some i => (0, unitVec ps.length i)
     | none => (1, List.replicate ps.length 0)
   | .paren a => sizeForm env ps a
+  | .neg (.num _) => (1, List.replicate ps.length 0)
   | .neg a | .not a => let (c, k) := sizeForm env ps a; (c + 1, k)
   | .bin _ a b | .cmp _ a b | .and a b | .or a b =>
     let (c, k) := sizeForm env ps a
@@ -276,6 +278,7 @@ def depthForm (env : Env) (ps : List String) : Expr → Nat × List (Option Nat)
   | .var x => match ps.idxOf? x with
     | some i => (0, (List.range ps.length).map fun j => if j == i then some 0 else none)
     | none => (0, List.replicate ps.length none)
+  | .neg (.num _) => (0, List.replicate ps.length none)
   | .paren a | .neg a | .not a => let (d, ds) := depthForm env ps a; (d + 1, ds.map (·.map (· + 1)))
   | .bin _ a b | .cmp _ a b | .and a b | .or a b =>
     let (d, ds) := depthForm env ps a
