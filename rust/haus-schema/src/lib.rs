@@ -76,6 +76,7 @@ mod locate;
 mod locator;
 pub mod packages;
 mod resolve;
+pub mod rulelang;
 pub mod rules;
 mod sources;
 pub mod syntax;

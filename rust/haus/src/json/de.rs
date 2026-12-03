@@ -323,7 +323,7 @@ where
 
 /// A type with the package rule `Ru` and the codec `C`: its base type read,
 /// checked by the rule (see [`crate::de::ruled`]), then given to the codec.
-pub fn codec_ruled<C: Codec, Ru: crate::Rule>(json: &Json, d: Decoder) -> R<C::Target>
+pub fn codec_ruled<C: Codec, Ru: crate::Ruled>(json: &Json, d: Decoder) -> R<C::Target>
 where
     C::Base: FromJson,
 {

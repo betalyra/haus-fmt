@@ -60,6 +60,7 @@ pub mod json;
 mod keys;
 mod parser;
 mod rule;
+pub mod rules;
 mod scan;
 mod secret;
 pub mod ser;
@@ -79,7 +80,7 @@ pub use error::{
 pub use formatter::{FormatOptions, Style, format, has_comments};
 pub use json::{FromJson, Json, ToJson};
 pub use parser::{DEBUG_DEPTH, Limits, MAX_SUPPORTED_DEPTH, parse_with};
-pub use rule::Rule;
+pub use rule::{Rule, Ruled};
 pub use secret::Secret;
 pub use ser::{Encode, Encoder};
 pub use value::{ByteString, IntoValue, List, Number, Record, Tag, Text, Value};

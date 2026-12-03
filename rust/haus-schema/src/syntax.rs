@@ -7,17 +7,25 @@
 //!
 //! What needs other files (names, arities, imports) is checked by
 //! [`Schema`](crate::Schema), and by the code generators of haus-fmt-build.
+//!
+//! The rule language (spec/rules.md) is read where it stands: `chars`, `fn`
+//! and `pattern` definitions, and a type's rule after its definition (`by …`),
+//! by the reader of [`rulelang::syntax`](crate::rulelang::syntax), into
+//! [`File::rules`] and [`TypeDef::rule`]. Their load checks run when a
+//! schema is loaded.
 
 use crate::packages::is_package_name;
 use crate::quote;
+use crate::rulelang::syntax::{self as rules, RuleSyntax, is_rule_word};
 use haus::{ErrorCode as Code, Value};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use winnow::ascii::{multispace1, till_line_ending};
 use winnow::combinator::{alt, cut_err, delimited, eof, fail, not, opt, peek, preceded, repeat, separated, terminated};
 use winnow::error::{ContextError, ErrMode, ModalResult, StrContext, StrContextValue};
 use winnow::prelude::*;
-use winnow::stream::{LocatingSlice, Location};
+use winnow::stream::{LocatingSlice, Location, Stateful};
 use winnow::token::{any, literal, none_of, one_of, take_while};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +154,9 @@ pub struct File {
     pub types: Vec<TypeDef>,
     /// What is allowed but probably not meant: unknown attributes, uses of deprecated types.
     pub warnings: Vec<Error>,
+    /// The rule language's definitions (`chars`, `fn`, `pattern`) in source
+    /// order, and the trees of every rule of the file.
+    pub rules: RuleSyntax,
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +175,11 @@ pub struct TypeDef {
     /// The `//` lines directly above.
     pub doc: String,
     pub attrs: Vec<Attribute>,
+    /// Its type is a variant written directly, not in parentheses: where a
+    /// rule may stand (spec/rules.md §2.2).
+    pub direct: bool,
+    /// Its rule in the rule language, if it has one.
+    pub rule: Option<Box<rules::Rule>>,
 }
 
 /// `@deprecated("use email")`: information for tools, never for decoding (spec §14).
@@ -268,17 +284,34 @@ pub struct Case {
 
 /// Parse and check a schema file.
 pub fn parse(text: &str) -> Result<File, Error> {
-    parse_file(text, false)
+    parse_file(text, false, false)
+}
+
+/// [`parse`] for the batch format of the rule language's differential
+/// runners (spec/rules.md Appendix A), which leaves out core §14's checks
+/// of a type defined twice and of `closed < >`: the rules report those.
+pub fn parse_for_rules(text: &str) -> Result<File, Error> {
+    parse_file(text, false, true)
 }
 
 /// [`parse`], but spreads of imported types (`< ...UserEvent >` with
 /// `UserEvent` imported) are left in `spreads`, after the file's own fields
 /// or tags, for [`Schema`](crate::Schema), which loads the imported files.
 pub fn parse_with_imported_spreads(text: &str) -> Result<File, Error> {
-    parse_file(text, true)
+    parse_file(text, true, false)
 }
 
-fn parse_file(text: &str, imported_spreads: bool) -> Result<File, Error> {
+/// What the parser keeps beside its input: the whole text, which the rule
+/// language's reader reads from, the trees of the rules read so far, and
+/// the first error in a rule, which ends the parse.
+#[derive(Debug)]
+struct State<'t> {
+    text: &'t str,
+    rules: RefCell<RuleSyntax>,
+    error: RefCell<Option<Fail>>,
+}
+
+fn parse_file(text: &str, imported_spreads: bool, for_rules: bool) -> Result<File, Error> {
     // The first mistake of the file, read from its start: a lexical one (or
     // types nested too deep) only if the grammar has no complaint before it.
     // So the text is parsed up to it, never past it; types nested too deep
@@ -288,7 +321,16 @@ fn parse_file(text: &str, imported_spreads: bool) -> Result<File, Error> {
         return Err(error(text, pos, Code::TypeTooDeep, reason));
     }
     let upto = lexical.as_ref().map_or(text.len(), |(pos, _, _)| *pos);
-    let file = file.parse(LocatingSlice::new(&text[..upto])).map_err(|e| {
+    let state = State { text: &text[..upto], rules: RefCell::default(), error: RefCell::default() };
+    let input = Stateful { input: LocatingSlice::new(&text[..upto]), state: &state };
+    let file = file.parse(input).map_err(|e| {
+        // A rule language part's error: the reader's, at its place.
+        if let Some((pos, code, reason)) = state.error.borrow_mut().take() {
+            return match &lexical {
+                Some((at, lcode, lreason)) if *at <= pos => error(text, *at, *lcode, lreason.clone()),
+                _ => error(text, pos, code, reason),
+            };
+        }
         let expected = e.inner().context().find_map(|c| match c {
             StrContext::Expected(StrContextValue::Description(d)) => Some(d.to_string()),
             StrContext::Expected(StrContextValue::StringLiteral(s)) => Some(format!("'{s}'")),
@@ -321,7 +363,9 @@ fn parse_file(text: &str, imported_spreads: bool) -> Result<File, Error> {
         return Err(error(text, pos, code, reason));
     }
     let at = |(pos, code, reason): Fail| error(text, pos, code, reason);
-    let mut warnings = check(&file).map_err(at)?;
+    let file = File { rules: state.rules.into_inner(), ..file };
+    definition_names(&file).map_err(at)?;
+    let mut warnings = check(&file, for_rules).map_err(at)?;
     // Before spreads are copied in, so each use is reported once, where it is written.
     warnings.extend(deprecated_uses(&file));
     let file = expand(file, imported_spreads).map_err(at)?;
@@ -393,7 +437,7 @@ fn found(rest: &str) -> String {
 
 // ── grammar ──────────────────────────────────────────────────
 
-type Input<'a> = LocatingSlice<&'a str>;
+type Input<'a> = Stateful<LocatingSlice<&'a str>, &'a State<'a>>;
 type E = ErrMode<ContextError>;
 
 const KEYWORDS: [&str; 3] = ["type", "import", "closed"];
@@ -446,7 +490,10 @@ fn lower(i: &mut Input) -> ModalResult<String> {
 /// A type parameter: a lower-case word that isn't a keyword. One starting
 /// with `_` is read too, for [`check`] to say what is wrong with it.
 fn param(i: &mut Input) -> ModalResult<String> {
-    lower.verify(|w: &String| !KEYWORDS.contains(&w.as_str())).context(expected("a type parameter")).parse_next(i)
+    lower
+        .verify(|w: &String| !KEYWORDS.contains(&w.as_str()) && !is_rule_word(w))
+        .context(expected("a type parameter"))
+        .parse_next(i)
 }
 
 /// A `"…"` string, with the escapes of data strings (spec §4): [`lexis`]
@@ -486,18 +533,48 @@ fn lexis(text: &str) -> Result<(), Fail> {
     let mut i = if text.starts_with('\u{feff}') { 3 } else { 0 };
     // Parentheses, records and variants nest within a type (type-too-deep).
     let mut depth = 0usize;
+    // In a part of the rule language (from `by`, `fn`, `pattern` or `chars`
+    // at the top level up to the next `type`, `import` or attribute), whose
+    // brackets and comparisons are no types: its depth is the reader's (§7.7).
+    let mut rule = false;
     while let Some(&c) = b.get(i) {
         let rest = &b[i..];
         i = match c {
             b' ' | b'\t' | b'\n' | b'\r' => trivia(b, i, &data)?,
-            b'(' | b'{' | b'<' => {
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let end = i + rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+                let word = &text[i..end];
+                if depth == 0 && !rule && matches!(word, "by" | "fn" | "pattern" | "chars") {
+                    rule = true;
+                } else if depth == 0 && rule && matches!(word, "type" | "import") {
+                    rule = false;
+                }
+                end
+            }
+            b'"' if rule && rest.starts_with(b"\"\"\"") => match after_block_string(b, i + 3) {
+                Some(end) => end,
+                None => return Ok(()),
+            },
+            b'(' | b'{' | b'[' if rule => {
+                depth += 1;
+                i + 1
+            }
+            b')' | b'}' | b']' if rule => {
+                depth = depth.saturating_sub(1);
+                i + 1
+            }
+            b'@' if rule && depth == 0 => {
+                rule = false;
+                i
+            }
+            b'(' | b'{' | b'<' if !rule => {
                 depth += 1;
                 if depth > MAX_TYPE_NESTING {
                     return Err((i, Code::TypeTooDeep, format!("types nested deeper than {MAX_TYPE_NESTING} levels")));
                 }
                 i + 1
             }
-            b')' | b'}' | b'>' => {
+            b')' | b'}' | b'>' if !rule => {
                 depth = depth.saturating_sub(1);
                 i + 1
             }
@@ -567,23 +644,58 @@ fn trivia(b: &[u8], start: usize, data: &impl Fn(usize, usize) -> Result<(), Fai
     Ok(i)
 }
 
+const ITEM: &str = "'type', 'import', 'chars', 'fn' or 'pattern'";
+
 fn file(i: &mut Input) -> ModalResult<File> {
     enum Item {
         Import(Import),
         Type(TypeDef),
+        Rule,
     }
-    let item = alt((import.map(Item::Import), typedef.map(Item::Type))).context(expected("'type' or 'import'"));
+    let item = alt((import.map(Item::Import), typedef.map(Item::Type), rule_definition.map(|()| Item::Rule)))
+        .context(expected(ITEM));
     let items: Vec<Item> =
-        delimited((opt('\u{feff}'), ws), repeat(0.., item), eof.context(expected("'type' or 'import'")))
-            .parse_next(i)?;
+        delimited((opt('\u{feff}'), ws), repeat(0.., item), eof.context(expected(ITEM))).parse_next(i)?;
     let (imports, types) = items.into_iter().fold((vec![], vec![]), |(mut imports, mut types), item| {
         match item {
             Item::Import(imp) => imports.push(imp),
             Item::Type(def) => types.push(def),
+            Item::Rule => {}
         }
         (imports, types)
     });
-    Ok(File { imports, types, warnings: vec![] })
+    Ok(File { imports, types, warnings: vec![], rules: RuleSyntax::default() })
+}
+
+/// A part of the rule language read by its reader at the current place,
+/// which `read` gives back with where the text after it starts; the parse
+/// goes on there. Its error ends the parse.
+fn rule_part<T>(
+    i: &mut Input,
+    read: impl FnOnce(&str, usize, &mut rules::Ast) -> Result<(T, usize), Fail>,
+) -> ModalResult<T> {
+    let state = i.state;
+    let start = i.current_token_start();
+    let read = read(state.text, start, &mut state.rules.borrow_mut().ast);
+    match read {
+        Ok((x, end)) => {
+            let _ = i.next_slice(end - start);
+            ws.parse_next(i)?;
+            Ok(x)
+        }
+        Err(why) => {
+            *state.error.borrow_mut() = Some(why);
+            cut_err(fail.context(expected("a part of the rule language"))).parse_next(i)
+        }
+    }
+}
+
+/// `chars`, `fn` or `pattern`: a definition of the rule language.
+fn rule_definition(i: &mut Input) -> ModalResult<()> {
+    peek(alt((keyword("chars"), keyword("fn"), keyword("pattern")))).parse_next(i)?;
+    let def = rule_part(i, rules::read_definition)?;
+    i.state.rules.borrow_mut().definitions.push(def);
+    Ok(())
 }
 
 fn import(i: &mut Input) -> ModalResult<Import> {
@@ -650,13 +762,25 @@ pub fn is_path(module: &str) -> bool {
 }
 
 fn typedef(i: &mut Input) -> ModalResult<TypeDef> {
-    let (attrs, (pos, name, params, ty)) = attributed(
+    let (attrs, (pos, name, params, (paren, ty))) = attributed(
         "'type' after the attributes",
-        preceded(keyword("type"), cut_err((pos, upper, repeat(0.., param), preceded(sym("="), ty)))),
+        preceded(keyword("type"), cut_err((pos, upper, repeat(0.., param), preceded(sym("="), (opt(peek('(')), ty))))),
     )
     .parse_next(i)?;
+    let direct = paren.is_none() && matches!(ty, Ty::Variant { .. });
+    // A rule after the type (spec/rules.md §4): `by …`.
+    let rule = match peek(opt(keyword("by"))).parse_next(i)? {
+        Some(()) => {
+            let own: Vec<String> = match &ty {
+                Ty::Variant { cases, .. } => cases.iter().map(|c| c.tag.clone()).collect(),
+                _ => vec![],
+            };
+            Some(Box::new(rule_part(i, |text, at, ast| rules::read_rule(text, at, ast, own))?))
+        }
+        None => None,
+    };
     // The doc comment is filled in by `parse`, which has the whole text.
-    Ok(TypeDef { name, params, ty, pos, doc: String::new(), attrs })
+    Ok(TypeDef { name, params, ty, pos, doc: String::new(), attrs, direct, rule })
 }
 
 /// `@name` or `@name(value, …)`, then whitespace. The arguments are haus
@@ -903,12 +1027,13 @@ fn doc_comment(text: &str, pos: usize) -> String {
 /// or named like a prelude type, duplicate fields and tags, `closed < >`,
 /// row parameters (`...r`), and attributes with arguments they don't take,
 /// twice on one thing, or on a spread. Returns the warnings: unknown attributes.
-fn check(file: &File) -> Result<Vec<Fail>, Fail> {
+fn check(file: &File, for_rules: bool) -> Result<Vec<Fail>, Fail> {
     fn first_duplicate<'a>(mut names: impl Iterator<Item = (&'a str, usize)>) -> Option<(&'a str, usize)> {
         let mut seen = HashSet::new();
         names.find(|(n, _)| !seen.insert(*n))
     }
-    if let Some((name, pos)) = first_duplicate(file.types.iter().map(|d| (d.name.as_str(), d.pos))) {
+    let types = file.types.iter().map(|d| (d.name.as_str(), d.pos));
+    if let Some((name, pos)) = first_duplicate(types).filter(|_| !for_rules) {
         return Err((pos, Code::DuplicateType, format!("{name} is defined twice")));
     }
     if let Some(d) = file.types.iter().find(|d| PRELUDE.iter().any(|(n, _)| *n == d.name)) {
@@ -943,7 +1068,8 @@ fn check(file: &File) -> Result<Vec<Fail>, Fail> {
             }
         }
     }
-    fn ty(t: &Ty) -> Result<(), Fail> {
+    fn ty(t: &Ty, for_rules: bool) -> Result<(), Fail> {
+        let ty = |t: &Ty| ty(t, for_rules);
         let rows = match t {
             Ty::Record { spreads, .. } | Ty::Variant { spreads, .. } => spreads.as_slice(),
             _ => &[],
@@ -974,7 +1100,9 @@ fn check(file: &File) -> Result<Vec<Fail>, Fail> {
                 Some((key, pos)) => Err((pos, Code::DuplicateField, format!("duplicate field {key}"))),
                 None => fields.iter().try_for_each(|f| ty(&f.ty)),
             },
-            Ty::Variant { closed: true, cases, spreads, pos } if cases.is_empty() && spreads.is_empty() => {
+            Ty::Variant { closed: true, cases, spreads, pos }
+                if cases.is_empty() && spreads.is_empty() && !for_rules =>
+            {
                 Err((*pos, Code::ClosedEmptyVariant, "a closed variant needs at least one tag".into()))
             }
             Ty::Variant { cases, .. } => match first_duplicate(cases.iter().map(|c| (c.tag.as_str(), c.pos))) {
@@ -983,7 +1111,7 @@ fn check(file: &File) -> Result<Vec<Fail>, Fail> {
             },
         }
     }
-    file.types.iter().try_for_each(|d| ty(&d.ty))?;
+    file.types.iter().try_for_each(|d| ty(&d.ty, for_rules))?;
     let warnings = attribute_lists(file).into_iter().map(attributes).collect::<Result<Vec<_>, _>>()?;
     Ok(warnings.concat())
 }
@@ -1403,4 +1531,10 @@ fn substitute(t: &Ty, env: &[(String, Ty)]) -> Ty {
 fn duplicate<'a>(mut names: impl Iterator<Item = (&'a str, usize, Option<usize>)>) -> Option<(&'a str, usize)> {
     let mut seen = HashSet::new();
     names.find(|(n, _, _)| !seen.insert(*n)).map(|(n, pos, from)| (n, from.unwrap_or(pos)))
+}
+
+/// Names of the rule language's definitions as names of captures,
+/// parameters or binders (spec/rules.md §3.1): checked once the file is read.
+fn definition_names(file: &File) -> Result<(), Fail> {
+    rules::name_clash(&file.rules).map_or(Ok(()), Err)
 }

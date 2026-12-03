@@ -49,3 +49,27 @@ pub trait Rule {
     /// the package's schema can't slip a value past it.
     fn check(value: &Value) -> Result<(), String>;
 }
+
+/// What generated code checks a type's decoded values with: a package's
+/// rule ([`Rule`], which has a name), or the type's rule in the rule
+/// language (spec/rules.md), which has none: haus-fmt-build generates one
+/// for each type with such a rule, checking it with its schema file's
+/// compiled [`crate::rules::Program`]. A value it rejects is
+/// `rule-rejected` when decoding (with the type's id, and the rule's name
+/// if it has one) and `cannot-encode` when encoding.
+pub trait Ruled {
+    /// The id of the type it checks: `@haus-fmt/money@1#Currency`.
+    const ID: &'static str;
+    /// The package rule's name; None for a rule of the rule language.
+    const NAME: Option<&'static str>;
+    /// Ok if the rule accepts `value`, the value the schema decoded; otherwise the message.
+    fn check(value: &Value) -> Result<(), String>;
+}
+
+impl<R: Rule> Ruled for R {
+    const ID: &'static str = R::ID;
+    const NAME: Option<&'static str> = Some(R::NAME);
+    fn check(value: &Value) -> Result<(), String> {
+        R::check(value)
+    }
+}

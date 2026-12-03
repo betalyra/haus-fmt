@@ -59,7 +59,7 @@ type Cause = Arc<dyn StdError + Send + Sync + 'static>;
 /// Who rejected a value its type's schema accepts: [`Rejection`], owned.
 #[derive(Debug, Clone)]
 enum Rejected {
-    Rule { type_id: String, rule: String },
+    Rule { type_id: String, rule: Option<String> },
     Codec { type_id: String, cause: Cause },
 }
 
@@ -80,21 +80,22 @@ impl PartialEq for Rejected {
 impl Eq for Rejected {}
 
 /// Who rejected a value its type's schema accepts (spec §13.4, packages.md
-/// §6): a package's rule (`rule-rejected`) or the application's codec
-/// (`codec-rejected`). [`DecodeError::rejection`] gives it.
+/// §6, rules.md §9.5): the type's rule (`rule-rejected`) or the
+/// application's codec (`codec-rejected`). [`DecodeError::rejection`] gives it.
 ///
 /// ```
 /// use haus::{DecodeError, Rejection};
 ///
 /// let e = DecodeError::rule_rejected("@haus-fmt/money@1#Currency", "iso", "US is no ISO 4217 currency");
-/// assert!(matches!(e.rejection(), Some(Rejection::Rule { rule: "iso", .. })));
+/// assert!(matches!(e.rejection(), Some(Rejection::Rule { rule: Some("iso"), .. })));
 /// assert_eq!(e.rejection().map(|r| r.type_id()), Some("@haus-fmt/money@1#Currency"));
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub enum Rejection<'a> {
-    /// `rule-rejected`: the package's rule `rule` (`iso`) of the type `type_id`
-    /// (`@haus-fmt/money@1#Currency`) rejects the value.
-    Rule { type_id: &'a str, rule: &'a str },
+    /// `rule-rejected`: the rule of the type `type_id`
+    /// (`@haus-fmt/money@1#Currency`) rejects the value: a package's rule
+    /// `rule` (`iso`), or a rule of the rule language, which has no name (None).
+    Rule { type_id: &'a str, rule: Option<&'a str> },
     /// `codec-rejected`: the application's codec for the type `type_id`
     /// rejects the value, with `cause`, the error the codec failed with.
     /// [`std::error::Error::source`] gives the cause too: downcast it to the
@@ -113,7 +114,7 @@ impl<'a> Rejection<'a> {
     /// The name of the package's rule that rejected the value; None for a codec.
     pub fn rule(self) -> Option<&'a str> {
         match self {
-            Rejection::Rule { rule, .. } => Some(rule),
+            Rejection::Rule { rule, .. } => rule,
             Rejection::Codec { .. } => None,
         }
     }
@@ -406,8 +407,16 @@ impl DecodeError {
         rule: impl Into<String>,
         reason: impl Into<String>,
     ) -> DecodeError {
-        let rejected = Rejected::Rule { type_id: type_id.into(), rule: rule.into() };
+        let rejected = Rejected::Rule { type_id: type_id.into(), rule: Some(rule.into()) };
         DecodeError::new(ErrorCode::RuleRejected, reason).rejected_by(rejected)
+    }
+
+    /// `rule-rejected` (rules.md §9.5): the rule of the type `type_id`, in
+    /// the rule language, rejects a value its shape accepts, with `message`,
+    /// the failure's message. Such a rule has no name.
+    pub fn type_rule_rejected(type_id: impl Into<String>, message: impl Into<String>) -> DecodeError {
+        let rejected = Rejected::Rule { type_id: type_id.into(), rule: None };
+        DecodeError::new(ErrorCode::RuleRejected, message).rejected_by(rejected)
     }
 
     /// `codec-rejected` (spec §13.4): the application's codec for the type
@@ -433,7 +442,9 @@ impl DecodeError {
     /// failed with); None for every other error.
     pub fn rejection(&self) -> Option<Rejection<'_>> {
         match (self.code, self.details.rejected()?) {
-            (ErrorCode::RuleRejected, Rejected::Rule { type_id, rule }) => Some(Rejection::Rule { type_id, rule }),
+            (ErrorCode::RuleRejected, Rejected::Rule { type_id, rule }) => {
+                Some(Rejection::Rule { type_id, rule: rule.as_deref() })
+            }
             (ErrorCode::CodecRejected, Rejected::Codec { type_id, cause }) => {
                 Some(Rejection::Codec { type_id, cause: cause.as_ref() })
             }

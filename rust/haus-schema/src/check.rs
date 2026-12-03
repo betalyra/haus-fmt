@@ -135,7 +135,7 @@ enum More {
     Syntax(SyntaxError),
     /// The package's rule that rejected the value (`rule-rejected`,
     /// packages.md §6): the type's id and the rule's name.
-    Rule { type_id: String, rule: String },
+    Rule { type_id: String, rule: Option<String> },
 }
 
 impl Issue {
@@ -166,7 +166,9 @@ impl Issue {
     /// other issue (a schema decodes with no codecs: no `codec-rejected`).
     pub fn rejection(&self) -> Option<haus::Rejection<'_>> {
         match (self.code, self.more.as_deref()) {
-            (Code::RuleRejected, Some(More::Rule { type_id, rule })) => Some(haus::Rejection::Rule { type_id, rule }),
+            (Code::RuleRejected, Some(More::Rule { type_id, rule })) => {
+                Some(haus::Rejection::Rule { type_id, rule: rule.as_deref() })
+            }
             _ => None,
         }
     }
@@ -283,7 +285,10 @@ impl Schema {
         let rejected = |e: Issue| match e.rejection() {
             Some(haus::Rejection::Rule { type_id, rule }) => Issue {
                 code: Code::CannotEncode,
-                message: format!("{} (the rule {rule} of {type_id})", e.message),
+                message: match rule {
+                    Some(rule) => format!("{} (the rule {rule} of {type_id})", e.message),
+                    None => format!("{} (the rule of {type_id})", e.message),
+                },
                 more: None,
                 ..e.clone()
             },
@@ -988,7 +993,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     fn ruled(&mut self, rules: &[&PackageRule], out: Value, loc: Loc) -> Option<Value> {
         for rule in rules {
             if let Err(reason) = (rule.check)(&out) {
-                let rejected = More::Rule { type_id: rule.id.to_string(), rule: rule.name.to_string() };
+                let rejected = More::Rule { type_id: rule.id.to_string(), rule: Some(rule.name.to_string()) };
                 self.report_more(Severity::Error, Code::RuleRejected, reason, Some(rejected), span(loc));
                 return None;
             }

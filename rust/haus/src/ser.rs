@@ -5,7 +5,7 @@ use crate::de::{AnyTag, Bytes, Decimal, Int, Unknown};
 use crate::scan::{Special, is_ident, next_special};
 use crate::value::{self, args_depth, is_normalized};
 use crate::{
-    ByteString, Codec, EncodeError, ErrorCode as Code, Limits, List, Number, Record, Rule, Secret, Segment, Tag, Text,
+    ByteString, Codec, EncodeError, ErrorCode as Code, Limits, List, Number, Record, Ruled, Secret, Segment, Tag, Text,
     Value,
 };
 use std::cell::Cell;
@@ -422,7 +422,7 @@ pub fn codec<C: Codec>(x: &C::Target, e: Encoder) -> R {
 /// A value of a type with the package rule `Ru`, encoded with `e`: the rule
 /// decides on the value encoded (packages.md §6), and a value it rejects is
 /// `cannot-encode`, at the place of the type.
-pub fn ruled<Ru: Rule>(value: Value, e: Encoder) -> R {
+pub fn ruled<Ru: Ruled>(value: Value, e: Encoder) -> R {
     match e.rules {
         true => Ru::check(&value).map(|()| value).map_err(cannot_encode::<Ru>),
         false => Ok(value),
@@ -432,13 +432,17 @@ pub fn ruled<Ru: Rule>(value: Value, e: Encoder) -> R {
 /// A value the rule `Ru` rejects for `reason`, when encoding.
 #[cold]
 #[inline(never)]
-fn cannot_encode<Ru: Rule>(reason: String) -> EncodeError {
-    EncodeError::new(Code::CannotEncode, format!("{reason} (the rule {} of {})", Ru::NAME, Ru::ID))
+fn cannot_encode<Ru: Ruled>(reason: String) -> EncodeError {
+    let rule = match Ru::NAME {
+        Some(name) => format!("the rule {name} of {}", Ru::ID),
+        None => format!("the rule of {}", Ru::ID),
+    };
+    EncodeError::new(Code::CannotEncode, format!("{reason} ({rule})"))
 }
 
 /// A type with the package rule `Ru` and the codec `C`: back to its base
 /// type, encoded, then checked by the rule.
-pub fn codec_ruled<C: Codec, Ru: Rule>(x: &C::Target, e: Encoder) -> R {
+pub fn codec_ruled<C: Codec, Ru: Ruled>(x: &C::Target, e: Encoder) -> R {
     ruled::<Ru>(codec::<C>(x, e)?, e)
 }
 

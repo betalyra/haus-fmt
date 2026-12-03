@@ -7,7 +7,7 @@
 //! them (a DAG) or contain itself, so it needs no node limit beyond the
 //! memory it takes, only the depth limit of [`Decoder`].
 
-use crate::{Codec, DecodeError, Encode, Encoder, ErrorCode as Code, Limits, Number, Rule, Secret, Tag, Value};
+use crate::{Codec, DecodeError, Encode, Encoder, ErrorCode as Code, Limits, Number, Ruled, Secret, Tag, Value};
 use std::collections::{BTreeMap, HashMap};
 
 type R<T> = Result<T, DecodeError>;
@@ -502,7 +502,7 @@ pub fn codec_inside_out<C: Codec, Inner: Decode>(v: &Value, d: Decoder) -> R<C::
 /// A value the rule rejects is `rule-rejected`, at the place of the type,
 /// with the type's id and the rule's name. The rules of the types inside
 /// `x` were checked when they were decoded: encoding it checks none.
-pub fn ruled<Ru: Rule, T: Encode>(x: T, d: Decoder) -> R<T> {
+pub fn ruled<Ru: Ruled, T: Encode>(x: T, d: Decoder) -> R<T> {
     let decoded = x.encode_with(Encoder::new(d.limits()).reveal_secrets().without_rules());
     match Ru::check(&decoded.map_err(crate::EncodeError::into_decode)?) {
         Ok(()) => Ok(x),
@@ -513,14 +513,17 @@ pub fn ruled<Ru: Rule, T: Encode>(x: T, d: Decoder) -> R<T> {
 /// A value the rule `Ru` rejects for `reason`: `rule-rejected` (packages.md §6).
 #[cold]
 #[inline(never)]
-fn rule_rejected<Ru: Rule>(reason: String) -> DecodeError {
-    DecodeError::rule_rejected(Ru::ID, Ru::NAME, reason)
+fn rule_rejected<Ru: Ruled>(reason: String) -> DecodeError {
+    match Ru::NAME {
+        Some(name) => DecodeError::rule_rejected(Ru::ID, name, reason),
+        None => DecodeError::type_rule_rejected(Ru::ID, reason),
+    }
 }
 
 /// A type with the package rule `Ru` and the codec `C`: its base type
 /// decoded, checked by the rule, then given to the codec (packages.md §6:
 /// no codec can make a value pass a rule).
-pub fn codec_ruled<C: Codec, Ru: Rule>(v: &Value, d: Decoder) -> R<C::Target> {
+pub fn codec_ruled<C: Codec, Ru: Ruled>(v: &Value, d: Decoder) -> R<C::Target> {
     let base = ruled::<Ru, _>(C::Base::decode_with(v, d)?, d)?;
     C::decode(base).map_err(codec_rejected::<C>)
 }
