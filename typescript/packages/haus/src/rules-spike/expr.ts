@@ -3,7 +3,7 @@
  * inlining), scope, inlining, kinds with 64-bit intervals, and the evaluator
  * (doubles when a condition stays within 2^53, BigInt otherwise).
  */
-import { RuleError, type Expr, type PatAst } from "./syntax.js"
+import { RuleError, run, sub, type Expr, type PatAst, type Task } from "./syntax.js"
 
 export const LIMITS = { positions: 1024, positionsWithCaptures: 256, count: 255, captures: 32, digits: 18, nodes: 4096 } as const
 export type Interval = readonly [bigint, bigint]
@@ -58,7 +58,11 @@ const negativeLiteral = (e: Expr): boolean => e.k === "neg" && e.a.k === "num" &
  * the body doesn't use counts once, as written (inlining drops it, the count
  * doesn't).
  */
-export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>): Form {
+export const sizeForm = (e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>): Form => run(sizeT(e, params, fns))
+
+// Every pass here is a task on an explicit stack (`run`): an expression nests as deep as its rule (2000 levels)
+// without the JavaScript stack.
+function* sizeT(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>): Task<Form> {
   const zero: Form = { c: 0, k: params.map(() => 0) }
   const one: Form = { ...zero, c: 1 }
   // `s is p` is not an expression: its pattern's named conditions are counted where it is resolved.
@@ -68,12 +72,11 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
     const i = params.indexOf(e.name)
     return i < 0 ? one : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
   }
-  // Loops calling sizeForm itself: one frame per level of nesting, so 2000 levels fit the default stack.
   const fn = e.k === "call" ? fns.get(e.name) : undefined
   let acc: Form = { ...zero, c: fn?.size.c ?? (e.k === "chain" ? Math.min(CAP, e.ops.length) : 1) }
   for (const [j, x] of children(e).entries()) {
     const k = fn?.size.k[j] ?? 1
-    acc = plus(acc, times(k === 0 ? 1 : k, sizeForm(x, params, fns)))
+    acc = plus(acc, times(k === 0 ? 1 : k, yield* sub(sizeT(x, params, fns))))
   }
   return acc
 }
@@ -109,27 +112,28 @@ const NONE = -Infinity
 const dmax = (a: DepthForm, b: DepthForm): DepthForm => ({ c: Math.max(a.c, b.c), w: a.w.map((x, i) => Math.max(x, b.w[i]!)) })
 const shift = (f: DepthForm, k: number): DepthForm => ({ c: f.c + k, w: f.w.map((x) => x + k) })
 
-export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>, patDepth: (p: PatAst) => number): DepthForm {
+export const depthForm = (e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>, patDepth: (p: PatAst) => number): DepthForm =>
+  run(depthT(e, params, fns, patDepth))
+
+function* depthT(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>, patDepth: (p: PatAst) => number): Task<DepthForm> {
   const leaf = (c: number): DepthForm => ({ c, w: params.map(() => NONE) })
-  const own = (): DepthForm => {
-    if (e.k === "is") return leaf(patDepth(e.p))
-    if (negativeLiteral(e) || e.k === "num" || e.k === "str" || e.k === "dflt" || (e.k === "call" && e.name === "has")) return leaf(0)
-    if (e.k === "var") {
-      const i = params.indexOf(e.name)
-      return i < 0 ? leaf(0) : { c: NONE, w: params.map((_, j) => (j === i ? 0 : NONE)) }
-    }
-    // A function's argument stands at its parameter's place in the body, an unused one at the call itself; other
-    // operands at the node. A loop calling depthForm itself: two frames per level of nesting (depthForm, own).
-    const fn = e.k === "call" ? fns.get(e.name) : undefined
-    let acc = leaf(fn?.depth.c ?? 0)
-    for (const [j, x] of children(e).entries()) {
-      const w = fn?.depth.w[j] ?? 0
-      acc = dmax(acc, shift(depthForm(x, params, fns, patDepth), w === NONE ? 0 : w))
-    }
-    // A level: a call (with its arguments), `not`, unary `-`, `if`; an operator none.
-    return shift(acc, e.k === "call" || e.k === "not" || e.k === "neg" || e.k === "if" ? 1 : 0)
+  const paren = e.paren ?? 0
+  if (e.k === "is") return shift(leaf(patDepth(e.p)), paren)
+  if (negativeLiteral(e) || e.k === "num" || e.k === "str" || e.k === "dflt" || (e.k === "call" && e.name === "has")) return shift(leaf(0), paren)
+  if (e.k === "var") {
+    const i = params.indexOf(e.name)
+    return shift(i < 0 ? leaf(0) : { c: NONE, w: params.map((_, j) => (j === i ? 0 : NONE)) }, paren)
   }
-  return shift(own(), e.paren ?? 0)
+  // A function's argument stands at its parameter's place in the body, an unused one at the call itself; other
+  // operands at the node.
+  const fn = e.k === "call" ? fns.get(e.name) : undefined
+  let acc = leaf(fn?.depth.c ?? 0)
+  for (const [j, x] of children(e).entries()) {
+    const w = fn?.depth.w[j] ?? 0
+    acc = dmax(acc, shift(yield* sub(depthT(x, params, fns, patDepth)), w === NONE ? 0 : w))
+  }
+  // A level: a call (with its arguments), `not`, unary `-`, `if`; an operator none.
+  return shift(acc, (e.k === "call" || e.k === "not" || e.k === "neg" || e.k === "if" ? 1 : 0) + paren)
 }
 
 // ── scope and inlining ───────────────────────────────────────
@@ -143,7 +147,10 @@ export const BUILTINS: Readonly<Record<string, number>> = { has: 1, len: 1 }
  * and `div`, `mod` a positive literal on the right, written there; `has` and
  * `??` take a capture, never a function's parameter.
  */
-export function checkNames(e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<string, Fn>, params: ReadonlySet<string> = new Set()): void {
+export const checkNames = (e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<string, Fn>, params: ReadonlySet<string> = new Set()): void =>
+  run(namesT(e, known, fns, params))
+
+function* namesT(e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<string, Fn>, params: ReadonlySet<string>): Task<void> {
   switch (e.k) {
     case "var": case "dflt":
       if (!known(e.name)) invalid(`${e.name} is not defined here`)
@@ -165,8 +172,7 @@ export function checkNames(e: Expr, known: (name: string) => boolean, fns: Reado
       break
     case "is": return invalid("`is` stands only at the start of a condition")
   }
-  // A loop calling checkNames itself: one frame per level of nesting.
-  for (const x of children(e)) checkNames(x, known, fns, params)
+  for (const x of children(e)) yield* sub(namesT(x, known, fns, params))
 }
 
 /** What a caller checks on each argument of a call, as written in its scope, whether or not the body uses its parameter. */
@@ -179,25 +185,26 @@ export type ArgumentCheck = (arg: Expr, fn: string) => void
  * the caller's scope: "as if inlined" is about the body, an argument is
  * checked where it is written.
  */
-export function inline(
-  e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argument: ArgumentCheck = () => {}, sub: ReadonlyMap<string, Expr> = new Map(),
-): Expr {
-  if (e.k === "var") return sub.get(e.name) ?? e
+export const inline = (
+  e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argument: ArgumentCheck = () => {}, bound: ReadonlyMap<string, Expr> = new Map(),
+): Expr => run(inlineT(e, fns, used, argument, bound))
+
+function* inlineT(e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argument: ArgumentCheck, bound: ReadonlyMap<string, Expr>): Task<Expr> {
+  if (e.k === "var") return bound.get(e.name) ?? e
   if (e.k === "dflt") {
-    const s = sub.get(e.name)
+    const s = bound.get(e.name)
     if (s === undefined) return e
     return s.k === "var" ? { ...e, name: s.name } : invalid("?? needs a capture")
   }
-  // The operands, inlined by a loop calling inline itself: one frame per level of nesting.
   const xs: Expr[] = []
-  for (const x of children(e)) xs.push(inline(x, fns, used, argument, sub))
+  for (const x of children(e)) xs.push(yield* sub(inlineT(x, fns, used, argument, bound)))
   switch (e.k) {
     case "call": {
       const fn = fns.get(e.name)
       if (fn === undefined) return { ...e, args: xs }
       used.add(e.name)
       xs.forEach((a) => argument(a, e.name))
-      return inline(fn.body, fns, used, argument, new Map(fn.params.map((p, i) => [p, xs[i]!])))
+      return yield* sub(inlineT(fn.body, fns, used, argument, new Map(fn.params.map((p, i) => [p, xs[i]!]))))
     }
     case "bin": return { ...e, a: xs[0]!, b: xs[1]! }
     case "chain": return { ...e, xs }
@@ -248,12 +255,14 @@ export const newWidest = (): Widest => ({ v: 0n, known: new WeakMap() })
 /**
  * The kind of an inlined expression, with the interval of an integer; checks it fits 64 bits. Each node once:
  * inlining shares an argument between its uses and checks it where written, then again inside the body, so a
- * call nested in calls would otherwise be checked again at every level (and as deep as it is nested).
+ * call nested in calls would otherwise be checked again at every level.
  */
-export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
+export const kindOf = (e: Expr, scope: Scope, widest: Widest): Kind => run(kindT(e, scope, widest))
+
+function* kindT(e: Expr, scope: Scope, widest: Widest): Task<Kind> {
   const seen = widest.known.get(e)
   if (seen !== undefined) return seen
-  const k = kindOfNode(e, scope, widest)
+  const k = yield* kindNodeT(e, scope, widest)
   widest.known.set(e, k)
   return k
 }
@@ -264,22 +273,21 @@ function fits(widest: Widest, iv: Interval): Interval {
   widest.v = maxB(widest.v, -iv[0], iv[1])
   return iv
 }
-// kindOfNode calls kindOf directly or through one of these: module functions, so a level of nesting costs a few
-// small frames and no closures.
-function intOf(x: Expr, scope: Scope, widest: Widest): Interval {
-  const k = kindOf(x, scope, widest)
+function* intT(x: Expr, scope: Scope, widest: Widest): Task<Interval> {
+  const k = yield* sub(kindT(x, scope, widest))
   return k.k === "int" ? k.iv : k.k === "cmp" ? invalid(`a ${k.num} is compared only`) : invalid(`expected an integer, found ${k.k}`)
 }
-function boolOf(x: Expr, scope: Scope, widest: Widest): void {
-  if (kindOf(x, scope, widest).k !== "bool") invalid("expected a condition")
+function* boolT(x: Expr, scope: Scope, widest: Widest): Task<void> {
+  if ((yield* sub(kindT(x, scope, widest))).k !== "bool") invalid("expected a condition")
 }
 function captureOf(scope: Scope, name: string): Capture {
   const v = scope.get(name)
   return v?.k === "cap" ? v.c : invalid(`${name} is not a capture`)
 }
 /** A comparison: two integers, two texts (== and != only), or a compared-only number with its own type or a literal. */
-function compare(a: Expr, b: Expr, ordered: boolean, scope: Scope, widest: Widest): Kind {
-  const [ka, kb] = [kindOf(a, scope, widest), kindOf(b, scope, widest)]
+function* compareT(a: Expr, b: Expr, ordered: boolean, scope: Scope, widest: Widest): Task<Kind> {
+  const ka = yield* sub(kindT(a, scope, widest))
+  const kb = yield* sub(kindT(b, scope, widest))
   if (ka.k === "cmp" || kb.k === "cmp") {
     const num = ka.k === "cmp" ? ka.num : (kb as { num: CmpNum }).num
     if (ka.k === "cmp" && kb.k === "cmp" && ka.num !== kb.num) invalid(`a ${ka.num} compares with a ${kb.num}`)
@@ -291,7 +299,7 @@ function compare(a: Expr, b: Expr, ordered: boolean, scope: Scope, widest: Wides
   return !ordered && ka.k === "text" && kb.k === "text" ? BOOL : invalid(`${ka.k} and ${kb.k} can't be compared${ordered ? " by order" : ""}`)
 }
 
-function kindOfNode(e: Expr, scope: Scope, widest: Widest): Kind {
+function* kindNodeT(e: Expr, scope: Scope, widest: Widest): Task<Kind> {
   const int = (iv: Interval): Kind => ({ k: "int", iv: fits(widest, iv) })
   switch (e.k) {
     case "num": return int([e.v, e.v])
@@ -310,46 +318,44 @@ function kindOfNode(e: Expr, scope: Scope, widest: Widest): Kind {
     }
     case "call": {
       if (e.name === "has") return e.args[0]!.k === "var" && captureOf(scope, e.args[0]!.name) ? BOOL : invalid("has takes a capture")
-      const k = kindOf(e.args[0]!, scope, widest).k
+      const k = (yield* sub(kindT(e.args[0]!, scope, widest))).k
       if (k !== "text" && k !== "bytes") invalid("len takes a text or bytes")
       // Always 0..16 Mi: a tighter interval would change which rules load (draft v3, decided).
       return int([0n, TEXT_MAX])
     }
-    // A run of `not` or of unary `-` is a loop, down to a node seen before: no frame per level.
-    case "not": {
-      let x = e.a
-      while (x.k === "not" && !widest.known.has(x)) x = x.a
-      boolOf(x, scope, widest)
-      return BOOL
-    }
+    case "not": yield* boolT(e.a, scope, widest); return BOOL
     case "neg": {
-      let [x, n] = [e.a, 1]
-      while (x.k === "neg" && !widest.known.has(x)) [x, n] = [x.a, n + 1]
-      return { k: "int", iv: Array.from({ length: n }).reduce<Interval>(([lo, hi]) => fits(widest, [-hi, -lo]), intOf(x, scope, widest)) }
+      const [lo, hi] = yield* intT(e.a, scope, widest)
+      return int([-hi, -lo])
     }
     case "if": {
-      boolOf(e.c, scope, widest)
-      const [t, f] = [kindOf(e.t, scope, widest), kindOf(e.e, scope, widest)]
+      yield* boolT(e.c, scope, widest)
+      const t = yield* sub(kindT(e.t, scope, widest))
+      const f = yield* sub(kindT(e.e, scope, widest))
       if (t.k === "bool" && f.k === "bool") return BOOL
       if (t.k === "int" && f.k === "int") return int([minB(t.iv[0], f.iv[0]), maxB(t.iv[1], f.iv[1])])
       return invalid("if chooses between two integers or two conditions")
     }
-    case "inr": compare(e.a, e.lo, true, scope, widest); compare(e.a, e.hi, true, scope, widest); return BOOL
+    case "inr": {
+      yield* compareT(e.a, e.lo, true, scope, widest)
+      yield* compareT(e.a, e.hi, true, scope, widest)
+      return BOOL
+    }
     case "ins": {
-      const k = kindOf(e.a, scope, widest)
+      const k = yield* sub(kindT(e.a, scope, widest))
       const ok = e.set.every((x) => (k.k === "int" ? literal(x) !== undefined : k.k === "cmp" ? literalFor(k.num, x) !== undefined : k.k === "text" && x.k === "str"))
       return ok ? BOOL : invalid("in { … } takes literals of the kind on its left")
     }
     case "is": return invalid("`is` stands only at the start of a condition")
-    case "bin": return compare(e.a, e.b, !(e.op === "==" || e.op === "!="), scope, widest)
+    case "bin": return yield* compareT(e.a, e.b, !(e.op === "==" || e.op === "!="), scope, widest)
     case "chain": {
       if (e.ops[0] === "and" || e.ops[0] === "or") {
-        for (const x of e.xs) boolOf(x, scope, widest)
+        for (const x of e.xs) yield* boolT(x, scope, widest)
         return BOOL
       }
       // Left to right, each operator on the interval so far and the next operand's, each result checked.
-      let acc = intOf(e.xs[0]!, scope, widest)
-      for (const [i, op] of e.ops.entries()) acc = fits(widest, arith(op, acc, intOf(e.xs[i + 1]!, scope, widest), operands(e, i)))
+      let acc = yield* intT(e.xs[0]!, scope, widest)
+      for (const [i, op] of e.ops.entries()) acc = fits(widest, arith(op, acc, yield* intT(e.xs[i + 1]!, scope, widest), operands(e, i)))
       return { k: "int", iv: acc }
     }
   }
