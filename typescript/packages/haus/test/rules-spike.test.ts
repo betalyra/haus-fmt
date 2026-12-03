@@ -298,6 +298,9 @@ describe("rule spike: the Lean clean room's decisions (phase 1)", () => {
     rejects(`chars c = "a"\nfn f(c) = c + 1`, "schema-syntax", "can't name a capture or a parameter")
     // A tag clause may stand on any variant: on `closed < >` no example has its shape.
     rejects(`type C = closed < > by "t" where tag is upper*3 ok EUR bad Eur`, "rule-invalid", "doesn't have the type's shape")
+    accepts(`type C = < > by "t" where tag is upper*3 ok EUR bad Eur`)
+    accepts(`type C = closed < A | Bb > by "t" where tag is upper ok A bad Bb`)
+    rejects(`type C = closed < A | Bb > by "t" where tag is upper ok EUR bad Bb`, "rule-invalid", "doesn't have the type's shape")
     rejects(`type C = closed < > by "t" where C(s): s is "x" ok C bad D`, "rule-invalid", "has no case C")
   })
   it("* by a literal: (3) is not one; mod and len give their fixed intervals", () => {
