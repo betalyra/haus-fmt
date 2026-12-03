@@ -1,0 +1,270 @@
+Decisions from the clean rooms (rules.md 2026-12-03): the len bound and
+parentheses (§9.2), digits only as written (§5.4), named patterns with
+conditions through other named patterns (§5.4), float set literals (§6.6),
+three quotes (§3.2), chained * (§6.2), kind errors in function bodies
+(§6.4), arguments passed on to unused parameters (§7.4), and core §14 in a
+runner (Appendix A).
+
+=== rules a len bound needs the capture unparenthesised: s is ({c: …}) has none (Python clean room)
+type T = closed < T String >
+  by "test"
+  where T(s): s is ({c: digit*}) otherwise "pat", len(c) <= 3 otherwise "len"
+  ok  T("1")
+  bad T("a")
+=== cases
+T 3132333435 "12345"
+T 6161616161 "aaaaa"
+T 313233 "123"
+=== expected
+00000 load ok
+00000 0 no 6c656e
+00000 1 no 706174
+00000 2 ok
+
+=== rules the same without parentheses: length first
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: digit*} otherwise "pat", len(c) <= 3 otherwise "len"
+  ok  T("1")
+  bad T("a")
+=== cases
+T 3132333435 "12345"
+T 6161616161 "aaaaa"
+T 313233 "123"
+=== expected
+00001 load ok
+00001 0 no 6c6f6e676572207468616e20332063686172616374657273
+00001 1 no 6c6f6e676572207468616e20332063686172616374657273
+00001 2 ok
+
+=== rules an integer capture is digits only as written: alpha*0 is not (Python clean room)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: alpha*0 "1" in 0..9}
+  ok  T("1")
+  bad T("2")
+=== cases
+=== expected
+00002 load err rule-invalid
+
+=== rules an integer capture: the empty literal is digits only
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: "" "1" in 0..9}
+  ok  T("1")
+  bad T("2")
+=== cases
+T 31 "1"
+=== expected
+00003 load ok
+00003 0 ok
+
+=== rules a named pattern with conditions through another named pattern in a repetition (Python clean room)
+pattern p = {d: digit} where d > 0
+pattern q = p
+type T = closed < T String >
+  by "test"
+  where T(s): s is q*
+  ok  T("1")
+  bad T("0")
+=== cases
+=== expected
+00004 load err rule-invalid
+
+=== rules a float set literal beyond 2^53 (Python clean room)
+type L = closed < L Float64 >
+  by "test"
+  where L(x): x in {9007199254740993}
+  ok  L(1.0)
+  bad L(2.0)
+=== cases
+=== expected
+00005 load err rule-invalid
+
+=== rules a float set literal of 2^53
+type L = closed < L Float64 >
+  by "test"
+  where L(x): x in {9007199254740992, 1}
+  ok  L(1.0)
+  bad L(2.0)
+=== cases
+=== expected
+00006 load ok
+
+=== rules three quotes where a string starts (Python clean room)
+type T = closed < T String >
+  by "test"
+  where T(s): s == """a"
+  ok  T("a")
+  bad T("")
+=== cases
+=== expected
+00007 load err schema-syntax
+
+=== rules chained *: 2 * 3 * len(s) groups as (2 * 3) * len(s) (Python clean room)
+type T = closed < T String >
+  by "test"
+  where T(s): 2 * 3 * len(s) > 0
+  ok  T("1")
+  bad T("")
+=== cases
+=== expected
+00008 load err rule-invalid
+
+=== rules a kind error in a function body, called (Python clean room)
+fn f(x) = x and 1
+type T = closed < T String >
+  by "test"
+  where T(s): f(len(s) > 0)
+  ok  T("1")
+  bad T("")
+=== cases
+=== expected
+00009 load err rule-invalid
+
+=== rules an argument passed on to an unused parameter counts per call: g(X) is 3 + 2X; X of 2045 nodes gives 4095 (Python clean room)
+fn f(x) = 1
+fn g(a) = f(a) + f(a)
+type T = closed < T String >
+  by "test"
+  where T(s): g(len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)) > 0
+  ok  T("1")
+  bad T("")
+=== cases
+=== expected
+00010 load ok
+
+=== rules the same with one term more: 4101 nodes
+fn f(x) = 1
+fn g(a) = f(a) + f(a)
+type T = closed < T String >
+  by "test"
+  where T(s): g(len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)+len(s)) > 0
+  ok  T("1")
+  bad T("")
+=== cases
+=== expected
+00011 load err rule-too-large
+
+=== rules closed < > without a rule loads in a runner (core §14 left out; Python clean room)
+type E = closed < >
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("1")
+  bad T("")
+=== cases
+T 31 "1"
+=== expected
+00012 load ok
+00012 0 ok
+
+=== rules three quotes in a pattern: "" followed by "a" (Swift clean room; Lean, Rust)
+type T = closed < T String >
+  by "test"
+  where T(s): s is """a"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00013 load ok
+00013 0 ok
+00013 1 no 646f6573206e6f74206d61746368
+
+=== rules len of a string literal in a capture range end (Swift clean room)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..len("ab")}
+  ok  T("1")
+  bad T("a")
+=== cases
+T 32 "2"
+T 33 "3"
+=== expected
+00014 load ok
+00014 0 ok
+00014 1 no 612063617074757265206973206f7574206f66206974732072616e6765
+
+=== rules capture range ends count as condition nodes: f12(0) is 4095, with the lower end 4096 (Swift clean room)
+fn f1(x) = x
+fn f2(x) = f1(x) + f1(x)
+fn f3(x) = f2(x) + f2(x)
+fn f4(x) = f3(x) + f3(x)
+fn f5(x) = f4(x) + f4(x)
+fn f6(x) = f5(x) + f5(x)
+fn f7(x) = f6(x) + f6(x)
+fn f8(x) = f7(x) + f7(x)
+fn f9(x) = f8(x) + f8(x)
+fn f10(x) = f9(x) + f9(x)
+fn f11(x) = f10(x) + f10(x)
+fn f12(x) = f11(x) + f11(x)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..f12(0)}
+  ok  T("0")
+  bad T("a")
+=== cases
+T 30 "0"
+=== expected
+00015 load ok
+00015 0 ok
+
+=== rules the same with f13(0): 8191 nodes, rule-too-large before evaluating
+fn f1(x) = x
+fn f2(x) = f1(x) + f1(x)
+fn f3(x) = f2(x) + f2(x)
+fn f4(x) = f3(x) + f3(x)
+fn f5(x) = f4(x) + f4(x)
+fn f6(x) = f5(x) + f5(x)
+fn f7(x) = f6(x) + f6(x)
+fn f8(x) = f7(x) + f7(x)
+fn f9(x) = f8(x) + f8(x)
+fn f10(x) = f9(x) + f9(x)
+fn f11(x) = f10(x) + f10(x)
+fn f12(x) = f11(x) + f11(x)
+fn f13(x) = f12(x) + f12(x)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..f13(0)}
+  ok  T("0")
+  bad T("a")
+=== cases
+=== expected
+00016 load err rule-too-large
+
+=== rules a type with a rule whose shape names an undefined type (Python and Swift clean rooms)
+type T = closed < T Strig >
+  by "test"
+  where T(_): 1 == 1
+  ok  T("a")
+  bad T("b")
+=== cases
+=== expected
+00017 load err rule-invalid
+
+=== rules the same in a case without a clause
+type T = closed < T String | U Strig >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+=== expected
+00018 load err rule-invalid
+
+=== rules an undefined type in a type without a rule: the file loads, = lines give its code
+type X = Strig
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+=T 5428226122290a "T("a")"
+T 61 "a"
+=== expected
+00019 load ok
+00019 0 err unknown-type
+00019 1 ok

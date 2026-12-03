@@ -30,6 +30,8 @@ struct SchemaWalker {
     var nodes = 0
     var steps = 0
     var budget = budgetStart
+    /// Whether the types' rules are checked: not on a rule's examples (spec/rules.md §4.4).
+    var rules = true
 
     init(limits: Limits, encoding: Bool = false, reading: Bool = false, path: [PathStep] = []) {
         self.limits = limits
@@ -97,16 +99,34 @@ struct SchemaWalker {
             }
             out = parts.assemble(results, fresh: reading)
         }
-        if case .ref(let inst) = t.kind, !inst.rules.isEmpty { try checkRules(out ?? v, inst) }
+        if rules, case .ref(let inst) = t.kind, !inst.typeRules.isEmpty || !inst.rules.isEmpty {
+            try checkRules(out ?? v, inst)
+        }
         return out
     }
 
-    /// Checks the packages' rules of `inst` on `v`, the value its schema
-    /// decoded (spec/packages.md §6): a rejection is `rule-rejected` here,
-    /// with the type's id and the rule's name, and `cannot-encode` when
-    /// encoding.
+    /// Checks a type's rule in the rule language on `v`, the value its
+    /// shape decoded, after its parts (spec/rules.md §9.1): a rejection is
+    /// `rule-rejected` here, with the type's id and the rule's message
+    /// (§9.5), and `cannot-encode` when encoding.
+    @inline(never)
+    func checkTypeRule(_ v: HausValue, _ rule: TypeRule) throws(HausError) {
+        do throws(RuleRejection) {
+            try rule.rules.check(rule.def, v)
+        } catch {
+            if encoding { throw fail(.cannotEncode, "type \(rule.type): \(error.message)").rejected(type: rule.type) }
+            throw fail(.ruleRejected, error.message).rejected(type: rule.type)
+        }
+    }
+
+    /// Checks the rules of `inst` on `v`, the value its schema decoded:
+    /// those in the rule language (spec/rules.md §9), then the packages'
+    /// (spec/packages.md §6): a rejection is `rule-rejected` here, with the
+    /// type's id (and a package rule's name), and `cannot-encode` when
+    /// encoding. Kept out of the recursion, whose frames stay small.
     @inline(never)
     func checkRules(_ v: HausValue, _ inst: Instance) throws(HausError) {
+        for rule in inst.typeRules { try checkTypeRule(v, rule) }
         for r in inst.rules {
             guard let why = r.check(v) else { continue }
             let message = "type \(r.type), rule \(r.name): \(why)"

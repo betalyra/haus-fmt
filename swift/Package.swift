@@ -15,5 +15,8 @@ let package = Package(
         .executableTarget(
             name: "quickstart", dependencies: ["Haus"], path: "Examples/quickstart", exclude: ["expected.txt"]),
         .executableTarget(name: "order", dependencies: ["Haus"], path: "Examples/order", exclude: ["expected.txt"]),
+        // The batch runner of the rule language (spec/rules.md Appendix A), for
+        // the rules conformance suite: node test-suite/rules/check.ts -- swift/.build/debug/haus-rule-runner
+        .executableTarget(name: "haus-rule-runner", dependencies: ["Haus"]),
     ]
 )
