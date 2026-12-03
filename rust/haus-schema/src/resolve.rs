@@ -11,11 +11,13 @@
 
 use crate::files::{self, FileCache, Found};
 use crate::locator::{Locator, NoImports, duplicate};
+use crate::rulelang::{self, Arg, Compiled, Shapes, SingleCase, TypeItem};
 use crate::sources::Sources;
 use crate::syntax::{self, Attribute, STD_TIME, Ty, deprecation, unknown_type};
 use crate::types::{Builtin, Case, Deprecation, Field, Instance, InstanceId, Payload, Record, Type, Variant};
 use crate::{Error, MissingRule, Result, Warning, quote, shown};
 use haus::ErrorCode as Code;
+use haus::{Limits, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -163,6 +165,16 @@ pub struct Schema {
     /// The package rules decoding checks, by type id: those the program
     /// implements, of packages not taken shape-only.
     rules: HashMap<String, PackageRule>,
+    /// Per instance, its type's rule in the rule language, if it has one
+    /// (spec/rules.md); empty for a schema without rules.
+    type_rules: Vec<Option<TypeRule>>,
+}
+
+/// A type's rule in the rule language: its file's compiled rules, and its index there.
+#[derive(Debug, Clone)]
+pub(crate) struct TypeRule {
+    pub(crate) program: Arc<haus::rules::Program>,
+    pub(crate) index: usize,
 }
 
 /// A file a schema loaded: the root, or a file or package it imports,
@@ -182,9 +194,18 @@ pub struct SchemaFile {
     definitions: Vec<Definition>,
     own: usize,
     warnings: Vec<Warning>,
+    /// Its rules in the rule language, compiled (spec/rules.md); None for a file without rules.
+    rules: Option<Arc<Compiled>>,
 }
 
 impl SchemaFile {
+    /// The file's rules in the rule language, compiled (spec/rules.md), if
+    /// it has any: each of its own types with a rule has an index in the
+    /// program ([`Compiled::rule_of`]).
+    pub fn rules(&self) -> Option<&Compiled> {
+        self.rules.as_deref()
+    }
+
     /// The file's own definitions, in source order.
     pub fn definitions(&self) -> &[Definition] {
         &self.definitions[..self.own]
@@ -254,6 +275,20 @@ impl Schema {
     /// a named type without parameters whose rule the program implements.
     pub fn rule_of(&self, instance: &Instance) -> Option<&PackageRule> {
         self.rules.get(&instance.id).filter(|_| instance.args.is_empty())
+    }
+
+    /// The rule in the rule language decoding checks on values of the
+    /// instance `id`, if its type has one.
+    pub(crate) fn type_rule(&self, id: InstanceId) -> Option<&TypeRule> {
+        self.type_rules.get(id.0).and_then(Option::as_ref)
+    }
+
+    /// Whether decoding checks a rule on values of the instance `id`: the
+    /// rule of its type, or a package rule the program implements.
+    #[inline]
+    pub(crate) fn has_rule(&self, id: InstanceId) -> bool {
+        (!self.type_rules.is_empty() && self.type_rule(id).is_some())
+            || (!self.rules.is_empty() && self.rule_of(self.instance(id)).is_some())
     }
 
     /// The rules of the types the schema reaches (packages.md §7): each type
@@ -634,7 +669,36 @@ impl<'a> Loader<'a> {
         for (i, d) in definitions.iter().enumerate() {
             by_name.entry(d.name.clone()).or_insert(i);
         }
-        let schema = Schema { instances: self.instances, own, definitions, by_name, warnings, packages, files, rules };
+        let instances = std::mem::take(&mut self.instances);
+        let mut schema = Schema {
+            instances,
+            own,
+            definitions,
+            by_name,
+            warnings,
+            packages,
+            files,
+            rules: HashMap::new(),
+            type_rules: vec![],
+        };
+        // The rules of every file, once the types are resolved (spec/rules.md §8),
+        // the files it imports first; their examples decode with no rule yet.
+        let mut type_rules: Vec<Option<TypeRule>> = vec![];
+        for u in (0..self.units.len()).rev() {
+            let Some(compiled) = self.compile_rules(u, &schema).map_err(|f| self.lift(f))? else { continue };
+            let program = Arc::new(compiled.program.clone());
+            for (d, def) in self.units[u].file.types.iter().enumerate() {
+                let Some(Some(index)) = compiled.rule_of(&def.name).ok() else { continue };
+                let id = self.by_instance_key[&template_key(u, d, &def.params)];
+                if type_rules.len() <= id.0 {
+                    type_rules.resize(schema.instances.len(), None);
+                }
+                type_rules[id.0] = Some(TypeRule { program: Arc::clone(&program), index: index as usize });
+            }
+            schema.files[u].rules = Some(Arc::new(compiled));
+        }
+        schema.type_rules = type_rules;
+        schema.rules = rules;
         match self.options.require_rules {
             true => missing_rules(&schema).map(|()| schema),
             false => Ok(schema),
@@ -675,6 +739,49 @@ impl<'a> Loader<'a> {
         Ok(rules)
     }
 
+    /// The rules of the file `u`, through the load checks (spec/rules.md
+    /// §8); None for a file without rules. `schema` decodes their examples.
+    fn compile_rules(&self, u: usize, schema: &Schema) -> Result<Option<Compiled>, Fail> {
+        let unit = &self.units[u];
+        let file = &unit.file;
+        if file.rules.definitions.is_empty() && file.types.iter().all(|t| t.rule.is_none()) {
+            return Ok(None);
+        }
+        let shapes = Resolved { schema, def_of: &self.def_of, units: &self.units };
+        let mut items: Vec<rulelang::Item> = vec![];
+        for (d, def) in file.types.iter().enumerate() {
+            let id = self.by_instance_key[&template_key(u, d, &def.params)];
+            let instance = &schema.instances[id.0];
+            let misplaced = match (def.params.is_empty(), instance.stream, def.direct) {
+                (false, _, _) => Some("has type parameters".to_owned()),
+                (true, true, _) => Some("is a Stream".to_owned()),
+                (true, false, false) => Some("is not a variant written directly".to_owned()),
+                (true, false, true) => None,
+            };
+            let cases = match &instance.body {
+                Type::Variant(v) => v.cases.iter().map(|c| (c.tag.clone(), shapes.args(&c.payload))).collect(),
+                _ => vec![],
+            };
+            let rule = def.rule.as_deref();
+            items.push(rulelang::Item::Type(TypeItem {
+                name: &def.name,
+                pos: def.pos,
+                misplaced,
+                cases,
+                rule,
+                key: id.0,
+            }));
+        }
+        items.extend(file.rules.definitions.iter().map(rulelang::Item::Def));
+        items.sort_by_key(rulelang::Item::pos);
+        rulelang::compile(&file.rules.ast, &items, &shapes).map(Some).map_err(|e| Fail {
+            unit: u,
+            pos: e.pos,
+            code: e.code,
+            reason: e.message,
+        })
+    }
+
     /// A loaded file: its own definitions in source order, then the imported ones by name.
     fn file(&self, u: usize) -> SchemaFile {
         let unit = &self.units[u];
@@ -699,6 +806,7 @@ impl<'a> Loader<'a> {
             definitions,
             own: own.len(),
             warnings: warnings.into_iter().map(Error::from).collect(),
+            rules: None,
         }
     }
 
@@ -1811,4 +1919,52 @@ fn components(edges: &[Vec<usize>]) -> Vec<usize> {
         }
     }
     component
+}
+
+/// The types of a schema as the rule language sees them: the arguments of
+/// their cases, the one case a nested binder takes apart, and the shapes
+/// examples are decoded with (no rules applied yet).
+struct Resolved<'a> {
+    schema: &'a Schema,
+    def_of: &'a [(usize, usize)],
+    units: &'a [Unit],
+}
+
+impl Resolved<'_> {
+    /// A case's arguments, as a binder sees them (spec/rules.md §4.2): a
+    /// record case has one, which only `_` skips.
+    fn args(&self, payload: &Payload) -> Vec<Arg> {
+        match payload {
+            Payload::None => vec![],
+            Payload::Record(_) | Payload::Named(_) => vec![Arg::Other],
+            Payload::Positional(ts) => ts.iter().map(|t| self.arg(t)).collect(),
+        }
+    }
+
+    fn arg(&self, t: &Type) -> Arg {
+        match t {
+            Type::Builtin(b) => Arg::Prelude(b.name().to_owned()),
+            Type::Ref(id) if self.schema.instance(*id).args.is_empty() => Arg::Named(id.0),
+            _ => Arg::Other,
+        }
+    }
+}
+
+impl Shapes for Resolved<'_> {
+    fn single(&self, key: usize) -> Option<SingleCase> {
+        let (u, d) = *self.def_of.get(key)?;
+        let def = &self.units[u].file.types[d];
+        match &self.schema.instances[key].body {
+            Type::Variant(v) if def.direct && !v.open && v.cases.len() == 1 => {
+                let c = &v.cases[0];
+                Some(SingleCase { tag: c.tag.clone(), args: self.args(&c.payload) })
+            }
+            _ => None,
+        }
+    }
+
+    fn fits(&self, key: usize, value: &Value) -> Result<(), String> {
+        let body = &self.schema.instances[key].body;
+        self.schema.decode_type(body, value, &Limits::default()).map(|_| ()).map_err(|e| e.to_string())
+    }
 }

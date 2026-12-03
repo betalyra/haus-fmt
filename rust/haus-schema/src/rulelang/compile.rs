@@ -1976,11 +1976,8 @@ fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 /// The tightest `len(c) <= n`, written in exactly this form, on a capture
 /// `c` that is the whole of `body` (§9.2).
 fn len_limit(ast: &Ast, body: P, conds: impl Iterator<Item = E>) -> Option<u64> {
-    let mut p = body;
-    while let Pat::Group(q) = ast.pat(p) {
-        p = *q;
-    }
-    let Pat::Cap { name, .. } = ast.pat(p) else { return None };
+    // Exactly `{c: …}`, not in parentheses.
+    let Pat::Cap { name, .. } = ast.pat(body) else { return None };
     conds
         .filter_map(|e| match ast.expr(e) {
             Expr::Cmp(CmpOp::Le, a, n) => match (ast.expr(*a), ast.expr(*n)) {

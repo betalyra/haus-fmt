@@ -17,10 +17,11 @@
 
 use crate::decoded::{Decoded, hide};
 use crate::locate::{Lines, Node, locate};
-use crate::resolve::{PackageRule, Schema, tags};
-use crate::types::{Builtin, Case, Deprecation, Instance, Payload, Record, Type, Variant};
+use crate::resolve::{PackageRule, Schema, TypeRule, tags};
+use crate::types::{Builtin, Case, Deprecation, Payload, Record, Type, Variant};
 use haus::stream::{Options as StreamOptions, Reader};
 use haus::{Encode, EncodeError, Encoder, ErrorCode as Code, Limits, Number, SyntaxError, Tag, Value};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::{fmt, iter};
 
@@ -345,7 +346,7 @@ impl Schema {
                 self.check_mode(name, &values, nodes.as_deref(), options)
             }
             Err(e) => match self.root(name) {
-                Ok(root) if root.stream => self.check_stream_text(&root.body, text, options),
+                Ok(root) if root.stream => self.check_stream_text(root.body, text, options),
                 _ => CheckReport { issues: vec![syntax_issue(text, e)], stopped: false },
             },
         };
@@ -355,7 +356,7 @@ impl Schema {
 
     /// A stream whose text has a syntax or limit error, checked item by item
     /// up to it: its items are read one at a time, each parsed, then checked.
-    fn check_stream_text(&self, body: &Type, text: &str, options: &CheckOptions) -> CheckReport {
+    fn check_stream_text(&self, body: Cow<'_, Type>, text: &str, options: &CheckOptions) -> CheckReport {
         let mut check = StreamCheck::new(self, body, *options);
         let mut reader = Reader::new(StreamOptions { limits: options.limits, ..StreamOptions::default() });
         let mut issues = vec![];
@@ -399,7 +400,7 @@ impl Schema {
     /// errors ([`MAX_ERRORS`]) is one for all of them.
     pub fn check_stream(&self, name: &str, options: &CheckOptions) -> Result<StreamCheck<'_>, Issue> {
         let root = self.root(name).map_err(Issue::error)?;
-        Ok(StreamCheck::new(self, &root.body, *options))
+        Ok(StreamCheck::new(self, root.body, *options))
     }
 
     /// Every problem with the data file `text` as the type `name`, with
@@ -456,14 +457,27 @@ impl Schema {
         CheckReport { issues: w.issues, stopped: w.capped }
     }
 
-    /// The instance a whole file is checked with: a definition without parameters.
-    fn root(&self, name: &str) -> Result<&Instance, (Code, String)> {
+    /// What a whole file is checked with: a definition without parameters.
+    fn root(&self, name: &str) -> Result<Root<'_>, (Code, String)> {
         let def = self.definition(name).ok_or_else(|| (Code::UnknownType, format!("the schema has no type {name}")))?;
         if !def.params.is_empty() {
             return Err((Code::WrongArity, format!("{name} needs arguments, so it can't describe a whole file")));
         }
-        Ok(self.instance(def.template))
+        let instance = self.instance(def.template);
+        // A type with a rule is decoded as itself, so that its rule is checked
+        // (rules.md §9.1); a Stream's values as its item type.
+        let body = match !instance.stream && self.has_rule(def.template) {
+            true => Cow::Owned(Type::Ref(def.template)),
+            false => Cow::Borrowed(&instance.body),
+        };
+        Ok(Root { stream: instance.stream, body })
     }
+}
+
+/// The type a whole file is checked with, and whether it is a stream of them.
+struct Root<'s> {
+    stream: bool,
+    body: Cow<'s, Type>,
 }
 
 /// A check of a stream's values one at a time ([`Schema::check_stream`]):
@@ -471,7 +485,7 @@ impl Schema {
 /// errors, or at the first error with [`CheckOptions::first`].
 pub struct StreamCheck<'s> {
     schema: &'s Schema,
-    body: &'s Type,
+    body: Cow<'s, Type>,
     options: CheckOptions,
     /// The index of the next value.
     index: usize,
@@ -484,7 +498,7 @@ pub struct StreamCheck<'s> {
 }
 
 impl<'s> StreamCheck<'s> {
-    fn new(schema: &'s Schema, body: &'s Type, options: CheckOptions) -> StreamCheck<'s> {
+    fn new(schema: &'s Schema, body: Cow<'s, Type>, options: CheckOptions) -> StreamCheck<'s> {
         StreamCheck { schema, body, options, index: 0, errors: 0, capped: false, done: false }
     }
 
@@ -536,7 +550,7 @@ impl<'s> StreamCheck<'s> {
         w.path.push(Step::Index(index));
         match w.budget(std::slice::from_ref(value)) {
             Ok(()) => {
-                w.value(value, self.body, node);
+                w.value(value, &self.body, node);
             }
             Err((code, message)) => {
                 w.fatal::<()>(code, message);
@@ -572,6 +586,12 @@ fn place(issues: &mut [Issue], text: &str) {
         i.position = Some(Position { line, column });
         i.span = Some(span);
     }
+}
+
+/// A rule a value is checked by: its type's rule in the rule language (with the type's id), or a package's rule.
+enum Ruling<'s> {
+    Type(&'s TypeRule, &'s str),
+    Package(&'s PackageRule),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -959,24 +979,28 @@ impl<'s, 'v> Walker<'s, 'v> {
         let schema = self.schema;
         let mut t = ty;
         while let Type::Ref(id) = t {
-            let instance = schema.instance(*id);
-            if schema.rule_of(instance).is_some() {
+            if schema.has_rule(*id) {
                 return self.with_rules(v, ty, loc);
             }
-            t = &instance.body;
+            t = &schema.instance(*id).body;
         }
         self.shape(v, t, ty, loc)
     }
 
-    /// [`Walker::value`] for a type with package rules (packages.md §6): the
-    /// value decoded is built, also when only checking, and handed to them.
+    /// [`Walker::value`] for a type with rules (spec/rules.md §9, packages.md
+    /// §6): the value decoded is built, also when only checking, and handed to
+    /// them. A type's rule in the rule language comes before (and instead of)
+    /// a package rule for it.
     #[inline(never)]
     fn with_rules(&mut self, v: &'v Value, ty: &Type, loc: Loc) -> Option<Value> {
         let schema = self.schema;
         let (mut t, mut rules) = (ty, vec![]);
         while let Type::Ref(id) = t {
             let instance = schema.instance(*id);
-            rules.extend(schema.rule_of(instance));
+            match schema.type_rule(*id) {
+                Some(rule) => rules.push(Ruling::Type(rule, &instance.id)),
+                None => rules.extend(schema.rule_of(instance).map(Ruling::Package)),
+            }
             t = &instance.body;
         }
         self.in_rules += 1;
@@ -985,15 +1009,22 @@ impl<'s, 'v> Walker<'s, 'v> {
         self.ruled(&rules, out?, loc)
     }
 
-    /// The rules of the types a value was decoded as (packages.md §6),
-    /// checked on the value decoded (`out`), when decoding and when only
-    /// checking alike. A value a rule rejects is `rule-rejected`, at the
-    /// place of the type, with its id and the rule's name; the message is
-    /// the rule's reason.
-    fn ruled(&mut self, rules: &[&PackageRule], out: Value, loc: Loc) -> Option<Value> {
+    /// The rules of the types a value was decoded as, checked on the value
+    /// decoded (`out`), after its parts and before any codec, when decoding
+    /// and when only checking alike. A value a rule rejects is
+    /// `rule-rejected`, at the place of the type, with its id (and the
+    /// package rule's name); the message is the rule's.
+    fn ruled(&mut self, rules: &[Ruling], out: Value, loc: Loc) -> Option<Value> {
         for rule in rules {
-            if let Err(reason) = (rule.check)(&out) {
-                let rejected = More::Rule { type_id: rule.id.to_string(), rule: Some(rule.name.to_string()) };
+            let (checked, rejected) = match rule {
+                Ruling::Type(r, id) => {
+                    (r.program.check(r.index, &out), More::Rule { type_id: (*id).to_owned(), rule: None })
+                }
+                Ruling::Package(r) => {
+                    ((r.check)(&out), More::Rule { type_id: r.id.to_string(), rule: Some(r.name.to_string()) })
+                }
+            };
+            if let Err(reason) = checked {
                 self.report_more(Severity::Error, Code::RuleRejected, reason, Some(rejected), span(loc));
                 return None;
             }

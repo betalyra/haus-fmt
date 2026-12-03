@@ -64,6 +64,109 @@ impl BatchRules {
     }
 }
 
+/// The output of a batch runner for one rules file (`rules`, its bytes)
+/// and its cases, `key` being its number written with five digits:
+/// `KEY load ok` and a line per counted case line (`KEY i ok`,
+/// `KEY i no HEX`, `KEY i at PATH HEX`, `KEY i err CODE`), or
+/// `KEY load err CODE` alone (Appendix A).
+///
+/// A case line is split at its spaces: the first field is `TYPE`, `@TYPE`
+/// or `=TYPE`, the second `HEX` (empty when missing); lines of only
+/// whitespace are skipped. `TYPE` tests the value `TYPE(s)` and `@TYPE` the
+/// value without payload whose tag is `s`, each with the type's rule only;
+/// `=TYPE` decodes the haus text `s` as `TYPE` with the schema decoder (the
+/// shape, the parts' rules inside out, then the type's own), with the
+/// schema of the file, loaded when the first such line comes.
+pub fn run(key: &str, rules: &[u8], cases: &str) -> String {
+    let Ok(text) = std::str::from_utf8(rules) else { return format!("{key} load err invalid-utf8\n") };
+    let rules = match load(text) {
+        Ok(rules) => rules,
+        Err((code, _)) => return format!("{key} load err {}\n", code.as_str()),
+    };
+    let mut whole = Whole { text, schema: None };
+    let counted = cases.lines().filter(|l| !l.bytes().all(|b| b.is_ascii_whitespace()));
+    let lines = counted.enumerate().map(|(i, line)| format!("{key} {i} {}\n", case(&rules, &mut whole, line)));
+    std::iter::once(format!("{key} load ok\n")).chain(lines).collect()
+}
+
+const NOT_A_TYPE: &str = "not a type of these rules";
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Lowercase hex only: an odd length or another character is no hex.
+fn unhex(h: &str) -> Option<Vec<u8>> {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let bs = h.as_bytes();
+    match bs.len() % 2 {
+        0 => bs.chunks(2).map(|p| Some(digit(p[0])? * 16 + digit(p[1])?)).collect(),
+        _ => None,
+    }
+}
+
+/// One case line's result.
+fn case(rules: &BatchRules, whole: &mut Whole, line: &str) -> String {
+    let mut fields = line.split(' ');
+    let ty = fields.next().unwrap_or_default();
+    let h = fields.next().unwrap_or_default();
+    let text = match unhex(h).map(String::from_utf8) {
+        Some(Ok(text)) => text,
+        Some(Err(_)) => return "err invalid-utf8".to_owned(),
+        None => return "err bad-hex".to_owned(),
+    };
+    let verdict = |r: Option<Result<(), String>>| match r {
+        None => format!("no {}", hex(NOT_A_TYPE)),
+        Some(Ok(())) => "ok".to_owned(),
+        Some(Err(message)) => format!("no {}", hex(&message)),
+    };
+    if let Some(ty) = ty.strip_prefix('@') {
+        return verdict(rules.check_tag(ty, &text));
+    }
+    if let Some(ty) = ty.strip_prefix('=') {
+        return match rules.compiled.rule_of(ty) {
+            Err(()) => format!("no {}", hex(NOT_A_TYPE)),
+            Ok(_) => whole.decode(ty, &text),
+        };
+    }
+    verdict(rules.check(ty, &text))
+}
+
+/// The file's schema, for `=TYPE` lines: loaded once, when the first one comes.
+struct Whole<'t> {
+    text: &'t str,
+    schema: Option<Result<crate::Schema, String>>,
+}
+
+impl Whole<'_> {
+    fn decode(&mut self, ty: &str, text: &str) -> String {
+        let source = self.text;
+        let schema = self.schema.get_or_insert_with(|| {
+            crate::Schema::parse(source).map_err(|e| e.code().map_or("schema-syntax", |c| c.as_str()).to_owned())
+        });
+        let schema = match schema {
+            Ok(s) => s,
+            Err(code) => return format!("err {code}"),
+        };
+        let value = match haus::parse_one(text) {
+            Ok(v) => v,
+            Err(e) => return format!("err {}", e.code.as_str()),
+        };
+        match schema.decode(ty, &value) {
+            Ok(_) => "ok".to_owned(),
+            Err(e) if e.code == Code::RuleRejected => match e.path_string().as_str() {
+                "$" => format!("no {}", hex(&e.message)),
+                path => format!("at {path} {}", hex(&e.message)),
+            },
+            Err(e) => format!("err {}", e.code.as_str()),
+        }
+    }
+}
+
 /// The types of one file, as written: what binders and examples see.
 struct FileShapes<'a> {
     types: &'a [TypeDef],
