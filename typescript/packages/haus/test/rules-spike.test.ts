@@ -390,6 +390,26 @@ describe("rule spike: the Lean clean room's proofs (phase 2)", () => {
     accepts(optional(`(x ?? -5) > -6 or ${set(4090)}`))
     rejects(optional(`(x ?? -5) > -6 or ${set(4091)}`), "rule-too-large", "4096 nodes")
   })
+  it("a flat chain of operators at 4096 nodes loads and evaluates with the default stack, for +, and, or", () => {
+    // `s is {x: "a"}? "b"?`: "", "a", "b" and "ab". Each chain is 2n + 4 nodes; n = 2046 makes 4096.
+    const chained = (cond: string, ok: string, bad: string) => T(`s is {x: "a"}? "b"?, ${cond}`, ok, bad)
+    const verdicts = (cond: string, ok: string, bad: string) => {
+      const r = accepts(chained(cond, ok, bad))
+      return ["", "a", "b", "ab"].map((s) => checkRule(r, "T", s) === undefined)
+    }
+    // len(s) + 1 + … + 1 == 2047: only a text of one character.
+    const sum = (n: number) => `len(s)${" + 1".repeat(n)} == 2047`
+    expect(verdicts(sum(2046), "a", "ab")).toEqual([false, true, true, false])
+    rejects(chained(sum(2047), "a", "ab"), "rule-too-large", "4096 nodes")
+    // has(x) and … and len(s) == 1: the last operand decides "ab".
+    const and = (n: number) => `${"has(x) and ".repeat(n)}len(s) == 1`
+    expect(verdicts(and(2046), "a", "ab")).toEqual([false, true, false, false])
+    rejects(chained(and(2047), "a", "ab"), "rule-too-large", "4096 nodes")
+    // has(x) or … or len(s) == 0: the last operand decides "".
+    const or = (n: number) => `${"has(x) or ".repeat(n)}len(s) == 0`
+    expect(verdicts(or(2046), "", "b")).toEqual([true, true, false, true])
+    rejects(chained(or(2047), "", "b"), "rule-too-large", "4096 nodes")
+  })
 })
 
 describe("rule spike: numbers, binders, tag patterns, examples", () => {

@@ -61,7 +61,9 @@ const negativeLiteral = (e: Expr): boolean => e.k === "neg" && e.a.k === "num" &
 export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>): Form {
   const zero: Form = { c: 0, k: params.map(() => 0) }
   const one: Form = { ...zero, c: 1 }
-  const node = (...xs: Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, one)
+  /** `n` nodes of its own and its operands'. */
+  const nodes = (n: number, xs: readonly Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, { ...zero, c: Math.min(CAP, n) })
+  const node = (...xs: Expr[]) => nodes(1, xs)
   if (negativeLiteral(e)) return one
   switch (e.k) {
     // `s is p` is not an expression: its pattern's named conditions are counted where it is resolved.
@@ -79,6 +81,7 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
       return fn.size.k.reduce((acc, k, j) => plus(acc, times(copies(k), sizeForm(e.args[j]!, params, fns))), { ...zero, c: fn.size.c })
     }
     case "bin": return node(e.a, e.b)
+    case "chain": return nodes(e.ops.length, e.xs)
     case "not": case "neg": return node(e.a)
     case "if": return node(e.c, e.t, e.e)
     case "inr": return node(e.a, e.lo, e.hi)
@@ -123,6 +126,7 @@ export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<s
         return shift(e.args.reduce((acc, a, j) => dmax(acc, shift(go(a), at(fn.depth.w[j]!))), leaf(fn.depth.c)), 1)
       }
       case "bin": return all([e.a, e.b])
+      case "chain": return all(e.xs)
       case "inr": return all([e.a, e.lo, e.hi])
       case "ins": return all([e.a, ...e.set])
       case "not": case "neg": return negativeLiteral(e) ? leaf(0) : shift(go(e.a), 1)
@@ -158,11 +162,14 @@ export function checkNames(e: Expr, known: (name: string) => boolean, fns: Reado
       if (e.name === "has" && (e.args[0]!.k !== "var" || params.has(e.args[0]!.name))) invalid("has takes a capture")
       return e.args.forEach(go)
     }
-    case "bin":
-      if (e.op === "*" && literal(e.a) === undefined && literal(e.b) === undefined) invalid("* takes a literal on one side")
-      if ((e.op === "div" || e.op === "mod") && !((literal(e.b) ?? 0n) > 0n)) invalid(`${e.op} takes a positive literal on its right`)
-      go(e.a)
-      return go(e.b)
+    case "bin": go(e.a); return go(e.b)
+    case "chain":
+      e.ops.forEach((op, i) => {
+        const [left, right] = operands(e, i)
+        if (op === "*" && left === undefined && right === undefined) invalid("* takes a literal on one side")
+        if ((op === "div" || op === "mod") && !((right ?? 0n) > 0n)) invalid(`${op} takes a positive literal on its right`)
+      })
+      return e.xs.forEach(go)
     case "not": case "neg": return go(e.a)
     case "if": go(e.c); go(e.t); return go(e.e)
     case "inr": go(e.a); go(e.lo); return go(e.hi)
@@ -202,6 +209,7 @@ export function inline(
       return inline(fn.body, fns, used, argument, new Map(fn.params.map((p, i) => [p, args[i]!])))
     }
     case "bin": return { ...e, a: go(e.a), b: go(e.b) }
+    case "chain": return { ...e, xs: e.xs.map(go) }
     case "not": case "neg": return { ...e, a: go(e.a) }
     case "if": return { ...e, c: go(e.c), t: go(e.t), e: go(e.e) }
     case "inr": return { ...e, a: go(e.a), lo: go(e.lo), hi: go(e.hi) }
@@ -244,11 +252,13 @@ const literalFor = (num: CmpNum, e: Expr): bigint => {
 export interface Widest { v: bigint; overflow?: string }
 
 export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
-  const int = (iv: Interval): Kind => {
+  /** Records an integer interval: the widest so far, and the first that leaves 64 bits. */
+  const fits = (iv: Interval): Interval => {
     if ((iv[0] < I64[0] || iv[1] > I64[1]) && widest.overflow === undefined) widest.overflow = `an intermediate value may leave 64 bits: ${iv[0]}..${iv[1]}`
     widest.v = maxB(widest.v, -iv[0], iv[1])
-    return { k: "int", iv }
+    return iv
   }
+  const int = (iv: Interval): Kind => ({ k: "int", iv: fits(iv) })
   const go = (x: Expr) => kindOf(x, scope, widest)
   const ints = (...xs: Expr[]) => xs.map((x) => {
     const k = go(x)
@@ -313,26 +323,39 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
       return ok ? BOOL : invalid("in { … } takes literals of the kind on its left")
     }
     case "is": return invalid("`is` stands only at the start of a condition")
-    case "bin": {
-      if (e.op === "and" || e.op === "or") return bools(e.a, e.b), BOOL
-      if (e.op === "==" || e.op === "!=") return compare(e.a, e.b, false)
-      if (["<", "<=", ">", ">="].includes(e.op)) return compare(e.a, e.b, true)
-      const [[a0, a1], [b0, b1]] = ints(e.a, e.b) as [Interval, Interval]
-      if (e.op === "+") return int([a0 + b0, a1 + b1])
-      if (e.op === "-") return int([a0 - b1, a1 - b0])
-      if (e.op === "*") {
-        const k = literal(e.b) ?? literal(e.a) ?? invalid("* takes a literal on one side")
-        const [lo, hi] = literal(e.b) !== undefined ? [a0, a1] : [b0, b1]
-        return int([minB(lo * k, hi * k), maxB(lo * k, hi * k)])
-      }
-      const k = literal(e.b)
-      if (k === undefined || k <= 0n) return invalid(`${e.op} takes a positive literal on its right`)
-      if (e.op === "div") return int([floorDiv(a0, k), floorDiv(a1, k)])
-      // Always 0..k−1, whatever the operand's interval (draft v3, decided).
-      return int([0n, k - 1n])
+    case "bin": return compare(e.a, e.b, !(e.op === "==" || e.op === "!="))
+    case "chain": {
+      if (e.ops[0] === "and" || e.ops[0] === "or") return bools(...e.xs), BOOL
+      // Left to right, each operator on the interval so far and the next operand's, each result checked.
+      const [head, ...tail] = e.xs
+      const [first] = ints(head!) as [Interval]
+      const last = tail.reduce<Interval>((acc, x, i) => {
+        const [next] = ints(x) as [Interval]
+        return fits(arith(e.ops[i]!, acc, next, operands(e, i)))
+      }, first)
+      return { k: "int", iv: last }
     }
   }
 }
+
+/** The interval of `a op b` for an arithmetic operator; `left` and `right` are the literals on its sides. */
+function arith(op: string, [a0, a1]: Interval, [b0, b1]: Interval, [left, right]: readonly [bigint | undefined, bigint | undefined]): Interval {
+  if (op === "+") return [a0 + b0, a1 + b1]
+  if (op === "-") return [a0 - b1, a1 - b0]
+  if (op === "*") {
+    const k = right ?? left ?? invalid("* takes a literal on one side")
+    const [lo, hi] = right !== undefined ? [a0, a1] : [b0, b1]
+    return [minB(lo * k, hi * k), maxB(lo * k, hi * k)]
+  }
+  if (right === undefined || right <= 0n) return invalid(`${op} takes a positive literal on its right`)
+  if (op === "div") return [floorDiv(a0, right), floorDiv(a1, right)]
+  // Always 0..k−1, whatever the operand's interval (draft v3, decided).
+  return [0n, right - 1n]
+}
+
+/** The literals on either side of a chain's operator `i`: the left side is the value so far, a literal only before the first. */
+const operands = (e: Extract<Expr, { readonly k: "chain" }>, i: number): readonly [bigint | undefined, bigint | undefined] =>
+  [i === 0 ? literal(e.xs[0]!) : undefined, literal(e.xs[i + 1]!)]
 
 /** A constant integer expression (the ends of a capture's range). */
 export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): bigint => {
@@ -355,6 +378,7 @@ export const floatArgs = (e: Expr, scope: Scope): number[] => {
     for (const c of Object.values(x)) if (typeof c === "object" && c !== null && "k" in c) walk(c as Expr)
     if (x.k === "call") x.args.forEach(walk)
     if (x.k === "ins") x.set.forEach(walk)
+    if (x.k === "chain") x.xs.forEach(walk)
   }
   walk(e)
   return [...out]
@@ -496,29 +520,31 @@ function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>)
     }
     case "is": return invalid("`is` stands only at the start of a condition")
     case "bin": {
-      const test = TEST[e.op]
-      const num = test === undefined ? undefined : cmpNum(e.a) ?? cmpNum(e.b)
-      if (test !== undefined && num !== undefined) {
+      const test = TEST[e.op]!
+      const num = cmpNum(e.a) ?? cmpNum(e.b)
+      if (num !== undefined) {
         const [a, b, cmp] = [compared(num, e.a), compared(num, e.b), COMPARE[num]]
         return (env) => test(cmp(a(env), b(env)))
       }
       const [a, b] = [go(e.a), go(e.b)]
-      const arith = (f: (x: T, y: T) => T): Eval => (env) => f(a(env) as T, b(env) as T)
       switch (e.op) {
-        case "and": return (env) => (a(env) as boolean) && (b(env) as boolean)
-        case "or": return (env) => (a(env) as boolean) || (b(env) as boolean)
         case "==": return (env) => a(env) === b(env)
         case "!=": return (env) => a(env) !== b(env)
         case "<": return (env) => (a(env) as T) < (b(env) as T)
         case "<=": return (env) => (a(env) as T) <= (b(env) as T)
         case ">": return (env) => (a(env) as T) > (b(env) as T)
-        case ">=": return (env) => (a(env) as T) >= (b(env) as T)
-        case "+": return arith(ops.add)
-        case "-": return arith(ops.sub)
-        case "*": return arith(ops.mul)
-        case "div": return arith(ops.div)
-        default: return arith(ops.mod)
+        default: return (env) => (a(env) as T) >= (b(env) as T)
       }
+    }
+    case "chain": {
+      // A loop over the operands, however long the chain: `and` and `or` stop at the first operand that decides.
+      const xs = e.xs.map(go)
+      if (e.ops[0] === "and") return (env) => xs.every((x) => x(env) as boolean)
+      if (e.ops[0] === "or") return (env) => xs.some((x) => x(env) as boolean)
+      const [head, ...tail] = xs
+      const apply: Readonly<Record<string, (x: T, y: T) => T>> = { "+": ops.add, "-": ops.sub, "*": ops.mul, div: ops.div, mod: ops.mod }
+      const fs = e.ops.map((op) => apply[op]!)
+      return (env) => tail.reduce((acc, x, i) => fs[i]!(acc, x(env) as T), head!(env) as T)
     }
   }
 }
