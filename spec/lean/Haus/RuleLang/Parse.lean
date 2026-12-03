@@ -750,20 +750,33 @@ def Cond.captures (c : Cond) : List String :=
   | .is _ p => p.captures
   | .expr _ => []
 
-/-- The capture and parameter names a definition writes. -/
+mutual
+/-- The names a binder binds, nested binders included. -/
+def Binder.names : Binder → List String
+  | .mk _ subs => Sub.names subs
+
+def Sub.names : List Sub → List String
+  | [] => []
+  | .name x :: ss => x :: Sub.names ss
+  | .bind b :: ss => b.names ++ Sub.names ss
+  | .skip :: ss => Sub.names ss
+end
+
+/-- The capture, parameter and binder names a definition writes. -/
 def Def.localNames : Def → List String
   | .fn _ ps _ => ps
   | .pat _ body conds => body.captures ++ conds.flatMap Cond.captures
   | .type _ _ _ (some r) => r.clauses.flatMap fun
-    | .case _ cs => cs.flatMap Cond.captures
+    | .case b cs => b.names ++ cs.flatMap Cond.captures
     | .tag p _ => p.captures
   | _ => []
 
 /--
 A rules file's definitions, or its first syntax error (always
-`schema-syntax`). Pattern and class names share one namespace with the
-reserved words: a capture or parameter named like a pattern or class of the
-file is a syntax error too (draft, decisions of the Lean clean room).
+`schema-syntax`). Classes, patterns and functions share one namespace with
+the reserved words: a capture, parameter or binder named like any class,
+pattern or function of the file is a syntax error too, checked once the
+whole file is parsed (draft, decisions of the Lean clean room).
 -/
 def parseFile (input : Text) : Load (List Def) :=
   let t := match input with
@@ -773,10 +786,10 @@ def parseFile (input : Text) : Load (List Def) :=
   match (Parse.defs fuel fuel []).run' t with
   | .ok ds =>
     let global := ds.filterMap fun
-      | .pat n _ _ | .cls n _ => some n
+      | .pat n _ _ | .cls n _ | .fn n _ _ => some n
       | _ => none
     match (ds.flatMap Def.localNames).find? global.contains with
-    | some x => .error ⟨.syntax, s!"{x} names a pattern or class and can't name a capture or parameter"⟩
+    | some x => .error ⟨.syntax, s!"{x} names a definition and can't name a capture, parameter or binder"⟩
     | none => .ok ds
   | .error e => .error ⟨.syntax, e.reason⟩
 

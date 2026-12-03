@@ -348,6 +348,18 @@ def post2 : String := withRule "pattern q = {b: digit} where b != \"0\"" "s is q
 #guard isOk "class c = \"a\"" "s is {c: \"a\"}" == "schema-syntax"
 #guard isOk "pattern p = \"a\"\nfn f(p) = p" "f(len(s)) == 1" == "schema-syntax"
 #guard isOk "pattern p = \"a\"" "s is {q: \"a\"}" == "ok"
+-- Functions are in the namespace too, and binders are names like captures and parameters.
+#guard isOk "fn f() = 1" "s is {f: \"a\"}, f() == 1" == "schema-syntax"
+#guard isOk "fn f() = 1\nfn g(f) = f" "g(f()) == 1" == "schema-syntax"
+#guard loads "pattern p0 = \"a\"\ntype T = closed < T String > by \"x\" where T(p0): len(p0) == 1 ok T(\"a\") bad T(\"b\")" == "schema-syntax"
+#guard loads "fn f() = 1\ntype T = closed < T String > by \"x\" where T(f): len(f) == f() ok T(\"a\") bad T(\"b\")" == "schema-syntax"
+#guard loads "class c = \"a\"\ntype L = closed < L String >\ntype T = closed < T L > by \"x\" where T(L(c)): c is \"a\" ok T(L(\"a\")) bad T(L(\"b\"))" == "schema-syntax"
+-- Against every definition of the file, also one after the use.
+#guard loads "type T = closed < T String > by \"x\" where T(p): p is \"a\" ok T(\"a\") bad T(\"b\")\npattern p = \"a\"" == "schema-syntax"
+-- A real parse error elsewhere still comes first (it is the same code, so this checks only that it loads no further).
+#guard loads "type T = closed < T String > by \"x\" where T(p): p is \"a\" ok T(\"a\") bad T(\"b\")\npattern p = " == "schema-syntax"
+-- Type names are another namespace.
+#guard loads "type U = closed < U String >\ntype T = closed < T String > by \"x\" where T(s): s is {u: \"a\"} ok T(\"a\") bad T(\"b\")" == "ok"
 -- Defined twice: rule-invalid.
 #guard isOk "pattern p = \"a\"\nclass p = \"b\"" "len(s) == 1" == "rule-invalid"
 #guard loads "type U = String\ntype U = Int" == "rule-invalid"
