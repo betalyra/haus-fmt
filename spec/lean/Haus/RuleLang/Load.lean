@@ -552,7 +552,7 @@ def scopePat (env : Env) (fuel : Nat) (rep : Bool) (bound : List String) : Pat â
       | some (.pat P) => do
         need (!rep || !P.facts.tagged) s!"{n} has captures or conditions and stands in a repetition"
         pure []
-      | some _ => bad s!"{n} is not a pattern or class"
+      | some _ => bad s!"{n} is not a pattern or character set"
       | none => bad s!"{n} is not defined before"
   | .group p | .opt p => scopePat env fuel rep bound p
   | .star p => scopePat env fuel true bound p
@@ -783,16 +783,16 @@ def condExprs (cs : List Cond) : List Expr :=
     | .expr e => some e
     | .is _ _ => none
 
-/-- A class definition (step 3). -/
+/-- A `chars` definition, a character set (step 3). -/
 def loadClass (env : Env) (items : List CItem) : Load CharSet :=
   items.foldlM (fun acc item => match item with
     | .char s => match s.toList with
       | [c] => .ok (acc ++ [(c.toNat, c.toNat)])
-      | _ => invalid "a character of a class is one character"
+      | _ => invalid "a character of a character set is one character"
     | .range lo hi => if rangeOk lo hi then .ok (acc ++ rangeSet lo hi) else invalid "a range of one kind, in order"
     | .name n => match env.class? n with
       | some s => .ok (acc ++ s)
-      | none => invalid s!"{n} is not a class defined before") []
+      | none => invalid s!"{n} is not a character set defined before") []
 
 /-- A function definition (step 3: scope only; its kinds are checked at each call). -/
 def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do

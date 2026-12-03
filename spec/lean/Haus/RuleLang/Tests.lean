@@ -171,8 +171,8 @@ type BBox = closed < BBox LatLng LatLng >
 #guard isOk "" "s is (\"a\"?)*0..2" == "rule-invalid"
 #guard isOk "" "s is \"a\"*0..2" == "ok"
 #guard isOk "" "s is hex | digit" == "rule-invalid"
-#guard isOk "class hex = digit | \"a\"..\"f\" | \"A\"..\"F\"" "s is hex | \"g\"" == "ok"
-#guard isOk "class hex = digit | \"a\"..\"f\" | \"A\"..\"F\"" "s is hex | digit" == "rule-invalid"
+#guard isOk "chars hex = digit | \"a\"..\"f\" | \"A\"..\"F\"" "s is hex | \"g\"" == "ok"
+#guard isOk "chars hex = digit | \"a\"..\"f\" | \"A\"..\"F\"" "s is hex | digit" == "rule-invalid"
 #guard isOk "" "s is digit* digit" == "ok"
 #guard isOk "" "s is \"a\"* \"a\"*" == "rule-invalid"
 
@@ -343,9 +343,9 @@ def post2 : String := withRule "pattern q = {b: digit} where b != \"0\"" "s is q
 #guard loads "type T = closed < >" == "ok"
 #guard loads "type T = closed < > by \"x\" where T(s): s is \"a\" ok T(\"a\") bad T(\"b\")" == "rule-invalid"
 
--- Pattern and class names can't name a capture or a parameter: one namespace.
+-- Pattern and character set names can't name a capture or a parameter: one namespace.
 #guard isOk "pattern p = \"a\"" "s is {p: \"a\"}" == "schema-syntax"
-#guard isOk "class c = \"a\"" "s is {c: \"a\"}" == "schema-syntax"
+#guard isOk "chars c = \"a\"" "s is {c: \"a\"}" == "schema-syntax"
 #guard isOk "pattern p = \"a\"\nfn f(p) = p" "f(len(s)) == 1" == "schema-syntax"
 #guard isOk "pattern p = \"a\"" "s is {q: \"a\"}" == "ok"
 -- Functions are in the namespace too, and binders are names like captures and parameters.
@@ -353,7 +353,7 @@ def post2 : String := withRule "pattern q = {b: digit} where b != \"0\"" "s is q
 #guard isOk "fn f() = 1\nfn g(f) = f" "g(f()) == 1" == "schema-syntax"
 #guard loads "pattern p0 = \"a\"\ntype T = closed < T String > by \"x\" where T(p0): len(p0) == 1 ok T(\"a\") bad T(\"b\")" == "schema-syntax"
 #guard loads "fn f() = 1\ntype T = closed < T String > by \"x\" where T(f): len(f) == f() ok T(\"a\") bad T(\"b\")" == "schema-syntax"
-#guard loads "class c = \"a\"\ntype L = closed < L String >\ntype T = closed < T L > by \"x\" where T(L(c)): c is \"a\" ok T(L(\"a\")) bad T(L(\"b\"))" == "schema-syntax"
+#guard loads "chars c = \"a\"\ntype L = closed < L String >\ntype T = closed < T L > by \"x\" where T(L(c)): c is \"a\" ok T(L(\"a\")) bad T(L(\"b\"))" == "schema-syntax"
 -- Against every definition of the file, also one after the use.
 #guard loads "type T = closed < T String > by \"x\" where T(p): p is \"a\" ok T(\"a\") bad T(\"b\")\npattern p = \"a\"" == "schema-syntax"
 -- A real parse error elsewhere still comes first (it is the same code, so this checks only that it loads no further).
@@ -361,12 +361,17 @@ def post2 : String := withRule "pattern q = {b: digit} where b != \"0\"" "s is q
 -- Type names are another namespace.
 #guard loads "type U = closed < U String >\ntype T = closed < T String > by \"x\" where T(s): s is {u: \"a\"} ok T(\"a\") bad T(\"b\")" == "ok"
 -- Defined twice: rule-invalid.
-#guard isOk "pattern p = \"a\"\nclass p = \"b\"" "len(s) == 1" == "rule-invalid"
+#guard isOk "pattern p = \"a\"\nchars p = \"b\"" "len(s) == 1" == "rule-invalid"
 #guard loads "type U = String\ntype U = Int" == "rule-invalid"
 -- `has` and `??` on a capture that is always present.
 #guard isOk "" "s is {x: \"a\"}, has(x), (x ?? \"\") == \"a\"" == "ok"
--- A class item of more than one character.
-#guard isOk "class c = \"ab\"" "s is c" == "rule-invalid"
+-- A character set item of more than one character.
+#guard isOk "chars c = \"ab\"" "s is c" == "rule-invalid"
+-- `chars` is a word (it defines a character set); `class` is an ordinary name.
+#guard isOk "" "s is {class: \"a\"}, len(class) == 1" == "ok"
+#guard isOk "chars class = \"a\"" "s is class" == "ok"
+#guard isOk "" "s is {chars: \"a\"}" == "schema-syntax"
+#guard isOk "chars chars = \"a\"" "s is \"a\"" == "schema-syntax"
 -- `*` by a literal, optionally negated; `(3)` is not a literal.
 #guard isOk "" "len(s) * -3 < 0" == "ok"
 #guard isOk "" "len(s) * (3) < 0" == "rule-invalid"

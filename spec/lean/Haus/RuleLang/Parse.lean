@@ -569,7 +569,7 @@ def clauseEnd (w : String) : Bool := w == "where" || w == "ok" || w == "bad"
 
 /-- Words that start a definition. -/
 def defStart (w : String) : Bool :=
-  w == "type" || w == "fn" || w == "pattern" || w == "class" || w == "import"
+  w == "type" || w == "fn" || w == "pattern" || w == "chars" || w == "import"
 
 /-- A clause, after `where`. -/
 def clause (n : Nat) : P Clause := do
@@ -671,11 +671,11 @@ def citem : P CItem := do
       let w := wordAt t
       skip w.length
       return .name w
-    else expected "a character, a range or a class"
+    else expected "a character, a range or a character set"
 
-/-- `class name = citem ( "|" citem )*`, after `class`. -/
+/-- `chars name = citem ( "|" citem )*`, after `chars`. -/
 def classDef (n : Nat) : P Def := do
-  let c ← name "a class name"
+  let c ← name "a character set name"
   punct '='
   let first ← citem
   let rec more : Nat → List CItem → P (List CItem)
@@ -730,9 +730,9 @@ def defs (n : Nat) : Nat → List Def → P (List Def)
       if w == "type" then skip 4; defs n k (acc ++ [← typeDef n])
       else if w == "fn" then skip 2; defs n k (acc ++ [← fnDef n])
       else if w == "pattern" then skip 7; defs n k (acc ++ [← patDef n])
-      else if w == "class" then skip 5; defs n k (acc ++ [← classDef n])
+      else if w == "chars" then skip 5; defs n k (acc ++ [← classDef n])
       else if w == "import" then skip 6; defs n k (acc ++ [← importDef n])
-      else expected "a definition (type, fn, pattern or class)"
+      else expected "a definition (type, fn, pattern or chars)"
 
 end Parse
 

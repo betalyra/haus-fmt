@@ -48,7 +48,7 @@ def tooLarge {α : Type} (reason : String) : Load α := .error ⟨.tooLarge, rea
 
 /-- The words of the rule language. -/
 def keywords : List String :=
-  ["type", "fn", "pattern", "class", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag",
+  ["type", "fn", "pattern", "chars", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag",
    "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len"]
 
 /-- The built-in classes. -/
