@@ -61,32 +61,34 @@ const negativeLiteral = (e: Expr): boolean => e.k === "neg" && e.a.k === "num" &
 export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>): Form {
   const zero: Form = { c: 0, k: params.map(() => 0) }
   const one: Form = { ...zero, c: 1 }
-  /** `n` nodes of its own and its operands'. */
-  const nodes = (n: number, xs: readonly Expr[]) => xs.map((x) => sizeForm(x, params, fns)).reduce(plus, { ...zero, c: Math.min(CAP, n) })
-  const node = (...xs: Expr[]) => nodes(1, xs)
-  if (negativeLiteral(e)) return one
+  // `s is p` is not an expression: its pattern's named conditions are counted where it is resolved.
+  if (e.k === "is") return zero
+  if (negativeLiteral(e) || e.k === "num" || e.k === "str" || e.k === "dflt" || (e.k === "call" && e.name === "has")) return one
+  if (e.k === "var") {
+    const i = params.indexOf(e.name)
+    return i < 0 ? one : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
+  }
+  // Loops calling sizeForm itself: one frame per level of nesting, so 2000 levels fit the default stack.
+  const fn = e.k === "call" ? fns.get(e.name) : undefined
+  let acc: Form = { ...zero, c: fn?.size.c ?? (e.k === "chain" ? Math.min(CAP, e.ops.length) : 1) }
+  for (const [j, x] of children(e).entries()) {
+    const k = fn?.size.k[j] ?? 1
+    acc = plus(acc, times(k === 0 ? 1 : k, sizeForm(x, params, fns)))
+  }
+  return acc
+}
+
+/** The sub-expressions of a node in source order: a call's arguments, an operator's operands; none for a leaf, `x ?? d` or `is`. */
+const children = (e: Expr): readonly Expr[] => {
   switch (e.k) {
-    // `s is p` is not an expression: its pattern's named conditions are counted where it is resolved.
-    case "is": return zero
-    case "num": case "str": case "dflt": return one
-    case "var": {
-      const i = params.indexOf(e.name)
-      return i < 0 ? one : { ...zero, k: zero.k.map((_, j) => (j === i ? 1 : 0)) }
-    }
-    case "call": {
-      if (e.name === "has") return one
-      const fn = fns.get(e.name)
-      if (fn === undefined) return node(...e.args)
-      const copies = (k: number) => (k === 0 ? 1 : k)
-      return fn.size.k.reduce((acc, k, j) => plus(acc, times(copies(k), sizeForm(e.args[j]!, params, fns))), { ...zero, c: fn.size.c })
-    }
-    case "bin": return node(e.a, e.b)
-    case "chain": return nodes(e.ops.length, e.xs)
-    // One frame per level: 2000 levels of `-` or `not` fit the default stack.
-    case "not": case "neg": return plus(one, sizeForm(e.a, params, fns))
-    case "if": return node(e.c, e.t, e.e)
-    case "inr": return node(e.a, e.lo, e.hi)
-    case "ins": return node(e.a, ...e.set)
+    case "call": return e.args
+    case "bin": return [e.a, e.b]
+    case "chain": return e.xs
+    case "not": case "neg": return [e.a]
+    case "if": return [e.c, e.t, e.e]
+    case "inr": return [e.a, e.lo, e.hi]
+    case "ins": return [e.a, ...e.set]
+    case "num": case "str": case "var": case "dflt": case "is": return []
   }
 }
 
@@ -108,34 +110,26 @@ const dmax = (a: DepthForm, b: DepthForm): DepthForm => ({ c: Math.max(a.c, b.c)
 const shift = (f: DepthForm, k: number): DepthForm => ({ c: f.c + k, w: f.w.map((x) => x + k) })
 
 export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<string, Fn>, patDepth: (p: PatAst) => number): DepthForm {
-  const go = (x: Expr) => depthForm(x, params, fns, patDepth)
   const leaf = (c: number): DepthForm => ({ c, w: params.map(() => NONE) })
-  const all = (xs: readonly Expr[]) => xs.map(go).reduce(dmax, leaf(0))
-  const base = (): DepthForm => {
-    switch (e.k) {
-      case "num": case "str": case "dflt": return leaf(0)
-      case "var": {
-        const i = params.indexOf(e.name)
-        return i < 0 ? leaf(0) : { c: NONE, w: params.map((_, j) => (j === i ? 0 : NONE)) }
-      }
-      case "call": {
-        if (e.name === "has") return leaf(0)
-        const fn = fns.get(e.name)
-        if (fn === undefined) return shift(all(e.args), 1)
-        // An argument stands at its parameter's place in the body; an unused one at the call itself.
-        const at = (w: number) => (w === NONE ? 0 : w)
-        return shift(e.args.reduce((acc, a, j) => dmax(acc, shift(go(a), at(fn.depth.w[j]!))), leaf(fn.depth.c)), 1)
-      }
-      case "bin": return all([e.a, e.b])
-      case "chain": return all(e.xs)
-      case "inr": return all([e.a, e.lo, e.hi])
-      case "ins": return all([e.a, ...e.set])
-      case "not": case "neg": return negativeLiteral(e) ? leaf(0) : shift(depthForm(e.a, params, fns, patDepth), 1)
-      case "if": return shift(all([e.c, e.t, e.e]), 1)
-      case "is": return leaf(patDepth(e.p))
+  const own = (): DepthForm => {
+    if (e.k === "is") return leaf(patDepth(e.p))
+    if (negativeLiteral(e) || e.k === "num" || e.k === "str" || e.k === "dflt" || (e.k === "call" && e.name === "has")) return leaf(0)
+    if (e.k === "var") {
+      const i = params.indexOf(e.name)
+      return i < 0 ? leaf(0) : { c: NONE, w: params.map((_, j) => (j === i ? 0 : NONE)) }
     }
+    // A function's argument stands at its parameter's place in the body, an unused one at the call itself; other
+    // operands at the node. A loop calling depthForm itself: two frames per level of nesting (depthForm, own).
+    const fn = e.k === "call" ? fns.get(e.name) : undefined
+    let acc = leaf(fn?.depth.c ?? 0)
+    for (const [j, x] of children(e).entries()) {
+      const w = fn?.depth.w[j] ?? 0
+      acc = dmax(acc, shift(depthForm(x, params, fns, patDepth), w === NONE ? 0 : w))
+    }
+    // A level: a call (with its arguments), `not`, unary `-`, `if`; an operator none.
+    return shift(acc, e.k === "call" || e.k === "not" || e.k === "neg" || e.k === "if" ? 1 : 0)
   }
-  return shift(base(), e.paren ?? 0)
+  return shift(own(), e.paren ?? 0)
 }
 
 // ── scope and inlining ───────────────────────────────────────
@@ -150,7 +144,6 @@ export const BUILTINS: Readonly<Record<string, number>> = { has: 1, len: 1 }
  * `??` take a capture, never a function's parameter.
  */
 export function checkNames(e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<string, Fn>, params: ReadonlySet<string> = new Set()): void {
-  const go = (x: Expr): void => checkNames(x, known, fns, params)
   switch (e.k) {
     case "var": case "dflt":
       if (!known(e.name)) invalid(`${e.name} is not defined here`)
@@ -161,23 +154,19 @@ export function checkNames(e: Expr, known: (name: string) => boolean, fns: Reado
       if (arity === undefined) invalid(`function ${e.name} is not defined before its use`)
       if (arity !== e.args.length) invalid(`${e.name} takes ${arity} arguments`)
       if (e.name === "has" && (e.args[0]!.k !== "var" || params.has(e.args[0]!.name))) invalid("has takes a capture")
-      return e.args.forEach(go)
+      break
     }
-    case "bin": go(e.a); return go(e.b)
     case "chain":
       e.ops.forEach((op, i) => {
         const [left, right] = operands(e, i)
         if (op === "*" && left === undefined && right === undefined) invalid("* takes a literal on one side")
         if ((op === "div" || op === "mod") && !((right ?? 0n) > 0n)) invalid(`${op} takes a positive literal on its right`)
       })
-      return e.xs.forEach(go)
-    case "not": case "neg": return go(e.a)
-    case "if": go(e.c); go(e.t); return go(e.e)
-    case "inr": go(e.a); go(e.lo); return go(e.hi)
-    case "ins": go(e.a); return e.set.forEach(go)
-    case "num": case "str": return
+      break
     case "is": return invalid("`is` stands only at the start of a condition")
   }
+  // A loop calling checkNames itself: one frame per level of nesting.
+  for (const x of children(e)) checkNames(x, known, fns, params)
 }
 
 /** What a caller checks on each argument of a call, as written in its scope, whether or not the body uses its parameter. */
@@ -193,28 +182,29 @@ export type ArgumentCheck = (arg: Expr, fn: string) => void
 export function inline(
   e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argument: ArgumentCheck = () => {}, sub: ReadonlyMap<string, Expr> = new Map(),
 ): Expr {
-  const go = (x: Expr) => inline(x, fns, used, argument, sub)
+  if (e.k === "var") return sub.get(e.name) ?? e
+  if (e.k === "dflt") {
+    const s = sub.get(e.name)
+    if (s === undefined) return e
+    return s.k === "var" ? { ...e, name: s.name } : invalid("?? needs a capture")
+  }
+  // The operands, inlined by a loop calling inline itself: one frame per level of nesting.
+  const xs: Expr[] = []
+  for (const x of children(e)) xs.push(inline(x, fns, used, argument, sub))
   switch (e.k) {
-    case "var": return sub.get(e.name) ?? e
-    case "dflt": {
-      const s = sub.get(e.name)
-      if (s === undefined) return e
-      return s.k === "var" ? { ...e, name: s.name } : invalid("?? needs a capture")
-    }
     case "call": {
-      const args = e.args.map(go)
       const fn = fns.get(e.name)
-      if (fn === undefined) return { ...e, args }
+      if (fn === undefined) return { ...e, args: xs }
       used.add(e.name)
-      args.forEach((a) => argument(a, e.name))
-      return inline(fn.body, fns, used, argument, new Map(fn.params.map((p, i) => [p, args[i]!])))
+      xs.forEach((a) => argument(a, e.name))
+      return inline(fn.body, fns, used, argument, new Map(fn.params.map((p, i) => [p, xs[i]!])))
     }
-    case "bin": return { ...e, a: go(e.a), b: go(e.b) }
-    case "chain": return { ...e, xs: e.xs.map(go) }
-    case "not": case "neg": return { ...e, a: go(e.a) }
-    case "if": return { ...e, c: go(e.c), t: go(e.t), e: go(e.e) }
-    case "inr": return { ...e, a: go(e.a), lo: go(e.lo), hi: go(e.hi) }
-    case "ins": return { ...e, a: go(e.a), set: e.set.map(go) }
+    case "bin": return { ...e, a: xs[0]!, b: xs[1]! }
+    case "chain": return { ...e, xs }
+    case "not": case "neg": return { ...e, a: xs[0]! }
+    case "if": return { ...e, c: xs[0]!, t: xs[1]!, e: xs[2]! }
+    case "inr": return { ...e, a: xs[0]!, lo: xs[1]!, hi: xs[2]! }
+    case "ins": return { ...e, a: xs[0]!, set: xs.slice(1) }
     case "num": case "str": case "is": return e
   }
 }
@@ -260,21 +250,19 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
     return iv
   }
   const int = (iv: Interval): Kind => ({ k: "int", iv: fits(iv) })
-  // A level of nesting costs at most two frames here (kindOf and one of these), so 2000 levels fit the default stack.
-  const go = (x: Expr) => kindOf(x, scope, widest)
+  // kindOf calls itself directly or through one of these: at most two frames per level of nesting.
   const intOf = (x: Expr): Interval => {
     const k = kindOf(x, scope, widest)
     return k.k === "int" ? k.iv : k.k === "cmp" ? invalid(`a ${k.num} is compared only`) : invalid(`expected an integer, found ${k.k}`)
   }
   const bool = (x: Expr): void => void (kindOf(x, scope, widest).k === "bool" || invalid("expected a condition"))
-  const bools = (xs: readonly Expr[]) => xs.forEach(bool)
   const capture = (name: string) => {
     const v = scope.get(name)
     return v?.k === "cap" ? v.c : invalid(`${name} is not a capture`)
   }
   /** A comparison: two integers, two texts (== and != only), or a compared-only number with its own type or a literal. */
   const compare = (a: Expr, b: Expr, ordered: boolean): Kind => {
-    const [ka, kb] = [go(a), go(b)]
+    const [ka, kb] = [kindOf(a, scope, widest), kindOf(b, scope, widest)]
     if (ka.k === "cmp" || kb.k === "cmp") {
       const num = ka.k === "cmp" ? ka.num : (kb as { num: CmpNum }).num
       if (ka.k === "cmp" && kb.k === "cmp" && ka.num !== kb.num) invalid(`a ${ka.num} compares with a ${kb.num}`)
@@ -302,7 +290,7 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
     }
     case "call": {
       if (e.name === "has") return e.args[0]!.k === "var" && capture(e.args[0]!.name) ? BOOL : invalid("has takes a capture")
-      const k = go(e.args[0]!).k
+      const k = kindOf(e.args[0]!, scope, widest).k
       if (k !== "text" && k !== "bytes") invalid("len takes a text or bytes")
       // Always 0..16 Mi: a tighter interval would change which rules load (draft v3, decided).
       return int([0n, TEXT_MAX])
@@ -321,25 +309,28 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
     }
     case "if": {
       bool(e.c)
-      const [t, f] = [go(e.t), go(e.e)]
+      const [t, f] = [kindOf(e.t, scope, widest), kindOf(e.e, scope, widest)]
       if (t.k === "bool" && f.k === "bool") return BOOL
       if (t.k === "int" && f.k === "int") return int([minB(t.iv[0], f.iv[0]), maxB(t.iv[1], f.iv[1])])
       return invalid("if chooses between two integers or two conditions")
     }
     case "inr": compare(e.a, e.lo, true); compare(e.a, e.hi, true); return BOOL
     case "ins": {
-      const k = go(e.a)
+      const k = kindOf(e.a, scope, widest)
       const ok = e.set.every((x) => (k.k === "int" ? literal(x) !== undefined : k.k === "cmp" ? literalFor(k.num, x) !== undefined : k.k === "text" && x.k === "str"))
       return ok ? BOOL : invalid("in { … } takes literals of the kind on its left")
     }
     case "is": return invalid("`is` stands only at the start of a condition")
     case "bin": return compare(e.a, e.b, !(e.op === "==" || e.op === "!="))
     case "chain": {
-      if (e.ops[0] === "and" || e.ops[0] === "or") return bools(e.xs), BOOL
+      if (e.ops[0] === "and" || e.ops[0] === "or") {
+        for (const x of e.xs) bool(x)
+        return BOOL
+      }
       // Left to right, each operator on the interval so far and the next operand's, each result checked.
-      const [head, ...tail] = e.xs
-      const last = tail.reduce<Interval>((acc, x, i) => fits(arith(e.ops[i]!, acc, intOf(x), operands(e, i))), intOf(head!))
-      return { k: "int", iv: last }
+      let acc = intOf(e.xs[0]!)
+      for (const [i, op] of e.ops.entries()) acc = fits(arith(op, acc, intOf(e.xs[i + 1]!), operands(e, i)))
+      return { k: "int", iv: acc }
     }
   }
 }
@@ -381,10 +372,7 @@ export const floatArgs = (e: Expr, scope: Scope): number[] => {
       const v = scope.get(x.name)
       if (v?.k === "arg" && v.t.k === "cmp" && (v.t.num === "Float64" || v.t.num === "Float32")) out.add(v.index)
     }
-    for (const c of Object.values(x)) if (typeof c === "object" && c !== null && "k" in c) walk(c as Expr)
-    if (x.k === "call") x.args.forEach(walk)
-    if (x.k === "ins") x.set.forEach(walk)
-    if (x.k === "chain") x.xs.forEach(walk)
+    for (const c of children(x)) walk(c)
   }
   walk(e)
   return [...out]
@@ -544,7 +532,9 @@ function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>)
     }
     case "chain": {
       // A loop over the operands, however long the chain: `and` and `or` stop at the first operand that decides.
-      const xs = e.xs.map(go)
+      // Built by a loop: two frames per level of nesting (evaluate, go), as for every other node.
+      const xs: Eval[] = []
+      for (const x of e.xs) xs.push(go(x))
       if (e.ops[0] === "and") return (env) => xs.every((x) => x(env) as boolean)
       if (e.ops[0] === "or") return (env) => xs.some((x) => x(env) as boolean)
       const [head, ...tail] = xs
