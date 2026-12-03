@@ -10,9 +10,11 @@ references are to this document. The syntax is also in
 [`grammar.ebnf`](grammar.ebnf).
 
 This chapter is a draft: anything in it may still change. It replaces the
-package rules of [`packages.md`](packages.md) §4, §6 and §7 (a rule in
-prose, its vectors, and its code in each binding), which are removed in a
-later draft of that document.
+package rules of [`packages.md`](packages.md) draft 0.2 (a rule in prose,
+its vectors, and its code in each binding), which draft 0.3 of that document
+removes: a package's rules are written in its `schema.haus` in this
+language, and every schema binding checks them ([`packages.md`](packages.md)
+§6).
 
 "MUST", "SHOULD" and "MAY" are used as in RFC 2119.
 
@@ -766,7 +768,16 @@ error in this order:
 2. Then the definitions, in source order. Within one definition, the steps
    below in order, each over the whole definition before the next: an
    error of an earlier step is reported before one of a later step, wherever
-   in the definition they are.
+   in the definition they are. Within one step of one definition, errors
+   are reported in source order: the step goes through the definition's
+   parts (its clauses, the conditions of a clause, the items of a pattern,
+   the examples) in the order they are written, and reports the first error
+   it finds. A tag clause written before a case clause is checked first, so
+   when both have an error of the same step, the tag clause's is reported;
+   written after it, the case clause's. An error about the definition as a
+   whole, which has no part of its own (a rule on a type with parameters, a
+   rule without an `ok` example), comes before those of its parts in the
+   same step.
 3. Then every function that no definition calls (§6.4), the first in source
    order.
 
@@ -775,6 +786,10 @@ The errors of core §14 (an unknown type, a type defined twice, `closed < >`,
 rule's, is not specified (core §17).
 
 ### 8.2 The steps
+
+The steps of each kind of definition are listed in their order. What a step
+lists is not an order: within a step, the definition's parts are checked in
+source order, and the first error found is reported (§8.1).
 
 For a **character set** (`chars`): its name defined twice (`rule-invalid`);
 its items (§5.2).
@@ -945,13 +960,18 @@ type (core §15), with the type's id as the member `type` (core §13.3,
 { code: "rule-rejected", path: "$.at", type: "@haus-fmt/geo@1#LatLng", message: "the latitude is out of range" }
 ```
 
-It has no member `rule`: a rule of this language has no name. Inside a
+A rule has no name, so the error names only its type. Inside a
 `Secret` the error is `invalid-secret`, at the secret, with nothing of the
 value and no type (core §15). When encoding, a value its type's rule rejects
 is `cannot-encode`, at the place of the type.
 
 A rule is checked wherever a binding decodes or encodes haus: text, a parsed
-value, schema-based JSON (core §16.3). A binding with a check-only mode
+value, schema-based JSON (core §16.3), where the error's place is the
+value's place in the JSON (`$.at`, `$[3].at` in JSON Lines). Self-describing
+JSON (core §16.2) is read without a schema, so no rule is checked when it is
+read; decoding the value read with a type checks them. Every schema binding
+checks every rule of the schemas it loads, a package's included, always,
+with no codec needed ([`packages.md`](packages.md) §6). A binding with a check-only mode
 checks rules there too, on the value the shape decoded, so that checking and
 decoding accept the same values and reject the others with the same error.
 A binding's host types, and any schema of a host framework it gives for
