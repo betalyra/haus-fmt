@@ -1,7 +1,7 @@
 # haus rules — draft 0.1
 
-This document is the rule language of haus: how a schema package or a
-standard module says, beside a type's shape, which of the values the shape
+This document is the rule language of haus: how a schema file (a standard
+module, a schema package or an application's own) says, beside a type's shape, which of the values the shape
 accepts are values of the type; what a binding checks when it loads such a
 schema; and how it checks a value. It is a chapter of the schema language
 of the specification, [`README.md`](README.md), which it calls "the core":
@@ -20,7 +20,7 @@ later draft of that document.
 
 A **rule** says which values of a type's shape are values of the type: that
 `2025-02-29` is no date, that a latitude stops at 90. It is written after
-the type's definition, in the package's `schema.haus`:
+the type's definition, here in a package's `schema.haus`:
 
 ```haus-schema
 fn leap(y)       = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
@@ -58,8 +58,8 @@ type BBox = closed < BBox LatLng LatLng >
   bad BBox(LatLng(10, 0), LatLng(0, 0))
 ```
 
-Data stays plain haus, and an application's schema describes shape only:
-it imports `Date` from the package and writes `{ day: Date }`. Decoding
+Data stays plain haus. An application imports `Date` from the package and
+writes `{ day: Date }`. Decoding
 `{ day: Date("2025-02-29") }` with it is `rule-rejected` at `$.day`, with the
 message "the month has no such day", in every binding. (`std/time`'s `Date`
 is built in, and reports `invalid-time`: core §15.)
@@ -78,11 +78,17 @@ clock) is not part of the type: it stays in the application.
 ### 2.1 Files
 
 A rule, and the definitions it uses (character sets, named patterns and
-functions, §3), are written only in a schema package's `schema.haus` (core
-§13.3) and in a standard module (core §13.2). In any other schema file, such
-as an application's, a rule or a `chars`, `pattern` or `fn` definition is
-`rule-outside-package`. An application that needs a type with a rule makes a
-package for it.
+functions, §3), may be written in any schema file: a standard module (core
+§13.2), a schema package's `schema.haus` (core §13.3), or an application's own
+files. The language is the same everywhere, with the same limits.
+
+Where a rule stands decides who it speaks for. A rule in a standard module or
+a package defines a type for everyone who imports it, and meets the four
+requirements of core §13.1: it decides what a value is, never whether an
+application accepts it. A rule in an application's own schema is that
+application's decision, and may also state a preference (`where
+Passengers(n): n <= 9`); such a rule belongs there, never in a package that
+others import.
 
 ### 2.2 Types
 
@@ -768,16 +774,15 @@ rule's, is not specified (core §17).
 
 ### 8.2 The steps
 
-For a **character set** (`chars`): `rule-outside-package` (§2.1); its name defined twice
-(`rule-invalid`); its items (§5.2).
+For a **character set** (`chars`): its name defined twice (`rule-invalid`);
+its items (§5.2).
 
-For a **function**: `rule-outside-package`; its name defined twice; its
-parameters and body (§6.4). Its kinds and intervals are checked at each
+For a **function**: its name defined twice; its parameters and body (§6.4). Its kinds and intervals are checked at each
 call.
 
 For a **named pattern**, as if it were used alone:
 
-1. `rule-outside-package`; its name defined twice.
+1. Its name defined twice.
 2. Scope and kinds (`rule-invalid`): every name in its body is a character set
    or a named pattern defined before; ranges of characters (§5.1); counts not
    reversed; captures neither in a repetition nor bound twice; named
@@ -792,8 +797,7 @@ For a **named pattern**, as if it were used alone:
 
 For a **type with a rule**:
 
-1. Place: `rule-outside-package` (§2.1); then `rule-invalid` for a rule not
-   on a variant written directly, a type with parameters, `by` without a
+1. Place (`rule-invalid`): a rule not on a variant written directly, a type with parameters, `by` without a
    clause, a rule without an `ok` or without a `bad` example, two clauses
    for one case or two tag clauses, a clause for a case the type doesn't
    have, and a binder that doesn't fit its case (§4.2).
@@ -813,7 +817,6 @@ For a **type with a rule**:
 | Code | When |
 |---|---|
 | `schema-syntax` | the grammar (§3); a word or built-in character set name as a name; a capture, parameter or binder named like a character set, pattern or function of the file; a missing `by`; a rule without examples; an example that is not a valid haus value |
-| `rule-outside-package` | a rule, or a `chars`, `pattern` or `fn` definition, in a schema file that is neither a package's `schema.haus` nor a standard module (§2.1) |
 | `rule-invalid` | a rule that breaks the rules of §2, §4, §5 or §6: its place, its names and kinds, a capture, a range or count, the 64-bit check, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the shape, a missing `ok` or `bad`, a name defined twice, a function no definition calls |
 | `rule-too-large` | a limit of §7: positions, nodes, captures, counts, digits of an integer capture, condition nodes, nesting, examples; text nested too deep to read (§7.7) |
 | `rule-rejected` | a value a rule rejects (§9.5) |

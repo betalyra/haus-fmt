@@ -30,7 +30,7 @@ Bindings also give each error as JSON, so tools and agents can act on it:
 
 **Streams:** [not-one-value](#not-one-value), [stream-truncated](#stream-truncated)
 
-**Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread), [rule-outside-package](#rule-outside-package), [rule-invalid](#rule-invalid), [rule-too-large](#rule-too-large), [rule-example](#rule-example)
+**Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread), [rule-invalid](#rule-invalid), [rule-too-large](#rule-too-large), [rule-example](#rule-example)
 
 **Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [undeclared-package](#undeclared-package), [package-manifest](#package-manifest), [missing-rule](#missing-rule), [package-version](#package-version), [package-path](#package-path), [package-name](#package-name), [package-crate](#package-crate), [package-install-script](#package-install-script), [package-files](#package-files), [rule-vectors](#rule-vectors), [package-wrapper](#package-wrapper), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
 
@@ -809,16 +809,6 @@ type A = { @deprecated ...B }
 ```
 
 **Fix:** Put the attribute on the fields or tags in the spread type.
-
-## rule-outside-package
-
-*Schema files.* A rule, or a `chars`, `pattern` or `fn` definition of the rule language, in a schema file that is neither a package's `schema.haus` nor a standard module, such as an application's (rules.md §2.1). Rules about values are written only where types are defined for everyone (§13.1).
-
-**Reported at:** The rule's `by`, or the definition's first word. *(Informative, §8.)*
-
-For example: an application's schema file with `type Code = closed < Code String > by "x" where Code(s): s is upper*3 ok Code("ABC") bad Code("x")`.
-
-**Fix:** Put the type with its rule in a package (a directory with `package.haus` and `schema.haus`) and import it, or check the values in your application.
 
 ## rule-invalid
 

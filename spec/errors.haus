@@ -588,14 +588,6 @@ Code {
   fix: "Put the attribute on the fields or tags in the spread type.",
 },
 Code {
-  code: "rule-outside-package",
-  category: SchemaFiles,
-  means: "A rule, or a `chars`, `pattern` or `fn` definition of the rule language, in a schema file that is neither a package's `schema.haus` nor a standard module, such as an application's (rules.md §2.1). Rules about values are written only where types are defined for everyone (§13.1).",
-  at: "The rule's `by`, or the definition's first word.",
-  example: Text("an application's schema file with `type Code = closed < Code String > by \"x\" where Code(s): s is upper*3 ok Code(\"ABC\") bad Code(\"x\")`"),
-  fix: "Put the type with its rule in a package (a directory with `package.haus` and `schema.haus`) and import it, or check the values in your application.",
-},
-Code {
   code: "rule-invalid",
   category: SchemaFiles,
   means: "A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls. Reported in the order of rules.md §8.1.",

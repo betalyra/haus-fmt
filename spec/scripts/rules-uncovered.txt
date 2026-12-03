@@ -12,7 +12,6 @@ packages.limits.file-size
 packages.limits.folder-entries
 schema.rules.where
 schema.rules.definitions
-schema.rules.outside-package
 decode.rules.checked
 decode.rules.order
 decode.rules.rejected
@@ -21,3 +20,4 @@ json.limits.lengths-on-value
 grammar.schema.rules
 grammar.schema.patterns
 grammar.schema.expressions
+prelude.std.uuid
