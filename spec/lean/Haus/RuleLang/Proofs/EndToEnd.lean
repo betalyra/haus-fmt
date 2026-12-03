@@ -14,22 +14,25 @@ compiled `Rules`) and what `checkCase` runs on a value: the automaton of an
 namespace Haus.RuleLang
 open Haus
 
-/-- What `load` returns: its definitions well formed, the functions evaluation calls those the checks read, every type's rule well formed. -/
+/-- What `load` returns: its definitions well formed, their text literals within the limit, the functions evaluation calls those the checks read, every type's rule well formed. -/
 theorem load_spec {input : Text} {R : Rules} (h : load input = .ok R) :
-    ∃ ds env, parseFile input = .ok ds ∧ R.fns = env.fns ∧ EnvOk env ∧
-      ((∀ d ∈ ds, d.LitsOk) → FnLits env) ∧ ∀ T ∈ R.types, T.Ok (∀ d ∈ ds, d.LitsOk) R.fns := by
+    ∃ ds env, parseFile input = .ok ds ∧ (∀ d ∈ ds, d.LitsOk) ∧ R.fns = env.fns ∧ EnvOk env ∧
+      FnLits env ∧ ∀ T ∈ R.types, T.Ok True R.fns := by
   unfold load at h
   obtain ⟨ds, hds, h⟩ := bind_ok h
+  obtain ⟨_, hlits, h⟩ := bind_ok h
+  have hl := checkTexts_ok hlits
   obtain ⟨⟨env, ts⟩, hdefs, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
   cases h
   obtain ⟨henv, _, hfl, hts⟩ := loadDefs_ok _ _ ds [] [] [] env ts ⟨List.nodup_nil, fun _ h => (by cases h)⟩ hdefs
-  refine ⟨ds, env, hds, rfl, henv, fun hl => hfl hl (fun _ _ h => (by cases h)), fun T hT => ?_⟩
+  have hfl' := hfl hl (fun _ _ h => (by cases h))
+  refine ⟨ds, env, hds, hl, rfl, henv, hfl', fun T hT => ?_⟩
   rcases hts T hT with hT | ⟨envT, ⟨more, rfl⟩, henvT, hok⟩
   · cases hT
   · rw [fns_append]
-    refine (hok.weaken fun hl => ⟨hl, fun f F hm => ?_⟩).append _
-    exact hfl hl (fun _ _ h => (by cases h)) f F (List.mem_append_right _ hm)
+    refine (hok.weaken fun _ => ⟨hl, fun f F hm => ?_⟩).append _
+    exact hfl' f F (List.mem_append_right _ hm)
 
 /-! ## Goal 1 and 2, as stated on `load` -/
 
@@ -42,25 +45,22 @@ pattern, the same without the tags.
 -/
 theorem load_patterns {input : Text} {R : Rules} (h : load input = .ok R) :
     ∀ T ∈ R.types, (∀ A m, T.tagRule = some (A, m) → TagOk A) ∧ ∀ bc ∈ T.cases, ∀ c, CCond.is c ∈ bc.2 → c.Ok := by
-  obtain ⟨ds, env, _, _, _, _, hts⟩ := load_spec h
+  obtain ⟨ds, env, _, _, _, _, _, hts⟩ := load_spec h
   exact fun T hT => ⟨(hts T hT).tag, (hts T hT).is⟩
 
 /--
 **Every condition that loads is kinded**, by the rules `HasKind` states
-(the ones the 64-bit claim rests on), with the functions evaluation calls;
-given that the file's text literals are within the string limit of core §7,
-which the parser checks (`basicString`), not proven here.
+(the ones the 64-bit claim rests on), with the functions evaluation calls.
 -/
-theorem load_kinds {input : Text} {R : Rules} (h : load input = .ok R)
-    (hlits : ∀ ds, parseFile input = .ok ds → ∀ d ∈ ds, d.LitsOk) :
+theorem load_kinds {input : Text} {R : Rules} (h : load input = .ok R) :
     ∀ T ∈ R.types, ∀ bc ∈ T.cases, ∀ e m, CCond.expr e m ∈ bc.2 → ∃ Γ, HasKind R.fns Γ e .bool := by
-  obtain ⟨ds, env, hds, _, _, _, hts⟩ := load_spec h
-  exact fun T hT => (hts T hT).expr (hlits ds hds)
+  obtain ⟨ds, env, _, _, _, _, _, hts⟩ := load_spec h
+  exact fun T hT => (hts T hT).expr trivial
 
 /-- **The functions agree**: the functions a loaded rule's conditions call are the ones its checks read, each name once. -/
 theorem load_agreeFns {input : Text} {R : Rules} (h : load input = .ok R) :
     ∃ env, R.fns = env.fns ∧ AgreeFns env R.fns := by
-  obtain ⟨ds, env, _, hfns, henv, _, _⟩ := load_spec h
+  obtain ⟨ds, env, _, _, hfns, henv, _, _⟩ := load_spec h
   exact ⟨env, hfns, hfns ▸ agreeFns henv.nodup⟩
 
 /-! ## End to end -/

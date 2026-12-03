@@ -703,14 +703,14 @@ automaton of an `s is p` (`c.auto.run c.tags`, inside `runIs`), a tag rule's
 | Theorem | Says | Hypotheses |
 |---|---|---|
 | `load_patterns` (EndToEnd) | Every compiled `s is p` is the automaton of a core (`IsC.Ok`): no tag inside a repetition, every range of every set from a character low to high, tags distinct and below the tag count `run` is given, not ambiguous; a tag rule the same without tags | — |
-| `load_kinds` (EndToEnd) | Every compiled condition expression is `HasKind … .bool` with the functions evaluation calls (`R.fns`) | the file's text literals are within the string limit of core §7 (`Def.LitsOk`; the parser's `basicString` checks it, not proven) |
+| `load_kinds` (EndToEnd) | Every compiled condition expression is `HasKind … .bool` with the functions evaluation calls (`R.fns`) | — (until phase 4: the file's text literals within the string limit, `Def.LitsOk`) |
 | `load_agreeFns` (EndToEnd) | `R.fns` is `env.fns` of definitions with each name once, and `AgreeFns env R.fns` | — |
 | `load_run_iff` (EndToEnd) | For every loaded `s is p` there is a core `e` with `c.auto = e.auto` and `c.auto.run c.tags w ≠ none ↔ Accepts e w`; the same for a tag rule with `A.run 0` | — |
 | `load_captures` (EndToEnd) | … and `Unambiguous e.numbered`, and the captures `run` reports are those of the one reading (`capsOf c.tags u`) | — |
 | `scopePat_wf`, `expand_ok`, `loadPat_ok` (LoadPatterns) | Step 3's scoping gives `PatWF`; expanding such a pattern gives a well-formed core with tags `k … next − 1`, each once, `next − k` its count of captures and markers; named patterns are stored that way (`EnvOk`) | — |
 | `kindOf_hasKind`, `scopePat_table`, `agreeFns` (LoadKinds) | `kindOf` accepting gives `HasKind` with `Env.fns`, and keeps its table of checked calls valid (`TableOk`); with each name once, `Env.fns` agrees with `Env.fn?` | text literals within the limit |
 | `loadType_steps` (LoadLoops), `loadType_ok`, `loadDefs_ok`, `load_spec` (Loaded) | Steps 3 and 6 of `loadType`, read off its loops (`forIn_inv`); every type's rule well formed (`CType.Ok`); the definitions keep `EnvOk` | — |
-| `load_intsFit` (IntsFit) | For `checkCase R type args`: every integer checking computes (`ClausesFit`: each condition `runConds` evaluates, at every node and inside called functions, and each named pattern's conditions run after a match, `PostFits`, and, since phase 4, each integer capture's own value before its range check, `CapsFit`) fits a signed 64-bit integer; and every condition it evaluates is `Enough` with `R.fuel`, so checking never runs out of fuel (with `evalExpr_stable`, a condition's value is the one any larger fuel gives) | text literals within the limit; the arguments are values of the case's types (`ArgsFit`: an integer argument within its type's range, a text or bytes within the string limit) |
+| `load_intsFit` (IntsFit) | For `checkCase R type args`: every integer checking computes (`ClausesFit`: each condition `runConds` evaluates, at every node and inside called functions, and each named pattern's conditions run after a match, `PostFits`, and, since phase 4, each integer capture's own value before its range check, `CapsFit`) fits a signed 64-bit integer; and every condition it evaluates is `Enough` with `R.fuel`, so checking never runs out of fuel (with `evalExpr_stable`, a condition's value is the one any larger fuel gives) | the arguments are values of the case's types (`ArgsFit`: an integer argument within its type's range, a text or bytes within the string limit) |
 | `loadType_clauses`, `condsFit`, `loadType_fits`, `loadDefs_fits` (IntsFit) | Steps 2, 3, 5 and 6 of a case clause, condition by condition, with the names before each (`ClauseLoaded`); checking a clause keeps the names it binds in agreement with them (`EnvRel`, `IvsOk`), so `intsFit` applies at each condition | as above |
 | `loadPat_checksFit` (IntsFit), `expand_checksFit` (LoadCaptures) | A named pattern's conditions, and every list of checks a pattern expands to, compute only integers that fit (`ChecksFit`), with the file's functions or more | as above |
 | `scopePat_caps`, `scopePat_ranges`, `own_ranges`, `caps_envRel` (LoadCaptures) | Step 3's captures are expanding's (names and kinds, each name once and new); every integer capture has a range that fits 64 bits and a range check after the match; after a match whose checks pass, the captures hold what step 5 assumed | — |
@@ -728,15 +728,18 @@ In [`Longest`](Haus/RuleLang/Proofs/Longest.lean) and the files above.
 | `span_le`, `run_span_le` (Longest) | In a reading (and so in what `run` reports), a tag whose body accepts only texts of at most `N` characters closes at most `N` characters after it opens | distinct tags, none in a repetition (what loading gives) |
 | `expand_ranges` (LoadPatterns) | Every capture range a pattern's checks test, its own and its named patterns', is on a tag whose body reads at most `maxDigits` (18) characters | steps 3 and 4 (`ownLimits`) passed |
 | `capVal_fits`, `digitsValue_lt` (Checking), `isC_capsFit` (IntsFit) | So an integer capture's own value, read before its range check, is below `2 · 10¹⁸` and fits 64 bits; `load_intsFit` now includes it (`IsFits` has `CapsFit`) | — |
+| `checkTexts_ok` (Loaded), `load_spec` (EndToEnd) | Every text literal of the file's expressions is within the string limit of core §7 (`Def.LitsOk`), read off `load`'s `checkTexts`; so `load_kinds` and `load_intsFit` no longer take it as a hypothesis | — |
+
+Definition change for the text literals: `load` checks, right after
+parsing, that every text literal of every definition's expressions is within
+the string limit (`checkTexts`, `schema-syntax`, the parser's message). The
+parser's `basicString` already rejects such a file, so the check never
+fires and no verdict changes; it is the shortcut, chosen over proving the
+invariant through the mutual parser. `Expr.texts` and `Pat.texts` moved from
+the proofs to `Load.lean` for it.
 
 Open:
 
-* **Text literals within the string limit** (`Def.LitsOk`): the parser
-  reads them with the data parser's `basicString`, which rejects longer
-  strings, but no theorem states it of `parseFile`'s result; `load_kinds`
-  and `load_intsFit` take it as a hypothesis. Wanted: `parseFile input =
-  .ok ds → ∀ d ∈ ds, d.LitsOk`, an invariant through the mutual parser
-  (`Parse.expr` … `Parse.defs`).
 * **Inlining** ("as if inlined" preserves meaning) and **length first**
   (rejecting on `len(c) <= n` agrees with matching then checking): not
   attempted.

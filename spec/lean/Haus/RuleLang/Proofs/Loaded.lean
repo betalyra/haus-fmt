@@ -22,6 +22,40 @@ def Def.LitsOk : Def → Prop
   | .type _ _ _ (some r) => ∀ c ∈ r.clauses, c.LitsOk
   | _ => True
 
+theorem Cond.litsOk_of {cd : Cond} (h : ∀ s ∈ cd.texts, s.length ≤ maxText) : cd.LitsOk := by
+  obtain ⟨b, m⟩ := cd
+  cases b <;> exact h
+
+theorem Def.litsOk_of {d : Def} (h : ∀ s ∈ d.texts, s.length ≤ maxText) : d.LitsOk := by
+  cases d with
+  | fn _ _ body => exact h
+  | pat _ body conds =>
+    refine ⟨fun s hs => h s (List.mem_append_left _ hs), fun cd hcd => Cond.litsOk_of fun s hs => ?_⟩
+    exact h s (List.mem_append_right _ (List.mem_flatMap.mpr ⟨cd, hcd, hs⟩))
+  | type _ _ _ r =>
+    cases r with
+    | none => trivial
+    | some r =>
+      intro c hc
+      have hc' : ∀ s, s ∈ (match c with | .tag p _ => p.texts | .case _ conds => conds.flatMap Cond.texts) →
+          s.length ≤ maxText := fun s hs => h s (List.mem_flatMap.mpr ⟨c, hc, hs⟩)
+      cases c with
+      | tag p _ => exact hc'
+      | case _ conds => exact fun cd hcd => Cond.litsOk_of fun s hs => hc' s (List.mem_flatMap.mpr ⟨cd, hcd, hs⟩)
+  | cls | imp => trivial
+
+/-- **The file's text literals are within the string limit**, read off `load`'s check (`checkTexts`). -/
+theorem checkTexts_ok {ds : List Def} {u : Unit} (h : checkTexts ds = .ok u) : ∀ d ∈ ds, d.LitsOk := by
+  unfold checkTexts check at h
+  dsimp only at h
+  split at h
+  · next hall =>
+    intro d hd
+    refine Def.litsOk_of fun s hs => ?_
+    have := List.all_eq_true.mp hall s (List.mem_flatMap.mpr ⟨d, hd, hs⟩)
+    simpa [maxText] using this
+  · cases h
+
 /-- Every function body's text literals are within the limit. -/
 def FnLits (env : Env) : Prop := ∀ f F, (f, Entry.fn F) ∈ env → F.body.LitsOk
 

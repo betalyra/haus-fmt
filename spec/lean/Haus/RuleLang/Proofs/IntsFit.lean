@@ -977,17 +977,17 @@ with that fuel along every path evaluation can take (`ivOf_enough`); with
 `evalExpr_stable`, a condition's value is the one any larger fuel gives.
 
 Stated for `checkCase R type args`: the compiled type it finds, and the
-clause on the case it checks (`runConds`, from the binder's names on). The
-hypothesis on the text literals (`Def.LitsOk`) is the parser's string limit.
+clause on the case it checks (`runConds`, from the binder's names on).
 -/
 theorem load_intsFit {input : Text} {R : Rules} {ds : List Def} (h : load input = .ok R)
-    (hds : parseFile input = .ok ds) (hlits : ∀ d ∈ ds, d.LitsOk) (type : String) (args : List Val)
+    (hds : parseFile input = .ok ds) (type : String) (args : List Val)
     (hargs : ∀ cl as ks r tys, Def.type type [] (.variant cl as ks) (some r) ∈ ds →
       (caseArgs as ks).lookup type = some tys → ArgsFit args tys) :
     ∀ t, R.types.find? (·.name == type) = some t → ClausesFit R t type args := by
   unfold load at h
   obtain ⟨ds', hds', h⟩ := bind_ok h
   rw [hds] at hds'; cases hds'
+  obtain ⟨_, hlits, h⟩ := bind_ok h
   obtain ⟨⟨env, ts⟩, hdefs, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
   cases h
@@ -995,7 +995,7 @@ theorem load_intsFit {input : Text} {R : Rules} {ds : List Def} (h : load input 
   have hmem := List.mem_of_find?_eq_some hfind
   have hname : t.name = type := by simpa using List.find?_some hfind
   rcases loadDefs_fits _ _ ds [] [] [] env ts ⟨List.nodup_nil, fun _ h => (by cases h)⟩
-      (fun _ _ h => (by cases h)) (fun _ _ h => (by cases h)) hlits hdefs t hmem with
+      (fun _ _ h => (by cases h)) (fun _ _ h => (by cases h)) (checkTexts_ok hlits) hdefs t hmem with
     ht | ⟨envT, more, rfl, hok⟩
   · cases ht
   · rcases hok with hc | ⟨cl, as, ks, r, hdef, hfit⟩
