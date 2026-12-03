@@ -655,7 +655,7 @@ about success, failure and the packages. R6 is about two successful runs: a
 folder can turn a success into an error (a second copy of a package with
 other files is `duplicate-package`), as intended.
 
-## The rule language: what is proven (phase 2)
+## The rule language: what is proven (phases 2 and 3)
 
 Proofs about the rule language's model (`Haus/RuleLang/`, design draft 3),
 in [`Haus/RuleLang/Proofs/`](Haus/RuleLang/Proofs), imported by
@@ -684,13 +684,34 @@ none for the second). Its output is the same list (a sorted, deduplicated
 list of the same pairs; compared on 20,000 random inputs), the build-time
 checks pass and the engine check (`--engine 1 3000`) agrees.
 
+### Phase 3: from `load` to the hypotheses, end to end
+
+In [`LoadPatterns`](Haus/RuleLang/Proofs/LoadPatterns.lean),
+[`LoadKinds`](Haus/RuleLang/Proofs/LoadKinds.lean),
+[`LoadLoops`](Haus/RuleLang/Proofs/LoadLoops.lean),
+[`Loaded`](Haus/RuleLang/Proofs/Loaded.lean) and
+[`EndToEnd`](Haus/RuleLang/Proofs/EndToEnd.lean). The theorems on `load`
+are stated on what it returns (`Rules`) and what `checkCase` runs: the
+automaton of an `s is p` (`c.auto.run c.tags`, inside `runIs`), a tag rule's
+(`A.run 0`), and the condition expressions.
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `load_patterns` (EndToEnd) | Every compiled `s is p` is the automaton of a core (`IsC.Ok`): no tag inside a repetition, every range of every set from a character low to high, tags distinct and below the tag count `run` is given, not ambiguous; a tag rule the same without tags | — |
+| `load_kinds` (EndToEnd) | Every compiled condition expression is `HasKind … .bool` with the functions evaluation calls (`R.fns`) | the file's text literals are within the string limit of core §7 (`Def.LitsOk`; the parser's `basicString` checks it, not proven) |
+| `load_agreeFns` (EndToEnd) | `R.fns` is `env.fns` of definitions with each name once, and `AgreeFns env R.fns` | — |
+| `load_run_iff` (EndToEnd) | For every loaded `s is p` there is a core `e` with `c.auto = e.auto` and `c.auto.run c.tags w ≠ none ↔ Accepts e w`; the same for a tag rule with `A.run 0` | — |
+| `load_captures` (EndToEnd) | … and `Unambiguous e.numbered`, and the captures `run` reports are those of the one reading (`capsOf c.tags u`) | — |
+| `scopePat_wf`, `expand_ok`, `loadPat_ok` (LoadPatterns) | Step 3's scoping gives `PatWF`; expanding such a pattern gives a well-formed core with tags `k … next − 1`, each once, `next − k` its count of captures and markers; named patterns are stored that way (`EnvOk`) | — |
+| `kindOf_hasKind`, `scopePat_table`, `agreeFns` (LoadKinds) | `kindOf` accepting gives `HasKind` with `Env.fns`, and keeps its table of checked calls valid (`TableOk`); with each name once, `Env.fns` agrees with `Env.fn?` | text literals within the limit |
+| `loadType_steps` (LoadLoops), `loadType_ok`, `loadDefs_ok`, `load_spec` (Loaded) | Steps 3 and 6 of `loadType`, read off its loops (`forIn_inv`); every type's rule well formed (`CType.Ok`); the definitions keep `EnvOk` | — |
+
 Open:
 
-* **The link from `load` to the hypotheses.** That loading builds patterns
-  with no tag inside a repetition, sets of ranges from a character low to
-  high, and distinct tags below `next`; that a rule passing step 3 is
-  `HasKind`; that `Env.fns` agrees with `Env.fn?` (a name is defined once):
-  checked by the build-time tests and the fuzz, not proven.
+* **Text literals within the string limit** (`Def.LitsOk`): the parser
+  reads them with the data parser's `basicString`, which rejects longer
+  strings, but no theorem states it of `parseFile`'s result; `load_kinds`
+  (and everything resting on `HasKind`) takes it as a hypothesis.
 * **Fuel for `evalExpr` on loaded rules** (`load` gives `4 · |file| + 64`).
   Wanted: for a loaded rule `R` and a condition `e` of it, `evalExpr R.fns
   R.fuel env e` never reaches its `0` case (`Enough fns R.fuel env e`;

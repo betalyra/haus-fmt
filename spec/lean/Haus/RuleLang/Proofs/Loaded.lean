@@ -1,0 +1,250 @@
+import Haus.RuleLang.Proofs.LoadLoops
+
+/-!
+# What `load` returns
+
+The definitions `load` builds (`loadDefs`) keep `EnvOk` (each name once,
+classes and named patterns well formed), and every compiled type's rule is
+well formed (`CType.Ok`): each pattern a core with no tag in a repetition,
+well-formed sets, distinct tags below its tag count, unambiguous; each
+condition expression kinded (`HasKind`) with the functions evaluation
+calls, which agree with the ones the checks read (`AgreeFns`).
+-/
+
+namespace Haus.RuleLang
+open Haus
+
+/-! ## Text literals of a file -/
+
+def Def.LitsOk : Def → Prop
+  | .fn _ _ body => body.LitsOk
+  | .pat _ body conds => body.LitsOk ∧ ∀ cd ∈ conds, cd.LitsOk
+  | .type _ _ _ (some r) => ∀ c ∈ r.clauses, c.LitsOk
+  | _ => True
+
+/-- Every function body's text literals are within the limit. -/
+def FnLits (env : Env) : Prop := ∀ f F, (f, Entry.fn F) ∈ env → F.body.LitsOk
+
+theorem FnLits.fn? {env : Env} (h : FnLits env) : ∀ f F, env.fn? f = some F → F.body.LitsOk :=
+  fun f F hf => h f F (fn?_mem hf)
+
+/-! ## Compiled rules -/
+
+/-- A compiled `s is p`: the automaton of a core with no tag in a repetition, well-formed sets, distinct tags below `tags`, unambiguous. -/
+def IsC.Ok (c : IsC) : Prop :=
+  ∃ e : Core, c.auto = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ e.tagList.Nodup ∧ (∀ k ∈ e.tagList, k < c.tags) ∧
+    c.auto.ambiguous = false
+
+/-- A compiled tag pattern. -/
+def TagOk (A : Auto) : Prop := ∃ e : Core, A = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ A.ambiguous = false
+
+/-- A compiled type's rule: its patterns well formed, its condition expressions kinded (given the text literals' limit `L`). -/
+structure CType.Ok (L : Prop) (fns : Fns) (T : CType) : Prop where
+  tag : ∀ A m, T.tagRule = some (A, m) → TagOk A
+  is : ∀ bc ∈ T.cases, ∀ c, CCond.is c ∈ bc.2 → c.Ok
+  expr : L → ∀ bc ∈ T.cases, ∀ e m, CCond.expr e m ∈ bc.2 → ∃ Γ, HasKind fns Γ e .bool
+
+theorem CType.Ok.weaken {L L' : Prop} {fns : Fns} {T : CType} (h : T.Ok L fns) (hL : L' → L) : T.Ok L' fns :=
+  ⟨h.tag, h.is, fun l => h.expr (hL l)⟩
+
+/-- `HasKind` holds with more functions after the ones it calls. -/
+theorem HasKind.append {fns : Fns} {Γ : List (String × Kind)} {e : Expr} {k : Kind} (h : HasKind fns Γ e k)
+    (more : Fns) : HasKind (fns ++ more) Γ e k := by
+  induction h with
+  | num => exact .num
+  | str h => exact .str h
+  | var h => exact .var h
+  | paren _ ih => exact .paren ih
+  | neg _ ih => exact .neg ih
+  | add _ _ ih1 ih2 => exact .add ih1 ih2
+  | sub _ _ ih1 ih2 => exact .sub ih1 ih2
+  | mul _ _ hl ih1 ih2 => exact .mul ih1 ih2 hl
+  | div _ hm ih => exact .div ih hm
+  | mod _ hm ih => exact .mod ih hm
+  | cmp _ _ ih1 ih2 => exact .cmp ih1 ih2
+  | range _ _ _ ih1 ih2 ih3 => exact .range ih1 ih2 ih3
+  | set _ ih => exact .set ih
+  | not _ ih => exact .not ih
+  | and _ _ ih1 ih2 => exact .and ih1 ih2
+  | or _ _ ih1 ih2 => exact .or ih1 ih2
+  | ite _ _ _ ih1 ih2 ih3 => exact .ite ih1 ih2 ih3
+  | dfltNum h => exact .dfltNum h
+  | dfltStr h hs => exact .dfltStr h hs
+  | has => exact .has
+  | len _ hk ih => exact .len ih hk
+  | call h1 h2 hf hl _ _ iha ihb =>
+    exact .call h1 h2 (by rw [List.lookup_append, hf]; rfl) hl iha ihb
+
+theorem fns_append (a b : Env) : (a ++ b).fns = b.fns ++ a.fns := by
+  simp [Env.fns, List.reverse_append, List.filterMap_append]
+
+theorem CType.Ok.append {L : Prop} {fns : Fns} {T : CType} (h : T.Ok L fns) (more : Fns) : T.Ok L (fns ++ more) :=
+  ⟨h.tag, h.is, fun l bc hbc e m hm => let ⟨Γ, hk⟩ := h.expr l bc hbc e m hm; ⟨Γ, hk.append more⟩⟩
+
+/-- **A type's rule loads well formed.** -/
+theorem loadType_ok {env : Env} {types : Types} {fuel : Nat} {name : String} {ps : List String} {body : Ty}
+    {r : Rule} {T : CType} (henv : EnvOk env) (h : loadType env types fuel name ps body r = .ok T) :
+    T.Ok (FnLits env ∧ ∀ c ∈ r.clauses, c.LitsOk) env.fns := by
+  obtain ⟨h3, h6t, h6c⟩ := loadType_steps henv.nodup h
+  refine ⟨fun A m hA => ?_, fun bc hbc c hc => ?_, fun hL bc hbc e m hm => ?_⟩
+  · obtain ⟨p, msg, hmem, rfl, hamb⟩ := h6t A m hA
+    have hx := ((expand_ok env fuel henv (h3 _ hmem)).2 0)
+    exact ⟨_, rfl, hx.stars, hx.sets, hamb⟩
+  · obtain ⟨conds, hmem, hcc⟩ := h6c bc hbc
+    obtain ⟨p, msg, hcd, hauto, htags, hamb⟩ := hcc _ hc
+    have hwf : PatWF env false p := h3 _ hmem _ hcd
+    have hx := (expand_ok env fuel henv hwf).2 0
+    exact ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb⟩
+  · obtain ⟨conds, hmem, hcc⟩ := h6c bc hbc
+    obtain ⟨msg, hcd⟩ := hcc _ hm
+    exact h3 _ hmem _ hcd ⟨hL.1.fn?, hL.2⟩
+
+/-! ## Classes -/
+
+theorem foldlM_inv_e {α β : Type} (f : β → α → Load β) (P : β → Prop) :
+    ∀ (l : List α) (b r : β), (∀ x ∈ l, ∀ b r, P b → f b x = .ok r → P r) → P b → l.foldlM f b = .ok r → P r
+  | [], b, r, _, hb, h => by simp only [List.foldlM_nil] at h; cases h; exact hb
+  | a :: l, b, r, hf, hb, h => by
+    simp only [List.foldlM_cons] at h
+    obtain ⟨b', h1, h⟩ := bind_ok h
+    exact foldlM_inv_e f P l b' r (fun x hx => hf x (List.mem_cons_of_mem _ hx)) (hf a List.mem_cons_self b b' hb h1) h
+
+/-- A class loads as well-formed ranges. -/
+theorem loadClass_ok {env : Env} {items : List CItem} {s : CharSet} (henv : EnvOk env)
+    (h : loadClass env items = .ok s) : s.Ok := by
+  unfold loadClass at h
+  refine foldlM_inv_e _ CharSet.Ok items [] s (fun item _ acc r hacc hr => ?_) (fun _ h => (by cases h)) h
+  cases item with
+  | char c =>
+    simp only at hr
+    split at hr
+    · next d _ => cases hr; exact charSet_ok_append hacc (charSet_ok_single d)
+    · cases hr
+  | range lo hi =>
+    simp only at hr
+    split at hr
+    · next hok => cases hr; exact charSet_ok_append hacc (rangeSet_ok hok)
+    · cases hr
+  | name n =>
+    simp only at hr
+    split at hr
+    · next cs hc => cases hr; exact charSet_ok_append hacc (henv.class hc)
+    · cases hr
+
+/-! ## The definitions -/
+
+theorem not_mem_of_lookup_none {β : Type} : ∀ {l : List (String × β)} {a : String},
+    l.lookup a = none → a ∉ l.map (·.1)
+  | [], _, _ => by simp
+  | (b, v) :: l, a, h => by
+    simp only [List.lookup_cons] at h
+    split at h
+    · cases h
+    · next hne =>
+      simp only [List.map_cons, List.mem_cons, not_or]
+      exact ⟨fun e => by subst e; simp at hne, not_mem_of_lookup_none h⟩
+
+theorem fresh_ok {env : Env} {n : String} {u : Unit} (h : fresh env n = .ok u) : n ∉ env.map (·.1) := by
+  unfold fresh check at h
+  split at h
+  · next hn => exact not_mem_of_lookup_none (by simpa using hn)
+  · cases h
+
+theorem EnvOk.cons {env : Env} {n : String} {e : Entry} (henv : EnvOk env) (hn : n ∉ env.map (·.1)) (he : e.Ok) :
+    EnvOk ((n, e) :: env) :=
+  ⟨List.nodup_cons.mpr ⟨hn, henv.nodup⟩, fun ne hne => by
+    rcases List.mem_cons.mp hne with rfl | hne
+    · exact he
+    · exact henv.ok ne hne⟩
+
+/-- **The definitions load well formed**, each type's rule with the definitions before it. -/
+theorem loadDefs_ok (types : Types) (fuel : Nat) :
+    ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String) (env' : Env) (ts : List CType),
+      EnvOk env → loadDefs types fuel env acc seen ds = .ok (env', ts) →
+      EnvOk env' ∧ (∃ more, env' = more ++ env) ∧
+      ((∀ d ∈ ds, d.LitsOk) → FnLits env → FnLits env') ∧
+      ∀ T ∈ ts, T ∈ acc ∨ ∃ envT, (∃ more, env' = more ++ envT) ∧ EnvOk envT ∧
+        T.Ok ((∀ d ∈ ds, d.LitsOk) ∧ FnLits envT) envT.fns
+  | [], env, acc, seen, env', ts, henv, h => by
+    simp only [loadDefs] at h; cases h
+    exact ⟨henv, ⟨[], rfl⟩, fun _ h => h, fun T hT => .inl hT⟩
+  | d :: ds, env, acc, seen, env', ts, henv, h => by
+    have ih := loadDefs_ok types fuel ds
+    have lift : ∀ env1 acc1 seen1, EnvOk env1 → (∃ more, env1 = more ++ env) →
+        (FnLits env → d.LitsOk → FnLits env1) → (∀ T ∈ acc1, T ∈ acc ∨ ∃ envT, (∃ more, env1 = more ++ envT) ∧
+          EnvOk envT ∧ T.Ok ((∀ d' ∈ d :: ds, d'.LitsOk) ∧ FnLits envT) envT.fns) →
+        loadDefs types fuel env1 acc1 seen1 ds = .ok (env', ts) →
+        EnvOk env' ∧ (∃ more, env' = more ++ env) ∧
+        ((∀ d' ∈ d :: ds, d'.LitsOk) → FnLits env → FnLits env') ∧
+        ∀ T ∈ ts, T ∈ acc ∨ ∃ envT, (∃ more, env' = more ++ envT) ∧ EnvOk envT ∧
+          T.Ok ((∀ d' ∈ d :: ds, d'.LitsOk) ∧ FnLits envT) envT.fns := by
+      intro env1 acc1 seen1 henv1 ⟨m1, hm1⟩ hfl1 hacc1 h'
+      obtain ⟨henv', ⟨m2, hm2⟩, hfl', hts⟩ := ih env1 acc1 seen1 env' ts henv1 h'
+      refine ⟨henv', ⟨m2 ++ m1, by rw [hm2, hm1, List.append_assoc]⟩,
+        fun hl hf => hfl' (fun d' hd' => hl d' (List.mem_cons_of_mem _ hd')) (hfl1 hf (hl d List.mem_cons_self)),
+        fun T hT => ?_⟩
+      rcases hts T hT with hT | ⟨envT, ⟨m3, hm3⟩, henvT, hok⟩
+      · rcases hacc1 T hT with hT | ⟨envT, ⟨m3, hm3⟩, henvT, hok⟩
+        · exact .inl hT
+        · exact .inr ⟨envT, ⟨m2 ++ m3, by rw [hm2, hm3, List.append_assoc]⟩, henvT, hok⟩
+      · exact .inr ⟨envT, ⟨m3, hm3⟩, henvT,
+          hok.weaken fun ⟨hl, hf⟩ => ⟨fun d' hd' => hl d' (List.mem_cons_of_mem _ hd'), hf⟩⟩
+    cases d with
+    | cls n items =>
+      simp only [loadDefs] at h
+      obtain ⟨_, hfr, h⟩ := bind_ok h
+      obtain ⟨cs, hcs, h⟩ := bind_ok h
+      refine lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.cls cs) from loadClass_ok henv hcs)) ⟨[_], rfl⟩ ?_ (fun T hT => .inl hT) h
+      intro hf _ f F hm
+      rcases List.mem_cons.mp hm with he | hm
+      · cases he
+      · exact hf f F hm
+    | fn n ps body =>
+      simp only [loadDefs] at h
+      obtain ⟨_, hfr, h⟩ := bind_ok h
+      obtain ⟨F, hF, h⟩ := bind_ok h
+      refine lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from trivial)) ⟨[_], rfl⟩ ?_ (fun T hT => .inl hT) h
+      intro hf hd f F' hm
+      rcases List.mem_cons.mp hm with he | hm
+      · cases he
+        unfold loadFn at hF
+        obtain ⟨_, _, hF⟩ := bind_ok hF
+        obtain ⟨_, _, hF⟩ := bind_ok hF
+        cases hF
+        exact hd
+      · exact hf f F' hm
+    | pat n body conds =>
+      simp only [loadDefs] at h
+      obtain ⟨_, hfr, h⟩ := bind_ok h
+      obtain ⟨P, hP, h⟩ := bind_ok h
+      refine lift _ acc seen (henv.cons (fresh_ok hfr) (show Entry.Ok (.pat P) from loadPat_ok henv hP)) ⟨[_], rfl⟩ ?_ (fun T hT => .inl hT) h
+      intro hf _ f F hm
+      rcases List.mem_cons.mp hm with he | hm
+      · cases he
+      · exact hf f F hm
+    | type n ps body r =>
+      simp only [loadDefs] at h
+      obtain ⟨_, _, h⟩ := bind_ok h
+      cases r with
+      | some r =>
+        simp only at h
+        obtain ⟨T, hT, h⟩ := bind_ok h
+        refine lift env (acc ++ [T]) _ henv ⟨[], rfl⟩ (fun hf _ => hf) (fun T' hT' => ?_) h
+        rcases List.mem_append.mp hT' with hT' | hT'
+        · exact .inl hT'
+        · simp only [List.mem_singleton] at hT'; subst hT'
+          exact .inr ⟨env, ⟨[], rfl⟩, henv, (loadType_ok henv hT).weaken fun ⟨hl, hf⟩ =>
+            ⟨hf, (hl (.type n ps body (some r)) List.mem_cons_self : ∀ c ∈ r.clauses, c.LitsOk)⟩⟩
+      | none =>
+        simp only at h
+        refine lift env (acc ++ [⟨n, none, []⟩]) _ henv ⟨[], rfl⟩ (fun hf _ => hf) (fun T' hT' => ?_) h
+        rcases List.mem_append.mp hT' with hT' | hT'
+        · exact .inl hT'
+        · simp only [List.mem_singleton] at hT'; subst hT'
+          exact .inr ⟨env, ⟨[], rfl⟩, henv, ⟨fun _ _ h => (by cases h), fun _ h => (by cases h),
+            fun _ _ h => (by cases h)⟩⟩
+    | imp =>
+      simp only [loadDefs] at h
+      exact lift env acc seen henv ⟨[], rfl⟩ (fun hf _ => hf) (fun T hT => .inl hT) h
+
+end Haus.RuleLang
