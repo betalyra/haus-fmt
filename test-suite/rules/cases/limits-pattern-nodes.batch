@@ -1,0 +1,231 @@
+Nodes of a pattern (rules.md §7.1, §7.2): 65,536, counted on the expansion.
+(""*255)*255 has 1 + 255 x 256 = 65,281 nodes and no position.
+
+=== rules 65,536 nodes load (rules.md §7.1)
+// (""*255)*255 ""*253: 1 + 65,281 + 254 = 65,536 nodes
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*255 ""*253 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 61 "a"
+=== expected
+00000 load ok
+00000 0 ok
+00000 1 no 6c6f6e676572207468616e20302063686172616374657273
+
+=== rules 65,537 nodes
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*255 ""*254 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00001 load err rule-too-large
+
+=== rules p*n..m counts its options: 65,536
+// (""*255)*0..254 = 1 + 254 x 256 + 254 = 65,279; ""*255 = 256; and the sequence
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*0..254 ""*255 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00002 load ok
+00002 0 ok
+
+=== rules p*n..m counts its options: 65,537
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*0..254 ""*255 "" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00003 load err rule-too-large
+
+=== rules p*n.. counts n copies and a star: 65,536
+// (""*255)*254.. = 1 + 254 x 256 + 1 + 256 = 65,282; ""*252 = 253
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*254.. ""*252 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 61 "a"
+=== expected
+00004 load ok
+00004 0 ok
+00004 1 no 6c6f6e676572207468616e20302063686172616374657273
+
+=== rules p*n.. counts n copies and a star: 65,537
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*254.. ""*253 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00005 load err rule-too-large
+
+=== rules a reference counts nothing itself: 65,536
+pattern z = (""*255)*255
+type T = closed < T String >
+  by "test"
+  where T(s): s is z ""*253 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00006 load ok
+00006 0 ok
+
+=== rules a reference counts nothing itself: 65,537
+pattern z = (""*255)*255
+type T = closed < T String >
+  by "test"
+  where T(s): s is z ""*254 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00007 load err rule-too-large
+
+=== rules a capture counts 1: 65,536
+// {x: (""*255)*254..} = 65,283; ""*251 = 252
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: (""*255)*254..} ""*251 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00008 load ok
+00008 0 ok
+
+=== rules a capture counts 1: 65,537
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: (""*255)*254..} ""*252 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00009 load err rule-too-large
+
+=== rules a literal counts 1 plus its code points: 65,536
+// "abcdefghij"*23 = 1 + 23 x 11 = 254
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*255 "abcdefghij"*23 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a "abcdefghij"*23
+T
+T 6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a6162636465666768696a61 231 characters
+=== expected
+00010 load ok
+00010 0 ok
+00010 1 no 6d
+00010 2 no 6c6f6e676572207468616e203233302063686172616374657273
+
+=== rules a literal counts 1 plus its code points: 65,537
+// "a"*127 = 1 + 127 x 2 = 255
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*255 "a"*127 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00011 load err rule-too-large
+
+=== rules a character set counts 1: 65,536
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*255 digit*253 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 37373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737 "7"*253
+=== expected
+00012 load ok
+00012 0 ok
+
+=== rules a character set counts 1: 65,537
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*255 alpha*254 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00013 load err rule-too-large
+
+=== rules an option counts 1: 65,536
+// ((""*255)*255)? = 65,282; ""*252 = 253
+type T = closed < T String >
+  by "test"
+  where T(s): s is ((""*255)*255)? ""*252 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00014 load ok
+00014 0 ok
+
+=== rules an option counts 1: 65,537
+type T = closed < T String >
+  by "test"
+  where T(s): s is ((""*255)*255)? ""*253 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00015 load err rule-too-large
+
+=== rules an alternative counts 1 plus its parts: 65,536
+// ("" | "")*84 = 1 + 84 x 3 = 253, then ""
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*255 ("" | "")*84 "" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00016 load ok
+00016 0 ok
+
+=== rules an alternative counts 1 plus its parts: 65,537
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*255)*255 ("" | "")*84 "" "" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00017 load err rule-too-large
+
+=== rules parentheses count nothing
+type T = closed < T String >
+  by "test"
+  where T(s): s is ((((""*255))))*255 ""*253 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00018 load ok
+00018 0 ok
+
+=== rules 65,537 in an unused named pattern
+pattern big = (""*255)*255 ""*254
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00019 load err rule-too-large
