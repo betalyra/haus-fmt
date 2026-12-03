@@ -259,8 +259,8 @@ export function parse(src: string): Item[] {
       i++
     }
   }
-  /** A character set or named pattern (`pname`): not `_`, a word, or `import`, so a pattern ends at an import. */
-  const isPname = () => peek().t === "id" && !isWord() && !is("_") && !is(IMPORT)
+  /** A character set or named pattern (`pname ::= [a-z_] …`): not `_`, a word, or `import`, so a pattern ends at an import; an uppercase word (a tag) is no pname. */
+  const isPname = () => peek().t === "id" && /^[a-z_]/.test(peek().v) && !isWord() && !is("_") && !is(IMPORT)
   const startsPrim = () => peek().t === "str" || is("(") || is("{") || isPname()
   /** `p?`, `p*`, `p*n`, `p*n..m`, `p*n..`: written without blanks. */
   const postfix = (p: PatAst): PatAst => {
