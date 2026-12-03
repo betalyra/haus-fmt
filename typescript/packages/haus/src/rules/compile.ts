@@ -1,52 +1,104 @@
 /**
- * Rule-language spike: loading a rules file and checking values with it
- * (draft v3). `compileRules` runs the load checks of "Compiling" for each
- * definition in source order, its errors in the order of the steps (scope
- * and kinds, size, intervals, patterns, examples), unused functions last.
- * `checkOwn` checks a type's own rule on a value its schema decoded (what the
- * schema engine calls for each type, parts first), `checkValue` the rules of
- * its parts too, and `checkRule` has the signature of today's `checkStdTime`.
+ * The rule language's load checks and checkers (spec/rules.md §4–§9).
+ * `compileRules` takes the definitions of one schema file in source order (its
+ * types, with their shapes as the caller resolved them, and its `chars`, `fn`
+ * and `pattern` definitions), runs the load checks of rules.md §8 on each,
+ * reporting the first error in the order of §8.1, then the functions no
+ * definition calls, and gives each type with a rule its checker: why its rule
+ * rejects a value its shape decoded (the value as the schema engine decodes
+ * it without codecs, its parts already checked), or undefined.
  */
 import {
   CLASSES, alt, ambiguity, automaton, boundedMax, cap, charClass, chars, declaredMax, lengths, markers, match, onlyDigits, opt, positions, rep, seq,
   tagOnly, text, type Automaton, type Pat, type Range,
 } from "./pattern.js"
 import {
-  BIG, BUILTINS, LIMITS, capNumber, capText, checkNames, codePoints, constant, depthForm, evaluator, floatArgs, inline, invalid, kindOf, newWidest, present, sizeForm,
+  BIG, BUILTINS, LIMITS, capNumber, checkNames, codePoints, constant, depthForm, evaluator, floatArgs, inline, invalid, kindOf, newWidest, present, sizeForm,
   type ArgType, type Capture, type Env, type Fn, type Scope,
 } from "./expr.js"
-import {
-  parse, RuleError, run, sub, WORDS, type Binder, type ClassItem, type Cond, type Expr, type Item, type PatAst, type Shape, type TagClause, type Task,
-} from "./syntax.js"
-import { decodeExample } from "./values.js"
+import { RuleError, run, sub, WORDS, type Binder, type ClassItem, type Clause, type Cond, type Definition, type Expr, type PatAst, type Rule, type Task } from "./syntax.js"
+import type { Value } from "../value.js"
 
 export { LIMITS, RuleError }
 
-/** The steps of "Compiling" whose errors wait for the earlier steps of the same definition. */
-const SIZE = 4
-const INTERVALS = 5
-const PATTERNS = 6
-const EXAMPLES = 7
+/** The steps of rules.md §8.2 whose errors wait for the earlier steps of the same definition (steps 1–2 fail at once). */
+const SIZE = 3
+const INTERVALS = 4
+const PATTERNS = 5
+const EXAMPLES = 6
 const LIMIT_NODES = 65_536
 const LIMIT_NESTING = 128
+const LIMIT_EXAMPLES = 64
+
+// ── what the caller gives ────────────────────────────────────
+
+/**
+ * An argument of a case, as a binder sees it (rules.md §4.2): a prelude type by its name (`String`, `Int8`, `Bool`),
+ * a type name of the schema (which a nested binder takes apart when it is defined directly as a closed variant
+ * with one case), any other type (only `_` skips it), or a name the file doesn't define (only in the batch
+ * format, which resolves nothing: rules.md Appendix A).
+ */
+export type Arg =
+  | { readonly k: "prelude"; readonly name: string }
+  | { readonly k: "named"; readonly name: string; readonly single: () => SingleCase | undefined }
+  | { readonly k: "other" }
+  | { readonly k: "undefined"; readonly name: string }
+
+/** The one case of a closed variant defined directly as a type, and its arguments. */
+export interface SingleCase { readonly tag: string; readonly args: readonly Arg[] }
+
+/** A type of the file, as the caller resolved it. */
+export interface TypeItem {
+  readonly k: "type"
+  readonly name: string
+  readonly pos: number
+  /** Why a rule can't stand on the type (rules.md §2.2): not a variant written directly, parameters, a Stream; undefined where it can. */
+  readonly misplaced: string | undefined
+  /** The cases written in the variant itself (not copied by a spread), with their arguments. */
+  readonly cases: ReadonlyMap<string, readonly Arg[]>
+  readonly rule: Rule | undefined
+  /** An example decoded by the type's shape, rules not applied (rules.md §4.4), or why it doesn't decode. */
+  readonly decodeExample: (value: Value) => { readonly value: unknown } | { readonly error: string }
+}
+
+export type Item = TypeItem | Definition
+
+/** A type's rule, compiled: on the value its shape decoded, why it rejects it, or undefined. */
+export type RuleCheck = (value: unknown) => string | undefined
+
+/** A type of the compiled file: its cases, its own rule (undefined without one) and its tag clause on a tag without payload. */
+export interface TypeDef {
+  readonly cases: ReadonlyMap<string, readonly Arg[]>
+  readonly own: RuleCheck | undefined
+  readonly tag: ((tag: string) => string | undefined) | undefined
+}
+export interface PatternStats { readonly positions: number; readonly captures: number }
+export interface Rules { readonly types: ReadonlyMap<string, TypeDef>; readonly stats: ReadonlyMap<string, readonly PatternStats[]> }
+
+/** A load check's error with the place of the definition it is about. */
+export class PlacedRuleError extends RuleError {
+  constructor(error: RuleError, readonly pos: number) {
+    super(error.code, error.message)
+  }
+}
+
+// ── the state of one file's compile ──────────────────────────
 
 type Step = (env: Env) => string | undefined
 interface NamedPattern {
   readonly ast: PatAst
   readonly conds: readonly Cond[]
   readonly plain: Pat | undefined
-  /** Its body's nodes and nesting, which a reference to it counts (draft v3, Limits). */
+  /** Its body's nodes and nesting, which a reference to it counts (rules.md §7.2, §7.5). */
   readonly nodes: number
   readonly depth: number
 }
 interface Defs {
-  /** Every type the file defines: a shape may name a type defined later (core §14). */
-  readonly typeNames: ReadonlySet<string>
   readonly fns: Map<string, Fn>
   readonly patterns: Map<string, NamedPattern>
   readonly classes: Map<string, readonly Range[]>
   readonly types: Map<string, TypeDef>
-  /** Functions some rule calls, directly or through another: a function no rule calls is an error. */
+  /** Functions some definition calls, directly or through another: a function none calls is an error. */
   readonly used: Set<string>
   /** Per type, the size of each pattern it matches: positions and capture slots. */
   readonly stats: Map<string, PatternStats[]>
@@ -54,18 +106,6 @@ interface Defs {
   /** The current definition's errors of the later steps, the first of each step. */
   readonly deferred: Map<number, RuleError>
 }
-
-/**
- * A type of the rules file: its shape, its own rule on a decoded value (undefined when it has none), and its tag
- * clause on the tag of a value without payload (undefined when it has none).
- */
-interface TypeDef {
-  readonly shape: Shape
-  readonly own: ((value: unknown) => string | undefined) | undefined
-  readonly tag: ((tag: string) => string | undefined) | undefined
-}
-export interface PatternStats { readonly positions: number; readonly captures: number }
-export interface Rules { readonly types: ReadonlyMap<string, TypeDef>; readonly stats: ReadonlyMap<string, readonly PatternStats[]> }
 
 /** Records an error of a later step; the definition's earliest step wins when it ends. */
 const defer = (defs: Defs, step: number, code: "rule-invalid" | "rule-too-large", msg: string): void => {
@@ -77,10 +117,9 @@ const FIXED = { match: "does not match", range: "a capture is out of its range",
 // ── sizes on the syntax: nodes and nesting ───────────────────
 
 /**
- * Nodes of a pattern after expanding counts (the 65,536 limit): a literal 1
- * plus its characters, every range, character set, sequence, alternative, option,
- * star and capture 1, a reference its body. `p*n..m` is m copies and m − n
- * options, `p*n..` n copies and a star.
+ * Nodes of a pattern after expanding counts (the 65,536 limit, rules.md §7.2): a literal 1 plus its characters,
+ * every range, character set, sequence, alternative, option, star and capture 1, a reference its body. `p*n..m`
+ * is m copies and m − n options, `p*n..` n copies and a star.
  */
 const astNodes = (ast: PatAst, defs: Defs): number => run(astNodesT(ast, defs))
 
@@ -104,7 +143,7 @@ function* astNodesT(ast: PatAst, defs: Defs): Task<number> {
   }
 }
 
-/** Nesting of a pattern: a group or a capture is a level (and a capture's range expressions inside it); a reference its body's. */
+/** Nesting of a pattern (rules.md §7.5): a group or a capture is a level (and a capture's range expressions inside it); a reference its body's. */
 const astDepth = (ast: PatAst, defs: Defs): number => run(astDepthT(ast, defs))
 
 function* astDepthT(ast: PatAst, defs: Defs): Task<number> {
@@ -205,7 +244,7 @@ function* resolveT(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Task<Resolv
   }
 }
 
-/** `{name: p in a..b}`: p accepts only ASCII digits, at most 18; the ends are constants, not reversed. */
+/** `{name: p in a..b}` (rules.md §5.4): p accepts only ASCII digits, at most 18; the ends are constants, not reversed. */
 function integerRange(name: string, p: Pat, [lo, hi]: readonly [Expr, Expr], defs: Defs): readonly [bigint, bigint] {
   if (!onlyDigits(p)) invalid(`the integer capture ${name} accepts more than digits`)
   if (lengths(p)[1] > LIMITS.digits) defer(defs, SIZE, "rule-too-large", `the integer capture ${name} has more than ${LIMITS.digits} digits`)
@@ -242,7 +281,7 @@ function* instanceT(def: NamedPattern, ctx: Ctx, defs: Defs): Task<Pat> {
   return p
 }
 
-/** `n` from a condition `len(c) <= n`, written in exactly this form (length first). */
+/** `n` from a condition `len(c) <= n`, written in exactly this form (length first, rules.md §9.2). */
 const lengthBound = (conds: readonly Cond[], name: string): number | undefined => {
   const bounds = conds.flatMap(({ e }) =>
     e.k === "bin" && e.op === "<=" && !e.paren && e.a.k === "call" && !e.a.paren && e.a.name === "len" && e.a.args[0]?.k === "var" && !e.a.args[0].paren && e.a.args[0].name === name && e.b.k === "num" && !e.b.paren
@@ -348,7 +387,7 @@ function matcher(p: PatAst, msg: string | undefined, scope: Scope, defs: Defs, m
   return { pat: r.pat, auto, test }
 }
 
-/** `s is p`, one unit: length first, the match, then the ranges and named patterns' conditions inside it, in post-order. */
+/** `s is p`, one unit (rules.md §9.2): length first, the match, then the ranges and named patterns' conditions inside it, in post-order. */
 function patternStep(
   e: Expr & { readonly k: "is" }, msg: string | undefined, scope: Scope, defs: Defs, m: number, condNodes: { n: number }, bound: number | undefined,
 ): Step {
@@ -369,7 +408,7 @@ function patternStep(
 // ── types ────────────────────────────────────────────────────
 
 const intType = (lo: bigint, hi: bigint): ArgType => ({ k: "int", iv: [lo, hi] })
-/** What a name in a binder binds, by the argument's prelude type; other types can only be skipped or taken apart. */
+/** What a name in a binder binds, by the argument's prelude type (rules.md §4.2, §6.1); other types can only be skipped or taken apart. */
 const PRELUDE: Readonly<Record<string, ArgType>> = {
   String: { k: "text" }, Bytes: { k: "bytes" },
   Int8: intType(-128n, 127n), Int16: intType(-32768n, 32767n), Int32: intType(-(2n ** 31n), 2n ** 31n - 1n), Int64: intType(-(2n ** 63n), 2n ** 63n - 1n),
@@ -377,38 +416,45 @@ const PRELUDE: Readonly<Record<string, ArgType>> = {
   Int: { k: "cmp", num: "Int" }, UInt64: { k: "cmp", num: "UInt64" }, Decimal: { k: "cmp", num: "Decimal" },
   Float32: { k: "cmp", num: "Float32" }, Float64: { k: "cmp", num: "Float64" },
 }
-const OTHER_PRELUDE = new Set(["Bool", "Any"])
+
+/** A binder fits its case (rules.md §4.2, the place step): one `sub` per argument, nested binders only on closed variants of one case of that tag. */
+function checkBinder(b: Binder, args: readonly Arg[]): void {
+  if (b.subs.length !== args.length) invalid(`${b.tag} has ${args.length} argument${args.length === 1 ? "" : "s"}, the binder ${b.subs.length}`)
+  b.subs.forEach((s, i) => {
+    if (typeof s === "string") return
+    const arg = args[i]!
+    const inner = arg.k === "named" ? arg.single() : undefined
+    if (inner === undefined || inner.tag !== s.tag) {
+      invalid(`${s.tag}(…) takes apart only a type defined directly as a closed variant with that one case; ${arg.k === "named" || arg.k === "prelude" ? arg.name : "this argument"} isn't`)
+    }
+    checkBinder(s, inner!.args)
+  })
+}
 
 /** Binds the names of a binder: each to the path of its argument in the decoded value (`values[i]`, case by case). */
-function bind(b: Binder, args: readonly string[], defs: Defs, path: readonly number[], scope: Scope, paths: (readonly number[])[]): void {
-  if (b.subs.length !== args.length) invalid(`${b.tag} has ${args.length} arguments, the binder ${b.subs.length}`)
-  b.subs.forEach((sub, i) => {
-    const type = args[i]!
-    if (sub === "_") return
-    if (typeof sub === "string") {
-      const t = PRELUDE[type] ?? invalid(`${sub}: an argument of type ${type} can only be skipped (_) or taken apart`)
-      if (scope.has(sub)) invalid(`${sub} is bound twice`)
-      scope.set(sub, { k: "arg", index: paths.length, t })
+function bind(b: Binder, args: readonly Arg[], path: readonly number[], scope: Scope, paths: (readonly number[])[]): void {
+  b.subs.forEach((s, i) => {
+    const arg = args[i]!
+    if (s === "_") return
+    if (typeof s === "string") {
+      const t = (arg.k === "prelude" ? PRELUDE[arg.name] : undefined) ?? invalid(`${s}: an argument of ${arg.k === "named" || arg.k === "prelude" ? `type ${arg.name}` : "this type"} can only be skipped (_) or taken apart`)
+      if (scope.has(s)) invalid(`${s} is bound twice`)
+      scope.set(s, { k: "arg", index: paths.length, t })
       paths.push([...path, i])
       return
     }
-    const inner = defs.types.get(type)?.shape
-    if (inner === undefined || !inner.closed || inner.open || inner.cases.size !== 1 || !inner.cases.has(sub.tag)) {
-      invalid(`${sub.tag}(…) takes apart only a closed variant with that one case; ${type} isn't`)
-    }
-    bind(sub, inner!.cases.get(sub.tag)!, defs, [...path, i], scope, paths)
+    bind(s, (arg as { single: () => SingleCase }).single().args, [...path, i], scope, paths)
   })
 }
 
 const at = (value: unknown, path: readonly number[]): unknown =>
   path.reduce((v, i) => (v as { readonly values: readonly unknown[] }).values[i], value)
 
-/** A clause: its binder's arguments read from the decoded value, then its conditions in source order. */
-function clause(name: string, shape: Shape, c: { readonly binder: Binder; readonly conds: readonly Cond[] }, defs: Defs): (value: unknown) => string | undefined {
-  const args = shape.cases.get(c.binder.tag)!
+/** A case clause: its binder's arguments read from the decoded value, then its conditions in source order. */
+function caseClause(args: readonly Arg[], c: Extract<Clause, { k: "case" }>, defs: Defs): RuleCheck {
   const scope: Scope = new Map()
   const paths: (readonly number[])[] = []
-  bind(c.binder, args, defs, [], scope, paths)
+  bind(c.binder, args, [], scope, paths)
   // `s is {c: …}` with a condition `len(c) <= n` anywhere in the clause: a length bound for that `is`.
   const bounds = new Map(c.conds.flatMap(({ e }) => {
     if (e.k !== "is" || e.p.k !== "cap") return []
@@ -431,11 +477,11 @@ function clause(name: string, shape: Shape, c: { readonly binder: Binder; readon
 }
 
 /**
- * `where tag is PATTERN [otherwise "…"]` (§4.3), on any variant: the tag of a value without payload, checked as an
- * `is` checks a string without length first, its capture ranges and named patterns' conditions included (their
- * nodes count toward the clause's limit).
+ * `where tag is PATTERN [otherwise "…"]` (rules.md §4.3), on any variant: the tag of a value without payload,
+ * checked as an `is` checks a string without length first, its capture ranges and named patterns' conditions
+ * included (their nodes count toward the clause's limit).
  */
-function tagRule(name: string, clause: TagClause, defs: Defs): (tag: string) => string | undefined {
+function tagClause(name: string, clause: Extract<Clause, { k: "tag" }>, defs: Defs): (tag: string) => string | undefined {
   checkNesting(astDepth(clause.p, defs), defs)
   const nodes = { n: 0 }
   const { auto, test } = matcher(clause.p, clause.msg, new Map(), defs, 0, nodes, undefined)
@@ -444,67 +490,86 @@ function tagRule(name: string, clause: TagClause, defs: Defs): (tag: string) => 
   return (tag) => test({ args: [], texts: [], caps: [] }, tag)
 }
 
-/** A decoded variant value's tag, and whether it has a payload: a `< >` tag decodes to its name, an unknown value keeps the variant it was. */
-function tagOf(value: unknown): { readonly tag: string; readonly payload: boolean } {
+/**
+ * A decoded variant value's tag, and whether it has a payload: a `< >` tag decodes to its name and a closed
+ * variant of tags without payload to its tag, an unknown value keeps the variant it was, a case has a payload
+ * when the type's case takes arguments (a record case `T {}` too). A value of no case of the type (the batch
+ * format's `TYPE(s)`, rules.md Appendix A) has one when it holds more than its tag.
+ */
+function tagOf(value: unknown, cases: ReadonlyMap<string, readonly Arg[]>): { readonly tag: string; readonly payload: boolean } {
   if (typeof value === "string") return { tag: value, payload: false }
   const v = value as { readonly _tag: string; readonly tag?: string; readonly value?: { readonly args?: readonly unknown[] } }
   if (v._tag === "@unknown") return { tag: v.tag!, payload: (v.value?.args?.length ?? 0) > 0 }
-  return { tag: v._tag, payload: Object.keys(v).some((k) => k !== "_tag") }
+  const args = cases.get(v._tag)
+  return { tag: v._tag, payload: args !== undefined ? args.length > 0 : Object.keys(v).some((k) => k !== "_tag") }
 }
 
-function defineType(item: Item & { readonly k: "type" }, defs: Defs): TypeDef {
-  const { name, shape } = item
+/** The place step of a type with a rule (rules.md §8.2, step 1): the definition as a whole first, then its clauses in source order. */
+function checkPlace(item: TypeItem, rule: Rule): void {
+  const { name, cases } = item
+  if (item.misplaced !== undefined) invalid(`${name}: a rule stands only on a variant written directly as the type's definition, without parameters; ${name} ${item.misplaced}`)
+  if (rule.clauses.length === 0) invalid(`${name} has by "…" and no clause`)
+  if (!rule.examples.some((x) => x.ok)) invalid(`${name}: a rule needs at least one ok example`)
+  if (!rule.examples.some((x) => !x.ok)) invalid(`${name}: a rule needs at least one bad example`)
+  const seen = new Set<string>()
+  for (const c of rule.clauses) {
+    const key = c.k === "tag" ? "" : c.binder.tag
+    if (seen.has(key)) invalid(c.k === "tag" ? `${name} has two tag clauses` : `two clauses for ${name}(${key})`)
+    seen.add(key)
+    if (c.k === "tag") continue
+    const args = cases.get(c.binder.tag) ?? invalid(`${name} has no case ${c.binder.tag} written in its variant`)
+    checkBinder(c.binder, args)
+  }
+}
+
+function defineType(item: TypeItem, defs: Defs): TypeDef {
+  const { name, cases, rule } = item
   defs.current.name = name
   defs.stats.set(name, [])
-  // Place: a rule stands on a variant written directly as the type; every clause names a case of it, once.
-  if (item.by !== undefined && shape.parenthesized) invalid(`${name}: a rule stands only on a variant written directly as the type, not in parentheses`)
-  if (item.by !== undefined && item.clauses.length === 0 && item.tag === undefined) invalid(`${name} has by "…" and no clause`)
-  const seen = new Set<string>()
-  for (const c of item.clauses) {
-    if (!shape.cases.has(c.binder.tag)) invalid(`${name} has no case ${c.binder.tag}`)
-    if (seen.has(c.binder.tag)) invalid(`two clauses for ${name}(${c.binder.tag})`)
-    seen.add(c.binder.tag)
+  if (rule !== undefined) checkPlace(item, rule)
+  // A name the file doesn't define: only in the batch format, which resolves nothing (rules.md Appendix A).
+  for (const a of [...cases.values()].flat()) if (a.k === "undefined") invalid(`${name}: type ${a.name} is not defined in this file`)
+  if (rule === undefined) return { cases, own: undefined, tag: undefined }
+  if (rule.examples.filter((x) => x.ok).length > LIMIT_EXAMPLES || rule.examples.filter((x) => !x.ok).length > LIMIT_EXAMPLES) {
+    defer(defs, SIZE, "rule-too-large", `${name}: more than ${LIMIT_EXAMPLES} examples of a kind`)
   }
-  for (const t of [...shape.cases.values()].flat()) {
-    if (!(t in PRELUDE) && !OTHER_PRELUDE.has(t) && !defs.typeNames.has(t) && !/^[({<a-z]/.test(t)) invalid(`${name}: type ${t} is not defined in this file`)
+  // The clauses in source order: each one's checks of a step before the next one's (rules.md §8.1).
+  const byCase = new Map<string, RuleCheck>()
+  let tag: ((tag: string) => string | undefined) | undefined
+  let withPayload = FIXED.match
+  for (const c of rule.clauses) {
+    if (c.k === "case") byCase.set(c.binder.tag, caseClause(cases.get(c.binder.tag)!, c, defs))
+    else [tag, withPayload] = [tagClause(name, c, defs), c.msg ?? FIXED.match]
   }
-  if (item.by === undefined) return { shape, own: undefined, tag: undefined }
-  const byCase = new Map(item.clauses.map((c) => [c.binder.tag, clause(name, shape, c, defs)] as const))
-  const tag = item.tag === undefined ? undefined : tagRule(name, item.tag, defs)
-  const withPayload = item.tag?.msg ?? FIXED.match
   // §9.1: the tag clause first (a value with a payload fails it), then the clause of the value's case.
   const own = (value: unknown): string | undefined => {
-    const t = tagOf(value)
+    const t = tagOf(value, cases)
     const why = tag === undefined ? undefined : t.payload ? withPayload : tag(t.tag)
     return why ?? byCase.get(t.tag)?.(value)
   }
-  return { shape, own, tag }
+  return { cases, own, tag }
 }
 
 // ── examples ─────────────────────────────────────────────────
 
-/** Every example has the type's shape, at least one of each kind, at most 64; with `run`, an `ok` passes the rules and a `bad` fails one. */
-function checkExamples(item: Item & { readonly k: "type" }, defs: Defs, run: boolean): void {
-  if (item.by === undefined) return
-  const [oks, bads] = [item.examples.filter((x) => x.ok), item.examples.filter((x) => !x.ok)]
-  if (oks.length === 0 || bads.length === 0) return defer(defs, EXAMPLES, "rule-invalid", `${item.name}: a rule needs at least one ok and one bad example`)
-  if (oks.length > 64 || bads.length > 64) return defer(defs, EXAMPLES, "rule-too-large", `${item.name}: more than 64 examples of a kind`)
-  const shapes = new Map([...defs.types].map(([n, t]) => [n, t.shape]))
+/** Every example has the type's shape (rules.md §4.4); with `run` (tools and tests, §10), an `ok` passes the rules and a `bad` fails the type's own. */
+function checkExamples(item: TypeItem, defs: Defs, runExamples: boolean): void {
+  if (item.rule === undefined) return
   const rules: Rules = { types: defs.types, stats: defs.stats }
-  for (const x of item.examples) {
-    const d = decodeExample(shapes, item.name, x.text)
+  for (const x of item.rule.examples) {
+    const d = item.decodeExample(x.value)
     if ("error" in d) return defer(defs, EXAMPLES, "rule-invalid", `${item.name}: the example ${x.text} doesn't have the type's shape: ${d.error}`)
     // Run only on a definition that passed the earlier steps: its error comes first, and its checks may not be built.
-    if (!run || defs.deferred.size > 0) continue
+    if (!runExamples || defs.deferred.size > 0) continue
     const why = checkValue(rules, item.name, d.value)
     if (x.ok && why !== undefined) throw new RuleError("rule-example", `${item.name}: ok ${x.text} is rejected: ${why}`)
     if (!x.ok && why === undefined) throw new RuleError("rule-example", `${item.name}: bad ${x.text} is accepted`)
   }
 }
 
-// ── items ────────────────────────────────────────────────────
+// ── definitions ──────────────────────────────────────────────
 
-function classRanges(item: Item & { readonly k: "class" }, defs: Defs): readonly Range[] {
+function classRanges(item: Definition & { readonly k: "class" }, defs: Defs): readonly Range[] {
   const one = (x: ClassItem): readonly Range[] => {
     if (x.k === "char") return [[codePoint(x.s), codePoint(x.s)]]
     if (x.k === "range") return [charRange(x.lo, x.hi)]
@@ -519,7 +584,7 @@ function define(item: Item, defs: Defs, runExamples: boolean): void {
   const taken = item.k === "type"
     ? defs.types.has(item.name)
     : defs.fns.has(item.name) || defs.patterns.has(item.name) || defs.classes.has(item.name) || item.name in CLASSES || item.name in BUILTINS || WORDS.has(item.name)
-  if (taken) invalid(`${item.name} is defined twice, built in or a word of the language`)
+  if (taken) invalid(`${item.name} is defined twice`)
   switch (item.k) {
     case "class":
       defs.classes.set(item.name, classRanges(item, defs))
@@ -532,7 +597,8 @@ function define(item: Item, defs: Defs, runExamples: boolean): void {
       break
     }
     case "pattern": {
-      // Checked once on its own; a use with captures or conditions resolves it again, with its own slots.
+      // Checked once on its own, as if used alone (rules.md §7.6); a use with captures or conditions resolves it
+      // again, with its own slots.
       const nodeCount = { n: 0 }
       const ctx: Ctx = { match: 0, slots: { n: 0 }, checks: [], inRep: false, isMsg: undefined, nodes: nodeCount }
       const [nodes, depth] = [astNodes(item.p, defs), astDepth(item.p, defs)]
@@ -545,8 +611,7 @@ function define(item: Item, defs: Defs, runExamples: boolean): void {
       break
     }
     case "type": {
-      const def = defineType(item, defs)
-      defs.types.set(item.name, def)
+      defs.types.set(item.name, defineType(item, defs))
       checkExamples(item, defs, runExamples)
     }
   }
@@ -554,53 +619,40 @@ function define(item: Item, defs: Defs, runExamples: boolean): void {
   if (first !== undefined) throw first[1]
 }
 
-export type Compiled = { readonly ok: true; readonly rules: Rules } | { readonly ok: false; readonly error: RuleError }
 export interface CompileOptions {
-  /** Run the examples (tools and tests); a runtime compile only checks their shape (draft v3). */
+  /** Run the examples (tools and tests); a runtime compile only checks their shape (rules.md §10). */
   readonly runExamples?: boolean
 }
 
-/** Reads a rules file: every load check, then a checker per type. Never reads a file itself. */
-export function compileRules(source: string, options: CompileOptions = {}): Compiled {
-  try {
-    const items = parse(source)
-    const defs: Defs = {
-      typeNames: new Set(items.flatMap((item) => (item.k === "type" ? [item.name] : []))),
-      fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), stats: new Map(), current: { name: "" }, deferred: new Map(),
+/**
+ * The load checks of one schema file's rules (rules.md §8), its definitions given in source order: the first
+ * error, a PlacedRuleError at the definition it is about. Then a checker per type.
+ */
+export function compileRules(items: readonly Item[], options: CompileOptions = {}): Rules {
+  const defs: Defs = { fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), stats: new Map(), current: { name: "" }, deferred: new Map() }
+  const placed = (pos: number, f: () => void) => {
+    try {
+      f()
+    } catch (e) {
+      if (e instanceof RuleError && !(e instanceof PlacedRuleError)) throw new PlacedRuleError(e, pos)
+      throw e
     }
-    for (const item of items) define(item, defs, options.runExamples ?? false)
-    const unused = [...defs.fns.keys()].filter((f) => !defs.used.has(f))
-    if (unused.length > 0) invalid(`no rule calls the function ${unused.join(", ")}`)
-    return { ok: true, rules: { types: defs.types, stats: defs.stats } }
-  } catch (e) {
-    if (e instanceof RuleError) return { ok: false, error: e }
-    throw e
   }
+  for (const item of items) placed(item.pos, () => define(item, defs, options.runExamples ?? false))
+  const unused = items.find((item) => item.k === "fn" && !defs.used.has(item.name))
+  if (unused !== undefined) placed(unused.pos, () => invalid(`no definition calls the function ${unused.name}`))
+  return { types: defs.types, stats: defs.stats }
 }
-
-/** Why the type's own rule rejects a value its schema decoded (its parts already checked), or undefined. */
-export const checkOwn = (rules: Rules, type: string, value: unknown): string | undefined => rules.types.get(type)?.own?.(value)
-
-/** Why the type's tag clause rejects the value without payload whose tag is `tag`, or undefined (also without a tag clause). */
-export const checkTag = (rules: Rules, type: string, tag: string): string | undefined => rules.types.get(type)?.tag?.(tag)
 
 /** Why a decoded value of `type` is rejected by its rule or a rule of its parts, parts first; or undefined. */
 export function checkValue(rules: Rules, type: string, value: unknown): string | undefined {
   const def = rules.types.get(type)
   if (def === undefined) return undefined
   const v = value as { readonly _tag?: string; readonly values?: readonly unknown[] }
-  const args = typeof v === "object" && v !== null && v._tag !== undefined ? def.shape.cases.get(v._tag) : undefined
-  for (const [i, t] of (args ?? []).entries()) {
-    const why = checkValue(rules, t, v.values?.[i])
+  const args = typeof v === "object" && v !== null && v._tag !== undefined ? def.cases.get(v._tag) : undefined
+  for (const [i, a] of (args ?? []).entries()) {
+    const why = a.k === "named" ? checkValue(rules, a.name, v.values?.[i]) : undefined
     if (why !== undefined) return why
   }
   return def.own?.(value)
-}
-
-/** Why `text` is not a valid value of the type `type` with one string argument, or undefined (today's `checkStdTime` signature). */
-export function checkRule(rules: Rules, type: string, value: string): string | undefined {
-  const own = rules.types.get(type)?.own
-  if (own === undefined) return `${type} has no rule`
-  const why = own({ _tag: type, values: [value] })
-  return why === undefined ? undefined : `${JSON.stringify(value)} is not a valid ${type}: ${why}`
 }

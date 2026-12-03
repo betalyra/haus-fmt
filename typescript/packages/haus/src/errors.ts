@@ -86,7 +86,7 @@ export interface ErrorJson {
   readonly found?: string
   /** `rule-rejected`, `codec-rejected`: the id of the type whose rule or codec rejected the value. */
   readonly type?: string
-  /** `rule-rejected`: the name of the package's rule that rejected the value. */
+  /** `rule-rejected`: the name of the package's rule that rejected the value (packages draft 0.2; a rule of the rule language has none). */
   readonly rule?: string
   readonly hint?: string
   /** `missing-rule`: the types the program lacks a rule for, sorted by type id. */
@@ -140,6 +140,29 @@ export class HausSyntaxError extends Error {
   /** The JSON form of spec §17: `{ code, message, line, column, expected?, found?, hint, docs }`. */
   toJSON(): ErrorJson {
     return { code: this.code, message: this.reason, line: this.line, column: this.column, ...detailsJson(this.code, this) }
+  }
+}
+
+/** A type used without its import, and the standard module or official extension that has it. */
+export interface MissingImport {
+  readonly module: string
+  readonly name: string
+}
+
+/** What a schema-file error can say beyond its message. */
+export interface SchemaErrorDetails extends ErrorDetails {
+  /** A known type used without its import in the file itself (for an editor's quick fix). */
+  readonly missingImport?: MissingImport
+}
+
+/** An error in a schema file (spec §14), with its position there. */
+export class HausSchemaFileError extends HausSyntaxError {
+  /** Set when the error is a known type used without its import in the file itself (for an editor's quick fix). */
+  readonly missingImport?: MissingImport
+
+  constructor(reason: string, offset: number, line: number, column: number, code: ErrorCode, details: SchemaErrorDetails = {}) {
+    super(reason, offset, line, column, code, details)
+    if (details.missingImport !== undefined) this.missingImport = details.missingImport
   }
 }
 
@@ -217,29 +240,32 @@ export class HausDecodeError extends Error {
 }
 
 /**
- * `rule-rejected` (packages.md §6): a value its type's schema accepts and a
- * package's rule rejects. `type` is the id of the type whose rule it is
- * (`@haus-fmt/money@1#Currency`), `rule` the rule's name (`iso`); the
- * message is the rule's reason. Programs tell rejections apart by `type` and
- * `rule`, not by the reason.
+ * `rule-rejected` (spec/rules.md §9.5): a value its type's shape accepts and
+ * the type's rule rejects. `type` is the id of the type whose rule it is
+ * (`@haus-fmt/geo@1#LatLng`); the message is the rule's (its `otherwise`, or a
+ * fixed text). A rule of the rule language has no name; a package's rule of
+ * packages draft 0.2, until the switch-over, has its name as `rule` (`iso`).
+ * Programs tell rejections apart by `type`, not by the message.
  */
 export class HausRuleRejectedError extends Error {
   override readonly name = "HausRuleRejectedError"
   readonly code = "rule-rejected" as const
   readonly hint: string
+  /** A package rule's name (`iso`), for a rule implemented by the program; none for a rule of the rule language. */
+  readonly rule?: string
 
   constructor(
-    /** The rule's reason, without the path. */
+    /** The rule's message, without the path. */
     readonly reason: string,
     /** The place of the type whose rule rejected the value. */
     readonly path: Path,
-    /** The id of the type whose rule it is: `@haus-fmt/money@1#Currency`. */
+    /** The id of the type whose rule it is: `@haus-fmt/geo@1#LatLng`. */
     readonly type: string,
-    /** The rule's name: `iso`. */
-    readonly rule: string,
+    rule?: string,
   ) {
     super(`${reason} at ${formatPath(path)}`)
     this.hint = errorHint("rule-rejected")
+    if (rule !== undefined) this.rule = rule
   }
 
   get docs(): string {
@@ -251,9 +277,9 @@ export class HausRuleRejectedError extends Error {
     return new HausRuleRejectedError(this.reason, path, this.type, this.rule)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path, type, rule, hint, docs }`. */
+  /** The JSON form of spec §17: `{ code, message, path, type, rule?, hint, docs }`. */
   toJSON(): ErrorJson {
-    return { code: this.code, message: this.reason, path: formatPath(this.path), type: this.type, rule: this.rule, hint: this.hint, docs: this.docs }
+    return { code: this.code, message: this.reason, path: formatPath(this.path), type: this.type, ...(this.rule === undefined ? {} : { rule: this.rule }), hint: this.hint, docs: this.docs }
   }
 }
 

@@ -1,7 +1,8 @@
 /**
- * Rule-language spike: conditions. Sizes after inlining (computed without
- * inlining), scope, inlining, kinds with 64-bit intervals, and the evaluator
- * (doubles when a condition stays within 2^53, BigInt otherwise).
+ * The rule language's conditions (spec/rules.md §6, §7.4, §7.5, §9.4). Sizes
+ * after inlining (computed without inlining), scope, inlining, kinds with
+ * 64-bit intervals, and the evaluator (doubles when a condition stays within
+ * 2^53, BigInt otherwise).
  */
 import { RuleError, run, sub, type Expr, type PatAst, type Task } from "./syntax.js"
 
@@ -231,8 +232,7 @@ export const minB = (...xs: bigint[]) => xs.reduce((a, b) => (a < b ? a : b))
 export const maxB = (...xs: bigint[]) => xs.reduce((a, b) => (a > b ? a : b))
 const floorDiv = (a: bigint, b: bigint) => (a % b < 0n ? a / b - 1n : a / b)
 
-/** A literal number, possibly negated: the only operand `*`, `div` and `mod` take on one side. */
-/** A number literal, optionally negated, written without parentheses: `(3)` is not a literal (draft v3, decided). */
+/** A number literal, optionally negated, written without parentheses: `(3)` is not a literal (rules.md §6.2). */
 const literal = (e: Expr): bigint | undefined =>
   e.paren ? undefined : e.k === "num" ? e.v : e.k === "neg" && e.a.k === "num" && !e.a.paren ? -e.a.v : undefined
 
@@ -320,7 +320,7 @@ function* kindNodeT(e: Expr, scope: Scope, widest: Widest): Task<Kind> {
       if (e.name === "has") return e.args[0]!.k === "var" && captureOf(scope, e.args[0]!.name) ? BOOL : invalid("has takes a capture")
       const k = (yield* sub(kindT(e.args[0]!, scope, widest))).k
       if (k !== "text" && k !== "bytes") invalid("len takes a text or bytes")
-      // Always 0..16 Mi: a tighter interval would change which rules load (draft v3, decided).
+      // Always 0..16 Mi: a tighter interval would change which rules load (rules.md §6.5).
       return int([0n, TEXT_MAX])
     }
     case "not": yield* boolT(e.a, scope, widest); return BOOL
@@ -372,7 +372,7 @@ function arith(op: string, [a0, a1]: Interval, [b0, b1]: Interval, [left, right]
   }
   if (right === undefined || right <= 0n) return invalid(`${op} takes a positive literal on its right`)
   if (op === "div") return [floorDiv(a0, right), floorDiv(a1, right)]
-  // Always 0..k−1, whatever the operand's interval (draft v3, decided).
+  // Always 0..k−1, whatever the operand's interval (rules.md §6.5).
   return [0n, right - 1n]
 }
 

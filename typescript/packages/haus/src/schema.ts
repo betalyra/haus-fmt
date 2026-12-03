@@ -195,11 +195,11 @@ export class At {
   }
 
   /**
-   * A package's rule rejects the value here (packages.md §6): when decoding
-   * `rule-rejected`, with the type's id and the rule's name; when encoding
-   * `cannot-encode`. `reason` is the rule's.
+   * The type's rule rejects the value here (spec/rules.md §9.5): when decoding
+   * `rule-rejected`, with the type's id (and a package rule's name, until the
+   * switch-over); when encoding `cannot-encode`. `reason` is the rule's message.
    */
-  ruleRejected(type: string, rule: string, reason: string): never {
+  ruleRejected(type: string, rule: string | undefined, reason: string): never {
     if (this.ctx.mode !== "decode") return this.reject("cannot-encode", reason)
     throw new HausRuleRejectedError(reason, this.path(), type, rule)
   }
@@ -549,11 +549,11 @@ export const refine = <A>(schema: Schema<A>, check: (value: A) => string | undef
   refined(schema, check, (at, why) => at.codecRejected(options.type ?? schema.expected, why))
 
 /**
- * @internal `schema` with a package's rule (packages.md §6): a value `check`
- * rejects is `rule-rejected` with the type's id and the rule's name, and
- * `cannot-encode` when encoding.
+ * @internal `schema` with its type's rule (spec/rules.md §9): a value `check`
+ * rejects is `rule-rejected` with the type's id (and a package rule's name,
+ * until the switch-over), and `cannot-encode` when encoding.
  */
-export const ruleChecked = <A>(schema: Schema<A>, type: string, rule: string, check: (value: A) => string | undefined): Schema<A> =>
+export const ruleChecked = <A>(schema: Schema<A>, type: string, rule: string | undefined, check: (value: A) => string | undefined): Schema<A> =>
   refined(schema, check, (at, why) => at.ruleRejected(type, rule, why))
 
 /**

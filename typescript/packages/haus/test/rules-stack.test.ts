@@ -1,8 +1,10 @@
 /**
- * Rule-language spike: the stack it needs at the parser's nesting limit (2000 levels). Every shape that nests,
- * at 2000 levels (1999 where the shape adds a level of its own), compiled in a worker thread with half of
- * Node's default stack (984 KiB), called from 200 frames deep: each must reach its error, never the engine's
- * RangeError. Runs the built package (dist/), as a worker can't load the TypeScript sources.
+ * The rule language: the stack it needs at the parser's nesting limit (2000 levels, rules.md §7.7). Every shape
+ * that nests, at 2000 levels (1999 where the shape adds a level of its own), loaded in a worker thread with half
+ * of Node's default stack (984 KiB), called from 200 frames deep: each must reach its error, never the engine's
+ * RangeError. Loaded twice: alone (the batch format, rules.md Appendix A, examples run), and as a schema file
+ * (`compileSchemaFile`, the load of every schema). Runs the built package (dist/), as a worker can't load the
+ * TypeScript sources.
  */
 import { existsSync } from "node:fs"
 import { join } from "node:path"
@@ -10,7 +12,8 @@ import { pathToFileURL } from "node:url"
 import { Worker } from "node:worker_threads"
 import { describe, expect, it } from "vitest"
 
-const COMPILE = join(import.meta.dirname, "../dist/rules-spike/compile.js")
+const BATCH = join(import.meta.dirname, "../dist/rules/batch.js")
+const SCHEMA = join(import.meta.dirname, "../dist/schema-compile.js")
 /** Half of Node's default stack on 64-bit platforms (984 KiB): twice the headroom the shapes need at most. */
 const HALF_STACK_MB = 0.48
 
@@ -53,25 +56,30 @@ const SHAPES: Readonly<Record<string, readonly [string, string]>> = {
   "beyond 2000: calls": [calls("x + 1", 2000), "rule-too-large"],
 }
 
-/** Compiles every shape in a worker with `stackSizeMb`, from 200 frames deep: the code of each, or the thrown error. */
+/** Loads every shape in a worker with `stackSizeMb`, from 200 frames deep: the code of each, or the thrown error. */
 const compileAll = (stackSizeMb: number): Promise<Record<string, string>> => {
   const code = `
 const { parentPort, workerData } = require("node:worker_threads")
 ;(async () => {
-  const { compileRules } = await import(workerData.compile)
+  const { loadRules } = await import(workerData.batch)
+  const { compileSchemaFile } = await import(workerData.schema)
   const deep = (k, f) => (k === 0 ? f() : deep(k - 1, f))
   const out = {}
   for (const [name, [source]] of Object.entries(workerData.shapes)) {
     try {
-      const r = deep(200, () => compileRules(source, { runExamples: true }))
+      const r = deep(200, () => loadRules(source, { runExamples: true }))
       out[name] = r.ok ? "ok" : r.error.code
     } catch (e) { out[name] = String(e && e.name) + ": " + String(e && e.message) }
+    try {
+      deep(200, () => compileSchemaFile(source))
+      out["schema: " + name] = "ok"
+    } catch (e) { out["schema: " + name] = e && typeof e.code === "string" ? e.code : String(e && e.name) + ": " + String(e && e.message) }
   }
   parentPort.postMessage(out)
 })().catch((e) => parentPort.postMessage({ setup: String(e) }))
 `
   return new Promise((resolve, reject) => {
-    const worker = new Worker(code, { eval: true, workerData: { compile: pathToFileURL(COMPILE).href, shapes: SHAPES }, resourceLimits: { stackSizeMb } })
+    const worker = new Worker(code, { eval: true, workerData: { batch: pathToFileURL(BATCH).href, schema: pathToFileURL(SCHEMA).href, shapes: SHAPES }, resourceLimits: { stackSizeMb } })
     worker.once("message", (m: Record<string, string>) => {
       void worker.terminate()
       resolve(m)
@@ -80,10 +88,10 @@ const { parentPort, workerData } = require("node:worker_threads")
   })
 }
 
-describe("rule spike: the stack at 2000 levels of nesting", () => {
+describe("rules: the stack at 2000 levels of nesting", () => {
   it(`every nesting shape reaches its error on ${HALF_STACK_MB} MB of stack, half of Node's default`, async () => {
-    expect(existsSync(COMPILE), "build the package first (tsc -p tsconfig.build.json): the worker loads dist/").toBe(true)
+    expect(existsSync(BATCH) && existsSync(SCHEMA), "build the package first (tsc -p tsconfig.build.json): the worker loads dist/").toBe(true)
     const results = await compileAll(HALF_STACK_MB)
-    expect(results).toEqual(Object.fromEntries(Object.entries(SHAPES).map(([name, [, code]]) => [name, code])))
+    expect(results).toEqual(Object.fromEntries(Object.entries(SHAPES).flatMap(([name, [, code]]) => [[name, code], [`schema: ${name}`, code]])))
   }, 60_000)
 })

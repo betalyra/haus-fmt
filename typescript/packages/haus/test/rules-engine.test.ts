@@ -1,19 +1,19 @@
 /**
- * Rule-language spike, round 2: the pattern engine against a naive reference.
+ * The rule language's pattern engine (spec/rules.md §5) against a naive reference.
  * Random small patterns over a small alphabet, every short string: the
  * reference enumerates the derivations of the pattern itself (counts expanded
- * as the draft says: n copies, then m − n nested options) and identifies a
+ * as rules.md §5.5 says: n copies, then m − n nested options) and identifies a
  * reading by its events (the positions read and the capture tags crossed, in
- * order), which is the draft's definition of a path. Checked:
+ * order), which is rules.md §5.5's definition of a reading. Checked:
  *
  * - accepted as unambiguous: no string has two readings; the matcher accepts
  *   exactly the strings with one, with the same captures;
  * - rejected: the witness has two readings; the matcher still decides membership.
  *
- *   ENGINE_FUZZ_N=100000 ENGINE_FUZZ_SEED=1 pnpm vitest run test/rules-spike-engine.test.ts
+ *   ENGINE_FUZZ_N=100000 ENGINE_FUZZ_SEED=1 pnpm vitest run test/rules-engine.test.ts
  */
 import { describe, expect, it } from "vitest"
-import { alt, ambiguity, automaton, cap, CLASSES, chars, match, opt, rep, seq, star, text, type Pat, type Range } from "../src/rules-spike/pattern.js"
+import { alt, ambiguity, automaton, cap, CLASSES, chars, match, opt, rep, seq, star, text, type Pat, type Range } from "../src/rules/pattern.js"
 
 const N = Number(process.env.ENGINE_FUZZ_N ?? 3000)
 const SEED = Number(process.env.ENGINE_FUZZ_SEED ?? 7)
@@ -138,7 +138,7 @@ function problem(p: Pat, slots: number): string | undefined {
   return undefined
 }
 
-describe("rule spike: the pattern engine against a reference", () => {
+describe("rules: the pattern engine against a reference", () => {
   it(`${N} random patterns, every string up to ${MAX_LENGTH} characters over a, b, 0`, () => {
     const g = rng(SEED)
     let [ambiguous, captured] = [0, 0]

@@ -1,14 +1,14 @@
-/** Rule-language spike, stage 1: the pattern engine on hand-built patterns. */
+/** The rule language's pattern engine (spec/rules.md §5) on hand-built patterns. */
 import { describe, expect, it } from "vitest"
 import {
   alt, ambiguity, automaton, cap, CLASSES, chars, match, opt, positions, rep, seq, star, text, type Pat,
-} from "../src/rules-spike/pattern.js"
+} from "../src/rules/pattern.js"
 
 const cls = (name: string) => chars(...CLASSES[name]!)
 const digit = cls("digit")
 const range = (a: string, b: string) => chars([a.codePointAt(0)!, b.codePointAt(0)!])
 
-// Duration, as in the design draft: slots name the captures.
+// Duration, as in an early form of std/time: slots name the captures.
 const S = { years: 0, months: 1, weeks: 2, days: 3, t: 4, hours: 5, minutes: 6, seconds: 7, fraction: 8, digits: 9 }
 const count = seq(range("1", "9"), rep(digit, 0, 15))
 const unit = (slot: number, u: string) => opt(seq(cap(slot, count), text(u)))
@@ -37,7 +37,7 @@ const zone: Pat = alt(cap(0, seq(cls("alpha"), star(zoneChar), star(seq(text("/"
 const capText = (s: string, caps: readonly number[], slot: number) =>
   caps[2 * slot]! < 0 ? undefined : s.slice(caps[2 * slot]!, caps[2 * slot + 1]!)
 
-describe("rule spike: pattern engine", () => {
+describe("rules: pattern engine", () => {
   it("compiles Duration and finds it unambiguous, quickly", () => {
     const t0 = performance.now()
     const a = automaton(duration, 10)

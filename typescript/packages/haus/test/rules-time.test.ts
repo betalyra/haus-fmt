@@ -1,16 +1,17 @@
 /**
- * Rule-language spike, stages 2–3: spec-spike/time.rules through the
- * prototype, on every case of std-time.test.ts (accept or reject; the
- * messages are the rules file's fixed texts), and the load checks.
+ * The rule language on one schema file (the batch format's load, rules.md
+ * Appendix A): std/time's rules (test-suite/rules/schemas/std-time.schema.haus)
+ * on every case of std-time.test.ts, accepting and rejecting with the
+ * hand-written checker, and the load checks of rules.md §8.
  */
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { checkStdTime, parseAll, type StdTimeType } from "../src/index.js"
-import { checkOwn, checkRule, checkTag, compileRules, type Rules } from "../src/rules-spike/compile.js"
+import { checkOwn, checkRule, checkTag, loadRules, type Rules } from "../src/rules/batch.js"
 import * as h from "../src/schema.js"
 
-const source = readFileSync(new URL("../../../../spec-spike/time.rules", import.meta.url), "utf8")
-const compiled = compileRules(source)
+const source = readFileSync(new URL("../../../../test-suite/rules/schemas/std-time.schema.haus", import.meta.url), "utf8")
+const compiled = loadRules(source)
 if (!compiled.ok) throw compiled.error
 const rules: Rules = compiled.rules
 const check = (type: StdTimeType, text: string) => checkRule(rules, type, text)
@@ -55,7 +56,7 @@ const invalid: ReadonlyArray<readonly [StdTimeType, string]> = [
   ["TimeZone", "a".repeat(256)], ["TimeZone", "Europe//Lisbon"],
 ]
 
-describe("rule spike: std/time from spec-spike/time.rules", () => {
+describe("rules: std/time from test-suite/rules/schemas/std-time.schema.haus", () => {
   it.each(valid)("accepts %s %s", (type, text) => {
     expect(check(type, text)).toBeUndefined()
     expect(checkStdTime(type, text)).toBeUndefined()
@@ -64,19 +65,19 @@ describe("rule spike: std/time from spec-spike/time.rules", () => {
     expect(check(type, text)).toBeDefined()
     expect(checkStdTime(type, text)).toBeDefined()
   })
-  it("gives the rules file's messages, or a fixed text (draft v3)", () => {
+  it("gives the schema's messages", () => {
     expect(check("Date", "2026-02-30")).toContain("the month has no such day")
-    expect(check("Date", "2026-13-01")).toContain("a capture is out of its range")
-    expect(check("Instant", "2026-11-09T14:30:00-00:00")).toContain("write Z, not -00:00")
-    expect(check("Duration", "P1DT")).toContain("T is followed by a time part")
-    expect(check("Duration", "P")).toContain("a duration has at least one part")
-    expect(check("Duration", "P104249991375D")).toContain("a capture is out of its range")
-    expect(check("TimeZone", "Z")).toContain("a condition does not hold")
+    expect(check("Date", "2026-13-01")).toContain("not a date YYYY-MM-DD")
+    expect(check("Instant", "2026-11-09T14:30:00-00:00")).toContain("the offset zero is Z or +00:00, not -00:00")
+    expect(check("Duration", "P1DT")).toContain("T is followed by hours, minutes or seconds")
+    expect(check("Duration", "P")).toContain("a duration has at least one component")
+    expect(check("Duration", "P104249991375D")).toContain("not a duration in its one spelling")
+    expect(check("TimeZone", "Z")).toContain("Z is the offset letter, not a zone name")
   })
 })
 
 const rejects = (src: string, code: string, text: string | RegExp, options = {}) => {
-  const r = compileRules(src, options)
+  const r = loadRules(src, options)
   expect(r.ok).toBe(false)
   if (!r.ok) {
     expect(r.error.code).toBe(code)
@@ -84,7 +85,7 @@ const rejects = (src: string, code: string, text: string | RegExp, options = {})
   }
 }
 const accepts = (src: string) => {
-  const r = compileRules(src, { runExamples: true })
+  const r = loadRules(src, { runExamples: true })
   if (!r.ok) throw r.error
   return r.rules
 }
@@ -93,7 +94,7 @@ const T = (where: string, ok = "", bad = "") =>
   `type T = closed < T String > by "test" where T(s): ${where} ok T(${JSON.stringify(ok)}) bad T(${JSON.stringify(bad)})`
 const N18 = "in 0..999999999999999999"
 
-describe("rule spike: load checks (draft v3)", () => {
+describe("rules: load checks", () => {
   it("scope: names are defined before their use, so nothing recurses", () => {
     rejects(`pattern a = b\npattern b = "x"`, "rule-invalid", "pattern b is not defined before its use")
     rejects(`pattern a = "x" a`, "rule-invalid", "pattern a is not defined before its use")
@@ -115,8 +116,8 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(`pattern q = {chars: "a"}`, "schema-syntax", "a word of the rule language")
     accepts(T('s is {class: digit}, len(class) == 1', "1", "a"))
     rejects(`chars p = "x"\npattern p = "y"`, "rule-invalid", "defined twice")
-    rejects(`fn f(x) = x + 1`, "rule-invalid", "no rule calls the function f")
-    rejects(`fn f(x) = x + 1\nfn g(x) = f(x)`, "rule-invalid", "no rule calls the function f, g")
+    rejects(`fn f(x) = x + 1`, "rule-invalid", "no definition calls the function f")
+    rejects(`fn f(x) = x + 1\nfn g(x) = f(x)`, "rule-invalid", "no definition calls the function f")
   })
   it("syntax: no blanks inside *n..m and \"a\"..\"f\", examples last, by before clauses", () => {
     rejects(`pattern p = digit *3`, "schema-syntax", "no blank before")
@@ -126,11 +127,11 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(`type T = closed < T String > by "t" where T(s): s is "x"`, "schema-syntax", "examples")
     rejects(`type T = closed < T String > by "t" ok T("x") bad T("y")`, "rule-invalid", "no clause")
     // An example that isn't one haus value is a syntax error, before any other check of the file.
-    rejects(`${T("s is digit*")}\npattern p = {a: "x"} | "x"`.replace('bad T("")', 'bad }T("x")'), "schema-syntax", "not one haus value")
+    rejects(`${T("s is digit*")}\npattern p = {a: "x"} | "x"`.replace('bad T("")', 'bad }T("x")'), "schema-syntax", "an example must be one haus value")
     rejects(T("s is digit*").replace('ok T("")', 'ok T(""'), "schema-syntax", "")
     rejects(T("s is digit*").replace('bad T("")', 'bad T("a") T("b")'), "schema-syntax", "")
     // Examples follow `( ws example )+`: no comma between them.
-    rejects(T("s is digit*").replace(' bad T("")', ' ,bad T("")'), "schema-syntax", "not one haus value")
+    rejects(T("s is digit*").replace(' bad T("")', ' ,bad T("")'), "schema-syntax", "found ','")
     // The shape by the core grammar: a leading bar is fine; after a bar comes a new case, a tag.
     accepts('type T = closed <| T String > by "t" where T(s): s is "x" ok T("x") bad T("y")')
     accepts("type E = closed <| >\ntype F = < >")
@@ -140,7 +141,7 @@ describe("rule spike: load checks (draft v3)", () => {
     accepts("type A = closed < A (Maybe String) closed { a: Int32 } (Array (Maybe String)) < X | Y > a >")
     // Examples are checked against the shape also when another case has an applied argument type.
     const other = (bad: string) => `type T3 = closed < T3 String | Other (Maybe String) (Array Int32) >\n  by "g"\n  where T3(s): s is "ab" | "b"\n  ok T3("ab")\n  bad ${bad}`
-    for (const bad of ['T3("bad")', 'Other(Some("x"), [1, 2])', "Other(None, [])"]) expect(compileRules(other(bad)).ok).toBe(true)
+    for (const bad of ['T3("bad")', 'Other(Some("x"), [1, 2])', "Other(None, [])"]) expect(loadRules(other(bad)).ok).toBe(true)
     rejects(other("Other(Some(1), [])"), "rule-invalid", "doesn't have the type's shape")
     rejects(other('Other(None, ["x"])'), "rule-invalid", "doesn't have the type's shape")
     // Words of the language stand only as themselves: `len` and `has` only as calls, built-in character sets never in expressions.
@@ -151,7 +152,7 @@ describe("rule spike: load checks (draft v3)", () => {
     rejects(T("len() > 1"), "rule-invalid", "len takes 1 arguments")
     // A set has at least one literal; an example's payload may end in a comma.
     rejects(T('s is {x: "a"}, x in {}'), "schema-syntax", "")
-    expect(compileRules(T('s is "a"', "a", "b").replace('ok T("a")', 'ok T("a",)')).ok).toBe(true)
+    expect(loadRules(T('s is "a"', "a", "b").replace('ok T("a")', 'ok T("a",)')).ok).toBe(true)
     // Numbers of the rule language have no leading zero.
     rejects(`pattern p = "a"*01`, "schema-syntax", "leading zero")
     rejects(T("s is {n: digit in 01..5}"), "schema-syntax", "leading zero")
@@ -159,9 +160,9 @@ describe("rule spike: load checks (draft v3)", () => {
     // Character set references are not a nesting level.
     accepts(`chars c0 = "x"\n${Array.from({ length: 140 }, (_, i) => `chars c${i + 1} = c${i}`).join("\n")}\npattern p = ${"(".repeat(127)}c140${")".repeat(127)}`)
     // Example values follow the haus grammar strictly.
-    for (const bad of ["007", "1_"]) rejects(`type B = closed < B Int32 > by "t" where B(x): x > 1 ok B(2) bad B(${bad})`, "schema-syntax", "not one haus value")
+    for (const bad of ["007", "1_"]) rejects(`type B = closed < B Int32 > by "t" where B(x): x > 1 ok B(2) bad B(${bad})`, "schema-syntax", "an example must be one haus value")
     // A rule stands only on a variant written directly as the type.
-    rejects(`type T = (closed < T String >) by "t" where T(s): s is "x" ok T("x") bad T("y")`, "rule-invalid", "not in parentheses")
+    rejects(`type T = (closed < T String >) by "t" where T(s): s is "x" ok T("x") bad T("y")`, "rule-invalid", "is not a variant written directly")
     accepts('type T = (closed < T String >)\ntype U = closed < U String > by "t" where U(s): s is "x" ok U("x") bad U("y")')
   })
   it("kinds: integer captures are written with their range", () => {
@@ -274,7 +275,7 @@ describe("rule spike: load checks (draft v3)", () => {
   })
 })
 
-describe("rule spike: the Lean clean room's decisions (phase 1)", () => {
+describe("rules: the Lean clean room's decisions (phase 1)", () => {
   it("fixed texts without otherwise; a named pattern's condition falls back to the is message, then the fixed text", () => {
     const r = accepts(`pattern two = {n: digit*2 in 0..99} where n <= 12\n${T('s is two "-" {m: digit in 0..5}, len(s) == 4', "12-3", "13-3")}`)
     expect([checkRule(r, "T", "x"), checkRule(r, "T", "12-9"), checkRule(r, "T", "13-3"), checkRule(r, "T", "01-3"), checkRule(r, "T", "12-3")])
@@ -294,8 +295,8 @@ describe("rule spike: the Lean clean room's decisions (phase 1)", () => {
     rejects(`pattern p = "a"\npattern p = "b"`, "rule-invalid", "defined twice")
     rejects(`type T = closed < T String >\ntype T = closed < T String >`, "rule-invalid", "defined twice")
     rejects(`chars c = "ab"`, "rule-invalid", "one character")
-    rejects(`pattern p = "a"\npattern q = {p: "x"}`, "schema-syntax", "can't name a capture or a parameter")
-    rejects(`chars c = "a"\nfn f(c) = c + 1`, "schema-syntax", "can't name a capture or a parameter")
+    rejects(`pattern p = "a"\npattern q = {p: "x"}`, "schema-syntax", "can't name a capture, a parameter or a binder")
+    rejects(`chars c = "a"\nfn f(c) = c + 1`, "schema-syntax", "can't name a capture, a parameter or a binder")
     // A tag clause may stand on any variant: on `closed < >` no example has its shape.
     rejects(`type C = closed < > by "t" where tag is upper*3 ok EUR bad Eur`, "rule-invalid", "doesn't have the type's shape")
     accepts(`type C = < > by "t" where tag is upper*3 ok EUR bad Eur`)
@@ -347,7 +348,7 @@ type T0 = closed < T0 String >
   })
 })
 
-describe("rule spike: the Lean clean room's proofs (phase 2)", () => {
+describe("rules: the Lean clean room's proofs (phase 2)", () => {
   // The body doesn't use its parameter, so inlining drops the argument; it counts once, as written.
   const unused = "fn f(a) = 1 > 0"
   const call = (arg: string) => `${unused}\n${T(`s is "a", f(${arg})`, "a", "b")}`
@@ -483,7 +484,7 @@ describe("rule spike: the Lean clean room's proofs (phase 2)", () => {
   })
 })
 
-describe("rule spike: numbers, binders, tag patterns, examples", () => {
+describe("rules: numbers, binders, tag patterns, examples", () => {
   it("compared-only numbers: same type or a literal, NaN rejects, -0 equals 0, float literals exact", () => {
     const geo = `type P = closed < P Float64 Float64 > by "t" where P(a, b): a <= b otherwise "a > b" ok P(1, 2) bad P(2, 1)`
     const r = accepts(geo)
@@ -506,7 +507,7 @@ describe("rule spike: numbers, binders, tag patterns, examples", () => {
       type B = closed < B L L > by "t" where B(L(s, _), L(n, _)): s <= n ok B(L(0, 9), L(1, 0)) bad B(L(1, 0), L(0, 0))`
     const r = accepts(src)
     expect(checkOwn(r, "B", { _tag: "B", values: [{ _tag: "L", values: [5, 0] }, { _tag: "L", values: [5, 1] }] })).toBeUndefined()
-    rejects(`type L = < L Float64 Float64 >\ntype B = closed < B L > by "t" where B(L(s, _)): s <= 1 ok B(L(0, 0)) bad B(L(2, 0))`, "rule-invalid", "takes apart only a closed variant")
+    rejects(`type L = < L Float64 Float64 >\ntype B = closed < B L > by "t" where B(L(s, _)): s <= 1 ok B(L(0, 0)) bad B(L(2, 0))`, "rule-invalid", "takes apart only a type defined directly as a closed variant")
     rejects(`type B = closed < B Bool > by "t" where B(x): x == 1 ok B(True) bad B(False)`, "rule-invalid", "can only be skipped")
   })
   it("tag patterns accept only tags, and only bare ones", () => {
@@ -519,22 +520,22 @@ describe("rule spike: numbers, binders, tag patterns, examples", () => {
     rejects(`type C = < > by "t" where tag is upper* ok EUR bad Eur`, "rule-invalid", "aren't tags")
   })
   it("examples: required, shape checked at every compile; run by tools (runExamples)", () => {
-    rejects(`type C = < > by "t" where tag is upper*3 ok EUR`, "rule-invalid", "at least one ok and one bad")
+    rejects(`type C = < > by "t" where tag is upper*3 ok EUR`, "rule-invalid", "at least one bad example")
     rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad "EUR"`, "rule-invalid", "doesn't have the type's shape")
-    expect(compileRules(`type C = < > by "t" where tag is upper*3 ok EUR bad USD`).ok).toBe(true)
+    expect(loadRules(`type C = < > by "t" where tag is upper*3 ok EUR bad USD`).ok).toBe(true)
     rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad EURO ok EURO`, "rule-example", "ok EURO is rejected", { runExamples: true })
     rejects(`type C = < > by "t" where tag is upper*3 ok EUR bad USD`, "rule-example", "bad USD is accepted", { runExamples: true })
   })
 })
 
-describe("rule spike: import (rules.md §3)", () => {
+describe("rules: import (rules.md §3)", () => {
   it("ends a named pattern, its conditions and a type's examples", () => {
     accepts(`pattern p = "a"\nimport std/time (Date)\n`)
     accepts(`pattern p = "a" | "b" import std/time (Date)\n`)
     rejects(`pattern p = "a" where len(x) > 0\nimport std/time (Date)\n`, "rule-invalid", "x is not defined")
     accepts(`pattern p = {c: lower} where len(c) == 1,\nimport @haus-fmt/money@1 (Currency, Money,)\n${T("s is p", "a", "ab")}`)
     accepts(`${T('s is "a"', "a", "b")}\nimport ./common (Thing)`)
-    rejects(`import std/time Date`, "schema-syntax", "expected (")
+    rejects(`import std/time Date`, "schema-syntax", "expected '('")
     rejects(`import (Date)`, "schema-syntax", "expected a module")
     rejects(`import std/time (date)`, "schema-syntax", "expected a type name")
   })
@@ -547,12 +548,12 @@ describe("rule spike: import (rules.md §3)", () => {
     rejects(T("s is import"), "schema-syntax", "expected a pattern")
     rejects(`chars c = import`, "schema-syntax", "expected a character, a range or a character set")
     // `_` is no character set or named pattern either (`pname`).
-    rejects(`pattern p = "a" _`, "schema-syntax", "expected chars, fn, pattern, type or import")
+    rejects(`pattern p = "a" _`, "schema-syntax", "expected 'type', 'import', 'chars', 'fn' or 'pattern'")
     rejects(`chars c = _`, "schema-syntax", "expected a character, a range or a character set")
   })
 })
 
-describe("rule spike: tag clauses (rules.md §4.3)", () => {
+describe("rules: tag clauses (rules.md §4.3)", () => {
   const C = (defs: string, pattern: string, ok = "EUR", bad = "Eur") => `${defs}\ntype C = < > by "t" where tag is ${pattern} ok ${ok} bad ${bad}`
   it("take named patterns with captures and with conditions", () => {
     const q1 = accepts(C("pattern q1 = {x: lower}", "upper q1", "Ab", "AB"))
@@ -580,7 +581,7 @@ describe("rule spike: tag clauses (rules.md §4.3)", () => {
     const big = `pattern big = {c: upper} where len(c)${" + -1".repeat(2000)} > 0`
     const set = (n: number) => `pattern lits = {d: upper} where 0 in {0${Array.from({ length: n }, (_, i) => `, ${i + 1}`).join("")}}`
     // 4 + 2 · 2000 nodes, and 3 + n.
-    expect(compileRules(C(`${big}\n${set(89)}`, "big lits", "AB", "Ab")).ok).toBe(true)
+    expect(loadRules(C(`${big}\n${set(89)}`, "big lits", "AB", "Ab")).ok).toBe(true)
     rejects(C(`${big}\n${set(90)}`, "big lits", "AB", "Ab"), "rule-too-large", "conditions of more than 4096 nodes")
     rejects(C(big, "big big", "AB", "Ab"), "rule-too-large", "conditions of more than 4096 nodes")
   })

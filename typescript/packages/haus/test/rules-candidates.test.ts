@@ -1,22 +1,22 @@
 /**
- * Rule-language spike, round 3: third-party candidate types written as rules
+ * The rule language on third-party candidate types written as rules
  * files (spec-spike/candidates/), checked on hand-picked cases from their
  * specifications and fuzzed against a reference: `node:net` for IPv4 and
  * IPv6, `Intl.getCanonicalLocales` for BCP 47 (Unicode locale identifiers:
  * the differences are classified), a regular expression or a direct
  * computation for the others.
  *
- *   CANDIDATE_FUZZ_N=100000 pnpm vitest run test/rules-spike-candidates.test.ts
+ *   CANDIDATE_FUZZ_N=100000 pnpm vitest run test/rules-candidates.test.ts
  */
 import { readFileSync } from "node:fs"
 import { isIPv4, isIPv6 } from "node:net"
 import { describe, expect, it } from "vitest"
-import { checkRule, compileRules, type Rules } from "../src/rules-spike/compile.js"
+import { checkRule, loadRules, type Rules } from "../src/rules/batch.js"
 
 const N = Number(process.env.CANDIDATE_FUZZ_N ?? 20000)
 const load = (file: string): Rules => {
   const t = performance.now()
-  const r = compileRules(readFileSync(new URL(`../../../../spec-spike/candidates/${file}`, import.meta.url), "utf8"))
+  const r = loadRules(readFileSync(new URL(`../../../../spec-spike/candidates/${file}`, import.meta.url), "utf8"))
   if (!r.ok) throw r.error
   console.log(`${file}: compiled in ${(performance.now() - t).toFixed(1)} ms; ${[...r.rules.stats].map(([t, s]) => `${t} ${s.map((p) => `${p.positions} positions, ${p.captures} captures`).join("; ")}`).join("; ")}`)
   return r.rules
@@ -104,7 +104,7 @@ function fuzz(gen: () => string, rule: (s: string) => boolean, reference: (s: st
 
 // ── the candidates ───────────────────────────────────────────
 
-describe("rule spike: candidate types", () => {
+describe("rules: candidate types", () => {
   it("ULID", () => {
     const ok = checker(load("ulid.rules"), "Ulid")
     for (const s of ["00000000000000000000000000", "01BX5ZZKBKACTAV9WEVGEMMVRZ", "7ZZZZZZZZZZZZZZZZZZZZZZZZZ"]) expect(ok(s)).toBe(true)

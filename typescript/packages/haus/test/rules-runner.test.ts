@@ -1,6 +1,6 @@
 /**
- * Rule-language spike: the batch runner of the differential fuzz (fuzz/src/rule-runner-ts.ts, rules.md
- * Appendix A) on one file, `@TYPE` lines included. Runs the built package (dist/), which the runner imports.
+ * The batch runner of the differential rule fuzz (fuzz/src/rule-runner-ts.ts, rules.md Appendix A) on one file,
+ * `@TYPE` lines included. Runs the built package (dist/), which the runner imports.
  */
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs"
@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
 const RUNNER = join(import.meta.dirname, "../../../../fuzz/src/rule-runner-ts.ts")
-const COMPILE = join(import.meta.dirname, "../dist/rules-spike/compile.js")
+const COMPILE = join(import.meta.dirname, "../dist/rules/batch.js")
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
 
 const RULES = `pattern code = {c: upper*3} where c != "XXX" otherwise "not XXX"
@@ -47,7 +47,7 @@ const CASES: readonly (readonly [string, string])[] = [
   [`@C 4`, "err bad-hex"],
 ]
 
-describe("rule spike: the batch runner", () => {
+describe("rules: the batch runner", () => {
   it("tests @TYPE lines through the type's tag clause only", () => {
     expect(existsSync(COMPILE), "build the package first (tsc -p tsconfig.build.json): the runner loads dist/").toBe(true)
     const dir = mkdtempSync(join(tmpdir(), "rule-runner-"))

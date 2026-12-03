@@ -1,6 +1,5 @@
 /**
- * Rule-language spike: the pattern engine (plans/haus-rule-language-design-draft.md,
- * "Patterns", "Meaning", "Compiling", "Checking a value").
+ * The rule language's patterns (spec/rules.md §5, §9.2, §9.6).
  *
  * A pattern is a regular expression over code points with captures. It is
  * compiled to a Glushkov position automaton whose edges carry capture tags,
@@ -30,7 +29,7 @@ export const opt = (p: Pat): Pat => ({ k: "opt", p })
 export const rep = (p: Pat, min: number, max: number | undefined): Pat => ({ k: "rep", p, min, max })
 export const star = (p: Pat): Pat => rep(p, 0, undefined)
 export const cap = (slot: number, p: Pat): Pat => ({ k: "cap", slot, p })
-/** The empty literal `""`: a node of its own, counted by `nodes` (draft v3, Limits). */
+/** The empty literal `""`: a node of its own, counted by `nodes` (rules.md §7.2). */
 export const EPS: Pat = { k: "seq", items: [] }
 export const text = (s: string): Pat => (s === "" ? EPS : seq(...[...s].map((c) => chars([c.codePointAt(0)!, c.codePointAt(0)!]))))
 /** A character set: a set of code points, one position; its ranges sorted and merged. */
@@ -138,7 +137,7 @@ export const declaredMax = new WeakMap<Pat, number>()
 export const markers = new WeakSet<Pat>()
 
 /**
- * The longest text that can pass (draft v3, Checking, step 2): a declared
+ * The longest text that can pass (rules.md §9.2, step 1): a declared
  * bound, carried through sequence, alternation, options, bounded counts and
  * captures; not through `p*` or `p*n..`, where it is the longest text.
  */

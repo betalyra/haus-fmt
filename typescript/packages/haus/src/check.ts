@@ -28,9 +28,9 @@ export interface CheckIssue {
   readonly message: string
   /** A concrete fix, where the checker knows one (`wrong-payload`: what the tag's case takes); otherwise the catalogue's fix for the code applies. */
   readonly hint?: string
-  /** `rule-rejected`: the id of the type whose package's rule rejected the value (packages.md §6). */
+  /** `rule-rejected`: the id of the type whose rule rejected the value (spec/rules.md §9.5). */
   readonly type?: string
-  /** `rule-rejected`: the name of the rule that rejected the value. */
+  /** `rule-rejected`: the name of the package rule that rejected the value (packages draft 0.2); none for a rule of the rule language. */
   readonly rule?: string
   /** The place of a problem with the data (spec §15): `$.items[2].price`. None for a syntax or limit error of the text. */
   readonly path?: string
@@ -349,7 +349,7 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
       if (halt()) return
       errors++
       const [start, end] = at(v)
-      return void issues.push({ severity: "error", code: "rule-rejected", message: why, type: rule.type, rule: rule.rule, path: formatPath(path), start, end: Math.max(end, start + 1) })
+      return void issues.push({ severity: "error", code: "rule-rejected", message: why, type: rule.type, ...(rule.rule === undefined ? {} : { rule: rule.rule }), path: formatPath(path), start, end: Math.max(end, start + 1) })
     }
   }
 
