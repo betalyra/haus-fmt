@@ -296,3 +296,25 @@ T 61 "a"
 === expected
 00021 load ok
 00021 0 ok
+
+=== rules a ruled type reaching an undefined type through an alias, in a case without a clause (Zig clean room)
+type X = Strig
+type T = closed < T String | U X >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+=== expected
+00022 load err rule-invalid
+
+=== rules the same in the clause's own case, skipped by its binder
+type X = Strig
+type T = closed < T String X >
+  by "test"
+  where T(s, _): len(s) > 0
+  ok  T("a", 1)
+  bad T("", 1)
+=== cases
+=== expected
+00023 load err rule-invalid
