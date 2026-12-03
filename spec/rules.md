@@ -768,7 +768,16 @@ error in this order:
 2. Then the definitions, in source order. Within one definition, the steps
    below in order, each over the whole definition before the next: an
    error of an earlier step is reported before one of a later step, wherever
-   in the definition they are.
+   in the definition they are. Within one step of one definition, errors
+   are reported in source order: the step goes through the definition's
+   parts (its clauses, the conditions of a clause, the items of a pattern,
+   the examples) in the order they are written, and reports the first error
+   it finds. A tag clause written before a case clause is checked first, so
+   when both have an error of the same step, the tag clause's is reported;
+   written after it, the case clause's. An error about the definition as a
+   whole, which has no part of its own (a rule on a type with parameters, a
+   rule without an `ok` example), comes before those of its parts in the
+   same step.
 3. Then every function that no definition calls (§6.4), the first in source
    order.
 
@@ -777,6 +786,10 @@ The errors of core §14 (an unknown type, a type defined twice, `closed < >`,
 rule's, is not specified (core §17).
 
 ### 8.2 The steps
+
+The steps of each kind of definition are listed in their order. What a step
+lists is not an order: within a step, the definition's parts are checked in
+source order, and the first error found is reported (§8.1).
 
 For a **character set** (`chars`): its name defined twice (`rule-invalid`);
 its items (§5.2).
