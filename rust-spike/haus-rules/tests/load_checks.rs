@@ -111,7 +111,7 @@ fn place() {
         Code::Invalid,
         "second clause",
     );
-    fails("type C = < > by \"t\" where tag is upper*3 ok EUR bad Eur", Code::Invalid, "tag patterns");
+    loads("type C = < > by \"t\" where tag is upper*3 ok EUR bad Eur"); // tests/tag_clauses.rs
     loads("type T = closed < T String > by \"t\" where T(_): \"a\" == \"a\" ok T(\"a\") bad T(\"b\")");
 }
 
