@@ -261,6 +261,53 @@ describe("rule spike: load checks (draft v3)", () => {
   })
 })
 
+describe("rule spike: the Lean clean room's decisions (phase 1)", () => {
+  it("fixed texts without otherwise; a named pattern's condition falls back to the is message, then the fixed text", () => {
+    const r = accepts(`pattern two = {n: digit*2 in 0..99} where n <= 12\n${T('s is two "-" {m: digit in 0..5}, len(s) == 4', "12-3", "13-3")}`)
+    expect([checkRule(r, "T", "x"), checkRule(r, "T", "12-9"), checkRule(r, "T", "13-3"), checkRule(r, "T", "01-3"), checkRule(r, "T", "12-3")])
+      .toEqual(['"x" is not a valid T: does not match', '"12-9" is not a valid T: a capture is out of its range', '"13-3" is not a valid T: a condition does not hold', undefined, undefined])
+    const withIs = accepts(`pattern two = {n: digit*2 in 0..99} where n <= 12\n${T('s is two otherwise "m0"', "12", "13")}`)
+    expect(checkRule(withIs, "T", "13")).toContain(": m0")
+  })
+  it("no blank needed before a keyword", () => {
+    accepts(T('s is {n: digit in 0..5}otherwise "m1", n in 0..5otherwise "m2", 2in 1..3', "3", "7"))
+  })
+  it("a named pattern 128 levels deep loads; its use is one level more", () => {
+    const deep = `pattern e = ${"(".repeat(128)}"x"${")".repeat(128)}`
+    accepts(deep)
+    rejects(`${deep}\n${T("s is e")}`, "rule-too-large", "nesting")
+  })
+  it("names: defined twice, class items, capture and parameter names, closed < > with a rule", () => {
+    rejects(`pattern p = "a"\npattern p = "b"`, "rule-invalid", "defined twice")
+    rejects(`type T = closed < T String >\ntype T = closed < T String >`, "rule-invalid", "defined twice")
+    rejects(`class c = "ab"`, "rule-invalid", "one character")
+    rejects(`pattern p = "a"\npattern q = {p: "x"}`, "schema-syntax", "can't name a capture or a parameter")
+    rejects(`class c = "a"\nfn f(c) = c + 1`, "schema-syntax", "can't name a capture or a parameter")
+    rejects(`type C = closed < > by "t" where tag is upper*3 ok EUR bad Eur`, "rule-invalid", "stands only on < >")
+    rejects(`type C = closed < > by "t" where C(s): s is "x" ok C bad D`, "rule-invalid", "has no case C")
+  })
+  it("* by a literal: (3) is not one; mod and len give their fixed intervals", () => {
+    rejects(T("s is {n: digit in 0..9}, n * (3) > 1"), "rule-invalid", "literal on one side")
+    accepts(T("s is {n: digit in 0..9}, n * -3 < 1", "1", "x"))
+    // len is 0..16 Mi whatever the capture: 16 Mi · 10^12 leaves 64 bits.
+    rejects(T("s is {c: alpha}, len(c) * 1000000000000 > 1"), "rule-invalid", "may leave 64 bits")
+    // mod k is 0..k−1 whatever the operand: still fits.
+    accepts(T("s is {n: digit in 0..9}, n mod 5 * 1000000000000000000 >= 0", "1", "x"))
+  })
+  it("has and ?? on a capture that is always present", () => {
+    accepts(T('s is {c: "a"}, has(c), (c ?? "b") == "a"', "a", "b"))
+  })
+  it("length first only from a whole len(c) <= n", () => {
+    for (const cond of ["(len(c) <= 2)", "2 >= len(c)", "len(c) <= 2 and true", "len(c) <= (2)"]) {
+      const r = accepts(T(`s is {c: alpha*}, ${cond.replace("true", "len(c) >= 0")} otherwise "m"`, "ab", "abc"))
+      expect(checkRule(r, "T", "abcd")).toContain(": m")
+    }
+  })
+  it("a named pattern with conditions in an alternative with an empty branch is ambiguous", () => {
+    rejects(`pattern e = "" where 1 == 1\n${T('s is (e | "")')}`, "rule-invalid", "ambiguous")
+  })
+})
+
 describe("rule spike: numbers, binders, tag patterns, examples", () => {
   it("compared-only numbers: same type or a literal, NaN rejects, -0 equals 0, float literals exact", () => {
     const geo = `type P = closed < P Float64 Float64 > by "t" where P(a, b): a <= b otherwise "a > b" ok P(1, 2) bad P(2, 1)`

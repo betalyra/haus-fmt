@@ -153,7 +153,7 @@ function check(t: RefType, p: Node, s: string): string | undefined | "ok" {
     if (e instanceof Budget) return undefined
     throw e
   }
-  if (rs.length === 0) return t.isMsg
+  if (rs.length === 0) return t.isMsg ?? "does not match"
   const caps = new Map<string, string>()
   const open = new Map<string, number>()
   let at = 0
@@ -164,9 +164,9 @@ function check(t: RefType, p: Node, s: string): string | undefined | "ok" {
   }
   for (const { name, range } of ranges(t.is)) {
     const v = caps.get(name)
-    if (v !== undefined && (BigInt(v) < BigInt(range[0]) || BigInt(v) > BigInt(range[1]))) return t.isMsg
+    if (v !== undefined && (BigInt(v) < BigInt(range[0]) || BigInt(v) > BigInt(range[1]))) return t.isMsg ?? "a capture is out of its range"
   }
-  for (const { c, msg } of t.conds) if (!holds(c, caps)) return msg
+  for (const { c, msg } of t.conds) if (!holds(c, caps)) return msg ?? "a condition does not hold"
   return "ok"
 }
 

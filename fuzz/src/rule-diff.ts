@@ -9,9 +9,16 @@
  *
  * Runners: `ts` (node fuzz/src/rule-runner-ts.ts) by default, and `ref`, the
  * PARTIAL derivation reference (rule-ref.ts), which judges only the files in
- * its scope and says `skip` for the others. Another implementation is added
- * with `--runner rust=/path/to/rule_runner`. The first runner other than
- * `ref` is the one the others are compared with.
+ * its scope and says `skip` for the others. Other implementations are added
+ * with `--runner NAME=COMMAND`:
+ *
+ *   --runner rust=rust-spike/haus-rules/target/release/rule_runner
+ *   --runner lean=spec/lean/.lake/build/bin/haus-rulelang
+ *
+ * The first runner other than `ref` is the one the others are compared with.
+ * A runner gets as long as it needs (there is no timeout: Lean is the slowest,
+ * and slowness is never a crash); only a file that leaves no output when it is
+ * run again alone is reported as a crash.
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"

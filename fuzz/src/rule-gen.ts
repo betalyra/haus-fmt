@@ -53,7 +53,8 @@ export type RCond =
   | { readonly k: "int"; readonly x: string; readonly op: string; readonly n: string; readonly dflt?: string }
   | { readonly k: "not"; readonly a: RCond }
   | { readonly k: "and" | "or"; readonly a: RCond; readonly b: RCond }
-export interface RefType { readonly name: string; readonly is: RP; readonly isMsg: string; readonly bound?: number; readonly conds: readonly { readonly c: RCond; readonly msg: string }[] }
+/** `isMsg` and a condition's `msg` are undefined without `otherwise`: the fixed texts then. */
+export interface RefType { readonly name: string; readonly is: RP; readonly isMsg?: string; readonly bound?: number; readonly conds: readonly { readonly c: RCond; readonly msg?: string }[] }
 export interface RefFile { readonly patterns: readonly RP[]; readonly types: readonly RefType[] }
 
 export interface GenFile { readonly text: string; readonly cases: readonly { readonly type: string; readonly s: string }[]; readonly ref?: RefFile }
@@ -102,6 +103,15 @@ interface State {
 }
 const fresh = (st: State, prefix: string) => `${prefix}${st.names++}`
 const message = (st: State) => `m${st.msg++}`
+/** Text a keyword may follow without a blank: a number (not the digits ending a name), a quote, a closing bracket. */
+const ENDS_IN_NUMBER_OR_CLOSE = /(?:^|[^A-Za-z0-9_])[0-9]+$|[")}\]]$/
+/** A message, or none (about one in seven): then the fixed texts are what the runners compare. */
+const maybeMessage = (st: State): string | undefined => (st.r.chance(0.15) ? undefined : message(st))
+/** `text otherwise "msg"`, with no blank before the keyword now and then where the grammar allows it (after a digit, a quote, a bracket). */
+const suffix = (st: State, text: string, msg: string | undefined): string =>
+  msg === undefined ? text : `${text}${ENDS_IN_NUMBER_OR_CLOSE.test(text) && st.r.chance(0.25) ? "" : " "}otherwise "${msg}"`
+/** As `suffix`, with a message of its own or none. */
+const withMessage = (st: State, text: string): string => suffix(st, text, maybeMessage(st))
 
 /** Characters of a range of one kind, or a class. */
 function leaf(st: State, inRep: boolean): G {
@@ -213,17 +223,25 @@ function intExpr(st: State, v: Vars, depth: number): string {
   }
 }
 
+/** `left KEYWORD`, with no blank between them now and then where the grammar allows it (`2in`). */
+const keyword = (st: State, left: string, word: string) => `${left}${ENDS_IN_NUMBER_OR_CLOSE.test(left) && st.r.chance(0.25) ? "" : " "}${word}`
+
 function boolExpr(st: State, v: Vars, depth: number): string {
   const { r } = st
   const i = () => intExpr(st, v, depth - 1)
   const options: (() => string)[] = [
     () => `${i()} ${r.pick(["==", "!=", "<", "<=", ">", ">="])} ${i()}`,
-    () => `${i()} in ${r.int(5)}..${r.int(30)}`,
-    () => `${i()} in {${Array.from({ length: 1 + r.int(3), }, () => String(r.int(12) - 2)).join(", ")}}`,
+    () => `${keyword(st, i(), "in")} ${r.int(5)}..${r.int(30)}`,
+    () => `${keyword(st, i(), "in")} {${Array.from({ length: 1 + r.int(3), }, () => String(r.int(12) - 2)).join(", ")}}`,
     ...v.texts.map((x) => () => `${x} ${r.pick(["==", "!="])} ${quote(r.pick(LITS))}`),
     ...v.texts.map((x) => () => `${x} in {${quote(r.pick(LITS))}, ${quote(r.pick(LITS))}}`),
     ...[...v.textsAbsent, ...v.intsAbsent].map((x) => () => `has(${x})`),
     ...v.textsAbsent.map((x) => () => `(${x} ?? ${quote(r.pick(LITS))}) == ${quote(r.pick(LITS))}`),
+    // `has` and `??` on a capture that is always present: allowed.
+    ...v.texts.map((x) => () => (r.chance(0.5) ? `has(${x})` : `(${x} ?? ${quote(r.pick(LITS))}) != ${quote(r.pick(LITS))}`)),
+    ...v.ints.map((x) => () => `(${x} ?? 0) >= 0`),
+    // `*` by `(3)`: not a literal, rule-invalid (rarely).
+    ...(r.chance(0.05) ? [() => `${i()} * (3) > 1`] : []),
   ]
   if (depth > 0 && r.chance(0.3)) {
     const b = () => boolExpr(st, v, depth - 1)
@@ -389,7 +407,7 @@ function genNamed(st: State): void {
   const g = pattern(st, 3, false, caps, r.chance(0.03))
   const absent = always(g)
   const vars = varsOf(caps, absent)
-  const conds = caps.length > 0 && r.chance(0.6) ? Array.from({ length: 1 + r.int(2) }, () => `${boolExpr(st, vars, 2)} otherwise "${message(st)}"`) : []
+  const conds = caps.length > 0 && r.chance(0.6) ? Array.from({ length: 1 + r.int(2) }, () => withMessage(st, boolExpr(st, vars, 2))) : []
   st.patterns.set(name, { g, plain: caps.length === 0 && conds.length === 0 })
   st.lines.push(`pattern ${name} = ${print(g)}${conds.length > 0 ? `\n  where ${conds.join(",\n    ")}` : ""}`)
 }
@@ -416,17 +434,17 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
     const body = (): G => (r.chance(0.25) ? { k: "seq", items: [{ k: "rep", p: pattern(st, 2, true, undefined, false), min: 0, max: 0 }, pattern(st, 2, false, undefined, false)] } : pattern(st, 3, false, undefined, false))
     const g = r.chance(0.3) ? { k: "cap" as const, name: fresh(st, "x"), p: body() } : pattern(st, 3, false, caps, false)
     if (g.k === "cap" && caps.length === 0) caps.push({ name: g.name, int: false })
-    const isMsg = message(st)
-    conds.push(`s is ${print(g)} otherwise "${isMsg}"`)
+    const isMsg = maybeMessage(st)
+    conds.push(suffix(st, `s is ${print(g)}`, isMsg))
     present = always(g)
     const absent = new Set(caps.map((c) => c.name).filter((n) => !present.has(n)))
     const rconds: { c: RCond; msg: string }[] = []
     let bound: number | undefined
     if (g.k === "cap" && g.range === undefined && r.chance(0.5)) {
       bound = r.int(6)
-      const msg = message(st)
-      conds.push(`len(${g.name}) <= ${bound} otherwise "${msg}"`)
-      rconds.push({ c: { k: "len", x: g.name, op: "<=", n: bound }, msg })
+      const msg = maybeMessage(st)
+      conds.push(suffix(st, `len(${g.name}) <= ${bound}`, msg))
+      rconds.push({ c: { k: "len", x: g.name, op: "<=", n: bound }, ...(msg !== undefined ? { msg } : {}) })
     }
     for (let n = r.int(3); n > 0; n--) {
       let c = refCond(st, caps, absent)
@@ -437,28 +455,28 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
         const op = r.pick(["and", "or"] as const)
         c = { c: { k: op, a: c.c, b: d.c }, text: `(${c.text}) ${op} (${d.text})` }
       }
-      const msg = message(st)
-      conds.push(`${c.text} otherwise "${msg}"`)
-      rconds.push({ c: c.c, msg })
+      const msg = maybeMessage(st)
+      conds.push(suffix(st, c.text, msg))
+      rconds.push({ c: c.c, ...(msg !== undefined ? { msg } : {}) })
     }
-    refTypes.push({ name, is: resolveRef(st, g), isMsg, ...(bound !== undefined ? { bound } : {}), conds: rconds })
+    refTypes.push({ name, is: resolveRef(st, g), ...(isMsg !== undefined ? { isMsg } : {}), ...(bound !== undefined ? { bound } : {}), conds: rconds })
     strings.push(...Array.from({ length: 4 }, () => sample(st, g)))
   } else {
     const before = r.chance(0.3)
-    if (before) conds.push(`${boolExpr(st, { ...NO_VARS, arg: "s" }, 1)} otherwise "${message(st)}"`)
-    if (r.chance(0.04)) conds.push(`${boolExpr(st, varsOf([{ name: "x0", int: true }], new Set(["x0"])), 1)} otherwise "${message(st)}"`) // a capture used before it is bound
+    if (before) conds.push(withMessage(st, boolExpr(st, { ...NO_VARS, arg: "s" }, 1)))
+    if (r.chance(0.04)) conds.push(withMessage(st, boolExpr(st, varsOf([{ name: "x0", int: true }], new Set(["x0"])), 1))) // a capture used before it is bound
     // A bare word of the language or class name in an expression (schema-syntax), an empty set (schema-syntax), `len()` (rule-invalid).
-    if (r.chance(0.03)) conds.push(`${r.pick(["len > 1", "has", "len,(s) mod 5 == 1", "digit == 3", "alnum != 0", "len(s) in {}", "len() > 1", "not tag"])} otherwise "${message(st)}"`)
+    if (r.chance(0.03)) conds.push(withMessage(st, r.pick(["len > 1", "has", "len,(s) mod 5 == 1", "digit == 3", "alnum != 0", "len(s) in {}", "len() > 1", "not tag"])))
     for (let n = 1 + (r.chance(0.2) ? 1 : 0); n > 0; n--) {
       const mine: Cap[] = []
       const g = pattern(st, 3, false, mine, r.chance(0.02))
       caps.push(...mine)
       for (const c of always(g)) present.add(c)
-      conds.push(`s is ${print(g)} otherwise "${message(st)}"`)
+      conds.push(withMessage(st, `s is ${print(g)}`))
       strings.push(...Array.from({ length: 3 }, () => sample(st, g)))
       const wrongAbsent = r.chance(0.03)
       const vars = varsOf(caps, wrongAbsent ? new Set(caps.map((c) => c.name)) : present, "s")
-      for (let m = r.int(3); m > 0; m--) conds.push(`${boolExpr(st, vars, 2)} otherwise "${message(st)}"`)
+      for (let m = r.int(3); m > 0; m--) conds.push(withMessage(st, boolExpr(st, vars, 2)))
     }
   }
   // Examples are checked for their shape only. Outside the reference's scope, sometimes: a missing example, one of
@@ -494,7 +512,23 @@ function edge(st: State): void {
   const over = r.chance(0.5) ? 1 : 0
   const name = fresh(st, "e")
   const caps = (n: number) => Array.from({ length: n }, (_, i) => `{${name}c${i}: "a"}`).join(" ")
-  switch (r.int(12)) {
+  const type = (n: string, is: string) => `type ${n} = closed < ${n} String >\n  by "generated"\n  where ${n}(s):\n    s is ${is} otherwise "m"\n  ok ${n}("x")\n  bad ${n}("y")`
+  switch (r.int(18)) {
+    // A named pattern exactly 128 levels deep loads; its use is one level more.
+    case 12: {
+      const deep = `pattern ${name} = ${"(".repeat(128)}"x"${")".repeat(128)}`
+      return void st.lines.push(over ? `${deep}\n\n${type(`${name}U`, name)}` : deep)
+    }
+    // A rule on `closed < >`: rule-invalid.
+    case 13: return void st.lines.push(`type ${name}C = closed < >\n  by "generated"\n  where ${r.chance(0.5) ? `${name}C(s): s is "a"` : "tag is upper*3"}\n  ok ${name}C("a")\n  bad ${name}C("b")`)
+    // A name defined twice: rule-invalid.
+    case 14: return void st.lines.push(r.pick([`pattern ${name} = "a"\n\npattern ${name} = "b"`, `class ${name} = "a"\n\npattern ${name} = "b"`, `${type(`${name}T`, '"x"')}\n\n${type(`${name}T`, '"y"')}`]))
+    // A class item longer than one character: rule-invalid.
+    case 15: return void st.lines.push(`class ${name} = "ab" | digit`)
+    // A pattern or class name as a capture's or a parameter's name: schema-syntax.
+    case 16: return void st.lines.push(r.pick([`pattern ${name} = "a"\n\npattern ${name}q = {${name}: "x"}`, `class ${name} = "a"\n\nfn ${name}f(${name}) = ${name} + 1`]))
+    // A named pattern with conditions beside an empty branch: the reading decides whether they run, so ambiguous.
+    case 17: return void st.lines.push(`pattern ${name} = "" where 1 == 1\n\n${type(`${name}A`, `(${name} | "")`)}`)
     // A chain of references, each a level of nesting (128 at most).
     case 7: return void st.lines.push([`pattern ${name}0 = "a"`, ...Array.from({ length: 128 + over }, (_, i) => `pattern ${name}${i + 1} = ${name}${i}`)].join("\n\n"))
     // A chain of calls, each a level and its argument another.
