@@ -130,7 +130,7 @@ def measure(
                     _times(m_, m.longest),
                     _times(m_, m.bound),
                     n == 0 or m.nullable,
-                    m_ == 0 or m.digits,
+                    m.digits,
                 )
 
     return run(walk(p))
