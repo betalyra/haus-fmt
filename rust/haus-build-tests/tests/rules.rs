@@ -165,7 +165,7 @@ impl VectorRule {
     fn rejected(self, code: haus::ErrorCode, rejection: Option<haus::Rejection>) -> bool {
         let of_package = |id: &str| id.strip_prefix(self.package).is_some_and(|ty| ty.starts_with('#'));
         code == haus::ErrorCode::RuleRejected
-            && matches!(rejection, Some(haus::Rejection::Rule { type_id, rule }) if rule == self.name && of_package(type_id))
+            && matches!(rejection, Some(haus::Rejection::Rule { type_id, rule }) if rule == Some(self.name) && of_package(type_id))
     }
 }
 

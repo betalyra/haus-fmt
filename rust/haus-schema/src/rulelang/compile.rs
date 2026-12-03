@@ -126,9 +126,9 @@ pub struct Compiled {
 }
 
 impl Compiled {
-    /// The index of the rule of the type `name`, if it has one; `Err` if the file has no such type.
-    pub fn rule_of(&self, name: &str) -> Result<Option<u32>, ()> {
-        self.types.iter().find(|(n, _)| n == name).map(|(_, r)| *r).ok_or(())
+    /// The index of the rule of the type `name`, if it has one; None if the file has no such type.
+    pub fn rule_of(&self, name: &str) -> Option<Option<u32>> {
+        self.types.iter().find(|(n, _)| n == name).map(|(_, r)| *r)
     }
 }
 
@@ -187,8 +187,9 @@ impl NumType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum Kind {
+    #[default]
     Int,
     Text,
     Bytes,
@@ -400,6 +401,13 @@ struct IsInfo {
     caps: (usize, usize),
 }
 
+/// A clause between the steps of its type: a case clause's names in
+/// scope, a tag clause's captures.
+enum Step {
+    Case(Scoped),
+    Tag(Vec<CapVar>),
+}
+
 /// A case clause after its first steps.
 struct Scoped {
     binds: Vec<BindVar>,
@@ -459,8 +467,7 @@ impl<'a> Compiler<'a> {
 
     fn function(&mut self, name: &'a Name, params: &'a [Name], body: E, pos: usize) -> R<()> {
         self.taken(name)?;
-        if let Some((i, p)) = params.iter().enumerate().find(|(i, p)| params[..*i].iter().any(|q| q.text == p.text)) {
-            let _ = i;
+        if let Some((_, p)) = params.iter().enumerate().find(|(i, p)| params[..*i].iter().any(|q| q.text == p.text)) {
             return invalid(p.pos, format!("the parameter {} is named twice", p.text));
         }
         let scope = Scope { params, ..NO_SCOPE };
@@ -511,7 +518,7 @@ impl<'a> Compiler<'a> {
             return too_large(pos, format!("the conditions of {} have more than {MAX_NODES} nodes", name.text));
         }
         // 4. Intervals: capture ranges, then conditions.
-        let caps = self.cap_ranges(body, caps, pos)?;
+        let caps = self.cap_ranges(caps, pos)?;
         for c in conds {
             if let SynTest::Expr(e) = c.test {
                 self.interval(e, Scope { caps: &caps, ..NO_SCOPE }, &[], c.pos)?;
@@ -613,38 +620,37 @@ impl<'a> Compiler<'a> {
             return invalid(t.pos, format!("{}: the type {n} is not defined in this file", t.name));
         }
         // 2. Scope and kinds, in source order.
-        let mut scoped = vec![];
+        let mut states = vec![];
         let mut arg_cases = cases.iter();
         for c in &rule.clauses {
-            match c {
+            states.push(match c {
                 Clause::Case { binder, conds, pos } => {
                     let args = arg_cases.next().expect("one per case clause");
-                    scoped.push(Some(self.scope_clause(*binder, args, conds, *pos)?));
+                    Step::Case(self.scope_clause(*binder, args, conds, *pos)?)
                 }
                 Clause::Tag { pattern, pos, .. } => {
                     // Its captures are checked after the match, and seen by no condition.
-                    self.scope_pattern(*pattern, &[], &mut vec![], *pos)?;
-                    scoped.push(None);
+                    let mut caps = vec![];
+                    self.scope_pattern(*pattern, &[], &mut caps, *pos)?;
+                    Step::Tag(caps)
                 }
-            }
+            });
         }
         // 3. Size.
-        for (c, s) in rule.clauses.iter().zip(&scoped) {
-            match (c, s) {
-                (Clause::Case { conds, pos, .. }, Some(s)) => self.size_clause(conds, s, *pos)?,
+        for (c, state) in rule.clauses.iter().zip(&states) {
+            match (c, state) {
+                (Clause::Case { conds, pos, .. }, Step::Case(s)) => self.size_clause(conds, s, *pos)?,
                 (Clause::Tag { pattern, pos, .. }, _) => {
                     nesting(self.pat_depth(*pattern), *pos)?;
                     let stats = self.pat_stats(*pattern);
                     let top = stats[stats.len() - 1];
                     self.check_limits(*pattern, &stats, &top, false, *pos)?;
                     if top.cond_nodes > MAX_NODES {
-                        return too_large(
-                            *pos,
-                            format!("the tag clause's conditions have more than {MAX_NODES} nodes"),
-                        );
+                        let message = format!("the tag clause's conditions have more than {MAX_NODES} nodes");
+                        return too_large(*pos, message);
                     }
                 }
-                _ => {}
+                _ => unreachable!("a state per clause"),
             }
         }
         let count = |ok: bool| rule.examples.iter().filter(|x| x.ok == ok).count();
@@ -653,45 +659,34 @@ impl<'a> Compiler<'a> {
         }
         // 4. Intervals: capture ranges, then conditions, in source order.
         let mut ranged = vec![];
-        for (c, s) in rule.clauses.iter().zip(scoped) {
-            match (c, s) {
-                (Clause::Case { conds, .. }, Some(s)) => ranged.push(Some(self.intervals_clause(conds, s)?)),
-                (Clause::Tag { pattern, pos, .. }, _) => {
-                    let mut caps = vec![];
-                    self.scope_pattern(*pattern, &[], &mut caps, *pos)?;
-                    let caps = self.cap_ranges(*pattern, caps, *pos)?;
-                    ranged.push(None);
-                    let _ = caps;
-                }
-                _ => ranged.push(None),
-            }
+        for (c, state) in rule.clauses.iter().zip(states) {
+            ranged.push(match (c, state) {
+                (Clause::Case { conds, .. }, Step::Case(s)) => Step::Case(self.intervals_clause(conds, s)?),
+                (Clause::Tag { pos, .. }, Step::Tag(caps)) => Step::Tag(self.cap_ranges(caps, *pos)?),
+                _ => unreachable!("a state per clause"),
+            });
         }
         // 5. Patterns: ambiguity, a tag clause's pattern accepting only tags.
         let mut out = TypeRule::default();
-        for (c, s) in rule.clauses.iter().zip(ranged) {
-            match (c, s) {
-                (Clause::Case { binder, conds, pos }, Some(s)) => {
+        for (c, state) in rule.clauses.iter().zip(ranged) {
+            match (c, state) {
+                (Clause::Case { binder, conds, .. }, Step::Case(s)) => {
                     let tag = self.ast.binders[*binder as usize].tag.clone();
-                    out.clauses.push(self.compile_clause(tag, conds, s, *pos)?);
+                    out.clauses.push(self.compile_clause(tag, conds, s)?);
                 }
-                (Clause::Tag { pattern, otherwise, pos }, _) => {
-                    let mut caps = vec![];
-                    self.scope_pattern(*pattern, &[], &mut caps, *pos)?;
-                    let caps = self.cap_ranges(*pattern, caps, *pos)?;
+                (Clause::Tag { pattern, otherwise, pos }, Step::Tag(caps)) => {
                     let (automaton, checks) = self.automaton(*pattern, 0, &caps, *pos)?;
                     if !accepts_only_tags(&automaton) {
-                        return invalid(
-                            *pos,
-                            format!(
-                                "the tag pattern of {} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)",
-                                t.name
-                            ),
+                        let message = format!(
+                            "the tag pattern of {} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)",
+                            t.name
                         );
+                        return invalid(*pos, message);
                     }
                     let matcher = Matcher { automaton, checks, bound: None };
                     out.tag = Some(TagClause { matcher, otherwise: otherwise.clone() });
                 }
-                _ => {}
+                _ => unreachable!("a state per clause"),
             }
         }
         // 6. Examples: each a value of the type's shape (§4.4); not run.
@@ -848,9 +843,9 @@ impl<'a> Compiler<'a> {
     fn intervals_clause(&self, conds: &[Cond], mut s: Scoped) -> R<Scoped> {
         for (c, test) in conds.iter().zip(&s.tests) {
             match (&c.test, test) {
-                (SynTest::Is(_, pattern), Some(is)) => {
+                (SynTest::Is(..), Some(is)) => {
                     let (first, end) = is.caps;
-                    let own = self.cap_ranges(*pattern, s.caps[first..end].to_vec(), c.pos)?;
+                    let own = self.cap_ranges(s.caps[first..end].to_vec(), c.pos)?;
                     s.caps.splice(first..end, own);
                 }
                 (SynTest::Expr(e), _) => {
@@ -863,8 +858,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// Step 5 of a case clause: each `is`'s automaton; the clause compiled.
-    fn compile_clause(&mut self, tag: String, conds: &[Cond], s: Scoped, pos: usize) -> R<CaseClause> {
-        let _ = pos;
+    fn compile_clause(&mut self, tag: String, conds: &[Cond], s: Scoped) -> R<CaseClause> {
         let mut table: Vec<Option<CapLoc>> = vec![None; s.caps.len()];
         let mut conditions = vec![];
         let mut run = 0u32;
@@ -1108,7 +1102,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// Step 4 of a pattern's captures: their ranges fit 64 bits, evaluated, not empty.
-    fn cap_ranges(&self, root: P, mut caps: Vec<CapVar>, pos: usize) -> R<Vec<CapVar>> {
+    fn cap_ranges(&self, mut caps: Vec<CapVar>, pos: usize) -> R<Vec<CapVar>> {
         for c in caps.iter_mut() {
             let Pat::Cap { name, range: Some((lo, hi)), .. } = self.ast.pat(c.node) else { continue };
             let (a, b) = (self.evaluate(*lo, pos)?, self.evaluate(*hi, pos)?);
@@ -1117,7 +1111,6 @@ impl<'a> Compiler<'a> {
             }
             c.iv = (a, b);
         }
-        let _ = root;
         Ok(caps)
     }
 
@@ -1869,12 +1862,6 @@ impl<'a> Compiler<'a> {
 enum Cv {
     Int(i128),
     Bool(bool),
-}
-
-impl Default for Kind {
-    fn default() -> Kind {
-        Kind::Int
-    }
 }
 
 /// An operand of a comparison with a compared-only number: a literal is

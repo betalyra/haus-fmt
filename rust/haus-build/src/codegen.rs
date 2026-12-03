@@ -131,6 +131,41 @@ pub fn generate(file: &File, input: &Input) -> Result<TokenStream, Error> {
     Ok(quote! { #(#items)* #(#checks)* })
 }
 
+/// The module `__haus_rules` of a file whose types have rules in the rule
+/// language (spec/rules.md): the file's compiled rules (`program`, from
+/// [`haus::rules::Program::to_bytes`]), read when first used, and for each
+/// type with a rule (`name`, `id`, its index in the program) a type
+/// implementing [`haus::Ruled`] that checks it. The types' `Decode` and
+/// `Encode` check them as they check package rules.
+pub fn rule_checks(program: &[u8], types: &[(&str, &str, u32)]) -> TokenStream {
+    let bytes = Literal::byte_string(program);
+    let checks = types.iter().map(|(name, id, index)| {
+        let (ty, index) = (format_ident!("{name}"), *index as usize);
+        let doc = format!(" The rule of `{id}` (spec/rules.md).");
+        quote! {
+            #[doc = #doc]
+            pub struct #ty;
+            impl ::haus::Ruled for #ty {
+                const ID: &'static str = #id;
+                const NAME: ::std::option::Option<&'static str> = ::std::option::Option::None;
+                fn check(value: &::haus::Value) -> ::std::result::Result<(), ::std::string::String> {
+                    PROGRAM.check(#index, value)
+                }
+            }
+        }
+    });
+    quote! {
+        /// The rules of this file's types (spec/rules.md), compiled by haus-fmt-build.
+        #[doc(hidden)]
+        pub mod __haus_rules {
+            static PROGRAM: ::std::sync::LazyLock<::haus::rules::Program> = ::std::sync::LazyLock::new(|| {
+                ::haus::rules::Program::from_bytes(#bytes).expect("rules compiled by this version of haus-fmt-build")
+            });
+            #(#checks)*
+        }
+    }
+}
+
 /// Generated items as a Rust file, for the schema with the id `id`.
 pub fn print(tokens: TokenStream, id: &str) -> Result<String, crate::Error> {
     let code = syn::parse2::<syn::File>(tokens)

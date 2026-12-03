@@ -51,6 +51,8 @@ pub(crate) struct Unit {
     pub copied: Vec<String>,
     /// For a copy of a package's types (the codec closure): the package.
     pub package: Option<String>,
+    /// The file's index in the schema's files.
+    pub index: usize,
 }
 
 /// The name of the type that `key`, a key of [`Unit::imports`], stands
@@ -279,7 +281,7 @@ pub(crate) fn units_with(
                 _ => vec![],
             };
             let (path, text) = (f.path.clone(), f.text.clone());
-            Ok(Unit { path, text, file, id, segments, imports, copied: keys, package })
+            Ok(Unit { path, text, file, id, segments, imports, copied: keys, package, index: i })
         })
         .collect()
 }

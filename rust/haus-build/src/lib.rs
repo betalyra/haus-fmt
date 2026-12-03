@@ -401,6 +401,38 @@ fn generate_units(
     graph::check_codecs(units, codecs.iter().map(|c| c.id.as_str())).map_err(|e| in_root(e, units))?;
     let modules = graph::module_names(&units[1..], &[], "_", rust_module);
     let module = |u: usize| format_ident!("{}", modules[u - 1]);
+    // The types with a rule in the rule language (spec/rules.md), by file:
+    // an application file's are checked by its module's `__haus_rules`, a
+    // package's by its crate's.
+    let unit_of: HashMap<usize, usize> =
+        units.iter().enumerate().filter(|(_, unit)| unit.package.is_none()).map(|(u, unit)| (unit.index, u)).collect();
+    let ruled: Vec<(usize, String, String, u32)> = schema
+        .files()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((i, f, f.rules()?)))
+        .flat_map(|(i, f, compiled)| {
+            let id = f.id.clone().unwrap_or_default();
+            compiled.types.iter().filter_map(move |(name, index)| {
+                let ty_id = if id.is_empty() { name.clone() } else { format!("{id}#{name}") };
+                Some((i, name.clone(), ty_id, (*index)?))
+            })
+        })
+        .collect();
+    // The path of a type's rule from the module of unit `u`.
+    let rule_path = |u: usize, file: usize, name: &str| -> Option<String> {
+        match (unit_of.get(&file), &schema.files()[file].package) {
+            (Some(0), _) if u == 0 => Some(format!("self::__haus_rules::{name}")),
+            (Some(0), _) => Some(format!("super::__haus_rules::{name}")),
+            (Some(&v), _) if v == u => Some(format!("self::__haus_rules::{name}")),
+            (Some(&v), _) => {
+                let at = if u == 0 { "self" } else { "super" };
+                Some(format!("{at}::{}::__haus_rules::{name}", modules[v - 1]))
+            }
+            (None, Some(package)) => Some(format!("::{}::__haus_rules::{name}", krate(package))),
+            (None, None) => None,
+        }
+    };
     let items = units
         .iter()
         .enumerate()
@@ -429,12 +461,22 @@ fn generate_units(
                 })
                 .collect::<HashMap<_, _>>();
             let package_crate = unit.package.as_deref().map(krate);
+            // The package rules, then the rule language's, which come first for an id.
+            let lang: Vec<Codec> = ruled
+                .iter()
+                .filter_map(|(file, name, id, _)| Some(Codec { id: id.clone(), path: rule_path(u, *file, name)? }))
+                .collect();
+            let rules: Vec<Codec> = lang
+                .iter()
+                .cloned()
+                .chain(rules.iter().filter(|r| !lang.iter().any(|l| l.id == r.id)).cloned())
+                .collect();
             let input = codegen::Input {
                 text: &unit.text,
                 id: &unit.id,
                 imports: &imports,
                 codecs,
-                rules,
+                rules: &rules,
                 check_codecs: u == 0,
                 copy: unit.package.is_some(),
                 package_crate: package_crate.as_deref(),
@@ -446,6 +488,20 @@ fn generate_units(
                     None => e,
                 }
             })?;
+            // A file's rules, carried by its module (a copy of a package's types uses its crate's).
+            let file = &schema.files()[unit.index];
+            let own: Vec<(&str, &str, u32)> = ruled
+                .iter()
+                .filter(|(i, ..)| *i == unit.index && unit.package.is_none())
+                .map(|(_, name, id, index)| (name.as_str(), id.as_str(), *index))
+                .collect();
+            let items = match (file.rules(), own.is_empty()) {
+                (Some(compiled), false) => {
+                    let checks = codegen::rule_checks(&compiled.program.to_bytes(), &own);
+                    quote! { #items #checks }
+                }
+                _ => items,
+            };
             Ok(match u {
                 0 => items,
                 _ => {

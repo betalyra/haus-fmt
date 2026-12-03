@@ -12,7 +12,10 @@ fn syntax() {
     assert_eq!(error("type A = { a String }"), "1:14: expected ':', found 'String'");
     assert_eq!(error("type a = String"), "1:6: expected a type name, found 'a'");
     assert_eq!(error("type A = closed [ ]"), "1:17: expected '{' or '<' after closed, found '['");
-    assert_eq!(error("type A = String\n= Int"), "2:1: expected 'type' or 'import', found '='");
+    assert_eq!(
+        error("type A = String\n= Int"),
+        "2:1: expected 'type', 'import', 'chars', 'fn' or 'pattern', found '='"
+    );
     // Where the comment starts, as in data files (spec §14).
     assert_eq!(error("/* never closed\ntype A = String"), "1:1: unterminated block comment");
 }

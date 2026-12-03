@@ -688,7 +688,7 @@ impl<'a> Loader<'a> {
             let Some(compiled) = self.compile_rules(u, &schema).map_err(|f| self.lift(f))? else { continue };
             let program = Arc::new(compiled.program.clone());
             for (d, def) in self.units[u].file.types.iter().enumerate() {
-                let Some(Some(index)) = compiled.rule_of(&def.name).ok() else { continue };
+                let Some(Some(index)) = compiled.rule_of(&def.name) else { continue };
                 let id = self.by_instance_key[&template_key(u, d, &def.params)];
                 if type_rules.len() <= id.0 {
                     type_rules.resize(schema.instances.len(), None);

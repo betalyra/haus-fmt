@@ -42,7 +42,7 @@ impl BatchRules {
     /// shape: its tag clause (which rejects it, as it has a payload), then
     /// the clause of its case `ty`. None if the file has no type `ty`.
     pub fn check(&self, ty: &str, s: &str) -> Option<Result<(), String>> {
-        let rule = self.compiled.rule_of(ty).ok()?;
+        let rule = self.compiled.rule_of(ty)?;
         let Some(i) = rule else { return Some(Ok(())) };
         let value = Value::string(s).and_then(|s| Value::variant(ty, vec![s]));
         Some(match value {
@@ -55,7 +55,7 @@ impl BatchRules {
     /// clause of `ty` alone (§4.3); a type without one accepts it. None if
     /// the file has no type `ty`.
     pub fn check_tag(&self, ty: &str, tag: &str) -> Option<Result<(), String>> {
-        let rule = self.compiled.rule_of(ty).ok()?;
+        let rule = self.compiled.rule_of(ty)?;
         Some(rule.map_or(Ok(()), |i| self.compiled.program.check_tag(i as usize, tag)))
     }
 
@@ -129,8 +129,8 @@ fn case(rules: &BatchRules, whole: &mut Whole, line: &str) -> String {
     }
     if let Some(ty) = ty.strip_prefix('=') {
         return match rules.compiled.rule_of(ty) {
-            Err(()) => format!("no {}", hex(NOT_A_TYPE)),
-            Ok(_) => whole.decode(ty, &text),
+            None => format!("no {}", hex(NOT_A_TYPE)),
+            Some(_) => whole.decode(ty, &text),
         };
     }
     verdict(rules.check(ty, &text))
