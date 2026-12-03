@@ -587,8 +587,40 @@ Code {
     """),
   fix: "Put the attribute on the fields or tags in the spread type.",
 },
+Code {
+  code: "rule-outside-package",
+  category: SchemaFiles,
+  means: "A rule, or a `class`, `pattern` or `fn` definition of the rule language, in a schema file that is neither a package's `schema.haus` nor a standard module, such as an application's (rules.md §2.1). Rules about values are written only where types are defined for everyone (§13.1).",
+  at: "The rule's `by`, or the definition's first word.",
+  example: Text("an application's schema file with `type Code = closed < Code String > by \"x\" where Code(s): s is upper*3 ok Code(\"ABC\") bad Code(\"x\")`"),
+  fix: "Put the type with its rule in a package (a directory with `package.haus` and `schema.haus`) and import it, or check the values in your application.",
+},
+Code {
+  code: "rule-invalid",
+  category: SchemaFiles,
+  means: "A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls. Reported in the order of rules.md §8.1.",
+  at: "What it is about: the definition, the clause, the condition or the pattern.",
+  example: Text("`where T(s): s is {x: \"a\"}?, x == \"a\"`: the capture x may be absent, so write `(x ?? \"\") == \"a\"`"),
+  fix: "Change the rule as the message says; for an ambiguous pattern, restructure it so that the text the message gives has one reading.",
+},
+Code {
+  code: "rule-too-large",
+  category: SchemaFiles,
+  means: "A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, patterns or expressions nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind; also text nested too deep to read (at least 2000 levels).",
+  at: "What it is about: the definition, the clause, the condition or the pattern.",
+  example: Text("`where T(s): s is \"a\"*256`: a count over 255"),
+  fix: "Split the pattern or the conditions, or name inner parts with definitions of their own; the message names the limit.",
+},
+Code {
+  code: "rule-example",
+  category: SchemaFiles,
+  means: "An example of a rule that doesn't hold, found by a tool that runs examples (`haus package check`, `haus check`, editors, the conformance suite; rules.md §10): an `ok` value that doesn't decode as the type, or a `bad` value that doesn't fail with `rule-rejected` at `$` for the type's own rule. A binding's runtime compile doesn't run examples.",
+  at: "The example.",
+  example: Text("`bad Date(\"2024-02-29\")`, a date the rule accepts"),
+  fix: "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects.",
+},
 
-// ── Imports (§13.3) ─────────────────────────────────────────────────────────
+// ── Imports (§13.3)─────────────────────────────────────────────────────────
 
 Code {
   code: "unknown-module",
@@ -852,7 +884,7 @@ Code {
 Code {
   code: "rule-rejected",
   category: Decoding,
-  means: "A value its type's schema accepts and a package's rule rejects (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`) and the rule (`rule`); its message is the rule's reason. A rule rejects the same value whatever codecs the application sets.",
+  means: "A value its type's shape accepts and the type's rule rejects: a rule written in the rule language (rules.md §9), or a package's rule (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`); its message is the failing condition's message (rules.md §9.3), or a package rule's reason. A package's rule's error also names the rule (`rule`); a rule of the rule language has no name. A rule rejects the same value whatever codecs the application sets.",
   at: "The place of the type whose rule rejects: `$[1]`, the currency, for `Money(1, US)`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type or rule.",
   example: Text("Money(1, US) decoded with @haus-fmt/money: rule-rejected at $[1], type @haus-fmt/money@1#Currency, rule iso: US is no ISO 4217 currency"),
   fix: "Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7).",
