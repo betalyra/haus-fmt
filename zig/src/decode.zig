@@ -22,6 +22,7 @@ const canonical = @import("canonical.zig");
 const number = @import("number.zig");
 const StreamReader = @import("stream.zig").StreamReader;
 const rules_mod = @import("rules.zig");
+const rulelang = @import("rulelang.zig");
 
 /// A decoded value: what a type accepts, as this binding keeps it. Every
 /// result encodes back to a value the type accepts (`encode`); the only
@@ -581,6 +582,10 @@ pub const DecodeOptions = struct {
     /// The application's codecs (spec §13.4): each runs, after the schema,
     /// wherever its type occurs.
     codecs: ?*const Codecs = null,
+    /// Whether the types' rules are checked (spec/rules.md §9): always,
+    /// except where only the shape is asked for (a rule's examples when a
+    /// schema is loaded, §4.4).
+    rules: bool = true,
 };
 
 /// Whether `val` is nested deeper than `max` levels, as values built in
@@ -643,6 +648,8 @@ fn CtxOf(comptime all_mode: bool) type {
         codecs: ?*const Codecs = null,
         /// With `all_mode`: the count and the cap (must be set).
         all: ?*AllErrors = null,
+        /// Whether the types' rules are checked (`DecodeOptions.rules`).
+        rules: bool = true,
 
         fn collecting(c: *const Self) bool {
             return all_mode and c.secret_depth == 0;
@@ -688,8 +695,22 @@ fn CtxOf(comptime all_mode: bool) type {
         /// through once its schema decoded it: its package's rule, on the
         /// value free of codecs, then its codec, if the application set one.
         fn finishDef(c: *Self, def: *const Def, d: Decoded, path: *const Path) Error!Decoded {
-            if (def.rule) |r| try c.checkRule(r, d, path);
+            if (c.rules) {
+                if (def.lang_rule) |r| try c.checkLangRule(def, r, d, path);
+                if (def.rule) |r| try c.checkRule(r, d, path);
+            }
             return c.withCodec(def.id, d, path);
+        }
+
+        /// The type's rule (spec/rules.md §9): a rejection is
+        /// `rule-rejected` at the type's place, with the type's id and the
+        /// failure's message (§9.5).
+        noinline fn checkLangRule(c: *Self, def: *const Def, r: *const rulelang.TypeRule, d: Decoded, path: *const Path) Error!void {
+            const view = if (c.codecs != null) try d.schemaView(c.arena) else d;
+            switch (try langRule(c.arena, r, view)) {
+                .ok => {},
+                .rejected => |m| return c.failRejected(.@"rule-rejected", path, def.id, "", null, "{f}", .{m}),
+            }
         }
 
         /// A package's rule (packages.md §6): a rejection is `rule-rejected`
@@ -793,7 +814,7 @@ fn CtxOf(comptime all_mode: bool) type {
                     // With codecs, or a package's rule, a step of its own
                     // (it keeps the frame of this recursive function as
                     // small as without, spec §7).
-                    if (n.args.len == 0 and (c.codecs != null or (n.ref == .def and n.ref.def.rule != null))) return c.named(n.ref, val, path);
+                    if (n.args.len == 0 and (c.codecs != null or (n.ref == .def and hasRule(n.ref.def)))) return c.named(n.ref, val, path);
                     switch (n.ref) {
                         .builtin => |b| return c.builtin(b, n.args, env, val, path),
                         .time => |k| return c.timeValue(k, val, path),
@@ -834,7 +855,7 @@ fn CtxOf(comptime all_mode: bool) type {
                         en.* = .{ .args = n.args, .parent = env };
                         env = en;
                     } else {
-                        if (d.rule != null or (c.codecs != null and c.codecs.?.get(d.id) != null)) try defs.append(c.arena, d);
+                        if (hasRule(d) or (c.codecs != null and c.codecs.?.get(d.id) != null)) try defs.append(c.arena, d);
                         env = null;
                     }
                     e = d.body;
@@ -1077,6 +1098,52 @@ fn CtxOf(comptime all_mode: bool) type {
     };
 }
 
+/// Whether values of `def` have a rule to pass: the type's own (rules.md)
+/// or its package's (packages.md §6).
+pub fn hasRule(def: *const Def) bool {
+    return def.lang_rule != null or def.rule != null;
+}
+
+/// The verdict of a type's rule (spec/rules.md §9.1) on a value its shape
+/// decoded, free of codecs: its tag clause, then the clause of its case,
+/// with the binder's names bound to the case's arguments.
+pub fn langRule(arena: Allocator, rule: *const rulelang.TypeRule, d0: Decoded) Allocator.Error!rulelang.Verdict {
+    const d = d0.schemaValue();
+    const tag: []const u8, const payload: bool, const args: ?[]const Decoded = switch (d) {
+        .variant => |t| .{ t.tag, t.args.len > 0, t.args },
+        .unknown => |u| .{ u.tag, u.args.len > 0, null },
+        else => return .ok,
+    };
+    const verdict = try rulelang.eval.checkTag(rule, arena, tag, payload);
+    if (verdict != .ok) return verdict;
+    const case = rule.caseFor(tag) orelse return .ok;
+    const binders = try arena.alloc(rulelang.RVal, case.binders.len);
+    for (case.binders, binders) |slot, *b| b.* = binderValue(args.?, slot);
+    return rulelang.eval.checkCase(case, rule.file, arena, binders);
+}
+
+/// The argument a binder's name stands for (§4.2): its path through
+/// nested binders, its value as its kind reads it (§6.1).
+fn binderValue(args0: []const Decoded, slot: rulelang.eval.BinderSlot) rulelang.RVal {
+    var args = args0;
+    var x: Decoded = undefined;
+    for (slot.path, 0..) |i, k| {
+        x = args[i].schemaValue();
+        if (k + 1 < slot.path.len) args = x.variant.args;
+    }
+    return switch (slot.kind) {
+        .text => .{ .text = x.string },
+        .bytes => .{ .bytes = x.bytes },
+        // Int8 … Int64, UInt8 … UInt32: within 64 bits, by their shape.
+        .int => .{ .int = std.fmt.parseInt(i64, x.int, 10) catch unreachable },
+        .n_int, .n_uint64 => .{ .num = .{ .dec = x.int } },
+        .n_decimal => .{ .num = .{ .dec = x.decimal } },
+        .n_f32 => .{ .num = .{ .float = x.float32 } },
+        .n_f64 => .{ .num = .{ .float = x.float64 } },
+        .cond => unreachable,
+    };
+}
+
 /// The record type a record case's argument is, with the arguments its
 /// names were applied to.
 pub fn unfoldRecord(arena: Allocator, e0: *const Expr, env0: ?*const Env) Allocator.Error!struct { rec: *const RecordType, env: ?*const Env } {
@@ -1108,7 +1175,7 @@ pub fn unfoldRecord(arena: Allocator, e0: *const Expr, env0: ?*const Env) Alloca
 /// Decodes `val` with the definition `def` of its schema (spec §15).
 /// `def` must have no parameters. The result is allocated with `arena`.
 pub fn decode(arena: Allocator, def: *const Def, val: Value, options: DecodeOptions) Error!Decoded {
-    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs };
+    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .rules = options.rules };
     const base = options.base orelse &Path.root;
     try checkDepth(&c, val, options.limits, base);
     const d = try c.decode(def.body, null, val, base);
@@ -1374,7 +1441,7 @@ pub fn reachesRule(arena: Allocator, def: *const Def) Allocator.Error!bool {
     try work.append(arena, def);
     try seen.put(arena, def, {});
     while (work.pop()) |d| {
-        if (d.rule != null) return true;
+        if (hasRule(d)) return true;
         try namedDefs(arena, &seen, &work, d.body);
     }
     return false;
