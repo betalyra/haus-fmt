@@ -513,7 +513,21 @@ function edge(st: State): void {
   const name = fresh(st, "e")
   const caps = (n: number) => Array.from({ length: n }, (_, i) => `{${name}c${i}: "a"}`).join(" ")
   const type = (n: string, is: string) => `type ${n} = closed < ${n} String >\n  by "generated"\n  where ${n}(s):\n    s is ${is} otherwise "m"\n  ok ${n}("x")\n  bad ${n}("y")`
-  switch (r.int(18)) {
+  switch (r.int(19)) {
+    // A call whose parameter the body doesn't use: its argument is checked where it is written all the same.
+    case 18: {
+      const x = `${name}x`
+      const arg = r.pick([
+        // A capture that may be absent (`has` doesn't narrow): rule-invalid.
+        `${15 + r.int(5)} + ${x}`, x, `(if has(${x}) then ${x} else 0)`,
+        // Kinds, an unknown name: rule-invalid.
+        `len(s) + "a"`, `"a" * 2`, `len(${quote(r.pick(LITS))} + 1)`, `${name}y`, `len(${name}y)`,
+        // Fine.
+        `${x} ?? 0`, `len(s) + (${x} ?? 1)`, `len(s) > 2`,
+      ])
+      const fn = `fn ${name}f(${name}a) = ${r.pick(["0 mod 1 >= 18", "1 > 0", "len(\"ab\") == 2"])}`
+      return void st.lines.push(`${fn}\n\n${type(`${name}T`, `{${x}: digit*1..3 in 8..116}?`).replace(' otherwise "m"', ` otherwise "m",\n    ${name}f(${arg}) otherwise "n"`)}`)
+    }
     // A named pattern exactly 128 levels deep loads; its use is one level more.
     case 12: {
       const deep = `pattern ${name} = ${"(".repeat(128)}"x"${")".repeat(128)}`
