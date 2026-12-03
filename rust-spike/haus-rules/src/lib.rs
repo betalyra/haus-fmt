@@ -1,9 +1,10 @@
 //! A clean-room spike of the proposed haus rule language (design draft 3), for
-//! `std/time` only: string arguments, no number arguments, nested binders, tag
-//! patterns or examples run.
+//! `std/time` only: string arguments and tag clauses, no number arguments,
+//! nested binders or examples run.
 //!
 //! [`Rules::compile`] parses a rules file and runs every load check;
-//! [`Rules::check`] checks a value of a rule type.
+//! [`Rules::check`] checks a value of a rule type with a string argument, and
+//! [`Rules::check_tag`] a value without payload against the type's tag clause.
 
 pub mod ast;
 mod compile;

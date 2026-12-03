@@ -3,7 +3,8 @@
 //!   rule_runner DIR N
 //!
 //! For each k in 0…N−1 (five digits, 00000): DIR/k.rules is a rules file and
-//! DIR/k.cases has one line `TYPE HEX` per test. Output, in order: `k load ok`
+//! DIR/k.cases has one line `TYPE HEX` or `@TYPE HEX` per test (spec/rules.md,
+//! Appendix A). Output, in order: `k load ok`
 //! or `k load err CODE`; after `load ok`, per case `k i ok` or `k i no HEX`
 //! (the message as hex of its UTF-8 bytes). Exit status 0 unless the input
 //! can't be read.
@@ -30,14 +31,26 @@ fn unhex(h: &str) -> Option<Vec<u8>> {
     bs.chunks(2).map(|p| Some((digit(p[0])? * 16 + digit(p[1])?) as u8)).collect()
 }
 
-/// One case line's result: `ok`, `no HEX`, or (outside the format) `err …`.
+/// One case line's result: `ok`, `no HEX`, or `err bad-hex` / `err invalid-utf8`.
+///
+/// The line is split at its spaces: the first field is `TYPE`, the second `HEX`
+/// (empty when missing), and further fields are ignored. `TYPE` tests the value
+/// `TYPE(s)`; `@TYPE` the value without payload whose tag is `s`.
 fn case(rules: &Rules, line: &str) -> String {
-    let (ty, h) = line.split_once(' ').unwrap_or((line, ""));
+    let mut fields = line.split(' ');
+    let ty = fields.next().unwrap_or_default();
+    let h = fields.next().unwrap_or_default();
     match unhex(h).map(String::from_utf8) {
-        Some(Ok(text)) => match rules.check(ty, &text) {
-            Ok(()) => "ok".to_string(),
-            Err(r) => format!("no {}", hex(&r.message)),
-        },
+        Some(Ok(text)) => {
+            let result = match ty.strip_prefix('@') {
+                Some(ty) => rules.check_tag(ty, &text),
+                None => rules.check(ty, &text),
+            };
+            match result {
+                Ok(()) => "ok".to_string(),
+                Err(r) => format!("no {}", hex(&r.message)),
+            }
+        }
         Some(Err(_)) => "err invalid-utf8".to_string(),
         None => "err bad-hex".to_string(),
     }
@@ -52,7 +65,8 @@ fn run_one(k: &str, src: &str, cases: &str) -> String {
         }
         Ok(rules) => {
             let _ = writeln!(out, "{k} load ok");
-            for (i, line) in cases.lines().filter(|l| !l.is_empty()).enumerate() {
+            let counted = cases.lines().filter(|l| !l.bytes().all(|b| b.is_ascii_whitespace()));
+            for (i, line) in counted.enumerate() {
                 let _ = writeln!(out, "{k} {i} {}", case(&rules, line));
             }
         }

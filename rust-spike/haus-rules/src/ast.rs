@@ -143,9 +143,19 @@ pub struct Case {
     pub args: Vec<String>,
 }
 
+/// A variant type: its own cases (not those copied by a spread).
+#[derive(Clone, Debug)]
+pub struct Variant {
+    pub cases: Vec<Case>,
+    /// Open (`< … >`): other tags are unknown values, with any payload.
+    pub open: bool,
+    /// It copies cases from another type (`...Name`), which this file doesn't list.
+    pub spread: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum Shape {
-    Variant(Vec<Case>),
+    Variant(Variant),
     /// Anything else (records, applications, `Stream …`): read loosely, never a rule type.
     Other,
 }
@@ -175,8 +185,8 @@ pub struct TypeDef {
     pub shape: Shape,
     pub by: Option<String>,
     pub clauses: Vec<Clause>,
-    /// `where tag is PATTERN [otherwise "…"]`, the clause of a tag pattern.
-    pub tag_clause: Option<Cond>,
+    /// Each `where tag is PATTERN [otherwise "…"]`, as written (a type may have one, §4.3).
+    pub tag_clauses: Vec<Cond>,
     pub examples: Vec<Example>,
     pub line: Line,
     /// The deepest nesting of its clauses' patterns and expressions.
@@ -201,8 +211,17 @@ pub struct ClassDef {
     pub line: Line,
 }
 
+/// `import MODULE (Type, …)`: read, never resolved here.
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub module: String,
+    pub names: Vec<String>,
+    pub line: Line,
+}
+
 #[derive(Clone, Debug)]
 pub enum Item {
+    Import(Import),
     Fn(FnDef),
     Pattern(PatDef),
     Class(ClassDef),

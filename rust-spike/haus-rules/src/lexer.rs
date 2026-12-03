@@ -14,6 +14,8 @@ pub enum Tok {
     Low(String),
     /// `[A-Z][A-Za-z0-9_]*`: type names and tags.
     Up(String),
+    /// The module after `import` (grammar.ebnf `module`): `std/time`, `@a/b@1`, `./common`.
+    Module(String),
     Sym(&'static str),
     Eof,
 }
@@ -35,11 +37,17 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
     let cs: Vec<char> = src.chars().collect();
     let (mut i, mut line, mut out) = (0, 1, Vec::new());
     let mut spaced = true;
+    // The token after the word `import` may be a module, which has characters of its own.
+    let mut module_next = false;
     while i < cs.len() {
         let c = cs[i];
         let err = |m: &str| Error::new(Code::Syntax, line, m);
         let before = out.len();
-        if c == '\n' {
+        if let Some(m) = module_next.then(|| module(&cs, i)).flatten() {
+            let (text, next) = m.map_err(|m| err(&m))?;
+            out.push(Token { tok: Tok::Module(text), line, spaced });
+            i = next;
+        } else if c == '\n' {
             line += 1;
             i += 1;
         } else if c == ' ' || c == '\t' || (c == '\r' && cs.get(i + 1) == Some(&'\n')) {
@@ -83,9 +91,58 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             i += sym.chars().count();
         }
         spaced = out.len() == before;
+        if !spaced {
+            module_next = matches!(&out[before].tok, Tok::Low(w) if w == "import");
+        }
     }
     out.push(Token { tok: Tok::Eof, line, spaced });
     Ok(out)
+}
+
+/// A module (grammar.ebnf `module`) starting at `i`: its text and the index after it,
+/// or None where no module starts (the parser reports what stands there instead).
+///
+/// `std/` and a name; `@` and everything up to a blank or `(` (a package, checked
+/// when it is resolved, never here); a path, whose names are checked here. A module
+/// that starts with `.` but not with `./` or `../` is a schema binding's
+/// `unknown-module`, also not checked here.
+fn module(cs: &[char], i: usize) -> Option<Result<(String, usize), String>> {
+    let text = |end: usize| cs[i..end].iter().collect::<String>();
+    let run = |from: usize, ok: fn(char) -> bool| (from..cs.len()).find(|&k| !ok(cs[k])).unwrap_or(cs.len());
+    if cs[i..].starts_with(&['s', 't', 'd', '/']) {
+        let end = run(i + 4, |c| c.is_ascii_alphanumeric() || c == '_');
+        let name_ok = cs.get(i + 4).is_some_and(|c| c.is_ascii_lowercase() || *c == '_');
+        return Some(if name_ok { Ok((text(end), end)) } else { Err("expected a module name after std/".into()) });
+    }
+    match cs[i] {
+        '@' => {
+            let end = run(i + 1, |c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '('));
+            Some(Ok((text(end), end)))
+        }
+        '.' => {
+            let end = run(i, |c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'));
+            let path = text(end);
+            Some(if valid_path(&path) { Ok((path, end)) } else { Err(format!("{path} is not a path")) })
+        }
+        _ => None,
+    }
+}
+
+/// grammar.ebnf `path` for a module that starts with `./` or `../`; any other
+/// text that starts with `.`, but `.` alone, passes (unknown-module, not syntax).
+fn valid_path(path: &str) -> bool {
+    let names = if let Some(rest) = path.strip_prefix("./") {
+        rest
+    } else if path.starts_with("../") {
+        path.trim_start_matches("../")
+    } else {
+        return path != ".";
+    };
+    let name = |n: &str| {
+        n.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    };
+    names.split('/').all(name)
 }
 
 /// The end of a number literal starting at `i`: digits with `_`, `0x`/`0b`

@@ -242,6 +242,21 @@ impl Automaton {
         self.classes.len() - 1
     }
 
+    /// Whether every text it accepts is a tag, `[A-Z][A-Za-z0-9_]*` (§4.3): it
+    /// doesn't accept the empty text, a first position reads only `A`–`Z`, and
+    /// every position only `[A-Za-z0-9_]`. Every position lies on an accepted
+    /// text (its set is never empty), so this is exact.
+    pub fn accepts_only_tags(&self) -> bool {
+        const UPPER: &[(u32, u32)] = &[(65, 90)];
+        const WORD: &[(u32, u32)] = &[(48, 57), (65, 90), (95, 95), (97, 122)];
+        let within = |p: u32, allowed: &[(u32, u32)]| {
+            self.classes[p as usize].ranges.iter().all(|&(lo, hi)| allowed.iter().any(|&(a, b)| a <= lo && hi <= b))
+        };
+        self.fin[0].is_none()
+            && self.out[0].iter().all(|&(p, _)| within(p, UPPER))
+            && (1..self.classes.len() as u32).all(|p| within(p, WORD))
+    }
+
     /// Searches the pairs of states one text reaches on two different paths
     /// (breadth first); a text that has two readings, if there is one.
     fn ambiguity(&self, doubles: &[(u32, u32)], fin_double: &[bool]) -> Option<String> {

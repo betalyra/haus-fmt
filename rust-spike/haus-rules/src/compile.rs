@@ -165,10 +165,17 @@ struct Clause {
     table: Vec<CapLoc>,
 }
 
+/// A tag clause: its pattern, checked as an `is` without length first (§4.3).
 #[derive(Debug)]
+struct TagClause {
+    matcher: Matcher,
+    otherwise: Option<String>,
+}
+
+/// A type of the file; one without a rule has neither clauses nor a tag clause.
+#[derive(Debug, Default)]
 struct RuleType {
-    /// The tags of its cases (none when the type isn't a variant).
-    cases: Vec<String>,
+    tag: Option<TagClause>,
     /// The compiled clause of each case that has one.
     clauses: HashMap<String, Clause>,
 }
@@ -200,6 +207,8 @@ impl Rules {
         definition_names_as_names(&items)?;
         for item in items {
             match item {
+                // Imports are resolved by a schema binding, never by a rules file alone.
+                Item::Import(_) => {}
                 Item::Fn(f) => c.def_fn(f)?,
                 Item::Pattern(p) => c.def_pattern(p)?,
                 Item::Class(k) => c.def_class(k)?,
@@ -216,41 +225,54 @@ impl Rules {
         self.types.contains_key(name)
     }
 
-    /// Checks `Type("text")`, the value of a type with one `String` argument.
+    /// Checks `Type("text")`, the value of the case whose tag is the type's name,
+    /// with one `String` argument (Appendix A): the type's tag clause, which
+    /// rejects it as it has a payload, then that case's clause. The value's shape
+    /// is not checked: a type without a rule, or without a clause for the case,
+    /// accepts it.
     pub fn check(&self, type_name: &str, text: &str) -> Result<(), Rejected> {
-        let reject = |m: &Option<String>, fixed: &str| Rejected {
-            type_name: type_name.to_string(),
-            message: m.clone().unwrap_or_else(|| fixed.to_string()),
-        };
-        // The value is TYPE(text): the case whose tag is the type's name, with that case's clause.
-        let not_a_type = || reject(&None, "not a type of these rules");
-        let ty = self.types.get(type_name).ok_or_else(not_a_type)?;
-        if !ty.cases.iter().any(|tag| tag == type_name) {
-            return Err(not_a_type());
+        let ty = self.rule_type(type_name)?;
+        let reject = |message: String| Rejected { type_name: type_name.to_string(), message };
+        if let Some(tag) = &ty.tag {
+            return Err(reject(message(&tag.otherwise, NO_MATCH)));
         }
-        let Some(clause) = ty.clauses.get(type_name) else { return Ok(()) };
-        let args = [text];
-        let mut runs: Vec<(&str, Vec<usize>)> = Vec::new();
+        match ty.clauses.get(type_name) {
+            Some(clause) => self.check_clause(clause, &[text]).map_err(reject),
+            None => Ok(()),
+        }
+    }
+
+    /// Checks the value without payload whose tag is `tag` (Appendix A, `@TYPE`):
+    /// the type's tag clause only, as an `is` without length first (§4.3, §9.1).
+    /// A type without a tag clause accepts it.
+    pub fn check_tag(&self, type_name: &str, tag: &str) -> Result<(), Rejected> {
+        let ty = self.rule_type(type_name)?;
+        let reject = |message: String| Rejected { type_name: type_name.to_string(), message };
+        match &ty.tag {
+            Some(clause) => {
+                self.check_is(&clause.matcher, tag, &clause.otherwise, &[], &mut Vec::new()).map_err(reject)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn rule_type(&self, type_name: &str) -> Result<&RuleType, Rejected> {
+        self.types.get(type_name).ok_or_else(|| Rejected {
+            type_name: type_name.to_string(),
+            message: "not a type of these rules".to_string(),
+        })
+    }
+
+    /// A case clause's conditions in source order (§9.1); the message of the first that fails.
+    fn check_clause(&self, clause: &Clause, args: &[&str]) -> Result<(), String> {
+        let mut runs = Vec::new();
         for (test, msg) in &clause.conds {
             match test {
-                Test::Is(arg, m) => {
-                    let s = args[*arg];
-                    if let Some(b) = m.bound.filter(|&b| too_long(s, b)) {
-                        return Err(reject(&None, &format!("longer than {b} characters")));
-                    }
-                    let offsets = m.auto.run(s).ok_or_else(|| reject(msg, NO_MATCH))?;
-                    runs.push((s, offsets));
-                    self.post_order(m, &args, &runs).map_err(|failed| match failed {
-                        // Without a message of its own, the `is` condition's, else the fixed text.
-                        Failed::Range => reject(msg, OUT_OF_RANGE),
-                        Failed::Cond(Some(own)) => reject(&Some(own.clone()), NOT_HOLDING),
-                        Failed::Cond(None) => reject(msg, NOT_HOLDING),
-                    })?;
-                }
+                Test::Is(arg, m) => self.check_is(m, args[*arg], msg, args, &mut runs)?,
                 Test::Expr(e) => {
-                    let env = Env { fns: &self.fns, args: &args, runs: &runs, table: &clause.table, params: &[] };
+                    let env = Env { fns: &self.fns, args, runs: &runs, table: &clause.table, params: &[] };
                     if eval(e, &env) != Val::Bool(true) {
-                        return Err(reject(msg, NOT_HOLDING));
+                        return Err(message(msg, NOT_HOLDING));
                     }
                 }
             }
@@ -258,13 +280,31 @@ impl Rules {
         Ok(())
     }
 
+    /// `s is p` (§9.2): length first, the match, then post-order; `msg` is the
+    /// condition's `otherwise` (a tag clause's, for a tag). The run is added to `runs`.
+    fn check_is<'a>(
+        &self,
+        m: &Matcher,
+        s: &'a str,
+        msg: &Option<String>,
+        args: &[&str],
+        runs: &mut Vec<(&'a str, Vec<usize>)>,
+    ) -> Result<(), String> {
+        if let Some(b) = m.bound.filter(|&b| too_long(s, b)) {
+            return Err(format!("longer than {b} characters"));
+        }
+        let offsets = m.auto.run(s).ok_or_else(|| message(msg, NO_MATCH))?;
+        runs.push((s, offsets));
+        self.post_order(m, args, runs).map_err(|failed| match failed {
+            // Without a message of its own, the `is` condition's, else the fixed text.
+            Failed::Range => message(msg, OUT_OF_RANGE),
+            Failed::Cond(Some(own)) => own.clone(),
+            Failed::Cond(None) => message(msg, NOT_HOLDING),
+        })
+    }
+
     /// The ranges and named patterns' conditions of the last run, innermost first.
-    fn post_order<'a>(
-        &'a self,
-        m: &'a Matcher,
-        args: &'a [&'a str],
-        runs: &'a [(&'a str, Vec<usize>)],
-    ) -> Result<(), Failed<'a>> {
+    fn post_order<'a>(&'a self, m: &'a Matcher, args: &[&str], runs: &[(&str, Vec<usize>)]) -> Result<(), Failed<'a>> {
         let (text, offsets) = runs.last().unwrap();
         let took_part = |slot: usize| offsets[2 * slot] != crate::pattern::NONE;
         for check in &m.checks {
@@ -293,6 +333,11 @@ impl Rules {
 const NO_MATCH: &str = "does not match";
 const OUT_OF_RANGE: &str = "a capture is out of its range";
 const NOT_HOLDING: &str = "a condition does not hold";
+
+/// A failure's message: the condition's `otherwise`, else the fixed text.
+fn message(otherwise: &Option<String>, fixed: &str) -> String {
+    otherwise.clone().unwrap_or_else(|| fixed.to_string())
+}
 
 /// What failed after a match: a capture's range, or a named pattern's condition (with its message).
 enum Failed<'a> {
@@ -327,6 +372,19 @@ struct Scope<'a> {
     args: &'a [(String, usize)],
     caps: &'a [CapVar],
     params: &'a [String],
+}
+
+/// A condition of a case clause after scope and kinds.
+enum Resolved<'t> {
+    /// `s is p`: the bound argument and the pattern.
+    Is(usize, &'t Pat),
+    Expr(RExpr),
+}
+
+/// A case clause after scope and kinds: its captures in order, and its conditions.
+struct Scoped<'t> {
+    caps: Vec<CapVar>,
+    tests: Vec<Resolved<'t>>,
 }
 
 /// State while expanding one pattern into an automaton.
@@ -431,49 +489,103 @@ impl Compiler {
         if self.types.contains_key(&t.name) {
             return invalid(t.line, format!("the type {} is defined twice", t.name));
         }
-        let Some(_) = t.by else {
+        if t.by.is_none() {
             // No rule: shape only, every value of it passes.
-            let cases = match &t.shape {
-                Shape::Variant(cases) => cases.iter().map(|c| c.tag.clone()).collect(),
-                Shape::Other => Vec::new(),
-            };
-            self.types.insert(t.name, RuleType { cases, clauses: HashMap::new() });
+            self.types.insert(t.name, RuleType::default());
             return Ok(());
-        };
-        let Shape::Variant(cases) = &t.shape else {
+        }
+        // The steps of §8.2, each over the whole definition before the next.
+        // 1. Place.
+        let Shape::Variant(variant) = &t.shape else {
             return invalid(t.line, "a rule is written only on a variant type");
         };
         if !t.params.is_empty() {
             return invalid(t.line, "a rule on a type with parameters");
         }
-        if t.tag_clause.is_some() {
-            return invalid(t.line, "tag patterns are not supported by this spike");
-        }
-        if t.clauses.is_empty() {
+        if t.clauses.is_empty() && t.tag_clauses.is_empty() {
             return invalid(t.line, "`by` with no clause");
         }
-        check_examples(&t, cases)?;
-        let conds = t.clauses.iter().flat_map(|c| &c.conds).chain(&t.tag_clause);
-        let nest = self.nest(t.depth, &t.refs, conds.flat_map(roots));
-        let mut clauses = HashMap::new();
+        for ok in [true, false] {
+            if !t.examples.iter().any(|e| e.ok == ok) {
+                return invalid(t.line, format!("{} has no `{}` example", t.name, if ok { "ok" } else { "bad" }));
+            }
+        }
+        if let Some(second) = t.tag_clauses.get(1) {
+            return invalid(second.line, "a second tag clause");
+        }
+        let mut bound = Vec::new();
         for (k, c) in t.clauses.iter().enumerate() {
-            let Some(case) = cases.iter().find(|case| case.tag == c.binder.tag) else {
+            let Some(case) = variant.cases.iter().find(|case| case.tag == c.binder.tag) else {
                 return invalid(c.line, format!("{} has no case {}", t.name, c.binder.tag));
             };
             if t.clauses[..k].iter().any(|o| o.binder.tag == c.binder.tag) {
                 return invalid(c.line, format!("a second clause for {}", c.binder.tag));
             }
-            let args = bind(&c.binder, &case.args, c.line)?;
-            let compiled = self.clause(&args, &c.conds, nest, c.line)?;
-            clauses.insert(c.binder.tag.clone(), compiled);
+            bound.push(bind(&c.binder, &case.args, c.line)?);
         }
-        let cases = cases.iter().map(|c| c.tag.clone()).collect();
-        self.types.insert(t.name, RuleType { cases, clauses });
+        let tag = t.tag_clauses.first().map(|c| (tag_pattern(c), c));
+        // 2. Scope and kinds.
+        let scoped: Vec<Scoped> = t
+            .clauses
+            .iter()
+            .zip(&bound)
+            .map(|(c, args)| self.scope_clause(args, &c.conds))
+            .collect::<Result<_, _>>()?;
+        if let Some((pat, c)) = tag {
+            // Its captures are checked after the match, and seen by no condition.
+            self.scope_pattern(pat, false, &[], &mut Vec::new(), c.line)?;
+        }
+        // 3. Size.
+        let conds = t.clauses.iter().flat_map(|c| &c.conds).chain(&t.tag_clauses);
+        nesting(self.nest(t.depth, &t.refs, conds.flat_map(roots)), t.line)?;
+        for (s, c) in scoped.iter().zip(&t.clauses) {
+            self.size_clause(s, c.line)?;
+        }
+        if let Some((pat, c)) = tag {
+            // A tag clause's nodes are those of the named patterns its pattern uses (§7.4).
+            let stats = self.stats(pat);
+            self.check_limits(pat, &stats, false, c.line)?;
+            if stats.cond_nodes > MAX_NODES {
+                return too_large(c.line, format!("the tag clause's conditions have more than {MAX_NODES} nodes"));
+            }
+        }
+        if t.examples.iter().filter(|e| e.ok).count().max(t.examples.iter().filter(|e| !e.ok).count()) > MAX_EXAMPLES {
+            return too_large(t.line, format!("more than {MAX_EXAMPLES} examples of one kind"));
+        }
+        // 4. Intervals.
+        for (s, c) in scoped.iter().zip(&t.clauses) {
+            for test in &s.tests {
+                if let Resolved::Expr(e) = test {
+                    self.interval(e, &s.caps, &[], c.line)?;
+                }
+            }
+        }
+        // 5. Patterns.
+        let mut clauses = HashMap::new();
+        for (s, c) in scoped.into_iter().zip(&t.clauses) {
+            clauses.insert(c.binder.tag.clone(), self.compile_clause(s, &c.conds)?);
+        }
+        let tag = tag.map(|(pat, c)| self.tag_clause(pat, c)).transpose()?;
+        // 6. Examples.
+        if let Some(ex) = t.examples.iter().find(|ex| !fits(variant, &ex.value)) {
+            return invalid(ex.line, format!("the example is not a value of {}", t.name));
+        }
+        self.types.insert(t.name, RuleType { tag, clauses });
         Ok(())
     }
 
-    fn clause(&mut self, args: &[(String, usize)], conds: &[Cond], depth: u64, line: Line) -> Result<Clause, Error> {
-        // Scope and kinds, in source order: an `is` brings its captures into scope.
+    /// A tag clause's automaton: unambiguous, and accepting only tags (§4.3).
+    fn tag_clause(&self, pat: &Pat, c: &Cond) -> Result<TagClause, Error> {
+        let (auto, checks) = self.automaton(pat, 0, &mut Vec::new(), c.line)?;
+        if !auto.accepts_only_tags() {
+            return invalid(c.line, "the tag pattern accepts a text that is not a tag");
+        }
+        // No length first: the tag is checked as `s is pattern` is, without it.
+        Ok(TagClause { matcher: Matcher { auto, checks, bound: None }, otherwise: c.otherwise.clone() })
+    }
+
+    /// Step 2 for a case clause, in source order: an `is` brings its captures into scope.
+    fn scope_clause<'t>(&mut self, args: &[(String, usize)], conds: &'t [Cond]) -> Result<Scoped<'t>, Error> {
         let mut caps: Vec<CapVar> = Vec::new();
         let mut tests = Vec::new();
         for c in conds {
@@ -487,56 +599,55 @@ impl Compiler {
                     let mut own = Vec::new();
                     self.scope_pattern(pat, false, &taken, &mut own, c.line)?;
                     mark_absent(pat, &mut own);
-                    tests.push(Ok((arg, pat)));
+                    tests.push(Resolved::Is(arg, pat));
                     caps.extend(own);
                 }
                 Test_::Expr(e) => {
                     let e = self.rule_expr(e, &Scope { args, caps: &caps, params: &[] }, c.line)?;
-                    tests.push(Err(e));
+                    tests.push(Resolved::Expr(e));
                 }
             }
         }
-        // Size.
-        nesting(depth, line)?;
+        Ok(Scoped { caps, tests })
+    }
+
+    /// Step 3 for a case clause: each pattern's limits, and the nodes of its conditions.
+    fn size_clause(&self, s: &Scoped, line: Line) -> Result<(), Error> {
         let mut nodes = 0u64;
-        for t in &tests {
-            nodes = nodes.saturating_add(match t {
-                Ok((_, pat)) => {
+        for test in &s.tests {
+            nodes = nodes.saturating_add(match test {
+                Resolved::Is(_, pat) => {
                     let stats = self.stats(pat);
                     self.check_limits(pat, &stats, false, line)?;
                     stats.cond_nodes
                 }
-                Err(e) => self.affine(e, 0).c,
+                Resolved::Expr(e) => self.affine(e, 0).c,
             });
         }
         if nodes > MAX_NODES {
             return too_large(line, format!("the clause's conditions have more than {MAX_NODES} nodes"));
         }
-        // Intervals.
-        for t in &tests {
-            if let Err(e) = t {
-                self.interval(e, &caps, &[], line)?;
-            }
-        }
-        // Patterns.
+        Ok(())
+    }
+
+    /// Step 5 for a case clause: each `is`'s automaton, and the clause as checked.
+    fn compile_clause(&self, s: Scoped, conds: &[Cond]) -> Result<Clause, Error> {
         let mut table = Vec::new();
         let mut out = Vec::new();
         let mut m = 0;
-        for (t, c) in tests.into_iter().zip(conds) {
-            out.push((
-                match t {
-                    Ok((arg, pat)) => {
-                        let (auto, checks) = self.automaton(pat, m, &mut table, c.line)?;
-                        m += 1;
-                        Test::Is(arg, Matcher { auto, checks, bound: self.stats(pat).bound })
-                    }
-                    Err(e) => Test::Expr(e),
-                },
-                c.otherwise.clone(),
-            ));
+        for (test, c) in s.tests.into_iter().zip(conds) {
+            let test = match test {
+                Resolved::Is(arg, pat) => {
+                    let (auto, checks) = self.automaton(pat, m, &mut table, c.line)?;
+                    m += 1;
+                    Test::Is(arg, Matcher { auto, checks, bound: self.stats(pat).bound })
+                }
+                Resolved::Expr(e) => Test::Expr(e),
+            };
+            out.push((test, c.otherwise.clone()));
         }
         let out = clause_bound(out, conds);
-        for (loc, var) in table.iter_mut().zip(&caps) {
+        for (loc, var) in table.iter_mut().zip(&s.caps) {
             loc.int = var.int;
         }
         Ok(Clause { conds: out, table })
@@ -1203,6 +1314,14 @@ fn test_of(c: &Cond) -> Test_<'_> {
     }
 }
 
+/// The pattern of a tag clause, which the parser reads as `tag is PATTERN`.
+fn tag_pattern(c: &Cond) -> &Pat {
+    match test_of(c) {
+        Test_::Is(_, p) => p,
+        Test_::Expr(_) => unreachable!("a tag clause is parsed as an `is`"),
+    }
+}
+
 /// A condition's expressions, each with the level it stands at: the condition
 /// itself at 0, or the range ends of its pattern's captures.
 fn roots(c: &Cond) -> Vec<(&Expr, u32)> {
@@ -1365,31 +1484,19 @@ fn bind(b: &Binder, types: &[String], line: Line) -> Result<Vec<(String, usize)>
     Ok(out)
 }
 
-/// Examples: at least one of each kind, at most 64, values of the type's shape; never run here.
-fn check_examples(t: &TypeDef, cases: &[Case]) -> Result<(), Error> {
-    for ok in [true, false] {
-        match t.examples.iter().filter(|e| e.ok == ok).count() {
-            0 => return invalid(t.line, format!("{} has no `{}` example", t.name, if ok { "ok" } else { "bad" })),
-            n if n > MAX_EXAMPLES => {
-                return too_large(t.line, format!("more than {MAX_EXAMPLES} examples of one kind"));
-            }
-            _ => {}
+/// Whether an example is a value of the variant's shape (§4.4; never run here):
+/// a case's tag with as many arguments, a `String` where the case has one; or,
+/// in an open variant, any other tag with any payload (an unknown value). A
+/// tag a spread may copy is not known here, and passes.
+fn fits(v: &Variant, value: &Value) -> bool {
+    let Value::Tag(tag, args) = value else { return false };
+    match v.cases.iter().find(|c| c.tag == *tag) {
+        Some(c) => {
+            c.args.len() == args.len()
+                && c.args.iter().zip(args).all(|(ty, a)| ty != "String" || matches!(a, Value::Str(_)))
         }
+        None => v.open || v.spread,
     }
-    for ex in &t.examples {
-        let fits = match &ex.value {
-            Value::Tag(tag, args) => cases.iter().any(|c| {
-                c.tag == *tag
-                    && c.args.len() == args.len()
-                    && c.args.iter().zip(args).all(|(ty, a)| ty != "String" || matches!(a, Value::Str(_)))
-            }),
-            _ => false,
-        };
-        if !fits {
-            return invalid(ex.line, format!("the example is not a value of {}", t.name));
-        }
-    }
-    Ok(())
 }
 
 fn builtin_class(name: &str) -> Option<Class> {
@@ -1414,7 +1521,7 @@ fn definition_names_as_names(items: &[Item]) -> Result<(), Error> {
             Item::Fn(f) => Some(f.name.as_str()),
             Item::Pattern(p) => Some(p.name.as_str()),
             Item::Class(k) => Some(k.name.as_str()),
-            Item::Type(_) => None,
+            Item::Type(_) | Item::Import(_) => None,
         })
         .collect();
     let clash = |names: Vec<&str>, line: Line| match names.into_iter().find(|n| defs.contains(n)) {
@@ -1438,10 +1545,9 @@ fn definition_names_as_names(items: &[Item]) -> Result<(), Error> {
                     clash(binder_names(&c.binder), c.line)?;
                     cond_captures(&c.conds).into_iter().try_for_each(|(n, l)| clash(n, l))?;
                 }
-                if let Some(c) = &t.tag_clause {
-                    cond_captures(std::slice::from_ref(c)).into_iter().try_for_each(|(n, l)| clash(n, l))?;
-                }
+                cond_captures(&t.tag_clauses).into_iter().try_for_each(|(n, l)| clash(n, l))?;
             }
+            Item::Import(_) => {}
         }
     }
     Ok(())

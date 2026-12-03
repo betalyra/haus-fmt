@@ -9,7 +9,7 @@ fn runner(dir: &str, n: &str) -> std::process::Output {
 #[test]
 fn hand_made_cases() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/batch");
-    let out = runner(dir, "6");
+    let out = runner(dir, "8");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let expected = std::fs::read_to_string(format!("{dir}/expected.txt")).unwrap();
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
@@ -18,7 +18,7 @@ fn hand_made_cases() {
 #[test]
 fn unreadable_input_fails_after_what_it_could_read() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/batch");
-    let out = runner(dir, "7");
+    let out = runner(dir, "9");
     assert!(!out.status.success());
     let expected = std::fs::read_to_string(format!("{dir}/expected.txt")).unwrap();
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
@@ -28,7 +28,7 @@ fn unreadable_input_fails_after_what_it_could_read() {
 fn a_panic_skips_only_its_file() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/batch");
     let out = Command::new(env!("CARGO_BIN_EXE_rule_runner"))
-        .args([dir, "6"])
+        .args([dir, "8"])
         .env("RULE_RUNNER_PANIC_ON", "00002")
         .output()
         .expect("run rule_runner");

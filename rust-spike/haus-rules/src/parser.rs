@@ -4,8 +4,9 @@ use crate::ast::*;
 use crate::lexer::{Tok, Token, lex};
 use crate::{Code, Error};
 
-/// The words of the language and the built-in character sets: never a name (draft, "Patterns").
-pub const RESERVED: [&str; 27] = [
+/// The words of the language, `import` and the built-in character sets: never a name (§3.1).
+pub const RESERVED: [&str; 28] = [
+    "import",
     "type",
     "fn",
     "pattern",
@@ -35,8 +36,9 @@ pub const RESERVED: [&str; 27] = [
     "alnum",
 ];
 
-/// Words that end a condition list: the start of the next clause, example or definition.
-const STOPS: [&str; 7] = ["where", "ok", "bad", "type", "fn", "pattern", "chars"];
+/// Words that end a condition list: the start of the next clause, example or definition
+/// (an attribute's `@`, too, below).
+const STOPS: [&str; 8] = ["where", "ok", "bad", "type", "fn", "pattern", "chars", "import"];
 
 /// Nesting of patterns and expressions: groups, captures, parentheses, call
 /// arguments, `not`, unary `-` and `if` each count one level. Over 128 is an
@@ -134,7 +136,7 @@ impl Parser {
     }
 
     fn at_stop(&self) -> bool {
-        self.peek() == &Tok::Eof || STOPS.iter().any(|w| self.is_word(w))
+        self.peek() == &Tok::Eof || self.is_sym("@") || STOPS.iter().any(|w| self.is_word(w))
     }
 
     /// A name a definition, parameter, capture or binder may use.
@@ -210,7 +212,17 @@ impl Parser {
         let line = self.line();
         self.max_depth = 0;
         self.refs.clear();
-        if self.eat_word("fn") {
+        if self.eat_word("import") {
+            let Tok::Module(module) = self.peek().clone() else { return self.fail("a module") };
+            self.bump();
+            self.sym("(")?;
+            let mut names = vec![self.up()?];
+            while self.eat_sym(",") && !self.is_sym(")") {
+                names.push(self.up()?);
+            }
+            self.sym(")")?;
+            Ok(Item::Import(Import { module, names, line }))
+        } else if self.eat_word("fn") {
             let name = self.name()?;
             self.sym("(")?;
             let params = self.list(")", Self::name)?;
@@ -238,10 +250,14 @@ impl Parser {
                 items.push(self.class_item()?);
             }
             Ok(Item::Class(ClassDef { name, items, line }))
-        } else if self.eat_word("type") {
-            self.typedef(line).map(Item::Type)
         } else {
-            self.fail("`fn`, `pattern`, `chars` or `type`")
+            self.attributes()?;
+            let line = self.line();
+            if self.eat_word("type") {
+                self.typedef(line).map(Item::Type)
+            } else {
+                self.fail("`import`, `fn`, `pattern`, `chars` or `type`")
+            }
         }
     }
 
@@ -251,10 +267,12 @@ impl Parser {
                 let (lo, hi) = self.char_range()?;
                 Ok(hi.map_or(ClassItem::Char(lo.clone()), |hi| ClassItem::Range(lo, hi)))
             }
-            Tok::Low(w) => {
+            // A `pname`: a built-in character set, or a name.
+            Tok::Low(w) if class(&w).is_some() => {
                 self.bump();
                 Ok(ClassItem::Class(w))
             }
+            Tok::Low(_) => self.name().map(ClassItem::Class),
             _ => self.fail("a character, a range or a character set"),
         }
     }
@@ -297,7 +315,7 @@ impl Parser {
             shape,
             by: None,
             clauses: Vec::new(),
-            tag_clause: None,
+            tag_clauses: Vec::new(),
             examples: Vec::new(),
             line,
             depth: 0,
@@ -313,7 +331,7 @@ impl Parser {
         t.by = Some(self.string()?);
         while self.is_word("where") {
             if self.peek2() == &Tok::Low("tag".into()) {
-                t.tag_clause = Some(self.tag_clause()?);
+                t.tag_clauses.push(self.tag_clause()?);
             } else {
                 t.clauses.push(self.clause()?);
             }
@@ -370,7 +388,7 @@ impl Parser {
                 self.bump();
                 match self.peek() {
                     Tok::Sym("{") => self.record_type(),
-                    Tok::Sym("<") => self.variant_type(),
+                    Tok::Sym("<") => self.variant_type(false),
                     _ => self.fail("`{` or `<` after `closed`"),
                 }
             }
@@ -385,7 +403,7 @@ impl Parser {
                 Ok(Shape::Other)
             }
             Tok::Sym("{") => self.record_type(),
-            Tok::Sym("<") => self.variant_type(),
+            Tok::Sym("<") => self.variant_type(true),
             _ => self.fail("a type"),
         }
     }
@@ -414,16 +432,18 @@ impl Parser {
         Ok(Shape::Other)
     }
 
-    fn variant_type(&mut self) -> Result<Shape, Error> {
+    fn variant_type(&mut self, open: bool) -> Result<Shape, Error> {
         self.sym("<")?;
-        let mut cases = Vec::new();
+        let mut v = Variant { cases: Vec::new(), open, spread: false };
         if self.eat_sym(">") {
-            return Ok(Shape::Variant(cases));
+            return Ok(Shape::Variant(v));
         }
         self.eat_sym("|");
         loop {
             self.attributes()?;
-            if !self.spread()? {
+            if self.spread()? {
+                v.spread = true;
+            } else {
                 let tag = self.up()?;
                 let mut args = Vec::new();
                 while self.starts_atom_at(self.i) {
@@ -432,14 +452,14 @@ impl Parser {
                     self.atom()?;
                     args.push(if named { text } else { "?".to_string() }); // a compound type: only skipped
                 }
-                cases.push(Case { tag, args });
+                v.cases.push(Case { tag, args });
             }
             if !self.eat_sym("|") {
                 break;
             }
         }
         self.sym(">")?;
-        Ok(Shape::Variant(cases))
+        Ok(Shape::Variant(v))
     }
 
     /// `...Name`, one token.

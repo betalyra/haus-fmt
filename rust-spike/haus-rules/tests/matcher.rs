@@ -292,7 +292,11 @@ fn a_type_without_a_case_of_its_name() {
         "type T0 = closed < A String | B String > by \"g\" where A(s): s is \"a\" ok A(\"a\") bad A(\"b\")\n\
          type R = { a: String }\ntype P = closed < P String >",
     );
-    assert_eq!(r.check("T0", "a").unwrap_err().message, "not a type of these rules");
-    assert_eq!(r.check("R", "a").unwrap_err().message, "not a type of these rules");
+    // Appendix A: only a name that isn't a type of the file is "not a type"; the
+    // rule is checked, not the value's shape, so a type without a clause for
+    // the case, or without a rule, accepts the value.
+    assert!(r.check("T0", "a").is_ok());
+    assert!(r.check("R", "a").is_ok());
     assert!(r.check("P", "anything").is_ok()); // no rule: shape only
+    assert_eq!(r.check("Q", "a").unwrap_err().message, "not a type of these rules");
 }
