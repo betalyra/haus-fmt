@@ -1,6 +1,7 @@
 import Haus.RuleLang.Proofs.Glushkov
 import Haus.RuleLang.Proofs.Auto
 import Haus.RuleLang.Proofs.Match
+import Haus.RuleLang.Proofs.Captures
 
 /-!
 # The rule language: proofs about the model (phase 2)
@@ -13,4 +14,5 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | Glushkov's sets read what the pattern reads | `Haus.RuleLang.Proofs.Glushkov` |
 | The stored automaton is Glushkov's; numbering changes no text | `Haus.RuleLang.Proofs.Auto` |
 | Matching is sound and complete for acceptance | `Haus.RuleLang.Proofs.Match` |
+| Captures are well-defined | `Haus.RuleLang.Proofs.Captures` |
 -/
