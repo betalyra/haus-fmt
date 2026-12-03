@@ -365,10 +365,20 @@ fn parse_file(text: &str, imported_spreads: bool, for_rules: bool) -> Result<Fil
     let at = |(pos, code, reason): Fail| error(text, pos, code, reason);
     let file = File { rules: state.rules.into_inner(), ..file };
     definition_names(&file).map_err(at)?;
-    let mut warnings = check(&file, for_rules).map_err(at)?;
+    // The batch format reports no error of core §14 (rules.md Appendix A):
+    // spreads that can't be copied stay in place.
+    if for_rules {
+        // An import of no type is no import (grammar.ebnf).
+        if let Some(imp) = file.imports.iter().find(|imp| imp.names.is_empty()) {
+            return Err(error(text, imp.pos, Code::SchemaSyntax, "an import names at least one type"));
+        }
+        let file = expand(file.clone(), true, true).unwrap_or(file);
+        return Ok(File { warnings: vec![], ..file });
+    }
+    let mut warnings = check(&file).map_err(at)?;
     // Before spreads are copied in, so each use is reported once, where it is written.
     warnings.extend(deprecated_uses(&file));
-    let file = expand(file, imported_spreads || for_rules, for_rules).map_err(at)?;
+    let file = expand(file, imported_spreads, false).map_err(at)?;
     guarded(&file).map_err(at)?;
     warnings.sort_by_key(|(pos, _, _)| *pos);
     let types = file
@@ -1027,13 +1037,13 @@ fn doc_comment(text: &str, pos: usize) -> String {
 /// or named like a prelude type, duplicate fields and tags, `closed < >`,
 /// row parameters (`...r`), and attributes with arguments they don't take,
 /// twice on one thing, or on a spread. Returns the warnings: unknown attributes.
-fn check(file: &File, for_rules: bool) -> Result<Vec<Fail>, Fail> {
+fn check(file: &File) -> Result<Vec<Fail>, Fail> {
     fn first_duplicate<'a>(mut names: impl Iterator<Item = (&'a str, usize)>) -> Option<(&'a str, usize)> {
         let mut seen = HashSet::new();
         names.find(|(n, _)| !seen.insert(*n))
     }
     let types = file.types.iter().map(|d| (d.name.as_str(), d.pos));
-    if let Some((name, pos)) = first_duplicate(types).filter(|_| !for_rules) {
+    if let Some((name, pos)) = first_duplicate(types) {
         return Err((pos, Code::DuplicateType, format!("{name} is defined twice")));
     }
     if let Some(d) = file.types.iter().find(|d| PRELUDE.iter().any(|(n, _)| *n == d.name)) {
@@ -1068,8 +1078,7 @@ fn check(file: &File, for_rules: bool) -> Result<Vec<Fail>, Fail> {
             }
         }
     }
-    fn ty(t: &Ty, for_rules: bool) -> Result<(), Fail> {
-        let ty = |t: &Ty| ty(t, for_rules);
+    fn ty(t: &Ty) -> Result<(), Fail> {
         let rows = match t {
             Ty::Record { spreads, .. } | Ty::Variant { spreads, .. } => spreads.as_slice(),
             _ => &[],
@@ -1100,9 +1109,7 @@ fn check(file: &File, for_rules: bool) -> Result<Vec<Fail>, Fail> {
                 Some((key, pos)) => Err((pos, Code::DuplicateField, format!("duplicate field {key}"))),
                 None => fields.iter().try_for_each(|f| ty(&f.ty)),
             },
-            Ty::Variant { closed: true, cases, spreads, pos }
-                if cases.is_empty() && spreads.is_empty() && !for_rules =>
-            {
+            Ty::Variant { closed: true, cases, spreads, pos } if cases.is_empty() && spreads.is_empty() => {
                 Err((*pos, Code::ClosedEmptyVariant, "a closed variant needs at least one tag".into()))
             }
             Ty::Variant { cases, .. } => match first_duplicate(cases.iter().map(|c| (c.tag.as_str(), c.pos))) {
@@ -1111,7 +1118,7 @@ fn check(file: &File, for_rules: bool) -> Result<Vec<Fail>, Fail> {
             },
         }
     }
-    file.types.iter().try_for_each(|d| ty(&d.ty, for_rules))?;
+    file.types.iter().try_for_each(|d| ty(&d.ty))?;
     let warnings = attribute_lists(file).into_iter().map(attributes).collect::<Result<Vec<_>, _>>()?;
     Ok(warnings.concat())
 }

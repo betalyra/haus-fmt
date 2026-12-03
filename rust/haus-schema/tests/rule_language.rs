@@ -247,3 +247,23 @@ fn a_long_chain_checks_values() {
     assert_eq!(decode(&schema, "T", &format!("T(\"{}\")", "a".repeat(2047))), Ok(()));
     assert_eq!(decode(&schema, "T", &format!("T(\"{}\")", "a".repeat(2046))), rejected("$", "short"));
 }
+
+/// A capture range's ends count as condition nodes before they are
+/// evaluated (§7.4): a doubling chain of functions there is `rule-too-large`
+/// at once, however long, instead of being evaluated.
+#[test]
+fn a_doubling_chain_in_a_range_end_is_too_large_at_once() {
+    let fns: String = (2..=60).map(|i| format!("fn f{i}(x) = f{}(x) + f{}(x)\n", i - 1, i - 1)).collect();
+    let rule = |n: usize| {
+        format!(
+            "fn f1(x) = x\n{fns}type T = closed < T String >\n  by \"t\"\n  where T(s): s is {{d: digit in 0..f{n}(0)}}\n  ok T(\"0\")\n  bad T(\"a\")\n"
+        )
+    };
+    let start = std::time::Instant::now();
+    assert_eq!(Schema::parse(&rule(60)).unwrap_err().code(), Some(Code::RuleTooLarge));
+    assert_eq!(Schema::parse(&rule(13)).unwrap_err().code(), Some(Code::RuleTooLarge));
+    // f12(0) is 4095 nodes, with the lower end 4096: it loads (but f13…f60 are uncalled).
+    let e = Schema::parse(&rule(12)).unwrap_err();
+    assert_eq!((e.code(), e.reason().contains("f13")), (Some(Code::RuleInvalid), true), "{e}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+}

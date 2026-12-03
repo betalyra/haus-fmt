@@ -158,11 +158,11 @@ fn counted(k: usize) -> String {
 #[test]
 fn tag_clause_condition_nodes_count_toward_4096() {
     let file = |k: usize, tag: &str| probe(&counted(k), tag).replace("ok Aa", "ok A12");
-    // Each use of a named pattern counts its conditions: 2 × (k + 2).
-    loads(&file(2046, "upper q q"));
-    fails(&file(2047, "upper q q"), Code::TooLarge, "the tag clause's conditions");
+    // Each use of a named pattern counts its conditions and its capture range's ends: 2 × (k + 2 + 2).
+    loads(&file(2044, "upper q q"));
+    fails(&file(2045, "upper q q"), Code::TooLarge, "the tag clause's conditions");
     // One use of the same pattern is within the limit, and so is its definition.
-    loads(&file(2047, "upper q digit"));
+    loads(&file(2045, "upper q digit"));
 }
 
 #[test]

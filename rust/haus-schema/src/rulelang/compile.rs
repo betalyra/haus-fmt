@@ -65,8 +65,6 @@ pub enum Arg {
     Named(usize),
     /// Anything else: only `_` skips it.
     Other,
-    /// A name the file doesn't define (only in the batch format, which resolves nothing).
-    Undefined(String),
 }
 
 /// The one case of a type defined directly as a closed variant with one case.
@@ -98,6 +96,9 @@ pub struct TypeItem<'a> {
     pub rule: Option<&'a Rule>,
     /// Its key for [`Shapes::fits`].
     pub key: usize,
+    /// A type its shape names that the file doesn't define: only in the
+    /// batch format, which resolves nothing (Appendix A).
+    pub undefined: Option<String>,
 }
 
 /// A definition of the file, in source order.
@@ -559,13 +560,6 @@ impl<'a> Compiler<'a> {
             return invalid(t.pos, format!("the type {} is defined twice", t.name));
         }
         let Some(rule) = t.rule else {
-            // A name the file doesn't define: only in the batch format, which resolves nothing.
-            if let Some(n) = t.cases.iter().flat_map(|(_, a)| a).find_map(|a| match a {
-                Arg::Undefined(n) => Some(n),
-                _ => None,
-            }) {
-                return invalid(t.pos, format!("{}: the type {n} is not defined in this file", t.name));
-            }
             self.types.push((t.name.to_owned(), None));
             return Ok(());
         };
@@ -579,6 +573,10 @@ impl<'a> Compiler<'a> {
                     t.name, t.name
                 ),
             );
+        }
+        // A type the file doesn't define: only in the batch format (Appendix A).
+        if let Some(n) = &t.undefined {
+            return invalid(t.pos, format!("{}: the type {n} is not defined in this file", t.name));
         }
         if rule.clauses.is_empty() {
             return invalid(rule.pos, format!("{} has by \"…\" and no clause", t.name));
@@ -612,12 +610,6 @@ impl<'a> Compiler<'a> {
                 self.fit_binder(*binder, args, *pos)?;
                 cases.push(args);
             }
-        }
-        if let Some(n) = t.cases.iter().flat_map(|(_, a)| a).find_map(|a| match a {
-            Arg::Undefined(n) => Some(n),
-            _ => None,
-        }) {
-            return invalid(t.pos, format!("{}: the type {n} is not defined in this file", t.name));
         }
         // 2. Scope and kinds, in source order.
         let mut states = vec![];
@@ -979,12 +971,16 @@ impl<'a> Compiler<'a> {
                         ..s
                     }
                 }
-                Pat::Cap { body, .. } => {
+                Pat::Cap { body, range, .. } => {
                     let s = at(&out, *body);
+                    // Its range's ends count as conditions (§7.4), before they are evaluated.
+                    let ends =
+                        range.map_or(0, |(lo, hi)| self.affine(lo, &[]).c.saturating_add(self.affine(hi, &[]).c));
                     Stats {
                         captures: s.captures.saturating_add(1),
                         tracked: true,
                         nodes: s.nodes.saturating_add(1),
+                        cond_nodes: s.cond_nodes.saturating_add(ends),
                         ..s
                     }
                 }
@@ -1663,12 +1659,12 @@ impl<'a> Compiler<'a> {
         self.interval(e, NO_SCOPE, &[], pos)?;
         Ok(match self.value(e, NO_SCOPE, &[]) {
             Cv::Int(n) => n,
-            Cv::Bool(_) => 0,
+            Cv::Bool(_) | Cv::Text(_) => 0,
         })
     }
 
     /// The value of a constant expression (checked: integers, and calls with constant arguments).
-    fn value(&self, e: E, scope: Scope, params: &[Cv]) -> Cv {
+    fn value(&self, e: E, scope: Scope, params: &[Cv<'a>]) -> Cv<'a> {
         let tree = self.ast.expr_tree(e);
         let first = *tree.start();
         let mut out: Vec<Cv> = vec![];
@@ -1676,7 +1672,7 @@ impl<'a> Compiler<'a> {
             let at = |x: &E| out[(*x - first) as usize];
             let int = |x: &E| match at(x) {
                 Cv::Int(n) => n,
-                Cv::Bool(_) => 0,
+                Cv::Bool(_) | Cv::Text(_) => 0,
             };
             let truth = |x: &E| matches!(at(x), Cv::Bool(true));
             let v = match self.ast.expr(id) {
@@ -1688,6 +1684,11 @@ impl<'a> Compiler<'a> {
                 Expr::Group(a) => at(a),
                 Expr::Neg(a) => Cv::Int(-int(a)),
                 Expr::Not(a) => Cv::Bool(!truth(a)),
+                // `len` of a string literal (§5.4).
+                Expr::Call(f, args) if f.text == "len" => match args.first().map(at) {
+                    Some(Cv::Text(s)) => Cv::Int(s.chars().count() as i128),
+                    _ => Cv::Int(0),
+                },
                 Expr::Call(f, args) => match self.names.get(&f.text) {
                     Some(Def::Fn(i)) => {
                         let g = &self.fns[*i];
@@ -1709,7 +1710,10 @@ impl<'a> Compiler<'a> {
                     }
                 })),
                 Expr::Cmp(op, a, b) => {
-                    let o = int(a).cmp(&int(b));
+                    let o = match (at(a), at(b)) {
+                        (Cv::Text(x), Cv::Text(y)) => x.cmp(y),
+                        _ => int(a).cmp(&int(b)),
+                    };
                     Cv::Bool(match op {
                         CmpOp::Eq => o.is_eq(),
                         CmpOp::Ne => o.is_ne(),
@@ -1720,14 +1724,17 @@ impl<'a> Compiler<'a> {
                     })
                 }
                 Expr::InRange(a, lo, hi) => Cv::Bool(int(lo) <= int(a) && int(a) <= int(hi)),
-                Expr::InSet(a, set) => {
-                    Cv::Bool(set.iter().any(|l| matches!(l, Lit::Num(n) if n.value() == Some(int(a)))))
-                }
+                Expr::InSet(a, set) => Cv::Bool(set.iter().any(|l| match (l, at(a)) {
+                    (Lit::Str(s), Cv::Text(x)) => s == x,
+                    (Lit::Num(n), Cv::Int(x)) => n.value() == Some(x),
+                    _ => false,
+                })),
                 Expr::If(c, a, b) => match truth(c) {
                     true => at(a),
                     false => at(b),
                 },
-                Expr::Str(_) | Expr::Has(_) | Expr::Default(..) => Cv::Int(0),
+                Expr::Str(s) => Cv::Text(s),
+                Expr::Has(_) | Expr::Default(..) => Cv::Int(0),
             };
             out.push(v);
         }
@@ -1859,9 +1866,10 @@ impl<'a> Compiler<'a> {
 
 /// A value of a constant expression.
 #[derive(Debug, Clone, Copy)]
-enum Cv {
+enum Cv<'s> {
     Int(i128),
     Bool(bool),
+    Text(&'s str),
 }
 
 /// An operand of a comparison with a compared-only number: a literal is

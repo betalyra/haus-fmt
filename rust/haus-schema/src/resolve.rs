@@ -770,6 +770,7 @@ impl<'a> Loader<'a> {
                 cases,
                 rule,
                 key: id.0,
+                undefined: None,
             }));
         }
         items.extend(file.rules.definitions.iter().map(rulelang::Item::Def));

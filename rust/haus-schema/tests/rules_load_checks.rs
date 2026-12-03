@@ -408,8 +408,8 @@ fn condition_nodes_without_inlining() {
     let set = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
     loads(&clause(&format!("len(s) in {{ {} }}", set(4093)))); // 1 + 2 + 4093 = 4096
     fails(&clause(&format!("len(s) in {{ {} }}", set(4094))), Code::TooLarge, "4096 nodes");
-    // A named pattern's conditions count at each use.
-    let p = format!("pattern p = {{d: digit in 0..9}} where d in {{ {} }}\n", set(2045)); // 1 + 1 + 2045 = 2047
+    // A named pattern's conditions and capture ranges count at each use (§7.4).
+    let p = format!("pattern p = {{d: digit in 0..9}} where d in {{ {} }}\n", set(2043)); // 1 + 1 + 2043 + 2 = 2047
     loads(&format!("{p}{}", clause("s is p p")));
     fails(&format!("{p}{}", clause("s is p p p")), Code::TooLarge, "4096 nodes");
 }

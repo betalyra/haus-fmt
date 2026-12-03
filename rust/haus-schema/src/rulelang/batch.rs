@@ -156,12 +156,17 @@ impl Whole<'_> {
             Ok(v) => v,
             Err(e) => return format!("err {}", e.code.as_str()),
         };
+        // The type's own rule rejects at `$`; another's (`type Alias = Pos`) gives `at $`.
+        let id = schema.definition(ty).map(|d| d.id.clone());
         match schema.decode(ty, &value) {
             Ok(_) => "ok".to_owned(),
-            Err(e) if e.code == Code::RuleRejected => match e.path_string().as_str() {
-                "$" => format!("no {}", hex(&e.message)),
-                path => format!("at {path} {}", hex(&e.message)),
-            },
+            Err(e) if e.code == Code::RuleRejected => {
+                let own = e.rejection().is_some_and(|r| Some(r.type_id()) == id.as_deref());
+                match (e.path_string().as_str(), own) {
+                    ("$", true) => format!("no {}", hex(&e.message)),
+                    (path, _) => format!("at {path} {}", hex(&e.message)),
+                }
+            }
             Err(e) => format!("err {}", e.code.as_str()),
         }
     }
@@ -171,6 +176,9 @@ impl Whole<'_> {
 struct FileShapes<'a> {
     types: &'a [TypeDef],
 }
+
+/// The prelude's types with parameters.
+const GENERIC: [&str; 6] = ["Array", "Map", "Maybe", "Result", "Secret", "Stream"];
 
 /// The prelude's types without parameters.
 const SCALARS: [&str; 16] = [
@@ -189,7 +197,7 @@ impl<'a> FileShapes<'a> {
                 match (SCALARS.contains(&name.as_str()), self.local(name)) {
                     (true, _) => Arg::Prelude(name.clone()),
                     (false, Some(i)) => Arg::Named(i),
-                    (false, None) => Arg::Undefined(name.clone()),
+                    (false, None) => Arg::Other,
                 }
             }
             _ => Arg::Other,
@@ -208,7 +216,34 @@ impl<'a> FileShapes<'a> {
             }
             _ => vec![],
         };
-        TypeItem { name: &t.name, pos: t.pos, misplaced, cases, rule: t.rule.as_deref(), key }
+        let undefined = self.undefined(&t.ty);
+        TypeItem { name: &t.name, pos: t.pos, misplaced, cases, rule: t.rule.as_deref(), key, undefined }
+    }
+
+    /// A type `ty` reaches, directly or through the types it names, that
+    /// the file doesn't define, nor the prelude (imports are not resolved here).
+    fn undefined(&self, ty: &Ty) -> Option<String> {
+        // Through the types it names, each once, without recursion.
+        let (mut todo, mut seen) = (vec![ty], std::collections::HashSet::new());
+        while let Some(t) = todo.pop() {
+            match t {
+                Ty::Name { name, args, .. } => {
+                    todo.extend(args);
+                    if SCALARS.contains(&name.as_str()) || GENERIC.contains(&name.as_str()) {
+                        continue;
+                    }
+                    match self.local(name) {
+                        Some(i) if seen.insert(i) => todo.push(&self.types[i].ty),
+                        Some(_) => {}
+                        None => return Some(name.clone()),
+                    }
+                }
+                Ty::Param { .. } => {}
+                Ty::Record { fields, .. } => todo.extend(fields.iter().map(|f| &f.ty)),
+                Ty::Variant { cases, .. } => todo.extend(cases.iter().flat_map(|c| &c.payload)),
+            }
+        }
+        None
     }
 
     /// Whether `v` is a value of `ty`, the shape of a type of the file:
