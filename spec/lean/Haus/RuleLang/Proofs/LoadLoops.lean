@@ -74,10 +74,25 @@ def ClauseOk3 (env : Env) (L : Prop) : Clause → Prop
   | .tag p _ => PatWF env false p
   | .case _ conds => ∀ cd ∈ conds, CondOk3 env L cd
 
+/-- Step 4 for a condition: an `is` pattern's own integer captures are short enough. -/
+def CondOk4 (env : Env) (cd : Cond) : Prop :=
+  match cd.body with
+  | .is _ p => ownLimits env p = .ok ()
+  | .expr _ => True
+
+/-- Step 4 for a clause. -/
+def ClauseOk4 (env : Env) : Clause → Prop
+  | .tag p _ => ownLimits env p = .ok ()
+  | .case _ conds => ∀ cd ∈ conds, CondOk4 env cd
+
+theorem patLimits_own {env : Env} {f : PatFacts} {p : Pat} {u : Unit} (h : patLimits env f p = .ok u) :
+    ownLimits env p = .ok () := by
+  unfold patLimits at h; obtain ⟨u, h, _⟩ := bind_ok h; cases u; exact h
+
 /-- Step 6 for a compiled condition: it comes from a condition of the clause, compiled from its pattern. -/
 def CCondFrom (env : Env) (fuel : Nat) (conds : List Cond) : CCond → Prop
   | .is c => ∃ p msg, (⟨.is c.arg p, msg⟩ : Cond) ∈ conds ∧ c.auto = (expand env fuel 0 p).core.auto ∧
-      c.tags = (expand env fuel 0 p).next ∧ c.auto.ambiguous = false
+      c.tags = (expand env fuel 0 p).next ∧ c.auto.ambiguous = false ∧ c.checks = (expand env fuel 0 p).checks
   | .expr e _ => ∃ msg, (⟨.expr e, msg⟩ : Cond) ∈ conds
 
 theorem mem_zip_of_length {α β : Type} : ∀ {l : List α} {l' : List β} {a : α},
@@ -95,7 +110,7 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
     {r : Rule} {T : CType} (hnd : (env.map (·.1)).Nodup)
     (h : loadType env types fuel name ps body r = .ok T) :
     let L := (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ ∀ c ∈ r.clauses, c.LitsOk
-    (∀ c ∈ r.clauses, ClauseOk3 env L c) ∧
+    (∀ c ∈ r.clauses, ClauseOk3 env L c) ∧ (∀ c ∈ r.clauses, ClauseOk4 env c) ∧
     (∀ A m, T.tagRule = some (A, m) → ∃ p msg, Clause.tag p msg ∈ r.clauses ∧
       A = (expand env fuel 0 p).core.auto ∧ A.ambiguous = false) ∧
     (∀ bc ∈ T.cases, ∃ conds, Clause.case bc.1 conds ∈ r.clauses ∧ ∀ cc ∈ bc.2, CCondFrom env fuel conds cc) := by
@@ -111,12 +126,51 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
     obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨st2, h2, h⟩ := bind_ok h
     obtain ⟨⟨_, kt⟩, h3, h⟩ := bind_ok h
-    obtain ⟨_, _, h⟩ := bind_ok h
+    obtain ⟨_, h4, h⟩ := bind_ok h
     obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨st6, h6, h⟩ := bind_ok h
     obtain ⟨_, _, h⟩ := bind_ok h
     cases h
+    -- Step 4: every pattern's own integer captures
+    have H4 := forIn_inv _ _ (fun pre _ => ∀ c ∈ pre, ClauseOk4 env c) ?s4 _ (fun _ h => (by cases h)) _ h4
+    case s4 =>
+      intro pre a rest _ rr _ hI hf
+      cases a with
+      | tag p msg =>
+        obtain ⟨_, h1, hf⟩ := bind_ok hf
+        cases hf
+        refine ⟨_, rfl, fun c hc => ?_⟩
+        rcases List.mem_append.mp hc with hc | hc
+        · exact hI c hc
+        · simp only [List.mem_singleton] at hc; subst hc; exact patLimits_own h1
+      | case b conds =>
+        obtain ⟨_, hn, hf⟩ := bind_ok hf
+        obtain ⟨_, _, hf⟩ := bind_ok hf
+        cases hf
+        have H := forIn_inv _ _ (fun pre' _ => ∀ cd ∈ pre', CondOk4 env cd) ?s4' _ (fun _ h => (by cases h)) _ hn
+        case s4' =>
+          intro pre' cd rest' _ r'' _ hJ hg
+          obtain ⟨body', msg'⟩ := cd
+          cases body' with
+          | is x p =>
+            obtain ⟨_, g1, hg⟩ := bind_ok hg
+            cases hg
+            refine ⟨_, rfl, fun cd' hcd => ?_⟩
+            rcases List.mem_append.mp hcd with hcd | hcd
+            · exact hJ cd' hcd
+            · simp only [List.mem_singleton] at hcd; subst hcd; exact patLimits_own g1
+          | expr e =>
+            obtain ⟨_, _, hg⟩ := bind_ok hg
+            cases hg
+            refine ⟨_, rfl, fun cd' hcd => ?_⟩
+            rcases List.mem_append.mp hcd with hcd | hcd
+            · exact hJ cd' hcd
+            · simp only [List.mem_singleton] at hcd; subst hcd; trivial
+        refine ⟨_, rfl, fun c hc => ?_⟩
+        rcases List.mem_append.mp hc with hc | hc
+        · exact hI c hc
+        · simp only [List.mem_singleton] at hc; subst hc; exact H
     -- Step 2: one binding list per clause
     have H2 := forIn_inv _ _ (fun pre (st : List String × List (List (String × String))) => st.2.length = pre.length)
       ?s2 _ rfl _ h2
@@ -198,7 +252,7 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
         · exact hI.2 cb hcb
         · simp only [List.mem_singleton] at hcb; subst hcb
           exact H.2
-    refine ⟨fun c hc => ?_, ?_⟩
+    refine ⟨fun c hc => ?_, H4, ?_⟩
     · obtain ⟨bs, hbs⟩ := mem_zip_of_length (Nat.le_of_eq H2.symm) hc
       exact H3.2 _ hbs
     -- Step 6: every compiled condition comes from its clause
@@ -250,7 +304,7 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
             rcases List.mem_append.mp hcc with hcc | hcc
             · exact mono cc hcc
             · simp only [List.mem_singleton] at hcc; subst hcc
-              exact ⟨p, msg', by simp, rfl, rfl, hamb⟩
+              exact ⟨p, msg', by simp, rfl, rfl, hamb, rfl⟩
         refine ⟨_, rfl, fun A m hA => ?_, fun bc hbc => ?_⟩
         · obtain ⟨p, msg, h1, h2⟩ := hI.1 A m hA
           exact ⟨p, msg, by simp [h1], h2⟩

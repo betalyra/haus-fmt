@@ -96,7 +96,7 @@ theorem load_captures {input : Text} {R : Rules} (h : load input = .ok R) :
       ∃ e : Core, c.auto = e.auto ∧ Unambiguous e.numbered ∧
         ∀ w cs, c.auto.run c.tags w = some cs → ∀ u, Reads e.numbered u → Ev.text u = w → cs = capsOf c.tags u := by
   intro T hT bc hbc c hc
-  obtain ⟨e, hA, hst, hsets, hnd, hlt, hamb⟩ := (load_patterns h T hT).2 bc hbc c hc
+  obtain ⟨e, hA, hst, hsets, hnd, hlt, hamb, -⟩ := (load_patterns h T hT).2 bc hbc c hc
   have hun : Unambiguous e.numbered := (ambiguous_eq_false_iff e hst hsets).mp (hA ▸ hamb)
   refine ⟨e, hA, hun, fun w cs hrun => ?_⟩
   rw [hA] at hrun

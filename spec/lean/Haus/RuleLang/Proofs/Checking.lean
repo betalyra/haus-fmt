@@ -375,4 +375,67 @@ theorem ChecksFit.range (fns : Fns) (fuel k : Nat) (lo hi : Int) : ChecksFit fns
     · trivial
   · trivial
 
+/-! ## An integer capture's own value, before its range check -/
+
+theorem char_le_toNat {c d : Char} (h : c ≤ d) : c.toNat ≤ d.toNat := h
+
+/-- A digit's value is below 16, whatever the character. -/
+theorem hexValue_le (c : Char) : hexValue c ≤ 15 := by
+  unfold hexValue
+  split
+  · next h =>
+    simp only [isDigit, Bool.and_eq_true, decide_eq_true_eq] at h
+    have := char_le_toNat h.2; have : '9'.toNat = 57 := rfl; have : '0'.toNat = 48 := rfl; omega
+  · split
+    · next h1 h2 =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h2
+      have := char_le_toNat h2.2; have : 'f'.toNat = 102 := rfl; have : 'a'.toNat = 97 := rfl; omega
+    · split
+      · next h3 =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h3
+        have := char_le_toNat h3.2; have : 'F'.toNat = 70 := rfl; have : 'A'.toNat = 65 := rfl; omega
+      · omega
+
+theorem foldl_digits_le : ∀ (s : List Char) (a : Nat),
+    s.foldl (fun n c => n * 10 + hexValue c) a + 2 ≤ (a + 2) * 10 ^ s.length
+  | [], a => by simp
+  | c :: s, a => by
+    simp only [List.foldl_cons, List.length_cons]
+    have ih := foldl_digits_le s (a * 10 + hexValue c)
+    have hc := hexValue_le c
+    have : (a * 10 + hexValue c + 2) * 10 ^ s.length ≤ (a + 2) * 10 ^ (s.length + 1) := by
+      rw [Nat.pow_succ, Nat.mul_comm (10 ^ s.length) 10, ← Nat.mul_assoc]
+      exact Nat.mul_le_mul_right _ (by omega)
+    omega
+
+/-- A text of `n` characters spells, in decimal, less than `2 · 10ⁿ`. -/
+theorem digitsValue_lt (s : List Char) : digitsValue 10 s + 2 ≤ 2 * 10 ^ s.length := by
+  have := foldl_digits_le s 0
+  simpa [digitsValue] using this
+
+/-- Every capture range `L` checks reads a value that fits 64 bits: a binding computes it without overflow. -/
+def CapsFit (w : List Char) (caps : Caps) (L : List PostCheck) : Prop :=
+  ∀ k lo hi, PostCheck.range k lo hi ∈ L → ∀ v, capVal w caps ⟨"", k, true⟩ = .int v → Iv.i64.mem v
+
+/-- An integer capture at offsets at most `maxDigits` apart has a value that fits 64 bits. -/
+theorem capVal_fits {w : List Char} {caps : Caps} {k : Nat}
+    (h : ∀ o o', caps.getD (2 * k) none = some o → caps.getD (2 * k + 1) none = some o' → o' ≤ o + maxDigits) :
+    ∀ v, capVal w caps ⟨"", k, true⟩ = .int v → Iv.i64.mem v := by
+  intro v hv
+  unfold capVal at hv
+  split at hv
+  · next o o' ho ho' =>
+    simp only [ite_true, Val.int.injEq] at hv
+    subst hv
+    have hle := h o o' ho ho'
+    have hd := digitsValue_lt ((w.drop o).take (o' - o))
+    have hlen : ((w.drop o).take (o' - o)).length ≤ maxDigits := by
+      rw [List.length_take]; have : o' - o ≤ maxDigits := by omega
+      exact Nat.le_trans (Nat.min_le_left _ _) this
+    have hp : 10 ^ ((w.drop o).take (o' - o)).length ≤ 10 ^ maxDigits := Nat.pow_le_pow_right (by omega) hlen
+    have h18 : (10 : Nat) ^ maxDigits = 1000000000000000000 := rfl
+    simp only [Iv.mem, Iv.i64]
+    omega
+  · cases hv
+
 end Haus.RuleLang

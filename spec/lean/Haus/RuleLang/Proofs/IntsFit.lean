@@ -509,10 +509,24 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
 
 /-! ## Checking a clause -/
 
-/-- Every integer an `s is p` computes (in the checks after its match) fits 64 bits. -/
+/-- Every integer an `s is p` computes fits 64 bits: each integer capture's own value, and what the checks after its match compute. -/
 def IsFits (R : Rules) (env : List (String × Val)) (c : IsC) : Prop :=
   ∀ s caps, env.lookup c.arg = some (.text s) → c.auto.run c.tags s.toList = some caps →
-    PostFits R s.toList caps c.msg c.checks
+    CapsFit s.toList caps c.checks ∧ PostFits R s.toList caps c.msg c.checks
+
+/--
+**An integer capture's own value fits 64 bits**, before its range check:
+matching reports offsets at most `maxDigits` apart for it (`run_span_le`,
+with step 4's limit on its pattern's longest text), so its digits spell a
+number below `2 · 10¹⁸`.
+-/
+theorem isC_capsFit {c : IsC} (hok : c.Ok) {w : List Char} {caps : Caps}
+    (hrun : c.auto.run c.tags w = some caps) : CapsFit w caps c.checks := by
+  obtain ⟨e, hA, hst, _, hnd, hlt, _, hrng⟩ := hok
+  intro k lo hi hm
+  obtain ⟨a, hsub, ha⟩ := hrng k lo hi hm
+  rw [hA] at hrun
+  exact capVal_fits fun o o' ho ho' => run_span_le e hst c.tags hnd hlt w caps hrun hsub ha ho ho'
 
 /-- Every integer a clause's conditions compute, in the order `runConds` runs them, fits 64 bits, and their fuel is enough. -/
 def CondsFit (R : Rules) : List (String × Val) → List CCond → Prop
@@ -569,15 +583,15 @@ theorem condsFit (R : Rules) (envL : Env) (fuel : Nat) (more : Fns) (hR : R.fns 
     (hag : AgreeFns envL envL.fns) (hpat : ∀ n P, envL.lookup n = some (.pat P) → ChecksFit envL.fns fuel P.checks)
     (L : Prop) (hL : L) (c0 : List (String × Var)) :
     ∀ (conds : List Cond) (out : List CCond) (pre : List Cond) (env : List (String × Val)),
-      Clause6 envL fuel conds out →
+      (∀ c, CCond.is c ∈ out → c.Ok) → Clause6 envL fuel conds out →
       (∀ (i : Nat) cd, conds[i]? = some cd →
         Fact3 envL fuel L (ctxAt envL fuel c0 (pre ++ conds.take i)) cd ∧
         Fact5 envL fuel (ctxAt envL fuel c0 (pre ++ conds.take i)) cd) →
       EnvRel (ctxAt envL fuel c0 pre) env → IvsOk (ctxAt envL fuel c0 pre) → CondsFit R env out
-  | [], out, _, _, h6, _, _, _ => by
+  | [], out, _, _, _, h6, _, _, _ => by
     have : out = [] := List.eq_nil_of_length_eq_zero h6.1
     subst this; trivial
-  | cd :: rest, out, pre, env, h6, hf, hrel, hivs => by
+  | cd :: rest, out, pre, env, hok, h6, hf, hrel, hivs => by
     obtain ⟨hlen, hcomp⟩ := h6
     cases out with
     | nil => cases hlen
@@ -610,7 +624,7 @@ theorem condsFit (R : Rules) (envL : Env) (fuel : Nat) (more : Fns) (hR : R.fns 
             rw [hR, hRf]
             exact enough_append envL.fns more fuel _ _ e .bool hk (ivOf_enough envL envL.fns hag fuel _ _ e .bool r env hk hr)
           refine ⟨hI, hE, fun _ => ?_⟩
-          refine ih env h6' hf' ?_ ?_
+          refine ih env (fun c hc => hok c (List.mem_cons_of_mem _ hc)) h6' hf' ?_ ?_
           · rw [ctxAt_snoc]; simpa [condCtx] using hrel
           · rw [ctxAt_snoc]; simpa [condCtx] using hivs
       | is x p =>
@@ -619,7 +633,7 @@ theorem condsFit (R : Rules) (envL : Env) (fuel : Nat) (more : Fns) (hR : R.fns 
         | is c =>
           obtain ⟨harg, hchk, hcaps⟩ := hcd
           obtain ⟨⟨_, hrk, hnd, hdisj⟩, hcr⟩ := hf0
-          refine ⟨fun s caps hs hrun => ?_, fun env' hrun => ?_⟩
+          refine ⟨fun s caps hs hrun => ⟨isC_capsFit (hok c List.mem_cons_self) hrun, ?_⟩, fun env' hrun => ?_⟩
           · rw [hchk]
             exact expand_checksFit envL fuel hpat p 0 R more hR hRf _ caps c.msg (text_len hrel hs)
           · obtain ⟨s, caps, hs, hrun', hpc, rfl⟩ := runIs_ok hrun
@@ -627,7 +641,7 @@ theorem condsFit (R : Rules) (envL : Env) (fuel : Nat) (more : Fns) (hR : R.fns 
             obtain ⟨o1, o2, o3⟩ := own_ranges envL fuel hag p (hrk hL) hcr 0
             obtain ⟨hrel', hivs'⟩ := caps_envRel R s.toList caps c.msg (expand envL fuel 0 p).caps
               (expand envL fuel 0 p).checks (capIv envL fuel p) (present p) o1 hnd o2 o3 (text_len hrel hs) hpc
-            refine ih _ h6' hf' ?_ ?_
+            refine ih _ (fun c hc => hok c (List.mem_cons_of_mem _ hc)) h6' hf' ?_ ?_
             · rw [ctxAt_snoc, hcaps]
               refine EnvRel.append hrel hrel' fun y hy => ?_
               have : y ∈ (expand envL fuel 0 p).caps.map (·.name) := by simpa [List.map_map] using hy
@@ -796,7 +810,8 @@ theorem loadType_fits {env : Env} {types : Types} {fuel : Nat} {name : String} {
   obtain ⟨hrel, hivs⟩ := args_envRel hbf hnd (hargs tys hlook)
   have hL : (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ ∀ c ∈ r.clauses, c.LitsOk := ⟨hfl.fn?, hcl⟩
   refine condsFit R env fuel more hR hRf (agreeFns henv.nodup) (fun n P hl => hpats n P (mem_of_lookup hl)) _ hL
-    (ctx0 bs) conds out [] _ ⟨hlen, hcomp⟩ (fun i cd hcd => by simpa using hfacts i cd hcd) ?_ ?_
+    (ctx0 bs) conds out [] _ (fun c hc => (loadType_ok henv h).is _ hmem c hc) ⟨hlen, hcomp⟩
+    (fun i cd hcd => by simpa using hfacts i cd hcd) ?_ ?_
   · simpa [ctxAt] using hrel
   · simpa [ctxAt] using hivs
 
@@ -951,7 +966,9 @@ For a rule author: in every rule that loads, checking a value of the rule's
 type (each argument a value of its declared type: an integer within its
 type's range, a text or bytes within the string limit) computes no integer
 outside the signed 64-bit range: not in a condition, not inside a called
-function, not in a named pattern's conditions after a match, at no node.
+function, not in a named pattern's conditions after a match, at no node,
+and not an integer capture's own value before its range check (its pattern
+reads at most 18 digits: `isC_capsFit`).
 A binding that evaluates in 64 bits never overflows, wraps or rounds.
 
 **And checking never runs out of fuel**: every condition it evaluates is

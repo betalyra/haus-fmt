@@ -30,10 +30,15 @@ theorem FnLits.fn? {env : Env} (h : FnLits env) : ∀ f F, env.fn? f = some F �
 
 /-! ## Compiled rules -/
 
-/-- A compiled `s is p`: the automaton of a core with no tag in a repetition, well-formed sets, distinct tags below `tags`, unambiguous. -/
+/--
+A compiled `s is p`: the automaton of a core with no tag in a repetition,
+well-formed sets, distinct tags below `tags`, unambiguous; every capture
+range it checks is on a tag whose body reads at most `maxDigits` characters.
+-/
 def IsC.Ok (c : IsC) : Prop :=
   ∃ e : Core, c.auto = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ e.tagList.Nodup ∧ (∀ k ∈ e.tagList, k < c.tags) ∧
-    c.auto.ambiguous = false
+    c.auto.ambiguous = false ∧
+    ∀ k lo hi, PostCheck.range k lo hi ∈ c.checks → ∃ a, TagSub k a e ∧ Within (some maxDigits) a
 
 /-- A compiled tag pattern. -/
 def TagOk (A : Auto) : Prop := ∃ e : Core, A = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ A.ambiguous = false
@@ -85,16 +90,19 @@ theorem CType.Ok.append {L : Prop} {fns : Fns} {T : CType} (h : T.Ok L fns) (mor
 theorem loadType_ok {env : Env} {types : Types} {fuel : Nat} {name : String} {ps : List String} {body : Ty}
     {r : Rule} {T : CType} (henv : EnvOk env) (h : loadType env types fuel name ps body r = .ok T) :
     T.Ok (FnLits env ∧ ∀ c ∈ r.clauses, c.LitsOk) env.fns := by
-  obtain ⟨h3, h6t, h6c⟩ := loadType_steps henv.nodup h
+  obtain ⟨h3, h4, h6t, h6c⟩ := loadType_steps henv.nodup h
   refine ⟨fun A m hA => ?_, fun bc hbc c hc => ?_, fun hL bc hbc e m hm => ?_⟩
   · obtain ⟨p, msg, hmem, rfl, hamb⟩ := h6t A m hA
     have hx := ((expand_ok env fuel henv (h3 _ hmem)).2 0)
     exact ⟨_, rfl, hx.stars, hx.sets, hamb⟩
   · obtain ⟨conds, hmem, hcc⟩ := h6c bc hbc
-    obtain ⟨p, msg, hcd, hauto, htags, hamb⟩ := hcc _ hc
+    obtain ⟨p, msg, hcd, hauto, htags, hamb, hchk⟩ := hcc _ hc
     have hwf : PatWF env false p := h3 _ hmem _ hcd
     have hx := (expand_ok env fuel henv hwf).2 0
-    exact ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb⟩
+    refine ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb,
+      fun k lo hi hm => ?_⟩
+    rw [hchk] at hm
+    exact expand_ranges env fuel henv hwf (h4 _ hmem _ hcd) 0 k lo hi hm
   · obtain ⟨conds, hmem, hcc⟩ := h6c bc hbc
     obtain ⟨msg, hcd⟩ := hcc _ hm
     exact h3 _ hmem _ hcd ⟨hL.1.fn?, hL.2⟩

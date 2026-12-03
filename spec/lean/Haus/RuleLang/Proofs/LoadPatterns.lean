@@ -1,4 +1,4 @@
-import Haus.RuleLang.Proofs.Captures
+import Haus.RuleLang.Proofs.Longest
 import Haus.RuleLang.Proofs.Ambiguity
 import Haus.RuleLang.Proofs.Intervals
 
@@ -61,7 +61,8 @@ inductive PatWF (env : Env) : Bool → Pat → Prop
   | group {rep : Bool} {p : Pat} : PatWF env rep p → PatWF env rep (.group p)
   | opt {rep : Bool} {p : Pat} : PatWF env rep p → PatWF env rep (.opt p)
   | star {rep : Bool} {p : Pat} : PatWF env true p → PatWF env rep (.star p)
-  | count {rep : Bool} {p : Pat} {lo : Nat} {hi : Option Nat} : PatWF env true p → PatWF env rep (.count p lo hi)
+  | count {rep : Bool} {p : Pat} {lo : Nat} {hi : Option Nat} : PatWF env true p → hi.all (lo ≤ ·) = true →
+      PatWF env rep (.count p lo hi)
   | cap {x : String} {p : Pat} {r : Option (Expr × Expr)} : PatWF env false p → PatWF env false (.cap x p r)
   | seq {rep : Bool} {ps : List Pat} : (∀ p ∈ ps, PatWF env rep p) → PatWF env rep (.seq ps)
   | alt {rep : Bool} {ps : List Pat} : (∀ p ∈ ps, PatWF env rep p) → PatWF env rep (.alt ps)
@@ -95,8 +96,8 @@ theorem scopePat_wf (env : Env) (fuel : Nat) :
     rw [scopePat] at h; exact .star (scopePat_wf env fuel p true bound s r s' h)
   | .count p lo hi, rep, bound, s, r, s', h => by
     rw [scopePat] at h
-    obtain ⟨_, _, _, h2⟩ := kbind_ok h
-    exact .count (scopePat_wf env fuel p true bound _ r s' h2)
+    obtain ⟨_, _, h1, h2⟩ := kbind_ok h
+    exact .count (scopePat_wf env fuel p true bound _ r s' h2) (need_ok h1).1
   | .cap x p rr, rep, bound, s, r, s', h => by
     rw [scopePat] at h
     obtain ⟨_, _, h1, h⟩ := kbind_ok h
@@ -337,6 +338,12 @@ structure PatEntry.Ok (P : PatEntry) : Prop where
   nodup : P.core.tagList.Nodup
   lt : ∀ k ∈ P.core.tagList, k < P.facts.caps
   caps0 : P.facts.tagged = false → P.facts.caps = 0
+  /-- Its longest text bounds what it accepts. -/
+  longest : Within P.facts.longest P.core
+  /-- Without captures or conditions, nothing to check after a match. -/
+  checks0 : P.facts.tagged = false → P.checks = []
+  /-- Every capture range it checks is on a capture of at most `maxDigits` characters. -/
+  ranges : ∀ k lo hi, PostCheck.range k lo hi ∈ P.checks → ∃ a, TagSub k a P.core ∧ Within (some maxDigits) a
 
 def Entry.Ok : Entry → Prop
   | .cls s => s.Ok
@@ -603,7 +610,7 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
     · rw [expand]; exact this.sets
     · rw [expand]; simp only; rw [this.next, this.caps0 ht]; rfl
     · rw [hf.1]; exact this.caps0 ht
-  | @count _ p lo hi _ ih =>
+  | @count _ p lo hi _ _ ih =>
     obtain ⟨ih1, ih2⟩ := ih
     have ht := ih1 rfl
     have h0 := (ih2 0).caps0 ht
@@ -677,6 +684,298 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
       · intro ht; rw [hfc.1]; rw [hfc.2] at ht
         exact caps0_parts env ps (fun p hp => ((hih p hp) 0).caps0) ht
 
+/-! ## The longest text, and the captures a range is checked on -/
+
+theorem forM_ok {α : Type} (f : α → Load Unit) : ∀ (l : List α), l.forM f = .ok () → ∀ x ∈ l, f x = .ok ()
+  | [], _, _, hx => by cases hx
+  | a :: l, h, x, hx => by
+    simp only [List.forM_eq_forM, List.forM_cons] at h
+    obtain ⟨u, h1, h2⟩ := bind_ok h
+    rcases List.mem_cons.mp hx with rfl | hx
+    · cases u; exact h1
+    · exact forM_ok f l h2 x hx
+
+/-- Two lists paired element by element. -/
+inductive Pairs {α β : Type} (R : α → β → Prop) : List α → List β → Prop
+  | nil : Pairs R [] []
+  | cons {a : α} {b : β} {as : List α} {bs : List β} : R a b → Pairs R as bs → Pairs R (a :: as) (b :: bs)
+
+theorem Pairs.mem {α β : Type} {R : α → β → Prop} {as : List α} {bs : List β} (h : Pairs R as bs) :
+    ∀ a ∈ as, ∃ b ∈ bs, R a b := by
+  induction h with
+  | nil => intro a ha; cases ha
+  | cons hab _ ih =>
+    intro a' ha'
+    rcases List.mem_cons.mp ha' with rfl | ha'
+    · exact ⟨_, List.mem_cons_self, hab⟩
+    · obtain ⟨b, hb, h⟩ := ih a' ha'; exact ⟨b, List.mem_cons_of_mem _ hb, h⟩
+
+/-- The parts of a sequence or alternatives as expanded: one per part, each the part expanded from some tag. -/
+theorem fold_expanded (env : Env) (fuel : Nat) {ps : List Pat} :
+    ∀ (l : List {p // p ∈ ps}) (acc : ExpAcc), ∃ xs : List Expanded,
+      Pairs (fun x (q : {p // p ∈ ps}) => ∃ k, x = expand env fuel k q.1) xs l ∧
+      (l.foldl (expandStep env fuel) acc).1 = acc.1 ++ xs.map (·.core) ∧
+      (l.foldl (expandStep env fuel) acc).2.1 = acc.2.1 ++ xs.flatMap (·.checks)
+  | [], acc => ⟨[], .nil, by simp, by simp⟩
+  | q :: l, acc => by
+    obtain ⟨xs, hp, h1, h2⟩ := fold_expanded env fuel l (expandStep env fuel acc q)
+    refine ⟨expand env fuel acc.2.2.2 q.1 :: xs, .cons ⟨_, rfl⟩ hp, ?_, ?_⟩
+    · rw [List.foldl_cons, h1]; simp [expandStep]
+    · rw [List.foldl_cons, h2]; simp [expandStep]
+
+/-- A sequence's or alternatives' parts, expanded: the cores and checks of the parts, each expanded from some tag. -/
+theorem expand_parts (env : Env) (fuel k : Nat) (ps : List Pat) :
+    ∃ xs : List Expanded, Pairs (fun x p => ∃ k, x = expand env fuel k p) xs ps ∧
+      (ps.attach.foldl (expandStep env fuel) ([], [], [], k)).1 = xs.map (·.core) ∧
+      (ps.attach.foldl (expandStep env fuel) ([], [], [], k)).2.1 = xs.flatMap (·.checks) := by
+  obtain ⟨xs, hp, h1, h2⟩ := fold_expanded env fuel ps.attach ([], [], [], k)
+  refine ⟨xs, ?_, by simpa using h1, by simpa using h2⟩
+  suffices ∀ (l : List {p // p ∈ ps}) (xs : List Expanded),
+      Pairs (fun x (q : {p // p ∈ ps}) => ∃ k, x = expand env fuel k q.1) xs l →
+      Pairs (fun x p => ∃ k, x = expand env fuel k p) xs (l.map (·.1)) by
+    simpa using this ps.attach xs hp
+  intro l xs hp
+  induction hp with
+  | nil => exact .nil
+  | cons h _ ih => exact .cons h ih
+
+theorem foldl_proj {β : Type} (g : PatFacts → PatFacts → PatFacts) (π : PatFacts → β) (op : β → β → β)
+    (hg : ∀ a f, π (g a f) = op (π a) (π f)) :
+    ∀ (fs : List PatFacts) (a : PatFacts), π (fs.foldl g a) = (fs.map π).foldl op (π a)
+  | [], _ => rfl
+  | f :: fs, a => by simp only [List.foldl_cons, List.map_cons]; rw [foldl_proj g π op hg fs, hg]
+
+theorem seqFacts_longest (fs : List PatFacts) :
+    (seqFacts fs).longest = (fs.map (·.longest)).foldl addO (some 0) := by
+  unfold seqFacts; rw [foldl_proj _ (·.longest) addO (fun _ _ => rfl)]; rfl
+
+theorem altFacts_longest (f : PatFacts) (fs : List PatFacts) :
+    (altFacts (f :: fs)).longest = (fs.map (·.longest)).foldl maxO f.longest := by
+  unfold altFacts; rw [foldl_proj _ (·.longest) maxO (fun _ _ => rfl)]
+
+theorem allWithin_parts {env : Env} {fuel : Nat} {ps : List Pat} {xs : List Expanded}
+    (hp : Pairs (fun x p => ∃ k, x = expand env fuel k p) xs ps)
+    (ih : ∀ p ∈ ps, ∀ k, Within (patFacts env p).longest (expand env fuel k p).core) :
+    AllWithin (ps.map fun p => (patFacts env p).longest) (xs.map (·.core)) := by
+  induction hp with
+  | nil => exact .nil
+  | cons hx _ ihp =>
+    obtain ⟨k', rfl⟩ := hx
+    exact .cons (ih _ List.mem_cons_self k') (ihp fun p hp => ih p (List.mem_cons_of_mem _ hp))
+
+/--
+**The longest text is sound**: every text the expanded pattern accepts has
+at most `(patFacts env p).longest` characters, for a pattern that passed
+step 3 and named patterns stored by loading.
+-/
+theorem expand_longest (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : Pat} (hwf : PatWF env rep p) :
+    ∀ k, Within (patFacts env p).longest (expand env fuel k p).core := by
+  induction hwf with
+  | @lit _ s =>
+    intro k; rw [patFacts, expand]
+    have := within_lit s.toList; rwa [String.length_toList] at this
+  | range => intro k; rw [patFacts, expand]; exact within_sym _ _
+  | cls h => intro k; rw [patFacts, expand, h]; exact within_sym _ _
+  | @pat _ n P hc hl _ =>
+    intro k
+    have hP : P.Ok := henv.lookup hl
+    rw [patFacts, hc, expand, hc]; simp only [hl]
+    exact within_shift hP.longest k
+  | group _ ih => intro k; rw [patFacts, expand]; exact ih k
+  | opt _ ih => intro k; rw [patFacts, expand]; exact within_opt (ih k)
+  | star _ ih => intro k; rw [patFacts, expand]; exact within_star (ih k)
+  | @count _ p lo hi _ hord ih =>
+    intro k
+    cases hi with
+    | some hi =>
+      rw [patFacts, expand]
+      exact within_count_some (ih k) (by simpa using hord)
+    | none => rw [patFacts, expand]; exact within_count_none (ih k) lo
+  | @cap x p r _ ih =>
+    intro k
+    rcases r with _ | ⟨lo, hi⟩ <;> rw [patFacts, expand] <;> exact within_tag (ih (k + 1))
+  | @seq _ ps _ ih =>
+    intro k
+    obtain ⟨xs, hp, h1, -⟩ := expand_parts env fuel k ps
+    rw [patFacts_seq, seqFacts_longest, expand_seq]
+    dsimp only
+    rw [h1, List.map_map]
+    exact within_seqs (allWithin_parts hp ih)
+  | @alt _ ps _ ih =>
+    intro k
+    obtain ⟨xs, hp, h1, -⟩ := expand_parts env fuel k ps
+    rw [patFacts_alt, expand_alt]
+    dsimp only
+    rw [h1]
+    clear h1
+    cases hp with
+    | nil => exact within_eps
+    | cons hx hp =>
+      obtain ⟨k', rfl⟩ := hx
+      rw [List.map_cons, altFacts_longest, List.map_cons, List.map_map]
+      exact within_alts (ih _ List.mem_cons_self k')
+        (allWithin_parts hp fun p hp => ih p (List.mem_cons_of_mem _ hp))
+
+theorem TagSub.seqs {k : Nat} {a c : Core} (h : TagSub k a c) : ∀ {cs : List Core}, c ∈ cs → TagSub k a (Core.seqs cs)
+  | [], hc => by cases hc
+  | [c'], hc => by rw [List.mem_singleton] at hc; subst hc; exact h
+  | c' :: c'' :: cs, hc => by
+    change TagSub k a (.seq c' (Core.seqs (c'' :: cs)))
+    rcases List.mem_cons.mp hc with rfl | hc
+    · exact .seqL h
+    · exact .seqR (TagSub.seqs h hc)
+
+theorem TagSub.alts {k : Nat} {a c : Core} (h : TagSub k a c) : ∀ {cs : List Core}, c ∈ cs → TagSub k a (Core.alts cs)
+  | [], hc => by cases hc
+  | [c'], hc => by rw [List.mem_singleton] at hc; subst hc; exact h
+  | c' :: c'' :: cs, hc => by
+    change TagSub k a (.alt c' (Core.alts (c'' :: cs)))
+    rcases List.mem_cons.mp hc with rfl | hc
+    · exact .altL h
+    · exact .altR (TagSub.alts h hc)
+
+theorem flatMap_checks_nil {env : Env} {fuel : Nat} {ps : List Pat} {xs : List Expanded}
+    (hp : Pairs (fun x p => ∃ k, x = expand env fuel k p) xs ps)
+    (ih : ∀ p ∈ ps, ∀ k, (expand env fuel k p).checks = []) : xs.flatMap (·.checks) = [] := by
+  rw [List.flatMap_eq_nil_iff]
+  intro x hx
+  obtain ⟨p, hp, k, rfl⟩ := hp.mem x hx
+  exact ih p hp k
+
+/-- A pattern without captures or conditions, nor named patterns with them, has nothing to check after a match. -/
+theorem expand_checks_nil (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : Pat} (hwf : PatWF env rep p) :
+    (patFacts env p).tagged = false → ∀ k, (expand env fuel k p).checks = [] := by
+  induction hwf with
+  | lit | range => intro _ k; rw [expand]
+  | cls h => intro _ k; rw [expand, h]
+  | @pat _ n P hc hl _ =>
+    intro ht k
+    have hP : P.Ok := henv.lookup hl
+    rw [patFacts, hc] at ht; simp only [hl] at ht
+    rw [expand, hc]; simp only [hl, hP.checks0 ht, List.map_nil]
+  | group _ ih => intro ht k; rw [patFacts] at ht; rw [expand]; exact ih ht k
+  | opt _ ih => intro ht k; rw [patFacts] at ht; rw [expand]; exact ih ht k
+  | star _ ih => intro ht k; rw [patFacts] at ht; rw [expand]; exact ih ht k
+  | @count _ p lo hi _ _ ih =>
+    intro ht k
+    have ht' : (patFacts env p).tagged = false := by cases hi <;> rw [patFacts] at ht <;> exact ht
+    rw [expand]; exact ih ht' k
+  | @cap x p r _ _ => intro ht; rcases r with _ | ⟨lo, hi⟩ <;> rw [patFacts] at ht <;> cases ht
+  | @seq _ ps _ ih =>
+    intro ht k
+    rw [patFacts_seq, (seqFacts_caps _).2] at ht
+    obtain ⟨xs, hp, -, h2⟩ := expand_parts env fuel k ps
+    rw [expand_seq]; dsimp only; rw [h2]
+    refine flatMap_checks_nil hp fun p hp k => ih p hp ?_ k
+    simp only [List.any_eq_false, List.mem_map, Bool.not_eq_true] at ht
+    exact ht _ ⟨p, hp, rfl⟩
+  | @alt _ ps _ ih =>
+    intro ht k
+    rw [patFacts_alt, (altFacts_caps _).2] at ht
+    obtain ⟨xs, hp, -, h2⟩ := expand_parts env fuel k ps
+    rw [expand_alt]; dsimp only; rw [h2]
+    refine flatMap_checks_nil hp fun p hp k => ih p hp ?_ k
+    simp only [List.any_eq_false, List.mem_map, Bool.not_eq_true] at ht
+    exact ht _ ⟨p, hp, rfl⟩
+
+/-- Every range check a part of a sequence or alternatives makes is on a tag of that part. -/
+theorem parts_ranges {env : Env} {fuel : Nat} {ps : List Pat} {xs : List Expanded}
+    (hp : Pairs (fun x p => ∃ k, x = expand env fuel k p) xs ps)
+    (ih : ∀ p ∈ ps, ∀ k k' lo hi, PostCheck.range k' lo hi ∈ (expand env fuel k p).checks →
+      ∃ a, TagSub k' a (expand env fuel k p).core ∧ Within (some maxDigits) a)
+    {k' : Nat} {lo hi : Int} (hm : PostCheck.range k' lo hi ∈ xs.flatMap (·.checks)) :
+    ∃ x ∈ xs, ∃ a, TagSub k' a x.core ∧ Within (some maxDigits) a := by
+  obtain ⟨x, hx, hm⟩ := List.mem_flatMap.mp hm
+  obtain ⟨p, hp, k, rfl⟩ := hp.mem x hx
+  exact ⟨_, hx, ih p hp k k' lo hi hm⟩
+
+/--
+**Every capture range is checked on a short capture**: each range check
+expanding a pattern makes (its own integer captures', and those of the named
+patterns it uses) is on a tag whose body accepts only texts of at most
+`maxDigits` characters, given step 4's check of the pattern's own integer
+captures (`ownLimits`).
+-/
+theorem expand_ranges (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : Pat} (hwf : PatWF env rep p) :
+    ownLimits env p = .ok () → ∀ k k' lo hi, PostCheck.range k' lo hi ∈ (expand env fuel k p).checks →
+      ∃ a, TagSub k' a (expand env fuel k p).core ∧ Within (some maxDigits) a := by
+  induction hwf with
+  | lit | range => intro _ k k' lo hi hm; rw [expand] at hm; cases hm
+  | cls h => intro _ k k' lo hi hm; rw [expand, h] at hm; cases hm
+  | @pat _ n P hc hl _ =>
+    intro _ k k' lo hi hm
+    have hP : P.Ok := henv.lookup hl
+    rw [expand, hc] at hm ⊢; simp only [hl] at hm ⊢
+    obtain ⟨c, hcm, he⟩ := List.mem_map.mp hm
+    cases c with
+    | range j lo' hi' =>
+      simp only [PostCheck.shift, PostCheck.range.injEq] at he
+      obtain ⟨rfl, rfl, rfl⟩ := he
+      obtain ⟨a, hs, hw⟩ := hP.ranges j _ _ hcm
+      exact ⟨a.shift k, hs.shift k, within_shift hw k⟩
+    | conds => simp [PostCheck.shift] at he
+  | group _ ih => intro hol k; rw [ownLimits] at hol; rw [expand]; exact ih hol k
+  | opt _ ih =>
+    intro hol k k' lo hi hm
+    rw [ownLimits] at hol; rw [expand] at hm ⊢
+    obtain ⟨a, hs, hw⟩ := ih hol k k' lo hi hm
+    exact ⟨a, .opt hs, hw⟩
+  | @star _ p hwf' _ =>
+    intro _ k k' lo hi hm
+    rw [expand] at hm
+    rw [expand_checks_nil env fuel henv hwf' ((expand_ok env fuel henv hwf').1 rfl) k] at hm; cases hm
+  | @count _ p lo' hi' hwf' _ _ =>
+    intro _ k k' lo hi hm
+    rw [expand] at hm
+    rw [expand_checks_nil env fuel henv hwf' ((expand_ok env fuel henv hwf').1 rfl) k] at hm; cases hm
+  | @cap x p r hwf' ih =>
+    intro hol k k' lo hi hm
+    rw [ownLimits] at hol
+    have hcore : (expand env fuel k (.cap x p r)).core = .tag k (expand env fuel (k + 1) p).core := by
+      rcases r with _ | ⟨lo, hi⟩ <;> rw [expand]
+    rw [hcore]
+    rcases r with _ | ⟨elo, ehi⟩
+    · simp only [Option.isSome_none, Bool.false_eq_true, ite_false] at hol
+      rw [expand] at hm
+      simp only [List.append_nil] at hm
+      obtain ⟨a, hs, hw⟩ := ih hol (k + 1) k' lo hi hm
+      exact ⟨a, .tag hs, hw⟩
+    · simp only [Option.isSome_some, ite_true] at hol
+      split at hol
+      · next n hn =>
+        obtain ⟨_, h1, hol⟩ := bind_ok hol
+        have hle : n ≤ maxDigits := by unfold check at h1; split at h1 <;> simp_all
+        rw [expand] at hm
+        rcases List.mem_append.mp hm with hm | hm
+        · obtain ⟨a, hs, hw⟩ := ih hol (k + 1) k' lo hi hm
+          exact ⟨a, .tag hs, hw⟩
+        · have hk : k' = k := by
+            split at hm
+            · simp only [List.mem_singleton, PostCheck.range.injEq] at hm; exact hm.1
+            · cases hm
+          subst hk
+          exact ⟨_, .here, (Within.mono (fun m hm w hw =>
+            expand_longest env fuel henv hwf' (k' + 1) m (hn ▸ hm) w hw)) hle⟩
+      · obtain ⟨_, h1, _⟩ := bind_ok hol; cases h1
+  | @seq _ ps _ ih =>
+    intro hol k k' lo hi hm
+    rw [ownLimits] at hol
+    have hall := forM_ok _ _ hol
+    obtain ⟨xs, hp, h1, h2⟩ := expand_parts env fuel k ps
+    rw [expand_seq] at hm ⊢; dsimp only at hm ⊢; rw [h2] at hm; rw [h1]
+    obtain ⟨x, hx, a, hs, hw⟩ := parts_ranges hp
+      (fun p hp => ih p hp (hall ⟨p, hp⟩ (List.mem_attach _ _))) hm
+    exact ⟨a, hs.seqs (List.mem_map_of_mem hx), hw⟩
+  | @alt _ ps _ ih =>
+    intro hol k k' lo hi hm
+    rw [ownLimits] at hol
+    have hall := forM_ok _ _ hol
+    obtain ⟨xs, hp, h1, h2⟩ := expand_parts env fuel k ps
+    rw [expand_alt] at hm ⊢; dsimp only at hm ⊢; rw [h2] at hm; rw [h1]
+    obtain ⟨x, hx, a, hs, hw⟩ := parts_ranges hp
+      (fun p hp => ih p hp (hall ⟨p, hp⟩ (List.mem_attach _ _))) hm
+    exact ⟨a, hs.alts (List.mem_map_of_mem hx), hw⟩
+
 /-! ## Compiling a pattern -/
 
 theorem compilePat_ok {env : Env} {fuel : Nat} {p : Pat} {k : Nat} {x : Expanded}
@@ -696,9 +995,14 @@ theorem loadPat_ok {env : Env} {fuel : Nat} {body : Pat} {conds : List Cond} {P 
   unfold loadPat at h
   obtain ⟨⟨ctx, s⟩, h1, h⟩ := bind_ok h
   obtain ⟨a, t, h1, -⟩ := kbind_ok h1
-  have hexp := (expand_ok env fuel henv (scopePat_wf env fuel body false [] [] a t h1)).2
+  have hwf := scopePat_wf env fuel body false [] [] a t h1
+  have hexp := (expand_ok env fuel henv hwf).2
+  have hlong := expand_longest env fuel henv hwf
   dsimp only at h
-  obtain ⟨_, _, h⟩ := bind_ok h
+  obtain ⟨_, h4, h⟩ := bind_ok h
+  have hol : ownLimits env body = .ok () := by
+    unfold patLimits at h4; obtain ⟨u, h4, _⟩ := bind_ok h4; cases u; exact h4
+  have hrng := expand_ranges env fuel henv hwf hol
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
@@ -710,20 +1014,27 @@ theorem loadPat_ok {env : Env} {fuel : Nat} {body : Pat} {conds : List Cond} {P 
     cases h
     simp only [hc, ite_true] at *
     have := hexp 1
-    refine ⟨this.sets, this.stars, ?_, ?_, fun ht => by simp at ht⟩
+    refine ⟨this.sets, this.stars, ?_, ?_, fun ht => by simp at ht, within_tag (hlong 1),
+      fun ht => by simp at ht, fun k lo hi hm => ?_⟩
     · refine List.nodup_cons.mpr ⟨fun h => ?_, this.nodup⟩
       have := this.range 0 h; omega
     · intro t ht
       rcases List.mem_cons.mp ht with rfl | ht
       · simp
       · have h1 := this.range t ht; have h2 := this.next; simp only; omega
+    · rcases List.mem_append.mp hm with hm | hm
+      · obtain ⟨a, hs, hw⟩ := hrng 1 k lo hi hm
+        exact ⟨a, .tag hs, hw⟩
+      · simp at hm
   · next hc =>
     cases h
     simp only [Bool.not_eq_true] at hc
     simp only [hc] at *
     have := hexp 0
-    refine ⟨this.sets, this.stars, this.nodup, fun t ht => ?_, fun ht => ?_⟩
+    refine ⟨this.sets, this.stars, this.nodup, fun t ht => ?_, fun ht => ?_, hlong 0, fun ht => ?_, hrng 0⟩
     · have h1 := this.range t ht; have h2 := this.next; simp only; omega
     · simp only [Bool.or_false] at ht; simpa using this.caps0 ht
+    · simp only [Bool.or_false] at ht
+      exact expand_checks_nil env fuel henv hwf ht 0
 
 end Haus.RuleLang

@@ -655,7 +655,7 @@ about success, failure and the packages. R6 is about two successful runs: a
 folder can turn a success into an error (a second copy of a package with
 other files is `duplicate-package`), as intended.
 
-## The rule language: what is proven (phases 2 and 3)
+## The rule language: what is proven (phases 2 to 4)
 
 Proofs about the rule language's model (`Haus/RuleLang/`, design draft 3),
 in [`Haus/RuleLang/Proofs/`](Haus/RuleLang/Proofs), imported by
@@ -710,12 +710,24 @@ automaton of an `s is p` (`c.auto.run c.tags`, inside `runIs`), a tag rule's
 | `scopePat_wf`, `expand_ok`, `loadPat_ok` (LoadPatterns) | Step 3's scoping gives `PatWF`; expanding such a pattern gives a well-formed core with tags `k … next − 1`, each once, `next − k` its count of captures and markers; named patterns are stored that way (`EnvOk`) | — |
 | `kindOf_hasKind`, `scopePat_table`, `agreeFns` (LoadKinds) | `kindOf` accepting gives `HasKind` with `Env.fns`, and keeps its table of checked calls valid (`TableOk`); with each name once, `Env.fns` agrees with `Env.fn?` | text literals within the limit |
 | `loadType_steps` (LoadLoops), `loadType_ok`, `loadDefs_ok`, `load_spec` (Loaded) | Steps 3 and 6 of `loadType`, read off its loops (`forIn_inv`); every type's rule well formed (`CType.Ok`); the definitions keep `EnvOk` | — |
-| `load_intsFit` (IntsFit) | For `checkCase R type args`: every integer checking computes (`ClausesFit`: each condition `runConds` evaluates, at every node and inside called functions, and each named pattern's conditions run after a match, `PostFits`) fits a signed 64-bit integer; and every condition it evaluates is `Enough` with `R.fuel`, so checking never runs out of fuel (with `evalExpr_stable`, a condition's value is the one any larger fuel gives) | text literals within the limit; the arguments are values of the case's types (`ArgsFit`: an integer argument within its type's range, a text or bytes within the string limit) |
+| `load_intsFit` (IntsFit) | For `checkCase R type args`: every integer checking computes (`ClausesFit`: each condition `runConds` evaluates, at every node and inside called functions, and each named pattern's conditions run after a match, `PostFits`, and, since phase 4, each integer capture's own value before its range check, `CapsFit`) fits a signed 64-bit integer; and every condition it evaluates is `Enough` with `R.fuel`, so checking never runs out of fuel (with `evalExpr_stable`, a condition's value is the one any larger fuel gives) | text literals within the limit; the arguments are values of the case's types (`ArgsFit`: an integer argument within its type's range, a text or bytes within the string limit) |
 | `loadType_clauses`, `condsFit`, `loadType_fits`, `loadDefs_fits` (IntsFit) | Steps 2, 3, 5 and 6 of a case clause, condition by condition, with the names before each (`ClauseLoaded`); checking a clause keeps the names it binds in agreement with them (`EnvRel`, `IvsOk`), so `intsFit` applies at each condition | as above |
 | `loadPat_checksFit` (IntsFit), `expand_checksFit` (LoadCaptures) | A named pattern's conditions, and every list of checks a pattern expands to, compute only integers that fit (`ChecksFit`), with the file's functions or more | as above |
 | `scopePat_caps`, `scopePat_ranges`, `own_ranges`, `caps_envRel` (LoadCaptures) | Step 3's captures are expanding's (names and kinds, each name once and new); every integer capture has a range that fits 64 bits and a range check after the match; after a match whose checks pass, the captures hold what step 5 assumed | — |
 | `ivOf_enough`, `enough_append` (LoadFuel) | When step 5 (`ivOf`) accepts a kinded expression with fuel `n`, evaluating it with fuel `n` never runs out, whatever the names' values: `ivOf` recurses into every node evaluation can reach (both branches of an `if`, every argument, every called body) at the same depth, and `load` gives both the same fuel. So the limits need not bound the fuel, and no parser fact is needed | the functions agree (`AgreeFns`) |
 | `postChecks_ranges`, `postFits_append`, `postFits_shift`, `eval_append`, `intsFit_append` (Checking) | What passing the checks after a match says; checks of named patterns, shifted; more functions after the ones an expression calls change neither its value nor its integers | — |
+
+### Phase 4: the remaining assumptions, the spec's chapter, length first
+
+In [`Longest`](Haus/RuleLang/Proofs/Longest.lean) and the files above.
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `expand_longest` (LoadPatterns) | **The longest text is sound**: every text the expanded pattern accepts (`Accepts`, so every reading's text) has at most `(patFacts env p).longest` characters; named patterns are stored that way (`PatEntry.Ok.longest`) | the pattern passed step 3 (`PatWF`; a count's end not below its start is now part of it) |
+| `within_seq`, `within_alt`, `within_star`, `within_count_some`, `within_count_none`, `within_shift`, … (Longest) | `patFacts`' rules for the longest text (`addO`, `maxO`, `starO`, `mulO`) hold of the cores expanding builds (`Within`) | a bounded count's end not below its start |
+| `span_le`, `run_span_le` (Longest) | In a reading (and so in what `run` reports), a tag whose body accepts only texts of at most `N` characters closes at most `N` characters after it opens | distinct tags, none in a repetition (what loading gives) |
+| `expand_ranges` (LoadPatterns) | Every capture range a pattern's checks test, its own and its named patterns', is on a tag whose body reads at most `maxDigits` (18) characters | steps 3 and 4 (`ownLimits`) passed |
+| `capVal_fits`, `digitsValue_lt` (Checking), `isC_capsFit` (IntsFit) | So an integer capture's own value, read before its range check, is below `2 · 10¹⁸` and fits 64 bits; `load_intsFit` now includes it (`IsFits` has `CapsFit`) | — |
 
 Open:
 
@@ -725,12 +737,6 @@ Open:
   and `load_intsFit` take it as a hypothesis. Wanted: `parseFile input =
   .ok ds → ∀ d ∈ ds, d.LitsOk`, an invariant through the mutual parser
   (`Parse.expr` … `Parse.defs`).
-* **An integer capture's own value.** `load_intsFit` covers every integer
-  the conditions compute, and a capture's value inside them (it lies in its
-  declared range, which fits). Reading the capture's digits (`capVal`,
-  `digitsValue`) before its range check fits 64 bits because step 4 limits
-  an integer capture to 18 digits (`ownLimits`, `patFacts.longest`); that
-  `longest` bounds the texts a pattern reads is not proven.
 * **Inlining** ("as if inlined" preserves meaning) and **length first**
   (rejecting on `len(c) <= n` agrees with matching then checking): not
   attempted.
