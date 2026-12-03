@@ -238,41 +238,61 @@ const literalFor = (num: CmpNum, e: Expr): bigint => {
   return v
 }
 
-/** The kind of an inlined expression, with the interval of an integer; checks it fits 64 bits. */
-/** The widest integer an expression reaches, and the first interval that leaves 64 bits (an error of the interval step, reported after kinds). */
-export interface Widest { v: bigint; overflow?: string }
+/**
+ * What the kinds of one expression in one scope found: the widest integer it reaches, the first interval that
+ * leaves 64 bits (an error of the interval step, reported after kinds), and the kind of each node seen.
+ */
+export interface Widest { v: bigint; overflow?: string; readonly known: WeakMap<Expr, Kind> }
+export const newWidest = (): Widest => ({ v: 0n, known: new WeakMap() })
 
+/**
+ * The kind of an inlined expression, with the interval of an integer; checks it fits 64 bits. Each node once:
+ * inlining shares an argument between its uses and checks it where written, then again inside the body, so a
+ * call nested in calls would otherwise be checked again at every level (and as deep as it is nested).
+ */
 export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
-  /** Records an integer interval: the widest so far, and the first that leaves 64 bits. */
-  const fits = (iv: Interval): Interval => {
-    if ((iv[0] < I64[0] || iv[1] > I64[1]) && widest.overflow === undefined) widest.overflow = `an intermediate value may leave 64 bits: ${iv[0]}..${iv[1]}`
-    widest.v = maxB(widest.v, -iv[0], iv[1])
-    return iv
+  const seen = widest.known.get(e)
+  if (seen !== undefined) return seen
+  const k = kindOfNode(e, scope, widest)
+  widest.known.set(e, k)
+  return k
+}
+
+/** Records an integer interval: the widest so far, and the first that leaves 64 bits. */
+function fits(widest: Widest, iv: Interval): Interval {
+  if ((iv[0] < I64[0] || iv[1] > I64[1]) && widest.overflow === undefined) widest.overflow = `an intermediate value may leave 64 bits: ${iv[0]}..${iv[1]}`
+  widest.v = maxB(widest.v, -iv[0], iv[1])
+  return iv
+}
+// kindOfNode calls kindOf directly or through one of these: module functions, so a level of nesting costs a few
+// small frames and no closures.
+function intOf(x: Expr, scope: Scope, widest: Widest): Interval {
+  const k = kindOf(x, scope, widest)
+  return k.k === "int" ? k.iv : k.k === "cmp" ? invalid(`a ${k.num} is compared only`) : invalid(`expected an integer, found ${k.k}`)
+}
+function boolOf(x: Expr, scope: Scope, widest: Widest): void {
+  if (kindOf(x, scope, widest).k !== "bool") invalid("expected a condition")
+}
+function captureOf(scope: Scope, name: string): Capture {
+  const v = scope.get(name)
+  return v?.k === "cap" ? v.c : invalid(`${name} is not a capture`)
+}
+/** A comparison: two integers, two texts (== and != only), or a compared-only number with its own type or a literal. */
+function compare(a: Expr, b: Expr, ordered: boolean, scope: Scope, widest: Widest): Kind {
+  const [ka, kb] = [kindOf(a, scope, widest), kindOf(b, scope, widest)]
+  if (ka.k === "cmp" || kb.k === "cmp") {
+    const num = ka.k === "cmp" ? ka.num : (kb as { num: CmpNum }).num
+    if (ka.k === "cmp" && kb.k === "cmp" && ka.num !== kb.num) invalid(`a ${ka.num} compares with a ${kb.num}`)
+    if (ka.k !== "cmp") literalFor(num, a)
+    if (kb.k !== "cmp") literalFor(num, b)
+    return BOOL
   }
-  const int = (iv: Interval): Kind => ({ k: "int", iv: fits(iv) })
-  // kindOf calls itself directly or through one of these: at most two frames per level of nesting.
-  const intOf = (x: Expr): Interval => {
-    const k = kindOf(x, scope, widest)
-    return k.k === "int" ? k.iv : k.k === "cmp" ? invalid(`a ${k.num} is compared only`) : invalid(`expected an integer, found ${k.k}`)
-  }
-  const bool = (x: Expr): void => void (kindOf(x, scope, widest).k === "bool" || invalid("expected a condition"))
-  const capture = (name: string) => {
-    const v = scope.get(name)
-    return v?.k === "cap" ? v.c : invalid(`${name} is not a capture`)
-  }
-  /** A comparison: two integers, two texts (== and != only), or a compared-only number with its own type or a literal. */
-  const compare = (a: Expr, b: Expr, ordered: boolean): Kind => {
-    const [ka, kb] = [kindOf(a, scope, widest), kindOf(b, scope, widest)]
-    if (ka.k === "cmp" || kb.k === "cmp") {
-      const num = ka.k === "cmp" ? ka.num : (kb as { num: CmpNum }).num
-      if (ka.k === "cmp" && kb.k === "cmp" && ka.num !== kb.num) invalid(`a ${ka.num} compares with a ${kb.num}`)
-      if (ka.k !== "cmp") literalFor(num, a)
-      if (kb.k !== "cmp") literalFor(num, b)
-      return BOOL
-    }
-    if (ka.k === "int" && kb.k === "int") return BOOL
-    return !ordered && ka.k === "text" && kb.k === "text" ? BOOL : invalid(`${ka.k} and ${kb.k} can't be compared${ordered ? " by order" : ""}`)
-  }
+  if (ka.k === "int" && kb.k === "int") return BOOL
+  return !ordered && ka.k === "text" && kb.k === "text" ? BOOL : invalid(`${ka.k} and ${kb.k} can't be compared${ordered ? " by order" : ""}`)
+}
+
+function kindOfNode(e: Expr, scope: Scope, widest: Widest): Kind {
+  const int = (iv: Interval): Kind => ({ k: "int", iv: fits(widest, iv) })
   switch (e.k) {
     case "num": return int([e.v, e.v])
     case "str": return TEXT
@@ -283,53 +303,53 @@ export function kindOf(e: Expr, scope: Scope, widest: Widest): Kind {
       return v.c.int ? int(v.c.iv) : TEXT
     }
     case "dflt": {
-      const c = capture(e.name)
+      const c = captureOf(scope, e.name)
       const d = literal(e.v)
       if (c.int && d !== undefined) return int([minB(c.iv[0], d), maxB(c.iv[1], d)])
       return !c.int && e.v.k === "str" ? TEXT : invalid(`the default of ${e.name} is of another kind`)
     }
     case "call": {
-      if (e.name === "has") return e.args[0]!.k === "var" && capture(e.args[0]!.name) ? BOOL : invalid("has takes a capture")
+      if (e.name === "has") return e.args[0]!.k === "var" && captureOf(scope, e.args[0]!.name) ? BOOL : invalid("has takes a capture")
       const k = kindOf(e.args[0]!, scope, widest).k
       if (k !== "text" && k !== "bytes") invalid("len takes a text or bytes")
       // Always 0..16 Mi: a tighter interval would change which rules load (draft v3, decided).
       return int([0n, TEXT_MAX])
     }
-    // A run of `not` or of unary `-` is a loop: no frame per level.
+    // A run of `not` or of unary `-` is a loop, down to a node seen before: no frame per level.
     case "not": {
       let x = e.a
-      while (x.k === "not") x = x.a
-      bool(x)
+      while (x.k === "not" && !widest.known.has(x)) x = x.a
+      boolOf(x, scope, widest)
       return BOOL
     }
     case "neg": {
       let [x, n] = [e.a, 1]
-      while (x.k === "neg") [x, n] = [x.a, n + 1]
-      return { k: "int", iv: Array.from({ length: n }).reduce<Interval>(([lo, hi]) => fits([-hi, -lo]), intOf(x)) }
+      while (x.k === "neg" && !widest.known.has(x)) [x, n] = [x.a, n + 1]
+      return { k: "int", iv: Array.from({ length: n }).reduce<Interval>(([lo, hi]) => fits(widest, [-hi, -lo]), intOf(x, scope, widest)) }
     }
     case "if": {
-      bool(e.c)
+      boolOf(e.c, scope, widest)
       const [t, f] = [kindOf(e.t, scope, widest), kindOf(e.e, scope, widest)]
       if (t.k === "bool" && f.k === "bool") return BOOL
       if (t.k === "int" && f.k === "int") return int([minB(t.iv[0], f.iv[0]), maxB(t.iv[1], f.iv[1])])
       return invalid("if chooses between two integers or two conditions")
     }
-    case "inr": compare(e.a, e.lo, true); compare(e.a, e.hi, true); return BOOL
+    case "inr": compare(e.a, e.lo, true, scope, widest); compare(e.a, e.hi, true, scope, widest); return BOOL
     case "ins": {
       const k = kindOf(e.a, scope, widest)
       const ok = e.set.every((x) => (k.k === "int" ? literal(x) !== undefined : k.k === "cmp" ? literalFor(k.num, x) !== undefined : k.k === "text" && x.k === "str"))
       return ok ? BOOL : invalid("in { … } takes literals of the kind on its left")
     }
     case "is": return invalid("`is` stands only at the start of a condition")
-    case "bin": return compare(e.a, e.b, !(e.op === "==" || e.op === "!="))
+    case "bin": return compare(e.a, e.b, !(e.op === "==" || e.op === "!="), scope, widest)
     case "chain": {
       if (e.ops[0] === "and" || e.ops[0] === "or") {
-        for (const x of e.xs) bool(x)
+        for (const x of e.xs) boolOf(x, scope, widest)
         return BOOL
       }
       // Left to right, each operator on the interval so far and the next operand's, each result checked.
-      let acc = intOf(e.xs[0]!)
-      for (const [i, op] of e.ops.entries()) acc = fits(arith(op, acc, intOf(e.xs[i + 1]!), operands(e, i)))
+      let acc = intOf(e.xs[0]!, scope, widest)
+      for (const [i, op] of e.ops.entries()) acc = fits(widest, arith(op, acc, intOf(e.xs[i + 1]!, scope, widest), operands(e, i)))
       return { k: "int", iv: acc }
     }
   }
@@ -357,7 +377,7 @@ const operands = (e: Extract<Expr, { readonly k: "chain" }>, i: number): readonl
 /** A constant integer expression (the ends of a capture's range). */
 export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): bigint => {
   checkNames(e, () => false, fns)
-  const widest: Widest = { v: 0n }
+  const widest = newWidest()
   const x = inline(e, fns, used, (a) => void kindOf(a, new Map(), widest))
   const k = kindOf(x, new Map(), widest)
   if (widest.overflow !== undefined) invalid(widest.overflow)
@@ -455,7 +475,7 @@ function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>)
   const capOf = (name: string) => (scope.get(name) as { c: Capture }).c
   const val = (x: Expr): Value => (x.k === "str" ? x.v : ops.lit(literal(x)!))
   const cmpNum = (x: Expr): CmpNum | undefined => {
-    const k = kindOf(x, scope, { v: 0n })
+    const k = kindOf(x, scope, newWidest())
     return k.k === "cmp" ? k.num : undefined
   }
   /** A comparison of a compared-only number: both sides as that type's values. */

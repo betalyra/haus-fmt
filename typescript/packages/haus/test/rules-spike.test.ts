@@ -411,32 +411,43 @@ describe("rule spike: the Lean clean room's proofs (phase 2)", () => {
   it("every nesting shape up to 2000 levels reaches its error without a RangeError", () => {
     const rule = (cond: string, before = 's is "a"') => T(`${before}, ${cond}`, "a", "b")
     const around = (n: number, open: string, inner: string, close: string) => `${open.repeat(n)}${inner}${close.repeat(n)}`
-    // Calls of a function: each a level, and `len(s)` one more.
-    const calls = (n: number) => `fn f(x) = x\n${rule(`${around(n, "f(", "len(s)", ")")} > 0`)}`
-    rejects(calls(1999), "rule-too-large", /nesting deeper than 128/)
-    rejects(calls(2000), "rule-too-large", /nesting deeper than 2000/)
+    // Each shape loads at depth 1 or 2 (it is grammatical), then is nested to 2000 levels and one more.
+    // Calls of a function: each a level, and `len(s)` one more; the body just its argument, or more.
+    const calls = (body: string, n: number) => `fn f(x) = ${body}\n${rule(`${around(n, "f(", "len(s)", ")")} != 0`)}`
+    for (const body of ["x", "x + 1", "1 + x", "-x", "x + x"]) {
+      accepts(calls(body, 1))
+      rejects(calls(body, 1999), "rule-too-large", /nesting deeper than 128/)
+      rejects(calls(body, 2000), "rule-too-large", /nesting deeper than 2000/)
+    }
     // A chain of function definitions, 2000 deep: each call a level after inlining.
     const fnChain = ["fn f1(x) = x", ...Array.from({ length: 1999 }, (_, i) => `fn f${i + 2}(x) = f${i + 1}(x)`)].join("\n")
     rejects(`${fnChain}\n${rule("f2000(len(s)) > 0")}`, "rule-too-large", /nesting deeper than 128/)
     // Captures nested 2000 deep (also more than 32 of them).
     const captures = (n: number) => rule("len(s) > 0", `s is ${Array.from({ length: n }, (_, i) => `{c${i}: `).join("")}"a"${"}".repeat(n)}`)
+    accepts(captures(1))
     rejects(captures(2000), "rule-too-large", /than 32 captures|nesting deeper than 128/)
     rejects(captures(2001), "rule-too-large", /nesting deeper than 2000/)
-    // if … then (if …) else 0: two levels each; if … else if …: one each.
-    const ifs = (n: number) => `len(s) > ${around(n / 2, "if 1 > 0 then (", "1", ") else 0")}`
+    // An `if` is no comparison's operand without parentheses. `(if 1 > 0 then (if …) else 0)`: two levels per `(if`.
+    const ifs = (n: number) => `len(s) >= ${around(n / 2, "(if 1 > 0 then ", "1", " else 0)")}`
+    accepts(rule(ifs(2)))
     rejects(rule(ifs(2000)), "rule-too-large", /nesting deeper than 128/)
     rejects(rule(ifs(2002)), "rule-too-large", /nesting deeper than 2000/)
-    const elseIfs = (n: number) => `len(s) > ${"if 1 > 0 then 0 else ".repeat(n)}1`
+    // `(if … else if … else 1)`: the parentheses and one level per `if`.
+    const elseIfs = (n: number) => `len(s) >= (${"if 1 > 0 then 0 else ".repeat(n - 1)}1)`
+    accepts(rule(elseIfs(2)))
     rejects(rule(elseIfs(2000)), "rule-too-large", /nesting deeper than 128/)
     rejects(rule(elseIfs(2001)), "rule-too-large", /nesting deeper than 2000/)
     // len(len(…)): a kind error, which comes before the nesting; beyond 2000 the parser stops first.
     rejects(rule(`${around(2000, "len(", "s", ")")} > 0`), "rule-invalid", "len takes a text or bytes")
     rejects(rule(`${around(2001, "len(", "s", ")")} > 0`), "rule-too-large", /nesting deeper than 2000/)
     // has and ?? deep inside parentheses: has(…) is a level for the parser, none after it.
-    const optional = (cond: string) => rule(cond, "s is {x: digit in 0..9}?")
+    const optional = (cond: string) => T(`s is {x: digit in 0..9}?, ${cond}`, "1", "a")
+    accepts(optional("(has(x))"))
     rejects(optional(around(1999, "(", "has(x)", ")")), "rule-too-large", /nesting deeper than 128/)
     rejects(optional(around(2000, "(", "has(x)", ")")), "rule-too-large", /nesting deeper than 2000/)
-    rejects(optional(`len(s) > ${around(2000, "(", "x ?? 0", ")")}`), "rule-too-large", /nesting deeper than 128/)
+    accepts(optional("len(s) >= (x ?? 0)"))
+    rejects(optional(`len(s) >= ${around(2000, "(", "x ?? 0", ")")}`), "rule-too-large", /nesting deeper than 128/)
+    rejects(optional(`len(s) >= ${around(2001, "(", "x ?? 0", ")")}`), "rule-too-large", /nesting deeper than 2000/)
     // A chain of named-pattern references, with or without conditions: too deep at the 129th, wherever the chain ends.
     const refs = (first: string) => [`pattern p0 = ${first}`, ...Array.from({ length: 2000 }, (_, i) => `pattern p${i + 1} = p${i}`)].join("\n")
     rejects(refs('"x"'), "rule-too-large", /nesting deeper than 128/)
