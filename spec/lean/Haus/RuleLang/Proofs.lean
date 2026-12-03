@@ -8,9 +8,18 @@ import Haus.RuleLang.Proofs.Ambiguity
 import Haus.RuleLang.Proofs.Intervals
 import Haus.RuleLang.Proofs.Cost
 import Haus.RuleLang.Proofs.Fuel
+import Haus.RuleLang.Proofs.LoadPatterns
+import Haus.RuleLang.Proofs.LoadKinds
+import Haus.RuleLang.Proofs.LoadLoops
+import Haus.RuleLang.Proofs.Loaded
+import Haus.RuleLang.Proofs.EndToEnd
+import Haus.RuleLang.Proofs.Checking
+import Haus.RuleLang.Proofs.LoadCaptures
+import Haus.RuleLang.Proofs.LoadFuel
+import Haus.RuleLang.Proofs.IntsFit
 
 /-!
-# The rule language: proofs about the model (phase 2)
+# The rule language: proofs about the model (phases 2 and 3)
 
 Machine-checked claims about the reference model of `Haus.RuleLang`, each
 with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
@@ -27,4 +36,13 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | Intervals are sound; every intermediate integer fits 64 bits | `Haus.RuleLang.Proofs.Intervals` |
 | Matching costs at most one live entry per position per character | `Haus.RuleLang.Proofs.Cost` |
 | Fuel: once enough, more changes nothing | `Haus.RuleLang.Proofs.Fuel` |
+| Loading builds well-formed patterns | `Haus.RuleLang.Proofs.LoadPatterns` |
+| Step 3 gives `HasKind`; the functions agree | `Haus.RuleLang.Proofs.LoadKinds` |
+| The loops of `loadType` | `Haus.RuleLang.Proofs.LoadLoops` |
+| What `load` returns | `Haus.RuleLang.Proofs.Loaded` |
+| End to end: matching and captures for every loaded rule | `Haus.RuleLang.Proofs.EndToEnd` |
+| Checking a value: the checks after a match, names and values | `Haus.RuleLang.Proofs.Checking` |
+| Captures: step 3, step 5 and expanding agree | `Haus.RuleLang.Proofs.LoadCaptures` |
+| The fuel `load` gives is enough (step 5 visits every path) | `Haus.RuleLang.Proofs.LoadFuel` |
+| End to end: every integer checking computes fits 64 bits; the fuel is enough | `Haus.RuleLang.Proofs.IntsFit` |
 -/

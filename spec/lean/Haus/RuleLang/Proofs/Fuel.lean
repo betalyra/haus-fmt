@@ -9,8 +9,9 @@ an `if` it takes, the bodies of the functions it calls).
 `evalExpr_stable`: then any larger fuel gives the same value. So the
 meaning of a condition doesn't depend on the fuel, once it suffices.
 
-Open (see the README): that the fuel `load` gives, `4 · |file| + 64`, is
-enough for every condition of a loaded rule.
+That the fuel `load` gives is enough for every condition of a loaded rule
+is `ivOf_enough` (`Haus.RuleLang.Proofs.LoadFuel`) and, end to end,
+`load_intsFit` (`Haus.RuleLang.Proofs.IntsFit`).
 -/
 
 namespace Haus.RuleLang
