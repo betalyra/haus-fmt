@@ -368,7 +368,7 @@ fn parse_file(text: &str, imported_spreads: bool, for_rules: bool) -> Result<Fil
     let mut warnings = check(&file, for_rules).map_err(at)?;
     // Before spreads are copied in, so each use is reported once, where it is written.
     warnings.extend(deprecated_uses(&file));
-    let file = expand(file, imported_spreads).map_err(at)?;
+    let file = expand(file, imported_spreads || for_rules, for_rules).map_err(at)?;
     guarded(&file).map_err(at)?;
     warnings.sort_by_key(|(pos, _, _)| *pos);
     let types = file
@@ -1287,12 +1287,13 @@ pub type Fail = (usize, Code, String);
 /// record the named record's fields, in the place they are written. Whether
 /// the result is open or closed stays its own (spec §14).
 /// With `keep_imported`, spreads of imported types stay (see [`parse_with_imported_spreads`]).
-fn expand(file: File, keep_imported: bool) -> Result<File, Fail> {
+fn expand(file: File, keep_imported: bool, loose: bool) -> Result<File, Fail> {
     let mut x = Expander {
         defs: file.types.iter().map(|d| (d.name.clone(), d.clone())).collect(),
         imported: names(file.imports.iter().filter(|i| !i.module.starts_with("std/"))),
         std: names(file.imports.iter().filter(|i| i.module.starts_with("std/"))),
         keep_imported,
+        loose,
         done: HashMap::new(),
         busy: vec![],
     };
@@ -1314,6 +1315,9 @@ struct Expander {
     std: HashSet<String>,
     /// Leave spreads of imported types in place, for the resolver.
     keep_imported: bool,
+    /// Leave spreads of names the file doesn't define in place too (the
+    /// rule language's batch format, which resolves nothing).
+    loose: bool,
     /// Bodies of definitions already expanded.
     done: HashMap<String, Ty>,
     /// Definitions being expanded, to catch a type that spreads itself.
@@ -1382,7 +1386,7 @@ impl Expander {
                     name = next
                 }
                 Some(_) => return false,
-                None => return self.imported.contains(name),
+                None => return self.imported.contains(name) || self.loose,
             }
         }
         false
