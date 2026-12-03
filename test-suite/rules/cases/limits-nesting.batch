@@ -1,0 +1,1425 @@
+Nesting (rules.md §7.5, §7.6): 128 levels, counted after inlining named patterns
+and functions. fn f1(x) = x, fn f_i(x) = f_(i-1)(x); pattern p1 = "a", pattern p_i = p_(i-1).
+
+=== rules f128(1) has 128 levels (rules.md §7.5)
+fn f1(x) = x
+fn f2(x) = f1(x)
+fn f3(x) = f2(x)
+fn f4(x) = f3(x)
+fn f5(x) = f4(x)
+fn f6(x) = f5(x)
+fn f7(x) = f6(x)
+fn f8(x) = f7(x)
+fn f9(x) = f8(x)
+fn f10(x) = f9(x)
+fn f11(x) = f10(x)
+fn f12(x) = f11(x)
+fn f13(x) = f12(x)
+fn f14(x) = f13(x)
+fn f15(x) = f14(x)
+fn f16(x) = f15(x)
+fn f17(x) = f16(x)
+fn f18(x) = f17(x)
+fn f19(x) = f18(x)
+fn f20(x) = f19(x)
+fn f21(x) = f20(x)
+fn f22(x) = f21(x)
+fn f23(x) = f22(x)
+fn f24(x) = f23(x)
+fn f25(x) = f24(x)
+fn f26(x) = f25(x)
+fn f27(x) = f26(x)
+fn f28(x) = f27(x)
+fn f29(x) = f28(x)
+fn f30(x) = f29(x)
+fn f31(x) = f30(x)
+fn f32(x) = f31(x)
+fn f33(x) = f32(x)
+fn f34(x) = f33(x)
+fn f35(x) = f34(x)
+fn f36(x) = f35(x)
+fn f37(x) = f36(x)
+fn f38(x) = f37(x)
+fn f39(x) = f38(x)
+fn f40(x) = f39(x)
+fn f41(x) = f40(x)
+fn f42(x) = f41(x)
+fn f43(x) = f42(x)
+fn f44(x) = f43(x)
+fn f45(x) = f44(x)
+fn f46(x) = f45(x)
+fn f47(x) = f46(x)
+fn f48(x) = f47(x)
+fn f49(x) = f48(x)
+fn f50(x) = f49(x)
+fn f51(x) = f50(x)
+fn f52(x) = f51(x)
+fn f53(x) = f52(x)
+fn f54(x) = f53(x)
+fn f55(x) = f54(x)
+fn f56(x) = f55(x)
+fn f57(x) = f56(x)
+fn f58(x) = f57(x)
+fn f59(x) = f58(x)
+fn f60(x) = f59(x)
+fn f61(x) = f60(x)
+fn f62(x) = f61(x)
+fn f63(x) = f62(x)
+fn f64(x) = f63(x)
+fn f65(x) = f64(x)
+fn f66(x) = f65(x)
+fn f67(x) = f66(x)
+fn f68(x) = f67(x)
+fn f69(x) = f68(x)
+fn f70(x) = f69(x)
+fn f71(x) = f70(x)
+fn f72(x) = f71(x)
+fn f73(x) = f72(x)
+fn f74(x) = f73(x)
+fn f75(x) = f74(x)
+fn f76(x) = f75(x)
+fn f77(x) = f76(x)
+fn f78(x) = f77(x)
+fn f79(x) = f78(x)
+fn f80(x) = f79(x)
+fn f81(x) = f80(x)
+fn f82(x) = f81(x)
+fn f83(x) = f82(x)
+fn f84(x) = f83(x)
+fn f85(x) = f84(x)
+fn f86(x) = f85(x)
+fn f87(x) = f86(x)
+fn f88(x) = f87(x)
+fn f89(x) = f88(x)
+fn f90(x) = f89(x)
+fn f91(x) = f90(x)
+fn f92(x) = f91(x)
+fn f93(x) = f92(x)
+fn f94(x) = f93(x)
+fn f95(x) = f94(x)
+fn f96(x) = f95(x)
+fn f97(x) = f96(x)
+fn f98(x) = f97(x)
+fn f99(x) = f98(x)
+fn f100(x) = f99(x)
+fn f101(x) = f100(x)
+fn f102(x) = f101(x)
+fn f103(x) = f102(x)
+fn f104(x) = f103(x)
+fn f105(x) = f104(x)
+fn f106(x) = f105(x)
+fn f107(x) = f106(x)
+fn f108(x) = f107(x)
+fn f109(x) = f108(x)
+fn f110(x) = f109(x)
+fn f111(x) = f110(x)
+fn f112(x) = f111(x)
+fn f113(x) = f112(x)
+fn f114(x) = f113(x)
+fn f115(x) = f114(x)
+fn f116(x) = f115(x)
+fn f117(x) = f116(x)
+fn f118(x) = f117(x)
+fn f119(x) = f118(x)
+fn f120(x) = f119(x)
+fn f121(x) = f120(x)
+fn f122(x) = f121(x)
+fn f123(x) = f122(x)
+fn f124(x) = f123(x)
+fn f125(x) = f124(x)
+fn f126(x) = f125(x)
+fn f127(x) = f126(x)
+fn f128(x) = f127(x)
+type T = closed < T String >
+  by "test"
+  where T(s): f128(1) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00000 load ok
+00000 0 ok
+
+=== rules f129(1) has 129
+fn f1(x) = x
+fn f2(x) = f1(x)
+fn f3(x) = f2(x)
+fn f4(x) = f3(x)
+fn f5(x) = f4(x)
+fn f6(x) = f5(x)
+fn f7(x) = f6(x)
+fn f8(x) = f7(x)
+fn f9(x) = f8(x)
+fn f10(x) = f9(x)
+fn f11(x) = f10(x)
+fn f12(x) = f11(x)
+fn f13(x) = f12(x)
+fn f14(x) = f13(x)
+fn f15(x) = f14(x)
+fn f16(x) = f15(x)
+fn f17(x) = f16(x)
+fn f18(x) = f17(x)
+fn f19(x) = f18(x)
+fn f20(x) = f19(x)
+fn f21(x) = f20(x)
+fn f22(x) = f21(x)
+fn f23(x) = f22(x)
+fn f24(x) = f23(x)
+fn f25(x) = f24(x)
+fn f26(x) = f25(x)
+fn f27(x) = f26(x)
+fn f28(x) = f27(x)
+fn f29(x) = f28(x)
+fn f30(x) = f29(x)
+fn f31(x) = f30(x)
+fn f32(x) = f31(x)
+fn f33(x) = f32(x)
+fn f34(x) = f33(x)
+fn f35(x) = f34(x)
+fn f36(x) = f35(x)
+fn f37(x) = f36(x)
+fn f38(x) = f37(x)
+fn f39(x) = f38(x)
+fn f40(x) = f39(x)
+fn f41(x) = f40(x)
+fn f42(x) = f41(x)
+fn f43(x) = f42(x)
+fn f44(x) = f43(x)
+fn f45(x) = f44(x)
+fn f46(x) = f45(x)
+fn f47(x) = f46(x)
+fn f48(x) = f47(x)
+fn f49(x) = f48(x)
+fn f50(x) = f49(x)
+fn f51(x) = f50(x)
+fn f52(x) = f51(x)
+fn f53(x) = f52(x)
+fn f54(x) = f53(x)
+fn f55(x) = f54(x)
+fn f56(x) = f55(x)
+fn f57(x) = f56(x)
+fn f58(x) = f57(x)
+fn f59(x) = f58(x)
+fn f60(x) = f59(x)
+fn f61(x) = f60(x)
+fn f62(x) = f61(x)
+fn f63(x) = f62(x)
+fn f64(x) = f63(x)
+fn f65(x) = f64(x)
+fn f66(x) = f65(x)
+fn f67(x) = f66(x)
+fn f68(x) = f67(x)
+fn f69(x) = f68(x)
+fn f70(x) = f69(x)
+fn f71(x) = f70(x)
+fn f72(x) = f71(x)
+fn f73(x) = f72(x)
+fn f74(x) = f73(x)
+fn f75(x) = f74(x)
+fn f76(x) = f75(x)
+fn f77(x) = f76(x)
+fn f78(x) = f77(x)
+fn f79(x) = f78(x)
+fn f80(x) = f79(x)
+fn f81(x) = f80(x)
+fn f82(x) = f81(x)
+fn f83(x) = f82(x)
+fn f84(x) = f83(x)
+fn f85(x) = f84(x)
+fn f86(x) = f85(x)
+fn f87(x) = f86(x)
+fn f88(x) = f87(x)
+fn f89(x) = f88(x)
+fn f90(x) = f89(x)
+fn f91(x) = f90(x)
+fn f92(x) = f91(x)
+fn f93(x) = f92(x)
+fn f94(x) = f93(x)
+fn f95(x) = f94(x)
+fn f96(x) = f95(x)
+fn f97(x) = f96(x)
+fn f98(x) = f97(x)
+fn f99(x) = f98(x)
+fn f100(x) = f99(x)
+fn f101(x) = f100(x)
+fn f102(x) = f101(x)
+fn f103(x) = f102(x)
+fn f104(x) = f103(x)
+fn f105(x) = f104(x)
+fn f106(x) = f105(x)
+fn f107(x) = f106(x)
+fn f108(x) = f107(x)
+fn f109(x) = f108(x)
+fn f110(x) = f109(x)
+fn f111(x) = f110(x)
+fn f112(x) = f111(x)
+fn f113(x) = f112(x)
+fn f114(x) = f113(x)
+fn f115(x) = f114(x)
+fn f116(x) = f115(x)
+fn f117(x) = f116(x)
+fn f118(x) = f117(x)
+fn f119(x) = f118(x)
+fn f120(x) = f119(x)
+fn f121(x) = f120(x)
+fn f122(x) = f121(x)
+fn f123(x) = f122(x)
+fn f124(x) = f123(x)
+fn f125(x) = f124(x)
+fn f126(x) = f125(x)
+fn f127(x) = f126(x)
+fn f128(x) = f127(x)
+fn f129(x) = f128(x)
+type T = closed < T String >
+  by "test"
+  where T(s): f129(1) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00001 load err rule-too-large
+
+=== rules f128(len(s)) has 129: the argument at its parameter's place
+fn f1(x) = x
+fn f2(x) = f1(x)
+fn f3(x) = f2(x)
+fn f4(x) = f3(x)
+fn f5(x) = f4(x)
+fn f6(x) = f5(x)
+fn f7(x) = f6(x)
+fn f8(x) = f7(x)
+fn f9(x) = f8(x)
+fn f10(x) = f9(x)
+fn f11(x) = f10(x)
+fn f12(x) = f11(x)
+fn f13(x) = f12(x)
+fn f14(x) = f13(x)
+fn f15(x) = f14(x)
+fn f16(x) = f15(x)
+fn f17(x) = f16(x)
+fn f18(x) = f17(x)
+fn f19(x) = f18(x)
+fn f20(x) = f19(x)
+fn f21(x) = f20(x)
+fn f22(x) = f21(x)
+fn f23(x) = f22(x)
+fn f24(x) = f23(x)
+fn f25(x) = f24(x)
+fn f26(x) = f25(x)
+fn f27(x) = f26(x)
+fn f28(x) = f27(x)
+fn f29(x) = f28(x)
+fn f30(x) = f29(x)
+fn f31(x) = f30(x)
+fn f32(x) = f31(x)
+fn f33(x) = f32(x)
+fn f34(x) = f33(x)
+fn f35(x) = f34(x)
+fn f36(x) = f35(x)
+fn f37(x) = f36(x)
+fn f38(x) = f37(x)
+fn f39(x) = f38(x)
+fn f40(x) = f39(x)
+fn f41(x) = f40(x)
+fn f42(x) = f41(x)
+fn f43(x) = f42(x)
+fn f44(x) = f43(x)
+fn f45(x) = f44(x)
+fn f46(x) = f45(x)
+fn f47(x) = f46(x)
+fn f48(x) = f47(x)
+fn f49(x) = f48(x)
+fn f50(x) = f49(x)
+fn f51(x) = f50(x)
+fn f52(x) = f51(x)
+fn f53(x) = f52(x)
+fn f54(x) = f53(x)
+fn f55(x) = f54(x)
+fn f56(x) = f55(x)
+fn f57(x) = f56(x)
+fn f58(x) = f57(x)
+fn f59(x) = f58(x)
+fn f60(x) = f59(x)
+fn f61(x) = f60(x)
+fn f62(x) = f61(x)
+fn f63(x) = f62(x)
+fn f64(x) = f63(x)
+fn f65(x) = f64(x)
+fn f66(x) = f65(x)
+fn f67(x) = f66(x)
+fn f68(x) = f67(x)
+fn f69(x) = f68(x)
+fn f70(x) = f69(x)
+fn f71(x) = f70(x)
+fn f72(x) = f71(x)
+fn f73(x) = f72(x)
+fn f74(x) = f73(x)
+fn f75(x) = f74(x)
+fn f76(x) = f75(x)
+fn f77(x) = f76(x)
+fn f78(x) = f77(x)
+fn f79(x) = f78(x)
+fn f80(x) = f79(x)
+fn f81(x) = f80(x)
+fn f82(x) = f81(x)
+fn f83(x) = f82(x)
+fn f84(x) = f83(x)
+fn f85(x) = f84(x)
+fn f86(x) = f85(x)
+fn f87(x) = f86(x)
+fn f88(x) = f87(x)
+fn f89(x) = f88(x)
+fn f90(x) = f89(x)
+fn f91(x) = f90(x)
+fn f92(x) = f91(x)
+fn f93(x) = f92(x)
+fn f94(x) = f93(x)
+fn f95(x) = f94(x)
+fn f96(x) = f95(x)
+fn f97(x) = f96(x)
+fn f98(x) = f97(x)
+fn f99(x) = f98(x)
+fn f100(x) = f99(x)
+fn f101(x) = f100(x)
+fn f102(x) = f101(x)
+fn f103(x) = f102(x)
+fn f104(x) = f103(x)
+fn f105(x) = f104(x)
+fn f106(x) = f105(x)
+fn f107(x) = f106(x)
+fn f108(x) = f107(x)
+fn f109(x) = f108(x)
+fn f110(x) = f109(x)
+fn f111(x) = f110(x)
+fn f112(x) = f111(x)
+fn f113(x) = f112(x)
+fn f114(x) = f113(x)
+fn f115(x) = f114(x)
+fn f116(x) = f115(x)
+fn f117(x) = f116(x)
+fn f118(x) = f117(x)
+fn f119(x) = f118(x)
+fn f120(x) = f119(x)
+fn f121(x) = f120(x)
+fn f122(x) = f121(x)
+fn f123(x) = f122(x)
+fn f124(x) = f123(x)
+fn f125(x) = f124(x)
+fn f126(x) = f125(x)
+fn f127(x) = f126(x)
+fn f128(x) = f127(x)
+type T = closed < T String >
+  by "test"
+  where T(s): f128(len(s)) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00002 load err rule-too-large
+
+=== rules f127(len(s)) has 128
+fn f1(x) = x
+fn f2(x) = f1(x)
+fn f3(x) = f2(x)
+fn f4(x) = f3(x)
+fn f5(x) = f4(x)
+fn f6(x) = f5(x)
+fn f7(x) = f6(x)
+fn f8(x) = f7(x)
+fn f9(x) = f8(x)
+fn f10(x) = f9(x)
+fn f11(x) = f10(x)
+fn f12(x) = f11(x)
+fn f13(x) = f12(x)
+fn f14(x) = f13(x)
+fn f15(x) = f14(x)
+fn f16(x) = f15(x)
+fn f17(x) = f16(x)
+fn f18(x) = f17(x)
+fn f19(x) = f18(x)
+fn f20(x) = f19(x)
+fn f21(x) = f20(x)
+fn f22(x) = f21(x)
+fn f23(x) = f22(x)
+fn f24(x) = f23(x)
+fn f25(x) = f24(x)
+fn f26(x) = f25(x)
+fn f27(x) = f26(x)
+fn f28(x) = f27(x)
+fn f29(x) = f28(x)
+fn f30(x) = f29(x)
+fn f31(x) = f30(x)
+fn f32(x) = f31(x)
+fn f33(x) = f32(x)
+fn f34(x) = f33(x)
+fn f35(x) = f34(x)
+fn f36(x) = f35(x)
+fn f37(x) = f36(x)
+fn f38(x) = f37(x)
+fn f39(x) = f38(x)
+fn f40(x) = f39(x)
+fn f41(x) = f40(x)
+fn f42(x) = f41(x)
+fn f43(x) = f42(x)
+fn f44(x) = f43(x)
+fn f45(x) = f44(x)
+fn f46(x) = f45(x)
+fn f47(x) = f46(x)
+fn f48(x) = f47(x)
+fn f49(x) = f48(x)
+fn f50(x) = f49(x)
+fn f51(x) = f50(x)
+fn f52(x) = f51(x)
+fn f53(x) = f52(x)
+fn f54(x) = f53(x)
+fn f55(x) = f54(x)
+fn f56(x) = f55(x)
+fn f57(x) = f56(x)
+fn f58(x) = f57(x)
+fn f59(x) = f58(x)
+fn f60(x) = f59(x)
+fn f61(x) = f60(x)
+fn f62(x) = f61(x)
+fn f63(x) = f62(x)
+fn f64(x) = f63(x)
+fn f65(x) = f64(x)
+fn f66(x) = f65(x)
+fn f67(x) = f66(x)
+fn f68(x) = f67(x)
+fn f69(x) = f68(x)
+fn f70(x) = f69(x)
+fn f71(x) = f70(x)
+fn f72(x) = f71(x)
+fn f73(x) = f72(x)
+fn f74(x) = f73(x)
+fn f75(x) = f74(x)
+fn f76(x) = f75(x)
+fn f77(x) = f76(x)
+fn f78(x) = f77(x)
+fn f79(x) = f78(x)
+fn f80(x) = f79(x)
+fn f81(x) = f80(x)
+fn f82(x) = f81(x)
+fn f83(x) = f82(x)
+fn f84(x) = f83(x)
+fn f85(x) = f84(x)
+fn f86(x) = f85(x)
+fn f87(x) = f86(x)
+fn f88(x) = f87(x)
+fn f89(x) = f88(x)
+fn f90(x) = f89(x)
+fn f91(x) = f90(x)
+fn f92(x) = f91(x)
+fn f93(x) = f92(x)
+fn f94(x) = f93(x)
+fn f95(x) = f94(x)
+fn f96(x) = f95(x)
+fn f97(x) = f96(x)
+fn f98(x) = f97(x)
+fn f99(x) = f98(x)
+fn f100(x) = f99(x)
+fn f101(x) = f100(x)
+fn f102(x) = f101(x)
+fn f103(x) = f102(x)
+fn f104(x) = f103(x)
+fn f105(x) = f104(x)
+fn f106(x) = f105(x)
+fn f107(x) = f106(x)
+fn f108(x) = f107(x)
+fn f109(x) = f108(x)
+fn f110(x) = f109(x)
+fn f111(x) = f110(x)
+fn f112(x) = f111(x)
+fn f113(x) = f112(x)
+fn f114(x) = f113(x)
+fn f115(x) = f114(x)
+fn f116(x) = f115(x)
+fn f117(x) = f116(x)
+fn f118(x) = f117(x)
+fn f119(x) = f118(x)
+fn f120(x) = f119(x)
+fn f121(x) = f120(x)
+fn f122(x) = f121(x)
+fn f123(x) = f122(x)
+fn f124(x) = f123(x)
+fn f125(x) = f124(x)
+fn f126(x) = f125(x)
+fn f127(x) = f126(x)
+type T = closed < T String >
+  by "test"
+  where T(s): f127(len(s)) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T
+=== expected
+00003 load ok
+00003 0 ok
+00003 1 no 6d
+
+=== rules f127((len(s))) has 129
+fn f1(x) = x
+fn f2(x) = f1(x)
+fn f3(x) = f2(x)
+fn f4(x) = f3(x)
+fn f5(x) = f4(x)
+fn f6(x) = f5(x)
+fn f7(x) = f6(x)
+fn f8(x) = f7(x)
+fn f9(x) = f8(x)
+fn f10(x) = f9(x)
+fn f11(x) = f10(x)
+fn f12(x) = f11(x)
+fn f13(x) = f12(x)
+fn f14(x) = f13(x)
+fn f15(x) = f14(x)
+fn f16(x) = f15(x)
+fn f17(x) = f16(x)
+fn f18(x) = f17(x)
+fn f19(x) = f18(x)
+fn f20(x) = f19(x)
+fn f21(x) = f20(x)
+fn f22(x) = f21(x)
+fn f23(x) = f22(x)
+fn f24(x) = f23(x)
+fn f25(x) = f24(x)
+fn f26(x) = f25(x)
+fn f27(x) = f26(x)
+fn f28(x) = f27(x)
+fn f29(x) = f28(x)
+fn f30(x) = f29(x)
+fn f31(x) = f30(x)
+fn f32(x) = f31(x)
+fn f33(x) = f32(x)
+fn f34(x) = f33(x)
+fn f35(x) = f34(x)
+fn f36(x) = f35(x)
+fn f37(x) = f36(x)
+fn f38(x) = f37(x)
+fn f39(x) = f38(x)
+fn f40(x) = f39(x)
+fn f41(x) = f40(x)
+fn f42(x) = f41(x)
+fn f43(x) = f42(x)
+fn f44(x) = f43(x)
+fn f45(x) = f44(x)
+fn f46(x) = f45(x)
+fn f47(x) = f46(x)
+fn f48(x) = f47(x)
+fn f49(x) = f48(x)
+fn f50(x) = f49(x)
+fn f51(x) = f50(x)
+fn f52(x) = f51(x)
+fn f53(x) = f52(x)
+fn f54(x) = f53(x)
+fn f55(x) = f54(x)
+fn f56(x) = f55(x)
+fn f57(x) = f56(x)
+fn f58(x) = f57(x)
+fn f59(x) = f58(x)
+fn f60(x) = f59(x)
+fn f61(x) = f60(x)
+fn f62(x) = f61(x)
+fn f63(x) = f62(x)
+fn f64(x) = f63(x)
+fn f65(x) = f64(x)
+fn f66(x) = f65(x)
+fn f67(x) = f66(x)
+fn f68(x) = f67(x)
+fn f69(x) = f68(x)
+fn f70(x) = f69(x)
+fn f71(x) = f70(x)
+fn f72(x) = f71(x)
+fn f73(x) = f72(x)
+fn f74(x) = f73(x)
+fn f75(x) = f74(x)
+fn f76(x) = f75(x)
+fn f77(x) = f76(x)
+fn f78(x) = f77(x)
+fn f79(x) = f78(x)
+fn f80(x) = f79(x)
+fn f81(x) = f80(x)
+fn f82(x) = f81(x)
+fn f83(x) = f82(x)
+fn f84(x) = f83(x)
+fn f85(x) = f84(x)
+fn f86(x) = f85(x)
+fn f87(x) = f86(x)
+fn f88(x) = f87(x)
+fn f89(x) = f88(x)
+fn f90(x) = f89(x)
+fn f91(x) = f90(x)
+fn f92(x) = f91(x)
+fn f93(x) = f92(x)
+fn f94(x) = f93(x)
+fn f95(x) = f94(x)
+fn f96(x) = f95(x)
+fn f97(x) = f96(x)
+fn f98(x) = f97(x)
+fn f99(x) = f98(x)
+fn f100(x) = f99(x)
+fn f101(x) = f100(x)
+fn f102(x) = f101(x)
+fn f103(x) = f102(x)
+fn f104(x) = f103(x)
+fn f105(x) = f104(x)
+fn f106(x) = f105(x)
+fn f107(x) = f106(x)
+fn f108(x) = f107(x)
+fn f109(x) = f108(x)
+fn f110(x) = f109(x)
+fn f111(x) = f110(x)
+fn f112(x) = f111(x)
+fn f113(x) = f112(x)
+fn f114(x) = f113(x)
+fn f115(x) = f114(x)
+fn f116(x) = f115(x)
+fn f117(x) = f116(x)
+fn f118(x) = f117(x)
+fn f119(x) = f118(x)
+fn f120(x) = f119(x)
+fn f121(x) = f120(x)
+fn f122(x) = f121(x)
+fn f123(x) = f122(x)
+fn f124(x) = f123(x)
+fn f125(x) = f124(x)
+fn f126(x) = f125(x)
+fn f127(x) = f126(x)
+type T = closed < T String >
+  by "test"
+  where T(s): f127((len(s))) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00004 load err rule-too-large
+
+=== rules f1 with 126 parentheses around len(s) has 128
+fn f1(x) = x
+type T = closed < T String >
+  by "test"
+  where T(s): f1(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((len(s)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00005 load ok
+00005 0 ok
+
+=== rules f1 with 127 parentheses around len(s) has 129
+fn f1(x) = x
+type T = closed < T String >
+  by "test"
+  where T(s): f1((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((len(s))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00006 load err rule-too-large
+
+=== rules an unused argument counts at the call: 127 parentheses, 128 levels
+fn f(a) = 1 > 0
+type T = closed < T String >
+  by "test"
+  where T(s): f((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00007 load ok
+00007 0 ok
+
+=== rules an unused argument counts at the call: 128 parentheses, 129 levels
+fn f(a) = 1 > 0
+type T = closed < T String >
+  by "test"
+  where T(s): f(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00008 load err rule-too-large
+
+=== rules passed on to an unused parameter: 126 parentheses, 128 levels
+fn f(a) = 1 > 0
+fn h(a) = f(a)
+type T = closed < T String >
+  by "test"
+  where T(s): h(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00009 load ok
+00009 0 ok
+
+=== rules passed on to an unused parameter: 127 parentheses, 129 levels
+fn f(a) = 1 > 0
+fn h(a) = f(a)
+type T = closed < T String >
+  by "test"
+  where T(s): h((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00010 load err rule-too-large
+
+=== rules -5 in 128 parentheses: a literal, 128 levels
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((-5)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00011 load ok
+00011 0 ok
+
+=== rules -5 in 129 parentheses
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((-5))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00012 load err rule-too-large
+
+=== rules -(5) in 126 parentheses: a unary minus, 128 levels
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((-(5))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00013 load ok
+00013 0 ok
+
+=== rules -(5) in 127 parentheses
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((-(5)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00014 load err rule-too-large
+
+=== rules -len(s) in 126 parentheses: 128 levels
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((-len(s))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T
+=== expected
+00015 load ok
+00015 0 ok
+00015 1 no 6d
+
+=== rules -len(s) in 127 parentheses
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((-len(s)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00016 load err rule-too-large
+
+=== rules 128 not
+type T = closed < T String >
+  by "test"
+  where T(s): not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not s == "" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 61 "a"
+=== expected
+00017 load ok
+00017 0 ok
+00017 1 no 6d
+
+=== rules 129 not
+type T = closed < T String >
+  by "test"
+  where T(s): not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not s == "" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00018 load err rule-too-large
+
+=== rules if in parentheses with 126 more: 128 levels
+type T = closed < T String >
+  by "test"
+  where T(s): (if len(s) > 0 then ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) else 0) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T
+=== expected
+00019 load ok
+00019 0 ok
+00019 1 no 6d
+
+=== rules if in parentheses with 127 more: 129 levels
+type T = closed < T String >
+  by "test"
+  where T(s): (if len(s) > 0 then (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) else 0) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00020 load err rule-too-large
+
+=== rules an operator chain is flat: 128 parentheses inside a chain
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) + ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) + 1 + 1 > 3 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T
+=== expected
+00021 load ok
+00021 0 ok
+00021 1 no 6d
+
+=== rules s is p128 has 128 levels; p129 defined, unused
+pattern p1 = "a"
+pattern p2 = p1
+pattern p3 = p2
+pattern p4 = p3
+pattern p5 = p4
+pattern p6 = p5
+pattern p7 = p6
+pattern p8 = p7
+pattern p9 = p8
+pattern p10 = p9
+pattern p11 = p10
+pattern p12 = p11
+pattern p13 = p12
+pattern p14 = p13
+pattern p15 = p14
+pattern p16 = p15
+pattern p17 = p16
+pattern p18 = p17
+pattern p19 = p18
+pattern p20 = p19
+pattern p21 = p20
+pattern p22 = p21
+pattern p23 = p22
+pattern p24 = p23
+pattern p25 = p24
+pattern p26 = p25
+pattern p27 = p26
+pattern p28 = p27
+pattern p29 = p28
+pattern p30 = p29
+pattern p31 = p30
+pattern p32 = p31
+pattern p33 = p32
+pattern p34 = p33
+pattern p35 = p34
+pattern p36 = p35
+pattern p37 = p36
+pattern p38 = p37
+pattern p39 = p38
+pattern p40 = p39
+pattern p41 = p40
+pattern p42 = p41
+pattern p43 = p42
+pattern p44 = p43
+pattern p45 = p44
+pattern p46 = p45
+pattern p47 = p46
+pattern p48 = p47
+pattern p49 = p48
+pattern p50 = p49
+pattern p51 = p50
+pattern p52 = p51
+pattern p53 = p52
+pattern p54 = p53
+pattern p55 = p54
+pattern p56 = p55
+pattern p57 = p56
+pattern p58 = p57
+pattern p59 = p58
+pattern p60 = p59
+pattern p61 = p60
+pattern p62 = p61
+pattern p63 = p62
+pattern p64 = p63
+pattern p65 = p64
+pattern p66 = p65
+pattern p67 = p66
+pattern p68 = p67
+pattern p69 = p68
+pattern p70 = p69
+pattern p71 = p70
+pattern p72 = p71
+pattern p73 = p72
+pattern p74 = p73
+pattern p75 = p74
+pattern p76 = p75
+pattern p77 = p76
+pattern p78 = p77
+pattern p79 = p78
+pattern p80 = p79
+pattern p81 = p80
+pattern p82 = p81
+pattern p83 = p82
+pattern p84 = p83
+pattern p85 = p84
+pattern p86 = p85
+pattern p87 = p86
+pattern p88 = p87
+pattern p89 = p88
+pattern p90 = p89
+pattern p91 = p90
+pattern p92 = p91
+pattern p93 = p92
+pattern p94 = p93
+pattern p95 = p94
+pattern p96 = p95
+pattern p97 = p96
+pattern p98 = p97
+pattern p99 = p98
+pattern p100 = p99
+pattern p101 = p100
+pattern p102 = p101
+pattern p103 = p102
+pattern p104 = p103
+pattern p105 = p104
+pattern p106 = p105
+pattern p107 = p106
+pattern p108 = p107
+pattern p109 = p108
+pattern p110 = p109
+pattern p111 = p110
+pattern p112 = p111
+pattern p113 = p112
+pattern p114 = p113
+pattern p115 = p114
+pattern p116 = p115
+pattern p117 = p116
+pattern p118 = p117
+pattern p119 = p118
+pattern p120 = p119
+pattern p121 = p120
+pattern p122 = p121
+pattern p123 = p122
+pattern p124 = p123
+pattern p125 = p124
+pattern p126 = p125
+pattern p127 = p126
+pattern p128 = p127
+pattern p129 = p128
+type T = closed < T String >
+  by "test"
+  where T(s): s is p128 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00022 load ok
+00022 0 ok
+00022 1 no 6d
+
+=== rules s is p129 has 129 levels
+pattern p1 = "a"
+pattern p2 = p1
+pattern p3 = p2
+pattern p4 = p3
+pattern p5 = p4
+pattern p6 = p5
+pattern p7 = p6
+pattern p8 = p7
+pattern p9 = p8
+pattern p10 = p9
+pattern p11 = p10
+pattern p12 = p11
+pattern p13 = p12
+pattern p14 = p13
+pattern p15 = p14
+pattern p16 = p15
+pattern p17 = p16
+pattern p18 = p17
+pattern p19 = p18
+pattern p20 = p19
+pattern p21 = p20
+pattern p22 = p21
+pattern p23 = p22
+pattern p24 = p23
+pattern p25 = p24
+pattern p26 = p25
+pattern p27 = p26
+pattern p28 = p27
+pattern p29 = p28
+pattern p30 = p29
+pattern p31 = p30
+pattern p32 = p31
+pattern p33 = p32
+pattern p34 = p33
+pattern p35 = p34
+pattern p36 = p35
+pattern p37 = p36
+pattern p38 = p37
+pattern p39 = p38
+pattern p40 = p39
+pattern p41 = p40
+pattern p42 = p41
+pattern p43 = p42
+pattern p44 = p43
+pattern p45 = p44
+pattern p46 = p45
+pattern p47 = p46
+pattern p48 = p47
+pattern p49 = p48
+pattern p50 = p49
+pattern p51 = p50
+pattern p52 = p51
+pattern p53 = p52
+pattern p54 = p53
+pattern p55 = p54
+pattern p56 = p55
+pattern p57 = p56
+pattern p58 = p57
+pattern p59 = p58
+pattern p60 = p59
+pattern p61 = p60
+pattern p62 = p61
+pattern p63 = p62
+pattern p64 = p63
+pattern p65 = p64
+pattern p66 = p65
+pattern p67 = p66
+pattern p68 = p67
+pattern p69 = p68
+pattern p70 = p69
+pattern p71 = p70
+pattern p72 = p71
+pattern p73 = p72
+pattern p74 = p73
+pattern p75 = p74
+pattern p76 = p75
+pattern p77 = p76
+pattern p78 = p77
+pattern p79 = p78
+pattern p80 = p79
+pattern p81 = p80
+pattern p82 = p81
+pattern p83 = p82
+pattern p84 = p83
+pattern p85 = p84
+pattern p86 = p85
+pattern p87 = p86
+pattern p88 = p87
+pattern p89 = p88
+pattern p90 = p89
+pattern p91 = p90
+pattern p92 = p91
+pattern p93 = p92
+pattern p94 = p93
+pattern p95 = p94
+pattern p96 = p95
+pattern p97 = p96
+pattern p98 = p97
+pattern p99 = p98
+pattern p100 = p99
+pattern p101 = p100
+pattern p102 = p101
+pattern p103 = p102
+pattern p104 = p103
+pattern p105 = p104
+pattern p106 = p105
+pattern p107 = p106
+pattern p108 = p107
+pattern p109 = p108
+pattern p110 = p109
+pattern p111 = p110
+pattern p112 = p111
+pattern p113 = p112
+pattern p114 = p113
+pattern p115 = p114
+pattern p116 = p115
+pattern p117 = p116
+pattern p118 = p117
+pattern p119 = p118
+pattern p120 = p119
+pattern p121 = p120
+pattern p122 = p121
+pattern p123 = p122
+pattern p124 = p123
+pattern p125 = p124
+pattern p126 = p125
+pattern p127 = p126
+pattern p128 = p127
+pattern p129 = p128
+type T = closed < T String >
+  by "test"
+  where T(s): s is p129 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00023 load err rule-too-large
+
+=== rules p130, unused: its body is 129 levels deep
+pattern p1 = "a"
+pattern p2 = p1
+pattern p3 = p2
+pattern p4 = p3
+pattern p5 = p4
+pattern p6 = p5
+pattern p7 = p6
+pattern p8 = p7
+pattern p9 = p8
+pattern p10 = p9
+pattern p11 = p10
+pattern p12 = p11
+pattern p13 = p12
+pattern p14 = p13
+pattern p15 = p14
+pattern p16 = p15
+pattern p17 = p16
+pattern p18 = p17
+pattern p19 = p18
+pattern p20 = p19
+pattern p21 = p20
+pattern p22 = p21
+pattern p23 = p22
+pattern p24 = p23
+pattern p25 = p24
+pattern p26 = p25
+pattern p27 = p26
+pattern p28 = p27
+pattern p29 = p28
+pattern p30 = p29
+pattern p31 = p30
+pattern p32 = p31
+pattern p33 = p32
+pattern p34 = p33
+pattern p35 = p34
+pattern p36 = p35
+pattern p37 = p36
+pattern p38 = p37
+pattern p39 = p38
+pattern p40 = p39
+pattern p41 = p40
+pattern p42 = p41
+pattern p43 = p42
+pattern p44 = p43
+pattern p45 = p44
+pattern p46 = p45
+pattern p47 = p46
+pattern p48 = p47
+pattern p49 = p48
+pattern p50 = p49
+pattern p51 = p50
+pattern p52 = p51
+pattern p53 = p52
+pattern p54 = p53
+pattern p55 = p54
+pattern p56 = p55
+pattern p57 = p56
+pattern p58 = p57
+pattern p59 = p58
+pattern p60 = p59
+pattern p61 = p60
+pattern p62 = p61
+pattern p63 = p62
+pattern p64 = p63
+pattern p65 = p64
+pattern p66 = p65
+pattern p67 = p66
+pattern p68 = p67
+pattern p69 = p68
+pattern p70 = p69
+pattern p71 = p70
+pattern p72 = p71
+pattern p73 = p72
+pattern p74 = p73
+pattern p75 = p74
+pattern p76 = p75
+pattern p77 = p76
+pattern p78 = p77
+pattern p79 = p78
+pattern p80 = p79
+pattern p81 = p80
+pattern p82 = p81
+pattern p83 = p82
+pattern p84 = p83
+pattern p85 = p84
+pattern p86 = p85
+pattern p87 = p86
+pattern p88 = p87
+pattern p89 = p88
+pattern p90 = p89
+pattern p91 = p90
+pattern p92 = p91
+pattern p93 = p92
+pattern p94 = p93
+pattern p95 = p94
+pattern p96 = p95
+pattern p97 = p96
+pattern p98 = p97
+pattern p99 = p98
+pattern p100 = p99
+pattern p101 = p100
+pattern p102 = p101
+pattern p103 = p102
+pattern p104 = p103
+pattern p105 = p104
+pattern p106 = p105
+pattern p107 = p106
+pattern p108 = p107
+pattern p109 = p108
+pattern p110 = p109
+pattern p111 = p110
+pattern p112 = p111
+pattern p113 = p112
+pattern p114 = p113
+pattern p115 = p114
+pattern p116 = p115
+pattern p117 = p116
+pattern p118 = p117
+pattern p119 = p118
+pattern p120 = p119
+pattern p121 = p120
+pattern p122 = p121
+pattern p123 = p122
+pattern p124 = p123
+pattern p125 = p124
+pattern p126 = p125
+pattern p127 = p126
+pattern p128 = p127
+pattern p129 = p128
+pattern p130 = p129
+type T = closed < T String >
+  by "test"
+  where T(s): s is p1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00024 load err rule-too-large
+
+=== rules a named pattern with 128 parentheses loads unused
+pattern g = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00025 load ok
+00025 0 ok
+
+=== rules ... and can't be used
+pattern g = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T = closed < T String >
+  by "test"
+  where T(s): s is g otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00026 load err rule-too-large
+
+=== rules a named pattern with 127 parentheses can be used
+pattern g = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T = closed < T String >
+  by "test"
+  where T(s): s is g otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00027 load ok
+00027 0 ok
+
+=== rules a named pattern with 129 parentheses, unused
+pattern g = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00028 load err rule-too-large
+
+=== rules a capture's range end in 127 parentheses: 128 levels
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: digit in (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((0)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 35 "5"
+T 61 "a"
+=== expected
+00029 load ok
+00029 0 ok
+00029 1 no 6d
+
+=== rules a capture's range end in 128 parentheses: 129 levels
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: digit in 0..((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((9))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00030 load err rule-too-large
+
+=== rules a named pattern's condition at 128 levels, used
+pattern e = "a" where ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is e otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00031 load ok
+00031 0 ok
+
+=== rules a named pattern's condition at 128 levels is not counted where it is used
+pattern e = "a" where ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((e))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00032 load ok
+00032 0 ok
+
+=== rules a named pattern's condition at 129 levels
+pattern e = "a" where (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00033 load err rule-too-large
+
+=== rules a reference in 128 parentheses: 129 levels
+pattern e = "a" where ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((e)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00034 load err rule-too-large

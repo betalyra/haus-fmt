@@ -1,0 +1,6 @@
+geo: loads; no cases, as the batch format tests String arguments only
+(see "Values other than strings" in README.md).
+
+=== rules-file schemas/geo.schema.haus
+=== expected
+00000 load ok

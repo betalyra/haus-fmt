@@ -1,0 +1,129 @@
+Captures of one pattern (rules.md §7.1, §7.3): 32, counted after inlining, with
+one marker for each use of a named pattern with conditions.
+
+=== rules 32 captures (rules.md §7.1)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} {c29: "a"} {c30: "a"} {c31: "a"} {c32: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6161616161616161616161616161616161616161616161616161616161616161 "a"*32
+T 61 "a"
+=== expected
+00000 load ok
+00000 0 ok
+00000 1 no 6d
+
+=== rules 33 captures
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} {c29: "a"} {c30: "a"} {c31: "a"} {c32: "a"} {c33: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00001 load err rule-too-large
+
+=== rules a marker and 31 captures
+pattern e = "a" where 1 == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is e {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} {c29: "a"} {c30: "a"} {c31: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6161616161616161616161616161616161616161616161616161616161616161 "a"*32
+=== expected
+00002 load ok
+00002 0 ok
+
+=== rules a marker and 32 captures
+pattern e = "a" where 1 == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is e {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} {c29: "a"} {c30: "a"} {c31: "a"} {c32: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00003 load err rule-too-large
+
+=== rules a named pattern's captures count at each use: 32
+pattern q = {x: "a"} {y: "a"}
+type T = closed < T String >
+  by "test"
+  where T(s): s is q q {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6161616161616161616161616161616161616161616161616161616161616161 "a"*32
+=== expected
+00004 load ok
+00004 0 ok
+
+=== rules a named pattern's captures count at each use: 33
+pattern q = {x: "a"} {y: "a"}
+type T = closed < T String >
+  by "test"
+  where T(s): s is q q {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} {c29: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00005 load err rule-too-large
+
+=== rules nested markers: 5 x (1 + 5) + 2 = 32
+pattern e = "a" where 1 == 1
+pattern e5 = e e e e e where 1 == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is e5 e5 e5 e5 e5 {c1: "a"} {c2: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161616161616161616161616161616161616161616161616161 "a"*27
+=== expected
+00006 load ok
+00006 0 ok
+
+=== rules nested markers: 33
+pattern e = "a" where 1 == 1
+pattern e5 = e e e e e where 1 == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is e5 e5 e5 e5 e5 {c1: "a"} {c2: "a"} {c3: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00007 load err rule-too-large
+
+=== rules an unused named pattern with 32 captures loads
+pattern big = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} {c29: "a"} {c30: "a"} {c31: "a"} {c32: "a"}
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00008 load ok
+00008 0 ok
+
+=== rules an unused named pattern with 32 captures and conditions: 33
+pattern big = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} {c29: "a"} {c30: "a"} {c31: "a"} {c32: "a"} where 1 == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00009 load err rule-too-large
+
+=== rules an unused named pattern with 33 captures (cross-fuzz 1)
+pattern big = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"} {c9: "a"} {c10: "a"} {c11: "a"} {c12: "a"} {c13: "a"} {c14: "a"} {c15: "a"} {c16: "a"} {c17: "a"} {c18: "a"} {c19: "a"} {c20: "a"} {c21: "a"} {c22: "a"} {c23: "a"} {c24: "a"} {c25: "a"} {c26: "a"} {c27: "a"} {c28: "a"} {c29: "a"} {c30: "a"} {c31: "a"} {c32: "a"} {c33: "a"}
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00010 load err rule-too-large
