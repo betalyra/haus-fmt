@@ -113,16 +113,30 @@ public struct RuleBatchFile {
         } catch {
             throw HausError(.schemaSyntax, error.message)
         }
-        var shapesFile = file
-        shapesFile.imports = []
-        let loader: Result<SchemaLoader, HausError> = Result { () throws(HausError) in
-            let l = SchemaLoader(
-                options: HausSchema.Options(), sources: HausSources(bytes: bytes),
-                registry: try PackageRegistry(given: [], files: SchemaFiles(root: currentDirectory())))
-            try l.load(parsed: shapesFile, text: bytes, path: nil, id: "", isPackage: false, origin: nil)
-            try l.evaluateAll()
-            return l
+        // The file's types, its imports left out (a runner resolves none).
+        var plain = file
+        plain.imports = []
+        // For the rules' steps, a type whose shape names a type the file
+        // doesn't define stands for any value: no error of core §14 at load.
+        var shapesFile = plain
+        for (d, def) in plain.types.enumerated() where !undefinedNames(def, in: plain).isEmpty {
+            var any = TypeDef(
+                name: def.name, params: def.params, type: TypeExpr(.name("Any"), pos: def.type.pos), pos: def.pos,
+                attrs: [])
+            any.rule = def.rule
+            shapesFile.types[d] = any
         }
+        func resolve(_ f: SchemaFile) -> Result<SchemaLoader, HausError> {
+            Result { () throws(HausError) in
+                let l = SchemaLoader(
+                    options: HausSchema.Options(), sources: HausSources(bytes: bytes),
+                    registry: try PackageRegistry(given: [], files: SchemaFiles(root: currentDirectory())))
+                try l.load(parsed: f, text: bytes, path: nil, id: "", isPackage: false, origin: nil)
+                try l.evaluateAll()
+                return l
+            }
+        }
+        let loader = resolve(shapesFile)
         let shapes: RuleShapes
         switch loader {
         case .success(let l): shapes = l.ruleShapes(unit: 0)
@@ -137,9 +151,9 @@ public struct RuleBatchFile {
             throw HausError(error.code, error.message)
         }
         // Decoding needs the file's types resolved, and core §14 kept (Appendix A).
-        let decoder: Result<SchemaLoader, HausError> = loader.flatMap { l in
+        let decoder: Result<SchemaLoader, HausError> = resolve(plain).flatMap { l in
             do throws(SchemaFailure) {
-                _ = try checkSchemaFile(shapesFile)
+                _ = try checkSchemaFile(plain)
             } catch {
                 return .failure(HausError(error.code, error.message))
             }

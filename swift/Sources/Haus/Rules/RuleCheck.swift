@@ -359,6 +359,9 @@ struct RuleCompiler {
                 rule.pos, "a rule stands only on a variant written directly as the type: type T = closed < … >")
         }
         guard def.params.isEmpty else { throw invalid(rule.pos, "a rule stands only on a type without parameters") }
+        if runner, let name = undefinedNames(def, in: file).first {
+            throw invalid(rule.pos, "the shape of \(def.name) names \(name), which the file doesn't define")
+        }
         guard !rule.clauses.isEmpty else { throw invalid(rule.pos, "a rule has at least one clause after by") }
         guard rule.examples.contains(where: \.ok) else { throw invalid(rule.pos, "a rule has at least one ok example") }
         guard rule.examples.contains(where: { !$0.ok }) else {
@@ -783,7 +786,12 @@ struct RuleCompiler {
                 s.tagged = true
                 s.captures = capAdd(s.captures, 1)
                 var depth = s.depth
-                if let (lo, hi) = range { depth = max(depth, exprSize(lo).depth, exprSize(hi).depth) }
+                if let (lo, hi) = range {
+                    // The ends count as condition nodes (§7.4).
+                    let (a, b) = (exprSize(lo), exprSize(hi))
+                    depth = max(depth, a.depth, b.depth)
+                    s.conditionNodes = capAdd(s.conditionNodes, capAdd(a.nodes, b.nodes))
+                }
                 s.depth = capAdd(depth, 1)
             }
             out[i - start] = s
@@ -1306,4 +1314,16 @@ func compare(_ op: BinaryOp, _ x: Int64, _ y: Int64) -> Bool {
     case .gt: x > y
     default: x >= y
     }
+}
+
+/// The names of types that the shape of `def` names and that neither `file`
+/// nor the prelude defines (a batch runner resolves no import, Appendix A).
+func undefinedNames(_ def: TypeDef, in file: SchemaFile) -> [String] {
+    let defined = Set(file.types.map(\.name))
+    var out: [String] = []
+    def.type.walk { t in
+        if let n = t.name, preludeTypes[n] == nil, !defined.contains(n) { out.append(n) }
+        for sp in t.spreads where !defined.contains(sp.name) && preludeTypes[sp.name] == nil { out.append(sp.name) }
+    }
+    return out
 }
