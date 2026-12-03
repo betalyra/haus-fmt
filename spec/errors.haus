@@ -490,7 +490,7 @@ Code {
 Code {
   code: "invalid-spread",
   category: SchemaFiles,
-  means: "A spread of something that can't be spread: not a named type, a type with parameters, a `Stream`, a type of the prelude (`...Bool`), or a record spread into a variant (or a variant into a record). An alias or a generic instance is spread as what it stands for.",
+  means: "A spread of something that can't be spread: not a named type, a type with parameters, a `Stream`, a type of the prelude (`...Bool`) or of a standard module (`...Date`), or a record spread into a variant (or a variant into a record). An alias or a generic instance is spread as what it stands for.",
   at: "The name after `...`.",
   example: Schema("""
     type R = { x: Int }
@@ -641,15 +641,15 @@ Code {
 Code {
   code: "import-unavailable",
   category: Imports,
-  means: "The schema imports a package or file, and the tool reading it has no way to find one (no module resolver): only standard modules can be imported there.",
+  means: "The schema imports a file (`import ./common`), and it was given without files to import from: a schema compiled from text, with no directory or resolver for its relative imports. Standard modules and packages can still be imported there (the official packages built in, and the packages given); an import of a package that nothing gives is `import-not-found`.",
   at: "The import, at its `import`.",
   example: Schema("import ./common (Address)\ntype A = Address"),
-  fix: "Read the schema with a resolver that loads imports (from files or packages), or inline the types.",
+  fix: "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types.",
 },
 Code {
   code: "import-not-found",
   category: Imports,
-  means: "An imported package or file can't be found: no package of that name was given to the build, the path is wrong, the file is not a regular file (a directory, a FIFO, a device) or is spelled otherwise than its directory lists it, a directory on its way can't be listed, a name on a relative import's path is a symbolic link (which a relative import never follows), whether the file is in a package's directory can't be checked (a directory between it and the build's root can't be listed), or the package given names another package in its manifest (§13.3).",
+  means: "An imported package or file can't be found: no package of that name was given to the build, the path is wrong, the file is not a regular file (a directory, a FIFO, a device) or is spelled otherwise than its directory lists it, a directory on its way can't be listed, a name on a relative import's path is a symbolic link (which a relative import never follows), whether the file is in a package's directory can't be checked (a directory between it and the build's root can't be listed), the package's directory lists no `schema.haus` spelled so (`Schema.haus` is none), or the package given names another package in its manifest (§13.3).",
   at: "The import, at its `import`.",
   example: Text("import @acme/geo (LatLng), with no package @acme/geo given to the build"),
   fix: "Give the package to the build (packages.md), or fix the path.",
@@ -892,7 +892,7 @@ Code {
 Code {
   code: "value-changed",
   category: Decoding,
-  means: "A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, \"Values don't change\"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose size differs from the one recorded when it was built (§7). A value used as it was built never has this error.",
+  means: "A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, \"Values don't change\"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose size differs from the one recorded when it was built (§7). A value used as it was built never has this error. A binding whose values are plain data, which records no size (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `too-many-nodes` there (§11, \"Plain-data values\").",
   at: "`$`: the value given to the writer, the canonical form or the hash; `$[i]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$[0]`). From `equals` or `compare`: `$`, and the message says which operand.",
   example: Text("const v = Value.array([]); v.items.push(v); stringify(v)"),
   fix: "Don't change a value after it is built: build a new one from its parts.",
@@ -1042,7 +1042,7 @@ Code {
 Code {
   code: "unused-codec",
   category: Hints,
-  means: "A warning: a codec is set for an id that no type has (packages.md §7): not a type of the prelude or a standard module, nor of the schema's files and the packages they import. It never runs, so the values it was meant to check pass unchecked. Decoding is unchanged. A codec for the id of a type that can't have one (a generic type, `prelude#Maybe`, a `Stream` definition) is not this warning: the binding rejects it as a mistake of its configuration, with no code, as two codecs for one id (packages.md §7).",
+  means: "A warning: a codec is set for an id that no type has (packages.md §7): not a type of the prelude or a standard module, nor of the schema's files and the packages they import. It never runs, so the values it was meant to check pass unchecked. Decoding is unchanged. A type the schema only spreads is a type of the schema: a codec for it is not this warning. A codec for the id of a type that can't have one (a generic type, `prelude#Maybe`, a `Stream` definition) is not this warning: the binding rejects it as a mistake of its configuration, with no code, as two codecs for one id (packages.md §7).",
   at: "Nowhere: it is about the codecs the application set, reported once per id, where the binding learns which codecs are set or on request, through a function of the binding's.",
   example: Text("a codec set for `@haus-fmt/money@2#Money`, with a schema that imports `@haus-fmt/money@1`"),
   fix: "Fix the codec's id: the package's name and major version, and the type's name, as the schema imports them.",
