@@ -164,8 +164,9 @@ const EXAMPLE_END = new Set(["type", "fn", "pattern", "class", "where", "by", "o
 /**
  * The nesting depth at which parsing stops with `rule-too-large` (draft: "a binding may stop parsing beyond a
  * nesting depth it documents, at least 2000"). A guard for the stack only: the nesting limit (128) is a size check,
- * after inlining (compile.ts). The parser takes at most two frames per level of parentheses, groups, captures,
- * unary `-` and `not`, so 2000 levels fit Node's default stack.
+ * after inlining (compile.ts). The parser takes at most two frames per level (parentheses, calls, groups,
+ * captures, `if`; one for unary `-` and `not`), and so do the passes after it (expr.ts), so 2000 levels fit
+ * Node's default stack.
  */
 const MAX_NESTING = 2000
 
@@ -347,7 +348,14 @@ export function parse(src: string): Item[] {
       i++
       if (is(")")) return i++, { k: "call", name, args: [] }
       enter()
-      return { k: "call", name, args: leave(list(expr, ")")) }
+      // `list(expr, ")")`, written out: two frames per level of calls (unary, operand), as for parentheses.
+      const args = [is("if") ? ifExpr() : operand(OR)]
+      while (is(",")) {
+        i++
+        args.push(is("if") ? ifExpr() : operand(OR))
+      }
+      eat(")")
+      return { k: "call", name, args: leave(args) }
     }
     if (!is("??")) return { k: "var", name }
     i++
