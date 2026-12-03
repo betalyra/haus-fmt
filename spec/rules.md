@@ -1047,7 +1047,7 @@ read its input; then it prints what it read so far and exits 1. A crash is
 reported by the harness, not by the format.
 
 **What a runner leaves out.** A runner applies this chapter, not the rest of
-core §14: a type defined twice is `rule-invalid` there (in a schema binding,
+core §14: it reads `import` lines for their syntax only and resolves nothing; a type defined twice is `rule-invalid` there (in a schema binding,
 `duplicate-type`), and `closed < >` with a rule is `rule-invalid` (the clause
 names no case; in a schema binding also `closed-empty-variant`). A runner MAY
 report the errors of comments, whitespace and strings as `schema-syntax`.
