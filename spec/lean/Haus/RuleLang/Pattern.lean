@@ -306,14 +306,14 @@ disjoint sets cost nothing.
 def meetingPairs (xs ys : Array CharSet) : List (Nat × Nat) :=
   let ranges (side : Bool) (ss : Array CharSet) : List (Nat × Nat × Bool × Nat) :=
     ss.toList.zipIdx.flatMap fun (s, i) => s.map fun (lo, hi) => (lo, hi, side, i)
-  let events := (ranges false xs ++ ranges true ys).toArray.qsort (fun a b => a.1 < b.1)
+  let events := (ranges false xs ++ ranges true ys).mergeSort (fun a b => a.1 ≤ b.1)
   let (_, _, pairs) := events.foldl (fun (open1, open2, ps) (lo, hi, side, i) =>
     let open1 := open1.filter fun (h, _) => lo ≤ h
     let open2 := open2.filter fun (h, _) => lo ≤ h
     if side then (open1, (hi, i) :: open2, open1.map (fun (_, j) => (j, i)) ++ ps)
     else ((hi, i) :: open1, open2, open2.map (fun (_, j) => (i, j)) ++ ps))
     (([] : List (Nat × Nat)), ([] : List (Nat × Nat)), ([] : List (Nat × Nat)))
-  let sorted := pairs.toArray.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))
+  let sorted := pairs.mergeSort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 ≤ b.2))
   (sorted.foldl (fun (acc : List (Nat × Nat)) x => if acc.head? == some x then acc else x :: acc) []).reverse
 
 /-- `pairStepSpec`, computed with `meetingPairs`. -/

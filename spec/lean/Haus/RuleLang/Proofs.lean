@@ -2,6 +2,9 @@ import Haus.RuleLang.Proofs.Glushkov
 import Haus.RuleLang.Proofs.Auto
 import Haus.RuleLang.Proofs.Match
 import Haus.RuleLang.Proofs.Captures
+import Haus.RuleLang.Proofs.Search
+import Haus.RuleLang.Proofs.MeetingPairs
+import Haus.RuleLang.Proofs.Ambiguity
 
 /-!
 # The rule language: proofs about the model (phase 2)
@@ -15,4 +18,7 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | The stored automaton is Glushkov's; numbering changes no text | `Haus.RuleLang.Proofs.Auto` |
 | Matching is sound and complete for acceptance | `Haus.RuleLang.Proofs.Match` |
 | Captures are well-defined | `Haus.RuleLang.Proofs.Captures` |
+| The pair-state search, against two paths over one text | `Haus.RuleLang.Proofs.Search` |
+| `pairStep` computes `pairStepSpec` (the interval join) | `Haus.RuleLang.Proofs.MeetingPairs` |
+| The ambiguity check is sound and complete | `Haus.RuleLang.Proofs.Ambiguity` |
 -/
