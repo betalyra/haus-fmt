@@ -705,13 +705,26 @@ automaton of an `s is p` (`c.auto.run c.tags`, inside `runIs`), a tag rule's
 | `scopePat_wf`, `expand_ok`, `loadPat_ok` (LoadPatterns) | Step 3's scoping gives `PatWF`; expanding such a pattern gives a well-formed core with tags `k … next − 1`, each once, `next − k` its count of captures and markers; named patterns are stored that way (`EnvOk`) | — |
 | `kindOf_hasKind`, `scopePat_table`, `agreeFns` (LoadKinds) | `kindOf` accepting gives `HasKind` with `Env.fns`, and keeps its table of checked calls valid (`TableOk`); with each name once, `Env.fns` agrees with `Env.fn?` | text literals within the limit |
 | `loadType_steps` (LoadLoops), `loadType_ok`, `loadDefs_ok`, `load_spec` (Loaded) | Steps 3 and 6 of `loadType`, read off its loops (`forIn_inv`); every type's rule well formed (`CType.Ok`); the definitions keep `EnvOk` | — |
+| `load_intsFit` (IntsFit) | For `checkCase R type args`: every integer checking computes (`ClausesFit`: each condition `runConds` evaluates, at every node and inside called functions, and each named pattern's conditions run after a match, `PostFits`) fits a signed 64-bit integer | text literals within the limit; the arguments are values of the case's types (`ArgsFit`: an integer argument within its type's range, a text or bytes within the string limit) |
+| `loadType_clauses`, `condsFit`, `loadType_fits`, `loadDefs_fits` (IntsFit) | Steps 2, 3, 5 and 6 of a case clause, condition by condition, with the names before each (`ClauseLoaded`); checking a clause keeps the names it binds in agreement with them (`EnvRel`, `IvsOk`), so `intsFit` applies at each condition | as above |
+| `loadPat_checksFit` (IntsFit), `expand_checksFit` (LoadCaptures) | A named pattern's conditions, and every list of checks a pattern expands to, compute only integers that fit (`ChecksFit`), with the file's functions or more | as above |
+| `scopePat_caps`, `scopePat_ranges`, `own_ranges`, `caps_envRel` (LoadCaptures) | Step 3's captures are expanding's (names and kinds, each name once and new); every integer capture has a range that fits 64 bits and a range check after the match; after a match whose checks pass, the captures hold what step 5 assumed | — |
+| `postChecks_ranges`, `postFits_append`, `postFits_shift`, `eval_append`, `intsFit_append` (Checking) | What passing the checks after a match says; checks of named patterns, shifted; more functions after the ones an expression calls change neither its value nor its integers | — |
 
 Open:
 
 * **Text literals within the string limit** (`Def.LitsOk`): the parser
   reads them with the data parser's `basicString`, which rejects longer
   strings, but no theorem states it of `parseFile`'s result; `load_kinds`
-  (and everything resting on `HasKind`) takes it as a hypothesis.
+  and `load_intsFit` take it as a hypothesis. Wanted: `parseFile input =
+  .ok ds → ∀ d ∈ ds, d.LitsOk`, an invariant through the mutual parser
+  (`Parse.expr` … `Parse.defs`).
+* **An integer capture's own value.** `load_intsFit` covers every integer
+  the conditions compute, and a capture's value inside them (it lies in its
+  declared range, which fits). Reading the capture's digits (`capVal`,
+  `digitsValue`) before its range check fits 64 bits because step 4 limits
+  an integer capture to 18 digits (`ownLimits`, `patFacts.longest`); that
+  `longest` bounds the texts a pattern reads is not proven.
 * **Fuel for `evalExpr` on loaded rules** (`load` gives `4 · |file| + 64`).
   Wanted: for a loaded rule `R` and a condition `e` of it, `evalExpr R.fns
   R.fuel env e` never reaches its `0` case (`Enough fns R.fuel env e`;
