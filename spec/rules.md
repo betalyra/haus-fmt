@@ -1149,7 +1149,8 @@ reported by the harness, not by the format.
 **What a runner leaves out.** A runner applies this chapter, not the rest of
 core §14: it reads `import` lines for their syntax only and resolves nothing,
 and reports no error of core §14 when loading (`closed < >` without a rule
-loads). It still resolves the file's types as the core does (spreads, aliases,
+loads, and so does a file whose types don't resolve, such as `type R = R`:
+its `=` lines give that error's code). It still resolves the file's types as the core does (spreads, aliases,
 record cases) where a step needs them, such as examples against the shape and
 `=` lines. A type with a rule whose shape names a type the file doesn't
 define (a typo, or an imported type) is `rule-invalid`, in its first step

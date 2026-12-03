@@ -268,3 +268,31 @@ T 61 "a"
 00019 load ok
 00019 0 err unknown-type
 00019 1 ok
+
+=== rules a file whose types don't resolve (unguarded recursion) loads in a runner; = lines give the core code (Swift clean room)
+type R = R
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+T 61 "a"
+=T 5428226122290a "T(\"a\")"
+=== expected
+00020 load ok
+00020 0 ok
+00020 1 err unguarded-recursion
+
+=== rules the same with the unresolvable type in a case of the ruled type that no example uses
+type R = R
+type T = closed < T String | U R >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+T 61 "a"
+=== expected
+00021 load ok
+00021 0 ok
