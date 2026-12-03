@@ -84,11 +84,12 @@ export function sizeForm(e: Expr, params: readonly string[], fns: ReadonlyMap<st
 /**
  * A nesting depth as a max-plus form in a function's parameters:
  * `max(c, max_i(w[i] + depth(arg i)))`, -Infinity for none. A level each:
- * parentheses, call arguments (`len(…)` included, `has(x)` none), each call of
- * a function (its arguments one more), `not`,
- * unary `-`, `if`; inlined calls keep their argument level, so chains count.
- * An argument whose parameter the body doesn't use (`w[i]` none) counts at
- * the call, as written: the call's level plus the argument's own depth.
+ * parentheses, `not`, unary `-`, `if`, and a call (of a function or of `len`,
+ * `has(x)` none) together with its arguments, with no extra level for the
+ * argument list. After inlining, so chains count: an argument stands at its
+ * parameter's place in the body, so `fn f1(x) = x`, `fn f_i(x) = f_(i-1)(x)`
+ * give `f_n(a)` n levels plus a's. An argument whose parameter the body
+ * doesn't use (`w[i]` none) counts at the call, as written: 1 + its depth.
  */
 export interface DepthForm { readonly c: number; readonly w: readonly number[] }
 const NONE = -Infinity
@@ -110,7 +111,8 @@ export function depthForm(e: Expr, params: readonly string[], fns: ReadonlyMap<s
         if (e.name === "has") return leaf(0)
         const fn = fns.get(e.name)
         if (fn === undefined) return shift(all(e.args), 1)
-        const at = (w: number) => (w === NONE ? 0 : w + 1)
+        // An argument stands at its parameter's place in the body; an unused one at the call itself.
+        const at = (w: number) => (w === NONE ? 0 : w)
         return shift(e.args.reduce((acc, a, j) => dmax(acc, shift(go(a), at(fn.depth.w[j]!))), leaf(fn.depth.c)), 1)
       }
       case "bin": return all([e.a, e.b])

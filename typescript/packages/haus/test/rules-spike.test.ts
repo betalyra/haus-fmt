@@ -248,9 +248,18 @@ describe("rule spike: load checks (draft v3)", () => {
     const chain = (n: number) => ['pattern p0 = "x"', ...Array.from({ length: n }, (_, i) => `pattern p${i + 1} = p${i}`)].join("\n")
     accepts(chain(128))
     rejects(chain(129), "rule-too-large", "nesting")
-    const calls = (n: number) => ["fn f0(x) = x", ...Array.from({ length: n }, (_, i) => `fn f${i + 1}(x) = f${i}(x)`)].join("\n")
-    rejects(`${calls(70)}\n${T("f70(len(s)) > 1")}`, "rule-too-large", "nesting")
-    accepts(`${calls(40)}\n${T("f40(len(s)) > 1", "ab", "")}`)
+    // A call is one level with its arguments; an argument stands at its parameter's place: f_n(a) is n levels plus a's.
+    const calls = (n: number) => ["fn f1(x) = x", ...Array.from({ length: n - 1 }, (_, i) => `fn f${i + 2}(x) = f${i + 1}(x)`)].join("\n")
+    const chained = (n: number, arg: string) => `${calls(n)}\n${T(`s is "a", f${n}(${arg}) > 0`, "a", "b")}`
+    accepts(chained(64, "len(s)"))
+    accepts(chained(127, "len(s)"))
+    accepts(chained(128, "1"))
+    rejects(chained(128, "len(s)"), "rule-too-large", "nesting")
+    rejects(chained(127, "(len(s))"), "rule-too-large", "nesting")
+    rejects(chained(129, "1"), "rule-too-large", "nesting")
+    const parens = (n: number) => `${"(".repeat(n)}len(s)${")".repeat(n)}`
+    accepts(chained(1, parens(126)))
+    rejects(chained(1, parens(127)), "rule-too-large", "nesting")
     // A named pattern's limits are counted as if it were used alone: its marker counts, used or not.
     rejects(`pattern q = ${caps(32)} where len(c0) == 1`, "rule-too-large", "more than 32 captures")
     const doubling = Array.from({ length: 13 }, (_, i) => `fn f${i + 1}(x) = f${i}(x) + f${i}(x)`).join("\n")
