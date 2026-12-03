@@ -78,6 +78,10 @@ pub const Code = enum {
     @"attribute-twice",
     @"attribute-space",
     @"attribute-on-spread",
+    // Rules (spec/rules.md §8.3)
+    @"rule-invalid",
+    @"rule-too-large",
+    @"rule-example",
     // Imports (§13.3)
     @"unknown-module",
     @"unknown-import",

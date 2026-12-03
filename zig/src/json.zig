@@ -1042,7 +1042,7 @@ const JsonReader = struct {
             .name => |n| switch (n.ref) {
                 .def => |d| {
                     if (d.prelude != .none) return false;
-                    if (d.rule != null) return true;
+                    if (decode_mod.hasRule(d)) return true;
                     e = d.body;
                 },
                 else => return false,
@@ -1064,8 +1064,16 @@ const JsonReader = struct {
         try r.checkRule(def, d, path);
     }
 
-    /// The package's rule of `def`, if it has one.
+    /// The type's rule (spec/rules.md §9), then its package's rule.
     noinline fn checkRule(r: *JsonReader, def: *const Def, d: Decoded, path: *const Path) Error!void {
+        if (def.lang_rule) |lr| switch (try decode_mod.langRule(r.arena, lr, d)) {
+            .ok => {},
+            .rejected => |m| {
+                const err = r.fail(.@"rule-rejected", path, "{f}", .{m});
+                if (r.diag) |dg| dg.setRejection(def.id, "");
+                return err;
+            },
+        };
         const rule = def.rule orelse return;
         var reason: decode_mod.Reason = .{ .context = rule.context };
         rule.check(d, &reason) catch {

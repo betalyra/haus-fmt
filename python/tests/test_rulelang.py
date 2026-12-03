@@ -7,6 +7,7 @@ The conformance suite (test-suite/rules) runs here through the batch runner (App
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -336,6 +337,55 @@ def test_a_rules_file_read_as_a_runner_does() -> None:
     assert e.value.code == "rule-invalid"
     # No error of core §14 when loading: `closed < >` without a rule loads.
     assert not parse_rules_file("type E = closed < >\n").rules
+
+
+def test_a_runner_reads_a_shape_naming_an_undefined_type() -> None:
+    """Appendix A: `rule-invalid` for a type with a rule; a type without one loads, and its `=` lines can't decode."""
+    with pytest.raises(HausSchemaFileError) as e:
+        parse_rules_file(
+            'type T = closed < T String | U Strig >\n  by "x"\n  where T(s): len(s) > 0\n  ok T("a")\n  bad T("")\n'
+        )
+    assert e.value.code == "rule-invalid"
+    text = "type X = Strig\n" + rule_text("len(s) > 0")
+    assert section("00000", text.encode(), "=T 5428226122290a\nT 61\n") == [
+        "00000 load ok",
+        "00000 0 err unknown-type",
+        "00000 1 ok",
+    ]
+
+
+def test_a_runner_reports_no_core_error_and_its_whole_values_give_it() -> None:
+    """Appendix A: a file whose types don't resolve loads; its `=` lines give the core error's code."""
+    text = "type R = R\n" + rule_text("len(s) > 0")
+    assert section("00000", text.encode(), "T 61\n=T 5428226122290a\n") == [
+        "00000 load ok",
+        "00000 0 ok",
+        "00000 1 err unguarded-recursion",
+    ]
+    # A ruled type reaching an undefined type through the types it names is rule-invalid.
+    reached = 'type X = Strig\ntype T = closed < T String | U X >\n  by "x"\n  where T(s): len(s) > 0\n'
+    assert section("00000", (reached + '  ok T("a")\n  bad T("")\n').encode(), "") == ["00000 load err rule-invalid"]
+
+
+def test_a_runner_answers_lines_outside_its_scope_without_crashing() -> None:
+    text = 'type T = closed < T String Int8 >\n  by "x"\n  where T(s, n): len(s) > n\n  ok T("a", 0)\n  bad T("", 0)\n'
+    assert section("00000", text.encode(), "T 61\n") == ["00000 load ok", "00000 0 err out-of-scope"]
+
+
+def test_three_quotes_are_an_empty_string_and_a_string() -> None:
+    """rules.md §3.2: a string ends at its first unescaped quote."""
+    rule = parse_schema_file(rule_text('s is """a"')).rules["T"]
+    assert rule.check(Tagged("T", ("a",))) is None and rule.check(Tagged("T", ("b",))) == "does not match"
+
+
+def test_capture_range_ends_count_as_condition_nodes_before_anything_is_evaluated() -> None:
+    """rules.md §5.4, §7.4: `0..f60(0)` would take 2^60 steps to evaluate; it is too large, and said fast."""
+    fns = "fn f1(x) = x\n" + "".join(f"fn f{i}(x) = f{i - 1}(x) + f{i - 1}(x)\n" for i in range(2, 61))
+    start = time.perf_counter()
+    assert load_error(rule_text("s is {d: digit in 0..f60(0)}", before=fns)).code == "rule-too-large"
+    assert time.perf_counter() - start < 5
+    fns = "fn f1(x) = x\n" + "".join(f"fn f{i}(x) = f{i - 1}(x) + f{i - 1}(x)\n" for i in range(2, 13))
+    assert parse_schema_file(rule_text("s is {d: digit in 0..f12(0)}", before=fns)).rules
 
 
 def test_digits_only_is_judged_as_written() -> None:

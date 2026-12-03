@@ -165,6 +165,21 @@ pub fn build(b: *std.Build) void {
         quickstart_out);
     examples_step.dependOn(&checked_c.step);
 
+    // The batch runner of the rule language (spec/rules.md, Appendix A),
+    // run by the rules conformance suite:
+    // `node test-suite/rules/check.ts -- zig/zig-out/bin/haus-rule-runner`.
+    const rule_runner = b.addExecutable(.{
+        .name = "haus-rule-runner",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/rule_runner.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "haus", .module = haus }},
+        }),
+    });
+    const rule_runner_step = b.step("rule-runner", "Build the rule language's batch runner (zig-out/bin/haus-rule-runner)");
+    rule_runner_step.dependOn(&b.addInstallArtifact(rule_runner, .{}).step);
+
     // The runner of the differential fuzzer (../fuzz). It finds the schema
     // files of the schema and JSON fuzzers, and the official packages of the
     // rule fuzzer, in the checkout it is built from; values built in code

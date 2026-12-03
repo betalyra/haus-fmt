@@ -141,6 +141,25 @@ mistake of the program's configuration (no code; its message in
 `Options.configuration`). `Diagnostic.writeJson` writes an error's JSON form
 (spec §17), with `type`, `rule` and `missing` where they apply.
 
+## Rules in schema files
+
+A schema file may write rules in the rule language
+([`../spec/rules.md`](../spec/rules.md), a draft): `chars`, `pattern` and
+`fn` definitions, and after a variant type `by … where … ok … bad …`.
+`schema.load` checks them in the order of §8 (`rule-invalid`,
+`rule-too-large`, and `schema-syntax` for their syntax) and compiles them
+(`haus.rulelang`); a type's compiled rule is `Def.lang_rule`. Every decode
+path checks it on each value of the type, after its shape and parts and
+before its codec: `decode`, `decodeText`, streams, the check-only mode and
+schema-based JSON report `rule-rejected` at the value's place, with the
+type's id and the failure's message (§9.5); encoding reports
+`cannot-encode`, and inside a `Secret` the error is `invalid-secret`. The C
+ABI reports these codes as any other.
+
+Rule text is read and checked without recursion: text nested to any depth
+and operator chains of any length cost no stack (§7.7), and a function's
+body is analysed once per combination of its arguments' kinds (§6.4).
+
 ## Packages and their rules
 
 `packages.build` compiles a schema with the packages it is given
@@ -392,6 +411,7 @@ zig build test      # unit tests, the C ABI's tests (Zig and C), the rules' vect
 zig build suite     # the conformance suite alone, with a count per file kind
 zig build examples  # the examples, their output checked
 zig build fuzz-runner -Doptimize=ReleaseSafe -Dcpu=baseline   # zig-out/bin/zig-runner, for ../fuzz
+zig build rule-runner && node ../test-suite/rules/check.ts -- zig-out/bin/haus-rule-runner   # the rules suite (spec/rules.md, Appendix A)
 zig build           # zig-out/lib/libhaus.a, zig-out/include/haus.h, zig-out/lib/pkgconfig/haus.pc
 ```
 
