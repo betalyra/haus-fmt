@@ -1,0 +1,667 @@
+Syntax (rules.md §3): words and names, blanks, numbers, the end of a pattern,
+examples and shapes. Most are regressions from the cross-fuzz and the clean
+rooms (README.md, "Regressions").
+
+=== rules a word right after a number: 0..5otherwise (Lean phase 1)
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) in 0..5otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616263 "abc"
+T 616263646566 "abcdef"
+=== expected
+00000 load ok
+00000 0 ok
+00000 1 no 6d
+
+=== rules a word right after a number: 2in (Lean phase 1)
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) + 2in 0..9 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 6162636465666768 "abcdefgh"
+=== expected
+00001 load ok
+00001 0 ok
+00001 1 no 6d
+
+=== rules a word right after a count: *2..3otherwise
+type T = closed < T String >
+  by "test"
+  where T(s): s is digit*2..3otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 3132 "12"
+T 31 "1"
+=== expected
+00002 load ok
+00002 0 ok
+00002 1 no 6d
+
+=== rules index is a name, not in and dex
+fn index(x) = x + 1
+type T = closed < T String >
+  by "test"
+  where T(s): index(len(s)) == 2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T
+=== expected
+00003 load ok
+00003 0 ok
+00003 1 no 6d
+
+=== rules class is an ordinary name (the keyword is chars)
+fn class(x) = x
+type T = closed < T String >
+  by "test"
+  where T(s): class(len(s)) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00004 load ok
+00004 0 ok
+
+=== rules chars is a word
+fn chars() = 1
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == chars() otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00005 load err schema-syntax
+
+=== rules digit separators in a number
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) < 1_000 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00006 load ok
+00006 0 ok
+
+=== rules a count with a leading zero
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"*01 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00007 load err schema-syntax
+
+=== rules a number ending in _
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1_ otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00008 load err schema-syntax
+
+=== rules a number with a fraction
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1.5 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00009 load err schema-syntax
+
+=== rules a hex number
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 0x1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00010 load err schema-syntax
+
+=== rules a blank before ?
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" ? otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00011 load err schema-syntax
+
+=== rules a blank before *
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" *2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00012 load err schema-syntax
+
+=== rules a blank inside a range of characters
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" .. "f" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00013 load err schema-syntax
+
+=== rules a blank inside a count
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"*2 ..3 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00014 load err schema-syntax
+
+=== rules a blank inside a negative literal in a set
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) in {- 5, 1} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00015 load err schema-syntax
+
+=== rules a blank inside a negative literal after ??
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 0..9}?, (n ?? - 1) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00016 load err schema-syntax
+
+=== rules a blank inside a negative literal in an expression is allowed
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > - 5 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00017 load ok
+00017 0 ok
+
+=== rules blanks around .. of in
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) in 0 .. 2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6162 "ab"
+T 616263 "abc"
+=== expected
+00018 load ok
+00018 0 ok
+00018 1 no 6d
+
+=== rules blanks around .. of a capture's range
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 1 .. 5} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 35 "5"
+T 36 "6"
+=== expected
+00019 load ok
+00019 0 ok
+00019 1 no 6d
+
+=== rules = is not an operator
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) = 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00020 load err schema-syntax
+
+=== rules a blank inside ==
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) = = 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00021 load err schema-syntax
+
+=== rules chained comparisons
+type T = closed < T String >
+  by "test"
+  where T(s): 0 < len(s) < 3 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00022 load err schema-syntax
+
+=== rules x -5 is a subtraction
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) -5 == 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6162636465 "abcde"
+T
+=== expected
+00023 load ok
+00023 0 ok
+00023 1 no 6d
+
+=== rules a built-in character set as a capture name (cross-fuzz 1)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {alnum: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00024 load err schema-syntax
+
+=== rules a word as a function name
+fn tag() = 1
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == tag() otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00025 load err schema-syntax
+
+=== rules import as a pattern name
+pattern import = "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00026 load err schema-syntax
+
+=== rules import as a capture name
+type T = closed < T String >
+  by "test"
+  where T(s): s is {import: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00027 load err schema-syntax
+
+=== rules import as a parameter name
+fn f(import) = 1
+type T = closed < T String >
+  by "test"
+  where T(s): f(1) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00028 load err schema-syntax
+
+=== rules _ as a pattern name
+pattern _ = "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00029 load err schema-syntax
+
+=== rules a built-in character set name defined
+chars digit = "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00030 load err schema-syntax
+
+=== rules a word as a type parameter
+type U in = closed < U String >
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00031 load err schema-syntax
+
+=== rules a pattern name as a capture name (Lean phase 1)
+pattern p = "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is {p: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00032 load err schema-syntax
+
+=== rules a function name defined later as a capture name
+type T = closed < T String >
+  by "test"
+  where T(s): s is {q: "a"} otherwise "m", len(s) == q() otherwise "m2"
+  ok  T("a")
+  bad T("b")
+fn q() = 1
+=== expected
+00033 load err schema-syntax
+
+=== rules a pattern name as a binder name
+pattern p = "a"
+type T = closed < T String >
+  by "test"
+  where T(p): len(p) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00034 load err schema-syntax
+
+=== rules a character set name as a parameter name
+chars p = "a"
+fn f(p) = p
+type T = closed < T String >
+  by "test"
+  where T(s): f(len(s)) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00035 load err schema-syntax
+
+=== rules a bare len (cross-fuzz 3)
+type T = closed < T String >
+  by "test"
+  where T(s): 4 div 5 != len otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00036 load err schema-syntax
+
+=== rules a bare has
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"}?, has otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00037 load err schema-syntax
+
+=== rules a character set in an expression
+type T = closed < T String >
+  by "test"
+  where T(s): digit == 3 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00038 load err schema-syntax
+
+=== rules len() parses; its arity is wrong (cross-fuzz 2)
+type T = closed < T String >
+  by "test"
+  where T(s): len() == 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00039 load err rule-invalid
+
+=== rules empty binder parentheses (cross-fuzz 2)
+type T = closed < T String >
+  by "test"
+  where T(): 1 == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00040 load err schema-syntax
+
+=== rules an empty set (cross-fuzz 3)
+type T = closed < T String >
+  by "test"
+  where T(s): 18 in {} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00041 load err schema-syntax
+
+=== rules a comma between examples (cross-fuzz 2)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a") , bad T("b")
+=== expected
+00042 load err schema-syntax
+
+=== rules a trailing comma in an example's payload (cross-fuzz 3)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("63",)
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00043 load ok
+00043 0 ok
+
+=== rules an example that is no haus value: T(007) (cross-fuzz 1)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T(007)
+  bad T("b")
+=== expected
+00044 load err schema-syntax
+
+=== rules an example with an unterminated string
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a)
+  bad T("b")
+=== expected
+00045 load err schema-syntax
+
+=== rules a comment between a tag and its payload in an example
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T /* c */ ("a")
+  bad T("b")
+=== expected
+00046 load err schema-syntax
+
+=== rules a leading bar in the shape (cross-fuzz 2)
+type T = closed <| T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00047 load ok
+00047 0 ok
+00047 1 no 6d
+
+=== rules a broken shape: < T St|ring > (cross-fuzz 1, 2)
+type T = closed < T St|ring >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00048 load err schema-syntax
+
+=== rules a missing by
+type T = closed < T String >
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00049 load err schema-syntax
+
+=== rules a rule without examples
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+=== expected
+00050 load err schema-syntax
+
+=== rules T() as a binder
+type T = closed < T String >
+  by "test"
+  where T(): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00051 load err schema-syntax
+
+=== rules a trailing comma after the last condition
+pattern p = {x: "a"} where x == "a",
+type T = closed < T String >
+  by "test"
+  where T(s): s is p otherwise "m", len(s) == 1 otherwise "m2",
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00052 load ok
+00052 0 ok
+
+=== rules comments and line breaks are blanks
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" /* a comment */
+      "b" // another
+      otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6162 "ab"
+T 61 "a"
+=== expected
+00053 load ok
+00053 0 ok
+00053 1 no 6d
+
+=== rules escapes in a pattern literal
+type T = closed < T String >
+  by "test"
+  where T(s): s is "\u{e9}\t\"\\" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T c3a909225c "é tab quote backslash"
+T 65 "e"
+=== expected
+00054 load ok
+00054 0 ok
+00054 1 no 6d
+
+=== rules import ends a named pattern
+pattern p = "a" "b"
+import std/time (Date)
+type T = closed < T String >
+  by "test"
+  where T(s): s is p otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6162 "ab"
+T 61 "a"
+=== expected
+00055 load ok
+00055 0 ok
+00055 1 no 6d
+
+=== rules import ends a named pattern's conditions and a type's examples
+pattern p = {x: "a"} where x == "a"
+import std/uuid (Uuid)
+type T = closed < T String >
+  by "test"
+  where T(s): s is p otherwise "m"
+  ok  T("a")
+  bad T("b")
+import @haus-fmt/money (Money)
+=== cases
+T 61 "a"
+=== expected
+00056 load ok
+00056 0 ok
+
+=== rules import ends a pattern; a clause then needs its examples
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"
+import std/time (Date)
+  ok  T("a")
+  bad T("b")
+=== expected
+00057 load err schema-syntax
+
+=== rules an uppercase word ends a pattern (cross-fuzz 2300)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" B otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00058 load err schema-syntax
+
+=== rules a lowercase type name
+type e2C = < >
+  by "test"
+  where tag is upper
+  ok  A
+  bad B1
+=== expected
+00059 load err schema-syntax
+
+=== rules a type named before it is defined (money: Money before Currency)
+type P = closed < P String | Q Later >
+  by "test"
+  where P(s): s is "a" otherwise "m"
+  ok  P("a")
+  bad P("b")
+
+type Later = closed < L >
+=== cases
+P 61 "a"
+P 62 "b"
+Later 78 "x"
+=== expected
+00060 load ok
+00060 0 ok
+00060 1 no 6d
+00060 2 ok
+
+=== rules a second case without a rule: the clause still applies (cross-fuzz 2 smoke)
+type T = closed < T String | Other (Maybe String) >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00061 load ok
+00061 0 ok
+00061 1 no 6d

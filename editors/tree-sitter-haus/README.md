@@ -8,13 +8,14 @@
 | `haus_schema` ([`haus_schema/grammar.js`](haus_schema/grammar.js)) | schema files, `*.schema.haus` and a package's `schema.haus` | `source.haus.schema` |
 
 They are two languages, as in the VS Code extension: a schema file is a list of
-imports and type definitions, a data file a list of values, and the same text
+imports, type definitions (with their rules) and the rule language's
+definitions, a data file a list of values, and the same text
 (`{ id: Int }`) means different things in each. They share the lexical layer
 (whitespace, comments, strings) and the data values, which schema files use
-for attribute arguments: [`common/common.js`](common/common.js) and the external
+for attribute arguments and rule examples: [`common/common.js`](common/common.js) and the external
 scanner [`common/scanner.h`](common/scanner.h). The sources of truth are
-[`spec/grammar.ebnf`](../../spec/grammar.ebnf) and [`spec/README.md`](../../spec/README.md)
-§1–§6 and §13–§14.
+[`spec/grammar.ebnf`](../../spec/grammar.ebnf), [`spec/README.md`](../../spec/README.md)
+§1–§6 and §13–§14, and [`spec/rules.md`](../../spec/rules.md) §3 for rules.
 
 ## What the grammars check
 
@@ -42,6 +43,10 @@ scanner:
   `10FFFF`).
 - **Files starting with `#`** (reserved for a version directive, spec §10) are
   an error, as in every parser of this version.
+- **Rules** (spec/rules.md §3): the tokens without a blank inside (a count
+  `*n..m`, a range `"a".."f"`, a negative literal `-5` in a set or after `??`),
+  no blank before a suffix `?` or `*`, the precedence of conditions with
+  unchained comparisons, at least one example and no comma between examples.
 
 A grammar can't check what isn't syntax. These files parse without an error
 node, and haus parsers reject them:
@@ -50,7 +55,11 @@ node, and haus parsers reject them:
   a number, string, key, tag or value, hex digits, exponent);
 - schema files: everything spec §14 lists beyond the syntax (unknown types,
   arity, prelude redefinitions, spreads, recursion, attribute arguments,
-  `closed < >`, imports that can't be resolved).
+  `closed < >`, imports that can't be resolved);
+- rules: everything spec/rules.md checks when a schema is loaded (`rule-invalid`,
+  `rule-too-large`, kinds, ambiguity), and a word where only a name can stand
+  (`pattern in = "a"`, `{ok: "a"}`): the words are keywords only where one of
+  them can stand, so there they lex as names.
 
 Tree-sitter recovers from errors by design: an invalid file gives a tree with
 `ERROR` or `MISSING` nodes, never a refusal. Every closing delimiter is a
@@ -74,6 +83,22 @@ Schema files: `schema_file`, `import` (`module:`, `name:`), `type_definition`
 (`case` with `tag:` and `argument:`, `spread`), `attribute` (`name:`,
 `arguments:`), `type_name`, `type_parameter`, and the data nodes in attribute
 arguments.
+
+Rules: `type_definition` has a `rule:` (`source:`, `case_clause` with
+`binder:` and `condition`s, `tag_clause` with `pattern:` and `message:`,
+`example` with `value:`), `binder` (`tag:`, `argument:`: `identifier`,
+`wildcard` or `binder`), `condition` (a `pattern_match` with `subject:` and
+`pattern:`, or an expression, and `message:`), `function_definition`
+(`name:`, `parameters:`, `body:`), `pattern_definition` (`name:`, `pattern:`,
+`condition`s), `chars_definition` (`name:`). Patterns: `pattern_alternative`,
+`pattern_sequence`, `pattern_repetition` (`pattern:`, `quantifier:`),
+`pattern_group`, `capture` (`name:`, `pattern:`, `low:`, `high:`),
+`character_range` (`from:`, `to:`), `pattern_name`, `string`. Expressions:
+`if_expression`, `binary_expression` and `comparison` (`left:`, `operator:`,
+`right:`), `unary_expression` (`operator:`, `operand:`), `membership`
+(`left:`, `right:` a `range` or a `set`), `call` (`function:`, `argument:`),
+`coalesce` (`name:`, `default:`), `parenthesized_expression`, `integer`,
+`identifier`.
 
 ## Layout
 

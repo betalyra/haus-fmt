@@ -1,0 +1,122 @@
+Digits of an integer capture (rules.md §5.4, §7.1): its longest text is at most 18.
+
+=== rules an integer capture of 18 digits (rules.md §5.4)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*18 in 1..999999999999999998} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 313233343536373839303132333435363738 "123456789012345678"
+T 303030303030303030303030303030303031 "000000000000000001"
+T 303030303030303030303030303030303030 "000000000000000000"
+T 393939393939393939393939393939393939 "999999999999999999"
+T 3132333435363738393031323334353637 "12345678901234567"
+T 31323334353637383930313233343536373839 "1234567890123456789"
+=== expected
+00000 load ok
+00000 0 ok
+00000 1 ok
+00000 2 no 6d
+00000 3 no 6d
+00000 4 no 6d
+00000 5 no 6c6f6e676572207468616e2031382063686172616374657273
+
+=== rules 19 digits
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*19 in 0..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00001 load err rule-too-large
+
+=== rules no longest text: digit*1..
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*1.. in 0..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00002 load err rule-too-large
+
+=== rules digit*1..18
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*1..18 in 0..999999999999999999} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 30 "0"
+T 393939393939393939393939393939393939 "999999999999999999"
+T
+=== expected
+00003 load ok
+00003 0 ok
+00003 1 ok
+00003 2 no 6d
+
+=== rules the longest of an alternative: 18
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: "1" digit*17 | "2".."9" digit*16 in 0..999999999999999999} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 313030303030303030303030303030303030 "100000000000000000"
+T 3939393939393939393939393939393939 "99999999999999999"
+T 393939393939393939393939393939393939 "999999999999999999"
+=== expected
+00004 load ok
+00004 0 ok
+00004 1 ok
+00004 2 no 6d
+
+=== rules the longest of an alternative: 19
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: "1" digit*17 | "2".."9" digit*18 in 0..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00005 load err rule-too-large
+
+=== rules accepts the empty text: rule-invalid before the size
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*0..19 in 0..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00006 load err rule-invalid
+
+=== rules 19 digits in an unused named pattern
+pattern p = {d: digit*19 in 0..9}
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00007 load err rule-too-large
+
+=== rules 19 digits is no syntax error: a later syntax error wins
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*19 in 0..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+
+pattern broken "a"   // no =: a syntax error after the deep text
+=== expected
+00008 load err schema-syntax
+
+=== rules 19 digits is no syntax error: an earlier rule-invalid wins
+chars c = "ab"   // rule-invalid: an item of two characters
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*19 in 0..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00009 load err rule-invalid

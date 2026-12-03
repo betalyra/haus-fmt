@@ -1,0 +1,46 @@
+// Highlighting fixture: the rule language (spec/rules.md §3) next to plain
+// schema syntax. Not a valid schema everywhere; it covers the syntax.
+import std/time (Date)
+
+chars hex = digit | "a".."f" | "A".."F"
+chars any = alpha | alnum | upper | lower
+
+pattern date = {year: digit*4 in 0..9999} "-" {month: digit*2 in 1..12} "-" {day: digit*2 in 1..31}
+  where day in 1..days_in(year, month) otherwise "the month has no such day"
+pattern counts = hex? hex* hex*2 hex*1..4 hex*2.. ("x" | "y")*0..1
+pattern big = {n: "1".."9" digit*0..15 in 1..9007199254740991 div 86400}
+
+fn leap(y) = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
+fn days_in(y, m) = if m == 2 then (if leap(y) then 29 else 28)
+                   else if m in { 4, 6, 9, 11 } then 30 else 31
+
+@deprecated("use Point")
+type Pair = closed < Pair { type: String, by?: Int8 } | Single Int8 >
+
+type BBox = closed < BBox LatLng LatLng >
+  by "RFC 7946, section 5"
+  where BBox(LatLng(south, _), LatLng(north, _)):
+    south <= north otherwise "the south edge is north of the north edge",
+    not (south > 90) or north >= -90,
+    south * 2 + north - 1 < 300, south -5 != 0
+  ok  BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09))
+  bad BBox(LatLng(10, 0), LatLng(0, 1))
+
+type Duration = closed < Duration String >
+  by "ISO 8601"
+  where Duration(s):
+    s is {zero: "PT0" ("." "0"*1..9)? "S"}
+       | "-"? "P" ({days: digit*1..9 in 1..99} "D")? {t: "T"}?
+                                     otherwise "not a duration",
+    has(zero) or has(days),
+    (days ?? 0) * 86400 <= 9007199254740991, len(s) in 0..5otherwise "too long",
+    (days ?? -1) in {-1, 2}
+  ok  Duration("PT1H")
+  bad Duration("P")
+
+type Currency = < >
+  by "ISO 4217"
+  where tag is upper*3 otherwise "three letters A-Z"
+  ok  EUR
+  ok  Note({ok: "a", where: 1, type: [True]})
+  bad Eur

@@ -14,6 +14,88 @@
 
 (module) @namespace
 
+; Rules (spec/rules.md): definitions, clauses, patterns and conditions
+"fn" @keyword.function
+
+[
+  "pattern"
+  "chars"
+] @keyword.storage.type
+
+[
+  "by"
+  "where"
+  "ok"
+  "bad"
+  "otherwise"
+] @keyword
+
+[
+  "if"
+  "then"
+  "else"
+] @keyword.control.conditional
+
+[
+  "is"
+  "in"
+  "and"
+  "or"
+  "not"
+  "div"
+  "mod"
+] @keyword.operator
+
+"tag" @variable.builtin
+
+(function_definition
+  name: (identifier) @function)
+
+(parameters
+  (identifier) @variable.parameter)
+
+(call
+  function: (identifier) @function)
+
+[
+  "len"
+  "has"
+] @function.builtin
+
+((pattern_name) @constant.builtin
+  (#any-of? @constant.builtin "digit" "upper" "lower" "alpha" "alnum"))
+
+(pattern_name) @type
+
+(binder
+  tag: (tag) @constructor)
+
+(binder
+  argument: (identifier) @variable.parameter)
+
+(wildcard) @variable.builtin
+
+(capture
+  name: (identifier) @variable.parameter)
+
+(integer) @constant.numeric.integer
+
+(quantifier) @operator
+
+(comparison
+  operator: _ @operator)
+
+(binary_expression
+  operator: _ @operator)
+
+(unary_expression
+  operator: _ @operator)
+
+[
+  ".."
+  "??"
+] @operator
+
 (attribute
   "@" @attribute
   name: (identifier) @attribute)
@@ -45,6 +127,9 @@
 (field
   key: (_) @variable.other.member)
 
+; Names in rules: variables unless a pattern above says more
+(identifier) @variable
+
 (escape_sequence) @constant.character.escape
 
 [
@@ -56,11 +141,13 @@
 
 (number) @constant.numeric
 
+; ...Name is one token (spec §14).
+(spread) @type
+
 [
   "="
   "|"
   "?"
-  "..."
 ] @operator
 
 [

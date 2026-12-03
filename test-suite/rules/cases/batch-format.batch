@@ -1,0 +1,92 @@
+The batch format itself (rules.md Appendix A): case lines, hex, unknown types,
+UTF-8, and what a runner leaves out.
+
+=== rules the lines of a cases file (Appendix A)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"*0..3 otherwise "m"
+  ok  T("a")
+  bad T("b")
+
+type U = closed < U String >
+
+type V = closed < V Int32 >
+=== cases
+T 61 "a" further fields are ignored
+T 62
+T
+T 
+   
+
+T 61616161
+T 4A
+T 616
+T 6g
+T ff
+T eda080
+Nope 61
+Nope zz
+@Nope 41
+U 7a7a
+V 31
+@T 41
+=== expected
+00000 load ok
+00000 0 ok
+00000 1 no 6d
+00000 2 ok
+00000 3 ok
+00000 4 no 6c6f6e676572207468616e20332063686172616374657273
+00000 5 err bad-hex
+00000 6 err bad-hex
+00000 7 err bad-hex
+00000 8 err invalid-utf8
+00000 9 err invalid-utf8
+00000 10 no 6e6f7420612074797065206f662074686573652072756c6573
+00000 11 err bad-hex
+00000 12 no 6e6f7420612074797065206f662074686573652072756c6573
+00000 13 ok
+00000 14 ok
+00000 15 ok
+
+=== rules a type with a rule and no clause for its case
+type W = closed < W String | X String >
+  by "test"
+  where X(s): s is "a" otherwise "m"
+  ok  W("a")
+  bad X("b")
+=== cases
+W 62 "b"
+=== expected
+00001 load ok
+00001 0 ok
+
+=== rules import lines are read for their syntax only
+import @nobody/nothing (Nothing)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00002 load ok
+00002 0 ok
+
+=== rules a broken import line
+import @nobody/nothing Nothing
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00003 load err schema-syntax
+
+=== rules-hex a rules file that is not UTF-8
+747970652054203d20636c6f736564203c205420537472696e67203e0a202062
+792022ff220a2020776865726520542873293a2073206973202261220a20206f
+6b20205428226122290a2020626164205428226222290a
+=== expected
+00004 load err invalid-utf8

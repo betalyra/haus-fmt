@@ -1,0 +1,218 @@
+Tag clauses (rules.md §4.3) and @TYPE lines (Appendix A).
+
+=== rules a tag clause with a capture range and a named pattern with conditions
+pattern first = {x: upper} where x != "X" otherwise "no X"
+type C = < >
+  by "test"
+  where tag is first {n: digit*1..2 in 1..12} otherwise "tag"
+  ok  A1
+  bad X1
+=== cases
+@C 4131 "A1"
+@C 423132 "B12"
+@C 5831 "X1"
+@C 413133 "A13"
+@C 41 "A"
+@C 6131 "a1"
+C 4131 "A1" (a payload)
+@Nope 4131 "A1"
+=== expected
+00000 load ok
+00000 0 ok
+00000 1 ok
+00000 2 no 6e6f2058
+00000 3 no 746167
+00000 4 no 746167
+00000 5 no 746167
+00000 6 no 746167
+00000 7 no 6e6f7420612074797065206f662074686573652072756c6573
+
+=== rules a tag clause without otherwise
+type C = < >
+  by "test"
+  where tag is upper {n: digit in 1..5}
+  ok  A1
+  bad A9
+=== cases
+@C 4131 "A1"
+@C 4139 "A9"
+@C 61 "a"
+C
+=== expected
+00001 load ok
+00001 0 ok
+00001 1 no 612063617074757265206973206f7574206f66206974732072616e6765
+00001 2 no 646f6573206e6f74206d61746368
+00001 3 no 646f6573206e6f74206d61746368
+
+=== rules a tag clause has no length first
+type C = < >
+  by "test"
+  where tag is upper*1..3 otherwise "tag"
+  ok  ABC
+  bad ABCD
+=== cases
+@C 414243 "ABC"
+@C 41424344 "ABCD"
+=== expected
+00002 load ok
+00002 0 ok
+00002 1 no 746167
+
+=== rules a tag clause's len condition is checked after the match
+pattern tg = {c: upper alnum*} where len(c) <= 3 otherwise "len"
+type C = < >
+  by "test"
+  where tag is tg otherwise "tag"
+  ok  ABC
+  bad ABCD
+=== cases
+@C 416231 "Ab1"
+@C 41424344 "ABCD"
+@C 31 "1"
+=== expected
+00003 load ok
+00003 0 ok
+00003 1 no 6c656e
+00003 2 no 746167
+
+=== rules the tag clause comes first, wherever it is written
+type T = < T String >
+  by "test"
+  where T(s): s is "a" otherwise "case"
+  where tag is upper alnum* otherwise "tag"
+  ok  Tx
+  bad T("a")
+=== cases
+T 61 "a" (a payload)
+@T 54 "T"
+@T 547831 "Tx1"
+@T 74 "t"
+=== expected
+00004 load ok
+00004 0 no 746167
+00004 1 ok
+00004 2 ok
+00004 3 no 746167
+
+=== rules a tag clause before a case clause
+type T = < T String | U >
+  by "test"
+  where tag is "U" otherwise "tag"
+  where T(s): s is "a" otherwise "case"
+  ok  U
+  bad T("a")
+=== cases
+T 61 "a"
+@T 55 "U"
+@T 54 "T"
+=== expected
+00005 load ok
+00005 0 no 746167
+00005 1 ok
+00005 2 no 746167
+
+=== rules a type without a tag clause accepts every @ line
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+
+type U = closed < U String >
+=== cases
+@T 616e797468696e67 "anything"
+@U 58 "X"
+@T
+=== expected
+00006 load ok
+00006 0 ok
+00006 1 ok
+00006 2 ok
+
+=== rules a tag clause on a closed variant with cases
+type C = closed < Ab | Cd | Ef1 >
+  by "test"
+  where tag is upper lower (digit)? otherwise "tag"
+  ok  Ab
+  bad Ef1
+=== cases
+@C 4162 "Ab"
+@C 456631 "Ef1"
+@C 5a7a "Zz"
+@C 6162 "ab"
+=== expected
+00007 load ok
+00007 0 ok
+00007 1 ok
+00007 2 ok
+00007 3 no 746167
+
+=== rules a tag pattern that accepts lowercase
+type C = < >
+  by "test"
+  where tag is lower*3
+  ok  EUR
+  bad Eur
+=== expected
+00008 load err rule-invalid
+
+=== rules a tag pattern that accepts the empty text
+type C = < >
+  by "test"
+  where tag is upper*0..3
+  ok  EUR
+  bad Eur
+=== expected
+00009 load err rule-invalid
+
+=== rules a tag pattern that accepts a dash
+type C = < >
+  by "test"
+  where tag is upper "-"?
+  ok  E
+  bad Eur
+=== expected
+00010 load err rule-invalid
+
+=== rules a tag pattern starting with a digit
+type C = < >
+  by "test"
+  where tag is digit upper
+  ok  EUR
+  bad Eur
+=== expected
+00011 load err rule-invalid
+
+=== rules a tag pattern of the tag characters
+type C = < >
+  by "test"
+  where tag is upper (alnum | "_")*
+  ok  EUR
+  bad Eur
+=== cases
+@C 415f6239 "A_b9"
+@C 412d62 "A-b"
+=== expected
+00012 load ok
+00012 0 ok
+00012 1 no 646f6573206e6f74206d61746368
+
+=== rules a tag pattern is judged alone, not with its capture ranges
+type C = < >
+  by "test"
+  where tag is upper | {n: digit*1..2 in 100..200}
+  ok  E
+  bad Eur
+=== expected
+00013 load err rule-invalid
+
+=== rules two tag clauses
+type C = < >
+  by "test"
+  where tag is upper
+  where tag is upper upper
+  ok  E
+  bad Eur
+=== expected
+00014 load err rule-invalid
