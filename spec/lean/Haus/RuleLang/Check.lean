@@ -14,7 +14,8 @@ match. The first condition that fails gives the message: its own
 `otherwise`, or the `is` condition's for a failed match, capture range or
 a named pattern's condition without its own, or a fixed text.
 
-`checkCase` returns `none` when the value is accepted, or the message.
+`checkCase` returns `none` when the value is accepted, or the message;
+`checkTag` does the same for a value without payload and its tag clause.
 -/
 
 namespace Haus.RuleLang
@@ -122,6 +123,20 @@ where
   clauses (t : CType) : Option String :=
     match t.cases.find? (·.1.tag == type) with
     | some (b, conds) => runConds R (bindArgs b.subs args) conds
+    | none => none
+
+/--
+**Checking the value without payload whose tag is `tag`** against `type`'s
+tag clause only (rules.md Appendix A, `@TYPE` lines): as §9 checks it, the
+pattern, then its capture ranges and named patterns' conditions, without
+length first. A type without a tag clause accepts every tag.
+-/
+def checkTag (R : Rules) (type : String) (tag : String) : Option String :=
+  match R.types.find? (·.name == type) with
+  | none => some "not a type of these rules"
+  | some t =>
+    match t.tagRule with
+    | some c => runTag R c tag
     | none => none
 
 end Haus.RuleLang

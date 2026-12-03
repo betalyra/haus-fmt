@@ -7,8 +7,10 @@ import Haus.RuleLang
 
 For each `k` in `0 … N−1` (five digits): `DIR/k.rules`, a rules file, and
 `DIR/k.cases`, one line `TYPE HEX` per test (`HEX`: the string argument as
-lowercase hex of its UTF-8). On standard output, in order: `k load ok` or
-`k load err CODE`, and after `load ok` one line per case: `k i ok`, or
+lowercase hex of its UTF-8), or `@TYPE HEX` (the value without payload whose
+tag is that text, through the type's tag clause only). On standard output,
+in order: `k load ok` or `k load err CODE`, and after `load ok` one line per
+case: `k i ok`, or
 `k i no HEX` with the message as hex of its UTF-8; `k i err bad-hex` or
 `k i err invalid-utf8` for a case that can't be read. Blank lines of
 `k.cases` are skipped and not counted. Exit status 0, or 1 when an input
@@ -37,18 +39,41 @@ def unhex (h : String) : Option ByteArray :=
     | [_], _ => none
   go h.toList ByteArray.empty
 
+/--
+The verdict of one line, `TYPE HEX` or `@TYPE HEX`: `TYPE(s)`, or, after `@`,
+the value without payload whose tag is `s` through `TYPE`'s tag clause only.
+-/
+def caseVerdict (R : Rules) (first s : String) : Option String :=
+  match first.toList with
+  | '@' :: type => checkTag R (String.ofList type) s
+  | _ => checkCase R first [.text s]
+
 /-- The output line for one case. -/
 def caseLine (R : Rules) (k : String) (i : Nat) (line : String) : String :=
   let parts := line.splitOn " "
-  let type := parts.headD ""
+  let first := parts.headD ""
   let h := (parts.drop 1).headD ""
   match unhex h with
   | none => s!"{k} {i} err bad-hex"
   | some bytes => match String.fromUTF8? bytes with
     | none => s!"{k} {i} err invalid-utf8"
-    | some s => match checkCase R type [.text s] with
+    | some s => match caseVerdict R first s with
       | none => s!"{k} {i} ok"
       | some m => s!"{k} {i} no {hexOf m}"
+
+-- `@TYPE` lines (rules.md Appendix A): any tag, through the tag clause only.
+section
+private def tagRules : Rules :=
+  match load "type EUR = < >\n  by \"test\"\n  where tag is upper*3 otherwise \"no code\"\n  ok EUR\n  bad Eur\n".toList with
+  | .ok R => R
+  | .error _ => default
+#guard caseLine tagRules "00000" 0 "@EUR 434846" == "00000 0 ok"
+#guard caseLine tagRules "00000" 1 "@EUR 436866" == s!"00000 1 no {hexOf "no code"}"
+#guard caseLine tagRules "00000" 2 "@EUR " == s!"00000 2 no {hexOf "no code"}"
+#guard caseLine tagRules "00000" 3 "EUR 434846" == s!"00000 3 no {hexOf "no code"}"
+#guard caseLine tagRules "00000" 4 "@USD 434846" == s!"00000 4 no {hexOf "not a type of these rules"}"
+#guard caseLine tagRules "00000" 5 "@EUR 4" == "00000 5 err bad-hex"
+end
 
 /-- The output lines for one rules file and its cases. -/
 def fileLines (k : String) (rules : ByteArray) (cases : String) : List String :=

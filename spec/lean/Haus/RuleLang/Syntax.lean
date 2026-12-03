@@ -54,8 +54,11 @@ def keywords : List String :=
 /-- The built-in classes. -/
 def classNames : List String := ["digit", "upper", "lower", "alpha", "alnum"]
 
-/-- A word that can't name a pattern, function, class, parameter or capture. -/
-def reserved (w : String) : Bool := keywords.contains w || classNames.contains w
+/--
+A word that can't name a pattern, function, class, parameter or capture:
+the words, `import`, and the built-in classes (rules.md §3.1).
+-/
+def reserved (w : String) : Bool := keywords.contains w || w == "import" || classNames.contains w
 
 /-! ## Character sets -/
 
