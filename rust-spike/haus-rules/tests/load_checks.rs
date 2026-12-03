@@ -312,7 +312,7 @@ fn references_and_calls_nest() {
         for i in 1..=n {
             src += &format!("fn f{i}(x) = f{}(x)\n", i - 1);
         }
-        format!("{src}{}", clause(&format!("f{n}(len(s)) == 1")))
+        format!("{src}{}", clause(&format!("f{n}(s) == \"a\"")))
     };
     loads(&calls(127)); // the clause's call is one more level: 128
     fails(&calls(128), Code::TooLarge, "nested more than 128 levels deep");
@@ -323,6 +323,61 @@ fn references_and_calls_nest() {
     fails(&deep(127), Code::TooLarge, "nested more than 128 levels deep");
     // Reported in source order, as a step-4 error of the definition that exceeds it.
     fails(&format!("pattern q = digit* digit*\n{}", chain(129)), Code::Invalid, "ambiguous");
+}
+
+/// `(((e)))`: `n` parentheses around `e`.
+fn parens(n: usize, e: &str) -> String {
+    format!("{}{e}{}", "(".repeat(n), ")".repeat(n))
+}
+
+#[test]
+fn arguments_nest_at_their_parameter() {
+    // fn f1(x) = x, fn f_i(x) = f_(i-1)(x): f_n(a) has n + depth(a) levels.
+    let chain = |n: usize, arg: &str| {
+        let fns: String = (2..=n).map(|i| format!("fn f{i}(x) = f{}(x)\n", i - 1)).collect();
+        format!("fn f1(x) = x\n{fns}{}", clause(&format!("f{n}({arg}) > 0")))
+    };
+    let deep = "nested more than 128 levels deep";
+    loads(&chain(128, "1"));
+    fails(&chain(129, "1"), Code::TooLarge, deep);
+    loads(&chain(127, "len(s)"));
+    fails(&chain(128, "len(s)"), Code::TooLarge, deep); // 129
+    fails(&chain(128, "(len(s))"), Code::TooLarge, deep); // 130
+    fails(&chain(127, "(len(s))"), Code::TooLarge, deep); // 129
+    fails(&chain(127, "((len(s)))"), Code::TooLarge, deep); // 130
+    // No extra level for the argument list: 1 + 126 + 1.
+    loads(&chain(1, &parens(126, "len(s)")));
+    fails(&chain(1, &parens(127, "len(s)")), Code::TooLarge, deep);
+    // At the parameter's place, not where written: 60 levels around x, 67 in the argument.
+    let used = |n: usize| format!("fn f(x) = {}\n{}", parens(60, "x"), clause(&format!("f({}) > 0", parens(n, "1"))));
+    loads(&used(67)); // 1 + 60 + 67 = 128
+    fails(&used(68), Code::TooLarge, deep);
+}
+
+#[test]
+fn unused_arguments_count_once_as_written() {
+    let nots = |n: usize| format!("{}s == \"a\"", "not ".repeat(n));
+    let deep = "nested more than 128 levels deep";
+    // Nesting: at the call, the call's level plus the argument's own depth.
+    let unused = |arg: &str| format!("fn f(a) = 1 > 0\n{}", clause(&format!("f({arg})")));
+    loads(&unused(&nots(127)));
+    fails(&unused(&nots(128)), Code::TooLarge, deep);
+    let negs = |n: usize| format!("{}1{}", "-(".repeat(n), ")".repeat(n));
+    fails(&unused(&negs(150)), Code::TooLarge, deep); // 300 levels
+    // Passed on to a function that doesn't use it: counted at that call, inside the body.
+    let passed = |n: usize| {
+        let f = format!("fn g(a) = 1 > 0\nfn f(x) = {}g(x)\n", "not ".repeat(10));
+        format!("{f}{}", clause(&format!("f({})", nots(n))))
+    };
+    loads(&passed(116)); // 1 + 10 + 1 + 116 = 128
+    fails(&passed(117), Code::TooLarge, deep);
+    // Nodes: `1 > 0` is 3, the argument `len(s) in { … }` 3 + its literals.
+    let set = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+    for prefix in ["fn f(a) = 1 > 0\n", "fn g(a) = 1 > 0\nfn f(x) = g(x)\n"] {
+        let src = |n: usize| format!("{prefix}{}", clause(&format!("f(len(s) in {{ {} }})", set(n))));
+        loads(&src(4090)); // 3 + 3 + 4090 = 4096
+        fails(&src(4091), Code::TooLarge, "4096 nodes");
+    }
 }
 
 #[test]

@@ -62,14 +62,50 @@ impl Affine {
     }
 }
 
+/// Nesting after inlining, as a function of the arguments' own depths:
+/// `max(c, d[i] + depth of argument i)` over the parameters the body uses
+/// (`d[i]` is the level a parameter stands at; None when it is unused).
+#[derive(Clone, Debug)]
+struct Depth {
+    c: u64,
+    d: Vec<Option<u64>>,
+}
+
+impl Depth {
+    fn constant(c: u64, n: usize) -> Depth {
+        Depth { c, d: vec![None; n] }
+    }
+
+    fn param(i: usize, n: usize) -> Depth {
+        let mut d = Depth::constant(0, n);
+        d.d[i] = Some(0);
+        d
+    }
+
+    fn max(self, o: &Depth) -> Depth {
+        let d = self.d.iter().zip(&o.d).map(|(a, b)| (*a).max(*b)).collect();
+        Depth { c: self.c.max(o.c), d }
+    }
+
+    /// `s` levels further down.
+    fn below(self, s: u64) -> Depth {
+        Depth { c: self.c.saturating_add(s), d: self.d.iter().map(|d| d.map(|d| d.saturating_add(s))).collect() }
+    }
+
+    /// The nesting of the body alone, each parameter a leaf.
+    fn alone(&self) -> u64 {
+        self.d.iter().flatten().fold(self.c, |m, &d| m.max(d))
+    }
+}
+
 #[derive(Debug)]
 pub struct FnInfo {
     pub body: RExpr,
     name: String,
     arity: usize,
     size: Affine,
-    /// Its body's nesting after inlining (each call counts one level).
-    nest: u64,
+    /// Its body's nesting after inlining, as a function of its arguments' depths.
+    nest: Depth,
     callees: Vec<usize>,
     used: bool,
     line: Line,
@@ -317,8 +353,8 @@ impl Compiler {
         let mut callees = Vec::new();
         let sc = Scope { args: &[], caps: &[], params: &f.params };
         let body = self.resolve(&f.body, &sc, &mut callees, f.line)?;
-        let nest = self.nest(f.depth, &f.refs);
-        nesting(nest, f.line)?;
+        let nest = self.depth(&f.body, &f.params);
+        nesting(nest.alone().max(u64::from(f.depth)), f.line)?;
         let size = self.affine(&body, f.params.len());
         self.define(&f.name, Def::Fn(self.fns.len()), f.line)?;
         let info = FnInfo { body, name: f.name, arity: f.params.len(), size, nest, callees, used: false, line: f.line };
@@ -341,7 +377,7 @@ impl Compiler {
         }
         // Size.
         let stats = self.stats(&p.body);
-        let nest = self.nest(p.depth, &p.refs);
+        let nest = self.nest(p.depth, &p.refs, range_ends(&p.body).into_iter().chain(p.conds.iter().flat_map(roots)));
         nesting(nest, p.line)?;
         // As if used alone (`s is p`): its own marker counts when it has conditions.
         let alone = Stats { captures: stats.captures.saturating_add(u64::from(!conds.is_empty())), ..stats };
@@ -417,6 +453,8 @@ impl Compiler {
             return invalid(t.line, "`by` with no clause");
         }
         check_examples(&t, cases)?;
+        let conds = t.clauses.iter().flat_map(|c| &c.conds).chain(&t.tag_clause);
+        let nest = self.nest(t.depth, &t.refs, conds.flat_map(roots));
         let mut clauses = HashMap::new();
         for (k, c) in t.clauses.iter().enumerate() {
             let Some(case) = cases.iter().find(|case| case.tag == c.binder.tag) else {
@@ -426,7 +464,7 @@ impl Compiler {
                 return invalid(c.line, format!("a second clause for {}", c.binder.tag));
             }
             let args = bind(&c.binder, &case.args, c.line)?;
-            let compiled = self.clause(&args, &c.conds, self.nest(t.depth, &t.refs), c.line)?;
+            let compiled = self.clause(&args, &c.conds, nest, c.line)?;
             clauses.insert(c.binder.tag.clone(), compiled);
         }
         let cases = cases.iter().map(|c| c.tag.clone()).collect();
@@ -778,11 +816,13 @@ impl Compiler {
                 a.k[*i] = 1;
                 a
             }
+            // The body with each parameter replaced by its argument; an argument
+            // whose parameter the body doesn't use counts once, as written.
             RExpr::Call(f, args) => {
                 let g = &self.fns[*f].size;
                 args.iter()
                     .zip(&g.k)
-                    .fold(Affine::constant(g.c, n), |acc, (a, k)| acc.plus(&self.affine(a, n).times(*k)))
+                    .fold(Affine::constant(g.c, n), |acc, (a, k)| acc.plus(&self.affine(a, n).times((*k).max(1))))
             }
             RExpr::Int(_) | RExpr::Str(_) | RExpr::Arg(_) | RExpr::Cap(_) | RExpr::Has(_) | RExpr::Default(..) => {
                 one(&[], 0)
@@ -925,18 +965,45 @@ impl Compiler {
         }
     }
 
-    /// Nesting after inlining: a reference to a named pattern or a call of a
-    /// function counts one level, and the definition's own nesting below it.
-    fn nest(&self, own: u32, refs: &[(String, u32)]) -> u64 {
-        let inner = refs.iter().filter_map(|(name, at)| {
-            let below = match self.names.get(name)? {
-                Def::Pat(i) => self.pats[*i].nest,
-                Def::Fn(i) => self.fns[*i].nest,
-                Def::Class(_) => return None,
-            };
-            Some(u64::from(*at) + 1 + below)
+    /// Nesting after inlining: the source nesting, each reference to a named
+    /// pattern one level with the pattern's own nesting below it, and each
+    /// expression (at the level it stands) with its calls inlined.
+    fn nest<'e>(&self, own: u32, refs: &[(String, u32)], exprs: impl IntoIterator<Item = (&'e Expr, u32)>) -> u64 {
+        let refs = refs.iter().filter_map(|(name, at)| match self.names.get(name)? {
+            Def::Pat(i) => Some(u64::from(*at) + 1 + self.pats[*i].nest),
+            Def::Fn(_) | Def::Class(_) => None,
         });
-        inner.fold(u64::from(own), u64::max)
+        let exprs = exprs.into_iter().map(|(e, at)| u64::from(at) + self.depth(e, &[]).alone());
+        refs.chain(exprs).fold(u64::from(own), u64::max)
+    }
+
+    /// The nesting of an expression after inlining, over the parameters `params`.
+    /// A call counts one level, with its body below it and each argument at the
+    /// level of its parameter there; an argument whose parameter the body doesn't
+    /// use counts at the call, as written (so does any argument of `len`, or of
+    /// a name not yet known, which step 3 reports).
+    fn depth(&self, e: &Expr, params: &[String]) -> Depth {
+        let n = params.len();
+        let of = |es: &[&Expr]| es.iter().fold(Depth::constant(0, n), |acc, e| acc.max(&self.depth(e, params)));
+        match e {
+            Expr::Var(v) => params.iter().position(|p| p == v).map_or(Depth::constant(0, n), |i| Depth::param(i, n)),
+            Expr::Num(_) | Expr::Str(_) | Expr::Default(..) => Depth::constant(0, n),
+            Expr::Call(f, _) if f == "has" => Depth::constant(0, n),
+            Expr::Call(f, args) => {
+                let callee = match self.names.get(f) {
+                    Some(Def::Fn(i)) => Some(&self.fns[*i].nest),
+                    _ => None,
+                };
+                let at = |i: usize| callee.and_then(|g| g.d.get(i).copied().flatten()).unwrap_or(0);
+                let body = Depth::constant(callee.map_or(0, |g| g.c), n);
+                args.iter().enumerate().fold(body, |acc, (i, a)| acc.max(&self.depth(a, params).below(at(i)))).below(1)
+            }
+            Expr::Neg(a) | Expr::Group(a) | Expr::Not(a) => self.depth(a, params).below(1),
+            Expr::If(c, a, b) => of(&[c, a, b]).below(1),
+            Expr::Bin(_, a, b) | Expr::Cmp(_, a, b) | Expr::And(a, b) | Expr::Or(a, b) => of(&[a, b]),
+            Expr::InRange(a, lo, hi) => of(&[a, lo, hi]),
+            Expr::InSet(a, _) => self.depth(a, params),
+        }
     }
 
     // ── intervals ───────────────────────────────────────────────
@@ -1133,6 +1200,29 @@ fn test_of(c: &Cond) -> Test_<'_> {
     match &c.test {
         crate::ast::Test::Is(n, p) => Test_::Is(n, p),
         crate::ast::Test::Expr(e) => Test_::Expr(e),
+    }
+}
+
+/// A condition's expressions, each with the level it stands at: the condition
+/// itself at 0, or the range ends of its pattern's captures.
+fn roots(c: &Cond) -> Vec<(&Expr, u32)> {
+    match test_of(c) {
+        Test_::Expr(e) => vec![(e, 0)],
+        Test_::Is(_, p) => range_ends(p),
+    }
+}
+
+/// The range ends of a pattern's captures, at their captures' levels (not
+/// those of named patterns it uses: they count in the pattern's own nesting).
+fn range_ends(p: &Pat) -> Vec<(&Expr, u32)> {
+    match p {
+        Pat::Cap(c) => {
+            let ends = c.range.iter().flat_map(|(lo, hi)| [(lo, c.level), (hi, c.level)]);
+            ends.chain(range_ends(&c.body)).collect()
+        }
+        Pat::Seq(ps) | Pat::Alt(ps) => ps.iter().flat_map(range_ends).collect(),
+        Pat::Opt(q) | Pat::Rep(q, ..) => range_ends(q),
+        Pat::Lit(_) | Pat::Range(..) | Pat::Class(_) | Pat::Ref(_) => Vec::new(),
     }
 }
 

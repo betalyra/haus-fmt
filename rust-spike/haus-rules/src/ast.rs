@@ -32,6 +32,8 @@ pub struct Capture {
     pub name: String,
     pub body: Pat,
     pub range: Option<(Expr, Expr)>,
+    /// The source nesting its range's ends stand at (the capture's own level).
+    pub level: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,8 +102,6 @@ pub struct FnDef {
     pub line: Line,
     /// The deepest nesting of its expressions (checked in step 4, not while parsing).
     pub depth: u32,
-    /// Each reference to a named pattern or function, with the source nesting where it stands.
-    pub refs: Vec<(String, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,7 +111,8 @@ pub struct PatDef {
     pub conds: Vec<Cond>,
     pub line: Line,
     pub depth: u32,
-    /// Each reference to a named pattern or function, with the source nesting where it stands.
+    /// Each reference to a named pattern or class, with the source nesting where it stands
+    /// (calls are followed in the expressions themselves).
     pub refs: Vec<(String, u32)>,
 }
 
@@ -180,7 +181,8 @@ pub struct TypeDef {
     pub line: Line,
     /// The deepest nesting of its clauses' patterns and expressions.
     pub depth: u32,
-    /// Each reference to a named pattern or function, with the source nesting where it stands.
+    /// Each reference to a named pattern or class, with the source nesting where it stands
+    /// (calls are followed in the expressions themselves).
     pub refs: Vec<(String, u32)>,
 }
 
