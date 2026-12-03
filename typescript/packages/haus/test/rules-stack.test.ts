@@ -23,6 +23,8 @@ const T = (where: string, ok = "a", bad = "b") =>
 const rule = (cond: string, before = 's is "a"') => T(`${before}, ${cond}`)
 const around = (n: number, open: string, inner: string, close: string) => `${open.repeat(n)}${inner}${close.repeat(n)}`
 const optional = (cond: string) => T(`s is {x: digit in 0..9}?, ${cond}`, "1", "a")
+/** The same with a text capture: no range ends, which count as conditions (rules.md §7.4). */
+const optionalText = (cond: string) => T(`s is {x: digit}?, ${cond}`, "1", "a")
 const calls = (body: string, n: number) => `fn f(x) = ${body}\n${rule(`${around(n, "f(", "len(s)", ")")} != 0`)}`
 const ones = (op: string, n: number) => Array.from({ length: n }, () => "has(x)").join(` ${op} `)
 
@@ -50,8 +52,8 @@ const SHAPES: Readonly<Record<string, readonly [string, string]>> = {
   "pattern alternatives": [`pattern p = ${around(1000, '("a" | (', '"x"', "))")}`, "rule-too-large"],
   "captures": [rule("len(s) > 0", `s is ${Array.from({ length: 2000 }, (_, i) => `{c${i}: `).join("")}"a"${"}".repeat(2000)}`), "rule-too-large"],
   "a chain of 2000 pattern references": [['pattern p0 = "x"', ...Array.from({ length: 2000 }, (_, i) => `pattern p${i + 1} = p${i}`)].join("\n"), "rule-too-large"],
-  "flat or at 4096 nodes": [optional(`${ones("or", 2046)} or len(s) == 1`), "ok"],
-  "flat and at 4096 nodes": [optional(`${ones("and", 2046)} and len(s) == 1`), "ok"],
+  "flat or at 4096 nodes": [optionalText(`${ones("or", 2046)} or len(s) == 1`), "ok"],
+  "flat and at 4096 nodes": [optionalText(`${ones("and", 2046)} and len(s) == 1`), "ok"],
   "beyond 2000: parentheses": [rule(`len(s) > ${around(5000, "(", "1", ")")}`), "rule-too-large"],
   "beyond 2000: calls": [calls("x + 1", 2000), "rule-too-large"],
 }

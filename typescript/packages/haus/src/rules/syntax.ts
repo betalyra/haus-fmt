@@ -158,10 +158,10 @@ export type Fail = (code: ErrorCode, reason: string, pos: number) => never
 
 /**
  * The tokens of the rule language from `pos`, read one at a time: the core's blanks and comments between them,
- * its basic strings (a `"""` is the string "" and a `"` no rule takes: there are no block strings).
+ * its basic strings. A string ends at its first unescaped quote: `"""a"` is `""` then `"a"`, never a block string
+ * (rules.md §3.2).
  */
 function tokens(text: string, data: Parser, fail: Fail) {
-  let quoteAt = -1
   const trivia = (p: number): number => {
     try {
       return data.triviaEnd(p)
@@ -179,10 +179,9 @@ function tokens(text: string, data: Parser, fail: Fail) {
     if (id !== undefined) return { t: "id", v: id, at, end: at + id.length }
     const num = word(NUMBER, at)
     if (num !== undefined) return { t: "num", v: num.replaceAll("_", ""), at, end: at + num.length }
-    if (c === '"' && quoteAt !== at) {
+    if (c === '"') {
       try {
         const { value, end } = data.basicStringAt(at)
-        if (end === at + 2 && text[end] === '"') quoteAt = end
         return { t: "str", v: value, at, end }
       } catch (e) {
         if (e instanceof HausSyntaxError) return { t: "str", v: "", at, end: at + 1, error: e }
