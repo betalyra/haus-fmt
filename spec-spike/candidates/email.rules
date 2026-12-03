@@ -1,0 +1,13 @@
+// An email address as HTML's "valid email address" (WHATWG), plus RFC 5321's lengths.
+chars atext = alnum | "!" | "#" | "$" | "%" | "&" | "'" | "*" | "+" | "-" | "/" | "=" | "?" | "^" | "_" | "`" | "{" | "|" | "}" | "~"
+
+pattern label = alnum ((alnum | "-")*0..61 alnum)?
+
+type Email = closed < Email String >
+  by "WHATWG HTML, valid email address; RFC 5321 section 4.5.3.1 (lengths)"
+  where Email(s):
+    s is {local: atext*1.. ("." atext*1..)*} "@" {domain: label ("." label)*},
+    len(local) <= 64 otherwise "local part longer than 64",
+    len(domain) <= 253 otherwise "domain longer than 253"
+  ok  Email("jan@example.org")
+  bad Email("jan@-example.org")
