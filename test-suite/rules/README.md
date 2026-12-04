@@ -106,8 +106,8 @@ in a comment how they are built.
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
 | `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
-| `clean-rooms.batch` | 28 | 13 / 15 | 20 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
-| **Total** | **453** | **197 / 256** | **995** (295 `=`) | |
+| `clean-rooms.batch` | 30 | 13 / 17 | 20 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
+| **Total** | **455** | **197 / 258** | **995** (295 `=`) | |
 
 ## Where the expected output comes from
 

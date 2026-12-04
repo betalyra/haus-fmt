@@ -36,6 +36,45 @@ the canonical form, `hash`, `hashAll`, `equals` and `compare`.
   on the codec-free decoded value: `rule-rejected` with the type id and the
   rule.
 
+**The rule language ([`spec/rules.md`](../spec/rules.md)),** written from the
+spec text and its conformance suite only:
+
+- `Rule_parser` reads `chars`, `pattern` and `fn` definitions and a type's
+  `by … where … ok/bad` in any schema file (`Schema_parser` calls it);
+  nesting recurses once per level and stops at 2000 levels with
+  `rule-too-large` (§7.7), operator chains, sequences and alternatives are
+  loops;
+- `Rule_load` checks the definitions in source order through the steps of
+  §8 (place, scope and kinds, size, intervals, patterns, examples), then the
+  functions no definition calls. Sizes are counted without expanding,
+  saturating; functions are checked once per combination of their
+  arguments' kinds or intervals; the 64-bit check is exact (`Int64` with
+  overflow detection). `Schema.check` runs it after the checks of §14 and
+  sets each rule on its type (`Types.def.lang_rule`); `~lenient:true` leaves
+  the errors of §14 out, for the batch runner;
+- `Rule_auto` expands patterns into Glushkov automata with the tags on their
+  edges, decides ambiguity exactly over pairs of states, and matches in one
+  pass: a lazily built DFA over sets of positions (states cached per
+  automaton, a mutex taken only to add one), the tags carried along while
+  one path is alive, else found on the way back; the position automaton is
+  simulated when the cache is full;
+- `Rule_eval` checks a value: tag clause, binder, conditions in source
+  order, length first, the match and the post-order checks, with the
+  messages of §9.3. Conditions are compiled to closures, functions inlined
+  (bounded by the 4096 condition nodes); integers are OCaml's own where every
+  interval of the clause fits 63 bits, else `Int64`;
+- `Decode` checks a type's rule where the type is decoded, after its parts
+  and before its codec, on every path (text, values, streams, the check-only
+  mode): `rule-rejected` at the value's place with the type id, inside a
+  `Secret` `invalid-secret`. This binding encodes the decoded tree without
+  its schema and reads no JSON, so neither checks rules;
+- `Rule_batch` and `fuzz/rule_runner.exe` are the batch runner of Appendix A;
+  `test/rules_test.exe` runs the rules suite in process, and
+  `test/rules_bench.exe` times std/time's rules against `Time_rule`.
+
+The package rules of packages.md 0.2 (`Rules`, `missing-rule`, the
+manifest's `rules` field) stay until the switch-over.
+
 Not implemented: JSON (§16); codecs beyond what the rule vectors need (a
 codec is a function on the decoded tree whose host value is a wrapper,
 `Decode.Hosted`; no `unused-codec`, `codec-unreachable` or `cannot-encode`
@@ -56,8 +95,10 @@ file checks of packages).
 ```sh
 cd ocaml
 dune build                    # library (src/), tests (test/), fuzz runner (fuzz/)
-dune test                     # the conformance suite and unit tests
+dune test                     # the conformance suite, unit tests and the rules suite
 ./_build/default/test/suite.exe   # the suite alone, pass counts per directory (VERBOSE=1 for every failure)
+./_build/default/fuzz/rule_runner.exe DIR N   # the rules batch runner (spec/rules.md, Appendix A)
+node ../test-suite/rules/check.ts -- ./_build/default/fuzz/rule_runner.exe
 ```
 
 The suite runner covers `valid/`, `invalid/`, `positions/`, `equality/`,

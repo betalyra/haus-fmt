@@ -1,13 +1,13 @@
 (* Decoding with a schema (spec §15), and checking (§14, "Every error"): a
    haus value and a checked type give a decoded tree, or errors at places.
 
-   The decoded tree is the binding's generic result. A [Secret] holds its
-   value in a closure, so that printing the tree never shows it; [reveal]
-   gives it out. The tree is not a haus value: [encode] writes it back. *)
+   The decoded tree ([Decoded.t], re-exported here) is the binding's generic
+   result. Each type's rule (rules.md) is checked on it where the type is
+   decoded, after its parts and before its codec (§9.1). *)
 
 open Types
 
-type t =
+type t = Decoded.t =
   | Int of string  (** the integer, normalized: -0 is 0 *)
   | Float of float * bool  (** the float; true for a Float32 *)
   | Dec of string  (** a Decimal: its literal *)
@@ -23,9 +23,9 @@ type t =
   | Time of string * string  (** a std/time value: its tag and its text *)
   | Hosted of string * t  (** a codec's host value (the runner's wrapper), by type id *)
 
-and secret = { reveal : unit -> t }
+and secret = Decoded.secret = { reveal : unit -> t }
 
-let reveal (s : secret) = s.reveal ()
+let reveal = Decoded.reveal
 
 (* ── places (spec §15) ── *)
 
@@ -78,6 +78,7 @@ type ctx = {
   cfg : config;
   first : bool;  (** stop at the first error *)
   hints_on : bool;
+  rules : bool;  (** check the types' rules (off for a rule's examples, rules.md §4.4) *)
   mutable issues : issue list;  (** reversed *)
   mutable errors : int;
 }
@@ -127,7 +128,21 @@ let rec decode ctx (e : rexpr) (env : env) (v : Value.t) (path : step list) : t 
       match decode ctx d.body env' v path with
       | None -> None
       | Some x -> (
+          (* the type's rule, then the program's package rule, then its codec
+             (rules.md §9.1) *)
+          let lang_ok =
+            match d.lang_rule with
+            | Some check when ctx.rules -> (
+                match check x with
+                | None -> true
+                | Some message ->
+                    error ctx "rule-rejected" path message ~detail:(d.id, None) ();
+                    false)
+            | _ -> true
+          in
           let ok =
+            lang_ok
+            &&
             match ctx.cfg.rule_of d with
             | None -> true
             | Some check -> (
@@ -202,7 +217,7 @@ and builtin ctx b args env v path =
           if !ok then Some (Map out) else None
       | _ -> mismatch ctx path "a record (a Map)" v; None)
   | BSecret, [ a ] -> (
-      let sub = { cfg = ctx.cfg; first = true; hints_on = false; issues = []; errors = 0 } in
+      let sub = { cfg = ctx.cfg; first = true; hints_on = false; rules = ctx.rules; issues = []; errors = 0 } in
       match (try decode sub a env v path with Stop -> None) with
       | Some x when sub.errors = 0 -> Some (Secret { reveal = (fun () -> x) })
       | _ ->
@@ -278,8 +293,8 @@ and variant ctx (var : rvar) env tag args path =
 let item_type (d : def) : rexpr =
   match d.body with Builtin (BStream, [ a ]) -> a | _ -> Ref (d, [])
 
-let run ?(cfg = no_config) ~first ~hints (f : ctx -> 'a) : 'a option * issue list =
-  let ctx = { cfg; first; hints_on = hints; issues = []; errors = 0 } in
+let run ?(cfg = no_config) ?(rules = true) ~first ~hints (f : ctx -> 'a) : 'a option * issue list =
+  let ctx = { cfg; first; hints_on = hints; rules; issues = []; errors = 0 } in
   let r = try Some (f ctx) with Stop -> None in
   (r, List.rev ctx.issues)
 
@@ -287,8 +302,8 @@ let first_error issues = List.find_map (function Err e -> Some e | _ -> None) is
 
 (* Decode one value as a definition's type (an item's type, for a stream),
    stopping at the first error. *)
-let decode_value ?cfg ?(path = []) (d : def) (v : Value.t) : (t, error) result =
-  match run ?cfg ~first:true ~hints:false (fun ctx -> decode ctx (item_type d) empty_env v path) with
+let decode_value ?cfg ?rules ?(path = []) (d : def) (v : Value.t) : (t, error) result =
+  match run ?cfg ?rules ~first:true ~hints:false (fun ctx -> decode ctx (item_type d) empty_env v path) with
   | Some (Some x), _ -> Ok x
   | _, issues -> (
       match first_error issues with

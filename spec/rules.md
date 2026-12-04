@@ -277,7 +277,9 @@ one `sub` per argument of the case (a record case has one argument). Each
   only be skipped;
 - a nested binder `Tag2(…)`, for an argument whose type is a type name
   defined directly as a closed variant with exactly one case, whose tag is
-  `Tag2` (`BBox(LatLng(south, _), LatLng(north, _))`). Its cases are
+  `Tag2` (`BBox(LatLng(south, _), LatLng(north, _))`), written without
+  parentheses around the variant (`type In = (closed < In String >)` is not
+  direct, as in §2.2). Its cases are
   counted after spreads are resolved (core §9), so a case copied by a spread
   counts. The inner type's own rule is checked before (§9.1).
 
@@ -1032,9 +1034,11 @@ position, so a simulation of the position automaton keeps at most one path
 per position. Per character, the cost is
 `O(positions + tagged edges × captures)`; capture offsets are shared between
 paths and copied only on an edge that crosses a tag. The conditions take at
-most 4096 steps. A binding MAY cache automaton states (a lazy DFA) or check a
-standard module's types with code of its own, as long as the results are the
-same. Loading may take time quadratic in the positions of a pattern.
+most 4096 steps. A binding MAY cache automaton states (a lazy DFA): the
+captures then come from the one reading, followed back from the end, since in
+an unambiguous pattern each position on it has one predecessor. A binding
+checks every rule, a standard module's included, with its rule engine: no
+code of its own for particular types. Loading may take time quadratic in the positions of a pattern.
 
 ## 10. Examples, run by tools
 

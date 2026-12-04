@@ -1,0 +1,243 @@
+(* Tests of the rule language (spec/rules.md): the rules conformance suite
+   (test-suite/rules/cases/*.batch) run in process through the batch format
+   of Appendix A, text nested to the reading depth (§7.7), rules on every
+   decode path of the binding (§9.5), the official schemas' examples (§10),
+   and the error codes against spec/errors.haus. *)
+
+open Haus
+
+let failures = ref 0
+let passed = ref 0
+
+let ok name cond =
+  if cond then incr passed
+  else begin
+    incr failures;
+    Printf.printf "FAIL %s\n%!" name
+  end
+
+let repo =
+  let rec up d n =
+    if Sys.file_exists (Filename.concat d "test-suite/rules/README.md") then d
+    else if n = 0 then failwith "test-suite not found"
+    else up (Filename.dirname d) (n - 1)
+  in
+  match Sys.getenv_opt "HAUS_REPO" with Some d -> d | None -> up (Sys.getcwd ()) 8
+
+let read path = In_channel.with_open_bin path In_channel.input_all
+
+(* ── the conformance suite (test-suite/rules/README.md, "The .batch format") ── *)
+
+type section = { title : string; kind : string; rules : string list; cases : string list; expected : string list }
+
+let sections text =
+  let lines = String.split_on_char '\n' text |> List.map (fun l -> if String.ends_with ~suffix:"\r" l then String.sub l 0 (String.length l - 1) else l) in
+  let finish s = { s with rules = List.rev s.rules; cases = List.rev s.cases; expected = List.rev s.expected } in
+  let rec go acc cur part = function
+    | [] -> List.rev (match cur with Some s -> finish s :: acc | None -> acc)
+    | l :: rest when String.starts_with ~prefix:"=== " l -> (
+        let words = String.split_on_char ' ' (String.sub l 4 (String.length l - 4)) in
+        match words with
+        | ("rules" | "rules-file" | "rules-hex") as kind :: title ->
+            let acc = match cur with Some s -> finish s :: acc | None -> acc in
+            go acc (Some { title = String.concat " " title; kind; rules = []; cases = []; expected = [] }) `Rules rest
+        | "cases" :: _ -> go acc cur `Cases rest
+        | _ -> go acc cur `Expected rest)
+    | l :: rest -> (
+        match cur with
+        | None -> go acc cur part rest
+        | Some s ->
+            let s = match part with `Rules -> { s with rules = l :: s.rules } | `Cases -> { s with cases = l :: s.cases } | `Expected -> { s with expected = l :: s.expected } in
+            go acc (Some s) part rest)
+  in
+  go [] None `Rules lines
+
+let body lines =
+  let rec drop = function l :: r when String.trim l = "" -> drop r | l -> l in
+  List.rev (drop (List.rev lines)) |> List.map (fun l -> l ^ "\n") |> String.concat ""
+
+let rules_bytes s =
+  match s.kind with
+  | "rules" -> body s.rules
+  | "rules-file" -> read (Filename.concat repo ("test-suite/rules/" ^ String.trim s.title))
+  | _ ->
+      let h = String.concat "" s.rules |> String.to_seq |> Seq.filter (fun c -> c <> ' ' && c <> '\t') |> String.of_seq in
+      Option.get (Rule_batch.of_hex h)
+
+let suite () =
+  let dir = Filename.concat repo "test-suite/rules/cases" in
+  let files = Sys.readdir dir |> Array.to_list |> List.filter (String.ends_with ~suffix:".batch") |> List.sort compare in
+  List.iter
+    (fun f ->
+      List.iteri
+        (fun k s ->
+          let got = Rule_batch.run k (rules_bytes s) (body s.cases) in
+          let want = List.filter (fun l -> String.trim l <> "") s.expected in
+          ok (Printf.sprintf "%s [%d] %s" f k s.title) (got = want))
+        (sections (read (Filename.concat dir f))))
+    files
+
+(* ── text nested to the reading depth (§7.7) ── *)
+
+let rule_with cond = Printf.sprintf "type T = closed < T String >\n  by \"t\"\n  where T(s): %s\n  ok T(\"a\")\n  bad T(\"b\")\n" cond
+
+let load_code text =
+  match Schema.check_text text with _ -> "ok" | exception Error.Haus_error e -> e.code
+
+let nesting () =
+  let parens n inner = String.make n '(' ^ inner ^ String.make n ')' in
+  ok "128 levels load" (load_code (rule_with ("len(s) > " ^ parens 128 "-5")) = "ok");
+  ok "129 levels: rule-too-large" (load_code (rule_with ("len(s) > " ^ parens 129 "-5")) = "rule-too-large");
+  (* the reading depth, 2000 levels, and far beyond it: no stack overflow *)
+  List.iter
+    (fun n ->
+      ok (Printf.sprintf "%d parentheses in an expression" n) (load_code (rule_with ("len(s) > " ^ parens n "1")) = "rule-too-large");
+      ok (Printf.sprintf "%d parentheses in a pattern" n) (load_code (rule_with ("s is " ^ parens n "\"a\"")) = "rule-too-large");
+      ok (Printf.sprintf "%d unary minus" n) (load_code (rule_with ("len(s) > " ^ String.concat "" (List.init n (fun _ -> "-(")) ^ "1" ^ String.make n ')')) = "rule-too-large");
+      ok (Printf.sprintf "%d nots" n) (load_code (rule_with (String.concat "" (List.init n (fun _ -> "not ")) ^ "len(s) > 0")) = "rule-too-large"))
+    [ 1999; 2000; 2001; 100_000 ];
+  (* operator chains of any length, without recursing per operator *)
+  let chain n = "len(s)" ^ String.concat "" (List.init n (fun _ -> " + -1")) ^ " > 0" in
+  ok "a chain of 4096 nodes loads" (load_code (rule_with (chain 2046)) = "ok");
+  ok "a chain of 4098 nodes: rule-too-large" (load_code (rule_with (chain 2047)) = "rule-too-large");
+  ok "a chain of 200,000 terms: rule-too-large" (load_code (rule_with (chain 200_000)) = "rule-too-large");
+  let schema = Schema.check_text (rule_with (chain 2046)) in
+  let d = Option.get (Schema.find schema "T") in
+  let long = String.make 2047 'x' and short = String.make 2046 'x' in
+  let decode s = Decode.decode_value d (Value.variant "T" [ Value.string s ]) in
+  ok "a chain of 4096 nodes evaluates: holds" (Result.is_ok (decode long));
+  ok "a chain of 4096 nodes evaluates: fails" (match decode short with Error e -> e.code = "rule-rejected" | Ok _ -> false)
+
+(* ── decode paths (§9.1, §9.5) ── *)
+
+let schema_text =
+  {|type Pos = closed < Pos Int32 >
+  by "test"
+  where Pos(n): n > 0 otherwise "not positive"
+  ok  Pos(1)
+  bad Pos(0)
+
+type Code = closed < Code String >
+  by "test"
+  where Code(s): s is upper*3 otherwise "not a code"
+  ok  Code("EUR")
+  bad Code("eur")
+
+type Box = closed { at: Pos, code: Code, hidden: Maybe (Secret Pos) }
+type Items = Stream Pos
+|}
+
+let decode_paths () =
+  let sc = Schema.check_text schema_text in
+  let def n = Option.get (Schema.find sc n) in
+  let first_error d text =
+    let issues = Decode.read_text ~first:true ~hints:false d text (fun _ _ -> ()) in
+    List.find_map (function Decode.Err e -> Some (e.code, e.path, e.message, e.detail) | _ -> None) issues
+  in
+  ok "text: accepted" (first_error (def "Box") {|{ at: Pos(2), code: Code("EUR"), hidden: None }|} = None);
+  ok "text: rule-rejected at the part's place, with the type id"
+    (first_error (def "Box") {|{ at: Pos(0), code: Code("EUR"), hidden: None }|}
+    = Some ("rule-rejected", "$.at", "not positive", Some ("app#Pos", None)));
+  ok "text: length first and the match"
+    (first_error (def "Box") {|{ at: Pos(1), code: Code("EURO"), hidden: None }|}
+    = Some ("rule-rejected", "$.code", "longer than 3 characters", Some ("app#Code", None)));
+  ok "a Secret: invalid-secret at the secret, nothing of the value"
+    (match first_error (def "Box") {|{ at: Pos(1), code: Code("EUR"), hidden: Some(Pos(-4)) }|} with
+    | Some ("invalid-secret", "$.hidden[0]", m, None) -> not (String.contains m '4')
+    | _ -> false);
+  ok "a stream: each item, at its index"
+    (first_error (def "Items") "Pos(1), Pos(2), Pos(0), Pos(3)" = Some ("rule-rejected", "$[2]", "not positive", Some ("app#Pos", None)));
+  let all = Decode.read_text ~first:false ~hints:false (def "Items") "Pos(0), Pos(1), Pos(-1)" (fun _ _ -> ()) in
+  ok "check-only, every error: the same errors"
+    (List.filter_map (function Decode.Err e -> Some (e.code, e.path) | _ -> None) all = [ ("rule-rejected", "$[0]"); ("rule-rejected", "$[2]") ]);
+  ok "decode_value: the same error"
+    (match Decode.decode_value (def "Pos") (Value.variant "Pos" [ Value.number "-1" ]) with
+    | Error e -> e.code = "rule-rejected" && e.path = "$"
+    | Ok _ -> false);
+  (* the rule is checked on the value the shape decoded, before the type's codec (§9.1) *)
+  let seen = ref [] in
+  let codec = { Decode.cdecode = (fun x -> seen := x :: !seen; Ok (Decode.Hosted ("app#Pos", x))); cencode = Fun.id } in
+  let cfg = { Decode.no_config with codec_of = (fun id -> if id = "app#Pos" then Some codec else None) } in
+  ok "a codec runs after the rule: a rejected value never reaches it"
+    (match Decode.decode_value ~cfg (def "Pos") (Value.variant "Pos" [ Value.number "0" ]) with
+    | Error e -> e.code = "rule-rejected" && !seen = []
+    | Ok _ -> false);
+  ok "a codec runs after the rule: an accepted value does"
+    (Result.is_ok (Decode.decode_value ~cfg (def "Box") (Parser.parse {|{ at: Pos(3), code: Code("ABC"), hidden: None }|})) && List.length !seen = 1);
+  (* a package's rules, through the package layer (packages.md §6) *)
+  let pkg =
+    Packages.make ~manifest:{|{ name: "@acme/codes", version: "1.2.0" }|}
+      ~schema:"type Sku = closed < Sku String >\n  by \"acme\"\n  where Sku(s): s is \"S-\" digit*4 otherwise \"not a SKU\"\n  ok Sku(\"S-0001\")\n  bad Sku(\"S-1\")\n" ()
+  in
+  let c =
+    Packages.compile ~given:{ Packages.no_packages with direct = [ pkg ] }
+      (Packages.Text "import @acme/codes (Sku)\ntype Order = closed { sku: Sku }\n")
+  in
+  let order = Option.get (Packages.find c "Order") in
+  ok "a package's rule: rule-rejected with the package's type id"
+    (match Decode.decode_value ~cfg:c.config order (Parser.parse {|{ sku: Sku("X-1") }|}) with
+    | Error e -> e.code = "rule-rejected" && e.path = "$.sku" && e.detail = Some ("@acme/codes@1#Sku", None) && e.message = "not a SKU"
+    | Ok _ -> false);
+  ok "a package's rule: accepted" (Result.is_ok (Decode.decode_value ~cfg:c.config order (Parser.parse {|{ sku: Sku("S-1234") }|})));
+  (* integers beyond OCaml's 63 bits, evaluated exactly in 64 *)
+  let wide = Schema.check_text "type G = closed < G Int64 >\n  by \"t\"\n  where G(g): g div 2 >= 4611686018427387903 otherwise \"small\"\n  ok G(9223372036854775807)\n  bad G(0)\n" in
+  let g = Option.get (Schema.find wide "G") in
+  let decode_g n = Decode.decode_value g (Value.variant "G" [ Value.number n ]) in
+  ok "64-bit: 2^63 - 1 div 2 holds" (Result.is_ok (decode_g "9223372036854775807"));
+  ok "64-bit: 2^63 - 3 div 2 fails" (match decode_g "9223372036854775805" with Error e -> e.message = "small" | Ok _ -> false);
+  ok "a reversed count of huge numbers is rule-invalid (§5.1, before the size)"
+    (load_code (rule_with "s is \"a\"*99999999999999999999..99999999999999999998") = "rule-invalid");
+  ok "a count of huge numbers is rule-too-large" (load_code (rule_with "s is \"a\"*99999999999999999998..99999999999999999999") = "rule-too-large");
+  (* load errors from a schema binding *)
+  ok "a rule error from Schema.check_text" (load_code "type T = closed < T String >\n by \"t\"\n where T(s): s is \"a\"* \"a\"*\n ok T(\"a\")\n bad T(\"b\")\n" = "rule-invalid");
+  ok "a rule-language word as a type parameter" (load_code "type T in = String\n" = "schema-syntax");
+  ok "core §14 in a schema binding: duplicate-type"
+    (load_code "type T = closed < T String >\n by \"t\"\n where T(s): len(s) > 0\n ok T(\"a\")\n bad T(\"\")\ntype T = String\n" = "duplicate-type")
+
+(* ── the official schemas' examples (§10) ── *)
+
+let examples () =
+  List.iter
+    (fun name ->
+      let text = read (Filename.concat repo ("test-suite/rules/schemas/" ^ name)) in
+      let sc = Schema.check_text text in
+      let file = Schema_parser.parse text in
+      List.iter
+        (fun (d : Schema_ast.def) ->
+          match d.rule with
+          | None -> ()
+          | Some r ->
+              let def = Option.get (Schema.find sc d.name) in
+              List.iter
+                (fun (x : Rule_ast.example) ->
+                  let holds =
+                    match Decode.decode_value def x.value with
+                    | Ok _ -> x.ok
+                    | Error e -> (not x.ok) && e.code = "rule-rejected" && e.path = "$" && e.detail = Some (def.id, None)
+                  in
+                  ok (Printf.sprintf "%s %s example %s" name d.name (Canonical.canonical x.value)) holds)
+                r.examples)
+        file.defs)
+    [ "std-time.schema.haus"; "std-uuid.schema.haus"; "money.schema.haus"; "geo.schema.haus" ]
+
+(* ── error codes ── *)
+
+let contains s sub =
+  let n = String.length sub in
+  let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let codes () =
+  let catalogue = read (Filename.concat repo "spec/errors.haus") in
+  List.iter
+    (fun code -> ok ("code in spec/errors.haus: " ^ code) (contains catalogue (Printf.sprintf "code: %S" code)))
+    [ "schema-syntax"; "rule-invalid"; "rule-too-large"; "rule-rejected"; "rule-example"; "invalid-secret"; "cannot-encode" ]
+
+let () =
+  suite ();
+  nesting ();
+  decode_paths ();
+  examples ();
+  codes ();
+  Printf.printf "rules: %d passed, %d failed\n" !passed !failures;
+  if !failures > 0 then exit 1
