@@ -143,7 +143,6 @@ describe("rules in schema files: encoding, JSON, check-only", () => {
       "rule-rejected $.lines[1].price app#Currency three capital letters",
       `rule-rejected $.where[0][0] ${LatLngId} the longitude is out of range`,
     ])
-    expect(report.issues.every((i) => i.rule === undefined)).toBe(true)
   })
   it("checks a schema file's own rules in check-only mode without a compile", () => {
     const file = parseSchemaFile(`type Small = closed < Small Int8 > by "t" where Small(n): n < 5 otherwise "small" ok Small(1) bad Small(5)\ntype Root = Array Small`)

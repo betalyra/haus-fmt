@@ -72,17 +72,16 @@ describe("readSources", () => {
 })
 
 describe("readPackage and readPackages", () => {
-  it("give package values with the rule documents they have", async () => {
+  it("give package values", async () => {
     const root = tree({
-      "codes/package.haus": `{ name: "@acme/codes", version: "1.2.0", rules: { "Code": "iso" } }`,
+      "codes/package.haus": `{ name: "@acme/codes", version: "1.2.0" }`,
       "codes/schema.haus": "type Code = < >",
-      "codes/rules/iso.md": "three capitals",
       "folder/a/package.haus": `{ name: "@acme/a", version: "1.0.0" }`,
       "folder/a/schema.haus": "type A = Int",
       "folder/broken/package.haus": "not a manifest",
     })
     const codes = ok(await readPackage(join(root, "codes")))
-    expect([codes.name, codes.version, [...(codes.documents ?? [])]]).toEqual(["@acme/codes", "1.2.0", ["iso"]])
+    expect([codes.name, codes.version, codes.schema]).toEqual(["@acme/codes", "1.2.0", "type Code = < >"])
     const folder = ok(await readPackages(join(root, "folder")))
     expect(folder.packages.map((p) => p.name)).toEqual(["@acme/a"])
     expect(folder.skipped).toEqual([expect.stringContaining("folder/broken")])

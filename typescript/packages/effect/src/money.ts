@@ -1,42 +1,34 @@
 /**
  * `@haus-fmt/money` with Effect: the official package, built into every
- * compile with its rule iso (extensions/money/rules/iso.md) on by default,
- * and a codec for a host type.
+ * compile with its rules (in its schema: a currency is three capital
+ * letters), and a codec for a host type.
  *
- *   import { currencyAsString, money } from "@haus-fmt/effect/money"
+ *   import { currencyAsString } from "@haus-fmt/effect/money"
  *
  *   const order = yield* Haus.decode(schemas.Order, currencyAsString)(text)   // order.total.values: [string, string]
- *   Haus.Package.shapeOnly(money)                                             // to check currencies for their shape only
  *
- * The rule is checked whatever the codecs (a `Money(1, Eur)` fails with
+ * The rules are checked whatever the codecs (a `Money(1, Eur)` fails with
  * `rule-rejected`); the codec only chooses the host type: a `Currency`,
- * `string | Haus.Unknown` without it, is its tag, a `string`. It keeps the
- * value (spec §13.4).
+ * `string | Haus.Unknown` without it, is its tag, a `string`, which the
+ * rule makes every currency it accepts. It keeps the value (spec §13.4).
  */
-import { CURRENCY_ID, currencyRule, money, MONEY_ID } from "@haus-fmt/haus/money"
-import { Schema } from "effect"
+import { CURRENCY_ID, money, MONEY_ID } from "@haus-fmt/haus/money"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
-import { CODEC_REJECTED } from "./errors.js"
 
-export { CURRENCY_ID, currencyRule, money, MONEY_ID }
+export { CURRENCY_ID, money, MONEY_ID }
 
-/** A currency the rule iso accepts: its tag, three letters A–Z. */
+/** A currency: its tag, three letters A–Z. */
 export type Currency = string
 
-/** A `Money` the rule iso accepts: the amount as its exact text ("19.90") and the currency. */
+/** A `Money`: the amount as its exact text ("19.90") and the currency. */
 export interface Money {
   readonly _tag: "Money"
   readonly values: readonly [amount: string, currency: Currency]
 }
 
-/** Whether the rule iso accepts a `Currency` as decoded. */
-export const isCurrency = (currency: unknown): currency is Currency => currencyRule(currency)._tag === "Success"
-
 const currency: Codec<{ readonly [CURRENCY_ID]: Currency }, typeof CURRENCY_ID> = {
-  [CodecTypeId]: [{
-    id: CURRENCY_ID,
-    apply: (base) => base.pipe(Schema.refine((c: unknown): c is Currency => isCurrency(c), { message: "a currency of the rule iso: a tag of three letters A–Z", ...CODEC_REJECTED })),
-  }],
+  // Typed as its tag: the rule, checked before, rejects every currency that isn't one.
+  [CodecTypeId]: [{ id: CURRENCY_ID, apply: (base) => base }],
 }
 
 /**

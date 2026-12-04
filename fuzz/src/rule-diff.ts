@@ -47,6 +47,7 @@ import { loadRules } from "../../typescript/packages/haus/dist/rules/batch.js"
 import { generateFile, rng, type GenFile } from "./rule-gen.ts"
 import { HOSTILE, generateHostile, type Category } from "./rule-hostile.ts"
 import { hasTwoReadings } from "./rule-ref.ts"
+import { RULE_RUNNERS } from "./rule-runners.ts"
 import { runProgram } from "./spawn.ts"
 
 const { values: args } = parseArgs({
@@ -82,22 +83,10 @@ for (const c of categories) if (!HOSTILE.includes(c)) throw new Error(`unknown c
 const NARROW = 6
 
 interface Runner { readonly name: string; readonly command: readonly string[] }
-/** The runners `--runners` names, where fuzz/build.sh puts them. */
-const KNOWN: Readonly<Record<string, readonly string[]>> = {
-  lean: [join(root, "spec/lean/.lake/build/bin/haus-rulelang")],
-  rust: [join(root, "rust/target/release/examples/rule_runner")],
-  python: [join(root, "python/.venv/bin/python"), join(root, "python/fuzz/rule_runner.py")],
-  go: [join(root, "fuzz/.build/go-rule-runner")],
-  zig: [join(root, "zig/zig-out/bin/haus-rule-runner")],
-  // Not built by fuzz/build.sh: `swift build -c release --product haus-rule-runner` in swift/.
-  swift: [join(root, "swift/.build/release/haus-rule-runner")],
-  // Roc's engine with Rust's load side: the script builds both when missing.
-  roc: ["sh", join(root, "roc/scripts/rule-runner.sh")],
-}
 const named = (args.runners?.split(",") ?? []).map((name) => {
-  const command = KNOWN[name]
-  if (command === undefined) throw new Error(`unknown runner ${name}; --runners knows ${Object.keys(KNOWN).join(", ")} (others with --runner NAME=COMMAND)`)
-  return { name, command }
+  const command = RULE_RUNNERS[name]
+  if (command === undefined) throw new Error(`unknown runner ${name}; --runners knows ${Object.keys(RULE_RUNNERS).join(", ")} (others with --runner NAME=COMMAND)`)
+  return { name, command: command(root) }
 })
 const runners: Runner[] = [
   ...(args.runner?.some((r) => r.startsWith("ts=")) ? [] : [{ name: "ts", command: ["node", join(root, "fuzz/src/rule-runner-ts.ts")] }]),

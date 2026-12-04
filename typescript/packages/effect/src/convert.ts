@@ -72,8 +72,7 @@ export const NUMBER = "hausNumber"
 export type NumberType = "Int" | FloatType
 
 /**
- * Annotation on a named type's schema: its rule (spec/rules.md, or a
- * package's rule implemented by the program until the switch-over), a
+ * Annotation on a named type's schema: its rule (spec/rules.md), a
  * `RuleCheck`. It runs on the haus value at the type's place, after the
  * value inside is converted (so errors inside come first) and before Effect
  * decodes it, so before any codec; and on the value encoded.
@@ -89,20 +88,17 @@ export const RULE = "hausRule"
 export interface RuleCheck {
   /** The id of the type whose rule it is. */
   readonly type: string
-  /** A package rule's name (packages draft 0.2); none for a rule of the rule language. */
-  readonly rule: string | undefined
   readonly check: (value: Value, limits?: h.Limits) => string | undefined
 }
 
-/** Which type's rule rejected a value: the type's id, and a package rule's name. */
+/** Which type's rule rejected a value: the type's id. */
 export interface RuleOf {
   readonly type: string
-  readonly rule: string | undefined
 }
 
 /**
  * Thrown during conversion; `decodeValue` turns it into a HausSchemaError
- * (a HausRuleRejected for a package's rule's rejection, which has `rule`).
+ * (a HausRuleRejected for a rule's rejection, which has `rule`, the type).
  * `code` is its error code (spec §17), `path` is where, as in Effect's issues
  * (a number on a variant: its argument).
  */
@@ -205,7 +201,7 @@ interface Guard {
   readonly limits: h.Limits
   /** Encoding: write every secret in full (spec §15, "Encoding a secret"); off, a secret is `cannot-encode`. */
   readonly revealSecrets: boolean
-  /** Encoding: check the packages' rules (`cannot-encode`); off only when the value is decoded right after, which checks them. */
+  /** Encoding: check the rules (`cannot-encode`); off only when the value is decoded right after, which checks them. */
   readonly checkRules: boolean
 }
 
@@ -374,7 +370,7 @@ export const decoding = <R>(value: Value, limits: h.Limits, convert: (value: Val
  * Encode with `encode`, within `limits`: a budget of `maxSteps` (16 Mi by
  * default), and a value nested at most `maxDepth` levels, as the parser reads
  * it. A secret is written only with `revealSecrets` (spec §15). Without
- * `checkRules`, the packages' rules are left to the decoding that follows.
+ * `checkRules`, the rules are left to the decoding that follows.
  */
 export const encoding = (limits: h.Limits, encode: () => Value, revealSecrets = false, checkRules = true): Value => {
   const value = guarded(limits, limits.maxSteps ?? DEFAULT_ENCODE_STEPS, encode, revealSecrets, checkRules)
@@ -890,7 +886,7 @@ const compileNode = (ast: AST): Converter => {
       // Not a value of the type's schema: Effect's decoder reports that, at its place.
       if (!h.isValueDecodeError(e)) throw e
     }
-    if (why !== undefined) throw new ConversionError(why, "rule-rejected", [], undefined, { type: rule.type, rule: rule.rule })
+    if (why !== undefined) throw new ConversionError(why, "rule-rejected", [], undefined, { type: rule.type })
     return out
   }
 }

@@ -165,7 +165,7 @@
           },
           "default": [],
           "scope": "resource",
-          "markdownDescription": "Schema packages for `import @org/name`, as paths relative to the workspace folder. Each path is a package directory (with `package.haus`) or a folder whose subdirectories are packages. Packages are never looked for (no `node_modules` search); the official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in. A package directory is used instead of one with its name in a folder. Paths in workspace settings must stay inside the workspace folder (symbolic links resolved); paths in user settings may be anywhere on this computer. Network paths (`\\\\host\\share`) are never used. Ignored in workspace settings of an untrusted workspace."
+          "markdownDescription": "Schema packages for `import @org/name`, as paths relative to the workspace folder. Each path is a package directory (with `package.haus`) or a folder whose subdirectories are packages. Packages are never looked for (no `node_modules` search); the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. A package directory is used instead of one with its name in a folder. Paths in workspace settings must stay inside the workspace folder (symbolic links resolved); paths in user settings may be anywhere on this computer. Network paths (`\\\\host\\share`) are never used. Ignored in workspace settings of an untrusted workspace."
         },
         "haus.root": {
           "type": "string",

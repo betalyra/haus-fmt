@@ -23,15 +23,6 @@ export interface Codec {
 /** @internal A type's rule as the engine checks it: why it rejects the value its type's schema decoded, or undefined. */
 export type RuleCheck = (value: unknown) => string | undefined
 
-/**
- * @internal The rule of a type: its check, and for a package's rule implemented by the program (packages draft
- * 0.2, until the switch-over) its name (`iso`); a rule of the rule language has none.
- */
-export interface TypeRule {
-  readonly name: string | undefined
-  readonly check: RuleCheck
-}
-
 export const isEnum = (cases: readonly Case[]) => cases.length > 0 && cases.every((c) => c.payload.kind === "none")
 
 const builtin = (name: Builtin): h.AnySchema => {
@@ -111,19 +102,19 @@ const codecReach = (byId: ReadonlyMap<string, Codec>): { readonly instance: (ins
  * inner type's codec never changes what the rule sees. A value the rule
  * rejects is `rule-rejected` (encoding: `cannot-encode`).
  */
-const ruled = (schema: h.AnySchema, plain: h.AnySchema, type: string, rule: TypeRule): h.AnySchema =>
+const ruled = (schema: h.AnySchema, plain: h.AnySchema, type: string, rule: RuleCheck): h.AnySchema =>
   h.withStandard<unknown, Omit<h.AnySchema, "~standard">>({
     expected: schema.expected,
     json: schema.json,
     decode: (v, at) => {
       const host: unknown = schema.decode(v, at)
-      const why = rule.check(plain.decode(v, at))
-      return why === undefined ? host : at.ruleRejected(type, rule.name, why)
+      const why = rule(plain.decode(v, at))
+      return why === undefined ? host : at.ruleRejected(type, why)
     },
     encode: (host, at) => {
       const v = schema.encode(host, at)
-      const why = rule.check(plain.decode(v, at))
-      return why === undefined ? v : at.ruleRejected(type, rule.name, why)
+      const why = rule(plain.decode(v, at))
+      return why === undefined ? v : at.ruleRejected(type, why)
     },
   })
 
@@ -138,7 +129,7 @@ export interface Builder {
  * are the schemas without: a type whose parts have no codec is plain's, and a
  * type with a rule is handed plain's value (`ruled`).
  */
-export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => TypeRule | undefined, plain: Builder | undefined): Builder => {
+export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined): Builder => {
   const built = new Map<Instance, h.AnySchema>()
   const building = new Set<Instance>()
   const reaches = plain === undefined ? undefined : codecReach(byId)
@@ -159,7 +150,7 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
     if (plain !== undefined && !reaches!.type(inst.body)) checked = plain.ref(inst)
     else {
       const body = build(inst.body)
-      checked = rule === undefined ? body : plain === undefined ? h.ruleChecked(body, inst.definition.id, rule.name, rule.check) : ruled(body, plain.build(inst.body), inst.definition.id, rule)
+      checked = rule === undefined ? body : plain === undefined ? h.ruleChecked(body, inst.definition.id, rule) : ruled(body, plain.build(inst.body), inst.definition.id, rule)
     }
     const schema = inst.args.length === 0 ? withCodec(inst.definition.id, checked) : checked
     building.delete(inst)

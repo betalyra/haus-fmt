@@ -29,16 +29,16 @@
  *
  * Codecs (spec §13.4) choose another host type for named types, by id:
  *
- *   compileSchemaFile(text, { ...options, codecs: iso })   // iso from @haus-fmt/money
+ *   compileSchemaFile(text, { ...options, codecs: [instantAsDate] })
  */
 import { groupSchemas } from "./codegen.js"
 import { unusedCodecs, type CodecWarning } from "./codec-ids.js"
 import * as h from "./schema.js"
-import { builder, isEnum, type Codec, type TypeRule } from "./schema-build.js"
+import { builder, isEnum, type Codec, type RuleCheck } from "./schema-build.js"
 import { deprecation, parseSchemaFile, type Attribute, type Builtin, type Definition, type Field, type Instance, type ParseSchemaOptions, type SchemaFile, type Type } from "./schema-file.js"
 import type { Value } from "./value.js"
 
-export type { Codec, RuleCheck, TypeRule } from "./schema-build.js"
+export type { Codec, RuleCheck } from "./schema-build.js"
 
 export interface CompiledSchemaFile {
   readonly file: SchemaFile
@@ -56,10 +56,9 @@ export interface CompiledSchemaFile {
   /** The schema of any instance of the file's types (an imported package's type too), with its rules and codecs. */
   readonly schemaOf: (inst: Instance) => h.AnySchema
   /**
-   * @internal The rule of a type, if it has one (its rule in the rule
-   * language, or a package's rule implemented by the program), as a check of
-   * the haus value at the type's place: the value decoded by the type's
-   * schema without codecs (rules.md §2.3), and the rule run on that. Gives why
+   * @internal The rule of a type, if it has one, as a check of the haus
+   * value at the type's place: the value decoded by the type's schema
+   * without codecs (rules.md §2.3), and the rule run on that. Gives why
    * the rule rejects it, or undefined; a value not of the type's schema at all
    * is a HausDecodeError. For libraries built on this one (Effect), whose
    * rules see this decoding.
@@ -79,17 +78,6 @@ export interface FromSchemaFileOptions {
    * (spec §13.4).
    */
   readonly codecs?: readonly Codec[] | undefined
-  /**
-   * The rules to check besides the schema's own (packages draft 0.2's package
-   * rules implemented by the program, until the switch-over), by type id:
-   * each its name and a check of the value the type's schema decoded without
-   * any codec (an inner type's codec never changes what it sees), giving why
-   * it rejects the value or undefined. A type's rule in the rule language
-   * (`Definition.rule`) is always checked, and wins over one given here. A
-   * rule runs before the type's codec; a value it rejects is `rule-rejected`
-   * when decoding, `cannot-encode` when encoding.
-   */
-  readonly rules?: ReadonlyMap<string, TypeRule> | undefined
 }
 
 export interface CompileOptions extends ParseSchemaOptions, FromSchemaFileOptions {}
@@ -108,21 +96,11 @@ const codecsById = (codecs: readonly Codec[]): ReadonlyMap<string, Codec> => {
   return byId
 }
 
-/**
- * @internal The rule a type is checked with: its rule in the rule language (rules.md), else a package's rule
- * implemented by the program among `rules` (packages draft 0.2, until the switch-over). The two never meet on
- * one type: the official packages carry their rules in the manifest until the switch-over, and in their schema
- * after it.
- */
-export const ruleOfType = (d: Definition, rules: ReadonlyMap<string, TypeRule>): TypeRule | undefined =>
-  d.rule !== undefined ? { name: undefined, check: d.rule } : rules.get(d.id)
-
 /** Build haus schemas for an already checked schema file. */
 export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions = {}): CompiledSchemaFile => {
   const byId = codecsById(options.codecs ?? [])
-  const rules = options.rules ?? new Map<string, TypeRule>()
   // Rules and codecs target named types without arguments, by id.
-  const ruleFor = (inst: Instance): TypeRule | undefined => (inst.args.length === 0 ? ruleOfType(inst.definition, rules) : undefined)
+  const ruleFor = (inst: Instance): RuleCheck | undefined => (inst.args.length === 0 ? inst.definition.rule : undefined)
   // The schemas without codecs: what every rule is handed (rules.md §2.3).
   const plain = builder(new Map(), ruleFor, undefined)
   const engine = byId.size === 0 ? plain : builder(byId, ruleFor, plain)
@@ -132,7 +110,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     if (ruleChecks.has(inst)) return ruleChecks.get(inst)
     const rule = ruleFor(inst)
     const body = rule === undefined ? undefined : plain.build(inst.body)
-    const check = rule === undefined || body === undefined ? undefined : (value: Value, limits?: h.Limits): string | undefined => rule.check(h.decode(body, value, limits))
+    const check = rule === undefined || body === undefined ? undefined : (value: Value, limits?: h.Limits): string | undefined => rule(h.decode(body, value, limits))
     ruleChecks.set(inst, check)
     return check
   }

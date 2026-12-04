@@ -73,8 +73,7 @@ export const isErrorCode = (s: unknown): s is ErrorCode => typeof s === "string"
 
 /**
  * An error's JSON form (spec §17). `line`/`column` for errors in text, `path`
- * for errors in a value; `type` (and `rule`) for `rule-rejected` and
- * `codec-rejected`.
+ * for errors in a value; `type` for `rule-rejected` and `codec-rejected`.
  */
 export interface ErrorJson {
   readonly code: ErrorCode
@@ -86,20 +85,8 @@ export interface ErrorJson {
   readonly found?: string
   /** `rule-rejected`, `codec-rejected`: the id of the type whose rule or codec rejected the value. */
   readonly type?: string
-  /** `rule-rejected`: the name of the package's rule that rejected the value (packages draft 0.2; a rule of the rule language has none). */
-  readonly rule?: string
   readonly hint?: string
-  /** `missing-rule`: the types the program lacks a rule for, sorted by type id. */
-  readonly missing?: ReadonlyArray<MissingRule>
   readonly docs: string
-}
-
-/** A type the program lacks a rule for, in `missing-rule` (packages.md §7): its id and its rule's name. */
-export interface MissingRule {
-  /** The type's id: `@acme/ids@1#Id`. */
-  readonly type: string
-  /** Its package's rule: `ulid`. */
-  readonly rule: string
 }
 
 const detailsJson = (code: ErrorCode, d: ErrorDetails) => ({
@@ -243,16 +230,12 @@ export class HausDecodeError extends Error {
  * `rule-rejected` (spec/rules.md §9.5): a value its type's shape accepts and
  * the type's rule rejects. `type` is the id of the type whose rule it is
  * (`@haus-fmt/geo@1#LatLng`); the message is the rule's (its `otherwise`, or a
- * fixed text). A rule of the rule language has no name; a package's rule of
- * packages draft 0.2, until the switch-over, has its name as `rule` (`iso`).
- * Programs tell rejections apart by `type`, not by the message.
+ * fixed text). Programs tell rejections apart by `type`, not by the message.
  */
 export class HausRuleRejectedError extends Error {
   override readonly name = "HausRuleRejectedError"
   readonly code = "rule-rejected" as const
   readonly hint: string
-  /** A package rule's name (`iso`), for a rule implemented by the program; none for a rule of the rule language. */
-  readonly rule?: string
 
   constructor(
     /** The rule's message, without the path. */
@@ -261,11 +244,9 @@ export class HausRuleRejectedError extends Error {
     readonly path: Path,
     /** The id of the type whose rule it is: `@haus-fmt/geo@1#LatLng`. */
     readonly type: string,
-    rule?: string,
   ) {
     super(`${reason} at ${formatPath(path)}`)
     this.hint = errorHint("rule-rejected")
-    if (rule !== undefined) this.rule = rule
   }
 
   get docs(): string {
@@ -274,12 +255,12 @@ export class HausRuleRejectedError extends Error {
 
   /** The same error at another place (a stream's item, a place in JSON). */
   at(path: Path): HausRuleRejectedError {
-    return new HausRuleRejectedError(this.reason, path, this.type, this.rule)
+    return new HausRuleRejectedError(this.reason, path, this.type)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path, type, rule?, hint, docs }`. */
+  /** The JSON form of spec §17: `{ code, message, path, type, hint, docs }`. */
   toJSON(): ErrorJson {
-    return { code: this.code, message: this.reason, path: formatPath(this.path), type: this.type, ...(this.rule === undefined ? {} : { rule: this.rule }), hint: this.hint, docs: this.docs }
+    return { code: this.code, message: this.reason, path: formatPath(this.path), type: this.type, hint: this.hint, docs: this.docs }
   }
 }
 
@@ -384,10 +365,8 @@ export class HausEncodeError extends Error {
 
 /**
  * An error of the package layer that has no place in a file (spec
- * packages.md): a package's manifest or its `rules` field, two packages with
- * one name, an official package replaced, a rule the program doesn't
- * implement (`missing-rule`), a source given that breaks the limits.
- * `missing-rule` lists every type the program lacks a rule for in `missing`.
+ * packages.md): a package's manifest, two packages with one name, an
+ * official package replaced, a source given that breaks the limits.
  */
 export class HausPackageError extends Error {
   override readonly name = "HausPackageError"
@@ -397,8 +376,6 @@ export class HausPackageError extends Error {
     readonly reason: string,
     /** The error's code (spec §17). */
     readonly code: ErrorCode,
-    /** `missing-rule`: the types the program lacks a rule for, sorted by type id; empty for every other error. */
-    readonly missing: ReadonlyArray<MissingRule> = [],
   ) {
     super(reason)
     this.hint = errorHint(code)
@@ -408,10 +385,10 @@ export class HausPackageError extends Error {
     return errorDocs(this.code)
   }
 
-  /** The JSON form of spec §17: `{ code, message, hint, missing?, docs }`. */
+  /** The JSON form of spec §17: `{ code, message, hint, docs }`. */
   toJSON(): ErrorJson {
     const { hint, docs } = detailsJson(this.code, {})
-    return { code: this.code, message: this.reason, hint, ...(this.missing.length > 0 ? { missing: this.missing.map(({ type, rule }) => ({ type, rule })) } : {}), docs }
+    return { code: this.code, message: this.reason, hint, docs }
   }
 }
 

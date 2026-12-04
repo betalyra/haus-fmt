@@ -1,8 +1,9 @@
 /**
  * The rule language on one schema file (the batch format's load, rules.md
  * Appendix A): std/time's rules (test-suite/rules/schemas/std-time.schema.haus)
- * on every case of std-time.test.ts, accepting and rejecting with the
- * hand-written checker, and the load checks of rules.md §8.
+ * on every case of std-time.test.ts, loaded by the batch format's loader,
+ * accepting and rejecting as the built-in std/time does (from the live
+ * schema), and the load checks of rules.md §8.
  */
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"

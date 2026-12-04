@@ -1,19 +1,19 @@
 /**
  * The rules suite (test-suite/rules/) through the real decode path: the
- * schemas of std/time, std/uuid, @haus-fmt/money and @haus-fmt/geo with their
- * rules inline, loaded as ordinary schema files under module paths of their
- * own (std/time and the official packages stay as they are until the
- * switch-over): std-time as an application's file, the others as packages.
- * Every case of `cases/NAME.batch` (rules.md Appendix A) is decoded with
- * `Schema.decodeValue` and must give the verdict and the message of its
- * expected output; every vector of the official packages' rules
- * (extensions/<name>/rules/*.vectors.haus) is decoded and written back; every
- * `ok` example decodes and every `bad` example fails with `rule-rejected` at
- * `$` (rules.md §10).
+ * suite's schemas of std/time, std/uuid, @haus-fmt/money and @haus-fmt/geo
+ * are byte for byte the live files (test-suite/rules/check.ts), which this
+ * library has built in (official.test.ts), so the suite's cases run on the
+ * built-in modules and packages, imported as any schema imports them. Every
+ * case of `cases/NAME.batch` (rules.md Appendix A) is decoded with
+ * `Schema.decodeValue` (whole values with `Schema.decode`) and must give the
+ * verdict and the message of its expected output; every `ok` example decodes
+ * and every `bad` example fails (rules.md §10). std/time's types are built
+ * in: a string their rules reject is `invalid-time` at the string (core §15),
+ * whose message ends with the rule's.
  */
-import { readdirSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
-import { canonical, Package, parseAll, Schema, Sources, str, TypeHandle, variant, type Value } from "../src/index.js"
+import { checkStdTime, formatPath, isStdTimeType, Schema, Sources, str, TypeHandle, variant, type Value } from "../src/index.js"
 import { parseSchemaSyntax } from "../src/schema-file.js"
 
 const root = new URL("../../../../", import.meta.url)
@@ -23,49 +23,66 @@ const ok = <A>(r: { readonly _tag: "Success"; readonly success: A } | { readonly
   return r.success
 }
 
-/** Each suite schema: how it is reached (`module`, the id of its types) and the types it has. */
+/** Each suite schema: the module that has it built in, the id of its types, and its types. */
 const SUITE = {
-  "std-time": { module: "./std-time", id: "std-time", types: ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"] },
-  "std-uuid": { module: "@suite/uuid", id: "@suite/uuid@1", types: ["Uuid"] },
-  money: { module: "@suite/money", id: "@suite/money@1", types: ["Money", "Currency"] },
-  geo: { module: "@suite/geo", id: "@suite/geo@1", types: ["LatLng", "BBox"] },
+  "std-time": { module: "std/time", id: "std/time", types: ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"] },
+  "std-uuid": { module: "std/uuid", id: "std/uuid", types: ["Uuid"] },
+  money: { module: "@haus-fmt/money", id: "@haus-fmt/money@1", types: ["Money", "Currency"] },
+  geo: { module: "@haus-fmt/geo", id: "@haus-fmt/geo@1", types: ["LatLng", "BBox"] },
 } as const
 type Name = keyof typeof SUITE
 
 const schemaText = (name: Name) => read(`test-suite/rules/schemas/${name}.schema.haus`)
 
-/** One schema that imports every suite schema's types: std-time as a file next to it, the others as packages. */
+/** One schema that imports every suite schema's types from the built-in modules and packages. */
 const schema = (() => {
   const imports = (Object.keys(SUITE) as Name[]).map((n) => `import ${SUITE[n].module} (${SUITE[n].types.join(", ")})`).join("\n")
   const uses = (Object.keys(SUITE) as Name[]).flatMap((n) => SUITE[n].types.map((t) => `${t.toLowerCase()}: ${t}`)).join(", ")
-  const files = { "app.schema.haus": `${imports}\ntype Uses = { ${uses} }`, "std-time.schema.haus": schemaText("std-time") }
-  const packages = (["std-uuid", "money", "geo"] as const).map((n) =>
-    ok(Package.make({ manifest: `{ name: "${SUITE[n].module}", version: "1.0.0" }`, schema: schemaText(n) })))
-  return ok(Schema.compile(packages.reduce((s, p) => Sources.withPackage(s, p), ok(Sources.make("app.schema.haus", files)))))
+  return ok(Schema.compile(ok(Sources.make("app.schema.haus", { "app.schema.haus": `${imports}\ntype Uses = { ${uses} }` }))))
 })()
 
-const idOf = (name: Name, type: string) => `${SUITE[name].id}#${type}`
-const nameOf = (type: string): Name => (Object.keys(SUITE) as Name[]).find((n) => (SUITE[n].types as readonly string[]).includes(type))!
+const nameOf = (type: string): Name | undefined => (Object.keys(SUITE) as Name[]).find((n) => (SUITE[n].types as readonly string[]).includes(type))
+const handleOf = (name: Name, type: string) => TypeHandle.make(`${SUITE[name].id}#${type}`)
 
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
+const NOT_A_TYPE = `no ${hex("not a type of these rules")}`
+
+type Failure = { readonly code: string; readonly reason: string; readonly path?: readonly (string | number)[]; readonly type?: string }
 
 /**
- * `ok`; `no HEX` (rejected by the type's own rule: `rule-rejected` at `$` with the type's id, its message as
- * hex, as the batch format writes it); or the unexpected error. With `path`, a rejection at that place.
+ * A decode's verdict in the batch format: `ok`; `no HEX` (the type's own rule rejects it at `$`; for std/time
+ * `invalid-time` at `$[0]`, the rule's message the end of the error's); `at PATH HEX` (the rule of a part, or of a
+ * type the type names); or `err CODE`.
  */
-const verdict = (type: string, value: Value, path: readonly (string | number)[] = []): string => {
-  const id = idOf(nameOf(type), type)
-  const r = Schema.decodeValue(schema, TypeHandle.make(id), value)
-  if (r._tag === "Success") return "ok"
-  const e = r.failure as { readonly code: string; readonly reason: string; readonly path?: readonly (string | number)[]; readonly type?: string }
-  const at = JSON.stringify(e.path) === JSON.stringify(path)
-  return e.code === "rule-rejected" && at && (path.length > 0 || e.type === id) ? `no ${hex(e.reason)}` : `err ${e.code} ${JSON.stringify(e.path)} ${e.type ?? ""}`
+const verdict = (name: Name, type: string, decoded: { readonly _tag: "Success" } | { readonly _tag: "Failure"; readonly failure: unknown }, text?: string): string => {
+  if (decoded._tag === "Success") return "ok"
+  const e = decoded.failure as Failure
+  if (e.code === "invalid-time" && JSON.stringify(e.path) === "[0]" && text !== undefined && isStdTimeType(type)) {
+    const why = checkStdTime(type, text)!
+    const lead = ` is not a valid ${type}: `
+    return `no ${hex(why.slice(why.indexOf(lead) + lead.length))}`
+  }
+  if (e.code !== "rule-rejected") return `err ${e.code}`
+  const own = e.path!.length === 0 && e.type === `${SUITE[name].id}#${type}`
+  return own ? `no ${hex(e.reason)}` : `at ${formatPath(e.path!)} ${hex(e.reason)}`
+}
+
+/** The verdict on `TYPE(s)`, or on the tag `s` without payload (`@TYPE`). */
+const decodeValue = (type: string, value: Value, text?: string): string => {
+  const name = nameOf(type)
+  return name === undefined ? NOT_A_TYPE : verdict(name, type, Schema.decodeValue(schema, handleOf(name, type), value), text)
+}
+
+/** The verdict on the haus text `s` as a whole value of the type (`=TYPE`). */
+const decodeText = (type: string, s: string): string => {
+  const name = nameOf(type)
+  return name === undefined ? NOT_A_TYPE : verdict(name, type, Schema.decode(schema, handleOf(name, type), s))
 }
 
 const TAG = /^[A-Z][A-Za-z0-9_]*$/
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
-/** The one section of a suite schema's `.batch` file: its case lines and each one's expected verdict (`ok`, `no HEX`). */
+/** The one section of a suite schema's `.batch` file: its case lines and each one's expected verdict. */
 const batch = (name: Name): readonly (readonly [string, string])[] => {
   const text = read(`test-suite/rules/cases/${name}.batch`)
   const body = (marker: string) => {
@@ -81,50 +98,24 @@ const batch = (name: Name): readonly (readonly [string, string])[] => {
   return cases.map((c, i) => [c, expected[i]!] as const)
 }
 
-describe.each(["std-time", "std-uuid", "money"] as const)("rules suite: cases/%s.batch through Schema.decodeValue", (name) => {
+describe.each(Object.keys(SUITE) as Name[])("rules suite: cases/%s.batch through the built-in schemas", (name) => {
   it.each(batch(name).map(([line, want], i) => [i, line, want] as const))("case %i: %s", (_, line, want) => {
     const [first = "", h = ""] = line.split(" ")
     const s = utf8.decode(Buffer.from(h, "hex"))
+    if (first.startsWith("=")) return expect(decodeText(first.slice(1), s)).toBe(want)
     if (first.startsWith("@")) {
       // A tag without payload: a text that is no tag can't be written as haus, and no tag clause accepts it.
       if (!TAG.test(s)) return expect(want.startsWith("no ")).toBe(true)
-      return expect(verdict(first.slice(1), variant(s))).toBe(want)
+      return expect(decodeValue(first.slice(1), variant(s))).toBe(want)
     }
-    expect(verdict(first, variant(first, [str(s)]))).toBe(want)
-  })
-})
-
-interface Vector { readonly accept: boolean; readonly type: string; readonly value: string; readonly output: string | undefined }
-const field = (v: Value, key: string) => (v.kind === "record" ? v.fields.get(key) : undefined)
-const text = (v: Value | undefined) => (v?.kind === "string" ? v.value : undefined)
-const vectorsOf = (dir: string): Vector[] => {
-  const folder = `extensions/${dir}/rules/`
-  return readdirSync(new URL(folder, root)).filter((f) => f.endsWith(".vectors.haus")).flatMap((f) =>
-    parseAll(read(folder + f)).map((v) => {
-      if (v.kind !== "variant") throw new Error(`not a vector: ${f}`)
-      const r = v.args[0]!
-      return { accept: v.tag === "Accept", type: text(field(r, "type"))!, value: text(field(r, "value"))!, output: text(field(r, "output")) }
-    }))
-}
-
-/** `ok TEXT` with what encoding the decoded value writes, or `err CODE`. */
-const outcome = (type: string, value: string): string => {
-  const handle = TypeHandle.make(idOf(nameOf(type), type))
-  const decoded = Schema.decodeValue(schema, handle, parseAll(value)[0]!)
-  if (decoded._tag === "Failure") return `err ${decoded.failure.code}`
-  return `ok ${canonical(ok(Schema.encode(schema, handle, decoded.success as never)))}`
-}
-
-describe.each(["money", "geo", "uuid"])("rules suite: the vectors of @haus-fmt/%s", (dir) => {
-  it.each(vectorsOf(dir))("%#: %o", (v) => {
-    const expected = v.accept ? `ok ${canonical(parseAll(v.output ?? v.value)[0]!)}` : "err rule-rejected"
-    expect(outcome(v.type, v.value)).toBe(expected)
+    expect(decodeValue(first, variant(first, [str(s)]), s)).toBe(want)
   })
 })
 
 describe.each(Object.keys(SUITE) as Name[])("rules suite: the examples of %s (rules.md §10)", (name) => {
   const examples = parseSchemaSyntax(schemaText(name)).types.flatMap((t) => (t.rule?.examples ?? []).map((x) => [t.name, x.ok ? "ok" : "bad", x.text, x.value] as const))
   it.each(examples)("%s: %s %s", (type, kind, _, value) => {
-    expect(verdict(type, value)).toMatch(kind === "ok" ? /^ok$/ : /^no /)
+    const text = value.kind === "variant" && value.args[0]?.kind === "string" ? value.args[0].value : undefined
+    expect(decodeValue(type, value, text)).toMatch(kind === "ok" ? /^ok$/ : /^(no|at) /)
   })
 })

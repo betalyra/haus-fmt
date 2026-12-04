@@ -1,7 +1,8 @@
 /**
  * Schema files (`.schema.haus`): parse, resolve and check them.
  *
- *   import std/time (Instant)            built in (spec §13)
+ *   import std/time (Instant)            built in (spec §13.2)
+ *   import std/uuid (Uuid)               built in, a schema with its rule (spec §13.2)
  *   import @haus-fmt/money (Money)       a schema package, found by a ModuleResolver
  *   import ./common (Address)            a schema file next to this one
  *   type Comment = < Comment { author: String, at: Instant, replies: Array Comment } >
@@ -43,6 +44,7 @@
  */
 import { quoteText, unpairedSurrogate } from "./chars.js"
 import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
+import { STD_UUID_SCHEMA } from "./official-texts.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
 import { compileRules, PlacedRuleError, type Arg, type Item as RuleItem, type RuleCheck, type SingleCase, type TypeItem } from "./rules/compile.js"
 import { CLASS_NAMES, DEFINITION_WORDS, definedNames, ruleReader, WORDS, type Definition as RuleDefinition, type Rule } from "./rules/syntax.js"
@@ -64,13 +66,24 @@ export const BUILTINS = [
 ] as const
 export type Builtin = (typeof BUILTINS)[number]
 
-/** Types of the standard modules (spec §13), by module. Only std/time: everything else is an ordinary schema package. */
+/**
+ * The built-in types of the standard modules (spec §13.2, §15), by module: std/time's, decoded as their checked
+ * text, whose strings their rules in the module's schema define (std-time.ts).
+ */
 export const STD_MODULES = {
   "std/time": ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"],
 } as const
 
+/**
+ * The standard modules that are schemas like a package's (spec §13.2): their texts, built in. An import of one
+ * loads its schema, rules included, and its types have ids like `std/uuid#Uuid`.
+ */
+const STD_SCHEMAS: Readonly<Record<string, string>> = { "std/uuid": STD_UUID_SCHEMA }
+
 /** Modules that used to be standard, and where they went. */
 const MOVED_MODULES: Record<string, string> = { "std/money": "@haus-fmt/money" }
+/** Packages that became standard modules (spec §13.2): an import of one that isn't found says where it went. */
+const MOVED_PACKAGES: Record<string, string> = { "@haus-fmt/uuid": "std/uuid" }
 export type StdType = (typeof STD_MODULES)[keyof typeof STD_MODULES][number]
 
 /**
@@ -81,12 +94,14 @@ export type StdType = (typeof STD_MODULES)[keyof typeof STD_MODULES][number]
 export const OFFICIAL_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   "@haus-fmt/money": ["Money", "Currency"],
   "@haus-fmt/geo": ["LatLng", "BBox"],
-  "@haus-fmt/uuid": ["Uuid"],
 }
+
+/** The types of every standard module, by module. */
+const STD_TYPES: Readonly<Record<string, readonly string[]>> = { ...STD_MODULES, "std/uuid": ["Uuid"] }
 
 /** The standard module or official extension that has a type of this name. */
 export const moduleOfType = (name: string): string | undefined =>
-  Object.entries({ ...STD_MODULES, ...OFFICIAL_EXTENSIONS }).find(([, names]) => (names as readonly string[]).includes(name))?.[0]
+  Object.entries({ ...STD_TYPES, ...OFFICIAL_EXTENSIONS }).find(([, names]) => names.includes(name))?.[0]
 
 /** How to get a known type into scope: the import, and for a package, installing it. */
 export const importHint = ({ module, name }: MissingImport): string =>
@@ -1237,15 +1252,28 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     if (key !== undefined) units.set(key, unit)
     if (id !== undefined) ids.set(id, key)
     loading.push(key ?? "")
+    /** The imported names of `dep`'s own types, into the unit's scope. */
+    const importNames = (imp: ImportDecl, dep: Unit): void => {
+      for (const n of imp.names) {
+        const def = dep.own.get(n.name)
+        if (!def) fail("unknown-import", `${imp.module} has no type ${n.name}${dep.own.size ? ` (it has ${[...dep.own.keys()].join(", ")})` : ""}`, n.pos)
+        if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${n.name} is imported twice`, n.pos)
+        unit.scope.set(n.name, def!)
+      }
+    }
     try {
       for (const imp of imports) {
+        if (imp.module in STD_SCHEMAS) {
+          importNames(imp, loadStd(imp.module))
+          continue
+        }
         if (imp.module.startsWith("std/")) {
           const names = (STD_MODULES as Record<string, readonly StdType[]>)[imp.module]
           if (!names) {
             const moved = MOVED_MODULES[imp.module]
             fail("unknown-module", moved
               ? `${imp.module} is no longer a standard module; it is the package ${moved}: import ${moved} (${imp.names.map((n) => n.name).join(", ")})`
-              : `unknown standard module ${imp.module} (there is ${Object.keys(STD_MODULES).join(", ")})`, imp.pos)
+              : `unknown standard module ${imp.module} (there are ${Object.keys(STD_TYPES).join(", ")})`, imp.pos)
           }
           for (const n of imp.names) {
             if (!names!.includes(n.name as StdType)) fail("unknown-import", `${imp.module} has no type ${n.name} (it has ${names!.join(", ")})`, n.pos)
@@ -1259,13 +1287,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
         if (name.startsWith("@") && !isPackageName(name)) {
           fail("unknown-module", `${quoteText(name)} is not a package name: package names are lowercase, @org/name with a-z, 0-9, - . _, each part starting with a letter or digit and not node_modules`, imp.pos)
         }
-        const dep = loadImport(imp, key, fail)
-        for (const n of imp.names) {
-          const def = dep.own.get(n.name)
-          if (!def) fail("unknown-import", `${imp.module} has no type ${n.name}${dep.own.size ? ` (it has ${[...dep.own.keys()].join(", ")})` : ""}`, n.pos)
-          if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${n.name} is imported twice`, n.pos)
-          unit.scope.set(n.name, def!)
-        }
+        importNames(imp, loadImport(imp, key, fail))
       }
       for (const decl of types) {
         if (unit.own.has(decl.name)) fail("duplicate-type", `type ${decl.name} is defined twice`, decl.pos)
@@ -1291,14 +1313,33 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     return unit
   }
 
+  /** A standard module that is a schema (`std/uuid`), from its built-in text: loaded once, its id the module's name. */
+  const stdUnits = new Map<string, Unit>()
+  const loadStd = (module: string): Unit => {
+    const known = stdUnits.get(module)
+    if (known !== undefined) return known
+    const text = STD_SCHEMAS[module]!
+    const unit = load(text, undefined, module, (code, reason, pos) => failIn(text)(code, `${module}: ${reason}`, pos), false)
+    stdUnits.set(module, unit)
+    return unit
+  }
+
   const loadImport = (imp: ImportDecl, from: string | undefined, fail: Fail): Unit => {
     const resolver = options.resolver
+    const name = imp.module.replace(/@[0-9]+$/, "")
+    const moved = MOVED_PACKAGES[name]
+    // The former package @haus-fmt/uuid is std/uuid now (spec §13.2): an import of it that isn't found says so.
+    const notFound = (why: string): never =>
+      fail("import-not-found", moved === undefined ? why : `${why}; ${name} is now the standard module ${moved}: import ${moved} (${imp.names.map((n) => n.name).join(", ")})`, imp.pos,
+        moved === undefined ? {} : { hint: `Import ${moved} instead: the former package ${name} is the standard module ${moved} now (§13.2).` })
     if (!resolver) return fail("import-unavailable", `can't import ${imp.module}: no module resolver (only std modules can be imported here)`, imp.pos)
     let r: ResolvedModule
     try {
-      r = resolver.resolve(imp.module.replace(/@[0-9]+$/, ""), from)
+      r = resolver.resolve(name, from)
     } catch (e) {
-      return fail(e instanceof ModuleError ? e.code : "import-not-found", `can't import ${imp.module}: ${e instanceof Error ? e.message : String(e)}`, imp.pos)
+      const code = e instanceof ModuleError ? e.code : "import-not-found"
+      const why = `can't import ${imp.module}: ${e instanceof Error ? e.message : String(e)}`
+      return code === "import-not-found" ? notFound(why) : fail(code, why, imp.pos)
     }
     const wanted = /^@.+@([0-9]+)$/.exec(imp.module)?.[1]
     if (wanted !== undefined && r.version !== undefined && majorOf(r.version) !== wanted) {
