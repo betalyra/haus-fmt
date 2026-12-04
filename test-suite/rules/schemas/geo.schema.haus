@@ -8,13 +8,6 @@
 // and NegInfinity are out of every range. Negative zero is a valid coordinate
 // and equals zero in comparisons. Poles and the antimeridian are not
 // normalised: longitudes -180 and 180 are different values.
-//
-// This file replaces extensions/geo/schema.haus and the rule wgs84
-// (extensions/geo/rules/wgs84.md) at the end of phase B of the rule language;
-// until then it is an input of the rules conformance suite
-// (test-suite/rules/README.md). The examples below are the vectors of
-// wgs84.vectors.haus; the suite runs them, and more cases, as whole values
-// (the =TYPE lines of spec/rules.md Appendix A: cases/geo.batch).
 
 // A point: LatLng(38.7223, -9.1393) is Lisbon.
 type LatLng = closed < LatLng Float64 Float64 >
@@ -38,9 +31,6 @@ type LatLng = closed < LatLng Float64 Float64 >
 // A box from its south-west to its north-east corner. Both corners are valid
 // LatLngs (their own rule, checked first). The longitudes are not ordered: a
 // box with sw.lng > ne.lng crosses the antimeridian (RFC 7946, section 5.2).
-// The vector BBox(LatLng(0, 0), LatLng(91, 1)) is no `bad` example here: it
-// fails at $[1], for LatLng's rule, and a `bad` example fails at $ for the
-// type's own rule (spec/rules.md §10). LatLng(91, 0) covers it.
 type BBox = closed < BBox LatLng LatLng >
   by "RFC 7946, section 5: south-west corner first"
   where BBox(LatLng(south, _), LatLng(north, _)):

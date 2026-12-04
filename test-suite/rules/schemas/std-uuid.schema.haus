@@ -8,11 +8,6 @@
 // equality. The version and the variant are not checked, so a new UUID
 // version never changes the type; the nil and max UUIDs are valid. An
 // application that takes version 7 only checks that itself.
-//
-// This file is the rule of std/uuid (spec §13.2), replacing the package
-// @haus-fmt/uuid and its rule rfc9562 (extensions/uuid/rules/rfc9562.md) at
-// the end of phase B of the rule language; until then it is an input of the
-// rules conformance suite (test-suite/rules/README.md).
 
 chars hex_lower = digit | "a".."f"
 

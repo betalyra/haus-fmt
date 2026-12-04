@@ -245,19 +245,23 @@ How the runners read "Whole values" where the text leaves room:
 
 ## The official schemas
 
-No binding reads `schemas/` yet. At the end of phase B of the rule-language
-integration, when the bindings parse rule syntax, they replace the live files:
+`schemas/` holds copies of the schemas with rules that haus ships, byte for
+byte the live files:
 
-| Here | Replaces |
+| Here | Live file |
 |---|---|
-| `schemas/std-time.schema.haus` | `spec/std/time.schema.haus`, and the rule tables of `spec/std/time.md` |
-| `schemas/std-uuid.schema.haus` | `extensions/uuid/schema.haus` and `rules/rfc9562.md` (`Uuid` becomes `std/uuid`, spec §13.2) |
-| `schemas/money.schema.haus` | `extensions/money/schema.haus` and `rules/iso.md` |
-| `schemas/geo.schema.haus` | `extensions/geo/schema.haus` and `rules/wgs84.md` |
+| `schemas/std-time.schema.haus` | `spec/std/time.schema.haus` |
+| `schemas/std-uuid.schema.haus` | `spec/std/uuid.schema.haus` |
+| `schemas/money.schema.haus` | `extensions/money/schema.haus` |
+| `schemas/geo.schema.haus` | `extensions/geo/schema.haus` |
 
-Their cases (`cases/std-time.batch`, `std-uuid`, `money`) replace the old
-vectors (`extensions/*/rules/*.vectors.haus`) and cover the rule rows of
-`test-suite/schema/time.cases.haus`.
+Bindings' tests read the copies, so the suite is one folder. `check.ts`
+compares each copy with its live file before it runs the cases, and fails
+when one differs: change the live file, then copy it over the copy.
+
+Their cases (`cases/std-time.batch`, `std-uuid`, `money`, `geo`) replace the
+vectors of the package rules of packages.md 0.2 (`extensions/*/rules/`, now
+deleted) and cover the rule rows of `test-suite/schema/time.cases.haus`.
 
 ### Where the cases come from
 
@@ -268,16 +272,16 @@ vectors (`extensions/*/rules/*.vectors.haus`) and cover the rule rows of
   (`typescript/packages/haus/test/std-time.test.ts`), the rules' own `ok` and
   `bad` examples, and boundary cases judged by the Lean model of `time.md`
   (`haus-ref --time-batch`). Every verdict agrees with `haus-ref`.
-- `std-uuid`: every vector of `extensions/uuid/rules/rfc9562.vectors.haus`,
+- `std-uuid`: every vector of the former `@haus-fmt/uuid` rule `rfc9562`,
   with its escapes decoded (`\u{2d}` is `-`), the examples, and a few extra
   cases.
-- `money`: every vector of `extensions/money/rules/iso.vectors.haus`. A vector
+- `money`: every vector of the former rule `iso` of `@haus-fmt/money`. A vector
   `Money(19.99, Eur)` becomes `@Currency` with the tag `Eur`: `Money` has no
   rule of its own, and a value's parts are checked first. The batch format
   can't write `CHF(1)`. A value with a payload is tested by the line
   `Currency 31`, the value `Currency("1")`.
 - `geo`: `=` lines, as `LatLng` and `BBox` take `Float64`s. The vectors of
-  `rules/wgs84.vectors.haus` are the rules' `ok` and `bad` examples, all of
+  the former rule `wgs84` are the rules' `ok` and `bad` examples, all of
   them `=` lines here. One vector is not an example:
   `BBox(LatLng(0, 0), LatLng(91, 1))` fails at `$[1]`, by `LatLng`'s rule, and
   a `bad` example must fail at `$` (§10); it is a case of its own
@@ -295,7 +299,7 @@ doesn't check that the code is assigned, so `BTC` is accepted. This keeps the
 set of values the package accepts today, so it is not a major version. `Money`
 keeps one definition, and its currency is checked as a `Currency`. An
 application that takes other codes (`Bitcoin`) defines a type of its own, as
-`iso.md` already says.
+the former `iso.md` already said.
 
 The alternative was an unrestricted `type Currency = < >` beside
 `type IsoCurrency = < >` with the rule. `Money` would then need a second

@@ -7,6 +7,9 @@
 // every file runs. --keep keeps the batch directories and prints where they
 // are. Each file runs as one batch: RUNNER-COMMAND… DIR N. The format of the
 // files is in README.md. Plain Node, no dependencies; exits 1 on any failure.
+//
+// Before the cases, it checks that the copies in schemas/ are byte for byte
+// the live schemas they copy (README.md, "The official schemas").
 
 import { mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -17,6 +20,24 @@ import { fileURLToPath } from "node:url"
 const suite = dirname(fileURLToPath(import.meta.url))
 const casesDir = join(suite, "cases")
 const maxShown = 20
+
+/** The copies in schemas/ and the live files they copy, relative to the repository. */
+const copies: [string, string][] = [
+  ["schemas/std-time.schema.haus", "spec/std/time.schema.haus"],
+  ["schemas/std-uuid.schema.haus", "spec/std/uuid.schema.haus"],
+  ["schemas/money.schema.haus", "extensions/money/schema.haus"],
+  ["schemas/geo.schema.haus", "extensions/geo/schema.haus"],
+]
+
+/** The copies that differ from their live files, each with a message. */
+function staleCopies(): string[] {
+  const repo = join(suite, "../..")
+  return copies.flatMap(([copy, live]) =>
+    readFileSync(join(suite, copy)).equals(readFileSync(join(repo, live)))
+      ? []
+      : [`test-suite/rules/${copy} differs from ${live}: copy the live file over it`],
+  )
+}
 
 type Part = "rules" | "cases" | "expected"
 
@@ -195,6 +216,8 @@ function main(): void {
     return f
   })
 
+  const stale = staleCopies()
+  stale.forEach((m) => console.log(m))
   const total: Result = { sections: 0, failed: 0, lines: 0, badLines: 0, problems: 0 }
   for (const f of files) {
     const r = runFile(join(casesDir, f), runner, keep)
@@ -207,10 +230,11 @@ function main(): void {
   console.log(
     `\n${files.length} files, ${total.sections} sections: ${total.failed} failed` +
       ` (${total.badLines} of ${total.lines} expected lines differ)` +
-      (total.problems > 0 ? `, ${total.problems} runner problems` : ""),
+      (total.problems > 0 ? `, ${total.problems} runner problems` : "") +
+      (stale.length > 0 ? `, ${stale.length} stale copies in schemas/` : ""),
   )
   // exitCode, not exit(): exit() can cut off output still going to a pipe.
-  process.exitCode = total.failed === 0 && total.problems === 0 ? 0 : 1
+  process.exitCode = total.failed === 0 && total.problems === 0 && stale.length === 0 ? 0 : 1
 }
 
 try {

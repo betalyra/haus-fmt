@@ -5,13 +5,9 @@
 // The same model as JavaScript's Temporal and java.time, and no more than
 // that. Payloads are RFC 3339 / RFC 9557 strings in the ISO (Gregorian)
 // calendar; each type's rule below fixes exactly which strings are valid
-// (spec/rules.md; the prose of spec/std/time.md says the same). Bindings
+// (spec/rules.md; spec/std/time.md gives the reasons). Bindings
 // map them to native types (Temporal.PlainDate, LocalDate, …); a parser, which
 // knows no schema, reads them as ordinary tagged strings.
-//
-// This file replaces spec/std/time.schema.haus at the end of phase B of the
-// rule language; until then it is an input of the rules conformance suite
-// (test-suite/rules/README.md).
 
 // ── The calendar ─────────────────────────────────────────────────────────────
 
