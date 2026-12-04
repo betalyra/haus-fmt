@@ -976,7 +976,14 @@ const Checker = struct {
                     return;
                 };
                 var buf: [64]u8 = undefined;
-                return c.fail(.@"unknown-parameter", e.at, "unknown type parameter {s}", .{errors.quoteText(&buf, p.name)});
+                if (!c.rule_runner) return c.fail(.@"unknown-parameter", e.at, "unknown type parameter {s}", .{errors.quoteText(&buf, p.name)});
+                // The batch runner loads the file: a parameter the type
+                // doesn't have counts as a type the file doesn't define,
+                // left unresolved, and decoding gives this code (Appendix A).
+                if (c.schema.deferred == null) c.schema.deferred = .@"unknown-parameter";
+                const name = p.name; // `p` is `e.kind`'s, which this overwrites
+                e.kind = .{ .name = .{ .name = name, .args = &.{} } };
+                return;
             },
             .name => |*n| {
                 var buf: [64]u8 = undefined;
