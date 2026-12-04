@@ -14,6 +14,7 @@ type value =
   | I of int  (** an integer, where every integer of its clause fits 63 bits *)
   | L of int64  (** an integer, elsewhere *)
   | T of string  (** a text (UTF-8) *)
+  | S of string * int * int  (** a text captured: the bytes of a string from an offset, of a length *)
   | B of string  (** bytes *)
   | N of num
   | Absent  (** a capture that took no part in the match *)
@@ -105,6 +106,39 @@ let length s =
   String.iter (fun c -> if Char.code c land 0xC0 <> 0x80 then incr n) s;
   !n
 
+(* ── texts ── *)
+
+let text_length = function
+  | T s -> length s
+  | S (s, o, l) ->
+      let n = ref 0 in
+      for i = o to o + l - 1 do if Char.code (String.unsafe_get s i) land 0xC0 <> 0x80 then incr n done;
+      !n
+  | _ -> 0
+
+let text_parts = function T s -> (s, 0, String.length s) | S (s, o, l) -> (s, o, l) | _ -> ("", 0, 0)
+
+(* Texts are equal when their code points are (§6.2): their UTF-8 bytes. *)
+let text_equal a b =
+  match (a, b) with
+  | T x, T y -> String.equal x y
+  | _ ->
+      let x, xo, xl = text_parts a and y, yo, yl = text_parts b in
+      xl = yl
+      &&
+      let rec go i = i >= xl || (String.unsafe_get x (xo + i) = String.unsafe_get y (yo + i) && go (i + 1)) in
+      go 0
+
+let text_is v (lit : string) =
+  match v with
+  | T x -> String.equal x lit
+  | S (x, o, l) ->
+      l = String.length lit
+      &&
+      let rec go i = i >= l || (String.unsafe_get x (o + i) = String.unsafe_get lit i && go (i + 1)) in
+      go 0
+  | _ -> false
+
 (* Whether [s] has more than [n] code points, counting no further. *)
 let longer_than s n =
   let len = String.length s in
@@ -156,21 +190,25 @@ let capture_value s (caps : int array) tag held =
   if o < 0 then Absent
   else
     match held with
-    | Text -> T (String.sub s o (c - o))
+    | Text -> S (s, o, c - o)
     | Native -> I (digits s o c)
     | Wide -> L (Int64.of_int (digits s o c))
 
 (* A domain's frames: of the clause being checked, and of a named pattern's
    conditions; a check never nests another. *)
-type frames = { mutable clause : value array; mutable use : value array }
+type frames = { mutable clause : value array; mutable use : value array; auto : Rule_auto.scratch }
 
-let frames = Domain.DLS.new_key (fun () -> { clause = [||]; use = [||] })
+let frames = Domain.DLS.new_key (fun () -> { clause = [||]; use = [||]; auto = Rule_auto.scratch () })
 
-(* [n] slots of [buf], all absent; [grow] keeps a larger buffer. *)
-let frame_of buf n grow =
-  let buf = if Array.length buf >= n then buf else (let b = Array.make (n + 8) Absent in grow b; b) in
-  for i = 0 to n - 1 do Array.unsafe_set buf i Absent done;
-  buf
+let clear buf n = for i = 0 to n - 1 do Array.unsafe_set buf i Absent done
+
+let clause_frame fr n =
+  if Array.length fr.clause < n then fr.clause <- Array.make (n + 8) Absent else clear fr.clause n;
+  fr.clause
+
+let use_frame fr n =
+  if Array.length fr.use < n then fr.use <- Array.make (n + 8) Absent else clear fr.use n;
+  fr.use
 
 let no_otherwise = "does not match"
 let out_of_range = "a capture is out of its range"
@@ -194,42 +232,41 @@ let rec use_conds f (cs : (frame -> bool) list) (ms : string option list) otherw
   | _ -> None
 
 (* The post-order checks (§9.2, step 3): the tags of [post] from [k] on. *)
-let rec post_order (m : matcher) post k s caps otherwise =
+let rec post_order fr (m : matcher) post k s caps otherwise =
   if k >= Array.length post then None
   else
     let t = Array.unsafe_get post k in
-    if Array.unsafe_get caps (2 * t) < 0 then post_order m post (k + 1) s caps otherwise
+    if Array.unsafe_get caps (2 * t) < 0 then post_order fr m post (k + 1) s caps otherwise
     else
       match Array.unsafe_get m.actions t with
-      | Capture None -> post_order m post (k + 1) s caps otherwise
+      | Capture None -> post_order fr m post (k + 1) s caps otherwise
       | Capture (Some (lo, hi)) ->
           let v = digits s caps.(2 * t) caps.((2 * t) + 1) in
-          if lo <= v && v <= hi then post_order m post (k + 1) s caps otherwise
+          if lo <= v && v <= hi then post_order fr m post (k + 1) s caps otherwise
           else Some (match otherwise with Some o -> o | None -> out_of_range)
       | Use u -> (
-          let fr = Domain.DLS.get frames in
-          let f = frame_of fr.use u.slots (fun a -> fr.use <- a) in
+          let f = use_frame fr u.slots in
           fill_frame f s caps u.caps;
           match use_conds f (fst u.uconds) (snd u.uconds) otherwise with
-          | None -> post_order m post (k + 1) s caps otherwise
+          | None -> post_order fr m post (k + 1) s caps otherwise
           | r -> r)
 
 (* Matches [s], runs the post-order checks and fills the clause's frame with
    the captures it sees; the message of the first failure. [length_first]
    is off for a tag clause. *)
-let match_text (m : matcher) ~(length_first : bool) (otherwise : string option) (s : string) (frame : frame) :
+let match_text fr (m : matcher) ~(length_first : bool) (otherwise : string option) (s : string) (frame : frame) :
     failure option =
   match m.bound with
   | Some n when length_first && longer_than s n -> Some (Printf.sprintf "longer than %d characters" n)
   | _ -> (
-      match Rule_auto.run m.auto s with
-      | None -> Some (match otherwise with Some o -> o | None -> no_otherwise)
-      | Some caps -> (
-          match post_order m m.auto.post 0 s caps otherwise with
+      if not (Rule_auto.matches fr.auto m.auto s) then Some (match otherwise with Some o -> o | None -> no_otherwise)
+      else
+        let caps = fr.auto.caps in
+          match post_order fr m m.auto.post 0 s caps otherwise with
           | None ->
               fill_frame frame s caps m.visible;
               None
-          | r -> r))
+          | r -> r)
 
 (* ── clauses and rules ── *)
 
@@ -248,15 +285,15 @@ type rule = { tag_clause : tag_clause option; clauses : (string * clause) list }
 
 let is_nan (f : frame) i = match get f i with N (Flt x) -> Float.is_nan x | _ -> false
 
-let run_clause (c : clause) args : failure option =
-  let f = frame_of (Domain.DLS.get frames).clause c.slots (fun a -> (Domain.DLS.get frames).clause <- a) in
+let run_clause fr (c : clause) args : failure option =
+  let f = clause_frame fr c.slots in
   if not (c.bind args f) then None
   else
     let rec go = function
       | [] -> None
       | Is (slot, m, o) :: rest -> (
           match get f slot with
-          | T s -> ( match match_text m ~length_first:true o s f with None -> go rest | r -> r)
+          | T s -> ( match match_text fr m ~length_first:true o s f with None -> go rest | r -> r)
           | _ -> go rest)
       | Cond (cond, nans, msg) :: rest ->
           if (match nans with [] -> false | _ -> List.exists (is_nan f) nans) || not (cond f) then Some msg else go rest
@@ -267,23 +304,24 @@ let run_clause (c : clause) args : failure option =
 let check_tag (r : rule) (tag : string) : failure option =
   match r.tag_clause with
   | None -> None
-  | Some tc -> match_text tc.tmatch ~length_first:false tc.totherwise tag [||]
+  | Some tc -> match_text (Domain.DLS.get frames) tc.tmatch ~length_first:false tc.totherwise tag [||]
 
 let rec clause_of tag = function [] -> None | (t, c) :: rest -> if String.equal t tag then Some c else clause_of tag rest
 
 (* The rule of a value (§9.1): the tag clause, then its case's clause. *)
 let check (r : rule) (v : Decoded.t) : failure option =
+  let fr = Domain.DLS.get frames in
   let tag_result =
     match r.tag_clause with
     | None -> None
     | Some tc -> (
         match v with
-        | Decoded.Case (tag, [], _) | Decoded.Unknown (tag, []) -> match_text tc.tmatch ~length_first:false tc.totherwise tag [||]
+        | Decoded.Case (tag, [], _) | Decoded.Unknown (tag, []) -> match_text fr tc.tmatch ~length_first:false tc.totherwise tag [||]
         | _ -> Some (Option.value tc.totherwise ~default:no_otherwise))
   in
   match tag_result with
   | Some _ -> tag_result
   | None -> (
       match v with
-      | Decoded.Case (tag, args, _) -> ( match clause_of tag r.clauses with Some c -> run_clause c args | None -> None)
+      | Decoded.Case (tag, args, _) -> ( match clause_of tag r.clauses with Some c -> run_clause fr c args | None -> None)
       | _ -> None)

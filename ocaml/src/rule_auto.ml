@@ -419,7 +419,7 @@ and slow a k c =
    characters read, and the tags' offsets it returns. *)
 type scratch = { mutable sts : int array; mutable offs : int array; mutable caps : int array }
 
-let scratch_key = Domain.DLS.new_key (fun () -> { sts = [||]; offs = [||]; caps = [||] })
+let scratch () = { sts = [||]; offs = [||]; caps = [||] }
 
 (* The code point of a character of two or more bytes, at its lead byte [b]. *)
 let wide_cp s i b =
@@ -467,26 +467,26 @@ let run_single (a : auto) (s : string) (caps : int array) =
    carried along while the reading is the only path; else they are found on
    the way back, as each position of the one reading has exactly one
    predecessor in the states read (two would make two readings, §5.5). The
-   array returned is the domain's: it is valid until the next [run] on this
-   domain. *)
-let run (a : auto) (s : string) : int array option =
+   offsets are left in [sc.caps], valid until the next match with [sc]; one
+   [sc] serves one match at a time. *)
+let matches (sc : scratch) (a : auto) (s : string) : bool =
   let len = String.length s in
   let tags = a.ntags > 0 in
-  let sc = Domain.DLS.get scratch_key in
   let nc = 2 * a.ntags in
   if Array.length sc.caps < nc then sc.caps <- Array.make nc (-1);
   let caps = sc.caps in
   for e = 0 to nc - 1 do Array.unsafe_set caps e (-1) done;
   let single = if tags then run_single a s caps else -4 in
+  let from_nfa () = match run_nfa a s with Some c -> Array.blit c 0 caps 0 nc; true | None -> false in
   if single <> -4 then begin
-    if single = -3 then run_nfa a s
-    else if single < 0 then None
+    if single = -3 then from_nfa ()
+    else if single < 0 then false
     else
       let fin = a.dfa.states.(single).dfinal in
-      if fin < 0 then None
+      if fin < 0 then false
       else begin
         (match a.final.(fin) with Some ev -> for e = 0 to Array.length ev - 1 do caps.(ev.(e)) <- len done | None -> ());
-        Some caps
+        true
       end
   end
   else begin
@@ -517,12 +517,12 @@ let run (a : auto) (s : string) : int array option =
     end;
     incr k
   done;
-  if !cur = -3 then run_nfa a s
-  else if !cur < 0 then None
+  if !cur = -3 then from_nfa ()
+  else if !cur < 0 then false
   else
     let fin = a.dfa.states.(!cur).dfinal in
-    if fin < 0 then None
-    else if not tags then Some [||]
+    if fin < 0 then false
+    else if not tags then true
     else begin
       for e = 0 to nc - 1 do Array.unsafe_set caps e (-1) done;
       (match a.final.(fin) with
@@ -551,6 +551,11 @@ let run (a : auto) (s : string) : int array option =
         for e = 0 to Array.length ev - 1 do Array.unsafe_set caps (Array.unsafe_get ev e) at done;
         q := p
       done;
-      Some caps
+      true
     end
   end
+
+(* [matches] with a fresh buffer: the offsets, or [None]. *)
+let run (a : auto) (s : string) : int array option =
+  let sc = scratch () in
+  if matches sc a s then Some (Array.sub sc.caps 0 (2 * a.ntags)) else None

@@ -705,7 +705,7 @@ let cmp_int op : int -> bool =
 module Compile (N : NUM) = struct
   type cexp =
     | CI of (E.frame -> N.t)
-    | CT of (E.frame -> string)
+    | CT of (E.frame -> E.value)
     | CB of (E.frame -> string)
     | CN of ctype * (E.frame -> E.num)
     | CC of (E.frame -> bool)
@@ -715,7 +715,7 @@ module Compile (N : NUM) = struct
   let rec any f = function [] -> false | g :: r -> g f || any f r
   let rec all f = function [] -> true | g :: r -> g f && all f r
   let rec mem_int v = function [] -> false | w :: r -> N.equal v w || mem_int v r
-  let rec mem_text v = function [] -> false | w :: r -> String.equal v w || mem_text v r
+  let rec mem_text v = function [] -> false | w :: r -> E.text_is v w || mem_text v r
 
   let int_lit (l : lit) negated =
     match Option.bind l.value N.of_int64 with Some v -> Some (if negated then N.neg v else v) | None -> None
@@ -727,12 +727,12 @@ module Compile (N : NUM) = struct
     let cc x = match c x with CC f -> f | _ -> fun _ -> false in
     match e.e with
     | ENum l -> let v = Option.value (int_lit l false) ~default:N.zero in CI (fun _ -> v)
-    | EStr s -> CT (fun _ -> s)
+    | EStr s -> let v = E.T s in CT (fun _ -> v)
     | EName n -> (
         match vars n with
         | Some (Arg a) -> a
         | Some (Slot (KInt, i)) -> CI (fun f -> N.get (E.get f i))
-        | Some (Slot (KText, i)) -> CT (fun f -> match E.get f i with E.T s -> s | _ -> "")
+        | Some (Slot (KText, i)) -> CT (fun f -> E.get f i)
         | Some (Slot (KBytes, i)) -> CB (fun f -> match E.get f i with E.B s -> s | _ -> "")
         | Some (Slot (KCmp t, i)) -> CN (t, fun f -> match E.get f i with E.N x -> x | _ -> E.Big "0")
         | _ -> CC (fun _ -> false))
@@ -758,7 +758,11 @@ module Compile (N : NUM) = struct
             | Ge -> CC (fun f -> N.compare (x f) (y f) >= 0)
             | Lt -> CC (fun f -> N.compare (x f) (y f) < 0)
             | Gt -> CC (fun f -> N.compare (x f) (y f) > 0))
-        | CT x, CT y -> if op = Eq then CC (fun f -> String.equal (x f) (y f)) else CC (fun f -> not (String.equal (x f) (y f)))
+        | CT x, CT y -> (
+            match (a.e, b.e) with
+            | _, EStr l -> if op = Eq then CC (fun f -> E.text_is (x f) l) else CC (fun f -> not (E.text_is (x f) l))
+            | EStr l, _ -> if op = Eq then CC (fun f -> E.text_is (y f) l) else CC (fun f -> not (E.text_is (y f) l))
+            | _ -> if op = Eq then CC (fun f -> E.text_equal (x f) (y f)) else CC (fun f -> not (E.text_equal (x f) (y f))))
         | CN (_, x), CN (_, y) -> CC (fun f -> test (E.compare_num (x f) (y f)))
         | CN (t, x), CI _ -> let l = lit_num t (lit_of b) in CC (fun f -> test (E.compare_num (x f) l))
         | CI _, CN (t, y) -> let l = lit_num t (lit_of a) in CC (fun f -> test (E.compare_num l (y f)))
@@ -799,7 +803,7 @@ module Compile (N : NUM) = struct
              (ci first) ops)
     | ELen [ x ] -> (
         match c x with
-        | CT g -> CI (fun f -> N.of_int (E.length (g f)))
+        | CT g -> CI (fun f -> N.of_int (E.text_length (g f)))
         | CB g -> CI (fun f -> N.of_int (String.length (g f)))
         | _ -> CI (fun _ -> N.zero))
     | ELen _ -> CI (fun _ -> N.zero)
@@ -811,7 +815,9 @@ module Compile (N : NUM) = struct
         | Some (Slot (_, i)), LNum (negated, l) ->
             let v = Option.value (int_lit l negated) ~default:N.zero in
             CI (fun f -> match E.get f i with E.Absent -> v | x -> N.get x)
-        | Some (Slot (_, i)), LStr s -> CT (fun f -> match E.get f i with E.T x -> x | _ -> s)
+        | Some (Slot (_, i)), LStr s ->
+            let d = E.T s in
+            CT (fun f -> match E.get f i with E.Absent -> d | x -> x)
         | _ -> CC (fun _ -> false))
     | ECall (g, args) -> (
         match find ctx g with
@@ -892,14 +898,15 @@ let rec expand ctx b (actions : (int, E.action) Hashtbl.t) ~(own : string -> cap
 
 (* The automaton of a pattern and the actions of its tags; `rule-invalid`
    when it is ambiguous. *)
-let automaton ctx ~wide ~(own : capinfo list) (x : pat) : Auto.auto * E.action array * (int * int * E.held) list =
+let automaton ctx ?(seen = fun _ -> true) ~wide ~(own : capinfo list) (x : pat) :
+    Auto.auto * E.action array * (int * int * E.held) list =
   let b = Auto.builder () in
   let actions = Hashtbl.create 8 in
   let visible = ref [] in
   let tree =
     expand ctx b actions
       ~own:(fun n -> List.find_opt (fun c -> c.cname = n) own)
-      ~on_own:(fun t c -> visible := (t, c.cslot, held ~wide c) :: !visible)
+      ~on_own:(fun t c -> if seen c.cname then visible := (t, c.cslot, held ~wide c) :: !visible)
       x
   in
   let a = try Auto.build b tree with Auto.Ambiguous -> invalid x.ppos "an ambiguous pattern: some text has two readings" in
@@ -1082,6 +1089,10 @@ let classify (e : Types.rexpr) : arg =
       | _ -> ASkip)
   | _ -> ASkip
 
+let rec fill_args (fills : (Decoded.t -> E.frame -> bool) array) f i = function
+  | [] -> i = Array.length fills
+  | v :: rest -> i < Array.length fills && fills.(i) v f && fill_args fills f (i + 1) rest
+
 (* A binder against its case: the names it binds with their kinds, and how
    the frame is filled from a value's arguments. *)
 let rec fit_binder ~(wide : bool ref) (b : binder) (c : Types.rcase) (names : (string * var) list ref) (next_slot : int ref) :
@@ -1132,7 +1143,8 @@ let rec fit_binder ~(wide : bool ref) (b : binder) (c : Types.rcase) (names : (s
             | _ -> invalid b2.bpos ("the argument isn't a type with the one case " ^ b2.btag)))
       subs args
   in
-  fun values f -> List.length values = List.length fills && List.for_all2 (fun fill v -> fill v f) fills values
+  let fills = Array.of_list fills in
+  fun values f -> fill_args fills f 0 values
 
 type type_input = {
   adef : Schema_ast.def;
@@ -1277,11 +1289,25 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
             `Tag ({ E.auto; bound = None; actions; visible = [] }, o, p)
         | `Case (b, p, bind, steps, vars, slots, wide) ->
             let all_conds = List.filter_map (function `Is (c, _, _, _) | `Expr (c, _, _) -> Some c) steps in
+            (* the captures a condition names: only these are kept in the frame *)
+            let named = Hashtbl.create 8 in
+            let rec names (e : expr) =
+              match e.e with
+              | EName n | EDefault (n, _) -> Hashtbl.replace named n ()
+              | ENum _ | EStr _ -> ()
+              | EParen x | ENeg x | ENot x -> names x
+              | EIf (a, b, c) | ERange (a, b, c) -> names a; names b; names c
+              | EOr l | EAnd l | ELen l | EHas l | ECall (_, l) -> List.iter names l
+              | ECmp (_, a, b) -> names a; names b
+              | ESet (a, _) -> names a
+              | EChain (x, ops) -> names x; List.iter (fun (_, y) -> names y) ops
+            in
+            List.iter (function `Expr (_, e, _) -> names e | `Is _ -> ()) steps;
             let steps =
               List.map
                 (function
                   | `Is (c, s, pt, caps) ->
-                      let auto, actions, visible = automaton ctx ~wide:!wide ~own:caps pt in
+                      let auto, actions, visible = automaton ctx ~seen:(Hashtbl.mem named) ~wide:!wide ~own:caps pt in
                       let bnd = min_opt (bound ctx pt) (len_bound pt all_conds) in
                       `Is (c, s, { E.auto; bound = bnd; actions; visible })
                   | `Expr (c, e, vs) -> `Expr (c, e, vs))
