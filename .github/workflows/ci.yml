@@ -180,6 +180,13 @@ jobs:
       - name: Test the 512 KiB stack (release)
         working-directory: rust
         run: cargo test --workspace --all-features --release -- 512_kib_thread
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite (test-suite/rules)
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner
+          node test-suite/rules/check.ts -- rust/target/release/examples/rule_runner
 
   typescript:
     name: TypeScript
