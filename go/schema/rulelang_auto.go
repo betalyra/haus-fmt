@@ -4,7 +4,6 @@ import (
 	"math/bits"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -104,6 +103,7 @@ type automaton struct {
 	seqs  [][]int32  // tag sequences: a tag t opens as 2t, closes as 2t+1
 	tags  []tagInfo
 	post  []int32 // the tags, innermost first and left to right (§9.2)
+	dfa   dfa     // its states, cached as texts reach them
 }
 
 type aedge struct{ to, seq int32 }
@@ -615,9 +615,10 @@ type thread struct {
 	caps  []int32 // per tag: where it opens and closes, byte offsets; -1 unset
 }
 
-// run matches text in one pass (§9.2, the match): the tags' offsets of its
-// one reading, and whether the pattern accepts it.
-func (a *automaton) run(text string) ([]int32, bool) {
+// simulate matches text in one pass (§9.2, the match), one path per
+// position, for a text the DFA's cache has no room for: the tags' offsets of
+// its one reading in caps, and whether the pattern accepts it.
+func (a *automaton) simulate(text string, caps []int32) ([]int32, bool) {
 	var start []int32
 	if len(a.tags) > 0 {
 		start = make([]int32, 2*len(a.tags))
@@ -652,11 +653,11 @@ func (a *automaton) run(text string) ([]int32, bool) {
 	}
 	for _, th := range cur {
 		if f := a.final[th.state]; f >= 0 {
-			caps := th.caps
+			out := th.caps
 			if f != 0 {
-				caps = a.apply(slices.Clone(caps), f, int32(len(text)))
+				out = a.apply(slices.Clone(out), f, int32(len(text)))
 			}
-			return caps, true
+			return append(caps[:0], out...), true
 		}
 	}
 	return nil, false
@@ -687,18 +688,24 @@ func (a *automaton) postOrder(text string, caps []int32, isMsg *string) (string,
 			if !tg.integer {
 				continue
 			}
-			v, _ := strconv.ParseInt(capText(text, caps, t), 10, 64)
+			v := digitsValue(capText(text, caps, t))
 			if v < tg.lo || v > tg.hi {
 				return messageOr(isMsg, "a capture is out of its range"), true
 			}
 			continue
 		}
-		env := make([]rval, tg.np.nslot)
+		var buf [argsOnStack]rval
+		env := buf[:0]
+		if tg.np.nslot <= len(buf) {
+			env = buf[:tg.np.nslot]
+		} else {
+			env = make([]rval, tg.np.nslot)
+		}
 		for j, ct := range tg.caps {
 			env[j] = capValue(text, caps, ct, tg.np.caps[j].integer)
 		}
 		for _, cd := range tg.np.conds {
-			if !evalExpr(cd.expr, env).b {
+			if !evalExpr(cd.expr, env).truth() {
 				if cd.other != nil {
 					return *cd.other, true
 				}
@@ -716,10 +723,22 @@ func capValue(text string, caps []int32, t int32, integer bool) rval {
 	}
 	s := capText(text, caps, t)
 	if integer {
-		v, _ := strconv.ParseInt(s, 10, 64)
-		return rval{k: rInt, i: v}
+		return rval{k: rInt, i: digitsValue(s)}
 	}
 	return rval{k: rText, s: s}
+}
+
+// digitsValue is the value of an integer capture's text, decimal digits.
+func digitsValue(s string) int64 {
+	if len(s) > 18 {
+		v, _ := strconv.ParseInt(s, 10, 64)
+		return v
+	}
+	v := int64(0)
+	for i := 0; i < len(s); i++ {
+		v = 10*v + int64(s[i]-'0')
+	}
+	return v
 }
 
 func messageOr(m *string, def string) string {
@@ -744,5 +763,3 @@ func longerThan(text string, n int64) bool {
 	}
 	return false
 }
-
-var _ = strings.Compare
