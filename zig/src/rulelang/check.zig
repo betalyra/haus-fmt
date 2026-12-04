@@ -1942,6 +1942,9 @@ const IVal = struct {
         /// A register or `present`: an `or` chain whose `has` terms are
         /// gathered into one mask.
         reg_or_present: struct { reg: u32, mask: u64 },
+        /// `x mod k`, compiled where it is used: compared with a constant,
+        /// one instruction.
+        mod: struct { x: u32, k: i64 },
         text: eval.TextRef,
         num: eval.NumRef,
         bytes: u32,
@@ -1969,16 +1972,32 @@ const Inline = struct {
     int_sets: std.ArrayList([]const i64) = .empty,
     text_sets: std.ArrayList([]const []const u8) = .empty,
     num_sets: std.ArrayList([]const eval.NumLit) = .empty,
+    loads: std.ArrayList(u32) = .empty,
+    load_index: std.AutoHashMapUnmanaged(u32, u32) = .empty,
 
     const Val = IVal;
     const Op = eval.Inst.Op;
 
-    /// Marks a constant's register while compiling; the constants come
-    /// before the instructions' registers once compiled (`relocate`).
+    /// Mark a constant's and a loaded capture's register while compiling;
+    /// once compiled, the constants come first, then the loaded captures,
+    /// then the instructions' registers (`relocate`).
     const const_bit: u32 = 1 << 31;
+    const load_bit: u32 = 1 << 30;
 
     fn deinit(c: *Inline) void {
         c.const_index.deinit(c.l.gpa);
+        c.load_index.deinit(c.l.gpa);
+    }
+
+    /// The register of an integer capture's value, loaded before the
+    /// program runs (0 when it took no part: then only `has` reads it).
+    fn load(c: *Inline, slot: u32) Error!IVal {
+        const gop = try c.load_index.getOrPut(c.l.gpa, slot);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = @intCast(c.loads.items.len);
+            try c.loads.append(c.l.arena, slot);
+        }
+        return .{ .kind = .int, .src = .{ .reg = load_bit | gop.value_ptr.* } };
     }
 
     fn key(c: *Inline, v: IVal, out: *std.ArrayList(u8)) Error!void {
@@ -1991,6 +2010,10 @@ const Inline = struct {
             .reg_or_present => |rp| {
                 try out.appendSlice(gpa, std.mem.asBytes(&rp.reg));
                 try out.appendSlice(gpa, std.mem.asBytes(&rp.mask));
+            },
+            .mod => |m| {
+                try out.appendSlice(gpa, std.mem.asBytes(&m.x));
+                try out.appendSlice(gpa, std.mem.asBytes(&m.k));
             },
             .text => |t| {
                 try out.append(gpa, @backingInt(t));
@@ -2047,6 +2070,7 @@ const Inline = struct {
             },
             .present => |m| (try c.emit(.{ .op = .has_any, .a = @truncate(m), .b = @intCast(m >> 32) }, .cond)).src.reg,
             .reg_or_present => |rp| (try c.emit(.{ .op = .@"or", .a = rp.reg, .b = try c.reg(.{ .kind = .cond, .src = .{ .present = rp.mask } }) }, .cond)).src.reg,
+            .mod => |m| (try c.emit(.{ .op = .mod, .a = m.x, .b = try c.reg(IVal.konst(.int, m.k)) }, .int)).src.reg,
             else => unreachable,
         };
     }
@@ -2093,7 +2117,7 @@ const Inline = struct {
                         else => .{ .kind = b.kind, .src = .{ .num = .{ .binder = slot } } },
                     },
                     .capture => |cap| return switch (b.kind) {
-                        .int => c.emit(.{ .op = .capture, .a = cap.slot }, .int),
+                        .int => c.load(cap.slot),
                         else => .{ .kind = .text, .src = .{ .text = .{ .capture = .{ .slot = cap.slot, .default = null } } } },
                     },
                 }
@@ -2139,6 +2163,10 @@ const Inline = struct {
                 if (kind.comparedOnly()) return c.emit(.{ .op = .cmp_num, .cmp = cm.op, .kind = kind, .a = try c.num(x), .b = try c.num(y) }, .cond);
                 if (kind == .text) return c.emit(.{ .op = .cmp_text, .cmp = cm.op, .a = try c.text(x), .b = try c.text(y) }, .cond);
                 if (x.known() != null and y.known() != null) return IVal.konst(.cond, @intFromBool(eval.compare(cm.op, std.math.order(x.known().?, y.known().?))));
+                if (cm.op == .eq or cm.op == .ne) {
+                    if (try c.modCompared(cm.op, x, y)) |v| return v;
+                    if (try c.modCompared(cm.op, y, x)) |v| return v;
+                }
                 const op: Op = switch (cm.op) {
                     .eq => .eq,
                     .ne => .ne,
@@ -2215,7 +2243,8 @@ const Inline = struct {
             .div, .mod => {
                 const k = litValue(y.lit.?);
                 if (x.known()) |a| return IVal.konst(.int, if (op == .div) @divFloor(a, k) else @mod(a, k));
-                return c.emit(.{ .op = if (op == .div) .div else .mod, .a = try c.reg(x), .b = try c.reg(IVal.konst(.int, k)) }, .int);
+                if (op == .mod) return .{ .kind = .int, .src = .{ .mod = .{ .x = try c.reg(x), .k = k } } };
+                return c.emit(.{ .op = .div, .a = try c.reg(x), .b = try c.reg(IVal.konst(.int, k)) }, .int);
             },
             .@"and", .@"or" => {
                 // A known side decides, or leaves the other (§9.4: both
@@ -2230,6 +2259,14 @@ const Inline = struct {
                 return c.emit(.{ .op = if (op == .@"and") .@"and" else .@"or", .a = try c.reg(x), .b = try c.reg(y) }, .cond);
             },
         }
+    }
+
+    /// `x mod k == n` or `!=` with `n` known: one instruction.
+    fn modCompared(c: *Inline, op: syntax.CmpOp, x: IVal, y: IVal) Error!?IVal {
+        if (x.src != .mod) return null;
+        const n = y.known() orelse return null;
+        const m = x.src.mod;
+        return try c.emit(.{ .op = if (op == .eq) .mod_eq else .mod_ne, .a = m.x, .b = try c.reg(IVal.konst(.int, m.k)), .c = try c.reg(IVal.konst(.int, n)) }, .cond);
     }
 
     /// `x or y` with `y` a mask of `has` terms: the masks gathered.
@@ -2252,8 +2289,10 @@ const Inline = struct {
     /// Gives every register its place: the constants first, then the
     /// instructions'.
     fn relocate(c: *Inline, r: u32) u32 {
+        const consts: u32 = @intCast(c.consts.items.len);
         if (r & const_bit != 0) return r & ~const_bit;
-        return r + @as(u32, @intCast(c.consts.items.len));
+        if (r & load_bit != 0) return consts + (r & ~load_bit);
+        return consts + @as(u32, @intCast(c.loads.items.len)) + r;
     }
 
     fn relocateAll(c: *Inline) void {
@@ -2297,6 +2336,7 @@ fn compileConds(l: *Loader, sources: []const Source, scope: *const Scope) Error!
     try c.insts.append(l.arena, .{ .op = .end });
     return .{
         .consts = c.consts.items,
+        .loads = c.loads.items,
         .insts = c.insts.items,
         .texts = c.texts.items,
         .nums = c.nums.items,

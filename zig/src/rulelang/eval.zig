@@ -97,8 +97,6 @@ pub const Inst = struct {
     pub const Op = enum(u8) {
         /// `a`: a binder slot.
         binder,
-        /// An integer capture's value; `a`: its slot.
-        capture,
         /// `x ?? d` on an integer capture; `a`: its slot, `b`: d.
         capture_or,
         /// `a`: a capture slot.
@@ -117,6 +115,9 @@ pub const Inst = struct {
         mul,
         div,
         mod,
+        /// `a mod b == c`, `a mod b != c`.
+        mod_eq,
+        mod_ne,
         @"and",
         @"or",
         eq,
@@ -147,11 +148,11 @@ pub const Inst = struct {
         /// Which of `a`, `b`, `c` are registers.
         pub fn registers(op: Op) [3]bool {
             return switch (op) {
-                .binder, .capture, .has, .has_any, .len, .len_bytes, .cmp_text, .cmp_num, .in_range_num, .in_set_text, .in_set_num, .end => .{ false, false, false },
+                .binder, .has, .has_any, .len, .len_bytes, .cmp_text, .cmp_num, .in_range_num, .in_set_text, .in_set_num, .end => .{ false, false, false },
                 .capture_or => .{ false, true, false },
                 .neg, .not, .in_set => .{ true, false, false },
                 .add, .sub, .mul, .div, .mod, .@"and", .@"or", .eq, .ne, .lt, .le, .gt, .ge => .{ true, true, false },
-                .in_range, .@"if" => .{ true, true, true },
+                .in_range, .@"if", .mod_eq, .mod_ne => .{ true, true, true },
             };
         }
     };
@@ -163,6 +164,8 @@ pub const Inst = struct {
 pub const Program = struct {
     /// The first registers.
     consts: []const i64,
+    /// The next registers: the values of these integer captures (slots).
+    loads: []const u32,
     insts: []const Inst,
     texts: []const TextRef,
     nums: []const NumRef,
@@ -297,8 +300,8 @@ pub noinline fn checkCase(case: *const CaseRule, file: *const FileRules, gpa: Al
     // Each `is` writes its captures before a condition after it reads them
     // (§5.4).
     const count = case.captures.len;
-    var capture_buf: [max_tags]?RVal = undefined;
-    const captures = if (count <= max_tags) capture_buf[0..count] else try gpa.alloc(?RVal, count);
+    var capture_buf: [max_tags]Capture = undefined;
+    const captures = if (count <= max_tags) capture_buf[0..count] else try gpa.alloc(Capture, count);
     defer if (count > max_tags) gpa.free(captures);
     for (case.conds) |*c| switch (c.*) {
         .is => |*is| {
@@ -329,6 +332,20 @@ fn longerThan(s: []const u8, n: u64) bool {
     return false;
 }
 
+/// A capture's value in a match: the text it read, and the number its
+/// digits spell when it is an integer capture.
+pub const Capture = struct {
+    /// Null when it took no part.
+    text: ?[]const u8,
+    int: i64 = 0,
+
+    pub const none: Capture = .{ .text = null };
+
+    fn took(c: Capture) bool {
+        return c.text != null;
+    }
+};
+
 /// The most tags of an `is` or tag clause's pattern: the captures and
 /// markers of one pattern (rules.md §7.1). More take memory from `gpa`.
 const max_tags = 32;
@@ -338,7 +355,7 @@ const max_tags = 32;
 /// hold, the values of the captures written in the pattern go to `captures`
 /// at their `slots`. (A message, not a `Verdict`: copying unions costs more
 /// than building one where it is returned.)
-fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: []const u8, otherwise: ?[]const u8, captures: []?RVal, slots: []const u32, message: *[]const u8) Allocator.Error!bool {
+fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: []const u8, otherwise: ?[]const u8, captures: []Capture, slots: []const u32, message: *[]const u8) Allocator.Error!bool {
     const nt = a.tags.len;
     var span_buf: [max_tags]Automaton.Span = @splat(.none);
     const spans = if (nt <= max_tags) span_buf[0..nt] else try gpa.alloc(Automaton.Span, nt);
@@ -348,29 +365,29 @@ fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: 
         message.* = orElse(otherwise, does_not_match);
         return false;
     }
-    // Each tag's value, read once: an integer capture's number, a text
-    // capture's text, null for a tag that took no part (and markers).
-    var val_buf: [max_tags]?RVal = undefined;
-    const vals = if (nt <= max_tags) val_buf[0..nt] else try gpa.alloc(?RVal, nt);
+    // Each tag's value, read once (markers have none).
+    var val_buf: [max_tags]Capture = undefined;
+    const vals = if (nt <= max_tags) val_buf[0..nt] else try gpa.alloc(Capture, nt);
     defer if (nt > max_tags) gpa.free(vals);
     for (a.tags, spans, vals) |*t, span, *val| {
-        val.* = null;
+        val.* = .none;
         if (!span.took()) continue;
         switch (t.*) {
             .capture => |*c| {
                 const text = s[span.start..span.end];
+                val.* = .{ .text = text };
                 if (c.range) |r| {
                     const x = digitsValue(text);
                     if (x < r[0] or x > r[1]) {
                         message.* = orElse(otherwise, out_of_range);
                         return false;
                     }
-                    val.* = .{ .int = x };
-                } else val.* = .{ .text = text };
+                    val.int = x;
+                }
             },
             .marker => |*m| {
-                var own_buf: [max_tags]?RVal = undefined;
-                const own = if (m.captures.len <= max_tags) own_buf[0..m.captures.len] else try gpa.alloc(?RVal, m.captures.len);
+                var own_buf: [max_tags]Capture = undefined;
+                const own = if (m.captures.len <= max_tags) own_buf[0..m.captures.len] else try gpa.alloc(Capture, m.captures.len);
                 defer if (m.captures.len > max_tags) gpa.free(own);
                 for (m.captures, own) |tag_id, *o| o.* = vals[tag_id];
                 if (try failing(&file.patterns[m.pattern].conds, gpa, &.{}, own)) |cond| {
@@ -408,8 +425,8 @@ const stack_registers = 64;
 /// The first of a program's conditions that fails, in source order, or
 /// null when all hold. A NaN among the floats a condition names fails it
 /// (§6.6); otherwise its value decides.
-pub fn failing(prog: *const Program, gpa: Allocator, binders: []const RVal, captures: []const ?RVal) Allocator.Error!?*const Cond {
-    const n = prog.consts.len + prog.insts.len;
+pub fn failing(prog: *const Program, gpa: Allocator, binders: []const RVal, captures: []const Capture) Allocator.Error!?*const Cond {
+    const n = prog.consts.len + prog.loads.len + prog.insts.len;
     var buf: [stack_registers]i64 = undefined;
     const regs = if (n <= stack_registers) buf[0..n] else try gpa.alloc(i64, n);
     defer if (n > stack_registers) gpa.free(regs);
@@ -427,11 +444,12 @@ pub fn failing(prog: *const Program, gpa: Allocator, binders: []const RVal, capt
 /// Fills the registers: the constants, then each instruction's value. Each
 /// instruction jumps to the next itself (a labeled switch), so each has its
 /// own prediction of what follows.
-fn run(prog: *const Program, regs: []i64, binders: []const RVal, captures: []const ?RVal) void {
+fn run(prog: *const Program, regs: []i64, binders: []const RVal, captures: []const Capture) void {
     // A loop, not a call: programs have few constants.
     for (regs[0..prog.consts.len], prog.consts) |*r, x| r.* = x;
+    for (regs[prog.consts.len..][0..prog.loads.len], prog.loads) |*r, slot| r.* = captures[slot].int;
     const insts = prog.insts;
-    const out = regs[prog.consts.len..];
+    const out = regs[prog.consts.len + prog.loads.len ..];
     var pc: usize = 0;
     run: switch (insts[0].op) {
         .end => {},
@@ -444,20 +462,17 @@ fn run(prog: *const Program, regs: []i64, binders: []const RVal, captures: []con
 }
 
 /// The value of an instruction of the operation `op`.
-inline fn value(comptime op: Inst.Op, prog: *const Program, inst: *const Inst, regs: []const i64, binders: []const RVal, captures: []const ?RVal) i64 {
+inline fn value(comptime op: Inst.Op, prog: *const Program, inst: *const Inst, regs: []const i64, binders: []const RVal, captures: []const Capture) i64 {
     const a = inst.a;
     const b = inst.b;
     return switch (op) {
         .binder => binders[a].int,
-        // A capture that took no part, without a default, is the
-        // argument of `has` (§6.3): its value is never read.
-        .capture => if (captures[a]) |v| v.int else 0,
-        .capture_or => if (captures[a]) |v| v.int else regs[b],
-        .has => @intFromBool(captures[a] != null),
+        .capture_or => if (captures[a].took()) captures[a].int else regs[b],
+        .has => @intFromBool(captures[a].took()),
         .has_any => blk: {
             var mask = @as(u64, b) << 32 | a;
             while (mask != 0) : (mask &= mask - 1) {
-                if (captures[@ctz(mask)] != null) break :blk 1;
+                if (captures[@ctz(mask)].took()) break :blk 1;
             }
             break :blk 0;
         },
@@ -472,6 +487,8 @@ inline fn value(comptime op: Inst.Op, prog: *const Program, inst: *const Inst, r
         .mul => regs[a] * regs[b],
         .div => @divFloor(regs[a], regs[b]),
         .mod => @mod(regs[a], regs[b]),
+        .mod_eq => @intFromBool(@mod(regs[a], regs[b]) == regs[inst.c]),
+        .mod_ne => @intFromBool(@mod(regs[a], regs[b]) != regs[inst.c]),
         .@"and" => regs[a] & regs[b],
         .@"or" => regs[a] | regs[b],
         .eq => @intFromBool(regs[a] == regs[b]),
@@ -509,7 +526,7 @@ fn codePoints(text: []const u8) usize {
 
 /// The instructions that read compared-only numbers and sets of texts:
 /// out of the loop over registers.
-noinline fn readInst(prog: *const Program, inst: *const Inst, binders: []const RVal, captures: []const ?RVal) i64 {
+noinline fn readInst(prog: *const Program, inst: *const Inst, binders: []const RVal, captures: []const Capture) i64 {
     const a = inst.a;
     const b = inst.b;
     return switch (inst.op) {
@@ -532,12 +549,12 @@ noinline fn readInst(prog: *const Program, inst: *const Inst, binders: []const R
     };
 }
 
-fn textOf(t: TextRef, binders: []const RVal, captures: []const ?RVal) []const u8 {
+fn textOf(t: TextRef, binders: []const RVal, captures: []const Capture) []const u8 {
     return switch (t) {
         .lit => |s| s,
         .binder => |b| binders[b].text,
         // Without a default, a capture that is always present.
-        .capture => |c| if (captures[c.slot]) |v| v.text else c.default.?,
+        .capture => |c| captures[c.slot].text orelse c.default.?,
     };
 }
 
