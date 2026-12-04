@@ -5,7 +5,7 @@
 //! with different final tags. The search runs over pairs of states.
 
 use haus::rules::{Automaton, Class, Tag};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 type Tags = Vec<Tag>;
 
@@ -160,18 +160,9 @@ impl Builder {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum State {
-    One(u32),
-    Two(u32, u32),
-}
-
-fn min(c: &Class) -> u32 {
-    c.ranges().iter().map(|r| r.0).min().unwrap_or(0)
-}
-
-fn max(c: &Class) -> u32 {
-    c.ranges().iter().map(|r| r.1).max().unwrap_or(0)
+/// The smallest code point of a class.
+fn min(c: &Class) -> Option<char> {
+    c.ranges().iter().map(|r| r.0).min().and_then(char::from_u32)
 }
 
 /// The smallest code point in both classes.
@@ -195,99 +186,180 @@ pub fn accepts_only_tags(auto: &Automaton) -> bool {
         && (1..auto.classes.len() as u32).all(|p| within(p, WORD))
 }
 
-/// Searches, breadth first, the pairs of states one text reaches on two
-/// different paths: a text with two readings, if there is one.
+/// Rows of bits over the states, 64 to a word.
+struct Rows {
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl Rows {
+    fn new(count: usize, n: usize) -> Rows {
+        let words = n.div_ceil(64);
+        Rows { words, bits: vec![0; count * words] }
+    }
+
+    fn set(&mut self, row: usize, i: u32) {
+        self.bits[row * self.words + i as usize / 64] |= 1 << (i % 64);
+    }
+
+    fn row(&self, row: usize) -> &[u64] {
+        &self.bits[row * self.words..(row + 1) * self.words]
+    }
+
+    fn row_mut(&mut self, row: usize) -> &mut [u64] {
+        &mut self.bits[row * self.words..(row + 1) * self.words]
+    }
+}
+
+/// For each position, the row of the positions whose classes meet its own:
+/// one row per distinct class (the second vector gives each position's).
+/// Built from the alphabet cut into atoms at the boundaries of the classes:
+/// a class's row is the union of its atoms' rows, and an atom's row the
+/// positions whose classes hold it.
+fn meet_rows(classes: &[Class]) -> (Rows, Vec<usize>) {
+    let mut ids: HashMap<&[(u32, u32)], usize> = HashMap::new();
+    let mut members: Vec<Vec<u32>> = vec![];
+    let mut of = vec![0; classes.len()];
+    for (x, c) in classes.iter().enumerate().skip(1) {
+        let id = *ids.entry(c.ranges()).or_insert_with(|| {
+            members.push(vec![]);
+            members.len() - 1
+        });
+        members[id].push(x as u32);
+        of[x] = id;
+    }
+    let ranges: Vec<&[(u32, u32)]> = members.iter().map(|m| classes[m[0] as usize].ranges()).collect();
+    let mut bounds: Vec<u32> = ranges.iter().flat_map(|rs| rs.iter().flat_map(|&(lo, hi)| [lo, hi + 1])).collect();
+    bounds.sort_unstable();
+    bounds.dedup();
+    let at = |b: u32| bounds.binary_search(&b).unwrap_or_default(); // every end is a boundary
+    // Each class's atoms, as spans of atom indices: a range lo..=hi is the atoms from lo's boundary to hi + 1's.
+    let spans: Vec<Vec<std::ops::Range<usize>>> =
+        ranges.iter().map(|rs| rs.iter().map(|&(lo, hi)| at(lo)..at(hi + 1)).collect()).collect();
+    let atoms_of = |c: usize| spans[c].iter().cloned().flatten();
+    let mut atoms = Rows::new(bounds.len(), classes.len());
+    for (c, m) in members.iter().enumerate() {
+        atoms_of(c).for_each(|t| m.iter().for_each(|&y| atoms.set(t, y)));
+    }
+    let mut meets = Rows::new(members.len(), classes.len());
+    for c in 0..members.len() {
+        for t in atoms_of(c) {
+            meets.row_mut(c).iter_mut().zip(atoms.row(t)).for_each(|(m, a)| *m |= a);
+        }
+    }
+    (meets, of)
+}
+
+/// The shortest way from state `from` to a state where a text may end, each
+/// step by its position's smallest code point.
+fn to_end(auto: &Automaton, from: u32) -> Vec<char> {
+    let mut back: Vec<Option<u32>> = vec![None; auto.classes.len()];
+    let mut queue = VecDeque::from([from]);
+    back[from as usize] = Some(from);
+    while let Some(p) = queue.pop_front() {
+        if auto.finals[p as usize].is_some() {
+            let path = std::iter::successors(Some(p), |&q| back[q as usize]).take_while(|&q| q != from);
+            let mut cs: Vec<char> = path.filter_map(|q| min(&auto.classes[q as usize])).collect();
+            cs.reverse();
+            return cs;
+        }
+        for &(t, _) in &auto.edges[p as usize] {
+            if back[t as usize].is_none() {
+                back[t as usize] = Some(p);
+                queue.push_back(t);
+            }
+        }
+    }
+    vec![] // not reached: every position lies on a text the pattern accepts
+}
+
+/// A text with two different paths through the automaton, if there is one
+/// (§5.5, by the method of §9.6's note). Searches the unordered pairs of
+/// states one text reaches, breadth first from the start with itself, each
+/// pair once: from `(p, q)`, the pairs `(x, y)` for each target `x` of `p`
+/// and each `y` in `targets(q) ∧ meets(x)`, 64 positions to a word. It ends
+/// at the first ambiguity: a pair of different states leading into one
+/// state, or both of them where a text may end; one state with two edges to
+/// one target (with different tags), or two ways to end.
 fn ambiguity(auto: &Automaton, doubles: &[(u32, u32)], double: &[bool]) -> Option<String> {
-    let sorted: Vec<Vec<u32>> = auto
-        .edges
-        .iter()
-        .map(|es| {
-            let mut ts: Vec<u32> = es.iter().map(|e| e.0).collect();
-            ts.sort_by_key(|&t| min(&auto.classes[t as usize]));
-            ts
+    let n = auto.classes.len();
+    let lists: Vec<Vec<u32>> = auto.edges.iter().map(|es| es.iter().map(|e| e.0).collect()).collect();
+    let mut targets = Rows::new(n, n);
+    lists.iter().enumerate().for_each(|(p, ts)| ts.iter().for_each(|&t| targets.set(p, t)));
+    // Per state, the words of its row that aren't 0, first to last.
+    let spans: Vec<std::ops::Range<usize>> = (0..n)
+        .map(|p| {
+            let row = targets.row(p);
+            let lo = row.iter().position(|&w| w != 0).unwrap_or(0);
+            lo..row.iter().rposition(|&w| w != 0).map_or(0, |hi| hi + 1)
         })
         .collect();
-    let mut parent: HashMap<State, (State, char)> = HashMap::new();
-    let mut queue = VecDeque::from([State::One(0)]);
-    let mut seen = HashSet::from([State::One(0)]);
-    let accepting = |s: State| match s {
-        State::One(x) => double[x as usize],
-        State::Two(p, q) => auto.finals[p as usize].is_some() && auto.finals[q as usize].is_some(),
-    };
-    if accepting(State::One(0)) {
-        return Some(String::new());
-    }
-    while let Some(s) = queue.pop_front() {
-        for (next, c) in successors(auto, s, &sorted, doubles) {
-            if !seen.insert(next) {
-                continue;
-            }
-            parent.insert(next, (s, c));
-            if accepting(next) {
-                return Some(witness(&parent, next));
-            }
-            queue.push_back(next);
+    let mut twice: Vec<Option<u32>> = vec![None; n];
+    doubles.iter().for_each(|&(p, t)| twice[p as usize] = Some(t));
+    let (meets, of) = meet_rows(&auto.classes);
+
+    // The pairs found in order, `(x, y)` with x ≤ y, each with the index of the pair it was found from.
+    let mut pairs: Vec<(u32, u32, usize)> = vec![(0, 0, usize::MAX)];
+    let mut seen = vec![false; n * n];
+    seen[0] = true;
+    let text = |pairs: &[(u32, u32, usize)], i: usize, then: Option<u32>| -> String {
+        let path = std::iter::successors(Some(i), |&k| Some(pairs[k].2).filter(|&f| f != usize::MAX));
+        let mut cs: Vec<char> = path
+            .filter(|&k| pairs[k].2 != usize::MAX)
+            .filter_map(|k| meet(&auto.classes[pairs[k].0 as usize], &auto.classes[pairs[k].1 as usize]))
+            .collect();
+        cs.reverse();
+        if let Some(t) = then {
+            cs.extend(min(&auto.classes[t as usize]).into_iter().chain(to_end(auto, t)));
         }
+        cs.into_iter().collect()
+    };
+    // A text with two readings, if the pair (x, y) at index i shows one.
+    let ends = |pairs: &[(u32, u32, usize)], i: usize, x: u32, y: u32| -> Option<String> {
+        let (fx, fy) = (auto.finals[x as usize].is_some(), auto.finals[y as usize].is_some());
+        match (x == y, twice[x as usize]) {
+            (false, _) => (fx && fy).then(|| text(pairs, i, None)),
+            (true, _) if double[x as usize] => Some(text(pairs, i, None)),
+            (true, Some(t)) => Some(text(pairs, i, Some(t))),
+            (true, None) => None,
+        }
+    };
+    if let Some(w) = ends(&pairs, 0, 0, 0) {
+        return Some(w);
+    }
+    let mut i = 0;
+    while i < pairs.len() {
+        let (p, q, _) = pairs[i];
+        // x runs over the shorter list of targets, y over the other state's row.
+        let (s, t) = match lists[p as usize].len() <= lists[q as usize].len() {
+            true => (p as usize, q as usize),
+            false => (q as usize, p as usize),
+        };
+        let row = targets.row(t);
+        for &x in &lists[s] {
+            let m = meets.row(of[x as usize]);
+            for w in spans[t].clone() {
+                let mut bits = row[w] & m[w];
+                while bits != 0 {
+                    let y = (w * 64) as u32 + bits.trailing_zeros();
+                    bits &= bits - 1;
+                    if x == y && p != q {
+                        return Some(text(&pairs, i, Some(x)));
+                    }
+                    let (a, b) = (x.min(y), x.max(y));
+                    let k = a as usize * n + b as usize;
+                    if seen[k] {
+                        continue;
+                    }
+                    seen[k] = true;
+                    pairs.push((a, b, i));
+                    if let Some(found) = ends(&pairs, pairs.len() - 1, a, b) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        i += 1;
     }
     None
-}
-
-fn successors(auto: &Automaton, s: State, sorted: &[Vec<u32>], doubles: &[(u32, u32)]) -> Vec<(State, char)> {
-    let class = |t: u32| &auto.classes[t as usize];
-    match s {
-        State::One(x) => {
-            let es = &sorted[x as usize];
-            let ones = es.iter().filter_map(|&t| char::from_u32(min(class(t))).map(|c| (State::One(t), c)));
-            let dbl = doubles
-                .iter()
-                .filter(|d| d.0 == x)
-                .filter_map(|&(_, t)| char::from_u32(min(class(t))).map(|c| (State::Two(t, t), c)));
-            let tagged: Vec<(bool, u32)> = es.iter().map(|&t| (false, t)).collect();
-            let pairs = overlaps(auto, &tagged, |a, b| a.1 != b.1);
-            ones.chain(dbl).chain(pairs).collect()
-        }
-        State::Two(p, q) => {
-            let mut tagged: Vec<(bool, u32)> = sorted[p as usize].iter().map(|&t| (false, t)).collect();
-            if p == q {
-                let same: Vec<(State, char)> = tagged
-                    .iter()
-                    .filter_map(|&(_, t)| char::from_u32(min(class(t))).map(|c| (State::Two(t, t), c)))
-                    .collect();
-                return same.into_iter().chain(overlaps(auto, &tagged, |a, b| a.1 != b.1)).collect();
-            }
-            tagged.extend(sorted[q as usize].iter().map(|&t| (true, t)));
-            tagged.sort_by_key(|&(_, t)| min(class(t)));
-            overlaps(auto, &tagged, |a, b| a.0 != b.0)
-        }
-    }
-}
-
-/// Pairs of targets (sorted by smallest code point) whose classes share a code point.
-fn overlaps(
-    auto: &Automaton,
-    ts: &[(bool, u32)],
-    keep: impl Fn(&(bool, u32), &(bool, u32)) -> bool,
-) -> Vec<(State, char)> {
-    let class = |t: u32| &auto.classes[t as usize];
-    let mut out = vec![];
-    for (i, a) in ts.iter().enumerate() {
-        for b in &ts[i + 1..] {
-            if min(class(b.1)) > max(class(a.1)) {
-                break;
-            }
-            if let Some(c) = keep(a, b).then(|| meet(class(a.1), class(b.1))).flatten() {
-                out.push((State::Two(a.1.min(b.1), a.1.max(b.1)), c));
-            }
-        }
-    }
-    out
-}
-
-fn witness(parent: &HashMap<State, (State, char)>, mut s: State) -> String {
-    let mut cs = vec![];
-    while let Some(&(prev, c)) = parent.get(&s) {
-        cs.push(c);
-        s = prev;
-    }
-    cs.iter().rev().collect()
 }
