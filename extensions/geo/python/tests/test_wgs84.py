@@ -1,5 +1,5 @@
-"""The compatibility package haus_geo: the rule wgs84, built into `haus`, on its edge cases. The rule's
-vectors run in `python/tests/test_rule_vectors.py`."""
+"""The compatibility package haus_geo: the rules of `LatLng` and `BBox`, in the package's schema built into
+`haus`, on their edge cases."""
 
 from __future__ import annotations
 
@@ -20,8 +20,9 @@ TRIP = haus.compile("import @haus-fmt/geo (LatLng, BBox)\ntype Trip = { to: LatL
 
 def test_the_package_is_the_one_built_in() -> None:
     assert haus_geo.package.schema == (haus_geo.PACKAGE / "schema.haus").read_text("utf-8")
-    assert haus_geo.lat_lng_problem(Tagged("LatLng", (91.0, 0.0))) is not None
-    assert haus_geo.bbox_problem is haus.schema.bbox_rule
+    assert (
+        TRIP.id != haus_geo.LAT_LNG and haus.compile("import @haus-fmt/geo (LatLng)")["LatLng"].id == haus_geo.LAT_LNG
+    )
 
 
 def _at(point: str, area: str = "BBox(LatLng(0, 0), LatLng(1, 1))") -> str:
@@ -79,9 +80,9 @@ def test_edge_cases_rejected(text: str) -> None:
 
 
 def test_messages() -> None:
-    with pytest.raises(HausDecodeError, match=r"latitude 91\.0 out of range"):
+    with pytest.raises(HausDecodeError, match="the latitude is not between -90 and 90"):
         TRIP.parse(_at("LatLng(91, 0)"))
-    with pytest.raises(HausDecodeError, match="south-west corner"):
+    with pytest.raises(HausDecodeError, match="the south edge is north of the north edge"):
         TRIP.parse(_at("LatLng(0, 0)", "BBox(LatLng(1, 0), LatLng(-1, 0))"))
 
 
@@ -94,7 +95,7 @@ def test_it_checks_what_it_encodes() -> None:
 
 
 def test_json_goes_through_the_codecs() -> None:
-    with pytest.raises(HausDecodeError, match=r"latitude 91\.0 out of range"):
+    with pytest.raises(HausDecodeError, match="the latitude is not between -90 and 90"):
         TRIP.from_json(
             '{"to": {"_tag": "LatLng", "values": [91, 0]}, "area": {"_tag": "BBox", "values": '
             '[{"_tag": "LatLng", "values": [0, 0]}, {"_tag": "LatLng", "values": [1, 1]}]}}'

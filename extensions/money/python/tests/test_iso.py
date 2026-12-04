@@ -1,5 +1,5 @@
-"""The compatibility package haus_money: the rule iso is built into `haus`, its codec gives a currency's tag.
-The rule's vectors run in `python/tests/test_rule_vectors.py`."""
+"""The compatibility package haus_money: `Currency`'s rule is in the package's schema, built into `haus`; the
+codec `iso` gives a currency's tag."""
 
 from __future__ import annotations
 
@@ -36,10 +36,9 @@ def test_the_amount_is_kept_exactly(amount: str) -> None:
 
 
 def test_the_rule_applies_inside_imported_types() -> None:
-    with pytest.raises(HausDecodeError, match="Usd is not a currency of the iso rule") as e:
+    with pytest.raises(HausDecodeError, match="a currency is three capital letters") as e:
         ORDER.parse("{ total: Money(1, EUR), refunds: [Money(1, Usd)] }")
-    assert (e.value.code, e.value.path) == ("rule-rejected", ("refunds", 0, 1))
-    assert (e.value.type, e.value.rule) == (haus_money.CURRENCY, "iso")
+    assert (e.value.code, e.value.path, e.value.type) == ("rule-rejected", ("refunds", 0, 1), haus_money.CURRENCY)
 
 
 @pytest.mark.parametrize("currency", ["Eur", "EURO", "EU", "E1R", "EUR(1)", "EUR { x: 1 }", "E_R"])
@@ -48,9 +47,10 @@ def test_it_rejects_other_shapes(currency: str) -> None:
         ORDER.parse(f"{{ total: Money(1, {currency}), refunds: [] }}")
 
 
-def test_it_checks_what_it_encodes() -> None:
-    with pytest.raises(HausEncodeError):
+def test_the_rule_checks_what_the_codec_encodes() -> None:
+    with pytest.raises(HausEncodeError) as e:
         ORDER.encode({"total": Tagged("Money", ("1", "eur")), "refunds": ()})
+    assert e.value.code == "cannot-encode"
     with pytest.raises(HausEncodeError):
         ORDER.encode({"total": Tagged("Money", ("1", 978)), "refunds": ()})
 
@@ -58,8 +58,3 @@ def test_it_checks_what_it_encodes() -> None:
 def test_json_goes_through_the_codec() -> None:
     order = ORDER.parse("{ total: Money(19.90, EUR), refunds: [] }")
     assert ORDER.from_json(ORDER.to_json(order)) == order
-
-
-def test_the_rule_is_haus_own() -> None:
-    assert haus_money.currency_rule is haus.schema.currency_rule
-    assert haus_money.is_currency("EUR") and not haus_money.is_currency("Eur")
