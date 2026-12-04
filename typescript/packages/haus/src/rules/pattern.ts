@@ -402,50 +402,171 @@ const atomOf = (bounds: readonly number[], c: number): number => {
 
 // ── ambiguity ────────────────────────────────────────────────
 
+/** Rows of bits over the states, 32 to a word: row r is `bits[r·words, (r + 1)·words)`. */
+interface Rows { readonly words: number; readonly bits: Int32Array }
+const rowsOf = (count: number, n: number): Rows => {
+  const words = (n + 31) >>> 5
+  return { words, bits: new Int32Array(count * words) }
+}
+const setBit = (r: Rows, row: number, i: number) => {
+  r.bits[row * r.words + (i >>> 5)]! |= 1 << (i & 31)
+}
+
+/** The smallest code point of two sets (sorted, disjoint ranges), or undefined if they don't meet. */
+const meet = (a: readonly Range[], b: readonly Range[]): number | undefined => {
+  for (let i = 0, j = 0; i < a.length && j < b.length; ) {
+    const [lo, hi] = [Math.max(a[i]![0], b[j]![0]), Math.min(a[i]![1], b[j]![1])]
+    if (lo <= hi) return lo
+    if (a[i]![1] < b[j]![1]) i++
+    else j++
+  }
+  return undefined
+}
+
 /**
- * A text with two different paths through the automaton, or undefined if
- * there is none. Searches pairs of states reached by one text: `same` while
- * both paths are one, then `diverged` pairs; a diverged pair where both
- * states can end, or one state with two ways to end, is a witness.
+ * For each position, the row of the positions whose sets meet its own: one row per distinct set, `of[x]` the
+ * row of position x. Built from the alphabet cut into atoms (`bounds`, the boundaries of the sets): the row of
+ * a set is the union of the rows of its atoms, and an atom's row the positions whose sets hold it.
+ */
+function meetRows(classes: readonly (readonly Range[])[], bounds: readonly number[]): { readonly meets: Rows; readonly of: Int32Array } {
+  const n = classes.length
+  const ids = new Map<string, number>()
+  const sets: (readonly Range[])[] = []
+  const members: number[][] = []
+  const of = new Int32Array(n)
+  for (let x = 1; x < n; x++) {
+    const key = classes[x]!.join(";")
+    let id = ids.get(key)
+    if (id === undefined) {
+      id = sets.push(classes[x]!) - 1
+      ids.set(key, id)
+      members.push([])
+    }
+    members[id]!.push(x)
+    of[x] = id
+  }
+  // Each set's atoms, as spans [from, to) of atom indices: a range lo..hi is the atoms from lo's boundary to hi + 1's.
+  const index = new Map(bounds.map((b, i) => [b, i]))
+  const spans = sets.map((rs) => rs.map(([lo, hi]) => [index.get(lo)!, index.get(hi + 1)!] as const))
+  const atoms = rowsOf(Math.max(0, bounds.length - 1), n)
+  spans.forEach((ss, c) => {
+    for (const [from, to] of ss) for (let t = from; t < to; t++) for (const y of members[c]!) setBit(atoms, t, y)
+  })
+  const meets = rowsOf(sets.length, n)
+  const { words } = meets
+  spans.forEach((ss, c) => {
+    for (const [from, to] of ss) for (let t = from; t < to; t++) {
+      for (let w = 0; w < words; w++) meets.bits[c * words + w]! |= atoms.bits[t * words + w]!
+    }
+  })
+  return { meets, of }
+}
+
+/** The shortest way from state `from` to a state where a text may end, as code points (each the smallest of its position). */
+function toEnd(a: Automaton, from: number): number[] {
+  const back = new Int32Array(a.classes.length).fill(-1)
+  const queue = [from]
+  back[from] = from
+  for (let i = 0; i < queue.length; i++) {
+    const p = queue[i]!
+    if (a.final[p]!.length > 0) {
+      const cs: number[] = []
+      for (let q = p; q !== from; q = back[q]!) cs.push(a.classes[q]![0]![0])
+      return cs.reverse()
+    }
+    for (const { to } of a.edges[p]!) {
+      if (back[to] !== -1) continue
+      back[to] = p
+      queue.push(to)
+    }
+  }
+  return [] // not reached: every position lies on a text the pattern accepts
+}
+
+/**
+ * A text with two different paths through the automaton, or undefined if there is none (rules.md §5.5, by the
+ * method of §9.6's note). Searches the unordered pairs of states one text reaches, breadth first from the start
+ * with itself, each pair once: from `(p, q)`, the pairs `(x, y)` for each target x of p and each y in
+ * `targets(q) ∧ meets(x)`, 32 positions to a word. It ends at the first ambiguity: a pair of different states
+ * leading into one state, or both of them where a text may end; one state with two edges to one target
+ * (with different tags), or two ways to end.
  */
 export function ambiguity(a: Automaton): string | undefined {
   const n = a.classes.length
-  const { atoms, off, dst } = a
-  // Pair keys: same(p) = p, diverged(p, q) = n + p·n + q with p ≤ q.
-  const parent = new Int32Array(n + n * n).fill(-2)
-  const via = new Int32Array(n + n * n)
-  const queue: number[] = [0]
-  parent[0] = -1
-  const push = (key: number, from: number, atom: number) => {
-    if (parent[key] !== -2) return
-    parent[key] = from
-    via[key] = atom
-    queue.push(key)
-  }
-  const witness = (key: number) => {
-    const cs: number[] = []
-    for (let k = key; parent[k]! >= 0; k = parent[k]!) cs.push(a.bounds[via[k]!]!)
-    return String.fromCodePoint(...cs.reverse())
-  }
-  const diverged = (p: number, q: number) => (p <= q ? n + p * n + q : n + q * n + p)
-  for (let i = 0; i < queue.length; i++) {
-    const key = queue[i]!
-    if (key < n) {
-      if (a.final[key]!.length > 1) return witness(key)
-      for (let t = 0; t < atoms; t++) {
-        const [from, to] = [off[key * atoms + t]!, off[key * atoms + t + 1]!]
-        for (let x = from; x < to; x++) {
-          push(dst[x]!, key, t)
-          for (let y = x + 1; y < to; y++) push(diverged(dst[x]!, dst[y]!), key, t)
-        }
+  const targets = rowsOf(n, n)
+  const { words, bits: rows } = targets
+  const lists: Int32Array[] = []
+  /** Per state, a target two of its edges lead to (with different tags), -1 for none. */
+  const twice = new Int32Array(n).fill(-1)
+  /** Per state, the first and last word of its row that aren't 0. */
+  const [lo, hi] = [new Int32Array(n).fill(words), new Int32Array(n).fill(-1)]
+  for (let p = 0; p < n; p++) {
+    const list: number[] = []
+    for (const { to } of a.edges[p]!) {
+      const w = to >>> 5
+      if ((rows[p * words + w]! & (1 << (to & 31))) !== 0) twice[p] = to
+      else {
+        setBit(targets, p, to)
+        list.push(to)
       }
-    } else {
-      const p = Math.floor((key - n) / n)
-      const q = (key - n) % n
-      if (a.final[p]!.length > 0 && a.final[q]!.length > 0) return witness(key)
-      for (let t = 0; t < atoms; t++) {
-        const [pf, pt, qf, qt] = [off[p * atoms + t]!, off[p * atoms + t + 1]!, off[q * atoms + t]!, off[q * atoms + t + 1]!]
-        for (let x = pf; x < pt; x++) for (let y = qf; y < qt; y++) push(diverged(dst[x]!, dst[y]!), key, t)
+      lo[p] = Math.min(lo[p]!, w)
+      hi[p] = Math.max(hi[p]!, w)
+    }
+    lists.push(Int32Array.from(list))
+  }
+  const { meets, of } = meetRows(a.classes, a.bounds)
+  /** Per state, the ways a text may end there: 0, 1 or 2. */
+  const ends = Uint8Array.from(a.final, (f) => f.length)
+  // The pairs found in order, (xs[i], ys[i]) with x ≤ y, each with the index of the pair it was found from.
+  const seen = new Uint8Array(n * n)
+  const size = (n * (n + 1)) / 2
+  const [xs, ys, from] = [new Int32Array(size), new Int32Array(size), new Int32Array(size)]
+  from[0] = -1
+  seen[0] = 1
+  let count = 1
+  /** The text that reaches the pair at index i, then, if given, the state `then` and on to an end. */
+  const text = (i: number, then?: number) => {
+    const cs: number[] = []
+    for (let k = i; from[k]! >= 0; k = from[k]!) cs.push(meet(a.classes[xs[k]!]!, a.classes[ys[k]!]!)!)
+    cs.reverse()
+    if (then !== undefined) cs.push(a.classes[then]![0]![0], ...toEnd(a, then))
+    return String.fromCodePoint(...cs)
+  }
+  /** A text with two readings, if one state, the pair at index i, shows one. */
+  const alone = (i: number, x: number): string | undefined => (ends[x]! > 1 ? text(i) : twice[x]! >= 0 ? text(i, twice[x]!) : undefined)
+  const atStart = alone(0, 0)
+  if (atStart !== undefined) return atStart
+  for (let i = 0; i < count; i++) {
+    const p = xs[i]!
+    const q = ys[i]!
+    // x runs over the shorter list of targets, y over the other state's row (no arrays made per pair: the loop is hot).
+    const shorter = lists[p]!.length <= lists[q]!.length
+    const xList = lists[shorter ? p : q]!
+    const t = shorter ? q : p
+    const tRow = t * words
+    const tLo = lo[t]!
+    const tHi = hi[t]!
+    for (let j = 0; j < xList.length; j++) {
+      const x = xList[j]!
+      const mRow = of[x]! * words
+      for (let w = tLo; w <= tHi; w++) {
+        let bits = rows[tRow + w]! & meets.bits[mRow + w]!
+        while (bits !== 0) {
+          const low = bits & -bits
+          bits ^= low
+          const y = (w << 5) | (31 - Math.clz32(low))
+          if (x === y && p !== q) return text(i, x)
+          const u = Math.min(x, y)
+          const v = Math.max(x, y)
+          if (seen[u * n + v] === 1) continue
+          seen[u * n + v] = 1
+          xs[count] = u
+          ys[count] = v
+          from[count] = i
+          const found = u !== v ? (ends[u]! > 0 && ends[v]! > 0 ? text(count) : undefined) : alone(count, u)
+          if (found !== undefined) return found
+          count++
+        }
       }
     }
   }

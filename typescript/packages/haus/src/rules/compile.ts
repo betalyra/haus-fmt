@@ -364,6 +364,16 @@ const markAbsent = (scope: Scope, always: ReadonlySet<string>) => {
   for (const [name, v] of scope) if (v.k === "cap" && !always.has(name)) scope.set(name, { k: "cap", c: { ...v.c, absent: true } })
 }
 
+/**
+ * The witness of ambiguity of each pattern checked, by identity: a named pattern without captures or conditions is
+ * one pattern where it is defined and where it is used, checked once.
+ */
+const witnesses = new WeakMap<Pat, string | undefined>()
+const witnessOf = (p: Pat, auto: Automaton): string | undefined => {
+  if (!witnesses.has(p)) witnesses.set(p, ambiguity(auto))
+  return witnesses.get(p)
+}
+
 /** The automaton of a pattern, or undefined when a size limit failed (reported as that). Ambiguity is reported after sizes. */
 function compilePattern(p: Pat, slots: number, defs: Defs, nodeCount: number): Automaton | undefined {
   const limit = slots > 0 ? LIMITS.positionsWithCaptures : LIMITS.positions
@@ -373,7 +383,7 @@ function compilePattern(p: Pat, slots: number, defs: Defs, nodeCount: number): A
   // its 128 levels, and the automaton is built recursively).
   if (defs.deferred.has(SIZE) || slots > LIMITS.captures) return undefined
   const auto = automaton(p, slots)
-  const witness = ambiguity(auto)
+  const witness = witnessOf(p, auto)
   if (witness !== undefined) defer(defs, PATTERNS, "rule-invalid", `the pattern is ambiguous: ${JSON.stringify(witness)} has two readings`)
   return auto
 }
