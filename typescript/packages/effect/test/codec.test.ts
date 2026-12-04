@@ -22,8 +22,6 @@ const orderText = `import std/time (Date)
    type Order = { total: Money, to: LatLng, day: Date }`
 const order = compileText(orderText, { id: "app/order" }).schemas
 const Order = order.Order as unknown as Haus.Named<Schema.Codec<Order>, "app/order#Order", OrderF, OrderIds>
-// The same, with @haus-fmt/money taken shape-only (packages.md §7): its rule iso is not checked.
-const OrderShapeOnly = compileText(orderText, { id: "app/order", packages: [Haus.Package.shapeOnly(money)] }).schemas.Order as unknown as typeof Order
 
 // The packages' own schemas, compiled as their entry files (their ids are the packages').
 const moneyModule = compileText(money.schema, { id: "@haus-fmt/money@1" }).schemas
@@ -53,9 +51,9 @@ const cents = Haus.codec(MoneySchema, (base) =>
     encode: ({ minor, currency }) => Effect.succeed({ _tag: "Money" as const, values: [minorText(minor), currency] as const }),
   }))))
 
-/** Only the shape of ISO 4217 codes (the @haus-fmt/money/iso rule). */
-const iso = Haus.codec(CurrencySchema, (base) =>
-  base.pipe(Schema.check(Schema.makeFilter((c: string | Haus.Unknown) => (typeof c === "string" && /^[A-Z]{3}$/.test(c)) || "a currency is three letters A–Z"))))
+/** Euros only: narrower than Currency's rule (three capital letters). */
+const euros = Haus.codec(CurrencySchema, (base) =>
+  base.pipe(Schema.check(Schema.makeFilter((c: string | Haus.Unknown) => c === "EUR" || "only euros"))))
 
 /** GeoJSON order: [lng, lat]. */
 const geojson = Haus.codec(LatLngSchema, (base) =>
@@ -98,18 +96,16 @@ describe("codecs", () => {
   })
 
   it("codecs add rules; the schema's rules and the packages' stay", () => {
-    // The rule iso of @haus-fmt/money is on by default (packages.md §6), whatever the codecs.
+    // The rule of @haus-fmt/money's Currency is always checked (packages.md §6), whatever the codecs.
     expect(Effect.runSync(Effect.flip(Haus.decode(Order)(text.replace("EUR", "Eur"))))).toMatchObject({
-      _tag: "HausRuleRejected", code: "rule-rejected", place: "$.total[1]", path: ["total", "values", 1], type: "@haus-fmt/money@1#Currency", rule: "iso",
+      _tag: "HausRuleRejected", code: "rule-rejected", place: "$.total[1]", path: ["total", "values", 1], type: "@haus-fmt/money@1#Currency",
     })
     expect(Exit.isFailure(Effect.runSyncExit(Haus.decode(Order, cents)(text.replace("EUR", "Eur"))))).toBe(true)
-    // A codec's own rejection: codec-rejected, with the codec's type id, at its type's place.
-    expect(Effect.runSync(Effect.flip(Haus.decode(OrderShapeOnly, iso)(text.replace("EUR", "Eur"))))).toMatchObject({
+    // A codec's own rejection of a value the rule accepts: codec-rejected, with the codec's type id, at its type's place.
+    expect(Effect.runSync(Effect.flip(Haus.decode(Order, euros)(text.replace("EUR", "USD"))))).toMatchObject({
       _tag: "HausCodecRejected", code: "codec-rejected", place: "$.total[1]", type: "@haus-fmt/money@1#Currency",
     })
-    // Shape-only, the codec's own check is what rejects it.
-    expect(Exit.isSuccess(Effect.runSyncExit(Haus.decode(OrderShapeOnly)(text.replace("EUR", "Eur"))))).toBe(true)
-    expect(Exit.isFailure(Effect.runSyncExit(Haus.decode(OrderShapeOnly, iso)(text.replace("EUR", "Eur"))))).toBe(true)
+    expect(Exit.isSuccess(Effect.runSyncExit(Haus.decode(Order)(text.replace("EUR", "USD"))))).toBe(true)
     expect(Exit.isFailure(Effect.runSyncExit(Haus.decode(Order, cents)(text.replace("19.90", "19.999"))))).toBe(true)
     expect(Exit.isFailure(Effect.runSyncExit(Haus.decode(Order, cents)(text.replace("Money(19.90, EUR)", "Money(19.90)"))))).toBe(true)
     expect(Exit.isFailure(Effect.runSyncExit(Haus.decode(Order, jsDate)(text.replace("2026-11-09", "2026-02-30"))))).toBe(true)
@@ -179,8 +175,8 @@ describe("codecs", () => {
 
   it("a codec rejecting while encoding is cannot-encode at its type's place, with or without CODEC_REJECTED (spec §13.4)", () => {
     const plain = Effect.runSync(Haus.decode(Order)(text))
-    const bad = { ...plain, total: { _tag: "Money" as const, values: ["1", "eur"] as const } }
-    const error = Effect.runSync(Effect.flip(Haus.encode(Order, iso)(bad)))
+    const bad = { ...plain, total: { _tag: "Money" as const, values: ["1", "USD"] as const } }
+    const error = Effect.runSync(Effect.flip(Haus.encode(Order, euros)(bad)))
     // At the currency (encoding names the place in the host value: the payload's `values`).
     expect(error).toMatchObject({ code: "cannot-encode", path: ["total", "values", 1] })
   })
@@ -222,7 +218,7 @@ describe("a codec as a typed pair: its error, typed, in the error channel (D15)"
       Effect.runSync(Haus.decode(Order, shopCurrency)(input).pipe(
         Effect.as("ok"),
         Effect.catchTags({
-          HausRuleRejected: (r) => Effect.succeed(`rule ${r.rule} of ${r.type}`),
+          HausRuleRejected: (r) => Effect.succeed(`rule of ${r.type}`),
           HausCodecRejected: (c) => Effect.succeed(`codec: ${c.cause.currency}`),
           HausSchemaError: (s) => Effect.succeed(`schema ${s.code}`),
           HausParseError: (p) => Effect.succeed(`parse ${p.code}`),
@@ -230,7 +226,7 @@ describe("a codec as a typed pair: its error, typed, in the error channel (D15)"
         }),
       ))
     expect(told(text.replace("EUR", "CHF"))).toBe("codec: CHF")
-    expect(told(text.replace("EUR", "Chf"))).toBe("rule iso of @haus-fmt/money@1#Currency")
+    expect(told(text.replace("EUR", "Chf"))).toBe("rule of @haus-fmt/money@1#Currency")
     expect(told(text.replace("EUR", "1"))).toBe("schema type-mismatch")
   })
 
@@ -250,7 +246,7 @@ describe("a codec as a typed pair: its error, typed, in the error channel (D15)"
   })
 
   it("today's form, built from the base schema, keeps an untyped cause", () => {
-    const e = Effect.runSync(Effect.flip(Haus.decode(OrderShapeOnly, iso)(text.replace("EUR", "Eur"))))
+    const e = Effect.runSync(Effect.flip(Haus.decode(Order, euros)(text.replace("EUR", "USD"))))
     expectTypeOf<Extract<typeof e, { readonly _tag: "HausCodecRejected" }>>().toEqualTypeOf<Haus.HausCodecRejected<unknown>>()
     expect(e).toMatchObject({ _tag: "HausCodecRejected", type: "@haus-fmt/money@1#Currency" })
   })

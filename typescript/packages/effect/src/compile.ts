@@ -1,10 +1,10 @@
 /**
- * Schemas from schema files, with packages and their rules (spec §13–§15,
- * packages.md), as Effect schemas:
+ * Schemas from schema files, with packages and the rules of both (spec
+ * §13–§15, packages.md, rules.md), as Effect schemas:
  *
  *   const program = Effect.gen(function* () {
  *     const sources = yield* Haus.readSources("order.schema.haus")           // needs FileSystem
- *     const { schemas } = yield* Haus.compile(Haus.Sources.withPackage(sources, Haus.Package.shapeOnly(acme)))
+ *     const { schemas } = yield* Haus.compile(Haus.Sources.withPackage(sources, acme))
  *     return yield* Haus.decode(schemas.Order!)(text)
  *   }).pipe(Effect.provide(NodeFileSystem.layer))                           // @effect/platform-node
  *
@@ -12,14 +12,15 @@
  * `FileSystem`. Compiling reads nothing: `Haus.compile` takes
  * `Sources` (read, or made from plain data with `Haus.Sources.make`) and needs
  * no service. Everything haus decides comes from `@haus-fmt/haus`: the
- * schema files, the official packages built in, the packages given, their
- * `rules` fields and `missing-rule`. This module turns the compiled schema
- * into Effect schemas. Each package rule runs on `@haus-fmt/haus`'s decoding
- * of its type's value, without codecs, before Effect builds its types.
+ * schema files, the standard modules and the official packages built in, the
+ * packages given, and the rules in all of them. This module turns the
+ * compiled schema into Effect schemas. Each rule runs on `@haus-fmt/haus`'s
+ * decoding of its type's value, without codecs, before Effect builds its
+ * types.
  */
 import {
-  Package as CorePackage, Result, Schema as CoreSchema, Sources as CoreSources, type Folder, type Package as PackageValue, type Rule, type Schema as CompiledCore,
-  type Sources as SourcesValue, type CodecWarning, type SchemaWarning, type TypeHandle, type TypeLambda as CoreTypeLambda, type TypeOf,
+  Package as CorePackage, Result, Schema as CoreSchema, Sources as CoreSources, type Folder, type Package as PackageValue, type Schema as CompiledCore,
+  type Sources as SourcesValue, type CodecWarning, type SchemaWarning,
   folderWalk, packageWalk, sourcesWalk,
 } from "@haus-fmt/haus/internal"
 import { Effect, type FileSystem } from "effect"
@@ -60,65 +61,29 @@ export type { Folder, PackageValue as PackageType, SourcesValue as SourcesType }
 
 // ── Package ──────────────────────────────────────────────────
 
-/**
- * The implementation of a package's rule (packages.md §6): `@haus-fmt/haus`'s
- * `Rule`, unchanged, `(value) => Result<void, string>`. It is handed the
- * value as `@haus-fmt/haus` decodes the type without codecs (a variant
- * `{ _tag, values }`, a `Maybe` `{ _tag: "Some", value }`, a `Map` a
- * `ReadonlyMap`, a `Secret` its `Secret`), not Effect's types, so one
- * implementation serves both libraries. Effect's `Result` has the same shape:
- * `Result.succeed(undefined)` and `Result.fail(why)` of `effect` do.
- */
-export type { Rule }
-
-const withRuleOn = (pkg: PackageValue, type: TypeHandle<CoreTypeLambda> | string, rule: Rule<never>): Effect.Effect<PackageValue, HausConfigError> => {
-  const name = typeof type === "string" ? type : type.id
-  return Effect.mapError(fromCore(CorePackage.withRule(pkg, name, rule as Rule)), (e) => (e._tag === "HausConfigError" ? e : new HausConfigError({ message: e.message })))
-}
-
-/** What `Haus.Package.make` takes: a package as plain data, with the implementations of its rules. */
+/** What `Haus.Package.make` takes: a package as plain data, its rules in its schema. */
 export interface PackageData {
   /** The manifest's text (`package.haus`). */
   readonly manifest: string
-  /** The schema's text (`schema.haus`). */
+  /** The schema's text (`schema.haus`), its rules included. */
   readonly schema: string
-  /** Implementations of the package's rules, by type name. */
-  readonly rules?: Readonly<Record<string, Rule<never>>>
   /** The packages its schema imports, for a library's bundle (packages.md §3). */
   readonly dependencies?: readonly PackageValue[]
 }
 
 /**
  * Package values (packages.md §3), as `@haus-fmt/haus` has them:
- *
- * - `Haus.Package.make({ manifest, schema, rules?, dependencies? })`: a
- *   package from plain data, checked as a directory's would be except for
- *   files. A bad manifest is a HausCompileError, a rule for a type the
- *   manifest gives none a HausConfigError.
- * - `Haus.Package.shapeOnly(pkg)`: the program takes the package shape-only
- *   (packages.md §7): its rules are not checked, and `missing-rule` is not
- *   reported for them. Official packages too: `Package.shapeOnly(Haus.money)`.
- * - `Haus.Package.withRule(pkg, type, rule)` (or `withRule(type, rule)(pkg)`):
- *   the program implements a rule the package's manifest names.
+ * `Haus.Package.make({ manifest, schema, dependencies? })`, a package from
+ * plain data, checked as a directory's would be except for files. A bad
+ * manifest is a HausCompileError.
  */
 export const Package = Object.freeze({
-  make: (data: PackageData): Effect.Effect<PackageValue, HausCompileError | HausConfigError> =>
-    fromCore(CorePackage.make({
+  make: (data: PackageData): Effect.Effect<PackageValue, HausCompileError> =>
+    compiling(CorePackage.make({
       manifest: data.manifest,
       schema: data.schema,
       ...(data.dependencies === undefined ? {} : { dependencies: data.dependencies }),
-      ...(data.rules === undefined ? {} : { rules: data.rules }),
     })),
-  shapeOnly: CorePackage.shapeOnly,
-  withRule: ((...args: readonly unknown[]) =>
-    CorePackage.is(args[0])
-      ? withRuleOn(args[0], args[1] as TypeHandle<CoreTypeLambda> | string, args[2] as Rule<never>)
-      : (pkg: PackageValue) => withRuleOn(pkg, args[0] as TypeHandle<CoreTypeLambda> | string, args[1] as Rule<never>)) as {
-        <F extends CoreTypeLambda>(type: TypeHandle<F>, rule: Rule<TypeOf<F, {}>>): (pkg: PackageValue) => Effect.Effect<PackageValue, HausConfigError>
-        (type: string, rule: Rule<unknown>): (pkg: PackageValue) => Effect.Effect<PackageValue, HausConfigError>
-        <F extends CoreTypeLambda>(pkg: PackageValue, type: TypeHandle<F>, rule: Rule<TypeOf<F, {}>>): Effect.Effect<PackageValue, HausConfigError>
-        (pkg: PackageValue, type: string, rule: Rule<unknown>): Effect.Effect<PackageValue, HausConfigError>
-      },
   is: CorePackage.is,
 })
 
@@ -149,7 +114,7 @@ export const readSources = Effect.fn("Haus.readSources")(function* (path: string
   return yield* compiling(yield* runWalk(sourcesWalk(path, yield* workingDirectory, options)))
 })
 
-/** Read the schema package in the directory `dir`: a package value, without rules of its own (add them with `Haus.Package.withRule`). */
+/** Read the schema package in the directory `dir`: a package value, its rules in its schema. */
 export const readPackage = Effect.fn("Haus.readPackage")(function* (dir: string): Effect.fn.Return<PackageValue, HausCompileError, FileSystem.FileSystem> {
   return yield* compiling(yield* runWalk(packageWalk(dir, yield* workingDirectory)))
 })
@@ -173,24 +138,23 @@ export interface CompiledSchema extends CompiledSchemaFile {
 
 /**
  * The rules of a compiled schema, by type id, as `@haus-fmt/haus` runs them
- * (the rules of its schema files, in the rule language, and the package rules
- * the program implements): on its decoding of the haus value, without codecs
+ * (the rules of its schema files, its packages' and standard modules'
+ * included): on its decoding of the haus value, without codecs
  * (spec/rules.md §2.3), so a rule sees the same value in both libraries.
  * Built when first run.
  */
 const ruleChecks = (schema: CompiledCore): ReadonlyMap<string, RuleCheck> =>
-  new Map([...schema.rules].flatMap(([id, rule]) => {
-    const inst = schema.instances.get(id)
-    if (inst === undefined) return []
+  new Map([...schema.instances].flatMap(([id, inst]) => {
+    if (inst.definition.rule === undefined) return []
     let check: RuleCheck["check"] | undefined
     const run: RuleCheck["check"] = (value, limits) => (check ??= schema.engine().ruleOf(inst) ?? (() => undefined))(value, limits)
-    return [[id, { type: id, rule: rule.name, check: run }] as const]
+    return [[id, { type: id, check: run }] as const]
   }))
 
 /**
  * The Effect schemas of a schema `@haus-fmt/haus` compiled
- * (`Schema.compile`): each type of its entry file, every package rule a check
- * of its type, before any codec (packages.md §6).
+ * (`Schema.compile`): each type of its entry file, every rule a check of its
+ * type, before any codec (rules.md §2.3, packages.md §6).
  */
 export const fromSchema = (schema: CompiledCore): CompiledSchema => ({
   ...fromSchemaFile(schema.file, { rules: ruleChecks(schema) }),
@@ -201,11 +165,10 @@ export const fromSchema = (schema: CompiledCore): CompiledSchema => ({
 
 /**
  * Compile sources (spec §14, packages.md §7): the entry file and the files
- * it imports, the official packages (built in) and the packages given; then
- * the Effect schemas of its types. Fails with a HausCompileError: a schema
- * file's error at its place, `duplicate-package`, `package-manifest`,
- * `missing-rule` (a rule of a reached type the program doesn't implement:
- * `Haus.Package.withRule`, or take the package `Haus.Package.shapeOnly`).
+ * it imports, the standard modules and official packages (built in) and the
+ * packages given, the rules of every file; then the Effect schemas of its
+ * types. Fails with a HausCompileError: a schema file's error at its place
+ * (a rule that doesn't load), `duplicate-package`, `package-manifest`.
  * Reads nothing: it needs no service.
  */
 export const compile = (sources: SourcesValue): Effect.Effect<CompiledSchema, HausCompileError> =>
