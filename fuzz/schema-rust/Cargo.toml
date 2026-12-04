@@ -40,10 +40,9 @@ path = "src/import_runner.rs"
 # `hash` for build_runner, which compares haus::hash with the other bindings' hashes.
 haus = { package = "haus-fmt", path = "../../rust/haus", features = ["hash"] }
 haus-schema = { package = "haus-fmt-schema", path = "../../rust/haus-schema" }
-# The official packages, with their rules' codecs (rule_runner).
+# The official packages, their rules in their schemas, and their codecs (rule_runner).
 haus-fmt-money = { path = "../../extensions/money" }
 haus-fmt-geo = { path = "../../extensions/geo" }
-haus-fmt-uuid = { path = "../../extensions/uuid" }
 
 [build-dependencies]
 haus-fmt-build = { path = "../../rust/haus-build" }

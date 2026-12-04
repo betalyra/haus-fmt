@@ -225,8 +225,8 @@ code; reasons are not compared.
 | TypeScript | in this process: `@haus-fmt/money`'s `iso`, `@haus-fmt/geo`'s `wgs84` and `@haus-fmt/uuid`'s `rfc9562` with `compileSchemaFile(schema.haus, { codecs })`, `h.decode`, `h.encode` |
 | TypeScript (`typescript-h`) | in this process: the packages' `h.*` schemas `Money`, `Currency`, `LatLng`, `BBox`, `Uuid` |
 | Effect | in this process: the packages built in, rules on by default (`Haus.Sources.make`, `Haus.compile`), `Haus.decodeValue`, `Haus.encodeValue` |
-| Rust | [`schema-rust/src/rule_runner.rs`](schema-rust/src/rule_runner.rs): `haus_money::{Iso, IsoCurrency}`, `haus_geo::{Wgs84, Wgs84BBox}`, `haus_uuid::Rfc9562` as generated code runs a codec (`haus::de::codec`) |
-| Roc | [`roc/rule_runner.roc`](roc/rule_runner.roc): `Iso`, `IsoCurrency`, `Wgs84`, `Wgs84BBox`, `Rfc9562` of `extensions/*/roc` with `Decode.rule` |
+| Rust | [`schema-rust/src/rule_runner.rs`](schema-rust/src/rule_runner.rs): the crates' generated types, whose rules (from their `schema.haus`) the generated code checks, then `haus_money::{Iso, IsoCurrency}`, `haus_geo::{Wgs84, Wgs84BBox}` as generated code runs a codec (`haus::de::codec`); `haus::uuid::Uuid` (std/uuid) without a codec |
+| Roc | [`roc/rule_runner.roc`](roc/rule_runner.roc): the generated modules `HausFmtMoney`, `HausFmtGeo` and `haus.StdUuid`, whose rules `haus.Rules` checks |
 | Python | [`python/fuzz/rule_runner.py`](../python/fuzz/rule_runner.py): the packages built into `haus` with their rules (`haus.compile`), `SchemaType.decode` and `encode` |
 | Go | [`go-runner --rule`](go/rule.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562`, compiled in with `schema.WithCodec`, with `Type.Decode` and `Encode` (the built-in rules first) |
 | JVM | [`jvm-runner --rule`](jvm/src/main/java/org/hausfmt/fuzz/RuleMode.java): the packages built in with their rules, and `MoneyCodecs.MONEY`, `CURRENCY`, `GeoCodecs.LATLNG`, `BBOX` and `UuidCodecs.UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
