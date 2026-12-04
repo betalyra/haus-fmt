@@ -263,13 +263,12 @@ pub const does_not_match = "does not match";
 pub const out_of_range = "a capture is out of its range";
 pub const does_not_hold = "a condition does not hold";
 
-/// What a check needs while it runs (the automaton's states, a condition's
-/// values, all freed when it ends) comes from this many bytes on the stack
-/// first, and only past them from the allocator it is given. `checkTag`
-/// and `checkCase` are never inlined, so the buffer stays out of the frames
-/// of the recursive decoder that calls them (spec §7).
-const scratch_bytes = 4096;
-
+/// What a check needs while it runs (the tags' spans and values, a
+/// program's registers, the states read where a reading is followed back)
+/// is on the stack up to fixed sizes, and only past them from the allocator
+/// it is given, freed in the reverse order before the check ends. `checkTag`
+/// and `checkCase` are never inlined, so these buffers stay out of the
+/// frames of the recursive decoder that calls them (spec §7).
 fn orElse(a: ?[]const u8, b: []const u8) []const u8 {
     return a orelse b;
 }
@@ -285,31 +284,28 @@ pub fn checkTag(rule: *const TypeRule, gpa: Allocator, tag: []const u8, has_payl
 }
 
 noinline fn tagVerdict(tc: *const TagRule, file: *const FileRules, gpa: Allocator, tag: []const u8) Allocator.Error!Verdict {
-    var buf: [scratch_bytes]u8 align(16) = undefined;
-    var scratch: std.heap.BufferFirstAllocator = .init(&buf, gpa);
-    return matchPattern(&tc.automaton, file, scratch.allocator(), tag, tc.otherwise, &.{}, &.{});
+    var message: []const u8 = undefined;
+    if (try matchPattern(&tc.automaton, file, gpa, tag, tc.otherwise, &.{}, &.{}, &message)) return .ok;
+    return .{ .rejected = .{ .text = message } };
 }
 
 /// Step 2 of §9.1: the conditions of a case clause, in source order, with
 /// the binder's names bound to `binders` (by slot).
 pub noinline fn checkCase(case: *const CaseRule, file: *const FileRules, gpa: Allocator, binders: []const RVal) Allocator.Error!Verdict {
-    var buf: [scratch_bytes]u8 align(16) = undefined;
-    var scratch: std.heap.BufferFirstAllocator = .init(&buf, gpa);
-    return caseVerdict(case, file, scratch.allocator(), binders);
-}
-
-fn caseVerdict(case: *const CaseRule, file: *const FileRules, gpa: Allocator, binders: []const RVal) Allocator.Error!Verdict {
-    const captures = try gpa.alloc(?RVal, case.captures.len);
-    defer gpa.free(captures);
-    @memset(captures, null);
+    // Each `is` writes its captures before a condition after it reads them
+    // (§5.4).
+    const count = case.captures.len;
+    var capture_buf: [max_tags]?RVal = undefined;
+    const captures = if (count <= max_tags) capture_buf[0..count] else try gpa.alloc(?RVal, count);
+    defer if (count > max_tags) gpa.free(captures);
     for (case.conds) |*c| switch (c.*) {
         .is => |*is| {
             const s = binders[is.binder].text;
             if (is.bound) |n| {
                 if (longerThan(s, n)) return .{ .rejected = .{ .longer = n } };
             }
-            const verdict = try matchPattern(&is.automaton, file, gpa, s, is.otherwise, captures, is.capture_slots);
-            if (verdict != .ok) return verdict;
+            var message: []const u8 = undefined;
+            if (!try matchPattern(&is.automaton, file, gpa, s, is.otherwise, captures, is.capture_slots, &message)) return .{ .rejected = .{ .text = message } };
         },
         .expr => |*prog| {
             if (try failing(prog, gpa, binders, captures)) |cond| return .{ .rejected = .{ .text = orElse(cond.otherwise, does_not_hold) } };
@@ -335,16 +331,21 @@ fn longerThan(s: []const u8, n: u64) bool {
 /// markers of one pattern (rules.md §7.1). More take memory from `gpa`.
 const max_tags = 32;
 
-/// The match of a pattern and the checks after it, in post-order (§9.2).
-/// When it holds, the values of the captures written in the pattern go to
-/// `captures` at their `slots`.
-fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: []const u8, otherwise: ?[]const u8, captures: []?RVal, slots: []const u32) Allocator.Error!Verdict {
+/// The match of a pattern and the checks after it, in post-order (§9.2):
+/// whether they hold, else the failure's message in `message`. When they
+/// hold, the values of the captures written in the pattern go to `captures`
+/// at their `slots`. (A message, not a `Verdict`: copying unions costs more
+/// than building one where it is returned.)
+fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: []const u8, otherwise: ?[]const u8, captures: []?RVal, slots: []const u32, message: *[]const u8) Allocator.Error!bool {
     const nt = a.tags.len;
     var span_buf: [max_tags]Automaton.Span = @splat(.none);
     const spans = if (nt <= max_tags) span_buf[0..nt] else try gpa.alloc(Automaton.Span, nt);
     defer if (nt > max_tags) gpa.free(spans);
     if (nt > max_tags) @memset(spans, .none);
-    if (!try a.match(gpa, s, spans)) return .{ .rejected = .{ .text = orElse(otherwise, does_not_match) } };
+    if (!try a.match(gpa, s, spans)) {
+        message.* = orElse(otherwise, does_not_match);
+        return false;
+    }
     // Each tag's value, read once: an integer capture's number, a text
     // capture's text, null for a tag that took no part (and markers).
     var val_buf: [max_tags]?RVal = undefined;
@@ -358,7 +359,10 @@ fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: 
                 const text = s[span.start..span.end];
                 if (c.range) |r| {
                     const x = digitsValue(text);
-                    if (x < r[0] or x > r[1]) return .{ .rejected = .{ .text = orElse(otherwise, out_of_range) } };
+                    if (x < r[0] or x > r[1]) {
+                        message.* = orElse(otherwise, out_of_range);
+                        return false;
+                    }
                     val.* = .{ .int = x };
                 } else val.* = .{ .text = text };
             },
@@ -368,7 +372,8 @@ fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: 
                 defer if (m.captures.len > max_tags) gpa.free(own);
                 for (m.captures, own) |tag_id, *o| o.* = vals[tag_id];
                 if (try failing(&file.patterns[m.pattern].conds, gpa, &.{}, own)) |cond| {
-                    return .{ .rejected = .{ .text = cond.otherwise orelse orElse(otherwise, does_not_hold) } };
+                    message.* = cond.otherwise orelse orElse(otherwise, does_not_hold);
+                    return false;
                 }
             },
         }
@@ -379,7 +384,7 @@ fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: 
         const k = t.capture.top orelse continue;
         captures[slots[k]] = val;
     };
-    return .ok;
+    return true;
 }
 
 /// The number decimal digits spell (an integer capture: at most 18 digits,
