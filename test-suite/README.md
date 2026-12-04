@@ -357,33 +357,24 @@ has no permissions); it skips it and names it, and the bindings run it.
 SHOULD make (spec §13.3, "Package versions"). An implementation that doesn't
 make it skips these cases and says so; one that makes it must pass them.
 
-**Rules.** `packages/rules.haus` tests the package layer's compile
-([`../spec/packages.md`](../spec/packages.md) §3, §4, §6, §7): the built-in
-official packages, the manifest's `rules` field and `missing-rule`. Its
-cases have the format above (all `"core"`, `mode: Explicit`), with package
-manifests written as `File` entries, so that a case can hold a broken
-`rules` field, and a package's rule documents as files under its `rules/`.
-Two optional fields are the program's:
-
-- `shapeOnly`: the names of the packages the program takes shape-only
-  (`Package.shapeOnly`).
-- `withRule`: the type ids (`@acme/codes@1#Code`) whose package rule the
-  program implements (`Package.withRule`). The runner supplies a rule that
-  accepts every value: the cases only check that the rule is there.
-
-An `Err` of `missing-rule` here also has `missing`, the error's field of
-that name (spec/packages.md §7): a list of `Missing { type, rule }`, sorted
-by type id, which the runner compares with the error's, in order.
+**Rules.** `packages/rules.haus` tests the package layer's compile with
+rules ([`../spec/packages.md`](../spec/packages.md) §3, §4, §6): the built-in
+official packages, rules written in a package's `schema.haus`, and the
+manifest's `rules` field of packages.md 0.2, which is `package-manifest`.
+Its cases have the format above (all `"core"`, `mode: Explicit`), with some
+package manifests written as `File` entries, so that a case can hold a
+`rules` field. A case compiles a schema and decodes no value: that rules are
+checked on every value, and that a codec runs after the schema's check, is
+tested by the rules suite below and by each binding's own tests.
 
 A runner needs one hook: read the packages the case gives (by directory and
-in folders) as its binding reads them, then compile `root` with them, its
-binding's built-in official packages, and the case's `shapeOnly` and
-`withRule`, and compare the result with `expect` as above. An `Ok` lists the
-built-in packages the schema reaches too, with the version the binding ships
-(`@haus-fmt/money@1.0.1`): those cases change with an official package's
-release. Every binding runs the file, as it runs the core cases of
-`cases.haus`; a binding whose compile has no built-in official packages yet
-skips the cases named `official-…` and says so.
+in folders) as its binding reads them, then compile `root` with them and its
+binding's built-in official packages, and compare the result with `expect`
+as above. An `Ok` lists the built-in packages the schema reaches too, with
+the version the binding ships (`@haus-fmt/money@1.0.2`): those cases change
+with an official package's release. Every binding runs the file, as it runs
+the core cases of `cases.haus`; a binding whose compile has no built-in
+official packages yet skips the cases named `official-…` and says so.
 
 The Lean reference (`haus-ref --packages ../../test-suite/packages/rules.haus`)
 runs both files with the same compile (`Haus.Packages.compile`).

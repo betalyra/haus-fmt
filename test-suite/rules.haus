@@ -320,7 +320,7 @@
 { rule: "packages.name.max-length", cases: ["packages/cases#manifest-name-214", "packages/cases#manifest-name-215"] },
 { rule: "packages.name.reserved-scope", cases: [], untestable: True, note: "convention; npm enforces the scope" },
 { rule: "packages.version.semver", cases: ["packages/cases#manifest-short-version", "packages/cases#manifest-version-with-v", "packages/cases#manifest-version-unicode-digit", "packages/cases#manifest-version-trailing-newline", "packages/cases#major-zero-with-prerelease-and-build"] },
-{ rule: "packages.manifest.other-fields-ignored", cases: ["packages/cases#manifest-unknown-field"] },
+{ rule: "packages.manifest.other-fields-ignored", cases: ["packages/cases#manifest-unknown-field", "packages/rules#rules-field-rejected", "packages/rules#rules-field-in-a-folder"] },
 { rule: "packages.schema.imports-packages-only", cases: ["packages/cases#package-imports-a-file"] },
 { rule: "packages.layout.other-files-unread", cases: ["packages/cases#package-imports-a-file", "packages/cases#app-imports-into-a-package", "packages/cases#explicit-folder"] },
 { rule: "packages.relative.extension-added", cases: ["packages/cases#app-files-same-name", "packages/cases#app-file-reached-twice"] },
@@ -394,7 +394,7 @@
 { rule: "packages.versions.newer-data-older-reader", cases: ["schema/records", "schema/variants", "json/schema-based"], note: "open records ignore new fields, open variants keep new tags as unknown values" },
 { rule: "packages.versions.unlisted-reserved", cases: [], untestable: True, note: "SHOULD NOT: advice to writers" },
 { rule: "packages.imports.major-only", cases: ["schema/invalid/import-leading-zero", "schema/invalid/import-minor", "schema/invalid/import-full-version", "schema/invalid/import-empty-version", "schema/invalid/import-not-a-version"] },
-{ rule: "packages.rules.checked-by-binding", cases: ["rules/cases/money", "rules/cases/geo", "rules/cases/std-uuid"], note: "each binding's batch runner checks the official schemas' rules with its engine; `=` lines decode whole values with the binding's decoder. Check-only, schema-based JSON and encoding (cannot-encode): binding tests" },
+{ rule: "packages.rules.checked-by-binding", cases: ["rules/cases/money", "rules/cases/geo", "rules/cases/std-uuid", "packages/rules#rules-in-schema", "packages/rules#rules-in-schema-invalid"], note: "each binding's batch runner checks the official schemas' rules with its engine; `=` lines decode whole values with the binding's decoder. Check-only, schema-based JSON and encoding (cannot-encode): binding tests" },
 
 // ── §13.4 Codecs ──
 { rule: "codecs.api.optional", cases: [], untestable: True, note: "MAY: codec API" },

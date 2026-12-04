@@ -1,72 +1,22 @@
-// Package rules (spec/packages.md §3, §4, §6, §7): the built-in official
-// packages, the manifest's `rules` field, and `missing-rule` with the
-// program's opt-outs. Cases have the format of cases.haus, and two more
-// fields, the program's: `shapeOnly`, the packages it takes shape-only
-// (`Package.shapeOnly`), and `withRule`, the type ids whose package rule it
-// implements (`Package.withRule`; the runner supplies a rule that accepts
-// every value). See test-suite/README.md, "Package suite", "Rules".
+// Rules and packages (spec/packages.md §3, §4, §6): the built-in official
+// packages, rules written in a package's schema.haus (spec/rules.md), and
+// the manifest's `rules` field of packages.md 0.2, which is now
+// `package-manifest`. Cases have the format of cases.haus. See
+// test-suite/README.md, "Package suite", "Rules".
 //
-// Packages used below:
-//   @acme/codes   type Code = < >, with rules: { "Code": "iso" } and rules/iso.md
-//   @acme/orders  imports @acme/codes@1 (Code), no rules
+// A case compiles a schema; it decodes no value. That a rule is checked on
+// every value, and that a codec runs after the schema's check, rules
+// included, is tested by the rules suite (test-suite/rules/) and by the
+// bindings' own tests.
 
-// ── a rule the program doesn't implement ────────────────────────────────────
+// ── rules in a package's schema.haus (packages.md §6) ───────────────────────
 
 Case {
-  name: "rules-missing-implementation",
-  about: "a third-party package gives Code the rule iso, and the program has no implementation of it",
+  name: "rules-in-schema",
+  about: "a package's schema.haus gives its type a rule in the rule language: it loads with the package, and nothing else is needed",
   files: [
     File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code", "iso"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
-},
-
-Case {
-  name: "rules-shape-only",
-  about: "the same, with the package taken shape-only: Code is checked for its shape only",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  shapeOnly: ["@acme/codes"],
-  expect: Ok { packages: ["@acme/codes@1.0.0"] },
-},
-
-Case {
-  name: "rules-with-rule",
-  about: "the same, with the program supplying the package's rule for Code",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  withRule: ["@acme/codes@1#Code"],
-  expect: Ok { packages: ["@acme/codes@1.0.0"] },
-},
-
-Case {
-  name: "rules-type-not-used",
-  about: "the schema reaches another type of the package only: a rule on a type nothing decodes lets nothing through, and is not required",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Label)\ntype Root = { label: Label }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >\ntype Label = String"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
+    Package("vendor/codes", "@acme/codes", "1.0.0", "type Code = < >\n  by \"three capital letters\"\n  where tag is upper*3\n  ok  ABC\n  bad Abc"),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
@@ -75,254 +25,125 @@ Case {
 },
 
 Case {
-  name: "rules-used-and-unused",
-  about: "two types with rules, neither implemented: only the one the schema reaches (Code) is missing-rule, not Tag",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Tag\": \"short\", \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >\ntype Tag = String"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
-    File("vendor/codes/rules/short.md", "A Tag has at most 8 characters."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], hides: ["@acme/codes@1#Tag"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
-},
-
-Case {
-  name: "rules-reached-inside-a-package-type",
-  about: "the schema names Order of @acme/codes, which holds a Code: the rule of Code is reached through it",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Order)\ntype Root = { order: Order }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >\ntype Order = { lines: Array Line }\ntype Line = { code: Code }"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
-},
-
-Case {
-  name: "rules-reached-through-another-package",
-  about: "the application imports @acme/orders only, which imports @acme/codes: its rules count",
+  name: "rules-in-schema-reached-through-another-package",
+  about: "a package imports a package whose type has a rule: both load",
   files: [
     File("app/app.schema.haus", "import @acme/orders@1 (Order)\ntype Root = { order: Order }"),
     Package("vendor/orders", "@acme/orders", "1.0.0", "import @acme/codes@1 (Code)\ntype Order = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
+    Package("vendor/codes", "@acme/codes", "1.0.0", "type Code = < >\n  by \"three capital letters\"\n  where tag is upper*3\n  ok  ABC\n  bad Abc"),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/orders", "vendor/codes"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
+  expect: Ok { packages: ["@acme/codes@1.0.0", "@acme/orders@1.0.0"] },
 },
 
 Case {
-  name: "rules-in-a-folder",
-  about: "a package found in a folder is compiled as one given by its directory",
+  name: "rules-in-schema-invalid",
+  about: "a rule in a package's schema.haus that doesn't load (rules.md §6: a product of two values that aren't literals) fails the compile, at the import",
   files: [
     File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("schemas/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("schemas/codes/schema.haus", "type Code = < >"),
-    File("schemas/codes/rules/iso.md", "A Code is three capital letters."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { folders: ["schemas"] },
-  expect: Err { code: "missing-rule", mentions: ["@acme/codes@1#Code"], missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }] },
-},
-
-Case {
-  name: "rules-missing-two",
-  about: "two reached types with rules, neither implemented: one error lists both, sorted by type id",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Tag, Code)\ntype Root = { tag: Tag, code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Tag\": \"short\", \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >\ntype Tag = String"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
-    File("vendor/codes/rules/short.md", "A Tag has at most 8 characters."),
+    Package("vendor/codes", "@acme/codes", "1.0.0", "type Code = closed < Code String >\n  by \"test\"\n  where Code(s): len(s) * len(s) > 0 otherwise \"m\"\n  ok  Code(\"a\")\n  bad Code(\"\")"),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err {
-    code: "missing-rule",
-    mentions: ["@acme/codes@1#Code", "iso", "@acme/codes@1#Tag", "short"],
-    missing: [Missing { type: "@acme/codes@1#Code", rule: "iso" }, Missing { type: "@acme/codes@1#Tag", rule: "short" }],
-  },
+  expect: Err { code: "rule-invalid", mentions: ["@acme/codes"] },
 },
 
 Case {
-  name: "rules-missing-one-of-two",
-  about: "the same, with Code's rule supplied: only Tag is missing",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Tag, Code)\ntype Root = { tag: Tag, code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Tag\": \"short\", \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >\ntype Tag = String"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
-    File("vendor/codes/rules/short.md", "A Tag has at most 8 characters."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  withRule: ["@acme/codes@1#Code"],
-  expect: Err {
-    code: "missing-rule",
-    mentions: ["@acme/codes@1#Tag", "short"],
-    hides: ["@acme/codes@1#Code"],
-    missing: [Missing { type: "@acme/codes@1#Tag", rule: "short" }],
-  },
-},
-
-// ── the rules field (packages.md §4) ────────────────────────────────────────
-
-Case {
-  name: "rules-type-not-defined",
-  about: "the field names a type the package's schema doesn't define",
+  name: "rules-in-schema-example-not-run",
+  about: "a rule whose bad example its rule accepts: a binding's compile checks examples against the type's shape and doesn't run them (rules.md §10)",
   files: [
     File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Kode\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
+    Package("vendor/codes", "@acme/codes", "1.0.0", "type Code = < >\n  by \"three capital letters\"\n  where tag is upper*3\n  ok  ABC\n  bad ABD"),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "Kode"] },
+  expect: Ok { packages: ["@acme/codes@1.0.0"] },
 },
 
-Case {
-  name: "rules-type-with-parameters",
-  about: "a rule for a generic type",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Pair\": \"ordered\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >\ntype Pair a = { first: a, second: a }"),
-    File("vendor/codes/rules/ordered.md", "first comes before second."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "Pair"] },
-},
+// ── the rules field of packages.md 0.2 (packages.md §4) ─────────────────────
 
 Case {
-  name: "rules-stream-type",
-  about: "a rule for a Stream definition, which is no value of its own",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Log\": \"ordered\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >\ntype Entry = { at: Int }\ntype Log = Stream Entry"),
-    File("vendor/codes/rules/ordered.md", "Entries come in order."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "Log"] },
-},
-
-Case {
-  name: "rules-bad-rule-name",
-  about: "a rule name that isn't [a-z][a-z0-9-]*",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"Iso_4217\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/codes/rules/Iso_4217.md", "A Code is three capital letters."),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "Iso_4217"] },
-},
-
-Case {
-  name: "rules-missing-document",
-  about: "a rule without its prose, rules/iso.md",
+  name: "rules-field-rejected",
+  about: "a manifest with the field rules of packages.md 0.2: package-manifest, since rules are written in schema.haus and the package would otherwise load with its rules unchecked",
   files: [
     File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
     File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
     File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/codes/rules/README.md", "not the rule"),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "rules/iso.md"] },
-},
-
-Case {
-  name: "rules-document-is-a-link",
-  about: "rules/iso.md is a symbolic link, which is not a regular file",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/iso.md", "A Code is three capital letters."),
-    Link("vendor/codes/rules/iso.md", "../../iso.md"),
-  ],
-  root: "app/app.schema.haus",
-  ecosystem: "core",
-  mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "rules/iso.md"] },
-},
-
-Case {
-  name: "rules-value-not-a-string",
-  about: "a rule given as a list, which the field doesn't allow (no alternative rules for now)",
-  files: [
-    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
-    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": [\"iso\"] } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
     File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "Code"] },
+  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "rules"] },
 },
 
 Case {
-  name: "rules-not-a-record",
-  about: "a rules field that isn't a record",
+  name: "rules-field-empty",
+  about: "an empty rules field is still the field: package-manifest",
+  files: [
+    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
+    File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: {} }"),
+    File("vendor/codes/schema.haus", "type Code = < >"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/codes"] },
+  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "rules"] },
+},
+
+Case {
+  name: "rules-field-not-a-record",
+  about: "a rules field of any value: package-manifest",
   files: [
     File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
     File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: \"iso\" }"),
     File("vendor/codes/schema.haus", "type Code = < >"),
-    File("vendor/codes/rules/iso.md", "A Code is three capital letters."),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes"] },
+  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "rules"] },
 },
 
 Case {
-  name: "rules-broken-shape-only",
-  about: "taking a package shape-only doesn't excuse a broken rules field",
+  name: "rules-field-with-rules-in-schema",
+  about: "the field beside rules in schema.haus: still package-manifest",
   files: [
     File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
     File("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
-    File("vendor/codes/schema.haus", "type Code = < >"),
+    File("vendor/codes/schema.haus", "type Code = < >\n  by \"three capital letters\"\n  where tag is upper*3\n  ok  ABC\n  bad Abc"),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  shapeOnly: ["@acme/codes"],
-  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "rules/iso.md"] },
+  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "rules"] },
 },
 
 Case {
-  name: "rules-broken-not-reached",
-  about: "a package in a folder with a broken rules field that the schema doesn't reach: the field is checked on reached packages only",
+  name: "rules-field-in-a-folder",
+  about: "a package found in a folder with the rules field, which the schema reaches: package-manifest",
+  files: [
+    File("app/app.schema.haus", "import @acme/codes@1 (Code)\ntype Root = { code: Code }"),
+    File("schemas/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
+    File("schemas/codes/schema.haus", "type Code = < >"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { folders: ["schemas"] },
+  expect: Err { code: "package-manifest", mentions: ["@acme/codes", "rules"] },
+},
+
+Case {
+  name: "rules-field-not-reached",
+  about: "a package in a folder with the rules field that the schema doesn't reach: the error is reported at the import that reaches the package, so there is none",
   files: [
     File("app/app.schema.haus", "import @acme/orders@1 (Order)\ntype Root = { order: Order }"),
     Package("schemas/orders", "@acme/orders", "1.0.0", "type Order = { id: Int }"),
-    File("schemas/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Kode\": \"iso\" } }"),
+    File("schemas/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }"),
     File("schemas/codes/schema.haus", "type Code = < >"),
   ],
   root: "app/app.schema.haus",
@@ -335,14 +156,14 @@ Case {
 
 Case {
   name: "official-built-in",
-  about: "an official package is built in: no package given, and its rule is the library's own",
+  about: "an official package is built in, its rules with it: no package given",
   files: [
     File("app/app.schema.haus", "import @haus-fmt/money@1 (Money)\ntype Root = { total: Money }"),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit {},
-  expect: Ok { packages: ["@haus-fmt/money@1.0.1"] },
+  expect: Ok { packages: ["@haus-fmt/money@1.0.2"] },
 },
 
 Case {
@@ -355,15 +176,15 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/orders"] },
-  expect: Ok { packages: ["@acme/orders@1.0.0", "@haus-fmt/money@1.0.1"] },
+  expect: Ok { packages: ["@acme/orders@1.0.0", "@haus-fmt/money@1.0.2"] },
 },
 
 Case {
   name: "official-copy-differs",
-  about: "a copy of @haus-fmt/money given by its directory differs from the built-in one: an official package can't be replaced",
+  about: "a copy of @haus-fmt/money given by its directory, without its rules, differs from the built-in one: an official package can't be replaced, nor its rules left out",
   files: [
     File("app/app.schema.haus", "import @haus-fmt/money@1 (Money)\ntype Root = { total: Money }"),
-    Package("vendor/money", "@haus-fmt/money", "1.0.0", "type Money = closed < Money Decimal Currency >\ntype Currency = < >"),
+    Package("vendor/money", "@haus-fmt/money", "1.0.2", "type Money = closed < Money Decimal Currency >\ntype Currency = < >"),
   ],
   root: "app/app.schema.haus",
   ecosystem: "core",
