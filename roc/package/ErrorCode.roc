@@ -325,7 +325,7 @@ ErrorCode := [].{
 	duplicate_package : Str
 	duplicate_package = "duplicate-package"
 
-	## `undeclared-package` (imports): No longer reported. A build is never searched for packages: every package a schema imports is one given to the build (packages.md), so no import can reach a package its project didn't declare, and an import of a package that wasn't given is `import-not-found`. The code is kept, unused, until the catalogue's 1.0, so that it isn't reused for another mistake. Reported at (informative): Never reported.
+	## `undeclared-package` (imports): A schema package imports a package its wrapper doesn't declare: the `schema.haus` imports a package that the `package.json`, `Cargo.toml` or `pyproject.toml` it is published with doesn't list as a dependency, so a project installing it wouldn't get that package. Reported by package checks such as `haus package check`. A build never reports it: every package a schema imports is one given to the build (packages.md), and an import of a package that wasn't given is `import-not-found`. Reported at (informative): No place in text: the message names the package and the wrapper.
 	undeclared_package : Str
 	undeclared_package = "undeclared-package"
 
@@ -587,7 +587,7 @@ ErrorCode := [].{
 		"import-version" => "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range."
 		"import-cycle" => "Move the shared types to a file both import."
 		"duplicate-package" => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`."
-		"undeclared-package" => "Give the package to the build."
+		"undeclared-package" => "Declare the package as a dependency in the wrapper."
 		"package-manifest" => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version."
 		"package-version" => "Release both with the same version: change them together."
 		"package-path" => "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."

@@ -79,7 +79,7 @@ export const ERROR_CODES = {
   "import-version": { category: "imports", hint: "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range." },
   "import-cycle": { category: "imports", hint: "Move the shared types to a file both import." },
   "duplicate-package": { category: "imports", hint: "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`." },
-  "undeclared-package": { category: "imports", hint: "Give the package to the build." },
+  "undeclared-package": { category: "imports", hint: "Declare the package as a dependency in the wrapper." },
   "package-manifest": { category: "imports", hint: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version." },
   "package-version": { category: "imports", hint: "Release both with the same version: change them together." },
   "package-path": { category: "imports", hint: "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too." },

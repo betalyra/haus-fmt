@@ -947,13 +947,13 @@ For example: @acme/ids 1.4.0 given as the bundle of @acme/orders and 1.2.0 in th
 
 ## undeclared-package
 
-*Imports.* No longer reported. A build is never searched for packages: every package a schema imports is one given to the build (packages.md), so no import can reach a package its project didn't declare, and an import of a package that wasn't given is `import-not-found`. The code is kept, unused, until the catalogue's 1.0, so that it isn't reused for another mistake.
+*Imports.* A schema package imports a package its wrapper doesn't declare: the `schema.haus` imports a package that the `package.json`, `Cargo.toml` or `pyproject.toml` it is published with doesn't list as a dependency, so a project installing it wouldn't get that package. Reported by package checks such as `haus package check`. A build never reports it: every package a schema imports is one given to the build (packages.md), and an import of a package that wasn't given is `import-not-found`.
 
-**Reported at:** Never reported. *(Informative, §8.)*
+**Reported at:** No place in text: the message names the package and the wrapper. *(Informative, §8.)*
 
-For example: (none: no input has this error).
+For example: schema.haus imports @haus-fmt/money, the package.json next to it doesn't depend on it.
 
-**Fix:** Give the package to the build.
+**Fix:** Declare the package as a dependency in the wrapper.
 
 ## package-manifest
 

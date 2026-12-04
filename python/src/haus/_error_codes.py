@@ -302,7 +302,7 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
             "imports",
             "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`.",
         ),
-        "undeclared-package": ErrorInfo("imports", "Give the package to the build."),
+        "undeclared-package": ErrorInfo("imports", "Declare the package as a dependency in the wrapper."),
         "package-manifest": ErrorInfo(
             "imports", 'Write `{ name: "@org/name", version: "1.2.0" }`, in lowercase, with a full version.'
         ),
