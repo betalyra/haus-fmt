@@ -1,34 +1,17 @@
 name = "haus"
 version = "0.1.0"
-defaultTargets = ["Haus", "haus-ref", "haus-rules", "haus-rulelang"]
+defaultTargets = ["Haus", "haus-ref", "haus-rulelang"]
 
 [[lean_lib]]
 name = "Haus"
-
-# The models of the official packages' rules live with the packages
-# (extensions/<name>/lean/), outside the core library; haus-rules runs them.
-[[lean_lib]]
-name = "HausMoney"
-srcDir = "../../extensions/money/lean"
-
-[[lean_lib]]
-name = "HausGeo"
-srcDir = "../../extensions/geo/lean"
-
-[[lean_lib]]
-name = "HausUuid"
-srcDir = "../../extensions/uuid/lean"
 
 [[lean_exe]]
 name = "haus-ref"
 root = "Main"
 
-[[lean_exe]]
-name = "haus-rules"
-root = "Rules"
-
-# The rule language's reference model (design draft 3) and its batch runner
-# for the differential rule fuzz; it needs only the data parser.
+# The rule language's reference model and its batch runner (rules.md,
+# Appendix A), for the rules suite and the differential rule fuzz; it needs
+# only the data parser.
 [[lean_exe]]
 name = "haus-rulelang"
 root = "RuleLang"

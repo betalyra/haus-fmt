@@ -5,12 +5,10 @@ import Haus.Packages.Fs
 
 Every library has the official packages built in, as values: their
 `package.haus` and `schema.haus`, byte for byte the files of
-`extensions/<name>/`, and an implementation of each rule their manifests
-name. So does the reference: `official` holds their text, read from
-`extensions/` when the model is built. The models of their rules are not
-part of this library: they live with the packages
-(`extensions/<name>/lean/`) and are run by `haus-rules`. What the package
-model needs of them is only that the rules exist, which their manifests say.
+`extensions/<name>/`. So does the reference: `official` holds their text,
+read from `extensions/` when the model is built. Their rules are written in
+their `schema.haus`, in the rule language, and a compile loads them with the
+rule engine as it loads any package's (`Haus.Packages.compile`).
 
 Lake doesn't see the files `include_str` reads: after changing an official
 package's files, rebuild this module (`lake build Haus.Packages.Official`
@@ -36,10 +34,7 @@ def official : List BuiltIn := [
     schema := include_str "../../../../extensions/money/schema.haus" },
   { name := "@haus-fmt/geo", dir := "geo",
     manifest := include_str "../../../../extensions/geo/package.haus",
-    schema := include_str "../../../../extensions/geo/schema.haus" },
-  { name := "@haus-fmt/uuid", dir := "uuid",
-    manifest := include_str "../../../../extensions/uuid/package.haus",
-    schema := include_str "../../../../extensions/uuid/schema.haus" }]
+    schema := include_str "../../../../extensions/geo/schema.haus" }]
 
 /--
 Where a run puts the built-in packages in its tree, as packages given by

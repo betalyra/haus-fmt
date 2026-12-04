@@ -112,5 +112,5 @@ import Haus.Packages.Done
 import Haus.Packages.Walk
 import Haus.Packages.Folders
 import Haus.Packages.Official
-import Haus.Packages.Rules
+import Haus.Packages.Compile
 import Haus.RuleLang.Proofs

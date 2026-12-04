@@ -1,0 +1,216 @@
+import Haus.Packages.Resolve
+import Haus.Packages.Official
+import Haus.Time.Check
+
+/-!
+# Compiling with packages (packages.md §3, §4, §6)
+
+`compile tree config root` is what a binding's compile does with the packages
+it is given, on top of the resolver (`resolveIn`, which is not changed, so its
+proofs hold as they are):
+
+1. **The built-in official packages** (§3) are part of every compile:
+   `withOfficial` writes them into the tree and gives them by their
+   directory. A package given to the compile (by its directory, or in a
+   folder) whose name is an official package's must be byte for byte the
+   built-in one, its `package.haus` and `schema.haus`, else
+   `duplicate-package` (`officialCopies`), whether a schema imports it or not.
+2. **Resolution**, as before: the packages the schema reaches, or the first
+   error.
+3. **Every package the schema reaches** (`checkPackage`), in the order they
+   were made:
+   * its manifest has no field `rules` (§4: that was packages.md 0.2's way
+     of naming rules), else `package-manifest`;
+   * the rules in its `schema.haus` load (§6, `rules.md` §10): the rule
+     engine loads the file, else the compile fails with the engine's code
+     (`rule-invalid`, `rule-too-large`, `schema-syntax`), naming the package.
+     The engine sees the file's own types and those of the packages and
+     standard modules it imports, through their imports (`importedTypes`).
+     Loading checks a rule's examples against the type's shape and doesn't
+     run them (`rules.md` §10).
+
+   A package the schema doesn't reach isn't looked at: an error in it is
+   reported at the import that reaches it, and there is none.
+
+The checks of 3 run after resolution has succeeded: with one mistake in a
+case, the order doesn't matter, and the resolver and its proofs stay as they
+are. A binding reports them during its compile. The application's own schema
+files are read by the resolver only for their imports: whether their rules
+load is the schema-file checker's matter, outside this model.
+-/
+
+namespace Haus.Packages
+
+/-- The standard modules' schemas (core §13.2), with their rules. -/
+def stdSchemas : List (String × String) :=
+  [("time", Time.schemaText), ("uuid", include_str "../../../std/uuid.schema.haus")]
+
+/-- How a reached package is shown in messages: its name, and its directory unless it is built in. -/
+def Class.owner (c : Class) : String :=
+  if isBuiltInDir c.dir then s!"{c.name} (built in)" else s!"{c.name} ({showPath c.dir})"
+
+/-- Whether a manifest's text has the field `rules` (packages.md 0.2). The resolver has read it as a manifest. -/
+def hasRulesField (manifest : List UInt8) : Bool :=
+  match utf8 manifest with
+  | some t => match Parser.parse {} t with
+    | .ok [.record fs] => fs.any (·.1 == "rules")
+    | _ => false
+  | none => false
+
+/-! ## The types a schema file imports -/
+
+/-- A module whose text a compile has: a package by its name (one per name), or a standard module. -/
+def Module.key : Module → Option String
+  | .std m => some s!"std/{m}"
+  | .pkg n _ => some n
+  | .file _ => none
+
+/-- The text of the module with the key `k`: a reached package's `schema.haus`, or a standard module's schema. -/
+def moduleText (classes : List Class) (k : String) : Option Text :=
+  if k.startsWith "std/" then (stdSchemas.lookup (k.drop 4).toString).map (·.toList)
+  else (classes.find? (·.name == k)).bind (utf8 ·.schema)
+
+/-- The keys of the modules a schema file imports, in order. -/
+def importKeys (t : Text) : List String :=
+  match scan t with
+  | .ok s => s.imports.filterMap (·.module.key)
+  | .error _ => []
+
+/-- The type definitions of a schema file, as the rule engine reads them. -/
+def typesOf (t : Text) : RuleLang.Types :=
+  match RuleLang.parseFile t with
+  | .ok ds => ds.filterMap fun
+    | .type n ps body _ => some (n, ps, body)
+    | _ => none
+  | .error _ => []
+
+/--
+The types of the modules the schema file `t` imports, and of those they
+import, and so on, in the order they are first reached. Each round reads at
+least one module not read before, or ends, and there are no more modules
+than the reached packages and the standard modules.
+-/
+def importedTypes (classes : List Class) (t : Text) : RuleLang.Types := Id.run do
+  let mut seen : List String := []
+  let mut todo := importKeys t
+  let mut types : RuleLang.Types := []
+  for _ in [0:classes.length + stdSchemas.length + 1] do
+    let fresh := todo.eraseDups.filter (· ∉ seen)
+    if fresh.isEmpty then break
+    seen := seen ++ fresh
+    todo := []
+    for k in fresh do
+      if let some u := moduleText classes k then
+        types := types ++ typesOf u
+        todo := todo ++ importKeys u
+  return types
+
+/--
+The rule engine's `load` (`Haus.RuleLang.load`), with the types `extra`
+known after the file's own: a type of the file shadows one of `extra`. With
+no `extra` it is `load`.
+-/
+def loadWith (extra : RuleLang.Types) (input : Text) : RuleLang.Load RuleLang.Rules := do
+  let ds ← RuleLang.parseFile input
+  RuleLang.checkTexts ds
+  let own : RuleLang.Types := ds.filterMap fun
+    | .type n ps body _ => some (n, ps, body)
+    | _ => none
+  let fuel := 4 * input.length + 64
+  let (env, ts) ← RuleLang.loadDefs (own ++ extra) fuel [] [] [] [] ds
+  let called := ds.flatMap RuleLang.defCalls
+  for d in ds do
+    if let .fn n _ _ := d then
+      RuleLang.check (called.contains n) .invalid s!"the function {n} is never called"
+  return ⟨env.fns, ts, fuel⟩
+
+/-- The code of a load error (spec §17). -/
+def loadCode : RuleLang.ErrCode → Code
+  | .syntax => .schemaSyntax
+  | .invalid => .ruleInvalid
+  | .tooLarge => .ruleTooLarge
+
+/-- Step 3 for one reached package: the error, if any. -/
+def checkPackage (classes : List Class) (c : Class) : Option Err :=
+  if hasRulesField c.manifest then
+    some ⟨.packageManifest, s!"the package.haus of {c.owner} has the field rules, which packages 0.3 doesn't have: \
+      a package's rules are written in its schema.haus"⟩
+  else match utf8 c.schema with
+    | none => none  -- the resolver has read it as UTF-8
+    | some t => match loadWith (importedTypes classes t) t with
+      | .ok _ => none
+      | .error e => some ⟨loadCode e.code, s!"the rules in the schema.haus of {c.owner} don't load: {e.reason}"⟩
+
+/-! ## The official packages -/
+
+/--
+Step 1: a package given to the compile whose name is an official package's
+must be byte for byte the built-in one. Reads the given packages as the
+resolver does (`givenPackages`); an error there is left to the resolver.
+-/
+def officialCopies (tree : Tree) (config : Config) : Option Err :=
+  match (((givenPackages.run { tree, config }).run).run {}).1 with
+  | .error _ => none
+  | .ok (given, _) => given.findSome? fun g =>
+    match official.find? (·.name == g.name) with
+    | none => none
+    | some b =>
+      let same (file text : String) := tree.at? (g.dir ++ [file]) == some (.file text.toUTF8.toList)
+      if same "package.haus" b.manifest && same "schema.haus" b.schema then none
+      else some ⟨.duplicatePackage, s!"{g.shown} is a copy of {b.name} that differs from the one built in; an official package can't be replaced"⟩
+
+/-- The configuration of a compile: the built-in packages first, given by their directory. -/
+def Config.withOfficial (config : Config) : Config :=
+  { config with mode := { config.mode with packages := official.map (·.path) ++ config.mode.packages } }
+
+-- The official packages and the standard modules load with their rules.
+#guard official.all fun b => (loadWith [] b.schema.toList).toOption.isSome
+#guard stdSchemas.all fun (_, s) => (loadWith [] s.toList).toOption.isSome
+-- With no extra types, `loadWith` is `load`.
+#guard (official.map (·.schema) ++ stdSchemas.map (·.2)).all fun s =>
+  (loadWith [] s.toList).toOption.map (·.types.map (·.name)) == (RuleLang.load s.toList).toOption.map (·.types.map (·.name))
+
+/-! ## A compile -/
+
+/--
+A compile with packages (steps 1–3): on success the packages reached, as
+`name@version`, sorted, the built-in ones among them when reached.
+-/
+def compile (tree : Tree) (config : Config) (root : Path) (w : Walk := .file) : Outcome :=
+  match officialCopies tree config with
+  | some e => { result := .error e, reads := [], classes := .empty }
+  | none =>
+    let o := resolveIn (withOfficial tree) config.withOfficial root w
+    match o.result with
+    | .error _ => o
+    | .ok _ =>
+      match o.classes.list.findSome? (checkPackage o.classes.list) with
+      | some e => { o with result := .error e }
+      | none => o
+
+section Examples
+
+private def pkgClass (name schema : String) : Class :=
+  { name, version := "1.0.0", manifest := "{ name: \"x\", version: \"1.0.0\" }".toUTF8.toList,
+    schema := schema.toUTF8.toList, imports := [], types := [], dir := ["vendor", name] }
+
+private def codes : Class := pkgClass "@acme/codes" "type Code = closed < Code String >"
+private def orders : Class := pkgClass "@acme/orders"
+  "import @acme/codes@1 (Code)\ntype Order = closed < Order Code >\n  by \"t\"\n  where Order(Code(s)): s is upper*3\n  ok Order(Code(\"ABC\"))\n  bad Order(Code(\"Abc\"))"
+
+private def ordersText : Text := (utf8 orders.schema).getD []
+
+-- A rule may take apart a type its file imports: the engine knows the imported package's types.
+#guard (importedTypes [codes, orders] ordersText).map (·.1) == ["Code"]
+#guard (checkPackage [codes, orders] orders).isNone
+-- Without them it would reach a type the file doesn't define.
+#guard (loadWith [] ordersText).toOption.isNone
+-- Through a standard module too.
+#guard (importedTypes [] "import std/uuid (Uuid)\ntype A = Uuid".toList).map (·.1) == ["Uuid"]
+-- A manifest with the field rules, of any value.
+#guard (checkPackage [] { codes with manifest := "{ name: \"x\", version: \"1.0.0\", rules: {} }".toUTF8.toList }).map (·.code) ==
+  some .packageManifest
+
+end Examples
+
+end Haus.Packages
