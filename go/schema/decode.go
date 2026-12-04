@@ -1040,7 +1040,7 @@ func (w *walker) time(v haus.Value, name string, t *typ) (haus.Value, bool, erro
 	if x.Len() != 1 || !ok {
 		return nil, false, w.fail(haus.CodeTypeMismatch, "write %s(\"…\") with one string", name)
 	}
-	if err := CheckTime(name, s.String()); err != nil {
+	if err := timeProblem(timeRules()[name], name, x, s.String()); err != nil {
 		w.path = append(w.path, step{index: 0})
 		return nil, false, w.fail(haus.CodeInvalidTime, "%v", err)
 	}

@@ -74,7 +74,13 @@ func CheckTime(typeName, text string) error {
 	if err != nil {
 		return fmt.Errorf("the text of a %s is not UTF-8", typeName)
 	}
-	if msg, bad := rule.check(variantOwned(typeName, []haus.Value{s})); bad {
+	return timeProblem(rule, typeName, variantOwned(typeName, []haus.Value{s}), text)
+}
+
+// timeProblem checks v, typeName(text), with the type's rule: nil, or why
+// the rule rejects it.
+func timeProblem(rule *typeRule, typeName string, v haus.Value, text string) error {
+	if msg, bad := rule.check(v); bad {
 		return fmt.Errorf("%s is not a valid %s: %s", `"`+quote(text)+`"`, typeName, msg)
 	}
 	return nil
