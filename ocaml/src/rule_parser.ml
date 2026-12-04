@@ -337,11 +337,20 @@ and prep st depth =
   else if at st '*' then begin
     P.adv1 st;
     if (not (P.eof st)) && is_digit (P.peek st) then begin
-      let n = count_of (nat st) in
+      let nl = nat st in
+      let n = count_of nl in
       if at st '.' && byte st 1 = 46 then begin
         P.adv1 st; P.adv1 st;
         if (not (P.eof st)) && is_digit (P.peek st) then
-          let m = count_of (nat st) in
+          let ml = nat st in
+          let m = count_of ml in
+          (* two counts past the cap keep their order, for a reversed count (§5.1) *)
+          let n, m =
+            if n < count_cap || m < count_cap then (n, m)
+            else
+              let c = compare (String.length ml.digits, ml.digits) (String.length nl.digits, nl.digits) in
+              (count_cap + 1, count_cap + 1 + c)
+          in
           { p = PCount (x, n, Some m); ppos = p }
         else { p = PCount (x, n, None); ppos = p }
       end

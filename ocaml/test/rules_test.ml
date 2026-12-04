@@ -179,6 +179,15 @@ let decode_paths () =
     | Error e -> e.code = "rule-rejected" && e.path = "$.sku" && e.detail = Some ("@acme/codes@1#Sku", None) && e.message = "not a SKU"
     | Ok _ -> false);
   ok "a package's rule: accepted" (Result.is_ok (Decode.decode_value ~cfg:c.config order (Parser.parse {|{ sku: Sku("S-1234") }|})));
+  (* integers beyond OCaml's 63 bits, evaluated exactly in 64 *)
+  let wide = Schema.check_text "type G = closed < G Int64 >\n  by \"t\"\n  where G(g): g div 2 >= 4611686018427387903 otherwise \"small\"\n  ok G(9223372036854775807)\n  bad G(0)\n" in
+  let g = Option.get (Schema.find wide "G") in
+  let decode_g n = Decode.decode_value g (Value.variant "G" [ Value.number n ]) in
+  ok "64-bit: 2^63 - 1 div 2 holds" (Result.is_ok (decode_g "9223372036854775807"));
+  ok "64-bit: 2^63 - 3 div 2 fails" (match decode_g "9223372036854775805" with Error e -> e.message = "small" | Ok _ -> false);
+  ok "a reversed count of huge numbers is rule-invalid (§5.1, before the size)"
+    (load_code (rule_with "s is \"a\"*99999999999999999999..99999999999999999998") = "rule-invalid");
+  ok "a count of huge numbers is rule-too-large" (load_code (rule_with "s is \"a\"*99999999999999999998..99999999999999999999") = "rule-too-large");
   (* load errors from a schema binding *)
   ok "a rule error from Schema.check_text" (load_code "type T = closed < T String >\n by \"t\"\n where T(s): s is \"a\"* \"a\"*\n ok T(\"a\")\n bad T(\"b\")\n" = "rule-invalid");
   ok "a rule-language word as a type parameter" (load_code "type T in = String\n" = "schema-syntax");
