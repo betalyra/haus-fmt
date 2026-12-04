@@ -1,6 +1,7 @@
 //! Codecs: the application chooses Rust types for named haus types. Each one
-//! decodes the type's base value first, so the schema's rules always run (and
-//! a package's rule, money's iso, before any codec), and encodes back to it,
+//! decodes the type's base value first, so the schema's rules always run (a
+//! package's too, Currency's in money's schema, before any codec), and
+//! encodes back to it,
 //! so the haus text never changes (spec §13.4).
 
 use haus::{AnyTag, Codec, Decimal, Tag, time};
@@ -17,7 +18,7 @@ pub struct Amount {
 }
 
 /// `Money(44.40, EUR)` ↔ `Amount { cents: 4440, currency: "EUR" }`. The
-/// currency passed money's iso rule already; more than 2 decimal places is
+/// currency passed Currency's rule already; more than 2 decimal places is
 /// an error of this codec's: a codec may reject more than the rule.
 pub struct Cents;
 

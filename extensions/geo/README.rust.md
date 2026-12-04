@@ -19,12 +19,13 @@ Import its types in your schema like any other package's:
 import @haus-fmt/geo (LatLng)
 ```
 
-The schema gives the shape; the package's rule, `wgs84` for `LatLng` and
-`BBox`, says which values are valid. The crate carries the rule
-(`haus_geo::rules::{Wgs84, Wgs84BBox}`), and the generated code checks it
+The schema gives the shape and, in the rule language, the rules of `LatLng`
+and `BBox` (WGS 84 degrees; a box's south edge not north of its north
+edge), which say which values are valid. The generated code checks them
 wherever such a value is decoded or encoded, before any codec:
 `LatLng(91, 0)` is rejected (`rule-rejected`) with or without codecs. Its
-codecs are optional and give you Rust types for the values the rule accepts:
+codecs are optional, run after the rules and carry none, and give you Rust
+types for the values the rules accept:
 
 ```rust
 haus_build::Config::new()
