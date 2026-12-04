@@ -2,7 +2,6 @@ package schema_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -137,8 +136,7 @@ func given(root string, mode haus.Variant, h how) ([]schema.Package, error) {
 }
 
 // load reads and compiles the case's root: the packages reached, or the
-// error. A case of rules.haus takes packages shape-only (shapeOnly) and
-// supplies rules (withRule: type ids), each a rule that accepts every value.
+// error.
 func load(root string, c haus.Record, h how) ([]string, error) {
 	mode := get(c, "mode").(haus.Variant)
 	if mode.Tag().String() != "Explicit" {
@@ -155,24 +153,6 @@ func load(root string, c haus.Record, h how) ([]string, error) {
 	sources, err := schema.ReadSources(filepath.Join(root, str(get(c, "root"))), readOpts...)
 	if err != nil {
 		return nil, err
-	}
-	shapeOnly := strs(get(c, "shapeOnly"))
-	withRule := strs(get(c, "withRule"))
-	for i, p := range packages {
-		if slices.Contains(shapeOnly, p.Name()) {
-			packages[i] = p.ShapeOnly()
-		}
-		for _, id := range withRule {
-			pkg, typeName, _ := strings.Cut(id, "#")
-			if strings.HasPrefix(pkg, p.Name()+"@") {
-				packages[i] = packages[i].WithRule(typeName, func(haus.Value) error { return nil })
-			}
-		}
-	}
-	for _, name := range shapeOnly {
-		if p, ok := schema.Official(name); ok {
-			packages = append(packages, p.ShapeOnly())
-		}
 	}
 	s, err := schema.Compile(sources, schema.WithPackage(packages...))
 	if err != nil {
@@ -270,22 +250,6 @@ func failure(t *testing.T, c haus.Record, h how) string {
 			return fmt.Sprintf("the message doesn't mention %q: %s", m, message)
 		}
 	}
-	// The types a missing-rule lacks rules for, in order (spec/packages.md §7).
-	if list, ok := get(want, "missing").(haus.Array); ok {
-		var e *haus.Error
-		errors.As(err, &e)
-		var got, expected []haus.MissingRule
-		if e != nil {
-			got = e.Missing
-		}
-		for m := range list.Values() {
-			r := m.(haus.Variant).Arg(0).(haus.Record)
-			expected = append(expected, haus.MissingRule{Type: str(get(r, "type")), Rule: str(get(r, "rule"))})
-		}
-		if !slices.Equal(got, expected) {
-			return fmt.Sprintf("missing %v, expected %v", got, expected)
-		}
-	}
 	for _, h := range strs(get(want, "hides")) {
 		if strings.Contains(message, h) {
 			return fmt.Sprintf("the message shows %q: %s", h, message)
@@ -367,8 +331,8 @@ func TestPackageSuite(t *testing.T) {
 }
 
 // TestPackageRulesSuite runs packages/rules.haus (spec/packages.md §3, §4,
-// §6, §7): the built-in official packages, the manifest's rules field and
-// missing-rule, with the case's shapeOnly and withRule.
+// §6): rules in a package's schema.haus, the manifest's rules field of
+// draft 0.2 and the built-in official packages.
 func TestPackageRulesSuite(t *testing.T) {
 	cases := packageCases(t, "rules.haus")
 	for _, c := range cases {
@@ -383,7 +347,9 @@ func TestPackageRulesSuite(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("package rules suite: %d cases", len(cases))
+	if len(cases) != 14 {
+		t.Errorf("%d cases, expected 14", len(cases))
+	}
 }
 
 // TestPackageSuiteFromTrees runs the core cases that give packages again,

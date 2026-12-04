@@ -72,21 +72,21 @@ func ExampleDecoded() {
 
 func ExampleCompile() {
 	// Packages as values (a Go module's bundle, or texts from anywhere),
-	// and sources as plain data: the compile reads no file.
+	// and sources as plain data: the compile reads no file. A package's
+	// rules are in its schema, and every compile checks them.
 	codes, _ := schema.NewPackage(
-		[]byte(`{ name: "@acme/codes", version: "1.0.0", rules: { "Code": "iso" } }`),
-		[]byte(`type Code = < >`))
+		[]byte(`{ name: "@acme/codes", version: "1.0.0" }`),
+		[]byte("type Code = < >\n  by \"three capital letters\"\n  where tag is upper*3 otherwise \"not three capital letters\"\n  ok  ABC\n  bad Abc"))
 	sources, _ := schema.NewSources("order.schema.haus", map[string][]byte{
 		"order.schema.haus": []byte("import @acme/codes@1 (Code)\nimport @haus-fmt/money@1 (Money)\ntype Order = { code: Code, total: Money }"),
 	})
-	_, err := schema.Compile(sources, schema.WithPackage(codes))
-	fmt.Println(err)
-
-	s, _ := schema.Compile(sources, schema.WithPackage(codes.ShapeOnly()))
+	s, _ := schema.Compile(sources, schema.WithPackage(codes))
 	order, _ := s.Type("Order")
-	_, err = order.Decode(haus.Must(haus.Parse([]byte("{ code: Anything, total: Money(1, Eur) }"))))
+	_, err := order.Decode(haus.Must(haus.Parse([]byte("{ code: Abc, total: Money(1, EUR) }"))))
+	fmt.Println(err)
+	_, err = order.Decode(haus.Must(haus.Parse([]byte("{ code: ABC, total: Money(1, Eur) }"))))
 	fmt.Println(err)
 	// Output:
-	// @acme/codes@1#Code has the rule iso, and this program has no implementation of it: add the package's rule (Package.WithRule), or take the package shape-only (Package.ShapeOnly) [missing-rule]
-	// $.total[1]: type @haus-fmt/money@1#Currency, rule iso: Eur is not a currency: three letters A–Z (ISO 4217) [rule-rejected]
+	// $.code: type @acme/codes@1#Code: not three capital letters [rule-rejected]
+	// $.total[1]: type @haus-fmt/money@1#Currency: a currency is three capital letters A-Z, without payload [rule-rejected]
 }

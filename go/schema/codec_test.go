@@ -74,8 +74,8 @@ var errNoYear = errors.New("no such year")
 // TestCodecRejectedCause (decision D15): a codec's rejection is
 // codec-rejected with the codec's type id and the codec's own error as its
 // cause, which errors.As and errors.Is reach; the message is the cause's, and
-// the JSON form has the member type and no rule (spec §13.4, §17,
-// spec/packages.md §6). Encoding is cannot-encode, with neither.
+// the JSON form has the member type (spec §13.4, §17). Encoding is
+// cannot-encode, with neither.
 func TestCodecRejectedCause(t *testing.T) {
 	const instant = "std/time#Instant"
 	codec := schema.NewCodec(instant,
@@ -88,7 +88,7 @@ func TestCodecRejectedCause(t *testing.T) {
 	var e *haus.Error
 	var cause *yearError
 	switch {
-	case !errors.As(err, &e) || e.Code != haus.CodeCodecRejected || e.Path != "$.at" || e.Type != instant || e.Rule != "":
+	case !errors.As(err, &e) || e.Code != haus.CodeCodecRejected || e.Path != "$.at" || e.Type != instant:
 		t.Errorf("got %v, want codec-rejected at $.at, type %s", err, instant)
 	case e.Cause == nil || e.Message != e.Cause.Error():
 		t.Errorf("cause %v, message %q", e.Cause, e.Message)
@@ -99,7 +99,7 @@ func TestCodecRejectedCause(t *testing.T) {
 	}
 	j, _ := json.Marshal(e)
 	var members map[string]any
-	if err := json.Unmarshal(j, &members); err != nil || members["type"] != instant || members["rule"] != nil || members["cause"] != nil {
+	if err := json.Unmarshal(j, &members); err != nil || members["type"] != instant || members["cause"] != nil {
 		t.Errorf("JSON form: %s", j)
 	}
 	// With the typed API, at the place of the codec's type.
@@ -120,9 +120,8 @@ func TestCodecRejectedCause(t *testing.T) {
 	}
 }
 
-// TestRuleRejectedJSON: a rule's rejection has the members type and rule in
-// its JSON form (spec §17, spec/packages.md §6), and its message is the
-// rule's reason.
+// TestRuleRejectedJSON: a rule's rejection has the member type in its JSON
+// form (spec §17), and its message is the rule's.
 func TestRuleRejectedJSON(t *testing.T) {
 	s := mustSchema(t, "import @haus-fmt/money (Money)\ntype Root = { total: Money }")
 	_, err := decodeHaus(t, mustType(t, s, "Root"), "{ total: Money(1, US) }")
@@ -132,11 +131,11 @@ func TestRuleRejectedJSON(t *testing.T) {
 	}
 	j, _ := json.Marshal(e)
 	var members map[string]any
-	if err := json.Unmarshal(j, &members); err != nil || members["type"] != currency || members["rule"] != "iso" ||
+	if err := json.Unmarshal(j, &members); err != nil || members["type"] != currency || members["rule"] != nil ||
 		members["message"] != e.Message || strings.Contains(e.Message, currency) {
 		t.Errorf("JSON form: %s", j)
 	}
-	if !strings.HasPrefix(err.Error(), "$.total[1]: type "+currency+", rule iso: ") {
+	if !strings.HasPrefix(err.Error(), "$.total[1]: type "+currency+": ") {
 		t.Errorf("text: %s", err)
 	}
 }

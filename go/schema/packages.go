@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -24,11 +23,10 @@ import (
 // the only step that touches files; [Compile] takes values only.
 
 // Package is a schema package as a value (spec/packages.md §3): its
-// manifest and its schema text, and what the program says about it: the
-// implementations of its rules it supplies ([Package.WithRule]), whether it
-// takes the package shape-only ([Package.ShapeOnly]), and, for a bundle,
-// the packages its schema imports ([Package.WithDependencies]). A Package is
-// immutable: the With… methods return new values.
+// manifest and its schema text, its rules included (spec/packages.md §6),
+// and, for a bundle, the packages its schema imports
+// ([Package.WithDependencies]). A Package is immutable:
+// [Package.WithDependencies] returns a new value.
 //
 // The zero Package is no package; get one from [NewPackage], [ReadPackage],
 // [ReadPackages] or [Official].
@@ -51,28 +49,9 @@ type pkgData struct {
 	key      string
 	inFolder bool  // found by reading a folder: a package given by its directory comes first
 	skipped  error // a folder's subdirectory that isn't a package: why
-	// documents are the rule documents (rules/<name>.md) a package read from
-	// files has; nil for one made from plain data, which isn't checked for them.
-	documents map[string]bool
-	rules     map[string]Rule // implementations, by type name: built in, or supplied by the program
-	supplied  bool            // the program supplied some (WithRule)
-	shapeOnly bool
-	deps      []Package
-	official  bool // one of the official packages built into this library
+	deps     []Package
+	official bool // one of the official packages built into this library
 }
-
-// Rule is the implementation of a package's rule for one type
-// (spec/packages.md §6): a check of the value that the type's schema
-// decoded, normalised and without codecs (an inner type's codec never
-// changes what it sees), the same value in a check as when decoding. It
-// returns an error for a value the rule rejects, whose message is the one
-// reason why (its code, if any, is not used): decoding and checking report
-// it as rule-rejected at the place of the type, with the type's id in
-// [haus.Error.Type], the rule's name in [haus.Error.Rule] and the reason as
-// the message; encoding as cannot-encode; inside a Secret as
-// invalid-secret. It is checked whatever codecs are set, before the type's
-// codec, and must not change or keep the value.
-type Rule func(v haus.Value) error
 
 var packageKeys atomic.Uint64
 
@@ -89,8 +68,8 @@ func newKey(dir string) string {
 // of its schema, schema.haus, from wherever the program has them (a file, a
 // database, memory). The manifest is checked as one read from a directory
 // is (package-manifest: one record with a name and a version, at most 64
-// KiB; its rules field is checked when a compile reaches the package), and
-// the schema's size (file-too-large over 1 MiB). It has no files, so no
+// KiB; a manifest with the rules field of draft 0.2 is package-manifest when
+// a compile reaches the package), and the schema's size (file-too-large over 1 MiB). It has no files, so no
 // file rule applies, nor the version check of a package manager.
 func NewPackage(manifest, schema []byte) (Package, error) {
 	m, err := manifestOf(manifest)
@@ -124,7 +103,7 @@ func (p Package) Name() string {
 	return p.p.manifest.Name
 }
 
-// Version returns the version of its manifest: 1.0.1.
+// Version returns the version of its manifest: 1.0.2.
 func (p Package) Version() string {
 	if p.p == nil {
 		return ""
@@ -151,47 +130,11 @@ func (p Package) Skipped() error {
 	return p.p.skipped
 }
 
-// IsShapeOnly reports whether the package is taken shape-only.
-func (p Package) IsShapeOnly() bool { return p.p != nil && p.p.shapeOnly }
-
 // with returns a copy of p's data, to change.
 func (p Package) with() *pkgData {
 	d := *p.p
-	d.rules = maps.Clone(d.rules)
 	d.deps = slices.Clone(d.deps)
 	return &d
-}
-
-// ShapeOnly returns the package taken shape-only (spec/packages.md §7): its
-// types' rules are not checked, their values are checked for their shape
-// only, and missing-rule is not reported for them. It applies to the
-// official packages too. It doesn't excuse a broken rules field.
-func (p Package) ShapeOnly() Package {
-	if p.p == nil {
-		return p
-	}
-	d := p.with()
-	d.shapeOnly = true
-	return Package{d}
-}
-
-// WithRule returns the package with the program's implementation of the
-// rule its manifest gives the type typeName (spec/packages.md §7,
-// "Supplying a package's rule"). A rule for a type the manifest's rules
-// field gives none is a mistake of the program's configuration, which
-// [Compile] reports, and so is one for an official package, whose rules are
-// built in.
-func (p Package) WithRule(typeName string, rule Rule) Package {
-	if p.p == nil {
-		return p
-	}
-	d := p.with()
-	if d.rules == nil {
-		d.rules = map[string]Rule{}
-	}
-	d.rules[typeName] = rule
-	d.supplied = true
-	return Package{d}
 }
 
 // WithDependencies returns the package as a bundle (spec/packages.md §3):
@@ -212,10 +155,9 @@ func (p Package) WithDependencies(deps ...Package) Package {
 // ReadPackage reads the package in dir (spec/packages.md §2, "Packages read
 // from directories"): its package.haus and schema.haus, which must be
 // regular files and not symbolic links (dir may be one), within their
-// limits, spelled exactly; the version of a package.json beside the
-// manifest, if it gives one, must be the manifest's (package-version); and
-// which of the rule documents its manifest names (rules/<name>.md) it has.
-// A directory without a manifest is import-not-found. Messages show its
+// limits, spelled exactly; and the version of a package.json beside the
+// manifest, if it gives one, must be the manifest's (package-version). A
+// directory without a manifest is import-not-found. Messages show its
 // files relative to dir's parent (money/package.haus).
 func ReadPackage(dir string) (Package, error) {
 	resolved, err := realPath(dir)
@@ -260,7 +202,7 @@ func ReadPackageFS(fsys fs.FS, dir string) (Package, error) {
 }
 
 // readPackage reads the package at: its manifest and the version beside it
-// (errors), its schema (an error kept in schemaErr) and its rule documents.
+// (errors), and its schema (an error kept in schemaErr).
 func readPackage(at place, files *fileCache, dir string) (*pkgData, error) {
 	m, text, err := files.manifest(at)
 	if err != nil {
@@ -274,7 +216,7 @@ func readPackage(at place, files *fileCache, dir string) (*pkgData, error) {
 		return nil, newError(haus.CodePackageVersion, "the package.haus of %s says version %s, and the version its package "+
 			"manager gives isn't a semantic version (%s)", m.Name, quote(m.Version), dir)
 	}
-	d := &pkgData{manifest: m, manifestText: text, dir: dir, key: newKey(dir), documents: files.ruleDocuments(at, text)}
+	d := &pkgData{manifest: m, manifestText: text, dir: dir, key: newKey(dir)}
 	d.schemaText, d.schemaErr = files.schemaText(at, SchemaFile, kindPackageSchema, func() string {
 		return fmt.Sprintf("%s has no %s next to its manifest (%s)", m.Name, SchemaFile, dir)
 	})
@@ -406,23 +348,6 @@ func (c *fileCache) lenientVersion(at place) (version string, ok bool) {
 	return version, ok
 }
 
-// ruleDocuments returns the rule documents (rules/<name>.md) that the
-// package at has, for the rule names its manifest's rules field gives
-// (spec/packages.md §4): each a regular file, not a link, spelled exactly.
-// The files are looked at, not read. A name that isn't a rule's name is not
-// looked for: the compile reports it.
-func (c *fileCache) ruleDocuments(at place, manifest string) map[string]bool {
-	docs := map[string]bool{}
-	field, _ := rulesField(manifest)
-	for _, r := range field {
-		if !isRuleName(r.rule) || docs[r.rule] {
-			continue
-		}
-		docs[r.rule] = at.isRegular(c, "rules", r.rule+".md")
-	}
-	return docs
-}
-
 // member returns the member key of a JSON object (the last one, as
 // encoding/json and JSON.parse keep), or nil.
 func member(doc any, key string) any {
@@ -506,15 +431,8 @@ func newRegistry(given []Package) (*registry, error) {
 					"must be the built-in one, %s, and %s in %s is not (an official package can't be replaced)",
 					quote(name), quote(old.manifest.Version), quote(d.manifest.Version), where(d))
 			}
-			merged := *old
-			merged.shapeOnly = old.shapeOnly || d.shapeOnly
-			merged.rules = mergeRules(old.rules, d.rules)
-			r.byName[name] = &merged
 		case d.manifestText == old.manifestText && d.schemaText == old.schemaText:
-			merged := *old
-			merged.shapeOnly = old.shapeOnly || d.shapeOnly
-			merged.rules = mergeRules(old.rules, d.rules)
-			r.byName[name] = &merged
+			// The same package twice: one.
 		case d.inFolder && !old.inFolder && old.dir != "":
 			// A package given by its directory is used instead of one found in a folder.
 		default:
@@ -522,18 +440,6 @@ func newRegistry(given []Package) (*registry, error) {
 		}
 	}
 	return r, nil
-}
-
-func mergeRules(a, b map[string]Rule) map[string]Rule {
-	if len(b) == 0 {
-		return a
-	}
-	out := maps.Clone(a)
-	if out == nil {
-		out = map[string]Rule{}
-	}
-	maps.Copy(out, b)
-	return out
 }
 
 // where is a package's place for a message.
@@ -560,10 +466,18 @@ func (r *registry) open(name string) (*source, error) {
 			}
 			why += fmt.Sprintf("; packages in the folders given that could not be read: %s", strings.Join(dirs, ", "))
 		}
+		if name == "@haus-fmt/uuid" {
+			why += "; @haus-fmt/uuid is no longer a package: its type Uuid is in the standard module std/uuid " +
+				"(import std/uuid (Uuid))"
+		}
 		return nil, notFound("%s", why)
 	}
 	if d.schemaErr != nil {
 		return nil, d.schemaErr
+	}
+	if hasRulesField(d.manifestText) {
+		return nil, newError(haus.CodePackageManifest, "the manifest of %s has the field rules of packages.md 0.2: "+
+			"a package's rules are written in its schema.haus, in the rule language; remove the field (%s)", name, where(d))
 	}
 	return &source{path: d.key, text: d.schemaText, pkg: &foundPackage{manifest: d.manifest, dir: where(d), manifestText: d.manifestText, data: d}}, nil
 }

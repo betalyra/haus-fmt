@@ -17,7 +17,7 @@ import (
 // a JSON consumer expects, and read back with the type. Reading parses the
 // JSON as the import does (§16.1) and walks that value with the type, as
 // decoding walks haus values (§15), so that every rule of decoding, the
-// work budget, packages' rules and codecs apply alike; the result is the
+// work budget, the types' rules and codecs apply alike; the result is the
 // decoded value, the one an encoder writes back.
 
 var (
@@ -178,10 +178,11 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if !ok {
 			return w.jsonMismatch(j, t, "a string")
 		}
-		if err := CheckTime(rt.name, s.String()); err != nil {
+		v := variantOwned(rt.name, []haus.Value{s})
+		if err := timeProblem(timeRules()[rt.name], rt.name, v, s.String()); err != nil {
 			return nil, w.fail(haus.CodeInvalidTime, "%v", err)
 		}
-		return variantOwned(rt.name, []haus.Value{s}), nil
+		return v, nil
 	case kBytes:
 		s, ok := j.(haus.String)
 		if !ok {

@@ -64,19 +64,11 @@ type Error struct {
 	Found    string
 	// Hint is a concrete fix. Empty means the catalogue's fix for the code.
 	Hint string
-	// Type is the id of the type whose package's rule (rule-rejected) or
+	// Type is the id of the type whose rule (rule-rejected) or the
 	// application's codec (codec-rejected) rejected the value, always set
-	// for those two codes and "" for every other (spec/packages.md §6):
+	// for those two codes and "" for every other (spec §17):
 	// @haus-fmt/money@1#Currency.
 	Type string
-	// Rule is the name of the package's rule that rejected the value, as
-	// the package's manifest gives it: iso. Always set for rule-rejected,
-	// "" for every other code.
-	Rule string
-	// Missing lists every type the schema reaches whose package's rule the
-	// program has no implementation of, sorted by type id: always set for
-	// missing-rule and nil for every other code (spec/packages.md §7).
-	Missing []MissingRule
 	// Cause is the error the application's codec rejected the value with,
 	// always set for codec-rejected and nil for every other code (spec
 	// §13.4); the message is the cause's. [Error.Unwrap] returns it, so
@@ -84,21 +76,14 @@ type Error struct {
 	Cause error
 }
 
-// MissingRule is a type whose package's rule the program has no
-// implementation of, an entry of [Error.Missing] (missing-rule): the
-// type's id (@acme/ids@1#Id) and the rule's name (ulid).
-type MissingRule struct {
-	Type, Rule string
-}
-
 // Unwrap returns the error the application's codec rejected the value with
 // (codec-rejected), or nil.
 func (e *Error) Unwrap() error { return e.Cause }
 
 // Error returns "file:line:column: path: message [code]", leaving out the
-// parts it doesn't have. A rule's or a codec's rejection names the type,
-// and the rule, before the message: "$.total[1]: type
-// @haus-fmt/money@1#Currency, rule iso: Eur is not a currency [rule-rejected]".
+// parts it doesn't have. A rule's or a codec's rejection names the type
+// before the message: "$.total[1]: type @haus-fmt/money@1#Currency: not
+// three capital letters [rule-rejected]".
 func (e *Error) Error() string {
 	var b strings.Builder
 	if e.File != "" {
@@ -118,10 +103,6 @@ func (e *Error) Error() string {
 	if e.Type != "" {
 		b.WriteString("type ")
 		b.WriteString(e.Type)
-		if e.Rule != "" {
-			b.WriteString(", rule ")
-			b.WriteString(e.Rule)
-		}
 		b.WriteString(": ")
 	}
 	b.WriteString(e.Message)
@@ -132,7 +113,7 @@ func (e *Error) Error() string {
 }
 
 // MarshalJSON writes the error's JSON form (spec §17): code, message, line,
-// column, path, expected, found, hint, type, rule, missing and docs, leaving out
+// column, path, expected, found, hint, type and docs, leaving out
 // members that don't apply. A codec's Cause is a host value and no member.
 func (e *Error) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
@@ -173,21 +154,6 @@ func (e *Error) MarshalJSON() ([]byte, error) {
 	}
 	if e.Type != "" {
 		member("type", str(e.Type))
-	}
-	if e.Rule != "" {
-		member("rule", str(e.Rule))
-	}
-	if len(e.Missing) > 0 {
-		var list strings.Builder
-		list.WriteByte('[')
-		for i, m := range e.Missing {
-			if i > 0 {
-				list.WriteByte(',')
-			}
-			list.WriteString(`{"type":` + str(m.Type) + `,"rule":` + str(m.Rule) + `}`)
-		}
-		list.WriteByte(']')
-		member("missing", list.String())
 	}
 	member("docs", str(e.Code.Docs()))
 	b.WriteByte('}')

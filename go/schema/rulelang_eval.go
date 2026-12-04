@@ -29,12 +29,25 @@ const (
 
 type rval struct {
 	k   rkind
-	i   int64
+	big bool   // a number literal beyond 64 bits (in a set)
+	i   int64  // an integer; a bool, 0 or 1; a float's bits
 	s   string // a text, bytes, a number's text
-	f   float64
-	b   bool
-	big bool // a number literal beyond 64 bits (in a set)
 }
+
+func boolVal(b bool) rval {
+	if b {
+		return rval{k: rBool, i: 1}
+	}
+	return rval{k: rBool}
+}
+
+func floatVal(f float64) rval { return rval{k: rFloat, i: int64(math.Float64bits(f))} }
+
+// truth is a bool's value.
+func (v rval) truth() bool { return v.i != 0 }
+
+// float is a float's value.
+func (v rval) float() float64 { return math.Float64frombits(uint64(v.i)) }
 
 // cexpr is a compiled expression.
 type cexpr struct {
@@ -75,6 +88,14 @@ type capSlot struct {
 	slot    int
 	integer bool
 }
+
+// The captures' offsets and the slots of a check are kept on the stack up to
+// these sizes.
+const (
+	capsOnStack  = 64
+	slotsOnStack = 16
+	argsOnStack  = 4
+)
 
 // typeRule is a type's compiled rule.
 type typeRule struct {
@@ -252,7 +273,8 @@ func (r *typeRule) check(v haus.Value) (string, bool) {
 
 // test checks a tag with a tag clause, without length first (§4.3).
 func (t *ctag) test(tag string) (string, bool) {
-	caps, ok := t.auto.run(tag)
+	var buf [capsOnStack]int32
+	caps, ok := t.auto.run(tag, buf[:0])
 	if !ok {
 		return messageOr(t.other, "does not match"), true
 	}
@@ -260,7 +282,17 @@ func (t *ctag) test(tag string) (string, bool) {
 }
 
 func (cr *crule) check(x haus.Variant) (string, bool) {
-	env := make([]rval, cr.nslot)
+	var env []rval
+	switch {
+	case cr.nslot <= argsOnStack:
+		var buf [argsOnStack]rval
+		env = buf[:cr.nslot]
+	case cr.nslot <= slotsOnStack:
+		var buf [slotsOnStack]rval
+		env = buf[:cr.nslot]
+	default:
+		env = make([]rval, cr.nslot)
+	}
 	for i, b := range cr.binds {
 		v, ok := bindValue(x, b)
 		if !ok {
@@ -285,11 +317,11 @@ func (cr *crule) check(x haus.Variant) (string, bool) {
 // holds evaluates an expression condition; a NaN named in it fails it.
 func holds(cd *ccond, env []rval) bool {
 	for _, s := range cd.nan {
-		if env[s].k == rFloat && math.IsNaN(env[s].f) {
+		if env[s].k == rFloat && math.IsNaN(env[s].float()) {
 			return false
 		}
 	}
-	return evalExpr(cd.expr, env).b
+	return evalExpr(cd.expr, env).truth()
 }
 
 // check checks `s is p` (§9.2): length first, the match, post-order.
@@ -298,7 +330,8 @@ func (is *cis) check(env []rval, other *string) (string, bool) {
 	if is.bound != none && longerThan(text, is.bound) {
 		return "longer than " + strconv.FormatInt(is.bound, 10) + " characters", true
 	}
-	caps, ok := is.auto.run(text)
+	var buf [capsOnStack]int32
+	caps, ok := is.auto.run(text, buf[:0])
 	if !ok {
 		return messageOr(other, "does not match"), true
 	}
@@ -353,11 +386,11 @@ func bindValue(x haus.Variant, b bindSpec) (rval, bool) {
 		if t, ok := a.(haus.Variant); ok && t.Len() == 0 {
 			switch t.Tag().String() {
 			case "NaN":
-				return rval{k: rFloat, f: math.NaN()}, true
+				return floatVal(math.NaN()), true
 			case "Infinity":
-				return rval{k: rFloat, f: math.Inf(1)}, true
+				return floatVal(math.Inf(1)), true
 			case "NegInfinity":
-				return rval{k: rFloat, f: math.Inf(-1)}, true
+				return floatVal(math.Inf(-1)), true
 			}
 			return rval{}, false
 		}
@@ -370,7 +403,7 @@ func bindValue(x haus.Variant, b bindSpec) (rval, bool) {
 			bits = 32
 		}
 		f, err := strconv.ParseFloat(n.String(), bits)
-		return rval{k: rFloat, f: f}, err == nil
+		return floatVal(f), err == nil
 	}
 	return rval{}, false
 }
@@ -387,17 +420,17 @@ func evalExpr(e *cexpr, env []rval) rval {
 	case eNeg:
 		return rval{k: rInt, i: -evalExpr(e.kids[0], env).i}
 	case eNot:
-		return boolVal(!evalExpr(e.kids[0], env).b)
+		return boolVal(!evalExpr(e.kids[0], env).truth())
 	case eAnd:
 		for _, k := range e.kids {
-			if !evalExpr(k, env).b {
+			if !evalExpr(k, env).truth() {
 				return boolVal(false)
 			}
 		}
 		return boolVal(true)
 	case eOr:
 		for _, k := range e.kids {
-			if evalExpr(k, env).b {
+			if evalExpr(k, env).truth() {
 				return boolVal(true)
 			}
 		}
@@ -453,7 +486,7 @@ func evalExpr(e *cexpr, env []rval) rval {
 		}
 		return boolVal(false)
 	case eIf:
-		if evalExpr(e.kids[0], env).b {
+		if evalExpr(e.kids[0], env).truth() {
 			return evalExpr(e.kids[1], env)
 		}
 		return evalExpr(e.kids[2], env)
@@ -471,23 +504,32 @@ func evalExpr(e *cexpr, env []rval) rval {
 		}
 		return e.v
 	case eCall:
-		frame := make([]rval, len(e.kids))
-		for i, k := range e.kids {
-			frame[i] = evalExpr(k, env)
-		}
-		return evalExpr(e.fn.body, frame)
+		return call(e, env)
 	}
 	return rval{}
 }
 
-func boolVal(b bool) rval { return rval{k: rBool, b: b} }
+// call evaluates a function's body on its arguments.
+func call(e *cexpr, env []rval) rval {
+	var buf [argsOnStack]rval
+	frame := buf[:0]
+	if len(e.kids) <= len(buf) {
+		frame = buf[:len(e.kids)]
+	} else {
+		frame = make([]rval, len(e.kids))
+	}
+	for i, k := range e.kids {
+		frame[i] = evalExpr(k, env)
+	}
+	return evalExpr(e.fn.body, frame)
+}
 
 // compareNum compares two numbers: integers, a compared-only number and
 // another of its type or a literal (§6.6).
 func compareNum(a, b rval) int {
 	switch {
 	case a.k == rFloat || b.k == rFloat:
-		x, y := a.f, b.f
+		x, y := a.float(), b.float()
 		if a.k == rInt {
 			x = float64(a.i)
 		}
