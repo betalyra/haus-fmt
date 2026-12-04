@@ -215,6 +215,59 @@ type BBox = closed < BBox LatLng LatLng >
 #guard isOk "" "f(1) == 2" == "rule-invalid"
 #guard isOk "fn f(x) = f(x)" "len(s) == 2" == "rule-invalid"
 
+/-! ## One kind per parameter, fixed at the first call (rules.md §6.4)
+
+A function's parameters take the kinds of its arguments at its first call,
+in source order; every later call passes the same kinds or is
+`rule-invalid`. So each body is checked for kinds once. -/
+
+def same : String := "fn same(a, b) = a == b"
+#guard isOk same "same(len(s), 3) and same(s, \"abc\")" == "rule-invalid"
+#guard isOk same "same(len(s), 3) or same(len(s), 4)" == "ok"
+#guard isOk same "same(s, \"abc\"), same(s, \"abd\")" == "ok"
+#guard isOk same "same(len(s), 3), same(s, \"abc\")" == "rule-invalid"
+-- Through other functions' bodies, at their first calls.
+#guard isOk (same ++ "\nfn g(x) = same(x, 1)\nfn h(y) = same(y, \"a\")") "g(len(s)) and h(s)" == "rule-invalid"
+#guard isOk (same ++ "\nfn g(x) = same(x, 1)\nfn h(y) = same(y, 2)") "g(len(s)) and h(len(s))" == "ok"
+-- An argument to a parameter the body doesn't use fixes its kind too.
+#guard isOk "fn k(x) = 1 > 0" "k(len(s)) and k(s)" == "rule-invalid"
+#guard isOk "fn k(x) = 1 > 0" "k(len(s)) and k(len(s) + 1)" == "ok"
+-- From one definition to the next: a named pattern's condition fixes the kinds for the rule after it.
+#guard isOk (same ++ "\npattern p = {x: \"a\"} where same(len(x), 1)") "s is p, same(s, \"a\")" == "rule-invalid"
+#guard isOk (same ++ "\npattern p = {x: \"a\"} where same(len(x), 1)") "s is p, same(len(s), 1)" == "ok"
+-- An error of the kinds step: before the size step of the same definition.
+#guard isOk same "same(len(s), 1), same(s, \"a\"), s is \"a\"*256" == "rule-invalid"
+-- Integer binder types are one kind; compared-only number types are each their own.
+#guard loads (same ++ "\ntype T = closed < T Int8 UInt32 >\n  by \"t\"\n  where T(a, b): same(a, 1) and same(b, 2)\n  ok T(1, 2)\n  bad T(1, 3)\n") == "ok"
+#guard loads ("fn gt(a, b) = a > b\ntype T = closed < T Float64 Float64 Decimal Decimal >\n  by \"t\"\n  where T(a, b, c, d): gt(a, b) and gt(c, d)\n  ok T(2.0, 1.0, 2, 1)\n  bad T(1.0, 2.0, 2, 1)\n") == "rule-invalid"
+#guard loads ("fn gt(a, b) = a > b\ntype T = closed < T Float64 Float64 Float64 Float64 >\n  by \"t\"\n  where T(a, b, c, d): gt(a, b) and gt(c, d)\n  ok T(2.0, 1.0, 2.0, 1.0)\n  bad T(1.0, 2.0, 2.0, 1.0)\n") == "ok"
+
+/--
+The chain that made a check once per combination of kinds exponential:
+`fn f_i(a1, …, ap) = f_(i−1)(a2, a1, a3, …, ap) and f_(i−1)(a2, …, ap, a1)`
+(a transposition and a rotation, which reach every order of the arguments).
+-/
+def reorder (p n : Nat) : String :=
+  let ps := ", ".intercalate ((List.range p).map fun i => s!"a{i + 1}")
+  let swap := ", ".intercalate (["a2", "a1"] ++ (List.range (p - 2)).map fun i => s!"a{i + 3}")
+  let rot := ", ".intercalate ((List.range (p - 1)).map (fun i => s!"a{i + 2}") ++ ["a1"])
+  s!"fn f1({ps}) = 1 > 0\n" ++
+    String.join ((List.range (n - 1)).map fun i => s!"fn f{i + 2}({ps}) = f{i + 1}({swap}) and f{i + 1}({rot})\n")
+
+/-- `reorder p n` called from a rule on `T(s, x)` with the arguments `args`. -/
+def reorderRule (p n : Nat) (args : String) : String :=
+  reorder p n ++ "type T = closed < T String Float64 >\n  by \"test\"\n  where T(s, x): f" ++ toString n ++ "(" ++ args ++
+    ")\n  ok T(\"a\", 1.0)\n  bad T(\"\", 1.0)\n"
+
+-- Arguments of three kinds: the first reordered call is a kind error, found at once.
+#guard loads (reorderRule 9 40 "s, len(s), x, s, len(s), x, s, len(s), x") == "rule-invalid"
+#guard loads (reorderRule 12 40 "s, len(s), x, s, len(s), x, s, len(s), x, s, len(s), x") == "rule-invalid"
+-- Arguments of one kind: every call agrees, the kinds step passes in one check per body, and the
+-- size step rejects the doubling.
+#guard loads (reorderRule 9 40 "len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s)") ==
+  "rule-too-large"
+#guard loads (reorderRule 9 5 "len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s)") == "ok"
+
 /-! ## Intervals -/
 
 #guard isOk "" "len(s) * 549755813887 > 0" == "ok"

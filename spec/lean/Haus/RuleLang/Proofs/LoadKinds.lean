@@ -4,8 +4,9 @@ import Haus.RuleLang.Proofs.Cost
 /-!
 # Loading checks kinds: step 3 gives `HasKind`, and the functions agree
 
-`kindOf` checks an expression's kinds at load, functions at each call with
-the kinds of their arguments, keeping a table of the calls it has checked.
+`kindOf` checks an expression's kinds at load, a function's body at its
+first call with the kinds of its arguments, keeping a table of the functions
+called so far with those kinds (a later call passes the same kinds).
 `kindOf_hasKind`: when it accepts an expression, the expression satisfies
 `HasKind` (the kind rules the interval proofs rest on) with the functions
 `Env.fns` evaluation reads, every entry of the table too. The text literals'
@@ -364,7 +365,13 @@ theorem kindOf_hasKind (env : Env) (hnd : (env.map (·.1)).Nodup)
           have := hcall k hb
           cases h
           exact ⟨ht2, this⟩
-        · obtain ⟨k, t4, h6, h⟩ := kbind_ok h
+        · obtain ⟨cur, t3', hcur, h⟩ := kbind_ok h
+          rw [kstate_get] at hcur
+          cases hcur
+          obtain ⟨_, t3, hfresh, h⟩ := kbind_ok h
+          obtain ⟨_, e3⟩ := need_ok hfresh
+          subst t3
+          obtain ⟨k, t4, h6, h⟩ := kbind_ok h
           obtain ⟨ht4, hb⟩ := ih _ F.body t2 k t4 ht2 (hfl f F hF) h6
           rw [kinds_args] at hb
           have hc := hcall k hb

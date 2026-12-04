@@ -369,13 +369,13 @@ theorem forIn_checks {l : List Expr} {P : Expr → Bool} {code : ErrCode} {reaso
     _ (fun _ h => by cases h) _ h
 
 /-- **A named pattern**: `loadPat` evaluates only what its step 4 checked. -/
-theorem loadPat_sized (env : Env) (hg : GoodEnv env) (fuel : Nat) (body : Pat) (conds : List Cond) :
-    @loadPat LoadEval.sized env fuel body conds = loadPat env fuel body conds := by
+theorem loadPat_sized (env : Env) (hg : GoodEnv env) (fuel : Nat) (tbl : KState) (body : Pat) (conds : List Cond) :
+    @loadPat LoadEval.sized env fuel tbl body conds = loadPat env fuel tbl body conds := by
   unfold loadPat
   refine bind_congr' fun r h3 => ?_
   -- step 3: the body is well scoped
   obtain ⟨caps, t1, h3a, _⟩ := kbind_ok h3
-  have hwf := scopePat_wf env fuel body false [] [] caps t1 h3a
+  have hwf := scopePat_wf env fuel body false [] tbl caps t1 h3a
   obtain ⟨ctx, t⟩ := r
   dsimp only
   -- step 4
@@ -426,9 +426,9 @@ def CondWF (env : Env) (cd : Cond) : Prop :=
   | .is _ p => PatWF env false p
   | .expr _ => True
 
-theorem loadType_sized (env : Env) (hg : GoodEnv env) (types : Types) (fuel : Nat) (name : String)
+theorem loadType_sized (env : Env) (hg : GoodEnv env) (types : Types) (fuel : Nat) (tbl : KState) (name : String)
     (ps : List String) (body : Ty) (r : Rule) :
-    @loadType LoadEval.sized env types fuel name ps body r = loadType env types fuel name ps body r := by
+    @loadType LoadEval.sized env types fuel tbl name ps body r = loadType env types fuel tbl name ps body r := by
   unfold loadType
   split
   rotate_left
@@ -712,34 +712,34 @@ theorem goodEnv_cons {env : Env} {n : String} {x : Entry} (hg : GoodEnv env) (hn
 
 /-- **The definitions**: `loadDefs` evaluates only what step 4 checked, in definitions that stay `GoodEnv`. -/
 theorem loadDefs_sized (types : Types) (fuel : Nat) :
-    ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String), GoodEnv env →
-      @loadDefs LoadEval.sized types fuel env acc seen ds = loadDefs types fuel env acc seen ds
-  | [], _, _, _, _ => rfl
-  | d :: ds, env, acc, seen, hg => by
+    ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String) (tbl : KState), GoodEnv env →
+      @loadDefs LoadEval.sized types fuel env acc seen tbl ds = loadDefs types fuel env acc seen tbl ds
+  | [], _, _, _, _, _ => rfl
+  | d :: ds, env, acc, seen, tbl, hg => by
     simp only [loadDefs]
     cases d with
     | cls n items =>
       refine bind_congr' fun _ hf => bind_congr' fun s _ => ?_
-      exact loadDefs_sized types fuel ds _ acc seen (goodEnv_cons hg (fresh_lookup hf) trivial)
+      exact loadDefs_sized types fuel ds _ acc seen tbl (goodEnv_cons hg (fresh_lookup hf) trivial)
     | fn n ps body =>
       refine bind_congr' fun _ hf => bind_congr' fun F hF => ?_
       unfold loadFn at hF
       obtain ⟨_, _, hF⟩ := bind_ok hF
       obtain ⟨u, h1, hF⟩ := bind_ok hF
       cases u; cases hF
-      exact loadDefs_sized types fuel ds _ acc seen
+      exact loadDefs_sized types fuel ds _ acc seen tbl
         (goodEnv_cons hg (fresh_lookup hf) ⟨rfl, rfl, scopeFn_calls env ps body h1⟩)
     | pat n body conds =>
-      refine bind_congr' fun _ hf => bind_congr2 (loadPat_sized env hg fuel body conds) fun P _ => ?_
-      exact loadDefs_sized types fuel ds _ acc seen (goodEnv_cons hg (fresh_lookup hf) trivial)
+      refine bind_congr' fun _ hf => bind_congr2 (loadPat_sized env hg fuel tbl body conds) fun P _ => ?_
+      exact loadDefs_sized types fuel ds _ acc seen _ (goodEnv_cons hg (fresh_lookup hf) trivial)
     | type n ps body r =>
       refine bind_congr' fun _ _ => ?_
       cases r with
       | some r =>
-        refine bind_congr2 (loadType_sized env hg types fuel n ps body r) fun t _ => ?_
-        exact loadDefs_sized types fuel ds env _ _ hg
-      | none => exact loadDefs_sized types fuel ds env _ _ hg
-    | imp => exact loadDefs_sized types fuel ds env acc seen hg
+        refine bind_congr2 (loadType_sized env hg types fuel tbl n ps body r) fun t _ => ?_
+        exact loadDefs_sized types fuel ds env _ _ _ hg
+      | none => exact loadDefs_sized types fuel ds env _ _ _ hg
+    | imp => exact loadDefs_sized types fuel ds env acc seen tbl hg
 
 /--
 **Nothing is evaluated before step 4 has checked its size.** Loading with
@@ -750,7 +750,7 @@ loading builds them, gives exactly what `load` gives, for every text.
 theorem load_sized (input : Text) : @load LoadEval.sized input = load input := by
   unfold load
   refine bind_congr' fun ds _ => bind_congr' fun _ _ => ?_
-  refine bind_congr2 (loadDefs_sized _ _ ds [] [] [] ⟨List.nodup_nil, trivial⟩) fun _ _ => rfl
+  refine bind_congr2 (loadDefs_sized _ _ ds [] [] [] [] ⟨List.nodup_nil, trivial⟩) fun _ _ => rfl
 
 
 /--

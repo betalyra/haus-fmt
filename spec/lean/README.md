@@ -802,9 +802,10 @@ Open:
 
 * **Inlining at the level of the limits**: `eval_inline` is about values.
   That the inlined body's node count and nesting are what `sizeForm` and
-  `depthForm` compute (§7.4, §7.5), and that step 3 and step 5 checking the
-  body once per combination of argument kinds equals checking the inlined
-  body, are not proven.
+  `depthForm` compute (§7.4, §7.5), and that step 5 checking the body once
+  per call equals checking the inlined body, are not proven. (Step 3 no
+  longer works per call: since 2026-12-04 a function's parameters take the
+  kinds of its first call, rules.md §6.4; see phase 5.)
 
 ### Phase 5: loading can't do unbounded work evaluating
 
@@ -868,21 +869,66 @@ Not covered:
   position automaton (at most 1024 positions, so `O(positions²)` sets) and
   the pair search (at most `1025²` pair states, each with at most 1024
   edges); and step 7 (`fits`, linear in the example).
-* **Step 3 is not polynomial, and this is a second load-time DoS**:
-  `kindOf` checks a function's body once per combination of argument kinds
-  (`KindM`'s table). A chain `fn f_i(a1, …, ap) = f_(i−1)(a2, a1, a3, …, ap)
-  and f_(i−1)(a2, …, ap, a1)` (a transposition and a rotation, which
-  generate every order of the arguments), called with `p` arguments of three
-  kinds, reaches up to `min(2^n, p! / (k₁! k₂! k₃!))` combinations per
-  function, each checked once, with a table looked up linearly. Step 4
-  would reject the file (`rule-too-large`, the doubling), but step 3 runs
-  first. Measured with `haus-rulelang` (a generator is easy to write; these
-  files are 1 to 5 KB): `p = 9, n = 40` takes 8 s, `p = 12, n = 20` 5 s,
-  `p = 12, n = 40` more than 120 s. Engines that follow §6.4's "checked at
-  each call, once per combination" have the same cost. Possible fixes: check
-  a body once, at its definition, with its parameters' kinds as variables;
-  or count the combinations checked against a limit before step 3 finishes.
-  Not changed here: the spec decides.
+* **Step 3 was not polynomial (fixed 2026-12-04, below)**: `kindOf`
+  checked a function's body once per combination of argument kinds. A chain
+  `fn f_i(a1, …, ap) = f_(i−1)(a2, a1, a3, …, ap) and f_(i−1)(a2, …, ap,
+  a1)` (a transposition and a rotation, which generate every order of the
+  arguments), called with `p` arguments of three kinds, reached up to
+  `min(2^n, p! / (k₁! k₂! k₃!))` combinations per function. Step 4 would
+  reject the file, but step 3 runs first. With `haus-rulelang`, on 1 to 5 KB
+  files: `p = 9, n = 40` took 8 s, `p = 12, n = 20` 5 s, `p = 12, n = 40`
+  more than 120 s; the TypeScript binding hung (more than 120 s) on `p = 9,
+  n = 40`.
+
+#### Step 3: one kind per parameter, fixed at the first call (2026-12-04)
+
+The spec's decision (rules.md §6.1, §6.4, §8.2): a function's parameters
+take the kinds of its arguments at its **first call** (the first the kind
+step meets: definitions in source order, the parts of each in source order,
+a call's arguments before the call, a body at its first call); every later
+call passes the same kinds or is `rule-invalid`, in the kinds step of the
+definition that has the call. Intervals stay per call (step 5, after step 4
+has bounded the inlined expression).
+
+Definition changes:
+
+* `kindOf`'s table (`KState`) has one entry per function: its name, the
+  kinds its first call fixed, its body's kind. A call looks up its
+  function's entry with its arguments' kinds: found, the kind is the entry's;
+  not found and the function has an entry (other kinds), `rule-invalid`; no
+  entry, the body is checked and the entry added.
+* The table goes from one definition to the next: `loadPat` and `loadType`
+  take it and return it with their result (`Load (PatEntry × KState)`,
+  `Load (CType × KState)`), `loadDefs` threads it, `load` starts it empty.
+  The theorems about them take `TableOk env tbl` for the table they start
+  with; `loadType_steps` also gives it for the table it returns, and
+  `loadPat_table` (Loaded) does for a named pattern; `TableOk.cons`: adding
+  a definition keeps a table `TableOk`. `loadDefs_ok` now takes the text
+  literals' limit (`∀ d ∈ ds, d.LitsOk`, which `load` checks) as a
+  hypothesis, as `loadDefs_fits` did.
+* No other proof changed in substance: `kindOf_hasKind`'s call case has one
+  more `need` before a body is checked.
+
+New theorems, in [`KindsOnce`](Haus/RuleLang/Proofs/KindsOnce.lean):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `kindOf_fresh` | **The kind step checks each function's body once**: a run of `kindOf` that succeeds only adds entries in front of the table, each for a function of the definitions it may reach, and keeps the table's names distinct (`Fresh`). A body is checked only in the branch that then adds its function's entry, so the bodies checked are the entries added | `GoodEnv` (each name once; each body calls only functions defined before it); the expression's calls in a suffix `E` of the definitions, or `E` all of them |
+| `scopePat_fresh` | The same for a pattern's capture ranges' ends (`scopePat`) | `GoodEnv` |
+| `table_length_le` | A table whose names are distinct functions of the definitions has at most one entry per function | — |
+| `Fresh.trans` | Runs one after another compose: the table `loadDefs` threads through every definition stays `Fresh` from the empty table | — |
+
+So over the whole kind step at most one body check per function, each a
+walk of that body's nodes. Not proven: the step count of the whole kind
+step (a counted `kindOfC` returning what `kindOf` returns, and a bound
+`|conditions| + Σ |bodies|` walks, each call looking up the table, which
+has at most one entry per function); and the load-level statement (step 3
+of `loadPat` and `loadType`, their loops, and `loadDefs`), which follows
+from `kindOf_fresh`, `scopePat_fresh` and `Fresh.trans` along the lines of
+`loadType_steps` but is not written out. Measured, `p = 9, n = 40` loads
+(`rule-invalid`, the first reordered call) in about 0.4 s including process
+start, and `p = 12, n = 40` and the one-kind version (`rule-too-large` from
+step 4) as fast (`Tests.lean`, `reorderRule`).
 * **Inlining at the level of the limits** (still open from phase 4): that
   `sizeForm` and `depthForm` are the node count and nesting of the actually
   inlined expression is not proven. For the cost, it isn't needed: the
