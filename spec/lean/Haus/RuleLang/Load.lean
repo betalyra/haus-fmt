@@ -2,6 +2,8 @@ import Haus.RuleLang.Parse
 import Haus.RuleLang.Pattern
 import Haus.RuleLang.Interval
 import Haus.RuleLang.Eval
+-- For its `@[csimp]` lemma: the compiled code checks ambiguity with `Auto.ambiguousFast`.
+import Haus.RuleLang.Proofs.AmbiguityFast
 
 /-!
 # Loading a rules file (draft, "Compiling a schema with rules")
@@ -28,7 +30,8 @@ draft's order, each over the whole definition:
 5. **Intervals** (`ivOf`): every integer expression within 64 bits;
    capture ranges evaluated, never empty.
 6. **Patterns**: expanded (`expand`), the position automaton built, and
-   ambiguity decided (`Auto.ambiguous`); a tag pattern accepts only tags.
+   ambiguity decided (`Auto.ambiguous`, which the compiled code computes
+   as `Auto.ambiguousFast`); a tag pattern accepts only tags.
    A tag clause's pattern goes through steps 3 to 6 as an `is` pattern does,
    and its named patterns' conditions count toward the condition nodes
    (rules.md §4.3, §7.4).

@@ -259,6 +259,81 @@ def step (A : Auto) (c : Char) (i : Nat) (live : List (Option Nat × Caps)) : Li
       else acc) acc) []
   next.reverse
 
+/-- `step`'s test whether a position is reached already: a table of the positions reached, past it the list. -/
+def reachedIn (acc : List (Option Nat × Caps)) (seen : Array Bool) (q : Nat) : Bool :=
+  if q < seen.size then seen.getD q false else acc.any (·.1 == some q)
+
+/-- One edge of `stepFast`: `step`'s, with the positions reached also in a table. -/
+def stepEdge (A : Auto) (c : Char) (i : Nat) (cs : Caps) :
+    List (Option Nat × Caps) × Array Bool → Nat × List Nat → List (Option Nat × Caps) × Array Bool
+  | (acc, seen), (q, t) =>
+    if !reachedIn acc seen q && (A.sets.getD q []).mem c then ((some q, setTags cs t i) :: acc, seen.set! q true)
+    else (acc, seen)
+
+/--
+`step` without looking through the states reached so far for each edge,
+which takes time quadratic in the live states: a table of the positions
+reached. The compiled code runs it (`step_eq_stepFast`).
+-/
+def stepFast (A : Auto) (c : Char) (i : Nat) (live : List (Option Nat × Caps)) : List (Option Nat × Caps) :=
+  (live.foldl (fun accSeen (p, cs) => (A.out p).foldl (A.stepEdge c i cs) accSeen)
+    ([], Array.replicate A.size false)).1.reverse
+
+/-- The table agrees with the list on the positions it has. -/
+def SeenOk (acc : List (Option Nat × Caps)) (seen : Array Bool) : Prop :=
+  ∀ q, q < seen.size → seen.getD q false = acc.any (·.1 == some q)
+
+theorem reachedIn_eq {acc : List (Option Nat × Caps)} {seen : Array Bool} (h : SeenOk acc seen) (q : Nat) :
+    reachedIn acc seen q = acc.any (·.1 == some q) := by
+  by_cases hq : q < seen.size
+  · simp only [reachedIn, hq, ↓reduceIte]; exact h q hq
+  · simp only [reachedIn, hq, ↓reduceIte]
+
+theorem stepEdges_eq (A : Auto) (c : Char) (i : Nat) (cs : Caps) :
+    ∀ (es : List (Nat × List Nat)) (acc : List (Option Nat × Caps)) (seen : Array Bool), SeenOk acc seen →
+      (es.foldl (A.stepEdge c i cs) (acc, seen)).1 =
+        es.foldl (fun acc (q, t) =>
+          if (A.sets.getD q []).mem c && !acc.any (·.1 == some q) then (some q, setTags cs t i) :: acc
+          else acc) acc ∧
+      SeenOk (es.foldl (A.stepEdge c i cs) (acc, seen)).1 (es.foldl (A.stepEdge c i cs) (acc, seen)).2
+  | [], _, _, h => ⟨rfl, h⟩
+  | (q, t) :: es, acc, seen, h => by
+    simp only [List.foldl_cons, stepEdge, reachedIn_eq h, Bool.and_comm (!_)]
+    split
+    · refine stepEdges_eq A c i cs es _ _ ?_
+      intro q' hq'
+      simp only [Array.size_set!] at hq'
+      simp only [Array.set!_eq_setIfInBounds, Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds,
+        List.any_cons]
+      by_cases hqq : q = q'
+      · subst hqq; simp [hq']
+      · have := h q' hq'
+        simp only [Array.getD_eq_getD_getElem?] at this
+        simp [hqq, this]
+    · exact stepEdges_eq A c i cs es _ _ h
+
+@[csimp] theorem step_eq_stepFast : @step = @stepFast := by
+  funext A c i live
+  unfold step stepFast
+  dsimp only
+  congr 1
+  suffices ∀ (acc : List (Option Nat × Caps)) (seen : Array Bool), SeenOk acc seen →
+      (live.foldl (fun accSeen (p, cs) => (A.out p).foldl (A.stepEdge c i cs) accSeen) (acc, seen)).1 =
+        live.foldl (fun (acc : List (Option Nat × Caps)) (p, cs) =>
+          (A.out p).foldl (fun acc (q, t) =>
+            if (A.sets.getD q []).mem c && !acc.any (·.1 == some q) then (some q, setTags cs t i) :: acc
+            else acc) acc) acc by
+    exact (this [] (Array.replicate A.size false) (fun q h => by simp at h ⊢; simp [h])).symm
+  induction live with
+  | nil => intro _ _ _; rfl
+  | cons x live ih =>
+    intro acc seen h
+    obtain ⟨p, cs⟩ := x
+    simp only [List.foldl_cons]
+    obtain ⟨h1, h2⟩ := stepEdges_eq A c i cs (A.out p) acc seen h
+    rw [← h1]
+    exact ih _ _ h2
+
 /-- Reads the rest of the text from offset `i`: the capture vector of the accepting path, if any. -/
 def go (A : Auto) : List Char → Nat → List (Option Nat × Caps) → Option Caps
   | [], i, live => live.findSome? fun (p, cs) => (A.finals p).head?.map (setTags cs · i)
@@ -349,6 +424,76 @@ paths that differ in at least one edge or in their final tag sequence.
 def ambiguous (A : Auto) : Bool :=
   let states := 2 * (A.size + 1) * (A.size + 1)
   A.search (states + 1) [(none, none, false)] ((Array.replicate states false).set! (A.pairIndex none none false) true)
+
+/-! ### The search, faster
+
+`pairStep` sorts the ranges of both states' edges for every pair state the
+search visits, which takes seconds at 1024 positions. The compiled code
+runs `ambiguousFast` instead (`ambiguous_eq_ambiguousFast`,
+`Haus.RuleLang.Proofs.AmbiguityFast`): the same search over the same pair
+states, each unordered pair once, stopping at the first that can end two
+ways, but stepping with a table, computed once, of which positions' sets
+meet (rules.md §9.6, the note). A state with many edges still steps with
+`pairStep`, whose interval join is then the faster.
+-/
+
+/-- Which positions' sets meet: each position's set numbered among the distinct sets, and a table of those that meet. -/
+structure MeetTable where
+  /-- Per position, the number of its set among the distinct sets. -/
+  ids : Array Nat
+  /-- The number of distinct sets. -/
+  k : Nat
+  /-- Whether distinct sets `a` and `b` meet, at `a * k + b`. -/
+  meet : Array Bool
+
+/-- The table of `sets`: the pairs of distinct sets that meet, by `meetingPairs`. -/
+def MeetTable.build (sets : Array CharSet) : MeetTable :=
+  let distinct := sets.toList.eraseDups
+  let k := distinct.length
+  { ids := sets.map distinct.idxOf
+    k
+    meet := (meetingPairs distinct.toArray distinct.toArray).foldl
+      (fun (m : Array Bool) (a, b) => m.set! (a * k + b) true) (Array.replicate (k * k) false) }
+
+/-- Whether the sets of positions `x` and `y` meet; false for a position the table doesn't have. -/
+def MeetTable.meets (T : MeetTable) (x y : Nat) : Bool :=
+  match T.ids[x]?, T.ids[y]? with
+  | some a, some b => T.meet.getD (a * T.k + b) false
+  | _, _ => false
+
+/-- `pairStepSpec` with the table, for states with few edges; `pairStep` for the others. -/
+def pairStepFast (A : Auto) (T : MeetTable) (p q : Option Nat) (d : Bool) : List (Option Nat × Option Nat × Bool) :=
+  let es := A.out p
+  let es' := A.out q
+  if es.length * es'.length ≤ 1024 then
+    es.flatMap fun e => es'.filterMap fun e' => if T.meets e.1 e'.1 then some (pairOf d e e') else none
+  else A.pairStep p q d
+
+/-- `search`, stepping with `next`. -/
+def searchWith (A : Auto) (next : Option Nat → Option Nat → Bool → List (Option Nat × Option Nat × Bool)) :
+    Nat → List (Option Nat × Option Nat × Bool) → Array Bool → Bool
+  | 0, _, _ => true
+  | _, [], _ => false
+  | fuel + 1, (p, q, d) :: work, seen =>
+    if A.endsTwo p q d then true
+    else
+      let (seen, work) := (next p q d).foldl (fun (seen, work) s@(p', q', d') =>
+        let i := A.pairIndex p' q' d'
+        if seen.getD i true then (seen, work) else (seen.set! i true, s :: work)) (seen, work)
+      A.searchWith next fuel work seen
+
+/-- Every range is written low to high and every edge leads to a position: what `ambiguousFast` needs. -/
+def wellFormed (A : Auto) : Bool :=
+  A.sets.all (·.all fun r => r.1 ≤ r.2) && A.first.all (·.1 < A.size) && A.follow.all (·.all (·.1 < A.size))
+
+/-- `ambiguous`, stepping with the table (`pairStepFast`); `ambiguous` itself for an automaton not `wellFormed`. -/
+def ambiguousFast (A : Auto) : Bool :=
+  if A.wellFormed then
+    let T := MeetTable.build A.sets
+    let states := 2 * (A.size + 1) * (A.size + 1)
+    A.searchWith (A.pairStepFast T) (states + 1) [(none, none, false)]
+      ((Array.replicate states false).set! (A.pairIndex none none false) true)
+  else A.ambiguous
 
 /-- Every text the automaton accepts is a tag, `[A-Z][A-Za-z0-9_]*` (draft, step 6). -/
 def onlyTags (A : Auto) : Bool :=
