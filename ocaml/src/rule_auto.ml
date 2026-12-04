@@ -156,7 +156,7 @@ type auto = {
   next : (int * events) array array;
       (** per ASCII character and state (c × states + state), the edges that
           read it: filled when first needed *)
-  preds : (int * events) array array;  (** per position, the edges into it *)
+  preds : (int * events) array array;  (** per position, the edges into it, sorted by the position they leave *)
   words : int;  (** the words of a row of bits, one bit per position *)
   targets : int array;  (** per state, the row of its edges' targets *)
   lo : int array;  (** per state, the first word of its row not 0 *)
@@ -278,7 +278,7 @@ let build (b : builder) (x : x) : auto =
     preds =
       (let pr = Array.make (n + 1) [] in
        Array.iteri (fun p l -> List.iter (fun (q, t) -> pr.(q) <- (p, Array.of_list t) :: pr.(q)) l) follow;
-       Array.map Array.of_list pr);
+       Array.map (fun l -> Array.of_list (List.sort (fun (p, _) (q, _) -> Int.compare p q) l)) pr);
     words;
     targets;
     lo = Array.init (n + 1) (fun p -> up p 0);
@@ -632,6 +632,8 @@ let run_single (a : auto) (s : string) (caps : int array) =
    predecessor in the states read (two would make two readings, §5.5). The
    offsets are left in [sc.caps], valid until the next match with [sc]; one
    [sc] serves one match at a time. *)
+let nfa_into (a : auto) s caps nc = match run_nfa a s with Some c -> Array.blit c 0 caps 0 nc; true | None -> false
+
 let matches (sc : scratch) (a : auto) (s : string) : bool =
   let len = String.length s in
   let tags = a.ntags > 0 in
@@ -640,9 +642,8 @@ let matches (sc : scratch) (a : auto) (s : string) : bool =
   let caps = sc.caps in
   for e = 0 to nc - 1 do Array.unsafe_set caps e (-1) done;
   let single = if tags then run_single a s caps else -4 in
-  let from_nfa () = match run_nfa a s with Some c -> Array.blit c 0 caps 0 nc; true | None -> false in
   if single <> -4 then begin
-    if single = -3 then from_nfa ()
+    if single = -3 then nfa_into a s caps nc
     else if single < 0 then false
     else
       let fin = (state a single).dfinal in
@@ -680,7 +681,7 @@ let matches (sc : scratch) (a : auto) (s : string) : bool =
     end;
     incr k
   done;
-  if !cur = -3 then from_nfa ()
+  if !cur = -3 then nfa_into a s caps nc
   else if !cur < 0 then false
   else
     let fin = (state a !cur).dfinal in
@@ -692,21 +693,25 @@ let matches (sc : scratch) (a : auto) (s : string) : bool =
       | Some ev -> for e = 0 to Array.length ev - 1 do caps.(ev.(e)) <- len done
       | None -> ());
       let q = ref fin in
+      let words = a.words in
       for step = !k - 1 downto 0 do
         let ps = Array.unsafe_get a.preds !q in
         let j = ref 0 in
         if Array.length ps > 1 then begin
+          (* The one position of the state read before with an edge into q
+             (§5.5): the first whose row of targets has q's bit; then that
+             edge among q's predecessors, which are sorted by position. *)
           let set = (state a (Array.unsafe_get sts step)).set in
-          let member p =
-            let lo = ref 0 and hi = ref (Array.length set - 1) and found = ref false in
-            while (not !found) && !lo <= !hi do
-              let mid = (!lo + !hi) / 2 in
-              let x = Array.unsafe_get set mid in
-              if x = p then found := true else if x < p then lo := mid + 1 else hi := mid - 1
-            done;
-            !found
-          in
-          while not (member (fst (Array.unsafe_get ps !j))) do incr j done
+          let w = !q / Bits.width and bit = 1 lsl (!q mod Bits.width) in
+          let i = ref 0 in
+          while Array.unsafe_get a.targets ((Array.unsafe_get set !i * words) + w) land bit = 0 do incr i done;
+          let p = Array.unsafe_get set !i in
+          let lo = ref 0 and hi = ref (Array.length ps - 1) in
+          while !lo < !hi do
+            let mid = (!lo + !hi) / 2 in
+            if fst (Array.unsafe_get ps mid) < p then lo := mid + 1 else hi := mid
+          done;
+          j := !lo
         end;
         let p, ev = Array.unsafe_get ps !j in
         let at = Array.unsafe_get offs step in

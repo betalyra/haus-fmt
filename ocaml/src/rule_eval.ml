@@ -152,6 +152,24 @@ let longer_than s n =
     !count > n
   end
 
+(* Whether the text [v] has at most [k] code points, counting no further than
+   needed: one of at most [k] bytes has. *)
+let at_most v k =
+  if k < 0 then false
+  else
+    match v with
+    | T s -> not (longer_than s k)
+    | S (s, o, l) ->
+        l <= k
+        ||
+        let count = ref 0 and i = ref o in
+        while !count <= k && !i < o + l do
+          if Char.code (String.unsafe_get s !i) land 0xC0 <> 0x80 then incr count;
+          incr i
+        done;
+        !count <= k
+    | _ -> true
+
 (* ── patterns ── *)
 
 type failure = string
@@ -194,21 +212,28 @@ let capture_value s (caps : int array) tag held =
     | Native -> I (digits s o c)
     | Wide -> L (Int64.of_int (digits s o c))
 
-(* A domain's frames: of the clause being checked, and of a named pattern's
-   conditions; a check never nests another. *)
-type frames = { mutable clause : value array; mutable use : value array; auto : Rule_auto.scratch }
+(* A domain's buffers for the automata; a check never nests another. *)
+type frames = { auto : Rule_auto.scratch }
 
-let frames = Domain.DLS.new_key (fun () -> { clause = [||]; use = [||]; auto = Rule_auto.scratch () })
+let frames = Domain.DLS.new_key (fun () -> { auto = Rule_auto.scratch () })
 
-let clear buf n = for i = 0 to n - 1 do Array.unsafe_set buf i Absent done
-
-let clause_frame fr n =
-  if Array.length fr.clause < n then fr.clause <- Array.make (n + 8) Absent else clear fr.clause n;
-  fr.clause
-
-let use_frame fr n =
-  if Array.length fr.use < n then fr.use <- Array.make (n + 8) Absent else clear fr.use n;
-  fr.use
+(* A frame of a clause or of a named pattern's conditions: made for each
+   check, so that it is young, and storing a capture's value (a fresh block)
+   into it needs no write barrier's remembered set, as a frame kept between
+   checks in the major heap would. *)
+let new_frame n : frame =
+  (* small ones are allocated inline: Array.make calls into the runtime *)
+  match n with
+  | 0 -> [||]
+  | 1 -> [| Absent |]
+  | 2 -> [| Absent; Absent |]
+  | 3 -> [| Absent; Absent; Absent |]
+  | 4 -> [| Absent; Absent; Absent; Absent |]
+  | 5 -> [| Absent; Absent; Absent; Absent; Absent |]
+  | 6 -> [| Absent; Absent; Absent; Absent; Absent; Absent |]
+  | 7 -> [| Absent; Absent; Absent; Absent; Absent; Absent; Absent |]
+  | 8 -> [| Absent; Absent; Absent; Absent; Absent; Absent; Absent; Absent |]
+  | n -> Array.make n Absent
 
 let no_otherwise = "does not match"
 let out_of_range = "a capture is out of its range"
@@ -245,7 +270,7 @@ let rec post_order fr (m : matcher) post k s caps otherwise =
           if lo <= v && v <= hi then post_order fr m post (k + 1) s caps otherwise
           else Some (match otherwise with Some o -> o | None -> out_of_range)
       | Use u -> (
-          let f = use_frame fr u.slots in
+          let f = new_frame u.slots in
           fill_frame f s caps u.caps;
           match use_conds f (fst u.uconds) (snd u.uconds) otherwise with
           | None -> post_order fr m post (k + 1) s caps otherwise
@@ -285,20 +310,19 @@ type rule = { tag_clause : tag_clause option; clauses : (string * clause) list }
 
 let is_nan (f : frame) i = match get f i with N (Flt x) -> Float.is_nan x | _ -> false
 
+let rec run_steps fr f = function
+  | [] -> None
+  | Is (slot, m, o) :: rest -> (
+      match get f slot with
+      | T s -> ( match match_text fr m ~length_first:true o s f with None -> run_steps fr f rest | r -> r)
+      | _ -> run_steps fr f rest)
+  | Cond (cond, nans, msg) :: rest ->
+      if (match nans with [] -> false | _ -> List.exists (is_nan f) nans) || not (cond f) then Some msg
+      else run_steps fr f rest
+
 let run_clause fr (c : clause) args : failure option =
-  let f = clause_frame fr c.slots in
-  if not (c.bind args f) then None
-  else
-    let rec go = function
-      | [] -> None
-      | Is (slot, m, o) :: rest -> (
-          match get f slot with
-          | T s -> ( match match_text fr m ~length_first:true o s f with None -> go rest | r -> r)
-          | _ -> go rest)
-      | Cond (cond, nans, msg) :: rest ->
-          if (match nans with [] -> false | _ -> List.exists (is_nan f) nans) || not (cond f) then Some msg else go rest
-    in
-    go c.steps
+  let f = new_frame c.slots in
+  if not (c.bind args f) then None else run_steps fr f c.steps
 
 (* The tag clause on a tag without payload (an `@TYPE` line). *)
 let check_tag (r : rule) (tag : string) : failure option =
