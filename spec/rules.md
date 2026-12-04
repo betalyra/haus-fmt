@@ -1054,7 +1054,9 @@ most 4096 steps. A binding MAY cache automaton states (a lazy DFA): the
 captures then come from the one reading, followed back from the end, since in
 an unambiguous pattern each position on it has one predecessor. A binding
 checks every rule, a standard module's included, with its rule engine: no
-code of its own for particular types. Loading may take time quadratic in the positions of a pattern.
+code of its own for particular types. Loading may take time quadratic in the positions of a pattern; apart from
+that, it SHOULD take time about linear in the length of the schema text (work
+for one definition does not scan all the others).
 
 *Note (not normative).* Most of the time spent loading a pattern goes into
 the ambiguity check (§5.5), and it is fast when it works on rows of bits:
