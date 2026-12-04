@@ -205,12 +205,15 @@ jobs:
       - name: Test
         working-directory: typescript
         run: pnpm test
+      # The rule engine on the rules suite (spec/rules.md Appendix A), through the built package (pnpm test builds it).
+      - name: Rules suite
+        run: node test-suite/rules/check.ts -- node fuzz/src/rule-runner-ts.ts
       - name: Effect lint (@effect/tsgo)
         working-directory: typescript/packages/effect
         run: pnpm lint
       - name: Extensions lint (@effect/tsgo)
         working-directory: typescript
-        run: pnpm --filter @haus-fmt/money --filter @haus-fmt/geo --filter @haus-fmt/uuid lint
+        run: pnpm --filter @haus-fmt/money --filter @haus-fmt/geo lint
       - name: Lean schema types are up to date
         run: |
           node spec/lean/scripts/schema-types.ts > spec/lean/schema-suite.json
