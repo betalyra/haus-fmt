@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -444,129 +445,147 @@ func (c *ruleChecker) automaton(p *pat, np *patInfo) (*automaton, *fail) {
 
 // ── ambiguity ────────────────────────────────────────────────
 
-// ambiguous decides whether some text has two readings (§5.5): a state
-// with two final tag sequences (checked while building), two edges from
-// one state to one position with different tags, or two edges from one
-// state to two positions that read a common character, from which both
-// can go on reading one text to the end.
+// bitRows are rows of bits over the states, 64 to a word.
+type bitRows struct {
+	words int
+	bits  []uint64
+}
+
+func newBitRows(count, n int) bitRows {
+	words := (n + 63) / 64
+	return bitRows{words, make([]uint64, count*words)}
+}
+
+func (r bitRows) set(row int, i int32) { r.bits[row*r.words+int(i>>6)] |= 1 << (i & 63) }
+
+func (r bitRows) row(i int) []uint64 { return r.bits[i*r.words : (i+1)*r.words] }
+
+// meetRows gives, for each position, the row of the positions whose sets
+// meet its own: one row per distinct set, of[x] the row of position x.
+// Built from the alphabet cut into atoms at the boundaries of the sets: a
+// set's row is the union of its atoms' rows, and an atom's row the
+// positions whose sets hold it.
+func (a *automaton) meetRows() (bitRows, []int) {
+	ids := map[string]int{}
+	var sets []*charSet
+	var members [][]int32
+	of := make([]int, len(a.sets))
+	for x := 1; x < len(a.sets); x++ {
+		s := a.sets[x]
+		ends := make([]int32, 0, 2*len(s.ranges))
+		for _, r := range s.ranges {
+			ends = append(ends, r.lo, r.hi)
+		}
+		key := string(int32Bytes(ends))
+		id, ok := ids[key]
+		if !ok {
+			id = len(sets)
+			ids[key] = id
+			sets = append(sets, s)
+			members = append(members, nil)
+		}
+		members[id] = append(members[id], int32(x))
+		of[x] = id
+	}
+	var bounds []rune
+	for _, s := range sets {
+		for _, r := range s.ranges {
+			bounds = append(bounds, r.lo, r.hi+1)
+		}
+	}
+	slices.Sort(bounds)
+	bounds = slices.Compact(bounds)
+	at := func(b rune) int { i, _ := slices.BinarySearch(bounds, b); return i } // every end is a boundary
+	// atomsOf calls f with each atom of set c: a range lo..hi is the atoms
+	// from lo's boundary to hi+1's.
+	atomsOf := func(c int, f func(t int)) {
+		for _, r := range sets[c].ranges {
+			for t := at(r.lo); t < at(r.hi+1); t++ {
+				f(t)
+			}
+		}
+	}
+	atoms := newBitRows(len(bounds), len(a.sets))
+	for c := range sets {
+		atomsOf(c, func(t int) {
+			for _, y := range members[c] {
+				atoms.set(t, y)
+			}
+		})
+	}
+	meets := newBitRows(len(sets), len(a.sets))
+	for c := range sets {
+		row := meets.row(c)
+		atomsOf(c, func(t int) {
+			for w, word := range atoms.row(t) {
+				row[w] |= word
+			}
+		})
+	}
+	return meets, of
+}
+
+// ambiguous decides whether some text has two readings (§5.5), by the
+// method of §9.6's note. A state with two final tag sequences is checked
+// while building, one with two edges to one position (with different tags)
+// first here. Then the unordered pairs of states one text reaches are
+// searched, breadth first from the start with itself, each pair once: from
+// (p, q), the pairs (x, y) for each target x of p and each y in
+// targets(q) ∧ meets(x), 64 positions to a word. The search ends at the
+// first pair of different states that leads into one state, or whose states
+// may both end the text.
 func (a *automaton) ambiguous() bool {
-	n := int64(len(a.sets))
-	dead := map[int64]bool{}
-	targets := make([][]int32, len(a.sets))
+	n := len(a.sets)
+	targets := newBitRows(n, n)
+	lists := make([][]int32, n)
+	spans := make([][2]int, n) // per state, the words of its row from the first to the last that isn't 0
 	for s, es := range a.edges {
 		for i, e := range es {
 			if i > 0 && es[i-1].to == e.to {
 				return true // one target, two tag sequences
 			}
-			targets[s] = append(targets[s], e.to)
+			targets.set(s, e.to)
+			lists[s] = append(lists[s], e.to)
+		}
+		if len(es) > 0 { // sorted by target
+			spans[s] = [2]int{int(es[0].to >> 6), int(es[len(es)-1].to>>6) + 1}
 		}
 	}
-	key := func(p, q int32) int64 {
-		if p > q {
-			p, q = q, p
+	meets, of := a.meetRows()
+	seen := make([]bool, n*n)
+	seen[0] = true
+	pairs := [][2]int32{{0, 0}}
+	for i := 0; i < len(pairs); i++ {
+		p, q := pairs[i][0], pairs[i][1]
+		// x runs over the shorter list of targets, y over the other state's row.
+		s, t := p, q
+		if len(lists[q]) < len(lists[p]) {
+			s, t = q, p
 		}
-		return int64(p)*n + int64(q)
-	}
-	// coReach reports whether p and q can both read one text to the end.
-	coReach := func(p, q int32) bool {
-		stack := [][2]int32{{p, q}}
-		visited := map[int64]bool{key(p, q): true}
-		found := false
-		for len(stack) > 0 && !found {
-			top := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			x, y := top[0], top[1]
-			if x == y || a.final[x] >= 0 && a.final[y] >= 0 {
-				found = true
-				break
-			}
-			a.overlapping(targets[x], targets[y], func(u, v int32) bool {
-				if u == v {
-					found = true
-					return false
+		row := targets.row(int(t))
+		for _, x := range lists[s] {
+			m := meets.row(of[x])
+			for w := spans[t][0]; w < spans[t][1]; w++ {
+				for b := row[w] & m[w]; b != 0; b &= b - 1 {
+					y := int32(w*64 + bits.TrailingZeros64(b))
+					if x == y && p != q {
+						return true // two paths into one state
+					}
+					u, v := min(x, y), max(x, y)
+					k := int(u)*n + int(v)
+					if seen[k] {
+						continue
+					}
+					seen[k] = true
+					if u != v && a.final[u] >= 0 && a.final[v] >= 0 {
+						return true // two paths that may both end
+					}
+					pairs = append(pairs, [2]int32{u, v})
 				}
-				k := key(u, v)
-				if !dead[k] && !visited[k] {
-					visited[k] = true
-					stack = append(stack, [2]int32{u, v})
-				}
-				return true
-			})
-		}
-		if !found {
-			for k := range visited {
-				dead[k] = true
 			}
-		}
-		return found
-	}
-	for s := range a.edges {
-		amb := false
-		a.overlapping(targets[s], targets[s], func(u, v int32) bool {
-			if u < v && !dead[key(u, v)] && coReach(u, v) {
-				amb = true
-				return false
-			}
-			return true
-		})
-		if amb {
-			return true
 		}
 	}
 	return false
-}
-
-// overlapping calls f with every pair (u, v), u of xs and v of ys, whose
-// sets share a character, until f returns false.
-func (a *automaton) overlapping(xs, ys []int32, f func(u, v int32) bool) {
-	if len(xs) == 0 || len(ys) == 0 {
-		return
-	}
-	type ev struct {
-		lo, hi rune
-		state  int32
-		side   uint8
-	}
-	var evs []ev
-	for _, x := range xs {
-		for _, r := range a.sets[x].ranges {
-			evs = append(evs, ev{r.lo, r.hi, x, 0})
-		}
-	}
-	for _, y := range ys {
-		for _, r := range a.sets[y].ranges {
-			evs = append(evs, ev{r.lo, r.hi, y, 1})
-		}
-	}
-	slices.SortFunc(evs, func(p, q ev) int { return int(p.lo - q.lo) })
-	seen := map[[2]int32]bool{}
-	var active []ev
-	for _, e := range evs {
-		kept := active[:0]
-		for _, o := range active {
-			if o.hi >= e.lo {
-				kept = append(kept, o)
-			}
-		}
-		active = kept
-		for _, o := range active {
-			if o.side == e.side {
-				continue
-			}
-			u, v := o.state, e.state
-			if o.side == 1 {
-				u, v = v, u
-			}
-			if seen[[2]int32{u, v}] {
-				continue
-			}
-			seen[[2]int32{u, v}] = true
-			if !f(u, v) {
-				return
-			}
-		}
-		active = append(active, e)
-	}
 }
 
 // onlyTags reports whether the automaton accepts tags only (§4.3): no
