@@ -9,7 +9,7 @@
 set -e
 cd "$(dirname "$0")/.."
 
-lean() { (cd spec/lean && lake build haus-ref haus-rules); }
+lean() { (cd spec/lean && lake build haus-ref haus-rules haus-rulelang); }
 
 rust() {
   (cd rust && cargo build -q --release -p haus-fmt --example fuzz_runner --example time_runner)
@@ -27,12 +27,15 @@ python() { (cd python && uv sync -q); }
 go() {
   mkdir -p fuzz/.build
   (cd fuzz/go && command go build -o ../.build/go-runner .)
+  # The rule language's batch runner (src/rule-diff.ts).
+  (cd go && command go build -o ../fuzz/.build/go-rule-runner ./internal/cmd/haus-rule-runner)
 }
 
-# The Zig runner (zig/test/fuzz_runner.zig): zig/zig-out/bin/zig-runner.
+# The Zig runner (zig/test/fuzz_runner.zig): zig/zig-out/bin/zig-runner, and the
+# rule language's batch runner (src/rule-diff.ts): zig/zig-out/bin/haus-rule-runner.
 # For the baseline CPU, not the build machine's (Zig's default): in CI the
 # fuzz jobs run on other machines, and a newer instruction there is SIGILL.
-zig() { (cd zig && command zig build fuzz-runner -Doptimize=ReleaseSafe -Dcpu=baseline); }
+zig() { (cd zig && command zig build fuzz-runner rule-runner -Doptimize=ReleaseSafe -Dcpu=baseline); }
 
 swift() {
   mkdir -p fuzz/.build

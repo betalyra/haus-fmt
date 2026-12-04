@@ -58,8 +58,11 @@ export type RCond =
 export interface RefType { readonly name: string; readonly is: RP; readonly isMsg?: string; readonly bound?: number; readonly conds: readonly { readonly c: RCond; readonly msg?: string }[] }
 export interface RefFile { readonly patterns: readonly RP[]; readonly types: readonly RefType[] }
 
-/** A test case: `type` is a type of the file (the value `TYPE(s)`), or `@` and a type (the tag `s`, through its tag clause). */
-export interface GenFile { readonly text: string; readonly cases: readonly { readonly type: string; readonly s: string }[]; readonly ref?: RefFile }
+/**
+ * A test case: `type` is a type of the file (the value `TYPE(s)`), or `@` and a type (the tag `s`, through its tag clause).
+ * `hostile`: the category of a worst-case file (rule-hostile.ts), which gets more time.
+ */
+export interface GenFile { readonly text: string; readonly cases: readonly { readonly type: string; readonly s: string }[]; readonly ref?: RefFile; readonly hostile?: string }
 
 const BUILTIN: Readonly<Record<string, readonly (readonly [number, number])[]>> = {
   digit: [[48, 57]], upper: [[65, 90]], lower: [[97, 122]], alpha: [[65, 90], [97, 122]], alnum: [[48, 57], [65, 90], [97, 122]],
