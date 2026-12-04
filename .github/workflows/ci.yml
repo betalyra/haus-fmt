@@ -272,10 +272,16 @@ jobs:
       - name: Test
         working-directory: python
         run: uv run pytest
-      # The official extensions' Python packages (haus-fmt-money, haus-fmt-geo, haus-fmt-uuid).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The rules conformance suite (test-suite/rules) through the batch runner (spec/rules.md, Appendix A).
+      - name: Rules suite
+        run: node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py
+      # The official extensions' Python packages (haus-fmt-money, haus-fmt-geo), deprecated.
       - name: Extensions, lint, type check and test
         run: |
-          for dir in extensions/money/python extensions/geo/python extensions/uuid/python; do
+          for dir in extensions/money/python extensions/geo/python; do
             (cd "$dir" && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyright && uv run pytest)
           done
 
