@@ -381,6 +381,21 @@ def test_a_runner_reads_a_shape_naming_an_undefined_type() -> None:
     ]
 
 
+def test_a_runner_counts_a_parameter_the_type_doesn_t_have_as_an_undefined_type() -> None:
+    """Appendix A: `closed < T tring >` with a rule, directly or through another type, is rule-invalid; without one
+    the file loads and its `=` lines give unknown-parameter."""
+    ruled = 'type T = closed < T tring >\n  by "x"\n  where T(s): len(s) > 0\n  ok T("a")\n  bad T("")\n'
+    assert section("00000", ruled.encode(), "") == ["00000 load err rule-invalid"]
+    through = 'type U = closed < U tring >\ntype T = closed < T U >\n  by "x"\n  where T(_): 1 > 0\n  ok T(U("a"))\n'
+    assert section("00000", (through + '  bad T(U(""))\n').encode(), "") == ["00000 load err rule-invalid"]
+    unruled = "type U = closed < U tring >\n" + rule_text("len(s) > 0")
+    assert section("00000", unruled.encode(), "=T 5428226122290a\nT 61\n") == [
+        "00000 load ok",
+        "00000 0 err unknown-parameter",
+        "00000 1 ok",
+    ]
+
+
 def test_a_runner_reports_no_core_error_and_its_whole_values_give_it() -> None:
     """Appendix A: a file whose types don't resolve loads; its `=` lines give the core error's code."""
     text = "type R = R\n" + rule_text("len(s) > 0")
