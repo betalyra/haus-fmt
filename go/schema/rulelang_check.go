@@ -24,7 +24,8 @@ type ruleEnv interface {
 	// variant with exactly one case, or nil (§4.2).
 	oneCase(t *typ) *caseType
 	// undefinedIn is a type name that type d's shape reaches, directly or
-	// through the types it names, that no file defines, and where it is.
+	// through the types it names, that no file defines (or a parameter its
+	// definition doesn't have), and where it is.
 	undefinedIn(d int) (name string, pos int, found bool)
 	// fitsShape decodes v with type d's shape, no rule applied (§4.4).
 	fitsShape(d int, v haus.Value) error
@@ -1044,7 +1045,7 @@ func (c *ruleChecker) place(d int, infos []*clauseInfo) *fail {
 		return c.invalid(r.pos, "by without a clause")
 	}
 	if name, pos, ok := c.env.undefinedIn(d); ok {
-		return c.invalid(pos, "%s is not a type of the file", name)
+		return c.invalid(pos, "the shape reaches %s, which the file doesn't define", name)
 	}
 	var ok, bad bool
 	for _, ex := range r.examples {

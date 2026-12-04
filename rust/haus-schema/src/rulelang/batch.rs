@@ -3,9 +3,10 @@
 //! schema file's parser, nothing it names is resolved, and its rules go
 //! through every load check of §8. What a runner leaves out of core §14
 //! follows the appendix: imports are read for their syntax only, a type
-//! defined twice is `rule-invalid`, a case argument naming a type the file
-//! doesn't define is `rule-invalid`, `closed < >` is no syntax error, and
-//! every other error of reading is `schema-syntax`.
+//! defined twice is `rule-invalid`, a ruled type whose shape reaches a type
+//! the file doesn't define (or a parameter the type doesn't have), directly
+//! or through the types it names, is `rule-invalid`, `closed < >` is no
+//! syntax error, and every other error of reading is `schema-syntax`.
 //!
 //! A schema binding loads rules with its schemas instead ([`crate::Schema`]).
 
@@ -216,31 +217,35 @@ impl<'a> FileShapes<'a> {
             }
             _ => vec![],
         };
-        let undefined = self.undefined(&t.ty);
+        let undefined = self.undefined(t);
         TypeItem { name: &t.name, pos: t.pos, misplaced, cases, rule: t.rule.as_deref(), key, undefined }
     }
 
-    /// A type `ty` reaches, directly or through the types it names, that
-    /// the file doesn't define, nor the prelude (imports are not resolved here).
-    fn undefined(&self, ty: &Ty) -> Option<String> {
-        // Through the types it names, each once, without recursion.
-        let (mut todo, mut seen) = (vec![ty], std::collections::HashSet::new());
-        while let Some(t) = todo.pop() {
+    /// A name the type's shape reaches, directly or through the types it
+    /// names, that the file doesn't define: a type that is neither the
+    /// file's nor the prelude's (imports are not resolved here), or a
+    /// parameter the type naming it doesn't have (`closed < T tring >`).
+    fn undefined(&self, def: &'a TypeDef) -> Option<String> {
+        // Through the types it names, each once, without recursion; each
+        // part with the parameters of the definition it is written in.
+        let (mut todo, mut seen) = (vec![(&def.ty, &def.params)], std::collections::HashSet::new());
+        while let Some((t, params)) = todo.pop() {
             match t {
                 Ty::Name { name, args, .. } => {
-                    todo.extend(args);
+                    todo.extend(args.iter().map(|a| (a, params)));
                     if SCALARS.contains(&name.as_str()) || GENERIC.contains(&name.as_str()) {
                         continue;
                     }
                     match self.local(name) {
-                        Some(i) if seen.insert(i) => todo.push(&self.types[i].ty),
+                        Some(i) if seen.insert(i) => todo.push((&self.types[i].ty, &self.types[i].params)),
                         Some(_) => {}
                         None => return Some(name.clone()),
                     }
                 }
+                Ty::Param { name, .. } if !params.contains(name) => return Some(name.clone()),
                 Ty::Param { .. } => {}
-                Ty::Record { fields, .. } => todo.extend(fields.iter().map(|f| &f.ty)),
-                Ty::Variant { cases, .. } => todo.extend(cases.iter().flat_map(|c| &c.payload)),
+                Ty::Record { fields, .. } => todo.extend(fields.iter().map(|f| (&f.ty, params))),
+                Ty::Variant { cases, .. } => todo.extend(cases.iter().flat_map(|c| &c.payload).map(|p| (p, params))),
             }
         }
         None

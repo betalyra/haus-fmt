@@ -96,7 +96,7 @@ pub struct TypeItem<'a> {
     pub rule: Option<&'a Rule>,
     /// Its key for [`Shapes::fits`].
     pub key: usize,
-    /// A type its shape names that the file doesn't define: only in the
+    /// A type or parameter its shape reaches that the file doesn't define: only in the
     /// batch format, which resolves nothing (Appendix A).
     pub undefined: Option<String>,
 }
@@ -578,7 +578,7 @@ impl<'a> Compiler<'a> {
         }
         // A type the file doesn't define: only in the batch format (Appendix A).
         if let Some(n) = &t.undefined {
-            return invalid(t.pos, format!("{}: the type {n} is not defined in this file", t.name));
+            return invalid(t.pos, format!("{}: its shape reaches {n}, which the file doesn't define", t.name));
         }
         if rule.clauses.is_empty() {
             return invalid(rule.pos, format!("{} has by \"…\" and no clause", t.name));

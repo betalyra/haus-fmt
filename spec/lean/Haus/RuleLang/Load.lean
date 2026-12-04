@@ -926,10 +926,21 @@ def Ty.names : Ty → List String
 termination_by t => sizeOf t
 decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
 
+/-- The parameters a type names that aren't among `ps`, the parameters its definition has. -/
+def Ty.strays (ps : List String) : Ty → List String
+  | .var p => if ps.contains p then [] else [p]
+  | .ref _ as => as.attach.flatMap fun ⟨a, _⟩ => a.strays ps
+  | .record _ _ ks => ks.attach.flatMap fun ⟨k, _⟩ => k.strays ps
+  | .variant _ _ ks => ks.attach.flatMap fun ⟨k, _⟩ => k.strays ps
+  | .paren t => t.strays ps
+termination_by t => sizeOf t
+decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
+
 /--
 The first name the file doesn't define that the names `todo` reach, through
-the types of the file they name, each looked at once (`seen`). `fuel` is the
-names there are to look at.
+the types of the file they name, each looked at once (`seen`): a type, or a
+parameter a reached type doesn't have. `fuel` is the names there are to
+look at.
 -/
 def reachUndefined (types : Types) : Nat → List String → List String → Option String
   | 0, _, _ => none
@@ -937,17 +948,22 @@ def reachUndefined (types : Types) : Nat → List String → List String → Opt
   | n + 1, x :: todo, seen =>
     if seen.contains x || preludeTypes.contains x then reachUndefined types n todo seen
     else match types.lookup x with
-      | some (_, body) => reachUndefined types n (todo ++ body.names) (x :: seen)
+      | some (ps, body) => match (body.strays ps).head? with
+        | some p => some p
+        | none => reachUndefined types n (todo ++ body.names) (x :: seen)
       | none => some x
 
 /--
-A type with a rule whose shape reaches a type the file doesn't define,
-directly or through the types it names: `rule-invalid` in a runner, in the
-first step (rules.md Appendix A, "What a runner leaves out").
+A type with a rule whose shape reaches a type the file doesn't define, or a
+parameter the type doesn't have (`closed < T tring >`), directly or through
+the types it names: `rule-invalid` in a runner, in the first step (rules.md
+Appendix A, "What a runner leaves out"). `ps`: the type's parameters.
 -/
-def undefinedOf (types : Types) (body : Ty) : Option String :=
+def undefinedOf (types : Types) (ps : List String) (body : Ty) : Option String :=
   let fuel := body.names.length + types.foldl (fun n (_, _, t) => n + t.names.length) 0 + 1
-  reachUndefined types fuel body.names []
+  match (body.strays ps).head? with
+  | some p => some p
+  | none => reachUndefined types fuel body.names []
 
 /--
 A variant's cases with their argument types, its spreads copied in where
@@ -1070,7 +1086,7 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) 
     (body : Ty) (r : Rule) : Load (CType × KState) := do
   -- Step 2: place
   -- A variant written directly, whose shape reaches only types the file defines (Appendix A: a runner).
-  let cases ← match body, undefinedOf types body with
+  let cases ← match body, undefinedOf types ps body with
     | .variant _cl as ks, none => pure (caseArgs as ks)
     | _, u => invalid (match u with
       | some n => s!"the type reaches {n}, which this file doesn't define"

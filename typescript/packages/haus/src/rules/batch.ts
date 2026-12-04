@@ -4,16 +4,17 @@
  * by the schema file's parser, nothing it names is resolved, and the rules
  * are loaded with the load checks of rules.md §8. What the runner leaves out
  * of core §14 follows the appendix: imports are read for their syntax only, a
- * type defined twice is `rule-invalid`, a case argument naming a type the file
- * doesn't define is `rule-invalid`, and the errors of comments, whitespace
- * and strings are `schema-syntax`.
+ * type defined twice is `rule-invalid`, a ruled type whose shape reaches a
+ * type the file doesn't define (or a parameter the type doesn't have),
+ * directly or through the types it names, is `rule-invalid`, and the errors
+ * of comments, whitespace and strings are `schema-syntax`.
  *
  * A schema binding loads rules with its schemas instead (schema-file.ts).
  */
 import { formatPath, HausRuleRejectedError, HausSchemaFileError, HausSyntaxError, isValueDecodeError, type ErrorCode } from "../errors.js"
 import * as h from "../schema.js"
 import { compileSchemaFile, type CompiledSchemaFile } from "../schema-compile.js"
-import { parseSchemaSyntax, type SyntaxNode, type SyntaxType } from "../schema-file.js"
+import { BUILTINS, parseSchemaSyntax, PRELUDE_ARITY, type SyntaxNode, type SyntaxType } from "../schema-file.js"
 import { compileRules, PlacedRuleError, type Arg, type CompileOptions, type Item, type Rules, type SingleCase, type TypeItem } from "./compile.js"
 
 export { checkValue, LIMITS, type Rules } from "./compile.js"
@@ -25,6 +26,15 @@ const PRELUDE: Readonly<Record<string, h.AnySchema>> = {
 }
 /** The prelude's applied types an example's shape decodes (`(Maybe String)`, `(Array Int32)`, `(Map Float64)`). */
 const APPLIED: Readonly<Record<string, (a: h.AnySchema) => h.AnySchema>> = { Maybe: h.Maybe, Array: h.Array, Map: h.Map }
+
+/** The first of `xs` for which `f` gives a value, or undefined. */
+const first = <A, B>(xs: readonly A[], f: (x: A) => B | undefined): B | undefined => {
+  for (const x of xs) {
+    const y = f(x)
+    if (y !== undefined) return y
+  }
+  return undefined
+}
 
 /** The types of one file, by name, as written: what its binders and examples see. */
 const shapes = (types: readonly SyntaxType[]) => {
@@ -96,6 +106,41 @@ const shapes = (types: readonly SyntaxType[]) => {
     return applied !== undefined && n.args.length === 1 ? applied(nodeSchema(n.args[0]!)) : h.Any
   }
 
+  /**
+   * The first name the type's shape reaches, directly or through the types it names, that the file doesn't define:
+   * a type that is neither the file's nor the prelude's (a typo, an imported type), or a parameter the type doesn't
+   * have (rules.md Appendix A). Each type of the file is looked into once.
+   */
+  const unresolved = (t: SyntaxType): string | undefined => {
+    const visited = new Set<string>()
+    const named = (name: string): string | undefined => {
+      if ((BUILTINS as readonly string[]).includes(name) || name in PRELUDE_ARITY) return undefined
+      const target = local.get(name)
+      return target === undefined ? name : inType(target)
+    }
+    const inType = (u: SyntaxType): string | undefined => {
+      if (visited.has(u.name)) return undefined
+      visited.add(u.name)
+      const params = new Set(u.params.map((p) => p.name))
+      const inNode = (n: SyntaxNode): string | undefined => {
+        switch (n.t) {
+          case "name":
+            return named(n.name)
+          case "var":
+            return params.has(n.name) ? undefined : n.name
+          case "app":
+            return named(n.head) ?? first(n.args, inNode)
+          case "record":
+            return first(n.spreads, (sp) => named(sp.name)) ?? first(n.fields, (f) => inNode(f.type))
+          case "variant":
+            return first(n.spreads, (sp) => named(sp.name)) ?? first(n.cases, (c) => first(c.args, inNode))
+        }
+      }
+      return inNode(u.body)
+    }
+    return inType(t)
+  }
+
   return (t: SyntaxType): TypeItem => ({
     k: "type",
     name: t.name,
@@ -103,6 +148,7 @@ const shapes = (types: readonly SyntaxType[]) => {
     misplaced: t.params.length > 0 ? "has type parameters" : !t.direct ? "is not a variant written directly" : undefined,
     cases: new Map(casesOf(t).map((c) => [c.tag, c.args.map(argOf)] as const)),
     rule: t.rule,
+    unresolved: t.rule === undefined ? undefined : unresolved(t),
     decodeExample: (value) => {
       try {
         return { value: h.decode(schemaOf(t.name), value) }

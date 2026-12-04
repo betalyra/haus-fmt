@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"slices"
+
 	haus "github.com/betalyra/haus-fmt/go"
 )
 
@@ -65,10 +67,19 @@ func (e unitRules) oneCase(t *typ) *caseType {
 	return &b.vrt.cases[0]
 }
 
+// undefinedIn also finds a parameter a type the shape reaches doesn't have
+// (`closed < T tring >`), which a batch runner counts as a type the file
+// doesn't define (spec/rules.md Appendix A). A schema binding never gets
+// that far: resolving the file reports unknown-parameter first.
 func (e unitRules) undefinedIn(d int) (name string, pos int, found bool) {
 	unit := e.l.units[e.u]
+	// A part of a shape, with the parameters of the definition it is in.
+	type part struct {
+		t      *ty
+		params []string
+	}
 	seen := map[int]bool{d: true}
-	stack := []*ty{unit.file.types[d].ty}
+	stack := []part{{unit.file.types[d].ty, unit.file.types[d].params}}
 	defined := func(name string) bool {
 		_, own := unit.scope[name]
 		_, std := unit.std[name]
@@ -78,12 +89,19 @@ func (e unitRules) undefinedIn(d int) (name string, pos int, found bool) {
 	follow := func(name string) {
 		if at, ok := unit.scope[name]; ok && at.u == e.u && !seen[at.d] {
 			seen[at.d] = true
-			stack = append(stack, unit.file.types[at.d].ty)
+			def := unit.file.types[at.d]
+			stack = append(stack, part{def.ty, def.params})
 		}
 	}
 	for len(stack) > 0 {
-		t := stack[len(stack)-1]
+		p := stack[len(stack)-1]
+		t := p.t
 		stack = stack[:len(stack)-1]
+		push := func(ts ...*ty) {
+			for _, x := range ts {
+				stack = append(stack, part{x, p.params})
+			}
+		}
 		for _, s := range t.spreads {
 			if !defined(s.name) {
 				return s.name, s.pos, true
@@ -96,14 +114,18 @@ func (e unitRules) undefinedIn(d int) (name string, pos int, found bool) {
 				return t.name, t.pos, true
 			}
 			follow(t.name)
-			stack = append(stack, t.args...)
+			push(t.args...)
+		case tyParam:
+			if !slices.Contains(p.params, t.name) {
+				return t.name, t.pos, true
+			}
 		case tyRecord:
 			for _, f := range t.fields {
-				stack = append(stack, f.ty)
+				push(f.ty)
 			}
 		case tyVariant:
 			for _, c := range t.cases {
-				stack = append(stack, c.payload...)
+				push(c.payload...)
 			}
 		}
 	}

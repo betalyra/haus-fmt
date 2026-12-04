@@ -57,6 +57,11 @@ export interface TypeItem {
   /** The cases written in the variant itself (not copied by a spread), with their arguments. */
   readonly cases: ReadonlyMap<string, readonly Arg[]>
   readonly rule: Rule | undefined
+  /**
+   * A name the type's shape reaches, directly or through the types it names, that the file doesn't define (a
+   * type, or a parameter the type doesn't have); only in the batch format, which resolves nothing (rules.md Appendix A).
+   */
+  readonly unresolved?: string | undefined
   /** An example decoded by the type's shape, rules not applied (rules.md §4.4), or why it doesn't decode. */
   readonly decodeExample: (value: Value) => { readonly value: unknown } | { readonly error: string }
 }
@@ -616,10 +621,10 @@ function defineType(item: TypeItem, defs: Defs): TypeDef {
   const { name, cases, rule } = item
   defs.current.name = name
   defs.stats.set(name, [])
-  if (rule !== undefined) checkPlace(item, rule)
-  // A name the file doesn't define: only in the batch format, which resolves nothing (rules.md Appendix A).
-  for (const a of [...cases.values()].flat()) if (a.k === "undefined") invalid(`${name}: type ${a.name} is not defined in this file`)
   if (rule === undefined) return { cases, own: undefined, tag: undefined }
+  checkPlace(item, rule)
+  // A name the file doesn't define, reached by a ruled type's shape: only in the batch format (rules.md Appendix A).
+  if (item.unresolved !== undefined) invalid(`${name}: its shape reaches ${item.unresolved}, which the file doesn't define`)
   if (rule.examples.filter((x) => x.ok).length > LIMIT_EXAMPLES || rule.examples.filter((x) => !x.ok).length > LIMIT_EXAMPLES) {
     defer(defs, SIZE, "rule-too-large", `${name}: more than ${LIMIT_EXAMPLES} examples of a kind`)
   }
