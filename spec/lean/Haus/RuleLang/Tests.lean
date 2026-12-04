@@ -1,9 +1,10 @@
-import Haus.RuleLang.Check
+import Haus.RuleLang.Whole
 
 /-!
 # Hand-written cases
 
-The draft's examples and the corners its spike results decided, run at
+The draft's examples, the corners its spike results decided, and the rules
+of the live schemas (std/time, std/uuid, the official packages), run at
 build time (`#guard`). `loads src` is the load verdict (`ok` or the error
 code); `verdict src type s` checks `type(s)` and gives `ok` or the message.
 -/
@@ -27,7 +28,7 @@ def withRule (defs conds : String) : String :=
 
 def isOk (defs conds : String) : String := loads (withRule defs conds)
 
-/-! ## The draft's std/time sketch, verbatim (examples added) -/
+/-! ## The draft's std/time sketch, verbatim (examples added; the live file is further down) -/
 
 def time : String := "
 fn leap(y) = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
@@ -116,47 +117,49 @@ type Duration = closed < Duration String > by \"x\"
 #guard verdict time "YearMonth" "2024-1x" == "does not match"
 #guard verdict time "Nope" "x" == "not a type of these rules"
 
-/-! ## The official rules, rewritten (draft, "The existing rules") -/
+/-! ## The live schemas: std/time, std/uuid and the official packages
 
-def uuid : String := "
-pattern hexl = digit | \"a\"..\"f\"
-type Uuid = closed < Uuid String >
-  by \"RFC 9562 section 4, lowercase only\"
-  where Uuid(s): s is hexl*8 \"-\" hexl*4 \"-\" hexl*4 \"-\" hexl*4 \"-\" hexl*12 otherwise \"no uuid\"
-  ok  Uuid(\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\")
-  bad Uuid(\"0190C7A8-5b6e-7d3f-9a41-6c2e8f1b0d57\")
-"
-#guard verdict uuid "Uuid" "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57" == "ok"
-#guard verdict uuid "Uuid" "0190C7A8-5b6e-7d3f-9a41-6c2e8f1b0d57" == "no uuid"
-#guard verdict uuid "Uuid" "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d571" == "longer than 36 characters"
+The files the bindings read, with their rules (`Haus.Time.Check` and
+`Haus.Packages` read them too). Each loads, and every example of its rules
+holds: an `ok` one decodes with every rule, a `bad` one doesn't (rules.md
+§10: a check runs the examples, a compile doesn't). Lake doesn't see the
+files `include_str` reads: after changing one, rebuild this module. -/
 
-def money : String := "
-type Currency = < >
-  by \"ISO 4217, the form of a code\"
-  where tag is upper*3 otherwise \"no code\"
-  ok  EUR
-  bad Eur
-type Money = closed < Money Decimal Currency >
-"
-#guard loads money == "ok"
-#guard verdict money "Currency" "x" == "no code"
+def liveTime : String := include_str "../../../std/time.schema.haus"
+def liveUuid : String := include_str "../../../std/uuid.schema.haus"
+def liveMoney : String := include_str "../../../../extensions/money/schema.haus"
+def liveGeo : String := include_str "../../../../extensions/geo/schema.haus"
 
-def geo : String := "
-type LatLng = closed < LatLng Float64 Float64 >
-  by \"WGS 84, degrees, latitude first\"
-  where LatLng(lat, lng):
-    lat in -90..90                            otherwise \"the latitude is out of range\",
-    lng in -180..180                          otherwise \"the longitude is out of range\"
-  ok  LatLng(38.7223, -9.1393)
-  bad LatLng(91, 0)
-type BBox = closed < BBox LatLng LatLng >
-  by \"RFC 7946, section 5\"
-  where BBox(LatLng(south, _), LatLng(north, _)):
-    south <= north                            otherwise \"the south edge is north of the north edge\"
-  ok  BBox(LatLng(0, 170), LatLng(10, -170))
-  bad BBox(LatLng(10, 0), LatLng(0, 0))
-"
-#guard loads geo == "ok"
+/-- Whether every example of every rule of `src` holds: an `ok` one decodes with every rule, a `bad` one doesn't. -/
+def examplesHold (src : String) : Bool :=
+  match load src.toList, parseFile src.toList with
+  | .ok R, .ok ds => ds.all fun
+    | .type n _ _ (some r) => r.examples.all fun e => (checkValueWhole R ds n e.value == .ok) == e.ok
+    | _ => true
+  | _, _ => false
+
+#guard [liveTime, liveUuid, liveMoney, liveGeo].all (loads · == "ok")
+#guard [liveTime, liveUuid, liveMoney, liveGeo].all examplesHold
+-- An example that doesn't hold is noticed.
+#guard !examplesHold (liveUuid.replace "ok  Uuid(\"00000000-0000-0000-0000-000000000000\")" "ok  Uuid(\"0000\")")
+
+-- The messages of the live rules.
+#guard verdict liveTime "Date" "2025-02-29" == "the month has no such day"
+#guard verdict liveTime "Date" "2025-13-01" == "not a date YYYY-MM-DD"
+#guard verdict liveTime "Instant" "2024-02-29T00:00:00-00:00" == "the offset zero is Z or +00:00, not -00:00"
+#guard verdict liveTime "TimeZone" "Z" == "Z is the offset letter, not a zone name"
+#guard verdict liveTime "TimeZone" (String.ofList (List.replicate 256 'a')) == "longer than 255 characters"
+#guard verdict liveTime "Duration" "PT" == "a duration has at least one component"
+#guard verdict liveTime "Duration" "P1DT" == "T is followed by hours, minutes or seconds"
+#guard verdict liveTime "Duration" "P104249991374DT27392S" == "days and time together are 2^53 seconds or more"
+#guard verdict liveUuid "Uuid" "0190C7A8-5b6e-7d3f-9a41-6c2e8f1b0d57" == "not a UUID: 8-4-4-4-12 lowercase hexadecimal digits"
+#guard verdict liveUuid "Uuid" "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d571" == "longer than 36 characters"
+#guard (load liveMoney.toList).toOption.map (checkTag · "Currency" "Eur") ==
+  some (some "a currency is three capital letters A-Z, without payload")
+#guard (load liveGeo.toList).toOption.map (fun R => checkWhole R ((parseFile liveGeo.toList).toOption.getD []) "BBox"
+  "BBox(LatLng(10, 0), LatLng(0, 1))") == some (.no "the south edge is north of the north edge")
+#guard (load liveGeo.toList).toOption.map (fun R => checkWhole R ((parseFile liveGeo.toList).toOption.getD []) "BBox"
+  "BBox(LatLng(91, 0), LatLng(92, 1))") == some (.at "$[0]" "the latitude is not between -90 and 90")
 
 /-! ## Ambiguity (draft, Compiling step 6, and the spike's corrections) -/
 

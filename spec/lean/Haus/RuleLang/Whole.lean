@@ -311,6 +311,14 @@ inductive Whole where
   | err (code : String)
   deriving Repr, DecidableEq, Inhabited
 
+/-- The value `v` decoded with the type `type` in the environment `env`, every rule of `R` included. -/
+def decodeWhole (R : Rules) (env : Schema.Env) (type : String) (v : Value) : Whole :=
+  match decodeR env (hasRule R) (ruleOf R env) (.ref type) v with
+  | .ok _ => .ok
+  | .error (.shape e) => .err ((e.code.map Code.name).getD "type-mismatch")
+  | .error (.rule [] n m) => if n == type then .no m else .at "$" m
+  | .error (.rule p _ m) => .at ({ path := p, reason := "" } : Error).place m
+
 /--
 **A whole value**: the text `text` read as one haus document and decoded
 with the type `type` of the rules file whose definitions are `ds` and whose
@@ -322,11 +330,12 @@ def checkWhole (R : Rules) (ds : List Def) (type : String) (text : String) : Who
   | .ok env =>
     match Parser.parseDocument {} text.toList with
     | .error e => .err e.code.name
-    | .ok v =>
-      match decodeR env (hasRule R) (ruleOf R env) (.ref type) v with
-      | .ok _ => .ok
-      | .error (.shape e) => .err ((e.code.map Code.name).getD "type-mismatch")
-      | .error (.rule [] n m) => if n == type then .no m else .at "$" m
-      | .error (.rule p _ m) => .at ({ path := p, reason := "" } : Error).place m
+    | .ok v => decodeWhole R env type v
+
+/-- A value already read, decoded as `checkWhole` decodes its text: a rule's example, say. -/
+def checkValueWhole (R : Rules) (ds : List Def) (type : String) (v : Value) : Whole :=
+  match shapeEnv ds with
+  | .error e => .err e.code.name
+  | .ok env => decodeWhole R env type v
 
 end Haus.RuleLang

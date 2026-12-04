@@ -19,17 +19,16 @@ and a reference parser that computes it.
 | [`Haus/Pretty/`](Haus/Pretty) | The block strings of the pretty layout (spec §4, §11), and the proofs that they parse back and that no line ends in a blank |
 | [`Haus/Layout/`](Haus/Layout) | The three layouts of spec §11 written from values, without comments: compact and minimised (one writer, the spacing a parameter; minimised is `Canonical.write`) and pretty, with the proofs that they parse back and that a compact or minimised stream splits by lines; and the standard formatter (`Format.lean`), which keeps comments, blank lines and spellings, on a concrete syntax tree, with the proof that its compact and minimised layouts keep the values |
 | [`Haus/Stream.lean`](Haus/Stream.lean), [`Haus/Stream/`](Haus/Stream) | A model of the bindings' stream readers (spec §6), and the proofs that the chunks don't matter and that it reads what `parse` does; the value limit (§7) and strict mode (§6) on top of it (`Stream/Limited.lean`) |
-| [`Haus/Time/`](Haus/Time) | The std/time rule ([`std/time.md`](../std/time.md)): the rules, a checker, and the proof that it computes them |
+| [`Haus/Time/`](Haus/Time) | std/time ([`std/time.md`](../std/time.md)): checked by the rule engine on the live schema [`std/time.schema.haus`](../std/time.schema.haus) (`Check.lean`); the rules as Lean definitions (`Spec.lean`) and what valid values guarantee: one spelling per value, zone names that stay in the tz database, durations that fit, the calendar |
 | [`Haus/Schema/`](Haus/Schema) | Decoding with a schema (spec §15): resolved types, exact float rounding and spelling, the reference decoder and encoder, the rules they follow, and the round trip |
 | [`Haus/SchemaFile/`](Haus/SchemaFile) | Schema files (spec §14): types as written, a reader for `.schema.haus` text, the checker of §14's static rules, instances of generic types and their resolved types (`load`: text to the environment decoding reads); the proofs that a checked file has finitely many instances (§9.10, with a bound) and that decoding with what `load` returns never fails because of the schema |
 | [`Haus/Schema/Secrets.lean`](Haus/Schema/Secrets.lean) | Encoding a secret (spec §15): refused without `revealSecrets` (`cannot-encode` at the first secret, `secretAt`), written in full with it (`encodeWith`) |
 | [`Haus/Schema/Codec.lean`](Haus/Schema/Codec.lean) | Codecs (spec §13.4): a codec as a check on the value the schema decoded, and the laws of §13.4 proven once for every codec |
-| [`extensions/<name>/lean/`](../../extensions), [`Rules.lean`](Rules.lean) | The official packages' rules ([`packages.md`](../packages.md) §6) `@haus-fmt/money/iso`, `@haus-fmt/geo/wgs84` and `@haus-fmt/uuid/rfc9562`, kept with their packages as the libraries `HausMoney`, `HausGeo`, `HausUuid` (the `srcDir`s in `lakefile.toml`): each rule as a definition, a checker proven to compute it, the rule as a codec; `Rules.lean` is the second executable, `haus-rules`, which runs their test vectors. The core library `Haus` and `haus-ref` don't import them |
 | [`Haus/Version.lean`](Haus/Version.lean) | Versions (spec §10): `Extends old new`, with the JSON mappings, the hash, the default limits and the error codes |
 | [`Haus/Json/`](Haus/Json) | The JSON mappings (spec §16): JSON as data and as text, base64 and hex, the JSON import, self-describing and schema-based JSON, and the proofs that they round-trip and are unique, that naming a record case's record changes nothing, that an older reader reads a newer writer's JSON (§13.3), and that the readers return no duplicate keys |
-| [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §7; `Rules.lean`, `Official.lean`): the built-in official packages, the manifest's `rules` field and `missing-rule` |
+| [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §6; `Compile.lean`, `Official.lean`): the built-in official packages, no `rules` field in a manifest, and the rules in each reached package's `schema.haus` loaded by the rule engine |
 | [`Main.lean`](Main.lean) | `haus-ref`, the parser, the layout writers, the schema-file reader and the decoders on the command line |
-| [`Haus/RuleLang/`](Haus/RuleLang), [`RuleLang.lean`](RuleLang.lean) | A model of the proposed rule language (design draft 3, a spike): the parser, the load checks (scope and kinds, sizes, 64-bit intervals, the position automaton and its exact ambiguity check), the one-pass matcher and the conditions, and whole values (`Whole.lean`: a value decoded with the reference decoder, every part's rule checked inside out, for the batch format's `=TYPE` lines). Written clean-room from the draft; it imports the data parser and, for whole values, the schema-file reader and the reference decoder, and none of the proofs. `RuleLang.lean` is `haus-rulelang`, the runner of the differential rule fuzz (`DIR N`, the batch format of `rules.md` Appendix A) and of an engine check against the patterns' meaning (`--engine SEED COUNT`) |
+| [`Haus/RuleLang/`](Haus/RuleLang), [`RuleLang.lean`](RuleLang.lean) | A model of the rule language ([`rules.md`](../rules.md); written from design draft 3): the parser, the load checks (scope and kinds, sizes, 64-bit intervals, the position automaton and its exact ambiguity check), the one-pass matcher and the conditions, and whole values (`Whole.lean`: a value decoded with the reference decoder, every part's rule checked inside out, for the batch format's `=TYPE` lines). Written clean-room from the draft; it imports the data parser and, for whole values, the schema-file reader and the reference decoder, and none of the proofs. `RuleLang.lean` is `haus-rulelang`, the runner of the rules suite and the differential rule fuzz (`DIR N`, the batch format of `rules.md` Appendix A) and of an engine check against the patterns' meaning (`--engine SEED COUNT`). The model checks std/time and loads the rules of packages with this engine |
 | [`scripts/schema-types.ts`](scripts/schema-types.ts), [`schema-suite.json`](schema-suite.json), [`json-suite.json`](json-suite.json) | The schema suite's and the JSON suite's types, resolved by the TypeScript binding's schema-file parser: `--json-suite` decodes with them, `--schema-suite` compares them with the Lean reader's on every case; a record case written by name keeps the name, and the model finds the record itself |
 
 It needs [elan](https://github.com/leanprover/elan) (`brew install elan-init`);
@@ -49,10 +48,7 @@ lake build
 .lake/build/bin/haus-ref --schema-suite ../../test-suite/schema  # the schema suite (spec §14, §15)
 .lake/build/bin/haus-ref --json-suite ../../test-suite/json      # the JSON suite (spec §16)
 .lake/build/bin/haus-ref --packages ../../test-suite/packages/cases.haus  # the package suite (spec §13.3)
-.lake/build/bin/haus-ref --packages ../../test-suite/packages/rules.haus  # its rules cases (packages.md §3, §4, §7)
-.lake/build/bin/haus-rules --rule @haus-fmt/money/iso ../../extensions/money/rules/iso.vectors.haus  # a rule's vectors
-.lake/build/bin/haus-rules --rule @haus-fmt/geo/wgs84 ../../extensions/geo/rules/wgs84.vectors.haus
-.lake/build/bin/haus-rules --rule @haus-fmt/uuid/rfc9562 ../../extensions/uuid/rules/rfc9562.vectors.haus
+.lake/build/bin/haus-ref --packages ../../test-suite/packages/rules.haus  # its rules cases (packages.md §3, §4, §6)
 .lake/build/bin/haus-ref --stream-suite ../../test-suite/stream  # the stream suite (spec §6, §7, §15 "Streams")
 .lake/build/bin/haus-ref --positions ../../test-suite/positions/cases.haus  # error lines and columns (spec §8)
 .lake/build/bin/haus-ref --equality ../../test-suite/equality/cases.haus    # equals and compare (spec §2, §12)
@@ -60,6 +56,7 @@ lake build
 .lake/build/bin/haus-ref --format-suite ../../test-suite/format  # the format suite with the standard formatter (spec §11)
 .lake/build/bin/haus-ref --format-batch pretty 2 80 DIR N  # the standard formatter for fuzz/: each file reformatted, as JSON
 .lake/build/bin/haus-rulelang DIR N               # the rule language's batch runner (fuzz/src/rule-diff.ts --runner lean=…)
+node ../../test-suite/rules/check.ts -- .lake/build/bin/haus-rulelang  # the rules suite (rules.md Appendix A)
 .lake/build/bin/haus-rulelang --engine 1 3000     # matcher, captures and ambiguity against the enumerated meaning
 ```
 
@@ -104,11 +101,7 @@ For fuzzing the JSON mappings, one case per line: `--json-batch TYPES FILE`
 type), `--haus-json-batch FILE` (a haus value: its self-describing JSON, in
 the envelope), `--haus-json-read-batch FILE` (an envelope read as a haus
 value) and `--import-batch FILE` (any JSON text imported as a haus value).
-Each prints `ok …` or `err …`. `haus-rules --rule-batch NAME FILE` does the
-same for an official package's rule (`TYPE HEX`, a haus value of a type of
-the rule's package): `ok <canonical form>` when it is accepted, `err PLACE
-CODE REASON` when the schema rejects it and `err $ rule-rejected REASON`
-when the rule does.
+Each prints `ok …` or `err …`.
 
 Errors carry the code of spec §17 ([`Haus/ErrorCode.lean`](Haus/ErrorCode.lean)):
 the parser's (syntax and limits), the schema-file checker's, the schema
@@ -204,11 +197,22 @@ is always enough. Only Lean's standard axioms are used
 
 The full plan, including the security properties, is in [`PLAN.md`](PLAN.md).
 
-**About std/time:** `Time.check_iff : check ty s = true ↔ Valid ty s`. The
-checker behind `haus-ref --time` computes exactly the rules of
-[`std/time.md`](../std/time.md), written as definitions in
-[`Haus/Time/Spec.lean`](Haus/Time/Spec.lean). Every row of the spec's rules
-table is also a `#guard` test in [`Haus/Time/Check.lean`](Haus/Time/Check.lean).
+**About std/time:** its rules are written in the rule language, in the live
+schema [`std/time.schema.haus`](../std/time.schema.haus), and the model
+checks a string as a binding does: the rule engine loads that file
+(`include_str`) and `Time.check ty s` runs the rule of `ty` on `ty(s)`
+([`Haus/Time/Check.lean`](Haus/Time/Check.lean)); a rejection is still
+`invalid-time`. `haus-ref --time`, the decoders and the JSON reader use it.
+Every row of the rules table of [`std/time.md`](../std/time.md) is a
+`#guard` test there, run through the engine. The rules are also written as
+Lean definitions, `Valid`, in [`Haus/Time/Spec.lean`](Haus/Time/Spec.lean),
+for the theorems below. That the engine on the file accepts exactly `Valid`
+is not proven: the hand-written checker it replaced had that proof
+(`check_iff`), which went with it; restating it for the engine would mean
+proving what the file's patterns and conditions accept, through the engine's
+own theorems (`load_run_iff` and the others below), and is not done. The
+theorems below are about `Valid`; the pieces that read a valid string's value
+(`Parts.lean`, with their lemmas in `PartsCorrect.lean`) were the checker's.
 [`Haus/Time/Props.lean`](Haus/Time/Props.lean) proves what valid values
 guarantee: a zone name looked up as a file under a directory stays inside
 it (`ZoneName.lookup_eq`), and a duration's fields fit in 32 bits, 2⁵³
@@ -225,7 +229,7 @@ has two spellings, `Z` and `+00:00` (`offset_same_iff`, `instant_offset_zero`):
 two `Instant`s are the same value (the same instant with the same offset)
 exactly when they differ at most in trailing zeros and in that
 (`instant_value_same_iff`). `-00:00` is no offset (`not_offset_minusZero`),
-so no `Instant` ends in it (`not_instant_minusZero`, `check_instant_minusZero`).
+so no `Instant` ends in it (`not_instant_minusZero`).
 
 **About the canonical form** (spec §12), in [`Haus/RoundTrip/`](Haus/RoundTrip):
 
@@ -420,42 +424,18 @@ every check does):
 | `Codec.same_value` | Two codecs that both accept a value agree on what it is; they differ only in what they accept |
 | `Codec.decode_encode_of` | A codec whose host type keeps less (a `Date` for an `Instant`) still has decode, encode, decode, when what it writes is a value of the type that reads back as the same host value |
 
-The official packages' rules (`extensions/<name>/lean/`, namespace
-`Haus.Rules`) state their prose (`extensions/*/rules/*.md`) on the
-decoded value, with a checker
-proven to compute each (`Money.check_iff`, `Geo.check_iff`, `Uuid.check_iff`), and are codecs
-(`Money.codec_decode`, `Geo.codec_decode`, `Uuid.codec_decode`: the codec accepts exactly the
-values the schema decodes that the rule accepts, kept as decoded; with
-`codec_keeps`, every law above). `@haus-fmt/money/iso`: a `Currency` is a
-bare tag of three capitals `A`–`Z`, a `Money` any `Decimal` with such a
-currency. Both codecs in one `Money` run from the inside out
-(`Money.decodeInsideOut`, §13.4): the currency's first, so a bad currency
-is rejected at its own place, `$[1]`; together they accept exactly what the
-codec of `Money` alone accepts (`Money.decodeInsideOut_ok`).
-`@haus-fmt/geo/wgs84`: the ranges are stated on the exact value of
-the decoded float as a rational number (`Geo.toRat?`; `NaN` and the
-infinities have none, so they are rejected), and checked with products of
-integers; `BBox` also needs `sw.lat ≤ ne.lat`. `@haus-fmt/uuid/rfc9562`:
-the string of a `Uuid` fits the pattern 8-4-4-4-12, a hyphen or a digit
-`0`–`9`, `a`–`f` at each place (`Uuid.check_iff`), and two accepted texts
-with the same 32 digit values are the same text (`Uuid.one_spelling`, X4),
-so each UUID has one spelling. The packages' schemas are
-written in Lean (`Money.env`, `Geo.env`, `Uuid.env`), as `scripts/schema-types.ts`
-resolves `extensions/*/schema.haus` (compared by hand, not in CI). `haus-rules --rule NAME FILE` runs a vectors file: an
-`Accept` passes when the rule accepts `value` and writes back the same
-value as `output` (or `value`), and exactly `output` when one is given; a
-`Reject` when `value` is valid for the schema of its type (the shape) and
-the rule rejects it with `rule-rejected`, so the rejection comes from the rule: a `Reject` the
-schema already rejects fails, with the schema's error. The rule accepts
-what its check, as a codec, accepts (`Rule.decode_ok`), so the laws of
-`Codec` hold for it; only its rejection's code is its own. A vector's `looser`
-and `reshaped` types (the runs with an application's codec, packages.md §6)
-must be types of the package, and the vector runs once: a rule here is a
-predicate on the value the schema decoded, and the model has no codecs on a
-value's parts, so that no inner codec changes what a rule sees is a model
-fact, true by construction, not a theorem. Checking only hands the rule the
-same value as decoding (`Rule.checkOnly_eq_decode`). All three vectors files
-pass.
+The official packages' rules (`@haus-fmt/money`, `@haus-fmt/geo`) and
+std/uuid's are written in the rule language in their schemas, like
+std/time's. The model has no Lean code of its own for them: the rule engine
+loads the live files, and [`Haus/RuleLang/Tests.lean`](Haus/RuleLang/Tests.lean)
+checks that each loads and that every `ok` and `bad` example of its rules
+holds, decoded with every rule (`checkValueWhole`); the rules suite
+(`test-suite/rules/`) runs them through `haus-rulelang`. Until packages 0.3
+they were Lean definitions with checkers proven to compute them
+(`Money.check_iff`, `Geo.check_iff`, `Uuid.check_iff`), codecs with the laws
+above (`codec_decode`, `codec_keeps`, `codec_decode_encode`), one spelling
+per UUID (`Uuid.one_spelling`) and a runner of their test vectors
+(`haus-rules`); those went with the rules they were about.
 
 **About JSON** (spec §16), in [`Haus/Json/`](Haus/Json). JSON is modelled
 as data (`JSON`): numbers keep their text, and `JSON.Equiv` compares as §16
@@ -624,30 +604,27 @@ time, with Hoare-style triples for the resolver's monad (`Run.lean`) and
 The npm lookup of packages 0.1 (`Mode.npm`, the walk and a project's
 `package.json`) stays in the model because the theorems above cover it; no
 case of the suite and no command-line option turns it on, as packages 0.2
-has no lookup ([`packages.md`](../packages.md) §2).
+and later have no lookup ([`packages.md`](../packages.md) §2).
 
 **The package layer's compile** ([`packages.md`](../packages.md) §3, §4,
-§7), in [`Packages/Rules.lean`](Haus/Packages/Rules.lean), runs on top of
-the resolver, which it doesn't change, so the theorems above hold as they
-are. `compile tree config root program`: a package given with an official
-package's name must be byte for byte the built-in one (`officialCopies`,
+§6), in [`Packages/Compile.lean`](Haus/Packages/Compile.lean), runs on top
+of the resolver, which it doesn't change, so the theorems above hold as they
+are. `compile tree config root`: a package given with an official package's
+name must be byte for byte the built-in one (`officialCopies`,
 `duplicate-package`); the built-in packages
 ([`Packages/Official.lean`](Haus/Packages/Official.lean), the files of
 `extensions/` read with `include_str`) are written into the tree and given
-by their directory; then `resolveIn`; then, on success, the `rules` field of
-every package reached (`checkRulesField`: a record of rule names
-`[a-z][a-z0-9-]*`, each type defined without parameters and not as a
-`Stream`, and `rules/<name>.md` a regular file unless the package is built
-in; else `package-manifest`) and `missing-rule` for each type with a rule
-that the schema reaches (`reachedTypes`: from the application files'
-definitions through the types they name, across imports) and that the
-program doesn't implement (built in for the
-official packages, `Program.withRule`) and doesn't take shape-only
-(`Program.shapeOnly`): one error, at no place, for all such types, whose
-list (`Compiled.missing`: each type id with its rule, sorted by type id) the
-compile returns beside the resolver's `Outcome`, whose `Err` stays a code and
-a message. `haus-ref --packages` runs `cases.haus` and `rules.haus` with it,
-comparing a case's `missing` with that list. Nothing about it is proven yet.
+by their directory; then `resolveIn`; then, on success, every package
+reached (`checkPackage`): a manifest with the field `rules` (packages.md
+0.2's) is `package-manifest`, and the rules in its `schema.haus` must load
+with the rule engine (`rule-invalid`, `rule-too-large`, `schema-syntax`),
+the engine knowing the types of the packages and standard modules the file
+imports (`importedTypes`). The engine checks a rule's examples against the
+type's shape and doesn't run them. `haus-ref --packages` runs `cases.haus`
+and `rules.haus` with it. Nothing about it is proven yet. The application's
+own schema files are read only for their imports here: whether their rules
+load is the schema-file checker's matter, and `Haus.SchemaFile` doesn't
+read rules (nor `std/uuid`) yet.
 
 With two mistakes in one schema, the error reported does depend on the
 order (`Order.lean`); the spec doesn't say which one is reported, and R3 is

@@ -3,7 +3,8 @@
 
 The codes of the catalogue (spec §17, `spec/errors.haus`) that the reference
 reports: the parser's (syntax and limits), the schema decoder's, the JSON
-readers' and writers' (§16), package resolution's (§13.3) and the
+readers' and writers' (§16), package resolution's (§13.3), a compile's
+loading of the rules in a package's `schema.haus` (packages.md §6) and the
 schema-file checker's (§14). A code
 names the mistake, the same in every binding; `Code.name` is its text. The
 TypeScript tests check that every name here is in the catalogue.
@@ -43,8 +44,8 @@ inductive Code
   | importNotFound | importVersion | importCycle | duplicatePackage | undeclaredPackage
   | packageManifest | packageVersion | packagePath | fileTooLarge | tooManyFiles
   | importOutsideRoot
-  -- the package layer's rules (packages.md §7): a package's rule the program doesn't implement
-  | missingRule
+  -- rules in a package's schema.haus (packages.md §6, rules.md §10), as a compile loads them
+  | ruleInvalid | ruleTooLarge
   -- the static rules of schema files (§14), as the schema-file checker reports them
   | wrongArity | redefinePrelude | unknownParameter | invalidParameter | underscoreType
   | duplicateField | duplicateTag | closedEmptyVariant | invalidSpread | spreadCycle
@@ -141,7 +142,8 @@ def Code.name : Code → String
   | .fileTooLarge => "file-too-large"
   | .tooManyFiles => "too-many-files"
   | .importOutsideRoot => "import-outside-root"
-  | .missingRule => "missing-rule"
+  | .ruleInvalid => "rule-invalid"
+  | .ruleTooLarge => "rule-too-large"
   | .wrongArity => "wrong-arity"
   | .redefinePrelude => "redefine-prelude"
   | .unknownParameter => "unknown-parameter"
@@ -181,7 +183,7 @@ def Code.all : List Code := [
   .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm, .schemaSyntax,
   .unknownModule, .unknownImport, .duplicateImport, .duplicateType, .importNotFound,
   .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest,
-  .packageVersion, .packagePath, .fileTooLarge, .tooManyFiles, .importOutsideRoot, .missingRule, .wrongArity, .redefinePrelude,
+  .packageVersion, .packagePath, .fileTooLarge, .tooManyFiles, .importOutsideRoot, .ruleInvalid, .ruleTooLarge, .wrongArity, .redefinePrelude,
   .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag,
   .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream,
   .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace,
