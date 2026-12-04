@@ -22,7 +22,8 @@ import Haus.Complete.Values
 import Haus.Correct
 import Haus.Time.Spec
 import Haus.Time.Check
-import Haus.Time.Correct
+import Haus.Time.Parts
+import Haus.Time.PartsCorrect
 import Haus.Time.Props
 import Haus.Time.Calendar
 import Haus.Time.Spelling

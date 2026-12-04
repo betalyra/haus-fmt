@@ -1,196 +1,49 @@
 import Haus.Time.Spec
+import Haus.RuleLang.Check
 
 /-!
-# std/time: the checker
+# std/time: checking a string
 
-`check ty s` computes `Valid ty s` (proven in `Haus.Time.Correct`). Each
-piece reads from the front of the string and returns what is left.
+std/time's rules are written in the rule language, in the live schema
+[`spec/std/time.schema.haus`](../../../std/time.schema.haus) (core §15,
+`rules.md`). The model checks a std/time string the way a binding does: the
+rule engine (`Haus.RuleLang`) loads that file, and `check ty s` runs the rule
+of the type `ty` on `ty(s)`. There is no checker of its own: the file read
+here is the one the bindings read, byte for byte.
+
+A string the rule rejects is still `invalid-time` at the string, not
+`rule-rejected` (core §15, errors.md): the decoders that call `check` say so.
+
+`Haus.Time.Spec` states the same rules as Lean definitions (`Valid`), for the
+properties proven about them (`Calendar`, `Props`, `Spelling`). That the
+engine on this file accepts exactly `Valid` is not proven (the hand-written
+checker that preceded it was, `check_iff`); the rows below, one per rule of
+`spec/std/time.md`, run through the engine.
+
+Lake doesn't see the file `include_str` reads: after changing
+`spec/std/time.schema.haus`, rebuild this module (`lake build
+Haus.Time.Check` after touching it, or a clean build, as CI makes).
 -/
 
 namespace Haus.Time
 open Haus
 
-/-- Exactly `n` digits: them and the rest. -/
-def digitsN : Nat → Text → Option (Text × Text)
-  | 0, t => some ([], t)
-  | n + 1, c :: t => if isDigit c then (digitsN n t).map fun (ds, r) => (c :: ds, r) else none
-  | _ + 1, [] => none
+/-- The live schema of std/time, with its rules. -/
+def schemaText : String := include_str "../../../std/time.schema.haus"
 
-/-- The character `c`, then the rest. -/
-def lit (c : Char) : Text → Option Text
-  | d :: t => if d == c then some t else none
-  | [] => none
+/-- std/time's rules, as the engine loads them. The file loads (checked below). -/
+def rules : RuleLang.Rules := (RuleLang.load schemaText.toList).toOption.getD default
 
-/-- An optional fraction: `.` and 1–9 digits. -/
-def fraction : Text → Option (Text × Text)
-  | '.' :: t =>
-    let ds := t.takeWhile isDigit
-    if 1 ≤ ds.length && ds.length ≤ 9 then some ('.' :: ds, t.dropWhile isDigit) else none
-  | t => some ([], t)
+#guard (RuleLang.load schemaText.toList).toOption.isSome
+#guard TimeType.all.all fun ty => rules.types.any (·.name == ty.name)
 
-/-- `YYYY-MM-DD`, its shape only: year, month and day. -/
-def date? (s : Text) : Option ((Text × Text × Text) × Text) := do
-  let (y, s) ← digitsN 4 s
-  let s ← lit '-' s
-  let (m, s) ← digitsN 2 s
-  let s ← lit '-' s
-  let (d, s) ← digitsN 2 s
-  return ((y, m, d), s)
-
-def dateOk (y m d : Text) : Bool :=
-  1 ≤ num m && num m ≤ 12 && 1 ≤ num d && num d ≤ daysIn (num y) (num m)
-
-/-- `hh:mm:ss[.f]`, its shape only. -/
-def time? (s : Text) : Option ((Text × Text × Text) × Text) := do
-  let (h, s) ← digitsN 2 s
-  let s ← lit ':' s
-  let (m, s) ← digitsN 2 s
-  let s ← lit ':' s
-  let (sec, s) ← digitsN 2 s
-  let (_, s) ← fraction s
-  return ((h, m, sec), s)
-
-def timeOk (h m sec : Text) : Bool := num h ≤ 23 && num m ≤ 59 && num sec ≤ 59
-
-/-- `±hh:mm`, the whole text. -/
-def numOffsetOk : Text → Bool
-  | [sg, h1, h2, ':', m1, m2] =>
-    (sg == '+' || sg == '-') && isDigit h1 && isDigit h2 && isDigit m1 && isDigit m2 &&
-      num [h1, h2] ≤ 23 && num [m1, m2] ≤ 59 && !(sg == '-' && num [h1, h2] == 0 && num [m1, m2] == 0)
-  | _ => false
-
-/-- An offset at the front: `Z` or six characters `±hh:mm`. -/
-def offset? : Text → Option (Text × Text)
-  | 'Z' :: r => some (['Z'], r)
-  | t => if numOffsetOk (t.take 6) then some (t.take 6, t.drop 6) else none
-
-def zoneNameOk (z : Text) : Bool :=
-  z.length ≤ 255 && (match z with | c :: _ => isLetter c | [] => false) &&
-    (z.splitOn '/').all fun p => p != [] && p != ['.'] && p != ['.', '.'] && p.all isZoneChar
-
-def zoneOk (z : Text) : Bool := numOffsetOk z || (z != ['Z'] && z != ['z'] && zoneNameOk z)
-
-def checkDate (s : Text) : Bool :=
-  match date? s with
-  | some ((y, m, d), []) => dateOk y m d
-  | _ => false
-
-def checkYearMonth (s : Text) : Bool :=
-  match digitsN 4 s with
-  | some (_, '-' :: r) =>
-    match digitsN 2 r with
-    | some (m, []) => 1 ≤ num m && num m ≤ 12
-    | _ => false
-  | _ => false
-
-def checkTime (s : Text) : Bool :=
-  match time? s with
-  | some ((h, m, sec), []) => timeOk h m sec
-  | _ => false
-
-/-- A date, `T` and a time: whether they are valid, and the rest. -/
-def dateTime? (s : Text) : Option (Bool × Text) := do
-  let ((y, m, d), s) ← date? s
-  let s ← lit 'T' s
-  let ((h, mi, sec), s) ← time? s
-  return (dateOk y m d && timeOk h mi sec, s)
-
-def checkDateTime (s : Text) : Bool :=
-  match dateTime? s with
-  | some (ok, []) => ok
-  | _ => false
-
-/-- A date-time and an offset: whether they are valid, and the rest. -/
-def instant? (s : Text) : Option (Bool × Text) := do
-  let (ok, s) ← dateTime? s
-  let (o, s) ← offset? s
-  return (ok && (o == ['Z'] || numOffsetOk o), s)
-
-def checkInstant (s : Text) : Bool :=
-  match instant? s with
-  | some (ok, []) => ok
-  | _ => false
-
-def checkZoned (s : Text) : Bool :=
-  match instant? s with
-  | some (ok, '[' :: r) =>
-    match r.dropWhile (· != ']') with
-    | [']'] => ok && zoneOk (r.takeWhile (· != ']'))
-    | _ => false
-  | _ => false
-
-/-! ## Durations -/
-
-/-- No leading zero: `0` itself is fine. -/
-def noLeadingZero : Text → Bool
-  | '0' :: _ :: _ => false
-  | _ => true
-
-/-- An optional component `n U`: its value if it is there, and the rest. -/
-def component (u : Char) (t : Text) : Option Nat × Text :=
-  let ds := t.takeWhile isDigit
-  match t.dropWhile isDigit with
-  | c :: r => if ds != [] && noLeadingZero ds && c == u then (some (num ds), r) else (none, t)
-  | [] => (none, t)
-
-/-- The seconds `n[.f]S`, if they are there, and the rest. -/
-def seconds (t : Text) : Option Nat × Text :=
-  let ds := t.takeWhile isDigit
-  match fraction (t.dropWhile isDigit) with
-  | some (_, 'S' :: r) => if ds != [] && noLeadingZero ds then (some (num ds), r) else (none, t)
-  | _ => (none, t)
-
-def durationBounds (y mo w d h mi se : Option Nat) : Bool :=
-  y.getD 0 < 2 ^ 32 && mo.getD 0 < 2 ^ 32 && w.getD 0 < 2 ^ 32 &&
-    d.getD 0 * 86400 + h.getD 0 * 3600 + mi.getD 0 * 60 + se.getD 0 < 2 ^ 53
-
-/-- Text with digits, none of them other than `0`. -/
-def zeroText (t : Text) : Bool := !t.isEmpty && t.all fun c => !isDigit c || c == '0'
-
-/-- Not a component that is zero. -/
-def nonzero : Option Nat → Bool
-  | some 0 => false
-  | _ => true
-
-/-- After the date components: the time part, and the checks. Zero seconds come alone. -/
-def durationTime (y mo w d : Option Nat) : Text → Bool
-  | [] => (y.isSome || mo.isSome || w.isSome || d.isSome) && durationBounds y mo w d none none none
-  | 'T' :: t =>
-    let (h, t) := component 'H' t
-    let (mi, t2) := component 'M' t
-    let (se, t) := seconds t2
-    t.isEmpty && (h.isSome || mi.isSome || se.isSome) && nonzero h && nonzero mi &&
-      (!zeroText t2 || (h.isNone && mi.isNone)) && durationBounds y mo w d h mi se
-  | _ => false
-
-/-- After the sign. -/
-def checkDurationBody : Text → Bool
-  | 'P' :: t =>
-    let (y, t) := component 'Y' t
-    let (mo, t) := component 'M' t
-    let (w, t) := component 'W' t
-    let (d, t) := component 'D' t
-    nonzero y && nonzero mo && nonzero w && nonzero d &&
-      (!zeroText t || (y.isNone && mo.isNone && w.isNone && d.isNone)) && durationTime y mo w d t
-  | _ => false
-
-/-- A `-` only before a duration that isn't zero. -/
-def checkDuration : Text → Bool
-  | '-' :: t => checkDurationBody t && t.any fun c => isDigit c && c != '0'
-  | t => checkDurationBody t
-
-/-! ## All types -/
-
-/-- Whether `s` is a valid value of the std/time type `ty`. -/
-def check : TimeType → Text → Bool
-  | .date => checkDate
-  | .time => checkTime
-  | .dateTime => checkDateTime
-  | .instant => checkInstant
-  | .zonedDateTime => checkZoned
-  | .duration => checkDuration
-  | .yearMonth => checkYearMonth
-  | .timeZone => zoneOk
+/--
+Whether `s` is a valid value of the std/time type `ty`: its rule accepts
+`ty(s)`. Irreducible: proofs about the decoders take it as given, and
+unfolding it would only unfold the engine on a long file.
+-/
+@[irreducible] def check (ty : TimeType) (s : Text) : Bool :=
+  (RuleLang.checkCase rules ty.name [.text (String.ofList s)]).isNone
 
 /-! ## The rules of spec/std/time.md, row by row -/
 
@@ -241,6 +94,8 @@ private def no (ty : TimeType) (s : String) : Bool := !check ty s.toList
 #guard ok .timeZone "zulu" && ok .zonedDateTime "2026-11-09T14:30:00Z[zulu]"
 #guard no .timeZone "-00:00" && no .timeZone "+24:00"
 #guard ok .timeZone (String.ofList (List.replicate 255 'a')) && no .timeZone (String.ofList (List.replicate 256 'a'))
+-- A zone name can't leave the tz database (Props, T3)
+#guard no .timeZone "Europe/../../../etc/passwd" && no .timeZone "/etc/passwd"
 -- RFC 9557 tags
 #guard no .zonedDateTime "2026-11-09T14:30:00Z[Europe/Lisbon][u-ca=iso8601]"
 #guard no .zonedDateTime "2026-11-09T14:30:00Z" && no .zonedDateTime "2026-11-09T14:30:00[Europe/Lisbon]"
