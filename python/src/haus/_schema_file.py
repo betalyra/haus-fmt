@@ -1659,7 +1659,9 @@ class _Checker:
                 self.fail("wrong-arity", "Stream needs 1 argument", pos)
             case _Name(name, pos):
                 return self.lookup_name(name, pos)
-            case _Var(name):
+            case _Var(name, pos):
+                if name not in env:  # a batch runner goes on past core §14 (rules.md App. A)
+                    self.fail("unknown-parameter", f"unknown type parameter {name}", pos)
                 return env[name]
             case _App():
                 return self.apply(n, env)
@@ -1909,16 +1911,23 @@ class _Checker:
     # ── rules (rules.md) ──
 
     def undefined_name(self, decl: _TypeDecl, unit: _Unit, *, reach: bool = False) -> str | None:
-        """In a batch runner, the first type name `decl`'s shape names that its file lacks (rules.md App. A)."""
+        """In a batch runner, the first type name `decl`'s shape names that its file lacks, or a parameter it doesn't
+        have (`closed < T tring >`) (rules.md App. A)."""
         if not self.runner:
             return None
-        bodies, seen = [decl.body], set[str]()
-        while bodies:  # with `reach`, through the types it names too
-            for name, _ in _names_in(bodies.pop()):
+        decls, seen = [decl], set[str]()
+        while decls:  # with `reach`, through the types it names too
+            current = decls.pop()
+            params = {p for p, _ in current.params}
+            if var := next(
+                (x.name for x in _nodes(current.body) if isinstance(x, _Var) and x.name not in params), None
+            ):
+                return var
+            for name, _ in _names_in(current.body):
                 if (d := unit.scope.get(name)) is not None:
                     if reach and name not in seen:
                         seen.add(name)
-                        bodies.append(d.decl.body)
+                        decls.append(d.decl)
                 elif name not in BUILTINS and name not in _PRELUDE_GENERIC:
                     return name
         return None

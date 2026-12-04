@@ -110,6 +110,17 @@ struct RuleSchemaTests {
         #expect(error?.position?.line == 3)
     }
 
+    @Test func aRunnerCountsAParameterTheTypeDoesntHaveAsAnUndefinedType() {
+        // Appendix A: directly or through another type, a ruled shape naming `tring` is rule-invalid.
+        let direct = "type T = closed < T tring >\n  by \"x\"\n  where T(s): len(s) > 0\n  ok T(\"a\")\n  bad T(\"\")\n"
+        let through =
+            "type U = closed < U tring >\ntype T = closed < T U >\n  by \"x\"\n  where T(_): 1 > 0\n  ok T(U(\"a\"))\n  bad T(U(\"\"))\n"
+        for text in [direct, through] {
+            let error = #expect(throws: HausError.self) { try RuleBatchFile.load(Array(text.utf8)) }
+            #expect(error?.code == .ruleInvalid)
+        }
+    }
+
     @Test func aRuleWithoutByIsASyntaxError() {
         let error = #expect(throws: HausError.self) {
             try HausSchema(parsing: "type T = closed < T String >\n  where T(s): s is \"a\"\n  ok T(\"a\")\n")
