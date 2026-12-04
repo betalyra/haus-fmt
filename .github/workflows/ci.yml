@@ -313,6 +313,17 @@ jobs:
       - name: Test with the race detector
         if: matrix.go == '1.27.x'
         run: go test -race -short ./...
+      # The rules suite (test-suite/rules, spec/rules.md Appendix A) on the
+      # batch runner of the rule engine; check.ts is plain Node.
+      - uses: actions/setup-node@v5
+        if: matrix.go == '1.27.x'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite
+        if: matrix.go == '1.27.x'
+        run: |
+          go build -o "$RUNNER_TEMP/go-rule-runner" ./internal/cmd/haus-rule-runner
+          node ../test-suite/rules/check.ts -- "$RUNNER_TEMP/go-rule-runner"
       # Pull requests: 10 s a target, and only when Go changed; nightly: 10 min.
       - name: Fuzz
         if: matrix.go == '1.27.x' && (github.event_name != 'pull_request' || needs.changes.outputs.go == 'true')
