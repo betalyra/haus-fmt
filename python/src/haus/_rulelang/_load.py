@@ -382,9 +382,16 @@ class _Loader:
 
     def automaton(self, p: Pattern) -> Automaton:
         a = build(p, self.lookup())
-        if (text := ambiguity(a)) is not None:
+        if not self.checked(p) and (text := ambiguity(a)) is not None:
             self.invalid(f"the pattern is ambiguous: the text {text!r} has two readings", p.pos)
         return a
+
+    def checked(self, p: Pattern) -> bool:
+        """Whether `p` is a named pattern alone, checked where it is defined: its body, in a tag
+        if it has conditions, has the readings of the body, one each."""
+        while isinstance(p, PGroup):
+            p = p.inner
+        return isinstance(p, PName) and p.name in self.patterns
 
     # ── compiling ──
 
