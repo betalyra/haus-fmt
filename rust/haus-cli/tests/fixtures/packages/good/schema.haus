@@ -1,4 +1,13 @@
 // @fixture/good: an order, with an id from @fixture/base.
 import @fixture/base@1 (Id)
 
-type Order = { id: Id, total: Int }
+type Order = { id: Id, total: Total }
+
+// A total: a positive number of cents.
+type Total = closed < Total Int >
+  by "a positive number of cents"
+  where Total(n): n > 0                               otherwise "a total is positive"
+  ok  Total(5)
+  ok  Total(0x10)
+  bad Total(0)
+  bad Total(-1)

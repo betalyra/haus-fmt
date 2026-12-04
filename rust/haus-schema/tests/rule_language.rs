@@ -42,7 +42,7 @@ fn the_examples_of_the_official_schemas_hold() {
                     (true, Ok(_)) => {}
                     (false, Err(e)) => {
                         assert_eq!((e.code, e.path_string().as_str()), (Code::RuleRejected, "$"), "{}: {e}", t.name);
-                        assert!(matches!(e.rejection(), Some(Rejection::Rule { rule: None, .. })), "{e:?}");
+                        assert!(matches!(e.rejection(), Some(Rejection::Rule { .. })), "{e:?}");
                     }
                     (ok, got) => panic!("{}: {} example {:?}: {got:?}", t.name, if ok { "ok" } else { "bad" }, x.value),
                 }
@@ -163,7 +163,7 @@ fn every_decoder_checks_the_rules() {
     // Decoding, with the type's id and no rule name.
     let e = schema.decode("Uuid", &value(bad)).unwrap_err();
     assert_eq!(e.code, Code::RuleRejected);
-    assert!(matches!(e.rejection(), Some(Rejection::Rule { type_id: "Uuid", rule: None })), "{e:?}");
+    assert!(matches!(e.rejection(), Some(Rejection::Rule { type_id: "Uuid" })), "{e:?}");
     assert!(e.to_json().contains("\"type\":\"Uuid\"") && !e.to_json().contains("\"rule\""), "{}", e.to_json());
     // Check-only: the same error, with its place in the text.
     let issues = schema.check_text("Uuid", bad);

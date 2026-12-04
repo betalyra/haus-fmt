@@ -73,7 +73,7 @@ fn errors_say_where() {
     let date = decode_error::<Person>(&ADA.replace("1843-01-01", "1843-02-30"));
     assert_eq!(
         date.to_string(),
-        r#".type(Member).since(Date)[0]: "1843-02-30" is not a valid Date: 1843-02 has no day 30"#
+        r#".type(Member).since(Date)[0]: "1843-02-30" is not a valid Date: the month has no such day"#
     );
 
     let range = decode_error::<Person>(&ADA.replace("maths: 100", "maths: 300"));

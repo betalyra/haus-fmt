@@ -13,7 +13,6 @@ use crate::pieces::{Piece, Pieces};
 use annotate_snippets::Renderer;
 use haus::json::Json;
 use haus::{ErrorCode, Limits};
-use haus_schema::rules::unchecked_rules;
 use haus_schema::{CheckOptions, Explicit, MAX_ERRORS, Manifest, Options, Schema, StreamCheck};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -334,9 +333,8 @@ impl Checker {
         report
     }
 
-    /// A schema file: its errors, or its warnings, and a note at each import
-    /// of a package with a rule the schema reaches that this tool doesn't
-    /// check: one that isn't official (`missing-rule`, packages.md §7, "Tools").
+    /// A schema file: its errors, or its warnings and its rules' examples
+    /// that don't hold (`rule-example`, rules.md §10).
     fn check_schema(&mut self, path: &Path, bytes: &[u8]) -> Vec<Diagnostic> {
         let text = String::from_utf8_lossy(bytes);
         match self.load(path) {
@@ -345,10 +343,9 @@ impl Checker {
             Ok(schema) => {
                 let text = &schema.files()[0].text;
                 let warnings = schema.warnings().iter().map(|w| Diagnostic::schema(w, Severity::Warning, Some(text)));
-                let notes = unchecked_rules(text, &schema)
-                    .into_iter()
-                    .map(|n| Diagnostic::schema(&n, Severity::Hint, Some(text)));
-                let mut all: Vec<Diagnostic> = warnings.chain(notes).collect();
+                let examples = schema.run_examples();
+                let examples = examples.iter().map(|e| Diagnostic::schema(e, Severity::Error, Some(text)));
+                let mut all: Vec<Diagnostic> = warnings.chain(examples).collect();
                 // In the order of their places (a stable sort: warnings first at one place).
                 all.sort_by_key(|d| d.position);
                 all
@@ -540,9 +537,7 @@ impl Checker {
     /// The schema file at `path`, loaded once.
     fn load(&mut self, path: &Path) -> Loaded {
         let key = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-        // The official rules are checked; others are pointed out (packages.md §7, "Tools").
-        let rules = official::rules();
-        let options = Options { packages: &self.packages, rules: &rules, require_rules: false, ..Options::default() };
+        let options = Options { packages: &self.packages, ..Options::default() };
         let load = || Schema::load_with(path, &options).map(Rc::new).map_err(Rc::new);
         self.schemas.entry(key).or_insert_with(load).clone()
     }

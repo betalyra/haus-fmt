@@ -1,4 +1,4 @@
-//! Schema packages (spec §13.3): the manifest, the rules a package's files
+//! Schema packages (spec §13.3): the manifest, what a package's files
 //! follow, and the schema packages among a Cargo crate's direct dependencies.
 //!
 //! A package crate's build script calls `haus_build::package()`, which tells
@@ -28,35 +28,25 @@ pub const SCHEMA: &str = "schema.haus";
 /// The largest manifest, in bytes (64 KiB).
 pub const MAX_MANIFEST: u64 = 64 * 1024;
 /// The file in a package crate's `OUT_DIR` that lists the packages its
-/// schema reaches, other than itself: `[{ name, dir, krate, version, rules? }]`,
+/// schema reaches, other than itself: `[{ name, dir, krate, version }]`,
 /// `krate` being the path of the package's crate from this one
-/// (`haus_money`, `haus_ledger::__haus_deps::haus_money`), and `rules`, for
-/// a package whose crate carries implementations of its rules, the type ids
-/// and their paths in that crate ([`rules_metadata`]).
+/// (`haus_money`, `haus_ledger::__haus_deps::haus_money`).
 pub const GRAPH: &str = "haus_graph.haus";
 /// The module of a package crate that re-exports the crates of the schema
 /// packages it depends on, for the code generated in crates that depend on
 /// it: `::haus_orders::__haus_deps::haus_money::Money`.
 pub const DEPS_MODULE: &str = "__haus_deps";
 
-/// `package.haus`: `{ name: "@haus-fmt/money", version: "1.2.0", rules: {
-/// "Currency": "iso" } }`. Other fields are ignored (packages.md §4).
+/// `package.haus`: `{ name: "@haus-fmt/money", version: "1.2.0" }`. Other
+/// fields are ignored (packages.md §4), except `rules`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub name: String,
     pub version: String,
-    /// The `rules` field as written, if there is one: which of the
-    /// package's types have a rule (packages.md §4). It is checked when a
-    /// schema that reaches the package is compiled ([`Manifest::rules`]),
-    /// since its types need the package's schema; a broken one doesn't make
-    /// the manifest invalid.
-    pub rules: Option<haus::Value>,
-}
-
-/// A rule's name: `[a-z][a-z0-9-]*` (packages.md §4).
-pub fn is_rule_name(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    /// Whether it has the field `rules` of packages.md 0.2, which makes the
+    /// package `package-manifest` where a schema reaches it
+    /// ([`Manifest::rules_field`]): its rules are written in its schema now.
+    pub has_rules: bool,
 }
 
 impl Manifest {
@@ -88,7 +78,7 @@ impl Manifest {
             Some(haus::Value::String(s)) => Ok(s.to_string()),
             _ => Err(format!("the manifest needs a string field {key}")),
         };
-        let rules = record.get("rules").cloned();
+        let has_rules = record.get("rules").is_some();
         let (name, version) = (field("name")?, field("version")?);
         if !is_package_name(&name) {
             return Err(format!(
@@ -100,37 +90,23 @@ impl Manifest {
         if !is_semver(&version) {
             return Err(format!("\"{}\" is not a semantic version, like 1.2.0", quote(&version)));
         }
-        Ok(Manifest { name, version, rules })
+        Ok(Manifest { name, version, has_rules })
     }
 
-    /// The `rules` field (packages.md §4): each type's name and its rule's
-    /// name, in the order written; none without the field. Checked here: a
-    /// record, each value a string, each rule's name `[a-z][a-z0-9-]*`;
-    /// the error is the reason. The types are checked against the
-    /// package's schema when it is compiled.
-    pub fn rules(&self) -> Result<Vec<(String, String)>, String> {
-        let name = quote(&self.name);
-        let Some(field) = &self.rules else { return Ok(vec![]) };
-        let Some(record) = field.as_record() else {
-            return Err(format!(
-                "the rules of {name} are not a record from type names to rule names, like rules: {{ \"Currency\": \"iso\" }}"
-            ));
-        };
-        record
-            .iter()
-            .map(|(ty, rule)| match rule.as_str() {
-                Some(rule) if is_rule_name(rule) => Ok((ty.clone(), rule.to_owned())),
-                Some(rule) => Err(format!(
-                    "the rules of {name} give {} the rule \"{}\", which is not a rule's name: [a-z][a-z0-9-]*",
-                    quote(ty),
-                    quote(rule)
-                )),
-                None => Err(format!(
-                    "the rules of {name} give {} something other than one rule's name: a type has one rule, a string",
-                    quote(ty)
-                )),
-            })
-            .collect()
+    /// `package-manifest` for a manifest with the field `rules` of
+    /// packages.md 0.2 (§4): rules are written in the package's
+    /// `schema.haus` now (spec/rules.md), and a package that still lists
+    /// them would otherwise load with its rules unchecked. The error is the
+    /// reason; Ok for a manifest without the field.
+    pub fn rules_field(&self) -> Result<(), String> {
+        match self.has_rules {
+            true => Err(format!(
+                "the manifest of {} has the field rules of packages.md 0.2: rules are written in the package's \
+                 schema.haus now, in the rule language (spec/rules.md); remove the field",
+                quote(&self.name)
+            )),
+            false => Ok(()),
+        }
     }
 
     /// The package's schema file, `schema.haus` in its directory `dir`
@@ -212,22 +188,6 @@ pub struct Crate {
     /// dependency's (from its [`GRAPH`]): that dependency's crate. Only
     /// packages' files import it; `krate` is a path through that crate.
     pub through: Option<String>,
-    /// The implementations of its rules its crate has (packages.md §3:
-    /// "the crate's generated code carries the implementations"): each type
-    /// id, and the path in the crate of a type implementing `haus::Rule`
-    /// (`iso::Iso`, for `::haus_money::iso::Iso`).
-    pub rules: Vec<(String, String)>,
-}
-
-/// The rules metadata of a package crate (`haus_rules`): `id=path` pairs
-/// separated by `;`, each path in the crate (`iso::Iso`).
-pub fn rules_metadata<'a>(rules: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
-    rules.into_iter().map(|(id, path)| format!("{id}={path}")).collect::<Vec<_>>().join(";")
-}
-
-/// The rules of [`rules_metadata`] again.
-fn parse_rules(text: &str) -> Vec<(String, String)> {
-    text.split(';').filter_map(|pair| pair.split_once('=')).map(|(id, p)| (id.to_owned(), p.to_owned())).collect()
 }
 
 /// The schema packages among a crate's direct dependencies, and those their
@@ -258,9 +218,8 @@ impl Packages {
             .iter()
             .map(|(links, dir)| {
                 let package = Crate::load(Path::new(dir), var(&format!("DEP_{links}_HAUS_CRATE"))?)?;
-                let rules = env::var(format!("DEP_{links}_HAUS_RULES")).map(|r| parse_rules(&r)).unwrap_or_default();
                 // Set by haus-fmt-build 0.1.1 and later.
-                Ok(Crate { version: env::var(format!("DEP_{links}_HAUS_VERSION")).ok(), rules, ..package })
+                Ok(Crate { version: env::var(format!("DEP_{links}_HAUS_VERSION")).ok(), ..package })
             })
             .collect::<Result<Vec<_>>>()?;
         let mut packages = Packages { packages: direct, graphs: vec![] };
@@ -277,7 +236,6 @@ impl Packages {
                 packages = packages.through(Path::new(&entry.dir), &krate)?;
                 if let Some(p) = packages.packages.last_mut() {
                     p.version = entry.version;
-                    p.rules = entry.rules.as_deref().map(parse_rules).unwrap_or_default();
                 }
             }
         }
@@ -311,18 +269,12 @@ impl Packages {
                 let dir = p.dir.to_str().ok_or_else(|| {
                     Error::at(&p.dir, ErrorCode::ImportNotFound, "the directory of a schema package must be UTF-8")
                 })?;
-                let mut entry = BTreeMap::from([
+                Ok(BTreeMap::from([
                     ("name".to_owned(), name.to_owned()),
                     ("dir".to_owned(), dir.to_owned()),
                     ("krate".to_owned(), p.krate.clone()),
                     ("version".to_owned(), version),
-                ]);
-                // A package without rules has no `rules` field.
-                if !p.rules.is_empty() {
-                    let rules = rules_metadata(p.rules.iter().map(|(id, path)| (id.as_str(), path.as_str())));
-                    entry.insert("rules".to_owned(), rules);
-                }
-                Ok(entry)
+                ]))
             })
             .collect::<Result<Vec<_>>>()?;
         haus::to_string(&entries).map_err(|e| Error::new(ErrorCode::ImportNotFound, e.to_string()))
@@ -383,7 +335,6 @@ struct Entry {
     dir: String,
     krate: String,
     version: Option<String>,
-    rules: Option<String>,
 }
 
 /// The entries of the [`GRAPH`] at `path`, which a dependency's build script wrote.
@@ -395,9 +346,9 @@ fn read_graph(path: &Path) -> Result<Vec<Entry>> {
         .into_iter()
         .map(|mut e| {
             let mut take = |key: &str| e.remove(key);
-            let (dir, krate, version, rules) = (take("dir"), take("krate"), take("version"), take("rules"));
+            let (dir, krate, version) = (take("dir"), take("krate"), take("version"));
             match (dir, krate) {
-                (Some(dir), Some(krate)) => Ok(Entry { dir, krate, version, rules }),
+                (Some(dir), Some(krate)) => Ok(Entry { dir, krate, version }),
                 _ => Err(Error::at(path, ErrorCode::ImportNotFound, "an entry without its dir or krate")),
             }
         })
@@ -422,7 +373,7 @@ impl Crate {
         let file = syntax::parse_with_imported_spreads(&text).map_err(|e| Error::from(e).in_file(&path))?;
         imports_no_files(&manifest, &file, &text).map_err(|e| e.in_file(&path))?;
         let types = file.types.into_iter().map(|t| (t.name, t.params.len())).collect();
-        Ok(Crate { manifest, dir: dir.to_owned(), krate, version: None, types, through: None, rules: vec![] })
+        Ok(Crate { manifest, dir: dir.to_owned(), krate, version: None, types, through: None })
     }
 }
 

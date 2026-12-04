@@ -5,7 +5,7 @@ version = "1.0.0"
 edition = "2024"
 publish = false
 links = "fixture_good"
-include = ["Cargo.toml", "build.rs", "src", "package.haus", "schema.haus", "rules"]
+include = ["Cargo.toml", "build.rs", "src", "package.haus", "schema.haus"]
 
 [lib]
 name = "fixture_good"

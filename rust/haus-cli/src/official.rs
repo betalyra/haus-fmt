@@ -1,44 +1,30 @@
 //! The official packages, built in (packages.md §2, "Tools"; §3): their
-//! files and the implementations of their rules, from their crates. A schema
-//! imports them by name, and nothing gives them; a package given with one of
-//! their names must be byte for byte the built-in one.
+//! files, from their crates, their rules included (in their schemas). A
+//! schema imports them by name, and nothing gives them; a package given with
+//! one of their names must be byte for byte the built-in one.
 
-use haus_schema::{Package, PackageRule};
+use haus_schema::Package;
+
+/// The official packages' files: manifest and schema.
+const FILES: [(&str, &str); 2] = [(haus_money::MANIFEST, haus_money::SCHEMA), (haus_geo::MANIFEST, haus_geo::SCHEMA)];
 
 /// The official packages, as values.
 pub(crate) fn packages() -> Vec<Package> {
-    [
-        (haus_money::MANIFEST, haus_money::SCHEMA),
-        (haus_geo::MANIFEST, haus_geo::SCHEMA),
-        (haus_uuid::MANIFEST, haus_uuid::SCHEMA),
-    ]
-    .into_iter()
-    .map(|(manifest, schema)| Package::make(manifest, schema).expect("an official package is valid"))
-    .collect()
-}
-
-/// The implementations of the official packages' rules.
-pub(crate) fn rules() -> Vec<PackageRule> {
-    vec![
-        PackageRule::of::<haus_money::rules::Iso>(),
-        PackageRule::of::<haus_geo::rules::Wgs84>(),
-        PackageRule::of::<haus_geo::rules::Wgs84BBox>(),
-        PackageRule::of::<haus_uuid::rules::Rfc9562>(),
-    ]
+    FILES
+        .into_iter()
+        .map(|(manifest, schema)| Package::make(manifest, schema).expect("an official package is valid"))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    /// Every rule the official manifests name is built in.
+    /// The built-in texts are the files of extensions/, byte for byte.
     #[test]
-    fn every_official_rule_is_built_in() {
-        let rules = super::rules();
-        for package in super::packages() {
-            let id = package.manifest().id();
-            for (ty, rule) in package.manifest().rules().unwrap() {
-                let built_in = rules.iter().find(|r| r.id == format!("{id}#{ty}"));
-                assert_eq!(built_in.map(|r| r.name.as_str()), Some(rule.as_str()), "{id}#{ty}");
-            }
+    fn the_official_packages_are_the_files_of_extensions() {
+        let extensions = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+        for ((manifest, schema), dir) in super::FILES.into_iter().zip(["money", "geo"]) {
+            let read = |file: &str| std::fs::read_to_string(extensions.join(dir).join(file)).unwrap();
+            assert_eq!((manifest, schema), (read("package.haus").as_str(), read("schema.haus").as_str()), "{dir}");
         }
     }
 }

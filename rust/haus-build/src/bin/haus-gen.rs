@@ -99,23 +99,14 @@ fn run(args: &[String]) -> Result<(), String> {
             let id = args.id.unwrap_or_else(|| name.trim_end_matches(".schema.haus").to_owned());
             let module = args.module.ok_or("--module is required")?;
             // Loaded first: the schema file is checked to be a regular file before it is read again here.
-            let loaded = args.config.modules_and_warnings(schema, &module, &id);
-            if let Ok((_, missing)) = &loaded {
-                if !args.quiet {
-                    let text = fs::read_to_string(schema).map_err(|e| format!("{}: {e}", schema.display()))?;
-                    for w in haus_build::check(&text).unwrap_or_default() {
-                        eprintln!("haus-gen: warning: {}:{w}", schema.display());
-                    }
-                }
-                // Not about attributes: reported also with --without-attributes (spec §13.4, `missing-rule`).
-                for w in missing {
-                    match w.code() {
-                        Some(code) => eprintln!("haus-gen: warning: {}: {w}", code.as_str()),
-                        None => eprintln!("haus-gen: warning: {w}"),
-                    }
+            let loaded = args.config.modules(schema, &module, &id);
+            if loaded.is_ok() && !args.quiet {
+                let text = fs::read_to_string(schema).map_err(|e| format!("{}: {e}", schema.display()))?;
+                for w in haus_build::check(&text).unwrap_or_default() {
+                    eprintln!("haus-gen: warning: {}:{w}", schema.display());
                 }
             }
-            loaded.map(|(modules, _)| modules)
+            loaded
         }
         "roc-package" => args.config.generate_package(Path::new(input)).map(|module| vec![module]),
         _ => return Err(USAGE.into()),

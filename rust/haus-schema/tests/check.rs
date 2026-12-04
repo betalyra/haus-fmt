@@ -26,8 +26,7 @@ fn issues(schema: &str, data: &str, ty: &str) -> Vec<String> {
 #[test]
 fn accepts_the_examples() {
     let resolver = Explicit::new().package(repo("extensions/money")).unwrap();
-    // As a tool checks them: the money package's rule is pointed out, not required.
-    let options = haus_schema::Options { packages: &resolver, require_rules: false, ..Default::default() };
+    let options = haus_schema::Options { packages: &resolver, ..Default::default() };
     for name in ["thread", "syntax-tour"] {
         let schema = Schema::load_with(repo(&format!("examples/{name}.schema.haus")), &options)
             .unwrap_or_else(|e| panic!("{e}"));
@@ -53,7 +52,7 @@ fn reports_errors_at_the_wrong_value() {
         [
             r#"error "7": expected Int, found the string "7""#,
             "error 300: 300 is out of range for UInt8 (0 to 255)",
-            r#"error "2026-02-30": "2026-02-30" is not a valid Date: 2026-02 has no day 30"#,
+            r#"error "2026-02-30": "2026-02-30" is not a valid Date: the month has no such day"#,
             "error Shiped: Shiped is not allowed here: expected one of Pending, Shipped. Did you mean Shipped?",
             "error 1: expected String, found the number 1",
         ]

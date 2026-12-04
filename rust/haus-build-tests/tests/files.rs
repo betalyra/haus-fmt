@@ -108,8 +108,7 @@ fn a_codec_rejection_keeps_the_codecs_own_error() {
     assert_eq!(type_id, MoneyBase::ID);
     assert_eq!(cause.downcast_ref::<TooPrecise>(), Some(&TooPrecise("1.505".into())));
     assert_eq!(e.source().and_then(|c| c.downcast_ref::<TooPrecise>()), Some(&TooPrecise("1.505".into())));
-    assert_eq!(e.rejection().and_then(haus::Rejection::rule), None);
-    // The JSON form: the member type, no rule, and the cause only as the message.
+    // The JSON form: the member type, and the cause only as the message.
     let json = e.to_json();
     assert!(json.contains(&format!(r#""type":"{}""#, MoneyBase::ID)), "{json}");
     assert!(json.contains(r#""message":"1.505 has more than 2 decimal places""#), "{json}");

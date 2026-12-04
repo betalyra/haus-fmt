@@ -22,7 +22,6 @@ haus-schema = { package = "haus-fmt-schema", path = "../haus-schema", version = 
 # The official packages, built in (packages.md §2, "Tools"): their files and rules.
 haus-fmt-money = { path = "../../extensions/money", version = "1.0.2" }
 haus-fmt-geo = { path = "../../extensions/geo", version = "1.0.2" }
-haus-fmt-uuid = { path = "../../extensions/uuid", version = "1.0.1" }
 annotate-snippets = "0.12.18"
 clap = { version = "4.6.7", features = ["derive"] }
 clap_complete = "4.6.11"

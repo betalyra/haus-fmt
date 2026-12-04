@@ -1,12 +1,12 @@
-//! Codecs for the types of the rule `wgs84` (rules/wgs84.md, spec
-//! §13.4): Rust types for the values the rule accepts. The rule itself is
-//! [`crate::rules`], checked before any codec, these included.
+//! Codecs for `LatLng` and `BBox` (spec §13.4): Rust types for the values
+//! their rules accept. The rules themselves (in schema.haus) are checked
+//! before any codec, these included, and the codecs carry none.
 
 use haus::Codec;
 
 use crate::{BBox, LatLng};
 
-/// A point the wgs84 rule accepts: −90 ≤ lat ≤ 90 and −180 ≤ lng ≤ 180,
+/// A point `LatLng`'s rule accepts: −90 ≤ lat ≤ 90 and −180 ≤ lng ≤ 180,
 /// in degrees. It keeps the floats as decoded: `-0` stays `-0`, and the
 /// poles and the antimeridian are not normalised.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,15 +19,9 @@ impl Point {
     /// The point at `lat`, `lng`; an error if either is out of range, NaN or infinite.
     pub fn new(lat: f64, lng: f64) -> Result<Point, String> {
         if !(-90.0..=90.0).contains(&lat) {
-            Err(format!(
-                "latitude {} out of range: the wgs84 rule takes -90 to 90",
-                haus::for_message(&lat.to_string())
-            ))
+            Err(format!("latitude {} out of range: WGS 84 takes -90 to 90", haus::for_message(&lat.to_string())))
         } else if !(-180.0..=180.0).contains(&lng) {
-            Err(format!(
-                "longitude {} out of range: the wgs84 rule takes -180 to 180",
-                haus::for_message(&lng.to_string())
-            ))
+            Err(format!("longitude {} out of range: WGS 84 takes -180 to 180", haus::for_message(&lng.to_string())))
         } else {
             Ok(Point { lat, lng })
         }
@@ -57,7 +51,7 @@ impl From<Point> for LatLng {
     }
 }
 
-/// A box the wgs84 rule accepts, from its south-west corner to its
+/// A box `BBox`'s rule accepts, from its south-west corner to its
 /// north-east one: both corners are [`Point`]s and `sw.lat` ≤ `ne.lat`. The
 /// longitudes aren't ordered: `sw.lng` > `ne.lng` crosses the antimeridian.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -106,7 +100,7 @@ impl From<Bounds> for BBox {
     }
 }
 
-/// The wgs84 rule's codec for `@haus-fmt/geo@1#LatLng`: `LatLng(38.7223, -9.1393)` ↔ [`Point`].
+/// The codec for `@haus-fmt/geo@1#LatLng`: `LatLng(38.7223, -9.1393)` ↔ [`Point`].
 pub struct Wgs84;
 
 impl Codec for Wgs84 {
@@ -124,9 +118,9 @@ impl Codec for Wgs84 {
     }
 }
 
-/// The wgs84 rule's codec for `@haus-fmt/geo@1#BBox`: `BBox(LatLng(…), LatLng(…))` ↔ [`Bounds`].
-/// It checks the corners too, so it needs no [`Wgs84`] for them (the rule
-/// checks them anyway before it runs).
+/// The codec for `@haus-fmt/geo@1#BBox`: `BBox(LatLng(…), LatLng(…))` ↔ [`Bounds`].
+/// It takes the corners as [`Point`]s too, so it needs no [`Wgs84`] for them
+/// (their rules are checked anyway before it runs).
 pub struct Wgs84BBox;
 
 impl Codec for Wgs84BBox {
@@ -160,12 +154,11 @@ mod tests {
         haus::to_string(&Wgs84::encode(p)).unwrap()
     }
 
-    /// The rule's rejection, as `rule-rejected` with the type's id and the rule's name.
-    fn rule_rejected<T: std::fmt::Debug>(decoded: Result<T, haus::Error>, id: &str, rule: &str) {
+    /// A rule's rejection, as `rule-rejected` with the type's id.
+    fn rule_rejected<T: std::fmt::Debug>(decoded: Result<T, haus::Error>, id: &str) {
         let Err(haus::Error::Decode(e)) = decoded else { panic!("{decoded:?}") };
         assert_eq!(e.code, haus::ErrorCode::RuleRejected, "{e}");
-        let rejection = e.rejection().unwrap();
-        assert_eq!((rejection.type_id(), rejection.rule()), (id, Some(rule)));
+        assert_eq!(e.rejection().unwrap().type_id(), id);
     }
 
     /// `LatLng` and `BBox` are structs, which check their rules themselves:
@@ -173,12 +166,12 @@ mod tests {
     /// not the codec's.
     #[test]
     fn a_value_the_rule_rejects_is_rule_rejected_through_the_codecs() {
-        rule_rejected(haus::from_str::<haus::Coded<Wgs84>>("LatLng(91, 0)"), LatLng::ID, "wgs84");
-        rule_rejected(haus::from_str::<LatLng>("LatLng(91, 0)"), LatLng::ID, "wgs84");
+        rule_rejected(haus::from_str::<haus::Coded<Wgs84>>("LatLng(91, 0)"), LatLng::ID);
+        rule_rejected(haus::from_str::<LatLng>("LatLng(91, 0)"), LatLng::ID);
         let inside = "BBox(LatLng(0, 0), LatLng(91, 0))";
-        rule_rejected(haus::from_str::<haus::Coded<Wgs84BBox>>(inside), LatLng::ID, "wgs84");
+        rule_rejected(haus::from_str::<haus::Coded<Wgs84BBox>>(inside), LatLng::ID);
         let south_of = "BBox(LatLng(10, 0), LatLng(0, 10))";
-        rule_rejected(haus::from_str::<haus::Coded<Wgs84BBox>>(south_of), BBox::ID, "wgs84");
+        rule_rejected(haus::from_str::<haus::Coded<Wgs84BBox>>(south_of), BBox::ID);
     }
 
     #[test]
@@ -238,11 +231,13 @@ mod tests {
         assert!(bounds("BBox(LatLng(5, 5), LatLng(5, 5))").is_ok());
         assert!(bounds("BBox(LatLng(-0, 0), LatLng(0, 0))").is_ok());
         assert!(bounds("BBox(LatLng(0, 0), LatLng(-0, 0))").is_ok(), "-0 = 0: not south of it");
+        // The rule of BBox rejects it before the codec.
         let e = bounds("BBox(LatLng(10, 0), LatLng(0, 1))").unwrap_err();
-        assert!(e.contains("north of the north-east"), "{e}");
+        assert!(e.contains("the south edge is north of the north edge"), "{e}");
+        assert!(Bounds::new(Point::new(10.0, 0.0).unwrap(), Point::new(0.0, 1.0).unwrap()).is_err());
         // A corner out of range: the rule of LatLng rejects it, at the corner.
         let e = bounds("BBox(LatLng(0, 0), LatLng(91, 1))").unwrap_err();
-        assert!(e.starts_with("(BBox)[1]: latitude 91 out of range"), "{e}");
+        assert!(e.starts_with("(BBox)[1]: the latitude is not between -90 and 90"), "{e}");
         assert!(bounds("BBox(LatLng(NaN, 0), LatLng(1, 1))").is_err());
     }
 }

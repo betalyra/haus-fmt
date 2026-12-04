@@ -6,25 +6,24 @@
 //! assert_eq!((lisbon.0, lisbon.1), (38.7223, -9.1393));
 //! ```
 //!
-//! **The rules.** The package gives `LatLng` and `BBox` the rule `wgs84`
-//! (its manifest's `rules`, rules/wgs84.md). The generated code checks it
-//! on every value of the types the schema decodes, before any codec,
-//! whatever codecs an application sets ([`rules::Wgs84`],
-//! [`rules::Wgs84BBox`], packages.md §6). A value it rejects is
-//! `rule-rejected`, with the type's id and the rule's name.
+//! **The rules.** `LatLng` and `BBox` have rules in `schema.haus`, in the
+//! rule language (spec/rules.md): WGS 84 degrees, the south edge of a box
+//! not north of its north edge. The generated code checks them on every
+//! value of the types the schema decodes or encodes, before any codec,
+//! whatever codecs an application sets. A value one rejects is
+//! `rule-rejected`, with the type's id.
 //!
 //! ```
 //! let Err(haus::Error::Decode(e)) = haus::from_str::<haus_geo::LatLng>("LatLng(91, 0)") else { panic!() };
 //! assert_eq!(e.code, haus::ErrorCode::RuleRejected);
-//! let rejection = e.rejection().unwrap();
-//! assert_eq!((rejection.type_id(), rejection.rule()), ("@haus-fmt/geo@1#LatLng", Some("wgs84")));
+//! assert_eq!(e.rejection().unwrap().type_id(), "@haus-fmt/geo@1#LatLng");
 //! ```
 //!
 //! **The codecs** choose Rust types (spec §13.4), which an application
 //! registers in its build script: [`Wgs84`] for `LatLng` and [`Wgs84BBox`]
 //! for `BBox`. They apply wherever their types occur, inside other
-//! packages' types too, and keep the value: the floats as decoded, `-0`
-//! included.
+//! packages' types too, run after the schema's check, the rules included,
+//! and keep the value: the floats as decoded, `-0` included.
 //!
 //! ```ignore
 //! // build.rs
@@ -47,7 +46,6 @@
 
 haus::include_schema!("schema");
 
-pub mod rules;
 mod wgs84;
 
 pub use wgs84::{Bounds, Point, Wgs84, Wgs84BBox};

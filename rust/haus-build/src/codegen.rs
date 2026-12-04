@@ -136,7 +136,7 @@ pub fn generate(file: &File, input: &Input) -> Result<TokenStream, Error> {
 /// [`haus::rules::Program::to_bytes`]), read when first used, and for each
 /// type with a rule (`name`, `id`, its index in the program) a type
 /// implementing [`haus::Ruled`] that checks it. The types' `Decode` and
-/// `Encode` check them as they check package rules.
+/// `Encode` check them.
 pub fn rule_checks(program: &[u8], types: &[(&str, &str, u32)]) -> TokenStream {
     let bytes = Literal::byte_string(program);
     let checks = types.iter().map(|(name, id, index)| {
@@ -147,7 +147,6 @@ pub fn rule_checks(program: &[u8], types: &[(&str, &str, u32)]) -> TokenStream {
             pub struct #ty;
             impl ::haus::Ruled for #ty {
                 const ID: &'static str = #id;
-                const NAME: ::std::option::Option<&'static str> = ::std::option::Option::None;
                 fn check(value: &::haus::Value) -> ::std::result::Result<(), ::std::string::String> {
                     PROGRAM.check(#index, value)
                 }

@@ -59,7 +59,7 @@ type Cause = Arc<dyn StdError + Send + Sync + 'static>;
 /// Who rejected a value its type's schema accepts: [`Rejection`], owned.
 #[derive(Debug, Clone)]
 enum Rejected {
-    Rule { type_id: String, rule: Option<String> },
+    Rule { type_id: String },
     Codec { type_id: String, cause: Cause },
 }
 
@@ -68,7 +68,7 @@ enum Rejected {
 impl PartialEq for Rejected {
     fn eq(&self, other: &Rejected) -> bool {
         match (self, other) {
-            (Rejected::Rule { type_id: a, rule: r }, Rejected::Rule { type_id: b, rule: s }) => a == b && r == s,
+            (Rejected::Rule { type_id: a }, Rejected::Rule { type_id: b }) => a == b,
             (Rejected::Codec { type_id: a, cause: c }, Rejected::Codec { type_id: b, cause: d }) => {
                 a == b && c.to_string() == d.to_string()
             }
@@ -79,23 +79,22 @@ impl PartialEq for Rejected {
 
 impl Eq for Rejected {}
 
-/// Who rejected a value its type's schema accepts (spec §13.4, packages.md
-/// §6, rules.md §9.5): the type's rule (`rule-rejected`) or the
-/// application's codec (`codec-rejected`). [`DecodeError::rejection`] gives it.
+/// Who rejected a value its type's schema accepts (spec §13.4, rules.md
+/// §9.5): the type's rule (`rule-rejected`) or the application's codec
+/// (`codec-rejected`). [`DecodeError::rejection`] gives it.
 ///
 /// ```
 /// use haus::{DecodeError, Rejection};
 ///
-/// let e = DecodeError::rule_rejected("@haus-fmt/money@1#Currency", "iso", "US is no ISO 4217 currency");
-/// assert!(matches!(e.rejection(), Some(Rejection::Rule { rule: Some("iso"), .. })));
+/// let e = DecodeError::rule_rejected("@haus-fmt/money@1#Currency", "not three capital letters");
+/// assert!(matches!(e.rejection(), Some(Rejection::Rule { .. })));
 /// assert_eq!(e.rejection().map(|r| r.type_id()), Some("@haus-fmt/money@1#Currency"));
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub enum Rejection<'a> {
     /// `rule-rejected`: the rule of the type `type_id`
-    /// (`@haus-fmt/money@1#Currency`) rejects the value: a package's rule
-    /// `rule` (`iso`), or a rule of the rule language, which has no name (None).
-    Rule { type_id: &'a str, rule: Option<&'a str> },
+    /// (`@haus-fmt/money@1#Currency`) rejects the value.
+    Rule { type_id: &'a str },
     /// `codec-rejected`: the application's codec for the type `type_id`
     /// rejects the value, with `cause`, the error the codec failed with.
     /// [`std::error::Error::source`] gives the cause too: downcast it to the
@@ -110,25 +109,6 @@ impl<'a> Rejection<'a> {
             Rejection::Rule { type_id, .. } | Rejection::Codec { type_id, .. } => type_id,
         }
     }
-
-    /// The name of the package's rule that rejected the value; None for a codec.
-    pub fn rule(self) -> Option<&'a str> {
-        match self {
-            Rejection::Rule { rule, .. } => rule,
-            Rejection::Codec { .. } => None,
-        }
-    }
-}
-
-/// A type the program lacks a rule for, in a `missing-rule` error
-/// (packages.md §7): `haus_schema::Error::missing` lists them, sorted by type
-/// id, and its JSON form has them as the member `missing`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MissingRule {
-    /// The type's id: `@acme/ids@1#Id` (the member `type`).
-    pub type_id: String,
-    /// The name of its package's rule: `ulid`.
-    pub rule: String,
 }
 
 impl Details {
@@ -251,8 +231,6 @@ impl SyntaxError {
             found: self.found(),
             hint: self.hint(),
             type_id: None,
-            rule: None,
-            missing: &[],
         })
     }
 }
@@ -270,19 +248,14 @@ pub struct ErrorJson<'a> {
     pub expected: Option<&'a str>,
     pub found: Option<&'a str>,
     pub hint: &'a str,
-    /// The member `type`: the id of the type whose codec or package's rule
-    /// rejected the value, in `codec-rejected` and `rule-rejected`.
+    /// The member `type`: the id of the type whose codec or rule rejected
+    /// the value, in `codec-rejected` and `rule-rejected`.
     pub type_id: Option<&'a str>,
-    /// The name of the package's rule that rejected the value, in `rule-rejected`.
-    pub rule: Option<&'a str>,
-    /// The member `missing`: the types the program lacks a rule for, in
-    /// `missing-rule` (packages.md §7); left out when empty.
-    pub missing: &'a [MissingRule],
 }
 
 impl ErrorJson<'_> {
     /// The JSON text, on one line:
-    /// `{"code":…,"message":…,"line":…,"column":…,"path":…,"expected":…,"found":…,"hint":…,"type":…,"rule":…,"missing":[{"type":…,"rule":…}],"docs":…}`,
+    /// `{"code":…,"message":…,"line":…,"column":…,"path":…,"expected":…,"found":…,"hint":…,"type":…,"docs":…}`,
     /// without the members that are None. Other crates' errors (schema files,
     /// checkers) use it to give the same form.
     pub fn write(&self) -> String {
@@ -318,24 +291,6 @@ fn json_form(e: &ErrorJson) -> String {
     member("hint", e.hint, true);
     if let Some(type_id) = e.type_id {
         member("type", type_id, true);
-    }
-    if let Some(rule) = e.rule {
-        member("rule", rule, true);
-    }
-    if !e.missing.is_empty() {
-        let mut list = String::from("[");
-        for (i, m) in e.missing.iter().enumerate() {
-            if i > 0 {
-                list.push(',');
-            }
-            list.push_str("{\"type\":");
-            escape(&m.type_id, &mut list);
-            list.push_str(",\"rule\":");
-            escape(&m.rule, &mut list);
-            list.push('}');
-        }
-        list.push(']');
-        member("missing", &list, false);
     }
     member("docs", &e.code.docs(), true);
     out.push('}');
@@ -399,23 +354,11 @@ impl DecodeError {
         DecodeError { code, path: Vec::new(), reason: reason.into(), details: Details::default() }
     }
 
-    /// `rule-rejected` (packages.md §6): the package's rule `rule` of the
-    /// type `type_id` rejects a value its schema accepts, for `reason`, the
-    /// error's message.
-    pub fn rule_rejected(
-        type_id: impl Into<String>,
-        rule: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> DecodeError {
-        let rejected = Rejected::Rule { type_id: type_id.into(), rule: Some(rule.into()) };
-        DecodeError::new(ErrorCode::RuleRejected, reason).rejected_by(rejected)
-    }
-
-    /// `rule-rejected` (rules.md §9.5): the rule of the type `type_id`, in
-    /// the rule language, rejects a value its shape accepts, with `message`,
-    /// the failure's message. Such a rule has no name.
-    pub fn type_rule_rejected(type_id: impl Into<String>, message: impl Into<String>) -> DecodeError {
-        let rejected = Rejected::Rule { type_id: type_id.into(), rule: None };
+    /// `rule-rejected` (rules.md §9.5): the rule of the type `type_id`
+    /// rejects a value its shape accepts, with `message`, the failure's
+    /// message.
+    pub fn rule_rejected(type_id: impl Into<String>, message: impl Into<String>) -> DecodeError {
+        let rejected = Rejected::Rule { type_id: type_id.into() };
         DecodeError::new(ErrorCode::RuleRejected, message).rejected_by(rejected)
     }
 
@@ -437,14 +380,12 @@ impl DecodeError {
         DecodeError { details: self.details.with(|e| e.rejected = Some(rejected)), ..self }
     }
 
-    /// Who rejected the value, for `rule-rejected` (a package's rule, and
-    /// which) and `codec-rejected` (the application's codec, and what it
-    /// failed with); None for every other error.
+    /// Who rejected the value, for `rule-rejected` (the rule of which type)
+    /// and `codec-rejected` (the application's codec, and what it failed
+    /// with); None for every other error.
     pub fn rejection(&self) -> Option<Rejection<'_>> {
         match (self.code, self.details.rejected()?) {
-            (ErrorCode::RuleRejected, Rejected::Rule { type_id, rule }) => {
-                Some(Rejection::Rule { type_id, rule: rule.as_deref() })
-            }
+            (ErrorCode::RuleRejected, Rejected::Rule { type_id }) => Some(Rejection::Rule { type_id }),
             (ErrorCode::CodecRejected, Rejected::Codec { type_id, cause }) => {
                 Some(Rejection::Codec { type_id, cause: cause.as_ref() })
             }
@@ -486,7 +427,7 @@ impl DecodeError {
     }
 
     /// The JSON form of spec §17: `{ code, message, path, expected?, found?,
-    /// hint, type?, rule?, docs }`. A codec's cause is no member: the message
+    /// hint, type?, docs }`. A codec's cause is no member: the message
     /// is its.
     pub fn to_json(&self) -> String {
         let rejection = self.rejection();
@@ -499,8 +440,6 @@ impl DecodeError {
             found: self.found(),
             hint: self.hint(),
             type_id: rejection.map(Rejection::type_id),
-            rule: rejection.and_then(Rejection::rule),
-            missing: &[],
         })
     }
 }
@@ -576,7 +515,7 @@ impl StdError for DecodeError {
 /// literal longer than 100 characters`, and its code (spec §17): one beyond
 /// the encoder's limits (spec §7, §9.8), a secret encoded without
 /// [`Encoder::reveal_secrets`](crate::Encoder::reveal_secrets)
-/// (`cannot-encode`, spec §15), a value a package's rule rejects
+/// (`cannot-encode`, spec §15), a value a type's rule rejects
 /// (`cannot-encode`), or a native value that has no haus form (a tag or
 /// number given as text that isn't one, a record payload with a reserved
 /// JSON key). Writing a [`Value`](crate::Value) never fails (spec §11).
@@ -629,8 +568,6 @@ impl EncodeError {
             found: self.found(),
             hint: self.hint(),
             type_id: None,
-            rule: None,
-            missing: &[],
         })
     }
 
@@ -700,8 +637,6 @@ impl ValueError {
             found: None,
             hint: self.hint(),
             type_id: None,
-            rule: None,
-            missing: &[],
         })
     }
 }

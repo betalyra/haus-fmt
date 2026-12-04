@@ -1,11 +1,11 @@
 //! The package suite's rules (test-suite/packages/rules.haus; packages.md
-//! §3, §4, §6, §7), run with the official packages built in as the `haus`
+//! §3, §4, §6), run with the official packages built in as the `haus`
 //! command has them: read the packages a case gives (by directory and in
 //! folders) and the schema's files, then compile them with the official
-//! packages and their rules, the case's `shapeOnly` and `withRule`.
+//! packages, whose rules are in their schemas.
 
 use haus::Value;
-use haus_schema::{Package, PackageRule, Schema, Sources, read_folder};
+use haus_schema::{Package, Schema, Sources, read_folder};
 use std::fs;
 use std::path::Path;
 
@@ -20,19 +20,6 @@ fn string(v: &Value) -> &str {
 
 fn strings(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array).map(|items| items.iter().map(|s| string(s).to_owned()).collect()).unwrap_or_default()
-}
-
-/// An `Err`'s `missing`: `[Missing { type, rule }, …]`, as (type id, rule).
-fn missing_entries(v: &Value) -> Vec<(String, String)> {
-    let entries = v.as_array().unwrap_or_else(|| panic!("missing: not a list: {v:?}"));
-    let entry = |e: &Value| match e.as_variant() {
-        Some((tag, [m])) if tag == "Missing" => {
-            let get = |k: &str| string(m.get(k).unwrap_or_else(|| panic!("Missing without {k}"))).to_owned();
-            (get("type"), get("rule"))
-        }
-        _ => panic!("not a Missing {{ type, rule }}: {e:?}"),
-    };
-    entries.iter().map(entry).collect()
 }
 
 /// A symbolic link at `path` to `target`, relative to the link's directory,
@@ -78,21 +65,11 @@ fn write_tree(dir: &Path, files: &[Value]) {
     }
 }
 
-/// The official packages and their rules, as the command has them built in.
-fn official() -> (Vec<Package>, Vec<PackageRule>) {
-    let packages = [
-        (haus_money::MANIFEST, haus_money::SCHEMA),
-        (haus_geo::MANIFEST, haus_geo::SCHEMA),
-        (haus_uuid::MANIFEST, haus_uuid::SCHEMA),
-    ]
-    .map(|(manifest, schema)| Package::make(manifest, schema).unwrap());
-    let rules = vec![
-        PackageRule::of::<haus_money::rules::Iso>(),
-        PackageRule::of::<haus_geo::rules::Wgs84>(),
-        PackageRule::of::<haus_geo::rules::Wgs84BBox>(),
-        PackageRule::of::<haus_uuid::rules::Rfc9562>(),
-    ];
-    (packages.into(), rules)
+/// The official packages, as the command has them built in.
+fn official() -> Vec<Package> {
+    [(haus_money::MANIFEST, haus_money::SCHEMA), (haus_geo::MANIFEST, haus_geo::SCHEMA)]
+        .map(|(manifest, schema)| Package::make(manifest, schema).unwrap())
+        .into()
 }
 
 /// The case compiled: the packages the schema reaches (`name@version`, sorted), or the error.
@@ -102,26 +79,16 @@ fn run(case: &Value) -> Result<Vec<String>, haus_schema::Error> {
     write_tree(&dir, case.get("files").and_then(Value::as_array).expect("files"));
     let mode = case.get("mode").and_then(Value::as_variant).expect("a mode");
     let field = |name: &str| mode.1.first().and_then(|r| r.get(name));
-    let (shape_only, with_rule) = (strings(case.get("shapeOnly")), strings(case.get("withRule")));
     // Read: the packages given by their directory, then those in folders.
     let mut given: Vec<Package> =
         strings(field("packages")).iter().map(|p| Package::read(dir.join(p))).collect::<Result<_, _>>()?;
     for folder in strings(field("folders")) {
         given.extend(read_folder(dir.join(folder))?.packages);
     }
-    let (built_in, rules) = official();
-    // The program's choices for its packages: shape-only, and the rules it supplies.
-    let accept = |id: &String| PackageRule { id: id.clone(), name: String::new(), check: |_| Ok(()) };
-    let choose = |p: Package| {
-        let prefix = format!("{}@", p.name());
-        let supplied: Vec<PackageRule> = with_rule.iter().filter(|id| id.starts_with(&prefix)).map(accept).collect();
-        let p = supplied.into_iter().fold(p, Package::with);
-        if shape_only.iter().any(|n| n == p.name()) { p.shape_only() } else { p }
-    };
     let sources = Sources::read(dir.join(string(case.get("root").expect("a root"))))?
-        .with_packages(built_in.into_iter().map(choose))?
-        .with_packages(given.into_iter().map(choose))?;
-    let schema = Schema::compile_with(&sources, &rules)?;
+        .with_packages(official())?
+        .with_packages(given)?;
+    let schema = Schema::compile(&sources)?;
     let mut reached: Vec<String> = schema.packages().iter().map(|p| format!("{}@{}", p.name, p.version)).collect();
     reached.sort();
     Ok(reached)
@@ -159,16 +126,9 @@ fn rules_suite() {
                     .into_iter()
                     .filter(|h| message.contains(h.as_str()))
                     .collect();
-                // A missing-rule error's list, in order (packages.md §7).
-                let listed: Vec<(String, String)> =
-                    e.missing().iter().map(|m| (m.type_id.clone(), m.rule.clone())).collect();
-                let want = fields.and_then(|f| f.get("missing")).map(missing_entries);
                 match (e.code().map(|c| c.as_str()) == Some(code), missing.is_empty(), shown.is_empty()) {
                     (false, _, _) => Some(format!("failed with {:?}, expected {code}: {message}", e.code())),
-                    (true, true, true) => match want {
-                        Some(want) if want != listed => Some(format!("missing {listed:?}, expected {want:?}")),
-                        _ => None,
-                    },
+                    (true, true, true) => None,
                     _ => Some(format!("{message}: doesn't mention {missing:?}, or shows {shown:?}")),
                 }
             }
@@ -177,5 +137,6 @@ fn rules_suite() {
         failures.extend(failure.map(|why| format!("{name}: {why}")));
     }
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), cases.len(), failures.join("\n"));
+    assert_eq!(cases.len(), 14, "the suite's cases");
     println!("rules suite: {} cases passed", cases.len());
 }
