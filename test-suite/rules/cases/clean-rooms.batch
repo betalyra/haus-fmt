@@ -387,3 +387,131 @@ type T = closed < T digit >
 === cases
 === expected
 00029 load err schema-syntax
+
+=== rules a function's parameters take one kind: integers at the first call, texts at the second (Lean, load-time DoS)
+fn same(a, b) = a == b
+type T = closed < T String >
+  by "test"
+  where T(s): same(len(s), 3) and same(s, "abc")
+  ok  T("abc")
+  bad T("ab")
+=== cases
+=== expected
+00030 load err rule-invalid
+
+=== rules the same kinds at every call
+fn same(a, b) = a == b
+type T = closed < T String >
+  by "test"
+  where T(s): same(len(s), 3) or same(len(s), 4) otherwise "m"
+  ok  T("abc")
+  bad T("ab")
+=== cases
+T 616263 "abc"
+T 61626364 "abcd"
+T 6162 "ab"
+=== expected
+00031 load ok
+00031 0 ok
+00031 1 ok
+00031 2 no 6d
+
+=== rules the first call fixes the kinds also from inside another function's body
+fn same(a, b) = a == b
+fn g(x) = same(x, 1)
+fn h(y) = same(y, "a")
+type T = closed < T String >
+  by "test"
+  where T(s): g(len(s)) and h(s)
+  ok  T("a")
+  bad T("")
+=== cases
+=== expected
+00032 load err rule-invalid
+
+=== rules Int8 and UInt32 binder names are one kind, integer
+fn same(a, b) = a == b
+type T = closed < T Int8 UInt32 >
+  by "test"
+  where T(a, b): same(a, 1) and same(b, 2) otherwise "m"
+  ok  T(1, 2)
+  bad T(1, 3)
+=== cases
+=T 5428312c203229 "T(1, 2)"
+=T 5428312c203329 "T(1, 3)"
+=== expected
+00033 load ok
+00033 0 ok
+00033 1 no 6d
+
+=== rules a Float64 and a Decimal are not one kind
+fn gt(a, b) = a > b
+type T = closed < T Float64 Float64 Decimal Decimal >
+  by "test"
+  where T(a, b, c, d): gt(a, b) and gt(c, d)
+  ok  T(2.0, 1.0, 2, 1)
+  bad T(1.0, 2.0, 2, 1)
+=== cases
+=== expected
+00034 load err rule-invalid
+
+=== rules an argument to an unused parameter fixes its kind too
+fn k(x) = 1 > 0
+type T = closed < T String >
+  by "test"
+  where T(s): k(len(s)) and k(s)
+  ok  T("a")
+  bad T("")
+=== cases
+=== expected
+00035 load err rule-invalid
+
+=== rules the chain that made the kind step exponential: reordered arguments of three kinds, 9 parameters, 40 functions (Lean; was seconds to minutes, now one kind error)
+fn f1(a1, a2, a3, a4, a5, a6, a7, a8, a9) = 1 > 0
+fn f2(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f1(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f1(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f3(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f2(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f2(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f4(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f3(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f3(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f5(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f4(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f4(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f6(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f5(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f5(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f7(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f6(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f6(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f8(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f7(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f7(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f9(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f8(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f8(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f10(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f9(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f9(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f11(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f10(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f10(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f12(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f11(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f11(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f13(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f12(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f12(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f14(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f13(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f13(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f15(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f14(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f14(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f16(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f15(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f15(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f17(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f16(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f16(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f18(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f17(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f17(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f19(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f18(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f18(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f20(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f19(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f19(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f21(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f20(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f20(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f22(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f21(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f21(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f23(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f22(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f22(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f24(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f23(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f23(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f25(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f24(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f24(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f26(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f25(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f25(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f27(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f26(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f26(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f28(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f27(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f27(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f29(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f28(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f28(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f30(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f29(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f29(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f31(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f30(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f30(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f32(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f31(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f31(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f33(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f32(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f32(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f34(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f33(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f33(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f35(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f34(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f34(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f36(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f35(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f35(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f37(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f36(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f36(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f38(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f37(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f37(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f39(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f38(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f38(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+fn f40(a1, a2, a3, a4, a5, a6, a7, a8, a9) = f39(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f39(a2, a3, a4, a5, a6, a7, a8, a9, a1)
+type T = closed < T String Float64 >
+  by "test"
+  where T(s, x): f40(s, len(s), x, s, len(s), x, s, len(s), x)
+  ok  T("a", 1.0)
+  bad T("", 1.0)
+=== cases
+=== expected
+00036 load err rule-invalid

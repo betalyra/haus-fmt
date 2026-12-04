@@ -497,7 +497,8 @@ Every expression has a **kind**:
 | bytes | binder names of `Bytes` |
 | condition | comparisons, `in`, `has`, `not`, `and`, `or` |
 
-A function's parameter has the kind of its argument at each call (§6.4).
+A function's parameter has one kind, that of its arguments, the same at
+every call (§6.4).
 Each condition of a clause or a named pattern is of kind condition.
 Anything else is `rule-invalid`.
 
@@ -563,14 +564,25 @@ Kinds are not judged there (a body's parameters have none, below): a kind
 error in a body, such as `fn f(x) = x and 1`, is `rule-invalid` at each call,
 and a function nobody calls is reported only as uncalled.
 
-A function's parameters have no declared kinds: each call is checked as if
-the body were written there with each parameter replaced by its argument
-(kinds, §6.1; the 64-bit check, §6.5). An argument is checked where it is
-written (scope, kind, a capture that may be absent, the 64-bit check),
-whether or not the body uses its parameter: with `fn f(a) = 1 > 0`, `f(15 + x)`
-with `x` a capture that may be absent is `rule-invalid`. A binding checks a
-function's body once per combination of its arguments' kinds, never by
-inlining naively (`fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` would take 2⁴⁰
+A function's parameters have no declared kinds: each takes the kind of its
+argument at the function's **first call**, and every later call passes
+arguments of the same kinds, else that call is `rule-invalid`
+(`fn same(a, b) = a == b` can't be called with two integers and then with two
+texts). Kinds are those of §6.1: `Int8` and `UInt32` binder names are both
+integers, a `Float64` and a `Decimal` are not one kind. The first call is the
+first the kind step meets: definitions in source order, the parts of each in
+source order, the text of an expression as written with a call's arguments
+before the call, and a function's body at its first call. So each body is
+checked for kinds once, and the kind step is linear in the rules.
+
+Intervals are worked out per call: each call is checked as if the body were
+written there with each parameter replaced by its argument (the 64-bit check,
+§6.5). That happens after the size step (§8.2), which has bounded the inlined
+expression. An argument is checked where it is written (scope, kind, a
+capture that may be absent, the 64-bit check), whether or not the body uses
+its parameter: with `fn f(a) = 1 > 0`, `f(15 + x)` with `x` a capture that may
+be absent is `rule-invalid`, and its kind fixes the parameter's. A binding
+never inlines naively (`fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` would take 2⁴⁰
 steps).
 
 A function that no definition of the file calls (a rule, a named pattern, a
@@ -841,8 +853,10 @@ source order, and the first error found is reported (§8.1).
 For a **character set** (`chars`): its name defined twice (`rule-invalid`);
 its items (§5.2).
 
-For a **function**: its name defined twice; its parameters and body (§6.4). Its kinds and intervals are checked at each
-call.
+For a **function**: its name defined twice; its parameters and body (§6.4).
+Its parameters' kinds are fixed at its first call, where its body is checked
+for kinds; a later call with other kinds is an error of the definition that
+has that call, in its kinds step. Its intervals are checked at each call.
 
 For a **named pattern**, as if it were used alone:
 
