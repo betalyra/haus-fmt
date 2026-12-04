@@ -42,8 +42,10 @@ final class SchemaLoader {
         /// The id of its types (spec §13.3): `@haus-fmt/money@1`, `billing/common`;
         /// "" for a schema given as text, whose types are known by their names.
         let id: String
-        /// Whether it is a package's schema.haus, which imports no files.
+        /// Whether it is a package's schema.haus or a standard module, which import no files.
         let isPackage: Bool
+        /// Whether it is a standard module (std/uuid), whose types can't be spread.
+        var isStandard = false
         let origin: Origin?
         /// Its own definitions: what other files can import.
         var own: [String: Int] = [:]
@@ -229,10 +231,20 @@ final class SchemaLoader {
         }
     }
 
-    /// `import std/time (…)`.
+    /// `import std/time (…)`, `import std/uuid (…)`.
     func standardImport(_ u: Int, _ imp: ImportDecl) throws(HausError) {
         switch imp.module.dropFirst(4) {
         case "time": break
+        case "uuid":
+            let dep = try loadStandard(u, imp)
+            for n in imp.names {
+                guard let d = units[dep].own[n.name] else {
+                    let has = units[dep].file.types.map(\.name).joined(separator: ", ")
+                    throw fail(u, n.pos, .unknownImport, "\(imp.module) has no type \(n.name) (it has \(has))")
+                }
+                try bring(u, n, def: DefRef(unit: dep, def: d))
+            }
+            return
         case "money":
             let names = imp.names.map(\.name).joined(separator: ", ")
             throw fail(
@@ -241,8 +253,8 @@ final class SchemaLoader {
             )
         default:
             throw fail(
-                u, imp.pos, .unknownModule, "unknown standard module \(quoteForMessage(imp.module)) (there is std/time)"
-            )
+                u, imp.pos, .unknownModule,
+                "unknown standard module \(quoteForMessage(imp.module)) (there are std/time and std/uuid)")
         }
         for n in imp.names {
             guard timeTypes.contains(n.name) else {
@@ -252,6 +264,19 @@ final class SchemaLoader {
             }
             try bring(u, n, std: n.name)
         }
+    }
+
+    /// Loads the standard module an import names (built in, a file of its
+    /// own), once.
+    func loadStandard(_ u: Int, _ imp: ImportDecl) throws(HausError) -> Int {
+        // A path no file has.
+        let path = "\u{0}" + imp.module
+        if let loaded = byPath[CodePointKey(string: path)] { return loaded }
+        guard let text = standardModule(imp.module.dropFirst(4)) else { fatalError("not a standard module") }
+        let origin = Origin(unit: u, pos: imp.pos, label: imp.module)
+        let dep = try load(Array(text.utf8), path: path, id: imp.module, isPackage: true, origin: origin)
+        units[dep].isStandard = true
+        return dep
     }
 
     /// Puts an imported name in scope, once.
@@ -289,6 +314,13 @@ final class SchemaLoader {
                 .importVersion,
                 "\(label) wants major version \(wanted), but version \(quoteFromFile(p.manifest.version)) was found")
         }
+        if let p = found.package, hasRulesField(p.manifestText) {
+            throw at(
+                .packageManifest,
+                "can't import \(label): the manifest of \(p.manifest.name) has the field rules of packages.md 0.2; "
+                    + "a package's rules are written in its schema.haus, in the rule language (spec/packages.md §4, §6)"
+            )
+        }
         // One package per name (spec §13.3): copies with the same files, whose
         // imports reach the same packages, are one.
         var path = found.path
@@ -320,12 +352,9 @@ final class SchemaLoader {
 
     /// The package called `name`, from the packages of this compile.
     func openPackage(_ name: String) throws(HausError) -> SchemaSource {
-        let entry = try registry.open(name)
-        let d = entry.data
+        let d = try registry.open(name)
         let dir = d.directory ?? ""
-        let found = FoundPackage(
-            manifest: d.manifest, dir: dir, manifestText: d.manifestText, documents: d.documents, rules: entry.rules,
-            shapeOnly: entry.shapeOnly)
+        let found = FoundPackage(manifest: d.manifest, dir: dir, manifestText: d.manifestText)
         // A package with no files has a path of its own, which no file has.
         let path = dir.isEmpty ? "\u{0}" + name : FilePath.join(dir, PackageFile.schema)
         return SchemaSource(path: path, text: d.schemaText, package: found)
@@ -586,6 +615,9 @@ final class SchemaLoader {
             if units[u].std[s.name] != nil || preludeTypes[s.name] != nil { throw notOne }
             throw fail(u, s.pos, .unknownType, unknownTypeMessage(s.name))
         }
+        if units[at.unit].isStandard {
+            throw fail(u, s.pos, .invalidSpread, "\(s.name) is a type of a standard module, which can't be spread")
+        }
         let params = definition(at).params
         guard params.isEmpty else {
             throw fail(
@@ -729,5 +761,33 @@ final class SchemaLoader {
             return SchemaNode(.builtin(b))
         }
         throw fail(u, t.pos, .unknownType, unknownTypeMessage(name))
+    }
+}
+
+extension SchemaLoader {
+    /// Why a codec can't be set for an id (spec/packages.md §7), by id: the
+    /// prelude's generic types, the schema's generic definitions and its
+    /// `Stream` definitions.
+    func noCodecIDs() -> [String: String] {
+        var out: [String: String] = [:]
+        for (name, n) in genericTypes {
+            out["prelude#" + name] =
+                "\(name) takes \(n) type parameter\(n == 1 ? "" : "s"): a codec is for a named type without parameters"
+        }
+        for (u, unit) in units.enumerated() {
+            for (d, def) in unit.file.types.enumerated() {
+                let ref = DefRef(unit: u, def: d)
+                guard let i = byKey[templateKey(ref)] else { continue }
+                let inst = instances[i]
+                if !def.params.isEmpty {
+                    out[inst.id] = "\(def.name) takes type parameters: a codec is for a named type without parameters"
+                } else if inst.stream {
+                    var item = "its items' type"
+                    if case .ref(let body) = inst.body.kind { item = body.name }
+                    out[inst.id] = "\(def.name) is a Stream: set the codec for \(item)"
+                }
+            }
+        }
+        return out
     }
 }

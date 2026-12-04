@@ -130,9 +130,7 @@ func catching<T>(_ code: HausError.Code = .typeMismatch, _ body: () throws -> T)
 /// out: a part's codec before the codec of the value that holds it. What
 /// an outer codec gets for a part with a codec of its own is decided by its
 /// `HausBase`: the part's codec type gives the Swift value that codec made,
-/// the part's base type the value the schema decoded. A codec that checks
-/// a package's rule declares its parts with their base types, so that no
-/// codec of another type can make a value pass it (spec §13.4).
+/// the part's base type the value the schema decoded (spec §13.4).
 public protocol HausCodec: Codable {
     /// The value the schema decodes, which the codec converts.
     associatedtype HausBase: Codable

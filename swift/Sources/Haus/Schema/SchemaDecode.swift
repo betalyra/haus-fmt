@@ -99,7 +99,7 @@ struct SchemaWalker {
             }
             out = parts.assemble(results, fresh: reading)
         }
-        if rules, case .ref(let inst) = t.kind, !inst.typeRules.isEmpty || !inst.rules.isEmpty {
+        if rules, case .ref(let inst) = t.kind, !inst.typeRules.isEmpty {
             try checkRules(out ?? v, inst)
         }
         return out
@@ -119,20 +119,12 @@ struct SchemaWalker {
         }
     }
 
-    /// Checks the rules of `inst` on `v`, the value its schema decoded:
-    /// those in the rule language (spec/rules.md §9), then the packages'
-    /// (spec/packages.md §6): a rejection is `rule-rejected` here, with the
-    /// type's id (and a package rule's name), and `cannot-encode` when
-    /// encoding. Kept out of the recursion, whose frames stay small.
+    /// Checks the rules of `inst` on `v`, the value its schema decoded
+    /// (spec/rules.md §9): its type's, and those of the types it is defined
+    /// as, outermost first. Kept out of the recursion, whose frames stay small.
     @inline(never)
     func checkRules(_ v: HausValue, _ inst: Instance) throws(HausError) {
         for rule in inst.typeRules { try checkTypeRule(v, rule) }
-        for r in inst.rules {
-            guard let why = r.check(v) else { continue }
-            let message = "type \(r.type), rule \(r.name): \(why)"
-            if encoding { throw fail(.cannotEncode, message) }
-            throw fail(.ruleRejected, message).rejected(type: r.type, rule: r.name)
-        }
     }
 
     /// The parts of `v` to decode one level deeper with `t`; nil if it has

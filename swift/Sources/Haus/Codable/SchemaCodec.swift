@@ -17,8 +17,8 @@
 /// ```
 ///
 /// A codec is handed the value the schema decoded, free of codecs: the
-/// packages' rules have checked it, and a codec of a type inside it doesn't
-/// change it. It may reject more values than the rules, never fewer: an
+/// schema's rules have checked it, and a codec of a type inside it doesn't
+/// change it. A codec chooses a host type and carries no rules. It may reject more values than the rules, never fewer: an
 /// error it throws is `codec-rejected` at the value's place, with the
 /// message `type <id>: <the error>`, the id as the error's `type` and the
 /// error as its `underlyingError`; when encoding, `cannot-encode`. Codecs

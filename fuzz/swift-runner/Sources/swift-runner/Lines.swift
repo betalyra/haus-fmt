@@ -7,7 +7,8 @@
 //                                     schema file SUITE, encode what was decoded: `ok <canonical form>`
 //   swift-runner --schema-check FILE  `HEX` (a schema file): `ok`, or `err <line> <column> <code> <reason>`
 //   swift-runner --rule FILE          `TYPE HEX` (haus text): decode with the type of its official
-//                                     package, its rule on, encode what was decoded: `ok <canonical form>`
+//                                     package or std/uuid, its rule checked, encode what was decoded:
+//                                     `ok <canonical form>`
 //   swift-runner --json MODE FILE     the JSON mappings: write, read, haus-json-write,
 //                                     haus-json-read, import (fuzz/src/json-runners.ts)
 //   swift-runner --build FILE         values built in code (Api.swift)
@@ -169,23 +170,22 @@ func roundtrip(_ type: SchemaType, _ bytes: [UInt8]) -> String {
     }
 }
 
-// ── the official packages' rules ────────────────────────────────
+// ── the official schemas' rules ─────────────────────────────────
 
 /// The types of the official packages (@haus-fmt/money, @haus-fmt/geo,
-/// @haus-fmt/uuid), built in with their rules, on by default
-/// (spec/packages.md §6): from a schema that imports them, compiled.
+/// built in) and of std/uuid, with the rules in their schemas, always
+/// checked (spec/packages.md §6): from a schema that imports them, compiled.
 func ruleTypes() -> [String: SchemaType] {
-    let packages = [
-        ("@haus-fmt/money", ["Money", "Currency"]), ("@haus-fmt/geo", ["LatLng", "BBox"]), ("@haus-fmt/uuid", ["Uuid"]),
+    let modules = [
+        ("@haus-fmt/money@1", ["Money", "Currency"]), ("@haus-fmt/geo@1", ["LatLng", "BBox"]), ("std/uuid", ["Uuid"]),
     ]
     var out: [String: SchemaType] = [:]
-    for (package, names) in packages {
+    for (module, names) in modules {
         do throws(HausError) {
-            let source = HausSources(text: "import \(package)@1 (\(names.joined(separator: ", ")))")
-            let schema = try HausSchema.compile(source)
+            let schema = try HausSchema(parsing: "import \(module) (\(names.joined(separator: ", ")))")
             for name in names { out[name] = try schema.type(name) }
         } catch {
-            fail("can't compile a schema that imports \(package): \(error)")
+            fail("can't compile a schema that imports \(module): \(error)")
         }
     }
     return out

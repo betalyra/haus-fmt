@@ -83,8 +83,8 @@ do {
     // Encoding with the same codecs gives back the same haus text.
     print(try schema.type("Root").stringify(typed, FormatOptions(layout: .compact)), terminator: "")
 
-    // The packages' rules are on by default: Eur is a valid tag, but not
-    // ISO-shaped, with codecs or without. Codecs add rules of their own.
+    // The types' rules are always checked: Eur is a valid tag, but not
+    // ISO-shaped, with codecs or without. Codecs may reject more.
     do {
         _ = try plainSchema.decode(
             PlainOrder.self, from: order.replacingOccurrences(of: "EUR", with: "Eur"), as: "Root")
