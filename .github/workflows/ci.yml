@@ -4,7 +4,7 @@
 # budget; the nightly run fuzzes much longer, and so does a manual run with
 # `nightly` checked (`gh workflow run ci.yml -f nightly=true`). A fuzzing
 # failure prints its seed: `node fuzz/src/main.ts --seed S` (or
-# fuzz/src/time.ts, fuzz/src/rules.ts) repeats it.
+# fuzz/src/time.ts, fuzz/src/rules.ts, fuzz/src/rule-diff.ts) repeats it.
 name: CI
 
 on:
@@ -607,7 +607,7 @@ jobs:
       matrix:
         include:
           - part: lean
-            files: spec/lean/.lake/build/bin/haus-ref spec/lean/.lake/build/bin/haus-rules
+            files: spec/lean/.lake/build/bin/haus-ref spec/lean/.lake/build/bin/haus-rules spec/lean/.lake/build/bin/haus-rulelang
           - part: rust
             files: >-
               rust/target/release/examples/fuzz_runner rust/target/release/examples/time_runner
@@ -621,7 +621,7 @@ jobs:
               typescript/packages/haus/dist typescript/packages/effect/dist typescript/packages/import/dist
               extensions/money/dist extensions/geo/dist extensions/uuid/dist
           - part: go zig
-            files: fuzz/.build/go-runner zig/zig-out/bin/zig-runner
+            files: fuzz/.build/go-runner fuzz/.build/go-rule-runner zig/zig-out/bin/zig-runner zig/zig-out/bin/haus-rule-runner
           # Built with the runner image's Swift, its standard library linked in, so the fuzz jobs don't need Swift.
           - part: swift
             files: fuzz/.build/swift-runner
@@ -724,6 +724,9 @@ jobs:
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
           # Cases for each official rule (iso, wgs84, rfc9562), through every binding's codecs.
           - { mode: rules, run: "node fuzz/src/rules.ts", pr: 100000, nightly: 2000000 }
+          # Generated rules files (2% worst-case ones) through every rule-language engine CI builds (Swift's isn't),
+          # compared line by line, each run under rule-diff.ts's time limit (a cost bug every engine shares).
+          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig", pr: 5000, nightly: 100000 }
           - { mode: schema, run: "node fuzz/src/main.ts --schema", pr: 20000, nightly: 500000 }
           - { mode: json, run: "node fuzz/src/main.ts --json", pr: 4000, nightly: 50000 }
           - { mode: format, run: "node fuzz/src/main.ts --format", pr: 5000, nightly: 100000 }
@@ -773,4 +776,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-failures-${{ matrix.mode }}
-          path: fuzz/.out/**/failures*
+          path: |
+            fuzz/.out/**/failures*
+            fuzz/.out/rule-diff/fail-*
