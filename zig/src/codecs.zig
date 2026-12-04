@@ -1,6 +1,6 @@
 //! Codecs this binding ships (spec §13.4): std/time types as Zig values.
-//! (The official packages' rules are no codecs: they are built in and on
-//! by default, `rules.zig`.)
+//! (A type's rule is no codec: it is in its schema, and checked before any
+//! codec, packages.md §7.)
 //!
 //! None of them is on by default: without a codec a std/time value decodes
 //! to its checked text (`Decoded.time`), which keeps the value. An
@@ -22,14 +22,15 @@ const Reason = decoding.Reason;
 const CodecError = decoding.CodecError;
 const Codec = decoding.Codec;
 const AnyCodec = decoding.AnyCodec;
-const time_profile = @import("time.zig");
+const TimeKind = @import("schema.zig").TimeKind;
 
 // ── std/time ─────────────────────────────────────────────────
 
-/// std/time types as Zig values. Each codec takes the value the std/time
-/// profile already checked, so decoding never fails for a valid value,
-/// except where a codec says it rejects what its host type can't hold.
-/// Encoding checks the value with the profile (`cannot-encode`).
+/// std/time types as Zig values. Each codec takes the value the type's rule
+/// already checked, so decoding never fails for a valid value, except
+/// where a codec says it rejects what its host type can't hold. Encoding
+/// rejects a host value that is no value of the type (`cannot-encode`),
+/// and the encoder checks the text written with the type's rule.
 ///
 /// What each host type drops, as spec §13.4 asks to say:
 ///
@@ -207,7 +208,7 @@ pub const time = struct {
         return .{ .date_time = dt, .offset_minutes = if (off[0] == '-') -minutes else minutes };
     }
 
-    fn textOf(d: Decoded, kind: time_profile.Kind) []const u8 {
+    fn textOf(d: Decoded, kind: TimeKind) []const u8 {
         // The schema decoded it, as this kind.
         std.debug.assert(d == .time and d.time.kind == kind);
         return d.time.text;
@@ -236,17 +237,14 @@ pub const time = struct {
         try w.print("{c}{d:0>2}:{d:0>2}", .{ @as(u8, if (minutes < 0) '-' else '+'), m / 60, m % 60 });
     }
 
-    /// The `Decoded.time` for `text`, checked with the profile.
-    fn checked(arena: Allocator, kind: time_profile.Kind, text: []const u8, reason: *Reason) CodecError!Decoded {
-        if (!time_profile.check(kind, text)) return reason.reject("{s} is not a valid {s}", .{ text, @tagName(kind) });
-        return .{ .time = .{ .kind = kind, .text = try arena.dupe(u8, text) } };
-    }
-
-    fn written(arena: Allocator, kind: time_profile.Kind, x: anytype, comptime write: anytype, reason: *Reason) CodecError!Decoded {
+    /// The `Decoded.time` of the text `write` gives for `x`, a host value
+    /// each codec has checked is a value of its type, so the text is one
+    /// its rule accepts (the encoder checks it with the rule again).
+    fn written(arena: Allocator, kind: TimeKind, x: anytype, comptime write: anytype, reason: *Reason) CodecError!Decoded {
         var buf: [64]u8 = undefined;
         var w = std.Io.Writer.fixed(&buf);
         write(&w, x) catch return reason.reject("the value can't be written as a {s}", .{@tagName(kind)});
-        return checked(arena, kind, w.buffered(), reason);
+        return .{ .time = .{ .kind = kind, .text = try arena.dupe(u8, w.buffered()) } };
     }
 
     // ── the codecs ──
@@ -529,9 +527,8 @@ test "a codec that rejects what its host type can't hold" {
     try testing.expectEqual(errors.Code.@"codec-rejected", diag.code);
     try testing.expectEqualStrings("$.a", diag.path());
     try testing.expect(std.mem.startsWith(u8, diag.message(), "std/time#Duration rejects the value: "));
-    // The codec's type id; no rule.
+    // The codec's type id.
     try testing.expectEqualStrings("std/time#Duration", diag.typeId());
-    try testing.expectEqualStrings("", diag.ruleName());
     // Without the codec it is a valid Duration.
     _ = try f.decode("T", "{ a: Duration(\"P1DT1H\") }", null, &diag);
     // A value the schema rejects never reaches the codec.
@@ -539,13 +536,12 @@ test "a codec that rejects what its host type can't hold" {
     try testing.expectEqual(errors.Code.@"invalid-time", diag.code);
 }
 
-const money_rules = @import("rules.zig").money;
-const geo_rules = @import("rules.zig").geo;
+const currency_id = "@haus-fmt/money@1#Currency";
 
 /// A Currency as a Zig enum: an application's own codec for a package's
-/// type. The rule iso has run before it.
+/// type. The type's rule has run before it.
 const Iso = enum { EUR, USD, CHF };
-const currency_enum = Codec(Iso).init(money_rules.currency_id, struct {
+const currency_enum = Codec(Iso).init(currency_id, struct {
     fn dec(_: Allocator, d: Decoded, reason: *Reason) !Iso {
         return std.meta.stringToEnum(Iso, d.unknown.tag) orelse reason.fail(error.NotTaken, "{s} is not a currency this shop takes", .{d.unknown.tag});
     }
@@ -555,10 +551,8 @@ const currency_enum = Codec(Iso).init(money_rules.currency_id, struct {
     }
 }.enc);
 
-const money_schema =
-    \\type Money = closed < Money Decimal Currency >
-    \\type Currency = < >
-;
+/// @haus-fmt/money's schema, with Currency's rule.
+const money_schema = @import("official.zig").money.schema;
 
 test "codecs run from the inside out, the first rejection at its own place, with its cause" {
     var f = try Fixture.init(money_schema, "@haus-fmt/money@1");
@@ -580,8 +574,9 @@ test "codecs run from the inside out, the first rejection at its own place, with
     try testing.expectError(error.Haus, f.decode("Money", "Money(1, Gbp)", &cs, &diag));
     try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
     try testing.expectEqual(@as(?anyerror, null), diag.cause);
-    // The same file read as another package: its ids differ, no codec or rule applies.
-    var other = try Fixture.init(money_schema, "@acme/money@1");
+    // The same shape as another package, without the rule: its ids differ,
+    // no codec applies.
+    var other = try Fixture.init("type Money = closed < Money Decimal Currency >\ntype Currency = < >", "@acme/money@1");
     defer other.deinit();
     _ = try other.decode("Money", "Money(1, Gbp)", &cs, &diag);
 }
@@ -611,14 +606,19 @@ test "codecs on record payloads, inside secrets, and one per id" {
         \\type Base = { lat: Float64, lng: Float64 }
         \\type Shape = < At Base | Hidden (Secret LatLng) >
         \\type LatLng = closed < LatLng Float64 Float64 >
-    , "@haus-fmt/geo@1");
+        \\  by "WGS 84"
+        \\  where LatLng(lat, _): lat in -90..90 otherwise "the latitude is not between -90 and 90"
+        \\  ok  LatLng(0, 0)
+        \\  bad LatLng(91, 0)
+    , "@acme/geo@1");
     defer f.deinit();
-    const base_codec = Codec(geo_rules.Point).init("@haus-fmt/geo@1#Base", struct {
-        fn dec(_: Allocator, d: Decoded, _: *Reason) !geo_rules.Point {
+    const Point = struct { lat: f64, lng: f64 };
+    const base_codec = Codec(Point).init("@acme/geo@1#Base", struct {
+        fn dec(_: Allocator, d: Decoded, _: *Reason) !Point {
             return .{ .lat = d.get("lat").?.float64, .lng = d.get("lng").?.float64 };
         }
     }.dec, struct {
-        fn enc(arena: Allocator, p: geo_rules.Point, _: *Reason) !Decoded {
+        fn enc(arena: Allocator, p: Point, _: *Reason) !Decoded {
             const e = try arena.dupe(Decoded.Entry, &.{ .{ .key = "lat", .value = .{ .float64 = p.lat } }, .{ .key = "lng", .value = .{ .float64 = p.lng } } });
             return .{ .record = e };
         }
@@ -627,31 +627,17 @@ test "codecs on record payloads, inside secrets, and one per id" {
     defer cs.deinit(testing.allocator);
     var diag: errors.Diagnostic = .{};
     const d = try f.decode("Shape", "At { lat: 1.5, lng: 2 }", &cs, &diag);
-    try testing.expectEqual(geo_rules.Point{ .lat = 1.5, .lng = 2 }, base_codec.get(d.variant.args[0]).?);
+    try testing.expectEqual(Point{ .lat = 1.5, .lng = 2 }, base_codec.get(d.variant.args[0]).?);
     try testing.expectEqualStrings("At{lat:1.5,lng:2}", try f.encode("Shape", d, &cs, &diag));
-    // An error inside a Secret is at the secret (§15): the rule wgs84 of LatLng.
+    // An error inside a Secret is at the secret (§15): the rule of LatLng.
     try testing.expectError(error.Haus, f.decode("Shape", "Hidden(LatLng(91, 0))", &cs, &diag));
     try testing.expectEqual(errors.Code.@"invalid-secret", diag.code);
     try testing.expectEqualStrings("$[0]", diag.path());
     try testing.expectError(error.DuplicateCodec, decoding.Codecs.init(testing.allocator, &.{ base_codec.erased(), base_codec.erased() }));
-    // A rule of the payload's type checks the payload, at the variant's place.
-    const north = struct {
-        fn check(x: Decoded, reason: *Reason) error{Rejected}!void {
-            if (x.get("lat").?.float64 > 90) return reason.reject("too far north", .{});
-        }
-    };
-    const rule: @import("rules.zig").Rule = .{ .type_id = "@haus-fmt/geo@1#Base", .name = "north", .check = north.check };
-    f.s.get("Base").?.rule = &rule;
-    try testing.expectError(error.Haus, f.decode("Shape", "At { lat: 91, lng: 2 }", &cs, &diag));
-    try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
-    try testing.expectEqualStrings("$", diag.path());
-    try testing.expectEqualStrings("north", diag.ruleName());
-    try testing.expectError(error.Haus, f.decode("Shape", "At { lat: 91, lng: 2 }", null, &diag));
-    try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
 }
 
 /// A Currency codec looser than the rule: any tag, as its name.
-const any_currency = Codec([]const u8).init(money_rules.currency_id, struct {
+const any_currency = Codec([]const u8).init(currency_id, struct {
     fn dec(_: Allocator, d: Decoded, _: *Reason) ![]const u8 {
         return d.unknown.tag;
     }
@@ -662,21 +648,21 @@ const any_currency = Codec([]const u8).init(money_rules.currency_id, struct {
 }.enc);
 
 test "a package's rule is checked on what the schema decoded, before any codec" {
+    // (A codec carries no rule: it runs after the type's, packages.md §7.)
     var f = try Fixture.init(money_schema, "@haus-fmt/money@1");
     defer f.deinit();
     var cs = try decoding.Codecs.init(testing.allocator, &.{any_currency.erased()});
     defer cs.deinit(testing.allocator);
     var diag: errors.Diagnostic = .{};
-    // The looser codec can't take Bitcoin: the rule iso of Currency runs
+    // The looser codec can't take Bitcoin: the rule of Currency runs
     // first, at the currency's place (packages.md §6).
     try testing.expectError(error.Haus, f.decode("Currency", "Bitcoin", &cs, &diag));
     try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
     try testing.expectError(error.Haus, f.decode("Money", "Money(19.90, Bitcoin)", &cs, &diag));
     try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
     try testing.expectEqualStrings("$[1]", diag.path());
-    try testing.expectEqualStrings(money_rules.currency_id, diag.typeId());
-    try testing.expectEqualStrings("iso", diag.ruleName());
-    try testing.expect(std.mem.startsWith(u8, diag.message(), "@haus-fmt/money@1#Currency (rule iso) rejects the value"));
+    try testing.expectEqualStrings(currency_id, diag.typeId());
+    try testing.expectEqualStrings("a currency is three capital letters A-Z, without payload", diag.message());
     const ok = try f.decode("Money", "Money(19.90, BTC)", &cs, &diag);
     try testing.expectEqualStrings("BTC", any_currency.get(ok.variant.args[1]).?);
     // The schema value is kept beside the host value.
@@ -695,7 +681,7 @@ test "a package's rule is checked on what the schema decoded, before any codec" 
     try testing.expectEqual(errors.Code.@"unlisted-tag", issues[0].code);
     try testing.expectEqual(errors.Code.@"rule-rejected", issues[1].code);
     try testing.expectEqualStrings("$[1]", issues[1].path);
-    try testing.expectEqualStrings("iso", issues[1].rule);
+    try testing.expectEqualStrings(currency_id, issues[1].type_id);
 }
 
 test "a codec for any named type: the prelude's, inside a package's type, and the decoded type itself" {
@@ -728,14 +714,16 @@ test "a codec for any named type: the prelude's, inside a package's type, and th
     try testing.expectEqualStrings("$[0]", diag.path());
     try testing.expectEqualStrings("prelude#Decimal rejects the value: NotWholeCents", diag.message());
     try testing.expectEqual(@as(?anyerror, error.NotWholeCents), diag.cause);
-    // Decoding a value as a Currency runs the Currency's rule, iso.
+    // Decoding a value as a Currency runs the Currency's rule.
     try testing.expectError(error.Haus, f.decode("Currency", "Eur", &cs, &diag));
     try testing.expectEqual(errors.Code.@"rule-rejected", diag.code);
     try testing.expectEqualStrings("$", diag.path());
 }
 
 test "a codec's rejection inside a Secret is invalid-secret, when encoding too" {
-    var f = try Fixture.init("type T = { k: Secret Money }\ntype Money = closed < Money Decimal Currency >\ntype Currency = < >", "@haus-fmt/money@1");
+    const text = try std.mem.concat(testing.allocator, u8, &.{ money_schema, "\ntype T = { k: Secret Money }" });
+    defer testing.allocator.free(text);
+    var f = try Fixture.init(text, "@haus-fmt/money@1");
     defer f.deinit();
     var cs = try decoding.Codecs.init(testing.allocator, &.{currency_enum.erased()});
     defer cs.deinit(testing.allocator);
@@ -746,11 +734,10 @@ test "a codec's rejection inside a Secret is invalid-secret, when encoding too" 
     try testing.expectEqualStrings("$.k", diag.path());
     try testing.expect(std.mem.indexOf(u8, diag.message(), "GBP") == null);
     try testing.expectEqualStrings("", diag.typeId());
-    // A package's rule's rejection too: no type, no rule.
+    // A rule's rejection too: no type.
     try testing.expectError(error.Haus, f.decode("T", "{ k: Money(1, Gbp) }", &cs, &diag));
     try testing.expectEqual(errors.Code.@"invalid-secret", diag.code);
     try testing.expectEqualStrings("", diag.typeId());
-    try testing.expectEqualStrings("", diag.ruleName());
     // A host value its codec can't write, inside a Secret: at the secret,
     // without the codec's reason (the date isn't shown).
     var df = try Fixture.init("import std/time (Date)\ntype T = { k: Secret (Array Date) }", "local");

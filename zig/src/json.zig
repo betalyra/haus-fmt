@@ -25,7 +25,6 @@ const Def = schema_mod.Def;
 const decode_mod = @import("decode.zig");
 const Decoded = decode_mod.Decoded;
 const Path = decode_mod.Path;
-const time = @import("time.zig");
 
 // ── the JSON tree ────────────────────────────────────────────
 
@@ -987,7 +986,7 @@ pub fn toJson(gpa: Allocator, def: *const Def, d: Decoded, options: WriteJsonOpt
     var w: Writer = .{ .arena = arena_state.allocator(), .gpa = gpa, .out = &out, .diag = options.diagnostic };
     // Host values of codecs (§13.4) are written as their codec encodes them.
     const plain = try decode_mod.lower(arena_state.allocator(), d, options.diagnostic);
-    // A value a package's rule rejects is not written (packages.md §6:
+    // A value a type's rule rejects is not written (packages.md §6:
     // `cannot-encode`, at the type's place).
     if (try decode_mod.reachesRule(arena_state.allocator(), def)) {
         _ = try decode_mod.encode(arena_state.allocator(), def, plain, .{ .diagnostic = options.diagnostic });
@@ -1023,8 +1022,19 @@ const JsonReader = struct {
         return r.fail(.@"type-mismatch", path, "expected " ++ expected ++ ", found {s}", .{kindName(j)});
     }
 
-    /// Reads `j` as a value of `t0`, then checks the packages' rules of the
-    /// named types `t0` is written with (packages.md §6: a rule is checked
+    /// A std/time value's JSON form, its string (spec §16.3), checked with
+    /// the type's rule: `invalid-time` when it rejects it.
+    noinline fn timeString(r: *JsonReader, t: *const schema_mod.TimeType, j: Json, path: *const Path) Error!Decoded {
+        if (j != .string) return r.mismatch(path, "a string", j);
+        switch (try decode_mod.timeRule(r.arena, t, j.string)) {
+            .ok => {},
+            .rejected => |m| return r.fail(.@"invalid-time", path, "not a valid {s}: {f}", .{ t.kind.typeName(), m }),
+        }
+        return .{ .time = .{ .kind = t.kind, .text = j.string } };
+    }
+
+    /// Reads `j` as a value of `t0`, then checks the rules of the named
+    /// types `t0` is written with (packages.md §6: a rule is checked
     /// where a binding decodes haus JSON), from the inside out.
     fn read(r: *JsonReader, t0: Typed, j: Json, path: *const Path) Error!Decoded {
         const d = try r.readValue(t0, j, path);
@@ -1064,23 +1074,17 @@ const JsonReader = struct {
         try r.checkRule(def, d, path);
     }
 
-    /// The type's rule (spec/rules.md §9), then its package's rule.
+    /// The type's rule (spec/rules.md §9).
     noinline fn checkRule(r: *JsonReader, def: *const Def, d: Decoded, path: *const Path) Error!void {
-        if (def.lang_rule) |lr| switch (try decode_mod.langRule(r.arena, lr, d)) {
+        const lr = def.lang_rule orelse return;
+        switch (try decode_mod.langRule(r.arena, lr, d)) {
             .ok => {},
             .rejected => |m| {
                 const err = r.fail(.@"rule-rejected", path, "{f}", .{m});
-                if (r.diag) |dg| dg.setRejection(def.id, "");
+                if (r.diag) |dg| dg.setTypeId(def.id);
                 return err;
             },
-        };
-        const rule = def.rule orelse return;
-        var reason: decode_mod.Reason = .{ .context = rule.context };
-        rule.check(d, &reason) catch {
-            const err = r.fail(.@"rule-rejected", path, "{s} (rule {s}) rejects the value: {s}", .{ rule.type_id, rule.name, reason.message() });
-            if (r.diag) |dg| dg.setRejection(rule.type_id, rule.name);
-            return err;
-        };
+        }
     }
 
     fn readValue(r: *JsonReader, t0: Typed, j: Json, path: *const Path) Error!Decoded {
@@ -1092,11 +1096,7 @@ const JsonReader = struct {
             },
             .variant => |vt| return r.variant(vt, t.env, j, path),
             .name => |n| switch (n.ref) {
-                .time => |k| {
-                    if (j != .string) return r.mismatch(path, "a string", j);
-                    if (!time.check(k, j.string)) return r.fail(.@"invalid-time", path, "not a valid {s} of the std/time profile", .{k.typeName()});
-                    return .{ .time = .{ .kind = k, .text = j.string } };
-                },
+                .time => |tt| return r.timeString(tt, j, path),
                 .builtin => |b| return r.builtin(b, n.args, t.env, j, path),
                 .def => |def| switch (def.prelude) {
                     .Bool => {
@@ -1385,11 +1385,12 @@ pub fn fromJson(arena: Allocator, gpa: Allocator, def: *const Def, text: []const
     return d;
 }
 
-test "packages' rules are checked reading and writing schema-based JSON" {
+test "a package's rules are checked reading and writing schema-based JSON" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const s = try schema_mod.load(a, "type Money = closed < Money Decimal Currency >\ntype Currency = < >\ntype T = { m: Money, c: Currency }", .{ .module = "@haus-fmt/money@1" });
+    const text_of_schema = try std.mem.concat(a, u8, &.{ @import("official.zig").money.schema, "\ntype T = { m: Money, c: Currency }" });
+    const s = try schema_mod.load(a, text_of_schema, .{ .module = "@haus-fmt/money@1" });
     var d: Diagnostic = .{};
     const t = s.get("T").?;
     const ok = try decode_mod.decodeText(a, a, t, "{ m: Money(1.5, EUR), c: CHF }", .{ .diagnostic = &d });
@@ -1398,7 +1399,7 @@ test "packages' rules are checked reading and writing schema-based JSON" {
     try std.testing.expectError(error.Haus, fromJson(a, a, t, try std.mem.replaceOwned(u8, a, text, "CHF", "Chf"), .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"rule-rejected", d.code);
     try std.testing.expectEqualStrings("$.c", d.path());
-    try std.testing.expectEqualStrings("iso", d.ruleName());
+    try std.testing.expectEqualStrings("@haus-fmt/money@1#Currency", d.typeId());
     try std.testing.expectError(error.Haus, fromJson(a, a, s.get("Currency").?, "{\"_tag\": \"Chf\"}", .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"rule-rejected", d.code);
     const bad: Decoded = .{ .record = &.{ .{ .key = "m", .value = ok.get("m").? }, .{ .key = "c", .value = .{ .unknown = .{ .tag = "Chf" } } } } };

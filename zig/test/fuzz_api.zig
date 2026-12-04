@@ -13,10 +13,11 @@
 //!   zig-runner --imports FILE      lines `ENTRY ROOT` (hex of UTF-8, `-` for no root):
 //!                                  `packages.build` with no packages: `ok OWN IMPORTED`
 //!                                  (type names sorted, joined by `,`, `-` for none) or `err CODE`
-//!   zig-runner --rule FILE         lines `TYPE HEX`: the value decoded with its official
-//!                                  package's schema (`haus.official`) and its built-in
-//!                                  rules (`haus.rules`: iso, wgs84, rfc9562), encoded
-//!                                  again: `ok <canonical form>` or `err PLACE CODE REASON`
+//!   zig-runner --rule FILE         lines `TYPE HEX`: the value decoded with the schema
+//!                                  of its official package or standard module
+//!                                  (`haus.official`: money, geo, std/uuid), its rules
+//!                                  in it, encoded again: `ok <canonical form>` or
+//!                                  `err PLACE CODE REASON`
 //!
 //! The build instructions, in prefix order: `n:HEX` a number from the text
 //! of a literal, `s:HEX` a string, `b:HEX` a byte string, `a:N` an array of
@@ -282,11 +283,11 @@ fn importsCase(arena: Allocator, gpa: Allocator, io: std.Io, out: *std.Io.Writer
 
 // ── rules ────────────────────────────────────────────────────
 
-/// An official package's schema, built in (`haus.official`), loaded with
-/// its module (`@haus-fmt/money@1`): its types have their built-in rules,
-/// by type id, on by default (packages.md §3, §6). No codecs.
-fn loadProfile(arena: Allocator, o: *const haus.official.File) !*haus.schema.Schema {
-    return haus.schema.load(arena, o.schema, .{ .module = try std.fmt.allocPrint(arena, "{s}@1", .{o.name}) });
+/// A schema built in (`haus.official`) loaded with its module's id
+/// (`@haus-fmt/money@1`, `std/uuid`): its types' rules are in it
+/// (packages.md §6). No codecs.
+fn loadProfile(arena: Allocator, text: []const u8, module: []const u8) !*haus.schema.Schema {
+    return haus.schema.load(arena, text, .{ .module = module });
 }
 
 fn profileCase(arena: Allocator, profiles: []const *haus.schema.Schema, out: *std.Io.Writer, line: []const u8) !void {
@@ -323,9 +324,9 @@ pub fn run(io: std.Io, gpa: Allocator, mode: Mode, path: []const u8) !void {
     var profile_arena: std.heap.ArenaAllocator = .init(gpa);
     defer profile_arena.deinit();
     const profiles: []const *haus.schema.Schema = if (mode == .rule) &.{
-        try loadProfile(profile_arena.allocator(), &haus.official.money),
-        try loadProfile(profile_arena.allocator(), &haus.official.geo),
-        try loadProfile(profile_arena.allocator(), &haus.official.uuid),
+        try loadProfile(profile_arena.allocator(), haus.official.money.schema, "@haus-fmt/money@1"),
+        try loadProfile(profile_arena.allocator(), haus.official.geo.schema, "@haus-fmt/geo@1"),
+        try loadProfile(profile_arena.allocator(), haus.official.std_uuid.schema, "std/uuid"),
     } else &.{};
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {

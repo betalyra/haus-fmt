@@ -363,12 +363,14 @@ fn evalInst(inst: *const Inst, vals: []const RVal, binders: []const RVal, captur
         .mod => |m| .{ .int = @mod(vals[m.x].int, m.k) },
         .@"and" => |o| .{ .bool = vals[o[0]].bool and vals[o[1]].bool },
         .@"or" => |o| .{ .bool = vals[o[0]].bool or vals[o[1]].bool },
-        .cmp => |*c| .{ .bool = switch (c.kind) {
-            // Integers are compared without the operands' general form:
-            // their operands are values of the program (sideFor).
-            .int => compare(c.op, std.math.order(vals[c.l.inst].int, vals[c.r.inst].int)),
-            else => compare(c.op, order(c.kind, operand(c.l, vals), operand(c.r, vals))),
-        } },
+        .cmp => |*c| .{
+            .bool = switch (c.kind) {
+                // Integers are compared without the operands' general form:
+                // their operands are values of the program (sideFor).
+                .int => compare(c.op, std.math.order(vals[c.l.inst].int, vals[c.r.inst].int)),
+                else => compare(c.op, order(c.kind, operand(c.l, vals), operand(c.r, vals))),
+            },
+        },
         .in_range => |*r| .{ .bool = switch (r.kind) {
             .int => vals[r.lo.inst].int <= vals[r.x].int and vals[r.x].int <= vals[r.hi.inst].int,
             else => blk: {

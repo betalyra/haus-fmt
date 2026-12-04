@@ -640,89 +640,70 @@ static void test_build(const char *extensions, const char *examples, const char 
     CHECK(haus_schema_build("no/such/file.schema.haus", NULL, &schema, &err) == HAUS_SCHEMA_ERROR && code_is(&err, "import-not-found"));
 }
 
-/* A package's rule supplied from C: a distance is not negative. */
-static int not_negative(void *ctx, const haus_value *value, char *reason, size_t reason_cap) {
-    int *calls = (int *)ctx;
-    *calls += 1;
-    double x = 0;
-    haus_error err;
-    if (haus_number_double(haus_variant_arg(value, 0), &x, &err) != HAUS_OK) {
-        snprintf(reason, reason_cap, "not a number");
-        return 1;
-    }
-    if (x < 0) {
-        snprintf(reason, reason_cap, "a distance is not negative");
-        return 1;
-    }
-    return 0;
-}
-
 static void test_rules(const char *examples, const char *tests) {
     haus_error err;
     haus_schema *schema = NULL;
+    haus_doc *doc = NULL;
+    const haus_value *v = NULL;
     char app[1024];
     snprintf(app, sizeof app, "%s/c_api_app.schema.haus", tests);
-    /* A package given as a value, whose manifest gives Meters a rule. */
-    static const char manifest[] = "{ name: \"@acme/units\", version: \"2.1.0\", rules: { \"Meters\": \"positive\" } }";
-    static const char units[] = "type Meters = closed < Meters Float64 >";
+    /* A package given as a value, whose schema gives Meters a rule. */
+    static const char manifest[] = "{ name: \"@acme/units\", version: \"2.1.0\" }";
+    static const char units[] =
+        "type Meters = closed < Meters Float64 >\n"
+        "  by \"a distance\"\n"
+        "  where Meters(x): x >= 0 otherwise \"a distance is not negative\"\n"
+        "  ok  Meters(5)\n"
+        "  bad Meters(-5)";
     haus_package_value value = {manifest, sizeof manifest - 1, units, sizeof units - 1};
     haus_build_options options = {0};
     options.values = &value;
     options.values_len = 1;
-    /* No implementation of the rule: missing-rule, with the list. */
-    CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_SCHEMA_ERROR && code_is(&err, "missing-rule"));
-    CHECK(strcmp(err.missing, "@acme/units@2#Meters positive\n") == 0);
-    char *json = NULL;
-    size_t json_len = 0;
-    CHECK(haus_error_json(&err, &json, &json_len) == HAUS_OK);
-    CHECK(json != NULL && strstr(json, "\"missing\":[{\"type\":\"@acme/units@2#Meters\",\"rule\":\"positive\"}]") != NULL);
-    haus_free(json, json_len);
-    /* Taken shape-only: no rule, no error. */
-    const char *shape_only[] = {"@acme/units"};
-    options.shape_only = shape_only;
-    options.shape_only_len = 1;
-    CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_OK);
-    haus_doc *doc = NULL;
-    const haus_value *v = NULL;
-    CHECK(haus_decode_text(haus_schema_type(schema, "Run"), S("{ distance: Meters(-5) }"), &doc, &v, &err) == HAUS_OK);
-    haus_doc_free(doc);
-    haus_schema_free(schema);
-    options.shape_only_len = 0;
-    /* The rule supplied: checked on every value of the type. */
-    int calls = 0;
-    haus_rule rule = {"@acme/units@2#Meters", NULL, not_negative, &calls};
-    options.rules = &rule;
-    options.rules_len = 1;
     CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_OK);
     const haus_type *run = haus_schema_type(schema, "Run");
     CHECK(haus_decode_text(run, S("{ distance: Meters(5) }"), &doc, &v, &err) == HAUS_OK);
     haus_doc_free(doc);
+    /* The rule is checked on every value of the type: rule-rejected, with
+     * its place, the type's id and the rule's message. */
     CHECK(haus_decode_text(run, S("{ distance: Meters(-5) }"), &doc, &v, &err) == HAUS_ERROR && code_is(&err, "rule-rejected"));
-    CHECK(strcmp(err.path, "$.distance") == 0 && strcmp(err.type_id, "@acme/units@2#Meters") == 0 && strcmp(err.rule, "positive") == 0);
-    CHECK(strstr(err.message, "a distance is not negative") != NULL);
+    CHECK(strcmp(err.path, "$.distance") == 0 && strcmp(err.type_id, "@acme/units@2#Meters") == 0);
+    CHECK(strcmp(err.message, "a distance is not negative") == 0);
+    char *json = NULL;
+    size_t json_len = 0;
     CHECK(haus_error_json(&err, &json, &json_len) == HAUS_OK);
-    CHECK(json != NULL && strstr(json, "\"type\":\"@acme/units@2#Meters\",\"rule\":\"positive\"") != NULL);
+    CHECK(json != NULL && strstr(json, "\"path\":\"$.distance\",\"type\":\"@acme/units@2#Meters\",\"docs\"") != NULL);
     haus_free(json, json_len);
-    CHECK(calls == 2);
-    /* The check-only mode checks it too, with the type and the rule. */
+    /* The check-only mode checks it too, with the type. */
     haus_issues *issues = NULL;
     CHECK(haus_check_text(run, S("{ distance: Meters(-5) }"), &issues, &err) == HAUS_OK);
     haus_issue issue;
     CHECK(haus_issues_count(issues) == 1 && haus_issues_get(issues, 0, &issue) == HAUS_OK);
-    CHECK(eq(issue.rule, issue.rule_len, "positive") && eq(issue.type_id, issue.type_len, "@acme/units@2#Meters"));
+    CHECK(strcmp(issue.code, "rule-rejected") == 0 && eq(issue.type_id, issue.type_len, "@acme/units@2#Meters"));
     haus_issues_free(issues);
     haus_schema_free(schema);
-    /* A rule supplied for a type its package gives no rule: a mistake of the configuration. */
-    haus_rule other = {"@acme/units@2#Meters", "another", not_negative, &calls};
-    options.rules = &other;
-    CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_CONFIGURATION_ERROR && err.code[0] == 0);
-    CHECK(haus_error_json(&err, &json, &json_len) == HAUS_INVALID_ARGUMENT);
-    /* The official packages' rules are built in and on. */
+    /* A manifest with the rules field of packages 0.2: package-manifest. */
+    static const char listed[] = "{ name: \"@acme/units\", version: \"2.1.0\", rules: { \"Meters\": \"positive\" } }";
+    haus_package_value old = {listed, sizeof listed - 1, units, sizeof units - 1};
+    options.values = &old;
+    CHECK(haus_schema_build(app, &options, &schema, &err) == HAUS_SCHEMA_ERROR && code_is(&err, "package-manifest"));
+    /* The official packages' rules are in their built-in schemas. */
     char entry[1024];
     snprintf(entry, sizeof entry, "%s/order.schema.haus", examples);
     CHECK(haus_schema_build(entry, NULL, &schema, &err) == HAUS_OK);
     CHECK(haus_decode_text(haus_schema_type(schema, "Root"), S("{ id: 7, customer: UserId(\"u\"), placed: Date(\"2026-11-09\"), total: Money(1, Eur), deliverTo: LatLng(0, 0), status: Pending }"), &doc, &v, &err) == HAUS_ERROR);
-    CHECK(code_is(&err, "rule-rejected") && strcmp(err.type_id, "@haus-fmt/money@1#Currency") == 0 && strcmp(err.rule, "iso") == 0 && strcmp(err.path, "$.total[1]") == 0);
+    CHECK(code_is(&err, "rule-rejected") && strcmp(err.type_id, "@haus-fmt/money@1#Currency") == 0 && strcmp(err.path, "$.total[1]") == 0);
+    haus_schema_free(schema);
+    /* The standard modules: std/uuid's rule, and std/time's types, built
+     * in, with invalid-time at the string. */
+    static const char std_schema[] = "import std/uuid (Uuid)\nimport std/time (Date)\ntype T = { id: Uuid, on: Date }";
+    CHECK(haus_schema_load(S(std_schema), &schema, &err) == HAUS_OK);
+    const haus_type *t = haus_schema_type(schema, "T");
+    CHECK(haus_decode_text(t, S("{ id: Uuid(\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"), on: Date(\"2024-02-29\") }"), &doc, &v, &err) == HAUS_OK);
+    haus_doc_free(doc);
+    CHECK(haus_decode_text(t, S("{ id: Uuid(\"X\"), on: Date(\"2024-02-29\") }"), &doc, &v, &err) == HAUS_ERROR);
+    CHECK(code_is(&err, "rule-rejected") && strcmp(err.type_id, "std/uuid#Uuid") == 0 && strcmp(err.path, "$.id") == 0);
+    CHECK(haus_decode_text(t, S("{ id: Uuid(\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"), on: Date(\"2026-02-29\") }"), &doc, &v, &err) == HAUS_ERROR);
+    CHECK(code_is(&err, "invalid-time") && strcmp(err.path, "$.on[0]") == 0 && err.type_id[0] == 0);
     haus_schema_free(schema);
 }
 
