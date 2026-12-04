@@ -362,6 +362,17 @@ jobs:
       - name: Build the fuzz runner
         working-directory: fuzz/swift-runner
         run: swift build -c release -Xswiftc -warnings-as-errors
+      # The rules suite (test-suite/rules) through the batch runner of the rule
+      # language; `swift test` runs it in process on both systems.
+      - if: matrix.name == 'macOS'
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite
+        if: matrix.name == 'macOS'
+        run: |
+          swift build -c release --product haus-rule-runner -Xswiftc -warnings-as-errors
+          cd .. && node test-suite/rules/check.ts -- swift/.build/release/haus-rule-runner
       - name: Build the root manifest (Package.swift, for SwiftPM users)
         working-directory: .
         run: swift build -Xswiftc -warnings-as-errors
