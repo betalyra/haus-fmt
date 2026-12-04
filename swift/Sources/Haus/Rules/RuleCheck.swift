@@ -1317,12 +1317,14 @@ func compare(_ op: BinaryOp, _ x: Int64, _ y: Int64) -> Bool {
 }
 
 /// The names of types that the shape of `def` names and that neither `file`
-/// nor the prelude defines (a batch runner resolves no import, Appendix A).
+/// nor the prelude defines (a batch runner resolves no import, Appendix A),
+/// and the parameters it names that `def` doesn't have (`closed < T tring >`).
 func undefinedNames(_ def: TypeDef, in file: SchemaFile) -> [String] {
     let defined = Set(file.types.map(\.name))
     var out: [String] = []
     def.type.walk { t in
         if let n = t.name, preludeTypes[n] == nil, !defined.contains(n) { out.append(n) }
+        if case .param(let p) = t.form, !def.params.contains(p) { out.append(p) }
         for sp in t.spreads where !defined.contains(sp.name) && preludeTypes[sp.name] == nil { out.append(sp.name) }
     }
     return out
