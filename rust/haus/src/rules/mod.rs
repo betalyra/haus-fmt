@@ -15,10 +15,11 @@ mod code;
 mod wire;
 
 pub use automaton::{ABSENT, Automaton, Class, Tag};
-pub use code::{CapLoc, CmpOp, Literal, Op};
+pub use code::{CapLoc, CmpOp, Literal, Number, Op};
 
 use crate::Value;
-use code::{Env, V, eval};
+use code::{Env, Runs, Stack, V, eval};
+use std::cell::RefCell;
 
 /// The fixed texts of a failure without `otherwise` (§9.3).
 pub const NO_MATCH: &str = "does not match";
@@ -169,54 +170,76 @@ impl Program {
 
     /// The tag checked as `s is p` checks a string, without length first (§4.3).
     fn check_tag_clause(&self, clause: &TagClause, tag: &str) -> Result<(), String> {
-        let mut runs = Vec::with_capacity(1);
-        let mut stack = Vec::new();
-        self.check_is(&clause.matcher, tag, &clause.otherwise, &[], &mut runs, &mut stack, false)
+        let binds = [V::Text(tag)];
+        RUNS.with_borrow_mut(|runs| {
+            runs.clear();
+            self.check_is(&clause.matcher, 0, &clause.otherwise, &binds, runs, &mut Stack::new(), false)
+        })
     }
 
     fn check_clause(&self, clause: &CaseClause, args: &[Value]) -> Result<(), String> {
-        let binds = clause.binds.iter().map(|b| bind(b, args)).collect::<Option<Vec<V>>>();
-        let Some(binds) = binds else { return Err(NO_MATCH.to_owned()) };
-        let mut runs: Vec<(&str, Vec<usize>)> = Vec::new();
-        let mut stack = Vec::new();
-        for c in &clause.conditions {
-            if c.nan.iter().any(|&i| matches!(binds[i as usize], V::Float(x) if x.is_nan())) {
-                return Err(message(&c.otherwise, NOT_HOLDING));
-            }
-            match &c.test {
-                Test::Is { bind, matcher } => {
-                    let V::Text(s) = binds[*bind as usize] else { return Err(NO_MATCH.to_owned()) };
-                    self.check_is(matcher, s, &c.otherwise, &binds, &mut runs, &mut stack, true)?;
+        // The binder names' values, on the stack when there are few.
+        const FEW: usize = 4;
+        match clause.binds.len() {
+            n if n <= FEW => {
+                let mut binds = [V::Bool(false); FEW];
+                for (slot, b) in binds.iter_mut().zip(&clause.binds) {
+                    *slot = bind(b, args).ok_or_else(|| NO_MATCH.to_owned())?;
                 }
-                Test::Expr(code) => {
-                    let env = Env { binds: &binds, runs: &runs, captures: &clause.captures };
-                    if !eval(code, &env, &mut stack) {
-                        return Err(message(&c.otherwise, NOT_HOLDING));
+                self.check_conditions(clause, &binds[..n])
+            }
+            _ => {
+                let binds = clause.binds.iter().map(|b| bind(b, args)).collect::<Option<Vec<V>>>();
+                self.check_conditions(clause, &binds.ok_or_else(|| NO_MATCH.to_owned())?)
+            }
+        }
+    }
+
+    fn check_conditions(&self, clause: &CaseClause, binds: &[V]) -> Result<(), String> {
+        RUNS.with_borrow_mut(|runs| {
+            runs.clear();
+            let mut stack = Stack::new();
+            for c in &clause.conditions {
+                if c.nan.iter().any(|&i| matches!(binds[i as usize], V::Float(x) if x.is_nan())) {
+                    return Err(message(&c.otherwise, NOT_HOLDING));
+                }
+                match &c.test {
+                    Test::Is { bind, matcher } => {
+                        self.check_is(matcher, *bind, &c.otherwise, binds, runs, &mut stack, true)?;
+                    }
+                    Test::Expr(code) => {
+                        let env = Env { binds, runs, captures: &clause.captures };
+                        if !eval(code, &env, &mut stack) {
+                            return Err(message(&c.otherwise, NOT_HOLDING));
+                        }
                     }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
-    /// `s is p` (§9.2): length first (unless `length_first` is false, for a
-    /// tag), the match, then the checks after it. The match is added to `runs`.
+    /// `s is p` (§9.2), `s` the text of the binder name at `bind`: length
+    /// first (unless `length_first` is false, for a tag), the match, then
+    /// the checks after it. The match is added to `runs`.
     #[allow(clippy::too_many_arguments)]
     fn check_is<'a>(
         &'a self,
         m: &'a Matcher,
-        s: &'a str,
+        bind: u32,
         otherwise: &Option<String>,
         binds: &[V<'a>],
-        runs: &mut Vec<(&'a str, Vec<usize>)>,
-        stack: &mut Vec<V<'a>>,
+        runs: &mut Runs,
+        stack: &mut Stack<'a>,
         length_first: bool,
     ) -> Result<(), String> {
+        let V::Text(s) = binds[bind as usize] else { return Err(NO_MATCH.to_owned()) };
         if let Some(n) = m.bound.filter(|&n| length_first && too_long(s, n)) {
             return Err(format!("longer than {n} characters"));
         }
-        let offsets = m.automaton.run(s).ok_or_else(|| message(otherwise, NO_MATCH))?;
-        runs.push((s, offsets));
+        if !runs.push(bind, |out| m.automaton.run_into(s, out)) {
+            return Err(message(otherwise, NO_MATCH));
+        }
         self.post_order(m, binds, runs, stack).map_err(|failed| match failed {
             // Without a message of its own, the `is` condition's, else the fixed text.
             Failed::Range => message(otherwise, OUT_OF_RANGE),
@@ -230,21 +253,21 @@ impl Program {
         &'a self,
         m: &'a Matcher,
         binds: &[V<'a>],
-        runs: &[(&'a str, Vec<usize>)],
-        stack: &mut Vec<V<'a>>,
+        runs: &Runs,
+        stack: &mut Stack<'a>,
     ) -> Result<(), Failed<'a>> {
-        let Some((text, offsets)) = runs.last() else { return Ok(()) };
-        let took_part = |slot: u32| offsets[2 * slot as usize] != ABSENT;
+        let Some(last) = runs.len().checked_sub(1) else { return Ok(()) };
+        let span = |slot: u32| runs.span(binds, last, slot);
         for check in &m.checks {
             match check {
-                Check::Range { slot, lo, hi } if took_part(*slot) => {
-                    let (start, end) = (offsets[2 * *slot as usize], offsets[2 * *slot as usize + 1]);
-                    let v = code::digits(&text[start..end]);
-                    if v < *lo || v > *hi {
+                Check::Range { slot, lo, hi } => {
+                    if let Some(text) = span(*slot)
+                        && !(*lo..=*hi).contains(&code::digits(text))
+                    {
                         return Err(Failed::Range);
                     }
                 }
-                Check::Conditions { slot, pattern, captures } if took_part(*slot) => {
+                Check::Conditions { slot, pattern, captures } if span(*slot).is_some() => {
                     let env = Env { binds, runs, captures };
                     for c in &self.patterns[*pattern as usize] {
                         let holds = match &c.test {
@@ -256,11 +279,16 @@ impl Program {
                         }
                     }
                 }
-                _ => {}
+                Check::Conditions { .. } => {}
             }
         }
         Ok(())
     }
+}
+
+thread_local! {
+    /// The matches of the clause being checked, kept between checks for their buffers.
+    static RUNS: RefCell<Runs> = RefCell::default();
 }
 
 /// Whether `s` has more than `n` code points, counting at most `n + 1`.

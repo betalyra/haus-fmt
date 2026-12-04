@@ -23,7 +23,26 @@ pub enum CmpOp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Literal {
     Text(String),
-    Num(String),
+    Num(Number),
+}
+
+/// An integer literal: its decimal text, and its value if it fits in 64 bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Number {
+    text: String,
+    value: Option<i64>,
+}
+
+impl Number {
+    pub fn new(text: impl Into<String>) -> Number {
+        let text = text.into();
+        let value = text.parse().ok();
+        Number { text, value }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// One operation: pushes a value, or replaces the values on top by one.
@@ -91,23 +110,104 @@ pub(crate) enum V<'a> {
     Lit(&'a str),
 }
 
-/// What conditions read: the values bound by the binder, the texts the
-/// `is` conditions matched with their offsets, and the capture table.
+/// What conditions read: the values bound by the binder, the matches of
+/// the `is` conditions so far, and the capture table.
 pub(crate) struct Env<'e, 'a> {
     pub binds: &'e [V<'a>],
-    pub runs: &'e [(&'a str, Vec<usize>)],
+    pub runs: &'e Runs,
     pub captures: &'e [CapLoc],
 }
 
 impl<'a> Env<'_, 'a> {
     fn capture(&self, i: u32) -> Option<V<'a>> {
         let loc = self.captures[i as usize];
-        let (text, offsets) = &self.runs[loc.run as usize];
-        let (start, end) = (offsets[2 * loc.slot as usize], offsets[2 * loc.slot as usize + 1]);
-        (start != ABSENT).then(|| {
-            let s = &text[start..end];
-            if loc.int { V::Int(digits(s)) } else { V::Text(s) }
-        })
+        let s = self.runs.span(self.binds, loc.run as usize, loc.slot)?;
+        Some(if loc.int { V::Int(digits(s)) } else { V::Text(s) })
+    }
+}
+
+/// The matches of a clause's `is` conditions so far, in order: for each,
+/// the binder name whose text it matched and where its offsets begin in
+/// `offsets` (each slot's start and end, [`ABSENT`] where it took no part).
+#[derive(Debug, Default)]
+pub(crate) struct Runs {
+    matches: Vec<(u32, usize)>,
+    offsets: Vec<usize>,
+    /// Where a match writes its offsets before it is known to succeed.
+    last: Vec<usize>,
+}
+
+impl Runs {
+    pub fn clear(&mut self) {
+        self.matches.clear();
+        self.offsets.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.matches.len()
+    }
+
+    /// Matches the text of the binder name `bind` with `run`, which writes
+    /// the offsets into the buffer it is given: whether it matched, and if
+    /// so the match is added.
+    pub fn push(&mut self, bind: u32, run: impl FnOnce(&mut Vec<usize>) -> bool) -> bool {
+        let matched = run(&mut self.last);
+        if matched {
+            self.matches.push((bind, self.offsets.len()));
+            self.offsets.extend_from_slice(&self.last);
+        }
+        matched
+    }
+
+    /// The text of the slot `slot` in the match `run`, if it took part.
+    pub fn span<'a>(&self, binds: &[V<'a>], run: usize, slot: u32) -> Option<&'a str> {
+        let (bind, base) = self.matches[run];
+        let at = base + 2 * slot as usize;
+        let (start, end) = (self.offsets[at], self.offsets[at + 1]);
+        match binds[bind as usize] {
+            V::Text(text) if start != ABSENT => Some(&text[start..end]),
+            _ => None,
+        }
+    }
+}
+
+/// The stack conditions are evaluated on: its first values in place, any
+/// beyond them on the heap.
+pub(crate) struct Stack<'a> {
+    first: [V<'a>; Stack::FIRST],
+    len: usize,
+    more: Vec<V<'a>>,
+}
+
+impl<'a> Stack<'a> {
+    const FIRST: usize = 8;
+
+    pub fn new() -> Stack<'a> {
+        Stack { first: [V::Bool(false); Stack::FIRST], len: 0, more: Vec::new() }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.more.clear();
+    }
+
+    fn push(&mut self, v: V<'a>) {
+        match self.first.get_mut(self.len) {
+            Some(slot) => *slot = v,
+            None => self.more.push(v),
+        }
+        self.len += 1;
+    }
+
+    /// The value on top, taken off; `False` on an empty stack (a program
+    /// that loaded never pops one).
+    fn pop(&mut self) -> V<'a> {
+        let Some(len) = self.len.checked_sub(1) else { return V::Bool(false) };
+        self.len = len;
+        match self.first.get(len) {
+            Some(&v) => v,
+            None => self.more.pop().unwrap_or(V::Bool(false)),
+        }
     }
 }
 
@@ -117,7 +217,7 @@ pub(crate) fn digits(s: &str) -> i64 {
 }
 
 /// Evaluates a condition; `stack` is scratch space.
-pub(crate) fn eval<'a>(code: &'a [Op], env: &Env<'_, 'a>, stack: &mut Vec<V<'a>>) -> bool {
+pub(crate) fn eval<'a>(code: &'a [Op], env: &Env<'_, 'a>, stack: &mut Stack<'a>) -> bool {
     stack.clear();
     for op in code {
         let v = match op {
@@ -129,16 +229,16 @@ pub(crate) fn eval<'a>(code: &'a [Op], env: &Env<'_, 'a>, stack: &mut Vec<V<'a>>
             Op::Has(i) => V::Bool(env.capture(*i).is_some()),
             Op::Default(i, d) => env.capture(*i).unwrap_or(match d {
                 Literal::Text(t) => V::Text(t),
-                Literal::Num(n) => V::Int(n.parse().unwrap_or(0)),
+                Literal::Num(n) => V::Int(n.value.unwrap_or(0)),
             }),
-            Op::Len => match pop(stack) {
+            Op::Len => match stack.pop() {
                 V::Text(s) => V::Int(s.chars().count() as i64),
                 V::Bytes(b) => V::Int(b.len() as i64),
                 _ => V::Int(0),
             },
-            Op::Neg => V::Int(-int(pop(stack))),
+            Op::Neg => V::Int(-int(stack.pop())),
             Op::Add | Op::Sub | Op::Mul => {
-                let (b, a) = (int(pop(stack)), int(pop(stack)));
+                let (b, a) = (int(stack.pop()), int(stack.pop()));
                 // The intervals of §6.5, checked at load, prove these can't overflow.
                 V::Int(match op {
                     Op::Add => a + b,
@@ -146,37 +246,33 @@ pub(crate) fn eval<'a>(code: &'a [Op], env: &Env<'_, 'a>, stack: &mut Vec<V<'a>>
                     _ => a * b,
                 })
             }
-            Op::Div(k) => V::Int(int(pop(stack)).div_euclid(*k)),
-            Op::Mod(k) => V::Int(int(pop(stack)).rem_euclid(*k)),
+            Op::Div(k) => V::Int(int(stack.pop()).div_euclid(*k)),
+            Op::Mod(k) => V::Int(int(stack.pop()).rem_euclid(*k)),
             Op::Cmp(c) => {
-                let (b, a) = (pop(stack), pop(stack));
+                let (b, a) = (stack.pop(), stack.pop());
                 V::Bool(holds(*c, order(a, b)))
             }
             Op::InRange => {
-                let (hi, lo, a) = (pop(stack), pop(stack), pop(stack));
+                let (hi, lo, a) = (stack.pop(), stack.pop(), stack.pop());
                 V::Bool(holds(CmpOp::Le, order(lo, a)) && holds(CmpOp::Le, order(a, hi)))
             }
             Op::InSet(set) => {
-                let a = pop(stack);
+                let a = stack.pop();
                 V::Bool(set.iter().any(|l| member(a, l)))
             }
-            Op::Not => V::Bool(!boolean(pop(stack))),
+            Op::Not => V::Bool(!boolean(stack.pop())),
             Op::And | Op::Or => {
-                let (b, a) = (boolean(pop(stack)), boolean(pop(stack)));
+                let (b, a) = (boolean(stack.pop()), boolean(stack.pop()));
                 V::Bool(if matches!(op, Op::And) { a && b } else { a || b })
             }
             Op::Select => {
-                let (b, a, c) = (pop(stack), pop(stack), boolean(pop(stack)));
+                let (b, a, c) = (stack.pop(), stack.pop(), boolean(stack.pop()));
                 if c { a } else { b }
             }
         };
         stack.push(v);
     }
-    stack.pop().is_some_and(boolean)
-}
-
-fn pop<'a>(stack: &mut Vec<V<'a>>) -> V<'a> {
-    stack.pop().unwrap_or(V::Bool(false))
+    boolean(stack.pop())
 }
 
 fn int(v: V) -> i64 {
@@ -226,8 +322,8 @@ fn literal_f64(s: &str) -> f64 {
 fn member(a: V, l: &Literal) -> bool {
     match (a, l) {
         (V::Text(x), Literal::Text(y)) => x == y,
-        (V::Int(x), Literal::Num(y)) => y.parse::<i64>() == Ok(x),
-        (V::Exact(_) | V::Float(_), Literal::Num(y)) => holds(CmpOp::Eq, order(a, V::Lit(y))),
+        (V::Int(x), Literal::Num(y)) => y.value == Some(x),
+        (V::Exact(_) | V::Float(_), Literal::Num(y)) => holds(CmpOp::Eq, order(a, V::Lit(&y.text))),
         _ => false,
     }
 }

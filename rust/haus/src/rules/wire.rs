@@ -3,8 +3,8 @@
 //! LEB128 (signed ones zigzagged), strings and lists their length first.
 
 use super::{
-    ArgKind, Automaton, Bind, CapLoc, CaseClause, Check, Class, CmpOp, Condition, Literal, Matcher, Op, Program, Tag,
-    TagClause, Test, TypeRule,
+    ArgKind, Automaton, Bind, CapLoc, CaseClause, Check, Class, CmpOp, Condition, Literal, Matcher, Number, Op,
+    Program, Tag, TagClause, Test, TypeRule,
 };
 
 /// The format's version, the first byte: a program written by another version isn't read.
@@ -196,7 +196,17 @@ record!(Bind { path, kind });
 record!(Condition { test, otherwise, nan });
 record!(Matcher { automaton, checks, bound });
 record!(CapLoc { run, slot, int });
-record!(Automaton { classes, edges, finals, slots });
+impl Wire for Automaton {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.classes.put(out);
+        self.edges.put(out);
+        self.finals.put(out);
+        self.slots.put(out);
+    }
+    fn get(r: &mut Reader) -> Option<Automaton> {
+        Some(Automaton::new(Wire::get(r)?, Wire::get(r)?, Wire::get(r)?, Wire::get(r)?))
+    }
+}
 
 impl Wire for Class {
     fn put(&self, out: &mut Vec<u8>) {
@@ -295,12 +305,12 @@ impl Wire for Literal {
     fn put(&self, out: &mut Vec<u8>) {
         match self {
             Literal::Text(s) => (false, s.clone()).put(out),
-            Literal::Num(s) => (true, s.clone()).put(out),
+            Literal::Num(n) => (true, n.text().to_owned()).put(out),
         }
     }
     fn get(r: &mut Reader) -> Option<Literal> {
         let (num, s) = <(bool, String)>::get(r)?;
-        Some(if num { Literal::Num(s) } else { Literal::Text(s) })
+        Some(if num { Literal::Num(Number::new(s)) } else { Literal::Text(s) })
     }
 }
 
