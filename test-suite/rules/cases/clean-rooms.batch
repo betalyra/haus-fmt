@@ -366,3 +366,24 @@ type T = closed < T String >
 === cases
 === expected
 00027 load err rule-invalid
+
+=== rules a nested binder's type written in parentheses is not defined directly (OCaml)
+type In = (closed < In String >)
+type T = closed < T In >
+  by "test"
+  where T(In(s)): len(s) > 0
+  ok  T(In("a"))
+  bad T(In(""))
+=== cases
+=== expected
+00028 load err rule-invalid
+
+=== rules a word or built-in set name as a type in a shape (OCaml)
+type T = closed < T digit >
+  by "test"
+  where T(_): 1 == 1
+  ok  T(1)
+  bad T(2)
+=== cases
+=== expected
+00029 load err schema-syntax
