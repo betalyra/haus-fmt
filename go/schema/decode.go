@@ -306,6 +306,7 @@ type walker struct {
 	encoding bool
 	reveal   bool // encoding writes secrets in full
 	reading  bool // v is JSON read as by the import: schema-based JSON (§16.3)
+	noRules  bool // the types' rules are not checked: a rule's examples (spec/rules.md §4.4)
 	// parsed is set when v is what the parser read with lim: its raw parts
 	// are within the limits.
 	parsed bool
@@ -422,11 +423,11 @@ func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 	return w.nest(v, t, 1)
 }
 
-// hasRule reports whether t, or a named type it stands for, has a
-// package's rule.
+// hasRule reports whether t, or a named type it stands for, has a rule: a
+// package's, or one in the rule language.
 func hasRule(t *typ) bool {
 	for x := t; x.kind == kRef; x = x.inst.body {
-		if x.inst.rule != nil {
+		if x.inst.rule != nil || x.inst.lang != nil {
 			return true
 		}
 	}
@@ -570,9 +571,21 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 	if err != nil {
 		return out, changed, err
 	}
-	// A package's rule is checked on the value the schema decoded, before
-	// any codec, also behind other names (spec/packages.md §6).
+	// A type's rule is checked on the value the schema decoded, after its
+	// parts and before any codec, also behind other names (spec/rules.md
+	// §9.1, spec/packages.md §6).
 	for x := t; x.kind == kRef; x = x.inst.body {
+		if x.inst.lang != nil && !w.noRules {
+			if w.writing {
+				return nil, false, errTwoPasses // checked on the value encoded
+			}
+			if msg, bad := x.inst.lang.check(out); bad {
+				if w.encoding {
+					return nil, false, w.fail(haus.CodeCannotEncode, "%s is rejected by its rule: %s", x.inst.id, msg)
+				}
+				return nil, false, &haus.Error{Code: haus.CodeRuleRejected, Message: msg, Path: pathString(w.path), Type: x.inst.id}
+			}
+		}
 		if x.inst.rule == nil {
 			continue
 		}

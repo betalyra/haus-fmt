@@ -44,6 +44,16 @@ var (
 	// src doesn't start the file, so a byte order mark is no more skipped
 	// there than after a comma, and #haus is no version directive.
 	ParseValues any
+	// ParseValueAt is a func(src string, pos int) (haus.Value, int, error)
+	// that parses the one value at the offset pos of src, within the default
+	// limits, and returns the offset where it ends: a rule's example in a
+	// schema file (spec/rules.md §4.4). Errors have their line and column in
+	// src.
+	ParseValueAt any
+	// RuleBatch is a func(rules, cases []byte, k string) []string that runs
+	// batch k of the rule language's differential runners (spec/rules.md,
+	// Appendix A) and returns its output lines. Package schema sets it.
+	RuleBatch any
 	// SelfDescribing is a func(j haus.Value, lim haus.Limits, depth int,
 	// prefix string) (haus.Value, error) that reads the self-describing
 	// form (§16.2, no envelope) j at nesting depth; error paths start with

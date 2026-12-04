@@ -239,6 +239,9 @@ func (l *loader) run(text, path, project, root string) (*Schema, error) {
 	if f := l.evaluateAll(); f != nil {
 		return nil, l.lift(f)
 	}
+	if f := l.compileRules(); f != nil {
+		return nil, l.lift(f)
+	}
 	rules, err := l.packageRules()
 	if err != nil {
 		return nil, err

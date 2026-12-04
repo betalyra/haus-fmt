@@ -445,6 +445,14 @@ func (c *checker) rules(v haus.Value, t *typ, l *loc, before int) {
 	}
 	decoded := c.decoded(v, t)
 	for x := t; x.kind == kRef; x = x.inst.body {
+		if x.inst.lang != nil {
+			if msg, bad := x.inst.lang.check(decoded); bad {
+				is := c.issue(SeverityError, haus.CodeRuleRejected, msg, "", spanOf(l))
+				is.Type = x.inst.id
+				c.add(is)
+				return
+			}
+		}
 		if x.inst.rule == nil {
 			continue
 		}
