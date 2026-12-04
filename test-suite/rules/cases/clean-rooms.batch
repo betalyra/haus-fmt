@@ -558,3 +558,18 @@ type T = closed < T U >
 === cases
 === expected
 00040 load err rule-invalid
+
+=== rules a type without a rule naming an undefined type: the file loads, its = lines give the core code
+type U = closed < U Strig >
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+T 61 "a"
+=U 55282261222900 "U(\"a\")"
+=== expected
+00041 load ok
+00041 0 ok
+00041 1 err unknown-type
