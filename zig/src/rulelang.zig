@@ -5,7 +5,7 @@
 //! - `syntax`: the definitions and rules as written (§3);
 //! - `check`: loading them, step by step and in the order of errors of §8;
 //! - `glushkov`: patterns as position automata, their ambiguity check and
-//!   matcher (§5.5, §9.2);
+//!   matcher, a deterministic automaton built at load (§5.5, §9.2, §9.6);
 //! - `eval`: a loaded rule and checking a value with it (§9).
 
 pub const syntax = @import("rulelang/syntax.zig");

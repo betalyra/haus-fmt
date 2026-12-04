@@ -517,9 +517,9 @@ const Loader = struct {
         return v.int;
     }
 
-    /// A condition's program (eval.zig).
-    fn compile(l: *Loader, e: Expr, callees: []const u32, scope: *const Scope, otherwise: ?[]const u8) Error!eval.Program {
-        return compileExpr(l, e, callees, scope, otherwise);
+    /// The program of conditions that follow each other (eval.zig).
+    fn compile(l: *Loader, sources: []const Source, scope: *const Scope) Error!eval.Program {
+        return compileConds(l, sources, scope);
     }
 
     // ── named patterns (rules.md §5.3) ───────────────────────
@@ -574,10 +574,10 @@ const Loader = struct {
         defer scratch.deinit();
         if (try b.finish(scratch.allocator(), built.root) == null) return l.invalid(d.body.at, "the pattern is ambiguous: some text has two readings", .{});
         // Compiled: its conditions, run by its markers.
-        const progs = try l.arena.alloc(eval.Program, d.conds.len);
-        for (d.conds, conds, progs) |c, cs, *o| o.* = try l.compile(cs.expr, cs.callees, &scope, c.otherwise);
-        const integer = try l.arena.alloc(bool, ps.captures.items.len);
-        for (ps.captures.items, integer) |cap, *o| o.* = cap.integer;
+        const sources = try l.gpa.alloc(Source, d.conds.len);
+        defer l.gpa.free(sources);
+        for (d.conds, conds, sources) |c, cs, *o| o.* = .{ .expr = cs.expr, .callees = cs.callees, .otherwise = c.otherwise };
+        const progs = try l.compile(sources, &scope);
         const summary: Summary = .{
             .positions = sum.positions,
             .nodes = sum.nodes,
@@ -591,7 +591,7 @@ const Loader = struct {
             .bound = minBound(sum.bound, own_bound),
             .cond_nodes = cond_nodes,
         };
-        try l.npats.append(l.gpa, .{ .def = d, .order = l.order, .summary = summary, .template = template, .compiled = .{ .name = d.name, .conds = progs, .integer = integer } });
+        try l.npats.append(l.gpa, .{ .def = d, .order = l.order, .summary = summary, .template = template, .compiled = .{ .name = d.name, .conds = progs } });
     }
 
     // ── patterns ─────────────────────────────────────────────
@@ -1241,16 +1241,22 @@ const TypeCheck = struct {
             },
             .case => |c| {
                 var conds: std.ArrayList(eval.CondRule) = .empty;
+                // Expressions that follow each other are one program.
+                var group: std.ArrayList(Source) = .empty;
+                defer group.deinit(l.gpa);
                 for (cs.conds.items, c.conds) |*st, cond| switch (st.*) {
                     .is => |*is| {
+                        if (group.items.len > 0) try conds.append(l.arena, .{ .expr = try l.compile(group.items, &cs.scope) });
+                        group.clearRetainingCapacity();
                         const a = try t.automaton(&is.ps);
                         const slots = try l.arena.alloc(u32, is.ps.captures.items.len);
                         for (slots, 0..) |*s, k| s.* = is.first_capture + @as(u32, @intCast(k));
                         const bound = minBound((try l.patternSize(&is.ps, .{})).bound, lenBound(is.ps.pat, c.conds));
                         try conds.append(l.arena, .{ .is = .{ .binder = is.binder, .automaton = a, .bound = bound, .otherwise = cond.otherwise, .capture_slots = slots } });
                     },
-                    .expr => |e| try conds.append(l.arena, .{ .expr = try l.compile(e.expr, e.callees, &cs.scope, cond.otherwise) }),
+                    .expr => |e| try group.append(l.gpa, .{ .expr = e.expr, .callees = e.callees, .otherwise = cond.otherwise }),
                 };
+                if (group.items.len > 0) try conds.append(l.arena, .{ .expr = try l.compile(group.items, &cs.scope) });
                 const root = c.binder.nodes[c.binder.root()];
                 try cases.append(l.arena, .{
                     .tag = root.tag,
@@ -1270,7 +1276,9 @@ const TypeCheck = struct {
         var b = try glushkov.Builder.init(l.gpa);
         defer b.deinit();
         const built = try l.buildPattern(&b, ps);
-        return (try b.finish(l.arena, built.root)) orelse l.invalid(ps.pat.at, "the pattern is ambiguous: some text has two readings", .{});
+        var a = (try b.finish(l.arena, built.root)) orelse return l.invalid(ps.pat.at, "the pattern is ambiguous: some text has two readings", .{});
+        a.dfa = try a.determinize(l.arena, l.gpa);
+        return a;
     }
 
     // 6. Examples: each a value of the type's shape (§4.4), not run (§10).
@@ -1912,32 +1920,166 @@ const Const = struct {
 
 // ── compiling conditions (eval.Program) ──────────────────────
 
+/// What a compiled expression is: its kind, the literal it was written as,
+/// and where its value is.
 const IVal = struct {
-    idx: u32,
     kind: Kind,
+    /// A number literal or a negative literal, as written.
     lit: ?LitNum = null,
+    src: Src,
+
+    const Src = union(enum) {
+        /// An integer or a condition (0 or 1) known when the rule is
+        /// loaded: a literal or a folded expression.
+        konst: i64,
+        /// A register: an instruction's, or a constant's (`Inline.const_bit`).
+        reg: u32,
+        /// `has(x) or has(y) or …`: whether any capture of a mask of slots
+        /// took part.
+        present: u64,
+        /// A register or `present`: an `or` chain whose `has` terms are
+        /// gathered into one mask.
+        reg_or_present: struct { reg: u32, mask: u64 },
+        /// `x mod k`, compiled where it is used: compared with a constant,
+        /// one instruction.
+        mod: struct { x: u32, k: i64 },
+        text: eval.TextRef,
+        num: eval.NumRef,
+        bytes: u32,
+        /// A literal beyond 64 bits, compared only as written (§6.6).
+        none,
+    };
+
+    fn konst(kind: Kind, x: i64) IVal {
+        return .{ .kind = kind, .src = .{ .konst = x } };
+    }
+
+    fn known(v: IVal) ?i64 {
+        return if (v.src == .konst) v.src.konst else null;
+    }
 };
 
 const Inline = struct {
     l: *Loader,
     scope: *const Scope,
     insts: std.ArrayList(eval.Inst) = .empty,
+    consts: std.ArrayList(i64) = .empty,
+    const_index: std.AutoHashMapUnmanaged(i64, u32) = .empty,
+    texts: std.ArrayList(eval.TextRef) = .empty,
+    nums: std.ArrayList(eval.NumRef) = .empty,
+    int_sets: std.ArrayList([]const i64) = .empty,
+    text_sets: std.ArrayList([]const []const u8) = .empty,
+    num_sets: std.ArrayList([]const eval.NumLit) = .empty,
+    loads: std.ArrayList(u32) = .empty,
+    load_index: std.AutoHashMapUnmanaged(u32, u32) = .empty,
 
     const Val = IVal;
+    const Op = eval.Inst.Op;
+
+    /// Mark a constant's and a loaded capture's register while compiling;
+    /// once compiled, the constants come first, then the loaded captures,
+    /// then the instructions' registers (`relocate`).
+    const const_bit: u32 = 1 << 31;
+    const load_bit: u32 = 1 << 30;
+
+    fn deinit(c: *Inline) void {
+        c.const_index.deinit(c.l.gpa);
+        c.load_index.deinit(c.l.gpa);
+    }
+
+    /// The register of an integer capture's value, loaded before the
+    /// program runs (0 when it took no part: then only `has` reads it).
+    fn load(c: *Inline, slot: u32) Error!IVal {
+        const gop = try c.load_index.getOrPut(c.l.gpa, slot);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = @intCast(c.loads.items.len);
+            try c.loads.append(c.l.arena, slot);
+        }
+        return .{ .kind = .int, .src = .{ .reg = load_bit | gop.value_ptr.* } };
+    }
 
     fn key(c: *Inline, v: IVal, out: *std.ArrayList(u8)) Error!void {
-        try out.appendSlice(c.l.gpa, std.mem.asBytes(&v.idx));
+        const gpa = c.l.gpa;
+        try out.append(gpa, @backingInt(v.src));
+        switch (v.src) {
+            .konst => |k| try out.appendSlice(gpa, std.mem.asBytes(&k)),
+            .reg, .bytes => |r| try out.appendSlice(gpa, std.mem.asBytes(&r)),
+            .present => |m| try out.appendSlice(gpa, std.mem.asBytes(&m)),
+            .reg_or_present => |rp| {
+                try out.appendSlice(gpa, std.mem.asBytes(&rp.reg));
+                try out.appendSlice(gpa, std.mem.asBytes(&rp.mask));
+            },
+            .mod => |m| {
+                try out.appendSlice(gpa, std.mem.asBytes(&m.x));
+                try out.appendSlice(gpa, std.mem.asBytes(&m.k));
+            },
+            .text => |t| {
+                try out.append(gpa, @backingInt(t));
+                switch (t) {
+                    .lit => |s| try appendText(gpa, out, s),
+                    .binder => |b| try out.appendSlice(gpa, std.mem.asBytes(&b)),
+                    .capture => |cap| {
+                        try out.appendSlice(gpa, std.mem.asBytes(&cap.slot));
+                        try out.append(gpa, @intFromBool(cap.default != null));
+                        if (cap.default) |d| try appendText(gpa, out, d);
+                    },
+                }
+            },
+            .num => |n| switch (n) {
+                .binder => |b| try out.appendSlice(gpa, std.mem.asBytes(&b)),
+                .lit => |lit| {
+                    try out.append(gpa, @intFromBool(lit.neg));
+                    try appendText(gpa, out, lit.digits);
+                },
+            },
+            .none => try appendText(gpa, out, v.lit.?.n.digits),
+        }
+    }
+
+    fn appendText(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Error!void {
+        const len: u64 = s.len;
+        try out.appendSlice(gpa, std.mem.asBytes(&len));
+        try out.appendSlice(gpa, s);
     }
 
     fn callArgs(_: *Inline, _: u32, _: []const IVal) Error!void {}
 
+    /// A call's value is never a literal (§6.2).
     fn ret(_: *Inline, _: Expr, _: u32, _: usize, result: IVal) Error!IVal {
-        return .{ .idx = result.idx, .kind = result.kind };
+        return .{ .kind = result.kind, .src = result.src };
     }
 
     fn emit(c: *Inline, inst: eval.Inst, kind: Kind) Error!IVal {
         try c.insts.append(c.l.arena, inst);
-        return .{ .idx = @intCast(c.insts.items.len - 1), .kind = kind };
+        return .{ .kind = kind, .src = .{ .reg = @intCast(c.insts.items.len - 1) } };
+    }
+
+    /// The register of an integer or a condition.
+    fn reg(c: *Inline, v: IVal) Error!u32 {
+        return switch (v.src) {
+            .reg => |r| r,
+            .konst => |k| blk: {
+                const gop = try c.const_index.getOrPut(c.l.gpa, k);
+                if (!gop.found_existing) {
+                    gop.value_ptr.* = @intCast(c.consts.items.len);
+                    try c.consts.append(c.l.arena, k);
+                }
+                break :blk const_bit | gop.value_ptr.*;
+            },
+            .present => |m| (try c.emit(.{ .op = .has_any, .a = @truncate(m), .b = @intCast(m >> 32) }, .cond)).src.reg,
+            .reg_or_present => |rp| (try c.emit(.{ .op = .@"or", .a = rp.reg, .b = try c.reg(.{ .kind = .cond, .src = .{ .present = rp.mask } }) }, .cond)).src.reg,
+            .mod => |m| (try c.emit(.{ .op = .mod, .a = m.x, .b = try c.reg(IVal.konst(.int, m.k)) }, .int)).src.reg,
+            else => unreachable,
+        };
+    }
+
+    fn add(c: *Inline, comptime T: type, list: *std.ArrayList(T), x: T) Error!u32 {
+        try list.append(c.l.arena, x);
+        return @intCast(list.items.len - 1);
+    }
+
+    fn text(c: *Inline, v: IVal) Error!u32 {
+        return c.add(eval.TextRef, &c.texts, v.src.text);
     }
 
     fn numLit(lit: LitNum) eval.NumLit {
@@ -1945,114 +2087,260 @@ const Inline = struct {
         return .{ .neg = lit.neg, .digits = lit.n.digits, .float = if (lit.neg) -x else x };
     }
 
+    /// A compared-only operand: a binder's argument or a literal as written.
+    fn num(c: *Inline, v: IVal) Error!u32 {
+        return c.add(eval.NumRef, &c.nums, if (v.src == .num) v.src.num else .{ .lit = numLit(v.lit.?) });
+    }
+
     fn node(c: *Inline, func: ?u32, e: Expr, i: u32, vals: []const IVal, env: []const IVal) Error!IVal {
         const n = e.nodes[i];
         switch (n.data) {
             .num, .neglit => |x| {
                 const neg = n.data == .neglit;
-                const v: i64 = if (x.value != null and x.value.? <= std.math.maxInt(i64)) @intCast(x.value.?) else 0;
-                var r = try c.emit(.{ .int = if (neg) -v else v }, .int);
-                r.lit = .{ .neg = neg, .n = x };
+                const lit: LitNum = .{ .neg = neg, .n = x };
+                if (!x.fitsI64()) return .{ .kind = .int, .lit = lit, .src = .none };
+                var r = IVal.konst(.int, litValue(lit));
+                r.lit = lit;
                 return r;
             },
-            .str => |s| return c.emit(.{ .text = s }, .text),
+            .str => |s| return .{ .kind = .text, .src = .{ .text = .{ .lit = s } } },
             .name => |name| {
                 if (func) |fi| return env[paramIndex(c.l.fns.items[fi].def, name).?];
                 const b = c.scope.get(name).?;
-                return switch (b.source) {
-                    .binder => |slot| c.emit(.{ .binder = slot }, b.kind),
-                    .capture => |cap| c.emit(.{ .capture = .{ .slot = cap.slot, .default = null } }, b.kind),
-                };
+                switch (b.source) {
+                    .binder => |slot| return switch (b.kind) {
+                        .int => c.emit(.{ .op = .binder, .a = slot }, .int),
+                        .text => .{ .kind = .text, .src = .{ .text = .{ .binder = slot } } },
+                        .bytes => .{ .kind = .bytes, .src = .{ .bytes = slot } },
+                        else => .{ .kind = b.kind, .src = .{ .num = .{ .binder = slot } } },
+                    },
+                    .capture => |cap| return switch (b.kind) {
+                        .int => c.load(cap.slot),
+                        else => .{ .kind = .text, .src = .{ .text = .{ .capture = .{ .slot = cap.slot, .default = null } } } },
+                    },
+                }
             },
             .coalesce => |co| {
                 const b = c.scope.get(co.name).?;
-                const default: eval.RVal = switch (co.lit.data) {
-                    .int => |li| .{ .int = if (li.neg) -@as(i64, @intCast(li.n.value.?)) else @intCast(li.n.value.?) },
-                    .str => |s| .{ .text = s },
+                const slot = b.source.capture.slot;
+                return switch (co.lit.data) {
+                    .int => |li| c.emit(.{ .op = .capture_or, .a = slot, .b = try c.reg(IVal.konst(.int, litValue(.{ .neg = li.neg, .n = li.n }))) }, .int),
+                    .str => |s| .{ .kind = .text, .src = .{ .text = .{ .capture = .{ .slot = slot, .default = s } } } },
                 };
-                return c.emit(.{ .capture = .{ .slot = b.source.capture.slot, .default = default } }, b.kind);
             },
             .call => |call| switch (call.callee) {
-                .len => return c.emit(.{ .len = vals[call.args[0]].idx }, .int),
+                .len => {
+                    const x = vals[call.args[0]];
+                    return switch (x.src) {
+                        .text => |t| if (t == .lit) IVal.konst(.int, @intCast(codePoints(t.lit))) else c.emit(.{ .op = .len, .a = try c.text(x) }, .int),
+                        .bytes => |b| c.emit(.{ .op = .len_bytes, .a = b }, .int),
+                        else => unreachable,
+                    };
+                },
                 .has => {
-                    const b = c.scope.get(e.nodes[call.args[0]].data.name).?;
-                    return c.emit(.{ .has = b.source.capture.slot }, .cond);
+                    const slot = c.scope.get(e.nodes[call.args[0]].data.name).?.source.capture.slot;
+                    if (slot < 64) return .{ .kind = .cond, .src = .{ .present = @as(u64, 1) << @intCast(slot) } };
+                    return c.emit(.{ .op = .has, .a = slot }, .cond);
                 },
                 .user => unreachable,
             },
-            .neg => |x| return c.emit(.{ .neg = vals[x].idx }, .int),
-            .not => |x| return c.emit(.{ .not = vals[x].idx }, .cond),
-            .paren => |x| return .{ .idx = vals[x].idx, .kind = vals[x].kind },
-            .bin => |b| {
-                const x = vals[b.l];
-                const y = vals[b.r];
-                return switch (b.op) {
-                    .add => c.emit(.{ .add = .{ x.idx, y.idx } }, .int),
-                    .sub => c.emit(.{ .sub = .{ x.idx, y.idx } }, .int),
-                    .mul => blk: {
-                        const k = if (x.lit != null) x else y;
-                        const v = if (x.lit != null) y else x;
-                        break :blk c.emit(.{ .mul = .{ .x = v.idx, .k = litValue(k.lit.?) } }, .int);
-                    },
-                    .div => c.emit(.{ .div = .{ .x = x.idx, .k = litValue(y.lit.?) } }, .int),
-                    .mod => c.emit(.{ .mod = .{ .x = x.idx, .k = litValue(y.lit.?) } }, .int),
-                    .@"and" => c.emit(.{ .@"and" = .{ x.idx, y.idx } }, .cond),
-                    .@"or" => c.emit(.{ .@"or" = .{ x.idx, y.idx } }, .cond),
-                };
+            .neg => |x| {
+                if (vals[x].known()) |k| return IVal.konst(.int, -k);
+                return c.emit(.{ .op = .neg, .a = try c.reg(vals[x]) }, .int);
             },
+            .not => |x| {
+                if (vals[x].known()) |k| return IVal.konst(.cond, @intFromBool(k == 0));
+                return c.emit(.{ .op = .not, .a = try c.reg(vals[x]) }, .cond);
+            },
+            .paren => |x| return .{ .kind = vals[x].kind, .src = vals[x].src },
+            .bin => |b| return c.binary(b.op, vals[b.l], vals[b.r]),
             .cmp => |cm| {
                 const x = vals[cm.l];
                 const y = vals[cm.r];
                 const kind = if (x.kind.comparedOnly()) x.kind else if (y.kind.comparedOnly()) y.kind else x.kind;
-                return c.emit(.{ .cmp = .{ .op = cm.op, .kind = kind, .l = sideFor(kind, x), .r = sideFor(kind, y) } }, .cond);
+                if (kind.comparedOnly()) return c.emit(.{ .op = .cmp_num, .cmp = cm.op, .kind = kind, .a = try c.num(x), .b = try c.num(y) }, .cond);
+                if (kind == .text) return c.emit(.{ .op = .cmp_text, .cmp = cm.op, .a = try c.text(x), .b = try c.text(y) }, .cond);
+                if (x.known() != null and y.known() != null) return IVal.konst(.cond, @intFromBool(eval.compare(cm.op, std.math.order(x.known().?, y.known().?))));
+                if (cm.op == .eq or cm.op == .ne) {
+                    if (try c.modCompared(cm.op, x, y)) |v| return v;
+                    if (try c.modCompared(cm.op, y, x)) |v| return v;
+                }
+                const op: Op = switch (cm.op) {
+                    .eq => .eq,
+                    .ne => .ne,
+                    .lt => .lt,
+                    .le => .le,
+                    .gt => .gt,
+                    .ge => .ge,
+                };
+                return c.emit(.{ .op = op, .a = try c.reg(x), .b = try c.reg(y) }, .cond);
             },
             .in_range => |r| {
                 const x = vals[r.x];
-                return c.emit(.{ .in_range = .{ .kind = x.kind, .x = x.idx, .lo = sideFor(x.kind, vals[r.lo]), .hi = sideFor(x.kind, vals[r.hi]) } }, .cond);
+                const lo = vals[r.lo];
+                const hi = vals[r.hi];
+                if (x.kind.comparedOnly()) return c.emit(.{ .op = .in_range_num, .kind = x.kind, .a = try c.num(x), .b = try c.num(lo), .c = try c.num(hi) }, .cond);
+                if (x.known() != null and lo.known() != null and hi.known() != null) {
+                    return IVal.konst(.cond, @intFromBool(lo.known().? <= x.known().? and x.known().? <= hi.known().?));
+                }
+                return c.emit(.{ .op = .in_range, .a = try c.reg(x), .b = try c.reg(lo), .c = try c.reg(hi) }, .cond);
             },
             .in_set => |s| {
                 const x = vals[s.x];
-                var ints: std.ArrayList(i64) = .empty;
-                var texts: std.ArrayList([]const u8) = .empty;
-                var nums: std.ArrayList(eval.NumLit) = .empty;
-                for (s.items) |item| switch (item.data) {
-                    .int => |li| {
-                        if (x.kind == .int) {
-                            // A literal beyond 64 bits matches no integer (§6.5).
-                            if (li.n.fitsI64()) try ints.append(c.l.arena, litValue(.{ .neg = li.neg, .n = li.n }));
-                        } else try nums.append(c.l.arena, numLit(.{ .neg = li.neg, .n = li.n }));
+                const arena = c.l.arena;
+                switch (x.kind) {
+                    .int => {
+                        var ints: std.ArrayList(i64) = .empty;
+                        // A literal beyond 64 bits matches no integer (§6.5).
+                        for (s.items) |item| if (item.data.int.n.fitsI64()) try ints.append(arena, litValue(.{ .neg = item.data.int.neg, .n = item.data.int.n }));
+                        if (x.known()) |k| return IVal.konst(.cond, @intFromBool(std.mem.indexOfScalar(i64, ints.items, k) != null));
+                        return c.emit(.{ .op = .in_set, .a = try c.reg(x), .b = try c.add([]const i64, &c.int_sets, ints.items) }, .cond);
                     },
-                    .str => |t| try texts.append(c.l.arena, t),
-                };
-                return c.emit(.{ .in_set = .{ .kind = x.kind, .x = x.idx, .ints = ints.items, .texts = texts.items, .nums = nums.items } }, .cond);
+                    .text => {
+                        const texts = try arena.alloc([]const u8, s.items.len);
+                        for (s.items, texts) |item, *t| t.* = item.data.str;
+                        return c.emit(.{ .op = .in_set_text, .a = try c.text(x), .b = try c.add([]const []const u8, &c.text_sets, texts) }, .cond);
+                    },
+                    else => {
+                        const nums = try arena.alloc(eval.NumLit, s.items.len);
+                        for (s.items, nums) |item, *o| o.* = numLit(.{ .neg = item.data.int.neg, .n = item.data.int.n });
+                        return c.emit(.{ .op = .in_set_num, .kind = x.kind, .a = try c.num(x), .b = try c.add([]const eval.NumLit, &c.num_sets, nums) }, .cond);
+                    },
+                }
             },
-            .@"if" => |f| return c.emit(.{ .@"if" = .{ .c = vals[f.c].idx, .a = vals[f.a].idx, .b = vals[f.b].idx } }, vals[f.a].kind),
+            .@"if" => |f| {
+                const a = vals[f.a];
+                const b = vals[f.b];
+                if (vals[f.c].known()) |k| {
+                    const pick = if (k != 0) a else b;
+                    return .{ .kind = a.kind, .src = pick.src };
+                }
+                return c.emit(.{ .op = .@"if", .a = try c.reg(vals[f.c]), .b = try c.reg(a), .c = try c.reg(b) }, a.kind);
+            },
         }
     }
 
-    fn sideFor(kind: Kind, v: IVal) eval.Operand {
-        if (kind.comparedOnly()) {
-            if (v.lit) |lit| return .{ .lit = numLit(lit) };
+    /// An arithmetic or logical operator, folded when its operands are
+    /// known (no operation is partial, §9.4, and every result fits, §6.5).
+    fn binary(c: *Inline, op: syntax.BinOp, x: IVal, y: IVal) Error!IVal {
+        switch (op) {
+            .add, .sub => {
+                if (x.known() != null and y.known() != null) {
+                    return IVal.konst(.int, if (op == .add) x.known().? + y.known().? else x.known().? - y.known().?);
+                }
+                return c.emit(.{ .op = if (op == .add) .add else .sub, .a = try c.reg(x), .b = try c.reg(y) }, .int);
+            },
+            .mul => {
+                // One operand is a literal (§6.2).
+                const k = if (x.lit != null) x else y;
+                const v = if (x.lit != null) y else x;
+                const factor = litValue(k.lit.?);
+                if (v.known()) |a| return IVal.konst(.int, a * factor);
+                return c.emit(.{ .op = .mul, .a = try c.reg(v), .b = try c.reg(IVal.konst(.int, factor)) }, .int);
+            },
+            .div, .mod => {
+                const k = litValue(y.lit.?);
+                if (x.known()) |a| return IVal.konst(.int, if (op == .div) @divFloor(a, k) else @mod(a, k));
+                if (op == .mod) return .{ .kind = .int, .src = .{ .mod = .{ .x = try c.reg(x), .k = k } } };
+                return c.emit(.{ .op = .div, .a = try c.reg(x), .b = try c.reg(IVal.konst(.int, k)) }, .int);
+            },
+            .@"and", .@"or" => {
+                // A known side decides, or leaves the other (§9.4: both
+                // sides may be evaluated or not).
+                if (op == .@"or") {
+                    if (try c.orPresent(x, y)) |v| return v;
+                    if (try c.orPresent(y, x)) |v| return v;
+                }
+                const decides: i64 = if (op == .@"and") 0 else 1;
+                if (x.known()) |a| return if (a == decides) IVal.konst(.cond, decides) else .{ .kind = .cond, .src = y.src };
+                if (y.known()) |b| return if (b == decides) IVal.konst(.cond, decides) else .{ .kind = .cond, .src = x.src };
+                return c.emit(.{ .op = if (op == .@"and") .@"and" else .@"or", .a = try c.reg(x), .b = try c.reg(y) }, .cond);
+            },
         }
-        return .{ .inst = v.idx };
+    }
+
+    /// `x mod k == n` or `!=` with `n` known: one instruction.
+    fn modCompared(c: *Inline, op: syntax.CmpOp, x: IVal, y: IVal) Error!?IVal {
+        if (x.src != .mod) return null;
+        const n = y.known() orelse return null;
+        const m = x.src.mod;
+        return try c.emit(.{ .op = if (op == .eq) .mod_eq else .mod_ne, .a = m.x, .b = try c.reg(IVal.konst(.int, m.k)), .c = try c.reg(IVal.konst(.int, n)) }, .cond);
+    }
+
+    /// `x or y` with `y` a mask of `has` terms: the masks gathered.
+    fn orPresent(c: *Inline, x: IVal, y: IVal) Error!?IVal {
+        if (y.src != .present) return null;
+        const mask = y.src.present;
+        return .{ .kind = .cond, .src = switch (x.src) {
+            .present => |m| .{ .present = m | mask },
+            .reg_or_present => |rp| .{ .reg_or_present = .{ .reg = rp.reg, .mask = rp.mask | mask } },
+            .konst => return null,
+            else => .{ .reg_or_present = .{ .reg = try c.reg(x), .mask = mask } },
+        } };
     }
 
     fn litValue(lit: LitNum) i64 {
         const v: i64 = @intCast(lit.n.value.?);
         return if (lit.neg) -v else v;
     }
+
+    /// Gives every register its place: the constants first, then the
+    /// instructions'.
+    fn relocate(c: *Inline, r: u32) u32 {
+        const consts: u32 = @intCast(c.consts.items.len);
+        if (r & const_bit != 0) return r & ~const_bit;
+        if (r & load_bit != 0) return consts + (r & ~load_bit);
+        return consts + @as(u32, @intCast(c.loads.items.len)) + r;
+    }
+
+    fn relocateAll(c: *Inline) void {
+        for (c.insts.items) |*inst| {
+            const regs = inst.op.registers();
+            if (regs[0]) inst.a = c.relocate(inst.a);
+            if (regs[1]) inst.b = c.relocate(inst.b);
+            if (regs[2]) inst.c = c.relocate(inst.c);
+        }
+    }
 };
 
-/// A condition's program, its functions inlined (identical calls shared).
-fn compileExpr(l: *Loader, e: Expr, callees: []const u32, scope: *const Scope, otherwise: ?[]const u8) Error!eval.Program {
+/// A condition to compile: its expression, its calls' callees and its
+/// message.
+const Source = struct {
+    expr: Expr,
+    callees: []const u32,
+    otherwise: ?[]const u8,
+};
+
+/// The program of conditions that follow each other, their functions
+/// inlined (identical calls of one condition shared) and their constants
+/// folded.
+fn compileConds(l: *Loader, sources: []const Source, scope: *const Scope) Error!eval.Program {
     var c: Inline = .{ .l = l, .scope = scope };
-    const root = try runInterp(Inline, &c, l, e, callees);
-    var nan: std.ArrayList(u32) = .empty;
-    for (e.nodes) |n| if (n.data == .name) {
-        const b = scope.get(n.data.name) orelse continue;
-        if (b.source == .binder and b.kind.float()) {
-            if (std.mem.indexOfScalar(u32, nan.items, b.source.binder) == null) try nan.append(l.arena, b.source.binder);
-        }
+    defer c.deinit();
+    const conds = try l.arena.alloc(eval.Cond, sources.len);
+    for (sources, conds) |src, *cond| {
+        const root = try runInterp(Inline, &c, l, src.expr, src.callees);
+        var nan: std.ArrayList(u32) = .empty;
+        for (src.expr.nodes) |n| if (n.data == .name) {
+            const b = scope.get(n.data.name) orelse continue;
+            if (b.source == .binder and b.kind.float()) {
+                if (std.mem.indexOfScalar(u32, nan.items, b.source.binder) == null) try nan.append(l.arena, b.source.binder);
+            }
+        };
+        cond.* = .{ .reg = try c.reg(root), .otherwise = src.otherwise, .nan_binders = nan.items };
+    }
+    c.relocateAll();
+    for (conds) |*cond| cond.reg = c.relocate(cond.reg);
+    try c.insts.append(l.arena, .{ .op = .end });
+    return .{
+        .consts = c.consts.items,
+        .loads = c.loads.items,
+        .insts = c.insts.items,
+        .texts = c.texts.items,
+        .nums = c.nums.items,
+        .int_sets = c.int_sets.items,
+        .text_sets = c.text_sets.items,
+        .num_sets = c.num_sets.items,
+        .conds = conds,
     };
-    return .{ .insts = c.insts.items, .root = root.idx, .otherwise = otherwise, .nan_binders = nan.items };
 }
