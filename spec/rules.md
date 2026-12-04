@@ -560,9 +560,10 @@ body: a parameter is never a literal (`fn f(x, k) = x * k` is `rule-invalid`);
 not `has` or `??`, which
 apply to captures only. So no function can call itself, directly or not.
 Anything else in a body is `rule-invalid` where the function is defined.
-Kinds are not judged there (a body's parameters have none, below): a kind
-error in a body, such as `fn f(x) = x and 1`, is `rule-invalid` at each call,
-and a function nobody calls is reported only as uncalled.
+Kinds are not judged there (a body's parameters have none until its first
+call, below): a kind error in a body, such as `fn f(x) = x and 1`, is
+`rule-invalid` at the function's first call, and a function nobody calls is
+reported only as uncalled.
 
 A function's parameters have no declared kinds: each takes the kind of its
 argument at the function's **first call**, and every later call passes
