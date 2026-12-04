@@ -72,7 +72,7 @@ pub struct Encoder {
     payload: bool,
     /// Secrets are written in full (spec §15, `revealSecrets`).
     reveal: bool,
-    /// Package rules are checked ([`ruled`]): not when a decoder encodes a
+    /// Rules are checked ([`ruled`]): not when a decoder encodes a
     /// value whose rules it checked as it decoded it.
     rules: bool,
     budget: Budget,

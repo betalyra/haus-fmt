@@ -264,7 +264,7 @@ impl Schema {
     /// writer writes. A secret in it is refused (`cannot-encode`, at the
     /// secret, spec §15 "Encoding a secret"): see [`Schema::encode_with`].
     /// It is checked with the type as [`Schema::decode`] checks a value, its
-    /// package rules included, so encoding what was decoded gives the same
+    /// rules included, so encoding what was decoded gives the same
     /// value back.
     pub fn encode(&self, name: &str, value: &Decoded) -> Result<Value, Issue> {
         self.encode_with(name, value, &EncodeOptions::default())
@@ -617,7 +617,7 @@ struct Walker<'s, 'v> {
     marks: Marks,
     /// When decoding: the paths of the secrets decoded, to hide them in the result.
     secrets: Vec<Vec<Segment>>,
-    /// When only checking: how many types with a package rule the walk is
+    /// When only checking: how many types with a rule the walk is
     /// inside. Their values are built as decoding builds them, so that a
     /// rule is handed the same value either way (packages.md §6).
     in_rules: usize,
@@ -798,7 +798,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     /// Whether the walk builds the value decoded: when decoding, and inside
-    /// a type with a package rule, which is handed that value.
+    /// a type with a rule, which is handed that value.
     fn building(&self) -> bool {
         self.decoding() || self.in_rules > 0
     }
@@ -956,7 +956,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     // The walk recurses through `value`, `shape`, `child` and the containers'
     // methods once per level of the value, so these keep their frames small
     // (the depth limit must fit a thread's stack in a debug build too): work
-    // done only after a problem, or for a type with a package rule, is in
+    // done only after a problem, or for a type with a rule, is in
     // methods of its own, and the parts of a container are walked by plain
     // loops, not iterator adapters, whose calls would each add a frame.
 
@@ -980,7 +980,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// [`Walker::value`] for a type with rules (spec/rules.md §9, packages.md
     /// §6): the value decoded is built, also when only checking, and handed to
     /// them. A type's rule in the rule language comes before (and instead of)
-    /// a package rule for it.
+    /// a rule for it.
     #[inline(never)]
     fn with_rules(&mut self, v: &'v Value, ty: &Type, loc: Loc) -> Option<Value> {
         let schema = self.schema;

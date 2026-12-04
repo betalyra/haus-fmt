@@ -17,7 +17,7 @@ haus-test-travel = { path = "packages/travel" }
 
 [dev-dependencies]
 haus-fmt-build = { path = "../haus-build" }
-# The check-only mode (Schema::check_text), which runs the rules' vectors too (tests/rules.rs).
+# The check-only mode (Schema::check_text), which checks the rules' examples too (tests/rules.rs).
 haus-fmt-schema = { path = "../haus-schema" }
 
 [build-dependencies]
