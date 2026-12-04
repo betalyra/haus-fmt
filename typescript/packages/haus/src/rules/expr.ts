@@ -161,7 +161,7 @@ function* namesT(e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<str
       const arity = fns.get(e.name)?.params.length ?? BUILTINS[e.name]
       if (arity === undefined) invalid(`function ${e.name} is not defined before its use`)
       if (arity !== e.args.length) invalid(`${e.name} takes ${arity} arguments`)
-      if (e.name === "has" && (e.args[0]!.k !== "var" || params.has(e.args[0]!.name))) invalid("has takes a capture")
+      if (e.name === "has" && (e.args[0]!.k !== "var" || e.args[0]!.paren || params.has(e.args[0]!.name))) invalid("has takes a capture")
       break
     }
     case "chain":
@@ -331,7 +331,7 @@ function* kindNodeT(e: Expr, scope: Scope, widest: Widest): Task<Kind> {
       return !c.int && e.v.k === "str" ? TEXT : invalid(`the default of ${e.name} is of another kind`)
     }
     case "call": {
-      if (e.name === "has") return e.args[0]!.k === "var" && captureOf(scope, e.args[0]!.name) ? BOOL : invalid("has takes a capture")
+      if (e.name === "has") return e.args[0]!.k === "var" && !e.args[0]!.paren && captureOf(scope, e.args[0]!.name) ? BOOL : invalid("has takes a capture: a name, not in parentheses")
       const k = (yield* sub(kindT(e.args[0]!, scope, widest))).k
       if (k !== "text" && k !== "bytes") invalid("len takes a text or bytes")
       // Always 0..16 Mi: a tighter interval would change which rules load (rules.md §6.5).

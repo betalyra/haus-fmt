@@ -366,7 +366,9 @@ positions and ambiguous on `7`. Unused character sets are allowed.
 pattern is used, its conditions are checked (§9.2): a type can't use `date`
 and forget the calendar. Its captures are visible only to its own
 conditions, as a function's parameters are to its body, so one pattern can
-be used twice in another. Its conditions are expressions: an `is` condition
+be used twice in another. A named pattern without conditions has captures
+no one sees: not the clause, not another named pattern that uses it (their
+ranges are still checked, §9.2). Its conditions are expressions: an `is` condition
 in them is `rule-invalid`. Unused named patterns are allowed, and are checked
 where they are defined (§8).
 
@@ -541,8 +543,8 @@ an integer capture, and a string literal for a text capture. Any other use
 of such a capture is `rule-invalid`, also as the argument of a function or
 of `len`. There is no narrowing: `not has(d) or d != 4` is `rule-invalid`;
 write `(d ?? 0) != 4`. `has` and `??` may also be used on a capture that is
-always present, and on nothing else: on a binder name, a parameter or a
-literal they are `rule-invalid`.
+always present, and on nothing else: on a binder name, a parameter, a
+literal or a name in parentheses (`has((c))`) they are `rule-invalid`.
 
 ### 6.4 Functions
 

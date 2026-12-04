@@ -333,3 +333,36 @@ type L = closed < L Float64 >
 00024 load ok
 00024 0 no 6e616e
 00024 1 ok
+
+=== rules has takes a capture's name, not a name in parentheses (Go)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"}?, has((c))
+  ok  T("a")
+  bad T("")
+=== cases
+=== expected
+00025 load err rule-invalid
+
+=== rules the captures of a named pattern without conditions are seen by no one: not the clause (Go)
+pattern p = {d: digit}
+type T = closed < T String >
+  by "test"
+  where T(s): s is p, len(d) == 1
+  ok  T("1")
+  bad T("a")
+=== cases
+=== expected
+00026 load err rule-invalid
+
+=== rules nor another named pattern's conditions
+pattern p = {d: digit}
+pattern q = p where len(d) == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is q
+  ok  T("1")
+  bad T("a")
+=== cases
+=== expected
+00027 load err rule-invalid
