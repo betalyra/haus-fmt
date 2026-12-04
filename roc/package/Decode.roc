@@ -18,6 +18,7 @@
 ##
 ## Each error has a code (spec §17, `ErrorCode`): `type-mismatch` for a value
 ## of another kind, `missing-field`, `out-of-range` and so on.
+import Encode
 import ErrorCode
 import Int
 import Secret
@@ -371,6 +372,25 @@ Decode := [].{
 		rule(v, type, name, base, decode)
 	}
 
+	## A value of a type with a rule in the rule language (spec/rules.md),
+	## `x` as its shape decoded it, checked by the rule (`check`, a generated
+	## `rule_<name>`, which runs `Rules.check`) on the value its shape decoded:
+	## `x` written back by `encode`, the type's encoder without the rule
+	## (`encode_shape_<name>`), so that a part reads as its type decoded it (a
+	## `Float32` as the float its literal rounds to, spec/rules.md §2.3). The
+	## rules of its parts were checked when they were decoded. A value the
+	## rule rejects is `rule-rejected`, at the place of the type, with
+	## `TypeRule({ type })`, the type's id, and the rule's message (§9.5).
+	## Generated decoders call it after the shape, before any codec (§9.1).
+	ruled : a, Str, (Value -> Try({}, Str)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(a, Error)
+	ruled = |x, type, check, encode| {
+		written = encode(x, Encode.top_with(unbounded)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })?
+		match check(written.value) {
+			Ok({}) => Ok(x)
+			Err(reason) => Err({ code: ErrorCode.rule_rejected, reason, path: "", detail: TypeRule({ type: type }) })
+		}
+	}
+
 	# The checks of a codec's type for the codecs of its parts: each runs
 	# `check` on the parts where it applies, and leaves a value of another
 	# shape to the base decoder, which runs next and reports it.
@@ -489,6 +509,7 @@ Decode := [].{
 		own = match e.detail {
 			None => []
 			Rule({ type, rule: name }) => [("type", type), ("rule", name)]
+			TypeRule({ type }) => [("type", type)]
 			Codec(codec_type) => [("type", codec_type.type)]
 		}
 		ErrorCode.json_with({ code: e.code, message: e.reason, at: Path(e.path) }, own)
@@ -513,15 +534,24 @@ Decode := [].{
 	##
 	## `detail` says who rejected a value its schema accepts (packages.md §6):
 	## `Rule({ type, rule })` for `rule-rejected`, the id of the type whose
-	## package's rule it is and the rule's name; `Codec({ type })` for
+	## package's rule it is and the rule's name; `TypeRule({ type })` for
+	## `rule-rejected` by a type's rule in the rule language (spec/rules.md
+	## §9.5), which has no name; `Codec({ type })` for
 	## `codec-rejected`, the id of the type the application's codec is set for,
 	## whose own error (the cause) is the `reason`. `None` for every other error,
 	## also inside a `Secret`, where either is `invalid-secret`.
 	Error : { code : Str, reason : Str, path : Str, detail : Detail }
 
 	## Who rejected a value its schema accepts: see `Error`.
-	Detail : [None, Rule({ type : Str, rule : Str }), Codec({ type : Str })]
+	Detail : [None, Rule({ type : Str, rule : Str }), TypeRule({ type : Str }), Codec({ type : Str })]
 }
+
+## The limits a decoded value is written back with for its rule
+## (`Decode.ruled`): it was decoded within the decoder's limits, which may be
+## above the defaults, so only the depth is bounded, by what the binding
+## supports.
+unbounded : Value.Limits
+unbounded = { max_depth: Value.max_supported_depth, max_number_length: 18_446_744_073_709_551_615, max_exponent: 18_446_744_073_709_551_615, max_string_length: 18_446_744_073_709_551_615, max_nodes: 18_446_744_073_709_551_615, max_steps: 18_446_744_073_709_551_615 }
 
 ## A whole number in range for `name`, converted with `from_str`.
 whole : Value, Str, Str, Str, (Str -> Try(n, [BadNumStr])) -> Try(n, Error)
