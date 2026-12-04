@@ -432,7 +432,7 @@ final class RuleParser {
   private static ErrorCode exampleCode(ErrorCode code) {
     return switch (code) {
       case LONE_CARRIAGE_RETURN, CONTROL_CHARACTER, BIDI_CONTROL, INVALID_UTF8, UNTERMINATED_STRING,
-          UNTERMINATED_COMMENT, INVALID_ESCAPE, STRAY_SLASH -> code;
+          STRING_LINE_BREAK, UNTERMINATED_COMMENT, INVALID_ESCAPE, STRAY_SLASH -> code;
       default -> ErrorCode.SCHEMA_SYNTAX;
     };
   }
