@@ -26,6 +26,7 @@ from ._expr import (
     Function,
     Intervals,
     Kinds,
+    Program,
     Var,
     binder_kind,
     check_body,
@@ -34,6 +35,7 @@ from ._expr import (
     depth_form,
     evaluate,
     node_form,
+    program,
 )
 from ._measure import Measures, captures, counts, measure
 from ._runtime import CompiledClause, CompiledPattern, CompiledRule, ExprStep, IsStep, TagCheck
@@ -143,7 +145,7 @@ class _Named:
     tagged: bool
     """It has captures or conditions, also through the named patterns it uses: never in a repetition (§5.4)."""
     condition_nodes: int
-    code: list[tuple[list[tuple[int, object]], str | None]] = field(default_factory=list)  # pyright: ignore
+    code: list[tuple[Program, str | None]] = field(default_factory=list)  # pyright: ignore
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,11 +410,11 @@ class _Loader:
         del p
         return CompiledPattern(Matcher(a), checks, scopes, bound)
 
-    def compile_conditions(self, conds: Sequence[Cond]) -> list[tuple[list[tuple[int, object]], str | None]]:
-        out: list[tuple[list[tuple[int, object]], str | None]] = []
+    def compile_conditions(self, conds: Sequence[Cond]) -> list[tuple[Program, str | None]]:
+        out: list[tuple[Program, str | None]] = []
         for c in conds:
             assert isinstance(c, ExprCond)
-            out.append((compile_expr(c.expr, self.functions), c.otherwise))
+            out.append((program(compile_expr(c.expr, self.functions)), c.otherwise))
         return out
 
     # ── definitions ──
@@ -641,7 +643,7 @@ class _Loader:
                     steps.append(IsStep(cond.name, pattern, cond.otherwise))
                 else:
                     written = tuple(sorted(n for n in _names(cond.expr) if n in floats))
-                    steps.append(ExprStep(compile_expr(cond.expr, self.functions), cond.otherwise, written))
+                    steps.append(ExprStep(program(compile_expr(cond.expr, self.functions)), cond.otherwise, written))
             binders = tuple((n, path, v.kind == "num:Decimal") for n, (v, path) in names.items())
             clauses[c.binder.tag] = CompiledClause(binders, tuple(steps))
         return CompiledRule(t.id, tag_clause, clauses)

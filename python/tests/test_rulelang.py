@@ -6,6 +6,7 @@ The conformance suite (test-suite/rules) runs here through the batch runner (App
 
 from __future__ import annotations
 
+import random
 import sys
 import time
 from collections.abc import Callable
@@ -434,3 +435,58 @@ def test_digits_only_is_judged_as_written() -> None:
     """rules.md §5.4: every literal, range and set of an integer capture holds only digits, also under `p*0`."""
     assert load_error(rule_text('s is {d: alpha*0 "1" in 0..9}')).code == "rule-invalid"
     assert parse_schema_file(rule_text('s is {d: ""* "1" in 0..9}')).rules
+
+
+# ── the matcher's caches (§9.6) ────────────────────────────────
+
+
+def test_texts_with_the_same_classes_share_a_reading_but_not_their_captures() -> None:
+    """A pattern keeps the reading of a short ASCII text by its characters' classes: each text's own
+    captures still decide."""
+    date = parse_schema_file(DATE).rules["Date"]
+    for _ in range(2):
+        assert date.check(Tagged("Date", ("2024-02-29",))) is None
+        assert date.check(Tagged("Date", ("2025-02-29",))) == "the month has no such day"
+        assert date.check(Tagged("Date", ("2025-13-01",))) == "a capture is out of its range"
+
+
+def test_non_ascii_and_long_texts_are_read_without_the_memo() -> None:
+    rule = parse_schema_file(rule_text('s is {w: (alpha | "😀")*} "é" otherwise "m"')).rules["T"]
+    assert rule.check(Tagged("T", ("café",))) is None
+    assert rule.check(Tagged("T", ("😀" * 300 + "é",))) is None
+    assert rule.check(Tagged("T", ("cafe",))) == "m"
+    assert rule.check(Tagged("T", ("a" * 1000,))) == "m"
+
+
+def test_a_pattern_with_a_large_dfa_starts_its_cache_again() -> None:
+    """`("a" | "b")* "a" ("a" | "b")*12` has 2^13 rows: more than a matcher keeps, and still right."""
+    rule = parse_schema_file(rule_text('s is ("a" | "b")* "a" ("a" | "b")*12 otherwise "m"')).rules["T"]
+    rng = random.Random(7)
+    for _ in range(3000):
+        text = "".join(rng.choice("ab") for _ in range(rng.randrange(10, 300)))
+        expected = None if len(text) > 12 and text[-13] == "a" else "m"
+        assert rule.check(Tagged("T", (text,))) == expected, text
+
+
+def test_conditions_run_as_python_functions_or_by_the_loop_alike() -> None:
+    """Shallow conditions become Python functions (`program`); deep ones (here a chain of `+ 0`) run by
+    `evaluate`: the same results."""
+    chain = " + 0" * 50
+    cases = [
+        ("if len(s) mod 3 == 0 then len(s) div 3 >= 1 else not (len(s) in 1..2)", "len(s)", ["abc", "a", "ab", "abcd"]),
+        ("-len(s) < -2 or len(s) in { 1, 4 }", "len(s)", ["a", "ab", "abc", "abcd"]),
+        (
+            "s is {n: digit*1..3 in 0..500}?, (n ?? 7) * 2 - 1 >= 13 and (has(n) or len(s) == 0)",
+            "(n ?? 7)",
+            ["7", "", "6"],
+        ),
+    ]
+    results = []
+    for where, term, texts in cases:
+        shallow = parse_schema_file(rule_text(where + ' otherwise "m"')).rules["T"]
+        deep = parse_schema_file(rule_text(where.replace(term, f"({term}{chain})") + ' otherwise "m"')).rules["T"]
+        for text in texts:
+            value = Tagged("T", (text,))
+            assert shallow.check(value) == deep.check(value), (where, text)
+            results.append(shallow.check(value))
+    assert results == [None, "m", "m", None, None, "m", None, None, None, None, "m"]

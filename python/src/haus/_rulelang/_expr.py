@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import partial
 from typing import Any, Never, TypeAlias
 
 from ._syntax import (
@@ -683,6 +684,74 @@ def evaluate(code: Code, env: Mapping[str, object]) -> Any:
             else:
                 push(a % b)
     return stack[-1]
+
+
+Program: TypeAlias = Callable[[Mapping[str, object]], Any]
+"""Compiled code: the value of an expression in an environment."""
+
+_NESTING = 40
+"""The deepest expression made a Python function; deeper ones are run by `evaluate`, which needs no stack."""
+
+_INFIX = {ADD: "+", SUB: "-", MUL: "*", DIV: "//", MOD: "%"}
+
+
+def program(code: Code) -> Program:
+    """`code` as a Python function, compiled once from the postfix code, for speed: the same operations in
+    the same order as `evaluate`, but `and`, `or` and `if` evaluate only what decides them, which changes
+    no result, as every operation is total (§9.4). Constants are passed by name, never written into the
+    source; names are written as string literals (`repr`). Code nested too deep for Python's parser is
+    run by `evaluate`."""
+    consts: dict[str, object] = {"A": ABSENT}
+    stack: list[tuple[str, int]] = []  # each operand's source and its nesting
+
+    def const(v: object) -> str:
+        if type(v) is int:
+            return f"({v})"
+        name = f"K{len(consts)}"
+        consts[name] = v
+        return name
+
+    def take(n: int) -> tuple[list[str], int]:
+        items = stack[-n:]
+        del stack[-n:]
+        return [s for s, _ in items], max(d for _, d in items) + 1
+
+    for op, arg in code:
+        if op == PUSH:
+            stack.append((const(arg), 0))
+        elif op == VAR:
+            stack.append((f"e[{arg!r}]", 0))
+        elif op == HAS:
+            stack.append((f"(e[{arg!r}] is not A)", 0))
+        elif op == DEFAULT:
+            stack.append((f"(_ if (_ := e[{arg[0]!r}]) is not A else {const(arg[1])})", 0))
+        else:
+            arity = {LEN: 1, NEG: 1, NOT: 1, SET: 1, RANGE: 3, IF: 3, AND: arg, OR: arg}.get(op, 2)
+            (xs, depth) = take(arity)
+            if op == LEN:
+                src = f"len({xs[0]})"
+            elif op == NEG:
+                src = f"(-{xs[0]})"
+            elif op == NOT:
+                src = f"(not {xs[0]})"
+            elif op == SET:
+                src = f"({xs[0]} in {const(arg)})"
+            elif op == RANGE:
+                src = f"({xs[1]} <= {xs[0]} <= {xs[2]})"
+            elif op == IF:
+                src = f"({xs[1]} if {xs[0]} else {xs[2]})"
+            elif op in (AND, OR):
+                src = "(" + f" {'and' if op == AND else 'or'} ".join(xs) + ")"
+            elif op == CMP:
+                assert arg in _CMP
+                src = f"({xs[0]} {arg} {xs[1]})"
+            else:
+                src = f"({xs[0]} {_INFIX[op]} {xs[1]})"
+            if depth > _NESTING:
+                return partial(evaluate, code)
+            stack.append((src, depth))
+    namespace: dict[str, object] = {"__builtins__": {"len": len}, **consts}
+    return eval(compile(f"lambda e: {stack[-1][0]}", "<rule>", "eval"), namespace)
 
 
 def number_value(x: object) -> int | float | Decimal:

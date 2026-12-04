@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import TypeAlias
 
 from .._host import Tagged, Unknown
 from ._automaton import Matcher
-from ._expr import ABSENT, Code, evaluate
+from ._expr import ABSENT, Program
 
 DOES_NOT_MATCH = "does not match"
 OUT_OF_RANGE = "a capture is out of its range"
@@ -23,15 +24,31 @@ class TagCheck:
     """The capture's name; None for a use of a named pattern with conditions."""
     integer: tuple[int, int] | None
     """An integer capture's range."""
-    conditions: Sequence[tuple[Code, str | None]] = ()
+    conditions: Sequence[tuple[Program, str | None]] = ()
     """A named pattern's conditions, with their `otherwise`."""
     own_scope: int = 0
 
 
-class CompiledPattern:
-    """A pattern of an `is` or a tag clause, ready to check texts."""
+_PlanStep: TypeAlias = tuple[
+    int, int, int, "tuple[int, int] | None", Sequence[tuple[str, int]], "Sequence[tuple[Program, str | None]] | None"
+]
+"""A step of the post-order checks (§9.2) of one reading: a tag, where its text starts and ends, an integer
+capture's range, and for a named pattern with conditions (None for a capture), its scope and conditions."""
 
-    __slots__ = ("bound", "matcher", "scopes", "tags")
+_MEMO = 4096
+"""The most readings a pattern keeps by their texts' classes before it starts again empty."""
+
+_MISS = object()
+
+
+class CompiledPattern:
+    """A pattern of an `is` or a tag clause, ready to check texts.
+
+    The automaton reads only the classes of a text's characters (`Matcher.key`), so texts with the same
+    classes have the same reading: each pattern keeps the post-order steps of the readings of short ASCII
+    texts by their classes (and that a text doesn't match), as a lazy DFA keeps rows (§9.6)."""
+
+    __slots__ = ("bound", "matcher", "memo", "scopes", "tags")
 
     def __init__(
         self,
@@ -46,6 +63,33 @@ class CompiledPattern:
         """The captures of each scope, by name, with their tag."""
         self.bound = bound
         """The bound N of length first (§9.2), or None."""
+        self.memo: dict[bytes, tuple[_PlanStep, ...] | None] = {}
+
+    def plan(self, text: str) -> tuple[_PlanStep, ...] | None:
+        """The post-order steps of the reading of `text`, or None when it doesn't match."""
+        key = self.matcher.key(text)
+        if key is not None and (known := self.memo.get(key, _MISS)) is not _MISS:
+            return known  # type: ignore[return-value]
+        events = self.matcher.match(text, key)
+        plan = None if events is None else self.steps(events)
+        if key is not None:
+            if len(self.memo) >= _MEMO:
+                self.memo = {}
+            self.memo[key] = plan
+        return plan
+
+    def steps(self, events: Sequence[tuple[int, int]]) -> tuple[_PlanStep, ...]:
+        opened: dict[int, int] = {}
+        out: list[_PlanStep] = []
+        for event, offset in events:
+            tag = event >> 1
+            if not event & 1:
+                opened[tag] = offset
+            elif (check := self.tags[tag]).capture is not None:
+                out.append((tag, opened[tag], offset, check.integer, (), None))
+            else:
+                out.append((tag, 0, 0, None, self.scopes.get(check.own_scope, ()), check.conditions))
+        return tuple(out)
 
     def check(
         self, text: str, otherwise: str | None, *, length_first: bool = True
@@ -53,30 +97,24 @@ class CompiledPattern:
         """The failure's message (or None), and the values of the pattern's own captures."""
         if length_first and self.bound is not None and len(text) > self.bound:
             return f"longer than {self.bound} characters", {}
-        events = self.matcher.match(text)
-        if events is None:
+        plan = self.plan(text)
+        if plan is None:
             return otherwise or DOES_NOT_MATCH, {}
-        opened: dict[int, int] = {}
         values: dict[int, object] = {}
-        for event, offset in events:
-            tag = event >> 1
-            if not event & 1:
-                opened[tag] = offset
-                continue
-            check = self.tags[tag]
-            if check.capture is not None:
-                piece = text[opened[tag] : offset]
-                if check.integer is not None:
-                    value = int(piece)
-                    if not check.integer[0] <= value <= check.integer[1]:
-                        return otherwise or OUT_OF_RANGE, {}
-                    values[tag] = value
-                else:
+        for tag, start, end, integer, scope, conditions in plan:
+            if conditions is None:
+                piece = text[start:end]
+                if integer is None:
                     values[tag] = piece
+                    continue
+                value = int(piece)
+                if not integer[0] <= value <= integer[1]:
+                    return otherwise or OUT_OF_RANGE, {}
+                values[tag] = value
                 continue
-            env = {name: values.get(t, ABSENT) for name, t in self.scopes.get(check.own_scope, ())}
-            for code, own in check.conditions:
-                if not evaluate(code, env):
+            env = {name: values.get(t, ABSENT) for name, t in scope}
+            for condition, own in conditions:
+                if not condition(env):
                     return own or otherwise or DOES_NOT_HOLD, {}
         return None, {name: values.get(t, ABSENT) for name, t in self.scopes.get(0, ())}
 
@@ -90,7 +128,7 @@ class IsStep:
 
 @dataclass(frozen=True, slots=True)
 class ExprStep:
-    code: Code
+    code: Program
     otherwise: str | None
     floats: tuple[str, ...]
     """The names of float arguments written in the condition: a NaN fails it (§6.6)."""
@@ -169,6 +207,6 @@ def check_clause(clause: CompiledClause, value: Tagged) -> str | None:
                 return message
             env.update(captured)
         else:
-            if any(_nan(env[n]) for n in step.floats) or not evaluate(step.code, env):
+            if any(_nan(env[n]) for n in step.floats) or not step.code(env):
                 return step.otherwise or DOES_NOT_HOLD
     return None

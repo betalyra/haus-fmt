@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from functools import reduce
 from heapq import heappop, heappush
 from itertools import accumulate
+from threading import Lock
 from typing import TypeAlias
 
 from ._charset import TAG_FIRST, TAG_REST, Ranges, contains, intersection, subset
@@ -472,6 +473,31 @@ _BLOCK = 256
 """The characters between two rows that a match keeps to follow its reading back; it reads the
 rows between them again, so that a long text costs little memory."""
 
+_CACHED = 4096
+"""The most rows a matcher's lazy DFA keeps (§9.6) before it starts again empty, and the most steps
+back per row on average: memory stays bounded whatever texts a pattern is given."""
+
+
+class _Dfa:
+    """A matcher's cache (a lazy DFA, §9.6). Each row reached has an id; for each id, the id of the row
+    after it for each class of characters (-1: not computed yet, 0: the dead row), and the steps back
+    taken from it. New rows are added under a lock; a match reads the one cache it started with."""
+
+    __slots__ = ("back", "ids", "lock", "rows", "table")
+
+    def __init__(self, start: int, classes: int) -> None:
+        self.rows = [0, start]
+        self.ids = {0: 0, start: 1}
+        self.table = [[0] * classes, [-1] * classes]
+        self.back: dict[int, tuple[int, TagSeq]] = {}
+        """For `id * stride + x`, `x` a state on a reading, the state before it in the row `id`, and the
+        tags of its edge to `x`, reversed."""
+        self.lock = Lock()
+
+    @property
+    def full(self) -> bool:
+        return len(self.rows) > _CACHED or len(self.back) > _CACHED * 4
+
 
 class Matcher:
     """Reads a text once by the automaton of an unambiguous pattern (§9.2, §9.6).
@@ -479,9 +505,25 @@ class Matcher:
     The states a text reaches are one row per character. `match` gives the one reading's tag events
     with their offsets (in code points), or None. It follows the reading back from its final state:
     in an unambiguous pattern, each state on it has one predecessor in the row before.
+
+    Rows are cached as a lazy DFA (§9.6, `_Dfa`) over classes of characters: the code points between
+    two ends of the positions' sets that the same positions read, class 0 read by none.
     """
 
-    __slots__ = ("cover", "edge_tags", "final_tags", "finals", "preds", "start", "step")
+    __slots__ = (
+        "ascii",
+        "class_rows",
+        "dfa",
+        "edge_tags",
+        "final_tags",
+        "finals",
+        "intervals",
+        "preds",
+        "start",
+        "starts",
+        "step",
+        "stride",
+    )
 
     def __init__(self, a: Automaton) -> None:
         def one(s: AbstractSet[TagSeq]) -> TagSeq:
@@ -489,8 +531,18 @@ class Matcher:
 
         g = _Graph.of(a)
         self.step = g.step
-        self.cover = _Cover.of(a.positions)
+        cover = _Cover.of(a.positions)
+        classes: dict[int, int] = {0: 0}
+        self.starts = cover.starts
+        self.intervals = [classes.setdefault(r, len(classes)) for r in cover.rows]
+        """The class of each interval of the cover."""
+        self.class_rows = list(classes)
+        """The row of the positions that read each class."""
+        ascii = [self.class_of(c) for c in range(128)]
+        self.ascii = bytes(ascii) + bytes(128) if len(classes) < 256 else None
+        """For ASCII text, `bytes.translate`'s table from characters to classes (if fewer than 256)."""
         self.start = 1 << g.start
+        self.stride = g.start + 1
         self.finals = g.finals
         self.final_tags: dict[int, TagSeq] = {p: t for p, s in a.final.items() if (t := one(s))}
         if a.null and (t := one(a.null)):
@@ -501,40 +553,95 @@ class Matcher:
         # Without tags, there is nothing to follow back.
         tagged = self.edge_tags or self.final_tags
         self.preds: list[int] | None = g.all_preds() if tagged else None
+        self.dfa = _Dfa(self.start, len(classes))
 
-    def rows(self, row: int, text: str) -> Iterator[int]:
-        """The rows after each character of `text`, read from `row`."""
-        step, starts, cover = self.step, self.cover.starts, self.cover.rows
-        for ch in text:
-            k = bisect_right(starts, ord(ch)) - 1
-            row = step(row) & cover[k] if k >= 0 else 0
-            yield row
+    def class_of(self, c: int) -> int:
+        k = bisect_right(self.starts, c) - 1
+        return self.intervals[k] if k >= 0 else 0
 
-    def match(self, text: str) -> list[tuple[int, int]] | None:
-        row = self.start
-        kept = [row]  # the row before each block of characters
-        keep = self.preds is not None
-        for i, row in enumerate(self.rows(self.start, text), 1):
-            if not row:
+    def classes(self, text: str) -> Sequence[int]:
+        """The class of each character of `text`."""
+        if self.ascii is not None and text.isascii():
+            return text.encode("ascii").translate(self.ascii)
+        return [self.class_of(ord(ch)) for ch in text]
+
+    def key(self, text: str) -> bytes | None:
+        """The classes of a short ASCII text, as bytes: texts with the same classes have the same match."""
+        if self.ascii is not None and len(text) <= _BLOCK and text.isascii():
+            return text.encode("ascii").translate(self.ascii)
+        return None
+
+    def after(self, dfa: _Dfa, s: int, cls: int) -> int:
+        """The id of the row after the row `s` for a character of the class `cls`, computed and cached."""
+        row = self.step(dfa.rows[s]) & self.class_rows[cls]
+        with dfa.lock:
+            if (n := dfa.ids.get(row)) is None:
+                n = dfa.ids[row] = len(dfa.rows)
+                dfa.rows.append(row)
+                dfa.table.append([-1] * len(self.class_rows))
+            dfa.table[s][cls] = n
+        return n
+
+    def read(self, dfa: _Dfa, s: int, classes: Iterable[int]) -> list[int] | None:
+        """The ids of the rows from `s` and after each character, by its class; None once no state is left."""
+        table, after = dfa.table, self.after
+        out = [s]
+        for cls in classes:
+            nxt = table[s][cls]
+            if nxt <= 0:
+                if not nxt:
+                    return None
+                nxt = after(dfa, s, cls)
+                if not nxt:
+                    return None
+            s = nxt
+            out.append(s)
+        return out
+
+    def match(self, text: str, classes: Sequence[int] | None = None) -> list[tuple[int, int]] | None:
+        """The tag events of the one reading of `text`, or None; `classes` are its characters' classes, if known."""
+        dfa = self.dfa
+        if dfa.full:
+            dfa = self.dfa = _Dfa(self.start, len(self.class_rows))
+        if classes is None:
+            classes = self.classes(text)
+        s = 1
+        kept = [s]  # the row before each block of characters
+        ids = kept
+        for begin in range(0, len(classes), _BLOCK):
+            if begin:
+                kept.append(s)
+            if (read := self.read(dfa, s, classes[begin : begin + _BLOCK])) is None:
                 return None
-            if keep and i % _BLOCK == 0:
-                kept.append(row)
-        end = row & self.finals
+            ids, s = read, read[-1]
+        end = dfa.rows[s] & self.finals
         if not end:
             return None
-        return self.reading(text, kept, _lowest(end)) if keep else []
+        return self.reading(dfa, classes, kept, ids, _lowest(end)) if self.preds is not None else []
 
-    def reading(self, text: str, kept: list[int], x: int) -> list[tuple[int, int]]:
-        """The tag events of the reading of `text` that ends at the state `x`, block by block from
-        the last, with the rows `kept` before each block."""
+    def before(self, dfa: _Dfa, s: int, x: int) -> tuple[int, TagSeq]:
+        """The state before `x` in the row `s` on a reading, and the tags of its edge to `x`, reversed."""
         assert self.preds is not None
-        events = [(t, len(text)) for t in reversed(self.final_tags.get(x, ()))]
+        p = _lowest(self.preds[x] & dfa.rows[s])
+        step = dfa.back[s * self.stride + x] = p, tuple(reversed(self.edge_tags.get((p, x), ())))
+        return step
+
+    def reading(
+        self, dfa: _Dfa, classes: Sequence[int], kept: list[int], last: list[int], x: int
+    ) -> list[tuple[int, int]]:
+        """The tag events of the reading of a text that ends at the state `x`, block by block from
+        the last, with the rows `kept` before each block and the rows `last` of the last block."""
+        events = [(t, len(classes)) for t in reversed(self.final_tags.get(x, ()))]
+        back, before, stride = dfa.back, self.before, self.stride
         for b in reversed(range(len(kept))):
             begin = b * _BLOCK
-            rows = [kept[b], *self.rows(kept[b], text[begin : begin + _BLOCK])]
-            for i in reversed(range(1, len(rows))):
-                p = _lowest(self.preds[x] & rows[i - 1])
-                events.extend((t, begin + i - 1) for t in reversed(self.edge_tags.get((p, x), ())))
+            ids = last if b == len(kept) - 1 else self.read(dfa, kept[b], classes[begin : begin + _BLOCK])
+            assert ids is not None
+            for i in range(len(ids) - 2, -1, -1):
+                s = ids[i]
+                p, tags = back.get(s * stride + x) or before(dfa, s, x)
+                if tags:
+                    events += [(t, begin + i) for t in tags]
                 x = p
         events.reverse()
         return events
