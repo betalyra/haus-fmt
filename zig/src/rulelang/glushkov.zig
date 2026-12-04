@@ -11,6 +11,10 @@
 //! reading with two tag sequences, a star around a reading of the empty text
 //! with tags, or two paths through different states that read one text, as
 //! the product of the automaton with itself finds.
+//!
+//! A rule's automata are matched through their states cached as one
+//! deterministic automaton (`Dfa`), built when the rule is loaded and
+//! bounded; past its bounds, the automaton is simulated (§9.6).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

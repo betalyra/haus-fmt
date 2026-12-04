@@ -80,9 +80,10 @@ pub const NumRef = union(enum) {
 };
 
 /// An instruction of a condition. Integers and conditions (0 or 1) are
-/// registers: a program's constants first, then one per instruction,
-/// written by it from registers before it. Texts, compared-only numbers
-/// and sets are read from the program's tables.
+/// registers: a program's constants first, then the integer captures it
+/// reads, then one per instruction, written by it from registers before it.
+/// Texts, compared-only numbers and sets are read from the program's
+/// tables.
 pub const Inst = struct {
     op: Op,
     /// The comparison of `cmp_text` and `cmp_num`.
@@ -187,9 +188,8 @@ pub const Cond = struct {
 /// A named pattern with conditions, as its markers run it (§9.2).
 pub const NamedPattern = struct {
     name: []const u8,
+    /// Its conditions, over its own captures by their index.
     conds: Program,
-    /// Its own captures: whether each is an integer one.
-    integer: []const bool,
 };
 
 /// The definitions of one file that its rules use at run time.
@@ -268,17 +268,18 @@ pub const does_not_match = "does not match";
 pub const out_of_range = "a capture is out of its range";
 pub const does_not_hold = "a condition does not hold";
 
-/// What a check needs while it runs (the tags' spans and values, a
-/// program's registers, the states read where a reading is followed back)
-/// is on the stack up to fixed sizes, and only past them from the allocator
-/// it is given, freed in the reverse order before the check ends. `checkTag`
-/// and `checkCase` are never inlined, so these buffers stay out of the
-/// frames of the recursive decoder that calls them (spec §7).
 fn orElse(a: ?[]const u8, b: []const u8) []const u8 {
     return a orelse b;
 }
 
 // ── tags and cases ───────────────────────────────────────────
+//
+// What a check needs while it runs (the tags' spans and values, a program's
+// registers, the states read where a reading is followed back) is on the
+// stack up to fixed sizes, and only past them from the allocator it is
+// given, freed in the reverse order before the check ends. `checkCase` and
+// the tag clause's match are never inlined, so these buffers stay out of
+// the frames of the recursive decoder that calls them (spec §7).
 
 /// Step 1 of §9.1: a tag clause accepts a value without payload whose tag
 /// its pattern accepts, checked as `s is p` without length first.

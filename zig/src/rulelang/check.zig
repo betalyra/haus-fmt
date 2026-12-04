@@ -578,8 +578,6 @@ const Loader = struct {
         defer l.gpa.free(sources);
         for (d.conds, conds, sources) |c, cs, *o| o.* = .{ .expr = cs.expr, .callees = cs.callees, .otherwise = c.otherwise };
         const progs = try l.compile(sources, &scope);
-        const integer = try l.arena.alloc(bool, ps.captures.items.len);
-        for (ps.captures.items, integer) |cap, *o| o.* = cap.integer;
         const summary: Summary = .{
             .positions = sum.positions,
             .nodes = sum.nodes,
@@ -593,7 +591,7 @@ const Loader = struct {
             .bound = minBound(sum.bound, own_bound),
             .cond_nodes = cond_nodes,
         };
-        try l.npats.append(l.gpa, .{ .def = d, .order = l.order, .summary = summary, .template = template, .compiled = .{ .name = d.name, .conds = progs, .integer = integer } });
+        try l.npats.append(l.gpa, .{ .def = d, .order = l.order, .summary = summary, .template = template, .compiled = .{ .name = d.name, .conds = progs } });
     }
 
     // ── patterns ─────────────────────────────────────────────
