@@ -671,8 +671,8 @@ module Native : NUM with type t = int = struct
   let mul = ( * )
   let fdiv a k = let q = a / k in if a mod k <> 0 && a < 0 then q - 1 else q
   let fmod a k = let r = a mod k in if r < 0 then r + k else r
-  let compare = Int.compare
-  let equal = Int.equal
+  let compare (a : int) b = if a < b then -1 else if a > b then 1 else 0
+  let equal (a : int) b = a = b
 end
 
 module Wide : NUM with type t = int64 = struct

@@ -80,8 +80,9 @@ type events = int array  (** tag events: 2i opens tag i, 2i+1 closes it *)
    states of the position automaton, its transitions on ASCII characters
    (-2 not computed yet, -1 none), and its final position (-1 if none). When
    a transition goes from one position to one position, [tevs] holds the
-   tags its edge crosses; else [several]. *)
-type dstate = { set : int array; trans : int array; tevs : events array; dfinal : int }
+   tags its edge crosses; else [several]. [quick] has the transitions from
+   one position to one position that cross no tag (else -1). *)
+type dstate = { set : int array; trans : int array; tevs : events array; quick : int array; dfinal : int }
 
 let several : events = [| -1 |]
 
@@ -373,7 +374,7 @@ let intern (a : auto) (set : int array) =
       else begin
         let fin = ref (-1) in
         Array.iter (fun p -> if !fin < 0 && a.final.(p) <> None then fin := p) set;
-        let st = { set; trans = Array.make 128 (-2); tevs = Array.make 128 several; dfinal = !fin } in
+        let st = { set; trans = Array.make 128 (-2); tevs = Array.make 128 several; quick = Array.make 128 (-1); dfinal = !fin } in
         let k = d.count in
         let states = if k < Array.length d.states then Array.copy d.states else Array.append d.states (Array.make (max 8 k) st) in
         states.(k) <- st;
@@ -410,7 +411,8 @@ and slow a k c =
         if c < 128 && r <> -3 then begin
           (if Array.length st.set = 1 && Array.length set = 1 then
              match List.assoc_opt set.(0) (Array.to_list a.edges.(st.set.(0))) with Some ev -> st.tevs.(c) <- ev | None -> ());
-          st.trans.(c) <- r
+          st.trans.(c) <- r;
+          if Array.length st.tevs.(c) = 0 then st.quick.(c) <- r
         end;
         r
       end)
@@ -439,23 +441,27 @@ let run_single (a : auto) (s : string) (caps : int array) =
   let cur = ref (start_state a) and i = ref 0 in
   let count = a.dfa.count in
   let states = a.dfa.states in
-  let known = min count (Array.length states) in
+  let known = Int.min count (Array.length states) in
   while !cur >= 0 && !i < len do
     let b = Char.code (String.unsafe_get s !i) in
     if b >= 0x80 || !cur >= known then cur := -4
     else begin
       let st = Array.unsafe_get states !cur in
-      let t = Array.unsafe_get st.trans b in
-      let t = if t >= -1 then t else dnext a !cur b in
-      if t >= 0 then begin
-        let ev = Array.unsafe_get (Array.unsafe_get a.dfa.states !cur).tevs b in
-        if ev == several then cur := -4
-        else begin
-          for e = 0 to Array.length ev - 1 do Array.unsafe_set caps (Array.unsafe_get ev e) !i done;
-          cur := t
+      let q = Array.unsafe_get st.quick b in
+      if q >= 0 then cur := q
+      else begin
+        let t = Array.unsafe_get st.trans b in
+        let t = if t >= -1 then t else dnext a !cur b in
+        if t >= 0 then begin
+          let ev = Array.unsafe_get (Array.unsafe_get a.dfa.states !cur).tevs b in
+          if ev == several then cur := -4
+          else begin
+            for e = 0 to Array.length ev - 1 do Array.unsafe_set caps (Array.unsafe_get ev e) !i done;
+            cur := t
+          end
         end
-      end
-      else cur := t;
+        else cur := t
+      end;
       i := !i + 1
     end
   done;
@@ -499,7 +505,7 @@ let matches (sc : scratch) (a : auto) (s : string) : bool =
   (* a snapshot: a state made during this run is read through [dnext] *)
   let count = a.dfa.count in
   let states = a.dfa.states in
-  let known = min count (Array.length states) in
+  let known = Int.min count (Array.length states) in
   while !cur >= 0 && !i < len do
     let b = Char.code (String.unsafe_get s !i) in
     if tags then begin
