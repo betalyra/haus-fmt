@@ -14,6 +14,9 @@ import java.util.Set;
  * those the sources were given, with the bundles they hold. It reads no file.
  */
 final class PackageRegistry {
+  /** The former official package whose type is std/uuid's now (spec §13.2). */
+  private static final String FORMER_UUID = "@haus-fmt/uuid";
+
   private final Map<String, HausPackage> byName = new LinkedHashMap<>();
   /** The subdirectories of folders that are no packages, named when an import isn't found. */
   private final List<HausPackage> skipped = new ArrayList<>();
@@ -23,8 +26,7 @@ final class PackageRegistry {
    * Collects the packages given and checks one package per name: two with one name are {@code
    * duplicate-package} unless their texts are the same, but that a package given by its directory
    * comes before one found in a folder; a package with an official package's name must be the
-   * built-in one. A rule supplied for a type the package's manifest gives no rule, or for an
-   * official package, is a mistake of the configuration ({@link IllegalArgumentException}).
+   * built-in one.
    */
   PackageRegistry(List<HausPackage> given, SchemaFiles files) {
     this.files = files;
@@ -40,7 +42,6 @@ final class PackageRegistry {
         skipped.add(p);
         continue;
       }
-      checkSupplied(p);
       HausPackage old = byName.get(p.name());
       if (old == null) {
         byName.put(p.name(), p);
@@ -51,10 +52,7 @@ final class PackageRegistry {
               + Quoting.forMessage(old.version()) + ", and " + Quoting.forMessage(p.version()) + " in "
               + SchemaFiles.shown(where(p)) + " is not (an official package can't be replaced)");
         }
-        byName.put(p.name(), old.merged(p));
-      } else if (p.sameTexts(old)) {
-        byName.put(p.name(), old.merged(p));
-      } else if (!(p.inFolder && !old.inFolder && old.found.dir != null)) {
+      } else if (!p.sameTexts(old) && !(p.inFolder && !old.inFolder && old.found.dir != null)) {
         // A package given by its directory is used instead of one found in a folder; nothing else.
         throw SchemaFiles.duplicate(old.found.manifest, where(old), p.found.manifest, where(p));
       }
@@ -66,30 +64,6 @@ final class PackageRegistry {
       if (seen.add(p)) {
         out.add(p);
         collect(p.dependencies, out, seen);
-      }
-    }
-  }
-
-  /** The rules the program supplies are for types the manifest gives a rule, of a package not official. */
-  private static void checkSupplied(HausPackage p) {
-    if (!p.supplied) {
-      return;
-    }
-    if (p.official) {
-      throw new IllegalArgumentException("the rules of " + p.name() + " are built in: an official package's rule "
-          + "can't be supplied (take it shape-only to check your own)");
-    }
-    Map<String, String> declared;
-    try {
-      declared = p.found.manifest.rules();
-    } catch (HausException e) {
-      return; // a broken rules field: package-manifest, when a schema reaches the package
-    }
-    for (String type : p.rules.keySet()) {
-      if (!declared.containsKey(type)) {
-        throw new IllegalArgumentException("a rule is supplied for " + type + " of " + p.name()
-            + ", but the package's manifest gives " + type + " no rule"
-            + (declared.isEmpty() ? "" : " (it gives " + String.join(", ", declared.keySet()) + ")"));
       }
     }
   }
@@ -110,9 +84,17 @@ final class PackageRegistry {
     return byName.get(name);
   }
 
-  /** The schema of the package called {@code name}, to import: its text, read when it was given. */
+  /**
+   * The schema of the package called {@code name}, to import: its text, read when it was given.
+   * Its manifest is checked as one a compile reaches ({@link Manifest#checkReached}).
+   */
   SchemaFiles.Source open(String name) {
     HausPackage p = byName.get(name);
+    if (p == null && name.equals(FORMER_UUID)) {
+      // spec §13.2: the former package's types are a standard module's now.
+      throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, "package " + name + " is not among the packages given: "
+          + "it became the standard module std/uuid, so import std/uuid instead, with the same types");
+    }
     if (p == null) {
       StringBuilder why = new StringBuilder("package ").append(name).append(" is not among the packages given (give it ")
           .append("with Sources.withPackage: a package value, or one read with HausPackage.read or readFolder)");
@@ -125,6 +107,7 @@ final class PackageRegistry {
       }
       throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, why.toString());
     }
+    p.found.manifest.checkReached();
     if (p.label != null) {
       files.label(p.key, p.label + "/" + SchemaFiles.SCHEMA_FILE);
       if (p.found.dir != null) {

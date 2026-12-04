@@ -455,12 +455,10 @@ final class SchemaFiles {
   }
 
   /**
-   * A package's files, read (spec/packages.md §2): its manifest, checked; its schema.haus as
-   * opened, whose error, if any, is reported when the package is imported; and which of the rule
-   * documents its manifest names it has ({@code rules/<name>.md}, null for a package of plain
-   * data, which isn't checked for them).
+   * A package's files, read (spec/packages.md §2): its manifest, checked; and its schema.haus as
+   * opened, whose error, if any, is reported when the package is imported.
    */
-  record PackageFiles(FoundPackage pkg, Opened schema, Set<String> documents) {}
+  record PackageFiles(FoundPackage pkg, Opened schema) {}
 
   /**
    * Reads the package in dir (a real path); {@code display} names it in messages, as the
@@ -470,15 +468,7 @@ final class SchemaFiles {
     String manifest = join(dir, MANIFEST_FILE);
     FoundPackage pkg = manifestOf(dir, shown(display), listed(manifest) ? readFile(manifest, MAX_MANIFEST) : Opened.MISSING);
     String schema = join(dir, SCHEMA_FILE);
-    Set<String> docs = new java.util.TreeSet<>();
-    for (String rule : Manifest.ruleNames(pkg.manifestText)) {
-      Path rules = Paths.get(dir, "rules");
-      String doc = rules.resolve(rule + ".md").toString();
-      if (listed(rules.toString()) && isDirectory(rules) && listed(doc) && isRegular(Paths.get(doc))) {
-        docs.add(rule);
-      }
-    }
-    return new PackageFiles(pkg, listed(schema) ? readFile(schema, MAX_FILE) : Opened.MISSING, docs);
+    return new PackageFiles(pkg, listed(schema) ? readFile(schema, MAX_FILE) : Opened.MISSING);
   }
 
   /** Reads a package of classpath resources in a jar, as {@link #readPackage(String, String)} a directory. */
@@ -486,30 +476,7 @@ final class SchemaFiles {
     URL manifest = res.url(MANIFEST_FILE);
     String dir = Resources.dirOf(manifest);
     FoundPackage pkg = manifestOf(dir, shown(res.label()), readResource(manifest, MAX_MANIFEST));
-    Set<String> docs = new java.util.TreeSet<>();
-    for (String rule : Manifest.ruleNames(pkg.manifestText)) {
-      URL doc = res.url("rules/" + rule + ".md");
-      if (doc != null && readResource(doc, MAX_FILE).state() == State.OPENED) {
-        docs.add(rule);
-      }
-    }
-    return new PackageFiles(pkg, readResource(res.url(SCHEMA_FILE), MAX_FILE), docs);
-  }
-
-  private static boolean isDirectory(Path p) {
-    try {
-      return Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW).isDirectory();
-    } catch (IOException e) {
-      return false;
-    }
-  }
-
-  private static boolean isRegular(Path p) {
-    try {
-      return Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW).isRegularFile();
-    } catch (IOException e) {
-      return false;
-    }
+    return new PackageFiles(pkg, readResource(res.url(SCHEMA_FILE), MAX_FILE));
   }
 
   /** A package's text of plain data, opened as a file of {@code limit} bytes at most would be. */

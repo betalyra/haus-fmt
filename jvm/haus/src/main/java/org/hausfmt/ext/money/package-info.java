@@ -3,10 +3,10 @@
  * org.hausfmt.ext.money.Money}, an exact amount with a currency, and {@link
  * org.hausfmt.ext.money.Currency}, a bare tag.
  *
- * <p>The package is built into this library, with its rule {@code iso}: a currency is three
- * capital letters A–Z, the shape of an ISO 4217 code (extensions/money/rules/iso.md); whether the
- * code is assigned is not checked. Every schema that imports the package checks the rule, before
- * any codec, whatever codecs are set; these codecs only choose the host types.
+ * <p>The package is built into this library. The rule of {@code Currency}, in the package's
+ * schema: a currency is three capital letters A–Z, the form of an ISO 4217 code; whether the code
+ * is assigned is not checked. Every schema that imports the package checks the rule, before any
+ * codec, whatever codecs are set; these codecs only choose the host types.
  *
  * <pre>{@code
  * Schema schema = Schema.load(Path.of("order.schema.haus")).withCodec(MoneyCodecs.MONEY);

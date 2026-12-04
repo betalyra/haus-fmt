@@ -52,7 +52,7 @@ public data class AppOrder(
 )
 
 /**
- * Money(44.40, EUR) ↔ Amount(4440, "EUR"). The package's rule iso has checked the currency
+ * Money(44.40, EUR) ↔ Amount(4440, "EUR"). The rule of Currency has checked the currency
  * before the codec runs; the codec adds a rule of its own: at most 2 decimal places.
  */
 private val cents = Codec.of(
@@ -67,7 +67,7 @@ private val cents = Codec.of(
     { a -> Value.variant("Money", Value.number(BigDecimal(a.cents, 2)), Value.variant(a.currency)) },
 )
 
-/** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223]; the rule wgs84 has checked the point. */
+/** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223]; the rule of LatLng has checked the point. */
 private val geoJson = Codec.of(
     GeoCodecs.LATLNG_ID, LngLat::class.java,
     { v -> (v as Value.Variant).args().map { (it as Value.Number).toDouble() }.let { (lat, lng) -> LngLat(lng, lat) } },
@@ -102,8 +102,8 @@ public fun main() {
     // Encoding with the same codecs gives back the same haus text.
     print(orders.encode(typed, FormatOptions.COMPACT))
 
-    // The packages' rules are on by default: Eur is a valid tag, but not ISO-shaped, with codecs
-    // or without. Codecs add rules of their own.
+    // The packages' rules, in their schemas, are always checked: Eur is a valid tag, but not
+    // ISO-shaped, with codecs or without. Codecs add rules of their own.
     val eur = order.replaceFirst("EUR", "Eur")
     try {
         eur.decodeHaus(root)

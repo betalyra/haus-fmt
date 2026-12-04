@@ -10,16 +10,14 @@ import org.hausfmt.HausException;
 import org.hausfmt.Schema;
 import org.hausfmt.HausPackage;
 import org.hausfmt.Sources;
-import org.hausfmt.Value;
 import org.hausfmt.ext.money.MoneyCodecs;
 import org.junit.jupiter.api.Test;
 
 /**
- * The official packages' rules are on by default (spec/packages.md §6): on every value of their
- * types, through other types and other packages, with or without codecs, and off only for a
- * package taken shape-only.
+ * The official packages' rules, in their schemas, are always checked (spec/packages.md §6): on
+ * every value of their types, through other types and other packages, with or without codecs.
  */
-class RulesOnByDefaultTest {
+class RulesAlwaysCheckedTest {
   private static final String ORDERS = "import @haus-fmt/money@1 (Money)\ntype Order = { total: Money, lines: Array Line }\n"
       + "type Line = { price: Maybe Money }";
 
@@ -46,12 +44,5 @@ class RulesOnByDefaultTest {
     HausException e = rejected(s, "{ p: { amount: Money(1, Bitcoin) } }");
     assertEquals("$.p.amount[1]", e.path());
     assertEquals(List.of("@acme/shop", "@haus-fmt/money"), s.packages().stream().map(HausPackage::name).toList());
-  }
-
-  @Test
-  void offForAPackageTakenShapeOnly() {
-    Schema s = Schema.compile(Sources.of(ORDERS).withPackage(HausPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()));
-    Value v = Haus.parse("{ total: Money(1, Bitcoin), lines: [] }");
-    assertEquals(v, s.decode("Order", v));
   }
 }

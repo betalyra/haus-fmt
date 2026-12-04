@@ -15,11 +15,11 @@ import org.hausfmt.SchemaTypes.Instance;
 /**
  * A compiled schema (spec §14, spec/packages.md): its files' imports resolved, every rule of §14
  * and of the package layer checked, so that its types decode in time linear in the input, and the
- * packages' rules of the types it reaches wired. Immutable and safe for concurrent use.
+ * rules of its types (spec/rules.md), in every file it loads, compiled. Immutable and safe for
+ * concurrent use.
  *
  * <pre>{@code
- * Schema schema = Schema.compile(Sources.read(Path.of("order.schema.haus"))
- *         .withPackage(acme.shapeOnly()))
+ * Schema schema = Schema.compile(Sources.read(Path.of("order.schema.haus")).withPackage(acme))
  *     .withCodec(InstantAsJavaTime.CODEC);
  * Order order = schema.codec("Order", Order.class).decode(text);
  * }</pre>
@@ -67,14 +67,12 @@ public final class Schema {
 
   /**
    * Compiles the sources with the packages they were given and the official ones: imports
-   * resolved, every rule of the schema language checked, the {@code rules} fields of the packages
-   * it reaches checked ({@code package-manifest}), and {@code missing-rule} for a type it reaches
-   * whose package's rule the program has no implementation of, unless the package is taken
-   * shape-only. It reads no file.
+   * resolved, every rule of the schema language checked, and the rules of every file loaded, the
+   * packages' and the standard modules' included, checked and compiled (spec/rules.md §8). A
+   * package it reaches whose manifest has the field {@code rules} of packages.md 0.2 is {@code
+   * package-manifest}. It reads no file.
    *
    * @throws HausException for a mistake in the schema or its packages
-   * @throws IllegalArgumentException for a mistake of the program's configuration: a rule supplied
-   *     for a type whose package gives it none, or for an official package
    */
   public static Schema compile(Sources sources) {
     return SchemaLoader.compile(Objects.requireNonNull(sources, "sources"));
@@ -97,7 +95,7 @@ public final class Schema {
 
   /**
    * This schema with codecs (spec §13.4): each chooses the host type of the named type whose id it
-   * gives, runs after the type's schema and its package's rule, and may reject more values, never
+   * gives, runs after the type's schema, its rule included, and may reject more values, never
    * fewer. Every type, typed codec and decode of the new schema uses them.
    *
    * <p>A codec whose id no type has never runs: the new schema's {@link #warnings()} have an {@code
@@ -135,7 +133,7 @@ public final class Schema {
 
   /**
    * The {@code unused-codec} warnings (spec §13.4, "A codec that matches no type"): one for each
-   * codec whose id is no type of the prelude, of std/time, nor of the schema's files and the
+   * codec whose id is no type of the prelude, of a standard module, nor of the schema's files and the
    * packages they import, such as a typo or {@code @haus-fmt/money@2#Money} when the schema imports
    * major 1. Sorted by id, at no place.
    */
@@ -150,12 +148,17 @@ public final class Schema {
     return out;
   }
 
-  /** Whether {@code id} is the id of a type of the prelude or of std/time. */
+  /** Whether {@code id} is the id of a type of the prelude or of a standard module. */
   private static boolean standardId(String id) {
     if (id.startsWith("prelude#")) {
       return SchemaTypes.BUILTINS.containsKey(id.substring("prelude#".length()));
     }
-    return id.startsWith("std/time#") && StdTime.TYPES.contains(id.substring("std/time#".length()));
+    int hash = id.indexOf('#');
+    if (!id.startsWith("std/") || hash < 0) {
+      return false;
+    }
+    String module = id.substring("std/".length(), hash);
+    return StdModules.exists(module) && StdModules.types(module).contains(id.substring(hash + 1));
   }
 
   /**
@@ -200,7 +203,7 @@ public final class Schema {
     return definitions.subList(0, own);
   }
 
-  /** The types the file imports from packages and files (not std/time), by the name they have in it. */
+  /** The types the file imports from packages, files and std/uuid (not std/time, built in), by the name they have in it. */
   public List<SchemaDefinition> imported() {
     return definitions.subList(own, definitions.size());
   }

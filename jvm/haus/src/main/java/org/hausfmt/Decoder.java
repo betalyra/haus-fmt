@@ -136,16 +136,13 @@ final class Decoder {
       // it has nothing in it to nest.
       throw fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
     }
-    // The type's rule (spec/rules.md §9.1) and a package's rule (packages.md §6), on the value the
-    // schema decoded, after its parts and before any codec: the decoder's values are free of
-    // codecs, so an inner codec never changes what a rule sees.
+    // The type's rule (spec/rules.md §9.1), on the value the schema decoded, after its parts and
+    // before any codec: the decoder's values are free of codecs, so an inner codec never changes
+    // what a rule sees.
     if (rules) {
       for (Typ x = t; x.kind == Kind.REF; x = x.inst.body) {
         if (x.inst.typeRule != null) {
           applyTypeRule(x.inst, out);
-        }
-        if (x.inst.rule != null) {
-          applyRule(x.inst, out);
         }
       }
     }
@@ -177,24 +174,7 @@ final class Decoder {
     if (encoding) {
       throw fail(ErrorCode.CANNOT_ENCODE, inst.id + " can't encode the value: " + why);
     }
-    throw HausException.ruleRejected(inst.id, null, why).withPath(path.toString());
-  }
-
-  /**
-   * Checks the package's rule of the type {@code inst} on {@code v}: a rejection is {@code
-   * rule-rejected} at the place of the type, with its id and the rule's name, or {@code
-   * cannot-encode} when encoding (packages.md §6).
-   */
-  private void applyRule(SchemaTypes.Instance inst, Value v) {
-    java.util.Optional<String> why = inst.rule.check(v);
-    if (why == null || why.isEmpty()) {
-      return;
-    }
-    if (encoding) {
-      throw fail(ErrorCode.CANNOT_ENCODE, inst.id + " (rule " + inst.ruleName + ") can't encode the value: " + why.get());
-    }
-    throw HausException.ruleRejected(inst.id, inst.ruleName, inst.id + " (rule " + inst.ruleName + ") rejects the value: "
-        + why.get()).withPath(path.toString());
+    throw HausException.ruleRejected(inst.id, why).withPath(path.toString());
   }
 
   private void applyCodec(Codec<?> codec, Value v) {
@@ -523,7 +503,7 @@ final class Decoder {
     }
     String s = ((Value.Text) x.get(0)).value();
     text(s);
-    String why = StdTime.problem(name, s);
+    String why = StdTime.problem(x);
     if (why != null) {
       path.index(0);
       throw fail(ErrorCode.INVALID_TIME, why);
@@ -768,11 +748,12 @@ final class Decoder {
         if (!(j instanceof Value.Text)) {
           throw jsonMismatch(j, t, "a string");
         }
-        String why = StdTime.problem(rt.name, ((Value.Text) j).value());
+        Value.Variant v = new Value.Variant(rt.name, new Value[] {j});
+        String why = StdTime.problem(v);
         if (why != null) {
           throw fail(ErrorCode.INVALID_TIME, why);
         }
-        return new Value.Variant(rt.name, new Value[] {j});
+        return v;
       }
       case BYTES: {
         if (!(j instanceof Value.Text)) {
