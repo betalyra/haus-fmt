@@ -13,6 +13,11 @@
  (modules rules_test)
  (libraries haus))
 
+(executable
+ (name rules_bench)
+ (modules rules_bench)
+ (libraries haus unix))
+
 (rule
  (alias runtest)
  (action
