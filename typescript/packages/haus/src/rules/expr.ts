@@ -24,7 +24,11 @@ export interface Capture {
 /** Numbers that are compared only: with one of their own type, or with an integer literal. */
 export type CmpNum = "Int" | "UInt64" | "Decimal" | "Float32" | "Float64"
 export type ArgType = { readonly k: "text" } | { readonly k: "bytes" } | { readonly k: "int"; readonly iv: Interval } | { readonly k: "cmp"; readonly num: CmpNum }
-export type Var = { readonly k: "cap"; readonly c: Capture } | { readonly k: "arg"; readonly index: number; readonly t: ArgType }
+/** A name in scope: a capture, a clause's argument, or (in a function's body, at its kind step) a parameter. */
+export type Var =
+  | { readonly k: "cap"; readonly c: Capture }
+  | { readonly k: "arg"; readonly index: number; readonly t: ArgType }
+  | { readonly k: "param"; readonly kind: Kind }
 export type Scope = Map<string, Var>
 
 /** What a check reads: the clause's arguments, and for each `is` its text and capture offsets. */
@@ -261,10 +265,53 @@ const literalFor = (num: CmpNum, e: Expr): bigint => {
 
 /**
  * What the kinds of one expression in one scope found: the widest integer it reaches, the first interval that
- * leaves 64 bits (an error of the interval step, reported after kinds), and the kind of each node seen.
+ * leaves 64 bits (an error of the interval step, reported after kinds), and the kind of each node seen. `calls`:
+ * for an expression as written (not inlined), the functions it may call and their signatures.
  */
-export interface Widest { v: bigint; overflow?: string; readonly known: WeakMap<Expr, Kind> }
+export interface Widest { v: bigint; overflow?: string; readonly known: WeakMap<Expr, Kind>; readonly calls?: Calls }
 export const newWidest = (): Widest => ({ v: 0n, known: new WeakMap() })
+
+/** A function's parameters' kinds, fixed at its first call, and its body's kind (rules.md §6.4). */
+export interface Signature { readonly params: readonly Kind[]; readonly result: Kind }
+interface Calls {
+  readonly fns: ReadonlyMap<string, Fn>
+  /** The functions called so far in the file, in the order the kind step meets them. */
+  readonly sigs: Map<string, Signature>
+  readonly used: Set<string>
+}
+
+/** One kind (rules.md §6.1): every integer is one kind whatever its interval; each compared-only type its own. */
+const sameKind = (a: Kind, b: Kind): boolean => a.k === b.k && (a.k !== "cmp" || a.num === (b as { readonly num: CmpNum }).num)
+
+/**
+ * The kind step of an expression as written (rules.md §6.1, §6.4): its kind, each argument checked where it is
+ * written. A function's parameters take the kinds of its arguments at its first call, where its body is checked
+ * once; a later call with other kinds is `rule-invalid`. `sigs` goes from one definition to the next, so the kind
+ * step is linear in the rules. Intervals are not worked out here: they need the inlined expression (`kindOf`),
+ * which the size step bounds first.
+ */
+export const kindsOf = (e: Expr, scope: Scope, fns: ReadonlyMap<string, Fn>, sigs: Map<string, Signature>, used: Set<string>): Kind =>
+  run(kindT(e, scope, { ...newWidest(), calls: { fns, sigs, used } }))
+
+/** A call of a function of the file at the kind step: its arguments first, then its signature, or its body at its first call. */
+function* callT(e: Extract<Expr, { readonly k: "call" }>, fn: Fn, scope: Scope, widest: Widest, calls: Calls): Task<Kind> {
+  const ks: Kind[] = []
+  for (const a of e.args) {
+    const v = a.k === "var" ? scope.get(a.name) : undefined
+    if (v?.k === "cap" && v.c.absent) invalid(`${(a as { readonly name: string }).name} may be absent and is passed to ${e.name}`)
+    ks.push(yield* sub(kindT(a, scope, widest)))
+  }
+  calls.used.add(e.name)
+  const sig = calls.sigs.get(e.name)
+  if (sig !== undefined) {
+    if (!sig.params.every((k, i) => sameKind(k, ks[i]!))) invalid(`${e.name} was called before with arguments of other kinds`)
+    return sig.result
+  }
+  const body: Scope = new Map(fn.params.map((p, i): [string, Var] => [p, { k: "param", kind: ks[i]! }]))
+  const result = yield* sub(kindT(fn.body, body, widest))
+  calls.sigs.set(e.name, { params: ks, result })
+  return result
+}
 
 /**
  * The kind of an inlined expression, with the interval of an integer; checks it fits 64 bits. Each node once:
@@ -320,6 +367,7 @@ function* kindNodeT(e: Expr, scope: Scope, widest: Widest): Task<Kind> {
     case "str": return TEXT
     case "var": {
       const v = scope.get(e.name) ?? invalid(`${e.name} is not defined here`)
+      if (v.k === "param") return v.kind
       if (v.k === "arg") return v.t.k === "int" ? int(v.t.iv) : v.t.k === "text" ? TEXT : v.t.k === "bytes" ? BYTES : v.t
       if (v.c.absent) invalid(`${e.name} may be absent: write has(${e.name}) or ${e.name} ?? …`)
       return v.c.int ? int(v.c.iv) : TEXT
@@ -331,6 +379,9 @@ function* kindNodeT(e: Expr, scope: Scope, widest: Widest): Task<Kind> {
       return !c.int && e.v.k === "str" ? TEXT : invalid(`the default of ${e.name} is of another kind`)
     }
     case "call": {
+      // As written, a call of a function of the file (inlined, only `has` and `len` are left).
+      const fn = widest.calls?.fns.get(e.name)
+      if (fn !== undefined) return yield* callT(e, fn, scope, widest, widest.calls!)
       if (e.name === "has") return e.args[0]!.k === "var" && !e.args[0]!.paren && captureOf(scope, e.args[0]!.name) ? BOOL : invalid("has takes a capture: a name, not in parentheses")
       const k = (yield* sub(kindT(e.args[0]!, scope, widest))).k
       if (k !== "text" && k !== "bytes") invalid("len takes a text or bytes")
@@ -643,6 +694,8 @@ function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>)
         const i = v.index
         return v.t.k === "int" ? (env) => ops.lit(env.args[i] as number) : (env) => env.args[i]
       }
+      // A parameter stands only in a function's body, which the evaluator sees inlined.
+      if (v.k === "param") throw new Error(`the parameter ${e.name} outside its function`)
       return v.c.int ? ops.intOr(v.c, ops.lit(0)) : capText(v.c)
     }
     case "dflt": {

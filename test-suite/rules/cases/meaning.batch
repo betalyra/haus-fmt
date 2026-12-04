@@ -481,7 +481,7 @@ type T = closed < T String >
 === expected
 00043 load err rule-invalid
 
-=== rules a function used with two kinds: its parameters take the kinds of its first call (§6.4)
+=== rules a function used with two kinds: its first call fixes its parameters' kinds (§6.4)
 fn same(a, b) = a == b
 type T = closed < T String >
   by "test"

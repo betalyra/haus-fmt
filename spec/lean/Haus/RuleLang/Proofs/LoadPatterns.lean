@@ -20,8 +20,6 @@ keep these facts.
 namespace Haus.RuleLang
 open Haus
 
-abbrev KState := List ((String × List Kind) × Kind)
-
 theorem kbind_ok {α β : Type} {x : KindM α} {f : α → KindM β} {s : KState}
     {r : β} {s' : KState} (h : (x >>= f).run s = .ok (r, s')) :
     ∃ a t, x.run s = .ok (a, t) ∧ (f a).run t = .ok (r, s') := by
@@ -1134,12 +1132,12 @@ theorem compilePat_auto (env : Env) (fuel : Nat) (p : Pat) (k : Nat) :
     (compilePat env fuel p k).2 = (expand env fuel k p).core.auto := rfl
 
 /-- **A named pattern loads well-formed**: its core, its tags `0 … caps − 1` each once. -/
-theorem loadPat_ok {env : Env} {fuel : Nat} {body : Pat} {conds : List Cond} {P : PatEntry} (henv : EnvOk env)
-    (h : loadPat env fuel body conds = .ok P) : P.Ok := by
+theorem loadPat_ok {env : Env} {fuel : Nat} {tbl tbl' : KState} {body : Pat} {conds : List Cond} {P : PatEntry}
+    (henv : EnvOk env) (h : loadPat env fuel tbl body conds = .ok (P, tbl')) : P.Ok := by
   unfold loadPat at h
   obtain ⟨⟨ctx, s⟩, h1, h⟩ := bind_ok h
   obtain ⟨a, t, h1, -⟩ := kbind_ok h1
-  have hwf := scopePat_wf env fuel body false [] [] a t h1
+  have hwf := scopePat_wf env fuel body false [] tbl a t h1
   have hexp := (expand_ok env fuel henv hwf).2
   have hlong := expand_longest env fuel henv hwf
   dsimp only at h

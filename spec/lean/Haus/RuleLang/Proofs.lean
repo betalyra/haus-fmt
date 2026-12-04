@@ -24,6 +24,7 @@ import Haus.RuleLang.Proofs.Inlinable
 import Haus.RuleLang.Proofs.Inline
 import Haus.RuleLang.Proofs.EvalCost
 import Haus.RuleLang.Proofs.LoadSized
+import Haus.RuleLang.Proofs.KindsOnce
 
 /-!
 # The rule language: proofs about the model (phases 2 to 5)
@@ -59,4 +60,5 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | A call means its body with the arguments substituted ("as if inlined") | `Haus.RuleLang.Proofs.Inline` |
 | Evaluating and computing intervals cost at most `nodes · (2 · depth + 2)` (step 4's counts) | `Haus.RuleLang.Proofs.EvalCost` |
 | Nothing is evaluated before step 4 has checked its size; load-time evaluation is cheap | `Haus.RuleLang.Proofs.LoadSized` |
+| The kind step checks each function's body once: its table only grows, one entry per function | `Haus.RuleLang.Proofs.KindsOnce` |
 -/

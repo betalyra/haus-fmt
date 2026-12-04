@@ -126,7 +126,7 @@ fn above(a) = a > 0
 
 type G = closed < G Float64 Float64 >
   by "test"
-  where G(x, y): 1 > 0 or x == 0 otherwise "first", above(y) otherwise "second"
+  where G(x, y): above(x) or x == 0 otherwise "first", above(y) otherwise "second"
   ok  G(1, 1)
   bad G(1, 0)
 === cases

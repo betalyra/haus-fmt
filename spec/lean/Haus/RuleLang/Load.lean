@@ -14,9 +14,11 @@ draft's order, each over the whole definition:
    without parameters; each clause names a case of it, once; the binder
    fits the case; `by` has a clause; there is an `ok` and a `bad`.
 3. **Scope and kinds**: names defined before use; kinds (`Kind`) of every
-   expression, functions checked at each call with the kinds of the
-   arguments (once per combination: `KindM` keeps a table, so a chain of
-   functions that each call the previous one twice costs nothing);
+   expression. A function's parameters take the kinds of its arguments at
+   its first call, where its body is checked; every later call passes the
+   same kinds, or is `rule-invalid` (rules.md §6.4). `KindM` keeps the
+   table of the functions called so far, with their kinds, through all the
+   definitions in source order, so each body is checked once;
    captures neither in a repetition nor bound twice, and those that may be
    absent used only under `has` or `??`; ranges and counts the right way
    round; integer captures of digits only and never empty.
@@ -431,14 +433,23 @@ def patLimits (env : Env) (f : PatFacts) (p : Pat) : Load Unit := do
 
 /-! ## Scope and kinds (step 3) -/
 
-/-- Kinds of function bodies already checked, by the kinds of their arguments. -/
-abbrev KindM := StateT (List ((String × List Kind) × Kind)) Load
+/--
+The functions called so far: each with the kinds its first call fixed for its
+parameters, and its body's kind. One entry per function (rules.md §6.4).
+-/
+abbrev KState := List ((String × List Kind) × Kind)
+
+abbrev KindM := StateT KState Load
 
 def bad {α : Type} (reason : String) : KindM α := throw ⟨.invalid, reason⟩
 
 def need (b : Bool) (reason : String) : KindM Unit := if b then pure () else bad reason
 
-/-- The kind of `e` with the names `ctx`; functions are checked at each call. -/
+/--
+The kind of `e` with the names `ctx`. A call's arguments are kinded first;
+at a function's first call its body is checked with its arguments' kinds,
+and a later call must pass the same kinds.
+-/
 def kindOf (env : Env) : Nat → List (String × Var) → Expr → KindM Kind
   | 0, _, _ => bad "expressions nested too deep"
   | n + 1, ctx, e =>
@@ -518,6 +529,7 @@ def kindOf (env : Env) : Nat → List (String × Var) → Expr → KindM Kind
         match (← get).lookup (f, ks) with
         | some r => pure r
         | none =>
+          need ((← get).all (·.1.1 != f)) s!"{f} was called before with arguments of other kinds"
           let r ← kindOf env n (F.params.zip (ks.map fun kd => ({ kind := kd } : Var))) F.body
           modify ((((f, ks), r)) :: ·)
           pure r
@@ -832,22 +844,23 @@ def loadClass (env : Env) (items : List CItem) : Load CharSet :=
       | some s => .ok (acc ++ s)
       | none => invalid s!"{n} is not a character set defined before") []
 
-/-- A function definition (step 3: scope only; its kinds are checked at each call). -/
+/-- A function definition (step 3: scope only; its kinds are fixed at its first call, where its body is checked). -/
 def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do
   check (ps.eraseDups.length == ps.length) .invalid "a parameter named twice"
   scopeFn env ps body
   return ⟨ps, body, sizeForm env ps body, depthForm env ps body⟩
 
 /-- A named pattern (steps 3–6, as if used alone: `s is p`, its marker included, the reference level not). -/
-def loadPat [LoadEval] (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond) : Load PatEntry := do
+def loadPat [LoadEval] (env : Env) (fuel : Nat) (tbl : KState) (body : Pat) (conds : List Cond) :
+    Load (PatEntry × KState) := do
   -- Step 3
-  let (ctx, _) ← (do
+  let (ctx, tbl) ← (do
       let ctx := captureVars body (← scopePat env fuel false [] body)
       for c in conds do
         match c.body with
         | .is _ _ => bad "is stands only on a bound String argument, not in a named pattern's where"
         | .expr e => condKind env fuel ctx e
-      pure ctx : KindM _).run []
+      pure ctx : KindM _).run tbl
   -- Step 4
   let es := condExprs conds
   let own := es.foldl (fun n e => n + exprNodes env e) 0
@@ -878,8 +891,8 @@ def loadPat [LoadEval] (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond)
     let cs := conds.filterMap fun c => match c.body with
       | .expr e => some (e, c.msg)
       | .is _ _ => none
-    return ⟨facts, .tag 0 x.core, x.checks ++ [.conds 0 scope cs]⟩
-  return ⟨facts, x.core, x.checks⟩
+    return (⟨facts, .tag 0 x.core, x.checks ++ [.conds 0 scope cs]⟩, tbl)
+  return (⟨facts, x.core, x.checks⟩, tbl)
 
 /-! ## Types -/
 
@@ -1052,9 +1065,9 @@ def fits (types : Types) : Nat → Ty → Value → Bool
     | _, _ => false
 termination_by n => n
 
-/-- A type definition with a rule: steps 2–7. -/
-def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List String) (body : Ty)
-    (r : Rule) : Load CType := do
+/-- A type definition with a rule: steps 2–7. `tbl`: the functions called so far, with their kinds. -/
+def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) (name : String) (ps : List String)
+    (body : Ty) (r : Rule) : Load (CType × KState) := do
   -- Step 2: place
   -- A variant written directly, whose shape reaches only types the file defines (Appendix A: a runner).
   let cases ← match body, undefinedOf types body with
@@ -1081,7 +1094,7 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (name : String)
       seen := "" :: seen
       binds := binds ++ [[]]
   -- Step 3: scope and kinds
-  let ((), _) ← (do
+  let ((), tbl) ← (do
       for (c, bs) in r.clauses.zip binds do
         match c with
         | .tag p _ => let _ ← scopePat env fuel false [] p
@@ -1097,7 +1110,7 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (name : String)
               let caps ← scopePat env fuel false (ctx.map (·.1)) p
               ctx := ctx ++ captureVars p caps
             | .expr e => condKind env fuel ctx e
-      : KindM Unit).run []
+      : KindM Unit).run tbl
   -- Step 4: size
   for c in r.clauses do
     match c with
@@ -1157,7 +1170,7 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (name : String)
   -- Step 7: examples
   for e in r.examples do
     check (fits types (fuel + 1) body e.value) .invalid "an example that doesn't fit the type"
-  return ⟨name, tagRule, compiled⟩
+  return (⟨name, tagRule, compiled⟩, tbl)
 
 /-! ## Files -/
 
@@ -1196,31 +1209,36 @@ def defCalls : Def → List String
 def fresh (env : Env) (n : String) : Load Unit :=
   check (env.lookup n).isNone .invalid s!"{n} is defined twice"
 
-/-- Loads the definitions in order. -/
-def loadDefs [LoadEval] (types : Types) (fuel : Nat) : Env → List CType → List String → List Def → Load (Env × List CType)
-  | env, acc, _, [] => .ok (env, acc)
-  | env, acc, seenTypes, d :: ds => do
+/--
+Loads the definitions in order. The table of the functions called so far
+(`KState`) goes from one definition to the next: a function's first call
+fixes its parameters' kinds for the whole file (rules.md §6.4).
+-/
+def loadDefs [LoadEval] (types : Types) (fuel : Nat) :
+    Env → List CType → List String → KState → List Def → Load (Env × List CType)
+  | env, acc, _, _, [] => .ok (env, acc)
+  | env, acc, seenTypes, tbl, d :: ds => do
     match d with
     | .cls n items =>
       fresh env n
       let s ← loadClass env items
-      loadDefs types fuel ((n, .cls s) :: env) acc seenTypes ds
+      loadDefs types fuel ((n, .cls s) :: env) acc seenTypes tbl ds
     | .fn n ps body =>
       fresh env n
       let F ← loadFn env ps body
-      loadDefs types fuel ((n, .fn F) :: env) acc seenTypes ds
+      loadDefs types fuel ((n, .fn F) :: env) acc seenTypes tbl ds
     | .pat n body conds =>
       fresh env n
-      let P ← loadPat env fuel body conds
-      loadDefs types fuel ((n, .pat P) :: env) acc seenTypes ds
+      let P ← loadPat env fuel tbl body conds
+      loadDefs types fuel ((n, .pat P.1) :: env) acc seenTypes P.2 ds
     | .type n ps body r =>
       check (!seenTypes.contains n) .invalid s!"the type {n} is defined twice"
       match r with
       | some r =>
-        let t ← loadType env types fuel n ps body r
-        loadDefs types fuel env (acc ++ [t]) (n :: seenTypes) ds
-      | none => loadDefs types fuel env (acc ++ [⟨n, none, []⟩]) (n :: seenTypes) ds
-    | .imp => loadDefs types fuel env acc seenTypes ds
+        let t ← loadType env types fuel tbl n ps body r
+        loadDefs types fuel env (acc ++ [t.1]) (n :: seenTypes) t.2 ds
+      | none => loadDefs types fuel env (acc ++ [⟨n, none, []⟩]) (n :: seenTypes) tbl ds
+    | .imp => loadDefs types fuel env acc seenTypes tbl ds
 
 /-! ## Text literals -/
 
@@ -1278,7 +1296,7 @@ def load [LoadEval] (input : Text) : Load Rules := do
     | .type n ps body _ => some (n, ps, body)
     | _ => none
   let fuel := 4 * input.length + 64
-  let (env, ts) ← loadDefs types fuel [] [] [] ds
+  let (env, ts) ← loadDefs types fuel [] [] [] [] ds
   let called := ds.flatMap defCalls
   for d in ds do
     if let .fn n _ _ := d then
