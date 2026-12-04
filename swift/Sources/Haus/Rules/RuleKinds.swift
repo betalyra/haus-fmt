@@ -157,7 +157,8 @@ extension RuleCompiler {
                         throw bad("\(name) takes \(r.fns[f].params.count) argument(s), found \(args.count)")
                     }
                     switch call(f, args.map(k), n.pos) {
-                    case .known(.success(let kind)): out = kind
+                    // A call is never a literal, whatever its body (§6.2).
+                    case .known(.success(let kind)): out = AKind(kind: kind.kind)
                     case .known(.failure(let failure)): throw failure
                     case .needs(let need): return .needs(need)
                     }
