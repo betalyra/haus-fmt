@@ -187,6 +187,13 @@ pub const does_not_match = "does not match";
 pub const out_of_range = "a capture is out of its range";
 pub const does_not_hold = "a condition does not hold";
 
+/// What a check needs while it runs (the automaton's states, a condition's
+/// values, all freed when it ends) comes from this many bytes on the stack
+/// first, and only past them from the allocator it is given. `checkTag`
+/// and `checkCase` are never inlined, so the buffer stays out of the frames
+/// of the recursive decoder that calls them (spec §7).
+const scratch_bytes = 4096;
+
 fn orElse(a: ?[]const u8, b: []const u8) []const u8 {
     return a orelse b;
 }
@@ -195,17 +202,29 @@ fn orElse(a: ?[]const u8, b: []const u8) []const u8 {
 
 /// Step 1 of §9.1: a tag clause accepts a value without payload whose tag
 /// its pattern accepts, checked as `s is p` without length first.
-pub fn checkTag(rule: *const TypeRule, gpa: Allocator, tag: []const u8, has_payload: bool) Allocator.Error!Verdict {
-    const tc = rule.tag orelse return .ok;
+pub noinline fn checkTag(rule: *const TypeRule, gpa: Allocator, tag: []const u8, has_payload: bool) Allocator.Error!Verdict {
+    const tc = &(rule.tag orelse return .ok);
     if (has_payload) return .{ .rejected = .{ .text = orElse(tc.otherwise, does_not_match) } };
-    var result = try matchPattern(&tc.automaton, rule.file, gpa, tag, tc.otherwise);
+    var buf: [scratch_bytes]u8 align(16) = undefined;
+    var scratch: std.heap.BufferFirstAllocator = .init(&buf, gpa);
+    return tagVerdict(tc, rule.file, scratch.allocator(), tag);
+}
+
+fn tagVerdict(tc: *const TagRule, file: *const FileRules, gpa: Allocator, tag: []const u8) Allocator.Error!Verdict {
+    var result = try matchPattern(&tc.automaton, file, gpa, tag, tc.otherwise);
     defer result.deinit(gpa);
     return result.verdict;
 }
 
 /// Step 2 of §9.1: the conditions of a case clause, in source order, with
 /// the binder's names bound to `binders` (by slot).
-pub fn checkCase(case: *const CaseRule, file: *const FileRules, gpa: Allocator, binders: []const RVal) Allocator.Error!Verdict {
+pub noinline fn checkCase(case: *const CaseRule, file: *const FileRules, gpa: Allocator, binders: []const RVal) Allocator.Error!Verdict {
+    var buf: [scratch_bytes]u8 align(16) = undefined;
+    var scratch: std.heap.BufferFirstAllocator = .init(&buf, gpa);
+    return caseVerdict(case, file, scratch.allocator(), binders);
+}
+
+fn caseVerdict(case: *const CaseRule, file: *const FileRules, gpa: Allocator, binders: []const RVal) Allocator.Error!Verdict {
     const captures = try gpa.alloc(?RVal, case.captures.len);
     defer gpa.free(captures);
     @memset(captures, null);
@@ -316,12 +335,12 @@ pub fn holds(prog: *const Program, gpa: Allocator, binders: []const RVal, captur
     };
     const vals = try gpa.alloc(RVal, prog.insts.len);
     defer gpa.free(vals);
-    for (prog.insts, 0..) |inst, i| vals[i] = evalInst(inst, vals, binders, captures);
+    for (prog.insts, 0..) |*inst, i| vals[i] = evalInst(inst, vals, binders, captures);
     return vals[prog.root].bool;
 }
 
-fn evalInst(inst: Inst, vals: []const RVal, binders: []const RVal, captures: []const ?RVal) RVal {
-    return switch (inst) {
+fn evalInst(inst: *const Inst, vals: []const RVal, binders: []const RVal, captures: []const ?RVal) RVal {
+    return switch (inst.*) {
         .int => |x| .{ .int = x },
         .text => |t| .{ .text = t },
         .binder => |b| binders[b],
@@ -344,12 +363,22 @@ fn evalInst(inst: Inst, vals: []const RVal, binders: []const RVal, captures: []c
         .mod => |m| .{ .int = @mod(vals[m.x].int, m.k) },
         .@"and" => |o| .{ .bool = vals[o[0]].bool and vals[o[1]].bool },
         .@"or" => |o| .{ .bool = vals[o[0]].bool or vals[o[1]].bool },
-        .cmp => |c| .{ .bool = compare(c.op, order(c.kind, operand(c.l, vals), operand(c.r, vals))) },
-        .in_range => |r| blk: {
-            const x: Side = .{ .val = vals[r.x] };
-            break :blk .{ .bool = order(r.kind, operand(r.lo, vals), x) != .gt and order(r.kind, x, operand(r.hi, vals)) != .gt };
+        .cmp => |*c| .{
+            .bool = switch (c.kind) {
+                // Integers are compared without the operands' general form:
+                // their operands are values of the program (sideFor).
+                .int => compare(c.op, std.math.order(vals[c.l.inst].int, vals[c.r.inst].int)),
+                else => compare(c.op, order(c.kind, operand(c.l, vals), operand(c.r, vals))),
+            },
         },
-        .in_set => |s| .{ .bool = inSet(s.kind, vals[s.x], s.ints, s.texts, s.nums) },
+        .in_range => |*r| .{ .bool = switch (r.kind) {
+            .int => vals[r.lo.inst].int <= vals[r.x].int and vals[r.x].int <= vals[r.hi.inst].int,
+            else => blk: {
+                const x: Side = .{ .val = vals[r.x] };
+                break :blk order(r.kind, operand(r.lo, vals), x) != .gt and order(r.kind, x, operand(r.hi, vals)) != .gt;
+            },
+        } },
+        .in_set => |*s| .{ .bool = inSet(s.kind, vals[s.x], s.ints, s.texts, s.nums) },
         .@"if" => |f| if (vals[f.c].bool) vals[f.a] else vals[f.b],
     };
 }

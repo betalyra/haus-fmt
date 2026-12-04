@@ -5,7 +5,7 @@ description: Parse, check and decode haus in Zig 0.17, and from C or any languag
 
 Parse haus into a `Value`, decode it with a schema into a `Decoded` tree that keeps every value exactly, and pick Zig types for haus types with codecs. The same library builds `libhaus` with a C header, `haus.h`, for C and every language that can call C. It needs no libc.
 
-The Zig binding is the newest. It was written from the specification and the conformance suite alone, without reading another binding's code, to check that the specification says enough. It implements haus 1.0 and packages 0.2, passes the conformance suite, and its built-in rules pass their test vectors and are fuzzed against the Lean reference.
+The Zig binding is the newest. It was written from the specification and the conformance suite alone, without reading another binding's code, to check that the specification says enough. It implements haus 1.0 and packages 0.3, and passes the conformance suite and the rules suite. Rules, std/time's included, are checked by its rule engine, which is fuzzed against the Lean reference.
 
 ## Install
 
@@ -52,7 +52,7 @@ Every function that allocates takes an allocator. Errors are `error.Haus`, descr
 ## With a schema
 
 ```zig
-// @haus-fmt/money, @haus-fmt/geo and @haus-fmt/uuid are built in, with their rules.
+// @haus-fmt/money and @haus-fmt/geo are built in, std/time and std/uuid too.
 const build = try haus.packages.build(gpa, io, "order.schema.haus", .{});
 defer build.deinit();
 const root = build.root.get("Root").?;
@@ -65,15 +65,15 @@ A `Decoded` is a tagged union that keeps every value: an integer as its decimal 
 
 ## What else you need to know
 
-**Packages' rules are on by default.** The official packages' rules are built in, and checked on every value decoded, encoded or checked, before any codec:
+**Rules are always checked.** A type's rule is written in its schema file, in the [rule language](https://github.com/betalyra/haus-fmt/blob/main/spec/rules.md): in your own schemas, in a package's `schema.haus`, in std/time and std/uuid. It is checked on every value decoded, encoded or checked, and in schema-based JSON, before any codec:
 
 ```zig
 _ = try haus.decoding.decodeText(gpa, arena, root, text, .{ .diagnostic = &d });
-// Money(44.40, Eur): $.total[1]: @haus-fmt/money@1#Currency (rule iso) rejects the value: … [rule-rejected]
-// d.typeId() is "@haus-fmt/money@1#Currency", d.ruleName() "iso"
+// Money(44.40, Eur): $.total[1]: a currency is three capital letters A-Z, without payload [rule-rejected]
+// d.typeId() is "@haus-fmt/money@1#Currency"
 ```
 
-Other packages come as values (`.values`: `haus.Package.make(manifest, schema)`, or a library's bundle, which carries its rules), directories or folders. A reached type whose package gives it a rule you have no implementation of fails the build with [`missing-rule`](/docs/errors#missing-rule) (`d.missing()` lists them): supply it (`.rules = &.{&my_rule}`, a `haus.Rule`) or take the package shape-only (`.shape_only = &.{"@acme/ids"}`).
+std/time's types are built in: `Date("2026-02-30")` is [`invalid-time`](/docs/errors#invalid-time) at the string (`$[0]`), not `rule-rejected`. Other packages come as values (`.values`: `haus.Package.make(manifest, schema)`, or a library's bundle), directories or folders; their rules come with their schemas.
 
 **Codecs** pick Zig types for haus types by their id. None is on unless you list it. `haus.codecs.time` turns std/time values into Zig values (`time.date`, `time.instant`; `time.instant_timestamp` gives a `std.Io.Timestamp`, dropping the offset). `haus.Codec(T).init(id, decode, encode)` writes your own, for any named type, `prelude#Decimal` included; `build.makeCodecs` makes a set and checks it. A codec runs after the rule, so a looser codec of your own for `Currency` doesn't let `Money(19.90, Bitcoin)` through. `decoding.unusedCodecs` (or `build.unusedCodecs`) gives the [`unused-codec`](/docs/errors#unused-codec) warning for a codec whose id no type has. A rejection of a codec of your own is `codec-rejected`, with its type id in `d.typeId()` and your error in `d.cause`. `d.writeJson(w)` writes an error's JSON form. [What haus checks](/docs/checks)
 
@@ -104,7 +104,7 @@ haus_doc_free(doc);
 haus_schema_free(schema);
 ```
 
-A `haus_value` is borrowed from its `haus_doc` and freed with it; text the library returns is freed with `haus_free`. The library has no global state, and a schema can be read from several threads. In the C ABI, a decoded `Secret` is a value of its own kind that every writer, equality and order reject (`cannot-encode`, at the secret's place); `haus_secret_reveal` is the one call that gives it out. `haus_schema_build` has the official packages and their rules built in; its options take packages as values, packages taken shape-only and rules you supply as callbacks (`haus_rule`). An error carries `type_id`, `rule` and `missing` where they apply, and `haus_error_json` gives its JSON form. Codecs are in the Zig API only. The builders (`haus_new_array`, …) check the default limits when a value is built.
+A `haus_value` is borrowed from its `haus_doc` and freed with it; text the library returns is freed with `haus_free`. The library has no global state, and a schema can be read from several threads. In the C ABI, a decoded `Secret` is a value of its own kind that every writer, equality and order reject (`cannot-encode`, at the secret's place); `haus_secret_reveal` is the one call that gives it out. `haus_schema_build` has the official packages built in, and its options take packages as values; `haus_schema_load` imports std/time and std/uuid. Rules are checked as in Zig: a `rule-rejected` error carries the rule's message, its `path` and the type's `type_id`, and `haus_error_json` gives its JSON form. Codecs are in the Zig API only. The builders (`haus_new_array`, …) check the default limits when a value is built.
 
 ## More
 

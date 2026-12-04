@@ -13,20 +13,20 @@ const Date = haus.codecs.time.Date;
 
 // ── codecs: the application chooses Zig types for named haus types ──
 //
-// Each one takes the value the schema decoded, after the packages' rules
-// (on by default: the currency is ISO-shaped, the point on the earth), and
-// encodes back to it, so the haus text never changes.
+// Each one takes the value the schema decoded, after the types' rules
+// (in the packages' schemas: the currency is ISO-shaped, the point on the
+// earth), and encodes back to it, so the haus text never changes.
 
 /// Integer cents, as payment APIs want them.
 const Amount = struct {
     cents: i128,
-    /// An ISO 4217 code: three letters A–Z (the rule iso has checked it).
+    /// An ISO 4217 code: three letters A–Z (Currency's rule has checked it).
     currency: [3]u8,
 };
 
 /// `Money(44.40, EUR)` ↔ `.{ .cents = 4440, .currency = "EUR" }`. More than
 /// 2 decimal places is an error of this codec's (`codec-rejected`).
-const cents = haus.Codec(Amount).init(haus.rules.money.money_id, struct {
+const cents = haus.Codec(Amount).init("@haus-fmt/money@1#Money", struct {
     fn dec(_: Allocator, d: Decoded, reason: *Reason) !Amount {
         const amount = d.variant.args[0].decimal;
         return .{
@@ -75,11 +75,11 @@ fn centsOf(literal: []const u8) ?i128 {
 }
 
 /// GeoJSON order: `LatLng(38.7223, -9.1393)` ↔ `.{ -9.1393, 38.7223 }`.
-/// The swap happens here, once, after the rule wgs84.
-const geo_json = haus.Codec([2]f64).init(haus.rules.geo.lat_lng_id, struct {
+/// The swap happens here, once, after LatLng's rule.
+const geo_json = haus.Codec([2]f64).init("@haus-fmt/geo@1#LatLng", struct {
     fn dec(_: Allocator, d: Decoded, _: *Reason) ![2]f64 {
-        const p = haus.rules.geo.point(d).?;
-        return .{ p.lng, p.lat };
+        const args = d.variant.args;
+        return .{ args[1].float64, args[0].float64 };
     }
 }.dec, struct {
     fn enc(arena: Allocator, lng_lat: [2]f64, _: *Reason) !Decoded {
@@ -162,8 +162,8 @@ pub fn main(init: std.process.Init) !void {
     const out = &stdout.interface;
 
     // The packages the schema imports, @haus-fmt/money and @haus-fmt/geo,
-    // are official: built in, with their rules (a library's package is
-    // given as its bundle, a `haus.Package`, or as files).
+    // are official: built in, their rules in their schemas (a library's
+    // package is given as its bundle, a `haus.Package`, or as files).
     const build = try haus.packages.build(gpa, io, try std.fs.path.join(arena, &.{ paths.examples_dir, "order.schema.haus" }), .{});
     defer build.deinit();
     const root = build.root.get("Root").?;
@@ -195,8 +195,8 @@ pub fn main(init: std.process.Init) !void {
     const encoded = try encodeOrder(arena, root, typed, &codecs);
     try out.print("{s}\n", .{try haus.stringify(arena, encoded, .{ .layout = .compact })});
 
-    // The packages' rules are on by default, with codecs or without: Eur
-    // is a tag, but not ISO-shaped (the rule iso of Currency).
+    // The types' rules are always checked, with codecs or without: Eur is
+    // a tag, but not ISO-shaped (the rule of Currency).
     const eur = try std.mem.replaceOwned(u8, arena, order, "EUR", "Eur");
     if (haus.decoding.decodeText(gpa, arena, root, eur, .{ .diagnostic = &d })) |_| {} else |_| {
         try out.print("Eur: {s}: {s} [{s}]\n", .{ d.path(), d.message(), d.code.name() });

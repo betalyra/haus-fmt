@@ -29,9 +29,8 @@
  * Statuses
  *   Every function that can fail returns a status. On HAUS_ERROR and
  *   HAUS_SCHEMA_ERROR the haus_error (which may be NULL) has the code of
- *   spec §17, the position and a message (and type_id, rule and missing
- *   where they apply); on HAUS_CONFIGURATION_ERROR a message only; out
- *   parameters are left as they were.
+ *   spec §17, the position and a message (and type_id where it applies);
+ *   out parameters are left as they were.
  */
 #ifndef HAUS_H
 #define HAUS_H
@@ -50,8 +49,6 @@ extern "C" {
 #define HAUS_INVALID_ARGUMENT 3 /* a NULL pointer, a negative indent or width, an unknown layout,
                                    a type that doesn't fit the call, an index past the end */
 #define HAUS_SCHEMA_ERROR 4     /* a mistake in a schema file or a build (spec §13.3, §14): see haus_error */
-#define HAUS_CONFIGURATION_ERROR 5 /* a mistake of the program's configuration (packages.md §7):
-                                      no code; a message in haus_error */
 
 /* Layouts (spec §11). */
 #define HAUS_PRETTY 0
@@ -78,16 +75,13 @@ typedef struct haus_error {
     char message[192];  /* for people, NUL-terminated */
     char path[256];     /* the place in a value (spec §15: "$.items[2].price"),
                            for an error of a decoder, encoder or JSON reader; else empty */
-    char type_id[256];  /* "codec-rejected", "rule-rejected": the type's id; else empty */
-    char rule[64];      /* "rule-rejected": the package rule's name ("iso"); else empty */
-    char missing[1024]; /* "missing-rule": "TYPE RULE\n" for each type id whose package
-                           rule the program lacks, sorted by type id (whole lines that
-                           fit); else empty */
+    char type_id[256];  /* "rule-rejected": the id of the type whose rule rejected the
+                           value (the message is the rule's); else empty */
 } haus_error;
 
 /* The JSON form of an error (spec §17): code, message, line and column, path,
- * type, rule, missing where they apply, and docs. HAUS_INVALID_ARGUMENT for
- * an error without a code. Free *out with haus_free. */
+ * type where they apply, and docs. HAUS_INVALID_ARGUMENT for an error
+ * without a code. Free *out with haus_free. */
 int haus_error_json(const haus_error *err, char **out, size_t *out_len);
 
 typedef struct haus_doc haus_doc;         /* values and their memory */
@@ -234,13 +228,13 @@ int haus_to_haus_json(const haus_value *v, char **out, size_t *out_len, haus_err
 
 /* ── schemas (spec §13–§16) ──────────────────────────────── */
 
-/* Loads a schema file from text. It imports std/time only ("import-unavailable"
- * otherwise: use haus_schema_build). Its types' ids are "local#Name". */
+/* Loads a schema file from text. It imports the standard modules only,
+ * std/time and std/uuid ("import-unavailable" otherwise: use
+ * haus_schema_build). Its types' ids are "local#Name". */
 int haus_schema_load(const char *text, size_t len, haus_schema **out, haus_error *err);
 
 /* A package given as files in memory (spec §13.3, a file tree): its
- * package.haus and schema.haus, maybe a package.json, and its rules'
- * documents as "rules/NAME.md". Copied by the build. */
+ * package.haus and schema.haus, maybe a package.json. Copied by the build. */
 typedef struct haus_package_file {
     const char *name;       /* "package.haus", NUL-terminated */
     const uint8_t *bytes;
@@ -254,25 +248,12 @@ typedef struct haus_package_tree {
 } haus_package_tree;
 
 /* A package given as a value (packages.md §3): a manifest's text and a
- * schema's text, from anywhere. No files: no rules documents, no
- * package.json. Copied by the build. */
+ * schema's text, from anywhere. No files: no package.json. Copied by the
+ * build. */
 typedef struct haus_package_value {
     const char *manifest; size_t manifest_len;
     const char *schema; size_t schema_len;
 } haus_package_value;
-
-/* A package's rule the program supplies (packages.md §7, "withRule"), for a
- * type whose package's rules field gives it a rule. check is called with ctx
- * and the value the type's schema decoded, as haus_decode gives it (borrowed
- * for the call); it returns 0 to accept the value, anything else to reject
- * it ("rule-rejected"), with a reason for people written into reason (UTF-8,
- * NUL-terminated, at most reason_cap bytes). */
-typedef struct haus_rule {
-    const char *type_id;    /* "@acme/ids@1#Id" */
-    const char *name;       /* the rule's name, or NULL: the one the rules field gives */
-    int (*check)(void *ctx, const haus_value *value, char *reason, size_t reason_cap);
-    void *ctx;              /* must outlive the schema */
-} haus_rule;
 
 typedef struct haus_build_options {
     const char *const *packages; size_t packages_len; /* package directories */
@@ -281,20 +262,17 @@ typedef struct haus_build_options {
     const char *root;           /* the build's root; NULL: the entry file's directory */
     int skip_version_check;     /* 0: check a manifest's version against its package.json */
     const haus_package_value *values; size_t values_len;  /* packages given as values */
-    const char *const *shape_only; size_t shape_only_len; /* package names taken shape-only */
-    const haus_rule *rules; size_t rules_len;              /* rules the program supplies */
 } haus_build_options;
 
 /* Builds the schema of the schema file at the path entry, with what it
  * imports (spec §13.3, packages.md). options may be NULL. This binding
  * never looks in node_modules: packages are the ones given, and the
- * official packages (@haus-fmt/money, @haus-fmt/geo, @haus-fmt/uuid) are
- * built in, with their rules. Every package's rules are checked when
- * decoding, encoding and checking with the schema's types ("rule-rejected");
- * a reached type with a rule the program has no implementation of fails the
- * build ("missing-rule", see haus_error.missing), unless its package is
- * taken shape-only. Types of a package have the ids "@org/name@N#Name";
- * those of other files "./path/from/root.schema.haus#Name". */
+ * official packages (@haus-fmt/money, @haus-fmt/geo) are built in. Every
+ * schema's rules, a package's too (in its schema.haus), are checked when
+ * decoding, encoding and checking with the schema's types ("rule-rejected").
+ * A manifest with the rules field of packages 0.2 is "package-manifest".
+ * Types of a package have the ids "@org/name@N#Name"; those of other files
+ * "./path/from/root.schema.haus#Name". */
 int haus_schema_build(const char *entry, const haus_build_options *options, haus_schema **out, haus_error *err);
 void haus_schema_free(haus_schema *schema);
 
@@ -347,8 +325,7 @@ typedef struct haus_issue {
     const char *path; size_t path_len;
     const char *message; size_t message_len;  /* empty for a hint */
     uint32_t line, column;  /* for an error in the text; else 0 */
-    const char *type_id; size_t type_len; /* "codec-rejected", "rule-rejected": the type's id */
-    const char *rule; size_t rule_len;    /* "rule-rejected": the rule's name */
+    const char *type_id; size_t type_len; /* "rule-rejected": the type's id */
 } haus_issue;
 
 size_t haus_issues_count(const haus_issues *issues);

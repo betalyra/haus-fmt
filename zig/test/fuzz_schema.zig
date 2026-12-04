@@ -3,7 +3,7 @@
 //!   zig-runner --schema FILE         lines `SUITE TYPE HEX`: decode the value with the type, encode,
 //!                                    `ok <canonical form>` or `err PLACE CODE REASON`
 //!   zig-runner --schema-check FILE   lines `HEX` (a schema file): `ok` or `err LINE COLUMN CODE REASON`
-//!   zig-runner --time FILE           lines `TYPE HEX`: `ok` or `no` (the std/time profile)
+//!   zig-runner --time FILE           lines `TYPE HEX`: `ok` or `no` (the type's rule in std/time)
 //!   zig-runner --json MODE FILE      the JSON modes (json.zig in the runner)
 //!
 //! The schema files are found by suite name in test-suite/schema,
@@ -105,11 +105,19 @@ fn schemaCheckCase(arena: Allocator, gpa: Allocator, out: *std.Io.Writer, line: 
     try out.writeAll("ok\n");
 }
 
-fn timeCase(arena: Allocator, out: *std.Io.Writer, line: []const u8) !void {
+/// A schema that imports every type of std/time: its scope has them.
+const std_time_import = "import std/time (Date, Time, DateTime, Instant, ZonedDateTime, Duration, YearMonth, TimeZone)";
+
+/// Whether std/time's rule for the type named on the line accepts the
+/// string, checked as decoding checks it (the rule language's engine).
+fn timeCase(arena: Allocator, times: *const haus.schema.Schema, out: *std.Io.Writer, line: []const u8) !void {
     var parts = std.mem.splitScalar(u8, line, ' ');
-    const kind = haus.time.Kind.fromName(parts.next().?);
+    const ref = times.scope.get(parts.next().?);
     const text = try hexDecode(arena, parts.next() orelse "");
-    const ok = if (kind) |k| std.unicode.utf8ValidateSlice(text) and haus.time.check(k, text) else false;
+    const ok = if (ref) |r| switch (r) {
+        .time => |t| std.unicode.utf8ValidateSlice(text) and try haus.decoding.timeRule(arena, t, text) == .ok,
+        else => false,
+    } else false;
     try out.writeAll(if (ok) "ok\n" else "no\n");
 }
 
@@ -124,6 +132,8 @@ pub fn run(io: std.Io, gpa: Allocator, mode: FileMode, path: []const u8) !void {
     const out = &stdout.interface;
     var schemas: Schemas = .{ .gpa = gpa, .io = io };
     defer schemas.deinit();
+    const times = try haus.schema.load(gpa, std_time_import, .{});
+    defer times.deinit();
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         if (line.len == 0) continue;
@@ -133,7 +143,7 @@ pub fn run(io: std.Io, gpa: Allocator, mode: FileMode, path: []const u8) !void {
         switch (mode) {
             .schema => try schemaCase(arena, &schemas, out, line),
             .@"schema-check" => try schemaCheckCase(arena, gpa, out, line),
-            .time => try timeCase(arena, out, line),
+            .time => try timeCase(arena, times, out, line),
         }
     }
     try out.flush();

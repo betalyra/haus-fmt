@@ -17,7 +17,6 @@ pub const canonical_form = @import("canonical.zig");
 pub const stream = @import("stream.zig");
 pub const write = @import("write.zig");
 pub const format_source = @import("format.zig");
-pub const time = @import("time.zig");
 pub const schema = @import("schema.zig");
 pub const decoding = @import("decode.zig");
 pub const json = @import("json.zig");
@@ -27,9 +26,8 @@ pub const files = @import("files.zig");
 pub const values = @import("values.zig");
 /// Codecs this binding ships: std/time as Zig values (spec §13.4).
 pub const codecs = @import("codecs.zig");
-/// Packages' rules (packages.md §6): the official packages' rules, built in.
-pub const rules = @import("rules.zig");
-/// The official packages' files, built in (packages.md §3).
+/// The official packages' files and the standard modules' schemas, built
+/// in (packages.md §3, spec §13.2).
 pub const official = @import("official.zig");
 /// The rule language (spec/rules.md): rules on types in schema files.
 pub const rulelang = @import("rulelang.zig");
@@ -49,7 +47,6 @@ pub const Decoded = decoding.Decoded;
 pub const Codec = decoding.Codec;
 pub const AnyCodec = decoding.AnyCodec;
 pub const Codecs = decoding.Codecs;
-pub const Rule = rules.Rule;
 pub const Package = packages.Package;
 pub const Configuration = errors.Configuration;
 
@@ -173,14 +170,12 @@ test {
     _ = stream;
     _ = write;
     _ = format_source;
-    _ = time;
     _ = schema;
     _ = decoding;
     _ = json;
     _ = packages;
     _ = files;
     _ = codecs;
-    _ = rules;
     _ = official;
     _ = values;
     _ = rulelang;
@@ -253,13 +248,16 @@ fn withCodecsAtSupportedDepth() !void {
     for (0..depth / 2 - 1) |_| try text.appendSlice(arena, "A([");
     try text.appendSlice(arena, "A([])");
     for (0..depth / 2 - 1) |_| try text.appendSlice(arena, "])");
-    const s = try schema.load(arena, "type T = < A (Array T) | B Int >", .{});
-    const def = s.get("T").?;
     // A rule and a codec on every level.
-    const rule: Rule = .{ .type_id = "local#T", .name = "any", .check = struct {
-        fn ok(_: Decoded, _: *decoding.Reason) error{Rejected}!void {}
-    }.ok };
-    def.rule = &rule;
+    const s = try schema.load(arena,
+        \\type T = < A (Array T) | B Int >
+        \\  by "every level"
+        \\  where A(_): len("a") == 1 otherwise "never"
+        \\  where B(n): n >= 0 otherwise "a B is not negative"
+        \\  ok  A([])
+        \\  bad B(-1)
+    , .{});
+    const def = s.get("T").?;
     const codec = Codec(Decoded).init("local#T", struct {
         fn dec(_: Allocator, d: Decoded, _: *decoding.Reason) !Decoded {
             return d;

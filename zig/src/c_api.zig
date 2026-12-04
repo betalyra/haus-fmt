@@ -29,10 +29,6 @@ pub const HAUS_OUT_OF_MEMORY: c_int = 2;
 pub const HAUS_INVALID_ARGUMENT: c_int = 3;
 /// A mistake in a schema file (spec §13.3, §14), with its code and position.
 pub const HAUS_SCHEMA_ERROR: c_int = 4;
-/// A mistake of the program's configuration (packages.md §7: a rule
-/// supplied for a type its package gives no rule, or for an official
-/// package's type): no code of §17, a message in the `haus_error`.
-pub const HAUS_CONFIGURATION_ERROR: c_int = 5;
 
 pub const HAUS_NUMBER: c_int = 1;
 pub const HAUS_STRING: c_int = 2;
@@ -64,16 +60,9 @@ pub const haus_error = extern struct {
     /// error of a decoder, an encoder or a JSON reader; empty for an error
     /// in text.
     path: [256]u8,
-    /// In `codec-rejected` and `rule-rejected`: the id of the type whose
-    /// codec or package's rule rejected the value; empty otherwise.
+    /// In `rule-rejected`: the id of the type whose rule rejected the
+    /// value (its message is the rule's); empty otherwise.
     type_id: [256]u8,
-    /// In `rule-rejected`: the rule's name (`iso`); empty otherwise.
-    rule: [64]u8,
-    /// In `missing-rule`: the types whose package's rule the program has
-    /// no implementation of, sorted by type id, one a line, each `TYPE
-    /// RULE` (a space between); empty otherwise. Whole lines only: a list
-    /// longer than the buffer is cut after its last line that fits.
-    missing: [1024]u8,
 };
 
 pub const haus_package_value = extern struct {
@@ -81,19 +70,6 @@ pub const haus_package_value = extern struct {
     manifest_len: usize,
     schema: ?[*]const u8,
     schema_len: usize,
-};
-
-/// A package's rule the program supplies (packages.md §7, `withRule`):
-/// `check` is called with `ctx` and the value the type's schema decoded
-/// (as `haus_decode` gives it, borrowed for the call). It returns 0 to
-/// accept the value, anything else to reject it, with its reason written
-/// as UTF-8 into `reason` (at most `reason_cap` bytes, NUL-terminated).
-pub const haus_rule = extern struct {
-    type_id: ?[*:0]const u8,
-    /// The rule's name, or NULL: the name the package's `rules` field gives.
-    name: ?[*:0]const u8,
-    check: ?*const fn (ctx: ?*anyopaque, value: ?*const haus_value, reason: [*]u8, reason_cap: usize) callconv(.c) c_int,
-    ctx: ?*anyopaque,
 };
 
 pub const haus_field = extern struct {
@@ -127,13 +103,6 @@ pub const haus_build_options = extern struct {
     /// schema's text each, from anywhere. Copied.
     values: ?[*]const haus_package_value = null,
     values_len: usize = 0,
-    /// The names of the packages taken shape-only (packages.md §7).
-    shape_only: ?[*]const ?[*:0]const u8 = null,
-    shape_only_len: usize = 0,
-    /// Rules the program supplies (packages.md §7). Their `ctx` must
-    /// outlive the schema.
-    rules: ?[*]const haus_rule = null,
-    rules_len: usize = 0,
 };
 
 pub const haus_issue = extern struct {
@@ -145,12 +114,9 @@ pub const haus_issue = extern struct {
     message_len: usize,
     line: u32,
     column: u32,
-    /// In `codec-rejected` and `rule-rejected`: the type id (`type_len` 0
-    /// otherwise); in `rule-rejected` the rule's name.
+    /// In `rule-rejected`: the type id (`type_len` 0 otherwise).
     type_id: [*]const u8,
     type_len: usize,
-    rule: [*]const u8,
-    rule_len: usize,
 };
 
 // Handles: opaque to C.
@@ -227,8 +193,6 @@ fn clear(err: ?*haus_error) void {
         e.message[0] = 0;
         e.path[0] = 0;
         e.type_id[0] = 0;
-        e.rule[0] = 0;
-        e.missing[0] = 0;
     }
 }
 
@@ -251,17 +215,6 @@ fn report(err: ?*haus_error, e: haus.Error, d: *const Diagnostic) c_int {
                 copyZ(&out.message, d.message());
                 copyZ(&out.path, d.path());
                 copyZ(&out.type_id, d.typeId());
-                copyZ(&out.rule, d.ruleName());
-                // Whole lines of `missing`.
-                var n: usize = 0;
-                var it = d.missing();
-                while (it.next()) |m| {
-                    const len = m.type.len + 1 + m.rule.len + 1;
-                    if (n + len >= out.missing.len) break;
-                    _ = std.fmt.bufPrint(out.missing[n..], "{s} {s}\n", .{ m.type, m.rule }) catch break;
-                    n += len;
-                }
-                out.missing[n] = 0;
             }
             return HAUS_ERROR;
         },
@@ -274,21 +227,8 @@ fn reportSchema(err: ?*haus_error, e: haus.Error, d: *const Diagnostic) c_int {
     return if (status == HAUS_ERROR) HAUS_SCHEMA_ERROR else status;
 }
 
-/// `reportSchema`, and a mistake of the configuration:
-/// HAUS_CONFIGURATION_ERROR, with its message.
-fn reportBuild(err: ?*haus_error, e: haus.packages.BuildError, d: *const Diagnostic, conf: *const haus.Configuration) c_int {
-    return switch (e) {
-        error.Configuration => {
-            if (err) |out| copyZ(&out.message, conf.message());
-            return HAUS_CONFIGURATION_ERROR;
-        },
-        error.Haus => reportSchema(err, error.Haus, d),
-        error.OutOfMemory => HAUS_OUT_OF_MEMORY,
-    };
-}
-
 /// The JSON form of an error (spec §17): `code`, `message`, `line` and
-/// `column`, `path`, `type`, `rule`, `missing` where they apply, and
+/// `column`, `path`, `type` where they apply, and
 /// `docs`. HAUS_INVALID_ARGUMENT for an error without a code (another
 /// status than HAUS_ERROR and HAUS_SCHEMA_ERROR). Free `*out` with
 /// haus_free.
@@ -301,12 +241,7 @@ pub export fn haus_error_json(e: ?*const haus_error, out: ?*?[*]u8, out_len: ?*u
     d.line = x.line;
     d.column = x.column;
     d.setPath(std.mem.sliceTo(&x.path, 0));
-    d.setRejection(std.mem.sliceTo(&x.type_id, 0), std.mem.sliceTo(&x.rule, 0));
-    var lines = std.mem.splitScalar(u8, std.mem.sliceTo(&x.missing, 0), '\n');
-    while (lines.next()) |line| {
-        const sp = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-        d.addMissing(line[0..sp], line[sp + 1 ..]);
-    }
+    d.setTypeId(std.mem.sliceTo(&x.type_id, 0));
     var w: std.Io.Writer.Allocating = .init(allocator);
     defer w.deinit();
     d.writeJson(&w.writer) catch return HAUS_OUT_OF_MEMORY;
@@ -1036,9 +971,10 @@ fn schemaOf(h: ?*const haus_schema) ?*const SchemaHandle {
     return @ptrCast(@alignCast(h));
 }
 
-/// Loads a schema file from text (spec §14). It can import std/time only
-/// (`import-unavailable` otherwise: use haus_schema_build for packages and
-/// files). Its types' ids start with `local#`.
+/// Loads a schema file from text (spec §14). It can import the standard
+/// modules only, std/time and std/uuid (`import-unavailable` otherwise: use
+/// haus_schema_build for packages and files). Its types' ids start with
+/// `local#`.
 pub export fn haus_schema_load(text: ?[*]const u8, len: usize, out: ?*?*haus_schema, err: ?*haus_error) c_int {
     clear(err);
     const t = input(text, len) orelse return HAUS_INVALID_ARGUMENT;
@@ -1114,62 +1050,27 @@ pub export fn haus_schema_build(entry: ?[*:0]const u8, options: ?*const haus_bui
         p.* = .make(a.dupe(u8, m) catch return fail_arg(h), a.dupe(u8, s) catch return fail_arg(h));
         slot.* = p;
     }
-    const shape_only = paths(a, opts.shape_only, opts.shape_only_len) orelse return fail_arg(h);
-    if (opts.rules_len > 0 and opts.rules == null) return fail_arg(h);
-    const supplied = a.alloc(*const haus.Rule, opts.rules_len) catch return fail_arg(h);
-    for (supplied, 0..) |*slot, i| {
-        const src = &opts.rules.?[i];
-        if (src.check == null) return fail_arg(h);
-        const r = a.create(haus.Rule) catch return fail_arg(h);
-        r.* = .{
-            .type_id = a.dupe(u8, span(src.type_id) orelse return fail_arg(h)) catch return fail_arg(h),
-            .name = a.dupe(u8, span(src.name) orelse "") catch return fail_arg(h),
-            .check = cRule,
-            .context = @ptrCast((a.dupe(haus_rule, &.{src.*}) catch return fail_arg(h)).ptr),
-        };
-        slot.* = r;
-    }
     // A single-threaded Io of the call's own: files are read only here.
     var threaded: std.Io.Threaded = .init_single_threaded;
     defer threaded.deinit();
     var d: Diagnostic = .{};
-    var conf: haus.Configuration = .{};
     const b = haus.packages.build(allocator, threaded.io(), e, .{
         .packages = packages,
         .folders = folders,
         .trees = trees,
         .values = values,
-        .shape_only = shape_only,
-        .rules = supplied,
         .root = root,
         .check_versions = opts.skip_version_check == 0,
         .diagnostic = &d,
-        .configuration = &conf,
     }) catch |x| {
         h.arena.deinit();
         allocator.destroy(h);
-        return reportBuild(err, x, &d, &conf);
+        return reportSchema(err, x, &d);
     };
     h.build = b;
     h.schema = b.root;
     o.* = @ptrCast(h);
     return HAUS_OK;
-}
-
-/// A rule the C program supplied (`haus_rule`): the value the schema
-/// decoded, as `haus_decode` gives it, handed to its callback.
-fn cRule(d: Decoded, reason: *haus.decoding.Reason) error{Rejected}!void {
-    const r: *const haus_rule = @ptrCast(@alignCast(reason.context.?));
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const val = arena.create(Value) catch return reason.reject("out of memory", .{});
-    val.* = cValue(arena, d) catch return reason.reject("out of memory", .{});
-    var buf: [160]u8 = undefined;
-    buf[0] = 0;
-    if (r.check.?(r.ctx, @ptrCast(val), &buf, buf.len) == 0) return;
-    buf[buf.len - 1] = 0;
-    return reason.reject("{s}", .{std.mem.sliceTo(&buf, 0)});
 }
 
 /// Frees a schema; its types go with it.
@@ -1415,8 +1316,6 @@ pub export fn haus_issues_get(issues: ?*const haus_issues, i: usize, out: ?*haus
         .column = x.column,
         .type_id = x.type_id.ptr,
         .type_len = x.type_id.len,
-        .rule = x.rule.ptr,
-        .rule_len = x.rule.len,
     };
     return HAUS_OK;
 }
