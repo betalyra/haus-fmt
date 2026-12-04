@@ -318,3 +318,18 @@ type T = closed < T String X >
 === cases
 === expected
 00023 load err rule-invalid
+
+=== rules NaN fails a condition naming its argument as written, also passed to an unused parameter (B2)
+fn f(x) = 1 > 0
+type L = closed < L Float64 >
+  by "test"
+  where L(lat): f(lat) otherwise "nan"
+  ok  L(1.0)
+  bad L(NaN)
+=== cases
+=L 4c284e614e29 "L(NaN)"
+=L 4c28312e3029 "L(1.0)"
+=== expected
+00024 load ok
+00024 0 no 6e616e
+00024 1 ok

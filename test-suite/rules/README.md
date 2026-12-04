@@ -106,8 +106,8 @@ in a comment how they are built.
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
 | `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
-| `clean-rooms.batch` | 24 | 12 / 12 | 18 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
-| **Total** | **449** | **196 / 253** | **993** (293 `=`) | |
+| `clean-rooms.batch` | 25 | 13 / 12 | 20 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
+| **Total** | **450** | **197 / 253** | **995** (295 `=`) | |
 
 ## Where the expected output comes from
 
@@ -155,7 +155,7 @@ haus-rulelang`, `cd typescript/packages/haus && npx tsc -p
 tsconfig.build.json`).
 
 **Lean (`haus-rulelang`)** and **TypeScript (`fuzz/src/rule-runner-ts.ts`)**:
-none. All 445 sections give exactly the expected output, except `clean-rooms.batch` [13]–[23] (2026-12-03 decisions, being implemented: see below).
+none. All 445 sections give exactly the expected output.
 
 **Rust (`haus-fmt-schema`, `rust/target/release/examples/rule_runner`)**:
 none. All 449 sections give exactly the expected output; `cargo test -p

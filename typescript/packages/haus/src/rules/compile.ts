@@ -358,7 +358,8 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: Cond
     // counted at each use) as the limits it broke. The step never runs.
     if (defs.deferred.size > 0 || opts.nodes.n > LIMITS.nodes) return () => msg
     const f = evaluator(x, scope, widest.v)
-    const floats = floatArgs(x, scope)
+    // Names as written (§6.6), also an argument whose parameter the body ignores: not the inlined form.
+    const floats = floatArgs(e, scope)
     if (floats.length === 0) return (env) => (f(env) ? undefined : msg)
     return (env) => (floats.some((i) => Number.isNaN(env.args[i])) || !f(env) ? msg : undefined)
   })
