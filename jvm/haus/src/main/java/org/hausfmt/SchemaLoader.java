@@ -1101,6 +1101,7 @@ final class SchemaLoader {
     }
     int id = instances.size();
     Instance inst = new Instance(units.get(u).file.types.get(d).name, defId(u, d), args, id);
+    inst.wrapped = units.get(u).file.types.get(d).wrapped;
     instances.add(inst);
     defOf.add(new DefRef(u, d));
     states.add(State.NEW);

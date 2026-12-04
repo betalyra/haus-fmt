@@ -230,6 +230,8 @@ final class SchemaTypes {
     Typ resolved;
     /** Set for {@code type Events = Stream Event}: a file of bodies. */
     boolean stream;
+    /** Whether the definition's type is written in parentheses, {@code type T = (closed < … >)}. */
+    boolean wrapped;
     /**
      * The package's rule of the type (spec/packages.md §6), and its name; null for a type without
      * one, or whose package is taken shape-only. Set once, when the schema is compiled.

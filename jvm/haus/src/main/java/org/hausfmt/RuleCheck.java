@@ -1464,9 +1464,13 @@ final class RuleCheck {
     return names;
   }
 
-  /** The one case {@code tag} of a type name defined directly as a closed variant with one case, or null. */
+  /**
+   * The one case {@code tag} of a type name defined directly as a closed variant with one case,
+   * without parentheses around it (§4.2), or null.
+   */
   private static CaseType oneCase(Typ t, String tag) {
-    if (t.kind != SchemaTypes.Kind.REF || !t.inst.args.isEmpty() || t.inst.body.kind != SchemaTypes.Kind.VARIANT) {
+    if (t.kind != SchemaTypes.Kind.REF || !t.inst.args.isEmpty() || t.inst.wrapped
+        || t.inst.body.kind != SchemaTypes.Kind.VARIANT) {
       return null;
     }
     SchemaTypes.VariantType v = t.inst.body.vrt;
