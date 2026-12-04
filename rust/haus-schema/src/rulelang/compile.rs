@@ -390,7 +390,9 @@ struct Compiler<'a> {
     fns: Vec<FnInfo<'a>>,
     pats: Vec<PatInfo>,
     classes: Vec<Vec<(u32, u32)>>,
-    kinds: HashMap<(usize, Vec<Kind>), Kind>,
+    /// A called function's parameter kinds, fixed at its first call (§6.4),
+    /// and its body's kind with them.
+    kinds: HashMap<usize, (Vec<Kind>, Kind)>,
     program: Program,
     types: Vec<(String, Option<u32>)>,
 }
@@ -1347,29 +1349,32 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The kind of a function's body with these argument kinds, cached; the
-    /// functions it calls are followed with a stack of their own, not by
-    /// recursion (the nesting limit, which bounds a chain of calls, is checked later).
+    /// A function's first call (§6.4): its parameters take these kinds, and
+    /// its body is checked for kinds with them, once. The functions the body
+    /// calls for the first time are followed with a stack of their own, not
+    /// by recursion (the nesting limit, which bounds a chain of calls, is
+    /// checked later).
     fn fn_kind(&mut self, f: usize, kinds: Vec<Kind>, pos: usize) -> R<()> {
         let mut todo = vec![(f, kinds)];
         while let Some((g, ks)) = todo.last().cloned() {
-            if self.kinds.contains_key(&(g, ks.clone())) {
+            if self.kinds.contains_key(&g) {
                 todo.pop();
                 continue;
             }
             let (body, params) = (self.fns[g].body, self.fns[g].params);
             match self.kinds_in(body, Scope { params, ..NO_SCOPE }, &ks, pos)? {
                 Ok(k) => {
-                    self.kinds.insert((g, ks), k);
+                    self.kinds.insert(g, (ks, k));
                     todo.pop();
                 }
-                Err(missing) => todo.push(missing),
+                Err(first) => todo.push(first),
             }
         }
         Ok(())
     }
 
-    /// The kind of an expression, or the first call in it whose kind isn't known yet.
+    /// The kind of an expression, or its first call to a function not called
+    /// before, whose parameters' kinds that call fixes.
     fn kinds_in(&self, e: E, scope: Scope, params: &[Kind], pos: usize) -> R<Result<Kind, (usize, Vec<Kind>)>> {
         let tree = self.ast.expr_tree(e);
         let first = *tree.start();
@@ -1407,8 +1412,16 @@ impl<'a> Compiler<'a> {
                 Expr::Call(f, args) => {
                     let Some(&Def::Fn(i)) = self.names.get(&f.text) else { unreachable!("checked by names") };
                     let kinds: Vec<Kind> = args.iter().map(k).collect();
-                    match self.kinds.get(&(i, kinds.clone())) {
-                        Some(&kind) => kind,
+                    match self.kinds.get(&i) {
+                        Some((fixed, kind)) if *fixed == kinds => *kind,
+                        Some((fixed, _)) => {
+                            let show = |ks: &[Kind]| ks.iter().map(|&k| kind_name(k)).collect::<Vec<_>>().join(", ");
+                            let (was, now) = (show(fixed), show(&kinds));
+                            return invalid(
+                                f.pos,
+                                format!("{} takes ({was}) since its first call, not ({now})", f.text),
+                            );
+                        }
                         None => return Ok(Err((i, kinds))),
                     }
                 }
