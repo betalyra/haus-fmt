@@ -346,10 +346,8 @@ or a git dependency, or as a copy in their project. What it is:
 
 | File | |
 |---|---|
-| `package.haus` | the manifest: `name`, `version`, and `rules` when some of its types have a rule (`rules: { "Id": "ulid" }`, packages.md §4) |
-| `schema.haus` | the schema; it imports packages by name, never files |
-| `rules/<name>.md` | each rule the manifest names, in prose: which values of the type it accepts (packages.md §6); required for a package read from files |
-| `rules/<name>.vectors.haus` | the rule's test vectors: examples every implementation of it must pass |
+| `package.haus` | the manifest: `name` and `version` (packages.md §4) |
+| `schema.haus` | the schema: its types and their rules, in the rule language (spec/rules.md), with `ok` and `bad` examples; it imports packages by name, never files |
 
 - **Nothing looks for it.** No binding or tool searches `node_modules`, Cargo
   or Python projects. A program gives a compile its packages: as values (a
@@ -357,15 +355,13 @@ or a git dependency, or as a copy in their project. What it is:
   packages (`haus check --package`, `--packages`).
 - **A bundle per language.** A library that publishes the package for a
   language exports its package value, a bundle: the manifest and schema
-  texts, the implementations of its rules in that language, and the bundles
-  of the packages its schema imports, which it gets through its language's
-  own imports. In TypeScript `Package.make({ manifest, schema, rules,
-  dependencies })`; in Rust the crate is the package (a build script and
-  `links`, as in `extensions/money`). A program that gets the package
-  without rule implementations (from a directory, say) must supply them or
-  take the package shape-only, else its compile fails with `missing-rule`.
-- **The official packages are built in.** `@haus-fmt/money`, `@haus-fmt/geo`
-  and `@haus-fmt/uuid` are part of every compile and can't be replaced: a
+  texts, and the bundles of the packages its schema imports, which it gets
+  through its language's own imports. In Rust the crate is the package (a
+  build script and `links`, as in `extensions/money`). The rules are in the
+  schema text, and every binding checks them, always: there is nothing to
+  implement per language.
+- **The official packages are built in.** `@haus-fmt/money` and
+  `@haus-fmt/geo` are part of every compile and can't be replaced: a
   copy given with one of their names must be byte for byte the built-in
   one (`duplicate-package`). A bundle never carries them; a schema that
   imports one names it, and the built-in one is used.
@@ -375,8 +371,8 @@ or a git dependency, or as a copy in their project. What it is:
   `peerDependencies`.
 
 Before each release, `haus package check` in the package's directory
-checks it as its users will see it: the manifest and its `rules` field, the
-schema, each rule's prose in `rules/`, the vectors, and the
+checks it as its users will see it: the manifest, the schema with its
+rules and their examples, and the
 `package.json`, `Cargo.toml` and `pyproject.toml` next to it (versions,
 files shipped, dependencies, no install scripts). See
 [docs/cli.md](docs/cli.md#haus-package-check).

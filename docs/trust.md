@@ -65,7 +65,7 @@ A suite only covers the cases someone thought of. The [fuzzer](https://github.co
 
 Every input goes through the Lean reference and every binding, and they must agree: accepted with the same values, or rejected. Where two report an error at the same place, the error code must be the same too. Stream readers get the same input cut into chunks of different sizes, and must return what parsing the whole input returns.
 
-The same idea covers the rest of haus: canonical forms, `std/time` checks, the official rules, decoding with a schema, both JSON mappings, schema-file checks and the formatters. The value writers are compared byte for byte with Lean's layout writers, which are proven to read back. (Python has no layout writers yet; its canonical form is compared.)
+The same idea covers the rest of haus: canonical forms, rules in the rule language (`std/time`, the official packages and generated rules), decoding with a schema, both JSON mappings, schema-file checks and the formatters. The value writers are compared byte for byte with Lean's layout writers, which are proven to read back. (Python has no layout writers yet; its canonical form is compared.)
 
 When the implementations disagree, the fuzzer cuts the input down to the smallest one that still disagrees. It runs in CI on every pull request with a new random seed, and much longer every night.
 
