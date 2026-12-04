@@ -290,6 +290,7 @@ function disagreement(f: GenFile, o: Runner, dir: string): string | undefined {
 /** A smaller file with a disagreement of the same kind: definitions (blocks between blank lines) and cases removed while it stays. */
 function shrink(f: GenFile, o: Runner, dir: string, kind: string): GenFile {
   if (o.name === "ref") return f // the reference's meaning is written beside the file: not shrunk
+  if (f.hostile) return f // a worst-case file is its structure, and shrinking its hundreds of definitions takes long
   const same = (g: GenFile) => disagreement(g, o, dir)?.split(":")[0] === kind
   let best = f
   for (let progress = true; progress;) {
