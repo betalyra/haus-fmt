@@ -611,6 +611,7 @@ jobs:
           - part: rust
             files: >-
               rust/target/release/examples/fuzz_runner rust/target/release/examples/time_runner
+              rust/target/release/examples/rule_runner
               fuzz/schema-rust/target/release/schema_runner fuzz/schema-rust/target/release/json_runner
               fuzz/schema-rust/target/release/check_runner fuzz/schema-rust/target/release/rule_runner
               fuzz/schema-rust/target/release/schema_check_runner

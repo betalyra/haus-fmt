@@ -13,6 +13,7 @@ lean() { (cd spec/lean && lake build haus-ref haus-rules); }
 
 rust() {
   (cd rust && cargo build -q --release -p haus-fmt --example fuzz_runner --example time_runner)
+  (cd rust && cargo build -q --release -p haus-fmt-schema --example rule_runner)
   (cd fuzz/schema-rust && cargo build -q --release)
 }
 
