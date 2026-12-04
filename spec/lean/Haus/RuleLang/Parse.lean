@@ -23,6 +23,8 @@ tokens without blanks.
 
 Like the data parser, every function is total: recursion takes fuel,
 proportional to the input, and running out is a bug, not an answer.
+Loops gather their lists last first and reverse them once at the end, so
+that reading takes time linear in the input.
 -/
 
 namespace Haus.RuleLang.Parse
@@ -183,8 +185,8 @@ def lits : Nat → List Lit → P (List Lit)
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, acc => do
     let l ← lit
-    if ← isNext ',' then skip; lits n (acc ++ [l])
-    else punct '}'; return acc ++ [l]
+    if ← isNext ',' then skip; lits n (l :: acc)
+    else punct '}'; return (l :: acc).reverse
 
 /-- `sum ::= term ( ( "+" | "-" ) term )*` -/
 def sum : Nat → P Expr
@@ -252,8 +254,8 @@ def args : Nat → P (List Expr)
 def argsRest : Nat → List Expr → P (List Expr)
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, acc => do
-    if ← isNext ',' then skip; argsRest n (acc ++ [← expr n])
-    else punct ')'; return acc
+    if ← isNext ',' then skip; argsRest n ((← expr n) :: acc)
+    else punct ')'; return acc.reverse
 end
 
 /-! ## Patterns -/
@@ -286,7 +288,7 @@ def pattern : Nat → P Pat
 def alts : Nat → List Pat → P (List Pat)
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, acc => do
-    if ← isNext '|' then skip; alts n (acc ++ [← pseq n]) else return acc
+    if ← isNext '|' then skip; alts n ((← pseq n) :: acc) else return acc.reverse
 
 /-- `pseq ::= prep ( ws prep )*` -/
 def pseq : Nat → P Pat
@@ -301,7 +303,7 @@ def parts : Nat → List Pat → P (List Pat)
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, acc => do
     ws
-    if startsPart (← get) then parts n (acc ++ [← prep n]) else return acc
+    if startsPart (← get) then parts n ((← prep n) :: acc) else return acc.reverse
 
 /-- `prep ::= pprim [ "?" | "*" [ nat [ ".." [ nat ] ] ] ]`, with no blanks inside. -/
 def prep : Nat → P Pat
@@ -418,7 +420,7 @@ def tyAtoms : Nat → List Ty → P (List Ty)
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, acc => do
     ws
-    if startsAtom (← get) then tyAtoms n (acc ++ [← tyAtom n]) else return acc
+    if startsAtom (← get) then tyAtoms n ((← tyAtom n) :: acc) else return acc.reverse
 
 /-- A name, a parameter, `( type )`, or a record or variant, `closed` or not. -/
 def tyAtom : Nat → P Ty
@@ -452,19 +454,19 @@ def tyAtom : Nat → P Ty
 def tyRecord : Nat → Bool → List Member → List Ty → P Ty
   | 0, _, _, _ => fail .outOfFuel "out of fuel"
   | n + 1, closed, ms, ks => do
-    if ← isNext '}' then skip; return .record closed ms ks
+    if ← isNext '}' then skip; return .record closed ms.reverse ks.reverse
     let (ms, ks) ← if ← isNextStr "..." then do
         skip 3
-        pure (ms ++ [.spread (← spreadName)], ks)
+        pure (.spread (← spreadName) :: ms, ks)
       else do
         let k ← fieldKey
         let optional ← isNext '?'
         if optional then skip
         punct ':'
         let ty ← tyApp n
-        pure (ms ++ [.field k optional], ks ++ [ty])
+        pure (.field k optional :: ms, ty :: ks)
     if ← isNext ',' then skip; tyRecord n closed ms ks
-    else if ← isNext '}' then skip; return .record closed ms ks
+    else if ← isNext '}' then skip; return .record closed ms.reverse ks.reverse
     else expected "',' or '}'"
 
 /-- `< alt | … >`, after the `<`; a leading `|` is allowed. -/
@@ -478,7 +480,7 @@ def tyVariant : Nat → Bool → P Ty
 def tyAlts : Nat → List Alt → List Ty → P (List Alt × List Ty)
   | 0, _, _ => fail .outOfFuel "out of fuel"
   | n + 1, as, ks => do
-    if ← isNext '>' then skip; return (as, ks)
+    if ← isNext '>' then skip; return (as.reverse, ks.reverse)
     ws
     let t ← get
     let (as, ks) ← match t with
@@ -486,13 +488,13 @@ def tyAlts : Nat → List Alt → List Ty → P (List Alt × List Ty)
         if isUpper c then do
           let tag := String.ofList (← takeWhile isIdentChar)
           let args ← tyAtoms n []
-          pure (as ++ [.case tag args.length], ks ++ args)
+          pure (.case tag args.length :: as, args.reverse ++ ks)
         else if t.take 3 == ['.', '.', '.'] then do
           skip 3
-          pure (as ++ [.spread (← spreadName)], ks)
+          pure (.spread (← spreadName) :: as, ks)
         else expected "a tag, ...Name or '>'"
       | [] => expected "a tag, ...Name or '>'"
-    if ← isNext '>' then skip; return (as, ks)
+    if ← isNext '>' then skip; return (as.reverse, ks.reverse)
     punct '|'
     if ← isNext '>' then expected "a tag or ...Name after '|'"
     tyAlts n as ks
@@ -538,9 +540,9 @@ def conds (n : Nat) (stop : String → Bool) : Nat → List Cond → P (List Con
       skip
       ws
       let t ← get
-      if t.isEmpty || stop (wordAt t) || t.head? == some '@' then return acc ++ [c]
-      conds n stop k (acc ++ [c])
-    else return acc ++ [c]
+      if t.isEmpty || stop (wordAt t) || t.head? == some '@' then return (c :: acc).reverse
+      conds n stop k (c :: acc)
+    else return (c :: acc).reverse
 
 mutual
 /-- `binder ::= tag [ "(" sub ( "," sub )* ")" ]` -/
@@ -564,8 +566,8 @@ def subs : Nat → List Sub → P (List Sub)
         else if wordAt t == "_" then do skip; pure Sub.skip
         else do pure (Sub.name (← name "a name, '_' or a binder"))
       | [] => expected "a name, '_' or a binder"
-    if ← isNext ',' then skip; subs n (acc ++ [s])
-    else punct ')'; return acc ++ [s]
+    if ← isNext ',' then skip; subs n (s :: acc)
+    else punct ')'; return (s :: acc).reverse
 end
 
 /-- Words that end a clause's conditions after a trailing comma. -/
@@ -587,17 +589,21 @@ def clause (n : Nat) : P Clause := do
   punct ':'
   return .case b (← conds n clauseEnd n [])
 
-/-- `( "ok" | "bad" ) value`, as many as follow. -/
-def examples : Nat → List Example → P (List Example)
+/--
+`( "ok" | "bad" ) value`, as many as follow. A value is read with the file's
+fuel `n` (see `parseFile`), more than the data parser's `4 * (length + 1)`
+for the rest of the file.
+-/
+def examples (n : Nat) : Nat → List Example → P (List Example)
   | 0, _ => fail .outOfFuel "out of fuel"
   | k + 1, acc => do
     let w ← peekWord
     if w == "ok" || w == "bad" then
       skip w.length
       ws
-      let v ← value {} (4 * ((← get).length + 1)) ({} : Limits).maxDepth
-      examples k (acc ++ [⟨w == "ok", v⟩])
-    else return acc
+      let v ← value {} n ({} : Limits).maxDepth
+      examples n k (⟨w == "ok", v⟩ :: acc)
+    else return acc.reverse
 
 /-- `rule ::= "by" basic_string clause* example+`, after `by`. -/
 def rule (n : Nat) : P Rule := do
@@ -605,9 +611,9 @@ def rule (n : Nat) : P Rule := do
   let rec clauses : Nat → List Clause → P (List Clause)
     | 0, _ => fail .outOfFuel "out of fuel"
     | k + 1, acc => do
-      if ← isWord "where" then skip 5; clauses k (acc ++ [← clause n]) else return acc
+      if ← isWord "where" then skip 5; clauses k ((← clause n) :: acc) else return acc.reverse
   let cs ← clauses n []
-  let es ← examples n []
+  let es ← examples n n []
   if es.isEmpty then expected "an example (ok or bad)"
   return ⟨source, cs, es⟩
 
@@ -621,8 +627,8 @@ def params : Nat → List String → P (List String)
     let t ← get
     let w := wordAt t
     match t with
-    | c :: _ => if isLowerStart c && isParamWord w then skip w.length; params k (acc ++ [w]) else return acc
-    | [] => return acc
+    | c :: _ => if isLowerStart c && isParamWord w then skip w.length; params k (w :: acc) else return acc.reverse
+    | [] => return acc.reverse
 
 /-- `type Name params = type [ rule ]`, after `type`. -/
 def typeDef (n : Nat) : P Def := do
@@ -641,7 +647,7 @@ def fnDef (n : Nat) : P Def := do
     | 0, _ => fail .outOfFuel "out of fuel"
     | k + 1, acc => do
       let x ← name "a parameter"
-      if ← isNext ',' then skip; ps k (acc ++ [x]) else punct ')'; return acc ++ [x]
+      if ← isNext ',' then skip; ps k (x :: acc) else punct ')'; return (x :: acc).reverse
   let xs ← if ← isNext ')' then do skip; pure [] else ps n []
   punct '='
   return .fn f xs (← expr n)
@@ -684,10 +690,10 @@ def classDef (n : Nat) : P Def := do
   let first ← citem
   let rec more : Nat → List CItem → P (List CItem)
     | 0, _ => fail .outOfFuel "out of fuel"
-    | k + 1, acc => do if ← isNext '|' then skip; more k (acc ++ [← citem]) else return acc
+    | k + 1, acc => do if ← isNext '|' then skip; more k ((← citem) :: acc) else return acc.reverse
   return .cls c (← more n [first])
 
-/-- `@name` or `@name(value, …)`: read and dropped (attributes change nothing here). -/
+/-- `@name` or `@name(value, …)`: read and dropped (attributes change nothing here); values as in `examples`. -/
 def attr (n : Nat) : P Unit := do
   skip
   let w := wordAt (← get)
@@ -699,7 +705,7 @@ def attr (n : Nat) : P Unit := do
       | 0 => fail .outOfFuel "out of fuel"
       | k + 1 => do
         ws
-        let _ ← value {} (4 * ((← get).length + 1)) ({} : Limits).maxDepth
+        let _ ← value {} n ({} : Limits).maxDepth
         if ← isNext ',' then skip; vals k else punct ')'
     vals n
 
@@ -723,7 +729,7 @@ def defs (n : Nat) : Nat → List Def → P (List Def)
   | k + 1, acc => do
     ws
     let t ← get
-    if t.isEmpty then return acc
+    if t.isEmpty then return acc.reverse
     if t.head? == some '@' then
       attr n
       ws
@@ -731,11 +737,11 @@ def defs (n : Nat) : Nat → List Def → P (List Def)
       defs n k acc
     else
       let w := wordAt t
-      if w == "type" then skip 4; defs n k (acc ++ [← typeDef n])
-      else if w == "fn" then skip 2; defs n k (acc ++ [← fnDef n])
-      else if w == "pattern" then skip 7; defs n k (acc ++ [← patDef n])
-      else if w == "chars" then skip 5; defs n k (acc ++ [← classDef n])
-      else if w == "import" then skip 6; defs n k (acc ++ [← importDef n])
+      if w == "type" then skip 4; defs n k ((← typeDef n) :: acc)
+      else if w == "fn" then skip 2; defs n k ((← fnDef n) :: acc)
+      else if w == "pattern" then skip 7; defs n k ((← patDef n) :: acc)
+      else if w == "chars" then skip 5; defs n k ((← classDef n) :: acc)
+      else if w == "import" then skip 6; defs n k ((← importDef n) :: acc)
       else expected "a definition (type, fn, pattern or chars)"
 
 end Parse

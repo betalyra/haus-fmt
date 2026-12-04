@@ -844,6 +844,59 @@ def loadClass (env : Env) (items : List CItem) : Load CharSet :=
       | some s => .ok (acc ++ s)
       | none => invalid s!"{n} is not a character set defined before") []
 
+/-- One item of a class: its set. -/
+def itemSet (env : Env) : CItem → Load CharSet
+  | .char s => match s.toList with
+    | [c] => .ok [(c.toNat, c.toNat)]
+    | _ => invalid "a character of a character set is one character"
+  | .range lo hi => if rangeOk lo hi then .ok (rangeSet lo hi) else invalid "a range of one kind, in order"
+  | .name n => match env.class? n with
+    | some s => .ok s
+    | none => invalid s!"{n} is not a character set defined before"
+
+/--
+`loadClass` without copying the set so far at each item, which takes time
+quadratic in the items: the items' sets, joined once. The compiled code
+runs it (`loadClass_eq_fast`).
+-/
+def loadClassFast (env : Env) (items : List CItem) : Load CharSet :=
+  List.flatten <$> items.mapM (itemSet env)
+
+theorem foldlM_itemSet (env : Env) : ∀ (items : List CItem) (acc : CharSet),
+    items.foldlM (fun acc item => (acc ++ ·) <$> itemSet env item) acc =
+      (fun ss => acc ++ ss.flatten) <$> items.mapM (itemSet env)
+  | [], acc => by simp [List.mapM_nil]
+  | a :: l, acc => by
+    simp only [List.foldlM_cons, List.mapM_cons]
+    cases itemSet env a with
+    | error e => rfl
+    | ok s =>
+      show List.foldlM _ (acc ++ s) l = _
+      rw [foldlM_itemSet env l (acc ++ s)]
+      cases l.mapM (itemSet env) with
+      | error e => rfl
+      | ok ss => show Except.ok _ = Except.ok _; simp
+
+@[csimp] theorem loadClass_eq_fast : @loadClass = @loadClassFast := by
+  funext env items
+  have hstep : (fun (acc : CharSet) (item : CItem) => match item with
+      | .char s => match s.toList with
+        | [c] => .ok (acc ++ [(c.toNat, c.toNat)])
+        | _ => invalid "a character of a character set is one character"
+      | .range lo hi => if rangeOk lo hi then .ok (acc ++ rangeSet lo hi) else invalid "a range of one kind, in order"
+      | .name n => match env.class? n with
+        | some s => .ok (acc ++ s)
+        | none => invalid s!"{n} is not a character set defined before") =
+      fun acc item => (acc ++ ·) <$> itemSet env item := by
+    funext acc item
+    cases item with
+    | char s => simp only [itemSet]; split <;> rfl
+    | range lo hi => simp only [itemSet]; split <;> rfl
+    | name n => simp only [itemSet]; split <;> rfl
+  unfold loadClass loadClassFast
+  rw [hstep, foldlM_itemSet]
+  cases items.mapM (itemSet env) <;> rfl
+
 /-- A function definition (step 3: scope only; its kinds are fixed at its first call, where its body is checked). -/
 def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do
   check (ps.eraseDups.length == ps.length) .invalid "a parameter named twice"
