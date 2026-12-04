@@ -466,6 +466,10 @@ func (r *registry) open(name string) (*source, error) {
 			}
 			why += fmt.Sprintf("; packages in the folders given that could not be read: %s", strings.Join(dirs, ", "))
 		}
+		if name == "@haus-fmt/uuid" {
+			why += "; @haus-fmt/uuid is no longer a package: its type Uuid is in the standard module std/uuid " +
+				"(import std/uuid (Uuid))"
+		}
 		return nil, notFound("%s", why)
 	}
 	if d.schemaErr != nil {

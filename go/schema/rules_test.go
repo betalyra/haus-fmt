@@ -233,6 +233,16 @@ func TestStdUuid(t *testing.T) {
 	}
 }
 
+// TestUuidMoved: an import of the former package @haus-fmt/uuid, which no
+// package given has, is import-not-found with a hint to import std/uuid
+// (spec §13.2).
+func TestUuidMoved(t *testing.T) {
+	_, err := schema.Parse([]byte("import @haus-fmt/uuid@1 (Uuid)\ntype Root = Uuid"))
+	if !isCode(err, haus.CodeImportNotFound) || !strings.Contains(err.Error(), "import std/uuid (Uuid)") {
+		t.Errorf("got %v", err)
+	}
+}
+
 // TestBundles: a package value with the packages its schema imports
 // (spec/packages.md §3).
 func TestBundles(t *testing.T) {
