@@ -39,9 +39,11 @@ Draft 0.3 changes draft 0.2 in these points:
   one is `package-manifest`, §4), the `rules/` documents and their vectors,
   the error codes `missing-rule` and `rule-vectors`, packages taken
   shape-only, rules supplied by the program, and the `rule` member of
-  `rule-rejected`. Profiles, such as the rule `iso` of `@haus-fmt/money`, are
-  no longer defined: a check with several definitions is a type for each
-  (core §13.1).
+  `rule-rejected`. Profiles are no longer defined: a check with several
+  definitions is a type for each (core §13.1). The rule `iso` of
+  `@haus-fmt/money` is now the rule of its type `Currency`.
+- `@haus-fmt/uuid` is no longer an official package: its type is `Uuid` of
+  the standard module `std/uuid` (core §13.2).
 - Codecs carry no rules: a codec chooses a host type, and runs after the
   schema's check, rules included (§7).
 - Two different packages with one name are `duplicate-package` when the
@@ -121,7 +123,7 @@ A package value's version is its manifest's `version`. The version of the librar
 **The official packages.**
 
 <!-- rule: packages.official.built-in -->
-The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`, core §13) are built into every schema binding's library, their rules with them (they are in their schemas, §6), and are part of every compile: a schema imports them by name, and nothing gives them to the build. Their texts are byte for byte the files of [`../extensions`](../extensions) at the version the library ships. In Rust they are crates of their own instead ("Cargo", below), which a program adds as dependencies.
+The official packages (`@haus-fmt/money` and `@haus-fmt/geo`, core §13) are built into every schema binding's library, their rules with them (they are in their schemas, §6), and are part of every compile: a schema imports them by name, and nothing gives them to the build. Their texts are byte for byte the files of [`../extensions`](../extensions) at the version the library ships. In Rust they are crates of their own instead ("Cargo", below), which a program adds as dependencies.
 
 <!-- rule: packages.official.not-replaced -->
 An official package can't be replaced. A package given to a compile with an official package's name, as a value, by its directory or found in a folder, MUST be byte for byte the built-in one, its manifest and its schema, else `duplicate-package`, whether a schema imports it or not. So a vendored or modified copy can't change the official types or their rules, and a library's own release doesn't decide which version of an official package a program uses.
@@ -130,7 +132,7 @@ An official package can't be replaced. A package given to a compile with an offi
 A bundle never carries an official package: a library whose schema imports one refers to it by name, and the built-in one is used.
 
 <!-- rule: packages.cargo.direct-dependencies -->
-**Cargo.** In Rust, a schema package published as a crate is its package value: the crate has a build script that tells Cargo where its directory is (`haus_build::package()`, through the crate's `links` metadata), and Cargo passes that only to the crates that depend on it directly (`DEP_<LINKS>_HAUS_PACKAGE`): a crate's own files import its direct dependencies, the dependencies' graph is passed on by each package crate for the packages they import, and nothing is searched. This is Rust's own import of a library: Cargo resolves the crates when it builds, and checks each crate's version range. The official packages are the crates `haus-fmt-money`, `haus-fmt-geo` and `haus-fmt-uuid`. The version checked is the crate's package version (§4). A build script's build has the crate's directory (`CARGO_MANIFEST_DIR`) as its root by default (core §13.3, "The root"), for a schema inside the crate, rather than the schema's own directory: a crate's schemas share files across its folders, and not with other crates. Code generators of other languages that build with Cargo do the same (`haus-build` for Roc).
+**Cargo.** In Rust, a schema package published as a crate is its package value: the crate has a build script that tells Cargo where its directory is (`haus_build::package()`, through the crate's `links` metadata), and Cargo passes that only to the crates that depend on it directly (`DEP_<LINKS>_HAUS_PACKAGE`): a crate's own files import its direct dependencies, the dependencies' graph is passed on by each package crate for the packages they import, and nothing is searched. This is Rust's own import of a library: Cargo resolves the crates when it builds, and checks each crate's version range. The official packages are the crates `haus-fmt-money` and `haus-fmt-geo`. The version checked is the crate's package version (§4). A build script's build has the crate's directory (`CARGO_MANIFEST_DIR`) as its root by default (core §13.3, "The root"), for a schema inside the crate, rather than the schema's own directory: a crate's schemas share files across its folders, and not with other crates. Code generators of other languages that build with Cargo do the same (`haus-build` for Roc).
 
 ## 4. Manifests and package versions
 

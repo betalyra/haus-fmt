@@ -162,10 +162,6 @@ pub enum ErrorCode {
     DuplicatePackage,
     /// `undeclared-package`: No longer reported. A build is never searched for packages: every package a schema imports is one given to the build (packages.md), so no import can reach a package its project didn't declare, and an import of a package that wasn't given is `import-not-found`. The code is kept, unused, until the catalogue's 1.0, so that it isn't reused for another mistake. Reported at (informative): Never reported.
     UndeclaredPackage,
-    /// `missing-rule`: Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); the code is deleted then (nothing has shipped). Reported at (informative): No place.
-    MissingRule,
-    /// `rule-vectors`: Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; the code is deleted then. Reported at (informative): The vector's place in its file.
-    RuleVectors,
     /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
     PackageManifest,
     /// `package-version`: A package's `package.haus` has another version than the package manager gives the package (the `version` of its `package.json`, its Cargo version). A check implementations SHOULD make (packages.md §4), also for a package given explicitly by its directory that has a `package.json` next to its manifest. A subdirectory of a folder of packages with such a version is skipped instead, like one with a broken manifest, and named when an import isn't found; a `package.json` beside a package given by its directory that can't be read is ignored, by every implementation. Reported at (informative): The import that reaches the package; the message names both versions.
@@ -202,7 +198,7 @@ pub enum ErrorCode {
     UnknownTag,
     /// `wrong-payload`: A listed tag with another payload than its case says: arguments for a tag without payload, the wrong number of arguments, a positional payload where a record is expected, such as `Circle(1.5)` for the case `Circle { r: Float64 }` (§15). Reported at: The variant.
     WrongPayload,
-    /// `invalid-time`: A std/time value whose text the std/time rule rejects: a day that doesn't exist, a missing offset, a lowercase `t` (spec/std/time.md). Reported at: The string: `$\[0\]` for `Date("2026-02-30")`.
+    /// `invalid-time`: A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15). Reported at: The string: `$\[0\]` for `Date("2026-02-30")`.
     InvalidTime,
     /// `invalid-secret`: A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). Reported at: The secret itself, never a place inside it.
     InvalidSecret,
@@ -286,7 +282,7 @@ impl ErrorCategory {
 
 impl ErrorCode {
     /// Every code, in the catalogue's order.
-    pub const ALL: [ErrorCode; 123] = [
+    pub const ALL: [ErrorCode; 121] = [
         ErrorCode::InvalidUtf8,
         ErrorCode::VersionDirective,
         ErrorCode::ExpectedValue,
@@ -365,8 +361,6 @@ impl ErrorCode {
         ErrorCode::ImportCycle,
         ErrorCode::DuplicatePackage,
         ErrorCode::UndeclaredPackage,
-        ErrorCode::MissingRule,
-        ErrorCode::RuleVectors,
         ErrorCode::PackageManifest,
         ErrorCode::PackageVersion,
         ErrorCode::PackagePath,
@@ -493,8 +487,6 @@ impl ErrorCode {
             ErrorCode::ImportCycle => "import-cycle",
             ErrorCode::DuplicatePackage => "duplicate-package",
             ErrorCode::UndeclaredPackage => "undeclared-package",
-            ErrorCode::MissingRule => "missing-rule",
-            ErrorCode::RuleVectors => "rule-vectors",
             ErrorCode::PackageManifest => "package-manifest",
             ErrorCode::PackageVersion => "package-version",
             ErrorCode::PackagePath => "package-path",
@@ -622,8 +614,6 @@ impl ErrorCode {
             ErrorCode::ImportCycle => ErrorCategory::Imports,
             ErrorCode::DuplicatePackage => ErrorCategory::Imports,
             ErrorCode::UndeclaredPackage => ErrorCategory::Imports,
-            ErrorCode::MissingRule => ErrorCategory::Imports,
-            ErrorCode::RuleVectors => ErrorCategory::Imports,
             ErrorCode::PackageManifest => ErrorCategory::Imports,
             ErrorCode::PackageVersion => ErrorCategory::Imports,
             ErrorCode::PackagePath => ErrorCategory::Imports,
@@ -751,8 +741,6 @@ impl ErrorCode {
             ErrorCode::ImportCycle => "Move the shared types to a file both import.",
             ErrorCode::DuplicatePackage => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`.",
             ErrorCode::UndeclaredPackage => "Give the package to the build.",
-            ErrorCode::MissingRule => "Use a binding that checks rules in the rule language.",
-            ErrorCode::RuleVectors => "Write the rule's cases as `ok` and `bad` examples of the type.",
             ErrorCode::PackageManifest => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version.",
             ErrorCode::PackageVersion => "Release both with the same version: change them together.",
             ErrorCode::PackagePath => "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too.",
@@ -771,7 +759,7 @@ impl ErrorCode {
             ErrorCode::UnknownField => "Remove the field, fix its spelling, or add it to the schema.",
             ErrorCode::UnknownTag => "Use one of the variant's tags, fix the spelling, or add the tag to the schema.",
             ErrorCode::WrongPayload => "Write the payload the schema gives the tag: none, one record, or its positional arguments; the message says which.",
-            ErrorCode::InvalidTime => "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type.",
+            ErrorCode::InvalidTime => "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type.",
             ErrorCode::InvalidSecret => "Write a value of the secret's type; the value isn't shown, so check it where it comes from.",
             ErrorCode::RuleRejected => "Write a value the rule accepts: the rule, in the schema that defines the type, says which (its `by`, conditions and examples). To accept other values, use another type.",
             ErrorCode::CodecRejected => "Write a value the application's codec accepts; the codec (its cause, in the error) says which.",

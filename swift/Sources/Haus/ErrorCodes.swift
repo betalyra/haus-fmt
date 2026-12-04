@@ -318,14 +318,6 @@ extension HausError {
         ///
         /// Reported at (informative): Never reported.
         case undeclaredPackage = "undeclared-package"
-        /// `missing-rule`: Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); the code is deleted then (nothing has shipped).
-        ///
-        /// Reported at (informative): No place.
-        case missingRule = "missing-rule"
-        /// `rule-vectors`: Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; the code is deleted then.
-        ///
-        /// Reported at (informative): The vector's place in its file.
-        case ruleVectors = "rule-vectors"
         /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
         ///
         /// Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
@@ -398,7 +390,7 @@ extension HausError {
         ///
         /// Reported at: The variant.
         case wrongPayload = "wrong-payload"
-        /// `invalid-time`: A std/time value whose text the std/time rule rejects: a day that doesn't exist, a missing offset, a lowercase `t` (spec/std/time.md).
+        /// `invalid-time`: A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15).
         ///
         /// Reported at: The string: `$[0]` for `Date("2026-02-30")`.
         case invalidTime = "invalid-time"
@@ -521,7 +513,7 @@ extension HausError.Code {
         case .nestingTooDeep, .numberTooLong, .exponentTooLarge, .stringTooLong, .keyTooLong, .tagTooLong, .valueTooLong, .unsupportedDepth: .limits
         case .notOneValue, .streamTruncated: .streams
         case .schemaSyntax, .unknownType, .wrongArity, .duplicateType, .redefinePrelude, .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag, .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream, .unguardedRecursion, .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace, .attributeOnSpread, .ruleInvalid, .ruleTooLarge, .ruleExample: .schemaFiles
-        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .missingRule, .ruleVectors, .packageManifest, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
+        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
         case .typeMismatch, .notAnInteger, .outOfRange, .missingField, .unknownField, .unknownTag, .wrongPayload, .invalidTime, .invalidSecret, .ruleRejected, .codecRejected, .cannotEncode, .cyclicValue, .valueChanged, .stepBudget, .tooManyNodes: .decoding
         case .jsonSyntax, .unpairedSurrogate, .hausJsonForm, .hausJsonVersion, .hausJsonNumber, .hausJsonBytes, .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm: .json
         case .unknownAttribute, .deprecated, .unlistedField, .unlistedTag, .unusedCodec: .hints
@@ -609,8 +601,6 @@ extension HausError.Code {
         case .importCycle: "Move the shared types to a file both import."
         case .duplicatePackage: "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`."
         case .undeclaredPackage: "Give the package to the build."
-        case .missingRule: "Use a binding that checks rules in the rule language."
-        case .ruleVectors: "Write the rule's cases as `ok` and `bad` examples of the type."
         case .packageManifest: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version."
         case .packageVersion: "Release both with the same version: change them together."
         case .packagePath: "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."
@@ -629,7 +619,7 @@ extension HausError.Code {
         case .unknownField: "Remove the field, fix its spelling, or add it to the schema."
         case .unknownTag: "Use one of the variant's tags, fix the spelling, or add the tag to the schema."
         case .wrongPayload: "Write the payload the schema gives the tag: none, one record, or its positional arguments; the message says which."
-        case .invalidTime: "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type."
+        case .invalidTime: "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type."
         case .invalidSecret: "Write a value of the secret's type; the value isn't shown, so check it where it comes from."
         case .ruleRejected: "Write a value the rule accepts: the rule, in the schema that defines the type, says which (its `by`, conditions and examples). To accept other values, use another type."
         case .codecRejected: "Write a value the application's codec accepts; the codec (its cause, in the error) says which."

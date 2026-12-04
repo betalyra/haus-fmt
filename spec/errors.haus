@@ -695,22 +695,6 @@ Code {
   fix: "Give the package to the build.",
 },
 Code {
-  code: "missing-rule",
-  category: Imports,
-  means: "Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); the code is deleted then (nothing has shipped).",
-  at: "No place.",
-  example: Text("(none in this specification: only bindings of packages.md 0.2 report it)"),
-  fix: "Use a binding that checks rules in the rule language.",
-},
-Code {
-  code: "rule-vectors",
-  category: Imports,
-  means: "Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; the code is deleted then.",
-  at: "The vector's place in its file.",
-  example: Text("(none in this specification: only bindings of packages.md 0.2 report it)"),
-  fix: "Write the rule's cases as `ok` and `bad` examples of the type.",
-},
-Code {
   code: "package-manifest",
   category: Imports,
   means: "A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).",
@@ -860,10 +844,10 @@ Code {
 Code {
   code: "invalid-time",
   category: Decoding,
-  means: "A std/time value whose text the std/time rule rejects: a day that doesn't exist, a missing offset, a lowercase `t` (spec/std/time.md).",
+  means: "A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15).",
   at: "The string: `$[0]` for `Date(\"2026-02-30\")`.",
   example: Decode { schema: "import std/time (Date)\ntype Root = { on: Date }", data: "{ on: Date(\"2026-02-30\") }" },
-  fix: "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type.",
+  fix: "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type.",
 },
 Code {
   code: "invalid-secret",

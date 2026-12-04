@@ -704,8 +704,8 @@ Types come from three tiers:
 | Tier | Contents | Rules about values | Bindings |
 |---|---|---|---|
 | **Prelude** ([`prelude.schema.haus`](prelude.schema.haus)) | the data model: `Bool`, `Maybe`, `Result`, `String`, `Bytes`, `Array a`, `Map v`, records, `Stream a` (only as the whole type of a definition, §14), `Int`, `Int8`…`UInt64`, `Float32`, `Float64`, `Decimal`, `Any`, `Secret a` | built in (ranges of `Int8`…) | MUST support |
-| **Standard modules** ([`std/`](std)) | [`std/time`](std/time.schema.haus) and `std/uuid` | built in: the [std/time rule](std/time.md) | MUST support |
-| **Schema packages** (§13.3) | the official extensions ([`../extensions`](../extensions)): `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`; packages of any other organisation | rules in the rule language, in the package's schema ([`rules.md`](rules.md)), which every schema binding checks | MAY offer codecs |
+| **Standard modules** ([`std/`](std)) | [`std/time`](std/time.schema.haus) and [`std/uuid`](std/uuid.schema.haus) | rules in the rule language, in the modules' schemas ([`rules.md`](rules.md)) | MUST support |
+| **Schema packages** (§13.3) | the official extensions ([`../extensions`](../extensions)): `@haus-fmt/money`, `@haus-fmt/geo`; packages of any other organisation | rules in the rule language, in the package's schema ([`rules.md`](rules.md)), which every schema binding checks | MAY offer codecs |
 
 The official extensions are schema packages like any other, under the scope `@haus-fmt/`, which is reserved for them (§13.3).
 
@@ -735,7 +735,7 @@ A domain goes in a module even when it is built in: the prelude reserves its nam
 1. **It defines the type.** Without it, the text is no value of the type: no such date (`2026-02-30`), no such `Int8` (`300`), no such point on earth (a latitude of 91). It rests on the published definition of the thing, not on a host type (those differ between languages), and not on a subset someone prefers (UUIDs of version 7 only).
 2. **It needs only the one value.** No other field, clock, database, locale or registry lookup. Relations inside the one value count: a `BBox`'s south edge is not north of its north edge.
 3. **It is specified exactly.** This specification defines the rules of built-in types; any other rule is its text in the rule language ([`rules.md`](rules.md)), with examples that test it. It runs in linear time and gives the same result in every binding.
-4. **One spelling per value where possible.** A rule never changes equality, the canonical form or the hash (below), so two spellings of one value that it accepts stay two haus values. Its grammar leaves one spelling per value, with the exceptions it lists, as the std/time rule does.
+4. **One spelling per value where possible.** A rule never changes equality, the canonical form or the hash (below), so two spellings of one value that it accepts stay two haus values. Its grammar leaves one spelling per value, with the exceptions it lists, as std/time's rules do.
 
 A check that has several legitimate definitions (which codes are currencies: ISO 4217, a shop's own list, crypto currencies) is a type per definition, each with its own rule (in a package of its own, or beside the others in one package under a name of its own), and the application picks one by the type it imports. A check that is a preference (at most 9 passengers, UUIDs of version 7 only, email addresses of one domain) is the application's. Which tier a type's rule belongs to is §13.2's question.
 
@@ -757,10 +757,10 @@ Rules about values never change haus equality (§2), the canonical form or the h
 Standard modules ship with this specification and are versioned with it. A module only gains types; its rules never change (§10), so imports of standard modules carry no version.
 
 <!-- rule: prelude.std.time-rule -->
-- [`std/time`](std/time.schema.haus): `Date`, `Time`, `DateTime`, `Instant`, `ZonedDateTime`, `Duration`, `YearMonth`, `TimeZone`, the model of JavaScript's Temporal and java.time. Values are a tag around a string; the strings a schema binding accepts are defined by the [std/time rule](std/time.md), a strict subset of RFC 3339, RFC 9557 and ISO 8601. Nothing in it depends on a registry: zone names are checked for their syntax, never looked up.
+- [`std/time`](std/time.schema.haus): `Date`, `Time`, `DateTime`, `Instant`, `ZonedDateTime`, `Duration`, `YearMonth`, `TimeZone`, the model of JavaScript's Temporal and java.time. Values are a tag around a string; the strings a schema binding accepts are defined by each type's rule, written in the rule language in the module's schema, a strict subset of RFC 3339, RFC 9557 and ISO 8601 ([`std/time.md`](std/time.md) gives the reasons). Nothing in it depends on a registry: zone names are checked for their syntax, never looked up.
 
 <!-- rule: prelude.std.uuid -->
-- `std/uuid`: `Uuid`, a tag around a string. Its rule, in the rule language: RFC 9562's text form in lowercase only, 8-4-4-4-12 hex digits (one spelling per value; RFC 9562 asks for lowercase output); the version and variant are not checked, so new UUID versions never change it; the nil and max UUIDs are valid.
+- [`std/uuid`](std/uuid.schema.haus): `Uuid`, a tag around a string. Its rule, in the rule language: RFC 9562's text form in lowercase only, 8-4-4-4-12 hex digits (one spelling per value; RFC 9562 asks for lowercase output); the version and variant are not checked, so new UUID versions never change it; the nil and max UUIDs are valid.
 
 <!-- rule: prelude.std.admission -->
 **When a type goes into a standard module.** The type's rule meets the four requirements of §13.1 with one definition that everyone shares, needs no lookup, and the type is universal; and the definition is stable enough to be **versioned with this specification**: a standard module only gains types, and changing an existing type's rule would need a new major version of haus. A package is versioned on its own and can change a rule with a major version. Both are checked by every schema binding, and both can have codecs (§13.4); host types are not a criterion. Time and UUIDs pass. Which codes are currencies has several legitimate definitions, so money is the package `@haus-fmt/money`, and `Decimal` already keeps amounts exact. Coordinates have one definition but are not universal: `@haus-fmt/geo`.
@@ -880,7 +880,7 @@ Errors inside an imported file are reported at the import, with their place in t
 |---|---|---|
 | major | everything not listed below, for example: removing or renaming types, fields or tags; changing a field's type or a tag's payload; adding a required field (a `Maybe` field is required); making an optional field required or a required one optional; adding a field or tag to a closed type; making a type `closed` or open | none |
 | minor | new types; new optional fields (`x?: T`) in open records; new tags in open variants | see below |
-| patch | comments, documentation and attributes (§14) | nothing changes |
+| patch | comments, documentation and attributes (§14); a rule's messages, `by` and examples, and rewrites of a rule that keep its set of values ([`rules.md`](rules.md) §11) | nothing changes |
 
 A minor version guarantees, between any two versions of the same major:
 
@@ -1152,7 +1152,7 @@ A value outside an integer type's range is an error, never wrapped or clamped. F
 | `Map v` | a record with any keys, whose values `v` all accept. As for records (§2), the order of its entries carries no meaning. |
 | `Any` | any value, kept exactly as parsed: the binding's value tree (§9.5 applies, as for unknown values). Encoding writes it back unchanged, after checking it is a value within the limits (§9.8). |
 | `Secret a` | exactly what `a` accepts, decoded as `a` decodes it, in a host type that hides it (below) |
-| `Date`, `Time`, … (std/time) | the type's own tag with exactly one string argument that the [std/time rule](std/time.md) accepts: `Date("2026-11-13")`. `Instant("2026-11-13T10:00:00Z")` is not a `Date`. These types are built in: any other value is `type-mismatch` at the value (`Date(1)` and `Instant("…")` for a `Date` at `$`, not `unknown-tag` or `wrong-payload` as the module's schema text would say), and a string the std/time rule rejects is `invalid-time` at the string (`$[0]`). |
+| `Date`, `Time`, … (std/time) | the type's own tag with exactly one string argument that the type's rule ([`std/time.schema.haus`](std/time.schema.haus)) accepts: `Date("2026-11-13")`. `Instant("2026-11-13T10:00:00Z")` is not a `Date`. These types are built in: any other value is `type-mismatch` at the value (`Date(1)` and `Instant("…")` for a `Date` at `$`, not `unknown-tag` or `wrong-payload` as the module's schema text would say), and a string the type's rule rejects is `invalid-time` at the string (`$[0]`), not `rule-rejected`. |
 
 **Records.** `{ … }` accepts a record in which:
 

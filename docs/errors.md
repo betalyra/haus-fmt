@@ -32,7 +32,7 @@ Bindings also give each error as JSON, so tools and agents can act on it:
 
 **Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread), [rule-invalid](#rule-invalid), [rule-too-large](#rule-too-large), [rule-example](#rule-example)
 
-**Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [undeclared-package](#undeclared-package), [missing-rule](#missing-rule), [rule-vectors](#rule-vectors), [package-manifest](#package-manifest), [package-version](#package-version), [package-path](#package-path), [package-name](#package-name), [package-crate](#package-crate), [package-install-script](#package-install-script), [package-files](#package-files), [package-wrapper](#package-wrapper), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
+**Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [undeclared-package](#undeclared-package), [package-manifest](#package-manifest), [package-version](#package-version), [package-path](#package-path), [package-name](#package-name), [package-crate](#package-crate), [package-install-script](#package-install-script), [package-files](#package-files), [package-wrapper](#package-wrapper), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
 
 **Decoding and encoding:** [type-mismatch](#type-mismatch), [not-an-integer](#not-an-integer), [out-of-range](#out-of-range), [missing-field](#missing-field), [unknown-field](#unknown-field), [unknown-tag](#unknown-tag), [wrong-payload](#wrong-payload), [invalid-time](#invalid-time), [invalid-secret](#invalid-secret), [rule-rejected](#rule-rejected), [codec-rejected](#codec-rejected), [cannot-encode](#cannot-encode), [cyclic-value](#cyclic-value), [value-changed](#value-changed), [step-budget](#step-budget), [too-many-nodes](#too-many-nodes)
 
@@ -955,26 +955,6 @@ For example: (none: no input has this error).
 
 **Fix:** Give the package to the build.
 
-## missing-rule
-
-*Imports.* Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); the code is deleted then (nothing has shipped).
-
-**Reported at:** No place. *(Informative, §8.)*
-
-For example: (none in this specification: only bindings of packages.md 0.2 report it).
-
-**Fix:** Use a binding that checks rules in the rule language.
-
-## rule-vectors
-
-*Imports.* Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; the code is deleted then.
-
-**Reported at:** The vector's place in its file. *(Informative, §8.)*
-
-For example: (none in this specification: only bindings of packages.md 0.2 report it).
-
-**Fix:** Write the rule's cases as `ok` and `bad` examples of the type.
-
 ## package-manifest
 
 *Imports.* A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
@@ -1199,7 +1179,7 @@ Some(1, 2)
 
 ## invalid-time
 
-*Decoding and encoding.* A std/time value whose text the std/time rule rejects: a day that doesn't exist, a missing offset, a lowercase `t` (spec/std/time.md).
+*Decoding and encoding.* A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15).
 
 **Reported at:** The string: `$[0]` for `Date("2026-02-30")`.
 
@@ -1212,7 +1192,7 @@ type Root = { on: Date }
 { on: Date("2026-02-30") }
 ```
 
-**Fix:** Write the date or time as the std/time rule says (spec/std/time.md); the message names the type.
+**Fix:** Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type.
 
 ## invalid-secret
 

@@ -9,12 +9,12 @@ references such as "core §14" are to sections of the core, the other
 references are to this document. The syntax is also in
 [`grammar.ebnf`](grammar.ebnf).
 
-This chapter is a draft: anything in it may still change. It replaces the
-package rules of [`packages.md`](packages.md) draft 0.2 (a rule in prose,
-its vectors, and its code in each binding), which draft 0.3 of that document
-removes: a package's rules are written in its `schema.haus` in this
-language, and every schema binding checks them ([`packages.md`](packages.md)
-§6).
+This chapter is a draft: anything in it may still change. The rules of the
+standard modules ([`std/time`](std/time.schema.haus),
+[`std/uuid`](std/uuid.schema.haus)) and of the official packages are written
+in this language, in their schemas. A package's rules are written in its
+`schema.haus`, and every schema binding checks them
+([`packages.md`](packages.md) §6).
 
 "MUST", "SHOULD" and "MAY" are used as in RFC 2119.
 

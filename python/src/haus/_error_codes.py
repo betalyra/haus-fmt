@@ -94,8 +94,6 @@ ErrorCode: TypeAlias = Literal[
     "import-cycle",
     "duplicate-package",
     "undeclared-package",
-    "missing-rule",
-    "rule-vectors",
     "package-manifest",
     "package-version",
     "package-path",
@@ -302,8 +300,6 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
             "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`.",
         ),
         "undeclared-package": ErrorInfo("imports", "Give the package to the build."),
-        "missing-rule": ErrorInfo("imports", "Use a binding that checks rules in the rule language."),
-        "rule-vectors": ErrorInfo("imports", "Write the rule's cases as `ok` and `bad` examples of the type."),
         "package-manifest": ErrorInfo(
             "imports", 'Write `{ name: "@org/name", version: "1.2.0" }`, in lowercase, with a full version.'
         ),
@@ -353,7 +349,7 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         ),
         "invalid-time": ErrorInfo(
             "decoding",
-            "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type.",
+            "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type.",
         ),
         "invalid-secret": ErrorInfo(
             "decoding", "Write a value of the secret's type; the value isn't shown, so check it where it comes from."

@@ -329,14 +329,6 @@ ErrorCode := [].{
 	undeclared_package : Str
 	undeclared_package = "undeclared-package"
 
-	## `missing-rule` (imports): Being removed: the package rules of packages.md 0.2 are replaced by rules in the rule language (rules.md), which every schema binding checks. Bindings report it until they check rules in the rule language (the rule-language integration's phase B); the code is deleted then (nothing has shipped). Reported at (informative): No place.
-	missing_rule : Str
-	missing_rule = "missing-rule"
-
-	## `rule-vectors` (imports): Being removed: a package's rule vectors (packages.md 0.2) are replaced by a rule's `ok` and `bad` examples (rules.md §4.4). Bindings report it until they check rules in the rule language; the code is deleted then. Reported at (informative): The vector's place in its file.
-	rule_vectors : Str
-	rule_vectors = "rule-vectors"
-
 	## `package-manifest` (imports): A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
 	package_manifest : Str
 	package_manifest = "package-manifest"
@@ -409,7 +401,7 @@ ErrorCode := [].{
 	wrong_payload : Str
 	wrong_payload = "wrong-payload"
 
-	## `invalid-time` (decoding): A std/time value whose text the std/time rule rejects: a day that doesn't exist, a missing offset, a lowercase `t` (spec/std/time.md). Reported at: The string: `$[0]` for `Date("2026-02-30")`.
+	## `invalid-time` (decoding): A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15). Reported at: The string: `$[0]` for `Date("2026-02-30")`.
 	invalid_time : Str
 	invalid_time = "invalid-time"
 
@@ -511,7 +503,7 @@ ErrorCode := [].{
 
 	## Every code, in the catalogue's order.
 	all : List(Str)
-	all = ["invalid-utf8", "version-directive", "expected-value", "missing-comma", "payload-newline", "unexpected-closer", "unclosed-bracket", "null-literal", "boolean-literal", "bare-identifier", "expected-key", "uppercase-key", "block-string-key", "missing-colon", "duplicate-key", "empty-payload", "invalid-number", "unterminated-string", "string-line-break", "control-character", "bidi-control", "invalid-escape", "invalid-unicode-escape", "block-string-opening", "block-string-closing", "block-string-indent", "unterminated-block-string", "unterminated-bytes", "bytes-not-hex", "bytes-odd-digits", "lone-carriage-return", "unterminated-comment", "stray-slash", "nesting-too-deep", "number-too-long", "exponent-too-large", "string-too-long", "key-too-long", "tag-too-long", "value-too-long", "unsupported-depth", "not-one-value", "stream-truncated", "schema-syntax", "unknown-type", "wrong-arity", "duplicate-type", "redefine-prelude", "unknown-parameter", "invalid-parameter", "underscore-type", "duplicate-field", "duplicate-tag", "closed-empty-variant", "invalid-spread", "spread-cycle", "row-parameter", "misplaced-stream", "unguarded-recursion", "growing-recursion", "type-too-deep", "attribute-arguments", "attribute-twice", "attribute-space", "attribute-on-spread", "rule-invalid", "rule-too-large", "rule-example", "unknown-module", "unknown-import", "duplicate-import", "import-unavailable", "import-not-found", "import-outside-root", "import-version", "import-cycle", "duplicate-package", "undeclared-package", "missing-rule", "rule-vectors", "package-manifest", "package-version", "package-path", "package-name", "package-crate", "package-install-script", "package-files", "package-wrapper", "codec-unreachable", "file-too-large", "too-many-files", "type-mismatch", "not-an-integer", "out-of-range", "missing-field", "unknown-field", "unknown-tag", "wrong-payload", "invalid-time", "invalid-secret", "rule-rejected", "codec-rejected", "cannot-encode", "cyclic-value", "value-changed", "step-budget", "too-many-nodes", "json-syntax", "unpaired-surrogate", "haus-json-form", "haus-json-version", "haus-json-number", "haus-json-bytes", "invalid-tag", "invalid-base64", "missing-member", "unexpected-member", "no-json-form", "unknown-attribute", "deprecated", "unlisted-field", "unlisted-tag", "unused-codec"]
+	all = ["invalid-utf8", "version-directive", "expected-value", "missing-comma", "payload-newline", "unexpected-closer", "unclosed-bracket", "null-literal", "boolean-literal", "bare-identifier", "expected-key", "uppercase-key", "block-string-key", "missing-colon", "duplicate-key", "empty-payload", "invalid-number", "unterminated-string", "string-line-break", "control-character", "bidi-control", "invalid-escape", "invalid-unicode-escape", "block-string-opening", "block-string-closing", "block-string-indent", "unterminated-block-string", "unterminated-bytes", "bytes-not-hex", "bytes-odd-digits", "lone-carriage-return", "unterminated-comment", "stray-slash", "nesting-too-deep", "number-too-long", "exponent-too-large", "string-too-long", "key-too-long", "tag-too-long", "value-too-long", "unsupported-depth", "not-one-value", "stream-truncated", "schema-syntax", "unknown-type", "wrong-arity", "duplicate-type", "redefine-prelude", "unknown-parameter", "invalid-parameter", "underscore-type", "duplicate-field", "duplicate-tag", "closed-empty-variant", "invalid-spread", "spread-cycle", "row-parameter", "misplaced-stream", "unguarded-recursion", "growing-recursion", "type-too-deep", "attribute-arguments", "attribute-twice", "attribute-space", "attribute-on-spread", "rule-invalid", "rule-too-large", "rule-example", "unknown-module", "unknown-import", "duplicate-import", "import-unavailable", "import-not-found", "import-outside-root", "import-version", "import-cycle", "duplicate-package", "undeclared-package", "package-manifest", "package-version", "package-path", "package-name", "package-crate", "package-install-script", "package-files", "package-wrapper", "codec-unreachable", "file-too-large", "too-many-files", "type-mismatch", "not-an-integer", "out-of-range", "missing-field", "unknown-field", "unknown-tag", "wrong-payload", "invalid-time", "invalid-secret", "rule-rejected", "codec-rejected", "cannot-encode", "cyclic-value", "value-changed", "step-budget", "too-many-nodes", "json-syntax", "unpaired-surrogate", "haus-json-form", "haus-json-version", "haus-json-number", "haus-json-bytes", "invalid-tag", "invalid-base64", "missing-member", "unexpected-member", "no-json-form", "unknown-attribute", "deprecated", "unlisted-field", "unlisted-tag", "unused-codec"]
 
 	## The catalogue's fix for a code, which errors report as their hint:
 	## `ErrorCode.hint("missing-comma")` is "Add a comma between the two values.".
@@ -596,8 +588,6 @@ ErrorCode := [].{
 		"import-cycle" => "Move the shared types to a file both import."
 		"duplicate-package" => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`."
 		"undeclared-package" => "Give the package to the build."
-		"missing-rule" => "Use a binding that checks rules in the rule language."
-		"rule-vectors" => "Write the rule's cases as `ok` and `bad` examples of the type."
 		"package-manifest" => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version."
 		"package-version" => "Release both with the same version: change them together."
 		"package-path" => "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."
@@ -616,7 +606,7 @@ ErrorCode := [].{
 		"unknown-field" => "Remove the field, fix its spelling, or add it to the schema."
 		"unknown-tag" => "Use one of the variant's tags, fix the spelling, or add the tag to the schema."
 		"wrong-payload" => "Write the payload the schema gives the tag: none, one record, or its positional arguments; the message says which."
-		"invalid-time" => "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type."
+		"invalid-time" => "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type."
 		"invalid-secret" => "Write a value of the secret's type; the value isn't shown, so check it where it comes from."
 		"rule-rejected" => "Write a value the rule accepts: the rule, in the schema that defines the type, says which (its `by`, conditions and examples). To accept other values, use another type."
 		"codec-rejected" => "Write a value the application's codec accepts; the codec (its cause, in the error) says which."
@@ -727,8 +717,6 @@ ErrorCode := [].{
 		"import-cycle" => "imports"
 		"duplicate-package" => "imports"
 		"undeclared-package" => "imports"
-		"missing-rule" => "imports"
-		"rule-vectors" => "imports"
 		"package-manifest" => "imports"
 		"package-version" => "imports"
 		"package-path" => "imports"
