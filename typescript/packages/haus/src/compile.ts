@@ -4,7 +4,7 @@
  *
  *   const schema = pipe(
  *     await Sources.read("order.schema.haus", nodeFiles),      // nodeFiles from @haus-fmt/haus/node; or Sources.make(…) from data
- *     Result.map(Sources.withPackage(Package.shapeOnly(acme))),
+ *     Result.map(Sources.withPackage(acme)),
  *     Result.flatMap(Schema.compile),
  *     Result.flatMap(Schema.withCodec(instantAsDate)),
  *   )
@@ -15,27 +15,24 @@
  * compile can run with no file system.
  * A compile has the official packages built in, the packages the sources
  * carry (values and directories read), and nothing else: it never looks for
- * a package (packages.md §2). The rules written in the schema files, in the
- * rule language (spec/rules.md), are loaded with them and always checked.
- * Until the switch-over to packages draft 0.3, it also checks the `rules`
- * field of each package the schema reaches and requires an implementation of
- * every such rule of a type the schema reaches (`missing-rule`), unless the
- * package is taken shape-only. Rules are checked on every value of their type
- * that is decoded or encoded, before any codec.
+ * a package (packages.md §2). The rules written in the schema files, the
+ * packages' and the standard modules' included, in the rule language
+ * (spec/rules.md), are loaded with them and always checked: on every value of
+ * their type that is decoded or encoded, before any codec.
  *
  * Every function that can fail gives a Result; none throws (a value changed
  * after it was built is a programming error, `value-changed`).
  */
 import { quoteText } from "./chars.js"
-import { checkWellFormed, decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, START, type ErrorCode, type HausError, type MissingRule } from "./errors.js"
+import { checkWellFormed, decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, START, type ErrorCode, type HausError } from "./errors.js"
 import type { FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
-import { checkSchemaText, RULE_NAME, ruleTypes, sameTexts, shownPackage, type Package, type Rule } from "./package.js"
+import { checkSchemaText, rulesFieldProblem, sameTexts, shownPackage, type Package } from "./package.js"
 import { Parser, withDefaults } from "./parser.js"
 import { BUILT_IN_TYPE_IDS, type CodecWarning } from "./codec-ids.js"
 import { attempt, Result } from "./result.js"
 import * as h from "./schema.js"
-import { fromSchemaFile, ruleOfType, type CompiledSchemaFile, type TypeRule } from "./schema-compile.js"
+import { fromSchemaFile, type CompiledSchemaFile } from "./schema-compile.js"
 import { ModuleError, parseSchemaFile, PRELUDE_ARITY, type Definition, type Instance, type ModuleResolver, type ParseSchemaOptions, type ResolvedModule, type SchemaFile, type SchemaWarning, type Type as SchemaType } from "./schema-file.js"
 import { readSources, readSourcesSync, type ReadSourcesOptions } from "./read.js"
 import type { FilesSync } from "./files.js"
@@ -123,7 +120,7 @@ const withPackage: {
  * (`nodeFiles`, `Files.fromMap`, your own over `fetch`), `Sources.readSync`
  * through file access that answers at once, `Sources.make(entry, files)`
  * takes plain data, and `Sources.withPackage(pkg)` gives a compile a package
- * as a value (a library's bundle, `Package.shapeOnly(…)`, `Package.withRule(…)`).
+ * as a value (a library's bundle, `Package.make(…)`).
  */
 export const Sources = Object.freeze({ read: readSources, readSync: readSourcesSync, make, withPackage, is: isSources })
 
@@ -189,12 +186,9 @@ const engineCodec = (c: Codec<string, unknown, unknown, unknown>) => ({
 
 // ── Schema ───────────────────────────────────────────────────
 
-/** A type's rule as the engine checks it: a package rule's name (none for the rule language), and why it rejects a value, or undefined. */
-type Check = TypeRule
-
 /**
- * A compiled schema: the entry file's types, the packages it reaches with
- * their rules, and the codecs set. `H` (type-level only) holds the host
+ * A compiled schema: the entry file's types, the packages it reaches (their
+ * rules, like every file's, on its definitions), and the codecs set. `H` (type-level only) holds the host
  * types the codecs choose, by type id; `E` the errors their `decode`s fail
  * with, which decoding gives back as `HausCodecRejectedError<E>`.
  */
@@ -210,8 +204,6 @@ export interface Schema<H = {}, E = never> {
   readonly "~hosts"?: H
   /** Type-level only: the errors the codecs' `decode`s fail with. */
   readonly "~errors"?: E
-  /** @internal The rules checked, by type id: the rule-language rules of the types reached, and the package rules implemented by the program. */
-  readonly rules: ReadonlyMap<string, Check>
   /** @internal The codecs set, by type id. */
   readonly codecs: ReadonlyMap<string, Codec<string, unknown, unknown, unknown>>
   /** @internal Every named type the schema reaches, by id: zero-argument instances, and the definitions of the others. */
@@ -222,9 +214,6 @@ export interface Schema<H = {}, E = never> {
 }
 
 const isSchema = (u: unknown): u is Schema<unknown, unknown> => typeof u === "object" && u !== null && (u as { _tag?: unknown })._tag === "Schema"
-
-/** The package of a type id: `@acme/codes` for `@acme/codes@1#Code`. */
-const packageOfId = (id: string): string => id.slice(0, id.indexOf("#")).replace(/@[0-9]+$/, "")
 
 /** A file's id, from its path: never in the form of a package's (`@org/name@N`, spec §13.3). */
 const fileIdOf = (path: string): string => {
@@ -257,17 +246,14 @@ const collect = (sources: Sources): Collected => {
     if (!sameTexts(builtIn, p)) {
       throw new HausPackageError(`${p.name} is an official package, built in at ${quoteText(builtIn.version)}; the copy given (${shownPackage(p)}) differs from it: an official package can't be replaced`, "duplicate-package")
     }
-    // The built-in one, as the program takes it (shape-only, or with rules of its own).
-    const known = byName.get(p.name)!
-    byName.set(p.name, merged(known, p))
     return true
   }
+  // Copies with the same files are one package: the first is kept.
   const add = (p: Package): void => {
     if (official(p)) return
     const first = byName.get(p.name)
     if (first === undefined) byName.set(p.name, p)
-    else if (sameTexts(first, p)) byName.set(p.name, merged(first, p))
-    else if (!clashes.has(p.name)) clashes.set(p.name, `two packages are named ${p.name}: ${shownPackage(first)} and ${shownPackage(p)}`)
+    else if (!sameTexts(first, p) && !clashes.has(p.name)) clashes.set(p.name, `two packages are named ${p.name}: ${shownPackage(first)} and ${shownPackage(p)}`)
   }
   // Given packages, with the dependencies of bundles (each once).
   const seen = new Set<Package>()
@@ -291,10 +277,6 @@ const collect = (sources: Sources): Collected => {
   }
   return { byName, clashes, skipped }
 }
-
-/** One package from two copies with the same files: shape-only if either is, with the rules of both. */
-const merged = (a: Package, b: Package): Package =>
-  a === b ? a : Object.freeze({ ...a, shapeOnly: a.shapeOnly || b.shapeOnly, rules: new Map([...a.rules, ...b.rules]), documents: a.documents ?? b.documents })
 
 /** The id of a package's schema: `@org/name@N`. */
 const packageId = (p: Package): string => `${p.name}@${p.version.split(".")[0]}`
@@ -324,6 +306,8 @@ const resolverOf = (sources: Sources, collected: Collected, reached: Map<string,
       const skipped = collected.skipped.length === 0 ? "" : `; these packages could not be read: ${collected.skipped.join(", ")}`
       throw new Error(`package not found: ${module} is not among the packages given (give it as a value with Sources.withPackage, or its directory to Sources.read)${skipped}`)
     }
+    const problem = rulesFieldProblem(p)
+    if (problem !== undefined) throw new ModuleError("package-manifest", problem)
     reached.set(p.name, p)
     return { key: `pkg:${p.name}`, id: packageId(p), text: p.schema, version: p.version, package: p.name, manifest: p.manifest, path: p.name }
   },
@@ -381,66 +365,24 @@ const reach = (file: SchemaFile): { readonly instances: Map<string, Instance>; r
   return { instances, definitions }
 }
 
-/**
- * The `rules` field of a package the schema reaches (packages.md §4): a
- * record from a type's name to its rule's name, each type defined in the
- * package's schema without parameters and not as a Stream, each rule's name
- * `[a-z][a-z0-9-]*`, and, for a package read from files, each rule's prose in
- * `rules/<name>.md`. Gives the rules by type name; `package-manifest` else.
- */
-const rulesOf = (p: Package, resolver: ModuleResolver): ReadonlyMap<string, string> => {
-  const bad = (why: string): never => {
-    throw new HausPackageError(`${p.name}: its manifest's rules field ${why}`, "package-manifest")
-  }
-  const field = p.rulesField
-  if (field === undefined) return new Map()
-  if (field.kind !== "record") return bad(`must be a record from a type's name to its rule's name, as rules: { "Code": "iso" }`)
-  // The package's own definitions, from its schema (its imports are packages, resolved as in the compile).
-  const own = parseSchemaFile(p.schema, { key: `pkg:${p.name}`, id: packageId(p), resolver })
-  const rules = new Map<string, string>()
-  for (const [type, rule] of field.fields) {
-    if (rule.kind !== "string") bad(`gives ${quoteText(type)} ${rule.kind === "array" ? "a list" : `a ${rule.kind}`}: a type has one rule, named by a string`)
-    const name = (rule as { readonly value: string }).value
-    if (!RULE_NAME.test(name)) bad(`names the rule ${quoteText(name)}: a rule's name is [a-z][a-z0-9-]*`)
-    const d = own.definition(type)
-    if (d === undefined) bad(`names ${quoteText(type)}, which its schema doesn't define`)
-    if (d!.params.length > 0) bad(`names ${quoteText(type)}, which has type parameters: a rule is for a type without parameters`)
-    if (d!.template.stream) bad(`names ${quoteText(type)}, which is a Stream: a rule decides on one value of its type`)
-    if (p.documents !== undefined && !p.documents.has(name)) bad(`names the rule ${name}, whose prose rules/${name}.md the package doesn't have (a regular file, not a link)`)
-    rules.set(type, name)
-  }
-  return rules
-}
-
-/** A rule's implementation as the engine checks it, by its name: a Result's failure is why it rejects the value. */
-const checkOf = (name: string, rule: Rule): Check => ({
-  name,
-  check: (value) => {
-    const r = rule(value)
-    return r._tag === "Failure" ? r.failure : undefined
-  },
-})
-
-/** The message of `missing-rule` (packages.md §7). */
-const missingMessage = (id: string, rule: string): string =>
-  `${id} has the rule ${rule}, and this program has no implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)`
-
-/** The Schema of `file` with `rules` and `codecs`; its engine is built when first used. */
+/** The Schema of `file` with `codecs`; its engine is built when first used. */
 const schemaOf = <H, E>(parts: Omit<Schema<H, E>, "_tag" | "engine" | "~hosts" | "~errors">): Schema<H, E> => {
   let engine: CompiledSchemaFile | undefined
   return Object.freeze({
     _tag: "Schema",
     ...parts,
-    engine: () => (engine ??= fromSchemaFile(parts.file, { codecs: [...parts.codecs.values()].map(engineCodec), rules: parts.rules })),
+    engine: () => (engine ??= fromSchemaFile(parts.file, { codecs: [...parts.codecs.values()].map(engineCodec) })),
   })
 }
 
 /**
  * Compile sources (spec §14, packages.md §7): the entry file and the files
- * it imports, the official packages and the packages given. Fails with the
- * schema file's errors (HausSchemaFileError, at their place), the package
- * layer's (HausPackageError: `duplicate-package`, `package-manifest`,
- * `missing-rule`), never with an exception.
+ * it imports, the official packages and the packages given, each file's
+ * rules loaded with it. Fails with the schema file's errors
+ * (HausSchemaFileError, at their place: a rule that doesn't load, a package
+ * whose manifest has the field `rules` at the import that reaches it), the
+ * package layer's (HausPackageError: `duplicate-package`,
+ * `package-manifest`), never with an exception.
  */
 const compile = (sources: Sources): Result<Schema, HausError> =>
   attempt(() => {
@@ -449,35 +391,9 @@ const compile = (sources: Sources): Result<Schema, HausError> =>
     const resolver = resolverOf(sources, collected, reached)
     const entryText = sources.files.get(sources.entry)!
     const file = parseSchemaFile(entryText, { key: sources.entry, id: sources.id ?? fileIdOf(sources.entry), resolver })
-    // Each package reached: its rules field first, whatever is reached of it (packages.md §4).
-    const ruleNames = new Map<string, string>()
-    for (const p of [...reached.values()]) for (const [type, rule] of rulesOf(p, resolver)) ruleNames.set(`${packageId(p)}#${type}`, rule)
     const { instances, definitions } = reach(file)
-    // The rules in the rule language of the types reached (rules.md), always checked; then, until the switch-over,
-    // every package rule of a reached type needs an implementation, unless its package is taken shape-only.
-    const rules = new Map<string, Check>()
-    const missing: MissingRule[] = []
-    for (const [id, inst] of instances) {
-      const own = inst.definition.rule
-      if (own !== undefined) {
-        rules.set(id, { name: undefined, check: own })
-        continue
-      }
-      const rule = ruleNames.get(id)
-      if (rule === undefined) continue
-      const p = reached.get(packageOfId(id))!
-      if (p.shapeOnly) continue
-      const implementation = p.rules.get(id.slice(id.indexOf("#") + 1))
-      if (implementation === undefined) missing.push({ type: id, rule })
-      else rules.set(id, checkOf(rule, implementation))
-    }
-    // One error listing every type the program lacks a rule for, sorted by type id.
-    if (missing.length > 0) {
-      missing.sort((a, b) => (a.type < b.type ? -1 : a.type > b.type ? 1 : 0))
-      throw new HausPackageError(missing.map((m) => missingMessage(m.type, m.rule)).join("; "), "missing-rule", missing)
-    }
     const packages = new Map([...reached.values()].sort((a, b) => (a.name < b.name ? -1 : 1)).map((p) => [p.name, p]))
-    return schemaOf<{}, never>({ file, packages, warnings: file.warnings, rules, codecs: new Map(), instances, definitions })
+    return schemaOf<{}, never>({ file, packages, warnings: file.warnings, codecs: new Map(), instances, definitions })
   }, isHausError)
 
 /** Why the type `id` can't have a codec (packages.md §7), or undefined. */
@@ -736,54 +652,41 @@ export const Schema = Object.freeze({ compile, withCodec, decode, decodeValue, e
 export const engineSchemaOf = (schema: Schema<unknown, unknown>, type: Type | StreamType): h.AnySchema => engineSchema(schema, type)
 
 /**
- * A package's rule as a check-only run checks it (packages.md §6): the type's
- * id, the rule's name, and why it rejects the value at the type's place
- * (decoded without codecs, as decoding hands it), or undefined.
+ * A type's rule as a check-only run checks it (packages.md §6): the type's
+ * id, and why its rule rejects the value at the type's place (decoded
+ * without codecs, as decoding hands it), or undefined.
  */
 export interface CheckRule {
   readonly type: string
-  /** A package rule's name; none for a rule of the rule language. */
-  readonly rule: string | undefined
   readonly check: (value: Value) => string | undefined
 }
 
 /** The rules to check by instance: each named type's, or undefined. */
 export type CheckRules = (inst: Instance) => CheckRule | undefined
 
-/** The rules of the schema's types and of `rules`, by instance, run on what `engine` decodes without codecs. */
-const checkRulesOf = (rules: ReadonlyMap<string, Check>, engine: () => CompiledSchemaFile): CheckRules => (inst) => {
-  const rule = inst.args.length > 0 ? undefined : ruleOfType(inst.definition, rules)
-  if (rule === undefined) return undefined
+/** The rules of the types, by instance, run on what `engine` decodes without codecs. */
+const checkRulesOf = (engine: () => CompiledSchemaFile): CheckRules => (inst) => {
+  if (inst.args.length > 0 || inst.definition.rule === undefined) return undefined
   const check = engine().ruleOf(inst)
-  return check === undefined ? undefined : { type: inst.definition.id, rule: rule.name, check: (value) => check(value) }
+  return check === undefined ? undefined : { type: inst.definition.id, check: (value) => check(value) }
 }
 
 /**
- * The packages' rules of a compiled schema, for checking only (packages.md
- * §6; `checkText(schema, …)` checks them by default): each type's rule run on
+ * The rules of a compiled schema, for checking only (packages.md §6;
+ * `checkText(schema, …)` checks them by default): each type's rule run on
  * the value as decoding hands it, without codecs, so checking and decoding
- * accept the same values. A package taken shape-only has none.
+ * accept the same values.
  */
-export const checkRules = (schema: Schema<unknown, unknown>): CheckRules => checkRulesOf(schema.rules, schema.engine)
-
-/** The official packages' rules (built in, packages.md §2), by type id. */
-const officialRules: ReadonlyMap<string, Check> = new Map(
-  [...OFFICIAL.values()].flatMap((p) => [...ruleTypes(p.rulesField)].flatMap(([type, name]) => {
-    const rule = p.rules.get(type)
-    return rule === undefined ? [] : [[`${packageId(p)}#${type}`, checkOf(name, rule)] as const]
-  })),
-)
+export const checkRules = (schema: Schema<unknown, unknown>): CheckRules => checkRulesOf(schema.engine)
 
 /**
  * @internal The rules a check-only run of a schema file alone checks
- * (`checkText(file, …)`, packages.md §7 "Tools"): the rules written in its
- * files and its packages' schemas, and the official packages' package rules,
- * built in. Package rules implemented by the program come with a compiled
- * schema (`checkText(schema, …)`).
+ * (`checkText(file, …)`): the rules written in its files, its packages' and
+ * standard modules' schemas included, as `checkText(schema, …)` checks them.
  */
-export const officialCheckRules = (file: SchemaFile): CheckRules => {
+export const fileCheckRules = (file: SchemaFile): CheckRules => {
   let engine: CompiledSchemaFile | undefined
-  return checkRulesOf(officialRules, () => (engine ??= fromSchemaFile(file, { rules: officialRules })))
+  return checkRulesOf(() => (engine ??= fromSchemaFile(file)))
 }
 
 /**
@@ -808,33 +711,4 @@ export const schemaFileAt = (path: string, files: FilesSync, options: ReadSource
   const sources = readSourcesSync(path, files, options)
   if (sources._tag === "Failure") throw sources.failure
   return parseOptionsOf(sources.success)
-}
-
-/** A package whose rules a tool doesn't check (packages.md §7, "Tools"): its name and `Type: rule` list. */
-export interface UncheckedRules {
-  readonly name: string
-  readonly rules: string
-}
-
-const shapeOnlyWithoutRules = (p: Package): Package => (OFFICIAL.has(p.name) || p.rules.size > 0 ? p : Object.freeze({ ...p, shapeOnly: true }))
-
-/**
- * @internal A compile for tools that check schemas without a program (an
- * editor, packages.md §7 "Tools"): the official packages' rules are checked
- * (built in), every other package without implementations is taken
- * shape-only, and the packages whose rules go unchecked are listed, for a
- * hint at their imports.
- */
-export const compileForTool = (sources: Sources): Result<{ readonly schema: Schema; readonly unchecked: readonly UncheckedRules[] }, HausError> => {
-  const shaped = sourcesOf({
-    ...sources,
-    packages: sources.packages.map(shapeOnlyWithoutRules),
-    folders: sources.folders.map((f) => ({ ...f, packages: f.packages.map(shapeOnlyWithoutRules) })),
-  })
-  return Result.map(compile(shaped), (schema) => ({
-    schema,
-    unchecked: [...schema.packages.values()]
-      .filter((p) => p.shapeOnly && p.rulesField?.kind === "record")
-      .map((p) => ({ name: p.name, rules: [...(p.rulesField as Extract<Value, { kind: "record" }>).fields].map(([t, r]) => `${t}: ${r.kind === "string" ? r.value : "?"}`).join(", ") })),
-  }))
 }

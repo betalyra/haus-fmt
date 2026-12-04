@@ -1,3 +1,7 @@
+/**
+ * std/time's rules (spec/std/time.schema.haus, built in): which strings each
+ * type accepts, checked by the rule engine, with the rules' messages.
+ */
 import { describe, expect, it } from "vitest"
 import { checkStdTime, type StdTimeType } from "../src/index.js"
 
@@ -38,68 +42,68 @@ const valid: ReadonlyArray<readonly [StdTimeType, string]> = [
 ]
 
 const invalid: ReadonlyArray<readonly [StdTimeType, string, string]> = [
-  ["Date", "2026-02-30", "2026-02 has no day 30"],
-  ["Date", "2026-02-29", "2026 is not a leap year"],
-  ["Date", "1900-02-29", "1900 is not a leap year"],
-  ["Date", "2026-13-01", "month 13 doesn't exist"],
-  ["Date", "2026-00-10", "month 00 doesn't exist"],
-  ["Date", "20261109", "write it like 2026-11-09"],
-  ["Date", "+12026-11-09", "write it like"],
-  ["Date", "2026-W45-1", "write it like"],
-  ["Date", "2026-313", "write it like"],
-  ["Time", "14:30", "write it like 14:30:00"],
-  ["Time", "24:00:00", "24:00 is not allowed"],
-  ["Time", "23:59:60", "leap seconds (:60) are not allowed"],
-  ["Time", "12:60:00", "minute 60 doesn't exist"],
-  ["Time", "12:00:00.1234567890", "write it like"],
-  ["DateTime", "2026-11-09t14:30:00", "write it like"],
-  ["DateTime", "2026-11-09 14:30:00", "write it like"],
-  ["DateTime", "2026-11-09T14:30:00Z", "write it like"],
-  ["Instant", "2026-11-09T14:30:00", "write it like 2026-11-09T14:30:00Z"],
-  ["Instant", "2026-11-09T14:30:00z", "write it like"],
-  ["Instant", "2026-11-09T14:30:00-00:00", "-00:00 is not allowed; write Z"],
-  ["Instant", "2026-11-09T14:30:00+24:00", "offset +24:00 is out of range"],
-  ["Instant", "2016-12-31T23:59:60Z", "leap seconds"],
-  ["ZonedDateTime", "2027-03-29T10:00:00[Europe/Lisbon]", "write it like"],
-  ["ZonedDateTime", "2027-03-29T10:00:00+01:00", "write it like"],
-  ["ZonedDateTime", "2027-03-29T10:00:00+01:00[!Europe/Lisbon]", "not an IANA zone name"],
-  ["ZonedDateTime", "2027-03-29T10:00:00+01:00[Europe/Lisbon][u-ca=iso8601]", "write it like"],
-  ["ZonedDateTime", "2027-03-29T10:00:00+01:00[Europe/../etc]", "not an IANA zone name"],
-  ["Duration", "P", "at least one component"],
-  ["Duration", "PT", "at least one component"],
-  ["Duration", "P1DT", "T must be followed"],
-  ["Duration", "+PT1H", "write it like"],
-  ["Duration", "PT1.5H", "write it like"],
-  ["Duration", "p1d", "write it like"],
-  ["Duration", "P4294967296Y", "too large"],
-  ["Duration", "P104249991375D", "below 2^53 seconds"],
-  ["Duration", "P01D", "leading zero"],
-  ["Duration", "PT00S", "leading zero"],
-  ["Duration", "PT01.5S", "leading zero"],
-  ["Duration", "-P0D", "a duration leaves out components that are zero"],
-  ["Duration", "-PT0S", "a zero duration has no sign"],
-  ["Duration", "-PT0.000S", "a zero duration has no sign"],
-  ["Duration", "-P0Y0M", "a duration leaves out components that are zero"],
-  ["Duration", "P0D", "a duration leaves out components that are zero"],
-  ["Duration", "P1DT0S", "a duration leaves out components that are zero"],
-  ["Duration", "P0Y1D", "a duration leaves out components that are zero"],
-  ["Duration", "PT1H0M", "a duration leaves out components that are zero"],
-  ["Duration", "PT1M0.0S", "a duration leaves out components that are zero"],
-  ["Duration", "P1DT0.00S", "a duration leaves out components that are zero"],
-  ["Duration", "P1Y0W", "a duration leaves out components that are zero"],
-  ["Duration", "PT0H1S", "a duration leaves out components that are zero"],
-  ["Duration", "PT0M0S", "a duration leaves out components that are zero"],
-  ["YearMonth", "2026-13", "month 13 doesn't exist"],
-  ["YearMonth", "2026-1", "write it like"],
-  ["TimeZone", "europe lisbon", "not an IANA zone name"],
-  ["TimeZone", "/Lisbon", "not an IANA zone name"],
+  ["Date", "2026-02-30", "the month has no such day"],
+  ["Date", "2026-02-29", "the month has no such day"],
+  ["Date", "1900-02-29", "the month has no such day"],
+  ["Date", "2026-13-01", "not a date YYYY-MM-DD"],
+  ["Date", "2026-00-10", "not a date YYYY-MM-DD"],
+  ["Date", "20261109", "not a date YYYY-MM-DD"],
+  ["Date", "+12026-11-09", "longer than 10 characters"],
+  ["Date", "2026-W45-1", "not a date YYYY-MM-DD"],
+  ["Date", "2026-313", "not a date YYYY-MM-DD"],
+  ["Time", "14:30", "not a time hh:mm:ss[.f]"],
+  ["Time", "24:00:00", "not a time hh:mm:ss[.f]"],
+  ["Time", "23:59:60", "not a time hh:mm:ss[.f]"],
+  ["Time", "12:60:00", "not a time hh:mm:ss[.f]"],
+  ["Time", "12:00:00.1234567890", "longer than 18 characters"],
+  ["DateTime", "2026-11-09t14:30:00", "not a date-time YYYY-MM-DDThh:mm:ss[.f]"],
+  ["DateTime", "2026-11-09 14:30:00", "not a date-time YYYY-MM-DDThh:mm:ss[.f]"],
+  ["DateTime", "2026-11-09T14:30:00Z", "not a date-time YYYY-MM-DDThh:mm:ss[.f]"],
+  ["Instant", "2026-11-09T14:30:00", "not an instant YYYY-MM-DDThh:mm:ss[.f] and Z or ±hh:mm"],
+  ["Instant", "2026-11-09T14:30:00z", "not an instant YYYY-MM-DDThh:mm:ss[.f] and Z or ±hh:mm"],
+  ["Instant", "2026-11-09T14:30:00-00:00", "the offset zero is Z or +00:00, not -00:00"],
+  ["Instant", "2026-11-09T14:30:00+24:00", "not an instant YYYY-MM-DDThh:mm:ss[.f] and Z or ±hh:mm"],
+  ["Instant", "2016-12-31T23:59:60Z", "not an instant YYYY-MM-DDThh:mm:ss[.f] and Z or ±hh:mm"],
+  ["ZonedDateTime", "2027-03-29T10:00:00[Europe/Lisbon]", "not a zoned date-time: an instant and one [zone]"],
+  ["ZonedDateTime", "2027-03-29T10:00:00+01:00", "not a zoned date-time: an instant and one [zone]"],
+  ["ZonedDateTime", "2027-03-29T10:00:00+01:00[!Europe/Lisbon]", "not a zoned date-time: an instant and one [zone]"],
+  ["ZonedDateTime", "2027-03-29T10:00:00+01:00[Europe/Lisbon][u-ca=iso8601]", "not a zoned date-time: an instant and one [zone]"],
+  ["ZonedDateTime", "2027-03-29T10:00:00+01:00[Europe/../etc]", "not a zoned date-time: an instant and one [zone]"],
+  ["Duration", "P", "a duration has at least one component"],
+  ["Duration", "PT", "a duration has at least one component"],
+  ["Duration", "P1DT", "T is followed by hours, minutes or seconds"],
+  ["Duration", "+PT1H", "not a duration in its one spelling"],
+  ["Duration", "PT1.5H", "not a duration in its one spelling"],
+  ["Duration", "p1d", "not a duration in its one spelling"],
+  ["Duration", "P4294967296Y", "not a duration in its one spelling"],
+  ["Duration", "P104249991375D", "not a duration in its one spelling"],
+  ["Duration", "P01D", "not a duration in its one spelling"],
+  ["Duration", "PT00S", "not a duration in its one spelling"],
+  ["Duration", "PT01.5S", "not a duration in its one spelling"],
+  ["Duration", "-P0D", "not a duration in its one spelling"],
+  ["Duration", "-PT0S", "not a duration in its one spelling"],
+  ["Duration", "-PT0.000S", "not a duration in its one spelling"],
+  ["Duration", "-P0Y0M", "not a duration in its one spelling"],
+  ["Duration", "P0D", "not a duration in its one spelling"],
+  ["Duration", "P1DT0S", "not a duration in its one spelling"],
+  ["Duration", "P0Y1D", "not a duration in its one spelling"],
+  ["Duration", "PT1H0M", "not a duration in its one spelling"],
+  ["Duration", "PT1M0.0S", "not a duration in its one spelling"],
+  ["Duration", "P1DT0.00S", "not a duration in its one spelling"],
+  ["Duration", "P1Y0W", "not a duration in its one spelling"],
+  ["Duration", "PT0H1S", "not a duration in its one spelling"],
+  ["Duration", "PT0M0S", "not a duration in its one spelling"],
+  ["YearMonth", "2026-13", "not a year and month YYYY-MM"],
+  ["YearMonth", "2026-1", "not a year and month YYYY-MM"],
+  ["TimeZone", "europe lisbon", "not a zone name or an offset ±hh:mm"],
+  ["TimeZone", "/Lisbon", "not a zone name or an offset ±hh:mm"],
   // Z is the offset letter, not a zone name.
-  ["TimeZone", "Z", "offset letter"],
-  ["ZonedDateTime", "2024-01-01T00:00:00Z[Z]", "offset letter"],
-  ["ZonedDateTime", "2024-01-01T00:00:00+00:00[Z]", "offset letter"],
+  ["TimeZone", "Z", "Z is the offset letter, not a zone name"],
+  ["ZonedDateTime", "2024-01-01T00:00:00Z[Z]", "Z is the offset letter, not a zone name"],
+  ["ZonedDateTime", "2024-01-01T00:00:00+00:00[Z]", "Z is the offset letter, not a zone name"],
 ]
 
-describe("std/time profile", () => {
+describe("std/time rules", () => {
   it.each(valid)("accepts %s %s", (type, text) => {
     expect(checkStdTime(type, text)).toBeUndefined()
   })
@@ -113,10 +117,11 @@ describe("std/time profile", () => {
       expect(checkStdTime("Duration", text)).toBeUndefined()
     }
     const nines = "9".repeat(400)
-    expect(checkStdTime("Duration", "PT9007199254740992S")).toContain("below 2^53 seconds")
-    expect(checkStdTime("Duration", `P${nines}Y`)).toContain("too large")
-    expect(checkStdTime("Duration", `PT${nines}S`)).toContain("below 2^53 seconds")
-    expect(checkStdTime("TimeZone", "a".repeat(256))).toContain("not an IANA zone name")
-    expect(checkStdTime("TimeZone", "Europe//Lisbon")).toContain("not an IANA zone name")
+    expect(checkStdTime("Duration", "PT9007199254740992S")).toContain("not a duration in its one spelling")
+    expect(checkStdTime("Duration", "P104249991374DT28000S")).toContain("days and time together are 2^53 seconds or more")
+    expect(checkStdTime("Duration", `P${nines}Y`)).toBeDefined()
+    expect(checkStdTime("Duration", `PT${nines}S`)).toBeDefined()
+    expect(checkStdTime("TimeZone", "a".repeat(256))).toBeDefined()
+    expect(checkStdTime("TimeZone", "Europe//Lisbon")).toContain("not a zone name or an offset")
   })
 })

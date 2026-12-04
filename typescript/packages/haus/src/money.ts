@@ -1,27 +1,25 @@
 /**
  * `@haus-fmt/money` (an official package, built into every compile):
- * exact amounts with a currency, with the rule iso
- * (extensions/money/rules/iso.md) for `Currency`: a tag of three letters
- * A–Z. A `Money` is checked through its currency.
+ * exact amounts with a currency. Its schema gives `Currency` its rule: a
+ * tag of three letters A–Z. A `Money` is checked through its currency.
  *
  *   import { Money } from "@haus-fmt/haus/money"
  *   Schema.decode(schema, Money)(`Money(19.90, EUR)`)   // { _tag: "Money", values: ["19.90", "EUR"] }
- *   Schema.decode(schema, Money)(`Money(19.90, Eur)`)   // Failure: rule-rejected (type @haus-fmt/money@1#Currency, rule iso)
+ *   Schema.decode(schema, Money)(`Money(19.90, Eur)`)   // Failure: rule-rejected (type @haus-fmt/money@1#Currency)
  *
- * `money` is the package value: give `Package.shapeOnly(money)` to a compile
- * to check currencies for their shape only.
+ * `money` is the package value.
  */
-import { currencyRule, money } from "./official.js"
+import { money } from "./official.js"
 import type { Unknown } from "./schema.js"
 import { Type, type Host, type TypeLambda } from "./types.js"
 
-export { currencyRule, money }
+export { money }
 
 /** The ids of the package's types (spec §13.3, "Identity"). */
 export const MONEY_ID = "@haus-fmt/money@1#Money"
 export const CURRENCY_ID = "@haus-fmt/money@1#Currency"
 
-/** A currency as decoded: its tag (`"EUR"`); a tag with a payload is an `Unknown`. */
+/** A currency as decoded: its tag (`"EUR"`). Its shape takes any tag (a tag with a payload is an `Unknown`); its rule, three letters A–Z without payload. */
 export type Currency<H = {}> = string | Unknown
 /** An exact amount: the `Decimal` as its literal text (`"19.90"`) and the currency. */
 export type Money<H = {}> = {

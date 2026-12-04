@@ -196,12 +196,12 @@ export class At {
 
   /**
    * The type's rule rejects the value here (spec/rules.md §9.5): when decoding
-   * `rule-rejected`, with the type's id (and a package rule's name, until the
-   * switch-over); when encoding `cannot-encode`. `reason` is the rule's message.
+   * `rule-rejected`, with the type's id; when encoding `cannot-encode`.
+   * `reason` is the rule's message.
    */
-  ruleRejected(type: string, rule: string | undefined, reason: string): never {
+  ruleRejected(type: string, reason: string): never {
     if (this.ctx.mode !== "decode") return this.reject("cannot-encode", reason)
-    throw new HausRuleRejectedError(reason, this.path(), type, rule)
+    throw new HausRuleRejectedError(reason, this.path(), type)
   }
 
   /**
@@ -550,11 +550,11 @@ export const refine = <A>(schema: Schema<A>, check: (value: A) => string | undef
 
 /**
  * @internal `schema` with its type's rule (spec/rules.md §9): a value `check`
- * rejects is `rule-rejected` with the type's id (and a package rule's name,
- * until the switch-over), and `cannot-encode` when encoding.
+ * rejects is `rule-rejected` with the type's id, and `cannot-encode` when
+ * encoding.
  */
-export const ruleChecked = <A>(schema: Schema<A>, type: string, rule: string | undefined, check: (value: A) => string | undefined): Schema<A> =>
-  refined(schema, check, (at, why) => at.ruleRejected(type, rule, why))
+export const ruleChecked = <A>(schema: Schema<A>, type: string, check: (value: A) => string | undefined): Schema<A> =>
+  refined(schema, check, (at, why) => at.ruleRejected(type, why))
 
 /**
  * @internal What a codec's function throws to fail with a value of its own

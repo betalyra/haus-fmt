@@ -1,7 +1,7 @@
 /**
  * The API model (packages round): Sources and Package values, Schema.compile,
- * withCodec, typed decoding and encoding with handles, rules on by default,
- * shapeOnly and withRule, secrets and revealSecrets, Results everywhere.
+ * withCodec, typed decoding and encoding with handles, rules always checked,
+ * secrets and revealSecrets, Results everywhere.
  */
 import { describe, expect, expectTypeOf, it } from "vitest"
 import {
@@ -9,7 +9,8 @@ import {
 } from "../src/haus.js"
 import { Currency, money, Money } from "../src/money.js"
 import { LatLng } from "../src/geo.js"
-import { checkText, compileForTool, errorJson, HausCodecRejectedError, HausRuleRejectedError, type CheckIssue } from "../src/index.js"
+import { Uuid } from "../src/uuid.js"
+import { checkText, errorJson, HausCodecRejectedError, HausRuleRejectedError, type CheckIssue } from "../src/index.js"
 
 /** The success of a Result, or the test fails with its error. */
 const ok = <A>(r: Result<A, HausError>): A => {
@@ -89,45 +90,36 @@ describe("Schema.compile and typed decoding", () => {
   })
 })
 
-describe("package rules, on by default (packages.md §6, §7)", () => {
-  it("the built-in rule iso: Money(1, Eur) is rule-rejected, naming the type and the rule; encoding, cannot-encode", () => {
+describe("rules, always checked (spec/rules.md, packages.md §6)", () => {
+  it("an official package's rule: Money(1, Eur) is rule-rejected, naming the type; encoding, cannot-encode", () => {
     const e = failure(Schema.decode(schema, Order)(text.replace("EUR", "Eur")))
     if (!(e instanceof HausRuleRejectedError)) throw new Error(`expected rule-rejected, got ${e.code}`)
     expect(e.code).toBe("rule-rejected")
     expect(e.path).toEqual(["total", 1])
     expect(e.type).toBe("@haus-fmt/money@1#Currency")
-    expect(e.rule).toBe("iso")
-    // Its JSON form has the members type and rule (spec §17).
-    expect(errorJson(e)).toEqual({ code: "rule-rejected", message: e.reason, path: "$.total[1]", type: "@haus-fmt/money@1#Currency", rule: "iso", hint: e.hint, docs: e.docs })
+    expect(e.reason).toBe("a currency is three capital letters A-Z, without payload")
+    // Its JSON form has the member type (spec §17), and no other.
+    expect(errorJson(e)).toEqual({ code: "rule-rejected", message: e.reason, path: "$.total[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
     const order = ok(Schema.decode(schema, Order)(text))
     const bad = { ...order, total: { _tag: "Money" as const, values: ["1", "Eur"] as const } }
     expect(failure(Schema.encode(schema, Order)(bad)).code).toBe("cannot-encode")
   })
 
-  it("inside a Secret, a rule's rejection is invalid-secret, with nothing of the value, no type and no rule", () => {
+  it("inside a Secret, a rule's rejection is invalid-secret, with nothing of the value and no type", () => {
     const secret = ok(Schema.compile(sources(`import @haus-fmt/money (Currency)\ntype Root = { c: Secret Currency }`)))
     const Root = Type.make<Const<unknown>, "order#Root">("order#Root")
     const e = failure(Schema.decode(secret, Root)(`{ c: Eur }`))
     expect(e.code).toBe("invalid-secret")
-    expect(e).not.toHaveProperty("rule")
     expect(e).not.toHaveProperty("type")
     expect(e.message).not.toContain("Eur")
   })
 
-  it("checking only checks the rules by default, as decoding does: a compiled schema's, or the official ones for a schema file", () => {
+  it("checking only checks the rules by default, as decoding does: a compiled schema's, or a schema file's alone", () => {
     const bad = text.replace("EUR", "Eur")
-    const issues = (r: { readonly issues: readonly CheckIssue[] }) => r.issues.filter((i) => i.severity === "error").map((i) => [i.code, i.path, i.type, i.rule])
-    const expected = [["rule-rejected", "$.total[1]", "@haus-fmt/money@1#Currency", "iso"]]
+    const issues = (r: { readonly issues: readonly CheckIssue[] }) => r.issues.filter((i) => i.severity === "error").map((i) => [i.code, i.path, i.type])
+    const expected = [["rule-rejected", "$.total[1]", "@haus-fmt/money@1#Currency"]]
     expect(issues(checkText(schema, "Order", bad))).toEqual(expected)
     expect(issues(checkText(schema.file, "Order", bad))).toEqual(expected)
-    // A package taken shape-only: not checked.
-    const loose = ok(Schema.compile(Sources.withPackage(sources(), Package.shapeOnly(money))))
-    expect(issues(checkText(loose, "Order", bad))).toEqual([])
-  })
-
-  it("Package.shapeOnly(money): currencies checked for their shape only", () => {
-    const loose = ok(Schema.compile(Sources.withPackage(sources(), Package.shapeOnly(money))))
-    expect(ok(Schema.decode(loose, Currency)(`Eur`))).toBe("Eur")
   })
 
   it("a copy of an official package that differs can't replace it: duplicate-package", () => {
@@ -137,44 +129,45 @@ describe("package rules, on by default (packages.md §6, §7)", () => {
     expect(ok(Schema.compile(Sources.withPackage(sources(), ok(Package.make({ manifest: money.manifest, schema: money.schema })))))).toBeDefined()
   })
 
-  const codes = (rules = `rules: { "Code": "iso" }`) => ok(Package.make({ manifest: `{ name: "@acme/codes", version: "1.0.0", ${rules} }`, schema: "type Code = < >\ntype Label = String" }))
+  const CODES = `type Code = < >\n  by "three capital letters"\n  where tag is upper*3 otherwise "three capitals"\n  ok  ABC\n  bad Abc\ntype Label = String`
+  const codes = (fields = "") => ok(Package.make({ manifest: `{ name: "@acme/codes", version: "1.0.0"${fields} }`, schema: CODES }))
   const app = (pkg: Package, type = "Code") => Sources.withPackage(ok(Sources.make("app.schema.haus", { "app.schema.haus": `import @acme/codes (${type})\ntype Root = { c: ${type} }` })), pkg)
   const Code = Type.make<Const<string>, "@acme/codes@1#Code">("@acme/codes@1#Code")
 
-  it("a rule the program doesn't implement: missing-rule, naming the type and the rule", () => {
-    const e = failure(Schema.compile(app(codes())))
-    expect(e.code).toBe("missing-rule")
-    expect(e.message).toContain("@acme/codes@1#Code has the rule iso")
-    // Not reached: not required.
-    expect(ok(Schema.compile(app(codes(), "Label")))).toBeDefined()
-  })
-
-  it("withRule supplies it, by name or by handle; shapeOnly opts out", () => {
-    const three = (c: string) => (/^[A-Z]{3}$/.test(c) ? Result.void : Result.fail("three capitals"))
-    const s = ok(Schema.compile(app(ok(Package.withRule(codes(), Code, three)))))
-    expect(failure(Schema.decode(s, Code)("Abc"))).toMatchObject({ code: "rule-rejected", type: "@acme/codes@1#Code", rule: "iso", reason: "three capitals" })
+  it("a package's rules are in its schema.haus and load with it", () => {
+    const s = ok(Schema.compile(app(codes())))
+    expect(failure(Schema.decode(s, Code)("Abc"))).toMatchObject({ code: "rule-rejected", type: "@acme/codes@1#Code", reason: "three capitals" })
     expect(ok(Schema.decode(s, Code)("ABC"))).toBe("ABC")
-    expect(ok(Schema.compile(app(ok(pipe(codes(), Package.withRule("Code", (_: unknown) => Result.succeed(undefined)))))))).toBeDefined()
-    // A typed handle types the rule's argument.
-    Package.withRule(codes(), Code, (c) => {
-      expectTypeOf(c).toEqualTypeOf<string>()
-      return Result.void
-    })
-    expect(ok(Schema.compile(app(Package.shapeOnly(codes()))))).toBeDefined()
-    // For a type the manifest gives no rule: a mistake of the configuration.
-    expect(failure(Package.withRule(codes(), "Label", () => Result.succeed(undefined))).code).toBeUndefined()
   })
 
-  it("a broken rules field: package-manifest, shape-only or not", () => {
-    for (const rules of [`rules: { "Kode": "iso" }`, `rules: "iso"`, `rules: { "Code": ["iso"] }`, `rules: { "Code": "Iso" }`]) {
-      expect(failure(Schema.compile(app(Package.shapeOnly(codes(rules))))).code).toBe("package-manifest")
+  it("a manifest with the field rules of packages draft 0.2: package-manifest, where an import reaches the package", () => {
+    for (const rules of [`, rules: { "Code": "iso" }`, `, rules: {}`, `, rules: "iso"`]) {
+      const e = failure(Schema.compile(app(codes(rules))))
+      expect(e.code).toBe("package-manifest")
+      expect(e.message).toContain("@acme/codes")
+      expect(e.message).toContain("rules")
     }
+    // Given, not reached: no error.
+    expect(ok(Schema.compile(Sources.withPackage(sources(), codes(`, rules: {}`))))).toBeDefined()
   })
 
-  it("tools: third-party rules unchecked and listed, official ones checked", () => {
-    const { schema: s, unchecked } = ok(compileForTool(app(codes())))
-    expect(unchecked).toEqual([{ name: "@acme/codes", rules: "Code: iso" }])
-    expect(ok(Schema.decode(s, Code)("Abc"))).toBe("Abc")
+  it("std/uuid is a standard module, its rule built in; the former package @haus-fmt/uuid says where it went", () => {
+    const s = ok(Schema.compile(sources(`import std/uuid (Uuid)\ntype Root = { id: Uuid }`)))
+    expect(ok(Schema.decode(s, Uuid)(`Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")`))).toEqual({ _tag: "Uuid", values: ["0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"] })
+    expect(failure(Schema.decode(s, Uuid)(`Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57")`))).toMatchObject({ code: "rule-rejected", type: "std/uuid#Uuid" })
+    const moved = failure(Schema.compile(sources(`import @haus-fmt/uuid (Uuid)\ntype Root = { id: Uuid }`)))
+    expect(moved.code).toBe("import-not-found")
+    expect(moved.message).toContain("import std/uuid (Uuid)")
+    expect("hint" in moved && moved.hint).toContain("std/uuid")
+  })
+
+  it("std/time's rules come from its schema; a string they reject is invalid-time at the string", () => {
+    const e = failure(Schema.decode(schema, Order)(text.replace("2026-11-07", "2026-02-30")))
+    expect(e).toMatchObject({ code: "invalid-time", path: ["placed", 0] })
+    expect(e).not.toHaveProperty("type")
+    const issues = checkText(schema, "Order", text.replace("2026-11-07", "2026-02-30")).issues.filter((i) => i.severity === "error")
+    expect(issues.map((i) => [i.code, i.path])).toEqual([["invalid-time", "$.placed[0]"]])
+    expect(issues[0]!.message).toContain("the month has no such day")
   })
 })
 
@@ -198,7 +191,7 @@ describe("codecs: typed pairs (spec §13.4, packages.md §7)", () => {
   it("rules run before codecs: a looser Currency codec doesn't let Money(1, Bitcoin) pass", () => {
     const anyCurrency = Codec.make(Currency, { decode: (c) => Result.succeed(c), encode: (c) => Result.succeed(c) })
     const s = ok(Schema.withCodec(schema, anyCurrency))
-    expect(failure(Schema.decode(s, Money)(`Money(1, Bitcoin)`))).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency", rule: "iso" })
+    expect(failure(Schema.decode(s, Money)(`Money(1, Bitcoin)`))).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency" })
   })
 
   class UnsupportedCurrency extends Error {
