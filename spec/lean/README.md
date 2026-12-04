@@ -673,6 +673,7 @@ is a `Core`; `e.numbered` is it with its positions numbered from 0, as
 | `ambiguous_eq_false_iff` (Ambiguity) | `e.auto.ambiguous = false ↔ Unambiguous e.numbered`: the check decides the draft's definition, tags included (named-pattern markers and inner captures are tags) | no tag inside a repetition; every range of every set starts at a character and is written low to high (`Core.SetsOk`) |
 | `ambiguous_iff_reach`, `reach_iff_twoPaths` (Search) | The worklist search visits exactly the reachable pair states, its fuel never runs out, and a reachable state ends two ways exactly when two different paths read one text | edges lead to positions in range; `pairStep` steps on shared characters |
 | `pairStep_iff_spec`, `mem_meetingPairs` (MeetingPairs) | `pairStep` and `pairStepSpec` give the same pair states (as sets); the interval join lists exactly the index pairs whose sets meet | ranges written low to high |
+| `ambiguous_eq_ambiguousFast` (AmbiguityFast) | `ambiguousFast`, the check the compiled code runs (the same pair search, stepping with a table of which positions' sets meet, built once), returns what `ambiguous` returns | — |
 | `ivOf_sound`, `ivOf_fits`, `intsFit` (Intervals) | When `ivOf` accepts an expression, every integer `evalExpr` computes lies in the computed interval, the interval fits 64 bits, and so every intermediate integer, at every node and inside called functions, fits a signed 64-bit integer | the expression is kinded (`HasKind`: the step-3 rules the claim needs); each integer name's value lies in its interval (captures in their ranges, arguments in their types); the functions `evalExpr` calls are those `ivOf` reads (`AgreeFns`) |
 | `ivOf_mod`, `ivOf_len`, `ofType_fits`, `const_fits` | `a mod k` is `0..k−1` and `len` is `0..16 Mi`, whatever the operand; argument types and capture range ends fit 64 bits | — |
 | `evalExpr_stable` (Fuel) | If evaluating an expression with fuel `n` never runs out (`Enough`), every larger fuel gives the same value: a condition's meaning doesn't depend on the fuel once it suffices | — |
@@ -683,6 +684,23 @@ Definition change made for the proofs: `meetingPairs` sorts with
 none for the second). Its output is the same list (a sorted, deduplicated
 list of the same pairs; compared on 20,000 random inputs), the build-time
 checks pass and the engine check (`--engine 1 3000`) agrees.
+
+Faster code, proven equal (2026-12-04). Where a definition the proofs read
+takes time quadratic in the rules file, the compiled code runs a faster
+function proven equal to it for every input, through Lean's `@[csimp]`; the
+proofs still read the first:
+
+| Definition | Compiled as | Why it was slow |
+|---|---|---|
+| `Parser.ws`, `Parser.basicString` | `wsFast`, `basicStringFast` (`ws_eq_wsFast`, `basicString_eq_basicStringFast`) | counted the rest of the input for their fuel at every token |
+| `loadClass` | `loadClassFast` (`loadClass_eq_fast`) | copied the set so far at each item |
+| `undefinedOf` | `undefinedOfFast` (`undefinedOf_eq_fast`) | added up the names of every type for its fuel, at each type |
+| `loadDefs` | `loadDefsFast` (`loadDefs_eq_fast`) | copied the list of types so far and looked through the names so far, at each definition |
+| `Auto.step` | `stepFast` (`step_eq_stepFast`) | looked through the states reached so far for each edge |
+| `Auto.ambiguous` | `ambiguousFast` (`ambiguous_eq_ambiguousFast`) | sorted both states' ranges for every pair state |
+
+The rules parser (`RuleLang.Parse`) has no proofs over its insides; it
+gathers lists last first and reads example values with the file's fuel.
 
 Whole values (`Whole.lean`, Appendix A's `=TYPE` lines) added to the model:
 compared-only numbers as values (`Val.num`, compared by value, NaN false),
