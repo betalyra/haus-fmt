@@ -12,6 +12,8 @@
  *   nodes after inlining), near and far past the node limit, in a condition,
  *   a capture range's ends, a named pattern's conditions, a tag clause, and
  *   as the argument of a parameter the body doesn't use;
+ * - `fn-kinds`: a chain of functions reordering arguments of three kinds
+ *   (the kind step's blow-up: a parameter's kind is fixed at its first call);
  * - `pat-1024`, `pat-256`: patterns at the 1024-position limit, and at the
  *   256-position limit with captures, with many live states (overlapping
  *   character sets, alternations of stars, coprime cycles), some ambiguous;
@@ -25,7 +27,7 @@
  */
 import type { GenFile, Rng } from "./rule-gen.ts"
 
-export const HOSTILE = ["fn-cond", "fn-range", "fn-named", "fn-tag", "fn-unused", "pat-1024", "pat-256", "nest-128", "deep-text", "op-chain", "examples-64", "many-defs"] as const
+export const HOSTILE = ["fn-cond", "fn-range", "fn-named", "fn-tag", "fn-unused", "fn-kinds", "pat-1024", "pat-256", "nest-128", "deep-text", "op-chain", "examples-64", "many-defs"] as const
 export type Category = (typeof HOSTILE)[number]
 
 interface Case { readonly type: string; readonly s: string }
@@ -163,6 +165,31 @@ function fnUnused(f: File): void {
       f.defs.push(`fn v(a) = 7`)
       return stringType(f, "T0", [`s is {d: digit*1..3 in 0..v(${ch.call("1")})}`], digitTexts(r))
   }
+}
+
+/**
+ * A chain of functions reordering arguments of different kinds,
+ * `fn f_i(a1, …, ap) = f_(i−1)(a2, a1, a3, …, ap) and f_(i−1)(a2, …, ap, a1)`,
+ * with p of 5 to 12 and 10 to 40 links, called with a text, an integer and a
+ * `Float64` binder name: checking kinds per call is exponential in the chain.
+ * A parameter takes one kind, fixed at its first call (§6.4), so with mixed
+ * kinds it is `rule-invalid`, at once; with one kind it loads, or is too
+ * large. Tested through `=T` lines, whole values.
+ */
+function fnKinds(f: File): void {
+  const { r } = f
+  const [p, k] = [5 + r.int(8), 10 + r.int(31)]
+  const params = Array.from({ length: p }, (_, i) => `a${i + 1}`)
+  const call = (i: number, args: readonly string[]) => `f${i}(${args.join(", ")})`
+  const swapped = [params[1]!, params[0]!, ...params.slice(2)]
+  const rotated = [...params.slice(1), params[0]!]
+  // The innermost body: no parameter used, or one compared with itself (its kind matters there).
+  const base = r.pick(["1 > 0", "a1 == a1", "a1 != a2 or 1 > 0"])
+  f.defs.push(`fn f1(${params.join(", ")}) = ${base}`, ...Array.from({ length: k - 1 }, (_, i) => `fn f${i + 2}(${params.join(", ")}) = ${call(i + 1, swapped)} and ${call(i + 1, rotated)}`))
+  const kinds = r.pick([["s", "len(s)", "x"], ["s", "len(s)", "x"], ["len(s)"], ["x"]])
+  const args = params.map((_, i) => kinds[i % kinds.length]!)
+  f.defs.push(`type T = closed < T String Float64 >\n  by "hostile"\n  where T(s, x):\n    ${otherwise(f, call(k, args))}\n  ok T("a", 1.0)\n  bad T("", 1.0)`)
+  for (const v of [`T("a", 1.0)`, `T("", -2.5)`, `T("${text(r, "ab", longLength(r))}", 0.0)`]) f.cases.push({ type: "=T", s: v })
 }
 
 // ── patterns at the position limits ──────────────────────────
@@ -409,6 +436,7 @@ const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
   "fn-named": fnNamed,
   "fn-tag": fnTag,
   "fn-unused": fnUnused,
+  "fn-kinds": fnKinds,
   "pat-1024": (f) => positions(f, 1024),
   "pat-256": (f) => positions(f, 256),
   "nest-128": nest128,

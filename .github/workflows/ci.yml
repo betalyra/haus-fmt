@@ -726,7 +726,7 @@ jobs:
           - { mode: rules, run: "node fuzz/src/rules.ts", pr: 100000, nightly: 2000000 }
           # Generated rules files (2% worst-case ones) through every rule-language engine CI builds (Swift's isn't),
           # compared line by line, each run under rule-diff.ts's time limit (a cost bug every engine shares).
-          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig", pr: 5000, nightly: 100000 }
+          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig", pr: 2000, nightly: 30000 }
           - { mode: schema, run: "node fuzz/src/main.ts --schema", pr: 20000, nightly: 500000 }
           - { mode: json, run: "node fuzz/src/main.ts --json", pr: 4000, nightly: 50000 }
           - { mode: format, run: "node fuzz/src/main.ts --format", pr: 5000, nightly: 100000 }

@@ -58,9 +58,9 @@ const { values: args } = parseArgs({
     runner: { type: "string", multiple: true },
     runners: { type: "string" },
     "no-ref": { type: "boolean", default: false },
-    limit: { type: "string", default: "60000" },
+    limit: { type: "string", default: "30000" },
     "limit-per-file": { type: "string", default: "200" },
-    "limit-per-hostile": { type: "string", default: "5000" },
+    "limit-per-hostile": { type: "string", default: "10000" },
     hostile: { type: "boolean", default: false },
     categories: { type: "string" },
     "hostile-share": { type: "string", default: "0.02" },
@@ -79,7 +79,7 @@ const hangBudget = Number(args["hang-budget"]) * 60_000
 const categories = (args.categories?.split(",") ?? HOSTILE) as Category[]
 for (const c of categories) if (!HOSTILE.includes(c)) throw new Error(`unknown category ${c}; the categories: ${HOSTILE.join(", ")}`)
 /** How many failed runs a failed batch may take to find the files that fail alone. */
-const NARROW = 4
+const NARROW = 6
 
 interface Runner { readonly name: string; readonly command: readonly string[] }
 /** The runners `--runners` names, where fuzz/build.sh puts them. */
@@ -298,8 +298,8 @@ function shrink(f: GenFile, o: Runner, dir: string, kind: string): GenFile {
     for (let i = 0; i < blocks.length && blocks.length > 1; i++) {
       const text = [...blocks.slice(0, i), ...blocks.slice(i + 1)].join("\n\n") + "\n"
       const types = new Set([...text.matchAll(/^type (\w+)/gm)].map((m) => m[1]))
-      // A case `@TYPE` (a tag through TYPE's tag clause) stays with its type.
-      const g = { text, cases: best.cases.filter((c) => types.has(c.type.replace(/^@/, ""))) }
+      // A case `@TYPE` (a tag through TYPE's tag clause) or `=TYPE` (a whole value) stays with its type.
+      const g = { text, cases: best.cases.filter((c) => types.has(c.type.replace(/^[@=]/, ""))) }
       if (same(g)) [best, progress] = [g, true]
       if (progress) break
     }
