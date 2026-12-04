@@ -628,7 +628,8 @@ load.
 Arguments of `Int`, `UInt64`, `Decimal`, `Float32` and `Float64` take no
 arithmetic. Two of the same type compare by their numeric value (`19.90`
 and `19.9` as `Decimal`s are equal); one compares with a number literal,
-possibly negated, on either side; the ends of `in a..b` and the elements of
+possibly negated, on either side, written there: a parameter or a call is
+never one (`x == three()` with `fn three() = 3` is `rule-invalid`); the ends of `in a..b` and the elements of
 `in {…}` on them are such literals, not expressions. A literal compared with
 a `Float64` is at most 2⁵³ in magnitude, and with a `Float32` at most 2²⁴,
 so that the float type holds it exactly, set elements included

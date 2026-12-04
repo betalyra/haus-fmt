@@ -515,3 +515,25 @@ type T = closed < T String Float64 >
 === cases
 === expected
 00036 load err rule-invalid
+
+=== rules a call is never a number literal for a compared-only number (Swift)
+fn three() = 3
+type L = closed < L Float64 >
+  by "test"
+  where L(x): x == three()
+  ok  L(3.0)
+  bad L(2.0)
+=== cases
+=== expected
+00037 load err rule-invalid
+
+=== rules nor is a parameter given a literal
+fn f(a, b) = a == b
+type L = closed < L Float64 >
+  by "test"
+  where L(x): f(x, 3)
+  ok  L(3.0)
+  bad L(2.0)
+=== cases
+=== expected
+00038 load err rule-invalid
