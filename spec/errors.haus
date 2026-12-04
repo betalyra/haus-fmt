@@ -652,7 +652,7 @@ Code {
   means: "An imported package or file can't be found: no package of that name was given to the build, the path is wrong, the file is not a regular file (a directory, a FIFO, a device) or is spelled otherwise than its directory lists it, a directory on its way can't be listed, a name on a relative import's path is a symbolic link (which a relative import never follows), whether the file is in a package's directory can't be checked (a directory between it and the build's root can't be listed), the package's directory lists no `schema.haus` spelled so (`Schema.haus` is none), or the package given names another package in its manifest (§13.3).",
   at: "The import, at its `import`.",
   example: Text("import @acme/geo (LatLng), with no package @acme/geo given to the build"),
-  fix: "Give the package to the build (packages.md), or fix the path.",
+  fix: "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).",
 },
 Code {
   code: "import-outside-root",

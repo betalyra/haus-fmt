@@ -26,3 +26,4 @@ codecs.rules.after-schema
 codecs.rules.round-trip
 codecs.apply.everywhere
 codecs.apply.rules-on-schema-values
+prelude.std.uuid-moved

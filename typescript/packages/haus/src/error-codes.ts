@@ -74,7 +74,7 @@ export const ERROR_CODES = {
   "unknown-import": { category: "imports", hint: "Import a type the module defines; the message lists them." },
   "duplicate-import": { category: "imports", hint: "Import each name once." },
   "import-unavailable": { category: "imports", hint: "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types." },
-  "import-not-found": { category: "imports", hint: "Give the package to the build (packages.md), or fix the path." },
+  "import-not-found": { category: "imports", hint: "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2)." },
   "import-outside-root": { category: "imports", hint: "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package." },
   "import-version": { category: "imports", hint: "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range." },
   "import-cycle": { category: "imports", hint: "Move the shared types to a file both import." },

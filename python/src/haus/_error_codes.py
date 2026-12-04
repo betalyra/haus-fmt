@@ -285,7 +285,10 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
             "imports",
             "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types.",
         ),
-        "import-not-found": ErrorInfo("imports", "Give the package to the build (packages.md), or fix the path."),
+        "import-not-found": ErrorInfo(
+            "imports",
+            "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).",
+        ),
         "import-outside-root": ErrorInfo(
             "imports",
             "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package.",

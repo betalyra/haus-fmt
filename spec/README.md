@@ -770,6 +770,9 @@ When in doubt, a type is a package. Data never names where a type comes from, so
 <!-- rule: prelude.std.money-moved -->
 Implementations SHOULD tell users of the former module `std/money` to import `@haus-fmt/money` instead.
 
+<!-- rule: prelude.std.uuid-moved -->
+Implementations SHOULD tell users of the former package `@haus-fmt/uuid` to import `std/uuid` instead, when no package of that name is given to the build (`import-not-found`).
+
 ### 13.3 Schema packages
 
 A **schema package** is a directory with two files: a manifest, `package.haus`, and the package's one schema file, `schema.haus`, next to it:

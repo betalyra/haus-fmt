@@ -900,7 +900,7 @@ type A = Address
 
 For example: import @acme/geo (LatLng), with no package @acme/geo given to the build.
 
-**Fix:** Give the package to the build (packages.md), or fix the path.
+**Fix:** Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).
 
 ## import-outside-root
 
