@@ -388,44 +388,11 @@ skips the cases named `official-…` and says so.
 The Lean reference (`haus-ref --packages ../../test-suite/packages/rules.haus`)
 runs both files with the same compile (`Haus.Packages.compile`).
 
-**Rule vectors.** The official packages' rules are tested by their vectors,
-which live with the packages, not here (`extensions/<name>/rules/<rule>.vectors.haus`;
-[`../spec/packages.md`](../spec/packages.md) §6). A vectors file is a list of
-
-```
-Accept { type: "T", value: "<haus text>", output?: "<haus text>", reshaped?: ["U", …], note?: "…" }
-Reject { type: "T", value: "<haus text>", looser?: ["U", …], note?: "…" }
-```
-
-`T` and every `U` are types of the package without parameters, and `value`
-and `output` are one haus value each. A runner decodes `value` as a `T` with
-the package's schema and the binding's implementation of its rules, on by
-default and with no codecs of the application's:
-
-- `Accept`: it is accepted, and encoding what was decoded writes exactly
-  `output`, or `value` when there is none, in the compact layout (spec §11).
-- `Reject`: `value` is valid for the schema of `T` (the shape), and decoding
-  rejects it with `rule-rejected` (packages.md §6): the rule rejected it.
-  The error's `rule` is the vectors' rule, and its `type` the id of a type
-  of the package (the type whose rule rejected, which may be inside `T`:
-  `@haus-fmt/money@1#Currency` for a `Money`).
-- `looser` (a `Reject` only): run it once more, with a codec of the
-  application's for each type `U` named that accepts every value of `U`'s
-  schema. It is still rejected, with the same error: `rule-rejected`, at
-  the same place, with the same `type` and `rule`.
-- `reshaped` (an `Accept` only): run it once more, with a codec of the
-  application's for each type `U` named that accepts every value of `U`'s
-  schema, decodes it to a host value of another form than the binding's
-  default one (the default one in a wrapper of the runner's, say), and
-  encodes such a host value back to the value it was decoded from. It is
-  still accepted, and written back the same.
-
-A binding with a check-only mode, which checks a value against a schema
-without decoding it to host values, runs every vector through that mode too,
-with the vector's codecs where the mode takes codecs: an `Accept` passes the
-check, and a `Reject` fails it with `rule-rejected`, at the place decoding
-gives. The Lean reference runs the vectors with
-`haus-rules --rule NAME FILE` ([`../spec/lean/Rules.lean`](../spec/lean/Rules.lean)).
+**Rules in schemas.** The rules of `std/time`, `std/uuid` and the official
+packages, and the rule language itself, are tested by the rules suite,
+[`rules/`](rules/README.md): copies of the schemas, cases in the batch
+format of [`../spec/rules.md`](../spec/rules.md) Appendix A, and the expected
+verdicts. Every binding runs it through its batch runner.
 
 ## Error codes
 

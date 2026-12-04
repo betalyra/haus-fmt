@@ -8,7 +8,7 @@ npm install @haus-fmt/haus
 
 > ⚠️ haus is a draft. Everything may still change.
 
-An official package: built into the haus libraries with its rule, so there
+An official package: built into the haus libraries with its rules, so there
 is nothing else to install (in Rust, add the crate `haus-fmt-money`; other
 languages: [extensions](https://github.com/betalyra/haus-fmt/tree/main/extensions)). The npm
 package `@haus-fmt/money` is no longer published. Import its types in your
@@ -20,10 +20,11 @@ import @haus-fmt/money (Money)
 type Root = { total: Money }
 ```
 
-The schema gives the shape. The rule `iso` says which values are valid
-(`rules/iso.md`). It is checked by default: values that break it are
-rejected (`rule-rejected`, with the type `@haus-fmt/money@1#Currency` and the
-rule `iso`).
+The schema gives the shape and the rules, in the rule language
+([`schema.haus`](schema.haus)): a `Currency` is three capital letters A–Z,
+the form of an ISO 4217 code. Every binding checks the rules, always: values
+that break them are rejected (`rule-rejected`, with the type
+`@haus-fmt/money@1#Currency`).
 
 ```ts
 import { Result, Schema, Sources, Type, type Const } from "@haus-fmt/haus"
