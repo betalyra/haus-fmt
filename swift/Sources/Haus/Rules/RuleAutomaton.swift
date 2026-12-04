@@ -168,6 +168,8 @@ struct Automaton: Sendable {
     var finals: [Int32?]
     var seqs: [TagSeq]
     var tags: [XTag]
+    /// The alphabet in classes, and the states that read each.
+    var classes: CharClasses
 
     var positions: Int { sets.count - 1 }
 }
@@ -177,8 +179,12 @@ struct Ambiguity: Error {
     let message: String
 }
 
-/// Builds the automaton of an expansion, and checks that it is unambiguous (§5.5).
-func buildAutomaton(_ x: Expansion, sets setTable: [CodePointSet]) throws(Ambiguity) -> Automaton {
+/// Builds the automaton of an expansion, and checks that it is unambiguous
+/// (§5.5). The search over pairs of states may be skipped (`pairsChecked`)
+/// when the same expansion, up to a tag around it, has passed it already.
+func buildAutomaton(
+    _ x: Expansion, sets setTable: [CodePointSet], pairsChecked: Bool = false
+) throws(Ambiguity) -> Automaton {
     // Per node: its ε-readings (tag sequences of the empty text), and its
     // first and last positions with the tags before and after them.
     typealias Ends = [Int32: Set<TagSeq>]
@@ -300,81 +306,184 @@ func buildAutomaton(_ x: Expansion, sets setTable: [CodePointSet]) throws(Ambigu
     var finals: [Int32?] = Array(repeating: nil, count: count)
     if let e = eps[root] { finals[0] = index(e.first!) }
     for (p, s) in last[root] { finals[Int(p)] = index(s.first!) }
-    let automaton = Automaton(sets: sets, edges: edges, finals: finals, seqs: seqs, tags: x.tags)
-    try checkPairs(automaton)
+    let automaton = Automaton(
+        sets: sets, edges: edges, finals: finals, seqs: seqs, tags: x.tags, classes: CharClasses(sets))
+    if !pairsChecked { try checkPairs(automaton) }
     return automaton
 }
 
-/// The rest of the ambiguity check (§5.5): two paths that read the same
-/// text and part (reach a pair of different states), then end together, or
-/// meet again. Every state of a position automaton is reached by some text
-/// and leads to some end, so the pairs reached are those of two readings of
-/// some text, and two paths that meet again give two readings.
+/// A matrix of bits, each row in 64-bit words.
+struct BitRows: Sendable {
+    let width: Int
+    private(set) var words: [UInt64]
+
+    init(rows: Int, columns: Int) {
+        width = (columns + 63) / 64
+        words = Array(repeating: 0, count: rows * width)
+    }
+
+    func contains(_ row: Int, _ column: Int) -> Bool {
+        words[row * width + column >> 6] & (1 << UInt64(column & 63)) != 0
+    }
+
+    /// Sets the bit; returns whether it was clear.
+    mutating func insert(_ row: Int, _ column: Int) -> Bool {
+        let i = row * width + column >> 6
+        let bit: UInt64 = 1 << UInt64(column & 63)
+        defer { words[i] |= bit }
+        return words[i] & bit == 0
+    }
+
+    /// Sets each bit of `other`'s row `from` in row `row`; both have the same columns.
+    mutating func formUnion(_ row: Int, with other: BitRows, _ from: Int) {
+        for k in 0..<width { words[row * width + k] |= other.words[from * width + k] }
+    }
+
+    /// Calls `body` with each column set in row `row`.
+    func forEach(in row: Int, _ body: (Int) -> Void) {
+        forEachCommon(row, self, row, body)
+    }
+
+    /// Calls `body` with each column set in both `self`'s row `row` and `other`'s row `from`.
+    func forEachCommon<E>(
+        _ row: Int, _ other: BitRows, _ from: Int, _ body: (Int) throws(E) -> Void
+    ) throws(E) {
+        for k in 0..<width {
+            var w = words[row * width + k] & other.words[from * width + k]
+            while w != 0 {
+                try body(k << 6 | w.trailingZeroBitCount)
+                w &= w &- 1
+            }
+        }
+    }
+}
+
+/// The alphabet in classes: the code points between two boundaries of the
+/// sets of an automaton's states. A class is in a set or out of it whole.
+struct CharClasses: Sendable {
+    /// The first code point of each class, ascending.
+    let cuts: [UInt32]
+    /// For each class, the states whose sets contain it.
+    let members: BitRows
+
+    init(_ sets: [CodePointSet]) {
+        var bounds = Set<UInt32>()
+        for s in sets {
+            for r in s.ranges {
+                bounds.insert(r.lowerBound)
+                if r.upperBound < UInt32.max { bounds.insert(r.upperBound + 1) }
+            }
+        }
+        let cuts = bounds.sorted()
+        var members = BitRows(rows: cuts.count, columns: sets.count)
+        for (state, set) in sets.enumerated() {
+            for r in set.ranges {
+                var c = cuts.partitioningIndex { $0 >= r.lowerBound }
+                while c < cuts.count && cuts[c] <= r.upperBound {
+                    _ = members.insert(c, state)
+                    c += 1
+                }
+            }
+        }
+        (self.cuts, self.members) = (cuts, members)
+    }
+
+    /// The class of a code point; nil if no state reads it.
+    func of(_ c: UInt32) -> Int? {
+        let k = cuts.partitioningIndex { $0 > c }
+        return k == 0 ? nil : k - 1
+    }
+
+    /// For each of the `count` states, the states whose sets meet its own.
+    func meetingRows(count: Int) -> BitRows {
+        var meets = BitRows(rows: count, columns: count)
+        for c in cuts.indices {
+            members.forEach(in: c) { p in meets.formUnion(p, with: members, c) }
+        }
+        return meets
+    }
+}
+
+extension Array where Element: Comparable {
+    /// The first index whose element satisfies `belongs`, for a predicate
+    /// false on a prefix of the array and true on the rest.
+    func partitioningIndex(where belongs: (Element) -> Bool) -> Int {
+        var lo = 0
+        var hi = count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if belongs(self[mid]) { hi = mid } else { lo = mid + 1 }
+        }
+        return lo
+    }
+}
+
+/// The rest of the ambiguity check (§5.5, §9.6): two paths that read the
+/// same text and part (reach a pair of different states), then end
+/// together, or meet again. Every state of a position automaton is reached
+/// by some text and leads to some end, so the pairs reached are those of two
+/// readings of some text, and two paths that meet again give two readings.
 private func checkPairs(_ a: Automaton) throws(Ambiguity) {
-    let n = a.sets.count
+    var search = PairSearch(a)
+    try search.run()
+}
+
+/// The pairs of states that two different paths reach reading the same
+/// text, on rows of bits: from a pair `(p, q)`, the next pairs are `(x, y)`
+/// for each target `x` of `p` and each `y` in `targets(q) ∧ meets(x)`. Each
+/// unordered pair is visited once; the search stops at the first ambiguity.
+private struct PairSearch {
+    let a: Automaton
+    /// For each state, the targets of its edges.
+    let targets: BitRows
+    /// For each state, the states whose sets meet its own.
+    let meets: BitRows
+    /// The unordered pairs reached, as `(p, q)` with `p` < `q`.
+    var seen: BitRows
+    var pending: [(Int, Int)] = []
     let ambiguous = Ambiguity(message: "the pattern is ambiguous: some text has two readings")
-    // The alphabet in classes: the code points between two boundaries of the sets.
-    var bounds = Set<UInt32>()
-    for s in a.sets {
-        for r in s.ranges {
-            bounds.insert(r.lowerBound)
-            if r.upperBound < UInt32.max { bounds.insert(r.upperBound + 1) }
+
+    init(_ a: Automaton) {
+        let n = a.sets.count
+        var targets = BitRows(rows: n, columns: n)
+        for (s, edges) in a.edges.enumerated() {
+            for e in edges { _ = targets.insert(s, Int(e.target)) }
         }
+        self.a = a
+        self.targets = targets
+        meets = a.classes.meetingRows(count: n)
+        seen = BitRows(rows: n, columns: n)
     }
-    let cuts = bounds.sorted()
-    func classes(_ s: CodePointSet) -> [Int] {
-        var out: [Int] = []
-        for r in s.ranges {
-            var lo = 0
-            var hi = cuts.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if cuts[mid] < r.lowerBound { lo = mid + 1 } else { hi = mid }
-            }
-            var k = lo
-            while k < cuts.count && cuts[k] <= r.upperBound {
-                out.append(k)
-                k += 1
+
+    mutating func run() throws(Ambiguity) {
+        // Two paths part where two edges of one state read one character.
+        for s in a.edges.indices {
+            for e in a.edges[s] {
+                let x = Int(e.target)
+                try targets.forEachCommon(s, meets, x) { y throws(Ambiguity) in if y > x { try reach(x, y) } }
             }
         }
-        return out
-    }
-    let classesOf = a.sets.map(classes)
-    // For each state, the states it moves to on each class.
-    var succ: [[Int: [Int32]]] = Array(repeating: [:], count: n)
-    for s in 0..<n {
-        for e in a.edges[s] {
-            for c in classesOf[Int(e.target)] { succ[s][c, default: []].append(e.target) }
-        }
-    }
-    // The pairs of states two different paths reach reading the same text.
-    var seen = Set<Int64>()
-    var pairs: [(Int32, Int32)] = []
-    func visit(_ p: Int32, _ q: Int32) throws(Ambiguity) {
-        // Met again, or both may end here: the text read so far, or a longer one, has two readings.
-        if p == q || (a.finals[Int(p)] != nil && a.finals[Int(q)] != nil) { throw ambiguous }
-        let (x, y) = p < q ? (p, q) : (q, p)
-        guard seen.insert(Int64(x) << 32 | Int64(y)).inserted else { return }
-        pairs.append((x, y))
-    }
-    // Two paths part where one state moves to two states on one class.
-    for s in 0..<n {
-        for (_, targets) in succ[s] where targets.count > 1 {
-            for i in 0..<targets.count {
-                for j in (i + 1)..<targets.count { try visit(targets[i], targets[j]) }
+        while let (p, q) = pending.popLast() {
+            for e in a.edges[p] {
+                let x = Int(e.target)
+                // Two paths that meet again: a text has two readings.
+                if targets.contains(q, x) && meets.contains(x, x) { throw ambiguous }
+                if a.edges[q].count < targets.width {
+                    // Fewer edges than words in a row: test them one by one.
+                    for f in a.edges[q] where meets.contains(x, Int(f.target)) { try reach(x, Int(f.target)) }
+                } else {
+                    try targets.forEachCommon(q, meets, x) { y throws(Ambiguity) in try reach(x, y) }
+                }
             }
         }
     }
-    var head = 0
-    while head < pairs.count {
-        let (p, q) = pairs[head]
-        let (sp, sq) = (succ[Int(p)], succ[Int(q)])
-        let (small, large) = sp.count <= sq.count ? (sp, sq) : (sq, sp)
-        for (c, ta) in small {
-            guard let tb = large[c] else { continue }
-            for x in ta { for y in tb { try visit(x, y) } }
-        }
-        head += 1
+
+    mutating func reach(_ x: Int, _ y: Int) throws(Ambiguity) {
+        let (p, q) = x < y ? (x, y) : (y, x)
+        guard seen.insert(p, q) else { return }
+        // Both may end here: the text read so far has two readings.
+        if a.finals[p] != nil && a.finals[q] != nil { throw ambiguous }
+        pending.append((p, q))
     }
 }
 
@@ -382,33 +491,39 @@ private func checkPairs(_ a: Automaton) throws(Ambiguity) {
 /// code points (`-1` for a tag that took no part), or nil if the pattern
 /// doesn't accept the text.
 func match(_ a: Automaton, _ text: [Unicode.Scalar]) -> [Int32]? {
-    let none = [Int32](repeating: -1, count: a.tags.count * 2)
-    var current: [(state: Int32, caps: [Int32])] = [(0, none)]
-    var next: [(state: Int32, caps: [Int32])] = []
+    // The live paths: their states, and their tag offsets, `slots` to a path, in one array.
+    let slots = a.tags.count * 2
+    var states: [Int32] = [0]
+    var offsets = [Int32](repeating: -1, count: slots)
+    var nextStates: [Int32] = []
+    var nextOffsets: [Int32] = []
     var mark = [Int](repeating: -1, count: a.sets.count)
-    func apply(_ seq: TagSeq, _ at: Int, _ caps: inout [Int32]) {
-        for e in seq { caps[Int(e)] = Int32(at) }
-    }
     for (i, c) in text.enumerated() {
-        next.removeAll(keepingCapacity: true)
-        for (s, caps) in current {
-            for e in a.edges[Int(s)] where a.sets[Int(e.target)].contains(c.value) {
+        guard let cls = a.classes.of(c.value) else { return nil }
+        nextStates.removeAll(keepingCapacity: true)
+        nextOffsets.removeAll(keepingCapacity: true)
+        for (k, s) in states.enumerated() {
+            for e in a.edges[Int(s)] where a.classes.members.contains(cls, Int(e.target)) {
                 // At most one path enters a position: the pattern is unambiguous.
                 if mark[Int(e.target)] == i { continue }
                 mark[Int(e.target)] = i
-                var c2 = caps
-                if e.seq != 0 { apply(a.seqs[Int(e.seq)], i, &c2) }
-                next.append((e.target, c2))
+                let row = nextOffsets.count
+                nextStates.append(e.target)
+                for j in k * slots..<(k + 1) * slots { nextOffsets.append(offsets[j]) }
+                if e.seq != 0 {
+                    for event in a.seqs[Int(e.seq)] { nextOffsets[row + Int(event)] = Int32(i) }
+                }
             }
         }
-        if next.isEmpty { return nil }
-        swap(&current, &next)
+        if nextStates.isEmpty { return nil }
+        swap(&states, &nextStates)
+        swap(&offsets, &nextOffsets)
     }
-    for (s, caps) in current {
+    for (k, s) in states.enumerated() {
         guard let f = a.finals[Int(s)] else { continue }
-        var c2 = caps
-        if f != 0 { apply(a.seqs[Int(f)], text.count, &c2) }
-        return c2
+        var result = Array(offsets[k * slots..<(k + 1) * slots])
+        for event in a.seqs[Int(f)] { result[Int(event)] = Int32(text.count) }
+        return result
     }
     return nil
 }

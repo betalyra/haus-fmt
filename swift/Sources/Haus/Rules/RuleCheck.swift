@@ -503,9 +503,20 @@ struct RuleCompiler {
     ) throws(SchemaFailure) -> (Automaton, Expansion) {
         let x = expand(p, ranges: ranges)
         do {
-            return (try buildAutomaton(x, sets: setTable), x)
+            return (try buildAutomaton(x, sets: setTable, pairsChecked: isNamedUse(p)), x)
         } catch {
             throw invalid(at, error.message)
+        }
+    }
+
+    /// Whether pattern `p` is a use of one named pattern and nothing else:
+    /// its expansion is the named pattern's, checked when that loaded, in a
+    /// tag if it has conditions.
+    func isNamedUse(_ p: Int32) -> Bool {
+        switch r.patterns[Int(p)].form {
+        case .group(let c): isNamedUse(c)
+        case .ref(let name): namedIndex[name] != nil
+        default: false
         }
     }
 
