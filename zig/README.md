@@ -10,7 +10,7 @@ specification ([`../spec`](../spec)) and the conformance suite
 where the spec wasn't complete or clear, the choice made is noted (and checked
 against the Lean reference, `haus-ref`, as a black box). It implements the
 specification's core and its package layer ([`../spec/packages.md`](../spec/packages.md),
-draft 0.2): haus 1.0, packages 0.2. For the shape of its public API, it
+draft 0.3): haus 1.0, packages 0.3. For the shape of its public API, it
 looked at the other bindings' READMEs and examples, nothing else.
 
 ## Install
@@ -53,15 +53,15 @@ it; it needs no libc.
 | Limits (§7) | `Limits`, the spec's defaults, all configurable; the depth this binding supports is 256 (`unsupported-depth` above): the parser, writers, formatter, decoder and JSON readers recurse once per level, and at 256 all of them run on a thread with a 512 KiB stack in ReleaseSafe and ReleaseFast (tested; decoding with codecs needs 1 MiB there, also tested); ReleaseSmall needs more than 512 KiB, and a Debug build about 2 MiB. `canonical`, `hash`, `equals` and `compare` take any depth |
 | Layouts (§11) | `format` (a document's text, spellings as written, comments in pretty), `stringify`, `stringifyAll` (values); pretty with `indent` and `width`, compact, minimised; `.stream = true` for `format` and `stringifyAll`: the file is a stream, so a single item has a comma after it too (a file of none or several is written as without it) |
 | Canonical form and hashes (§12) | `canonical`, `hash`, `hashAll` (SHA-256 of `std.crypto`) |
-| std/time (§13.2) | `time.check(kind, text)`: the std/time rule |
+| Standard modules (§13.2) | `std/time` and `std/uuid`, built in (`official.std_time`, `official.std_uuid`: byte for byte `../spec/std`); their rules are checked by the rule engine (below) |
 | Schema files (§14) | `schema.load`: the grammar, names, arities, parameters, spreads, `Stream`, attributes, guarded and growing recursion; warnings (`unknown-attribute`, `deprecated`, `no-json-form`) with their line and column; every type's id (`Def.id`, §13.3 "Identity") |
 | Decoding (§15) | `decoding.decode` to a `Decoded` (a `Secret` is hidden, below), `decoding.encode`, `decoding.decodeText`, `TypedStreamReader` (`$[i]` places; items are read one at a time, so an item's error comes before a syntax error in a later item), `decoding.check` / `checkWith` / `checkReport` (as a checker reports them, §14 "Every error": the hints and every error, each once (two missing fields are two `missing-field` at the record); a document with a syntax or limit error has that one error; a `Stream` is checked item by item, the items' errors before the syntax error that ends it, which has a line and column and no path; nothing below a value that failed at its own level, any error inside a `Secret` one `invalid-secret` at it; `.first = true` stops at the first error, with the hints found before it; at most `max_errors` errors in the whole check, hints not counted, 200 by default, and `CheckReport.stopped` says when it stopped). Decoding still ends at the first error |
 | Codecs (§13.4) | `Codec(T)`, `Codecs` by type id (`Build.makeCodecs` checks them against a build); std/time as Zig values in `codecs` (below) |
-| Packages' rules (packages.md §6, §7) | `Rule`; the official packages' rules built in (`rules`: `iso`, `wgs84`, `rfc9562`), on by default (below) |
+| Rules (spec/rules.md, packages.md §6) | the rule language: loaded with each schema file (`haus.rulelang`), checked on every value of a type with a rule (below) |
 | JSON (§16) | `json.importJson` (§16.1), `json.toHausJson` / `fromHausJson` / `fromHausJsonLines` (§16.2), `json.toJson` / `fromJson` (§16.3) |
-| Packages (§13.3, packages.md) | `packages.build(gpa, io, entry, options)`: the official packages built in (`official`), packages given as values (`Package`: plain data or a library's bundle), by directory, by folder, or as file trees in code (`packages.Tree`: files embedded with `@embedFile`, or a directory handle); the build's root (`import-outside-root`); no links followed in relative imports; regular files only, checked on the open handle; names spelled as their directory lists them; manifests (their `rules` field too), the version check, duplicates, cycles and the limits; `missing-rule`, shape-only packages and supplied rules; messages show paths relative to the root. This binding belongs to no package manager's ecosystem: it never reads `node_modules` |
+| Packages (§13.3, packages.md) | `packages.build(gpa, io, entry, options)`: the official packages built in (`official`), packages given as values (`Package`: plain data or a library's bundle), by directory, by folder, or as file trees in code (`packages.Tree`: files embedded with `@embedFile`, or a directory handle); the build's root (`import-outside-root`); no links followed in relative imports; regular files only, checked on the open handle; names spelled as their directory lists them; manifests (the `rules` field of packages 0.2 is `package-manifest`), the version check, duplicates, cycles and the limits; messages show paths relative to the root. This binding belongs to no package manager's ecosystem: it never reads `node_modules` |
 | Values built in code (§7, §11) | `values`: `number`, `string`, `bytes`, `array`, `record`, `variant` check what they are given and the default limits when a value is built (below) |
-| Errors (§17) | `Diagnostic`: code, line and column, message, `path()`, `typeId()`, `ruleName()`, `cause`, `missing()`; `writeJson` gives the JSON form |
+| Errors (§17) | `Diagnostic`: code, line and column, message, `path()`, `typeId()`, `cause`; `writeJson` gives the JSON form. `Code` has the 121 codes of `spec/errors.md` |
 | C ABI | `include/haus.h`, `src/c_api.zig` (below) |
 
 A decoded `Secret` (`Decoded.secret`, a `Decoded.Hidden`) shows nothing of its
@@ -124,8 +124,9 @@ defer gpa.free(pretty);
 With a schema and the packages it imports:
 
 ```zig
-// @haus-fmt/money, @haus-fmt/geo and @haus-fmt/uuid are built in; other
-// packages are given as values (a library's bundle), directories or folders.
+// @haus-fmt/money and @haus-fmt/geo are built in, std/time and std/uuid too;
+// other packages are given as values (a library's bundle), directories or
+// folders.
 const build = try haus.packages.build(gpa, io, "order.schema.haus", .{ .values = &.{&acme.bundle} });
 defer build.deinit();
 const root = build.root.get("Root").?;
@@ -136,89 +137,73 @@ const total = order.get("total").?; // a Decoded
 Every function that allocates takes an allocator. Errors are `error.Haus` (a
 mistake with a code of spec §17, described by the `Diagnostic` passed in the
 options; a decoder's error has its place, `d.path()`, `$.lines[0].qty`) or
-`error.OutOfMemory`; `packages.build` also fails with `error.Configuration`, a
-mistake of the program's configuration (no code; its message in
-`Options.configuration`). `Diagnostic.writeJson` writes an error's JSON form
-(spec §17), with `type`, `rule` and `missing` where they apply.
+`error.OutOfMemory`. `Diagnostic.writeJson` writes an error's JSON form (spec
+§17), with `type` where it applies.
 
-## Rules in schema files
+## Rules
 
-A schema file may write rules in the rule language
-([`../spec/rules.md`](../spec/rules.md), a draft): `chars`, `pattern` and
-`fn` definitions, and after a variant type `by … where … ok … bad …`.
-`schema.load` checks them in the order of §8 (`rule-invalid`,
-`rule-too-large`, and `schema-syntax` for their syntax) and compiles them
-(`haus.rulelang`); a type's compiled rule is `Def.lang_rule`. Every decode
-path checks it on each value of the type, after its shape and parts and
-before its codec: `decode`, `decodeText`, streams, the check-only mode and
+Every rule about values is written in the rule language
+([`../spec/rules.md`](../spec/rules.md), a draft), in a schema file: the
+application's own, a package's `schema.haus`, or a standard module's. A
+schema file has `chars`, `pattern` and `fn` definitions, and after a variant
+type `by … where … ok … bad …`. `schema.load` checks them in the order of
+§8 (`rule-invalid`, `rule-too-large`, and `schema-syntax` for their syntax)
+and compiles them (`haus.rulelang`); a type's compiled rule is
+`Def.lang_rule`. A compile checks the examples against the type's shape and
+doesn't run them (§10). Every decode path checks the rule on each value of
+the type, after its shape and parts and before its codec, whatever codecs
+are set: `decode`, `decodeText`, streams, the check-only mode and
 schema-based JSON report `rule-rejected` at the value's place, with the
-type's id and the failure's message (§9.5); encoding reports
-`cannot-encode`, and inside a `Secret` the error is `invalid-secret`. The C
-ABI reports these codes as any other.
+type's id (`Diagnostic.typeId()`) and the failing condition's message
+(§9.3); encoding reports `cannot-encode`, and inside a `Secret` the error is
+`invalid-secret`, with no type. No rule is written in Zig, and a program
+can't turn one off or replace it (packages.md §6).
+
+```zig
+// Money(19.90, Bitcoin): rule-rejected at $[1], type @haus-fmt/money@1#Currency,
+// "a currency is three capital letters A-Z, without payload".
+```
+
+The standard modules are built in, and a file that imports one loads it from
+its schema, with its rules. std/time's types are built in as core §15 says:
+another shape than the type's tag around one string is `type-mismatch` at the
+value, and a string the type's rule rejects is `invalid-time` at the string
+(`$[0]` for `Date("2026-02-30")`), not `rule-rejected`. std/uuid's `Uuid` is a
+type with a rule like any other (`std/uuid#Uuid`).
 
 Rule text is read and checked without recursion: text nested to any depth
 and operator chains of any length cost no stack (§7.7), and a function's
 body is analysed once per combination of its arguments' kinds (§6.4).
 
-## Packages and their rules
+## Packages
 
 `packages.build` compiles a schema with the packages it is given
-([`../spec/packages.md`](../spec/packages.md)):
+([`../spec/packages.md`](../spec/packages.md)). A package's rules are in its
+`schema.haus` and come with it:
 
-- The **official packages** (`@haus-fmt/money`, `@haus-fmt/geo`,
-  `@haus-fmt/uuid`) are built in (`haus.official`, byte for byte the files of
-  `../extensions`) with their rules, and part of every build: a schema
-  imports them by name. A package given with an official name (as a value, by
-  its directory or in a folder) must be byte for byte the built-in one, else
-  `duplicate-package`, whether a schema imports it or not.
+- The **official packages** (`@haus-fmt/money`, `@haus-fmt/geo`) are built
+  in (`haus.official`, byte for byte the files of `../extensions`) and part
+  of every build: a schema imports them by name. A package given with an
+  official name (as a value, by its directory or in a folder) must be byte
+  for byte the built-in one, else `duplicate-package`, whether a schema
+  imports it or not. An import of `@haus-fmt/uuid`, which is no package any
+  more, that no package given answers is `import-not-found` with the hint to
+  import `std/uuid` (core §13.2).
 - **Packages as values** (`Options.values`): `Package.make(manifest, schema)`
-  from plain data (no rules, no file checks), or a library's **bundle**, a
-  `Package` with the implementations of its rules (`rules`) and the bundles of
-  the packages it imports (`imports`). Two packages with one name and other
-  texts are `duplicate-package`.
-- **Packages from files** (`packages`, `folders`, `trees`): as before, and the
-  rules' documents: each rule a manifest's `rules` field names must have
-  `rules/<name>.md`, a regular file (a tree of files names it
-  `rules/<name>.md`).
-- **The `rules` field** of every package the schema reaches is checked
-  (`package-manifest`): a record from a type's name to its rule's name, each
-  type defined in the package's schema without parameters and not a `Stream`,
-  each name `[a-z][a-z0-9-]*`. A package no import reaches is not checked.
-- **Rules are on by default.** Each type a reached package's field names gets
-  its rule: the built-in one of an official package, the one the program
-  supplies (`Options.rules`, `withRule`) or the one its bundle carries. A rule
-  is checked on every value of its type that is decoded, encoded, checked
-  (`decoding.check*`) or read from schema-based JSON, before any codec of the
-  type and whatever codecs are set, on the value the schema decoded
-  (`Decoded.schemaView`: no host values). A rejection is `rule-rejected`, at
-  the type's place, with `typeId()` and `ruleName()`; when encoding,
-  `cannot-encode`; inside a `Secret`, `invalid-secret`. `Money` has no rule:
-  its `Currency` is checked by `iso` (`Money(19.90, Bitcoin)` is
-  `rule-rejected` at `$[1]`, type `@haus-fmt/money@1#Currency`).
-- **`missing-rule`.** A reached type whose package gives it a rule the program
-  has no implementation of fails the build once, at no place, listing every
-  such type (`Diagnostic.missing()`, sorted by type id): add the rule
-  (`Options.rules`), or take the package **shape-only**
-  (`Options.shape_only`, by name, official packages too): its rules are not
-  checked. The types reached are those the application's schema files name,
-  directly or through other types, in any package.
-- A rule supplied for a type its package's field gives no rule (or by another
-  name), or for an official package's type, is `error.Configuration`.
+  from plain data (no file checks), or a library's **bundle**, a `Package`
+  with the bundles of the packages it imports (`imports`). Two packages with
+  one name and other texts are `duplicate-package`.
+- **Packages from files** (`packages`, `folders`, `trees`): a package's
+  directory, a folder of them, or a tree of files given in code.
+- **The `rules` field** of packages 0.2 in a manifest is `package-manifest`
+  at the import that reaches the package (a package in a folder that no
+  import reaches is not checked).
+- An error in a package's `schema.haus` (a rule that doesn't load,
+  `rule-invalid`) names the package in its message; its line and column are
+  in that file.
 
-```zig
-const ulid: haus.Rule = .{ .type_id = "@acme/ids@1#Id", .name = "ulid", .check = checkUlid };
-fn checkUlid(d: haus.Decoded, reason: *haus.decoding.Reason) error{Rejected}!void {
-    if (d.variant.args[0].string.len != 26) return reason.reject("an id has 26 characters", .{});
-}
-const b = try haus.packages.build(gpa, io, entry, .{
-    .packages = &.{"vendor/ids"},
-    .rules = &.{&ulid},                   // or: .shape_only = &.{"@acme/ids"}
-});
-```
-
-A schema loaded from text (`schema.load`) with an official package's module
-(`.module = "@haus-fmt/money@1"`) has its built-in rules too: a rule belongs to
-its type id.
+A schema loaded from text (`schema.load`) imports the standard modules only;
+its rules are checked as a build's are.
 
 ## Codecs
 
@@ -247,8 +232,9 @@ const total = try cents.wrap(arena, amount);
 
 The contract, as this binding keeps it:
 
-- A codec runs after the type's schema and its package's rule, on what the
-  schema decoded: it can reject more values, never fewer. A codec fails with
+- A codec runs after the type's schema, its rule included, on what the
+  schema decoded: it can reject more values, never fewer, and it carries no
+  rule of its own (packages.md §7). A codec fails with
   an error of its own (`return error.NotTaken`, or
   `return reason.fail(error.NotTaken, "{s} is not taken", .{tag})` with a
   message; `reason.reject("…", .{})` fails with `error.Rejected`): that is
@@ -257,7 +243,7 @@ The contract, as this binding keeps it:
   `Diagnostic.typeId()` and the codec's own error as `Diagnostic.cause`
   (§13.4: a Zig error value is what a Zig function fails with; any payload of
   its own the codec keeps itself). Inside a `Secret` it is `invalid-secret` at
-  the secret, as every error there is, with no type, rule or cause.
+  the secret, as every error there is, with no type or cause.
 - Any named type without arguments can have one: the prelude's
   (`prelude#Decimal`, in every package's types too), std/time's, a
   package's, the application's own; and the type a value is decoded with
@@ -266,11 +252,11 @@ The contract, as this binding keeps it:
   codecs inside its type (a `Money` codec sees the `Currency` codec's value),
   and each host value keeps what the schema decoded (`Decoded.schemaValue()`).
   The first rejection, the innermost, is the error.
-- A package's rule is no codec: it runs before the codecs of its type, on what
-  the schema decoded, never on what an inner codec made of it. So
-  `Money(19.90, Bitcoin)` is `rule-rejected` (type
-  `@haus-fmt/money@1#Currency`, rule `iso`) whatever codec is set for
-  `Currency` or `Money`.
+- A rule is no codec: it runs before the codecs of its type, on what the
+  schema decoded (`Decoded.schemaView`), never on what an inner codec made of
+  it. So `Money(19.90, Bitcoin)` is `rule-rejected` (type
+  `@haus-fmt/money@1#Currency`) whatever codec is set for `Currency` or
+  `Money`.
 - A codec applies wherever its type occurs: inside imported packages' types,
   for a record case's payload (`Shipped Address`), in typed streams. A decoded
   value always has a place of its own for a host value (`Decoded.host`), so
@@ -310,23 +296,6 @@ None is on unless the application lists it.
 Where a codec drops something, encoding writes a value that means the same but
 isn't equal, with another canonical form and hash: hash and sign parsed values.
 
-### The official packages' rules (`haus.rules`)
-
-Built in, on by default; no codecs. Each passes its vectors
-(`../extensions/*/rules/*.vectors.haus`, also with `looser` and `reshaped`
-codecs and in the check-only mode, run by `zig build test`).
-
-| Rule | Type | |
-|---|---|---|
-| `money.iso` | `@haus-fmt/money@1#Currency` | three letters A–Z, no payload; a `Money` is checked through its currency |
-| `geo.wgs84_lat_lng`, `geo.wgs84_bbox` | `@haus-fmt/geo@1#LatLng`, `#BBox` | latitude −90…90, longitude −180…180; a box's south-west corner not north of its north-east one |
-| `uuid.rfc9562` | `@haus-fmt/uuid@1#Uuid` | the lowercase text form of RFC 9562 (8-4-4-4-12 hex digits) |
-
-A rule is handed the value its type's schema decoded, as a `Decoded` with no
-host values (`.variant`, `.unknown`, `.float64`, …): the representation every
-Zig library on this binding hands a rule. `rules.geo.point` reads a decoded
-`LatLng`.
-
 ## C ABI
 
 [`include/haus.h`](include/haus.h) documents every function. In short:
@@ -338,7 +307,7 @@ Zig library on this binding hands a rule. `rules.geo.point` reads a decoded
 | Building | `haus_doc_new`; `haus_new_number` (any spelling, `invalid-number`), `haus_new_string` (`cannot-encode`), `haus_new_bytes`, `haus_new_array`, `haus_new_record` (`duplicate-key`), `haus_new_variant` (`invalid-tag`); each checks the default limits of §7 when the value is built (the lengths, `nesting-too-deep`, `too-many-nodes`: a doc records the depth and size of what is built in it), so writing a built value never fails |
 | Writing, comparing | `haus_stringify` (layout, indent, width), `haus_stringify_doc` (`HAUS_STREAM` as for `haus_format`), `haus_value_canonical`, `haus_value_hash`, `haus_value_equals`, `haus_value_compare` |
 | JSON | `haus_import_json`, `haus_to_haus_json`, `haus_from_haus_json`; with a type `haus_type_to_json`, `haus_type_from_json` |
-| Schemas | `haus_schema_load` (text), `haus_schema_build` (a file, with the official packages built in, packages as values (`haus_package_value`), by directory, folder or in-memory trees, packages taken shape-only, rules supplied as callbacks (`haus_rule`), and a root; the packages' rules on by default), `haus_schema_warning_count`/`_warning`, `haus_schema_type`, `haus_type_id`, `haus_type_is_stream`; `haus_decode`, `haus_decode_text`, `haus_encode`, `haus_check_text` (all hints and every error, at most `HAUS_CHECK_MAX_ERRORS` (200) in the whole check, `haus_issues_stopped` when it stopped there; a syntax or limit error has an empty path, and its line and column), `haus_check_text_first` (the hints before the first error, and that error), and the one-call `haus_check`, `haus_to_json`, `haus_from_json` |
+| Schemas | `haus_schema_load` (text; it imports std/time and std/uuid), `haus_schema_build` (a file, with the official packages built in, packages as values (`haus_package_value`), by directory, folder or in-memory trees, and a root), `haus_schema_warning_count`/`_warning`, `haus_schema_type`, `haus_type_id`, `haus_type_is_stream`; `haus_decode`, `haus_decode_text`, `haus_encode`, `haus_check_text` (all hints and every error, at most `HAUS_CHECK_MAX_ERRORS` (200) in the whole check, `haus_issues_stopped` when it stopped there; a syntax or limit error has an empty path, and its line and column), `haus_check_text_first` (the hints before the first error, and that error), and the one-call `haus_check`, `haus_to_json`, `haus_from_json` |
 | Streams | `haus_stream_new` (strict or not), `haus_typed_stream_new` (a `Stream` type), `haus_stream_push`, `haus_stream_end` |
 
 **Statuses.** `HAUS_OK`, `HAUS_ERROR` (the `haus_error` has the code of §17,
@@ -346,17 +315,13 @@ line, column, message and, for a decoder, encoder or JSON reader, the place:
 `$.lines[0].qty`), `HAUS_OUT_OF_MEMORY`, `HAUS_INVALID_ARGUMENT` (a NULL
 pointer, a negative indent or width, an unknown layout, a type that doesn't fit
 the call, such as a `Stream` type for `haus_decode`), `HAUS_SCHEMA_ERROR`
-(a mistake in a schema file or a build) and `HAUS_CONFIGURATION_ERROR` (a
-mistake of the program's configuration, packages.md §7: no code, a message).
-The error pointer may be NULL. A `haus_error` also has `type_id` and `rule`
-(`codec-rejected`, `rule-rejected`) and `missing` (`missing-rule`: a line
-`TYPE RULE` per type, sorted), and `haus_error_json` writes its JSON form
-(spec §17). A check's `haus_issue` has `type_id` and `rule` too.
+(a mistake in a schema file or a build). The error pointer may be NULL. A
+`rule-rejected` error has the rule's message, its `path` and the type's
+`type_id`, and `haus_error_json` writes an error's JSON form (spec §17). A
+check's `haus_issue` has `type_id` too.
 
-**Rules and codecs in C.** The C ABI exposes what a C program needs to use a
-schema with packages: the built-in rules (nothing to do), shape-only packages,
-packages as plain data, and rules of its own as callbacks, which see the value
-the schema decoded as a `haus_value`. It has no codecs: a codec chooses a host
+**Rules and codecs in C.** Rules are checked as in Zig, with nothing to set
+up: they are in the schemas. The C ABI has no codecs: a codec chooses a host
 type, and a C program reads `haus_value`s, so it converts them itself after
 decoding, and a codec's extra rejections are checks it can make there.
 
@@ -372,8 +337,7 @@ don't refer to the schema.
 **Threads.** No global state. Every function may run on several threads at
 once; a schema, its types and a doc no longer built into may be read from
 several threads; a doc being built into, and a stream, belong to one thread at
-a time. A `haus_rule`'s callback may be called from every thread that
-decodes with the schema.
+a time.
 
 In what `haus_decode`, `haus_decode_text`, `haus_type_from_json` and typed
 streams give, a `Secret` is a value of its own kind, `HAUS_SECRET` (spec §15):
@@ -394,7 +358,7 @@ examples (`../examples`).
   schema, a comment decoded, changed and encoded, an error with its place.
 - [`order.zig`](examples/order.zig): an order with `@haus-fmt/money` and
   `@haus-fmt/geo` (built in), decoded plainly and with the application's
-  codecs (cents, GeoJSON order, a `Date`), encoded back, the rule `iso`
+  codecs (cents, GeoJSON order, a `Date`), encoded back, `Currency`'s rule
   rejecting a currency and a codec rejecting an amount.
 - [`c/quickstart.c`](examples/c/quickstart.c): the quickstart in C through
   `haus.h`, with the same output.
@@ -407,11 +371,11 @@ zig build examples          # all of them, their output checked against examples
 ## Build and test
 
 ```sh
-zig build test      # unit tests, the C ABI's tests (Zig and C), the rules' vectors, the conformance suite
+zig build test      # unit tests, the C ABI's tests (Zig and C), the built-in texts and their rules' examples, the conformance suite
 zig build suite     # the conformance suite alone, with a count per file kind
 zig build examples  # the examples, their output checked
 zig build fuzz-runner -Doptimize=ReleaseSafe -Dcpu=baseline   # zig-out/bin/zig-runner, for ../fuzz
-zig build rule-runner && node ../test-suite/rules/check.ts -- zig-out/bin/haus-rule-runner   # the rules suite (spec/rules.md, Appendix A)
+zig build rule-runner -Doptimize=ReleaseSafe && node ../test-suite/rules/check.ts -- zig-out/bin/haus-rule-runner   # the rules suite (spec/rules.md, Appendix A)
 zig build           # zig-out/lib/libhaus.a, zig-out/include/haus.h, zig-out/lib/pkgconfig/haus.pc
 ```
 
@@ -421,11 +385,12 @@ split at every position), the format suite with its idempotence and round-trip
 checks, `schema/invalid/`, `schema/*.cases.haus` (also with every attribute
 removed), `stream/typed.cases.haus`, `check/cases.haus`, `json/`,
 `packages/cases.haus` and `packages/rules.haus` (every case, `official-…` ones
-too, with `shapeOnly`, `withRule` and `missing` compared in order; again with
-their packages given as file trees; the `npm` and `cargo` cases and, on
-Windows, the `os: "unix"` ones are skipped with a count). The rules' vectors
-(`test/rules.zig`) also check that the built-in official packages are byte for
-byte the files of `../extensions`.
+too; again with their packages given as file trees; the `npm` and `cargo`
+cases and, on Windows, the `os: "unix"` ones are skipped with a count).
+`test/rules.zig` checks that the built-in official packages and standard
+modules are byte for byte the files of `../extensions` and `../spec/std`, and
+runs every example of their rules through decoding, encoding and the
+check-only mode, with and without a codec for the type.
 
 ## Releases
 
@@ -443,8 +408,9 @@ writers (`--write`; both with `--stream`, the stream option of spec §11, which
 `--write` applies to its `"file"`), and the schema modes `--schema FILE`, `--schema-check FILE`,
 `--time FILE` and `--json MODE FILE`, and the API modes `--build FILE` (the C
 ABI's builders), `--build-value FILE` (Zig's constructors, `haus.values`),
-`--imports FILE` and `--rule FILE` (the built-in rules `iso`, `wgs84`,
-`rfc9562`). It is registered as `zig` and `zig-stream` in
+`--imports FILE` and `--rule FILE` (the types of the built-in `@haus-fmt/money`,
+`@haus-fmt/geo` and `std/uuid`, their rules in their schemas); `--time FILE`
+checks std/time's strings with the rule engine. It is registered as `zig` and `zig-stream` in
 `fuzz/src/runners.ts` and `fuzz/src/format.ts`, as `zig` in `schema.ts`,
 `schema-check.ts`, `time.ts`, `json.ts`, `imports.ts` and `rules.ts`, and as
 `zig` and `zig-value` in `build.ts`.
