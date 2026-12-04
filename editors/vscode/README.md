@@ -28,7 +28,7 @@ Format on save is not switched on by the extension. If you have it on globally a
 "[haus]": { "editor.formatOnSave": false }
 ```
 
-The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, and their rules are checked. Every other schema package is given with `haus.packages`, as paths relative to the workspace folder: a package's directory (with `package.haus`), or a folder whose subdirectories are packages. Packages are never looked for, not in `node_modules` either. The rules of a package given this way are not checked in the editor: a hint at its import says so.
+The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Every other schema package is given with `haus.packages`, as paths relative to the workspace folder: a package's directory (with `package.haus`), or a folder whose subdirectories are packages. Packages are never looked for, not in `node_modules` either. Every rule is checked, a package's too: its rules are in its schema.
 
 ```jsonc
 "haus.packages": ["vendor/money", "schemas"]
