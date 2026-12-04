@@ -8,9 +8,13 @@ Resolution needs only a schema file's imports (`import M (A, B)`, grammar
 `import` and `module`) and the names of the types it defines (`type X …`),
 to check that an imported name is defined. `scan` reads exactly that and
 skips the bodies of definitions: brackets are balanced, strings and comments
-skipped, and a definition ends where the next `import`, `type` or attribute
-starts at the top level. It is not a schema checker: the type language
-(§14) is outside this model.
+skipped, and a definition ends where the next `import`, `type`, `fn`,
+`pattern`, `chars` or attribute starts at the top level. Rules (`rules.md`)
+are skipped too: after a type's `where`, and in the declarations `fn`,
+`pattern` and `chars`, `<` and `>` compare and are no brackets. It is not a
+schema checker: the type language (§14) is outside this model, and a
+compile loads a package's rules with the rule engine
+(`Haus.Packages.compile`).
 
 The checks of §13.3 "Imports" that need no other file are made here: a
 module that starts with `.` but is neither `./…` nor `../…` (`unknown-module`;
@@ -56,7 +60,8 @@ structure Scanned where
 
 /-- The standard modules (§13.2) and the types they define. -/
 def stdModules : List (String × List String) :=
-  [("time", ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"])]
+  [("time", ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"]),
+   ("uuid", ["Uuid"])]
 
 namespace Scan
 
@@ -97,27 +102,35 @@ def skipBlock : Text → R Text
   | _ :: r => skipBlock r
   | [] => syntaxErr "unterminated block string"
 
+/-- The words that start a top-level item: a definition, an import, or a declaration of the rule language. -/
+def itemWords : List String := ["type", "import", "fn", "pattern", "chars"]
+
+/-- The declarations of the rule language (`rules.md` §3): `fn`, `pattern` and `chars`. -/
+def ruleDecl (t : Text) : Option Text := ["fn", "pattern", "chars"].findSome? (keyword · t)
+
 /--
 The body of a definition (or an attribute's arguments) at bracket depth `d`:
-the rest where the next top-level item starts. `fuel` is the input's length.
+the rest where the next top-level item starts. In a rule (`rule`: after a
+`where` at the top level, or in a declaration of the rule language) `<` and
+`>` are comparisons, not brackets. `fuel` is the input's length.
 -/
-def skipBody : Nat → Nat → Text → R Text
-  | 0, _, _ => .error ⟨.outOfFuel, "out of fuel"⟩
-  | _ + 1, _, [] => .ok []
-  | n + 1, d, t@(c :: r) =>
+def skipBody : Nat → Nat → Bool → Text → R Text
+  | 0, _, _, _ => .error ⟨.outOfFuel, "out of fuel"⟩
+  | _ + 1, _, _, [] => .ok []
+  | n + 1, d, rule, t@(c :: r) =>
     if c == '"' then
-      if r.take 2 == ['"', '"'] then do skipBody n d (← skipBlock (r.drop 2)) else do skipBody n d (← skipString r)
+      if r.take 2 == ['"', '"'] then do skipBody n d rule (← skipBlock (r.drop 2)) else do skipBody n d rule (← skipString r)
     else if c == '/' then do
       let r' ← ws t
-      if r'.length < t.length then skipBody n d r' else syntaxErr "unexpected '/'"
-    else if c == '(' || c == '{' || c == '<' then skipBody n (d + 1) r
-    else if c == ')' || c == '}' || c == '>' then
-      if d == 0 then syntaxErr s!"unexpected '{c}'" else skipBody n (d - 1) r
+      if r'.length < t.length then skipBody n d rule r' else syntaxErr "unexpected '/'"
+    else if c == '(' || c == '{' || (c == '<' && !rule) then skipBody n (d + 1) rule r
+    else if c == ')' || c == '}' || (c == '>' && !rule) then
+      if d == 0 then syntaxErr s!"unexpected '{c}'" else skipBody n (d - 1) rule r
     else if d == 0 && c == '@' then .ok t
     else if d == 0 && isIdentChar c then
-      let w := t.takeWhile isIdentChar
-      if w == "type".toList || w == "import".toList then .ok t else skipBody n d (t.dropWhile isIdentChar)
-    else skipBody n d r
+      let w := String.ofList (t.takeWhile isIdentChar)
+      if itemWords.contains w then .ok t else skipBody n d (rule || w == "where") (t.dropWhile isIdentChar)
+    else skipBody n d rule r
 
 /-- `( type_name ( "," type_name )* [","] )`, after the `(`. -/
 def names : Nat → Text → List String → R (List String × Text)
@@ -187,15 +200,18 @@ def items : Nat → Text → List Import → List String → R Scanned
       -- An attribute: its name and arguments, then the definition it is written before.
       let r := r.dropWhile isIdentChar
       match r with
-      | '(' :: r' => items n (← skipBody (r'.length + 1) 1 r') is ts
+      | '(' :: r' => items n (← skipBody (r'.length + 1) 1 false r') is ts
       | _ => items n r is ts
     | _ =>
       match keyword "import" t, keyword "type" t with
       | some r, _ => let (i, r) ← importDecl r; items n r (i :: is) ts
       | _, some r =>
         let (name, r) ← typeName (← ws r)
-        items n (← skipBody (r.length + 1) 0 r) is (name :: ts)
-      | none, none => syntaxErr "expected an import or a type definition"
+        items n (← skipBody (r.length + 1) 0 false r) is (name :: ts)
+      | none, none =>
+        match ruleDecl t with
+        | some r => items n (← skipBody (r.length + 1) 0 true r) is ts
+        | none => syntaxErr "expected an import, a type definition or a declaration of the rule language"
 
 end Scan
 
@@ -239,6 +255,14 @@ private def scanCode (s : String) : Option Code :=
 #guard scanOk "import ./billing/common (Iban)\nimport ../x (A, B,)\n// c\n@deprecated(\"x\") type T a = < A { type: a } | B > type U = Array T" ==
   some ([.file "./billing/common", .file "../x"], [["Iban"], ["A", "B"]], ["T", "U"])
 #guard scanOk "import std/time (Date)\ntype A = { at: Date, s: \"type\" }" == some ([.std "time"], [["Date"]], ["A"])
+-- Rules (rules.md): after `where`, and in `fn`, `pattern` and `chars`, `<` and `>` compare.
+#guard scanOk "type Code = closed < Code String >\n  by \"t\"\n  where Code(s): len(s) * len(s) > 0 otherwise \"m\"\n  ok Code(\"a\")\n  bad Code(\"\")\ntype B = < X > type C = B" ==
+  some ([], [], ["Code", "B", "C"])
+#guard scanOk "chars hex = digit | \"a\"..\"f\"\nfn small(x) = x < 3\npattern p = {n: hex*2} where small(len(n))\ntype U = closed < U String >" ==
+  some ([], [], ["U"])
+#guard scanOk "import std/uuid (Uuid)\ntype A = { id: Uuid }" == some ([.std "uuid"], [["Uuid"]], ["A"])
+#guard scanCode "import std/uuid (Guid)" == some .unknownImport
+#guard scanCode "type A = Int > 3" == some .schemaSyntax
 #guard scanCode "import @acme/common@1.1 (A)" == some .importVersion
 #guard scanCode "import @acme/common@01 (A)" == some .importVersion
 #guard scanCode "import @a/b@1~x (A9)" == some .importVersion
