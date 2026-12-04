@@ -217,7 +217,7 @@ of Effect's own decoder, also in schemas you write by hand:
 | a missing key / an unknown field of a closed record | `missing-field` / `unknown-field` |
 | std/time text that the profile rejects (`Date("2026-02-30")`) | `invalid-time` |
 | anything inside a `Schema.Redacted` (a `Secret`): the error names its type, never the value | `invalid-secret` |
-| a package's rule rejecting a value its type's schema accepts (`Money(1, Eur)`): a `HausRuleRejected` with `type` and `rule` | `rule-rejected` |
+| a rule rejecting a value its type's shape accepts (`Money(1, Eur)`): a `HausRuleRejected` with `type` | `rule-rejected` |
 | a codec rejecting a value its type's schema and rule accept (`DateTime` for a zone `Intl` doesn't know): a `HausCodecRejected` with `type` and your error as `cause` | `codec-rejected` |
 | any other check or transformation that fails | `type-mismatch` |
 | encoding a value the schema can't write | `cannot-encode` |
@@ -258,44 +258,39 @@ sources from texts you have from anywhere, and `@haus-fmt/haus`'s
 one over `fetch`) for `Haus.compile`. `Haus.fromSchema` gives the Effect
 schemas of a schema `@haus-fmt/haus` compiled.
 
-**Packages.** The official packages (`@haus-fmt/money`, `@haus-fmt/geo`,
-`@haus-fmt/uuid`) are built in. Nothing is looked for: any other package is
-given, as a directory (`Haus.readSources`' `packages` and `folders`,
-`Haus.readPackage`) or as a value (`Haus.Package.make({ manifest, schema })`,
-a library's bundle), with `Haus.Sources.withPackage`.
+**Packages.** The standard modules (`std/time`, `std/uuid`) and the official
+packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Nothing is looked
+for: any other package is given, as a directory (`Haus.readSources`'
+`packages` and `folders`, `Haus.readPackage`) or as a value
+(`Haus.Package.make({ manifest, schema })`, a library's bundle), with
+`Haus.Sources.withPackage`.
 
-**Rules, on by default.** A package's rules (its manifest's
-`rules: { "Currency": "iso" }`) become checks of their types, before any
-codec and whatever the codecs: `Money(1, Eur)` fails with `rule-rejected` (a `HausRuleRejected`, `type` and `rule` its fields) at
-the currency. Every decoder checks them, and so does `Haus.convert`, which
-gives a value decoded without codecs (a typed import) its codecs: it fails
-on such a value as `Haus.decode` would on its text. The checks run in the
-haus decoders, not in the Effect schemas themselves: Effect's own
-`Schema.decodeUnknown` on a compiled schema checks the shape only. A reached type whose rule your program doesn't implement is
-`missing-rule` when compiling, a `HausCompileError` whose `missing` lists
-every such type (`{ type, rule }`, sorted by type id; also a JSON member);
-supply the rule, or take the package shape-only:
+**Rules, always checked.** Rules are written beside their types in the rule
+language (spec/rules.md), in any schema file: yours, a package's
+`schema.haus`, a standard module's. Every rule is checked, before any codec
+and whatever the codecs: `Money(1, Eur)` fails with `rule-rejected` (a
+`HausRuleRejected`, the type's id its `type`) at the currency. Every decoder
+checks them, and so does `Haus.convert`, which gives a value decoded without
+codecs (a typed import) its codecs: it fails on such a value as
+`Haus.decode` would on its text. The checks run in the haus decoders, not in
+the Effect schemas themselves: Effect's own `Schema.decodeUnknown` on a
+compiled schema checks the shape only. A rule runs on the value as
+`@haus-fmt/haus` decodes its type without codecs, on the haus value before
+Effect decodes it: a codec for the type or a type inside it never changes
+what the rule sees. A std/time string its type's rule rejects is a
+`HausSchemaError` `invalid-time` instead (the types are built in).
 
 ```ts
-const acme = yield* Haus.readPackage("vendor/acme")                                   // rules: { "Id": "ulid" }
-const checked = yield* Haus.Package.withRule(acme, "Id", (id) =>
-  typeof id === "string" && ulid.test(id) ? Result.succeed(undefined) : Result.fail("not a ULID"))   // Result from "effect"
-const sources = Haus.Sources.withPackage(yield* Haus.readSources("order.schema.haus"), checked)
-// or: Haus.Sources.withPackage(sources, Haus.Package.shapeOnly(acme)), its ids checked for their shape only
+const acme = yield* Haus.readPackage("vendor/acme")                   // its rules are in its schema.haus
+const sources = Haus.Sources.withPackage(yield* Haus.readSources("order.schema.haus"), acme)
+const { schemas } = yield* Haus.compile(sources)
 ```
 
-A rule is `@haus-fmt/haus`'s `Rule`, unchanged:
-`(value: unknown) => Result<void, string>`, which Effect's `Result` fits, so
-one implementation serves both libraries. It is handed the value as
-`@haus-fmt/haus` decodes the type without codecs, not Effect's types (a
-`Maybe` is `{ _tag: "Some", value }`, not an `Option`; a `Map` a
-`ReadonlyMap`; a `Secret` a `Secret`, not a `Redacted`), on the haus value
-before Effect decodes it, so before any codec: a codec for the type or a type
-inside it never changes what the rule sees. `Haus.Package.shapeOnly(money)` (from
-`@haus-fmt/effect/money`) takes an official package without its rule.
 Compile errors are `HausCompileError`s, with a `code`, and a `line` and
-`column` for a schema file's; a rule for a type its package gives none is a
-`HausConfigError`.
+`column` for a schema file's: a rule that doesn't load (`rule-invalid`), a
+package whose manifest still has the field `rules` of packages draft 0.2
+(`package-manifest`, at the import that reaches it), an import of the former
+package `@haus-fmt/uuid` (`import-not-found`, saying to import `std/uuid`).
 
 `Int` → `bigint`, `Decimal` → `string` (the exact text), `Maybe` → `Option`,
 std/time types → `string` (the text as written), `Any` → `Haus.Value`,
@@ -311,8 +306,8 @@ import schema files directly: `import { Order } from "./order.schema.haus"`.
 ## Codecs
 
 A codec is your choice of type for a named haus type, an ordinary Effect
-Schema transformation applied after the schema's own checks and its
-package's rule:
+Schema transformation applied after the schema's own checks, its rules
+included; it carries no rules of its own:
 
 ```ts
 const cents = Haus.codec(schemas.Money!, (base) => base.pipe(Schema.decodeTo(Cents, toCents)))
@@ -332,24 +327,25 @@ const shopCurrency = Haus.codec(schemas.Currency!, {
 })
 Haus.decode(schemas.Order!, shopCurrency)(text)
 // Effect<Order, HausParseError | HausSchemaError | HausLimitsError | HausRuleRejected | HausCodecRejected<UnsupportedCurrency>>
-//   Effect.catchTags({ HausRuleRejected: (e) => … e.rule …, HausCodecRejected: (e) => … e.cause.currency … })
+//   Effect.catchTags({ HausRuleRejected: (e) => … e.type …, HausCodecRejected: (e) => … e.cause.currency … })
 ```
 
-A package's rule's rejection is a `HausRuleRejected`, never a codec's.
+A rule's rejection is a `HausRuleRejected`, never a codec's.
 Inside a `Secret` either is a `HausSchemaError` `invalid-secret`; a failing
-`encode` is `cannot-encode`. The JSON form (`Haus.errorJson`) has `type`
-(and `rule`), never the cause.
+`encode` is `cannot-encode`. The JSON form (`Haus.errorJson`) has `type`,
+never the cause.
 
 See the [order example](../../examples/order) for a complete one.
 
-The official packages' rules are on without codecs. Their modules export the
-package values and codecs that choose host types, as groups (a schema that
-lacks some of their types takes them too):
+The rules of the official packages and of std/uuid are checked without
+codecs. Their modules export codecs that choose host types and carry no
+rules, as groups (a schema that lacks some of their types takes them too),
+and the official packages' values:
 
 ```ts
 import { currencyAsString, money } from "@haus-fmt/effect/money"   // a Currency as its tag, a string
 import { geo, wgs84Types } from "@haus-fmt/effect/geo"             // LatLng and BBox typed as such
-import { uuid, uuidAsString } from "@haus-fmt/effect/uuid"         // a Uuid as its text
+import { uuidAsString } from "@haus-fmt/effect/uuid"               // std/uuid: a Uuid as its text
 
 const order = yield* Haus.decode(Order, currencyAsString, wgs84Types, uuidAsString)(text)
 ```

@@ -79,20 +79,21 @@ workspace and permission to run content mappers.
 
 ## Schema packages
 
-The official packages (`import @haus-fmt/money (Money)`) are built in. Every
-other package is given, never looked for (no `node_modules` search), with the
-same options everywhere:
+The standard modules (`import std/uuid (Uuid)`) and the official packages
+(`import @haus-fmt/money (Money)`) are built in. Every other package is given,
+never looked for (no `node_modules` search), with the same options everywhere:
 
 | Option | |
 |---|---|
-| `bundles` | libraries that publish a schema package as a value (a bundle, with its rules), by module specifier, imported as your program imports them: their default export, or a named one after `#` (`"@acme/orders#orders"`) |
+| `bundles` | libraries that publish a schema package as a value (a bundle), by module specifier, imported as your program imports them: their default export, or a named one after `#` (`"@acme/orders#orders"`) |
 | `packages` | package directories (with `package.haus` and `schema.haus`) |
 | `folders` | folders whose direct subdirectories with a `package.haus` are packages; a package directory given is used instead of one with its name |
 | `root` | the directory relative imports of schema files stay in (default: each schema file's directory); `"src"` lets `src/app/order.schema.haus` import `../shared/money` |
 
-A package given by its directory carries no rules: if its manifest names one
-(`rules: { "Id": "ulid" }`), the import fails with `missing-rule` unless the
-library's bundle is given instead. The `npm` option is gone.
+A package's rules are in its `schema.haus`, so a package given by its
+directory or as a bundle comes with them, and they are always checked. A
+manifest that still has the field `rules` of packages draft 0.2 fails the
+import (`package-manifest`). The `npm` option is gone.
 
 Paths are relative to the project root: the directory of `tsconfig.json` for
 the content mapper, Vite's `root` for the plugin, the working directory for the
