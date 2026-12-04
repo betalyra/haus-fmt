@@ -137,7 +137,7 @@ function schemaModule(schemaPath: string, runtime: string, b: Backend): { code: 
  * factory)`. Empty if nothing is generated.
  */
 function prebuiltCodecs(schema: SchemaValue, optimize: readonly string[]): string {
-  const { schemas } = fromSchemaFile(schema.file, { rules: schema.rules })
+  const { schemas } = fromSchemaFile(schema.file)
   const source = generateCodecs(schemas, optimize)
   if (source === undefined) return ""
   return `prebuilt(schema, ${JSON.stringify(optimize)}, ${JSON.stringify(source)}, function (rt, env) {\n${source}});\n`
