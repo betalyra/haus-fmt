@@ -34,10 +34,16 @@ const specs = [
     description: "The package layer, versioned on its own: where packages are found, manifests, rules and how codecs are wired.",
   },
   {
+    id: "docs/spec/rules",
+    file: "spec/rules.md",
+    title: "The rule language",
+    description: "How a schema says which values of a type's shape are valid: patterns, conditions and examples, the checks when a schema loads, and how values are checked.",
+  },
+  {
     id: "docs/spec/time",
     file: "spec/std/time.md",
-    title: "The std/time rule",
-    description: "Which strings Date, Time, Instant, Duration and the other std/time types accept.",
+    title: "std/time: the reasons for its rules",
+    description: "Why the std/time types accept the strings their rules accept, what the rules leave unchecked, and which strings denote the same time.",
   },
 ];
 
