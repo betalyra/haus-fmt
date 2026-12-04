@@ -1184,7 +1184,7 @@ define (a typo, an imported type, or a parameter the type doesn't have, such
 as `closed < T tring >`), directly or through the types it names
 (`type X = Strig` and a case `U X`), is `rule-invalid`, in its first step
 (place); a type without a rule may, and the file loads (its `=` lines give
-`err unknown-type`, as above). A type defined twice is `rule-invalid` there, in the first step of
+the core error's code, as above: `err unknown-type`, `err unknown-parameter`). A type defined twice is `rule-invalid` there, in the first step of
 the second definition (in a schema binding, `duplicate-type`), and
 `closed < >` with a rule is `rule-invalid` (the clause names no case; in a
 schema binding also `closed-empty-variant`). A runner reports the errors of
