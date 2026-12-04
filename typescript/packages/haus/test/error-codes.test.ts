@@ -108,9 +108,7 @@ describe("codes in the conformance suite and the Lean reference are in the catal
   const lean = read("spec/lean/Haus/ErrorCode.lean")
   const leanCodes = [...lean.matchAll(/=> "([a-z0-9-]+)"/g)].map((m) => m[1]!)
   it("Lean has codes", () => expect(leanCodes.length).toBeGreaterThan(30))
-  // Codes the Lean model still has, which the catalogue dropped before its own switch-over (packages draft 0.3).
-  const leanPending = new Set(["missing-rule"])
-  it.each(leanCodes.filter((c) => !leanPending.has(c)))("Lean: %s", (code) => expect(isErrorCode(code)).toBe(true))
+  it.each(leanCodes)("Lean: %s", (code) => expect(isErrorCode(code)).toBe(true))
 })
 
 describe("the JSON form (spec §17)", () => {
