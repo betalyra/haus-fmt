@@ -141,11 +141,13 @@ pub const Inst = struct {
         in_set_num,
         /// `if a then b else c`.
         @"if",
+        /// The last instruction of a program.
+        end,
 
         /// Which of `a`, `b`, `c` are registers.
         pub fn registers(op: Op) [3]bool {
             return switch (op) {
-                .binder, .capture, .has, .has_any, .len, .len_bytes, .cmp_text, .cmp_num, .in_range_num, .in_set_text, .in_set_num => .{ false, false, false },
+                .binder, .capture, .has, .has_any, .len, .len_bytes, .cmp_text, .cmp_num, .in_range_num, .in_set_text, .in_set_num, .end => .{ false, false, false },
                 .capture_or => .{ false, true, false },
                 .neg, .not, .in_set => .{ true, false, false },
                 .add, .sub, .mul, .div, .mod, .@"and", .@"or", .eq, .ne, .lt, .le, .gt, .ge => .{ true, true, false },
@@ -422,63 +424,80 @@ pub fn failing(prog: *const Program, gpa: Allocator, binders: []const RVal, capt
     return null;
 }
 
-/// Fills the registers: the constants, then each instruction's value.
+/// Fills the registers: the constants, then each instruction's value. Each
+/// instruction jumps to the next itself (a labeled switch), so each has its
+/// own prediction of what follows.
 fn run(prog: *const Program, regs: []i64, binders: []const RVal, captures: []const ?RVal) void {
-    @memcpy(regs[0..prog.consts.len], prog.consts);
-    for (prog.insts, regs[prog.consts.len..]) |*inst, *r| {
-        const a = inst.a;
-        const b = inst.b;
-        r.* = switch (inst.op) {
-            .binder => binders[a].int,
-            // A capture that took no part, without a default, is the
-            // argument of `has` (§6.3): its value is never read.
-            .capture => if (captures[a]) |v| v.int else 0,
-            .capture_or => if (captures[a]) |v| v.int else regs[b],
-            .has => @intFromBool(captures[a] != null),
-            .has_any => blk: {
-                var mask = @as(u64, b) << 32 | a;
-                while (mask != 0) : (mask &= mask - 1) {
-                    if (captures[@ctz(mask)] != null) break :blk 1;
-                }
-                break :blk 0;
-            },
-            .len => @intCast(codePoints(textOf(prog.texts[a], binders, captures))),
-            .len_bytes => @intCast(binders[a].bytes.len),
-            // The 64-bit check (§6.5) proved every result fits, and `k` of
-            // `div` and `mod` is positive.
-            .neg => -regs[a],
-            .not => @intFromBool(regs[a] == 0),
-            .add => regs[a] + regs[b],
-            .sub => regs[a] - regs[b],
-            .mul => regs[a] * regs[b],
-            .div => @divFloor(regs[a], regs[b]),
-            .mod => @mod(regs[a], regs[b]),
-            .@"and" => regs[a] & regs[b],
-            .@"or" => regs[a] | regs[b],
-            .eq => @intFromBool(regs[a] == regs[b]),
-            .ne => @intFromBool(regs[a] != regs[b]),
-            .lt => @intFromBool(regs[a] < regs[b]),
-            .le => @intFromBool(regs[a] <= regs[b]),
-            .gt => @intFromBool(regs[a] > regs[b]),
-            .ge => @intFromBool(regs[a] >= regs[b]),
-            .cmp_text => blk: {
-                const x = textOf(prog.texts[a], binders, captures);
-                const y = textOf(prog.texts[b], binders, captures);
-                break :blk @intFromBool(switch (inst.cmp) {
-                    .eq => std.mem.eql(u8, x, y),
-                    .ne => !std.mem.eql(u8, x, y),
-                    else => compare(inst.cmp, std.mem.order(u8, x, y)),
-                });
-            },
-            .in_range => @intFromBool(regs[b] <= regs[a] and regs[a] <= regs[inst.c]),
-            .in_set => blk: {
-                for (prog.int_sets[b]) |x| if (x == regs[a]) break :blk 1;
-                break :blk 0;
-            },
-            .@"if" => if (regs[a] != 0) regs[b] else regs[inst.c],
-            .cmp_num, .in_range_num, .in_set_text, .in_set_num => readInst(prog, inst, binders, captures),
-        };
+    // A loop, not a call: programs have few constants.
+    for (regs[0..prog.consts.len], prog.consts) |*r, x| r.* = x;
+    const insts = prog.insts;
+    const out = regs[prog.consts.len..];
+    var pc: usize = 0;
+    run: switch (insts[0].op) {
+        .end => {},
+        inline else => |op| {
+            out[pc] = value(op, prog, &insts[pc], regs, binders, captures);
+            pc += 1;
+            continue :run insts[pc].op;
+        },
     }
+}
+
+/// The value of an instruction of the operation `op`.
+inline fn value(comptime op: Inst.Op, prog: *const Program, inst: *const Inst, regs: []const i64, binders: []const RVal, captures: []const ?RVal) i64 {
+    const a = inst.a;
+    const b = inst.b;
+    return switch (op) {
+        .binder => binders[a].int,
+        // A capture that took no part, without a default, is the
+        // argument of `has` (§6.3): its value is never read.
+        .capture => if (captures[a]) |v| v.int else 0,
+        .capture_or => if (captures[a]) |v| v.int else regs[b],
+        .has => @intFromBool(captures[a] != null),
+        .has_any => blk: {
+            var mask = @as(u64, b) << 32 | a;
+            while (mask != 0) : (mask &= mask - 1) {
+                if (captures[@ctz(mask)] != null) break :blk 1;
+            }
+            break :blk 0;
+        },
+        .len => @intCast(codePoints(textOf(prog.texts[a], binders, captures))),
+        .len_bytes => @intCast(binders[a].bytes.len),
+        // The 64-bit check (§6.5) proved every result fits, and `k` of
+        // `div` and `mod` is positive.
+        .neg => -regs[a],
+        .not => @intFromBool(regs[a] == 0),
+        .add => regs[a] + regs[b],
+        .sub => regs[a] - regs[b],
+        .mul => regs[a] * regs[b],
+        .div => @divFloor(regs[a], regs[b]),
+        .mod => @mod(regs[a], regs[b]),
+        .@"and" => regs[a] & regs[b],
+        .@"or" => regs[a] | regs[b],
+        .eq => @intFromBool(regs[a] == regs[b]),
+        .ne => @intFromBool(regs[a] != regs[b]),
+        .lt => @intFromBool(regs[a] < regs[b]),
+        .le => @intFromBool(regs[a] <= regs[b]),
+        .gt => @intFromBool(regs[a] > regs[b]),
+        .ge => @intFromBool(regs[a] >= regs[b]),
+        .cmp_text => blk: {
+            const x = textOf(prog.texts[a], binders, captures);
+            const y = textOf(prog.texts[b], binders, captures);
+            break :blk @intFromBool(switch (inst.cmp) {
+                .eq => std.mem.eql(u8, x, y),
+                .ne => !std.mem.eql(u8, x, y),
+                else => compare(inst.cmp, std.mem.order(u8, x, y)),
+            });
+        },
+        .in_range => @intFromBool(regs[b] <= regs[a] and regs[a] <= regs[inst.c]),
+        .in_set => blk: {
+            for (prog.int_sets[b]) |x| if (x == regs[a]) break :blk 1;
+            break :blk 0;
+        },
+        .@"if" => if (regs[a] != 0) regs[b] else regs[inst.c],
+        .cmp_num, .in_range_num, .in_set_text, .in_set_num => readInst(prog, inst, binders, captures),
+        .end => unreachable,
+    };
 }
 
 /// The code points of a text (valid UTF-8): its bytes but continuations.

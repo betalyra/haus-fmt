@@ -2294,6 +2294,7 @@ fn compileConds(l: *Loader, sources: []const Source, scope: *const Scope) Error!
     }
     c.relocateAll();
     for (conds) |*cond| cond.reg = c.relocate(cond.reg);
+    try c.insts.append(l.arena, .{ .op = .end });
     return .{
         .consts = c.consts.items,
         .insts = c.insts.items,

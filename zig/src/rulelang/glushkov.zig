@@ -493,16 +493,20 @@ pub const Dfa = struct {
     wide_lo: []const u21,
     wide_class: []const u16,
     classes: u32,
-    /// `steps[row + class]`, where a state's row is its number times
-    /// `classes`: a step gives the next state's row, so that a character
-    /// costs an addition and a load.
+    /// `steps[row + class]`, where a state's row is its number shifted left
+    /// by `shift` (rows of a power of two, at least `classes`): a step gives
+    /// the next state's row, so that a character costs an addition and a
+    /// load.
     steps: []const Step,
+    shift: u5,
     /// Per state: its final position + 1, or 0 when none is final (an
     /// unambiguous pattern has at most one).
     final: []const u32,
     /// For tagged automata: each state's positions, `words` 64-bit words
-    /// each, and each position's incoming edges.
+    /// each, its one position + 1 (0 when it has several), and each
+    /// position's incoming edges.
     members: []const u64,
+    single: []const u32,
     words: u32,
     in_off: []const u32,
     in: []const In,
@@ -520,11 +524,11 @@ pub const Dfa = struct {
 
     /// The row of the state of the start alone (state 1).
     fn start(d: *const Dfa) u32 {
-        return d.classes;
+        return @as(u32, 1) << d.shift;
     }
 
     fn finalOf(d: *const Dfa, row: u32) u32 {
-        return d.final[row / d.classes];
+        return d.final[row >> d.shift];
     }
 
     /// The most states and table entries built, and the most work spent
@@ -546,9 +550,18 @@ pub const Dfa = struct {
         return d.wide_class[lo];
     }
 
+    /// The edge into the position `p` from a position of the state of
+    /// `row` (unambiguous: there is one).
+    fn inEdge(d: *const Dfa, p: u32, row: u32) In {
+        const ins = d.in[d.in_off[p]..d.in_off[p + 1]];
+        if (ins.len == 1) return ins[0];
+        for (ins) |e| if (d.has(row, e.from)) return e;
+        unreachable;
+    }
+
     /// Whether the state of `row` has the position `pos`.
     fn has(d: *const Dfa, row: u32, pos: u32) bool {
-        return d.members[@as(usize, row / d.classes) * d.words + pos / 64] & (@as(u64, 1) << @intCast(pos % 64)) != 0;
+        return d.members[@as(usize, row >> d.shift) * d.words + pos / 64] & (@as(u64, 1) << @intCast(pos % 64)) != 0;
     }
 };
 
@@ -744,8 +757,9 @@ pub const Automaton = struct {
         return true;
     }
 
-    /// Where each tag took part in a match: byte offsets, or unset.
-    pub const Span = struct {
+    /// Where each tag took part in a match: byte offsets, or unset. Tag
+    /// events index them as words: `2·tag` the start, `2·tag + 1` the end.
+    pub const Span = extern struct {
         start: u32,
         end: u32,
 
@@ -810,6 +824,8 @@ pub const Automaton = struct {
         const nc = classes.count();
         var dfa: Dfa = undefined;
         dfa.classes = nc;
+        dfa.shift = @intCast(std.math.log2_int_ceil(u32, nc));
+        const width = @as(u32, 1) << dfa.shift;
         dfa.words = words;
         var wide_lo: std.ArrayList(u21) = .empty;
         var wide_class: std.ArrayList(u16) = .empty;
@@ -847,6 +863,8 @@ pub const Automaton = struct {
         defer steps.deinit(gpa);
         var finals: std.ArrayList(u32) = .empty;
         defer finals.deinit(gpa);
+        var singles: std.ArrayList(u32) = .empty;
+        defer singles.deinit(gpa);
         const reach = try gpa.alloc(u64, words);
         defer gpa.free(reach);
         const next = try gpa.alloc(u64, words);
@@ -855,11 +873,12 @@ pub const Automaton = struct {
         var work: u64 = 0;
         var s: u32 = 0;
         while (s < states.count()) : (s += 1) {
-            if (states.count() > Dfa.max_states or (@as(u64, s) + 1) * nc > Dfa.max_entries) return null;
+            if (states.count() > Dfa.max_states or (@as(u64, s) + 1) * width > Dfa.max_entries) return null;
             // What the state's positions lead to, and its final position.
             @memset(reach, 0);
             var final: u32 = 0;
             var members: u32 = 0;
+            var last: u32 = 0;
             for (states.row(s), 0..) |w0, wi| {
                 var w = w0;
                 while (w != 0) : (w &= w - 1) {
@@ -867,12 +886,19 @@ pub const Automaton = struct {
                     for (reach, targets[@as(usize, m) * words ..][0..words]) |*r, t| r.* |= t;
                     if (a.final[m] != 0) final = m + 1;
                     members += 1;
+                    last = m;
                 }
             }
             work += (@as(u64, members) + nc) * words;
             if (work > budget) return null;
             try finals.append(gpa, final);
-            for (0..nc) |c| {
+            try singles.append(gpa, if (members == 1) last + 1 else 0);
+            for (0..width) |c| {
+                // The padding of a row is never read.
+                if (c >= nc) {
+                    try steps.append(gpa, .{ .next = Dfa.dead, .seq = 0 });
+                    continue;
+                }
                 for (next, reach, classes.row(@intCast(c))) |*x, r, m| x.* = r & m;
                 const id = try states.intern(gpa, next);
                 var seq: u32 = 0;
@@ -882,16 +908,18 @@ pub const Automaton = struct {
                         work += members;
                     } else seq = Dfa.several;
                 }
-                try steps.append(gpa, .{ .next = id * nc, .seq = seq });
+                try steps.append(gpa, .{ .next = id << dfa.shift, .seq = seq });
             }
         }
         dfa.steps = try out.dupe(Dfa.Step, steps.items);
         dfa.final = try out.dupe(u32, finals.items);
         dfa.members = &.{};
+        dfa.single = &.{};
         dfa.in_off = &.{};
         dfa.in = &.{};
         if (tagged) {
             dfa.members = try out.dupe(u64, states.rows.items);
+            dfa.single = try out.dupe(u32, singles.items);
             // Incoming edges by target.
             const in_off = try out.alloc(u32, n + 1);
             @memset(in_off, 0);
@@ -930,9 +958,13 @@ pub const Automaton = struct {
     /// Matches `text` (valid UTF-8) in one pass (rules.md §9.2, §9.6), and
     /// gives the spans of the tags in the one reading in `spans`: one per
     /// tag, each `Span.none` when called. Returns whether the pattern
-    /// accepts the text. Allocates with `gpa` only what the text's length
-    /// needs: the states read, where several positions are live, to follow
-    /// the reading back.
+    /// accepts the text.
+    ///
+    /// While each state has one position, the edge of each step is known
+    /// and its tags are crossed at once. Where a state has several, the
+    /// states read are kept until the next state of one position (or the
+    /// end), and the reading is followed back from there. Allocates with
+    /// `gpa` only for such a stretch longer than the stack's buffer.
     pub fn match(a: *const Automaton, gpa: Allocator, text: []const u8, spans: []Span) Allocator.Error!bool {
         std.debug.assert(spans.len == a.tags.len);
         const d = if (a.dfa) |*d| d else return a.simulate(gpa, text, spans);
@@ -947,67 +979,73 @@ pub const Automaton = struct {
             }
             return d.finalOf(row) != 0;
         }
-        // While every state has one position, each step's edge is known.
+        // trace[k]: the row of the state at the byte `from + k` of a
+        // stretch, `none` inside a character.
+        var stack: [256]u32 = undefined;
+        var trace: []u32 = &.{};
+        var heap: ?[]u32 = null;
+        defer if (heap) |h| gpa.free(h);
+        var from: ?usize = null;
+        // In locals: the tags' stores can't change them.
+        const steps = d.steps;
+        const seqs = a.seqs;
         var row = d.start();
         var i: usize = 0;
         while (i < text.len) {
             const at = i;
             const cp, const len = decodeAt(text, i);
             i += len;
-            const step = d.steps[row + d.class(cp)];
+            const step = steps[row + d.class(cp)];
             if (step.next == Dfa.dead) return false;
-            if (step.seq == Dfa.several) return a.followBack(gpa, text, spans, at, row);
-            if (step.seq != 0) apply(a.seqs[step.seq], spans, @intCast(at));
+            if (step.seq == Dfa.several) {
+                const start = from orelse blk: {
+                    // A stretch is never longer than the first.
+                    if (trace.len == 0) {
+                        const count = text.len - at + 1;
+                        trace = if (count <= stack.len) stack[0..count] else try gpa.alloc(u32, count);
+                        if (count > stack.len) heap = trace;
+                    }
+                    trace[0] = row;
+                    from = at;
+                    break :blk at;
+                };
+                if (len > 1) @memset(trace[at + 1 - start .. i - start], none);
+                trace[i - start] = step.next;
+            } else {
+                if (step.seq != 0) apply(seqs[step.seq], spans, @intCast(at));
+                if (from) |start| {
+                    const p = d.single[step.next >> d.shift] - 1;
+                    a.followBack(spans, trace, start, at, d.inEdge(p, row).from);
+                    from = null;
+                }
+            }
             row = step.next;
         }
-        const f = d.finalOf(row);
-        if (f == 0) return false;
-        apply(a.seqs[a.final[f - 1] - 1], spans, @intCast(text.len));
+        const last = d.finalOf(row);
+        if (last == 0) return false;
+        apply(a.seqs[a.final[last - 1] - 1], spans, @intCast(text.len));
+        if (from) |start| a.followBack(spans, trace, start, text.len, last - 1);
         return true;
     }
 
-    /// The rest of a match from the byte `from`, in the state (of `row0`) of
-    /// one position: the states read are kept, and at the end the one
-    /// reading is followed back to `from`, each position's edge the one from
-    /// a position of the state before it (unambiguous: there is one).
-    fn followBack(a: *const Automaton, gpa: Allocator, text: []const u8, spans: []Span, from: usize, row0: u32) Allocator.Error!bool {
+    const none = std.math.maxInt(u32);
+
+    /// Follows the one reading back from the position `p` at the byte `end`
+    /// to the byte `from` where a stretch of states of several positions
+    /// began, crossing each edge's tags: each position's edge is the one
+    /// from a position of the state before it (unambiguous: there is one).
+    fn followBack(a: *const Automaton, spans: []Span, trace: []const u32, from: usize, end0: usize, p0: u32) void {
         const d = &a.dfa.?;
-        const none = std.math.maxInt(u32);
-        // trace[i - from]: the row of the state at byte i, `none` inside a
-        // character. A short text's is on the stack.
-        const count = text.len - from + 1;
-        var stack: [256]u32 = undefined;
-        const trace = if (count <= stack.len) stack[0..count] else try gpa.alloc(u32, count);
-        defer if (count > stack.len) gpa.free(trace);
-        @memset(trace, none);
-        trace[0] = row0;
-        var row = row0;
-        var i = from;
-        while (i < text.len) {
-            const cp, const len = decodeAt(text, i);
-            i += len;
-            row = d.steps[row + d.class(cp)].next;
-            if (row == Dfa.dead) return false;
-            trace[i - from] = row;
-        }
-        const f = d.finalOf(row);
-        if (f == 0) return false;
-        var p = f - 1;
-        apply(a.seqs[a.final[p] - 1], spans, @intCast(text.len));
-        var end = text.len;
+        var p = p0;
+        var end = end0;
         while (end > from) {
             var at = end - 1;
             while (trace[at - from] == none) at -= 1;
-            const before = trace[at - from];
-            const ins = d.in[d.in_off[p]..d.in_off[p + 1]];
-            const edge = if (ins.len == 1) ins[0] else for (ins) |e| {
-                if (d.has(before, e.from)) break e;
-            } else unreachable;
+            const edge = d.inEdge(p, trace[at - from]);
             apply(a.seqs[edge.seq], spans, @intCast(at));
             p = edge.from;
             end = at;
         }
-        return true;
     }
 
     /// The match without cached states: a simulation of the automaton with
@@ -1069,10 +1107,8 @@ pub const Automaton = struct {
     /// Crosses tag events at the byte `at` (each tag is crossed at most once
     /// in a reading: captures stand in no repetition, §5.4).
     fn apply(events: []const Event, spans: []Span, at: u32) void {
-        for (events) |e| {
-            const sp = &spans[e / 2];
-            if (e % 2 == 0) sp.start = at else sp.end = at;
-        }
+        const words: [*]u32 = @ptrCast(spans.ptr);
+        for (events) |e| words[e] = at;
     }
 };
 
