@@ -352,6 +352,38 @@ struct RuleMeaningTests {
         #expect(try Self.check(defs, "s is date", "2025-02-299") == "longer than 10 characters")
     }
 
+    @Test func aFunctionTakesTheKindsOfItsFirstCall() throws {
+        // spec/rules.md §6.4: a later call with other kinds is rule-invalid; a parameter is never a literal.
+        let same = "fn same(a, b) = a == b"
+        #expect(Self.loadCode(same, #"same(len(s), 3) and same(s, "abc")"#) == .ruleInvalid)
+        #expect(Self.loadCode("fn k(x) = 1 > 0", "k(len(s)) and k(s)") == .ruleInvalid)
+        #expect(try Self.check(same, #"same(len(s), 3) or same(len(s), 4) otherwise "m""#, "ab") == "m")
+        #expect(try Self.check(same, #"same(len(s), 3) or same(len(s), 4) otherwise "m""#, "abcd") == nil)
+    }
+
+    @Test func reorderedArgumentsOfThreeKindsLoadFast() throws {
+        // clean-rooms.batch [36]: each body is checked for kinds once, not once per combination.
+        let params = (1...9).map { "a\($0)" }
+        let swapped = (["a2", "a1"] + params.dropFirst(2)).joined(separator: ", ")
+        let rotated = (params.dropFirst() + ["a1"]).joined(separator: ", ")
+        var text = "fn f1(\(params.joined(separator: ", "))) = 1 > 0\n"
+        for i in 2...40 {
+            text += "fn f\(i)(\(params.joined(separator: ", "))) = f\(i - 1)(\(swapped)) and f\(i - 1)(\(rotated))\n"
+        }
+        text += """
+            type T = closed < T String Float64 >
+              by "test"
+              where T(s, x): f40(s, len(s), x, s, len(s), x, s, len(s), x)
+              ok  T("a", 1.0)
+              bad T("", 1.0)
+            """
+        let clock = ContinuousClock()
+        let start = clock.now
+        let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+        #expect(error?.code == .ruleInvalid)
+        #expect(clock.now - start < .milliseconds(500))
+    }
+
     @Test func codePoints() throws {
         // len counts code points, not grapheme clusters: e and a combining accent are two.
         #expect(try Self.check("", "len(s) == 2 otherwise \"m\"", "e\u{301}") == nil)

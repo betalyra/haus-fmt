@@ -126,7 +126,7 @@ struct RuleCompiler {
     var fnSummaries: [Int: FnSummary] = [:]
     var defined = Set<String>()
     var typeNames = Set<String>()
-    var kindMemo: [FnCall: Result<AKind, SchemaFailure>] = [:]
+    var fnKinds: [Int: FnKinds] = [:]
     var intervalMemo: [IntervalKey: Result<AV, SchemaFailure>] = [:]
     var compiled = CompiledRules()
 
