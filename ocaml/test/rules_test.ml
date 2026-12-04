@@ -194,6 +194,31 @@ let decode_paths () =
   ok "core §14 in a schema binding: duplicate-type"
     (load_code "type T = closed < T String >\n by \"t\"\n where T(s): len(s) > 0\n ok T(\"a\")\n bad T(\"\")\ntype T = String\n" = "duplicate-type")
 
+(* ── a function's parameters take the kinds of its first call (§6.4) ── *)
+
+let kinds () =
+  let same = "fn same(a, b) = a == b\n" in
+  ok "integers, then texts: rule-invalid" (load_code (same ^ rule_with "same(len(s), 3) and same(s, \"abc\")") = "rule-invalid");
+  ok "an unused parameter's kind is fixed too" (load_code ("fn k(x) = 1 > 0\n" ^ rule_with "k(len(s)) and k(s)") = "rule-invalid");
+  ok "the same kinds at every call load" (load_code (same ^ rule_with "same(len(s), 3) or same(len(s), 4)") = "ok");
+  (* clean-rooms.batch [36]: reordered arguments of three kinds; each body is checked once *)
+  let params = List.init 9 (fun i -> Printf.sprintf "a%d" (i + 1)) in
+  let join = String.concat ", " in
+  let swapped = join ("a2" :: "a1" :: List.filteri (fun i _ -> i >= 2) params) in
+  let rotated = join (List.tl params @ [ "a1" ]) in
+  let fns =
+    Printf.sprintf "fn f1(%s) = 1 > 0\n" (join params)
+    ^ String.concat ""
+        (List.init 39 (fun i -> Printf.sprintf "fn f%d(%s) = f%d(%s) and f%d(%s)\n" (i + 2) (join params) (i + 1) swapped (i + 1) rotated))
+  in
+  let text =
+    fns
+    ^ "type T = closed < T String Float64 >\n  by \"t\"\n  where T(s, x): f40(s, len(s), x, s, len(s), x, s, len(s), x)\n  ok T(\"a\", 1.0)\n  bad T(\"\", 1.0)\n"
+  in
+  let start = Sys.time () in
+  ok "the chain of 40 functions reordering three kinds: rule-invalid" (load_code text = "rule-invalid");
+  ok "... in well under a second" (Sys.time () -. start < 0.5)
+
 (* ── the official schemas' examples (§10) ── *)
 
 let examples () =
@@ -237,6 +262,7 @@ let () =
   suite ();
   nesting ();
   decode_paths ();
+  kinds ();
   examples ();
   codes ();
   Printf.printf "rules: %d passed, %d failed\n" !passed !failures;

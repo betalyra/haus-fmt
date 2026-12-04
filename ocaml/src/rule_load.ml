@@ -5,9 +5,11 @@
    the checked types ([Types.def.lang_rule]).
 
    Sizes are counted without expanding anything, with saturating arithmetic
-   (§7). Functions are checked once per combination of their arguments'
-   kinds or intervals (§6.4); they are inlined only when a clause is
-   compiled, after its size passed the limit of 4096 condition nodes. *)
+   (§7). A function's parameters take the kinds of its first call, where its
+   body is checked for kinds once; its intervals are checked once per
+   combination of its arguments' intervals (§6.4). Functions are inlined
+   only when a clause is compiled, after its size passed the limit of 4096
+   condition nodes. *)
 
 open Rule_ast
 module Auto = Rule_auto
@@ -60,7 +62,8 @@ type fninfo = {
   uses : int array;  (** how many times each parameter ends up in the inlined body *)
   d_base : int;  (** depth of the body, parameters as names (§7.5) *)
   dpar : int array;  (** the deepest level of each parameter (0 when unused) *)
-  kinds : (kind list, kind) Hashtbl.t;
+  mutable kinds : (kind list * kind) option;
+      (** its parameters' kinds and its body's, fixed at its first call (§6.4) *)
   ivals : ((int64 * int64) option list, (int64 * int64) option * bool) Hashtbl.t;
       (** the interval of a call, and whether one inside it goes beyond OCaml's integers *)
 }
@@ -164,9 +167,11 @@ let check_float_lit p t (l : lit) =
 
 let cmp_name = function Eq -> "==" | Ne -> "!=" | Le -> "<=" | Ge -> ">=" | Lt -> "<" | Gt -> ">"
 
-(* The kind of an expression (§6), with [vars] for its names; the arguments
-   of a call are checked where they are written, the body once per
-   combination of their kinds. *)
+(* The kind of an expression (§6), with [vars] for its names, in the order the
+   text is written; the arguments of a call are checked where they are
+   written, before the call. A function's first call fixes its parameters'
+   kinds, and its body is checked there; a later call passes the same kinds,
+   else it is [rule-invalid] (§6.4). *)
 let rec kind_of ctx (vars : string -> var option) (params : kind array) (e : expr) : kind =
   let k = kind_of ctx vars params in
   let need want x = if k x <> want then invalid x.epos "an operand of another kind" in
@@ -186,12 +191,14 @@ let rec kind_of ctx (vars : string -> var option) (params : kind array) (e : exp
   | ENot x -> need KCond x; KCond
   | EIf (c, a, b) ->
       need KCond c;
-      let ka = k a and kb = k b in
+      let ka = k a in
+      let kb = k b in
       if ka <> kb || not (ka = KInt || ka = KCond) then invalid e.epos "if takes two integers or two conditions";
       ka
   | EOr l | EAnd l -> List.iter (need KCond) l; KCond
   | ECmp (op, a, b) ->
-      let ka = k a and kb = k b in
+      let ka = k a in
+      let kb = k b in
       (match (ka, kb) with
       | KInt, KInt -> ()
       | KText, KText when op = Eq || op = Ne -> ()
@@ -255,12 +262,15 @@ let rec kind_of ctx (vars : string -> var option) (params : kind array) (e : exp
       match find ctx f with
       | Some (DFn fi) ->
           if List.length args <> fi.arity then invalid e.epos (Printf.sprintf "%s takes %d arguments" f fi.arity);
-          let kinds = List.map k args in
-          (match Hashtbl.find_opt fi.kinds kinds with
-          | Some r -> r
+          let kinds = List.rev (List.fold_left (fun acc x -> k x :: acc) [] args) in
+          (match fi.kinds with
+          | Some (fixed, r) ->
+              if kinds <> fixed then
+                invalid e.epos (f ^ " is called with other kinds than at its first call: a function's parameters take one kind");
+              r
           | None ->
               let r = kind_of ctx (fun n -> param_var fi n) (Array.of_list kinds) fi.fd.body in
-              Hashtbl.replace fi.kinds kinds r;
+              fi.kinds <- Some (kinds, r);
               r)
       | _ -> invalid e.epos (Error.quote f ^ " is no function defined before"))
 
@@ -986,7 +996,7 @@ let load_fn ctx (fd : fndef) =
          uses;
          d_base;
          dpar = Array.map (max 0) ps;
-         kinds = Hashtbl.create 4;
+         kinds = None;
          ivals = Hashtbl.create 4;
        })
 
