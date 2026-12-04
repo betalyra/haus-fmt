@@ -126,7 +126,7 @@ def test_a_codec_rejection_is_codec_rejected_with_its_cause() -> None:
     for run in runs:
         with pytest.raises(HausDecodeError) as e:
             run()
-        assert (e.value.code, e.value.path, e.value.type, e.value.rule) == ("codec-rejected", (), "Currency", None)
+        assert (e.value.code, e.value.path, e.value.type) == ("codec-rejected", (), "Currency")
         assert isinstance(e.value.__cause__, ValueError) and str(e.value.__cause__) == "not three letters"
         assert e.value.to_json()["type"] == "Currency" and "rule" not in e.value.to_json()
 

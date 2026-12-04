@@ -554,35 +554,30 @@ class _Tree:
 
 _Source: TypeAlias = _Directory | _Tree
 
-RULES_DIR = "rules"
-"""Where a package's rule documents are, `rules/<name>.md` (packages.md §4)."""
 
-
-def has_rule_document(source: _Source, rule: str) -> bool:
-    """Whether a package read from files has `rules/<rule>.md` as a regular file, not a link (packages.md §4).
-    Looked at, not read."""
-    name = f"{rule}.md"
-    if isinstance(source, _Tree):
-        rules = source.entries().get(RULES_DIR)
-        try:
-            return rules is not None and rules.is_dir() and any(e.name == name and e.is_file() for e in rules.iterdir())
-        except (OSError, ValueError):
-            return False
-    if not source.has(RULES_DIR):
-        return False
+def check_no_rules_field(manifest: bytes, name: str, where: str) -> None:
+    """A manifest with the field `rules` of packages.md 0.2 is `package-manifest` (packages.md §4): a package's
+    rules are written in its schema.haus now, and one that still lists them would otherwise load with its rules
+    unchecked. The manifest's other checks are `_parse_manifest`'s."""
     try:
-        directory = Path(os.path.realpath(source.path)) / RULES_DIR
-        if not stat.S_ISDIR(os.lstat(directory).st_mode) or name not in os.listdir(directory):
-            return False
-        return stat.S_ISREG(os.lstat(directory / name).st_mode)
-    except OSError:
-        return False
+        values = Parser(manifest.decode("utf-8")).parse_sequence()
+    except (UnicodeDecodeError, HausError):
+        return
+    match values:
+        case [Record(fields)] if "rules" in fields:
+            raise ModuleError(
+                "package-manifest",
+                f"{quote(name)} ({escape(where)}): its manifest has the field rules of packages.md 0.2, which is gone:"
+                " a package's rules are written in its schema.haus, in the rule language (rules.md)",
+            )
+        case _:
+            pass
 
 
 @dataclass(frozen=True, slots=True)
 class ReadPackage:
     """A package's files as read from a directory or a file tree: its manifest's and schema's bytes, where it is
-    (for messages), and its source, to look at its rule documents."""
+    (for messages), and its source."""
 
     manifest: Manifest
     manifest_bytes: bytes
@@ -865,14 +860,16 @@ class FileResolver:
         source, name = given.source, quote(given.manifest.name)
         if not source.has(PACKAGE_SCHEMA):
             raise FileNotFoundError(f"{name} has no {PACKAGE_SCHEMA} next to its manifest ({source.shown})")
+        manifest = source.read(
+            MANIFEST,
+            MAX_MANIFEST_SIZE,
+            f"{name}: its {MANIFEST}",
+            irregular="package-path",
+            too_large="package-manifest",
+        )
+        check_no_rules_field(manifest, given.manifest.name, source.shown)
         return (
-            source.read(
-                MANIFEST,
-                MAX_MANIFEST_SIZE,
-                f"{name}: its {MANIFEST}",
-                irregular="package-path",
-                too_large="package-manifest",
-            ),
+            manifest,
             source.read(
                 PACKAGE_SCHEMA,
                 MAX_SCHEMA_SIZE,

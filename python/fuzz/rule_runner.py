@@ -6,8 +6,8 @@ and the differential fuzzer. For each `k` below `N`, `DIR/k.rules` is read as a 
 rules, and each line of `DIR/k.cases` (`TYPE HEX`, `@TYPE HEX`, `=TYPE HEX`) checked with it.
 
 `rule_runner.py FILE` (fuzz/README.md, "Rules"): reads lines `TYPE HEX` (a value's haus text as
-hex-encoded UTF-8), decodes the value with the type of its official package, built into `haus` with
-its rule (iso for Money and Currency, wgs84 for LatLng and BBox, rfc9562 for Uuid), encodes the
+hex-encoded UTF-8), decodes the value with its type, built into `haus` with its rule in the rule
+language (Money and Currency of @haus-fmt/money, LatLng and BBox of @haus-fmt/geo, Uuid of std/uuid), encodes the
 result, and prints one line each: `ok <canonical form>` or `err <place> <code> <reason>` (`-` for an
 input that isn't one value). Encoding what was decoded must work, so an encode error is printed as
 `crash …`.
@@ -40,13 +40,13 @@ def run_batch(directory: Path, count: int, out: TextIO) -> None:
         out.flush()
 
 
-# ── the official packages' rules (fuzz/README.md, "Rules") ────
+# ── the official packages' and std/uuid's rules (fuzz/README.md, "Rules") ────
 
 
 def schemas() -> dict[str, SchemaType]:
-    """Each type with a rule, from the official packages built in, with their rules."""
+    """Each type with a rule, from the official packages and std/uuid, built in, with their rules."""
     s = haus.compile(
-        "import @haus-fmt/money (Money, Currency)\nimport @haus-fmt/geo (LatLng, BBox)\nimport @haus-fmt/uuid (Uuid)"
+        "import @haus-fmt/money (Money, Currency)\nimport @haus-fmt/geo (LatLng, BBox)\nimport std/uuid (Uuid)"
     )
     return {name: s[name] for name in ("Money", "Currency", "LatLng", "BBox", "Uuid")}
 

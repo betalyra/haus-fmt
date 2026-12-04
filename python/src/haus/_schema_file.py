@@ -40,7 +40,7 @@ from ._rulelang import (
 )
 from ._rulelang import Rule as _Rule
 from ._scan import escape_for_message, quote_for_message
-from ._time import STD_TIME_TYPES
+from ._std import STD_MODULES, STD_TIME, std_schema
 from ._value import String, Value
 
 _T = TypeVar("_T")
@@ -49,8 +49,9 @@ _T = TypeVar("_T")
 class HausSchemaFileError(HausSyntaxError):
     """A schema file that can't be used (spec §14): a syntax error, or a rule it breaks.
 
-    `line` is 1-based, and 0 for an error at no place in a file (`missing-rule`, packages.md §7): its message
-    then has no position, and `to_json()` leaves out `line` and `column`."""
+    `line` is 1-based, and 0 for an error at no place in a file (a batch runner's file whose types don't
+    compile, rules.md Appendix A): its message then has no position, and `to_json()` leaves out `line` and
+    `column`."""
 
     def __init__(
         self,
@@ -81,13 +82,13 @@ BUILTINS: tuple[str, ...] = (
 )  # fmt: skip
 """The prelude's types without parameters."""
 
-STD_MODULES: Mapping[str, tuple[str, ...]] = {"std/time": STD_TIME_TYPES}
-"""The standard modules and their types (spec §13.2)."""
-
 ATTRIBUTES: tuple[str, ...] = ("deprecated",)
 """The attributes this version defines (spec §14). Others are accepted, without meaning, with a warning."""
 
 _MOVED_MODULES = {"std/money": "@haus-fmt/money"}
+_MOVED_PACKAGES = {"@haus-fmt/uuid": "std/uuid"}
+"""Former packages whose types are in a standard module now (spec §13.2): a hint when no package of the name is
+given."""
 _PRELUDE_GENERIC = {"Array": 1, "Map": 1, "Maybe": 1, "Result": 2, "Secret": 1, "Stream": 1}
 _MAX_NESTING = 128
 _MAX_INSTANCES = 10_000
@@ -1414,6 +1415,9 @@ class _Checker:
                     else f"unknown standard module {imp.module} (there is {', '.join(STD_MODULES)})",
                     imp.pos,
                 )
+            if imp.module != STD_TIME:
+                self.import_names(unit, imp, self.load_std(imp.module), check_new)
+                return
             for name, pos in imp.names:
                 if name not in names:
                     fail("unknown-import", f"{quote(imp.module)} has no type {name} (it has {', '.join(names)})", pos)
@@ -1433,13 +1437,22 @@ class _Checker:
                 " and no part is node_modules",
                 imp.pos,
             )
-        dep = self.load_import(imp, key, fail)
+        self.import_names(unit, imp, self.load_import(imp, key, fail), check_new)
+
+    def import_names(self, unit: _Unit, imp: _ImportDecl, dep: _Unit, check_new: Callable[[str, int], None]) -> None:
         for name, pos in imp.names:
             if (d := dep.own.get(name)) is None:
                 has = f" (it has {', '.join(map(quote, dep.own))})" if dep.own else ""
-                fail("unknown-import", f"{quote(imp.module)} has no type {quote(name)}{has}", pos)
+                unit.fail("unknown-import", f"{quote(imp.module)} has no type {quote(name)}{has}", pos)
             check_new(name, pos)
             unit.scope[name] = d
+
+    def load_std(self, module: str) -> _Unit:
+        """A standard module that is a schema file (std/uuid), built in: its types have the ids `std/uuid#Uuid`."""
+        key = f"\0{module}"
+        if (cached := self.units.get(key)) is not None:
+            return cached
+        return self.load(std_schema(module), key, module, _fail_in(std_schema(module)), root=False)
 
     def load_import(self, imp: _ImportDecl, from_key: str | None, fail: Fail) -> _Unit:
         if self.resolver is None:
@@ -1454,7 +1467,16 @@ class _Checker:
             r = self.resolver.resolve(module, from_key)
         except Exception as e:  # the resolver's own errors, reported at the import
             code: ErrorCode = e.code if isinstance(e, ModuleError) else "import-not-found"
-            fail(code, f"can't import {quote(imp.module)}: {escape(str(e))}", imp.pos)
+            moved = _MOVED_PACKAGES.get(module) if code == "import-not-found" else None
+            fail(
+                code,
+                f"can't import {quote(imp.module)}: {escape(str(e))}",
+                imp.pos,
+                hint=None
+                if moved is None
+                else f"{module} is no longer a package: its types are in the standard module {moved} (spec §13.2);"
+                f" import {moved} ({', '.join(n for n, _ in imp.names)})",
+            )
         # Major versions compare as text: `@18446744073709551616` is valid, and no package has it.
         wanted = _WANTED_MAJOR.fullmatch(imp.module)
         if wanted and r.version is not None and r.version.split(".")[0] != wanted[1]:
@@ -1634,8 +1656,6 @@ class _Checker:
             module = "@haus-fmt/money"
         if name in ("LatLng", "BBox"):
             module = "@haus-fmt/geo"
-        if name == "Uuid":
-            module = "@haus-fmt/uuid"
         if module is None:
             self.fail("unknown-type", f"unknown type {name}", pos)
         how = f"import it with: import {module} ({name})" + (

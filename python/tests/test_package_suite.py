@@ -25,7 +25,7 @@ import stat
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import IO, Any
@@ -33,15 +33,9 @@ from typing import IO, Any
 import pytest
 
 import haus
-from haus import Array, Number, Package, Record, Sources, String, Value, Variant
-from haus._packages import Resolver, official_packages
-from haus.schema import (
-    HausSchemaFileError,
-    MissingRule,
-    PackageSource,
-    parse_schema_file,
-    read_sources,
-)
+from haus import Array, Number, Record, Sources, String, Value, Variant
+from haus._packages import Resolver
+from haus.schema import HausSchemaFileError, PackageSource, parse_schema_file, read_sources
 
 CASES = Path(__file__).resolve().parents[2] / "test-suite" / "packages" / "cases.haus"
 RULES = CASES.with_name("rules.haus")
@@ -74,8 +68,6 @@ class Err:
     code: str
     mentions: tuple[str, ...]
     hides: tuple[str, ...]
-    missing: tuple[MissingRule, ...] | None = None
-    """The types a `missing-rule` lists, in order (packages.md §7), when the case gives them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,10 +83,6 @@ class Case:
     expect: Ok | Err
     should: bool
     """The version check, which implementations SHOULD make (spec §13.3)."""
-    shape_only: tuple[str, ...] = ()
-    """rules.haus: the packages the program takes shape-only (`Package.shape_only`)."""
-    with_rule: tuple[str, ...] = ()
-    """rules.haus: the type ids whose package's rule the program supplies (`Package.with_rule`)."""
 
     def has(self, tag: str) -> bool:
         return any(f.tag == tag for f in self.files)
@@ -134,32 +122,12 @@ def mode(value: Value) -> Explicit | Npm:
             raise ValueError(f"not a mode: {haus.canonical(value)}")
 
 
-def missing(value: Value | None) -> tuple[MissingRule, ...] | None:
-    """`missing: [Missing { type, rule }, …]` of an `Err`, or None when the case gives none."""
-    match value:
-        case None:
-            return None
-        case Array(items):
-            out: list[MissingRule] = []
-            for item in items:
-                match item:
-                    case Variant("Missing", (Record(f),)):
-                        out.append(MissingRule(text(f.get("type")), text(f.get("rule"))))
-                    case _:
-                        raise ValueError(f"not a Missing: {haus.canonical(item)}")
-            return tuple(out)
-        case _:
-            raise ValueError(f"not a list of Missing: {haus.canonical(value)}")
-
-
 def expect(value: Value) -> Ok | Err:
     match value:
         case Variant("Ok", (Record(f),)):
             return Ok(strings(f.get("packages")))
         case Variant("Err", (Record(f),)):
-            return Err(
-                text(f.get("code")), strings(f.get("mentions")), strings(f.get("hides")), missing(f.get("missing"))
-            )
+            return Err(text(f.get("code")), strings(f.get("mentions")), strings(f.get("hides")))
         case _:
             raise ValueError(f"not an expectation: {haus.canonical(value)}")
 
@@ -192,9 +160,8 @@ def read_cases(path: Path = CASES) -> list[Case]:
                     mode(f["mode"]),
                     expect(f["expect"]),
                     flag(f.get("should")),
-                    strings(f.get("shapeOnly")),
-                    strings(f.get("withRule")),
                 )
+                assert not {"shapeOnly", "withRule"} & f.keys(), case.name
                 assert case.ecosystem in ("core", "npm", "cargo"), case.name
                 assert (case.ecosystem == "npm") == isinstance(case.mode, Npm), case.name
                 assert case.os in (None, "unix"), case.name
@@ -366,24 +333,10 @@ def within(seconds: float, run: Callable[[], None]) -> None:
         raise error
 
 
-def taken(case: Case, package: Package) -> Package:
-    """`package` as the case's program takes it: shape-only, or with a rule accepting every value."""
-    if package.name in case.shape_only:
-        package = package.shape_only()
-    for type_id in case.with_rule:
-        name, _, type_name = type_id.partition("#")
-        if name.rpartition("@")[0] == package.name:
-            package = package.with_rule(type_name, lambda _: None)
-    return package
-
-
 def compile_case(case: Case, tmp_path: Path, packages: list[PackageSource], folders: list[PackageSource]) -> Sources:
-    """The case's sources read and compiled (`load_schema`), the program's `shapeOnly` and `withRule` applied."""
+    """The case's sources read and compiled (`load_schema`)."""
     root_dir = tmp_path / case.root_dir if case.root_dir is not None else None
     sources = read_sources(tmp_path / case.root, packages=packages, folders=folders, root=root_dir)
-    if case.shape_only or case.with_rule:
-        official = [p.shape_only() for name, p in official_packages().items() if name in case.shape_only]
-        sources = replace(sources, packages=tuple(taken(case, p) for p in sources.packages)).with_package(*official)
     haus.compile(sources)
     return sources
 
@@ -397,13 +350,11 @@ def check(case: Case, tmp_path: Path, packages: list[PackageSource], folders: li
             entry = sources.entry
             parse_schema_file(entry.text, resolver=resolver, key=entry.key or None, id=entry.id or None)
             assert sorted(f"{p.name}@{p.version}" for p in resolver.used.values()) == list(expected)
-        case Err(code, mentions, hides, missing):
+        case Err(code, mentions, hides):
             with pytest.raises(HausSchemaFileError) as info:
                 compile_case(case, tmp_path, packages, folders)
             message = str(info.value)
             assert info.value.code == code, message
-            if missing is not None:  # in order (packages.md §7)
-                assert info.value.missing == missing, message
             for s in mentions:  # paths are compared with "/", whatever the OS writes
                 assert s in message.replace("\\", "/"), f"{s!r} not in {message!r}"
             for s in hides:
@@ -439,9 +390,15 @@ def test_package_case(case: Case, tmp_path: Path) -> None:
 RULE_CASES = read_cases(RULES)
 
 
+def test_the_rules_cases_are_read() -> None:
+    assert len(RULE_CASES) == 14, "test-suite/packages/rules.haus has 14 cases"
+    assert all(c.ecosystem == "core" and isinstance(c.mode, Explicit) for c in RULE_CASES)
+
+
 @pytest.mark.parametrize("case", [pytest.param(c, id=c.name, marks=marks(c, SKIPPED)) for c in RULE_CASES])
 def test_package_rules_case(case: Case, tmp_path: Path) -> None:
-    """test-suite/packages/rules.haus: the official packages, the manifest's `rules` and `missing-rule`."""
+    """test-suite/packages/rules.haus: rules in a package's schema.haus, the official packages built in, and a
+    manifest's field `rules` of packages.md 0.2 (`package-manifest`)."""
     run_case(case, tmp_path, lambda path: path)
 
 

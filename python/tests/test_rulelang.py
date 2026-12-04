@@ -481,7 +481,7 @@ def test_conditions_run_as_python_functions_or_by_the_loop_alike() -> None:
             ["7", "", "6"],
         ),
     ]
-    results = []
+    results: list[str | None] = []
     for where, term, texts in cases:
         shallow = parse_schema_file(rule_text(where + ' otherwise "m"')).rules["T"]
         deep = parse_schema_file(rule_text(where.replace(term, f"({term}{chain})") + ' otherwise "m"')).rules["T"]

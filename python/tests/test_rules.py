@@ -1,6 +1,7 @@
-"""Packages' rules (packages.md §4, §6, §7): by type id, on by default, checked before codecs on the value the
-schema decoded; `missing-rule`, `shape_only` and `with_rule`; packages as values; the official packages built
-in and not replaceable."""
+"""Rules of the standard modules and packages (packages.md §3, §4, §6; core §13.2): written in their schemas,
+checked by the rule engine on every value, before codecs, on the value the schema decoded; the standard
+modules and the official packages built in, byte for byte their files, and not replaceable; a manifest with
+the field `rules` of packages.md 0.2 is `package-manifest`."""
 
 from __future__ import annotations
 
@@ -10,24 +11,26 @@ import pytest
 
 import haus
 from haus import Codec, Package, Sources, Variant
-from haus.schema import HausDecodeError, HausEncodeError, HausSchemaFileError, MissingRule, Secret, Tagged, Unknown
+from haus._packages import OFFICIAL_DIRECTORIES, official_packages
+from haus._std import STD_MODULES, std_schema
+from haus.schema import HausDecodeError, HausEncodeError, HausSchemaFileError, Secret, Tagged, Unknown
 
-ACME_MANIFEST = '{ name: "@acme/ids", version: "1.0.0", rules: { "Id": "ulid" } }'
-ACME_SCHEMA = "type Id = closed < Id String >\ntype Other = Int\n"
+REPO = Path(__file__).resolve().parents[2]
+ACME_MANIFEST = '{ name: "@acme/ids", version: "1.0.0" }'
+ACME_SCHEMA = (
+    "type Id = closed < Id String >\n"
+    '  by "a ULID: 26 digits and capital letters"\n'
+    '  where Id(s): s is (digit | upper)*26        otherwise "not a ULID"\n'
+    '  ok  Id("01ARZ3NDEKTSV4RRFFQ69G5FAV")\n'
+    '  bad Id("x")\n'
+    "type Other = Int\n"
+)
 ACME = Package.make(manifest=ACME_MANIFEST, schema=ACME_SCHEMA)
 USES_ACME = "import @acme/ids (Id)\ntype Order = { id: Id }"
 ROOT = (
     "import @haus-fmt/money (Money)\nimport @haus-fmt/geo (BBox, LatLng)\n"
     "type Root = { m?: Money, box?: BBox, at?: LatLng }"
 )
-
-
-def ulid(value: object) -> str | None:
-    match value:
-        case Tagged("Id", (str(text),)) if len(text) == 26:
-            return None
-        case _:
-            return "not a ULID"
 
 
 def error(run: object) -> HausSchemaFileError:
@@ -37,18 +40,50 @@ def error(run: object) -> HausSchemaFileError:
     return e.value
 
 
-def test_the_official_rules_are_on_by_default() -> None:
+@pytest.mark.parametrize(("name", "directory"), OFFICIAL_DIRECTORIES.items())
+def test_the_built_in_packages_are_the_extensions_files(name: str, directory: str) -> None:
+    """packages.md §3: byte for byte the files of `extensions/<name>` at the version this library ships."""
+    built_in = official_packages()[name]
+    assert built_in.manifest == (REPO / "extensions" / directory / "package.haus").read_text("utf-8")
+    assert built_in.schema == (REPO / "extensions" / directory / "schema.haus").read_text("utf-8")
+    assert sorted(official_packages()) == ["@haus-fmt/geo", "@haus-fmt/money"]
+
+
+@pytest.mark.parametrize("module", STD_MODULES)
+def test_the_built_in_standard_modules_are_the_spec_files(module: str) -> None:
+    """core §13.2: the standard modules' schemas, byte for byte `spec/std/<name>.schema.haus`, with their types."""
+    text = std_schema(module)
+    assert text == (REPO / "spec" / f"{module}.schema.haus").read_text("utf-8")
+    assert [d.name for d in haus.schema.parse_schema_file(text).definitions] == list(STD_MODULES[module])
+
+
+def test_the_official_rules_are_always_checked() -> None:
     s = haus.compile(ROOT)
     assert s.decode("Root", "{ m: Money(44.40, EUR) }") == {"m": Tagged("Money", ("44.40", Unknown(Variant("EUR"))))}
     with pytest.raises(HausDecodeError) as e:
         s.decode("Root", "{ m: Money(44.40, Eur) }")
-    assert (e.value.code, e.value.path) == ("rule-rejected", ("m", 1))
-    assert (e.value.type, e.value.rule) == ("@haus-fmt/money@1#Currency", "iso")
-    assert e.value.to_json()["type"] == "@haus-fmt/money@1#Currency" and e.value.to_json()["rule"] == "iso"
-    assert "Eur is not a currency" in str(e.value) and e.value.__cause__ is None
+    assert (e.value.code, e.value.path, e.value.type) == ("rule-rejected", ("m", 1), "@haus-fmt/money@1#Currency")
+    assert e.value.to_json()["type"] == "@haus-fmt/money@1#Currency" and "rule" not in e.value.to_json()
+    assert e.value.reason == "a currency is three capital letters A-Z, without payload" and e.value.__cause__ is None
     with pytest.raises(HausDecodeError) as e:
         s.decode("Root", "{ at: LatLng(91, 0) }")
-    assert (e.value.code, e.value.type, e.value.rule) == ("rule-rejected", "@haus-fmt/geo@1#LatLng", "wgs84")
+    assert (e.value.code, e.value.type) == ("rule-rejected", "@haus-fmt/geo@1#LatLng")
+
+
+def test_a_package_s_rule_is_in_its_schema() -> None:
+    """packages.md §6: a package's rule loads with it, and nothing else is needed."""
+    s = haus.compile(Sources.make(USES_ACME).with_package(ACME))
+    assert s.decode("Order", '{ id: Id("01ARZ3NDEKTSV4RRFFQ69G5FAV") }') == {
+        "id": Tagged("Id", ("01ARZ3NDEKTSV4RRFFQ69G5FAV",))
+    }
+    with pytest.raises(HausDecodeError) as e:
+        s.decode("Order", '{ id: Id("x") }')
+    assert (e.value.code, e.value.path, e.value.type, e.value.reason) == (
+        "rule-rejected",
+        ("id",),
+        "@acme/ids@1#Id",
+        "not a ULID",
+    )
 
 
 def test_a_rule_rejection_when_encoding_and_inside_a_secret() -> None:
@@ -59,7 +94,7 @@ def test_a_rule_rejection_when_encoding_and_inside_a_secret() -> None:
     assert (e.value.code, e.value.path) == ("cannot-encode", ("c",))
     with pytest.raises(HausDecodeError) as d:
         s.decode("K", "{ c: EUR, s: Eur }")
-    assert (d.value.code, d.value.path, d.value.type, d.value.rule) == ("invalid-secret", ("s",), None, None)
+    assert (d.value.code, d.value.path, d.value.type) == ("invalid-secret", ("s",), None)
     assert s.encode("K", {"c": Unknown(Variant("EUR")), "s": Secret(Unknown(Variant("CHF")))}, reveal_secrets=True)
 
 
@@ -72,7 +107,7 @@ def test_a_looser_codec_never_lets_a_value_pass_a_rule() -> None:
     for text in ("{ m: Money(19.90, Bitcoin) }", "{ m: Money(1, Eur) }"):
         with pytest.raises(HausDecodeError) as e:
             s.decode("Root", text)
-        assert (e.value.code, e.value.path, e.value.rule) == ("rule-rejected", ("m", 1), "iso")
+        assert (e.value.code, e.value.path, e.value.type) == ("rule-rejected", ("m", 1), "@haus-fmt/money@1#Currency")
 
 
 def test_an_inner_codec_never_changes_what_an_outer_rule_sees() -> None:
@@ -91,101 +126,103 @@ def test_an_inner_codec_never_changes_what_an_outer_rule_sees() -> None:
     assert (e.value.code, e.value.type) == ("rule-rejected", "@haus-fmt/geo@1#BBox")
 
 
-def test_missing_rule_shape_only_and_with_rule() -> None:
-    """packages.md §7: a reached type with a rule needs its implementation, or the package taken shape-only."""
-    sources = Sources.make(USES_ACME)
-    e = error(lambda: haus.compile(sources.with_package(ACME)))
-    # At no place (packages.md §7): no position in the message, no line or column in the JSON.
-    assert e.code == "missing-rule" and (e.line, e.column) == (0, 0)
-    assert "@acme/ids@1#Id has the rule ulid" in str(e) and "with_rule" in str(e) and "shape_only" in str(e)
-    assert str(e) == e.reason
-    assert e.missing == (MissingRule("@acme/ids@1#Id", "ulid"),)
-    assert e.to_json()["missing"] == [{"type": "@acme/ids@1#Id", "rule": "ulid"}]
-    assert "line" not in e.to_json() and "column" not in e.to_json()
-    assert "missing" not in error(lambda: haus.compile(Sources.make("type T = Nope"))).to_json()
-    loose = haus.compile(sources.with_package(ACME.shape_only()))
-    assert loose.decode("Order", '{ id: Id("x") }') == {"id": Tagged("Id", ("x",))}
-    strict = haus.compile(sources.with_package(ACME.with_rule("Id", ulid)))
-    assert strict.decode("Order", '{ id: Id("01ARZ3NDEKTSV4RRFFQ69G5FAV") }')
-    with pytest.raises(HausDecodeError) as d:
-        strict.decode("Order", '{ id: Id("x") }')
-    assert (d.value.code, d.value.type, d.value.rule) == ("rule-rejected", "@acme/ids@1#Id", "ulid")
-    # A type that isn't reached needs no rule; a rule for a type the manifest gives none is a mistake.
-    assert haus.compile(Sources.make("import @acme/ids (Other)\ntype T = Other").with_package(ACME))
-    with pytest.raises(ValueError, match="gives Other no rule"):
-        ACME.with_rule("Other", ulid)
-    # The official packages can be taken shape-only too.
-    money = haus.compile(Sources.make(ROOT).with_package(haus_official("@haus-fmt/money").shape_only()))
-    assert money.decode("Root", "{ m: Money(1, Eur) }")
+def test_std_uuid_is_a_standard_module_with_its_rule() -> None:
+    """core §13.2: `Uuid` of std/uuid, a variant with a rule; its id is `std/uuid#Uuid`."""
+    s = haus.compile("import std/uuid (Uuid)\ntype T = { id: Uuid }")
+    assert s["Uuid"].id == "std/uuid#Uuid"
+    value = '{ id: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57") }'
+    assert s.decode("T", value) == {"id": Tagged("Uuid", ("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57",))}
+    json = '{"id":{"_tag":"Uuid","value":"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"}}'
+    assert s["T"].to_json(s.decode("T", value)) == json
+    with pytest.raises(HausDecodeError) as e:
+        s.decode("T", '{ id: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57") }')
+    assert (e.value.code, e.value.path, e.value.type) == ("rule-rejected", ("id",), "std/uuid#Uuid")
+    assert error(lambda: haus.compile("import std/uuid (Guid)\ntype T = Guid")).code == "unknown-import"
+    assert "import it with: import std/uuid (Uuid)" in str(error(lambda: haus.compile("type T = Uuid")))
 
 
-def haus_official(name: str) -> Package:
-    """The built-in official package, as a value: the same files, so it is the same package."""
-    from haus._packages import official_packages
+def test_the_former_package_haus_fmt_uuid_gets_a_hint() -> None:
+    """core §13.2 (prelude.std.uuid-moved): `import-not-found`, with a hint to import std/uuid."""
+    e = error(lambda: haus.compile("import @haus-fmt/uuid@1 (Uuid)\ntype T = Uuid"))
+    assert e.code == "import-not-found" and "import std/uuid (Uuid)" in e.hint
+    assert "std/uuid" not in error(lambda: haus.compile("import @acme/uuid (Uuid)\ntype T = Uuid")).hint.split("`")[0]
 
-    return official_packages()[name]
+
+def test_std_time_is_checked_by_the_rule_engine() -> None:
+    """core §15: a string std/time's rule rejects is `invalid-time` at the string, with the rule's message."""
+    s = haus.compile("import std/time (Date, Duration)\ntype T = { on: Date, for?: Duration }")
+    assert s.decode("T", '{ on: Date("2024-02-29"), for: Duration("PT1H30M") }') == {
+        "on": "2024-02-29",
+        "for": "PT1H30M",
+    }
+    with pytest.raises(HausDecodeError) as e:
+        s.decode("T", '{ on: Date("2026-02-30") }')
+    assert (e.value.code, e.value.path, e.value.type) == ("invalid-time", ("on", 0), None)
+    assert e.value.reason == '"2026-02-30" is not a valid Date: the month has no such day'
+    with pytest.raises(HausDecodeError) as e:
+        s["T"].from_json('{"on": "2026-11-09", "for": "PT"}')
+    assert (e.value.code, e.value.path) == ("invalid-time", ("for",))
+    assert e.value.reason.endswith("a duration has at least one component")
+    with pytest.raises(HausEncodeError) as f:
+        s.encode("T", {"on": "2026-13-01"})
+    assert (f.value.code, f.value.path) == ("cannot-encode", ("on",))
 
 
 def test_an_official_package_cant_be_replaced(tmp_path: Path) -> None:
     """packages.md §3: a copy with an official name must be byte for byte the built-in one, imported or not."""
-    fake = Package.make(manifest='{ name: "@haus-fmt/money", version: "1.0.1" }', schema="type Money = String")
+    fake = Package.make(manifest='{ name: "@haus-fmt/money", version: "1.0.2" }', schema="type Money = String")
     e = error(lambda: haus.compile(Sources.make("type T = Int").with_package(fake)))
     assert e.code == "duplicate-package" and "can't be replaced" in str(e)
     folder = tmp_path / "schemas" / "money"
     folder.mkdir(parents=True)
-    (folder / "package.haus").write_text('{ name: "@haus-fmt/money", version: "1.0.1" }')
+    (folder / "package.haus").write_text('{ name: "@haus-fmt/money", version: "1.0.2" }')
     (folder / "schema.haus").write_text("type Money = String\n")
     (tmp_path / "a.schema.haus").write_text("type T = Int\n")
     sources = haus.read_sources(tmp_path / "a.schema.haus", folders=[tmp_path / "schemas"])
     assert error(lambda: haus.compile(sources)).code == "duplicate-package"
 
 
+def write_package(directory: Path, manifest: str, schema: str) -> None:
+    directory.mkdir(parents=True)
+    # newline="": the files' bytes equal the value's text (no \r\n on Windows), so the two are one package.
+    (directory / "package.haus").write_text(manifest, newline="")
+    (directory / "schema.haus").write_text(schema, newline="")
+
+
 def test_packages_are_values_and_reading_is_apart_from_compiling(tmp_path: Path) -> None:
     """packages.md §2, §3: a package given by its directory wins over one found in a folder; a value and a folder's
-    copy that differ are two packages with one name; the rules field is checked, with its rule documents."""
+    copy that differ are two packages with one name."""
     for where, version in (("vendor/ids", "1.0.0"), ("schemas/ids", "1.1.0")):
-        d = tmp_path / where
-        (d / "rules").mkdir(parents=True)
-        # newline="": the files' bytes equal the value's text (no \r\n on Windows), so the two are one package.
-        (d / "package.haus").write_text(ACME_MANIFEST.replace("1.0.0", version), newline="")
-        (d / "schema.haus").write_text(ACME_SCHEMA, newline="")
-        (d / "rules" / "ulid.md").write_text("# ulid\n")
+        write_package(tmp_path / where, ACME_MANIFEST.replace("1.0.0", version), ACME_SCHEMA)
     (tmp_path / "a.schema.haus").write_text(USES_ACME)
     sources = haus.read_sources(tmp_path / "a.schema.haus", packages=[tmp_path / "vendor/ids"], folders=["schemas"])
     (tmp_path / "a.schema.haus").write_text("not read again")
-    s = haus.compile(sources.with_package(ACME.with_rule("Id", ulid)))  # equal files: one package
+    s = haus.compile(sources.with_package(ACME))  # equal files: one package
     assert s.file.imported["Id"].id == "@acme/ids@1#Id"
     in_folder = haus.read_sources(tmp_path / "a.schema.haus", folders=["schemas"])
-    assert "Id" not in haus.compile(Sources.make("type T = Int").with_package(ACME.shape_only())).types
+    assert "Id" not in haus.compile(Sources.make("type T = Int").with_package(ACME)).types
     with pytest.raises(HausSchemaFileError):  # the text now there doesn't parse: it was read again
-        haus.compile(in_folder.with_package(ACME.shape_only()))
+        haus.compile(in_folder.with_package(ACME))
     (tmp_path / "a.schema.haus").write_text(USES_ACME)
     in_folder = haus.read_sources(tmp_path / "a.schema.haus", folders=["schemas"])
-    e = error(lambda: haus.compile(in_folder.with_package(ACME.shape_only())))
+    e = error(lambda: haus.compile(in_folder.with_package(ACME)))
     assert e.code == "duplicate-package" and "two packages are called @acme/ids" in str(e)
-    # A package read from files needs its rule documents; one made from plain data has no files.
-    (tmp_path / "vendor/ids/rules/ulid.md").unlink()
-    broken = haus.read_package(tmp_path / "vendor/ids").shape_only()
-    e = error(lambda: haus.compile(Sources.make(USES_ACME).with_package(broken)))
-    assert e.code == "package-manifest" and "rules/ulid.md" in str(e)
 
 
-@pytest.mark.parametrize(
-    ("rules", "why"),
-    [
-        ('"Id"', "not a record"),
-        ('{ "Id": 1 }', "no rule name"),
-        ('{ "Id": "Ulid" }', "no rule name"),
-        ('{ "Nope": "ulid" }', "doesn't define"),
-        ('{ "Pair": "ulid" }', "parameters or is a Stream"),
-        ('{ "Log": "ulid" }', "parameters or is a Stream"),
-    ],
-)
-def test_the_rules_field_is_checked(rules: str, why: str) -> None:
-    """packages.md §4: also for a package taken shape-only, when the schema reaches it."""
-    p = Package.make(
-        manifest=f'{{ name: "@acme/ids", version: "1.0.0", rules: {rules} }}',
-        schema=ACME_SCHEMA + "type Pair a = { a: a }\ntype Log = Stream Int\n",
-    )
-    e = error(lambda: haus.compile(Sources.make(USES_ACME).with_package(p.shape_only())))
-    assert e.code == "package-manifest" and why in str(e)
+@pytest.mark.parametrize("rules", ['{ "Id": "ulid" }', "{}", '"ulid"'])
+def test_a_manifest_with_the_rules_field_is_package_manifest(rules: str, tmp_path: Path) -> None:
+    """packages.md §4: the field `rules` of draft 0.2, of any value, in a value, a package's directory, or a folder
+    when the schema reaches the package; a folder's package that isn't reached is no error."""
+    manifest = f'{{ name: "@acme/ids", version: "1.0.0", rules: {rules} }}'
+    e = error(lambda: Package.make(manifest=manifest, schema=ACME_SCHEMA))
+    assert e.code == "package-manifest" and "@acme/ids" in str(e) and "rules" in str(e)
+    write_package(tmp_path / "vendor/ids", manifest, ACME_SCHEMA)
+    assert error(lambda: haus.read_package(tmp_path / "vendor/ids")).code == "package-manifest"
+    (tmp_path / "a.schema.haus").write_text(USES_ACME)
+    e = error(lambda: haus.read_sources(tmp_path / "a.schema.haus", packages=[tmp_path / "vendor/ids"]))
+    assert e.code == "package-manifest"
+    sources = haus.read_sources(tmp_path / "a.schema.haus", folders=[tmp_path / "vendor"])
+    assert error(lambda: haus.compile(sources)).code == "package-manifest"
+    assert haus.compile(Sources.make("type T = Int").with_package(*sources.packages))
+    (tmp_path / "b.schema.haus").write_text("type T = Int")
+    assert haus.compile(haus.read_sources(tmp_path / "b.schema.haus", folders=[tmp_path / "vendor"]))

@@ -34,8 +34,8 @@ def test_order(capsys: pytest.CaptureFixture[str]) -> None:
         '{ id: 7, customer: UserId("usr_ada"), placed: Date("2026-11-09"), total: Money(44.40, EUR),'
         ' deliverTo: LatLng(38.7223, -9.1393), status: Shipped { tracking: "DE-4711" } }',
     ]
-    # The packages' rules are on by default (packages.md §6): rejected without codecs too.
-    assert out[5].startswith("Eur without codecs: $.total[1]: type @haus-fmt/money@1#Currency, rule iso: ")
+    # The packages' rules are always checked (packages.md §6): rejected without codecs too.
+    assert out[5].startswith("Eur without codecs: $.total[1]: type @haus-fmt/money@1#Currency: ")
     assert out[5].endswith("[rule-rejected]")
     assert out[6].startswith("44.405 with codecs: $.total: type @haus-fmt/money@1#Money: ")
     assert out[6].endswith("44.405 has more than 2 decimal places [codec-rejected]")
