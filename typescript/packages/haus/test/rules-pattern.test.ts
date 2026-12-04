@@ -34,7 +34,7 @@ const two = rep(digit, 2, 2)
 const numOffset = seq(cap(1, alt(text("+"), text("-"))), cap(2, two), text(":"), cap(3, two))
 const zone: Pat = alt(cap(0, seq(cls("alpha"), star(zoneChar), star(seq(text("/"), zonePart)))), numOffset)
 
-const capText = (s: string, caps: readonly number[], slot: number) =>
+const capText = (s: string, caps: ArrayLike<number>, slot: number) =>
   caps[2 * slot]! < 0 ? undefined : s.slice(caps[2 * slot]!, caps[2 * slot + 1]!)
 
 describe("rules: pattern engine", () => {
@@ -81,5 +81,53 @@ describe("rules: pattern engine", () => {
     expect(amb(seq(cap(0, rep(digit, 0, 3)), rep(digit, 0, 2)))).toBe("0")
     // Not deterministic, still unambiguous: the unit letters differ.
     expect(amb(seq(opt(seq(cap(0, star(digit)), text("Y"))), opt(seq(star(digit), text("M")))))).toBeUndefined()
+  })
+
+  // The matcher goes by one path (deterministic), by sets of states, or state by state when the sets would pass
+  // their cells: the same answers, whichever it takes.
+  describe("matchers agree", () => {
+    const ab = alt(text("a"), text("b"))
+    let seed = 11
+    const texts = (n: number, max: number) => Array.from({ length: n }, () => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31
+      const len = seed % max
+      return Array.from({ length: len }, (_, i) => ((seed >> (i % 24)) & 1 ? "a" : "b")).join("")
+    })
+
+    it("without captures, sets of states past their cells", () => {
+      // The 15th letter from the end is a: 2^15 sets of states.
+      const a = automaton(seq(star(ab), text("a"), rep(ab, 14, 14)), 0)
+      expect(a.deterministic).toBe(false)
+      // 20,000 letters, random: more sets than the cells keep, the rest of this text and the others state by state.
+      let x = 5
+      const long = Array.from({ length: 20000 }, () => ((x = (x * 1103515245 + 12345) % 2 ** 31) >> 16) & 1 ? "a" : "b").join("")
+      for (const s of [long, long + "b", ...texts(300, 40), "a".repeat(5000), "ab".repeat(3000)]) expect(match(a, s) !== undefined).toBe(/^[ab]*a[ab]{14}$/.test(s))
+    })
+
+    it("with captures, by sets of states and state by state", () => {
+      // Few sets of states (Duration-like), then too many for the cells (the 13th letter from the end).
+      const few = automaton(seq(opt(seq(cap(0, rep(digit, 1, 3)), text("Y"))), opt(seq(cap(1, rep(digit, 1, 3)), text("M")))), 2)
+      expect(few.deterministic).toBe(false)
+      for (const [s, c0, c1] of [["12Y3M", "12", "3"], ["7M", undefined, "7"], ["123Y", "123", undefined], ["", undefined, undefined]] as const) {
+        const caps = match(few, s)!
+        expect([capText(s, caps, 0), capText(s, caps, 1)]).toEqual([c0, c1])
+      }
+      for (const no of ["1", "12YM", "1234Y", "3M4Y"]) expect(match(few, no)).toBeUndefined()
+      // Unbounded: a text longer than the trail goes state by state.
+      const d = automaton(duration, 10)
+      for (const zeros of [10, 5000]) {
+        const s = `PT0.${"0".repeat(zeros)}1S`
+        const caps = match(d, s)!
+        expect([capText(s, caps, S.fraction), capText(s, caps, S.digits)]).toEqual([s.slice(2, -1), s.slice(4, -1)])
+      }
+      const many = automaton(seq(cap(0, rep(ab, 0, 12)), text("a"), cap(1, rep(ab, 12, 12))), 2)
+      expect(ambiguity(many)).toBeUndefined()
+      const re = /^([ab]{0,12})a([ab]{12})$/
+      for (const s of texts(500, 30)) {
+        const m = re.exec(s)
+        const caps = match(many, s)
+        expect(caps === undefined ? undefined : [capText(s, caps, 0), capText(s, caps, 1)]).toEqual(m === null ? undefined : [m[1], m[2]])
+      }
+    })
   })
 })

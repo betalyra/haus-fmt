@@ -28,7 +28,7 @@ export type Var = { readonly k: "cap"; readonly c: Capture } | { readonly k: "ar
 export type Scope = Map<string, Var>
 
 /** What a check reads: the clause's arguments, and for each `is` its text and capture offsets. */
-export interface Env { readonly args: readonly unknown[]; readonly texts: string[]; readonly caps: (readonly number[])[] }
+export interface Env { readonly args: readonly unknown[]; readonly texts: string[]; readonly caps: ArrayLike<number>[] }
 export interface Fn { readonly params: readonly string[]; readonly body: Expr; readonly size: Form; readonly depth: DepthForm }
 
 export const invalid = (msg: string): never => {
@@ -426,10 +426,14 @@ export const floatArgs = (e: Expr, scope: Scope): number[] => {
 
 // ── evaluation ───────────────────────────────────────────────
 
-/** Integers as numbers when every value of a condition is below 2^53, else as BigInt. */
+/**
+ * Integers as numbers when every value of a condition is below 2^53 (`NUM`), else as BigInt (`BIG`), or as numbers
+ * checked against 2^53 (`CHECKED`), which give up on a value beyond it for BigInt to take over.
+ */
 interface Ops<T> {
   readonly lit: (v: bigint | number) => T
-  readonly int: (c: Capture) => (env: Env) => T
+  /** An integer capture's value, or `d` when it took no part. */
+  readonly intOr: (c: Capture, d: T) => (env: Env) => T
   readonly add: (a: T, b: T) => T
   readonly sub: (a: T, b: T) => T
   readonly mul: (a: T, b: T) => T
@@ -437,14 +441,34 @@ interface Ops<T> {
   readonly mod: (a: T, b: T) => T
   readonly neg: (a: T) => T
 }
+const numDiv = (a: number, b: number) => { const r = a % b; return (a - r) / b - (r < 0 ? 1 : 0) }
+const numMod = (a: number, b: number) => ((a % b) + b) % b
 const NUM: Ops<number> = {
-  lit: Number, int: (c) => capNumber(c), add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, neg: (a) => -a,
-  div: (a, b) => { const r = a % b; return (a - r) / b - (r < 0 ? 1 : 0) },
-  mod: (a, b) => ((a % b) + b) % b,
+  lit: Number, intOr: (c, d) => capNumber(c, d), add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, neg: (a) => -a, div: numDiv, mod: numMod,
 }
 export const BIG: Ops<bigint> = {
-  lit: BigInt, int: (c) => { const t = capText(c); return (env) => BigInt(t(env)) },
+  lit: BigInt,
+  intOr: (c, d) => {
+    const [has, t] = [present(c), capText(c)]
+    return (env) => (has(env) ? BigInt(t(env)) : d)
+  },
   add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, neg: (a) => -a, div: floorDiv, mod: (a, b) => ((a % b) + b) % b,
+}
+/** What `CHECKED` throws on a value beyond 2^53. */
+const UNSAFE: unique symbol = Symbol("beyond 2^53")
+/**
+ * An integer of at most 2^53 − 1 either way, as it is; another throws `UNSAFE`. On integers within it, `+`, `-`,
+ * `*`, `div` and `mod` in doubles are exact as long as their result is too, and a result beyond rounds to a
+ * double beyond (rounding keeps order, and 2^53 is a double): checking each result is enough.
+ */
+const safe = (x: number): number => {
+  if (x <= Number.MAX_SAFE_INTEGER && x >= -Number.MAX_SAFE_INTEGER) return x
+  throw UNSAFE
+}
+const CHECKED: Ops<number> = {
+  lit: (v) => safe(Number(v)),
+  intOr: (c, d) => capNumber(c, d, c.maxLen > 15),
+  add: (a, b) => safe(a + b), sub: (a, b) => safe(a - b), mul: (a, b) => safe(a * b), neg: (a) => -a, div: numDiv, mod: numMod,
 }
 
 type Value = unknown
@@ -455,18 +479,47 @@ export const codePoints = (s: string) => {
   for (let i = 0; i < s.length; i++) if ((s.charCodeAt(i) & 0xfc00) !== 0xdc00) n++
   return n
 }
-export const capText = (c: Capture) => (env: Env) => {
-  const caps = env.caps[c.match]!
-  return env.texts[c.match]!.slice(caps[2 * c.slot]!, caps[2 * c.slot + 1]!)
+export const capText = ({ match, slot }: Capture) => (env: Env) => {
+  const caps = env.caps[match]!
+  return env.texts[match]!.slice(caps[2 * slot]!, caps[2 * slot + 1]!)
 }
-/** The value of an integer capture whose value is below 2^53, read in place. */
-export const capNumber = (c: Capture) => (env: Env) => {
-  const [caps, s] = [env.caps[c.match]!, env.texts[c.match]!]
+/**
+ * The number written by the ASCII digits `s[from, to)`: exact below 2^53; one beyond reads as a double of at
+ * least 2^53 (each step rounds to a double, which keeps the order).
+ */
+export const digitsValue = (s: string, from: number, to: number): number => {
   let v = 0
-  for (let i = caps[2 * c.slot]!, end = caps[2 * c.slot + 1]!; i < end; i++) v = v * 10 + s.charCodeAt(i) - 48
+  for (let i = from; i < to; i++) v = v * 10 + s.charCodeAt(i) - 48
   return v
 }
-export const present = (c: Capture) => (env: Env) => env.caps[c.match]![2 * c.slot]! >= 0
+/** The value of an integer capture, read in place (`digitsValue`), or `d` when it took no part; `checked`: `safe`. */
+export const capNumber = ({ match, slot }: Capture, d = 0, checked = false) => (env: Env) => {
+  const caps = env.caps[match]!
+  const start = caps[2 * slot]!
+  if (start < 0) return d
+  const v = digitsValue(env.texts[match]!, start, caps[2 * slot + 1]!)
+  return checked ? safe(v) : v
+}
+export const present = ({ match, slot }: Capture) => (env: Env) => env.caps[match]![2 * slot]! >= 0
+/** `has(c)` (`present`), or `not has(c)`. */
+interface Presence { readonly c: Capture; readonly present: boolean }
+/** Whether any (or every) one of presences of captures of one match holds: one test for `has(a) or not has(b) or …`. */
+const presenceOf = (ps: readonly Presence[], every: boolean): Eval => {
+  const match = ps[0]!.c.match
+  const at = Int32Array.from(ps, (p) => 2 * p.c.slot)
+  const want = Uint8Array.from(ps, (p) => (p.present ? 1 : 0))
+  return every
+    ? (env) => {
+      const caps = env.caps[match]!
+      for (let k = 0; k < at.length; k++) if ((caps[at[k]!]! >= 0 ? 1 : 0) !== want[k]) return false
+      return true
+    }
+    : (env) => {
+      const caps = env.caps[match]!
+      for (let k = 0; k < at.length; k++) if ((caps[at[k]!]! >= 0 ? 1 : 0) === want[k]) return true
+      return false
+    }
+}
 
 /** A decimal literal's value as `m · 10^e`. */
 const decimalParts = (s: string): readonly [bigint, number] => {
@@ -492,14 +545,84 @@ const TEST: Record<string, (c: number) => boolean> = {
   "==": (c) => c === 0, "!=": (c) => c !== 0, "<": (c) => c < 0, "<=": (c) => c <= 0, ">": (c) => c > 0, ">=": (c) => c >= 0,
 }
 
+/**
+ * A condition's evaluator. One whose values may leave 2^53 is evaluated in checked doubles, and again with BigInt
+ * when a value of that text does (none does on most texts); with a literal beyond 2^53, with BigInt alone.
+ */
 export function evaluator(e: Expr, scope: Scope, widest: bigint): Eval {
-  return widest <= SAFE ? evaluate(e, scope, NUM) : evaluate(e, scope, BIG)
+  if (widest <= SAFE) return evaluate(e, scope, NUM)
+  const slow = evaluate(e, scope, BIG)
+  let fast: Eval
+  try {
+    fast = evaluate(e, scope, CHECKED)
+  } catch (x) {
+    if (x === UNSAFE) return slow
+    throw x
+  }
+  return (env) => {
+    try {
+      return fast(env)
+    } catch (x) {
+      if (x === UNSAFE) return slow(env)
+      throw x
+    }
+  }
+}
+
+/**
+ * A term of a sum: a literal (`d`), or an integer capture (`d` when it took no part: `c ?? d`), times a literal
+ * `k` when it has one; `read` when the capture may read beyond 2^53 (the value goes through `ops.lit`).
+ */
+interface Term { readonly c: Capture | undefined; readonly d: number; readonly k: number | undefined; readonly read: boolean }
+
+/**
+ * A chain of `+` and `-` between terms (literals, integer captures, `c ?? n`, a capture times a literal), with
+ * numbers: one closure that reads the captures in place and does the operations of `ops` in the written order,
+ * not a closure per node. Undefined for another chain, or with BigInt.
+ */
+function linear<T extends number | bigint>(e: Extract<Expr, { readonly k: "chain" }>, scope: Scope, ops: Ops<T>): Eval | undefined {
+  if (typeof ops.lit(0) !== "number" || !e.ops.every((op) => op === "+" || op === "-")) return undefined
+  const num = (x: Expr) => (literal(x) === undefined ? undefined : (ops.lit(literal(x)!) as number))
+  const captured = (x: Expr): Term | undefined => {
+    const v = x.k === "var" || x.k === "dflt" ? scope.get(x.name) : undefined
+    if (v?.k !== "cap" || !v.c.int) return undefined
+    const d = x.k === "dflt" ? num(x.v) : 0
+    return d === undefined ? undefined : { c: v.c, d, k: undefined, read: v.c.maxLen > 15 }
+  }
+  const term = (x: Expr): Term | undefined => {
+    const n = num(x)
+    if (n !== undefined) return { c: undefined, d: n, k: undefined, read: false }
+    if (x.k !== "chain" || x.ops.length !== 1 || x.ops[0] !== "*") return captured(x)
+    const [a, b] = x.xs as [Expr, Expr]
+    const [t, k] = num(b) !== undefined ? [captured(a), num(b)] : [captured(b), num(a)]
+    return t === undefined || k === undefined ? undefined : { ...t, k }
+  }
+  const terms = e.xs.map(term)
+  if (terms.some((t) => t === undefined)) return undefined
+  const ts = terms as Term[]
+  const minus = e.ops.map((op) => op === "-")
+  const { add, sub, mul, lit } = ops as unknown as Ops<number>
+  const value = (t: Term, env: Env): number => {
+    if (t.c === undefined) return t.d
+    const caps = env.caps[t.c.match]!
+    const start = caps[2 * t.c.slot]!
+    const x = start < 0 ? t.d : digitsValue(env.texts[t.c.match]!, start, caps[2 * t.c.slot + 1]!)
+    const v = t.read ? lit(x) : x
+    return t.k === undefined ? v : mul(v, t.k)
+  }
+  return (env) => {
+    let acc = value(ts[0]!, env)
+    for (let i = 1; i < ts.length; i++) acc = (minus[i - 1] ? sub : add)(acc, value(ts[i]!, env))
+    return acc
+  }
 }
 
 function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>): Eval {
   const go = (x: Expr) => evaluate(x, scope, ops)
   const capOf = (name: string) => (scope.get(name) as { c: Capture }).c
   const val = (x: Expr): Value => (x.k === "str" ? x.v : ops.lit(literal(x)!))
+  /** A literal operand's value (a number or a text), undefined for another operand. */
+  const constOf = (x: Expr): T | string | undefined => (x.k === "str" ? x.v : literal(x) === undefined ? undefined : ops.lit(literal(x)!))
   const cmpNum = (x: Expr): CmpNum | undefined => {
     const k = kindOf(x, scope, newWidest())
     return k.k === "cmp" ? k.num : undefined
@@ -520,14 +643,13 @@ function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>)
         const i = v.index
         return v.t.k === "int" ? (env) => ops.lit(env.args[i] as number) : (env) => env.args[i]
       }
-      return v.c.int ? ops.int(v.c) : capText(v.c)
+      return v.c.int ? ops.intOr(v.c, ops.lit(0)) : capText(v.c)
     }
     case "dflt": {
       const c = capOf(e.name)
+      if (c.int) return ops.intOr(c, val(e.v) as T)
       const [has, t, d] = [present(c), capText(c), val(e.v)]
-      if (!c.int) return (env) => (has(env) ? t(env) : d)
-      const n = ops.int(c)
-      return (env) => (has(env) ? n(env) : d)
+      return (env) => (has(env) ? t(env) : d)
     }
     case "call": {
       if (e.name === "has") return present(capOf((e.args[0] as { name: string }).name))
@@ -544,9 +666,17 @@ function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>)
       const num = cmpNum(e.a)
       if (num !== undefined) {
         const [a, lo, hi, cmp] = [go(e.a), compared(num, e.lo), compared(num, e.hi), COMPARE[num]]
+        if (cmp === order && literal(e.lo) !== undefined && literal(e.hi) !== undefined) {
+          // Ends written as literals (numbers or BigInts), compared by order: `order(x, y) <= 0` is `!(x > y)`.
+          const [klo, khi] = [LITERAL[num](literal(e.lo)!), LITERAL[num](literal(e.hi)!)] as [number, number]
+          return (env) => { const v = a(env) as number; return !(klo > v) && !(v > khi) }
+        }
         return (env) => { const v = a(env); return cmp(lo(env), v) <= 0 && cmp(v, hi(env)) <= 0 }
       }
-      const [a, lo, hi] = [go(e.a), go(e.lo), go(e.hi)]
+      const [a, klo, khi] = [go(e.a), constOf(e.lo) as T | undefined, constOf(e.hi) as T | undefined]
+      if (klo !== undefined && khi !== undefined) return (env) => { const v = a(env) as T; return klo <= v && v <= khi }
+      const [lo, hi] = [go(e.lo), go(e.hi)]
+      if (klo !== undefined) return (env) => { const v = a(env) as T; return klo <= v && v <= (hi(env) as T) }
       return (env) => { const v = a(env) as T; return (lo(env) as T) <= v && v <= (hi(env) as T) }
     }
     case "ins": {
@@ -566,7 +696,17 @@ function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>)
         const [a, b, cmp] = [compared(num, e.a), compared(num, e.b), COMPARE[num]]
         return (env) => test(cmp(a(env), b(env)))
       }
-      const [a, b] = [go(e.a), go(e.b)]
+      const [a, b, k] = [go(e.a), go(e.b), constOf(e.b)]
+      if (k !== undefined) {
+        switch (e.op) {
+          case "==": return (env) => a(env) === k
+          case "!=": return (env) => a(env) !== k
+          case "<": return (env) => (a(env) as T) < (k as T)
+          case "<=": return (env) => (a(env) as T) <= (k as T)
+          case ">": return (env) => (a(env) as T) > (k as T)
+          default: return (env) => (a(env) as T) >= (k as T)
+        }
+      }
       switch (e.op) {
         case "==": return (env) => a(env) === b(env)
         case "!=": return (env) => a(env) !== b(env)
@@ -579,14 +719,51 @@ function evaluate<T extends number | bigint>(e: Expr, scope: Scope, ops: Ops<T>)
     case "chain": {
       // A loop over the operands, however long the chain: `and` and `or` stop at the first operand that decides.
       // Built by a loop: two frames per level of nesting (evaluate, go), as for every other node.
+      const logical = e.ops[0] === "and" || e.ops[0] === "or"
+      // In `and` and `or`, has(…) and not has(…) operands next to each other, of one match, are one test.
+      const presence = (x: Expr): Presence | undefined =>
+        x.k === "call" && x.name === "has" ? { c: capOf((x.args[0] as { name: string }).name), present: true }
+        : x.k === "not" && x.a.k === "call" && x.a.name === "has" ? { c: capOf((x.a.args[0] as { name: string }).name), present: false }
+        : undefined
+      const has = e.xs.map((x) => (logical ? presence(x) : undefined))
       const xs: Eval[] = []
-      for (const x of e.xs) xs.push(go(x))
-      if (e.ops[0] === "and") return (env) => xs.every((x) => x(env) as boolean)
-      if (e.ops[0] === "or") return (env) => xs.some((x) => x(env) as boolean)
-      const [head, ...tail] = xs
+      for (let i = 0; i < e.xs.length; ) {
+        let j = i
+        while (j < e.xs.length && has[j] !== undefined && has[j]!.c.match === has[i]!.c.match) j++
+        if (j === i) {
+          xs.push(go(e.xs[i++]!))
+          continue
+        }
+        xs.push(presenceOf(has.slice(i, j) as Presence[], e.ops[0] === "and"))
+        i = j
+      }
+      if (e.ops[0] === "and") {
+        return (env) => {
+          for (let i = 0; i < xs.length; i++) if (!xs[i]!(env)) return false
+          return true
+        }
+      }
+      if (e.ops[0] === "or") {
+        return (env) => {
+          for (let i = 0; i < xs.length; i++) if (xs[i]!(env)) return true
+          return false
+        }
+      }
+      const sum = linear(e, scope, ops)
+      if (sum !== undefined) return sum
       const apply: Readonly<Record<string, (x: T, y: T) => T>> = { "+": ops.add, "-": ops.sub, "*": ops.mul, div: ops.div, mod: ops.mod }
       const fs = e.ops.map((op) => apply[op]!)
-      return (env) => tail.reduce((acc, x, i) => fs[i]!(acc, x(env) as T), head!(env) as T)
+      // A literal operand is its value, not a call.
+      const ks = e.xs.map((x) => (literal(x) === undefined ? undefined : ops.lit(literal(x)!)))
+      if (fs.length === 1) {
+        const [f, a, b, k] = [fs[0]!, xs[0]!, xs[1]!, ks[1]]
+        return k === undefined ? (env) => f(a(env) as T, b(env) as T) : (env) => f(a(env) as T, k as T)
+      }
+      return (env) => {
+        let acc = (ks[0] ?? xs[0]!(env)) as T
+        for (let i = 0; i < fs.length; i++) acc = fs[i]!(acc, (ks[i + 1] ?? xs[i + 1]!(env)) as T)
+        return acc
+      }
     }
   }
 }
