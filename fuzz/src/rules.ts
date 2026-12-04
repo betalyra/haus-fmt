@@ -1,34 +1,32 @@
 /**
- * Differential testing of the official packages' rules (spec/packages.md §6;
- * extensions/money/rules/iso.md, extensions/geo/rules/wgs84.md,
- * extensions/uuid/rules/rfc9562.md):
- * generated values and near misses through the Lean reference checkers
- * (extensions/<name>/lean/, run by spec/lean's haus-rules, proven to compute
- * the rules) and every binding's
- * codecs, reporting where they disagree. See ../README.md, "Rules".
+ * Differential testing of the official schemas' rules (spec/packages.md §6,
+ * spec/rules.md): generated values and near misses of @haus-fmt/money,
+ * @haus-fmt/geo and std/uuid, decoded as whole values (rules.md Appendix A,
+ * `=TYPE HEX`) with their schemas (test-suite/rules/schemas/, byte for byte
+ * the live files) by every rule-language runner, compared line by line:
+ * verdict, place and message, or the error code. The first runner is the one
+ * the others are compared with (Lean's model, when it is given). See
+ * ../README.md, "Rules".
  *
- *   node fuzz/src/rules.ts [--count N] [--seed S] [--rules iso,wgs84,rfc9562] [--runners lean,rust,…] [--out DIR]
+ *   node fuzz/src/rules.ts [--count N] [--seed S] [--schemas money,geo,std-uuid] [--runners lean,rust,…] [--out DIR]
  *
- * `--count` is the number of cases for each rule.
+ * `--count` is the number of cases for each schema. The runners are those of
+ * rule-diff.ts (rule-runners.ts), with TypeScript's always.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { createRequire } from "node:module"
 import { join } from "node:path"
-import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
-import { canonical, engineSchemaOf, OFFICIAL, Package, parseAll, Schema, Sources, TypeHandle } from "../../typescript/packages/haus/dist/index.js"
-import * as h from "../../typescript/packages/haus/dist/schema.js"
 import { COMMENTS, Rng } from "./generate.ts"
+import { RULE_RUNNERS } from "./rule-runners.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 
 const { values: args } = parseArgs({
   options: {
     count: { type: "string", default: "5000" },
     seed: { type: "string", default: String(Date.now() % 1_000_000) },
-    rules: { type: "string" },
+    schemas: { type: "string" },
     runners: { type: "string" },
     out: { type: "string", default: "fuzz/.out/rules" },
-    lean: { type: "string" }, // the haus-rules binary, if not this checkout's
   },
 })
 const count = Number(args.count)
@@ -36,21 +34,18 @@ const seed = Number(args.seed)
 const out = args.out!
 const root = new URL("../..", import.meta.url).pathname
 
-// ── the rules ─────────────────────────────────────────────
+// ── the schemas ──────────────────────────────────────────────
 
-interface Rule {
-  /** The rule's name, for `haus-rules --rule-batch`. */
+interface Suite {
+  /** The schema's name in test-suite/rules/schemas/. */
   readonly name: string
-  readonly short: string
-  /** The package's directory, under extensions/. */
-  readonly dir: string
   readonly types: readonly string[]
 }
 
-const RULES: readonly Rule[] = [
-  { name: "@haus-fmt/money/iso", short: "iso", dir: "money", types: ["Money", "Currency"] },
-  { name: "@haus-fmt/geo/wgs84", short: "wgs84", dir: "geo", types: ["LatLng", "BBox"] },
-  { name: "@haus-fmt/uuid/rfc9562", short: "rfc9562", dir: "uuid", types: ["Uuid"] },
+const SUITES: readonly Suite[] = [
+  { name: "money", types: ["Money", "Currency"] },
+  { name: "geo", types: ["LatLng", "BBox"] },
+  { name: "std-uuid", types: ["Uuid"] },
 ]
 
 interface Case {
@@ -460,297 +455,99 @@ const valueFor: Record<string, (r: Rng) => string> = {
   Uuid: uuid,
 }
 
-function generate(r: Rng, p: Rule): Case {
-  const type = r.pick(p.types)
-  // Sometimes a value made for the other type of the rule.
-  const text = valueFor[r.chance(0.08) ? r.pick(p.types) : type]!(r)
+function generate(r: Rng, s: Suite): Case {
+  const type = r.pick(s.types)
+  // Sometimes a value made for the other type of the schema.
+  const text = valueFor[r.chance(0.08) ? r.pick(s.types) : type]!(r)
   const padded = r.chance(0.1) ? r.pick(["", " ", "\n", "﻿", "/* c */ "]) + text + r.pick(["", "\n", " // end\n", ","]) : text
   return { type, text: r.chance(0.08) ? mutate(r, padded) : padded }
 }
 
 // ── running ──────────────────────────────────────────────────
 
-/**
- * `ok` with the canonical form of what the codec writes, `err` at a place
- * with a code (`-` for none), a crash, or `na` from a runner whose binding
- * has no codecs for the rule (not compared).
- */
-type Outcome =
-  | { readonly kind: "ok"; readonly text: string }
-  | { readonly kind: "err"; readonly place: string; readonly code: string; readonly reason: string }
-  | { readonly kind: "crash"; readonly reason: string }
-  | { readonly kind: "na" }
-
-function parseOutcome(line: string): Outcome {
-  if (line.startsWith("ok ")) return { kind: "ok", text: line.slice(3) }
-  const m = /^err (\S+) (\S+) ?(.*)$/s.exec(line)
-  if (m) return { kind: "err", place: m[1]!, code: m[2]!, reason: m[3]! }
-  return { kind: "crash", reason: line.slice(0, 300) }
-}
-
-const show = (o: Outcome) =>
-  o.kind === "ok" ? `ok ${o.text}` : o.kind === "err" ? `err ${o.place} ${o.code} ${o.reason}`.slice(0, 300) : o.kind === "na" ? "na (no codecs for this rule)" : o.reason
-
-interface Runner {
-  readonly name: string
-  run(p: Rule, file: string, cases: readonly Case[]): Outcome[]
-}
+const runners = [
+  { name: "ts", command: ["node", join(root, "fuzz/src/rule-runner-ts.ts")] },
+  ...(args.runners?.split(",") ?? []).map((name) => {
+    const command = RULE_RUNNERS[name]
+    if (command === undefined) throw new Error(`unknown runner ${name}; --runners knows ${Object.keys(RULE_RUNNERS).join(", ")}`)
+    return { name, command: command(root) }
+  }),
+]
+// Lean's model first, when given: the others are compared with it.
+runners.sort((a, b) => Number(b.name === "lean") - Number(a.name === "lean"))
 
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
-const writeCases = (file: string, cases: readonly Case[]) => writeFileSync(file, cases.map((c) => `${c.type} ${hex(c.text)}\n`).join(""))
+/** Cases per batch file: each file of a batch is the schema again with its share of the cases. */
+const PER_FILE = 1000
 
 /**
- * A runner that is a separate program: `program [...args(rule)] FILE`.
- * When it crashes, the cases are split in halves until the ones that crash it are found.
- * `only`: the rules (short names) its binding has codecs for; the others are `na`.
+ * Each runner's verdict for each case (rules.md Appendix A: `ok`, `no HEX`, `at PATH HEX`, `err CODE`), the
+ * schema in every file of the batch. A runner that leaves a case without a line (it crashed) has `crash` there.
  */
-function external(name: string, program: string, args: (p: Rule) => readonly string[] = () => [], only?: readonly string[]): Runner {
-  const run = (p: Rule, file: string, cases: readonly Case[]): Outcome[] => {
-    if (only !== undefined && !only.includes(p.short)) return cases.map(() => ({ kind: "na" }))
-    const part = `${file}.${name}`
-    writeCases(part, cases)
-    const r = runProgram(name, program, [...args(p), part], timeoutFor(cases.length))
-    const lines = (r.stdout ?? "").split("\n").filter((l) => l !== "")
-    if (r.status === 0 && lines.length === cases.length) return lines.map(parseOutcome)
-    if (cases.length === 1) {
-      const why = r.error ? String(r.error) : r.signal ? `signal ${r.signal}` : `exit ${r.status}, ${lines.length} lines`
-      return [{ kind: "crash", reason: `CRASH (${why}): ${(r.stderr ?? "").trim().split("\n").slice(0, 3).join(" ").slice(0, 300)}` }]
+function runAll(s: Suite, schema: string, cases: readonly Case[]): string[][] {
+  const dir = join(out, `batch-${s.name}`)
+  mkdirSync(dir, { recursive: true })
+  const files = Math.ceil(cases.length / PER_FILE)
+  const key = (n: number) => String(n).padStart(5, "0")
+  for (let n = 0; n < files; n++) {
+    writeFileSync(join(dir, `${key(n)}.rules`), schema)
+    writeFileSync(join(dir, `${key(n)}.cases`), cases.slice(n * PER_FILE, (n + 1) * PER_FILE).map((c) => `=${c.type} ${hex(c.text)}\n`).join(""))
+  }
+  const byRunner = runners.map((r) => {
+    const p = runProgram(r.name, r.command[0]!, [...r.command.slice(1), dir, String(files)], timeoutFor(cases.length))
+    const verdicts = new Map<string, string>()
+    for (const line of (p.stdout ?? "").split("\n")) {
+      const m = /^(\d{5}) (\d+) (.*)$/.exec(line)
+      if (m) verdicts.set(`${Number(m[1]) * PER_FILE + Number(m[2])}`, m[3]!)
+      else if (/^\d{5} load err /.test(line)) throw new Error(`${r.name}: the schema ${s.name} doesn't load: ${line}`)
     }
-    const mid = cases.length >> 1
-    return [...run(p, file, cases.slice(0, mid)), ...run(p, file, cases.slice(mid))]
-  }
-  return { name, run }
-}
-
-/** The single value of a case's text, or the error line Lean prints for it. */
-function single(text: string): { value: any } | { error: Outcome } {
-  try {
-    const vs = parseAll(text)
-    return vs.length === 1 ? { value: vs[0] } : { error: { kind: "err", place: "$", code: "-", reason: "not a single value" } }
-  } catch (e) {
-    return { error: { kind: "err", place: "$", code: "-", reason: (e as Error).message } }
-  }
-}
-
-/** A runner in this process: decode and encode one value, or throw. */
-function inProcess(name: string, roundtrip: (p: Rule, type: string, value: any) => Outcome): Runner {
-  return {
-    name,
-    run: (p, _file, cases) =>
-      cases.map((c) => {
-        const v = single(c.text)
-        if ("error" in v) return v.error
-        try {
-          return roundtrip(p, c.type, v.value)
-        } catch (e) {
-          return { kind: "crash", reason: `CRASH: ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}`.slice(0, 300) }
-        }
-      }),
-  }
-}
-
-/** `h.decode`, then `h.encode` and its canonical form. */
-function hRoundtrip(schema: h.Schema<unknown> | undefined, value: any): Outcome {
-  if (!schema) return { kind: "crash", reason: "CRASH: no such type" }
-  let decoded: unknown
-  try {
-    decoded = h.decode(schema, value)
-  } catch (e) {
-    if (e instanceof h.HausDecodeError || e instanceof h.HausRuleRejectedError || e instanceof h.HausCodecRejectedError) return { kind: "err", place: h.formatPath(e.path), code: e.code ?? "-", reason: e.message }
-    throw e
-  }
-  try {
-    return { kind: "ok", text: canonical(h.encode(schema, decoded)) }
-  } catch (e) {
-    // Encoding what was decoded must work (spec §13.4: the codec writes back what it decoded).
-    if (e instanceof h.HausEncodeError) return { kind: "crash", reason: `CRASH: encoding failed: ${e.message}` }
-    throw e
-  }
-}
-
-
-/**
- * @haus-fmt/money, @haus-fmt/geo and @haus-fmt/uuid as `@haus-fmt/haus` has
- * them built in: a schema that imports the package, compiled, its rules on by
- * default (packages.md §6); each type decoded by its id.
- */
-async function typescriptRunner(): Promise<Runner> {
-  const compiled = new Map<string, Record<string, h.Schema<unknown>>>()
-  for (const p of RULES) {
-    const pkg = `@haus-fmt/${p.dir}`
-    const sources = Sources.make("p.schema.haus", { "p.schema.haus": `import ${pkg}@1 (${p.types.join(", ")})\ntype Uses = { ${p.types.map((t, i) => `t${i}: ${t}`).join(", ")} }` })
-    const schema = sources._tag === "Success" ? Schema.compile(sources.success) : sources
-    if (schema._tag === "Failure") throw schema.failure
-    compiled.set(p.name, Object.fromEntries(p.types.map((t) => [t, engineSchemaOf(schema.success, TypeHandle.make(`${pkg}@1#${t}`))])))
-  }
-  return inProcess("typescript", (p, type, value) => hRoundtrip(compiled.get(p.name)![type], value))
-}
-
-/**
- * The rule language: the same compile and decoder as the typescript runner,
- * with each official package's schema replaced by spec-spike/<dir>.rules, its
- * rules written inline, as a package of its own (`@rules-spike/<dir>`): the
- * official packages carry no rules in their schemas until the switch-over.
- */
-async function rulesSpikeRunner(): Promise<Runner> {
-  const compiled = new Map<string, Record<string, h.Schema<unknown>>>()
-  for (const p of RULES) {
-    const pkg = `@rules-spike/${p.dir}`
-    const value = Package.make({ manifest: `{ name: "${pkg}", version: "1.0.0" }`, schema: readFileSync(join(root, `spec-spike/${p.dir}.rules`), "utf8") })
-    if (value._tag === "Failure") throw value.failure
-    const text = `import ${pkg}@1 (${p.types.join(", ")})\ntype Uses = { ${p.types.map((t, i) => `t${i}: ${t}`).join(", ")} }`
-    const sources = Sources.make("p.schema.haus", { "p.schema.haus": text })
-    const schema = sources._tag === "Success" ? Schema.compile(Sources.withPackage(sources.success, value.success)) : sources
-    if (schema._tag === "Failure") throw schema.failure
-    compiled.set(p.name, Object.fromEntries(p.types.map((t) => [t, engineSchemaOf(schema.success, TypeHandle.make(`${pkg}@1#${t}`))])))
-  }
-  return inProcess("rules-spike", (p, type, value) => hRoundtrip(compiled.get(p.name)![type], value))
-}
-
-/**
- * @haus-fmt/effect, which has the packages built in: a schema that imports
- * the package, compiled (`Haus.Sources.make`, `Haus.compile`), its rules on
- * by default (packages.md §6); each type by an alias of it, `decodeValue`, `encodeValue`.
- */
-async function effectRunner(): Promise<Runner> {
-  const dir = join(root, "typescript/packages/effect")
-  const Haus = await import(pathToFileURL(join(dir, "dist/index.js")).href)
-  const { Effect, Exit, Cause, Option } = await import(pathToFileURL(createRequire(join(dir, "package.json")).resolve("effect")).href)
-  const coders = new Map<string, Record<string, { decode: (v: unknown) => unknown; encode: (v: unknown) => unknown }>>()
-  for (const p of RULES) {
-    const pkg = `@haus-fmt/${p.dir}`
-    const text = `import ${pkg}@1 (${p.types.join(", ")})\n${p.types.map((t) => `type T${t} = ${t}`).join("\n")}`
-    const schemas = Effect.runSync(Effect.flatMap(Haus.Sources.make("p.schema.haus", { "p.schema.haus": text }), Haus.compile)).schemas
-    coders.set(p.name, Object.fromEntries(p.types.map((t) => [t, { decode: Haus.decodeValue(schemas[`T${t}`]), encode: Haus.encodeValue(schemas[`T${t}`]) }])))
-  }
-  return inProcess("effect", (p, type, value) => {
-    const coder = coders.get(p.name)![type]
-    if (!coder) return { kind: "crash", reason: "CRASH: no such type" }
-    const decoded = Effect.runSyncExit(coder.decode(value))
-    if (Exit.isFailure(decoded)) {
-      if (Cause.hasDies(decoded.cause)) return { kind: "crash", reason: `CRASH: ${String(decoded.cause).slice(0, 300)}` }
-      const e = Option.getOrUndefined(Cause.findErrorOption(decoded.cause))
-      return { kind: "err", place: e?.place ?? "$", code: e?.code ?? "-", reason: String(e?.message ?? decoded.cause).slice(0, 300) }
-    }
-    const encoded = Effect.runSyncExit(coder.encode(decoded.value))
-    if (Exit.isFailure(encoded)) return { kind: "crash", reason: `CRASH: encoding failed: ${String(encoded.cause).slice(0, 300)}` }
-    return { kind: "ok", text: canonical(encoded.value) }
+    return cases.map((_, i) => verdicts.get(String(i)) ?? `crash${p.signal ? ` (${p.signal})` : p.status ? ` (exit ${p.status})` : ""}`)
   })
-}
-
-const allRunners: Runner[] = [
-  external("lean", args.lean ?? join(root, "spec/lean/.lake/build/bin/haus-rules"), (p) => ["--rule-batch", p.name]),
-  await typescriptRunner(),
-  await rulesSpikeRunner(),
-  await effectRunner(),
-  external("rust", join(root, "fuzz/schema-rust/target/release/rule_runner")),
-  external("roc", join(root, "fuzz/.build/roc-rule-runner")),
-  external("python", join(root, "python/.venv/bin/python"), () => [join(root, "python/fuzz/rule_runner.py")]),
-  external("go", join(root, "fuzz/.build/go-runner"), () => ["--rule"]),
-  external("jvm", join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), () => ["--rule"]),
-  external("swift", join(root, "fuzz/.build/swift-runner"), () => ["--rule"]),
-  // Zig's built-in rules (`haus.rules`: iso, wgs84, rfc9562), on by default.
-  external("zig", join(root, "zig/zig-out/bin/zig-runner"), () => ["--rule"]),
-  // OCaml (ocaml/fuzz/runner.ml): the official packages built in, their rules on by default.
-  external("ocaml", join(root, "ocaml/_build/default/fuzz/runner.exe"), () => ["--rule"]),
-]
-const wanted = args.runners?.split(",")
-const runners = allRunners.filter((r) => r.name === "lean" || !wanted || wanted.includes(r.name))
-const rules = RULES.filter((p) => !args.rules || args.rules.split(",").some((s) => s === p.short || s === p.name))
-
-/** results[case][runner] */
-function runAll(p: Rule, cases: readonly Case[]): Outcome[][] {
-  mkdirSync(out, { recursive: true })
-  const file = join(out, `cases-${p.short}.txt`)
-  const byRunner = runners.map((r) => r.run(p, file, cases))
-  return cases.map((_, i) => byRunner.map((rs) => rs[i]!))
+  return cases.map((_, i) => byRunner.map((vs) => vs[i]!))
 }
 
 // ── comparing ────────────────────────────────────────────────
 
-/** Lean rejects the value by the package's rule (the schema accepts it). */
-const byRule = (o: Outcome) => o.kind === "err" && o.code === "rule-rejected" && o.reason.startsWith("not accepted by")
+/** The pattern of a case's disagreements with the first runner: which runners, and what they said. Empty when all agree. */
+const pattern = (vs: readonly string[]) =>
+  vs.slice(1).flatMap((v, i) => (v === vs[0] ? [] : [`${runners[i + 1]!.name}: ${v.split(" ").slice(0, 2).join(" ")}`])).join("; ")
 
-/**
- * What is wrong with a runner's outcome, against Lean's, or undefined. The
- * text written must be the same; error codes are compared where both give
- * one at the same place; a value the rule rejects is `rule-rejected`
- * (rules/*.md, "Encoding"), wherever the binding reports it. Reasons are
- * not compared.
- */
-function problem(lean: Outcome, o: Outcome): string | undefined {
-  if (o.kind === "na" || lean.kind === "na") return undefined
-  if (lean.kind === "crash") return "lean crashed"
-  if (o.kind === "crash") return "crash"
-  if (lean.kind === "ok") return o.kind === "ok" ? (o.text === lean.text ? undefined : "writes another value") : "rejects"
-  if (o.kind === "ok") return byRule(lean) ? "accepts what the rule rejects" : "accepts what the schema rejects"
-  if (byRule(lean)) return o.code === "rule-rejected" ? undefined : `rejects with ${o.code}, not rule-rejected`
-  if (lean.code !== "-" && o.code !== "-" && lean.place === o.place && lean.code !== o.code) return `code ${o.code}, Lean ${lean.code}`
-  return undefined
-}
-
-/** The pattern of a case's disagreements: which runners, and how. Empty when all agree. */
-const pattern = (rs: readonly Outcome[]) =>
-  rs.slice(1).map((o, i) => [runners[i + 1]!.name, problem(rs[0]!, o)] as const).filter(([, why]) => why !== undefined).map(([n, why]) => `${n}: ${why}`).join("; ")
-
-/** The shortest text with the same pattern of disagreement, by removing ever smaller slices. */
-function shrink(p: Rule, c: Case, want: string): Case {
-  let best = [...c.text]
-  let size = Math.max(1, best.length >> 1)
-  while (best.length > 0) {
-    const candidates: Case[] = []
-    for (let at = 0; at < best.length; at += size) candidates.push({ type: c.type, text: [...best.slice(0, at), ...best.slice(at + size)].join("") })
-    const i = runAll(p, candidates).findIndex((rs) => pattern(rs) === want)
-    if (i >= 0) best = [...candidates[i]!.text]
-    else if (size > 1) size >>= 1
-    else break
-  }
-  return { type: c.type, text: best.join("") }
-}
+/** A verdict for people: the message as text. */
+const show = (v: string) => v.replace(/^(no|at \S+) ([0-9a-f]+)$/, (_, head: string, h: string) => `${head} ${JSON.stringify(Buffer.from(h, "hex").toString("utf8"))}`)
 
 // ── run ──────────────────────────────────────────────────────
 
 const BATCH = 50_000
-const SHRUNK_PER_PATTERN = 3
-console.log(`seed ${seed}: ${count} cases per rule (${rules.map((p) => p.short).join(", ")}) through ${runners.map((r) => r.name).join(", ")}`)
-const found = new Map<string, { rule: Rule; case: Case; pattern: string; results: Outcome[] }>()
-const shrunkPerPattern = new Map<string, number>()
-let compared = 0
-for (const p of rules) {
-  const rng = new Rng(seed * 31 + p.name.length)
-  const stats = new Map(p.types.map((t) => [t, { accepted: 0, rule: 0, schema: 0, syntax: 0 }]))
+const KEPT_PER_PATTERN = 3
+const suites = SUITES.filter((s) => !args.schemas || args.schemas.split(",").includes(s.name))
+console.log(`seed ${seed}: ${count} cases per schema (${suites.map((s) => s.name).join(", ")}) through ${runners.map((r) => r.name).join(", ")}`)
+const found: { readonly suite: Suite; readonly case: Case; readonly pattern: string; readonly verdicts: readonly string[] }[] = []
+const keptPerPattern = new Map<string, number>()
+for (const s of suites) {
+  const schema = readFileSync(join(root, `test-suite/rules/schemas/${s.name}.schema.haus`), "utf8")
+  const rng = new Rng(seed * 31 + s.name.length)
+  const stats = new Map(s.types.map((t) => [t, { ok: 0, no: 0, at: 0, err: 0 }]))
   for (let done = 0; done < count; done += BATCH) {
-    const cases = Array.from({ length: Math.min(BATCH, count - done) }, () => generate(rng, p))
-    runAll(p, cases).forEach((rs, i) => {
+    const cases = Array.from({ length: Math.min(BATCH, count - done) }, () => generate(rng, s))
+    runAll(s, schema, cases).forEach((vs, i) => {
       const c = cases[i]!
-      const s = stats.get(c.type)!
-      const lean = rs[0]!
-      if (lean.kind === "ok") s.accepted++
-      else if (byRule(lean)) s.rule++
-      else if (lean.kind === "err" && lean.code !== "-") s.schema++
-      else s.syntax++
-      for (const o of rs.slice(1)) if (lean.kind === "err" && o.kind === "err" && lean.code !== "-" && o.code !== "-" && lean.place === o.place) compared++
-      const want = pattern(rs)
+      const kind = vs[0]!.split(" ")[0] as "ok" | "no" | "at" | "err"
+      const st = stats.get(c.type)!
+      if (kind in st) st[kind]++
+      const want = pattern(vs)
       if (want === "") return
-      const n = shrunkPerPattern.get(want) ?? 0
-      if (n >= SHRUNK_PER_PATTERN) return
-      shrunkPerPattern.set(want, n + 1)
-      const small = shrink(p, c, want)
-      const key = `${p.short} ${small.type}(${JSON.stringify(small.text)})`
-      if (!found.has(key)) found.set(key, { rule: p, case: small, pattern: want, results: runAll(p, [small])[0]! })
+      const n = keptPerPattern.get(want) ?? 0
+      if (n >= KEPT_PER_PATTERN) return
+      keptPerPattern.set(want, n + 1)
+      found.push({ suite: s, case: c, pattern: want, verdicts: vs })
     })
   }
-  console.log(`${p.name}:`)
-  for (const [t, s] of stats) {
-    console.log(`  ${t.padEnd(9)} ${s.accepted} accepted, ${s.rule} rejected by the rule, ${s.schema} by the schema, ${s.syntax} not one value (by lean)`)
-  }
+  console.log(`${s.name}:`)
+  for (const [t, st] of stats) console.log(`  ${t.padEnd(9)} ${st.ok} accepted, ${st.no} rejected by its rule, ${st.at} by a part's, ${st.err} by the schema or the syntax (by ${runners[0]!.name})`)
 }
-console.log(`${compared} error codes compared`)
 
-if (found.size === 0) console.log("no disagreements")
-for (const [key, f] of found) {
-  console.log(`\nDISAGREEMENT (shrunk): ${key}\n  ${f.pattern}\n${f.results.map((o, i) => `  ${runners[i]!.name.padEnd(13)} ${show(o)}`).join("\n")}`)
-}
+const report = found.map((f) => `${f.suite.name} =${f.case.type} ${JSON.stringify(f.case.text)}\n  ${f.pattern}\n${f.verdicts.map((v, i) => `  ${runners[i]!.name.padEnd(8)} ${show(v)}`).join("\n")}\n`)
+console.log(found.length === 0 ? "no disagreements" : `\n${report.join("\n")}`)
 mkdirSync(out, { recursive: true })
-writeFileSync(join(out, "failures.txt"), [...found].map(([key, f]) => `${key}\n  ${f.pattern}\n${f.results.map((o, i) => `  ${runners[i]!.name.padEnd(13)} ${show(o)}`).join("\n")}\n`).join("\n"))
-process.exitCode = found.size ? 1 : 0
+writeFileSync(join(out, "failures.txt"), report.join("\n"))
+process.exitCode = found.length ? 1 : 0

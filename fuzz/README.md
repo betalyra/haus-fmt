@@ -62,7 +62,7 @@ them report codes.
 | Swift | [`swift-runner/`](swift-runner): a package of its own on [`../swift`](../swift) (a directory named `swift` would clash with it: SwiftPM names packages by their directory) |
 | JVM | [`jvm/`](jvm) (`jvm-runner`) |
 | Zig | [`zig/test/fuzz_runner.zig`](../zig/test/fuzz_runner.zig) (`zig-runner`, built by `zig build fuzz-runner`) |
-| OCaml | [`ocaml/fuzz/runner.ml`](../ocaml/fuzz/runner.ml) (`ocaml/_build/default/fuzz/runner.exe`, built by dune): a clean-room test implementation of the spec, with `--stream`, `--canonical`, and `--format STYLE` / `--write STYLE` (`--indent N --width N`) in the formatter protocol below, not yet in the formatter fuzzer's runner list; also `--schema`, `--schema-check` and `--rule` (below) |
+| OCaml | [`ocaml/fuzz/runner.ml`](../ocaml/fuzz/runner.ml) (`ocaml/_build/default/fuzz/runner.exe`, built by dune): a clean-room test implementation of the spec, with `--stream`, `--canonical`, and `--format STYLE` / `--write STYLE` (`--indent N --width N`) in the formatter protocol below, not yet in the formatter fuzzer's runner list; also `--schema` and `--schema-check` (below) |
 | Stream readers | the same runners with `--stream` (TypeScript: in this process) |
 
 A new binding needs a program that reads `DIR/00000.haus` … `DIR/{N-1}.haus`
@@ -172,20 +172,20 @@ above.
 
 ## Rules
 
-The same idea for the codecs of the official rules (spec/packages.md §6, spec §13.4;
-audit plan X3): `@haus-fmt/money/iso`
-([`iso.md`](../extensions/money/rules/iso.md)), `@haus-fmt/geo/wgs84`
-([`wgs84.md`](../extensions/geo/rules/wgs84.md)) and `@haus-fmt/uuid/rfc9562`
-([`rfc9562.md`](../extensions/uuid/rules/rfc9562.md)). Generated values and
-near misses of each type go through the Lean reference checkers
-(`extensions/<name>/lean/`, such as [`HausMoney.lean`](../extensions/money/lean/HausMoney.lean),
-run by `haus-rules`, proven to compute the rules) and every binding's codecs, which decode the value with the
-package's schema and the rule, and encode what they decoded.
+The same idea for the rules of the official schemas (spec/packages.md §6,
+spec/rules.md): `Money` and `Currency` of `@haus-fmt/money`, `LatLng` and
+`BBox` of `@haus-fmt/geo`, and `Uuid` of `std/uuid`, their rules in the rule
+language in their schemas. Generated values and near misses of each type are
+decoded as whole values (rules.md Appendix A, `=TYPE HEX`) with the suite's
+copies of the schemas (`test-suite/rules/schemas/`, byte for byte the live
+files) by every rule-language runner of the batch format, the ones
+[`rule-diff.ts`](src/rule-diff.ts) runs ([`src/rule-runners.ts`](src/rule-runners.ts)),
+TypeScript's always.
 
 ```sh
 sh fuzz/build.sh                           # also builds the rule runners
-node fuzz/src/rules.ts --count 200000      # cases per rule; about 75 seconds
-node fuzz/src/rules.ts --seed 7 --rules wgs84 --runners rust,python
+node fuzz/src/rules.ts --count 200000      # cases per schema
+node fuzz/src/rules.ts --seed 7 --schemas geo --runners lean,rust,python
 ```
 
 [`src/rules.ts`](src/rules.ts) generates, for `Money` and `Currency`:
@@ -208,34 +208,13 @@ and hyphens among them; hyphens moved, missing or replaced; one character
 more or less; braces, `urn:uuid:`, space around), some characters written as
 escapes. Near misses: the wrong number of
 arguments, record payloads, other tags, other kinds of values, the other type
-of the rule; a few are mutated as text. A disagreeing case is shrunk as
-for std/time, to the smallest text with the same pattern of disagreement.
+of the schema; a few are mutated as text.
 
-Compared: accepting or rejecting, and the canonical form (§12) of what is
-written back. Where Lean and a binding report an error code at the same
-place, the codes must agree; a value the schema accepts and the rule
-rejects must be a `rule-rejected` (the rules' "Encoding"), at any place
-(a binding may report a `BBox`'s corner, where Lean reports the box). Lean
-reports a rule's rejection as `err $ - not accepted by …`, without a
-code; reasons are not compared.
-
-| Codecs | Runner (`FILE` of lines `TYPE HEX`, the value's text as hex UTF-8; prints `ok <canonical>` or `err <place> <code> <reason>`) |
-|---|---|
-| Lean | `haus-rules --rule-batch NAME FILE` ([`spec/lean/Rules.lean`](../spec/lean/Rules.lean)) |
-| TypeScript | in this process: `@haus-fmt/money`'s `iso`, `@haus-fmt/geo`'s `wgs84` and `@haus-fmt/uuid`'s `rfc9562` with `compileSchemaFile(schema.haus, { codecs })`, `h.decode`, `h.encode` |
-| TypeScript (`typescript-h`) | in this process: the packages' `h.*` schemas `Money`, `Currency`, `LatLng`, `BBox`, `Uuid` |
-| Effect | in this process: the packages built in, rules on by default (`Haus.Sources.make`, `Haus.compile`), `Haus.decodeValue`, `Haus.encodeValue` |
-| Rust | [`schema-rust/src/rule_runner.rs`](schema-rust/src/rule_runner.rs): `haus_money::{Iso, IsoCurrency}`, `haus_geo::{Wgs84, Wgs84BBox}`, `haus_uuid::Rfc9562` as generated code runs a codec (`haus::de::codec`) |
-| Roc | [`roc/rule_runner.roc`](roc/rule_runner.roc): `Iso`, `IsoCurrency`, `Wgs84`, `Wgs84BBox`, `Rfc9562` of `extensions/*/roc` with `Decode.rule` |
-| Python | [`python/fuzz/rule_runner.py`](../python/fuzz/rule_runner.py): the packages built into `haus` with their rules (`haus.compile`), `SchemaType.decode` and `encode` |
-| Go | [`go-runner --rule`](go/rule.go): `ext/money`'s `Iso`, `IsoCurrency`, `ext/geo`'s `Wgs84`, `Wgs84BBox` and `ext/uuid`'s `Rfc9562`, compiled in with `schema.WithCodec`, with `Type.Decode` and `Encode` (the built-in rules first) |
-| JVM | [`jvm-runner --rule`](jvm/src/main/java/org/hausfmt/fuzz/RuleMode.java): the packages built in with their rules, and `MoneyCodecs.MONEY`, `CURRENCY`, `GeoCodecs.LATLNG`, `BBOX` and `UuidCodecs.UUID` (`org.hausfmt.ext`) with `SchemaType.decode`, the codec's `decode` and `encode`, and `SchemaType.encode` |
-| Zig | [`zig-runner --rule`](../zig/test/fuzz_api.zig): the official packages built in (`haus.official`) with `schema.load` (the package's module), their built-in rules on by default (`haus.rules`: `iso`, `wgs84`, `rfc9562`), `decoding.decode` and `decoding.encode`, no codecs |
-| Swift | [`swift-runner --rule`](swift-runner/Sources/swift-runner/Lines.swift): the packages built in with their rules (`HausSources(text:)` of a schema that imports them, `HausSchema.compile`), `SchemaType.decode` and `encode` |
-| OCaml | [`runner.exe --rule`](../ocaml/fuzz/lines.ml): the packages built in with their rules (`Packages.compile` of a schema text that imports them), `Decode.decode_value` and `Decode.encode` |
-
-So far every binding agrees with Lean on every case generated.
-
+Compared, line by line, with the first runner (Lean's model when it is
+given): the verdict of the batch format, `ok`, `no HEX` (the type's own
+rule), `at PATH HEX` (a part's rule, at its place) or `err CODE` (the schema
+or the syntax), the rule's message included. A disagreeing case is written
+with each runner's verdict, at most three per pattern of disagreement.
 ## Schema decoding
 
 The same idea for decoding with a schema (spec §15): generated values are
@@ -727,7 +706,7 @@ Each of them runs in every mode its library has the API for:
 | `--strings` | strings are bytes: the byte fuzzers cover a lone surrogate's bytes (`cannot-encode`, Z2) | strings are Unicode scalars | `Str` is UTF-8 |
 | `--schema-check` | yes | yes | no schema-file checker |
 | `--format` | yes | yes | writers only (`--write`): no formatter of documents, no pretty writer |
-| rules | yes (built in: `iso`, `wgs84`, `rfc9562`) | yes | yes |
+| rules | yes (the batch format's runner) | yes (not built by `fuzz/build.sh`) | yes (`roc/scripts/rule-runner.sh`) |
 
 Zig's constructors (`haus_new_number` and `haus.values.number`) read a
 literal's exponent of any length (saturated) and refuse one past the limit
