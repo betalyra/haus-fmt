@@ -168,7 +168,7 @@ struct Program: Sendable {
 }
 
 /// A pattern of an `is` or a tag clause, compiled.
-struct CompiledMatch: Sendable {
+final class CompiledMatch: Sendable {
     let automaton: Automaton
     /// The bound of length first (§9.2), if the `is` has one.
     let bound: Int?

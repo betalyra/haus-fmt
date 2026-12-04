@@ -581,9 +581,54 @@ private struct PairSearch {
 
 /// Matches `text`, valid UTF-8, and hands `body` the tag offsets of its one
 /// reading, in bytes from the text's start (`-1` for a tag that took no
-/// part), or nil if the pattern doesn't accept the text. The paths live on
-/// the stack.
+/// part), or nil if the pattern doesn't accept the text. A text whose every
+/// character has one edge to take is read on one path, with no other
+/// memory than its tags; any other is read again on all its paths.
 func match<R>(_ a: Automaton, _ text: UnsafeBufferPointer<UInt8>, _ body: (UnsafeBufferPointer<Int32>?) -> R) -> R {
+    let t = a.tables
+    if t.hasOnly, case .done(let r) = matchOnePath(t, slots: a.tags.count * 2, text, body) { return r }
+    return matchPaths(a, text, body)
+}
+
+/// What reading a text on one path gave.
+private enum OnePath<R> {
+    case done(R)
+    /// A character has two edges to take.
+    case several
+}
+
+/// Reads `text` on the one path of a table of single edges.
+private func matchOnePath<R>(
+    _ t: MatchTables, slots: Int, _ text: UnsafeBufferPointer<UInt8>, _ body: (UnsafeBufferPointer<Int32>?) -> R
+) -> OnePath<R> {
+    withUnsafeTemporaryAllocation(of: Int32.self, capacity: slots) { offsets -> OnePath<R> in
+        offsets.initialize(repeating: -1)
+        var s = 0
+        var p = 0
+        while p < text.count {
+            let at = Int32(p)
+            let cls = t.classOf(nextScalar(text, &p))
+            if cls < 0 { return .done(body(nil)) }
+            let e = Int(t.only[s * t.classCount + cls])
+            if e == -1 { return .done(body(nil)) }
+            if e == -2 { return .several }
+            s = Int(t.edgeTarget[e])
+            let q = Int(t.edgeSeq[e])
+            if q != 0 {
+                for j in Int(t.seqStart[q])..<Int(t.seqStart[q + 1]) { offsets[Int(t.seqEvents[j])] = at }
+            }
+        }
+        let f = Int(t.finals[s])
+        guard f >= 0 else { return .done(body(nil)) }
+        for j in Int(t.seqStart[f])..<Int(t.seqStart[f + 1]) { offsets[Int(t.seqEvents[j])] = Int32(text.count) }
+        return .done(body(UnsafeBufferPointer(offsets)))
+    }
+}
+
+/// Reads `text` on all its paths, which live on the stack.
+private func matchPaths<R>(
+    _ a: Automaton, _ text: UnsafeBufferPointer<UInt8>, _ body: (UnsafeBufferPointer<Int32>?) -> R
+) -> R {
     let t = a.tables
     let slots = a.tags.count * 2
     let n = t.states
