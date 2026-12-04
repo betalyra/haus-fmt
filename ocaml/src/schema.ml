@@ -18,7 +18,7 @@ type checked = {
 
 let fail (l, c) code msg = Error.raise_at code l c msg
 
-(* ── the prelude and std/time ── *)
+(* ── the prelude ── *)
 
 let int_kind name lo hi = BInt { iname = name; lo = Some lo; hi = Some hi }
 
@@ -62,22 +62,6 @@ let prelude_lookup n =
   match List.assoc_opt n builtins with
   | Some (b, a) -> Some (EBuiltin (b, a))
   | None -> Option.map (fun d -> EDef d) (List.find_opt (fun d -> d.dname = n) prelude_defs)
-
-let time_types = [ "Date"; "Time"; "DateTime"; "Instant"; "ZonedDateTime"; "Duration"; "YearMonth"; "TimeZone" ]
-
-let std_time : exports =
-  let t = Hashtbl.create 8 in
-  List.iter
-    (fun n -> Hashtbl.replace t n (make_def ~prelude:true ("std/time#" ^ n) n 0 (Builtin (BTime n, []))))
-    time_types;
-  t
-
-let std_module ipos name : exports =
-  match name with
-  | "time" -> std_time
-  | "money" ->
-      fail ipos "unknown-module" "std/money is no standard module any more: import @haus-fmt/money (Money) instead"
-  | _ -> fail ipos "unknown-module" ("no standard module std/" ^ name ^ ": the standard modules are std/time")
 
 (* ── attributes ── *)
 
@@ -405,6 +389,37 @@ let exports_of (c : checked) : exports =
   let t = Hashtbl.create 16 in
   List.iter (fun (n, d) -> Hashtbl.replace t n d) c.defs;
   t
+
+(* ── the standard modules (core §13.2) ── *)
+
+(* A standard module's file, checked from its built-in text, its rules with
+   it: the ids std/NAME#Type. A standard module imports nothing. *)
+let std_file name =
+  let resolve (i : A.import) = fail i.ipos "import-unavailable" ("std/" ^ name ^ " imports nothing") in
+  check ~id_prefix:("std/" ^ name) ~resolve (Schema_parser.parse (List.assoc name Official.std))
+
+(* std/time's types are built in (§15): each decodes its own tag around one
+   string, which the type's rule in the module's schema checks, with the
+   rule engine (rules.md §9.6), as [invalid-time] at the string. *)
+let std_time : exports =
+  let t = Hashtbl.create 8 in
+  List.iter
+    (fun (n, (d : def)) ->
+      let rule = match d.lang_rule with Some r -> r | None -> fun _ -> None in
+      Hashtbl.replace t n (make_def ~prelude:true ("std/time#" ^ n) n 0 (Builtin (BTime (n, rule), []))))
+    (std_file "time").defs;
+  t
+
+(* std/uuid's types are those of its file, their rules checked like any. *)
+let std_uuid : exports = exports_of (std_file "uuid")
+
+let std_module ipos name : exports =
+  match name with
+  | "time" -> std_time
+  | "uuid" -> std_uuid
+  | "money" ->
+      fail ipos "unknown-module" "std/money is no standard module any more: import @haus-fmt/money (Money) instead"
+  | _ -> fail ipos "unknown-module" ("no standard module std/" ^ name ^ ": the standard modules are std/time and std/uuid")
 
 (* A schema text with no resolver: standard modules only. *)
 let no_resolver (i : A.import) : exports =

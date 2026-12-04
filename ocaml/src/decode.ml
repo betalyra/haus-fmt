@@ -43,34 +43,22 @@ let path_string (rev_steps : step list) =
     (List.rev rev_steps);
   Buffer.contents b
 
-(* An error with a place; [detail] is the type id and rule of a
-   `rule-rejected`, or the type id of a `codec-rejected`. *)
-type error = { code : string; path : string; message : string; detail : (string * string option) option }
+(* An error with a place; [detail] is the type id of a `rule-rejected` or a
+   `codec-rejected`. *)
+type error = { code : string; path : string; message : string; detail : string option }
 
 type issue = Err of error | Hint of string * string | Syntax of Error.t
 
 exception Failed of error
 
-(* ── the program's rules and codecs (spec/packages.md §6, §7; core §13.4) ── *)
+(* ── the program's codecs (core §13.4, spec/packages.md §7): they choose
+   host types, after the schema's check, and carry no rules ── *)
 
 type codec = { cdecode : t -> (t, string) result; cencode : t -> t }
 
-type config = {
-  rule_of : def -> (t -> string option) option;  (** the rule checked for a type, if any *)
-  codec_of : string -> codec option;  (** a codec by type id *)
-}
+type config = { codec_of : string -> codec option  (** a codec by type id *) }
 
-let no_config = { rule_of = (fun _ -> None); codec_of = (fun _ -> None) }
-
-(* The value a rule is handed: free of codecs (spec/packages.md §6). *)
-let rec strip (x : t) : t =
-  match x with
-  | Hosted (_, y) -> strip y
-  | Arr l -> Arr (List.map strip l)
-  | Map l -> Map (List.map (fun (k, v) -> (k, strip v)) l)
-  | Rec l -> Rec (List.map (fun (k, v) -> (k, strip v)) l)
-  | Case (tag, l, r) -> Case (tag, List.map strip l, r)
-  | _ -> x
+let no_config = { codec_of = (fun _ -> None) }
 
 (* ── decoding ── *)
 
@@ -128,29 +116,16 @@ let rec decode ctx (e : rexpr) (env : env) (v : Value.t) (path : step list) : t 
       match decode ctx d.body env' v path with
       | None -> None
       | Some x -> (
-          (* the type's rule, then the program's package rule, then its codec
-             (rules.md §9.1) *)
-          let lang_ok =
+          (* the type's rule, then its codec (rules.md §9.1) *)
+          let ok =
             match d.lang_rule with
             | Some check when ctx.rules -> (
                 match check x with
                 | None -> true
                 | Some message ->
-                    error ctx "rule-rejected" path message ~detail:(d.id, None) ();
+                    error ctx "rule-rejected" path message ~detail:d.id ();
                     false)
             | _ -> true
-          in
-          let ok =
-            lang_ok
-            &&
-            match ctx.cfg.rule_of d with
-            | None -> true
-            | Some check -> (
-                match check (strip x) with
-                | None -> true
-                | Some reason ->
-                    error ctx "rule-rejected" path reason ~detail:(d.id, d.rule) ();
-                    false)
           in
           if not ok then None
           else
@@ -160,7 +135,7 @@ let rec decode ctx (e : rexpr) (env : env) (v : Value.t) (path : step list) : t 
                 match c.cdecode x with
                 | Ok h -> Some h
                 | Error why ->
-                    error ctx "codec-rejected" path why ~detail:(d.id, None) ();
+                    error ctx "codec-rejected" path why ~detail:d.id ();
                     None)))
   | Builtin (b, args) -> builtin ctx b args env v path
   | Rec r -> (
@@ -223,10 +198,10 @@ and builtin ctx b args env v path =
       | _ ->
           error ctx "invalid-secret" path "the value of a Secret isn't valid for its type (it isn't shown)" ();
           None)
-  | BTime tag, _ -> (
+  | BTime (tag, rule), _ -> (
       match v with
       | Value.Variant (t, [ Value.String s ]) when t = tag -> (
-          match Time_rule.check tag s with
+          match rule (Case (tag, [ Str s ], false)) with
           | None -> Some (Time (tag, s))
           | Some why -> error ctx "invalid-time" (I 0 :: path) (Printf.sprintf "not a %s: %s" tag why) (); None)
       | _ -> mismatch ctx path (Printf.sprintf "%s(\"…\")" tag) v; None)

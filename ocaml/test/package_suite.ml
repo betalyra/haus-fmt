@@ -1,5 +1,6 @@
 (* The package suite (test-suite/README.md, "Package suite"):
-   packages/cases.haus and packages/rules.haus. Each case's file tree is
+   packages/cases.haus and packages/rules.haus (packages.md 0.3: rules in a
+   package's schema.haus, and the manifest's field `rules`). Each case's file tree is
    written once into a directory named by a digest of the case, under the
    temporary directory, and reused by later runs (nothing is removed). *)
 
@@ -82,8 +83,9 @@ let tree_for (c : Value.t) =
 
 let has_mode c = match field c "files" with Some (Value.Array l) -> List.exists (function Value.Variant ("Mode", _) -> true | _ -> false) l | _ -> false
 
-let run_file ~root ~check name file =
+let run_file ~root ~check ~count name file =
   let cases = Parser.parse_all (In_channel.with_open_bin (Filename.concat root file) In_channel.input_all) in
+  check name "the number of cases" (List.length cases = count) (fun () -> Printf.sprintf "%d cases, not %d" (List.length cases) count);
   List.iter
     (fun (c : Value.t) ->
       match c with
@@ -105,14 +107,11 @@ let run_file ~root ~check name file =
                   { Packages.direct; found = List.concat_map fst folders; skipped = List.concat_map snd folders }
                 in
                 let entry = Packages.Entry { file = at (str c "root"); root = Option.map at (str_opt c "rootDir") } in
-                let compiled =
-                  Packages.compile ~given ~shape_only:(strings c "shapeOnly") ~with_rule:(strings c "withRule") entry
-                in
+                let compiled = Packages.compile ~given entry in
                 Ok (List.map (fun (p : Packages.pkg) -> p.name ^ "@" ^ p.version) compiled.reached)
               with
-              | Error.Haus_error e -> Error (e, [])
-              | Packages.Missing_rule (e, m) -> Error (e, m)
-              | e -> Error ({ Error.code = "crash"; message = Printexc.to_string e; place = Error.Nowhere }, [])
+              | Error.Haus_error e -> Error e
+              | e -> Error { Error.code = "crash"; message = Printexc.to_string e; place = Error.Nowhere }
             in
             let expect = Option.get (field c "expect") in
             let ok, detail =
@@ -120,42 +119,42 @@ let run_file ~root ~check name file =
               | Value.Variant ("Ok", [ e ]), Ok got ->
                   let want = strings e "packages" in
                   (want = got, fun () -> "got " ^ String.concat " " got)
-              | Value.Variant ("Err", [ e ]), Error (err, missing) ->
+              | Value.Variant ("Err", [ e ]), Error err ->
                   let msg = String.map (fun ch -> if ch = '\\' then '/' else ch) err.message in
                   let contains sub =
                     let n = String.length sub and m = String.length msg in
                     let rec go i = i + n <= m && (String.sub msg i n = sub || go (i + 1)) in
                     go 0
                   in
-                  let want_missing =
-                    match field e "missing" with
-                    | Some (Value.Array l) -> Some (List.map (fun x -> (str (match x with Value.Variant (_, [ r ]) -> r | r -> r) "type", str (match x with Value.Variant (_, [ r ]) -> r | r -> r) "rule")) l)
-                    | _ -> None
-                  in
-                  let got_missing = List.map (fun (m : Packages.missing) -> (m.mtype, m.mrule)) missing in
                   ( err.code = str e "code"
                     && List.for_all contains (strings e "mentions")
-                    && (not (List.exists contains (strings e "hides")))
-                    && (match want_missing with Some w -> w = got_missing | None -> true),
+                    && not (List.exists contains (strings e "hides")),
                     fun () -> Printf.sprintf "want %s, got %s" (str e "code") (Error.to_string err) )
               | _, Ok got -> (false, fun () -> "accepted: " ^ String.concat " " got)
-              | _, Error (err, _) -> (false, fun () -> "rejected: " ^ Error.to_string err)
+              | _, Error err -> (false, fun () -> "rejected: " ^ Error.to_string err)
             in
             check name cname ok detail
           end
       | _ -> ())
     cases
 
-(* The built-in official packages are byte for byte extensions/*/ (packages.md §3). *)
+(* The built-in official packages are byte for byte extensions/*/ (packages.md
+   §3), and the standard modules spec/std/ (core §13.2). *)
 let official ~root ~check =
-  let ext = Filename.concat (Filename.dirname root) "extensions" in
+  let repo = Filename.dirname root in
+  let read path = In_channel.with_open_bin (Filename.concat repo path) In_channel.input_all in
   List.iter
     (fun (dir, manifest, schema) ->
-      let read f = In_channel.with_open_bin (Filename.concat (Filename.concat ext dir) f) In_channel.input_all in
-      check "official-texts" dir (read "package.haus" = manifest && read "schema.haus" = schema) (fun () -> "differs from extensions/" ^ dir))
-    Official.all
+      let at f = read (Filename.concat (Filename.concat "extensions" dir) f) in
+      check "official-texts" dir (at "package.haus" = manifest && at "schema.haus" = schema) (fun () -> "differs from extensions/" ^ dir))
+    Official.all;
+  List.iter
+    (fun (name, schema) ->
+      let path = "spec/std/" ^ name ^ ".schema.haus" in
+      check "official-texts" ("std/" ^ name) (read path = schema) (fun () -> "differs from " ^ path))
+    Official.std
 
 let run ~root ~check =
   official ~root ~check;
-  run_file ~root ~check "packages" "packages/cases.haus";
-  run_file ~root ~check "packages-rules" "packages/rules.haus"
+  run_file ~root ~check ~count:93 "packages" "packages/cases.haus";
+  run_file ~root ~check ~count:14 "packages-rules" "packages/rules.haus"

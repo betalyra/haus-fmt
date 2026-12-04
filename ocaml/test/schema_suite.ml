@@ -101,7 +101,7 @@ let schema_invalid ~root ~check =
       | _ -> check "schema-invalid" base false (fun () -> "accepted; want " ^ want))
     (files dir ".schema.haus")
 
-(* The prelude parses; std/time loads and is the built-in module. *)
+(* The prelude parses; the standard modules load and are the built-in ones. *)
 let spec_files ~root ~check =
   let spec = Filename.concat (Filename.dirname root) "spec" in
   (match Schema_parser.parse (read_file (Filename.concat spec "prelude.schema.haus")) with
@@ -109,11 +109,15 @@ let spec_files ~root ~check =
   | f ->
       let names = List.map (fun (d : Schema_ast.def) -> d.name) f.defs in
       check "spec-schemas" "prelude" (names = [ "Bool"; "Maybe"; "Result" ]) (fun () -> String.concat "," names));
-  match Schema.check_text ~id_prefix:"std/time" (read_file (Filename.concat spec "std/time.schema.haus")) with
-  | exception e -> check "spec-schemas" "std/time" false (fun () -> err_str e)
-  | sc ->
-      let names = List.map fst sc.defs in
-      check "spec-schemas" "std/time" (names = Schema.time_types) (fun () -> String.concat "," names)
+  List.iter
+    (fun (name, built_in) ->
+      match Schema.check_text ~id_prefix:("std/" ^ name) (read_file (Filename.concat spec ("std/" ^ name ^ ".schema.haus"))) with
+      | exception e -> check "spec-schemas" ("std/" ^ name) false (fun () -> err_str e)
+      | sc ->
+          let names = List.sort compare (List.map fst sc.defs) in
+          let have = List.sort compare (Hashtbl.fold (fun k _ acc -> k :: acc) built_in []) in
+          check "spec-schemas" ("std/" ^ name) (names = have) (fun () -> String.concat "," names))
+    [ ("time", Schema.std_time); ("uuid", Schema.std_uuid) ]
 
 (* ── stream/typed ── *)
 

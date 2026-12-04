@@ -1,6 +1,6 @@
 (executable
  (name suite)
- (modules suite json format_suite schema_suite package_suite vector_suite)
+ (modules suite json format_suite schema_suite package_suite)
  (libraries haus unix))
 
 (executable

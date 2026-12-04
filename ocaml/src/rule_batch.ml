@@ -75,7 +75,7 @@ let case (l : loaded) (line : string) : string =
                     | None -> "ok"
                     | Some (Decode.Syntax e) -> "err " ^ e.code
                     | Some (Decode.Err { code = "rule-rejected"; path; message; detail }) ->
-                        let own = match detail with Some (id, _) -> id = d.id | None -> false in
+                        let own = detail = Some d.id in
                         if path = "$" && own then "no " ^ hex message else Printf.sprintf "at %s %s" path (hex message)
                     | Some (Decode.Err e) -> "err " ^ e.code
                     | Some (Decode.Hint _) -> "ok"))))
