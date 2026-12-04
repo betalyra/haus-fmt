@@ -444,8 +444,9 @@ theorem load_lengthFirst {input : Text} {R : Rules} (h : load input = .ok R) (ty
     cases h
     intro t ht b out hbo
     refine ⟨by simp only; omega, ?_⟩
-    rcases loadDefs_fits _ _ ds [] [] [] env ts ⟨List.nodup_nil, fun _ h => (by cases h)⟩
-        (fun _ _ h => (by cases h)) (fun _ _ h => (by cases h)) (checkTexts_ok hlits) hdefs t ht with
+    rcases loadDefs_fits _ _ ds [] [] [] [] env ts ⟨List.nodup_nil, fun _ h => (by cases h)⟩
+        (fun _ _ h => (by cases h)) (fun _ _ h => (by cases h)) (fun _ _ _ h => (by cases h)) (checkTexts_ok hlits)
+        hdefs t ht with
       ht' | ⟨envT, more, rfl, hok⟩
     · cases ht'
     · obtain ⟨types, cs, L, conds, bs, tys, _, hbf, _, hlen, hcomp, hfacts⟩ := hok.loaded (b, out) hbo

@@ -671,8 +671,8 @@ module Native : NUM with type t = int = struct
   let mul = ( * )
   let fdiv a k = let q = a / k in if a mod k <> 0 && a < 0 then q - 1 else q
   let fmod a k = let r = a mod k in if r < 0 then r + k else r
-  let compare = Int.compare
-  let equal = Int.equal
+  let compare (a : int) b = if a < b then -1 else if a > b then 1 else 0
+  let equal (a : int) b = a = b
 end
 
 module Wide : NUM with type t = int64 = struct
@@ -1083,8 +1083,9 @@ let classify (e : Types.rexpr) : arg =
   | Builtin (BFloat64, _) -> AScalar (KCmp CF64, None)
   | Builtin (BDecimal, _) -> AScalar (KCmp CDec, None)
   | Ref (d, []) -> (
+      (* defined directly: a closed variant written without parentheses (§4.2) *)
       match d.body with
-      | Types.Var v when v.vclosed -> (
+      | Types.Var v when v.vclosed && not d.paren -> (
           match Types.flat_cases v Types.empty_env with [ (c, env) ] -> ANested (c, env) | _ -> ASkip)
       | _ -> ASkip)
   | _ -> ASkip

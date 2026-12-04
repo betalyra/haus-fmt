@@ -25,7 +25,8 @@ theorem load_spec {input : Text} {R : Rules} (h : load input = .ok R) :
   obtain ⟨⟨env, ts⟩, hdefs, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
   cases h
-  obtain ⟨henv, _, hfl, hts⟩ := loadDefs_ok _ _ ds [] [] [] env ts ⟨List.nodup_nil, fun _ h => (by cases h)⟩ hdefs
+  obtain ⟨henv, _, hfl, hts⟩ := loadDefs_ok _ _ ds [] [] [] [] env ts ⟨List.nodup_nil, fun _ h => (by cases h)⟩
+    (fun _ _ h => (by cases h)) (fun _ _ _ h => (by cases h)) hl hdefs
   have hfl' := hfl hl (fun _ _ h => (by cases h))
   refine ⟨ds, env, hds, hl, rfl, henv, hfl', fun T hT => ?_⟩
   rcases hts T hT with hT | ⟨envT, ⟨more, rfl⟩, henvT, hok⟩

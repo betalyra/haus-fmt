@@ -13,8 +13,8 @@ import {
   tagOnly, text, type Automaton, type Pat, type Range,
 } from "./pattern.js"
 import {
-  BUILTINS, LIMITS, checkNames, codePoints, constant, depthForm, digitsValue, evaluator, floatArgs, inline, invalid, kindOf, newWidest, sizeForm,
-  type ArgType, type Capture, type Env, type Fn, type Scope,
+  BUILTINS, LIMITS, checkNames, codePoints, constant, depthForm, digitsValue, evaluator, floatArgs, inline, invalid, kindOf, kindsOf, newWidest, sizeForm,
+  type ArgType, type Capture, type Env, type Fn, type Scope, type Signature,
 } from "./expr.js"
 import { RuleError, run, sub, WORDS, type Binder, type ClassItem, type Clause, type Cond, type Definition, type Expr, type PatAst, type Rule, type Task } from "./syntax.js"
 import type { Value } from "../value.js"
@@ -100,6 +100,8 @@ interface Defs {
   readonly types: Map<string, TypeDef>
   /** Functions some definition calls, directly or through another: a function none calls is an error. */
   readonly used: Set<string>
+  /** The functions called so far, with the kinds their first call fixed (rules.md §6.4), from one definition to the next. */
+  readonly sigs: Map<string, Signature>
   /** Per type, the size of each pattern it matches: positions and capture slots. */
   readonly stats: Map<string, PatternStats[]>
   readonly current: { name: string }
@@ -260,12 +262,17 @@ function* resolveT(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Task<Resolv
 function integerRange(name: string, p: Pat, [lo, hi]: readonly [Expr, Expr], defs: Defs, nodes: { n: number }): readonly [bigint, bigint] {
   if (!onlyDigits(p)) invalid(`the integer capture ${name} accepts more than digits`)
   if (lengths(p)[1] > LIMITS.digits) defer(defs, SIZE, "rule-too-large", `the integer capture ${name} has more than ${LIMITS.digits} digits`)
-  const [a, b] = [constant(lo, defs.fns, defs.used), constant(hi, defs.fns, defs.used)]
+  // Scope and kinds, each end as written; then the size; only within the limit inlined (intervals) and evaluated.
+  for (const end of [lo, hi]) {
+    checkNames(end, () => false, defs.fns)
+    if (kindsOf(end, new Map(), defs.fns, defs.sigs, defs.used).k !== "int") invalid("a range's ends are constant integers")
+  }
   nodes.n += sizeForm(lo, [], defs.fns).c + sizeForm(hi, [], defs.fns).c
   if (nodes.n > LIMITS.nodes) {
     defer(defs, SIZE, "rule-too-large", `conditions of more than ${LIMITS.nodes} nodes after inlining`)
     return [0n, 0n]
   }
+  const [a, b] = [constant(lo, defs.fns, defs.used), constant(hi, defs.fns, defs.used)]
   const overflow = a.overflow ?? b.overflow
   if (overflow !== undefined) {
     defer(defs, INTERVALS, "rule-invalid", overflow)
@@ -386,17 +393,17 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: Cond
     }
     opts.nodes.n += sizeForm(e, [], defs.fns).c
     checkNames(e, (n) => scope.has(n), defs.fns)
-    const widest = newWidest()
-    // Every argument is checked where it is written, also one whose parameter the body ignores; an absent capture
-    // can't be one (only `has` and `??` take it).
-    const x = inline(e, defs.fns, defs.used, (a, fn) => {
-      const v = a.k === "var" ? scope.get(a.name) : undefined
-      if (a.k === "var" && v?.k === "cap" && v.c.absent) invalid(`${a.name} may be absent and is passed to ${fn}`)
-      kindOf(a, scope, widest)
-    })
-    if (kindOf(x, scope, widest).k !== "bool") invalid(`"${cond.src}" is not a condition`)
-    if (widest.overflow !== undefined) defer(defs, INTERVALS, "rule-invalid", widest.overflow)
+    // Kinds, as written: every argument where it is written, also one whose parameter the body ignores (an absent
+    // capture can't be one: only `has` and `??` take it); a function's body once, at its first call (§6.4).
+    if (kindsOf(e, scope, defs.fns, defs.sigs, defs.used).k !== "bool") invalid(`"${cond.src}" is not a condition`)
     const msg = cond.msg ?? opts.fallback ?? FIXED.cond
+    // Over the condition limit the definition fails at the size step: nothing is inlined, whose tree may be as
+    // large as the limit it broke. Within it, the inlined expression gives the 64-bit intervals.
+    if (opts.nodes.n > LIMITS.nodes) return () => msg
+    const widest = newWidest()
+    const x = inline(e, defs.fns, defs.used, (a) => void kindOf(a, scope, widest))
+    kindOf(x, scope, widest)
+    if (widest.overflow !== undefined) defer(defs, INTERVALS, "rule-invalid", widest.overflow)
     // The definition fails whatever follows: no evaluator, whose tree may be as deep or as large (shared parts
     // counted at each use) as the limits it broke. The step never runs.
     if (defs.deferred.size > 0 || opts.nodes.n > LIMITS.nodes) return () => msg
@@ -717,7 +724,10 @@ export interface CompileOptions {
  * error, a PlacedRuleError at the definition it is about. Then a checker per type.
  */
 export function compileRules(items: readonly Item[], options: CompileOptions = {}): Rules {
-  const defs: Defs = { fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), stats: new Map(), current: { name: "" }, deferred: new Map() }
+  const defs: Defs = {
+    fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), sigs: new Map(), stats: new Map(),
+    current: { name: "" }, deferred: new Map(),
+  }
   const placed = (pos: number, f: () => void) => {
     try {
       f()

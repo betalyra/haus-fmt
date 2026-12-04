@@ -111,13 +111,14 @@ theorem mem_zip_of_length {α β : Type} : ∀ {l : List α} {l' : List β} {a :
       exact ⟨b, by simp [hb]⟩
 
 /-- **Steps 3 and 6 of a type's rule**: every clause passed step 3, and every compiled condition comes from one. -/
-theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} {ps : List String} {body : Ty}
-    {r : Rule} {T : CType} (hnd : (env.map (·.1)).Nodup)
-    (h : loadType env types fuel name ps body r = .ok T) :
+theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {name : String}
+    {ps : List String} {body : Ty} {r : Rule} {T : CType} (hnd : (env.map (·.1)).Nodup) (htbl : TableOk env tbl)
+    (h : loadType env types fuel tbl name ps body r = .ok (T, tbl')) :
     let L := (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ ∀ c ∈ r.clauses, c.LitsOk
     (∀ c ∈ r.clauses, ClauseOk3 env L c) ∧ (∀ c ∈ r.clauses, ClauseOk4 env c) ∧
     (∀ c, T.tagRule = some c → TagFrom env fuel r.clauses c) ∧
-    (∀ bc ∈ T.cases, ∃ conds, Clause.case bc.1 conds ∈ r.clauses ∧ ∀ cc ∈ bc.2, CCondFrom env fuel conds cc) := by
+    (∀ bc ∈ T.cases, ∃ conds, Clause.case bc.1 conds ∈ r.clauses ∧ ∀ cc ∈ bc.2, CCondFrom env fuel conds cc) ∧
+    (L → TableOk env tbl') := by
   intro L
   unfold loadType at h
   split at h
@@ -192,9 +193,10 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
         obtain ⟨_, _, hf⟩ := bind_ok hf
         cases hf; exact ⟨_, rfl, by simp [hI]⟩
     -- Step 3: every clause (paired with its bindings) is well scoped and kinded
-    obtain ⟨_, kt', h3, _⟩ := kbind_ok h3
+    obtain ⟨_, kt', h3, hkt⟩ := kbind_ok h3
+    cases hkt
     have H3 := forIn_inv_k _ _ (fun pre _ t => (L → TableOk env t) ∧ ∀ cb ∈ pre, ClauseOk3 env L cb.1) ?s3 _ _
-      ⟨fun _ _ _ _ h => (by cases h), fun _ h => (by cases h)⟩ _ _ h3
+      ⟨fun _ => htbl, fun _ h => (by cases h)⟩ _ _ h3
     case s3 =>
       intro pre a rest s t rr t' hcl hI hf
       have hmem : a ∈ r.clauses.zip st2.2 := by rw [hcl]; simp
@@ -317,7 +319,7 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {name : String} 
             exact ⟨conds', by simp [h1], h2⟩
           · simp only [List.mem_singleton] at hbc; subst hbc
             exact ⟨conds, by simp, H⟩
-    exact H6
+    exact ⟨H6.1, H6.2, H3.1⟩
   · obtain ⟨_, h1, _⟩ := bind_ok h
     cases h1
 
