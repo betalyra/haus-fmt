@@ -1,6 +1,6 @@
 // Kinds (spec/rules.md §6.1, §6.2, step 2 of §8.2): what every expression
-// is, checked once per combination of a function's arguments' kinds, never
-// by inlining.
+// is. A function's parameters take the kinds of its first call, where its
+// body is checked once (§6.4); it is never inlined.
 
 /// The kind of an expression (§6.1).
 enum Kind: Hashable, Sendable {
@@ -50,8 +50,8 @@ struct Var: Sendable {
 }
 
 /// What a call of a function gives, while the kinds of the functions'
-/// bodies are being worked out: a kind, or the function and arguments
-/// whose kind is needed first.
+/// bodies are being worked out: a kind, or the first call of a function,
+/// whose body is to be checked first.
 enum CallKind {
     case known(Result<AKind, SchemaFailure>)
     case needs(FnCall)
@@ -60,7 +60,14 @@ enum CallKind {
 /// A function and the kinds of its arguments.
 struct FnCall: Hashable {
     let fn: Int
-    let args: [AKind]
+    let args: [Kind]
+}
+
+/// A function's kinds, fixed at its first call (§6.4): its parameters'
+/// and what its body gives (or the error in its body).
+struct FnKinds {
+    let params: [Kind]
+    let result: Result<AKind, SchemaFailure>
 }
 
 extension RuleCompiler {
@@ -150,7 +157,8 @@ extension RuleCompiler {
                         throw bad("\(name) takes \(r.fns[f].params.count) argument(s), found \(args.count)")
                     }
                     switch call(f, args.map(k), n.pos) {
-                    case .known(.success(let kind)): out = kind
+                    // A call is never a literal, whatever its body (§6.2).
+                    case .known(.success(let kind)): out = AKind(kind: kind.kind)
                     case .known(.failure(let failure)): throw failure
                     case .needs(let need): return .needs(need)
                     }
@@ -206,35 +214,50 @@ extension RuleCompiler {
         }
     }
 
-    /// Works out the kind of a call (§6.4): the function's body checked as
-    /// if written there, once per combination of its arguments' kinds. The
-    /// bodies it needs are worked out first, with a stack, not by recursion.
+    /// What a call of the function `g` with arguments of these kinds gives
+    /// (§6.4): what its body gives, if the kinds are those of its first
+    /// call; `rule-invalid` at the call if not; and if this is its first
+    /// call, that its body is to be checked.
+    func callKind(_ fixed: [Int: FnKinds], _ g: Int, _ args: [AKind], at: Int) -> CallKind {
+        let kinds = args.map(\.kind)
+        guard let known = fixed[g] else { return .needs(FnCall(fn: g, args: kinds)) }
+        guard kinds == known.params else {
+            let fn = r.fns[g]
+            let first = known.params.map(\.described).joined(separator: ", ")
+            return .known(
+                .failure(
+                    invalid(
+                        at,
+                        "\(fn.name) takes \(first), the kinds of its first call: a function's parameters take one kind (spec/rules.md §6.4)"
+                    )))
+        }
+        return .known(known.result)
+    }
+
+    /// Checks the body of a function at its first call (§6.4), its
+    /// parameters taking the kinds of the arguments there (a parameter is
+    /// never a literal). The first calls in that body are worked out first,
+    /// with a stack, not by recursion.
     mutating func resolveCall(_ wanted: FnCall) {
         var stack = [wanted]
         while let top = stack.last {
-            if kindMemo[top] != nil {
+            if fnKinds[top.fn] != nil {
                 stack.removeLast()
                 continue
             }
             let fn = r.fns[top.fn]
             let params = Dictionary(fn.params.enumerated().map { ($1.name, $0) }, uniquingKeysWith: { a, _ in a })
-            let memo = kindMemo
+            let fixed = fnKinds
             let outcome: Result<CallKind, SchemaFailure> = Result { () throws(SchemaFailure) in
                 try kindOf(
                     fn.body,
-                    env: { name in
-                        params[name].map { Var(kind: top.args[$0].kind, literal: top.args[$0].literal) }
-                    },
-                    call: { g, gargs, _ in
-                        let key = FnCall(fn: g, args: gargs)
-                        if let known = memo[key] { return .known(known) }
-                        return .needs(key)
-                    })
+                    env: { name in params[name].map { Var(kind: top.args[$0]) } },
+                    call: { g, gargs, at in callKind(fixed, g, gargs, at: at) })
             }
             switch outcome {
             case .success(.needs(let key)): stack.append(key)
-            case .success(.known(let result)): kindMemo[top] = result
-            case .failure(let failure): kindMemo[top] = .failure(failure)
+            case .success(.known(let result)): fnKinds[top.fn] = FnKinds(params: top.args, result: result)
+            case .failure(let failure): fnKinds[top.fn] = FnKinds(params: top.args, result: .failure(failure))
             }
         }
     }
@@ -244,14 +267,10 @@ extension RuleCompiler {
     /// calls are worked out as they are needed.
     mutating func checkKind(_ root: Int32, env: (String) -> Var?) throws(SchemaFailure) -> AKind {
         while true {
-            let memo = kindMemo
+            let fixed = fnKinds
             let result = try kindOf(
                 root, env: env,
-                call: { g, gargs, _ in
-                    let key = FnCall(fn: g, args: gargs)
-                    if let known = memo[key] { return .known(known) }
-                    return .needs(key)
-                })
+                call: { g, gargs, at in callKind(fixed, g, gargs, at: at) })
             switch result {
             case .known(let k): return try k.get()
             case .needs(let need): resolveCall(need)
