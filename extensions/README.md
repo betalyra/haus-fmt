@@ -16,8 +16,8 @@ the others (and `package.haus`).
 The official packages are built into every binding's library, rules
 included, and can't be replaced (spec/packages.md §3): a copy given to a compile
 must be byte for byte the built-in one. Rust is the exception: there they are
-crates, as Cargo finds them without a search. Zig doesn't have them built in
-yet: there they are given as packages. The `Cargo.toml` makes each one
+crates, as Cargo finds them without a search. Zig has them built in too, as
+byte-checked copies (`zig/src/official/`). The `Cargo.toml` makes each one
 a crate (its build script generates the Rust types), and `roc/` is a Roc
 package with the module generated from it (`roc/examples/gen.sh`). The npm
 packages (`package.json`, `ts/`) and the Python packages (`python/`) were the
@@ -34,7 +34,7 @@ Codecs for host types:
 | Roc | the Roc packages (`roc/`) | modules `Iso`, `IsoCurrency`, `Wgs84`, `Wgs84BBox`, `Rfc9562`: `haus-gen roc … --codec "@haus-fmt/money@1#Money=money.Iso"` ([roc/README.md](../roc/README.md)) |
 | Go | `github.com/betalyra/haus-fmt/go/ext/money`, `…/ext/geo`, `…/ext/uuid` (in the Go module, `go/ext/`) | `schema.WithCodec(money.Iso, money.IsoCurrency, geo.Wgs84, geo.Wgs84BBox, uuid.Rfc9562)`, given to `schema.Compile` ([go/README.md](../go/README.md)); the packages and their rules are built into `schema` |
 | JVM | built into the `haus` library, rules on by default; host-type codecs in `org.hausfmt.ext.*` | `schema.withCodec(MoneyCodecs.MONEY, MoneyCodecs.CURRENCY, GeoCodecs.LATLNG, GeoCodecs.BBOX, UuidCodecs.UUID)` ([jvm/README.md](../jvm/README.md)) |
-| Zig | in the Zig package (`zig/src/codecs.zig`) | `haus.Codecs.init(gpa, &(haus.codecs.money.iso ++ haus.codecs.geo.wgs84))`, passed as `.codecs = &codecs` ([zig/README.md](../zig/README.md)); the schemas are given as packages (`packages.Options.folders`, or embedded as a `packages.Tree`); none for `@haus-fmt/uuid` yet |
+| Zig | in the Zig package (`zig/src/codecs.zig`) | `haus.Codecs.init(gpa, &(haus.codecs.money.iso ++ haus.codecs.geo.wgs84))`, passed as `.codecs = &codecs` ([zig/README.md](../zig/README.md)); the packages are built in (`zig/src/official.zig`) |
 
 There is no haus registry (spec/packages.md §5). Anyone can publish a
 schema package as an ordinary dependency: to npm, crates.io, PyPI or a private
