@@ -26,13 +26,11 @@
     },
     "./package.haus": "./package.haus",
     "./schema.haus": "./schema.haus",
-    "./rules/*": "./rules/*",
     "./package.json": "./package.json"
   },
   "files": [
     "package.haus",
     "schema.haus",
-    "rules",
     "dist",
     "ts/src"
   ],
