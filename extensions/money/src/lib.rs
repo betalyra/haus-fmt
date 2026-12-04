@@ -7,21 +7,18 @@
 //! assert_eq!(m.1, haus::AnyTag::Bare("EUR".parse().unwrap()));
 //! ```
 //!
-//! **The rule.** The package gives `Currency` the rule `iso` (its manifest's
-//! `rules`, rules/iso.md): three letters `A`–`Z`. The generated code
-//! checks it on every value of the type the schema decodes, before any
-//! codec, whatever codecs an application sets ([`rules::Iso`], packages.md
-//! §6), so `Money(19.90, Bitcoin)` is `rule-rejected` everywhere, with the
-//! type's id and the rule's name. An application that wants another
-//! definition takes the package shape-only
-//! (`haus_build::Config::shape_only("@haus-fmt/money")`), or defines a type
-//! of its own.
+//! **The rule.** `Currency` has a rule in `schema.haus`, in the rule
+//! language (spec/rules.md): three letters `A`–`Z`, without payload. The
+//! generated code checks it on every value of the type the schema decodes
+//! or encodes, before any codec, whatever codecs an application sets, so
+//! `Money(19.90, Bitcoin)` is `rule-rejected` everywhere, with the type's
+//! id. An application that wants another definition defines a type of its
+//! own, with its own rule.
 //!
 //! ```
 //! let Err(haus::Error::Decode(e)) = haus::from_str::<haus_money::Money>("Money(19.90, Eur)") else { panic!() };
 //! assert_eq!((e.code, e.place()), (haus::ErrorCode::RuleRejected, "$[1]".to_owned()));
-//! let rejection = e.rejection().unwrap();
-//! assert_eq!((rejection.type_id(), rejection.rule()), (haus_money::CURRENCY_ID, Some("iso")));
+//! assert_eq!(e.rejection().unwrap().type_id(), haus_money::CURRENCY_ID);
 //! ```
 //!
 //! `Currency` is an alias of [`haus::AnyTag`] in Rust, the shape only: decoded
@@ -32,9 +29,10 @@
 //! registers in its build script: [`Iso`] for `Money` and [`IsoCurrency`]
 //! for `Currency`. They apply wherever their types occur, inside other
 //! packages' types too, and keep the value: the amount is the exact
-//! [`haus::Decimal`], the currency a [`CurrencyCode`]. Neither changes
-//! what is rejected: a currency the rule rejects is `rule-rejected`
-//! through them too.
+//! [`haus::Decimal`], the currency a [`CurrencyCode`]. They run after the
+//! schema's check, the rule included, and change nothing of what is
+//! rejected: a currency the rule rejects is `rule-rejected` through them
+//! too.
 //!
 //! ```ignore
 //! // build.rs
@@ -58,7 +56,6 @@
 haus::include_schema!("schema");
 
 mod iso;
-pub mod rules;
 
 pub use iso::{CURRENCY_ID, CurrencyCode, Iso, IsoCurrency, IsoMoney};
 

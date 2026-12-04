@@ -337,7 +337,6 @@ dependencies = [
  "haus-fmt-geo",
  "haus-fmt-money",
  "haus-fmt-schema",
- "haus-fmt-uuid",
  "haus-test-money",
  "haus-test-orders",
  "haus-test-travel",
@@ -405,7 +404,6 @@ dependencies = [
  "haus-fmt-geo",
  "haus-fmt-money",
  "haus-fmt-schema",
- "haus-fmt-uuid",
  "ignore",
  "insta",
  "predicates",
@@ -437,14 +435,6 @@ dependencies = [
  "libc",
  "tempfile",
  "winnow",
-]
-
-[[package]]
-name = "haus-fmt-uuid"
-version = "1.0.1"
-dependencies = [
- "haus-fmt",
- "haus-fmt-build",
 ]
 
 [[package]]

@@ -12,8 +12,9 @@
 //!
 //! With a schema, `haus-fmt-build` generates Rust types that implement [`Decode`]
 //! and [`Encode`], and [`from_str`] / [`to_string`] check every rule of the
-//! schema: closed records and variants, integer ranges, the std/time profile,
-//! and the rules of the packages it imports ([`Rule`]).
+//! schema: closed records and variants, integer ranges, and the rules of
+//! its types in the rule language ([`Ruled`]), those of the standard
+//! modules ([`time`], [`uuid`]) and of the packages it imports included.
 //!
 //! A [`Value`] built in code (the raw value of an `Any`, say) is a haus value
 //! too: building is the one step that can fail. Its constructors reject what
@@ -66,7 +67,14 @@ mod secret;
 pub mod ser;
 pub mod stream;
 pub mod time;
+#[rustfmt::skip]
+mod time_rules;
+#[rustfmt::skip]
+pub mod uuid;
 mod value;
+
+// Generated code names this crate `::haus`, also the standard modules' code here.
+extern crate self as haus;
 
 pub use canonical::{canonical, compare, equals};
 #[cfg(feature = "hash")]
@@ -74,13 +82,12 @@ pub use canonical::{hash, hash_all};
 pub use codec::{Codec, Coded, same_id};
 pub use de::{AnyTag, Bytes, Decimal, Decode, Decoder, Int, Unknown};
 pub use error::{
-    DecodeError, EncodeError, Error, ErrorCategory, ErrorCode, ErrorJson, MissingRule, Rejection, Segment, SyntaxError,
-    ValueError,
+    DecodeError, EncodeError, Error, ErrorCategory, ErrorCode, ErrorJson, Rejection, Segment, SyntaxError, ValueError,
 };
 pub use formatter::{FormatOptions, Style, format, has_comments};
 pub use json::{FromJson, Json, ToJson};
 pub use parser::{DEBUG_DEPTH, Limits, MAX_SUPPORTED_DEPTH, parse_with};
-pub use rule::{Rule, Ruled};
+pub use rule::Ruled;
 pub use secret::Secret;
 pub use ser::{Encode, Encoder};
 pub use value::{ByteString, IntoValue, List, Number, Record, Tag, Text, Value};

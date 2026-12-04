@@ -44,7 +44,7 @@ Whole := [].{
 			Ok(_) => "ok"
 			Err(e) if e.code == ErrorCode.rule_rejected =>
 				match (e.path, e.detail) {
-					("", TypeRule({ type })) if type == own => "no ${hex(e.reason)}"
+					("", Rule({ type })) if type == own => "no ${hex(e.reason)}"
 					_ => "at ${ErrorCode.place(e.path)} ${hex(e.reason)}"
 				}
 			Err(e) => "err ${e.code}"

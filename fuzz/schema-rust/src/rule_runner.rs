@@ -1,17 +1,19 @@
 //! The Rust runner of the rule fuzzer (fuzz/README.md, "Rules"):
 //! `rule_runner FILE` reads lines `TYPE HEX` (a value's haus text as
-//! hex-encoded UTF-8), decodes the value with the codec of the official
-//! package for the type, as generated code runs a codec (`haus::de::codec`),
-//! after the type's rule (packages.md §6): `haus_money::Iso` for `Money`,
-//! `haus_money::IsoCurrency` for `Currency` (an alias in Rust, whose rule
-//! `haus::de::codec_ruled` checks), `haus_geo::Wgs84` for `LatLng`,
-//! `haus_geo::Wgs84BBox` for `BBox`, `haus_uuid::Rfc9562` for `Uuid`. It
-//! encodes the result and prints one line each: `ok <canonical form>` or
-//! `err <place> <code> <reason>`, the place as `$[1]` and the code of spec
-//! §17 (`-` for none): a value the rule rejects is `rule-rejected`, as the
-//! Lean reference's `--rule-batch` prints.
+//! hex-encoded UTF-8) and decodes the value as the official type: its rule,
+//! in the rule language (the package's schema.haus, or std/uuid's), checked
+//! by the generated code, then the crate's codec, as generated code runs a
+//! codec (`haus::de::codec`) after the type's schema, its rule included:
+//! `haus_money::Iso` for `Money`, `haus_money::IsoCurrency` for `Currency`
+//! (an alias in Rust, whose rule `haus::de::codec_ruled` checks),
+//! `haus_geo::Wgs84` for `LatLng`, `haus_geo::Wgs84BBox` for `BBox`, and
+//! std/uuid's `haus::uuid::Uuid`, which has no codec. It encodes the result
+//! and prints one line each: `ok <canonical form>` or `err <place> <code>
+//! <reason>`, the place as `$[1]` and the code of spec §17 (`-` for none): a
+//! value a rule rejects is `rule-rejected`, as the Lean reference's
+//! `--rule-batch` prints.
 
-use haus::{Codec, DecodeError, Decoder, Encode, Value};
+use haus::{Codec, Decode, DecodeError, Decoder, Encode, Value};
 use std::io::{BufWriter, Write};
 use std::{env, fs};
 
@@ -24,15 +26,25 @@ fn one_line(s: &str) -> String {
     s.replace(['\n', '\r'], " ")
 }
 
-/// Decode with `decode`, through the codec `C`, and encode what it decoded.
-fn run<C: Codec>(v: &Value, decode: fn(&Value, Decoder) -> Result<C::Target, DecodeError>) -> String {
-    match decode(v, Decoder::default()) {
-        Ok(x) => match C::encode(&x).encode() {
+/// The line of a decoding's result: what it encodes back to, or its error.
+fn shown<T>(decoded: Result<T, DecodeError>, encode: impl FnOnce(T) -> Result<Value, haus::EncodeError>) -> String {
+    match decoded {
+        Ok(x) => match encode(x) {
             Ok(encoded) => format!("ok {}", haus::canonical(&encoded)),
             Err(e) => format!("crash encoding failed: {}", one_line(&e.to_string())),
         },
         Err(e) => format!("err {} {} {}", e.place(), e.code, one_line(&e.to_string())),
     }
+}
+
+/// Decode with `decode`, through the codec `C`, and encode what it decoded.
+fn coded<C: Codec>(v: &Value, decode: fn(&Value, Decoder) -> Result<C::Target, DecodeError>) -> String {
+    shown(decode(v, Decoder::default()), |x| C::encode(&x).encode())
+}
+
+/// Decode as the generated type `T`, and encode what it decoded.
+fn plain<T: Decode + Encode>(v: &Value) -> String {
+    shown(T::decode_with(v, Decoder::default()), |x| x.encode())
 }
 
 fn line(text: &str) -> String {
@@ -41,14 +53,15 @@ fn line(text: &str) -> String {
         Ok(mut vs) if vs.len() == 1 => vs.remove(0),
         _ => return "err $ - not a single value".into(),
     };
+    type CurrencyRule = haus_money::__haus_rules::Currency;
     match ty {
-        "Money" => run::<haus_money::Iso>(&value, haus::de::codec::<haus_money::Iso>),
+        "Money" => coded::<haus_money::Iso>(&value, haus::de::codec::<haus_money::Iso>),
         "Currency" => {
-            run::<haus_money::IsoCurrency>(&value, haus::de::codec_ruled::<haus_money::IsoCurrency, haus_money::rules::Iso>)
+            coded::<haus_money::IsoCurrency>(&value, haus::de::codec_ruled::<haus_money::IsoCurrency, CurrencyRule>)
         }
-        "LatLng" => run::<haus_geo::Wgs84>(&value, haus::de::codec::<haus_geo::Wgs84>),
-        "BBox" => run::<haus_geo::Wgs84BBox>(&value, haus::de::codec::<haus_geo::Wgs84BBox>),
-        "Uuid" => run::<haus_uuid::Rfc9562>(&value, haus::de::codec::<haus_uuid::Rfc9562>),
+        "LatLng" => coded::<haus_geo::Wgs84>(&value, haus::de::codec::<haus_geo::Wgs84>),
+        "BBox" => coded::<haus_geo::Wgs84BBox>(&value, haus::de::codec::<haus_geo::Wgs84BBox>),
+        "Uuid" => plain::<haus::uuid::Uuid>(&value),
         _ => format!("crash no type {ty}"),
     }
 }

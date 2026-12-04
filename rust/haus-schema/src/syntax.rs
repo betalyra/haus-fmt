@@ -90,6 +90,16 @@ pub fn import_version_hint(reason: &str) -> Option<&'static str> {
     }
 }
 
+/// What an import of the former package `@haus-fmt/uuid` that nothing gives
+/// adds to its `import-not-found` (spec §13.2): its type is in std/uuid now.
+pub const UUID_MOVED: &str = "@haus-fmt/uuid is no longer a package: its type Uuid is in the standard module std/uuid";
+
+/// The hint for an `import-not-found` error of an import of `@haus-fmt/uuid`
+/// ([`UUID_MOVED`]); None for other errors.
+pub fn uuid_moved_hint(reason: &str) -> Option<String> {
+    reason.contains(UUID_MOVED).then(|| "Import std/uuid instead: import std/uuid (Uuid).".to_owned())
+}
+
 /// An error at byte offset `pos` of `text`.
 pub fn error(text: &str, pos: usize, code: Code, reason: impl Into<String>) -> Error {
     let before = &text[..pos.min(text.len())];

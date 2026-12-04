@@ -27,7 +27,7 @@ fn rejected<T: std::fmt::Debug>(r: Result<T, haus::Error>) -> (String, String, O
         other => panic!("expected a decoding error, found {other:?}"),
     };
     assert_eq!(e.code, Code::RuleRejected, "{e}");
-    let Some(Rejection::Rule { type_id, rule: None }) = e.rejection() else { panic!("{e:?}") };
+    let Some(Rejection::Rule { type_id }) = e.rejection() else { panic!("{e:?}") };
     (e.place(), e.reason.clone(), Some(type_id.to_owned()))
 }
 

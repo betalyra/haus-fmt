@@ -1,19 +1,19 @@
 //! `haus package check`: a schema package before it is published (spec
-//! §13.3, packages.md). Its manifest and schema, its rules' test vectors, and the
-//! wrappers of package managers next to them (`package.json`, `Cargo.toml`,
+//! §13.3, packages.md). Its manifest and schema, the rules in the schema and
+//! their examples (rules.md §10), and the wrappers of package managers next
+//! to them (`package.json`, `Cargo.toml`,
 //! `pyproject.toml`): versions, names, the files they ship, the
 //! dependencies they declare, install scripts. The files are only read:
 //! nothing is run, packed or fetched.
 
-use crate::check::{self, Failure, value_span};
+use crate::check::{self, Failure};
 use crate::cli::{Color, PackageCheckArgs};
 use crate::diagnostic::{self, Diagnostic, Severity};
 use crate::json::{self, Members, b, n, s};
 use crate::output::{self, Status, count};
-use crate::pieces::Pieces;
+use haus::ErrorCode;
 use haus::json::Json;
-use haus::{ErrorCode, Limits, Value};
-use haus_schema::packages::{MANIFEST, SCHEMA, is_package_name};
+use haus_schema::packages::{MANIFEST, SCHEMA};
 use haus_schema::{Explicit, Locator, Manifest, Options, Schema, syntax};
 use ignore::Match;
 use ignore::gitignore::GitignoreBuilder;
@@ -24,8 +24,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
 
-/// The largest wrapper (`package.json`, `Cargo.toml`, `pyproject.toml`) and
-/// rule file read, in bytes (1 MiB, spec §13.3's limit for `package.json`).
+/// The largest wrapper (`package.json`, `Cargo.toml`, `pyproject.toml`)
+/// read, in bytes (1 MiB, spec §13.3's limit for `package.json`).
 const MAX_FILE: u64 = 1024 * 1024;
 /// The most package directories followed through path dependencies, to
 /// find the packages a schema imports.
@@ -208,11 +208,8 @@ impl Package<'_> {
             return Report { diagnostics: p.out, ..report };
         }
         let manifest = p.manifest();
-        let vectors = p.vector_files();
-        // The package's files: the rules' vectors, and their prose where it is (a missing one is reported once).
-        let rules = vectors.iter().map(|v| v.replace(".vectors.haus", ".md")).filter(|r| dir.join(r).is_file());
-        let shipped: Vec<String> =
-            [MANIFEST, SCHEMA].map(str::to_owned).into_iter().chain(vectors.clone()).chain(rules).collect();
+        // The package's files: its rules are in its schema.
+        let shipped: Vec<String> = [MANIFEST, SCHEMA].map(str::to_owned).to_vec();
         let declared: Vec<Declared> = [p.npm(manifest.as_ref(), &shipped), p.cargo(manifest.as_ref(), &shipped)]
             .into_iter()
             .chain([p.python(manifest.as_ref(), &shipped)])
@@ -221,10 +218,6 @@ impl Package<'_> {
         let schema = manifest.as_ref().and_then(|m| p.schema(m, &packages(given, &declared)));
         if let Some((_, imports)) = &schema {
             p.imports_declared(imports, &declared);
-        }
-        let schema = schema.and_then(|(schema, _)| schema);
-        for file in &vectors {
-            p.vectors(file, schema.as_ref());
         }
         report.manifest = manifest;
         report.diagnostics = p.out;
@@ -256,10 +249,21 @@ impl Package<'_> {
     // ── the manifest and the schema ─────────────────────────────
 
     /// `package.haus`: one record with a lowercase `@org/name` and a semantic
-    /// version, at most 64 KiB, a regular file (spec §13.3).
+    /// version, at most 64 KiB, a regular file (spec §13.3), without the
+    /// field `rules` of packages.md 0.2 (§4).
     fn manifest(&mut self) -> Option<Manifest> {
         match Manifest::read(self.dir) {
             Ok(manifest) => {
+                if let Err(why) = manifest.rules_field() {
+                    self.error(
+                        ErrorCode::PackageManifest,
+                        MANIFEST,
+                        None,
+                        why,
+                        "Remove the field rules: write each type's rule in schema.haus, in the rule language \
+                         (spec/rules.md).",
+                    );
+                }
                 // Read once more for its other fields; it is a regular file, checked.
                 let text = fs::read_to_string(self.dir.join(MANIFEST)).unwrap_or_default();
                 if let Ok([record]) = haus::parse(&text).as_deref()
@@ -284,8 +288,9 @@ impl Package<'_> {
     }
 
     /// `schema.haus`, a regular file, loaded with its imports: errors and
-    /// warnings. Returns the schema, if it is valid, and the packages it
-    /// imports (if it parses).
+    /// warnings, its rules loaded, and their examples run (`rule-example`,
+    /// rules.md §10). Returns the schema, if it is valid, and the packages
+    /// it imports (if it parses).
     fn schema(&mut self, manifest: &Manifest, packages: &dyn Locator) -> Option<(Option<Schema>, Vec<String>)> {
         let path = match manifest.schema_path(self.dir) {
             Ok(path) => path,
@@ -294,16 +299,20 @@ impl Package<'_> {
                 return None;
             }
         };
-        // A tool: the packages' rules are not required (packages.md §7, "Tools").
-        let options = Options { packages, require_rules: false, ..Options::default() };
+        let options = Options { packages, ..Options::default() };
         let (schema, text) = match Schema::load_with(&path, &options) {
             Ok(schema) => {
                 let text = schema.files()[0].text.clone();
                 for w in schema.warnings() {
                     self.report(Diagnostic::schema(w, Severity::Warning, Some(&text)), SCHEMA, None);
                 }
+                for e in schema.run_examples() {
+                    self.report(Diagnostic::schema(&e, Severity::Error, Some(&text)), SCHEMA, None);
+                }
                 (Some(schema), text)
             }
+            // The manifest's field rules, reported at the manifest.
+            Err(e) if manifest.rules_field().is_err_and(|why| why == e.reason()) => (None, String::new()),
             Err(e) => {
                 // Read again for the excerpt and the imports, unless it is too large to be read at all.
                 let small = path.metadata().is_ok_and(|m| m.len() <= MAX_FILE);
@@ -445,104 +454,6 @@ impl Package<'_> {
         }
     }
 
-    // ── rules' vectors ──────────────────────────────────────────
-
-    /// The rules' test vectors: `rules/<name>.vectors.haus`, sorted.
-    fn vector_files(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(self.dir.join("rules")) else { return vec![] };
-        let mut files: Vec<String> = entries
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|name| name.ends_with(".vectors.haus"))
-            .map(|name| format!("rules/{name}"))
-            .collect();
-        files.sort();
-        files
-    }
-
-    /// A rule's vectors (each one as [`vector`] says), and its prose,
-    /// `rules/<name>.md`, next to them.
-    fn vectors(&mut self, file: &str, schema: Option<&Schema>) {
-        let path = self.dir.join(file);
-        let name = file.trim_start_matches("rules/").trim_end_matches(".vectors.haus");
-        if !is_package_name(&format!("@x/{name}")) {
-            self.error(
-                ErrorCode::RuleVectors,
-                file,
-                None,
-                format!("{name} is not a rule name: like a package name's parts, a-z, 0-9, -, . and _"),
-                "Rename the file: rules/<name>.vectors.haus, the name in lowercase.",
-            );
-        }
-        let rule = format!("rules/{name}.md");
-        if !self.dir.join(&rule).symlink_metadata().is_ok_and(|m| m.is_file()) {
-            self.error(
-                ErrorCode::RuleVectors,
-                file,
-                None,
-                format!("the rule {name} has no prose: no {rule} next to its vectors"),
-                "Write the rule in prose in rules/<name>.md: a rule is defined by its prose, and the vectors \
-                 are examples of it (packages.md §6).",
-            );
-        }
-        let opened = match path.symlink_metadata() {
-            Ok(meta) if !meta.is_file() => Err("it is a symbolic link or not a regular file".to_owned()),
-            Ok(meta) if meta.len() > MAX_FILE => Err(format!("it has {} bytes, more than 1 MiB", meta.len())),
-            Ok(_) => fs::File::open(&path).map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
-        let input = match opened {
-            Ok(input) => input,
-            Err(why) => {
-                self.error(
-                    ErrorCode::RuleVectors,
-                    file,
-                    None,
-                    format!("cannot read the rule's vectors: {why}"),
-                    "Ship it as a regular file.",
-                );
-                return;
-            }
-        };
-        let mut pieces = Pieces::new(input, haus::stream::Options::default());
-        let mut vectors = 0;
-        while let Some(piece) = pieces.next() {
-            let piece = match piece {
-                Ok(piece) => piece,
-                Err(haus::Error::Syntax(e)) => {
-                    let d = pieces.diagnostic(&e);
-                    self.report(d, file, None);
-                    return;
-                }
-                Err(e) => {
-                    self.error(
-                        ErrorCode::RuleVectors,
-                        file,
-                        None,
-                        format!("cannot read the rule's vectors: {e}"),
-                        "Fix the file.",
-                    );
-                    return;
-                }
-            };
-            for value in &piece.values {
-                vectors += 1;
-                if let Err(d) = vector(value, schema) {
-                    self.report(piece.place(*d, value_span(&piece.text)), file, None);
-                }
-            }
-        }
-        if vectors == 0 {
-            self.error(
-                ErrorCode::RuleVectors,
-                file,
-                None,
-                "the rule has no vectors".into(),
-                "Write values the rule accepts and rejects: Accept { type: \"T\", value: \"…\" }, \
-                 Reject { type: \"T\", value: \"…\" }.",
-            );
-        }
-    }
-
     // ── wrappers ────────────────────────────────────────────────
 
     /// A wrapper's text, if the package has it: a regular file (for
@@ -674,8 +585,7 @@ impl Package<'_> {
                 "Remove it: a schema package is data, and needs no code to install (spec §13.3).",
             );
         }
-        let hint =
-            "List package.haus, schema.haus and the rules' files (prose and vectors) in the files of package.json.";
+        let hint = "List package.haus and schema.haus in the files of package.json.";
         match member(&json, "files") {
             Some(Json::Array(files)) => {
                 let patterns: Vec<String> = files
@@ -816,8 +726,7 @@ impl Package<'_> {
             Some(list.iter().filter_map(|p| p.get_ref().as_str().map(str::to_owned)).collect())
         };
         let dir = self.dir.to_owned();
-        let hint =
-            "List package.haus, schema.haus and the rules' files (prose and vectors) in the include of Cargo.toml.";
+        let hint = "List package.haus and schema.haus in the include of Cargo.toml.";
         match (patterns("include"), patterns("exclude")) {
             (Some(include), _) => self.ships(
                 file,
@@ -905,126 +814,13 @@ impl Package<'_> {
                     "which files the wheel ships can't be told from the files with the build backend {}",
                     other.unwrap_or("of setuptools (none given)")
                 ),
-                "Check that the wheel ships package.haus, schema.haus and the rules' files, or use hatchling, whose \
-                 configuration is checked.",
+                "Check that the wheel ships package.haus and schema.haus, or use hatchling, whose configuration is \
+                 checked.",
             ),
         }
         let deps = python_deps(&root, self.dir);
         Some(Declared { wrapper, text, deps })
     }
-}
-
-/// What a vector is (test-suite/README.md, "Rule vectors"): `Accept { type,
-/// value, output?, reshaped?, note? }` or `Reject { type, value, looser?,
-/// note? }`, the strings `value` and `output` each one haus value, `reshaped`
-/// and `looser` arrays of type names. With the package's `schema` (None if
-/// it doesn't load), `type` and each of `reshaped` and `looser` name one of
-/// its types without parameters, and an accepted
-/// `value` and its `output` are valid for it, since codecs run after the
-/// schema. The error, at the vector.
-fn vector(value: &Value, schema: Option<&Schema>) -> Result<(), Box<Diagnostic>> {
-    let plain = |message: String| {
-        Box::new(Diagnostic::new(Severity::Error, ErrorCode::RuleVectors, message).with_hint(
-            "A vector is Accept { type: \"T\", value: \"…\", output: \"…\", reshaped: [\"U\"], note: \"…\" } or \
-             Reject { type: \"T\", value: \"…\", looser: [\"U\"], note: \"…\" }: values as haus text for the \
-             package's type T; output, reshaped, looser and note optional.",
-        ))
-    };
-    let (tag, fields) = match value {
-        Value::Variant { tag, args } if tag == "Accept" || tag == "Reject" => match args.as_slice() {
-            [Value::Record(fields)] => (tag.as_str(), fields),
-            _ => return Err(plain(format!("{tag} has no record: {tag} {{ type: \"T\", value: \"…\" }}"))),
-        },
-        _ => return Err(plain("a vector is Accept { … } or Reject { … }".into())),
-    };
-    // `looser` on a Reject, `reshaped` on an Accept: the types whose codecs it is run again with.
-    let (allowed, codecs): (&[&str], &str) = match tag {
-        "Accept" => (&["type", "value", "output", "reshaped", "note"], "reshaped"),
-        _ => (&["type", "value", "looser", "note"], "looser"),
-    };
-    if let Some((key, _)) = fields.iter().find(|(key, _)| !allowed.contains(&key.as_str())) {
-        return Err(plain(match key.as_str() {
-            "output" => "only an Accept has an output: a rejected value encodes to nothing".to_owned(),
-            "looser" => "only a Reject has looser: the types whose codecs are made looser".to_owned(),
-            "reshaped" => {
-                "only an Accept has reshaped: the types whose codecs give host values of another form".to_owned()
-            }
-            key => format!("{tag} has an unknown field {key}: its fields are {}", allowed.join(", ")),
-        }));
-    }
-    let field = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-    let string = |key: &str| match field(key) {
-        Some(Value::String(s)) => Ok(Some(s.as_str())),
-        Some(_) => Err(plain(format!("the {key} of {tag} is not a string"))),
-        None => Ok(None),
-    };
-    string("note")?;
-    let not_names = || plain(format!("the {codecs} of {tag} is not an array of type names"));
-    let named_codecs: Vec<&str> = match field(codecs) {
-        None => vec![],
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|t| match t {
-                Value::String(s) => Ok(s.as_str()),
-                _ => Err(not_names()),
-            })
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(not_names()),
-    };
-    let Some(type_name) = string("type")? else {
-        return Err(plain(format!("{tag} has no type: the package's type its value is for")));
-    };
-    let Some(text) = string("value")? else {
-        return Err(plain(format!("{tag} has no value: the value, as haus text")));
-    };
-    let output = string("output")?;
-    let texts = [Some(("value", text)), output.map(|o| ("output", o))];
-    for (key, text) in texts.iter().flatten() {
-        match haus::parse(text) {
-            Err(e) => {
-                let message = format!(
-                    "the {key} of {tag} is not valid haus: {} ({}, at {}:{})",
-                    e.reason, e.code, e.line, e.column
-                );
-                let d = Diagnostic::new(Severity::Error, ErrorCode::RuleVectors, message).with_hint(e.hint());
-                return Err(Box::new(d));
-            }
-            Ok(values) if values.len() != 1 => {
-                return Err(plain(format!("the {key} of {tag} is {} values, not one", values.len())));
-            }
-            Ok(_) => {}
-        }
-    }
-    let Some(schema) = schema else { return Ok(()) };
-    let types: Vec<&str> =
-        schema.definitions().iter().filter(|d| d.params.is_empty()).map(|d| d.name.as_str()).collect();
-    let mut named = [("type", type_name)].into_iter().chain(named_codecs.iter().map(|t| (codecs, *t)));
-    if let Some((key, name)) = named.find(|(_, name)| !types.contains(name)) {
-        let why = match schema.definitions().iter().any(|d| d.name == name) {
-            true => "a type with parameters",
-            false => "not a type of the package",
-        };
-        return Err(plain(format!("the {key} of {tag}, {name}, is {why}: one of {}", types.join(", "))));
-    }
-    if tag == "Accept" {
-        for (key, text) in texts.iter().flatten() {
-            let issues = schema.check_text_with(type_name, text, &Limits::default());
-            if let Some(i) = issues.iter().find(|i| i.severity == haus_schema::Severity::Error) {
-                let message = format!(
-                    "the {key} of Accept is not a valid {type_name}: {} ({}, at {}); a codec runs after the schema, \
-                     so it can't accept it",
-                    i.message,
-                    i.code,
-                    i.path_string()
-                );
-                return Err(Box::new(
-                    Diagnostic::new(Severity::Error, ErrorCode::RuleVectors, message)
-                        .with_hint("Fix the value, or make it a Reject: rules add to the schema, they don't relax it."),
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Whether the gitignore-style `patterns` (npm's `files`, Cargo's `include`)

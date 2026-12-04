@@ -24,26 +24,22 @@
 use crate::files::{self, FileCache, Kind};
 use crate::locator::Explicit;
 use crate::packages::{Manifest, SCHEMA};
-use crate::resolve::{Options, PackageRule, Schema};
+use crate::resolve::{Options, Schema};
 use crate::{Error, Result, quote, shown, syntax};
 use haus::ErrorCode as Code;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 /// A schema package as a value (packages.md §3): its manifest and its
-/// schema text, checked as a package read from a directory is, and the
-/// program's choices for it: the implementations of its rules it supplies
-/// ([`Package::with_rule`]), or that it takes it shape-only
-/// ([`Package::shape_only`]).
+/// schema text, its rules included, checked as a package read from a
+/// directory is.
 #[derive(Debug, Clone)]
 pub struct Package {
     manifest: Manifest,
     pub(crate) text: Arc<PackageText>,
     /// Its directory's real path, if it was read from one.
     dir: Option<PathBuf>,
-    rules: Vec<PackageRule>,
-    shape_only: bool,
 }
 
 /// The texts of a package, as a compile takes them.
@@ -51,18 +47,15 @@ pub struct Package {
 pub struct PackageText {
     pub manifest: String,
     pub schema: String,
-    /// The documents of its rules it has (`rules/<name>.md`, by name), noted
-    /// when it was read from a directory; None for a package made from data,
-    /// which isn't checked for them (packages.md §3).
-    pub documents: Option<BTreeSet<String>>,
 }
 
 impl Package {
     /// A package made from plain data (packages.md §3): a manifest text and
     /// a schema text, checked as a package's files are, except for what
     /// concerns files: the manifest (`package-manifest`, at most 64 KiB) and
-    /// the schema's size (`file-too-large`, at most 1 MiB). Its `rules`
-    /// field and its imports are checked when a schema that reaches it is
+    /// the schema's size (`file-too-large`, at most 1 MiB). Its schema,
+    /// its rules and imports, and a manifest's field `rules` of packages.md
+    /// 0.2 (`package-manifest`) are checked when a schema that reaches it is
     /// compiled.
     pub fn make(manifest: &str, schema: &str) -> Result<Package> {
         let parsed = Manifest::parse(manifest).map_err(|reason| Error::new(Code::PackageManifest, reason))?;
@@ -70,16 +63,15 @@ impl Package {
             let reason = format!("the schema of {} has {} bytes, more than 1 MiB", quote(&parsed.name), schema.len());
             return Err(Error::new(Code::FileTooLarge, reason));
         }
-        let text = PackageText { manifest: manifest.to_owned(), schema: schema.to_owned(), documents: None };
-        Ok(Package { manifest: parsed, text: Arc::new(text), dir: None, rules: vec![], shape_only: false })
+        let text = PackageText { manifest: manifest.to_owned(), schema: schema.to_owned() };
+        Ok(Package { manifest: parsed, text: Arc::new(text), dir: None })
     }
 
     /// The package in the directory `dir`, read (packages.md §2): its
     /// `package.haus` and `schema.haus` as regular files, spelled exactly
     /// (`import-not-found`, `package-path`, `package-manifest`,
     /// `file-too-large`), the `version` of a `package.json` beside them
-    /// (`package-version`, read leniently), and which documents of its rules
-    /// it has (`rules/<name>.md`, looked at, not read).
+    /// (`package-version`, read leniently).
     pub fn read(dir: impl AsRef<Path>) -> Result<Package> {
         let dir = dir.as_ref();
         let real = dir.canonicalize().map_err(|e| Error::at(dir, Code::ImportNotFound, e))?;
@@ -101,15 +93,8 @@ impl Package {
         let schema = cache.schema(&path, Kind::PackageSchema, || {
             format!("{} has no {SCHEMA} next to its manifest ({})", quote(&manifest.name), shown(dir))
         })?;
-        let documents = manifest
-            .rules()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, rule)| rule)
-            .filter(|rule| files::rule_document(&real, rule))
-            .collect();
-        let text = PackageText { manifest: manifest_text, schema, documents: Some(documents) };
-        Ok(Package { manifest, text: Arc::new(text), dir: Some(real), rules: vec![], shape_only: false })
+        let text = PackageText { manifest: manifest_text, schema };
+        Ok(Package { manifest, text: Arc::new(text), dir: Some(real) })
     }
 
     /// Its manifest.
@@ -125,38 +110,6 @@ impl Package {
     /// Its directory, if it was read from one.
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
-    }
-
-    /// The same package, with the program's implementation `R` of one of
-    /// its rules (packages.md §7, "Supplying a rule"): decoding checks it on
-    /// every value of its type. A rule for a type the package's `rules`
-    /// field gives none is a mistake of the program's, reported when the
-    /// schema is compiled.
-    pub fn with_rule<R: haus::Rule>(self) -> Package {
-        self.with(PackageRule::of::<R>())
-    }
-
-    /// [`Package::with_rule`], with the rule as a value.
-    pub fn with(mut self, rule: PackageRule) -> Package {
-        self.rules.push(rule);
-        self
-    }
-
-    /// The same package, taken shape-only (packages.md §7): the rules of its
-    /// types are not checked, their values are checked for their shape
-    /// only, and `missing-rule` is not reported for them.
-    pub fn shape_only(self) -> Package {
-        Package { shape_only: true, ..self }
-    }
-
-    /// Whether it is taken shape-only.
-    pub fn is_shape_only(&self) -> bool {
-        self.shape_only
-    }
-
-    /// The implementations of its rules the program supplies.
-    pub fn rules(&self) -> &[PackageRule] {
-        &self.rules
     }
 
     /// The directory it is known by in a compile: its real one, or a name
@@ -350,43 +303,18 @@ fn normal(dir: &Path, relative: &str) -> Option<PathBuf> {
 impl Schema {
     /// Compile `sources` (packages.md §2): their entry file, the files it
     /// imports and the packages given, all values, reading no file. Every
-    /// rule of core §13.3 and §14 is checked, each reached package's `rules`
-    /// field, and that every rule the schema reaches has an implementation
-    /// (supplied with [`Package::with_rule`]) or its package is taken
-    /// shape-only (`missing-rule`).
+    /// rule of core §13.3 and §14 is checked, the rules of every file and
+    /// package it reaches are loaded (spec/rules.md §8), and each reached
+    /// package's manifest has no field `rules` of packages.md 0.2.
     pub fn compile(sources: &Sources) -> Result<Schema> {
         Schema::compile_options(sources, &Options::default())
     }
 
-    /// [`Schema::compile`], with the implementations of rules this program
-    /// has built in besides those its packages carry (a tool's official
-    /// rules).
-    pub fn compile_with(sources: &Sources, built_in: &[PackageRule]) -> Result<Schema> {
-        Schema::compile_options(sources, &Options { rules: built_in, ..Options::default() })
-    }
-
-    /// [`Schema::compile`], with `options`: their rules and packages taken
-    /// shape-only besides the packages' own, whether missing rules are
-    /// errors, the ids of files (`id`, `project`). Their packages, path
-    /// and root are the sources'.
+    /// [`Schema::compile`], with `options`: the ids of files (`id`,
+    /// `project`). Their packages, path and root are the sources'.
     pub fn compile_options(sources: &Sources, options: &Options) -> Result<Schema> {
-        let values = sources.packages.values();
-        let own = values.iter().flat_map(|p| p.rules().iter().cloned());
-        let rules: Vec<PackageRule> = options.rules.iter().cloned().chain(own).collect();
-        let shape_only: Vec<&str> = options
-            .shape_only
-            .iter()
-            .copied()
-            .chain(values.iter().filter(|p| p.is_shape_only()).map(Package::name))
-            .collect();
-        let options = Options {
-            packages: &sources.packages,
-            path: Some(&sources.entry),
-            root: Some(&sources.root),
-            rules: &rules,
-            shape_only: &shape_only,
-            ..*options
-        };
+        let options =
+            Options { packages: &sources.packages, path: Some(&sources.entry), root: Some(&sources.root), ..*options };
         Schema::compile_sources(sources, &options)
     }
 }

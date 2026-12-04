@@ -17,7 +17,7 @@
 
 use crate::decoded::{Decoded, hide};
 use crate::locate::{Lines, Node, locate};
-use crate::resolve::{PackageRule, Schema, TypeRule, tags};
+use crate::resolve::{Schema, TypeRule, tags};
 use crate::types::{Builtin, Case, Deprecation, Payload, Record, Type, Variant};
 use haus::stream::{Options as StreamOptions, Reader};
 use haus::{Encode, EncodeError, Encoder, ErrorCode as Code, Limits, Number, SyntaxError, Tag, Value};
@@ -134,9 +134,9 @@ enum More {
     /// The syntax or limit error of the text this issue is (spec §8): its
     /// place is its line and column, not a path, and it ended the check.
     Syntax(SyntaxError),
-    /// The package's rule that rejected the value (`rule-rejected`,
-    /// packages.md §6): the type's id and the rule's name.
-    Rule { type_id: String, rule: Option<String> },
+    /// The rule that rejected the value (`rule-rejected`, rules.md §9.5):
+    /// the type's id.
+    Rule { type_id: String },
 }
 
 impl Issue {
@@ -162,14 +162,12 @@ impl Issue {
         Issue::new(Severity::Error, code, message, vec![])
     }
 
-    /// Which package's rule rejected the value, for `rule-rejected`
-    /// (packages.md §6): the type's id and the rule's name. None for every
-    /// other issue (a schema decodes with no codecs: no `codec-rejected`).
+    /// The rule of which type rejected the value, for `rule-rejected`
+    /// (rules.md §9.5). None for every other issue (a schema decodes with no
+    /// codecs: no `codec-rejected`).
     pub fn rejection(&self) -> Option<haus::Rejection<'_>> {
         match (self.code, self.more.as_deref()) {
-            (Code::RuleRejected, Some(More::Rule { type_id, rule })) => {
-                Some(haus::Rejection::Rule { type_id, rule: rule.as_deref() })
-            }
+            (Code::RuleRejected, Some(More::Rule { type_id })) => Some(haus::Rejection::Rule { type_id }),
             _ => None,
         }
     }
@@ -188,7 +186,7 @@ impl Issue {
         self.code.docs()
     }
 
-    /// The JSON form of spec §17: `{ code, message, line?, column?, path, hint, type?, rule?, docs }`.
+    /// The JSON form of spec §17: `{ code, message, line?, column?, path, hint, type?, docs }`.
     pub fn to_json(&self) -> String {
         let rejection = self.rejection();
         haus::ErrorJson {
@@ -200,8 +198,6 @@ impl Issue {
             found: None,
             hint: self.hint(),
             type_id: rejection.map(haus::Rejection::type_id),
-            rule: rejection.and_then(haus::Rejection::rule),
-            missing: &[],
         }
         .write()
     }
@@ -268,7 +264,7 @@ impl Schema {
     /// writer writes. A secret in it is refused (`cannot-encode`, at the
     /// secret, spec §15 "Encoding a secret"): see [`Schema::encode_with`].
     /// It is checked with the type as [`Schema::decode`] checks a value, its
-    /// package rules included, so encoding what was decoded gives the same
+    /// rules included, so encoding what was decoded gives the same
     /// value back.
     pub fn encode(&self, name: &str, value: &Decoded) -> Result<Value, Issue> {
         self.encode_with(name, value, &EncodeOptions::default())
@@ -282,14 +278,11 @@ impl Schema {
             let message = "a Secret is not written unless secrets are revealed (EncodeOptions::reveal_secrets)";
             return Err(Issue::new(Severity::Error, Code::CannotEncode, message.into(), path));
         }
-        // A value a rule rejects can't be encoded (packages.md §6).
+        // A value a rule rejects can't be encoded (spec §15, "Rules").
         let rejected = |e: Issue| match e.rejection() {
-            Some(haus::Rejection::Rule { type_id, rule }) => Issue {
+            Some(haus::Rejection::Rule { type_id }) => Issue {
                 code: Code::CannotEncode,
-                message: match rule {
-                    Some(rule) => format!("{} (the rule {rule} of {type_id})", e.message),
-                    None => format!("{} (the rule of {type_id})", e.message),
-                },
+                message: format!("{} (the rule of {type_id})", e.message),
                 more: None,
                 ..e.clone()
             },
@@ -588,11 +581,8 @@ fn place(issues: &mut [Issue], text: &str) {
     }
 }
 
-/// A rule a value is checked by: its type's rule in the rule language (with the type's id), or a package's rule.
-enum Ruling<'s> {
-    Type(&'s TypeRule, &'s str),
-    Package(&'s PackageRule),
-}
+/// A rule a value is checked by: its type's rule, with the type's id.
+struct Ruling<'s>(&'s TypeRule, &'s str);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -627,7 +617,7 @@ struct Walker<'s, 'v> {
     marks: Marks,
     /// When decoding: the paths of the secrets decoded, to hide them in the result.
     secrets: Vec<Vec<Segment>>,
-    /// When only checking: how many types with a package rule the walk is
+    /// When only checking: how many types with a rule the walk is
     /// inside. Their values are built as decoding builds them, so that a
     /// rule is handed the same value either way (packages.md §6).
     in_rules: usize,
@@ -808,7 +798,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     /// Whether the walk builds the value decoded: when decoding, and inside
-    /// a type with a package rule, which is handed that value.
+    /// a type with a rule, which is handed that value.
     fn building(&self) -> bool {
         self.decoding() || self.in_rules > 0
     }
@@ -966,7 +956,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     // The walk recurses through `value`, `shape`, `child` and the containers'
     // methods once per level of the value, so these keep their frames small
     // (the depth limit must fit a thread's stack in a debug build too): work
-    // done only after a problem, or for a type with a package rule, is in
+    // done only after a problem, or for a type with a rule, is in
     // methods of its own, and the parts of a container are walked by plain
     // loops, not iterator adapters, whose calls would each add a frame.
 
@@ -990,17 +980,14 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// [`Walker::value`] for a type with rules (spec/rules.md §9, packages.md
     /// §6): the value decoded is built, also when only checking, and handed to
     /// them. A type's rule in the rule language comes before (and instead of)
-    /// a package rule for it.
+    /// a rule for it.
     #[inline(never)]
     fn with_rules(&mut self, v: &'v Value, ty: &Type, loc: Loc) -> Option<Value> {
         let schema = self.schema;
         let (mut t, mut rules) = (ty, vec![]);
         while let Type::Ref(id) = t {
             let instance = schema.instance(*id);
-            match schema.type_rule(*id) {
-                Some(rule) => rules.push(Ruling::Type(rule, &instance.id)),
-                None => rules.extend(schema.rule_of(instance).map(Ruling::Package)),
-            }
+            rules.extend(schema.type_rule(*id).map(|rule| Ruling(rule, &instance.id)));
             t = &instance.body;
         }
         self.in_rules += 1;
@@ -1012,19 +999,12 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// The rules of the types a value was decoded as, checked on the value
     /// decoded (`out`), after its parts and before any codec, when decoding
     /// and when only checking alike. A value a rule rejects is
-    /// `rule-rejected`, at the place of the type, with its id (and the
-    /// package rule's name); the message is the rule's.
+    /// `rule-rejected`, at the place of the type, with its id; the message
+    /// is the rule's.
     fn ruled(&mut self, rules: &[Ruling], out: Value, loc: Loc) -> Option<Value> {
-        for rule in rules {
-            let (checked, rejected) = match rule {
-                Ruling::Type(r, id) => {
-                    (r.program.check(r.index, &out), More::Rule { type_id: (*id).to_owned(), rule: None })
-                }
-                Ruling::Package(r) => {
-                    ((r.check)(&out), More::Rule { type_id: r.id.to_string(), rule: Some(r.name.to_string()) })
-                }
-            };
-            if let Err(reason) = checked {
+        for Ruling(rule, id) in rules {
+            if let Err(reason) = rule.program.check(rule.index, &out) {
+                let rejected = More::Rule { type_id: (*id).to_owned() };
                 self.report_more(Severity::Error, Code::RuleRejected, reason, Some(rejected), span(loc));
                 return None;
             }

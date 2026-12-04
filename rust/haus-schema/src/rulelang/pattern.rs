@@ -152,7 +152,7 @@ impl Builder {
         }
         double[0] = top.null.len() > 1;
         finals[0] = top.null.into_iter().next();
-        let auto = Automaton { classes: self.classes, edges: self.edges, finals, slots };
+        let auto = Automaton::new(self.classes, self.edges, finals, slots);
         match ambiguity(&auto, &self.doubles, &double) {
             Some(witness) => Err(witness),
             None => Ok(auto),

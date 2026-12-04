@@ -105,7 +105,7 @@ pub struct CheckArgs {
 }
 
 /// Where the schema packages that schemas import are (packages.md §2): the
-/// official ones are built in, with their rules; others are given
+/// official ones are built in; others are given
 /// explicitly, each by its directory or in a folder of packages. This tool
 /// searches for none (no `node_modules`, no other ecosystem's folders).
 #[derive(Debug, Args)]
@@ -126,12 +126,13 @@ pub struct PackageArgs {
 pub enum PackageCommand {
     /// Check a schema package before publishing it.
     ///
-    /// Its manifest (package.haus) and schema (schema.haus, with its imports
-    /// resolved), its rules (the manifest's field, their prose and test
-    /// vectors), and the wrappers of package managers next to them:
-    /// package.json, Cargo.toml and pyproject.toml give the manifest's
-    /// version, ship package.haus, schema.haus and the rules' files, declare
-    /// every package the schema imports, and run nothing
+    /// Its manifest (package.haus, without the rules field of packages
+    /// 0.2) and schema (schema.haus, with its imports resolved), the rules
+    /// in its schema (they load, and their ok and bad examples hold), and
+    /// the wrappers of package managers next to them: package.json,
+    /// Cargo.toml and pyproject.toml give the manifest's version, ship
+    /// package.haus and schema.haus, declare every package the schema
+    /// imports, and run nothing
     /// when installed (no npm install scripts). The files are only read:
     /// nothing is run, packed or fetched.
     Check(PackageCheckArgs),

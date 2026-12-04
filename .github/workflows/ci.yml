@@ -180,6 +180,13 @@ jobs:
       - name: Test the 512 KiB stack (release)
         working-directory: rust
         run: cargo test --workspace --all-features --release -- 512_kib_thread
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite (test-suite/rules)
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner
+          node test-suite/rules/check.ts -- rust/target/release/examples/rule_runner
 
   typescript:
     name: TypeScript
@@ -246,7 +253,7 @@ jobs:
         working-directory: roc
         run: |
           roc fmt --check package
-          (cd package && roc test ConformanceTest.roc && roc test TimeTest.roc)
+          (cd package && roc test ConformanceTest.roc && roc test StdTimeTest.roc)
           (cd package && roc test Decode.roc && roc test Encode.roc && roc test Int.roc && roc test Streaming.roc && roc test StreamSuiteTest.roc && roc test Secret.roc && roc test Value.roc)
           (cd package && roc test JsonValue.roc && roc test FromJson.roc && roc test ToJson.roc)
           (cd package && roc test Rules.roc)
@@ -256,6 +263,11 @@ jobs:
           (cd closure-test && roc test main.roc)
           (cd rules-test && roc test main.roc)
           (cd rule-language-test && roc test main.roc)
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite (test-suite/rules)
+        run: node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh
 
   python:
     name: Python

@@ -20,7 +20,7 @@ import ErrorCode
 import Int
 import JsonValue
 import Secret
-import Time
+import StdTime
 import Value
 import Decode
 import Encode
@@ -167,11 +167,11 @@ FromJson := [].{
 		_ => expected("a string holding a number (Decimal)", j)
 	}
 
-	## A std/time value: the string, checked by the std/time profile.
+	## A std/time value: the string, checked by its type's rule (`invalid-time`).
 	time : Str -> (JsonValue -> Try(Str, Decode.Error))
 	time = |name| |j| match j {
 		String(s) => {
-			Time.check(name, s).map_err(|reason| { code: ErrorCode.invalid_time, reason, path: "", detail: None })?
+			StdTime.check(name, s).map_err(|why| { code: ErrorCode.invalid_time, reason: Decode.invalid_time(name, s, why), path: "", detail: None })?
 			Ok(s)
 		}
 		_ => expected("a string (${name})", j)
@@ -215,23 +215,6 @@ FromJson := [].{
 	codec_inside = |j, type, check, base, decode| {
 		check(j)?
 		codec(j, type, base, decode)
-	}
-
-	## A type with a package's rule, checked by the codec its Roc package
-	## ships: its base reader first, then the codec. A value the codec
-	## rejects is `rule-rejected`, with `Rule({ type, rule: name })`
-	## (packages.md §6, as `Decode.rule`).
-	rule : JsonValue, Str, Str, (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
-	rule = |j, type, name, base, decode| match base(j) {
-		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.rule_rejected, reason, path: "", detail: Rule({ type, rule: name }) })
-		Err(e) => Err(e)
-	}
-
-	## `rule` for a type whose parts have codecs of their own (as `codec_inside`).
-	rule_inside : JsonValue, Str, Str, (JsonValue -> Try({}, Decode.Error)), (JsonValue -> Try(b, Decode.Error)), (b -> Try(t, Str)) -> Try(t, Decode.Error)
-	rule_inside = |j, type, name, check, base, decode| {
-		check(j)?
-		rule(j, type, name, base, decode)
 	}
 
 	# The checks of a codec's type for the codecs of its parts, as
@@ -837,15 +820,11 @@ expect ["{\"_tag\": 1}", "{\"_tag\": null}", "{\"_tag\": [\"A\"]}", "{\"_tag\": 
 expect code_of("{\"_tag\": \"some\", \"value\": 1}", |j| FromJson.maybe(j, True, FromJson.i32)) == "invalid-tag at $" and code_of("{\"_tag\": true}", |j| FromJson.result(j, FromJson.i32, FromJson.str)) == "invalid-tag at $"
 expect ["5", "null", "{}", "[]", "[1]", "[1, 2, 3]"].map(|vs| code_of("{\"_tag\": \"Point\", \"values\": ${vs}}", |j| FromJson.args(FromJson.variant(j, "Shape")?.1, 2))) == ["wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $", "wrong-payload at $"]
 expect code_of("1", |_| FromJson.no_json_form("Odd", "_args")) == "no-json-form at $" and FromJson.within_depth(Null, |_| Ok(nest(257)), Encode.any).map_ok(|_| {}).map_err(|e| e.code) == Err("nesting-too-deep")
-# A package's rule is not a codec (packages.md §6): its rejection is `rule-rejected`.
-expect code_of("1", |j| FromJson.rule(j, "@acme/ids@1#Id", "ulid", FromJson.i32, |_| Err("no"))) == "rule-rejected at $" and code_of("\"1\"", |j| FromJson.rule(j, "@acme/ids@1#Id", "ulid", FromJson.i32, |_| Err("no"))) == "type-mismatch at $"
-# An application's codec's rejection is `codec-rejected` (spec §13.4), never `type-mismatch`; each carries its type id (and a rule's its name).
+# An application's codec's rejection is `codec-rejected` (spec §13.4), never `type-mismatch`; it carries its type id.
 expect code_of("1", |j| FromJson.codec(j, "@acme/ids@1#Id", FromJson.i32, |_| Err("no"))) == "codec-rejected at $" and code_of("\"1\"", |j| FromJson.codec(j, "@acme/ids@1#Id", FromJson.i32, |_| Err("no"))) == "type-mismatch at $"
 expect {
 	read("[1]", |j| FromJson.list(j, |x| FromJson.codec(x, "@acme/ids@1#Id", FromJson.i32, |_| Err("too small"))))
 		== Err({ code: "codec-rejected", reason: "too small", path: "[0]", detail: Codec({ type: "@acme/ids@1#Id" }) })
-		and read("1", |j| FromJson.rule_inside(j, "@haus-fmt/money@1#Currency", "iso", |_| Ok({}), FromJson.i32, |_| Err("not ISO 4217")))
-			== Err({ code: "rule-rejected", reason: "not ISO 4217", path: "", detail: Rule({ type: "@haus-fmt/money@1#Currency", rule: "iso" }) })
 		and read("1", |j| FromJson.secret(j, "Secret Id", |x| FromJson.codec(x, "@acme/ids@1#Id", FromJson.i32, |_| Err("no"))))
 			== Err({ code: "invalid-secret", reason: "not a valid Secret Id (the value is hidden)", path: "", detail: None })
 }

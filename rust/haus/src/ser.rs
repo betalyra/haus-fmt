@@ -72,7 +72,7 @@ pub struct Encoder {
     payload: bool,
     /// Secrets are written in full (spec §15, `revealSecrets`).
     reveal: bool,
-    /// Package rules are checked ([`ruled`]): not when a decoder encodes a
+    /// Rules are checked ([`ruled`]): not when a decoder encodes a
     /// value whose rules it checked as it decoded it.
     rules: bool,
     budget: Budget,
@@ -148,7 +148,7 @@ impl Encoder {
         }
     }
 
-    /// The same encoder, checking no package rule: for the value a decoder
+    /// The same encoder, checking no rule: for the value a decoder
     /// hands a rule ([`crate::de::ruled`]), whose parts' rules it checked.
     pub(crate) fn without_rules(self) -> Encoder {
         Encoder { rules: false, ..self }
@@ -419,8 +419,8 @@ pub fn codec<C: Codec>(x: &C::Target, e: Encoder) -> R {
     C::encode(x).encode_with(e)
 }
 
-/// A value of a type with the package rule `Ru`, encoded with `e`: the rule
-/// decides on the value encoded (packages.md §6), and a value it rejects is
+/// A value of a type with the rule `Ru`, encoded with `e`: the rule decides
+/// on the value encoded (rules.md §9.1), and a value it rejects is
 /// `cannot-encode`, at the place of the type.
 pub fn ruled<Ru: Ruled>(value: Value, e: Encoder) -> R {
     match e.rules {
@@ -433,15 +433,11 @@ pub fn ruled<Ru: Ruled>(value: Value, e: Encoder) -> R {
 #[cold]
 #[inline(never)]
 fn cannot_encode<Ru: Ruled>(reason: String) -> EncodeError {
-    let rule = match Ru::NAME {
-        Some(name) => format!("the rule {name} of {}", Ru::ID),
-        None => format!("the rule of {}", Ru::ID),
-    };
-    EncodeError::new(Code::CannotEncode, format!("{reason} ({rule})"))
+    EncodeError::new(Code::CannotEncode, format!("{reason} (the rule of {})", Ru::ID))
 }
 
-/// A type with the package rule `Ru` and the codec `C`: back to its base
-/// type, encoded, then checked by the rule.
+/// A type with the rule `Ru` and the codec `C`: back to its base type,
+/// encoded, then checked by the rule.
 pub fn codec_ruled<C: Codec, Ru: Ruled>(x: &C::Target, e: Encoder) -> R {
     ruled::<Ru>(codec::<C>(x, e)?, e)
 }

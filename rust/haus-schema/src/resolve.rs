@@ -15,7 +15,7 @@ use crate::rulelang::{self, Arg, Compiled, Shapes, SingleCase, TypeItem};
 use crate::sources::Sources;
 use crate::syntax::{self, Attribute, STD_TIME, Ty, deprecation, unknown_type};
 use crate::types::{Builtin, Case, Deprecation, Field, Instance, InstanceId, Payload, Record, Type, Variant};
-use crate::{Error, MissingRule, Result, Warning, quote, shown};
+use crate::{Error, Result, Warning, quote, shown};
 use haus::ErrorCode as Code;
 use haus::{Limits, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -62,60 +62,11 @@ pub struct Options<'a> {
     /// Leave the attributes of every file out, as if they weren't written:
     /// decoding is the same (spec §15). For tests of that.
     pub without_attributes: bool,
-    /// The implementations of package rules this program has (packages.md
-    /// §6, §7): decoding checks them on the values of their types, and a
-    /// type the schema reaches whose package gives it a rule must have one,
-    /// else the schema is `missing-rule`.
-    pub rules: &'a [PackageRule],
-    /// The packages taken shape-only (packages.md §7, by name): the rules of
-    /// their types are not checked, and not required.
-    pub shape_only: &'a [&'a str],
-    /// Whether a rule the schema reaches without an implementation is an
-    /// error (`missing-rule`, the default). Tools without a program to
-    /// supply rules (`haus check`, editors) set it to false and point the
-    /// rules out instead ([`SchemaPackage::rules`], packages.md §7, "Tools").
-    pub require_rules: bool,
-    /// Whether packages read from directories must have the document of
-    /// each rule their manifest names, `rules/<name>.md` (packages.md §4;
-    /// the default). haus-fmt-build leaves it to `haus package check` for
-    /// package crates, whose files Cargo gives.
-    pub rule_documents: bool,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Options {
-            packages: &NoImports,
-            path: None,
-            id: None,
-            project: None,
-            root: None,
-            without_attributes: false,
-            rules: &[],
-            shape_only: &[],
-            require_rules: true,
-            rule_documents: true,
-        }
-    }
-}
-
-/// The implementation of a package's rule for one type (packages.md §6): a
-/// check of the value the schema decoded, which decoding runs on every
-/// value of the type, before any codec.
-#[derive(Debug, Clone)]
-pub struct PackageRule {
-    /// The type's id: `@haus-fmt/money@1#Currency`.
-    pub id: String,
-    /// The rule's name, as the package's manifest gives it: `iso`.
-    pub name: String,
-    /// Ok if the rule accepts the value, else why not.
-    pub check: fn(&haus::Value) -> std::result::Result<(), String>,
-}
-
-impl PackageRule {
-    /// The rule `R` implements.
-    pub fn of<R: haus::Rule>() -> PackageRule {
-        PackageRule { id: R::ID.to_owned(), name: R::NAME.to_owned(), check: R::check }
+        Options { packages: &NoImports, path: None, id: None, project: None, root: None, without_attributes: false }
     }
 }
 
@@ -143,11 +94,6 @@ pub struct SchemaPackage {
     pub version: String,
     /// Its directory (a real path).
     pub dir: PathBuf,
-    /// Its types that have a rule, with the rule's name (its manifest's
-    /// `rules`, packages.md §4, checked): `("Currency", "iso")`.
-    pub rules: Vec<(String, String)>,
-    /// Whether the program takes it shape-only ([`Options::shape_only`]).
-    pub shape_only: bool,
 }
 
 /// A schema file, its imports resolved and every rule of spec §14 checked.
@@ -162,9 +108,6 @@ pub struct Schema {
     warnings: Vec<Warning>,
     packages: Vec<SchemaPackage>,
     files: Vec<SchemaFile>,
-    /// The package rules decoding checks, by type id: those the program
-    /// implements, of packages not taken shape-only.
-    rules: HashMap<String, PackageRule>,
     /// Per instance, its type's rule in the rule language, if it has one
     /// (spec/rules.md); empty for a schema without rules.
     type_rules: Vec<Option<TypeRule>>,
@@ -181,10 +124,11 @@ pub(crate) struct TypeRule {
 /// directly or not. Code generators make one module of each.
 #[derive(Debug, Clone)]
 pub struct SchemaFile {
-    /// Its real path; None for a schema given as text.
+    /// Its real path; None for a schema given as text and for a standard
+    /// module.
     pub path: Option<PathBuf>,
-    /// Its id (spec §13.3): `@haus-fmt/money@1`, `shop/src/common`; None for
-    /// a schema given as text without one.
+    /// Its id (spec §13.3): `@haus-fmt/money@1`, `shop/src/common`,
+    /// `std/uuid`; None for a schema given as text without one.
     pub id: Option<String>,
     /// The package's name, for a package's `schema.haus`; None for a file outside packages.
     pub package: Option<String>,
@@ -211,10 +155,16 @@ impl SchemaFile {
         &self.definitions[..self.own]
     }
 
-    /// The types the file imports from packages and files (not std/time), by
-    /// the name they have in it.
+    /// The types the file imports from packages, files and std/uuid (not
+    /// std/time, whose types are built in), by the name they have in it.
     pub fn imported(&self) -> &[Definition] {
         &self.definitions[self.own..]
+    }
+
+    /// Whether it is a standard module loaded from its text (`std/uuid`,
+    /// spec §13.2), which ships with haus: code generators don't generate it.
+    pub fn is_standard(&self) -> bool {
+        self.path.is_none() && self.package.is_none() && self.id.as_deref().is_some_and(|id| id.starts_with("std/"))
     }
 
     /// What to point out in the file, in source order (as [`Schema::warnings`]).
@@ -271,52 +221,16 @@ impl Schema {
         &self.packages
     }
 
-    /// The package rule decoding checks on values of `instance`, if any:
-    /// a named type without parameters whose rule the program implements.
-    pub fn rule_of(&self, instance: &Instance) -> Option<&PackageRule> {
-        self.rules.get(&instance.id).filter(|_| instance.args.is_empty())
-    }
-
     /// The rule in the rule language decoding checks on values of the
     /// instance `id`, if its type has one.
     pub(crate) fn type_rule(&self, id: InstanceId) -> Option<&TypeRule> {
         self.type_rules.get(id.0).and_then(Option::as_ref)
     }
 
-    /// Whether decoding checks a rule on values of the instance `id`: the
-    /// rule of its type, or a package rule the program implements.
+    /// Whether decoding checks a rule on values of the instance `id`.
     #[inline]
     pub(crate) fn has_rule(&self, id: InstanceId) -> bool {
-        (!self.type_rules.is_empty() && self.type_rule(id).is_some())
-            || (!self.rules.is_empty() && self.rule_of(self.instance(id)).is_some())
-    }
-
-    /// The rules of the types the schema reaches (packages.md §7): each type
-    /// id, its rule's name, and whether the program implements it, sorted by
-    /// id. A type of a package taken shape-only is left out.
-    pub fn reached_rules(&self) -> Vec<(String, String, bool)> {
-        let ruled: HashMap<String, &str> = self
-            .packages
-            .iter()
-            .filter(|p| !p.shape_only)
-            .flat_map(|p| {
-                let id = format!("{}@{}", p.name, p.version.split('.').next().unwrap_or_default());
-                p.rules.iter().map(move |(ty, rule)| (format!("{id}#{ty}"), rule.as_str()))
-            })
-            .collect();
-        let roots = self.files.iter().enumerate().filter(|(i, f)| *i == 0 || f.package.is_none());
-        let roots = roots.flat_map(|(_, f)| f.definitions().iter().map(|d| d.template));
-        let mut found: Vec<(String, String, bool)> = reached(&self.instances, roots)
-            .into_iter()
-            .map(|id| &self.instances[id.0])
-            .filter(|i| i.args.is_empty())
-            .filter_map(|i| {
-                ruled.get(&i.id).map(|rule| (i.id.clone(), (*rule).to_owned(), self.rules.contains_key(&i.id)))
-            })
-            .collect();
-        found.sort();
-        found.dedup();
-        found
+        !self.type_rules.is_empty() && self.type_rule(id).is_some()
     }
 
     /// Every file the schema loaded: the root first, then the files and
@@ -404,67 +318,6 @@ impl Schema {
     }
 }
 
-/// `missing-rule` (packages.md §7) for the types `schema` reaches whose
-/// package gives them a rule the program has no implementation of: one
-/// error, at no place, listing every such type id ([`Error::missing`]).
-fn missing_rules(schema: &Schema) -> Result<()> {
-    let missing: Vec<MissingRule> = schema
-        .reached_rules()
-        .into_iter()
-        .filter(|(_, _, implemented)| !implemented)
-        .map(|(type_id, rule, _)| MissingRule { type_id, rule })
-        .collect();
-    match missing.is_empty() {
-        true => Ok(()),
-        false => Err(Error::missing_rules(missing)),
-    }
-}
-
-/// The message of `missing-rule` for the type `id` with the rule `rule`.
-pub fn missing_rule(id: &str, rule: &str) -> String {
-    format!(
-        "{id} has the rule {rule}, and this program has no implementation of it: add the package's rule \
-         (with_rule), or take the package shape-only (shape_only)"
-    )
-}
-
-/// The named types reachable from the instances `roots`, through any type,
-/// in any package (packages.md §7): each instance once.
-pub(crate) fn reached(instances: &[Instance], roots: impl IntoIterator<Item = InstanceId>) -> HashSet<InstanceId> {
-    let mut seen: HashSet<InstanceId> = HashSet::new();
-    // Records and variants are shared (an argument used twice): each is walked once.
-    let mut shared: HashSet<*const ()> = HashSet::new();
-    let mut stack: Vec<&Type> = vec![];
-    for id in roots {
-        if seen.insert(id) {
-            stack.push(&instances[id.0].body);
-            stack.extend(&instances[id.0].args);
-        }
-    }
-    while let Some(ty) = stack.pop() {
-        match ty {
-            Type::Ref(id) if seen.insert(*id) => {
-                stack.push(&instances[id.0].body);
-                stack.extend(&instances[id.0].args);
-            }
-            Type::Array(t) | Type::Map(t) | Type::Maybe(t) | Type::Secret(t) => stack.push(t),
-            Type::Record(r) if shared.insert(Arc::as_ptr(r).cast()) => stack.extend(r.fields.iter().map(|f| &f.ty)),
-            Type::Variant(v) if shared.insert(Arc::as_ptr(v).cast()) => {
-                for case in &v.cases {
-                    match &case.payload {
-                        Payload::None => {}
-                        Payload::Record(r) => stack.extend(r.fields.iter().map(|f| &f.ty)),
-                        Payload::Named(t) => stack.push(t),
-                        Payload::Positional(ts) => stack.extend(ts),
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    seen
-}
-
 /// The tags of a variant, for messages: `one of A, B`, or `any tag` for `< >`.
 pub(crate) fn tags(v: &Variant) -> String {
     let names: Vec<&str> = v.cases.iter().map(|c| c.tag.as_str()).collect();
@@ -532,6 +385,8 @@ struct Loader<'a> {
     /// The `schema.haus` of copies of packages (identical to the one
     /// loaded), whose imports were resolved too.
     copies: HashSet<PathBuf>,
+    /// The standard modules loaded from their texts (std/uuid), by module.
+    standard: HashMap<String, usize>,
     /// The files and packages compiled, as values: no file is read.
     sources: Option<&'a Sources>,
     instances: Vec<Instance>,
@@ -561,6 +416,7 @@ impl<'a> Loader<'a> {
             loading: vec![],
             files,
             copies: HashSet::new(),
+            standard: HashMap::new(),
             sources: None,
             instances: vec![],
             def_of: vec![],
@@ -646,41 +502,26 @@ impl<'a> Loader<'a> {
         let files: Vec<SchemaFile> = (0..self.units.len()).map(|u| self.file(u)).collect();
         let warnings = files[root].warnings.clone();
         let (definitions, own) = (files[root].definitions.clone(), files[root].own);
+        // A manifest with the field `rules` of packages.md 0.2: its rules would go unchecked.
         let packages = self
             .packages
             .values()
             .map(|r| {
+                let manifest = &r.found.manifest;
+                manifest.rules_field().map_err(|reason| Error::new(Code::PackageManifest, reason))?;
                 Ok(SchemaPackage {
-                    name: r.found.manifest.name.clone(),
-                    version: r.found.manifest.version.clone(),
+                    name: manifest.name.clone(),
+                    version: manifest.version.clone(),
                     dir: r.found.dir.clone(),
-                    rules: self.package_rules(r)?,
-                    shape_only: self.options.shape_only.contains(&r.found.manifest.name.as_str()),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let shape_only = |id: &str| {
-            let package = id.split_once('#').and_then(|(m, _)| m.rsplit_once('@')).map_or(id, |(p, _)| p);
-            self.options.shape_only.contains(&package)
-        };
-        let rules = self.options.rules.iter().filter(|r| !shape_only(&r.id)).map(|r| (r.id.clone(), r.clone()));
-        let rules = rules.collect();
         let mut by_name = HashMap::with_capacity(definitions.len());
         for (i, d) in definitions.iter().enumerate() {
             by_name.entry(d.name.clone()).or_insert(i);
         }
         let instances = std::mem::take(&mut self.instances);
-        let mut schema = Schema {
-            instances,
-            own,
-            definitions,
-            by_name,
-            warnings,
-            packages,
-            files,
-            rules: HashMap::new(),
-            type_rules: vec![],
-        };
+        let mut schema = Schema { instances, own, definitions, by_name, warnings, packages, files, type_rules: vec![] };
         // The rules of every file, once the types are resolved (spec/rules.md §8),
         // the files it imports first; their examples decode with no rule yet.
         let mut type_rules: Vec<Option<TypeRule>> = vec![];
@@ -698,45 +539,7 @@ impl<'a> Loader<'a> {
             schema.files[u].rules = Some(Arc::new(compiled));
         }
         schema.type_rules = type_rules;
-        schema.rules = rules;
-        match self.options.require_rules {
-            true => missing_rules(&schema).map(|()| schema),
-            false => Ok(schema),
-        }
-    }
-
-    /// The rules of the package reached as `r`, its manifest's `rules`
-    /// field checked (packages.md §4): each type defined in its schema,
-    /// without parameters and not a `Stream`, and for a package read from a
-    /// directory each rule's document, `rules/<name>.md`, a regular file.
-    /// Otherwise `package-manifest`, naming the package and the type or file.
-    fn package_rules(&self, r: &Reached) -> Result<Vec<(String, String)>> {
-        let manifest = &r.found.manifest;
-        let invalid = |reason: String| Error::new(Code::PackageManifest, reason);
-        let rules = manifest.rules().map_err(invalid)?;
-        let unit = &self.units[self.by_path[&r.path]];
-        let name = quote(&manifest.name);
-        for (ty, rule) in &rules {
-            let def = unit.own.get(ty).map(|&d| &unit.file.types[d]);
-            let wrong = match def {
-                None => Some("which its schema doesn't define"),
-                Some(d) if !d.params.is_empty() => Some("which has parameters: a rule is for a type without them"),
-                Some(d) if matches!(&d.ty, Ty::Name { name, .. } if name == "Stream") => {
-                    Some("which is a Stream: a rule decides on one value of its type")
-                }
-                Some(_) => None,
-            };
-            if let Some(why) = wrong {
-                return Err(invalid(format!("the rules of {name} name the type {}, {why}", quote(ty))));
-            }
-            if self.options.rule_documents && !r.found.has_document(rule) {
-                return Err(invalid(format!(
-                    "{name} gives {} the rule {rule}, but has no rules/{rule}.md, a regular file, that defines it",
-                    quote(ty)
-                )));
-            }
-        }
-        Ok(rules)
+        Ok(schema)
     }
 
     /// The rules of the file `u`, through the load checks (spec/rules.md
@@ -977,17 +780,24 @@ impl<'a> Loader<'a> {
                     );
                     return Err(self.lift(at(Code::UnknownModule, reason)));
                 }
-                if module != "time" {
-                    let reason = format!("unknown standard module {} (there is std/time)", quote(&imp.module));
+                if module == "time" {
+                    for (n, pos) in &imp.names {
+                        let Some(&t) = STD_TIME.iter().find(|t| *t == n) else {
+                            let reason = format!("std/time has no type {n} (it has {})", STD_TIME.join(", "));
+                            return Err(self.lift(Fail { unit, pos: *pos, code: Code::UnknownImport, reason }));
+                        };
+                        self.bring(unit, n, *pos, None, Some(t))?;
+                    }
+                    continue;
+                }
+                let Some(text) = crate::std_module(&imp.module) else {
+                    let known: Vec<&str> = crate::STD_MODULES.iter().map(|(m, _)| *m).collect();
+                    let reason =
+                        format!("unknown standard module {} (there are {})", quote(&imp.module), known.join(" and "));
                     return Err(self.lift(at(Code::UnknownModule, reason)));
-                }
-                for (n, pos) in &imp.names {
-                    let Some(&t) = STD_TIME.iter().find(|t| *t == n) else {
-                        let reason = format!("std/time has no type {n} (it has {})", STD_TIME.join(", "));
-                        return Err(self.lift(Fail { unit, pos: *pos, code: Code::UnknownImport, reason }));
-                    };
-                    self.bring(unit, n, *pos, None, Some(t))?;
-                }
+                };
+                let dep = self.standard(unit, imp, text)?;
+                self.bring_all(unit, imp, dep)?;
                 continue;
             }
             let is_module = (imp.module.starts_with('@') && imp.module.contains('/'))
@@ -1001,20 +811,38 @@ impl<'a> Loader<'a> {
                 return Err(self.lift(at(Code::UnknownModule, reason)));
             }
             let dep = self.import(unit, imp)?;
-            for (n, pos) in &imp.names {
-                let Some(&d) = self.units[dep].own.get(n) else {
-                    let mut has: Vec<&str> = self.units[dep].file.types.iter().map(|t| t.name.as_str()).collect();
-                    has.dedup();
-                    let list = if has.is_empty() { String::new() } else { format!(" (it has {})", has.join(", ")) };
-                    let reason = format!("{} has no type {n}{list}", quote(&imp.module));
-                    return Err(self.lift(Fail { unit, pos: *pos, code: Code::UnknownImport, reason }));
-                };
-                self.bring(unit, n, *pos, Some((dep, d)), None)?;
-            }
+            self.bring_all(unit, imp, dep)?;
         }
         Ok(())
     }
 
+    /// Puts the names `imp` imports from the file `dep` in scope.
+    fn bring_all(&mut self, unit: usize, imp: &syntax::Import, dep: usize) -> Result<()> {
+        for (n, pos) in &imp.names {
+            let Some(&d) = self.units[dep].own.get(n) else {
+                let mut has: Vec<&str> = self.units[dep].file.types.iter().map(|t| t.name.as_str()).collect();
+                has.dedup();
+                let list = if has.is_empty() { String::new() } else { format!(" (it has {})", has.join(", ")) };
+                let reason = format!("{} has no type {n}{list}", quote(&imp.module));
+                return Err(self.lift(Fail { unit, pos: *pos, code: Code::UnknownImport, reason }));
+            };
+            self.bring(unit, n, *pos, Some((dep, d)), None)?;
+        }
+        Ok(())
+    }
+
+    /// The standard module `imp` names (`std/uuid`), whose text is `text`,
+    /// loaded once for the schema: a file with the module as its id, so its
+    /// types are `std/uuid#Uuid`.
+    fn standard(&mut self, unit: usize, imp: &syntax::Import, text: &str) -> Result<usize> {
+        if let Some(&loaded) = self.standard.get(&imp.module) {
+            return Ok(loaded);
+        }
+        let origin = Some((unit, imp.pos, imp.module.clone()));
+        let loaded = self.load(text.to_owned(), None, None, Some(imp.module.clone()), origin)?;
+        self.standard.insert(imp.module.clone(), loaded);
+        Ok(loaded)
+    }
     /// Puts an imported name in scope, once.
     fn bring(
         &mut self,
@@ -1075,7 +903,12 @@ impl<'a> Loader<'a> {
         // A locator's error without a code (an application's locator) leaves the import unavailable.
         let found = found.map_err(|e| {
             let code = e.code().unwrap_or(Code::ImportUnavailable);
-            self.lift(at(code, format!("can't import {label}: {}", e.reason())))
+            // The former official package (spec §13.2, prelude.std.uuid-moved).
+            let moved = match (name, code) {
+                ("@haus-fmt/uuid", Code::ImportNotFound) => format!("; {}", syntax::UUID_MOVED),
+                _ => String::new(),
+            };
+            self.lift(at(code, format!("can't import {label}: {}{moved}", e.reason())))
         })?;
         if let (Some(wanted), Some(package)) = (wanted, &found.package) {
             let version = quote(&package.manifest.version);

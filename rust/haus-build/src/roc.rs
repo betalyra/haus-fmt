@@ -12,7 +12,8 @@
 //! | `Array a`, `Map v`         | `List(a)`, `List((Str, v))`                   |
 //! | `Int`, `Int8`…`UInt64`     | `Int` (any size, exact digits), `I8`…`U64`    |
 //! | `Float32`, `Float64`       | `F32`, `F64`                                  |
-//! | `Decimal`, std/time        | `Str` (exact text; std/time checked)          |
+//! | `Decimal`, std/time        | `Str` (exact text; std/time checked by its rules, `haus.StdTime`) |
+//! | std/uuid's `Uuid`          | `haus.StdUuid.Uuid`, from its module in the haus package |
 //! | `< >`                      | `[Bare(Str), Other(Str, List(Value))]`        |
 //! | `Any`                      | `Value`                                       |
 //! | `Secret a`                 | `Secret(a)` (`<redacted>` when inspected)     |
@@ -30,11 +31,10 @@
 //! (`List`, `F64`, `Box`, `Value`) gets a `_` at the end in Roc (`List_`);
 //! its functions keep their names (`decode_list`). A codec is a Roc module
 //! with `Target`, `decode : Base -> Try(Target, Str)` and `encode : Target -> Base`:
-//! the app's (`Cents`) or a package's (`money.Iso`, imported as `import money.Iso`).
-//! A codec of the type's own package (`money.IsoCurrency` for
-//! `@haus-fmt/money@1#Currency`) is the package's rule: generated code runs
-//! it with `Decode.rule`, so that its rejection is `rule-rejected`, and an
-//! application's with `Decode.codec`, `codec-rejected` (packages.md §6).
+//! the app's (`Cents`) or a package's (`money.Cents`, imported as `import money.Cents`).
+//! Generated code runs it with `Decode.codec` after the type's schema is
+//! checked, its rule included: its rejection is `codec-rejected`
+//! (packages.md §7). A codec carries no rule.
 //!
 //! A type with a rule in the rule language (spec/rules.md) is checked by
 //! the Roc rule engine, `haus.Rules`: haus-fmt-schema runs every load check
@@ -108,11 +108,11 @@
 use crate::codegen::unknown_type;
 use crate::graph::{self, Origin, Unit};
 use crate::schema::{self, Attribute, Case, Field, Ty, TypeDef, deprecation, error};
-use crate::{Error, Result, Warning};
+use crate::{Error, Result};
 use haus::ErrorCode as Code;
 use haus_schema::packages::MANIFEST;
 use haus_schema::{Explicit, InstanceId, Manifest, Options as LoadOptions, Packages, Schema, Type};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -141,7 +141,7 @@ impl RocConfig {
     }
 
     /// Use the codec module `module` for the type with this id: a module of
-    /// the app (`Cents`) or of a package it imports (`money.Iso`).
+    /// the app (`Cents`) or of a package it imports (`money.Cents`).
     pub fn codec(mut self, id: impl Into<String>, module: impl Into<String>) -> RocConfig {
         self.codecs.push((id.into(), module.into()));
         self
@@ -190,20 +190,7 @@ impl RocConfig {
     /// The modules for an application's schema file, with id `id`: its own,
     /// named `module`, then one for each file it imports, directly or not
     /// (`OrderCommon`), as (name, code).
-    pub fn modules(&self, schema: &Path, module: &str, id: &str) -> Result<Vec<(String, String)>> {
-        self.modules_and_warnings(schema, module, id).map(|(modules, _)| modules)
-    }
-
-    /// [`RocConfig::modules`], and the `missing-rule` warnings: one for each
-    /// type with a package rule (packages.md §4, `@haus-fmt/money@1#Currency`)
-    /// that the schema reaches and whose codec isn't its package's. Roc
-    /// applies a package's rule with the codecs its Roc package ships
-    /// (`money.IsoCurrency`), which a program sets as codecs, and reports
-    /// their rejections as `rule-rejected`; a type without one is checked
-    /// by its own codec or for its shape only. (Roc keeps rules as codecs
-    /// for now: packages.md §6's rule before an application's codec is not
-    /// done in the Roc generator.)
-    pub fn modules_and_warnings(&self, schema: &Path, module: &str, id: &str) -> Result<(Modules, Vec<Warning>)> {
+    pub fn modules(&self, schema: &Path, module: &str, id: &str) -> Result<Modules> {
         let packages = self.packages.iter().map(|(dir, alias)| (dir.as_path(), alias.as_str()));
         let given = Given::new(packages, &self.folders)?;
         let options = LoadOptions {
@@ -211,14 +198,11 @@ impl RocConfig {
             id: Some(id),
             without_attributes: self.without_attributes,
             root: self.root.as_deref(),
-            require_rules: false,
-            rule_documents: false,
             ..LoadOptions::default()
         };
         let loaded = Schema::load_with(schema, &options)?;
         let units = graph::units(&loaded, self.without_attributes, &codec_ids(&self.codecs))?;
-        let modules = generate_units(&loaded, &units, module, &given, &self.codecs, self.json)?;
-        Ok((modules, missing_rules(&loaded, &given, &self.codecs)))
+        generate_units(&loaded, &units, module, &given, &self.codecs, self.json)
     }
 
     /// The module for an application's schema file, named `module`, with id
@@ -287,14 +271,6 @@ impl Given {
         let alias = self.aliases.get(package).map_or("", String::as_str);
         format!("{alias}.{}", package_module(package))
     }
-
-    /// Whether `module` (`money.IsoCurrency`) is a module of the Roc package
-    /// of the schema package that has the type `id` (`@haus-fmt/money@1#Currency`).
-    fn ships(&self, id: &str, module: &str) -> bool {
-        let package = id.split_once('#').and_then(|(file, _)| file.rsplit_once('@')).map(|(name, _)| name);
-        let alias = package.and_then(|name| self.aliases.get(name));
-        matches!((alias, module.split_once('.')), (Some(alias), Some((prefix, _))) if prefix == alias)
-    }
 }
 
 /// `@haus-fmt/money` → `HausFmtMoney`: the organisation too, so the module's name
@@ -335,64 +311,74 @@ fn generate_text(
     json: bool,
 ) -> Result<String> {
     let given = Given::new(packages.iter().map(|p| (p.dir.as_path(), p.krate.as_str())), &[])?;
-    let options = LoadOptions {
-        packages: &given.explicit,
-        id: Some(id),
-        require_rules: false,
-        rule_documents: false,
-        ..LoadOptions::default()
-    };
+    let options = LoadOptions { packages: &given.explicit, id: Some(id), ..LoadOptions::default() };
     let loaded = Schema::parse_with(text, &options)?;
     let units = graph::units(&loaded, false, &codec_ids(codecs))?;
     let mut modules = generate_units(&loaded, &units, module, &given, codecs, json)?;
     Ok(modules.remove(0).1)
 }
 
+/// The module of the haus Roc package for the standard module `module`
+/// (spec §13.2), from its text ([`haus_schema::std_module`]):
+///
+/// - `std/time`, whose types are built in (`Decode.time`, `FromJson.time`):
+///   `StdTime`, the rules of its types, compiled, and `check : Str, Str ->
+///   Try({}, Str)`, which checks a string of a type with its type's rule;
+/// - `std/uuid`: `StdUuid`, its types as any generated module has them,
+///   with JSON, which generated code imports as `haus.StdUuid`.
+///
+/// Both live in the package, so they import its modules without `haus.`.
+pub fn std_module(module: &str) -> Result<String> {
+    let unknown = || Error::new(Code::UnknownModule, format!("{module} is not a standard module"));
+    let text = haus_schema::std_module(module).ok_or_else(unknown)?;
+    match module {
+        "std/time" => std_rules_module(text, module, "StdTime"),
+        _ => {
+            let name = std_module_name(module.trim_start_matches("std/"));
+            let code = generate_text(text, &name, module, &[], &Packages::none(), true)?;
+            let line = |l: &str| l.strip_prefix("import haus.").map_or(l.to_owned(), |m| format!("import {m}"));
+            Ok(code.lines().map(|l| line(l) + "\n").collect())
+        }
+    }
+}
+
+/// The haus package's module of the standard module `std/<module>`: `StdUuid`.
+fn std_module_name(module: &str) -> String {
+    format!("Std{}", pascal(module))
+}
+
+/// A module of the haus package with the compiled rules of the schema
+/// `text` (with the id `id`) and a `check` of a type's string by its rule:
+/// what built-in types whose values are a tag around a string (std/time)
+/// check their strings with.
+fn std_rules_module(text: &str, id: &str, name: &str) -> Result<String> {
+    let schema = Schema::parse_with(text, &LoadOptions { id: Some(id), ..LoadOptions::default() })?;
+    let none = || Error::new(Code::RuleInvalid, format!("{id} has no rules"));
+    let compiled = schema.files()[0].rules().ok_or_else(none)?;
+    let indices: String =
+        compiled.types.iter().filter_map(|(ty, index)| Some(format!("\t\t\t\"{ty}\" => {}\n", (*index)?))).collect();
+    let mut out = format!(
+        "## Generated by haus-gen from {id}. Don't edit.\n\
+         ## The rules of {id}'s types (spec/rules.md), compiled: `check` checks a\n\
+         ## string of one of its types with the type's rule.\n\
+         import Rules\nimport Value\n\n{name} := [].{{\n\n"
+    );
+    out.push_str(&program_item(id, &compiled.program.to_bytes()));
+    let _ = write!(
+        out,
+        "\n\t## Whether the rule of the {id} type `name` accepts the string `text`; if\n\
+         \t## not, the rule's message.\n\
+         \tcheck : Str, Str -> Try({{}}, Str)\n\tcheck = |name, text| {{\n\
+         \t\tindex = match name {{\n{indices}\t\t\t_ => return Err(\"${{name}} is not a {id} type\")\n\t\t}}\n\
+         \t\tmatch Value.tag(name, [Value.text(text)]) {{\n\
+         \t\t\tOk(value) => Rules.check(rules, index, value)\n\
+         \t\t\tErr(_) => Err(\"${{name}} is not a {id} type\")\n\t\t}}\n\t}}\n}}\n"
+    );
+    Ok(out)
+}
+
 fn codec_ids(codecs: &[(String, String)]) -> Vec<&str> {
     codecs.iter().map(|(id, _)| id.as_str()).collect()
-}
-
-/// The ids whose codec is a module of their own package's Roc package
-/// (`money.IsoCurrency` for `@haus-fmt/money@1#Currency`): the package's
-/// implementation of its rules, whose rejections are `rule-rejected`
-/// (packages.md §6). Every other codec is the application's.
-fn rule_codecs(given: &Given, codecs: &[(String, String)]) -> HashSet<String> {
-    codecs.iter().filter(|(id, module)| given.ships(id, module)).map(|(id, _)| id.clone()).collect()
-}
-
-/// Every type of the schema's packages that has a rule, by its id, with
-/// the rule's name (`@haus-fmt/money@1#Currency` → `iso`, packages.md §4).
-fn package_rules(schema: &Schema) -> HashMap<String, String> {
-    schema
-        .packages()
-        .iter()
-        .flat_map(|p| {
-            let id = format!("{}@{}", p.name, p.version.split('.').next().unwrap_or_default());
-            p.rules.iter().map(move |(ty, rule)| (format!("{id}#{ty}"), rule.clone()))
-        })
-        .collect()
-}
-
-/// The `missing-rule` warnings of a Roc build: each type with a package
-/// rule that `schema` reaches and whose codec isn't its package's
-/// ([`rule_codecs`]), at no place.
-fn missing_rules(schema: &Schema, given: &Given, codecs: &[(String, String)]) -> Vec<Warning> {
-    let rules = rule_codecs(given, codecs);
-    let codec = |id: &str| codecs.iter().find(|(c, _)| c == id).map(|(_, module)| module);
-    let missing = schema.reached_rules().into_iter().filter(|(id, _, _)| !rules.contains(id));
-    let warning = |(id, rule, _): (String, String, bool)| {
-        let reason = match codec(&id) {
-            None => format!(
-                "{id} has the rule {rule}, but no codec is set for it: its values are checked for their shape only"
-            ),
-            Some(module) => format!(
-                "{id} has the rule {rule}, but its codec {module} is the application's, not one of its package's: \
-                 the rule is not checked"
-            ),
-        };
-        Error::new(Code::MissingRule, reason)
-    };
-    missing.map(warning).collect()
 }
 
 /// The modules of a schema's files: the root's, named `module`, then one for
@@ -434,7 +420,9 @@ fn generate_units(
             let origins = origins.chain(unit.copied.iter().filter_map(|key| unit.imports.get(key)));
             origins.fold(vec![], |mut imports: Vec<String>, origin| {
                 let module = match origin {
-                    Origin::Time => return imports,
+                    // std/uuid's types are the haus package's (`haus.StdUuid`); std/time's are built in.
+                    Origin::Std(m) if m != "time" => format!("haus.{}", std_module_name(m)),
+                    Origin::Std(_) => return imports,
                     Origin::Package { package, .. } => given.module(package),
                     Origin::File { unit, .. } => names[*unit].clone(),
                 };
@@ -464,8 +452,6 @@ fn generate_units(
         .enumerate()
         .map(|(u, (file, _))| roc_names(file, &names[u], &roc_imports[u], json, file_rules[u].program.is_some()))
         .collect();
-    let rules = rule_codecs(given, codecs);
-    let package_rules = package_rules(schema);
     units
         .iter()
         .enumerate()
@@ -476,7 +462,18 @@ fn generate_units(
                 .map(|(key, origin)| {
                     let name = graph::type_name(key);
                     let source = match origin {
-                        Origin::Time => Source::Time,
+                        Origin::Std(m) if m == "time" => Source::Time,
+                        Origin::Std(m) => {
+                            let id = format!("std/{m}#{name}");
+                            let template = schema
+                                .files()
+                                .iter()
+                                .flat_map(|f| f.definitions())
+                                .find(|d| d.id == id)
+                                .map(|d| d.template)
+                                .expect("a standard module's type is loaded with it");
+                            Source::Module { module: std_module_name(m), roc: name.to_owned(), id, template }
+                        }
                         Origin::Package { package, id, template, .. } => Source::Module {
                             module: package_module(package),
                             roc: name.to_owned(),
@@ -502,8 +499,6 @@ fn generate_units(
                 roc_imports: &roc_imports[u],
                 roc_names: roc_names[u].clone(),
                 codecs,
-                rules: &rules,
-                package_rules: &package_rules,
                 json,
                 unfolded: &files[u].1,
                 lang_rules: &file_rules[u],
@@ -530,10 +525,6 @@ struct Input<'a> {
     /// Each type's name in Roc.
     roc_names: HashMap<String, String>,
     codecs: &'a [(String, String)],
-    /// The ids whose codec is their package's rule ([`rule_codecs`]).
-    rules: &'a HashSet<String>,
-    /// The packages' types with a rule, and its name ([`package_rules`]).
-    package_rules: &'a HashMap<String, String>,
     json: bool,
     /// The types [`unfold`] added, and the type each unfolds.
     unfolded: &'a HashMap<String, String>,
@@ -723,8 +714,6 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         roc_imports,
         roc_names,
         codecs,
-        rules,
-        package_rules,
         json,
         unfolded,
         lang_rules: file_rules,
@@ -770,8 +759,6 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         checks: HashMap::new(),
         fresh_check: 0,
         all_codecs: all_codecs.iter().map(|(i, m)| (i.clone(), codec_name(m).to_owned())).collect(),
-        rules,
-        package_rules,
         codec_checks: HashMap::new(),
         unfolded,
         ruled: file_rules.types.iter().map(|(name, index, check)| (name.clone(), (*index, check.clone()))).collect(),
@@ -809,7 +796,7 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
     Ok(out)
 }
 
-/// The name a codec module is referred to by: `Iso` for `money.Iso` (a
+/// The name a codec module is referred to by: `Cents` for `money.Cents` (a
 /// module of the package imported as `money`), which is imported as written.
 fn codec_name(module: &str) -> &str {
     module.rsplit_once('.').map_or(module, |(_, name)| name)
@@ -947,10 +934,6 @@ struct Gen<'a> {
     /// Every codec, by its type's id: those of types inside a codec's type
     /// apply there, whether or not this module has the type.
     all_codecs: HashMap<String, String>,
-    /// The ids whose codec is their package's rule ([`rule_codecs`]).
-    rules: &'a HashSet<String>,
-    /// The packages' types with a rule, and its name ([`package_rules`]).
-    package_rules: &'a HashMap<String, String>,
     /// The checks of each codec's type, once made (see `codec_checks`).
     codec_checks: HashMap<InstanceId, (Option<String>, Option<String>)>,
     /// The types [`unfold`] added, and the type each unfolds.
@@ -968,63 +951,11 @@ impl Gen<'_> {
         self.unfolded.get(name).map_or(name, String::as_str)
     }
 
-    /// The function of `Decode` and `FromJson` that runs the codec of the
-    /// type `id`, and the arguments that name what rejects in its errors:
-    /// `rule`, the type id and the rule's name for its package's rule,
-    /// whose rejection is `rule-rejected` (packages.md §6); `codec` and the
-    /// type id for an application's codec, `codec-rejected`. The `_inside`
-    /// forms take the same arguments.
-    fn run_codec(&self, id: &str) -> (&'static str, String) {
-        match self.rules.contains(id).then(|| self.rule_checked(id)).flatten() {
-            Some((ty, rule)) => ("rule", format!("\"{}\", \"{}\"", escape(&ty), escape(&rule))),
-            None => ("codec", format!("\"{}\"", escape(id))),
-        }
-    }
-
-    /// The rule a package's codec for the type `id` checks: the type's own,
-    /// or, for a type that holds a type with a rule and has none of its own
-    /// (`Money`, which holds a `Currency`, packages.md §6), that type's id
-    /// and rule, if it holds one such type. None otherwise.
-    fn rule_checked(&self, id: &str) -> Option<(String, String)> {
-        if let Some(rule) = self.package_rules.get(id) {
-            return Some((id.to_owned(), rule.clone()));
-        }
-        let own = id.strip_prefix('#');
-        let definition = self.schema.files().iter().flat_map(|f| f.definitions());
-        let template = definition.into_iter().find(|d| d.id == id || own == Some(d.id.as_str()))?.template;
-        let mut held = BTreeSet::new();
-        self.held_rules(&self.schema.instance(template).body, &mut HashSet::new(), &mut held);
-        let mut held = held.into_iter();
-        match (held.next(), held.next()) {
-            (Some(one), None) => Some(one),
-            _ => None,
-        }
-    }
-
-    /// The types with a rule that `ty` holds, with their rules: not those
-    /// inside them, which their own rules cover.
-    fn held_rules(&self, ty: &Type, seen: &mut HashSet<InstanceId>, out: &mut BTreeSet<(String, String)>) {
-        match ty {
-            Type::Builtin(_) | Type::Param(_) | Type::Time(_) => {}
-            Type::Array(a) | Type::Map(a) | Type::Maybe(a) | Type::Secret(a) => self.held_rules(a, seen, out),
-            Type::Record(r) => r.fields.iter().for_each(|f| self.held_rules(&f.ty, seen, out)),
-            Type::Variant(v) => v.cases.iter().for_each(|c| match &c.payload {
-                haus_schema::Payload::None => {}
-                haus_schema::Payload::Record(r) => r.fields.iter().for_each(|f| self.held_rules(&f.ty, seen, out)),
-                haus_schema::Payload::Named(t) => self.held_rules(t, seen, out),
-                haus_schema::Payload::Positional(ts) => ts.iter().for_each(|t| self.held_rules(t, seen, out)),
-            }),
-            Type::Ref(id) => {
-                let inst = self.schema.instance(*id);
-                match self.package_rules.get(&inst.id) {
-                    Some(rule) => {
-                        out.insert((inst.id.clone(), rule.clone()));
-                    }
-                    None if seen.insert(*id) => self.held_rules(&inst.body, seen, out),
-                    None => {}
-                }
-            }
-        }
+    /// The arguments of `Decode.codec` and `FromJson.codec` (and their
+    /// `_inside` forms) that name what rejects in its errors: the type id of
+    /// the codec `id` (`codec-rejected`, spec §13.4).
+    fn codec_named(id: &str) -> String {
+        format!("\"{}\"", escape(id))
     }
 
     fn fail<T>(&self, pos: usize, code: Code, reason: impl Into<String>) -> Result<T> {
@@ -1385,14 +1316,14 @@ impl Gen<'_> {
                 let (de, from) = (self.value(&base.de), self.json_value(&base.from_json));
                 // Codecs of its parts run first, each at its own place (spec §13.4).
                 let (check, check_json) = self.codec_checks(&id, pos)?;
-                let (run, named) = self.run_codec(&id);
+                let named = Self::codec_named(&id);
                 let de = match check {
-                    Some(c) => format!("Decode.{run}_inside({{x}}, {named}, {c}, {de}, {codec}.decode)"),
-                    None => format!("Decode.{run}({{x}}, {named}, {de}, {codec}.decode)"),
+                    Some(c) => format!("Decode.codec_inside({{x}}, {named}, {c}, {de}, {codec}.decode)"),
+                    None => format!("Decode.codec({{x}}, {named}, {de}, {codec}.decode)"),
                 };
                 let from = match check_json {
-                    Some(c) => format!("FromJson.{run}_inside({{x}}, {named}, {c}, {from}, {codec}.decode)"),
-                    None => format!("FromJson.{run}({{x}}, {named}, {from}, {codec}.decode)"),
+                    Some(c) => format!("FromJson.codec_inside({{x}}, {named}, {c}, {from}, {codec}.decode)"),
+                    None => format!("FromJson.codec({{x}}, {named}, {from}, {codec}.decode)"),
                 };
                 R::new(
                     &format!("{codec}.Target"),
@@ -1524,12 +1455,12 @@ impl Gen<'_> {
                 let body = match self.all_codecs.get(&inst.id).cloned() {
                     Some(codec) => {
                         let reader = self.codec_base(&inst.id, json, pos)?;
-                        let (run, named) = self.run_codec(&inst.id);
+                        let named = Self::codec_named(&inst.id);
                         match self.check_fn(&inst.body, json, pos)? {
                             Some(c) => format!(
-                                "{m}.{run}_inside({{x}}, {named}, {c}, {reader}, {codec}.decode).map_ok(|_| {{}})"
+                                "{m}.codec_inside({{x}}, {named}, {c}, {reader}, {codec}.decode).map_ok(|_| {{}})"
                             ),
-                            None => format!("{m}.{run}({{x}}, {named}, {reader}, {codec}.decode).map_ok(|_| {{}})"),
+                            None => format!("{m}.codec({{x}}, {named}, {reader}, {codec}.decode).map_ok(|_| {{}})"),
                         }
                     }
                     None => format!("{}({{x}})", self.check_fn(&inst.body, json, pos)?.unwrap_or_default()),
@@ -2545,7 +2476,7 @@ fn field_name(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::generate;
+    use super::{Code, generate, std_module};
     use crate::packages::Packages;
 
     fn roc(schema: &str) -> String {
@@ -2770,6 +2701,23 @@ mod tests {
     fn a_schema_without_rules_imports_no_rule_engine() {
         let code = roc("type Pos = closed < Pos Int32 >\ntype Rules = { p: Pos }");
         assert!(!code.contains("Rules.") && !code.contains("ruled") && code.contains("Rules : { p : Pos }"), "{code}");
+    }
+
+    #[test]
+    fn the_standard_modules_are_modules_of_the_haus_package() {
+        let time = std_module("std/time").unwrap();
+        assert!(time.starts_with("## Generated by haus-gen from std/time."), "{time}");
+        assert!(time.contains("import Rules\nimport Value\n") && !time.contains("import haus."), "{time}");
+        assert!(time.contains("\t\t\t\"Date\" => 0\n") && time.contains("Rules.check(rules, index, value)"), "{time}");
+        let uuid = std_module("std/uuid").unwrap();
+        assert!(uuid.contains("StdUuid := [].{") && uuid.contains("import Decode\n") && !uuid.contains("import haus."));
+        assert!(uuid.contains("Decode.ruled(read_shape_uuid(v)?, \"std/uuid#Uuid\", rule_uuid,"), "{uuid}");
+        assert!(uuid.contains("from_json_uuid"), "with JSON: {uuid}");
+        assert_eq!(std_module("std/money").unwrap_err().code(), Some(Code::UnknownModule));
+        // A schema that imports std/uuid uses the package's module.
+        let code = roc("import std/uuid (Uuid)\ntype Order = { id: Uuid }");
+        assert!(code.contains("import haus.StdUuid\n") && code.contains("StdUuid.read_value_uuid"), "{code}");
+        assert!(!code.contains("rule_uuid") && !code.contains("Rules."), "std/uuid's rule is its module's: {code}");
     }
 
     #[test]

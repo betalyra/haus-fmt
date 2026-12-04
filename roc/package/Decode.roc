@@ -24,7 +24,7 @@ import Int
 import Secret
 import Streaming
 import Value
-import Time
+import StdTime
 
 Decode := [].{
 	# ── documents ───────────────────────────────────────────
@@ -193,14 +193,21 @@ Decode := [].{
 		_ => expected("a tag without payload", v)
 	}
 
-	## A std/time value, checked by the std/time profile and returned as its
-	## text: `Decode.time("Date")` reads `Date("2026-11-07")` as "2026-11-07".
+	## A std/time value, checked by its type's rule (spec/std/time.schema.haus,
+	## compiled in StdTime) and returned as its text: `Decode.time("Date")`
+	## reads `Date("2026-11-07")` as "2026-11-07". A string the rule rejects is
+	## `invalid-time` at the string (spec §15).
 	time : Str -> (Value -> Try(Str, Error))
 	time = |name| |v| {
 		text = tagged_string(name, v)?
-		Time.check(name, text).map_err(|reason| { code: ErrorCode.invalid_time, reason, path: "(${name})[0]", detail: None })?
+		StdTime.check(name, text).map_err(|why| { code: ErrorCode.invalid_time, reason: invalid_time(name, text, why), path: "(${name})[0]", detail: None })?
 		Ok(text)
 	}
+
+	## The message of `invalid-time` for the string `text` of the std/time
+	## type `name` that its rule rejects with `why`.
+	invalid_time : Str, Str, Str -> Str
+	invalid_time = |name, text, why| "\"${ErrorCode.shown(text)}\" is not a valid ${name}: ${why}"
 
 	## `Instant("2026-11-07T10:00:00Z")`, checked, as its text.
 	instant : Value -> Try(Str, Error)
@@ -351,27 +358,6 @@ Decode := [].{
 		codec(v, type, base, decode)
 	}
 
-	## A type with a package's rule, checked by the codec its Roc package
-	## ships (`money.IsoCurrency`): its base decoder first, then the codec,
-	## on the value the schema decoded. `type` is the type's id
-	## (`@haus-fmt/money@1#Currency`), `name` its rule's (`iso`). A value the
-	## codec rejects is the rule's rejection, `rule-rejected` with
-	## `Rule({ type, rule: name })` (packages.md §6), never `codec-rejected`,
-	## which is an application's codec's alone.
-	rule : Value, Str, Str, (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
-	rule = |v, type, name, base, decode| match base(v) {
-		Ok(x) => decode(x).map_err(|reason| { code: ErrorCode.rule_rejected, reason, path: "", detail: Rule({ type, rule: name }) })
-		Err(e) => Err(e)
-	}
-
-	## `rule` for a type whose parts have codecs of their own: `check` runs
-	## them first, each at its own place, as in `codec_inside`.
-	rule_inside : Value, Str, Str, (Value -> Try({}, Error)), (Value -> Try(b, Error)), (b -> Try(t, Str)) -> Try(t, Error)
-	rule_inside = |v, type, name, check, base, decode| {
-		check(v)?
-		rule(v, type, name, base, decode)
-	}
-
 	## A value of a type with a rule in the rule language (spec/rules.md),
 	## `x` as its shape decoded it, checked by the rule (`check`, a generated
 	## `rule_<name>`, which runs `Rules.check`) on the value its shape decoded:
@@ -380,14 +366,14 @@ Decode := [].{
 	## `Float32` as the float its literal rounds to, spec/rules.md §2.3). The
 	## rules of its parts were checked when they were decoded. A value the
 	## rule rejects is `rule-rejected`, at the place of the type, with
-	## `TypeRule({ type })`, the type's id, and the rule's message (§9.5).
+	## `Rule({ type })`, the type's id, and the rule's message (§9.5).
 	## Generated decoders call it after the shape, before any codec (§9.1).
 	ruled : a, Str, (Value -> Try({}, Str)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(a, Error)
 	ruled = |x, type, check, encode| {
 		written = encode(x, Encode.top_with(unbounded)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })?
 		match check(written.value) {
 			Ok({}) => Ok(x)
-			Err(reason) => Err({ code: ErrorCode.rule_rejected, reason, path: "", detail: TypeRule({ type: type }) })
+			Err(reason) => Err({ code: ErrorCode.rule_rejected, reason, path: "", detail: Rule({ type: type }) })
 		}
 	}
 
@@ -502,14 +488,12 @@ Decode := [].{
 	## The JSON form of an error (spec §17), on one line, with its place as
 	## `$.items[2].price` (see `ErrorCode.place`):
 	## `{"code":"missing-field","message":"missing field 'id'","path":"$[0]","hint":…,"docs":…}`.
-	## A rule's rejection has `"type"` and `"rule"` after the path, a codec's
-	## `"type"` (packages.md §6).
+	## A rule's or a codec's rejection has `"type"` after the path (spec §17).
 	error_json : Error -> Str
 	error_json = |e| {
 		own = match e.detail {
 			None => []
-			Rule({ type, rule: name }) => [("type", type), ("rule", name)]
-			TypeRule({ type }) => [("type", type)]
+			Rule({ type }) => [("type", type)]
 			Codec(codec_type) => [("type", codec_type.type)]
 		}
 		ErrorCode.json_with({ code: e.code, message: e.reason, at: Path(e.path) }, own)
@@ -532,18 +516,16 @@ Decode := [].{
 	## the value (`.total(Money)[1]`, empty at the root; a key that isn't an
 	## identifier as `["pt-BR"]`). The same paths as the Rust binding.
 	##
-	## `detail` says who rejected a value its schema accepts (packages.md §6):
-	## `Rule({ type, rule })` for `rule-rejected`, the id of the type whose
-	## package's rule it is and the rule's name; `TypeRule({ type })` for
-	## `rule-rejected` by a type's rule in the rule language (spec/rules.md
-	## §9.5), which has no name; `Codec({ type })` for
+	## `detail` says who rejected a value its shape accepts: `Rule({ type })`
+	## for `rule-rejected`, the id of the type whose rule it is (spec/rules.md
+	## §9.5); `Codec({ type })` for
 	## `codec-rejected`, the id of the type the application's codec is set for,
 	## whose own error (the cause) is the `reason`. `None` for every other error,
 	## also inside a `Secret`, where either is `invalid-secret`.
 	Error : { code : Str, reason : Str, path : Str, detail : Detail }
 
 	## Who rejected a value its schema accepts: see `Error`.
-	Detail : [None, Rule({ type : Str, rule : Str }), TypeRule({ type : Str }), Codec({ type : Str })]
+	Detail : [None, Rule({ type : Str }), Codec({ type : Str })]
 }
 
 ## The limits a decoded value is written back with for its rule
@@ -685,7 +667,7 @@ expect Decode.one("-12", Decode.int) == Ok(Int.from_i64(-12))
 expect Decode.one("1.5", Decode.int) == Err(Decode({ code: "not-an-integer", reason: "expected a whole number (Int), found 1.5", path: "", detail: None }))
 # Int has no size limit, and writes back unchanged (2^128 + 1).
 expect Decode.one("340282366920938463463374607431768211457", Decode.int).map_ok(|n| n.to_str()) == Ok("340282366920938463463374607431768211457")
-expect Decode.one("Date(\"2026-02-30\")", Decode.date) == Err(Decode({ code: "invalid-time", reason: "\"2026-02-30\" is not a valid Date: 2026-02 has no day 30", path: "(Date)[0]", detail: None }))
+expect Decode.one("Date(\"2026-02-30\")", Decode.date) == Err(Decode({ code: "invalid-time", reason: "\"2026-02-30\" is not a valid Date: the month has no such day", path: "(Date)[0]", detail: None }))
 expect Decode.one("{ id: 1, coupon: Some(1), prices: [], paid: True }", order) == Err(Decode({ code: "type-mismatch", reason: "expected String, found number 1", path: ".coupon[0]", detail: None }))
 expect Decode.one("{ id: 1, coupon: None, prices: [], paid: Yes }", order) == Err(Decode({ code: "unknown-tag", reason: "expected True | False, found variant Yes", path: ".paid", detail: None }))
 expect Decode.one("{ hash: x\"9f86 D0\" }", |v| Decode.field(Decode.record(v)?, "hash", Decode.bytes)) == Ok([0x9f, 0x86, 0xd0])
@@ -771,20 +753,11 @@ expect code_of("Date(\"2026-02-30\")", Decode.date) == "invalid-time at $[0]" an
 expect code_of("Date(\"2026-11-13\", \"x\")", Decode.date) == "type-mismatch at $" and code_of("[1, 2]", |v| Decode.secret(v, "Secret Int8", |x| Decode.list(x, Decode.i8))) == "ok"
 expect code_of("[1, 999]", |v| Decode.secret(v, "Secret (Array Int8)", |x| Decode.list(x, Decode.i8))) == "invalid-secret at $"
 expect code_of("1", |v| Decode.codec(v, "@acme/ids@1#Id", Decode.i32, |_| Err("no"))) == "codec-rejected at $" and code_of("1, 2", Decode.any) == "not-one-value at $" and code_of("", Decode.any) == "not-one-value at $"
-# A package's rule is not a codec (packages.md §6): its rejection is `rule-rejected`, after the schema's own errors.
-expect code_of("1", |v| Decode.rule(v, "@acme/ids@1#Id", "ulid", Decode.i32, |_| Err("no"))) == "rule-rejected at $" and code_of("x\"00\"", |v| Decode.rule(v, "@acme/ids@1#Id", "ulid", Decode.i32, |_| Err("no"))) == "type-mismatch at $"
-expect code_of("[1, 2]", |v| Decode.rule_inside(v, "@acme/ids@1#Ids", "ulid", |w| Decode.check_items(w, |_| Ok({})), |w| Decode.list(w, Decode.i32), |_| Err("no"))) == "rule-rejected at $"
-# A rule's rejection carries the type id and the rule's name, a codec's the type id and its reason (packages.md §6), also in the JSON form.
-expect {
-	rejected = Decode.one("[1]", |v| Decode.list(v, |w| Decode.rule(w, "@haus-fmt/money@1#Currency", "iso", Decode.i32, |_| Err("not an ISO 4217 code"))))
-	rejected == Err(Decode({ code: "rule-rejected", reason: "not an ISO 4217 code", path: "[0]", detail: Rule({ type: "@haus-fmt/money@1#Currency", rule: "iso" }) }))
-}
-expect Decode.one("1", |v| Decode.codec(v, "@acme/ids@1#Id", Decode.i32, |_| Err("too small"))) == Err(Decode({ code: "codec-rejected", reason: "too small", path: "", detail: Codec({ type: "@acme/ids@1#Id" }) }))
-expect Decode.error_json({ code: "rule-rejected", reason: "no", path: "[1]", detail: Rule({ type: "@haus-fmt/money@1#Currency", rule: "iso" }) }) == "{\"code\":\"rule-rejected\",\"message\":\"no\",\"path\":\"$[1]\",\"type\":\"@haus-fmt/money@1#Currency\",\"rule\":\"iso\",\"hint\":\"Write a value the rule accepts: the rule, in the schema that defines the type, says which (its `by`, conditions and examples). To accept other values, use another type.\",\"docs\":\"https://haus-fmt.org/docs/errors#rule-rejected\"}"
-expect Decode.error_json({ code: "codec-rejected", reason: "no", path: "", detail: Codec({ type: "@acme/ids@1#Id" }) }) == "{\"code\":\"codec-rejected\",\"message\":\"no\",\"path\":\"$\",\"type\":\"@acme/ids@1#Id\",\"hint\":\"Write a value the application's codec accepts; the codec (its cause, in the error) says which.\",\"docs\":\"https://haus-fmt.org/docs/errors#codec-rejected\"}"
-# Inside a `Secret` either is `invalid-secret`, with no type or rule.
-expect Decode.one("1", |v| Decode.secret(v, "Secret Id", |w| Decode.rule(w, "@acme/ids@1#Id", "ulid", Decode.i32, |_| Err("no")))).map_ok(|_| {}) == Err(Decode({ code: "invalid-secret", reason: "not a valid Secret Id (the value is hidden)", path: "", detail: None }))
 expect Decode.one("1", |v| Decode.check_secret(v, "Secret Id", |w| Decode.codec(w, "@acme/ids@1#Id", Decode.i32, |_| Err("no")).map_ok(|_| {}))) == Err(Decode({ code: "invalid-secret", reason: "not a valid Secret Id (the value is hidden)", path: "", detail: None }))
+# A codec's rejection carries the type id and its reason, a rule's the type id (spec §17), also in the JSON form.
+expect Decode.one("1", |v| Decode.codec(v, "@acme/ids@1#Id", Decode.i32, |_| Err("too small"))) == Err(Decode({ code: "codec-rejected", reason: "too small", path: "", detail: Codec({ type: "@acme/ids@1#Id" }) }))
+expect Decode.error_json({ code: "rule-rejected", reason: "no", path: "[1]", detail: Rule({ type: "@haus-fmt/money@1#Currency" }) }) == "{\"code\":\"rule-rejected\",\"message\":\"no\",\"path\":\"$[1]\",\"type\":\"@haus-fmt/money@1#Currency\",\"hint\":\"Write a value the rule accepts: the rule, in the schema that defines the type, says which (its `by`, conditions and examples). To accept other values, use another type.\",\"docs\":\"https://haus-fmt.org/docs/errors#rule-rejected\"}"
+expect Decode.error_json({ code: "codec-rejected", reason: "no", path: "", detail: Codec({ type: "@acme/ids@1#Id" }) }) == "{\"code\":\"codec-rejected\",\"message\":\"no\",\"path\":\"$\",\"type\":\"@acme/ids@1#Id\",\"hint\":\"Write a value the application's codec accepts; the codec (its cause, in the error) says which.\",\"docs\":\"https://haus-fmt.org/docs/errors#codec-rejected\"}"
 # Codecs run from the inside out (spec §13.4): a part's codec, checked first, rejects at its own place.
 expect {
 	currency = |c| Decode.codec(

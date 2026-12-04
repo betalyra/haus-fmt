@@ -29,10 +29,10 @@
 //! travel.schema.haus uses a package (packages/travel) that uses the
 //! official packages: tests/rules.rs uses its types with the codecs of
 //! their crates (`haus_money::Iso`, `haus_geo::Wgs84`, …), and
-//! looser.schema.haus with iso's codec for Money and a looser one of its
-//! own for Currency (the vectors' `looser`), and reshaped.schema.haus with
-//! codecs of its own for LatLng inside the geo package's BBox (the vectors'
-//! `reshaped`, and one that changes the value).
+//! looser.schema.haus with the money crate's codec for Money and a looser
+//! one of its own for Currency, and reshaped.schema.haus with codecs of its
+//! own for LatLng inside the geo package's BBox (one that gives another host
+//! value, and one that changes the value).
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};

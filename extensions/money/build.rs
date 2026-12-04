@@ -1,4 +1,4 @@
 fn main() -> Result<(), haus_build::Error> {
-    // The package's rule (its manifest's `rules`): the generated code checks it.
-    haus_build::Config::new().with_rule("@haus-fmt/money@1#Currency", "crate::rules::Iso").package()
+    // The package's types; their rules are in schema.haus, and the generated code checks them.
+    haus_build::package()
 }

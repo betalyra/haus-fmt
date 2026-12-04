@@ -39,8 +39,8 @@ fn main() -> Result<(), haus::Error> {
     // Encoding with the same codecs gives back the same haus text.
     println!("{}", haus::to_string(&typed)?);
 
-    // The package's rule (money's iso) runs before any codec, with or without
-    // them: Eur is a valid tag, but not a currency of the rule.
+    // The package's rule (Currency's, in money's schema) runs before any codec,
+    // with or without them: Eur is a valid tag, but not a currency of the rule.
     let eur = ORDER.replace("EUR", "Eur");
     if let Err(e) = haus::from_str::<plain::Root>(&eur) {
         println!("Eur without codecs: {e}");

@@ -19,8 +19,8 @@ use super::syntax::{
 use haus::ErrorCode as Code;
 use haus::Value;
 use haus::rules::{
-    ArgKind, Bind, CapLoc, CaseClause, Check, Class, CmpOp, Condition, Literal, Matcher, Op, Program, TagClause, Test,
-    TypeRule,
+    ArgKind, Bind, CapLoc, CaseClause, Check, Class, CmpOp, Condition, Literal, Matcher, Number, Op, Program,
+    TagClause, Test, TypeRule,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -1896,7 +1896,7 @@ fn compared(code: Vec<Op>, num: bool) -> Vec<Op> {
 
 fn literal(l: &Lit) -> Literal {
     match l {
-        Lit::Num(n) => Literal::Num(n.text()),
+        Lit::Num(n) => Literal::Num(Number::new(n.text())),
         Lit::Str(s) => Literal::Text(s.clone()),
     }
 }
