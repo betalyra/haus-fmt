@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	haus "github.com/betalyra/haus-fmt/go"
 	"github.com/betalyra/haus-fmt/go/schema"
@@ -184,6 +185,38 @@ type T = closed < T String >`, haus.CodeRuleInvalid},
 		if !errors.As(err, &e) || e.Code != c.code {
 			t.Errorf("%s: got %v, want %s", c.text, err, c.code)
 		}
+	}
+}
+
+// TestRuleKindsOnce loads the chain of clean-rooms [36] (spec/rules.md §6.4):
+// each f_i calls f_(i-1) with its nine arguments, of three kinds, reordered
+// two ways. Checked once per combination of argument kinds, that took
+// exponential time; with the kinds fixed at a function's first call, the
+// second call of f1 is a kind error, found at once.
+func TestRuleKindsOnce(t *testing.T) {
+	params := make([]string, 9)
+	for i := range params {
+		params[i] = "a" + strconv.Itoa(i+1)
+	}
+	list := func(ps ...string) string { return strings.Join(ps, ", ") }
+	swapped := list(append([]string{params[1], params[0]}, params[2:]...)...)
+	rotated := list(append(append([]string{}, params[1:]...), params[0])...)
+	var b strings.Builder
+	b.WriteString("fn f1(" + list(params...) + ") = 1 > 0\n")
+	for i := 2; i <= 40; i++ {
+		g := "f" + strconv.Itoa(i-1)
+		b.WriteString("fn f" + strconv.Itoa(i) + "(" + list(params...) + ") = " + g + "(" + swapped + ") and " + g + "(" + rotated + ")\n")
+	}
+	b.WriteString("type T = closed < T String Float64 >\n  by \"test\"\n" +
+		"  where T(s, x): f40(s, len(s), x, s, len(s), x, s, len(s), x)\n  ok T(\"a\", 1.0)\n  bad T(\"\", 1.0)\n")
+	start := time.Now()
+	_, err := schema.Parse([]byte(b.String()))
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("took %v", took)
+	}
+	var e *haus.Error
+	if !errors.As(err, &e) || e.Code != haus.CodeRuleInvalid {
+		t.Fatalf("got %v, want rule-invalid", err)
 	}
 }
 

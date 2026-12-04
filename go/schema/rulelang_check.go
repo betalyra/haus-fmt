@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -38,7 +39,7 @@ type ruleChecker struct {
 	sets   map[string]*charSet
 	pats   map[string]*patInfo
 	fns    map[string]*fnInfo
-	kinds  map[string]kindResult // a function's kind for its arguments' kinds
+	kinds  map[string]kindResult // a called function's parameters' kinds and its kind
 	ranges map[*pat][2]int64     // the evaluated ranges of integer captures
 	used   map[string]bool       // the functions some definition calls
 	cfns   map[string]*cfn       // compiled function bodies
@@ -471,9 +472,12 @@ const (
 
 func (k kindT) comparedOnly() bool { return k >= kdCInt }
 
+// kindResult is a function's parameters' kinds, fixed at its first call,
+// and its body's kind with them, or why it has none (§6.4).
 type kindResult struct {
-	kind kindT
-	fail *fail
+	params []kindT
+	kind   kindT
+	fail   *fail
 }
 
 // kvar is a name of a scope: a binder name or a capture.
@@ -682,30 +686,25 @@ func (c *ruleChecker) kindOf(e *expr, sc *kscope) (kindT, *fail) {
 	return 0, c.invalid(e.pos, "an expression of no kind")
 }
 
-// callKind is the kind of fn's body with its parameters of the kinds,
-// checked once per combination (§6.4).
+// callKind is the kind of a call to fn with arguments of the kinds (§6.4).
+// Its first call fixes its parameters' kinds and checks its body for kinds,
+// once; every later call passes arguments of the same kinds.
 func (c *ruleChecker) callKind(fn *fnInfo, kinds []kindT, pos int) (kindT, *fail) {
-	key := fn.def.name + ":" + string(kindBytes(kinds))
-	if r, ok := c.kinds[key]; ok {
-		if r.fail != nil {
+	if r, ok := c.kinds[fn.def.name]; ok {
+		switch {
+		case !slices.Equal(r.params, kinds):
+			return 0, c.invalid(pos, "%s is called with arguments of other kinds than at its first call", fn.def.name)
+		case r.fail != nil:
 			return 0, c.invalid(pos, "%s", r.fail.msg)
 		}
 		return r.kind, nil
 	}
 	k, f := c.kindOf(fn.def.body, &kscope{paramIdx: fn.params, params: kinds})
-	c.kinds[key] = kindResult{k, f}
+	c.kinds[fn.def.name] = kindResult{kinds, k, f}
 	if f != nil {
 		return 0, c.invalid(pos, "in %s: %s", fn.def.name, f.msg)
 	}
 	return k, nil
-}
-
-func kindBytes(kinds []kindT) []byte {
-	b := make([]byte, len(kinds))
-	for i, k := range kinds {
-		b[i] = byte(k)
-	}
-	return b
 }
 
 // cmpKinds checks a comparison (§6.2, §6.6).
