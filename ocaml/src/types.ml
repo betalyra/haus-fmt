@@ -51,6 +51,7 @@ and def = {
   prelude : bool;  (** a type of the prelude or a standard module *)
   package : (string * string) option;  (** the package's name and major version *)
   mutable rule : string option;  (** a package's rule, from its manifest *)
+  mutable paren : bool;  (** its body is written in parentheses (rules.md §2.2, §4.2) *)
   mutable lang_rule : (Decoded.t -> string option) option;
       (** the type's rule in the rule language (rules.md): the message of the
           failure, or [None] when the value passes *)
@@ -126,6 +127,7 @@ let make_def ?(prelude = false) ?package ?(is_stream = false) id name arity body
     prelude;
     package;
     rule = None;
+    paren = false;
     lang_rule = None;
     flat = None;
     flat_alts = None;

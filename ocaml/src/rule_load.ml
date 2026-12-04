@@ -1083,8 +1083,9 @@ let classify (e : Types.rexpr) : arg =
   | Builtin (BFloat64, _) -> AScalar (KCmp CF64, None)
   | Builtin (BDecimal, _) -> AScalar (KCmp CDec, None)
   | Ref (d, []) -> (
+      (* defined directly: a closed variant written without parentheses (§4.2) *)
       match d.body with
-      | Types.Var v when v.vclosed -> (
+      | Types.Var v when v.vclosed && not d.paren -> (
           match Types.flat_cases v Types.empty_env with [ (c, env) ] -> ANested (c, env) | _ -> ASkip)
       | _ -> ASkip)
   | _ -> ASkip

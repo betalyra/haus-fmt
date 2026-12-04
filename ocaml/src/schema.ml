@@ -147,6 +147,7 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
               d.params);
         let is_stream = match d.body with A.Name ("Stream", _, [ _ ]) -> true | _ -> false in
         let def = make_def ?package ~is_stream (id_prefix ^ "#" ^ d.name) d.name (List.length d.params) (Builtin (BAny, [])) in
+        def.paren <- d.paren;
         if not (Hashtbl.mem scope d.name) then Hashtbl.replace scope d.name (EDef def);
         (d, def))
       file.defs
