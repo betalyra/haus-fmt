@@ -103,7 +103,24 @@ Rules := [].{
 			return Err(BadProgram)
 		}
 		(program, end) = program_at(bytes, 1)?
-		if end == bytes.len() Ok(program) else Err(BadProgram)
+		if (end == bytes.len()) Ok(program) else Err(BadProgram)
+	}
+
+	## `load` for the bytes written in lowercase hex, as generated modules carry them.
+	load_hex : Str -> Try(Program, [BadProgram])
+	load_hex = |hex| {
+		digit = |c| if (c >= '0' and c <= '9') Ok(c - '0') else if (c >= 'a' and c <= 'f') Ok(c - 'a' + 10) else Err(BadProgram)
+		text = hex.to_utf8()
+		if text.len() % 2 != 0 {
+			return Err(BadProgram)
+		}
+		var $bytes = List.with_capacity(text.len() // 2)
+		var $i = 0
+		while $i < text.len() {
+			$bytes = $bytes.append(digit(text.get($i) ?? 'x')? * 16 + digit(text.get($i + 1) ?? 'x')?)
+			$i = $i + 2
+		}
+		load($bytes)
 	}
 
 	## Checks the rule of the type at `index` on `value`, the value its
@@ -422,7 +439,7 @@ capture = |env, i| {
 		return Err(Absent)
 	}
 	bytes = r.text.sublist({ start, len: at_u64(r.offsets, 2 * loc.slot + 1) - start })
-	if loc.int Ok(Int(digits(bytes))) else Ok(Text(Str.from_utf8(bytes) ?? ""))
+	if (loc.int) Ok(Int(digits(bytes))) else Ok(Text(Str.from_utf8(bytes) ?? ""))
 }
 
 ## Evaluates a condition: a loop over at most 4096 operations (§7.4),
@@ -505,7 +522,7 @@ eval = |code, env| {
 					# `a in b..c`
 					InRange => Bool(holds(Le, order(b, a)) and holds(Le, order(a, c)))
 					# `if a then b else c`: both branches evaluated, nothing can fail (§9.4).
-					_ => if boolean(a) b else c
+					_ => if (boolean(a)) b else c
 				}
 			}
 		}
@@ -533,14 +550,14 @@ boolean = |v| match v {
 }
 
 code_points : List(U8) -> U64
-code_points = |text| text.fold(0, |n, b| if b < 0x80 or b >= 0xC0 n + 1 else n)
+code_points = |text| text.fold(0, |n, b| if (b < 0x80 or b >= 0xC0) n + 1 else n)
 
 ## Division by a positive literal, rounding down; its remainder, `0..k−1`.
 floor_div : I64, I64 -> I64
-floor_div = |a, k| if a % k < 0 a // k - 1 else a // k
+floor_div = |a, k| if (a % k < 0) a // k - 1 else a // k
 
 floor_mod : I64, I64 -> I64
-floor_mod = |a, k| if a % k < 0 a % k + k else a % k
+floor_mod = |a, k| if (a % k < 0) a % k + k else a % k
 
 Order : [Less, Equal, Greater, Unordered]
 
@@ -570,10 +587,10 @@ order = |a, b| match (a, b) {
 }
 
 compare_i64 : I64, I64 -> Order
-compare_i64 = |x, y| if x < y Less else if x > y Greater else Equal
+compare_i64 = |x, y| if (x < y) Less else if (x > y) Greater else Equal
 
 compare_f64 : F64, F64 -> Order
-compare_f64 = |x, y| if x < y Less else if x > y Greater else if x == y Equal else Unordered
+compare_f64 = |x, y| if (x < y) Less else if (x > y) Greater else if (x == y) Equal else Unordered
 
 ## Byte by byte, which is code point by code point in UTF-8.
 compare_bytes : List(U8), List(U8) -> Order
@@ -582,7 +599,7 @@ compare_bytes = |x, y| {
 	while $i < x.len() and $i < y.len() {
 		(a, b) = (x.get($i) ?? 0, y.get($i) ?? 0)
 		if a != b {
-			return if a < b Less else Greater
+			return if (a < b) Less else Greater
 		}
 		$i = $i + 1
 	}
@@ -611,7 +628,7 @@ parts : Str -> Parts
 parts = |s| {
 	b = s.to_utf8()
 	neg = b.first() == Ok('-')
-	unsigned = if neg or b.first() == Ok('+') b.drop_first(1) else b
+	unsigned = if (neg or b.first() == Ok('+')) b.drop_first(1) else b
 	(mantissa, exp) = match unsigned.find_first_index(|c| c == 'e' or c == 'E') {
 		Ok(at) => (unsigned.take_first(at), I128.from_str(Str.from_utf8(unsigned.drop_first(at + 1)) ?? "0") ?? 0)
 		Err(_) => (unsigned, 0)
@@ -638,7 +655,7 @@ count_while = |list, pred| list.find_first_index(|c| !pred(c)) ?? list.len()
 decimal_compare : Str, Str -> Order
 decimal_compare = |a, b| {
 	(x, y) = (parts(a), parts(b))
-	sign = |p| if p.digits.is_empty() 0 else if p.neg -1 else 1
+	sign = |p| if (p.digits.is_empty()) 0 else if (p.neg) -1 else 1
 	(sx, sy) = (sign(x), sign(y))
 	if sx != sy or sx == 0 {
 		return compare_i64(sx, sy)
@@ -695,7 +712,7 @@ u64_at = |bytes, at| {
 		if b < 0x80 {
 			return Ok(($n, $i))
 		}
-		$scale = if $scale < 0x200000000000000 $scale * 0x80 else 0
+		$scale = if ($scale < 0x200000000000000) $scale * 0x80 else 0
 	}
 	Err(BadProgram)
 }
@@ -704,7 +721,7 @@ i64_at : List(U8), U64 -> Read(I64)
 i64_at = |bytes, at| {
 	(n, next) = u64_at(bytes, at)?
 	half = (n // 2).to_i64_wrap()
-	Ok((if n % 2 == 0 half else -half - 1, next))
+	Ok((if (n % 2 == 0) half else -half - 1, next))
 }
 
 bool_at : List(U8), U64 -> Read(Bool)
@@ -885,14 +902,14 @@ mark_at : List(U8), U64 -> Read(Rules.Mark)
 mark_at = |bytes, at| {
 	(close, a1) = bool_at(bytes, at)?
 	(slot, a2) = u64_at(bytes, a1)?
-	Ok((if close Close(slot) else Open(slot), a2))
+	Ok((if (close) Close(slot) else Open(slot), a2))
 }
 
 literal_at : List(U8), U64 -> Read(Rules.Literal)
 literal_at = |bytes, at| {
 	(num, a1) = bool_at(bytes, at)?
 	(s, a2) = str_at(bytes, a1)?
-	Ok((if num NumLit(s) else TextLit(s), a2))
+	Ok((if (num) NumLit(s) else TextLit(s), a2))
 }
 
 op_at : List(U8), U64 -> Read(Rules.Op)
@@ -939,4 +956,63 @@ op_at = |bytes, at| {
 		20 => simple(Select)
 		_ => Err(BadProgram)
 	}
+}
+
+# ── tests ────────────────────────────────────────────────────
+
+# `type T = closed < T String >` with `where T(s): s is {d: digit*2 in 10..20}
+# otherwise "m", d != 15 otherwise "n"`, as Rust's load side compiles it.
+two_digits : Rules.Program
+two_digits = Rules.load_hex("0101000101540101000002000003000130390130390301010100000102000003000001010100010100001428010201016d0001030400001e0e0101016e000100000100") ?? Rules.empty
+
+t : Str -> Value
+t = |s| Value.tag("T", [Value.text(s)]) ?? Value.text(s)
+
+expect two_digits != Rules.empty
+expect Rules.check(two_digits, 0, t("12")) == Ok({})
+expect Rules.check(two_digits, 0, t("15")) == Err("n")
+# The capture's range, with the `is` condition's message; the match; length first.
+expect Rules.check(two_digits, 0, t("21")) == Err("m")
+expect Rules.check(two_digits, 0, t("1x")) == Err("m")
+expect Rules.check(two_digits, 0, t("123")) == Err("longer than 2 characters")
+# Another case, or a type without a rule, is not checked.
+expect Rules.check(two_digits, 0, Value.tag("U", []) ?? t("")) == Ok({})
+expect Rules.check(two_digits, 1, t("x")) == Ok({})
+expect Rules.check_tag(two_digits, 0, "T") == Ok({})
+expect Rules.load_hex("0101000101540101") == Err(BadProgram)
+expect Rules.load_hex("0x") == Err(BadProgram)
+
+expect floor_div(-7, 2) == -4 and floor_mod(-7, 2) == 1 and floor_div(7, 2) == 3 and floor_mod(7, 2) == 1
+expect floor_div(-8, 4) == -2 and floor_mod(-8, 4) == 0
+expect code_point("é€😀".to_utf8(), 0) == (0xE9, 2) and code_point("é€😀".to_utf8(), 2) == (0x20AC, 3) and code_point("é€😀".to_utf8(), 5) == (0x1F600, 4)
+expect code_points("é€😀a".to_utf8()) == 4
+expect too_long("ééé".to_utf8(), 3) == Bool.False and too_long("éééé".to_utf8(), 3)
+expect i64_at([3], 0) == Ok((-2, 1)) and i64_at([4], 0) == Ok((2, 1)) and u64_at([0xAC, 0x02], 0) == Ok((300, 2))
+
+# Decimals compare by value (as Rust's `decimal_cmp`).
+expect {
+	cases = [
+		("19.90", "19.9", Equal),
+		("-0", "0", Equal),
+		("0.000", "0", Equal),
+		("1e2", "100", Equal),
+		("1.5e1", "15", Equal),
+		("100", "1e3", Less),
+		("-1", "0", Less),
+		("-2", "-1", Less),
+		("0.1", "0.09", Greater),
+		("18446744073709551615", "18446744073709551614", Greater),
+		("99999999999999999999", "9223372036854775807", Greater),
+		("1e-3", "0.001", Equal),
+		("123.456", "123.4561", Less),
+		("1000", "999.9", Greater),
+		("10", "1e1", Equal),
+		("-1e-2", "-0.02", Greater),
+	]
+	reversed = |o| match o {
+		Less => Greater
+		Greater => Less
+		other => other
+	}
+	cases.all(|(a, b, want)| decimal_compare(a, b) == want and decimal_compare(b, a) == reversed(want))
 }

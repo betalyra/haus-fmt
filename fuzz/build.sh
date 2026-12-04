@@ -53,6 +53,8 @@ roc() {
   (cd roc/fuzz && command roc build --output=../../fuzz/.build/roc-runner runner.roc >/dev/null)
   (cd roc/fuzz && command roc build --output=../../fuzz/.build/roc-time-runner time_runner.roc >/dev/null)
   (cd fuzz/roc && command roc build --output=../.build/roc-rule-runner rule_runner.roc >/dev/null)
+  (cd roc/rules-runner && command roc build --output=../../fuzz/.build/roc-rules-runner main.roc >/dev/null)
+  cargo build -q --release --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_compile
   node fuzz/roc/gen_schemas.ts >/dev/null
   (cd fuzz/roc && command roc build --output=../.build/roc-schema-runner schema_runner.roc >/dev/null)
   node fuzz/roc/gen_json_schemas.ts >/dev/null

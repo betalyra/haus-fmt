@@ -246,11 +246,13 @@ jobs:
           (cd package && roc test ConformanceTest.roc && roc test TimeTest.roc)
           (cd package && roc test Decode.roc && roc test Encode.roc && roc test Int.roc && roc test Streaming.roc && roc test StreamSuiteTest.roc && roc test Secret.roc && roc test Value.roc)
           (cd package && roc test JsonValue.roc && roc test FromJson.roc && roc test ToJson.roc)
+          (cd package && roc test Rules.roc)
           (cd examples/shop && roc test main.roc)
           (cd schema-test && roc test main.roc)
           (cd json-test && roc test main.roc)
           (cd closure-test && roc test main.roc)
           (cd rules-test && roc test main.roc)
+          (cd rule-language-test && roc test main.roc)
 
   python:
     name: Python

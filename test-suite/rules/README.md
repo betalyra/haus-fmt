@@ -21,6 +21,7 @@ output comes from" below.
 node test-suite/rules/check.ts -- rust/target/release/examples/rule_runner     # after cargo build --release -p haus-fmt-schema --example rule_runner
 node test-suite/rules/check.ts -- spec/lean/.lake/build/bin/haus-rulelang
 node test-suite/rules/check.ts -- node fuzz/src/rule-runner-ts.ts   # after building typescript/packages/haus
+node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh    # Roc's engine, Rust's load side (it builds both)
 node test-suite/rules/check.ts messages syntax -- RUNNER-COMMAND…   # some files only
 node test-suite/rules/check.ts --keep -- RUNNER-COMMAND…            # keep the batch directories
 ```

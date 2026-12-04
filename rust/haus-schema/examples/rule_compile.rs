@@ -167,7 +167,9 @@ impl Instances {
                             Payload::None => tag("NoPayload", vec![]),
                             Payload::Record(r) => tag("RecordCase", vec![self.record(r)]),
                             Payload::Named(t) => tag("Named", vec![self.ty(t)]),
-                            Payload::Positional(ts) => tag("Args", vec![array(ts.iter().map(|t| self.ty(t)).collect())]),
+                            Payload::Positional(ts) => {
+                                tag("Args", vec![array(ts.iter().map(|t| self.ty(t)).collect())])
+                            }
                         };
                         tag("Case", vec![text(&c.tag), payload])
                     })

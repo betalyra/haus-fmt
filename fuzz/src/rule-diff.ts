@@ -13,7 +13,7 @@
  * Runners: `ts` (node fuzz/src/rule-runner-ts.ts) by default, and `ref`, the
  * PARTIAL derivation reference (rule-ref.ts), which judges only the files in
  * its scope and says `skip` for the others. `--runners` adds others where
- * fuzz/build.sh builds them (lean, rust, python, go, zig; swift from
+ * fuzz/build.sh builds them (lean, rust, python, go, zig, roc; swift from
  * `swift build -c release` in swift/), and `--runner NAME=COMMAND` any
  * command:
  *
@@ -91,6 +91,8 @@ const KNOWN: Readonly<Record<string, readonly string[]>> = {
   zig: [join(root, "zig/zig-out/bin/haus-rule-runner")],
   // Not built by fuzz/build.sh: `swift build -c release --product haus-rule-runner` in swift/.
   swift: [join(root, "swift/.build/release/haus-rule-runner")],
+  // Roc's engine with Rust's load side: the script builds both when missing.
+  roc: ["sh", join(root, "roc/scripts/rule-runner.sh")],
 }
 const named = (args.runners?.split(",") ?? []).map((name) => {
   const command = KNOWN[name]

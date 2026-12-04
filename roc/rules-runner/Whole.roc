@@ -54,7 +54,7 @@ Whole := [].{
 	## Lowercase hex of the UTF-8 bytes of `s`.
 	hex : Str -> Str
 	hex = |s| {
-		digit = |d| if d < 10 '0' + d else 'a' + d - 10
+		digit = |d| if (d < 10) '0' + d else 'a' + d - 10
 		Str.from_utf8(s.to_utf8().fold([], |out, b| out.append(digit(b // 16)).append(digit(b % 16)))) ?? ""
 	}
 }
@@ -179,9 +179,9 @@ variant = |schema, open, cases, v| {
 	}
 	case_of = |c| match c.view() {
 		Tag("Case", [t, p]) => match t.view() {
-				Text(s) => (s, p)
-				_ => ("", p)
-			}
+			Text(s) => (s, p)
+			_ => ("", p)
+		}
 		_ => ("", c)
 	}
 	payload = match listed.map(case_of).find_first(|(t, _)| t == tag) {

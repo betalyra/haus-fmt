@@ -50,6 +50,16 @@ for f in $rules/travel/HausTestTravel.roc $rules/Travel.roc $rules/TravelHausTes
   roc fmt "$f" >/dev/null
 done
 
+# Types with rules in the rule language (spec/rules.md), checked by
+# haus.Rules (../rule-language-test, `roc test main.roc` there).
+lang=../rule-language-test
+gen roc $lang/ruled.schema.haus --module Ruled --id ruled --json --out $lang/Ruled.roc
+gen roc ../../test-suite/rules/schemas/geo.schema.haus --module Geo --id geo --json --out $lang/Geo.roc
+gen roc ../../test-suite/rules/schemas/std-time.schema.haus --module StdTime --id std/time --out $lang/StdTime.roc
+for f in $lang/Ruled.roc $lang/Geo.roc $lang/StdTime.roc; do
+  roc fmt "$f" >/dev/null
+done
+
 for f in ../../extensions/money/roc/HausFmtMoney.roc ../../extensions/geo/roc/HausFmtGeo.roc ../../extensions/uuid/roc/HausFmtUuid.roc quickstart/Thread.roc logs/Logs.roc order/Order.roc order/Typed.roc; do
   roc fmt "$f" >/dev/null
 done

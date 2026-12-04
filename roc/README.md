@@ -4,10 +4,12 @@ Built against Roc 0.1.0 and basic-cli 0.28.1.
 
 | Path | Contents |
 |---|---|
-| [`package/`](package) | The haus package: `Value` (data model and parser), `Decode`, `Encode` (compact and minimised writers), `Int` (integers of any size), `Streaming` (reads a stream chunk by chunk), `Time` (the std/time profile), `JsonValue`, `FromJson`, `ToJson` (JSON, spec §16), `ErrorCode` (error codes, spec §17) |
+| [`package/`](package) | The haus package: `Value` (data model and parser), `Decode`, `Encode` (compact and minimised writers), `Int` (integers of any size), `Streaming` (reads a stream chunk by chunk), `Time` (the std/time profile), `Rules` (the rule engine, spec/rules.md), `JsonValue`, `FromJson`, `ToJson` (JSON, spec §16), `ErrorCode` (error codes, spec §17) |
 | [`examples/`](examples) | The same examples as in TypeScript and Rust, on the same files in [`../examples`](../examples), plus `shop`, a Roc showcase |
 | [`schema-test/`](schema-test) | Generated: the schema conformance suite ([`../test-suite/schema`](../test-suite/schema)) as Roc tests |
 | [`json-test/`](json-test) | Generated: the JSON suite ([`../test-suite/json`](../test-suite/json)) as Roc tests |
+| [`rule-language-test/`](rule-language-test) | Generated modules of schemas with rules in the rule language, and their tests |
+| [`rules-runner/`](rules-runner) | The batch runner of the rule language (spec/rules.md, Appendix A), run by [`scripts/rule-runner.sh`](scripts/rule-runner.sh) |
 
 ## Examples
 
@@ -191,6 +193,45 @@ haus-gen roc app.schema.haus --module App --out App.roc \
 
 [`rules-test`](rules-test) checks them against the rules' test
 vectors, and inside the types of a package that uses the official ones.
+
+## Rules in the rule language
+
+A type with a rule in its schema (spec/rules.md) is checked by the Roc rule
+engine, `Rules`, wherever its module decodes or encodes: haus text, values,
+schema-based JSON and encoders, the parts' rules first, at their places.
+Roc loads no schema at run time, so `haus-gen` runs the load checks of
+spec/rules.md §8 when it generates the module (a rule that doesn't load is
+its error: `rule-invalid`, `rule-too-large`, …) and writes the file's
+compiled rules into it, `rules` (the bytes of Rust's
+`haus::rules::Program::to_bytes`, in hex, read by `Rules.load_hex`). Each type
+with a rule gets:
+
+| Function | Does |
+|---|---|
+| `rule_<name> : Value -> Try({}, Str)` | the rule, on the value its shape decoded: `Ok({})` or the message (spec/rules.md §9.3) |
+| `read_shape_<name>`, `encode_shape_<name>` | the shape alone, without the rule (and `read_json_shape_<name>`, `to_json_shape_<name>` with `--json`) |
+
+Its decoder decodes the shape, then checks the rule on the value its shape
+decoded (`Decode.ruled`): the value written back by `encode_shape_<name>`, so
+that a `Float32` reads as the float its literal rounds to. A value it
+rejects is `rule-rejected` at the type's place, with `detail:
+TypeRule({ type })` (a rule has no name; the error's JSON has `"type"`), before any
+codec of the type runs; inside a `Secret`, `invalid-secret`. Its encoder
+checks the rule on the value it encoded (`Encode.ruled`): `cannot-encode`.
+A schema without rules generates the same module as before.
+
+The engine interprets the compiled rule: each pattern's position automaton in
+one pass over the text's code points, at most one path per position, with
+its captures; each condition as a flat list of operations on a stack, in
+`I64` (the load checks prove that no operation overflows). Its batch
+runner, for the conformance suite and the differential fuzzer, takes the
+load side from Rust (`rule_compile`, beside `rule_runner` in
+`rust/haus-schema/examples`) and checks every case with `Rules`:
+
+```sh
+node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh
+node fuzz/src/rule-diff.ts --runners rust,roc
+```
 
 ## Values
 
@@ -493,6 +534,8 @@ cd examples/shop && roc test main.roc
 cd schema-test && roc test main.roc
 cd json-test && roc test main.roc
 cd closure-test && roc test main.roc
+cd package && roc test Rules.roc
+cd rule-language-test && roc test main.roc
 ```
 
 `ConformanceTest.roc` is generated from `../test-suite` by

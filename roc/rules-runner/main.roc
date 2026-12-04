@@ -54,7 +54,7 @@ five : U64 -> Str
 five = |k| {
 	digits = k.to_str()
 	width = digits.count_utf8_bytes()
-	if width < 5 "0".repeat(5 - width).concat(digits) else digits
+	if (width < 5) "0".repeat(5 - width).concat(digits) else digits
 }
 
 unbounded : Value.Limits
@@ -87,7 +87,7 @@ lines = |bytes| {
 	var $line = []
 	for b in bytes.append('\n') {
 		if b == '\n' {
-			line = if $line.last() == Ok('\r') $line.drop_last(1) else $line
+			line = if ($line.last() == Ok('\r')) $line.drop_last(1) else $line
 			if !line.all(|c| c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0C) {
 				$out = $out.append(line)
 			}
@@ -151,7 +151,7 @@ case = |loaded, line| {
 ## Lowercase hex only: an odd length or another character is no hex.
 unhex : Str -> Try(List(U8), [BadHex])
 unhex = |h| {
-	digit = |c| if c >= '0' and c <= '9' Ok(c - '0') else if c >= 'a' and c <= 'f' Ok(c - 'a' + 10) else Err(BadHex)
+	digit = |c| if (c >= '0' and c <= '9') Ok(c - '0') else if (c >= 'a' and c <= 'f') Ok(c - 'a' + 10) else Err(BadHex)
 	b = h.to_utf8()
 	if b.len() % 2 != 0 {
 		return Err(BadHex)

@@ -36,6 +36,21 @@
 //! it with `Decode.rule`, so that its rejection is `rule-rejected`, and an
 //! application's with `Decode.codec`, `codec-rejected` (packages.md §6).
 //!
+//! A type with a rule in the rule language (spec/rules.md) is checked by
+//! the Roc rule engine, `haus.Rules`: haus-fmt-schema runs every load check
+//! of §8 when the schema is loaded here (a rule that doesn't load is the
+//! generator's error, `rule-invalid`, `rule-too-large`, …), and the module of
+//! the type's file carries the file's compiled rules, `rules`, as the bytes of
+//! `haus::rules::Program::to_bytes` (in hex), which `Rules.load_hex` reads.
+//! Each such type gets `rule_<name> : Value -> Try({}, Str)`, and its
+//! decoder decodes its shape with `read_shape_<name>`, then checks the rule
+//! on the value its shape decoded (`Decode.ruled`: `rule-rejected`, at the
+//! type's place, before any codec); its encoder encodes with
+//! `encode_shape_<name>`, then checks the rule (`Encode.ruled`:
+//! `cannot-encode`); its JSON reader and writer likewise. A copy of a
+//! package's type (the codec closure) checks the rule its package's module
+//! carries. A schema without rules generates the same module as before.
+//!
 //! Roc has no deprecation marker: a `@deprecated` type, field or tag gets a
 //! line in the type's doc comment (`## Deprecated field `mail`: use email.`).
 //!
@@ -430,9 +445,25 @@ fn generate_units(
             })
         })
         .collect();
+    // The rules of each unit's file in the rule language: its own module
+    // carries them; a copy of a package's types checks its package's.
+    let file_rules: Vec<FileRules> = units.iter().map(|unit| file_rules(schema, unit)).collect();
+    let mut roc_imports = roc_imports;
+    for (imports, (unit, rules)) in roc_imports.iter_mut().zip(units.iter().zip(&file_rules)) {
+        // A copy refers to its package's module for the rules.
+        if let (Some(package), false) = (&unit.package, rules.types.is_empty()) {
+            let module = given.module(package);
+            if !imports.contains(&module) {
+                imports.push(module);
+            }
+        }
+    }
     let files: Vec<(schema::File, HashMap<String, String>)> = units.iter().map(|unit| unfold(&unit.file)).collect();
-    let roc_names: Vec<HashMap<String, String>> =
-        files.iter().enumerate().map(|(u, (file, _))| roc_names(file, &names[u], &roc_imports[u], json)).collect();
+    let roc_names: Vec<HashMap<String, String>> = files
+        .iter()
+        .enumerate()
+        .map(|(u, (file, _))| roc_names(file, &names[u], &roc_imports[u], json, file_rules[u].program.is_some()))
+        .collect();
     let rules = rule_codecs(given, codecs);
     let package_rules = package_rules(schema);
     units
@@ -475,6 +506,7 @@ fn generate_units(
                 package_rules: &package_rules,
                 json,
                 unfolded: &files[u].1,
+                lang_rules: &file_rules[u],
             };
             let code = generate_file(&files[u].0, input).map_err(|e| match &unit.path {
                 Some(path) if e.path().is_none() => e.in_file(path),
@@ -505,6 +537,34 @@ struct Input<'a> {
     json: bool,
     /// The types [`unfold`] added, and the type each unfolds.
     unfolded: &'a HashMap<String, String>,
+    /// The rules of the file in the rule language.
+    lang_rules: &'a FileRules,
+}
+
+/// The rules of a module's file in the rule language (spec/rules.md).
+#[derive(Default)]
+struct FileRules {
+    /// The compiled rules the module carries (`Program::to_bytes`): those of
+    /// the file's own module; None for a copy of a package's types, and for
+    /// a file without rules.
+    program: Option<Vec<u8>>,
+    /// Each type with a rule: its name, its index in the program, and the
+    /// function that checks it (`rule_latlng`, or the package module's
+    /// `HausFmtGeo.rule_latlng` in a copy).
+    types: Vec<(String, u32, String)>,
+}
+
+/// The rules of `unit`'s file, compiled when the schema was loaded.
+fn file_rules(schema: &Schema, unit: &Unit) -> FileRules {
+    let Some(compiled) = schema.files()[unit.index].rules() else { return FileRules::default() };
+    let check = |name: &str| match &unit.package {
+        None => format!("rule_{}", snake(name)),
+        Some(package) => format!("{}.rule_{}", package_module(package), snake(name)),
+    };
+    let types: Vec<(String, u32, String)> =
+        compiled.types.iter().filter_map(|(name, index)| Some((name.clone(), (*index)?, check(name)))).collect();
+    let program = (unit.package.is_none() && !types.is_empty()).then(|| compiled.program.to_bytes());
+    FileRules { program, types }
 }
 
 /// Roc's recursive types pass their parameters on in order (`Tree(a)` inside
@@ -624,11 +684,18 @@ fn unfolded_ty(ty: &Ty, def: &TypeDef, order: &[String], orders: &[Vec<String>],
 
 /// Each type's name in Roc: a type named like a Roc builtin, a haus module,
 /// an imported module or the module itself gets a `_` (`List_`).
-fn roc_names(file: &schema::File, module: &str, roc_imports: &[String], json: bool) -> HashMap<String, String> {
+fn roc_names(
+    file: &schema::File,
+    module: &str,
+    roc_imports: &[String],
+    json: bool,
+    rules: bool,
+) -> HashMap<String, String> {
     let taken: HashSet<&str> = BUILTIN_TYPES
         .iter()
         .chain(HAUS_MODULES)
         .chain(if json { JSON_MODULES } else { &[] })
+        .chain(if rules { &["Rules"][..] } else { &[] })
         .copied()
         .chain(["Int", module])
         .chain(roc_imports.iter().map(|i| i.rsplit('.').next().unwrap_or(i)))
@@ -660,6 +727,7 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         package_rules,
         json,
         unfolded,
+        lang_rules: file_rules,
     } = input;
     // The ids of the types this module has: its own, and those it imports.
     let ids: HashSet<String> = file
@@ -706,14 +774,20 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         package_rules,
         codec_checks: HashMap::new(),
         unfolded,
+        ruled: file_rules.types.iter().map(|(name, index, check)| (name.clone(), (*index, check.clone()))).collect(),
+        carries_rules: file_rules.program.is_some(),
     };
-    let items = file.types.iter().map(|d| g.define(d)).collect::<Result<Vec<_>>>()?;
+    let mut items = file.types.iter().map(|d| g.define(d)).collect::<Result<Vec<_>>>()?;
+    if let Some(program) = &file_rules.program {
+        items.push(program_item(id, program));
+    }
     let haus = HAUS_MODULES
         .iter()
         .chain(if json { JSON_MODULES } else { &[] })
         .copied()
         .chain(g.uses_int.then_some("Int"))
         .chain(g.uses_secret.then_some("Secret"))
+        .chain(file_rules.program.is_some().then_some("Rules"))
         .map(|m| format!("haus.{m}"));
     // The modules of the codecs it uses.
     let used = |m: &str| items.iter().chain(&g.helpers).any(|i| i.contains(&format!("{m}.")));
@@ -881,6 +955,11 @@ struct Gen<'a> {
     codec_checks: HashMap<InstanceId, (Option<String>, Option<String>)>,
     /// The types [`unfold`] added, and the type each unfolds.
     unfolded: &'a HashMap<String, String>,
+    /// The types with a rule in the rule language: their index in the
+    /// file's program and the function that checks them ([`FileRules`]).
+    ruled: HashMap<String, (u32, String)>,
+    /// Whether this module carries its file's rules (`rules`).
+    carries_rules: bool,
 }
 
 impl Gen<'_> {
@@ -1181,7 +1260,21 @@ impl Gen<'_> {
             (true, true) => Json::Unchecked,
             (true, false) => Json::Checked,
         };
-        Ok(functions(&doc, &decl, &snake_name, &head, &body, &p, v, !params_given, json))
+        match self.ruled.get(&def.name) {
+            // A rule stands only on a type without parameters (spec/rules.md §2.2).
+            Some((index, check)) if !params_given => {
+                let id = format!("{}#{}", self.id, def.name);
+                let shape = shape_functions(&snake_name, &head, &body, self.json);
+                let ruled = ruled_bodies(&snake_name, &id, check);
+                let own = match self.carries_rules {
+                    true => rule_function(&snake_name, &id, *index),
+                    false => String::new(),
+                };
+                let checked = functions(&doc, &decl, &snake_name, &head, &ruled, &p, v, true, json);
+                Ok(format!("{checked}\n{shape}{own}"))
+            }
+            _ => Ok(functions(&doc, &decl, &snake_name, &head, &body, &p, v, !params_given, json)),
+        }
     }
 
     /// A Roc type for a type expression; `hint` names inline types.
@@ -2135,6 +2228,61 @@ fn functions(
     out
 }
 
+/// The functions of a type with a rule that decode, encode, read and write
+/// its shape alone: what its own functions run before they check the rule.
+fn shape_functions(s: &str, head: &str, body: &Bodies, json: bool) -> String {
+    let Bodies { de, en, from_json, to_json, .. } = body;
+    let mut out = format!(
+        "\t## The shape of `{head}` alone, without its rule: what `read_value_{s}` decodes before it checks the rule.\n\
+         \tread_shape_{s} : Value -> Try({head}, Decode.Error)\n\tread_shape_{s} = |v| {de}\n\n\
+         \t## `encode_{s}` without the rule: the value whose shape the rule checks.\n\
+         \tencode_shape_{s} : {head}, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)\n\
+         \tencode_shape_{s} = |v, e| {en}\n"
+    );
+    if json {
+        let _ = write!(
+            out,
+            "\n\tread_json_shape_{s} : JsonValue -> Try({head}, Decode.Error)\n\tread_json_shape_{s} = |j| {from_json}\n\n\
+             \tto_json_shape_{s} : {head}, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)\n\
+             \tto_json_shape_{s} = |v, e| {to_json}\n"
+        );
+    }
+    out
+}
+
+/// The bodies of the functions of a type with a rule (spec/rules.md §9):
+/// its shape, then its rule (`check`), on the value its shape decoded.
+fn ruled_bodies(s: &str, id: &str, check: &str) -> Bodies {
+    let id = escape(id);
+    Bodies {
+        de: format!("Decode.ruled(read_shape_{s}(v)?, \"{id}\", {check}, encode_shape_{s})"),
+        en: format!("Encode.ruled(encode_shape_{s}(v, e), \"{id}\", {check})"),
+        from_json: format!("Decode.ruled(read_json_shape_{s}(j)?, \"{id}\", {check}, encode_shape_{s})"),
+        to_json: format!("{{\n\t\t_ = encode_{s}(v, e)?\n\t\tto_json_shape_{s}(v, e)\n\t}}"),
+        no_value: false,
+    }
+}
+
+/// `rule_<s>`, the check of the type `id`'s rule, at `index` in the module's `rules`.
+fn rule_function(s: &str, id: &str, index: u32) -> String {
+    format!(
+        "\n\t## The rule of `{id}` (spec/rules.md), on the value its shape decoded: `Ok({{}})`, or the message of the first failure.\n\
+         \trule_{s} : Value -> Try({{}}, Str)\n\trule_{s} = |v| Rules.check(rules, {index}, v)\n"
+    )
+}
+
+/// `rules`: the compiled rules of the module's file (`id`), as the hex of
+/// `haus::rules::Program::to_bytes`. They were compiled by this generator,
+/// so reading them can fail only if the module was edited.
+fn program_item(id: &str, program: &[u8]) -> String {
+    let hex: String = program.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "\t## The rules of `{id}`'s types in the rule language (spec/rules.md), compiled by haus-gen.\n\
+         \trules : Rules.Program\n\trules = match Rules.load_hex(\"{hex}\") {{\n\
+         \t\tOk(program) => program\n\t\tErr(_) => crash \"rules not written by haus-gen: regenerate this module\"\n\t}}\n"
+    )
+}
+
 /// The parameters of a generic definition or helper, as Roc code: the types
 /// and names of the decoders and encoders that come after `v`, and of the
 /// JSON readers and writers, each with whether the parameter's JSON can be
@@ -2593,5 +2741,47 @@ mod tests {
         assert!(code.contains("R(a, b, c) := [R(a, R_1(a, b, c)), Q(R(a, b, c)), E"), "{code}");
         assert!(code.contains("R_1(a, b, c) := [R(b, R_2(a, b, c)), Q(R_1(a, b, c)), E"), "{code}");
         assert!(code.contains("R_2(a, b, c) := [R(c, R(a, b, c)), Q(R_2(a, b, c)), E"), "{code}");
+    }
+
+    const RULED: &str = "type Pos = closed < Pos Int32 >\n  by \"test\"\n  where Pos(n): n > 0 otherwise \"m\"\n  ok Pos(1)\n  bad Pos(0)\n";
+
+    #[test]
+    fn a_type_with_a_rule_checks_it_with_the_rule_engine() {
+        let code = roc(&format!("{RULED}type Count = Pos\ntype Rules = {{ c: Count }}"));
+        assert!(code.contains("import haus.Rules\n"), "{code}");
+        assert!(code.contains("rules = match Rules.load_hex(\"01"), "{code}");
+        assert!(code.contains("rule_pos = |v| Rules.check(rules, 0, v)"), "{code}");
+        assert!(
+            code.contains(
+                "read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, \"m#Pos\", rule_pos, encode_shape_pos)"
+            ),
+            "{code}"
+        );
+        assert!(
+            code.contains("encode_pos = |v, e| Encode.ruled(encode_shape_pos(v, e), \"m#Pos\", rule_pos)"),
+            "{code}"
+        );
+        // A type that names it has its rule through it; a type named like the module Rules gets a `_`.
+        assert!(code.contains("read_value_count = |v| read_value_pos(v)"), "{code}");
+        assert!(code.contains("Rules_ : { c : Count }"), "{code}");
+    }
+
+    #[test]
+    fn a_schema_without_rules_imports_no_rule_engine() {
+        let code = roc("type Pos = closed < Pos Int32 >\ntype Rules = { p: Pos }");
+        assert!(!code.contains("Rules.") && !code.contains("ruled") && code.contains("Rules : { p : Pos }"), "{code}");
+    }
+
+    #[test]
+    fn a_rule_that_does_not_load_is_the_generators_error() {
+        let code = |schema: &str| {
+            let e = generate(schema, "M", "m", &[], &Packages::none()).expect_err("an error");
+            e.code().map(|c| c.as_str().to_owned())
+        };
+        let rule = |cond: &str| {
+            format!("type T = closed < T String >\n  by \"test\"\n  where T(s): {cond}\n  ok T(\"a\")\n  bad T(\"b\")")
+        };
+        assert_eq!(code(&rule("s is \"a\" | \"a\"")).as_deref(), Some("rule-invalid"));
+        assert_eq!(code(&rule("s is \"a\"*256")).as_deref(), Some("rule-too-large"));
     }
 }

@@ -1,0 +1,47 @@
+// Types with rules in the rule language (spec/rules.md), for the Roc
+// modules haus-gen generates (RuleLanguageTest.roc): rules on every decode
+// and encode path, the parts' rules first, inside a Secret, a value as its
+// shape decoded it, and a type that names a type with a rule.
+
+// A positive count.
+type Pos = closed < Pos Int32 >
+  by "test"
+  where Pos(n): n > 0 otherwise "not positive"
+  ok  Pos(1)
+  bad Pos(0)
+
+// A code of three capital letters, with no payload.
+type Code = < >
+  by "test"
+  where tag is upper*3 otherwise "not three capital letters"
+  ok  EUR
+  bad Eur
+
+// A Float32 is checked as the float its literal rounds to: 16777217 is 2^24.
+type Small = closed < Small Float32 >
+  by "test"
+  where Small(x): x <= 16777216 otherwise "above 2^24"
+  ok  Small(16777217)
+  bad Small(16777218)
+
+// A product code: two letters, a dash, a number from 1 to 999 without
+// leading zeros counted, odd, and a text no longer than 12 characters.
+pattern sku = {letters: upper*2} "-" {number: digit*1..3 in 1..999}
+  where number mod 2 == 1 otherwise "an even number"
+
+type Item = closed < Item String Pos | Gift >
+  by "test"
+  where Item(s, _):
+    len(s) <= 12,
+    s is sku otherwise "not a product code"
+  ok  Item("AB-7", Pos(1))
+  bad Item("AB-8", Pos(1))
+
+type Count = Pos
+
+type Order = {
+  items: Array Item,
+  code: Code,
+  total: Count,
+  pin?: Secret Pos,
+}
