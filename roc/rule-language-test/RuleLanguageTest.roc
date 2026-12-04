@@ -38,7 +38,7 @@ from_json = |text, reader| match JsonValue.parse(text) {
 shown : Decode.Error -> Str
 shown = |e| {
 	by = match e.detail {
-		TypeRule({ type }) => " (${type})"
+		Rule({ type }) => " (${type})"
 		_ => ""
 	}
 	"${e.code} at ${ErrorCode.place(e.path)}: ${e.reason}${by}"

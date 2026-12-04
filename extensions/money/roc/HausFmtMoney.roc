@@ -2,10 +2,13 @@
 import haus.Value
 import haus.Decode
 import haus.Encode
+import haus.Rules
 
 HausFmtMoney := [].{
 
 	## An exact amount: Money(19.99, EUR). The scale is kept (19.90 is not 19.9).
+	## Any Decimal: negative amounts, zero and any scale. Money has no rule of its
+	## own: its currency is checked as a Currency (a value's parts first).
 	##
 	## haus type `@haus-fmt/money@1#Money`.
 	Money := [Money(Str, Currency)]
@@ -35,9 +38,28 @@ HausFmtMoney := [].{
 	decode_currency = |v| Decode.within_depth(v, read_value_currency)
 
 	read_value_currency : Value -> Try(Currency, Decode.Error)
-	read_value_currency = |v| Decode.any_tag(v)
+	read_value_currency = |v| Decode.ruled(read_shape_currency(v)?, "@haus-fmt/money@1#Currency", rule_currency, encode_shape_currency)
 
 	encode_currency : Currency, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_currency = |v, e| Encode.any_tag(v, e)
+	encode_currency = |v, e| Encode.ruled(encode_shape_currency(v, e), "@haus-fmt/money@1#Currency", rule_currency)
+
+	## The shape of `Currency` alone, without its rule: what `read_value_currency` decodes before it checks the rule.
+	read_shape_currency : Value -> Try(Currency, Decode.Error)
+	read_shape_currency = |v| Decode.any_tag(v)
+
+	## `encode_currency` without the rule: the value whose shape the rule checks.
+	encode_shape_currency : Currency, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_shape_currency = |v, e| Encode.any_tag(v, e)
+
+	## The rule of `@haus-fmt/money@1#Currency` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
+	rule_currency : Value -> Try({}, Str)
+	rule_currency = |v| Rules.check(rules, 0, v)
+
+	## The rules of `@haus-fmt/money@1`'s types in the rule language (spec/rules.md), compiled by haus-gen.
+	rules : Rules.Program
+	rules = match Rules.load_hex("010101040001415a01415a01415a04010100010200010300000400000001000000000138612063757272656e6379206973207468726565206361706974616c206c65747465727320412d5a2c20776974686f7574207061796c6f61640000") {
+		Ok(program) => program
+		Err(_) => crash "rules not written by haus-gen: regenerate this module"
+	}
 
 }

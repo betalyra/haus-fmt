@@ -1,6 +1,7 @@
 ## The std/time fuzzing runner (../../fuzz/README.md): `time_runner FILE`
 ## reads lines `TYPE HEX` (the text as hex-encoded UTF-8) and prints one line
-## each: `ok` if the text is a valid value of the std/time type, `no` if not.
+## each: `ok` if the text is a valid value of the std/time type, `no` if not,
+## by the type's rule (spec/std/time.schema.haus, compiled in haus.StdTime).
 app [main!] {
 	haus: "../package/main.roc",
 	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
@@ -9,7 +10,7 @@ app [main!] {
 import pf.OsStr
 import pf.Path
 import pf.Stdout
-import haus.Time
+import haus.StdTime
 
 main! : List(OsStr) => Try({}, _)
 main! = |args| {
@@ -51,7 +52,7 @@ check = |line| {
 		$i = $i + 2
 	}
 	match Str.from_utf8($text) {
-		Ok(text) => match Time.check(name, text) {
+		Ok(text) => match StdTime.check(name, text) {
 			Ok({}) => "ok"
 			Err(_) => "no"
 		}

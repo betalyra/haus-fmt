@@ -2,6 +2,7 @@
 import haus.Value
 import haus.Decode
 import haus.Encode
+import haus.Rules
 
 HausFmtGeo := [].{
 
@@ -14,19 +15,33 @@ HausFmtGeo := [].{
 	decode_lat_lng = |v| Decode.within_depth(v, read_value_lat_lng)
 
 	read_value_lat_lng : Value -> Try(LatLng, Decode.Error)
-	read_value_lat_lng = |v| match v.view() {
+	read_value_lat_lng = |v| Decode.ruled(read_shape_lat_lng(v)?, "@haus-fmt/geo@1#LatLng", rule_lat_lng, encode_shape_lat_lng)
+
+	encode_lat_lng : LatLng, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_lat_lng = |v, e| Encode.ruled(encode_shape_lat_lng(v, e), "@haus-fmt/geo@1#LatLng", rule_lat_lng)
+
+	## The shape of `LatLng` alone, without its rule: what `read_value_lat_lng` decodes before it checks the rule.
+	read_shape_lat_lng : Value -> Try(LatLng, Decode.Error)
+	read_shape_lat_lng = |v| match v.view() {
 		Tag("LatLng", [a0, a1]) => Ok(LatLng(Decode.arg("LatLng", 0, a0, Decode.f64)?, Decode.arg("LatLng", 1, a1, Decode.f64)?))
 		Tag("LatLng", _) => Decode.arity("LatLng", 2)
 		Tag(tag, _) => Decode.unknown_tag(tag, ["LatLng"])
 		_ => Decode.expected("a variant (LatLng)", v)
 	}
 
-	encode_lat_lng : LatLng, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_lat_lng = |v, e| match v {
+	## `encode_lat_lng` without the rule: the value whose shape the rule checks.
+	encode_shape_lat_lng : LatLng, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_shape_lat_lng = |v, e| match v {
 		LatLng(a0, a1) => Encode.tagged_args("LatLng", e, [|e1| Encode.f64(a0, e1), |e2| Encode.f64(a1, e2)])
 	}
 
-	## A box from its south-west to its north-east corner.
+	## The rule of `@haus-fmt/geo@1#LatLng` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
+	rule_lat_lng : Value -> Try({}, Str)
+	rule_lat_lng = |v| Rules.check(rules, 0, v)
+
+	## A box from its south-west to its north-east corner. Both corners are valid
+	## LatLngs (their own rule, checked first). The longitudes are not ordered: a
+	## box with sw.lng > ne.lng crosses the antimeridian (RFC 7946, section 5.2).
 	##
 	## haus type `@haus-fmt/geo@1#BBox`.
 	BBox := [BBox(LatLng, LatLng)]
@@ -35,16 +50,35 @@ HausFmtGeo := [].{
 	decode_b_box = |v| Decode.within_depth(v, read_value_b_box)
 
 	read_value_b_box : Value -> Try(BBox, Decode.Error)
-	read_value_b_box = |v| match v.view() {
+	read_value_b_box = |v| Decode.ruled(read_shape_b_box(v)?, "@haus-fmt/geo@1#BBox", rule_b_box, encode_shape_b_box)
+
+	encode_b_box : BBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_b_box = |v, e| Encode.ruled(encode_shape_b_box(v, e), "@haus-fmt/geo@1#BBox", rule_b_box)
+
+	## The shape of `BBox` alone, without its rule: what `read_value_b_box` decodes before it checks the rule.
+	read_shape_b_box : Value -> Try(BBox, Decode.Error)
+	read_shape_b_box = |v| match v.view() {
 		Tag("BBox", [a0, a1]) => Ok(BBox(Decode.arg("BBox", 0, a0, read_value_lat_lng)?, Decode.arg("BBox", 1, a1, read_value_lat_lng)?))
 		Tag("BBox", _) => Decode.arity("BBox", 2)
 		Tag(tag, _) => Decode.unknown_tag(tag, ["BBox"])
 		_ => Decode.expected("a variant (BBox)", v)
 	}
 
-	encode_b_box : BBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_b_box = |v, e| match v {
+	## `encode_b_box` without the rule: the value whose shape the rule checks.
+	encode_shape_b_box : BBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_shape_b_box = |v, e| match v {
 		BBox(a0, a1) => Encode.tagged_args("BBox", e, [|e3| encode_lat_lng(a0, e3), |e4| encode_lat_lng(a1, e4)])
+	}
+
+	## The rule of `@haus-fmt/geo@1#BBox` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
+	rule_b_box : Value -> Try({}, Str)
+	rule_b_box = |v| Rules.check(rules, 1, v)
+
+	## The rules of `@haus-fmt/geo@1`'s types in the rule language (spec/rules.md), compiled by haus-gen.
+	rules : Rules.Program
+	rules = match Rules.load_hex("01020001064c61744c6e6702010004010104020104030002032d3930020239300f0126746865206c61746974756465206973206e6f74206265747765656e202d393020616e6420393001000104030102042d31383002033138300f0129746865206c6f6e676974756465206973206e6f74206265747765656e202d31383020616e642031383001010000010442426f78020200000402010004010103030003010e03012974686520736f7574682065646765206973206e6f727468206f6620746865206e6f72746820656467650200010000") {
+		Ok(program) => program
+		Err(_) => crash "rules not written by haus-gen: regenerate this module"
 	}
 
 }

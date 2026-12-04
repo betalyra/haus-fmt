@@ -74,9 +74,6 @@ Geo := [].{
 	## A box from its south-west to its north-east corner. Both corners are valid
 	## LatLngs (their own rule, checked first). The longitudes are not ordered: a
 	## box with sw.lng > ne.lng crosses the antimeridian (RFC 7946, section 5.2).
-	## The vector BBox(LatLng(0, 0), LatLng(91, 1)) is no `bad` example here: it
-	## fails at $[1], for LatLng's rule, and a `bad` example fails at $ for the
-	## type's own rule (spec/rules.md §10). LatLng(91, 0) covers it.
 	##
 	## haus type `geo#BBox`.
 	BBox := [BBox(LatLng, LatLng)]

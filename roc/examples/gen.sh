@@ -5,10 +5,14 @@ set -e
 cd "$(dirname "$0")"
 gen() { cargo run -q --manifest-path ../../rust/Cargo.toml -p haus-fmt-build --bin haus-gen -- "$@"; }
 
-# The official schema packages, as Roc packages.
+# The standard modules' modules of the haus package: std/time's rules
+# (StdTime, which Decode.time checks with) and std/uuid's types (StdUuid).
+gen roc-std std/time --out ../package/StdTime.roc
+gen roc-std std/uuid --out ../package/StdUuid.roc
+
+# The official schema packages, as Roc packages, with their rules.
 gen roc-package ../../extensions/money --out ../../extensions/money/roc/HausFmtMoney.roc
 gen roc-package ../../extensions/geo --out ../../extensions/geo/roc/HausFmtGeo.roc
-gen roc-package ../../extensions/uuid --out ../../extensions/uuid/roc/HausFmtUuid.roc
 
 # The examples, from the shared files in ../../examples.
 gen roc ../../examples/thread.schema.haus --module Thread --out quickstart/Thread.roc
@@ -36,17 +40,15 @@ for f in $closure/money/HausTestMoney.roc $closure/ledger/HausTestLedger.roc $cl
   $closure/Shop.roc $closure/ShopHausTestOrders.roc $closure/ShopHausTestLedger.roc; do
   roc fmt "$f" >/dev/null
 done
-# The official rules' codecs (the Roc modules of extensions/*/roc), inside
-# the types of a package that uses the official packages:
+# The official packages' rules, checked by their generated modules, also
+# inside the types of a package that uses the official packages:
 # rust/haus-build-tests/travel.schema.haus (../rules-test, `roc test main.roc` there).
 rules=../rules-test
 official="--package ../../extensions/money=money --package ../../extensions/geo=geo"
 gen roc-package $packages/travel $official --out $rules/travel/HausTestTravel.roc
 gen roc ../../rust/haus-build-tests/travel.schema.haus --module Travel --id travel --out $rules/Travel.roc \
-  --package $packages/travel=travel $official \
-  --codec "@haus-fmt/money@1#Money=money.Iso" --codec "@haus-fmt/money@1#Currency=money.IsoCurrency" \
-  --codec "@haus-fmt/geo@1#LatLng=geo.Wgs84" --codec "@haus-fmt/geo@1#BBox=geo.Wgs84BBox"
-for f in $rules/travel/HausTestTravel.roc $rules/Travel.roc $rules/TravelHausTestTravel.roc; do
+  --package $packages/travel=travel $official
+for f in $rules/travel/HausTestTravel.roc $rules/Travel.roc; do
   roc fmt "$f" >/dev/null
 done
 
@@ -60,6 +62,6 @@ for f in $lang/Ruled.roc $lang/Geo.roc $lang/StdTime.roc; do
   roc fmt "$f" >/dev/null
 done
 
-for f in ../../extensions/money/roc/HausFmtMoney.roc ../../extensions/geo/roc/HausFmtGeo.roc ../../extensions/uuid/roc/HausFmtUuid.roc quickstart/Thread.roc logs/Logs.roc order/Order.roc order/Typed.roc; do
+for f in ../package/StdTime.roc ../package/StdUuid.roc ../../extensions/money/roc/HausFmtMoney.roc ../../extensions/geo/roc/HausFmtGeo.roc quickstart/Thread.roc logs/Logs.roc order/Order.roc order/Typed.roc; do
   roc fmt "$f" >/dev/null
 done

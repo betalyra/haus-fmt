@@ -779,8 +779,8 @@ ErrorCode := [].{
 	json = |e| json_with(e, [])
 
 	## `json` with string members of the error's own after its place, such as
-	## `"type"` and `"rule"` of a `rule-rejected` (packages.md §6):
-	## `{"code":…,"message":…,"path":…,"type":…,"rule":…,"hint":…,"docs":…}`.
+	## `"type"` of a `rule-rejected` or `codec-rejected` (spec §17):
+	## `{"code":…,"message":…,"path":…,"type":…,"hint":…,"docs":…}`.
 	json_with : { code : Str, message : Str, at : [Position(U64, U64), Path(Str)] }, List((Str, Str)) -> Str
 	json_with = |{ code, message, at }, own| {
 		location = match at {
