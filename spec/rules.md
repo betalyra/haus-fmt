@@ -1152,7 +1152,10 @@ reported by the harness, not by the format.
 core §14: it reads `import` lines for their syntax only and resolves nothing,
 and reports no error of core §14 when loading (`closed < >` without a rule
 loads, and so does a file whose types don't resolve, such as `type R = R`:
-its `=` lines give that error's code). It still resolves the file's types as the core does (spreads, aliases,
+its `=` lines give that error's code). A file with another error of core §14
+(a wrong number of type arguments, a field or tag written twice, a misplaced
+`Stream`) is outside this format: a runner answers it somehow, and the
+answer is not compared. It still resolves the file's types as the core does (spreads, aliases,
 record cases) where a step needs them, such as examples against the shape and
 `=` lines. A type with a rule whose shape reaches a type the file doesn't
 define (a typo, or an imported type), directly or through the types it names

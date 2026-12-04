@@ -370,10 +370,12 @@ def patFacts (env : Env) : Pat → PatFacts
              nullable := lo == 0 || f.nullable, condNodes := (lo + 1) * f.condNodes }
   | .cap _ p r =>
     let f := patFacts env p
-    let rd := match r with
-      | some (lo, hi) => max (exprDepth env lo) (exprDepth env hi)
-      | none => 0
-    { f with nodes := f.nodes + 1, caps := f.caps + 1, depth := 1 + max f.depth rd, tagged := true }
+    -- A range's ends are counted as conditions (rules.md §7.4), in this step, before step 5 evaluates them.
+    let (rd, rn) := match r with
+      | some (lo, hi) => (max (exprDepth env lo) (exprDepth env hi), exprNodes env lo + exprNodes env hi)
+      | none => (0, 0)
+    { f with nodes := f.nodes + 1, caps := f.caps + 1, depth := 1 + max f.depth rd, tagged := true,
+             condNodes := f.condNodes + rn }
 termination_by p => sizeOf p
 decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
 
@@ -870,6 +872,44 @@ def Ty.strip : Ty → Ty
 /-- A type definition of the file: name, parameters, body. -/
 abbrev Types := List (String × List String × Ty)
 
+/-- The types of the prelude, which every file may name without defining them. -/
+def preludeTypes : List String :=
+  ["String", "Bytes", "Bool", "Decimal", "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32",
+   "UInt64", "Float32", "Float64", "Any", "Array", "Map", "Maybe", "Result", "Secret", "Stream"]
+
+/-- The type names a type names, spreads included. -/
+def Ty.names : Ty → List String
+  | .var _ => []
+  | .ref n as => n :: as.attach.flatMap fun ⟨a, _⟩ => a.names
+  | .record _ ms ks => (ms.filterMap fun | .spread n => some n | _ => none) ++ ks.attach.flatMap fun ⟨k, _⟩ => k.names
+  | .variant _ as ks => (as.filterMap fun | .spread n => some n | _ => none) ++ ks.attach.flatMap fun ⟨k, _⟩ => k.names
+  | .paren t => t.names
+termination_by t => sizeOf t
+decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
+
+/--
+The first name the file doesn't define that the names `todo` reach, through
+the types of the file they name, each looked at once (`seen`). `fuel` is the
+names there are to look at.
+-/
+def reachUndefined (types : Types) : Nat → List String → List String → Option String
+  | 0, _, _ => none
+  | _ + 1, [], _ => none
+  | n + 1, x :: todo, seen =>
+    if seen.contains x || preludeTypes.contains x then reachUndefined types n todo seen
+    else match types.lookup x with
+      | some (_, body) => reachUndefined types n (todo ++ body.names) (x :: seen)
+      | none => some x
+
+/--
+A type with a rule whose shape reaches a type the file doesn't define,
+directly or through the types it names: `rule-invalid` in a runner, in the
+first step (rules.md Appendix A, "What a runner leaves out").
+-/
+def undefinedOf (types : Types) (body : Ty) : Option String :=
+  let fuel := body.names.length + types.foldl (fun n (_, _, t) => n + t.names.length) 0 + 1
+  reachUndefined types fuel body.names []
+
 /--
 A variant's cases with their argument types, its spreads copied in where
 they are written (core §9); none when a spread names no variant of the file
@@ -990,9 +1030,12 @@ termination_by n => n
 def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List String) (body : Ty)
     (r : Rule) : Load CType := do
   -- Step 2: place
-  let cases ← match body with
-    | .variant _ as ks => pure (caseArgs as ks)
-    | _ => invalid "a rule stands only on a variant written directly as the type"
+  -- A variant written directly, whose shape reaches only types the file defines (Appendix A: a runner).
+  let cases ← match body, undefinedOf types body with
+    | .variant _cl as ks, none => pure (caseArgs as ks)
+    | _, u => invalid (match u with
+      | some n => s!"the type reaches {n}, which this file doesn't define"
+      | none => "a rule stands only on a variant written directly as the type")
   check ps.isEmpty .invalid "a rule on a type with parameters"
   check (!r.clauses.isEmpty) .invalid "by without a clause"
   check (r.examples.any (·.ok)) .invalid "a rule needs an ok example"

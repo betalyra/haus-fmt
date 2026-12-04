@@ -179,18 +179,27 @@ function* namesT(e: Expr, known: (name: string) => boolean, fns: ReadonlyMap<str
 /** What a caller checks on each argument of a call, as written in its scope, whether or not the body uses its parameter. */
 export type ArgumentCheck = (arg: Expr, fn: string) => void
 
+/** The calls inlined so far, by function: their arguments (inlined) and the body they became. */
+type Inlined = Map<string, { readonly args: readonly Expr[]; readonly body: Expr }[]>
+
 /**
  * The expression with every function call replaced by the function's body;
  * `used` collects the functions called. `argument` sees each argument of a
  * call before the body is inlined, its parameters already substituted, so in
  * the caller's scope: "as if inlined" is about the body, an argument is
  * checked where it is written.
+ *
+ * A call of one function with the same arguments (the same nodes) is inlined
+ * once, and its body shared: the result is a graph whose size is linear in the
+ * functions' text, so `fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` costs `i` steps,
+ * not `2^i`. Its nodes counted as a tree are `sizeForm`'s; what reads it as a
+ * tree (an evaluator) runs only once those are within the limits.
  */
 export const inline = (
   e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argument: ArgumentCheck = () => {}, bound: ReadonlyMap<string, Expr> = new Map(),
-): Expr => run(inlineT(e, fns, used, argument, bound))
+): Expr => run(inlineT(e, fns, used, argument, bound, new Map()))
 
-function* inlineT(e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argument: ArgumentCheck, bound: ReadonlyMap<string, Expr>): Task<Expr> {
+function* inlineT(e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argument: ArgumentCheck, bound: ReadonlyMap<string, Expr>, done: Inlined): Task<Expr> {
   if (e.k === "var") return bound.get(e.name) ?? e
   if (e.k === "dflt") {
     const s = bound.get(e.name)
@@ -198,14 +207,19 @@ function* inlineT(e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>, argu
     return s.k === "var" ? { ...e, name: s.name } : invalid("?? needs a capture")
   }
   const xs: Expr[] = []
-  for (const x of children(e)) xs.push(yield* sub(inlineT(x, fns, used, argument, bound)))
+  for (const x of children(e)) xs.push(yield* sub(inlineT(x, fns, used, argument, bound, done)))
   switch (e.k) {
     case "call": {
       const fn = fns.get(e.name)
       if (fn === undefined) return { ...e, args: xs }
       used.add(e.name)
+      const calls = done.get(e.name) ?? []
+      const same = calls.find((c) => c.args.every((a, i) => a === xs[i]))
+      if (same !== undefined) return same.body
       xs.forEach((a) => argument(a, e.name))
-      return yield* sub(inlineT(fn.body, fns, used, argument, new Map(fn.params.map((p, i) => [p, xs[i]!]))))
+      const body = yield* sub(inlineT(fn.body, fns, used, argument, new Map(fn.params.map((p, i) => [p, xs[i]!])), done))
+      done.set(e.name, [...calls, { args: xs, body }])
+      return body
     }
     case "bin": return { ...e, a: xs[0]!, b: xs[1]! }
     case "chain": return { ...e, xs }
@@ -381,16 +395,19 @@ const operands = (e: Extract<Expr, { readonly k: "chain" }>, i: number): readonl
   [i === 0 ? literal(e.xs[0]!) : undefined, literal(e.xs[i + 1]!)]
 
 /**
- * A constant integer expression (the ends of a capture's range, rules.md §5.4): its exact value, and the first
- * interval that leaves 64 bits, which the caller reports at the intervals step (§8.2). Not a constant integer
- * is `rule-invalid` at once (the step of scope and kinds).
+ * A constant integer expression (the ends of a capture's range, rules.md §5.4): literals, operators, `if`, `len`
+ * of a string literal and calls of these. Its kinds are checked at once (not a constant integer is `rule-invalid`,
+ * the step of scope and kinds); `value` evaluates it, which the caller does only once its nodes are within the
+ * limit (§7.4: they are counted in the size step, before the intervals step evaluates them). `overflow` is the
+ * first interval that leaves 64 bits, which the caller reports at the intervals step (§8.2).
  */
-export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): { readonly value: bigint; readonly overflow: string | undefined } => {
+export const constant = (e: Expr, fns: ReadonlyMap<string, Fn>, used: Set<string>): { readonly value: () => bigint; readonly overflow: string | undefined } => {
   checkNames(e, () => false, fns)
   const widest = newWidest()
   const x = inline(e, fns, used, (a) => void kindOf(a, new Map(), widest))
-  const k = kindOf(x, new Map(), widest)
-  return k.k === "int" && k.iv[0] === k.iv[1] ? { value: k.iv[0], overflow: widest.overflow } : invalid("a range's ends are constant integers")
+  if (kindOf(x, new Map(), widest).k !== "int") invalid("a range's ends are constant integers")
+  const env: Env = { args: [], texts: [], caps: [] }
+  return { value: () => BigInt(evaluator(x, new Map(), widest.v)(env) as number | bigint), overflow: widest.overflow }
 }
 
 /** The float arguments an expression compares: a NaN among them rejects the value, whatever the condition says. */

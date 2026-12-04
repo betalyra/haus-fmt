@@ -31,6 +31,8 @@ pub const codecs = @import("codecs.zig");
 pub const rules = @import("rules.zig");
 /// The official packages' files, built in (packages.md §3).
 pub const official = @import("official.zig");
+/// The rule language (spec/rules.md): rules on types in schema files.
+pub const rulelang = @import("rulelang.zig");
 
 pub const Value = value.Value;
 pub const Field = value.Field;
@@ -181,6 +183,7 @@ test {
     _ = rules;
     _ = official;
     _ = values;
+    _ = rulelang;
 }
 
 /// Every path that recurses per level, at the supported depth (spec §7,

@@ -293,7 +293,7 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
   intro L
   unfold loadType at h
   split at h
-  · next cl as ks =>
+  · next as ks _ =>
     obtain ⟨cases, hc, h⟩ := bind_ok h
     cases hc
     dsimp only at h
@@ -502,7 +502,7 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {name : String
           exact ⟨conds', by simp [h1], h2⟩
         · simp only [List.mem_singleton] at hbc; subst hbc
           exact ⟨conds, by simp, H⟩
-    refine ⟨rfl, hps', cl, as, ks, rfl, fun bc hbc => ?_⟩
+    refine ⟨rfl, hps', _, as, ks, rfl, fun bc hbc => ?_⟩
     obtain ⟨conds, hmem, h6c⟩ := H6 bc hbc
     obtain ⟨bs, hbs⟩ := mem_zip_of_length (Nat.le_of_eq H2.1.symm) hmem
     obtain ⟨i, hi1, hi2⟩ := mem_zip_idx hbs

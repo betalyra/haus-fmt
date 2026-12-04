@@ -493,4 +493,33 @@ def tagOnly (src type tag : String) : String :=
 #guard tagOnly (withRule "" "len(s) > 0") "T" "" == "ok"
 #guard tagOnly (tagged codes "code") "USD" "EUR" == "not a type of these rules"
 
+/-! ## Capture range ends are conditions (rules.md §7.4)
+
+A doubling chain `fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` (`f_i(0)` has 2^i − 1
+nodes) in a range end is counted in the size step and never evaluated when
+it is too large: `f60(0)` is `rule-too-large` at once; `f12(0)` with the
+lower end is 4096 nodes and loads. -/
+
+def doublingChain (n : Nat) : String :=
+  "fn f1(x) = x\n" ++ String.join ((List.range (n - 1)).map fun i => s!"fn f{i + 2}(x) = f{i + 1}(x) + f{i + 1}(x)\n")
+
+def inRange (n : Nat) (pat : String) : String :=
+  doublingChain n ++ "type T = closed < T String >\n  by \"test\"\n  where T(s): s is " ++ pat ++ "\n  ok T(\"0\")\n  bad T(\"a\")\n"
+
+#guard loads (inRange 60 "{d: digit in 0..f60(0)}") == "rule-too-large"
+#guard loads (inRange 60 "{d: digit in f60(0)..9}") == "rule-too-large"
+#guard loads (withRule (doublingChain 60) "f60(len(s)) == 1") == "rule-too-large"
+#guard loads (inRange 13 "{d: digit in 0..f13(0)}") == "rule-too-large"
+#guard loads (inRange 12 "{d: digit in 0..f12(0)}") == "ok"
+#guard verdict (withRule "" "s is {d: digit in 0..len(\"ab\")}") "T" "2" == "ok"
+#guard verdict (withRule "" "s is {d: digit in 0..len(\"ab\")}") "T" "3" == "a capture is out of its range"
+
+/-! A type with a rule reaching a type the file doesn't define, directly or
+through the types it names, is `rule-invalid` in a runner (Appendix A); one
+without a rule doesn't stop the file. -/
+
+#guard loads "type T = closed < T String | U Strig >\n  by \"t\"\n  where T(s): len(s) > 0\n  ok T(\"a\")\n  bad T(\"\")\n" == "rule-invalid"
+#guard loads "type X = Strig\ntype T = closed < T String | U X >\n  by \"t\"\n  where T(s): len(s) > 0\n  ok T(\"a\")\n  bad T(\"\")\n" == "rule-invalid"
+#guard loads ("type X = Strig\n" ++ withRule "" "len(s) > 0") == "ok"
+
 end Haus.RuleLang.Tests

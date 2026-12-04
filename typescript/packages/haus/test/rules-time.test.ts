@@ -393,11 +393,12 @@ describe("rules: the Lean clean room's proofs (phase 2)", () => {
     const set = (n: number) => `0 in {0${Array.from({ length: n - 1 }, (_, i) => `, -${i + 1}`).join("")}}`
     accepts(rule(set(4094)))
     rejects(rule(set(4095)), "rule-too-large", "4096 nodes")
+    // The capture range's ends `0` and `9` count as conditions too (§7.4): 2 nodes.
     const optional = (cond: string) => T(`s is {x: digit in 0..9}?, ${cond}`, "1", "a")
-    accepts(optional(`has(x) or ${set(4092)}`))
-    rejects(optional(`has(x) or ${set(4093)}`), "rule-too-large", "4096 nodes")
-    accepts(optional(`(x ?? -5) > -6 or ${set(4090)}`))
-    rejects(optional(`(x ?? -5) > -6 or ${set(4091)}`), "rule-too-large", "4096 nodes")
+    accepts(optional(`has(x) or ${set(4090)}`))
+    rejects(optional(`has(x) or ${set(4091)}`), "rule-too-large", "4096 nodes")
+    accepts(optional(`(x ?? -5) > -6 or ${set(4088)}`))
+    rejects(optional(`(x ?? -5) > -6 or ${set(4089)}`), "rule-too-large", "4096 nodes")
   })
   it("parsing stops beyond 2000 levels; up to 2000, every pass reaches the 128-level check with the default stack", () => {
     // n levels of parentheses, of `-(…)` (two levels each), of `not`, of pattern groups.

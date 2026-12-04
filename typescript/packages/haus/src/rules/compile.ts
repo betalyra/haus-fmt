@@ -235,7 +235,7 @@ function* resolveT(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Task<Resolv
       const [min, max] = lengths(r.pat)
       const maxLen = Number.isFinite(max) ? max : Number.MAX_SAFE_INTEGER
       // An integer capture is written with its range; every other capture is text.
-      const range = ast.range === undefined ? undefined : integerRange(ast.name, r.pat, ast.range, defs)
+      const range = ast.range === undefined ? undefined : integerRange(ast.name, r.pat, ast.range, defs, ctx.nodes)
       const c: Capture = { slot: allocate(ctx, defs), match: ctx.match, int: range !== undefined, maxLen, absent: false, iv: range ?? [0n, 0n] }
       if (range !== undefined && min < 1) invalid(`the integer capture ${ast.name} can be empty`)
       scope.set(ast.name, { k: "cap", c })
@@ -247,16 +247,26 @@ function* resolveT(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Task<Resolv
 
 /**
  * `{name: p in a..b}` (rules.md §5.4): p accepts only ASCII digits (scope and kinds), at most 18 (size); the ends
- * are constants (scope and kinds) within 64 bits, not reversed (intervals, §8.2).
+ * are constants (scope and kinds) whose nodes count as conditions (size, §7.4, added to `nodes`), within 64 bits,
+ * not reversed (intervals, §8.2). They are evaluated only within the condition limit.
  */
-function integerRange(name: string, p: Pat, [lo, hi]: readonly [Expr, Expr], defs: Defs): readonly [bigint, bigint] {
+function integerRange(name: string, p: Pat, [lo, hi]: readonly [Expr, Expr], defs: Defs, nodes: { n: number }): readonly [bigint, bigint] {
   if (!onlyDigits(p)) invalid(`the integer capture ${name} accepts more than digits`)
   if (lengths(p)[1] > LIMITS.digits) defer(defs, SIZE, "rule-too-large", `the integer capture ${name} has more than ${LIMITS.digits} digits`)
   const [a, b] = [constant(lo, defs.fns, defs.used), constant(hi, defs.fns, defs.used)]
+  nodes.n += sizeForm(lo, [], defs.fns).c + sizeForm(hi, [], defs.fns).c
+  if (nodes.n > LIMITS.nodes) {
+    defer(defs, SIZE, "rule-too-large", `conditions of more than ${LIMITS.nodes} nodes after inlining`)
+    return [0n, 0n]
+  }
   const overflow = a.overflow ?? b.overflow
-  if (overflow !== undefined) defer(defs, INTERVALS, "rule-invalid", overflow)
-  else if (a.value > b.value) defer(defs, INTERVALS, "rule-invalid", `the range of ${name} is empty`)
-  return [a.value, b.value]
+  if (overflow !== undefined) {
+    defer(defs, INTERVALS, "rule-invalid", overflow)
+    return [0n, 0n]
+  }
+  const [x, y] = [a.value(), b.value()]
+  if (x > y) defer(defs, INTERVALS, "rule-invalid", `the range of ${name} is empty`)
+  return [x, y]
 }
 
 const rangeCheck = (c: Capture, [lo, hi]: readonly [bigint, bigint], msg: string): Step => {

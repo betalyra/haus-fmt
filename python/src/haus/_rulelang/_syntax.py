@@ -456,8 +456,8 @@ class _Lexer:
                 )
             return Token("nat", s[pos:end], pos, end, int(s[pos:end].replace("_", "")))
         if c == '"':
-            if s.startswith('"""', pos):
-                self.fail("schema-syntax", 'block strings ("""…""") are not allowed in rules', pos)
+            if s.startswith('""', pos):  # a string ends at its first unescaped quote: `"""a"` is "" and "a" (§3.2)
+                return Token("str", "", pos, pos + 2)
             try:
                 value, end = self.data.value_at(pos)
             except HausSyntaxError as e:

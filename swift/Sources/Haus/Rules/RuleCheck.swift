@@ -359,8 +359,8 @@ struct RuleCompiler {
                 rule.pos, "a rule stands only on a variant written directly as the type: type T = closed < … >")
         }
         guard def.params.isEmpty else { throw invalid(rule.pos, "a rule stands only on a type without parameters") }
-        if runner, let name = undefinedNames(def, in: file).first {
-            throw invalid(rule.pos, "the shape of \(def.name) names \(name), which the file doesn't define")
+        if runner, let name = undefinedReached(def, in: file) {
+            throw invalid(rule.pos, "the shape of \(def.name) reaches \(name), which the file doesn't define")
         }
         guard !rule.clauses.isEmpty else { throw invalid(rule.pos, "a rule has at least one clause after by") }
         guard rule.examples.contains(where: \.ok) else { throw invalid(rule.pos, "a rule has at least one ok example") }
@@ -1326,4 +1326,24 @@ func undefinedNames(_ def: TypeDef, in file: SchemaFile) -> [String] {
         for sp in t.spreads where !defined.contains(sp.name) && preludeTypes[sp.name] == nil { out.append(sp.name) }
     }
     return out
+}
+
+/// The first type the shape of `def` reaches, directly or through the
+/// file's types it names, that neither the file nor the prelude defines.
+func undefinedReached(_ def: TypeDef, in file: SchemaFile) -> String? {
+    let byName = Dictionary(file.types.map { ($0.name, $0) }) { a, _ in a }
+    var seen: Set<String> = [def.name]
+    var stack = [def]
+    while let d = stack.popLast() {
+        if let missing = undefinedNames(d, in: file).first { return missing }
+        var named: [String] = []
+        d.type.walk { t in
+            if let n = t.name { named.append(n) }
+            named += t.spreads.map(\.name)
+        }
+        for n in named where seen.insert(n).inserted {
+            if let next = byName[n] { stack.append(next) }
+        }
+    }
+    return nil
 }

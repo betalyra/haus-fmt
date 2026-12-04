@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from functools import cache
+from functools import cache, partial
 
-from ._error_codes import ERROR_CODES
+from ._error_codes import ERROR_CODES, ErrorCode
 from ._errors import HausDecodeError, HausSyntaxError, format_path
 from ._host import Tagged
-from ._schema_file import HausSchemaFileError, SchemaFile, parse_rules_file
+from ._schema_file import HausSchemaFileError, SchemaFile, read_rules_file
 from .schema import Schema, from_schema_file
 
 _HEX = re.compile(r"(?:[0-9a-f]{2})*")
@@ -39,13 +39,19 @@ def section(key: str, rules: bytes, cases: str) -> list[str]:
     except UnicodeDecodeError:
         return [f"{key} load err invalid-utf8"]
     try:
-        file = parse_rules_file(text)
+        file, core_error = read_rules_file(text)
     except HausSchemaFileError as e:
         return [f"{key} load err {load_code(e)}"]
     lines = (line.removesuffix("\r") for line in cases.split("\n"))
     counted = [line for line in lines if line.strip()]
-    decoders = cache(lambda: from_schema_file(file))
+    decoders: Callable[[], Schema] = cache(lambda: from_schema_file(file))
+    if core_error is not None:  # the file's types don't compile: every `=` line gives the code (Appendix A)
+        decoders = partial(_not_compiled, core_error)
     return [f"{key} load ok", *(f"{key} {i} {case(file, line, decoders)}" for i, line in enumerate(counted))]
+
+
+def _not_compiled(code: ErrorCode) -> Schema:
+    raise HausSchemaFileError("the file's types don't compile", 0, 0, 0, code)
 
 
 def case(file: SchemaFile, line: str, decoders: Callable[[], Schema]) -> str:
@@ -67,7 +73,11 @@ def case(file: SchemaFile, line: str, decoders: Callable[[], Schema]) -> str:
     rule = file.rules.get(name)
     if rule is None:
         return "ok"
-    message = rule.check_tag(text) if prefix == "@" else rule.check(Tagged(name, (text,)))
+    try:
+        message = rule.check_tag(text) if prefix == "@" else rule.check(Tagged(name, (text,)))
+    except (IndexError, TypeError, AssertionError):
+        # Outside Appendix A's scope: a case whose clause binds more than one String (`T String Int8`).
+        return "err out-of-scope"
     return "ok" if message is None else f"no {_hex(message)}"
 
 

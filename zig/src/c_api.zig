@@ -1796,6 +1796,38 @@ test "schemas through the C ABI" {
     try std.testing.expectEqualStrings("{id:1,lines:[{qty:2}]}", back.?[0..back_len]);
 }
 
+test "rules through the C ABI: load errors, rule-rejected in text, checks and JSON" {
+    var err: haus_error = undefined;
+    const schema =
+        \\type LatLng = closed < LatLng Float64 Float64 >
+        \\  by "WGS 84"
+        \\  where LatLng(lat, _): lat in -90..90 otherwise "the latitude is out of range"
+        \\  ok  LatLng(0, 0)
+        \\  bad LatLng(91, 0)
+        \\type At = { at: LatLng }
+    ;
+    const ok = "{ at: LatLng(38.7, -9.1) }";
+    try std.testing.expectEqual(HAUS_OK, haus_check(schema, schema.len, "At", ok, ok.len, &err));
+    const bad = "{ at: LatLng(91, 0) }";
+    try std.testing.expectEqual(HAUS_ERROR, haus_check(schema, schema.len, "At", bad, bad.len, &err));
+    try std.testing.expectEqualStrings("rule-rejected", std.mem.sliceTo(&err.code, 0));
+    try std.testing.expectEqualStrings("$.at", std.mem.sliceTo(&err.path, 0));
+    try std.testing.expectEqualStrings("local#LatLng", std.mem.sliceTo(&err.type_id, 0));
+    try std.testing.expectEqualStrings("the latitude is out of range", std.mem.sliceTo(&err.message, 0));
+    const json = "{\"at\":{\"_tag\":\"LatLng\",\"values\":[91,0]}}";
+    var out: ?[*]u8 = null;
+    var out_len: usize = 0;
+    try std.testing.expectEqual(HAUS_ERROR, haus_from_json(schema, schema.len, "At", json, json.len, &out, &out_len, &err));
+    try std.testing.expectEqualStrings("rule-rejected", std.mem.sliceTo(&err.code, 0));
+    try std.testing.expectEqualStrings("$.at", std.mem.sliceTo(&err.path, 0));
+    const broken = "type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"* \"a\"*\n  ok T(\"a\")\n  bad T(\"b\")";
+    try std.testing.expectEqual(HAUS_SCHEMA_ERROR, haus_check(broken, broken.len, "T", ok, ok.len, &err));
+    try std.testing.expectEqualStrings("rule-invalid", std.mem.sliceTo(&err.code, 0));
+    const large = "type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"*256\n  ok T(\"a\")\n  bad T(\"b\")";
+    try std.testing.expectEqual(HAUS_SCHEMA_ERROR, haus_check(large, large.len, "T", ok, ok.len, &err));
+    try std.testing.expectEqualStrings("rule-too-large", std.mem.sliceTo(&err.code, 0));
+}
+
 test "a value read through handles" {
     var err: haus_error = undefined;
     var doc: ?*haus_doc = null;
