@@ -655,7 +655,7 @@ about success, failure and the packages. R6 is about two successful runs: a
 folder can turn a success into an error (a second copy of a package with
 other files is `duplicate-package`), as intended.
 
-## The rule language: what is proven (phases 2 to 4)
+## The rule language: what is proven (phases 2 to 5)
 
 Proofs about the rule language's model (`Haus/RuleLang/`, design draft 3),
 in [`Haus/RuleLang/Proofs/`](Haus/RuleLang/Proofs), imported by
@@ -802,6 +802,135 @@ Open:
 
 * **Inlining at the level of the limits**: `eval_inline` is about values.
   That the inlined body's node count and nesting are what `sizeForm` and
-  `depthForm` compute (§7.4, §7.5), and that step 3 and step 5 checking the
-  body once per combination of argument kinds equals checking the inlined
-  body, are not proven.
+  `depthForm` compute (§7.4, §7.5), and that step 5 checking the body once
+  per call equals checking the inlined body, are not proven. (Step 3 no
+  longer works per call: since 2026-12-04 a function's parameters take the
+  kinds of its first call, rules.md §6.4; see phase 5.)
+
+### Phase 5: loading can't do unbounded work evaluating
+
+The bug of 2026-12-03 (capture ranges' ends evaluated in step 5 without
+being counted in step 4, so `0..f60(0)` with a doubling chain of functions
+cost 2^60 in every engine, this model included) broke no proof: the proofs
+were about checking values, and nothing said that loading itself is cheap.
+In [`EvalCost`](Haus/RuleLang/Proofs/EvalCost.lean) and
+[`LoadSized`](Haus/RuleLang/Proofs/LoadSized.lean):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `load_sized` (LoadSized) | **Nothing is evaluated before step 4 has checked its size**: for every text, `load` gives exactly what loading with `LoadEval.sized` gives, an evaluator that refuses (no value, or the error `unsizedError`) every expression over 4096 nodes or 128 levels as step 4 counts them (`Sized`: `exprNodes`, `exprDepth`, after inlining), and every expression in definitions not built as loading builds them (`GoodEnv`). A step that evaluates before step 4, or a range end left out of step 4's count, makes it false: with the doubling chain, `sized` reports `unsizedError` where `load` reports `rule-too-large` (or accepts) | — |
+| `load_eval_cheap` (LoadSized) | **Load-time evaluation is cheap**: `load_sized`, and wherever `LoadEval.sized` evaluates, `evalConst`'s evaluation and `ivOf` each take at most `4096 · (2 · 128 + 2) = 1,056,768` steps (`maxEvalSteps`), whatever the fuel | — |
+| `loadPat_sized`, `loadType_sized`, `loadDefs_sized` (LoadSized) | The same for a named pattern, a type's rule and the definitions: steps 5 and 6 run only after step 4 passed, and step 4 passing (with step 3's scoping) puts every range end they evaluate and every condition within the limits; the definitions `loadDefs` passes on stay `GoodEnv` | `GoodEnv env` (the definitions so far) |
+| `rangeEnds_sized`, `rangeEnds_rep` (LoadSized) | A pattern's range ends (`Pat.rangeEnds`, those `capRanges`, `capIv` and `expand` evaluate) are within its condition nodes and its nesting (`patFacts`' `condNodes`, `depth`); in a repetition there are none | step 3's `PatWF` |
+| `capRanges_congr`, `capIv_congr`, `expand_congr`, `compilePat_congr` (LoadSized) | Those steps depend on the evaluator only at the pattern's range ends | — |
+| `scopeFn_calls`, `goodEnv_cons` (LoadSized) | A function body that passed step 3 calls only functions defined before it; adding a definition that `fresh` and `loadFn` accepted keeps `GoodEnv` | — |
+| `evalExprC_fst`, `ivOfC_fst` (EvalCost) | `evalExprC` and `ivOfC`, `evalExpr` and `ivOf` with a step counted per invocation (one per node visited, called bodies included; `ivOfC` keeps the steps taken up to an error), return what the originals return | — |
+| `evalExprC_le`, `ivOfC_le` (EvalCost) | Their steps are at most `work`, a walk that visits every node, both branches of an `if`, every argument and then the called body | — |
+| `work_le_bnd`, `work_le_nodes` (EvalCost) | **The walk is within step 4's count**: at most `nodes · (2 · depth + 2)`, `nodes` and `depth` what `sizeForm` and `depthForm` compute; for a body, the affine forms bound it parameter by parameter (each parameter weighted by the depth it stands at) | `GoodEnv` (each function's stored forms are those of its body, its body calls earlier functions only, each name once) |
+| `evalConst_cost`, `ivOf_cost`, `sized_cost` (EvalCost) | So evaluating a constant and computing an interval cost at most `nodes · (2 · depth + 2)`, and within the limits at most `maxEvalSteps` | `GoodEnv` |
+| `forms_ok` (EvalCost) | Step 4's forms are well formed: vectors of one entry per parameter, a parameter counted only where it stands at some depth, at least one node or parameter | the stored forms are |
+
+Definition changes for it:
+
+* **The load-time evaluator is a parameter** (`LoadEval`, in `Load.lean`):
+  `capRanges`, `capIv`, `expand`, `compilePat`, `loadPat`, `loadType`,
+  `loadDefs` and `load` take an instance argument, and their range ends and
+  intervals go through `LoadEval.const` and `LoadEval.iv`. The only instance
+  is `LoadEval.std` (`evalConst`, `ivOf`), so `load input` means what it
+  meant and no other proof changed; `LoadEval.sized` is a definition used
+  only in the theorems. A pure function can't say what it evaluates; a
+  parameter it evaluates through can.
+* **Step 4's count of a call follows evaluation's dispatch** (`sizeForm`,
+  `depthForm`): `has(x)` and `len(a)` are recognized before a function of
+  that name is looked up, as in `evalExpr` and `kindOf`, and a call with the
+  wrong number of arguments counts an argument beyond the parameters once
+  and a parameter without one as a name. Step 3 rejects all of these before
+  step 4 runs, so no verdict changes (the conformance suite: 21 files, 453
+  sections, 0 failed); without it, `f(1, <huge>)` with a one-parameter `f`
+  would have been counted without its second argument.
+
+The cost model is explicit, as for the data parser: one step per invocation
+of `evalExpr` or `ivOf`. Arithmetic on the 64-bit integers step 5 allows,
+and the lookups of names and functions (linear in their number), are not
+counted separately.
+
+Not covered:
+
+* **The rest of loading has no step counter**: parsing, step 3 (scope and
+  kinds), computing step 4's forms, expanding patterns, Glushkov's sets, the
+  ambiguity search, and the examples. A whole-load bound polynomial in the
+  text needs, for each, a counted version proven to return what the model
+  returns (`parseC` in [`Haus/Linear`](Haus/Linear) is the pattern): the rules
+  parser (recursive descent, linear with the `Linear` monad); step 4's forms
+  (each function's computed once at its definition, `O(|body| · params)`,
+  and `ownLimits` recomputes `patFacts` at each capture, so quadratic at
+  worst); steps 5 and 6 (at most a few evaluations per range end and one
+  interval per condition, each at most `maxEvalSteps`, now proven); the
+  position automaton (at most 1024 positions, so `O(positions²)` sets) and
+  the pair search (at most `1025²` pair states, each with at most 1024
+  edges); and step 7 (`fits`, linear in the example).
+* **Step 3 was not polynomial (fixed 2026-12-04, below)**: `kindOf`
+  checked a function's body once per combination of argument kinds. A chain
+  `fn f_i(a1, …, ap) = f_(i−1)(a2, a1, a3, …, ap) and f_(i−1)(a2, …, ap,
+  a1)` (a transposition and a rotation, which generate every order of the
+  arguments), called with `p` arguments of three kinds, reached up to
+  `min(2^n, p! / (k₁! k₂! k₃!))` combinations per function. Step 4 would
+  reject the file, but step 3 runs first. With `haus-rulelang`, on 1 to 5 KB
+  files: `p = 9, n = 40` took 8 s, `p = 12, n = 20` 5 s, `p = 12, n = 40`
+  more than 120 s; the TypeScript binding hung (more than 120 s) on `p = 9,
+  n = 40`.
+
+#### Step 3: one kind per parameter, fixed at the first call (2026-12-04)
+
+The spec's decision (rules.md §6.1, §6.4, §8.2): a function's parameters
+take the kinds of its arguments at its **first call** (the first the kind
+step meets: definitions in source order, the parts of each in source order,
+a call's arguments before the call, a body at its first call); every later
+call passes the same kinds or is `rule-invalid`, in the kinds step of the
+definition that has the call. Intervals stay per call (step 5, after step 4
+has bounded the inlined expression).
+
+Definition changes:
+
+* `kindOf`'s table (`KState`) has one entry per function: its name, the
+  kinds its first call fixed, its body's kind. A call looks up its
+  function's entry with its arguments' kinds: found, the kind is the entry's;
+  not found and the function has an entry (other kinds), `rule-invalid`; no
+  entry, the body is checked and the entry added.
+* The table goes from one definition to the next: `loadPat` and `loadType`
+  take it and return it with their result (`Load (PatEntry × KState)`,
+  `Load (CType × KState)`), `loadDefs` threads it, `load` starts it empty.
+  The theorems about them take `TableOk env tbl` for the table they start
+  with; `loadType_steps` also gives it for the table it returns, and
+  `loadPat_table` (Loaded) does for a named pattern; `TableOk.cons`: adding
+  a definition keeps a table `TableOk`. `loadDefs_ok` now takes the text
+  literals' limit (`∀ d ∈ ds, d.LitsOk`, which `load` checks) as a
+  hypothesis, as `loadDefs_fits` did.
+* No other proof changed in substance: `kindOf_hasKind`'s call case has one
+  more `need` before a body is checked.
+
+New theorems, in [`KindsOnce`](Haus/RuleLang/Proofs/KindsOnce.lean):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `kindOf_fresh` | **The kind step checks each function's body once**: a run of `kindOf` that succeeds only adds entries in front of the table, each for a function of the definitions it may reach, and keeps the table's names distinct (`Fresh`). A body is checked only in the branch that then adds its function's entry, so the bodies checked are the entries added | `GoodEnv` (each name once; each body calls only functions defined before it); the expression's calls in a suffix `E` of the definitions, or `E` all of them |
+| `scopePat_fresh` | The same for a pattern's capture ranges' ends (`scopePat`) | `GoodEnv` |
+| `table_length_le` | A table whose names are distinct functions of the definitions has at most one entry per function | — |
+| `Fresh.trans` | Runs one after another compose: the table `loadDefs` threads through every definition stays `Fresh` from the empty table | — |
+
+So over the whole kind step at most one body check per function, each a
+walk of that body's nodes. Not proven: the step count of the whole kind
+step (a counted `kindOfC` returning what `kindOf` returns, and a bound
+`|conditions| + Σ |bodies|` walks, each call looking up the table, which
+has at most one entry per function); and the load-level statement (step 3
+of `loadPat` and `loadType`, their loops, and `loadDefs`), which follows
+from `kindOf_fresh`, `scopePat_fresh` and `Fresh.trans` along the lines of
+`loadType_steps` but is not written out. Measured, `p = 9, n = 40` loads
+(`rule-invalid`, the first reordered call) in about 0.4 s including process
+start, and `p = 12, n = 40` and the one-kind version (`rule-too-large` from
+step 4) as fast (`Tests.lean`, `reorderRule`).
+* **Inlining at the level of the limits** (still open from phase 4): that
+  `sizeForm` and `depthForm` are the node count and nesting of the actually
+  inlined expression is not proven. For the cost, it isn't needed: the
+  bound is proven against `sizeForm` and `depthForm` themselves, the numbers
+  step 4 compares with the limits.

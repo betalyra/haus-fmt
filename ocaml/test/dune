@@ -8,6 +8,16 @@
  (modules unit)
  (libraries haus))
 
+(executable
+ (name rules_test)
+ (modules rules_test)
+ (libraries haus))
+
+(executable
+ (name rules_bench)
+ (modules rules_bench)
+ (libraries haus unix))
+
 (rule
  (alias runtest)
  (action
@@ -17,3 +27,8 @@
  (alias runtest)
  (action
   (run %{exe:unit.exe})))
+
+(rule
+ (alias runtest)
+ (action
+  (run %{exe:rules_test.exe})))

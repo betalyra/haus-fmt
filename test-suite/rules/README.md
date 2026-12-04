@@ -100,14 +100,14 @@ in a comment how they are built.
 | `limits-counts.batch` | 11 | 4 / 7 | 7 | counts up to 255 (§5.1) |
 | `limits-examples.batch` | 7 | 4 / 3 | 4 | 64 examples of each kind (§4.4) |
 | `syntax.batch` | 62 | 19 / 43 | 33 | words, names, blanks, numbers, the end of a pattern, examples, shapes (§3) |
-| `meaning.batch` | 108 | 34 / 74 | 70 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
+| `meaning.batch` | 108 | 33 / 75 | 67 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
 | `tag-clauses.batch` | 15 | 9 / 6 | 33 | tag clauses and `@TYPE` lines (§4.3) |
 | `error-order.batch` | 29 | 0 / 29 | 0 | the order of load errors (§8) |
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
 | `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
-| `clean-rooms.batch` | 28 | 13 / 15 | 20 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
-| **Total** | **453** | **197 / 256** | **995** (295 `=`) | |
+| `clean-rooms.batch` | 37 | 15 / 22 | 25 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
+| **Total** | **462** | **198 / 264** | **992** (295 `=`) | |
 
 ## Where the expected output comes from
 

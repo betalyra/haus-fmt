@@ -277,7 +277,9 @@ one `sub` per argument of the case (a record case has one argument). Each
   only be skipped;
 - a nested binder `Tag2(…)`, for an argument whose type is a type name
   defined directly as a closed variant with exactly one case, whose tag is
-  `Tag2` (`BBox(LatLng(south, _), LatLng(north, _))`). Its cases are
+  `Tag2` (`BBox(LatLng(south, _), LatLng(north, _))`), written without
+  parentheses around the variant (`type In = (closed < In String >)` is not
+  direct, as in §2.2). Its cases are
   counted after spreads are resolved (core §9), so a case copied by a spread
   counts. The inner type's own rule is checked before (§9.1).
 
@@ -495,7 +497,8 @@ Every expression has a **kind**:
 | bytes | binder names of `Bytes` |
 | condition | comparisons, `in`, `has`, `not`, `and`, `or` |
 
-A function's parameter has the kind of its argument at each call (§6.4).
+A function's parameter has one kind, that of its arguments, the same at
+every call (§6.4).
 Each condition of a clause or a named pattern is of kind condition.
 Anything else is `rule-invalid`.
 
@@ -557,18 +560,30 @@ body: a parameter is never a literal (`fn f(x, k) = x * k` is `rule-invalid`);
 not `has` or `??`, which
 apply to captures only. So no function can call itself, directly or not.
 Anything else in a body is `rule-invalid` where the function is defined.
-Kinds are not judged there (a body's parameters have none, below): a kind
-error in a body, such as `fn f(x) = x and 1`, is `rule-invalid` at each call,
-and a function nobody calls is reported only as uncalled.
+Kinds are not judged there (a body's parameters have none until its first
+call, below): a kind error in a body, such as `fn f(x) = x and 1`, is
+`rule-invalid` at the function's first call, and a function nobody calls is
+reported only as uncalled.
 
-A function's parameters have no declared kinds: each call is checked as if
-the body were written there with each parameter replaced by its argument
-(kinds, §6.1; the 64-bit check, §6.5). An argument is checked where it is
-written (scope, kind, a capture that may be absent, the 64-bit check),
-whether or not the body uses its parameter: with `fn f(a) = 1 > 0`, `f(15 + x)`
-with `x` a capture that may be absent is `rule-invalid`. A binding checks a
-function's body once per combination of its arguments' kinds, never by
-inlining naively (`fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` would take 2⁴⁰
+A function's parameters have no declared kinds: each takes the kind of its
+argument at the function's **first call**, and every later call passes
+arguments of the same kinds, else that call is `rule-invalid`
+(`fn same(a, b) = a == b` can't be called with two integers and then with two
+texts). Kinds are those of §6.1: `Int8` and `UInt32` binder names are both
+integers, a `Float64` and a `Decimal` are not one kind. The first call is the
+first the kind step meets: definitions in source order, the parts of each in
+source order, the text of an expression as written with a call's arguments
+before the call, and a function's body at its first call. So each body is
+checked for kinds once, and the kind step is linear in the rules.
+
+Intervals are worked out per call: each call is checked as if the body were
+written there with each parameter replaced by its argument (the 64-bit check,
+§6.5). That happens after the size step (§8.2), which has bounded the inlined
+expression. An argument is checked where it is written (scope, kind, a
+capture that may be absent, the 64-bit check), whether or not the body uses
+its parameter: with `fn f(a) = 1 > 0`, `f(15 + x)` with `x` a capture that may
+be absent is `rule-invalid`, and its kind fixes the parameter's. A binding
+never inlines naively (`fn f_i(x) = f_(i−1)(x) + f_(i−1)(x)` would take 2⁴⁰
 steps).
 
 A function that no definition of the file calls (a rule, a named pattern, a
@@ -839,8 +854,10 @@ source order, and the first error found is reported (§8.1).
 For a **character set** (`chars`): its name defined twice (`rule-invalid`);
 its items (§5.2).
 
-For a **function**: its name defined twice; its parameters and body (§6.4). Its kinds and intervals are checked at each
-call.
+For a **function**: its name defined twice; its parameters and body (§6.4).
+Its parameters' kinds are fixed at its first call, where its body is checked
+for kinds; a later call with other kinds is an error of the definition that
+has that call, in its kinds step. Its intervals are checked at each call.
 
 For a **named pattern**, as if it were used alone:
 
@@ -1032,9 +1049,11 @@ position, so a simulation of the position automaton keeps at most one path
 per position. Per character, the cost is
 `O(positions + tagged edges × captures)`; capture offsets are shared between
 paths and copied only on an edge that crosses a tag. The conditions take at
-most 4096 steps. A binding MAY cache automaton states (a lazy DFA) or check a
-standard module's types with code of its own, as long as the results are the
-same. Loading may take time quadratic in the positions of a pattern.
+most 4096 steps. A binding MAY cache automaton states (a lazy DFA): the
+captures then come from the one reading, followed back from the end, since in
+an unambiguous pattern each position on it has one predecessor. A binding
+checks every rule, a standard module's included, with its rule engine: no
+code of its own for particular types. Loading may take time quadratic in the positions of a pattern.
 
 ## 10. Examples, run by tools
 
