@@ -113,6 +113,19 @@ struct OfficialPackageTests {
         #expect(unused.warnings.isEmpty)
     }
 
+    /// The former package @haus-fmt/uuid: import-not-found, which says to
+    /// import std/uuid (spec §13.2); a package of that name given is used.
+    @Test func formerUuidPackage() throws {
+        let text = "import @haus-fmt/uuid (Uuid)\ntype Root = Uuid"
+        let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+        #expect(error?.code == .importNotFound && error?.position?.line == 1)
+        #expect(error?.message.contains("import std/uuid (Uuid)") == true, "\(String(describing: error))")
+        let given = try HausPackage(
+            manifest: #"{ name: "@haus-fmt/uuid", version: "2.0.0" }"#, schema: "type Uuid = < Uuid String >")
+        let schema = try HausSchema.compile(HausSources(text: text).with(package: given))
+        #expect(schema.packages.map(\.name) == ["@haus-fmt/uuid"])
+    }
+
     /// std/time's types are built in: a string the type's rule rejects is
     /// invalid-time at the string, any other value type-mismatch at the value.
     @Test func standardTime() throws {

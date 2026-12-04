@@ -369,9 +369,16 @@ struct PackageRegistry {
                 + "\(where_(a, files)) and \(quoteFromFile(b.manifest.version)) \(where_(b, files))\(copies)")
     }
 
-    /// The package called `name`: `import-not-found` if there is none.
+    /// The package called `name`: `import-not-found` if there is none, which
+    /// for the former package @haus-fmt/uuid says to import std/uuid
+    /// instead (spec §13.2).
     func open(_ name: String) throws(HausError) -> PackageData {
         guard let data = byName[name] else {
+            if name == "@haus-fmt/uuid" {
+                throw notFound(
+                    "@haus-fmt/uuid is no longer a package: its Uuid is the standard module std/uuid; "
+                        + "import std/uuid (Uuid) instead")
+            }
             let unread = unreadable.map { "\(shown($0.shown)) (\($0.error.message))" }.joined(separator: ", ")
             let why = unreadable.isEmpty ? "" : " (packages in the folders given that could not be read: \(unread))"
             throw notFound(
