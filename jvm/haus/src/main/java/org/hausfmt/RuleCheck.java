@@ -129,6 +129,9 @@ final class RuleCheck {
     long[] nodes;
     /** {@code [D, d₀, d₁, …]}: depth of the body, and the deepest level of each parameter, -1 if unused. */
     long[] depth;
+    /** Its parameters' kinds, fixed at its first call, and its body's kind; null before (§6.4). */
+    Kind[] kinds;
+    Kind result;
 
     Fn(RuleAst.FnDef def) {
       this.def = def;
@@ -179,7 +182,6 @@ final class RuleCheck {
   private final Set<String> typeNames = new HashSet<>();
   /** The evaluated range of each integer capture (§5.4). */
   final Map<RuleAst.Cap, long[]> ranges = new IdentityHashMap<>();
-  private final Map<String, Kind> kindMemo = new HashMap<>();
 
   private RuleCheck(Shapes shapes) {
     this.shapes = shapes;
@@ -387,10 +389,10 @@ final class RuleCheck {
     final int site;
     final List<Expr> kids;
     final List<Kind> got = new ArrayList<>();
-    /** The body of a call being checked: the memo's key. */
-    String awaiting;
-    /** Set for a function's body: where its result goes. */
-    String forKey;
+    /** A call whose function's body is being checked, at its first call. */
+    boolean awaiting;
+    /** Set for a function's body: the function its kind is for. */
+    Fn forFn;
 
     KFrame(Expr e, Map<String, Name> env, int site) {
       this.e = e;
@@ -402,8 +404,9 @@ final class RuleCheck {
   }
 
   /**
-   * The kind of {@code root} in {@code env}, or a {@code rule-invalid} error. A call's body is
-   * checked once per combination of its arguments' kinds (§6.4), with a stack of its own.
+   * The kind of {@code root} in {@code env}, or a {@code rule-invalid} error, with a stack of its
+   * own. A function's parameters take their kinds at its first call, arguments before the call,
+   * where its body is checked, once; every later call passes the same kinds (§6.4).
    */
   Kind kindOf(Expr root, Map<String, Name> env) {
     List<KFrame> stack = new ArrayList<>();
@@ -416,35 +419,34 @@ final class RuleCheck {
       }
       Kind k;
       if (f.e instanceof RuleAst.Call c) {
-        if (f.awaiting == null) {
-          Fn fn = callee(c);
-          StringBuilder key = new StringBuilder(c.name());
-          for (Kind a : f.got) {
-            key.append(',').append(a.name());
-          }
-          String memo = key.toString();
-          Kind known = kindMemo.get(memo);
-          if (known == null) {
-            f.awaiting = memo;
+        Fn fn = callee(c);
+        if (!f.awaiting) {
+          Kind[] args = f.got.toArray(new Kind[0]);
+          if (fn.kinds == null) {
+            // The first call: it fixes the parameters' kinds, and the body is checked with them.
+            fn.kinds = args;
+            f.awaiting = true;
             Map<String, Name> params = new HashMap<>();
-            for (int i = 0; i < f.got.size(); i++) {
-              params.put(fn.def.params().get(i), new Name(f.got.get(i), PARAM, false));
+            for (int i = 0; i < args.length; i++) {
+              params.put(fn.def.params().get(i), new Name(args[i], PARAM, false));
             }
             KFrame body = new KFrame(fn.def.body(), params, f.site < 0 ? c.pos() : f.site);
-            body.forKey = memo;
+            body.forFn = fn;
             stack.add(body);
             continue;
           }
-          k = known;
-        } else {
-          k = kindMemo.get(f.awaiting);
+          if (!java.util.Arrays.equals(fn.kinds, args)) {
+            throw kindError(f, c.name() + " was first called with arguments of the kinds " + kinds(fn.kinds)
+                + ", here with " + kinds(args) + ": a parameter has one kind");
+          }
         }
+        k = fn.result;
       } else {
         k = local(f);
       }
       stack.remove(stack.size() - 1);
-      if (f.forKey != null) {
-        kindMemo.put(f.forKey, k);
+      if (f.forFn != null) {
+        f.forFn.result = k;
         continue;
       }
       if (stack.isEmpty()) {
@@ -452,6 +454,14 @@ final class RuleCheck {
       }
       stack.get(stack.size() - 1).got.add(k);
     }
+  }
+
+  private static String kinds(Kind[] ks) {
+    List<String> out = new ArrayList<>();
+    for (Kind k : ks) {
+      out.add(k.text);
+    }
+    return "(" + String.join(", ", out) + ")";
   }
 
   private static Fail kindError(KFrame f, String msg) {
