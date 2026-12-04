@@ -547,3 +547,14 @@ type T = closed < T tring >
 === cases
 === expected
 00039 load err rule-invalid
+
+=== rules the same reached through another type, as [22] with an undefined type (Python and Swift)
+type U = closed < U tring >
+type T = closed < T U >
+  by "test"
+  where T(_): 1 > 0
+  ok  T(U("a"))
+  bad T(U(""))
+=== cases
+=== expected
+00040 load err rule-invalid
