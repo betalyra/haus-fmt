@@ -655,7 +655,7 @@ about success, failure and the packages. R6 is about two successful runs: a
 folder can turn a success into an error (a second copy of a package with
 other files is `duplicate-package`), as intended.
 
-## The rule language: what is proven (phases 2 to 4)
+## The rule language: what is proven (phases 2 to 5)
 
 Proofs about the rule language's model (`Haus/RuleLang/`, design draft 3),
 in [`Haus/RuleLang/Proofs/`](Haus/RuleLang/Proofs), imported by
@@ -805,3 +805,86 @@ Open:
   `depthForm` compute (§7.4, §7.5), and that step 3 and step 5 checking the
   body once per combination of argument kinds equals checking the inlined
   body, are not proven.
+
+### Phase 5: loading can't do unbounded work evaluating
+
+The bug of 2026-12-03 (capture ranges' ends evaluated in step 5 without
+being counted in step 4, so `0..f60(0)` with a doubling chain of functions
+cost 2^60 in every engine, this model included) broke no proof: the proofs
+were about checking values, and nothing said that loading itself is cheap.
+In [`EvalCost`](Haus/RuleLang/Proofs/EvalCost.lean) and
+[`LoadSized`](Haus/RuleLang/Proofs/LoadSized.lean):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `load_sized` (LoadSized) | **Nothing is evaluated before step 4 has checked its size**: for every text, `load` gives exactly what loading with `LoadEval.sized` gives, an evaluator that refuses (no value, or the error `unsizedError`) every expression over 4096 nodes or 128 levels as step 4 counts them (`Sized`: `exprNodes`, `exprDepth`, after inlining), and every expression in definitions not built as loading builds them (`GoodEnv`). A step that evaluates before step 4, or a range end left out of step 4's count, makes it false: with the doubling chain, `sized` reports `unsizedError` where `load` reports `rule-too-large` (or accepts) | — |
+| `load_eval_cheap` (LoadSized) | **Load-time evaluation is cheap**: `load_sized`, and wherever `LoadEval.sized` evaluates, `evalConst`'s evaluation and `ivOf` each take at most `4096 · (2 · 128 + 2) = 1,056,768` steps (`maxEvalSteps`), whatever the fuel | — |
+| `loadPat_sized`, `loadType_sized`, `loadDefs_sized` (LoadSized) | The same for a named pattern, a type's rule and the definitions: steps 5 and 6 run only after step 4 passed, and step 4 passing (with step 3's scoping) puts every range end they evaluate and every condition within the limits; the definitions `loadDefs` passes on stay `GoodEnv` | `GoodEnv env` (the definitions so far) |
+| `rangeEnds_sized`, `rangeEnds_rep` (LoadSized) | A pattern's range ends (`Pat.rangeEnds`, those `capRanges`, `capIv` and `expand` evaluate) are within its condition nodes and its nesting (`patFacts`' `condNodes`, `depth`); in a repetition there are none | step 3's `PatWF` |
+| `capRanges_congr`, `capIv_congr`, `expand_congr`, `compilePat_congr` (LoadSized) | Those steps depend on the evaluator only at the pattern's range ends | — |
+| `scopeFn_calls`, `goodEnv_cons` (LoadSized) | A function body that passed step 3 calls only functions defined before it; adding a definition that `fresh` and `loadFn` accepted keeps `GoodEnv` | — |
+| `evalExprC_fst`, `ivOfC_fst` (EvalCost) | `evalExprC` and `ivOfC`, `evalExpr` and `ivOf` with a step counted per invocation (one per node visited, called bodies included; `ivOfC` keeps the steps taken up to an error), return what the originals return | — |
+| `evalExprC_le`, `ivOfC_le` (EvalCost) | Their steps are at most `work`, a walk that visits every node, both branches of an `if`, every argument and then the called body | — |
+| `work_le_bnd`, `work_le_nodes` (EvalCost) | **The walk is within step 4's count**: at most `nodes · (2 · depth + 2)`, `nodes` and `depth` what `sizeForm` and `depthForm` compute; for a body, the affine forms bound it parameter by parameter (each parameter weighted by the depth it stands at) | `GoodEnv` (each function's stored forms are those of its body, its body calls earlier functions only, each name once) |
+| `evalConst_cost`, `ivOf_cost`, `sized_cost` (EvalCost) | So evaluating a constant and computing an interval cost at most `nodes · (2 · depth + 2)`, and within the limits at most `maxEvalSteps` | `GoodEnv` |
+| `forms_ok` (EvalCost) | Step 4's forms are well formed: vectors of one entry per parameter, a parameter counted only where it stands at some depth, at least one node or parameter | the stored forms are |
+
+Definition changes for it:
+
+* **The load-time evaluator is a parameter** (`LoadEval`, in `Load.lean`):
+  `capRanges`, `capIv`, `expand`, `compilePat`, `loadPat`, `loadType`,
+  `loadDefs` and `load` take an instance argument, and their range ends and
+  intervals go through `LoadEval.const` and `LoadEval.iv`. The only instance
+  is `LoadEval.std` (`evalConst`, `ivOf`), so `load input` means what it
+  meant and no other proof changed; `LoadEval.sized` is a definition used
+  only in the theorems. A pure function can't say what it evaluates; a
+  parameter it evaluates through can.
+* **Step 4's count of a call follows evaluation's dispatch** (`sizeForm`,
+  `depthForm`): `has(x)` and `len(a)` are recognized before a function of
+  that name is looked up, as in `evalExpr` and `kindOf`, and a call with the
+  wrong number of arguments counts an argument beyond the parameters once
+  and a parameter without one as a name. Step 3 rejects all of these before
+  step 4 runs, so no verdict changes (the conformance suite: 21 files, 453
+  sections, 0 failed); without it, `f(1, <huge>)` with a one-parameter `f`
+  would have been counted without its second argument.
+
+The cost model is explicit, as for the data parser: one step per invocation
+of `evalExpr` or `ivOf`. Arithmetic on the 64-bit integers step 5 allows,
+and the lookups of names and functions (linear in their number), are not
+counted separately.
+
+Not covered:
+
+* **The rest of loading has no step counter**: parsing, step 3 (scope and
+  kinds), computing step 4's forms, expanding patterns, Glushkov's sets, the
+  ambiguity search, and the examples. A whole-load bound polynomial in the
+  text needs, for each, a counted version proven to return what the model
+  returns (`parseC` in [`Haus/Linear`](Haus/Linear) is the pattern): the rules
+  parser (recursive descent, linear with the `Linear` monad); step 4's forms
+  (each function's computed once at its definition, `O(|body| · params)`,
+  and `ownLimits` recomputes `patFacts` at each capture, so quadratic at
+  worst); steps 5 and 6 (at most a few evaluations per range end and one
+  interval per condition, each at most `maxEvalSteps`, now proven); the
+  position automaton (at most 1024 positions, so `O(positions²)` sets) and
+  the pair search (at most `1025²` pair states, each with at most 1024
+  edges); and step 7 (`fits`, linear in the example).
+* **Step 3 is not polynomial, and this is a second load-time DoS**:
+  `kindOf` checks a function's body once per combination of argument kinds
+  (`KindM`'s table). A chain `fn f_i(a1, …, ap) = f_(i−1)(a2, a1, a3, …, ap)
+  and f_(i−1)(a2, …, ap, a1)` (a transposition and a rotation, which
+  generate every order of the arguments), called with `p` arguments of three
+  kinds, reaches up to `min(2^n, p! / (k₁! k₂! k₃!))` combinations per
+  function, each checked once, with a table looked up linearly. Step 4
+  would reject the file (`rule-too-large`, the doubling), but step 3 runs
+  first. Measured with `haus-rulelang` (a generator is easy to write; these
+  files are 1 to 5 KB): `p = 9, n = 40` takes 8 s, `p = 12, n = 20` 5 s,
+  `p = 12, n = 40` more than 120 s. Engines that follow §6.4's "checked at
+  each call, once per combination" have the same cost. Possible fixes: check
+  a body once, at its definition, with its parameters' kinds as variables;
+  or count the combinations checked against a limit before step 3 finishes.
+  Not changed here: the spec decides.
+* **Inlining at the level of the limits** (still open from phase 4): that
+  `sizeForm` and `depthForm` are the node count and nesting of the actually
+  inlined expression is not proven. For the cost, it isn't needed: the
+  bound is proven against `sizeForm` and `depthForm` themselves, the numbers
+  step 4 compares with the limits.

@@ -255,15 +255,20 @@ def sizeForm (env : Env) (ps : List String) : Expr → Nat × List Nat
     let (c'', k'') := sizeForm env ps hi
     (c + c' + c'' + 1, vadd k (vadd k' k''))
   | .set a ls => let (c, k) := sizeForm env ps a; (c + 1 + ls.length, k)
-  | .call "has" _ => (1, List.replicate ps.length 0)
+  | .call "has" [.var _] => (1, List.replicate ps.length 0)
+  | .call "len" [a] => let (c, k) := sizeForm env ps a; (c + 1, k)
   | .call f as =>
     let forms := as.attach.map fun ⟨a, _⟩ => sizeForm env ps a
     match env.fn? f with
     | some F =>
-      -- A parameter used k times takes its argument k times; an unused one, once.
-      let coeffs := F.size.2.map (max 1)
-      let c := F.size.1 + (coeffs.zip forms).foldl (fun s (k, (c, _)) => s + k * c) 0
-      let ks := (coeffs.zip forms).foldl (fun s (k, (_, v)) => vadd s (v.map (k * ·))) (List.replicate ps.length 0)
+      -- A parameter used k times takes its argument k times; an unused one, once. (With a
+      -- wrong number of arguments, which step 3 rejects first: an argument beyond the
+      -- parameters counts once, and a parameter without one counts as a name.)
+      let js := List.range (max F.params.length as.length)
+      let coeff (j : Nat) := max 1 (F.size.2.getD j 0)
+      let form (j : Nat) := forms.getD j (1, List.replicate ps.length 0)
+      let c := F.size.1 + (js.map fun j => coeff j * (form j).1).sum
+      let ks := js.foldl (fun s j => vadd s ((form j).2.map (coeff j * ·))) (List.replicate ps.length 0)
       (c, ks)
     | none =>
       -- `len(…)`: one node and its argument.
@@ -302,17 +307,22 @@ def depthForm (env : Env) (ps : List String) : Expr → Nat × List (Option Nat)
     let (d'', ds'') := depthForm env ps b
     (max d (max d' d'') + 1, (List.zipWith omax ds (List.zipWith omax ds' ds'')).map (·.map (· + 1)))
   | .set a _ => depthForm env ps a
-  | .call "has" _ => (0, List.replicate ps.length none)
+  | .call "has" [.var _] => (0, List.replicate ps.length none)
+  | .call "len" [a] => let (d, ds) := depthForm env ps a; (d + 1, ds.map (·.map (· + 1)))
   | .call f as =>
     let forms := as.attach.map fun ⟨a, _⟩ => depthForm env ps a
     let none' := List.replicate ps.length (none : Option Nat)
     match env.fn? f with
     | some F =>
       -- 1 + max(D_f, max over parameters j of (d_j + depth of argument j)), where an
-      -- unused parameter's argument stands at the call itself (d_j = 0)
-      let args := (F.depth.2.zip forms).map fun (d?, form) => (d?.getD 0, form)
-      let c := 1 + args.foldl (fun m (d, (c, _)) => max m (d + c)) F.depth.1
-      let ks := args.foldl (fun s (d, (_, v)) => List.zipWith omax s (v.map (·.map (· + d + 1)))) none'
+      -- unused parameter's argument stands at the call itself (d_j = 0). (With a wrong
+      -- number of arguments, which step 3 rejects first: an argument beyond the
+      -- parameters stands at the call, and a parameter without one counts as a name.)
+      let js := List.range (max F.params.length as.length)
+      let dj (j : Nat) := (F.depth.2.getD j none).getD 0
+      let form (j : Nat) := forms.getD j (0, none')
+      let c := 1 + js.foldl (fun m j => max m (dj j + (form j).1)) F.depth.1
+      let ks := js.foldl (fun s j => List.zipWith omax s ((form j).2.map (·.map (· + dj j + 1)))) none'
       (c, ks)
     | none =>
       let (c, ks) := forms.foldl (fun (c, k) (c', k') => (max c c', List.zipWith omax k k')) (0, none')
@@ -642,14 +652,30 @@ def ivOf (env : Env) : Nat → List (String × Var) → Expr → Load (Option Iv
         ivOf env n (F.params.zip (ivs.map fun i => ({ kind := .int, iv := i } : Var))) F.body
       | none => pure none
 
+/--
+What loading evaluates, in steps 5 and 6: a capture range's end as a
+constant (`const`), and the interval of a range's end or a condition
+(`iv`). The model's are `evalConst` and `ivOf` (`LoadEval.std`, the only
+instance). Loading takes them as a parameter so that the proofs can say
+what it evaluates: `load` gives the same result with an evaluator that
+refuses every expression over the limits of §7.4 and §7.5
+(`Proofs/LoadSized.lean`), so nothing is evaluated before step 4 has
+checked its size.
+-/
+class LoadEval where
+  const : Env → Nat → Expr → Option Int
+  iv : Env → Nat → List (String × Var) → Expr → Load (Option Iv)
+
+instance LoadEval.std : LoadEval := ⟨fun env fuel e => evalConst env.fns fuel e, ivOf⟩
+
 /-- The integer ranges of the captures written in `p` (not inside named patterns): fit 64 bits and not empty. -/
-def capRanges (env : Env) (fuel : Nat) : Pat → Load Unit
+def capRanges [LoadEval] (env : Env) (fuel : Nat) : Pat → Load Unit
   | .group p | .opt p | .star p | .count p _ _ => capRanges env fuel p
   | .cap x p r => do
     if let some (lo, hi) := r then
-      let _ ← ivOf env fuel [] lo
-      let _ ← ivOf env fuel [] hi
-      match evalConst env.fns fuel lo, evalConst env.fns fuel hi with
+      let _ ← LoadEval.iv env fuel [] lo
+      let _ ← LoadEval.iv env fuel [] hi
+      match LoadEval.const env fuel lo, LoadEval.const env fuel hi with
       | some a, some b => check (a ≤ b) .invalid s!"the range of {x} is empty"
       | _, _ => invalid s!"the range of {x} is not constant"
     capRanges env fuel p
@@ -659,11 +685,11 @@ termination_by p => sizeOf p
 decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
 
 /-- The interval of a capture: its declared range. -/
-def capIv (env : Env) (fuel : Nat) : Pat → List (String × Iv)
+def capIv [LoadEval] (env : Env) (fuel : Nat) : Pat → List (String × Iv)
   | .group p | .opt p | .star p | .count p _ _ => capIv env fuel p
   | .cap x p r =>
     let here := match r with
-      | some (lo, hi) => match evalConst env.fns fuel lo, evalConst env.fns fuel hi with
+      | some (lo, hi) => match LoadEval.const env fuel lo, LoadEval.const env fuel hi with
         | some a, some b => [(x, (⟨a, b⟩ : Iv))]
         | _, _ => []
       | none => []
@@ -699,7 +725,7 @@ patterns their bodies (tags shifted), counts copies. The checks come in
 post-order: a capture's range after the checks inside it, a named pattern's
 conditions after its body's.
 -/
-def expand (env : Env) (fuel : Nat) (k : Nat) : Pat → Expanded
+def expand [LoadEval] (env : Env) (fuel : Nat) (k : Nat) : Pat → Expanded
   | .lit s => ⟨Core.lit s.toList, [], [], k⟩
   | .range lo hi => ⟨.sym 0 (rangeSet lo hi), [], [], k⟩
   | .name n => match env.class? n with
@@ -714,7 +740,7 @@ def expand (env : Env) (fuel : Nat) (k : Nat) : Pat → Expanded
   | .cap name p r =>
     let x := expand env fuel (k + 1) p
     let range := match r with
-      | some (lo, hi) => match evalConst env.fns fuel lo, evalConst env.fns fuel hi with
+      | some (lo, hi) => match LoadEval.const env fuel lo, LoadEval.const env fuel hi with
         | some a, some b => [PostCheck.range k a b]
         | _, _ => []
       | none => []
@@ -783,7 +809,7 @@ def wholeBound (p : Pat) (es : List Expr) : Option Nat :=
   | _ => none
 
 /-- Compiles a pattern: expands it, builds its automaton, rejects it when ambiguous. -/
-def compilePat (env : Env) (fuel : Nat) (p : Pat) (k : Nat := 0) : Load Expanded × Auto :=
+def compilePat [LoadEval] (env : Env) (fuel : Nat) (p : Pat) (k : Nat := 0) : Load Expanded × Auto :=
   let x := expand env fuel k p
   (if x.core.auto.ambiguous then invalid "the pattern is ambiguous: some text has two readings" else .ok x,
    x.core.auto)
@@ -813,7 +839,7 @@ def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do
   return ⟨ps, body, sizeForm env ps body, depthForm env ps body⟩
 
 /-- A named pattern (steps 3–6, as if used alone: `s is p`, its marker included, the reference level not). -/
-def loadPat (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond) : Load PatEntry := do
+def loadPat [LoadEval] (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond) : Load PatEntry := do
   -- Step 3
   let (ctx, _) ← (do
       let ctx := captureVars body (← scopePat env fuel false [] body)
@@ -842,7 +868,7 @@ def loadPat (env : Env) (fuel : Nat) (body : Pat) (conds : List Cond) : Load Pat
   capRanges env fuel body
   let ivs := capIv env fuel body
   let ctx5 := ctx.map fun (x, v) => (x, { v with iv := ivs.lookup x })
-  for e in es do let _ ← ivOf env fuel ctx5 e
+  for e in es do let _ ← LoadEval.iv env fuel ctx5 e
   -- Step 6
   let start := if hasConds then 1 else 0
   let (x, _) := compilePat env fuel body start
@@ -1027,7 +1053,7 @@ def fits (types : Types) : Nat → Ty → Value → Bool
 termination_by n => n
 
 /-- A type definition with a rule: steps 2–7. -/
-def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List String) (body : Ty)
+def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List String) (body : Ty)
     (r : Rule) : Load CType := do
   -- Step 2: place
   -- A variant written directly, whose shape reaches only types the file defines (Appendix A: a runner).
@@ -1106,7 +1132,7 @@ def loadType (env : Env) (types : Types) (fuel : Nat) (name : String) (ps : List
           let ivs := capIv env fuel p
           ctx := ctx ++ (captureVars p ((expand env fuel 0 p).caps.map fun c => (c.name, c.int))).map
             fun (x, v) => (x, { v with iv := ivs.lookup x })
-        | .expr e => let _ ← ivOf env fuel ctx e
+        | .expr e => let _ ← LoadEval.iv env fuel ctx e
   -- Step 6: patterns
   let mut tagRule : Option IsC := none
   let mut compiled : List (Binder × List CCond) := []
@@ -1171,7 +1197,7 @@ def fresh (env : Env) (n : String) : Load Unit :=
   check (env.lookup n).isNone .invalid s!"{n} is defined twice"
 
 /-- Loads the definitions in order. -/
-def loadDefs (types : Types) (fuel : Nat) : Env → List CType → List String → List Def → Load (Env × List CType)
+def loadDefs [LoadEval] (types : Types) (fuel : Nat) : Env → List CType → List String → List Def → Load (Env × List CType)
   | env, acc, _, [] => .ok (env, acc)
   | env, acc, seenTypes, d :: ds => do
     match d with
@@ -1245,7 +1271,7 @@ def checkTexts (ds : List Def) : Load Unit :=
   check ((ds.flatMap Def.texts).all (·.length ≤ limit)) .syntax s!"string longer than {limit} characters"
 
 /-- **Loading a rules file**: its compiled rules, or the first error (draft, "Which error is reported first"). -/
-def load (input : Text) : Load Rules := do
+def load [LoadEval] (input : Text) : Load Rules := do
   let ds ← parseFile input
   checkTexts ds
   let types : Types := ds.filterMap fun

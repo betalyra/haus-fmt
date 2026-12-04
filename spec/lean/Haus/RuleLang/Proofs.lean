@@ -22,9 +22,11 @@ import Haus.RuleLang.Proofs.Bound
 import Haus.RuleLang.Proofs.LengthFirst
 import Haus.RuleLang.Proofs.Inlinable
 import Haus.RuleLang.Proofs.Inline
+import Haus.RuleLang.Proofs.EvalCost
+import Haus.RuleLang.Proofs.LoadSized
 
 /-!
-# The rule language: proofs about the model (phases 2 to 4)
+# The rule language: proofs about the model (phases 2 to 5)
 
 Machine-checked claims about the reference model of `Haus.RuleLang`, each
 with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
@@ -55,4 +57,6 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | Length first changes no verdict | `Haus.RuleLang.Proofs.LengthFirst` |
 | Function bodies name only their parameters (step 3) | `Haus.RuleLang.Proofs.Inlinable` |
 | A call means its body with the arguments substituted ("as if inlined") | `Haus.RuleLang.Proofs.Inline` |
+| Evaluating and computing intervals cost at most `nodes · (2 · depth + 2)` (step 4's counts) | `Haus.RuleLang.Proofs.EvalCost` |
+| Nothing is evaluated before step 4 has checked its size; load-time evaluation is cheap | `Haus.RuleLang.Proofs.LoadSized` |
 -/
