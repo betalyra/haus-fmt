@@ -27,105 +27,19 @@ enum MoneyHost: Codable {
     case money(HausNumber, Wrapped)
 }
 
-/// The rule vectors of the official packages
-/// (extensions/<name>/rules/<rule>.vectors.haus, test-suite/README.md, "Rule
-/// vectors"), with the rules built into this binding.
-struct RuleVectorTests {
-    struct Vector: CustomTestStringConvertible, Sendable {
-        let package: String
-        let rule: String
-        let accept: Bool
-        let fields: HausRecord
-        var testDescription: String { "\(rule) \(accept ? "Accept" : "Reject") \(string("type")) \(string("value"))" }
-
-        func string(_ key: String) -> String {
-            if case .string(let s)? = fields[key] { return s }
-            return ""
-        }
-    }
-
-    static let files = [("money", "iso"), ("geo", "wgs84"), ("uuid", "rfc9562")]
-
-    static let vectors: [Vector] = files.flatMap { package, rule in
-        let url = repository.appendingPathComponent("extensions/\(package)/rules/\(rule).vectors.haus")
-        let values = (try? parseAll(bytes: read(url))) ?? []
-        return values.map { v in
-            guard case .variant(let tag, let args) = v, case .record(let r) = args.first else {
-                fatalError("a vector is Accept { … } or Reject { … }: \(v)")
-            }
-            return Vector(package: package, rule: rule, accept: tag.name == "Accept", fields: r)
-        }
-    }
-
-    @Test func count() { #expect(Self.vectors.count > 40) }
-
-    /// The schema of the vector's package, with every type the vectors name.
-    static func schema(_ package: String) throws -> HausSchema {
-        let names = Set(vectors.filter { $0.package == package }.map { $0.string("type") }).sorted()
-        return try HausSchema(parsing: "import @haus-fmt/\(package) (\(names.joined(separator: ", ")))")
-    }
-
-    @Test(arguments: vectors)
-    func vector(_ v: Vector) throws {
-        let schema = try Self.schema(v.package)
-        let type = try schema.type(v.string("type"))
-        let value = try parse(v.string("value"))
-        if v.accept {
-            let decoded = try type.decode(value)
-            let output = v.fields["output"] == nil ? v.string("value") : v.string("output")
-            #expect(try stringify(type.encode(decoded), FormatOptions(layout: .compact)) == output + "\n")
-            #expect(throws: Never.self) { try type.check(value) }
-            let reshaped = strings(v.fields["reshaped"])
-            if !reshaped.isEmpty { try Self.reshaped(v, schema, reshaped, value, output) }
-            return
-        }
-        let error = #expect(throws: HausError.self) { try type.decode(value) }
-        #expect(error?.code == .ruleRejected, "\(String(describing: error))")
-        #expect(error?.rule == v.rule)
-        #expect(error?.type?.hasPrefix("@haus-fmt/\(v.package)@1#") == true)
-        let checked = #expect(throws: HausError.self) { try type.check(value) }
-        #expect(checked == error)
-        let looser = strings(v.fields["looser"])
-        guard !looser.isEmpty else { return }
-        var withCodecs = schema
-        for u in looser { withCodecs = try withCodecs.with(codec: WrapCodec(typeID: "@haus-fmt/\(v.package)@1#\(u)")) }
-        let again = #expect(throws: HausError.self) {
-            let t = try withCodecs.type(v.string("type"))
-            switch v.string("type") {
-            case "Money": _ = try t.decode(MoneyHost.self, from: value)
-            default: _ = try t.decode(Wrapped.self, from: value)
-            }
-        }
-        #expect(again == error)
-    }
-
-    /// An Accept once more with codecs that reshape the types named: still
-    /// accepted, and written back the same.
-    static func reshaped(_ v: Vector, _ schema: HausSchema, _ names: [String], _ value: HausValue, _ output: String)
-        throws
-    {
-        var withCodecs = schema
-        for u in names { withCodecs = try withCodecs.with(codec: WrapCodec(typeID: "@haus-fmt/\(v.package)@1#\(u)")) }
-        let t = try withCodecs.type(v.string("type"))
-        switch v.string("type") {
-        case "BBox":
-            let host = try t.decode(BBoxHost.self, from: value)
-            #expect(try t.stringify(host, FormatOptions(layout: .compact)) == output + "\n")
-        default:
-            let host = try t.decode(Wrapped.self, from: value)
-            #expect(try t.stringify(host, FormatOptions(layout: .compact)) == output + "\n")
-        }
-    }
-}
-
-/// The official packages, built in (spec/packages.md §3, §6, §7).
+/// The official packages, built in (spec/packages.md §3, §6), and the
+/// standard modules (spec §13.2), all with their rules in their schemas.
 struct OfficialPackageTests {
-    /// Their texts are byte for byte the files of extensions/.
-    @Test func textsAreTheExtensions() {
+    /// Their texts are byte for byte the files of extensions/ and spec/std/.
+    @Test func textsAreTheFiles() {
         for p in HausPackage.official {
             let dir = repository.appendingPathComponent("extensions/" + p.name.dropFirst("@haus-fmt/".count))
             #expect(p.data?.manifestText == read(dir.appendingPathComponent("package.haus")), "\(p.name)")
             #expect(p.data?.schemaText == read(dir.appendingPathComponent("schema.haus")), "\(p.name)")
+        }
+        for name in ["time", "uuid"] {
+            let file = repository.appendingPathComponent("spec/std/\(name).schema.haus")
+            #expect(standardModule(name[...]).map { Array($0.utf8) } == read(file), "std/\(name)")
         }
     }
 
@@ -141,7 +55,7 @@ struct OfficialPackageTests {
             try schema.type("Money").decode(MoneyHost.self, fromText: "Money(19.90, Bitcoin)")
         }
         #expect(error?.code == .ruleRejected)
-        #expect(error?.type == "@haus-fmt/money@1#Currency" && error?.rule == "iso")
+        #expect(error?.type == "@haus-fmt/money@1#Currency")
         #expect(error?.path == "$[1]")
         let box = try schema.type("BBox").decode(BBoxHost.self, fromText: "BBox(LatLng(1, 2), LatLng(3, 4))")
         guard case .bBox(let sw, _) = box else { return }
@@ -151,43 +65,65 @@ struct OfficialPackageTests {
             try schema.type("BBox").encode(parse("BBox(LatLng(10, 0), LatLng(0, 0))"))
         }
         #expect(bad?.code == .cannotEncode)
-        // Inside a Secret: invalid-secret, with no type or rule.
+        // Inside a Secret: invalid-secret, with no type.
         let secret = try HausSchema(parsing: "import @haus-fmt/money (Currency)\ntype S = { c: Secret Currency }")
         let hidden = #expect(throws: HausError.self) { try secret.type("S").decode(parse("{ c: Eur }")) }
         #expect(hidden?.code == .invalidSecret && hidden?.type == nil)
     }
 
-    /// Shape-only turns a package's rules off; it is written where the
-    /// package is given.
-    @Test func shapeOnly() throws {
-        let sources = HausSources(text: "import @haus-fmt/money (Currency)").with(
-            package: HausPackage.money.shapeOnly())
-        let schema = try HausSchema.compile(sources)
-        #expect(try schema.type("Currency").decode(parse("Eur")) == .tag("Eur"))
-    }
-
-    /// A package's rule the program doesn't implement is missing-rule, unless
-    /// it is supplied or the package is taken shape-only.
-    @Test func missingRule() throws {
+    /// A package given with the field rules of packages.md 0.2 is
+    /// package-manifest where an import reaches it, and only there.
+    @Test func rulesField() throws {
         let acme = try HausPackage(
             manifest: #"{ name: "@acme/ids", version: "1.0.0", rules: { "Id": "ulid" } }"#,
             schema: "type Id = < Id String >")
-        let text = "import @acme/ids (Id)\ntype Root = { id: Id }"
-        let missing = #expect(throws: HausError.self) {
-            try HausSchema.compile(HausSources(text: text).with(package: acme))
+        let error = #expect(throws: HausError.self) {
+            try HausSchema.compile(HausSources(text: "import @acme/ids (Id)\ntype Root = Id").with(package: acme))
         }
-        #expect(missing?.code == .missingRule)
-        #expect(missing?.message.contains("@acme/ids@1#Id has the rule ulid, and") == true, "\(missing!)")
-        #expect(missing?.missing == [HausError.MissingRule(type: "@acme/ids@1#Id", rule: "ulid")])
-        #expect(missing?.json.contains(#""missing":[{"type":"@acme/ids@1#Id","rule":"ulid"}]"#) == true)
-        #expect(throws: Never.self) { try HausSchema.compile(HausSources(text: text).with(package: acme.shapeOnly())) }
-        let ulid = try acme.with(rule: { v in v[0] == .string("x") ? nil : "not x" }, for: "Id")
-        let schema = try HausSchema.compile(HausSources(text: text).with(package: ulid))
-        let rejected = #expect(throws: HausError.self) { try schema.type("Root").decode(parse(#"{ id: Id("y") }"#)) }
-        #expect(rejected?.code == .ruleRejected && rejected?.path == "$.id" && rejected?.rule == "ulid")
-        #expect(rejected?.message.hasSuffix(": not x") == true)
-        #expect(throws: HausConfigurationError.self) { try acme.with(rule: { _ in nil }, for: "Other") }
-        #expect(throws: HausConfigurationError.self) { try HausPackage.money.with(rule: { _ in nil }, for: "Currency") }
+        #expect(error?.code == .packageManifest && error?.position?.line == 1)
+        #expect(error?.message.contains("@acme/ids") == true && error?.message.contains("rules") == true)
+        #expect(throws: Never.self) { try HausSchema.compile(HausSources(text: "type A = Int").with(package: acme)) }
+    }
+
+    /// std/uuid is a module of its own: its rule checks the lowercase text
+    /// form, and a rejection is rule-rejected with the type std/uuid#Uuid.
+    @Test func standardUuid() throws {
+        let schema = try HausSchema(parsing: "import std/uuid (Uuid)\ntype Root = { id: Uuid }")
+        let root = try schema.type("Root")
+        let good = try parse(#"{ id: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57") }"#)
+        #expect(try root.decode(good) == good)
+        #expect(schema.imported.first?.id == "std/uuid#Uuid")
+        #expect(schema.packages.isEmpty)
+        let bad = #expect(throws: HausError.self) {
+            try root.decode(parse(#"{ id: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57") }"#))
+        }
+        #expect(bad?.code == .ruleRejected && bad?.type == "std/uuid#Uuid" && bad?.path == "$.id")
+        let shape = #expect(throws: HausError.self) { try root.decode(parse(#"{ id: Id("x") }"#)) }
+        #expect(shape?.code == .unknownTag)
+        for (text, code) in [
+            ("import std/uuid (Guid)", HausError.Code.unknownImport),
+            ("import std/uuid (Uuid)\ntype U = < ...Uuid >", .invalidSpread),
+            ("import std/uuid (Uuid)\nimport std/uuid (Uuid)", .duplicateImport),
+            ("import std/clock (Clock)", .unknownModule),
+        ] {
+            let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+            #expect(error?.code == code, "\(text): \(String(describing: error))")
+        }
+        let unused = try HausSchema(parsing: "type A = Int").with(codec: WrapCodec(typeID: "std/uuid#Uuid"))
+        #expect(unused.warnings.isEmpty)
+    }
+
+    /// std/time's types are built in: a string the type's rule rejects is
+    /// invalid-time at the string, any other value type-mismatch at the value.
+    @Test func standardTime() throws {
+        let schema = try HausSchema(parsing: "import std/time (Date)\ntype Root = { on: Date }")
+        let error = #expect(throws: HausError.self) {
+            try schema.type("Root").decode(parse(#"{ on: Date("2026-02-30") }"#))
+        }
+        #expect(error?.code == .invalidTime && error?.path == "$.on[0]" && error?.type == nil)
+        #expect(error?.message.contains("Date") == true)
+        let other = #expect(throws: HausError.self) { try schema.type("Root").decode(parse(#"{ on: Date(1) }"#)) }
+        #expect(other?.code == .typeMismatch && other?.path == "$.on")
     }
 
     /// A copy of an official package that differs is duplicate-package,

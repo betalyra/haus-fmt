@@ -314,9 +314,9 @@ extension HausError {
         ///
         /// Reported at (informative): No place: the message names the package and where each copy was given.
         case duplicatePackage = "duplicate-package"
-        /// `undeclared-package`: No longer reported. A build is never searched for packages: every package a schema imports is one given to the build (packages.md), so no import can reach a package its project didn't declare, and an import of a package that wasn't given is `import-not-found`. The code is kept, unused, until the catalogue's 1.0, so that it isn't reused for another mistake.
+        /// `undeclared-package`: A schema package imports a package its wrapper doesn't declare: the `schema.haus` imports a package that the `package.json`, `Cargo.toml` or `pyproject.toml` it is published with doesn't list as a dependency, so a project installing it wouldn't get that package. Reported by package checks such as `haus package check`. A build never reports it: every package a schema imports is one given to the build (packages.md), and an import of a package that wasn't given is `import-not-found`.
         ///
-        /// Reported at (informative): Never reported.
+        /// Reported at (informative): No place in text: the message names the package and the wrapper.
         case undeclaredPackage = "undeclared-package"
         /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
         ///
@@ -600,7 +600,7 @@ extension HausError.Code {
         case .importVersion: "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range."
         case .importCycle: "Move the shared types to a file both import."
         case .duplicatePackage: "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`."
-        case .undeclaredPackage: "Give the package to the build."
+        case .undeclaredPackage: "Declare the package as a dependency in the wrapper."
         case .packageManifest: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version."
         case .packageVersion: "Release both with the same version: change them together."
         case .packagePath: "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."

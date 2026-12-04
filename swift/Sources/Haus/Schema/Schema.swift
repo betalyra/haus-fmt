@@ -1,8 +1,9 @@
 /// A compiled schema (`.schema.haus`, spec §14) with its imports (§13.3), its
-/// names resolved, every rule of spec §14 and §13.3 checked, and the
-/// packages' rules it reaches wired (spec/packages.md §6, §7). Its types
-/// decode and encode values (spec §15) and convert them to and from
-/// schema-based JSON (§16.3). A schema is an immutable value, safe to share
+/// names resolved, every rule of spec §14 and §13.3 checked, and the rules
+/// of its types compiled (spec/rules.md), its packages' and standard
+/// modules' included. Its types decode and encode values (spec §15), always
+/// checking those rules, and convert them to and from schema-based JSON
+/// (§16.3). A schema is an immutable value, safe to share
 /// between tasks; ``with(codec:)`` returns a new one.
 ///
 /// ```swift
@@ -20,7 +21,7 @@
 ///
 /// ```swift
 /// let schema = try HausSchema.compile(
-///     HausSources.read("order.schema.haus").with(package: acme.shapeOnly())
+///     HausSources.read("order.schema.haus").with(package: acme)
 /// ).with(codec: InstantAsDate())
 /// let order = try schema.decode(Order.self, from: text)
 /// ```
@@ -88,9 +89,7 @@ public struct HausSchema: Sendable {
 
     /// Compiles a schema (spec §14, spec/packages.md §7) from `sources`: the
     /// files read and the packages given, with the official packages built
-    /// in. It reads no file. A type the schema reaches whose package gives
-    /// it a rule needs the rule's implementation (`missing-rule`), unless
-    /// the package is taken shape-only.
+    /// in. It reads no file.
     public static func compile(_ sources: HausSources, options: Options = Options()) throws(HausError) -> HausSchema {
         try HausSchema(sources: sources, options: options)
     }
@@ -111,7 +110,6 @@ public struct HausSchema: Sendable {
         let registry = try PackageRegistry(given: sources.packages, files: SchemaFiles(root: sources.root))
         let loader = SchemaLoader(options: options, sources: sources, registry: registry)
         try loader.run(sources.text, path: sources.path)
-        try loader.wireRules()
         let root = loader.units[0]
         let definition = { (name: String, ref: SchemaLoader.DefRef) in
             let def = loader.definition(ref)
@@ -138,7 +136,7 @@ public struct HausSchema: Sendable {
     /// Swift type ``SchemaCodec/Host`` for the values of the type with its
     /// id, wherever a `Decodable` or `Encodable` type has a field of that
     /// Swift type there. A codec is handed the value the schema decoded,
-    /// after the packages' rules, and may reject more values, never fewer.
+    /// after the type's rule, and may reject more values, never fewer.
     /// Two codecs for one id, or a codec for a type that can't have one (a
     /// generic type, a `Stream` definition), is a
     /// ``HausConfigurationError``; one for an id no type has adds the
@@ -185,11 +183,11 @@ public struct HausSchema: Sendable {
     }
 }
 
-/// Whether `id` is the id of a type of the prelude or of std/time.
+/// Whether `id` is the id of a type of the prelude or of a standard module.
 func isStandardID(_ id: String) -> Bool {
     if id.hasPrefix("prelude#") { return Builtin(rawValue: String(id.dropFirst(8))) != nil }
     if id.hasPrefix("std/time#") { return timeTypes.contains(String(id.dropFirst(9))) }
-    return false
+    return id == "std/uuid#Uuid"
 }
 
 /// A named type of a ``HausSchema``, without parameters: what a whole value
@@ -215,8 +213,8 @@ public struct SchemaType: Sendable {
     /// Decodes `value` with the type and returns the value an encoder writes
     /// back (spec §15): integers in decimal (`-0` as `0`), floats in their one
     /// spelling, the fields an open record doesn't list left out, and
-    /// everything else as it was. The packages' rules are checked on the
-    /// values of their types (`rule-rejected`, spec/packages.md §6). An error
+    /// everything else as it was. Every type's rule is checked on its
+    /// values (`rule-rejected`, spec/rules.md §9). An error
     /// has the code and the path of the failing value (`$.items[2].price`);
     /// an error inside a `Secret` is `invalid-secret`, at the secret. For a
     /// `Stream` definition, `value` is one value of the stream.
@@ -231,8 +229,8 @@ public struct SchemaType: Sendable {
     }
 
     /// Checks a value against the type without decoding it to Swift values
-    /// (the check-only mode of spec/packages.md §6): the schema and the
-    /// packages' rules, on the value the schema decodes, so checking and
+    /// (the check-only mode of spec/packages.md §6): the schema and its
+    /// rules, on the value the schema decodes, so checking and
     /// decoding accept the same values and fail with the same error, at the
     /// same place.
     public func check(_ value: HausValue, limits: Limits = Limits()) throws(HausError) {
@@ -241,7 +239,7 @@ public struct SchemaType: Sendable {
 
     /// Checks a value built in code against the type and returns the value
     /// to write (spec §15): what ``decode(_:limits:)`` gives for it, with the
-    /// numbers also checked against the number limits. A value a package's
+    /// numbers also checked against the number limits. A value a type's
     /// rule rejects is `cannot-encode`.
     public func encode(_ value: HausValue, limits: Limits = Limits()) throws(HausError) -> HausValue {
         try run(value, limits: limits, encoding: true, path: [])

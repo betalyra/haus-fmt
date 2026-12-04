@@ -6,18 +6,9 @@ import Foundation
 // network. Reading a package's directory, a folder of packages or a file tree
 // is the only step that touches files; compiling reads none.
 
-/// The implementation of a package's rule for one type (spec/packages.md
-/// §6): it is handed the value the type's schema decoded, free of codecs (a
-/// ``HausValue``: numbers in their decoded spelling, `1.50` as a `Float64` is
-/// `1.5`, the corners of a `BBox` as the schema decoded them), and returns
-/// nil to accept it, or the reason it rejects it, for people. A rejection is
-/// `rule-rejected`, at the place of the type, with its id and the rule's name.
-public typealias HausRule = @Sendable (HausValue) -> String?
-
 /// A mistake of the program's configuration, not of the data, so with no
-/// code of the catalogue (spec/packages.md §7): a rule supplied for a type
-/// whose package gives it none, two codecs for one id, a codec for a type
-/// that can't have one.
+/// code of the catalogue (spec/packages.md §7): two codecs for one id, a
+/// codec for a type that can't have one.
 public struct HausConfigurationError: Error, Sendable, Hashable, CustomStringConvertible {
     public let message: String
     public var description: String { message }
@@ -40,16 +31,12 @@ final class PackageData: Sendable {
     let manifestText: [UInt8]
     let schemaText: [UInt8]
     let origin: Origin
-    /// The rules whose document (`rules/<name>.md`) the package's directory
-    /// has; nil for a package with no files.
-    let documents: Set<String>?
 
-    init(manifest: HausManifest, manifestText: [UInt8], schemaText: [UInt8], origin: Origin, documents: Set<String>?) {
+    init(manifest: HausManifest, manifestText: [UInt8], schemaText: [UInt8], origin: Origin) {
         self.manifest = manifest
         self.manifestText = manifestText
         self.schemaText = schemaText
         self.origin = origin
-        self.documents = documents
     }
 
     var directory: String? {
@@ -65,33 +52,25 @@ final class PackageData: Sendable {
 }
 
 /// A schema package as a value (spec/packages.md §3): its manifest and its
-/// schema text, with the implementations of its rules that the program has,
-/// and the bundles of the packages its schema imports. A package value is
-/// immutable: its methods return new values.
+/// schema text, its rules in it (spec/packages.md §6), and the bundles of
+/// the packages its schema imports. A package value is immutable: its
+/// methods return new values.
 ///
 /// ```swift
 /// let acme = try HausPackage.read("vendor/acme")               // a package's directory
 /// let ids = try HausPackage(manifest: manifestText, schema: schemaText)   // plain data
-/// let sources = try HausSources.read("order.schema.haus")
-///     .with(package: acme.shapeOnly())
-///     .with(package: ids.with(rule: ulid, for: "Id"))
+/// let sources = try HausSources.read("order.schema.haus").with(package: acme).with(package: ids)
 /// let schema = try HausSchema.compile(sources)
 /// ```
 ///
-/// The official packages (``money``, ``geo``, ``uuid``) are built in, with
-/// their rules, and part of every compile. A package given with an official
-/// package's name must be byte for byte the built-in one
-/// (`duplicate-package`).
+/// The official packages (``money``, ``geo``) are built in and part of
+/// every compile. A package given with an official package's name must be
+/// byte for byte the built-in one (`duplicate-package`).
 public struct HausPackage: Sendable {
     let data: PackageData?
     /// A subdirectory of a folder that was skipped, and why.
     let skippedEntry: Skipped?
-    var rules: [String: HausRule]
-    /// Whether the package is taken shape-only (spec/packages.md §7).
-    public private(set) var isShapeOnly = false
     var dependencies: [HausPackage] = []
-    /// Whether the program supplied a rule.
-    var supplied = false
 
     struct Skipped: Sendable {
         /// The folder's last name and its own: `schemas/broken`.
@@ -99,16 +78,14 @@ public struct HausPackage: Sendable {
         let error: HausError
     }
 
-    init(_ data: PackageData, rules: [String: HausRule] = [:]) {
+    init(_ data: PackageData) {
         self.data = data
         self.skippedEntry = nil
-        self.rules = rules
     }
 
     private init(skipped: Skipped) {
         self.data = nil
         self.skippedEntry = skipped
-        self.rules = [:]
     }
 
     /// A package value from plain data (spec/packages.md §3): a manifest
@@ -127,7 +104,7 @@ public struct HausPackage: Sendable {
             throw HausError(
                 .fileTooLarge, "the schema of \(m.name) has \(schema.count) bytes, more than 1 MiB; it is not read")
         }
-        self.init(PackageData(manifest: m, manifestText: text, schemaText: schema, origin: .value, documents: nil))
+        self.init(PackageData(manifest: m, manifestText: text, schemaText: schema, origin: .value))
     }
 
     /// A package value from a manifest text and a schema text.
@@ -139,46 +116,13 @@ public struct HausPackage: Sendable {
     public var manifest: HausManifest? { data?.manifest }
     /// `@haus-fmt/money`; "" for a skipped subdirectory of a folder.
     public var name: String { data?.manifest.name ?? "" }
-    /// The version of its manifest: `1.0.1`.
+    /// The version of its manifest: `1.0.2`.
     public var version: String { data?.manifest.version ?? "" }
     /// Why a subdirectory of a folder that ``read(folder:)`` read was skipped
     /// (its manifest can't be read, or its package.json gives another
     /// version); nil for a package. A skipped one is named when an import
     /// isn't found.
     public var skipped: HausError? { skippedEntry?.error }
-
-    /// The package taken shape-only (spec/packages.md §7): the rules of its
-    /// types are not checked, their values are checked for their shape
-    /// only, and `missing-rule` is not reported for them. It applies to the
-    /// official packages too: `HausPackage.money.shapeOnly()`.
-    public func shapeOnly() -> HausPackage {
-        var p = self
-        p.isShapeOnly = true
-        return p
-    }
-
-    /// The package with the program's implementation of its rule for the
-    /// type `typeName` (spec/packages.md §7). The package's manifest must give
-    /// the type a rule, and an official package's rules are built in: else a
-    /// ``HausConfigurationError``.
-    public func with(rule: @escaping HausRule, for typeName: String) throws(HausConfigurationError) -> HausPackage {
-        guard let data else { throw HausConfigurationError(message: "a skipped folder entry has no rules") }
-        if case .builtIn = data.origin {
-            throw HausConfigurationError(
-                message:
-                    "\(data.manifest.name) is an official package: its rules are built in, and a program supplies none")
-        }
-        guard rulesField(data.manifestText).entries.contains(where: { $0.type == typeName && $0.rule != nil }) else {
-            throw HausConfigurationError(
-                message:
-                    "a rule is supplied for \(typeName) of \(data.manifest.name), but its manifest gives \(typeName) no rule"
-            )
-        }
-        var p = self
-        p.rules[typeName] = rule
-        p.supplied = true
-        return p
-    }
 
     /// The package as a bundle (spec/packages.md §3): with the bundles of the
     /// packages its schema imports, which a compile it is given to gets too.
@@ -194,8 +138,7 @@ public struct HausPackage: Sendable {
 extension HausPackage {
     /// Reads the package in `directory` (spec/packages.md §2): its
     /// `package.haus` and `schema.haus`, regular files read without
-    /// following links, the rule documents its `rules/` has (looked at, not
-    /// read), and the version of a `package.json` beside the manifest, read
+    /// following links, and the version of a `package.json` beside the manifest, read
     /// leniently: one that differs is `package-version`. A directory without
     /// a manifest is `import-not-found`.
     public static func read(_ directory: String) throws(HausError) -> HausPackage {
@@ -299,19 +242,7 @@ extension HausPackage {
             "\(manifest.name) has no \(PackageFile.schema) next to its manifest (\(files.show(dir)))"
         }
         return HausPackage(
-            PackageData(
-                manifest: manifest, manifestText: manifestText, schemaText: schema, origin: origin,
-                documents: ruleDocuments(dir)))
-    }
-
-    /// The rules whose document `rules/<name>.md` the package in `dir` has,
-    /// as a regular file, not a link: looked at, not read.
-    private static func ruleDocuments(_ dir: String) -> Set<String> {
-        let rulesDir = FilePath.join(dir, "rules")
-        guard fileType(rulesDir) == .typeDirectory, let names = directoryEntries(rulesDir) else { return [] }
-        return Set(
-            names.filter { $0.hasSuffix(".md") && fileType(FilePath.join(rulesDir, $0)) == .typeRegular }
-                .map { String($0.dropLast(3)) })
+            PackageData(manifest: manifest, manifestText: manifestText, schemaText: schema, origin: origin))
     }
 
     /// `dir` with every link resolved; in a tree (`tree` is its real path),
@@ -352,32 +283,16 @@ func lenientVersion(_ dir: String, files: SchemaFiles) -> String? {
     (try? files.packageJSON(FilePath.join(dir, "package.json")))??.version
 }
 
-// ── the rules field (spec/packages.md §4) ───────────────────────
+// ── the rules field of draft 0.2 (spec/packages.md §4) ──────────
 
-/// The entries of a manifest's `rules` field in order (a rule nil when the
-/// value isn't a string), or why the field isn't a record.
-func rulesField(_ manifest: [UInt8]) -> (entries: [(type: String, rule: String?)], problem: String?) {
-    guard let values = try? parseAll(bytes: manifest), values.count == 1, case .record(let r) = values[0],
-        let field = r["rules"]
-    else { return ([], nil) }
-    guard case .record(let rules) = field else {
-        return ([], "the rules field is not a record of type names and rule names")
+/// Whether a manifest has the field `rules` of packages.md 0.2, whatever its
+/// value: such a package is `package-manifest` where an import reaches it,
+/// as its rules are written in its schema.haus.
+func hasRulesField(_ manifest: [UInt8]) -> Bool {
+    guard let values = try? parseAll(bytes: manifest), values.count == 1, case .record(let r) = values[0] else {
+        return false
     }
-    return (
-        rules.map { f in
-            if case .string(let s) = f.value { (f.key, s) } else { (f.key, nil) }
-        }, nil
-    )
-}
-
-/// Whether `s` is a rule's name: `[a-z][a-z0-9-]*`.
-func isRuleName(_ s: String) -> Bool {
-    let b = Array(s.utf8)
-    guard let first = b.first, (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(first) else { return false }
-    return b.dropFirst().allSatisfy {
-        (UInt8(ascii: "a")...UInt8(ascii: "z")).contains($0) || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0)
-            || $0 == UInt8(ascii: "-")
-    }
+    return r["rules"] != nil
 }
 
 // ── the packages of one compile ─────────────────────────────────
@@ -385,13 +300,7 @@ func isRuleName(_ s: String) -> Bool {
 /// The packages a compile has (spec/packages.md §2, §3): the official ones
 /// built in and those it is given, one per name.
 struct PackageRegistry {
-    struct Entry {
-        let data: PackageData
-        var rules: [String: HausRule]
-        var shapeOnly: Bool
-    }
-
-    private(set) var byName: [String: Entry] = [:]
+    private(set) var byName: [String: PackageData] = [:]
     /// The subdirectories of folders that were skipped: named when an import
     /// isn't found.
     private(set) var unreadable: [HausPackage.Skipped] = []
@@ -402,7 +311,7 @@ struct PackageRegistry {
     /// of one found in a folder; an official package's name given with other
     /// texts is `duplicate-package`.
     init(given: [HausPackage], files: SchemaFiles) throws(HausError) {
-        for p in HausPackage.official { add(p, Entry(data: p.data!, rules: p.rules, shapeOnly: false)) }
+        for p in HausPackage.official { byName[p.name] = p.data! }
         var pending = given
         var i = 0
         while i < pending.count {
@@ -417,31 +326,27 @@ struct PackageRegistry {
         }
     }
 
-    private mutating func add(_ p: HausPackage, _ entry: Entry) { byName[p.name] = entry }
-
     private mutating func merge(_ p: HausPackage, files: SchemaFiles) throws(HausError) {
         let data = p.data!
-        let new = Entry(data: data, rules: p.rules, shapeOnly: p.isShapeOnly)
-        guard var old = byName[p.name] else { return add(p, new) }
-        if old.data.sameTexts(data) {
-            old.rules.merge(p.rules) { a, _ in a }
-            old.shapeOnly = old.shapeOnly || p.isShapeOnly
-            if case .folder = old.data.origin, case .directory = data.origin {
-                old = Entry(data: data, rules: old.rules, shapeOnly: old.shapeOnly)
-            }
-            byName[p.name] = old
+        guard let old = byName[p.name] else {
+            byName[p.name] = data
             return
         }
-        switch (old.data.origin, data.origin) {
+        if old.sameTexts(data) {
+            // A package given by its directory is used instead of its copy in a folder.
+            if case .folder = old.origin, case .directory = data.origin { byName[p.name] = data }
+            return
+        }
+        switch (old.origin, data.origin) {
         case (.builtIn, _):
             throw HausError(
                 .duplicatePackage,
                 "\(quoteFromFile(p.name)) is an official package, built in: the copy \(where_(data, files)) "
                     + "(\(quoteFromFile(data.manifest.version))) is not byte for byte the built-in one "
-                    + "(\(quoteFromFile(old.data.manifest.version))), and an official package can't be replaced")
-        case (.folder, .directory): byName[p.name] = new
+                    + "(\(quoteFromFile(old.manifest.version))), and an official package can't be replaced")
+        case (.folder, .directory): byName[p.name] = data
         case (.directory, .folder): break
-        default: throw duplicate(old.data, data, files)
+        default: throw duplicate(old, data, files)
         }
     }
 
@@ -465,14 +370,14 @@ struct PackageRegistry {
     }
 
     /// The package called `name`: `import-not-found` if there is none.
-    func open(_ name: String) throws(HausError) -> Entry {
-        guard let entry = byName[name] else {
+    func open(_ name: String) throws(HausError) -> PackageData {
+        guard let data = byName[name] else {
             let unread = unreadable.map { "\(shown($0.shown)) (\($0.error.message))" }.joined(separator: ", ")
             let why = unreadable.isEmpty ? "" : " (packages in the folders given that could not be read: \(unread))"
             throw notFound(
                 "package \(name) is not among the packages given\(why); give it to the compile "
                     + "(HausSources.with(package:), HausPackage.read)")
         }
-        return entry
+        return data
     }
 }

@@ -110,16 +110,6 @@ struct PackageSuiteTests {
             #expect(.string(error.code.rawValue) == want["code"], "\(message)")
             for m in strings(want["mentions"]) { #expect(message.contains(m), "doesn't mention \(m): \(message)") }
             for h in strings(want["hides"]) { #expect(!message.contains(h), "shows \(h): \(message)") }
-            // The types a missing-rule lacks rules for, in order (spec/packages.md §7).
-            if case .array(let items)? = want["missing"] {
-                let expected = items.compactMap { item -> HausError.MissingRule? in
-                    guard case .variant("Missing", let args) = item, case .record(let r) = args.first,
-                        case .string(let type)? = r["type"], case .string(let rule)? = r["rule"]
-                    else { return nil }
-                    return HausError.MissingRule(type: type, rule: rule)
-                }
-                #expect(expected.count == items.count && error.missing == expected, "\(message)")
-            }
             // Messages show paths relative to the root, never absolute ones (spec §13.3).
             for absolute in [root.path, realPath(root.path) ?? root.path] {
                 #expect(!message.contains(absolute), "shows an absolute path: \(message)")
@@ -145,9 +135,8 @@ struct PackageSuiteTests {
     }
 
     /// Reads the packages the case gives, as this binding reads them, then
-    /// compiles its root with them, the built-in official packages, and the
-    /// case's `shapeOnly` and `withRule`: the packages reached, as
-    /// `name@version`, sorted.
+    /// compiles its root with them and the built-in official packages: the
+    /// packages reached, as `name@version`, sorted.
     static func load(_ root: String, _ c: Case, tree: Bool) throws(HausError) -> [String] {
         let (given, folders) = c.given
         var packages: [HausPackage] = []
@@ -159,17 +148,6 @@ struct PackageSuiteTests {
             for p in given { packages.append(try HausPackage.read(root + "/" + p)) }
             for f in folders { packages += try HausPackage.read(folder: root + "/" + f) }
         }
-        let shapeOnly = Set(strings(c.fields["shapeOnly"]))
-        packages += HausPackage.official.filter { shapeOnly.contains($0.name) }
-        let withRule = strings(c.fields["withRule"])
-        packages = packages.map { p in
-            var p = shapeOnly.contains(p.name) ? p.shapeOnly() : p
-            for id in withRule where id.hasPrefix(p.name + "@") {
-                let type = String(id[id.index(after: id.firstIndex(of: "#")!)...])
-                p = (try? p.with(rule: { _ in nil }, for: type)) ?? p
-            }
-            return p
-        }
         let rootDir = c.fields["rootDir"] == nil ? nil : root + "/" + c.string("rootDir")
         let sources = try HausSources.read(root + "/" + c.string("root"), root: rootDir).with(packages: packages)
         return try HausSchema.compile(sources).packages.map { "\($0.name)@\($0.version)" }.sorted()
@@ -177,8 +155,9 @@ struct PackageSuiteTests {
 }
 
 /// The compile suite of the package layer (test-suite/packages/rules.haus,
-/// spec/packages.md §3, §4, §6, §7): the built-in official packages, the
-/// manifest's `rules` field and `missing-rule`.
+/// spec/packages.md §3, §4, §6): rules in a package's schema.haus, the
+/// built-in official packages, and the manifest's `rules` field of draft
+/// 0.2, which is `package-manifest`.
 struct PackageRulesSuiteTests {
     static let cases: [PackageSuiteTests.Case] = {
         let values = (try? parseAll(bytes: read(suite.appendingPathComponent("packages/rules.haus")))) ?? []
@@ -190,7 +169,7 @@ struct PackageRulesSuiteTests {
         }
     }()
 
-    @Test func some() { #expect(Self.cases.count > 10) }
+    @Test func everyCase() { #expect(Self.cases.count == 14) }
 
     @Test(arguments: cases.filter { PackageSuiteTests.skipped($0) == nil })
     func run(_ c: PackageSuiteTests.Case) throws {
@@ -318,7 +297,7 @@ struct SchemaFileTests {
 
     @Test func orderWithoutPackages() throws {
         let schema = try Self.compile(Self.examples + "/order.schema.haus")
-        #expect(schema.packages.map { "\($0.name)@\($0.version)" } == ["@haus-fmt/geo@1.0.1", "@haus-fmt/money@1.0.1"])
+        #expect(schema.packages.map { "\($0.name)@\($0.version)" } == ["@haus-fmt/geo@1.0.2", "@haus-fmt/money@1.0.2"])
         let other = #expect(throws: HausError.self) {
             try HausSchema(parsing: "import @acme/x (X)\ntype Root = X")
         }

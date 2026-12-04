@@ -197,15 +197,6 @@ struct CaseType: Sendable {
 /// `SchemaLoader` builds the schema, on the loading thread, before any
 /// `HausSchema` holding the instance exists; after that the instance is
 /// never changed, so threads may share it.
-/// A package's rule of a type, with the program's implementation.
-struct WiredRule: Sendable {
-    /// The type's id: `@haus-fmt/money@1#Currency`.
-    let type: String
-    /// The rule's name: `iso`.
-    let name: String
-    let check: HausRule
-}
-
 /// The rule of a type in the rule language (spec/rules.md), compiled: the
 /// type's id, and its file's rules with the type's definition there.
 struct TypeRule: Sendable {
@@ -226,10 +217,6 @@ final class Instance: @unchecked Sendable {
     var stream = false
     /// Its index among the schema's instances.
     let index: Int
-    /// The packages' rules a value of it is checked with (spec/packages.md
-    /// §6): its type's, and those of the types it is defined as (`type A =
-    /// Money`), outermost first. Set while the schema is compiled.
-    var rules: [WiredRule] = []
     /// The rules in the rule language a value of it is checked with
     /// (spec/rules.md §9): its type's, and those of the types it is defined
     /// as (`type A = Pos`), outermost first. Set while the schema is compiled.

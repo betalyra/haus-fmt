@@ -1,6 +1,6 @@
 // Codecs: the application chooses Swift types for named haus types (spec
 // §13.4), set on the compiled schema. Each one is handed the value the
-// schema decoded, after the packages' rules, and encodes back to it, so the
+// schema decoded, after the types' rules, and encodes back to it, so the
 // haus text never changes.
 import Foundation
 import Haus
@@ -14,13 +14,13 @@ struct Rejection: Error, CustomStringConvertible {
 /// `Amount(cents: 4440, currency: "EUR")`.
 struct Amount: Codable {
     let cents: Int
-    /// An ISO 4217 code: the rule iso of @haus-fmt/money checked it.
+    /// Three capital letters: the rule of @haus-fmt/money's Currency checked it.
     let currency: String
 }
 
 /// The codec of @haus-fmt/money's `Money` for ``Amount``: more than 2
-/// decimal places is an error. The currency's shape is the package's rule
-/// `iso`, built in and checked before any codec.
+/// decimal places is an error. The currency's shape is Currency's rule, in
+/// the package's schema, checked before any codec.
 struct Cents: SchemaCodec {
     let typeID = "@haus-fmt/money@1#Money"
 
@@ -73,7 +73,7 @@ struct LngLat: Codable {
 
 /// The codec of @haus-fmt/geo's `LatLng` for ``LngLat``: `LatLng(38.7223,
 /// -9.1393)` ↔ `[-9.1393, 38.7223]`. The swap happens here, once; the ranges
-/// are the package's rule `wgs84`, built in.
+/// are LatLng's rule, in the package's schema.
 struct GeoJSON: SchemaCodec {
     let typeID = "@haus-fmt/geo@1#LatLng"
 
