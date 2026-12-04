@@ -170,8 +170,100 @@ struct Automaton: Sendable {
     var tags: [XTag]
     /// The alphabet in classes, and the states that read each.
     var classes: CharClasses
+    /// The tables of the one-pass match.
+    let tables: MatchTables
+
+    init(
+        sets: [CodePointSet], edges: [[Edge]], finals: [Int32?], seqs: [TagSeq], tags: [XTag], classes: CharClasses
+    ) {
+        (self.sets, self.edges, self.finals, self.seqs, self.tags, self.classes) =
+            (sets, edges, finals, seqs, tags, classes)
+        tables = MatchTables(edges: edges, finals: finals, seqs: seqs, classes: classes)
+    }
 
     var positions: Int { sets.count - 1 }
+}
+
+/// An automaton's edges, tag sequences and classes in flat, immutable
+/// buffers, for the one-pass match: reading them takes no reference
+/// counting and no bounds checks in the loop over a text.
+final class MatchTables: @unchecked Sendable {
+    let states: Int
+    /// The edges of state `s` are `edgeStart[s]..<edgeStart[s + 1]`.
+    let edgeStart: UnsafeMutableBufferPointer<Int32>
+    let edgeTarget: UnsafeMutableBufferPointer<Int32>
+    let edgeSeq: UnsafeMutableBufferPointer<Int32>
+    /// The events of tag sequence `q` are `seqStart[q]..<seqStart[q + 1]`.
+    let seqStart: UnsafeMutableBufferPointer<Int32>
+    let seqEvents: UnsafeMutableBufferPointer<UInt16>
+    /// The tag sequence to the end of each state, or -1.
+    let finals: UnsafeMutableBufferPointer<Int32>
+    /// The class of each ASCII code point, or -1 if no state reads it.
+    let asciiClass: UnsafeMutableBufferPointer<Int32>
+    /// For each class, the states that read it, in rows of 64-bit words.
+    let members: UnsafeMutableBufferPointer<UInt64>
+    let width: Int
+    let cuts: [UInt32]
+    /// For a state and a class (`state * classCount + class`), the one edge
+    /// that reads the class, -1 if none does, -2 if several do; empty for
+    /// an automaton too large for the table.
+    let only: UnsafeMutableBufferPointer<Int32>
+    let hasOnly: Bool
+    let classCount: Int
+
+    init(edges: [[Edge]], finals: [Int32?], seqs: [TagSeq], classes: CharClasses) {
+        func buffer<T>(_ xs: [T]) -> UnsafeMutableBufferPointer<T> {
+            let b = UnsafeMutableBufferPointer<T>.allocate(capacity: max(xs.count, 1))
+            _ = b.initialize(from: xs)
+            return b
+        }
+        states = edges.count
+        let flat = edges.flatMap { $0 }
+        edgeStart = buffer(edges.reduce(into: [Int32(0)]) { $0.append($0.last! + Int32($1.count)) })
+        edgeTarget = buffer(flat.map(\.target))
+        edgeSeq = buffer(flat.map(\.seq))
+        seqStart = buffer(seqs.reduce(into: [Int32(0)]) { $0.append($0.last! + Int32($1.count)) })
+        seqEvents = buffer(seqs.flatMap { $0 })
+        self.finals = buffer(finals.map { $0 ?? -1 })
+        asciiClass = buffer((0..<128).map { c in classes.of(UInt32(c)).map(Int32.init) ?? -1 })
+        members = buffer(classes.members.words)
+        width = classes.members.width
+        cuts = classes.cuts
+        classCount = classes.cuts.count
+        var only: [Int32] = []
+        hasOnly = states * classCount <= 1 << 16
+        if hasOnly {
+            only = Array(repeating: -1, count: states * classCount)
+            var e: Int32 = 0
+            for (s, out) in edges.enumerated() {
+                for edge in out {
+                    for c in 0..<classCount where classes.members.contains(c, Int(edge.target)) {
+                        only[s * classCount + c] = only[s * classCount + c] == -1 ? e : -2
+                    }
+                    e += 1
+                }
+            }
+        }
+        self.only = buffer(only)
+    }
+
+    deinit {
+        for b in [edgeStart, edgeTarget, edgeSeq, seqStart, finals, asciiClass, only] { b.deallocate() }
+        seqEvents.deallocate()
+        members.deallocate()
+    }
+
+    /// The class of a code point; -1 if no state reads it.
+    @inline(__always) func classOf(_ c: UInt32) -> Int {
+        if c < 128 { return Int(asciiClass[Int(c)]) }
+        let k = cuts.partitioningIndex { $0 > c }
+        return k - 1
+    }
+
+    /// Whether class `cls` is in the set of state `s`.
+    @inline(__always) func reads(_ cls: Int, _ s: Int) -> Bool {
+        members[cls * width + s >> 6] & (1 << UInt64(s & 63)) != 0
+    }
 }
 
 /// Why a pattern can't be compiled: it is ambiguous.
@@ -487,43 +579,103 @@ private struct PairSearch {
     }
 }
 
-/// The result of matching a text: the tag offsets of its one reading, in
-/// code points (`-1` for a tag that took no part), or nil if the pattern
-/// doesn't accept the text.
-func match(_ a: Automaton, _ text: [Unicode.Scalar]) -> [Int32]? {
-    // The live paths: their states, and their tag offsets, `slots` to a path, in one array.
+/// Matches `text`, valid UTF-8, and hands `body` the tag offsets of its one
+/// reading, in bytes from the text's start (`-1` for a tag that took no
+/// part), or nil if the pattern doesn't accept the text. The paths live on
+/// the stack.
+func match<R>(_ a: Automaton, _ text: UnsafeBufferPointer<UInt8>, _ body: (UnsafeBufferPointer<Int32>?) -> R) -> R {
+    let t = a.tables
     let slots = a.tags.count * 2
-    var states: [Int32] = [0]
-    var offsets = [Int32](repeating: -1, count: slots)
-    var nextStates: [Int32] = []
-    var nextOffsets: [Int32] = []
-    var mark = [Int](repeating: -1, count: a.sets.count)
-    for (i, c) in text.enumerated() {
-        guard let cls = a.classes.of(c.value) else { return nil }
-        nextStates.removeAll(keepingCapacity: true)
-        nextOffsets.removeAll(keepingCapacity: true)
-        for (k, s) in states.enumerated() {
-            for e in a.edges[Int(s)] where a.classes.members.contains(cls, Int(e.target)) {
-                // At most one path enters a position: the pattern is unambiguous.
-                if mark[Int(e.target)] == i { continue }
-                mark[Int(e.target)] = i
-                let row = nextOffsets.count
-                nextStates.append(e.target)
-                for j in k * slots..<(k + 1) * slots { nextOffsets.append(offsets[j]) }
-                if e.seq != 0 {
-                    for event in a.seqs[Int(e.seq)] { nextOffsets[row + Int(event)] = Int32(i) }
+    let n = t.states
+    // The live paths: their states, and their tag offsets, `slots` to a path,
+    // twice (now and next), and the step at which each state was entered.
+    let size = 2 * n + 2 * n * slots + n
+    return withUnsafeTemporaryAllocation(of: Int32.self, capacity: size) { scratch -> R in
+        let base = scratch.baseAddress!
+        var states = base
+        var nextStates = base + n
+        var offsets = base + 2 * n
+        var nextOffsets = offsets + n * slots
+        let mark = nextOffsets + n * slots
+        mark.initialize(repeating: -1, count: n)
+        states[0] = 0
+        offsets.initialize(repeating: -1, count: slots)
+        var live = 1
+        var step: Int32 = 0
+        var p = 0
+        while p < text.count {
+            let at = Int32(p)
+            let c = nextScalar(text, &p)
+            let cls = t.classOf(c)
+            if cls < 0 { return body(nil) }
+            // One live path and one edge that reads the character: the path
+            // moves on in place.
+            if live == 1 && t.hasOnly {
+                let e = Int(t.only[Int(states[0]) * t.classCount + cls])
+                if e == -1 { return body(nil) }
+                if e >= 0 {
+                    states[0] = t.edgeTarget[e]
+                    let q = Int(t.edgeSeq[e])
+                    if q != 0 {
+                        for j in Int(t.seqStart[q])..<Int(t.seqStart[q + 1]) { offsets[Int(t.seqEvents[j])] = at }
+                    }
+                    step += 1
+                    continue
                 }
             }
+            var next = 0
+            for k in 0..<live {
+                let s = Int(states[k])
+                for e in Int(t.edgeStart[s])..<Int(t.edgeStart[s + 1]) {
+                    let target = Int(t.edgeTarget[e])
+                    // At most one path enters a position: the pattern is unambiguous.
+                    guard t.reads(cls, target), mark[target] != step else { continue }
+                    mark[target] = step
+                    nextStates[next] = Int32(target)
+                    let row = nextOffsets + next * slots
+                    row.update(from: offsets + k * slots, count: slots)
+                    let q = Int(t.edgeSeq[e])
+                    if q != 0 {
+                        for j in Int(t.seqStart[q])..<Int(t.seqStart[q + 1]) { row[Int(t.seqEvents[j])] = at }
+                    }
+                    next += 1
+                }
+            }
+            if next == 0 { return body(nil) }
+            swap(&states, &nextStates)
+            swap(&offsets, &nextOffsets)
+            live = next
+            step += 1
         }
-        if nextStates.isEmpty { return nil }
-        swap(&states, &nextStates)
-        swap(&offsets, &nextOffsets)
+        for k in 0..<live {
+            let f = Int(t.finals[Int(states[k])])
+            guard f >= 0 else { continue }
+            let row = offsets + k * slots
+            for j in Int(t.seqStart[f])..<Int(t.seqStart[f + 1]) { row[Int(t.seqEvents[j])] = Int32(text.count) }
+            return body(UnsafeBufferPointer(start: row, count: slots))
+        }
+        return body(nil)
     }
-    for (k, s) in states.enumerated() {
-        guard let f = a.finals[Int(s)] else { continue }
-        var result = Array(offsets[k * slots..<(k + 1) * slots])
-        for event in a.seqs[Int(f)] { result[Int(event)] = Int32(text.count) }
-        return result
+}
+
+/// The code point at byte `p` of valid UTF-8, moving `p` past it.
+@inline(__always)
+func nextScalar(_ text: UnsafeBufferPointer<UInt8>, _ p: inout Int) -> UInt32 {
+    let b = UInt32(text[p])
+    if b < 0x80 {
+        p += 1
+        return b
     }
-    return nil
+    func cont(_ k: Int) -> UInt32 { UInt32(text[p + k]) & 0x3F }
+    let c: UInt32
+    let length: Int
+    if b < 0xE0 {
+        (c, length) = ((b & 0x1F) << 6 | cont(1), 2)
+    } else if b < 0xF0 {
+        (c, length) = ((b & 0x0F) << 12 | cont(1) << 6 | cont(2), 3)
+    } else {
+        (c, length) = ((b & 0x07) << 18 | cont(1) << 12 | cont(2) << 6 | cont(3), 4)
+    }
+    p += length
+    return c
 }

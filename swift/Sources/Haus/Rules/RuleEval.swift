@@ -8,7 +8,7 @@
 struct Program: Sendable {
     enum Op: Sendable {
         case int(Int64)
-        case text(Scalars)
+        case text(RuleValue)
         /// A name: a slot of the environment.
         case variable(Int32)
         case neg(Int32)
@@ -22,19 +22,148 @@ struct Program: Sendable {
         case and(Int32, Int32)
         case or(Int32, Int32)
         case inRange(Int32, Int32, Int32)
-        case inSet(Int32, [RuleLiteral])
+        /// `x in { … }`, the literals as values.
+        case inSet(Int32, [RuleValue])
         case ifThen(Int32, Int32, Int32)
         case len(Int32)
         /// `has(x)`: whether the capture in a slot took part.
         case has(Int32)
-        case coalesce(Int32, RuleLiteral)
+        case coalesce(Int32, RuleValue)
     }
 
     var ops: [Op] = []
+    /// Whether each operation gives a condition.
+    private var conditions: [Bool] = []
+    /// The program on 64-bit words (conditions are 0 and 1), while every
+    /// operation takes integers and conditions only; nil once one doesn't.
+    private var words: [Word]? = []
+    /// The integers of the sets of `words`.
+    private var setWords: [Int64] = []
+
+    /// An operation on 64-bit words: plain data, read without reference counting.
+    struct Word: Sendable {
+        enum Code: UInt8, Sendable {
+            case int, variable, neg, not, add, sub, mul, div, mod
+            case eq, ne, lt, le, gt, ge, and, or, inRange, inSet, ifThen, has, coalesce
+        }
+
+        var code: Code
+        var a: Int32 = 0
+        var b: Int32 = 0
+        var c: Int32 = 0
+        var k: Int64 = 0
+    }
 
     mutating func add(_ op: Op) -> Int32 {
+        let (isCondition, word) = wordForm(op)
         ops.append(op)
+        conditions.append(isCondition)
+        if let word { words?.append(word) } else { words = nil }
         return Int32(ops.count - 1)
+    }
+
+    /// Whether `op` gives a condition, and the operation on words it is:
+    /// nil if it takes or gives anything but integers and conditions.
+    private mutating func wordForm(_ op: Op) -> (Bool, Word?) {
+        func integers(_ xs: Int32...) -> Bool { xs.allSatisfy { !conditions[Int($0)] } }
+        func held(_ xs: Int32...) -> Bool { xs.allSatisfy { conditions[Int($0)] } }
+        switch op {
+        case .int(let x): return (false, Word(code: .int, k: x))
+        case .variable(let s): return (false, Word(code: .variable, a: s))
+        case .coalesce(let s, .int(let x)): return (false, Word(code: .coalesce, a: s, k: x))
+        case .neg(let a): return (false, integers(a) ? Word(code: .neg, a: a) : nil)
+        case .div(let a, let k): return (false, integers(a) ? Word(code: .div, a: a, k: k) : nil)
+        case .mod(let a, let k): return (false, integers(a) ? Word(code: .mod, a: a, k: k) : nil)
+        case .add(let a, let b): return (false, integers(a, b) ? Word(code: .add, a: a, b: b) : nil)
+        case .sub(let a, let b): return (false, integers(a, b) ? Word(code: .sub, a: a, b: b) : nil)
+        case .mul(let a, let b): return (false, integers(a, b) ? Word(code: .mul, a: a, b: b) : nil)
+        case .has(let s): return (true, Word(code: .has, a: s))
+        case .not(let a): return (true, held(a) ? Word(code: .not, a: a) : nil)
+        case .and(let a, let b): return (true, held(a, b) ? Word(code: .and, a: a, b: b) : nil)
+        case .or(let a, let b): return (true, held(a, b) ? Word(code: .or, a: a, b: b) : nil)
+        case .compare(let op, let a, let b):
+            let code: Word.Code? =
+                switch op {
+                case .eq: .eq
+                case .ne: .ne
+                case .lt: .lt
+                case .le: .le
+                case .gt: .gt
+                case .ge: .ge
+                default: nil
+                }
+            return (true, integers(a, b) ? code.map { Word(code: $0, a: a, b: b) } : nil)
+        case .inRange(let a, let lo, let hi):
+            return (true, integers(a, lo, hi) ? Word(code: .inRange, a: a, b: lo, c: hi) : nil)
+        case .inSet(let a, let values):
+            let ints = values.compactMap { v -> Int64? in if case .int(let x) = v { x } else { nil } }
+            guard integers(a), ints.count == values.count else { return (true, nil) }
+            let start = Int32(setWords.count)
+            setWords += ints
+            return (true, Word(code: .inSet, a: a, b: start, c: Int32(setWords.count)))
+        case .ifThen(let c, let a, let b):
+            let same = held(c) && conditions[Int(a)] == conditions[Int(b)]
+            return (conditions[Int(a)], same ? Word(code: .ifThen, a: c, b: a, c: b) : nil)
+        case .text, .len, .coalesce: return (false, nil)
+        }
+    }
+
+    /// Whether the program's value, a condition, holds for the values of
+    /// its slots.
+    func holds(_ slots: UnsafeBufferPointer<RuleValue>) -> Bool {
+        if let words, conditions.last == true, let held = holdsOnWords(words, slots) { return held }
+        return run(slots).bool
+    }
+
+    /// `holds` on 64-bit words: nil when a slot it reads isn't an integer,
+    /// for `run` to answer.
+    private func holdsOnWords(_ words: [Word], _ slots: UnsafeBufferPointer<RuleValue>) -> Bool? {
+        words.withUnsafeBufferPointer { w in
+            setWords.withUnsafeBufferPointer { sets in
+                withUnsafeTemporaryAllocation(of: Int64.self, capacity: w.count) { v -> Bool? in
+                    func word(_ b: Bool) -> Int64 { b ? 1 : 0 }
+                    for i in 0..<w.count {
+                        let op = w[i]
+                        let (a, b, c) = (Int(op.a), Int(op.b), Int(op.c))
+                        let out: Int64
+                        switch op.code {
+                        case .int: out = op.k
+                        case .variable:
+                            guard case .int(let x) = slots[a] else { return nil }
+                            out = x
+                        case .neg: out = -v[a]
+                        case .not: out = word(v[a] == 0)
+                        case .add: out = v[a] + v[b]
+                        case .sub: out = v[a] - v[b]
+                        case .mul: out = v[a] * v[b]
+                        case .div: out = floorDiv(v[a], op.k)
+                        case .mod: out = floorMod(v[a], op.k)
+                        case .eq: out = word(v[a] == v[b])
+                        case .ne: out = word(v[a] != v[b])
+                        case .lt: out = word(v[a] < v[b])
+                        case .le: out = word(v[a] <= v[b])
+                        case .gt: out = word(v[a] > v[b])
+                        case .ge: out = word(v[a] >= v[b])
+                        case .and: out = word(v[a] != 0 && v[b] != 0)
+                        case .or: out = word(v[a] != 0 || v[b] != 0)
+                        case .inRange: out = word(v[b] <= v[a] && v[a] <= v[c])
+                        case .inSet: out = word(sets[b..<c].contains(v[a]))
+                        case .ifThen: out = v[a] != 0 ? v[b] : v[c]
+                        case .has:
+                            if case .absent = slots[a] { out = 0 } else { out = 1 }
+                        case .coalesce:
+                            switch slots[a] {
+                            case .absent: out = op.k
+                            case .int(let x): out = x
+                            default: return nil
+                            }
+                        }
+                        v[i] = out
+                    }
+                    return v[w.count - 1] != 0
+                }
+            }
+        }
     }
 }
 
@@ -43,6 +172,38 @@ struct CompiledMatch: Sendable {
     let automaton: Automaton
     /// The bound of length first (§9.2), if the `is` has one.
     let bound: Int?
+    /// The automaton's tags as plain data, for the checks after a match.
+    let steps: [TagStep]
+    /// The tags of the capture slots of the named patterns of `steps`.
+    let markerSlots: [Int32]
+
+    /// What is checked at a tag of a reading.
+    struct TagStep: Sendable {
+        enum Kind: Sendable { case text, integer, marker }
+        let kind: Kind
+        /// An integer capture's range.
+        var range: ClosedRange<Int64> = 0...0
+        /// A marker's named pattern, and its slots in `markerSlots`.
+        var pattern = 0
+        var slots: Range<Int> = 0..<0
+    }
+
+    init(automaton: Automaton, bound: Int?) {
+        self.automaton = automaton
+        self.bound = bound
+        var markerSlots: [Int32] = []
+        steps = automaton.tags.map { tag in
+            switch tag {
+            case .capture(_, nil, _): return TagStep(kind: .text)
+            case .capture(_, let range?, _): return TagStep(kind: .integer, range: range)
+            case .marker(let p, let slots):
+                let start = markerSlots.count
+                markerSlots += slots
+                return TagStep(kind: .marker, pattern: p, slots: start..<markerSlots.count)
+            }
+        }
+        self.markerSlots = markerSlots
+    }
 }
 
 enum CompiledCondition: Sendable {
@@ -122,7 +283,7 @@ extension RuleCompiler {
                 var out: Int32
                 switch n.form {
                 case .number(let k): out = p.add(.int(literal(k)))
-                case .text(let s): out = p.add(.text(s))
+                case .text(let s): out = p.add(.text(RuleValue(literal: .text(s))))
                 case .name(let x): out = name(x)
                 case .neg(let a): out = p.add(.neg(m(a)))
                 case .paren(let a): out = m(a)
@@ -140,7 +301,7 @@ extension RuleCompiler {
                     default: out = p.add(.compare(op, m(a), m(b)))
                     }
                 case .inRange(let a, let lo, let hi): out = p.add(.inRange(m(a), m(lo), m(hi)))
-                case .inSet(let a, let lits): out = p.add(.inSet(m(a), lits))
+                case .inSet(let a, let lits): out = p.add(.inSet(m(a), lits.map(RuleValue.init(literal:))))
                 case .ifThen(let c, let a, let b): out = p.add(.ifThen(m(c), m(a), m(b)))
                 case .call("len", let args): out = p.add(.len(m(args[0])))
                 case .call("has", let args):
@@ -154,7 +315,7 @@ extension RuleCompiler {
                     out = -1
                 case .coalesce(let x, let d):
                     guard let v = vars[x] else { fatalError("checked: a capture") }
-                    out = p.add(.coalesce(v.slot, d))
+                    out = p.add(.coalesce(v.slot, RuleValue(literal: d)))
                 }
                 if call != nil { break }
                 f.map[f.at - f.start] = out
@@ -337,7 +498,8 @@ struct ExactDecimal: Sendable {
 /// A value while a condition is evaluated.
 enum RuleValue: Sendable {
     case int(Int64)
-    case text(ArraySlice<Unicode.Scalar>)
+    /// A text, compared by its code points; a capture shares the text it is from.
+    case text(Substring)
     case bytes([UInt8])
     case bool(Bool)
     case number(Compared)
@@ -345,57 +507,66 @@ enum RuleValue: Sendable {
     case absent
 
     var bool: Bool { if case .bool(let b) = self { b } else { false } }
+
+    /// A literal's value: an integer, a decimal beyond 64 bits, or a text.
+    init(literal l: RuleLiteral) {
+        switch l {
+        case .number(let neg, let k):
+            if let x = k.int64 {
+                self = .int(neg ? -x : x)
+            } else {
+                self = .number(.decimal(ExactDecimal((neg ? "-" : "") + k.digits)!))
+            }
+        case .text(let s): self = .text(Substring(String(String.UnicodeScalarView(s))))
+        }
+    }
 }
 
 extension Program {
-    /// Evaluates the program with the values of its slots: the value of its last operation.
-    func run(_ slots: [RuleValue]) -> RuleValue {
-        var v = [RuleValue](repeating: .absent, count: ops.count)
-        func int(_ i: Int32) -> Int64 { if case .int(let x) = v[Int(i)] { x } else { 0 } }
-        func lit(_ l: RuleLiteral) -> RuleValue {
-            switch l {
-            case .number(let neg, let k):
-                guard let x = k.int64 else { return .number(.decimal(ExactDecimal((neg ? "-" : "") + k.digits)!)) }
-                return .int(neg ? -x : x)
-            case .text(let s): return .text(s[...])
-            }
-        }
-        for (i, op) in ops.enumerated() {
-            let out: RuleValue
-            switch op {
-            case .int(let x): out = .int(x)
-            case .text(let s): out = .text(s[...])
-            case .variable(let s): out = slots[Int(s)]
-            case .neg(let a): out = .int(-int(a))
-            case .not(let a): out = .bool(!v[Int(a)].bool)
-            case .add(let a, let b): out = .int(int(a) + int(b))
-            case .sub(let a, let b): out = .int(int(a) - int(b))
-            case .mul(let a, let b): out = .int(int(a) * int(b))
-            case .div(let a, let k): out = .int(floorDiv(int(a), k))
-            case .mod(let a, let k): out = .int(floorMod(int(a), k))
-            case .compare(let op, let a, let b): out = .bool(compareValues(op, v[Int(a)], v[Int(b)]))
-            case .and(let a, let b): out = .bool(v[Int(a)].bool && v[Int(b)].bool)
-            case .or(let a, let b): out = .bool(v[Int(a)].bool || v[Int(b)].bool)
-            case .inRange(let a, let lo, let hi):
-                out = .bool(compareValues(.le, v[Int(lo)], v[Int(a)]) && compareValues(.le, v[Int(a)], v[Int(hi)]))
-            case .inSet(let a, let lits):
-                let x = v[Int(a)]
-                out = .bool(lits.contains { compareValues(.eq, x, lit($0)) })
-            case .ifThen(let c, let a, let b): out = v[Int(c)].bool ? v[Int(a)] : v[Int(b)]
-            case .len(let a):
-                switch v[Int(a)] {
-                case .text(let s): out = .int(Int64(s.count))
-                case .bytes(let b): out = .int(Int64(b.count))
-                default: out = .int(0)
+    /// Evaluates the program with the values of its slots: the value of its
+    /// last operation. The values of the operations live on the stack.
+    func run(_ slots: UnsafeBufferPointer<RuleValue>) -> RuleValue {
+        withUnsafeTemporaryAllocation(of: RuleValue.self, capacity: ops.count) { v in
+            defer { _ = v.baseAddress!.deinitialize(count: ops.count) }
+            func int(_ i: Int32) -> Int64 { if case .int(let x) = v[Int(i)] { x } else { 0 } }
+            for (i, op) in ops.enumerated() {
+                let out: RuleValue
+                switch op {
+                case .int(let x): out = .int(x)
+                case .text(let s): out = s
+                case .variable(let s): out = slots[Int(s)]
+                case .neg(let a): out = .int(-int(a))
+                case .not(let a): out = .bool(!v[Int(a)].bool)
+                case .add(let a, let b): out = .int(int(a) + int(b))
+                case .sub(let a, let b): out = .int(int(a) - int(b))
+                case .mul(let a, let b): out = .int(int(a) * int(b))
+                case .div(let a, let k): out = .int(floorDiv(int(a), k))
+                case .mod(let a, let k): out = .int(floorMod(int(a), k))
+                case .compare(let op, let a, let b): out = .bool(compareValues(op, v[Int(a)], v[Int(b)]))
+                case .and(let a, let b): out = .bool(v[Int(a)].bool && v[Int(b)].bool)
+                case .or(let a, let b): out = .bool(v[Int(a)].bool || v[Int(b)].bool)
+                case .inRange(let a, let lo, let hi):
+                    out = .bool(
+                        compareValues(.le, v[Int(lo)], v[Int(a)]) && compareValues(.le, v[Int(a)], v[Int(hi)]))
+                case .inSet(let a, let values):
+                    let x = v[Int(a)]
+                    out = .bool(values.contains { compareValues(.eq, x, $0) })
+                case .ifThen(let c, let a, let b): out = v[Int(c)].bool ? v[Int(a)] : v[Int(b)]
+                case .len(let a):
+                    switch v[Int(a)] {
+                    case .text(let s): out = .int(Int64(s.unicodeScalars.count))
+                    case .bytes(let b): out = .int(Int64(b.count))
+                    default: out = .int(0)
+                    }
+                case .has(let s):
+                    if case .absent = slots[Int(s)] { out = .bool(false) } else { out = .bool(true) }
+                case .coalesce(let s, let d):
+                    if case .absent = slots[Int(s)] { out = d } else { out = slots[Int(s)] }
                 }
-            case .has(let s):
-                if case .absent = slots[Int(s)] { out = .bool(false) } else { out = .bool(true) }
-            case .coalesce(let s, let d):
-                if case .absent = slots[Int(s)] { out = lit(d) } else { out = slots[Int(s)] }
+                (v.baseAddress! + i).initialize(to: out)
             }
-            v[i] = out
+            return v[ops.count - 1]
         }
-        return v[ops.count - 1]
     }
 }
 
@@ -404,7 +575,7 @@ func compareValues(_ op: BinaryOp, _ a: RuleValue, _ b: RuleValue) -> Bool {
     let c: Int
     switch (a, b) {
     case (.int(let x), .int(let y)): c = x < y ? -1 : (x > y ? 1 : 0)
-    case (.text(let x), .text(let y)): c = x.elementsEqual(y) ? 0 : 1
+    case (.text(let x), .text(let y)): c = x.utf8.elementsEqual(y.utf8) ? 0 : 1
     case (.number(let x), .number(let y)): c = x.compare(y)
     case (.number(let x), .int(let y)): c = x.compare(.decimal(ExactDecimal(y)))
     case (.int(let x), .number(let y)): c = Compared.decimal(ExactDecimal(x)).compare(y)
@@ -429,39 +600,72 @@ struct RuleRejection: Error, Sendable {
 extension CompiledMatch {
     /// Checks `text` (§9.2): length first, the match, then the captures'
     /// ranges and the named patterns' conditions, innermost first and left
-    /// to right. Returns the values of the tags of the reading.
+    /// to right. `keep` is handed the values of the tags of the reading.
     func check(
-        _ text: [Unicode.Scalar], message: String?, lengthFirst: Bool, named: [Int: [(Program, String?)]]
-    ) throws(RuleRejection) -> [RuleValue] {
-        if lengthFirst, let n = bound, text.count > n { throw RuleRejection(message: "longer than \(n) characters") }
-        guard let caps = match(automaton, text) else { throw RuleRejection(message: message ?? "does not match") }
-        let a = automaton
-        var values = [RuleValue](repeating: .absent, count: a.tags.count)
-        // Tags are numbered in post-order: innermost first, left to right.
-        for (t, tag) in a.tags.enumerated() {
-            let (from, to) = (caps[2 * t], caps[2 * t + 1])
-            guard from >= 0 else { continue }
-            switch tag {
-            case .capture(_, let range, _):
-                let s = text[Int(from)..<Int(to)]
-                if let range {
-                    var n: Int64 = 0
-                    for c in s { n = n * 10 + Int64(c.value - 0x30) }
-                    guard range.contains(n) else {
-                        throw RuleRejection(message: message ?? "a capture is out of its range")
+        _ text: Substring, message: String?, lengthFirst: Bool, named: [Int: [(Program, String?)]],
+        keep: (UnsafeBufferPointer<RuleValue>) -> Void = { _ in }
+    ) throws(RuleRejection) {
+        if lengthFirst, let n = bound, text.utf8.count > n, text.unicodeScalars.count > n {
+            throw RuleRejection(message: "longer than \(n) characters")
+        }
+        var contiguous = text
+        let rejection = contiguous.withUTF8 { bytes in
+            match(automaton, bytes) { caps -> RuleRejection? in
+                guard let caps else { return RuleRejection(message: message ?? "does not match") }
+                return withUnsafeTemporaryAllocation(of: RuleValue.self, capacity: steps.count) { values in
+                    values.initialize(repeating: .absent)
+                    defer { values.deinitialize() }
+                    if let failed = readTags(text, bytes, caps, values, message: message, named: named) {
+                        return failed
                     }
-                    values[t] = .int(n)
-                } else {
-                    values[t] = .text(s)
-                }
-            case .marker(let p, let slots):
-                let env = slots.map { values[Int($0)] }
-                for (prog, own) in named[p] ?? [] where !prog.run(env).bool {
-                    throw RuleRejection(message: own ?? message ?? "a condition does not hold")
+                    keep(UnsafeBufferPointer(values))
+                    return nil
                 }
             }
         }
-        return values
+        if let rejection { throw rejection }
+    }
+
+    /// Reads the tags of a reading of `text` (its bytes, and the tags'
+    /// offsets in them) into `values`, checking the captures' ranges and the
+    /// named patterns' conditions: the first rejection, or nil.
+    private func readTags(
+        _ text: Substring, _ bytes: UnsafeBufferPointer<UInt8>, _ caps: UnsafeBufferPointer<Int32>,
+        _ values: UnsafeMutableBufferPointer<RuleValue>, message: String?, named: [Int: [(Program, String?)]]
+    ) -> RuleRejection? {
+        let utf8 = text.utf8
+        // Tags are numbered in post-order: innermost first, left to right.
+        for (t, step) in steps.enumerated() {
+            let (from, to) = (Int(caps[2 * t]), Int(caps[2 * t + 1]))
+            guard from >= 0 else { continue }
+            switch step.kind {
+            case .text:
+                let start = utf8.index(utf8.startIndex, offsetBy: from)
+                values[t] = .text(Substring(utf8[start..<utf8.index(start, offsetBy: to - from)]))
+            case .integer:
+                // An integer capture reads digits only.
+                var n: Int64 = 0
+                for b in bytes[from..<to] { n = n * 10 + Int64(b - UInt8(ascii: "0")) }
+                guard step.range.contains(n) else {
+                    return RuleRejection(message: message ?? "a capture is out of its range")
+                }
+                values[t] = .int(n)
+            case .marker:
+                guard let conditions = named[step.pattern] else { continue }
+                let count = step.slots.count
+                let failed = withUnsafeTemporaryAllocation(of: RuleValue.self, capacity: count) { env in
+                    for (k, slot) in markerSlots[step.slots].enumerated() {
+                        (env.baseAddress! + k).initialize(to: values[Int(slot)])
+                    }
+                    defer { env.deinitialize() }
+                    return conditions.first { !$0.0.holds(UnsafeBufferPointer(env)) }
+                }
+                if let (_, own) = failed {
+                    return RuleRejection(message: own ?? message ?? "a condition does not hold")
+                }
+            }
+        }
+        return nil
     }
 }
 
@@ -472,31 +676,44 @@ extension CompiledRules {
         guard let rule = types[d], case .variant(let tag, let args) = value else { return }
         if let (m, message) = rule.tagClause {
             guard args.isEmpty else { throw RuleRejection(message: message ?? "does not match") }
-            _ = try m.check(
-                Array(tag.name.unicodeScalars), message: message, lengthFirst: false, named: namedConditions)
+            try m.check(Substring(tag.name), message: message, lengthFirst: false, named: namedConditions)
         }
         guard let clause = rule.clauses[tag.name] else { return }
-        var slots = [RuleValue](repeating: .absent, count: clause.kinds.count)
-        for (k, path) in clause.binder.enumerated() {
-            guard let v = argument(value, path), let rv = ruleValue(v, clause.kinds[k]) else { return }
-            slots[k] = rv
+        try withSlots(clause) { slots throws(RuleRejection) in
+            for (k, path) in clause.binder.enumerated() {
+                guard let v = argument(value, path), let rv = ruleValue(v, clause.kinds[k]) else { return }
+                slots[k] = rv
+            }
+            try checkClause(clause, slots)
         }
-        try checkClause(clause, &slots)
+    }
+
+    /// Runs `body` with the slots of `clause`, absent, on the stack.
+    func withSlots(
+        _ clause: CompiledClause, _ body: (UnsafeMutableBufferPointer<RuleValue>) throws(RuleRejection) -> Void
+    ) throws(RuleRejection) {
+        try withUnsafeTemporaryAllocation(of: RuleValue.self, capacity: clause.kinds.count) {
+            slots throws(RuleRejection) in
+            slots.initialize(repeating: .absent)
+            defer { slots.deinitialize() }
+            try body(slots)
+        }
     }
 
     /// Checks the conditions of a clause in source order (§9.1).
-    func checkClause(_ clause: CompiledClause, _ slots: inout [RuleValue]) throws(RuleRejection) {
+    func checkClause(_ clause: CompiledClause, _ slots: UnsafeMutableBufferPointer<RuleValue>) throws(RuleRejection) {
         for c in clause.conditions {
             switch c {
             case .expr(let prog, let message, let floats):
                 let nan = floats.contains { if case .number(let n) = slots[Int($0)] { n.isNaN } else { false } }
-                if nan || !prog.run(slots).bool {
+                if nan || !prog.holds(UnsafeBufferPointer(slots)) {
                     throw RuleRejection(message: message ?? "a condition does not hold")
                 }
             case .match(let slot, let m, let message, let captures):
                 guard case .text(let s) = slots[Int(slot)] else { continue }
-                let values = try m.check(Array(s), message: message, lengthFirst: true, named: namedConditions)
-                for (tag, cs) in captures { slots[Int(cs)] = values[Int(tag)] }
+                try m.check(s, message: message, lengthFirst: true, named: namedConditions) { values in
+                    for (tag, cs) in captures { slots[Int(cs)] = values[Int(tag)] }
+                }
             }
         }
     }
@@ -507,18 +724,22 @@ extension CompiledRules {
         guard let rule = types[d] else { return }
         if let (_, message) = rule.tagClause { throw RuleRejection(message: message ?? "does not match") }
         guard let clause = rule.clauses[tag] else { return }
-        var slots = [RuleValue](repeating: .absent, count: clause.kinds.count)
-        for k in clause.binder.indices where clause.kinds[k] == .text {
-            slots[k] = .text(Array(s.unicodeScalars)[...])
+        try checkString(clause, s)
+    }
+
+    /// Checks a string with a clause whose binder gives it to its text slots.
+    func checkString(_ clause: CompiledClause, _ s: String) throws(RuleRejection) {
+        try withSlots(clause) { slots throws(RuleRejection) in
+            for k in clause.binder.indices where clause.kinds[k] == .text { slots[k] = .text(Substring(s)) }
+            try checkClause(clause, slots)
         }
-        try checkClause(clause, &slots)
     }
 
     /// Checks the value without payload whose tag is `s` with the tag clause
     /// only (Appendix A, `@TYPE` lines).
     func checkTag(_ d: Int, _ s: String) throws(RuleRejection) {
         guard let (m, message) = types[d]?.tagClause else { return }
-        _ = try m.check(Array(s.unicodeScalars), message: message, lengthFirst: false, named: namedConditions)
+        try m.check(Substring(s), message: message, lengthFirst: false, named: namedConditions)
     }
 }
 
@@ -535,7 +756,7 @@ func argument(_ v: HausValue, _ path: [Int]) -> HausValue? {
 /// A decoded value as the rule sees it, for a slot of kind `kind`.
 func ruleValue(_ v: HausValue, _ kind: Kind) -> RuleValue? {
     switch (kind, v) {
-    case (.text, .string(let s)): return .text(Array(s.unicodeScalars)[...])
+    case (.text, .string(let s)): return .text(Substring(s))
     case (.bytes, .bytes(let b)): return .bytes(b)
     case (.integer, .number(let n)): return Int64(n.literal).map { .int($0) }
     case (.number(let b), .number(let n)):
