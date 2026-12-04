@@ -41,8 +41,8 @@ type Definition struct {
 }
 
 // Schema is a compiled schema: a schema file, its imports resolved, every
-// rule of spec §14 and §13.3 checked, and the packages' rules and the codecs
-// wired (spec/packages.md). Its types decode and encode values (spec §15). A
+// rule of spec §14 and §13.3 checked, the rules of its types loaded
+// (spec/rules.md) and the codecs wired (spec §13.4). Its types decode and encode values (spec §15). A
 // Schema is immutable and safe for concurrent use.
 type Schema struct {
 	definitions []Definition // the file's own, in source order, then the imported ones by name
@@ -59,8 +59,9 @@ type Schema struct {
 // Definitions returns the file's own definitions, in source order.
 func (s *Schema) Definitions() []Definition { return slices.Clone(s.definitions[:s.own]) }
 
-// Imported returns the types the file imports from packages and files (not
-// std/time), by the name they have in it.
+// Imported returns the types the file imports from packages, files and
+// standard modules (not std/time, whose types are built in), by the name
+// they have in it.
 func (s *Schema) Imported() []Definition { return slices.Clone(s.definitions[s.own:]) }
 
 // Packages returns every schema package the schema reaches, by name: the
@@ -242,13 +243,6 @@ func (l *loader) run(text, path, project, root string) (*Schema, error) {
 	if f := l.compileRules(); f != nil {
 		return nil, l.lift(f)
 	}
-	rules, err := l.packageRules()
-	if err != nil {
-		return nil, err
-	}
-	if err := l.wireRules(rules); err != nil {
-		return nil, err
-	}
 	s := l.schema(rootUnit)
 	codecs, warnings, err := l.checkCodecs(l.cfg.codecs, s.ids)
 	if err != nil {
@@ -393,26 +387,34 @@ func (l *loader) imports(u int) error {
 			continue // only the files of relative imports are read
 		}
 		if module, ok := strings.CutPrefix(imp.module, "std/"); ok {
-			names := make([]string, len(imp.names))
-			for i, n := range imp.names {
-				names[i] = n.name
-			}
-			switch module {
-			case "money":
+			switch {
+			case module == "money":
+				names := make([]string, len(imp.names))
+				for i, n := range imp.names {
+					names[i] = n.name
+				}
 				return at(haus.CodeUnknownModule, "std/money is no longer a standard module; it is the package "+
 					"@haus-fmt/money: import @haus-fmt/money (%s)", strings.Join(names, ", "))
-			case "time":
-			default:
-				return at(haus.CodeUnknownModule, "unknown standard module %s (there is std/time)", quote(imp.module))
+			case module == "time":
+				for _, n := range imp.names {
+					if !stdTime[n.name] {
+						return l.lift(failIn(u, n.pos, haus.CodeUnknownImport,
+							"std/time has no type %s (it has %s)", n.name, strings.Join(TimeTypes, ", ")))
+					}
+					if err := l.bring(u, n, nil, n.name); err != nil {
+						return err
+					}
+				}
+				continue
+			case !stdModules[module]:
+				return at(haus.CodeUnknownModule, "unknown standard module %s (there are %s)", quote(imp.module), stdModuleList)
 			}
-			for _, n := range imp.names {
-				if !stdTime[n.name] {
-					return l.lift(failIn(u, n.pos, haus.CodeUnknownImport,
-						"std/time has no type %s (it has Date, Time, DateTime, Instant, ZonedDateTime, Duration, YearMonth, TimeZone)", n.name))
-				}
-				if err := l.bring(u, n, nil, n.name); err != nil {
-					return err
-				}
+			dep, err := l.stdModule(module, u, imp.pos)
+			if err != nil {
+				return err
+			}
+			if err := l.bringFrom(u, dep, imp); err != nil {
+				return err
 			}
 			continue
 		}
@@ -428,22 +430,40 @@ func (l *loader) imports(u int) error {
 		if l.reading {
 			continue
 		}
-		for _, n := range imp.names {
-			d, ok := l.units[dep].own[n.name]
-			if !ok {
-				var has []string
-				for _, t := range l.units[dep].file.types {
-					has = append(has, t.name)
-				}
-				list := ""
-				if len(has) > 0 {
-					list = " (it has " + strings.Join(has, ", ") + ")"
-				}
-				return l.lift(failIn(u, n.pos, haus.CodeUnknownImport, "%s has no type %s%s", quote(imp.module), n.name, list))
+		if err := l.bringFrom(u, dep, imp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// stdModule loads the standard module std/name, once per compile, for
+// the import at the offset pos of unit u.
+func (l *loader) stdModule(name string, u, pos int) (int, error) {
+	path := stdPath(name)
+	if cached, ok := l.byPath[path]; ok {
+		return cached, nil
+	}
+	return l.load(stdText(name), path, "", "std/"+name, &origin{unit: u, pos: pos, label: "std/" + name})
+}
+
+// bringFrom puts the names an import lists in scope, from the file dep.
+func (l *loader) bringFrom(u, dep int, imp importDecl) error {
+	for _, n := range imp.names {
+		d, ok := l.units[dep].own[n.name]
+		if !ok {
+			var has []string
+			for _, t := range l.units[dep].file.types {
+				has = append(has, t.name)
 			}
-			if err := l.bring(u, n, &defRef{dep, d}, ""); err != nil {
-				return err
+			list := ""
+			if len(has) > 0 {
+				list = " (it has " + strings.Join(has, ", ") + ")"
 			}
+			return l.lift(failIn(u, n.pos, haus.CodeUnknownImport, "%s has no type %s%s", quote(imp.module), n.name, list))
+		}
+		if err := l.bring(u, n, &defRef{dep, d}, ""); err != nil {
+			return err
 		}
 	}
 	return nil

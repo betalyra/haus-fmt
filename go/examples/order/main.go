@@ -48,7 +48,7 @@ func (Shipped) isStatus()   {}
 func (Cancelled) isStatus() {}
 
 // orders is the codec for the schema's Root, whose id it is given: an Order.
-// It gets the value the schema decoded, after the packages' rules and the
+// It gets the value the schema decoded, after the types' rules and the
 // other codecs have checked it (errors have the place of the value), and
 // takes the fields' host values from their codecs.
 func orders(id string) schema.Codec { return schema.NewCodec(id, decodeOrder, encodeOrder) }
@@ -190,8 +190,8 @@ func main() {
 	}
 	fmt.Println(strings.TrimSuffix(string(haus.FormatValue(encoded, haus.Compact.Options())), "\n"))
 
-	// The packages' rules are on by default: Eur is a valid tag, but not
-	// ISO-shaped, with codecs or without. Codecs add rules of their own.
+	// The packages' rules are always checked: Eur is a valid tag, but not
+	// ISO-shaped, with codecs or without. Codecs can reject more values.
 	eur := strings.Replace(order, "EUR", "Eur", 1)
 	if _, err := plainType.Decode(parse(eur)); err != nil {
 		fmt.Printf("Eur without codecs: %v\n", err)

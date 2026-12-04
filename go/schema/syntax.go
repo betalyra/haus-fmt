@@ -1385,12 +1385,6 @@ func packageOf(module string) string {
 	return module
 }
 
-// stdTime is the types of std/time (spec §13.2), the only standard module.
-var stdTime = map[string]bool{
-	"Date": true, "Time": true, "DateTime": true, "Instant": true,
-	"ZonedDateTime": true, "Duration": true, "YearMonth": true, "TimeZone": true,
-}
-
 // unknownType is the message for an unknown type, with how to import it if
 // it is a well-known one.
 func unknownType(name string) string {
@@ -1400,7 +1394,7 @@ func unknownType(name string) string {
 	case name == "LatLng" || name == "BBox":
 		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/geo (%s), and install @haus-fmt/geo with your package manager)", name, name)
 	case name == "Uuid":
-		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/uuid (%s), and install @haus-fmt/uuid with your package manager)", name, name)
+		return fmt.Sprintf("unknown type %s (import it with: import std/uuid (%s))", name, name)
 	case stdTime[name]:
 		return fmt.Sprintf("unknown type %s (import it with: import std/time (%s))", name, name)
 	}

@@ -228,23 +228,16 @@ func TestPackageFS(t *testing.T) {
 		wantCode(t, err, haus.CodePackagePath)
 	})
 	t.Run("rules", func(t *testing.T) {
+		// The rules field of packages.md 0.2, with or without its document.
 		tree := moneyTree()
 		tree["money/package.haus"] = &fstest.MapFile{Data: []byte(`{ name: "@acme/money", version: "1.2.0", rules: { "Money": "iso" } }`)}
+		tree["money/rules/iso.md"] = &fstest.MapFile{Data: []byte("the rule")}
 		p, err := schema.ReadPackageFS(tree, "money")
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = loadWith(t, p.ShapeOnly())
-		wantCode(t, err, haus.CodePackageManifest) // no rules/iso.md
-		tree["money/rules/iso.md"] = &fstest.MapFile{Data: []byte("the rule")}
-		if p, err = schema.ReadPackageFS(tree, "money"); err != nil {
-			t.Fatal(err)
-		}
 		_, err = loadWith(t, p)
-		wantCode(t, err, haus.CodeMissingRule)
-		if _, err := loadWith(t, p.ShapeOnly()); err != nil {
-			t.Fatal(err)
-		}
+		wantCode(t, err, haus.CodePackageManifest)
 	})
 	t.Run("copy-on-disk", func(t *testing.T) {
 		// A tree and a directory with the same files are one package.

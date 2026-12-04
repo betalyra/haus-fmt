@@ -17,7 +17,7 @@ import (
 // a JSON consumer expects, and read back with the type. Reading parses the
 // JSON as the import does (§16.1) and walks that value with the type, as
 // decoding walks haus values (§15), so that every rule of decoding, the
-// work budget, packages' rules and codecs apply alike; the result is the
+// work budget, the types' rules and codecs apply alike; the result is the
 // decoded value, the one an encoder writes back.
 
 var (

@@ -134,7 +134,7 @@ func (t Type) Decode(v haus.Value, opts ...ValueOption) (Decoded, error) {
 // Encode checks a value against the type and returns the value to write
 // (spec §15): what Decode gives for it, with every secret in full. Without
 // [RevealSecrets], a value of a Secret type is refused, with cannot-encode at
-// the secret. A value a package's rule or a codec rejects is cannot-encode
+// the secret. A value a type's rule or a codec rejects is cannot-encode
 // at the place of its type. With limits ([WithLimits]) lower than the
 // defaults the value was built with, it is checked against them: its depth,
 // lengths, numbers and size (too-many-nodes, at $).
@@ -393,14 +393,6 @@ func (w *walker) fail(code haus.ErrorCode, format string, args ...any) error {
 	return &haus.Error{Code: code, Message: fmt.Sprintf(format, args...), Path: pathString(w.path)}
 }
 
-// ruleRejected is the error for a value the package's rule of inst rejected
-// with err (spec/packages.md §6): rule-rejected, with the type's id and the
-// rule's name, and the rule's reason as the message.
-func (w *walker) ruleRejected(inst *instance, err error) error {
-	return &haus.Error{Code: haus.CodeRuleRejected, Message: messageOf(err), Path: pathString(w.path),
-		Type: inst.id, Rule: inst.ruleName}
-}
-
 // child decodes v with t one level deeper, at the step s.
 func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 	// A scalar decoded as it is takes a shorter way, with the same counts
@@ -423,11 +415,10 @@ func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 	return w.nest(v, t, 1)
 }
 
-// hasRule reports whether t, or a named type it stands for, has a rule: a
-// package's, or one in the rule language.
+// hasRule reports whether t, or a named type it stands for, has a rule.
 func hasRule(t *typ) bool {
 	for x := t; x.kind == kRef; x = x.inst.body {
-		if x.inst.rule != nil || x.inst.lang != nil {
+		if x.inst.lang != nil {
 			return true
 		}
 	}
@@ -573,7 +564,7 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 	}
 	// A type's rule is checked on the value the schema decoded, after its
 	// parts and before any codec, also behind other names (spec/rules.md
-	// §9.1, spec/packages.md §6).
+	// §9.1).
 	for x := t; x.kind == kRef; x = x.inst.body {
 		if x.inst.lang != nil && !w.noRules {
 			if w.writing {
@@ -585,19 +576,6 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 				}
 				return nil, false, &haus.Error{Code: haus.CodeRuleRejected, Message: msg, Path: pathString(w.path), Type: x.inst.id}
 			}
-		}
-		if x.inst.rule == nil {
-			continue
-		}
-		if w.writing {
-			return nil, false, errTwoPasses // checked on the value encoded
-		}
-		if rerr := x.inst.rule(out); rerr != nil {
-			if w.encoding {
-				return nil, false, w.fail(haus.CodeCannotEncode, "%s is rejected by its package's rule %s: %s",
-					x.inst.id, x.inst.ruleName, messageOf(rerr))
-			}
-			return nil, false, w.ruleRejected(x.inst, rerr)
 		}
 	}
 	if len(w.codecs) == 0 {

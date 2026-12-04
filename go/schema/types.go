@@ -219,11 +219,6 @@ type instance struct {
 	// stream is set for `type Events = Stream Event`: a file of bodies.
 	stream bool
 	idx    int // its index among the schema's instances
-	// rule is the implementation of the package's rule of the type, for a
-	// named type without arguments whose package gives it one
-	// (spec/packages.md §6); nil if it has none, or is taken shape-only.
-	rule     Rule
-	ruleName string // the rule's name in the manifest: iso
 	// lang is the type's rule written in the rule language
 	// (spec/rules.md), compiled; nil if it has none.
 	lang *typeRule

@@ -1,8 +1,8 @@
 package main
 
 // Codecs: the application chooses Go types for named haus types. Each one
-// takes the value the schema decoded, after the schema's rules and the
-// packages' rules have run, and encodes back to it, so the haus text never
+// takes the value the schema decoded, after the schema's rules (the
+// packages' included) have run, and encodes back to it, so the haus text never
 // changes (spec §13.4).
 
 import (
@@ -64,7 +64,8 @@ func decimal(n *big.Int, scale int) string {
 }
 
 // geoJSON is GeoJSON order: LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223].
-// The swap happens here, once; @haus-fmt/geo's rule wgs84 is built in.
+// The swap happens here, once; @haus-fmt/geo's rules are in its schema,
+// built in, and run first.
 var geoJSON = schema.NewCodec(geo.LatLngID,
 	func(v haus.Value) ([2]float64, error) {
 		p, err := geo.Wgs84.Decode(v)

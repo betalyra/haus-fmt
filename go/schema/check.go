@@ -63,17 +63,17 @@ type Issue struct {
 	// Fix is a concrete fix for this case, better than the catalogue's for
 	// the code, or "".
 	Fix string
-	// Type and Rule are, for rule-rejected, the id of the type whose
-	// package's rule rejected the value and the rule's name, as in
-	// [haus.Error]; "" for every other code. A check runs no codecs.
-	Type, Rule string
+	// Type is, for rule-rejected, the id of the type whose rule rejected
+	// the value, as in [haus.Error]; "" for every other code. A check runs
+	// no codecs.
+	Type string
 }
 
 // Err returns the issue as an *haus.Error, whose JSON form is that of spec
 // §17.
 func (i Issue) Err() *haus.Error {
 	return &haus.Error{Code: i.Code, Message: i.Message, Path: i.Path, Line: i.Line, Column: i.Column, Hint: i.Fix,
-		Type: i.Type, Rule: i.Rule}
+		Type: i.Type}
 }
 
 // String returns "line:column: path: message [code]", leaving out the parts
@@ -434,11 +434,11 @@ func (c *checker) value(v haus.Value, t *typ, l *loc) {
 	}
 }
 
-// rules checks the packages' rules of t and the names it stands for, as
-// decoding does (spec/packages.md §6), when nothing inside v was an error
-// (before is the count of errors before v was checked). A rule sees the
-// value decoding gives it: v decoded with t, without codecs, so a check
-// accepts and rejects what decoding does.
+// rules checks the rules of t and the names it stands for, as decoding
+// does (spec/rules.md §9.1), when nothing inside v was an error (before is
+// the count of errors before v was checked). A rule sees the value decoding
+// gives it: v decoded with t, without codecs, so a check accepts and
+// rejects what decoding does.
 func (c *checker) rules(v haus.Value, t *typ, l *loc, before int) {
 	if c.errors != before || c.stopped() || t.kind != kRef || !hasRule(t) {
 		return
@@ -453,20 +453,11 @@ func (c *checker) rules(v haus.Value, t *typ, l *loc, before int) {
 				return
 			}
 		}
-		if x.inst.rule == nil {
-			continue
-		}
-		if err := x.inst.rule(decoded); err != nil {
-			is := c.issue(SeverityError, haus.CodeRuleRejected, messageOf(err), "", spanOf(l))
-			is.Type, is.Rule = x.inst.id, x.inst.ruleName
-			c.add(is)
-			return
-		}
 	}
 }
 
 // decoded returns v decoded with t (spec §15), as decoding gives it to a
-// package's rule: normalised, with no codec run. v was checked with t
+// type's rule: normalised, with no codec run. v was checked with t
 // without an error, so the decode doesn't fail; it runs on a walker of its
 // own, which leaves the check's place and counts as they are.
 func (c *checker) decoded(v haus.Value, t *typ) haus.Value {

@@ -84,6 +84,21 @@ func parseManifest(text []byte) (m Manifest, why string) {
 	return Manifest{Name: name, Version: version}, ""
 }
 
+// hasRulesField reports whether a manifest has the field rules of
+// packages.md 0.2 (spec/packages.md §4).
+func hasRulesField(manifest string) bool {
+	values, err := haus.ParseAll([]byte(manifest))
+	if err != nil || len(values) != 1 {
+		return false
+	}
+	rec, ok := values[0].(haus.Record)
+	if !ok {
+		return false
+	}
+	_, has := rec.Get("rules")
+	return has
+}
+
 // maxName is the longest package name (npm's limit).
 const maxName = 214
 
