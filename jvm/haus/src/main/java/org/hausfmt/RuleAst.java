@@ -7,9 +7,9 @@ import java.util.List;
  * The syntax tree of the rule language (spec/rules.md §3): character sets, named patterns,
  * functions and the rules written after a type. Positions are char offsets into the schema file.
  *
- * <p>Trees are as written, up to the reading depth of {@link RuleParser#MAX_DEPTH} levels, so the
- * passes that read them before the size limits are checked walk them with stacks of their own
- * ({@link RuleWalk}), never the thread's. Operator chains ({@code a + b + c}, {@code a or b or c})
+ * <p>Trees are as written, of any depth (the reader reads text of any depth, spec/rules.md §7.7),
+ * so the passes that read them before the size limits are checked walk them with stacks of their
+ * own ({@link RuleWalk}), never the thread's. Operator chains ({@code a + b + c}, {@code a or b or c})
  * are one node each, however long.
  */
 final class RuleAst {

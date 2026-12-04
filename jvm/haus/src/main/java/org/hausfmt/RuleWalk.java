@@ -8,9 +8,8 @@ import org.hausfmt.RuleAst.Expr;
 import org.hausfmt.RuleAst.Pat;
 
 /**
- * Walks the trees of the rule language with stacks of their own, so that text nested as deep as
- * the reader allows ({@link RuleParser#MAX_DEPTH}) never uses the thread's stack (spec/rules.md
- * §7.7).
+ * Walks the trees of the rule language with stacks of their own, so that text nested to any
+ * depth, which the reader reads to its end, never uses the thread's stack (spec/rules.md §7.7).
  */
 final class RuleWalk {
   private RuleWalk() {}
