@@ -477,6 +477,156 @@ pub const Builder = struct {
     }
 };
 
+// ── the deterministic automaton ──────────────────────────────
+
+/// The automaton's states cached as one deterministic automaton (rules.md
+/// §9.6), built when the rule is loaded: each state is the set of positions
+/// that the text read so far leads to. Matching costs a table lookup per
+/// character; the captures come from the one reading, followed back from
+/// the end, where a state has several positions.
+pub const Dfa = struct {
+    /// The class of each ASCII character: code points that every position
+    /// reads alike share a class. Class 0 is read by no position.
+    ascii: [128]u16,
+    /// The classes from U+0080 on: `wide_class[i]` from `wide_lo[i]` up to
+    /// the next start.
+    wide_lo: []const u21,
+    wide_class: []const u16,
+    classes: u32,
+    /// `steps[row + class]`, where a state's row is its number times
+    /// `classes`: a step gives the next state's row, so that a character
+    /// costs an addition and a load.
+    steps: []const Step,
+    /// Per state: its final position + 1, or 0 when none is final (an
+    /// unambiguous pattern has at most one).
+    final: []const u32,
+    /// For tagged automata: each state's positions, `words` 64-bit words
+    /// each, and each position's incoming edges.
+    members: []const u64,
+    words: u32,
+    in_off: []const u32,
+    in: []const In,
+
+    /// The row of the state of no position: the text can't be accepted.
+    pub const dead = 0;
+    /// A step's `seq` when its target has several positions: which edge led
+    /// there is known only from the rest of the text.
+    pub const several = std.math.maxInt(u32);
+
+    /// A transition: the next state's row and, when that state has one
+    /// position, the tag sequence of the edge into it.
+    pub const Step = struct { next: u32, seq: u32 };
+    pub const In = struct { from: u32, seq: u32 };
+
+    /// The row of the state of the start alone (state 1).
+    fn start(d: *const Dfa) u32 {
+        return d.classes;
+    }
+
+    fn finalOf(d: *const Dfa, row: u32) u32 {
+        return d.final[row / d.classes];
+    }
+
+    /// The most states and table entries built, and the most work spent
+    /// building them beyond the quadratic part (in 64-bit words); past
+    /// them, the automaton is simulated instead (§9.6).
+    const max_states = 4096;
+    const max_entries = 1 << 18;
+    const base_work = 1 << 16;
+
+    fn class(d: *const Dfa, cp: u21) u32 {
+        if (cp < 128) return d.ascii[cp];
+        // The last start at or below cp.
+        var lo: usize = 0;
+        var hi: usize = d.wide_lo.len;
+        while (hi - lo > 1) {
+            const mid = (lo + hi) / 2;
+            if (d.wide_lo[mid] <= cp) lo = mid else hi = mid;
+        }
+        return d.wide_class[lo];
+    }
+
+    /// Whether the state of `row` has the position `pos`.
+    fn has(d: *const Dfa, row: u32, pos: u32) bool {
+        return d.members[@as(usize, row / d.classes) * d.words + pos / 64] & (@as(u64, 1) << @intCast(pos % 64)) != 0;
+    }
+};
+
+/// Decodes the code point at `text[i]` (valid UTF-8; anything else reads as
+/// U+FFFD) and its length.
+fn decodeAt(text: []const u8, i: usize) struct { u21, usize } {
+    const c = text[i];
+    if (c < 0x80) return .{ c, 1 };
+    const len = std.unicode.utf8ByteSequenceLength(c) catch return .{ 0xFFFD, 1 };
+    if (i + len > text.len) return .{ 0xFFFD, 1 };
+    return .{ std.unicode.utf8Decode(text[i .. i + len]) catch 0xFFFD, len };
+}
+
+/// Sets of positions as rows of 64-bit words, interned by their bits.
+const RowSet = struct {
+    words: u32,
+    rows: std.ArrayList(u64) = .empty,
+    index: std.HashMapUnmanaged(u32, void, Context, std.hash_map.default_max_load_percentage) = .empty,
+
+    const Context = struct {
+        set: *const RowSet,
+        pub fn hash(c: Context, id: u32) u64 {
+            return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(c.set.row(id)));
+        }
+        pub fn eql(c: Context, x: u32, y: u32) bool {
+            return std.mem.eql(u64, c.set.row(x), c.set.row(y));
+        }
+    };
+
+    const Adapted = struct {
+        set: *const RowSet,
+        pub fn hash(_: Adapted, key: []const u64) u64 {
+            return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(key));
+        }
+        pub fn eql(c: Adapted, key: []const u64, id: u32) bool {
+            return std.mem.eql(u64, key, c.set.row(id));
+        }
+    };
+
+    fn deinit(s: *RowSet, gpa: Allocator) void {
+        s.rows.deinit(gpa);
+        s.index.deinit(gpa);
+    }
+
+    fn row(s: *const RowSet, id: u32) []const u64 {
+        return s.rows.items[@as(usize, id) * s.words ..][0..s.words];
+    }
+
+    fn count(s: *const RowSet) u32 {
+        return @intCast(s.rows.items.len / s.words);
+    }
+
+    /// The id of `key`, added when new.
+    fn intern(s: *RowSet, gpa: Allocator, key: []const u64) Allocator.Error!u32 {
+        const gop = try s.index.getOrPutContextAdapted(gpa, key, Adapted{ .set = s }, Context{ .set = s });
+        if (gop.found_existing) return gop.key_ptr.*;
+        const id = s.count();
+        try s.rows.appendSlice(gpa, key);
+        gop.key_ptr.* = id;
+        return id;
+    }
+};
+
+fn setBit(row: []u64, i: u32) void {
+    row[i / 64] |= @as(u64, 1) << @intCast(i % 64);
+}
+
+/// The one set bit of a row, or null when it has none or several.
+fn single(row: []const u64) ?u32 {
+    var found: ?u32 = null;
+    for (row, 0..) |w, i| {
+        if (w == 0) continue;
+        if (found != null or w & (w - 1) != 0) return null;
+        found = @intCast(i * 64 + @ctz(w));
+    }
+    return found;
+}
+
 // ── the automaton ────────────────────────────────────────────
 
 pub const Out = struct { to: u32, seq: u32 };
@@ -492,6 +642,8 @@ pub const Automaton = struct {
     final: []const u32,
     seqs: []const []const Event,
     tags: []const Tag,
+    /// Its states cached (`determinize`), or null: then it is simulated.
+    dfa: ?Dfa = null,
 
     fn outOf(a: *const Automaton, s: u32) []const Out {
         return a.out[a.out_off[s]..a.out_off[s + 1]];
@@ -598,19 +750,270 @@ pub const Automaton = struct {
         end: u32,
 
         pub const unset = std.math.maxInt(u32);
+        /// A tag that took no part.
+        pub const none: Span = .{ .start = unset, .end = unset };
 
         pub fn took(s: Span) bool {
             return s.start != unset and s.end != unset;
         }
     };
 
-    /// Matches `text` (valid UTF-8) in one pass (rules.md §9.2, §9.6): at
-    /// most one path per state, capture offsets copied only with paths.
-    /// Returns the spans of the tags in the one reading, or null when the
-    /// pattern doesn't accept the text. The spans are allocated with `gpa`.
-    pub fn match(a: *const Automaton, gpa: Allocator, text: []const u8) Allocator.Error!?[]Span {
-        const nt = a.tags.len;
-        const width = 2 * nt;
+    /// Builds the deterministic automaton of `a` into `out` (rules.md §9.6),
+    /// or returns null when it would pass the limits of `Dfa`: then `a` is
+    /// simulated. Takes time about quadratic in the positions at most.
+    pub fn determinize(a: *const Automaton, out: Allocator, gpa: Allocator) Allocator.Error!?Dfa {
+        const n = a.n;
+        const words = (n + 63) / 64;
+        const tagged = a.tags.len > 0;
+
+        // The classes: the code points between two boundaries of the sets,
+        // merged when every position reads them alike.
+        var bounds: std.ArrayList(u32) = .empty;
+        defer bounds.deinit(gpa);
+        try bounds.appendSlice(gpa, &.{ 0, 128, 0x110000 });
+        for (a.sets[1..]) |s| for (s.ranges) |r| try bounds.appendSlice(gpa, &.{ r.lo, @as(u32, r.hi) + 1 });
+        std.mem.sort(u32, bounds.items, {}, std.sort.asc(u32));
+        var k: usize = 0;
+        for (bounds.items) |x| {
+            if (k > 0 and bounds.items[k - 1] == x) continue;
+            bounds.items[k] = x;
+            k += 1;
+        }
+        const pieces = k - 1;
+        const sigs = try gpa.alloc(u64, pieces * words);
+        defer gpa.free(sigs);
+        @memset(sigs, 0);
+        var p: u32 = 1;
+        while (p < n) : (p += 1) {
+            for (a.sets[p].ranges) |r| {
+                var i = std.sort.lowerBound(u32, bounds.items[0..pieces], @as(u32, r.lo), struct {
+                    fn order(lo: u32, x: u32) std.math.Order {
+                        return std.math.order(lo, x);
+                    }
+                }.order);
+                while (i < pieces and bounds.items[i] <= r.hi) : (i += 1) setBit(sigs[i * words ..][0..words], p);
+            }
+        }
+        var classes: RowSet = .{ .words = words };
+        defer classes.deinit(gpa);
+        const zero = try gpa.alloc(u64, words);
+        defer gpa.free(zero);
+        @memset(zero, 0);
+        _ = try classes.intern(gpa, zero);
+        const piece_class = try gpa.alloc(u16, pieces);
+        defer gpa.free(piece_class);
+        for (piece_class, 0..) |*c, i| {
+            const id = try classes.intern(gpa, sigs[i * words ..][0..words]);
+            if (id > std.math.maxInt(u16)) return null;
+            c.* = @intCast(id);
+        }
+        const nc = classes.count();
+        var dfa: Dfa = undefined;
+        dfa.classes = nc;
+        dfa.words = words;
+        var wide_lo: std.ArrayList(u21) = .empty;
+        var wide_class: std.ArrayList(u16) = .empty;
+        for (piece_class, 0..) |c, i| {
+            const lo = bounds.items[i];
+            if (lo < 128) {
+                for (lo..@min(bounds.items[i + 1], 128)) |cp| dfa.ascii[cp] = c;
+            } else if (wide_class.items.len == 0 or wide_class.items[wide_class.items.len - 1] != c) {
+                try wide_lo.append(out, @intCast(lo));
+                try wide_class.append(out, c);
+            }
+        }
+        dfa.wide_lo = wide_lo.items;
+        dfa.wide_class = wide_class.items;
+
+        // targets[q]: the targets of q's edges.
+        const targets = try gpa.alloc(u64, @as(usize, n) * words);
+        defer gpa.free(targets);
+        @memset(targets, 0);
+        var q: u32 = 0;
+        while (q < n) : (q += 1) {
+            for (a.outOf(q)) |e| setBit(targets[@as(usize, q) * words ..][0..words], e.to);
+        }
+
+        // The states, from the start: the dead state is 0, the start 1.
+        var states: RowSet = .{ .words = words };
+        defer states.deinit(gpa);
+        _ = try states.intern(gpa, zero);
+        const first = try gpa.alloc(u64, words);
+        defer gpa.free(first);
+        @memset(first, 0);
+        setBit(first, 0);
+        _ = try states.intern(gpa, first);
+        var steps: std.ArrayList(Dfa.Step) = .empty;
+        defer steps.deinit(gpa);
+        var finals: std.ArrayList(u32) = .empty;
+        defer finals.deinit(gpa);
+        const reach = try gpa.alloc(u64, words);
+        defer gpa.free(reach);
+        const next = try gpa.alloc(u64, words);
+        defer gpa.free(next);
+        const budget: u64 = Dfa.base_work + 4 * @as(u64, n) * n;
+        var work: u64 = 0;
+        var s: u32 = 0;
+        while (s < states.count()) : (s += 1) {
+            if (states.count() > Dfa.max_states or (@as(u64, s) + 1) * nc > Dfa.max_entries) return null;
+            // What the state's positions lead to, and its final position.
+            @memset(reach, 0);
+            var final: u32 = 0;
+            var members: u32 = 0;
+            for (states.row(s), 0..) |w0, wi| {
+                var w = w0;
+                while (w != 0) : (w &= w - 1) {
+                    const m: u32 = @intCast(wi * 64 + @ctz(w));
+                    for (reach, targets[@as(usize, m) * words ..][0..words]) |*r, t| r.* |= t;
+                    if (a.final[m] != 0) final = m + 1;
+                    members += 1;
+                }
+            }
+            work += (@as(u64, members) + nc) * words;
+            if (work > budget) return null;
+            try finals.append(gpa, final);
+            for (0..nc) |c| {
+                for (next, reach, classes.row(@intCast(c))) |*x, r, m| x.* = r & m;
+                const id = try states.intern(gpa, next);
+                var seq: u32 = 0;
+                if (id != Dfa.dead) {
+                    if (single(next)) |to| {
+                        seq = a.edgeInto(states.row(s), to);
+                        work += members;
+                    } else seq = Dfa.several;
+                }
+                try steps.append(gpa, .{ .next = id * nc, .seq = seq });
+            }
+        }
+        dfa.steps = try out.dupe(Dfa.Step, steps.items);
+        dfa.final = try out.dupe(u32, finals.items);
+        dfa.members = &.{};
+        dfa.in_off = &.{};
+        dfa.in = &.{};
+        if (tagged) {
+            dfa.members = try out.dupe(u64, states.rows.items);
+            // Incoming edges by target.
+            const in_off = try out.alloc(u32, n + 1);
+            @memset(in_off, 0);
+            for (a.out) |e| in_off[e.to + 1] += 1;
+            for (1..n + 1) |i| in_off[i] += in_off[i - 1];
+            const in = try out.alloc(Dfa.In, a.out.len);
+            const fill = try gpa.dupe(u32, in_off[0..n]);
+            defer gpa.free(fill);
+            q = 0;
+            while (q < n) : (q += 1) {
+                for (a.outOf(q)) |e| {
+                    in[fill[e.to]] = .{ .from = q, .seq = e.seq };
+                    fill[e.to] += 1;
+                }
+            }
+            dfa.in_off = in_off;
+            dfa.in = in;
+        }
+        return dfa;
+    }
+
+    /// The tag sequence of the edge into `to` from a position of `from` (a
+    /// row of positions). In an unambiguous automaton there is one such
+    /// position for a target that some text leads to.
+    fn edgeInto(a: *const Automaton, from: []const u64, to: u32) u32 {
+        for (from, 0..) |w0, wi| {
+            var w = w0;
+            while (w != 0) : (w &= w - 1) {
+                const m: u32 = @intCast(wi * 64 + @ctz(w));
+                for (a.outOf(m)) |e| if (e.to == to) return e.seq;
+            }
+        }
+        unreachable;
+    }
+
+    /// Matches `text` (valid UTF-8) in one pass (rules.md §9.2, §9.6), and
+    /// gives the spans of the tags in the one reading in `spans`: one per
+    /// tag, each `Span.none` when called. Returns whether the pattern
+    /// accepts the text. Allocates with `gpa` only what the text's length
+    /// needs: the states read, where several positions are live, to follow
+    /// the reading back.
+    pub fn match(a: *const Automaton, gpa: Allocator, text: []const u8, spans: []Span) Allocator.Error!bool {
+        std.debug.assert(spans.len == a.tags.len);
+        const d = if (a.dfa) |*d| d else return a.simulate(gpa, text, spans);
+        if (a.tags.len == 0) {
+            var row = d.start();
+            var i: usize = 0;
+            while (i < text.len) {
+                const cp, const len = decodeAt(text, i);
+                i += len;
+                row = d.steps[row + d.class(cp)].next;
+                if (row == Dfa.dead) return false;
+            }
+            return d.finalOf(row) != 0;
+        }
+        // While every state has one position, each step's edge is known.
+        var row = d.start();
+        var i: usize = 0;
+        while (i < text.len) {
+            const at = i;
+            const cp, const len = decodeAt(text, i);
+            i += len;
+            const step = d.steps[row + d.class(cp)];
+            if (step.next == Dfa.dead) return false;
+            if (step.seq == Dfa.several) return a.followBack(gpa, text, spans, at, row);
+            if (step.seq != 0) apply(a.seqs[step.seq], spans, @intCast(at));
+            row = step.next;
+        }
+        const f = d.finalOf(row);
+        if (f == 0) return false;
+        apply(a.seqs[a.final[f - 1] - 1], spans, @intCast(text.len));
+        return true;
+    }
+
+    /// The rest of a match from the byte `from`, in the state (of `row0`) of
+    /// one position: the states read are kept, and at the end the one
+    /// reading is followed back to `from`, each position's edge the one from
+    /// a position of the state before it (unambiguous: there is one).
+    fn followBack(a: *const Automaton, gpa: Allocator, text: []const u8, spans: []Span, from: usize, row0: u32) Allocator.Error!bool {
+        const d = &a.dfa.?;
+        const none = std.math.maxInt(u32);
+        // trace[i - from]: the row of the state at byte i, `none` inside a
+        // character. A short text's is on the stack.
+        const count = text.len - from + 1;
+        var stack: [256]u32 = undefined;
+        const trace = if (count <= stack.len) stack[0..count] else try gpa.alloc(u32, count);
+        defer if (count > stack.len) gpa.free(trace);
+        @memset(trace, none);
+        trace[0] = row0;
+        var row = row0;
+        var i = from;
+        while (i < text.len) {
+            const cp, const len = decodeAt(text, i);
+            i += len;
+            row = d.steps[row + d.class(cp)].next;
+            if (row == Dfa.dead) return false;
+            trace[i - from] = row;
+        }
+        const f = d.finalOf(row);
+        if (f == 0) return false;
+        var p = f - 1;
+        apply(a.seqs[a.final[p] - 1], spans, @intCast(text.len));
+        var end = text.len;
+        while (end > from) {
+            var at = end - 1;
+            while (trace[at - from] == none) at -= 1;
+            const before = trace[at - from];
+            const ins = d.in[d.in_off[p]..d.in_off[p + 1]];
+            const edge = if (ins.len == 1) ins[0] else for (ins) |e| {
+                if (d.has(before, e.from)) break e;
+            } else unreachable;
+            apply(a.seqs[edge.seq], spans, @intCast(at));
+            p = edge.from;
+            end = at;
+        }
+        return true;
+    }
+
+    /// The match without cached states: a simulation of the automaton with
+    /// at most one path per state, capture offsets copied with the paths.
+    fn simulate(a: *const Automaton, gpa: Allocator, text: []const u8, spans: []Span) Allocator.Error!bool {
+        const width = 2 * a.tags.len;
         const n = a.n;
         var cur_slots = try gpa.alloc(u32, n * width);
         defer gpa.free(cur_slots);
@@ -628,13 +1031,9 @@ pub const Automaton = struct {
         @memset(cur_slots[0..width], Span.unset);
         var i: usize = 0;
         while (i < text.len and cur_len > 0) {
-            const c = text[i];
-            var len: usize = 1;
-            var cp: u21 = c;
-            if (c >= 0x80) {
-                len = std.unicode.utf8ByteSequenceLength(c) catch 1;
-                cp = std.unicode.utf8Decode(text[i .. i + len]) catch 0xFFFD;
-            }
+            const at = i;
+            const cp, const len = decodeAt(text, i);
+            i += len;
             var next_len: usize = 0;
             for (cur[0..cur_len]) |st| {
                 for (a.outOf(st)) |e| {
@@ -644,29 +1043,36 @@ pub const Automaton = struct {
                     next_len += 1;
                     const dst = next_slots[e.to * width ..][0..width];
                     @memcpy(dst, cur_slots[st * width ..][0..width]);
-                    apply(a.seqs[e.seq], dst, @intCast(i));
+                    applySlots(a.seqs[e.seq], dst, @intCast(at));
                 }
             }
             for (next[0..next_len]) |st| seen[st] = false;
             std.mem.swap([]u32, &cur, &next);
             std.mem.swap([]u32, &cur_slots, &next_slots);
             cur_len = next_len;
-            i += len;
         }
-        if (i < text.len) return null;
+        if (i < text.len) return false;
         for (cur[0..cur_len]) |st| {
             if (a.final[st] == 0) continue;
             const slots = cur_slots[st * width ..][0..width];
-            apply(a.seqs[a.final[st] - 1], slots, @intCast(text.len));
-            const spans = try gpa.alloc(Span, nt);
+            applySlots(a.seqs[a.final[st] - 1], slots, @intCast(text.len));
             for (spans, 0..) |*sp, t| sp.* = .{ .start = slots[2 * t], .end = slots[2 * t + 1] };
-            return spans;
+            return true;
         }
-        return null;
+        return false;
     }
 
-    fn apply(events: []const Event, slots: []u32, at: u32) void {
+    fn applySlots(events: []const Event, slots: []u32, at: u32) void {
         for (events) |e| slots[e] = at;
+    }
+
+    /// Crosses tag events at the byte `at` (each tag is crossed at most once
+    /// in a reading: captures stand in no repetition, §5.4).
+    fn apply(events: []const Event, spans: []Span, at: u32) void {
+        for (events) |e| {
+            const sp = &spans[e / 2];
+            if (e % 2 == 0) sp.start = at else sp.end = at;
+        }
     }
 };
 
@@ -694,10 +1100,43 @@ test "readings: ambiguous and not" {
         defer b.deinit();
         const x = try b.star(try b.atom(builtin.digit));
         const y = try b.atom(builtin.digit);
-        const a = (try b.finish(out, try b.seq(x, y))).?;
-        const m = try a.match(gpa, "123");
-        defer if (m) |s| gpa.free(s);
-        try testing.expect(m != null);
-        try testing.expect((try a.match(gpa, "")) == null);
+        var a = (try b.finish(out, try b.seq(x, y))).?;
+        for (0..2) |_| {
+            try testing.expect(try a.match(gpa, "123", &.{}));
+            try testing.expect(!try a.match(gpa, "", &.{}));
+            try testing.expect(!try a.match(gpa, "12a", &.{}));
+            a.dfa = try a.determinize(out, gpa);
+            try testing.expect(a.dfa != null);
+        }
+    }
+}
+
+test "captures: the cached states give the simulation's spans" {
+    const gpa = testing.allocator;
+    var out_state = std.heap.ArenaAllocator.init(gpa);
+    defer out_state.deinit();
+    const out = out_state.allocator();
+    const a_set: CharSet = .{ .ranges = &.{.{ .lo = 'a', .hi = 'a' }} };
+    const b_set: CharSet = .{ .ranges = &.{.{ .lo = 'b', .hi = 'b' }} };
+    const wide: CharSet = .{ .ranges = &.{ .{ .lo = 'a', .hi = 'b' }, .{ .lo = 0xE9, .hi = 0xE9 } } };
+    const dash: CharSet = .{ .ranges = &.{.{ .lo = '-', .hi = '-' }} };
+    // {x: "a"*} ("a" | {y: "b"}) "-" {z: wide*}: several positions live
+    // while the a's are read, and tags on the edges out of them.
+    var b = try Builder.init(gpa);
+    defer b.deinit();
+    const x = try b.tag(try b.star(try b.atom(a_set)), .{ .capture = .{ .range = null, .top = 0 } });
+    const y = try b.tag(try b.atom(b_set), .{ .capture = .{ .range = null, .top = 1 } });
+    const z = try b.tag(try b.star(try b.atom(wide)), .{ .capture = .{ .range = null, .top = 2 } });
+    const root = try b.seq(try b.seq(try b.seq(x, try b.alt(try b.atom(a_set), y)), try b.atom(dash)), z);
+    var sim = (try b.finish(out, root)).?;
+    var cached = sim;
+    cached.dfa = (try sim.determinize(out, gpa)).?;
+    for ([_][]const u8{ "a-", "aaa-", "b-", "aab-", "aab-é", "ab-ab", "aaaba", "", "bb", "aé", "a-c", "a-éa", "aaa-ébé" }) |text| {
+        var s1: [3]Automaton.Span = @splat(.none);
+        var s2: [3]Automaton.Span = @splat(.none);
+        const m1 = try sim.match(gpa, text, &s1);
+        const m2 = try cached.match(gpa, text, &s2);
+        try testing.expectEqual(m1, m2);
+        if (m1) try testing.expectEqualSlices(Automaton.Span, &s1, &s2);
     }
 }
