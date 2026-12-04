@@ -76,6 +76,24 @@ exception Ambiguous
 
 type events = int array  (** tag events: 2i opens tag i, 2i+1 closes it *)
 
+(* A state of the lazy DFA (§9.6 allows caching automaton states): a set of
+   states of the position automaton, its transitions on ASCII characters
+   (-2 not computed yet, -1 none), and its final position (-1 if none). When
+   a transition goes from one position to one position, [tevs] holds the
+   tags its edge crosses; else [several]. *)
+type dstate = { set : int array; trans : int array; tevs : events array; dfinal : int }
+
+let several : events = [| -1 |]
+
+type dfa = {
+  mutable states : dstate array;
+      (** read without the lock: the first [count] are the states (the rest
+          is room to grow); replaced by a copy when one is added *)
+  mutable count : int;
+  index : (int array, int) Hashtbl.t;
+  lock : Mutex.t;  (** taken to add a state or a transition *)
+}
+
 type auto = {
   ntags : int;
   post : int array;  (** the tags in post-order: innermost first, left to right *)
@@ -83,7 +101,14 @@ type auto = {
   ascii : Bytes.t array;  (** per position, 128 flags: does its set hold this ASCII character? *)
   edges : (int * events) array array;  (** per state (the positions, then the start), its edges *)
   final : events option array;  (** per state, the tags crossed after its last character *)
+  next : (int * events) array array;
+      (** per state and ASCII character (state × 128 + c), the edges that read
+          it: filled when first needed *)
+  preds : (int * events) array array;  (** per position, the edges into it *)
+  dfa : dfa;
 }
+
+let unset : (int * events) array = [| (-1, [||]) |]
 
 let start a = Array.length a.sets
 
@@ -184,6 +209,12 @@ let build (b : builder) (x : x) : auto =
     ascii;
     edges = Array.map (fun l -> Array.of_list (List.rev_map (fun (q, t) -> (q, Array.of_list t)) l)) follow;
     final;
+    next = Array.make ((n + 1) * 128) unset;
+    preds =
+      (let pr = Array.make (n + 1) [] in
+       Array.iteri (fun p l -> List.iter (fun (q, t) -> pr.(q) <- (p, Array.of_list t) :: pr.(q)) l) follow;
+       Array.map Array.of_list pr);
+    dfa = { states = [||]; count = 0; index = Hashtbl.create 16; lock = Mutex.create () };
   }
 
 (* Two different paths that read one text and both end in a final state
@@ -264,9 +295,21 @@ let next_cp s i =
       lor (Char.code s.[i + 3] land 0x3F),
       i + 4 )
 
-let no_caps = [||]
+(* The edges of state [p] that read [c]. *)
+let edges_on (a : auto) p c =
+  if c < 128 then begin
+    let k = (p * 128) + c in
+    let t = Array.unsafe_get a.next k in
+    if t != unset then t
+    else begin
+      let t = Array.of_list (List.filter (fun (q, _) -> mem a q c) (Array.to_list a.edges.(p))) in
+      a.next.(k) <- t;
+      t
+    end
+  end
+  else Array.of_list (List.filter (fun (q, _) -> mem a q c) (Array.to_list a.edges.(p)))
 
-let apply caps (ev : events) at =
+let copy_apply caps (ev : events) at =
   if Array.length ev = 0 then caps
   else begin
     let c = Array.copy caps in
@@ -274,48 +317,240 @@ let apply caps (ev : events) at =
     c
   end
 
-(* Matches [s] in one pass, keeping at most one path per position: the tags'
-   byte offsets of the one reading (open, close; -1 for a tag that took no
-   part), or [None] when the pattern doesn't accept [s]. *)
-let run (a : auto) (s : string) : int array option =
+(* Matches [s] by simulating the position automaton, keeping at most one
+   path per position: the tags' byte offsets of the one reading (open,
+   close; -1 for a tag that took no part), or [None] when the pattern doesn't
+   accept [s]. A path's offsets are shared with the paths it forked from and
+   copied when it crosses a tag. The fallback of [run]. *)
+let run_nfa (a : auto) (s : string) : int array option =
   let n = Array.length a.sets in
   let len = String.length s in
-  let init = if a.ntags = 0 then no_caps else Array.make (2 * a.ntags) (-1) in
-  let cur_p = Array.make (n + 1) 0 and cur_c = Array.make (n + 1) init in
-  let nxt_p = Array.make (n + 1) 0 and nxt_c = Array.make (n + 1) init in
-  let stamp = Array.make (n + 1) (-1) in
-  cur_p.(0) <- n;
-  let ncur = ref 1 and i = ref 0 and step = ref 0 in
+  let caps0 = if a.ntags = 0 then [||] else Array.make (2 * a.ntags) (-1) in
+  let cur_p = ref (Array.make (n + 1) 0) and cur_c = ref (Array.make (n + 1) caps0) in
+  let nxt_p = ref (Array.make (n + 1) 0) and nxt_c = ref (Array.make (n + 1) caps0) in
+  !cur_p.(0) <- n;
+  let ncur = ref 1 and i = ref 0 in
   while !ncur > 0 && !i < len do
     let c, i' = next_cp s !i in
     let nn = ref 0 in
     for k = 0 to !ncur - 1 do
-      let p = Array.unsafe_get cur_p k in
-      let caps = Array.unsafe_get cur_c k in
-      let es = Array.unsafe_get a.edges p in
+      let es = edges_on a !cur_p.(k) c in
       for e = 0 to Array.length es - 1 do
         let q, ev = Array.unsafe_get es e in
-        if Array.unsafe_get stamp q <> !step && mem a q c then begin
-          Array.unsafe_set stamp q !step;
-          Array.unsafe_set nxt_p !nn q;
-          Array.unsafe_set nxt_c !nn (apply caps ev !i);
-          incr nn
-        end
+        !nxt_p.(!nn) <- q;
+        !nxt_c.(!nn) <- copy_apply !cur_c.(k) ev !i;
+        incr nn
       done
     done;
-    Array.blit nxt_p 0 cur_p 0 !nn;
-    Array.blit nxt_c 0 cur_c 0 !nn;
+    let tp = !cur_p and tc = !cur_c in
+    cur_p := !nxt_p; cur_c := !nxt_c; nxt_p := tp; nxt_c := tc;
     ncur := !nn;
-    i := i';
-    incr step
+    i := i'
   done;
   if !i < len then None
   else begin
-    let result = ref None in
+    let r = ref None in
     for k = 0 to !ncur - 1 do
-      match a.final.(cur_p.(k)) with
-      | Some ev when !result = None -> result := Some (apply cur_c.(k) ev len)
+      match a.final.(!cur_p.(k)) with
+      | Some ev when !r = None -> r := Some (copy_apply !cur_c.(k) ev len)
       | _ -> ()
     done;
-    !result
+    !r
+  end
+
+(* ── the lazy DFA ── *)
+
+let max_dfa_states = 4096
+
+(* Under the lock: the number of the DFA state of [set], made if new; -3
+   when the cache is full. *)
+let intern (a : auto) (set : int array) =
+  let d = a.dfa in
+  match Hashtbl.find_opt d.index set with
+  | Some k -> k
+  | None ->
+      if d.count >= max_dfa_states then -3
+      else begin
+        let fin = ref (-1) in
+        Array.iter (fun p -> if !fin < 0 && a.final.(p) <> None then fin := p) set;
+        let st = { set; trans = Array.make 128 (-2); tevs = Array.make 128 several; dfinal = !fin } in
+        let k = d.count in
+        let states = if k < Array.length d.states then Array.copy d.states else Array.append d.states (Array.make (max 8 k) st) in
+        states.(k) <- st;
+        d.states <- states;
+        d.count <- k + 1;
+        Hashtbl.replace d.index set k;
+        k
+      end
+
+let start_state (a : auto) =
+  if a.dfa.count > 0 then 0 else Mutex.protect a.dfa.lock (fun () -> intern a [| Array.length a.sets |])
+
+(* The DFA state after [k] on [c]: -1 when none, -3 when the cache is full. *)
+let rec dnext (a : auto) k c =
+  let count = a.dfa.count in
+  let states = a.dfa.states in
+  if k < count && k < Array.length states then begin
+    let st = Array.unsafe_get states k in
+    let t = if c < 128 then Array.unsafe_get st.trans c else -2 in
+    if t >= -1 then t else slow a k c
+  end
+  else slow a k c
+
+and slow a k c =
+  Mutex.protect a.dfa.lock (fun () ->
+      let st = a.dfa.states.(k) in
+      let t = if c < 128 then st.trans.(c) else -2 in
+      if t >= -1 then t
+      else begin
+        let next = ref [] in
+        Array.iter (fun p -> Array.iter (fun (q, _) -> if mem a q c then next := q :: !next) (edges_on a p c)) st.set;
+        let set = Array.of_list (List.sort_uniq compare !next) in
+        let r = if Array.length set = 0 then -1 else intern a set in
+        if c < 128 && r <> -3 then begin
+          (if Array.length st.set = 1 && Array.length set = 1 then
+             match List.assoc_opt set.(0) (Array.to_list a.edges.(st.set.(0))) with Some ev -> st.tevs.(c) <- ev | None -> ());
+          st.trans.(c) <- r
+        end;
+        r
+      end)
+
+(* A domain's buffers for [run]: the DFA states and byte offsets of the
+   characters read, and the tags' offsets it returns. *)
+type scratch = { mutable sts : int array; mutable offs : int array; mutable caps : int array }
+
+let scratch_key = Domain.DLS.new_key (fun () -> { sts = [||]; offs = [||]; caps = [||] })
+
+(* The code point of a character of two or more bytes, at its lead byte [b]. *)
+let wide_cp s i b =
+  let at k = Char.code (String.unsafe_get s (i + k)) land 0x3F in
+  if b < 0xE0 then ((b land 0x1F) lsl 6) lor at 1
+  else if b < 0xF0 then ((b land 0x0F) lsl 12) lor (at 1 lsl 6) lor at 2
+  else ((b land 0x07) lsl 18) lor (at 1 lsl 12) lor (at 2 lsl 6) lor at 3
+
+let cp_width b = if b < 0x80 then 1 else if b < 0xE0 then 2 else if b < 0xF0 then 3 else 4
+
+(* The DFA read [s] with its tags' offsets carried along, while every
+   transition goes from one position to one position: the final DFA state
+   (-1 when none, -3 when the cache is full), or -4 when a transition
+   doesn't (then [run] reads [s] again, keeping what the way back needs). *)
+let run_single (a : auto) (s : string) (caps : int array) =
+  let len = String.length s in
+  let cur = ref (start_state a) and i = ref 0 in
+  let count = a.dfa.count in
+  let states = a.dfa.states in
+  let known = min count (Array.length states) in
+  while !cur >= 0 && !i < len do
+    let b = Char.code (String.unsafe_get s !i) in
+    if b >= 0x80 || !cur >= known then cur := -4
+    else begin
+      let st = Array.unsafe_get states !cur in
+      let t = Array.unsafe_get st.trans b in
+      let t = if t >= -1 then t else dnext a !cur b in
+      if t >= 0 then begin
+        let ev = Array.unsafe_get (Array.unsafe_get a.dfa.states !cur).tevs b in
+        if ev == several then cur := -4
+        else begin
+          for e = 0 to Array.length ev - 1 do Array.unsafe_set caps (Array.unsafe_get ev e) !i done;
+          cur := t
+        end
+      end
+      else cur := t;
+      i := !i + 1
+    end
+  done;
+  !cur
+
+(* Matches [s] in one pass (§9.6): the tags' byte offsets of the one reading
+   (open, close; -1 for a tag that took no part), or [None] when the pattern
+   doesn't accept [s]. The text is read once by the lazy DFA, the tags
+   carried along while the reading is the only path; else they are found on
+   the way back, as each position of the one reading has exactly one
+   predecessor in the states read (two would make two readings, §5.5). The
+   array returned is the domain's: it is valid until the next [run] on this
+   domain. *)
+let run (a : auto) (s : string) : int array option =
+  let len = String.length s in
+  let tags = a.ntags > 0 in
+  let sc = Domain.DLS.get scratch_key in
+  let nc = 2 * a.ntags in
+  if Array.length sc.caps < nc then sc.caps <- Array.make nc (-1);
+  let caps = sc.caps in
+  for e = 0 to nc - 1 do Array.unsafe_set caps e (-1) done;
+  let single = if tags then run_single a s caps else -4 in
+  if single <> -4 then begin
+    if single = -3 then run_nfa a s
+    else if single < 0 then None
+    else
+      let fin = a.dfa.states.(single).dfinal in
+      if fin < 0 then None
+      else begin
+        (match a.final.(fin) with Some ev -> for e = 0 to Array.length ev - 1 do caps.(ev.(e)) <- len done | None -> ());
+        Some caps
+      end
+  end
+  else begin
+  if tags && Array.length sc.sts <= len then begin
+    sc.sts <- Array.make (len + 16) 0;
+    sc.offs <- Array.make (len + 16) 0
+  end;
+  let sts = sc.sts and offs = sc.offs in
+  let cur = ref (start_state a) and i = ref 0 and k = ref 0 in
+  (* a snapshot: a state made during this run is read through [dnext] *)
+  let count = a.dfa.count in
+  let states = a.dfa.states in
+  let known = min count (Array.length states) in
+  while !cur >= 0 && !i < len do
+    let b = Char.code (String.unsafe_get s !i) in
+    if tags then begin
+      Array.unsafe_set sts !k !cur;
+      Array.unsafe_set offs !k !i
+    end;
+    if b < 0x80 then begin
+      let t = if !cur < known then Array.unsafe_get (Array.unsafe_get states !cur).trans b else -2 in
+      cur := if t >= -1 then t else dnext a !cur b;
+      i := !i + 1
+    end
+    else begin
+      cur := dnext a !cur (wide_cp s !i b);
+      i := !i + cp_width b
+    end;
+    incr k
+  done;
+  if !cur = -3 then run_nfa a s
+  else if !cur < 0 then None
+  else
+    let fin = a.dfa.states.(!cur).dfinal in
+    if fin < 0 then None
+    else if not tags then Some [||]
+    else begin
+      for e = 0 to nc - 1 do Array.unsafe_set caps e (-1) done;
+      (match a.final.(fin) with
+      | Some ev -> for e = 0 to Array.length ev - 1 do caps.(ev.(e)) <- len done
+      | None -> ());
+      let q = ref fin in
+      let states = a.dfa.states in
+      for step = !k - 1 downto 0 do
+        let ps = Array.unsafe_get a.preds !q in
+        let j = ref 0 in
+        if Array.length ps > 1 then begin
+          let set = states.(Array.unsafe_get sts step).set in
+          let member p =
+            let lo = ref 0 and hi = ref (Array.length set - 1) and found = ref false in
+            while (not !found) && !lo <= !hi do
+              let mid = (!lo + !hi) / 2 in
+              let x = Array.unsafe_get set mid in
+              if x = p then found := true else if x < p then lo := mid + 1 else hi := mid - 1
+            done;
+            !found
+          in
+          while not (member (fst (Array.unsafe_get ps !j))) do incr j done
+        end;
+        let p, ev = Array.unsafe_get ps !j in
+        let at = Array.unsafe_get offs step in
+        for e = 0 to Array.length ev - 1 do Array.unsafe_set caps (Array.unsafe_get ev e) at done;
+        q := p
+      done;
+      Some caps
+    end
   end

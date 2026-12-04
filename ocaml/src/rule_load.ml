@@ -61,7 +61,8 @@ type fninfo = {
   d_base : int;  (** depth of the body, parameters as names (§7.5) *)
   dpar : int array;  (** the deepest level of each parameter (0 when unused) *)
   kinds : (kind list, kind) Hashtbl.t;
-  ivals : ((int64 * int64) option list, (int64 * int64) option) Hashtbl.t;
+  ivals : ((int64 * int64) option list, (int64 * int64) option * bool) Hashtbl.t;
+      (** the interval of a call, and whether one inside it goes beyond OCaml's integers *)
 }
 
 type patinfo = {
@@ -78,6 +79,7 @@ type patinfo = {
   nullable : bool;
   digits_only : bool;
   own_caps : capinfo list;
+  pwide : bool;  (** its conditions are evaluated in 64 bits *)
   ucompiled : (E.frame -> bool) list * string option list;
 }
 
@@ -86,6 +88,7 @@ type def = DChars of Cset.t | DPat of patinfo | DFn of fninfo
 type ctx = {
   defs : (string, def) Hashtbl.t;  (** the character sets, patterns and functions defined so far *)
   called : (string, unit) Hashtbl.t;
+  mutable wide : bool;  (** an interval seen since it was reset goes beyond OCaml's integers *)
 }
 
 let find ctx n = Hashtbl.find_opt ctx.defs n
@@ -555,7 +558,14 @@ let lit_value p (l : lit) = match l.value with Some v -> v | None -> invalid p "
 
 (* The interval of an integer expression ([None] for other kinds); every one
    inside it must fit 64 bits, else `rule-invalid`. *)
-let rec ival ctx (vars : string -> var option) (params : (int64 * int64) option array) (e : expr) : (int64 * int64) option =
+let fits_int v = Int64.compare v (Int64.of_int min_int) >= 0 && Int64.compare v (Int64.of_int max_int) <= 0
+
+let rec ival ctx vars params e =
+  let r = ival' ctx vars params e in
+  (match r with Some (lo, hi) when not (fits_int lo && fits_int hi) -> ctx.wide <- true | _ -> ());
+  r
+
+and ival' ctx (vars : string -> var option) (params : (int64 * int64) option array) (e : expr) : (int64 * int64) option =
   let iv = ival ctx vars params in
   let get x = match iv x with Some r -> r | None -> (0L, 0L) in
   let guard f = try f () with Overflow -> invalid e.epos "an integer expression that may not fit 64 bits" in
@@ -616,23 +626,71 @@ let rec ival ctx (vars : string -> var option) (params : (int64 * int64) option 
       match find ctx f with
       | Some (DFn fi) -> (
           match Hashtbl.find_opt fi.ivals args with
-          | Some r -> r
+          | Some (r, w) -> if w then ctx.wide <- true; r
           | None ->
+              let outer = ctx.wide in
+              ctx.wide <- false;
               let r = ival ctx (param_var fi) (Array.of_list args) fi.fd.body in
-              Hashtbl.replace fi.ivals args r;
+              let w = ctx.wide in
+              Hashtbl.replace fi.ivals args (r, w);
+              ctx.wide <- outer || w;
               r)
       | _ -> None)
 
 (* ── compiling expressions (§9.4) ── *)
 
-type cexp =
-  | CI of (E.frame -> int64)
-  | CT of (E.frame -> string)
-  | CB of (E.frame -> string)
-  | CN of ctype * (E.frame -> E.num)
-  | CC of (E.frame -> bool)
+(* The integers of a compiled condition: OCaml's own where every interval of
+   the clause fits them, else 64-bit. *)
+module type NUM = sig
+  type t
 
-type cvar = Slot of kind * int | Arg of cexp
+  val of_int64 : int64 -> t option
+  val of_int : int -> t
+  val get : E.value -> t
+  val zero : t
+  val neg : t -> t
+  val add : t -> t -> t
+  val sub : t -> t -> t
+  val mul : t -> t -> t
+  val fdiv : t -> t -> t
+  val fmod : t -> t -> t
+  val compare : t -> t -> int
+  val equal : t -> t -> bool
+end
+
+module Native : NUM with type t = int = struct
+  type t = int
+
+  let of_int64 v = if fits_int v then Some (Int64.to_int v) else None
+  let of_int x = x
+  let get = function E.I x -> x | _ -> 0
+  let zero = 0
+  let neg x = -x
+  let add = ( + )
+  let sub = ( - )
+  let mul = ( * )
+  let fdiv a k = let q = a / k in if a mod k <> 0 && a < 0 then q - 1 else q
+  let fmod a k = let r = a mod k in if r < 0 then r + k else r
+  let compare = Int.compare
+  let equal = Int.equal
+end
+
+module Wide : NUM with type t = int64 = struct
+  type t = int64
+
+  let of_int64 v = Some v
+  let of_int = Int64.of_int
+  let get = function E.L x -> x | E.I x -> Int64.of_int x | _ -> 0L
+  let zero = 0L
+  let neg = Int64.neg
+  let add = Int64.add
+  let sub = Int64.sub
+  let mul = Int64.mul
+  let fdiv = E.fdiv
+  let fmod = E.fmod
+  let compare = Int64.compare
+  let equal = Int64.equal
+end
 
 let lit_num t (negated, (l : lit)) =
   let s = (if negated then "-" else "") ^ l.digits in
@@ -644,106 +702,143 @@ let lit_num t (negated, (l : lit)) =
 let cmp_int op : int -> bool =
   match op with Eq -> ( = ) 0 | Ne -> ( <> ) 0 | Le -> ( >= ) 0 | Ge -> ( <= ) 0 | Lt -> ( > ) 0 | Gt -> ( < ) 0
 
-(* Inlines calls: bounded, as the clause's nodes (calls inlined) are at most 4096. *)
-let rec compile ctx (vars : string -> cvar option) (e : expr) : cexp =
-  let c = compile ctx vars in
-  let ci x = match c x with CI f -> f | _ -> fun _ -> 0L in
-  let cc x = match c x with CC f -> f | _ -> fun _ -> false in
-  match e.e with
-  | ENum l -> let v = Option.value l.value ~default:0L in CI (fun _ -> v)
-  | EStr s -> CT (fun _ -> s)
-  | EName n -> (
-      match vars n with
-      | Some (Arg a) -> a
-      | Some (Slot (KInt, i)) -> CI (fun f -> match E.get f i with E.I v -> v | _ -> 0L)
-      | Some (Slot (KText, i)) -> CT (fun f -> match E.get f i with E.T s -> s | _ -> "")
-      | Some (Slot (KBytes, i)) -> CB (fun f -> match E.get f i with E.B s -> s | _ -> "")
-      | Some (Slot (KCmp t, i)) -> CN (t, fun f -> match E.get f i with E.N x -> x | _ -> E.Big "0")
-      | _ -> CC (fun _ -> false))
-  | EParen x -> c x
-  | ENeg x -> let g = ci x in CI (fun f -> Int64.neg (g f))
-  | ENot x -> let g = cc x in CC (fun f -> not (g f))
-  | EIf (k, a, b) -> (
-      let g = cc k in
-      match (c a, c b) with
-      | CI x, CI y -> CI (fun f -> if g f then x f else y f)
-      | CC x, CC y -> CC (fun f -> if g f then x f else y f)
-      | _ -> CC (fun _ -> false))
-  | EOr l -> let gs = List.map cc l in CC (fun f -> List.exists (fun g -> g f) gs)
-  | EAnd l -> let gs = List.map cc l in CC (fun f -> List.for_all (fun g -> g f) gs)
-  | ECmp (op, a, b) -> (
-      let test = cmp_int op in
-      match (c a, c b) with
-      | CI x, CI y -> CC (fun f -> test (Int64.compare (x f) (y f)))
-      | CT x, CT y -> if op = Eq then CC (fun f -> String.equal (x f) (y f)) else CC (fun f -> not (String.equal (x f) (y f)))
-      | CN (_, x), CN (_, y) -> CC (fun f -> test (E.compare_num (x f) (y f)))
-      | CN (t, x), CI _ -> let l = lit_num t (lit_of b) in CC (fun f -> test (E.compare_num (x f) l))
-      | CI _, CN (t, y) -> let l = lit_num t (lit_of a) in CC (fun f -> test (E.compare_num l (y f)))
-      | _ -> CC (fun _ -> false))
-  | ERange (a, lo, hi) -> (
-      match c a with
-      | CI x ->
-          let l = ci lo and h = ci hi in
-          CC (fun f -> let v = x f in Int64.compare (l f) v <= 0 && Int64.compare v (h f) <= 0)
-      | CN (t, x) ->
-          let l = lit_num t (lit_of lo) and h = lit_num t (lit_of hi) in
-          CC (fun f -> let v = x f in E.compare_num l v <= 0 && E.compare_num v h <= 0)
-      | _ -> CC (fun _ -> false))
-  | ESet (a, items) -> (
-      match c a with
-      | CI x ->
-          let vs =
-            List.filter_map
-              (function LNum (n, l) -> Option.map (fun v -> if n then Int64.neg v else v) l.value | LStr _ -> None)
-              items
-          in
-          CC (fun f -> let v = x f in List.exists (fun w -> Int64.equal v w) vs)
-      | CT x ->
-          let vs = List.filter_map (function LStr s -> Some s | LNum _ -> None) items in
-          CC (fun f -> let v = x f in List.exists (String.equal v) vs)
-      | CN (t, x) ->
-          let vs = List.filter_map (function LNum (n, l) -> Some (lit_num t (n, l)) | LStr _ -> None) items in
-          CC (fun f -> let v = x f in List.exists (fun w -> E.compare_num v w = 0) vs)
-      | _ -> CC (fun _ -> false))
-  | EChain (first, ops) ->
-      CI
-        (List.fold_left
-           (fun acc (op, x) ->
-             match op with
-             | Add -> let g = ci x in fun f -> Int64.add (acc f) (g f)
-             | Sub -> let g = ci x in fun f -> Int64.sub (acc f) (g f)
-             | Mul -> let g = ci x in fun f -> Int64.mul (acc f) (g f)
-             | Div -> let k = match x.e with ENum { value = Some k; _ } -> k | _ -> 1L in fun f -> E.fdiv (acc f) k
-             | Mod -> let k = match x.e with ENum { value = Some k; _ } -> k | _ -> 1L in fun f -> E.fmod (acc f) k)
-           (ci first) ops)
-  | ELen [ x ] -> (
-      match c x with
-      | CT g -> CI (fun f -> Int64.of_int (E.length (g f)))
-      | CB g -> CI (fun f -> Int64.of_int (String.length (g f)))
-      | _ -> CI (fun _ -> 0L))
-  | ELen _ -> CI (fun _ -> 0L)
-  | EHas [ { e = EName n; _ } ] -> (
-      match vars n with Some (Slot (_, i)) -> CC (fun f -> E.get f i <> E.Absent) | _ -> CC (fun _ -> false))
-  | EHas _ -> CC (fun _ -> false)
-  | EDefault (n, d) -> (
-      match (vars n, d) with
-      | Some (Slot (_, i)), LNum (negated, l) ->
-          let v = Option.value l.value ~default:0L in
-          let v = if negated then Int64.neg v else v in
-          CI (fun f -> match E.get f i with E.I x -> x | _ -> v)
-      | Some (Slot (_, i)), LStr s -> CT (fun f -> match E.get f i with E.T x -> x | _ -> s)
-      | _ -> CC (fun _ -> false))
-  | ECall (g, args) -> (
-      match find ctx g with
-      | Some (DFn fi) ->
-          let args = Array.of_list (List.map c args) in
-          compile ctx (fun n -> match param_var fi n with Some (Param j) -> Some (Arg args.(j)) | _ -> None) fi.fd.body
-      | _ -> CC (fun _ -> false))
+module Compile (N : NUM) = struct
+  type cexp =
+    | CI of (E.frame -> N.t)
+    | CT of (E.frame -> string)
+    | CB of (E.frame -> string)
+    | CN of ctype * (E.frame -> E.num)
+    | CC of (E.frame -> bool)
 
-let compile_cond ctx vars e = match compile ctx vars e with CC f -> f | _ -> fun _ -> false
+  type cvar = Slot of kind * int | Arg of cexp
+
+  let rec any f = function [] -> false | g :: r -> g f || any f r
+  let rec all f = function [] -> true | g :: r -> g f && all f r
+  let rec mem_int v = function [] -> false | w :: r -> N.equal v w || mem_int v r
+  let rec mem_text v = function [] -> false | w :: r -> String.equal v w || mem_text v r
+
+  let int_lit (l : lit) negated =
+    match Option.bind l.value N.of_int64 with Some v -> Some (if negated then N.neg v else v) | None -> None
+
+  (* Inlines calls: bounded, as the clause's nodes (calls inlined) are at most 4096. *)
+  let rec compile ctx (vars : string -> cvar option) (e : expr) : cexp =
+    let c = compile ctx vars in
+    let ci x = match c x with CI f -> f | _ -> fun _ -> N.zero in
+    let cc x = match c x with CC f -> f | _ -> fun _ -> false in
+    match e.e with
+    | ENum l -> let v = Option.value (int_lit l false) ~default:N.zero in CI (fun _ -> v)
+    | EStr s -> CT (fun _ -> s)
+    | EName n -> (
+        match vars n with
+        | Some (Arg a) -> a
+        | Some (Slot (KInt, i)) -> CI (fun f -> N.get (E.get f i))
+        | Some (Slot (KText, i)) -> CT (fun f -> match E.get f i with E.T s -> s | _ -> "")
+        | Some (Slot (KBytes, i)) -> CB (fun f -> match E.get f i with E.B s -> s | _ -> "")
+        | Some (Slot (KCmp t, i)) -> CN (t, fun f -> match E.get f i with E.N x -> x | _ -> E.Big "0")
+        | _ -> CC (fun _ -> false))
+    | EParen x -> c x
+    | ENeg x -> let g = ci x in CI (fun f -> N.neg (g f))
+    | ENot x -> let g = cc x in CC (fun f -> not (g f))
+    | EIf (k, a, b) -> (
+        let g = cc k in
+        match (c a, c b) with
+        | CI x, CI y -> CI (fun f -> if g f then x f else y f)
+        | CC x, CC y -> CC (fun f -> if g f then x f else y f)
+        | _ -> CC (fun _ -> false))
+    | EOr l -> let gs = List.map cc l in CC (fun f -> any f gs)
+    | EAnd l -> let gs = List.map cc l in CC (fun f -> all f gs)
+    | ECmp (op, a, b) -> (
+        let test = cmp_int op in
+        match (c a, c b) with
+        | CI x, CI y -> (
+            match op with
+            | Eq -> CC (fun f -> N.equal (x f) (y f))
+            | Ne -> CC (fun f -> not (N.equal (x f) (y f)))
+            | Le -> CC (fun f -> N.compare (x f) (y f) <= 0)
+            | Ge -> CC (fun f -> N.compare (x f) (y f) >= 0)
+            | Lt -> CC (fun f -> N.compare (x f) (y f) < 0)
+            | Gt -> CC (fun f -> N.compare (x f) (y f) > 0))
+        | CT x, CT y -> if op = Eq then CC (fun f -> String.equal (x f) (y f)) else CC (fun f -> not (String.equal (x f) (y f)))
+        | CN (_, x), CN (_, y) -> CC (fun f -> test (E.compare_num (x f) (y f)))
+        | CN (t, x), CI _ -> let l = lit_num t (lit_of b) in CC (fun f -> test (E.compare_num (x f) l))
+        | CI _, CN (t, y) -> let l = lit_num t (lit_of a) in CC (fun f -> test (E.compare_num l (y f)))
+        | _ -> CC (fun _ -> false))
+    | ERange (a, lo, hi) -> (
+        match c a with
+        | CI x ->
+            let l = ci lo and h = ci hi in
+            CC (fun f -> let v = x f in N.compare (l f) v <= 0 && N.compare v (h f) <= 0)
+        | CN (t, x) ->
+            let l = lit_num t (lit_of lo) and h = lit_num t (lit_of hi) in
+            CC (fun f -> let v = x f in E.compare_num l v <= 0 && E.compare_num v h <= 0)
+        | _ -> CC (fun _ -> false))
+    | ESet (a, items) -> (
+        match c a with
+        | CI x ->
+            (* a literal beyond what a value can be matches nothing (§6.5) *)
+            let vs = List.filter_map (function LNum (n, l) -> int_lit l n | LStr _ -> None) items in
+            CC (fun f -> mem_int (x f) vs)
+        | CT x ->
+            let vs = List.filter_map (function LStr s -> Some s | LNum _ -> None) items in
+            CC (fun f -> mem_text (x f) vs)
+        | CN (t, x) ->
+            let vs = List.filter_map (function LNum (n, l) -> Some (lit_num t (n, l)) | LStr _ -> None) items in
+            CC (fun f -> let v = x f in List.exists (fun w -> E.compare_num v w = 0) vs)
+        | _ -> CC (fun _ -> false))
+    | EChain (first, ops) ->
+        let lit x = match x.e with ENum l -> Option.value (int_lit l false) ~default:N.zero | _ -> N.zero in
+        CI
+          (List.fold_left
+             (fun acc (op, x) ->
+               match op with
+               | Add -> let g = ci x in fun f -> N.add (acc f) (g f)
+               | Sub -> let g = ci x in fun f -> N.sub (acc f) (g f)
+               | Mul -> let g = ci x in fun f -> N.mul (acc f) (g f)
+               | Div -> let k = lit x in fun f -> N.fdiv (acc f) k
+               | Mod -> let k = lit x in fun f -> N.fmod (acc f) k)
+             (ci first) ops)
+    | ELen [ x ] -> (
+        match c x with
+        | CT g -> CI (fun f -> N.of_int (E.length (g f)))
+        | CB g -> CI (fun f -> N.of_int (String.length (g f)))
+        | _ -> CI (fun _ -> N.zero))
+    | ELen _ -> CI (fun _ -> N.zero)
+    | EHas [ { e = EName n; _ } ] -> (
+        match vars n with Some (Slot (_, i)) -> CC (fun f -> match E.get f i with E.Absent -> false | _ -> true) | _ -> CC (fun _ -> false))
+    | EHas _ -> CC (fun _ -> false)
+    | EDefault (n, d) -> (
+        match (vars n, d) with
+        | Some (Slot (_, i)), LNum (negated, l) ->
+            let v = Option.value (int_lit l negated) ~default:N.zero in
+            CI (fun f -> match E.get f i with E.Absent -> v | x -> N.get x)
+        | Some (Slot (_, i)), LStr s -> CT (fun f -> match E.get f i with E.T x -> x | _ -> s)
+        | _ -> CC (fun _ -> false))
+    | ECall (g, args) -> (
+        match find ctx g with
+        | Some (DFn fi) ->
+            let args = Array.of_list (List.map c args) in
+            compile ctx (fun n -> match param_var fi n with Some (Param j) -> Some (Arg args.(j)) | _ -> None) fi.fd.body
+        | _ -> CC (fun _ -> false))
+
+  let cond ctx slots e =
+    match compile ctx (fun n -> Option.map (fun (k, i) -> Slot (k, i)) (slots n)) e with CC f -> f | _ -> fun _ -> false
+end
+
+module Compile_native = Compile (Native)
+module Compile_wide = Compile (Wide)
+
+(* A condition, with [slots] for its names. *)
+let compile_cond ~wide ctx (slots : string -> (kind * int) option) e =
+  if wide then Compile_wide.cond ctx slots e else Compile_native.cond ctx slots e
 
 (* The constant ends of a capture's range, evaluated (§5.4). *)
-let eval_const ctx e = match compile ctx (fun _ -> None) e with CI f -> f [||] | _ -> 0L
+let eval_const ctx e = match Compile_wide.compile ctx (fun _ -> None) e with Compile_wide.CI f -> f [||] | _ -> 0L
+
+let held ~wide (c : capinfo) = if not c.is_int then E.Text else if wide then E.Wide else E.Native
+
+let clamp (lo, hi) =
+  let c v = if fits_int v then Int64.to_int v else if Int64.compare v 0L < 0 then min_int else max_int in
+  (c lo, c hi)
 
 (* ── patterns: expansion and automata (§5.5) ── *)
 
@@ -761,7 +856,7 @@ let rec expand ctx b (actions : (int, E.action) Hashtbl.t) ~(own : string -> cap
             let caps = ref [] in
             Auto.tag b
               (fun _ -> ())
-              (fun () -> expand ctx b actions ~own:own' ~on_own:(fun t c -> caps := (t, c.cslot, c.is_int) :: !caps) pi.pd.pbody)
+              (fun () -> expand ctx b actions ~own:own' ~on_own:(fun t c -> caps := (t, c.cslot, held ~wide:pi.pwide c) :: !caps) pi.pd.pbody)
             |> fun tagged ->
             (match tagged with
             | Auto.XTag (t, _) ->
@@ -791,20 +886,20 @@ let rec expand ctx b (actions : (int, E.action) Hashtbl.t) ~(own : string -> cap
       let info = own n in
       Auto.tag b
         (fun t ->
-          Hashtbl.replace actions t (E.Capture (match info with Some c -> c.crange | None -> None));
+          Hashtbl.replace actions t (E.Capture (match info with Some c -> Option.map clamp c.crange | None -> None));
           Option.iter (on_own t) info)
         (fun () -> ex y)
 
 (* The automaton of a pattern and the actions of its tags; `rule-invalid`
    when it is ambiguous. *)
-let automaton ctx ~(own : capinfo list) (x : pat) : Auto.auto * E.action array * (int * int * bool) list =
+let automaton ctx ~wide ~(own : capinfo list) (x : pat) : Auto.auto * E.action array * (int * int * E.held) list =
   let b = Auto.builder () in
   let actions = Hashtbl.create 8 in
   let visible = ref [] in
   let tree =
     expand ctx b actions
       ~own:(fun n -> List.find_opt (fun c -> c.cname = n) own)
-      ~on_own:(fun t c -> visible := (t, c.cslot, c.is_int) :: !visible)
+      ~on_own:(fun t c -> visible := (t, c.cslot, held ~wide c) :: !visible)
       x
   in
   let a = try Auto.build b tree with Auto.Ambiguous -> invalid x.ppos "an ambiguous pattern: some text has two readings" in
@@ -927,11 +1022,13 @@ let load_pattern ctx (pd : patdef) =
   if condnodes > max_cond_nodes then too_large pd.pdpos "too many condition nodes";
   List.iter (fun e -> if depth ctx e > max_nesting then too_large e.epos "nested deeper than 128 levels") cond_exprs;
   (* 4. intervals *)
+  ctx.wide <- false;
   eval_ranges ctx caps;
   List.iter (fun e -> ignore (ival ctx vars [||] e)) cond_exprs;
+  let wide = ctx.wide in
   (* 5. ambiguity *)
-  ignore (automaton ctx ~own:caps pd.pbody);
-  let cvars n = Option.map (fun c -> Slot ((if c.is_int then KInt else KText), c.cslot)) (List.find_opt (fun c -> c.cname = n) caps) in
+  ignore (automaton ctx ~wide ~own:caps pd.pbody);
+  let cvars n = Option.map (fun c -> ((if c.is_int then KInt else KText), c.cslot)) (List.find_opt (fun c -> c.cname = n) caps) in
   define ctx pd.pdpos pd.pname
     (DPat
        {
@@ -948,7 +1045,8 @@ let load_pattern ctx (pd : patdef) =
          nullable = nullable ctx pd.pbody;
          digits_only = digits_only ctx pd.pbody;
          own_caps = caps;
-         ucompiled = (List.map (compile_cond ctx cvars) cond_exprs, List.map (fun (c : cond) -> c.otherwise) pd.conds);
+         pwide = wide;
+         ucompiled = (List.map (compile_cond ~wide ctx cvars) cond_exprs, List.map (fun (c : cond) -> c.otherwise) pd.conds);
        })
 
 (* ── types with rules ── *)
@@ -986,7 +1084,7 @@ let classify (e : Types.rexpr) : arg =
 
 (* A binder against its case: the names it binds with their kinds, and how
    the frame is filled from a value's arguments. *)
-let rec fit_binder (b : binder) (c : Types.rcase) (names : (string * var) list ref) (next_slot : int ref) :
+let rec fit_binder ~(wide : bool ref) (b : binder) (c : Types.rcase) (names : (string * var) list ref) (next_slot : int ref) :
     Decoded.t list -> E.frame -> bool =
   let args = c.cargs in
   let subs = Option.value b.subs ~default:[] in
@@ -1008,7 +1106,11 @@ let rec fit_binder (b : binder) (c : Types.rcase) (names : (string * var) list r
                   | _, Decoded.Hosted (_, y) -> conv y
                   | KText, Str s -> Some (E.T s)
                   | KBytes, Byt s -> Some (E.B s)
-                  | KInt, Int s -> Option.map (fun x -> E.I x) (Int64.of_string_opt s)
+                  | KInt, Int s -> (
+                      match Int64.of_string_opt s with
+                      | Some x when !wide || not (fits_int x) -> Some (E.L x)
+                      | Some x -> Some (E.I (Int64.to_int x))
+                      | None -> None)
                   | KCmp (CInt | CUInt64), Int s -> Some (E.N (E.Big s))
                   | KCmp CDec, Dec s -> Some (E.N (E.Dec s))
                   | KCmp (CF32 | CF64), Float (x, _) -> Some (E.N (E.Flt x))
@@ -1019,7 +1121,7 @@ let rec fit_binder (b : binder) (c : Types.rcase) (names : (string * var) list r
         | SBind b2 -> (
             match classify a with
             | ANested (c2, _) when c2.tag = b2.btag ->
-                let inner = fit_binder b2 c2 names next_slot in
+                let inner = fit_binder ~wide b2 c2 names next_slot in
                 let rec go (v : Decoded.t) f =
                   match v with
                   | Decoded.Hosted (_, y) -> go y f
@@ -1085,9 +1187,9 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
             match List.find_opt (fun (c : Types.rcase) -> c.tag = b.btag) own_cases with
             | None -> invalid b.bpos ("the type has no case " ^ b.btag ^ " of its own")
             | Some c ->
-                let names = ref [] and next = ref 0 in
-                let bind = fit_binder b c names next in
-                `Case (b, conds, p, bind, List.rev !names, !next)))
+                let names = ref [] and next = ref 0 and wide = ref false in
+                let bind = fit_binder ~wide b c names next in
+                `Case (b, conds, p, bind, List.rev !names, !next, wide)))
       r.clauses
   in
   (* 2. scope and kinds *)
@@ -1099,7 +1201,7 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
             let caps = scope_pat ctx ~forbidden:(fun _ -> false) ~first_slot:0 pt in
             pat_calls pt (fun g -> Hashtbl.replace ctx.called g ());
             `Tag (pt, o, p, caps)
-        | `Case (b, conds, p, bind, names, nslots) ->
+        | `Case (b, conds, p, bind, names, nslots, wide) ->
             let vars = ref names and slots = ref nslots in
             let lookup n = List.assoc_opt n !vars in
             let steps =
@@ -1122,7 +1224,7 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
                       `Expr (c, e, snapshot))
                 conds
             in
-            `Case (b, p, bind, steps, !vars, !slots))
+            `Case (b, p, bind, steps, !vars, !slots, wide))
       bound_clauses
   in
   (* 3. size *)
@@ -1136,7 +1238,7 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
       | `Tag (pt, _, p, _) ->
           let m = is_size pt ~depth_extra:0 in
           if m.mcnodes > max_cond_nodes then too_large p "too many condition nodes"
-      | `Case (_, p, _, steps, _, _) ->
+      | `Case (_, p, _, steps, _, _, _) ->
           let total =
             List.fold_left
               (fun acc -> function
@@ -1154,35 +1256,38 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
   List.iter
     (function
       | `Tag (_, _, _, caps) -> eval_ranges ctx caps
-      | `Case (_, _, _, steps, _, _) ->
+      | `Case (_, _, _, steps, _, _, wide) ->
+          (* the clause's integers: OCaml's own if every interval fits them *)
+          ctx.wide <- false;
           List.iter
             (function
               | `Is (_, _, _, caps) -> eval_ranges ctx caps
               | `Expr (_, e, vars) -> ignore (ival ctx (fun n -> List.assoc_opt n vars) [||] e))
-            steps)
+            steps;
+          wide := ctx.wide)
     scoped;
   (* 5. patterns *)
   let built =
     List.map
       (function
         | `Tag (pt, o, p, caps) ->
-            let auto, actions, _ = automaton ctx ~own:caps pt in
+            let auto, actions, _ = automaton ctx ~wide:false ~own:caps pt in
             if not (Auto.only_tags auto) then invalid pt.ppos "a tag clause's pattern accepts more than tags";
             (* its captures are seen by no one: only their ranges count *)
             `Tag ({ E.auto; bound = None; actions; visible = [] }, o, p)
-        | `Case (b, p, bind, steps, vars, slots) ->
+        | `Case (b, p, bind, steps, vars, slots, wide) ->
             let all_conds = List.filter_map (function `Is (c, _, _, _) | `Expr (c, _, _) -> Some c) steps in
             let steps =
               List.map
                 (function
                   | `Is (c, s, pt, caps) ->
-                      let auto, actions, visible = automaton ctx ~own:caps pt in
+                      let auto, actions, visible = automaton ctx ~wide:!wide ~own:caps pt in
                       let bnd = min_opt (bound ctx pt) (len_bound pt all_conds) in
                       `Is (c, s, { E.auto; bound = bnd; actions; visible })
                   | `Expr (c, e, vs) -> `Expr (c, e, vs))
                 steps
             in
-            `Case (b, p, bind, steps, vars, slots))
+            `Case (b, p, bind, steps, vars, slots, wide))
       scoped
   in
   (* 6. examples *)
@@ -1196,11 +1301,11 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
   List.iter
     (function
       | `Tag (m, o, _) -> tag_clause := Some { E.tmatch = m; totherwise = o }
-      | `Case ((b : binder), _, bind, steps, vars, slots) ->
+      | `Case ((b : binder), _, bind, steps, vars, slots, wide) ->
           let slot_vars n =
             match List.assoc_opt n vars with
-            | Some (Binder (k, _, i)) -> Some (Slot (k, i))
-            | Some (Cap c) -> Some (Slot ((if c.is_int then KInt else KText), c.cslot))
+            | Some (Binder (k, _, i)) -> Some (k, i)
+            | Some (Cap c) -> Some ((if c.is_int then KInt else KText), c.cslot)
             | _ -> None
           in
           let float_slots e =
@@ -1227,7 +1332,7 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
                     | Some (Binder (_, _, i)) -> E.Is (i, m, c.otherwise)
                     | _ -> E.Is (0, m, c.otherwise))
                 | `Expr ((c : cond), e, _) ->
-                    E.Cond (compile_cond ctx slot_vars e, float_slots e, Option.value c.otherwise ~default:E.no_hold))
+                    E.Cond (compile_cond ~wide:!wide ctx slot_vars e, float_slots e, Option.value c.otherwise ~default:E.no_hold))
               steps
           in
           clauses := (b.btag, { E.slots; bind; steps }) :: !clauses)
@@ -1247,7 +1352,7 @@ let load ~runner ~(is_prelude : string -> bool) (types : (Schema_ast.def * Types
   let has_rules = tops <> [] || List.exists (fun ((d : Schema_ast.def), _) -> d.rule <> None) types in
   if not has_rules then []
   else begin
-    let ctx = { defs = Hashtbl.create 16; called = Hashtbl.create 16 } in
+    let ctx = { defs = Hashtbl.create 16; called = Hashtbl.create 16; wide = false } in
     let local n = Option.map fst (List.find_opt (fun ((d : Schema_ast.def), _) -> d.name = n) types) in
     let items =
       List.map (fun ((d : Schema_ast.def), td) -> (d.seq, `Type (d, td))) types
