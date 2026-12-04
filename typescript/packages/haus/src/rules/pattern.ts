@@ -200,15 +200,68 @@ export interface Automaton {
   readonly ascii: Int16Array
   readonly width: number
   readonly maxLength: number
+  /** Every state has at most one edge per atom: one path, matched without a set of live states. */
+  readonly deterministic: boolean
+  /** With captures, not deterministic: the longest text (code points) matched by sets of states, its steps kept. */
+  readonly trailMax: number
+  /** The sets of live states that matches have reached so far, and the steps between them. */
+  readonly subsets: Subsets
   /** Scratch space of `match`, reused between calls. */
   readonly scratch: Scratch
 }
-/** Capture offsets: `[2·slot]` where a capture starts, `[2·slot + 1]` where it ends, -1 if it took no part. */
-export type Caps = number[]
-/** Capture vectors are shared between live states and copied only when an edge's tags change one. */
-interface Scratch { cur: Int32Array; next: Int32Array; curCaps: Caps[]; nextCaps: Caps[]; readonly mark: Int32Array; readonly none: Caps; stamp: number }
+
+/**
+ * The sets of states a text can reach (a DFA), built while matching as texts need them: set 0 is the start
+ * state alone, `end[d]` the index in set d of the state that can end the text (-1 for none). At `d·atoms + t`,
+ * for set d and atom t: `next`, the set a code point of atom t leads to (-1 for none, -2 while not built), and
+ * `step`, the step it takes, -1 when silent. A step keeps, for each state of the set it reaches, the state of set
+ * d it came from (its index there) and the edge it came by: an unambiguous pattern has one path for a text it
+ * accepts, which these give back from the end. A step is silent when each state came from the state at its own
+ * index by an edge without tags: the path goes through it unchanged. At most `SUBSET_CELLS` states, edges and
+ * table cells are kept in all; past that a match goes state by state.
+ */
+interface Subsets {
+  readonly sets: Int32Array[]
+  readonly end: number[]
+  next: Int32Array
+  step: Int32Array
+  readonly steps: SubsetStep[]
+  readonly ids: Map<string, number>
+  cells: number
+}
+interface SubsetStep { readonly from: Int32Array; readonly edge: Int32Array }
+const SUBSET_CELLS = 1 << 16
+/** The longest text (in code points) matched with captures by sets of states: its steps are kept, one per code point. */
+const TRAIL = 4096
+/** A match by sets of states with captures: the step taken at each code point that isn't silent, and its offset. */
+interface Trail { readonly steps: Int32Array; readonly offsets: Int32Array }
+/**
+ * Capture offsets: `[2·slot]` where a capture starts, `[2·slot + 1]` where it ends, -1 if it took no part.
+ * What `match` gives is its automaton's scratch, valid until the next match on that automaton.
+ */
+export type Caps = Int32Array
+/**
+ * The live states of a match, and their capture vectors: vector v is `pool[v·width, (v + 1)·width)`. Each vector
+ * belongs to exactly one live state; a state with two successors gives copies to all but one, the vector of a
+ * state without one, or of a path that met another, goes back to `free`. Live vectors are at most twice the states.
+ */
+interface Scratch {
+  readonly cur: Int32Array
+  readonly next: Int32Array
+  readonly curVec: Int32Array
+  readonly nextVec: Int32Array
+  readonly mark: Int32Array
+  readonly pool: Int32Array
+  readonly free: Int32Array
+  /** The match's capture offsets. */
+  readonly caps: Caps
+  /** Made at the first match by sets of states with captures. */
+  trail: Trail | undefined
+  stamp: number
+}
 const scratchFor = (n: number, w: number): Scratch => ({
-  cur: new Int32Array(n), next: new Int32Array(n), curCaps: new Array(n), nextCaps: new Array(n), mark: new Int32Array(n), none: new Array<number>(w).fill(-1), stamp: 0,
+  cur: new Int32Array(n), next: new Int32Array(n), curVec: new Int32Array(n), nextVec: new Int32Array(n), mark: new Int32Array(n),
+  pool: new Int32Array(w === 0 ? 0 : 2 * n * w), free: new Int32Array(w === 0 ? 0 : 2 * n), caps: new Int32Array(w).fill(-1), trail: undefined, stamp: 0,
 })
 
 const keyOf = (pos: number, tags: Tags) => `${pos}|${tags.join(",")}`
@@ -322,7 +375,16 @@ export function automaton(pattern: Pat, slots: number): Automaton {
   })))
   const ascii = Int16Array.from({ length: 128 }, (_, c) => atomOf(bounds, c))
   const width = 2 * slots
-  return { classes, edges, final, bounds, atoms, off, dst, tagsAt, ascii, width, maxLength: lengths(pattern)[1], scratch: scratchFor(classes.length, width) }
+  const deterministic = off.every((o, k) => k === 0 || o - off[k - 1]! <= 1)
+  const maxLength = lengths(pattern)[1]
+  const subsets: Subsets = {
+    sets: [Int32Array.of(0)], end: [final[0]!.length > 0 ? 0 : -1], next: new Int32Array(atoms).fill(-2), step: new Int32Array(atoms), steps: [],
+    ids: new Map([["0", 0]]), cells: 1 + 2 * atoms,
+  }
+  const trailMax = width > 0 && !deterministic ? Math.min(maxLength, TRAIL) : 0
+  return {
+    classes, edges, final, bounds, atoms, off, dst, tagsAt, ascii, width, maxLength, deterministic, trailMax, subsets, scratch: scratchFor(classes.length, width),
+  }
 }
 
 /** The atom of a code point, or -1 if no position's set has it. */
@@ -403,18 +465,164 @@ export function tagOnly(a: Automaton): boolean {
  * Matches `s` in one pass: the capture offsets (UTF-16 indices, -1 when a
  * capture took no part) of the match, or undefined. Where two paths meet in
  * one position the first is kept, which in an unambiguous pattern is the only
- * one that can still reach the end.
+ * one that can still reach the end. The offsets are the automaton's scratch:
+ * read them before the next match on the same automaton.
  */
 export function match(a: Automaton, s: string): Caps | undefined {
   if (s.length > 2 * a.maxLength) return undefined // more UTF-16 units than twice the code points
+  if (a.deterministic) return onePath(a, s)
+  // With captures, by sets of states when the text's code points fit the trail: the pattern's longest text, or the text's units.
+  if (a.width === 0 || Math.min(a.maxLength, s.length) <= a.trailMax) {
+    const caps = bySubsets(a, s)
+    if (caps !== FULL) return caps
+  }
   return a.width === 0 ? accepts(a, s) : withCaptures(a, s)
 }
 
-/** The atom of the code point at `i`, -1 if no position reads it. */
+/** The atom of the code point `c`, -1 if no position reads it. */
 const atomAt = (a: Automaton, c: number) => (c < 128 ? a.ascii[c]! : atomOf(a.bounds, c))
+/** The code point at `i` (`codePointAt`, with a fast path for a unit that isn't a high surrogate). */
+const pointAt = (s: string, i: number): number => {
+  const c = s.charCodeAt(i)
+  return c < 0xd800 || c > 0xdbff ? c : s.codePointAt(i)!
+}
+/** Every capture offset to -1 (a loop: `fill` costs more on a few elements). */
+const unset = (caps: Caps): Caps => {
+  for (let x = 0; x < caps.length; x++) caps[x] = -1
+  return caps
+}
 const nextStamp = (sc: Scratch) => {
   if (sc.stamp > 2 ** 30) [sc.stamp] = [0, sc.mark.fill(0)]
   return ++sc.stamp
+}
+/** Runs an edge's tags (or a final state's) on the vector at `base` of `v`: each sets its offset to `at`. */
+const runTags = (v: Int32Array, base: number, tags: Tags, at: number) => {
+  for (let k = 0; k < tags.length; k++) v[base + tags[k]!] = at
+}
+
+/** A deterministic automaton: one state, its capture offsets set in place. */
+function onePath(a: Automaton, s: string): Caps | undefined {
+  const { off, dst, tagsAt, atoms } = a
+  const caps = unset(a.scratch.caps)
+  let p = 0
+  for (let i = 0; i < s.length; ) {
+    const c = pointAt(s, i)
+    const atom = atomAt(a, c)
+    if (atom < 0) return undefined
+    const j = off[p * atoms + atom]!
+    if (j === off[p * atoms + atom + 1]) return undefined
+    const tags = tagsAt[j]
+    if (tags !== undefined) runTags(caps, 0, tags, i)
+    p = dst[j]!
+    i += c > 0xffff ? 2 : 1
+  }
+  const tags = a.final[p]![0]
+  if (tags === undefined) return undefined
+  runTags(caps, 0, tags, s.length)
+  return caps
+}
+
+const NO_TRAIL: Trail = { steps: new Int32Array(0), offsets: new Int32Array(0) }
+/** What `bySubsets` gives when a step it needs would pass the cells kept: the match goes state by state instead. */
+const FULL: unique symbol = Symbol("subsets full")
+
+/**
+ * A match by sets of states, one step per code point. With captures, the steps that aren't silent are kept (at
+ * most `TRAIL`), and the one path of the text is followed back from the state that ends it, setting each capture
+ * offset by the last tag that sets it (the first seen from the end).
+ */
+function bySubsets(a: Automaton, s: string): Caps | undefined | typeof FULL {
+  const { atoms, subsets: sub, scratch: sc } = a
+  const keep = a.width > 0
+  const { steps: trail, offsets } = keep ? (sc.trail ??= { steps: new Int32Array(a.trailMax), offsets: new Int32Array(a.trailMax) }) : NO_TRAIL
+  const caps = sc.caps
+  let { next, step } = sub
+  let d = 0
+  let points = 0
+  let n = 0
+  for (let i = 0; i < s.length; ) {
+    const c = pointAt(s, i)
+    const atom = atomAt(a, c)
+    if (atom < 0 || points++ >= a.maxLength) return undefined
+    const x = d * atoms + atom
+    if (next[x] === -2) {
+      if (!subsetStep(a, d, atom)) return FULL
+      ;({ next, step } = sub)
+    }
+    d = next[x]!
+    if (d < 0) return undefined
+    if (keep && step[x]! >= 0) {
+      trail[n] = step[x]!
+      offsets[n++] = i
+    }
+    i += c > 0xffff ? 2 : 1
+  }
+  let k = sub.end[d]!
+  if (k < 0) return undefined
+  if (!keep) return caps
+  unset(caps)
+  firstTags(caps, a.final[sub.sets[d]![k]!]![0]!, s.length)
+  for (let m = n - 1; m >= 0; m--) {
+    const { edge, from } = sub.steps[trail[m]!]!
+    const tags = a.tagsAt[edge[k]!]
+    if (tags !== undefined) firstTags(caps, tags, offsets[m]!)
+    k = from[k]!
+  }
+  return caps
+}
+const firstTags = (caps: Caps, tags: Tags, at: number) => {
+  for (let x = 0; x < tags.length; x++) if (caps[tags[x]!]! < 0) caps[tags[x]!] = at
+}
+
+/** Builds the step from set d on atom t; false when the cells kept would pass `SUBSET_CELLS`. */
+function subsetStep(a: Automaton, d: number, atom: number): boolean {
+  const { off, dst, atoms, subsets: sub, scratch: sc } = a
+  if (sub.cells >= SUBSET_CELLS) return false
+  const set = sub.sets[d]!
+  const mark = sc.mark
+  const stamp = nextStamp(sc)
+  // Each state reached, with the index in set d of the first state reaching it and the edge it came by.
+  const found: (readonly [number, number, number])[] = []
+  for (let k = 0; k < set.length; k++) {
+    const base = set[k]! * atoms + atom
+    for (let j = off[base]!, end = off[base + 1]!; j < end; j++) {
+      const q = dst[j]!
+      if (mark[q] === stamp) continue
+      mark[q] = stamp
+      found.push([q, k, j])
+    }
+  }
+  const x = d * atoms + atom
+  if (found.length === 0) {
+    sub.next[x] = -1
+    return true
+  }
+  found.sort((p, q) => p[0] - q[0])
+  const key = found.map((f) => f[0]).join(",")
+  const known = sub.ids.get(key)
+  const silent = found.every(([, k, j], i) => k === i && a.tagsAt[j] === undefined)
+  const cells = (silent ? 0 : 2 * found.length) + (known === undefined ? found.length + 2 * atoms : 0)
+  if (sub.cells + cells > SUBSET_CELLS) {
+    sub.cells = SUBSET_CELLS
+    return false
+  }
+  sub.cells += cells
+  const to = known ?? sub.sets.push(Int32Array.from(found, (f) => f[0])) - 1
+  if (known === undefined) {
+    sub.end.push(found.findIndex((f) => a.final[f[0]]!.length > 0))
+    sub.ids.set(key, to)
+    if (sub.next.length < sub.sets.length * atoms) {
+      // Room for twice the sets: the cells kept count each set's row once.
+      const [next, step] = [new Int32Array(2 * sub.next.length).fill(-2), new Int32Array(2 * sub.next.length)]
+      next.set(sub.next)
+      step.set(sub.step)
+      sub.next = next
+      sub.step = step
+    }
+  }
+  sub.next[x] = to
+  sub.step[x] = silent ? -1 : sub.steps.push({ from: Int32Array.from(found, (f) => f[1]), edge: Int32Array.from(found, (f) => f[2]) }) - 1
+  return true
 }
 
 /** A pattern without captures: the set of live positions only, on flat arrays. */
@@ -426,7 +634,7 @@ function accepts(a: Automaton, s: string): Caps | undefined {
   let live = 1
   let points = 0
   for (let i = 0; i < s.length; ) {
-    const c = s.codePointAt(i)!
+    const c = pointAt(s, i)
     const atom = atomAt(a, c)
     if (atom < 0 || ++points > a.maxLength) return undefined
     const stamp = nextStamp(sc)
@@ -447,56 +655,78 @@ function accepts(a: Automaton, s: string): Caps | undefined {
     live = count
     i += c > 0xffff ? 2 : 1
   }
-  for (let k = 0; k < live; k++) if (a.final[cur[k]!]!.length > 0) return sc.none
+  for (let k = 0; k < live; k++) if (a.final[cur[k]!]!.length > 0) return sc.caps
   return undefined
 }
 
-/** A pattern with captures: each live position with its capture vector, shared until an edge's tags change it. */
+/**
+ * A pattern with captures: each live position with its own capture vector (a Pike machine). A state's vector
+ * goes to its last successor, changed in place; the others take copies made before.
+ */
 function withCaptures(a: Automaton, s: string): Caps | undefined {
-  const { off, dst, tagsAt, atoms, scratch: sc } = a
-  let { cur, next, curCaps, nextCaps } = sc
-  const mark = sc.mark
+  const { off, dst, tagsAt, atoms, width, scratch: sc } = a
+  const { mark, pool, free } = sc
+  let { cur, next, curVec, nextVec } = sc
+  // Vectors: fresh ones from `fresh` on, given back ones on the stack `free[0, freed)`.
+  let fresh = 0
+  let freed = 0
+  const take = () => (freed > 0 ? free[--freed]! : fresh++)
   cur[0] = 0
-  curCaps[0] = sc.none
+  curVec[0] = take()
+  pool.fill(-1, 0, width)
   let live = 1
   let points = 0
   for (let i = 0; i < s.length; ) {
-    const c = s.codePointAt(i)!
+    const c = pointAt(s, i)
     const atom = atomAt(a, c)
     if (atom < 0 || ++points > a.maxLength) return undefined
     const stamp = nextStamp(sc)
     let count = 0
     for (let k = 0; k < live; k++) {
-      const p = cur[k]!
-      const base = p * atoms + atom
+      const v = curVec[k]!
+      const base = cur[k]! * atoms + atom
+      // The first successor waits for the vector itself: the others copy it unchanged.
+      let first = -1
+      let firstTags: Tags | undefined
       for (let j = off[base]!, end = off[base + 1]!; j < end; j++) {
         const q = dst[j]!
         if (mark[q] === stamp) continue
         mark[q] = stamp
+        if (first < 0) {
+          first = count
+          firstTags = tagsAt[j]
+        } else {
+          const w = take()
+          pool.copyWithin(w * width, v * width, (v + 1) * width)
+          const tags = tagsAt[j]
+          if (tags !== undefined) runTags(pool, w * width, tags, i)
+          nextVec[count] = w
+        }
         next[count++] = q
-        const tags = tagsAt[j]
-        nextCaps[q] = tags === undefined ? curCaps[p]! : tagged(curCaps[p]!, tags, i)
+      }
+      if (first < 0) free[freed++] = v
+      else {
+        if (firstTags !== undefined) runTags(pool, v * width, firstTags, i)
+        nextVec[first] = v
       }
     }
     if (count === 0) return undefined
-    const [t, tc] = [cur, curCaps]
+    const [t, tv] = [cur, curVec]
     cur = next
+    curVec = nextVec
     next = t
-    curCaps = nextCaps
-    nextCaps = tc
+    nextVec = tv
     live = count
     i += c > 0xffff ? 2 : 1
   }
   for (let k = 0; k < live; k++) {
-    const p = cur[k]!
-    const tags = a.final[p]![0]
-    if (tags !== undefined) return tagged(curCaps[p]!, tags, s.length)
+    const tags = a.final[cur[k]!]![0]
+    if (tags === undefined) continue
+    const v = curVec[k]!
+    const caps = sc.caps
+    for (let x = 0; x < width; x++) caps[x] = pool[v * width + x]!
+    runTags(caps, 0, tags, s.length)
+    return caps
   }
   return undefined
-}
-
-const tagged = (caps: Caps, tags: Tags, at: number): Caps => {
-  const out = caps.slice()
-  for (const t of tags) out[t] = at
-  return out
 }

@@ -13,7 +13,7 @@ import {
   tagOnly, text, type Automaton, type Pat, type Range,
 } from "./pattern.js"
 import {
-  BIG, BUILTINS, LIMITS, capNumber, checkNames, codePoints, constant, depthForm, evaluator, floatArgs, inline, invalid, kindOf, newWidest, present, sizeForm,
+  BUILTINS, LIMITS, checkNames, codePoints, constant, depthForm, digitsValue, evaluator, floatArgs, inline, invalid, kindOf, newWidest, sizeForm,
   type ArgType, type Capture, type Env, type Fn, type Scope,
 } from "./expr.js"
 import { RuleError, run, sub, WORDS, type Binder, type ClassItem, type Clause, type Cond, type Definition, type Expr, type PatAst, type Rule, type Task } from "./syntax.js"
@@ -113,6 +113,8 @@ const defer = (defs: Defs, step: number, code: "rule-invalid" | "rule-too-large"
 }
 
 const FIXED = { match: "does not match", range: "a capture is out of its range", cond: "a condition does not hold" }
+/** The capture offsets of an `is` not matched yet. */
+const NO_CAPS: ArrayLike<number> = new Int32Array(0)
 
 // ── sizes on the syntax: nodes and nesting ───────────────────
 
@@ -170,10 +172,15 @@ const checkNesting = (depth: number, defs: Defs) => {
 
 // ── patterns ─────────────────────────────────────────────────
 
+/** A capture's range (`{c: p in a..b}`): its start's index in the capture offsets, its ends, the message. */
+interface Bounds { readonly at: number; readonly lo: bigint; readonly hi: bigint; readonly msg: string }
+/** What a match checks after it, in post-order: capture ranges, and named patterns' conditions. */
+type Check = Step | Bounds
+
 interface Ctx {
   readonly match: number
   readonly slots: { n: number }
-  readonly checks: Step[]
+  readonly checks: Check[]
   readonly inRep: boolean
   /** The `is` condition's message: for a failed range and a named pattern's condition without its own. */
   readonly isMsg: string | undefined
@@ -239,7 +246,7 @@ function* resolveT(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Task<Resolv
       const c: Capture = { slot: allocate(ctx, defs), match: ctx.match, int: range !== undefined, maxLen, absent: false, iv: range ?? [0n, 0n] }
       if (range !== undefined && min < 1) invalid(`the integer capture ${ast.name} can be empty`)
       scope.set(ast.name, { k: "cap", c })
-      if (range !== undefined) ctx.checks.push(rangeCheck(c, range, ctx.isMsg ?? FIXED.range))
+      if (range !== undefined) ctx.checks.push({ at: 2 * c.slot, lo: range[0], hi: range[1], msg: ctx.isMsg ?? FIXED.range })
       return { pat: cap(c.slot, r.pat), always: new Set([...r.always, ast.name]) }
     }
   }
@@ -269,12 +276,47 @@ function integerRange(name: string, p: Pat, [lo, hi]: readonly [Expr, Expr], def
   return [x, y]
 }
 
-const rangeCheck = (c: Capture, [lo, hi]: readonly [bigint, bigint], msg: string): Step => {
-  const [has, num, big, nlo, nhi] = [present(c), capNumber(c), BIG.int(c), Number(lo), Number(hi)]
-  const inRange = c.maxLen <= 15
-    ? (env: Env) => { const x = num(env); return x >= nlo && x <= nhi }
-    : (env: Env) => { const x = big(env); return x >= lo && x <= hi }
-  return (env) => (!has(env) || inRange(env) ? undefined : msg)
+/**
+ * Ranges checked one after another, of the captures of match `m`, as one step: the first that fails gives its
+ * message; one whose capture took no part passes.
+ */
+const rangeChecks = (m: number, ranges: readonly Bounds[]): Step => {
+  const at = Int32Array.from(ranges, (r) => r.at)
+  const [nlo, nhi] = [Float64Array.from(ranges, (r) => Number(r.lo)), Float64Array.from(ranges, (r) => Number(r.hi))]
+  return (env) => {
+    const caps = env.caps[m]!
+    const s = env.texts[m]!
+    for (let k = 0; k < at.length; k++) {
+      const start = caps[at[k]!]!
+      if (start < 0) continue
+      const end = caps[at[k]! + 1]!
+      // Below 2^53 a capture's number is exact, and comparing it with the ends as doubles is too (rounding keeps
+      // order); a capture of more than 15 digits that reads beyond is compared as a BigInt.
+      const x = digitsValue(s, start, end)
+      const out = x <= Number.MAX_SAFE_INTEGER ? x < nlo[k]! || x > nhi[k]! : outside(BigInt(s.slice(start, end)), ranges[k]!)
+      if (out) return ranges[k]!.msg
+    }
+    return undefined
+  }
+}
+const outside = (x: bigint, r: Bounds) => x < r.lo || x > r.hi
+
+/** A match's checks as steps: ranges next to each other are one. */
+const checkSteps = (m: number, checks: readonly Check[]): Step[] => {
+  const steps: Step[] = []
+  for (let i = 0; i < checks.length; ) {
+    const first = checks[i]!
+    if (typeof first === "function") {
+      steps.push(first)
+      i++
+      continue
+    }
+    let j = i
+    while (j < checks.length && typeof checks[j] !== "function") j++
+    steps.push(rangeChecks(m, checks.slice(i, j) as Bounds[]))
+    i = j
+  }
+  return steps
 }
 
 /** One use of a named pattern with captures or conditions: its own scope and slots, its conditions checked when it took part. */
@@ -286,9 +328,10 @@ function* instanceT(def: NamedPattern, ctx: Ctx, defs: Defs): Task<Pat> {
   const r = yield* sub(resolveT(def.ast, scope, { ...ctx, inRep: false }, defs))
   markAbsent(scope, r.always)
   if (marker === undefined) return r.pat
-  const took = (env: Env) => env.caps[ctx.match]![2 * marker] !== -1
+  // Checked when the pattern took part: its marker's start is set.
+  const [m, at] = [ctx.match, 2 * marker]
   for (const step of conditions(def.conds, scope, defs, { fallback: ctx.isMsg, nodes: ctx.nodes })) {
-    ctx.checks.push((env) => (took(env) ? step(env) : undefined))
+    ctx.checks.push((env) => (env.caps[m]![at] !== -1 ? step(env) : undefined))
   }
   const p = cap(marker, r.pat)
   markers.add(p)
@@ -361,7 +404,10 @@ function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: Cond
     // Names as written (§6.6), also an argument whose parameter the body ignores: not the inlined form.
     const floats = floatArgs(e, scope)
     if (floats.length === 0) return (env) => (f(env) ? undefined : msg)
-    return (env) => (floats.some((i) => Number.isNaN(env.args[i])) || !f(env) ? msg : undefined)
+    return (env) => {
+      for (let i = 0; i < floats.length; i++) if (Number.isNaN(env.args[floats[i]!])) return msg
+      return f(env) ? undefined : msg
+    }
   })
 }
 
@@ -390,13 +436,14 @@ function matcher(p: PatAst, msg: string | undefined, scope: Scope, defs: Defs, m
   const auto = compilePattern(r.pat, ctx.slots.n, defs, astNodes(p, defs))
   defs.stats.get(defs.current.name)?.push({ positions: positions(r.pat), captures: ctx.slots.n })
   const fail = msg ?? FIXED.match
+  const checks = checkSteps(m, ctx.checks)
   const test = (env: Env, s: string): string | undefined => {
     const caps = match(auto!, s)
     if (caps === undefined) return fail
     env.texts[m] = s
     env.caps[m] = caps
-    for (const check of ctx.checks) {
-      const why = check(env)
+    for (let i = 0; i < checks.length; i++) {
+      const why = checks[i]!(env)
       if (why !== undefined) return why
     }
     return undefined
@@ -464,8 +511,14 @@ function bind(b: Binder, args: readonly Arg[], path: readonly number[], scope: S
   })
 }
 
-const at = (value: unknown, path: readonly number[]): unknown =>
-  path.reduce((v, i) => (v as { readonly values: readonly unknown[] }).values[i], value)
+/** Reads the argument at `path` of a decoded value (`values[i]`, case by case). */
+const reader = (path: readonly number[]): ((value: unknown) => unknown) => {
+  type Case = { readonly values: readonly unknown[] }
+  const [i, j] = path
+  if (path.length === 1) return (v) => (v as Case).values[i!]
+  if (path.length === 2) return (v) => ((v as Case).values[i!] as Case).values[j!]
+  return (value) => path.reduce((v, k) => (v as Case).values[k], value)
+}
 
 /** A case clause: its binder's arguments read from the decoded value, then its conditions in source order. */
 function caseClause(args: readonly Arg[], c: Extract<Clause, { k: "case" }>, defs: Defs): RuleCheck {
@@ -482,11 +535,15 @@ function caseClause(args: readonly Arg[], c: Extract<Clause, { k: "case" }>, def
   checkNesting(Math.max(0, ...c.conds.map((x) => exprDepth(x.e, defs))), defs)
   const steps = conditions(c.conds, scope, defs, { fallback: undefined, nodes: nodeCount, matches: { n: 0 }, bounds })
   if (nodeCount.n > LIMITS.nodes) defer(defs, SIZE, "rule-too-large", `conditions of more than ${LIMITS.nodes} nodes after inlining`)
-  const width = steps.length
+  const readers = paths.map(reader)
+  // One env, reused: a check runs to its end before the next starts (none checks a rule inside another), and a
+  // condition reads the match of an `is` only after it, which this check ran.
+  const values = readers.map(() => undefined as unknown)
+  const env: Env = { args: values, texts: steps.map(() => ""), caps: steps.map(() => NO_CAPS) }
   return (value) => {
-    const env: Env = { args: paths.map((p) => at(value, p)), texts: new Array(width), caps: new Array(width) }
-    for (const step of steps) {
-      const why = step(env)
+    for (let i = 0; i < readers.length; i++) values[i] = readers[i]!(value)
+    for (let i = 0; i < steps.length; i++) {
+      const why = steps[i]!(env)
       if (why !== undefined) return why
     }
     return undefined
@@ -504,7 +561,9 @@ function tagClause(name: string, clause: Extract<Clause, { k: "tag" }>, defs: De
   const { auto, test } = matcher(clause.p, clause.msg, new Map(), defs, 0, nodes, undefined)
   if (nodes.n > LIMITS.nodes) defer(defs, SIZE, "rule-too-large", `conditions of more than ${LIMITS.nodes} nodes after inlining`)
   if (auto !== undefined && !tagOnly(auto)) defer(defs, PATTERNS, "rule-invalid", `the tag pattern of ${name} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)`)
-  return (tag) => test({ args: [], texts: [], caps: [] }, tag)
+  // One env, reused (as a case clause's).
+  const env: Env = { args: [], texts: [""], caps: [NO_CAPS] }
+  return (tag) => test(env, tag)
 }
 
 /**
@@ -513,6 +572,13 @@ function tagClause(name: string, clause: Extract<Clause, { k: "tag" }>, defs: De
  * when the type's case takes arguments (a record case `T {}` too). A value of no case of the type (the batch
  * format's `TYPE(s)`, rules.md Appendix A) has one when it holds more than its tag.
  */
+/** A decoded variant value's tag (see `tagOf`). */
+const tagName = (value: unknown): string => {
+  if (typeof value === "string") return value
+  const v = value as { readonly _tag: string; readonly tag?: string }
+  return v._tag === "@unknown" ? v.tag! : v._tag
+}
+
 function tagOf(value: unknown, cases: ReadonlyMap<string, readonly Arg[]>): { readonly tag: string; readonly payload: boolean } {
   if (typeof value === "string") return { tag: value, payload: false }
   const v = value as { readonly _tag: string; readonly tag?: string; readonly value?: { readonly args?: readonly unknown[] } }
@@ -559,11 +625,16 @@ function defineType(item: TypeItem, defs: Defs): TypeDef {
     else [tag, withPayload] = [tagClause(name, c, defs), c.msg ?? FIXED.match]
   }
   // §9.1: the tag clause first (a value with a payload fails it), then the clause of the value's case.
-  const own = (value: unknown): string | undefined => {
-    const t = tagOf(value, cases)
-    const why = tag === undefined ? undefined : t.payload ? withPayload : tag(t.tag)
-    return why ?? byCase.get(t.tag)?.(value)
-  }
+  const tagged = tag
+  const only = byCase.size === 1 ? [...byCase][0]! : undefined
+  const own: RuleCheck = tagged === undefined
+    ? only !== undefined
+      ? (value) => (tagName(value) === only[0] ? only[1](value) : undefined)
+      : (value) => byCase.get(tagName(value))?.(value)
+    : (value) => {
+      const t = tagOf(value, cases)
+      return (t.payload ? withPayload : tagged(t.tag)) ?? byCase.get(t.tag)?.(value)
+    }
   return { cases, own, tag }
 }
 
