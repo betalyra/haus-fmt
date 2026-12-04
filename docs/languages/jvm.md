@@ -102,25 +102,18 @@ All the mappings: [host types](/docs/types#host-types-in-each-language).
 
 ## What else you need to know
 
-**Packages, rules and codecs.** A compile has the packages it is given and looks for none. The official packages (`@haus-fmt/money`, `geo`, `uuid`) are built in, with their rules, which are on by default. Others are values: `HausPackage.of(manifest, schema)` from plain data, or read with `HausPackage.read(dir)`, `readFolder(folder)` or `readResources(classLoader, prefix)` for a package in a jar. Packages go with the sources, codecs on the compiled schema:
+**Packages, rules and codecs.** A compile has the packages it is given and looks for none. The official packages (`@haus-fmt/money`, `geo`) and the standard modules (`std/time`, `std/uuid`) are built in. Others are values: `HausPackage.of(manifest, schema)` from plain data, or read with `HausPackage.read(dir)`, `readFolder(folder)` or `readResources(classLoader, prefix)` for a package in a jar. Packages go with the sources, codecs on the compiled schema:
 
 ```java
 Schema schema = Schema.compile(Sources.read("order.schema.haus")
-        .withPackage(HausPackage.read(Path.of("vendor/acme")).shapeOnly()))   // its rules not checked
-    .withCodec(MoneyCodecs.MONEY);                                              // org.hausfmt.ext.money
+        .withPackage(HausPackage.read(Path.of("vendor/acme"))))
+    .withCodec(MoneyCodecs.MONEY);                                // org.hausfmt.ext.money
 
 schema.decode("Root", Haus.parse(text));   // Money(1, Eur): rule-rejected, with or without codecs
 schema.warnings();                         // unused-codec for a codec whose id no type has
 ```
 
-A type the schema reaches whose package gives it a rule needs an implementation: a compile without one fails with `missing-rule`, unless you take the package shape-only (`pkg.shapeOnly()`) or supply the rule, a `Rule` that gets the value the schema decoded and returns the reason it rejects it:
-
-```java
-HausPackage ids = HausPackage.read(Path.of("vendor/ids")).withRule("Id", v ->
-    ((Value.Text) v).value().length() == 26 ? Optional.empty() : Optional.of("an id has 26 characters"));
-```
-
-A `missing-rule` lists every type that lacks its rule in `e.missing()` (`HausException.MissingRule` records, `type()` and `rule()`, sorted by type id; `missing` in `toJson()`). A rule's rejection is `rule-rejected`, with `e.type()` and `e.rule()`. `Codec.of(id, Host.class, decode, encode)` chooses a host type; it runs after the rule and may reject more: `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. Two codecs for one id, or one for a generic type or a `Stream`, throw `IllegalArgumentException`. [What haus checks](/docs/checks), [`missing-rule`](/docs/errors#missing-rule)
+Rules are written in schema files, a package's `schema.haus` and the standard modules' too, in the rule language, and every one is checked on every value of its type, always, by the library's rule engine. A rule's rejection is `rule-rejected`, with the type's id in `e.type()` and the rule's message in `e.reason()`; std/time's types report `invalid-time` at the string instead. A manifest with the field `rules` of packages.md 0.2 is `package-manifest`, and `import @haus-fmt/uuid` says to import `std/uuid`. `Codec.of(id, Host.class, decode, encode)` chooses a host type; it runs after the rule and may reject more: `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. Two codecs for one id, or one for a generic type or a `Stream`, throw `IllegalArgumentException`. [What haus checks](/docs/checks)
 
 - **Values.** Values are checked when they are built: `Value.number`, `string`, `array`, `record` and `variant` apply the default limits (`number-too-long`, `nesting-too-deep` past 256 levels, `too-many-nodes`, …). They are immutable, so writing them, `value.canonical()`, `value.hash()`, `equals` and `Haus.compare` never fail.
 
