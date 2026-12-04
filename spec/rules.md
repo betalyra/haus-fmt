@@ -1180,7 +1180,8 @@ its `=` lines give that error's code). A file with another error of core §14
 answer is not compared. It still resolves the file's types as the core does (spreads, aliases,
 record cases) where a step needs them, such as examples against the shape and
 `=` lines. A type with a rule whose shape reaches a type the file doesn't
-define (a typo, or an imported type), directly or through the types it names
+define (a typo, an imported type, or a parameter the type doesn't have, such
+as `closed < T tring >`), directly or through the types it names
 (`type X = Strig` and a case `U X`), is `rule-invalid`, in its first step
 (place); a type without a rule may, and the file loads (its `=` lines give
 `err unknown-type`, as above). A type defined twice is `rule-invalid` there, in the first step of

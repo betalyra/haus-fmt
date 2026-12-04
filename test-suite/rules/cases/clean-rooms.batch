@@ -537,3 +537,13 @@ type L = closed < L Float64 >
 === cases
 === expected
 00038 load err rule-invalid
+
+=== rules a ruled type naming a parameter it doesn't have is rule-invalid in a runner (nine-way fuzz)
+type T = closed < T tring >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("")
+=== cases
+=== expected
+00039 load err rule-invalid
