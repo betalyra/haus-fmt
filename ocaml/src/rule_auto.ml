@@ -38,45 +38,6 @@ module Cset = struct
   let tag_chars = union alnum (single 95)
 end
 
-(* ── rows of bits: one bit per position ── *)
-
-module Bits = struct
-  (* 62 bits to a word: the powers of two below 2^62 are positive and leave
-     different remainders mod 67, as 2 has order 66 mod 67. *)
-  let width = 62
-
-  let log2 =
-    let t = Array.make 67 0 in
-    for k = 0 to width - 1 do t.((1 lsl k) mod 67) <- k done;
-    t
-
-  (* The index of the lowest bit set in [w], which is not 0. *)
-  let lowest w = Array.unsafe_get log2 ((w land -w) mod 67)
-
-  (* The words of a row of [n] bits. *)
-  let words n = (n + width - 1) / width
-
-  (* Sets bit [i] of the row that starts at word [at] of [rows]. *)
-  let set rows at i =
-    let w = at + (i / width) in
-    rows.(w) <- rows.(w) lor (1 lsl (i mod width))
-
-  (* The bits set in [row], in ascending order. *)
-  let elements (row : int array) =
-    let rec count w acc = if w = 0 then acc else count (w land (w - 1)) (acc + 1) in
-    let out = Array.make (Array.fold_left (fun acc w -> count w acc) 0 row) 0 in
-    let k = ref 0 in
-    for i = 0 to Array.length row - 1 do
-      let w = ref row.(i) in
-      while !w <> 0 do
-        out.(!k) <- (i * width) + lowest !w;
-        incr k;
-        w := !w land (!w - 1)
-      done
-    done;
-    out
-end
-
 (* ── the expansion (§5.5) ── *)
 
 (* Positions and tags are numbered as they are made, each with its own
@@ -125,24 +86,12 @@ type dstate = { set : int array; trans : int array; tevs : events array; quick :
 
 let several : events = [| -1 |]
 
-(* Sets of positions, hashed on all their positions: [Hashtbl.hash] looks at
-   the first few only, which many sets of a large pattern share. *)
-module Sets = Hashtbl.Make (struct
-  type t = int array
-
-  let equal (a : t) (b : t) = a = b
-  let hash (a : t) = Array.fold_left (fun h p -> (h * 31) + p) 0 a
-end)
-
 type dfa = {
   mutable states : dstate array;
       (** read without the lock: the first [count] are the states (the rest
-          is room to grow); replaced by a copy twice as long when full *)
-  count : int Atomic.t;
-      (** set once the new state is in [states]: a domain that reads [count]
-          and then [states] finds the first [count] states there *)
-  index : int Sets.t;
-  mutable held : int;  (** the positions in the sets of the states *)
+          is room to grow); replaced by a copy when one is added *)
+  mutable count : int;
+  index : (int array, int) Hashtbl.t;
   lock : Mutex.t;  (** taken to add a state or a transition *)
 }
 
@@ -157,11 +106,6 @@ type auto = {
       (** per state and ASCII character (state × 128 + c), the edges that read
           it: filled when first needed *)
   preds : (int * events) array array;  (** per position, the edges into it *)
-  words : int;  (** the words of a row of bits, one bit per position *)
-  targets : int array;  (** per state, the row of its edges' targets *)
-  lo : int array;  (** per state, the first word of its row not 0 *)
-  hi : int array;  (** per state, the last word of its row not 0 *)
-  on_ascii : int array;  (** per ASCII character, the row of the positions whose sets hold it *)
   dfa : dfa;
 }
 
@@ -258,14 +202,6 @@ let build (b : builder) (x : x) : auto =
   in
   let final = Array.make (n + 1) None in
   List.iter (fun (p, t) -> final.(p) <- Some (Array.of_list t)) g.last;
-  let words = Bits.words n in
-  let targets = Array.make ((n + 1) * words) 0 in
-  Array.iteri (fun p l -> List.iter (fun (q, _) -> Bits.set targets (p * words) q) l) follow;
-  let nonzero p w = targets.((p * words) + w) <> 0 in
-  let rec up p w = if w < words && not (nonzero p w) then up p (w + 1) else w in
-  let rec down p w = if w >= 0 && not (nonzero p w) then down p (w - 1) else w in
-  let on_ascii = Array.make (128 * words) 0 in
-  Array.iteri (fun q f -> Bytes.iteri (fun c b -> if b = '\001' then Bits.set on_ascii (c * words) q) f) ascii;
   final.(n) <- Option.map Array.of_list g.null;
   {
     ntags = b.ntags;
@@ -279,101 +215,56 @@ let build (b : builder) (x : x) : auto =
       (let pr = Array.make (n + 1) [] in
        Array.iteri (fun p l -> List.iter (fun (q, t) -> pr.(q) <- (p, Array.of_list t) :: pr.(q)) l) follow;
        Array.map Array.of_list pr);
-    words;
-    targets;
-    lo = Array.init (n + 1) (fun p -> up p 0);
-    hi = Array.init (n + 1) (fun p -> down p (words - 1));
-    on_ascii;
-    dfa = { states = [||]; count = Atomic.make 0; index = Sets.create 16; held = 0; lock = Mutex.create () };
+    dfa = { states = [||]; count = 0; index = Hashtbl.create 16; lock = Mutex.create () };
   }
 
-(* Two different readings of one text (§5.5), on the pairs of states reached
-   on the same text (§9.6, the note): from a pair (p, q), the pairs (x, y)
-   for each target x of p's edges and each y in the row of q's targets ANDed
-   with the row of the positions whose sets meet x's, each unordered pair
-   visited once. [build] has already found two edges from one state to one
-   target with different tags, and two final tag sequences of one state;
-   what is left is a pair of different states that leads into one state, or
-   whose states are both final. Every position reads some character and
-   reaches a final state, so either makes two readings of some text. *)
+(* Two different paths that read one text and both end in a final state
+   (§5.5): pairs of states reached on the same text, and whether the two
+   paths have differed. A pair is canonical with the smaller state first. *)
 let ambiguous (a : auto) =
   let n = Array.length a.sets in
   let states = n + 1 in
-  let words = a.words and targets = a.targets in
-  let final = Array.map Option.is_some a.final in
-  (* the positions whose sets meet each position's, a row per distinct set *)
-  let classes = Hashtbl.create 16 in
-  let cls =
-    Array.map
-      (fun set ->
-        match Hashtbl.find_opt classes set with
-        | Some k -> k
-        | None ->
-            let k = Hashtbl.length classes in
-            Hashtbl.replace classes set k;
-            k)
-      a.sets
+  let meets = Hashtbl.create 64 in
+  let intersect p q =
+    if p = q then true
+    else
+      let k = (min p q * states) + max p q in
+      match Hashtbl.find_opt meets k with
+      | Some r -> r
+      | None ->
+          let r = Cset.intersects a.sets.(p) a.sets.(q) in
+          Hashtbl.replace meets k r;
+          r
   in
-  let distinct = Array.make (Hashtbl.length classes) [] in
-  Hashtbl.iter (fun set k -> distinct.(k) <- set) classes;
-  let members = Array.make (Array.length distinct * words) 0 in
-  Array.iteri (fun x k -> Bits.set members (k * words) x) cls;
-  let meets = Array.make (Array.length distinct * words) 0 in
-  Array.iteri
-    (fun k set ->
+  let seen = Hashtbl.create 256 in
+  let queue = Queue.create () in
+  let push p q d =
+    let p, q = if p <= q then (p, q) else (q, p) in
+    let key = (((p * states) + q) * 2) + if d then 1 else 0 in
+    if not (Hashtbl.mem seen key) then begin
+      Hashtbl.replace seen key ();
+      Queue.push (p, q, d) queue
+    end
+  in
+  push n n false;
+  let found = ref false in
+  while (not !found) && not (Queue.is_empty queue) do
+    let p, q, d = Queue.pop queue in
+    if d && a.final.(p) <> None && a.final.(q) <> None then found := true
+    else begin
+      let ep = a.edges.(p) and eq = a.edges.(q) in
       Array.iteri
-        (fun l set' ->
-          if Cset.intersects set set' then
-            for w = 0 to words - 1 do
-              meets.((k * words) + w) <- meets.((k * words) + w) lor members.((l * words) + w)
-            done)
-        distinct)
-    distinct;
-  (* The walk over the pairs, in one loop without closures: in OCaml 5 a
-     store into an array or a ref on the heap is a release store, which
-     would dominate the cost of a pair. So the pairs to visit are kept in
-     bytes, two 32-bit numbers each, and the counters are local. A pair (p,
-     q), p <= q, is bit p * states + q of [visited]. *)
-  let visited = Bytes.make (((states * states) + 7) / 8) '\000' in
-  let first_visit x y =
-    let k = if x <= y then (x * states) + y else (y * states) + x in
-    let byte = Bytes.get_uint8 visited (k lsr 3) and bit = 1 lsl (k land 7) in
-    byte land bit = 0 && (Bytes.set_uint8 visited (k lsr 3) (byte lor bit); true)
-  in
-  let stack = ref (Bytes.create 4096) and top = ref 0 in
-  ignore (first_visit n n);
-  Bytes.set_int32_le !stack 0 (Int32.of_int n);
-  Bytes.set_int32_le !stack 4 (Int32.of_int n);
-  top := 8;
-  let exception Found in
-  match
-    while !top > 0 do
-      top := !top - 8;
-      let p = Int32.to_int (Bytes.get_int32_le !stack !top) and q = Int32.to_int (Bytes.get_int32_le !stack (!top + 4)) in
-      if p <> q && final.(p) && final.(q) then raise Found;
-      let ep = a.edges.(p) in
-      for e = 0 to Array.length ep - 1 do
-        let x = fst ep.(e) in
-        let m = cls.(x) * words in
-        for w = a.lo.(q) to a.hi.(q) do
-          let ys = ref (targets.((q * words) + w) land meets.(m + w)) in
-          while !ys <> 0 do
-            let y = (w * Bits.width) + Bits.lowest !ys in
-            ys := !ys land (!ys - 1);
-            if x = y && p <> q then raise Found;
-            if first_visit x y then begin
-              if !top = Bytes.length !stack then stack := Bytes.extend !stack 0 (Bytes.length !stack);
-              Bytes.set_int32_le !stack !top (Int32.of_int x);
-              Bytes.set_int32_le !stack (!top + 4) (Int32.of_int y);
-              top := !top + 8
-            end
-          done
-        done
-      done
-    done
-  with
-  | () -> false
-  | exception Found -> true
+        (fun i (p', t1) ->
+          Array.iteri
+            (fun j (q', t2) ->
+              (* on a pair not yet apart (p = q), each unordered pair of edges once *)
+              if (d || p <> q || j >= i) && intersect p' q' then
+                push p' q' (d || p <> q || p' <> q' || t1 <> t2))
+            eq)
+        ep
+    end
+  done;
+  !found
 
 (* Every text accepted is a tag, [A-Z][A-Za-z0-9_]*, and not empty (§4.3). *)
 let only_tags (a : auto) =
@@ -431,13 +322,11 @@ let copy_apply caps (ev : events) at =
    path per position: the tags' byte offsets of the one reading (open,
    close; -1 for a tag that took no part), or [None] when the pattern doesn't
    accept [s]. A path's offsets are shared with the paths it forked from and
-   copied when it crosses a tag; without tags, there are none to carry. The
-   fallback of [run]. *)
+   copied when it crosses a tag. The fallback of [run]. *)
 let run_nfa (a : auto) (s : string) : int array option =
   let n = Array.length a.sets in
   let len = String.length s in
-  let tags = a.ntags > 0 in
-  let caps0 = if tags then Array.make (2 * a.ntags) (-1) else [||] in
+  let caps0 = if a.ntags = 0 then [||] else Array.make (2 * a.ntags) (-1) in
   let cur_p = ref (Array.make (n + 1) 0) and cur_c = ref (Array.make (n + 1) caps0) in
   let nxt_p = ref (Array.make (n + 1) 0) and nxt_c = ref (Array.make (n + 1) caps0) in
   !cur_p.(0) <- n;
@@ -450,7 +339,7 @@ let run_nfa (a : auto) (s : string) : int array option =
       for e = 0 to Array.length es - 1 do
         let q, ev = Array.unsafe_get es e in
         !nxt_p.(!nn) <- q;
-        if tags then !nxt_c.(!nn) <- copy_apply !cur_c.(k) ev !i;
+        !nxt_c.(!nn) <- copy_apply !cur_c.(k) ev !i;
         incr nn
       done
     done;
@@ -472,44 +361,35 @@ let run_nfa (a : auto) (s : string) : int array option =
 
 (* ── the lazy DFA ── *)
 
-(* The cache of DFA states is full at 4096 states, or when their sets hold
-   2^18 positions: a state is made in time linear in its set, as a step of
-   the position automaton is, and pays off only when it is used again. *)
 let max_dfa_states = 4096
-let max_dfa_held = 1 lsl 18
 
 (* Under the lock: the number of the DFA state of [set], made if new; -3
    when the cache is full. *)
 let intern (a : auto) (set : int array) =
   let d = a.dfa in
-  match Sets.find_opt d.index set with
+  match Hashtbl.find_opt d.index set with
   | Some k -> k
   | None ->
-      let k = Atomic.get d.count in
-      if k >= max_dfa_states || d.held + Array.length set > max_dfa_held then -3
+      if d.count >= max_dfa_states then -3
       else begin
         let fin = ref (-1) in
-        Array.iter (fun p -> if !fin < 0 && Option.is_some a.final.(p) then fin := p) set;
+        Array.iter (fun p -> if !fin < 0 && a.final.(p) <> None then fin := p) set;
         let st = { set; trans = Array.make 128 (-2); tevs = Array.make 128 several; quick = Array.make 128 (-1); dfinal = !fin } in
-        if k = Array.length d.states then d.states <- Array.append d.states (Array.make (max 8 k) st);
-        d.states.(k) <- st;
-        d.held <- d.held + Array.length set;
-        Atomic.set d.count (k + 1);
-        Sets.replace d.index set k;
+        let k = d.count in
+        let states = if k < Array.length d.states then Array.copy d.states else Array.append d.states (Array.make (max 8 k) st) in
+        states.(k) <- st;
+        d.states <- states;
+        d.count <- k + 1;
+        Hashtbl.replace d.index set k;
         k
       end
 
-(* DFA state [k], made by this domain or seen in a transition. *)
-let state (a : auto) k =
-  if k < Atomic.get a.dfa.count then Array.unsafe_get a.dfa.states k
-  else Mutex.protect a.dfa.lock (fun () -> a.dfa.states.(k))
-
 let start_state (a : auto) =
-  if Atomic.get a.dfa.count > 0 then 0 else Mutex.protect a.dfa.lock (fun () -> intern a [| Array.length a.sets |])
+  if a.dfa.count > 0 then 0 else Mutex.protect a.dfa.lock (fun () -> intern a [| Array.length a.sets |])
 
 (* The DFA state after [k] on [c]: -1 when none, -3 when the cache is full. *)
 let rec dnext (a : auto) k c =
-  let count = Atomic.get a.dfa.count in
+  let count = a.dfa.count in
   let states = a.dfa.states in
   if k < count && k < Array.length states then begin
     let st = Array.unsafe_get states k in
@@ -524,23 +404,9 @@ and slow a k c =
       let t = if c < 128 then st.trans.(c) else -2 in
       if t >= -1 then t
       else begin
-        let words = a.words in
-        let next = Array.make words 0 in
-        Array.iter
-          (fun p ->
-            for w = a.lo.(p) to a.hi.(p) do
-              next.(w) <- next.(w) lor a.targets.((p * words) + w)
-            done)
-          st.set;
-        let set =
-          if c < 128 then begin
-            for w = 0 to words - 1 do
-              next.(w) <- next.(w) land a.on_ascii.((c * words) + w)
-            done;
-            Bits.elements next
-          end
-          else Array.of_list (List.filter (fun q -> mem a q c) (Array.to_list (Bits.elements next)))
-        in
+        let next = ref [] in
+        Array.iter (fun p -> Array.iter (fun (q, _) -> if mem a q c then next := q :: !next) (edges_on a p c)) st.set;
+        let set = Array.of_list (List.sort_uniq compare !next) in
         let r = if Array.length set = 0 then -1 else intern a set in
         if c < 128 && r <> -3 then begin
           (if Array.length st.set = 1 && Array.length set = 1 then
@@ -573,7 +439,7 @@ let cp_width b = if b < 0x80 then 1 else if b < 0xE0 then 2 else if b < 0xF0 the
 let run_single (a : auto) (s : string) (caps : int array) =
   let len = String.length s in
   let cur = ref (start_state a) and i = ref 0 in
-  let count = Atomic.get a.dfa.count in
+  let count = a.dfa.count in
   let states = a.dfa.states in
   let known = Int.min count (Array.length states) in
   while !cur >= 0 && !i < len do
@@ -587,7 +453,7 @@ let run_single (a : auto) (s : string) (caps : int array) =
         let t = Array.unsafe_get st.trans b in
         let t = if t >= -1 then t else dnext a !cur b in
         if t >= 0 then begin
-          let ev = Array.unsafe_get st.tevs b in
+          let ev = Array.unsafe_get (Array.unsafe_get a.dfa.states !cur).tevs b in
           if ev == several then cur := -4
           else begin
             for e = 0 to Array.length ev - 1 do Array.unsafe_set caps (Array.unsafe_get ev e) !i done;
@@ -622,7 +488,7 @@ let matches (sc : scratch) (a : auto) (s : string) : bool =
     if single = -3 then from_nfa ()
     else if single < 0 then false
     else
-      let fin = (state a single).dfinal in
+      let fin = a.dfa.states.(single).dfinal in
       if fin < 0 then false
       else begin
         (match a.final.(fin) with Some ev -> for e = 0 to Array.length ev - 1 do caps.(ev.(e)) <- len done | None -> ());
@@ -637,7 +503,7 @@ let matches (sc : scratch) (a : auto) (s : string) : bool =
   let sts = sc.sts and offs = sc.offs in
   let cur = ref (start_state a) and i = ref 0 and k = ref 0 in
   (* a snapshot: a state made during this run is read through [dnext] *)
-  let count = Atomic.get a.dfa.count in
+  let count = a.dfa.count in
   let states = a.dfa.states in
   let known = Int.min count (Array.length states) in
   while !cur >= 0 && !i < len do
@@ -660,7 +526,7 @@ let matches (sc : scratch) (a : auto) (s : string) : bool =
   if !cur = -3 then from_nfa ()
   else if !cur < 0 then false
   else
-    let fin = (state a !cur).dfinal in
+    let fin = a.dfa.states.(!cur).dfinal in
     if fin < 0 then false
     else if not tags then true
     else begin
@@ -669,11 +535,12 @@ let matches (sc : scratch) (a : auto) (s : string) : bool =
       | Some ev -> for e = 0 to Array.length ev - 1 do caps.(ev.(e)) <- len done
       | None -> ());
       let q = ref fin in
+      let states = a.dfa.states in
       for step = !k - 1 downto 0 do
         let ps = Array.unsafe_get a.preds !q in
         let j = ref 0 in
         if Array.length ps > 1 then begin
-          let set = (state a (Array.unsafe_get sts step)).set in
+          let set = states.(Array.unsafe_get sts step).set in
           let member p =
             let lo = ref 0 and hi = ref (Array.length set - 1) and found = ref false in
             while (not !found) && !lo <= !hi do
