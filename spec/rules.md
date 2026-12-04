@@ -1074,6 +1074,10 @@ The check ends at the first ambiguity found:
 - or one state has two edges to one target with different tag sequences;
 - or one final state has two different final tag sequences.
 
+Stopping where two paths meet is exact because every position reads at least
+one character (§5.2) and can reach a final state. The last two stops can also
+be found while the automaton is built.
+
 At 1024 positions this takes milliseconds in a compiled language, about n²/2
 pairs at worst. Listing each pair's edges one by one instead can take seconds.
 Matching a long text then costs more than loading.
