@@ -2,8 +2,9 @@
 # (A trampolined step gets its sub-steps' results as Any: `_trampoline`.)
 """Expressions of the rule language (rules.md §6, §7.4, §7.5, §9.4): kinds, intervals, sizes, and code.
 
-Every pass recurses through `_trampoline`. A function is never inlined to be checked: its body is
-checked once per combination of its arguments' kinds (and intervals), and its sizes are forms in
+Every pass recurses through `_trampoline`. A function is never inlined to be checked: its parameters
+take their kinds at its first call, where its body is checked for kinds once (§6.4); its intervals
+are checked once per combination of its arguments' intervals, and its sizes are forms in
 its parameters (`NodeForm`, `DepthForm`), so `f_i(x) = f_(i-1)(x) + f_(i-1)(x)` costs one step per
 function. Only `compile` inlines, after the limits of §7 have bounded the result to 4096 nodes;
 the code it gives is postfix, run by a loop (`evaluate`).
@@ -97,7 +98,7 @@ DepthForm: TypeAlias = tuple[int, tuple[int | None, ...]]
 
 @dataclass(slots=True, eq=False)
 class Function:
-    """A `fn` definition, checked where it is defined; its kinds and intervals are checked at each call."""
+    """A `fn` definition, checked where it is defined; its kinds are fixed at its first call (§6.4)."""
 
     name: str
     params: tuple[str, ...]
@@ -106,7 +107,8 @@ class Function:
     nodes: NodeForm = (0, ())
     depth: DepthForm = (0, ())
     used: bool = False
-    kinds: dict[tuple[Kind, ...], Kind] = field(default_factory=dict[tuple[Kind, ...], Kind])
+    param_kinds: tuple[Kind, ...] | None = None
+    kind: Kind | None = None
     intervals: dict[tuple[Interval | None, ...], Interval | None] = field(
         default_factory=dict[tuple[Interval | None, ...], Interval | None]
     )
@@ -268,12 +270,17 @@ class Kinds:
                 kinds: list[Kind] = []
                 for a in args:
                     kinds.append((yield self.kind(a, env)))
-                key = tuple(kinds)
-                if (known := fn.kinds.get(key)) is not None:
-                    return known
-                params = {p: Var(k) for p, k in zip(fn.params, key, strict=True)}
-                result = yield self.kind(fn.body, params)
-                fn.kinds[key] = result
+                given = tuple(kinds)
+                if fn.param_kinds is not None:
+                    if given != fn.param_kinds:
+                        expected = ", ".join(describe(k) for k in fn.param_kinds)
+                        bad(f"{name} takes {expected}, the kinds of its first call (§6.4)", pos)
+                    assert fn.kind is not None
+                    return fn.kind
+                fn.param_kinds = given
+                params = {p: Var(k) for p, k in zip(fn.params, given, strict=True)}
+                result: Kind = yield self.kind(fn.body, params)
+                fn.kind = result
                 return result
             case Chain(first, rest):
                 literals(e, bad)

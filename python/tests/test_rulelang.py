@@ -276,6 +276,33 @@ def test_functions_are_checked_once_per_kind_never_inlined_naively() -> None:
     assert rule.check(Tagged("T", ("a",))) is None
 
 
+def test_a_function_s_parameters_take_the_kinds_of_its_first_call() -> None:
+    """rules.md §6.4: a later call with other kinds is rule-invalid; integer types are one kind."""
+    assert load_error(rule_text('same(len(s), 3) and same(s, "abc")', before="fn same(a, b) = a == b\n")).code == (
+        "rule-invalid"
+    )
+    assert load_error(rule_text("k(len(s)) and k(s)", before="fn k(x) = 1 > 0\n")).code == "rule-invalid"
+    assert parse_schema_file(rule_text("same(len(s), 3) or same(len(s), 4)", before="fn same(a, b) = a == b\n")).rules
+
+
+def test_reordered_arguments_of_three_kinds_load_fast() -> None:
+    """rules.md §6.4, clean-rooms.batch [36]: each body is checked for kinds once, not per combination."""
+    params = ", ".join(f"a{j}" for j in range(1, 10))
+    swapped = ", ".join(["a2", "a1", *(f"a{j}" for j in range(3, 10))])
+    rotated = ", ".join([*(f"a{j}" for j in range(2, 10)), "a1"])
+    fns = f"fn f1({params}) = 1 > 0\n" + "".join(
+        f"fn f{i}({params}) = f{i - 1}({swapped}) and f{i - 1}({rotated})\n" for i in range(2, 41)
+    )
+    text = (
+        f'{fns}type T = closed < T String Float64 >\n  by "test"\n'
+        "  where T(s, x): f40(s, len(s), x, s, len(s), x, s, len(s), x)\n"
+        '  ok  T("a", 1.0)\n  bad T("", 1.0)\n'
+    )
+    start = time.perf_counter()
+    assert load_error(text).code == "rule-invalid"
+    assert time.perf_counter() - start < 2
+
+
 # ── the conformance suite ──────────────────────────────────────
 
 
