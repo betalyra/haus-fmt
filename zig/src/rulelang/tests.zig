@@ -176,6 +176,24 @@ test "a chain of 20,000 operators and one of 5,000 functions" {
     }
 }
 
+test "the kinds of a function are fixed at its first call: the chain of clean-rooms [36] fails at once" {
+    // Each f_i calls f_(i-1) with its nine arguments, of three kinds,
+    // reordered two ways. Checked once per combination of argument kinds,
+    // that was exponential; with the kinds fixed at a function's first
+    // call (§6.4), the second call of f1 passes other kinds: rule-invalid.
+    const gpa = testing.allocator;
+    const params = "a1, a2, a3, a4, a5, a6, a7, a8, a9";
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    try text.print(gpa, "fn f1({s}) = 1 > 0\n", .{params});
+    for (2..41) |i| try text.print(gpa, "fn f{d}({s}) = f{d}(a2, a1, a3, a4, a5, a6, a7, a8, a9) and f{d}(a2, a3, a4, a5, a6, a7, a8, a9, a1)\n", .{ i, params, i - 1, i - 1 });
+    try text.appendSlice(gpa, "type T = closed < T String Float64 >\n  by \"t\"\n  where T(s, x): f40(s, len(s), x, s, len(s), x, s, len(s), x)\n  ok T(\"a\", 1.0)\n  bad T(\"\", 1.0)\n");
+    const start = std.Io.Clock.awake.now(testing.io);
+    try testing.expectEqual(errors.Code.@"rule-invalid", try loadError(text.items));
+    const took = start.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
+    try testing.expect(took < 500);
+}
+
 test "rules on the decode paths: text, check-only, JSON, encoding, Secret" {
     const gpa = testing.allocator;
     const text =

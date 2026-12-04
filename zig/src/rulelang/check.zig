@@ -5,9 +5,10 @@
 //!
 //! Every pass over a tree is a loop over its nodes (children before
 //! parents): bottom-up passes run forward, top-down passes backward. Calls
-//! are entered with an explicit stack of frames (`Interp`), memoized by the
-//! callee and what is known of its arguments, so a function's body is
-//! analysed once per combination (§6.4) and nothing recurses.
+//! are entered with an explicit stack of frames (`Interp`), so nothing
+//! recurses. A function's first call fixes its parameters' kinds, and its
+//! body is checked for kinds there, once (§6.4); intervals are worked out
+//! per call, memoized by the callee and its arguments' intervals.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -163,6 +164,14 @@ const Fn = struct {
     levels: []?u64 = &.{},
     /// The callee of each call node of the body, by node.
     callees: []u32 = &.{},
+    /// Its parameters' kinds and its body's kind, fixed at its first call
+    /// (§6.4); null before.
+    kinds: ?FnKinds = null,
+};
+
+const FnKinds = struct {
+    params: []const Kind,
+    result: Kind,
 };
 
 /// A named pattern, checked where it is defined.
@@ -1442,7 +1451,10 @@ fn singleCase(arg: *const schema.Expr, tag: []const u8) ?*const schema.Case {
 /// Runs the abstract interpretation `D` over an expression outside a
 /// function's body, entering calls with a stack of frames (no recursion)
 /// and memoizing each call by its callee and what `D` knows of its
-/// arguments (§6.4).
+/// arguments (§6.4). A `D` with `known` and `entered` keeps what it learns
+/// of a function past this expression: `known` gives a call's value
+/// without entering the body, `entered` is told the body's value at its
+/// call.
 fn runInterp(comptime D: type, d: *D, l: *Loader, e: Expr, callees: []const u32) Error!D.Val {
     const Frame = struct {
         func: ?u32,
@@ -1478,6 +1490,13 @@ fn runInterp(comptime D: type, d: *D, l: *Loader, e: Expr, callees: []const u32)
                 const callee = f.callees[f.pc];
                 const call = n.data.call;
                 for (call.args) |a| try d.callArgs(n.at, f.vals[a .. a + 1]);
+                if (@hasDecl(D, "known")) {
+                    if (try d.known(n.at, callee, f.vals, call.args)) |res| {
+                        f.vals[f.pc] = try d.ret(f.expr, f.pc, call.args.len, res);
+                        f.pc += 1;
+                        continue;
+                    }
+                }
                 key_buf.clearRetainingCapacity();
                 try key_buf.appendSlice(gpa, std.mem.asBytes(&callee));
                 for (call.args) |a| try d.key(f.vals[a], &key_buf);
@@ -1503,6 +1522,9 @@ fn runInterp(comptime D: type, d: *D, l: *Loader, e: Expr, callees: []const u32)
             f.pc += 1;
         }
         // The frame is done.
+        if (@hasDecl(D, "entered")) {
+            if (f.func) |callee| try d.entered(callee, f.env, f.vals[f.expr.root()]);
+        }
         const done = frames.pop().?;
         const result = done.vals[done.expr.root()];
         gpa.free(done.env);
@@ -1564,6 +1586,30 @@ const Typer = struct {
     /// may be absent is no argument.
     fn callArgs(t: *Typer, at: u32, args: []const TVal) Error!void {
         for (args) |a| try t.operand(at, a);
+    }
+
+    /// Step 2 at a call of a function called before: its arguments are of
+    /// the kinds of its first call (§6.4), and the call is of its body's
+    /// kind. Intervals are worked out per call (null: enter the body).
+    pub fn known(t: *Typer, at: u32, callee: u32, vals: []const TVal, args: []const u32) Error!?TVal {
+        if (t.intervals) return null;
+        const g = t.l.fns.items[callee];
+        const fixed = g.kinds orelse return null;
+        for (args, fixed.params, 0..) |a, k, i| if (vals[a].kind != k) {
+            return t.invalid(at, "argument {d} of {s} is {s}, but {s} at its first call", .{ i + 1, g.def.name, @tagName(vals[a].kind), @tagName(k) });
+        };
+        return .{ .kind = fixed.result };
+    }
+
+    /// Step 2 at a function's first call: its parameters' kinds are fixed,
+    /// and its body's kind with them.
+    pub fn entered(t: *Typer, callee: u32, env: []const TVal, result: TVal) Error!void {
+        if (t.intervals) return;
+        const g = &t.l.fns.items[callee];
+        if (g.kinds != null) return;
+        const params = try t.l.arena.alloc(Kind, env.len);
+        for (env, params) |v, *k| k.* = v.kind;
+        g.kinds = .{ .params = params, .result = result.kind };
     }
 
     fn ret(_: *Typer, _: Expr, _: u32, _: usize, result: TVal) Error!TVal {
