@@ -1056,6 +1056,24 @@ an unambiguous pattern each position on it has one predecessor. A binding
 checks every rule, a standard module's included, with its rule engine: no
 code of its own for particular types. Loading may take time quadratic in the positions of a pattern.
 
+*Note (not normative).* Most of the load time goes into the ambiguity check
+(§5.5), and it is fast when it works on rows of bits:
+- for each state, the row of the positions its edges lead to;
+- for each position, the row of the positions whose character sets meet its
+  own.
+
+From a pair `(p, q)`, the next pairs are `(x, y)` for each target `x` of `p`'s
+edges and each `y` in `targets(q) ∧ meets(x)`, 64 positions to a machine word.
+Each unordered pair is visited at most once. The check ends at the first
+ambiguity found:
+- a pair of different states leads into one state;
+- or both states of such a pair are final;
+- or one state has two edges to one target with different tag sequences;
+- or one final state has two different final tag sequences.
+
+At 1024 positions this takes milliseconds in a compiled language. Listing
+each pair's edges one by one instead can take seconds.
+
 ## 10. Examples, run by tools
 
 A rule's examples document it beside its text. An `ok` example holds when it
