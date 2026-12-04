@@ -237,6 +237,11 @@ final class SchemaTypes {
     Rule rule;
 
     String ruleName;
+    /**
+     * The type's rule in the rule language (spec/rules.md §9), or null for a type without one. Set
+     * once, when the schema is compiled.
+     */
+    TypeRule typeRule;
     final int idx; // its index among the schema's instances
 
     Instance(String name, String id, List<Typ> args, int idx) {

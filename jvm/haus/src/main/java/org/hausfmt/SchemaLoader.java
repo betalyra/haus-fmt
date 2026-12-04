@@ -92,6 +92,11 @@ final class SchemaLoader {
   private final Map<VariantType, String> vrtKeys = new IdentityHashMap<>();
   private final ArrayDeque<Integer> queue = new ArrayDeque<>();
   private final List<RefAt> refs = new ArrayList<>();
+  /**
+   * A rules runner's resolution (spec/rules.md Appendix A): a type that refers to itself without a
+   * record, array or variant in between resolves to a type no value has, instead of an error.
+   */
+  private boolean lenient;
 
   SchemaLoader(Sources opts, SchemaFiles files, PackageRegistry packages) {
     this.opts = opts;
@@ -156,6 +161,7 @@ final class SchemaLoader {
     int root = load(text, path, id, null);
     try {
       evaluateAll();
+      checkRules();
     } catch (Fail f) {
       throw lift(f);
     }
@@ -296,6 +302,90 @@ final class SchemaLoader {
         inst.ruleName = rule;
       }
     }
+  }
+
+  /**
+   * The rules of every file loaded (spec/rules.md §8), once its types are resolved: checked, then
+   * compiled onto the instances of their types, whose values the decoder checks (§9).
+   */
+  private void checkRules() {
+    for (int u = 0; u < units.size(); u++) {
+      Unit unit = units.get(u);
+      if (!hasRules(unit.file)) {
+        continue;
+      }
+      int file = u;
+      Map<TypeDef, Integer> index = new IdentityHashMap<>();
+      for (int d = 0; d < unit.file.types.size(); d++) {
+        index.put(unit.file.types.get(d), d);
+      }
+      Map<TypeDef, TypeRule> rules;
+      try {
+        rules = RuleCheck.check(unit.file, new RuleCheck.Shapes() {
+          @Override
+          public Typ body(TypeDef def) {
+            return instanceOf(file, index.get(def)).body;
+          }
+
+          @Override
+          public String example(TypeDef def, Value v) {
+            Typ ref = new Typ(Kind.REF);
+            ref.inst = instanceOf(file, index.get(def));
+            return Decoder.shapeError(ref, v);
+          }
+
+          @Override
+          public boolean runner() {
+            return false;
+          }
+        });
+      } catch (Fail f) {
+        throw failIn(u, f.pos, f.code, f.msg);
+      }
+      for (Map.Entry<TypeDef, TypeRule> e : rules.entrySet()) {
+        instanceOf(u, index.get(e.getKey())).typeRule = e.getValue();
+      }
+    }
+  }
+
+  /** Whether a file has definitions of the rule language or a type with a rule. */
+  static boolean hasRules(SchemaSyntax.File f) {
+    if (!f.ruleDefs.isEmpty()) {
+      return true;
+    }
+    for (TypeDef d : f.types) {
+      if (d.rule != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The template instance of definition {@code d} of file {@code u}. */
+  private Instance instanceOf(int u, int d) {
+    TypeDef def = units.get(u).file.types.get(d);
+    return instances.get(byKey.get(templateKey(u, d, def.params)));
+  }
+
+  /**
+   * For a rules runner (spec/rules.md Appendix A): the instances of the types of {@code f}, a file
+   * without imports whose names are all defined, resolved as the core resolves them, except that
+   * a type that refers to itself without a record, array or variant in between is no error (its
+   * values are none). Its rules are not checked.
+   *
+   * @throws Fail for any other error of core §14
+   */
+  static Map<String, Instance> resolveLenient(String text, SchemaSyntax.File f) {
+    SchemaLoader l = new SchemaLoader(null, null, null);
+    l.lenient = true;
+    l.units.add(new Unit(text, f, null, "", null));
+    l.ownTypes(0);
+    l.evaluateAll();
+    Map<String, Instance> out = new HashMap<>();
+    for (int d = 0; d < f.types.size(); d++) {
+      out.put(f.types.get(d).name, l.instanceOf(0, d));
+    }
+    return out;
   }
 
   /** The name of the type with the id {@code @org/name@1#Type}: {@code Type}. */
@@ -950,6 +1040,9 @@ final class SchemaLoader {
           continue;
         }
         if (!seen.add(t.inst)) {
+          if (lenient) {
+            break;
+          }
           DefRef at = defOf.get(start);
           throw failIn(at.u, units.get(at.u).file.types.get(at.d).pos, ErrorCode.UNGUARDED_RECURSION,
               "type " + inst.name + " refers to itself without a record, array or variant in between");
@@ -959,12 +1052,21 @@ final class SchemaLoader {
     }
     for (Instance inst : instances) {
       Typ t = inst.body;
+      Set<Instance> seen = lenient ? java.util.Collections.newSetFromMap(new IdentityHashMap<>()) : null;
       while (t.kind == Kind.REF) {
+        if (lenient && !seen.add(t.inst)) {
+          // A lenient resolution's type that refers to itself: a closed variant no value fits.
+          t = new Typ(Kind.VARIANT);
+          t.vrt = new VariantType(false, List.of());
+          break;
+        }
         t = t.inst.body;
       }
       inst.resolved = t;
     }
-    markJsonNull();
+    if (!lenient) {
+      markJsonNull();
+    }
   }
 
   /** The key of a definition's template instance. */
