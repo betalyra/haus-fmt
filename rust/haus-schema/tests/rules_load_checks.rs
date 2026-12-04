@@ -157,10 +157,13 @@ fn kinds() {
     fails(&clause("not len(s)"), Code::Invalid, "not");
     fails(&clause("s is {x: digit*2 in 0..99}?, (x ?? \"\") == \"a\""), Code::Invalid, "default");
     fails(&clause("s is {x: digit*2 in 1..\"a\"}"), Code::Invalid, "expected Int");
-    // A function is checked at each call, for its arguments' kinds.
+    // A function's parameters take the kinds of its first call's arguments,
+    // where its body is checked for kinds; every later call passes the same.
     fails(&format!("fn inc(x) = x + 1\n{}", clause("inc(s) == 1")), Code::Invalid, "arithmetic");
     loads(&format!("fn inc(x) = x + 1\n{}", clause("inc(len(s)) == 2")));
-    loads(&format!("fn same(x) = x\n{}", clause("same(s) == \"a\", same(len(s)) == 1")));
+    loads(&format!("fn same(x) = x\n{}", clause("same(len(s)) == 1, same(3) == 2")));
+    fails(&format!("fn same(x) = x\n{}", clause("same(s) == \"a\", same(len(s)) == 1")), Code::Invalid, "kinds");
+    fails(&format!("fn k(x) = 1 > 0\n{}", clause("k(len(s)) and k(s)")), Code::Invalid, "unused parameter");
     loads(&format!("fn five() = 5\n{}", clause("len(s) < five()")));
     loads(&clause("len(s) * 3 + 3 * len(s) - -2 * len(s) in { 1, -2 }, s in { \"a\", \"b\" }"));
     loads(&clause("(if len(s) > 1 then 2 else 3) == 2"));
@@ -298,6 +301,25 @@ fn size_limits() {
     let caps_nest =
         |n: usize| format!("{}\"a\"{}", (0..n).map(|i| format!("{{n{i}: ")).collect::<String>(), "}".repeat(n));
     fails(&clause(&format!("s is {}", caps_nest(129))), Code::TooLarge, "128");
+}
+
+#[test]
+fn kinds_are_linear_in_the_rules() {
+    // The chain of clean-rooms [36]: each f_i calls f_(i-1) with its arguments
+    // reordered two ways; with three kinds among nine arguments, a kind check
+    // per combination of argument kinds was exponential. The second call of
+    // f1 passes other kinds than its first: one kind error, found at once.
+    let ps = (1..=9).map(|i| format!("a{i}")).collect::<Vec<_>>();
+    let swapped = [&ps[1], &ps[0]].into_iter().chain(&ps[2..]).cloned().collect::<Vec<_>>().join(", ");
+    let rotated = ps[1..].iter().chain(&ps[..1]).cloned().collect::<Vec<_>>().join(", ");
+    let mut src = format!("fn f1({}) = 1 > 0\n", ps.join(", "));
+    for i in 2..=40 {
+        src += &format!("fn f{i}({}) = f{}({swapped}) and f{}({rotated})\n", ps.join(", "), i - 1, i - 1);
+    }
+    src += "type T = closed < T String Float64 > by \"t\"\n  where T(s, x): f40(s, len(s), x, s, len(s), x, s, len(s), x)\n  ok T(\"a\", 1.0) bad T(\"\", 1.0)";
+    let start = std::time::Instant::now();
+    fails(&src, Code::Invalid, "f1 takes other kinds at its second call");
+    assert!(start.elapsed() < std::time::Duration::from_millis(500), "took {:?}", start.elapsed());
 }
 
 #[test]
