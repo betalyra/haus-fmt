@@ -2,6 +2,9 @@ import Haus.RuleLang.Parse
 import Haus.RuleLang.Pattern
 import Haus.RuleLang.Interval
 import Haus.RuleLang.Eval
+import Std.Data.HashSet
+-- For its `@[csimp]` lemma: the compiled code checks ambiguity with `Auto.ambiguousFast`.
+import Haus.RuleLang.Proofs.AmbiguityFast
 
 /-!
 # Loading a rules file (draft, "Compiling a schema with rules")
@@ -28,7 +31,8 @@ draft's order, each over the whole definition:
 5. **Intervals** (`ivOf`): every integer expression within 64 bits;
    capture ranges evaluated, never empty.
 6. **Patterns**: expanded (`expand`), the position automaton built, and
-   ambiguity decided (`Auto.ambiguous`); a tag pattern accepts only tags.
+   ambiguity decided (`Auto.ambiguous`, which the compiled code computes
+   as `Auto.ambiguousFast`); a tag pattern accepts only tags.
    A tag clause's pattern goes through steps 3 to 6 as an `is` pattern does,
    and its named patterns' conditions count toward the condition nodes
    (rules.md §4.3, §7.4).
@@ -844,6 +848,59 @@ def loadClass (env : Env) (items : List CItem) : Load CharSet :=
       | some s => .ok (acc ++ s)
       | none => invalid s!"{n} is not a character set defined before") []
 
+/-- One item of a class: its set. -/
+def itemSet (env : Env) : CItem → Load CharSet
+  | .char s => match s.toList with
+    | [c] => .ok [(c.toNat, c.toNat)]
+    | _ => invalid "a character of a character set is one character"
+  | .range lo hi => if rangeOk lo hi then .ok (rangeSet lo hi) else invalid "a range of one kind, in order"
+  | .name n => match env.class? n with
+    | some s => .ok s
+    | none => invalid s!"{n} is not a character set defined before"
+
+/--
+`loadClass` without copying the set so far at each item, which takes time
+quadratic in the items: the items' sets, joined once. The compiled code
+runs it (`loadClass_eq_fast`).
+-/
+def loadClassFast (env : Env) (items : List CItem) : Load CharSet :=
+  List.flatten <$> items.mapM (itemSet env)
+
+theorem foldlM_itemSet (env : Env) : ∀ (items : List CItem) (acc : CharSet),
+    items.foldlM (fun acc item => (acc ++ ·) <$> itemSet env item) acc =
+      (fun ss => acc ++ ss.flatten) <$> items.mapM (itemSet env)
+  | [], acc => by simp [List.mapM_nil]
+  | a :: l, acc => by
+    simp only [List.foldlM_cons, List.mapM_cons]
+    cases itemSet env a with
+    | error e => rfl
+    | ok s =>
+      show List.foldlM _ (acc ++ s) l = _
+      rw [foldlM_itemSet env l (acc ++ s)]
+      cases l.mapM (itemSet env) with
+      | error e => rfl
+      | ok ss => show Except.ok _ = Except.ok _; simp
+
+@[csimp] theorem loadClass_eq_fast : @loadClass = @loadClassFast := by
+  funext env items
+  have hstep : (fun (acc : CharSet) (item : CItem) => match item with
+      | .char s => match s.toList with
+        | [c] => .ok (acc ++ [(c.toNat, c.toNat)])
+        | _ => invalid "a character of a character set is one character"
+      | .range lo hi => if rangeOk lo hi then .ok (acc ++ rangeSet lo hi) else invalid "a range of one kind, in order"
+      | .name n => match env.class? n with
+        | some s => .ok (acc ++ s)
+        | none => invalid s!"{n} is not a character set defined before") =
+      fun acc item => (acc ++ ·) <$> itemSet env item := by
+    funext acc item
+    cases item with
+    | char s => simp only [itemSet]; split <;> rfl
+    | range lo hi => simp only [itemSet]; split <;> rfl
+    | name n => simp only [itemSet]; split <;> rfl
+  unfold loadClass loadClassFast
+  rw [hstep, foldlM_itemSet]
+  cases items.mapM (itemSet env) <;> rfl
+
 /-- A function definition (step 3: scope only; its kinds are fixed at its first call, where its body is checked). -/
 def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do
   check (ps.eraseDups.length == ps.length) .invalid "a parameter named twice"
@@ -964,6 +1021,114 @@ def undefinedOf (types : Types) (ps : List String) (body : Ty) : Option String :
   match (body.strays ps).head? with
   | some p => some p
   | none => reachUndefined types fuel body.names []
+
+/-! ### Without the fuel, for the compiled code
+
+`undefinedOf` adds up the names of every type of the file for its fuel, at
+each type with a rule, which takes time quadratic in the types.
+`reachUndefinedRun` is `reachUndefined` by recursion on what is left to
+look at (`left`): the names still to do, and those of the types not looked
+at yet. Each step lowers it, so `undefinedOf`'s fuel, which is more, never
+runs out (`reachUndefined_eq_run`); the compiled code runs
+`undefinedOfFast` (`undefinedOf_eq_fast`).
+-/
+
+/-- The names of the types whose names aren't in `seen`. -/
+def namesLeft (seen : List String) : Types → Nat
+  | [] => 0
+  | (n, _, t) :: types => (if seen.contains n then 0 else t.names.length) + namesLeft seen types
+
+theorem namesLeft_cons_le (x : String) (seen : List String) :
+    ∀ types : Types, namesLeft (x :: seen) types ≤ namesLeft seen types
+  | [] => Nat.le_refl _
+  | (n, _, t) :: types => by
+    have := namesLeft_cons_le x seen types
+    simp only [namesLeft, List.contains_cons]
+    by_cases h1 : (n == x) = true <;> simp only [h1, Bool.true_or, Bool.false_or, ite_true] <;> split <;> omega
+
+/-- Looking at a type `x` not seen yet takes its names off what is left. -/
+theorem namesLeft_lookup {x : String} {seen : List String} (hx : seen.contains x = false) :
+    ∀ {types : Types} {ps : List String} {body : Ty}, types.lookup x = some (ps, body) →
+      body.names.length + namesLeft (x :: seen) types ≤ namesLeft seen types
+  | [], _, _, h => by simp at h
+  | (n, ps', t) :: types, ps, body, h => by
+    simp only [List.lookup_cons] at h
+    simp only [namesLeft, List.contains_cons]
+    by_cases hn : (x == n) = true
+    · simp only [hn, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have hnx : n = x := (beq_iff_eq.mp hn).symm
+      subst hnx
+      have := namesLeft_cons_le n seen types
+      have hx' : n ∉ seen := by simpa using hx
+      simp [hx']
+      omega
+    · have hnx : (n == x) = false := by
+        simp only [Bool.not_eq_true] at hn; rw [beq_eq_false_iff_ne] at hn ⊢; exact fun h => hn h.symm
+      simp only [hn] at h
+      have := namesLeft_lookup hx h
+      simp only [hnx, Bool.false_or]
+      omega
+
+/-- `reachUndefined` without fuel. -/
+def reachUndefinedRun (types : Types) (todo seen : List String) : Option String :=
+  match todo with
+  | [] => none
+  | x :: todo =>
+    if _h : seen.contains x || preludeTypes.contains x then reachUndefinedRun types todo seen
+    else match _hl : types.lookup x with
+      | some (ps, body) => match (body.strays ps).head? with
+        | some p => some p
+        | none => reachUndefinedRun types (todo ++ body.names) (x :: seen)
+      | none => some x
+termination_by todo.length + namesLeft seen types
+decreasing_by
+  · simp only [List.length_cons]; omega
+  · have := namesLeft_lookup (by simp only [Bool.or_eq_true, not_or] at _h; simpa using _h.1) _hl
+    simp; omega
+
+theorem reachUndefined_eq_run (types : Types) :
+    ∀ fuel todo seen, todo.length + namesLeft seen types < fuel →
+      reachUndefined types fuel todo seen = reachUndefinedRun types todo seen
+  | 0, _, _, h => absurd h (Nat.not_lt_zero _)
+  | _ + 1, [], _, _ => by rw [reachUndefinedRun]; rfl
+  | n + 1, x :: todo, seen, hf => by
+    rw [reachUndefined, reachUndefinedRun]
+    split
+    · next h =>
+      exact reachUndefined_eq_run types n todo seen (by simp at hf; omega)
+    · next h =>
+      have hx : seen.contains x = false := by simp only [Bool.or_eq_true, not_or] at h; simpa using h.1
+      cases hl : types.lookup x with
+      | none => simp only
+      | some v =>
+        obtain ⟨ps, body⟩ := v
+        have := namesLeft_lookup hx hl
+        simp only
+        split
+        · rfl
+        · exact reachUndefined_eq_run types n _ _ (by simp at hf ⊢; omega)
+
+theorem namesLeft_nil_le : ∀ (types : Types) (k : Nat),
+    namesLeft [] types + k ≤ types.foldl (fun n (_, _, t) => n + t.names.length) k
+  | [], _ => by simp [namesLeft]
+  | (n, ps, t) :: types, k => by
+    have := namesLeft_nil_le types (k + t.names.length)
+    simp only [namesLeft, List.foldl_cons, List.contains_nil, Bool.false_eq_true, ite_false] at this ⊢
+    omega
+
+/-- `undefinedOf` without counting the names of every type. -/
+def undefinedOfFast (types : Types) (ps : List String) (body : Ty) : Option String :=
+  match (body.strays ps).head? with
+  | some p => some p
+  | none => reachUndefinedRun types body.names []
+
+@[csimp] theorem undefinedOf_eq_fast : @undefinedOf = @undefinedOfFast := by
+  funext types ps body
+  unfold undefinedOf undefinedOfFast
+  split
+  · rfl
+  · exact reachUndefined_eq_run types _ _ _ (by have := namesLeft_nil_le types 0; omega)
 
 /--
 A variant's cases with their argument types, its spreads copied in where
@@ -1255,6 +1420,103 @@ def loadDefs [LoadEval] (types : Types) (fuel : Nat) :
         loadDefs types fuel env (acc ++ [t.1]) (n :: seenTypes) t.2 ds
       | none => loadDefs types fuel env (acc ++ [⟨n, none, []⟩]) (n :: seenTypes) tbl ds
     | .imp => loadDefs types fuel env acc seenTypes tbl ds
+
+/--
+`loadDefs` for the compiled code: the types loaded so far last first, and
+the names of the definitions and of the types so far in hash sets, so that
+a file of many definitions doesn't copy the list of types or look through
+the names for each one (`loadDefs_eq_fast`).
+-/
+def loadDefsGo [LoadEval] (types : Types) (fuel : Nat) :
+    Env → Std.HashSet String → List CType → Std.HashSet String → KState → List Def → Load (Env × List CType)
+  | env, _, racc, _, _, [] => .ok (env, racc.reverse)
+  | env, names, racc, seenTypes, tbl, d :: ds => do
+    match d with
+    | .cls n items =>
+      check (!names.contains n) .invalid s!"{n} is defined twice"
+      let s ← loadClass env items
+      loadDefsGo types fuel ((n, .cls s) :: env) (names.insert n) racc seenTypes tbl ds
+    | .fn n ps body =>
+      check (!names.contains n) .invalid s!"{n} is defined twice"
+      let F ← loadFn env ps body
+      loadDefsGo types fuel ((n, .fn F) :: env) (names.insert n) racc seenTypes tbl ds
+    | .pat n body conds =>
+      check (!names.contains n) .invalid s!"{n} is defined twice"
+      let P ← loadPat env fuel tbl body conds
+      loadDefsGo types fuel ((n, .pat P.1) :: env) (names.insert n) racc seenTypes P.2 ds
+    | .type n ps body r =>
+      check (!seenTypes.contains n) .invalid s!"the type {n} is defined twice"
+      match r with
+      | some r =>
+        let t ← loadType env types fuel tbl n ps body r
+        loadDefsGo types fuel env names (t.1 :: racc) (seenTypes.insert n) t.2 ds
+      | none => loadDefsGo types fuel env names (⟨n, none, []⟩ :: racc) (seenTypes.insert n) tbl ds
+    | .imp => loadDefsGo types fuel env names racc seenTypes tbl ds
+
+def loadDefsFast [LoadEval] (types : Types) (fuel : Nat) (env : Env) (acc : List CType) (seenTypes : List String)
+    (tbl : KState) (ds : List Def) : Load (Env × List CType) :=
+  loadDefsGo types fuel env (Std.HashSet.ofList (env.map (·.1))) acc.reverse (Std.HashSet.ofList seenTypes) tbl ds
+
+theorem lookup_isSome_eq (env : Env) (x : String) : (env.lookup x).isSome = (env.map (·.1)).contains x := by
+  induction env with
+  | nil => rfl
+  | cons e env ih =>
+    obtain ⟨n, v⟩ := e
+    simp only [List.lookup_cons, List.map_cons, List.contains_cons]
+    by_cases h : (x == n) = true
+    · simp [h]
+    · simp only [Bool.not_eq_true] at h
+      simp [h, ih]
+
+theorem loadDefsGo_eq [LoadEval] (types : Types) (fuel : Nat) :
+    ∀ (ds : List Def) (env : Env) (names : Std.HashSet String) (racc : List CType) (seenH : Std.HashSet String)
+      (seenL : List String) (tbl : KState),
+      (∀ x, names.contains x = (env.lookup x).isSome) → (∀ x, seenH.contains x = seenL.contains x) →
+      loadDefsGo types fuel env names racc seenH tbl ds = loadDefs types fuel env racc.reverse seenL tbl ds
+  | [], _, _, _, _, _, _, _, _ => rfl
+  | d :: ds, env, names, racc, seenH, seenL, tbl, hn, hs => by
+    have hins : ∀ n (e : Entry) x, (names.insert n).contains x = (((n, e) :: env).lookup x).isSome := by
+      intro n e x
+      rw [Std.HashSet.contains_insert, hn, lookup_isSome_eq, lookup_isSome_eq]
+      rw [Bool.beq_comm]; simp
+    have hsins : ∀ n x, (seenH.insert n).contains x = (n :: seenL).contains x := by
+      intro n x
+      rw [Std.HashSet.contains_insert, hs]
+      by_cases h : n = x <;> simp [h, Ne.symm]
+    have hfresh : ∀ n, (!names.contains n) = (env.lookup n).isNone := by
+      intro n; rw [hn]; cases env.lookup n <;> rfl
+    cases d with
+    | cls n items =>
+      simp only [loadDefsGo, loadDefs, fresh, hfresh]
+      congr 1; funext _; congr 1; funext s
+      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ (hins n _) hs
+    | fn n ps body =>
+      simp only [loadDefsGo, loadDefs, fresh, hfresh]
+      congr 1; funext _; congr 1; funext F
+      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ (hins n _) hs
+    | pat n body conds =>
+      simp only [loadDefsGo, loadDefs, fresh, hfresh]
+      congr 1; funext _; congr 1; funext P
+      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ (hins n _) hs
+    | type n ps body r =>
+      simp only [loadDefsGo, loadDefs, hs]
+      congr 1; funext _
+      cases r with
+      | some r =>
+        simp only
+        congr 1; funext t
+        rw [loadDefsGo_eq types fuel ds _ _ _ _ _ _ hn (hsins n), List.reverse_cons]
+      | none =>
+        simp only
+        rw [loadDefsGo_eq types fuel ds _ _ _ _ _ _ hn (hsins n), List.reverse_cons]
+    | imp => exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ hn hs
+
+@[csimp] theorem loadDefs_eq_fast : @loadDefs = @loadDefsFast := by
+  funext inst types fuel env acc seenTypes tbl ds
+  unfold loadDefsFast
+  rw [loadDefsGo_eq types fuel ds env _ acc.reverse _ seenTypes tbl
+    (fun x => by rw [Std.HashSet.contains_ofList, lookup_isSome_eq]) (fun x => Std.HashSet.contains_ofList),
+    List.reverse_reverse]
 
 /-! ## Text literals -/
 
