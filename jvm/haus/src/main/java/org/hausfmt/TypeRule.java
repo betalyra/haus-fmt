@@ -24,11 +24,32 @@ final class TypeRule {
   final String tagOtherwise;
   /** The case clauses by tag. */
   final Map<String, CaseClause> cases;
+  /** The same, as arrays: a type has few clauses, found by comparing tags. */
+  private final String[] caseTags;
+  private final CaseClause[] caseClauses;
 
   TypeRule(Pattern tagClause, String tagOtherwise, Map<String, CaseClause> cases) {
     this.tagClause = tagClause;
     this.tagOtherwise = tagOtherwise;
     this.cases = cases;
+    this.caseTags = cases.keySet().toArray(new String[0]);
+    this.caseClauses = new CaseClause[caseTags.length];
+    for (int i = 0; i < caseTags.length; i++) {
+      caseClauses[i] = cases.get(caseTags[i]);
+    }
+  }
+
+  /** The clause of the case {@code tag}, or null. */
+  private CaseClause clause(String tag) {
+    if (caseTags.length > 8) {
+      return cases.get(tag);
+    }
+    for (int i = 0; i < caseTags.length; i++) {
+      if (caseTags[i].equals(tag)) {
+        return caseClauses[i];
+      }
+    }
+    return null;
   }
 
   /** The message of the first failure of {@code v}, a value the type's shape decoded, or null (§9.1). */
@@ -42,7 +63,7 @@ final class TypeRule {
         return m;
       }
     }
-    CaseClause c = cases.get(x.tag());
+    CaseClause c = clause(x.tag());
     return c == null ? null : c.check(x);
   }
 
@@ -59,7 +80,7 @@ final class TypeRule {
     if (tagClause == null) {
       return null;
     }
-    return tagClause.check(tag, tagOtherwise, null);
+    return tagClause.check(tag, tagOtherwise, new Frame(tagClause.slots));
   }
 
   /** The clause of a case, as a {@code TYPE} line of a rules runner checks it: the case's one {@code String}. */
@@ -77,7 +98,11 @@ final class TypeRule {
 
   // ── Frames ──
 
-  /** The values of one check: integers, other values, and whether a capture took part. */
+  /**
+   * The values of one check: integers, other values, and whether a capture took part. A text is
+   * a region of a string: the string in {@code objs}, its start and end in {@code ints} ({@link
+   * #region}), so that a capture is read in place.
+   */
   static final class Frame {
     final long[] ints;
     final Object[] objs;
@@ -87,6 +112,17 @@ final class TypeRule {
       ints = new long[slots];
       objs = new Object[slots];
       present = new boolean[slots];
+    }
+
+    /** The region {@code [from, to)} as one long. */
+    static long region(int from, int to) {
+      return (long) from << 32 | to & 0xffffffffL;
+    }
+
+    void text(int slot, String s, int from, int to) {
+      objs[slot] = s;
+      ints[slot] = region(from, to);
+      present[slot] = true;
     }
   }
 
@@ -138,7 +174,11 @@ final class TypeRule {
     private static void put(Frame f, Bound b, Value x) {
       int slot = b.slot;
       switch (b.kind) {
-        case TEXT -> f.objs[slot] = ((Value.Text) x).value();
+        case TEXT -> {
+          String s = ((Value.Text) x).value();
+          f.objs[slot] = s;
+          f.ints[slot] = s.length();
+        }
         case BYTES -> f.ints[slot] = ((Value.Bytes) x).size();
         case INT -> f.ints[slot] = Long.parseLong(((Value.Number) x).literal());
         case BIG_INT, UINT64 -> f.objs[slot] = new BigInteger(((Value.Number) x).literal());
@@ -162,22 +202,19 @@ final class TypeRule {
     }
   }
 
-  /** {@code s is p}: length first, the match, the post-order checks, then the captures for later conditions (§9.2). */
+  /** {@code s is p}: length first, the match, the post-order checks; the captures go to the frame (§9.2). */
   static final class Match extends Step {
     final int textSlot;
     final Pattern pattern;
     final String otherwise;
     /** The bound N of length first, or -1. */
     final long bound;
-    /** The slots of the pattern's own captures, by their tag; -1 for the others. */
-    final int[] captureSlots;
 
-    Match(int textSlot, Pattern pattern, String otherwise, long bound, int[] captureSlots) {
+    Match(int textSlot, Pattern pattern, String otherwise, long bound) {
       this.textSlot = textSlot;
       this.pattern = pattern;
       this.otherwise = otherwise;
       this.bound = bound;
-      this.captureSlots = captureSlots;
     }
 
     @Override
@@ -186,12 +223,9 @@ final class TypeRule {
       if (bound >= 0 && s.length() > bound && s.codePointCount(0, s.length()) > bound) {
         return "longer than " + bound + " characters";
       }
-      return pattern.check(s, otherwise, this.captureSlots == null ? null : new Out(f, captureSlots));
+      return pattern.check(s, otherwise, f);
     }
   }
-
-  /** Where a match puts its captures: the clause's frame and the slot of each tag. */
-  record Out(Frame frame, int[] slots) {}
 
   /** A condition: its message (never null), and the slots of the floats named in it, whose NaN fails it (§6.6). */
   static final class Condition extends Step {
@@ -224,23 +258,20 @@ final class TypeRule {
     final boolean integer;
     final long lo;
     final long hi;
-    /** A marker's conditions, on a frame of its own, and their own messages (null without otherwise). */
+    /** A capture's slot in the frame, where the clause or a named pattern's conditions read it; -1 if no one does. */
+    final int slot;
+    /** A marker's conditions, on the frame, and their own messages (null without otherwise). */
     final Node.Cond[] conds;
     final String[] condMessages;
-    final int slots;
-    /** A marker: for each tag, the slot of its frame a capture of the named pattern takes, or -1. */
-    final int[] captureSlots;
 
-    Tag(boolean marker, boolean integer, long lo, long hi, Node.Cond[] conds, String[] condMessages, int slots,
-        int[] captureSlots) {
+    Tag(boolean marker, boolean integer, long lo, long hi, int slot, Node.Cond[] conds, String[] condMessages) {
       this.marker = marker;
       this.integer = integer;
       this.lo = lo;
       this.hi = hi;
+      this.slot = slot;
       this.conds = conds;
       this.condMessages = condMessages;
-      this.slots = slots;
-      this.captureSlots = captureSlots;
     }
   }
 
@@ -248,66 +279,57 @@ final class TypeRule {
   static final class Pattern {
     final RuleAutomaton.Matcher matcher;
     final Tag[] tags;
+    /** The slots its tags take: a tag clause's frame. */
+    final int slots;
 
-    Pattern(RuleAutomaton.Matcher matcher, Tag[] tags) {
+    Pattern(RuleAutomaton.Matcher matcher, Tag[] tags, int slots) {
       this.matcher = matcher;
       this.tags = tags;
+      this.slots = slots;
     }
 
     /**
-     * Matches {@code s} and runs the checks of its tags in post-order; puts the captures into
-     * {@code out}, if not null. {@code otherwise} is the message of the {@code is} or tag clause.
+     * Matches {@code s} and runs the checks of its tags in post-order, innermost first and left to
+     * right: a capture's range, a named pattern's conditions after its body's (§9.2). The captures
+     * that have a slot go to {@code f}. {@code otherwise} is the message of the {@code is} or tag
+     * clause.
      */
-    String check(String s, String otherwise, Out out) {
+    String check(String s, String otherwise, Frame f) {
       int[] at = matcher.match(s);
       if (at == null) {
         return otherwise != null ? otherwise : DOES_NOT_MATCH;
       }
       for (int t = 0; t < tags.length; t++) {
-        if (at[2 * t] < 0) {
+        int from = at[2 * t];
+        if (from < 0) {
           continue;
         }
         Tag tag = tags[t];
         if (tag.marker) {
-          Frame local = new Frame(tag.slots);
-          fill(local, tag.captureSlots, s, at);
-          for (int i = 0; i < tag.conds.length; i++) {
-            if (!tag.conds[i].eval(local)) {
+          Node.Cond[] conds = tag.conds;
+          for (int i = 0; i < conds.length; i++) {
+            if (!conds[i].eval(f)) {
               String own = tag.condMessages[i];
               return own != null ? own : otherwise != null ? otherwise : DOES_NOT_HOLD;
             }
           }
-        } else if (tag.integer) {
-          long v = digits(s, at[2 * t], at[2 * t + 1]);
+          continue;
+        }
+        int slot = tag.slot;
+        if (tag.integer) {
+          long v = digits(s, from, at[2 * t + 1]);
           if (v < tag.lo || v > tag.hi) {
             return otherwise != null ? otherwise : OUT_OF_RANGE;
           }
+          if (slot >= 0) {
+            f.ints[slot] = v;
+            f.present[slot] = true;
+          }
+        } else if (slot >= 0) {
+          f.text(slot, s, from, at[2 * t + 1]);
         }
-      }
-      if (out != null) {
-        fill(out.frame(), out.slots(), s, at);
       }
       return null;
-    }
-
-    /** Puts the captures of the tags that have a slot into {@code f}: text or integer, and whether each took part. */
-    private void fill(Frame f, int[] slots, String s, int[] at) {
-      for (int t = 0; t < slots.length; t++) {
-        int slot = slots[t];
-        if (slot < 0) {
-          continue;
-        }
-        if (at[2 * t] < 0) {
-          f.present[slot] = false;
-          continue;
-        }
-        f.present[slot] = true;
-        if (tags[t].integer) {
-          f.ints[slot] = digits(s, at[2 * t], at[2 * t + 1]);
-        } else {
-          f.objs[slot] = s.substring(at[2 * t], at[2 * t + 1]);
-        }
-      }
     }
 
     private static long digits(String s, int from, int to) {
@@ -335,6 +357,17 @@ final class TypeRule {
 
     abstract static class Text {
       abstract String eval(Frame f);
+
+      /** Its length in code points. */
+      long length(Frame f) {
+        String s = eval(f);
+        return s.codePointCount(0, s.length());
+      }
+
+      /** Whether it is the text {@code lit}. */
+      boolean is(Frame f, String lit) {
+        return eval(f).equals(lit);
+      }
     }
 
     /** A {@code Bytes} binder name: only its length is read. */

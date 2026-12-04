@@ -354,6 +354,42 @@ final class RuleAutomaton {
     /** Per state: the tags crossed at the end when the state accepts, or null. */
     final int[][] finals;
     final int tagCount;
+    /**
+     * For automata of at most {@link #TABLE_STATES} states: per state and ASCII character, the
+     * edge that reads it, -1 for none, -2 for several; else null.
+     */
+    final int[] ascii;
+    /** Whether no state has two edges that read a common character: the one path is walked, without copies. */
+    final boolean deterministic;
+    /**
+     * A deterministic automaton's table, when it has one: per state and ASCII character, the next
+     * state, -1 for none; and the tags the edge crosses (null for none).
+     */
+    final int[] nextState;
+    final int[][] nextTags;
+
+    static final int TABLE_STATES = 256;
+    private static final int[] NONE = new int[0];
+
+    /** The work arrays of the simulation, one set per thread: a match allocates nothing per state. */
+    private static final class Scratch {
+      int[] cur;
+      int[] nxt;
+      int[][] curTags;
+      int[][] nxtTags;
+      final int[] stamp;
+      int step;
+
+      Scratch(int states) {
+        cur = new int[states];
+        nxt = new int[states];
+        curTags = new int[states][];
+        nxtTags = new int[states][];
+        stamp = new int[states];
+      }
+    }
+
+    private final ThreadLocal<Scratch> scratch;
 
     Matcher(List<int[]> sets, List<List<int[]>> out, int[][] finals, int tagCount) {
       n = sets.size();
@@ -392,6 +428,51 @@ final class RuleAutomaton {
       }
       this.finals = finals;
       this.tagCount = tagCount;
+      int states = n + 1;
+      scratch = ThreadLocal.withInitial(() -> new Scratch(states));
+      boolean det = true;
+      for (int p = 0; p <= n && det; p++) {
+        int[] t = targets[p];
+        for (int i = 0; i < t.length && det; i++) {
+          for (int j = i + 1; j < t.length; j++) {
+            if (overlap(t[i], t[j])) {
+              det = false;
+              break;
+            }
+          }
+        }
+      }
+      deterministic = det;
+      if (n + 1 <= TABLE_STATES) {
+        ascii = new int[(n + 1) * 128];
+        Arrays.fill(ascii, -1);
+        for (int p = 0; p <= n; p++) {
+          int[] t = targets[p];
+          for (int e = 0; e < t.length; e++) {
+            for (int c = 0; c < 128; c++) {
+              if (contains(t[e], c)) {
+                int at = p * 128 + c;
+                ascii[at] = ascii[at] == -1 ? e : -2;
+              }
+            }
+          }
+        }
+      } else {
+        ascii = null;
+      }
+      if (deterministic && ascii != null) {
+        nextState = new int[ascii.length];
+        nextTags = new int[ascii.length][];
+        for (int i = 0; i < ascii.length; i++) {
+          int e = ascii[i];
+          int p = i >> 7;
+          nextState[i] = e < 0 ? -1 : targets[p][e];
+          nextTags[i] = e < 0 ? null : edgeTags[p][e];
+        }
+      } else {
+        nextState = null;
+        nextTags = null;
+      }
     }
 
     boolean contains(int q, int cp) {
@@ -534,27 +615,111 @@ final class RuleAutomaton {
      * a tag that takes no part; or null if the pattern doesn't accept {@code s}.
      */
     int[] match(String s) {
-      int[] cur = new int[n + 1];
-      int[][] curTags = new int[n + 1][];
-      int[] nxt = new int[n + 1];
-      int[][] nxtTags = new int[n + 1][];
-      int[] stamp = new int[n + 1];
+      return deterministic ? walk(s) : simulate(s);
+    }
+
+    /** The edge of state {@code p} that reads {@code cp}, in a deterministic automaton; -1 for none. */
+    private int edge(int p, int cp) {
+      if (cp < 128 && ascii != null) {
+        return ascii[p * 128 + cp];
+      }
+      int[] t = targets[p];
+      for (int e = 0; e < t.length; e++) {
+        if (contains(t[e], cp)) {
+          return e;
+        }
+      }
+      return -1;
+    }
+
+    /** The one path of a deterministic automaton, its tags' offsets written in place. */
+    private int[] walk(String s) {
+      int[] tags = tagCount == 0 ? NONE : new int[2 * tagCount];
+      Arrays.fill(tags, -1);
+      int p = start;
+      int len = s.length();
+      int[] table = nextState;
+      for (int i = 0; i < len; ) {
+        char ch = s.charAt(i);
+        if (ch < 128 && table != null) {
+          int at = p << 7 | ch;
+          int q = table[at];
+          if (q < 0) {
+            return null;
+          }
+          int[] et = nextTags[at];
+          if (et != null) {
+            for (int a : et) {
+              tags[a] = i;
+            }
+          }
+          p = q;
+          i++;
+          continue;
+        }
+        int cp = Character.isSurrogate(ch) ? s.codePointAt(i) : ch;
+        int e = edge(p, cp);
+        if (e < 0) {
+          return null;
+        }
+        int[] et = edgeTags[p][e];
+        if (et != null) {
+          for (int a : et) {
+            tags[a] = i;
+          }
+        }
+        p = targets[p][e];
+        i += cp > 0xffff ? 2 : 1;
+      }
+      int[] f = finals[p];
+      if (f == null) {
+        return null;
+      }
+      for (int a : f) {
+        tags[a] = len;
+      }
+      return tags;
+    }
+
+    /** Every path at once, at most one per state; tags copied only on an edge that crosses one. */
+    private int[] simulate(String s) {
+      Scratch w = scratch.get();
+      int[] cur = w.cur;
+      int[][] curTags = w.curTags;
+      int[] nxt = w.nxt;
+      int[][] nxtTags = w.nxtTags;
+      int[] stamp = w.stamp;
       int curCount = 1;
       cur[0] = start;
-      int[] none = new int[2 * tagCount];
+      int[] none = tagCount == 0 ? NONE : new int[2 * tagCount];
       Arrays.fill(none, -1);
       curTags[0] = none;
       int len = s.length();
-      int step = 0;
       for (int i = 0; i < len; ) {
         int cp = s.codePointAt(i);
-        step++;
+        if (++w.step == Integer.MAX_VALUE) {
+          Arrays.fill(stamp, 0);
+          w.step = 1;
+        }
+        int step = w.step;
         int nxtCount = 0;
         for (int k = 0; k < curCount; k++) {
           int p = cur[k];
           int[] t = targets[p];
           int[][] et = edgeTags[p];
-          for (int e = 0; e < t.length; e++) {
+          int from = 0;
+          int to = t.length;
+          if (cp < 128 && ascii != null) {
+            int e = ascii[p * 128 + cp];
+            if (e == -1) {
+              continue;
+            }
+            if (e >= 0) {
+              from = e;
+              to = e + 1;
+            }
+          }
+          for (int e = from; e < to; e++) {
             int q = t[e];
             if (stamp[q] == step || !contains(q, cp)) {
               continue;
@@ -570,6 +735,10 @@ final class RuleAutomaton {
           }
         }
         if (nxtCount == 0) {
+          w.cur = cur;
+          w.nxt = nxt;
+          w.curTags = curTags;
+          w.nxtTags = nxtTags;
           return null;
         }
         int[] swap = cur;
@@ -581,6 +750,11 @@ final class RuleAutomaton {
         curCount = nxtCount;
         i += Character.charCount(cp);
       }
+      // The arrays swapped places: keep them for the next match.
+      w.cur = cur;
+      w.nxt = nxt;
+      w.curTags = curTags;
+      w.nxtTags = nxtTags;
       for (int k = 0; k < curCount; k++) {
         int[] f = finals[cur[k]];
         if (f != null) {

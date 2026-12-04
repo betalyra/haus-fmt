@@ -39,7 +39,9 @@ final class RuleCompile {
     Map<String, TypeRule.CaseClause> cases = new HashMap<>();
     for (Object o : checks) {
       if (o instanceof RuleAst.Clause c) {
-        tag = pattern(built.get(c.tagPat()));
+        int[] slots = {0};
+        tag = pattern(built.get(c.tagPat()), Map.of(), slots);
+        tag = new TypeRule.Pattern(tag.matcher, tag.tags, slots[0]);
         tagOtherwise = c.tagOtherwise();
         continue;
       }
@@ -60,6 +62,7 @@ final class RuleCompile {
       env.put(e.getKey(), new Slot(n.kind, slot));
     }
     List<TypeRule.Step> steps = new ArrayList<>();
+    int[] next = {slots};
     List<Cond> conds = cc.clause.conds();
     for (int i = 0; i < conds.size(); i++) {
       Cond c = conds.get(i);
@@ -71,23 +74,18 @@ final class RuleCompile {
       }
       RuleAutomaton.Built b = built.get(c.pat());
       int textSlot = ((Slot) env.get(c.isName())).slot();
-      int[] captureSlots = new int[b.tags().size()];
       Map<String, Integer> slotOf = new HashMap<>();
       for (RuleCheck.Capture cap : cc.scopes.get(i).captures) {
-        int slot = slots++;
+        int slot = next[0]++;
         slotOf.put(cap.name(), slot);
         env.put(cap.name(), new Slot(cap.cap().integer() ? Kind.INT : Kind.TEXT, slot));
-      }
-      for (int t = 0; t < captureSlots.length; t++) {
-        RuleAutomaton.TagSite site = b.tags().get(t);
-        captureSlots[t] = !site.marker() && site.owner() == RuleAutomaton.TOP ? slotOf.get(site.cap().name()) : -1;
       }
       long n = RuleCheck.lenBound(c.pat(), conds);
       long bnd = cc.infos.get(i).bound();
       long limit = n < 0 ? bnd : bnd < 0 ? n : Math.min(n, bnd);
-      steps.add(new TypeRule.Match(textSlot, pattern(b), c.otherwise(), limit, captureSlots));
+      steps.add(new TypeRule.Match(textSlot, pattern(b, slotOf, next), c.otherwise(), limit));
     }
-    return new TypeRule.CaseClause(bound.toArray(new TypeRule.Bound[0]), steps.toArray(new TypeRule.Step[0]), slots);
+    return new TypeRule.CaseClause(bound.toArray(new TypeRule.Bound[0]), steps.toArray(new TypeRule.Step[0]), next[0]);
   }
 
   private static TypeRule.Kind valueKind(Kind k) {
@@ -114,42 +112,52 @@ final class RuleCompile {
     return out.stream().mapToInt(Integer::intValue).sorted().toArray();
   }
 
-  /** A pattern's matcher and its tags in post-order: captures' ranges, markers' conditions. */
-  TypeRule.Pattern pattern(RuleAutomaton.Built b) {
+  /**
+   * A pattern's matcher and its tags in post-order: captures' ranges, markers' conditions. The
+   * captures the clause sees take the slots {@code top} gives by name; those of a use of a named
+   * pattern with conditions take new slots from {@code next}, where its conditions read them.
+   */
+  TypeRule.Pattern pattern(RuleAutomaton.Built b, Map<String, Integer> top, int[] next) {
     List<RuleAutomaton.TagSite> sites = b.tags();
+    int[] slotOf = new int[sites.size()];
+    for (int t = 0; t < slotOf.length; t++) {
+      RuleAutomaton.TagSite site = sites.get(t);
+      if (site.marker() || site.owner() == RuleAutomaton.NOBODY) {
+        slotOf[t] = -1;
+      } else if (site.owner() == RuleAutomaton.TOP) {
+        Integer slot = top.get(site.cap().name());
+        slotOf[t] = slot == null ? -1 : slot;
+      } else {
+        slotOf[t] = next[0]++;
+      }
+    }
     TypeRule.Tag[] tags = new TypeRule.Tag[sites.size()];
     for (int i = 0; i < tags.length; i++) {
       RuleAutomaton.TagSite site = sites.get(i);
       if (!site.marker()) {
         long[] r = check.ranges.get(site.cap());
-        tags[i] = new TypeRule.Tag(false, site.cap().integer(), r == null ? 0 : r[0], r == null ? 0 : r[1], null, null,
-            0, null);
+        tags[i] = new TypeRule.Tag(false, site.cap().integer(), r == null ? 0 : r[0], r == null ? 0 : r[1], slotOf[i],
+            null, null);
         continue;
       }
-      RuleCheck.NamedPat np = check.patterns.get(site.pattern());
+      // A use of a named pattern with conditions: they read the captures it owns.
       Map<String, Object> env = new HashMap<>();
-      Map<String, Integer> slotOf = new HashMap<>();
-      int slots = 0;
-      for (RuleCheck.Capture cap : np.captures) {
-        int slot = slots++;
-        slotOf.put(cap.name(), slot);
-        env.put(cap.name(), new Slot(cap.cap().integer() ? Kind.INT : Kind.TEXT, slot));
-      }
-      int[] captureSlots = new int[sites.size()];
-      for (int t = 0; t < captureSlots.length; t++) {
+      for (int t = 0; t < i; t++) {
         RuleAutomaton.TagSite s = sites.get(t);
-        captureSlots[t] = !s.marker() && s.owner() == i ? slotOf.get(s.cap().name()) : -1;
+        if (!s.marker() && s.owner() == i) {
+          env.put(s.cap().name(), new Slot(s.cap().integer() ? Kind.INT : Kind.TEXT, slotOf[t]));
+        }
       }
-      List<Cond> conds = np.def.conds();
+      List<Cond> conds = check.patterns.get(site.pattern()).def.conds();
       Node.Cond[] nodes = new Node.Cond[conds.size()];
       String[] messages = new String[conds.size()];
       for (int k = 0; k < nodes.length; k++) {
         nodes[k] = (Node.Cond) compile(conds.get(k).expr(), env);
         messages[k] = conds.get(k).otherwise();
       }
-      tags[i] = new TypeRule.Tag(true, false, 0, 0, nodes, messages, slots, captureSlots);
+      tags[i] = new TypeRule.Tag(true, false, 0, 0, -1, nodes, messages);
     }
-    return new TypeRule.Pattern(b.matcher(), tags);
+    return new TypeRule.Pattern(b.matcher(), tags, next[0]);
   }
 
   // ── Expressions ──
@@ -187,7 +195,12 @@ final class RuleCompile {
     if (e instanceof RuleAst.InRange r) {
       Object a = compile(r.a(), env);
       if (a instanceof Node.Int x) {
-        return new InRangeInt(x, (Node.Int) compile(r.lo(), env), (Node.Int) compile(r.hi(), env));
+        Node.Int lo = (Node.Int) compile(r.lo(), env);
+        Node.Int hi = (Node.Int) compile(r.hi(), env);
+        if (x instanceof IntSlot slot) {
+          return new SlotInRange(slot.slot, lo, hi);
+        }
+        return new InRangeInt(x, lo, hi);
       }
       Node.Num x = (Node.Num) a;
       return new InRangeNum(x, literal(x.kind, RuleCheck.numLit(r.lo())), literal(x.kind, RuleCheck.numLit(r.hi())));
@@ -208,7 +221,8 @@ final class RuleCompile {
             items.add(l.number().longValue());
           }
         }
-        return new InSetInt(x, items.stream().mapToLong(Long::longValue).toArray());
+        long[] values = items.stream().mapToLong(Long::longValue).toArray();
+        return x instanceof IntSlot slot ? new SlotInSet(slot.slot, values) : new InSetInt(x, values);
       }
       Node.Num x = (Node.Num) a;
       Object[] items = new Object[s.items().size()];
@@ -290,7 +304,10 @@ final class RuleCompile {
           }
         }
         case DIV -> acc = new Div(acc, RuleCheck.numLit(rightExpr).longValueExact());
-        default -> acc = new Mod(acc, RuleCheck.numLit(rightExpr).longValueExact());
+        default -> {
+          long k = RuleCheck.numLit(rightExpr).longValueExact();
+          acc = acc instanceof IntSlot slot ? new SlotMod(slot.slot, k) : new Mod(acc, k);
+        }
       }
     }
     return acc;
@@ -311,7 +328,27 @@ final class RuleCompile {
     if (b instanceof Node.Num y) {
       return new NumLit(flip(c.op()), y, literal(y.kind, RuleCheck.numLit(c.a())));
     }
-    return new IntCmp(c.op(), (Node.Int) a, (Node.Int) b);
+    Node.Int x = (Node.Int) a;
+    Node.Int y = (Node.Int) b;
+    if (y instanceof IntConst k) {
+      return x instanceof IntSlot slot ? new SlotCmpConst(c.op(), slot.slot, k.v) : new IntCmpConst(c.op(), x, k.v);
+    }
+    if (x instanceof IntConst k) {
+      return y instanceof IntSlot slot ? new SlotCmpConst(flip(c.op()), slot.slot, k.v)
+          : new IntCmpConst(flip(c.op()), y, k.v);
+    }
+    return new IntCmp(c.op(), x, y);
+  }
+
+  static boolean compare(Op op, long x, long y) {
+    return switch (op) {
+      case EQ -> x == y;
+      case NE -> x != y;
+      case LT -> x < y;
+      case LE -> x <= y;
+      case GT -> x > y;
+      default -> x >= y;
+    };
   }
 
   private static Op flip(Op op) {
@@ -498,8 +535,7 @@ final class RuleCompile {
 
     @Override
     long eval(Frame f) {
-      String s = a.eval(f);
-      return s.codePointCount(0, s.length());
+      return a.length(f);
     }
   }
 
@@ -538,7 +574,36 @@ final class RuleCompile {
 
     @Override
     String eval(Frame f) {
-      return (String) f.objs[slot];
+      return TextSlot.read(f, slot);
+    }
+
+    @Override
+    long length(Frame f) {
+      return TextSlot.length(f, slot);
+    }
+
+    @Override
+    boolean is(Frame f, String lit) {
+      return TextSlot.is(f, slot, lit);
+    }
+
+    static String read(Frame f, int slot) {
+      String s = (String) f.objs[slot];
+      long r = f.ints[slot];
+      int from = (int) (r >>> 32);
+      int to = (int) r;
+      return from == 0 && to == s.length() ? s : s.substring(from, to);
+    }
+
+    static long length(Frame f, int slot) {
+      long r = f.ints[slot];
+      return ((String) f.objs[slot]).codePointCount((int) (r >>> 32), (int) r);
+    }
+
+    static boolean is(Frame f, int slot, String lit) {
+      long r = f.ints[slot];
+      int from = (int) (r >>> 32);
+      return (int) r - from == lit.length() && ((String) f.objs[slot]).regionMatches(from, lit, 0, lit.length());
     }
   }
 
@@ -553,7 +618,17 @@ final class RuleCompile {
 
     @Override
     String eval(Frame f) {
-      return f.present[slot] ? (String) f.objs[slot] : d;
+      return f.present[slot] ? TextSlot.read(f, slot) : d;
+    }
+
+    @Override
+    long length(Frame f) {
+      return f.present[slot] ? TextSlot.length(f, slot) : d.codePointCount(0, d.length());
+    }
+
+    @Override
+    boolean is(Frame f, String lit) {
+      return f.present[slot] ? TextSlot.is(f, slot, lit) : d.equals(lit);
     }
   }
 
@@ -662,6 +737,94 @@ final class RuleCompile {
     }
   }
 
+  static final class IntCmpConst extends Node.Cond {
+    final Op op;
+    final Node.Int a;
+    final long k;
+
+    IntCmpConst(Op op, Node.Int a, long k) {
+      this.op = op;
+      this.a = a;
+      this.k = k;
+    }
+
+    @Override
+    boolean eval(Frame f) {
+      return compare(op, a.eval(f), k);
+    }
+  }
+
+  static final class SlotCmpConst extends Node.Cond {
+    final Op op;
+    final int slot;
+    final long k;
+
+    SlotCmpConst(Op op, int slot, long k) {
+      this.op = op;
+      this.slot = slot;
+      this.k = k;
+    }
+
+    @Override
+    boolean eval(Frame f) {
+      return compare(op, f.ints[slot], k);
+    }
+  }
+
+  static final class SlotInRange extends Node.Cond {
+    final int slot;
+    final Node.Int lo;
+    final Node.Int hi;
+
+    SlotInRange(int slot, Node.Int lo, Node.Int hi) {
+      this.slot = slot;
+      this.lo = lo;
+      this.hi = hi;
+    }
+
+    @Override
+    boolean eval(Frame f) {
+      long x = f.ints[slot];
+      return lo.eval(f) <= x && x <= hi.eval(f);
+    }
+  }
+
+  static final class SlotInSet extends Node.Cond {
+    final int slot;
+    final long[] items;
+
+    SlotInSet(int slot, long[] items) {
+      this.slot = slot;
+      this.items = items;
+    }
+
+    @Override
+    boolean eval(Frame f) {
+      long x = f.ints[slot];
+      for (long i : items) {
+        if (i == x) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
+  static final class SlotMod extends Node.Int {
+    final int slot;
+    final long k;
+
+    SlotMod(int slot, long k) {
+      this.slot = slot;
+      this.k = k;
+    }
+
+    @Override
+    long eval(Frame f) {
+      return Math.floorMod(f.ints[slot], k);
+    }
+  }
+
   static final class TextEq extends Node.Cond {
     final boolean eq;
     final Node.Text a;
@@ -675,7 +838,15 @@ final class RuleCompile {
 
     @Override
     boolean eval(Frame f) {
-      return a.eval(f).equals(b.eval(f)) == eq;
+      boolean same;
+      if (b instanceof TextConst lit) {
+        same = a.is(f, lit.v);
+      } else if (a instanceof TextConst lit) {
+        same = b.is(f, lit.v);
+      } else {
+        same = a.eval(f).equals(b.eval(f));
+      }
+      return same == eq;
     }
   }
 
@@ -774,14 +945,25 @@ final class RuleCompile {
     final Node.Text a;
     final Set<String> items;
 
+    private final String[] few;
+
     InSetText(Node.Text a, Set<String> items) {
       this.a = a;
       this.items = items;
+      this.few = items.size() <= 8 ? items.toArray(new String[0]) : null;
     }
 
     @Override
     boolean eval(Frame f) {
-      return items.contains(a.eval(f));
+      if (few == null) {
+        return items.contains(a.eval(f));
+      }
+      for (String s : few) {
+        if (a.is(f, s)) {
+          return true;
+        }
+      }
+      return false;
     }
   }
 
