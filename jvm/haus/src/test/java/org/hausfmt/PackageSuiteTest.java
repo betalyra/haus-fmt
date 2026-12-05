@@ -22,7 +22,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.DynamicTest;
@@ -44,6 +43,8 @@ import org.junit.jupiter.api.io.TempDir;
 class PackageSuiteTest {
   /** The cases in the suite. */
   private static final int CASES = 93;
+  /** The cases of packages/rules.haus. */
+  private static final int RULES_CASES = 14;
   /** How long a case may take: a resolver that opens a FIFO blocking would hang. */
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
   private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");
@@ -57,12 +58,12 @@ class PackageSuiteTest {
   }
 
   /**
-   * packages/rules.haus: the built-in official packages, the manifest's {@code rules} field and
-   * {@code missing-rule}, with the program's {@code shapeOnly} and {@code withRule}.
+   * packages/rules.haus: the built-in official packages, rules in a package's schema.haus, and the
+   * manifest's field {@code rules} of packages.md 0.2, which is {@code package-manifest}.
    */
   @TestFactory
   List<DynamicTest> rulesSuite() {
-    return suite("rules.haus", -1);
+    return suite("rules.haus", RULES_CASES);
   }
 
   private List<DynamicTest> suite(String file, int expected) {
@@ -104,9 +105,7 @@ class PackageSuiteTest {
             () -> assertTimeoutPreemptively(TIMEOUT, () -> run(again, r, true))));
       }
     }
-    if (expected >= 0) {
-      assertEquals(expected, cases.size(), "cases in the suite");
-    }
+    assertEquals(expected, cases.size(), "cases in the suite");
     System.out.println("package suite, " + file + ": " + core + " core cases (" + otherOs + " skipped on this OS, " + asRoot
         + " skipped as root, " + asResources + " run again as classpath resources, " + withFolders
         + " with folders not)");
@@ -151,15 +150,6 @@ class PackageSuiteTest {
           fail("the message doesn't mention \"" + m + "\": " + message);
         }
       }
-      // The types a missing-rule lacks rules for, in order (packages.md §7).
-      if (want.get("missing") != null) {
-        List<HausException.MissingRule> expected = new ArrayList<>();
-        for (Value m : (Value.Array) want.get("missing")) {
-          Value.Record r = ((Value.Variant) m).payload();
-          expected.add(new HausException.MissingRule(text(r.get("type")), text(r.get("rule"))));
-        }
-        assertEquals(expected, e.missing(), message);
-      }
       for (String h : strings(want.get("hides"))) {
         if (message.contains(h)) {
           fail("the message shows \"" + h + "\": " + message);
@@ -199,35 +189,10 @@ class PackageSuiteTest {
         }
       }
       loading[0] = true;
-      Sources sources = Sources.read(root.resolve(text(c.get("root"))), rootDir)
-          .withPackages(program(packages, strings(c.get("shapeOnly")), strings(c.get("withRule"))));
+      Sources sources = Sources.read(root.resolve(text(c.get("root"))), rootDir).withPackages(packages);
       Schema s = Schema.compile(sources);
       return s.packages().stream().map(p -> p.name() + "@" + p.version()).sorted().collect(Collectors.toList());
     }
-  }
-
-  /**
-   * The packages as the program gives them (packages/rules.haus): shape-only by name, with a rule
-   * that accepts every value for each type id of {@code withRule}. An official package taken
-   * shape-only is given as the built-in one.
-   */
-  private static List<HausPackage> program(List<HausPackage> packages, List<String> shapeOnly, List<String> withRule) {
-    List<HausPackage> out = new ArrayList<>();
-    for (HausPackage p : packages) {
-      if (shapeOnly.contains(p.name())) {
-        p = p.shapeOnly();
-      }
-      for (String id : withRule) {
-        if (id.substring(0, id.lastIndexOf('@')).equals(p.name())) {
-          p = p.withRule(id.substring(id.indexOf('#') + 1), v -> Optional.empty());
-        }
-      }
-      out.add(p);
-    }
-    for (String name : shapeOnly) {
-      HausPackage.official(name).ifPresent(p -> out.add(p.shapeOnly()));
-    }
-    return out;
   }
 
   /** Writes a case's files under root: links once their targets exist, permissions last. */

@@ -138,6 +138,7 @@ export default defineConfig({
             { label: 'Error codes', slug: 'docs/errors' },
             { label: 'Specification', slug: 'docs/spec' },
             { label: 'Packages', slug: 'docs/spec/packages' },
+            { label: 'Rules', slug: 'docs/spec/rules' },
             { label: 'std/time', slug: 'docs/spec/time' },
           ],
         },

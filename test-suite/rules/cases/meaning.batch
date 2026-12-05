@@ -1,0 +1,1185 @@
+Meaning (rules.md §4-§6): operators and kinds, the 64-bit check, captures,
+functions, ambiguity, binders and places. Many are regressions (README.md).
+
+=== rules * by a number literal
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * 3 == 3 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T
+=== expected
+00000 load ok
+00000 0 ok
+00000 1 no 6d
+
+=== rules * by a negated literal, literal first
+type T = closed < T String >
+  by "test"
+  where T(s): -3 * len(s) == -3 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 6162 "ab"
+=== expected
+00001 load ok
+00001 0 ok
+00001 1 no 6d
+
+=== rules (3) is not a literal (Lean phase 1)
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * (3) > 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00002 load err rule-invalid
+
+=== rules * of two non-literals
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * len(s) > 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00003 load err rule-invalid
+
+=== rules div (3)
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) div (3) == 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00004 load err rule-invalid
+
+=== rules div by a negated literal
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) div -3 == 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00005 load err rule-invalid
+
+=== rules mod 0
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) mod 0 == 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00006 load err rule-invalid
+
+=== rules div rounds down, mod is 0..k-1
+type T = closed < T String >
+  by "test"
+  where T(s): (len(s) - 7) mod 3 == 2 otherwise "mod", (len(s) - 7) div 2 == -4 otherwise "div"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 61 "a"
+T 616161 "aaa"
+=== expected
+00007 load ok
+00007 0 ok
+00007 1 no 6d6f64
+00007 2 no 646976
+
+=== rules len(s) * 549755813887 fits 64 bits (rules.md §6.5)
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * 549755813887 > 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T
+=== expected
+00008 load ok
+00008 0 ok
+00008 1 no 6d
+
+=== rules len(s) * 549755813888 does not
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * 549755813888 > 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00009 load err rule-invalid
+
+=== rules len is 0..16 Mi whatever its argument (Lean phase 1)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*0..3} otherwise "m", len(c) * 549755813888 > 0 otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00010 load err rule-invalid
+
+=== rules mod k is 0..k-1: (len(s) mod 2) * 4611686018427387903
+type T = closed < T String >
+  by "test"
+  where T(s): (len(s) mod 2) * 4611686018427387903 >= 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00011 load ok
+00011 0 ok
+
+=== rules mod k is 0..k-1 whatever its operand (Lean phase 1)
+type T = closed < T String >
+  by "test"
+  where T(s): (1 mod 5) * 4611686018427387904 > 0 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00012 load err rule-invalid
+
+=== rules a literal beyond 64 bits
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) < 9223372036854775808 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00013 load err rule-invalid
+
+=== rules -9223372036854775808 can't be written
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > -9223372036854775808 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00014 load err rule-invalid
+
+=== rules -9223372036854775807 - 1
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > -9223372036854775807 - 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00015 load ok
+00015 0 ok
+
+=== rules a set's literals are not checked
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) in {99999999999999999999, 1} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T
+=== expected
+00016 load ok
+00016 0 ok
+00016 1 no 6d
+
+=== rules has and ?? on a capture that is always present (Lean phase 1)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"} otherwise "m", has(c) otherwise "m2", (c ?? "") == "a" otherwise "m3"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00017 load ok
+00017 0 ok
+
+=== rules has on a binder name
+type T = closed < T String >
+  by "test"
+  where T(s): has(s) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00018 load err rule-invalid
+
+=== rules ?? on a binder name
+type T = closed < T String >
+  by "test"
+  where T(s): (s ?? "x") == "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00019 load err rule-invalid
+
+=== rules has in a function body
+fn f(x) = has(x)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"} otherwise "m", f(c) otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00020 load err rule-invalid
+
+=== rules a capture that may be absent, used bare
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"}? otherwise "m", c == "a" otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00021 load err rule-invalid
+
+=== rules a capture that may be absent, as an argument of len
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"}? otherwise "m", len(c) > 0 otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00022 load err rule-invalid
+
+=== rules a capture that may be absent, as an argument of a function
+fn f(x) = len(x)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"}? otherwise "m", f(c) > 0 otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00023 load err rule-invalid
+
+=== rules no narrowing
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"}? otherwise "m", not has(c) or c != "a" otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00024 load err rule-invalid
+
+=== rules an argument of an unused parameter is checked where it is written (Lean phase 1)
+fn f(a) = 1 > 0
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: digit in 0..9}? otherwise "m", f(15 + x) otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00025 load err rule-invalid
+
+=== rules ... and with ?? it loads
+fn f(a) = 1 > 0
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: digit in 0..9}? otherwise "m", f(15 + (x ?? 0)) otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 33 "3"
+=== expected
+00026 load ok
+00026 0 ok
+00026 1 ok
+
+=== rules the default of ?? on an integer capture
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: digit in 0..9}? otherwise "m", (x ?? -1) >= 0 otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 33 "3"
+T
+=== expected
+00027 load ok
+00027 0 ok
+00027 1 no 6d32
+
+=== rules a character set item of two characters (Lean phase 1)
+chars c = "ab"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00028 load err rule-invalid
+
+=== rules a character range across kinds
+chars c = "A".."z"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00029 load err rule-invalid
+
+=== rules a reversed character range
+type T = closed < T String >
+  by "test"
+  where T(s): s is "f".."a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00030 load err rule-invalid
+
+=== rules a character range outside ASCII
+chars c = "\u{e0}".."\u{ff}"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T c3a9
+T 65 "e"
+=== expected
+00031 load ok
+00031 0 ok
+00031 1 no 6d
+
+=== rules a character range from ASCII to beyond
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a".."\u{e9}" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00032 load err rule-invalid
+
+=== rules a character set item defined later
+chars c = d
+chars d = "x"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00033 load err rule-invalid
+
+=== rules a pattern defined twice (Lean phase 1)
+pattern p = "a"
+pattern p = "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00034 load err rule-invalid
+
+=== rules a function and a pattern of one name
+fn p() = 1
+pattern p = "b"
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == p() otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00035 load err rule-invalid
+
+=== rules a type defined twice (rule-invalid in a runner)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00036 load err rule-invalid
+
+=== rules closed < > with a case clause (Lean phase 1)
+type T = closed < >
+  by "test"
+  where T(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00037 load err rule-invalid
+
+=== rules closed < > with a tag clause: its examples are no values
+type C = closed < >
+  by "test"
+  where tag is upper*3
+  ok  EUR
+  bad Eur
+=== expected
+00038 load err rule-invalid
+
+=== rules an unused function (Lean phase 1)
+fn u() = 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00039 load err rule-invalid
+
+=== rules a function called only from an unused named pattern is used
+fn a() = 3
+pattern p = {x: digit in 0..a()}
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00040 load ok
+00040 0 ok
+
+=== rules a function calling one defined later
+fn f() = g()
+fn g() = 1
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == f() otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00041 load err rule-invalid
+
+=== rules a function without parameters
+fn f() = 3
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) < f() otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6162 "ab"
+T 616263 "abc"
+=== expected
+00042 load ok
+00042 0 ok
+00042 1 no 6d
+
+=== rules a call with too many arguments
+fn f(x) = x
+type T = closed < T String >
+  by "test"
+  where T(s): f(1, 2) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00043 load err rule-invalid
+
+=== rules a function used with two kinds: its first call fixes its parameters' kinds (§6.4)
+fn same(a, b) = a == b
+type T = closed < T String >
+  by "test"
+  where T(s): same(len(s), 1) otherwise "m1", same(s, "a") otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+=== expected
+00044 load err rule-invalid
+
+=== rules a function used with mixed kinds
+fn same(a, b) = a == b
+type T = closed < T String >
+  by "test"
+  where T(s): same(len(s), "a") otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00045 load err rule-invalid
+
+=== rules length counts code points
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1 otherwise "m1", s is alpha | "\u{1F600}" | "\u{e9}" otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+T f09f9880 "U+1F600"
+T c3a9
+T 6162 "ab"
+=== expected
+00046 load ok
+00046 0 ok
+00046 1 ok
+00046 2 no 6d31
+
+=== rules length first counts code points
+type T = closed < T String >
+  by "test"
+  where T(s): s is "\u{e9}"*0..2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T c3a9c3a9
+T c3a9c3a9c3a9
+=== expected
+00047 load ok
+00047 0 ok
+00047 1 no 6c6f6e676572207468616e20322063686172616374657273
+
+=== rules texts compare by code points
+type T = closed < T String >
+  by "test"
+  where T(s): s == "\u{e9}" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T c3a9
+T 65cc81 "e U+0301"
+=== expected
+00048 load ok
+00048 0 ok
+00048 1 no 6d
+
+=== rules in a set of strings
+type T = closed < T String >
+  by "test"
+  where T(s): s in {"a", "\u{e9}"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T c3a9
+T 62 "b"
+=== expected
+00049 load ok
+00049 0 ok
+00049 1 no 6d
+
+=== rules a text compared with <
+type T = closed < T String >
+  by "test"
+  where T(s): s < "b" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00050 load err rule-invalid
+
+=== rules an integer compared with a text
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == "1" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00051 load err rule-invalid
+
+=== rules a condition of kind integer
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00052 load err rule-invalid
+
+=== rules if with a condition and two conditions
+type T = closed < T String >
+  by "test"
+  where T(s): if len(s) > 1 then s == "ab" else s == "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6162 "ab"
+T 61 "a"
+T 62 "b"
+T 616263 "abc"
+=== expected
+00053 load ok
+00053 0 ok
+00053 1 ok
+00053 2 no 6d
+00053 3 no 6d
+
+=== rules p*n..m is nested options: "a"*0..2 is unambiguous (Lean phase 1)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"*0..2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 6161 "aa"
+T 616161 "aaa"
+=== expected
+00054 load ok
+00054 0 ok
+00054 1 ok
+00054 2 no 6c6f6e676572207468616e20322063686172616374657273
+
+=== rules ambiguous: ({x: ""} | ""), the empty text with and without the tag (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is ({x: ""} | "") otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00055 load err rule-invalid
+
+=== rules ambiguous: {c: alpha*}?, a capture around a star, optional (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: alpha*}? otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00056 load err rule-invalid
+
+=== rules ambiguous: ({a: ""} | {b: ""}) "x", two empty captures, then "x" (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is ({a: ""} | {b: ""}) "x" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00057 load err rule-invalid
+
+=== rules ambiguous: "x" ({a: ""} | {b: ""}), "x", then two empty captures (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "x" ({a: ""} | {b: ""}) otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00058 load err rule-invalid
+
+=== rules ambiguous: {x: "a"} ("b" | "b"), two positions read b (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: "a"} ("b" | "b") otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00059 load err rule-invalid
+
+=== rules ambiguous: ("a"?)*0..2, the two copies of "a" are two positions (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"?)*0..2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00060 load err rule-invalid
+
+=== rules ambiguous: "a"* "a"*, two stars (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"* "a"* otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00061 load err rule-invalid
+
+=== rules ambiguous: hex | digit, two character sets that overlap (rules.md §5.5)
+chars hex = digit | "a".."f" | "A".."F"
+type T = closed < T String >
+  by "test"
+  where T(s): s is hex | digit otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00062 load err rule-invalid
+
+=== rules ambiguous: (e | ""), the reading decides whether e's conditions run (rules.md §5.5)
+pattern e = "" where 1 == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is (e | "") otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00063 load err rule-invalid
+
+=== rules unambiguous: ("" | "") (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("" | "") otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 78 "x"
+=== expected
+00064 load ok
+00064 0 ok
+00064 1 no 6c6f6e676572207468616e20302063686172616374657273
+
+=== rules unambiguous: "a" ("" | "") (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" ("" | "") otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00065 load ok
+00065 0 ok
+00065 1 no 6d
+
+=== rules unambiguous: ("a"*)* (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*)* otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161 "aaa"
+T 62 "b"
+=== expected
+00066 load ok
+00066 0 ok
+00066 1 no 6d
+
+=== rules unambiguous: digit* digit (rules.md §5.5)
+type T = closed < T String >
+  by "test"
+  where T(s): s is digit* digit otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 313233 "123"
+T
+=== expected
+00067 load ok
+00067 0 ok
+00067 1 no 6d
+
+=== rules unambiguous: (e | "") (rules.md §5.5)
+pattern e = ""
+type T = closed < T String >
+  by "test"
+  where T(s): s is (e | "") otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+T 61 "a"
+=== expected
+00068 load ok
+00068 0 ok
+00068 1 no 6c6f6e676572207468616e20302063686172616374657273
+
+=== rules a capture in a repetition
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: "a"}*2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00069 load err rule-invalid
+
+=== rules a capture in a repetition of one: p*1
+type T = closed < T String >
+  by "test"
+  where T(s): s is ({x: "a"})*1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00070 load err rule-invalid
+
+=== rules a named pattern with a capture in a repetition
+pattern q = {x: "a"}
+type T = closed < T String >
+  by "test"
+  where T(s): s is q* otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00071 load err rule-invalid
+
+=== rules a named pattern with conditions in a repetition
+pattern q = "a" where 1 == 1
+type T = closed < T String >
+  by "test"
+  where T(s): s is q*0..1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00072 load err rule-invalid
+
+=== rules a capture bound twice in a pattern
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: "a"} | {x: "b"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00073 load err rule-invalid
+
+=== rules a capture named like the binder
+type T = closed < T String >
+  by "test"
+  where T(s): s is {s: "a"} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00074 load err rule-invalid
+
+=== rules a capture named like an earlier capture of the clause
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: "a"} otherwise "m", s is {x: "a"} otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00075 load err rule-invalid
+
+=== rules a named pattern used twice: its captures are its own
+pattern d = {v: digit in 1..5} where v != 3 otherwise "three"
+type T = closed < T String >
+  by "test"
+  where T(s): s is d d otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 3132 "12"
+T 3133 "13"
+T 3139 "19"
+=== expected
+00076 load ok
+00076 0 ok
+00076 1 no 7468726565
+00076 2 no 6d
+
+=== rules an is in a named pattern's conditions
+pattern p = {x: alpha} where x is "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00077 load err rule-invalid
+
+=== rules a capture used before its is
+type T = closed < T String >
+  by "test"
+  where T(s): len(c) == 1 otherwise "m", s is {c: "a"} otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00078 load err rule-invalid
+
+=== rules an integer capture of letters
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: alpha in 0..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00079 load err rule-invalid
+
+=== rules an integer capture that accepts the empty text
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit? in 0..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00080 load err rule-invalid
+
+=== rules an unknown character set inside an integer capture (cross-fuzz 2)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: dgit*1..3 in 1..9} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00081 load err rule-invalid
+
+=== rules an empty capture range
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 5..3} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00082 load err rule-invalid
+
+=== rules a capture range end with a name
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..len(s)} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00083 load err rule-invalid
+
+=== rules constant capture range ends: 1..9007199254740991 div 86400
+fn top() = 9007199254740991 div 86400
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*1..18 in 1..top()} otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 313034323439393931333734 "104249991374"
+T 313034323439393931333735 "104249991375"
+=== expected
+00084 load ok
+00084 0 ok
+00084 1 no 6d
+
+=== rules an integer capture is its decimal value, leading zeros included
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*3 in 0..999} otherwise "m", d == 7 otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 303037 "007"
+T 303730 "070"
+=== expected
+00085 load ok
+00085 0 ok
+00085 1 no 6d32
+
+=== rules a text capture of digits is text
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*3} otherwise "m", d == "007" otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 303037 "007"
+T 37 "7"
+=== expected
+00086 load ok
+00086 0 ok
+00086 1 no 6d
+
+=== rules a text capture compared with a number
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit*3} otherwise "m", d == 7 otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00087 load err rule-invalid
+
+=== rules a binder whose tag is not a case
+type T = closed < T String >
+  by "test"
+  where U(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00088 load err rule-invalid
+
+=== rules a binder with too many names
+type T = closed < T String >
+  by "test"
+  where T(s, t): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00089 load err rule-invalid
+
+=== rules a binder that binds one name twice
+type T = closed < T String | U String String >
+  by "test"
+  where U(s, s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00090 load err rule-invalid
+
+=== rules a name for an argument of another type
+type T = closed < T String | U (Array String) >
+  by "test"
+  where U(x): 1 == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00091 load err rule-invalid
+
+=== rules _ skips an argument of any type
+type T = closed < T String | U (Array String) String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  where U(_, t): t is "b" otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00092 load ok
+00092 0 ok
+00092 1 no 6d
+
+=== rules a nested binder
+type In = closed < In String >
+
+type T = closed < T String | W In >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  where W(In(x)): x is "b" otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 63 "c"
+=== expected
+00093 load ok
+00093 0 ok
+00093 1 no 6d
+
+=== rules a nested binder on a type with two cases
+type In = closed < In String | Out >
+
+type T = closed < T String | W In >
+  by "test"
+  where W(In(x)): x is "b" otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== expected
+00094 load err rule-invalid
+
+=== rules is on a binder name of another type
+type T = closed < T String | N Int32 >
+  by "test"
+  where N(n): n is digit
+  ok  T("a")
+  bad T("b")
+=== expected
+00095 load err rule-invalid
+
+=== rules a rule on a type that is no variant
+type T = String
+  by "test"
+  where T(s): s is "a"
+  ok  "a"
+  bad "b"
+=== expected
+00096 load err rule-invalid
+
+=== rules a rule on a variant in parentheses
+type T = (closed < T String >)
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00097 load err rule-invalid
+
+=== rules a rule on a type with parameters
+type T a = closed < T String >
+  by "test"
+  where T(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00098 load err rule-invalid
+
+=== rules by without a clause
+type T = closed < T String >
+  by "test"
+  ok  T("a")
+  bad T("b")
+=== expected
+00099 load err rule-invalid
+
+=== rules a rule without an ok example
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"
+  bad T("b")
+=== expected
+00100 load err rule-invalid
+
+=== rules a rule without a bad example
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"
+  ok  T("a")
+=== expected
+00101 load err rule-invalid
+
+=== rules two clauses for one case
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"
+  where T(t): t is "b"
+  ok  T("a")
+  bad T("b")
+=== expected
+00102 load err rule-invalid
+
+=== rules a clause for a case copied by a spread
+type U = < U String >
+
+type T = < ...U | T String >
+  by "test"
+  where U(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00103 load err rule-invalid
+
+=== rules a spread beside a case with a clause
+type U = < U String >
+
+type T = < ...U | T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00104 load ok
+00104 0 ok
+00104 1 no 6d
+
+=== rules an example that does not fit the shape
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T(1)
+  bad T("b")
+=== expected
+00105 load err rule-invalid
+
+=== rules an example of another case is fine
+type T = closed < T String | V >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  V
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00106 load ok
+00106 0 ok
+
+=== rules examples are not run
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("b")
+  bad T("a")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00107 load ok
+00107 0 ok
+00107 1 no 6d

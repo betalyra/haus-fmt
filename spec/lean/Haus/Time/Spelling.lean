@@ -1,6 +1,6 @@
 import Haus.Time.Calendar
 import Haus.Time.Props
-import Haus.Time.Correct
+import Haus.Time.PartsCorrect
 
 /-!
 # std/time: one spelling per value (plan step T6)
@@ -456,7 +456,7 @@ theorem not_offset_minusZero : ¬ Offset minusZero := by
     obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := e
     exact h3 ⟨rfl, by decide, by decide⟩
 
-/-- **No `Instant` ends in `-00:00`**, so the checker rejects every such string (`check_iff`). -/
+/-- **No `Instant` ends in `-00:00`.** -/
 theorem not_instant_minusZero (s : Text) : ¬ Instant (s ++ minusZero) := by
   rintro ⟨dt, o, e, -, ho | hn⟩
   · subst ho
@@ -468,11 +468,6 @@ theorem not_instant_minusZero (s : Text) : ¬ Instant (s ++ minusZero) := by
       List.cons_append, List.cons.injEq] at this
     obtain ⟨rfl, rfl, -, rfl, rfl, rfl, -⟩ := this
     exact h3 ⟨rfl, by decide, by decide⟩
-
-theorem check_instant_minusZero (s : Text) : check .instant (s ++ minusZero) = false := by
-  cases h : check .instant (s ++ minusZero)
-  · rfl
-  · exact absurd ((check_iff _ _).mp h) (not_instant_minusZero s)
 
 /-- The offsets of value zero are `Z` and `+00:00`. -/
 theorem offset_zero_iff {o : Text} (h : Offset o) : offsetSeconds o = 0 ↔ o = ['Z'] ∨ o = plusZero := by

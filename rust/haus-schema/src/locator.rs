@@ -242,13 +242,8 @@ impl Explicit {
             return Err(duplicate((&given.manifest, &shown(&given.dir)), (package.manifest(), &shown(&place))));
         }
         match self.values.iter_mut().find(|v| v.name() == name) {
-            // A copy: the program's choices for it come together.
-            Some(old) if old.same_as(&package) => {
-                *old = package.rules().iter().cloned().fold(old.clone(), Package::with);
-                if package.is_shape_only() {
-                    *old = old.clone().shape_only();
-                }
-            }
+            // A copy is that package.
+            Some(old) if old.same_as(&package) => {}
             Some(old) => {
                 let (a, b) = (shown(&old.place()), shown(&package.place()));
                 return Err(duplicate((old.manifest(), &a), (package.manifest(), &b)));

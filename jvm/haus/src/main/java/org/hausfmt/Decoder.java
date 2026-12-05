@@ -41,6 +41,8 @@ final class Decoder {
   private final boolean encoding;
   private final boolean reading; // the value is JSON read as by the import: schema-based JSON (§16.3)
   private final Codecs codecs;
+  /** Whether the types' rules are checked: not for the examples of a rule, decoded by their shape (spec/rules.md §4.4). */
+  private final boolean rules;
   private final Path path;
   private final String root;
   private int depth;
@@ -55,23 +57,37 @@ final class Decoder {
 
   private int fieldTop;
 
-  private Decoder(Limits lim, boolean encoding, boolean reading, Codecs codecs, String root) {
+  private Decoder(Limits lim, boolean encoding, boolean reading, Codecs codecs, String root, boolean rules) {
     this.lim = lim;
     this.encoding = encoding;
     this.reading = reading;
     this.codecs = codecs;
+    this.rules = rules;
     this.root = root;
     this.path = new Path(root);
   }
 
   /** Decodes {@code v} with {@code t}, or checks it for encoding; error paths start at {@code root}. */
   static Value run(Typ t, Codecs codecs, Value v, DecodeOptions opts, boolean encoding, String root) {
-    return new Decoder(opts.limits(), encoding, false, codecs, root).value(v, t);
+    return new Decoder(opts.limits(), encoding, false, codecs, root, true).value(v, t);
+  }
+
+  /**
+   * Why {@code v} is not a value of the shape of {@code t}, decoded with the default limits, no
+   * codecs and no rules (an example of a rule, spec/rules.md §4.4); or null.
+   */
+  static String shapeError(Typ t, Value v) {
+    try {
+      new Decoder(Limits.DEFAULT, false, false, Codecs.NONE, "$", false).value(v, t);
+      return null;
+    } catch (HausException e) {
+      return e.getMessage();
+    }
   }
 
   /** Reads JSON {@code j} (as the import reads it) with {@code t}. */
   static Value readJson(Typ t, Codecs codecs, Value j, DecodeOptions opts, String root) {
-    return new Decoder(opts.limits(), false, true, codecs, root).value(j, t);
+    return new Decoder(opts.limits(), false, true, codecs, root, true).value(j, t);
   }
 
   private HausException fail(ErrorCode code, String reason) {
@@ -120,11 +136,14 @@ final class Decoder {
       // it has nothing in it to nest.
       throw fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
     }
-    // A package's rule (packages.md §6), on the value the schema decoded, before any codec: the
-    // decoder's values are free of codecs, so an inner codec never changes what a rule sees.
-    for (Typ x = t; x.kind == Kind.REF; x = x.inst.body) {
-      if (x.inst.rule != null) {
-        applyRule(x.inst, out);
+    // The type's rule (spec/rules.md §9.1), on the value the schema decoded, after its parts and
+    // before any codec: the decoder's values are free of codecs, so an inner codec never changes
+    // what a rule sees.
+    if (rules) {
+      for (Typ x = t; x.kind == Kind.REF; x = x.inst.body) {
+        if (x.inst.typeRule != null) {
+          applyTypeRule(x.inst, out);
+        }
       }
     }
     if (codecs.isEmpty()) {
@@ -143,20 +162,19 @@ final class Decoder {
   }
 
   /**
-   * Checks the package's rule of the type {@code inst} on {@code v}: a rejection is {@code
-   * rule-rejected} at the place of the type, with its id and the rule's name, or {@code
-   * cannot-encode} when encoding (packages.md §6).
+   * Checks the rule of the type {@code inst} on {@code v} (spec/rules.md §9.5): a rejection is
+   * {@code rule-rejected} at the place of the type, with its id and the failure's message, or
+   * {@code cannot-encode} when encoding. Inside a {@code Secret} it becomes {@code invalid-secret}.
    */
-  private void applyRule(SchemaTypes.Instance inst, Value v) {
-    java.util.Optional<String> why = inst.rule.check(v);
-    if (why == null || why.isEmpty()) {
+  private void applyTypeRule(SchemaTypes.Instance inst, Value v) {
+    String why = inst.typeRule.check(v);
+    if (why == null) {
       return;
     }
     if (encoding) {
-      throw fail(ErrorCode.CANNOT_ENCODE, inst.id + " (rule " + inst.ruleName + ") can't encode the value: " + why.get());
+      throw fail(ErrorCode.CANNOT_ENCODE, inst.id + " can't encode the value: " + why);
     }
-    throw HausException.ruleRejected(inst.id, inst.ruleName, inst.id + " (rule " + inst.ruleName + ") rejects the value: "
-        + why.get()).withPath(path.toString());
+    throw HausException.ruleRejected(inst.id, why).withPath(path.toString());
   }
 
   private void applyCodec(Codec<?> codec, Value v) {
@@ -485,7 +503,7 @@ final class Decoder {
     }
     String s = ((Value.Text) x.get(0)).value();
     text(s);
-    String why = StdTime.problem(name, s);
+    String why = StdTime.problem(x);
     if (why != null) {
       path.index(0);
       throw fail(ErrorCode.INVALID_TIME, why);
@@ -730,11 +748,12 @@ final class Decoder {
         if (!(j instanceof Value.Text)) {
           throw jsonMismatch(j, t, "a string");
         }
-        String why = StdTime.problem(rt.name, ((Value.Text) j).value());
+        Value.Variant v = new Value.Variant(rt.name, new Value[] {j});
+        String why = StdTime.problem(v);
         if (why != null) {
           throw fail(ErrorCode.INVALID_TIME, why);
         }
-        return new Value.Variant(rt.name, new Value[] {j});
+        return v;
       }
       case BYTES: {
         if (!(j instanceof Value.Text)) {

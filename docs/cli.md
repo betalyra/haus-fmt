@@ -74,15 +74,16 @@ stream. The schema is, in this order:
 A data file never names its own schema (spec §14): the reader decides, so a
 file can't make `haus check` read another file. Comments in it mean nothing.
 
-Imports in schemas resolve as in the other bindings: `std/time`, files next to
-the schema (`import ./common (Address)`), and schema packages. The official
-packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in,
-with their rules: `import @haus-fmt/money (Money)` needs no option, and
+Imports in schemas resolve as in the other bindings: `std/time` and
+`std/uuid`, files next to the schema (`import ./common (Address)`), and
+schema packages. The official packages (`@haus-fmt/money`, `@haus-fmt/geo`)
+are built in: `import @haus-fmt/money (Money)` needs no option. `haus check`
+checks the rules of every schema it loads, as every binding does: those of
+`std/time` and `std/uuid`, of a package, and of your own files.
 `Money(19.90, Bitcoin)` is `rule-rejected`, at the currency, and its JSON
-form names the type and the rule (`"type": "@haus-fmt/money@1#Currency",
-"rule": "iso"`). `haus check` never searches for
-other packages (not in `node_modules`, Cargo or Python projects): give them
-explicitly:
+form names the type (`"type": "@haus-fmt/money@1#Currency"`). `haus check`
+never searches for other packages (not in `node_modules`, Cargo or Python
+projects): give them explicitly:
 
 ```sh
 haus check --package vendor/acme-ids order.haus             # a package's directory
@@ -98,14 +99,10 @@ with one name) stops the check with exit code 2.
 
 A **schema file** (`*.schema.haus`) is loaded with its imports and checked
 (spec §14): its errors, and its warnings (attributes this version doesn't
-define, uses of deprecated types), which don't fail the check. An import of
-a package whose manifest gives a type the schema reaches a rule that `haus
-check` doesn't have (any package but the official ones) gets a hint
-(`missing-rule`): its values are checked for their shape only (`the rules of
-@acme/ids (Id: ulid) are not checked here`, packages.md §7). A data file
-checked against such a schema is checked the same way, for those types'
-shapes only, without the hint: check the schema file to see which rules
-are left out.
+define, uses of deprecated types), which don't fail the check. Its rules are
+loaded as every binding loads them (`rule-invalid`, `rule-too-large`), and
+their `ok` and `bad` examples are run: an example that doesn't hold is
+`rule-example`, at the example (rules.md §10).
 
 ```text
 error[type-mismatch]: expected Int, found the string "7"
@@ -190,13 +187,13 @@ value by value.
 | `files[].error` | why the file couldn't be read (then the exit code is 2) |
 | `files[].diagnostics[]` | the error form of spec §17, with `severity` first |
 | `files[].stopped` | `true` when the check stopped after 200 errors: the file may have more; absent otherwise |
-| `severity` | `"error"` (fails the check), `"warning"` (schema files) or `"hint"` (data files, and imports whose rules aren't checked, in schema files) |
+| `severity` | `"error"` (fails the check), `"warning"` (schema files) or `"hint"` (data files) |
 | `code`, `message`, `hint`, `docs` | always: the [error code](/docs/errors), the message, a fix, its documentation |
 | `file` | when the place is in another file than the one checked: the data file's schema, when that schema is broken |
 | `line`, `column` | the place in the text, when there is one |
 | `path` | the place in the value, for schema checks: `$.items[2].price` |
 | `expected`, `found` | for syntax errors, where natural |
-| `type`, `rule` | for `rule-rejected`: the id of the type whose package's rule rejected the value, and the rule's name (`"@haus-fmt/money@1#Currency"`, `"iso"`) |
+| `type` | for `rule-rejected`: the id of the type whose rule rejected the value (`"@haus-fmt/money@1#Currency"`) |
 | `summary` | counts over all files |
 
 A check that can't start still prints the document, with `ok` false and
@@ -324,14 +321,13 @@ only read: nothing is run, packed, built or fetched. `DIR` defaults to `.`.
 
 | What | Checked |
 |---|---|
-| `package.haus` | a regular file of at most 64 KiB, one record with a lowercase `@org/name` and a semantic `version` (`package-manifest`); a former `schema` field is ignored (a warning) |
+| `package.haus` | a regular file of at most 64 KiB, one record with a lowercase `@org/name` and a semantic `version` (`package-manifest`); a `rules` field, from packages 0.2, is `package-manifest` too, since rules are written in `schema.haus`; a former `schema` field is ignored (a warning) |
 | `schema.haus` | a regular file next to it, not a link (`package-path`); loaded with its imports and checked like `haus check` does, errors and warnings |
-| rules | the manifest's `rules` field (`rules: { "Code": "iso" }`): each key a type `schema.haus` defines without parameters, each rule name `[a-z][a-z0-9-]*` with its prose in `rules/<name>.md`, a regular file (`package-manifest`) |
-| rule vectors | each `rules/<name>.vectors.haus` has its rule, `rules/<name>.md`, next to it; the vectors are haus, each `Accept { type, value, output?, reshaped?, note? }` or `Reject { type, value, looser?, note? }` with no other fields (only an Accept has an `output` and `reshaped`, only a Reject `looser`); `type`, and each name in the arrays `reshaped` and `looser` (the types whose codecs the vector is run again with: the conformance suite's README, "Rule vectors"), names a type of the package without parameters; `value` and `output` are one haus value each, and an accepted one and its output are valid for `type`, since codecs run after the schema (`rule-vectors`) |
+| rules | the rules in `schema.haus` load (`rule-invalid`, `rule-too-large`), and each `ok` and `bad` example holds (`rule-example`, rules.md §10) |
 | versions | the `version` of `package.json`, `Cargo.toml` (also inherited from the workspace) and `pyproject.toml` is the manifest's (`package-version`) |
 | npm | `package.json` is a regular file (`package-path`); its `name` is the manifest's (`package-name`); no `preinstall`, `install` or `postinstall` script and no `binding.gyp` (`package-install-script`) |
 | Cargo | `links` is the library's name (`[lib] name`, or the package's with `_`), which crates that use the package's types name it by; a schema package it depends on isn't renamed (`package = …`) (`package-crate`) |
-| files shipped | `files` of `package.json` (or, without it, `.npmignore`/`.gitignore`), `include` (or `exclude`) of `Cargo.toml`, and hatchling's wheel configuration (`force-include`, `only-include`, `packages`, `include`, `exclude`) ship `package.haus`, `schema.haus` and the rules' prose and vectors (`package-files`) |
+| files shipped | `files` of `package.json` (or, without it, `.npmignore`/`.gitignore`), `include` (or `exclude`) of `Cargo.toml`, and hatchling's wheel configuration (`force-include`, `only-include`, `packages`, `include`, `exclude`) ship `package.haus` and `schema.haus` (`package-files`) |
 | wrappers | each `package.json`, `Cargo.toml` and `pyproject.toml` present can be read: valid JSON or TOML, a `name` in `package.json`, a `[package]` in `Cargo.toml` (`package-wrapper`) |
 | dependencies | every package `schema.haus` imports is declared in every wrapper present (`undeclared-package`): in `peerDependencies`, `dependencies` or `optionalDependencies` of `package.json` (not `devDependencies`; anything but `peerDependencies` is a warning), and among the dependencies of `Cargo.toml` and `pyproject.toml` |
 

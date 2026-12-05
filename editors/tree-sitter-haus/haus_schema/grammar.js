@@ -3,8 +3,9 @@
  * @license MIT
  *
  * Source of truth: the schema part of spec/grammar.ebnf and spec/README.md
- * §13–§14. Comments, whitespace and the values in attribute arguments are
- * those of data files (../common/common.js).
+ * §13–§14, and the rule language of spec/rules.md §3. Comments, whitespace and
+ * the values in attribute arguments and examples are those of data files
+ * (../common/common.js).
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
@@ -18,6 +19,22 @@ const typeName = ($) => alias($.tag, $.type_name);
 /** A name in a file path (grammar.ebnf, path_name): not `.`, `..` or a hidden name. */
 const PATH_NAME = /[A-Za-z0-9_-][A-Za-z0-9_.-]*/;
 
+// The rule language (spec/rules.md §3). Its words are keywords wherever the
+// grammar expects one of them, so `pattern`, `in` or `ok` are never names there;
+// where only a name can stand, a word is lexed as a name (`{in: "a"}`), which
+// parsers reject (schema-syntax) and this grammar doesn't.
+
+/** A number of the rule language: decimal, no sign, `_` between digits (rules.md §3.2). */
+const NAT = /0|[1-9](?:_?[0-9])*/;
+/** A pattern's suffix, right after its part: `?`, `*`, `*n`, `*n..m`, `*n..` (one token). */
+const QUANTIFIER = /\?|\*(?:(?:0|[1-9](?:_?[0-9])*)(?:\.\.(?:0|[1-9](?:_?[0-9])*)?)?)?/;
+/** A name used as a pattern or character set: `date`, `hex`, `digit`. */
+const patternName = ($) => alias($.identifier, $.pattern_name);
+/** Conditions separated by commas, with an optional comma after the last. */
+const conditions = ($) => seq($.condition, repeat(seq(',', $.condition)), optional(','));
+/** A binary operation: `left operator right`. */
+const binary = (left, operator, right) => seq(field('left', left), field('operator', operator), field('right', right));
+
 module.exports = grammar({
   name: 'haus_schema',
 
@@ -25,7 +42,8 @@ module.exports = grammar({
   extras,
 
   rules: {
-    schema_file: ($) => repeat(choice($.import, $.type_definition)),
+    schema_file: ($) =>
+      repeat(choice($.import, $.type_definition, $.function_definition, $.pattern_definition, $.chars_definition)),
 
     // ── Imports (spec §13) ─────────────────────────────────────────────
 
@@ -63,6 +81,7 @@ module.exports = grammar({
         repeat(field('parameter', $.type_parameter)),
         '=',
         field('type', $._type),
+        optional(field('rule', $.rule)),
       ),
 
     // Metadata for tools, never for decoding: @deprecated("use email"). No
@@ -111,6 +130,183 @@ module.exports = grammar({
 
     // Not "type", "import" or "closed", which are keywords.
     type_parameter: (_) => /[a-z][A-Za-z0-9_]*/,
+
+    // ── Rules (spec/rules.md §4) ───────────────────────────────────────
+
+    //   by "RFC 3339, section 5.6"
+    //   where Date(s): s is date
+    //   ok  Date("2024-02-29")
+    //   bad Date("2025-02-29")
+    rule: ($) =>
+      seq('by', field('source', $.string), repeat(choice($.case_clause, $.tag_clause)), repeat1($.example)),
+
+    // where Tag(a, _): conditions
+    case_clause: ($) => seq('where', field('binder', $.binder), ':', conditions($)),
+
+    // where tag is upper*3 otherwise "three letters"
+    tag_clause: ($) =>
+      seq('where', 'tag', 'is', field('pattern', $._pattern), optional(seq('otherwise', field('message', $.string)))),
+
+    // Tag, Tag(a, _), Tag(Inner(a, _), b): written as the data is written.
+    binder: ($) =>
+      seq(
+        field('tag', $.tag),
+        optional(seq('(', sepBy1(',', field('argument', choice($.wildcard, $.identifier, $.binder))), ')')),
+      ),
+
+    wildcard: (_) => '_',
+
+    // A condition, and the message of the error when it fails.
+    condition: ($) =>
+      seq(choice($.pattern_match, $._expression), optional(seq('otherwise', field('message', $.string)))),
+
+    // s is date "T" clock
+    pattern_match: ($) => seq(field('subject', $.identifier), 'is', field('pattern', $._pattern)),
+
+    // ok VALUE, bad VALUE: values of the type that its rule accepts or rejects.
+    example: ($) => seq(choice('ok', 'bad'), field('value', $._value)),
+
+    // ── Definitions (spec/rules.md §5.2, §5.3, §6.4) ───────────────────
+
+    // fn days_in(y, m) = if m == 2 then 28 else 30
+    function_definition: ($) =>
+      seq('fn', field('name', $.identifier), field('parameters', $.parameters), '=', field('body', $._expression)),
+
+    parameters: ($) => seq('(', optional(sepBy1(',', $.identifier)), ')'),
+
+    // pattern date = {year: digit*4 in 0..9999} "-" … where conditions
+    pattern_definition: ($) =>
+      seq(
+        'pattern',
+        field('name', patternName($)),
+        '=',
+        field('pattern', $._pattern),
+        optional(seq('where', conditions($))),
+      ),
+
+    // chars hex = digit | "a".."f" | "A".."F"
+    chars_definition: ($) =>
+      seq('chars', field('name', patternName($)), '=', sepBy1('|', choice($.string, $.character_range, patternName($)))),
+
+    // ── Patterns (spec/rules.md §5.1) ──────────────────────────────────
+
+    _pattern: ($) => choice($.pattern_alternative, $._pattern_sequence),
+
+    // p | q
+    pattern_alternative: ($) => seq($._pattern_sequence, repeat1(seq('|', $._pattern_sequence))),
+
+    _pattern_sequence: ($) => choice($.pattern_sequence, $._pattern_repetition),
+
+    // p q
+    pattern_sequence: ($) => seq($._pattern_repetition, repeat1($._pattern_repetition)),
+
+    _pattern_repetition: ($) => choice($.pattern_repetition, $._pattern_primary),
+
+    // p?, p*, p*4, p*1..9, p*2..
+    pattern_repetition: ($) => seq(field('pattern', $._pattern_primary), field('quantifier', $.quantifier)),
+
+    quantifier: (_) => token.immediate(QUANTIFIER),
+
+    _pattern_primary: ($) => choice($.string, $.character_range, patternName($), $.pattern_group, $.capture),
+
+    // "a".."f": one token, with no blank inside (rules.md §3.2).
+    character_range: ($) =>
+      seq(
+        field('from', $.string),
+        token.immediate('..'),
+        field('to', alias($._immediate_string, $.string)),
+      ),
+
+    // A string right after `..`, with no blank before it.
+    _immediate_string: ($) =>
+      seq(token.immediate('"'), repeat(choice($.string_content, $.escape_sequence)), token.immediate('"')),
+
+    pattern_group: ($) => seq('(', $._pattern, ')'),
+
+    // {name: p}, a text capture; {name: p in a..b}, an integer capture.
+    capture: ($) =>
+      seq(
+        '{',
+        field('name', $.identifier),
+        ':',
+        field('pattern', $._pattern),
+        optional(seq('in', field('low', $._sum), '..', field('high', $._sum))),
+        '}',
+      ),
+
+    // ── Conditions (spec/rules.md §6) ──────────────────────────────────
+    //
+    // From the loosest: if; or; and; not; comparisons and `in` (not chained);
+    // + and -; *, div and mod; unary -. Binary operators group to the left.
+
+    _expression: ($) => choice($.if_expression, $._disjunction),
+
+    if_expression: ($) =>
+      seq(
+        'if',
+        field('condition', $._expression),
+        'then',
+        field('consequence', $._expression),
+        'else',
+        field('alternative', $._expression),
+      ),
+
+    _disjunction: ($) => choice($._conjunction, alias($._or, $.binary_expression)),
+    _or: ($) => binary($._disjunction, 'or', $._conjunction),
+
+    _conjunction: ($) => choice($._negation, alias($._and, $.binary_expression)),
+    _and: ($) => binary($._conjunction, 'and', $._negation),
+
+    _negation: ($) => choice($._comparison, alias($._not, $.unary_expression)),
+    _not: ($) => seq(field('operator', 'not'), field('operand', $._negation)),
+
+    _comparison: ($) => choice($._sum, $.comparison, $.membership),
+
+    comparison: ($) => binary($._sum, choice('==', '!=', '<=', '>=', '<', '>'), $._sum),
+
+    // x in 1..12, x in {4, 6, 9, 11}
+    membership: ($) => seq(field('left', $._sum), 'in', field('right', choice($.range, $.set))),
+
+    range: ($) => seq(field('low', $._sum), '..', field('high', $._sum)),
+
+    set: ($) => seq('{', sepBy1(',', $._literal), '}'),
+
+    _sum: ($) => choice($._term, alias($._add, $.binary_expression)),
+    _add: ($) => binary($._sum, choice('+', '-'), $._term),
+
+    _term: ($) => choice($._unary, alias($._multiply, $.binary_expression)),
+    _multiply: ($) => binary($._term, choice('*', 'div', 'mod'), $._unary),
+
+    _unary: ($) =>
+      choice(
+        alias($._negative, $.unary_expression),
+        $.integer,
+        $.string,
+        $.parenthesized_expression,
+        $.call,
+        $.coalesce,
+        $.identifier,
+      ),
+    _negative: ($) => seq(field('operator', '-'), field('operand', $._unary)),
+
+    parenthesized_expression: ($) => seq('(', $._expression, ')'),
+
+    // days_in(y, m), len(s), has(t)
+    call: ($) =>
+      seq(
+        field('function', choice($.identifier, 'len', 'has')),
+        '(',
+        optional(sepBy1(',', field('argument', $._expression))),
+        ')',
+      ),
+
+    // days ?? 0: a capture that may be absent, with a default.
+    coalesce: ($) => seq(field('name', $.identifier), '??', field('default', $._literal)),
+
+    // A literal in a set or after ??: -5 is one token there (rules.md §3.2).
+    _literal: ($) => choice($.integer, alias(token(seq('-', NAT)), $.integer), $.string),
+
+    integer: (_) => NAT,
 
     ...rules,
   },

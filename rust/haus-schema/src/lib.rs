@@ -27,9 +27,11 @@
 //! ]);
 //! ```
 //!
-//! - [`Schema`]: a schema file parsed, its imports resolved (std/time,
-//!   relative files, and schema packages found by a [`Locator`]) and checked:
-//!   every rule of §13.3 for imports and of §14 for invalid schemas.
+//! - [`Schema`]: a schema file parsed, its imports resolved (the standard
+//!   modules std/time and std/uuid, relative files, and schema packages
+//!   found by a [`Locator`]) and checked: every rule of §13.3 for imports
+//!   and of §14 for invalid schemas, and its rules and those of every file
+//!   and package it reaches loaded (spec/rules.md §8).
 //! - [`Schema::decode`] and [`Schema::decode_stream`]: decode a [`haus::Value`]
 //!   with a type exactly as §15 says, giving the value an encoder writes back
 //!   (floats in their one spelling, `-0` as an integer `0`, fields an open
@@ -39,14 +41,13 @@
 //!   canonical form, the hash and the writers take (spec §15, "Secrets").
 //!   [`Schema::encode`] encodes it with the schema, refusing its secrets
 //!   unless asked to reveal them ([`EncodeOptions::reveal_secrets`]).
-//! - Package rules (packages.md §6, §7): the program's implementations of
-//!   the rules of the packages it uses ([`Options::rules`], [`PackageRule`]),
-//!   checked when decoding on the value the schema decoded (a value one
-//!   rejects is `rule-rejected`: [`Issue::rejection`] names the type and
-//!   the rule); a schema that
-//!   reaches a rule without one is `missing-rule`, unless its package is
-//!   taken shape-only ([`Options::shape_only`]). Each package's manifest
-//!   `rules` field is checked when it is reached.
+//! - Rules (spec/rules.md): every type's rule in the rule language, in the
+//!   schema, the standard modules and the packages it imports, is checked
+//!   on the value its shape decoded, always, when decoding, encoding and
+//!   checking (a value one rejects is `rule-rejected`: [`Issue::rejection`]
+//!   names the type; std/time's rules give `invalid-time`, spec §15). A
+//!   package whose manifest still has the field `rules` of packages.md 0.2
+//!   is `package-manifest` where a schema reaches it.
 //! - [`Schema::check_text`] and [`Schema::check`]: every problem in a data file
 //!   (up to 200 errors; hints don't count), with positions, and hints for
 //!   fields and tags an open type doesn't list and for deprecated ones: what
@@ -56,8 +57,6 @@
 //!   they stopped at the cap. A `Stream` is checked item by item: a syntax
 //!   error ends the check after the items before it. [`Schema::check_stream`]
 //!   checks a stream's values as they arrive, with one cap for all of them.
-//! - [`rules::unchecked_rules`]: the hints of tools that check data without
-//!   a program to supply rules (packages.md §7, "Tools").
 //! - [`Locator`]: where packages are: [`Explicit`] (packages given by the
 //!   user) and [`Packages`] (a Cargo crate's direct dependencies). This
 //!   binding never looks in `node_modules` (spec §13.3, "Installed packages").
@@ -66,17 +65,19 @@
 //!   read as a regular file, by its real path, without following a link at
 //!   its last name and without blocking (spec §13.3, "Files read").
 //! - [`syntax`]: the syntax tree of one schema file, and [`packages`]: the
-//!   manifest and the rules of package files. haus-fmt-build generates code
+//!   manifest and what package files follow. [`STD_MODULES`]: the texts of
+//!   the standard modules. haus-fmt-build generates code
 //!   from these.
 
 mod check;
 mod decoded;
+mod examples;
 mod files;
 mod locate;
 mod locator;
 pub mod packages;
 mod resolve;
-pub mod rules;
+pub mod rulelang;
 mod sources;
 pub mod syntax;
 mod types;
@@ -90,7 +91,7 @@ pub use decoded::Decoded;
 pub use files::FileCache;
 pub use locator::{Explicit, Location, Locator, NoImports, Or};
 pub use packages::{Manifest, Packages};
-pub use resolve::{Definition, Options, PackageRule, Schema, SchemaFile, SchemaPackage, missing_rule};
+pub use resolve::{Definition, Options, Schema, SchemaFile, SchemaPackage};
 pub use types::{Builtin, Case, Deprecation, Field, Instance, InstanceId, Payload, Record, Type, Variant};
 
 // A built schema, its types and its errors are Send and Sync (checked here,
@@ -115,11 +116,20 @@ const _: () = {
     shared::<Explicit>();
     shared::<Package>();
     shared::<Sources>();
-    shared::<PackageRule>();
     shared::<syntax::File>();
 };
 
-pub use haus::MissingRule;
+/// The standard modules that ship with haus (spec §13.2), by module: their
+/// schema texts, rules included, byte for byte the files of `spec/std`.
+/// std/time's types are built in (spec §15) and checked by `haus::time`;
+/// std/uuid is loaded from its text, as any imported file.
+pub const STD_MODULES: [(&str, &str); 2] =
+    [("std/time", include_str!("../std/time.schema.haus")), ("std/uuid", include_str!("../std/uuid.schema.haus"))];
+
+/// The text of the standard module `module` (`std/uuid`), if there is one.
+pub fn std_module(module: &str) -> Option<&'static str> {
+    STD_MODULES.iter().find(|(m, _)| *m == module).map(|(_, text)| *text)
+}
 
 use haus::ErrorCode;
 use std::env;
@@ -137,8 +147,6 @@ pub struct Error {
     reason: String,
     code: Option<ErrorCode>,
     hint: Option<String>,
-    /// For `missing-rule`: the types the program lacks a rule for.
-    missing: Box<[MissingRule]>,
 }
 
 impl Error {
@@ -150,29 +158,7 @@ impl Error {
     /// A mistake in how a build is configured, not in a schema or data,
     /// so without a code of §17: two codecs for one id (spec §13.4).
     pub fn config(reason: impl Display) -> Error {
-        Error {
-            path: None,
-            position: None,
-            reason: reason.to_string(),
-            code: None,
-            hint: None,
-            missing: Box::default(),
-        }
-    }
-
-    /// `missing-rule` (packages.md §7): the program lacks a rule for each
-    /// of `missing`, which the error keeps sorted by type id
-    /// ([`Error::missing`]) and its message names, joined by `; `.
-    pub fn missing_rules(mut missing: Vec<MissingRule>) -> Error {
-        missing.sort();
-        let reason: Vec<String> = missing.iter().map(|m| missing_rule(&m.type_id, &m.rule)).collect();
-        Error { missing: missing.into(), ..Error::new(ErrorCode::MissingRule, reason.join("; ")) }
-    }
-
-    /// For `missing-rule`, the types the program lacks a rule for, each with
-    /// its rule's name, sorted by type id; empty for every other error.
-    pub fn missing(&self) -> &[MissingRule] {
-        &self.missing
+        Error { path: None, position: None, reason: reason.to_string(), code: None, hint: None }
     }
 
     /// An error about the file at `path`.
@@ -222,7 +208,7 @@ impl Error {
         self.code.map(|c| c.docs())
     }
 
-    /// The JSON form of spec §17: `{ code, message, line?, column?, hint, missing?, docs }`;
+    /// The JSON form of spec §17: `{ code, message, line?, column?, hint, docs }`;
     /// None for a mistake in the configuration of a build, which has no code.
     pub fn to_json(&self) -> Option<String> {
         let json = haus::ErrorJson {
@@ -234,8 +220,6 @@ impl Error {
             found: None,
             hint: self.hint(),
             type_id: None,
-            rule: None,
-            missing: &self.missing,
         };
         Some(json.write())
     }
@@ -251,7 +235,8 @@ impl From<syntax::Error> for Error {
             .map(|how| format!("Import it with: {how}."))
             .or_else(|| {
                 syntax::import_version_hint(&e.reason).filter(|_| e.code == ErrorCode::ImportVersion).map(str::to_owned)
-            });
+            })
+            .or_else(|| syntax::uuid_moved_hint(&e.reason).filter(|_| e.code == ErrorCode::ImportNotFound));
         Error { position: Some((e.line, e.column)), hint, ..Error::new(e.code, e.reason) }
     }
 }

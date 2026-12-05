@@ -44,7 +44,7 @@ pub struct Imported {
     /// first (spec §13.4: from the inside out).
     pub copy: bool,
     /// Whether it is a struct or an enum, whose own `Decode` checks its
-    /// package rule; an alias can't, so its uses do.
+    /// rule; an alias can't, so its uses do.
     pub nominal: bool,
 }
 
@@ -64,9 +64,9 @@ pub struct Input<'a> {
     /// Imported types by name.
     pub imports: &'a HashMap<String, Imported>,
     pub codecs: &'a [Codec],
-    /// The implementations of package rules (types implementing
-    /// `haus::Rule`), by the id of the type they are the rule of: checked on
-    /// the value the schema decoded, before any codec (packages.md §6).
+    /// The checks of rules (types implementing `haus::Ruled`), by the id of
+    /// the type they are the rule of: checked on the value the schema
+    /// decoded, before any codec (rules.md §9.1).
     pub rules: &'a [Codec],
     /// Whether to check that each codec is one for its type (once per output file).
     pub check_codecs: bool,
@@ -75,7 +75,7 @@ pub struct Input<'a> {
     pub copy: bool,
     /// For a copy of a package's types, the path of the package's crate
     /// (`haus_geo`), whose types are the package's without the
-    /// application's codecs: a copied type's package rule is checked on its
+    /// application's codecs: a copied type's rule is checked on its
     /// crate's type, so that no codec inside it changes what the rule sees
     /// (packages.md §6).
     pub package_crate: Option<&'a str>,
@@ -131,6 +131,40 @@ pub fn generate(file: &File, input: &Input) -> Result<TokenStream, Error> {
     Ok(quote! { #(#items)* #(#checks)* })
 }
 
+/// The module `__haus_rules` of a file whose types have rules in the rule
+/// language (spec/rules.md): the file's compiled rules (`program`, from
+/// [`haus::rules::Program::to_bytes`]), read when first used, and for each
+/// type with a rule (`name`, `id`, its index in the program) a type
+/// implementing [`haus::Ruled`] that checks it. The types' `Decode` and
+/// `Encode` check them.
+pub fn rule_checks(program: &[u8], types: &[(&str, &str, u32)]) -> TokenStream {
+    let bytes = Literal::byte_string(program);
+    let checks = types.iter().map(|(name, id, index)| {
+        let (ty, index) = (format_ident!("{name}"), *index as usize);
+        let doc = format!(" The rule of `{id}` (spec/rules.md).");
+        quote! {
+            #[doc = #doc]
+            pub struct #ty;
+            impl ::haus::Ruled for #ty {
+                const ID: &'static str = #id;
+                fn check(value: &::haus::Value) -> ::std::result::Result<(), ::std::string::String> {
+                    PROGRAM.check(#index, value)
+                }
+            }
+        }
+    });
+    quote! {
+        /// The rules of this file's types (spec/rules.md), compiled by haus-fmt-build.
+        #[doc(hidden)]
+        pub mod __haus_rules {
+            static PROGRAM: ::std::sync::LazyLock<::haus::rules::Program> = ::std::sync::LazyLock::new(|| {
+                ::haus::rules::Program::from_bytes(#bytes).expect("rules compiled by this version of haus-fmt-build")
+            });
+            #(#checks)*
+        }
+    }
+}
+
 /// Generated items as a Rust file, for the schema with the id `id`.
 pub fn print(tokens: TokenStream, id: &str) -> Result<String, crate::Error> {
     let code = syn::parse2::<syn::File>(tokens)
@@ -164,7 +198,7 @@ fn coded(codec: &TokenStream, inside: Option<&TokenStream>) -> Rs {
     }
 }
 
-/// A type with the codec at `codec` and the package rule at `rule`, which
+/// A type with the codec at `codec` and the rule at `rule`, which
 /// is checked on its base type before the codec runs (packages.md §6).
 fn coded_ruled(codec: &TokenStream, rule: &TokenStream) -> Rs {
     Rs {
@@ -177,7 +211,7 @@ fn coded_ruled(codec: &TokenStream, rule: &TokenStream) -> Rs {
     }
 }
 
-/// `rs` with the package rule at `rule` checked on the values it decodes
+/// `rs` with the rule at `rule` checked on the values it decodes
 /// and encodes (packages.md §6): `rule-rejected` and `cannot-encode`.
 fn ruled(rs: Rs, rule: &TokenStream) -> Rs {
     let (de, en, from) = (rs.de.call(quote!(x)), rs.en.encode(quote!(x)), rs.from_json.read(quote!(x)));
@@ -533,8 +567,8 @@ struct Gen<'a> {
     /// The `Maybe`s that always use the tagged form in JSON, by position.
     tagged_maybes: HashSet<usize>,
     codecs: HashMap<&'a str, TokenStream>,
-    /// The implementations of package rules by type id, and whether the
-    /// program supplies it (its path starts with `crate::`).
+    /// The checks of rules by type id, and whether this crate has it (its
+    /// path starts with `crate::`).
     rules: HashMap<&'a str, (TokenStream, bool)>,
     /// Names of generated types, so names for inline types don't clash.
     names: HashSet<String>,
@@ -576,7 +610,7 @@ struct Item<'a> {
     /// Its attributes: `@deprecated` becomes `#[deprecated]`.
     attrs: &'a [Attribute],
     at: At<'a>,
-    /// The implementation of its package rule, if it has one: its `Decode`
+    /// The check of its rule, if it has one: its `Decode`
     /// and `Encode` check it (packages.md §6).
     rule: Option<TokenStream>,
     /// For a type with a rule in a copy of a package's types: the package's
@@ -621,7 +655,7 @@ impl Item<'_> {
         let (de_g, en_g) = (self.bounded("Decode"), self.bounded("Encode"));
         let (from_g, to_g) = (self.bounded("FromJson"), self.bounded("ToJson"));
         let Json { from, to, nullable } = json;
-        // The package rule, on the value the schema decoded (packages.md §6).
+        // The rule, on the value the schema decoded (packages.md §6).
         let (decode, encode, from, to) = match (&self.rule, &self.original) {
             (None, _) => (decode, encode, from, to),
             (Some(rule), None) => (
@@ -763,7 +797,7 @@ impl<'a> Gen<'a> {
             Some(_) => format!("haus type `{id}` without its codec: [`{}`] decodes with the codec.", def.name),
             None => format!("haus type `{id}`."),
         };
-        // A struct or enum checks its package rule itself (an alias's uses do).
+        // A struct or enum checks its rule itself (an alias's uses do).
         let rule = self.rules.get(id.as_str()).filter(|_| def.params.is_empty());
         // In a copy, on its package's crate's type, which checks the rules its crate carries.
         let original = match (rule, self.input.package_crate) {
@@ -891,7 +925,7 @@ impl<'a> Gen<'a> {
         if let Some(reason) = arity(params) {
             return self.fail(pos, Code::WrongArity, reason);
         }
-        // The package rule, where the type doesn't check it itself (packages.md §6).
+        // The rule, where the type doesn't check it itself (packages.md §6).
         let rule = self.rules.get(id.as_str()).filter(|_| args.is_empty() && !checks_itself).map(|(r, _)| r.clone());
         if let Some(codec) = self.codecs.get(id.as_str()).filter(|_| args.is_empty()) {
             // A package's type that contains other codecs' types is copied: the

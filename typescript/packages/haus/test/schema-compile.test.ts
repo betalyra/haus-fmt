@@ -198,9 +198,10 @@ describe("schemas from schema files", () => {
 })
 
 describe("codecs", () => {
+  // A shop's currencies: a codec narrower than Currency's rule (three capital letters).
   const capitals: Codec = {
     id: "@haus-fmt/money@1#Currency",
-    apply: (base) => h.refine(base, (c) => (typeof c === "string" && /^[A-Z]{3}$/.test(c) ? undefined : "a currency is three letters A–Z")),
+    apply: (base) => h.refine(base, (c) => (c === "EUR" || c === "USD" ? undefined : "not a currency of the shop: EUR or USD")),
   }
   const order = (codecs: readonly Codec[]) =>
     compileSchemaFile(`import @haus-fmt/money (Money)\ntype Order = { total: Money, paid: Array Money }`, { resolver: builtIns(), codecs }).schemas.Order!
@@ -208,16 +209,18 @@ describe("codecs", () => {
   it("apply wherever their type occurs, inside imported packages too", () => {
     const text = `{ total: Money(19.90, EUR), paid: [Money(1, USD)] }`
     expect(h.stringify(order([capitals]), h.parse(order([capitals]), text), { style: "compact" })).toBe(text)
-    expect(() => h.parse(order([]), text.replace("USD", "Usd"))).not.toThrow()
-    expect(() => h.parse(order([capitals]), text.replace("USD", "Usd"))).toThrow(/three letters A–Z at \$\.paid\[0\]\[1\]/)
-    // Encoding checks the rule too.
-    expect(() => h.stringify(order([capitals]), { total: { _tag: "Money", values: ["1", "eur"] }, paid: [] })).toThrow(/three letters/)
+    expect(() => h.parse(order([]), text.replace("USD", "CHF"))).not.toThrow()
+    expect(() => h.parse(order([capitals]), text.replace("USD", "CHF"))).toThrow(/EUR or USD at \$\.paid\[0\]\[1\]/)
+    // The rule runs first, whatever the codecs: a currency it rejects is its own.
+    expect(() => h.parse(order([]), text.replace("USD", "Usd"))).toThrow(expect.objectContaining({ code: "rule-rejected", path: ["paid", 0, 1] }))
+    // Encoding applies the codec too.
+    expect(() => h.stringify(order([capitals]), { total: { _tag: "Money", values: ["1", "CHF"] }, paid: [] })).toThrow(/EUR or USD/)
   })
 
   it("a value the schema accepts and the codec rejects is codec-rejected; encoding it, cannot-encode", () => {
-    const text = `{ total: Money(19.90, EUR), paid: [Money(1, Usd)] }`
+    const text = `{ total: Money(19.90, EUR), paid: [Money(1, CHF)] }`
     expect(() => h.parse(order([capitals]), text)).toThrow(expect.objectContaining({ code: "codec-rejected", path: ["paid", 0, 1] }))
-    expect(() => h.stringify(order([capitals]), { total: { _tag: "Money", values: ["1", "eur"] }, paid: [] })).toThrow(expect.objectContaining({ code: "cannot-encode" }))
+    expect(() => h.stringify(order([capitals]), { total: { _tag: "Money", values: ["1", "CHF"] }, paid: [] })).toThrow(expect.objectContaining({ code: "cannot-encode" }))
   })
 
   it("for types the schema doesn't contain never run: the warning unused-codec; two for one type are an error", () => {
@@ -249,9 +252,9 @@ describe("codecs", () => {
   it("runs on the type a value is decoded with; inside a Secret its rejection is invalid-secret; encoding, cannot-encode at the codec's place", () => {
     const options = { resolver: builtIns(), codecs: [capitals] }
     const { schemas } = compileSchemaFile(`import @haus-fmt/money (Currency)\ntype Code = Currency\ntype Key = { c: Secret Currency }`, options)
-    expect(() => h.parse(schemas.Code!, `Usd`)).toThrow(expect.objectContaining({ code: "codec-rejected", path: [] }))
-    expect(() => h.parse(schemas.Key!, `{ c: Usd }`)).toThrow(expect.objectContaining({ code: "invalid-secret", path: ["c"] }))
-    expect(() => h.stringify(order([capitals]), { total: { _tag: "Money", values: ["1", "eur"] }, paid: [] })).toThrow(expect.objectContaining({ code: "cannot-encode", path: ["total", 1] }))
+    expect(() => h.parse(schemas.Code!, `CHF`)).toThrow(expect.objectContaining({ code: "codec-rejected", path: [] }))
+    expect(() => h.parse(schemas.Key!, `{ c: CHF }`)).toThrow(expect.objectContaining({ code: "invalid-secret", path: ["c"] }))
+    expect(() => h.stringify(order([capitals]), { total: { _tag: "Money", values: ["1", "CHF"] }, paid: [] })).toThrow(expect.objectContaining({ code: "cannot-encode", path: ["total", 1] }))
   })
 
   it("apply to recursive types", () => {

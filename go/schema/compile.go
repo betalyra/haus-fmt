@@ -15,8 +15,8 @@ import (
 // imports reach, under every file rule of spec §13.3; [ReadPackage] and
 // [ReadPackages] read packages. [Compile] takes those values, and reads no
 // file: it resolves the imports, checks every rule of spec §14 and of the
-// package layer, and wires packages' rules and codecs. [Load] is the two in
-// one call.
+// package layer, loads the rules of the types (spec/rules.md) and wires the
+// codecs. [Load] is the two in one call.
 
 // Sources are the schema files a schema is compiled from: the file it
 // starts from and the files its relative imports reach, read by
@@ -165,8 +165,8 @@ func WithPackage(packages ...Package) Option {
 
 // WithCodec sets a codec, or several; it may be given more than once (spec
 // §13.4). Each chooses the host type of the
-// named type whose id it gives, runs after the type's schema and its
-// package's rule, and may reject more values. Two codecs for one id, or one
+// named type whose id it gives, runs after the type's schema, its rule
+// included, and may reject more values. Two codecs for one id, or one
 // for a type that can't have one (a generic type, a Stream definition), are
 // a mistake of the program's configuration, which [Compile] returns as an
 // error without a code; a codec whose id no type has is the warning
@@ -183,10 +183,11 @@ func WithoutAttributes() Option {
 
 // Compile compiles a schema from its sources and the packages it is given
 // (spec §13, §14; spec/packages.md): imports resolved, every rule of the
-// schema language checked, the rules fields of the packages it reaches
-// checked (package-manifest), and missing-rule for a type it reaches whose
-// package's rule the program has no implementation of, unless the package
-// is taken shape-only. It reads no file.
+// schema language checked, the rules of every file it loads, a package's
+// included, checked and compiled (spec/rules.md §8: rule-invalid,
+// rule-too-large), and the manifests of the packages it reaches checked (a
+// manifest with the rules field of draft 0.2 is package-manifest). It reads
+// no file.
 func Compile(sources Sources, opts ...Option) (*Schema, error) {
 	if sources.s == nil {
 		return nil, fmt.Errorf("schema: the zero Sources: read them with ReadSources or make them with NewSources")
@@ -218,9 +219,6 @@ func compile(text, entry, project, root string, files *fileCache, opts []Option)
 	cfg := &config{}
 	for _, opt := range opts {
 		opt(cfg)
-	}
-	if err := checkSupplied(cfg.packages); err != nil {
-		return nil, err
 	}
 	reg, err := newRegistry(cfg.packages)
 	if err != nil {

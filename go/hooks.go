@@ -26,6 +26,18 @@ func init() {
 		vs, _, err := p.file()
 		return vs, err
 	}
+	hooks.ParseValueAt = func(src string, pos int) (Value, int, error) {
+		lim, err := Limits{}.resolve()
+		if err != nil {
+			return nil, 0, err
+		}
+		p := newParser(src, lim, false)
+		defer p.release()
+		p.fileStart = false
+		p.pos = pos
+		v, _, err := p.value()
+		return v, p.pos, err
+	}
 	hooks.SelfDescribing = func(j Value, lim Limits, depth int, prefix string) (Value, error) {
 		s := selfDescribing{lim: lim, prefix: prefix}
 		return s.value(j, depth)

@@ -1,13 +1,14 @@
 //! Schema imports of packages and files (spec §13.3) and the package layer
-//! (spec/packages.md 0.2): building a schema from an entry file, finding
+//! (spec/packages.md 0.3): building a schema from an entry file, finding
 //! the packages it imports among the official packages built in
 //! (`official.zig`), the packages given as values (`Package`: plain data,
-//! or a library's bundle with its rules) and those given explicitly
-//! (directories, folders of packages and file trees given in code), with
-//! the checks of §13.3 (the root, manifests, links, spelling, versions,
-//! duplicates, cycles, limits) and of the package layer (an official
-//! package can't be replaced; the manifests' `rules` fields; the packages'
-//! rules the program implements, `missing-rule`; shape-only packages).
+//! or a library's bundle) and those given explicitly (directories, folders
+//! of packages and file trees given in code), with the checks of §13.3
+//! (the root, manifests, links, spelling, versions, duplicates, cycles,
+//! limits) and of the package layer (an official package can't be
+//! replaced; a manifest with the `rules` field of packages 0.2 is
+//! `package-manifest`). A package's rules are in its `schema.haus`, in the
+//! rule language, and are checked as every schema's are (packages.md §6).
 //!
 //! A build reads the packages it is given lazily, as imports reach them:
 //! the reading and the compiling of packages.md §2 ("Reading is separate
@@ -43,17 +44,13 @@ const decoding = @import("decode.zig");
 const json = @import("json.zig");
 const files = @import("files.zig");
 const Read = files.Read;
-const rules_mod = @import("rules.zig");
-const Rule = rules_mod.Rule;
 const official = @import("official.zig");
-const Value = @import("value.zig").Value;
 
 /// A package given as a value (packages.md §3): its manifest's text and its
-/// schema's text, checked as a package read from a directory is, except for
-/// what concerns files (no links, no `rules/` documents, no
+/// schema's text (its rules in it), checked as a package read from a
+/// directory is, except for what concerns files (no links, no
 /// `package.json`). A library that publishes a schema package exports one
-/// as its **bundle**, with the implementations of the package's rules in
-/// Zig (`rules`) and the bundles of the packages its schema imports
+/// as its **bundle**, with the bundles of the packages its schema imports
 /// (`imports`, its direct dependencies). A bundle never carries an official
 /// package: a schema that imports one names it, and the built-in one is
 /// used.
@@ -61,20 +58,16 @@ const Value = @import("value.zig").Value;
 ///     pub const bundle: haus.Package = .{
 ///         .manifest = @embedFile("package.haus"),
 ///         .schema = @embedFile("schema.haus"),
-///         .rules = &.{&ulid},
 ///         .imports = &.{&other_lib.bundle},
 ///     };
 pub const Package = struct {
     manifest: []const u8,
     schema: []const u8,
-    /// The implementations of the package's rules, one per type its
-    /// manifest's `rules` field names (`Rule.type_id`).
-    rules: []const *const Rule = &.{},
     /// The bundles of the packages its schema imports.
     imports: []const *const Package = &.{},
 
     /// A package value from plain data: a manifest text and a schema text,
-    /// from anywhere (a file, a database, memory). It carries no rule.
+    /// from anywhere (a file, a database, memory).
     pub fn make(manifest: []const u8, schema: []const u8) Package {
         return .{ .manifest = manifest, .schema = schema };
     }
@@ -84,21 +77,6 @@ pub const Options = struct {
     /// Packages given as values (packages.md §3), with the bundles they
     /// hold (`Package.imports`).
     values: []const *const Package = &.{},
-    /// The packages the program takes shape-only, by name (packages.md §7,
-    /// `Package.shapeOnly`): their rules are not checked, their values are
-    /// checked for their shape only, and `missing-rule` is not reported for
-    /// them. The official packages too. A broken `rules` field is reported
-    /// all the same.
-    shape_only: []const []const u8 = &.{},
-    /// Rules the program supplies (packages.md §7, `Package.withRule`), for
-    /// types whose package's `rules` field names a rule. A rule supplied
-    /// for a type the field gives no rule, or with another name than the
-    /// field's, is a mistake of the configuration (`error.Configuration`).
-    /// The official packages' rules are built in and can't be supplied.
-    rules: []const *const Rule = &.{},
-    /// Where a mistake of the program's configuration is described, when
-    /// `build` fails with `error.Configuration`.
-    configuration: ?*errors.Configuration = null,
     /// Packages given by their directory: used instead of any other one
     /// with the same name.
     packages: []const []const u8 = &.{},
@@ -138,8 +116,7 @@ pub const Tree = struct {
 
     pub const Source = union(enum) {
         /// The files of the package by their exact names: `package.haus`,
-        /// `schema.haus`, `package.json`, and the rules' documents as
-        /// `rules/<name>.md`. Such a tree can't hold links.
+        /// `schema.haus`, `package.json`. Such a tree can't hold links.
         files: []const File,
         /// A directory: its files are read as a package directory's are,
         /// without following links. It must have been opened with
@@ -161,13 +138,12 @@ const Pkg = struct {
     name: []const u8,
     version: []const u8,
     manifest: []const u8,
-    /// The manifest's `rules` field, as written (checked when reached).
-    rules_field: ?Value = null,
+    /// Whether the manifest has the field `rules` of packages 0.2
+    /// (`package-manifest` at the import that reaches the package).
+    rules_field: bool = false,
     schema_text: ?[]const u8 = null,
     explicit: bool = false,
     schema: ?*Schema = null,
-    /// The rules a bundle carries.
-    carried: []const *const Rule = &.{},
 };
 
 const FileState = struct {
@@ -207,8 +183,10 @@ pub const Build = struct {
     /// What each directory lists (null: it can't be listed), read once.
     listings: std.StringHashMapUnmanaged(?Names) = .empty,
     schemas: std.ArrayList(*Schema) = .empty,
-    /// The application's schema files (no package's).
-    app: std.ArrayList(*Schema) = .empty,
+    /// Whether an error's message already names the package whose
+    /// `schema.haus` has it (an error passes through every file on the
+    /// way back to the entry file).
+    named_package: bool = false,
     /// The packages given as values, each once.
     values_seen: std.AutoArrayHashMapUnmanaged(*const Package, void) = .empty,
 
@@ -387,19 +365,36 @@ pub const Build = struct {
             try std.fmt.allocPrint(b.arena(), "{s}@{s}", .{ p.name, p.version[0 .. std.mem.indexOfScalar(u8, p.version, '.') orelse p.version.len] })
         else
             try std.fmt.allocPrint(b.arena(), "./{s}", .{b.displayReal(real)});
-        const s = try schema_mod.load(b.gpa, text, .{
+        const s = schema_mod.load(b.gpa, text, .{
             .diagnostic = b.options.diagnostic,
             .resolver = .{ .context = importer, .resolve = resolve },
             .module = module,
-        });
+        }) catch |e| {
+            if (e == error.Haus and package != null) b.namePackage(package.?);
+            return e;
+        };
         b.schemas.append(b.gpa, s) catch |e| {
             s.deinit();
             return e;
         };
         st.schema = s;
         st.loading = false;
-        if (package == null) try b.app.append(b.arena(), s);
         return s;
+    }
+
+    /// Puts the package's name before the message of an error in its
+    /// `schema.haus` (a rule that doesn't load, `rule-invalid`): its line
+    /// and column are in that file.
+    fn namePackage(b: *Build, p: *const Pkg) void {
+        if (b.named_package) return;
+        b.named_package = true;
+        const d = b.options.diagnostic orelse return;
+        // The message is formatted into the diagnostic's own buffer: copy it first.
+        var buf: @TypeOf(d.message_buf) = undefined;
+        const message = buf[0..d.message().len];
+        @memcpy(message, d.message());
+        // `set` keeps the position (in the package's file).
+        d.set(d.code, "in the schema.haus of {s}: {s}", .{ b.quote(p.name), message });
     }
 
     fn resolve(context: *anyopaque, _: ?*const Schema, module: Module, _: ?*Diagnostic) Error!*const Schema {
@@ -486,6 +481,9 @@ pub const Build = struct {
 
     fn resolvePackage(b: *Build, name: []const u8, major: ?[]const u8) Error!*const Schema {
         const p = try b.findPackage(name);
+        // Rules are written in schema.haus now (packages.md §4): a package
+        // that still lists them would load with its rules unchecked.
+        if (p.rules_field) return b.fail(.@"package-manifest", "the package.haus of {s} has the field rules of packages 0.2: a package's rules are written in its schema.haus now, in the rule language; remove the field", .{b.quote(p.name)});
         if (major) |m| {
             const have = p.version[0 .. std.mem.indexOfScalar(u8, p.version, '.') orelse p.version.len];
             if (!std.mem.eql(u8, have, m)) return b.fail(.@"import-version", "{s}@{s} is imported, and {s} is given", .{ b.quote(name), m, p.version });
@@ -518,6 +516,9 @@ pub const Build = struct {
         if (official.byName(name)) |o| return b.builtIn(o);
         if (b.explicit.get(name)) |p| return p;
         if (b.folder.get(name)) |p| return p;
+        // A former official package, now a standard module (spec §13.2,
+        // `prelude.std.uuid-moved`).
+        if (std.mem.eql(u8, name, "@haus-fmt/uuid")) return b.fail(.@"import-not-found", "{s} is not given: Uuid is in the standard module std/uuid now (import std/uuid (Uuid))", .{b.quote(name)});
         if (b.skipped.items.len > 0) {
             var list: std.ArrayList(u8) = .empty;
             for (b.skipped.items, 0..) |s, i| {
@@ -584,7 +585,7 @@ pub const Build = struct {
         const m = parseManifest(b.arena(), manifest) orelse return b.fail(.@"package-manifest", "the package.haus of {s} is not a valid manifest {{ name: \"@org/name\", version: \"1.2.0\" }}", .{b.quote(p.shown)});
         p.name = m.name;
         p.version = m.version;
-        p.rules_field = m.rules;
+        p.rules_field = m.has_rules;
         p.manifest = manifest;
     }
 
@@ -596,7 +597,7 @@ pub const Build = struct {
         if (gop.found_existing) return;
         const p = try b.arena().create(Pkg);
         const index = b.values_seen.count();
-        p.* = .{ .dir = try std.fmt.allocPrint(b.arena(), "<value {d}>", .{index}), .origin = .value, .shown = "", .name = "", .version = "", .manifest = "", .carried = v.rules };
+        p.* = .{ .dir = try std.fmt.allocPrint(b.arena(), "<value {d}>", .{index}), .origin = .value, .shown = "", .name = "", .version = "", .manifest = "" };
         if (v.manifest.len > b.options.max_manifest) return b.fail(.@"package-manifest", "the manifest of a package given as a value is larger than {d} bytes", .{b.options.max_manifest});
         p.shown = "a package given as a value";
         try b.setManifest(p, v.manifest);
@@ -657,180 +658,6 @@ pub const Build = struct {
                 return b.fail(.@"package-version", "the package.haus of {s} says {s}, its package.json another version that isn't a valid version", .{ b.quote(p.name), b.quote(p.version) });
             }
         };
-    }
-
-    // ── packages' rules (packages.md §4, §6, §7) ────────────
-
-    /// The packages the schema reaches, sorted by name.
-    fn reachedPackages(b: *Build) Error![]const *Pkg {
-        var list: std.ArrayList(*Pkg) = .empty;
-        var it = b.by_dir.valueIterator();
-        while (it.next()) |p| if (p.*.schema != null) try list.append(b.arena(), p.*);
-        std.sort.pdq(*Pkg, list.items, {}, struct {
-            fn less(_: void, x: *Pkg, y: *Pkg) bool {
-                return std.mem.order(u8, x.name, y.name) == .lt;
-            }
-        }.less);
-        return list.items;
-    }
-
-    /// The manifest's `rules` field of a reached package (packages.md §4):
-    /// a record from a type's name to its rule's name, each type defined
-    /// in the package's schema without parameters and not as a `Stream`,
-    /// each name of the form `[a-z][a-z0-9-]*`, and for a package read
-    /// from files its document `rules/<name>.md`, a regular file.
-    fn checkRulesField(b: *Build, p: *Pkg) Error!void {
-        const field = p.rules_field orelse return;
-        const name = b.quote(p.name);
-        if (field != .record) return b.fail(.@"package-manifest", "the rules field of {s} is not a record from a type's name to its rule's name", .{name});
-        const s = p.schema.?;
-        for (field.record) |f| {
-            const ty = b.quote(f.key);
-            if (f.value != .string) return b.fail(.@"package-manifest", "the rules field of {s} gives {s} something other than a rule's name (a string)", .{ name, ty });
-            const def = s.get(f.key) orelse return b.fail(.@"package-manifest", "the rules field of {s} names {s}, which its schema.haus doesn't define", .{ name, ty });
-            if (def.params.len > 0) return b.fail(.@"package-manifest", "the rules field of {s} names {s}, a generic type: a rule decides on one value of a type without parameters", .{ name, ty });
-            if (def.stream) return b.fail(.@"package-manifest", "the rules field of {s} names {s}, a Stream, which is no value of its own", .{ name, ty });
-            const rule = f.value.string;
-            if (!validRuleName(rule)) return b.fail(.@"package-manifest", "the rules field of {s} gives {s} the rule {s}: a rule's name has the form [a-z][a-z0-9-]*", .{ name, ty, b.quote(rule) });
-            if (p.origin == .files and !try b.hasRuleDocument(p, rule)) {
-                return b.fail(.@"package-manifest", "the rules field of {s} gives {s} the rule {s}, and the package has no rules/{s}.md (a regular file, not a link)", .{ name, ty, b.quote(rule), rule });
-            }
-        }
-    }
-
-    /// Whether a package read from files has `rules/<rule>.md`, spelled so,
-    /// as a regular file (not a link). The file is looked at, not read.
-    fn hasRuleDocument(b: *Build, p: *Pkg, rule: []const u8) Error!bool {
-        const doc = try std.fmt.allocPrint(b.arena(), "{s}.md", .{rule});
-        if (p.tree) |tree| switch (tree.source) {
-            .files => |list| {
-                const want = try std.fmt.allocPrint(b.arena(), "rules/{s}", .{doc});
-                for (list) |f| if (std.mem.eql(u8, f.name, want)) return true;
-                return false;
-            },
-            .dir => |dir| {
-                if (files.kindAt(b.io, dir, "rules") != .directory) return false;
-                const names = try files.list(b.io, b.arena(), dir, "rules") orelse return false;
-                if (!names.contains(doc)) return false;
-                return files.kindAt(b.io, dir, try std.fs.path.join(b.arena(), &.{ "rules", doc })) == .file;
-            },
-        };
-        if (!try b.listed(p.dir, "rules")) return false;
-        const rules_dir = try std.fs.path.join(b.arena(), &.{ p.dir, "rules" });
-        if (files.kindAt(b.io, Io.Dir.cwd(), rules_dir) != .directory) return false;
-        if (!try b.listed(rules_dir, doc)) return false;
-        return files.kindAt(b.io, Io.Dir.cwd(), try std.fs.path.join(b.arena(), &.{ rules_dir, doc })) == .file;
-    }
-
-    fn shapeOnly(b: *const Build, name: []const u8) bool {
-        for (b.options.shape_only) |n| if (std.mem.eql(u8, n, name)) return true;
-        return false;
-    }
-
-    /// The rule's name the `rules` field of `p` gives the type `type_name`.
-    fn ruleOf(p: *const Pkg, type_name: []const u8) ?[]const u8 {
-        const field = p.rules_field orelse return null;
-        for (field.record) |f| if (std.mem.eql(u8, f.key, type_name)) return f.value.string;
-        return null;
-    }
-
-    /// Sets the rule of every type of every reached package (packages.md
-    /// §6, §7): none for a package taken shape-only; else, for each type
-    /// its `rules` field names, the official package's built-in rule, or
-    /// the one the program supplies (`Options.rules`), or the one its
-    /// bundle carries. The rules the program supplies are checked against
-    /// the fields (`error.Configuration`). Then `missing-rule`, once, for
-    /// the reached types with a rule and no implementation.
-    fn wireRules(b: *Build, reached: []const *Pkg) BuildError!void {
-        // The rules the program supplies: each for a type its package's
-        // field gives that rule (a package the schema reaches; one it
-        // doesn't reach is not compiled, and its rule never runs).
-        for (b.options.rules) |r| {
-            const hash = std.mem.lastIndexOfScalar(u8, r.type_id, '#') orelse return errors.Configuration.fail(b.options.configuration, "a rule is supplied for {s}, which is no type id", .{r.type_id});
-            for (reached) |p| {
-                const s = p.schema.?;
-                if (!std.mem.eql(u8, s.module, r.type_id[0..hash])) continue;
-                const type_name = r.type_id[hash + 1 ..];
-                if (p.origin == .official) return errors.Configuration.fail(b.options.configuration, "a rule is supplied for {s}: the rules of the official package {s} are built in (take it shape-only to check its values yourself)", .{ r.type_id, p.name });
-                const want = ruleOf(p, type_name) orelse return errors.Configuration.fail(b.options.configuration, "a rule is supplied for {s}, but the rules field of {s} gives {s} no rule", .{ r.type_id, p.name, type_name });
-                if (r.name.len > 0 and !std.mem.eql(u8, r.name, want)) return errors.Configuration.fail(b.options.configuration, "the rule supplied for {s} is named {s}, and the rules field of {s} names {s}", .{ r.type_id, r.name, p.name, want });
-            }
-        }
-        // A bundle's rules: each for a type its field gives a rule.
-        for (reached) |p| for (p.carried) |r| {
-            const hash = std.mem.lastIndexOfScalar(u8, r.type_id, '#') orelse r.type_id.len;
-            const type_name = if (hash < r.type_id.len) r.type_id[hash + 1 ..] else "";
-            if (!std.mem.eql(u8, r.type_id[0..hash], p.schema.?.module) or ruleOf(p, type_name) == null) {
-                return errors.Configuration.fail(b.options.configuration, "the bundle of {s} carries a rule for {s}, a type its rules field gives no rule", .{ p.name, r.type_id });
-            }
-        };
-        for (reached) |p| {
-            const s = p.schema.?;
-            for (s.defs) |def| {
-                def.rule = null;
-                if (b.shapeOnly(p.name)) continue;
-                const rule_name = ruleOf(p, def.name) orelse continue;
-                const impl: ?*const Rule = switch (p.origin) {
-                    .official => rules_mod.builtIn(def.id),
-                    else => b.supplied(def.id) orelse carriedRule(p, def.id),
-                };
-                const r = impl orelse continue;
-                // Named as the field names it, whatever the implementation says.
-                const wired = try b.arena().create(Rule);
-                wired.* = .{ .type_id = def.id, .name = rule_name, .check = r.check, .context = r.context };
-                def.rule = wired;
-            }
-        }
-        try b.checkMissing(reached);
-    }
-
-    fn supplied(b: *const Build, type_id: []const u8) ?*const Rule {
-        for (b.options.rules) |r| if (std.mem.eql(u8, r.type_id, type_id)) return r;
-        return null;
-    }
-
-    fn carriedRule(p: *const Pkg, type_id: []const u8) ?*const Rule {
-        for (p.carried) |r| if (std.mem.eql(u8, r.type_id, type_id)) return r;
-        return null;
-    }
-
-    /// `missing-rule` (packages.md §7): the types the application's schema
-    /// files reach, directly or through other types, in any package, whose
-    /// package gives them a rule the program has no implementation of
-    /// (and isn't taken shape-only). One error, at no place, listing every
-    /// such type id, sorted.
-    fn checkMissing(b: *Build, reached_pkgs: []const *Pkg) Error!void {
-        var by_module: std.StringHashMapUnmanaged(*Pkg) = .empty;
-        for (reached_pkgs) |p| try by_module.put(b.arena(), p.schema.?.module, p);
-        var seen: std.AutoHashMapUnmanaged(*const schema_mod.Def, void) = .empty;
-        var work: std.ArrayList(*const schema_mod.Def) = .empty;
-        for (b.app.items) |s| for (s.defs) |d| try reachDef(b.arena(), &seen, &work, d);
-        while (work.pop()) |d| try reachExpr(b.arena(), &seen, &work, d.body);
-        var missing: std.ArrayList(Diagnostic.Missing) = .empty;
-        var it = seen.keyIterator();
-        while (it.next()) |dp| {
-            const d = dp.*;
-            if (d.rule != null) continue;
-            const hash = std.mem.lastIndexOfScalar(u8, d.id, '#') orelse continue;
-            const p = by_module.get(d.id[0..hash]) orelse continue;
-            if (b.shapeOnly(p.name)) continue;
-            const rule_name = ruleOf(p, d.name) orelse continue;
-            try missing.append(b.arena(), .{ .type = d.id, .rule = rule_name });
-        }
-        if (missing.items.len == 0) return;
-        std.sort.pdq(Diagnostic.Missing, missing.items, {}, struct {
-            fn less(_: void, x: Diagnostic.Missing, y: Diagnostic.Missing) bool {
-                return std.mem.order(u8, x.type, y.type) == .lt;
-            }
-        }.less);
-        var text: std.ArrayList(u8) = .empty;
-        for (missing.items, 0..) |m, i| {
-            if (i > 0) try text.appendSlice(b.arena(), "; ");
-            try text.print(b.arena(), "{s} has the rule {s}", .{ m.type, m.rule });
-        }
-        const err = b.fail(.@"missing-rule", "{s}, and this program has no implementation of {s}: add the package's rule (withRule: Options.rules), or take the package shape-only (shapeOnly: Options.shape_only)", .{ text.items, if (missing.items.len == 1) "it" else "them" });
-        if (b.options.diagnostic) |d| for (missing.items) |m| d.addMissing(m.type, m.rule);
-        return err;
     }
 
     fn addExplicit(b: *Build, p: *Pkg) Error!void {
@@ -929,49 +756,11 @@ fn within(root: []const u8, path: []const u8) bool {
     return std.fs.path.isSep(path[root.len]);
 }
 
-pub const BuildError = Error || error{Configuration};
-
-/// The definitions a type expression names, directly or through other
-/// types (packages.md §7, "The types the schema reaches"): each named
-/// definition once, into `work`. A spread copies the fields of its
-/// definition, whose types are reached; the spread definition itself is
-/// not decoded there.
-fn reachExpr(arena: Allocator, seen: *std.AutoHashMapUnmanaged(*const schema_mod.Def, void), work: *std.ArrayList(*const schema_mod.Def), e: *const schema_mod.Expr) Allocator.Error!void {
-    switch (e.kind) {
-        .paren => |inner| try reachExpr(arena, seen, work, inner),
-        .param => {},
-        .name => |n| {
-            if (n.ref == .def) try reachDef(arena, seen, work, n.ref.def);
-            for (n.args) |a| try reachExpr(arena, seen, work, a);
-        },
-        .record => |rec| for (rec.members) |m| switch (m) {
-            .field => |f| try reachExpr(arena, seen, work, f.type),
-            .spread => |sp| if (sp.ref == .def) try reachExpr(arena, seen, work, sp.ref.def.body),
-        },
-        .variant => |vt| for (vt.alts) |alt| switch (alt) {
-            .case => |c| for (c.args) |a| try reachExpr(arena, seen, work, a),
-            .spread => |sp| if (sp.ref == .def) try reachExpr(arena, seen, work, sp.ref.def.body),
-        },
-    }
-}
-
-fn reachDef(arena: Allocator, seen: *std.AutoHashMapUnmanaged(*const schema_mod.Def, void), work: *std.ArrayList(*const schema_mod.Def), d: *const schema_mod.Def) Allocator.Error!void {
-    const gop = try seen.getOrPut(arena, d);
-    if (!gop.found_existing) try work.append(arena, d);
-}
-
-/// A rule's name: `[a-z][a-z0-9-]*` (packages.md §4).
-fn validRuleName(s: []const u8) bool {
-    if (s.len == 0 or s[0] < 'a' or s[0] > 'z') return false;
-    for (s[1..]) |c| if (!((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '-')) return false;
-    return true;
-}
-
-const Manifest = struct { name: []const u8, version: []const u8, rules: ?Value };
+const Manifest = struct { name: []const u8, version: []const u8, has_rules: bool };
 
 /// A manifest: one record with a valid `name` and `version`, other fields
-/// ignored but `rules`, kept as written (checked when the package is
-/// reached, packages.md §4).
+/// ignored but `rules`, whose presence is kept (`package-manifest` when the
+/// package is reached, packages.md §4).
 fn parseManifest(arena: Allocator, text: []const u8) ?Manifest {
     const root = @import("root.zig");
     const parsed = root.parse(arena, text, .{}) catch return null;
@@ -979,16 +768,16 @@ fn parseManifest(arena: Allocator, text: []const u8) ?Manifest {
     if (val != .record) return null;
     var name: ?[]const u8 = null;
     var version: ?[]const u8 = null;
-    var rules: ?Value = null;
+    var has_rules = false;
     for (val.record) |f| {
         if (std.mem.eql(u8, f.key, "name")) name = if (f.value == .string) f.value.string else return null;
         if (std.mem.eql(u8, f.key, "version")) version = if (f.value == .string) f.value.string else return null;
-        if (std.mem.eql(u8, f.key, "rules")) rules = f.value;
+        if (std.mem.eql(u8, f.key, "rules")) has_rules = true;
     }
     const n = name orelse return null;
     const ver = version orelse return null;
     if (!schema_mod.isPackageName(n) or !validSemver(ver)) return null;
-    return .{ .name = n, .version = ver, .rules = rules };
+    return .{ .name = n, .version = ver, .has_rules = has_rules };
 }
 
 fn validNumeric(s: []const u8) bool {
@@ -1039,7 +828,7 @@ pub fn validSemver(v: []const u8) bool {
 
 /// Builds the schema of the entry file `entry` (a schema file) with its
 /// imports.
-pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) BuildError!*Build {
+pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) Error!*Build {
     const b = try gpa.create(Build);
     b.* = .{ .gpa = gpa, .io = io, .arena_state = .init(gpa), .options = options };
     errdefer b.deinit();
@@ -1067,11 +856,6 @@ pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) BuildE
     };
     b.root_dir = try b.checkRoot(real, real_root);
     b.root = try b.loadFile(real, null, text);
-    // The `rules` field of every package reached, then the rules
-    // (packages.md §4, §7).
-    const reached = try b.reachedPackages();
-    for (reached) |p| try b.checkRulesField(p);
-    try b.wireRules(reached);
     return b;
 }
 
@@ -1132,7 +916,7 @@ test "a package given as embedded files" {
     try testing.expectEqual(Code.@"package-version", d.code);
 }
 
-test "packages as values, bundles with rules, the official packages and the program's opt-outs" {
+test "packages as values, bundles, a package's rules in its schema, the official packages" {
     const testing = std.testing;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -1140,31 +924,33 @@ test "packages as values, bundles with rules, the official packages and the prog
         tmp.dir.close(io);
         tmp.parent_dir.close(io);
     }
-    try tmp.dir.writeFile(io, .{ .sub_path = "app.schema.haus", .data = "import @acme/ids@1 (Order)\nimport @haus-fmt/uuid@1 (Uuid)\ntype Root = { order: Order, ref: Uuid }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.schema.haus", .data = "import @acme/ids@1 (Order)\nimport std/uuid (Uuid)\ntype Root = { order: Order, ref: Uuid }" });
     const entry = try tmp.dir.realPathFileAlloc(io, "app.schema.haus", testing.allocator);
     defer testing.allocator.free(entry);
-    const short = struct {
-        fn check(d: decoding.Decoded, reason: *decoding.Reason) error{Rejected}!void {
-            if (d.variant.args[0].string.len > 4) return reason.reject("an id has at most 4 characters", .{});
-        }
-    };
-    const id_rule: Rule = .{ .type_id = "@acme/ids@1#Id", .name = "short", .check = short.check };
-    // @acme/ids, a bundle that carries its rule and holds the bundle of
-    // the package it imports, which comes from plain data.
+    // @acme/ids, a bundle whose schema gives Id a rule, holding the bundle
+    // of the package it imports, which comes from plain data.
     const orders = Package.make("{ name: \"@acme/orders\", version: \"1.0.0\" }", "type Line = { qty: Int }");
+    const ids_schema =
+        \\import @acme/orders@1 (Line)
+        \\type Id = closed < Id String >
+        \\  by "short ids"
+        \\  where Id(s): len(s) <= 4 otherwise "an id has at most 4 characters"
+        \\  ok  Id("a1")
+        \\  bad Id("a12345")
+        \\type Order = { id: Id, lines: Array Line }
+    ;
     const ids: Package = .{
-        .manifest = "{ name: \"@acme/ids\", version: \"1.2.0\", rules: { \"Id\": \"short\" } }",
-        .schema = "import @acme/orders@1 (Line)\ntype Id = closed < Id String >\ntype Order = { id: Id, lines: Array Line }",
-        .rules = &.{&id_rule},
+        .manifest = "{ name: \"@acme/ids\", version: \"1.2.0\" }",
+        .schema = ids_schema,
         .imports = &.{&orders},
     };
     {
         const b = try build(testing.allocator, io, entry, .{ .values = &.{&ids} });
         defer b.deinit();
         const list = try b.packageList(b.arena());
-        try testing.expectEqual(@as(usize, 3), list.len);
+        try testing.expectEqual(@as(usize, 2), list.len);
         try testing.expectEqualStrings("@acme/ids@1.2.0", list[0]);
-        try testing.expectEqualStrings("@haus-fmt/uuid@1.0.1", list[2]);
+        try testing.expectEqualStrings("@acme/orders@1.0.0", list[1]);
         const root = b.root.get("Root").?;
         var d: Diagnostic = .{};
         const a = b.arena();
@@ -1172,44 +958,33 @@ test "packages as values, bundles with rules, the official packages and the prog
         try testing.expectError(error.Haus, decoding.decodeText(a, a, root, "{ order: { id: Id(\"a12345\"), lines: [] }, ref: Uuid(\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\") }", .{ .diagnostic = &d }));
         try testing.expectEqual(Code.@"rule-rejected", d.code);
         try testing.expectEqualStrings("$.order.id", d.path());
-        try testing.expectEqualStrings("short", d.ruleName());
+        try testing.expectEqualStrings("@acme/ids@1#Id", d.typeId());
+        try testing.expectEqualStrings("an id has at most 4 characters", d.message());
         try testing.expectError(error.Haus, decoding.decodeText(a, a, root, "{ order: { id: Id(\"a1\"), lines: [] }, ref: Uuid(\"X\") }", .{ .diagnostic = &d }));
-        try testing.expectEqualStrings("@haus-fmt/uuid@1#Uuid", d.typeId());
-        try testing.expectEqualStrings("rfc9562", d.ruleName());
+        try testing.expectEqualStrings("std/uuid#Uuid", d.typeId());
     }
-    // From plain data, the rule isn't carried: missing-rule, at no place.
-    const plain = Package.make(ids.manifest, ids.schema);
     var d: Diagnostic = .{};
-    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .values = &.{ &plain, &orders }, .diagnostic = &d }));
-    try testing.expectEqual(Code.@"missing-rule", d.code);
-    try testing.expectEqual(@as(u32, 0), d.line);
-    var it = d.missing();
-    const m = it.next().?;
-    try testing.expectEqualStrings("@acme/ids@1#Id", m.type);
-    try testing.expectEqualStrings("short", m.rule);
-    try testing.expect(it.next() == null);
-    // Supplied by the program instead, or the package taken shape-only,
-    // the official one too: its rule is off.
-    {
-        const b = try build(testing.allocator, io, entry, .{ .values = &.{ &plain, &orders }, .rules = &.{&id_rule} });
-        b.deinit();
-    }
-    {
-        const b = try build(testing.allocator, io, entry, .{ .values = &.{ &plain, &orders }, .shape_only = &.{ "@acme/ids", "@haus-fmt/uuid" } });
-        defer b.deinit();
-        const a = b.arena();
-        _ = try decoding.decodeText(a, a, b.root.get("Root").?, "{ order: { id: Id(\"a12345\"), lines: [] }, ref: Uuid(\"X\") }", .{});
-    }
-    // Mistakes of the configuration: a rule for a type the field gives
-    // none, a rule for an official package's type.
-    var conf: errors.Configuration = .{};
-    const stray: Rule = .{ .type_id = "@acme/orders@1#Line", .name = "", .check = short.check };
-    try testing.expectError(error.Configuration, build(testing.allocator, io, entry, .{ .values = &.{&ids}, .rules = &.{&stray}, .configuration = &conf }));
-    try testing.expect(std.mem.indexOf(u8, conf.message(), "@acme/orders@1#Line") != null);
-    const replaced: Rule = .{ .type_id = "@haus-fmt/uuid@1#Uuid", .name = "", .check = short.check };
-    try testing.expectError(error.Configuration, build(testing.allocator, io, entry, .{ .values = &.{&ids}, .rules = &.{&replaced}, .configuration = &conf }));
+    // The field rules of packages 0.2: package-manifest, where an import
+    // reaches the package.
+    const listed = Package.make("{ name: \"@acme/ids\", version: \"1.2.0\", rules: { \"Id\": \"short\" } }", ids_schema);
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .values = &.{ &listed, &orders }, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"package-manifest", d.code);
+    // A rule in a package's schema that doesn't load: the message names
+    // the package.
+    const broken = Package.make(ids.manifest, "type Id = closed < Id String >\n  by \"b\"\n  where Id(s): len(s) * len(s) > 0 otherwise \"m\"\n  ok Id(\"a\")\ntype Order = { id: Id }");
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .values = &.{&broken}, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"rule-invalid", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "@acme/ids") != null);
+    // The former official package @haus-fmt/uuid: the message says where
+    // its type is now.
+    try tmp.dir.writeFile(io, .{ .sub_path = "old.schema.haus", .data = "import @haus-fmt/uuid@1 (Uuid)\ntype Root = { ref: Uuid }" });
+    const old = try tmp.dir.realPathFileAlloc(io, "old.schema.haus", testing.allocator);
+    defer testing.allocator.free(old);
+    try testing.expectError(error.Haus, build(testing.allocator, io, old, .{ .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-not-found", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "import std/uuid (Uuid)") != null);
     // An official package can't be replaced, also by a value.
-    const fake = Package.make("{ name: \"@haus-fmt/uuid\", version: \"1.0.1\" }", "type Uuid = String");
+    const fake = Package.make("{ name: \"@haus-fmt/money\", version: \"1.0.2\" }", "type Money = String");
     try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .values = &.{ &ids, &fake }, .diagnostic = &d }));
     try testing.expectEqual(Code.@"duplicate-package", d.code);
     // Two values with one name and other texts.

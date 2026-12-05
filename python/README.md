@@ -164,7 +164,7 @@ s["Order"].canonical(order)  # a type's handle: … written in canonical form, v
 s.warnings  # unknown attributes, uses of @deprecated types, cases without schema-based JSON, unused-codec
 ```
 
-`Sources`, `Package` and `Schema` are frozen values: `with_package`, `with_rule`, `shape_only` and `with_codec` return new ones, so threads share them freely. `schema.load_schema(path, packages=…, package_folders=…)` is the two steps in one call.
+`Sources`, `Package` and `Schema` are frozen values: `with_package` and `with_codec` return new ones, so threads share them freely. `schema.load_schema(path, packages=…, package_folders=…)` is the two steps in one call.
 
 Errors are `HausSchemaFileError` (a `HausSyntaxError`, with line and column in the schema file), `HausDecodeError` and `HausEncodeError` (`ValueError`s with `reason` and `path`): `expected Decimal, found string "3" at $.items[2].price`.
 
@@ -256,7 +256,7 @@ Reading follows §15: an open record or payload ignores members it doesn't list 
 
 ### Imports and packages
 
-`import ./common (Address)` reads `common.schema.haus` next to the importing file. Schema packages are never searched for (spec/packages.md §2: no `site-packages`, no entry points, nothing above the schema): the official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built into `haus`, with their rules, and every other package is given. A package is a manifest, `package.haus`, and a schema, `schema.haus`; its manifest names it. Give it as a value, made from any texts (`Package.make(manifest=…, schema=…)`) or read from a directory or an `importlib.resources` file tree (`haus.read_package(path)`), or by its directory when reading the sources: `packages` lists package directories (or maps each name to its directory), and each of `folders` is a directory whose subdirectories with a `package.haus` are packages. A package given by its directory wins over one with its name found in a folder; two different packages with one name are `duplicate-package`, and so is a copy of an official package that isn't byte for byte the built-in one:
+`import ./common (Address)` reads `common.schema.haus` next to the importing file. Schema packages are never searched for (spec/packages.md §2: no `site-packages`, no entry points, nothing above the schema): the standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built into `haus`, with their rules, and every other package is given. A package is a manifest, `package.haus`, and a schema, `schema.haus`; its manifest names it. Give it as a value, made from any texts (`Package.make(manifest=…, schema=…)`) or read from a directory or an `importlib.resources` file tree (`haus.read_package(path)`), or by its directory when reading the sources: `packages` lists package directories (or maps each name to its directory), and each of `folders` is a directory whose subdirectories with a `package.haus` are packages. A package given by its directory wins over one with its name found in a folder; two different packages with one name are `duplicate-package`, and so is a copy of an official package that isn't byte for byte the built-in one:
 
 ```python
 acme = haus.read_package("vendor/acme-ids")  # or a library's bundle: acme_ids.package
@@ -274,29 +274,27 @@ A package that is also an npm package has a `package.json` next to its manifest:
 
 Files are read as spec §13.3 says. Every file read (the schema file, relative imports, a package's `package.haus`, `schema.haus` and `package.json`, a `pyproject.toml`) is a regular file: it is opened in its real directory without following a link at its last name and without blocking (`O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`; a FIFO or a device never hangs the build), checked on the opened file and read from it (a schema file that isn't regular is `import-not-found`). A package's `package.haus`, `schema.haus` and `package.json` are never symbolic links (`package-path`; the package's directory may be a link), and a `pyproject.toml` that is a link names no project. The names looked up (`package.haus`, `schema.haus`, `package.json`, `pyproject.toml` and each name of a relative import) must be spelled as their directory lists them, also on file systems that ignore case (`Package.haus` makes no package), and a directory that can't be listed has none of them. A schema file and a `package.json` are at most 1 MiB (`file-too-large`), a schema reaches at most 256 schema files, the root included (`too-many-files`), and each file is read once, by its real path, also when it is needed in two roles (each role's checks still apply). Text that messages quote from files is escaped and at most 40 characters long. Types have the ids of spec §13.3: `@haus-fmt/money@1#Money` in a package, `<project name>/<path>#Name` for other files (the nearest `pyproject.toml`'s `[project] name`), or without a project their path from the root schema file's directory (`billing/common#Address`). A file's id never has the form of a package's: one that would start with `@` (a project called `@acme`, a schema file `money@1.schema.haus`) starts with `./@`. Two imports reach the same file when its real path is the same. The checker's lower level, `schema.parse_schema_file(text, resolver=…)`, takes any `ModuleResolver` (an object with `resolve(module, from_key) -> ResolvedModule`).
 
-### Packages' rules
+### Rules
 
-A package's manifest may give some of its types a rule (`rules: { "Currency": "iso" }`, spec/packages.md §4). Rules are on by default and belong to type ids: the official ones are built in (`Money(44.40, Eur)` is rejected, since `Eur` is not a currency of the rule iso), and a rule is checked on every value of its type, before any codec, on the value the schema decoded without codecs: the plain Python value of the table above, the same for every Python library. So no codec can make a value pass a rule or fail one: a `BBox`'s rule sees its corners as decoded `LatLng`s, whatever your codec for `LatLng` makes of them. A rejection is `HausDecodeError` `rule-rejected` at the type's place, with the type's id as `type` and the rule's name as `rule` (both members of `to_json()`) and the rule's reason as its message; inside a `Secret` `invalid-secret`; when encoding `cannot-encode`.
+A type may have a rule, written beside it in the rule language ([spec/rules.md](https://github.com/betalyra/haus-fmt/tree/main/spec/rules.md)), in any schema file: a standard module, a package's `schema.haus`, or your own files. Every rule is checked by one rule engine (`haus._rulelang`), on every value of its type that is decoded or encoded, in haus text, parsed values and schema-based JSON, whatever codecs are set:
 
-A rule is a function of that value to its one reason, or `None` when it accepts the value (`haus.Rule`, `Callable[[object], str | None]`). A package whose manifest gives a reached type a rule needs an implementation, or compiling fails with `missing-rule`, whose `missing` lists every such type (`haus.schema.MissingRule`, `type` and `rule`, sorted by type id; also in `to_json()`): supply it, or take the package shape-only (its rules not checked, also for an official package):
-
-```python
-def ulid(value: object) -> str | None:
-    match value:
-        case Tagged("Id", (str(text),)) if ULID.fullmatch(text):
-            return None
-        case _:
-            return "not a ULID"
-
-
-sources.with_package(acme.with_rule("Id", ulid))  # or acme.shape_only()
+```haus
+type OrderId = closed < OrderId String >
+  by "ORD- and six digits"
+  where OrderId(s): s is "ORD-" digit*6              otherwise "not an order id"
+  ok  OrderId("ORD-000042")
+  bad OrderId("42")
 ```
 
-The official rules are `schema.currency_rule`, `schema.lat_lng_rule`, `schema.bbox_rule` and `schema.uuid_rule`; `schema.official_packages()` gives the built-in packages as values.
+A rule checks the value its type's schema decoded, after the value's parts (their own rules, inside out) and before the type's codec: the plain Python value of the table above. So no codec can make a value pass a rule or fail one: a `BBox`'s rule sees its corners as decoded `LatLng`s, whatever your codec for `LatLng` makes of them. A rejection is `HausDecodeError` `rule-rejected` at the type's place, with the type's id as `type` (also in `to_json()`) and the rule's message as its message; inside a `Secret` `invalid-secret`; when encoding `cannot-encode`. A rule that doesn't load is `rule-invalid` (or `rule-too-large`) when the schema is compiled; a rule's `ok` and `bad` examples are checked against the type's shape then, not run (tools run them).
+
+The rules of the standard modules and the official packages are in their schemas too, built into `haus`: `Money(44.40, Eur)` is rejected by `Currency`'s rule (`@haus-fmt/money@1#Currency`), `LatLng(91, 0)` by `LatLng`'s, and `Uuid("0190C7A8-…")` by std/uuid's (`std/uuid#Uuid`, lowercase only). std/time's types are built in: their rules are std/time's own ([spec/std/time.schema.haus](https://github.com/betalyra/haus-fmt/tree/main/spec/std/time.schema.haus)), checked by the same engine, and a string a rule rejects is `invalid-time` at the string (`$.on[0]` for `Date("2026-02-30")`), with the type and the rule's message: `"2026-02-30" is not a valid Date: the month has no such day`.
+
+A program can't turn a rule off, replace it or add one to a package's type: a package's rules are part of its schema, and an application that wants another definition writes a type of its own, with its own rule. A package's manifest has no `rules` field (spec/packages.md 0.3): one that still has the field of draft 0.2 is `package-manifest`. `import @haus-fmt/uuid` is `import-not-found`, with a hint to import `std/uuid`, where the type is now. `schema.official_packages()` gives the built-in packages as values.
 
 ### Codecs: other host types
 
-A codec chooses the host type of a named type, by its id (spec §13.4): `haus.Codec(type_id, decode, encode)`, set on a compiled schema with `with_codec`. It runs after the type's own decoding and its package's rule, so it can reject more values but never fewer. The ones here keep less than the haus value, so they are opt-in:
+A codec chooses the host type of a named type, by its id (spec §13.4): `haus.Codec(type_id, decode, encode)`, set on a compiled schema with `with_codec`. It runs after the type's schema is checked, its rule included, so it can reject more values but never fewer, and it carries no rules. The ones here keep less than the haus value, so they are opt-in:
 
 ```python
 s = haus.compile(sources).with_codec(
@@ -370,6 +368,6 @@ uv run pytest            # unit tests and the shared conformance suites in ../te
 uv run ruff check . && uv run mypy && uv run pyright
 ```
 
-The parser, the stream reader and `canonical` also run in the [differential fuzzer](../fuzz) against the Lean reference and the Rust, Roc and TypeScript bindings, error codes included, the formatter and the value writers against the other formatters and Lean's layout writers (`node fuzz/src/main.ts --format`), and so do the std/time check (`node fuzz/src/time.ts`) and schema decoding (`node fuzz/src/main.ts --schema`, through [`fuzz/schema_runner.py`](fuzz/schema_runner.py)). The std/time rule (`haus._time`) and float rounding and spelling (`haus._float`, spec §15) are the building blocks of schema decoding; floats are rounded to binary32 exactly, from the decimal, never through binary64.
+The parser, the stream reader and `canonical` also run in the [differential fuzzer](../fuzz) against the Lean reference and the Rust, Roc and TypeScript bindings, error codes included, the formatter and the value writers against the other formatters and Lean's layout writers (`node fuzz/src/main.ts --format`), and so do the std/time check (`node fuzz/src/time.ts`, through [`fuzz/time_runner.py`](fuzz/time_runner.py)), the rule language (`node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py` for the rules suite, and the rules fuzzer, through [`fuzz/rule_runner.py`](fuzz/rule_runner.py)) and schema decoding (`node fuzz/src/main.ts --schema`, through [`fuzz/schema_runner.py`](fuzz/schema_runner.py)). The rule engine (`haus._rulelang`: a lazy DFA over classes of characters, the post-order checks of a reading kept by its texts' classes, conditions compiled to Python functions; rules.md §9.6) and float rounding and spelling (`haus._float`, spec §15) are the building blocks of schema decoding; floats are rounded to binary32 exactly, from the decimal, never through binary64.
 
 Speed is measured in [`bench/speed/py`](../bench/speed/py) (see [`bench/README.md`](../bench/README.md)), against `json`, orjson, pydantic and msgspec. The binding stays pure Python: the parser reads valid text in one loop, the common forms (a plain string, a `key: value,` field, an array of numbers) in one regular-expression match each ([`_scan.py`](src/haus/_scan.py) has every pattern), and reads anything else again by recursive descent for the exact error; `tests/test_linear.py` checks that parsing, formatting, writing and decoding stay linear in the input.

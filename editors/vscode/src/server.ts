@@ -18,7 +18,6 @@ import {
   infer,
   inferSchema,
   MAX_ERRORS,
-  compileForTool,
   HausPackageError,
   isHausError,
   missingImports,
@@ -29,11 +28,10 @@ import {
   type HausError,
   type ImportEdit,
   type MissingImport,
-  type Schema,
+  Schema,
   type SchemaFile,
   type SchemaWarning,
   type Sources,
-  type UncheckedRules,
   type HRecord,
   type HoverContext,
   type Inference,
@@ -179,23 +177,17 @@ const stamp = (file: string): string => {
 }
 const fresh = (stamps: Stamps): boolean => [...stamps].every(([file, s]) => stamp(file) === s)
 
-/**
- * A schema compiled for the editor: the compiled schema (whose packages'
- * rules a data file's check checks: the official ones, and those of packages
- * with implementations), its file, and the packages whose rules it doesn't check.
- */
+/** A schema compiled for the editor: the compiled schema (whose rules a data file's check checks, its packages' included) and its file. */
 interface Compiled {
   readonly schema: Schema
   readonly file: SchemaFile
-  readonly unchecked: readonly UncheckedRules[]
 }
 
 const schemaCache = new Map<string, { readonly compiled: Compiled; readonly stamps: Stamps }>()
 /**
  * A schema file and its imports (the official packages, built in; packages
- * of `haus.packages`; files next to it), compiled as tools compile
- * (packages.md §7, "Tools": third-party rules unchecked), cached by path and
- * text until a file it read changes. Throws SettingsError, or the compile's
+ * of `haus.packages`; files next to it), compiled as a program compiles
+ * it, every rule loaded, cached by path and text until a file it read changes. Throws SettingsError, or the compile's
  * HausError.
  */
 function compileSchema(text: string, path: string): Compiled {
@@ -205,18 +197,18 @@ function compileSchema(text: string, path: string): Compiled {
   if (schemaCache.size > 32) schemaCache.clear()
   const stamps = new Map<string, string>()
   const sources = sourcesFor(text, path, (file) => stamps.set(file, stamp(file)))
-  const result = compileForTool(sources)
+  const result = Schema.compile(sources)
   if (result._tag === "Failure") throw result.failure
-  const compiled = { schema: result.success.schema, file: result.success.schema.file, unchecked: result.success.unchecked }
+  const compiled = { schema: result.success, file: result.success.file }
   schemaCache.set(key, { compiled, stamps })
   return compiled
 }
 
 /** A schema file that isn't on disk (an untitled document): its text alone, with the official packages. */
 function compileAlone(text: string): Compiled {
-  const result = compileForTool(sourcesOf({ entry: "untitled.schema.haus", files: new Map([["untitled.schema.haus", text]]), id: undefined, failures: new Map(), packages: [], folders: [] }))
+  const result = Schema.compile(sourcesOf({ entry: "untitled.schema.haus", files: new Map([["untitled.schema.haus", text]]), id: undefined, failures: new Map(), packages: [], folders: [] }))
   if (result._tag === "Failure") throw result.failure
-  return { schema: result.success.schema, file: result.success.schema.file, unchecked: result.success.unchecked }
+  return { schema: result.success, file: result.success.file }
 }
 
 /** All open documents, checked again (after `haus.packages` or `haus.root` changed). */
@@ -322,28 +314,6 @@ const warningDiagnostic = (document: TextDocument) => (w: SchemaWarning): Diagno
   ...(w.kind === "deprecated" ? { tags: [DiagnosticTag.Deprecated] } : {}),
 })
 
-/**
- * At each import of a package whose rules the editor has no implementation
- * of (not an official package: those are built in), a hint with the code
- * `missing-rule` (packages.md §7, "Tools").
- */
-const uncheckedDiagnostics = (document: TextDocument, unchecked: readonly UncheckedRules[]): Diagnostic[] => {
-  if (unchecked.length === 0) return []
-  const byName = new Map(unchecked.map((u) => [u.name, u.rules]))
-  return schemaOutline(document.getText()).imports.flatMap((imp) => {
-    const name = imp.module.replace(/@[0-9]+$/, "")
-    const rules = byName.get(name)
-    if (rules === undefined) return []
-    return [{
-      range: { start: document.positionAt(imp.pos), end: document.positionAt(imp.end) },
-      severity: DiagnosticSeverity.Hint,
-      source: "haus",
-      code: "missing-rule",
-      message: `the rules of ${name} (${rules}) are not checked here`,
-    }]
-  })
-}
-
 /** The code of a schema file's error for a known type used without its import; its data is the MissingImport. */
 const MISSING_IMPORT = "missing-import"
 
@@ -355,7 +325,6 @@ function validate(document: TextDocument): void {
       const compiled = document.uri.startsWith("file:") ? compileSchema(text, fileURLToPath(document.uri)) : compileAlone(text)
       schemas.set(document.uri, compiled.file)
       diagnostics.push(...compiled.file.warnings.map(warningDiagnostic(document)))
-      diagnostics.push(...uncheckedDiagnostics(document, compiled.unchecked))
     }
     else {
       const fromSchema = schemaDiagnostics(document)

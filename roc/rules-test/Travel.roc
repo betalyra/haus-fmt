@@ -2,16 +2,13 @@
 import haus.Value
 import haus.Decode
 import haus.Encode
-import TravelHausTestTravel
 import travel.HausTestTravel
 import money.HausFmtMoney
-import money.Iso
-import money.IsoCurrency
 
 Travel := [].{
 
 	## haus type `travel#Travel`.
-	Travel_ : { trips : List(TravelHausTestTravel.Trip), traveller : HausTestTravel.Traveller, budget : Iso.Target }
+	Travel_ : { trips : List(HausTestTravel.Trip), traveller : HausTestTravel.Traveller, budget : HausFmtMoney.Money }
 
 	decode_travel : Value -> Try(Travel_, Decode.Error)
 	decode_travel = |v| Decode.within_depth(v, read_value_travel)
@@ -19,16 +16,10 @@ Travel := [].{
 	read_value_travel : Value -> Try(Travel_, Decode.Error)
 	read_value_travel = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ trips: Decode.field(fs, "trips", |x1| Decode.list(x1, TravelHausTestTravel.read_value_trip))?, traveller: Decode.field(fs, "traveller", HausTestTravel.read_value_traveller)?, budget: Decode.field(fs, "budget", |x2| Decode.rule_inside(x2, "@haus-fmt/money@1#Currency", "iso", check_codecs_2, HausFmtMoney.read_value_money, Iso.decode))? })
+		Ok({ trips: Decode.field(fs, "trips", |x1| Decode.list(x1, HausTestTravel.read_value_trip))?, traveller: Decode.field(fs, "traveller", HausTestTravel.read_value_traveller)?, budget: Decode.field(fs, "budget", HausFmtMoney.read_value_money)? })
 	}
 
 	encode_travel : Travel_, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_travel = |v, e| Encode.record(e, [("trips", Present(|e3| Encode.list(v.trips, e3, TravelHausTestTravel.encode_trip))), ("traveller", Encode.required(v.traveller, HausTestTravel.encode_traveller)), ("budget", Present(|e4| HausFmtMoney.encode_money(Iso.encode(v.budget), e4)))])
-
-	check_codecs_1 : Value -> Try({}, Decode.Error)
-	check_codecs_1 = |v| Decode.rule(v, "@haus-fmt/money@1#Currency", "iso", HausFmtMoney.read_value_currency, IsoCurrency.decode).map_ok(|_| {})
-
-	check_codecs_2 : Value -> Try({}, Decode.Error)
-	check_codecs_2 = |v| Decode.check_cases(v, [("Money", Args([|_| Ok({}), check_codecs_1]))])
+	encode_travel = |v, e| Encode.record(e, [("trips", Present(|e2| Encode.list(v.trips, e2, HausTestTravel.encode_trip))), ("traveller", Encode.required(v.traveller, HausTestTravel.encode_traveller)), ("budget", Encode.required(v.budget, HausFmtMoney.encode_money))])
 
 }

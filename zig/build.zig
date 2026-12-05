@@ -52,18 +52,21 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(pc, .lib, "pkgconfig/haus.pc").step);
 
     // Everything below needs the rest of the repository (the suites, the
-    // shared examples, the official packages): not when used as a package.
+    // shared examples, the official packages, the standard modules): not
+    // when used as a package.
     if (b.dep_prefix.len != 0) return;
 
     // Where the examples and tests find the shared files.
     const paths = b.addOptions();
     paths.addOptionPathUntracked("examples_dir", b.path("../examples"));
     paths.addOptionPathUntracked("extensions_dir", b.path("../extensions"));
+    paths.addOptionPathUntracked("spec_dir", b.path("../spec"));
     const paths_module = paths.createModule();
 
     // `zig build test`: the unit tests, the C ABI's tests (in Zig and in
-    // C), the rules' vectors and the conformance suite.
-    const test_step = b.step("test", "Run the unit tests, the C ABI's tests, the rules' vectors and the conformance suite");
+    // C), the built-in texts and their rules' examples, and the
+    // conformance suite.
+    const test_step = b.step("test", "Run the unit tests, the C ABI's tests, the built-in texts' checks and the conformance suite");
     const unit = b.addTest(.{ .root_module = haus });
     test_step.dependOn(&b.addRunArtifact(unit).step);
     const c_tests = b.addTest(.{ .root_module = c_module });
@@ -85,8 +88,10 @@ pub fn build(b: *std.Build) void {
     run_c_test.has_side_effects = true;
     test_step.dependOn(&run_c_test.step);
 
+    // The built-in official packages and standard modules: the live files,
+    // byte for byte, and their rules' examples through the decoder.
     const rules = b.addExecutable(.{
-        .name = "haus-rule-vectors",
+        .name = "haus-built-in",
         .root_module = b.createModule(.{
             .root_source_file = b.path("test/rules.zig"),
             .target = target,
@@ -164,6 +169,21 @@ pub fn build(b: *std.Build) void {
     else
         quickstart_out);
     examples_step.dependOn(&checked_c.step);
+
+    // The batch runner of the rule language (spec/rules.md, Appendix A),
+    // run by the rules conformance suite:
+    // `node test-suite/rules/check.ts -- zig/zig-out/bin/haus-rule-runner`.
+    const rule_runner = b.addExecutable(.{
+        .name = "haus-rule-runner",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/rule_runner.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "haus", .module = haus }},
+        }),
+    });
+    const rule_runner_step = b.step("rule-runner", "Build the rule language's batch runner (zig-out/bin/haus-rule-runner)");
+    rule_runner_step.dependOn(&b.addInstallArtifact(rule_runner, .{}).step);
 
     // The runner of the differential fuzzer (../fuzz). It finds the schema
     // files of the schema and JSON fuzzers, and the official packages of the

@@ -1,0 +1,44 @@
+// @haus-fmt/geo: points and boxes on the earth.
+//
+//   import @haus-fmt/geo (LatLng, BBox)
+//
+// Degrees in WGS 84, latitude first. The rules are checked on the floats the
+// schema decoded, never on the literals: LatLng(90.00000000000000001, 0) is
+// the float 90, and valid. NaN fails every condition that reads it; Infinity
+// and NegInfinity are out of every range. Negative zero is a valid coordinate
+// and equals zero in comparisons. Poles and the antimeridian are not
+// normalised: longitudes -180 and 180 are different values.
+
+// A point: LatLng(38.7223, -9.1393) is Lisbon.
+type LatLng = closed < LatLng Float64 Float64 >
+  by "WGS 84, degrees, latitude first"
+  where LatLng(lat, lng):
+    lat in -90..90                                    otherwise "the latitude is not between -90 and 90",
+    lng in -180..180                                  otherwise "the longitude is not between -180 and 180"
+  ok  LatLng(38.7223, -9.1393)
+  ok  LatLng(90, 180)
+  ok  LatLng(-90, -180)
+  ok  LatLng(-0, 0)
+  ok  LatLng(90.00000000000000001, 0)
+  bad LatLng(91, 0)
+  bad LatLng(-90.0000001, 0)
+  bad LatLng(0, 180.5)
+  bad LatLng(NaN, 0)
+  bad LatLng(0, NaN)
+  bad LatLng(Infinity, 0)
+  bad LatLng(0, NegInfinity)
+
+// A box from its south-west to its north-east corner. Both corners are valid
+// LatLngs (their own rule, checked first). The longitudes are not ordered: a
+// box with sw.lng > ne.lng crosses the antimeridian (RFC 7946, section 5.2).
+type BBox = closed < BBox LatLng LatLng >
+  by "RFC 7946, section 5: south-west corner first"
+  where BBox(LatLng(south, _), LatLng(north, _)):
+    south <= north                                    otherwise "the south edge is north of the north edge"
+  ok  BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09))
+  ok  BBox(LatLng(0, 170), LatLng(10, -170))
+  ok  BBox(LatLng(5, 5), LatLng(5, 5))
+  ok  BBox(LatLng(1, 2), LatLng(3, 4))
+  ok  BBox(LatLng(0, 180), LatLng(10, -180))
+  bad BBox(LatLng(10, 0), LatLng(0, 1))
+  bad BBox(LatLng(10, 0), LatLng(0, 0))

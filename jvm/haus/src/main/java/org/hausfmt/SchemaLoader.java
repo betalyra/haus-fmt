@@ -53,7 +53,7 @@ final class SchemaLoader {
     final Origin origin;
     final Map<String, Integer> own = new HashMap<>(); // its own definitions: what other files can import
     final Map<String, DefRef> scope = new HashMap<>(); // every named type in scope
-    final Map<String, String> std = new HashMap<>(); // the types imported from std/time
+    final Map<String, String> std = new HashMap<>(); // the types imported from std/time, built in
 
     Unit(String text, SchemaSyntax.File file, String path, String id, Origin origin) {
       this.text = text;
@@ -77,6 +77,8 @@ final class SchemaLoader {
   private final List<Unit> units = new ArrayList<>();
   private final Map<String, Integer> byPath = new HashMap<>();
   private final Map<String, Reached> reached = new TreeMap<>();
+  /** The files of the standard modules loaded from their texts, such as std/uuid, by module. */
+  private final Map<String, Integer> stdUnits = new HashMap<>();
   private String base = "";
   private String baseDir;
   private boolean hasBase;
@@ -92,6 +94,11 @@ final class SchemaLoader {
   private final Map<VariantType, String> vrtKeys = new IdentityHashMap<>();
   private final ArrayDeque<Integer> queue = new ArrayDeque<>();
   private final List<RefAt> refs = new ArrayList<>();
+  /**
+   * A rules runner's resolution (spec/rules.md Appendix A): a type that refers to itself without a
+   * record, array or variant in between resolves to a type no value has, instead of an error.
+   */
+  private boolean lenient;
 
   SchemaLoader(Sources opts, SchemaFiles files, PackageRegistry packages) {
     this.opts = opts;
@@ -101,8 +108,8 @@ final class SchemaLoader {
 
   /**
    * Compiles the sources with the packages they were given and the official ones: imports
-   * resolved, every rule of spec §14 checked, the {@code rules} fields of the packages reached
-   * checked, and the rules of the types reached wired, or {@code missing-rule}. Reads no file.
+   * resolved, every rule of spec §14 checked, the manifests of the packages reached checked, and
+   * the rules of every file loaded checked and compiled. Reads no file.
    */
   static Schema compile(Sources src) {
     SchemaFiles files = SchemaFiles.replaying(src.root, src.shownEntry, src.relative, src.entryPackage, src.virtual);
@@ -148,159 +155,102 @@ final class SchemaLoader {
     if (id == null) {
       id = pkg != null ? pkg.manifest.id() : path != null ? appId(path) : "";
     }
-    String name = null;
     if (pkg != null) {
-      name = pkg.manifest.name();
-      reached.put(name, new Reached(path, pkg, text));
+      pkg.manifest.checkReached();
+      reached.put(pkg.manifest.name(), new Reached(path, pkg, text));
     }
     int root = load(text, path, id, null);
     try {
       evaluateAll();
+      checkRules();
     } catch (Fail f) {
       throw lift(f);
     }
-    wireRules();
     return schema(root);
   }
 
   /**
-   * The packages' rules (spec/packages.md §4, §7): the {@code rules} field of every package
-   * reached is checked first; then each type the application's files reach, through any type of
-   * any package, whose package gives it a rule gets the program's implementation of it, unless the
-   * package is taken shape-only, or the compile fails with {@code missing-rule}, at no place, one
-   * error naming every such type id (sorted).
+   * The rules of every file loaded (spec/rules.md §8), once its types are resolved: checked, then
+   * compiled onto the instances of their types, whose values the decoder checks (§9).
    */
-  private void wireRules() {
-    // The packages' units, by name: their types are checked against the rules fields.
-    Map<String, Integer> unitOf = new HashMap<>();
+  private void checkRules() {
     for (int u = 0; u < units.size(); u++) {
-      Reached r = units.get(u).path == null ? null : reachedAt(units.get(u).path);
-      if (r != null) {
-        unitOf.putIfAbsent(r.pkg.manifest.name(), u);
-      }
-    }
-    // The rule of each type id: [rule name, package].
-    Map<String, String> ruleOf = new HashMap<>();
-    Map<String, HausPackage> pkgOf = new HashMap<>();
-    for (Map.Entry<String, Reached> e : reached.entrySet()) {
-      Reached r = e.getValue();
-      HausPackage p = packageOf(e.getKey(), r);
-      Map<String, String> rules = r.pkg.manifest.rules();
-      Integer u = unitOf.get(e.getKey());
-      for (Map.Entry<String, String> rule : rules.entrySet()) {
-        String type = rule.getKey();
-        Integer d = u == null ? null : units.get(u).own.get(type);
-        if (d == null) {
-          throw HausException.of(ErrorCode.PACKAGE_MANIFEST, "the rules of " + e.getKey() + " name the type "
-              + Quoting.forMessage(type) + ", which its schema.haus doesn't define");
-        }
-        TypeDef def = units.get(u).file.types.get(d);
-        if (!def.params.isEmpty()) {
-          throw HausException.of(ErrorCode.PACKAGE_MANIFEST, "the rules of " + e.getKey() + " name the type " + type
-              + ", which has parameters: a rule decides on one value of a type without parameters");
-        }
-        Integer t = byKey.get(templateKey(u, d, def.params));
-        if (t != null && instances.get(t).stream) {
-          throw HausException.of(ErrorCode.PACKAGE_MANIFEST, "the rules of " + e.getKey() + " name the type " + type
-              + ", which is a Stream: a rule decides on one value of its type");
-        }
-        if (p.documents != null && !p.documents.contains(rule.getValue())) {
-          throw HausException.of(ErrorCode.PACKAGE_MANIFEST, e.getKey() + " has no rules/" + rule.getValue()
-              + ".md for its rule " + rule.getValue() + " (a regular file, not a symbolic link)");
-        }
-        ruleOf.put(defId(u, d), rule.getValue());
-        pkgOf.put(defId(u, d), p);
-      }
-    }
-    if (ruleOf.isEmpty()) {
-      return;
-    }
-    // The types the application's files reach: every definition of each file outside packages.
-    Set<String> missing = new java.util.TreeSet<>();
-    Set<Object> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-    ArrayDeque<Typ> stack = new ArrayDeque<>();
-    for (int u = 0; u < units.size(); u++) {
-      if (units.get(u).path != null && reachedAt(units.get(u).path) != null) {
+      Unit unit = units.get(u);
+      if (!hasRules(unit.file)) {
         continue;
       }
-      for (int d = 0; d < units.get(u).file.types.size(); d++) {
-        TypeDef def = units.get(u).file.types.get(d);
-        Integer t = byKey.get(templateKey(u, d, def.params));
-        if (t != null) {
-          stack.push(instances.get(t).body);
-        }
+      int file = u;
+      Map<TypeDef, Integer> index = new IdentityHashMap<>();
+      for (int d = 0; d < unit.file.types.size(); d++) {
+        index.put(unit.file.types.get(d), d);
       }
-    }
-    while (!stack.isEmpty()) {
-      Typ t = stack.pop();
-      if (t == null || !seen.add(t)) {
-        continue;
+      Map<TypeDef, TypeRule> rules;
+      try {
+        rules = RuleCheck.check(unit.file, new RuleCheck.Shapes() {
+          @Override
+          public Typ body(TypeDef def) {
+            return instanceOf(file, index.get(def)).body;
+          }
+
+          @Override
+          public String example(TypeDef def, Value v) {
+            Typ ref = new Typ(Kind.REF);
+            ref.inst = instanceOf(file, index.get(def));
+            return Decoder.shapeError(ref, v);
+          }
+
+          @Override
+          public boolean runner() {
+            return false;
+          }
+        });
+      } catch (Fail f) {
+        throw failIn(u, f.pos, f.code, f.msg);
       }
-      switch (t.kind) {
-        case REF -> {
-          Instance inst = t.inst;
-          if (!seen.add(inst)) {
-            continue;
-          }
-          String rule = inst.args.isEmpty() ? ruleOf.get(inst.id) : null;
-          if (rule != null) {
-            HausPackage p = pkgOf.get(inst.id);
-            if (!p.shapeOnly && p.rules.get(typeName(inst.id)) == null) {
-              missing.add(inst.id);
-            }
-          }
-          stack.push(inst.body);
-        }
-        case ARRAY, MAP, MAYBE, SECRET -> stack.push(t.elem);
-        case RECORD -> {
-          for (FieldType f : t.rec.fields) {
-            stack.push(f.typ());
-          }
-        }
-        case VARIANT -> {
-          for (CaseType c : t.vrt.cases) {
-            if (c.rec != null) {
-              for (FieldType f : c.rec.fields) {
-                stack.push(f.typ());
-              }
-            }
-            if (c.named != null) {
-              stack.push(c.named);
-            }
-            if (c.items != null) {
-              for (Typ item : c.items) {
-                stack.push(item);
-              }
-            }
-          }
-        }
-        default -> {}
-      }
-    }
-    if (!missing.isEmpty()) {
-      // Every type without its rule, sorted, in one error: the program can supply them all at once.
-      List<String> each = new ArrayList<>();
-      List<HausException.MissingRule> list = new ArrayList<>();
-      for (String id : missing) {
-        each.add(id + " has the rule " + ruleOf.get(id) + ", and this program has no implementation of it: add the "
-            + "package's rule (withRule), or take the package shape-only (shapeOnly)");
-        list.add(new HausException.MissingRule(id, ruleOf.get(id)));
-      }
-      throw HausException.missingRule(list, String.join("; ", each));
-    }
-    // Every instance of a ruled type gets its rule: the decoder checks it on every value of the type.
-    for (Instance inst : instances) {
-      String rule = inst.args.isEmpty() ? ruleOf.get(inst.id) : null;
-      if (rule != null && !pkgOf.get(inst.id).shapeOnly) {
-        inst.rule = pkgOf.get(inst.id).rules.get(typeName(inst.id));
-        inst.ruleName = rule;
+      for (Map.Entry<TypeDef, TypeRule> e : rules.entrySet()) {
+        instanceOf(u, index.get(e.getKey())).typeRule = e.getValue();
       }
     }
   }
 
-  /** The name of the type with the id {@code @org/name@1#Type}: {@code Type}. */
-  private static String typeName(String id) {
-    return id.substring(id.lastIndexOf('#') + 1);
+  /** Whether a file has definitions of the rule language or a type with a rule. */
+  static boolean hasRules(SchemaSyntax.File f) {
+    if (!f.ruleDefs.isEmpty()) {
+      return true;
+    }
+    for (TypeDef d : f.types) {
+      if (d.rule != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The template instance of definition {@code d} of file {@code u}. */
+  private Instance instanceOf(int u, int d) {
+    TypeDef def = units.get(u).file.types.get(d);
+    return instances.get(byKey.get(templateKey(u, d, def.params)));
+  }
+
+  /**
+   * For a rules runner (spec/rules.md Appendix A): the instances of the types of {@code f}, a file
+   * without imports whose names are all defined, resolved as the core resolves them, except that
+   * a type that refers to itself without a record, array or variant in between is no error (its
+   * values are none). Its rules are not checked.
+   *
+   * @throws Fail for any other error of core §14
+   */
+  static Map<String, Instance> resolveLenient(String text, SchemaSyntax.File f) {
+    SchemaLoader l = new SchemaLoader(null, null, null);
+    l.lenient = true;
+    l.units.add(new Unit(text, f, null, "", null));
+    l.ownTypes(0);
+    l.evaluateAll();
+    Map<String, Instance> out = new HashMap<>();
+    for (int d = 0; d < f.types.size(); d++) {
+      out.put(f.types.get(d).name, l.instanceOf(0, d));
+    }
+    return out;
   }
 
   /** The package reached whose schema.haus is at {@code path}, or null. */
@@ -447,17 +397,22 @@ final class SchemaLoader {
           throw lift(failIn(u, imp.pos, ErrorCode.UNKNOWN_MODULE, "std/money is no longer a standard module; it is the "
               + "package @haus-fmt/money: import @haus-fmt/money (" + String.join(", ", names) + ")"));
         }
-        if (!module.equals("time")) {
-          throw lift(failIn(u, imp.pos, ErrorCode.UNKNOWN_MODULE,
-              "unknown standard module " + SchemaText.quote(imp.module) + " (there is std/time)"));
+        if (!StdModules.exists(module)) {
+          throw lift(failIn(u, imp.pos, ErrorCode.UNKNOWN_MODULE, "unknown standard module "
+              + SchemaText.quote(imp.module) + " (there are std/" + String.join(", std/", StdModules.NAMES) + ")"));
         }
-        for (SchemaSyntax.NameAt n : imp.names) {
-          if (!StdTime.isType(n.name())) {
-            throw lift(failIn(u, n.pos(), ErrorCode.UNKNOWN_IMPORT, "std/time has no type " + n.name()
-                + " (it has Date, Time, DateTime, Instant, ZonedDateTime, Duration, YearMonth, TimeZone)"));
+        if (module.equals("time")) {
+          // std/time's types are built in (spec §15): the decoder checks them with the module's rules.
+          for (SchemaSyntax.NameAt n : imp.names) {
+            if (!StdTime.isType(n.name())) {
+              throw lift(failIn(u, n.pos(), ErrorCode.UNKNOWN_IMPORT, "std/time has no type " + n.name()
+                  + " (it has " + String.join(", ", StdTime.TYPES) + ")"));
+            }
+            bring(u, n, null, n.name());
           }
-          bring(u, n, null, n.name());
+          continue;
         }
+        bringAll(u, imp, stdModule(u, imp.pos, module));
         continue;
       }
       boolean isModule = imp.module.startsWith("@") && imp.module.contains("/")
@@ -466,21 +421,39 @@ final class SchemaLoader {
         throw lift(failIn(u, imp.pos, ErrorCode.UNKNOWN_MODULE, "unknown module " + SchemaText.quote(imp.module)
             + ": import std/…, a package @org/name or a file ./name"));
       }
-      int dep = importFrom(u, imp.pos, imp.module, imp.module, units.get(u).path);
-      for (SchemaSyntax.NameAt n : imp.names) {
-        Integer d = units.get(dep).own.get(n.name());
-        if (d == null) {
-          List<String> has = new ArrayList<>();
-          for (TypeDef t : units.get(dep).file.types) {
-            has.add(t.name);
-          }
-          String list = has.isEmpty() ? "" : " (it has " + String.join(", ", has) + ")";
-          throw lift(failIn(u, n.pos(), ErrorCode.UNKNOWN_IMPORT,
-              SchemaText.quote(imp.module) + " has no type " + n.name() + list));
-        }
-        bring(u, n, new DefRef(dep, d), null);
-      }
+      bringAll(u, imp, importFrom(u, imp.pos, imp.module, imp.module, units.get(u).path));
     }
+  }
+
+  /** Puts the names the import {@code imp} of file {@code u} brings from file {@code dep} in scope. */
+  private void bringAll(int u, SchemaSyntax.ImportDecl imp, int dep) {
+    for (SchemaSyntax.NameAt n : imp.names) {
+      Integer d = units.get(dep).own.get(n.name());
+      if (d == null) {
+        List<String> has = new ArrayList<>();
+        for (TypeDef t : units.get(dep).file.types) {
+          has.add(t.name);
+        }
+        String list = has.isEmpty() ? "" : " (it has " + String.join(", ", has) + ")";
+        throw lift(failIn(u, n.pos(), ErrorCode.UNKNOWN_IMPORT,
+            SchemaText.quote(imp.module) + " has no type " + n.name() + list));
+      }
+      bring(u, n, new DefRef(dep, d), null);
+    }
+  }
+
+  /**
+   * The file of the standard module {@code module} ({@code uuid}), loaded once from its built-in
+   * text, with the ids {@code std/uuid#Uuid} (spec §13.3); its rules are checked as any file's.
+   */
+  private int stdModule(int u, int pos, String module) {
+    Integer loaded = stdUnits.get(module);
+    if (loaded != null) {
+      return loaded;
+    }
+    int unit = load(StdModules.text(module), null, "std/" + module, new Origin(u, pos, "std/" + module));
+    stdUnits.put(module, unit);
+    return unit;
   }
 
   /** Puts an imported name in scope, once. */
@@ -950,6 +923,9 @@ final class SchemaLoader {
           continue;
         }
         if (!seen.add(t.inst)) {
+          if (lenient) {
+            break;
+          }
           DefRef at = defOf.get(start);
           throw failIn(at.u, units.get(at.u).file.types.get(at.d).pos, ErrorCode.UNGUARDED_RECURSION,
               "type " + inst.name + " refers to itself without a record, array or variant in between");
@@ -959,12 +935,21 @@ final class SchemaLoader {
     }
     for (Instance inst : instances) {
       Typ t = inst.body;
+      Set<Instance> seen = lenient ? java.util.Collections.newSetFromMap(new IdentityHashMap<>()) : null;
       while (t.kind == Kind.REF) {
+        if (lenient && !seen.add(t.inst)) {
+          // A lenient resolution's type that refers to itself: a closed variant no value fits.
+          t = new Typ(Kind.VARIANT);
+          t.vrt = new VariantType(false, List.of());
+          break;
+        }
         t = t.inst.body;
       }
       inst.resolved = t;
     }
-    markJsonNull();
+    if (!lenient) {
+      markJsonNull();
+    }
   }
 
   /** The key of a definition's template instance. */
@@ -999,6 +984,7 @@ final class SchemaLoader {
     }
     int id = instances.size();
     Instance inst = new Instance(units.get(u).file.types.get(d).name, defId(u, d), args, id);
+    inst.wrapped = units.get(u).file.types.get(d).wrapped;
     instances.add(inst);
     defOf.add(new DefRef(u, d));
     states.add(State.NEW);

@@ -1,0 +1,13 @@
+// A phone number in E.164 form: "+", then 1-15 digits, the first not 0.
+// No spaces or punctuation: one spelling per number.
+
+type E164 = closed < E164 String >
+  by "ITU-T E.164, international number with a leading +"
+  where E164(s): s is "+" "1".."9" digit*0..14
+  ok  E164("+14155552671")
+  ok  E164("+1")
+  ok  E164("+999999999999999")
+  bad E164("+0123")
+  bad E164("14155552671")
+  bad E164("+1234567890123456")
+  bad E164("+1 415 555 2671")

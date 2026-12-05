@@ -70,7 +70,7 @@ pub use haus_schema::Error;
 /// `3:1: unknown attribute @since: this version of haus ignores it`. Build
 /// scripts report warnings to Cargo.
 pub use haus_schema::Warning;
-pub use haus_schema::{Explicit, Locator, Options, PackageRule, Packages};
+pub use haus_schema::{Explicit, Locator, Options, Packages};
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -78,10 +78,6 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     codecs: Vec<Codec>,
-    /// The program's implementations of package rules ([`Config::with_rule`]).
-    rules: Vec<Codec>,
-    /// The packages taken shape-only ([`Config::shape_only`]).
-    shape_only: Vec<String>,
     quiet: bool,
     without_attributes: bool,
     /// The build's root, relative to the crate's directory ([`Config::root`]).
@@ -95,29 +91,11 @@ impl Config {
 
     /// Use the codec at `path` (a type implementing `haus::Codec`) for the type
     /// with this id: `.codec("std/time#Date", "crate::codecs::JiffDate")`.
-    /// A codec chooses the type's Rust type; the type's package rule, if it
-    /// has one, is checked before it, whatever the codec (packages.md §6).
+    /// A codec chooses the type's Rust type; it runs after the type's
+    /// schema is checked, its rule included, whatever the codec
+    /// (packages.md §7), and carries no rule of its own.
     pub fn codec(mut self, id: impl Into<String>, path: impl Into<String>) -> Config {
         self.codecs.push(Codec { id: id.into(), path: path.into() });
-        self
-    }
-
-    /// Use the implementation at `path` (a type implementing `haus::Rule`)
-    /// of the package rule of the type with this id (packages.md §7,
-    /// "Supplying a rule"): `.with_rule("@acme/ids@1#Id", "crate::rules::Ulid")`.
-    /// A package crate names the implementations of its own rules this way,
-    /// in its build script, and the crates that depend on it get them; an
-    /// application supplies one for a package whose crate has none.
-    pub fn with_rule(mut self, id: impl Into<String>, path: impl Into<String>) -> Config {
-        self.rules.push(Codec { id: id.into(), path: path.into() });
-        self
-    }
-
-    /// Take the package `name` (`@acme/ids`) shape-only (packages.md §7):
-    /// the rules of its types are not checked, and not required. Reviewing
-    /// the build script shows what goes unchecked.
-    pub fn shape_only(mut self, name: impl Into<String>) -> Config {
-        self.shape_only.push(name.into());
         self
     }
 
@@ -186,37 +164,15 @@ impl Config {
             Some(root) => Some(crate_dir.join(root)),
             None => path.starts_with(&crate_dir).then(|| crate_dir.clone()),
         };
-        let rules = self.rule_paths(&packages);
-        let (implemented, shape_only) = (implemented(&rules), self.shape_only_names());
         let options = Options {
             packages: &packages,
             id: Some(&id),
             project: Some((&krate, &crate_dir)),
             root: root.as_deref(),
-            rules: &implemented,
-            shape_only: &shape_only,
-            rule_documents: false,
             ..Options::default()
         };
-        self.emit(&path, &options, &packages, &rules, name, "")?;
+        self.emit(&path, &options, &packages, name, "")?;
         Ok(())
-    }
-
-    /// The implementations of package rules the generated code uses: those
-    /// the crates of the packages carry (`::haus_money::iso::Iso`), then the
-    /// program's own ([`Config::with_rule`]), which come first for an id.
-    fn rule_paths(&self, packages: &Packages) -> Vec<Codec> {
-        let carried = packages.iter().flat_map(|p| {
-            p.rules.iter().map(|(id, path)| Codec { id: id.clone(), path: format!("::{}::{path}", p.krate) })
-        });
-        let own: Vec<Codec> = self.rules.clone();
-        let carried: Vec<Codec> = carried.filter(|c| !own.iter().any(|o| o.id == c.id)).collect();
-        own.into_iter().chain(carried).collect()
-    }
-
-    /// The packages taken shape-only, as names.
-    fn shape_only_names(&self) -> Vec<&str> {
-        self.shape_only.iter().map(String::as_str).collect()
     }
 
     /// For a schema package crate: generate the types of its `schema.haus`
@@ -242,23 +198,8 @@ impl Config {
         let lib = crate_lib(&dir)?;
         let schema_path = manifest.schema_path(&dir)?;
         let packages = Packages::from_env()?;
-        let rules = self.rule_paths(&packages);
-        let (implemented, shape_only) = (implemented(&rules), self.shape_only_names());
-        // The crate's own rules: its generated code checks them, and it passes them on.
-        let own: Vec<(&str, &str)> = self
-            .rules
-            .iter()
-            .filter(|r| r.id.starts_with(&format!("{}#", manifest.id())))
-            .map(|r| (r.id.as_str(), r.path.strip_prefix("crate::").unwrap_or(&r.path)))
-            .collect();
-        let options = Options {
-            packages: &packages,
-            rules: &implemented,
-            shape_only: &shape_only,
-            rule_documents: false,
-            ..Options::default()
-        };
-        let schema = self.emit(&schema_path, &options, &packages, &rules, "schema", &deps_module(&packages))?;
+        let options = Options { packages: &packages, ..Options::default() };
+        let schema = self.emit(&schema_path, &options, &packages, "schema", &deps_module(&packages))?;
         // The packages its schema reaches, for the crates that depend on this one.
         let graph = PathBuf::from(var("OUT_DIR")?).join(packages::GRAPH);
         let used = schema.packages().iter().map(|p| p.name.as_str()).filter(|name| *name != manifest.name);
@@ -270,7 +211,6 @@ impl Config {
         println!("cargo::metadata=haus_crate={lib}");
         println!("cargo::metadata=haus_version={version}");
         println!("cargo::metadata=haus_graph={}", graph.display());
-        println!("cargo::metadata=haus_rules={}", packages::rules_metadata(own));
         Ok(())
     }
 
@@ -280,50 +220,29 @@ impl Config {
     /// [`Config::compile`]; this is for tests and tools.
     #[doc(hidden)]
     pub fn generate(&self, path: &Path, options: &Options, krate: &dyn Fn(&str) -> String) -> Result<String> {
-        let rules = self.rules.clone();
-        let implemented = implemented(&rules);
-        let shape_only = self.shape_only_names();
-        let rules_given = options.rules.is_empty() && options.shape_only.is_empty();
-        let options = match rules_given {
-            true => Options { rules: &implemented, shape_only: &shape_only, ..*options },
-            false => *options,
-        };
-        self.load(path, &options, &rules, krate).map(|(_, code)| code)
+        self.load(path, options, krate).map(|(_, code)| code)
     }
 
-    /// The schema at `path`, and its code, the package rules at `rules`.
-    fn load(
-        &self,
-        path: &Path,
-        options: &Options,
-        rules: &[Codec],
-        krate: &dyn Fn(&str) -> String,
-    ) -> Result<(Schema, String)> {
+    /// The schema at `path`, and its code.
+    fn load(&self, path: &Path, options: &Options, krate: &dyn Fn(&str) -> String) -> Result<(Schema, String)> {
         let schema = Schema::load_with(path, &Options { without_attributes: self.without_attributes, ..*options })?;
         let units = graph::units_with(&schema, self.without_attributes, &codec_ids(&self.codecs), true)?;
-        let code = generate_units(&schema, &units, &self.codecs, rules, krate)?;
+        let code = generate_units(&schema, &units, &self.codecs, krate)?;
         Ok((schema, code))
     }
 
     /// Writes the code for the schema at `path`, then `more`, to `$OUT_DIR/<name>.rs`.
-    fn emit(
-        &self,
-        path: &Path,
-        options: &Options,
-        packages: &Packages,
-        rules: &[Codec],
-        name: &str,
-        more: &str,
-    ) -> Result<Schema> {
+    fn emit(&self, path: &Path, options: &Options, packages: &Packages, name: &str, more: &str) -> Result<Schema> {
         rerun_if_changed(path);
         // haus-fmt-schema never prints: the build script tells Cargo what it read.
         packages.files().iter().for_each(|f| rerun_if_changed(f));
         let krate = |package: &str| packages.find(package).map(|p| p.krate.clone()).unwrap_or_default();
-        let (schema, code) = self.load(path, options, rules, &krate)?;
+        let (schema, code) = self.load(path, options, &krate)?;
         schema.files().iter().filter_map(|f| f.path.as_deref()).for_each(rerun_if_changed);
         if !self.quiet {
             // The files code is generated for: the root and the application's files.
-            let files = schema.files().iter().enumerate().filter(|(i, f)| *i == 0 || f.package.is_none());
+            let files =
+                schema.files().iter().enumerate().filter(|(i, f)| *i == 0 || (f.package.is_none() && !f.is_standard()));
             for file in files.map(|(_, f)| f) {
                 let path = file.path.as_deref().map(|p| p.display().to_string()).unwrap_or_default();
                 file.warnings().iter().for_each(|w| println!("cargo::warning={path}:{w}"));
@@ -367,40 +286,75 @@ pub fn check(text: &str) -> Result<Vec<Warning>> {
 
 /// The Rust code for a schema given as text, with the id `id`, without
 /// touching the environment. It imports std modules and `packages`, not
-/// files; the rules their crates carry are applied, and required.
+/// files.
 pub fn generate(text: &str, id: &str, codecs: &[Codec], packages: &Packages) -> Result<String> {
-    let rules = Config::new().rule_paths(packages);
-    let implemented = implemented(&rules);
-    let options = Options { packages, id: Some(id), rules: &implemented, rule_documents: false, ..Options::default() };
+    let options = Options { packages, id: Some(id), ..Options::default() };
     let schema = Schema::parse_with(text, &options)?;
     let units = graph::units_with(&schema, false, &codec_ids(codecs), true)?;
     let krate = |package: &str| packages.find(package).map(|p| p.krate.clone()).unwrap_or_default();
-    generate_units(&schema, &units, codecs, &rules, &krate)
+    generate_units(&schema, &units, codecs, &krate)
+}
+
+/// The checks of the rules of the schema given as text, with the id `id`
+/// (it imports nothing): its module `__haus_rules`, without its types.
+/// haus-fmt's std/time, whose types are built in, checks its rules with the
+/// one this generates from `spec/std/time.schema.haus`.
+#[doc(hidden)]
+pub fn rules_module(text: &str, id: &str) -> Result<String> {
+    let schema = Schema::parse_with(text, &Options { id: Some(id), ..Options::default() })?;
+    let Some(compiled) = schema.files()[0].rules() else { return codegen::print(quote! {}, id) };
+    let ruled: Vec<(&str, String, u32)> = compiled
+        .types
+        .iter()
+        .filter_map(|(name, index)| Some((name.as_str(), format!("{id}#{name}"), (*index)?)))
+        .collect();
+    let own: Vec<(&str, &str, u32)> = ruled.iter().map(|(name, id, index)| (*name, id.as_str(), *index)).collect();
+    codegen::print(codegen::rule_checks(&compiled.program.to_bytes(), &own), id)
 }
 
 fn codec_ids(codecs: &[Codec]) -> Vec<&str> {
     codecs.iter().map(|c| c.id.as_str()).collect()
 }
 
-/// The package rules at `rules`, as haus-fmt-schema counts them: which type
-/// ids have an implementation. The checks run in the generated code.
-fn implemented(rules: &[Codec]) -> Vec<PackageRule> {
-    rules.iter().map(|r| PackageRule { id: r.id.clone(), name: String::new(), check: |_| Ok(()) }).collect()
-}
-
 /// The code of a schema's files: the root's types, then a module for each
 /// file it imports, and one for each package whose types are copied so
 /// that the codecs apply inside them (the codec closure, spec §13.4).
-fn generate_units(
-    schema: &Schema,
-    units: &[Unit],
-    codecs: &[Codec],
-    rules: &[Codec],
-    krate: &dyn Fn(&str) -> String,
-) -> Result<String> {
+fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn Fn(&str) -> String) -> Result<String> {
     graph::check_codecs(units, codecs.iter().map(|c| c.id.as_str())).map_err(|e| in_root(e, units))?;
     let modules = graph::module_names(&units[1..], &[], "_", rust_module);
     let module = |u: usize| format_ident!("{}", modules[u - 1]);
+    // The types with a rule in the rule language (spec/rules.md), by file:
+    // an application file's are checked by its module's `__haus_rules`, a
+    // package's by its crate's.
+    let unit_of: HashMap<usize, usize> =
+        units.iter().enumerate().filter(|(_, unit)| unit.package.is_none()).map(|(u, unit)| (unit.index, u)).collect();
+    let ruled: Vec<(usize, String, String, u32)> = schema
+        .files()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((i, f, f.rules()?)))
+        .flat_map(|(i, f, compiled)| {
+            let id = f.id.clone().unwrap_or_default();
+            compiled.types.iter().filter_map(move |(name, index)| {
+                let ty_id = if id.is_empty() { name.clone() } else { format!("{id}#{name}") };
+                Some((i, name.clone(), ty_id, (*index)?))
+            })
+        })
+        .collect();
+    // The path of a type's rule from the module of unit `u`.
+    let rule_path = |u: usize, file: usize, name: &str| -> Option<String> {
+        match (unit_of.get(&file), &schema.files()[file].package) {
+            (Some(0), _) if u == 0 => Some(format!("self::__haus_rules::{name}")),
+            (Some(0), _) => Some(format!("super::__haus_rules::{name}")),
+            (Some(&v), _) if v == u => Some(format!("self::__haus_rules::{name}")),
+            (Some(&v), _) => {
+                let at = if u == 0 { "self" } else { "super" };
+                Some(format!("{at}::{}::__haus_rules::{name}", modules[v - 1]))
+            }
+            (None, Some(package)) => Some(format!("::{}::__haus_rules::{name}", krate(package))),
+            (None, None) => None,
+        }
+    };
     let items = units
         .iter()
         .enumerate()
@@ -413,7 +367,7 @@ fn generate_units(
                     // The application's copy of a package's type (the codec closure).
                     let copy = matches!(origin, Origin::File { unit: to, .. } if units[*to].package.is_some());
                     let (path, params) = match origin {
-                        Origin::Time => (format!("::haus::time::{name}"), 0),
+                        Origin::Std(module) => (format!("::haus::{module}::{name}"), 0),
                         Origin::Package { package, params, .. } => (format!("::{}::{name}", krate(package)), *params),
                         Origin::File { unit: 0, params, .. } => (format!("super::{name}"), *params),
                         Origin::File { unit: to, params, .. } => {
@@ -429,12 +383,17 @@ fn generate_units(
                 })
                 .collect::<HashMap<_, _>>();
             let package_crate = unit.package.as_deref().map(krate);
+            // The checks of the rules of every type with one, by id.
+            let rules: Vec<Codec> = ruled
+                .iter()
+                .filter_map(|(file, name, id, _)| Some(Codec { id: id.clone(), path: rule_path(u, *file, name)? }))
+                .collect();
             let input = codegen::Input {
                 text: &unit.text,
                 id: &unit.id,
                 imports: &imports,
                 codecs,
-                rules,
+                rules: &rules,
                 check_codecs: u == 0,
                 copy: unit.package.is_some(),
                 package_crate: package_crate.as_deref(),
@@ -446,6 +405,20 @@ fn generate_units(
                     None => e,
                 }
             })?;
+            // A file's rules, carried by its module (a copy of a package's types uses its crate's).
+            let file = &schema.files()[unit.index];
+            let own: Vec<(&str, &str, u32)> = ruled
+                .iter()
+                .filter(|(i, ..)| *i == unit.index && unit.package.is_none())
+                .map(|(_, name, id, index)| (name.as_str(), id.as_str(), *index))
+                .collect();
+            let items = match (file.rules(), own.is_empty()) {
+                (Some(compiled), false) => {
+                    let checks = codegen::rule_checks(&compiled.program.to_bytes(), &own);
+                    quote! { #items #checks }
+                }
+                _ => items,
+            };
             Ok(match u {
                 0 => items,
                 _ => {

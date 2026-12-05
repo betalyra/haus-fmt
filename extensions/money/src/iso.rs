@@ -1,31 +1,29 @@
-//! Codecs for the types of the rule `iso` (rules/iso.md, spec §13.4):
-//! Rust types for what the rule accepts. The rule itself is checked before
-//! them, by the generated code ([`crate::rules::Iso`]).
+//! Codecs for `Money` and `Currency` (spec §13.4): Rust types for what
+//! `Currency`'s rule accepts. The rule itself (in schema.haus) is checked
+//! before them, by the generated code, and they carry none.
 
 use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
 use haus::json::{FromJson, Json, ToJson};
-use haus::{AnyTag, Codec, Decimal, Decode, DecodeError, Decoder, Encode, EncodeError, Encoder, Rule, Tag, Value};
+use haus::{AnyTag, Codec, Decimal, Decode, DecodeError, Decoder, Encode, EncodeError, Encoder, Tag, Value};
 
-use crate::rules;
-use crate::{Currency, Money};
+use crate::{__haus_rules, Currency, Money};
 
-/// A currency the iso rule accepts: three letters `A`–`Z`, the shape of
-/// an ISO 4217 code (whether the code is assigned is not checked).
+/// A currency `Currency`'s rule accepts: three letters `A`–`Z`, the shape
+/// of an ISO 4217 code (whether the code is assigned is not checked).
 ///
 /// It is a `Currency` that checks its rule itself (`Currency` is an alias
 /// of `AnyTag` in Rust, which can't): decoded, a currency the rule rejects
-/// is `rule-rejected`, with the type's id and the rule's name.
+/// is `rule-rejected`, with the type's id.
 ///
 /// ```
 /// use haus_money::CurrencyCode;
 /// assert_eq!(haus::from_str::<CurrencyCode>("EUR").unwrap().as_str(), "EUR");
 /// let Err(haus::Error::Decode(e)) = haus::from_str::<CurrencyCode>("Bitcoin") else { panic!() };
 /// assert_eq!(e.code, haus::ErrorCode::RuleRejected);
-/// let rejection = e.rejection().unwrap();
-/// assert_eq!((rejection.type_id(), rejection.rule()), (haus_money::CURRENCY_ID, Some("iso")));
+/// assert_eq!(e.rejection().unwrap().type_id(), haus_money::CURRENCY_ID);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CurrencyCode([u8; 3]);
@@ -35,7 +33,7 @@ impl CurrencyCode {
     pub fn new(code: &str) -> Result<CurrencyCode, String> {
         match code.as_bytes() {
             &[a, b, c] if [a, b, c].iter().all(u8::is_ascii_uppercase) => Ok(CurrencyCode([a, b, c])),
-            _ => Err(format!("\"{}\" is not a currency of the iso rule: three letters A–Z", haus::for_message(code))),
+            _ => Err(format!("\"{}\" is not a currency: three letters A–Z", haus::for_message(code))),
         }
     }
 
@@ -44,7 +42,7 @@ impl CurrencyCode {
         match currency {
             AnyTag::Bare(code) => CurrencyCode::new(code),
             AnyTag::Other(_) => Err(format!(
-                "{} is not a currency of the iso rule: a tag of three letters A–Z, without payload",
+                "{} is not a currency: a tag of three letters A–Z, without payload",
                 haus::for_message(&currency.to_string())
             )),
         }
@@ -55,12 +53,11 @@ impl CurrencyCode {
         std::str::from_utf8(&self.0).expect("A–Z is ASCII")
     }
 
-    /// A `Currency` the schema decoded, checked by the iso rule as generated
+    /// A `Currency` the schema decoded, checked by its rule as generated
     /// code checks it: `rule-rejected` unless the rule accepts it.
     fn checked(currency: Currency, d: Decoder) -> Result<CurrencyCode, DecodeError> {
-        let currency = haus::de::ruled::<rules::Iso, _>(currency, d)?;
-        CurrencyCode::from_tag(&currency)
-            .map_err(|reason| DecodeError::rule_rejected(CURRENCY_ID, <rules::Iso as Rule>::NAME, reason))
+        let currency = haus::de::ruled::<__haus_rules::Currency, _>(currency, d)?;
+        CurrencyCode::from_tag(&currency).map_err(|reason| DecodeError::rule_rejected(CURRENCY_ID, reason))
     }
 }
 
@@ -109,7 +106,7 @@ impl From<CurrencyCode> for Currency {
     }
 }
 
-/// A `Money` the iso rule accepts. It keeps the value: the amount is the
+/// A `Money` whose currency `Currency`'s rule accepts. It keeps the value: the amount is the
 /// exact `Decimal`, its scale included (`19.90` stays `19.90`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct IsoMoney {
@@ -117,9 +114,9 @@ pub struct IsoMoney {
     pub currency: CurrencyCode,
 }
 
-/// The iso rule's codec for `@haus-fmt/money@1#Money`: `Money(19.90, EUR)`
-/// ↔ [`IsoMoney`]. It rejects a currency that isn't three letters `A`–`Z`,
-/// and any amount is accepted.
+/// The codec for `@haus-fmt/money@1#Money`: `Money(19.90, EUR)` ↔
+/// [`IsoMoney`]. It runs after the rule of the currency, which it never
+/// fails; any amount is accepted.
 pub struct Iso;
 
 impl Codec for Iso {
@@ -137,8 +134,8 @@ impl Codec for Iso {
     }
 }
 
-/// The iso rule's codec for `@haus-fmt/money@1#Currency`: `EUR` ↔ [`CurrencyCode`].
-/// Its base is the `Currency` checked by the rule, [`CurrencyCode`], so a
+/// The codec for `@haus-fmt/money@1#Currency`: `EUR` ↔ [`CurrencyCode`].
+/// Its base is the `Currency` checked by its rule, [`CurrencyCode`], so a
 /// currency the rule rejects is `rule-rejected` wherever the codec decodes
 /// it (`Coded<IsoCurrency>` too), and the codec itself rejects nothing.
 pub struct IsoCurrency;
@@ -189,13 +186,12 @@ mod tests {
         assert!(decode("Money(1, EUR(1))").is_err());
     }
 
-    /// The rule's rejection of a currency, as `rule-rejected` with the type's
-    /// id and the rule's name, however it is decoded (packages.md §6).
+    /// The rule's rejection of a currency, as `rule-rejected` with the
+    /// type's id, however it is decoded (packages.md §6).
     fn rule_rejected<T: std::fmt::Debug>(decoded: Result<T, haus::Error>) {
         let Err(haus::Error::Decode(e)) = decoded else { panic!("{decoded:?}") };
         assert_eq!(e.code, haus::ErrorCode::RuleRejected, "{e}");
-        let rejection = e.rejection().unwrap();
-        assert_eq!((rejection.type_id(), rejection.rule()), (CURRENCY_ID, Some("iso")));
+        assert_eq!(e.rejection().unwrap().type_id(), CURRENCY_ID);
     }
 
     #[test]
@@ -246,7 +242,7 @@ mod tests {
     #[test]
     fn messages_quote_the_code_escaped_and_short() {
         let e = CurrencyCode::new(&"A".repeat(100)).unwrap_err();
-        assert_eq!(e, format!("\"{}…\" is not a currency of the iso rule: three letters A–Z", "A".repeat(39)));
+        assert_eq!(e, format!("\"{}…\" is not a currency: three letters A–Z", "A".repeat(39)));
         let e = CurrencyCode::new("E\u{202E}R").unwrap_err();
         assert!(e.starts_with(r#""E\u{202E}R""#), "{e}");
     }

@@ -35,6 +35,9 @@ type def = {
   params : (string * pos) list;
   body : ty;
   dattrs : attr list;
+  paren : bool;  (** the body is written in parentheses (rules.md §2.2) *)
+  rule : Rule_ast.rule option;  (** its rule in the rule language (rules.md §4) *)
+  seq : int;  (** its place among the file's definitions *)
 }
 
 type module_ref =
@@ -43,4 +46,8 @@ type module_ref =
   | Path of string  (** ./common, ../shared/common (without .schema.haus) *)
 
 type import = { ipos : pos; module_ : module_ref; names : (string * pos) list }
-type file = { imports : import list; defs : def list }
+type file = {
+  imports : import list;
+  defs : def list;
+  tops : Rule_ast.top list;  (** the `chars`, `pattern` and `fn` definitions (rules.md §3) *)
+}

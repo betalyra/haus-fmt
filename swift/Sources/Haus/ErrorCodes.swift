@@ -222,7 +222,7 @@ extension HausError {
         ///
         /// Reported at (informative): The `<`.
         case closedEmptyVariant = "closed-empty-variant"
-        /// `invalid-spread`: A spread of something that can't be spread: not a named type, a type with parameters, a `Stream`, a type of the prelude (`...Bool`), or a record spread into a variant (or a variant into a record). An alias or a generic instance is spread as what it stands for.
+        /// `invalid-spread`: A spread of something that can't be spread: not a named type, a type with parameters, a `Stream`, a type of the prelude (`...Bool`) or of a standard module (`...Date`), or a record spread into a variant (or a variant into a record). An alias or a generic instance is spread as what it stands for.
         ///
         /// Reported at (informative): The name after `...`.
         case invalidSpread = "invalid-spread"
@@ -266,6 +266,18 @@ extension HausError {
         ///
         /// Reported at (informative): The attribute's `@`.
         case attributeOnSpread = "attribute-on-spread"
+        /// `rule-invalid`: A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls. Reported in the order of rules.md §8.1.
+        ///
+        /// Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
+        case ruleInvalid = "rule-invalid"
+        /// `rule-too-large`: A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, patterns or expressions nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind; also text nested too deep to read (at least 2000 levels).
+        ///
+        /// Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
+        case ruleTooLarge = "rule-too-large"
+        /// `rule-example`: An example of a rule that doesn't hold, found by a tool that runs examples (`haus package check`, `haus check`, editors, the conformance suite; rules.md §10): an `ok` value that doesn't decode as the type, or a `bad` value that doesn't fail with `rule-rejected` at `$` for the type's own rule. A binding's runtime compile doesn't run examples.
+        ///
+        /// Reported at (informative): The example.
+        case ruleExample = "rule-example"
         /// `unknown-module`: An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that breaks npm's rules (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf).
         ///
         /// Reported at (informative): The import, at its `import`.
@@ -278,11 +290,11 @@ extension HausError {
         ///
         /// Reported at (informative): The second name in the imports.
         case duplicateImport = "duplicate-import"
-        /// `import-unavailable`: The schema imports a package or file, and the tool reading it has no way to find one (no module resolver): only standard modules can be imported there.
+        /// `import-unavailable`: The schema imports a file (`import ./common`), and it was given without files to import from: a schema compiled from text, with no directory or resolver for its relative imports. Standard modules and packages can still be imported there (the official packages built in, and the packages given); an import of a package that nothing gives is `import-not-found`.
         ///
         /// Reported at (informative): The import, at its `import`.
         case importUnavailable = "import-unavailable"
-        /// `import-not-found`: An imported package or file can't be found: no package of that name was given to the build, the path is wrong, the file is not a regular file (a directory, a FIFO, a device) or is spelled otherwise than its directory lists it, a directory on its way can't be listed, a name on a relative import's path is a symbolic link (which a relative import never follows), whether the file is in a package's directory can't be checked (a directory between it and the build's root can't be listed), or the package given names another package in its manifest (§13.3).
+        /// `import-not-found`: An imported package or file can't be found: no package of that name was given to the build, the path is wrong, the file is not a regular file (a directory, a FIFO, a device) or is spelled otherwise than its directory lists it, a directory on its way can't be listed, a name on a relative import's path is a symbolic link (which a relative import never follows), whether the file is in a package's directory can't be checked (a directory between it and the build's root can't be listed), the package's directory lists no `schema.haus` spelled so (`Schema.haus` is none), or the package given names another package in its manifest (§13.3).
         ///
         /// Reported at (informative): The import, at its `import`.
         case importNotFound = "import-not-found"
@@ -298,22 +310,18 @@ extension HausError {
         ///
         /// Reported at (informative): The import that closes the cycle, at its `import`.
         case importCycle = "import-cycle"
-        /// `duplicate-package`: One schema reaches two different packages with the same name: two versions of one package (also two major versions), two copies of one version whose files differ, or two packages that call themselves the same. Byte-identical copies are one package. Also a copy of an official package (`@haus-fmt/…`) given to a compile, as a value, by its directory or in a folder, that isn't byte for byte the one built into the binding, whether a schema imports it or not: an official package can't be replaced (packages.md §3).
+        /// `duplicate-package`: A compile is given two different packages with the same name: two versions of one package (also two major versions), two copies of one version whose files differ, or two packages that call themselves the same. Byte-identical copies are one package, and a package given by its directory is used instead of one found in a folder. Also a copy of an official package (`@haus-fmt/…`) that isn't byte for byte the one built into the binding: an official package can't be replaced. Checked when the compile starts, on every package given (as a value, by its directory or in a folder), whether a schema imports the name or not (packages.md §3).
         ///
-        /// Reported at (informative): The import that reaches the second package, at its `import`. A copy of an official package: no place; the message names where it was given.
+        /// Reported at (informative): No place: the message names the package and where each copy was given.
         case duplicatePackage = "duplicate-package"
-        /// `undeclared-package`: No longer reported. A build is never searched for packages: every package a schema imports is one given to the build (packages.md), so no import can reach a package its project didn't declare, and an import of a package that wasn't given is `import-not-found`. The code is kept, unused, until the catalogue's 1.0, so that it isn't reused for another mistake.
+        /// `undeclared-package`: A schema package imports a package its wrapper doesn't declare: the `schema.haus` imports a package that the `package.json`, `Cargo.toml` or `pyproject.toml` it is published with doesn't list as a dependency, so a project installing it wouldn't get that package. Reported by package checks such as `haus package check`. A build never reports it: every package a schema imports is one given to the build (packages.md), and an import of a package that wasn't given is `import-not-found`.
         ///
-        /// Reported at (informative): Never reported.
+        /// Reported at (informative): No place in text: the message names the package and the wrapper.
         case undeclaredPackage = "undeclared-package"
-        /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB. Also a `rules` field that breaks its rules (packages.md §4), checked on each package a schema reaches: not a record of strings, a type the package's `schema.haus` doesn't define without parameters (or defines as a `Stream`), a rule name that isn't `[a-z][a-z0-9-]*`, or, for a package read from files, a rule without its regular file `rules/<name>.md`.
+        /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
         ///
-        /// Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory, and a `rules` field: no place.
+        /// Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
         case packageManifest = "package-manifest"
-        /// `missing-rule`: The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. One error lists every type id the program lacks a rule for, as its field `missing` (each entry `type` and `rule`, sorted by type id; a member of its JSON form). Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package.
-        ///
-        /// Reported at (informative): Nowhere: it is about the program's rules, one error naming every such type id. From a tool: the import of the package, as a hint.
-        case missingRule = "missing-rule"
         /// `package-version`: A package's `package.haus` has another version than the package manager gives the package (the `version` of its `package.json`, its Cargo version). A check implementations SHOULD make (packages.md §4), also for a package given explicitly by its directory that has a `package.json` next to its manifest. A subdirectory of a folder of packages with such a version is skipped instead, like one with a broken manifest, and named when an import isn't found; a `package.json` beside a package given by its directory that can't be read is ignored, by every implementation.
         ///
         /// Reported at (informative): The import that reaches the package; the message names both versions.
@@ -334,14 +342,10 @@ extension HausError {
         ///
         /// Reported at (informative): No place in text: the message names the package and the script.
         case packageInstallScript = "package-install-script"
-        /// `package-files`: A package manager's configuration doesn't ship a file of the schema package: `package.haus`, `schema.haus`, or a rule's prose or vectors. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything.
+        /// `package-files`: A package manager's configuration doesn't ship a file of the schema package: `package.haus` or `schema.haus`. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything.
         ///
         /// Reported at (informative): No place in text: the message names the package and the file.
         case packageFiles = "package-files"
-        /// `rule-vectors`: A rule's test vectors of a schema package are malformed (packages.md §6): the rule has no prose (`rules/<name>.md`) next to its vectors; a vector isn't `Accept { type, value, output?, reshaped?, note? }` or `Reject { type, value, looser?, note? }` with string fields, `reshaped` and `looser` lists of strings, and no others (only an `Accept` has an `output` and `reshaped`, only a `Reject` `looser`); its `type`, or a type that `reshaped` or `looser` names, isn't a type of the package without parameters; its `value` or `output` isn't one haus value; or an accepted value or its output isn't valid for its type, which a rule checked after the schema can't accept. Also a rule name that isn't `[a-z][a-z0-9-]*`, and a vectors file with no vectors.
-        ///
-        /// Reported at (informative): The vector's place in its file, or the rule when its prose is missing.
-        case ruleVectors = "rule-vectors"
         /// `package-wrapper`: A package manager's file of a schema package can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `[package]`. Reported by package checks such as `haus package check`.
         ///
         /// Reported at (informative): No place in text: the message names the file.
@@ -386,7 +390,7 @@ extension HausError {
         ///
         /// Reported at: The variant.
         case wrongPayload = "wrong-payload"
-        /// `invalid-time`: A std/time value whose text the std/time rule rejects: a day that doesn't exist, a missing offset, a lowercase `t` (spec/std/time.md).
+        /// `invalid-time`: A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15).
         ///
         /// Reported at: The string: `$[0]` for `Date("2026-02-30")`.
         case invalidTime = "invalid-time"
@@ -394,11 +398,11 @@ extension HausError {
         ///
         /// Reported at: The secret itself, never a place inside it.
         case invalidSecret = "invalid-secret"
-        /// `rule-rejected`: A value its type's schema accepts and a package's rule rejects (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`) and the rule (`rule`); its message is the rule's reason. A rule rejects the same value whatever codecs the application sets.
+        /// `rule-rejected`: A value its type's shape accepts and the type's rule rejects (rules.md §9): a rule written in the rule language, in any schema file, a package's `schema.haus` too, such as a latitude of 91 for `@haus-fmt/geo`'s `LatLng`. Every schema binding checks rules, always, also in a check-only mode and in schema-based JSON. The error names the type id of the type whose rule it is (`type`); its message is the failing condition's message (rules.md §9.3). A rule rejects the same value whatever codecs the application sets.
         ///
-        /// Reported at: The place of the type whose rule rejects: `$[1]`, the currency, for `Money(1, US)`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type or rule.
+        /// Reported at: The place of the type whose rule rejects: `$.at` for `{ at: LatLng(91, 0) }`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
         case ruleRejected = "rule-rejected"
-        /// `codec-rejected`: A value its type's schema (and its package's rule, if it has one) accepts and the application's codec for the type rejects (§13.4). The error names the type id the codec is set for (`type`) and keeps the value the codec failed with (`cause`), from which its message comes. A package's rule's rejection is `rule-rejected`, never this.
+        /// `codec-rejected`: A value its type's schema (its rule included, if it has one) accepts and the application's codec for the type rejects (§13.4). The error names the type id the codec is set for (`type`) and keeps the value the codec failed with (`cause`), from which its message comes. A rule's rejection is `rule-rejected`, never this.
         ///
         /// Reported at: The place of the codec's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
         case codecRejected = "codec-rejected"
@@ -410,7 +414,7 @@ extension HausError {
         ///
         /// Reported at: The place of the value that contains itself, or `$`.
         case cyclicValue = "cyclic-value"
-        /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose size differs from the one recorded when it was built (§7). A value used as it was built never has this error.
+        /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose size differs from the one recorded when it was built (§7). A value used as it was built never has this error. A binding whose values are plain data, which records no size (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `too-many-nodes` there (§11, "Plain-data values").
         ///
         /// Reported at: `$`: the value given to the writer, the canonical form or the hash; `$[i]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$[0]`). From `equals` or `compare`: `$`, and the message says which operand.
         case valueChanged = "value-changed"
@@ -482,7 +486,7 @@ extension HausError {
         ///
         /// Reported at: The variant. Never inside a `Secret` (§14).
         case unlistedTag = "unlisted-tag"
-        /// `unused-codec`: A warning: a codec is set for an id that no type has (packages.md §7): not a type of the prelude or a standard module, nor of the schema's files and the packages they import. It never runs, so the values it was meant to check pass unchecked. Decoding is unchanged. A codec for the id of a type that can't have one (a generic type, `prelude#Maybe`, a `Stream` definition) is not this warning: the binding rejects it as a mistake of its configuration, with no code, as two codecs for one id (packages.md §7).
+        /// `unused-codec`: A warning: a codec is set for an id that no type has (packages.md §7): not a type of the prelude or a standard module, nor of the schema's files and the packages they import. It never runs, so the values it was meant to check pass unchecked. Decoding is unchanged. A type the schema only spreads is a type of the schema: a codec for it is not this warning. A codec for the id of a type that can't have one (a generic type, `prelude#Maybe`, a `Stream` definition) is not this warning: the binding rejects it as a mistake of its configuration, with no code, as two codecs for one id (packages.md §7).
         ///
         /// Reported at: Nowhere: it is about the codecs the application set, reported once per id, where the binding learns which codecs are set or on request, through a function of the binding's.
         case unusedCodec = "unused-codec"
@@ -508,8 +512,8 @@ extension HausError.Code {
         case .invalidUtf8, .versionDirective, .expectedValue, .missingComma, .payloadNewline, .unexpectedCloser, .unclosedBracket, .nullLiteral, .booleanLiteral, .bareIdentifier, .expectedKey, .uppercaseKey, .blockStringKey, .missingColon, .duplicateKey, .emptyPayload, .invalidNumber, .unterminatedString, .stringLineBreak, .controlCharacter, .bidiControl, .invalidEscape, .invalidUnicodeEscape, .blockStringOpening, .blockStringClosing, .blockStringIndent, .unterminatedBlockString, .unterminatedBytes, .bytesNotHex, .bytesOddDigits, .loneCarriageReturn, .unterminatedComment, .straySlash: .syntax
         case .nestingTooDeep, .numberTooLong, .exponentTooLarge, .stringTooLong, .keyTooLong, .tagTooLong, .valueTooLong, .unsupportedDepth: .limits
         case .notOneValue, .streamTruncated: .streams
-        case .schemaSyntax, .unknownType, .wrongArity, .duplicateType, .redefinePrelude, .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag, .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream, .unguardedRecursion, .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace, .attributeOnSpread: .schemaFiles
-        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest, .missingRule, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .ruleVectors, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
+        case .schemaSyntax, .unknownType, .wrongArity, .duplicateType, .redefinePrelude, .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag, .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream, .unguardedRecursion, .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace, .attributeOnSpread, .ruleInvalid, .ruleTooLarge, .ruleExample: .schemaFiles
+        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
         case .typeMismatch, .notAnInteger, .outOfRange, .missingField, .unknownField, .unknownTag, .wrongPayload, .invalidTime, .invalidSecret, .ruleRejected, .codecRejected, .cannotEncode, .cyclicValue, .valueChanged, .stepBudget, .tooManyNodes: .decoding
         case .jsonSyntax, .unpairedSurrogate, .hausJsonForm, .hausJsonVersion, .hausJsonNumber, .hausJsonBytes, .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm: .json
         case .unknownAttribute, .deprecated, .unlistedField, .unlistedTag, .unusedCodec: .hints
@@ -584,25 +588,26 @@ extension HausError.Code {
         case .attributeTwice: "Keep one of them."
         case .attributeSpace: "Write the parenthesis right after the attribute's name, without a space."
         case .attributeOnSpread: "Put the attribute on the fields or tags in the spread type."
+        case .ruleInvalid: "Change the rule as the message says; for an ambiguous pattern, restructure it so that the text the message gives has one reading."
+        case .ruleTooLarge: "Split the pattern or the conditions, or name inner parts with definitions of their own; the message names the limit."
+        case .ruleExample: "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects."
         case .unknownModule: "Fix the module's name; a former standard module is now a package, which the message names."
         case .unknownImport: "Import a type the module defines; the message lists them."
         case .duplicateImport: "Import each name once."
-        case .importUnavailable: "Read the schema with a resolver that loads imports (from files or packages), or inline the types."
-        case .importNotFound: "Give the package to the build (packages.md), or fix the path."
+        case .importUnavailable: "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types."
+        case .importNotFound: "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2)."
         case .importOutsideRoot: "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package."
         case .importVersion: "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range."
         case .importCycle: "Move the shared types to a file both import."
         case .duplicatePackage: "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`."
-        case .undeclaredPackage: "Give the package to the build."
-        case .packageManifest: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version. Give a rule only to a type the schema defines without parameters, as `rules: { \"Code\": \"iso\" }`, with its prose in `rules/iso.md`."
-        case .missingRule: "Use the library that publishes the package (its bundle carries the rule), supply the rule (`Package.withRule`), or take the package shape-only (`Package.shapeOnly`) if your program checks its values itself."
+        case .undeclaredPackage: "Declare the package as a dependency in the wrapper."
+        case .packageManifest: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version."
         case .packageVersion: "Release both with the same version: change them together."
         case .packagePath: "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."
         case .packageName: "Publish the package under its manifest's name: make the `name` of `package.json` the same."
         case .packageCrate: "Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names."
-        case .packageInstallScript: "Remove the script: a schema package is its manifest, its schema and its rules, and needs nothing run."
-        case .packageFiles: "List `package.haus`, `schema.haus` and `rules` in what the package manager ships."
-        case .ruleVectors: "Write the rule in `rules/<name>.md`, and each vector as `Accept { type: \"T\", value: \"…\" }` or `Reject { type: \"T\", value: \"…\" }`, with values valid for `T`."
+        case .packageInstallScript: "Remove the script: a schema package is its manifest and its schema (its rules are in the schema), and needs nothing run."
+        case .packageFiles: "List `package.haus` and `schema.haus` in what the package manager ships."
         case .packageWrapper: "Fix the file so that its package manager can read it."
         case .codecUnreachable: "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs."
         case .fileTooLarge: "Split the schema into several files, or raise the limit if you trust the file."
@@ -614,9 +619,9 @@ extension HausError.Code {
         case .unknownField: "Remove the field, fix its spelling, or add it to the schema."
         case .unknownTag: "Use one of the variant's tags, fix the spelling, or add the tag to the schema."
         case .wrongPayload: "Write the payload the schema gives the tag: none, one record, or its positional arguments; the message says which."
-        case .invalidTime: "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type."
+        case .invalidTime: "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type."
         case .invalidSecret: "Write a value of the secret's type; the value isn't shown, so check it where it comes from."
-        case .ruleRejected: "Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7)."
+        case .ruleRejected: "Write a value the rule accepts: the rule, in the schema that defines the type, says which (its `by`, conditions and examples). To accept other values, use another type."
         case .codecRejected: "Write a value the application's codec accepts; the codec (its cause, in the error) says which."
         case .cannotEncode: "Pass a value of the host type the binding documents for the type. For a secret, encode with `revealSecrets` if the program means to write it."
         case .cyclicValue: "Break the cycle before encoding."

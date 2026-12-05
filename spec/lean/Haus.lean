@@ -22,7 +22,8 @@ import Haus.Complete.Values
 import Haus.Correct
 import Haus.Time.Spec
 import Haus.Time.Check
-import Haus.Time.Correct
+import Haus.Time.Parts
+import Haus.Time.PartsCorrect
 import Haus.Time.Props
 import Haus.Time.Calendar
 import Haus.Time.Spelling
@@ -111,4 +112,5 @@ import Haus.Packages.Done
 import Haus.Packages.Walk
 import Haus.Packages.Folders
 import Haus.Packages.Official
-import Haus.Packages.Rules
+import Haus.Packages.Compile
+import Haus.RuleLang.Proofs

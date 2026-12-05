@@ -2,11 +2,12 @@ package main
 
 // The rule fuzzer (`rules.ts`): lines `TYPE HEX` (a value's haus text
 // as hex UTF-8). The value is decoded with the type of its official package
-// (@haus-fmt/money, @haus-fmt/geo, @haus-fmt/uuid), built into package
-// schema with its rule, and the codecs of ext/money (Iso, IsoCurrency),
-// ext/geo (Wgs84, Wgs84BBox) and ext/uuid (Rfc9562), and what was decoded is
-// encoded again: `ok <canonical form>`, or `err <place> <code> <reason>`.
-// Encoding what was decoded must work, so an encoding error is `crash …`.
+// (@haus-fmt/money, @haus-fmt/geo) or standard module (std/uuid), built into
+// package schema with its rules in the rule language, which the rule engine
+// checks, and with the codecs of ext/money (Iso, IsoCurrency) and ext/geo
+// (Wgs84, Wgs84BBox), which run after the rules; what was decoded is encoded
+// again: `ok <canonical form>`, or `err <place> <code> <reason>`. Encoding
+// what was decoded must work, so an encoding error is `crash …`.
 
 import (
 	"strings"
@@ -14,11 +15,11 @@ import (
 	haus "github.com/betalyra/haus-fmt/go"
 	"github.com/betalyra/haus-fmt/go/ext/geo"
 	"github.com/betalyra/haus-fmt/go/ext/money"
-	"github.com/betalyra/haus-fmt/go/ext/uuid"
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-// ruleTypes compiles each official package's types with its codecs.
+// ruleTypes compiles the types of each official package and of std/uuid,
+// with the codecs there are.
 func ruleTypes() (map[string]schema.Type, error) {
 	out := map[string]schema.Type{}
 	packages := []struct {
@@ -28,10 +29,14 @@ func ruleTypes() (map[string]schema.Type, error) {
 	}{
 		{"@haus-fmt/money", []string{"Money", "Currency"}, []schema.Codec{money.Iso, money.IsoCurrency}},
 		{"@haus-fmt/geo", []string{"LatLng", "BBox"}, []schema.Codec{geo.Wgs84, geo.Wgs84BBox}},
-		{"@haus-fmt/uuid", []string{"Uuid"}, []schema.Codec{uuid.Rfc9562}},
+		{"std/uuid", []string{"Uuid"}, nil},
 	}
 	for _, p := range packages {
-		text := "import " + p.name + "@1 (" + strings.Join(p.types, ", ") + ")"
+		module := p.name
+		if strings.HasPrefix(module, "@") {
+			module += "@1"
+		}
+		text := "import " + module + " (" + strings.Join(p.types, ", ") + ")"
 		s, err := schema.Parse([]byte(text), schema.WithCodec(p.codecs...))
 		if err != nil {
 			return nil, err

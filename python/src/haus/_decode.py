@@ -18,7 +18,8 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Final, Generic, Never, TypeAlias, TypeVar, cast
+from functools import cache
+from typing import Any, Final, Generic, Never, TypeVar, cast
 
 from ._error_codes import ErrorCode
 from ._errors import HausDecodeError, HausEncodeError, HausJsonError, PathKey
@@ -38,6 +39,7 @@ from ._json import (
 )
 from ._number import INTEGER, UNLIMITED, int_text, normalize_number, number_limit_issue, to_int
 from ._parser import Limits, make_room
+from ._rulelang import CompiledRule
 from ._scan import TAG, quote_for_message
 from ._schema_file import (
     ArrayType,
@@ -54,9 +56,10 @@ from ._schema_file import (
     StdType,
     Type,
     VariantType,
+    parse_schema_file,
 )
 from ._schema_file import Instance as _Instance
-from ._time import check as check_time
+from ._std import STD_TIME, STD_TIME_TYPES, std_schema
 from ._value import (
     Array,
     Bytes,
@@ -79,13 +82,6 @@ T = TypeVar("T")
 V = TypeVar("V")
 H = TypeVar("H")
 
-Rule: TypeAlias = Callable[[object], "str | None"]
-"""A package's rule (packages.md §6): the value the type's schema decoded, without codecs, to the reason it
-is rejected (one string, for people), or None when it is accepted."""
-
-Rules: TypeAlias = Mapping[str, tuple[str, Rule]]
-"""The rules a decoder checks, by type id: the rule's name and its implementation."""
-
 STEPS_PER_VALUE: Final = 16
 DEFAULT_ENCODE_STEPS: Final = 16 * 1024 * 1024
 
@@ -95,14 +91,14 @@ class Codec(Generic[H]):
     """A host type chosen by the application for a named type without parameters, by its id (spec §13.4):
     `Codec("std/time#Instant", decode, encode)`.
 
-    `decode` runs after the type's own decoding and its package's rule, on its default host value, and may
-    reject more values, never fewer: an exception it raises (`ValueError`, `TypeError`) is a `HausDecodeError`
-    with the code `codec-rejected`, the codec's type id as `type` and the exception as `__cause__`. `encode`
-    gives back a default host value.
+    A codec chooses a host type and carries no rules (packages.md §7). `decode` runs after the type's schema
+    is checked, its rule included, on its default host value, and may reject more values, never fewer: an
+    exception it raises (`ValueError`, `TypeError`) is a `HausDecodeError` with the code `codec-rejected`, the
+    codec's type id as `type` and the exception as `__cause__`. `encode` gives back a default host value.
 
     What an outer codec receives for a part that has a codec of its own is that part's host value, as the
-    part's codec made it (spec §13.4 leaves this to the binding); a package's rule never does: it sees the
-    value the schema decoded, without codecs (packages.md §6).
+    part's codec made it (spec §13.4 leaves this to the binding); a rule never does: it sees the value the
+    schema decoded, without codecs (rules.md §9.1).
     """
 
     type: str
@@ -216,20 +212,17 @@ class _At:
         expected: str | None = None,
         found: str | None = None,
         type_id: str | None = None,
-        rule: str | None = None,
         cause: BaseException | None = None,
     ) -> Never:
         """Fail here (or at `child`) with `code`; by default `type-mismatch`, or `cannot-encode` when encoding.
 
-        `type_id` and `rule` are the error's `type` and `rule` (`codec-rejected`, `rule-rejected`); `cause`
-        becomes its `__cause__`."""
+        `type_id` is the error's `type` (`codec-rejected`, `rule-rejected`); `cause` becomes its `__cause__`."""
         path = self.path() if child is _NO_KEY else (*self.path(), _path_key(child))
         error = HausDecodeError if self.ctx.decoding else HausEncodeError
         if code is None:
             code = "type-mismatch" if self.ctx.decoding else "cannot-encode"
         e = error(reason, path, code, hint=hint, expected=expected, found=found)
         e.type = type_id
-        e.rule = rule
         if cause is None:
             raise e
         raise e from cause
@@ -793,23 +786,37 @@ class _Decimal(_Node):
         return _checked_number(x, at, 'a decimal literal like "19.90"')
 
 
-class _StdTime(_Node):
-    """A std/time type as its checked text: `Date("2026-11-13")` → `"2026-11-13"`."""
+@cache
+def _time_rules() -> Mapping[str, CompiledRule]:
+    """The rules of std/time's types, from the module's schema, by the rule engine (rules.md §9.6)."""
+    rules = parse_schema_file(std_schema(STD_TIME), id=STD_TIME).rules
+    return {name: rules[f"{STD_TIME}#{name}"] for name in STD_TIME_TYPES}
 
-    __slots__ = ()
+
+class _StdTime(_Node):
+    """A std/time type as its checked text: `Date("2026-11-13")` → `"2026-11-13"`. Built in (spec §15): any
+    other value is `type-mismatch`, and a string the type's rule (spec/std/time.schema.haus) rejects is
+    `invalid-time` at the string."""
+
+    __slots__ = ("rule",)
     has_quick = True
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.rule = _time_rules()[name]
 
     def quick(self, v: Value) -> object:
         if type(v) is Variant and v.tag == self.expected and len(args := v.args) == 1 and type(args[0]) is String:
             text = args[0].value
-            if check_time(self.expected, text) is None:
+            if self.rule.check(Tagged(self.expected, (text,))) is None:
                 return text
         return _MISS
 
     def _checked(self, text: str, at: _At, child: PathKey | None = None) -> str:
-        if (reason := check_time(self.expected, text)) is not None:
-            # Decoding: text that isn't valid in the profile. Encoding: a Python value the type can't write.
+        if (message := self.rule.check(Tagged(self.expected, (text,)))) is not None:
+            # Decoding: text its rule rejects. Encoding: a Python value the type can't write.
             code: ErrorCode = "invalid-time" if at.ctx.decoding else "cannot-encode"
+            reason = f'"{quote_for_message(text)}" is not a valid {self.expected}: {message}'
             at.fail(_short(reason, 200), _NO_KEY if child is None else child, code=code)
         return text
 
@@ -1597,31 +1604,30 @@ class _Coded(_Node):
         return self.inner.write_json(self.encoded(x, at), at)
 
 
-class _Ruled(_Node):
-    """A package's rule on a named type's node (packages.md §6), checked before any codec of the type.
+class _Checked(_Node):
+    """A type's rule in the rule language (rules.md §9) on its named type's node, checked on the value the shape
+    decoded, after its parts and before the type's codec: `inner`'s own value when no codec is set (`plain`
+    None), else what `plain`, the type's node without any codec, decodes, so that no codec inside can change
+    what the rule sees.
 
-    The rule gets the value the schema decoded, without codecs: `inner`'s own value when no codec is set
-    (`plain` None), else what `plain`, the type's node without any codec, decodes, so that no codec inside can
-    change what the rule sees. Rejected: `rule-rejected` when decoding, `cannot-encode` when encoding (the
-    encoded value is decoded again, without codecs, for the rule); inside a `Secret`, `invalid-secret`."""
+    Rejected: `rule-rejected` at the type's place, with the type's id and the failure's message; `cannot-encode`
+    when encoding; inside a `Secret`, `invalid-secret` (§9.5)."""
 
-    __slots__ = ("id", "inner", "name", "plain", "rule")
+    __slots__ = ("id", "inner", "plain", "rule")
 
-    def __init__(self, inner: _Node, id: str, name: str, rule: Rule, plain: _Node | None) -> None:
+    def __init__(self, inner: _Node, id: str, rule: CompiledRule, plain: _Node | None) -> None:
         super().__init__(inner.expected)
         self.inner = inner
         self.id = id
-        self.name = name
         self.rule = rule
         self.plain = plain
 
     def checked(self, x: object, at: _At) -> None:
-        if (reason := self.rule(x)) is None:
+        if (message := self.rule.check(x)) is None:
             return
-        message = f"{self.id} (rule {self.name}) rejects it: {_short(str(reason), 100)}"
         if at.ctx.decoding:
-            at.fail(message, code="rule-rejected", type_id=self.id, rule=self.name)
-        at.fail(message, code="cannot-encode")
+            at.fail(message, code="rule-rejected", type_id=self.id)
+        at.fail(f"{self.id} rejects it: {message}", code="cannot-encode")
 
     def decode(self, v: Value, at: _At) -> object:
         if self.plain is None:
@@ -1655,7 +1661,7 @@ def _null_step(node: _Node) -> _Node | None:
     match node:
         case _Maybe() | _Secret():
             return node.item
-        case _Coded() | _Ruled():
+        case _Coded() | _Checked():
             return node.inner
         case _BackRef():
             return node.resolved()
@@ -1720,9 +1726,10 @@ _BUILTINS: Final[Mapping[str, _Node]] = {
 class Builder:
     """Builds the nodes of resolved types, once per instance; recursion becomes back references."""
 
-    def __init__(self, codecs: Mapping[str, Codec[Any]], rules: Rules | None = None) -> None:
+    def __init__(self, codecs: Mapping[str, Codec[Any]], rules: Mapping[str, CompiledRule] | None = None) -> None:
         self.codecs = codecs
-        self.rules: Rules = rules or {}
+        self.rules: Mapping[str, CompiledRule] = rules or {}
+        """The rules of the schema's types (rules.md), by type id."""
         self._plain: Builder | None = None
         self.built: dict[_Instance, _Node] = {}
         self.building: set[_Instance] = set()
@@ -1750,12 +1757,12 @@ class Builder:
         return self._plain
 
     def ruled(self, node: _Node, inst: _Instance) -> _Node:
-        """`node` with its package's rule, if its type has one: before the type's codec (packages.md §6)."""
+        """`node` with its type's rule, if it has one: before the type's codec (rules.md §9.1)."""
         id = inst.definition.id
         if (rule := self.rules.get(id)) is None:
             return node
         plain = None if not self.codecs else self.plain().ref(inst)
-        return _Ruled(node, id, rule[0], rule[1], plain)
+        return _Checked(node, id, rule, plain)
 
     def ref(self, inst: _Instance) -> _Node:
         if (done := self.built.get(inst)) is not None:
@@ -1788,7 +1795,7 @@ class Builder:
             case BuiltinType(name):
                 return self.coded(_BUILTINS[name], f"prelude#{name}")
             case StdType(name):
-                return self.coded(_StdTime(name), f"std/time#{name}")
+                return self.coded(_StdTime(name), f"{STD_TIME}#{name}")
             case ArrayType(item):
                 return _Array(self.build(item))
             case MapType(value):

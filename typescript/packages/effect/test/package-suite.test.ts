@@ -1,15 +1,14 @@
 /**
  * The package suite (test-suite/packages, spec §13.3, packages.md) through
  * the Effect binding: each case's file tree read with `Haus.readSources`
- * (the core's read on Effect's `FileSystem`, `NodeFileSystem`), the program's choices made with
- * `Haus.Package.shapeOnly` and `Haus.Package.withRule`, compiled with
+ * (the core's read on Effect's `FileSystem`, `NodeFileSystem`), compiled with
  * `Haus.compile`. Runs cases.haus (where packages come from, the file rules)
- * and rules.haus (the built-in official packages, the manifest's `rules`
- * field, `missing-rule`, `shapeOnly` and `withRule`).
+ * and rules.haus (rules in a package's schema.haus, the manifest's `rules`
+ * field of draft 0.2, the built-in official packages).
  */
-import { canonical, OFFICIAL, parseAll, sourcesOf, type Value } from "@haus-fmt/haus/internal"
+import { canonical, parseAll, type Value } from "@haus-fmt/haus/internal"
 import { describe, expect, it } from "@effect/vitest"
-import { Cause, Effect, Exit, Option, Result } from "effect"
+import { Cause, Effect, Exit, Option } from "effect"
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -30,14 +29,7 @@ type Entry =
 
 type Expect =
   | { readonly ok: true; readonly packages: readonly string[] }
-  | {
-      readonly ok: false
-      readonly code: string
-      readonly mentions: readonly string[]
-      readonly hides: readonly string[]
-      /** `missing-rule`: the error's list, in order, when the case gives it. */
-      readonly missing: readonly { readonly type: string; readonly rule: string }[] | undefined
-    }
+  | { readonly ok: false; readonly code: string; readonly mentions: readonly string[]; readonly hides: readonly string[] }
 
 interface Case {
   readonly name: string
@@ -49,13 +41,11 @@ interface Case {
   readonly packages: readonly string[]
   readonly folders: readonly string[]
   readonly should: boolean
-  readonly shapeOnly: readonly string[]
-  readonly withRule: readonly string[]
   readonly expect: Expect
 }
 
 /** The number of cases in each file: a reader that drops some fails. */
-const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 24 }
+const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 14 }
 
 // ── reading the cases ────────────────────────────────────────
 
@@ -113,25 +103,11 @@ const readCases = (file: string): Case[] =>
       packages: strings(given.get("packages")),
       folders: strings(given.get("folders")),
       should: bool(f.get("should")),
-      shapeOnly: strings(f.get("shapeOnly")),
-      withRule: strings(f.get("withRule")),
       expect: e.tag === "Ok"
         ? { ok: true, packages: strings(ef.get("packages")) }
-        : { ok: false, code: string(ef.get("code")), mentions: strings(ef.get("mentions")), hides: strings(ef.get("hides")), missing: missingOf(ef.get("missing")) },
+        : { ok: false, code: string(ef.get("code")), mentions: strings(ef.get("mentions")), hides: strings(ef.get("hides")) },
     }
   })
-
-/** An `Err`'s `missing`: `[Missing { type, rule }, …]`, if given. */
-const missingOf = (v: Value | undefined): { readonly type: string; readonly rule: string }[] | undefined => {
-  if (v === undefined) return undefined
-  if (v.kind !== "array") return bad(v)
-  return v.items.map((item) => {
-    const m = variant(item)
-    if (m.tag !== "Missing") bad(m)
-    const f = fields(m.args[0])
-    return { type: string(f.get("type")), rule: string(f.get("rule")) }
-  })
-}
 
 // ── running a case ───────────────────────────────────────────
 
@@ -183,15 +159,7 @@ const restore = (root: string, files: readonly Entry[]): void => {
   for (const e of files) if (e.kind === "Mode") chmodSync(join(root, e.path), e.mode | 0o700)
 }
 
-/** The program's choices of a rules.haus case: a package taken shape-only, its rules supplied (each accepting every value). */
-const programOf = (c: Case) => (p: Haus.PackageType): Effect.Effect<Haus.PackageType, Haus.HausConfigError> =>
-  Effect.reduce(
-    c.withRule.filter((id) => id.startsWith(`${p.name}@`)),
-    () => (c.shapeOnly.includes(p.name) ? Haus.Package.shapeOnly(p) : p),
-    (pkg, id) => Haus.Package.withRule(pkg, id, () => Result.succeed(undefined)),
-  )
-
-/** Read and compile the case, as a program does: read, then make its choices, then compile. */
+/** Read and compile the case, as a program does. */
 const compileCase = (c: Case, dir: string) =>
   Effect.gen(function* () {
     const sources = yield* Haus.readSources(join(dir, c.root), {
@@ -199,15 +167,7 @@ const compileCase = (c: Case, dir: string) =>
       folders: c.folders.map((f) => join(dir, f)),
       ...(c.rootDir === undefined ? {} : { root: join(dir, c.rootDir) }),
     })
-    const program = programOf(c)
-    const packages = yield* Effect.forEach(sources.packages, program)
-    const folders = yield* Effect.forEach(sources.folders, (f) => Effect.map(Effect.forEach(f.packages, program), (ps) => ({ ...f, packages: ps })))
-    // Official packages taken shape-only are given as values: they are built in, never read.
-    const official = c.shapeOnly.flatMap((n) => {
-      const p = OFFICIAL.get(n)
-      return p === undefined ? [] : [Haus.Package.shapeOnly(p)]
-    })
-    return yield* Haus.compile(sourcesOf({ ...sources, packages: [...packages, ...official], folders }))
+    return yield* Haus.compile(sources)
   }).pipe(Effect.provide(NodeFileSystem.layer))
 
 const run = async (c: Case): Promise<void> => {
@@ -226,11 +186,6 @@ const run = async (c: Case): Promise<void> => {
     expect(e._tag === "HausCompileError" ? e.code : undefined, e.message).toBe(c.expect.code)
     for (const m of c.expect.mentions) expect(e.message.replaceAll("\\", "/")).toContain(m)
     for (const h of c.expect.hides) expect(e.message).not.toContain(h)
-    // A missing-rule error's list, in order, also in its JSON form (packages.md §7).
-    if (c.expect.missing !== undefined) {
-      expect(e._tag === "HausCompileError" ? e.missing : undefined).toEqual(c.expect.missing)
-      expect(Haus.errorJson(e)?.missing).toEqual(c.expect.missing)
-    }
     // Messages show paths relative to the root, never the temporary directory's (spec §13.3).
     expect(e.message).not.toContain(dir)
   } finally {

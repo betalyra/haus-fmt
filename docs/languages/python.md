@@ -52,14 +52,14 @@ s.decode("Order", '{ id: 7, lines: [{ sku: "TEA-01", qty: -1 }] }')
 
 ## Packages, rules and codecs
 
-The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built into `haus`, with their rules on: `Money(44.40, Eur)` is rejected ([`rule-rejected`](/docs/errors#rule-rejected)), since `Eur` is not a currency of the rule iso. Nothing is looked for: every other package is given, as a value or a directory.
+The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built into `haus`, with their rules: `Money(44.40, Eur)` is rejected ([`rule-rejected`](/docs/errors#rule-rejected)) by `Currency`'s rule. Nothing is looked for: every other package is given, as a value or a directory.
 
 ```python
 acme = haus.read_package("vendor/acme-ids")              # or haus.Package.make(manifest=…, schema=…)
-s = haus.compile(haus.read_sources("order.schema.haus").with_package(acme.shape_only()))  # its rules not checked
+s = haus.compile(haus.read_sources("order.schema.haus").with_package(acme))
 ```
 
-A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs an implementation of it in your program, or compiling fails with [`missing-rule`](/docs/errors#missing-rule): supply it with `acme.with_rule("Id", ulid)`, a function of the decoded value to the reason it is rejected, or `None` (`haus.Rule`), or take the package with `shape_only()`. The error lists every type that lacks its rule in `missing` (a tuple of `haus.schema.MissingRule`, each `type` and `rule`, sorted by type id; also in `to_json()`). A rule sees the value the schema decoded, before any codec: the plain Python value, the same for every Python library. A rejection is `rule-rejected` at the type's place; the error's `type` and `rule` name the type's id and the rule (`@haus-fmt/money@1#Currency`, `iso`), and its message is the rule's reason. When encoding it is `cannot-encode`, inside a `Secret` `invalid-secret`.
+Rules are written in the rule language, beside their types, in any schema file: yours, a package's `schema.haus`, a standard module's ([spec/rules.md](https://github.com/betalyra/haus-fmt/tree/main/spec/rules.md)). One rule engine checks every rule, always, on the value the schema decoded, before any codec: the plain Python value, the same for every Python library. A program can't turn a rule off or replace it, and a package's manifest has no `rules` field (one that still has it is [`package-manifest`](/docs/errors#package-manifest)). A rejection is `rule-rejected` at the type's place; the error's `type` names the type's id (`@haus-fmt/money@1#Currency`), and its message is the rule's. When encoding it is `cannot-encode`, inside a `Secret` `invalid-secret`. std/time's types are built in: a string their rule rejects is [`invalid-time`](/docs/errors#invalid-time) at the string. `import @haus-fmt/uuid` is `import-not-found`, with a hint to import `std/uuid`.
 
 A codec chooses the host type of a named type, by its id, on a compiled schema:
 
@@ -69,7 +69,7 @@ s = s.with_codec(instant_as_datetime)
 order = s.decode("Order", text)
 ```
 
-Codecs run after the type's schema and its package's rule, so they can reject more values, never fewer. An exception a codec raises is [`codec-rejected`](/docs/errors#codec-rejected), with the codec's type id as `type` and your exception as `__cause__`. Two codecs for one type, or one for a type that can't have one (a generic type, a `Stream`), are a `ValueError`; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec) (`s.warnings`). [What haus checks](/docs/checks)
+Codecs run after the type's schema is checked, its rule included, so they can reject more values, never fewer; a codec chooses a host type and carries no rules. An exception a codec raises is [`codec-rejected`](/docs/errors#codec-rejected), with the codec's type id as `type` and your exception as `__cause__`. Two codecs for one type, or one for a type that can't have one (a generic type, a `Stream`), are a `ValueError`; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec) (`s.warnings`). [What haus checks](/docs/checks)
 
 ## What else you need to know
 

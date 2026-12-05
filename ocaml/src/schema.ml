@@ -13,11 +13,12 @@ type warning = { wcode : string; wline : int; wcol : int; wmessage : string }
 type checked = {
   defs : (string * def) list;  (** this file's definitions, in order *)
   warnings : warning list;
+  rules : Rule_load.file_rules;  (** the rules of its types, by type name (also set on the types) *)
 }
 
 let fail (l, c) code msg = Error.raise_at code l c msg
 
-(* ── the prelude and std/time ── *)
+(* ── the prelude ── *)
 
 let int_kind name lo hi = BInt { iname = name; lo = Some lo; hi = Some hi }
 
@@ -62,22 +63,6 @@ let prelude_lookup n =
   | Some (b, a) -> Some (EBuiltin (b, a))
   | None -> Option.map (fun d -> EDef d) (List.find_opt (fun d -> d.dname = n) prelude_defs)
 
-let time_types = [ "Date"; "Time"; "DateTime"; "Instant"; "ZonedDateTime"; "Duration"; "YearMonth"; "TimeZone" ]
-
-let std_time : exports =
-  let t = Hashtbl.create 8 in
-  List.iter
-    (fun n -> Hashtbl.replace t n (make_def ~prelude:true ("std/time#" ^ n) n 0 (Builtin (BTime n, []))))
-    time_types;
-  t
-
-let std_module ipos name : exports =
-  match name with
-  | "time" -> std_time
-  | "money" ->
-      fail ipos "unknown-module" "std/money is no standard module any more: import @haus-fmt/money (Money) instead"
-  | _ -> fail ipos "unknown-module" ("no standard module std/" ^ name ^ ": the standard modules are std/time")
-
 (* ── attributes ── *)
 
 let check_attrs warn (attrs : A.attr list) =
@@ -99,13 +84,22 @@ let check_attrs warn (attrs : A.attr list) =
 
 let opaque = { ce = Builtin (BAny, []); cenv = empty_env }
 
-let check ?(package : (string * string) option) ~(id_prefix : string)
+(* A type that decodes nothing: what the lenient check puts where a type
+   can't be resolved. *)
+let poison = Var { vclosed = true; alts = [] }
+
+let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix : string)
     ~(resolve : A.import -> exports) (file : A.file) : checked =
+  (* [lenient] (a rules batch runner, rules.md Appendix A): the errors of §14
+     are not reported; what they break decodes nothing *)
+  let fail p code msg = if lenient then raise Exit else fail p code msg in
+  let soft f = if lenient then (try f () with Exit | Error.Haus_error _ -> ()) else f () in
   let warnings = ref [] in
   let warn (l, c) code msg = warnings := { wcode = code; wline = l; wcol = c; wmessage = msg } :: !warnings in
   let scope : (string, entry) Hashtbl.t = Hashtbl.create 16 in
   let imported = Hashtbl.create 8 in
   (* imports *)
+  if not lenient then
   List.iter
     (fun (i : A.import) ->
       let ex = resolve i in
@@ -125,25 +119,30 @@ let check ?(package : (string * string) option) ~(id_prefix : string)
   let locals =
     List.map
       (fun (d : A.def) ->
-        if is_prelude d.name then fail d.typos "redefine-prelude" (d.name ^ " is a prelude type, which schemas can't redefine");
-        if Hashtbl.mem scope d.name then fail d.typos "duplicate-type" ("the type " ^ d.name ^ " is defined twice, or imported and defined");
-        let seen = Hashtbl.create 4 in
-        List.iter
-          (fun (p, pp) ->
-            if p.[0] = '_' then fail pp "invalid-parameter" ("a type parameter starts with '_': " ^ p);
-            if Hashtbl.mem seen p then fail pp "invalid-parameter" ("the parameter " ^ p ^ " twice");
-            Hashtbl.replace seen p ())
-          d.params;
+        soft (fun () ->
+            if is_prelude d.name then fail d.typos "redefine-prelude" (d.name ^ " is a prelude type, which schemas can't redefine");
+            if Hashtbl.mem scope d.name then fail d.typos "duplicate-type" ("the type " ^ d.name ^ " is defined twice, or imported and defined");
+            let seen = Hashtbl.create 4 in
+            List.iter
+              (fun (p, pp) ->
+                if p.[0] = '_' then fail pp "invalid-parameter" ("a type parameter starts with '_': " ^ p);
+                if Hashtbl.mem seen p then fail pp "invalid-parameter" ("the parameter " ^ p ^ " twice");
+                Hashtbl.replace seen p ())
+              d.params);
         let is_stream = match d.body with A.Name ("Stream", _, [ _ ]) -> true | _ -> false in
         let def = make_def ?package ~is_stream (id_prefix ^ "#" ^ d.name) d.name (List.length d.params) (Builtin (BAny, [])) in
-        Hashtbl.replace scope d.name (EDef def);
+        def.paren <- d.paren;
+        if not (Hashtbl.mem scope d.name) then Hashtbl.replace scope d.name (EDef def);
         (d, def))
       file.defs
   in
   let lookup n = match Hashtbl.find_opt scope n with Some e -> Some e | None -> prelude_lookup n in
+  let check_attrs warn attrs = if lenient then (try check_attrs warn attrs with Error.Haus_error _ -> false) else check_attrs warn attrs in
   List.iter (fun ((d : A.def), def) -> def.deprecated <- check_attrs warn d.dattrs) locals;
   (* bodies *)
   let rec conv params ~top (t : A.ty) : rexpr =
+    if lenient then (try conv' params ~top t with Exit -> poison) else conv' params ~top t
+  and conv' params ~top (t : A.ty) : rexpr =
     match t with
     | A.Name (n, p, args) -> (
         match lookup n with
@@ -178,7 +177,7 @@ let check ?(package : (string * string) option) ~(id_prefix : string)
                 r.members;
           }
     | A.Variant v ->
-        if v.vclosed && v.alts = [] then fail v.vpos "closed-empty-variant" "closed < > accepts nothing";
+        if v.vclosed && v.alts = [] && not lenient then fail v.vpos "closed-empty-variant" "closed < > accepts nothing";
         Var
           {
             vclosed = v.vclosed;
@@ -192,6 +191,8 @@ let check ?(package : (string * string) option) ~(id_prefix : string)
                 v.alts;
           }
   and spread_target (s : A.spread) =
+    if lenient then (try spread_target' s with Exit -> make_def "lenient#poison" s.sname 0 poison) else spread_target' s
+  and spread_target' (s : A.spread) =
     match lookup s.sname with
     | None -> fail s.spos "unknown-type" ("unknown type " ^ s.sname)
     | Some (EBuiltin _) -> fail s.spos "invalid-spread" (s.sname ^ " is a prelude type, which can't be spread")
@@ -243,7 +244,8 @@ let check ?(package : (string * string) option) ~(id_prefix : string)
   List.iter
     (fun d ->
       if reaches ug_edges d d then
-        fail (typos d) "unguarded-recursion" (d.dname ^ " refers to itself without a record field, array element or variant payload in between"))
+        if lenient then d.body <- poison
+        else fail (typos d) "unguarded-recursion" (d.dname ^ " refers to itself without a record field, array element or variant payload in between"))
     local_defs;
   (* growing recursion (spec §9.10): an expanding edge on a cycle of the
      parameter graph *)
@@ -281,6 +283,7 @@ let check ?(package : (string * string) option) ~(id_prefix : string)
     in
     go src
   in
+  if not lenient then
   List.iter
     (fun (s, t, expanding) ->
       if expanding && preaches t s then
@@ -299,8 +302,10 @@ let check ?(package : (string * string) option) ~(id_prefix : string)
   let through_of t = let _, _, th = whnf t.body empty_env in t :: th in
   let sp_edges d = List.concat_map (fun (t, _, _) -> through_of t) (spreads_in d.body) |> List.filter is_local in
   List.iter
-    (fun d -> if reaches sp_edges d d then fail (typos d) "spread-cycle" (d.dname ^ " spreads itself"))
+    (fun d ->
+      if reaches sp_edges d d then if lenient then d.body <- poison else fail (typos d) "spread-cycle" (d.dname ^ " spreads itself"))
     local_defs;
+  if not lenient then
   List.iter
     (fun d ->
       List.iter
@@ -349,7 +354,7 @@ let check ?(package : (string * string) option) ~(id_prefix : string)
             match a with RCase c -> List.iter dups c.cargs | RVSpread _ -> ())
           v.alts
   in
-  List.iter (fun d -> dups d.body) local_defs;
+  if not lenient then List.iter (fun d -> dups d.body) local_defs;
   (* record cases (spec §15): one argument that is a record, a parameter of
      the definition never counting as one; a case whose record has a field
      _tag or _args has no schema-based JSON form (§16.3) *)
@@ -376,12 +381,45 @@ let check ?(package : (string * string) option) ~(id_prefix : string)
           v.alts
   in
   List.iter (fun d -> cases d.body (Array.make d.arity opaque)) local_defs;
-  { defs = List.map (fun d -> (d.dname, d)) local_defs; warnings = List.rev !warnings }
+  (* the rules (rules.md §8), on the checked types *)
+  let rules = Rule_load.load ~runner:lenient ~is_prelude locals file.tops in
+  { defs = List.map (fun d -> (d.dname, d)) local_defs; warnings = List.rev !warnings; rules }
 
 let exports_of (c : checked) : exports =
   let t = Hashtbl.create 16 in
   List.iter (fun (n, d) -> Hashtbl.replace t n d) c.defs;
   t
+
+(* ── the standard modules (core §13.2) ── *)
+
+(* A standard module's file, checked from its built-in text, its rules with
+   it: the ids std/NAME#Type. A standard module imports nothing. *)
+let std_file name =
+  let resolve (i : A.import) = fail i.ipos "import-unavailable" ("std/" ^ name ^ " imports nothing") in
+  check ~id_prefix:("std/" ^ name) ~resolve (Schema_parser.parse (List.assoc name Official.std))
+
+(* std/time's types are built in (§15): each decodes its own tag around one
+   string, which the type's rule in the module's schema checks, with the
+   rule engine (rules.md §9.6), as [invalid-time] at the string. *)
+let std_time : exports =
+  let t = Hashtbl.create 8 in
+  List.iter
+    (fun (n, (d : def)) ->
+      let rule = match d.lang_rule with Some r -> r | None -> fun _ -> None in
+      Hashtbl.replace t n (make_def ~prelude:true ("std/time#" ^ n) n 0 (Builtin (BTime (n, rule), []))))
+    (std_file "time").defs;
+  t
+
+(* std/uuid's types are those of its file, their rules checked like any. *)
+let std_uuid : exports = exports_of (std_file "uuid")
+
+let std_module ipos name : exports =
+  match name with
+  | "time" -> std_time
+  | "uuid" -> std_uuid
+  | "money" ->
+      fail ipos "unknown-module" "std/money is no standard module any more: import @haus-fmt/money (Money) instead"
+  | _ -> fail ipos "unknown-module" ("no standard module std/" ^ name ^ ": the standard modules are std/time and std/uuid")
 
 (* A schema text with no resolver: standard modules only. *)
 let no_resolver (i : A.import) : exports =

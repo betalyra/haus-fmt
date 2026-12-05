@@ -33,7 +33,7 @@ export { pipe, Result, type Failure, type Success } from "./result.js"
 export { isValue, Value, type HArray, type HBytes, type HNumber, type HRecord, type HString, type HVariant, type Located, type Part } from "./value.js"
 export {
   ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausPackageError, HausRuleRejectedError, HausSyntaxError, isErrorCode, isHausError,
-  type ErrorCategory, type ErrorCode, type ErrorJson, type HausError, type MissingRule, type Path,
+  type ErrorCategory, type ErrorCode, type ErrorJson, type HausError, type Path,
 } from "./errors.js"
 export { HausSchemaFileError, type SchemaFile, type SchemaWarning } from "./schema-file.js"
 export { DEFAULT_LIMITS, MAX_SUPPORTED_DEPTH, STACK_NEEDED_MB, type Limits } from "./parser.js"
@@ -46,7 +46,7 @@ export type { StandardSchemaV1 } from "./standard.js"
 export type { ChunkSource, StreamOptions } from "./stream.js"
 export type { FormatStyle } from "./format.js"
 export { Codec, Schema, Sources, type DecodeOptions, type EncodeOptions, type Folder, type WriteSchemaOptions } from "./compile.js"
-export { Package, type PackageData, type PackageOrigin, type Rule } from "./package.js"
+export { Package, type PackageData, type PackageOrigin } from "./package.js"
 export { Files, type FileKind, type FilesSync } from "./files.js"
 export { readPackage, readPackages, type ReadSourcesOptions } from "./read.js"
 export { Prelude, StdTime, Type, type Builtin, type Const, type Host, type StreamType, type TypeLambda, type TypeOf } from "./types.js"

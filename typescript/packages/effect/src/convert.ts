@@ -72,36 +72,33 @@ export const NUMBER = "hausNumber"
 export type NumberType = "Int" | FloatType
 
 /**
- * Annotation on a named type's schema: its package's rule (packages.md §6),
- * a `RuleCheck`. It runs on the haus value at the type's place, after the
+ * Annotation on a named type's schema: its rule (spec/rules.md), a
+ * `RuleCheck`. It runs on the haus value at the type's place, after the
  * value inside is converted (so errors inside come first) and before Effect
  * decodes it, so before any codec; and on the value encoded.
  */
 export const RULE = "hausRule"
 
 /**
- * A package's rule as `@haus-fmt/haus` runs it: a check of the haus value at
- * the type's place, which it decodes as `@haus-fmt/haus` does without codecs
- * and hands to the rule. Gives why the rule rejects it, or undefined (also
- * for a value not of the type's schema, which Effect reports).
+ * A type's rule as `@haus-fmt/haus` runs it: a check of the haus value at the
+ * type's place, which it decodes as `@haus-fmt/haus` does without codecs and
+ * hands to the rule. Gives why the rule rejects it, or undefined (also for a
+ * value not of the type's schema, which Effect reports).
  */
 export interface RuleCheck {
   /** The id of the type whose rule it is. */
   readonly type: string
-  /** The rule's name. */
-  readonly rule: string
   readonly check: (value: Value, limits?: h.Limits) => string | undefined
 }
 
-/** Which package's rule rejected a value: the type's id and the rule's name. */
+/** Which type's rule rejected a value: the type's id. */
 export interface RuleOf {
   readonly type: string
-  readonly rule: string
 }
 
 /**
  * Thrown during conversion; `decodeValue` turns it into a HausSchemaError
- * (a HausRuleRejected for a package's rule's rejection, which has `rule`).
+ * (a HausRuleRejected for a rule's rejection, which has `rule`, the type).
  * `code` is its error code (spec §17), `path` is where, as in Effect's issues
  * (a number on a variant: its argument).
  */
@@ -204,7 +201,7 @@ interface Guard {
   readonly limits: h.Limits
   /** Encoding: write every secret in full (spec §15, "Encoding a secret"); off, a secret is `cannot-encode`. */
   readonly revealSecrets: boolean
-  /** Encoding: check the packages' rules (`cannot-encode`); off only when the value is decoded right after, which checks them. */
+  /** Encoding: check the rules (`cannot-encode`); off only when the value is decoded right after, which checks them. */
   readonly checkRules: boolean
 }
 
@@ -373,7 +370,7 @@ export const decoding = <R>(value: Value, limits: h.Limits, convert: (value: Val
  * Encode with `encode`, within `limits`: a budget of `maxSteps` (16 Mi by
  * default), and a value nested at most `maxDepth` levels, as the parser reads
  * it. A secret is written only with `revealSecrets` (spec §15). Without
- * `checkRules`, the packages' rules are left to the decoding that follows.
+ * `checkRules`, the rules are left to the decoding that follows.
  */
 export const encoding = (limits: h.Limits, encode: () => Value, revealSecrets = false, checkRules = true): Value => {
   const value = guarded(limits, limits.maxSteps ?? DEFAULT_ENCODE_STEPS, encode, revealSecrets, checkRules)
@@ -889,7 +886,7 @@ const compileNode = (ast: AST): Converter => {
       // Not a value of the type's schema: Effect's decoder reports that, at its place.
       if (!h.isValueDecodeError(e)) throw e
     }
-    if (why !== undefined) throw new ConversionError(why, "rule-rejected", [], undefined, { type: rule.type, rule: rule.rule })
+    if (why !== undefined) throw new ConversionError(why, "rule-rejected", [], undefined, { type: rule.type })
     return out
   }
 }

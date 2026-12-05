@@ -47,7 +47,7 @@ describe("checkData", () => {
     expect(issues(schema, `{ id: "7", qty: 300, day: Date("2026-02-30"), status: Shiped, tags: ["a", 1] }`)).toEqual([
       `error "7": expected Int, found the string "7"`,
       `error 300: 300 is out of range for UInt8 (0 to 255)`,
-      `error "2026-02-30": "2026-02-30" is not a valid Date: 2026-02 has no day 30`,
+      `error "2026-02-30": "2026-02-30" is not a valid Date: the month has no such day`,
       `error Shiped: Shiped is not allowed here: expected one of Pending, Shipped. Did you mean Shipped?`,
       `error 1: expected String, found the number 1`,
     ])

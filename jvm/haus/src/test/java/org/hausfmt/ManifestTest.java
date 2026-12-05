@@ -16,7 +16,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
@@ -175,43 +174,66 @@ class ManifestTest {
     HausPackage fake = HausPackage.of("{ name: \"@haus-fmt/money\", version: \"1.0.1\" }", "type Money = String");
     HausException e = fails("duplicate-package", () -> Schema.compile(Sources.of("type A = Int").withPackage(fake)));
     assertTrue(e.getMessage().contains("official"), e.getMessage());
-    // Its rule is on by default, whatever codecs are set; shape-only turns it off.
-    Value bitcoin = Haus.parse("Money(19.90, Bitcoin)");
-    HausException r = fails("rule-rejected", () -> s.decode("Price", bitcoin));
+    // Its rule, in its schema, is checked on every value.
+    HausException r = fails("rule-rejected", () -> s.decode("Price", Haus.parse("Money(19.90, Bitcoin)")));
     assertEquals("@haus-fmt/money@1#Currency", r.type());
-    assertEquals("iso", r.rule());
+    assertEquals("a currency is three capital letters A-Z, without payload", r.reason());
     assertEquals("$[1]", r.path());
-    Schema loose = Schema.compile(Sources.of("import @haus-fmt/money@1 (Money)\ntype Price = Money")
-        .withPackage(HausPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()));
-    assertEquals(bitcoin, loose.decode("Price", bitcoin));
+    assertFalse(r.toJson().contains("\"rule\""), r.toJson());
   }
 
   @Test
-  void rulesOfOtherPackages() {
-    HausPackage codes = HausPackage.of("{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"short\" } }",
-        "type Code = String");
+  void rulesOfOtherPackagesAreInTheirSchemas() {
+    HausPackage codes = HausPackage.of("{ name: \"@acme/codes\", version: \"1.0.0\" }", """
+        type Code = closed < Code String >
+          by "test"
+          where Code(s): len(s) <= 3 otherwise "at most 3 characters"
+          ok  Code("abc")
+          bad Code("abcd")
+        """);
     String app = "import @acme/codes@1 (Code)\ntype Root = { code: Code, pin: Secret Code }";
-    HausException e = fails("missing-rule", () -> Schema.compile(Sources.of(app).withPackage(codes)));
-    assertTrue(e.getMessage().contains("@acme/codes@1#Code") && e.getMessage().contains("short"), e.getMessage());
-    assertEquals(List.of(new HausException.MissingRule("@acme/codes@1#Code", "short")), e.missing());
-    assertTrue(e.toJson().contains("\"missing\":[{\"type\":\"@acme/codes@1#Code\",\"rule\":\"short\"}]"), e.toJson());
-    Schema.compile(Sources.of(app).withPackage(codes.shapeOnly()));
-    Rule shortCode = v -> ((Value.Text) v).value().length() <= 3 ? Optional.empty() : Optional.of("at most 3 characters");
-    Schema s = Schema.compile(Sources.of(app).withPackage(codes.withRule("Code", shortCode)));
-    s.decode("Root", Haus.parse("{ code: \"abc\", pin: \"123\" }"));
-    HausException r = fails("rule-rejected", () -> s.decode("Root", Haus.parse("{ code: \"abcd\", pin: \"123\" }")));
+    Schema s = Schema.compile(Sources.of(app).withPackage(codes));
+    s.decode("Root", Haus.parse("{ code: Code(\"abc\"), pin: Code(\"123\") }"));
+    HausException r = fails("rule-rejected", () -> s.decode("Root", Haus.parse("{ code: Code(\"abcd\"), pin: Code(\"123\") }")));
     assertEquals("$.code", r.path());
     assertEquals("@acme/codes@1#Code", r.type());
-    assertEquals("short", r.rule());
-    assertTrue(r.getMessage().contains("at most 3 characters"), r.getMessage());
-    HausException secret = fails("invalid-secret", () -> s.decode("Root", Haus.parse("{ code: \"abc\", pin: \"1234\" }")));
+    assertEquals("at most 3 characters", r.reason());
+    HausException secret = fails("invalid-secret",
+        () -> s.decode("Root", Haus.parse("{ code: Code(\"abc\"), pin: Code(\"1234\") }")));
     assertNull(secret.type());
     assertFalse(secret.getMessage().contains("1234"), secret.getMessage());
-    fails("cannot-encode", () -> s.type("Root").encode(Haus.parse("{ code: \"abcd\", pin: \"123\" }")));
-    // A rule for a type the manifest gives none, or for an official package: the configuration's mistake.
-    assertThrows(IllegalArgumentException.class, () -> Schema.compile(Sources.of(app).withPackage(codes.withRule("Kode", shortCode))));
-    assertThrows(IllegalArgumentException.class, () -> Schema.compile(Sources.of(app).withPackage(codes.withRule("Code", shortCode),
-        HausPackage.official("@haus-fmt/money").orElseThrow().withRule("Currency", shortCode))));
+    fails("cannot-encode", () -> s.type("Root").encode(Haus.parse("{ code: Code(\"abcd\"), pin: Code(\"123\") }")));
+  }
+
+  @Test
+  void theRulesFieldIsRejectedWhereACompileReachesThePackage() {
+    // Read without an error: the field is reported by the compile that reaches the package.
+    HausPackage codes = HausPackage.of("{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }",
+        "type Code = < >");
+    Schema.compile(Sources.of("type A = Int").withPackage(codes));
+    HausException e = fails("package-manifest",
+        () -> Schema.compile(Sources.of("import @acme/codes@1 (Code)\ntype Root = Code").withPackage(codes)));
+    assertTrue(e.getMessage().contains("@acme/codes") && e.getMessage().contains("rules"), e.getMessage());
+    // A package's own schema.haus as the entry file, with the field in its manifest.
+    pkg(temp.resolve("codes"), "@acme/codes", "1.0.0", "type Code = < >");
+    write(temp.resolve("codes/package.haus"), "{ name: \"@acme/codes\", version: \"1.0.0\", rules: {} }");
+    fails("package-manifest", () -> Schema.load(temp.resolve("codes/schema.haus")));
+  }
+
+  @Test
+  void theFormerUuidPackageIsAStandardModule() {
+    // spec §13.2: an import of @haus-fmt/uuid says to import std/uuid.
+    HausException e = fails("import-not-found", () -> Schema.parse("import @haus-fmt/uuid@1 (Uuid)\ntype Id = Uuid"));
+    assertTrue(e.getMessage().contains("import std/uuid"), e.getMessage());
+    Schema s = Schema.parse("import std/uuid (Uuid)\ntype Id = Uuid");
+    assertEquals("std/uuid#Uuid", s.imported().get(0).id());
+    Value nil = Haus.parse("Uuid(\"00000000-0000-0000-0000-000000000000\")");
+    assertEquals(nil, s.decode("Id", nil));
+    HausException r = fails("rule-rejected", () -> s.decode("Id", Haus.parse("Uuid(\"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57\")")));
+    assertEquals("std/uuid#Uuid", r.type());
+    assertEquals("$", r.path());
+    HausException unknown = assertThrows(HausException.class, () -> Schema.parse("type Id = Uuid"));
+    assertTrue(unknown.getMessage().contains("import std/uuid (Uuid)"), unknown.getMessage());
   }
 
   @Test

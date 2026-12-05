@@ -166,54 +166,40 @@ open variants with an `Unknown` for tags they don't list.
 
 ## Packages and rules
 
-A schema imports packages by name: `import @haus-fmt/money (Money)`. Nothing
-is ever looked for (no `node_modules` search): a compile has
+A schema imports packages by name: `import @haus-fmt/money (Money)`, and
+standard modules by theirs: `import std/uuid (Uuid)`. Nothing is ever looked
+for (no `node_modules` search): a compile has
 
-- the **official packages** (`@haus-fmt/money`, `@haus-fmt/geo`,
-  `@haus-fmt/uuid`), built in with their rules (iso, wgs84, rfc9562). A copy
-  given must be the built-in one byte for byte, else `duplicate-package`;
+- the **standard modules** (`std/time`, `std/uuid`), built in;
+- the **official packages** (`@haus-fmt/money`, `@haus-fmt/geo`), built in.
+  A copy given must be the built-in one byte for byte, else
+  `duplicate-package`;
 - packages given **as values**: `Sources.withPackage(pkg)`, a library's
-  bundle (it carries its rules and the bundles it imports), or
+  bundle (it carries the bundles it imports), or
   `Package.make({ manifest, schema })` from data;
 - packages read from **directories** given to `Sources.read` (`packages`,
   `folders`), or with `readPackage(dir, files)` and `readPackages(folder, files)`.
 
-A package's manifest may give some of its types a rule
-(`{ name: "@acme/ids", version: "1.2.0", rules: { "Id": "ulid" } }`). Rules are
-on by default: each is checked on every value of its type that is decoded
-(`rule-rejected`) or encoded (`cannot-encode`), on the value the schema
-decoded, before any codec. A rule of a type the schema reaches needs an
-implementation, else compiling fails with `missing-rule`, a
-`HausPackageError` that lists every type lacking its rule in `missing`
-(`[{ type: "@acme/ids@1#Id", rule: "ulid" }]`, sorted by type id; also a
-JSON member):
+Rules are written beside their types in the rule language (spec/rules.md),
+in any schema file: yours, a package's `schema.haus`, a standard module's.
+Every rule is checked, always: on every value of its type that is decoded
+(`rule-rejected`) or encoded (`cannot-encode`), on the value the type's
+schema decoded without any codec, whatever codecs are set for the type or
+the types inside it (`BBox`'s rule sees its corners as decoded `LatLng`s,
+whatever a `LatLng` codec makes of them). A rejection is a
+`HausRuleRejectedError` with the type's id (`type`:
+`@haus-fmt/money@1#Currency`) as a field and JSON member, and the rule's
+message as its reason. A std/time string its type's rule rejects is
+`invalid-time` at the string instead (the types are built in). Checking only
+(`checkText(schema, type, text)`) checks the same rules on the same values,
+on by default (given a schema file alone, those of the file and what it
+imports).
 
-```ts
-import { money } from "@haus-fmt/haus/money"
-
-Package.withRule(acme, "Id", (id) => (typeof id === "string" && ulid.test(id) ? Result.void : Result.fail("not a ULID")))
-Package.shapeOnly(acme)        // its rules not checked, and not required
-Package.shapeOnly(money)       // the official ones too: Money(1, Eur) passes
-```
-
-A rule is a `Rule`, `(value: unknown) => Result<void, string>` (typed by a
-type's handle: `Package.withRule(acme, Id, …)`): `Result.void` accepts,
-`Result.fail(reason)` rejects with one reason, reported in the error's
-message: a `HausRuleRejectedError` (`rule-rejected`), with the type's id
-(`type`: `@haus-fmt/money@1#Currency`) and the rule's name (`rule`: `iso`)
-as fields and JSON members. It is handed the value the type's schema decoded without any codec,
-whatever codecs are set for the type or the types inside it (`BBox`'s rule
-sees its corners as decoded `LatLng`s, whatever a `LatLng` codec makes of
-them). `@haus-fmt/effect` takes the same `Rule` and hands it the same value.
-The official rules are exported as `Rule`s: `currencyRule`, `latLngRule`,
-`bboxRule`, `uuidRule`. Checking only (`checkText(schema, type, text)`)
-checks the same rules on the same values, on by default (given a schema file
-alone, the official packages' rules).
-
-A broken `rules` field (a type the schema doesn't define, one with
-parameters, a `Stream`, a rule name that isn't `[a-z][a-z0-9-]*`, its prose
-`rules/<name>.md` missing from a directory) is `package-manifest`, shape-only
-or not.
+A rule that doesn't load fails the compile at its place (`rule-invalid`,
+`rule-too-large`). A package whose manifest still has the field `rules` of
+packages draft 0.2 is `package-manifest` at the import that reaches it, and
+an import of the former package `@haus-fmt/uuid` that isn't found says to
+import `std/uuid`.
 
 ## Codecs
 
@@ -231,7 +217,8 @@ const withDates = Result.flatMap(schema, Schema.withCodec(instantAsDate))
 // Schema.decode(withDates, Order)(text): every Instant is a Date, in the types too
 ```
 
-A codec runs after the type's schema and its rule: it can reject more values,
+A codec runs after the type's schema, its rules included, and carries no rules
+of its own: it chooses a host type, and can reject more values,
 never fewer. What `decode` fails with is your own error, kept and typed:
 decoding fails with a `HausCodecRejectedError<E>` (`codec-rejected`, at the
 type's place), its `type` the codec's type id and its `cause` your error,
@@ -247,7 +234,7 @@ const shopCurrency = Codec.make(Currency, {
 // failure instanceof HausCodecRejectedError → failure.cause: UnsupportedCurrency
 ```
 
-A value the package's rule rejects is the rule's (`rule-rejected`), never the
+A value a rule rejects is the rule's (`rule-rejected`), never the
 codec's. Inside a `Secret` either rejection is `invalid-secret`; a failing
 `encode` is `cannot-encode`. When codecs nest (a `Currency` codec inside a
 `Money` one), they run inside out, and the outer codec receives the inner
@@ -318,7 +305,7 @@ Result.match(parse("Heartbeat\n{ at: 1 }"), {
 |---|---|
 | `@haus-fmt/haus` | everything above |
 | `@haus-fmt/haus/node` | `nodeFiles`: file access for Node and Bun (`node:fs`), the only module that imports `node:*` |
-| `@haus-fmt/haus/money`, `/geo`, `/uuid` | the official packages: their values, handles and rule functions |
+| `@haus-fmt/haus/money`, `/geo`, `/uuid` | the official packages' values and handles, and std/uuid's handle |
 | `@haus-fmt/haus/internal` | the internals for first-party tools (Effect, the import tool, the editor); not a stable API |
 
 Typed `.haus` imports: [`@haus-fmt/import`](../import). Effect: [`@haus-fmt/effect`](../effect).

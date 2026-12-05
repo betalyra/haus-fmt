@@ -7,10 +7,10 @@ supports it, so no registry token is stored in the repository's secrets.
 | Language | Packages | Where | How | Status |
 |---|---|---|---|---|
 | TypeScript | `@haus-fmt/haus`, `@haus-fmt/effect`, `@haus-fmt/import` | npm | changesets, [release.yml](.github/workflows/release.yml) | published, 0.1.0 |
-| Schema packages | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid` | npm | | 1.0.0 published, deprecated: built into `@haus-fmt/haus` |
+| Schema packages | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid` | npm | | 1.0.0 published, deprecated: money and geo built into `@haus-fmt/haus`, uuid replaced by `std/uuid` |
 | Zig, C | the Zig package, `libhaus` | GitHub release | tag `zig-vX.Y.Z`, [zig-release.yml](.github/workflows/zig-release.yml) | published, 0.1.0 |
-| Rust | `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build`, `haus-fmt-cli`; `haus-fmt-money`, `-geo`, `-uuid` | crates.io | a version bump merged to main, [rust-release.yml](.github/workflows/rust-release.yml) | published, 0.2.0 (schema crates 1.0.0) |
-| Python | `haus-fmt`; `haus-fmt-money`, `-geo`, `-uuid` | PyPI | a version bump merged to main, [python-release.yml](.github/workflows/python-release.yml) | published, 0.1.0 (schema packages 1.0.0, deprecated: built into `haus-fmt`) |
+| Rust | `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build`, `haus-fmt-cli`; `haus-fmt-money`, `-geo` | crates.io | a version bump merged to main, [rust-release.yml](.github/workflows/rust-release.yml) | published, 0.2.0 (schema crates 1.0.0; `haus-fmt-uuid` 1.0.0 not released again, replaced by `std/uuid`) |
+| Python | `haus-fmt`; `haus-fmt-money`, `-geo` | PyPI | a version bump merged to main, [python-release.yml](.github/workflows/python-release.yml) | published, 0.1.0 (schema packages 1.0.0, deprecated: built into `haus-fmt`; `haus-fmt-uuid` 1.0.0 too, replaced by `std/uuid`) |
 | Go | `github.com/betalyra/haus-fmt/go` | the Go proxy, from git tags | tag `go/vX.Y.Z` | published, v0.1.0 |
 | Swift | `Haus` (root `Package.swift`) | SwiftPM, from git tags | tag `vX.Y.Z` | published, 0.1.0 |
 | JVM | `org.haus-fmt:haus`, `org.haus-fmt:haus-kotlin` | Maven Central | a version bump merged to main, [jvm-release.yml](.github/workflows/jvm-release.yml) (secrets, no OIDC) | published, 0.1.0 |
@@ -24,9 +24,8 @@ Three packages from the pnpm workspace in `typescript/`:
 
 - `@haus-fmt/haus`, `@haus-fmt/effect` and `@haus-fmt/import` share one version
   (a `fixed` group in [typescript/.changeset/config.json](typescript/.changeset/config.json)).
-- The official schema packages `@haus-fmt/money`, `@haus-fmt/geo` and
-  `@haus-fmt/uuid` are built into `@haus-fmt/haus` (`@haus-fmt/haus/money`, …)
-  and `@haus-fmt/effect` (spec/packages.md §3), byte for byte the files in
+- The official schema packages `@haus-fmt/money` and `@haus-fmt/geo` are built
+  into `@haus-fmt/haus` (`@haus-fmt/haus/money`, …) and `@haus-fmt/effect` (spec/packages.md §3), byte for byte the files in
   `extensions/`. Their npm packages are private now and not published again;
   their 1.0.0 on npm is deprecated with `npm deprecate`, naming the new
   import. Their version is still in `extensions/<name>/package.json`, set by
@@ -125,13 +124,13 @@ an app that is a member of the Marketplace publisher. The setup, once:
 
 ## Rust
 
-Seven crates from the Cargo workspace in `rust/`:
+Six crates from the Cargo workspace in `rust/`:
 
 - `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build` and `haus-fmt-cli` share the
   version in `rust/Cargo.toml` (`workspace.package.version`). Their
   dependencies on each other name it too (`version = "0.2.0"` next to
   `path`): bump those with it.
-- The schema crates `haus-fmt-money`, `-geo` and `-uuid` (in `extensions/`)
+- The schema crates `haus-fmt-money` and `-geo` (in `extensions/`)
   are the official packages in Rust, which has no built-in copy of them
   (spec/packages.md §3, "Cargo"). Each has its package's version: the one in
   `extensions/<name>/package.json`, which
@@ -205,8 +204,8 @@ secret: a fine-grained token that can write the contents of
 
 ## Python
 
-Four projects: `haus-fmt` (`python/`, built with uv) and the schema packages
-`haus-fmt-money`, `-geo` and `-uuid` (`extensions/*/python/`, built with
+Three projects: `haus-fmt` (`python/`, built with uv) and the schema packages
+`haus-fmt-money` and `-geo` (`extensions/*/python/`, built with
 hatchling, which copies the schema files into the module). The official
 packages are built into `haus-fmt` now, so the schema
 packages are deprecated: their 1.0.0 stays on PyPI, and they are not
@@ -346,10 +345,8 @@ or a git dependency, or as a copy in their project. What it is:
 
 | File | |
 |---|---|
-| `package.haus` | the manifest: `name`, `version`, and `rules` when some of its types have a rule (`rules: { "Id": "ulid" }`, packages.md §4) |
-| `schema.haus` | the schema; it imports packages by name, never files |
-| `rules/<name>.md` | each rule the manifest names, in prose: which values of the type it accepts (packages.md §6); required for a package read from files |
-| `rules/<name>.vectors.haus` | the rule's test vectors: examples every implementation of it must pass |
+| `package.haus` | the manifest: `name` and `version` (packages.md §4) |
+| `schema.haus` | the schema: its types and their rules, in the rule language (spec/rules.md), with `ok` and `bad` examples; it imports packages by name, never files |
 
 - **Nothing looks for it.** No binding or tool searches `node_modules`, Cargo
   or Python projects. A program gives a compile its packages: as values (a
@@ -357,15 +354,13 @@ or a git dependency, or as a copy in their project. What it is:
   packages (`haus check --package`, `--packages`).
 - **A bundle per language.** A library that publishes the package for a
   language exports its package value, a bundle: the manifest and schema
-  texts, the implementations of its rules in that language, and the bundles
-  of the packages its schema imports, which it gets through its language's
-  own imports. In TypeScript `Package.make({ manifest, schema, rules,
-  dependencies })`; in Rust the crate is the package (a build script and
-  `links`, as in `extensions/money`). A program that gets the package
-  without rule implementations (from a directory, say) must supply them or
-  take the package shape-only, else its compile fails with `missing-rule`.
-- **The official packages are built in.** `@haus-fmt/money`, `@haus-fmt/geo`
-  and `@haus-fmt/uuid` are part of every compile and can't be replaced: a
+  texts, and the bundles of the packages its schema imports, which it gets
+  through its language's own imports. In Rust the crate is the package (a
+  build script and `links`, as in `extensions/money`). The rules are in the
+  schema text, and every binding checks them, always: there is nothing to
+  implement per language.
+- **The official packages are built in.** `@haus-fmt/money` and
+  `@haus-fmt/geo` are part of every compile and can't be replaced: a
   copy given with one of their names must be byte for byte the built-in
   one (`duplicate-package`). A bundle never carries them; a schema that
   imports one names it, and the built-in one is used.
@@ -375,8 +370,8 @@ or a git dependency, or as a copy in their project. What it is:
   `peerDependencies`.
 
 Before each release, `haus package check` in the package's directory
-checks it as its users will see it: the manifest and its `rules` field, the
-schema, each rule's prose in `rules/`, the vectors, and the
+checks it as its users will see it: the manifest, the schema with its
+rules and their examples, and the
 `package.json`, `Cargo.toml` and `pyproject.toml` next to it (versions,
 files shipped, dependencies, no install scripts). See
 [docs/cli.md](docs/cli.md#haus-package-check).

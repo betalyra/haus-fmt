@@ -134,7 +134,7 @@ func (t Type) Decode(v haus.Value, opts ...ValueOption) (Decoded, error) {
 // Encode checks a value against the type and returns the value to write
 // (spec §15): what Decode gives for it, with every secret in full. Without
 // [RevealSecrets], a value of a Secret type is refused, with cannot-encode at
-// the secret. A value a package's rule or a codec rejects is cannot-encode
+// the secret. A value a type's rule or a codec rejects is cannot-encode
 // at the place of its type. With limits ([WithLimits]) lower than the
 // defaults the value was built with, it is checked against them: its depth,
 // lengths, numbers and size (too-many-nodes, at $).
@@ -306,6 +306,7 @@ type walker struct {
 	encoding bool
 	reveal   bool // encoding writes secrets in full
 	reading  bool // v is JSON read as by the import: schema-based JSON (§16.3)
+	noRules  bool // the types' rules are not checked: a rule's examples (spec/rules.md §4.4)
 	// parsed is set when v is what the parser read with lim: its raw parts
 	// are within the limits.
 	parsed bool
@@ -392,14 +393,6 @@ func (w *walker) fail(code haus.ErrorCode, format string, args ...any) error {
 	return &haus.Error{Code: code, Message: fmt.Sprintf(format, args...), Path: pathString(w.path)}
 }
 
-// ruleRejected is the error for a value the package's rule of inst rejected
-// with err (spec/packages.md §6): rule-rejected, with the type's id and the
-// rule's name, and the rule's reason as the message.
-func (w *walker) ruleRejected(inst *instance, err error) error {
-	return &haus.Error{Code: haus.CodeRuleRejected, Message: messageOf(err), Path: pathString(w.path),
-		Type: inst.id, Rule: inst.ruleName}
-}
-
 // child decodes v with t one level deeper, at the step s.
 func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 	// A scalar decoded as it is takes a shorter way, with the same counts
@@ -422,11 +415,10 @@ func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 	return w.nest(v, t, 1)
 }
 
-// hasRule reports whether t, or a named type it stands for, has a
-// package's rule.
+// hasRule reports whether t, or a named type it stands for, has a rule.
 func hasRule(t *typ) bool {
 	for x := t; x.kind == kRef; x = x.inst.body {
-		if x.inst.rule != nil {
+		if x.inst.lang != nil {
 			return true
 		}
 	}
@@ -570,21 +562,20 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 	if err != nil {
 		return out, changed, err
 	}
-	// A package's rule is checked on the value the schema decoded, before
-	// any codec, also behind other names (spec/packages.md §6).
+	// A type's rule is checked on the value the schema decoded, after its
+	// parts and before any codec, also behind other names (spec/rules.md
+	// §9.1).
 	for x := t; x.kind == kRef; x = x.inst.body {
-		if x.inst.rule == nil {
-			continue
-		}
-		if w.writing {
-			return nil, false, errTwoPasses // checked on the value encoded
-		}
-		if rerr := x.inst.rule(out); rerr != nil {
-			if w.encoding {
-				return nil, false, w.fail(haus.CodeCannotEncode, "%s is rejected by its package's rule %s: %s",
-					x.inst.id, x.inst.ruleName, messageOf(rerr))
+		if x.inst.lang != nil && !w.noRules {
+			if w.writing {
+				return nil, false, errTwoPasses // checked on the value encoded
 			}
-			return nil, false, w.ruleRejected(x.inst, rerr)
+			if msg, bad := x.inst.lang.check(out); bad {
+				if w.encoding {
+					return nil, false, w.fail(haus.CodeCannotEncode, "%s is rejected by its rule: %s", x.inst.id, msg)
+				}
+				return nil, false, &haus.Error{Code: haus.CodeRuleRejected, Message: msg, Path: pathString(w.path), Type: x.inst.id}
+			}
 		}
 	}
 	if len(w.codecs) == 0 {
@@ -1049,7 +1040,7 @@ func (w *walker) time(v haus.Value, name string, t *typ) (haus.Value, bool, erro
 	if x.Len() != 1 || !ok {
 		return nil, false, w.fail(haus.CodeTypeMismatch, "write %s(\"…\") with one string", name)
 	}
-	if err := CheckTime(name, s.String()); err != nil {
+	if err := timeProblem(timeRule(name), name, s.String()); err != nil {
 		w.path = append(w.path, step{index: 0})
 		return nil, false, w.fail(haus.CodeInvalidTime, "%v", err)
 	}

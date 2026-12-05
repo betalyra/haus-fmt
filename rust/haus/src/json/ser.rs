@@ -11,7 +11,7 @@
 use super::{Json, JsonNumber, JsonObject, ToJson, base64};
 use crate::de::{AnyTag, Bytes, Decimal, Int, Unknown};
 use crate::ser::{check_bytes, check_key, check_length, check_number, check_tag};
-use crate::{Codec, Encode, EncodeError, Encoder, ErrorCode, Rule, Secret, Segment, Value};
+use crate::{Codec, Encode, EncodeError, Encoder, ErrorCode, Ruled, Secret, Segment, Value};
 use std::collections::BTreeMap;
 
 type R = Result<Json, EncodeError>;
@@ -181,17 +181,17 @@ where
     C::encode(x).to_json_with(e)
 }
 
-/// A value `x` of a type with the package rule `Ru` (packages.md §6): the
+/// A value `x` of a type with the rule `Ru` (rules.md §9.1): the
 /// rule decides on the haus value `x` encodes to, and a value it rejects is
 /// `cannot-encode`, at the place of the type; then `x` is written.
-pub fn ruled<Ru: Rule, T: Encode + ToJson + ?Sized>(x: &T, e: Encoder) -> R {
+pub fn ruled<Ru: Ruled, T: Encode + ToJson + ?Sized>(x: &T, e: Encoder) -> R {
     crate::ser::ruled::<Ru>(x.encode_with(e)?, e)?;
     x.to_json_with(e)
 }
 
-/// A type with the package rule `Ru` and the codec `C`: back to its base
+/// A type with the rule `Ru` and the codec `C`: back to its base
 /// type, checked by the rule, then written.
-pub fn codec_ruled<C: Codec, Ru: Rule>(x: &C::Target, e: Encoder) -> R
+pub fn codec_ruled<C: Codec, Ru: Ruled>(x: &C::Target, e: Encoder) -> R
 where
     C::Base: ToJson,
 {

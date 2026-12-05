@@ -23,13 +23,16 @@
 //! uses its types, without and with a codec for a type that the packages'
 //! types contain (the codec closure, spec §13.4).
 //!
+//! lang.schema.haus has rules in the rule language (spec/rules.md), one in
+//! an imported file: tests/rule_language.rs decodes and encodes with its types.
+//!
 //! travel.schema.haus uses a package (packages/travel) that uses the
 //! official packages: tests/rules.rs uses its types with the codecs of
 //! their crates (`haus_money::Iso`, `haus_geo::Wgs84`, …), and
-//! looser.schema.haus with iso's codec for Money and a looser one of its
-//! own for Currency (the vectors' `looser`), and reshaped.schema.haus with
-//! codecs of its own for LatLng inside the geo package's BBox (the vectors'
-//! `reshaped`, and one that changes the value).
+//! looser.schema.haus with the money crate's codec for Money and a looser
+//! one of its own for Currency, and reshaped.schema.haus with codecs of its
+//! own for LatLng inside the geo package's BBox (one that gives another host
+//! value, and one that changes the value).
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -42,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .codec("haus-build-tests/app/shared/money#Money", "crate::Cents")
         .compile_as("app/main/order.schema.haus", "app_typed")?;
     haus_build::Config::new().compile_as("shop.schema.haus", "shop")?;
+    haus_build::Config::new().compile_as("lang.schema.haus", "lang")?;
     haus_build::Config::new()
         .codec("@haus-test/money@1#Money", "crate::Cents")
         .compile_as("shop.schema.haus", "shop_typed")?;

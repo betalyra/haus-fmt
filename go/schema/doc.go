@@ -6,14 +6,15 @@
 // reads a schema file and its relative imports, [ReadPackage] and
 // [ReadPackages] read packages, and [NewSources] and [NewPackage] make the
 // same from plain data. [Compile] reads no file: it is given the sources and
-// the packages ([WithPackage]); the official packages @haus-fmt/money,
-// @haus-fmt/geo and @haus-fmt/uuid are built in, with their rules on. [Parse]
-// compiles a schema from text. Every rule of spec §14 and §13.3 is checked
-// when a schema is compiled, so a [Schema] decodes in time linear in the
+// the packages ([WithPackage]); the standard modules std/time and std/uuid
+// and the official packages @haus-fmt/money and @haus-fmt/geo are built in.
+// [Parse] compiles a schema from text. Every rule of spec §14 and §13.3 is
+// checked when a schema is compiled, and the rules of its types
+// (spec/rules.md) are loaded, so a [Schema] decodes in time linear in the
 // input.
 //
 //	sources, err := schema.ReadSources("order.schema.haus")
-//	s, err := schema.Compile(sources, schema.WithPackage(acme.ShapeOnly()), schema.WithCodec(schema.InstantTime))
+//	s, err := schema.Compile(sources, schema.WithPackage(acme), schema.WithCodec(schema.InstantTime))
 //	order, err := s.Type("Order")
 //	decoded, err := order.Parse(src)
 //
@@ -21,13 +22,12 @@
 // (-0 as 0), floats in their one spelling, the fields an open record
 // doesn't list left out, and everything else as it was, each secret hidden
 // ([Decoded]). Errors are *haus.Error values with a code (spec §17) and the
-// path of the failing value ($.items[2].price). A package's [Rule] is
-// checked on that value, before any codec: a value it rejects is
-// rule-rejected, with the type's id and the rule's name in
-// [haus.Error.Type] and [haus.Error.Rule]. A compile fails with
-// missing-rule for a reached type whose rule the program has no
-// implementation of ([Package.WithRule], [Package.ShapeOnly]). std/time's
-// types are checked by their rule ([CheckTime]). [Codec] chooses host types
+// path of the failing value ($.items[2].price). A type's rule, written in
+// the rule language in its schema (a package's, a standard module's or the
+// application's own), is checked on that value by the rule engine, always,
+// before any codec: a value it rejects is rule-rejected, with the type's id
+// in [haus.Error.Type] and the rule's message; a std/time string its rule
+// rejects is invalid-time ([CheckTime]). [Codec] chooses host types
 // (spec §13.4): [Decode] and [DecodeAs] give them, [EncodeFrom] encodes
 // them; a codec's own error is codec-rejected, with the codec's type id and
 // the error as [haus.Error.Cause] (errors.As and errors.Is reach it).

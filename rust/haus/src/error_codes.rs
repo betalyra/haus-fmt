@@ -114,7 +114,7 @@ pub enum ErrorCode {
     DuplicateTag,
     /// `closed-empty-variant`: `closed < >`: a closed variant without tags accepts nothing. Checked as written: `closed < ...E >` is accepted even when `E` has no tags. Reported at (informative): The `<`.
     ClosedEmptyVariant,
-    /// `invalid-spread`: A spread of something that can't be spread: not a named type, a type with parameters, a `Stream`, a type of the prelude (`...Bool`), or a record spread into a variant (or a variant into a record). An alias or a generic instance is spread as what it stands for. Reported at (informative): The name after `...`.
+    /// `invalid-spread`: A spread of something that can't be spread: not a named type, a type with parameters, a `Stream`, a type of the prelude (`...Bool`) or of a standard module (`...Date`), or a record spread into a variant (or a variant into a record). An alias or a generic instance is spread as what it stands for. Reported at (informative): The name after `...`.
     InvalidSpread,
     /// `spread-cycle`: A type spreads itself, directly or through other types. Reported at (informative): A definition in the cycle, at its `type`.
     SpreadCycle,
@@ -136,15 +136,21 @@ pub enum ErrorCode {
     AttributeSpace,
     /// `attribute-on-spread`: An attribute on a spread. The fields and tags a spread copies keep their own attributes. Reported at (informative): The attribute's `@`.
     AttributeOnSpread,
+    /// `rule-invalid`: A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls. Reported in the order of rules.md §8.1. Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
+    RuleInvalid,
+    /// `rule-too-large`: A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, patterns or expressions nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind; also text nested too deep to read (at least 2000 levels). Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
+    RuleTooLarge,
+    /// `rule-example`: An example of a rule that doesn't hold, found by a tool that runs examples (`haus package check`, `haus check`, editors, the conformance suite; rules.md §10): an `ok` value that doesn't decode as the type, or a `bad` value that doesn't fail with `rule-rejected` at `$` for the type's own rule. A binding's runtime compile doesn't run examples. Reported at (informative): The example.
+    RuleExample,
     /// `unknown-module`: An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that breaks npm's rules (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf). Reported at (informative): The import, at its `import`.
     UnknownModule,
     /// `unknown-import`: An import names a type the module doesn't have, or no type at all. Reported at (informative): The type's name in the import.
     UnknownImport,
     /// `duplicate-import`: The same type name is imported twice. Reported at (informative): The second name in the imports.
     DuplicateImport,
-    /// `import-unavailable`: The schema imports a package or file, and the tool reading it has no way to find one (no module resolver): only standard modules can be imported there. Reported at (informative): The import, at its `import`.
+    /// `import-unavailable`: The schema imports a file (`import ./common`), and it was given without files to import from: a schema compiled from text, with no directory or resolver for its relative imports. Standard modules and packages can still be imported there (the official packages built in, and the packages given); an import of a package that nothing gives is `import-not-found`. Reported at (informative): The import, at its `import`.
     ImportUnavailable,
-    /// `import-not-found`: An imported package or file can't be found: no package of that name was given to the build, the path is wrong, the file is not a regular file (a directory, a FIFO, a device) or is spelled otherwise than its directory lists it, a directory on its way can't be listed, a name on a relative import's path is a symbolic link (which a relative import never follows), whether the file is in a package's directory can't be checked (a directory between it and the build's root can't be listed), or the package given names another package in its manifest (§13.3). Reported at (informative): The import, at its `import`.
+    /// `import-not-found`: An imported package or file can't be found: no package of that name was given to the build, the path is wrong, the file is not a regular file (a directory, a FIFO, a device) or is spelled otherwise than its directory lists it, a directory on its way can't be listed, a name on a relative import's path is a symbolic link (which a relative import never follows), whether the file is in a package's directory can't be checked (a directory between it and the build's root can't be listed), the package's directory lists no `schema.haus` spelled so (`Schema.haus` is none), or the package given names another package in its manifest (§13.3). Reported at (informative): The import, at its `import`.
     ImportNotFound,
     /// `import-outside-root`: A relative import reaches a file outside the build's root directory (§13.3): by default the directory of the schema file the build starts from, or the directory given as the build's `root` option. Its `..` names go above the root: it is rejected before anything is looked at (a relative import follows no symbolic link, so it can't leave the root otherwise). Also a `root` option that doesn't contain the schema file the build starts from. Reported at (informative): The import, at its `import`. A `root` option that doesn't contain the entry file: no place.
     ImportOutsideRoot,
@@ -152,14 +158,12 @@ pub enum ErrorCode {
     ImportVersion,
     /// `import-cycle`: Schema files import each other in a cycle. Reported at (informative): The import that closes the cycle, at its `import`.
     ImportCycle,
-    /// `duplicate-package`: One schema reaches two different packages with the same name: two versions of one package (also two major versions), two copies of one version whose files differ, or two packages that call themselves the same. Byte-identical copies are one package. Also a copy of an official package (`@haus-fmt/…`) given to a compile, as a value, by its directory or in a folder, that isn't byte for byte the one built into the binding, whether a schema imports it or not: an official package can't be replaced (packages.md §3). Reported at (informative): The import that reaches the second package, at its `import`. A copy of an official package: no place; the message names where it was given.
+    /// `duplicate-package`: A compile is given two different packages with the same name: two versions of one package (also two major versions), two copies of one version whose files differ, or two packages that call themselves the same. Byte-identical copies are one package, and a package given by its directory is used instead of one found in a folder. Also a copy of an official package (`@haus-fmt/…`) that isn't byte for byte the one built into the binding: an official package can't be replaced. Checked when the compile starts, on every package given (as a value, by its directory or in a folder), whether a schema imports the name or not (packages.md §3). Reported at (informative): No place: the message names the package and where each copy was given.
     DuplicatePackage,
-    /// `undeclared-package`: No longer reported. A build is never searched for packages: every package a schema imports is one given to the build (packages.md), so no import can reach a package its project didn't declare, and an import of a package that wasn't given is `import-not-found`. The code is kept, unused, until the catalogue's 1.0, so that it isn't reused for another mistake. Reported at (informative): Never reported.
+    /// `undeclared-package`: A schema package imports a package its wrapper doesn't declare: the `schema.haus` imports a package that the `package.json`, `Cargo.toml` or `pyproject.toml` it is published with doesn't list as a dependency, so a project installing it wouldn't get that package. Reported by package checks such as `haus package check`. A build never reports it: every package a schema imports is one given to the build (packages.md), and an import of a package that wasn't given is `import-not-found`. Reported at (informative): No place in text: the message names the package and the wrapper.
     UndeclaredPackage,
-    /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB. Also a `rules` field that breaks its rules (packages.md §4), checked on each package a schema reaches: not a record of strings, a type the package's `schema.haus` doesn't define without parameters (or defines as a `Stream`), a rule name that isn't `\[a-z\]\[a-z0-9-\]*`, or, for a package read from files, a rule without its regular file `rules/<name>.md`. Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory, and a `rules` field: no place.
+    /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
     PackageManifest,
-    /// `missing-rule`: The schema reaches a type that its package gives a rule (its manifest's `rules`, packages.md §4, §6), and the program has no implementation of that rule: neither built in (the official packages' rules), nor carried by the package's bundle, nor supplied by the program. Compiling fails, unless the program takes the package shape-only (packages.md §7). Only types the schema's definitions reach count, directly or through other types; a rule on a type nothing decodes is not required. One error lists every type id the program lacks a rule for, as its field `missing` (each entry `type` and `rule`, sorted by type id; a member of its JSON form). Tools that check data without a program (`haus check`, editors) report it instead as a hint, once per import of such a package. Reported at (informative): Nowhere: it is about the program's rules, one error naming every such type id. From a tool: the import of the package, as a hint.
-    MissingRule,
     /// `package-version`: A package's `package.haus` has another version than the package manager gives the package (the `version` of its `package.json`, its Cargo version). A check implementations SHOULD make (packages.md §4), also for a package given explicitly by its directory that has a `package.json` next to its manifest. A subdirectory of a folder of packages with such a version is skipped instead, like one with a broken manifest, and named when an import isn't found; a `package.json` beside a package given by its directory that can't be read is ignored, by every implementation. Reported at (informative): The import that reaches the package; the message names both versions.
     PackageVersion,
     /// `package-path`: A schema package refers to a file it may not: its `schema.haus` imports a file (`import ./x`) instead of a package; its `package.haus` or `schema.haus` is a symbolic link or not a regular file; or a file outside any package imports a file in a package's directory (`import ./node_modules/x/y`). The file is not read. Reported at (informative): The import that reaches the file; the message names the file.
@@ -170,10 +174,8 @@ pub enum ErrorCode {
     PackageCrate,
     /// `package-install-script`: A schema package runs code when it is installed: an npm `preinstall`, `install` or `postinstall` script, or a `binding.gyp`, for which npm runs node-gyp. A schema package is data and MUST NOT need code to install (§13.3). Reported at (informative): No place in text: the message names the package and the script.
     PackageInstallScript,
-    /// `package-files`: A package manager's configuration doesn't ship a file of the schema package: `package.haus`, `schema.haus`, or a rule's prose or vectors. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything. Reported at (informative): No place in text: the message names the package and the file.
+    /// `package-files`: A package manager's configuration doesn't ship a file of the schema package: `package.haus` or `schema.haus`. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything. Reported at (informative): No place in text: the message names the package and the file.
     PackageFiles,
-    /// `rule-vectors`: A rule's test vectors of a schema package are malformed (packages.md §6): the rule has no prose (`rules/<name>.md`) next to its vectors; a vector isn't `Accept { type, value, output?, reshaped?, note? }` or `Reject { type, value, looser?, note? }` with string fields, `reshaped` and `looser` lists of strings, and no others (only an `Accept` has an `output` and `reshaped`, only a `Reject` `looser`); its `type`, or a type that `reshaped` or `looser` names, isn't a type of the package without parameters; its `value` or `output` isn't one haus value; or an accepted value or its output isn't valid for its type, which a rule checked after the schema can't accept. Also a rule name that isn't `\[a-z\]\[a-z0-9-\]*`, and a vectors file with no vectors. Reported at (informative): The vector's place in its file, or the rule when its prose is missing.
-    RuleVectors,
     /// `package-wrapper`: A package manager's file of a schema package can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `\[package\]`. Reported by package checks such as `haus package check`. Reported at (informative): No place in text: the message names the file.
     PackageWrapper,
     /// `codec-unreachable`: A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4). Reported at (informative): The place of the codec's type in the schema, or in the value (§15).
@@ -196,19 +198,19 @@ pub enum ErrorCode {
     UnknownTag,
     /// `wrong-payload`: A listed tag with another payload than its case says: arguments for a tag without payload, the wrong number of arguments, a positional payload where a record is expected, such as `Circle(1.5)` for the case `Circle { r: Float64 }` (§15). Reported at: The variant.
     WrongPayload,
-    /// `invalid-time`: A std/time value whose text the std/time rule rejects: a day that doesn't exist, a missing offset, a lowercase `t` (spec/std/time.md). Reported at: The string: `$\[0\]` for `Date("2026-02-30")`.
+    /// `invalid-time`: A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15). Reported at: The string: `$\[0\]` for `Date("2026-02-30")`.
     InvalidTime,
     /// `invalid-secret`: A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). Reported at: The secret itself, never a place inside it.
     InvalidSecret,
-    /// `rule-rejected`: A value its type's schema accepts and a package's rule rejects (packages.md §6), such as an amount whose currency the rule `iso` of `@haus-fmt/money` doesn't accept. The error names the type id of the type whose rule it is (`type`) and the rule (`rule`); its message is the rule's reason. A rule rejects the same value whatever codecs the application sets. Reported at: The place of the type whose rule rejects: `$\[1\]`, the currency, for `Money(1, US)`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type or rule.
+    /// `rule-rejected`: A value its type's shape accepts and the type's rule rejects (rules.md §9): a rule written in the rule language, in any schema file, a package's `schema.haus` too, such as a latitude of 91 for `@haus-fmt/geo`'s `LatLng`. Every schema binding checks rules, always, also in a check-only mode and in schema-based JSON. The error names the type id of the type whose rule it is (`type`); its message is the failing condition's message (rules.md §9.3). A rule rejects the same value whatever codecs the application sets. Reported at: The place of the type whose rule rejects: `$.at` for `{ at: LatLng(91, 0) }`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
     RuleRejected,
-    /// `codec-rejected`: A value its type's schema (and its package's rule, if it has one) accepts and the application's codec for the type rejects (§13.4). The error names the type id the codec is set for (`type`) and keeps the value the codec failed with (`cause`), from which its message comes. A package's rule's rejection is `rule-rejected`, never this. Reported at: The place of the codec's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
+    /// `codec-rejected`: A value its type's schema (its rule included, if it has one) accepts and the application's codec for the type rejects (§13.4). The error names the type id the codec is set for (`type`) and keeps the value the codec failed with (`cause`), from which its message comes. A rule's rejection is `rule-rejected`, never this. Reported at: The place of the codec's type: of the innermost that rejects (§13.4). Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
     CodecRejected,
     /// `cannot-encode`: Encoding: a value of the program's language that the type can't write, such as a JavaScript number for an `Int` that expects a bigint, or a string that is no valid `Date`, or a host value a codec rejects (§13.4). A decoded `Secret`, which an encoder writes only when told to reveal secrets (`revealSecrets`, §15, "Encoding a secret"). Building a value in code (§11): a string or key with an unpaired surrogate, which has no UTF-8 form, or, in a binding whose strings are bytes, one that isn't valid UTF-8; or something that is no haus value (an object of another type where a value or a number is expected). Rejected when the value is built. Reported at: The place of the value in the type being encoded; for a codec's rejection, the place of the codec's type; for a secret, the secret, never a place inside it. Building a value in code: the constructor, informative (§11).
     CannotEncode,
     /// `cyclic-value`: Encoding: a value contains itself, so it has no finite text. Reported at: The place of the value that contains itself, or `$`.
     CyclicValue,
-    /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose size differs from the one recorded when it was built (§7). A value used as it was built never has this error. Reported at: `$`: the value given to the writer, the canonical form or the hash; `$\[i\]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$\[0\]`). From `equals` or `compare`: `$`, and the message says which operand.
+    /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose size differs from the one recorded when it was built (§7). A value used as it was built never has this error. A binding whose values are plain data, which records no size (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `too-many-nodes` there (§11, "Plain-data values"). Reported at: `$`: the value given to the writer, the canonical form or the hash; `$\[i\]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$\[0\]`). From `equals` or `compare`: `$`, and the message says which operand.
     ValueChanged,
     /// `step-budget`: Decoding or encoding took more steps than the input justifies, a sign of a schema doing unbounded work. Bindings MUST bound the work of one decode (§9.8). Reported at: `$`: the whole decode or encode.
     StepBudget,
@@ -244,7 +246,7 @@ pub enum ErrorCode {
     UnlistedField,
     /// `unlisted-tag`: A hint: a tag an open variant doesn't list. A reader keeps it as an unknown value, but it may be a typo. Reported at: The variant. Never inside a `Secret` (§14).
     UnlistedTag,
-    /// `unused-codec`: A warning: a codec is set for an id that no type has (packages.md §7): not a type of the prelude or a standard module, nor of the schema's files and the packages they import. It never runs, so the values it was meant to check pass unchecked. Decoding is unchanged. A codec for the id of a type that can't have one (a generic type, `prelude#Maybe`, a `Stream` definition) is not this warning: the binding rejects it as a mistake of its configuration, with no code, as two codecs for one id (packages.md §7). Reported at: Nowhere: it is about the codecs the application set, reported once per id, where the binding learns which codecs are set or on request, through a function of the binding's.
+    /// `unused-codec`: A warning: a codec is set for an id that no type has (packages.md §7): not a type of the prelude or a standard module, nor of the schema's files and the packages they import. It never runs, so the values it was meant to check pass unchecked. Decoding is unchanged. A type the schema only spreads is a type of the schema: a codec for it is not this warning. A codec for the id of a type that can't have one (a generic type, `prelude#Maybe`, a `Stream` definition) is not this warning: the binding rejects it as a mistake of its configuration, with no code, as two codecs for one id (packages.md §7). Reported at: Nowhere: it is about the codecs the application set, reported once per id, where the binding learns which codecs are set or on request, through a function of the binding's.
     UnusedCodec,
 }
 
@@ -280,7 +282,7 @@ impl ErrorCategory {
 
 impl ErrorCode {
     /// Every code, in the catalogue's order.
-    pub const ALL: [ErrorCode; 120] = [
+    pub const ALL: [ErrorCode; 121] = [
         ErrorCode::InvalidUtf8,
         ErrorCode::VersionDirective,
         ErrorCode::ExpectedValue,
@@ -346,6 +348,9 @@ impl ErrorCode {
         ErrorCode::AttributeTwice,
         ErrorCode::AttributeSpace,
         ErrorCode::AttributeOnSpread,
+        ErrorCode::RuleInvalid,
+        ErrorCode::RuleTooLarge,
+        ErrorCode::RuleExample,
         ErrorCode::UnknownModule,
         ErrorCode::UnknownImport,
         ErrorCode::DuplicateImport,
@@ -357,14 +362,12 @@ impl ErrorCode {
         ErrorCode::DuplicatePackage,
         ErrorCode::UndeclaredPackage,
         ErrorCode::PackageManifest,
-        ErrorCode::MissingRule,
         ErrorCode::PackageVersion,
         ErrorCode::PackagePath,
         ErrorCode::PackageName,
         ErrorCode::PackageCrate,
         ErrorCode::PackageInstallScript,
         ErrorCode::PackageFiles,
-        ErrorCode::RuleVectors,
         ErrorCode::PackageWrapper,
         ErrorCode::CodecUnreachable,
         ErrorCode::FileTooLarge,
@@ -471,6 +474,9 @@ impl ErrorCode {
             ErrorCode::AttributeTwice => "attribute-twice",
             ErrorCode::AttributeSpace => "attribute-space",
             ErrorCode::AttributeOnSpread => "attribute-on-spread",
+            ErrorCode::RuleInvalid => "rule-invalid",
+            ErrorCode::RuleTooLarge => "rule-too-large",
+            ErrorCode::RuleExample => "rule-example",
             ErrorCode::UnknownModule => "unknown-module",
             ErrorCode::UnknownImport => "unknown-import",
             ErrorCode::DuplicateImport => "duplicate-import",
@@ -482,14 +488,12 @@ impl ErrorCode {
             ErrorCode::DuplicatePackage => "duplicate-package",
             ErrorCode::UndeclaredPackage => "undeclared-package",
             ErrorCode::PackageManifest => "package-manifest",
-            ErrorCode::MissingRule => "missing-rule",
             ErrorCode::PackageVersion => "package-version",
             ErrorCode::PackagePath => "package-path",
             ErrorCode::PackageName => "package-name",
             ErrorCode::PackageCrate => "package-crate",
             ErrorCode::PackageInstallScript => "package-install-script",
             ErrorCode::PackageFiles => "package-files",
-            ErrorCode::RuleVectors => "rule-vectors",
             ErrorCode::PackageWrapper => "package-wrapper",
             ErrorCode::CodecUnreachable => "codec-unreachable",
             ErrorCode::FileTooLarge => "file-too-large",
@@ -597,6 +601,9 @@ impl ErrorCode {
             ErrorCode::AttributeTwice => ErrorCategory::SchemaFiles,
             ErrorCode::AttributeSpace => ErrorCategory::SchemaFiles,
             ErrorCode::AttributeOnSpread => ErrorCategory::SchemaFiles,
+            ErrorCode::RuleInvalid => ErrorCategory::SchemaFiles,
+            ErrorCode::RuleTooLarge => ErrorCategory::SchemaFiles,
+            ErrorCode::RuleExample => ErrorCategory::SchemaFiles,
             ErrorCode::UnknownModule => ErrorCategory::Imports,
             ErrorCode::UnknownImport => ErrorCategory::Imports,
             ErrorCode::DuplicateImport => ErrorCategory::Imports,
@@ -608,14 +615,12 @@ impl ErrorCode {
             ErrorCode::DuplicatePackage => ErrorCategory::Imports,
             ErrorCode::UndeclaredPackage => ErrorCategory::Imports,
             ErrorCode::PackageManifest => ErrorCategory::Imports,
-            ErrorCode::MissingRule => ErrorCategory::Imports,
             ErrorCode::PackageVersion => ErrorCategory::Imports,
             ErrorCode::PackagePath => ErrorCategory::Imports,
             ErrorCode::PackageName => ErrorCategory::Imports,
             ErrorCode::PackageCrate => ErrorCategory::Imports,
             ErrorCode::PackageInstallScript => ErrorCategory::Imports,
             ErrorCode::PackageFiles => ErrorCategory::Imports,
-            ErrorCode::RuleVectors => ErrorCategory::Imports,
             ErrorCode::PackageWrapper => ErrorCategory::Imports,
             ErrorCode::CodecUnreachable => ErrorCategory::Imports,
             ErrorCode::FileTooLarge => ErrorCategory::Imports,
@@ -723,25 +728,26 @@ impl ErrorCode {
             ErrorCode::AttributeTwice => "Keep one of them.",
             ErrorCode::AttributeSpace => "Write the parenthesis right after the attribute's name, without a space.",
             ErrorCode::AttributeOnSpread => "Put the attribute on the fields or tags in the spread type.",
+            ErrorCode::RuleInvalid => "Change the rule as the message says; for an ambiguous pattern, restructure it so that the text the message gives has one reading.",
+            ErrorCode::RuleTooLarge => "Split the pattern or the conditions, or name inner parts with definitions of their own; the message names the limit.",
+            ErrorCode::RuleExample => "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects.",
             ErrorCode::UnknownModule => "Fix the module's name; a former standard module is now a package, which the message names.",
             ErrorCode::UnknownImport => "Import a type the module defines; the message lists them.",
             ErrorCode::DuplicateImport => "Import each name once.",
-            ErrorCode::ImportUnavailable => "Read the schema with a resolver that loads imports (from files or packages), or inline the types.",
-            ErrorCode::ImportNotFound => "Give the package to the build (packages.md), or fix the path.",
+            ErrorCode::ImportUnavailable => "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types.",
+            ErrorCode::ImportNotFound => "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).",
             ErrorCode::ImportOutsideRoot => "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package.",
             ErrorCode::ImportVersion => "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range.",
             ErrorCode::ImportCycle => "Move the shared types to a file both import.",
             ErrorCode::DuplicatePackage => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`.",
-            ErrorCode::UndeclaredPackage => "Give the package to the build.",
-            ErrorCode::PackageManifest => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version. Give a rule only to a type the schema defines without parameters, as `rules: { \"Code\": \"iso\" }`, with its prose in `rules/iso.md`.",
-            ErrorCode::MissingRule => "Use the library that publishes the package (its bundle carries the rule), supply the rule (`Package.withRule`), or take the package shape-only (`Package.shapeOnly`) if your program checks its values itself.",
+            ErrorCode::UndeclaredPackage => "Declare the package as a dependency in the wrapper.",
+            ErrorCode::PackageManifest => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version.",
             ErrorCode::PackageVersion => "Release both with the same version: change them together.",
             ErrorCode::PackagePath => "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too.",
             ErrorCode::PackageName => "Publish the package under its manifest's name: make the `name` of `package.json` the same.",
             ErrorCode::PackageCrate => "Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names.",
-            ErrorCode::PackageInstallScript => "Remove the script: a schema package is its manifest, its schema and its rules, and needs nothing run.",
-            ErrorCode::PackageFiles => "List `package.haus`, `schema.haus` and `rules` in what the package manager ships.",
-            ErrorCode::RuleVectors => "Write the rule in `rules/<name>.md`, and each vector as `Accept { type: \"T\", value: \"…\" }` or `Reject { type: \"T\", value: \"…\" }`, with values valid for `T`.",
+            ErrorCode::PackageInstallScript => "Remove the script: a schema package is its manifest and its schema (its rules are in the schema), and needs nothing run.",
+            ErrorCode::PackageFiles => "List `package.haus` and `schema.haus` in what the package manager ships.",
             ErrorCode::PackageWrapper => "Fix the file so that its package manager can read it.",
             ErrorCode::CodecUnreachable => "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs.",
             ErrorCode::FileTooLarge => "Split the schema into several files, or raise the limit if you trust the file.",
@@ -753,9 +759,9 @@ impl ErrorCode {
             ErrorCode::UnknownField => "Remove the field, fix its spelling, or add it to the schema.",
             ErrorCode::UnknownTag => "Use one of the variant's tags, fix the spelling, or add the tag to the schema.",
             ErrorCode::WrongPayload => "Write the payload the schema gives the tag: none, one record, or its positional arguments; the message says which.",
-            ErrorCode::InvalidTime => "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type.",
+            ErrorCode::InvalidTime => "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type.",
             ErrorCode::InvalidSecret => "Write a value of the secret's type; the value isn't shown, so check it where it comes from.",
-            ErrorCode::RuleRejected => "Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7).",
+            ErrorCode::RuleRejected => "Write a value the rule accepts: the rule, in the schema that defines the type, says which (its `by`, conditions and examples). To accept other values, use another type.",
             ErrorCode::CodecRejected => "Write a value the application's codec accepts; the codec (its cause, in the error) says which.",
             ErrorCode::CannotEncode => "Pass a value of the host type the binding documents for the type. For a secret, encode with `revealSecrets` if the program means to write it.",
             ErrorCode::CyclicValue => "Break the cycle before encoding.",

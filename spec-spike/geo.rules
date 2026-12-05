@@ -1,0 +1,17 @@
+// @haus-fmt/geo in the proposed rule language (spike): the draft's sketches of
+// LatLng and BBox, as written.
+
+type LatLng = closed < LatLng Float64 Float64 >
+  by "WGS 84, degrees, latitude first"
+  where LatLng(lat, lng):
+    lat in -90..90    otherwise "the latitude is not between -90 and 90",
+    lng in -180..180  otherwise "the longitude is not between -180 and 180"
+  ok  LatLng(38.7223, -9.1393)
+  bad LatLng(91, 0)
+
+type BBox = closed < BBox LatLng LatLng >
+  by "RFC 7946 section 5, south-west corner first"
+  where BBox(LatLng(south, _), LatLng(north, _)):
+    south <= north  otherwise "the south edge is north of the north edge"
+  ok  BBox(LatLng(0, 170), LatLng(10, -170))
+  bad BBox(LatLng(10, 0), LatLng(0, 0))

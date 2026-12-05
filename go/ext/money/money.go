@@ -2,12 +2,13 @@
 // @haus-fmt/money (extensions/money) Go host types: Money, an exact amount
 // with a currency, and Currency, a bare tag.
 //
-// The package itself and its rule are built into package schema
-// (spec/packages.md §3, §6): a schema imports it by name, and every compile
-// checks the rule iso, that a currency is three capital letters A–Z, the
-// shape of an ISO 4217 code (extensions/money/rules/iso.md), whatever
-// codecs are set. These codecs only choose the host type, and check the rule
-// again when they encode a host value:
+// The package itself is built into package schema (spec/packages.md §3),
+// its rules with it: a schema imports it by name, and every compile checks
+// the rule of Currency in its schema.haus, that a currency is three capital
+// letters A–Z, the shape of an ISO 4217 code, whatever codecs are set. These
+// codecs only choose the host type. They run after the schema's check, rules
+// included, and encoding checks the value a codec gives against the schema,
+// so a host value the rule rejects is cannot-encode ([schema.EncodeFrom]):
 //
 //	s, err := schema.Load("order.schema.haus", schema.WithCodec(money.Iso, money.IsoCurrency))
 //	total, err := schema.DecodeAs[money.Money](moneyType, v)
@@ -15,7 +16,6 @@ package money
 
 import (
 	"errors"
-	"fmt"
 
 	haus "github.com/betalyra/haus-fmt/go"
 	"github.com/betalyra/haus-fmt/go/schema"
@@ -43,14 +43,18 @@ var Iso = schema.NewCodec(MoneyID, decodeMoney, encodeMoney)
 // IsoCurrency is the codec for Currency with the host type [Currency].
 var IsoCurrency = schema.NewCodec(CurrencyID, decodeCurrency, encodeCurrency)
 
+// errShape is for a value of another shape than the type's, which the
+// schema's check never gives a codec.
+var errShape = errors.New("not a value of the type")
+
 func decodeMoney(v haus.Value) (Money, error) {
 	x, ok := v.(haus.Variant)
-	if !ok || x.Tag().String() != "Money" || x.Len() != 2 {
-		return Money{}, rejected("expected Money(amount, currency)")
+	if !ok || x.Len() != 2 {
+		return Money{}, errShape
 	}
 	amount, ok := x.Arg(0).(haus.Number)
 	if !ok {
-		return Money{}, rejected("expected a Decimal amount")
+		return Money{}, errShape
 	}
 	c, err := decodeCurrency(x.Arg(1))
 	if err != nil {
@@ -69,40 +73,16 @@ func encodeMoney(m Money) (haus.Value, error) {
 
 func decodeCurrency(v haus.Value) (Currency, error) {
 	x, ok := v.(haus.Variant)
-	switch {
-	case !ok:
-		return "", rejected("a currency is a tag")
-	case x.Len() > 0 || !isISO(x.Tag().String()):
-		return "", rejected(fmt.Sprintf("%s is not a currency: three letters A–Z (ISO 4217)", short(x.Tag().String())))
+	if !ok {
+		return "", errShape
 	}
 	return Currency(x.Tag().String()), nil
 }
 
 func encodeCurrency(c Currency) (haus.Value, error) {
-	if !isISO(string(c)) {
-		return nil, &haus.Error{Code: haus.CodeCannotEncode,
-			Message: fmt.Sprintf("%q is not a currency: three letters A–Z (ISO 4217)", short(string(c)))}
+	tag, err := haus.NewTag(string(c))
+	if err != nil {
+		return nil, err
 	}
-	return haus.NewVariant(haus.MustTag(string(c)))
-}
-
-// isISO reports whether s is three capital letters A–Z.
-func isISO(s string) bool {
-	return len(s) == 3 && upper(s[0]) && upper(s[1]) && upper(s[2])
-}
-
-func upper(c byte) bool { return c >= 'A' && c <= 'Z' }
-
-// short is at most 20 bytes of a tag, for messages.
-func short(s string) string {
-	if len(s) > 20 {
-		return s[:20] + "…"
-	}
-	return s
-}
-
-// rejected is the codec's own error for a value it rejects: decoding reports
-// it as codec-rejected, with this error as the cause.
-func rejected(msg string) error {
-	return errors.New(msg)
+	return haus.NewVariant(tag)
 }

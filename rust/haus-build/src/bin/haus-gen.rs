@@ -2,6 +2,12 @@
 //!
 //!     haus-gen roc SCHEMA --module NAME [--out FILE] [--id ID] [--root DIR] [--package DIR=ALIAS]... [--packages DIR]... [--codec ID=MODULE]... [--json]
 //!     haus-gen roc-package DIR [--out FILE] [--package DIR=ALIAS]... [--packages DIR]... [--json]
+//!     haus-gen roc-std MODULE [--out FILE]
+//!
+//! `roc-std` writes the haus Roc package's module of a standard module
+//! (spec §13.2): `std/time` (`StdTime`, its rules, which `Decode.time`
+//! checks the built-in std/time types with) or `std/uuid` (`StdUuid`, its
+//! types, which generated code imports as `haus.StdUuid`).
 //!
 //! `--root DIR`: the build's root (spec §13.3), a directory that contains
 //! SCHEMA, which its relative imports stay inside; by default SCHEMA's real
@@ -12,7 +18,8 @@
 //! under the last part of its name (`money` for `@haus-fmt/money`).
 //! Packages are looked for only among these. `--codec ID=MODULE`: the Roc module MODULE is the codec
 //! for the type with this id: a module of the app (`Cents`) or of a package
-//! (`money.Iso`, the codec of `@haus-fmt/money` that checks its rule iso). Without `--out`, the module is written to
+//! (`money.Money`). A codec runs after the type's schema is checked, its
+//! rule included, and carries no rule. Without `--out`, the module is written to
 //! standard output. The files a schema imports (`import ./common (Address)`)
 //! get modules of their own (`OrderCommon` for the module `Order`), written
 //! next to `--out`, which they then need; so do the packages' types that a
@@ -22,12 +29,9 @@
 //! `--json` also generates each type's schema-based JSON reader and writer
 //! (`from_json_<name>`, `to_json_<name>`, spec §16.3).
 //!
-//! Warnings go to standard error: the schema's own, and `missing-rule` for
-//! each type with a package rule (its manifest's `rules`, packages.md §4)
-//! that the schema reaches without a `--codec` of its package for it. Roc
-//! checks a rule with its package's codec (`money.IsoCurrency`), whose
-//! rejection is `rule-rejected`; rules apart from codecs, and `missing-rule`
-//! as an error, are not done in the Roc generator yet.
+//! Every type's rule in the rule language (spec/rules.md), in the schema
+//! and the packages and standard modules it reaches, is checked by the
+//! generated code. The schema's warnings go to standard error.
 
 use haus_build::roc::RocConfig;
 use std::io::{self, Write};
@@ -37,7 +41,8 @@ use std::{env, fs};
 
 const USAGE: &str =
     "usage: haus-gen roc SCHEMA --module NAME [--out FILE] [--id ID] [--root DIR] [--package DIR=ALIAS]... [--packages DIR]... [--codec ID=MODULE]... [--json]
-       haus-gen roc-package DIR [--out FILE] [--package DIR=ALIAS]... [--packages DIR]... [--json]";
+       haus-gen roc-package DIR [--out FILE] [--package DIR=ALIAS]... [--packages DIR]... [--json]
+       haus-gen roc-std MODULE [--out FILE]";
 
 fn main() -> ExitCode {
     match run(&env::args().skip(1).collect::<Vec<_>>()) {
@@ -99,25 +104,17 @@ fn run(args: &[String]) -> Result<(), String> {
             let id = args.id.unwrap_or_else(|| name.trim_end_matches(".schema.haus").to_owned());
             let module = args.module.ok_or("--module is required")?;
             // Loaded first: the schema file is checked to be a regular file before it is read again here.
-            let loaded = args.config.modules_and_warnings(schema, &module, &id);
-            if let Ok((_, missing)) = &loaded {
-                if !args.quiet {
-                    let text = fs::read_to_string(schema).map_err(|e| format!("{}: {e}", schema.display()))?;
-                    for w in haus_build::check(&text).unwrap_or_default() {
-                        eprintln!("haus-gen: warning: {}:{w}", schema.display());
-                    }
-                }
-                // Not about attributes: reported also with --without-attributes (spec §13.4, `missing-rule`).
-                for w in missing {
-                    match w.code() {
-                        Some(code) => eprintln!("haus-gen: warning: {}: {w}", code.as_str()),
-                        None => eprintln!("haus-gen: warning: {w}"),
-                    }
+            let loaded = args.config.modules(schema, &module, &id);
+            if loaded.is_ok() && !args.quiet {
+                let text = fs::read_to_string(schema).map_err(|e| format!("{}: {e}", schema.display()))?;
+                for w in haus_build::check(&text).unwrap_or_default() {
+                    eprintln!("haus-gen: warning: {}:{w}", schema.display());
                 }
             }
-            loaded.map(|(modules, _)| modules)
+            loaded
         }
         "roc-package" => args.config.generate_package(Path::new(input)).map(|module| vec![module]),
+        "roc-std" => haus_build::roc::std_module(input).map(|code| vec![(input.clone(), code)]),
         _ => return Err(USAGE.into()),
     }
     .map_err(|e| e.to_string())?;

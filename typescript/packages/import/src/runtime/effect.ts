@@ -10,7 +10,7 @@ import { Effect } from "effect"
 import { compiled as compiledCore, type SourcesData } from "./plain.js"
 import { located } from "./shared.js"
 
-/** Build the Effect schemas of a schema file, compiled from its sources: the packages' rules checks of their types. */
+/** Build the Effect schemas of a schema file, compiled from its sources: every rule a check of its type. */
 export function compiled(data: SourcesData, bundles: readonly Package[]): Haus.CompiledSchema {
   return Haus.fromSchema(compiledCore(data, bundles))
 }

@@ -1,6 +1,6 @@
 {
   "name": "@haus-fmt/money",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "haus schema package: exact amounts with a currency",
   "keywords": [
@@ -26,13 +26,11 @@
     },
     "./package.haus": "./package.haus",
     "./schema.haus": "./schema.haus",
-    "./rules/*": "./rules/*",
     "./package.json": "./package.json"
   },
   "files": [
     "package.haus",
     "schema.haus",
-    "rules",
     "dist",
     "ts/src"
   ],

@@ -1,0 +1,14 @@
+// A CSS hex colour: "#" and 3, 4, 6 or 8 hex digits, either case
+// (CSS Color 4 section 5.2 takes both; #ABC and #abc are two spellings).
+
+chars hex = digit | "a".."f" | "A".."F"
+
+type HexColour = closed < HexColour String >
+  by "CSS Color Module Level 4, section 5.2 (the hex-color notation)"
+  where HexColour(s): s is "#" (hex*3 | hex*4 | hex*6 | hex*8)
+  ok  HexColour("#fff")
+  ok  HexColour("#0080FF80")
+  bad HexColour("#ff")
+  bad HexColour("#fffff")
+  bad HexColour("fff")
+  bad HexColour("#ggg")

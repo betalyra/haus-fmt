@@ -56,7 +56,7 @@ class Order:
 
 
 def _cents(money: Tagged) -> Amount:
-    """`Money(44.40, EUR)` as cents: the rule iso has checked the currency before this codec runs."""
+    """`Money(44.40, EUR)` as cents: Currency's rule has checked the currency before this codec runs."""
     amount, currency = money.payload if isinstance(money.payload, tuple) else ("", None)
     exact = Decimal(str(amount))
     exponent = exact.as_tuple().exponent
@@ -85,7 +85,7 @@ def _status(s: Tagged) -> Status:
 
 
 def _order(r: dict[str, Any]) -> Order:
-    """The codec for Root: it gets the value the schema decoded, after the packages' rules and the other codecs
+    """The codec for Root: it gets the value the schema decoded, after the types' rules and the other codecs
     (its fields are their host values)."""
     customer = r["customer"].payload[0]
     return Order(r["id"], customer, r["placed"], r["total"], r["deliverTo"], _status(r["status"]))
@@ -138,8 +138,8 @@ def main() -> None:
     # Encoding with the same codecs gives back the same haus text.
     print(haus.stringify(typed.encode("Root", order), style="compact"))
 
-    # The packages' rules are on by default: Eur is a valid tag, but not ISO-shaped, with codecs or without.
-    # Codecs add rules of their own.
+    # The packages' rules are always checked: Eur is a valid tag, but not ISO-shaped, with codecs or without.
+    # A codec may reject more values on top.
     for label, schema, changed in (
         ("Eur without codecs", plain, text.replace("EUR", "Eur", 1)),
         ("44.405 with codecs", typed, text.replace("44.40", "44.405", 1)),
@@ -147,8 +147,7 @@ def main() -> None:
         try:
             schema.decode("Root", changed)
         except HausDecodeError as e:
-            rule = f", rule {e.rule}" if e.rule else ""
-            print(f"{label}: {format_path(e.path)}: type {e.type}{rule}: {e.reason} [{e.code}]")
+            print(f"{label}: {format_path(e.path)}: type {e.type}: {e.reason} [{e.code}]")
 
 
 if __name__ == "__main__":

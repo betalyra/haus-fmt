@@ -54,9 +54,9 @@ describe("plain target", async () => {
     const { code } = moduleFor(read("order.schema.haus"), at("order.schema.haus"), plain, runtimeOf)
     const m = (await load(code)) as { schema: SchemaValue; Root: never }
     expect([...m.schema.packages.keys()]).toEqual(["@haus-fmt/geo", "@haus-fmt/money"])
-    // Their rules are on: Eur is not a currency of the rule iso.
+    // Their rules are always checked: Eur is not a currency.
     const decoded = Schema.decode(m.schema, m.Root, read("order.haus").replace("EUR", "Eur"))
-    expect(decoded._tag === "Failure" && decoded.failure).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency", rule: "iso" })
+    expect(decoded._tag === "Failure" && decoded.failure).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency" })
   })
 
   it("data with a schema: decoded with it", async () => {
@@ -263,15 +263,15 @@ describe("packages given explicitly, and bundles", () => {
       "schemas/geo-v1/schema.haus": "type City = { name: String }",
       "app/order.schema.haus": "import @acme/money@1 (Money)\nimport @acme/geo@1 (City)\ntype Root = { total: Money, to: City }",
       "app/order.haus": `{ total: { amount: 9.50, currency: "EUR" }, to: { name: "Berlin" } }`,
-      // A library publishing @acme/ids as a bundle, with its rule.
+      // A library publishing @acme/ids as a bundle, its rule in its schema.
       "package.json": `{ "name": "app", "type": "module" }`,
       "node_modules/acme-ids/package.json": `{ "name": "acme-ids", "type": "module", "exports": "./index.js" }`,
-      "node_modules/acme-ids/index.js": `import { Package, Result } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "../../haus/dist/haus.js")).href)}
-const made = Package.make({ manifest: '{ name: "@acme/ids", version: "1.0.0", rules: { "Id": "ulid" } }', schema: "type Id = String", rules: { Id: (s) => (/^[0-9A-Z]{26}$/.test(s) ? Result.succeed(s) : Result.fail("not a ULID")) } })
+      "node_modules/acme-ids/index.js": `import { Package } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "../../haus/dist/haus.js")).href)}
+const made = Package.make({ manifest: '{ name: "@acme/ids", version: "1.0.0" }', schema: 'type Id = closed < Id String >\\n  by "ULID"\\n  where Id(s): s is (digit | upper)*26 otherwise "not a ULID"\\n  ok  Id("01ARZ3NDEKTSV4RRFFQ69G5FAV")\\n  bad Id("x")' })
 export default made.success
 `,
       "app/user.schema.haus": "import @acme/ids (Id)\ntype Root = { id: Id }",
-      "app/user.haus": `{ id: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }`,
+      "app/user.haus": `{ id: Id("01ARZ3NDEKTSV4RRFFQ69G5FAV") }`,
     }
     for (const [path, text] of Object.entries(files)) {
       mkdirSync(dirname(join(root, path)), { recursive: true })
@@ -308,6 +308,8 @@ export default made.success
     const b = await backend("plain", packagesOf({ bundles: ["acme-ids"] }, root))
     const user = join(root, "app/user.haus")
     expect(typesFor(readFileSync(user, "utf8"), user, b).diagnostics).toEqual([])
+    // Its rule, in its schema, is checked.
+    expect(typesFor(readFileSync(user, "utf8").replace("01ARZ", "01arz"), user, b).diagnostics[0]?.message).toMatch(/not a ULID/)
     const { code } = moduleFor(readFileSync(user, "utf8"), user, b, runtimeOf)
     expect(code).toContain(`import b0 from "acme-ids"`)
     await expect(backend("plain", packagesOf({ bundles: ["not-installed"] }, root))).rejects.toThrow(/can't be imported/)

@@ -1092,26 +1092,11 @@ fn runCase(arena: Allocator, case_dir: []const u8, case: Value, as_trees: bool) 
     options.trees = trees.items;
     options.folders = folders.items;
     if (get(case, "rootDir")) |r| options.root = try std.fmt.allocPrint(arena, "{s}/{s}", .{ case_dir, r.string });
-    // The program's opt-outs and rules (packages/rules.haus): a rule that
-    // accepts every value, for each type id of `withRule`.
-    var shape_only: std.ArrayList([]const u8) = .empty;
-    if (get(case, "shapeOnly")) |ns| for (ns.array) |n| try shape_only.append(arena, n.string);
-    options.shape_only = shape_only.items;
-    var with_rule: std.ArrayList(*const haus.Rule) = .empty;
-    if (get(case, "withRule")) |ids| for (ids.array) |id| {
-        const r = try arena.create(haus.Rule);
-        r.* = .{ .type_id = id.string, .name = "", .check = acceptEvery };
-        try with_rule.append(arena, r);
-    };
-    options.rules = with_rule.items;
     var d: haus.Diagnostic = .{};
     options.diagnostic = &d;
-    var conf: haus.Configuration = .{};
-    options.configuration = &conf;
     const root = try std.fmt.allocPrint(arena, "{s}/{s}", .{ case_dir, get(case, "root").?.string });
     const expect = get(case, "expect").?.variant;
     const got = haus.packages.build(gpa, io, root, options);
-    if (got) |_| {} else |e| if (e == error.Configuration) return try std.fmt.allocPrint(arena, "a configuration error: {s}", .{conf.message()});
     if (std.mem.eql(u8, expect.tag, "Ok")) {
         const b = got catch return try std.fmt.allocPrint(arena, "rejected: {f}", .{d});
         defer b.deinit();
@@ -1138,22 +1123,8 @@ fn runCase(arena: Allocator, case_dir: []const u8, case: Value, as_trees: bool) 
     if (get(expect.args[0], "hides")) |hs| for (hs.array) |h| {
         if (std.mem.indexOf(u8, message, h.string) != null) return try std.fmt.allocPrint(arena, "{f}: shows {s}", .{ d, h.string });
     };
-    // `missing` (missing-rule), compared in order.
-    if (get(expect.args[0], "missing")) |ms| {
-        var it = d.missing();
-        for (ms.array) |m| {
-            const want_type = get(m.variant.args[0], "type").?.string;
-            const want_rule = get(m.variant.args[0], "rule").?.string;
-            const have = it.next() orelse return try std.fmt.allocPrint(arena, "{f}: missing has no {s} {s}", .{ d, want_type, want_rule });
-            if (!std.mem.eql(u8, have.type, want_type) or !std.mem.eql(u8, have.rule, want_rule)) return try std.fmt.allocPrint(arena, "{f}: missing has {s} {s}, want {s} {s}", .{ d, have.type, have.rule, want_type, want_rule });
-        }
-        if (it.next()) |extra| return try std.fmt.allocPrint(arena, "{f}: missing has {s} too", .{ d, extra.type });
-    }
     return null;
 }
-
-/// The rule the runner supplies for `withRule`: it accepts every value.
-fn acceptEvery(_: haus.Decoded, _: *haus.decoding.Reason) error{Rejected}!void {}
 
 /// What `runCase` gives for a case that doesn't apply.
 const skipped: []const u8 = "(skipped)";

@@ -4,7 +4,7 @@
 # budget; the nightly run fuzzes much longer, and so does a manual run with
 # `nightly` checked (`gh workflow run ci.yml -f nightly=true`). A fuzzing
 # failure prints its seed: `node fuzz/src/main.ts --seed S` (or
-# fuzz/src/time.ts, fuzz/src/rules.ts) repeats it.
+# fuzz/src/time.ts, fuzz/src/rules.ts, fuzz/src/rule-diff.ts) repeats it.
 name: CI
 
 on:
@@ -146,12 +146,12 @@ jobs:
       - name: Format suite
         working-directory: spec/lean
         run: .lake/build/bin/haus-ref --format-suite ../../test-suite/format
-      - name: Rule vectors
-        working-directory: spec/lean
-        run: |
-          .lake/build/bin/haus-rules --rule @haus-fmt/money/iso ../../extensions/money/rules/iso.vectors.haus
-          .lake/build/bin/haus-rules --rule @haus-fmt/geo/wgs84 ../../extensions/geo/rules/wgs84.vectors.haus
-          .lake/build/bin/haus-rules --rule @haus-fmt/uuid/rfc9562 ../../extensions/uuid/rules/rfc9562.vectors.haus
+      # The rules suite (spec/rules.md, Appendix A) through the Lean rule engine; check.ts is plain Node.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite
+        run: node test-suite/rules/check.ts -- spec/lean/.lake/build/bin/haus-rulelang
 
   rust:
     name: Rust
@@ -180,6 +180,13 @@ jobs:
       - name: Test the 512 KiB stack (release)
         working-directory: rust
         run: cargo test --workspace --all-features --release -- 512_kib_thread
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite (test-suite/rules)
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner
+          node test-suite/rules/check.ts -- rust/target/release/examples/rule_runner
 
   typescript:
     name: TypeScript
@@ -205,12 +212,15 @@ jobs:
       - name: Test
         working-directory: typescript
         run: pnpm test
+      # The rule engine on the rules suite (spec/rules.md Appendix A), through the built package (pnpm test builds it).
+      - name: Rules suite
+        run: node test-suite/rules/check.ts -- node fuzz/src/rule-runner-ts.ts
       - name: Effect lint (@effect/tsgo)
         working-directory: typescript/packages/effect
         run: pnpm lint
       - name: Extensions lint (@effect/tsgo)
         working-directory: typescript
-        run: pnpm --filter @haus-fmt/money --filter @haus-fmt/geo --filter @haus-fmt/uuid lint
+        run: pnpm --filter @haus-fmt/money --filter @haus-fmt/geo lint
       - name: Lean schema types are up to date
         run: |
           node spec/lean/scripts/schema-types.ts > spec/lean/schema-suite.json
@@ -243,14 +253,21 @@ jobs:
         working-directory: roc
         run: |
           roc fmt --check package
-          (cd package && roc test ConformanceTest.roc && roc test TimeTest.roc)
+          (cd package && roc test ConformanceTest.roc && roc test StdTimeTest.roc)
           (cd package && roc test Decode.roc && roc test Encode.roc && roc test Int.roc && roc test Streaming.roc && roc test StreamSuiteTest.roc && roc test Secret.roc && roc test Value.roc)
           (cd package && roc test JsonValue.roc && roc test FromJson.roc && roc test ToJson.roc)
+          (cd package && roc test Rules.roc)
           (cd examples/shop && roc test main.roc)
           (cd schema-test && roc test main.roc)
           (cd json-test && roc test main.roc)
           (cd closure-test && roc test main.roc)
           (cd rules-test && roc test main.roc)
+          (cd rule-language-test && roc test main.roc)
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite (test-suite/rules)
+        run: node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh
 
   python:
     name: Python
@@ -270,10 +287,16 @@ jobs:
       - name: Test
         working-directory: python
         run: uv run pytest
-      # The official extensions' Python packages (haus-fmt-money, haus-fmt-geo, haus-fmt-uuid).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The rules conformance suite (test-suite/rules) through the batch runner (spec/rules.md, Appendix A).
+      - name: Rules suite
+        run: node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py
+      # The official extensions' Python packages (haus-fmt-money, haus-fmt-geo), deprecated.
       - name: Extensions, lint, type check and test
         run: |
-          for dir in extensions/money/python extensions/geo/python extensions/uuid/python; do
+          for dir in extensions/money/python extensions/geo/python; do
             (cd "$dir" && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyright && uv run pytest)
           done
 
@@ -311,6 +334,17 @@ jobs:
       - name: Test with the race detector
         if: matrix.go == '1.27.x'
         run: go test -race -short ./...
+      # The rules suite (test-suite/rules, spec/rules.md Appendix A) on the
+      # batch runner of the rule engine; check.ts is plain Node.
+      - uses: actions/setup-node@v5
+        if: matrix.go == '1.27.x'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite
+        if: matrix.go == '1.27.x'
+        run: |
+          go build -o "$RUNNER_TEMP/go-rule-runner" ./internal/cmd/haus-rule-runner
+          node ../test-suite/rules/check.ts -- "$RUNNER_TEMP/go-rule-runner"
       # Pull requests: 10 s a target, and only when Go changed; nightly: 10 min.
       - name: Fuzz
         if: matrix.go == '1.27.x' && (github.event_name != 'pull_request' || needs.changes.outputs.go == 'true')
@@ -360,6 +394,17 @@ jobs:
       - name: Build the fuzz runner
         working-directory: fuzz/swift-runner
         run: swift build -c release -Xswiftc -warnings-as-errors
+      # The rules suite (test-suite/rules) through the batch runner of the rule
+      # language; `swift test` runs it in process on both systems.
+      - if: matrix.name == 'macOS'
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Rules suite
+        if: matrix.name == 'macOS'
+        run: |
+          swift build -c release --product haus-rule-runner -Xswiftc -warnings-as-errors
+          cd .. && node test-suite/rules/check.ts -- swift/.build/release/haus-rule-runner
       - name: Build the root manifest (Package.swift, for SwiftPM users)
         working-directory: .
         run: swift build -Xswiftc -warnings-as-errors
@@ -380,15 +425,25 @@ jobs:
       - uses: mlugg/setup-zig@v2.2.1
         with:
           version: 0.17.1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
       - name: Format
         run: zig fmt --check build.zig build.zig.zon src test examples
-      # The unit tests, the C ABI's tests (in Zig and from C), the official rules'
-      # vectors and the conformance suite (data, format, schema, schema/invalid,
-      # stream/typed, check, json and packages), in a safe build mode.
+      # The unit tests, the C ABI's tests (in Zig and from C), the built-in
+      # official packages and standard modules (byte for byte the live files,
+      # their rules' examples through the decoder) and the conformance suite
+      # (data, format, schema, schema/invalid, stream/typed, check, json and
+      # packages), in a safe build mode.
       - name: Test
         run: zig build test -Doptimize=ReleaseSafe --summary all
       - name: Conformance suite (debug)
         run: zig build suite
+      # The rules suite (test-suite/rules, spec/rules.md Appendix A) against the batch runner.
+      - name: Rules suite
+        run: |
+          zig build rule-runner -Doptimize=ReleaseSafe
+          node ../test-suite/rules/check.ts -- zig-out/bin/haus-rule-runner
       # The quickstart and order examples (Zig) and the quickstart in C, their output checked.
       - name: Examples
         run: zig build examples --summary all
@@ -425,6 +480,12 @@ jobs:
       # The unit tests and the conformance suite's directories it covers.
       - name: Test
         run: opam exec -- dune test
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The rules suite (test-suite/rules) through the batch runner.
+      - name: Rules suite
+        run: node ../test-suite/rules/check.ts -- ./_build/default/fuzz/rule_runner.exe
 
   jvm:
     name: JVM (Java and Kotlin)
@@ -445,6 +506,13 @@ jobs:
       - name: Build and test
         # The conformance, format, stream and JSON suites, the linearity tests, Kotlin and the examples.
         run: ./gradlew build :haus:javadoc --no-daemon
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The rules suite (test-suite/rules) through the batch runner, from the build's class directories.
+      - name: Rules suite
+        working-directory: .
+        run: node test-suite/rules/check.ts -- sh jvm/scripts/rule-runner.sh
 
   tree-sitter:
     name: Tree-sitter grammars
@@ -607,10 +675,11 @@ jobs:
       matrix:
         include:
           - part: lean
-            files: spec/lean/.lake/build/bin/haus-ref spec/lean/.lake/build/bin/haus-rules
+            files: spec/lean/.lake/build/bin/haus-ref spec/lean/.lake/build/bin/haus-rulelang
           - part: rust
             files: >-
               rust/target/release/examples/fuzz_runner rust/target/release/examples/time_runner
+              rust/target/release/examples/rule_runner
               fuzz/schema-rust/target/release/schema_runner fuzz/schema-rust/target/release/json_runner
               fuzz/schema-rust/target/release/check_runner fuzz/schema-rust/target/release/rule_runner
               fuzz/schema-rust/target/release/schema_check_runner
@@ -618,9 +687,9 @@ jobs:
           - part: typescript
             files: >-
               typescript/packages/haus/dist typescript/packages/effect/dist typescript/packages/import/dist
-              extensions/money/dist extensions/geo/dist extensions/uuid/dist
+              extensions/money/dist extensions/geo/dist
           - part: go zig
-            files: fuzz/.build/go-runner zig/zig-out/bin/zig-runner
+            files: fuzz/.build/go-runner fuzz/.build/go-rule-runner zig/zig-out/bin/zig-runner zig/zig-out/bin/haus-rule-runner
           # Built with the runner image's Swift, its standard library linked in, so the fuzz jobs don't need Swift.
           - part: swift
             files: fuzz/.build/swift-runner
@@ -721,8 +790,12 @@ jobs:
           - { mode: parser, run: "node fuzz/src/main.ts", pr: 100000, nightly: 1000000 }
           - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
-          # Cases for each official rule (iso, wgs84, rfc9562), through every binding's codecs.
-          - { mode: rules, run: "node fuzz/src/rules.ts", pr: 100000, nightly: 2000000 }
+          # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
+          # (Swift's isn't), compared with Lean's model line by line; the count is per schema.
+          - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig", pr: 30000, nightly: 700000 }
+          # Generated rules files (2% worst-case ones) through every rule-language engine CI builds (Swift's isn't),
+          # compared line by line, each run under rule-diff.ts's time limit (a cost bug every engine shares).
+          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig", pr: 2000, nightly: 30000 }
           - { mode: schema, run: "node fuzz/src/main.ts --schema", pr: 20000, nightly: 500000 }
           - { mode: json, run: "node fuzz/src/main.ts --json", pr: 4000, nightly: 50000 }
           - { mode: format, run: "node fuzz/src/main.ts --format", pr: 5000, nightly: 100000 }
@@ -772,4 +845,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-failures-${{ matrix.mode }}
-          path: fuzz/.out/**/failures*
+          path: |
+            fuzz/.out/**/failures*
+            fuzz/.out/rule-diff/fail-*

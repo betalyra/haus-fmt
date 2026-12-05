@@ -19,16 +19,16 @@ and a reference parser that computes it.
 | [`Haus/Pretty/`](Haus/Pretty) | The block strings of the pretty layout (spec §4, §11), and the proofs that they parse back and that no line ends in a blank |
 | [`Haus/Layout/`](Haus/Layout) | The three layouts of spec §11 written from values, without comments: compact and minimised (one writer, the spacing a parameter; minimised is `Canonical.write`) and pretty, with the proofs that they parse back and that a compact or minimised stream splits by lines; and the standard formatter (`Format.lean`), which keeps comments, blank lines and spellings, on a concrete syntax tree, with the proof that its compact and minimised layouts keep the values |
 | [`Haus/Stream.lean`](Haus/Stream.lean), [`Haus/Stream/`](Haus/Stream) | A model of the bindings' stream readers (spec §6), and the proofs that the chunks don't matter and that it reads what `parse` does; the value limit (§7) and strict mode (§6) on top of it (`Stream/Limited.lean`) |
-| [`Haus/Time/`](Haus/Time) | The std/time rule ([`std/time.md`](../std/time.md)): the rules, a checker, and the proof that it computes them |
+| [`Haus/Time/`](Haus/Time) | std/time ([`std/time.md`](../std/time.md)): checked by the rule engine on the live schema [`std/time.schema.haus`](../std/time.schema.haus) (`Check.lean`); the rules as Lean definitions (`Spec.lean`) and what valid values guarantee: one spelling per value, zone names that stay in the tz database, durations that fit, the calendar |
 | [`Haus/Schema/`](Haus/Schema) | Decoding with a schema (spec §15): resolved types, exact float rounding and spelling, the reference decoder and encoder, the rules they follow, and the round trip |
 | [`Haus/SchemaFile/`](Haus/SchemaFile) | Schema files (spec §14): types as written, a reader for `.schema.haus` text, the checker of §14's static rules, instances of generic types and their resolved types (`load`: text to the environment decoding reads); the proofs that a checked file has finitely many instances (§9.10, with a bound) and that decoding with what `load` returns never fails because of the schema |
 | [`Haus/Schema/Secrets.lean`](Haus/Schema/Secrets.lean) | Encoding a secret (spec §15): refused without `revealSecrets` (`cannot-encode` at the first secret, `secretAt`), written in full with it (`encodeWith`) |
 | [`Haus/Schema/Codec.lean`](Haus/Schema/Codec.lean) | Codecs (spec §13.4): a codec as a check on the value the schema decoded, and the laws of §13.4 proven once for every codec |
-| [`extensions/<name>/lean/`](../../extensions), [`Rules.lean`](Rules.lean) | The official packages' rules ([`packages.md`](../packages.md) §6) `@haus-fmt/money/iso`, `@haus-fmt/geo/wgs84` and `@haus-fmt/uuid/rfc9562`, kept with their packages as the libraries `HausMoney`, `HausGeo`, `HausUuid` (the `srcDir`s in `lakefile.toml`): each rule as a definition, a checker proven to compute it, the rule as a codec; `Rules.lean` is the second executable, `haus-rules`, which runs their test vectors. The core library `Haus` and `haus-ref` don't import them |
 | [`Haus/Version.lean`](Haus/Version.lean) | Versions (spec §10): `Extends old new`, with the JSON mappings, the hash, the default limits and the error codes |
 | [`Haus/Json/`](Haus/Json) | The JSON mappings (spec §16): JSON as data and as text, base64 and hex, the JSON import, self-describing and schema-based JSON, and the proofs that they round-trip and are unique, that naming a record case's record changes nothing, that an older reader reads a newer writer's JSON (§13.3), and that the readers return no duplicate keys |
-| [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §7; `Rules.lean`, `Official.lean`): the built-in official packages, the manifest's `rules` field and `missing-rule` |
+| [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §6; `Compile.lean`, `Official.lean`): the built-in official packages, no `rules` field in a manifest, and the rules in each reached package's `schema.haus` loaded by the rule engine |
 | [`Main.lean`](Main.lean) | `haus-ref`, the parser, the layout writers, the schema-file reader and the decoders on the command line |
+| [`Haus/RuleLang/`](Haus/RuleLang), [`RuleLang.lean`](RuleLang.lean) | A model of the rule language ([`rules.md`](../rules.md); written from design draft 3): the parser, the load checks (scope and kinds, sizes, 64-bit intervals, the position automaton and its exact ambiguity check), the one-pass matcher and the conditions, and whole values (`Whole.lean`: a value decoded with the reference decoder, every part's rule checked inside out, for the batch format's `=TYPE` lines). Written clean-room from the draft; it imports the data parser and, for whole values, the schema-file reader and the reference decoder, and none of the proofs. `RuleLang.lean` is `haus-rulelang`, the runner of the rules suite and the differential rule fuzz (`DIR N`, the batch format of `rules.md` Appendix A) and of an engine check against the patterns' meaning (`--engine SEED COUNT`). The model checks std/time and loads the rules of packages with this engine |
 | [`scripts/schema-types.ts`](scripts/schema-types.ts), [`schema-suite.json`](schema-suite.json), [`json-suite.json`](json-suite.json) | The schema suite's and the JSON suite's types, resolved by the TypeScript binding's schema-file parser: `--json-suite` decodes with them, `--schema-suite` compares them with the Lean reader's on every case; a record case written by name keeps the name, and the model finds the record itself |
 
 It needs [elan](https://github.com/leanprover/elan) (`brew install elan-init`);
@@ -48,16 +48,16 @@ lake build
 .lake/build/bin/haus-ref --schema-suite ../../test-suite/schema  # the schema suite (spec §14, §15)
 .lake/build/bin/haus-ref --json-suite ../../test-suite/json      # the JSON suite (spec §16)
 .lake/build/bin/haus-ref --packages ../../test-suite/packages/cases.haus  # the package suite (spec §13.3)
-.lake/build/bin/haus-ref --packages ../../test-suite/packages/rules.haus  # its rules cases (packages.md §3, §4, §7)
-.lake/build/bin/haus-rules --rule @haus-fmt/money/iso ../../extensions/money/rules/iso.vectors.haus  # a rule's vectors
-.lake/build/bin/haus-rules --rule @haus-fmt/geo/wgs84 ../../extensions/geo/rules/wgs84.vectors.haus
-.lake/build/bin/haus-rules --rule @haus-fmt/uuid/rfc9562 ../../extensions/uuid/rules/rfc9562.vectors.haus
+.lake/build/bin/haus-ref --packages ../../test-suite/packages/rules.haus  # its rules cases (packages.md §3, §4, §6)
 .lake/build/bin/haus-ref --stream-suite ../../test-suite/stream  # the stream suite (spec §6, §7, §15 "Streams")
 .lake/build/bin/haus-ref --positions ../../test-suite/positions/cases.haus  # error lines and columns (spec §8)
 .lake/build/bin/haus-ref --equality ../../test-suite/equality/cases.haus    # equals and compare (spec §2, §12)
 .lake/build/bin/haus-ref --format-options ../../test-suite/format/options.cases.haus  # the pretty layout's options (spec §11)
 .lake/build/bin/haus-ref --format-suite ../../test-suite/format  # the format suite with the standard formatter (spec §11)
 .lake/build/bin/haus-ref --format-batch pretty 2 80 DIR N  # the standard formatter for fuzz/: each file reformatted, as JSON
+.lake/build/bin/haus-rulelang DIR N               # the rule language's batch runner (fuzz/src/rule-diff.ts --runner lean=…)
+node ../../test-suite/rules/check.ts -- .lake/build/bin/haus-rulelang  # the rules suite (rules.md Appendix A)
+.lake/build/bin/haus-rulelang --engine 1 3000     # matcher, captures and ambiguity against the enumerated meaning
 ```
 
 The other suites: `--stream-suite` reads each case of `limits.cases.haus`
@@ -101,11 +101,7 @@ For fuzzing the JSON mappings, one case per line: `--json-batch TYPES FILE`
 type), `--haus-json-batch FILE` (a haus value: its self-describing JSON, in
 the envelope), `--haus-json-read-batch FILE` (an envelope read as a haus
 value) and `--import-batch FILE` (any JSON text imported as a haus value).
-Each prints `ok …` or `err …`. `haus-rules --rule-batch NAME FILE` does the
-same for an official package's rule (`TYPE HEX`, a haus value of a type of
-the rule's package): `ok <canonical form>` when it is accepted, `err PLACE
-CODE REASON` when the schema rejects it and `err $ rule-rejected REASON`
-when the rule does.
+Each prints `ok …` or `err …`.
 
 Errors carry the code of spec §17 ([`Haus/ErrorCode.lean`](Haus/ErrorCode.lean)):
 the parser's (syntax and limits), the schema-file checker's, the schema
@@ -201,11 +197,22 @@ is always enough. Only Lean's standard axioms are used
 
 The full plan, including the security properties, is in [`PLAN.md`](PLAN.md).
 
-**About std/time:** `Time.check_iff : check ty s = true ↔ Valid ty s`. The
-checker behind `haus-ref --time` computes exactly the rules of
-[`std/time.md`](../std/time.md), written as definitions in
-[`Haus/Time/Spec.lean`](Haus/Time/Spec.lean). Every row of the spec's rules
-table is also a `#guard` test in [`Haus/Time/Check.lean`](Haus/Time/Check.lean).
+**About std/time:** its rules are written in the rule language, in the live
+schema [`std/time.schema.haus`](../std/time.schema.haus), and the model
+checks a string as a binding does: the rule engine loads that file
+(`include_str`) and `Time.check ty s` runs the rule of `ty` on `ty(s)`
+([`Haus/Time/Check.lean`](Haus/Time/Check.lean)); a rejection is still
+`invalid-time`. `haus-ref --time`, the decoders and the JSON reader use it.
+Every row of the rules table of [`std/time.md`](../std/time.md) is a
+`#guard` test there, run through the engine. The rules are also written as
+Lean definitions, `Valid`, in [`Haus/Time/Spec.lean`](Haus/Time/Spec.lean),
+for the theorems below. That the engine on the file accepts exactly `Valid`
+is not proven: the hand-written checker it replaced had that proof
+(`check_iff`), which went with it; restating it for the engine would mean
+proving what the file's patterns and conditions accept, through the engine's
+own theorems (`load_run_iff` and the others below), and is not done. The
+theorems below are about `Valid`; the pieces that read a valid string's value
+(`Parts.lean`, with their lemmas in `PartsCorrect.lean`) were the checker's.
 [`Haus/Time/Props.lean`](Haus/Time/Props.lean) proves what valid values
 guarantee: a zone name looked up as a file under a directory stays inside
 it (`ZoneName.lookup_eq`), and a duration's fields fit in 32 bits, 2⁵³
@@ -222,7 +229,7 @@ has two spellings, `Z` and `+00:00` (`offset_same_iff`, `instant_offset_zero`):
 two `Instant`s are the same value (the same instant with the same offset)
 exactly when they differ at most in trailing zeros and in that
 (`instant_value_same_iff`). `-00:00` is no offset (`not_offset_minusZero`),
-so no `Instant` ends in it (`not_instant_minusZero`, `check_instant_minusZero`).
+so no `Instant` ends in it (`not_instant_minusZero`).
 
 **About the canonical form** (spec §12), in [`Haus/RoundTrip/`](Haus/RoundTrip):
 
@@ -417,42 +424,18 @@ every check does):
 | `Codec.same_value` | Two codecs that both accept a value agree on what it is; they differ only in what they accept |
 | `Codec.decode_encode_of` | A codec whose host type keeps less (a `Date` for an `Instant`) still has decode, encode, decode, when what it writes is a value of the type that reads back as the same host value |
 
-The official packages' rules (`extensions/<name>/lean/`, namespace
-`Haus.Rules`) state their prose (`extensions/*/rules/*.md`) on the
-decoded value, with a checker
-proven to compute each (`Money.check_iff`, `Geo.check_iff`, `Uuid.check_iff`), and are codecs
-(`Money.codec_decode`, `Geo.codec_decode`, `Uuid.codec_decode`: the codec accepts exactly the
-values the schema decodes that the rule accepts, kept as decoded; with
-`codec_keeps`, every law above). `@haus-fmt/money/iso`: a `Currency` is a
-bare tag of three capitals `A`–`Z`, a `Money` any `Decimal` with such a
-currency. Both codecs in one `Money` run from the inside out
-(`Money.decodeInsideOut`, §13.4): the currency's first, so a bad currency
-is rejected at its own place, `$[1]`; together they accept exactly what the
-codec of `Money` alone accepts (`Money.decodeInsideOut_ok`).
-`@haus-fmt/geo/wgs84`: the ranges are stated on the exact value of
-the decoded float as a rational number (`Geo.toRat?`; `NaN` and the
-infinities have none, so they are rejected), and checked with products of
-integers; `BBox` also needs `sw.lat ≤ ne.lat`. `@haus-fmt/uuid/rfc9562`:
-the string of a `Uuid` fits the pattern 8-4-4-4-12, a hyphen or a digit
-`0`–`9`, `a`–`f` at each place (`Uuid.check_iff`), and two accepted texts
-with the same 32 digit values are the same text (`Uuid.one_spelling`, X4),
-so each UUID has one spelling. The packages' schemas are
-written in Lean (`Money.env`, `Geo.env`, `Uuid.env`), as `scripts/schema-types.ts`
-resolves `extensions/*/schema.haus` (compared by hand, not in CI). `haus-rules --rule NAME FILE` runs a vectors file: an
-`Accept` passes when the rule accepts `value` and writes back the same
-value as `output` (or `value`), and exactly `output` when one is given; a
-`Reject` when `value` is valid for the schema of its type (the shape) and
-the rule rejects it with `rule-rejected`, so the rejection comes from the rule: a `Reject` the
-schema already rejects fails, with the schema's error. The rule accepts
-what its check, as a codec, accepts (`Rule.decode_ok`), so the laws of
-`Codec` hold for it; only its rejection's code is its own. A vector's `looser`
-and `reshaped` types (the runs with an application's codec, packages.md §6)
-must be types of the package, and the vector runs once: a rule here is a
-predicate on the value the schema decoded, and the model has no codecs on a
-value's parts, so that no inner codec changes what a rule sees is a model
-fact, true by construction, not a theorem. Checking only hands the rule the
-same value as decoding (`Rule.checkOnly_eq_decode`). All three vectors files
-pass.
+The official packages' rules (`@haus-fmt/money`, `@haus-fmt/geo`) and
+std/uuid's are written in the rule language in their schemas, like
+std/time's. The model has no Lean code of its own for them: the rule engine
+loads the live files, and [`Haus/RuleLang/Tests.lean`](Haus/RuleLang/Tests.lean)
+checks that each loads and that every `ok` and `bad` example of its rules
+holds, decoded with every rule (`checkValueWhole`); the rules suite
+(`test-suite/rules/`) runs them through `haus-rulelang`. Until packages 0.3
+they were Lean definitions with checkers proven to compute them
+(`Money.check_iff`, `Geo.check_iff`, `Uuid.check_iff`), codecs with the laws
+above (`codec_decode`, `codec_keeps`, `codec_decode_encode`), one spelling
+per UUID (`Uuid.one_spelling`) and a runner of their test vectors
+(`haus-rules`); those went with the rules they were about.
 
 **About JSON** (spec §16), in [`Haus/Json/`](Haus/Json). JSON is modelled
 as data (`JSON`): numbers keep their text, and `JSON.Equiv` compares as §16
@@ -621,33 +604,328 @@ time, with Hoare-style triples for the resolver's monad (`Run.lean`) and
 The npm lookup of packages 0.1 (`Mode.npm`, the walk and a project's
 `package.json`) stays in the model because the theorems above cover it; no
 case of the suite and no command-line option turns it on, as packages 0.2
-has no lookup ([`packages.md`](../packages.md) §2).
+and later have no lookup ([`packages.md`](../packages.md) §2).
 
 **The package layer's compile** ([`packages.md`](../packages.md) §3, §4,
-§7), in [`Packages/Rules.lean`](Haus/Packages/Rules.lean), runs on top of
-the resolver, which it doesn't change, so the theorems above hold as they
-are. `compile tree config root program`: a package given with an official
-package's name must be byte for byte the built-in one (`officialCopies`,
+§6), in [`Packages/Compile.lean`](Haus/Packages/Compile.lean), runs on top
+of the resolver, which it doesn't change, so the theorems above hold as they
+are. `compile tree config root`: a package given with an official package's
+name must be byte for byte the built-in one (`officialCopies`,
 `duplicate-package`); the built-in packages
 ([`Packages/Official.lean`](Haus/Packages/Official.lean), the files of
 `extensions/` read with `include_str`) are written into the tree and given
-by their directory; then `resolveIn`; then, on success, the `rules` field of
-every package reached (`checkRulesField`: a record of rule names
-`[a-z][a-z0-9-]*`, each type defined without parameters and not as a
-`Stream`, and `rules/<name>.md` a regular file unless the package is built
-in; else `package-manifest`) and `missing-rule` for each type with a rule
-that the schema reaches (`reachedTypes`: from the application files'
-definitions through the types they name, across imports) and that the
-program doesn't implement (built in for the
-official packages, `Program.withRule`) and doesn't take shape-only
-(`Program.shapeOnly`): one error, at no place, for all such types, whose
-list (`Compiled.missing`: each type id with its rule, sorted by type id) the
-compile returns beside the resolver's `Outcome`, whose `Err` stays a code and
-a message. `haus-ref --packages` runs `cases.haus` and `rules.haus` with it,
-comparing a case's `missing` with that list. Nothing about it is proven yet.
+by their directory; then `resolveIn`; then, on success, every package
+reached (`checkPackage`): a manifest with the field `rules` (packages.md
+0.2's) is `package-manifest`, and the rules in its `schema.haus` must load
+with the rule engine (`rule-invalid`, `rule-too-large`, `schema-syntax`),
+the engine knowing the types of the packages and standard modules the file
+imports (`importedTypes`). The engine checks a rule's examples against the
+type's shape and doesn't run them. `haus-ref --packages` runs `cases.haus`
+and `rules.haus` with it. Nothing about it is proven yet. The application's
+own schema files are read only for their imports here: whether their rules
+load is the schema-file checker's matter, and `Haus.SchemaFile` doesn't
+read rules (nor `std/uuid`) yet.
 
 With two mistakes in one schema, the error reported does depend on the
 order (`Order.lean`); the spec doesn't say which one is reported, and R3 is
 about success, failure and the packages. R6 is about two successful runs: a
 folder can turn a success into an error (a second copy of a package with
 other files is `duplicate-package`), as intended.
+
+## The rule language: what is proven (phases 2 to 5)
+
+Proofs about the rule language's model (`Haus/RuleLang/`, design draft 3),
+in [`Haus/RuleLang/Proofs/`](Haus/RuleLang/Proofs), imported by
+`Haus.RuleLang.Proofs` and built with the library. No `sorry`, no axiom
+beyond Lean's own (`propext`, `Classical.choice`, `Quot.sound`). A pattern
+is a `Core`; `e.numbered` is it with its positions numbered from 0, as
+`e.auto` reads it (ambiguity is defined on positions numbered once).
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `reads_iff_path` (Glushkov) | The event lists a pattern reads (`Reads`) are exactly the paths of Glushkov's sets, tags included: `first`, `follow`, `last` and the empty readings match the meaning | positions numbered once; position `i` reads `σ i`; no tag inside a repetition |
+| `reads_iff_auto`, `accepts_numbered` (Auto) | The stored automaton (`groupFollow`, the `last` table, the sets) has Glushkov's edges, so its paths are the readings of `e.numbered`; numbering changes no accepted text | no tag inside a repetition |
+| `run_ne_none_iff` (Match) | `e.auto.run tags w ≠ none ↔ Accepts e w`: one-pass matching is sound and complete, for any `tags` | no tag inside a repetition |
+| `run_captures` (Captures) | If `Unambiguous e.numbered` and `run` returns `cs`, then `cs = capsOf tags u` for every reading `u` of `w`: the captures are those of the one reading | no tag inside a repetition; tags distinct and below `tags` |
+| `ambiguous_eq_false_iff` (Ambiguity) | `e.auto.ambiguous = false ↔ Unambiguous e.numbered`: the check decides the draft's definition, tags included (named-pattern markers and inner captures are tags) | no tag inside a repetition; every range of every set starts at a character and is written low to high (`Core.SetsOk`) |
+| `ambiguous_iff_reach`, `reach_iff_twoPaths` (Search) | The worklist search visits exactly the reachable pair states, its fuel never runs out, and a reachable state ends two ways exactly when two different paths read one text | edges lead to positions in range; `pairStep` steps on shared characters |
+| `pairStep_iff_spec`, `mem_meetingPairs` (MeetingPairs) | `pairStep` and `pairStepSpec` give the same pair states (as sets); the interval join lists exactly the index pairs whose sets meet | ranges written low to high |
+| `ambiguous_eq_ambiguousFast` (AmbiguityFast) | `ambiguousFast`, the check the compiled code runs (the same pair search, stepping with a table of which positions' sets meet, built once), returns what `ambiguous` returns | — |
+| `ivOf_sound`, `ivOf_fits`, `intsFit` (Intervals) | When `ivOf` accepts an expression, every integer `evalExpr` computes lies in the computed interval, the interval fits 64 bits, and so every intermediate integer, at every node and inside called functions, fits a signed 64-bit integer | the expression is kinded (`HasKind`: the step-3 rules the claim needs); each integer name's value lies in its interval (captures in their ranges, arguments in their types); the functions `evalExpr` calls are those `ivOf` reads (`AgreeFns`) |
+| `ivOf_mod`, `ivOf_len`, `ofType_fits`, `const_fits` | `a mod k` is `0..k−1` and `len` is `0..16 Mi`, whatever the operand; argument types and capture range ends fit 64 bits | — |
+| `evalExpr_stable` (Fuel) | If evaluating an expression with fuel `n` never runs out (`Enough`), every larger fuel gives the same value: a condition's meaning doesn't depend on the fuel once it suffices | — |
+| `step_live`, `runCost_le`, `auto_runCost_le` (Cost) | After every step the live entries have distinct states in range (one per position); `run` costs at most `(|w|+1)·(positions+1)·(d+1)` units in a step-count model (one per live entry and per edge followed), `d` the edges out of a state | edges in range (always true of `e.auto`) |
+
+Definition change made for the proofs: `meetingPairs` sorts with
+`List.mergeSort` instead of `Array.qsort` (core has lemmas for the first,
+none for the second). Its output is the same list (a sorted, deduplicated
+list of the same pairs; compared on 20,000 random inputs), the build-time
+checks pass and the engine check (`--engine 1 3000`) agrees.
+
+Faster code, proven equal (2026-12-04). Where a definition the proofs read
+takes time quadratic in the rules file, the compiled code runs a faster
+function proven equal to it for every input, through Lean's `@[csimp]`; the
+proofs still read the first:
+
+| Definition | Compiled as | Why it was slow |
+|---|---|---|
+| `Parser.ws`, `Parser.basicString` | `wsFast`, `basicStringFast` (`ws_eq_wsFast`, `basicString_eq_basicStringFast`) | counted the rest of the input for their fuel at every token |
+| `loadClass` | `loadClassFast` (`loadClass_eq_fast`) | copied the set so far at each item |
+| `undefinedOf` | `undefinedOfFast` (`undefinedOf_eq_fast`) | added up the names of every type for its fuel, at each type |
+| `loadDefs` | `loadDefsFast` (`loadDefs_eq_fast`) | copied the list of types so far and looked through the names so far, at each definition |
+| `Auto.step` | `stepFast` (`step_eq_stepFast`) | looked through the states reached so far for each edge |
+| `Auto.ambiguous` | `ambiguousFast` (`ambiguous_eq_ambiguousFast`) | sorted both states' ranges for every pair state |
+
+The rules parser (`RuleLang.Parse`) has no proofs over its insides; it
+gathers lists last first and reads example values with the file's fuel.
+
+Whole values (`Whole.lean`, Appendix A's `=TYPE` lines) added to the model:
+compared-only numbers as values (`Val.num`, compared by value, NaN false),
+the NaN rule of §6.6 in `runConds` (a condition that names a NaN fails),
+nested binders (`bindNested`, `checkValue`; `checkCase` and `bindArgs` are
+unchanged) and spreads counted for them (`oneCase?`, `spreadCases`). The
+proofs changed only where they spell these out: `ValOk` gives a number a
+compared-only kind, and `eval_lenCond` and its uses read past the NaN test.
+
+The clean rooms' decisions (rules.md §5.4, §7.4, Appendix A): a capture
+range's ends count as condition nodes (`patFacts`' `condNodes`), so the size
+step rejects a doubling function chain in a range end before step 5
+evaluates it; and a type with a rule whose shape reaches a type the file
+doesn't define is `rule-invalid` in step 2 (`undefinedOf`, folded into the
+match on the type's body, so the proofs over `loadType` keep their shape).
+
+### Phase 3: from `load` to the hypotheses, end to end
+
+In [`LoadPatterns`](Haus/RuleLang/Proofs/LoadPatterns.lean),
+[`LoadKinds`](Haus/RuleLang/Proofs/LoadKinds.lean),
+[`LoadLoops`](Haus/RuleLang/Proofs/LoadLoops.lean),
+[`Loaded`](Haus/RuleLang/Proofs/Loaded.lean),
+[`EndToEnd`](Haus/RuleLang/Proofs/EndToEnd.lean),
+[`Checking`](Haus/RuleLang/Proofs/Checking.lean),
+[`LoadCaptures`](Haus/RuleLang/Proofs/LoadCaptures.lean),
+[`LoadFuel`](Haus/RuleLang/Proofs/LoadFuel.lean) and
+[`IntsFit`](Haus/RuleLang/Proofs/IntsFit.lean). No model definition changed
+for them. The theorems on `load`
+are stated on what it returns (`Rules`) and what `checkCase` runs: the
+automaton of an `s is p` (`c.auto.run c.tags`, inside `runIs`), a tag rule's
+(since phase 4 an `IsC` too, run by `runTag`), and the condition expressions.
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `load_patterns` (EndToEnd) | Every compiled `s is p` is the automaton of a core (`IsC.Ok`): no tag inside a repetition, every range of every set from a character low to high, tags distinct and below the tag count `run` is given, not ambiguous; since phase 4 the same for the tag clause's pattern (`CType.HasPat`), and every capture range it checks is on a capture of at most 18 characters | — |
+| `load_kinds` (EndToEnd) | Every compiled condition expression is `HasKind … .bool` with the functions evaluation calls (`R.fns`) | — (until phase 4: the file's text literals within the string limit, `Def.LitsOk`) |
+| `load_agreeFns` (EndToEnd) | `R.fns` is `env.fns` of definitions with each name once, and `AgreeFns env R.fns` | — |
+| `load_run_iff` (EndToEnd) | For every loaded `s is p` there is a core `e` with `c.auto = e.auto` and `c.auto.run c.tags w ≠ none ↔ Accepts e w`; the same for the tag clause's pattern | — |
+| `load_captures` (EndToEnd) | … and `Unambiguous e.numbered`, and the captures `run` reports are those of the one reading (`capsOf c.tags u`) | — |
+| `scopePat_wf`, `expand_ok`, `loadPat_ok` (LoadPatterns) | Step 3's scoping gives `PatWF`; expanding such a pattern gives a well-formed core with tags `k … next − 1`, each once, `next − k` its count of captures and markers; named patterns are stored that way (`EnvOk`) | — |
+| `kindOf_hasKind`, `scopePat_table`, `agreeFns` (LoadKinds) | `kindOf` accepting gives `HasKind` with `Env.fns`, and keeps its table of checked calls valid (`TableOk`); with each name once, `Env.fns` agrees with `Env.fn?` | text literals within the limit |
+| `loadType_steps` (LoadLoops), `loadType_ok`, `loadDefs_ok`, `load_spec` (Loaded) | Steps 3 and 6 of `loadType`, read off its loops (`forIn_inv`); every type's rule well formed (`CType.Ok`); the definitions keep `EnvOk` | — |
+| `load_intsFit` (IntsFit) | For `checkCase R type args`: every integer checking computes (`ClausesFit`: each condition `runConds` evaluates, at every node and inside called functions, and each named pattern's conditions run after a match, `PostFits`, and, since phase 4, each integer capture's own value before its range check, `CapsFit`) fits a signed 64-bit integer; and every condition it evaluates is `Enough` with `R.fuel`, so checking never runs out of fuel (with `evalExpr_stable`, a condition's value is the one any larger fuel gives) | the arguments are values of the case's types (`ArgsFit`: an integer argument within its type's range, a text or bytes within the string limit) |
+| `loadType_clauses`, `condsFit`, `loadType_fits`, `loadDefs_fits` (IntsFit) | Steps 2, 3, 5 and 6 of a case clause, condition by condition, with the names before each (`ClauseLoaded`); checking a clause keeps the names it binds in agreement with them (`EnvRel`, `IvsOk`), so `intsFit` applies at each condition | as above |
+| `loadPat_checksFit` (IntsFit), `expand_checksFit` (LoadCaptures) | A named pattern's conditions, and every list of checks a pattern expands to, compute only integers that fit (`ChecksFit`), with the file's functions or more | as above |
+| `scopePat_caps`, `scopePat_ranges`, `own_ranges`, `caps_envRel` (LoadCaptures) | Step 3's captures are expanding's (names and kinds, each name once and new); every integer capture has a range that fits 64 bits and a range check after the match; after a match whose checks pass, the captures hold what step 5 assumed | — |
+| `ivOf_enough`, `enough_append` (LoadFuel) | When step 5 (`ivOf`) accepts a kinded expression with fuel `n`, evaluating it with fuel `n` never runs out, whatever the names' values: `ivOf` recurses into every node evaluation can reach (both branches of an `if`, every argument, every called body) at the same depth, and `load` gives both the same fuel. So the limits need not bound the fuel, and no parser fact is needed | the functions agree (`AgreeFns`) |
+| `postChecks_ranges`, `postFits_append`, `postFits_shift`, `eval_append`, `intsFit_append` (Checking) | What passing the checks after a match says; checks of named patterns, shifted; more functions after the ones an expression calls change neither its value nor its integers | — |
+
+### Phase 4: the remaining assumptions, the spec's chapter, length first
+
+In [`Longest`](Haus/RuleLang/Proofs/Longest.lean),
+[`Bound`](Haus/RuleLang/Proofs/Bound.lean),
+[`LengthFirst`](Haus/RuleLang/Proofs/LengthFirst.lean) and the files above.
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `expand_longest` (LoadPatterns) | **The longest text is sound**: every text the expanded pattern accepts (`Accepts`, so every reading's text) has at most `(patFacts env p).longest` characters; named patterns are stored that way (`PatEntry.Ok.longest`) | the pattern passed step 3 (`PatWF`; a count's end not below its start is now part of it) |
+| `within_seq`, `within_alt`, `within_star`, `within_count_some`, `within_count_none`, `within_shift`, … (Longest) | `patFacts`' rules for the longest text (`addO`, `maxO`, `starO`, `mulO`) hold of the cores expanding builds (`Within`) | a bounded count's end not below its start |
+| `span_le`, `run_span_le` (Longest) | In a reading (and so in what `run` reports), a tag whose body accepts only texts of at most `N` characters closes at most `N` characters after it opens | distinct tags, none in a repetition (what loading gives) |
+| `expand_ranges` (LoadPatterns) | Every capture range a pattern's checks test, its own and its named patterns', is on a tag whose body reads at most `maxDigits` (18) characters | steps 3 and 4 (`ownLimits`) passed |
+| `capVal_fits`, `digitsValue_lt` (Checking), `isC_capsFit` (IntsFit) | So an integer capture's own value, read before its range check, is below `2 · 10¹⁸` and fits 64 bits; `load_intsFit` now includes it (`IsFits` has `CapsFit`) | — |
+| `checkTexts_ok` (Loaded), `load_spec` (EndToEnd) | Every text literal of the file's expressions is within the string limit of core §7 (`Def.LitsOk`), read off `load`'s `checkTexts`; so `load_kinds` and `load_intsFit` no longer take it as a hypothesis | — |
+
+Definition change for the text literals: `load` checks, right after
+parsing, that every text literal of every definition's expressions is within
+the string limit (`checkTexts`, `schema-syntax`, the parser's message). The
+parser's `basicString` already rejects such a file, so the check never
+fires and no verdict changes; it is the shortcut, chosen over proving the
+invariant through the mutual parser. `Expr.texts` and `Pat.texts` moved from
+the proofs to `Load.lean` for it.
+| `loadType_tagFits`, `load_intsFit` (IntsFit) | The tag clause now runs its pattern's checks (below), so `load_intsFit` covers it too (`TagFits`): its integer captures' own values and its named patterns' conditions fit 64 bits | the tag within the string limit, as every parsed tag is |
+| `load_patterns`, `load_run_iff`, `load_captures` (EndToEnd) | Stated for every compiled pattern of a type, the tag clause's included (`CType.HasPat`) | — |
+
+Definition changes for the Rules chapter (`spec/rules.md`), which change
+what the runner reports:
+
+* **`import` ends a pattern** (§3.3, `pname` excludes `import`):
+  `startsPart` no longer reads `import` as a pattern reference, so
+  `pattern p = "a" import std/time (Date)` is a named pattern followed by an
+  import (it was `schema-syntax`).
+* **A tag clause is checked as an `is`, without length first** (§4.3, §7.4,
+  §9.3): the tag rule is compiled to an `IsC` (`CType.tagRule`), and
+  `checkCase` runs it with `runTag` (the match, then in post-order its
+  capture ranges and its named patterns' conditions, with the messages of
+  an `is`); before, only the match ran, with no tag. Step 4 limits its named
+  patterns' condition nodes to 4096 (`rule-too-large`); before, a tag clause's
+  conditions were not counted.
+
+Tests guard both (`Tests.lean`, "The Rules chapter").
+
+**Length first** (rules.md §9.2):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `load_lengthFirst` (LengthFirst) | For every rule that loads, `checkCase R type args` accepts exactly when `checkCase R.noBounds type args` does: rejecting a text longer than an `is`'s bound N before matching gives the verdict of matching and then checking (`Rules.noBounds`, every bound taken out); only a rejection's message may differ | — |
+| `expand_bound` (LoadPatterns), `withinB_seq`, `withinB_tag2`, `withinB_shift`, … (Bound) | The pattern's bound (`patFacts`' `bound`: its longest text, or less by a named pattern's own `len(c) <= n`) bounds every reading in which the spans the checks vouch for hold (`WithinB`, `JOf`); named patterns are stored that way (`PatEntry.Ok.bound`) | the pattern passed step 3 |
+| `justified_len` (Bound) | A named pattern's `len(c) <= n`, `c` its whole body, passing after a match bounds the span of `c` (`Justified`) | — |
+| `expand_run_bound` (LengthFirst) | So a text that matches and passes the checks after the match is within the pattern's bound | the pattern passed step 3 |
+| `run_whole`, `runConds_none_len`, `condsLen` (LengthFirst) | A whole-text `len(c) <= n` of the clause: `c` spans the whole text (`run_whole`); written after the `is` and passing, it bounds the text; written before, `c` is not bound yet (`KeysSub`, step 3's fresh names) and it fails. So a clause passes without length first only if it passes with it | step 3's facts (`ClauseLoaded`, now with `PatWF` and the compiled bound) |
+
+**Inlining** (rules.md §6.4, "as if inlined"), in
+[`Inlinable`](Haus/RuleLang/Proofs/Inlinable.lean) and
+[`Inline`](Haus/RuleLang/Proofs/Inline.lean):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `eval_inline` (Inline) | A call `f(a₁, …, aₙ)` evaluated with fuel `n + 1` that suffices (`Enough`) has the value of `f`'s body with each parameter replaced by its argument (`Expr.subst`), evaluated in the call's place with any fuel from `2n` on | `f` is not `has` or `len`; as many arguments as parameters; the body names only its parameters, with no `??` or `has` (`Expr.Inlinable`) |
+| `eval_subst` (Inline) | The same for any expression over the parameters, with the arguments' values bound | as above |
+| `scopeFn_inlinable`, `loadFn_inlinable` (Inlinable), `load_inlinable` (Inline) | Step 3 (`scopeFn`) leaves every function body inlinable; so every function of a loaded file (`R.fns`) is (`Entry.Ok` of a function now says so) | — |
+
+Definition change for it, behaviour identical: `wholeBound`, the whole-text
+`len` bound of a pattern, is a named function now (it was written inline
+twice, in `loadPat` and `loadType`).
+
+Open:
+
+* **Inlining at the level of the limits**: `eval_inline` is about values.
+  That the inlined body's node count and nesting are what `sizeForm` and
+  `depthForm` compute (§7.4, §7.5), and that step 5 checking the body once
+  per call equals checking the inlined body, are not proven. (Step 3 no
+  longer works per call: since 2026-12-04 a function's parameters take the
+  kinds of its first call, rules.md §6.4; see phase 5.)
+
+### Phase 5: loading can't do unbounded work evaluating
+
+The bug of 2026-12-03 (capture ranges' ends evaluated in step 5 without
+being counted in step 4, so `0..f60(0)` with a doubling chain of functions
+cost 2^60 in every engine, this model included) broke no proof: the proofs
+were about checking values, and nothing said that loading itself is cheap.
+In [`EvalCost`](Haus/RuleLang/Proofs/EvalCost.lean) and
+[`LoadSized`](Haus/RuleLang/Proofs/LoadSized.lean):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `load_sized` (LoadSized) | **Nothing is evaluated before step 4 has checked its size**: for every text, `load` gives exactly what loading with `LoadEval.sized` gives, an evaluator that refuses (no value, or the error `unsizedError`) every expression over 4096 nodes or 128 levels as step 4 counts them (`Sized`: `exprNodes`, `exprDepth`, after inlining), and every expression in definitions not built as loading builds them (`GoodEnv`). A step that evaluates before step 4, or a range end left out of step 4's count, makes it false: with the doubling chain, `sized` reports `unsizedError` where `load` reports `rule-too-large` (or accepts) | — |
+| `load_eval_cheap` (LoadSized) | **Load-time evaluation is cheap**: `load_sized`, and wherever `LoadEval.sized` evaluates, `evalConst`'s evaluation and `ivOf` each take at most `4096 · (2 · 128 + 2) = 1,056,768` steps (`maxEvalSteps`), whatever the fuel | — |
+| `loadPat_sized`, `loadType_sized`, `loadDefs_sized` (LoadSized) | The same for a named pattern, a type's rule and the definitions: steps 5 and 6 run only after step 4 passed, and step 4 passing (with step 3's scoping) puts every range end they evaluate and every condition within the limits; the definitions `loadDefs` passes on stay `GoodEnv` | `GoodEnv env` (the definitions so far) |
+| `rangeEnds_sized`, `rangeEnds_rep` (LoadSized) | A pattern's range ends (`Pat.rangeEnds`, those `capRanges`, `capIv` and `expand` evaluate) are within its condition nodes and its nesting (`patFacts`' `condNodes`, `depth`); in a repetition there are none | step 3's `PatWF` |
+| `capRanges_congr`, `capIv_congr`, `expand_congr`, `compilePat_congr` (LoadSized) | Those steps depend on the evaluator only at the pattern's range ends | — |
+| `scopeFn_calls`, `goodEnv_cons` (LoadSized) | A function body that passed step 3 calls only functions defined before it; adding a definition that `fresh` and `loadFn` accepted keeps `GoodEnv` | — |
+| `evalExprC_fst`, `ivOfC_fst` (EvalCost) | `evalExprC` and `ivOfC`, `evalExpr` and `ivOf` with a step counted per invocation (one per node visited, called bodies included; `ivOfC` keeps the steps taken up to an error), return what the originals return | — |
+| `evalExprC_le`, `ivOfC_le` (EvalCost) | Their steps are at most `work`, a walk that visits every node, both branches of an `if`, every argument and then the called body | — |
+| `work_le_bnd`, `work_le_nodes` (EvalCost) | **The walk is within step 4's count**: at most `nodes · (2 · depth + 2)`, `nodes` and `depth` what `sizeForm` and `depthForm` compute; for a body, the affine forms bound it parameter by parameter (each parameter weighted by the depth it stands at) | `GoodEnv` (each function's stored forms are those of its body, its body calls earlier functions only, each name once) |
+| `evalConst_cost`, `ivOf_cost`, `sized_cost` (EvalCost) | So evaluating a constant and computing an interval cost at most `nodes · (2 · depth + 2)`, and within the limits at most `maxEvalSteps` | `GoodEnv` |
+| `forms_ok` (EvalCost) | Step 4's forms are well formed: vectors of one entry per parameter, a parameter counted only where it stands at some depth, at least one node or parameter | the stored forms are |
+
+Definition changes for it:
+
+* **The load-time evaluator is a parameter** (`LoadEval`, in `Load.lean`):
+  `capRanges`, `capIv`, `expand`, `compilePat`, `loadPat`, `loadType`,
+  `loadDefs` and `load` take an instance argument, and their range ends and
+  intervals go through `LoadEval.const` and `LoadEval.iv`. The only instance
+  is `LoadEval.std` (`evalConst`, `ivOf`), so `load input` means what it
+  meant and no other proof changed; `LoadEval.sized` is a definition used
+  only in the theorems. A pure function can't say what it evaluates; a
+  parameter it evaluates through can.
+* **Step 4's count of a call follows evaluation's dispatch** (`sizeForm`,
+  `depthForm`): `has(x)` and `len(a)` are recognized before a function of
+  that name is looked up, as in `evalExpr` and `kindOf`, and a call with the
+  wrong number of arguments counts an argument beyond the parameters once
+  and a parameter without one as a name. Step 3 rejects all of these before
+  step 4 runs, so no verdict changes (the conformance suite: 21 files, 453
+  sections, 0 failed); without it, `f(1, <huge>)` with a one-parameter `f`
+  would have been counted without its second argument.
+
+The cost model is explicit, as for the data parser: one step per invocation
+of `evalExpr` or `ivOf`. Arithmetic on the 64-bit integers step 5 allows,
+and the lookups of names and functions (linear in their number), are not
+counted separately.
+
+Not covered:
+
+* **The rest of loading has no step counter**: parsing, step 3 (scope and
+  kinds), computing step 4's forms, expanding patterns, Glushkov's sets, the
+  ambiguity search, and the examples. A whole-load bound polynomial in the
+  text needs, for each, a counted version proven to return what the model
+  returns (`parseC` in [`Haus/Linear`](Haus/Linear) is the pattern): the rules
+  parser (recursive descent, linear with the `Linear` monad); step 4's forms
+  (each function's computed once at its definition, `O(|body| · params)`,
+  and `ownLimits` recomputes `patFacts` at each capture, so quadratic at
+  worst); steps 5 and 6 (at most a few evaluations per range end and one
+  interval per condition, each at most `maxEvalSteps`, now proven); the
+  position automaton (at most 1024 positions, so `O(positions²)` sets) and
+  the pair search (at most `1025²` pair states, each with at most 1024
+  edges); and step 7 (`fits`, linear in the example).
+* **Step 3 was not polynomial (fixed 2026-12-04, below)**: `kindOf`
+  checked a function's body once per combination of argument kinds. A chain
+  `fn f_i(a1, …, ap) = f_(i−1)(a2, a1, a3, …, ap) and f_(i−1)(a2, …, ap,
+  a1)` (a transposition and a rotation, which generate every order of the
+  arguments), called with `p` arguments of three kinds, reached up to
+  `min(2^n, p! / (k₁! k₂! k₃!))` combinations per function. Step 4 would
+  reject the file, but step 3 runs first. With `haus-rulelang`, on 1 to 5 KB
+  files: `p = 9, n = 40` took 8 s, `p = 12, n = 20` 5 s, `p = 12, n = 40`
+  more than 120 s; the TypeScript binding hung (more than 120 s) on `p = 9,
+  n = 40`.
+
+#### Step 3: one kind per parameter, fixed at the first call (2026-12-04)
+
+The spec's decision (rules.md §6.1, §6.4, §8.2): a function's parameters
+take the kinds of its arguments at its **first call** (the first the kind
+step meets: definitions in source order, the parts of each in source order,
+a call's arguments before the call, a body at its first call); every later
+call passes the same kinds or is `rule-invalid`, in the kinds step of the
+definition that has the call. Intervals stay per call (step 5, after step 4
+has bounded the inlined expression).
+
+Definition changes:
+
+* `kindOf`'s table (`KState`) has one entry per function: its name, the
+  kinds its first call fixed, its body's kind. A call looks up its
+  function's entry with its arguments' kinds: found, the kind is the entry's;
+  not found and the function has an entry (other kinds), `rule-invalid`; no
+  entry, the body is checked and the entry added.
+* The table goes from one definition to the next: `loadPat` and `loadType`
+  take it and return it with their result (`Load (PatEntry × KState)`,
+  `Load (CType × KState)`), `loadDefs` threads it, `load` starts it empty.
+  The theorems about them take `TableOk env tbl` for the table they start
+  with; `loadType_steps` also gives it for the table it returns, and
+  `loadPat_table` (Loaded) does for a named pattern; `TableOk.cons`: adding
+  a definition keeps a table `TableOk`. `loadDefs_ok` now takes the text
+  literals' limit (`∀ d ∈ ds, d.LitsOk`, which `load` checks) as a
+  hypothesis, as `loadDefs_fits` did.
+* No other proof changed in substance: `kindOf_hasKind`'s call case has one
+  more `need` before a body is checked.
+
+New theorems, in [`KindsOnce`](Haus/RuleLang/Proofs/KindsOnce.lean):
+
+| Theorem | Says | Hypotheses |
+|---|---|---|
+| `kindOf_fresh` | **The kind step checks each function's body once**: a run of `kindOf` that succeeds only adds entries in front of the table, each for a function of the definitions it may reach, and keeps the table's names distinct (`Fresh`). A body is checked only in the branch that then adds its function's entry, so the bodies checked are the entries added | `GoodEnv` (each name once; each body calls only functions defined before it); the expression's calls in a suffix `E` of the definitions, or `E` all of them |
+| `scopePat_fresh` | The same for a pattern's capture ranges' ends (`scopePat`) | `GoodEnv` |
+| `table_length_le` | A table whose names are distinct functions of the definitions has at most one entry per function | — |
+| `Fresh.trans` | Runs one after another compose: the table `loadDefs` threads through every definition stays `Fresh` from the empty table | — |
+
+So over the whole kind step at most one body check per function, each a
+walk of that body's nodes. Not proven: the step count of the whole kind
+step (a counted `kindOfC` returning what `kindOf` returns, and a bound
+`|conditions| + Σ |bodies|` walks, each call looking up the table, which
+has at most one entry per function); and the load-level statement (step 3
+of `loadPat` and `loadType`, their loops, and `loadDefs`), which follows
+from `kindOf_fresh`, `scopePat_fresh` and `Fresh.trans` along the lines of
+`loadType_steps` but is not written out. Measured, `p = 9, n = 40` loads
+(`rule-invalid`, the first reordered call) in about 0.4 s including process
+start, and `p = 12, n = 40` and the one-kind version (`rule-too-large` from
+step 4) as fast (`Tests.lean`, `reorderRule`).
+* **Inlining at the level of the limits** (still open from phase 4): that
+  `sizeForm` and `depthForm` are the node count and nesting of the actually
+  inlined expression is not proven. For the cost, it isn't needed: the
+  bound is proven against `sizeForm` and `depthForm` themselves, the numbers
+  step 4 compares with the limits.

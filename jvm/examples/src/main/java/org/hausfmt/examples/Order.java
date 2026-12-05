@@ -22,7 +22,7 @@ import org.hausfmt.ext.money.MoneyCodecs;
  * is decoded with examples/order.schema.haus, first with the schema's own types, then into the
  * app's records with codecs that choose host types for named types (spec §13.4): integer cents for
  * {@code Money}, GeoJSON order for {@code LatLng}. Each codec takes the value the schema decoded,
- * after the schema and the packages' rules, and encodes back to it, so the haus text never changes.
+ * after the schema and its rules, and encodes back to it, so the haus text never changes.
  * Run: {@code ./gradlew :examples:order} (from jvm/).
  */
 public final class Order {
@@ -55,7 +55,7 @@ public final class Order {
   record AppOrder(BigInteger id, UserId customer, LocalDate placed, Amount total, LngLat deliverTo, Status status) {}
 
   /**
-   * Money(44.40, EUR) ↔ Amount(4440, "EUR"). The package's rule iso has checked the currency
+   * Money(44.40, EUR) ↔ Amount(4440, "EUR"). The rule of Currency has checked the currency
    * before the codec runs; the codec adds a rule of its own: at most 2 decimal places.
    */
   static final Codec<Amount> CENTS = Codec.of(MoneyCodecs.MONEY_ID, Amount.class,
@@ -70,7 +70,7 @@ public final class Order {
       },
       a -> Value.variant("Money", Value.number(new BigDecimal(a.cents(), 2)), Value.variant(a.currency())));
 
-  /** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223]: the swap happens here, once; the rule wgs84 has checked the point. */
+  /** LatLng(38.7223, -9.1393) ↔ [-9.1393, 38.7223]: the swap happens here, once; the rule of LatLng has checked the point. */
   static final Codec<LngLat> GEOJSON = Codec.of(GeoCodecs.LATLNG_ID, LngLat.class,
       v -> {
         Value.Variant p = (Value.Variant) v;
@@ -108,8 +108,8 @@ public final class Order {
     // Encoding with the same codecs gives back the same haus text.
     System.out.print(orders.encode(typed, FormatOptions.COMPACT));
 
-    // The packages' rules are on by default: Eur is a valid tag, but not ISO-shaped, with codecs
-    // or without. Codecs add rules of their own.
+    // The packages' rules, in their schemas, are always checked: Eur is a valid tag, but not
+    // ISO-shaped, with codecs or without. Codecs add rules of their own.
     String eur = order.replaceFirst("EUR", "Eur");
     try {
       root.decode(Haus.parse(eur));

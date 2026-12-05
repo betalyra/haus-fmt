@@ -37,6 +37,7 @@ type ty struct {
 	fields  []*fieldDef
 	cases   []*caseDef
 	spreads []spreadDef // ...Name, with how many own entries come before each
+	paren   bool        // written in parentheses
 }
 
 type fieldDef struct {
@@ -75,6 +76,7 @@ type typeDef struct {
 	pos    int
 	doc    string // the // lines directly above
 	attrs  []attribute
+	rule   *ruleSpec // its rule (spec/rules.md), or nil
 }
 
 type nameAt struct {
@@ -92,6 +94,12 @@ type file struct {
 	imports  []importDecl
 	types    []*typeDef
 	warnings []*synErr
+	// The rule language's definitions (spec/rules.md §3), and every
+	// definition, types included, in source order.
+	fns      []*fnDef
+	pats     []*patDef
+	charsets []*charsDef
+	order    []topDef
 }
 
 // synErr is a mistake at a byte offset of a file.
@@ -118,6 +126,10 @@ type parser struct {
 	src   string
 	pos   int
 	depth int
+	// rdepth is the nesting of rule text being read (spec/rules.md §7.7);
+	// uses are the capture, parameter and binder names read.
+	rdepth int
+	uses   []nameAt
 }
 
 // parseFile parses a schema file and checks what the grammar allows but the
@@ -126,22 +138,7 @@ type parser struct {
 // `closed < >`, row parameters and attributes. Spreads, names and arities
 // need the other files and are checked when the schema is resolved.
 func parseFile(src string) (*file, *synErr) {
-	if !utf8.ValidString(src) {
-		i := 0
-		for i < len(src) {
-			r, n := utf8.DecodeRuneInString(src[i:])
-			if r == utf8.RuneError && n == 1 {
-				break
-			}
-			i += n
-		}
-		return nil, failAt(i, haus.CodeInvalidUTF8, "invalid UTF-8")
-	}
-	p := &parser{src: src}
-	if strings.HasPrefix(src, "\uFEFF") {
-		p.pos = 3
-	}
-	f, err := p.file()
+	f, err := parseText(src)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +158,51 @@ func parseFile(src string) (*file, *synErr) {
 	return f, nil
 }
 
+// parseText parses a schema file, with what spec/rules.md says beyond the
+// grammar (§3.1: names of definitions used as capture, parameter or binder
+// names), and none of the checks of §14.
+func parseText(src string) (*file, *synErr) {
+	if !utf8.ValidString(src) {
+		i := 0
+		for i < len(src) {
+			r, n := utf8.DecodeRuneInString(src[i:])
+			if r == utf8.RuneError && n == 1 {
+				break
+			}
+			i += n
+		}
+		return nil, failAt(i, haus.CodeInvalidUTF8, "invalid UTF-8")
+	}
+	p := &parser{src: src}
+	if strings.HasPrefix(src, "\uFEFF") {
+		p.pos = 3
+	}
+	f, err := p.file()
+	// A capture, parameter or binder named like a definition of the file,
+	// also one after it, is a syntax error (spec/rules.md §3.1): the first
+	// in source order, before one the parser stopped at.
+	defined := map[string]bool{}
+	for _, d := range f.fns {
+		defined[d.name] = true
+	}
+	for _, d := range f.pats {
+		defined[d.name] = true
+	}
+	for _, d := range f.charsets {
+		defined[d.name] = true
+	}
+	for _, u := range p.uses {
+		if defined[u.name] && (err == nil || u.pos < err.pos) {
+			return nil, failAt(u.pos, haus.CodeSchemaSyntax,
+				"%s is the name of a character set, pattern or function of the file, so it can't name a capture, parameter or binder", quote(u.name))
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
 // ── lexical ──────────────────────────────────────────────────
 
 func isUpper(c byte) bool { return c >= 'A' && c <= 'Z' }
@@ -169,6 +211,11 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 func isWord(c byte) bool  { return isUpper(c) || isLower(c) || isDigit(c) || c == '_' }
 
 var keywords = map[string]bool{"type": true, "import": true, "closed": true}
+
+// endsType reports whether the lowercase word w ends a type expression: a
+// keyword, a word of the rule language or a built-in character set, which
+// can't be type parameters (spec/rules.md §3.1).
+func endsType(w string) bool { return keywords[w] || ruleWords[w] || builtinSets[w] }
 
 // found names what stands at i, for messages.
 func (p *parser) found(i int) string {
@@ -351,30 +398,54 @@ func (p *parser) atParam() bool {
 	if p.pos >= len(p.src) || !isLower(p.src[p.pos]) && p.src[p.pos] != '_' {
 		return false
 	}
-	return !keywords[p.peekWord()]
+	return !endsType(p.peekWord())
 }
 
 // ── structure ────────────────────────────────────────────────
 
+// file reads the file; on an error, it returns what it read before it too.
 func (p *parser) file() (*file, *synErr) {
 	f := &file{}
 	if err := p.ws(); err != nil {
-		return nil, err
+		return f, err
 	}
 	for p.pos < len(p.src) {
-		if p.peekWord() == "import" {
+		switch p.peekWord() {
+		case "import":
 			imp, err := p.importDecl()
 			if err != nil {
-				return nil, err
+				return f, err
 			}
 			f.imports = append(f.imports, imp)
-			continue
+		case "fn":
+			d, err := p.fnDef()
+			if err != nil {
+				return f, err
+			}
+			f.order = append(f.order, topDef{defFn, len(f.fns)})
+			f.fns = append(f.fns, d)
+		case "pattern":
+			d, err := p.patDef()
+			if err != nil {
+				return f, err
+			}
+			f.order = append(f.order, topDef{defPattern, len(f.pats)})
+			f.pats = append(f.pats, d)
+		case "chars":
+			d, err := p.charsDef()
+			if err != nil {
+				return f, err
+			}
+			f.order = append(f.order, topDef{defChars, len(f.charsets)})
+			f.charsets = append(f.charsets, d)
+		default:
+			d, err := p.typeDef()
+			if err != nil {
+				return f, err
+			}
+			f.order = append(f.order, topDef{defType, len(f.types)})
+			f.types = append(f.types, d)
 		}
-		d, err := p.typeDef()
-		if err != nil {
-			return nil, err
-		}
-		f.types = append(f.types, d)
 	}
 	return f, nil
 }
@@ -487,7 +558,7 @@ func (p *parser) typeDef() (*typeDef, *synErr) {
 		if len(attrs) > 0 {
 			return nil, p.expected("'type' after the attributes")
 		}
-		return nil, p.expected("'type' or 'import'")
+		return nil, p.expected("'type', 'import', 'fn', 'pattern' or 'chars'")
 	}
 	d := &typeDef{attrs: attrs}
 	d.name, d.pos, err = p.upper("a type name")
@@ -504,7 +575,12 @@ func (p *parser) typeDef() (*typeDef, *synErr) {
 	if err := p.need("="); err != nil {
 		return nil, err
 	}
-	d.ty, err = p.typ()
+	if d.ty, err = p.typ(); err != nil {
+		return nil, err
+	}
+	if p.peekWord() == "by" {
+		d.rule, err = p.ruleSpec()
+	}
 	return d, err
 }
 
@@ -746,6 +822,7 @@ func (p *parser) atom() (*ty, *synErr) {
 		if err != nil {
 			return nil, err
 		}
+		t.paren = true
 		return t, p.need(")")
 	case c == '{':
 		return p.record(false)
@@ -765,7 +842,7 @@ func (p *parser) atom() (*ty, *synErr) {
 			}
 			return nil, p.expected("'{' or '<' after closed")
 		}
-		if keywords[w] {
+		if endsType(w) {
 			return nil, nil
 		}
 		p.pos += len(w)
@@ -1308,22 +1385,16 @@ func packageOf(module string) string {
 	return module
 }
 
-// stdTime is the types of std/time (spec §13.2), the only standard module.
-var stdTime = map[string]bool{
-	"Date": true, "Time": true, "DateTime": true, "Instant": true,
-	"ZonedDateTime": true, "Duration": true, "YearMonth": true, "TimeZone": true,
-}
-
 // unknownType is the message for an unknown type, with how to import it if
 // it is a well-known one.
 func unknownType(name string) string {
 	switch {
 	case name == "Money" || name == "Currency":
-		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/money (%s), and install @haus-fmt/money with your package manager)", name, name)
+		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/money (%s))", name, name)
 	case name == "LatLng" || name == "BBox":
-		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/geo (%s), and install @haus-fmt/geo with your package manager)", name, name)
+		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/geo (%s))", name, name)
 	case name == "Uuid":
-		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/uuid (%s), and install @haus-fmt/uuid with your package manager)", name, name)
+		return fmt.Sprintf("unknown type %s (import it with: import std/uuid (%s))", name, name)
 	case stdTime[name]:
 		return fmt.Sprintf("unknown type %s (import it with: import std/time (%s))", name, name)
 	}

@@ -1,0 +1,413 @@
+Messages (rules.md §9.2, §9.3): the fixed texts, otherwise texts, length first,
+and the order of checks within a clause and an is.
+
+=== rules does not match
+type T = closed < T String >
+  by "test"
+  where T(s): s is "ab"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 78 "x"
+T 6162 "ab"
+=== expected
+00000 load ok
+00000 0 no 646f6573206e6f74206d61746368
+00000 1 ok
+
+=== rules a capture is out of its range
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 1..5}
+  ok  T("a")
+  bad T("b")
+=== cases
+T 37 "7"
+T 61 "a"
+=== expected
+00001 load ok
+00001 0 no 612063617074757265206973206f7574206f66206974732072616e6765
+00001 1 no 646f6573206e6f74206d61746368
+
+=== rules a condition does not hold
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1
+  ok  T("a")
+  bad T("b")
+=== cases
+T
+=== expected
+00002 load ok
+00002 0 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules a named pattern's condition: its own otherwise
+pattern p = {x: digit} where x == "1" otherwise "own"
+type T = closed < T String >
+  by "test"
+  where T(s): s is p otherwise "is"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 32 "2"
+T 61 "a"
+=== expected
+00003 load ok
+00003 0 no 6f776e
+00003 1 no 6973
+
+=== rules a named pattern's condition without otherwise: the is's
+pattern p = {x: digit} where x == "1"
+type T = closed < T String >
+  by "test"
+  where T(s): s is p otherwise "is"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 32 "2"
+=== expected
+00004 load ok
+00004 0 no 6973
+
+=== rules a named pattern's condition without any otherwise
+pattern p = {x: digit} where x == "1"
+type T = closed < T String >
+  by "test"
+  where T(s): s is p
+  ok  T("a")
+  bad T("b")
+=== cases
+T 32 "2"
+=== expected
+00005 load ok
+00005 0 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules longer than N characters, always
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"*0..3 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61616161 "aaaa"
+T 62 "b"
+=== expected
+00006 load ok
+00006 0 no 6c6f6e676572207468616e20332063686172616374657273
+00006 1 no 6d
+
+=== rules conditions in source order
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 1 otherwise "len", s is "ab" otherwise "pat"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 78 "x"
+T 7879 "xy"
+T 616263 "abc"
+=== expected
+00007 load ok
+00007 0 no 6c656e
+00007 1 no 706174
+00007 2 no 6c6f6e676572207468616e20322063686172616374657273
+
+=== rules an earlier condition before length first
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1 otherwise "len", s is "a"*0..2 otherwise "pat"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161 "aaa"
+=== expected
+00008 load ok
+00008 0 no 6c656e
+
+=== rules an is is one unit at its place
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 1..5} otherwise "pat", len(s) == 2 otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 37 "7"
+T 33 "3"
+=== expected
+00009 load ok
+00009 0 no 706174
+00009 1 no 6c656e
+
+=== rules post-order: left to right
+pattern p = {x: digit} where x == "1" otherwise "p"
+pattern q = {y: digit} where y == "1" otherwise "q"
+type T = closed < T String >
+  by "test"
+  where T(s): s is p q otherwise "is"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 3232 "22"
+T 3132 "12"
+T 3131 "11"
+T 3161 "1a"
+=== expected
+00010 load ok
+00010 0 no 70
+00010 1 no 71
+00010 2 ok
+00010 3 no 6973
+
+=== rules post-order: innermost first
+pattern inner = {x: digit} where x == "1" otherwise "inner"
+pattern outer = inner digit where 1 == 2 otherwise "outer"
+type T = closed < T String >
+  by "test"
+  where T(s): s is outer
+  ok  T("a")
+  bad T("b")
+=== cases
+T 3235 "25"
+T 3135 "15"
+=== expected
+00011 load ok
+00011 0 no 696e6e6572
+00011 1 no 6f75746572
+
+=== rules a capture's range before its named pattern's conditions
+pattern r = {n: digit in 1..5} where n != 3 otherwise "three"
+type T = closed < T String >
+  by "test"
+  where T(s): s is r otherwise "is"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 37 "7"
+T 33 "3"
+T 34 "4"
+=== expected
+00012 load ok
+00012 0 no 6973
+00012 1 no 7468726565
+00012 2 ok
+
+=== rules a capture's range in a named pattern, no otherwise
+pattern r = {n: digit in 1..5} where n != 3 otherwise "three"
+type T = closed < T String >
+  by "test"
+  where T(s): s is r
+  ok  T("a")
+  bad T("b")
+=== cases
+T 37 "7"
+T 33 "3"
+=== expected
+00013 load ok
+00013 0 no 612063617074757265206973206f7574206f66206974732072616e6765
+00013 1 no 7468726565
+
+=== rules captures that take no part are not checked
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("x" {n: digit*2 in 10..20})? "y" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 79 "y"
+T 78313579 "x15y"
+T 78303579 "x05y"
+=== expected
+00014 load ok
+00014 0 ok
+00014 1 ok
+00014 2 no 6d
+
+=== rules length first: len(c) <= n on a capture of the whole text
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*} otherwise "m", len(c) <= 3 otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161 "aaa"
+T 61616161 "aaaa"
+=== expected
+00015 load ok
+00015 0 ok
+00015 1 no 6c6f6e676572207468616e20332063686172616374657273
+
+=== rules no length first: in parentheses
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*} otherwise "m", (len(c) <= 3) otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61616161 "aaaa"
+=== expected
+00016 load ok
+00016 0 no 6c656e
+
+=== rules no length first: n >= len(c)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*} otherwise "m", 3 >= len(c) otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61616161 "aaaa"
+=== expected
+00017 load ok
+00017 0 no 6c656e
+
+=== rules no length first: inside and
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*} otherwise "m", len(c) <= 3 and 1 == 1 otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61616161 "aaaa"
+=== expected
+00018 load ok
+00018 0 no 6c656e
+
+=== rules no length first: <
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*} otherwise "m", len(c) < 4 otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61616161 "aaaa"
+=== expected
+00019 load ok
+00019 0 no 6c656e
+
+=== rules no length first: the capture is not the whole text
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*} "b" otherwise "m", len(c) <= 3 otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6161616162 "aaaab"
+T 6162 "ab"
+=== expected
+00020 load ok
+00020 0 no 6c656e
+00020 1 ok
+
+=== rules length first: the smallest bound
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*} otherwise "m", len(c) <= 5 otherwise "l5", len(c) <= 4 otherwise "l4"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6161616161 "aaaaa"
+=== expected
+00021 load ok
+00021 0 no 6c6f6e676572207468616e20342063686172616374657273
+
+=== rules length first: the pattern's bound is smaller
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"*0..3} otherwise "m", len(c) <= 5 otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61616161 "aaaa"
+=== expected
+00022 load ok
+00022 0 no 6c6f6e676572207468616e20332063686172616374657273
+
+=== rules length first: whatever the capture holds (cross-fuzz 1)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"* "b"*0} otherwise "m", len(c) <= 2 otherwise "len"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161 "aaa"
+T 6161 "aa"
+=== expected
+00023 load ok
+00023 0 no 6c6f6e676572207468616e20322063686172616374657273
+00023 1 ok
+
+=== rules the longest text is exact: p*0
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*)*0 "b"*0..2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 626262 "bbb"
+T 61 "a"
+T 6262 "bb"
+=== expected
+00024 load ok
+00024 0 no 6c6f6e676572207468616e20322063686172616374657273
+00024 1 no 6d
+00024 2 ok
+
+=== rules length first: a named pattern's own bound
+pattern nm = {c: alpha*} where len(c) <= 4 otherwise "nm"
+type T = closed < T String >
+  by "test"
+  where T(s): s is nm "-" nm otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616263642d6162 "abcd-ab"
+T 61626364652d61 "abcde-a"
+T 61626364652d6162636465 "abcde-abcde"
+=== expected
+00025 load ok
+00025 0 ok
+00025 1 no 6e6d
+00025 2 no 6c6f6e676572207468616e20392063686172616374657273
+
+=== rules no length first: a named pattern's body is not only the capture
+pattern np = {c: alpha*} "!" where len(c) <= 2 otherwise "np"
+type T = closed < T String >
+  by "test"
+  where T(s): s is np otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616221 "ab!"
+T 61626321 "abc!"
+=== expected
+00026 load ok
+00026 0 ok
+00026 1 no 6e70
+
+=== rules no length first through a star
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a" "b"*0..3)* otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61626262616262626162 "abbbabbbab"
+T 62 "b"
+=== expected
+00027 load ok
+00027 0 ok
+00027 1 no 6d
+
+=== rules otherwise texts are code points after escapes
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "tab\there \"q\" \\ \u{e9} \u{1F600}", len(s) == 2 otherwise "größer ≤ 😀"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 62 "b"
+T 61 "a"
+=== expected
+00028 load ok
+00028 0 no 746162096865726520227122205c20c3a920f09f9880
+00028 1 no 6772c3b6c39f657220e289a420f09f9880

@@ -1,99 +1,76 @@
-//! The official rules' test vectors (../extensions/*/rules/*.vectors.haus,
-//! spec/packages.md §6, test-suite/README.md "Rule vectors") against this
-//! binding's built-in rules (`haus.rules`), on by default: each `Accept`
-//! decodes and encodes back to its `output` (or its `value`), and each
-//! `Reject` is valid for the schema (the package taken shape-only) and
-//! `rule-rejected`, naming the package's rule and a type of its package.
-//! `looser` runs a `Reject` again with a codec for each type named that
-//! accepts every value; `reshaped` runs an `Accept` again with a codec for
-//! each type named whose host value is a wrapper of its own. Every vector
-//! is also run through the check-only mode (`decoding.checkWith`). And the
-//! official packages built in (`haus.official`) are byte for byte the
-//! files of ../extensions. Run by `zig build test`.
+//! The texts this binding has built in (`haus.official`), against the live
+//! files and through the decoder. The official packages are byte for byte
+//! the files of ../extensions, the standard modules those of ../spec/std,
+//! and a standard module defines the types `StdModule.types` lists. Every
+//! example of their rules (spec/rules.md §4.4) is run as an application
+//! meets the value: an `ok` value decodes, encodes and passes the
+//! check-only mode; a `bad` value is `rule-rejected` at `$` with its type's
+//! id (std/time's types are built in: `invalid-time` at `$[0]`, core §15),
+//! in decoding and in the check-only mode, also with a codec for the type
+//! that accepts every value (a codec runs after the type's rule,
+//! packages.md §7). Run by `zig build test`.
 
 const std = @import("std");
 const haus = @import("haus");
 const build_options = @import("build_options");
-const Value = haus.Value;
-const Decoded = haus.Decoded;
 const Allocator = std.mem.Allocator;
+const Decoded = haus.Decoded;
 
-fn field(val: Value, key: []const u8) ?[]const u8 {
-    for (val.variant.args[0].record) |f| if (std.mem.eql(u8, f.key, key)) return f.value.string;
-    return null;
+/// A codec that accepts every value its type's schema accepts and keeps it.
+fn keepAll(id: []const u8) haus.AnyCodec {
+    return haus.Codec(Decoded).init(id, struct {
+        fn dec(_: Allocator, d: Decoded, _: *haus.decoding.Reason) !Decoded {
+            return d;
+        }
+    }.dec, struct {
+        fn enc(_: Allocator, d: Decoded, _: *haus.decoding.Reason) !Decoded {
+            return d;
+        }
+    }.enc).any;
 }
 
-fn listField(vec: Value, key: []const u8) ?[]const Value {
-    for (vec.variant.args[0].record) |f| if (std.mem.eql(u8, f.key, key)) return f.value.array;
-    return null;
-}
+/// A built-in text and the live file it copies.
+const Copy = struct { text: []const u8, live: []const []const u8 };
 
-/// A looser codec than any rule's: every value its type's schema
-/// accepts, kept as a host value of its own (its canonical text).
-const accept_all = haus.Codec([]const u8).init("(set per type)", struct {
-    fn dec(arena: Allocator, d: Decoded, _: *haus.decoding.Reason) ![]const u8 {
-        const v = try haus.decoding.toValue(arena, d, null);
-        return haus.canonical(arena, v, .{});
+/// A module whose rules' examples run: its schema, the id its types have,
+/// and whether its types are std/time's (built in).
+const Module = struct { schema: []const u8, id: []const u8, std_name: ?[]const u8 = null };
+
+const Out = struct {
+    w: *std.Io.Writer,
+    failures: usize = 0,
+
+    fn fail(o: *Out, comptime fmt: []const u8, args: anytype) !void {
+        o.failures += 1;
+        try o.w.print("FAIL " ++ fmt ++ "\n", args);
     }
-}.dec, struct {
-    fn enc(arena: Allocator, text: []const u8, _: *haus.decoding.Reason) !Decoded {
-        const v = (try haus.parse(arena, text, .{})).value;
-        return .{ .any = v };
+};
+
+/// Why an example fails as an application meets it, or null.
+fn exampleFails(gpa: Allocator, arena: Allocator, def: *const haus.schema.Def, type_id: []const u8, built_in_time: bool, ex: haus.rulelang.syntax.Example) ![]const u8 {
+    const text = try haus.stringify(arena, ex.value, .{ .layout = .compact });
+    const keep = keepAll(type_id);
+    var codecs = try haus.Codecs.init(arena, &.{&keep});
+    for ([_]?*const haus.Codecs{ null, &codecs }) |cs| {
+        var d: haus.Diagnostic = .{};
+        const decoded = haus.decoding.decode(arena, def, ex.value, .{ .diagnostic = &d, .codecs = cs });
+        var errs: std.ArrayList(haus.decoding.Issue) = .empty;
+        for (try haus.decoding.checkWith(gpa, arena, def, text, .{ .codecs = cs })) |i| if (i.kind == .err) try errs.append(arena, i);
+        if (ex.ok) {
+            const v = decoded catch return std.fmt.allocPrint(arena, "rejected: {s} {s}", .{ d.code.name(), d.message() });
+            _ = haus.decoding.encode(arena, def, v, .{ .diagnostic = &d, .codecs = cs }) catch return std.fmt.allocPrint(arena, "not encoded: {s}", .{d.message()});
+            if (errs.items.len != 0) return "the check-only mode rejects it";
+            continue;
+        }
+        if (decoded) |_| return "accepted" else |_| {}
+        const code: haus.Code, const path: []const u8, const want_type: []const u8 = if (built_in_time) .{ .@"invalid-time", "$[0]", "" } else .{ .@"rule-rejected", "$", type_id };
+        if (d.code != code or !std.mem.eql(u8, d.path(), path) or !std.mem.eql(u8, d.typeId(), want_type)) {
+            return std.fmt.allocPrint(arena, "{s} at {s} (type {s}), want {s} at {s}", .{ d.code.name(), d.path(), d.typeId(), code.name(), path });
+        }
+        if (errs.items.len != 1 or errs.items[0].code != code or !std.mem.eql(u8, errs.items[0].path, path)) return "the check-only mode disagrees";
     }
-}.enc);
-
-/// A codec whose host value is another form than the default one: the
-/// decoded value in a wrapper of the runner's, encoded back as it was.
-const Wrapped = struct { inner: Decoded };
-const reshape = haus.Codec(Wrapped).init("(set per type)", struct {
-    fn dec(_: Allocator, d: Decoded, _: *haus.decoding.Reason) !Wrapped {
-        return .{ .inner = d };
-    }
-}.dec, struct {
-    fn enc(_: Allocator, w: Wrapped, _: *haus.decoding.Reason) !Decoded {
-        return w.inner;
-    }
-}.enc);
-
-/// Codecs of `template`'s functions, one for each type named in `names`.
-fn codecsFor(arena: Allocator, module: []const u8, names: []const Value, template: *const haus.AnyCodec) !haus.Codecs {
-    var list: std.ArrayList(*const haus.AnyCodec) = .empty;
-    for (names) |n| {
-        const c = try arena.create(haus.AnyCodec);
-        c.* = template.*;
-        c.id = try std.fmt.allocPrint(arena, "{s}#{s}", .{ module, n.string });
-        try list.append(arena, c);
-    }
-    return haus.Codecs.init(arena, list.items);
+    return "";
 }
-
-const Rejection = struct { path: []const u8, type_id: []const u8 };
-
-/// Whether decoding `text` (with `codecs`) is `rule-rejected` by the rule
-/// `rule`, for a type of the package `module`; the place and type id.
-fn rejected(arena: Allocator, def: *const haus.schema.Def, text: []const u8, codecs: ?*const haus.Codecs, d: *haus.Diagnostic, rule: []const u8, module: []const u8) !?Rejection {
-    _ = haus.decoding.decodeText(arena, arena, def, text, .{ .codecs = codecs, .diagnostic = d }) catch {
-        const type_id = d.typeId();
-        const ok = d.code == .@"rule-rejected" and std.mem.eql(u8, d.ruleName(), rule) and
-            type_id.len > module.len and std.mem.startsWith(u8, type_id, module) and type_id[module.len] == '#';
-        if (!ok) return null;
-        return .{ .path = try arena.dupe(u8, d.path()), .type_id = try arena.dupe(u8, type_id) };
-    };
-    return null;
-}
-
-/// The check-only mode: the issues' errors, which must be what decoding gave.
-fn checkOnly(gpa: Allocator, arena: Allocator, def: *const haus.schema.Def, text: []const u8, codecs: ?*const haus.Codecs) ![]const haus.decoding.Issue {
-    var errs: std.ArrayList(haus.decoding.Issue) = .empty;
-    for (try haus.decoding.checkWith(gpa, arena, def, text, .{ .codecs = codecs })) |i| if (i.kind == .err) try errs.append(arena, i);
-    return errs.items;
-}
-
-fn agrees(issues: []const haus.decoding.Issue, want: Rejection) bool {
-    return issues.len == 1 and issues[0].code == .@"rule-rejected" and std.mem.eql(u8, issues[0].path, want.path) and std.mem.eql(u8, issues[0].type_id, want.type_id);
-}
-
-const Package = struct { file: *const haus.official.File, rule: []const u8 };
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -103,112 +80,73 @@ pub fn main(init: std.process.Init) !void {
     const arena = arena_state.allocator();
     var buf: [4096]u8 = undefined;
     var stdout_writer: std.Io.File.Writer = .initStreaming(.stdout(), io, &buf);
-    const out = &stdout_writer.interface;
-    var failures: usize = 0;
+    var out: Out = .{ .w = &stdout_writer.interface };
     const cwd = std.Io.Dir.cwd();
+    const official = haus.official;
+    const ext = build_options.extensions_dir;
+    const spec = build_options.spec_dir;
 
-    const packages = [_]Package{
-        .{ .file = &haus.official.money, .rule = "iso" },
-        .{ .file = &haus.official.geo, .rule = "wgs84" },
-        .{ .file = &haus.official.uuid, .rule = "rfc9562" },
+    // The built-in texts are the live files, byte for byte.
+    const copies = [_]Copy{
+        .{ .text = official.money.manifest, .live = &.{ ext, "money", "package.haus" } },
+        .{ .text = official.money.schema, .live = &.{ ext, "money", "schema.haus" } },
+        .{ .text = official.geo.manifest, .live = &.{ ext, "geo", "package.haus" } },
+        .{ .text = official.geo.schema, .live = &.{ ext, "geo", "schema.haus" } },
+        .{ .text = official.std_time.schema, .live = &.{ spec, "std", "time.schema.haus" } },
+        .{ .text = official.std_uuid.schema, .live = &.{ spec, "std", "uuid.schema.haus" } },
     };
-    for (packages) |p| {
-        const dir = try std.fs.path.join(arena, &.{ build_options.extensions_dir, p.file.dir });
-        // The built-in package is the files of ../extensions, byte for byte.
-        const manifest = try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ dir, "package.haus" }), arena, .unlimited);
-        const schema_text = try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ dir, "schema.haus" }), arena, .unlimited);
-        if (!std.mem.eql(u8, manifest, p.file.manifest) or !std.mem.eql(u8, schema_text, p.file.schema)) {
-            failures += 1;
-            try out.print("FAIL {s}: the built-in files differ from extensions/{s}\n", .{ p.file.name, p.file.dir });
-        }
-        const m = (try haus.parse(arena, manifest, .{})).value;
-        var version: []const u8 = "";
-        for (m.record) |f| if (std.mem.eql(u8, f.key, "version")) {
-            version = f.value.string;
-        };
-        const module = try std.fmt.allocPrint(arena, "{s}@{s}", .{ p.file.name, version[0..std.mem.indexOfScalar(u8, version, '.').?] });
-        // The package's types with its rules (built in, by type id) …
-        const s = try haus.schema.load(arena, p.file.schema, .{ .module = module });
-        // … and shape-only, for the shape of a rejected value.
-        const shape = try haus.schema.load(arena, p.file.schema, .{ .module = module });
-        for (shape.defs) |d| d.rule = null;
+    for (copies) |c| {
+        const path = try std.fs.path.join(arena, c.live);
+        const live = try cwd.readFileAlloc(io, path, arena, .unlimited);
+        if (!std.mem.eql(u8, live, c.text)) try out.fail("the built-in copy of {s} differs from it", .{path});
+    }
 
-        const vectors_path = try std.fmt.allocPrint(arena, "{s}/rules/{s}.vectors.haus", .{ dir, p.rule });
-        const vectors = (try haus.parseAll(arena, try cwd.readFileAlloc(io, vectors_path, arena, .unlimited), .{})).value;
+    // Each standard module defines the types it lists.
+    for (official.std_modules) |m| {
+        const s = try haus.schema.load(arena, m.schema, .{ .module = try std.fmt.allocPrint(arena, "std/{s}", .{m.name}) });
+        var names: std.ArrayList([]const u8) = .empty;
+        for (s.defs) |d| try names.append(arena, d.name);
+        const same = names.items.len == m.types.len and for (names.items, m.types) |a, b| {
+            if (!std.mem.eql(u8, a, b)) break false;
+        } else true;
+        if (!same) try out.fail("std/{s} defines other types than StdModule.types lists", .{m.name});
+    }
+
+    // The rules' examples, as an application meets the values.
+    const modules = [_]Module{
+        .{ .schema = official.money.schema, .id = "@haus-fmt/money@1" },
+        .{ .schema = official.geo.schema, .id = "@haus-fmt/geo@1" },
+        .{ .schema = official.std_time.schema, .id = "std/time", .std_name = "time" },
+        .{ .schema = official.std_uuid.schema, .id = "std/uuid", .std_name = "uuid" },
+    };
+    for (modules) |m| {
+        const s = try haus.schema.load(arena, m.schema, .{ .module = m.id });
+        // A standard module's types as a schema that imports them names
+        // them (`type OfDate = Date`): std/time's are built in.
+        var importer: ?*haus.schema.Schema = null;
+        if (m.std_name) |name| {
+            var text: std.ArrayList(u8) = .empty;
+            try text.print(arena, "import std/{s} (", .{name});
+            for (s.defs, 0..) |d, i| try text.print(arena, "{s}{s}", .{ if (i > 0) ", " else "", d.name });
+            try text.appendSlice(arena, ")\n");
+            for (s.defs) |d| try text.print(arena, "type Of{s} = {s}\n", .{ d.name, d.name });
+            importer = try haus.schema.load(arena, text.items, .{});
+        }
         var passed: usize = 0;
-        for (vectors, 0..) |vec, i| {
-            const kind = vec.variant.tag;
-            const type_name = field(vec, "type").?;
-            const def = s.get(type_name).?;
-            const text = field(vec, "value").?;
-            var d: haus.Diagnostic = .{};
-            var why: []const u8 = "";
-            const ok = blk: {
-                if (std.mem.eql(u8, kind, "Accept")) {
-                    const want = field(vec, "output") orelse text;
-                    var runs: std.ArrayList(?haus.Codecs) = .empty;
-                    try runs.append(arena, null);
-                    if (listField(vec, "reshaped")) |names| try runs.append(arena, try codecsFor(arena, module, names, reshape.erased()));
-                    for (runs.items) |*cs| {
-                        const codecs: ?*const haus.Codecs = if (cs.*) |*c| c else null;
-                        const decoded = haus.decoding.decodeText(arena, arena, def, text, .{ .codecs = codecs, .diagnostic = &d }) catch {
-                            why = "rejected";
-                            break :blk false;
-                        };
-                        const val = haus.decoding.encode(arena, def, decoded, .{ .codecs = codecs, .diagnostic = &d }) catch {
-                            why = "not encoded";
-                            break :blk false;
-                        };
-                        const written = try haus.stringify(arena, val, .{ .layout = .compact });
-                        if (!std.mem.eql(u8, std.mem.trimEnd(u8, written, "\n"), want)) {
-                            why = try std.fmt.allocPrint(arena, "written {s}", .{written});
-                            break :blk false;
-                        }
-                        if ((try checkOnly(gpa, arena, def, text, codecs)).len != 0) {
-                            why = "the check-only mode rejects it";
-                            break :blk false;
-                        }
-                    }
-                    break :blk true;
-                }
-                // Valid for the shape, rejected by the rule.
-                _ = haus.decoding.decodeText(arena, arena, shape.get(type_name).?, text, .{ .diagnostic = &d }) catch {
-                    why = "not valid for the shape";
-                    break :blk false;
-                };
-                const first = try rejected(arena, def, text, null, &d, p.rule, module) orelse {
-                    why = "not rule-rejected";
-                    break :blk false;
-                };
-                if (!agrees(try checkOnly(gpa, arena, def, text, null), first)) {
-                    why = "the check-only mode disagrees";
-                    break :blk false;
-                }
-                // `looser: ["T", …]`: again with, for each T, a codec that
-                // accepts every value of T's schema: the same error.
-                const looser = listField(vec, "looser") orelse break :blk true;
-                var with_looser = try codecsFor(arena, module, looser, accept_all.erased());
-                const again = try rejected(arena, def, text, &with_looser, &d, p.rule, module) orelse {
-                    why = "not rule-rejected with looser codecs";
-                    break :blk false;
-                };
-                if (!std.mem.eql(u8, again.path, first.path) or !std.mem.eql(u8, again.type_id, first.type_id)) {
-                    why = "another error with looser codecs";
-                    break :blk false;
-                }
-                if (!agrees(try checkOnly(gpa, arena, def, text, &with_looser), first)) {
-                    why = "the check-only mode disagrees with looser codecs";
-                    break :blk false;
-                }
-                break :blk true;
-            };
-            if (ok) passed += 1 else {
-                failures += 1;
-                try out.print("FAIL {s} #{d}: {s} {s}: {s} ({s}: {s})\n", .{ vectors_path, i, kind, text, why, d.code.name(), d.message() });
+        var total: usize = 0;
+        for (s.defs) |d| {
+            const rule = d.lang_syntax orelse continue;
+            const def = if (importer) |imp| imp.get(try std.fmt.allocPrint(arena, "Of{s}", .{d.name})).? else d;
+            for (rule.examples) |ex| {
+                total += 1;
+                const why = try exampleFails(gpa, arena, def, d.id, std.mem.eql(u8, m.id, "std/time"), ex);
+                if (why.len == 0) {
+                    passed += 1;
+                } else try out.fail("{s} {s}: {s} {s}: {s}", .{ m.id, d.name, if (ex.ok) "ok" else "bad", try haus.stringify(arena, ex.value, .{ .layout = .compact }), why });
             }
         }
-        try out.print("{s}/rules/{s}.vectors.haus: {d} passed, {d} failed\n", .{ p.file.dir, p.rule, passed, vectors.len - passed });
+        try out.w.print("{s}: {d} examples passed, {d} failed\n", .{ m.id, passed, total - passed });
     }
-    try out.flush();
-    if (failures > 0) std.process.exit(1);
+    try out.w.flush();
+    if (out.failures > 0) std.process.exit(1);
 }

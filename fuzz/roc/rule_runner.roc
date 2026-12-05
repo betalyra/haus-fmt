@@ -1,16 +1,16 @@
 ## The Roc runner of the rule fuzzer (../README.md, "Rules"):
 ## `rule_runner FILE` reads lines `TYPE HEX` (a value's haus text as
-## hex-encoded UTF-8), decodes the value with the codec of the official
-## rule for the type, as generated code runs a package's rule (`Decode.rule`):
-## money.Iso for `Money`, money.IsoCurrency for `Currency`, geo.Wgs84 for
-## `LatLng`, geo.Wgs84BBox for `BBox`, uuid.Rfc9562 for `Uuid`. It encodes the result and prints one
-## line each: `ok <canonical form>` or `err <place> <code> <reason>` (`-` for
-## an input that isn't one value).
+## hex-encoded UTF-8), decodes the value with the generated module of its
+## type, which checks the type's rule in the rule language (the official
+## packages' schemas, and std/uuid's): money.HausFmtMoney for `Money` and
+## `Currency`, geo.HausFmtGeo for `LatLng` and `BBox`, haus.StdUuid for
+## `Uuid`. It encodes the result and prints one line each: `ok <canonical
+## form>` or `err <place> <code> <reason>` (`-` for an input that isn't one
+## value).
 app [main!] {
 	haus: "../../roc/package/main.roc",
 	money: "../../extensions/money/roc/main.roc",
 	geo: "../../extensions/geo/roc/main.roc",
-	uuid: "../../extensions/uuid/roc/main.roc",
 	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
 }
 
@@ -21,14 +21,9 @@ import haus.Value
 import haus.Decode
 import haus.Encode
 import haus.ErrorCode
+import haus.StdUuid
 import money.HausFmtMoney
-import money.Iso
-import money.IsoCurrency
 import geo.HausFmtGeo
-import geo.Wgs84
-import geo.Wgs84BBox
-import uuid.HausFmtUuid
-import uuid.Rfc9562
 
 main! : List(OsStr) => Try({}, _)
 main! = |args| {
@@ -66,11 +61,11 @@ run = |line| {
 	match Str.from_utf8($bytes) {
 		Ok(input) => match Value.parse_all(input) {
 			Ok([v]) => match ty {
-				"Money" => coded(v, ("@haus-fmt/money@1#Currency", "iso"), HausFmtMoney.decode_money, HausFmtMoney.encode_money, Iso.decode, Iso.encode)
-				"Currency" => coded(v, ("@haus-fmt/money@1#Currency", "iso"), HausFmtMoney.decode_currency, HausFmtMoney.encode_currency, IsoCurrency.decode, IsoCurrency.encode)
-				"LatLng" => coded(v, ("@haus-fmt/geo@1#LatLng", "wgs84"), HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng, Wgs84.decode, Wgs84.encode)
-				"BBox" => coded(v, ("@haus-fmt/geo@1#BBox", "wgs84"), HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box, Wgs84BBox.decode, Wgs84BBox.encode)
-				"Uuid" => coded(v, ("@haus-fmt/uuid@1#Uuid", "rfc9562"), HausFmtUuid.decode_uuid, HausFmtUuid.encode_uuid, Rfc9562.decode, Rfc9562.encode)
+				"Money" => typed(v, HausFmtMoney.decode_money, HausFmtMoney.encode_money)
+				"Currency" => typed(v, HausFmtMoney.decode_currency, HausFmtMoney.encode_currency)
+				"LatLng" => typed(v, HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng)
+				"BBox" => typed(v, HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box)
+				"Uuid" => typed(v, StdUuid.decode_uuid, StdUuid.encode_uuid)
 				_ => "crash no type ${ty}"
 			}
 			_ => "err $ - not a single value"
@@ -79,11 +74,11 @@ run = |line| {
 	}
 }
 
-## Decode with the base type's decoder and the codec, as the rule `name` of
-## the type `type` (a Money's is its Currency's), encode what it decoded.
-coded : Value, (Str, Str), (Value -> Try(b, Decode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b -> Try(t, Str)), (t -> b) -> Str
-coded = |v, (type, name), decode_base, encode_base, decode, encode| match Decode.rule(v, type, name, decode_base, decode) {
-	Ok(x) => match Encode.value(encode(x), encode_base) {
+## Decode with the type's generated decoder (its shape, then its rule),
+## and encode what it decoded.
+typed : Value, (Value -> Try(t, Decode.Error)), (t, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Str
+typed = |v, decode, encode| match decode(v) {
+	Ok(x) => match Encode.value(x, encode) {
 		Ok(encoded) => "ok ${Encode.canonical(encoded) ?? "(no canonical form)"}"
 		Err(e) => "crash encoding failed: ${one_line(Encode.message(e))}"
 	}

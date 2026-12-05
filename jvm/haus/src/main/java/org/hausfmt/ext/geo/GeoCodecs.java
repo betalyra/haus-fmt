@@ -4,9 +4,9 @@ import org.hausfmt.Codec;
 import org.hausfmt.Value;
 
 /**
- * Codecs for the types of the official package {@code @haus-fmt/geo}, and their ids. Its rule
- * {@code wgs84} of {@code LatLng} and {@code BBox} (extensions/geo/rules/wgs84.md) is built in and
- * checked before any codec, on the values the schema decoded.
+ * Codecs for the types of the official package {@code @haus-fmt/geo}, and their ids. The rules of
+ * {@code LatLng} and {@code BBox}, in the package's schema, are checked before any codec, on the
+ * values the schema decoded.
  */
 public final class GeoCodecs {
   private GeoCodecs() {}

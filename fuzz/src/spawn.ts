@@ -16,7 +16,7 @@
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process"
 
-/** The most time one runner may spend in timeouts in one fuzzer run. */
+/** The most time one runner may spend in timeouts in one fuzzer run, unless the caller gives another (`hangBudget`). */
 const HANG_BUDGET = 10 * 60_000
 
 /**
@@ -50,7 +50,7 @@ export function runProgram(
   program: string,
   args: readonly string[],
   timeout: number,
-  options: { readonly maxBuffer?: number } = {},
+  options: { readonly maxBuffer?: number; readonly hangBudget?: number } = {},
 ): SpawnSyncReturns<string> & { readonly hung: boolean } {
   const p = spawnSync(program, args, { encoding: "utf8", maxBuffer: options.maxBuffer ?? 1 << 30, timeout, killSignal: "SIGKILL" })
   const hung = (p.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
@@ -58,9 +58,10 @@ export function runProgram(
     const spent = (spentInHangs.get(name) ?? 0) + timeout
     spentInHangs.set(name, spent)
     console.error(`${name}: no answer within ${timeout / 1000} s (${Math.round(spent / 1000)} s in timeouts so far)`)
-    if (spent > HANG_BUDGET)
+    const budget = options.hangBudget ?? HANG_BUDGET
+    if (spent > budget)
       throw new Error(
-        `${name}: more than ${HANG_BUDGET / 60_000} min in timeouts; stopping. ` +
+        `${name}: more than ${budget / 60_000} min in timeouts; stopping. ` +
           "A runner that hangs on every part is usually stuck as a whole (its start, its environment), not on one input.",
       )
   } else if (p.status !== 0) {

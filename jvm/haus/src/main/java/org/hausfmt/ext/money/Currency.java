@@ -4,9 +4,9 @@ import java.util.Objects;
 
 /**
  * A currency code: {@code EUR}. Any string can be held, as a host value can be built from
- * anything; the package's rule {@code iso} is checked when it is encoded with a schema.
+ * anything; the type's rule is checked when it is encoded with a schema.
  *
- * @param code the code, three letters A–Z for the rule iso
+ * @param code the code, three letters A–Z for the type's rule
  */
 public record Currency(String code) {
   /** A currency; the code may not be null. */

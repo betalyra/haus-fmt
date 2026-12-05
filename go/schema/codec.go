@@ -3,14 +3,17 @@ package schema
 import (
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	haus "github.com/betalyra/haus-fmt/go"
 )
 
 // Codec chooses the host type of a named type without arguments (spec
-// §13.4), selected by the type's id. A codec runs after the type's schema
-// and its package's rule: it can reject more values, never fewer; it
+// §13.4), selected by the type's id. A codec runs after the type's schema,
+// its rule included, and carries no rules: it can reject more values, never
+// fewer; it
 // encodes back to the type's values, so that decode, encode, decode is the
 // same as decode; and it never changes what a value means. Codecs are part
 // of the application, not of the schema: a compile is given them
@@ -54,7 +57,8 @@ func (c funcCodec[T]) Encode(x any) (haus.Value, error) {
 }
 
 // codecFor returns the codec for a named type without arguments, or nil: a
-// type of the schema's files and packages, of std/time, or of the prelude
+// type of the schema's files, packages and standard modules, or of the
+// prelude
 // (a codec for prelude#Decimal applies to every Decimal, spec §13.4).
 func codecFor(codecs map[string]Codec, t *typ) Codec {
 	switch {
@@ -256,3 +260,81 @@ func (Secret[T]) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 
 // LogValue logs <redacted> with log/slog.
 func (Secret[T]) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// ── checking the codecs of a compile ─────────────────────────
+
+// checkCodecs checks the codecs a compile is given (spec/packages.md §7):
+// one per id, and none for a type that can't have one (a generic type, a
+// Stream definition), each a mistake of the program's configuration with no
+// code; and returns them by id, with the unused-codec warning for each whose
+// id no type of the schema has.
+func (l *loader) checkCodecs(codecs []Codec, ids map[string]bool) (map[string]Codec, []*haus.Error, error) {
+	byID := map[string]Codec{}
+	for _, c := range codecs {
+		id := c.TypeID()
+		if _, dup := byID[id]; dup {
+			return nil, nil, fmt.Errorf("schema: two codecs for the type %s", id)
+		}
+		byID[id] = c
+	}
+	// Types that can't have a codec.
+	cannot := map[string]string{}
+	for name, n := range generic {
+		cannot["prelude#"+name] = fmt.Sprintf("%s takes %d type parameter%s: a codec is for a named type without parameters", name, n, plural(n))
+	}
+	for u, unit := range l.units {
+		for d, def := range unit.file.types {
+			id := l.defID(u, d)
+			if len(def.params) > 0 {
+				cannot[id] = fmt.Sprintf("%s takes type parameters: a codec is for a named type without parameters", def.name)
+				continue
+			}
+			inst := l.instances[l.byKey[templateKey(u, d, nil)]]
+			if inst.stream {
+				item := "its items' type"
+				if inst.body != nil && inst.body.kind == kRef {
+					item = inst.body.inst.name
+				}
+				cannot[id] = fmt.Sprintf("%s is a Stream: set the codec for %s", def.name, item)
+			}
+		}
+	}
+	var warnings []*haus.Error
+	for _, id := range slices.Sorted(func(yield func(string) bool) {
+		for id := range byID {
+			if !yield(id) {
+				return
+			}
+		}
+	}) {
+		if why, ok := cannot[id]; ok {
+			return nil, nil, fmt.Errorf("schema: a codec for %s never runs: %s", id, why)
+		}
+		if !ids[id] && !standardID(id) {
+			warnings = append(warnings, &haus.Error{Code: haus.CodeUnusedCodec, Message: fmt.Sprintf(
+				"a codec is set for %s, but no type has that id: it never runs, and its values are checked for their shape only", id)})
+		}
+	}
+	return byID, warnings, nil
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// standardID reports whether id is the id of a type of the prelude or of
+// a standard module.
+func standardID(id string) bool {
+	if name, ok := strings.CutPrefix(id, "prelude#"); ok {
+		_, builtin := builtins[name]
+		return builtin
+	}
+	if name, ok := strings.CutPrefix(id, "std/time#"); ok {
+		return stdTime[name]
+	}
+	module, name, ok := strings.Cut(strings.TrimPrefix(id, "std/"), "#")
+	return ok && strings.HasPrefix(id, "std/") && slices.Contains(stdTypes()[module], name)
+}

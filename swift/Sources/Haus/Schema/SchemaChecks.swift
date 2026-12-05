@@ -10,9 +10,6 @@ let preludeTypes: [String: Int] = [
     "Float32": 0, "Float64": 0, "Decimal": 0, "Any": 0, "Secret": 1, "Stream": 1,
 ]
 
-/// The types of std/time (spec §13.2), the only standard module.
-public let timeTypes = ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"]
-
 /// The attributes this version defines (spec §14).
 let definedAttributes: Set<String> = ["deprecated"]
 
@@ -225,7 +222,7 @@ func unknownTypeMessage(_ name: String) -> String {
     case "LatLng", "BBox":
         "unknown type \(name) (import it with: import @haus-fmt/geo (\(name)), and install @haus-fmt/geo with your package manager)"
     case "Uuid":
-        "unknown type \(name) (import it with: import @haus-fmt/uuid (\(name)), and install @haus-fmt/uuid with your package manager)"
+        "unknown type \(name) (import it with: import std/uuid (\(name)))"
     case _ where timeTypes.contains(name):
         "unknown type \(name) (import it with: import std/time (\(name)))"
     default:

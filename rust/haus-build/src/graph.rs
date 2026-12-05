@@ -51,6 +51,8 @@ pub(crate) struct Unit {
     pub copied: Vec<String>,
     /// For a copy of a package's types (the codec closure): the package.
     pub package: Option<String>,
+    /// The file's index in the schema's files.
+    pub index: usize,
 }
 
 /// The name of the type that `key`, a key of [`Unit::imports`], stands
@@ -63,8 +65,9 @@ pub(crate) fn type_name(key: &str) -> &str {
 /// Where an imported type comes from.
 #[derive(Debug, Clone)]
 pub(crate) enum Origin {
-    /// std/time.
-    Time,
+    /// A standard module (spec §13.2), by its name after `std/`: `time`,
+    /// `uuid`. Its types ship with haus.
+    Std(String),
     /// A schema package (`@haus-fmt/money`), whose code is generated elsewhere.
     Package { package: String, id: String, params: usize, template: InstanceId },
     /// Another file of the application: the index of its [`Unit`].
@@ -74,7 +77,7 @@ pub(crate) enum Origin {
 impl Origin {
     pub fn id(&self, name: &str) -> String {
         match self {
-            Origin::Time => format!("std/time#{}", type_name(name)),
+            Origin::Std(module) => format!("std/{module}#{}", type_name(name)),
             Origin::Package { id, .. } | Origin::File { id, .. } => id.clone(),
         }
     }
@@ -96,17 +99,17 @@ impl Origin {
     /// What the imported type is.
     pub fn shape(&self, schema: &Schema) -> Shape {
         match self {
-            Origin::Time => Shape::Other,
+            Origin::Std(_) => Shape::Other,
             Origin::Package { template, .. } | Origin::File { template, .. } => shape(schema, *template),
         }
     }
 
     /// Whether the imported type is a Rust type of its own, a struct or an
-    /// enum, whose `Decode` checks its package rule itself; an alias
+    /// enum, whose `Decode` checks its rule itself; an alias
     /// (`pub type Currency = haus::AnyTag`) can't, so its uses do.
     pub fn nominal(&self, schema: &Schema) -> bool {
         match self {
-            Origin::Time => true,
+            Origin::Std(_) => true,
             Origin::Package { template, .. } | Origin::File { template, .. } => {
                 match &schema.instance(*template).body {
                     Type::Record(_) => true,
@@ -155,7 +158,7 @@ pub(crate) fn record_case(
                 (Some(def), _) => ty = substitute(&def.ty, &def.params, &args),
                 (None, Some(Shape::Record(reserved))) => return Some(reserved),
                 (None, Some(Shape::Param(i))) => ty = args.get(i)?.clone(),
-                // The prelude's types and std/time's are not records.
+                // The prelude's types and the standard modules' are not records.
                 _ => return None,
             },
             Ty::Param { .. } | Ty::Variant { .. } => return None,
@@ -202,8 +205,9 @@ pub(crate) fn units_with(
 ) -> Result<Vec<Unit>> {
     let files = schema.files();
     let root_dir = files[0].path.as_deref().and_then(Path::parent);
-    // The root, and every file outside packages.
-    let app: Vec<usize> = (0..files.len()).filter(|&i| i == 0 || files[i].package.is_none()).collect();
+    // The root, and every file outside packages (the standard modules ship with haus).
+    let app: Vec<usize> =
+        (0..files.len()).filter(|&i| i == 0 || (files[i].package.is_none() && !files[i].is_standard())).collect();
     let copies = closure(schema, &app, codecs, codec_types);
     let copied_from = |i: usize| files[i].definitions().iter().any(|d| copies.contains(&d.id));
     let packages = (1..files.len()).filter(|&i| files[i].package.is_some() && copied_from(i));
@@ -279,7 +283,7 @@ pub(crate) fn units_with(
                 _ => vec![],
             };
             let (path, text) = (f.path.clone(), f.text.clone());
-            Ok(Unit { path, text, file, id, segments, imports, copied: keys, package })
+            Ok(Unit { path, text, file, id, segments, imports, copied: keys, package, index: i })
         })
         .collect()
 }
@@ -363,11 +367,11 @@ struct Files<'a> {
 
 impl Files<'_> {
     /// Where the type `name` of file `i` comes from: its own, or imported
-    /// (from std/time, another file or a package). None for the prelude's.
+    /// (from a standard module, another file or a package). None for the prelude's.
     fn origin(&self, i: usize, name: &str) -> Result<Option<Origin>> {
         let imported = self.parsed[i].imports.iter().find(|imp| imp.names.iter().any(|(n, _)| n == name));
         match imported {
-            Some(imp) if imp.module == "std/time" => Ok(Some(Origin::Time)),
+            Some(imp) if imp.module == "std/time" => Ok(Some(Origin::Std("time".to_owned()))),
             _ => Ok(self.source(i, name)?.map(|(at, def)| self.origin_of(at, def))),
         }
     }
@@ -400,10 +404,15 @@ impl Files<'_> {
     }
 
     /// Where `def`, a type of file `at`, comes from for the files that use
-    /// it: a package's type from its crate or module, unless it is copied.
+    /// it: a standard module's from haus, a package's type from its crate
+    /// or module, unless it is copied.
     fn origin_of(&self, at: usize, def: &Definition) -> Origin {
         let (id, params, template) = (def.id.clone(), def.params.len(), def.template);
-        match &self.files[at].package {
+        let file = &self.files[at];
+        if let Some(module) = file.id.as_deref().and_then(|id| id.strip_prefix("std/")).filter(|_| file.is_standard()) {
+            return Origin::Std(module.to_owned());
+        }
+        match &file.package {
             Some(package) if at != 0 && !self.copies.contains(&id) => {
                 Origin::Package { package: package.clone(), id, params, template }
             }

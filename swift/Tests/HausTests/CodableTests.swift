@@ -221,7 +221,6 @@ struct CodableTests {
         #expect(rejected?.message == "type Money: not two decimal places")
         // The codec's type id, a member of the JSON form, and its error as the cause, which is none.
         #expect(rejected?.type == "Money")
-        #expect(rejected?.rule == nil)
         #expect((rejected?.underlyingError as? HausCodecError).map { "\($0)" } == "not two decimal places")
         #expect(rejected?.json.contains(#""type":"Money""#) == true)
         let elsewhere = #expect(throws: HausError.self) {

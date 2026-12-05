@@ -67,6 +67,19 @@ final class Parser {
     this.fileStart = fileStart;
   }
 
+  /**
+   * Reads one value at the start of the text, without blanks before it, and stops after it: an
+   * example of a rule in a schema file (spec/rules.md §4.4). {@link #position} is where it ends.
+   */
+  Value one() {
+    return value(null);
+  }
+
+  /** The byte offset the parser has read to. */
+  int position() {
+    return pos;
+  }
+
   /** The syntax tree of the file read, when the parser keeps it. */
   Syntax.File syntax() {
     return file;

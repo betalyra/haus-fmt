@@ -81,6 +81,9 @@ ErrorCode: TypeAlias = Literal[
     "attribute-twice",
     "attribute-space",
     "attribute-on-spread",
+    "rule-invalid",
+    "rule-too-large",
+    "rule-example",
     "unknown-module",
     "unknown-import",
     "duplicate-import",
@@ -92,14 +95,12 @@ ErrorCode: TypeAlias = Literal[
     "duplicate-package",
     "undeclared-package",
     "package-manifest",
-    "missing-rule",
     "package-version",
     "package-path",
     "package-name",
     "package-crate",
     "package-install-script",
     "package-files",
-    "rule-vectors",
     "package-wrapper",
     "codec-unreachable",
     "file-too-large",
@@ -264,6 +265,17 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
             "schema-files", "Write the parenthesis right after the attribute's name, without a space."
         ),
         "attribute-on-spread": ErrorInfo("schema-files", "Put the attribute on the fields or tags in the spread type."),
+        "rule-invalid": ErrorInfo(
+            "schema-files",
+            "Change the rule as the message says; for an ambiguous pattern, restructure it so that the text the message gives has one reading.",
+        ),
+        "rule-too-large": ErrorInfo(
+            "schema-files",
+            "Split the pattern or the conditions, or name inner parts with definitions of their own; the message names the limit.",
+        ),
+        "rule-example": ErrorInfo(
+            "schema-files", "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects."
+        ),
         "unknown-module": ErrorInfo(
             "imports", "Fix the module's name; a former standard module is now a package, which the message names."
         ),
@@ -271,9 +283,12 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "duplicate-import": ErrorInfo("imports", "Import each name once."),
         "import-unavailable": ErrorInfo(
             "imports",
-            "Read the schema with a resolver that loads imports (from files or packages), or inline the types.",
+            "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types.",
         ),
-        "import-not-found": ErrorInfo("imports", "Give the package to the build (packages.md), or fix the path."),
+        "import-not-found": ErrorInfo(
+            "imports",
+            "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).",
+        ),
         "import-outside-root": ErrorInfo(
             "imports",
             "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package.",
@@ -287,14 +302,9 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
             "imports",
             "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`.",
         ),
-        "undeclared-package": ErrorInfo("imports", "Give the package to the build."),
+        "undeclared-package": ErrorInfo("imports", "Declare the package as a dependency in the wrapper."),
         "package-manifest": ErrorInfo(
-            "imports",
-            'Write `{ name: "@org/name", version: "1.2.0" }`, in lowercase, with a full version. Give a rule only to a type the schema defines without parameters, as `rules: { "Code": "iso" }`, with its prose in `rules/iso.md`.',
-        ),
-        "missing-rule": ErrorInfo(
-            "imports",
-            "Use the library that publishes the package (its bundle carries the rule), supply the rule (`Package.withRule`), or take the package shape-only (`Package.shapeOnly`) if your program checks its values itself.",
+            "imports", 'Write `{ name: "@org/name", version: "1.2.0" }`, in lowercase, with a full version.'
         ),
         "package-version": ErrorInfo("imports", "Release both with the same version: change them together."),
         "package-path": ErrorInfo(
@@ -310,14 +320,10 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         ),
         "package-install-script": ErrorInfo(
             "imports",
-            "Remove the script: a schema package is its manifest, its schema and its rules, and needs nothing run.",
+            "Remove the script: a schema package is its manifest and its schema (its rules are in the schema), and needs nothing run.",
         ),
         "package-files": ErrorInfo(
-            "imports", "List `package.haus`, `schema.haus` and `rules` in what the package manager ships."
-        ),
-        "rule-vectors": ErrorInfo(
-            "imports",
-            'Write the rule in `rules/<name>.md`, and each vector as `Accept { type: "T", value: "…" }` or `Reject { type: "T", value: "…" }`, with values valid for `T`.',
+            "imports", "List `package.haus` and `schema.haus` in what the package manager ships."
         ),
         "package-wrapper": ErrorInfo("imports", "Fix the file so that its package manager can read it."),
         "codec-unreachable": ErrorInfo(
@@ -346,14 +352,14 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         ),
         "invalid-time": ErrorInfo(
             "decoding",
-            "Write the date or time as the std/time rule says (spec/std/time.md); the message names the type.",
+            "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type.",
         ),
         "invalid-secret": ErrorInfo(
             "decoding", "Write a value of the secret's type; the value isn't shown, so check it where it comes from."
         ),
         "rule-rejected": ErrorInfo(
             "decoding",
-            "Write a value the rule accepts: its prose (rules/<name>.md of the package) says which. To check the values another way, take the package shape-only (packages.md §7).",
+            "Write a value the rule accepts: the rule, in the schema that defines the type, says which (its `by`, conditions and examples). To accept other values, use another type.",
         ),
         "codec-rejected": ErrorInfo(
             "decoding", "Write a value the application's codec accepts; the codec (its cause, in the error) says which."

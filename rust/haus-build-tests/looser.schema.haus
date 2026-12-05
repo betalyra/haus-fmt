@@ -1,5 +1,6 @@
-// An application with iso's codec for Money and a looser codec of its own
-// for Currency (build.rs): the money vectors' `looser` (tests/rules.rs).
+// An application with the money crate's codec for Money and a looser codec
+// of its own for Currency (build.rs): Currency's rule still rejects its bad
+// examples (tests/rules.rs).
 import @haus-fmt/money@1 (Money)
 
 type Root = { value: Money }

@@ -24,7 +24,7 @@ import java.util.Set;
  *
  * <pre>{@code
  * Schema schema = Schema.compile(Sources.read(Path.of("order.schema.haus"))
- *     .withPackage(HausPackage.read(Path.of("vendor/acme")).shapeOnly()));
+ *     .withPackage(HausPackage.read(Path.of("vendor/acme"))));
  * }</pre>
  *
  * <p>Immutable and safe for concurrent use: the {@code with…} methods return new sources.

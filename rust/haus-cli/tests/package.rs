@@ -173,7 +173,7 @@ fn the_manifest_is_checked() {
 
 #[test]
 fn the_schema_is_checked_with_its_imports() {
-    error(|dir| edit(dir, "schema.haus", "total: Int", "total: Intt"), "unknown-type", "schema.haus", "Intt");
+    error(|dir| edit(dir, "schema.haus", "total: Total", "total: Totl"), "unknown-type", "schema.haus", "Totl");
     // A package's schema imports packages, never files.
     error(
         |dir| {
@@ -284,9 +284,9 @@ fn npm_runs_nothing_when_installed() {
 
 #[test]
 fn every_wrapper_ships_the_packages_files() {
-    let shipped = "rules/positive.vectors.haus is not shipped";
-    error(|d| edit(d, "package.json", r#""rules"]"#, r#""rules/*.md"]"#), "package-files", "package.json", shipped);
-    error(|d| edit(d, "Cargo.toml", r#""rules"]"#, r#""rules/*.md"]"#), "package-files", "Cargo.toml", shipped);
+    let shipped = "schema.haus is not shipped";
+    error(|d| edit(d, "package.json", r#", "schema.haus"]"#, "]"), "package-files", "package.json", shipped);
+    error(|d| edit(d, "Cargo.toml", r#", "schema.haus"]"#, "]"), "package-files", "Cargo.toml", shipped);
     error(
         |d| edit(d, "pyproject.toml", "\"schema.haus\" = \"fixture_good/schema.haus\"\n", ""),
         "package-files",
@@ -296,8 +296,8 @@ fn every_wrapper_ships_the_packages_files() {
     // Without files, npm ships what .npmignore doesn't exclude.
     error(
         |d| {
-            edit(d, "package.json", r#""files": ["package.haus", "schema.haus", "rules"],"#, "");
-            fs::write(d.join("good/.npmignore"), "*.vectors.haus\n").unwrap();
+            edit(d, "package.json", r#""files": ["package.haus", "schema.haus"],"#, "");
+            fs::write(d.join("good/.npmignore"), "*.haus\n!package.haus\n").unwrap();
         },
         "package-files",
         "package.json",
@@ -369,126 +369,37 @@ fn every_wrapper_declares_the_packages_the_schema_imports() {
 // ── rules ────────────────────────────────────────────────
 
 #[test]
-fn rule_vectors_parse() {
-    let vectors = "rules/positive.vectors.haus";
-    let first = r#"Accept { type: "Order", value: "{ id: 1, total: 5 }" },"#;
-    let replace = |to: &'static str| move |d: &Path| edit(d, vectors, first, to);
-    // The file is haus.
-    let (_, json) = {
-        let dir = copy();
-        replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }" ,,"#)(dir.path());
-        run_json(dir.path(), &["good"])
-    };
-    let found = found(&json);
-    assert!(found.len() == 1 && found[0].code.is_some() && found[0].file.ends_with(vectors), "{found:#?}");
-    // Each vector is Accept or Reject, with a type and a value, and no other fields.
+fn the_rules_load_and_their_examples_hold() {
+    // rules.md §8: a rule that doesn't load, at its place in schema.haus.
     error(
-        replace(r#"Maybe { type: "Order", value: "{ id: 1 }" },"#),
-        "rule-vectors",
-        vectors,
-        "Accept { … } or Reject",
+        |d| edit(d, "schema.haus", "where Total(n): n > 0", "where Total(n): n * n > 0"),
+        "rule-invalid",
+        "schema.haus",
+        "",
     );
-    error(replace(r#"Accept { type: "Order", note: "no value" },"#), "rule-vectors", vectors, "has no value");
-    error(replace(r#"Accept { value: "{ id: 1, total: 5 }" },"#), "rule-vectors", vectors, "has no type");
+    // rules.md §10: each example holds, else rule-example, at the example.
+    error(|d| edit(d, "schema.haus", "ok  Total(0x10)", "ok  Total(0)"), "rule-example", "schema.haus", "ok example");
     error(
-        replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", why: "x" },"#),
-        "rule-vectors",
-        vectors,
-        "unknown field why",
-    );
-    // Only an Accept has an output.
-    error(
-        replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", output: "{ id: -1, total: 5 }" },"#),
-        "rule-vectors",
-        vectors,
-        "only an Accept has an output",
-    );
-    // Only a Reject has looser, an array of the package's types.
-    error(
-        replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", looser: ["Order"] },"#),
-        "rule-vectors",
-        vectors,
-        "only a Reject has looser",
-    );
-    error(
-        replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", looser: "Order" },"#),
-        "rule-vectors",
-        vectors,
-        "the looser of Reject is not an array of type names",
-    );
-    error(
-        replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", looser: ["Nope"] },"#),
-        "rule-vectors",
-        vectors,
-        "the looser of Reject, Nope, is not a type of the package",
-    );
-    // Only an Accept has reshaped, an array of the package's types.
-    let dir = copy();
-    replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", reshaped: ["Order"] },"#)(dir.path());
-    let (exit, json) = run_json(dir.path(), &["good"]);
-    assert_eq!(exit, 0, "reshaped on an Accept: {json:?}");
-    error(
-        replace(r#"Reject { type: "Order", value: "{ id: -1, total: 5 }", reshaped: ["Order"] },"#),
-        "rule-vectors",
-        vectors,
-        "only an Accept has reshaped",
-    );
-    error(
-        replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", reshaped: [1] },"#),
-        "rule-vectors",
-        vectors,
-        "the reshaped of Accept is not an array of type names",
-    );
-    error(
-        replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", reshaped: ["Nope"] },"#),
-        "rule-vectors",
-        vectors,
-        "the reshaped of Accept, Nope, is not a type of the package",
-    );
-    // The type is one of the package's own, without parameters.
-    error(
-        replace(r#"Accept { type: "Id", value: "1" },"#),
-        "rule-vectors",
-        vectors,
-        "Id, is not a type of the package",
-    );
-    // The value and output are one haus value each; an accepted one is valid for the type.
-    error(
-        replace(r#"Accept { type: "Order", value: "{ id: 1," },"#),
-        "rule-vectors",
-        vectors,
-        "the value of Accept is not valid haus: unclosed '{' (unclosed-bracket, at 1:1)",
-    );
-    error(
-        replace(r#"Accept { type: "Order", value: "{ id: \"1\", total: 5 }" },"#),
-        "rule-vectors",
-        vectors,
-        "(type-mismatch, at $.id)",
-    );
-    error(
-        replace(r#"Accept { type: "Order", value: "{ id: 1, total: 5 }", output: "{ id: 1 }" },"#),
-        "rule-vectors",
-        vectors,
-        "the output of Accept is not a valid Order",
+        |d| edit(d, "schema.haus", "bad Total(-1)", "bad Total(1)"),
+        "rule-example",
+        "schema.haus",
+        "its rule accepts it",
     );
 }
 
 #[test]
-fn every_rule_has_its_prose_and_ships_it() {
-    error(
-        |d| fs::remove_file(d.join("good/rules/positive.md")).unwrap(),
-        "rule-vectors",
-        "rules/positive.vectors.haus",
-        "no rules/positive.md",
-    );
-    error(
-        |d| edit(d, "package.json", r#""rules"]"#, r#""rules/*.vectors.haus"]"#),
-        "package-files",
-        "package.json",
-        "rules/positive.md is not shipped",
-    );
+fn a_manifest_with_the_rules_field_is_rejected() {
+    // packages.md §4: the field rules of packages 0.2 is package-manifest, whatever its value.
+    for rules in [r#"{ "Total": "positive" }"#, "{}", r#""positive""#] {
+        let manifest = format!("{{ name: \"@fixture/good\", version: \"1.0.0\", rules: {rules} }}");
+        error(
+            |dir| fs::write(dir.join("good/package.haus"), manifest).unwrap(),
+            "package-manifest",
+            "package.haus",
+            "the field rules",
+        );
+    }
 }
-
 // ── output and exit codes ───────────────────────────────────
 
 #[test]

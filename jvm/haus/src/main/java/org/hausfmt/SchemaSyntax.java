@@ -93,6 +93,10 @@ final class SchemaSyntax {
     int pos;
     String doc = ""; // the // lines directly above
     List<Attribute> attrs;
+    /** The type's rule (spec/rules.md §4), or null. */
+    RuleAst.Rule rule;
+    /** Whether the type is written in parentheses, {@code type T = (closed < … >)}. */
+    boolean wrapped;
   }
 
   record NameAt(String name, int pos) {}
@@ -110,6 +114,10 @@ final class SchemaSyntax {
   static final class File {
     final List<ImportDecl> imports = new ArrayList<>();
     final List<TypeDef> types = new ArrayList<>();
+    /** The character sets, named patterns and functions of the rule language (spec/rules.md §3). */
+    final List<RuleAst.Def> ruleDefs = new ArrayList<>();
+    /** The types and the definitions of the rule language in source order: {@link TypeDef}s and {@link RuleAst.Def}s. */
+    final List<Object> order = new ArrayList<>();
     List<Fail> warnings = new ArrayList<>();
   }
 
@@ -146,11 +154,7 @@ final class SchemaSyntax {
    * arities need the other files and are checked when the schema is resolved.
    */
   static File parseFile(String src) {
-    Cursor p = new Cursor(src);
-    if (src.startsWith("﻿")) {
-      p.pos = 1;
-    }
-    File f = p.file();
+    File f = parseRules(src);
     List<Fail> warnings = check(f);
     warnings.addAll(deprecatedUses(f));
     f.warnings = warnings;
@@ -158,6 +162,20 @@ final class SchemaSyntax {
       int at = d.attrs.isEmpty() ? d.pos : d.attrs.get(0).pos();
       d.doc = docComment(src, at);
     }
+    return f;
+  }
+
+  /**
+   * Parses a schema file and checks the names of its rules (spec/rules.md §3.1), the last syntax
+   * errors: nothing of core §14 beyond the grammar. A rules runner reads files so (Appendix A).
+   */
+  static File parseRules(String src) {
+    Cursor p = new Cursor(src);
+    if (src.startsWith("﻿")) {
+      p.pos = 1;
+    }
+    File f = p.file();
+    RuleNames.check(f);
     return f;
   }
 
@@ -205,7 +223,7 @@ final class SchemaSyntax {
     return i;
   }
 
-  private static final class Cursor {
+  static final class Cursor {
     final String s;
     int pos;
     int depth;
@@ -374,7 +392,8 @@ final class SchemaSyntax {
       if (pos >= s.length() || !isLower(s.charAt(pos)) && s.charAt(pos) != '_') {
         return false;
       }
-      return !KEYWORDS.contains(peekWord());
+      String w = peekWord();
+      return !KEYWORDS.contains(w) && !RuleParser.isReserved(w);
     }
 
     // ── structure ──
@@ -382,14 +401,29 @@ final class SchemaSyntax {
     File file() {
       File f = new File();
       ws();
+      RuleParser rules = new RuleParser(this);
       while (pos < s.length()) {
-        if (peekWord().equals("import")) {
-          f.imports.add(importDecl());
-        } else {
-          f.types.add(typeDef());
+        switch (peekWord()) {
+          case "import" -> f.imports.add(importDecl());
+          case "chars" -> addDef(f, rules.charsDef());
+          case "fn" -> addDef(f, rules.fnDef());
+          case "pattern" -> addDef(f, rules.patDef());
+          default -> {
+            TypeDef d = typeDef();
+            if (peekWord().equals("by")) {
+              d.rule = rules.rule();
+            }
+            f.types.add(d);
+            f.order.add(d);
+          }
         }
       }
       return f;
+    }
+
+    private static void addDef(File f, RuleAst.Def d) {
+      f.ruleDefs.add(d);
+      f.order.add(d);
     }
 
     ImportDecl importDecl() {
@@ -455,6 +489,7 @@ final class SchemaSyntax {
         d.params.add(w);
       }
       need("=");
+      d.wrapped = at(pos, '(');
       d.ty = typ();
       return d;
     }
@@ -601,7 +636,7 @@ final class SchemaSyntax {
           }
           throw expected("'{' or '<' after closed");
         }
-        if (KEYWORDS.contains(w)) {
+        if (KEYWORDS.contains(w) || RuleParser.isReserved(w)) {
           return null;
         }
         pos += w.length();
@@ -1151,19 +1186,14 @@ final class SchemaSyntax {
   /** The message for an unknown type, with how to import it if it is a well-known one. */
   static String unknownType(String name) {
     if (name.equals("Money") || name.equals("Currency")) {
-      return "unknown type " + name + " (import it with: import @haus-fmt/money (" + name
-          + "), and install @haus-fmt/money with your package manager)";
+      return "unknown type " + name + " (import it with: import @haus-fmt/money (" + name + "))";
     }
     if (name.equals("LatLng") || name.equals("BBox")) {
-      return "unknown type " + name + " (import it with: import @haus-fmt/geo (" + name
-          + "), and install @haus-fmt/geo with your package manager)";
+      return "unknown type " + name + " (import it with: import @haus-fmt/geo (" + name + "))";
     }
-    if (name.equals("Uuid")) {
-      return "unknown type " + name + " (import it with: import @haus-fmt/uuid (" + name
-          + "), and install @haus-fmt/uuid with your package manager)";
-    }
-    if (StdTime.isType(name)) {
-      return "unknown type " + name + " (import it with: import std/time (" + name + "))";
+    String module = StdModules.moduleOf(name);
+    if (module != null) {
+      return "unknown type " + name + " (import it with: import std/" + module + " (" + name + "))";
     }
     return "unknown type " + SchemaText.quote(name);
   }

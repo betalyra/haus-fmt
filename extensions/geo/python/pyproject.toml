@@ -1,7 +1,7 @@
 [project]
 name = "haus-fmt-geo"
-version = "1.0.1"
-description = "@haus-fmt/geo: points and boxes on the earth (a haus schema package): deprecated, built into haus-fmt with its rule wgs84"
+version = "1.0.2"
+description = "@haus-fmt/geo: points and boxes on the earth (a haus schema package): deprecated, built into haus-fmt with its rules"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -19,7 +19,7 @@ Homepage = "https://haus-fmt.org"
 Repository = "https://github.com/betalyra/haus-fmt"
 
 # Installed as `haus-fmt-geo`, imported as `haus_geo`. The schema package's files (one
-# directory up: package.haus, schema.haus, rules/) are copied into the module by
+# directory up: package.haus, schema.haus) are copied into the module by
 # hatch_build.py, so the wheel carries the same files as the npm package and the crate.
 [build-system]
 requires = ["hatchling>=1.27"]

@@ -4,7 +4,12 @@ import Haus.Lexical
 # std/time: the rules
 
 Which strings each `std/time` type accepts ([`spec/std/time.md`](../../../std/time.md)),
-as definitions. This is the specification; `Haus.Time.check` computes it.
+as definitions, for the properties proven about them (`Calendar`, `Props`,
+`Spelling`). The rules themselves are written in the rule language, in
+`spec/std/time.schema.haus`, and the model checks a string with the rule
+engine on that file (`Haus.Time.check`). That the engine accepts exactly
+`Valid` is not proven; `Haus.Time.Check` runs the rules of `time.md` through
+it, row by row.
 
 Strings are lists of characters. Every rule is a strict format with fixed
 separators, so each definition says how the string splits into parts and

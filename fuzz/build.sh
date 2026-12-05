@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the parsers, std/time checkers, rule codecs, schema decoders, schema-file checkers, JSON converters and formatters under test (fuzz/README.md).
+# Build the parsers, std/time checkers, rule engines, schema decoders, schema-file checkers, JSON converters and formatters under test (fuzz/README.md).
 # Needs a JDK 17 or later (JAVA_HOME) for the JVM runner.
 #
 #   sh fuzz/build.sh              everything
@@ -9,16 +9,17 @@
 set -e
 cd "$(dirname "$0")/.."
 
-lean() { (cd spec/lean && lake build haus-ref haus-rules); }
+lean() { (cd spec/lean && lake build haus-ref haus-rulelang); }
 
 rust() {
   (cd rust && cargo build -q --release -p haus-fmt --example fuzz_runner --example time_runner)
+  (cd rust && cargo build -q --release -p haus-fmt-schema --example rule_runner)
   (cd fuzz/schema-rust && cargo build -q --release)
 }
 
 typescript() {
   (cd typescript && pnpm --filter ./packages/haus build >/dev/null && pnpm --filter ./packages/effect build >/dev/null && pnpm --filter ./packages/import build >/dev/null)
-  (cd typescript && pnpm --filter ../extensions/money --filter ../extensions/geo --filter ../extensions/uuid build >/dev/null)
+  (cd typescript && pnpm --filter ../extensions/money --filter ../extensions/geo build >/dev/null)
 }
 
 python() { (cd python && uv sync -q); }
@@ -26,12 +27,15 @@ python() { (cd python && uv sync -q); }
 go() {
   mkdir -p fuzz/.build
   (cd fuzz/go && command go build -o ../.build/go-runner .)
+  # The rule language's batch runner (src/rule-diff.ts).
+  (cd go && command go build -o ../fuzz/.build/go-rule-runner ./internal/cmd/haus-rule-runner)
 }
 
-# The Zig runner (zig/test/fuzz_runner.zig): zig/zig-out/bin/zig-runner.
+# The Zig runner (zig/test/fuzz_runner.zig): zig/zig-out/bin/zig-runner, and the
+# rule language's batch runner (src/rule-diff.ts): zig/zig-out/bin/haus-rule-runner.
 # For the baseline CPU, not the build machine's (Zig's default): in CI the
 # fuzz jobs run on other machines, and a newer instruction there is SIGILL.
-zig() { (cd zig && command zig build fuzz-runner -Doptimize=ReleaseSafe -Dcpu=baseline); }
+zig() { (cd zig && command zig build fuzz-runner rule-runner -Doptimize=ReleaseSafe -Dcpu=baseline); }
 
 swift() {
   mkdir -p fuzz/.build
@@ -49,6 +53,8 @@ roc() {
   (cd roc/fuzz && command roc build --output=../../fuzz/.build/roc-runner runner.roc >/dev/null)
   (cd roc/fuzz && command roc build --output=../../fuzz/.build/roc-time-runner time_runner.roc >/dev/null)
   (cd fuzz/roc && command roc build --output=../.build/roc-rule-runner rule_runner.roc >/dev/null)
+  (cd roc/rules-runner && command roc build --output=../../fuzz/.build/roc-rules-runner main.roc >/dev/null)
+  cargo build -q --release --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_compile
   node fuzz/roc/gen_schemas.ts >/dev/null
   (cd fuzz/roc && command roc build --output=../.build/roc-schema-runner schema_runner.roc >/dev/null)
   node fuzz/roc/gen_json_schemas.ts >/dev/null

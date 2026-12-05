@@ -1,22 +1,20 @@
 /**
- * Packages and their rules through the Effect binding (packages.md §3–§7,
- * D3/D4/D7 of the packages round): the official packages built in with their
- * rules on by default, checked before any codec and whatever the codecs;
- * `missing-rule` at compile for a reached type whose rule the program
- * doesn't implement; `Package.shapeOnly` and `Package.withRule`; Sources and
- * Package values from plain data; reading as an Effect that needs Effect's
- * `FileSystem`, compiling as one that needs nothing.
+ * Packages and rules through the Effect binding (packages.md §3–§7,
+ * rules.md): the official packages and the standard module std/uuid built
+ * in, their rules always checked, before any codec and whatever the codecs;
+ * a package's rules in its schema.haus, and a manifest with the field rules
+ * of draft 0.2 refused; Sources and Package values from plain data; reading
+ * as an Effect that needs Effect's `FileSystem`, compiling as one that needs
+ * nothing.
  */
-import { canonical, parseAll, type Value } from "@haus-fmt/haus/internal"
 import { describe, expect, it } from "@effect/vitest"
-import { ByteSize, Effect, Exit, FileSystem, Layer, Option, Result, Schema, SchemaTransformation } from "effect"
-import { readFileSync } from "node:fs"
+import { ByteSize, Effect, Exit, FileSystem, Option, Redacted, Schema, SchemaTransformation } from "effect"
 import { join } from "node:path"
-import { geo, wgs84Types } from "../src/geo.js"
+import { wgs84Types } from "../src/geo.js"
 import * as Haus from "../src/index.js"
 import { currencyAsString, money } from "../src/money.js"
 import { NodeFileSystem } from "@effect/platform-node"
-import { uuid, uuidAsString } from "../src/uuid.js"
+import { uuidAsString } from "../src/uuid.js"
 import { compileText, compileTextEffect, failureOf } from "./support.js"
 
 const REPO = join(import.meta.dirname, "../../../..")
@@ -30,89 +28,32 @@ const INFO: FileSystem.File.Info = {
 
 const ALL = `import @haus-fmt/money (Money, Currency)
 import @haus-fmt/geo (LatLng, BBox)
-import @haus-fmt/uuid (Uuid)
+import std/uuid (Uuid)
 type All = { m: Money, c: Currency, l: LatLng, b: BBox, u: Uuid }`
-
-/** The official packages' types, as their own named Effect schemas (from a schema that imports them). */
-const typesOf = (packages: readonly Haus.PackageType[] = []) => {
-  const text = `${ALL}\ntype M = Money\ntype C = Currency\ntype L = LatLng\ntype B = BBox\ntype U = Uuid`
-  const { schemas } = compileText(text, { packages })
-  return { Money: schemas.M!, Currency: schemas.C!, LatLng: schemas.L!, BBox: schemas.B!, Uuid: schemas.U! } as Readonly<Record<string, Schema.Codec<unknown>>>
-}
 
 /** A codec for the named type `id` (a package's type, not an alias of it). */
 const codecFor = (id: string, apply: (base: Schema.Top) => Schema.Top): Haus.AnyCodec => ({ [Haus.CodecTypeId]: [{ id, apply }] })
 
-const field = (v: Value, key: string): Value | undefined => (v.kind === "record" ? v.fields.get(key) : undefined)
-const text = (v: Value | undefined): string => (v?.kind === "string" ? v.value : "")
+// ── the built-in rules, always checked ───────────────────────
 
-// ── the official packages' rules, on by default ──────────────
-
-for (const [name, rule, pkg] of [["money", "iso", money], ["geo", "wgs84", geo], ["uuid", "rfc9562", uuid]] as const) {
-  describe(`the rule ${rule} of @haus-fmt/${name}, on by default: its vectors`, () => {
-    const vectors = parseAll(readFileSync(join(EXTENSIONS, name, `rules/${rule}.vectors.haus`), "utf8"))
-    const checked = typesOf()
-    const shapeOnly = typesOf([Haus.Package.shapeOnly(pkg)])
-    for (const v of vectors) {
-      if (v.kind !== "variant") throw new Error("a vector is Accept { … } or Reject { … }")
-      const fields = v.args[0]!
-      const type = text(field(fields, "type"))
-      const value = text(field(fields, "value"))
-      const note = text(field(fields, "note"))
-      it(`${v.tag} ${type}: ${value}${note ? ` (${note})` : ""}`, () => {
-        const schema = checked[type]!
-        /** A codec for each type of the package the vector names in `key`, built by `apply`. */
-        const codecsOf = (key: string, apply: (base: Schema.Top) => Schema.Top) => {
-          const names = field(fields, key)
-          return names?.kind === "array" ? Haus.codecs(...names.items.map((t) => codecFor(`@haus-fmt/${name}@1#${text(t)}`, apply))) : undefined
-        }
-        if (v.tag === "Accept") {
-          const output = text(field(fields, "output")) || value
-          const decoded = Effect.runSync(Haus.decode(schema)(value))
-          expect(Effect.runSync(Haus.encode(schema)(decoded, { style: "compact" }))).toBe(output)
-          // Codecs that give the types named host values of another form (a wrapper) don't change what the rules see (packages.md §6).
-          const reshaped = codecsOf("reshaped", (base) =>
-            base.pipe(Schema.decodeTo(Schema.Unknown, SchemaTransformation.transform({ decode: (a: unknown): unknown => ({ wrapped: a }), encode: (b: unknown) => (b as { readonly wrapped: unknown }).wrapped }))))
-          if (reshaped !== undefined) {
-            const again = Effect.runSync(Haus.decode(schema, reshaped)(value))
-            expect(Effect.runSync(Haus.encode(schema, reshaped)(again, { style: "compact" })), canonical(v)).toBe(output)
-          }
-          return
-        }
-        // The shape is valid (shape-only, it decodes), and the rule rejects it: rule-rejected, naming the rule and a type of its package.
-        expect(Exit.isSuccess(Effect.runSyncExit(Haus.decode(shapeOnly[type]!)(value)))).toBe(true)
-        const rejected = failureOf(Haus.decode(schema)(value))
-        if (!(rejected instanceof Haus.HausRuleRejected)) throw new Error(`expected a HausRuleRejected, got ${String(rejected)}`)
-        expect(rejected.code).toBe("rule-rejected")
-        expect(rejected.rule).toBe(rule)
-        expect(rejected.type.startsWith(`@haus-fmt/${name}@1#`), rejected.type).toBe(true)
-        expect(rejected.toJSON()).toMatchObject({ code: "rule-rejected", path: rejected.place, type: rejected.type, rule })
-        // A looser codec of the application's doesn't change that: the rule runs before any codec, the same error.
-        const looser = codecsOf("looser", (base) => base)
-        if (looser !== undefined) {
-          const again = failureOf(Haus.decode(schema, looser)(value)) as Haus.HausRuleRejected
-          expect({ code: again.code, place: again.place, message: again.message, type: again.type, rule: again.rule }, canonical(v)).toEqual({ code: rejected.code, place: rejected.place, message: rejected.message, type: rejected.type, rule })
-        }
-      })
-    }
-  })
-}
-
-describe("rules on by default (packages.md §6)", () => {
+describe("rules always checked (rules.md, packages.md §6)", () => {
   const { schemas } = compileText(ALL)
   const All = schemas.All!
   const ok = `{ m: Money(19.90, EUR), c: CHF, l: LatLng(38.7, -9.1), b: BBox(LatLng(1, 2), LatLng(3, 4)), u: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57") }`
 
-  it("checks every reached type of an official package, in any package's types, at its place", () => {
+  it("checks every reached type with a rule, in any package's types, at its place", () => {
     expect(Exit.isSuccess(Effect.runSyncExit(Haus.decode(All)(ok)))).toBe(true)
-    for (const [bad, place] of [
-      [ok.replace("EUR", "Eur"), "$.m[1]"],
-      [ok.replace("CHF", "Chf"), "$.c"],
-      [ok.replace("38.7", "91"), "$.l"],
-      [ok.replace("LatLng(1, 2)", "LatLng(5, 2)"), "$.b"],
-      [ok.replace("0190c7a8", "0190C7A8"), "$.u"],
+    for (const [bad, place, type] of [
+      [ok.replace("EUR", "Eur"), "$.m[1]", "@haus-fmt/money@1#Currency"],
+      [ok.replace("CHF", "Chf"), "$.c", "@haus-fmt/money@1#Currency"],
+      [ok.replace("38.7", "91"), "$.l", "@haus-fmt/geo@1#LatLng"],
+      [ok.replace("LatLng(1, 2)", "LatLng(5, 2)"), "$.b", "@haus-fmt/geo@1#BBox"],
+      [ok.replace("0190c7a8", "0190C7A8"), "$.u", "std/uuid#Uuid"],
     ] as const) {
-      expect(failureOf(Haus.decode(All)(bad))).toMatchObject({ _tag: "HausRuleRejected", code: "rule-rejected", place })
+      const e = failureOf(Haus.decode(All)(bad))
+      expect(e).toMatchObject({ _tag: "HausRuleRejected", code: "rule-rejected", place, type })
+      // Its JSON form has the member type (spec §17), and no rule.
+      expect(Haus.errorJson(e)).not.toHaveProperty("rule")
     }
   })
 
@@ -125,7 +66,11 @@ describe("rules on by default (packages.md §6)", () => {
     const typed = Effect.runSync(Haus.decode(All, currencyAsString, wgs84Types, uuidAsString)(ok)) as { readonly u: string; readonly c: string }
     expect(typed.u).toBe("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")
     expect(typed.c).toBe("CHF")
-    // An application's codec that accepts everything doesn't let a value through the rule (D3).
+    expect(Effect.runSync(Haus.encode(All, currencyAsString, wgs84Types, uuidAsString)(typed, { style: "compact" }))).toBe(ok)
+    // The codecs carry no rules: the schema's rules still decide, whatever the codecs.
+    expect(failureOf(Haus.decode(All, currencyAsString, wgs84Types, uuidAsString)(ok.replace("0190c7a8", "0190C7A8")))).toMatchObject({ code: "rule-rejected", place: "$.u" })
+    expect(failureOf(Haus.encode(All, currencyAsString, wgs84Types, uuidAsString)({ ...typed, u: "0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57" }))).toMatchObject({ code: "cannot-encode" })
+    // An application's codec that accepts everything doesn't let a value through the rule.
     const C = compileText(`import @haus-fmt/money (Currency)\ntype C = Currency`).schemas.C as Haus.Named<Schema.Codec<unknown>, "@haus-fmt/money@1#Currency">
     const anything = Haus.codec(C, (base) => base)
     expect(failureOf(Haus.decode(C, anything)("Eur")).code).toBe("rule-rejected")
@@ -133,34 +78,22 @@ describe("rules on by default (packages.md §6)", () => {
 
   it("Haus.convert checks them too: a value decoded without codecs, given its codecs", () => {
     const M = compileText(`import @haus-fmt/money (Money)\ntype M = Money`).schemas.M!
-    const loose = compileText(`import @haus-fmt/money (Money)\ntype M = Money`, { packages: [Haus.Package.shapeOnly(money)] }).schemas.M!
-    // The same plain value as a typed import gives it, its currency one the rule iso rejects.
-    const bad = Effect.runSync(Haus.decode(loose)("Money(1.00, Eur)"))
+    // The plain value a typed import could give, its currency one the rule rejects.
+    const bad = { _tag: "Money", values: ["1.00", "Eur"] }
     const good = Effect.runSync(Haus.decode(M)("Money(1.00, EUR)"))
     // Without codecs, and with a codec for Currency, which runs after the rule.
     for (const convert of [Haus.convert(M), Haus.convert(M, currencyAsString)]) {
       const rejected = failureOf(convert(bad))
       if (!(rejected instanceof Haus.HausRuleRejected)) throw new Error(`expected a HausRuleRejected, got ${String(rejected)}`)
-      expect(rejected).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency", rule: "iso", place: "$[1]" })
+      expect(rejected).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/money@1#Currency", place: "$[1]" })
       expect(Exit.isSuccess(Effect.runSyncExit(convert(good)))).toBe(true)
     }
-    // Shape-only, the package's rule is off: the value passes.
-    expect(Effect.runSync(Haus.convert(loose)(bad))).toEqual(bad)
   })
 
   it("Haus.convert: a rule's rejection inside a Secret is invalid-secret", () => {
     const S = compileText(`import @haus-fmt/money (Currency)\ntype S = { c: Secret Currency }`).schemas.S!
-    const loose = compileText(`import @haus-fmt/money (Currency)\ntype S = { c: Secret Currency }`, { packages: [Haus.Package.shapeOnly(money)] }).schemas.S!
-    const bad = Effect.runSync(Haus.decode(loose)(`{ c: Eur }`))
-    expect(failureOf(Haus.convert(S)(bad))).toMatchObject({ _tag: "HausSchemaError", code: "invalid-secret", place: "$.c" })
+    expect(failureOf(Haus.convert(S)({ c: Redacted.make("Eur") }))).toMatchObject({ _tag: "HausSchemaError", code: "invalid-secret", place: "$.c" })
     expect(Exit.isSuccess(Effect.runSyncExit(Haus.convert(S)(Effect.runSync(Haus.decode(S)(`{ c: EUR }`)))))).toBe(true)
-  })
-
-  it("shape-only: the program takes an official package without its rule (packages.md §7)", () => {
-    const loose = compileText(ALL, { packages: [Haus.Package.shapeOnly(money)] }).schemas.All!
-    expect(Exit.isSuccess(Effect.runSyncExit(Haus.decode(loose)(ok.replace("EUR", "Eur"))))).toBe(true)
-    // Only that package: the others are still checked.
-    expect(failureOf(Haus.decode(loose)(ok.replace("38.7", "91"))).code).toBe("rule-rejected")
   })
 
   it("an official package can't be replaced: a differing copy is duplicate-package", () =>
@@ -169,9 +102,21 @@ describe("rules on by default (packages.md §6)", () => {
       const e = yield* Effect.flip(compileTextEffect(ALL, { packages: [copy] }))
       expect(e).toMatchObject({ _tag: "HausCompileError", code: "duplicate-package" })
     }).pipe(Effect.runSync))
+
+  it("std/time's rules come from its schema: a string they reject is invalid-time at the string", () => {
+    const T = compileText(`import std/time (Date)\ntype T = { d: Date }`).schemas.T!
+    expect(failureOf(Haus.decode(T)(`{ d: Date("2026-02-30") }`))).toMatchObject({ _tag: "HausSchemaError", code: "invalid-time" })
+  })
+
+  it("the former package @haus-fmt/uuid: import-not-found, which says to import std/uuid", () => {
+    const e = failureOf(compileTextEffect(`import @haus-fmt/uuid (Uuid)\ntype U = Uuid`))
+    expect(e).toMatchObject({ _tag: "HausCompileError", code: "import-not-found" })
+    expect(e.message).toContain("import std/uuid (Uuid)")
+    expect(e.hint).toContain("std/uuid")
+  })
 })
 
-describe("a rule is handed @haus-fmt/haus's value, without codecs (packages.md §6)", () => {
+describe("a rule is handed @haus-fmt/haus's value, without codecs (rules.md §2.3)", () => {
   it("a codec for LatLng doesn't change what BBox's rule sees", () => {
     const { schemas } = compileText(`import @haus-fmt/geo (BBox)\ntype B = BBox`)
     const point = codecFor("@haus-fmt/geo@1#LatLng", (base) =>
@@ -191,79 +136,40 @@ describe("a rule is handed @haus-fmt/haus's value, without codecs (packages.md �
     expect(failureOf(Haus.decode(schemas.B!, point)("BBox(LatLng(5, 2), LatLng(3, 4))")).code).toBe("rule-rejected")
     expect(failureOf(Haus.encode(schemas.B!, point)({ _tag: "BBox", values: [{ lat: 5, lng: 2 }, { lat: 3, lng: 4 }] }))).toMatchObject({ code: "cannot-encode" })
   })
-
-  it("Maybe, Map and Secret reach a rule as @haus-fmt/haus decodes them, not as Option, a record and Redacted", () =>
-    Effect.gen(function* () {
-      const seen: unknown[] = []
-      const box = yield* Haus.Package.make({
-        manifest: `{ name: "@acme/box", version: "1.0.0", rules: { "Box": "box" } }`,
-        schema: "type Box = { a: Maybe Int, m: Map Int, s: Secret String }",
-        rules: { Box: (v: unknown) => (seen.push(v), Result.succeed(undefined)) },
-      })
-      const { schemas } = yield* compileTextEffect(`import @acme/box (Box)\ntype Root = Box`, { packages: [box] })
-      const decoded = yield* Haus.decode(schemas.Root!)(`{ a: Some(1), m: { x: 2 }, s: "hidden" }`)
-      expect((decoded as { readonly a: unknown }).a).toEqual(Option.some(1n))
-      expect(seen).toHaveLength(1)
-      const plain = seen[0] as { readonly a: unknown; readonly m: unknown; readonly s: { expose(): unknown } }
-      expect(plain.a).toEqual({ _tag: "Some", value: 1n })
-      expect(plain.m).toEqual(new Map([["x", 2n]]))
-      expect(plain.s.expose()).toBe("hidden")
-    }).pipe(Effect.runSync))
 })
 
-// ── third-party packages: missing-rule, shapeOnly, withRule ──
+// ── third-party packages: rules in schema.haus ───────────────
 
-const CODES = { manifest: `{ name: "@acme/codes", version: "1.0.0", rules: { "Code": "upper" } }`, schema: "type Code = < >\ntype Label = String" }
+const CODES = {
+  manifest: `{ name: "@acme/codes", version: "1.0.0" }`,
+  schema: `type Code = < >\n  by "capital letters"\n  where tag is upper upper* otherwise "a Code is capital letters"\n  ok  EUR\n  bad Eur\ntype Label = String`,
+}
 const APP = `import @acme/codes (Code)\ntype Root = { code: Code }`
 
-describe("a third-party package's rules (packages.md §7)", () => {
-  it("missing-rule at compile, once per reached type, when the program has no implementation", () =>
+describe("a third-party package's rules (packages.md §6)", () => {
+  it("are in its schema.haus, load with it and are always checked", () =>
     Effect.gen(function* () {
       const codes = yield* Haus.Package.make(CODES)
-      const e = yield* Effect.flip(compileTextEffect(APP, { packages: [codes] }))
-      expect(e._tag).toBe("HausCompileError")
-      expect(e).toMatchObject({ code: "missing-rule" })
-      expect(e.message).toContain("@acme/codes@1#Code")
-      expect(e.message).toContain("shapeOnly")
-      // A rule of a type the schema doesn't reach is not required.
-      const label = yield* compileTextEffect(`import @acme/codes (Label)\ntype Root = { label: Label }`, { packages: [codes] })
-      expect([...label.packages.keys()]).toContain("@acme/codes")
-    }).pipe(Effect.runSync))
-
-  it("shapeOnly: compiles, the type checked for its shape only", () =>
-    Effect.gen(function* () {
-      const codes = Haus.Package.shapeOnly(yield* Haus.Package.make(CODES))
-      const { schemas } = yield* compileTextEffect(APP, { packages: [codes] })
-      expect(yield* Haus.decode(schemas.Root!)(`{ code: "abc" }`).pipe(Effect.flip, Effect.map((e) => e.code))).toBe("type-mismatch")
-      expect(yield* Haus.decode(schemas.Root!)(`{ code: Lower }`)).toEqual({ code: "Lower" })
-    }).pipe(Effect.runSync))
-
-  it("withRule: the program's implementation, a Rule (Effect's Result does), checked as an official rule is", () =>
-    Effect.gen(function* () {
-      const upper: Haus.Rule = (code) => (typeof code === "string" && /^[A-Z]+$/.test(code) ? Result.succeed(undefined) : Result.fail("a Code is capital letters"))
-      const codes = yield* Haus.Package.make(CODES).pipe(Effect.flatMap(Haus.Package.withRule("Code", upper)))
       const { schemas } = yield* compileTextEffect(APP, { packages: [codes] })
       expect(yield* Haus.decode(schemas.Root!)(`{ code: EUR }`)).toEqual({ code: "EUR" })
       const e = yield* Effect.flip(Haus.decode(schemas.Root!)(`{ code: Eur }`))
-      expect(e).toMatchObject({ _tag: "HausRuleRejected", code: "rule-rejected", type: "@acme/codes@1#Code", rule: "upper", place: "$.code", message: expect.stringContaining("a Code is capital letters") })
-      // The rules given with the data are the same thing.
-      const bundled = yield* Haus.Package.make({ ...CODES, rules: { Code: upper } })
-      const again = yield* compileTextEffect(APP, { packages: [bundled] })
-      expect((yield* Effect.flip(Haus.decode(again.schemas.Root!)(`{ code: Eur }`))).code).toBe("rule-rejected")
+      expect(e).toMatchObject({ _tag: "HausRuleRejected", code: "rule-rejected", type: "@acme/codes@1#Code", place: "$.code", message: expect.stringContaining("a Code is capital letters") })
     }).pipe(Effect.runSync))
 
-  it("a rule for a type the manifest gives none is a HausConfigError", () =>
+  it("a rule that doesn't load fails the compile, at the import", () =>
     Effect.gen(function* () {
-      const codes = yield* Haus.Package.make(CODES)
-      const e = yield* Effect.flip(Haus.Package.withRule(codes, "Label", () => Result.succeed(undefined)))
-      expect(e._tag).toBe("HausConfigError")
-      expect(e.message).toContain("Label")
+      const broken = yield* Haus.Package.make({ ...CODES, schema: `type Code = closed < Code String >\n  by "t"\n  where Code(s): len(s) * len(s) > 0 otherwise "m"\n  ok  Code("a")\n  bad Code("")` })
+      const e = yield* Effect.flip(compileTextEffect(APP, { packages: [broken] }))
+      expect(e).toMatchObject({ _tag: "HausCompileError", code: "rule-invalid" })
+      expect(e.message).toContain("@acme/codes")
     }).pipe(Effect.runSync))
 
-  it("a broken rules field is package-manifest, at compile", () =>
+  it("a manifest with the field rules of draft 0.2 is package-manifest, at compile", () =>
     Effect.gen(function* () {
-      const broken = yield* Haus.Package.make({ manifest: `{ name: "@acme/codes", version: "1.0.0", rules: { "Nope": "upper" } }`, schema: CODES.schema })
-      expect(yield* Effect.flip(compileTextEffect(APP, { packages: [broken] }))).toMatchObject({ code: "package-manifest" })
+      const old = yield* Haus.Package.make({ ...CODES, manifest: `{ name: "@acme/codes", version: "1.0.0", rules: { "Code": "upper" } }` })
+      const e = yield* Effect.flip(compileTextEffect(APP, { packages: [old] }))
+      expect(e).toMatchObject({ code: "package-manifest" })
+      expect(e.message).toContain("rules")
       // A manifest that isn't one fails when the package is made.
       expect(yield* Effect.flip(Haus.Package.make({ manifest: "{ name: 1 }", schema: "" }))).toMatchObject({ _tag: "HausCompileError", code: "package-manifest" })
     }).pipe(Effect.runSync))

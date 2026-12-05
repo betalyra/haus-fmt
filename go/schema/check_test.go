@@ -56,7 +56,7 @@ func TestCheckText(t *testing.T) {
 4:17 error $.lines[1].qyt unknown-field | qyt is not a field of this closed record. Did you mean qty?
 6:10 error $.shape wrong-payload | Point takes 2 arguments (Float64, Float64), found 1
 7:8 error $.key invalid-secret | expected a record (a Secret: the value is not shown)
-8:19 error $.when[0][0] invalid-time | "2026-02-30" is not a valid Date: 2026-02 has no day 30
+8:19 error $.when[0][0] invalid-time | "2026-02-30" is not a valid Date: the month has no such day
 9:3 hint $.quantty unlisted-field | quantty is not in the schema; a reader ignores it. Did you mean quantity?
 `
 	if got := issues(s.CheckText("Root", []byte(data))); got != want {

@@ -46,7 +46,7 @@ from ._json_api import (
 from ._parser import DEFAULT_LIMITS, MAX_SUPPORTED_DEPTH, Limits, Parser
 from ._stream import DEFAULT_MAX_VALUE_LENGTH, Readable, StreamReader, parse_stream
 from ._value import Array, Bytes, Number, Record, String, Value, Variant
-from .schema import Codec, Package, Rule, Schema, SchemaType, Sources, compile, read_package, read_sources
+from .schema import Codec, Package, Schema, SchemaType, Sources, compile, read_package, read_sources
 
 __version__ = "0.0.1"
 
@@ -71,7 +71,6 @@ __all__ = [
     "Package",
     "Readable",
     "Record",
-    "Rule",
     "Schema",
     "SchemaType",
     "Sources",

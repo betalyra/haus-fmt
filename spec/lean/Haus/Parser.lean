@@ -60,6 +60,41 @@ def expect (c : Char) (code : Code) (what : String) : P Unit := do
   | d :: r => if c == d then set r else fail code s!"{what}, found {describe (d :: r)}"
   | [] => fail code s!"{what}, found end of input"
 
+/-! ### Running a parser (for the proofs below; `Haus.Sound.Monad` has the public ones) -/
+
+private theorem run_bind {α β : Type} (x : P α) (f : α → P β) (t : Text) :
+    (x >>= f).run t = match x.run t with
+      | .error e => .error e
+      | .ok v => (f v.1).run v.2 := by
+  simp only [StateT.run, bind, StateT.bind]
+  cases x t <;> rfl
+
+private theorem run_get (t : Text) : (get : P Text).run t = .ok (t, t) := rfl
+private theorem run_set (s t : Text) : (set s : P Unit).run t = .ok ((), s) := rfl
+private theorem run_pure {α : Type} (a : α) (t : Text) : (pure a : P α).run t = .ok (a, t) := rfl
+private theorem run_fail {α : Type} (c : Code) (r : String) (t : Text) :
+    (fail c r : P α).run t = .error (.at c r t) := rfl
+private theorem run_failAt {α : Type} (c : Code) (r : String) (u t : Text) :
+    (failAt c r u : P α).run t = .error (.at c r u) := rfl
+private theorem run_skip (n : Nat) (t : Text) : (skip n).run t = .ok ((), t.drop n) := rfl
+private theorem run_takeWhile (p : Char → Bool) (t : Text) :
+    (takeWhile p).run t = .ok (t.takeWhile p, t.dropWhile p) := rfl
+private theorem run_ite {α : Type} (c : Prop) [Decidable c] (x y : P α) (t : Text) :
+    (if c then x else y).run t = if c then x.run t else y.run t := by
+  split <;> rfl
+private theorem run_map {α β : Type} (f : α → β) (x : P α) (t : Text) :
+    (f <$> x).run t = (x.run t).map fun (a, t') => (f a, t') := by
+  simp only [StateT.run, Functor.map, StateT.map, Except.map]
+  cases x t <;> rfl
+private theorem run_liftM {α : Type} (e : Except Error α) (t : Text) :
+    (liftM e : P α).run t = match e with
+      | .ok a => .ok (a, t)
+      | .error err => .error err := by
+  cases e <;> rfl
+
+theorem dropWhile_length_le (p : Char → Bool) (l : Text) : (l.dropWhile p).length ≤ l.length :=
+  (List.dropWhile_suffix p).length_le
+
 /-! ## Whitespace and comments -/
 
 /-- After the `/*` at `start`, `d` levels deep: the input after the matching `*/`. -/
@@ -97,6 +132,90 @@ def wsLoop : Nat → P Unit
 
 /-- `ws`: blanks, line breaks and comments. -/
 def ws : P Unit := do wsLoop ((← get).length + 1)
+
+/-! ### Without fuel, for the compiled code
+
+`ws` counts the rest of the input for its fuel, and `basicString` the rest
+after its opening quote, so a parser that calls them once per token takes
+time quadratic in its input. `wsRun` and `charsRun` are the same functions
+by recursion on the length of the text instead (`ws_eq_wsFast`,
+`basicString_eq_basicStringFast`); the compiled code runs them
+(`@[csimp]`), and the proofs read `ws` and `basicString`.
+-/
+
+section Fast
+
+/-- A block comment that ends leaves less than it started with. -/
+theorem blockComment_shorter {start : Text} {d : Nat} {r rest : Text} (h : blockComment start d r = .ok rest) :
+    rest.length < r.length := by
+  revert rest
+  fun_induction blockComment start d r <;> intro rest h
+  case case3 => cases h; simp; omega
+  all_goals first
+    | cases h
+    | (rename_i ih; have := ih h; simp; omega)
+
+/-- `wsLoop` by recursion on the text's length. -/
+def wsRun : Text → Except Error (Unit × Text)
+  | ' ' :: r | '\t' :: r | '\n' :: r | '\r' :: '\n' :: r => wsRun r
+  | t@('\r' :: _) => .error (.at .loneCarriageReturn "carriage return without a line feed" t)
+  | '/' :: '/' :: r =>
+      match (r.takeWhile fun c => c != '\n' && c != '\r').findIdx? fun c => isBidi c || (isRawControl c && c != '\t') with
+      | some i =>
+          let at_ := r.drop i
+          if at_.head?.any isBidi then .error (.at .bidiControl "raw bidirectional control character in comment" at_)
+          else .error (.at .controlCharacter "raw control character in comment" at_)
+      | none => wsRun (r.dropWhile fun c => c != '\n' && c != '\r')
+  | t@('/' :: '*' :: r) =>
+      match _h : blockComment t 1 r with
+      | .ok rest => wsRun rest
+      | .error e => .error e
+  | t@('/' :: _) => .error (.at .straySlash "unexpected '/' (comments are // or /* */)" t)
+  | t => .ok ((), t)
+termination_by t => t.length
+decreasing_by
+  all_goals simp
+  all_goals first
+    | omega
+    | (have := dropWhile_length_le (fun c => c != '\n' && c != '\r') r; omega)
+    | (have := blockComment_shorter _h; omega)
+
+theorem wsLoop_run_eq : ∀ n t, t.length < n → (wsLoop n).run t = wsRun t
+  | 0, _, h => absurd h (Nat.not_lt_zero _)
+  | n + 1, t, hn => by
+    simp only [wsLoop, run_bind, run_get]
+    split
+    case h_1 | h_2 | h_3 | h_4 =>
+      rw [run_bind, run_set, wsRun]
+      exact wsLoop_run_eq n _ (by simp at hn ⊢; omega)
+    case h_5 => rw [wsRun]; rfl; assumption
+    case h_6 =>
+      rename_i r
+      simp only [run_bind, run_set, run_takeWhile]
+      rw [wsRun]
+      split
+      · split <;> (rename_i hc; simp only [run_failAt, hc, Bool.false_eq_true, ↓reduceIte])
+      · exact wsLoop_run_eq n _ (by have := dropWhile_length_le (fun c => c != '\n' && c != '\r') r; simp at hn ⊢; omega)
+    case h_7 =>
+      rename_i r
+      rw [wsRun]
+      split
+      · rename_i rest hbc
+        simp only [run_bind, run_liftM, hbc, run_set]
+        exact wsLoop_run_eq n _ (by have := blockComment_shorter hbc; simp at hn ⊢; omega)
+      · rename_i e hbc
+        simp only [run_bind, run_liftM, hbc]
+    case h_8 => rw [wsRun]; rfl; assumption; assumption
+    case h_9 => rw [wsRun]; rfl; all_goals assumption
+
+/-- `ws` without counting the input. -/
+def wsFast : P Unit := wsRun
+
+@[csimp] theorem ws_eq_wsFast : @ws = @wsFast := by
+  funext t
+  exact (wsLoop_run_eq _ t (Nat.lt_succ_self _))
+
+end Fast
 
 /-! ## Numbers
 
@@ -198,10 +317,10 @@ def escape : P Char := do
       let ds := r.takeWhile isHexDigit
       let v := digitsValue 16 ds
       match r.dropWhile isHexDigit with
-      | '}' :: r'' =>
+      | '}' :: r =>
           if ds.length < 1 || ds.length > 6 then failAt .invalidUnicodeEscape "invalid unicode escape: expected \\u{1-6 hex digits}" t
           else if !isScalar v then failAt .invalidUnicodeEscape s!"\\u\{{String.ofList ds}} is not a Unicode scalar value" t
-          else set r''; return Char.ofNat v
+          else set r; return Char.ofNat v
       | _ => failAt .invalidUnicodeEscape "invalid unicode escape: expected \\u{1-6 hex digits}" t
   -- `\u` without braces, as in JSON: `\u0041`.
   | t =>
@@ -247,6 +366,91 @@ def basicString (L : Limits) : P String := do
   let s ← chars "string" start basicChar (·.head? == some '"') (start.length + 1) []
   skip
   checkLength L s start
+
+section Fast
+
+attribute [local simp] run_map run_bind run_get run_set run_pure run_fail run_failAt run_skip run_ite
+
+/-- An escape reads a character or more. -/
+theorem escape_shorter {t r : Text} {c : Char} (h : escape.run t = .ok (c, r)) : r.length < t.length := by
+  simp only [escape, run_bind, run_get] at h
+  split at h <;> simp at h
+  all_goals try (obtain ⟨rfl, rfl⟩ := h; simp only [List.length_cons]; omega)
+  rename_i r0
+  split at h
+  · rename_i r hclose
+    by_cases c1 : r0.takeWhile isHexDigit = [] ∨ 6 < (r0.takeWhile isHexDigit).length <;>
+    by_cases c2 : isScalar (digitsValue 16 (r0.takeWhile isHexDigit)) = false <;>
+    simp [c1, c2] at h
+    obtain ⟨rfl, rfl⟩ := h
+    have := dropWhile_length_le isHexDigit r0
+    rw [hclose] at this
+    simp at this ⊢
+    omega
+  · simp at h
+
+/-- `chars` by recursion on the text's length. -/
+def charsRun (what : String) (start : Text) (ok : Char → Bool) (stop : Text → Bool) (acc t : Text) :
+    Except Error (Text × Text) :=
+  if stop t then .ok (acc.reverse, t)
+  else match t with
+    | [] =>
+        .error (.at (if what == "string" then .unterminatedString else .unterminatedBlockString) s!"unterminated {what}" start)
+    | '\\' :: r0 =>
+        match _h : escape.run ('\\' :: r0) with
+        | .ok (c, r) => charsRun what start ok stop (c :: acc) r
+        | .error e => .error e
+    | c :: r =>
+        if isBidi c then .error (.at .bidiControl "raw bidirectional control character (write it as an escape)" (c :: r))
+        else if ok c then charsRun what start ok stop (c :: acc) r
+        else .error (.at (if c == '\n' then .stringLineBreak else .controlCharacter)
+          s!"{describe (c :: r)} is not allowed in a {what}" (c :: r))
+termination_by t.length
+decreasing_by
+  · exact escape_shorter _h
+  · simp
+
+theorem chars_run_eq (what : String) (start : Text) (ok : Char → Bool) (stop : Text → Bool) :
+    ∀ n acc t, t.length < n → (chars what start ok stop n acc).run t = charsRun what start ok stop acc t
+  | 0, _, _, h => absurd h (Nat.not_lt_zero _)
+  | n + 1, acc, t, hn => by
+    rw [charsRun.eq_def]
+    simp only [chars, run_bind, run_get]
+    by_cases hs : stop t = true
+    · simp [hs]; rfl
+    · simp only [hs, Bool.false_eq_true, ↓reduceIte]
+      split
+      · rfl
+      · split
+        · rename_i hesc
+          rw [run_bind, hesc]
+          exact chars_run_eq what start ok stop n _ _ (by have := escape_shorter hesc; dsimp only; omega)
+        · rename_i hesc
+          rw [run_bind, hesc]
+      · rename_i c r _
+        by_cases hb : isBidi c = true
+        · simp [hb]
+        · by_cases hok : ok c = true
+          · simp only [hb, hok, Bool.false_eq_true, ↓reduceIte, run_bind, run_set]
+            exact chars_run_eq what start ok stop n _ _ (by simp at hn; omega)
+          · simp [hb, hok]
+
+/-- `basicString` without counting the input. -/
+def basicStringFast (L : Limits) : P String := do
+  let start ← get
+  skip
+  let s ← fun t => charsRun "string" start basicChar (·.head? == some '"') [] t
+  skip
+  checkLength L s start
+
+@[csimp] theorem basicString_eq_basicStringFast : @basicString = @basicStringFast := by
+  funext L t
+  change (basicString L).run t = (basicStringFast L).run t
+  simp only [basicString, basicStringFast, run_bind, run_get, run_skip]
+  rw [chars_run_eq _ _ _ _ _ _ _ (by simp; omega)]
+  rfl
+
+end Fast
 
 /-- Splits at the first unescaped `"""`: the content before it and the rest after it. -/
 def findClose : Text → Option (Text × Text)

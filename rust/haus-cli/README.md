@@ -28,6 +28,7 @@ installers, are on each [release](https://github.com/betalyra/haus-fmt/releases?
 | `haus fmt PATH…` | rewrites data files in a standard layout (spec §11): pretty, compact or minimised; `--check` only lists them |
 | `haus canonical [FILE]` | the canonical form (spec §12) of each value, one per line |
 | `haus hash [FILE]` | `hashAll` of the file's values (spec §12); `--each` hashes each value |
+| `haus package check [DIR…]` | a schema package before it is published: its manifest (no `rules` field), its schema with its rules and their examples, and its `package.json`, `Cargo.toml` and `pyproject.toml` (versions, files shipped, dependencies declared: `undeclared-package`); see [docs/cli.md](../../docs/cli.md) |
 | `haus completions SHELL` | a completion script for bash, zsh, fish, elvish or PowerShell |
 
 A `PATH` is a file, a directory or `-` (standard input). `check` and `fmt`
@@ -70,16 +71,18 @@ stream. The schema is, in this order:
 A data file never names its own schema (spec §14): the reader decides, so a
 file can't make `haus check` read another file. Comments in it mean nothing.
 
-Imports in schemas resolve as in the other bindings (spec §13.3): `std/time`,
-files next to the schema (`import ./common (Address)`), and schema packages.
+Imports in schemas resolve as in the other bindings (spec §13.3): `std/time`
+and `std/uuid`, files next to the schema (`import ./common (Address)`), and
+schema packages.
 A relative import stays inside the build's root, the real directory of the
 schema file loaded: `..` names that go above it are `import-outside-root`,
 before anything is looked at. A relative import follows no symbolic link: a
 link anywhere on its path is `import-not-found` (the message doesn't say
 where it points), and nothing behind it is read. The official packages
-(`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with
-their rules (packages.md §2, "Tools"); other schema packages are given
-explicitly. This tool searches for none: not in `node_modules`, `NODE_PATH`,
+(`@haus-fmt/money`, `@haus-fmt/geo`) are built in (packages.md §2,
+"Tools"); other schema packages are given explicitly. An import of the
+former package `@haus-fmt/uuid` that nothing gives is `import-not-found`
+with a hint to import `std/uuid` (spec §13.2). This tool searches for none: not in `node_modules`, `NODE_PATH`,
 npm's global folder or any other ecosystem's. Packages given count as
 declared:
 
@@ -116,12 +119,15 @@ A **schema file** (`*.schema.haus`) is loaded with its imports and checked
 (spec §14): its errors, and its warnings (attributes this version doesn't
 define, uses of deprecated types, record cases with a field named `_tag` or
 `_args`, which have no schema-based JSON form), which don't fail the check.
-The official packages' rules are checked (`Money(19.90, Bitcoin)` is
-`rule-rejected`; its JSON form names the type and the rule:
-`"type":"@haus-fmt/money@1#Currency","rule":"iso"`). An import of a package
-whose manifest gives a type the schema reaches a rule this tool doesn't have
-(any but the official ones) gets a hint (`missing-rule`, packages.md §7): its values are checked for
-their shape only (`the rules of @acme/ids (Id: ulid) are not checked here`).
+Its rules, in the rule language (spec/rules.md), and those of every file,
+package and standard module it reaches are loaded as every binding loads them
+(`rule-invalid`, `rule-too-large`), and the `ok` and `bad` examples of its
+own rules are run: an example that doesn't hold is `rule-example`, at the
+example (rules.md §10). Data is checked with every rule: `Money(19.90,
+Bitcoin)` is `rule-rejected`, and its JSON form names the type
+(`"type":"@haus-fmt/money@1#Currency"`); std/time's strings give
+`invalid-time`. A package whose manifest still has the field `rules` of
+packages 0.2 is `package-manifest` where a schema reaches it.
 
 ```text
 error[type-mismatch]: expected Int, found the string "7"
@@ -206,11 +212,12 @@ value by value.
 | `files[].error` | why the file couldn't be read (then the exit code is 2) |
 | `files[].diagnostics[]` | the error form of spec §17, with `severity` first |
 | `files[].stopped` | `true` when the check stopped after 200 errors: the file may have more; absent otherwise |
-| `severity` | `"error"` (fails the check), `"warning"` (schema files) or `"hint"` (data files, and imports whose rules aren't checked, in schema files) |
+| `severity` | `"error"` (fails the check), `"warning"` (schema files) or `"hint"` (data files) |
 | `code`, `message`, `hint`, `docs` | always: the [error code](https://haus-fmt.org/docs/errors), the message, a fix, its documentation |
 | `file` | when the place is in another file than the one checked: the data file's schema, when that schema is broken |
 | `line`, `column` | the place in the text, when there is one |
 | `path` | the place in the value, for schema checks: `$.items[2].price` |
+| `type` | for `rule-rejected`: the id of the type whose rule rejected the value (`"@haus-fmt/money@1#Currency"`) |
 | `expected`, `found` | for syntax errors, where natural |
 | `summary` | counts over all files |
 

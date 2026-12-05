@@ -325,46 +325,100 @@ fn check_reads_a_stream_item_by_item_up_to_its_syntax_error() {
 }
 
 #[test]
-fn check_has_the_official_rules_and_notes_the_others() {
-    // packages.md §2, §7 "Tools": the official packages are built in, with
-    // their rules; a reached rule of another package is a hint at its import.
+fn check_checks_every_rule_and_runs_the_examples() {
+    // packages.md §2, §6: the official packages are built in, and every
+    // package's rules, in its schema, are checked; rules.md §10: `haus
+    // check` runs a schema file's examples.
     let dir = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let path = dir.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\", rules: { \"Code\": \"iso\" } }");
-    write("vendor/codes/schema.haus", "type Code = < >");
-    write("vendor/codes/rules/iso.md", "A Code is three capital letters.");
+    write("vendor/codes/package.haus", "{ name: \"@acme/codes\", version: \"1.0.0\" }");
+    write(
+        "vendor/codes/schema.haus",
+        "type Code = < >\n  by \"three capital letters\"\n  where tag is upper*3\n  ok ABC\n  bad Abc\n",
+    );
     let schema = "import @haus-fmt/money (Money)\nimport @haus-fmt/geo (LatLng)\nimport @acme/codes (Code)\n\
                   type Root = { total: Money, at: LatLng, code: Code }\n";
     write("x.schema.haus", schema);
     let packages = ["--package", "vendor/codes"];
     let (code, json) = check_json(dir.path(), &[&packages[..], &["x.schema.haus"]].concat());
-    assert_eq!(code, 0, "notes don't fail: {json:?}");
-    let notes: Vec<(&str, &str, &str)> = array(&array(&json, "files")[0], "diagnostics")
-        .iter()
-        .map(|d| (str_of(d, "severity"), str_of(d, "code"), str_of(d, "message")))
-        .collect();
-    assert_eq!(notes, [("hint", "missing-rule", "the rules of @acme/codes (Code: iso) are not checked here")]);
-    // Not on the data files checked against it; the official rules are checked there.
-    write("x.haus", "{ total: Money(1, EUR), at: LatLng(1, 2), code: Anything }\n");
+    assert_eq!((code, found(&json)), (0, vec![]), "{json:?}");
+    write("x.haus", "{ total: Money(1, EUR), at: LatLng(1, 2), code: ABC }\n");
     let (code, json) = check_json(dir.path(), &[&packages[..], &["x.haus"]].concat());
     assert_eq!((code, found(&json)), (0, vec![]));
-    write("x.haus", "{ total: Money(1, Bitcoin), at: LatLng(91, 2), code: Anything }\n");
+    write("x.haus", "{ total: Money(1, Bitcoin), at: LatLng(91, 2), code: Abc }\n");
     let (code, json) = check_json(dir.path(), &[&packages[..], &["x.haus"]].concat());
     let codes: Vec<String> = found(&json).into_iter().map(|(_, c, _)| c).collect();
-    assert_eq!((code, codes), (1, vec!["rule-rejected".to_owned(), "rule-rejected".to_owned()]));
-    // The JSON form names the type and the rule (spec §17).
-    let rejected: Vec<(&str, &str, &str)> = array(&array(&json, "files")[0], "diagnostics")
-        .iter()
-        .map(|d| (str_of(d, "path"), str_of(d, "type"), str_of(d, "rule")))
-        .collect();
+    assert_eq!((code, codes), (1, vec!["rule-rejected".to_owned(); 3]));
+    // The JSON form names the type (spec §17), and no rule.
+    let diagnostics = array(&array(&json, "files")[0], "diagnostics");
+    let rejected: Vec<(&str, &str)> = diagnostics.iter().map(|d| (str_of(d, "path"), str_of(d, "type"))).collect();
     assert_eq!(
         rejected,
-        [("$.total[1]", "@haus-fmt/money@1#Currency", "iso"), ("$.at", "@haus-fmt/geo@1#LatLng", "wgs84")]
+        [
+            ("$.total[1]", "@haus-fmt/money@1#Currency"),
+            ("$.at", "@haus-fmt/geo@1#LatLng"),
+            ("$.code", "@acme/codes@1#Code")
+        ]
     );
+    assert!(diagnostics.iter().all(|d| d.get("rule").is_none()), "{diagnostics:?}");
+}
+
+#[test]
+fn check_reports_an_example_that_doesnt_hold() {
+    // rules.md §10: an ok example that doesn't decode, a bad one its rule
+    // accepts, a bad one that fails otherwise: rule-example, at the example.
+    let dir = tempfile::tempdir().unwrap();
+    let schema = "type Code = < >\n  by \"three capital letters\"\n  where tag is upper*3\n  ok ABC\n  ok Abc\n  bad ABD\n\
+                  type Named = closed < Named String Code >\n  by \"named\"\n  where Named(s, _): len(s) > 0\n  \
+                  ok Named(\"a\", ABC)\n  bad Named(\"\", ABC)\n  bad Named(\"a\", Abc)\n";
+    fs::write(dir.path().join("x.schema.haus"), schema).unwrap();
+    let (code, json) = check_json(dir.path(), &["x.schema.haus"]);
+    assert_eq!(code, 1, "{json:?}");
+    let number = |d: &Json, key: &str| match d.get(key) {
+        Some(Json::Number(n)) => n.to_string(),
+        other => panic!("{key}: {other:?}"),
+    };
+    let found: Vec<(String, String, String)> = array(&array(&json, "files")[0], "diagnostics")
+        .iter()
+        .map(|d| {
+            (
+                format!("{}:{}", number(d, "line"), number(d, "column")),
+                str_of(d, "code").into(),
+                str_of(d, "message").into(),
+            )
+        })
+        .collect();
+    let shown: Vec<(&str, &str)> = found.iter().map(|(at, code, _)| (at.as_str(), code.as_str())).collect();
+    assert_eq!(shown, [("5:3", "rule-example"), ("6:3", "rule-example"), ("12:3", "rule-example")], "{found:?}");
+    assert!(found[0].2.contains("the ok example of Code"), "{found:?}");
+    assert!(found[1].2.contains("its rule accepts it"), "{found:?}");
+    assert!(found[2].2.contains("otherwise than by its rule"), "{found:?}");
+    // A data file checked against it: its examples are the schema file's business.
+    fs::write(dir.path().join("x.schema.haus"), schema.replace("type Code", "type Root = Code\ntype Code")).unwrap();
+    fs::write(dir.path().join("x.haus"), "ABC\n").unwrap();
+    assert_eq!(check_json(dir.path(), &["x.haus"]).0, 0);
+}
+
+#[test]
+fn check_points_the_former_uuid_package_to_std_uuid() {
+    // Spec §13.2, prelude.std.uuid-moved.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("x.schema.haus"), "import @haus-fmt/uuid (Uuid)\ntype Root = Uuid\n").unwrap();
+    let (code, json) = check_json(dir.path(), &["x.schema.haus"]);
+    assert_eq!(code, 1);
+    let d = &array(&array(&json, "files")[0], "diagnostics")[0];
+    assert_eq!(str_of(d, "code"), "import-not-found");
+    assert!(str_of(d, "message").contains("std/uuid") && str_of(d, "hint").contains("import std/uuid (Uuid)"), "{d:?}");
+    // std/uuid itself, with its rule.
+    fs::write(dir.path().join("x.schema.haus"), "import std/uuid (Uuid)\ntype Root = Uuid\n").unwrap();
+    fs::write(dir.path().join("x.haus"), "Uuid(\"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57\")\n").unwrap();
+    let (code, json) = check_json(dir.path(), &["x.haus"]);
+    let d = &array(&array(&json, "files")[0], "diagnostics")[0];
+    assert_eq!((code, str_of(d, "code"), str_of(d, "type")), (1, "rule-rejected", "std/uuid#Uuid"));
 }
 
 #[test]

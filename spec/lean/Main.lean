@@ -86,9 +86,9 @@ import Lean.Data.Json
                                   `Format.format`: every check of its README, for cases/,
                                   examples/ and valid/, and options.cases.haus
 
-The official packages' rules and their test vectors are run by the second
-executable, `haus-rules` (`Rules.lean`; the models live in
-`extensions/<name>/lean/`).
+std/time (`--time`, `--time-batch`) is checked by the rule engine on
+`spec/std/time.schema.haus` (`Haus.Time.check`). The rule language's own
+batch runner is the second executable, `haus-rulelang` (`RuleLang.lean`).
 -/
 
 open Haus Lean
@@ -819,7 +819,8 @@ def schemaCheckLine (line : String) : String :=
 `--packages FILE [NAME]`: every case of the package suite in FILE
 (`test-suite/packages/cases.haus` or `rules.haus`), or only the case NAME,
 with its message and the files read, compiled with the built-in official
-packages and the case's `shapeOnly` and `withRule` (`Packages.compile`).
+packages, each reached package's manifest and rules checked
+(`Packages.compile`).
 Cases marked `should` are run: the reference makes the version check. Every
 case is run (all give packages explicitly: no case turns on the resolver's
 npm lookup, which stays in the model for its proofs); a case marked `unmodelled` (permissions, which the model's file tree doesn't
@@ -867,7 +868,7 @@ def runPackagesBatch (file : System.FilePath) : IO UInt32 := do
     | .error e => out.putStrLn s!"bad {(e.replace "\n" " ")}"
     | .ok c =>
       if let some why := c.unmodelled then out.putStrLn s!"skip {why}"
-      else match (Packages.compile c.tree { mode := c.mode, root := c.rootDir } c.root c.program).result with
+      else match (Packages.compile c.tree { mode := c.mode, root := c.rootDir } c.root).result with
         | .ok ps => out.putStrLn s!"ok {ps}"
         | .error e => out.putStrLn s!"err {e.code.name}"
   return 0

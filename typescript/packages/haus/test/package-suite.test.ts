@@ -1,9 +1,9 @@
 /**
  * The package suite (test-suite/packages, spec §13.3, packages.md): file
  * trees read with `Sources.read` through `nodeFiles` and compiled with `Schema.compile`. Runs
- * cases.haus (where packages come from, the file rules) and rules.haus (the
- * built-in official packages, the manifest's `rules` field, `missing-rule`,
- * `shapeOnly` and `withRule`).
+ * cases.haus (where packages come from, the file rules) and rules.haus (rules
+ * in a package's schema.haus, the manifest's `rules` field of draft 0.2, the
+ * built-in official packages).
  */
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
@@ -11,7 +11,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
-import { canonical, errorJson, HausPackageError, money, OFFICIAL, Package, parseAll, Result, Schema, Sources, sourcesOf, type HausError, type ReadSourcesOptions, type Value } from "../src/index.js"
+import { canonical, Package, parseAll, Result, Schema, Sources, type HausError, type ReadSourcesOptions, type Value } from "../src/index.js"
 import { nodeFiles } from "../src/node.js"
 
 const SUITE = join(import.meta.dirname, "../../../../test-suite/packages")
@@ -33,14 +33,7 @@ interface Mode {
 
 type Expect =
   | { readonly ok: true; readonly packages: readonly string[] }
-  | {
-      readonly ok: false
-      readonly code: string
-      readonly mentions: readonly string[]
-      readonly hides: readonly string[]
-      /** `missing-rule`: the error's list, in order, when the case gives it. */
-      readonly missing: readonly { readonly type: string; readonly rule: string }[] | undefined
-    }
+  | { readonly ok: false; readonly code: string; readonly mentions: readonly string[]; readonly hides: readonly string[] }
 
 type Ecosystem = "core" | "cargo"
 
@@ -54,14 +47,11 @@ interface Case {
   readonly unix: boolean
   readonly mode: Mode
   readonly should: boolean
-  /** rules.haus: the packages the program takes shape-only, and the type ids whose rule it supplies. */
-  readonly shapeOnly: readonly string[]
-  readonly withRule: readonly string[]
   readonly expect: Expect
 }
 
 /** The number of cases in each file: a reader that drops some fails. */
-const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 24 }
+const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 14 }
 
 /** Cases that are wrong in the suite, and why (kept short: they fail this test once fixed). */
 const BROKEN: Readonly<Record<string, string>> = {}
@@ -117,20 +107,8 @@ const expectation = (v: Value | undefined): Expect => {
   const e = variant(v)
   const f = fields(e.args[0])
   if (e.tag === "Ok") return { ok: true, packages: strings(f.get("packages")) }
-  if (e.tag === "Err") {
-    const listed = f.get("missing")
-    const missing = listed === undefined ? undefined : listed.kind === "array" ? listed.items.map(missingEntry) : bad(listed)
-    return { ok: false, code: string(f.get("code")), mentions: strings(f.get("mentions")), hides: strings(f.get("hides")), missing }
-  }
+  if (e.tag === "Err") return { ok: false, code: string(f.get("code")), mentions: strings(f.get("mentions")), hides: strings(f.get("hides")) }
   return bad(e)
-}
-
-/** An entry of an `Err`'s `missing`: `Missing { type, rule }`. */
-const missingEntry = (v: Value): { readonly type: string; readonly rule: string } => {
-  const m = variant(v)
-  if (m.tag !== "Missing") bad(m)
-  const f = fields(m.args[0])
-  return { type: string(f.get("type")), rule: string(f.get("rule")) }
 }
 
 const readCases = (file: string): Case[] =>
@@ -152,8 +130,6 @@ const readCases = (file: string): Case[] =>
       unix: os !== undefined,
       mode: mode(f.get("mode")),
       should: bool(f.get("should")),
-      shapeOnly: strings(f.get("shapeOnly")),
-      withRule: strings(f.get("withRule")),
       expect: expectation(f.get("expect")),
     }
   })
@@ -230,29 +206,8 @@ Result.flatMap(Sources.readSync(${JSON.stringify(path)}, nodeFiles, JSON.parse(p
   expect(child.status, String(child.stderr)).toBe(0)
 }
 
-/** The program's choices of a rules.haus case: packages taken shape-only, rules supplied (each accepting every value). */
-const programOf = (c: Case) => (p: Package): Package => {
-  let out = c.shapeOnly.includes(p.name) ? Package.shapeOnly(p) : p
-  for (const id of c.withRule.filter((i) => i.startsWith(`${p.name}@`))) {
-    const r = Package.withRule(out, id, () => Result.succeed(undefined))
-    if (r._tag === "Failure") throw r.failure
-    out = r.success
-  }
-  return out
-}
-
 /** Read and compile the case: the schema, or the first error. */
-const compileCase = (c: Case, path: string, options: ReadSourcesOptions): Result<Schema, HausError> =>
-  Result.flatMap(Sources.readSync(path, nodeFiles, options), (sources) => {
-    const program = programOf(c)
-    // Official packages taken shape-only are given as values (they are built in, never read).
-    const official = c.shapeOnly.filter((n) => OFFICIAL.has(n)).map((n) => Package.shapeOnly(n === money.name ? money : OFFICIAL.get(n)!))
-    return Schema.compile(sourcesOf({
-      ...sources,
-      packages: [...sources.packages.map(program), ...official],
-      folders: sources.folders.map((f) => ({ ...f, packages: f.packages.map(program) })),
-    }))
-  })
+const compileCase = (path: string, options: ReadSourcesOptions): Result<Schema, HausError> => Result.flatMap(Sources.readSync(path, nodeFiles, options), Schema.compile)
 
 const run = (c: Case): void => {
   const dir = write(c.files)
@@ -260,7 +215,7 @@ const run = (c: Case): void => {
     const path = join(dir, c.root)
     const options = optionsOf(c, dir)
     if (c.files.some((e) => e.kind === "Fifo")) readsWithoutBlocking(path, options)
-    const result = compileCase(c, path, options)
+    const result = compileCase(path, options)
     if (c.expect.ok) {
       if (result._tag === "Failure") throw result.failure
       expect([...result.success.packages.values()].map((p) => `${p.name}@${p.version}`).sort()).toEqual([...c.expect.packages].sort())
@@ -271,11 +226,6 @@ const run = (c: Case): void => {
     expect(e.code, e.message).toBe(c.expect.code)
     for (const m of c.expect.mentions) expect(e.message.replaceAll("\\", "/")).toContain(m)
     for (const h of c.expect.hides) expect(e.message).not.toContain(h)
-    // A missing-rule error's list, in order, also in its JSON form (packages.md §7).
-    if (c.expect.missing !== undefined) {
-      expect(e instanceof HausPackageError && e.missing).toEqual(c.expect.missing)
-      expect(errorJson(e)?.missing).toEqual(c.expect.missing)
-    }
     // Messages show paths relative to the root, never the temporary directory's (spec §13.3).
     expect(e.message).not.toContain(dir)
   } finally {

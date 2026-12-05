@@ -417,11 +417,6 @@ struct FoundPackage: Sendable {
     let dir: String
     /// Copies of a package have the same.
     let manifestText: [UInt8]
-    /// The rules whose document its directory has; nil for no files.
-    var documents: Set<String>? = nil
-    /// The implementations of its rules the program has, by type name.
-    var rules: [String: HausRule] = [:]
-    var shapeOnly = false
 }
 
 /// A schema file an import names, read.

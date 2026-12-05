@@ -230,13 +230,13 @@ final class SchemaTypes {
     Typ resolved;
     /** Set for {@code type Events = Stream Event}: a file of bodies. */
     boolean stream;
+    /** Whether the definition's type is written in parentheses, {@code type T = (closed < … >)}. */
+    boolean wrapped;
     /**
-     * The package's rule of the type (spec/packages.md §6), and its name; null for a type without
-     * one, or whose package is taken shape-only. Set once, when the schema is compiled.
+     * The type's rule in the rule language (spec/rules.md §9), or null for a type without one. Set
+     * once, when the schema is compiled.
      */
-    Rule rule;
-
-    String ruleName;
+    TypeRule typeRule;
     final int idx; // its index among the schema's instances
 
     Instance(String name, String id, List<Typ> args, int idx) {

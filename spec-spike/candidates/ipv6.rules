@@ -1,0 +1,36 @@
+// IPv6 in the text forms of RFC 4291 section 2.2: eight groups of 1-4 hex
+// digits, "::" for one run of zero groups (at most once), and an IPv4 address
+// in place of the last two groups. Both cases of hex digits (RFC 4291 allows
+// both; RFC 5952's one spelling is a canonicalisation, not checked here).
+// Zone ids (fe80::1%eth0, RFC 6874) are not part of an address: rejected.
+//
+// RFC 3986 section 3.2.2's ABNF, as written. With `chars hex` a hex digit is
+// one position, so the grammar fits without hand-factoring (round 3 needed it).
+
+chars hex     = digit | "a".."f" | "A".."F"
+pattern h16   = hex*1..4
+pattern octet = "25" "0".."5" | "2" "0".."4" digit | "1" digit digit | "1".."9" digit | digit
+pattern ipv4  = octet "." octet "." octet "." octet
+pattern ls32  = h16 ":" h16 | ipv4
+
+pattern ipv6  =                            (h16 ":")*6 ls32
+              |                       "::" (h16 ":")*5 ls32
+              | h16?                  "::" (h16 ":")*4 ls32
+              | ((h16 ":")*0..1 h16)? "::" (h16 ":")*3 ls32
+              | ((h16 ":")*0..2 h16)? "::" (h16 ":")*2 ls32
+              | ((h16 ":")*0..3 h16)? "::" h16 ":" ls32
+              | ((h16 ":")*0..4 h16)? "::" ls32
+              | ((h16 ":")*0..5 h16)? "::" h16
+              | ((h16 ":")*0..6 h16)? "::"
+
+type IPv6 = closed < IPv6 String >
+  by "RFC 4291 section 2.2 text forms (the IPv6address of RFC 3986 section 3.2.2), either case, no zone id"
+  where IPv6(s): s is ipv6
+  ok  IPv6("2001:db8::ff00:42:8329")
+  ok  IPv6("2001:0DB8:0000:0000:0000:ff00:0042:8329")
+  ok  IPv6("::")
+  ok  IPv6("::ffff:192.0.2.128")
+  bad IPv6("2001:db8::ff00::8329")
+  bad IPv6("1:2:3:4:5:6:7:8:9")
+  bad IPv6("fe80::1%eth0")
+  bad IPv6("::ffff:192.0.2.256")

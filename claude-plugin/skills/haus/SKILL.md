@@ -67,7 +67,7 @@ The common codes and their fixes:
 | `unknown-field`, `unknown-tag` | The type is `closed`: fix the spelling or use a listed name (the message lists the tags). |
 | `wrong-payload` | Give the tag exactly the payload its case says: a record (`Circle { r: 1 }`, not `Circle(1)`), its positional arguments (`Point(1, 2)`), or none. `hint` names the case. |
 | `out-of-range`, `invalid-time` | Fix the value (see `message`), or ask before widening the type. |
-| `import-not-found` | Schema packages come from `node_modules`: `npm install @haus-fmt/money`. |
+| `import-not-found` | `@haus-fmt/money` and `@haus-fmt/geo` are built into every library (in Rust, add the crates `haus-fmt-money`, `haus-fmt-geo`); another package must be given to the build (installed, or by its directory). `@haus-fmt/uuid` is now `import std/uuid (Uuid)`. |
 
 For any other code, open its `docs` link or the catalogue at https://haus-fmt.org/docs/errors.
 

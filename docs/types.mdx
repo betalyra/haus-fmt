@@ -3,7 +3,7 @@ title: Where types come from
 description: The prelude, standard modules and schema packages, and how a schema uses each.
 ---
 
-Data never imports anything. `Date("2027-03-15")` and `Money(19.90, EUR)` are valid haus with a schema or without one: to a parser, each is just a tag with its arguments. Imports only appear in schema files, and they bring types, not rules: every schema binding checks the rules of the prelude and `std/time`, and a package adds none until your application adds its codecs ([What haus checks](/docs/checks)).
+Data never imports anything. `Date("2027-03-15")` and `Money(19.90, EUR)` are valid haus with a schema or without one: to a parser, each is just a tag with its arguments. Imports only appear in schema files, and they bring types with their rules: every schema binding checks the rules of the prelude, of the standard modules and of every package your schema imports ([What haus checks](/docs/checks)).
 
 ```haus title="workshop.haus"
 {
@@ -29,7 +29,7 @@ type Root = { signupBy: Date, price: Money, seats: UInt16 }
 | Defined by | the spec | the spec | package authors: `@haus-fmt/` for the official extensions, anyone else under a name they own |
 | Versions | fixed from haus 1.0 on | versioned with the spec; a module only gains types | its own semantic version |
 | Comes with every schema binding | yes | yes | no: you add it as a dependency, from npm, crates.io, PyPI, … |
-| Rules beyond the shape | built in: integer ranges, exact decimals | built in: the [std/time rule](/docs/spec/time) | none in the schema; packages' rules, checked where you add their codecs |
+| Rules beyond the shape | built in: integer ranges, exact decimals | in the module's schema, in the rule language | in the package's schema, in the rule language |
 | Your schema can define a type with the same name | no | yes, if it doesn't import it | yes, if it doesn't import it |
 
 ## The prelude
@@ -47,13 +47,14 @@ Their rules are built in: `300` is out of range for a `UInt8`, and a `Decimal` k
 
 ## Standard modules
 
-Standard modules ship with the spec, and every schema binding supports them completely. Today there is one, `std/time`:
+Standard modules ship with the spec, and every schema binding supports them completely. Today there are two, `std/time` and `std/uuid`:
 
 ```haus-schema
 import std/time (Date, Time, DateTime, Instant, ZonedDateTime, Duration, YearMonth, TimeZone)
+import std/uuid (Uuid)
 ```
 
-Each value is a tag around a string. A schema binding checks the string against the [std/time rule](/docs/spec/time): with `Date` in the schema, `Date("2027-02-30")` is an error, not a date. Which type fits what is in [Time and money](/docs/tours/time-money).
+Each value is a tag around a string. A schema binding checks the string against the type's rule, written in the module's schema ([`time.schema.haus`](https://github.com/betalyra/haus-fmt/blob/main/spec/std/time.schema.haus), [`uuid.schema.haus`](https://github.com/betalyra/haus-fmt/blob/main/spec/std/uuid.schema.haus)): with `Date` in the schema, `Date("2027-02-30")` is an error, not a date. A `Uuid` is RFC 9562's text form in lowercase, any version. Why the time rules are as they are: [std/time](/docs/spec/time). Which type fits what is in [Time and money](/docs/tours/time-money).
 
 A module only gains types and its rules never change, so an import of a standard module carries no version.
 
@@ -65,17 +66,16 @@ unknown type Date; import it with: import std/time (Date)
 
 ## Schema packages
 
-Everything else is a schema package: an ordinary schema file, `schema.haus`, with a manifest next to it, installed like any other dependency. A package fixes the shape only and changes no syntax.
+Everything else is a schema package: an ordinary schema file, `schema.haus`, with a manifest next to it, installed like any other dependency. A package's schema gives its types and their rules, and changes no syntax.
 
 ### Official extensions
 
-| Package | Types | Rule |
+| Package | Types | Rules |
 |---|---|---|
-| [`@haus-fmt/money`](https://github.com/betalyra/haus-fmt/tree/main/extensions/money) | `Money`, `Currency` | `iso`: currency codes are three letters A–Z |
-| [`@haus-fmt/geo`](https://github.com/betalyra/haus-fmt/tree/main/extensions/geo) | `LatLng`, `BBox` | `wgs84`: latitude and longitude in range |
-| [`@haus-fmt/uuid`](https://github.com/betalyra/haus-fmt/tree/main/extensions/uuid) | `Uuid` | `rfc9562`: the RFC 9562 text form in lowercase, any version |
+| [`@haus-fmt/money`](https://github.com/betalyra/haus-fmt/tree/main/extensions/money) | `Money`, `Currency` | a currency is three letters A–Z, the form of an ISO 4217 code |
+| [`@haus-fmt/geo`](https://github.com/betalyra/haus-fmt/tree/main/extensions/geo) | `LatLng`, `BBox` | latitude and longitude in range; a box's south edge not north of its north edge |
 
-The schema says a `Money` is a `Decimal` and a currency tag. Which tags count as currencies has more than one answer (ISO 4217, your shop's list, crypto currencies), so the schema doesn't decide it. A package's rule is one answer: a definition of the type, written in prose, which test vectors test. Your application picks one by adding its codec; until then, `Money(19.90, Xyz)` decodes. Like `std/time`, each official rule has a reference checker in Lean, and the codecs of every binding that ships them are fuzzed against that checker in CI (the table below).
+The schema says a `Money` is a `Decimal` and a `Currency`, and the rule of `Currency` says a currency is three capital letters, the form of an ISO 4217 code. It doesn't check that the code is assigned: the list changes, and which currencies you take (your shop's list, BTC) is your choice, made in your own code or with a type of your own. So `Money(19.90, XYZ)` decodes, and `Money(19.90, Eur)` is `rule-rejected`. Every binding checks the rules, always, with its rule engine, and the conformance suite runs every official schema's rules through each one.
 
 An import can name the major version it expects: `import @haus-fmt/money@1 (Money)`.
 
@@ -120,19 +120,19 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 
 ### std/time and the official packages
 
-| | std/time | std/time, other host types | `@haus-fmt/money` (`iso`), `@haus-fmt/geo` (`wgs84`) |
+| | std/time | std/time, other host types | `@haus-fmt/money`, `@haus-fmt/geo` |
 |---|---|---|---|
-| TypeScript | `string`, the checked text | a codec of your own: `Codec.make(StdTime.Instant, …)` to a `Date` (lossy), set with `Schema.withCodec` | built in, rules on by default: the same values, checked |
-| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | built in, rules on by default; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `wgs84Types` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox` |
+| TypeScript | `string`, the checked text | a codec of your own: `Codec.make(StdTime.Instant, …)` to a `Date` (lossy), set with `Schema.withCodec` | built in, rules always checked: the same values, checked |
+| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | built in, rules always checked; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `wgs84Types` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox` |
 | Rust | `haus::time::Date`, …: the checked text | a codec of your own (to `jiff`, say) | `Iso` → `IsoMoney`, `IsoCurrency` → `CurrencyCode`, `Wgs84` → `Point`, `Wgs84BBox` → `Bounds` |
-| Python | `str`, the checked text | `schema.date_as_date` → `datetime.date`, `schema.instant_as_datetime` → `datetime.datetime` (lossy) | built into `haus`, rules on by default: the same values, a currency as `"EUR"` |
+| Python | `str`, the checked text | `schema.date_as_date` → `datetime.date`, `schema.instant_as_datetime` → `datetime.datetime` (lossy) | built into `haus`, rules always checked: the same values, a currency as `"EUR"` |
 | Go | the checked `haus.Value` | `schema.InstantTime` → `time.Time` (lossy) | `money.Iso` → `money.Money`, `geo.Wgs84` → `geo.LatLng`, `geo.Wgs84BBox` → `geo.BBox` |
-| Swift | `String`, the checked text | a `SchemaCodec` of your own (Foundation's `Date`, say) | built in, rules on by default: the same values, checked |
-| JVM | `String`, the checked text | `LocalDate`, `YearMonth`, `LocalTime`, `LocalDateTime`, `Instant`, `OffsetDateTime`, `ZoneId` (lossy) | built in, rules on by default; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
+| Swift | `String`, the checked text | a `SchemaCodec` of your own (Foundation's `Date`, say) | built in, rules always checked: the same values, checked |
+| JVM | `String`, the checked text | `LocalDate`, `YearMonth`, `LocalTime`, `LocalDateTime`, `Instant`, `OffsetDateTime`, `ZoneId` (lossy) | built in, rules always checked; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
 | Roc | `Str`, the checked text | a codec module of your own | `Iso` → `{ amount : Str, currency : Str }`, `Wgs84` → `{ lat : F64, lng : F64 }`, `Wgs84BBox` |
-| Zig | `Decoded`, the checked text | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules on by default (`haus.rules`): the same values, checked |
+| Zig | `Decoded`, the checked text | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules always checked (`haus.rules`): the same values, checked |
 
-| | `@haus-fmt/uuid` (`rfc9562`) |
+| | `std/uuid` |
 |---|---|
 | TypeScript | built in: `{ _tag: "Uuid", values: [text] }`, the checked text |
 | Effect | built in; `uuidAsString` (`@haus-fmt/effect/uuid`) → `string`, the checked text |
@@ -146,13 +146,13 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 
 Python's `uuid.UUID` and Java's `java.util.UUID` keep the value too: the rule allows one spelling per UUID, and that is the one they write.
 
-Without a codec, a package's type decodes like any type of its schema: a `Money` is a variant with a `Decimal` and a tag, and its currency is still checked by the package's rule, which every binding has built in: `Money(1, Xyz)` passes the rule, `Money(1, Bitcoin)` is `rule-rejected`. Codecs for JavaScript's Temporal are planned after 1.0.
+Without a codec, a package's type decodes like any type of its schema: a `Money` is a variant with a `Decimal` and a tag, and its currency is checked by the rule of `Currency`, as every rule is: `Money(1, XYZ)` passes the rule, `Money(1, Bitcoin)` is `rule-rejected`. Codecs for JavaScript's Temporal are planned after 1.0.
 
 ## Why three?
 
 **Why isn't time in the prelude?** Prelude names are reserved in every schema. With `Time` in the prelude, a schema that has its own `Time` type would have to rename it. In a module, a name is only taken when you import it. And from 1.0 on, the prelude is fixed: new built-in types only go into modules, so no existing schema ever breaks.
 
-**Why is time a standard module, and money a package?** The tiers differ in who checks a type's rule. Every schema binding checks the rules of `std/time`, always, and they never change. A package's rule is checked where your application adds its codec, and can change with a major version of the package. A type goes into a standard module only when its rule has one definition that everyone shares, nearly every domain needs it, and its rule must be on everywhere. Time passes: `2027-02-30` is no date anywhere, and a service that let it through would disagree with the others about what the data says. Money doesn't: which codes are currencies has several legitimate answers, so each is a rule and your application picks one, and `Decimal` already keeps amounts exact. Coordinates have one definition but few domains need them. The rules are in [spec §13.1](/docs/spec#131-rules-about-values) and [§13.2](/docs/spec#132-standard-modules), and in plain words in [What haus checks](/docs/checks).
+**Why is time a standard module, and money a package?** Every schema binding checks the rules of all three tiers, always. The tiers differ in how a rule can change: a standard module's rules never change, and a package's rule can change with a major version of the package. A type goes into a standard module only when its rule has one definition that everyone shares, nearly every domain needs it, and its rule must never change. Time passes: `2027-02-30` is no date anywhere, and a service that let it through would disagree with the others about what the data says. UUIDs pass too. Money doesn't: which codes are currencies has several legitimate answers, so each is a type of its own, and `Decimal` already keeps amounts exact. Coordinates have one definition but few domains need them. The rules are in [spec §13.1](/docs/spec#131-rules-about-values) and [§13.2](/docs/spec#132-standard-modules), and in plain words in [What haus checks](/docs/checks).
 
 **Can a package become a standard module later?** Your data wouldn't notice: it never names where a type comes from, and a schema would change an import line. Your code would: codecs and generated code refer to a type by its id (`@haus-fmt/money@1#Money`), which names its package. So when in doubt, a type is a package.
 

@@ -1,7 +1,8 @@
 /**
  * Schema files (`.schema.haus`): parse, resolve and check them.
  *
- *   import std/time (Instant)            built in (spec §13)
+ *   import std/time (Instant)            built in (spec §13.2)
+ *   import std/uuid (Uuid)               built in, a schema with its rule (spec §13.2)
  *   import @haus-fmt/money (Money)       a schema package, found by a ModuleResolver
  *   import ./common (Address)            a schema file next to this one
  *   type Comment = < Comment { author: String, at: Instant, replies: Array Comment } >
@@ -28,36 +29,33 @@
  * Attributes this version doesn't define are accepted, given no meaning, and
  * reported in `SchemaFile.warnings`.
  *
+ * A type may end with a rule in the rule language (spec/rules.md), and the
+ * file may define character sets, named patterns and functions for its rules:
+ *
+ *   pattern date = {year: digit*4 in 0..9999} "-" {month: digit*2 in 1..12} …
+ *   type Day = closed < Day String > by "RFC 3339" where Day(s): s is date ok Day("2024-02-29") bad Day("2025-02-29")
+ *
+ * The parser reads them where they stand (rules/syntax.ts); once the files'
+ * types are resolved, each file's rules are loaded (rules/compile.ts, the
+ * load checks of rules.md §8), and each type with a rule gets its check
+ * (`Definition.rule`), which every decoder of the schema runs.
+ *
  * Errors are HausSchemaFileError, with the position in the schema file.
  */
 import { quoteText, unpairedSurrogate } from "./chars.js"
-import { HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails } from "./errors.js"
+import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
+import { STD_UUID_SCHEMA } from "./official-texts.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
+import { compileRules, PlacedRuleError, type Arg, type Item as RuleItem, type RuleCheck, type SingleCase, type TypeItem } from "./rules/compile.js"
+import { CLASS_NAMES, DEFINITION_WORDS, definedNames, ruleReader, WORDS, type Definition as RuleDefinition, type Rule } from "./rules/syntax.js"
+import * as h from "./schema.js"
+import { builder, type Builder } from "./schema-build.js"
 import type { Value } from "./value.js"
 
-export { quoteText }
+export { HausSchemaFileError, quoteText, type MissingImport, type SchemaErrorDetails }
 
-/** A type used without its import, and the standard module or official extension that has it. */
-export interface MissingImport {
-  readonly module: string
-  readonly name: string
-}
-
-/** What a schema-file error can say beyond its message. */
-export interface SchemaErrorDetails extends ErrorDetails {
-  /** A known type used without its import in the file itself (for an editor's quick fix). */
-  readonly missingImport?: MissingImport
-}
-
-export class HausSchemaFileError extends HausSyntaxError {
-  /** Set when the error is a known type used without its import in the file itself (for an editor's quick fix). */
-  readonly missingImport?: MissingImport
-
-  constructor(reason: string, offset: number, line: number, column: number, code: ErrorCode, details: SchemaErrorDetails = {}) {
-    super(reason, offset, line, column, code, details)
-    if (details.missingImport !== undefined) this.missingImport = details.missingImport
-  }
-}
+/** A word of the rule language or a built-in character set: no type parameter (rules.md §3.1). */
+const isRuleWord = (name: string): boolean => WORDS.has(name) || CLASS_NAMES.has(name)
 
 // ── resolved types ───────────────────────────────────────────
 
@@ -68,33 +66,44 @@ export const BUILTINS = [
 ] as const
 export type Builtin = (typeof BUILTINS)[number]
 
-/** Types of the standard modules (spec §13), by module. Only std/time: everything else is an ordinary schema package. */
+/**
+ * The built-in types of the standard modules (spec §13.2, §15), by module: std/time's, decoded as their checked
+ * text, whose strings their rules in the module's schema define (std-time.ts).
+ */
 export const STD_MODULES = {
   "std/time": ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"],
 } as const
 
+/**
+ * The standard modules that are schemas like a package's (spec §13.2): their texts, built in. An import of one
+ * loads its schema, rules included, and its types have ids like `std/uuid#Uuid`.
+ */
+const STD_SCHEMAS: Readonly<Record<string, string>> = { "std/uuid": STD_UUID_SCHEMA }
+
 /** Modules that used to be standard, and where they went. */
 const MOVED_MODULES: Record<string, string> = { "std/money": "@haus-fmt/money" }
+/** Packages that became standard modules (spec §13.2): an import of one that isn't found says where it went. */
+const MOVED_PACKAGES: Record<string, string> = { "@haus-fmt/uuid": "std/uuid" }
 export type StdType = (typeof STD_MODULES)[keyof typeof STD_MODULES][number]
 
 /**
- * The official extensions and their types. They are ordinary schema packages
- * (spec §13.3), installed with the language's package manager; the table only
- * lets an unknown type say where it comes from.
+ * The official extensions and their types, built into the library (spec/packages.md
+ * §3); the table lets an unknown type say where it comes from.
  */
 export const OFFICIAL_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   "@haus-fmt/money": ["Money", "Currency"],
   "@haus-fmt/geo": ["LatLng", "BBox"],
-  "@haus-fmt/uuid": ["Uuid"],
 }
+
+/** The types of every standard module, by module. */
+const STD_TYPES: Readonly<Record<string, readonly string[]>> = { ...STD_MODULES, "std/uuid": ["Uuid"] }
 
 /** The standard module or official extension that has a type of this name. */
 export const moduleOfType = (name: string): string | undefined =>
-  Object.entries({ ...STD_MODULES, ...OFFICIAL_EXTENSIONS }).find(([, names]) => (names as readonly string[]).includes(name))?.[0]
+  Object.entries({ ...STD_TYPES, ...OFFICIAL_EXTENSIONS }).find(([, names]) => names.includes(name))?.[0]
 
-/** How to get a known type into scope: the import, and for a package, installing it. */
-export const importHint = ({ module, name }: MissingImport): string =>
-  `import it with: import ${module} (${name})${module.startsWith("@") ? `, and install ${module} with your package manager` : ""}`
+/** How to get a known type into scope: its import (the official packages are built in). */
+export const importHint = ({ module, name }: MissingImport): string => `import it with: import ${module} (${name})`
 
 export type Type =
   | { readonly kind: "builtin"; readonly name: Builtin }
@@ -257,6 +266,12 @@ export interface Definition {
    * with `param` types for the parameters.
    */
   readonly template: Instance
+  /**
+   * @internal The type's rule in the rule language (spec/rules.md), compiled:
+   * on the value its shape decoded (without codecs, its parts checked), why
+   * it rejects it, or undefined. Absent for a type without a rule.
+   */
+  readonly rule?: RuleCheck
 }
 
 export interface SchemaFile {
@@ -465,11 +480,22 @@ interface TypeDecl {
   readonly name: string
   readonly params: readonly { readonly name: string; readonly pos: number }[]
   readonly body: Node
+  /** The body is a variant written directly, not in parentheses (`type T = closed < … >`): where a rule may stand. */
+  readonly direct: boolean
+  /** Its rule in the rule language (rules.md §4), if it has one. */
+  readonly rule: Rule | undefined
   readonly pos: number
   readonly end: number
   readonly docStart: number
   readonly doc: string
   readonly attributes: readonly Attribute[]
+}
+
+/** A schema file as written: its imports, its types, and the definitions of the rule language, each in source order. */
+interface ParsedFile {
+  readonly imports: ImportDecl[]
+  readonly types: TypeDecl[]
+  readonly definitions: RuleDefinition[]
 }
 
 interface ImportDecl {
@@ -491,10 +517,24 @@ class SchemaParser {
   readonly attributes: AttributeNode[] = []
   /** Attributes this version doesn't define: a warning each. */
   readonly warnings: RawWarning[] = []
+  /** Where the first `closed < >` is written, checked once the whole file is read (spec §14, rules.md §8.1). */
+  closedEmpty: number | undefined
+  /** The reader of the rule language's parts, made when the file has one. */
+  private rules: ReturnType<typeof ruleReader> | undefined
 
   constructor(readonly text: string, readonly fail: Fail) {
     this.lexer = new Lexer(text, fail)
     this.tok = this.lexer.next()
+  }
+
+  /** Reads a part of the rule language at the current token with `read`, and goes on after it. */
+  private ruleLanguage<T extends { readonly end: number }>(read: (reader: ReturnType<typeof ruleReader>, pos: number) => T): T {
+    this.rules ??= ruleReader(this.text, this.fail, definedNames(this.text))
+    const r = read(this.rules, this.tok.pos)
+    this.lexer.pos = r.end
+    this.lastEnd = r.end
+    this.tok = this.lexer.next()
+    return r
   }
 
   private advance(): Token {
@@ -533,18 +573,21 @@ class SchemaParser {
     return t.t === "lower" && (t.value === "type" || t.value === "import" || t.value === "closed") ? t.value : undefined
   }
 
-  parseFile(): { imports: ImportDecl[]; types: TypeDecl[] } {
+  parseFile(): ParsedFile {
     const imports: ImportDecl[] = []
     const types: TypeDecl[] = []
+    const definitions: RuleDefinition[] = []
     while (this.tok.t !== "eof") {
       const attributes = this.parseAttributes()
       const kw = this.keyword()
+      const t = this.tok
       if (kw === "type") types.push(this.parseType(attributes))
       else if (attributes.length > 0) this.unexpected("a type definition after the attribute (attributes go before a type, a field or a tag)")
       else if (kw === "import") imports.push(this.parseImport())
-      else this.unexpected("'type' or 'import'")
+      else if (t.t === "lower" && DEFINITION_WORDS.has(t.value)) definitions.push(this.ruleLanguage((reader, pos) => reader.definition(pos)).definition)
+      else this.unexpected("'type', 'import', 'chars', 'fn' or 'pattern'")
     }
-    return { imports, types }
+    return { imports, types, definitions }
   }
 
   /**
@@ -688,15 +731,19 @@ class SchemaParser {
     if (this.tok.t !== "upper") this.unexpected("a type name (starting with a capital letter)")
     const name = this.advance().value
     const params: { name: string; pos: number }[] = []
-    while (this.cur().t === "lower" && !this.keyword()) {
+    // The rule language's words can't be parameters (rules.md §3.1): `type T in = …` stops at `in`.
+    while (this.cur().t === "lower" && !this.keyword() && !isRuleWord(this.cur().value)) {
       if (this.cur().value.startsWith("_")) this.unexpected("a type parameter (starting with a lowercase letter)", "invalid-parameter")
       const t = this.advance()
       params.push({ name: t.value, pos: t.pos })
     }
     this.expect("=")
+    const parenthesized = this.is("(")
     const body = this.parseApp()
+    const t = this.tok
+    const rule = t.t === "lower" && t.value === "by" ? this.ruleLanguage((reader, at) => reader.rule(at)).rule : undefined
     const { start, doc } = docComment(this.text, attributes[0]?.pos ?? pos)
-    return { name, params, body, pos, end: this.lastEnd, docStart: start, doc, attributes: attributes.map(attributeOf) }
+    return { name, params, body, direct: !parenthesized && body.t === "variant", rule, pos, end: this.lastEnd, docStart: start, doc, attributes: attributes.map(attributeOf) }
   }
 
   private nested<T>(pos: number, f: () => T): T {
@@ -719,10 +766,11 @@ class SchemaParser {
     return this.parseAtom()
   }
 
+  /** A word of the rule language ends a type: `type T = String by …`, `fn`, `pattern`, `chars` (rules.md §3.1). */
   private startsAtom(): boolean {
     const t = this.tok
     if (t.t === "upper") return true
-    if (t.t === "lower") return this.keyword() === undefined || t.value === "closed"
+    if (t.t === "lower") return (this.keyword() === undefined && !isRuleWord(t.value)) || t.value === "closed"
     return t.t === "punct" && (t.value === "(" || t.value === "{" || t.value === "<")
   }
 
@@ -738,7 +786,7 @@ class SchemaParser {
       if (this.is("<")) return this.nested(t.pos, () => this.parseVariant(true))
       return this.unexpected("a record { … } or a variant < … > after 'closed'")
     }
-    if (t.t === "lower" && !this.keyword()) {
+    if (t.t === "lower" && !this.keyword() && !isRuleWord(t.value)) {
       if (t.value === "_") this.fail("underscore-type", "types are open by default, so there is no _: write < > for any tag, or use a type parameter", t.pos)
       this.advance()
       return { t: "var", name: t.value, pos: t.pos }
@@ -820,7 +868,7 @@ class SchemaParser {
       if (this.is(">")) this.unexpected("a tag or ...Name after '|'")
     }
     this.advance()
-    if (closed && cases.length === 0 && spreads.length === 0) this.fail("closed-empty-variant", "a closed variant needs at least one tag", pos)
+    if (closed && cases.length === 0 && spreads.length === 0) this.closedEmpty ??= pos
     return { t: "variant", cases, spreads, closed, pos }
   }
 }
@@ -994,6 +1042,8 @@ interface Unit {
   readonly scope: Map<string, Def>
   readonly std: Map<string, StdType>
   readonly warnings: readonly RawWarning[]
+  /** Its definitions of the rule language (`chars`, `fn`, `pattern`), in source order. */
+  readonly definitions: readonly RuleDefinition[]
 }
 
 interface Def {
@@ -1173,6 +1223,8 @@ function shortestPath<N>(start: N, goal: N, next: (n: N) => readonly N[]): N[] {
 export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}): SchemaFile {
   const rootFail = failIn(text)
   const units = new Map<string, Unit>()
+  /** Every file, once loaded: the files it imports before it. */
+  const loaded: Unit[] = []
   const loading: string[] = []
   const allDefs: Def[] = []
   /** The file that has each id: two files with one id would give their types the same ids. */
@@ -1191,20 +1243,35 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     const unpaired = unpairedSurrogate(text)
     if (unpaired >= 0) fail("invalid-utf8", "an unpaired surrogate, which has no UTF-8 form", unpaired)
     const parser = new SchemaParser(text, fail)
-    const { imports, types } = parser.parseFile()
-    const unit: Unit = { root, id, text, fail, own: new Map(), scope: new Map(), std: new Map(), warnings: parser.warnings }
+    const { imports, types, definitions } = parser.parseFile()
+    // Checked once the whole file is read: its syntax errors come first (rules.md §8.1).
+    if (parser.closedEmpty !== undefined) fail("closed-empty-variant", "a closed variant needs at least one tag", parser.closedEmpty)
+    const unit: Unit = { root, id, text, fail, own: new Map(), scope: new Map(), std: new Map(), warnings: parser.warnings, definitions }
     if (key !== undefined) units.set(key, unit)
     if (id !== undefined) ids.set(id, key)
     loading.push(key ?? "")
+    /** The imported names of `dep`'s own types, into the unit's scope. */
+    const importNames = (imp: ImportDecl, dep: Unit): void => {
+      for (const n of imp.names) {
+        const def = dep.own.get(n.name)
+        if (!def) fail("unknown-import", `${imp.module} has no type ${n.name}${dep.own.size ? ` (it has ${[...dep.own.keys()].join(", ")})` : ""}`, n.pos)
+        if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${n.name} is imported twice`, n.pos)
+        unit.scope.set(n.name, def!)
+      }
+    }
     try {
       for (const imp of imports) {
+        if (imp.module in STD_SCHEMAS) {
+          importNames(imp, loadStd(imp.module))
+          continue
+        }
         if (imp.module.startsWith("std/")) {
           const names = (STD_MODULES as Record<string, readonly StdType[]>)[imp.module]
           if (!names) {
             const moved = MOVED_MODULES[imp.module]
             fail("unknown-module", moved
               ? `${imp.module} is no longer a standard module; it is the package ${moved}: import ${moved} (${imp.names.map((n) => n.name).join(", ")})`
-              : `unknown standard module ${imp.module} (there is ${Object.keys(STD_MODULES).join(", ")})`, imp.pos)
+              : `unknown standard module ${imp.module} (there are ${Object.keys(STD_TYPES).join(", ")})`, imp.pos)
           }
           for (const n of imp.names) {
             if (!names!.includes(n.name as StdType)) fail("unknown-import", `${imp.module} has no type ${n.name} (it has ${names!.join(", ")})`, n.pos)
@@ -1218,13 +1285,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
         if (name.startsWith("@") && !isPackageName(name)) {
           fail("unknown-module", `${quoteText(name)} is not a package name: package names are lowercase, @org/name with a-z, 0-9, - . _, each part starting with a letter or digit and not node_modules`, imp.pos)
         }
-        const dep = loadImport(imp, key, fail)
-        for (const n of imp.names) {
-          const def = dep.own.get(n.name)
-          if (!def) fail("unknown-import", `${imp.module} has no type ${n.name}${dep.own.size ? ` (it has ${[...dep.own.keys()].join(", ")})` : ""}`, n.pos)
-          if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${n.name} is imported twice`, n.pos)
-          unit.scope.set(n.name, def!)
-        }
+        importNames(imp, loadImport(imp, key, fail))
       }
       for (const decl of types) {
         if (unit.own.has(decl.name)) fail("duplicate-type", `type ${decl.name} is defined twice`, decl.pos)
@@ -1246,17 +1307,37 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     } finally {
       loading.pop()
     }
+    loaded.push(unit)
+    return unit
+  }
+
+  /** A standard module that is a schema (`std/uuid`), from its built-in text: loaded once, its id the module's name. */
+  const stdUnits = new Map<string, Unit>()
+  const loadStd = (module: string): Unit => {
+    const known = stdUnits.get(module)
+    if (known !== undefined) return known
+    const text = STD_SCHEMAS[module]!
+    const unit = load(text, undefined, module, (code, reason, pos) => failIn(text)(code, `${module}: ${reason}`, pos), false)
+    stdUnits.set(module, unit)
     return unit
   }
 
   const loadImport = (imp: ImportDecl, from: string | undefined, fail: Fail): Unit => {
     const resolver = options.resolver
+    const name = imp.module.replace(/@[0-9]+$/, "")
+    const moved = MOVED_PACKAGES[name]
+    // The former package @haus-fmt/uuid is std/uuid now (spec §13.2): an import of it that isn't found says so.
+    const notFound = (why: string): never =>
+      fail("import-not-found", moved === undefined ? why : `${why}; ${name} is now the standard module ${moved}: import ${moved} (${imp.names.map((n) => n.name).join(", ")})`, imp.pos,
+        moved === undefined ? {} : { hint: `Import ${moved} instead: the former package ${name} is the standard module ${moved} now (§13.2).` })
     if (!resolver) return fail("import-unavailable", `can't import ${imp.module}: no module resolver (only std modules can be imported here)`, imp.pos)
     let r: ResolvedModule
     try {
-      r = resolver.resolve(imp.module.replace(/@[0-9]+$/, ""), from)
+      r = resolver.resolve(name, from)
     } catch (e) {
-      return fail(e instanceof ModuleError ? e.code : "import-not-found", `can't import ${imp.module}: ${e instanceof Error ? e.message : String(e)}`, imp.pos)
+      const code = e instanceof ModuleError ? e.code : "import-not-found"
+      const why = `can't import ${imp.module}: ${e instanceof Error ? e.message : String(e)}`
+      return code === "import-not-found" ? notFound(why) : fail(code, why, imp.pos)
     }
     const wanted = /^@.+@([0-9]+)$/.exec(imp.module)?.[1]
     if (wanted !== undefined && r.version !== undefined && majorOf(r.version) !== wanted) {
@@ -1637,6 +1718,9 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     })
   }
 
+  // The rules of every file, once its types are resolved (rules.md §8): the files it imports first.
+  for (const unit of loaded) loadRules(unit, defOf, definitionOf)
+
   const definitions = [...root.own.values()].map((d) => d.definition!)
   const byName = new Map(definitions.map((d) => [d.name, d]))
   const imported = new Map([...root.scope].filter(([, d]) => d.unit !== root).map(([name, d]) => [name, d.definition!]))
@@ -1649,6 +1733,88 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
   const typeIds = new Set(allDefs.map((d) => d.definition!.id))
   return { definitions, imports: root.std, imported, id: options.id, typeIds, definition: (name) => byName.get(name) ?? imported.get(name), warnings }
 }
+
+// ── rules ────────────────────────────────────────────────────
+
+/**
+ * The rules of one file (rules.md §8): its types as resolved and its definitions of the rule language, in source
+ * order, through the load checks; each type with a rule gets its check (`Definition.rule`). The first error is
+ * the file's, at the definition it is about. A file without rules costs nothing.
+ */
+function loadRules(unit: Unit, defOf: ReadonlyMap<Instance, Def>, definitionOf: (def: Def) => Definition): void {
+  const defs = [...unit.own.values()]
+  if (unit.definitions.length === 0 && defs.every((d) => d.decl.rule === undefined)) return
+  // Examples are decoded by their type's shape, with the schemas without rules or codecs (rules.md §4.4).
+  let plain: Builder | undefined
+  const shapeOf = (inst: Instance): h.AnySchema => (plain ??= builder(new Map(), () => undefined, undefined)).ref(inst)
+  const items: RuleItem[] = [...defs.map((def) => typeItem(def, definitionOf(def).template, defOf, shapeOf)), ...unit.definitions].sort((a, b) => a.pos - b.pos)
+  let rules: ReturnType<typeof compileRules>
+  try {
+    rules = compileRules(items)
+  } catch (e) {
+    if (e instanceof PlacedRuleError) unit.fail(e.code, e.message, e.pos)
+    throw e
+  }
+  for (const def of defs) {
+    const own = rules.types.get(def.decl.name)?.own
+    if (own !== undefined) (definitionOf(def) as { rule?: RuleCheck }).rule = own
+  }
+}
+
+/** A type of a file as the rule language sees it: where a rule may stand, the cases written in its variant, its rule, its examples' shape. */
+const typeItem = (def: Def, inst: Instance, defOf: ReadonlyMap<Instance, Def>, shapeOf: (inst: Instance) => h.AnySchema): TypeItem => {
+  const { decl } = def
+  const misplaced = decl.params.length > 0 ? "has type parameters" : inst.stream ? "is a Stream" : !decl.direct ? "is not a variant written directly" : undefined
+  const body = inst.body
+  const cases = new Map(decl.body.t === "variant" && body.kind === "variant"
+    ? decl.body.cases.map((c) => [c.tag, payloadArgs(body.cases.find((x) => x.tag === c.tag)!.payload, defOf)] as const)
+    : [])
+  return {
+    k: "type",
+    name: decl.name,
+    pos: decl.pos,
+    misplaced,
+    cases,
+    rule: decl.rule,
+    decodeExample: (value) => {
+      try {
+        return { value: h.decode(shapeOf(inst), value) }
+      } catch (e) {
+        if (isValueDecodeError(e)) return { error: e.message }
+        throw e
+      }
+    },
+  }
+}
+
+/** A case's arguments as a binder sees them (rules.md §4.2): a record case has one, which only `_` skips. */
+const payloadArgs = (p: Payload, defOf: ReadonlyMap<Instance, Def>): readonly Arg[] =>
+  p.kind === "none" ? [] : p.kind === "record" ? [{ k: "other" }] : p.items.map((t) => argOf(t, defOf))
+
+const argOf = (t: Type, defOf: ReadonlyMap<Instance, Def>): Arg =>
+  t.kind === "builtin" ? { k: "prelude", name: t.name }
+  : t.kind === "ref" && t.instance.args.length === 0 ? { k: "named", name: t.instance.name, single: () => singleCase(t.instance, defOf) }
+  : { k: "other" }
+
+/** The one case of a type defined directly as a closed variant with one case, which a nested binder takes apart. */
+const singleCase = (inst: Instance, defOf: ReadonlyMap<Instance, Def>): SingleCase | undefined => {
+  const decl = defOf.get(inst)?.decl
+  const body = inst.body
+  if (decl === undefined || !decl.direct || decl.body.t !== "variant" || !decl.body.closed) return undefined
+  if (body.kind !== "variant" || body.open || body.cases.length !== 1) return undefined
+  const [only] = body.cases
+  return { tag: only!.tag, args: payloadArgs(only!.payload, defOf) }
+}
+
+/** @internal A schema file's syntax alone, nothing resolved: for the rule language's batch format (rules.md Appendix A). */
+export const parseSchemaSyntax = (text: string): ParsedFile => {
+  const fail = failIn(text)
+  const unpaired = unpairedSurrogate(text)
+  if (unpaired >= 0) fail("invalid-utf8", "an unpaired surrogate, which has no UTF-8 form", unpaired)
+  return new SchemaParser(text, fail).parseFile()
+}
+
+export type { Node as SyntaxNode, ParsedFile, TypeDecl as SyntaxType }
 
 /**
  * The instance of a non-generic definition, or of a generic one applied to

@@ -128,7 +128,9 @@ let atom_starts st =
   &&
   match P.peek st with
   | 'A' .. 'Z' | '(' | '{' | '<' -> true
-  | 'a' .. 'z' | '_' -> not (at_word st "type" || at_word st "import")
+  | 'a' .. 'z' | '_' ->
+      let w = Rule_parser.peek_word st in
+      not (w = "import" || Rule_ast.is_word w)
   | _ -> false
 
 let rec type_ st depth : ty =
@@ -172,6 +174,8 @@ and atom st depth : ty =
         else syntax st ("expected '{' or '<' after closed, found " ^ P.describe st)
       end
       else if w = "_" then fail_pos p "underscore-type" "'_' is no type: write < > for any tags, Any for any value, or use a parameter"
+      else if Rule_ast.is_word w || Rule_ast.is_builtin_set w then
+        fail_pos p "schema-syntax" (Error.quote w ^ " is a word of the rule language, no type parameter")
       else Param (w, p)
   | _ -> syntax st ("expected a type, found " ^ P.describe st)
 
@@ -331,7 +335,7 @@ let import st : import =
 
 (* ── definitions ── *)
 
-let typedef st : def =
+let typedef st seq : def =
   let attrs = attributes st in
   if not (at_word st "type") then syntax st ("expected 'type', found " ^ P.describe st);
   let tp = pos st in
@@ -345,6 +349,8 @@ let typedef st : def =
     then begin
       let p = pos st in
       let w = P.word st in
+      if Rule_ast.is_word w || Rule_ast.is_builtin_set w then
+        fail_pos p "schema-syntax" (Error.quote w ^ " is a word of the rule language, no type parameter");
       params ((w, p) :: acc)
     end
     else List.rev acc
@@ -352,8 +358,68 @@ let typedef st : def =
   let ps = params [] in
   expect st '=' "'='";
   let _ = P.ws st in
+  let paren = at st '(' in
   let body = type_ st 0 in
-  { name; npos = np; typos = tp; params = ps; body; dattrs = attrs }
+  let save = (st.P.pos, st.line, st.col) in
+  let _ = P.ws st in
+  let rule =
+    if at_word st "by" then Some (Rule_parser.rule st)
+    else begin
+      let x, l, c = save in
+      st.pos <- x; st.line <- l; st.col <- c;
+      None
+    end
+  in
+  { name; npos = np; typos = tp; params = ps; body; dattrs = attrs; paren; rule; seq }
+
+(* Names of the rule language that clash (rules.md §3.1): a capture,
+   parameter or binder named like a character set, pattern or function of
+   the file, also one defined after it: `schema-syntax`, checked once the
+   whole file is read. The first in source order. *)
+let check_names (defs : def list) (tops : Rule_ast.top list) =
+  let open Rule_ast in
+  let defined = Hashtbl.create 16 in
+  List.iter
+    (function
+      | Fn (f, _) -> Hashtbl.replace defined f.fname ()
+      | Pattern (p, _) -> Hashtbl.replace defined p.pname ()
+      | Chars (c, _) -> Hashtbl.replace defined c.cname ())
+    tops;
+  if Hashtbl.length defined > 0 then begin
+    let check (n, (l, c)) =
+      if Hashtbl.mem defined n then
+        Error.raise_at "schema-syntax" l c (Error.quote n ^ " is the name of a character set, pattern or function of this file")
+    in
+    let rec pat (x : pat) =
+      match x.p with
+      | PStr _ | PRange _ | PRef _ -> ()
+      | PSeq l | PAlt l -> List.iter pat l
+      | POpt y | PStar y | PCount (y, _, _) | PParen y -> pat y
+      | PCap (n, y, _) -> check (n, x.ppos); pat y
+    in
+    let cond (c : cond) = match c.c with CIs (_, p) -> pat p | CExpr _ -> () in
+    let rec binder b =
+      List.iter (function SSkip _ -> () | SName (n, q) -> check (n, q) | SBind b -> binder b) (Option.value b.subs ~default:[])
+    in
+    let items =
+      List.map (fun (d : def) -> (d.seq, `Type d)) defs
+      @ List.map (function (Fn (_, i) | Pattern (_, i) | Chars (_, i)) as t -> (i, `Top t)) tops
+      |> List.sort (fun (a, _) (b, _) -> compare a b)
+    in
+    List.iter
+      (function
+        | _, `Type (d : def) -> (
+            match d.rule with
+            | None -> ()
+            | Some r ->
+                List.iter
+                  (function Case (b, cs, _) -> binder b; List.iter cond cs | Tag (p, _, _) -> pat p)
+                  r.clauses)
+        | _, `Top (Fn (f, _)) -> List.iter check f.params
+        | _, `Top (Pattern (p, _)) -> pat p.pbody; List.iter cond p.conds
+        | _, `Top (Chars _) -> ())
+      items
+  end
 
 let parse (text : string) : file =
   P.check_utf8 text;
@@ -364,18 +430,33 @@ let parse (text : string) : file =
   end;
   if at st '#' then syntax st "a schema file has no version directive";
   let _ = P.ws st in
-  let rec go imports defs =
-    if P.eof st then { imports = List.rev imports; defs = List.rev defs }
+  let rec go imports defs tops seq =
+    if P.eof st then begin
+      let defs = List.rev defs and tops = List.rev tops in
+      check_names defs tops;
+      { imports = List.rev imports; defs; tops }
+    end
     else if at_word st "import" then begin
       let i = import st in
       let _ = P.ws st in
-      go (i :: imports) defs
+      go (i :: imports) defs tops seq
     end
     else if at st '@' || at_word st "type" then begin
-      let d = typedef st in
+      let d = typedef st seq in
       let _ = P.ws st in
-      go imports (d :: defs)
+      go imports (d :: defs) tops (seq + 1)
     end
-    else syntax st ("expected 'import' or 'type', found " ^ P.describe st)
+    else
+      let top =
+        if at_word st "fn" then Some (Rule_ast.Fn (Rule_parser.fndef st, seq))
+        else if at_word st "pattern" then Some (Rule_ast.Pattern (Rule_parser.patdef st, seq))
+        else if at_word st "chars" then Some (Rule_ast.Chars (Rule_parser.charsdef st, seq))
+        else None
+      in
+      match top with
+      | Some t ->
+          let _ = P.ws st in
+          go imports defs (t :: tops) (seq + 1)
+      | None -> syntax st ("expected 'import', 'type', 'fn', 'pattern' or 'chars', found " ^ P.describe st)
   in
-  go [] []
+  go [] [] [] 0

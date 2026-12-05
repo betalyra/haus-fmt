@@ -8,25 +8,23 @@ let one_line s = String.map (fun c -> if c = '\n' || c = '\r' then ' ' else c) s
 (* A schema text, compiled with the official packages built in and no
    other package: a package nothing gives is import-not-found, a file
    import-unavailable. *)
-let compile_schema_text (text : string) : unit =
-  match Packages.compile (Packages.Text text) with
-  | _ -> ()
-  | exception Packages.Missing_rule (e, _) -> raise (Error.Haus_error e)
+let compile_schema_text (text : string) : unit = ignore (Packages.compile (Packages.Text text))
 
 (* --rule FILE: lines `TYPE HEX`; each value decoded with its official
-   package and the rules on, then encoded: ok <canonical> | err <place> <code> <reason>. *)
-let packages = [ ("@haus-fmt/money", [ "Money"; "Currency" ]); ("@haus-fmt/geo", [ "LatLng"; "BBox" ]); ("@haus-fmt/uuid", [ "Uuid" ]) ]
+   package or standard module, the rules in its schema on, then encoded:
+   ok <canonical> | err <place> <code> <reason>. *)
+let modules = [ ("@haus-fmt/money@1", [ "Money"; "Currency" ]); ("@haus-fmt/geo@1", [ "LatLng"; "BBox" ]); ("std/uuid", [ "Uuid" ]) ]
 
 let compiled =
   lazy
     (List.map
-       (fun (pkg, types) ->
+       (fun (m, types) ->
          let text =
-           Printf.sprintf "import %s@1 (%s)\n%s" pkg (String.concat ", " types)
+           Printf.sprintf "import %s (%s)\n%s" m (String.concat ", " types)
              (String.concat "\n" (List.map (fun t -> Printf.sprintf "type T%s = %s" t t) types))
          in
          (types, Packages.compile (Packages.Text text)))
-       packages)
+       modules)
 
 let rule_line (ty : string) (text : string) : string =
   match List.find_opt (fun (types, _) -> List.mem ty types) (Lazy.force compiled) with

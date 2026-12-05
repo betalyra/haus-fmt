@@ -11,7 +11,7 @@ Parse haus into `haus.Value`s, and compile a schema at run time to decode and ch
 go get github.com/betalyra/haus-fmt/go
 ```
 
-Imported as `haus`; schemas are in the package `schema`, the codecs of the official packages in `ext/money`, `ext/geo` and `ext/uuid`. No version is tagged yet: until the first release, use the module from the [repository](https://github.com/betalyra/haus-fmt/tree/main/go) with a `replace` directive.
+Imported as `haus`; schemas are in the package `schema`, the codecs of the official packages in `ext/money` and `ext/geo`. No version is tagged yet: until the first release, use the module from the [repository](https://github.com/betalyra/haus-fmt/tree/main/go) with a `replace` directive.
 
 ## Read and write
 
@@ -62,14 +62,14 @@ What each haus type becomes: [host types](/docs/types#host-types-in-each-languag
 
 ## Packages, rules and codecs
 
-The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid`) are built in, with their rules on: `Money(44.40, Eur)` is rejected ([`rule-rejected`](/docs/errors#rule-rejected)), since `Eur` is not a currency of the rule iso. Nothing is looked for: every other package is given, as a value or a directory.
+The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in, with their rules: `Money(44.40, Eur)` is rejected ([`rule-rejected`](/docs/errors#rule-rejected)), since the rule of `Currency` takes three capital letters. Nothing is looked for: every other package is given, as a value or a directory.
 
 ```go
 acme, _ := schema.ReadPackage("vendor/acme-ids")
-s, err := schema.Compile(sources, schema.WithPackage(acme.ShapeOnly()))   // its rules not checked
+s, err := schema.Compile(sources, schema.WithPackage(acme))
 ```
 
-A package whose manifest gives a type a rule (`rules: { "Id": "ulid" }`) needs an implementation of it in your program, or compiling fails with [`missing-rule`](/docs/errors#missing-rule): supply it with `acme.WithRule("Id", ulid)` (a `func(haus.Value) error`), or take the package with `ShapeOnly()`. The error lists every type that lacks its rule in `Missing` (a `[]haus.MissingRule`, each `Type` and `Rule`, sorted by type id; `missing` in its JSON form). A rule sees the value the schema decoded, before any codec, the same in a check as when decoding; a rejection is `rule-rejected` at the type's place, the error's `Type` and `Rule` name the type's id and the rule (`@haus-fmt/money@1#Currency`, `iso`), and its message is the rule's reason. When encoding it is `cannot-encode`, inside a `Secret` `invalid-secret`.
+Rules are written in the rule language in the schemas, a package's `schema.haus` too, and every one is checked by the same rule engine, always: there is nothing to supply and nothing to turn off. A rule that doesn't load fails the compile ([`rule-invalid`](/docs/errors#rule-invalid)). A rule sees the value the schema decoded, before any codec, the same in a check as when decoding; a rejection is `rule-rejected` at the type's place, the error's `Type` names the type's id (`@haus-fmt/money@1#Currency`), and its message is the rule's. When encoding it is `cannot-encode`, inside a `Secret` `invalid-secret`; a std/time string its rule rejects is [`invalid-time`](/docs/errors#invalid-time).
 
 A codec chooses the host type of a named type, by its id:
 
@@ -84,7 +84,7 @@ order, err := schema.Decode[Order](root, text) // with a codec for Root too
 v, err := schema.EncodeFrom(root, order)
 ```
 
-Codecs run after the type's schema and its package's rule, so they can reject more values, never fewer: `money.Iso` rejects what `@haus-fmt/money`'s rule does and gives a `money.Money`. A codec's own error is [`codec-rejected`](/docs/errors#codec-rejected), with the codec's type id in `Type` and your error as `Cause`, which `errors.As` and `errors.Is` reach:
+Codecs run after the type's schema, its rule included, so they can reject more values, never fewer: `money.Iso` gives a `money.Money` for what `@haus-fmt/money`'s schema accepted. A codec's own error is [`codec-rejected`](/docs/errors#codec-rejected), with the codec's type id in `Type` and your error as `Cause`, which `errors.As` and `errors.Is` reach:
 
 ```go
 var e *haus.Error
@@ -92,7 +92,7 @@ var yours *MyError
 if errors.As(err, &e) && e.Code == haus.CodeCodecRejected && errors.As(err, &yours) { … }
 ```
 
-Two codecs for one type, or one for a type that can't have one (a generic type, a `Stream`), are mistakes of your configuration; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec) (`s.Warnings()`). Codecs work for any named type, `prelude#Decimal` and `std/time#Instant` too. `schema.DecodeAs` gives the host value of a `haus.Value`. [What haus checks](/docs/checks)
+Two codecs for one type, or one for a type that can't have one (a generic type, a `Stream`), are mistakes of your configuration; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec) (`s.Warnings()`). Codecs work for any named type, `prelude#Decimal`, `std/time#Instant` and `std/uuid#Uuid` too. `schema.DecodeAs` gives the host value of a `haus.Value`. [What haus checks](/docs/checks)
 
 ## What else you need to know
 

@@ -58,20 +58,18 @@ encoded = Encode.value(liked, Thread.encode_comment)?
 Encode.to_str(encoded)?   # Comment { author: "ada", … }
 ```
 
-A record is a Roc record, a variant a tag union (an open one gets `Unknown(Str, List(Value))`), `Maybe` is `[None, Some(a)]`, and an optional field is `[Missing, Present(a)]`. `Int` is the package's integer of any size; `Decimal` and std/time values are their exact text, std/time checked by its rule. A value that doesn't fit is a `Decode.Error` with a `code`, a `path` (`$.likes`) and a `detail`. All the mappings: [host types](/docs/types#host-types-in-each-language).
+A record is a Roc record, a variant a tag union (an open one gets `Unknown(Str, List(Value))`), `Maybe` is `[None, Some(a)]`, and an optional field is `[Missing, Present(a)]`. `Int` is the package's integer of any size; `Decimal` and std/time values are their exact text, std/time checked by its rules (`haus.StdTime`). std/uuid's `Uuid` is the haus package's `StdUuid.Uuid`. A value that doesn't fit is a `Decode.Error` with a `code`, a `path` (`$.likes`) and a `detail`. All the mappings: [host types](/docs/types#host-types-in-each-language).
 
 ## What else you need to know
 
-**Codecs** are Roc modules with a `Target` type, `decode` and `encode`, chosen when you generate. The official rules are codecs of the Roc packages in `extensions/money/roc` and `extensions/geo/roc`:
+**Rules** are checked by the generated code, always: every type's rule in the rule language, in your schema, in the packages it imports and in the standard modules. `haus-gen` compiles the rules when it generates a module (a rule that doesn't load is its error), and the module checks them with `haus.Rules`. The official packages are Roc packages in `extensions/money/roc` and `extensions/geo/roc`, whose generated modules carry their rules:
 
 ```sh
 haus-gen roc app.schema.haus --module App --out App.roc \
-  --package ../extensions/money=money --package ../extensions/geo=geo \
-  --codec "@haus-fmt/money@1#Money=money.Iso" --codec "@haus-fmt/money@1#Currency=money.IsoCurrency" \
-  --codec "@haus-fmt/geo@1#LatLng=geo.Wgs84" --codec "@haus-fmt/geo@1#BBox=geo.Wgs84BBox"
+  --package ../extensions/money=money --package ../extensions/geo=geo
 ```
 
-Without them, `haus-gen` prints a [`missing-rule`](/docs/errors#missing-rule) warning. A rule's rejection is [`rule-rejected`](/docs/errors#rule-rejected), your own codec's [`codec-rejected`](/docs/errors#codec-rejected), also when reading JSON. The error's `detail` says which: `Rule({ type, rule })` with the type id and the rule's name, `Codec({ type })` with the type id (the codec's own `Str` error is the `reason`), `None` for every other error and inside a `Secret`. [What haus checks](/docs/checks)
+**Codecs** are Roc modules with a `Target` type, `decode` and `encode`, chosen when you generate (`--codec "@haus-fmt/money@1#Money=Cents"`). A codec runs after the type's schema is checked, its rule included, and carries no rule. A rule's rejection is [`rule-rejected`](/docs/errors#rule-rejected), your codec's [`codec-rejected`](/docs/errors#codec-rejected), also when reading JSON. The error's `detail` says which: `Rule({ type })` with the type id, `Codec({ type })` with the type id (the codec's own `Str` error is the `reason`), `None` for every other error and inside a `Secret`. [What haus checks](/docs/checks)
 
 - **No checker.** Roc decodes and stops at the first error; there is no call that lists every problem of a file. Use [`haus check`](/docs/cli) for that.
 - **Streams.** `Streaming.reader` takes chunks of bytes and gives each value as its comma arrives; it does no I/O. [Logs and streams](/docs/tours/streams)

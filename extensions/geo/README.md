@@ -8,7 +8,7 @@ npm install @haus-fmt/haus
 
 > ⚠️ haus is a draft. Everything may still change.
 
-An official package: built into the haus libraries with its rule, so there
+An official package: built into the haus libraries with its rules, so there
 is nothing else to install (in Rust, add the crate `haus-fmt-geo`; other
 languages: [extensions](https://github.com/betalyra/haus-fmt/tree/main/extensions)). The npm
 package `@haus-fmt/geo` is no longer published. Import its types in your
@@ -20,10 +20,11 @@ import @haus-fmt/geo (LatLng)
 type Root = { at: LatLng }
 ```
 
-The schema gives the shape. The rule `wgs84` says which values are valid
-(`rules/wgs84.md`). It is checked by default: values that break it are
-rejected (`rule-rejected`, with the type `@haus-fmt/geo@1#LatLng` and the
-rule `wgs84`).
+The schema gives the shape and the rules, in the rule language
+([`schema.haus`](schema.haus)): a latitude is between -90 and 90, a longitude
+between -180 and 180, and a box's south edge is not north of its north edge.
+Every binding checks the rules, always: values that break them are rejected
+(`rule-rejected`, with the type `@haus-fmt/geo@1#LatLng`).
 
 ```ts
 import { Result, Schema, Sources, Type, type Const } from "@haus-fmt/haus"

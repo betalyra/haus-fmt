@@ -1,10 +1,11 @@
-//! The official packages' rules (packages.md §6), checked by the generated
-//! code before any codec, and their crates' codecs (spec §13.4):
-//! `haus_money::Iso`, `haus_money::IsoCurrency`, `haus_geo::Wgs84`,
-//! `haus_geo::Wgs84BBox` and `haus_uuid::Rfc9562`.
+//! The official packages' rules (packages.md §6, in their schemas), checked
+//! by the generated code before any codec, and their crates' codecs (spec
+//! §13.4): `haus_money::Iso`, `haus_money::IsoCurrency`, `haus_geo::Wgs84`
+//! and `haus_geo::Wgs84BBox`; and std/uuid's `haus::uuid::Uuid`.
 //!
-//! Every test vector of the rules (extensions/*/rules/), with their `looser` and `reshaped`
-//! codecs, and each through the check-only mode too (haus-fmt-schema's
+//! Every `ok` and `bad` example of the rules (rules.md §10) through the
+//! codecs, a bad currency again with a looser codec and an ok box with a
+//! reshaped one, and each through the check-only mode too (haus-fmt-schema's
 //! `Schema::check_text`); and the codecs in an application
 //! (travel.schema.haus) whose package (packages/travel) uses the official
 //! packages: they apply inside that package's types too, and don't change
@@ -15,7 +16,7 @@ mod travel {
     haus::include_schema!("travel");
 }
 
-/// looser.schema.haus with iso's codec for Money and [`LooseCurrency`] (see build.rs).
+/// looser.schema.haus with the money crate's codec for Money and [`LooseCurrency`] (see build.rs).
 mod looser {
     haus::include_schema!("looser");
 }
@@ -30,14 +31,14 @@ mod mirrored {
     haus::include_schema!("mirrored");
 }
 
-use haus::{Codec, Coded, Value};
+use haus::{Codec, Coded};
 use haus_geo::{Bounds, Point, Wgs84, Wgs84BBox};
 use haus_money::{CurrencyCode, Iso, IsoCurrency, IsoMoney};
 use haus_schema::{Package, Schema, Sources};
 use std::convert::Infallible;
 
 /// An application's codec for `Currency` that accepts every value of its
-/// schema: looser than the iso rule (the vectors' `looser`).
+/// shape: looser than its rule.
 pub struct LooseCurrency;
 
 impl Codec for LooseCurrency {
@@ -60,7 +61,7 @@ pub struct Wrapped(pub haus_geo::LatLng);
 
 /// An application's codec for `LatLng` that accepts every value of its
 /// schema and decodes it to [`Wrapped`], encoding it back to the value it
-/// was decoded from (the vectors' `reshaped`).
+/// was decoded from.
 pub struct WrappedLatLng;
 
 impl Codec for WrappedLatLng {
@@ -80,7 +81,7 @@ impl Codec for WrappedLatLng {
 /// mirrored through the earth's centre, written as it is: it changes the
 /// value (breaking a codec's round trip on purpose, spec §13.4). A rule is
 /// checked on the values the schema decoded, so it sees no difference
-/// (packages.md §6).
+/// (packages.md §7).
 pub struct MirroredLatLng;
 
 impl Codec for MirroredLatLng {
@@ -96,81 +97,50 @@ impl Codec for MirroredLatLng {
     }
 }
 
-// ── the vectors ──
+// ── the examples ──
 
-const MONEY: &str = include_str!("../../../extensions/money/rules/iso.vectors.haus");
-const GEO: &str = include_str!("../../../extensions/geo/rules/wgs84.vectors.haus");
-const UUID: &str = include_str!("../../../extensions/uuid/rules/rfc9562.vectors.haus");
-
-/// A test vector: `Accept { type, value, output?, reshaped?, note? }` or
-/// `Reject { type, value, looser?, note? }` (test-suite/README.md, "Rule vectors").
+/// A rule's example (spec/rules.md §10): `ok VALUE` or `bad VALUE`, of a type.
 #[derive(Debug)]
-struct Vector {
-    accept: bool,
+struct Example {
+    ok: bool,
     ty: String,
     value: String,
-    output: Option<String>,
-    /// The types whose codecs are made looser, for a Reject run again.
-    looser: Vec<String>,
-    /// The types whose codecs give host values of another form, for an Accept run again.
-    reshaped: Vec<String>,
 }
 
-fn vectors(text: &str) -> Vec<Vector> {
-    let string = |v: &Value, key: &str| match v.get(key) {
-        Some(Value::String(s)) => Some(s.to_string()),
-        _ => None,
-    };
-    let strings = |v: &Value, key: &str| match v.get(key) {
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|t| match t {
-                Value::String(s) => s.to_string(),
-                other => panic!("not a type name: {other:?}"),
+/// The examples of the rules of the schema `text`, in the order of the file.
+fn examples(text: &str) -> Vec<Example> {
+    let file = haus_schema::syntax::parse(text).expect("the schema parses");
+    file.types
+        .iter()
+        .filter_map(|def| Some((def.name.as_str(), def.rule.as_deref()?)))
+        .flat_map(|(ty, rule)| {
+            rule.examples.iter().map(move |x| Example {
+                ok: x.ok,
+                ty: ty.to_owned(),
+                value: haus::ser::write(&x.value),
             })
-            .collect(),
-        _ => vec![],
-    };
-    haus::parse(text)
-        .expect("the vectors parse")
-        .into_iter()
-        .map(|v| match &v {
-            Value::Variant { tag, args } if (tag == "Accept" || tag == "Reject") && args.len() == 1 => Vector {
-                accept: tag == "Accept",
-                ty: string(&args[0], "type").expect("a type"),
-                value: string(&args[0], "value").expect("a value"),
-                output: string(&args[0], "output"),
-                looser: strings(&args[0], "looser"),
-                reshaped: strings(&args[0], "reshaped"),
-            },
-            other => panic!("not a vector: {other:?}"),
         })
         .collect()
 }
 
-/// The rule of a file of vectors: its name, and the id of its package.
+/// The package whose types' rules an example is of.
 #[derive(Debug, Clone, Copy)]
-struct VectorRule {
-    package: &'static str,
-    name: &'static str,
-}
+struct Of(&'static str);
 
-const ISO: VectorRule = VectorRule { package: "@haus-fmt/money@1", name: "iso" };
-const WGS84: VectorRule = VectorRule { package: "@haus-fmt/geo@1", name: "wgs84" };
-const RFC9562: VectorRule = VectorRule { package: "@haus-fmt/uuid@1", name: "rfc9562" };
+const MONEY: Of = Of("@haus-fmt/money@1");
+const GEO: Of = Of("@haus-fmt/geo@1");
 
-impl VectorRule {
-    /// Whether a Reject's error is right: `rule-rejected` by this rule, on a
-    /// type of its package (test-suite/README.md, "Rule vectors").
+impl Of {
+    /// Whether a bad example's error is right: `rule-rejected` by the rule
+    /// of a type of this package (rules.md §10).
     fn rejected(self, code: haus::ErrorCode, rejection: Option<haus::Rejection>) -> bool {
-        let of_package = |id: &str| id.strip_prefix(self.package).is_some_and(|ty| ty.starts_with('#'));
-        code == haus::ErrorCode::RuleRejected
-            && matches!(rejection, Some(haus::Rejection::Rule { type_id, rule }) if rule == self.name && of_package(type_id))
+        let of_package = |id: &str| id.strip_prefix(self.0).is_some_and(|ty| ty.starts_with('#'));
+        code == haus::ErrorCode::RuleRejected && rejection.is_some_and(|r| of_package(r.type_id()))
     }
 }
 
-/// `text` decoded as the codec's base type (the schema and the package's
-/// rule), in the one spelling of its type (spec §15).
+/// `text` decoded as the codec's base type (the schema, rules included), in
+/// the one spelling of its type (spec §15).
 fn normal<C: Codec>(text: &str) -> Result<String, String> {
     let base: C::Base = haus::from_str(text).map_err(|e| format!("the base type rejects it: {e}"))?;
     haus::to_string(&base).map_err(|e| e.to_string())
@@ -181,70 +151,58 @@ fn decode<C: Codec>(text: &str) -> Result<C::Target, haus::Error> {
     haus::from_str::<Coded<C>>(text).map(Coded::into_inner)
 }
 
-/// `text` decoded as the type of the codec `C`, whose package rule is `Ru`:
-/// the rule, then the codec, as generated code decodes a field of the type
-/// (packages.md §6). For a type whose Rust type is an alias (`Currency`),
+/// `text` decoded as the type of the codec `C`, whose rule is `Ru`: the
+/// rule, then the codec, as generated code decodes a field of the type
+/// (packages.md §7). For a type whose Rust type is an alias (`Currency`),
 /// which can't check its rule itself: a field of it.
-fn decode_ruled<C: Codec, Ru: haus::Rule>(text: &str) -> Result<C::Target, haus::Error> {
+fn decode_ruled<C: Codec, Ru: haus::Ruled>(text: &str) -> Result<C::Target, haus::Error> {
     let limits = haus::Limits::default();
     Ok(haus::de::codec_ruled::<C, Ru>(&haus::parse_one(text)?, haus::Decoder::new(&limits))?)
 }
 
-/// Checks a vector of `rule` with the codec `C`, decoding the value as its
-/// type with `decode` ([`decode`] or [`decode_ruled`]).
-fn check<C: Codec>(
-    rule: VectorRule,
-    v: &Vector,
-    decode: fn(&str) -> Result<C::Target, haus::Error>,
-) -> Result<(), String>
+/// Checks an example of a rule of `of` with the codec `C`, decoding the
+/// value as its type with `decode` ([`decode`] or [`decode_ruled`]).
+fn check<C: Codec>(of: Of, x: &Example, decode: fn(&str) -> Result<C::Target, haus::Error>) -> Result<(), String>
 where
     C::Target: PartialEq + std::fmt::Debug,
 {
-    // Every vector is valid under the schema: what is rejected, the rule
-    // rejects (packages.md §6), before the codec, as `rule-rejected`.
-    match (v.accept, decode(&v.value)) {
-        (false, Err(haus::Error::Decode(e))) if rule.rejected(e.code, e.rejection()) => Ok(()),
+    // What is rejected, the rule rejects, before the codec, as `rule-rejected`.
+    match (x.ok, decode(&x.value)) {
+        (false, Err(haus::Error::Decode(e))) if of.rejected(e.code, e.rejection()) => Ok(()),
         (false, Err(haus::Error::Decode(e))) => Err(format!("rejected with {:?} {:?}: {e}", e.code, e.rejection())),
         (false, Err(e)) => Err(format!("rejected with {:?}: {e}", e.code())),
-        (false, Ok(x)) => Err(format!("accepted: {x:?}")),
+        (false, Ok(v)) => Err(format!("accepted: {v:?}")),
         (true, Err(e)) => Err(format!("rejected: {e}")),
-        (true, Ok(x)) => {
-            let written = normal::<C>(&v.value)?;
-            let encoded = haus::to_string(&C::encode(&x)).map_err(|e| e.to_string())?;
-            let want = normal::<C>(v.output.as_deref().unwrap_or(&v.value))?;
-            if encoded != want {
-                return Err(format!("encoded as {encoded}, expected {want}"));
-            }
+        (true, Ok(v)) => {
+            let written = normal::<C>(&x.value)?;
+            let encoded = haus::to_string(&C::encode(&v)).map_err(|e| e.to_string())?;
             // The codec changes no value: it writes what the schema alone decodes.
             if encoded != written {
                 return Err(format!("encoded as {encoded}, but the schema alone writes {written}"));
             }
             // Decode, encode, decode is decode.
             let again = decode(&encoded).map_err(|e| format!("{encoded} doesn't decode again: {e}"))?;
-            if again != x {
-                return Err(format!("{encoded} decodes again as {again:?}, not {x:?}"));
+            if again != v {
+                return Err(format!("{encoded} decodes again as {again:?}, not {v:?}"));
             }
             Ok(())
         }
     }
 }
 
-/// A Reject vector with `looser: ["Currency"]`, run again with
-/// [`LooseCurrency`] and iso's codec for `Money`, inside an application's
-/// type (looser.schema.haus): the package's rule is checked on the values
-/// the schema decoded, so the value is still rejected (packages.md §6), at
-/// the place of the `Currency` (`$.value[1]`).
-fn check_looser(v: &Vector) -> Result<(), String> {
-    if v.looser.is_empty() {
+/// A bad example of `Currency`, run again inside a `Money` with
+/// [`LooseCurrency`] and the crate's codec for `Money`, inside an
+/// application's type (looser.schema.haus): the rule is checked on the
+/// values the schema decoded, so the value is still rejected (packages.md
+/// §7), at the place of the `Currency` (`$.value[1]`).
+fn check_looser(x: &Example) -> Result<(), String> {
+    if x.ok || x.ty != "Currency" {
         return Ok(());
     }
-    if v.ty != "Money" || v.looser != ["Currency"] {
-        return Err(format!("no application type for {} with looser {:?}", v.ty, v.looser));
-    }
     let currency = Some(haus_money::CURRENCY_ID);
-    match haus::from_str::<looser::Root>(&format!("{{ value: {} }}", v.value)) {
+    match haus::from_str::<looser::Root>(&format!("{{ value: Money(1, {}) }}", x.value)) {
         Err(haus::Error::Decode(e))
-            if ISO.rejected(e.code, e.rejection())
+            if MONEY.rejected(e.code, e.rejection())
                 && e.place() == "$.value[1]"
                 && e.rejection().map(haus::Rejection::type_id) == currency =>
         {
@@ -254,20 +212,17 @@ fn check_looser(v: &Vector) -> Result<(), String> {
     }
 }
 
-/// An Accept with `reshaped: ["LatLng"]`, run again with [`WrappedLatLng`]
-/// inside an application's type (reshaped.schema.haus): BBox's rule sees the
-/// values the schema decoded (packages.md §6), so the value is still
-/// accepted, and written back the same, in haus and in schema-based JSON.
-fn check_reshaped(v: &Vector) -> Result<(), String> {
-    if v.reshaped.is_empty() {
+/// An ok example of `BBox`, run again with [`WrappedLatLng`] inside an
+/// application's type (reshaped.schema.haus): BBox's rule sees the values
+/// the schema decoded (packages.md §7), so the value is still accepted, and
+/// written back the same, in haus and in schema-based JSON.
+fn check_reshaped(x: &Example) -> Result<(), String> {
+    if !x.ok || x.ty != "BBox" {
         return Ok(());
     }
-    if v.ty != "BBox" || v.reshaped != ["LatLng"] {
-        return Err(format!("no application type for {} with reshaped {:?}", v.ty, v.reshaped));
-    }
-    let root: reshaped::Root = haus::from_str(&format!("{{ value: {} }}", v.value))
+    let root: reshaped::Root = haus::from_str(&format!("{{ value: {} }}", x.value))
         .map_err(|e| format!("with a reshaped LatLng codec: {e}"))?;
-    let want = format!("{{ value: {} }}", normal::<Wgs84BBox>(v.output.as_deref().unwrap_or(&v.value))?);
+    let want = format!("{{ value: {} }}", normal::<Wgs84BBox>(&x.value)?);
     let written = haus::to_string(&root).map_err(|e| e.to_string())?;
     if written != want {
         return Err(format!("with a reshaped LatLng codec, written as {written}, expected {want}"));
@@ -279,33 +234,24 @@ fn check_reshaped(v: &Vector) -> Result<(), String> {
     }
 }
 
-/// A vector through the check-only mode ([`Schema::check_text`], which
-/// takes no codecs), with `package` and its rules: an Accept passes the
-/// check, and a Reject fails it with one `rule-rejected` by `rule`, at the
-/// place decoding gives, with the same type (packages.md §6, "Checking
-/// only"). Decoding at run time ([`Schema::decode`]) writes an Accept back
-/// as the vector says.
-fn check_only(rule: VectorRule, package: Package, v: &Vector) -> Result<(), String> {
-    let app = format!("import {id} ({ty})\ntype Root = {{ value: {ty} }}", id = rule.package, ty = v.ty);
+/// An example through the check-only mode ([`Schema::check_text`], which
+/// takes no codecs), with `package`: an ok example passes the check, and a
+/// bad one fails it with one `rule-rejected`, at the place decoding gives,
+/// with the same type (packages.md §6). Decoding at run time
+/// ([`Schema::decode`]) writes an ok example back as the type writes it.
+fn check_only(of: Of, package: Package, x: &Example) -> Result<(), String> {
+    let app = format!("import {id} ({ty})\ntype Root = {{ value: {ty} }}", id = of.0, ty = x.ty);
     let sources = Sources::make("app.schema.haus", [("app.schema.haus", app.as_str())])
         .and_then(|s| s.with_packages([package]))
         .map_err(|e| e.to_string())?;
     let schema = Schema::compile(&sources).map_err(|e| e.to_string())?;
-    let data = format!("{{ value: {} }}", v.value);
+    let data = format!("{{ value: {} }}", x.value);
     let issues = schema.check_text("Root", &data);
     let decoded = schema.decode("Root", &haus::parse_one(&data).map_err(|e| e.to_string())?);
-    match (v.accept, issues.as_slice(), decoded) {
-        (true, [], Ok(decoded)) => {
-            let value = schema.encode("Root", &decoded).map_err(|e| e.to_string())?;
-            let written = haus::to_string(&value).map_err(|e| e.to_string())?;
-            let want = format!("{{ value: {} }}", v.output.as_deref().unwrap_or(&v.value));
-            match written == want {
-                true => Ok(()),
-                false => Err(format!("decoded at run time, written as {written}, expected {want}")),
-            }
-        }
+    match (x.ok, issues.as_slice(), decoded) {
+        (true, [], Ok(decoded)) => schema.encode("Root", &decoded).map(drop).map_err(|e| e.to_string()),
         (false, [i], Err(e))
-            if rule.rejected(i.code, i.rejection())
+            if of.rejected(i.code, i.rejection())
                 && (e.code, e.path_string()) == (i.code, i.path_string())
                 && e.message == i.message
                 && e.rejection().map(haus::Rejection::type_id) == i.rejection().map(haus::Rejection::type_id) =>
@@ -319,91 +265,90 @@ fn check_only(rule: VectorRule, package: Package, v: &Vector) -> Result<(), Stri
     }
 }
 
-/// `@haus-fmt/money` with its rules.
+/// `@haus-fmt/money`, its rules in its schema.
 fn money() -> Package {
-    Package::make(haus_money::MANIFEST, haus_money::SCHEMA).unwrap().with_rule::<haus_money::rules::Iso>()
+    Package::make(haus_money::MANIFEST, haus_money::SCHEMA).unwrap()
 }
 
-/// `@haus-fmt/geo` with its rules.
+/// `@haus-fmt/geo`, its rules in its schema.
 fn geo() -> Package {
-    Package::make(haus_geo::MANIFEST, haus_geo::SCHEMA)
-        .unwrap()
-        .with_rule::<haus_geo::rules::Wgs84>()
-        .with_rule::<haus_geo::rules::Wgs84BBox>()
+    Package::make(haus_geo::MANIFEST, haus_geo::SCHEMA).unwrap()
 }
 
-/// `@haus-fmt/uuid` with its rules.
-fn uuid() -> Package {
-    Package::make(haus_uuid::MANIFEST, haus_uuid::SCHEMA).unwrap().with_rule::<haus_uuid::rules::Rfc9562>()
-}
-
-fn run(text: &str, check: impl Fn(&Vector) -> Result<(), String>) -> (usize, usize) {
-    let vectors = vectors(text);
-    let failures: Vec<String> = vectors
+/// Runs `check` on every example of `schema`: how many ok and bad ones.
+fn run(schema: &str, check: impl Fn(&Example) -> Result<(), String>) -> (usize, usize) {
+    let examples = examples(schema);
+    let failures: Vec<String> = examples
         .iter()
-        .filter_map(|v| {
-            check(v).err().map(|e| format!("{} {} {}: {e}", if v.accept { "Accept" } else { "Reject" }, v.ty, v.value))
+        .filter_map(|x| {
+            check(x).err().map(|e| format!("{} {} {}: {e}", if x.ok { "ok" } else { "bad" }, x.ty, x.value))
         })
         .collect();
-    assert!(failures.is_empty(), "{} of {} vectors fail:\n{}", failures.len(), vectors.len(), failures.join("\n"));
-    let accepted = vectors.iter().filter(|v| v.accept).count();
-    (accepted, vectors.len() - accepted)
+    assert!(failures.is_empty(), "{} of {} examples fail:\n{}", failures.len(), examples.len(), failures.join("\n"));
+    let ok = examples.iter().filter(|x| x.ok).count();
+    (ok, examples.len() - ok)
 }
 
 #[test]
-fn the_iso_vectors() {
-    let (accepted, rejected) = run(MONEY, |v| {
-        match v.ty.as_str() {
-            "Money" => check::<Iso>(ISO, v, decode::<Iso>).and_then(|()| check_looser(v)),
-            "Currency" => check::<IsoCurrency>(ISO, v, decode::<IsoCurrency>)
-                .and_then(|()| check::<IsoCurrency>(ISO, v, decode_ruled::<IsoCurrency, haus_money::rules::Iso>)),
+fn the_money_examples() {
+    let (ok, bad) = run(haus_money::SCHEMA, |x| {
+        match x.ty.as_str() {
+            "Currency" => check::<IsoCurrency>(MONEY, x, decode::<IsoCurrency>)
+                .and_then(|()| check::<IsoCurrency>(MONEY, x, decode_ruled::<IsoCurrency, Rule>))
+                // Inside a Money, through the crate's codec for Money.
+                .and_then(|()| {
+                    let money = Example { ok: x.ok, ty: "Money".into(), value: format!("Money(19.90, {})", x.value) };
+                    check::<Iso>(MONEY, &money, decode::<Iso>)
+                })
+                .and_then(|()| check_looser(x)),
             other => Err(format!("no codec for {other}")),
         }
-        .and_then(|()| check_only(ISO, money(), v))
+        .and_then(|()| check_only(MONEY, money(), x))
     });
-    assert!(accepted > 0 && rejected > 0, "{accepted} accepted, {rejected} rejected");
-    assert!(vectors(MONEY).iter().any(|v| !v.looser.is_empty()), "a vector with looser");
+    assert!(ok > 0 && bad > 0, "{ok} ok, {bad} bad");
 }
+
+/// The rule of `@haus-fmt/money@1#Currency`, as its crate's generated code checks it.
+type Rule = haus_money::__haus_rules::Currency;
 
 #[test]
 fn a_value_decoded_as_a_codecs_type_runs_the_codec() {
     // Spec §13.4: decoding CHF as a Currency runs the codec for Currency; the generated type is the base.
     assert_eq!(decode::<IsoCurrency>("CHF").unwrap(), code("CHF"));
     // `Currency` is an alias in Rust, which checks no rule; the codec's base,
-    // `CurrencyCode`, checks it: `rule-rejected` with the type's id and the rule's name.
+    // `CurrencyCode`, checks it: `rule-rejected` with the type's id.
     let Err(haus::Error::Decode(e)) = haus::from_str::<Coded<IsoCurrency>>("Bitcoin") else { panic!() };
     assert_eq!(e.code, haus::ErrorCode::RuleRejected);
-    let rejection = e.rejection().unwrap();
-    assert_eq!((rejection.type_id(), rejection.rule()), (haus_money::CURRENCY_ID, Some("iso")));
+    assert_eq!(e.rejection().unwrap().type_id(), haus_money::CURRENCY_ID);
     // Decoded as generated code decodes a Currency field, the rule rejects first.
-    let e = decode_ruled::<IsoCurrency, haus_money::rules::Iso>("Bitcoin").unwrap_err();
+    let e = decode_ruled::<IsoCurrency, Rule>("Bitcoin").unwrap_err();
     assert_eq!(e.code(), Some(haus::ErrorCode::RuleRejected));
-    assert!(haus::from_str::<haus_money::Currency>("Bitcoin").is_ok(), "the schema alone takes it");
+    assert!(haus::from_str::<haus_money::Currency>("Bitcoin").is_ok(), "the alias alone takes it");
     // In schema-based JSON too.
     let json = haus::json::to_string(&Coded::<IsoCurrency>(code("EUR"))).unwrap();
     assert_eq!(haus::json::from_str::<Coded<IsoCurrency>>(&json).unwrap(), Coded(code("EUR")));
 }
 
 #[test]
-fn a_rules_rejection_names_the_type_and_the_rule() {
-    // packages.md §6: rule-rejected, at the place of the type, with its id
-    // and the rule's name; the message is the rule's reason.
+fn a_rules_rejection_names_the_type() {
+    // rules.md §9.5: rule-rejected, at the place of the type, with its id;
+    // the message is the rule's.
     let Err(haus::Error::Decode(e)) = haus::from_str::<haus_money::Money>("Money(1, US)") else { panic!() };
     assert_eq!((e.code, e.place()), (haus::ErrorCode::RuleRejected, "$[1]".to_owned()));
-    let rejection = e.rejection().expect("a rule's rejection");
-    assert_eq!((rejection.type_id(), rejection.rule()), (haus_money::CURRENCY_ID, Some("iso")));
+    assert_eq!(e.rejection().expect("a rule's rejection").type_id(), haus_money::CURRENCY_ID);
     assert!(std::error::Error::source(&e).is_none(), "a rule has no cause");
-    let reason = <haus_money::rules::Iso as haus::Rule>::check(&haus::parse_one("US").unwrap()).unwrap_err();
+    let reason = <Rule as haus::Ruled>::check(&haus::parse_one("US").unwrap()).unwrap_err();
     assert_eq!(e.reason, reason);
-    // The JSON form: the members type and rule (spec §17).
+    assert_eq!(reason, "a currency is three capital letters A-Z, without payload");
+    // The JSON form: the member type (spec §17).
     let json = e.to_json();
-    assert!(json.contains(r#""type":"@haus-fmt/money@1#Currency","rule":"iso","docs""#), "{json}");
-    // Inside a Secret: invalid-secret, with nothing of the value, no type or rule (spec §15).
+    assert!(json.contains(r#""type":"@haus-fmt/money@1#Currency","docs""#), "{json}");
+    // Inside a Secret: invalid-secret, with nothing of the value, no type (spec §15).
     let Err(haus::Error::Decode(e)) = haus::from_str::<haus::Secret<haus_money::Money>>("Money(1, US)") else {
         panic!()
     };
     assert_eq!((e.code, e.rejection().is_none()), (haus::ErrorCode::InvalidSecret, true));
-    assert!(!e.to_json().contains("iso"), "{}", e.to_json());
+    assert!(!e.to_json().contains("Currency"), "{}", e.to_json());
     // Encoding a value the rule rejects: cannot-encode.
     let us = haus::AnyTag::Bare(haus::Tag::new("US").unwrap());
     let money = haus_money::Money(haus::Decimal::parse("1").unwrap(), us);
@@ -412,31 +357,39 @@ fn a_rules_rejection_names_the_type_and_the_rule() {
 }
 
 #[test]
-fn the_wgs84_vectors() {
-    let (accepted, rejected) = run(GEO, |v| {
-        match v.ty.as_str() {
-            "LatLng" => check::<Wgs84>(WGS84, v, decode::<Wgs84>),
-            "BBox" => check::<Wgs84BBox>(WGS84, v, decode::<Wgs84BBox>).and_then(|()| check_reshaped(v)),
+fn the_geo_examples() {
+    let (ok, bad) = run(haus_geo::SCHEMA, |x| {
+        match x.ty.as_str() {
+            "LatLng" => check::<Wgs84>(GEO, x, decode::<Wgs84>),
+            "BBox" => check::<Wgs84BBox>(GEO, x, decode::<Wgs84BBox>).and_then(|()| check_reshaped(x)),
             other => Err(format!("no codec for {other}")),
         }
-        .and_then(|()| check_only(WGS84, geo(), v))
+        .and_then(|()| check_only(GEO, geo(), x))
     });
-    assert!(accepted > 0 && rejected > 0, "{accepted} accepted, {rejected} rejected");
-    assert!(vectors(GEO).iter().any(|v| !v.reshaped.is_empty()), "a vector with reshaped");
+    assert!(ok > 0 && bad > 0, "{ok} ok, {bad} bad");
 }
 
+/// std/uuid (spec §13.2): `haus::uuid::Uuid`, generated from its schema,
+/// checks its rule as any generated type does.
 #[test]
-fn the_rfc9562_vectors() {
-    let (accepted, rejected) = run(UUID, |v| {
-        match v.ty.as_str() {
-            "Uuid" => check::<haus_uuid::Rfc9562>(RFC9562, v, decode::<haus_uuid::Rfc9562>),
-            other => Err(format!("no codec for {other}")),
+fn the_std_uuid_examples() {
+    let (ok, bad) = run(haus_schema::std_module("std/uuid").unwrap(), |x| {
+        match (x.ok, haus::from_str::<haus::uuid::Uuid>(&x.value)) {
+            (true, Ok(uuid)) => match haus::to_string(&uuid) {
+                Ok(written) if written == x.value => Ok(()),
+                other => Err(format!("written as {other:?}")),
+            },
+            (false, Err(haus::Error::Decode(e)))
+                if e.code == haus::ErrorCode::RuleRejected
+                    && e.rejection().map(|r| r.type_id()) == Some(haus::uuid::Uuid::ID) =>
+            {
+                Ok(())
+            }
+            (_, other) => Err(format!("{other:?}")),
         }
-        .and_then(|()| check_only(RFC9562, uuid(), v))
     });
-    assert!(accepted > 0 && rejected > 0, "{accepted} accepted, {rejected} rejected");
+    assert!(ok > 0 && bad > 0, "{ok} ok, {bad} bad");
 }
-
 #[test]
 fn a_codec_inside_a_type_doesnt_change_what_its_rule_sees() {
     // MirroredLatLng makes LatLng(1, 2) the point (-1, -2): as the codec made
@@ -459,7 +412,7 @@ fn a_codec_inside_a_type_doesnt_change_what_its_rule_sees() {
     // Nor make a box the rule rejects pass, though as the codec made them its
     // corners would be the right way round: rejected at the box.
     let place = |result: Result<mirrored::Root, haus::Error>| match result {
-        Err(haus::Error::Decode(e)) if WGS84.rejected(e.code, e.rejection()) => e.place(),
+        Err(haus::Error::Decode(e)) if GEO.rejected(e.code, e.rejection()) => e.place(),
         other => panic!("{other:?}"),
     };
     assert_eq!(place(haus::from_str("{ value: BBox(LatLng(3, 4), LatLng(1, 2)) }")), "$.value");
@@ -525,7 +478,7 @@ fn the_rules_reject_inside_another_packages_types() {
         assert_ne!(text, TRAVEL, "{from}");
         match haus::from_str::<travel::Travel>(&text) {
             Err(haus::Error::Decode(e)) => {
-                assert!([ISO, WGS84].iter().any(|r| r.rejected(e.code, e.rejection())), "{e:?}");
+                assert!([MONEY, GEO].iter().any(|r| r.rejected(e.code, e.rejection())), "{e:?}");
                 e.place()
             }
             other => panic!("{to}: {other:?}"),
@@ -546,7 +499,7 @@ fn the_rules_reject_inside_another_packages_types() {
         assert_ne!(text, json, "{from}");
         match haus::json::from_str::<travel::Travel>(&text) {
             Err(haus::Error::Decode(e)) => {
-                assert!([ISO, WGS84].iter().any(|r| r.rejected(e.code, e.rejection())), "{e:?}");
+                assert!([MONEY, GEO].iter().any(|r| r.rejected(e.code, e.rejection())), "{e:?}");
                 e.place()
             }
             other => panic!("{to}: {other:?}"),

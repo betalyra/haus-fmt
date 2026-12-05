@@ -37,11 +37,13 @@ type Order = { id: UInt64, coupon: Maybe String, note?: String }
 
 ### The schema describes shape
 
-A schema says which fields a record has, which tags a variant takes, and which type each value is. It has no syntax for rules about values: no `@min`, `@max`, patterns or defaults. The only rules about values are those of the built-in types, such as the range of `UInt8` or the [std/time rule](/docs/spec/time). The spec fixes them, they run in linear time, and they mean the same in every language.
+A schema says which fields a record has, which tags a variant takes, and which type each value is. Beside a type, a rule can say which of those values are values of the type: `2026-02-30` is no `Date`, a latitude stops at 90. The prelude's rules, such as the range of `UInt8`, are fixed by the spec; every other rule is written in the rule language, in `std/time`'s schema, a package's or your own. There are no attributes for it: no `@min`, `@max`, `@pattern` or `@default`.
 
-The line is this: haus decides what a value is; your application decides whether it accepts it. `2026-02-30` is no date anywhere, so haus rejects it. "At most 9 passengers" or "only the currencies we sell in" is your business's choice, changes more often than the shape of your data, and belongs to the application that knows it. Rules in a schema would also have to behave the same in every binding: regex dialects differ between languages, and a backtracking regex can take exponential time on hostile input.
+The line is this: haus decides what a value is; your application decides whether it accepts it. `2026-02-30` is no date anywhere, so haus rejects it. "At most 9 passengers" or "only the currencies we sell in" is your business's choice, changes more often than the shape of your data, and belongs to the application that knows it. A rule in your own schema may say it; a package that others import never does.
 
-What to do instead: pick a tighter type (`UInt8`, a closed variant, `Date`), check in your application or in a codec, use a package's rule where one defines the type (`@haus-fmt/money/iso`: a currency code is three letters A–Z), and write a comment for the people who read the schema. Which rules haus has, and where the others go: [What haus checks and what it doesn't](/docs/checks).
+Rules have to behave the same in every binding, and a schema may come from anyone. Regex dialects differ between languages, and a backtracking regex can take exponential time on hostile input. So the rule language has no loops and no recursion, matches patterns in one pass without backtracking, and bounds every size when the schema is loaded: a check takes time linear in the value and gives the same answer in every language.
+
+What to do instead of an attribute: pick a tighter type (`UInt8`, a closed variant, `Date`), write a rule in your own schema where the rule language can say it, check in your application or in a codec, and write a comment for the people who read the schema. Which rules haus has, and where the others go: [What haus checks and what it doesn't](/docs/checks).
 
 ```haus-schema
 import std/time (Date)
@@ -129,7 +131,7 @@ The writer may mean something by it: `19.90` is a price with cents, `1.0` a meas
 
 ### Why no min/max, regex or default values in schemas?
 
-Because "at most 100" is your application's rule, not part of what a number is: see [the schema describes shape](#the-schema-describes-shape) above, and [What haus checks and what it doesn't](/docs/checks). Defaults have a second problem: what a missing field means depends on the reader. In a config, it may mean a default; in a partial update, "leave it as it is". So decoders keep the field missing and let the application decide. [§1](/docs/spec#1-data-model)
+Because "at most 100" is your application's rule, not part of what a number is, and attributes never change which data is valid. Your own schema can still say it, with a rule on a type of its own (`where Passengers(n): n <= 9` on `type Passengers = closed < Passengers UInt8 >`): see [the schema describes shape](#the-schema-describes-shape) above, and [What haus checks and what it doesn't](/docs/checks). Defaults have a second problem: what a missing field means depends on the reader. In a config, it may mean a default; in a partial update, "leave it as it is". So decoders keep the field missing and let the application decide. [§1](/docs/spec#1-data-model)
 
 ### Why only one attribute, `@deprecated`?
 

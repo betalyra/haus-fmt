@@ -1,0 +1,37 @@
+// Rules in the rule language (spec/rules.md), checked by the code
+// haus-fmt-build generates: tests/rule_language.rs.
+
+import ./lang/codes (Code)
+
+type LatLng = closed < LatLng Float64 Float64 >
+  by "WGS 84, degrees, latitude first"
+  where LatLng(lat, lng):
+    lat in -90..90    otherwise "the latitude is out of range",
+    lng in -180..180  otherwise "the longitude is out of range"
+  ok  LatLng(38.7223, -9.1393)
+  bad LatLng(91, 0)
+
+type BBox = closed < BBox LatLng LatLng >
+  by "RFC 7946, section 5"
+  where BBox(LatLng(south, _), LatLng(north, _)):
+    south <= north    otherwise "the south edge is north of the north edge"
+  ok  BBox(LatLng(0, 170), LatLng(10, -170))
+  bad BBox(LatLng(10, 0), LatLng(0, 0))
+
+pattern date = {year: digit*4 in 0..9999} "-" {month: digit*2 in 1..12} "-" {day: digit*2 in 1..31}
+  where day <= 28 or month != 2 otherwise "February has 28 days here"
+
+type Day = closed < Day String >
+  by "a date, February short"
+  where Day(s): s is date
+  ok  Day("2024-02-28")
+  bad Day("2024-02-29")
+
+// A variant with a rule on one case only, and records inside.
+type Leg = < Walk { km: UInt8 } | Ride Code Int16 >
+  by "a ride costs something"
+  where Ride(_, cents): cents > 0 otherwise "a ride costs something"
+  ok  Ride(EUR, 1)
+  bad Ride(EUR, 0)
+
+type Trip = { box: BBox, code: Code, stops: Array LatLng, days: Map Day, legs: Array Leg }

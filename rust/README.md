@@ -2,11 +2,11 @@
 
 | Crate | What it is |
 |---|---|
-| [`haus-fmt`](haus) | Imported as `haus`. Parser, data model (`haus::Value`), `Decode`/`Encode`, std/time, codecs, compact writer, JSON (`haus::json`). Passes the [conformance suite](../test-suite), JSON suite included. |
-| [`haus-fmt-schema`](haus-schema) | Imported as `haus_schema`. Schema files parsed, their imports resolved (std/time, schema packages, relative files) and checked (spec §14); data decoded and checked against them at runtime (spec §15), with positions, hints for unknown and deprecated fields and tags, and `Secret`s never shown. What `haus check` uses. Passes the schema conformance suite. |
+| [`haus-fmt`](haus) | Imported as `haus`. Parser, data model (`haus::Value`), `Decode`/`Encode`, the standard modules (`haus::time`, `haus::uuid`), the rule engine (`haus::rules`), codecs, compact writer, JSON (`haus::json`). Passes the [conformance suite](../test-suite), JSON suite included. |
+| [`haus-fmt-schema`](haus-schema) | Imported as `haus_schema`. Schema files parsed, their imports resolved (std/time, std/uuid, schema packages, relative files) and checked (spec §14), their rules loaded (spec/rules.md); data decoded and checked against them at runtime (spec §15), rules included, with positions, hints for unknown and deprecated fields and tags, and `Secret`s never shown. What `haus check` uses. Passes the schema conformance suite and the rules suite. |
 | [`haus-fmt-build`](haus-build) | Imported as `haus_build`. Rust types from `.schema.haus` files, generated in `build.rs`. Also `haus-gen`, which generates the Roc modules. Uses `haus-fmt-schema` for parsing and resolving schemas. |
 | [`haus-build-tests`](haus-build-tests) | Tests of the generated code. |
-| [`haus-fmt-money`, `haus-fmt-geo`, `haus-fmt-uuid`](../extensions) | Imported as `haus_money`, `haus_geo`, `haus_uuid`. The official schema packages, as crates: their types, their rules (checked by default) and codecs. |
+| [`haus-fmt-money`, `haus-fmt-geo`](../extensions) | Imported as `haus_money`, `haus_geo`. The official schema packages, as crates: their types, whose rules (in their `schema.haus`) the generated code checks, and codecs. |
 
 ## Examples
 
@@ -34,9 +34,9 @@ database, a URL, memory). `Schema::compile` takes them and reads no file.
 use haus_schema::{Package, Schema, Sources};
 
 let sources = Sources::read("order.schema.haus")?
-    .with_package(Package::make(haus_money::MANIFEST, haus_money::SCHEMA)?.with_rule::<haus_money::rules::Iso>())?
-    .with_package(Package::read("vendor/acme-ids")?.shape_only())?;  // its rules not checked
-let schema = Schema::compile(&sources)?;                          // missing-rule if a rule is neither
+    .with_package(Package::make(haus_money::MANIFEST, haus_money::SCHEMA)?)?
+    .with_package(Package::read("vendor/acme-ids")?)?;
+let schema = Schema::compile(&sources)?;                          // every file's and package's rules loaded
 for issue in schema.check_text("Root", &text) {                  // every problem, with positions and hints
     let at = issue.position.unwrap();
     println!("{}:{}: {} {}", at.line, at.column, issue.severity, issue);
@@ -46,22 +46,23 @@ println!("{decoded}");                                           // its secrets 
 let value = decoded.reveal();                                    // a haus::Value, secrets and all
 ```
 
-A package's rules (its manifest's `rules`, packages.md §4, §6) are checked
-when decoding, on the value the schema decoded: a value one rejects is
-`rule-rejected`, whose message is the rule's reason, and
-`Issue::rejection()` names the type and the rule
-(`Rejection::Rule { type_id: "@haus-fmt/money@1#Currency", rule: "iso" }`,
-the members `type` and `rule` of its JSON form). `check_text` and `check_report` check them on the same
+Every type's rule, in the rule language (spec/rules.md), is checked when
+decoding and encoding, always, whether it is in your own files, a
+package's `schema.haus` or a standard module: a compile loads every rule
+the schema reaches (a rule that doesn't load is `rule-invalid` or
+`rule-too-large`, at its place), and a value one rejects is `rule-rejected`,
+whose message is the rule's, and `Issue::rejection()` names the type
+(`Rejection::Rule { type_id: "@haus-fmt/money@1#Currency" }`, the member
+`type` of its JSON form). std/time's rules give `invalid-time` at the string
+instead (spec §15). `check_text` and `check_report` check them on the same
 value (numbers in their decoded spelling, open records without the fields
 they don't list), so checking and decoding accept the same values and reject
-the others with the same error, at the same place. The program supplies the implementation of each rule the
-schema reaches (`Package::with_rule::<R>()`, `R: haus::Rule`; the official
-crates export theirs, `haus_money::rules::Iso`), or takes the package
-shape-only (`Package::shape_only`); otherwise compiling fails with
-`missing-rule`, one error for every type that lacks its rule:
-`Error::missing()` lists them (`MissingRule { type_id, rule }`, sorted by
-type id; the member `missing` of its JSON form). `Schema::load` (the files and
-packages read and compiled in one step, with a `Locator`) stays for tools.
+the others with the same error, at the same place. A package whose manifest
+still has the field `rules` of packages.md 0.2 is `package-manifest` where
+a schema reaches it. `run_examples()` runs the `ok` and `bad` examples of
+the schema file's rules (`rule-example`, rules.md §10), as `haus check`
+does; a compile doesn't run them. `Schema::load` (the files and packages
+read and compiled in one step, with a `Locator`) stays for tools.
 
 `decode` gives a `haus_schema::Decoded`: the decoded value, in which every
 `Secret` stays hidden (spec §15, "Secrets"). `Debug` and `Display` show a
@@ -110,7 +111,8 @@ let order: order::Root = haus::json::from_str(&json)?;
 | `closed < Tag T U >` | `struct Tag(T, U)` |
 | `Maybe a`, `Result e a`, `Array a`, `Map v` | `Option<A>`, `Result<A, E>`, `Vec<A>`, `BTreeMap<String, V>` |
 | `Int`, `Decimal`, `Int8`…`UInt64`, `Float64` | `haus::Int`, `haus::Decimal` (exact text), `i8`…`u64`, `f64` |
-| `Date`, `Instant`, … (std/time) | `haus::time::Date`, … (validated text; codecs map them to `jiff` and others) |
+| `Date`, `Instant`, … (std/time) | `haus::time::Date`, … (the text, checked by the type's rule; codecs map them to `jiff` and others) |
+| `Uuid` (std/uuid) | `haus::uuid::Uuid` (the text, checked by its rule) |
 | `Any` | `haus::Value`: any value, as parsed |
 | `Secret a` | `haus::Secret<A>`: `Debug` and `Display` print `<redacted>`; `expose()` / `into_inner()` give the value |
 | `@deprecated("why")` on a type, field or tag | `#[deprecated(note = "why")]` |
@@ -128,29 +130,26 @@ deprecated types in a schema and record cases with a field named `_tag` or
 `_args`, which have no schema-based JSON form (`no-json-form`);
 `Config::quiet()` turns them off.
 
-**Package rules** (packages.md §6, §7). A type whose package gives it a rule
-(its manifest's `rules`: `@haus-fmt/money@1#Currency` has `iso`) is checked
-by the generated code on every value the schema decodes, before any codec,
-whatever codecs are set: `Money(19.90, Bitcoin)` is `rule-rejected`, and
-encoding a value the rule rejects is `cannot-encode` (inside a `Secret`,
-`invalid-secret`). `DecodeError::rejection()` says who rejected a value
-the schema accepts: `Rejection::Rule { type_id, rule }` for a package's
-rule, `Rejection::Codec { type_id, cause }` for an application's codec
-(`codec-rejected`). A codec for a type
-inside it doesn't change what the rule sees: the application's copy of a
-package's type with a rule (`BBox`, with a codec for `LatLng` inside) runs
-those codecs, then checks the rule on the package crate's own type, which
-has no codecs. The implementation is
-the package crate's (`haus_build::Config::with_rule` in its build script,
-passed on through Cargo); an application supplies one for a package whose
-crate has none (`.with_rule("@acme/ids@1#Id", "crate::rules::Ulid")`, a type
-implementing `haus::Rule`) or takes the package shape-only
-(`.shape_only("@acme/ids")`). A reached rule with neither fails the build
-with `missing-rule`. A codec only chooses the Rust type (and may reject
-more); a codec for a type that can't have one (a generic type, a `Stream`
-definition) fails the build as a mistake of its configuration (`Log is a
-Stream: set the codec for Entry`). `haus-gen roc` keeps rules as codecs for
-now and warns (`missing-rule`) for each reached rule without a `--codec`.
+**Rules** (spec/rules.md, packages.md §6). Every type with a rule in the
+rule language, in your own files, a package's `schema.haus` or a standard
+module, is checked by the generated code on every value the schema decodes
+or encodes, before any codec, whatever codecs are set: the build compiles
+each file's rules (a rule that doesn't load fails it, `rule-invalid`), and
+the module of the file carries them (`__haus_rules`, each a `haus::Ruled`).
+`Money(19.90, Bitcoin)` is `rule-rejected`, and encoding a value a rule
+rejects is `cannot-encode` (inside a `Secret`, `invalid-secret`).
+`DecodeError::rejection()` says who rejected a value the shape accepts:
+`Rejection::Rule { type_id }` for a type's rule, `Rejection::Codec {
+type_id, cause }` for an application's codec (`codec-rejected`). A codec for
+a type inside it doesn't change what the rule sees: the application's copy
+of a package's type with a rule (`BBox`, with a codec for `LatLng` inside)
+runs those codecs, then checks the rule on the package crate's own type,
+which has no codecs. No rule can be turned off or replaced: a different
+definition is a type of your own, with its own rule. A codec only chooses
+the Rust type (and may reject more), and carries no rule; a codec for a type
+that can't have one (a generic type, a `Stream` definition) fails the build
+as a mistake of its configuration (`Log is a Stream: set the codec for
+Entry`).
 
 Encoding a Rust value can fail, so `haus::to_string` returns a `Result`;
 writing a `haus::Value` can't (`haus::ser::write`, `write_minimised`,
@@ -285,7 +284,7 @@ from `Packages::files()`.
   (an error without a code: `Error::code()` is `None`), and one for an id the
   schema has no type for fails it with `unused-codec`.
 - A codec gets the value as the schema decoded it (its `Base`), never what
-  the codecs of its parts made of it, and a package's rule is checked before
+  the codecs of its parts made of it, and the type's rule is checked before
   it, so a rule holds whatever codec you set for a type or a part.
 - A codec rejects with its own error type, `Codec::Error`: any
   `std::error::Error + Send + Sync`, or just a `String` (`Infallible` for
@@ -303,11 +302,10 @@ from `Packages::files()`.
   `MoneyBase`. A package's types are its crate's: decode one through a codec
   as `haus::Coded<C>`: `haus::from_str::<haus::Coded<haus_money::Iso>>(text)`.
 
-The official crates carry their packages' rules (`haus_money::rules::Iso`,
-`haus_geo::rules::{Wgs84, Wgs84BBox}`, `haus_uuid::rules::Rfc9562`, each a
-`haus::Rule`), which the generated code checks wherever the type is decoded or
-encoded, with or without codecs. They also have codecs, which only choose a
-Rust type for the values the rule accepts and keep the value (spec §13.4):
+The official crates' generated code checks their packages' rules (in their
+`schema.haus`) wherever the type is decoded or encoded, with or without
+codecs. They also have codecs, which only choose a Rust type for the values
+the rules accept and keep the value (spec §13.4):
 
 | Crate | Codec | For | Rust type |
 |---|---|---|---|
@@ -315,7 +313,6 @@ Rust type for the values the rule accepts and keep the value (spec §13.4):
 | `haus_money` | `IsoCurrency` | `@haus-fmt/money@1#Currency` | `CurrencyCode`: three letters A–Z |
 | `haus_geo` | `Wgs84` | `@haus-fmt/geo@1#LatLng` | `Point` (`lat()`, `lng()`): the floats as decoded, `-0` kept |
 | `haus_geo` | `Wgs84BBox` | `@haus-fmt/geo@1#BBox` | `Bounds` (`sw()`, `ne()`, `crosses_antimeridian()`) |
-| `haus_uuid` | `Rfc9562` | `@haus-fmt/uuid@1#Uuid` | `UuidText` (`as_str()`): the text, lowercase, any version |
 
 ```rust
 haus_build::Config::new()
@@ -323,7 +320,6 @@ haus_build::Config::new()
     .codec("@haus-fmt/money@1#Currency", "haus_money::IsoCurrency")
     .codec("@haus-fmt/geo@1#LatLng", "haus_geo::Wgs84")
     .codec("@haus-fmt/geo@1#BBox", "haus_geo::Wgs84BBox")
-    .codec("@haus-fmt/uuid@1#Uuid", "haus_uuid::Rfc9562")
     .compile("app.schema.haus")?;
 ```
 

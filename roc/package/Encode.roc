@@ -434,6 +434,22 @@ Encode := [].{
 		Err(_) => fail(ErrorCode.invalid_secret, "not a valid ${what} (the value is hidden)")
 	}
 
+	## A value of a type with a rule in the rule language (spec/rules.md):
+	## `encoded` by the type's encoder without the rule
+	## (`encode_shape_<name>`), then checked by the rule (`check`, a generated
+	## `rule_<name>`, which runs `Rules.check`) on the value encoded. A value
+	## it rejects is `cannot-encode`, at the place of the type, with the
+	## rule's message and the type's id (§9.5): `the latitude is out of range
+	## (the rule of @haus-fmt/geo@1#LatLng)`.
+	ruled : Try(Encoded(Value), Error), Str, (Value -> Try({}, Str)) -> Try(Encoded(Value), Error)
+	ruled = |encoded, type, check| {
+		out = encoded?
+		match check(out.value) {
+			Ok({}) => Ok(out)
+			Err(reason) => fail(ErrorCode.cannot_encode, "${reason} (the rule of ${type})")
+		}
+	}
+
 	## `< >`: a bare tag, or any other variant kept as it was.
 	any_tag : [Bare(Str), Other(Str, List(Value))], Encoder -> Try(Encoded(Value), Error)
 	any_tag = |t, e| match t {

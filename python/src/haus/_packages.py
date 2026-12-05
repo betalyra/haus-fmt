@@ -8,7 +8,6 @@ packages it is given, as values or as directories.
 from __future__ import annotations
 
 import posixpath
-import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -16,9 +15,6 @@ from importlib.resources import files as _resources
 from types import MappingProxyType
 from typing import Final, Literal
 
-from ._decode import Rule, Rules
-from ._errors import HausError, MissingRule
-from ._parser import Parser
 from ._resolve import (
     EXTENSION,
     MANIFEST,
@@ -30,40 +26,22 @@ from ._resolve import (
     PackageSource,
     ReadPackage,
     StrPath,
+    check_no_rules_field,
     decode_text,
-    has_rule_document,
     parse_manifest,
 )
-from ._rules import OFFICIAL_DIRECTORIES, OFFICIAL_RULES
-from ._schema_file import (
-    ArrayType,
-    HausSchemaFileError,
-    MapType,
-    MaybeType,
-    ModuleError,
-    NoPayload,
-    PositionalPayload,
-    RecordPayload,
-    RecordType,
-    RefType,
-    ResolvedModule,
-    SchemaFile,
-    SecretType,
-    Type,
-    VariantType,
-    declarations,
-    escape,
-    quote,
-)
-from ._value import Record, String
+from ._schema_file import HausSchemaFileError, ModuleError, ResolvedModule, declarations, escape, quote
 
 Origin = Literal["value", "directory", "folder", "official"]
 """Where a package value came from: plain data, a directory or file tree given, a folder, or built in."""
 
-_RULE_NAME: Final = re.compile(r"[a-z][a-z0-9-]*")
 _PACKAGE_KEY: Final = "\0package:"
 """The key of a package's schema for the checker: never a file's."""
-_EMPTY: Final[Mapping[str, Rule]] = MappingProxyType({})
+
+OFFICIAL_DIRECTORIES: Final[Mapping[str, str]] = {"@haus-fmt/money": "money", "@haus-fmt/geo": "geo"}
+"""The official packages (packages.md §3) and where each one's `package.haus` and `schema.haus` are in
+`haus/_official/`: byte for byte the files of `extensions/<name>/` at the version this library ships. Their
+rules are in their schemas (packages.md §6)."""
 
 
 def _error(code: str, message: str) -> HausSchemaFileError:
@@ -73,11 +51,11 @@ def _error(code: str, message: str) -> HausSchemaFileError:
 
 @dataclass(frozen=True, slots=True)
 class Package:
-    """A schema package as a value (packages.md §3): its manifest's and schema's text, and how the program takes
-    it. Made from plain data with `Package.make`, read from a directory with `haus.read_package`; the official
-    packages are built in. Immutable: `with_rule` and `shape_only` return new values.
+    """A schema package as a value (packages.md §3): its manifest's and schema's text, its rules included
+    (packages.md §6). Made from plain data with `Package.make`, read from a directory with `haus.read_package`;
+    the official packages are built in. Immutable.
 
-        acme = haus.read_package("vendor/acme-ids").with_rule("Id", ulid_rule)
+        acme = haus.read_package("vendor/acme-ids")
         sources = haus.read_sources("order.schema.haus").with_package(acme)
     """
 
@@ -88,44 +66,27 @@ class Package:
     origin: Origin = "value"
     where: str = field(default="", repr=False)
     """Where it is, for messages: the directory as messages show it, or the package's name for a value."""
-    documents: frozenset[str] | None = field(default=None, repr=False)
-    """The rule documents a package read from files has (`rules/<name>.md`, packages.md §4); None for one made
-    from plain data, which has no files."""
-    rules: Mapping[str, Rule] = field(default=_EMPTY, repr=False)
-    """The implementations of its rules the program supplied (`with_rule`), by type name."""
-    is_shape_only: bool = False
-    """Taken shape-only (`shape_only`): its rules are not checked (packages.md §7)."""
 
     @staticmethod
     def make(*, manifest: str, schema: str) -> Package:
         """A package from plain data from anywhere (packages.md §3): checked as one read from files, but for what
-        concerns files. Raises `HausSchemaFileError` (`package-manifest`, `file-too-large`)."""
+        concerns files. Raises `HausSchemaFileError` (`package-manifest`, `file-too-large`): also for a manifest
+        with the field `rules` of packages.md 0.2 (§4)."""
         if len(manifest.encode("utf-8", "surrogatepass")) > MAX_MANIFEST_SIZE:
             raise _error("package-manifest", f"the manifest is larger than {MAX_MANIFEST_SIZE // 1024} KiB")
         if len(schema.encode("utf-8", "surrogatepass")) > MAX_SCHEMA_SIZE:
             raise _error("file-too-large", f"the schema is larger than {MAX_SCHEMA_SIZE // 1024} KiB")
         try:
             m = parse_manifest(manifest.encode("utf-8", "surrogatepass"), "the manifest given")
+            where = f"the package value {quote(m.name)}"
+            check_no_rules_field(manifest.encode("utf-8", "surrogatepass"), m.name, where)
         except ModuleError as e:
             raise _error(e.code, str(e)) from None
-        return Package(m.name, m.version, manifest, schema, "value", f"the package value {quote(m.name)}")
+        return Package(m.name, m.version, manifest, schema, "value", where)
 
     @property
     def major(self) -> str:
         return self.version.split(".")[0]
-
-    def with_rule(self, type_name: str, rule: Rule) -> Package:
-        """This package with the program's implementation of the rule its manifest gives `type_name`
-        (packages.md §7): a function of the value the schema decoded, without codecs, to the reason it is
-        rejected or None. A type the manifest gives no rule is a mistake of the configuration (`ValueError`)."""
-        if type_name not in _lenient_rules(self.manifest):
-            raise ValueError(f"{self.name}: its manifest gives {type_name} no rule, so there is no rule to supply")
-        return replace(self, rules=MappingProxyType({**self.rules, type_name: rule}))
-
-    def shape_only(self) -> Package:
-        """This package taken shape-only (packages.md §7): the rules of its types are not checked, their values
-        are checked for their shape only, and no `missing-rule` is reported for them."""
-        return replace(self, is_shape_only=True)
 
     def same_files(self, other: Package) -> bool:
         """Whether the two have byte for byte the same manifest and schema: one package."""
@@ -144,34 +105,18 @@ def official_packages() -> Mapping[str, Package]:
     return MappingProxyType(out)
 
 
-def _lenient_rules(manifest: str) -> dict[str, str]:
-    """The `rules` field of a manifest, its string entries only, for looking up (`_rules_field` checks it)."""
-    try:
-        match Parser(manifest).parse_sequence():
-            case [Record(fields)]:
-                match fields.get("rules"):
-                    case Record(rules):
-                        return {k: v.value for k, v in rules.items() if isinstance(v, String)}
-                    case _:
-                        return {}
-            case _:
-                return {}
-    except HausError:
-        return {}
-
-
 def _from_read(read: ReadPackage, origin: Origin) -> Package:
     name = quote(read.manifest.name)
     manifest = decode_text(read.manifest_bytes, f"the {MANIFEST} of {name}")
     schema = decode_text(read.schema_bytes, f"the {PACKAGE_SCHEMA} of {name}")
-    documents = frozenset(r for r in _lenient_rules(manifest).values() if has_rule_document(read.source, r))
-    return Package(read.manifest.name, read.manifest.version, manifest, schema, origin, read.shown, documents)
+    return Package(read.manifest.name, read.manifest.version, manifest, schema, origin, read.shown)
 
 
 def read_package(source: PackageSource) -> Package:
     """Read a package's directory, or a read-only file tree (an `importlib.resources` `Traversable`), as a
-    package value (packages.md §2): its `package.haus` and `schema.haus`, checked as spec §13.3 says, the
-    version of a `package.json` beside them (`package-version`), and which rule documents it has.
+    package value (packages.md §2): its `package.haus` and `schema.haus`, checked as spec §13.3 says (and
+    without the field `rules` of packages.md 0.2, §4), and the version of a `package.json` beside them
+    (`package-version`).
 
     Raises `HausSchemaFileError` for a package that can't be used, `OSError` for files that can't be read."""
     try:
@@ -316,7 +261,7 @@ class Resolver:
         self.sources = sources
         self.table = _table(sources)
         self.used: dict[str, Package] = {}
-        """The packages the schema imports, by name, as taken (shape-only, with rules supplied)."""
+        """The packages the schema imports, by name."""
 
     def resolve(self, module: str, from_key: str | None) -> ResolvedModule:
         if module.startswith(("./", "../")):
@@ -341,7 +286,6 @@ class Resolver:
         first = candidates[0]
         if isinstance(first, Exception):
             raise first
-        taken = first
         for other in candidates[1:]:
             if isinstance(other, Exception):
                 raise other
@@ -351,13 +295,8 @@ class Resolver:
                     f"two packages are called {quote(name)}: {quote(first.version)} in {escape(first.where)}"
                     f" and {quote(other.version)} in {escape(other.where)}; give one of them",
                 )
-            taken = replace(
-                taken,
-                is_shape_only=taken.is_shape_only or other.is_shape_only,
-                rules=MappingProxyType({**taken.rules, **other.rules}),
-            )
-        self.used[name] = taken
-        return taken
+        self.used[name] = first
+        return first
 
     def not_found(self, name: str) -> LookupError:
         given = sorted(self.table)
@@ -399,124 +338,3 @@ def _table(sources: Sources) -> dict[str, list[Package | Exception]]:
                 )
         table[name] = [official, *copies]
     return table
-
-
-def _rules_field(p: Package) -> dict[str, str]:
-    """A package's `rules` field, checked (packages.md §4): a record from a type its schema defines, without
-    parameters and not a `Stream`, to a rule's name; for a package read from files, with its rule document."""
-    where = escape(p.where)
-
-    def broken(why: str) -> HausSchemaFileError:
-        return _error("package-manifest", f"{quote(p.name)} ({where}): its rules field {why}")
-
-    match Parser(p.manifest).parse_sequence():
-        case [Record(fields)]:
-            raw = fields.get("rules")
-        case _:
-            raw = None
-    if raw is None:
-        return {}
-    if not isinstance(raw, Record):
-        raise broken("is not a record from type names to rule names")
-    found = declarations(p.schema)
-    types: Mapping[str, tuple[int, bool]] = found.types if found is not None else {}
-    out: dict[str, str] = {}
-    for type_name, rule in raw.fields.items():
-        if not isinstance(rule, String):
-            raise broken(f"gives {escape(type_name)} no rule name of the form [a-z][a-z0-9-]*")
-        if _RULE_NAME.fullmatch(rule.value) is None:
-            raise broken(
-                f"gives {escape(type_name)} {quote(rule.value)}, which is no rule name of the form [a-z][a-z0-9-]*"
-            )
-        match types.get(type_name):
-            case None:
-                raise broken(f"names {escape(type_name)}, which its schema doesn't define")
-            case (params, stream) if params or stream:
-                raise broken(f"names {escape(type_name)}, which has parameters or is a Stream: a rule is of one value")
-            case _:
-                pass
-        if p.documents is not None and rule.value not in p.documents:
-            raise broken(f"names the rule {rule.value}, but there is no rules/{rule.value}.md")
-        out[type_name] = rule.value
-    return out
-
-
-def reached(file: SchemaFile) -> set[str]:
-    """The ids of the named types without parameters the schema's definitions reach, directly or through other
-    types, in any package (packages.md §7)."""
-    ids: set[str] = set()
-    seen: set[int] = set()
-    stack: list[Type] = [RefType(inst) for inst in file.instances.values()]
-    while stack:  # an explicit stack: types nest deep, and instances form cycles
-        t = stack.pop()
-        if id(t) in seen:
-            continue
-        seen.add(id(t))
-        match t:
-            case RefType(inst):
-                if id(inst) in seen:
-                    continue
-                seen.add(id(inst))
-                if not inst.args:
-                    ids.add(inst.definition.id)
-                stack.append(inst.body)
-            case ArrayType(item) | MaybeType(item) | SecretType(item):
-                stack.append(item)
-            case MapType(value):
-                stack.append(value)
-            case RecordType(fields):
-                stack.extend(f.type for f in fields)
-            case VariantType(cases):
-                for c in cases:
-                    match c.payload:
-                        case RecordPayload(record):
-                            stack.append(record)
-                        case PositionalPayload(items):
-                            stack.extend(items)
-                        case NoPayload():
-                            pass
-            case _:
-                pass
-    return ids
-
-
-def rules_of(file: SchemaFile, resolver: Resolver) -> Rules:
-    """The rules a compiled schema checks, by type id (packages.md §6, §7): the `rules` field of every package
-    the schema reaches is checked first; then each reached type with a rule needs an implementation, built in
-    for the official packages, supplied with `with_rule`, unless its package is taken shape-only. Raises
-    `HausSchemaFileError` (`package-manifest`, `missing-rule`), and `ValueError` for a rule supplied for a type
-    its manifest gives none."""
-    fields = {name: _rules_field(p) for name, p in sorted(resolver.used.items())}
-    for name, p in resolver.used.items():
-        if unknown := sorted(set(p.rules) - set(fields[name])):
-            raise ValueError(f"{name}: its manifest gives {', '.join(unknown)} no rule, so there is no rule to supply")
-    out: dict[str, tuple[str, Rule]] = {}
-    missing: list[MissingRule] = []
-    for type_id in sorted(reached(file)):
-        name, _, type_name = type_id.partition("#")
-        package = name.rpartition("@")[0]
-        if (taken := resolver.used.get(package)) is None or (rule := fields[package].get(type_name)) is None:
-            continue
-        if taken.is_shape_only:
-            continue
-        impl = taken.rules.get(type_name) or OFFICIAL_RULES.get(package, {}).get(type_name)
-        if impl is None:
-            missing.append(MissingRule(type_id, rule))
-            continue
-        out[type_id] = (rule, impl)
-    if missing:
-        # At no place (line 0): the schema is fine, the program lacks the rules.
-        e = HausSchemaFileError(
-            "; ".join(
-                f"{m.type} has the rule {m.rule}, and this program has no implementation of it: add the package's"
-                " rule (with_rule), or take the package shape-only (shape_only)"
-                for m in missing
-            ),
-            0,
-            0,
-            0,
-            "missing-rule",
-        )
-        e.missing = tuple(missing)
-        raise e
-    return MappingProxyType(out)

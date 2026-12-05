@@ -1,6 +1,6 @@
 //! Schema files (spec §14, grammar.ebnf "Schema files"), the prelude and the
-//! standard module std/time (spec §13): reading a schema file, resolving its
-//! types and checking it, with the error codes of spec §17.
+//! standard modules std/time and std/uuid (spec §13): reading a schema file,
+//! resolving its types and checking it, with the error codes of spec §17.
 //!
 //! A schema file has the comments, whitespace and quoted strings of data
 //! files, so its lexical mistakes have the data codes; it is read with the
@@ -16,8 +16,8 @@ const Code = errors.Code;
 const Diagnostic = errors.Diagnostic;
 const Error = errors.Error;
 const Parser = @import("parser.zig").Parser;
-pub const time = @import("time.zig");
-const rules = @import("rules.zig");
+const rulelang = @import("rulelang.zig");
+const official = @import("official.zig");
 
 /// Type expressions nest at most this deep (spec §14): each parenthesized
 /// type, record and variant is a level.
@@ -64,8 +64,35 @@ pub const prelude_text =
     \\type Result e a = closed < Err e | Ok a >
 ;
 
-/// The types std/time defines (spec/std/time.schema.haus).
-pub const std_time_types = [_][]const u8{ "Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone" };
+/// The types of std/time (spec §13.2, spec/std/time.schema.haus). They are
+/// built in (spec §15): a value is the type's own tag around one string,
+/// any other value is `type-mismatch`, and a string the type's rule
+/// rejects is `invalid-time` at the string.
+pub const TimeKind = enum {
+    Date,
+    Time,
+    DateTime,
+    Instant,
+    ZonedDateTime,
+    Duration,
+    YearMonth,
+    TimeZone,
+
+    pub fn fromName(name: []const u8) ?TimeKind {
+        return std.meta.stringToEnum(TimeKind, name);
+    }
+
+    pub fn typeName(k: TimeKind) []const u8 {
+        return @tagName(k);
+    }
+};
+
+/// A std/time type a schema imports: its kind, and its rule, compiled from
+/// the module's schema (`official.std_time`) when the schema was loaded.
+pub const TimeType = struct {
+    kind: TimeKind,
+    rule: *const rulelang.TypeRule,
+};
 
 /// `@org/name`: npm's rules for scoped names, in lowercase (spec §13.3).
 pub fn isPackageName(name: []const u8) bool {
@@ -85,7 +112,7 @@ pub const Ref = union(enum) {
     unresolved,
     builtin: Builtin,
     def: *Def,
-    time: time.Kind,
+    time: *const TimeType,
 };
 
 /// A type expression: what a definition's body, a field's type or a case's
@@ -229,12 +256,11 @@ pub const Def = struct {
     /// schema's `module` and the name otherwise (`local#Order`). Codecs
     /// (§13.4) are selected by it.
     id: []const u8 = "",
-    /// The package's rule of the type (packages.md §6), checked on every
-    /// value of the type decoded, encoded or checked, before its codec.
-    /// `load` sets the official packages' built-in rules by id; a build
-    /// (`packages.build`) sets the rules of the packages it compiles, and
-    /// none for a package taken shape-only.
-    rule: ?*const rules.Rule = null,
+    /// The rule written after the type's definition (spec/rules.md), as
+    /// read, and once the schema is loaded, checked and compiled: checked
+    /// on every value of the type decoded, encoded or checked (§9).
+    lang_syntax: ?*const rulelang.syntax.Rule = null,
+    lang_rule: ?*const rulelang.TypeRule = null,
 };
 
 pub const Visit = enum { unvisited, visiting, done };
@@ -269,8 +295,19 @@ pub const Schema = struct {
     imported: std.StringHashMapUnmanaged(void) = .empty,
     /// What its types' ids start with (`LoadOptions.module`).
     module: []const u8 = "local",
+    /// The rule language's definitions of the file that its rules use when
+    /// checking values (spec/rules.md), if it has rules.
+    lang: ?*const rulelang.FileRules = null,
+    /// With `LoadOptions.rule_runner`: the error of core §14 the file has
+    /// (an unknown type), which the runner's batch format reports when
+    /// decoding instead of when loading (spec/rules.md, Appendix A).
+    deferred: ?Code = null,
+    /// The standard modules the file imports, loaded from their schemas
+    /// (`official.std_modules`, in that order), owned by this schema.
+    std_loaded: [official.std_modules.len]?*Schema = @splat(null),
 
     pub fn deinit(s: *Schema) void {
+        for (s.std_loaded) |m| if (m) |x| x.deinit();
         const gpa = s.arena.child_allocator;
         s.arena.deinit();
         gpa.destroy(s);
@@ -290,7 +327,8 @@ pub const Schema = struct {
 };
 
 /// Finds the modules a schema imports: packages and files (spec §13.3).
-/// Without one, only std/time can be imported (`import-unavailable`).
+/// Without one, only the standard modules can be imported
+/// (`import-unavailable`).
 pub const Resolver = struct {
     context: *anyopaque,
     /// Resolves `module` (as written: `@org/name`, `@org/name@1`, `./x`)
@@ -316,6 +354,11 @@ pub const LoadOptions = struct {
     /// build. A file's id must not have the form of a package's (§13.3):
     /// give `@org/name@N` only for a package's own `schema.haus`.
     module: []const u8 = "local",
+    /// The batch runner of spec/rules.md Appendix A (a testing interface):
+    /// imports are read for their syntax only and their names stand for
+    /// any value, a type defined twice is `rule-invalid`, and `closed < >`
+    /// is no error of its own.
+    rule_runner: bool = false,
 };
 
 /// The id of a type of the module `module` (spec §13.3, "Identity").
@@ -323,15 +366,16 @@ pub fn typeId(arena: Allocator, module: []const u8, name: []const u8) Allocator.
     return std.fmt.allocPrint(arena, "{s}#{s}", .{ module, name });
 }
 
-/// The ids of the prelude's and std/time's types, which take no arguments
-/// (`prelude#Decimal`, `std/time#Instant`).
+/// The ids of the prelude's built-in types, which take no arguments
+/// (`prelude#Decimal`).
 pub fn builtinId(b: Builtin) []const u8 {
     return switch (b) {
         inline else => |x| "prelude#" ++ @tagName(x),
     };
 }
 
-pub fn timeId(k: time.Kind) []const u8 {
+/// The ids of std/time's types (`std/time#Instant`).
+pub fn timeId(k: TimeKind) []const u8 {
     return switch (k) {
         inline else => |x| "std/time#" ++ @tagName(x),
     };
@@ -353,6 +397,13 @@ const Reader = struct {
     defs: std.ArrayList(*Def) = .empty,
     imports: std.ArrayList(Import) = .empty,
     warnings: *std.ArrayList(Warning),
+    gpa: std.mem.Allocator,
+    /// The definitions of the rule language and the types, in source order.
+    items: std.ArrayList(rulelang.Item) = .empty,
+
+    fn lang(r: *Reader) rulelang.syntax.Reader {
+        return .{ .p = &r.p, .arena = r.arena, .gpa = r.gpa };
+    }
 
     fn fail(r: *Reader, code: Code, at: usize, comptime fmt: []const u8, args: anytype) Error {
         return r.p.fail(code, at, fmt, args);
@@ -416,7 +467,22 @@ const Reader = struct {
                 try r.typedef(null);
             } else if (std.mem.eql(u8, w, "import")) {
                 try r.import();
-            } else return r.syntax("'type' or 'import'");
+            } else if (std.mem.eql(u8, w, "fn")) {
+                var lr = r.lang();
+                const d = try r.arena.create(rulelang.syntax.FnDef);
+                d.* = try lr.fnDef();
+                try r.items.append(r.arena, .{ .func = d });
+            } else if (std.mem.eql(u8, w, "pattern")) {
+                var lr = r.lang();
+                const d = try r.arena.create(rulelang.syntax.PatternDef);
+                d.* = try lr.patternDef();
+                try r.items.append(r.arena, .{ .pattern = d });
+            } else if (std.mem.eql(u8, w, "chars")) {
+                var lr = r.lang();
+                const d = try r.arena.create(rulelang.syntax.CharsDef);
+                d.* = try lr.charsDef();
+                try r.items.append(r.arena, .{ .chars = d });
+            } else return r.syntax("'type', 'import', 'fn', 'pattern' or 'chars'");
             try r.ws();
         }
     }
@@ -651,11 +717,23 @@ const Reader = struct {
             .body = body,
             .deprecated = if (attrs) |a| a.deprecated else null,
         };
+        // A rule after the type (spec/rules.md §3.3).
+        const save = r.p.pos;
+        try r.ws();
+        if (std.mem.eql(u8, r.wordAt(r.p.pos), "by")) {
+            var lr = r.lang();
+            const rule = try r.arena.create(rulelang.syntax.Rule);
+            rule.* = try lr.rule();
+            def.lang_syntax = rule;
+        } else r.p.pos = save;
         try r.defs.append(r.arena, def);
+        try r.items.append(r.arena, .{ .type = def });
     }
 
+    /// What can't be a type parameter: `type`, `import`, `closed`, and the
+    /// words of the rule language and its built-in character sets.
     fn isKeyword(w: []const u8) bool {
-        return std.mem.eql(u8, w, "type") or std.mem.eql(u8, w, "import") or std.mem.eql(u8, w, "closed");
+        return std.mem.eql(u8, w, "type") or std.mem.eql(u8, w, "import") or std.mem.eql(u8, w, "closed") or rulelang.syntax.isReserved(w);
     }
 
     /// Whether an atom starts at the position (for the arguments of an
@@ -666,7 +744,7 @@ const Reader = struct {
         if (c == '(' or c == '{' or c == '<' or v.isTagStart(c)) return true;
         if (v.isKeyStart(c)) {
             const w = r.wordAt(r.p.pos);
-            return !std.mem.eql(u8, w, "type") and !std.mem.eql(u8, w, "import");
+            return !std.mem.eql(u8, w, "type") and !std.mem.eql(u8, w, "import") and !rulelang.syntax.isReserved(w);
         }
         return false;
     }
@@ -877,6 +955,7 @@ const Checker = struct {
     schema: *Schema,
     p: *Parser,
     warnings: *std.ArrayList(Warning),
+    rule_runner: bool = false,
 
     fn fail(c: *Checker, code: Code, at: usize, comptime fmt: []const u8, args: anytype) Error {
         return c.p.fail(code, at, fmt, args);
@@ -885,6 +964,14 @@ const Checker = struct {
     fn warn(c: *Checker, code: Code, offset: usize) Error!void {
         const pos = c.p.position(offset);
         try c.warnings.append(c.arena, .{ .code = code, .line = pos.line, .column = pos.column, .offset = @intCast(offset) });
+    }
+
+    /// The batch runner loads a file whose types don't resolve (spec/rules.md,
+    /// Appendix A): the error's code is kept for decoding. Elsewhere `e`.
+    fn deferError(c: *Checker, e: Error) Error!void {
+        if (!c.rule_runner or e != error.Haus) return e;
+        const d = c.p.diag orelse return e;
+        if (c.schema.deferred == null) c.schema.deferred = d.code;
     }
 
     // ── names ────────────────────────────────────────────────
@@ -915,11 +1002,31 @@ const Checker = struct {
                     return;
                 };
                 var buf: [64]u8 = undefined;
-                return c.fail(.@"unknown-parameter", e.at, "unknown type parameter {s}", .{errors.quoteText(&buf, p.name)});
+                if (!c.rule_runner) return c.fail(.@"unknown-parameter", e.at, "unknown type parameter {s}", .{errors.quoteText(&buf, p.name)});
+                // The batch runner loads the file: a parameter the type
+                // doesn't have counts as a type the file doesn't define,
+                // left unresolved, and decoding gives this code (Appendix A).
+                if (c.schema.deferred == null) c.schema.deferred = .@"unknown-parameter";
+                const name = p.name; // `p` is `e.kind`'s, which this overwrites
+                e.kind = .{ .name = .{ .name = name, .args = &.{} } };
+                return;
             },
             .name => |*n| {
                 var buf: [64]u8 = undefined;
-                const ref = c.lookup(n.name) orelse return c.fail(.@"unknown-type", e.at, "unknown type {s}", .{errors.quoteText(&buf, n.name)});
+                const ref = c.lookup(n.name) orelse {
+                    if (!c.rule_runner) return c.fail(.@"unknown-type", e.at, "unknown type {s}", .{errors.quoteText(&buf, n.name)});
+                    // The batch runner loads the file: the name stays
+                    // unresolved, and decoding gives this code (Appendix A).
+                    if (c.schema.deferred == null) c.schema.deferred = .@"unknown-type";
+                    for (n.args) |a| try c.resolve(def, a, false);
+                    return;
+                };
+                if (ref == .unresolved) {
+                    // An imported name in the batch runner, which resolves
+                    // no import: no error of its own (Appendix A).
+                    for (n.args) |a| try c.resolve(def, a, false);
+                    return;
+                }
                 n.ref = ref;
                 const want: usize = switch (ref) {
                     .builtin => |b| b.arity(),
@@ -949,7 +1056,7 @@ const Checker = struct {
                 };
             },
             .variant => |vt| {
-                if (vt.closed and vt.alts.len == 0) return c.fail(.@"closed-empty-variant", e.at, "closed < > accepts nothing: list its tags, or write < >", .{});
+                if (vt.closed and vt.alts.len == 0 and !c.rule_runner) return c.fail(.@"closed-empty-variant", e.at, "closed < > accepts nothing: list its tags, or write < >", .{});
                 for (vt.alts) |*a| switch (a.*) {
                     .case => |cd| for (cd.args) |x| try c.resolve(def, x, false),
                     .spread => |*s| try c.resolveSpread(s),
@@ -1278,7 +1385,8 @@ const Checker = struct {
                         .param => |i| c.exprHead(n.args[i]),
                     };
                 },
-                .unresolved => unreachable,
+                // An unknown type in the batch runner (see `resolve`).
+                .unresolved => return .guarded,
             },
         }
     }
@@ -1515,7 +1623,7 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
 
     // The prelude's variants, as definitions of their own.
     {
-        var pr: Reader = .{ .p = Parser.init(arena, gpa, prelude_text, .{}, null), .arena = arena, .warnings = &warnings };
+        var pr: Reader = .{ .p = Parser.init(arena, gpa, prelude_text, .{}, null), .arena = arena, .warnings = &warnings, .gpa = gpa };
         defer pr.p.deinit();
         pr.file() catch unreachable;
         const kinds = [_]Prelude{ .Bool, .Maybe, .Result };
@@ -1533,29 +1641,49 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
 
     const text_copy = try arena.dupe(u8, text);
     s.text = text_copy;
-    var r: Reader = .{ .p = Parser.init(arena, gpa, text_copy, .{}, options.diagnostic), .arena = arena, .warnings = &warnings };
+    var r: Reader = .{ .p = Parser.init(arena, gpa, text_copy, .{}, options.diagnostic), .arena = arena, .warnings = &warnings, .gpa = gpa };
     defer r.p.deinit();
     try r.file();
+    // The last syntax errors: names of the rule language (spec/rules.md §3.1).
+    try rulelang.check.checkNames(gpa, &r.p, r.items.items);
 
-    var c: Checker = .{ .arena = arena, .gpa = gpa, .schema = s, .p = &r.p, .warnings = &warnings };
+    var c: Checker = .{ .arena = arena, .gpa = gpa, .schema = s, .p = &r.p, .warnings = &warnings, .rule_runner = options.rule_runner };
 
     // Imports (spec §13.3).
     const imported = &s.imported;
     for (r.imports.items) |imp| {
         var buf: [64]u8 = undefined;
         if (imp.names.len == 0) return c.fail(.@"unknown-import", imp.at, "an import names at least one type", .{});
+        if (options.rule_runner) {
+            // Read for its syntax only: the names stand for any value.
+            for (imp.names) |n| {
+                if ((try imported.fetchPut(arena, n.name, {})) != null) return c.fail(.@"duplicate-import", n.at, "{s} imported twice", .{n.name});
+                try s.scope.put(arena, n.name, .unresolved);
+            }
+            continue;
+        }
         switch (imp.module) {
             .std => |name| {
-                if (!std.mem.eql(u8, name, "time")) {
+                const module = try stdModule(s, gpa, name) orelse {
                     if (std.mem.eql(u8, name, "money")) {
                         return c.fail(.@"unknown-module", imp.module_at, "unknown module std/money: money is the package @haus-fmt/money now (import @haus-fmt/money (Money))", .{});
                     }
-                    return c.fail(.@"unknown-module", imp.module_at, "unknown module std/{s}: the standard modules are std/time", .{errors.quoteText(&buf, name)});
-                }
+                    return c.fail(.@"unknown-module", imp.module_at, "unknown module std/{s}: the standard modules are std/time and std/uuid", .{errors.quoteText(&buf, name)});
+                };
                 for (imp.names) |n| {
-                    const kind = time.Kind.fromName(n.name) orelse return c.fail(.@"unknown-import", n.at, "std/time has no type {s} (it has Date, Time, DateTime, Instant, ZonedDateTime, Duration, YearMonth, TimeZone)", .{errors.quoteText(&buf, n.name)});
+                    const d = module.get(n.name) orelse {
+                        const types = try std.mem.join(arena, ", ", official.stdModule(name).?.types);
+                        return c.fail(.@"unknown-import", n.at, "std/{s} has no type {s} (it has {s})", .{ name, errors.quoteText(&buf, n.name), types });
+                    };
                     if ((try imported.fetchPut(arena, n.name, {})) != null) return c.fail(.@"duplicate-import", n.at, "{s} imported twice", .{n.name});
-                    try s.scope.put(arena, n.name, .{ .time = kind });
+                    // std/time's types are built in (spec §15), checked
+                    // with the rules of the module's schema.
+                    const ref: Ref = if (std.mem.eql(u8, name, official.std_time.name)) blk: {
+                        const t = try arena.create(TimeType);
+                        t.* = .{ .kind = TimeKind.fromName(d.name).?, .rule = d.lang_rule.? };
+                        break :blk .{ .time = t };
+                    } else .{ .def = d };
+                    try s.scope.put(arena, n.name, ref);
                 }
             },
             .package, .file => {
@@ -1580,6 +1708,11 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
     for (r.defs.items) |d| {
         if (isPreludeName(d.name)) return c.fail(.@"redefine-prelude", d.at, "{s} is a prelude type: give your type another name", .{d.name});
         const gop = try s.scope.getOrPut(arena, d.name);
+        if (gop.found_existing and options.rule_runner and !imported.contains(d.name)) {
+            // `rule-invalid` at its place among the rules (Appendix A).
+            d.id = try typeId(arena, module, d.name);
+            continue;
+        }
         if (gop.found_existing) {
             return c.fail(.@"duplicate-type", d.at, "{s} is {s}", .{ d.name, if (imported.contains(d.name)) "imported, and also defined" else "defined twice" });
         }
@@ -1587,23 +1720,66 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
         d.id = try typeId(arena, module, d.name);
         const body = d.body.strip();
         d.stream = body.kind == .name and std.mem.eql(u8, body.kind.name.name, "Stream");
-        // A package's rule belongs to its type id (packages.md §6): the
-        // official packages' rules are built in.
-        if (d.params.len == 0 and !d.stream) d.rule = rules.builtIn(d.id);
     }
     s.defs = r.defs.items;
 
     for (s.defs) |d| try c.resolveDef(d);
     try c.checkSpreadCycles();
     for (s.defs) |d| try c.expandAll(d.body);
-    for (s.defs) |d| _ = try c.defHead(d);
+    for (s.defs) |d| _ = c.defHead(d) catch |e| try c.deferError(e);
     for (s.defs) |d| c.classifyCases(d.body);
-    try c.checkGrowing();
+    c.checkGrowing() catch |e| try c.deferError(e);
     for (s.defs) |d| try c.jsonFormWarnings(d.body);
+
+    // The rules (spec/rules.md §8), once the types are resolved.
+    const has_rules = for (r.items.items) |item| {
+        switch (item) {
+            .type => |d| if (d.lang_syntax != null) break true,
+            else => break true,
+        }
+    } else options.rule_runner;
+    if (has_rules) s.lang = try rulelang.check.load(arena, gpa, &r.p, r.items.items, .{ .runner = options.rule_runner });
 
     std.sort.insertion(Warning, warnings.items, {}, lessWarning);
     s.warnings = warnings.items;
     return s;
+}
+
+/// The standard module `std/<name>` for `s`, loaded from its schema once
+/// per file that imports it; null if there is no such module.
+fn stdModule(s: *Schema, gpa: Allocator, name: []const u8) Error!?*const Schema {
+    for (official.std_modules, &s.std_loaded) |m, *slot| {
+        if (!std.mem.eql(u8, m.name, name)) continue;
+        if (slot.* == null) {
+            var id_buf: [16]u8 = undefined;
+            const id = std.fmt.bufPrint(&id_buf, "std/{s}", .{m.name}) catch unreachable;
+            // The module's own text, which this binding ships: it loads.
+            slot.* = load(gpa, m.schema, .{ .module = id }) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Haus => unreachable,
+            };
+        }
+        return slot.*.?;
+    }
+    return null;
+}
+
+test "the standard modules: std/time's types built in, std/uuid's a definition with its rule" {
+    const gpa = std.testing.allocator;
+    const s = try load(gpa, "import std/time (Date, Duration)\nimport std/uuid (Uuid)\ntype T = { on: Date, id: Uuid }", .{});
+    defer s.deinit();
+    try std.testing.expectEqual(TimeKind.Duration, s.scope.get("Duration").?.time.kind);
+    const uuid = s.scope.get("Uuid").?.def;
+    try std.testing.expectEqualStrings("std/uuid#Uuid", uuid.id);
+    try std.testing.expect(uuid.lang_rule != null);
+    var d: Diagnostic = .{};
+    try std.testing.expectError(error.Haus, load(gpa, "import std/uuid (Guid)", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"unknown-import", d.code);
+    try std.testing.expectError(error.Haus, load(gpa, "import std/time (Month)", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"unknown-import", d.code);
+    try std.testing.expectError(error.Haus, load(gpa, "import std/geo (LatLng)", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"unknown-module", d.code);
+    try std.testing.expect(std.mem.indexOf(u8, d.message(), "std/time and std/uuid") != null);
 }
 
 test "prelude names" {

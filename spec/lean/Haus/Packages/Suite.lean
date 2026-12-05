@@ -1,4 +1,4 @@
-import Haus.Packages.Rules
+import Haus.Packages.Compile
 import Haus.Canonical
 
 /-!
@@ -18,12 +18,10 @@ form, and `Npm(dir, {…})` writes `dir/package.json` with each dependency
 list as an object from the names to `"*"`.
 
 `check` compiles a case (`Haus.Packages.compile`: the built-in official
-packages, the resolver, the `rules` fields and `missing-rule`, with the
-case's `shapeOnly` and `withRule` as the program's) and compares it with
+packages, the resolver, and for every package reached, no `rules` field in
+its manifest and the rules of its `schema.haus` loaded) and compares it with
 `expect`: the packages on `Ok`; on `Err`, the code, and the message must
-contain each of `mentions` and none of `hides`; a `missing-rule` case's
-`missing` is compared, in order, with the list the error carries
-(`Compiled.missing`). It also checks two things the
+contain each of `mentions` and none of `hides`. It also checks two things the
 suite can't see: every file read is a `package.haus`, `schema.haus`,
 `package.json` or a file whose real path ends in `.schema.haus` (R7's read
 set), and no file is read twice (§13.3).
@@ -35,8 +33,7 @@ open Haus
 
 inductive Expect where
   | ok (packages : List String)
-  /-- `missing`: a `missing-rule` error's list, (type id, rule) in order, when the case gives it. -/
-  | err (code : String) (mentions hides : List String) (missing : Option (List (String × String)) := none)
+  | err (code : String) (mentions hides : List String)
   deriving Repr, Inhabited
 
 structure Case where
@@ -52,8 +49,6 @@ structure Case where
   ecosystem : String := "core"
   /-- Why the reference doesn't run the case (`unmodelled`), if it doesn't: it has a `Mode` entry. -/
   unmodelled : Option String := none
-  /-- The packages taken shape-only and the rules the program supplies (`shapeOnly`, `withRule`). -/
-  program : Program := {}
   deriving Inhabited
 
 abbrev D := Except String
@@ -119,23 +114,11 @@ def mode : Value → D Mode
            folders := (← strs (field fs "folders")).map splitPath }
   | v => .error s!"not a mode: {repr v}"
 
-/-- An entry of `missing`: `Missing { type, rule }`. -/
-def missingEntry : Value → D (String × String)
-  | .variant "Missing" [.record fs] => do
-    let some ty := field fs "type" | .error "Missing without a type"
-    let some r := field fs "rule" | .error "Missing without a rule"
-    pure (← str ty, ← str r)
-  | v => .error s!"not a Missing: {repr v}"
-
 def expect : Value → D Expect
   | .variant "Ok" [.record fs] => do pure (.ok (← strs (field fs "packages")))
   | .variant "Err" [.record fs] => do
     let some code := field fs "code" | .error "Err without a code"
-    let missing ← match field fs "missing" with
-      | none => pure none
-      | some (.arr vs) => some <$> vs.mapM missingEntry
-      | some v => .error s!"missing: not a list: {repr v}"
-    pure (.err (← str code) (← strs (field fs "mentions")) (← strs (field fs "hides")) missing)
+    pure (.err (← str code) (← strs (field fs "mentions")) (← strs (field fs "hides")))
   | v => .error s!"not an expected result: {repr v}"
 
 def decode : Value → D Case
@@ -165,10 +148,9 @@ def decode : Value → D Case
       | none => pure none
       | some (.str d) => pure (some (splitPath d))
       | some v => .error s!"{name}: rootDir {repr v}, not a string"
-    let program := { shapeOnly := ← strs (field fs "shapeOnly"), withRule := ← strs (field fs "withRule") }
     pure { name, tree := ⟨tree⟩, root := splitPath root, mode,
            should := field fs "should" == some (.variant "True" []),
-           expect := ← expect e, rootDir, ecosystem, unmodelled, program }
+           expect := ← expect e, rootDir, ecosystem, unmodelled }
   | v => .error s!"not a case: {repr v}"
 
 def contains (s part : String) : Bool := (s.splitOn part).length > 1
@@ -184,8 +166,8 @@ def allowedRead (p : Path) : Bool :=
   | none => false
 
 /-- Runs a case: `none` if it passes, else why not. Also the outcome, for printing. -/
-def check (c : Case) : Option String × Compiled :=
-  let o := compile c.tree { mode := c.mode, root := c.rootDir } c.root c.program
+def check (c : Case) : Option String × Outcome :=
+  let o := compile c.tree { mode := c.mode, root := c.rootDir } c.root
   let bad := o.reads.filter (!allowedRead ·)
   let twice := o.reads.filter fun p => o.reads.count p > 1
   let verdict :=
@@ -193,18 +175,14 @@ def check (c : Case) : Option String × Compiled :=
     else if !twice.isEmpty then some s!"read twice: {twice.map showPath}"
     else match c.expect, o.result with
     | .ok want, .ok got => if want == got then none else some s!"expected Ok {want}, got Ok {got}"
-    | .err code mentions hides want, .error e =>
+    | .err code mentions hides, .error e =>
       if e.code.name != code then some s!"expected {code}, got {showResult o.result}"
       else match mentions.filter (!contains e.message ·), hides.filter (contains e.message ·) with
-        | [], [] =>
-          -- The error's list, in order (packages.md §7).
-          match want with
-          | some w => if w == o.missing then none else some s!"expected missing {w}, got {o.missing}"
-          | none => none
+        | [], [] => none
         | missing, [] => some s!"the message doesn't mention {missing}: {e.message}"
         | _, shown => some s!"the message shows {shown}: {e.message}"
     | .ok want, .error _ => some s!"expected Ok {want}, got {showResult o.result}"
-    | .err code _ _ _, .ok got => some s!"expected Err {code}, got Ok {got}"
+    | .err code _ _, .ok got => some s!"expected Err {code}, got Ok {got}"
   (verdict, o)
 
 /-! ## What the suite can't express

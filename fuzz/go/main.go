@@ -5,7 +5,7 @@
 //	go-runner --format STYLE [--indent N] [--width N] [--stream] DIR N   haus.Format
 //	go-runner --write STYLE [--indent N] [--width N] [--stream] DIR N    the value writers, haus.FormatValue and FormatValues
 //	go-runner --time FILE                            schema.CheckTime
-//	go-runner --rule FILE                            the codecs of ext/money and ext/geo
+//	go-runner --rule FILE                            the official types and std/uuid, with the codecs of ext/money and ext/geo
 //	go-runner --schema FILE                          decoding with a schema (package schema)
 //	go-runner --json MODE FILE                       the JSON mappings
 //	go-runner --schema-check FILE                    schema files, as schema.Parse reads them

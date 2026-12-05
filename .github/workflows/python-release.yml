@@ -1,9 +1,9 @@
 # A release of the Python package haus-fmt (python/). A push to main that
 # changes its pyproject.toml publishes it if its version isn't on PyPI yet:
 # bumping the version in a PR is the decision to release. The schema packages
-# haus-fmt-money, -geo and -uuid (extensions/*/python/) are no longer
-# released: their packages are built into haus-fmt, and 1.0.0 on PyPI is
-# deprecated (PUBLISHING.md).
+# haus-fmt-money and -geo (extensions/*/python/) are no longer released:
+# their packages are built into haus-fmt, and 1.0.0 on PyPI is deprecated, as
+# is haus-fmt-uuid's, whose type is now std/uuid (PUBLISHING.md).
 #
 # Trusted publishing: PyPI takes this workflow's OIDC token, so no token is
 # stored, and the upload carries attestations. Each project lists this

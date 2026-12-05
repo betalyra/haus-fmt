@@ -1,0 +1,7 @@
+// A tag clause in an imported file: `< >` is an alias in Rust (haus::AnyTag),
+// so its uses check its rule.
+type Code = < >
+  by "three capital letters"
+  where tag is upper*3 otherwise "not a code"
+  ok  EUR
+  bad Eur

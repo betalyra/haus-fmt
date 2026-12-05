@@ -14,21 +14,18 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * A schema package as a value (spec/packages.md §3): its manifest and its schema text, and what
- * the program says about it: the rules it supplies ({@link #withRule}), whether it takes the
- * package shape-only ({@link #shapeOnly}), and, for a library's bundle, the packages its schema
- * imports ({@link #withDependencies}). A package is given to a schema with {@link
- * Sources#withPackage}; a compile looks for no package anywhere else.
+ * A schema package as a value (spec/packages.md §3): its manifest and its schema text, whose
+ * types' rules are written in it in the rule language (§6), and, for a library's bundle, the
+ * packages its schema imports ({@link #withDependencies}). A package is given to a schema with
+ * {@link Sources#withPackage}; a compile looks for no package anywhere else.
  *
  * <p>Packages come from:
  *
@@ -37,18 +34,16 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>a directory, a folder of them, or classpath resources (a package inside a library's jar):
  *       {@link #read(Path)}, {@link #readFolder(Path)}, {@link #readResources}. Reading is the only
  *       step that touches files; compiling reads none;
- *   <li>the official packages ({@code @haus-fmt/money}, {@code geo}, {@code uuid}), built into this
- *       library with their rules: every schema can import them, and nothing gives them. One with an
- *       official package's name given to a compile must be byte for byte the built-in one ({@code
- *       duplicate-package}). {@link #official(String)} gives one, to take it shape-only.
+ *   <li>the official packages ({@code @haus-fmt/money} and {@code @haus-fmt/geo}), built into this
+ *       library: every schema can import them, and nothing gives them. One with an official
+ *       package's name given to a compile must be byte for byte the built-in one ({@code
+ *       duplicate-package}).
  * </ul>
  *
  * <p>Immutable and safe for concurrent use: the {@code with…} methods return new values.
  *
  * <pre>{@code
- * HausPackage acme = HausPackage.read(Path.of("vendor/acme"))
- *     .withRule("Id", v -> v instanceof Value.Text t && t.value().length() == 26
- *         ? Optional.empty() : Optional.of("an id is 26 characters"));
+ * HausPackage acme = HausPackage.read(Path.of("vendor/acme"));
  * Schema schema = Schema.compile(Sources.read(Path.of("order.schema.haus")).withPackage(acme));
  * }</pre>
  */
@@ -62,38 +57,27 @@ public final class HausPackage {
   final String key;
   /** How messages name it: its directory, relative to a compile's root, or a label. */
   final String label;
-  /** Which rule documents it has; null for plain data, which isn't checked for them. */
-  final Set<String> documents;
   final boolean inFolder;
   /** For a folder's subdirectory that is no package: why. */
   final HausException skipped;
-  final Map<String, Rule> rules;
-  final boolean supplied;
-  final boolean shapeOnly;
   final List<HausPackage> dependencies;
   final boolean official;
 
   private HausPackage(SchemaFiles.FoundPackage found, SchemaFiles.Opened schema, String key, String label,
-      Set<String> documents, boolean inFolder, HausException skipped, Map<String, Rule> rules, boolean supplied,
-      boolean shapeOnly, List<HausPackage> dependencies, boolean official) {
+      boolean inFolder, HausException skipped, List<HausPackage> dependencies, boolean official) {
     this.found = found;
     this.schema = schema;
     this.key = key;
     this.label = label;
-    this.documents = documents;
     this.inFolder = inFolder;
     this.skipped = skipped;
-    this.rules = rules;
-    this.supplied = supplied;
-    this.shapeOnly = shapeOnly;
     this.dependencies = dependencies;
     this.official = official;
   }
 
   private static HausPackage of(SchemaFiles.FoundPackage found, SchemaFiles.Opened schema, String key, String label,
-      Set<String> documents, boolean inFolder) {
-    return new HausPackage(found, schema, key, label, documents, inFolder, null, Map.of(), false, false, List.of(),
-        false);
+      boolean inFolder) {
+    return new HausPackage(found, schema, key, label, inFolder, null, List.of(), false);
   }
 
   // ── making and reading packages ──
@@ -102,7 +86,8 @@ public final class HausPackage {
    * A package of plain data (spec/packages.md §3): the text of its manifest, {@code package.haus},
    * and of its schema, {@code schema.haus}, from wherever the program has them. The manifest is
    * checked now as one read from a directory is (one record with a name and a version, at most 64
-   * KiB; its {@code rules} field when a compile reaches the package), and the schema's size.
+   * KiB; the field {@code rules} of packages.md 0.2 when a compile reaches the package), and the
+   * schema's size.
    *
    * @throws HausException {@code package-manifest} for an invalid manifest, {@code file-too-large}
    *     for a schema over 1 MiB
@@ -120,16 +105,15 @@ public final class HausPackage {
     }
     String key = "package-value-" + KEYS.incrementAndGet() + ":" + found.manifest.name() + "/" + SchemaFiles.SCHEMA_FILE;
     return of(found, SchemaFiles.opened(schema.clone(), SchemaFiles.MAX_FILE), key,
-        "a package value of " + found.manifest.name(), null, false);
+        "a package value of " + found.manifest.name(), false);
   }
 
   /**
    * Reads the package in {@code dir} (spec/packages.md §2): its {@code package.haus} and {@code
    * schema.haus}, regular files and not symbolic links ({@code dir} may be one), within their
    * limits and spelled exactly; the version of a {@code package.json} beside the manifest, which
-   * must be the manifest's ({@code package-version}); and which rule documents its manifest names
-   * it has. A directory without a manifest is {@code import-not-found}. An error in its schema
-   * file is reported when a schema imports it.
+   * must be the manifest's ({@code package-version}). A directory without a manifest is {@code
+   * import-not-found}. An error in its schema file is reported when a schema imports it.
    *
    * @throws HausException if the package can't be read
    */
@@ -142,14 +126,13 @@ public final class HausPackage {
     }
     SchemaFiles.PackageFiles files = SchemaFiles.readPackage(resolved, dir.toString());
     checkVersion(files.pkg(), SchemaFiles.lenientVersion(resolved), dir.toString());
-    return of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, files.documents(),
-        false);
+    return of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, false);
   }
 
   /**
    * Reads the package whose files are the classpath resources {@code prefix/package.haus}, {@code
-   * prefix/schema.haus} and, if there, {@code prefix/package.json} and {@code prefix/rules/…} of
-   * {@code loader} (spec/packages.md §2, a file tree given by code), such as a schema package
+   * prefix/schema.haus} and, if there, {@code prefix/package.json} of {@code loader}
+   * (spec/packages.md §2, a file tree given by code), such as a schema package
    * published inside a library's jar, under the requirements of a directory. A resource that is a
    * file on disk (a class loader over a directory) is read as that directory; a jar holds no links.
    *
@@ -190,7 +173,7 @@ public final class HausPackage {
     }
     SchemaFiles.PackageFiles files = SchemaFiles.readPackage(res);
     checkVersion(files.pkg(), SchemaFiles.lenientVersion(res), res.label());
-    return of(files.pkg(), files.schema(), files.pkg().dir + SchemaFiles.SCHEMA_FILE, res.label(), files.documents(), false);
+    return of(files.pkg(), files.schema(), files.pkg().dir + SchemaFiles.SCHEMA_FILE, res.label(), false);
   }
 
   /**
@@ -240,8 +223,7 @@ public final class HausPackage {
         String resolved = SchemaFiles.realPath(dir);
         SchemaFiles.PackageFiles files = SchemaFiles.readPackage(resolved, named);
         checkVersion(files.pkg(), SchemaFiles.lenientVersion(resolved), named);
-        out.add(of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null,
-            files.documents(), true));
+        out.add(of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, true));
       } catch (IOException e) {
         out.add(skippedDir(named, HausException.of(ErrorCode.IMPORT_NOT_FOUND, SchemaFiles.describe(e))));
       } catch (HausException e) {
@@ -252,7 +234,7 @@ public final class HausPackage {
   }
 
   private static HausPackage skippedDir(String named, HausException why) {
-    return new HausPackage(null, null, null, named, null, true, why, Map.of(), false, false, List.of(), false);
+    return new HausPackage(null, null, null, named, true, why, List.of(), false);
   }
 
   /**
@@ -278,13 +260,13 @@ public final class HausPackage {
 
     private static Map<String, HausPackage> load() {
       Map<String, HausPackage> out = new LinkedHashMap<>();
-      for (String name : List.of("money", "geo", "uuid")) {
+      for (String name : List.of("money", "geo")) {
         byte[] manifest = resource(name, SchemaFiles.MANIFEST_FILE);
         byte[] schema = resource(name, SchemaFiles.SCHEMA_FILE);
         SchemaFiles.FoundPackage found = SchemaFiles.manifestOf(manifest, "@haus-fmt/" + name);
         String key = "official:" + found.manifest.name() + "/" + SchemaFiles.SCHEMA_FILE;
         out.put(found.manifest.name(), new HausPackage(found, SchemaFiles.opened(schema, SchemaFiles.MAX_FILE), key,
-            "this library", null, false, null, OfficialRules.of(found.manifest.name()), false, false, List.of(), true));
+            "this library", false, null, List.of(), true));
       }
       return Collections.unmodifiableMap(out);
     }
@@ -303,44 +285,19 @@ public final class HausPackage {
   }
 
   /**
-   * The official package {@code name} ({@code @haus-fmt/money}), built in with its rules: to take
-   * it shape-only, {@code HausPackage.official("@haus-fmt/money").orElseThrow().shapeOnly()}.
-   * Every compile has the official packages without it.
+   * The official package {@code name} ({@code @haus-fmt/money}), built in with its rules, which
+   * are in its schema. Every compile has the official packages without it.
    */
   public static Optional<HausPackage> official(String name) {
     return Optional.ofNullable(Official.BY_NAME.get(name));
   }
 
-  /** The official packages, built in: {@code @haus-fmt/money}, {@code @haus-fmt/geo}, {@code @haus-fmt/uuid}. */
+  /** The official packages, built in: {@code @haus-fmt/money} and {@code @haus-fmt/geo}. */
   public static List<HausPackage> official() {
     return List.copyOf(Official.BY_NAME.values());
   }
 
-  // ── what the program says about a package ──
-
-  /**
-   * The package taken shape-only (spec/packages.md §7): its types' rules are not checked, their
-   * values are checked for their shape only, and {@code missing-rule} is not reported for them.
-   * It applies to the official packages too. It doesn't excuse a broken {@code rules} field.
-   */
-  public HausPackage shapeOnly() {
-    return new HausPackage(found, schema, key, label, documents, inFolder, skipped, rules, supplied, true, dependencies,
-        official);
-  }
-
-  /**
-   * The package with the program's implementation of the rule its manifest gives the type {@code
-   * typeName} (spec/packages.md §7, "Supplying a package's rule"). A rule for a type the
-   * manifest's {@code rules} field gives none, or for an official package, whose rules are built
-   * in, is a mistake of the program's configuration, which {@link Schema#compile} reports with an
-   * {@link IllegalArgumentException}.
-   */
-  public HausPackage withRule(String typeName, Rule rule) {
-    Map<String, Rule> more = new HashMap<>(rules);
-    more.put(Objects.requireNonNull(typeName, "typeName"), Objects.requireNonNull(rule, "rule"));
-    return new HausPackage(found, schema, key, label, documents, inFolder, skipped, Map.copyOf(more), true, shapeOnly,
-        dependencies, official);
-  }
+  // ── bundles ──
 
   /**
    * The package as a library's bundle (spec/packages.md §3): with the packages its schema imports,
@@ -349,13 +306,11 @@ public final class HausPackage {
   public HausPackage withDependencies(HausPackage... packages) {
     List<HausPackage> deps = new ArrayList<>(dependencies);
     deps.addAll(Arrays.asList(packages));
-    return new HausPackage(found, schema, key, label, documents, inFolder, skipped, rules, supplied, shapeOnly,
-        List.copyOf(deps), official);
+    return new HausPackage(found, schema, key, label, inFolder, skipped, List.copyOf(deps), official);
   }
 
   private HausPackage withLabel(String value) {
-    return new HausPackage(found, schema, key, value, documents, inFolder, skipped, rules, supplied, shapeOnly,
-        dependencies, official);
+    return new HausPackage(found, schema, key, value, inFolder, skipped, dependencies, official);
   }
 
   // ── what it is ──
@@ -365,7 +320,7 @@ public final class HausPackage {
     return found == null ? "" : found.manifest.name();
   }
 
-  /** The version of its manifest: {@code 1.0.1}. */
+  /** The version of its manifest: {@code 1.0.2}. */
   public String version() {
     return found == null ? "" : found.manifest.version();
   }
@@ -385,11 +340,6 @@ public final class HausPackage {
     return official;
   }
 
-  /** Whether the program takes it shape-only. */
-  public boolean isShapeOnly() {
-    return shapeOnly;
-  }
-
   /**
    * Why a subdirectory of a folder that {@link #readFolder} read is no package (its manifest can't
    * be read, or its package.json gives another version); empty for a package.
@@ -404,17 +354,9 @@ public final class HausPackage {
         && other.schema.state() == SchemaFiles.State.OPENED && Arrays.equals(schema.bytes(), other.schema.bytes());
   }
 
-  /** This package and a copy of it given again: shape-only if either is, with the rules of both. */
-  HausPackage merged(HausPackage other) {
-    Map<String, Rule> both = new HashMap<>(rules);
-    both.putAll(other.rules);
-    return new HausPackage(found, schema, key, label, documents, inFolder, skipped, Map.copyOf(both),
-        supplied || other.supplied, shapeOnly || other.shapeOnly, dependencies, official);
-  }
-
   /** The package whose schema.haus is the file a build starts from, read with it. */
   static HausPackage entry(SchemaFiles.FoundPackage found, String path, String schemaText) {
-    return of(found, SchemaFiles.opened(schemaText.getBytes(StandardCharsets.UTF_8), Integer.MAX_VALUE), path, null, null,
+    return of(found, SchemaFiles.opened(schemaText.getBytes(StandardCharsets.UTF_8), Integer.MAX_VALUE), path, null,
         false);
   }
 

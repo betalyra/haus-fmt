@@ -92,7 +92,7 @@ export type { CodecErrors, CodecPair, CodecRejectedOf } from "./codec.js"
 /**
  * What a decoder fails with, for a value read: it doesn't fit the schema
  * (HausSchemaError), limits that can't be used (HausLimitsError), a
- * package's rule rejects it (HausRuleRejected), and with codecs that can
+ * rule rejects it (HausRuleRejected), and with codecs that can
  * fail, a codec rejects it (HausCodecRejected with the codecs' error types).
  */
 export type DecodeError<C extends ReadonlyArray<AnyCodec> = []> = HausSchemaError | HausLimitsError | HausRuleRejected | CodecRejectedOf<C>
@@ -808,7 +808,7 @@ export { HausKey, key, ValueEquivalence, ValueOrder } from "./equal.js"
 
 export {
   compile, fromSchema, Package, readPackage, readPackages, readSources, Sources, type CompiledSchema, type Folder, type PackageData, type PackageType, type ReadSourcesOptions,
-  type Rule, type SourcesType,
+  type SourcesType,
 } from "./compile.js"
 export { HausCompileError, HausConfigError } from "./errors.js"
 export { definitionDoc, prelude, schemaDeclarations, withCodecs, type CompiledSchemaFile, type DeclarationOptions } from "./schema-file.js"

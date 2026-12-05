@@ -57,13 +57,13 @@ export type { RuleCheck }
 export interface FromSchemaFileOptions {
   /** Codecs whose types replace the named types they target. */
   readonly codecs?: ReadonlyArray<AnyCodec>
-  /** The package rules to check, by type id: on the haus value, before Effect decodes it (so before any codec). */
+  /** The rules to check, by type id (`Haus.compile` gives every rule of the schema): on the haus value, before Effect decodes it (so before any codec). */
   readonly rules?: ReadonlyMap<string, RuleCheck>
 }
 
 /**
  * @internal Parse a schema file and build Effect schemas for its types,
- * without packages' rules: for tests and tools. Programs compile `Sources`
+ * without their rules: for tests and tools. Programs compile `Sources`
  * (`Haus.compile`), which checks the rules. Throws HausSchemaFileError.
  */
 export const compileSchemaFile = (text: string, options: ParseSchemaOptions = {}): CompiledSchemaFile =>
@@ -202,11 +202,11 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
   }
 
   /**
-   * A named type with its package's rule, if it has one: run on the haus
+   * A named type with its rule, if it has one: run on the haus
    * value (convert.ts), as `@haus-fmt/haus` decodes it without codecs, before
    * Effect decodes it, and on the value encoded. A value it rejects is
-   * `rule-rejected` (encoding: `cannot-encode`) with the rule's reason, type id and name
-   * (packages.md §6, spec §17).
+   * `rule-rejected` (encoding: `cannot-encode`) with the rule's reason and the type's id
+   * (rules.md §9.5, spec §17).
    */
   const checked = (id: string, base: Schema.Top): Schema.Top => {
     const rule = options.rules?.get(id)

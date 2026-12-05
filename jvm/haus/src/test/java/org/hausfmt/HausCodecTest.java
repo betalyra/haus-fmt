@@ -198,7 +198,6 @@ class HausCodecTest {
     // (not one).
     assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
     assertEquals("shop#Money", e.type(), e.getMessage());
-    assertEquals(null, e.rule(), e.getMessage());
     assertEquals(ArithmeticException.class, e.getCause().getClass(), e.getMessage());
     assertTrue(e.toJson().contains("\"type\":\"shop#Money\""), e.toJson());
     assertFalse(e.toJson().contains("\"rule\""), e.toJson());

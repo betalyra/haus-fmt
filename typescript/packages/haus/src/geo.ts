@@ -1,17 +1,18 @@
 /**
  * `@haus-fmt/geo` (an official package, built into every compile): points
- * and boxes on the earth, in degrees of WGS 84, latitude first, with the rule
- * wgs84 (extensions/geo/rules/wgs84.md): −90 ≤ lat ≤ 90,
- * −180 ≤ lng ≤ 180, and a box's south-west corner not north of its
- * north-east one.
+ * and boxes on the earth, in degrees of WGS 84, latitude first. Its schema
+ * gives them their rules: −90 ≤ lat ≤ 90, −180 ≤ lng ≤ 180, and a box's
+ * south edge not north of its north edge.
  *
  *   import { LatLng } from "@haus-fmt/haus/geo"
  *   Schema.decode(schema, LatLng)(`LatLng(38.7223, -9.1393)`)   // { _tag: "LatLng", values: [38.7223, -9.1393] }
+ *
+ * `geo` is the package value.
  */
-import { bboxRule, geo, latLngRule } from "./official.js"
+import { geo } from "./official.js"
 import { Type, type Host, type TypeLambda } from "./types.js"
 
-export { bboxRule, geo, latLngRule }
+export { geo }
 
 /** The ids of the package's types (spec §13.3, "Identity"). */
 export const LATLNG_ID = "@haus-fmt/geo@1#LatLng"

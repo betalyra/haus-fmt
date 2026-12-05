@@ -32,8 +32,6 @@
  *   and `schema.haus` are spelled exactly. How a file is opened (no link
  *   followed at its last name, the file opened the one looked at, no
  *   blocking) is the file access's part: `nodeFiles` does it on Node and Bun.
- * - A package's rule documents (`rules/<name>.md`, packages.md §4) are looked
- *   at, not read: the package notes which it has, as regular files.
  *
  * Messages show paths relative to the root (or, for packages, to the
  * directory given's parent), never absolute ones.
@@ -59,7 +57,6 @@ export const MAX_READ = Math.max(MAX_MANIFEST_BYTES, MAX_SCHEMA_BYTES, MAX_PACKA
 /** The most schema files of one schema, the entry file included (spec §13.3). */
 const MAX_FILES = 256
 const PACKAGE_JSON = "package.json"
-const RULES = "rules"
 const EXTENSION = ".schema.haus"
 
 /** A schema file: `*.schema.haus`, or a package's `schema.haus` (`/` or `\` before it). */
@@ -315,19 +312,6 @@ const kindOrNone = function* (r: Reader, path: string): Step<FileKind | undefine
   }
 }
 
-/** The rule documents of the package in `dir`: each `rules/<name>.md` listed with that spelling, a regular file (not a link). */
-const ruleDocuments = function* (r: Reader, dir: string): Step<ReadonlySet<string>> {
-  if (!(yield* has(r, dir, RULES))) return new Set()
-  const rulesDir = join(dir, RULES)
-  const kind = yield* kindOrNone(r, rulesDir)
-  if (kind === undefined || kind === "link") return new Set()
-  const documents = new Set<string>()
-  for (const name of (yield* list(r, rulesDir)) ?? []) {
-    if (name.endsWith(".md") && (yield* kindOrNone(r, join(rulesDir, name))) === "file") documents.add(name.slice(0, -3))
-  }
-  return documents
-}
-
 /**
  * The package in the real directory `dir` (core §13.3): its manifest and
  * schema, regular files of at most 64 KiB and 1 MiB, spelled exactly; a
@@ -349,7 +333,7 @@ const packageIn = function* (r: Reader, dir: string, shownAs: string, origin: "d
   if (schema.kind === "missing") throw new ModuleError("import-not-found", `${manifest.name} has no ${PACKAGE_SCHEMA} next to its manifest (${shownAs})`)
   if (schema.kind === "link" || schema.kind === "special") return notRegular(r, `${manifest.name}: its ${PACKAGE_SCHEMA}`, schemaPath, schema)
   if (schema.kind === "large") throw new ModuleError("file-too-large", `${manifest.name}: its ${PACKAGE_SCHEMA} is larger than ${MAX_SCHEMA_BYTES / 1024 / 1024} MiB. It is not read`)
-  return packageOf({ manifest: got.text, schema: schema.text }, { kind: origin, path: shownAs }, yield* ruleDocuments(r, dir))
+  return packageOf({ manifest: got.text, schema: schema.text }, { kind: origin, path: shownAs })
 }
 
 /** A directory given (a package, a folder of packages, the build's root), resolved against `base`: its real path. */
@@ -371,7 +355,7 @@ const cwdOf = (files: { readonly cwd?: string | undefined }): string => resolve(
 
 /**
  * The walk reading the schema package in the directory `dir` (relative to
- * `cwd`): its manifest, schema and rule documents, and the version of a
+ * `cwd`): its manifest and schema, and the version of a
  * package.json beside it.
  */
 export const packageWalk = (dir: string, cwd: string): Walk<Package> =>
@@ -383,9 +367,8 @@ export const packageWalk = (dir: string, cwd: string): Walk<Package> =>
 
 /**
  * Read the schema package in the directory `dir` (core §13.3, packages.md
- * §2): its manifest, schema and rule documents, and the version of a
- * package.json beside it. A package value, with no rules of its own: add
- * them with `Package.withRule`.
+ * §2): its manifest and schema, and the version of a
+ * package.json beside it. Its rules are in its schema.
  *
  *   const acme = await readPackage("vendor/acme", nodeFiles)
  */
