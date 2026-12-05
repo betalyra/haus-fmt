@@ -178,11 +178,10 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if !ok {
 			return w.jsonMismatch(j, t, "a string")
 		}
-		v := variantOwned(rt.name, []haus.Value{s})
-		if err := timeProblem(timeRules()[rt.name], rt.name, v, s.String()); err != nil {
+		if err := timeProblem(timeRule(rt.name), rt.name, s.String()); err != nil {
 			return nil, w.fail(haus.CodeInvalidTime, "%v", err)
 		}
-		return v, nil
+		return variantOwned(rt.name, []haus.Value{s}), nil
 	case kBytes:
 		s, ok := j.(haus.String)
 		if !ok {

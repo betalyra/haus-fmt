@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"math"
 	"slices"
 	"sync"
 	"unicode/utf8"
@@ -26,9 +27,9 @@ const (
 // dfa is an automaton's DFA, immutable once built. State 0 is the start.
 type dfa struct {
 	once   sync.Once
-	ok     bool        // it was built within the bounds
-	bounds []rune      // the code points where a character class starts, from 0
-	ascii  [128]uint16 // the class of each ASCII character
+	ok     bool       // it was built within the bounds
+	bounds []rune     // the code points where a character class starts, from 0
+	ascii  [128]int32 // the class of each ASCII character
 	nclass int
 	// By state and class (state × nclass + class): the next state, times
 	// nclass, or -1 if no position reads the character; and the step's index
@@ -40,11 +41,23 @@ type dfa struct {
 	// By state: the index in its set of the position that may end the
 	// text, -1 if none; and the tags crossed at the end.
 	final, finalSeq []int32
-	// single is set when every state is one position; seq then gives, by
-	// entry, the tags crossed on its step.
-	single bool
-	seq    []int32
+	// single is set when every state is one position; fwd then gives, by
+	// entry, the next state and the tags crossed on its step, and finalEvs
+	// by state the tags crossed at the end.
+	single   bool
+	fwd      []dstep
+	finalEvs []evSpan
+	events   []int32 // the tag events of the steps, a span of them each
 }
+
+// dstep is a step of a DFA whose states are single positions.
+type dstep struct {
+	next int32 // as in next
+	evs  evSpan
+}
+
+// evSpan is a span of dfa.events: the events of one tag sequence.
+type evSpan struct{ lo, hi uint16 }
 
 type dback struct{ from, seq int32 }
 
@@ -74,7 +87,7 @@ func (d *dfa) build(a *automaton) {
 		return
 	}
 	for c := range d.ascii {
-		d.ascii[c] = uint16(d.class(rune(c)))
+		d.ascii[c] = int32(d.class(rune(c)))
 	}
 	ids := map[string]int32{}
 	var sets [][]int32
@@ -96,6 +109,7 @@ func (d *dfa) build(a *automaton) {
 		b  dback
 	}
 	var next []entry
+	var seqs []int32 // by entry, the tags crossed on the step to its first position
 	seen := make([]bool, len(a.sets))
 	for s := 0; s < len(sets); s++ {
 		if len(sets) > maxDFAStates || len(sets)*d.nclass > maxDFAEntries {
@@ -127,7 +141,7 @@ func (d *dfa) build(a *automaton) {
 				return
 			}
 			if len(next) == 0 {
-				d.next, d.step, d.seq = append(d.next, -1), append(d.step, -1), append(d.seq, 0)
+				d.next, d.step, seqs = append(d.next, -1), append(d.step, -1), append(seqs, 0)
 				continue
 			}
 			slices.SortFunc(next, func(x, y entry) int { return int(x.to - y.to) })
@@ -145,11 +159,51 @@ func (d *dfa) build(a *automaton) {
 				d.backs = append(d.backs, back)
 			}
 			d.next, d.step = append(d.next, add(to)*int32(d.nclass)), append(d.step, id)
-			d.seq = append(d.seq, back[0].seq)
+			seqs = append(seqs, back[0].seq)
 		}
 	}
 	d.ok = true
-	d.single = !slices.ContainsFunc(sets, func(s []int32) bool { return len(s) > 1 })
+	d.single = !slices.ContainsFunc(sets, func(s []int32) bool { return len(s) > 1 }) && d.forward(a, seqs)
+}
+
+// forward builds the table of steps of a DFA whose states are single
+// positions, each with the span of its tag events, unless the events are
+// too many for the spans; seqs gives the tags crossed by entry. Where a use
+// of a named pattern opens is never read, only whether it closed: those
+// events are left out.
+func (d *dfa) forward(a *automaton, seqs []int32) bool {
+	spans := map[int32]evSpan{}
+	span := func(seq int32) evSpan {
+		if seq == 0 {
+			return evSpan{}
+		}
+		sp, ok := spans[seq]
+		if !ok {
+			lo := len(d.events)
+			for _, ev := range a.seqs[seq] {
+				if ev%2 == 1 || a.tags[ev/2].capture {
+					d.events = append(d.events, ev)
+				}
+			}
+			sp = evSpan{uint16(lo), uint16(len(d.events))}
+			spans[seq] = sp
+		}
+		return sp
+	}
+	fwd := make([]dstep, len(d.next))
+	for i, n := range d.next {
+		fwd[i] = dstep{n, span(seqs[i])}
+	}
+	finalEvs := make([]evSpan, len(d.finalSeq))
+	for i, seq := range d.finalSeq {
+		finalEvs[i] = span(seq)
+	}
+	if len(d.events) > math.MaxUint16 {
+		d.events = nil
+		return false
+	}
+	d.fwd, d.finalEvs = fwd, finalEvs
+	return true
 }
 
 func backWords(b []dback) []int32 {
@@ -182,59 +236,94 @@ func (a *automaton) run(text string, caps []int32) ([]int32, bool) {
 // whether it may end there.
 func (d *dfa) walk(text string) (int32, bool) {
 	next := d.next
-	s := int32(0)
-	for _, r := range text {
-		if s = next[s+int32(d.charClass(r))]; s < 0 {
+	s, at := int32(0), 0
+	for ; at < len(text) && text[at] < utf8.RuneSelf; at++ {
+		if s = next[s+d.ascii[text[at]]]; s < 0 {
 			return 0, false
 		}
+	}
+	for at < len(text) {
+		c, size := d.classAt(text, at)
+		if s = next[s+c]; s < 0 {
+			return 0, false
+		}
+		at += size
 	}
 	return s, d.final[s/int32(d.nclass)] >= 0
 }
 
-func (d *dfa) charClass(r rune) int {
-	if r < 128 {
-		return int(d.ascii[r])
+// classAt is the class of the character at text[at], and its size; the
+// loops look an ASCII character up in d.ascii themselves where they can.
+func (d *dfa) classAt(text string, at int) (int32, int) {
+	if b := text[at]; b < utf8.RuneSelf {
+		return d.ascii[b], 1
 	}
-	return d.class(r)
+	r, size := utf8.DecodeRuneInString(text[at:])
+	return int32(d.class(r)), size
 }
 
 // resetCaps returns caps with 2 entries per tag, each -1.
 func (a *automaton) resetCaps(caps []int32) []int32 {
-	if n := 2 * len(a.tags); cap(caps) < n {
+	n := 2 * len(a.tags)
+	if n > len(unsetCaps) {
 		caps = make([]int32, n)
-	} else {
-		caps = caps[:n]
+		for i := range caps {
+			caps[i] = -1
+		}
+		return caps
 	}
+	if cap(caps) < n {
+		caps = make([]int32, n)
+	}
+	caps = caps[:n]
+	copy(caps, unsetCaps[:n])
+	return caps
+}
+
+// unsetCaps are the offsets of tags that took no part, as many as fit the
+// buffer on the stack.
+var unsetCaps = func() (caps [capsOnStack]int32) {
 	for i := range caps {
 		caps[i] = -1
 	}
 	return caps
-}
+}()
 
 // runForward is run for a DFA whose states are single positions: the one
 // reading is the path walked, and a tag crossed again overwrites its offset.
 func (a *automaton) runForward(text string, caps []int32) ([]int32, bool) {
 	d := &a.dfa
 	caps = a.resetCaps(caps)
-	next, seqs := d.next, d.seq
-	s := int32(0)
-	for at, r := range text {
-		i := s + int32(d.charClass(r))
-		if s = next[i]; s < 0 {
+	fwd, events, ascii := d.fwd, d.events, &d.ascii
+	s, at := int32(0), 0
+	// A byte a character up to the first beyond ASCII, then by characters.
+	for ; at < len(text) && text[at] < utf8.RuneSelf; at++ {
+		st := fwd[s+ascii[text[at]]]
+		if s = st.next; s < 0 {
 			return nil, false
 		}
-		if seq := seqs[i]; seq != 0 {
-			for _, ev := range a.seqs[seq] {
-				caps[ev] = int32(at)
-			}
+		for k := st.evs.lo; k < st.evs.hi; k++ {
+			caps[events[k]] = int32(at)
 		}
+	}
+	for at < len(text) {
+		c, size := d.classAt(text, at)
+		st := fwd[s+c]
+		if s = st.next; s < 0 {
+			return nil, false
+		}
+		for k := st.evs.lo; k < st.evs.hi; k++ {
+			caps[events[k]] = int32(at)
+		}
+		at += size
 	}
 	s /= int32(d.nclass)
 	if d.final[s] < 0 {
 		return nil, false
 	}
-	for _, ev := range a.seqs[d.finalSeq[s]] {
-		caps[ev] = int32(len(text))
+	end := d.finalEvs[s]
+	for k := end.lo; k < end.hi; k++ {
+		caps[events[k]] = int32(len(text))
 	}
 	return caps, true
 }
@@ -249,15 +338,17 @@ func (a *automaton) runBack(text string, caps []int32) ([]int32, bool) {
 	if len(text) > len(buf) {
 		taken = make([]int32, 0, len(text))
 	}
-	ascii := true
-	s := int32(0) // a state times nclass
-	for _, r := range text {
-		ascii = ascii && r < 128
-		i := s + int32(d.charClass(r))
+	oneByte := true // every character is one byte
+	s := int32(0)   // a state times nclass
+	for at := 0; at < len(text); {
+		c, size := d.classAt(text, at)
+		oneByte = oneByte && size == 1
+		i := s + c
 		if s = d.next[i]; s < 0 {
 			return nil, false
 		}
 		taken = append(taken, i)
+		at += size
 	}
 	s /= int32(d.nclass)
 	at := d.final[s]
@@ -275,7 +366,7 @@ func (a *automaton) runBack(text string, caps []int32) ([]int32, bool) {
 	mark(d.finalSeq[s], int32(len(text)))
 	end := len(text)
 	for k := len(taken) - 1; k >= 0; k-- {
-		if ascii {
+		if oneByte {
 			end--
 		} else {
 			_, size := utf8.DecodeLastRuneInString(text[:end])

@@ -3,7 +3,6 @@ package schema
 import (
 	"math/bits"
 	"slices"
-	"strconv"
 	"unicode/utf8"
 )
 
@@ -102,8 +101,11 @@ type automaton struct {
 	final []int32    // by state: the tags crossed after it at the end, or -1
 	seqs  [][]int32  // tag sequences: a tag t opens as 2t, closes as 2t+1
 	tags  []tagInfo
-	post  []int32 // the tags, innermost first and left to right (§9.2)
-	dfa   dfa     // its states, cached as texts reach them
+	// post are the tags checked after the match, innermost first and left
+	// to right (§9.2): integer captures, and uses of named patterns with
+	// conditions.
+	post []int32
+	dfa  dfa // its states, cached as texts reach them
 }
 
 type aedge struct{ to, seq int32 }
@@ -315,7 +317,9 @@ func (b *gbuild) build(p *pat) frag {
 			b.a.tags[t].lo, b.a.tags[t].hi = r[0], r[1]
 		}
 		out := b.wrap(b.build(p.kids[0]), t)
-		b.a.post = append(b.a.post, t)
+		if p.integer() {
+			b.a.post = append(b.a.post, t) // a range to check
+		}
 		return out
 	case pCount:
 		n, m := int(p.n), int(p.m)
@@ -679,33 +683,47 @@ func capText(text string, caps []int32, t int32) string { return text[caps[2*t]:
 // each named pattern's conditions that took part, innermost first; isMsg is
 // the is condition's otherwise.
 func (a *automaton) postOrder(text string, caps []int32, isMsg *string) (string, bool) {
+	// The values of the integer captures that took part, by tag, each read
+	// once: a capture comes before the use of a named pattern it is in.
+	var buf [capsOnStack / 2]int64
+	ints := buf[:0]
+	if len(a.tags) <= len(buf) {
+		ints = buf[:len(a.tags)]
+	} else {
+		ints = make([]int64, len(a.tags))
+	}
+	var envBuf [argsOnStack]rval // the captures of a use, for its conditions
 	for _, t := range a.post {
 		if !tookPart(caps, t) {
 			continue
 		}
 		tg := &a.tags[t]
 		if tg.capture {
-			if !tg.integer {
-				continue
-			}
 			v := digitsValue(capText(text, caps, t))
 			if v < tg.lo || v > tg.hi {
 				return messageOr(isMsg, "a capture is out of its range"), true
 			}
+			ints[t] = v
 			continue
 		}
-		var buf [argsOnStack]rval
-		env := buf[:0]
-		if tg.np.nslot <= len(buf) {
-			env = buf[:tg.np.nslot]
+		var env []rval
+		if tg.np.nslot <= len(envBuf) {
+			env = envBuf[:tg.np.nslot]
 		} else {
 			env = make([]rval, tg.np.nslot)
 		}
 		for j, ct := range tg.caps {
-			env[j] = capValue(text, caps, ct, tg.np.caps[j].integer)
+			switch {
+			case ct < 0 || !tookPart(caps, ct):
+				env[j] = rval{}
+			case a.tags[ct].integer:
+				env[j] = rval{k: rInt, i: ints[ct]}
+			default:
+				env[j] = rval{k: rText, s: capText(text, caps, ct)}
+			}
 		}
 		for _, cd := range tg.np.conds {
-			if !evalExpr(cd.expr, env).truth() {
+			if !holds(cd, env) {
 				if cd.other != nil {
 					return *cd.other, true
 				}
@@ -728,12 +746,9 @@ func capValue(text string, caps []int32, t int32, integer bool) rval {
 	return rval{k: rText, s: s}
 }
 
-// digitsValue is the value of an integer capture's text, decimal digits.
+// digitsValue is the value of an integer capture's text: decimal digits, at
+// most maxDigits of them (§7), which int64 holds.
 func digitsValue(s string) int64 {
-	if len(s) > 18 {
-		v, _ := strconv.ParseInt(s, 10, 64)
-		return v
-	}
 	v := int64(0)
 	for i := 0; i < len(s); i++ {
 		v = 10*v + int64(s[i]-'0')
