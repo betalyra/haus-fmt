@@ -43,44 +43,63 @@ var stdTime = func() map[string]bool {
 	return m
 }()
 
-// timeRules are the compiled rules of std/time's types, by name, compiled
-// from its schema the first time a value is checked.
-var timeRules = sync.OnceValue(func() map[string]*typeRule {
+// namedRule is a type's name and its compiled rule.
+type namedRule struct {
+	name string
+	rule *typeRule
+}
+
+// timeRules are the compiled rules of std/time's types, in the order of
+// TimeTypes, compiled from its schema the first time a value is checked.
+var timeRules = sync.OnceValue(func() []namedRule {
 	s, err := Parse([]byte(stdText("time")))
 	if err != nil {
 		panic(fmt.Sprintf("schema: std/time doesn't compile: %v", err))
 	}
-	rules := map[string]*typeRule{}
+	byName := map[string]*typeRule{}
 	for _, def := range s.definitions {
-		rules[def.Name] = def.template.lang
+		byName[def.Name] = def.template.lang
 	}
-	for _, name := range TimeTypes {
-		if rules[name] == nil {
+	rules := make([]namedRule, len(TimeTypes))
+	for i, name := range TimeTypes {
+		if byName[name] == nil {
 			panic("schema: std/time has no rule for " + name)
 		}
+		rules[i] = namedRule{name, byName[name]}
 	}
 	return rules
 })
+
+// timeRule is the rule of the std/time type name, nil if there is none: the
+// types are few, and a scan finds one sooner than a map.
+func timeRule(name string) *typeRule {
+	for _, r := range timeRules() {
+		if r.name == name {
+			return r.rule
+		}
+	}
+	return nil
+}
 
 // CheckTime reports whether text is a valid value of the std/time type
 // typeName ("Date", "Instant", …), by the type's rule
 // (spec/std/time.schema.haus), and if not, why: nil if it is.
 func CheckTime(typeName, text string) error {
-	rule, ok := timeRules()[typeName]
-	if !ok {
+	rule := timeRule(typeName)
+	if rule == nil {
 		return fmt.Errorf("%s is not a std/time type", typeName)
 	}
 	s, err := haus.NewString(text)
 	if err != nil {
 		return fmt.Errorf("the text of a %s is not UTF-8", typeName)
 	}
-	return timeProblem(rule, typeName, variantOwned(typeName, []haus.Value{s}), text)
+	return timeProblem(rule, typeName, s.String())
 }
 
-// timeProblem checks v, typeName(text), with the type's rule: nil, or why
-// the rule rejects it.
-func timeProblem(rule *typeRule, typeName string, v haus.Value, text string) error {
-	if msg, bad := rule.check(v); bad {
+// timeProblem checks typeName(text) with the type's rule: nil, or why the
+// rule rejects it.
+func timeProblem(rule *typeRule, typeName, text string) error {
+	if msg, bad := rule.checkString(typeName, text); bad {
 		return fmt.Errorf("%s is not a valid %s: %s", `"`+quote(text)+`"`, typeName, msg)
 	}
 	return nil

@@ -61,9 +61,22 @@ func sameMatch(t *testing.T, a *automaton, text string) {
 	t.Helper()
 	got, gotOK := a.run(text, nil)
 	want, wantOK := a.simulate(text, nil)
-	if gotOK != wantOK || gotOK && !slices.Equal(got, want) {
+	if gotOK != wantOK || gotOK && !slices.Equal(readCaps(a, got), readCaps(a, want)) {
 		t.Fatalf("%q: the DFA gives %v %v, the simulation %v %v", text, gotOK, got, wantOK, want)
 	}
+}
+
+// readCaps are the offsets of caps that a check reads: both of a capture,
+// where a use of a named pattern closes.
+func readCaps(a *automaton, caps []int32) []int32 {
+	var out []int32
+	for t, tg := range a.tags {
+		if tg.capture {
+			out = append(out, caps[2*t])
+		}
+		out = append(out, caps[2*t+1])
+	}
+	return out
 }
 
 func TestDFAAsSimulation(t *testing.T) {

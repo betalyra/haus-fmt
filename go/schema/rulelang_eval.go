@@ -70,6 +70,7 @@ type cfn struct {
 type ccond struct {
 	is    *cis
 	expr  *cexpr
+	prog  *prog // expr as a program, if the machine can run it
 	nan   []int // the slots of float binder names written in it (§6.6)
 	other *string
 }
@@ -101,6 +102,10 @@ const (
 type typeRule struct {
 	tag   *ctag
 	cases map[string]*crule
+	// only is the one case clause of a rule that has one, and onlyTag its
+	// tag, looked up without the map.
+	only    *crule
+	onlyTag string
 }
 
 // ctag is a compiled tag clause.
@@ -177,9 +182,11 @@ func (c *ruleChecker) compileFn(name string) *cfn {
 	return f
 }
 
-// compileCond compiles an expression condition.
-func (c *ruleChecker) compileCond(cd *cond, slots map[string]int, floats map[string]bool) *ccond {
+// compileCond compiles an expression condition; kinds are the kinds of the
+// slots.
+func (c *ruleChecker) compileCond(cd *cond, slots map[string]int, kinds []rkind, floats map[string]bool) *ccond {
 	out := &ccond{expr: c.compileExpr(cd.expr, slots, nil), other: cd.other}
+	out.prog = compileProg(out.expr, kinds)
 	seen := map[string]bool{}
 	var names func(e *expr)
 	names = func(e *expr) {
@@ -206,9 +213,11 @@ func (c *ruleChecker) compileRule(r *ruleSpec, infos []*clauseInfo) *typeRule {
 		}
 		cr := &crule{binds: info.binds}
 		slots := map[string]int{}
+		var kinds []rkind
 		floats := map[string]bool{}
 		for _, b := range info.binds {
 			slots[b.name] = len(slots)
+			kinds = append(kinds, bindKind(b.kind))
 			if b.kind == kdCFloat32 || b.kind == kdCFloat64 {
 				floats[b.name] = true
 			}
@@ -219,12 +228,13 @@ func (c *ruleChecker) compileRule(r *ruleSpec, infos []*clauseInfo) *typeRule {
 			}
 			for _, cp := range info.caps[cd].caps {
 				slots[cp.name] = len(slots)
+				kinds = append(kinds, capKind(cp))
 			}
 		}
 		cr.nslot = len(slots)
 		for _, cd := range cl.conds {
 			if cd.subject == "" {
-				cr.conds = append(cr.conds, c.compileCond(cd, slots, floats))
+				cr.conds = append(cr.conds, c.compileCond(cd, slots, kinds, floats))
 				continue
 			}
 			a := info.autos[cd.pat]
@@ -243,7 +253,34 @@ func (c *ruleChecker) compileRule(r *ruleSpec, infos []*clauseInfo) *typeRule {
 		}
 		out.cases[cl.binder.tag] = cr
 	}
+	if len(out.cases) == 1 {
+		for tag, cr := range out.cases {
+			out.only, out.onlyTag = cr, tag
+		}
+	}
 	return out
+}
+
+// bindKind is the kind of value a binder name of kind k holds; rDec stands
+// for the compared-only numbers.
+func bindKind(k kindT) rkind {
+	switch k {
+	case kdInt:
+		return rInt
+	case kdText:
+		return rText
+	case kdBytes:
+		return rBytes
+	}
+	return rDec
+}
+
+// capKind is the kind of value a capture holds.
+func capKind(cp *capInfo) rkind {
+	if cp.integer {
+		return rInt
+	}
+	return rText
 }
 
 // ── checking ─────────────────────────────────────────────────
@@ -264,11 +301,22 @@ func (r *typeRule) check(v haus.Value) (string, bool) {
 			return msg, true
 		}
 	}
-	cr := r.cases[tag]
+	cr := r.caseOf(tag)
 	if cr == nil {
 		return "", false
 	}
 	return cr.check(x)
+}
+
+// caseOf is the case clause of the tag, nil if none.
+func (r *typeRule) caseOf(tag string) *crule {
+	if r.only != nil {
+		if tag == r.onlyTag {
+			return r.only
+		}
+		return nil
+	}
+	return r.cases[tag]
 }
 
 // test checks a tag with a tag clause, without length first (§4.3).
@@ -281,7 +329,27 @@ func (t *ctag) test(tag string) (string, bool) {
 	return t.auto.postOrder(tag, caps, t.other)
 }
 
+// checkString checks tag(text), a variant of one string, as check checks
+// it, without the value.
+func (r *typeRule) checkString(tag, text string) (string, bool) {
+	if r.tag != nil {
+		return messageOr(r.tag.other, "does not match"), true // it has an argument
+	}
+	cr := r.caseOf(tag)
+	if cr == nil {
+		return "", false
+	}
+	return cr.run(func(b bindSpec) (rval, bool) {
+		return rval{k: rText, s: text}, len(b.path) == 1 && b.path[0] == 0 && b.kind == kdText
+	})
+}
+
 func (cr *crule) check(x haus.Variant) (string, bool) {
+	return cr.run(func(b bindSpec) (rval, bool) { return bindValue(x, b) })
+}
+
+// run checks the value whose binder names bind gives (§9.1).
+func (cr *crule) run(bind func(bindSpec) (rval, bool)) (string, bool) {
 	var env []rval
 	switch {
 	case cr.nslot <= argsOnStack:
@@ -294,7 +362,7 @@ func (cr *crule) check(x haus.Variant) (string, bool) {
 		env = make([]rval, cr.nslot)
 	}
 	for i, b := range cr.binds {
-		v, ok := bindValue(x, b)
+		v, ok := bind(b)
 		if !ok {
 			return "", false // not a value of the case: nothing to check
 		}
@@ -320,6 +388,9 @@ func holds(cd *ccond, env []rval) bool {
 		if env[s].k == rFloat && math.IsNaN(env[s].float()) {
 			return false
 		}
+	}
+	if cd.prog != nil {
+		return cd.prog.holds(env)
 	}
 	return evalExpr(cd.expr, env).truth()
 }

@@ -333,11 +333,13 @@ func (c *ruleChecker) patDef(d *patDef) *fail {
 	// 5. Ambiguity, with its own marker if it has conditions.
 	np.nslot = len(x.caps)
 	slots := map[string]int{}
+	kinds := make([]rkind, len(x.caps))
 	for i, cp := range x.caps {
 		slots[cp.name] = i
+		kinds[i] = capKind(cp)
 	}
 	for _, cd := range d.conds {
-		np.conds = append(np.conds, c.compileCond(cd, slots, nil))
+		np.conds = append(np.conds, c.compileCond(cd, slots, kinds, nil))
 	}
 	if _, f := c.automaton(d.body, np); f != nil {
 		return f
