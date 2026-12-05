@@ -15,10 +15,10 @@ mod code;
 mod wire;
 
 pub use automaton::{ABSENT, Automaton, Class, Tag};
-pub use code::{CapLoc, CmpOp, Literal, Number, Op};
+pub use code::{CapLoc, CmpOp, Code, Literal, Number, Op};
 
 use crate::Value;
-use code::{Env, Runs, Stack, V, eval};
+use code::{Env, Room, Runs, V, eval};
 use std::cell::RefCell;
 
 /// The fixed texts of a failure without `otherwise` (§9.3).
@@ -101,7 +101,7 @@ pub enum Test {
     /// `s is p`: the bound text, and the pattern.
     Is { bind: u32, matcher: Matcher },
     /// An expression of kind condition.
-    Expr(Vec<Op>),
+    Expr(Code),
 }
 
 /// A pattern as an `is` checks it (§9.2): length first, the match, then
@@ -173,7 +173,7 @@ impl Program {
         let binds = [V::Text(tag)];
         RUNS.with_borrow_mut(|runs| {
             runs.clear();
-            self.check_is(&clause.matcher, 0, &clause.otherwise, &binds, runs, &mut Stack::new(), false)
+            self.check_is(&clause.matcher, 0, &clause.otherwise, &binds, runs, &mut Room::new(), false)
         })
     }
 
@@ -198,18 +198,18 @@ impl Program {
     fn check_conditions(&self, clause: &CaseClause, binds: &[V]) -> Result<(), String> {
         RUNS.with_borrow_mut(|runs| {
             runs.clear();
-            let mut stack = Stack::new();
+            let mut room = Room::new();
             for c in &clause.conditions {
                 if c.nan.iter().any(|&i| matches!(binds[i as usize], V::Float(x) if x.is_nan())) {
                     return Err(message(&c.otherwise, NOT_HOLDING));
                 }
                 match &c.test {
                     Test::Is { bind, matcher } => {
-                        self.check_is(matcher, *bind, &c.otherwise, binds, runs, &mut stack, true)?;
+                        self.check_is(matcher, *bind, &c.otherwise, binds, runs, &mut room, true)?;
                     }
                     Test::Expr(code) => {
-                        let env = Env { binds, runs, captures: &clause.captures };
-                        if !eval(code, &env, &mut stack) {
+                        let env = Env::new(binds, runs, &clause.captures);
+                        if !eval(code, &env, &mut room) {
                             return Err(message(&c.otherwise, NOT_HOLDING));
                         }
                     }
@@ -230,17 +230,17 @@ impl Program {
         otherwise: &Option<String>,
         binds: &[V<'a>],
         runs: &mut Runs,
-        stack: &mut Stack<'a>,
+        room: &mut Room<'a>,
         length_first: bool,
     ) -> Result<(), String> {
         let V::Text(s) = binds[bind as usize] else { return Err(NO_MATCH.to_owned()) };
         if let Some(n) = m.bound.filter(|&n| length_first && too_long(s, n)) {
             return Err(format!("longer than {n} characters"));
         }
-        if !runs.push(bind, |out| m.automaton.run_into(s, out)) {
+        if !runs.push(bind, |out| m.automaton.run_append(s, out)) {
             return Err(message(otherwise, NO_MATCH));
         }
-        self.post_order(m, binds, runs, stack).map_err(|failed| match failed {
+        self.post_order(m, binds, runs, room).map_err(|failed| match failed {
             // Without a message of its own, the `is` condition's, else the fixed text.
             Failed::Range => message(otherwise, OUT_OF_RANGE),
             Failed::Condition(Some(own)) => own.clone(),
@@ -254,24 +254,24 @@ impl Program {
         m: &'a Matcher,
         binds: &[V<'a>],
         runs: &Runs,
-        stack: &mut Stack<'a>,
+        room: &mut Room<'a>,
     ) -> Result<(), Failed<'a>> {
-        let Some(last) = runs.len().checked_sub(1) else { return Ok(()) };
-        let span = |slot: u32| runs.span(binds, last, slot);
+        let Some(index) = runs.len().checked_sub(1) else { return Ok(()) };
+        let Some(last) = runs.get(binds, index) else { return Ok(()) };
         for check in &m.checks {
             match check {
                 Check::Range { slot, lo, hi } => {
-                    if let Some(text) = span(*slot)
-                        && !(*lo..=*hi).contains(&code::digits(text))
+                    if let Some(n) = last.int(*slot)
+                        && !(*lo..=*hi).contains(&n)
                     {
                         return Err(Failed::Range);
                     }
                 }
-                Check::Conditions { slot, pattern, captures } if span(*slot).is_some() => {
-                    let env = Env { binds, runs, captures };
+                Check::Conditions { slot, pattern, captures } if last.bounds(*slot).is_some() => {
+                    let env = Env::at(binds, runs, captures, index, last);
                     for c in &self.patterns[*pattern as usize] {
                         let holds = match &c.test {
-                            Test::Expr(code) => eval(code, &env, stack),
+                            Test::Expr(code) => eval(code, &env, room),
                             Test::Is { .. } => true,
                         };
                         if !holds {

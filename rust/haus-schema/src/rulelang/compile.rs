@@ -1770,7 +1770,7 @@ impl<'a> Compiler<'a> {
                 nan.push(i as u32);
             }
         }
-        Condition { test: Test::Expr(code), otherwise, nan }
+        Condition { test: Test::Expr(haus::rules::Code::new(code)), otherwise, nan }
     }
 
     /// An expression as operations, with its calls inlined (each parameter
