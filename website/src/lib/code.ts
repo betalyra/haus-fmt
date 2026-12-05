@@ -36,7 +36,7 @@ export const hausTheme: ThemeRegistrationRaw = {
   },
   tokenColors: [
     { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: ink3, fontStyle: "italic" } },
-    { scope: ["constant.other.variant.haus", "entity.name.type", "support.type", "support.class", "entity.name.class", "storage.type.rust"], settings: { foreground: rose } },
+    { scope: ["variable.other.enummember.haus", "entity.name.type", "support.type", "support.class", "entity.name.class", "storage.type.rust"], settings: { foreground: rose } },
     { scope: ["string", "string.quoted", "punctuation.definition.string"], settings: { foreground: sap } },
     { scope: ["constant.numeric", "constant.character.escape", "constant.language"], settings: { foreground: sienna } },
     { scope: ["support.type.property-name", "variable.other.property", "meta.object-literal.key", "variable.parameter.type.haus"], settings: { foreground: ink } },

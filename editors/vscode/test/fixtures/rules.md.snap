@@ -7,40 +7,38 @@
   "haus-schema" fenced_code.block.language.markdown
 > pattern date = {year: digit*4 in 0..9999} "-" {month: digit*2 in 1..12}
   "pattern" keyword.other.pattern.haus
-  "date" entity.name.type.pattern.haus
+  "date" variable.other.constant.pattern.haus
   "=" keyword.operator.assignment.haus
-  "{" punctuation.section.capture.begin.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "year" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "digit" support.constant.character-set.haus
-  "*" keyword.operator.quantifier.haus
-  "4" constant.numeric.decimal.haus
+  "digit" support.constant.character-class.regexp.haus
+  "*4" keyword.operator.quantifier.regexp.haus
   "in" keyword.operator.in.haus
   "0" constant.numeric.decimal.haus
   ".." keyword.operator.range.haus
   "9999" constant.numeric.decimal.haus
-  "}" punctuation.section.capture.end.haus
-  "\"" string.quoted.double.haus
-  "-" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "{" punctuation.section.capture.begin.haus
+  "}" punctuation.definition.group.regexp.end.haus
+  "\"" string.regexp.haus
+  "-" string.regexp.haus
+  "\"" string.regexp.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "month" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "digit" support.constant.character-set.haus
-  "*" keyword.operator.quantifier.haus
-  "2" constant.numeric.decimal.haus
+  "digit" support.constant.character-class.regexp.haus
+  "*2" keyword.operator.quantifier.regexp.haus
   "in" keyword.operator.in.haus
   "1" constant.numeric.decimal.haus
   ".." keyword.operator.range.haus
   "12" constant.numeric.decimal.haus
-  "}" punctuation.section.capture.end.haus
+  "}" punctuation.definition.group.regexp.end.haus
 > type Date = closed < Date String >
   "type" keyword.other.type.haus
   "Date" entity.name.type.declaration.haus
   "=" keyword.operator.assignment.haus
   "closed" keyword.other.haus
   "<" punctuation.definition.variant.haus
-  "Date" constant.other.variant.haus
+  "Date" variable.other.enummember.haus
   "String" entity.name.type.haus
   ">" punctuation.definition.variant.haus
 >   by "RFC 3339"
@@ -50,21 +48,21 @@
   "\"" string.quoted.double.haus
 >   where Date(s): s is date otherwise "not a date"
   "where" keyword.control.where.haus
-  "Date" constant.other.variant.haus
+  "Date" variable.other.enummember.haus
   "(" punctuation.definition.parameters.begin.haus
   "s" variable.parameter.haus
   ")" punctuation.definition.parameters.end.haus
   ":" punctuation.separator.key-value.haus
   "s" variable.other.haus
   "is" keyword.operator.is.haus
-  "date" entity.name.type.pattern.haus
+  "date" variable.other.constant.pattern.haus
   "otherwise" keyword.control.otherwise.haus
   "\"" string.quoted.double.haus
   "not a date" string.quoted.double.haus
   "\"" string.quoted.double.haus
 >   ok  Date("2024-02-29")
   "ok" keyword.other.example.ok.haus
-  "Date" constant.other.variant.haus
+  "Date" variable.other.enummember.haus
   "(" meta.embedded.block.haus-schema
   "\"" string.quoted.double.haus
   "2024-02-29" string.quoted.double.haus
@@ -72,7 +70,7 @@
   ")" meta.embedded.block.haus-schema
 >   bad Date("2025-02-29")
   "bad" keyword.other.example.bad.haus
-  "Date" constant.other.variant.haus
+  "Date" variable.other.enummember.haus
   "(" meta.embedded.block.haus-schema
   "\"" string.quoted.double.haus
   "2025-02-29" string.quoted.double.haus

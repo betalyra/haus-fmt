@@ -19,6 +19,12 @@
       "include": "#rule"
     },
     {
+      "include": "#import"
+    },
+    {
+      "include": "#attribute"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -69,7 +75,7 @@
       "match": "(?:(?<=<)|(?<=\\|))\\s*([A-Z][A-Za-z0-9_]*)",
       "captures": {
         "1": {
-          "name": "constant.other.variant.haus"
+          "name": "variable.other.enummember.haus"
         }
       }
     },
@@ -90,10 +96,9 @@
       }
     },
     "keywords": {
-      "match": "\\b(closed|import)\\b|\\.\\.\\.",
+      "match": "\\b(closed)\\b|\\.\\.\\.",
       "name": "keyword.other.haus"
     },
-
     "fn-def": {
       "comment": "Rule language (spec/rules.md §3): `fn name(a, b) = expr`, up to the next top-level definition. A word may follow a number directly (`5in`), hence (?<=[0-9]) beside \\b.",
       "begin": "(?:(?<=[0-9])|\\b)(fn)\\s+([a-z_][A-Za-z0-9_]*)",
@@ -153,7 +158,7 @@
           "name": "keyword.other.pattern.haus"
         },
         "2": {
-          "name": "entity.name.type.pattern.haus"
+          "name": "variable.other.constant.pattern.haus"
         }
       },
       "end": "(?=(?:(?<=[0-9])|\\b)(?:type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
@@ -191,7 +196,7 @@
           "name": "keyword.other.chars.haus"
         },
         "2": {
-          "name": "entity.name.type.chars.haus"
+          "name": "variable.other.constant.chars.haus"
         }
       },
       "end": "(?=(?:(?<=[0-9])|\\b)(?:type|fn|pattern|chars|import)\\b(?!\\??\\s*:)|@)",
@@ -249,7 +254,7 @@
           "include": "#binder"
         },
         {
-          "name": "constant.other.variant.haus",
+          "name": "variable.other.enummember.haus",
           "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
         },
         {
@@ -269,7 +274,7 @@
       "begin": "\\b([A-Z][A-Za-z0-9_]*)\\s*(\\()",
       "beginCaptures": {
         "1": {
-          "name": "constant.other.variant.haus"
+          "name": "variable.other.enummember.haus"
         },
         "2": {
           "name": "punctuation.definition.parameters.begin.haus"
@@ -289,7 +294,7 @@
           "include": "#binder"
         },
         {
-          "name": "constant.other.variant.haus",
+          "name": "variable.other.enummember.haus",
           "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
         },
         {
@@ -343,7 +348,6 @@
       "name": "keyword.operator.assignment.haus",
       "match": "(?<![=!<>])=(?!=)"
     },
-
     "pattern": {
       "comment": "Pattern syntax (spec/rules.md §5.1).",
       "patterns": [
@@ -351,7 +355,18 @@
           "include": "source.haus#comments"
         },
         {
-          "include": "source.haus#string"
+          "comment": "A literal of a pattern: highlighted as a regular expression, apart from messages.",
+          "name": "string.regexp.haus",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "include": "source.haus#bidi"
+            },
+            {
+              "include": "source.haus#escape"
+            }
+          ]
         },
         {
           "name": "keyword.operator.range.haus",
@@ -367,15 +382,15 @@
           "include": "#quantifier"
         },
         {
-          "name": "keyword.operator.alternation.haus",
+          "name": "keyword.operator.or.regexp.haus",
           "match": "\\|"
         },
         {
-          "name": "support.constant.character-set.haus",
+          "name": "support.constant.character-class.regexp.haus",
           "match": "\\b(?:digit|upper|lower|alpha|alnum)\\b"
         },
         {
-          "name": "entity.name.type.pattern.haus",
+          "name": "variable.other.constant.pattern.haus",
           "match": "\\b(?!(?:import|type|fn|pattern|chars|where|is|otherwise|in|by|ok|bad|tag|if|then|else|and|or|not|div|mod|has|len)\\b)[a-z_][A-Za-z0-9_]*\\b"
         }
       ]
@@ -384,13 +399,13 @@
       "begin": "\\(",
       "beginCaptures": {
         "0": {
-          "name": "punctuation.section.group.begin.haus"
+          "name": "punctuation.definition.group.regexp.begin.haus"
         }
       },
       "end": "\\)",
       "endCaptures": {
         "0": {
-          "name": "punctuation.section.group.end.haus"
+          "name": "punctuation.definition.group.regexp.end.haus"
         }
       },
       "patterns": [
@@ -404,7 +419,7 @@
       "begin": "(\\{)\\s*([a-z_][A-Za-z0-9_]*)\\s*(:)",
       "beginCaptures": {
         "1": {
-          "name": "punctuation.section.capture.begin.haus"
+          "name": "punctuation.definition.group.regexp.begin.haus"
         },
         "2": {
           "name": "variable.parameter.capture.haus"
@@ -416,7 +431,7 @@
       "end": "\\}",
       "endCaptures": {
         "0": {
-          "name": "punctuation.section.capture.end.haus"
+          "name": "punctuation.definition.group.regexp.end.haus"
         }
       },
       "patterns": [
@@ -440,27 +455,10 @@
       ]
     },
     "quantifier": {
-      "comment": "A suffix right after its part: `?`, `*`, `*n`, `*n..m`, `*n..`.",
+      "comment": "A suffix right after its part: `?`, `*`, `*n`, `*n..m`, `*n..`; the count belongs to it (`*4` is four times, not a product).",
       "match": "(\\?)|(\\*)(?:(0|[1-9](?:_?[0-9])*)(?:(\\.\\.)(0|[1-9](?:_?[0-9])*)?)?)?",
-      "captures": {
-        "1": {
-          "name": "keyword.operator.quantifier.haus"
-        },
-        "2": {
-          "name": "keyword.operator.quantifier.haus"
-        },
-        "3": {
-          "name": "constant.numeric.decimal.haus"
-        },
-        "4": {
-          "name": "keyword.operator.range.haus"
-        },
-        "5": {
-          "name": "constant.numeric.decimal.haus"
-        }
-      }
+      "name": "keyword.operator.quantifier.regexp.haus"
     },
-
     "expression": {
       "comment": "Condition syntax (spec/rules.md §6).",
       "patterns": [
@@ -571,6 +569,30 @@
           "include": "#expression"
         }
       ]
+    },
+    "import": {
+      "comment": "`import std/time (Date)`, `import @haus-fmt/money@1 (Money)`, `import ./common (Address)`: the module is a namespace.",
+      "match": "(?:(?<=[0-9])|\\b)(import)\\s+([@.A-Za-z0-9_/-]+)",
+      "captures": {
+        "1": {
+          "name": "keyword.other.import.haus"
+        },
+        "2": {
+          "name": "entity.name.namespace.haus"
+        }
+      }
+    },
+    "attribute": {
+      "comment": "`@deprecated(\"…\")` before a type or field.",
+      "match": "(@)([a-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.attribute.haus"
+        },
+        "2": {
+          "name": "entity.other.attribute-name.haus"
+        }
+      }
     }
   }
 }

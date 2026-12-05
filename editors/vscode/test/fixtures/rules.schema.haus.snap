@@ -5,90 +5,85 @@
   "//" comment.line.double-slash.haus
   " schema syntax. Not a valid schema everywhere; it covers the syntax." comment.line.double-slash.haus
 > import std/time (Date)
-  "import" keyword.other.haus
-  "std" variable.parameter.type.haus
-  "/" source.haus.schema
-  "time" variable.parameter.type.haus
+  "import" keyword.other.import.haus
+  "std/time" entity.name.namespace.haus
   " (" source.haus.schema
   "Date" entity.name.type.haus
   ")" source.haus.schema
 > 
 > chars hex = digit | "a".."f" | "A".."F"
   "chars" keyword.other.chars.haus
-  "hex" entity.name.type.chars.haus
+  "hex" variable.other.constant.chars.haus
   "=" keyword.operator.assignment.haus
-  "digit" support.constant.character-set.haus
-  "|" keyword.operator.alternation.haus
-  "\"" string.quoted.double.haus
-  "a" string.quoted.double.haus
-  "\"" string.quoted.double.haus
+  "digit" support.constant.character-class.regexp.haus
+  "|" keyword.operator.or.regexp.haus
+  "\"" string.regexp.haus
+  "a" string.regexp.haus
+  "\"" string.regexp.haus
   ".." keyword.operator.range.haus
-  "\"" string.quoted.double.haus
-  "f" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "|" keyword.operator.alternation.haus
-  "\"" string.quoted.double.haus
-  "A" string.quoted.double.haus
-  "\"" string.quoted.double.haus
+  "\"" string.regexp.haus
+  "f" string.regexp.haus
+  "\"" string.regexp.haus
+  "|" keyword.operator.or.regexp.haus
+  "\"" string.regexp.haus
+  "A" string.regexp.haus
+  "\"" string.regexp.haus
   ".." keyword.operator.range.haus
-  "\"" string.quoted.double.haus
-  "F" string.quoted.double.haus
-  "\"" string.quoted.double.haus
+  "\"" string.regexp.haus
+  "F" string.regexp.haus
+  "\"" string.regexp.haus
 > chars any = alpha | alnum | upper | lower
   "chars" keyword.other.chars.haus
-  "any" entity.name.type.chars.haus
+  "any" variable.other.constant.chars.haus
   "=" keyword.operator.assignment.haus
-  "alpha" support.constant.character-set.haus
-  "|" keyword.operator.alternation.haus
-  "alnum" support.constant.character-set.haus
-  "|" keyword.operator.alternation.haus
-  "upper" support.constant.character-set.haus
-  "|" keyword.operator.alternation.haus
-  "lower" support.constant.character-set.haus
+  "alpha" support.constant.character-class.regexp.haus
+  "|" keyword.operator.or.regexp.haus
+  "alnum" support.constant.character-class.regexp.haus
+  "|" keyword.operator.or.regexp.haus
+  "upper" support.constant.character-class.regexp.haus
+  "|" keyword.operator.or.regexp.haus
+  "lower" support.constant.character-class.regexp.haus
 > 
 > pattern date = {year: digit*4 in 0..9999} "-" {month: digit*2 in 1..12} "-" {day: digit*2 in 1..31}
   "pattern" keyword.other.pattern.haus
-  "date" entity.name.type.pattern.haus
+  "date" variable.other.constant.pattern.haus
   "=" keyword.operator.assignment.haus
-  "{" punctuation.section.capture.begin.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "year" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "digit" support.constant.character-set.haus
-  "*" keyword.operator.quantifier.haus
-  "4" constant.numeric.decimal.haus
+  "digit" support.constant.character-class.regexp.haus
+  "*4" keyword.operator.quantifier.regexp.haus
   "in" keyword.operator.in.haus
   "0" constant.numeric.decimal.haus
   ".." keyword.operator.range.haus
   "9999" constant.numeric.decimal.haus
-  "}" punctuation.section.capture.end.haus
-  "\"" string.quoted.double.haus
-  "-" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "{" punctuation.section.capture.begin.haus
+  "}" punctuation.definition.group.regexp.end.haus
+  "\"" string.regexp.haus
+  "-" string.regexp.haus
+  "\"" string.regexp.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "month" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "digit" support.constant.character-set.haus
-  "*" keyword.operator.quantifier.haus
-  "2" constant.numeric.decimal.haus
+  "digit" support.constant.character-class.regexp.haus
+  "*2" keyword.operator.quantifier.regexp.haus
   "in" keyword.operator.in.haus
   "1" constant.numeric.decimal.haus
   ".." keyword.operator.range.haus
   "12" constant.numeric.decimal.haus
-  "}" punctuation.section.capture.end.haus
-  "\"" string.quoted.double.haus
-  "-" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "{" punctuation.section.capture.begin.haus
+  "}" punctuation.definition.group.regexp.end.haus
+  "\"" string.regexp.haus
+  "-" string.regexp.haus
+  "\"" string.regexp.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "day" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "digit" support.constant.character-set.haus
-  "*" keyword.operator.quantifier.haus
-  "2" constant.numeric.decimal.haus
+  "digit" support.constant.character-class.regexp.haus
+  "*2" keyword.operator.quantifier.regexp.haus
   "in" keyword.operator.in.haus
   "1" constant.numeric.decimal.haus
   ".." keyword.operator.range.haus
   "31" constant.numeric.decimal.haus
-  "}" punctuation.section.capture.end.haus
+  "}" punctuation.definition.group.regexp.end.haus
 >   where day in 1..days_in(year, month) otherwise "the month has no such day"
   "where" keyword.control.where.haus
   "day" variable.other.haus
@@ -107,63 +102,51 @@
   "\"" string.quoted.double.haus
 > pattern counts = hex? hex* hex*2 hex*1..4 hex*2.. ("x" | "y")*0..1
   "pattern" keyword.other.pattern.haus
-  "counts" entity.name.type.pattern.haus
+  "counts" variable.other.constant.pattern.haus
   "=" keyword.operator.assignment.haus
-  "hex" entity.name.type.pattern.haus
-  "?" keyword.operator.quantifier.haus
-  "hex" entity.name.type.pattern.haus
-  "*" keyword.operator.quantifier.haus
-  "hex" entity.name.type.pattern.haus
-  "*" keyword.operator.quantifier.haus
-  "2" constant.numeric.decimal.haus
-  "hex" entity.name.type.pattern.haus
-  "*" keyword.operator.quantifier.haus
-  "1" constant.numeric.decimal.haus
-  ".." keyword.operator.range.haus
-  "4" constant.numeric.decimal.haus
-  "hex" entity.name.type.pattern.haus
-  "*" keyword.operator.quantifier.haus
-  "2" constant.numeric.decimal.haus
-  ".." keyword.operator.range.haus
-  "(" punctuation.section.group.begin.haus
-  "\"" string.quoted.double.haus
-  "x" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "|" keyword.operator.alternation.haus
-  "\"" string.quoted.double.haus
-  "y" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  ")" punctuation.section.group.end.haus
-  "*" keyword.operator.quantifier.haus
-  "0" constant.numeric.decimal.haus
-  ".." keyword.operator.range.haus
-  "1" constant.numeric.decimal.haus
+  "hex" variable.other.constant.pattern.haus
+  "?" keyword.operator.quantifier.regexp.haus
+  "hex" variable.other.constant.pattern.haus
+  "*" keyword.operator.quantifier.regexp.haus
+  "hex" variable.other.constant.pattern.haus
+  "*2" keyword.operator.quantifier.regexp.haus
+  "hex" variable.other.constant.pattern.haus
+  "*1..4" keyword.operator.quantifier.regexp.haus
+  "hex" variable.other.constant.pattern.haus
+  "*2.." keyword.operator.quantifier.regexp.haus
+  "(" punctuation.definition.group.regexp.begin.haus
+  "\"" string.regexp.haus
+  "x" string.regexp.haus
+  "\"" string.regexp.haus
+  "|" keyword.operator.or.regexp.haus
+  "\"" string.regexp.haus
+  "y" string.regexp.haus
+  "\"" string.regexp.haus
+  ")" punctuation.definition.group.regexp.end.haus
+  "*0..1" keyword.operator.quantifier.regexp.haus
 > pattern big = {n: "1".."9" digit*0..15 in 1..9007199254740991 div 86400}
   "pattern" keyword.other.pattern.haus
-  "big" entity.name.type.pattern.haus
+  "big" variable.other.constant.pattern.haus
   "=" keyword.operator.assignment.haus
-  "{" punctuation.section.capture.begin.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "n" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "\"" string.quoted.double.haus
-  "1" string.quoted.double.haus
-  "\"" string.quoted.double.haus
+  "\"" string.regexp.haus
+  "1" string.regexp.haus
+  "\"" string.regexp.haus
   ".." keyword.operator.range.haus
-  "\"" string.quoted.double.haus
-  "9" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "digit" support.constant.character-set.haus
-  "*" keyword.operator.quantifier.haus
-  "0" constant.numeric.decimal.haus
-  ".." keyword.operator.range.haus
-  "15" constant.numeric.decimal.haus
+  "\"" string.regexp.haus
+  "9" string.regexp.haus
+  "\"" string.regexp.haus
+  "digit" support.constant.character-class.regexp.haus
+  "*0..15" keyword.operator.quantifier.regexp.haus
   "in" keyword.operator.in.haus
   "1" constant.numeric.decimal.haus
   ".." keyword.operator.range.haus
   "9007199254740991" constant.numeric.decimal.haus
   "div" keyword.operator.arithmetic.haus
   "86400" constant.numeric.decimal.haus
-  "}" punctuation.section.capture.end.haus
+  "}" punctuation.definition.group.regexp.end.haus
 > 
 > fn leap(y) = y mod 4 == 0 and (y mod 100 != 0 or y mod 400 == 0)
   "fn" keyword.other.fn.haus
@@ -236,8 +219,8 @@
   "31" constant.numeric.decimal.haus
 > 
 > @deprecated("use Point")
-  "@" source.haus.schema
-  "deprecated" variable.parameter.type.haus
+  "@" punctuation.definition.attribute.haus
+  "deprecated" entity.other.attribute-name.haus
   "(" source.haus.schema
   "\"" string.quoted.double.haus
   "use Point" string.quoted.double.haus
@@ -249,7 +232,7 @@
   "=" keyword.operator.assignment.haus
   "closed" keyword.other.haus
   "<" punctuation.definition.variant.haus
-  "Pair" constant.other.variant.haus
+  "Pair" variable.other.enummember.haus
   " { " source.haus.schema
   "type" support.type.property-name.haus
   ":" punctuation.separator.key-value.haus
@@ -261,7 +244,7 @@
   "Int8" entity.name.type.haus
   " } " source.haus.schema
   "|" keyword.operator.row.haus
-  "Single" constant.other.variant.haus
+  "Single" variable.other.enummember.haus
   "Int8" entity.name.type.haus
   ">" punctuation.definition.variant.haus
 > 
@@ -271,7 +254,7 @@
   "=" keyword.operator.assignment.haus
   "closed" keyword.other.haus
   "<" punctuation.definition.variant.haus
-  "BBox" constant.other.variant.haus
+  "BBox" variable.other.enummember.haus
   "LatLng" entity.name.type.haus
   "LatLng" entity.name.type.haus
   ">" punctuation.definition.variant.haus
@@ -282,16 +265,16 @@
   "\"" string.quoted.double.haus
 >   where BBox(LatLng(south, _), LatLng(north, _)):
   "where" keyword.control.where.haus
-  "BBox" constant.other.variant.haus
+  "BBox" variable.other.enummember.haus
   "(" punctuation.definition.parameters.begin.haus
-  "LatLng" constant.other.variant.haus
+  "LatLng" variable.other.enummember.haus
   "(" punctuation.definition.parameters.begin.haus
   "south" variable.parameter.haus
   "," punctuation.separator.comma.haus
   "_" variable.language.wildcard.haus
   ")" punctuation.definition.parameters.end.haus
   "," punctuation.separator.comma.haus
-  "LatLng" constant.other.variant.haus
+  "LatLng" variable.other.enummember.haus
   "(" punctuation.definition.parameters.begin.haus
   "north" variable.parameter.haus
   "," punctuation.separator.comma.haus
@@ -338,16 +321,16 @@
   "0" constant.numeric.decimal.haus
 >   ok  BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09))
   "ok" keyword.other.example.ok.haus
-  "BBox" constant.other.variant.haus
+  "BBox" variable.other.enummember.haus
   "(" source.haus.schema
-  "LatLng" constant.other.variant.haus
+  "LatLng" variable.other.enummember.haus
   "(" source.haus.schema
   "38.69" constant.numeric.decimal.haus
   "," punctuation.separator.comma.haus
   "-9.23" constant.numeric.decimal.haus
   ")" source.haus.schema
   "," punctuation.separator.comma.haus
-  "LatLng" constant.other.variant.haus
+  "LatLng" variable.other.enummember.haus
   "(" source.haus.schema
   "38.80" constant.numeric.decimal.haus
   "," punctuation.separator.comma.haus
@@ -355,16 +338,16 @@
   "))" source.haus.schema
 >   bad BBox(LatLng(10, 0), LatLng(0, 1))
   "bad" keyword.other.example.bad.haus
-  "BBox" constant.other.variant.haus
+  "BBox" variable.other.enummember.haus
   "(" source.haus.schema
-  "LatLng" constant.other.variant.haus
+  "LatLng" variable.other.enummember.haus
   "(" source.haus.schema
   "10" constant.numeric.decimal.haus
   "," punctuation.separator.comma.haus
   "0" constant.numeric.decimal.haus
   ")" source.haus.schema
   "," punctuation.separator.comma.haus
-  "LatLng" constant.other.variant.haus
+  "LatLng" variable.other.enummember.haus
   "(" source.haus.schema
   "0" constant.numeric.decimal.haus
   "," punctuation.separator.comma.haus
@@ -377,7 +360,7 @@
   "=" keyword.operator.assignment.haus
   "closed" keyword.other.haus
   "<" punctuation.definition.variant.haus
-  "Duration" constant.other.variant.haus
+  "Duration" variable.other.enummember.haus
   "String" entity.name.type.haus
   ">" punctuation.definition.variant.haus
 >   by "ISO 8601"
@@ -387,7 +370,7 @@
   "\"" string.quoted.double.haus
 >   where Duration(s):
   "where" keyword.control.where.haus
-  "Duration" constant.other.variant.haus
+  "Duration" variable.other.enummember.haus
   "(" punctuation.definition.parameters.begin.haus
   "s" variable.parameter.haus
   ")" punctuation.definition.parameters.end.haus
@@ -395,65 +378,59 @@
 >     s is {zero: "PT0" ("." "0"*1..9)? "S"}
   "s" variable.other.haus
   "is" keyword.operator.is.haus
-  "{" punctuation.section.capture.begin.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "zero" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "\"" string.quoted.double.haus
-  "PT0" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "(" punctuation.section.group.begin.haus
-  "\"" string.quoted.double.haus
-  "." string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "0" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "*" keyword.operator.quantifier.haus
-  "1" constant.numeric.decimal.haus
-  ".." keyword.operator.range.haus
-  "9" constant.numeric.decimal.haus
-  ")" punctuation.section.group.end.haus
-  "?" keyword.operator.quantifier.haus
-  "\"" string.quoted.double.haus
-  "S" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "}" punctuation.section.capture.end.haus
+  "\"" string.regexp.haus
+  "PT0" string.regexp.haus
+  "\"" string.regexp.haus
+  "(" punctuation.definition.group.regexp.begin.haus
+  "\"" string.regexp.haus
+  "." string.regexp.haus
+  "\"" string.regexp.haus
+  "\"" string.regexp.haus
+  "0" string.regexp.haus
+  "\"" string.regexp.haus
+  "*1..9" keyword.operator.quantifier.regexp.haus
+  ")" punctuation.definition.group.regexp.end.haus
+  "?" keyword.operator.quantifier.regexp.haus
+  "\"" string.regexp.haus
+  "S" string.regexp.haus
+  "\"" string.regexp.haus
+  "}" punctuation.definition.group.regexp.end.haus
 >        | "-"? "P" ({days: digit*1..9 in 1..99} "D")? {t: "T"}?
-  "|" keyword.operator.alternation.haus
-  "\"" string.quoted.double.haus
-  "-" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "?" keyword.operator.quantifier.haus
-  "\"" string.quoted.double.haus
-  "P" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "(" punctuation.section.group.begin.haus
-  "{" punctuation.section.capture.begin.haus
+  "|" keyword.operator.or.regexp.haus
+  "\"" string.regexp.haus
+  "-" string.regexp.haus
+  "\"" string.regexp.haus
+  "?" keyword.operator.quantifier.regexp.haus
+  "\"" string.regexp.haus
+  "P" string.regexp.haus
+  "\"" string.regexp.haus
+  "(" punctuation.definition.group.regexp.begin.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "days" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "digit" support.constant.character-set.haus
-  "*" keyword.operator.quantifier.haus
-  "1" constant.numeric.decimal.haus
-  ".." keyword.operator.range.haus
-  "9" constant.numeric.decimal.haus
+  "digit" support.constant.character-class.regexp.haus
+  "*1..9" keyword.operator.quantifier.regexp.haus
   "in" keyword.operator.in.haus
   "1" constant.numeric.decimal.haus
   ".." keyword.operator.range.haus
   "99" constant.numeric.decimal.haus
-  "}" punctuation.section.capture.end.haus
-  "\"" string.quoted.double.haus
-  "D" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  ")" punctuation.section.group.end.haus
-  "?" keyword.operator.quantifier.haus
-  "{" punctuation.section.capture.begin.haus
+  "}" punctuation.definition.group.regexp.end.haus
+  "\"" string.regexp.haus
+  "D" string.regexp.haus
+  "\"" string.regexp.haus
+  ")" punctuation.definition.group.regexp.end.haus
+  "?" keyword.operator.quantifier.regexp.haus
+  "{" punctuation.definition.group.regexp.begin.haus
   "t" variable.parameter.capture.haus
   ":" punctuation.separator.key-value.haus
-  "\"" string.quoted.double.haus
-  "T" string.quoted.double.haus
-  "\"" string.quoted.double.haus
-  "}" punctuation.section.capture.end.haus
-  "?" keyword.operator.quantifier.haus
+  "\"" string.regexp.haus
+  "T" string.regexp.haus
+  "\"" string.regexp.haus
+  "}" punctuation.definition.group.regexp.end.haus
+  "?" keyword.operator.quantifier.regexp.haus
 >                                      otherwise "not a duration",
   "otherwise" keyword.control.otherwise.haus
   "\"" string.quoted.double.haus
@@ -509,7 +486,7 @@
   "}" punctuation.definition.set.end.haus
 >   ok  Duration("PT1H")
   "ok" keyword.other.example.ok.haus
-  "Duration" constant.other.variant.haus
+  "Duration" variable.other.enummember.haus
   "(" source.haus.schema
   "\"" string.quoted.double.haus
   "PT1H" string.quoted.double.haus
@@ -517,7 +494,7 @@
   ")" source.haus.schema
 >   bad Duration("P")
   "bad" keyword.other.example.bad.haus
-  "Duration" constant.other.variant.haus
+  "Duration" variable.other.enummember.haus
   "(" source.haus.schema
   "\"" string.quoted.double.haus
   "P" string.quoted.double.haus
@@ -539,19 +516,18 @@
   "where" keyword.control.where.haus
   "tag" variable.language.tag.haus
   "is" keyword.operator.is.haus
-  "upper" support.constant.character-set.haus
-  "*" keyword.operator.quantifier.haus
-  "3" constant.numeric.decimal.haus
+  "upper" support.constant.character-class.regexp.haus
+  "*3" keyword.operator.quantifier.regexp.haus
   "otherwise" keyword.control.otherwise.haus
   "\"" string.quoted.double.haus
   "three letters A-Z" string.quoted.double.haus
   "\"" string.quoted.double.haus
 >   ok  EUR
   "ok" keyword.other.example.ok.haus
-  "EUR" constant.other.variant.haus
+  "EUR" variable.other.enummember.haus
 >   ok  Note({ok: "a", where: 1, type: [True]})
   "ok" keyword.other.example.ok.haus
-  "Note" constant.other.variant.haus
+  "Note" variable.other.enummember.haus
   "({" source.haus.schema
   "ok" support.type.property-name.haus
   ":" punctuation.separator.key-value.haus
@@ -566,9 +542,9 @@
   "type" support.type.property-name.haus
   ":" punctuation.separator.key-value.haus
   " [" source.haus.schema
-  "True" constant.other.variant.haus
+  "True" variable.other.enummember.haus
   "]})" source.haus.schema
 >   bad Eur
   "bad" keyword.other.example.bad.haus
-  "Eur" constant.other.variant.haus
+  "Eur" variable.other.enummember.haus
 > 
