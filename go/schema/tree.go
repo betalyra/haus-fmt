@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -53,28 +52,6 @@ func (p place) read(c *fileCache, name string, limit int64) openResult {
 		return openResult{state: missing}
 	}
 	return readFile(filepath.Join(p.dir, name), limit)
-}
-
-// isRegular reports whether p has the regular file dir/name, each name
-// listed by its directory with that spelling and neither a symbolic link,
-// without reading it.
-func (p place) isRegular(c *fileCache, dir, name string) bool {
-	if p.tree != nil {
-		typ, ok, err := p.tree.entry(path.Join(p.inner, dir, name))
-		return err == nil && ok && typ.IsRegular()
-	}
-	if ok, err := c.lists(p.dir, dir); err != nil || !ok {
-		return false
-	}
-	sub := filepath.Join(p.dir, dir)
-	if fi, err := os.Lstat(sub); err != nil || !fi.IsDir() {
-		return false
-	}
-	if ok, err := c.lists(sub, name); err != nil || !ok {
-		return false
-	}
-	fi, err := os.Lstat(filepath.Join(sub, name))
-	return err == nil && fi.Mode().IsRegular()
 }
 
 // tree is a file tree given in code. Its id names it in keys and messages

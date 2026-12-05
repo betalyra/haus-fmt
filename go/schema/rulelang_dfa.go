@@ -254,7 +254,7 @@ func (d *dfa) walk(text string) (int32, bool) {
 
 // classAt is the class of the character at text[at], and its size; the
 // loops look an ASCII character up in d.ascii themselves where they can.
-func (d *dfa) classAt(text string, at int) (int32, int) {
+func (d *dfa) classAt(text string, at int) (class int32, size int) {
 	if b := text[at]; b < utf8.RuneSelf {
 		return d.ascii[b], 1
 	}

@@ -583,7 +583,7 @@ func evalExpr(e *cexpr, env []rval) rval {
 // call evaluates a function's body on its arguments.
 func call(e *cexpr, env []rval) rval {
 	var buf [argsOnStack]rval
-	frame := buf[:0]
+	var frame []rval
 	if len(e.kids) <= len(buf) {
 		frame = buf[:len(e.kids)]
 	} else {

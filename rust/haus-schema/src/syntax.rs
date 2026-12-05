@@ -150,9 +150,7 @@ pub fn unknown_type(name: &str) -> String {
         "LatLng" | "BBox" => format!(
             "unknown type {name} (import it with: import @haus-fmt/geo ({name}), and install @haus-fmt/geo with your package manager)"
         ),
-        "Uuid" => format!(
-            "unknown type {name} (import it with: import std/uuid ({name}))"
-        ),
+        "Uuid" => format!("unknown type {name} (import it with: import std/uuid ({name}))"),
         _ if STD_TIME.contains(&name) => format!("unknown type {name} (import it with: import std/time ({name}))"),
         _ => format!("unknown type {name}"),
     }

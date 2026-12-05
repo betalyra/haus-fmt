@@ -469,11 +469,11 @@ func (r bitRows) row(i int) []uint64 { return r.bits[i*r.words : (i+1)*r.words] 
 // Built from the alphabet cut into atoms at the boundaries of the sets: a
 // set's row is the union of its atoms' rows, and an atom's row the
 // positions whose sets hold it.
-func (a *automaton) meetRows() (bitRows, []int) {
+func (a *automaton) meetRows() (rows bitRows, of []int) {
 	ids := map[string]int{}
 	var sets []*charSet
 	var members [][]int32
-	of := make([]int, len(a.sets))
+	of = make([]int, len(a.sets))
 	for x := 1; x < len(a.sets); x++ {
 		s := a.sets[x]
 		ends := make([]int32, 0, 2*len(s.ranges))
@@ -686,7 +686,7 @@ func (a *automaton) postOrder(text string, caps []int32, isMsg *string) (string,
 	// The values of the integer captures that took part, by tag, each read
 	// once: a capture comes before the use of a named pattern it is in.
 	var buf [capsOnStack / 2]int64
-	ints := buf[:0]
+	var ints []int64
 	if len(a.tags) <= len(buf) {
 		ints = buf[:len(a.tags)]
 	} else {
