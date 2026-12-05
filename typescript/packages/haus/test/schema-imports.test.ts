@@ -25,7 +25,7 @@ describe("missing imports", () => {
     expect(date.offset).toBe(15)
 
     const geo = schemaError("type A = { at: LatLng }")
-    expect(geo.reason).toBe("unknown type LatLng; import it with: import @haus-fmt/geo (LatLng), and install @haus-fmt/geo with your package manager")
+    expect(geo.reason).toBe("unknown type LatLng; import it with: import @haus-fmt/geo (LatLng)")
     expect(geo.missingImport).toEqual({ module: "@haus-fmt/geo", name: "LatLng" })
 
     expect(schemaError("type A = Strin").missingImport).toBeUndefined()

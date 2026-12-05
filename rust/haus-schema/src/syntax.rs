@@ -137,7 +137,7 @@ pub const PRELUDE: &[(&str, usize)] = &[
     ("Stream", 1),
 ];
 
-/// The types of std/time (spec §13.2), the only standard module.
+/// The types of std/time (spec §13.2).
 pub const STD_TIME: [&str; 8] =
     ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"];
 
@@ -151,7 +151,7 @@ pub fn unknown_type(name: &str) -> String {
             "unknown type {name} (import it with: import @haus-fmt/geo ({name}), and install @haus-fmt/geo with your package manager)"
         ),
         "Uuid" => format!(
-            "unknown type {name} (import it with: import @haus-fmt/uuid ({name}), and install @haus-fmt/uuid with your package manager)"
+            "unknown type {name} (import it with: import std/uuid ({name}))"
         ),
         _ if STD_TIME.contains(&name) => format!("unknown type {name} (import it with: import std/time ({name}))"),
         _ => format!("unknown type {name}"),

@@ -1658,9 +1658,7 @@ class _Checker:
             module = "@haus-fmt/geo"
         if module is None:
             self.fail("unknown-type", f"unknown type {name}", pos)
-        how = f"import it with: import {module} ({name})" + (
-            f", and install {module} with your package manager" if module.startswith("@") else ""
-        )
+        how = f"import it with: import {module} ({name})"
         self.fail("unknown-type", f"unknown type {name}; {how}", pos, hint=f"I{how[1:]}.")
 
     def ref_to(self, inst: Instance, pos: int) -> RefType:

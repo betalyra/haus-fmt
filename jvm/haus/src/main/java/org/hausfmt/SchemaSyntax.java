@@ -1186,12 +1186,10 @@ final class SchemaSyntax {
   /** The message for an unknown type, with how to import it if it is a well-known one. */
   static String unknownType(String name) {
     if (name.equals("Money") || name.equals("Currency")) {
-      return "unknown type " + name + " (import it with: import @haus-fmt/money (" + name
-          + "), and install @haus-fmt/money with your package manager)";
+      return "unknown type " + name + " (import it with: import @haus-fmt/money (" + name + "))";
     }
     if (name.equals("LatLng") || name.equals("BBox")) {
-      return "unknown type " + name + " (import it with: import @haus-fmt/geo (" + name
-          + "), and install @haus-fmt/geo with your package manager)";
+      return "unknown type " + name + " (import it with: import @haus-fmt/geo (" + name + "))";
     }
     String module = StdModules.moduleOf(name);
     if (module != null) {

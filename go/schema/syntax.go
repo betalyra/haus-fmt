@@ -1390,9 +1390,9 @@ func packageOf(module string) string {
 func unknownType(name string) string {
 	switch {
 	case name == "Money" || name == "Currency":
-		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/money (%s), and install @haus-fmt/money with your package manager)", name, name)
+		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/money (%s))", name, name)
 	case name == "LatLng" || name == "BBox":
-		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/geo (%s), and install @haus-fmt/geo with your package manager)", name, name)
+		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/geo (%s))", name, name)
 	case name == "Uuid":
 		return fmt.Sprintf("unknown type %s (import it with: import std/uuid (%s))", name, name)
 	case stdTime[name]:

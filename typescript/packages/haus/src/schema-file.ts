@@ -87,9 +87,8 @@ const MOVED_PACKAGES: Record<string, string> = { "@haus-fmt/uuid": "std/uuid" }
 export type StdType = (typeof STD_MODULES)[keyof typeof STD_MODULES][number]
 
 /**
- * The official extensions and their types. They are ordinary schema packages
- * (spec §13.3), installed with the language's package manager; the table only
- * lets an unknown type say where it comes from.
+ * The official extensions and their types, built into the library (spec/packages.md
+ * §3); the table lets an unknown type say where it comes from.
  */
 export const OFFICIAL_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   "@haus-fmt/money": ["Money", "Currency"],
@@ -103,9 +102,8 @@ const STD_TYPES: Readonly<Record<string, readonly string[]>> = { ...STD_MODULES,
 export const moduleOfType = (name: string): string | undefined =>
   Object.entries({ ...STD_TYPES, ...OFFICIAL_EXTENSIONS }).find(([, names]) => names.includes(name))?.[0]
 
-/** How to get a known type into scope: the import, and for a package, installing it. */
-export const importHint = ({ module, name }: MissingImport): string =>
-  `import it with: import ${module} (${name})${module.startsWith("@") ? `, and install ${module} with your package manager` : ""}`
+/** How to get a known type into scope: its import (the official packages are built in). */
+export const importHint = ({ module, name }: MissingImport): string => `import it with: import ${module} (${name})`
 
 export type Type =
   | { readonly kind: "builtin"; readonly name: Builtin }

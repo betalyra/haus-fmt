@@ -25,7 +25,7 @@ Imported types:
 
 ```haus-schema
 import std/time (Date, Instant)    // also Time, DateTime, ZonedDateTime, Duration, YearMonth, TimeZone
-import @haus-fmt/money (Money)     // Money(19.90, EUR); needs `npm install @haus-fmt/money`
+import @haus-fmt/money (Money)     // Money(19.90, EUR); built in (Rust: the crate haus-fmt-money)
 import ./common (Address)          // ./common.schema.haus, next to this file
 ```
 
