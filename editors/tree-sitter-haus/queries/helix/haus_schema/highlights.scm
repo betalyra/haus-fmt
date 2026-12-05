@@ -65,7 +65,7 @@
 ((pattern_name) @constant.builtin
   (#any-of? @constant.builtin "digit" "upper" "lower" "alpha" "alnum"))
 
-(pattern_name) @type
+(pattern_name) @constant
 
 (binder
   tag: (tag) @constructor)
@@ -80,7 +80,7 @@
 
 (integer) @constant.numeric.integer
 
-(quantifier) @operator
+(quantifier) @string.regexp
 
 (comparison
   operator: _ @operator)
@@ -131,6 +131,17 @@
 (identifier) @variable
 
 (escape_sequence) @constant.character.escape
+
+; The literals of a pattern, as a regular expression's, apart from messages.
+(pattern_match pattern: (string) @string.regexp)
+(pattern_definition pattern: (string) @string.regexp)
+(pattern_alternative (string) @string.regexp)
+(pattern_sequence (string) @string.regexp)
+(pattern_repetition pattern: (string) @string.regexp)
+(pattern_group (string) @string.regexp)
+(capture pattern: (string) @string.regexp)
+(chars_definition (string) @string.regexp)
+(character_range (string) @string.regexp)
 
 [
   (string)
