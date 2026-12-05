@@ -18,9 +18,9 @@ import org.hausfmt.ext.uuid.UuidCodecs;
 /**
  * The rule fuzzer's mode ({@code rules.ts}), as the Go runner's (fuzz/go/rule.go): lines
  * {@code TYPE HEX} (a value's haus text as hex UTF-8). The value is decoded with the type of its
- * official package, built into the library with its rules (iso, wgs84, rfc9562), and the
- * package's codecs ({@link MoneyCodecs#MONEY} and {@link MoneyCodecs#CURRENCY}, {@link
- * GeoCodecs#LATLNG} and {@link GeoCodecs#BBOX}, {@link UuidCodecs#UUID}, which runs {@code
+ * official package or standard module, built into the library with the rules in its schema, and
+ * its codecs ({@link MoneyCodecs#MONEY} and {@link MoneyCodecs#CURRENCY}, {@link GeoCodecs#LATLNG}
+ * and {@link GeoCodecs#BBOX}, {@link UuidCodecs#UUID} of std/uuid, which runs {@code
  * java.util.UUID} both ways), turned into the host value by the type's codec and encoded again:
  * {@code ok <canonical form>}, or {@code err <place> <code> <reason>}. Encoding what was decoded
  * must work, so an encoding error is {@code crash …}.
@@ -28,22 +28,22 @@ import org.hausfmt.ext.uuid.UuidCodecs;
 final class RuleMode {
   private RuleMode() {}
 
-  /** A type of an official package, with its schema's codecs. */
+  /** A type of an official package or standard module, with its schema's codecs. */
   private record Checked(SchemaType type, Codec<?> codec) {}
 
-  /** An official package and its codecs, by type name. */
-  private record Extension(String name, Map<String, Codec<?>> codecs) {}
+  /** An official package or a standard module, as an import names it, and its codecs, by type name. */
+  private record Module(String name, Map<String, Codec<?>> codecs) {}
 
-  private static final List<Extension> EXTENSIONS = List.of(
-      new Extension("money", Map.of("Money", MoneyCodecs.MONEY, "Currency", MoneyCodecs.CURRENCY)),
-      new Extension("geo", Map.of("LatLng", GeoCodecs.LATLNG, "BBox", GeoCodecs.BBOX)),
-      new Extension("uuid", Map.of("Uuid", UuidCodecs.UUID)));
+  private static final List<Module> MODULES = List.of(
+      new Module("@haus-fmt/money@1", Map.of("Money", MoneyCodecs.MONEY, "Currency", MoneyCodecs.CURRENCY)),
+      new Module("@haus-fmt/geo@1", Map.of("LatLng", GeoCodecs.LATLNG, "BBox", GeoCodecs.BBOX)),
+      new Module("std/uuid", Map.of("Uuid", UuidCodecs.UUID)));
 
-  /** Each package's types with its codecs, by type name. */
+  /** Each module's types with its codecs, by type name. */
   private static Map<String, Checked> types() {
     Map<String, Checked> out = new HashMap<>();
-    for (Extension p : EXTENSIONS) {
-      Schema s = Schema.parse("import @haus-fmt/" + p.name + "@1 (" + String.join(", ", p.codecs.keySet()) + ")")
+    for (Module p : MODULES) {
+      Schema s = Schema.parse("import " + p.name + " (" + String.join(", ", p.codecs.keySet()) + ")")
           .withCodecs(p.codecs.values());
       p.codecs.forEach((name, codec) -> out.put(name, new Checked(s.type(name), codec)));
     }

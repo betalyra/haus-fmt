@@ -78,15 +78,14 @@ class CodecRulesTest {
         ErrorCode.INVALID_SECRET, "$.key");
     assertFalse(e.getMessage().contains("CHF"), e.getMessage());
     assertEquals(null, e.type(), e.getMessage());
-    // A package's rule's rejection too, with no type or rule.
+    // A rule's rejection too, with no type.
     e = fails(() -> s.type("Root").decode(Haus.parse("{ key: Chf }")), ErrorCode.INVALID_SECRET, "$.key");
     assertEquals(null, e.type(), e.getMessage());
-    assertEquals(null, e.rule(), e.getMessage());
   }
 
   /**
-   * A package's rule sees the values the schema decoded, never what an inner codec made of them
-   * (spec/packages.md §6): with a codec for LatLng that makes its host value another shape, the
+   * A rule sees the values the schema decoded, never what an inner codec made of them
+   * (spec/rules.md §9.1): with a codec for LatLng that makes its host value another shape, the
    * rule of BBox still accepts a box, and still rejects one whose corners are the wrong way round.
    */
   @Test
@@ -105,7 +104,6 @@ class CodecRulesTest {
     assertEquals(Haus.parse("BBox(LatLng(1, 2), LatLng(3, 4))"), s.decode("Area", Haus.parse("BBox(LatLng(1, 2), LatLng(3, 4))")));
     HausException e = fails(() -> boxes.decode("BBox(LatLng(3, 2), LatLng(1, 4))"), ErrorCode.RULE_REJECTED, "$");
     assertEquals(GeoCodecs.BBOX_ID, e.type());
-    assertEquals("wgs84", e.rule());
     fails(() -> boxes.encode(new BBox(new Point(1003, 2), new Point(1001, 4))), ErrorCode.CANNOT_ENCODE, "$");
   }
 
@@ -132,6 +130,7 @@ class CodecRulesTest {
         counting(MoneyCodecs.CURRENCY_ID, runs),
         counting("prelude#Int", runs),
         counting("std/time#Date", runs),
+        counting("std/uuid#Uuid", runs), // a type of a standard module, though not imported
         counting("prelude#Price", runs));
     List<String> warned = new ArrayList<>();
     for (HausException w : c.warnings()) {

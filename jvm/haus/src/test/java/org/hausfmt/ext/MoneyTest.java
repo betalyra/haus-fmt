@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
 import java.util.stream.Stream;
 import org.hausfmt.DecodeOptions;
 import org.hausfmt.ErrorCode;
@@ -22,14 +21,9 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-/** The official package @haus-fmt/money: its rule iso (extensions/money/rules/iso.md) and its codecs. */
+/** The official package @haus-fmt/money: the rule in its schema and its codecs. */
 class MoneyTest {
   private static final Schema MONEY = Schema.parse("import @haus-fmt/money@1 (Money, Currency)");
-
-  @TestFactory
-  Stream<DynamicTest> isoVectors() {
-    return Vectors.run("money", "iso", Map.of("Money", MoneyCodecs.MONEY, "Currency", MoneyCodecs.CURRENCY));
-  }
 
   @Test
   void decodesToTheHostTypeKeepingTheScale() {
@@ -53,12 +47,11 @@ class MoneyTest {
   @Test
   void rejectionsSayWhy() {
     HausException e = assertThrows(HausException.class, () -> MONEY.decode("Money", Haus.parse("Money(1, Eur)")));
-    assertEquals("@haus-fmt/money@1#Currency (rule iso) rejects the value: Eur is not a currency: three letters A–Z "
-        + "(ISO 4217)", e.reason());
+    assertEquals("a currency is three capital letters A-Z, without payload", e.reason());
   }
 
   /**
-   * The rule of Currency rejects at the currency's own place (packages.md §6), whatever codecs are
+   * The rule of Currency rejects at the currency's own place (rules.md §9.5), whatever codecs are
    * set, in a haus value and in schema-based JSON alike.
    */
   @TestFactory
@@ -80,7 +73,6 @@ class MoneyTest {
       assertEquals(ErrorCode.RULE_REJECTED, e.code(), e.getMessage());
       assertEquals(c.path, e.path(), e.getMessage());
       assertEquals(MoneyCodecs.CURRENCY_ID, e.type(), e.getMessage());
-      assertEquals("iso", e.rule(), e.getMessage());
       e = assertThrows(HausException.class, () -> ty.fromJson(c.json.getBytes(StandardCharsets.UTF_8), DecodeOptions.DEFAULT));
       assertEquals(ErrorCode.RULE_REJECTED, e.code(), e.getMessage());
       assertEquals(c.inJson, e.path(), e.getMessage());

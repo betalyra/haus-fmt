@@ -22,27 +22,29 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-/** The official package @haus-fmt/uuid: its rule rfc9562 (extensions/uuid/rules/rfc9562.md) and its codecs. */
+/** The standard module std/uuid: the rule in its schema, and its codecs. */
 class UuidTest {
   private static final String ID = "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57";
 
-  @TestFactory
-  Stream<DynamicTest> rfc9562Vectors() {
-    return Vectors.run("uuid", "rfc9562", Map.of("Uuid", UuidCodecs.TEXT));
-  }
+  private static final Schema UUIDS = Schema.parse("import std/uuid (Uuid)\ntype User = { id: Uuid, friends: Array Uuid }");
 
-  @TestFactory
-  Stream<DynamicTest> rfc9562VectorsAsUuid() {
-    return Vectors.run("uuid", "rfc9562", Map.of("Uuid", UuidCodecs.UUID));
+  private static boolean valid(String s) {
+    try {
+      UUIDS.decode("Uuid", Value.variant("Uuid", Value.string(s)));
+      return true;
+    } catch (HausException e) {
+      assertEquals(ErrorCode.RULE_REJECTED, e.code(), e.getMessage());
+      return false;
+    }
   }
 
   @Test
   void theLowercaseTextFormOfAnyVersion() {
     for (String s : List.of(ID, "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff")) {
-      assertTrue(UuidCodecs.isValid(s), s);
+      assertTrue(valid(s), s);
     }
     for (char v : "0123456789abcdef".toCharArray()) {
-      assertTrue(UuidCodecs.isValid("0190c7a8-5b6e-" + v + "d3f-" + v + "a41-6c2e8f1b0d57"));
+      assertTrue(valid("0190c7a8-5b6e-" + v + "d3f-" + v + "a41-6c2e8f1b0d57"));
     }
     for (String s :
         List.of(
@@ -59,11 +61,9 @@ class UuidTest {
             "0190c7a-85b6e-7d3f-9a41-6c2e8f1b0d57",
             ID.replaceFirst("-", "0"),
             ID.replaceFirst("d", "g"))) {
-      assertFalse(UuidCodecs.isValid(s), s);
+      assertFalse(valid(s), s);
     }
   }
-
-  private static final Schema UUIDS = Schema.parse("import @haus-fmt/uuid@1 (Uuid)\ntype User = { id: Uuid, friends: Array Uuid }");
 
   @Test
   void decodesToTheTextOrAUuid() {
@@ -92,7 +92,6 @@ class UuidTest {
     assertEquals(ErrorCode.RULE_REJECTED, e.code(), e.getMessage());
     assertEquals("$.friends[0]", e.path(), e.getMessage());
     assertEquals(UuidCodecs.UUID_ID, e.type(), e.getMessage());
-    assertEquals("rfc9562", e.rule(), e.getMessage());
-    assertTrue(e.toJson().contains("\"type\":\"@haus-fmt/uuid@1#Uuid\",\"rule\":\"rfc9562\""), e.toJson());
+    assertTrue(e.toJson().contains("\"type\":\"std/uuid#Uuid\""), e.toJson());
   }
 }

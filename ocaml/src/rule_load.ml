@@ -709,6 +709,9 @@ let lit_num t (negated, (l : lit)) =
   | CDec -> E.Dec s
   | CF32 | CF64 -> E.Flt (float_of_string s)
 
+(* [a op b] as [b (flip op) a]. *)
+let flip = function Le -> Ge | Ge -> Le | Lt -> Gt | Gt -> Lt | (Eq | Ne) as op -> op
+
 let cmp_int op : int -> bool =
   match op with Eq -> ( = ) 0 | Ne -> ( <> ) 0 | Le -> ( >= ) 0 | Ge -> ( <= ) 0 | Lt -> ( > ) 0 | Gt -> ( < ) 0
 
@@ -757,6 +760,8 @@ module Compile (N : NUM) = struct
         | _ -> CC (fun _ -> false))
     | EOr l -> let gs = List.map cc l in CC (fun f -> any f gs)
     | EAnd l -> let gs = List.map cc l in CC (fun f -> all f gs)
+    | ECmp (op, { e = ELen [ t ]; _ }, { e = ENum l; _ }) when is_text (c t) -> len_against (c t) (text_slot vars t) op l
+    | ECmp (op, { e = ENum l; _ }, { e = ELen [ t ]; _ }) when is_text (c t) -> len_against (c t) (text_slot vars t) (flip op) l
     | ECmp (op, a, b) -> (
         let test = cmp_int op in
         match (c a, c b) with
@@ -770,8 +775,8 @@ module Compile (N : NUM) = struct
             | Gt -> CC (fun f -> N.compare (x f) (y f) > 0))
         | CT x, CT y -> (
             match (a.e, b.e) with
-            | _, EStr l -> if op = Eq then CC (fun f -> E.text_is (x f) l) else CC (fun f -> not (E.text_is (x f) l))
-            | EStr l, _ -> if op = Eq then CC (fun f -> E.text_is (y f) l) else CC (fun f -> not (E.text_is (y f) l))
+            | _, EStr l -> text_against x (text_slot vars a) (op = Eq) l
+            | EStr l, _ -> text_against y (text_slot vars b) (op = Eq) l
             | _ -> if op = Eq then CC (fun f -> E.text_equal (x f) (y f)) else CC (fun f -> not (E.text_equal (x f) (y f))))
         | CN (_, x), CN (_, y) -> CC (fun f -> test (E.compare_num (x f) (y f)))
         | CN (t, x), CI _ -> let l = lit_num t (lit_of b) in CC (fun f -> test (E.compare_num (x f) l))
@@ -835,6 +840,30 @@ module Compile (N : NUM) = struct
             let args = Array.of_list (List.map c args) in
             compile ctx (fun n -> match param_var fi n with Some (Param j) -> Some (Arg args.(j)) | _ -> None) fi.fd.body
         | _ -> CC (fun _ -> false))
+
+  and is_text = function CT _ -> true | _ -> false
+
+  (* The frame slot of a text that is a name, read without a closure of its own. *)
+  and text_slot vars (e : expr) = match e.e with EName n -> ( match vars n with Some (Slot (KText, i)) -> Some i | _ -> None) | _ -> None
+
+  (* A text equal, or not, to a literal [l]. *)
+  and text_against x slot eq (l : string) =
+    match slot with
+    | Some i -> if eq then CC (fun f -> E.text_is (E.get f i) l) else CC (fun f -> not (E.text_is (E.get f i) l))
+    | None -> if eq then CC (fun f -> E.text_is (x f) l) else CC (fun f -> not (E.text_is (x f) l))
+
+  (* The length of a text against a literal [l] (§6.2): a text of at most k
+     bytes has at most k code points, and no more than k + 1 are counted. *)
+  and len_against t slot op (l : lit) =
+    let g = match (slot, t) with Some i, _ -> fun f -> E.get f i | None, CT g -> g | None, _ -> fun _ -> E.Absent in
+    let k = match l.value with Some v when Int64.compare v (Int64.of_int max_int) < 0 -> Int64.to_int v | _ -> max_int - 1 in
+    match op with
+    | Le -> CC (fun f -> E.at_most (g f) k)
+    | Lt -> CC (fun f -> E.at_most (g f) (k - 1))
+    | Gt -> CC (fun f -> not (E.at_most (g f) k))
+    | Ge -> CC (fun f -> not (E.at_most (g f) (k - 1)))
+    | Eq -> CC (fun f -> let v = g f in E.at_most v k && not (E.at_most v (k - 1)))
+    | Ne -> CC (fun f -> let v = g f in E.at_most v (k - 1) || not (E.at_most v k))
 
   let cond ctx slots e =
     match compile ctx (fun n -> Option.map (fun (k, i) -> Slot (k, i)) (slots n)) e with CC f -> f | _ -> fun _ -> false
@@ -1123,22 +1152,23 @@ let rec fit_binder ~(wide : bool ref) (b : binder) (c : Types.rcase) (names : (s
                 let slot = !next_slot in
                 incr next_slot;
                 names := (n, Binder (k, r, slot)) :: !names;
-                let rec conv (v : Decoded.t) =
+                (* the argument's value, or Absent when it doesn't fit *)
+                let rec conv (v : Decoded.t) : E.value =
                   match (k, v) with
                   | _, Decoded.Hosted (_, y) -> conv y
-                  | KText, Str s -> Some (E.T s)
-                  | KBytes, Byt s -> Some (E.B s)
+                  | KText, Str s -> E.T s
+                  | KBytes, Byt s -> E.B s
                   | KInt, Int s -> (
                       match Int64.of_string_opt s with
-                      | Some x when !wide || not (fits_int x) -> Some (E.L x)
-                      | Some x -> Some (E.I (Int64.to_int x))
-                      | None -> None)
-                  | KCmp (CInt | CUInt64), Int s -> Some (E.N (E.Big s))
-                  | KCmp CDec, Dec s -> Some (E.N (E.Dec s))
-                  | KCmp (CF32 | CF64), Float (x, _) -> Some (E.N (E.Flt x))
-                  | _ -> None
+                      | Some x when !wide || not (fits_int x) -> E.L x
+                      | Some x -> E.I (Int64.to_int x)
+                      | None -> E.Absent)
+                  | KCmp (CInt | CUInt64), Int s -> E.N (E.Big s)
+                  | KCmp CDec, Dec s -> E.N (E.Dec s)
+                  | KCmp (CF32 | CF64), Float (x, _) -> E.N (E.Flt x)
+                  | _ -> E.Absent
                 in
-                fun v f -> ( match conv v with Some x -> f.(slot) <- x; true | None -> false)
+                fun v f -> ( match conv v with E.Absent -> false | x -> f.(slot) <- x; true)
             | _ -> invalid p ("the argument bound to " ^ n ^ " is of a type a rule can't read: skip it with _"))
         | SBind b2 -> (
             match classify a with

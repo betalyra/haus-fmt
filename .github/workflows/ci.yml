@@ -480,6 +480,12 @@ jobs:
       # The unit tests and the conformance suite's directories it covers.
       - name: Test
         run: opam exec -- dune test
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The rules suite (test-suite/rules) through the batch runner.
+      - name: Rules suite
+        run: node ../test-suite/rules/check.ts -- ./_build/default/fuzz/rule_runner.exe
 
   jvm:
     name: JVM (Java and Kotlin)
@@ -500,6 +506,13 @@ jobs:
       - name: Build and test
         # The conformance, format, stream and JSON suites, the linearity tests, Kotlin and the examples.
         run: ./gradlew build :haus:javadoc --no-daemon
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The rules suite (test-suite/rules) through the batch runner, from the build's class directories.
+      - name: Rules suite
+        working-directory: .
+        run: node test-suite/rules/check.ts -- sh jvm/scripts/rule-runner.sh
 
   tree-sitter:
     name: Tree-sitter grammars

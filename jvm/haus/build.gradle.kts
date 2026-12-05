@@ -9,14 +9,19 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
-// The official packages, built in (spec/packages.md §3): the manifests and schemas of
-// extensions/ at the version this library ships, as resources of org.hausfmt.HausPackage.
+// The official packages and the standard modules, built in (spec/packages.md §3, spec §13.2):
+// the manifests and schemas of extensions/, and the schemas of spec/std/, at the version this
+// library ships, as resources of org.hausfmt.HausPackage and org.hausfmt.StdModules.
 val officialPackages by tasks.registering(Copy::class) {
-    for (name in listOf("money", "geo", "uuid")) {
+    for (name in listOf("money", "geo")) {
         from(rootDir.parentFile.resolve("extensions/$name")) {
             include("package.haus", "schema.haus")
             into("org/hausfmt/official/$name")
         }
+    }
+    from(rootDir.parentFile.resolve("spec/std")) {
+        include("time.schema.haus", "uuid.schema.haus")
+        into("org/hausfmt/std")
     }
     into(layout.buildDirectory.dir("generated/official"))
 }

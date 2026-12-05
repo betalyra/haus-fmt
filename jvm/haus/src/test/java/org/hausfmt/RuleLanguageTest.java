@@ -45,7 +45,6 @@ class RuleLanguageTest {
     assertEquals(path, x.path());
     assertEquals("negative", x.reason());
     assertEquals(SCHEMA.type("Pos").id(), x.type());
-    assertNull(x.rule());
   }
 
   @Test

@@ -137,16 +137,16 @@ let decode_paths () =
   ok "text: accepted" (first_error (def "Box") {|{ at: Pos(2), code: Code("EUR"), hidden: None }|} = None);
   ok "text: rule-rejected at the part's place, with the type id"
     (first_error (def "Box") {|{ at: Pos(0), code: Code("EUR"), hidden: None }|}
-    = Some ("rule-rejected", "$.at", "not positive", Some ("app#Pos", None)));
+    = Some ("rule-rejected", "$.at", "not positive", Some "app#Pos"));
   ok "text: length first and the match"
     (first_error (def "Box") {|{ at: Pos(1), code: Code("EURO"), hidden: None }|}
-    = Some ("rule-rejected", "$.code", "longer than 3 characters", Some ("app#Code", None)));
+    = Some ("rule-rejected", "$.code", "longer than 3 characters", Some "app#Code"));
   ok "a Secret: invalid-secret at the secret, nothing of the value"
     (match first_error (def "Box") {|{ at: Pos(1), code: Code("EUR"), hidden: Some(Pos(-4)) }|} with
     | Some ("invalid-secret", "$.hidden[0]", m, None) -> not (String.contains m '4')
     | _ -> false);
   ok "a stream: each item, at its index"
-    (first_error (def "Items") "Pos(1), Pos(2), Pos(0), Pos(3)" = Some ("rule-rejected", "$[2]", "not positive", Some ("app#Pos", None)));
+    (first_error (def "Items") "Pos(1), Pos(2), Pos(0), Pos(3)" = Some ("rule-rejected", "$[2]", "not positive", Some "app#Pos"));
   let all = Decode.read_text ~first:false ~hints:false (def "Items") "Pos(0), Pos(1), Pos(-1)" (fun _ _ -> ()) in
   ok "check-only, every error: the same errors"
     (List.filter_map (function Decode.Err e -> Some (e.code, e.path) | _ -> None) all = [ ("rule-rejected", "$[0]"); ("rule-rejected", "$[2]") ]);
@@ -157,7 +157,7 @@ let decode_paths () =
   (* the rule is checked on the value the shape decoded, before the type's codec (§9.1) *)
   let seen = ref [] in
   let codec = { Decode.cdecode = (fun x -> seen := x :: !seen; Ok (Decode.Hosted ("app#Pos", x))); cencode = Fun.id } in
-  let cfg = { Decode.no_config with codec_of = (fun id -> if id = "app#Pos" then Some codec else None) } in
+  let cfg = { Decode.codec_of = (fun id -> if id = "app#Pos" then Some codec else None) } in
   ok "a codec runs after the rule: a rejected value never reaches it"
     (match Decode.decode_value ~cfg (def "Pos") (Value.variant "Pos" [ Value.number "0" ]) with
     | Error e -> e.code = "rule-rejected" && !seen = []
@@ -176,7 +176,7 @@ let decode_paths () =
   let order = Option.get (Packages.find c "Order") in
   ok "a package's rule: rule-rejected with the package's type id"
     (match Decode.decode_value ~cfg:c.config order (Parser.parse {|{ sku: Sku("X-1") }|}) with
-    | Error e -> e.code = "rule-rejected" && e.path = "$.sku" && e.detail = Some ("@acme/codes@1#Sku", None) && e.message = "not a SKU"
+    | Error e -> e.code = "rule-rejected" && e.path = "$.sku" && e.detail = Some "@acme/codes@1#Sku" && e.message = "not a SKU"
     | Ok _ -> false);
   ok "a package's rule: accepted" (Result.is_ok (Decode.decode_value ~cfg:c.config order (Parser.parse {|{ sku: Sku("S-1234") }|})));
   (* integers beyond OCaml's 63 bits, evaluated exactly in 64 *)
@@ -193,6 +193,53 @@ let decode_paths () =
   ok "a rule-language word as a type parameter" (load_code "type T in = String\n" = "schema-syntax");
   ok "core §14 in a schema binding: duplicate-type"
     (load_code "type T = closed < T String >\n by \"t\"\n where T(s): len(s) > 0\n ok T(\"a\")\n bad T(\"\")\ntype T = String\n" = "duplicate-type")
+
+(* ── the standard modules and the package layer 0.3 ── *)
+
+let has s sub =
+  let n = String.length sub in
+  let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let compile_error text =
+  match Packages.compile (Packages.Text text) with _ -> None | exception Error.Haus_error e -> Some e
+
+let standard () =
+  (* std/time through the rule engine: invalid-time at the string, the rule's message *)
+  let sc = Schema.check_text "import std/time (Date, TimeZone)\ntype D = Date\ntype Z = TimeZone\n" in
+  let decode name text = Decode.decode_value (Option.get (Schema.find sc name)) (Parser.parse text) in
+  ok "std/time: a valid Date" (Result.is_ok (decode "D" {|Date("2024-02-29")|}));
+  ok "std/time: invalid-time at the string, with the rule's message"
+    (match decode "D" {|Date("2026-02-29")|} with
+    | Error e -> e.code = "invalid-time" && e.path = "$[0]" && e.message = "not a Date: the month has no such day"
+    | Ok _ -> false);
+  ok "std/time: another tag is type-mismatch at the value"
+    (match decode "D" {|Instant("2026-02-28")|} with Error e -> e.code = "type-mismatch" && e.path = "$" | Ok _ -> false);
+  ok "std/time: Z is no zone name"
+    (match decode "Z" {|TimeZone("Z")|} with Error e -> e.code = "invalid-time" && e.message = "not a TimeZone: Z is the offset letter, not a zone name" | Ok _ -> false);
+  (* std/uuid: an ordinary module with its rule *)
+  let su = Schema.check_text "import std/uuid (Uuid)\ntype Id = { id: Uuid }\n" in
+  let id = Option.get (Schema.find su "Id") in
+  ok "std/uuid: the nil UUID" (Result.is_ok (Decode.decode_value id (Parser.parse {|{ id: Uuid("00000000-0000-0000-0000-000000000000") }|})));
+  ok "std/uuid: uppercase is rule-rejected, with the type id std/uuid#Uuid"
+    (match Decode.decode_value id (Parser.parse {|{ id: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57") }|}) with
+    | Error e -> e.code = "rule-rejected" && e.path = "$.id" && e.detail = Some "std/uuid#Uuid"
+    | Ok _ -> false);
+  ok "std/uuid: no other type" (load_code "import std/uuid (Guid)\ntype T = Guid\n" = "unknown-import");
+  ok "std/nothing is unknown-module" (load_code "import std/nothing (X)\ntype T = X\n" = "unknown-module");
+  (* core §13.2: the former package @haus-fmt/uuid points to std/uuid *)
+  ok "import @haus-fmt/uuid: import-not-found, saying to import std/uuid"
+    (match compile_error "import @haus-fmt/uuid@1 (Uuid)\ntype T = Uuid\n" with
+    | Some e -> e.code = "import-not-found" && has e.message "import std/uuid"
+    | None -> false);
+  (* packages.md §4: the manifest's field rules is package-manifest where the package is reached *)
+  let codes = Packages.make ~manifest:{|{ name: "@acme/codes", version: "1.0.0", rules: {} }|} ~schema:"type Code = < >\n" () in
+  let with_codes text = Packages.compile ~given:{ Packages.no_packages with direct = [ codes ] } (Packages.Text text) in
+  ok "the rules field, not reached: no error" (match with_codes "type T = Int\n" with _ -> true | exception Error.Haus_error _ -> false);
+  ok "the rules field, reached: package-manifest"
+    (match with_codes "import @acme/codes (Code)\ntype T = Code\n" with
+    | _ -> false
+    | exception Error.Haus_error e -> e.code = "package-manifest" && has e.message "@acme/codes" && has e.message "rules")
 
 (* ── a function's parameters take the kinds of its first call (§6.4) ── *)
 
@@ -238,7 +285,7 @@ let examples () =
                   let holds =
                     match Decode.decode_value def x.value with
                     | Ok _ -> x.ok
-                    | Error e -> (not x.ok) && e.code = "rule-rejected" && e.path = "$" && e.detail = Some (def.id, None)
+                    | Error e -> (not x.ok) && e.code = "rule-rejected" && e.path = "$" && e.detail = Some def.id
                   in
                   ok (Printf.sprintf "%s %s example %s" name d.name (Canonical.canonical x.value)) holds)
                 r.examples)
@@ -263,6 +310,7 @@ let () =
   nesting ();
   decode_paths ();
   kinds ();
+  standard ();
   examples ();
   codes ();
   Printf.printf "rules: %d passed, %d failed\n" !passed !failures;

@@ -12,29 +12,32 @@ and the value limit, the pretty, compact and minimised layouts of documents
 (comments kept in pretty) and of values built in code, checking constructors,
 the canonical form, `hash`, `hashAll`, `equals` and `compare`.
 
-**Phase 2, schemas, decoding and packages (§13–§15, packages 0.2):**
+**Phase 2, schemas, decoding and packages (§13–§15, packages 0.3):**
 
 - schema files (`Schema_parser`, `Schema`): every error of §14 and of the
   schema grammar, the warnings of a schema file (`unknown-attribute`,
   `deprecated`, `no-json-form`) at their line and column; the prelude and
-  `std/time` built in;
+  the standard modules built in from the texts of `spec/std/` (`Official.std`):
+  `std/time`, whose types stay built in (§15: `type-mismatch` at the value,
+  `invalid-time` at the string, with the message of the type's rule), and
+  `std/uuid`, an ordinary file with the ids `std/uuid#Uuid`;
 - decoding with a schema (`Decode`) into a generic decoded tree (OCaml has
   no code generator): every built-in type, records, variants, unknown values,
   generic and recursive types, floats rounded from their exact decimal and
-  written in their one spelling, the std/time rule (`Time_rule`), `Secret`
+  written in their one spelling, std/time's rules, `Secret`
   (held in a closure, refused by `encode` without `~reveal_secrets`,
   `invalid-secret` at the secret), encoding back to values; the check-only
   mode (`Decode.read_text`) with every error or the first, hints, and
   streams checked item by item through the stream reader;
 - packages (`Packages`): package values from directories, folders or plain
-  data (`read_dir`, `read_folder`, `make`), the official packages built in
-  byte for byte (`Official`), the manifest's `rules` field and rule
-  documents, relative imports with the root option, links, exact spellings
-  and the file checks of §13.3 (`compile`), `missing-rule` with its list,
-  shape-only packages and supplied rules;
-- the official rules `iso`, `wgs84` and `rfc9562` (`Rules`), on by default
-  on the codec-free decoded value: `rule-rejected` with the type id and the
-  rule.
+  data (`read_dir`, `read_folder`, `make`), the official packages
+  `@haus-fmt/money` and `@haus-fmt/geo` built in byte for byte (`Official`),
+  their rules in their schemas; relative imports with the root option, links,
+  exact spellings and the file checks of §13.3 (`compile`). A manifest with
+  the field `rules` of packages.md 0.2 is `package-manifest` at the import
+  that reaches the package; a mistake in a package's schema is reported at
+  the import, naming the package; `import @haus-fmt/uuid` is
+  `import-not-found`, saying to import `std/uuid` (§13.2).
 
 **The rule language ([`spec/rules.md`](../spec/rules.md)),** written from the
 spec text and its conformance suite only:
@@ -70,17 +73,17 @@ spec text and its conformance suite only:
   its schema and reads no JSON, so neither checks rules;
 - `Rule_batch` and `fuzz/rule_runner.exe` are the batch runner of Appendix A;
   `test/rules_test.exe` runs the rules suite in process, and
-  `test/rules_bench.exe` times std/time's rules against `Time_rule`.
+  `test/rules_bench.exe [SECONDS]` times the engine on std/time's rules, valid
+  and invalid strings apart.
 
-The package rules of packages.md 0.2 (`Rules`, `missing-rule`, the
-manifest's `rules` field) stay until the switch-over.
+Every rule, std/time's and std/uuid's included, is checked by this rule
+engine; there is no code of its own for particular types (rules.md §9.6).
 
-Not implemented: JSON (§16); codecs beyond what the rule vectors need (a
-codec is a function on the decoded tree whose host value is a wrapper,
-`Decode.Hosted`; no `unused-codec`, `codec-unreachable` or `cannot-encode`
-from a codec); the `missing-rule` hint of tools that check without a
-program; `step-budget` and the error cap of `haus check` (every error is
-reported).
+Not implemented: JSON (§16); codecs beyond what the tests need (a codec is a
+function on the decoded tree whose host value is a wrapper, `Decode.Hosted`;
+it runs after the type's rule; no `unused-codec`, `codec-unreachable` or
+`cannot-encode` from a codec); `step-budget` and the error cap of `haus
+check` (every error is reported).
 
 The parser and the writers recurse once per nesting level. OCaml 5 runs OCaml
 code on stacks that grow on demand, on every domain, so the supported depth
@@ -105,9 +108,8 @@ The suite runner covers `valid/`, `invalid/`, `positions/`, `equality/`,
 `stream/` (with `typed`), `format/`, `schema/` (also with every attribute
 removed) and `schema/invalid/`, `check/`, `packages/cases.haus` and
 `packages/rules.haus` (file trees written once under the temporary
-directory, by a digest of the case), the official packages' texts against
-`extensions/`, and the rule vectors of `extensions/*/rules/` (also with their
-`looser` and `reshaped` codecs, and through the check-only mode).
+directory, by a digest of the case; 93 and 14 cases), and the built-in texts
+against `extensions/` and `spec/std/`.
 
 The fuzz runner, `_build/default/fuzz/runner.exe`, follows
 [`fuzz/README.md`](../fuzz/README.md): `DIR N`, `--stream`, `--canonical`,
@@ -116,5 +118,5 @@ The fuzz runner, `_build/default/fuzz/runner.exe`, follows
 taken by `Layout.format` and `Layout.write_all`, writes a comma after a single
 item too; `--write` applies it to its `"file"`); and `--schema FILE`,
 `--schema-check FILE` and `--rule FILE` for the schema decoder, the
-schema-file checker and the official rules. Every parser mode's error line is
+schema-file checker and the rules of the official packages and std/uuid. Every parser mode's error line is
 `err LINE COLUMN CODE REASON`, `0 0` where there is no place.

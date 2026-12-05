@@ -25,8 +25,7 @@ class ExamplesTest {
       "status: shipped, tracking DE-4711",
       "{ id: 7, customer: UserId(\"usr_ada\"), placed: Date(\"2026-11-09\"), total: Money(44.40, EUR), "
           + "deliverTo: LatLng(38.7223, -9.1393), status: Shipped { tracking: \"DE-4711\" } }",
-      "Eur without codecs: $.total[1]: @haus-fmt/money@1#Currency (rule iso) rejects the value: Eur is not a currency: "
-          + "three letters A–Z (ISO 4217) [rule-rejected]",
+      "Eur without codecs: $.total[1]: a currency is three capital letters A-Z, without payload [rule-rejected]",
       "44.405 with codecs: $.total: @haus-fmt/money@1#Money rejects the value: 44.405 has more than 2 decimal places "
           + "[codec-rejected]",
       "");

@@ -7,9 +7,8 @@ import org.hausfmt.Value;
 
 /**
  * Codecs for the official package {@code @haus-fmt/money} to host types of this library, and the
- * ids of its types. The package's rule {@code iso} of {@code Currency} (extensions/money/rules/iso.md)
- * is built in and checked by the schema before any codec, on by default: these codecs only choose
- * the host types.
+ * ids of its types. The rule of {@code Currency}, in the package's schema, is checked by the
+ * schema before any codec: these codecs only choose the host types.
  *
  * <pre>{@code
  * Schema schema = Schema.compile(Sources.read(path)).withCodec(MoneyCodecs.MONEY);

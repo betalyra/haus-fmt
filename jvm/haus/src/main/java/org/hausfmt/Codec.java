@@ -5,7 +5,7 @@ import java.util.function.Function;
 
 /**
  * Chooses the host type of a named type without arguments (spec §13.4), selected by the type's
- * id. A codec runs after the type's schema and its package's rule ({@link Rule}): it can reject
+ * id. A codec runs after the type's schema, its rule included (spec/rules.md): it can reject
  * more values, never fewer; it encodes back to the type's values, so that decode, encode, decode
  * is the same as decode; and it never changes what a value means. Codecs are part of the
  * application, not of the schema: they are set on a compiled schema ({@link Schema#withCodec}).
@@ -29,7 +29,7 @@ public interface Codec<T> {
    * them) into the host value, or rejects it by throwing: {@code codec-rejected}, with the codec's
    * type id ({@link HausException#type()}) and the exception as its cause ({@code getCause()}); a
    * {@link HausException} of another code than {@code rule-rejected} keeps its code. A codec's
-   * rejection is never {@code rule-rejected}, which is a package's rule's alone.
+   * rejection is never {@code rule-rejected}, which is a rule's alone.
    */
   T decode(Value v);
 

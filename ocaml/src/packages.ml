@@ -1,11 +1,13 @@
 (* Schema packages and the files of a schema (spec §13.3; the package layer,
-   spec/packages.md 0.2).
+   spec/packages.md 0.3).
 
    Reading is separate from compiling (packages.md §2): [read_dir] and
    [read_folder] are the only functions that look at packages' files, and
    give package values; [make] gives one from plain data. [compile] takes
    package values, the official ones built in, and a schema: a text, or an
-   entry file whose relative imports it reads (§13.3, "Resolution"). *)
+   entry file whose relative imports it reads (§13.3, "Resolution"). A
+   package's rules are in its schema.haus, in the rule language (§6), and
+   checked like every schema file's. *)
 
 module A = Schema_ast
 
@@ -26,8 +28,7 @@ type pkg = {
   major : string;
   manifest : string;  (** the manifest's text *)
   schema : string;  (** the schema's text *)
-  rules_field : Value.t option;  (** the manifest's `rules`, checked when the package is reached *)
-  docs : string list option;  (** the rule documents rules/<name>.md it has; [None] for plain data *)
+  rules_field : bool;  (** the manifest has the field `rules` of packages.md 0.2: package-manifest when reached *)
   where : string;  (** how it was given, for messages *)
   official : bool;
 }
@@ -65,7 +66,8 @@ let is_semver (v : string) =
 let major_of v = match String.index_opt v '.' with Some i -> String.sub v 0 i | None -> v
 
 (* A manifest's text: one record with a valid `name` and `version`
-   (§13.3); its `rules` field is checked when the package is reached. *)
+   (§13.3), and whether it has the field `rules`, which is reported when the
+   package is reached (§4). *)
 let parse_manifest ?(limits = default_limits) ~where (text : string) =
   let bad msg = fail_nowhere "package-manifest" (Printf.sprintf "%s: %s" where msg) in
   if String.length text > limits.manifest then bad (Printf.sprintf "the manifest is larger than %d bytes" limits.manifest);
@@ -90,13 +92,12 @@ let parse_manifest ?(limits = default_limits) ~where (text : string) =
         v
     | _ -> bad "the manifest has no version string"
   in
-  (name, version, List.assoc_opt "rules" fields)
+  (name, version, List.mem_assoc "rules" fields)
 
-(* A package value from plain data (packages.md §3): no files, so no rule
-   documents are checked. *)
+(* A package value from plain data (packages.md §3). *)
 let make ?(limits = default_limits) ?(where = "a package value") ~manifest ~schema () =
-  let name, version, rules = parse_manifest ~limits ~where manifest in
-  { name; version; major = major_of version; manifest; schema; rules_field = rules; docs = None; where; official = false }
+  let name, version, rules_field = parse_manifest ~limits ~where manifest in
+  { name; version; major = major_of version; manifest; schema; rules_field; where; official = false }
 
 let officials =
   List.map
@@ -258,7 +259,7 @@ let read_dir ?(limits = default_limits) ~display (dir : string) : pkg =
     | Not_regular | Missing -> fail_nowhere "package-path" (display ^ "/package.haus is not a regular file: it is not read")
     | Too_large -> fail_nowhere "package-manifest" (Printf.sprintf "%s/package.haus is larger than %d bytes" display limits.manifest)
   in
-  let name, version, rules = parse_manifest ~limits ~where:(display ^ "/package.haus") manifest in
+  let name, version, rules_field = parse_manifest ~limits ~where:(display ^ "/package.haus") manifest in
   if not (List.mem "schema.haus" entries) then fail_nowhere "import-not-found" (display ^ " has no schema.haus");
   let schema =
     match read_regular ~limit:limits.schema_file (file "schema.haus") with
@@ -266,23 +267,6 @@ let read_dir ?(limits = default_limits) ~display (dir : string) : pkg =
     | Link -> fail_nowhere "package-path" (display ^ "/schema.haus is a symbolic link: it is not read")
     | Not_regular | Missing -> fail_nowhere "package-path" (display ^ "/schema.haus is not a regular file: it is not read")
     | Too_large -> fail_nowhere "file-too-large" (Printf.sprintf "%s/schema.haus is larger than %d bytes" display limits.schema_file)
-  in
-  (* the rule documents it has: regular files rules/<name>.md, looked at, not read *)
-  let docs =
-    if List.mem "rules" entries && (not (is_link (file "rules"))) && is_dir (file "rules") then
-      match list_dir (file "rules") with
-      | None -> []
-      | Some l ->
-          List.filter_map
-            (fun f ->
-              if Filename.check_suffix f ".md" then
-                match Unix.lstat (Filename.concat (file "rules") f) with
-                | st when st.st_kind = Unix.S_REG -> Some (Filename.chop_suffix f ".md")
-                | _ -> None
-                | exception Unix.Unix_error _ -> None
-              else None)
-            l
-    else []
   in
   (* the version of a package.json beside it, read leniently *)
   (if List.mem "package.json" entries then
@@ -295,7 +279,7 @@ let read_dir ?(limits = default_limits) ~display (dir : string) : pkg =
                (Printf.sprintf "%s: package.haus says %s, the package.json next to it %s" display version shown)
          | _ -> ())
      | _ -> ());
-  { name; version; major = major_of version; manifest; schema; rules_field = rules; docs = Some docs; where = display; official = false }
+  { name; version; major = major_of version; manifest; schema; rules_field; where = display; official = false }
 
 (* A folder whose subdirectories with a package.haus are packages; the
    others' broken ones are skipped, named by the folder's real last name. *)
@@ -331,10 +315,6 @@ type source =
   | Text of string  (** a schema text: no relative imports *)
   | Entry of { file : string; root : string option }  (** an entry file, and the build's root option *)
 
-type missing = { mtype : string; mrule : string }
-
-exception Missing_rule of Error.t * missing list
-
 type compiled = {
   app : Schema.checked list;  (** the application's schema files, the entry first *)
   entry : Schema.checked;
@@ -367,38 +347,14 @@ let registry (g : given) : (string, pkg) Hashtbl.t =
   List.iter (fun p -> if not (Hashtbl.mem t p.name) then Hashtbl.replace t p.name p) officials;
   t
 
-let rule_name_ok r =
-  String.length r > 0 && r.[0] >= 'a' && r.[0] <= 'z'
-  && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-') r
-
-(* The manifest's `rules` field, on a package that is reached (§4). *)
-let check_rules (p : pkg) (exports : Schema.exports) =
-  match p.rules_field with
-  | None -> ()
-  | Some field ->
-      let bad msg = fail_nowhere "package-manifest" (Printf.sprintf "%s (%s): %s" p.name p.where msg) in
-      let fs = match field with Value.Record fs -> fs | _ -> bad "its rules field is no record of type names to rule names" in
-      List.iter
-        (fun (ty, r) ->
-          let rule = match r with Value.String s -> s | _ -> bad ("the rule of " ^ Error.quote ty ^ " is no string") in
-          (match Hashtbl.find_opt exports ty with
-          | None -> bad ("its rules field names " ^ Error.quote ty ^ ", which its schema doesn't define")
-          | Some d ->
-              if d.Types.arity > 0 then bad ("its rules field names " ^ Error.quote ty ^ ", which has parameters");
-              if d.is_stream then bad ("its rules field names " ^ Error.quote ty ^ ", which is a Stream"));
-          if not (rule_name_ok rule) then bad ("the rule name " ^ Error.quote rule ^ " is not [a-z][a-z0-9-]*");
-          match p.docs with
-          | Some docs when not (List.mem rule docs) -> bad ("the rule " ^ rule ^ " has no document rules/" ^ rule ^ ".md")
-          | _ -> ())
-        fs;
-      List.iter
-        (fun (ty, r) -> match (Hashtbl.find_opt exports ty, r) with Some d, Value.String s -> d.Types.rule <- Some s | _ -> ())
-        fs
-
 type state = Loading | Done of Schema.exports
 
-let compile ?(limits = default_limits) ?(given = no_packages) ?(shape_only = []) ?(with_rule = [])
-    ?(codecs : (string * Decode.codec) list = []) (source : source) : compiled =
+(* The former official package @haus-fmt/uuid is the standard module std/uuid
+   now (core §13.2). *)
+let former_uuid = "@haus-fmt/uuid"
+
+let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string * Decode.codec) list = [])
+    (source : source) : compiled =
   let reg = registry given in
   let pkg_state : (string, state) Hashtbl.t = Hashtbl.create 16 in
   let reached = ref [] in
@@ -410,6 +366,7 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(shape_only = [])
         let skipped = List.filter (fun s -> s.sname = None || s.sname = Some name) given.skipped in
         let note =
           match skipped with
+          | [] when name = former_uuid -> ": it became the standard module std/uuid, so import std/uuid instead, with the same types"
           | [] -> ""
           | l -> "; skipped in the folders given: " ^ String.concat ", " (List.map (fun s -> s.sdisplay ^ " (" ^ s.sreason ^ ")") l)
         in
@@ -423,6 +380,9 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(shape_only = [])
         | Some (Done ex) -> ex
         | Some Loading -> fail_at i.ipos "import-cycle" ("the packages import each other in a cycle, through " ^ name)
         | None ->
+            if p.rules_field then
+              fail_at i.ipos "package-manifest"
+                (Printf.sprintf "%s (%s) has the field rules of packages.md 0.2 in its package.haus: a package's rules are written in its schema.haus, in the rule language; remove the field" p.name p.where);
             Hashtbl.replace pkg_state name Loading;
             let resolve (j : A.import) =
               match j.module_ with
@@ -432,9 +392,13 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(shape_only = [])
             in
             if String.length p.schema > limits.schema_file then
               fail_at i.ipos "file-too-large" (Printf.sprintf "the schema of %s is larger than %d bytes" p.name limits.schema_file);
-            let c = Schema.check ~package:(p.name, p.major) ~id_prefix:(p.name ^ "@" ^ p.major) ~resolve (Schema_parser.parse p.schema) in
+            (* a mistake in the package's schema is reported at the import, with its place there *)
+            let c =
+              try Schema.check ~package:(p.name, p.major) ~id_prefix:(p.name ^ "@" ^ p.major) ~resolve (Schema_parser.parse p.schema)
+              with Error.Haus_error ({ place = Error.At (l, col); _ } as e) ->
+                fail_at i.ipos e.code (Printf.sprintf "%s's schema.haus (%d:%d): %s" p.name l col e.message)
+            in
             let ex = Schema.exports_of c in
-            check_rules p ex;
             Hashtbl.replace pkg_state name (Done ex);
             reached := p :: !reached;
             ex)
@@ -544,50 +508,7 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(shape_only = [])
         load ~id_prefix:("file:" ^ relative ~base:root_real (Filename.remove_extension (Filename.remove_extension entry_real))) ~at:None entry_real
   in
   let app = List.rev !app in
-  (* the types the application's definitions reach (packages.md §7) *)
-  let seen = Hashtbl.create 64 in
-  let reached_defs = ref [] in
-  let rec visit_def (d : Types.def) =
-    if not (Hashtbl.mem seen d.id) then begin
-      Hashtbl.replace seen d.id ();
-      reached_defs := d :: !reached_defs;
-      visit d.body
-    end
-  and visit (e : Types.rexpr) =
-    match e with
-    | Types.Par _ -> ()
-    | Builtin (_, args) -> List.iter visit args
-    | Ref (d, args) -> visit_def d; List.iter visit args
-    | Rec r -> List.iter (function Types.RField f -> visit f.fty | RSpread (d, _) -> visit_def d) r.members
-    | Var v -> List.iter (function Types.RCase c -> List.iter visit c.cargs | RVSpread (d, _) -> visit_def d) v.alts
-  in
-  List.iter (fun (c : Schema.checked) -> List.iter (fun (_, d) -> visit_def d) c.defs) app;
-  let shape d = match d.Types.package with Some (n, _) -> List.mem n shape_only | None -> false in
-  let impl (d : Types.def) =
-    match d.rule with
-    | Some r when not (shape d) -> (
-        match Rules.find d.id r with
-        | Some f -> Some f
-        | None -> if List.mem d.id with_rule then Some (fun _ -> None) else None)
-    | _ -> None
-  in
-  let missing =
-    List.filter_map
-      (fun (d : Types.def) -> match d.rule with Some r when (not (shape d)) && impl d = None -> Some { mtype = d.id; mrule = r } | _ -> None)
-      !reached_defs
-    |> List.sort (fun a b -> compare a.mtype b.mtype)
-  in
-  if missing <> [] then begin
-    let msg =
-      String.concat "; "
-        (List.map
-           (fun m ->
-             Printf.sprintf "%s has the rule %s, and this program has no implementation of it: add the package's rule (withRule), or take the package shape-only (shapeOnly)" m.mtype m.mrule)
-           missing)
-    in
-    raise (Missing_rule ({ code = "missing-rule"; message = msg; place = Error.Nowhere }, missing))
-  end;
-  let config = { Decode.rule_of = impl; codec_of = (fun id -> List.assoc_opt id codecs) } in
+  let config = { Decode.codec_of = (fun id -> List.assoc_opt id codecs) } in
   {
     app;
     entry;

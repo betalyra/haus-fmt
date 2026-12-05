@@ -204,6 +204,5 @@ let () =
   Format_suite.run ~root ~check;
   Schema_suite.run ~root ~check;
   Package_suite.run ~root ~check;
-  Vector_suite.run ~root ~check;
   List.iter (fun (n, p, f) -> Printf.printf "%-22s %4d passed %4d failed\n" n !p !f) !results;
   if !failures > 0 then exit 1

@@ -18,7 +18,9 @@ type builtin =
   | BMap
   | BSecret
   | BStream
-  | BTime of string  (** a std/time type: its tag *)
+  | BTime of string * (Decoded.t -> string option)
+      (** a std/time type: its tag, and its rule from the module's schema,
+          which decides which strings it takes (core §15: [invalid-time]) *)
 
 type rexpr =
   | Builtin of builtin * rexpr list
@@ -50,7 +52,6 @@ and def = {
   is_stream : bool;
   prelude : bool;  (** a type of the prelude or a standard module *)
   package : (string * string) option;  (** the package's name and major version *)
-  mutable rule : string option;  (** a package's rule, from its manifest *)
   mutable paren : bool;  (** its body is written in parentheses (rules.md §2.2, §4.2) *)
   mutable lang_rule : (Decoded.t -> string option) option;
       (** the type's rule in the rule language (rules.md): the message of the
@@ -126,7 +127,6 @@ let make_def ?(prelude = false) ?package ?(is_stream = false) id name arity body
     is_stream;
     prelude;
     package;
-    rule = None;
     paren = false;
     lang_rule = None;
     flat = None;
