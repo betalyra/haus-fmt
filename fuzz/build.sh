@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the parsers, std/time checkers, rule codecs, schema decoders, schema-file checkers, JSON converters and formatters under test (fuzz/README.md).
+# Build the parsers, std/time checkers, rule engines, schema decoders, schema-file checkers, JSON converters and formatters under test (fuzz/README.md).
 # Needs a JDK 17 or later (JAVA_HOME) for the JVM runner.
 #
 #   sh fuzz/build.sh              everything
@@ -9,7 +9,7 @@
 set -e
 cd "$(dirname "$0")/.."
 
-lean() { (cd spec/lean && lake build haus-ref haus-rules haus-rulelang); }
+lean() { (cd spec/lean && lake build haus-ref haus-rulelang); }
 
 rust() {
   (cd rust && cargo build -q --release -p haus-fmt --example fuzz_runner --example time_runner)
@@ -19,7 +19,7 @@ rust() {
 
 typescript() {
   (cd typescript && pnpm --filter ./packages/haus build >/dev/null && pnpm --filter ./packages/effect build >/dev/null && pnpm --filter ./packages/import build >/dev/null)
-  (cd typescript && pnpm --filter ../extensions/money --filter ../extensions/geo --filter ../extensions/uuid build >/dev/null)
+  (cd typescript && pnpm --filter ../extensions/money --filter ../extensions/geo build >/dev/null)
 }
 
 python() { (cd python && uv sync -q); }

@@ -687,7 +687,7 @@ jobs:
           - part: typescript
             files: >-
               typescript/packages/haus/dist typescript/packages/effect/dist typescript/packages/import/dist
-              extensions/money/dist extensions/geo/dist extensions/uuid/dist
+              extensions/money/dist extensions/geo/dist
           - part: go zig
             files: fuzz/.build/go-runner fuzz/.build/go-rule-runner zig/zig-out/bin/zig-runner zig/zig-out/bin/haus-rule-runner
           # Built with the runner image's Swift, its standard library linked in, so the fuzz jobs don't need Swift.
@@ -790,8 +790,9 @@ jobs:
           - { mode: parser, run: "node fuzz/src/main.ts", pr: 100000, nightly: 1000000 }
           - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
-          # Cases for each official rule (iso, wgs84, rfc9562), through every binding's codecs.
-          - { mode: rules, run: "node fuzz/src/rules.ts", pr: 100000, nightly: 2000000 }
+          # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
+          # (Swift's isn't), compared with Lean's model line by line; the count is per schema.
+          - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig", pr: 30000, nightly: 700000 }
           # Generated rules files (2% worst-case ones) through every rule-language engine CI builds (Swift's isn't),
           # compared line by line, each run under rule-diff.ts's time limit (a cost bug every engine shares).
           - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig", pr: 2000, nightly: 30000 }

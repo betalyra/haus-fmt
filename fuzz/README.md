@@ -215,6 +215,7 @@ given): the verdict of the batch format, `ok`, `no HEX` (the type's own
 rule), `at PATH HEX` (a part's rule, at its place) or `err CODE` (the schema
 or the syntax), the rule's message included. A disagreeing case is written
 with each runner's verdict, at most three per pattern of disagreement.
+
 ## Schema decoding
 
 The same idea for decoding with a schema (spec §15): generated values are

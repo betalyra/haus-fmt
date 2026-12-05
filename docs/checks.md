@@ -14,7 +14,7 @@ haus decides what a value is; your application decides whether it accepts it.
 | A parser, without a schema | the syntax only: `Date("2026-02-30")` is just a tag with a string | always |
 | A schema binding | the shape (fields, tags, the type of each value), the prelude's rules (`300` is no `UInt8`, a `Decimal` keeps its digits), and the rules of every schema it loads | always, in every language |
 
-Rules about values beyond the prelude's are written in the [rule language](https://github.com/betalyra/haus-fmt/blob/main/spec/rules.md), next to the type, in any schema file:
+Rules about values beyond the prelude's are written in the [rule language](/docs/spec/rules), next to the type, in any schema file:
 
 - the standard modules: `std/time` (a date that exists, a time without a leap second) and `std/uuid` (a UUID in its lowercase text form);
 - a package's `schema.haus`: `@haus-fmt/money` (a currency is three letters A–Z), `@haus-fmt/geo` (latitudes and longitudes in range);
