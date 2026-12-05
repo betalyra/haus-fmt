@@ -3,7 +3,7 @@
 //! LEB128 (signed ones zigzagged), strings and lists their length first.
 
 use super::{
-    ArgKind, Automaton, Bind, CapLoc, CaseClause, Check, Class, CmpOp, Condition, Literal, Matcher, Number, Op,
+    ArgKind, Automaton, Bind, CapLoc, CaseClause, Check, Class, CmpOp, Code, Condition, Literal, Matcher, Number, Op,
     Program, Tag, TagClause, Test, TypeRule,
 };
 
@@ -137,10 +137,15 @@ impl Wire for String {
     }
 }
 
+/// A list: its length, then each element.
+fn put_all<T: Wire>(xs: &[T], out: &mut Vec<u8>) {
+    xs.len().put(out);
+    xs.iter().for_each(|x| x.put(out));
+}
+
 impl<T: Wire> Wire for Vec<T> {
     fn put(&self, out: &mut Vec<u8>) {
-        self.len().put(out);
-        self.iter().for_each(|x| x.put(out));
+        put_all(self, out);
     }
     fn get(r: &mut Reader) -> Option<Vec<T>> {
         let n = usize::get(r)?;
@@ -249,6 +254,16 @@ impl Wire for ArgKind {
             4 => ArgKind::Float,
             _ => return None,
         })
+    }
+}
+
+/// A condition as its operations: the form it is evaluated in is derived from them.
+impl Wire for Code {
+    fn put(&self, out: &mut Vec<u8>) {
+        put_all(self.ops(), out);
+    }
+    fn get(r: &mut Reader) -> Option<Code> {
+        Vec::get(r).map(Code::new)
     }
 }
 

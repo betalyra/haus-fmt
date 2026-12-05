@@ -57,6 +57,98 @@ pub struct Automaton {
     /// Per state, whether the classes of its targets are disjoint: from it,
     /// a character leads to at most one state.
     one_way: Vec<bool>,
+    /// The ASCII transitions of the one-way states, derived from the rest.
+    ascii: Box<Ascii>,
+}
+
+/// The ASCII characters grouped by the classes they are in, and per
+/// one-way state and group the step it takes: a table look-up per character
+/// where the text is ASCII and one path is live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ascii {
+    /// Per ASCII character, its group.
+    group: [u8; 128],
+    /// How many groups there are.
+    groups: usize,
+    /// Per state and group (row-major), the step taken; empty if the table
+    /// would be too large.
+    steps: Vec<Step>,
+    /// The tags crossed by the steps, by index (the first is none).
+    tags: Vec<Vec<Tag>>,
+}
+
+/// A step from a one-way state on an ASCII character: the row of the
+/// state reached ([`Step::NONE`] where there is none, or the state isn't
+/// one-way) and the tags crossed, by index in [`Ascii::tags`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Step {
+    row: u32,
+    tags: u32,
+}
+
+impl Step {
+    const NONE: u32 = u32::MAX;
+}
+
+impl Ascii {
+    /// The most steps a table has (8 bytes each).
+    const MAX_STEPS: usize = 1 << 15;
+
+    fn new(classes: &[Class], edges: &[Vec<(u32, Vec<Tag>)>], one_way: &[bool]) -> Ascii {
+        // The distinct ASCII parts of the classes: characters in the same ones form a group.
+        let mut parts: Vec<u128> = classes.iter().map(|c| c.ascii).collect();
+        parts.sort_unstable();
+        parts.dedup();
+        let signature = |c: usize| parts.iter().map(|&m| m >> c & 1 == 1).collect::<Vec<bool>>();
+        // Per group, its signature and its first character.
+        let mut found: Vec<(Vec<bool>, usize)> = Vec::new();
+        let mut group = [0u8; 128];
+        for (c, g) in group.iter_mut().enumerate() {
+            let s = signature(c);
+            let i = found.iter().position(|(seen, _)| *seen == s).unwrap_or_else(|| {
+                found.push((s, c));
+                found.len() - 1
+            });
+            *g = i as u8;
+        }
+        let mut tags: Vec<Vec<Tag>> = vec![vec![]];
+        let mut steps = Vec::new();
+        let fits = edges.len() * found.len() <= Ascii::MAX_STEPS;
+        for (es, &one) in edges.iter().zip(one_way).filter(|_| fits) {
+            for &(_, c) in &found {
+                let taken = es.iter().find(|&&(t, _)| classes[t as usize].ascii >> c & 1 == 1).filter(|_| one);
+                let row = |to: u32| to * found.len() as u32;
+                steps.push(match taken {
+                    None => Step { row: Step::NONE, tags: 0 },
+                    Some((to, crossed)) if crossed.is_empty() => Step { row: row(*to), tags: 0 },
+                    Some((to, crossed)) => {
+                        tags.push(crossed.clone());
+                        Step { row: row(*to), tags: (tags.len() - 1) as u32 }
+                    }
+                });
+            }
+        }
+        Ascii { group, groups: found.len(), steps, tags }
+    }
+
+    /// From the state `p` at the offset `at`, the steps of the table while
+    /// the text is ASCII and they lead somewhere, crossing their tags: the
+    /// state and the offset reached.
+    fn run(&self, p: usize, bytes: &[u8], mut at: usize, out: &mut [usize]) -> (usize, usize) {
+        let mut row = p * self.groups;
+        while let Some(&b) = bytes.get(at)
+            && let Some(&g) = self.group.get(usize::from(b))
+            && let Some(&step) = self.steps.get(row + usize::from(g))
+            && step.row != Step::NONE
+        {
+            if step.tags != 0 {
+                apply(out, &self.tags[step.tags as usize], at);
+            }
+            row = step.row as usize;
+            at += 1;
+        }
+        (row / self.groups, at)
+    }
 }
 
 /// The offset of a capture that took no part in the match.
@@ -70,8 +162,10 @@ impl Automaton {
         finals: Vec<Option<Vec<Tag>>>,
         slots: usize,
     ) -> Automaton {
-        let one_way = edges.iter().map(|es| disjoint(es.iter().map(|&(t, _)| &classes[t as usize]))).collect();
-        Automaton { classes, edges, finals, slots, one_way }
+        let one_way: Vec<bool> =
+            edges.iter().map(|es| disjoint(es.iter().map(|&(t, _)| &classes[t as usize]))).collect();
+        let ascii = Box::new(Ascii::new(&classes, &edges, &one_way));
+        Automaton { classes, edges, finals, slots, one_way, ascii }
     }
 
     /// Runs over `text` (in one pass, one path per position): the byte
@@ -86,16 +180,64 @@ impl Automaton {
     /// [`Automaton::run`], writing the offsets into `out` (2 per slot,
     /// cleared first): whether the text is accepted.
     pub fn run_into(&self, text: &str, out: &mut Vec<usize>) -> bool {
-        SCRATCH.with_borrow_mut(|s| self.run_in(text, s, out))
+        out.clear();
+        self.run_append(text, out)
     }
 
-    fn run_in(&self, text: &str, s: &mut Scratch, out: &mut Vec<usize>) -> bool {
+    /// [`Automaton::run`], adding the offsets to the end of `out` (2 per
+    /// slot) if the text is accepted: whether it is; `out` is as it was if not.
+    pub fn run_append(&self, text: &str, out: &mut Vec<usize>) -> bool {
+        let base = out.len();
+        out.resize(base + 2 * self.slots, ABSENT);
+        let accepted = self.run_in(text, &mut out[base..]);
+        if !accepted {
+            out.truncate(base);
+        }
+        accepted
+    }
+
+    /// The run while one path is live, from the start: whether the text is
+    /// accepted, its offsets in `out` (2 per slot).
+    fn run_in(&self, text: &str, out: &mut [usize]) -> bool {
+        let (mut p, mut at) = (0, 0);
+        loop {
+            (p, at) = self.ascii.run(p, text.as_bytes(), at, out);
+            let Some(ch) = text[at..].chars().next() else { break };
+            if !self.one_way[p] {
+                return SCRATCH.with_borrow_mut(|s| self.run_many(text, p, at, s, out));
+            }
+            let next = self.edges[p].iter().find(|(t, _)| self.classes[*t as usize].contains(ch));
+            let Some((t, tags)) = next else { return false };
+            apply(out, tags, at);
+            p = *t as usize;
+            at += ch.len_utf8();
+        }
+        self.accept(p, text, out)
+    }
+
+    /// Whether the text may end in the state `p`, crossing its final tags.
+    fn accept(&self, p: usize, text: &str, out: &mut [usize]) -> bool {
+        match &self.finals[p] {
+            Some(tags) => {
+                apply(out, tags, text.len());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The run from the state `p` at the offset `at`, where paths may split.
+    fn run_many(&self, text: &str, p: usize, mut at: usize, s: &mut Scratch, out: &mut [usize]) -> bool {
         let k = 2 * self.slots;
-        out.clear();
-        out.resize(k, ABSENT);
         // One live path (its state; its offsets in `out`), or several (in `s`).
-        let mut one = Some(0usize);
-        for (at, ch) in text.char_indices() {
+        let mut one = Some(p);
+        let bytes = text.as_bytes();
+        while at < bytes.len() {
+            if let Some(p) = one {
+                let (q, end) = self.ascii.run(p, bytes, at, out);
+                (one, at) = (Some(q), end);
+            }
+            let Some(ch) = text[at..].chars().next() else { break };
             match one {
                 Some(p) if self.one_way[p] => {
                     let next = self.edges[p].iter().find(|(t, _)| self.classes[*t as usize].contains(ch));
@@ -118,23 +260,18 @@ impl Automaton {
                     }
                 }
             }
+            at += ch.len_utf8();
         }
-        let (state, offsets) = match one {
-            Some(p) => (p, &mut *out),
+        let state = match one {
+            Some(p) => p,
             None => {
                 let j = s.live.iter().position(|&p| self.finals[p as usize].is_some());
                 let Some(j) = j else { return false };
                 out.copy_from_slice(&s.offsets[j * k..(j + 1) * k]);
-                (s.live[j] as usize, &mut *out)
+                s.live[j] as usize
             }
         };
-        match &self.finals[state] {
-            Some(tags) => {
-                apply(offsets, tags, text.len());
-                true
-            }
-            None => false,
-        }
+        self.accept(state, text, out)
     }
 
     /// One character `ch` at `at` read by every live path in `s`: whether one is left.
@@ -207,10 +344,15 @@ thread_local! {
 }
 
 fn apply(offsets: &mut [usize], tags: &[Tag], at: usize) {
-    for t in tags {
-        match *t {
-            Tag::Open(s) => offsets[2 * s as usize] = at,
-            Tag::Close(s) => offsets[2 * s as usize + 1] = at,
-        }
+    for &t in tags {
+        offsets[mark(t)] = at;
+    }
+}
+
+/// The index of the offset a tag sets: a slot's start, or its end.
+fn mark(t: Tag) -> usize {
+    match t {
+        Tag::Open(s) => 2 * s as usize,
+        Tag::Close(s) => 2 * s as usize + 1,
     }
 }
