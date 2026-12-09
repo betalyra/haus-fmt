@@ -5,6 +5,10 @@
 # `nightly` checked (`gh workflow run ci.yml -f nightly=true`). A fuzzing
 # failure prints its seed: `node fuzz/src/main.ts --seed S` (or
 # fuzz/src/time.ts, fuzz/src/rules.ts, fuzz/src/rule-diff.ts) repeats it.
+#
+# The nightly run only fuzzes: every push to main has run the tests already,
+# and a new seed each night is what finds new failures. On Mondays it runs
+# the tests too, to catch drift in the runner images and toolchains.
 name: CI
 
 on:
@@ -12,7 +16,10 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "17 3 * * *"
+    # Fuzzing only (the `changes` job tells the two apart by this string).
+    - cron: "17 3 * * 0,2-6"
+    # Everything.
+    - cron: "17 3 * * 1"
   workflow_dispatch:
     inputs:
       nightly:
@@ -36,12 +43,15 @@ env:
 jobs:
   # Changes only to the website, docs, plans or top-level Markdown skip the
   # jobs below (a skipped job counts as passed for required checks); `docs`
-  # still checks the generated documentation. Nightly and manual runs, and
-  # anything else that changed, run everything.
+  # still checks the generated documentation. The Monday nightly, manual runs,
+  # and anything else that changed, run everything; the other nightlies run
+  # the fuzzing only (`tests` false: no test job, no docs check).
   changes:
     name: What changed
     runs-on: ubuntu-latest
     outputs:
+      tests: ${{ steps.diff.outputs.tests }}
+      fuzz: ${{ steps.diff.outputs.fuzz }}
       code: ${{ steps.diff.outputs.code }}
       packages: ${{ steps.diff.outputs.packages }}
       tree_sitter: ${{ steps.diff.outputs.tree_sitter }}
@@ -53,17 +63,27 @@ jobs:
           fetch-depth: 0
       - id: diff
         run: |
+          everything='tests=true\nfuzz=true\ncode=true\npackages=true\ntree_sitter=true\njvm=true\ngo=true\n'
           case "${{ github.event_name }}" in
             pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}"; base="${{ github.event.pull_request.base.sha }}" ;;
             push) range="${{ github.event.before }}..${{ github.sha }}"; base="${{ github.event.before }}" ;;
-            *) printf 'code=true\npackages=true\ntree_sitter=true\njvm=true\ngo=true\n' >> "$GITHUB_OUTPUT"; exit 0 ;;
+            schedule)
+              if [ "${{ github.event.schedule }}" = "17 3 * * 0,2-6" ]; then
+                printf 'tests=false\nfuzz=true\ncode=false\npackages=false\ntree_sitter=false\njvm=false\ngo=true\n' >> "$GITHUB_OUTPUT"
+              else
+                printf "$everything" >> "$GITHUB_OUTPUT"
+              fi
+              exit 0 ;;
+            *) printf "$everything" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           # A new branch or a force push has no usable base: run everything.
-          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then printf 'code=true\npackages=true\ntree_sitter=true\njvm=true\ngo=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then printf "$everything" >> "$GITHUB_OUTPUT"; exit 0; fi
           files=$(git diff --name-only "$range")
           printf '%s\n' "$files"
+          echo "tests=true" >> "$GITHUB_OUTPUT"
           if printf '%s\n' "$files" | grep -qvE '^(website/|docs/|plans/|[^/]+\.md$|$)'; then code=true; else code=false; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "fuzz=$code" >> "$GITHUB_OUTPUT"
           # Package resolution (file systems differ by OS): also run on Windows.
           if printf '%s\n' "$files" | grep -qE '^(test-suite/packages/|rust/haus-schema/|rust/haus-build/(src/(lib|graph|roc)\.rs|tests/package_suite\.rs)|typescript/packages/haus/(src/(node|schema-file)\.ts|test/(package-suite|node)\.test\.ts)|python/(src/haus/_(resolve|schema_file)\.py|tests/test_package)|go/schema/(files|locator|manifest|resolve|packages_test)|\.github/workflows/ci\.yml)'; then packages=true; else packages=false; fi
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
@@ -80,6 +100,8 @@ jobs:
 
   docs:
     name: Generated docs are up to date
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -345,9 +367,24 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/go-rule-runner" ./internal/cmd/haus-rule-runner
           node ../test-suite/rules/check.ts -- "$RUNNER_TEMP/go-rule-runner"
-      # Pull requests: 10 s a target, and only when Go changed; nightly: 10 min.
+
+  # Go's own fuzz targets, apart from its tests so the nightly runs them alone.
+  # Pull requests: 10 s a target, and only when Go changed; nightly: 10 min.
+  go-fuzz:
+    name: Go fuzz targets
+    needs: changes
+    if: needs.changes.outputs.fuzz == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.go == 'true')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6.5.0
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: go/go.mod
       - name: Fuzz
-        if: matrix.go == '1.27.x' && (github.event_name != 'pull_request' || needs.changes.outputs.go == 'true')
         run: |
           fuzztime=10s
           if [ "${{ github.event_name == 'schedule' || inputs.nightly }}" = true ]; then fuzztime=10m; fi
@@ -666,7 +703,7 @@ jobs:
   fuzz-build:
     name: Fuzzing / build ${{ matrix.part }}
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.fuzz == 'true'
     # The fuzz jobs run these binaries: the same image for all of them.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
