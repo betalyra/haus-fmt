@@ -1,8 +1,9 @@
 # Every binding's tests and conformance suites on Windows and macOS
 # (ci.yml runs them on Linux, plus Swift on macOS). The parsers are pure, but
 # stack sizes (Windows threads get 1 MB), default text encodings, line endings
-# and clocks differ by OS. Nightly, on pushes to main, and on pull requests
-# that change this file; not on every pull request, so those stay fast.
+# and clocks differ by OS. On pushes to main, on pull requests that change
+# this file (not on every pull request, so those stay fast), and weekly, on
+# Mondays, to catch drift in the runner images and toolchains.
 # Not here: the fuzzer, Lean and Roc (the reference and the niche binding),
 # which run on Linux only.
 name: All OS
@@ -13,7 +14,7 @@ on:
   pull_request:
     paths: [.github/workflows/os.yml]
   schedule:
-    - cron: "47 3 * * *"
+    - cron: "47 3 * * 1"
   workflow_dispatch:
 
 permissions:
