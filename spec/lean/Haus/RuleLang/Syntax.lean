@@ -233,6 +233,7 @@ inductive CItem where
   | name (n : String)
   deriving Repr, Inhabited
 
+/-- One example: one value of an `ok` or `bad` list (`ok A, B` gives two). -/
 structure Example where
   ok : Bool
   value : Value

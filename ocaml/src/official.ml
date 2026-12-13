@@ -28,17 +28,8 @@ type Money = closed < Money Decimal Currency >
 type Currency = < >
   by "ISO 4217, the form of a code: three letters A-Z, not membership in the list"
   where tag is upper*3                                otherwise "a currency is three capital letters A-Z, without payload"
-  ok  EUR
-  ok  USD
-  ok  CHF
-  ok  JPY
-  ok  BTC
-  bad Eur
-  bad EURO
-  bad E1R
-  bad US
-  bad Bitcoin
-  bad CHF(1)
+  ok  EUR, USD, CHF, JPY, BTC
+  bad Eur, EURO, E1R, US, Bitcoin, CHF(1)
 |}
 
 let geo_manifest = {|{ name: "@haus-fmt/geo", version: "1.0.2" }
@@ -61,18 +52,10 @@ type LatLng = closed < LatLng Float64 Float64 >
   where LatLng(lat, lng):
     lat in -90..90                                    otherwise "the latitude is not between -90 and 90",
     lng in -180..180                                  otherwise "the longitude is not between -180 and 180"
-  ok  LatLng(38.7223, -9.1393)
-  ok  LatLng(90, 180)
-  ok  LatLng(-90, -180)
-  ok  LatLng(-0, 0)
+  ok  LatLng(38.7223, -9.1393), LatLng(90, 180), LatLng(-90, -180), LatLng(-0, 0)
   ok  LatLng(90.00000000000000001, 0)
-  bad LatLng(91, 0)
-  bad LatLng(-90.0000001, 0)
-  bad LatLng(0, 180.5)
-  bad LatLng(NaN, 0)
-  bad LatLng(0, NaN)
-  bad LatLng(Infinity, 0)
-  bad LatLng(0, NegInfinity)
+  bad LatLng(91, 0), LatLng(-90.0000001, 0), LatLng(0, 180.5), LatLng(NaN, 0), LatLng(0, NaN)
+  bad LatLng(Infinity, 0), LatLng(0, NegInfinity)
 
 // A box from its south-west to its north-east corner. Both corners are valid
 // LatLngs (their own rule, checked first). The longitudes are not ordered: a
@@ -81,13 +64,10 @@ type BBox = closed < BBox LatLng LatLng >
   by "RFC 7946, section 5: south-west corner first"
   where BBox(LatLng(south, _), LatLng(north, _)):
     south <= north                                    otherwise "the south edge is north of the north edge"
-  ok  BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09))
-  ok  BBox(LatLng(0, 170), LatLng(10, -170))
-  ok  BBox(LatLng(5, 5), LatLng(5, 5))
-  ok  BBox(LatLng(1, 2), LatLng(3, 4))
+  ok  BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09)), BBox(LatLng(0, 170), LatLng(10, -170))
+  ok  BBox(LatLng(5, 5), LatLng(5, 5)), BBox(LatLng(1, 2), LatLng(3, 4))
   ok  BBox(LatLng(0, 180), LatLng(10, -180))
-  bad BBox(LatLng(10, 0), LatLng(0, 1))
-  bad BBox(LatLng(10, 0), LatLng(0, 0))
+  bad BBox(LatLng(10, 0), LatLng(0, 1)), BBox(LatLng(10, 0), LatLng(0, 0))
 |}
 
 (* (directory under extensions/, manifest, schema) *)
@@ -141,7 +121,7 @@ pattern zone_part = zone_nodot zone_char* | "." (zone_nodot zone_char* | "." zon
 pattern zone_name = {name: alpha zone_char* ("/" zone_part)*}
   where len(name) <= 255                              otherwise "a zone name has at most 255 characters",
         name != "Z"                                   otherwise "Z is the offset letter, not a zone name",
-        name != "z"                                 otherwise "Z is the offset letter, not a zone name"
+        name != "z"                                   otherwise "Z is the offset letter, not a zone name"
 pattern zone = zone_name | num_offset
 
 // ── The types ────────────────────────────────────────────────────────────────
@@ -149,38 +129,27 @@ pattern zone = zone_name | num_offset
 type Date = closed < Date String >                   // Date("2026-11-07")
   by "RFC 3339 full-date, years 0000-9999, proleptic Gregorian calendar"
   where Date(s): s is date                            otherwise "not a date YYYY-MM-DD"
-  ok  Date("2026-11-09")
-  ok  Date("2024-02-29")
-  ok  Date("0000-02-29")
-  bad Date("2026-02-29")
-  bad Date("1900-02-29")
-  bad Date("2026-13-01")
-  bad Date("20261109")
+  ok  Date("2026-11-09"), Date("2024-02-29"), Date("0000-02-29")
+  bad Date("2026-02-29"), Date("1900-02-29"), Date("2026-13-01"), Date("20261109")
 
 type Time = closed < Time String >                   // Time("14:30:00.250")
   by "RFC 3339 partial-time, seconds required, no leap second"
   where Time(s): s is clock                           otherwise "not a time hh:mm:ss[.f]"
-  ok  Time("14:30:00.250")
-  ok  Time("23:59:59.999999999")
-  bad Time("24:00:00")
-  bad Time("23:59:60")
-  bad Time("14:30")
+  ok  Time("14:30:00.250"), Time("23:59:59.999999999")
+  bad Time("24:00:00"), Time("23:59:60"), Time("14:30")
 
 type DateTime = closed < DateTime String >           // DateTime("2026-11-07T14:30:00"), no zone
   by "RFC 3339 date-time without an offset"
   where DateTime(s): s is date "T" clock              otherwise "not a date-time YYYY-MM-DDThh:mm:ss[.f]"
   ok  DateTime("2026-11-09T14:30:00")
-  bad DateTime("2026-11-09t14:30:00")
-  bad DateTime("2026-11-09T14:30:00Z")
+  bad DateTime("2026-11-09t14:30:00"), DateTime("2026-11-09T14:30:00Z")
 
 type Instant = closed < Instant String >             // Instant("2026-11-07T14:30:00Z")
   by "RFC 3339 date-time"
   where Instant(s): s is date "T" clock offset        otherwise "not an instant YYYY-MM-DDThh:mm:ss[.f] and Z or ±hh:mm"
-  ok  Instant("2026-11-09T14:30:00Z")
-  ok  Instant("2026-11-09T14:30:00.5-23:59")
+  ok  Instant("2026-11-09T14:30:00Z"), Instant("2026-11-09T14:30:00.5-23:59")
   ok  Instant("2026-11-09T13:30:00+00:00")
-  bad Instant("2026-11-09T14:30:00-00:00")
-  bad Instant("2026-11-09T14:30:00")
+  bad Instant("2026-11-09T14:30:00-00:00"), Instant("2026-11-09T14:30:00")
   bad Instant("2026-11-09T14:30:00+24:00")
 
 type ZonedDateTime = closed < ZonedDateTime String > // ZonedDateTime("2027-03-29T10:00:00+01:00[Europe/Lisbon]")
@@ -188,8 +157,7 @@ type ZonedDateTime = closed < ZonedDateTime String > // ZonedDateTime("2027-03-2
   where ZonedDateTime(s): s is date "T" clock offset "[" zone "]"
                                                       otherwise "not a zoned date-time: an instant and one [zone]"
   ok  ZonedDateTime("2027-03-29T10:00:00+01:00[Europe/Lisbon]")
-  ok  ZonedDateTime("2026-11-09T14:30:00Z[+01:00]")
-  ok  ZonedDateTime("2026-11-09T14:30:00Z[Zulu]")
+  ok  ZonedDateTime("2026-11-09T14:30:00Z[+01:00]"), ZonedDateTime("2026-11-09T14:30:00Z[Zulu]")
   bad ZonedDateTime("2024-01-01T00:00:00Z[Z]")
   bad ZonedDateTime("2027-03-29T10:00:00+01:00[Europe/../etc]")
   bad ZonedDateTime("2027-03-29T10:00:00+01:00[Europe/Lisbon][u-ca=iso8601]")
@@ -224,39 +192,23 @@ type Duration = closed < Duration String >           // Duration("PT1H30M"), ISO
                                                       otherwise "T is followed by hours, minutes or seconds",
     (days ?? 0) * 86400 + (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0) <= 9007199254740991
                                                       otherwise "days and time together are 2^53 seconds or more"
-  ok  Duration("PT1H30M")
-  ok  Duration("P1Y2M3W4DT5H6M7.5S")
-  ok  Duration("PT0S")
-  ok  Duration("PT0.0S")
-  ok  Duration("-PT0.001S")
-  ok  Duration("PT9007199254740991.999999999S")
-  bad Duration("P")
-  bad Duration("PT")
-  bad Duration("P01D")
-  bad Duration("P1DT0S")
-  bad Duration("-PT0S")
-  bad Duration("-PT0.0S")
-  bad Duration("P1DT0.0S")
-  bad Duration("P104249991375D")
+  ok  Duration("PT1H30M"), Duration("P1Y2M3W4DT5H6M7.5S"), Duration("PT0S"), Duration("PT0.0S")
+  ok  Duration("-PT0.001S"), Duration("PT9007199254740991.999999999S")
+  bad Duration("P"), Duration("PT"), Duration("P01D"), Duration("P1DT0S"), Duration("-PT0S")
+  bad Duration("-PT0.0S"), Duration("P1DT0.0S"), Duration("P104249991375D")
 
 type YearMonth = closed < YearMonth String >         // YearMonth("2026-11")
   by "RFC 3339 date-fullyear and date-month"
   where YearMonth(s): s is digit*4 "-" {month: digit*2 in 1..12}
                                                       otherwise "not a year and month YYYY-MM"
-  ok  YearMonth("2026-11")
-  ok  YearMonth("0000-01")
-  bad YearMonth("2026-13")
-  bad YearMonth("2026-11-01")
+  ok  YearMonth("2026-11"), YearMonth("0000-01")
+  bad YearMonth("2026-13"), YearMonth("2026-11-01")
 
 type TimeZone = closed < TimeZone String >           // TimeZone("Europe/Lisbon"), IANA
   by "an IANA zone name by its syntax, or an offset ±hh:mm"
   where TimeZone(s): s is zone                        otherwise "not a zone name or an offset ±hh:mm"
-  ok  TimeZone("Europe/Lisbon")
-  ok  TimeZone("+01:00")
-  ok  TimeZone("Etc/GMT+1")
-  bad TimeZone("Z")
-  bad TimeZone("-00:00")
-  bad TimeZone("Europe//Lisbon")
+  ok  TimeZone("Europe/Lisbon"), TimeZone("+01:00"), TimeZone("Etc/GMT+1")
+  bad TimeZone("Z"), TimeZone("-00:00"), TimeZone("Europe//Lisbon")
 |}
 
 let std_uuid = {|// std/uuid: universally unique identifiers.
@@ -277,14 +229,10 @@ type Uuid = closed < Uuid String >
   by "RFC 9562, section 4: the text form, in lowercase"
   where Uuid(s): s is hex_lower*8 "-" hex_lower*4 "-" hex_lower*4 "-" hex_lower*4 "-" hex_lower*12
                                                       otherwise "not a UUID: 8-4-4-4-12 lowercase hexadecimal digits"
-  ok  Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")
-  ok  Uuid("00000000-0000-0000-0000-000000000000")
-  ok  Uuid("ffffffff-ffff-ffff-ffff-ffffffffffff")
-  ok  Uuid("0190c7a8-5b6e-fd3f-ea41-6c2e8f1b0d57")
-  bad Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57")
-  bad Uuid("{0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57}")
-  bad Uuid("0190c7a85b6e7d3f9a416c2e8f1b0d57")
-  bad Uuid("")
+  ok  Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), Uuid("00000000-0000-0000-0000-000000000000")
+  ok  Uuid("ffffffff-ffff-ffff-ffff-ffffffffffff"), Uuid("0190c7a8-5b6e-fd3f-ea41-6c2e8f1b0d57")
+  bad Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57"), Uuid("{0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57}")
+  bad Uuid("0190c7a85b6e7d3f9a416c2e8f1b0d57"), Uuid("")
 |}
 
 (* (name under spec/std/, schema) *)

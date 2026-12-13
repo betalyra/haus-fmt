@@ -820,8 +820,14 @@ impl<'s, 'a> Reader<'s, 'a> {
             let pos = self.pos();
             let ok = self.is_word("ok");
             let end = self.cur.end;
-            let value = self.example(end)?;
+            let (value, _) = self.example(end)?;
             examples.push(Example { ok, value, pos });
+            // `ok A, B`: each value one example, no comma after the last (§3.3, §4.4).
+            while self.is_sym(",") {
+                let end = self.cur.end;
+                let (value, pos) = self.example(end)?;
+                examples.push(Example { ok, value, pos });
+            }
         }
         if examples.is_empty() {
             return self.fail("an example: ok VALUE or bad VALUE");
@@ -924,9 +930,9 @@ impl<'s, 'a> Reader<'s, 'a> {
         (self.ast.binders.len() - 1) as B
     }
 
-    /// The example value after `ok` or `bad` (which ends at `from`): a haus
-    /// value, read by the data parser (§3.3).
-    fn example(&mut self, from: usize) -> Result<haus::Value, Fail> {
+    /// The example value after `ok`, `bad` or a comma (which ends at `from`): a
+    /// haus value, read by the data parser (§3.3), and where it starts.
+    fn example(&mut self, from: usize) -> Result<(haus::Value, usize), Fail> {
         let b = self.text.as_bytes();
         let mut start = from;
         loop {
@@ -945,14 +951,18 @@ impl<'s, 'a> Reader<'s, 'a> {
                 _ => break,
             }
         }
-        let end = value_end(b, start).ok_or((start, Code::SchemaSyntax, "expected an example value".to_owned()))?;
+        let missing = match b.get(from - 1) {
+            Some(b',') => "expected an example value after the comma (no comma after an example's last value)",
+            _ => "expected an example value",
+        };
+        let end = value_end(b, start).ok_or((start, Code::SchemaSyntax, missing.to_owned()))?;
         let value = match haus::parse(&self.text[start..end]) {
             Ok(mut values) if values.len() == 1 => values.swap_remove(0),
             Ok(_) => return syntax(start, "expected one example value"),
             Err(e) => return syntax(start + e.offset, format!("the example is not a haus value: {}", e.reason)),
         };
         self.reset(end)?;
-        Ok(value)
+        Ok((value, start))
     }
 
     // ── patterns and expressions ────────────────────────────────

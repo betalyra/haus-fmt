@@ -502,9 +502,19 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     eat(")")
     return { tag, subs }
   }
-  /** `ok VALUE` / `bad VALUE`: one haus value, read by the data parser (core §7's default limits). */
-  const example = (): Example => {
+  /** `ok VALUE, …` / `bad VALUE, …`: each value one example; no comma after the last (rules.md §3.3, §4.4). */
+  const examples = (): Example[] => {
     const ok = take().v === "ok"
+    const list = [example(ok)]
+    while (is(",")) {
+      take()
+      if (peek().t === "end" || is(",") || is("@") || isWord() || is(IMPORT)) syntax("expected a value after the comma (no comma after an example's last value)")
+      list.push(example(ok))
+    }
+    return list
+  }
+  /** One example's haus value, read by the data parser (core §7's default limits). */
+  const example = (ok: boolean): Example => {
     const from = peek().at
     try {
       const { value, end } = new Parser(text, START, DEFAULT_LIMITS).valueAt(from)
@@ -577,9 +587,9 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
         }
       }
       if (!is("ok") && !is("bad")) syntax("a rule ends with its examples (ok …, bad …)")
-      const examples: Example[] = []
-      while (is("ok") || is("bad")) examples.push(example())
-      return { rule: { by, clauses, examples }, end: lastEnd }
+      const list: Example[] = []
+      while (is("ok") || is("bad")) list.push(...examples())
+      return { rule: { by, clauses, examples: list }, end: lastEnd }
     },
   }
 }

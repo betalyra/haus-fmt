@@ -527,6 +527,21 @@ func (p *parser) ruleSpec() (*ruleSpec, *synErr) {
 			return nil, err
 		}
 		r.examples = append(r.examples, ex)
+		// `ok A, B`: each value one example, no comma after the last (§3.3, §4.4).
+		for p.pos < len(p.src) && p.src[p.pos] == ',' {
+			p.pos++
+			if err := p.ws(); err != nil {
+				return nil, err
+			}
+			if w := p.peekWord(); p.pos == len(p.src) || p.src[p.pos] == ',' || p.src[p.pos] == '@' || ruleWords[w] || w == "import" {
+				return nil, p.expected("an example value after the comma (no comma after an example's last value)")
+			}
+			next := example{ok: ex.ok, pos: p.pos}
+			if next.value, err = p.exampleValue(); err != nil {
+				return nil, err
+			}
+			r.examples = append(r.examples, next)
+		}
 	}
 	if len(r.examples) == 0 {
 		return nil, p.expected("a clause (where …) or an example (ok …, bad …)")

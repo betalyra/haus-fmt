@@ -557,10 +557,24 @@ pub const Reader = struct {
                 r.p.pos = save;
                 break;
             }
-            const ex_at = r.here();
             r.p.pos += if (ok) "ok".len else "bad".len;
             try r.ws();
-            try examples.append(r.arena, .{ .at = ex_at, .ok = ok, .value = try r.example() });
+            // `ok A, B` is `ok A` then `ok B`: each value one example (§4.4).
+            while (true) {
+                const ex_at = r.here();
+                try examples.append(r.arena, .{ .at = ex_at, .ok = ok, .value = try r.example() });
+                const after = r.p.pos;
+                try r.ws();
+                if (r.peek() != ',') {
+                    r.p.pos = after;
+                    break;
+                }
+                const comma = r.here();
+                r.p.pos += 1;
+                try r.ws();
+                if (r.eof() or r.peek() == ',' or r.isAt("ok") or r.isAt("bad"))
+                    return r.fail(comma, "a comma after an example's last value", .{});
+            }
         }
         if (examples.items.len == 0) {
             try r.ws();

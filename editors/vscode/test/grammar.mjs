@@ -6,7 +6,7 @@
 // 1. Each file in test/fixtures is tokenized (a .md file with shiki's Markdown
 //    grammar and our code block injection) and compared with its .snap file:
 //    one line per token, its text and its innermost scope.
-// 2. Every rule sample in the repository (test-suite/rules/schemas, spec-spike)
+// 2. Every rule sample in the repository (test-suite/rules/schemas and candidates)
 //    is tokenized, and no word or number in it may be left without a scope.
 //
 // It uses the TextMate engine of the website's shiki, which renders these same
@@ -84,11 +84,9 @@ const samples = [
   ...readdirSync(join(repo, "test-suite/rules/schemas"))
     .filter((n) => n.endsWith(".schema.haus"))
     .map((n) => join("test-suite/rules/schemas", n)),
-  ...["spec-spike", "spec-spike/candidates"].flatMap((dir) =>
-    readdirSync(join(repo, dir))
-      .filter((n) => n.endsWith(".rules"))
-      .map((n) => join(dir, n)),
-  ),
+  ...readdirSync(join(repo, "test-suite/rules/candidates"))
+    .filter((n) => n.endsWith(".rules"))
+    .map((n) => join("test-suite/rules/candidates", n)),
 ]
 for (const file of samples) {
   tokenize(schemaGrammar, readFileSync(join(repo, file), "utf8")).forEach(([, tokens], i) => {

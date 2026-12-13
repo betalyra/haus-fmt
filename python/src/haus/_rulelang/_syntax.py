@@ -642,7 +642,7 @@ class RuleParser:
             clauses.append((yield self.clause()))
         examples: list[Example] = []
         while self.is_word("ok") or self.is_word("bad"):
-            examples.append(self.example())
+            examples.extend(self.examples())
         if not examples:
             self.unexpected("'where', or an example: 'ok' or 'bad' and a value (a rule has examples)")
         return Rule(by, tuple(clauses), tuple(examples), pos)
@@ -711,12 +711,25 @@ class RuleParser:
                 assert isinstance(result, Binder)
                 return result
 
-    def example(self) -> Example:
-        """`ok VALUE` or `bad VALUE`: the value read by the data parser, within the default limits (§3.3)."""
+    def examples(self) -> list[Example]:
+        """`ok VALUE, VALUE…` or `bad …`: each value one example, read by the data parser (§3.3)."""
         kw = self.advance()
+        ok = kw.text == "ok"
         start = self.lexer.skip(kw.end)
         if start >= len(self.text):
             self.unexpected("a value after the example's ok or bad")
+        examples = [Example(ok, self.example_value(start), kw.pos)]
+        while self.is_op(","):
+            # The token after the comma is a value's, not the rule language's: read it with the data parser.
+            comma = self.tok
+            start = self.lexer.skip(comma.end)
+            if start >= len(self.text) or ((m := _IDENT.match(self.text, start)) and m[0][0].islower()):
+                self.fail("schema-syntax", "a comma after an example's last value", comma.pos)
+            examples.append(Example(ok, self.example_value(start), kw.pos))
+        return examples
+
+    def example_value(self, start: int) -> Value:
+        """The haus value at `start`, read by the data parser; the token after it is the next."""
         try:
             value, end = self.data.value_at(start)
         except HausSyntaxError as e:
@@ -724,7 +737,7 @@ class RuleParser:
             self.fail(code, f"an example that is no haus value: {e.reason}", e.offset)
         self.prev_end = end
         self.tok = self.lexer.token(end)
-        return Example(kw.text == "ok", value, kw.pos)
+        return value
 
     def cond(self) -> Step[Cond]:
         t = self.tok

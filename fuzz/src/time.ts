@@ -7,15 +7,13 @@
  *
  * `--lean PATH`: the haus-ref binary (default spec/lean/.lake/build/bin/haus-ref), e.g. the
  * main checkout's from a worktree without a Lean build.
- * `rules-spike` is the TypeScript binding's rule language checking spec-spike/time.rules;
  * `rules-rust` is haus-fmt-schema's rule language checking the suite's std/time schema
  * (test-suite/rules/schemas/std-time.schema.haus).
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { checkStdTime, STD_TIME_TYPES, type StdTimeType } from "../../typescript/packages/haus/dist/index.js"
-import { checkRule, loadRules } from "../../typescript/packages/haus/dist/rules/batch.js"
 import { Rng } from "./generate.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 
@@ -170,17 +168,9 @@ function external(program: string, args: readonly string[] = []): (file: string,
   }
 }
 
-/** The rule language: spec-spike/time.rules loaded alone (spec/rules.md Appendix A), each case checked by its type's rule. */
-function rulesSpike(): (file: string, cases: readonly Case[]) => Outcome[] {
-  const compiled = loadRules(readFileSync(join(root, "spec-spike/time.rules"), "utf8"))
-  if (!compiled.ok) throw new Error(compiled.error.message)
-  return (_f, cases) => cases.map((c) => (checkRule(compiled.rules, c.type, c.text) === undefined ? "ok" : "no"))
-}
-
 const ALL_RUNNERS: ReadonlyArray<{ readonly name: string; run(file: string, cases: readonly Case[]): Outcome[] }> = [
   { name: "lean", run: external(args.lean ?? join(root, "spec/lean/.lake/build/bin/haus-ref"), ["--time-batch"]) },
   { name: "typescript", run: (_f, cases) => cases.map((c) => (checkStdTime(c.type, c.text) === undefined ? "ok" : "no")) },
-  { name: "rules-spike", run: rulesSpike() },
   { name: "rust", run: external(join(root, "rust/target/release/examples/time_runner")) },
   { name: "roc", run: external(join(root, "fuzz/.build/roc-time-runner")) },
   { name: "python", run: external(join(root, "python/.venv/bin/python"), [join(root, "python/fuzz/time_runner.py")]) },

@@ -200,7 +200,7 @@ extension SchemaParser {
         var clauses: [RuleClause] = []
         while peekWord() == "where" { clauses.append(try clause(&r)) }
         var examples: [RuleExample] = []
-        while peekWord() == "ok" || peekWord() == "bad" { examples.append(try example()) }
+        while peekWord() == "ok" || peekWord() == "bad" { examples += try exampleList() }
         if examples.isEmpty {
             throw expected(clauses.isEmpty ? "'where' or an example (ok … or bad …)" : "an example: ok … or bad …")
         }
@@ -265,12 +265,26 @@ extension SchemaParser {
         return RuleCondition(form: f, otherwise: otherwise, pos: at)
     }
 
-    /// `ok VALUE` or `bad VALUE`: the value is read by the data parser, with
-    /// the default limits (§3.3).
-    mutating func example() throws(SchemaFailure) -> RuleExample {
+    /// `ok VALUE, VALUE…` or `bad …`: each value one example, read by the data
+    /// parser with the default limits (§3.3, §4.4).
+    mutating func exampleList() throws(SchemaFailure) -> [RuleExample] {
         let ok = peekWord() == "ok"
         pos += ok ? 2 : 3
         try ws()
+        var list = [try example(ok: ok)]
+        while byte(pos) == UInt8(ascii: ",") {
+            let comma = pos
+            _ = try symbol(",")
+            if pos >= s.count || atLowerWord() {
+                throw syntax(comma, "a comma after an example's last value")
+            }
+            list.append(try example(ok: ok))
+        }
+        return list
+    }
+
+    /// One example's value at `pos`, and the blanks after it.
+    mutating func example(ok: Bool) throws(SchemaFailure) -> RuleExample {
         let vpos = pos
         let (value, end) = try withDataParser(keep: textErrorCodes) { (p) throws(HausError) in try p.value().0 }
         pos = end

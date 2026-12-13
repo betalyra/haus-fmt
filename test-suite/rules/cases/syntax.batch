@@ -665,3 +665,89 @@ T 62 "b"
 00061 load ok
 00061 0 ok
 00061 1 no 6d
+
+=== rules examples with several values: commas inside strings, payloads, records and arrays (rules.md §4.4)
+type T = closed < T String | R { a: Int, b: Int } | A (Array Int) >
+  by "test"
+  where T(s): s is "a" | "a,b" otherwise "m"
+  ok  T("a"), T("a,b"), R { a: 1, b: 2 }, A([1, 2, 3])
+  bad T("b"), T(",")
+=== expected
+00062 load ok
+
+=== rules an example list: every value is checked against the shape, not only the first
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a"), 5
+  bad T("b")
+=== expected
+00063 load err rule-invalid
+
+=== rules an example list of tags, blanks, comments and line breaks around the commas
+type C = < >
+  by "test"
+  where tag is upper*3 otherwise "m"
+  ok  EUR , CHF // a comment
+      ,
+      USD
+  bad Eur,EURO
+=== expected
+00064 load ok
+
+=== rules a comma after an example list, before the next example
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a"),
+  bad T("b")
+=== expected
+00065 load err schema-syntax
+
+=== rules a comma after the last example, at the end of the file
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b"),
+=== expected
+00066 load err schema-syntax
+
+=== rules a comma after the last example, before the next type
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b"),
+
+type U = closed < U >
+=== expected
+00067 load err schema-syntax
+
+=== rules two commas in an example list
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a"), , T("a")
+  bad T("b")
+=== expected
+00068 load err schema-syntax
+
+=== rules a payload after a blank on the tag's line belongs to the tag (core variant), in a list too
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T ("a"), T	("a")
+  bad T("b")
+=== expected
+00069 load ok
+
+=== rules a payload on the next line is not the tag's
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a"), T
+    ("a")
+  bad T("b")
+=== expected
+00070 load err schema-syntax

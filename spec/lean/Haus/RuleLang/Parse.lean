@@ -590,19 +590,32 @@ def clause (n : Nat) : P Clause := do
   return .case b (← conds n clauseEnd n [])
 
 /--
-`( "ok" | "bad" ) value`, as many as follow. A value is read with the file's
-fuel `n` (see `parseFile`), more than the data parser's `4 * (length + 1)`
-for the rest of the file.
+`( "ok" | "bad" ) value ( "," value )*`, as many as follow; each value is one
+example (rules.md §4.4). `kind` is `some ok` where a value of that kind comes
+next (after `ok`, `bad` or a comma), `none` between examples. A comma after
+the last value is `schema-syntax`: one at the end of the file, before
+another comma, `ok` or `bad`, is caught here; one before anything else fails
+as a value. A value is read with the file's fuel `n` (see `parseFile`), more
+than the data parser's `4 * (length + 1)` for the rest of the file.
 -/
-def examples (n : Nat) : Nat → List Example → P (List Example)
-  | 0, _ => fail .outOfFuel "out of fuel"
-  | k + 1, acc => do
+def examples (n : Nat) : Nat → Option Bool → List Example → P (List Example)
+  | 0, _, _ => fail .outOfFuel "out of fuel"
+  | k + 1, some ok, acc => do
+    ws
+    let v ← value {} n ({} : Limits).maxDepth
+    if ← isNext ',' then
+      skip 1
+      let w ← peekWord
+      let t ← get
+      if t.isEmpty || t.head? == some ',' || w == "ok" || w == "bad" then
+        fail .schemaSyntax "a comma after an example's last value"
+      examples n k (some ok) (⟨ok, v⟩ :: acc)
+    else examples n k none (⟨ok, v⟩ :: acc)
+  | k + 1, none, acc => do
     let w ← peekWord
     if w == "ok" || w == "bad" then
       skip w.length
-      ws
-      let v ← value {} n ({} : Limits).maxDepth
-      examples n k (⟨w == "ok", v⟩ :: acc)
+      examples n k (some (w == "ok")) acc
     else return acc.reverse
 
 /-- `rule ::= "by" basic_string clause* example+`, after `by`. -/
@@ -613,7 +626,7 @@ def rule (n : Nat) : P Rule := do
     | k + 1, acc => do
       if ← isWord "where" then skip 5; clauses k ((← clause n) :: acc) else return acc.reverse
   let cs ← clauses n []
-  let es ← examples n n []
+  let es ← examples n (2 * n) none []
   if es.isEmpty then expected "an example (ok or bad)"
   return ⟨source, cs, es⟩
 

@@ -51,17 +51,8 @@ private let moneySchema = #"""
     type Currency = < >
       by "ISO 4217, the form of a code: three letters A-Z, not membership in the list"
       where tag is upper*3                                otherwise "a currency is three capital letters A-Z, without payload"
-      ok  EUR
-      ok  USD
-      ok  CHF
-      ok  JPY
-      ok  BTC
-      bad Eur
-      bad EURO
-      bad E1R
-      bad US
-      bad Bitcoin
-      bad CHF(1)
+      ok  EUR, USD, CHF, JPY, BTC
+      bad Eur, EURO, E1R, US, Bitcoin, CHF(1)
 
     """#
 
@@ -88,18 +79,10 @@ private let geoSchema = #"""
       where LatLng(lat, lng):
         lat in -90..90                                    otherwise "the latitude is not between -90 and 90",
         lng in -180..180                                  otherwise "the longitude is not between -180 and 180"
-      ok  LatLng(38.7223, -9.1393)
-      ok  LatLng(90, 180)
-      ok  LatLng(-90, -180)
-      ok  LatLng(-0, 0)
+      ok  LatLng(38.7223, -9.1393), LatLng(90, 180), LatLng(-90, -180), LatLng(-0, 0)
       ok  LatLng(90.00000000000000001, 0)
-      bad LatLng(91, 0)
-      bad LatLng(-90.0000001, 0)
-      bad LatLng(0, 180.5)
-      bad LatLng(NaN, 0)
-      bad LatLng(0, NaN)
-      bad LatLng(Infinity, 0)
-      bad LatLng(0, NegInfinity)
+      bad LatLng(91, 0), LatLng(-90.0000001, 0), LatLng(0, 180.5), LatLng(NaN, 0), LatLng(0, NaN)
+      bad LatLng(Infinity, 0), LatLng(0, NegInfinity)
 
     // A box from its south-west to its north-east corner. Both corners are valid
     // LatLngs (their own rule, checked first). The longitudes are not ordered: a
@@ -108,12 +91,9 @@ private let geoSchema = #"""
       by "RFC 7946, section 5: south-west corner first"
       where BBox(LatLng(south, _), LatLng(north, _)):
         south <= north                                    otherwise "the south edge is north of the north edge"
-      ok  BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09))
-      ok  BBox(LatLng(0, 170), LatLng(10, -170))
-      ok  BBox(LatLng(5, 5), LatLng(5, 5))
-      ok  BBox(LatLng(1, 2), LatLng(3, 4))
+      ok  BBox(LatLng(38.69, -9.23), LatLng(38.80, -9.09)), BBox(LatLng(0, 170), LatLng(10, -170))
+      ok  BBox(LatLng(5, 5), LatLng(5, 5)), BBox(LatLng(1, 2), LatLng(3, 4))
       ok  BBox(LatLng(0, 180), LatLng(10, -180))
-      bad BBox(LatLng(10, 0), LatLng(0, 1))
-      bad BBox(LatLng(10, 0), LatLng(0, 0))
+      bad BBox(LatLng(10, 0), LatLng(0, 1)), BBox(LatLng(10, 0), LatLng(0, 0))
 
     """#

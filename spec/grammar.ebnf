@@ -191,7 +191,7 @@ clause      ::= "where" ws binder ws ":" ws cond ( ws "," ws cond )* [ ws "," ]
 binder      ::= tag [ ws "(" ws sub ( ws "," ws sub )* ws ")" ]
 sub         ::= "_" | name | binder
 cond        ::= ( name ws "is" ws pattern | expr ) [ ws "otherwise" ws basic_string ]
-example     ::= ( "ok" | "bad" ) ws value
+example     ::= ( "ok" | "bad" ) ws value ( ws "," ws value )*
 
 fndef       ::= "fn" ws name ws "(" ws [ name ( ws "," ws name )* ws ] ")" ws "=" ws expr
 patdef      ::= "pattern" ws name ws "=" ws pattern

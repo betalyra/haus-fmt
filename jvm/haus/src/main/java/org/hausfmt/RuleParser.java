@@ -292,7 +292,7 @@ final class RuleParser {
     }
     List<Example> examples = new ArrayList<>();
     while (isWord("ok") || isWord("bad")) {
-      examples.add(example());
+      examples(examples);
     }
     if (examples.isEmpty()) {
       throw expected(clauses.isEmpty() ? "a clause (where …) or an example (ok …, bad …)" : "an example (ok …, bad …)");
@@ -384,11 +384,28 @@ final class RuleParser {
     }
   }
 
-  /** An example: {@code ok VALUE} or {@code bad VALUE}, the value read by the data parser (§4.4). */
-  private Example example() {
+  /**
+   * Examples: {@code ok VALUE, VALUE…} or {@code bad …}, each value one example, read by the data
+   * parser (§3.3, §4.4).
+   */
+  private void examples(List<Example> out) {
     int at = c.pos;
     boolean ok = isWord("ok");
     skip(ok ? 2 : 3);
+    out.add(example(at, ok));
+    while (ch(c.pos) == ',') {
+      int comma = c.pos;
+      skip(1);
+      String w = word();
+      if (c.pos >= s.length() || (!w.isEmpty() && Character.isLowerCase(w.charAt(0)))) {
+        throw new Fail(comma, ErrorCode.SCHEMA_SYNTAX, "a comma after an example's last value");
+      }
+      out.add(example(at, ok));
+    }
+  }
+
+  /** One example's value at the cursor. */
+  private Example example(int at, boolean ok) {
     int start = c.pos;
     String rest = s.substring(start);
     // Most values are short: read a piece first, and the whole rest only if the piece wasn't enough.

@@ -217,11 +217,13 @@ fn examples_in_the_file() {
             Some(("bad", rest)) => (false, rest),
             _ => continue,
         };
-        let rest = rest.trim();
-        let (ty, text) = rest.split_once("(\"").unwrap();
-        let text = text.strip_suffix("\")").unwrap();
-        assert_eq!(r.check(ty, text).is_ok(), ok, "{line}");
-        n += 1;
+        // One value or several separated by commas: `Date("…"), Date("…")` (rules.md §4.4).
+        for value in rest.trim().split("\"), ") {
+            let (ty, text) = value.split_once("(\"").unwrap();
+            let text = text.strip_suffix("\")").unwrap_or(text);
+            assert_eq!(r.check(ty, text).is_ok(), ok, "{line}: {value}");
+            n += 1;
+        }
     }
     assert!(n > 16, "{n}");
 }
