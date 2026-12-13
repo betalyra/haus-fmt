@@ -124,7 +124,7 @@ fn rejects() {
 fn the_messages_are_the_rules() {
     let why = |ty: &str, text: &str| check(ty, text).unwrap_err().split_once(": ").unwrap().1.to_owned();
     assert_eq!(why("Date", "2026-02-30"), "the month has no such day");
-    assert_eq!(why("Date", "20261109"), "not a date YYYY-MM-DD");
+    assert_eq!(why("Date", "20261109"), "not a date YYYY-MM-DD (month 01-12, day 01-31)");
     assert_eq!(why("Instant", "2026-11-09T14:30:00-00:00"), "the offset zero is Z or +00:00, not -00:00");
     assert_eq!(why("TimeZone", "Z"), "Z is the offset letter, not a zone name");
     assert_eq!(why("Duration", "PT"), "a duration has at least one component");

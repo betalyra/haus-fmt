@@ -6,6 +6,8 @@
  * there. `Person { type: Engineer }` and `Person { type: Designer }` both feed
  * the shape of `Person.type`, which then prints as `< Engineer | Designer >`.
  */
+import { formatPath } from "./errors.js"
+import { Result } from "./result.js"
 import type { HRecord, Value } from "./value.js"
 
 export class Shape {
@@ -40,6 +42,8 @@ export class VariantShape {
   record: RecordShape | undefined
   /** Positional payload (`Tag(a, b)`), one shape per argument. */
   readonly positional: Shape[] = []
+  /** The numbers of positional arguments seen (`Tag(a)` and `Tag(a, b)` give 1 and 2). */
+  readonly arities = new Set<number>()
   /** Some occurrence had no payload. */
   bare = false
 }
@@ -97,6 +101,7 @@ const union = (x: Shape, y: Shape): Shape => {
       }
       va.count += vb.count
       va.bare ||= vb.bare
+      for (const n of vb.arities) va.arities.add(n)
       if (vb.record) {
         if (va.record) mergeRecords(va.record, vb.record, pending)
         else va.record = vb.record
@@ -206,6 +211,7 @@ export function infer(values: readonly Value[]): Inference {
           addRecord((vs.record ??= new RecordShape()), first)
         } else {
           const variantShape = vs
+          vs.arities.add(v.args.length)
           v.args.forEach((arg, i) => add((variantShape.positional[i] ??= new Shape()), arg))
         }
         openTags.get(v.tag)!.pop()
@@ -233,8 +239,17 @@ export interface PrintOptions {
 /**
  * Print a shape as a schema type, e.g. `{ name: String, type: < Engineer | Designer > }`.
  * Fields missing from some records print as optional fields, `key?: T`.
- * A position holding different kinds (string here, number there) prints as
- * `String | Int` — not expressible in a schema; the data should use a variant.
+ * A position holding different kinds (string here, number there) has no
+ * schema type but `Any` (a schema has no untagged unions): it prints as `Any`
+ * with a comment at the end of its line naming the kinds and suggesting a
+ * variant, `Any  // String | Int: use a variant, e.g. < Text String | Num Int >`.
+ * A position where no value was seen (`[]`'s elements, `Some` when only
+ * `None` was seen) is `Any` too, with a comment saying so. A tag seen with
+ * several payload forms (`A` and `A(1)`) is left out of its variant, as no one
+ * case takes both and a variant lists a tag once; the variant is open, so it
+ * reads that tag as an unknown value, and a comment after its `<` says so.
+ * Records and variants holding such a comment print one field or case per
+ * line, so the comment sits on the line of its field.
  */
 export function printShape(shape: Shape, options: PrintOptions = {}): string {
   const { body, definitions } = printWithDefinitions(shape, options)
@@ -247,11 +262,85 @@ function printWithDefinitions(shape: Shape, options: PrintOptions) {
   const s = resolve(shape)
   const names = recursiveNames(resolve(options.context ?? s))
   const printer = new ShapePrinter(width, names)
-  const body = printer.shape(s, "")
+  const body = placeNotes(printer.shape(s, ""))
   // Definitions of the recursive types `s` uses, in the order they are reached.
   const used = [...reachable(s)].filter((x) => names.has(x))
-  const definitions = used.map((def) => [names.get(def)!, printer.definition(def, "")] as const)
+  const definitions = used.map((def) => [names.get(def)!, placeNotes(printer.definition(def, ""))] as const)
   return { body, definitions }
+}
+
+/**
+ * While printing, the comment for a mixed-kind position travels with its
+ * `Any` between these two characters (raw control characters, which keys and
+ * tags never print as). `placeNotes` moves each to the end of its line.
+ */
+const NOTE_OPEN = "\u0001"
+const NOTE_CLOSE = "\u0002"
+const NOTES = /\u0001([^\u0002]*)\u0002/g
+
+/** Move the notes to the end of their lines as `// …` comments (several on one line joined with `; `). */
+const placeNotes = (text: string): string =>
+  text.includes(NOTE_OPEN)
+    ? text
+        .split("\n")
+        .map((line) => {
+          const notes = [...line.matchAll(NOTES)].map((m) => m[1])
+          return notes.length === 0 ? line : `${line.replace(NOTES, "")}  // ${notes.join("; ")}`
+        })
+        .join("\n")
+    : text
+
+/** The number of different kinds seen at a position (strings, numbers, records, each tag, …). */
+const kindCount = (s: Shape): number =>
+  [s.strings, s.bytes, s.numbers, s.arrays, s.records ? 1 : 0, s.variants.size].filter((n) => n > 0).length
+
+/**
+ * The kinds seen at a position holding several, and a variant with one case
+ * per kind (`String`, `Int` and `< Text String | Num Int >`). Tags seen there
+ * are cases already.
+ */
+const mixedKinds = (s: Shape): { kinds: string[]; variant: string } => {
+  const kinds: string[] = []
+  const cases: string[] = []
+  const add = (kind: string, c: string) => {
+    kinds.push(kind)
+    cases.push(c)
+  }
+  if (s.strings) add("String", "Text String")
+  if (s.bytes) add("Bytes", "Raw Bytes")
+  if (s.numbers) add(s.decimal ? "Decimal" : "Int", s.decimal ? "Num Decimal" : "Num Int")
+  if (s.arrays) add("Array …", "List (Array …)")
+  if (s.records) add("{ … }", "Rec { … }")
+  for (const [tag, v] of s.variants) {
+    const t = v.record || v.positional.length > 0 ? `${tag} …` : tag
+    add(t, t)
+  }
+  return { kinds, variant: `< ${cases.join(" | ")} >` }
+}
+
+/** The comment for a position holding several kinds (`String | Int: use a variant, e.g. < Text String | Num Int >`). */
+const mixedNote = (s: Shape): string => {
+  const { kinds, variant } = mixedKinds(s)
+  return `${kinds.join(" | ")}: use a variant, e.g. ${variant}`
+}
+
+/** A position where no value was seen (`[]`'s elements, `Some` when only `None` was seen): `Any`, with a note. */
+const unseen = (note: string) => `Any${NOTE_OPEN}${note}${NOTE_CLOSE}`
+const NO_ELEMENT = "no element seen: replace Any with the element type"
+const ONLY_NONE = "only None seen: replace Any with the type in Some"
+const NO_VALUE = "no value seen: replace Any with its type"
+
+/** The payload forms a tag was seen with: `A`, `A { … }`, `A(2 values)`. */
+const formsOf = (tag: string, v: VariantShape): string[] => [
+  ...(v.bare ? [tag] : []),
+  ...(v.record ? [`${tag} { … }`] : []),
+  ...[...v.arities].sort((a, b) => a - b).map((n) => `${tag}(${n} value${n === 1 ? "" : "s"})`),
+]
+
+/** The note for a tag left out of its variant because it was seen with several payload forms. */
+const conflictNote = (tag: string, v: VariantShape): string => {
+  const forms = formsOf(tag, v)
+  return `${tag} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}, which no one case takes: left out, so this open variant reads it as an unknown value`
 }
 
 
@@ -384,7 +473,8 @@ class ShapePrinter {
     let out = this.flatCache.get(key)
     if (out === undefined) {
       out = build()
-      if (out !== null && out.length > this.width) out = null
+      // A note must end up on the line of its field or case: no one-line form then.
+      if (out !== null && (out.length > this.width || out.includes(NOTE_OPEN))) out = null
       this.flatCache.set(key, out)
     }
     return out
@@ -401,12 +491,14 @@ class ShapePrinter {
   }
 
   private parts(s: Shape, ind: string | null): string | null {
+    // Several kinds here: a schema has no untagged unions, so `Any`, with a note.
+    if (kindCount(s) > 1) return `Any${NOTE_OPEN}${mixedNote(s)}${NOTE_CLOSE}`
     const parts: string[] = []
     if (s.strings) parts.push("String")
     if (s.bytes) parts.push("Bytes")
     if (s.numbers) parts.push(s.decimal ? "Decimal" : "Int")
     if (s.arrays) {
-      const element = s.element ? this.shape(s.element, ind) : "_"
+      const element = s.element && resolve(s.element).occurrences > 0 ? this.shape(s.element, ind) : unseen(NO_ELEMENT)
       if (element === null) return null
       parts.push(`Array ${paren(element)}`)
     }
@@ -420,7 +512,7 @@ class ShapePrinter {
       if (v === null) return null
       parts.push(v)
     }
-    return parts.length === 0 ? "_" : parts.join(" | ")
+    return parts[0] ?? unseen(NO_VALUE)
   }
 
   /** `used`: columns already taken on the first line (e.g. by a tag before the `{`). */
@@ -455,7 +547,7 @@ class ShapePrinter {
     if (allBare && tags.every((t) => PRELUDE_BOOL.has(t))) return "Bool"
     if (isMaybeShape(s)) {
       const some = variants.get("Some")?.positional[0]
-      if (!some) return "Maybe _"
+      if (!some) return `Maybe ${unseen(ONLY_NONE)}`
       const inner = this.shape(some, ind)
       return inner === null ? null : `Maybe ${paren(inner)}`
     }
@@ -485,10 +577,17 @@ class ShapePrinter {
       if (v.bare || payloads.length === 0) payloads.unshift(tag)
       return payloads.join(" | ")
     }
+    // A tag seen with different payloads (`A` and `A(1)`): one case takes one
+    // form only, and a variant can't list a tag twice. The tag is left out:
+    // the variant is open, so it reads that tag as an unknown value.
+    const kept = [...variants].filter(([, v]) => formsOf("", v).length <= 1)
+    const left = [...variants].filter(([, v]) => formsOf("", v).length > 1)
+    const note = left.length === 0 ? "" : left.map(([t, v]) => `${NOTE_OPEN}${conflictNote(t, v)}${NOTE_CLOSE}`).join("")
     const flat = this.flat(variants, () => {
+      if (note) return null
       const cases: string[] = []
       let length = 0
-      for (const [t, v] of variants) {
+      for (const [t, v] of kept) {
         const c = renderCase(t, v, null)
         if (c === null || (length += c.length + 3) > this.width) return null
         cases.push(c)
@@ -496,6 +595,7 @@ class ShapePrinter {
       return `< ${cases.join(" | ")} >`
     })
     if (ind === null || (flat !== null && ind.length + flat.length <= this.width)) return flat
+    if (kept.length === 0) return `<${note} >`
     // One case per line:
     //   <
     //     | Engineer {
@@ -504,7 +604,7 @@ class ShapePrinter {
     //     | Designer { tools: Array String }
     //   >
     const at = ind + "    "
-    return `<\n${[...variants].map(([t, v]) => `${ind}  | ${renderCase(t, v, at)}`).join("\n")}\n${ind}>`
+    return `<${note}\n${kept.map(([t, v]) => `${ind}  | ${renderCase(t, v, at)}`).join("\n")}\n${ind}>`
   }
 }
 
@@ -513,12 +613,122 @@ const paren = (t: string) => {
   const first = t[0]
   const last = t[t.length - 1]
   if ((first === "<" && last === ">") || (first === "{" && last === "}")) return t
-  return /^\w+$/.test(t) ? t : `(${t})`
+  // `Any` with its note is one word.
+  return /^\w+$/.test(t.replace(NOTES, "")) ? t : `(${t})`
 }
 
-/** A `.schema.haus` document describing the given values. */
-export function inferSchema(values: readonly Value[], options: PrintOptions = {}): string {
-  const { root, documents } = infer(values)
+// ── what keeps the data from having a schema ─────────────────
+
+/**
+ * A position whose type can't be inferred from the data: it holds several
+ * kinds (a schema has no untagged unions), a tag in several payload forms
+ * (a variant lists a tag once, with one form), or nothing to infer from (an
+ * array never seen with an element, a `Maybe` only seen as `None`).
+ */
+export interface InferenceProblem {
+  readonly kind: "mixed-kinds" | "tag-forms" | "no-element" | "only-none" | "no-value"
+  /** Where, in the error path syntax (spec §15) with `[*]` for any element: `$.rows[*]`. */
+  readonly path: string
+  /** What was seen there and how to fix it. */
+  readonly message: string
+}
+
+/** The data has no schema as it is: every position where inference had to stop. */
+export class HausInferenceError extends Error {
+  override readonly name = "HausInferenceError"
+  constructor(readonly problems: readonly InferenceProblem[]) {
+    super(`no schema fits this data as it is:\n${problems.map((p) => `  ${p.path}: ${p.message}`).join("\n")}`)
+  }
+}
+
+/**
+ * The positions of an inference that have no schema type, each once, at the
+ * first path that reaches it (breadth first, so the shortest). Recursive
+ * shapes are visited once.
+ */
+export function inferenceProblems(inference: Inference): InferenceProblem[] {
+  const problems: InferenceProblem[] = []
+  const seen = new Set<Shape>()
+  const queue: [Shape, string][] = [[resolve(inference.root), inference.documents > 1 ? "$[*]" : "$"]]
+  const visit = (shape: Shape, path: string) => {
+    const s = resolve(shape)
+    if (!seen.has(s)) queue.push([s, path])
+  }
+  const fields = (rs: RecordShape | undefined, path: string) => {
+    if (rs) for (const [key, e] of rs.fields) visit(e.shape, path + formatPath([key]).slice(1))
+  }
+  for (let i = 0; i < queue.length; i++) {
+    const [s, path] = queue[i]!
+    if (seen.has(s)) continue
+    seen.add(s)
+    if (kindCount(s) > 1) {
+      const { kinds, variant } = mixedKinds(s)
+      problems.push({
+        kind: "mixed-kinds",
+        path,
+        message: `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)} seen here; a schema has no untagged unions: use a variant, e.g. ${variant}`,
+      })
+      continue
+    }
+    if (s.occurrences === 0) {
+      problems.push({ kind: "no-value", path, message: "no value seen: add data, or write the type" })
+      continue
+    }
+    if (s.arrays) {
+      const element = s.element && resolve(s.element)
+      if (element && element.occurrences > 0) visit(element, `${path}[*]`)
+      else problems.push({ kind: "no-element", path: `${path}[*]`, message: "no element seen: add data where this array has one, or write the element type" })
+    }
+    fields(s.records, path)
+    if (s.variants.size === 0) continue
+    if (isMaybeShape(s)) {
+      const some = s.variants.get("Some")?.positional[0]
+      if (some) visit(some, `${path}[0]`)
+      else problems.push({ kind: "only-none", path, message: "only None seen: add data with Some(…) here, or write the type" })
+      continue
+    }
+    for (const [tag, v] of s.variants) {
+      const forms = formsOf(tag, v)
+      if (forms.length > 1) {
+        problems.push({
+          kind: "tag-forms",
+          path,
+          message: `${tag} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}; a variant lists a tag once, with one payload: use one form, or a tag for each`,
+        })
+        continue
+      }
+      fields(v.record, path)
+      v.positional.forEach((p, i) => visit(p, `${path}[${i}]`))
+    }
+  }
+  return problems
+}
+
+export interface InferOptions extends PrintOptions {
+  /**
+   * Infer a schema even where the data has none: a position holding several
+   * kinds, or where nothing was seen, becomes `Any`, and a tag seen in several
+   * forms is left out of its (open) variant, each with a comment saying why.
+   */
+  readonly allowAny?: boolean
+}
+
+/**
+ * A `.schema.haus` document describing the given values, or the positions
+ * where no schema type fits them (`HausInferenceError`): several kinds at one
+ * place, a tag in several forms, an empty array or a `Maybe` only seen as
+ * `None`. With `allowAny`, those become `Any`, with a comment.
+ */
+export function inferSchema(values: readonly Value[], options: InferOptions = {}): Result<string, HausInferenceError> {
+  const inference = infer(values)
+  if (!options.allowAny) {
+    const problems = inferenceProblems(inference)
+    if (problems.length > 0) return Result.fail(new HausInferenceError(problems))
+  }
+  return Result.succeed(printSchema(inference, options))
+}
+
+const printSchema = ({ root, documents }: Inference, options: PrintOptions): string => {
   const { body, definitions } = printWithDefinitions(root, options)
   const header = `// Inferred from ${documents} value${documents === 1 ? "" : "s"}. Review before use:\n// optional fields, Int vs Decimal and open vs closed variants are guesses.\n\n`
   const type = (name: string, text: string) => `type ${name} =\n  ${text.replaceAll("\n", "\n  ")}\n`

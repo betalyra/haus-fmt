@@ -108,7 +108,7 @@ expect StdTime.check("TimeZone", "a".repeat(256)).is_err()
 
 # The message is the rule's: a condition's own, else its `is`'s.
 expect StdTime.check("Date", "2026-02-30") == Err("the month has no such day")
-expect StdTime.check("Date", "20261109") == Err("not a date YYYY-MM-DD")
+expect StdTime.check("Date", "20261109") == Err("not a date YYYY-MM-DD (month 01-12, day 01-31)")
 expect StdTime.check("Instant", "2026-11-09T14:30:00-00:00") == Err("the offset zero is Z or +00:00, not -00:00")
 expect StdTime.check("TimeZone", "Z") == Err("Z is the offset letter, not a zone name")
 expect StdTime.check("Duration", "PT") == Err("a duration has at least one component")

@@ -76,7 +76,14 @@ const outputs = [
               </>
             ))}
           </div>
-          <button id="play-use-schema" type="button" class="play-link" hidden>Use as schema</button>
+          <div class="flex items-center gap-x-4">
+            <label id="play-allow-any-switch" class="play-switch" hidden>
+              <input id="play-allow-any" type="checkbox" role="switch" />
+              <span class="play-switch__track" aria-hidden="true"></span>
+              <span>Allow Any</span>
+            </label>
+            <button id="play-use-schema" type="button" class="play-link" hidden>Use as schema</button>
+          </div>
         </header>
         <div id="play-code-options" class="play-options">
           <div class="play-segmented" role="radiogroup" aria-label="How your code gets the data">
@@ -99,8 +106,9 @@ const outputs = [
 
     <p class="mt-6 text-[0.92rem] text-ink-3">
       Types and values are those of <code class="inline-code">@haus-fmt/import</code>, with its plain or its Effect target.
-      Schema imports of packages like <code class="inline-code">@haus-fmt/money</code> don't work here yet;
-      <code class="inline-code">std/time</code> does.
+      A schema can import the standard modules and the official packages as in any program, with nothing to set up:
+      <code class="inline-code">import std/time (Date)</code>, <code class="inline-code">import std/uuid (Uuid)</code>,
+      <code class="inline-code">import @haus-fmt/money (Money)</code>, <code class="inline-code">import @haus-fmt/geo (LatLng)</code>.
     </p>
   </main>
   <Footer />

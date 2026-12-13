@@ -1,9 +1,9 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
-import { format, inferSchema, parse, parseAll, parseDocument, parseWithLocations, stringify, infer, printShape } from "../src/index.js"
+import { compileSchemaFile, format, inferSchema, parse, parseAll, parseDocument, parseWithLocations, stringify, infer, printShape } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { suiteJson } from "./suite-json.js"
-import { decode, fixtures, repoFile } from "./haus.js"
+import { decode, fixtures, repoFile, schemaText } from "./haus.js"
 
 const files = [
   ...fixtures("valid").map(({ name, bytes }) => ({ name, bytes })),
@@ -244,7 +244,154 @@ describe("infer", () => {
   })
 
   it("writes a schema document", () => {
-    expect(inferSchema(parseAll("A, B"))).toContain("type Root = Stream Item")
+    expect(schemaText(parseAll("A, B"))).toContain("type Root = Stream Item")
+  })
+})
+
+describe("infer: where no schema type fits, inference fails", () => {
+  const problems = (text: string) => {
+    const r = inferSchema(parseAll(text))
+    if (r._tag === "Success") throw new Error(`expected a failure, got:\n${r.success}`)
+    return r.failure.problems.map((p) => `${p.kind} ${p.path}`)
+  }
+
+  it("several kinds at one position, wherever it is", () => {
+    expect(problems('12, "12n"')).toEqual(["mixed-kinds $[*]"])
+    expect(problems('[12, "12n"]')).toEqual(["mixed-kinds $[*]"])
+    expect(problems('{ error: "x" }, { error: True }')).toEqual(["mixed-kinds $[*].error"])
+    expect(problems('{ m: { "pt-BR": 1 } }, { m: { "pt-BR": "a" } }')).toEqual(['mixed-kinds $[*].m["pt-BR"]'])
+    expect(problems('[Pair(1, "a"), Pair("b", 2.5)]')).toEqual(["mixed-kinds $[*][0]", "mixed-kinds $[*][1]"])
+    expect(problems("[Box { v: [1] }, Box { v: Red }]")).toEqual(["mixed-kinds $[*].v"])
+    expect(problems('[Some(1), Some("a")]')).toEqual(["mixed-kinds $[*][0]"])
+  })
+
+  it("names the kinds and suggests a variant", () => {
+    const r = inferSchema(parseAll('{ id: 12 }, { id: "12n" }'))
+    expect(r._tag === "Failure" && r.failure.problems[0]!.message).toBe(
+      "String and Int seen here; a schema has no untagged unions: use a variant, e.g. < Text String | Num Int >",
+    )
+    expect(r._tag === "Failure" && r.failure.message).toBe(
+      "no schema fits this data as it is:\n  $[*].id: String and Int seen here; a schema has no untagged unions: use a variant, e.g. < Text String | Num Int >",
+    )
+  })
+
+  it("a tag seen in several payload forms", () => {
+    expect(problems("[A, A(1)]")).toEqual(["tag-forms $[*]"])
+    expect(problems("[P(1), P(1, 2)]")).toEqual(["tag-forms $[*]"])
+    expect(problems('[A, A(1), B { x: 1 }, B, C("c")]')).toEqual(["tag-forms $[*]", "tag-forms $[*]"])
+  })
+
+  it("nothing to infer from: an empty array, a Maybe only seen as None", () => {
+    expect(problems("[]")).toEqual(["no-element $[*]"])
+    expect(problems("{ tags: [], next: None }")).toEqual(["no-element $.tags[*]", "only-none $.next"])
+    expect(problems("[None, None]")).toEqual(["only-none $[*]"])
+  })
+
+  it("every problem at once, shallow ones first, each position once, inside recursive types too", () => {
+    expect(problems('{ a: [1, "x"], b: { c: [] } }, { a: [], b: { c: [] }, d: None }')).toEqual([
+      "only-none $[*].d",
+      "mixed-kinds $[*].a[*]",
+      "no-element $[*].b.c[*]",
+    ])
+    // A Comment nested in a Comment shares one shape: one problem, at its shortest path.
+    expect(problems('Comment { text: "a", replies: [Comment { text: 1, replies: [] }] }')).toEqual(["mixed-kinds $.text"])
+  })
+
+  it("what isn't a conflict still infers", () => {
+    expect(schemaText(parseAll("[1, 2.5]"))).toContain("Array Decimal")
+    expect(schemaText(parseAll("[None, Some(1)]"))).toContain("Array (Maybe Int)")
+    expect(schemaText(parseAll("{ a: 1 }, { a: 2, b: [Red] }, { a: 3, b: [Green] }"))).toContain("b?: Array < Red | Green >")
+  })
+})
+
+describe("infer with allowAny: positions holding several kinds", () => {
+  // A schema has no untagged unions: such a position is `Any`, with a comment
+  // at the end of its line naming the kinds and suggesting a variant.
+  const body = (text: string) => schemaText(parseAll(text), { allowAny: true }).replace(/^(\/\/.*\n)+\n/, "")
+  const loads = (text: string) => {
+    const values = parseAll(text)
+    const schema = compileSchemaFile(schemaText(values, { allowAny: true })).schemas[values.length > 1 ? "Item" : "Root"]!
+    for (const v of values) h.decode(schema, v)
+  }
+
+  it("at the top level", () => {
+    expect(body('12, "12n"')).toBe(
+      "type Item =\n  Any  // String | Int: use a variant, e.g. < Text String | Num Int >\n\ntype Root = Stream Item\n",
+    )
+    loads('12, "12n"')
+  })
+
+  it("as an array element", () => {
+    expect(body('[12, "12n"]')).toBe("type Root =\n  Array Any  // String | Int: use a variant, e.g. < Text String | Num Int >\n")
+    loads('[12, "12n"]')
+  })
+
+  it("as a record field: the record breaks so the comment sits on the field's line", () => {
+    expect(body('{ id: 12, name: "a" }, { id: "12n", name: "b" }')).toBe(
+      "type Item =\n  {\n    id: Any,  // String | Int: use a variant, e.g. < Text String | Num Int >\n    name: String,\n  }\n\ntype Root = Stream Item\n",
+    )
+    loads('{ id: 12, name: "a" }, { id: "12n", name: "b" }')
+    loads('[{ a: { b: [1, x"00"] } }]')
+  })
+
+  it("in a variant payload", () => {
+    expect(body('[Pair(1, "a"), Pair("b", 2.5), Box { v: [1] }, Box { v: Red }, None]')).toBe(
+      [
+        "type Root =",
+        "  Array <",
+        "    | Pair Any Any  // String | Int: use a variant, e.g. < Text String | Num Int >; String | Decimal: use a variant, e.g. < Text String | Num Decimal >",
+        "    | Box {",
+        "        v: Any,  // Array … | Red: use a variant, e.g. < List (Array …) | Red >",
+        "      }",
+        "    | None",
+        "  >",
+        "",
+      ].join("\n"),
+    )
+    loads('[Pair(1, "a"), Pair("b", 2.5), Box { v: [1] }, Box { v: Red }, None]')
+  })
+
+  it("names records, tags and Maybe among the kinds", () => {
+    expect(printShape(infer(parseAll('[{ a: 1 }, Some(1), "x"]')).root)).toBe(
+      "Array Any  // String | { … } | Some …: use a variant, e.g. < Text String | Rec { … } | Some … >",
+    )
+    loads('[{ a: 1 }, Some(1), "x"]')
+  })
+
+  it("where no value was seen: Any, with a comment", () => {
+    expect(body("[]")).toBe("type Root =\n  Array Any  // no element seen: replace Any with the element type\n")
+    loads("[]")
+    expect(body("[None, None]")).toBe("type Root =\n  Array (Maybe Any)  // only None seen: replace Any with the type in Some\n")
+    loads("[None, None]")
+    expect(body("{ a: [], b: None }")).toBe(
+      [
+        "type Root =",
+        "  {",
+        "    a: Array Any,  // no element seen: replace Any with the element type",
+        "    b: Maybe Any,  // only None seen: replace Any with the type in Some",
+        "  }",
+        "",
+      ].join("\n"),
+    )
+    loads("{ a: [], b: None }")
+  })
+
+  it("a tag seen with several payload forms is left out of the (open) variant", () => {
+    const note = "which no one case takes: left out, so this open variant reads it as an unknown value"
+    expect(body("[A, A(1)]")).toBe(`type Root =\n  Array < >  // A seen as A and A(1 value), ${note}\n`)
+    loads("[A, A(1)]")
+    expect(body('[A, A(1), B { x: 1 }, B(1, 2), B, C("c")]')).toBe(
+      [
+        "type Root =",
+        `  Array <  // A seen as A and A(1 value), ${note}; B seen as B, B { … } and B(2 values), ${note}`,
+        "    | C String",
+        "  >",
+        "",
+      ].join("\n"),
+    )
+    loads('[A, A(1), B { x: 1 }, B(1, 2), B, C("c")]')
+    expect(body("[P(1), P(1, 2)]")).toBe(`type Root =\n  Array < >  // P seen as P(1 value) and P(2 values), ${note}\n`)
+    loads("[P(1), P(1, 2)]")
   })
 })
 

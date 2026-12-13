@@ -76,12 +76,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     vscode.commands.registerCommand("haus.inferSchema", async () => {
       const document = vscode.window.activeTextEditor?.document
       if (!document || document.languageId !== "haus" || !client) return
-      const schema = await client.sendRequest<string | null>("haus/inferSchema", { uri: document.uri.toString() })
-      if (schema === null) {
+      type Inferred = { schema: string | null; problems: string[] } | null
+      const uri = document.uri.toString()
+      let inferred = await client.sendRequest<Inferred>("haus/inferSchema", { uri })
+      if (inferred === null) {
         void vscode.window.showWarningMessage("haus: fix the syntax errors in this file first.")
         return
       }
-      const result = await vscode.workspace.openTextDocument({ language: "haus-schema", content: schema })
+      if (inferred.schema === null) {
+        // No schema type fits some positions (several kinds, a tag in several forms, nothing seen):
+        // say where, and offer a schema with `Any` there instead.
+        const withAny = "Infer with Any"
+        const shown = inferred.problems.slice(0, 5).join("\n")
+        const more = inferred.problems.length > 5 ? `\n…and ${inferred.problems.length - 5} more` : ""
+        const choice = await vscode.window.showErrorMessage(
+          "haus: no schema fits this data as it is.",
+          { modal: true, detail: `${shown}${more}\n\n"${withAny}" writes Any at these positions, with a comment.` },
+          withAny,
+        )
+        if (choice !== withAny) return
+        inferred = await client.sendRequest<Inferred>("haus/inferSchema", { uri, allowAny: true })
+      }
+      if (inferred === null || inferred.schema === null) return
+      const result = await vscode.workspace.openTextDocument({ language: "haus-schema", content: inferred.schema })
       await vscode.window.showTextDocument(result, vscode.ViewColumn.Beside)
     }),
     // Format Document uses the pretty layout; these switch a document between the three layouts.

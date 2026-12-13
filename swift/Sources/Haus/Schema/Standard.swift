@@ -138,19 +138,19 @@ private let timeSchema = #"""
 
     type Date = closed < Date String >                   // Date("2026-11-07")
       by "RFC 3339 full-date, years 0000-9999, proleptic Gregorian calendar"
-      where Date(s): s is date                            otherwise "not a date YYYY-MM-DD"
+      where Date(s): s is date                            otherwise "not a date YYYY-MM-DD (month 01-12, day 01-31)"
       ok  Date("2026-11-09"), Date("2024-02-29"), Date("0000-02-29")
       bad Date("2026-02-29"), Date("1900-02-29"), Date("2026-13-01"), Date("20261109")
 
     type Time = closed < Time String >                   // Time("14:30:00.250")
       by "RFC 3339 partial-time, seconds required, no leap second"
-      where Time(s): s is clock                           otherwise "not a time hh:mm:ss[.f]"
+      where Time(s): s is clock                           otherwise "not a time hh:mm:ss[.f] (hour 00-23, no leap second)"
       ok  Time("14:30:00.250"), Time("23:59:59.999999999")
       bad Time("24:00:00"), Time("23:59:60"), Time("14:30")
 
     type DateTime = closed < DateTime String >           // DateTime("2026-11-07T14:30:00"), no zone
       by "RFC 3339 date-time without an offset"
-      where DateTime(s): s is date "T" clock              otherwise "not a date-time YYYY-MM-DDThh:mm:ss[.f]"
+      where DateTime(s): s is date "T" clock              otherwise "not a date-time YYYY-MM-DDThh:mm:ss[.f] without an offset"
       ok  DateTime("2026-11-09T14:30:00")
       bad DateTime("2026-11-09t14:30:00"), DateTime("2026-11-09T14:30:00Z")
 
@@ -194,7 +194,7 @@ private let timeSchema = #"""
                       ({t: "T"} ({hours:   count in 1..9007199254740991 div 3600} "H")?
                                 ({minutes: count in 1..9007199254740991 div 60} "M")?
                                 (({seconds: count in 1..9007199254740991} frac? | {subsec: subsecond}) "S")?)?
-                                                          otherwise "not a duration in its one spelling",
+                                                          otherwise "not a duration in its one spelling: no leading zeros, no zero components",
         has(zero) or has(years) or has(months) or has(weeks) or has(days)
           or has(hours) or has(minutes) or has(seconds) or has(subsec)
                                                           otherwise "a duration has at least one component",
@@ -210,7 +210,7 @@ private let timeSchema = #"""
     type YearMonth = closed < YearMonth String >         // YearMonth("2026-11")
       by "RFC 3339 date-fullyear and date-month"
       where YearMonth(s): s is digit*4 "-" {month: digit*2 in 1..12}
-                                                          otherwise "not a year and month YYYY-MM"
+                                                          otherwise "not a year and month YYYY-MM (month 01-12)"
       ok  YearMonth("2026-11"), YearMonth("0000-01")
       bad YearMonth("2026-13"), YearMonth("2026-11-01")
 

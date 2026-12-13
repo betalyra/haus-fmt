@@ -10,11 +10,14 @@ import {
   HausSyntaxError,
   inferSchema,
   parseDocument,
+  parseOptionsOf,
   parseSchemaFile,
   schemaDeclarations,
+  Sources,
   toPlain,
   type CheckIssue,
   type HoverContext,
+  type ParseSchemaOptions,
   type SchemaFile,
   type Value,
 } from "../../../../typescript/packages/haus/src/index.ts";
@@ -39,7 +42,10 @@ export interface Analysis {
   readonly code?: CodeInput;
   readonly schema?: { readonly file: SchemaFile; readonly type: string };
   readonly outputs: {
+    /** The inferred schema, or, where no schema type fits the data, a comment saying where. */
     readonly inferred: string;
+    /** Only where no schema type fits: the schema with `Any` at those positions ("Allow Any"). */
+    readonly inferredWithAny?: string;
     readonly typescript: string;
     readonly json: string;
     readonly formatted: string;
@@ -71,14 +77,44 @@ const json = (x: unknown) =>
     2,
   );
 
+/** The inferred schema; where no schema type fits, the places as a comment, and the schema with `Any` there. */
+const inferred = (values: Value[]): { inferred: string; inferredWithAny?: string } => {
+  const strict = inferSchema(values);
+  if (strict._tag === "Success") return { inferred: strict.success };
+  const withAny = inferSchema(values, { allowAny: true });
+  return {
+    inferred: [
+      "// No schema fits this data as it is:",
+      "//",
+      ...strict.failure.problems.map((p) => `//   ${p.path}: ${p.message}`),
+      "//",
+      "// Change the data, or turn on Allow Any for a schema with Any at these places.",
+      "",
+    ].join("\n"),
+    ...(withAny._tag === "Success" ? { inferredWithAny: withAny.success } : {}),
+  };
+};
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/**
+ * How to parse the schema editor's text: as the entry file of a compile, so its imports resolve as in
+ * a program, the standard modules (std/time, std/uuid) and the official packages (@haus-fmt/money,
+ * @haus-fmt/geo) built in. The schema still writes its `import`; there is just nothing to set up.
+ */
+export function schemaOptions(schemaText: string): ParseSchemaOptions {
+  const sources = Sources.make("data.schema.haus", { "data.schema.haus": schemaText });
+  // A text a compile refuses (over 1 MiB) is parsed alone, and reports its own errors.
+  return sources._tag === "Success" ? parseOptionsOf(sources.success).options : {};
+}
 
 export function analyze(data: string, schemaText: string): Analysis {
   const schemaProblems: Problem[] = [];
   let schema: Analysis["schema"];
+  const options = schemaOptions(schemaText);
   if (schemaText.trim()) {
     try {
-      const file = parseSchemaFile(schemaText);
+      const file = parseSchemaFile(schemaText, options);
       const type = rootType(file);
       if (type) schema = { file, type };
       else schemaProblems.push({ from: 0, to: 0, severity: "error", message: "the schema needs a type without parameters to describe the data (type Root = …)" });
@@ -124,7 +160,7 @@ export function analyze(data: string, schemaText: string): Analysis {
   let fits = false;
   if (schema && errors === 0) {
     try {
-      const { schemas, streams } = compileSchemaFile(schemaText);
+      const { schemas, streams } = compileSchemaFile(schemaText, options);
       const root = schemas[schema.type]!;
       const decoded = values.map((v) => h.decode(root, v));
       program = streams.has(schema.type) ? decoded : decoded[0];
@@ -149,7 +185,7 @@ export function analyze(data: string, schemaText: string): Analysis {
     code,
     ...(schema ? { schema } : {}),
     outputs: {
-      inferred: inferSchema(values),
+      ...inferred(values),
       // With a schema, two modules, as @haus-fmt/import generates them: the data file typed by
       // the schema's root type, and the schema file with its types and schemas.
       typescript: schema

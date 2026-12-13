@@ -569,9 +569,17 @@ connection.onRequest("haus/print", ({ uri, style }: { uri: string; style: "prett
 
 // ── schema inference ─────────────────────────────────────────
 
-connection.onRequest("haus/inferSchema", ({ uri }: { uri: string }): string | null => {
+/**
+ * The inferred schema, or none and the positions where no schema type fits
+ * the data (`problems`, each `path: message`); null while the file doesn't parse.
+ */
+connection.onRequest("haus/inferSchema", ({ uri, allowAny }: { uri: string; allowAny?: boolean }): { schema: string | null; problems: string[] } | null => {
   const state = parsed.get(uri)
-  return state ? inferSchema(state.values) : null
+  if (!state) return null
+  const result = inferSchema(state.values, { allowAny: allowAny === true })
+  return result._tag === "Success"
+    ? { schema: result.success, problems: [] }
+    : { schema: null, problems: result.failure.problems.map((p) => `${p.path}: ${p.message}`) }
 })
 
 /** What the prelude says a tag means. */

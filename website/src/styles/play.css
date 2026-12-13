@@ -220,7 +220,8 @@
 .play-caption .play-link {
   margin-left: 0.4rem;
 }
-.play-segmented[hidden] {
+.play-segmented[hidden],
+.play-switch[hidden] {
   display: none;
 }
 /* The choices of "In your code": how the data arrives, and the target. */

@@ -2,7 +2,14 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { Data, Effect, identity, Stream } from "effect"
-import { HausSyntaxError, parseAll, parseStream, type Value } from "../src/index.js"
+import { HausSyntaxError, inferSchema, parseAll, parseStream, type InferOptions, type Value } from "../src/index.js"
+
+/** The inferred schema's text; a test fails if the data has none. */
+export const schemaText = (values: readonly Value[], options: InferOptions = {}): string => {
+  const r = inferSchema(values, options)
+  if (r._tag === "Failure") throw r.failure
+  return r.success
+}
 
 export class InvalidUtf8 extends Data.TaggedError("InvalidUtf8")<{ readonly cause: unknown }> {}
 
