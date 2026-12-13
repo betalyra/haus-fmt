@@ -40,8 +40,9 @@ decode(`{ total: Money(19.90, Eur) }`)   // Failure: HausRuleRejectedError, rule
 
 `@haus-fmt/haus/money` exports the package value (`money`, for
 `Package.shapeOnly`), the handles `Money` and `Currency` (for `Codec.make`)
-and the rule (`currencyRule`). With Effect: `@haus-fmt/effect` has the
-package built in, its rule iso on by default (`Haus.compile`);
+and their ids (`MONEY_ID`, `CURRENCY_ID`); the rule is in the package's
+schema. With Effect: `@haus-fmt/effect` has the package built in, the rule of
+`Currency` always checked (`Haus.compile`);
 `@haus-fmt/effect/money` exports the package value (`money`, for
 `Haus.Package.shapeOnly`) and `currencyAsString`, a codec giving every
 `Currency` as a `string`.

@@ -123,25 +123,25 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | | std/time | std/time, other host types | `@haus-fmt/money`, `@haus-fmt/geo` |
 |---|---|---|---|
 | TypeScript | `string`, the checked text | a codec of your own: `Codec.make(StdTime.Instant, …)` to a `Date` (lossy), set with `Schema.withCodec` | built in, rules always checked: the same values, checked |
-| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | built in, rules always checked; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `wgs84Types` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox` |
-| Rust | `haus::time::Date`, …: the checked text | a codec of your own (to `jiff`, say) | `Iso` → `IsoMoney`, `IsoCurrency` → `CurrencyCode`, `Wgs84` → `Point`, `Wgs84BBox` → `Bounds` |
+| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | built in, rules always checked; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `geoTypes` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox` |
+| Rust | `haus::time::Date`, …: the checked text | a codec of your own (to `jiff`, say) | `MoneyCodec` → `MoneyValue`, `CurrencyCodec` → `CurrencyCode`, `LatLngCodec` → `Point`, `BBoxCodec` → `Bounds` |
 | Python | `str`, the checked text | `schema.date_as_date` → `datetime.date`, `schema.instant_as_datetime` → `datetime.datetime` (lossy) | built into `haus`, rules always checked: the same values, a currency as `"EUR"` |
-| Go | the checked `haus.Value` | `schema.InstantTime` → `time.Time` (lossy) | `money.Iso` → `money.Money`, `geo.Wgs84` → `geo.LatLng`, `geo.Wgs84BBox` → `geo.BBox` |
+| Go | the checked `haus.Value` | `schema.InstantTime` → `time.Time` (lossy) | `money.MoneyCodec` → `money.Money`, `money.CurrencyCodec` → `money.Currency`, `geo.LatLngCodec` → `geo.LatLng`, `geo.BBoxCodec` → `geo.BBox` |
 | Swift | `String`, the checked text | a `SchemaCodec` of your own (Foundation's `Date`, say) | built in, rules always checked: the same values, checked |
 | JVM | `String`, the checked text | `LocalDate`, `YearMonth`, `LocalTime`, `LocalDateTime`, `Instant`, `OffsetDateTime`, `ZoneId` (lossy) | built in, rules always checked; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
-| Roc | `Str`, the checked text | a codec module of your own | `Iso` → `{ amount : Str, currency : Str }`, `Wgs84` → `{ lat : F64, lng : F64 }`, `Wgs84BBox` |
+| Roc | `Str`, the checked text | a codec module of your own | the generated modules `HausFmtMoney`, `HausFmtGeo`, rules always checked: `Money(Str, Currency)`, the amount's exact literal, `LatLng(F64, F64)`, `BBox(LatLng, LatLng)`; other host types with a codec module of your own |
 | Zig | `Decoded`, the checked text | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules always checked (`haus.rules`): the same values, checked |
 
 | | `std/uuid` |
 |---|---|
 | TypeScript | built in: `{ _tag: "Uuid", values: [text] }`, the checked text |
 | Effect | built in; `uuidAsString` (`@haus-fmt/effect/uuid`) → `string`, the checked text |
-| Rust | `Rfc9562` → `UuidText`, the checked text |
+| Rust | built in: `haus::uuid::Uuid`, the checked text |
 | Python | built into `haus`: `str`, the checked text |
-| Go | `uuid.Rfc9562` → `uuid.UUID`, the checked text |
+| Go | built into `schema`: the checked `haus.Value`, `Uuid` around the text |
 | Swift | built in: `String`, the checked text |
 | JVM | `UuidCodecs.TEXT` → `String`, the checked text; `UuidCodecs.UUID` → `java.util.UUID` |
-| Roc | `Rfc9562` → `Str`, the checked text |
+| Roc | built in: `StdUuid.Uuid` (`Uuid(Str)`), the checked text |
 | Zig | built in: `Decoded`, the variant with the checked text |
 
 Python's `uuid.UUID` and Java's `java.util.UUID` keep the value too: the rule allows one spelling per UUID, and that is the one they write.

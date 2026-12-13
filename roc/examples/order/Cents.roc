@@ -8,16 +8,17 @@ Cents := [].{
 
 	decode : HausFmtMoney.Money -> Try(Target, Str)
 	decode = |money| match money {
-		Money(amount, currency) => Ok({ cents: to_cents(amount)?, currency: iso(currency)? })
+		Money(amount, currency) => Ok({ cents: to_cents(amount)?, currency: currency_code(currency)? })
 	}
 
 	encode : Target -> HausFmtMoney.Money
 	encode = |{ cents, currency }| Money(from_cents(cents), Bare(currency))
 }
 
-## The @haus-fmt/money rule iso: a currency is three letters A–Z.
-iso : HausFmtMoney.Currency -> Try(Str, Str)
-iso = |currency| match currency {
+## The currency's code as a `Str`: a bare tag of three letters A–Z, as the rule
+## of `Currency` in @haus-fmt/money's schema has it.
+currency_code : HausFmtMoney.Currency -> Try(Str, Str)
+currency_code = |currency| match currency {
 	Bare(code) if code.to_utf8().len() == 3 and code.to_utf8().all(|b| b >= 'A' and b <= 'Z') => Ok(code)
 	Bare(code) => Err("${code} is not a currency: three letters A–Z (ISO 4217)")
 	Other(tag, _) => Err("${tag}(…) is not a currency: three letters A–Z (ISO 4217)")

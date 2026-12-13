@@ -10,7 +10,7 @@
 // included, and encoding checks the value a codec gives against the schema,
 // so a host value the rule rejects is cannot-encode ([schema.EncodeFrom]):
 //
-//	s, err := schema.Load("order.schema.haus", schema.WithCodec(money.Iso, money.IsoCurrency))
+//	s, err := schema.Load("order.schema.haus", schema.WithCodec(money.MoneyCodec, money.CurrencyCodec))
 //	total, err := schema.DecodeAs[money.Money](moneyType, v)
 package money
 
@@ -37,11 +37,11 @@ type Money struct {
 // Currency is an ISO-shaped currency code: EUR.
 type Currency string
 
-// Iso is the codec for Money with the host type [Money].
-var Iso = schema.NewCodec(MoneyID, decodeMoney, encodeMoney)
+// MoneyCodec is the codec for Money with the host type [Money].
+var MoneyCodec = schema.NewCodec(MoneyID, decodeMoney, encodeMoney)
 
-// IsoCurrency is the codec for Currency with the host type [Currency].
-var IsoCurrency = schema.NewCodec(CurrencyID, decodeCurrency, encodeCurrency)
+// CurrencyCodec is the codec for Currency with the host type [Currency].
+var CurrencyCodec = schema.NewCodec(CurrencyID, decodeCurrency, encodeCurrency)
 
 // errShape is for a value of another shape than the type's, which the
 // schema's check never gives a codec.

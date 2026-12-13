@@ -109,27 +109,27 @@ impl From<CurrencyCode> for Currency {
 /// A `Money` whose currency `Currency`'s rule accepts. It keeps the value: the amount is the
 /// exact `Decimal`, its scale included (`19.90` stays `19.90`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct IsoMoney {
+pub struct MoneyValue {
     pub amount: Decimal,
     pub currency: CurrencyCode,
 }
 
 /// The codec for `@haus-fmt/money@1#Money`: `Money(19.90, EUR)` ↔
-/// [`IsoMoney`]. It runs after the rule of the currency, which it never
+/// [`MoneyValue`]. It runs after the rule of the currency, which it never
 /// fails; any amount is accepted.
-pub struct Iso;
+pub struct MoneyCodec;
 
-impl Codec for Iso {
+impl Codec for MoneyCodec {
     const ID: &'static str = Money::ID;
     type Base = Money;
-    type Target = IsoMoney;
+    type Target = MoneyValue;
     type Error = String;
 
-    fn decode(Money(amount, currency): Money) -> Result<IsoMoney, String> {
-        Ok(IsoMoney { amount, currency: CurrencyCode::from_tag(&currency)? })
+    fn decode(Money(amount, currency): Money) -> Result<MoneyValue, String> {
+        Ok(MoneyValue { amount, currency: CurrencyCode::from_tag(&currency)? })
     }
 
-    fn encode(money: &IsoMoney) -> Money {
+    fn encode(money: &MoneyValue) -> Money {
         Money(money.amount.clone(), money.currency.into())
     }
 }
@@ -137,10 +137,10 @@ impl Codec for Iso {
 /// The codec for `@haus-fmt/money@1#Currency`: `EUR` ↔ [`CurrencyCode`].
 /// Its base is the `Currency` checked by its rule, [`CurrencyCode`], so a
 /// currency the rule rejects is `rule-rejected` wherever the codec decodes
-/// it (`Coded<IsoCurrency>` too), and the codec itself rejects nothing.
-pub struct IsoCurrency;
+/// it (`Coded<CurrencyCodec>` too), and the codec itself rejects nothing.
+pub struct CurrencyCodec;
 
-impl Codec for IsoCurrency {
+impl Codec for CurrencyCodec {
     const ID: &'static str = CURRENCY_ID;
     type Base = CurrencyCode;
     type Target = CurrencyCode;
@@ -162,9 +162,9 @@ pub const CURRENCY_ID: &str = "@haus-fmt/money@1#Currency";
 mod tests {
     use super::*;
 
-    fn decode(text: &str) -> Result<IsoMoney, String> {
+    fn decode(text: &str) -> Result<MoneyValue, String> {
         let money: Money = haus::from_str(text).map_err(|e| e.to_string())?;
-        Iso::decode(money)
+        MoneyCodec::decode(money)
     }
 
     #[test]
@@ -198,11 +198,11 @@ mod tests {
     fn a_currency_the_rule_rejects_is_rule_rejected() {
         for bad in ["Bitcoin", "Eur", "CHF(1)"] {
             rule_rejected(haus::from_str::<CurrencyCode>(bad));
-            rule_rejected(haus::from_str::<haus::Coded<IsoCurrency>>(bad));
-            rule_rejected(haus::from_str::<haus::Coded<Iso>>(&format!("Money(1, {bad})")));
+            rule_rejected(haus::from_str::<haus::Coded<CurrencyCodec>>(bad));
+            rule_rejected(haus::from_str::<haus::Coded<MoneyCodec>>(&format!("Money(1, {bad})")));
             let json = haus::json::to_string(&haus::from_str::<Currency>(bad).unwrap()).unwrap();
             rule_rejected(haus::json::from_str::<CurrencyCode>(&json));
-            rule_rejected(haus::json::from_str::<haus::Coded<IsoCurrency>>(&json));
+            rule_rejected(haus::json::from_str::<haus::Coded<CurrencyCodec>>(&json));
         }
         // Not a tag at all: the schema rejects it, before the rule.
         let Err(haus::Error::Decode(e)) = haus::from_str::<CurrencyCode>("\"EUR\"") else { panic!() };
@@ -216,7 +216,7 @@ mod tests {
         let json = haus::json::to_string(&code).unwrap();
         assert_eq!(json, haus::json::to_string(&Currency::from(code)).unwrap());
         assert_eq!(haus::json::from_str::<CurrencyCode>(&json).unwrap(), code);
-        let haus::Coded(coded) = haus::from_str::<haus::Coded<IsoCurrency>>("CHF").unwrap();
+        let haus::Coded(coded) = haus::from_str::<haus::Coded<CurrencyCodec>>("CHF").unwrap();
         assert_eq!(coded, code);
     }
 
@@ -227,15 +227,15 @@ mod tests {
         {
             let money = decode(&format!("Money({amount}, EUR)")).unwrap();
             assert_eq!(money.amount.as_str(), amount);
-            assert_eq!(haus::to_string(&Iso::encode(&money)).unwrap(), format!("Money({amount}, EUR)"));
+            assert_eq!(haus::to_string(&MoneyCodec::encode(&money)).unwrap(), format!("Money({amount}, EUR)"));
         }
     }
 
     #[test]
     fn decode_encode_decode_is_decode() {
         let money = decode("Money(19.90, USD)").unwrap();
-        assert_eq!(money, IsoMoney { amount: Decimal::parse("19.90").unwrap(), currency: "USD".parse().unwrap() });
-        assert_eq!(Iso::decode(Iso::encode(&money)), Ok(money));
+        assert_eq!(money, MoneyValue { amount: Decimal::parse("19.90").unwrap(), currency: "USD".parse().unwrap() });
+        assert_eq!(MoneyCodec::decode(MoneyCodec::encode(&money)), Ok(money));
     }
 
     /// Messages quote the rejected code as the binding's messages do (spec §9).

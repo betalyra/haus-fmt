@@ -4,9 +4,9 @@
  * a box's south edge not north of its north edge), and a codec for host
  * types.
  *
- *   import { wgs84Types } from "@haus-fmt/effect/geo"
+ *   import { geoTypes } from "@haus-fmt/effect/geo"
  *
- *   const trip = yield* Haus.decode(schemas.Trip, wgs84Types)(text)   // trip.to: LatLng
+ *   const trip = yield* Haus.decode(schemas.Trip, geoTypes)(text)   // trip.to: LatLng
  *
  * The rules are checked whatever the codecs (`LatLng(91, 0)` fails with
  * `rule-rejected`); the codecs give the types `LatLng` and `BBox` below and
@@ -38,4 +38,4 @@ const bbox: Codec<{ readonly [BBOX_ID]: BBox }, typeof BBOX_ID> = { [CodecTypeId
  * packages too, as the types above. A group: a schema with only one of the
  * types takes it too.
  */
-export const wgs84Types = codecs(latLng, bbox)
+export const geoTypes = codecs(latLng, bbox)

@@ -1,7 +1,7 @@
 //! The official packages' rules (packages.md §6, in their schemas), checked
 //! by the generated code before any codec, and their crates' codecs (spec
-//! §13.4): `haus_money::Iso`, `haus_money::IsoCurrency`, `haus_geo::Wgs84`
-//! and `haus_geo::Wgs84BBox`; and std/uuid's `haus::uuid::Uuid`.
+//! §13.4): `haus_money::MoneyCodec`, `haus_money::CurrencyCodec`,
+//! `haus_geo::LatLngCodec` and `haus_geo::BBoxCodec`; and std/uuid's `haus::uuid::Uuid`.
 //!
 //! Every `ok` and `bad` example of the rules (rules.md §10) through the
 //! codecs, a bad currency again with a looser codec and an ok box with a
@@ -32,8 +32,8 @@ mod mirrored {
 }
 
 use haus::{Codec, Coded};
-use haus_geo::{Bounds, Point, Wgs84, Wgs84BBox};
-use haus_money::{CurrencyCode, Iso, IsoCurrency, IsoMoney};
+use haus_geo::{BBoxCodec, Bounds, LatLngCodec, Point};
+use haus_money::{CurrencyCode, CurrencyCodec, MoneyCodec, MoneyValue};
 use haus_schema::{Package, Schema, Sources};
 use std::convert::Infallible;
 
@@ -222,7 +222,7 @@ fn check_reshaped(x: &Example) -> Result<(), String> {
     }
     let root: reshaped::Root = haus::from_str(&format!("{{ value: {} }}", x.value))
         .map_err(|e| format!("with a reshaped LatLng codec: {e}"))?;
-    let want = format!("{{ value: {} }}", normal::<Wgs84BBox>(&x.value)?);
+    let want = format!("{{ value: {} }}", normal::<BBoxCodec>(&x.value)?);
     let written = haus::to_string(&root).map_err(|e| e.to_string())?;
     if written != want {
         return Err(format!("with a reshaped LatLng codec, written as {written}, expected {want}"));
@@ -293,12 +293,12 @@ fn run(schema: &str, check: impl Fn(&Example) -> Result<(), String>) -> (usize, 
 fn the_money_examples() {
     let (ok, bad) = run(haus_money::SCHEMA, |x| {
         match x.ty.as_str() {
-            "Currency" => check::<IsoCurrency>(MONEY, x, decode::<IsoCurrency>)
-                .and_then(|()| check::<IsoCurrency>(MONEY, x, decode_ruled::<IsoCurrency, Rule>))
+            "Currency" => check::<CurrencyCodec>(MONEY, x, decode::<CurrencyCodec>)
+                .and_then(|()| check::<CurrencyCodec>(MONEY, x, decode_ruled::<CurrencyCodec, Rule>))
                 // Inside a Money, through the crate's codec for Money.
                 .and_then(|()| {
                     let money = Example { ok: x.ok, ty: "Money".into(), value: format!("Money(19.90, {})", x.value) };
-                    check::<Iso>(MONEY, &money, decode::<Iso>)
+                    check::<MoneyCodec>(MONEY, &money, decode::<MoneyCodec>)
                 })
                 .and_then(|()| check_looser(x)),
             other => Err(format!("no codec for {other}")),
@@ -314,19 +314,19 @@ type Rule = haus_money::__haus_rules::Currency;
 #[test]
 fn a_value_decoded_as_a_codecs_type_runs_the_codec() {
     // Spec §13.4: decoding CHF as a Currency runs the codec for Currency; the generated type is the base.
-    assert_eq!(decode::<IsoCurrency>("CHF").unwrap(), code("CHF"));
+    assert_eq!(decode::<CurrencyCodec>("CHF").unwrap(), code("CHF"));
     // `Currency` is an alias in Rust, which checks no rule; the codec's base,
     // `CurrencyCode`, checks it: `rule-rejected` with the type's id.
-    let Err(haus::Error::Decode(e)) = haus::from_str::<Coded<IsoCurrency>>("Bitcoin") else { panic!() };
+    let Err(haus::Error::Decode(e)) = haus::from_str::<Coded<CurrencyCodec>>("Bitcoin") else { panic!() };
     assert_eq!(e.code, haus::ErrorCode::RuleRejected);
     assert_eq!(e.rejection().unwrap().type_id(), haus_money::CURRENCY_ID);
     // Decoded as generated code decodes a Currency field, the rule rejects first.
-    let e = decode_ruled::<IsoCurrency, Rule>("Bitcoin").unwrap_err();
+    let e = decode_ruled::<CurrencyCodec, Rule>("Bitcoin").unwrap_err();
     assert_eq!(e.code(), Some(haus::ErrorCode::RuleRejected));
     assert!(haus::from_str::<haus_money::Currency>("Bitcoin").is_ok(), "the alias alone takes it");
     // In schema-based JSON too.
-    let json = haus::json::to_string(&Coded::<IsoCurrency>(code("EUR"))).unwrap();
-    assert_eq!(haus::json::from_str::<Coded<IsoCurrency>>(&json).unwrap(), Coded(code("EUR")));
+    let json = haus::json::to_string(&Coded::<CurrencyCodec>(code("EUR"))).unwrap();
+    assert_eq!(haus::json::from_str::<Coded<CurrencyCodec>>(&json).unwrap(), Coded(code("EUR")));
 }
 
 #[test]
@@ -360,8 +360,8 @@ fn a_rules_rejection_names_the_type() {
 fn the_geo_examples() {
     let (ok, bad) = run(haus_geo::SCHEMA, |x| {
         match x.ty.as_str() {
-            "LatLng" => check::<Wgs84>(GEO, x, decode::<Wgs84>),
-            "BBox" => check::<Wgs84BBox>(GEO, x, decode::<Wgs84BBox>).and_then(|()| check_reshaped(x)),
+            "LatLng" => check::<LatLngCodec>(GEO, x, decode::<LatLngCodec>),
+            "BBox" => check::<BBoxCodec>(GEO, x, decode::<BBoxCodec>).and_then(|()| check_reshaped(x)),
             other => Err(format!("no codec for {other}")),
         }
         .and_then(|()| check_only(GEO, geo(), x))
@@ -446,11 +446,11 @@ fn code(text: &str) -> CurrencyCode {
 fn the_crates_codecs_apply_inside_another_packages_types() {
     let travel: travel::Travel = haus::from_str(TRAVEL).unwrap();
     // In the application's own type.
-    is::<IsoMoney>(&travel.budget);
+    is::<MoneyValue>(&travel.budget);
     assert_eq!((travel.budget.amount.as_str(), travel.budget.currency), ("100.00", code("USD")));
     // In @haus-test/travel's types, which the application's code copies: fields, arrays, payloads.
     let trip: &travel::haus_test_travel::Trip = &travel.trips[0];
-    is::<IsoMoney>(&trip.fare);
+    is::<MoneyValue>(&trip.fare);
     is::<Bounds>(&trip.area);
     is::<Vec<Point>>(&trip.stops);
     assert_eq!(trip.fare.amount.as_str(), "12.50");

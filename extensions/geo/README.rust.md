@@ -29,14 +29,14 @@ types for the values the rules accept:
 
 ```rust
 haus_build::Config::new()
-    .codec("@haus-fmt/geo@1#LatLng", "haus_geo::Wgs84")
-    .codec("@haus-fmt/geo@1#BBox", "haus_geo::Wgs84BBox")
+    .codec("@haus-fmt/geo@1#LatLng", "haus_geo::LatLngCodec")
+    .codec("@haus-fmt/geo@1#BBox", "haus_geo::BBoxCodec")
     .compile("app.schema.haus")?;
 ```
 
 | Codec | For | Rust type |
 |---|---|---|
-| `haus_geo::Wgs84` | `LatLng` | `Point` (`lat()`, `lng()`) |
-| `haus_geo::Wgs84BBox` | `BBox` | `Bounds` (`sw()`, `ne()`, `crosses_antimeridian()`) |
+| `haus_geo::LatLngCodec` | `LatLng` | `Point` (`lat()`, `lng()`) |
+| `haus_geo::BBoxCodec` | `BBox` | `Bounds` (`sw()`, `ne()`, `crosses_antimeridian()`) |
 
 More: [haus for Rust](https://github.com/betalyra/haus-fmt/tree/main/rust).

@@ -37,11 +37,11 @@ type BBox struct {
 	SW, NE LatLng
 }
 
-// Wgs84 is the codec for LatLng, with the host type [LatLng].
-var Wgs84 = schema.NewCodec(LatLngID, decodeLatLng, encodeLatLng)
+// LatLngCodec is the codec for LatLng, with the host type [LatLng].
+var LatLngCodec = schema.NewCodec(LatLngID, decodeLatLng, encodeLatLng)
 
-// Wgs84BBox is the codec for BBox, with the host type [BBox].
-var Wgs84BBox = schema.NewCodec(BBoxID, decodeBBox, encodeBBox)
+// BBoxCodec is the codec for BBox, with the host type [BBox].
+var BBoxCodec = schema.NewCodec(BBoxID, decodeBBox, encodeBBox)
 
 // errShape is for a value of another shape than the type's, which the
 // schema's check never gives a codec.

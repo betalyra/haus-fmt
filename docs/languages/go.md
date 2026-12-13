@@ -77,14 +77,14 @@ A codec chooses the host type of a named type, by its id:
 instantAsTime := schema.NewCodec("std/time#Instant",
 	func(v haus.Value) (time.Time, error) { … },
 	func(t time.Time) (haus.Value, error) { … })
-s, err := schema.Compile(sources, schema.WithCodec(instantAsTime, money.Iso, geo.Wgs84))
+s, err := schema.Compile(sources, schema.WithCodec(instantAsTime, money.MoneyCodec, geo.LatLngCodec))
 
 root, _ := s.Type("Root")
 order, err := schema.Decode[Order](root, text) // with a codec for Root too
 v, err := schema.EncodeFrom(root, order)
 ```
 
-Codecs run after the type's schema, its rule included, so they can reject more values, never fewer: `money.Iso` gives a `money.Money` for what `@haus-fmt/money`'s schema accepted. A codec's own error is [`codec-rejected`](/docs/errors#codec-rejected), with the codec's type id in `Type` and your error as `Cause`, which `errors.As` and `errors.Is` reach:
+Codecs run after the type's schema, its rule included, so they can reject more values, never fewer: `money.MoneyCodec` gives a `money.Money` for what `@haus-fmt/money`'s schema accepted. A codec's own error is [`codec-rejected`](/docs/errors#codec-rejected), with the codec's type id in `Type` and your error as `Cause`, which `errors.As` and `errors.Is` reach:
 
 ```go
 var e *haus.Error

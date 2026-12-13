@@ -4,8 +4,8 @@ package main
 // as hex UTF-8). The value is decoded with the type of its official package
 // (@haus-fmt/money, @haus-fmt/geo) or standard module (std/uuid), built into
 // package schema with its rules in the rule language, which the rule engine
-// checks, and with the codecs of ext/money (Iso, IsoCurrency) and ext/geo
-// (Wgs84, Wgs84BBox), which run after the rules; what was decoded is encoded
+// checks, and with the codecs of ext/money (MoneyCodec, CurrencyCodec) and
+// ext/geo (LatLngCodec, BBoxCodec), which run after the rules; what was decoded is encoded
 // again: `ok <canonical form>`, or `err <place> <code> <reason>`. Encoding
 // what was decoded must work, so an encoding error is `crash …`.
 
@@ -27,8 +27,8 @@ func ruleTypes() (map[string]schema.Type, error) {
 		types  []string
 		codecs []schema.Codec
 	}{
-		{"@haus-fmt/money", []string{"Money", "Currency"}, []schema.Codec{money.Iso, money.IsoCurrency}},
-		{"@haus-fmt/geo", []string{"LatLng", "BBox"}, []schema.Codec{geo.Wgs84, geo.Wgs84BBox}},
+		{"@haus-fmt/money", []string{"Money", "Currency"}, []schema.Codec{money.MoneyCodec, money.CurrencyCodec}},
+		{"@haus-fmt/geo", []string{"LatLng", "BBox"}, []schema.Codec{geo.LatLngCodec, geo.BBoxCodec}},
 		{"std/uuid", []string{"Uuid"}, nil},
 	}
 	for _, p := range packages {

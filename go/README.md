@@ -182,10 +182,10 @@ The errors are those of spec §14, "Every error": each error once (a record miss
 
 ## The official extensions
 
-The official packages are built into `schema`, with their rules in their schemas, which are checked whatever codecs are set: `Money(44.40, Eur)` is `rule-rejected` with or without one. `github.com/betalyra/haus-fmt/go/ext/money` and `…/ext/geo` hold codecs onto Go types, which only choose the host type: `money.Iso` and `money.IsoCurrency` (`money.Money`, `money.Currency`), `geo.Wgs84` and `geo.Wgs84BBox` (`geo.LatLng`, `geo.BBox`). A host value the rules reject is `cannot-encode` from `schema.EncodeFrom`, which checks the value the codec gives. `Uuid` is in the standard module `std/uuid`, a tag around its text.
+The official packages are built into `schema`, with their rules in their schemas, which are checked whatever codecs are set: `Money(44.40, Eur)` is `rule-rejected` with or without one. `github.com/betalyra/haus-fmt/go/ext/money` and `…/ext/geo` hold codecs onto Go types, which only choose the host type: `money.MoneyCodec` and `money.CurrencyCodec` (`money.Money`, `money.Currency`), `geo.LatLngCodec` and `geo.BBoxCodec` (`geo.LatLng`, `geo.BBox`). A host value the rules reject is `cannot-encode` from `schema.EncodeFrom`, which checks the value the codec gives. `Uuid` is in the standard module `std/uuid`, a tag around its text.
 
 ```go
-s, err := schema.Compile(sources, schema.WithCodec(money.Iso, geo.Wgs84))
+s, err := schema.Compile(sources, schema.WithCodec(money.MoneyCodec, geo.LatLngCodec))
 root, _ := s.Type("Root")
 _, err = root.Parse(text) // $.total[1]: type @haus-fmt/money@1#Currency: a currency is three capital letters A-Z, without payload [rule-rejected], with or without the codecs
 ```

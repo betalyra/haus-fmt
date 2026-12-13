@@ -29,14 +29,14 @@ the values the rule accepts:
 
 ```rust
 haus_build::Config::new()
-    .codec("@haus-fmt/money@1#Money", "haus_money::Iso")
-    .codec("@haus-fmt/money@1#Currency", "haus_money::IsoCurrency")
+    .codec("@haus-fmt/money@1#Money", "haus_money::MoneyCodec")
+    .codec("@haus-fmt/money@1#Currency", "haus_money::CurrencyCodec")
     .compile("app.schema.haus")?;
 ```
 
 | Codec | For | Rust type |
 |---|---|---|
-| `haus_money::Iso` | `Money` | `IsoMoney { amount: Decimal, currency: CurrencyCode }`: the exact amount, scale kept |
-| `haus_money::IsoCurrency` | `Currency` | `CurrencyCode`: three letters A–Z |
+| `haus_money::MoneyCodec` | `Money` | `MoneyValue { amount: Decimal, currency: CurrencyCode }`: the exact amount, scale kept |
+| `haus_money::CurrencyCodec` | `Currency` | `CurrencyCode`: three letters A–Z |
 
 More: [haus for Rust](https://github.com/betalyra/haus-fmt/tree/main/rust).

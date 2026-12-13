@@ -344,10 +344,10 @@ and the official packages' values:
 
 ```ts
 import { currencyAsString, money } from "@haus-fmt/effect/money"   // a Currency as its tag, a string
-import { geo, wgs84Types } from "@haus-fmt/effect/geo"             // LatLng and BBox typed as such
+import { geo, geoTypes } from "@haus-fmt/effect/geo"               // LatLng and BBox typed as such
 import { uuidAsString } from "@haus-fmt/effect/uuid"               // std/uuid: a Uuid as its text
 
-const order = yield* Haus.decode(Order, currencyAsString, wgs84Types, uuidAsString)(text)
+const order = yield* Haus.decode(Order, currencyAsString, geoTypes, uuidAsString)(text)
 ```
 
 They keep the value: a `Money` is still `{ _tag: "Money", values: ["19.90", "EUR"] }`,

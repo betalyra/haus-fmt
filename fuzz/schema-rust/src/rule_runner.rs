@@ -4,9 +4,9 @@
 //! in the rule language (the package's schema.haus, or std/uuid's), checked
 //! by the generated code, then the crate's codec, as generated code runs a
 //! codec (`haus::de::codec`) after the type's schema, its rule included:
-//! `haus_money::Iso` for `Money`, `haus_money::IsoCurrency` for `Currency`
-//! (an alias in Rust, whose rule `haus::de::codec_ruled` checks),
-//! `haus_geo::Wgs84` for `LatLng`, `haus_geo::Wgs84BBox` for `BBox`, and
+//! `haus_money::MoneyCodec` for `Money`, `haus_money::CurrencyCodec` for
+//! `Currency` (an alias in Rust, whose rule `haus::de::codec_ruled` checks),
+//! `haus_geo::LatLngCodec` for `LatLng`, `haus_geo::BBoxCodec` for `BBox`, and
 //! std/uuid's `haus::uuid::Uuid`, which has no codec. It encodes the result
 //! and prints one line each: `ok <canonical form>` or `err <place> <code>
 //! <reason>`, the place as `$[1]` and the code of spec §17 (`-` for none): a
@@ -55,12 +55,12 @@ fn line(text: &str) -> String {
     };
     type CurrencyRule = haus_money::__haus_rules::Currency;
     match ty {
-        "Money" => coded::<haus_money::Iso>(&value, haus::de::codec::<haus_money::Iso>),
+        "Money" => coded::<haus_money::MoneyCodec>(&value, haus::de::codec::<haus_money::MoneyCodec>),
         "Currency" => {
-            coded::<haus_money::IsoCurrency>(&value, haus::de::codec_ruled::<haus_money::IsoCurrency, CurrencyRule>)
+            coded::<haus_money::CurrencyCodec>(&value, haus::de::codec_ruled::<haus_money::CurrencyCodec, CurrencyRule>)
         }
-        "LatLng" => coded::<haus_geo::Wgs84>(&value, haus::de::codec::<haus_geo::Wgs84>),
-        "BBox" => coded::<haus_geo::Wgs84BBox>(&value, haus::de::codec::<haus_geo::Wgs84BBox>),
+        "LatLng" => coded::<haus_geo::LatLngCodec>(&value, haus::de::codec::<haus_geo::LatLngCodec>),
+        "BBox" => coded::<haus_geo::BBoxCodec>(&value, haus::de::codec::<haus_geo::BBoxCodec>),
         "Uuid" => plain::<haus::uuid::Uuid>(&value),
         _ => format!("crash no type {ty}"),
     }

@@ -300,7 +300,7 @@ from `Packages::files()`.
   type, `pub type Money = haus::Coded<crate::Cents>`, so decoding as `Money`
   runs the codec; the type without the codec, the codec's `Base`, is
   `MoneyBase`. A package's types are its crate's: decode one through a codec
-  as `haus::Coded<C>`: `haus::from_str::<haus::Coded<haus_money::Iso>>(text)`.
+  as `haus::Coded<C>`: `haus::from_str::<haus::Coded<haus_money::MoneyCodec>>(text)`.
 
 The official crates' generated code checks their packages' rules (in their
 `schema.haus`) wherever the type is decoded or encoded, with or without
@@ -309,17 +309,17 @@ the rules accept and keep the value (spec §13.4):
 
 | Crate | Codec | For | Rust type |
 |---|---|---|---|
-| `haus_money` | `Iso` | `@haus-fmt/money@1#Money` | `IsoMoney { amount: Decimal, currency: CurrencyCode }`: the exact amount, scale kept |
-| `haus_money` | `IsoCurrency` | `@haus-fmt/money@1#Currency` | `CurrencyCode`: three letters A–Z |
-| `haus_geo` | `Wgs84` | `@haus-fmt/geo@1#LatLng` | `Point` (`lat()`, `lng()`): the floats as decoded, `-0` kept |
-| `haus_geo` | `Wgs84BBox` | `@haus-fmt/geo@1#BBox` | `Bounds` (`sw()`, `ne()`, `crosses_antimeridian()`) |
+| `haus_money` | `MoneyCodec` | `@haus-fmt/money@1#Money` | `MoneyValue { amount: Decimal, currency: CurrencyCode }`: the exact amount, scale kept |
+| `haus_money` | `CurrencyCodec` | `@haus-fmt/money@1#Currency` | `CurrencyCode`: three letters A–Z |
+| `haus_geo` | `LatLngCodec` | `@haus-fmt/geo@1#LatLng` | `Point` (`lat()`, `lng()`): the floats as decoded, `-0` kept |
+| `haus_geo` | `BBoxCodec` | `@haus-fmt/geo@1#BBox` | `Bounds` (`sw()`, `ne()`, `crosses_antimeridian()`) |
 
 ```rust
 haus_build::Config::new()
-    .codec("@haus-fmt/money@1#Money", "haus_money::Iso")
-    .codec("@haus-fmt/money@1#Currency", "haus_money::IsoCurrency")
-    .codec("@haus-fmt/geo@1#LatLng", "haus_geo::Wgs84")
-    .codec("@haus-fmt/geo@1#BBox", "haus_geo::Wgs84BBox")
+    .codec("@haus-fmt/money@1#Money", "haus_money::MoneyCodec")
+    .codec("@haus-fmt/money@1#Currency", "haus_money::CurrencyCodec")
+    .codec("@haus-fmt/geo@1#LatLng", "haus_geo::LatLngCodec")
+    .codec("@haus-fmt/geo@1#BBox", "haus_geo::BBoxCodec")
     .compile("app.schema.haus")?;
 ```
 
