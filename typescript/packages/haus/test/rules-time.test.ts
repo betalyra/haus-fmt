@@ -132,7 +132,7 @@ describe("rules: load checks", () => {
     rejects(T("s is digit*").replace('ok T("")', 'ok T(""'), "schema-syntax", "")
     rejects(T("s is digit*").replace('bad T("")', 'bad T("a") T("b")'), "schema-syntax", "")
     // Examples follow `( ws example )+`: no comma between them.
-    rejects(T("s is digit*").replace(' bad T("")', ' ,bad T("")'), "schema-syntax", "found ','")
+    rejects(T("s is digit*").replace(' bad T("")', ' ,bad T("")'), "schema-syntax", "no comma after an example's last value")
     // The shape by the core grammar: a leading bar is fine; after a bar comes a new case, a tag.
     accepts('type T = closed <| T String > by "t" where T(s): s is "x" ok T("x") bad T("y")')
     accepts("type E = closed <| >\ntype F = < >")

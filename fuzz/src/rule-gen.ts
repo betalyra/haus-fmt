@@ -486,10 +486,16 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
   }
   // Examples are checked for their shape only. Outside the reference's scope, sometimes: a missing example, one of
   // another shape, one that isn't haus, a comma between them; a shape by the core grammar, valid or not.
-  const pick = st.ref ? -1 : r.chance(0.1) ? r.int(13) : -1
+  const pick = st.ref ? -1 : r.chance(0.1) ? r.int(15) : -1
   const ok = `ok ${name}(${quote(strings[0] ?? "")})`
+  // Sometimes several values on one line, each one example: `ok T("a"), T("b")`, blanks or a line break around commas.
+  const comma = () => r.pick([", ", ",", " , ", "\n    , ", ",\n    "])
+  const list = (word: string, values: readonly string[]) => `${word} ${values.map((s) => `${name}(${quote(s)})`).join(comma())}`
+  const fine = r.chance(0.3)
+    ? `${list("ok", strings.length > 0 ? strings.slice(0, 1 + r.int(3)) : [""])}\n  ${list("bad", ["bad", "worse"].slice(0, 1 + r.int(2)))}`
+    : `${ok}\n  bad ${name}(${quote("bad")})`
   const examples = [
-    `${ok}\n  bad ${name}(${quote("bad")})`, // fine
+    fine, // fine
     ok, // no bad: rule-invalid
     `${ok}\n  bad ${name}(1)`, // another shape: rule-invalid
     `${ok}\n  bad }${name}("bad")`, // not haus: schema-syntax
@@ -499,13 +505,15 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
     `ok ${name}(${quote(strings[0] ?? "")},)\n  bad ${name}(${quote("bad")},)`,
     `${ok}\n  bad ${name}(["a", "b",],)`,
     `${ok}\n  bad ${name}({ a: 1, b: "x", },)`,
-  ][pick >= 0 && pick <= 8 ? pick : 0]!
+    `${ok},\n  bad ${name}("bad")`, // a comma after an example's last value: schema-syntax
+    `${ok}, 5\n  bad ${name}("bad")`, // a value of another shape in a list: rule-invalid
+  ][pick >= 0 && pick <= 10 ? pick : 0]!
   const shape = [
     `closed < ${name} String`, // unclosed: schema-syntax
     `closed <| ${name} String >`, // a leading bar: fine
     `closed < ${name} St|ring >`, // after a bar, a case: schema-syntax
     `closed < ${name} String | Other (Maybe String) >`, // another case, an applied type: fine
-  ][pick - 9] ?? `closed < ${name} String >`
+  ][pick - 11] ?? `closed < ${name} String >`
   st.lines.push(`type ${name} = ${shape}\n  by "generated"\n  where ${name}(s):\n    ${conds.join(",\n    ")}${r.chance(0.1) ? "," : ""}\n  ${examples}`)
   const tests = [...strings, ...strings.map((s) => nearMiss(st, s)), "", r.pick(ALPHABET).repeat(1 + r.int(300))]
   for (const s of tests) cases.push({ type: name, s })

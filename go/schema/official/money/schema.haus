@@ -18,14 +18,5 @@ type Money = closed < Money Decimal Currency >
 type Currency = < >
   by "ISO 4217, the form of a code: three letters A-Z, not membership in the list"
   where tag is upper*3                                otherwise "a currency is three capital letters A-Z, without payload"
-  ok  EUR
-  ok  USD
-  ok  CHF
-  ok  JPY
-  ok  BTC
-  bad Eur
-  bad EURO
-  bad E1R
-  bad US
-  bad Bitcoin
-  bad CHF(1)
+  ok  EUR, USD, CHF, JPY, BTC
+  bad Eur, EURO, E1R, US, Bitcoin, CHF(1)

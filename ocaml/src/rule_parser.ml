@@ -510,18 +510,36 @@ let kept_codes =
     "invalid-unicode-escape"; "unterminated-comment"; "stray-slash"; "lone-carriage-return";
     "unterminated-block-string"; "block-string-opening"; "block-string-closing"; "block-string-indent" ]
 
-let example st : example =
-  let p = pos st in
+(* `ok A, B, …` or `bad A, B, …`: each value one example (§4.4), in order. *)
+let examples_of st : example list =
   let ok = at_word st "ok" in
   expect_word st (if ok then "ok" else "bad");
   ws st;
-  if P.eof st then syntax st "expected an example's value, found the end of the input";
-  let v =
-    try Cst.value (P.value st 0)
-    with Error.Haus_error e when not (List.mem e.code kept_codes) ->
-      raise (Error.Haus_error { e with code = "schema-syntax"; message = "an example that is no haus value: " ^ e.message })
+  let rec values acc =
+    let p = pos st in
+    if P.eof st then syntax st "expected an example's value, found the end of the input";
+    let v =
+      try Cst.value (P.value st 0)
+      with Error.Haus_error e when not (List.mem e.code kept_codes) ->
+        raise (Error.Haus_error { e with code = "schema-syntax"; message = "an example that is no haus value: " ^ e.message })
+    in
+    let acc = { ok; value = v; xpos = p } :: acc in
+    let save = (st.P.pos, st.line, st.col) in
+    ws st;
+    if at st ',' then begin
+      P.adv1 st;
+      ws st;
+      if P.eof st || at st ',' || at_word st "ok" || at_word st "bad" then
+        syntax st "a comma after an example's last value";
+      values acc
+    end
+    else begin
+      let x, l, c = save in
+      st.pos <- x; st.line <- l; st.col <- c;
+      List.rev acc
+    end
   in
-  { ok; value = v; xpos = p }
+  values []
 
 let clause_end st = at_any_word st [ "where"; "ok"; "bad" ]
 
@@ -559,7 +577,7 @@ let rule st : rule =
   let rec examples acc =
     let save = (st.P.pos, st.line, st.col) in
     ws st;
-    if at_word st "ok" || at_word st "bad" then examples (example st :: acc)
+    if at_word st "ok" || at_word st "bad" then examples (List.rev_append (examples_of st) acc)
     else begin
       let x, l, c = save in
       st.pos <- x; st.line <- l; st.col <- c;

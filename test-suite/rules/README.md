@@ -41,6 +41,7 @@ no dependencies.
 |---|---|
 | `schemas/NAME.schema.haus` | the standard modules and official packages with their rules (below) |
 | `cases/NAME.batch` | test files: rules, cases and the expected output of a runner |
+| `candidates/NAME.rules` | candidate types for later packages (url, email, ip, …), checked by the TypeScript binding's tests (`rules-candidates.test.ts`), not part of the batch suite |
 | `check.ts` | the runner harness |
 
 ### The `.batch` format
@@ -99,8 +100,8 @@ in a comment how they are built.
 | `limits-captures.batch` | 11 | 5 / 6 | 6 | 32 captures, markers included (§7.3) |
 | `limits-integer-captures.batch` | 10 | 3 / 7 | 12 | 18 digits of an integer capture (§5.4) |
 | `limits-counts.batch` | 11 | 4 / 7 | 7 | counts up to 255 (§5.1) |
-| `limits-examples.batch` | 7 | 4 / 3 | 4 | 64 examples of each kind (§4.4) |
-| `syntax.batch` | 62 | 19 / 43 | 33 | words, names, blanks, numbers, the end of a pattern, examples, shapes (§3) |
+| `limits-examples.batch` | 10 | 5 / 5 | 5 | 64 examples of each kind, counting values (§4.4) |
+| `syntax.batch` | 71 | 22 / 49 | 33 | words, names, blanks, numbers, the end of a pattern, examples and their comma lists, shapes (§3) |
 | `meaning.batch` | 108 | 33 / 75 | 67 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
 | `tag-clauses.batch` | 15 | 9 / 6 | 33 | tag clauses and `@TYPE` lines (§4.3) |
 | `error-order.batch` | 29 | 0 / 29 | 0 | the order of load errors (§8) |
@@ -108,7 +109,7 @@ in a comment how they are built.
 | `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
 | `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
 | `clean-rooms.batch` | 42 | 16 / 26 | 27 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
-| **Total** | **467** | **199 / 268** | **994** (296 `=`) | |
+| **Total** | **479** | **203 / 276** | **995** (296 `=`) | |
 
 ## Where the expected output comes from
 

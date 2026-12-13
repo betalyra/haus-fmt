@@ -41,8 +41,8 @@ type Date = closed < Date String >
 type Currency = < >
   by "ISO 4217, the form of a code"
   where tag is upper*3
-  ok  EUR
-  bad Eur
+  ok  EUR, CHF
+  bad Eur, EURO
 
 type LatLng = closed < LatLng Float64 Float64 >
   by "WGS 84, degrees, latitude first"
@@ -190,7 +190,7 @@ clause      ::= "where" ws binder ws ":" ws cond ( ws "," ws cond )* [ ws "," ]
 binder      ::= tag [ ws "(" ws sub ( ws "," ws sub )* ws ")" ]
 sub         ::= "_" | name | binder
 cond        ::= ( name ws "is" ws pattern | expr ) [ ws "otherwise" ws basic_string ]
-example     ::= ( "ok" | "bad" ) ws value
+example     ::= ( "ok" | "bad" ) ws value ( ws "," ws value )*
 
 fndef       ::= "fn" ws name ws "(" ws [ name ( ws "," ws name )* ws ] ")" ws "=" ws expr
 patdef      ::= "pattern" ws name ws "=" ws pattern
@@ -248,7 +248,10 @@ Where the grammar allows several readings, these decide:
 
 These are `schema-syntax` too: a type with a rule and no `by`, a rule with no
 example, a set with no literal (`x in {}`), a call written `T()` as a
-binder, a comma between two examples, and an example value that is not a
+binder, a comma after an example's last value (a comma must be followed by a
+value: `ok T("a"),` before `bad`, `type`, `where`, another comma or the end
+of the file; so also a comma between two examples, `ok T("a"), bad T("b")`),
+and an example value that is not a
 valid haus value within the default limits of core §7 (`ok T(007)`). The
 comments, whitespace and strings of a schema file have the codes of core §14
 (`unterminated-string`, `control-character`, …).
@@ -294,6 +297,12 @@ The **conditions** of a clause are separated by commas, and all must hold.
 They are checked in source order (§9.1), and each may end with
 `otherwise "message"`, the message of the error when it fails (§9.3).
 
+The layout is free, as blanks never count (§3.2), but rules are written
+alike: a clause with one condition keeps it on the clause's line
+(`where Date(s): s is date`); a clause with several puts each on its own
+line, indented below the clause (`LatLng` in §1). The same holds for a named
+pattern's conditions. Indentation is only this convention: it means nothing.
+
 ### 4.3 Tag clauses
 
 A tag clause, `where tag is pattern [otherwise "message"]`, gives the tags a
@@ -310,9 +319,13 @@ capture ranges, which can only reject more. The tag is checked as
 ### 4.4 Examples
 
 A rule ends with one or more examples, haus values of the type: `ok VALUE`,
-a value the rule accepts, and `bad VALUE`, a value it rejects. A rule has at
-least one of each (else `rule-invalid`) and at most 64 of each (else
-`rule-too-large`). When a schema is loaded, each example must be a value of
+a value the rule accepts, and `bad VALUE`, a value it rejects. `ok` and
+`bad` may take several values separated by commas, each one example:
+`ok EUR, CHF` is `ok EUR` followed by `ok CHF`. A comma inside a value (a
+payload, a record, an array, a string) belongs to the value, which the core
+reads (§3.2). A rule has at
+least one example of each kind (else `rule-invalid`) and at most 64 of each,
+counting values (else `rule-too-large`). When a schema is loaded, each example must be a value of
 the type's shape, decoded as the shape decodes it, rules not applied (else
 `rule-invalid`). Examples are run only by tools and tests (§10).
 
@@ -344,7 +357,10 @@ match.
 
 A count `n` or `m` is at most 255 (else `rule-too-large`), and in `p*n..m`,
 `m` is not below `n` (else `rule-invalid`). A quoted string is one unit:
-`"ab"*2` is `abab`. There are no backreferences, lookarounds, anchors,
+`"ab"*2` is `abab`. The `*` of a count is meant as a multiplication of
+patterns: `digit*4` is `digit digit digit digit`, as `3 * 4` is
+`3 + 3 + 3 + 3`; so counts are written `*n`, not as a regular expression's
+`{n}`. There are no backreferences, lookarounds, anchors,
 flags, wildcards, intersection or complement.
 
 ### 5.2 Character sets (`chars`)
@@ -664,7 +680,7 @@ passed.
 | digits of an integer capture (§5.4) | 18 | `{d: digit*18 in 0..999999999999999999}` | `digit*19`, `digit*1..` |
 | nodes of one clause's conditions (§7.4) | 4096 | `len(s) + -1 + … > 0` with 2046 terms `-1` | 2047 terms |
 | nesting of a pattern or an expression (§7.5) | 128, as for types (core §14) | `f128(1)` (§7.5) | `f128(len(s))` |
-| examples of one kind | 64 | 64 `ok` | 65 `ok` |
+| examples of one kind (values, §4.4) | 64 | 64 `ok` values | 65 `ok` values |
 
 ### 7.2 Nodes of a pattern
 

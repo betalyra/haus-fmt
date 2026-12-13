@@ -1,6 +1,6 @@
 /**
  * The rule language on third-party candidate types written as rules
- * files (spec-spike/candidates/), checked on hand-picked cases from their
+ * files (test-suite/rules/candidates/), checked on hand-picked cases from their
  * specifications and fuzzed against a reference: `node:net` for IPv4 and
  * IPv6, `Intl.getCanonicalLocales` for BCP 47 (Unicode locale identifiers:
  * the differences are classified), a regular expression or a direct
@@ -16,7 +16,7 @@ import { checkRule, loadRules, type Rules } from "../src/rules/batch.js"
 const N = Number(process.env.CANDIDATE_FUZZ_N ?? 20000)
 const load = (file: string): Rules => {
   const t = performance.now()
-  const r = loadRules(readFileSync(new URL(`../../../../spec-spike/candidates/${file}`, import.meta.url), "utf8"))
+  const r = loadRules(readFileSync(new URL(`../../../../test-suite/rules/candidates/${file}`, import.meta.url), "utf8"))
   if (!r.ok) throw r.error
   console.log(`${file}: compiled in ${(performance.now() - t).toFixed(1)} ms; ${[...r.rules.stats].map(([t, s]) => `${t} ${s.map((p) => `${p.positions} positions, ${p.captures} captures`).join("; ")}`).join("; ")}`)
   return r.rules

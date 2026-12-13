@@ -581,3 +581,36 @@ type C = < >
   bad Eur
 === expected
 00006 load err rule-too-large
+
+=== rules 64 ok values on one line (rules.md §4.4: each value is one example)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+=== expected
+00007 load ok
+00007 0 ok
+
+=== rules 65 ok values: 64 on one line and one more ok
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a"), T("a")
+  ok  T("a")
+  bad T("b")
+=== expected
+00008 load err rule-too-large
+
+=== rules 65 bad values on a tag clause: two lines of 32 and a third
+type C = < >
+  by "test"
+  where tag is upper*3 otherwise "m"
+  ok  EUR
+  bad Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur
+  bad Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur
+  bad Eur
+=== expected
+00009 load err rule-too-large
