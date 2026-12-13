@@ -141,7 +141,7 @@ def examplesHold (src : String) : Bool :=
 #guard [liveTime, liveUuid, liveMoney, liveGeo].all (loads · == "ok")
 #guard [liveTime, liveUuid, liveMoney, liveGeo].all examplesHold
 -- An example that doesn't hold is noticed.
-#guard !examplesHold (liveUuid.replace "ok  Uuid(\"00000000-0000-0000-0000-000000000000\")" "ok  Uuid(\"0000\")")
+#guard !examplesHold (liveUuid.replace "ok  Uuid(\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\")" "ok  Uuid(\"0000\")")
 
 -- The messages of the live rules.
 #guard verdict liveTime "Date" "2025-02-29" == "the month has no such day"
