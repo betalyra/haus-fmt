@@ -7,6 +7,7 @@ import { HausSchemaFileError } from "../src/schema-file.js"
 import { describe, expect, it } from "vitest"
 import * as h from "../src/schema.js"
 import { arr, compileSchemaFile, format, fromHausJson, importJson, infer, inferSchema, num, parseAll, parseDocument, parseStream, printShape, type Value } from "../src/index.js"
+import { schemaText } from "./haus.js"
 
 /** Run `f` and fail the test if it takes longer than `ms`. */
 const within = <A>(ms: number, f: () => A): A => {
@@ -298,8 +299,12 @@ describe("generic types can't grow without bound (spec §9.10)", () => {
 describe("tooling stays linear on hostile files", () => {
   it("schema inference on deeply nested records and variants", () => {
     const key = "k".repeat(80)
-    within(500, () => inferSchema(parseAll(`{ ${key}: `.repeat(250) + "1" + " }".repeat(250))))
-    within(500, () => inferSchema(parseAll(`${"T".repeat(80)} { x: `.repeat(250) + "1" + " }".repeat(250))))
+    // Each level holds a record like itself and, at the bottom, an `Int`: the
+    // type is recursive and that position has no schema type, found as fast.
+    for (const text of [`{ ${key}: `.repeat(250) + "1" + " }".repeat(250), `${"T".repeat(80)} { x: `.repeat(250) + "1" + " }".repeat(250)]) {
+      within(500, () => schemaText(parseAll(text), { allowAny: true }))
+      expect(within(500, () => inferSchema(parseAll(text)))._tag).toBe("Failure")
+    }
   })
 
   it("formatting a file with many comments", () => {
@@ -340,10 +345,10 @@ describe("inferring recursive types", () => {
   })
 
   it("records nested in records with the same keys, and Maybe links", () => {
-    expect(inferSchema(parseAll(`{ name: "r", children: [{ name: "a", children: [] }] }`))).toContain(
+    expect(schemaText(parseAll(`{ name: "r", children: [{ name: "a", children: [] }] }`))).toContain(
       "type Node =\n  { name: String, children: Array Node }",
     )
-    expect(inferSchema(parseAll(`{ value: 1, next: Some({ value: 2, next: None }) }`))).toContain(
+    expect(schemaText(parseAll(`{ value: 1, next: Some({ value: 2, next: None }) }`))).toContain(
       "type Node =\n  { value: Int, next: Maybe Node }",
     )
     expect(printShape(infer(parseAll("Some(Some(1))")).root)).toBe("Maybe (Maybe Int)")
@@ -355,7 +360,7 @@ describe("inferring recursive types", () => {
   })
 
   it("types nested in each other in turns, with different fields per level (examples/filesystem.haus)", () => {
-    const schema = inferSchema(parseAll(readFileSync(new URL("../../../../examples/filesystem.haus", import.meta.url), "utf8")))
+    const schema = schemaText(parseAll(readFileSync(new URL("../../../../examples/filesystem.haus", import.meta.url), "utf8")))
     expect(schema).toContain("type Root =\n  Node\n")
     for (const part of [
       "children: Array Node", // Folder
@@ -371,7 +376,7 @@ describe("inferring recursive types", () => {
 
   it("a deep view tree reached through several fields (examples/settings-ui.haus)", () => {
     const text = readFileSync(new URL("../../../../examples/settings-ui.haus", import.meta.url), "utf8")
-    const schema = within(200, () => inferSchema(parseAll(text)))
+    const schema = within(200, () => schemaText(parseAll(text)))
     for (const part of [
       "< Screen { route: String, root: Node } >",
       "children: Array Node",
@@ -383,12 +388,14 @@ describe("inferring recursive types", () => {
 
   it("unifying stays linear: deep, wide and with a new field at every level", () => {
     // 120 levels (240 brackets, near the parser's limit of 256), each adding its own field.
-    within(500, () => inferSchema(parseAll(thread(120, (i) => `f${i}: ${i}, `))))
+    within(500, () => schemaText(parseAll(thread(120, (i) => `f${i}: ${i}, `))))
     // Two types nested in each other in turns, 20,000 values in all.
     const ab = (depth: number): string =>
       depth === 0 ? "Leaf" : depth % 2 ? `A { x: [${ab(depth - 1)}, Leaf, "s"] }` : `B { y: [${ab(depth - 1)}, 1, Leaf] }`
     const many = Array.from({ length: 1000 }, () => ab(20)).join(",\n")
-    const schema = within(1500, () => inferSchema(parseAll(many)))
-    expect(schema).toContain("type Node =\n  String | < B { y: Array (Int | < A { x: Array Node } | Leaf >) } | Leaf >")
+    const schema = within(1500, () => schemaText(parseAll(many), { allowAny: true }))
+    expect(within(1500, () => inferSchema(parseAll(many)))._tag).toBe("Failure")
+    // Strings, `B`s and `Leaf`s share the position: no schema type but `Any`.
+    expect(schema).toContain("type Node =\n  Any  // String | B … | Leaf: use a variant, e.g. < Text String | B … | Leaf >")
   })
 })

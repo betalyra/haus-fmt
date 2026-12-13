@@ -14,7 +14,7 @@ least one of them, or a gap in the spec.
 
 ```sh
 sh fuzz/build.sh                       # build the parsers under test
-sh fuzz/build.sh lean rust             # or only some (parts: lean rust typescript python go zig swift jvm roc)
+sh fuzz/build.sh lean rust             # or only some (parts: lean rust typescript python go zig swift jvm roc ocaml)
 node fuzz/src/main.ts --count 100000   # about a minute
 node fuzz/src/main.ts --seed 7         # repeat a run
 ```
@@ -179,8 +179,11 @@ language in their schemas. Generated values and near misses of each type are
 decoded as whole values (rules.md Appendix A, `=TYPE HEX`) with the suite's
 copies of the schemas (`test-suite/rules/schemas/`, byte for byte the live
 files) by every rule-language runner of the batch format, the ones
-[`rule-diff.ts`](src/rule-diff.ts) runs ([`src/rule-runners.ts`](src/rule-runners.ts)),
-TypeScript's always.
+[`rule-diff.ts`](src/rule-diff.ts) runs ([`src/rule-runners.ts`](src/rule-runners.ts)):
+`lean`, `rust`, `python`, `go`, `zig`, `swift` (not built by `fuzz/build.sh`),
+`roc` (`roc/scripts/rule-runner.sh`), `jvm` (`jvm/scripts/rule-runner.sh`, from
+the class directories `fuzz/build.sh jvm` builds) and `ocaml`
+(`ocaml/_build/default/fuzz/rule_runner.exe`), TypeScript's always.
 
 ```sh
 sh fuzz/build.sh                           # also builds the rule runners

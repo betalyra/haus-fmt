@@ -30,7 +30,7 @@ export { checkUnchanged } from "./written.js"
 export { floatText, floatValue, specialFloat, toFloat, toFloat32, toFloat64, type FloatType } from "./float.js"
 export { normalizeNumber } from "./number.js"
 export { unpairedSurrogate } from "./chars.js"
-export { infer, inferSchema, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type PrintOptions } from "./infer.js"
+export { HausInferenceError, infer, inferenceProblems, inferSchema, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type InferenceProblem, type InferOptions, type PrintOptions } from "./infer.js"
 export { attempt, pipe, Result, type Failure, type Success } from "./result.js"
 
 /**

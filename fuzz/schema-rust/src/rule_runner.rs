@@ -10,8 +10,9 @@
 //! std/uuid's `haus::uuid::Uuid`, which has no codec. It encodes the result
 //! and prints one line each: `ok <canonical form>` or `err <place> <code>
 //! <reason>`, the place as `$[1]` and the code of spec §17 (`-` for none): a
-//! value a rule rejects is `rule-rejected`, as the Lean reference's
-//! `--rule-batch` prints.
+//! value a rule rejects is `rule-rejected`, the reason the error's text. The rule fuzzer itself (src/rules.ts) now decodes through the
+//! batch-format runners of src/rule-runners.ts; this one checks the
+//! generated code and the codecs on the same lines by hand.
 
 use haus::{Codec, Decode, DecodeError, Decoder, Encode, Value};
 use std::io::{BufWriter, Write};

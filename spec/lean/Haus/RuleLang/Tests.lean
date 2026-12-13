@@ -145,7 +145,7 @@ def examplesHold (src : String) : Bool :=
 
 -- The messages of the live rules.
 #guard verdict liveTime "Date" "2025-02-29" == "the month has no such day"
-#guard verdict liveTime "Date" "2025-13-01" == "not a date YYYY-MM-DD"
+#guard verdict liveTime "Date" "2025-13-01" == "not a date YYYY-MM-DD (month 01-12, day 01-31)"
 #guard verdict liveTime "Instant" "2024-02-29T00:00:00-00:00" == "the offset zero is Z or +00:00, not -00:00"
 #guard verdict liveTime "TimeZone" "Z" == "Z is the offset letter, not a zone name"
 #guard verdict liveTime "TimeZone" (String.ofList (List.replicate 256 'a')) == "longer than 255 characters"

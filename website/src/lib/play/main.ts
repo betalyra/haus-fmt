@@ -6,7 +6,7 @@
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { EditorView } from "@codemirror/view";
 import { completeAt, hoverAt, hoverText } from "../../../../typescript/packages/haus/src/index.ts";
-import { analyze, type Analysis } from "./analyze";
+import { analyze, schemaOptions, type Analysis } from "./analyze";
 import { prettyDeclarations } from "./pretty";
 import { inYourCode, type How } from "./in-code";
 import { createEditor, lintAgain, setLanguage, setText } from "./editor";
@@ -23,7 +23,7 @@ async function effectDeclarations(schemaText: string): Promise<string> {
     import("../../../../typescript/packages/haus/src/index.ts"),
     import("../../../../typescript/packages/effect/src/index.ts"),
   ]);
-  return Haus.schemaDeclarations(parseSchemaFile(schemaText) as never);
+  return Haus.schemaDeclarations(parseSchemaFile(schemaText, schemaOptions(schemaText)) as never);
 }
 
 const $ = <E extends HTMLElement>(sel: string) => document.querySelector<E>(sel)!;
@@ -49,6 +49,12 @@ async function start() {
   const schemaIn = (text: string) => (use.checked ? text : "");
   let analysis: Analysis = analyze(first.data, schemaIn(first.schema));
   let output: Output = "code";
+  const allowAny = $<HTMLInputElement>("#play-allow-any");
+  /** The inferred schema "Use as schema" copies: none where no schema type fits, unless Any is allowed. */
+  const inferredSchema = (): string | undefined =>
+    analysis.outputs.inferredWithAny === undefined ? (analysis.code ? analysis.outputs.inferred : undefined)
+    : allowAny.checked ? analysis.outputs.inferredWithAny
+    : undefined;
   let target: Target = "plain";
   let how: How = "file";
   /** Whether "In your code" shows the generated declarations instead. */
@@ -116,8 +122,11 @@ async function start() {
       if (target === "plain" || !analysis.schema) setText(out, analysis.outputs.typescript);
       else void declarationsText().then((text) => turn === shown && setText(out, text));
     } else if (code) setText(out, analysis.code ? inYourCode(analysis.code, target, how) : "// fix the error to see this");
-    else setText(out, analysis.outputs[output]);
-    $("#play-use-schema").hidden = output !== "inferred";
+    else setText(out, output === "inferred" ? inferredSchema() ?? analysis.outputs.inferred : analysis.outputs[output]);
+    // Where no schema type fits the data, "Use as schema" waits for Allow Any.
+    const fits = analysis.outputs.inferredWithAny === undefined;
+    $("#play-allow-any-switch").hidden = output !== "inferred" || fits;
+    $("#play-use-schema").hidden = output !== "inferred" || inferredSchema() === undefined;
     $("#play-code-options").hidden = !code;
     const toggle = $<HTMLButtonElement>("#play-declarations");
     toggle.hidden = !code;
@@ -178,8 +187,12 @@ async function start() {
       show();
     }));
 
+  allowAny.addEventListener("change", () => show());
+
   $("#play-use-schema").addEventListener("click", () => {
-    schema.dispatch({ changes: { from: 0, to: schema.state.doc.length, insert: analysis.outputs.inferred } });
+    const inferred = inferredSchema();
+    if (inferred === undefined) return;
+    schema.dispatch({ changes: { from: 0, to: schema.state.doc.length, insert: inferred } });
     output = "code";
     show();
   });

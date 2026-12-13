@@ -274,7 +274,7 @@ def test_rejects(type_name: str, text: str) -> None:
 def test_messages() -> None:
     """The text, the type, and the message of the rule that rejects it."""
     assert check("Date", "2026-02-29") == '"2026-02-29" is not a valid Date: the month has no such day'
-    assert check("Time", "14:30") == '"14:30" is not a valid Time: not a time hh:mm:ss[.f]'
+    assert check("Time", "14:30") == '"14:30" is not a valid Time: not a time hh:mm:ss[.f] (hour 00-23, no leap second)'
     assert check("Instant", "2026-11-09T14:30:00-00:00") == (
         '"2026-11-09T14:30:00-00:00" is not a valid Instant: the offset zero is Z or +00:00, not -00:00'
     )

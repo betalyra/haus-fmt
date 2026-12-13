@@ -16,4 +16,8 @@ export const RULE_RUNNERS: Readonly<Record<string, (root: string) => readonly st
   swift: (root) => [join(root, "swift/.build/release/haus-rule-runner")],
   // Roc's engine with Rust's load side: the script builds both when missing.
   roc: (root) => ["sh", join(root, "roc/scripts/rule-runner.sh")],
+  // From jvm/haus/build's class directories (fuzz/build.sh's jvm part builds them: `./gradlew :haus:testClasses`).
+  jvm: (root) => ["sh", join(root, "jvm/scripts/rule-runner.sh")],
+  // The clean-room OCaml engine: `dune build fuzz/rule_runner.exe` in ocaml/ (fuzz/build.sh's ocaml part builds it).
+  ocaml: (root) => [join(root, "ocaml/_build/default/fuzz/rule_runner.exe")],
 }

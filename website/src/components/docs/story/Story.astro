@@ -47,7 +47,8 @@ const steps = [...html.matchAll(stepTag)].map(([, attrs]) => {
 const inferred = (s: { code: string; lang: string }, width?: number) => {
   if (s.lang !== "haus") return "";
   try {
-    return inferSchema(parseAll(s.code), { width }).replace(/^(\/\/.*\n)+\n/, "").trim();
+    const result = inferSchema(parseAll(s.code), { width });
+    return result._tag === "Success" ? result.success.replace(/^(\/\/.*\n)+\n/, "").trim() : "";
   } catch {
     return "";
   }

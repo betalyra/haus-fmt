@@ -40,7 +40,7 @@ export { DEFAULT_LIMITS, MAX_SUPPORTED_DEPTH, STACK_NEEDED_MB, type Limits } fro
 export { canonical, compare, compareCodePoints, equals, hash, hashAll } from "./canonical.js"
 export { JsonNumber, stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, type Json, type JsonObject } from "./json.js"
 export { toPlain } from "./plain.js"
-export { infer, inferSchema, printShape, type Inference, type PrintOptions } from "./infer.js"
+export { HausInferenceError, infer, inferenceProblems, inferSchema, printShape, type Inference, type InferenceProblem, type InferOptions, type PrintOptions } from "./infer.js"
 export { Secret } from "./secret.js"
 export type { StandardSchemaV1 } from "./standard.js"
 export type { ChunkSource, StreamOptions } from "./stream.js"

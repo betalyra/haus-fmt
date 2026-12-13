@@ -13,7 +13,7 @@
  * Runners: `ts` (node fuzz/src/rule-runner-ts.ts) by default, and `ref`, the
  * PARTIAL derivation reference (rule-ref.ts), which judges only the files in
  * its scope and says `skip` for the others. `--runners` adds others where
- * fuzz/build.sh builds them (lean, rust, python, go, zig, roc; swift from
+ * fuzz/build.sh builds them (lean, rust, python, go, zig, roc, jvm, ocaml; swift from
  * `swift build -c release` in swift/), and `--runner NAME=COMMAND` any
  * command:
  *

@@ -44,8 +44,10 @@ swift() {
   (cd fuzz/swift-runner && command swift build -q -c release $swift_static && cp "$(command swift build -c release --show-bin-path)/swift-runner" ../.build/swift-runner)
 }
 
-# The JVM runner (fuzz/jvm): Gradle installs it into fuzz/.build/jvm-runner.
-jvm() { (cd jvm && ./gradlew -q --no-daemon :fuzz-runner:installDist); }
+# The JVM runner (fuzz/jvm): Gradle installs it into fuzz/.build/jvm-runner; and the
+# rule language's batch runner (src/rule-diff.ts), jvm/scripts/rule-runner.sh, which
+# runs from jvm/haus/build's class directories.
+jvm() { (cd jvm && ./gradlew -q --no-daemon :fuzz-runner:installDist :haus:testClasses); }
 
 # The schema and JSON runners' modules are generated with haus-gen, so this part needs Rust (cargo) too.
 roc() {
@@ -62,8 +64,9 @@ roc() {
 }
 
 # The OCaml runner (ocaml/fuzz/runner.ml, a clean-room test implementation):
-# ocaml/_build/default/fuzz/runner.exe. Needs OCaml 5 with dune and digestif.
-ocaml() { (cd ocaml && command dune build fuzz/runner.exe); }
+# ocaml/_build/default/fuzz/runner.exe, and the rule language's batch runner
+# (src/rule-diff.ts): ocaml/_build/default/fuzz/rule_runner.exe. Needs OCaml 5 with dune and digestif.
+ocaml() { (cd ocaml && command dune build fuzz/runner.exe fuzz/rule_runner.exe); }
 
 parts=${*:-lean rust typescript python go zig swift jvm roc ocaml}
 for part in $parts; do

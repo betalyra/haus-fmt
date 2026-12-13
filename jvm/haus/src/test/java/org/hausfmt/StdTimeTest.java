@@ -179,7 +179,7 @@ class StdTimeTest {
   @Test
   void messages() {
     assertEquals("\"2026-02-30\" is not a Date: the month has no such day", problem("Date", "2026-02-30"));
-    assertEquals("\"14:30\" is not a Time: not a time hh:mm:ss[.f]", problem("Time", "14:30"));
+    assertEquals("\"14:30\" is not a Time: not a time hh:mm:ss[.f] (hour 00-23, no leap second)", problem("Time", "14:30"));
     assertEquals("\"P1DT\" is not a Duration: T is followed by hours, minutes or seconds", problem("Duration", "P1DT"));
     assertEquals("\"Z\" is not a TimeZone: Z is the offset letter, not a zone name", problem("TimeZone", "Z"));
     IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> StdTime.check("Clock", "12:00:00"));
