@@ -494,3 +494,38 @@ type Code = < Code String >
           payload: (arguments
             (string
               (string_content))))))))
+
+================================================================================
+Examples with several values
+================================================================================
+
+type Currency = < >
+  by "ISO 4217"
+  where tag is upper*3
+  ok  EUR, CHF
+  bad Eur,
+      EURO
+
+--------------------------------------------------------------------------------
+
+(schema_file
+  (type_definition
+    (type_name)
+    (variant_type)
+    (rule
+      (string
+        (string_content))
+      (tag_clause
+        (pattern_repetition
+          (pattern_name)
+          (quantifier)))
+      (example
+        (variant
+          (tag))
+        (variant
+          (tag)))
+      (example
+        (variant
+          (tag))
+        (variant
+          (tag))))))

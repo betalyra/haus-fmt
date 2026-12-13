@@ -163,8 +163,9 @@ module.exports = grammar({
     // s is date "T" clock
     pattern_match: ($) => seq(field('subject', $.identifier), 'is', field('pattern', $._pattern)),
 
-    // ok VALUE, bad VALUE: values of the type that its rule accepts or rejects.
-    example: ($) => seq(choice('ok', 'bad'), field('value', $._value)),
+    // ok VALUE, bad VALUE: values of the type that its rule accepts or rejects;
+    // several separated by commas (`ok EUR, CHF`), no comma after the last.
+    example: ($) => seq(choice('ok', 'bad'), sepBy1(',', field('value', $._value))),
 
     // ── Definitions (spec/rules.md §5.2, §5.3, §6.4) ───────────────────
 
