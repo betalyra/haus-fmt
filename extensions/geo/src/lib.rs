@@ -20,7 +20,7 @@
 //! ```
 //!
 //! **The codecs** choose Rust types (spec §13.4), which an application
-//! registers in its build script: [`Wgs84`] for `LatLng` and [`Wgs84BBox`]
+//! registers in its build script: [`LatLngCodec`] for `LatLng` and [`BBoxCodec`]
 //! for `BBox`. They apply wherever their types occur, inside other
 //! packages' types too, run after the schema's check, the rules included,
 //! and keep the value: the floats as decoded, `-0` included.
@@ -28,16 +28,16 @@
 //! ```ignore
 //! // build.rs
 //! haus_build::Config::new()
-//!     .codec("@haus-fmt/geo@1#LatLng", "haus_geo::Wgs84")
-//!     .codec("@haus-fmt/geo@1#BBox", "haus_geo::Wgs84BBox")
+//!     .codec("@haus-fmt/geo@1#LatLng", "haus_geo::LatLngCodec")
+//!     .codec("@haus-fmt/geo@1#BBox", "haus_geo::BBoxCodec")
 //!     .compile("app.schema.haus")
 //! ```
 //!
 //! ```
 //! use haus::Codec;
-//! use haus_geo::{LatLng, Wgs84};
+//! use haus_geo::{LatLng, LatLngCodec};
 //!
-//! let lisbon = Wgs84::decode(haus::from_str::<LatLng>("LatLng(38.7223, -9.1393)").unwrap()).unwrap();
+//! let lisbon = LatLngCodec::decode(haus::from_str::<LatLng>("LatLng(38.7223, -9.1393)").unwrap()).unwrap();
 //! assert_eq!((lisbon.lat(), lisbon.lng()), (38.7223, -9.1393));
 //! ```
 //!
@@ -46,9 +46,9 @@
 
 haus::include_schema!("schema");
 
-mod wgs84;
+mod codec;
 
-pub use wgs84::{Bounds, Point, Wgs84, Wgs84BBox};
+pub use codec::{BBoxCodec, Bounds, LatLngCodec, Point};
 
 /// The package's manifest, `package.haus`.
 pub const MANIFEST: &str = include_str!("../package.haus");

@@ -37,8 +37,9 @@ console.log(status._tag === "Shipped" ? `status: shipped, tracking ${status.trac
 // Encoding with the same codecs gives back the same haus text.
 console.log(orFail(Schema.stringify(withCodecs, Root)(typed, { style: "compact" })));
 
-// The package's rule (money's iso) runs before any codec, with or without
-// them: Eur is a valid tag, but not a currency of the rule.
+// The package's rule (Currency's, in @haus-fmt/money's schema) runs before any
+// codec, with or without them: Eur is a valid tag, but not a currency the rule
+// accepts.
 const eur = text.replace("EUR", "Eur");
 Result.match(Schema.decode(schema, Root)(eur), { onSuccess: () => console.log("Eur without codecs: accepted"), onFailure: (e) => console.log(`Eur without codecs: ${reason(e)}`) });
 Result.match(Schema.decode(withCodecs, Root)(eur), { onSuccess: () => console.log("Eur with codecs: accepted"), onFailure: (e) => console.log(`Eur with codecs: ${reason(e)}`) });

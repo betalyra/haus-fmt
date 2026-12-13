@@ -40,10 +40,10 @@ decode(`{ at: LatLng(95.0, 13.405) }`)    // Failure: HausRuleRejectedError, rul
 
 `@haus-fmt/haus/geo` exports the package value (`geo`, for
 `Package.shapeOnly`), the handles `LatLng` and `BBox` (for `Codec.make`) and
-the rules (`latLngRule`, `bboxRule`). With Effect: `@haus-fmt/effect` has the
-package built in, its rule wgs84 on by default (`Haus.compile`);
-`@haus-fmt/effect/geo` exports the package value (`geo`, for
-`Haus.Package.shapeOnly`) and `wgs84Types`, a codec giving `LatLng` and
+their ids (`LATLNG_ID`, `BBOX_ID`); the rules are in the package's schema.
+With Effect: `@haus-fmt/effect` has the package built in, its rules always
+checked (`Haus.compile`); `@haus-fmt/effect/geo` exports the package value
+(`geo`, for `Haus.Package.shapeOnly`) and `geoTypes`, a codec giving `LatLng` and
 `BBox` their TypeScript types.
 
 Other languages: [extensions](https://github.com/betalyra/haus-fmt/tree/main/extensions).

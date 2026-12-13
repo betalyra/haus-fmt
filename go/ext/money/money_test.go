@@ -13,7 +13,7 @@ import (
 // encode them back; a host value the rule rejects is cannot-encode, from the
 // schema's check of the value the codec gives (spec §13.4).
 func TestCodecs(t *testing.T) {
-	s, err := schema.Parse([]byte("import @haus-fmt/money@1 (Money)"), schema.WithCodec(money.Iso, money.IsoCurrency))
+	s, err := schema.Parse([]byte("import @haus-fmt/money@1 (Money)"), schema.WithCodec(money.MoneyCodec, money.CurrencyCodec))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestCodecs(t *testing.T) {
 // alike.
 func TestRuleAtTheCurrency(t *testing.T) {
 	text := []byte("import @haus-fmt/money@1 (Money)\ntype Order = { total: Money, lines: Array Money }")
-	for _, codecs := range [][]schema.Codec{nil, {money.Iso}, {money.Iso, money.IsoCurrency}} {
+	for _, codecs := range [][]schema.Codec{nil, {money.MoneyCodec}, {money.MoneyCodec, money.CurrencyCodec}} {
 		s, err := schema.Parse(text, schema.WithCodec(codecs...))
 		if err != nil {
 			t.Fatal(err)

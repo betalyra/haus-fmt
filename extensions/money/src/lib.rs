@@ -23,10 +23,10 @@
 //!
 //! `Currency` is an alias of [`haus::AnyTag`] in Rust, the shape only: decoded
 //! on its own, it checks no rule. [`CurrencyCode`] is the `Currency` that
-//! checks it, so decode a bare currency as that (or as `Coded<IsoCurrency>`).
+//! checks it, so decode a bare currency as that (or as `Coded<CurrencyCodec>`).
 //!
 //! **The codecs** choose Rust types (spec §13.4), which an application
-//! registers in its build script: [`Iso`] for `Money` and [`IsoCurrency`]
+//! registers in its build script: [`MoneyCodec`] for `Money` and [`CurrencyCodec`]
 //! for `Currency`. They apply wherever their types occur, inside other
 //! packages' types too, and keep the value: the amount is the exact
 //! [`haus::Decimal`], the currency a [`CurrencyCode`]. They run after the
@@ -37,16 +37,16 @@
 //! ```ignore
 //! // build.rs
 //! haus_build::Config::new()
-//!     .codec("@haus-fmt/money@1#Money", "haus_money::Iso")
-//!     .codec("@haus-fmt/money@1#Currency", "haus_money::IsoCurrency")
+//!     .codec("@haus-fmt/money@1#Money", "haus_money::MoneyCodec")
+//!     .codec("@haus-fmt/money@1#Currency", "haus_money::CurrencyCodec")
 //!     .compile("app.schema.haus")
 //! ```
 //!
 //! ```
 //! use haus::Codec;
-//! use haus_money::{Iso, Money};
+//! use haus_money::{Money, MoneyCodec};
 //!
-//! let money = Iso::decode(haus::from_str::<Money>("Money(19.90, EUR)").unwrap()).unwrap();
+//! let money = MoneyCodec::decode(haus::from_str::<Money>("Money(19.90, EUR)").unwrap()).unwrap();
 //! assert_eq!((money.amount.as_str(), money.currency.as_str()), ("19.90", "EUR"));
 //! ```
 //!
@@ -55,9 +55,9 @@
 
 haus::include_schema!("schema");
 
-mod iso;
+mod codec;
 
-pub use iso::{CURRENCY_ID, CurrencyCode, Iso, IsoCurrency, IsoMoney};
+pub use codec::{CURRENCY_ID, CurrencyCode, CurrencyCodec, MoneyCodec, MoneyValue};
 
 /// The package's manifest, `package.haus`.
 pub const MANIFEST: &str = include_str!("../package.haus");

@@ -101,9 +101,9 @@ impl From<Bounds> for BBox {
 }
 
 /// The codec for `@haus-fmt/geo@1#LatLng`: `LatLng(38.7223, -9.1393)` ↔ [`Point`].
-pub struct Wgs84;
+pub struct LatLngCodec;
 
-impl Codec for Wgs84 {
+impl Codec for LatLngCodec {
     const ID: &'static str = LatLng::ID;
     type Base = LatLng;
     type Target = Point;
@@ -119,11 +119,11 @@ impl Codec for Wgs84 {
 }
 
 /// The codec for `@haus-fmt/geo@1#BBox`: `BBox(LatLng(…), LatLng(…))` ↔ [`Bounds`].
-/// It takes the corners as [`Point`]s too, so it needs no [`Wgs84`] for them
+/// It takes the corners as [`Point`]s too, so it needs no [`LatLngCodec`] for them
 /// (their rules are checked anyway before it runs).
-pub struct Wgs84BBox;
+pub struct BBoxCodec;
 
-impl Codec for Wgs84BBox {
+impl Codec for BBoxCodec {
     const ID: &'static str = BBox::ID;
     type Base = BBox;
     type Target = Bounds;
@@ -143,15 +143,15 @@ mod tests {
     use super::*;
 
     fn point(text: &str) -> Result<Point, String> {
-        Wgs84::decode(haus::from_str(text).map_err(|e| e.to_string())?)
+        LatLngCodec::decode(haus::from_str(text).map_err(|e| e.to_string())?)
     }
 
     fn bounds(text: &str) -> Result<Bounds, String> {
-        Wgs84BBox::decode(haus::from_str(text).map_err(|e| e.to_string())?)
+        BBoxCodec::decode(haus::from_str(text).map_err(|e| e.to_string())?)
     }
 
     fn encode(p: &Point) -> String {
-        haus::to_string(&Wgs84::encode(p)).unwrap()
+        haus::to_string(&LatLngCodec::encode(p)).unwrap()
     }
 
     /// A rule's rejection, as `rule-rejected` with the type's id.
@@ -166,12 +166,12 @@ mod tests {
     /// not the codec's.
     #[test]
     fn a_value_the_rule_rejects_is_rule_rejected_through_the_codecs() {
-        rule_rejected(haus::from_str::<haus::Coded<Wgs84>>("LatLng(91, 0)"), LatLng::ID);
+        rule_rejected(haus::from_str::<haus::Coded<LatLngCodec>>("LatLng(91, 0)"), LatLng::ID);
         rule_rejected(haus::from_str::<LatLng>("LatLng(91, 0)"), LatLng::ID);
         let inside = "BBox(LatLng(0, 0), LatLng(91, 0))";
-        rule_rejected(haus::from_str::<haus::Coded<Wgs84BBox>>(inside), LatLng::ID);
+        rule_rejected(haus::from_str::<haus::Coded<BBoxCodec>>(inside), LatLng::ID);
         let south_of = "BBox(LatLng(10, 0), LatLng(0, 10))";
-        rule_rejected(haus::from_str::<haus::Coded<Wgs84BBox>>(south_of), BBox::ID);
+        rule_rejected(haus::from_str::<haus::Coded<BBoxCodec>>(south_of), BBox::ID);
     }
 
     #[test]
@@ -220,7 +220,7 @@ mod tests {
     fn a_box_may_cross_the_antimeridian() {
         let b = bounds("BBox(LatLng(0, 170), LatLng(10, -170))").unwrap();
         assert!(b.crosses_antimeridian());
-        assert_eq!(haus::to_string(&Wgs84BBox::encode(&b)).unwrap(), "BBox(LatLng(0, 170), LatLng(10, -170))");
+        assert_eq!(haus::to_string(&BBoxCodec::encode(&b)).unwrap(), "BBox(LatLng(0, 170), LatLng(10, -170))");
         assert!(!bounds("BBox(LatLng(0, -170), LatLng(10, 170))").unwrap().crosses_antimeridian());
         // The longitudes are never compared for acceptance, -180 and 180 included.
         assert!(bounds("BBox(LatLng(0, 180), LatLng(10, -180))").is_ok());

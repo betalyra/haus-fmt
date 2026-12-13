@@ -1,7 +1,8 @@
 // Codecs: the application chooses host types for named haus types. Each is a
 // typed pair of functions between the value the type's schema decoded and the
 // host value. The package rules run first (Money's currency is checked by the
-// rule iso whatever these codecs do), and the haus text never changes.
+// rule in @haus-fmt/money's schema whatever these codecs do), and the haus text
+// never changes.
 import { Codec, Result, StdTime } from "@haus-fmt/haus";
 import { LatLng } from "@haus-fmt/haus/geo";
 import { Money } from "@haus-fmt/haus/money";

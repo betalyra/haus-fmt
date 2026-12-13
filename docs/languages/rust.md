@@ -85,7 +85,7 @@ What each haus type becomes: [host types](/docs/types#host-types-in-each-languag
 ```rust
 haus_build::Config::new()
     .codec("@haus-fmt/money@1#Money", "crate::codecs::Cents")   // your own, implementing haus::Codec
-    .codec("@haus-fmt/geo@1#LatLng", "haus_geo::Wgs84")         // the crate's: a Point type
+    .codec("@haus-fmt/geo@1#LatLng", "haus_geo::LatLngCodec")   // the crate's: a Point type
     .compile("src/order.schema.haus")?;
 ```
 

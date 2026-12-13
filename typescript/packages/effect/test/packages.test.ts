@@ -10,7 +10,7 @@
 import { describe, expect, it } from "@effect/vitest"
 import { ByteSize, Effect, Exit, FileSystem, Option, Redacted, Schema, SchemaTransformation } from "effect"
 import { join } from "node:path"
-import { wgs84Types } from "../src/geo.js"
+import { geoTypes } from "../src/geo.js"
 import * as Haus from "../src/index.js"
 import { currencyAsString, money } from "../src/money.js"
 import { NodeFileSystem } from "@effect/platform-node"
@@ -63,13 +63,13 @@ describe("rules always checked (rules.md, packages.md §6)", () => {
   })
 
   it("is checked before the codecs, which only choose host types", () => {
-    const typed = Effect.runSync(Haus.decode(All, currencyAsString, wgs84Types, uuidAsString)(ok)) as { readonly u: string; readonly c: string }
+    const typed = Effect.runSync(Haus.decode(All, currencyAsString, geoTypes, uuidAsString)(ok)) as { readonly u: string; readonly c: string }
     expect(typed.u).toBe("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")
     expect(typed.c).toBe("CHF")
-    expect(Effect.runSync(Haus.encode(All, currencyAsString, wgs84Types, uuidAsString)(typed, { style: "compact" }))).toBe(ok)
+    expect(Effect.runSync(Haus.encode(All, currencyAsString, geoTypes, uuidAsString)(typed, { style: "compact" }))).toBe(ok)
     // The codecs carry no rules: the schema's rules still decide, whatever the codecs.
-    expect(failureOf(Haus.decode(All, currencyAsString, wgs84Types, uuidAsString)(ok.replace("0190c7a8", "0190C7A8")))).toMatchObject({ code: "rule-rejected", place: "$.u" })
-    expect(failureOf(Haus.encode(All, currencyAsString, wgs84Types, uuidAsString)({ ...typed, u: "0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57" }))).toMatchObject({ code: "cannot-encode" })
+    expect(failureOf(Haus.decode(All, currencyAsString, geoTypes, uuidAsString)(ok.replace("0190c7a8", "0190C7A8")))).toMatchObject({ code: "rule-rejected", place: "$.u" })
+    expect(failureOf(Haus.encode(All, currencyAsString, geoTypes, uuidAsString)({ ...typed, u: "0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57" }))).toMatchObject({ code: "cannot-encode" })
     // An application's codec that accepts everything doesn't let a value through the rule.
     const C = compileText(`import @haus-fmt/money (Currency)\ntype C = Currency`).schemas.C as Haus.Named<Schema.Codec<unknown>, "@haus-fmt/money@1#Currency">
     const anything = Haus.codec(C, (base) => base)

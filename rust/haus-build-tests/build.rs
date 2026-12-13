@@ -28,7 +28,7 @@
 //!
 //! travel.schema.haus uses a package (packages/travel) that uses the
 //! official packages: tests/rules.rs uses its types with the codecs of
-//! their crates (`haus_money::Iso`, `haus_geo::Wgs84`, …), and
+//! their crates (`haus_money::MoneyCodec`, `haus_geo::LatLngCodec`, …), and
 //! looser.schema.haus with the money crate's codec for Money and a looser
 //! one of its own for Currency, and reshaped.schema.haus with codecs of its
 //! own for LatLng inside the geo package's BBox (one that gives another host
@@ -50,13 +50,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .codec("@haus-test/money@1#Money", "crate::Cents")
         .compile_as("shop.schema.haus", "shop_typed")?;
     haus_build::Config::new()
-        .codec("@haus-fmt/money@1#Money", "haus_money::Iso")
-        .codec("@haus-fmt/money@1#Currency", "haus_money::IsoCurrency")
-        .codec("@haus-fmt/geo@1#LatLng", "haus_geo::Wgs84")
-        .codec("@haus-fmt/geo@1#BBox", "haus_geo::Wgs84BBox")
+        .codec("@haus-fmt/money@1#Money", "haus_money::MoneyCodec")
+        .codec("@haus-fmt/money@1#Currency", "haus_money::CurrencyCodec")
+        .codec("@haus-fmt/geo@1#LatLng", "haus_geo::LatLngCodec")
+        .codec("@haus-fmt/geo@1#BBox", "haus_geo::BBoxCodec")
         .compile_as("travel.schema.haus", "travel")?;
     haus_build::Config::new()
-        .codec("@haus-fmt/money@1#Money", "haus_money::Iso")
+        .codec("@haus-fmt/money@1#Money", "haus_money::MoneyCodec")
         .codec("@haus-fmt/money@1#Currency", "crate::LooseCurrency")
         .compile_as("looser.schema.haus", "looser")?;
     haus_build::Config::new()

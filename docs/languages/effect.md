@@ -109,7 +109,7 @@ A `HausCodecRejected` is at the codec's type's place, with its `type` and your e
 
 ## What else you need to know
 
-**Codecs** go with the decoder: `Haus.decode(schemas.Order!, cents)(text)`. The modules `@haus-fmt/effect/money` and `/geo` (the official packages, with their package values) and `/uuid` (std/uuid) export codecs for host types, which carry no rules: `currencyAsString`, `wgs84Types`, `uuidAsString`.
+**Codecs** go with the decoder: `Haus.decode(schemas.Order!, cents)(text)`. The modules `@haus-fmt/effect/money` and `/geo` (the official packages, with their package values) and `/uuid` (std/uuid) export codecs for host types, which carry no rules: `currencyAsString`, `geoTypes`, `uuidAsString`.
 
 - **Lossy types, by choice.** `Haus.DecimalAsBigDecimal` gives a `BigDecimal`, `Haus.InstantAsDateTime` a `DateTime.Utc`. Encoding them back can write another value with another hash, so they are opt-in.
 - **Streams.** `Haus.decodeStream(Event)(response.body!)` is a `Stream<Event, HausError>`; `Haus.encodeStream(Event)(events)` writes one value per chunk. [Logs and streams](/docs/tours/streams)

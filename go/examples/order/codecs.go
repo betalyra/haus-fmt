@@ -26,11 +26,11 @@ type Amount struct {
 }
 
 // cents: Money(44.40, EUR) ↔ Amount{4440, "EUR"}. More than 2 decimal
-// places is an error; the currency is checked by @haus-fmt/money's rule
-// iso, built in, before the codec runs.
+// places is an error; the currency is checked by the rule in @haus-fmt/money's
+// schema, built in, before the codec runs.
 var cents = schema.NewCodec(money.MoneyID,
 	func(v haus.Value) (Amount, error) {
-		m, err := money.Iso.Decode(v)
+		m, err := money.MoneyCodec.Decode(v)
 		if err != nil {
 			return Amount{}, err
 		}
@@ -47,7 +47,7 @@ var cents = schema.NewCodec(money.MoneyID,
 		if err != nil {
 			return nil, err
 		}
-		return money.Iso.Encode(money.Money{Amount: n, Currency: money.Currency(a.Currency)})
+		return money.MoneyCodec.Encode(money.Money{Amount: n, Currency: money.Currency(a.Currency)})
 	})
 
 // decimal writes n / 10^scale with scale decimal places: 4440 → 44.40.
@@ -68,14 +68,14 @@ func decimal(n *big.Int, scale int) string {
 // built in, and run first.
 var geoJSON = schema.NewCodec(geo.LatLngID,
 	func(v haus.Value) ([2]float64, error) {
-		p, err := geo.Wgs84.Decode(v)
+		p, err := geo.LatLngCodec.Decode(v)
 		if err != nil {
 			return [2]float64{}, err
 		}
 		return [2]float64{p.(geo.LatLng).Lng, p.(geo.LatLng).Lat}, nil
 	},
 	func(lngLat [2]float64) (haus.Value, error) {
-		return geo.Wgs84.Encode(geo.LatLng{Lat: lngLat[1], Lng: lngLat[0]})
+		return geo.LatLngCodec.Encode(geo.LatLng{Lat: lngLat[1], Lng: lngLat[0]})
 	})
 
 // date: std/time types take codecs too, Date("2026-11-09") ↔ a time.Time

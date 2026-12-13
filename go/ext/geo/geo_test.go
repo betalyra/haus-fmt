@@ -12,7 +12,7 @@ import (
 
 func types(t *testing.T) (latLng, bbox schema.Type) {
 	t.Helper()
-	s, err := schema.Parse([]byte("import @haus-fmt/geo@1 (LatLng, BBox)"), schema.WithCodec(geo.Wgs84, geo.Wgs84BBox))
+	s, err := schema.Parse([]byte("import @haus-fmt/geo@1 (LatLng, BBox)"), schema.WithCodec(geo.LatLngCodec, geo.BBoxCodec))
 	if err != nil {
 		t.Fatal(err)
 	}
