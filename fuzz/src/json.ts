@@ -31,7 +31,7 @@ import {
 } from "./json-runners.ts"
 import { shrinkCase } from "./schema.ts"
 import { Generator, type Env, type Type } from "./schema-gen.ts"
-import { schemaTexts, type Outcome } from "./schema-runners.ts"
+import { schemaTexts, unfuzzed, type Outcome } from "./schema-runners.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 const SCHEMA_DIRS = [join(root, "test-suite/schema"), join(root, "fuzz/schema"), join(root, "test-suite/json"), join(root, "fuzz/json")]
@@ -62,7 +62,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const suites = SCHEMA_DIRS.flatMap((dir) => {
     const p = spawnSync(process.execPath, [join(root, "spec/lean/scripts/schema-types.ts"), dir], { encoding: "utf8", maxBuffer: 1 << 28 })
     if (p.status !== 0) throw new Error(`schema-types.ts ${dir}: ${p.stderr}`)
-    return JSON.parse(p.stdout).suites as { name: string; defs?: [string, Type][]; error?: string }[]
+    return (JSON.parse(p.stdout).suites as { name: string; defs?: [string, Type][]; error?: string }[]).filter((s) => !unfuzzed(s.name))
   })
   const typesFile = join(out, "types.json")
   writeFileSync(typesFile, JSON.stringify({ suites }))

@@ -89,13 +89,22 @@ function single(text: string): { value: any } | { error: string } {
   }
 }
 
+/**
+ * Whether the fuzzer leaves a suite's schema file out. many-types (10,001 types, spec §14
+ * "Instances") is left out: cases for each of its types and codecs built for all of them
+ * take longer than a fuzz job has, and its own suite run covers it in every binding.
+ */
+export const unfuzzed = (suite: string): boolean => suite === "many-types"
+
+/** The schema files of `dir` the fuzzer uses (see `unfuzzed`). */
+export const fuzzedSchemaFiles = (dir: string): string[] =>
+  readdirSync(dir).filter((f) => f.endsWith(".schema.haus") && !unfuzzed(f.replace(".schema.haus", "")))
+
 /** Every schema file of the fuzzer: the suite's and fuzz/schema's, by suite name. */
 export function schemaTexts(dirs: readonly string[]): Map<string, string> {
   const out = new Map<string, string>()
   for (const dir of dirs) {
-    for (const f of readdirSync(dir)) {
-      if (f.endsWith(".schema.haus")) out.set(f.replace(".schema.haus", ""), readFileSync(join(dir, f), "utf8"))
-    }
+    for (const f of fuzzedSchemaFiles(dir)) out.set(f.replace(".schema.haus", ""), readFileSync(join(dir, f), "utf8"))
   }
   return out
 }
@@ -158,7 +167,7 @@ export async function codecRunner(texts: ReadonlyMap<string, string>, dirs: read
   const { backend, moduleFor, optimizeOf, packagesOf } = await import(pathToFileURL(join(dist, "generate.js")).href)
   const built = new Map<string, Record<string, h.Schema<unknown>>>()
   for (const dir of dirs) {
-    for (const f of readdirSync(dir).filter((f) => f.endsWith(".schema.haus"))) {
+    for (const f of fuzzedSchemaFiles(dir)) {
       const path = join(dir, f)
       const text = readFileSync(path, "utf8")
       // No packages but the official ones, which are built in (packages.md §2: none is looked for).
