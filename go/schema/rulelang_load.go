@@ -10,14 +10,34 @@ import (
 // compiled (spec/rules.md §8), after its types are resolved: each type's
 // compiled rule goes on its instance, where decoding finds it.
 
-// compileRules checks the rules of every file the schema loaded.
+// stdTimeCost is the load cost of std/time's patterns (spec/rules.md §7.8):
+// its types are built in, their rules compiled apart, and a schema that
+// imports std/time pays for them once, at its first import
+// (TestStdTimeCost checks the number).
+const stdTimeCost = 75_543
+
+// compileRules checks the rules of every file the schema loaded. One load
+// budget (§7.8) is shared by all of them, each file counted once: the
+// entry, the files it imports, the standard modules and the packages.
 func (l *loader) compileRules() *fail {
+	budget := int64(0)
+	timeCharged := false
 	for u, unit := range l.units {
+		for _, imp := range unit.file.imports {
+			if imp.module != "std/time" || timeCharged {
+				continue
+			}
+			timeCharged = true
+			if budget = sadd(budget, stdTimeCost); budget > maxLoadCost {
+				return failIn(u, imp.pos, haus.CodeRuleTooLarge, "std/time brings the schema's patterns above a load "+
+					"cost of %d (§7.8)", maxLoadCost)
+			}
+		}
 		if !hasRules(unit.file) {
 			continue
 		}
 		env := unitRules{l, u}
-		c := newRuleChecker(u, unit.file, env)
+		c := newRuleChecker(u, unit.file, env, &budget)
 		if f := c.run(); f != nil {
 			return f
 		}

@@ -37,6 +37,14 @@ pub const geo: File = .{
 
 pub const all = [_]*const File{ &money, &geo };
 
+/// The scope reserved for the official packages (packages.md §3,
+/// `packages.official.scope-reserved`): a package given with another name
+/// in it breaks the rules of a manifest's name.
+pub const scope = "@haus-fmt/";
+
+/// The official packages' names, for messages.
+pub const names = "@haus-fmt/money, @haus-fmt/geo";
+
 /// The official package named `name`, if it is one.
 pub fn byName(name: []const u8) ?*const File {
     for (all) |p| if (std.mem.eql(u8, p.name, name)) return p;

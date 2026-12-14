@@ -100,7 +100,8 @@ impl Diagnostic {
         };
         Diagnostic {
             position: i.position.map(|p| (p.line, p.column)),
-            path: Some(i.path_string()),
+            // Keys cut at 40 characters as shown (spec §14, "Showing issues").
+            path: Some(i.shown_path()),
             hint: i.hint().to_owned(),
             type_id: i.rejection().map(|r| r.type_id().to_owned()),
             excerpt: i.span.clone().map(|span| Excerpt::new(text, span)),
@@ -220,10 +221,21 @@ pub fn utf8(bytes: &[u8]) -> Result<&str, Box<Diagnostic>> {
     })
 }
 
+/// The most characters of a source line an excerpt shows, its `…` marks
+/// included (spec §14, "Showing issues", schema.check.shown-excerpt).
+const WINDOW: usize = 80;
+/// How many characters an excerpt shows before the issue's column, at most.
+const BEFORE: usize = 30;
+
 impl Excerpt {
     /// The line of `text` where `span` starts, and the part of `span` on it:
     /// at least one character, unless the span is at the end of the line.
-    /// A line's CR and C1 control characters aren't shown.
+    /// Only a window of at most [`WINDOW`] characters of the line around the
+    /// span's start is shown, never the whole line (one line can hold a
+    /// whole file), a cut marked with `…`; its CR isn't shown, and its
+    /// control and bidirectional characters are escaped as messages escape
+    /// them (spec §9, item 2). Only the window is looked at, past the line's
+    /// bounds.
     fn new(text: &str, span: Range<usize>) -> Excerpt {
         let start = floor(text, span.start);
         let begin = text[..start].rfind('\n').map_or(0, |i| i + 1);
@@ -236,13 +248,28 @@ impl Excerpt {
             Some(c) if to == from => from + c.len_utf8(),
             _ => to,
         };
-        let (line, span) = shown(line, from..to);
-        Excerpt { line, span }
+        // The window: up to BEFORE characters before the span, then as many as fit.
+        let left = line[..from].char_indices().rev().nth(BEFORE - 1).map_or(0, |(i, _)| i);
+        let room = WINDOW - usize::from(left > 0);
+        let mut right = line[left..].char_indices().nth(room).map_or(line.len(), |(i, _)| left + i);
+        if right < line.len() {
+            // Room for the `…` at the end.
+            right = left + line[left..right].char_indices().next_back().map_or(0, |(i, _)| i);
+        }
+        let (mut shown_line, mut span) = shown(&line[left..right], from - left..to.min(right).max(from) - left);
+        if left > 0 {
+            shown_line.insert(0, '…');
+            span = span.start + '…'.len_utf8()..span.end + '…'.len_utf8();
+        }
+        if right < line.len() {
+            shown_line.push('…');
+        }
+        Excerpt { line: shown_line, span }
     }
 }
 
-/// `line` with C1 control characters replaced by U+FFFD, and `span` moved
-/// along. annotate-snippets replaces C0 controls and bidi controls itself.
+/// `line` with its control, bidirectional and line-separator characters
+/// escaped as `\u{…}` (spec §9, item 2), and `span` moved along.
 fn shown(line: &str, span: Range<usize>) -> (String, Range<usize>) {
     let mut out = String::with_capacity(line.len());
     let mut moved = span.clone();
@@ -253,7 +280,11 @@ fn shown(line: &str, span: Range<usize>) -> (String, Range<usize>) {
         if i == span.end {
             moved.end = out.len();
         }
-        out.push(if ('\u{80}'..='\u{9f}').contains(&c) { '\u{FFFD}' } else { c });
+        let bidi = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        match c.is_control() || bidi || matches!(c, '\u{2028}' | '\u{2029}') {
+            true => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
+            false => out.push(c),
+        }
     }
     if span.start >= line.len() {
         moved.start = out.len();

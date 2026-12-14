@@ -72,12 +72,21 @@ func TestUnlistableDirectory(t *testing.T) {
 }
 
 // TestFileIDsAreNotPackageIDs: a file's id never has the form of a
-// package's, @org/name@N, whatever its project and name (spec §13.3,
-// "Identity").
+// package's, @org/name@N (spec §13.3, "Identity"): it is ./ and its path
+// from the root, the same in every binding, and a name on the entry file's
+// path that isn't a path name (x@1) has no id, import-not-found naming it
+// (packages.identity.entry-names). An entry file not named *.schema.haus
+// keeps its whole name; a schema from text is ./schema.
 func TestFileIDsAreNotPackageIDs(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "x@1.schema.haus"), "type T = Int")
-	sources, err := schema.ReadSources(filepath.Join(root, "x@1.schema.haus"), schema.Project("@acme"))
+	_, err := schema.ReadSources(filepath.Join(root, "x@1.schema.haus"))
+	wantCode(t, err, haus.CodeImportNotFound)
+	if !strings.Contains(err.Error(), `"x@1.schema.haus"`) {
+		t.Errorf("the message doesn't name x@1.schema.haus: %v", err)
+	}
+	write(t, filepath.Join(root, "app", "app.haus"), "type T = Int")
+	sources, err := schema.ReadSources(filepath.Join(root, "app", "app.haus"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +94,11 @@ func TestFileIDsAreNotPackageIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id := s.Definitions()[0].ID; id != "./@acme/x@1#T" {
+	if id := s.Definitions()[0].ID; id != "./app.haus#T" {
 		t.Errorf("id %s", id)
+	}
+	if s, err = schema.Parse([]byte("type T = Int")); err != nil || s.Definitions()[0].ID != "./schema#T" {
+		t.Errorf("a schema from text: %v, %v", s, err)
 	}
 }
 
@@ -137,7 +149,8 @@ func TestEntryBelowAPackageDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id := s.Imported()[0].ID; id != "common#Money" {
+	// Its path from the root, app (spec §13.3, packages.identity.file-prefix).
+	if id := s.Imported()[0].ID; id != "./main/common#Money" {
 		t.Errorf("id %s", id)
 	}
 	// The package's own schema, read as the entry file, still imports no files.

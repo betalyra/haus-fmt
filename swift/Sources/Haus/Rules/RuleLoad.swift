@@ -47,15 +47,31 @@ extension SchemaLoader {
     func template(_ ref: DefRef) -> Instance { instances[byKey[templateKey(ref)]!] }
 
     /// Checks the rules of every file loaded (§8), keeps them compiled, and
-    /// gives each instance the rules its values are checked with.
+    /// gives each instance the rules its values are checked with. One load
+    /// cost (§7.8) counts the uses of every file, each once, and std/time's
+    /// once, at the first file that imports it; a use that passes the budget
+    /// in an imported file, std/uuid's included, is reported at the import.
     func compileRules() throws(HausError) {
-        for (u, unit) in units.enumerated() where !unit.file.rules.isEmpty {
-            var c = RuleCompiler(file: unit.file, shapes: ruleShapes(unit: u), runner: false)
+        var timeCounted = false
+        for (u, unit) in units.enumerated() {
+            if !timeCounted, let imp = unit.file.imports.first(where: { $0.module == "std/time" }) {
+                timeCounted = true
+                loadCost = min(capAdd(loadCost, standardTimeCost), loadBudgetOfSchema + 1)
+                if loadCost > loadBudgetOfSchema {
+                    throw fail(
+                        u, imp.pos, .ruleTooLarge,
+                        "std/time brings the schema's patterns above a load cost of \(loadBudgetOfSchema) (spec/rules.md §7.8)"
+                    )
+                }
+            }
+            guard !unit.file.rules.isEmpty else { continue }
+            var c = RuleCompiler(file: unit.file, shapes: ruleShapes(unit: u), runner: false, loadCost: loadCost)
             do throws(SchemaFailure) {
                 unit.rules = try c.run()
             } catch {
                 throw fail(u, error.pos, error.code, error.message)
             }
+            loadCost = c.loadCost
         }
         wireTypeRules()
     }
@@ -111,7 +127,8 @@ public struct RuleBatchFile {
             file = try p.file()
             try checkRuleNames(file)
         } catch {
-            throw HausError(.schemaSyntax, error.message)
+            // A number of the rule language over 1000 characters keeps its code (§3.2).
+            throw HausError(error.code == .numberTooLong ? .numberTooLong : .schemaSyntax, error.message)
         }
         // The file's types, its imports left out (a runner resolves none).
         var plain = file
@@ -119,7 +136,8 @@ public struct RuleBatchFile {
         // For the rules' steps, a type whose shape names a type the file
         // doesn't define stands for any value: no error of core §14 at load.
         var shapesFile = plain
-        for (d, def) in plain.types.enumerated() where !undefinedNames(def, in: plain).isEmpty {
+        let defined = Set(plain.types.map(\.name))
+        for (d, def) in plain.types.enumerated() where !undefinedNames(def, defined: { defined.contains($0) }).isEmpty {
             shapesFile.types[d] = anyType(def)
         }
         func resolve(_ f: SchemaFile) -> Result<SchemaLoader, HausError> {

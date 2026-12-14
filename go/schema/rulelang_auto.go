@@ -43,19 +43,20 @@ func newCharSet(rs []rng) *charSet {
 	return s
 }
 
+// has reports whether r is in s: a binary search over its ranges, in time
+// logarithmic in their number (spec/rules.md §9.6).
 func (s *charSet) has(r rune) bool {
 	if r < 128 {
 		return s.ascii[r>>6]&(1<<(r&63)) != 0
 	}
-	for _, x := range s.ranges {
-		if r < x.lo {
-			return false
+	// The first range that doesn't end below r.
+	i, _ := slices.BinarySearchFunc(s.ranges, r, func(x rng, r rune) int {
+		if x.hi < r {
+			return -1
 		}
-		if r <= x.hi {
-			return true
-		}
-	}
-	return false
+		return 1
+	})
+	return i < len(s.ranges) && s.ranges[i].lo <= r
 }
 
 // within reports whether every code point of s is one of t's.
@@ -121,14 +122,50 @@ type tagInfo struct {
 	caps    []int32  // a use: the tag of each of the named pattern's captures
 }
 
-// gent is a position entered or left, with the tags crossed in between.
+// gent is a position entered, with the tags crossed before it.
 type gent struct{ pos, seq int32 }
 
-// frag is what Glushkov's construction knows of a part: the positions it
-// can start and end at, and its readings of the empty text.
-type frag struct {
-	first, last []gent
-	empty       []int32
+// The expansion (§5.5) is built first, as a tree: named patterns inlined,
+// counts copied, each copy with its own positions. Loading a use takes
+// O(N + P² + P × R) row operations (§9.6): the tree is normalized in one
+// pass (a part without positions becomes its one empty reading, sequences
+// and alternatives are flattened, options and stars around options and
+// stars merge), which leaves O(P + tags) nodes, every one with a position
+// below it; then each node's first positions are found bottom up and the
+// positions that may follow its end top down (§9.6's note, the first part),
+// each a list of at most P positions.
+
+// xkind is the kind of a node of the expansion.
+type xkind uint8
+
+const (
+	xEps  xkind = iota // the empty text; normalized, a part without positions: its empty reading
+	xPos               // a position
+	xSeq               // a sequence (normalized: of two or more parts)
+	xAlt               // an alternative (normalized: of two or more parts)
+	xOpt               // p?
+	xStar              // p*
+	xTag               // a tag around a part
+)
+
+// xnode is a node of the expansion: v is the position of xPos, the tag of
+// xTag.
+type xnode struct {
+	kind xkind
+	v    int32
+	kids []int32
+}
+
+// nnode is a node of the normalized expansion, with its empty reading (a
+// tag sequence; -1 when it doesn't read the empty text) and its first
+// positions, each with its one tag sequence from the node's start. A
+// position is in one node's subtree only once, so first holds each once.
+type nnode struct {
+	kind  xkind
+	v     int32
+	kids  []int32
+	null  int32
+	first []gent
 }
 
 type gbuild struct {
@@ -137,6 +174,15 @@ type gbuild struct {
 	seqID map[string]int32
 	cat   map[[2]int32]int32
 	owner int32
+	xs    []xnode // the expansion; node 0 is the empty text
+	ns    []nnode // the normalized expansion
+	// amb is set where building finds two readings of one text: a node with
+	// two different empty readings, or two ways to one target with
+	// different tags (§9.6, "at most one empty reading per node").
+	amb   bool
+	mark  []int32 // per state, the stamp of the union that saw it, and with which tags
+	tags  []int32
+	stamp int32
 }
 
 func (b *gbuild) seqOf(s []int32) int32 {
@@ -174,114 +220,69 @@ func (b *gbuild) concat(x, y int32) int32 {
 	return id
 }
 
-func (b *gbuild) position(s *charSet) frag {
+// ── building the expansion ───────────────────────────────────
+//
+// Each node a combinator returns is used once: a sequence or alternative
+// may grow in place when it is extended.
+
+func (b *gbuild) node(kind xkind, v int32, kids ...int32) int32 {
+	b.xs = append(b.xs, xnode{kind: kind, v: v, kids: kids})
+	return int32(len(b.xs) - 1)
+}
+
+func (b *gbuild) position(s *charSet) int32 {
 	id := int32(len(b.a.sets))
 	b.a.sets = append(b.a.sets, s)
 	b.a.edges = append(b.a.edges, nil)
-	e := []gent{{id, 0}}
-	return frag{first: e, last: e}
+	return b.node(xPos, id)
 }
 
-func (b *gbuild) edge(from, to, seq int32) {
-	b.a.edges[from] = append(b.a.edges[from], aedge{to, seq})
-}
-
-func uniqGents(g []gent) []gent {
-	slices.SortFunc(g, func(x, y gent) int {
-		if x.pos != y.pos {
-			return int(x.pos - y.pos)
-		}
-		return int(x.seq - y.seq)
-	})
-	return slices.Compact(g)
-}
-
-func uniqSeqs(s []int32) []int32 {
-	slices.Sort(s)
-	return slices.Compact(s)
-}
-
-var emptyFrag = frag{empty: []int32{0}}
-
-func (b *gbuild) seq(x, y frag) frag {
-	for _, l := range x.last {
-		for _, f := range y.first {
-			b.edge(l.pos, f.pos, b.concat(l.seq, f.seq))
-		}
+func (b *gbuild) seq(x, y int32) int32 {
+	switch {
+	case b.xs[x].kind == xEps:
+		return y
+	case b.xs[y].kind == xEps:
+		return x
 	}
-	out := frag{first: slices.Clone(x.first), last: slices.Clone(y.last)}
-	for _, e := range x.empty {
-		for _, f := range y.first {
-			out.first = append(out.first, gent{f.pos, b.concat(e, f.seq)})
-		}
+	add := []int32{y}
+	if b.xs[y].kind == xSeq {
+		add = b.xs[y].kids
 	}
-	for _, l := range x.last {
-		for _, e := range y.empty {
-			out.last = append(out.last, gent{l.pos, b.concat(l.seq, e)})
-		}
+	if b.xs[x].kind == xSeq {
+		b.xs[x].kids = append(b.xs[x].kids, add...)
+		return x
 	}
-	for _, e := range x.empty {
-		for _, f := range y.empty {
-			out.empty = append(out.empty, b.concat(e, f))
-		}
-	}
-	out.first, out.last, out.empty = uniqGents(out.first), uniqGents(out.last), uniqSeqs(out.empty)
-	return out
+	return b.node(xSeq, 0, append([]int32{x}, add...)...)
 }
 
-func alt(parts []frag) frag {
-	var out frag
+func (b *gbuild) alt(parts []int32) int32 {
+	var kids []int32
 	for _, p := range parts {
-		out.first = append(out.first, p.first...)
-		out.last = append(out.last, p.last...)
-		out.empty = append(out.empty, p.empty...)
-	}
-	out.first, out.last, out.empty = uniqGents(out.first), uniqGents(out.last), uniqSeqs(out.empty)
-	return out
-}
-
-func opt(x frag) frag {
-	return frag{first: x.first, last: x.last, empty: uniqSeqs(append(slices.Clone(x.empty), 0))}
-}
-
-func (b *gbuild) star(x frag) frag {
-	for _, l := range x.last {
-		for _, f := range x.first {
-			b.edge(l.pos, f.pos, b.concat(l.seq, f.seq))
+		if b.xs[p].kind == xAlt {
+			kids = append(kids, b.xs[p].kids...)
+		} else {
+			kids = append(kids, p)
 		}
 	}
-	return opt(x)
+	return b.node(xAlt, 0, kids...)
 }
 
-func (b *gbuild) wrap(x frag, t int32) frag {
-	open, closing := b.seqOf([]int32{2 * t}), b.seqOf([]int32{2*t + 1})
-	out := frag{}
-	for _, f := range x.first {
-		out.first = append(out.first, gent{f.pos, b.concat(open, f.seq)})
-	}
-	for _, l := range x.last {
-		out.last = append(out.last, gent{l.pos, b.concat(l.seq, closing)})
-	}
-	for _, e := range x.empty {
-		out.empty = append(out.empty, b.concat(b.concat(open, e), closing))
-	}
-	out.first, out.last, out.empty = uniqGents(out.first), uniqGents(out.last), uniqSeqs(out.empty)
-	return out
-}
+func (b *gbuild) opt(x int32) int32  { return b.node(xOpt, 0, x) }
+func (b *gbuild) star(x int32) int32 { return b.node(xStar, 0, x) }
 
-// build is the fragment of p's expansion (§5.5): named patterns inlined,
-// counts copied.
-func (b *gbuild) build(p *pat) frag {
+func (b *gbuild) wrap(x, t int32) int32 { return b.node(xTag, t, x) }
+
+// build is the expansion of p (§5.5): named patterns inlined, counts
+// copied. A part without positions or tags is the empty text, not expanded.
+func (b *gbuild) build(p *pat) int32 {
+	if b.c.void(p) {
+		return 0
+	}
 	switch p.kind {
 	case pLit:
-		out := emptyFrag
-		for i, r := range []rune(p.text) {
-			x := b.position(newCharSet([]rng{{r, r}}))
-			if i == 0 {
-				out = x
-			} else {
-				out = b.seq(out, x)
-			}
+		out := int32(0)
+		for _, r := range p.text {
+			out = b.seq(out, b.position(newCharSet([]rng{{r, r}})))
 		}
 		return out
 	case pRange:
@@ -300,13 +301,13 @@ func (b *gbuild) build(p *pat) frag {
 		}
 		return out
 	case pAlt:
-		parts := make([]frag, len(p.kids))
+		parts := make([]int32, len(p.kids))
 		for i, k := range p.kids {
 			parts[i] = b.build(k)
 		}
-		return alt(parts)
+		return b.alt(parts)
 	case pOpt:
-		return opt(b.build(p.kids[0]))
+		return b.opt(b.build(p.kids[0]))
 	case pStar:
 		return b.star(b.build(p.kids[0]))
 	case pGroup:
@@ -323,43 +324,65 @@ func (b *gbuild) build(p *pat) frag {
 		return out
 	case pCount:
 		n, m := int(p.n), int(p.m)
-		var out frag
-		have := false
-		add := func(x frag) {
-			if have {
-				out = b.seq(out, x)
-			} else {
-				out, have = x, true
-			}
-		}
+		out := int32(0)
 		for range n {
-			add(b.build(p.kids[0]))
+			out = b.seq(out, b.build(p.kids[0]))
 		}
 		switch {
 		case m < 0:
-			add(b.star(b.build(p.kids[0])))
+			out = b.seq(out, b.star(b.build(p.kids[0])))
 		case m > n:
-			copies := make([]frag, m-n)
+			copies := make([]int32, m-n)
 			for i := range copies {
 				copies[i] = b.build(p.kids[0])
 			}
-			tail := opt(copies[len(copies)-1])
+			tail := b.opt(copies[len(copies)-1])
 			for i := len(copies) - 2; i >= 0; i-- {
-				tail = opt(b.seq(copies[i], tail))
+				tail = b.opt(b.seq(copies[i], tail))
 			}
-			add(tail)
-		}
-		if !have {
-			return emptyFrag
+			out = b.seq(out, tail)
 		}
 		return out
 	}
-	return emptyFrag
+	return 0
 }
 
-// use is the fragment of a use of a named pattern: its body, inside a tag
+// void reports whether p has neither positions nor tags: its expansion
+// reads only the empty text, with no tag. Remembered per node, so a part
+// like `(""*255)*255` is looked at once, not once per copy.
+func (c *ruleChecker) void(p *pat) bool {
+	if v, ok := c.voids[p]; ok {
+		return v
+	}
+	v := false
+	switch p.kind {
+	case pLit:
+		v = p.text == ""
+	case pName:
+		if np := c.pats[p.name]; np != nil && c.namedSet(p.name) == nil {
+			v = len(np.def.conds) == 0 && c.void(np.def.body)
+		}
+	case pSeq, pAlt, pOpt, pStar, pGroup:
+		v = true
+		for _, k := range p.kids {
+			if !c.void(k) {
+				v = false
+				break
+			}
+		}
+	case pCount:
+		v = p.m == 0 || c.void(p.kids[0])
+	}
+	if c.voids == nil {
+		c.voids = map[*pat]bool{}
+	}
+	c.voids[p] = v
+	return v
+}
+
+// use is the expansion of a use of a named pattern: its body, inside a tag
 // if it has conditions; its captures are its own.
-func (b *gbuild) use(np *patInfo) frag {
+func (b *gbuild) use(np *patInfo) int32 {
 	saved := b.owner
 	defer func() { b.owner = saved }()
 	if len(np.def.conds) == 0 {
@@ -378,48 +401,272 @@ func (b *gbuild) tag(t tagInfo) int32 {
 	return int32(len(b.a.tags) - 1)
 }
 
+// ── normalizing, bottom up ───────────────────────────────────
+
+func (b *gbuild) mk(n nnode) int32 {
+	b.ns = append(b.ns, n)
+	return int32(len(b.ns) - 1)
+}
+
+// null is a part without positions, its empty reading s.
+func (b *gbuild) null(s int32) int32 { return b.mk(nnode{kind: xEps, null: s}) }
+
+// prefix puts the tag sequence s before each entry's.
+func (b *gbuild) prefix(s int32, l []gent) []gent {
+	if s == 0 || len(l) == 0 {
+		return l
+	}
+	out := make([]gent, len(l))
+	for i, e := range l {
+		out[i] = gent{e.pos, b.concat(s, e.seq)}
+	}
+	return out
+}
+
+// mkOpt is k?; around an empty reading with tags, the empty text has two
+// readings.
+func (b *gbuild) mkOpt(k int32) int32 {
+	kn := &b.ns[k]
+	switch kn.kind {
+	case xEps:
+		b.amb = b.amb || kn.null != 0
+		return k
+	case xOpt, xStar:
+		return k
+	}
+	b.amb = b.amb || kn.null > 0
+	return b.mk(nnode{kind: xOpt, kids: []int32{k}, null: 0, first: kn.first})
+}
+
+// norm normalizes the expansion below x, finding each node's empty reading
+// and first positions.
+func (b *gbuild) norm(x int32) int32 {
+	n := b.xs[x]
+	switch n.kind {
+	case xEps:
+		return b.null(0)
+	case xPos:
+		return b.mk(nnode{kind: xPos, v: n.v, null: -1, first: []gent{{n.v, 0}}})
+	case xTag:
+		k := b.norm(n.kids[0])
+		open, closing := b.seqOf([]int32{2 * n.v}), b.seqOf([]int32{2*n.v + 1})
+		kn := b.ns[k]
+		null := int32(-1)
+		if kn.null >= 0 {
+			null = b.concat(b.concat(open, kn.null), closing)
+		}
+		if kn.kind == xEps {
+			return b.null(null)
+		}
+		return b.mk(nnode{kind: xTag, v: n.v, kids: []int32{k}, null: null, first: b.prefix(open, kn.first)})
+	case xSeq:
+		var kids []int32
+		var add func(k int32)
+		add = func(k int32) {
+			kn := b.ns[k]
+			switch {
+			case kn.kind == xSeq:
+				for _, kk := range kn.kids {
+					add(kk)
+				}
+			case kn.kind == xEps && kn.null == 0:
+			case kn.kind == xEps && len(kids) > 0 && b.ns[kids[len(kids)-1]].kind == xEps:
+				kids[len(kids)-1] = b.null(b.concat(b.ns[kids[len(kids)-1]].null, kn.null))
+			default:
+				kids = append(kids, k)
+			}
+		}
+		for _, c := range n.kids {
+			add(b.norm(c))
+		}
+		switch len(kids) {
+		case 0:
+			return b.null(0)
+		case 1:
+			return kids[0]
+		}
+		pre := int32(0)
+		var first []gent
+		for _, k := range kids {
+			kn := b.ns[k]
+			first = append(first, b.prefix(pre, kn.first)...)
+			if kn.null < 0 {
+				pre = -1
+				break
+			}
+			pre = b.concat(pre, kn.null)
+		}
+		return b.mk(nnode{kind: xSeq, kids: kids, null: pre, first: first})
+	case xAlt:
+		var items []int32
+		for _, c := range n.kids {
+			k := b.norm(c)
+			if b.ns[k].kind == xAlt {
+				items = append(items, b.ns[k].kids...)
+			} else {
+				items = append(items, k)
+			}
+		}
+		empty := int32(-1) // the one part without positions, if any
+		var others []int32
+		for _, k := range items {
+			switch {
+			case b.ns[k].kind != xEps:
+				others = append(others, k)
+			case empty < 0:
+				empty = k
+			default:
+				b.amb = b.amb || b.ns[k].null != b.ns[empty].null
+			}
+		}
+		switch {
+		case len(others) == 0:
+			return empty
+		case len(others) == 1 && empty < 0:
+			return others[0]
+		case len(others) == 1 && b.ns[empty].null == 0:
+			return b.mkOpt(others[0])
+		}
+		kids := others
+		if empty >= 0 {
+			kids = append([]int32{empty}, others...)
+		}
+		null := int32(-1)
+		var first []gent
+		for _, k := range kids {
+			kn := b.ns[k]
+			if kn.null >= 0 {
+				if null >= 0 && null != kn.null {
+					b.amb = true
+				} else {
+					null = kn.null
+				}
+			}
+			first = append(first, kn.first...)
+		}
+		return b.mk(nnode{kind: xAlt, kids: kids, null: null, first: first})
+	case xOpt:
+		return b.mkOpt(b.norm(n.kids[0]))
+	case xStar:
+		k := b.norm(n.kids[0])
+		kn := b.ns[k]
+		switch kn.kind {
+		case xEps:
+			b.amb = b.amb || kn.null != 0
+			return b.null(0)
+		case xOpt, xStar:
+			k = kn.kids[0]
+		}
+		b.amb = b.amb || b.ns[k].null > 0
+		return b.mk(nnode{kind: xStar, kids: []int32{k}, null: 0, first: b.ns[k].first})
+	}
+	return b.null(0)
+}
+
+// ── the edges, top down ──────────────────────────────────────
+
+// union is l1 and l2 with each target once: a target in both is one edge
+// when its tags are the same, else two readings.
+func (b *gbuild) union(l1, l2 []gent) []gent {
+	if len(l2) == 0 {
+		return l1
+	}
+	if len(l1) == 0 {
+		return l2
+	}
+	b.stamp++
+	for _, e := range l1 {
+		b.mark[e.pos], b.tags[e.pos] = b.stamp, e.seq
+	}
+	out := make([]gent, len(l1), len(l1)+len(l2))
+	copy(out, l1)
+	for _, e := range l2 {
+		if b.mark[e.pos] == b.stamp {
+			b.amb = b.amb || b.tags[e.pos] != e.seq
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// down gives each position below n its edges, after: the positions that may
+// follow n's end, each with the tags crossed, and flag the tags crossed to
+// the end of the text (-1 when the text can't end there).
+func (b *gbuild) down(n int32, after []gent, flag int32) {
+	nn := b.ns[n]
+	switch nn.kind {
+	case xPos:
+		es := make([]aedge, len(after))
+		for i, e := range after {
+			es[i] = aedge{e.pos, e.seq}
+		}
+		b.a.edges[nn.v] = es
+		b.a.final[nn.v] = flag
+	case xSeq:
+		for i := len(nn.kids) - 1; i >= 0; i-- {
+			k := nn.kids[i]
+			b.down(k, after, flag)
+			kn := b.ns[k]
+			if kn.null < 0 {
+				after, flag = kn.first, -1
+				continue
+			}
+			after = b.union(kn.first, b.prefix(kn.null, after))
+			if flag >= 0 {
+				flag = b.concat(kn.null, flag)
+			}
+		}
+	case xAlt, xOpt:
+		for _, k := range nn.kids {
+			b.down(k, after, flag)
+		}
+	case xStar:
+		k := nn.kids[0]
+		b.down(k, b.union(b.ns[k].first, after), flag)
+	case xTag:
+		closing := b.seqOf([]int32{2*nn.v + 1})
+		if flag >= 0 {
+			flag = b.concat(closing, flag)
+		}
+		b.down(nn.kids[0], b.prefix(closing, after), flag)
+	}
+}
+
 // automaton builds the automaton of p, or of the named pattern np's body
 // as if used alone, and checks that no text has two readings.
 func (c *ruleChecker) automaton(p *pat, np *patInfo) (*automaton, *fail) {
 	a := &automaton{sets: []*charSet{nil}, edges: [][]aedge{nil}, seqs: [][]int32{nil}}
-	b := &gbuild{c: c, a: a, seqID: map[string]int32{"": 0}, cat: map[[2]int32]int32{}, owner: -1}
-	var root frag
+	b := &gbuild{c: c, a: a, seqID: map[string]int32{"": 0}, cat: map[[2]int32]int32{}, owner: -1, xs: []xnode{{kind: xEps}}}
+	var root int32
 	if np != nil {
 		root = b.use(np)
 	} else {
 		root = b.build(p)
 	}
-	for _, f := range root.first {
-		b.edge(0, f.pos, f.seq)
+	ambiguous := func() (*automaton, *fail) {
+		return nil, c.invalid(p.pos, "an ambiguous pattern: some text has two readings")
 	}
+	top := b.norm(root)
+	b.xs = nil
 	a.final = make([]int32, len(a.sets))
 	for i := range a.final {
 		a.final[i] = -1
 	}
-	ambiguous := func() (*automaton, *fail) {
-		return nil, c.invalid(p.pos, "an ambiguous pattern: some text has two readings")
+	b.mark, b.tags = make([]int32, len(a.sets)), make([]int32, len(a.sets))
+	b.down(top, nil, 0)
+	tn := b.ns[top]
+	a.edges[0] = make([]aedge, len(tn.first))
+	for i, e := range tn.first {
+		a.edges[0][i] = aedge{e.pos, e.seq}
 	}
-	if len(root.empty) > 1 {
+	a.final[0] = tn.null
+	b.ns = nil
+	if b.amb {
 		return ambiguous()
 	}
-	if len(root.empty) == 1 {
-		a.final[0] = root.empty[0]
-	}
-	for _, l := range root.last {
-		if a.final[l.pos] >= 0 {
-			return ambiguous()
-		}
-		a.final[l.pos] = l.seq
-	}
 	for s := range a.edges {
-		es := a.edges[s]
-		slices.SortFunc(es, func(x, y aedge) int {
-			if x.to != y.to {
-				return int(x.to - y.to)
-			}
-			return int(x.seq - y.seq)
-		})
-		a.edges[s] = slices.Compact(es)
+		slices.SortFunc(a.edges[s], func(x, y aedge) int { return int(x.to - y.to) })
 	}
 	for i := range a.tags {
 		t := &a.tags[i]
@@ -465,10 +712,10 @@ func (r bitRows) set(row int, i int32) { r.bits[row*r.words+int(i>>6)] |= 1 << (
 func (r bitRows) row(i int) []uint64 { return r.bits[i*r.words : (i+1)*r.words] }
 
 // meetRows gives, for each position, the row of the positions whose sets
-// meet its own: one row per distinct set, of[x] the row of position x.
-// Built from the alphabet cut into atoms at the boundaries of the sets: a
-// set's row is the union of its atoms' rows, and an atom's row the
-// positions whose sets hold it.
+// meet its own: one row per distinct set, of[x] the row of position x
+// (§9.6's note, the second part). Built from the alphabet cut into classes
+// at the boundaries of the sets' runs: a set's row is the or of its
+// classes' rows, and a class's row the positions whose sets hold it.
 func (a *automaton) meetRows() (rows bitRows, of []int) {
 	ids := map[string]int{}
 	var sets []*charSet
@@ -500,28 +747,28 @@ func (a *automaton) meetRows() (rows bitRows, of []int) {
 	slices.Sort(bounds)
 	bounds = slices.Compact(bounds)
 	at := func(b rune) int { i, _ := slices.BinarySearch(bounds, b); return i } // every end is a boundary
-	// atomsOf calls f with each atom of set c: a range lo..hi is the atoms
-	// from lo's boundary to hi+1's.
-	atomsOf := func(c int, f func(t int)) {
+	// classesOf calls f with each class of set c: a range lo..hi is the
+	// classes from lo's boundary to hi+1's.
+	classesOf := func(c int, f func(t int)) {
 		for _, r := range sets[c].ranges {
 			for t := at(r.lo); t < at(r.hi+1); t++ {
 				f(t)
 			}
 		}
 	}
-	atoms := newBitRows(len(bounds), len(a.sets))
+	classes := newBitRows(len(bounds), len(a.sets))
 	for c := range sets {
-		atomsOf(c, func(t int) {
+		classesOf(c, func(t int) {
 			for _, y := range members[c] {
-				atoms.set(t, y)
+				classes.set(t, y)
 			}
 		})
 	}
 	meets := newBitRows(len(sets), len(a.sets))
 	for c := range sets {
 		row := meets.row(c)
-		atomsOf(c, func(t int) {
-			for w, word := range atoms.row(t) {
+		classesOf(c, func(t int) {
+			for w, word := range classes.row(t) {
 				row[w] |= word
 			}
 		})
@@ -529,62 +776,79 @@ func (a *automaton) meetRows() (rows bitRows, of []int) {
 	return meets, of
 }
 
-// ambiguous decides whether some text has two readings (§5.5), by the
-// method of §9.6's note. A state with two final tag sequences is checked
-// while building, one with two edges to one position (with different tags)
-// first here. Then the unordered pairs of states one text reaches are
-// searched, breadth first from the start with itself, each pair once: from
-// (p, q), the pairs (x, y) for each target x of p and each y in
-// targets(q) ∧ meets(x), 64 positions to a word. The search ends at the
-// first pair of different states that leads into one state, or whose states
-// may both end the text.
+// ambiguous decides whether some text has two readings (§5.5), once
+// building found none in the edges: the rows of the states' targets and
+// the meets rows, then the pair search.
 func (a *automaton) ambiguous() bool {
 	n := len(a.sets)
 	targets := newBitRows(n, n)
-	lists := make([][]int32, n)
-	spans := make([][2]int, n) // per state, the words of its row from the first to the last that isn't 0
 	for s, es := range a.edges {
-		for i, e := range es {
-			if i > 0 && es[i-1].to == e.to {
-				return true // one target, two tag sequences
-			}
+		for _, e := range es {
 			targets.set(s, e.to)
-			lists[s] = append(lists[s], e.to)
-		}
-		if len(es) > 0 { // sorted by target
-			spans[s] = [2]int{int(es[0].to >> 6), int(es[len(es)-1].to>>6) + 1}
 		}
 	}
 	meets, of := a.meetRows()
-	seen := make([]bool, n*n)
-	seen[0] = true
-	pairs := [][2]int32{{0, 0}}
-	for i := 0; i < len(pairs); i++ {
-		p, q := pairs[i][0], pairs[i][1]
-		// x runs over the shorter list of targets, y over the other state's row.
-		s, t := p, q
-		if len(lists[q]) < len(lists[p]) {
-			s, t = q, p
+	final := make([]bool, n)
+	for s, f := range a.final {
+		final[s] = f >= 0
+	}
+	return pairSearch(n, targets, meets, of, final)
+}
+
+// pairSearch is the pair search of §9.6's note (the third part), on rows of
+// bits: targets has the row T(s) of each state s (0 the start, then the
+// positions), meets at row of[x] the positions whose sets meet position
+// x's, final whether each state may end the text. It reports whether two
+// different readings of one text exist: two different states reached by one
+// text step into one state (two paths meet), or both may end it.
+//
+// From each pair (p, q), started at (start, start), the new pairs are
+// (x, y) for x in T(p) and y in T(q) ∧ meets(x); a pair of one state twice
+// is one path so far. The pairs found from (p, q) through x don't depend on
+// p, so the rows taken[q] (the x already taken for q) and seen[x] (the y
+// already paired with x) make each (x, q) row taken once and each pair
+// found once: at most 2(P + 1)² row operations. The only stop that depends
+// on p, x = y with p ≠ q, is the test T(p) ∧ T(q), made for every pair. Every
+// position reads some character and reaches the end, so stopping where two
+// paths meet is exact.
+//
+// This function is the whole search: the Lean model proves the method
+// (spec/lean, Proofs/MaskedSearch.lean), and a change to it changes only
+// this function.
+func pairSearch(n int, targets, meets bitRows, of []int, final []bool) bool {
+	words := targets.words
+	taken := make([]uint64, n*words)
+	seen := make([]uint64, n*words)
+	stack := []int32{0, 0}
+	for len(stack) > 0 {
+		p, q := stack[len(stack)-2], stack[len(stack)-1]
+		stack = stack[:len(stack)-2]
+		tp, tq := targets.row(int(p)), targets.row(int(q))
+		if p != q {
+			for w := range words {
+				if tp[w]&tq[w] != 0 {
+					return true // two paths meet
+				}
+			}
 		}
-		row := targets.row(int(t))
-		for _, x := range lists[s] {
-			m := meets.row(of[x])
-			for w := spans[t][0]; w < spans[t][1]; w++ {
-				for b := row[w] & m[w]; b != 0; b &= b - 1 {
-					y := int32(w*64 + bits.TrailingZeros64(b))
-					if x == y && p != q {
-						return true // two paths into one state
+		tk := taken[int(q)*words : (int(q)+1)*words]
+		for w := range words {
+			xs := tp[w] &^ tk[w]
+			tk[w] |= xs
+			for ; xs != 0; xs &= xs - 1 {
+				x := int32(w*64 + bits.TrailingZeros64(xs))
+				m := meets.row(of[x])
+				sx := seen[int(x)*words : (int(x)+1)*words]
+				for v := range words {
+					for ys := tq[v] & m[v] &^ sx[v]; ys != 0; ys &= ys - 1 {
+						y := int32(v*64 + bits.TrailingZeros64(ys))
+						sx[v] |= 1 << (y & 63)
+						seen[int(y)*words+int(x>>6)] |= 1 << (x & 63)
+						if x != y && final[x] && final[y] {
+							return true // two paths that may both end
+						}
+						stack = append(stack, x, y)
 					}
-					u, v := min(x, y), max(x, y)
-					k := int(u)*n + int(v)
-					if seen[k] {
-						continue
-					}
-					seen[k] = true
-					if u != v && a.final[u] >= 0 && a.final[v] >= 0 {
-						return true // two paths that may both end
-					}
-					pairs = append(pairs, [2]int32{u, v})
 				}
 			}
 		}

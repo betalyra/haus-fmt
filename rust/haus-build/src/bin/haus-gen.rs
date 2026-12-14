@@ -1,6 +1,6 @@
 //! Code generation for languages without build scripts.
 //!
-//!     haus-gen roc SCHEMA --module NAME [--out FILE] [--id ID] [--root DIR] [--package DIR=ALIAS]... [--packages DIR]... [--codec ID=MODULE]... [--json]
+//!     haus-gen roc SCHEMA --module NAME [--out FILE] [--root DIR] [--package DIR=ALIAS]... [--packages DIR]... [--codec ID=MODULE]... [--codec-for NAME=MODULE]... [--json]
 //!     haus-gen roc-package DIR [--out FILE] [--package DIR=ALIAS]... [--packages DIR]... [--json]
 //!     haus-gen roc-std MODULE [--out FILE]
 //!
@@ -11,14 +11,18 @@
 //!
 //! `--root DIR`: the build's root (spec §13.3), a directory that contains
 //! SCHEMA, which its relative imports stay inside; by default SCHEMA's real
-//! directory. A relative DIR is relative to SCHEMA's real directory.
+//! directory. A relative DIR is relative to SCHEMA's real directory. The ids
+//! of the schema's types are their files' paths from it (`./order#Order`,
+//! spec §13.3), as in every binding.
 //! `--package DIR=ALIAS`: a schema package (its directory), and the alias the
 //! Roc app or package imports its Roc package under. `--packages DIR`: the
 //! schema packages in DIR (its subdirectories with a `package.haus`), each
 //! under the last part of its name (`money` for `@haus-fmt/money`).
 //! Packages are looked for only among these. `--codec ID=MODULE`: the Roc module MODULE is the codec
 //! for the type with this id: a module of the app (`Cents`) or of a package
-//! (`money.Money`). A codec runs after the type's schema is checked, its
+//! (`money.Money`). `--codec-for NAME=MODULE`: the same for the type called
+//! NAME in the schema (one it defines or imports), whatever its id: for the
+//! app's own types, so that no file path is written. A codec runs after the type's schema is checked, its
 //! rule included, and carries no rule. Without `--out`, the module is written to
 //! standard output. The files a schema imports (`import ./common (Address)`)
 //! get modules of their own (`OrderCommon` for the module `Order`), written
@@ -40,7 +44,7 @@ use std::process::ExitCode;
 use std::{env, fs};
 
 const USAGE: &str =
-    "usage: haus-gen roc SCHEMA --module NAME [--out FILE] [--id ID] [--root DIR] [--package DIR=ALIAS]... [--packages DIR]... [--codec ID=MODULE]... [--json]
+    "usage: haus-gen roc SCHEMA --module NAME [--out FILE] [--root DIR] [--package DIR=ALIAS]... [--packages DIR]... [--codec ID=MODULE]... [--codec-for NAME=MODULE]... [--json]
        haus-gen roc-package DIR [--out FILE] [--package DIR=ALIAS]... [--packages DIR]... [--json]
        haus-gen roc-std MODULE [--out FILE]";
 
@@ -60,7 +64,6 @@ struct Args {
     config: RocConfig,
     module: Option<String>,
     out: Option<PathBuf>,
-    id: Option<String>,
     /// The schema's warnings are about its attributes, which are left out.
     quiet: bool,
 }
@@ -83,7 +86,6 @@ fn run(args: &[String]) -> Result<(), String> {
         match flag.as_str() {
             "--module" => args.module = Some(value.clone()),
             "--out" => args.out = Some(value.into()),
-            "--id" => args.id = Some(value.clone()),
             "--package" => {
                 let (dir, alias) = value.split_once('=').ok_or("--package takes DIR=ALIAS")?;
                 args.config = args.config.package(dir, alias);
@@ -94,17 +96,19 @@ fn run(args: &[String]) -> Result<(), String> {
                 let (id, module) = value.split_once('=').ok_or("--codec takes ID=MODULE")?;
                 args.config = args.config.codec(id, module);
             }
+            "--codec-for" => {
+                let (name, module) = value.split_once('=').ok_or("--codec-for takes NAME=MODULE")?;
+                args.config = args.config.codec_for(name, module);
+            }
             _ => return Err(format!("unknown flag {flag}\n{USAGE}")),
         }
     }
     let modules = match command.as_str() {
         "roc" => {
             let schema = Path::new(input);
-            let name = schema.file_name().and_then(|f| f.to_str()).unwrap_or_default();
-            let id = args.id.unwrap_or_else(|| name.trim_end_matches(".schema.haus").to_owned());
             let module = args.module.ok_or("--module is required")?;
             // Loaded first: the schema file is checked to be a regular file before it is read again here.
-            let loaded = args.config.modules(schema, &module, &id);
+            let loaded = args.config.modules(schema, &module);
             if loaded.is_ok() && !args.quiet {
                 let text = fs::read_to_string(schema).map_err(|e| format!("{}: {e}", schema.display()))?;
                 for w in haus_build::check(&text).unwrap_or_default() {

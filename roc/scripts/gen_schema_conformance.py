@@ -70,7 +70,10 @@ def codec(name: str, schema: Path, module: str, types: list[str], label: str = "
 
 
 OUT.mkdir(exist_ok=True)
-schemas = sorted(SUITE.glob("*.schema.haus"))
+# many-types.schema.haus (10,001 types: spec §14 "Instances") is left out: Roc
+# compiles every type into one module and one match, more than the compiler
+# takes; haus-gen loads that schema in Rust, which tests it.
+schemas = sorted(s for s in SUITE.glob("*.schema.haus") if s.name != "many-types.schema.haus")
 # Generated code with values built in code (spec §9.8), with `Expr` of
 # types.schema.haus: a decoder checks the depth before it recurses, and an
 # encoder counts the values it makes.

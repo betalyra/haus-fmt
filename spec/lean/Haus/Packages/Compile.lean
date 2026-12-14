@@ -28,6 +28,10 @@ proofs hold as they are):
      standard modules it imports, through their imports (`importedTypes`).
      Loading checks a rule's examples against the type's shape and doesn't
      run them (`rules.md` §10).
+   * one load budget for the whole schema (`rules.md` §7.8, D2 revised):
+     the standard modules reached, the application's schema files read, then
+     each package, each file once, are loaded on top of the cost so far (`checkPackages`,
+     `loadWithFrom`); the use that passes 2²⁴ is `rule-too-large`.
 
    A package the schema doesn't reach isn't looked at: an error in it is
    reported at the import that reaches it, and there is none.
@@ -117,18 +121,34 @@ def loadWith (extra : RuleLang.Types) (input : Text) : RuleLang.Load RuleLang.Ru
     | .type n ps body _ => some (n, ps, body)
     | _ => none
   let fuel := 4 * input.length + 64
-  let (env, ts) ← RuleLang.loadDefs (own ++ extra) fuel [] [] [] [] ds
-  let called := ds.flatMap RuleLang.defCalls
-  for d in ds do
-    if let .fn n _ _ := d then
-      RuleLang.check (called.contains n) .invalid s!"the function {n} is never called"
+  let (env, ts) ← RuleLang.loadDefs (own ++ extra) fuel [] [] [] [] 0 ds
+  RuleLang.checkCalled ds
   return ⟨env.fns, ts, fuel⟩
+
+/--
+`loadWith` with the schema's load cost so far (rules.md §7.8: one budget
+per schema, shared by every file it loads, each file once): the file's uses
+are checked against the budget on top of `spent`, and the cost after the
+file is returned.
+-/
+def loadWithFrom (spent : Nat) (extra : RuleLang.Types) (input : Text) :
+    RuleLang.Load (RuleLang.Rules × Nat) := do
+  let ds ← RuleLang.parseFile input
+  RuleLang.checkTexts ds
+  let own : RuleLang.Types := ds.filterMap fun
+    | .type n ps body _ => some (n, ps, body)
+    | _ => none
+  let fuel := 4 * input.length + 64
+  let (env, ts) ← RuleLang.loadDefs (own ++ extra) fuel [] [] [] [] spent ds
+  RuleLang.checkCalled ds
+  return (⟨env.fns, ts, fuel⟩, spent + RuleLang.defsCost env ds)
 
 /-- The code of a load error (spec §17). -/
 def loadCode : RuleLang.ErrCode → Code
   | .syntax => .schemaSyntax
   | .invalid => .ruleInvalid
   | .tooLarge => .ruleTooLarge
+  | .numberTooLong => .numberTooLong
 
 /-- Step 3 for one reached package: the error, if any. -/
 def checkPackage (classes : List Class) (c : Class) : Option Err :=
@@ -140,6 +160,68 @@ def checkPackage (classes : List Class) (c : Class) : Option Err :=
     | some t => match loadWith (importedTypes classes t) t with
       | .ok _ => none
       | .error e => some ⟨loadCode e.code, s!"the rules in the schema.haus of {c.owner} don't load: {e.reason}"⟩
+
+/-- `checkPackage` with the schema's load cost so far: the error, or the cost after the package's `schema.haus`. -/
+def checkPackageFrom (classes : List Class) (spent : Nat) (c : Class) : Except Err Nat :=
+  if hasRulesField c.manifest then
+    .error ⟨.packageManifest, s!"the package.haus of {c.owner} has the field rules, which packages 0.3 doesn't have: \
+      a package's rules are written in its schema.haus"⟩
+  else match utf8 c.schema with
+    | none => .ok spent
+    | some t => match loadWithFrom spent (importedTypes classes t) t with
+      | .ok (_, spent') => .ok spent'
+      | .error e => .error ⟨loadCode e.code, s!"the rules in the schema.haus of {c.owner} don't load: {e.reason}"⟩
+
+/-- The load cost of a standard module's schema, loaded alone. -/
+def stdCost (k : String) : Nat :=
+  match stdSchemas.lookup (k.drop 4).toString with
+  | some s => match loadWithFrom 0 [] s.toList with
+    | .ok (_, c) => c
+    | .error _ => 0
+  | none => 0
+
+/--
+The application's own schema files the run read (the entry and the files it
+imports by path), each once: the `.schema.haus` files read outside every
+reached package's directory.
+-/
+def appFiles (tree : Tree) (classes : List Class) (reads : List Path) : List Text :=
+  (reads.eraseDups.filter fun p =>
+      (p.getLast?.any (·.endsWith ".schema.haus")) && !classes.any (fun c => c.dir.isPrefixOf p)).filterMap
+    fun p => match tree.at? p with
+      | some (.file bs) => utf8 bs
+      | _ => none
+
+/-- The standard modules the files `ts` import, each once (rules.md §7.8: they count like any file). -/
+def stdReached (ts : List Text) : List String :=
+  (ts.flatMap fun t => (importKeys t).filter (·.startsWith "std/")).eraseDups
+
+/--
+An application file's load cost on top of `spent` (rules.md §7.8): its
+rules are the schema-file checker's matter, outside this model, so only
+`rule-too-large` from the budget is reported here; a file whose rules don't
+load for another reason adds nothing (the checker rejects it anyway).
+-/
+def appCostFrom (classes : List Class) (spent : Nat) (t : Text) : Except Err Nat :=
+  match loadWithFrom spent (importedTypes classes t) t with
+  | .ok (_, spent') => .ok spent'
+  | .error e => if e.code == .tooLarge && (loadWithFrom 0 (importedTypes classes t) t).toOption.isSome then
+      .error ⟨.ruleTooLarge, s!"the patterns of this schema cost more than the load budget of {RuleLang.loadBudget}"⟩
+    else .ok spent
+
+/--
+Step 3 with one budget for the schema (rules.md §7.8): the standard modules
+reached first, then the application's schema files, then every reached
+package in order, each file once, each loaded on top of the cost so far.
+-/
+def checkPackages (tree : Tree) (classes : List Class) (reads : List Path) : Option Err :=
+  let apps := appFiles tree classes reads
+  let start := ((stdReached (apps ++ classes.filterMap (utf8 ·.schema))).map stdCost).sum
+  if start > RuleLang.loadBudget then
+    some ⟨.ruleTooLarge, s!"the standard modules this schema loads cost more than the load budget of {RuleLang.loadBudget}"⟩
+  else match apps.foldlM (appCostFrom classes) start >>= classes.foldlM (checkPackageFrom classes) with
+    | .ok _ => none
+    | .error e => some e
 
 /-! ## The official packages -/
 
@@ -184,7 +266,7 @@ def compile (tree : Tree) (config : Config) (root : Path) (w : Walk := .file) : 
     match o.result with
     | .error _ => o
     | .ok _ =>
-      match o.classes.list.findSome? (checkPackage o.classes.list) with
+      match checkPackages (withOfficial tree) o.classes.list o.reads with
       | some e => { o with result := .error e }
       | none => o
 
@@ -207,6 +289,15 @@ private def ordersText : Text := (utf8 orders.schema).getD []
 #guard (loadWith [] ordersText).toOption.isNone
 -- Through a standard module too.
 #guard (importedTypes [] "import std/uuid (Uuid)\ntype A = Uuid".toList).map (·.1) == ["Uuid"]
+-- Load costs (rules.md §7.8): the standard modules and an official package, as the spec states them.
+#guard stdCost "std/time" == 75543
+#guard stdCost "std/uuid" == 3790
+#guard (official.find? (·.name == "@haus-fmt/money")).map (fun b => (loadWithFrom 0 [] b.schema.toList).toOption.map (·.2)) ==
+  some (some 22)
+#guard stdReached [ordersText] == []
+-- The cost so far carries over: a package loaded on top of a cost near the budget is over it.
+#guard (checkPackageFrom [codes, orders] 0 orders).toOption.isSome
+#guard (checkPackageFrom [codes, orders] RuleLang.loadBudget orders).toOption.isNone
 -- A manifest with the field rules, of any value.
 #guard (checkPackage [] { codes with manifest := "{ name: \"x\", version: \"1.0.0\", rules: {} }".toUTF8.toList }).map (·.code) ==
   some .packageManifest

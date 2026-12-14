@@ -42,7 +42,7 @@ fn imports_files_and_packages() {
 
     // Ids come from the manifest (spec §13.3).
     let ids: Vec<&str> = schema.imported().iter().map(|d| d.id.as_str()).collect();
-    assert!(ids.contains(&"@acme/ids@1#UserId") && ids.contains(&"common#Address"), "{ids:?}");
+    assert!(ids.contains(&"@acme/ids@1#UserId") && ids.contains(&"./common#Address"), "{ids:?}");
     assert_eq!(schema.definition("Address").unwrap().doc, "A postal address.");
 }
 
@@ -537,22 +537,63 @@ fn files_outside_packages_have_ids_from_their_paths() {
         ids.sort();
         ids
     };
-    // ../shared is outside the default root (shop): the root is the temporary directory.
+    // ../shared is outside the default root (shop): the root is the temporary directory, and
+    // every id is ./ and the file's path from it (spec §13.3, packages.identity.file-prefix).
     let root = Some(dir.path());
     assert_eq!(
         ids(&Options { root, ..Options::default() }),
-        ["../shared/money#Money", "app#Root", "billing/common#Iban", "shipping/common#Address"]
+        ["./shared/money#Money", "./shop/app#Root", "./shop/billing/common#Iban", "./shop/shipping/common#Address"]
     );
-    let project = dir.path().join("shop");
-    assert_eq!(
-        ids(&Options { project: Some(("shop", &project)), root, ..Options::default() }),
-        ["shop/../shared/money#Money", "shop/app#Root", "shop/billing/common#Iban", "shop/shipping/common#Address"]
-    );
-    // An id never has the form of a package's id (spec §13.3, "Identity").
+    // An id given in the options is a schema's from text only: a file's is its path.
+    assert_eq!(ids(&Options { root, id: Some("other"), ..Options::default() })[1], "./shop/app#Root");
+    // An entry file not named *.schema.haus keeps its whole name.
+    write("shop/app.haus", "type Root = Int");
+    let schema = Schema::load_with(dir.path().join("shop/app.haus"), &Options::default()).unwrap();
+    assert_eq!(schema.definitions()[0].id, "./app.haus#Root");
+    // A name that isn't a path name has no id: import-not-found, naming it, before the file is read
+    // (packages.identity.entry-names).
     write("shop/x@1.schema.haus", "type X = Int");
-    let path = dir.path().join("shop/x@1.schema.haus");
-    let schema = Schema::load_with(&path, &Options { project: Some(("@acme", &project)), ..Options::default() });
-    assert_eq!(schema.unwrap().definitions()[0].id, "./@acme/x@1#X");
+    let e = Schema::load_with(dir.path().join("shop/x@1.schema.haus"), &Options::default()).unwrap_err();
+    assert_eq!(e.code(), Some(haus::ErrorCode::ImportNotFound), "{e}");
+    assert!(e.to_string().contains("\"x@1.schema.haus\""), "{e}");
+    // A schema from text has the id ./schema (packages.identity.text-schema).
+    assert_eq!(Schema::parse("type Root = Int").unwrap().definitions()[0].id, "./schema#Root");
+}
+
+#[test]
+fn a_packages_schema_as_the_entry_file_is_that_package() {
+    // Read as sources and compiled, as loaded: the package's ids, among the schema's packages, and a
+    // package given with its name and other files is a second one (spec §13.3, packages.identity.entry-package).
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("orders/package.haus", "{ name: \"@acme/orders\", version: \"1.0.0\" }");
+    write("orders/schema.haus", "type Order = { id: Int }");
+    let sources = haus_schema::Sources::read(dir.path().join("orders/schema.haus")).unwrap();
+    let schema = Schema::compile(&sources).unwrap();
+    assert_eq!(schema.definition("Order").map(|d| d.id.as_str()), Some("@acme/orders@1#Order"));
+    assert_eq!(schema.packages().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["@acme/orders"]);
+    let other =
+        haus_schema::Package::make("{ name: \"@acme/orders\", version: \"1.1.0\" }", "type Order = { id: Int }");
+    let e = Schema::compile(&sources.clone().with_package(other.unwrap()).unwrap()).unwrap_err();
+    assert_eq!(e.code(), Some(haus::ErrorCode::DuplicatePackage), "{e}");
+    let same = haus_schema::Package::make("{ name: \"@acme/orders\", version: \"1.0.0\" }", "type Order = { id: Int }");
+    Schema::compile(&sources.with_package(same.unwrap()).unwrap()).unwrap();
+    // Given as by its directory: a copy with other files in a folder given is replaced, one given by
+    // its directory is a second package.
+    write("schemas/orders/package.haus", "{ name: \"@acme/orders\", version: \"1.1.0\" }");
+    write("schemas/orders/schema.haus", "type Order = { id: Int }");
+    let folder = haus_schema::Explicit::new().folder(dir.path().join("schemas")).unwrap();
+    let schema =
+        Schema::load_with(dir.path().join("orders/schema.haus"), &Options { packages: &folder, ..Options::default() });
+    assert_eq!(schema.unwrap().packages().iter().map(|p| p.version.as_str()).collect::<Vec<_>>(), ["1.0.0"]);
+    let given = haus_schema::Explicit::new().package(dir.path().join("schemas/orders")).unwrap();
+    let e =
+        Schema::load_with(dir.path().join("orders/schema.haus"), &Options { packages: &given, ..Options::default() });
+    assert_eq!(e.unwrap_err().code(), Some(haus::ErrorCode::DuplicatePackage));
 }
 
 #[test]
@@ -573,7 +614,8 @@ fn an_entry_file_below_a_package_directory_imports_files() {
     let path = dir.path().join("app/main/main.schema.haus");
     let options = Options { root: Some(Path::new("..")), ..Options::default() };
     let schema = Schema::load_with(&path, &options).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(schema.imported()[0].id, "common#Money");
+    // Its path from the root (app), the same in every binding (spec §13.3, packages.identity.file-prefix).
+    assert_eq!(schema.imported()[0].id, "./main/common#Money");
     // The package's own schema, read as the entry file, still imports no files.
     write("schema.haus", "import ./app/main/common (Money)\ntype Root = Money");
     let e = Schema::load_with(dir.path().join("schema.haus"), &Options::default()).expect_err("rejected");

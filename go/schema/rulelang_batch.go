@@ -59,8 +59,11 @@ func loadRuleBatch(src string) (bf *batchFile, code string) {
 	f, serr := parseText(src)
 	if serr != nil {
 		c := serr.code
-		if c != haus.CodeRuleTooLarge && c != haus.CodeInvalidUTF8 {
-			c = haus.CodeSchemaSyntax // comments, whitespace and strings too
+		// A number of the rule language over 1000 characters is
+		// number-too-long (§3.2); comments, whitespace and strings are
+		// schema-syntax.
+		if c != haus.CodeRuleTooLarge && c != haus.CodeInvalidUTF8 && c != haus.CodeNumberTooLong {
+			c = haus.CodeSchemaSyntax
 		}
 		return nil, string(c)
 	}
@@ -84,7 +87,7 @@ func loadRuleBatch(src string) (bf *batchFile, code string) {
 		bf.core = e
 	}
 	env := unitRules{l, 0}
-	c := newRuleChecker(0, f, env)
+	c := newRuleChecker(0, f, env, new(int64))
 	if fl := c.run(); fl != nil {
 		return nil, string(fl.code)
 	}

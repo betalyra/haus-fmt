@@ -41,8 +41,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Its cases without a schema-based JSON form (`_tag`, `_args`) are there on purpose: no warnings.
     haus_build::Config::new().quiet().compile("features.schema.haus")?;
     haus_build::Config::new().compile_as("app/main/order.schema.haus", "app")?;
+    // A type of the app's own files, by its name in the schema (its id is ./app/shared/money#Money).
     haus_build::Config::new()
-        .codec("haus-build-tests/app/shared/money#Money", "crate::Cents")
+        .codec_for("Money", "crate::Cents")
         .compile_as("app/main/order.schema.haus", "app_typed")?;
     haus_build::Config::new().compile_as("shop.schema.haus", "shop")?;
     haus_build::Config::new().compile_as("lang.schema.haus", "lang")?;
@@ -154,6 +155,11 @@ fn suite_name(path: &Path) -> String {
     file.trim_end_matches(".schema.haus").to_owned()
 }
 
+/// The Rust name of a suite file's module: `many_types` for `many-types`.
+fn ident(name: &str) -> String {
+    name.replace('-', "_")
+}
+
 /// The names of a schema's non-generic definitions: `type Name = …` at the
 /// start of a line, leaving out streams (which have no Rust type).
 fn definitions(text: &str) -> Vec<&str> {
@@ -172,7 +178,8 @@ fn dispatch(names: &[String]) -> String {
     let arms: String = names
         .iter()
         .map(|n| {
-            format!("        {n:?} if bare => {n}::bare::roundtrip(ty, v),\n        {n:?} => {n}::roundtrip(ty, v),\n")
+            let m = ident(n);
+            format!("        {n:?} if bare => {m}::bare::roundtrip(ty, v),\n        {n:?} => {m}::roundtrip(ty, v),\n")
         })
         .collect();
     format!(
@@ -197,10 +204,30 @@ pub fn roundtrip(file: &str, ty: &str, v: &::haus::Value, bare: bool) -> Option<
 
 /// `pub mod <name> { <generated types> pub fn roundtrip(…) pub mod bare { … } }`.
 fn module(name: &str, text: &str) -> String {
-    let arms: String = definitions(text)
-        .iter()
-        .map(|t| format!("            {t:?} => <{t} as ::haus::Decode>::decode(v).and_then(|x| encode(&x)),\n"))
+    // In parts of at most 256 types each: one match of 20,000 arms
+    // (many-types.schema.haus) overflows rustc's stack.
+    let defs = definitions(text);
+    let parts: Vec<String> = defs
+        .chunks(256)
+        .enumerate()
+        .map(|(i, part)| {
+            let arms: String = part
+                .iter()
+                .map(|t| format!("            {t:?} => <{t} as ::haus::Decode>::decode(v).and_then(|x| encode(&x)),\n"))
+                .collect();
+            format!(
+                r#"    #[allow(deprecated)]
+    fn roundtrip_{i}(ty: &str, v: &::haus::Value) -> Option<Result<crate::suite::Encoded, ::haus::DecodeError>> {{
+        Some(match ty {{
+{arms}            _ => return None,
+        }})
+    }}
+"#
+            )
+        })
         .collect();
+    let calls: String = (0..parts.len()).map(|i| format!(".or_else(|| roundtrip_{i}(ty, v))")).collect();
+    let parts = parts.concat();
     let roundtrip = format!(
         r#"    /// Encode a decoded value again, with revealSecrets (an error says so,
     /// as a decode error), and the error of encoding it without.
@@ -213,16 +240,17 @@ fn module(name: &str, text: &str) -> String {
     }}
 
     /// Decode `v` with the type `ty`, then encode the result; None if the schema has no such type.
-    #[allow(deprecated)]
+    #[allow(clippy::unnecessary_lazy_evaluations)]
     pub fn roundtrip(ty: &str, v: &::haus::Value) -> Option<Result<crate::suite::Encoded, ::haus::DecodeError>> {{
-        Some(match ty {{
-{arms}            _ => return None,
-        }})
+        let _ = (ty, v);
+        None{calls}
     }}
-"#
+
+{parts}"#
     );
+    let ident = ident(name);
     format!(
-        r#"pub mod {name} {{
+        r#"pub mod {ident} {{
     include!(concat!(env!("OUT_DIR"), "/suite_{name}.rs"));
 
 {roundtrip}

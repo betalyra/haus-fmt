@@ -271,6 +271,20 @@ pub fn isLexicalCode(code: Code) bool {
     };
 }
 
+/// The most characters of a number of the rule language, `_` counted
+/// (rules.md §3.2): more is `number-too-long`.
+pub const max_number_length = 1000;
+
+/// How deep, as written, a pattern or an expression is read (rules.md
+/// §7.7: at least 2000 levels counted as §7.5 counts them before
+/// inlining): deeper is `rule-too-large`, found while reading, so that
+/// the passes over a tree never meet text nested deeper.
+pub const max_text_depth = 2000;
+
+/// The most characters of a text (`by`, `otherwise`), code points after
+/// escapes (rules.md §4.1): more is `rule-too-large`.
+pub const max_text_length = 512;
+
 /// Reads rule syntax from a schema file's parser. `arena` holds the trees,
 /// `gpa` the stacks (freed as soon as a reader returns).
 pub const Reader = struct {
@@ -363,19 +377,23 @@ pub const Reader = struct {
         const text = r.p.text[0..r.p.end];
         var i = start;
         if (i >= text.len or !std.ascii.isDigit(text[i])) return r.expected("a number");
-        var digits: std.ArrayList(u8) = .empty;
+        // Its extent first: the length is checked before anything is
+        // converted (rules.md §3.2, core §7 "Work").
         if (text[i] == '0') {
-            try digits.append(r.arena, '0');
             i += 1;
         } else {
             while (i < text.len) {
                 if (std.ascii.isDigit(text[i])) {
-                    try digits.append(r.arena, text[i]);
                     i += 1;
                 } else if (text[i] == '_' and i + 1 < text.len and std.ascii.isDigit(text[i + 1])) {
                     i += 1;
                 } else break;
             }
+        }
+        // At most 1000 characters, its `_` counted, as a number literal of
+        // the core (rules.md §3.2): found while the file is read.
+        if (i - start > max_number_length) {
+            return r.p.fail(.@"number-too-long", start, "a number of the rule language has more than {d} characters", .{max_number_length});
         }
         if (i < text.len) {
             const c = text[i];
@@ -385,6 +403,8 @@ pub const Reader = struct {
                 return r.fail(i, "a number can't be followed by {s}", .{r.p.found(i, &buf)});
             }
         }
+        var digits: std.ArrayList(u8) = .empty;
+        for (text[start..i]) |c| if (c != '_') try digits.append(r.arena, c);
         r.p.pos = i;
         var value: ?u64 = 0;
         for (digits.items) |d| {
@@ -787,11 +807,15 @@ pub const Reader = struct {
                     node = .{ .at = at, .data = .{ .range = .{ .lo = lo, .hi = hi } } };
                 } else node = .{ .at = at, .data = .{ .lit = lo } };
             } else if (c == '(') {
+                // Each group and capture is a level of §7.5 (the top frame
+                // is none).
+                if (stack.items.len > max_text_depth) return r.p.fail(.@"rule-too-large", at, "a pattern nested deeper than {d} levels as written: this binding stops reading there (rules.md §7.7)", .{max_text_depth});
                 r.p.pos += 1;
                 try r.ws();
                 try stack.append(r.gpa, .{ .kind = .group, .at = at, .parts = @intCast(parts.items.len), .alts = @intCast(alts.items.len) });
                 continue;
             } else if (c == '{') {
+                if (stack.items.len > max_text_depth) return r.p.fail(.@"rule-too-large", at, "a pattern nested deeper than {d} levels as written: this binding stops reading there (rules.md §7.7)", .{max_text_depth});
                 r.p.pos += 1;
                 try r.ws();
                 const name = try r.defName("a capture name");
@@ -939,6 +963,8 @@ const ExprReader = struct {
     /// The brackets open on `ops`, and the root's precedence.
     brackets: u32 = 0,
     root_min: u8 = 0,
+    /// The levels of §7.5 open on `ops` (`isLevel`).
+    levels: u32 = 0,
 
     const Op = union(enum) {
         root: u8,
@@ -989,14 +1015,32 @@ const ExprReader = struct {
         return op == .paren or op == .call or op == .@"if";
     }
 
+    /// Whether an operator opens a level of §7.5 as written: `( e )`,
+    /// `not e`, `-e`, `if`, `len(a)`, and a call `f(…)`, which counts one
+    /// level as `len(…)` does before inlining (rules.md §7.7). `has(x)`
+    /// takes a name only: no level.
+    fn isLevel(op: Op) bool {
+        return switch (op) {
+            .paren, .not, .neg, .@"if" => true,
+            .call => |c| c.callee != .has,
+            else => false,
+        };
+    }
+
     fn pushOp(x: *ExprReader, op: Op) Error!void {
+        if (isLevel(op)) {
+            x.levels += 1;
+            if (x.levels > max_text_depth) return x.r.p.fail(.@"rule-too-large", x.r.p.pos, "an expression nested deeper than {d} levels as written: this binding stops reading there (rules.md §7.7)", .{max_text_depth});
+        }
         try x.ops.append(x.r.gpa, op);
         if (op == .root) x.root_min = op.root;
         if (isBracket(op)) x.brackets += 1;
     }
 
     fn popOp(x: *ExprReader) void {
-        if (isBracket(x.ops.pop().?)) x.brackets -= 1;
+        const op = x.ops.pop().?;
+        if (isBracket(op)) x.brackets -= 1;
+        if (isLevel(op)) x.levels -= 1;
     }
 
     /// The precedence below which an operator ends the expression: that of

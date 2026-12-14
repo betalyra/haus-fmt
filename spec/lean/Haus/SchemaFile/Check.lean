@@ -136,6 +136,41 @@ def declareDefs (std : List String) : List String → List Def → C Unit
       | some p => err .invalidParameter s!"parameter {msgText p} appears twice"
       | none => declareDefs std (seen ++ [d.name]) ds
 
+/-- `declareDefs` with the names seen in a hash set (a file of `n` definitions: `n²` steps before). -/
+def declareDefsGo (std : List String) : Std.HashSet String → List Def → C Unit
+  | _, [] => pure ()
+  | seen, d :: ds =>
+    if seen.contains d.name then err .duplicateType s!"type {msgText d.name} is defined twice"
+    else if std.contains d.name then err .duplicateType s!"type {msgText d.name} is already imported"
+    else if preludeNames.contains d.name then err .redefinePrelude s!"{msgText d.name} is a prelude type and can't be redefined"
+    else match firstDup d.params with
+      | some p => err .invalidParameter s!"parameter {msgText p} appears twice"
+      | none => declareDefsGo std (seen.insert d.name) ds
+
+theorem declareDefsGo_eq (std : List String) : ∀ (ds : List Def) (seen : List String) (h : Std.HashSet String),
+    (∀ x, h.contains x = seen.contains x) → declareDefsGo std h ds = declareDefs std seen ds
+  | [], _, _, _ => rfl
+  | d :: ds, seen, h, hh => by
+    simp only [declareDefsGo, declareDefs, hh]
+    split
+    · rfl
+    · split
+      · rfl
+      · split
+        · rfl
+        · split
+          · rfl
+          · refine declareDefsGo_eq std ds _ _ fun x => ?_
+            rw [Std.HashSet.contains_insert, hh]
+            by_cases hx : d.name = x <;> simp [hx, Ne.symm]
+
+def declareDefsFast (std seen : List String) (ds : List Def) : C Unit :=
+  declareDefsGo std (Std.HashSet.ofList seen) ds
+
+@[csimp] theorem declareDefs_eq_fast : @declareDefs = @declareDefsFast := by
+  funext std seen ds
+  exact (declareDefsGo_eq std ds seen _ fun x => Std.HashSet.contains_ofList).symm
+
 /--
 The definitions in scope: the file's own and the std/time types it imports.
 Only `std/…` modules are found here; any other import is checked
@@ -285,6 +320,47 @@ def iterReach {α : Type} [BEq α] (next : α → List α) : Nat → List α →
   | 0, S => S
   | k + 1, S => iterReach next k (addNew S (S.flatMap next))
 
+theorem addNew_prefix' {α : Type} [BEq α] : ∀ (xs ys : List α), ∃ zs, addNew xs ys = xs ++ zs
+  | xs, [] => ⟨[], by simp [addNew]⟩
+  | xs, y :: ys => by
+    unfold addNew
+    split
+    · exact addNew_prefix' xs ys
+    · obtain ⟨zs, h⟩ := addNew_prefix' (xs ++ [y]) ys
+      exact ⟨y :: zs, by rw [h]; simp⟩
+
+/--
+`iterReach` that stops at a round that adds nothing: every later round would
+add nothing either. A file of `n` definitions runs `n` rounds per definition
+for spread cycles, `n²` steps where nothing spreads.
+-/
+def iterReachFast {α : Type} [BEq α] (next : α → List α) : Nat → List α → List α
+  | 0, S => S
+  | k + 1, S =>
+    let S' := addNew S (S.flatMap next)
+    if S'.length == S.length then S else iterReachFast next k S'
+
+theorem iterReach_fixed {α : Type} [BEq α] (next : α → List α) {S : List α} (h : addNew S (S.flatMap next) = S) :
+    ∀ k, iterReach next k S = S
+  | 0 => rfl
+  | k + 1 => by simp only [iterReach, h]; exact iterReach_fixed next h k
+
+@[csimp] theorem iterReach_eq_fast : @iterReach = @iterReachFast := by
+  funext α _ next k S
+  induction k generalizing S with
+  | zero => rfl
+  | succ k ih =>
+    simp only [iterReach, iterReachFast]
+    split
+    · next hl =>
+      obtain ⟨zs, hz⟩ := addNew_prefix' S (S.flatMap next)
+      have : zs = [] := by
+        rw [hz] at hl; simpa using hl
+      subst this
+      rw [List.append_nil] at hz
+      rw [hz]; exact iterReach_fixed next hz k
+    · exact ih _
+
 /-- A type parameter of a definition: the definition's name and the parameter's. -/
 abbrev PNode := String × String
 
@@ -388,6 +464,13 @@ def Source.spreadNext (F : Source) (n : String) : List String :=
 /-- The first definition that needs itself to be built, through spreads (`F.defs.length` rounds reach every definition reachable at all). -/
 def Source.spreadCycle? (F : Source) : Option String :=
   (F.defs.find? fun d => (iterReach F.spreadNext F.defs.length (F.spreadNext d.name)).contains d.name).map (·.name)
+
+/-- `spreadCycle?` with the number of definitions counted once, not once per definition. -/
+def Source.spreadCycleFast (F : Source) : Option String :=
+  let k := F.defs.length
+  (F.defs.find? fun d => (iterReach F.spreadNext k (F.spreadNext d.name)).contains d.name).map (·.name)
+
+@[csimp] theorem Source.spreadCycle_eq_fast : @Source.spreadCycle? = @Source.spreadCycleFast := rfl
 
 /-- No type spreads itself, directly or through other types, at any depth (§14, `spread-cycle`). -/
 def checkSpreadCycles (F : Source) : C Unit :=

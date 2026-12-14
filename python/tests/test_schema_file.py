@@ -547,6 +547,14 @@ def test_a_spread_type_that_is_not_imported_is_unknown() -> None:
     assert e.code == "unknown-type"
 
 
+def test_a_schema_from_text_has_the_id_schema() -> None:
+    """Spec §13.3, packages.identity.text-schema: as a file schema.schema.haus at the root would; its files' ids are
+    their paths."""
+    assert haus.compile("type Order = Int")["Order"].id == "./schema#Order"
+    s = haus.compile(Sources.make("import ./lib/a (A)\ntype Root = A", {"lib/a.schema.haus": "type A = Int"}))
+    assert (s["Root"].id, s.file.imported["A"].id) == ("./schema#Root", "./lib/a#A")
+
+
 def test_load_schema_with_files_and_packages(tmp_path: Path) -> None:
     app = tmp_path / "app"
     (app / "schemas").mkdir(parents=True)
@@ -561,9 +569,9 @@ def test_load_schema_with_files_and_packages(tmp_path: Path) -> None:
     (money / "schema.haus").write_text("type Money = < Money Decimal String >\n")
 
     s = load_schema(app / "schemas" / "order.schema.haus", packages={"@acme/money": money})
-    assert s["Root"].id == "my-app/schemas/order#Root"
+    assert s["Root"].id == "./order#Root"  # paths from the root, the entry file's directory
     assert s.file.imported["Money"].id == "@acme/money@1#Money"
-    assert s.file.imported["Address"].id == "my-app/schemas/common#Address"
+    assert s.file.imported["Address"].id == "./common#Address"
     assert s["Root"].parse('{ to: { city: "Paris" }, total: Money(1.50, "EUR") }')["total"] == Tagged(
         "Money", ("1.50", "EUR")
     )

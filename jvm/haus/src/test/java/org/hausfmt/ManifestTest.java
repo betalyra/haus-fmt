@@ -260,7 +260,7 @@ class ManifestTest {
         "common/up.schema.haus", "import ../../x (X)\ntype U = X",
         "common/lost.schema.haus", "import ./missing (X)\ntype U = X");
     Schema s = Schema.compile(Sources.of("order.schema.haus", files));
-    assertEquals("common/money#Price", s.imported().get(0).id());
+    assertEquals("./common/money#Price", s.imported().get(0).id());
     fails("import-outside-root", () -> Schema.compile(Sources.of("common/up.schema.haus", files)));
     fails("import-not-found", () -> Schema.compile(Sources.of("common/lost.schema.haus", files)));
     assertThrows(IllegalArgumentException.class, () -> Sources.of("x.schema.haus", files));
@@ -295,19 +295,107 @@ class ManifestTest {
     }
   }
 
+  /**
+   * Security round 2, R2-4: a jar's package is read from the jar its manifest is in: a schema.haus
+   * or package.json of the same resource name in an earlier entry of the class path isn't used.
+   */
+  @Test
+  void aJarPackageIsReadBesideItsManifest() throws IOException {
+    Path jar = temp.resolve("lib.jar");
+    try (java.util.jar.JarOutputStream out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+      for (String[] f : new String[][] {
+          {"schemas/common/package.haus", "{ name: \"@acme/common\", version: \"1.2.0\" }"},
+          {"schemas/common/schema.haus", ADDRESS}}) {
+        out.putNextEntry(new java.util.jar.JarEntry(f[0]));
+        out.write(utf8(f[1]));
+        out.closeEntry();
+      }
+    }
+    // An earlier entry with another schema.haus and package.json, but no manifest.
+    write(temp.resolve("first/schemas/common/schema.haus"), "type Address = Int");
+    write(temp.resolve("first/schemas/common/package.json"), "{ \"version\": \"9.9.9\" }");
+    URL[] path = {temp.resolve("first").toUri().toURL(), jar.toUri().toURL()};
+    try (URLClassLoader loader = new URLClassLoader(path, null)) {
+      HausPackage common = HausPackage.readResources(loader, "schemas/common");
+      assertEquals("1.2.0", common.version());
+      Schema s = Schema.compile(Sources.of(APP).withPackage(common));
+      assertEquals(List.of("@acme/common@1.2.0"), names(s));
+      // A package given as a tree is used instead of one with its name found in a folder, as one
+      // given by its directory is (packages.md §2, packages.explicit.tree-wins), in any order.
+      pkg(temp.resolve("folder/common"), "@acme/common", "1.1.0", "type Address = { city: String, zip: String }");
+      List<HausPackage> folder = HausPackage.readFolder(temp.resolve("folder"));
+      assertEquals(List.of("@acme/common@1.2.0"), names(Schema.compile(Sources.of(APP).withPackages(folder).withPackage(common))));
+      assertEquals(List.of("@acme/common@1.2.0"), names(Schema.compile(Sources.of(APP).withPackage(common).withPackages(folder))));
+    }
+  }
+
+  /** Security round 2, D7: the scope {@code @haus-fmt/} is the official packages' (packages.md §3). */
+  @Test
+  void theOfficialScopeIsReserved() {
+    for (String name : List.of("@haus-fmt/uuid", "@haus-fmt/money2")) {
+      HausException e = fails("package-manifest", () -> HausPackage.of("{ name: \"" + name + "\", version: \"1.0.0\" }", ""));
+      assertTrue(e.getMessage().contains(name), e.getMessage());
+    }
+    assertEquals("@haus-fmt/money", Manifest.parse(utf8("{ name: \"@haus-fmt/money\", version: \"1.0.2\" }")).name());
+  }
+
+  /** Security round 2, R2-8: a package's directory given absolute is shown relative, never absolute. */
+  @Test
+  void messagesShowNoAbsolutePaths() throws IOException {
+    Path missing = temp.toRealPath().resolve("vendor/missing");
+    HausException e = fails("import-not-found", () -> HausPackage.read(missing));
+    assertRelative(e);
+    assertTrue(e.getMessage().contains("vendor/missing"), e.getMessage());
+    write(temp.resolve("bad/package.haus"), "{ name: \"acme\" }");
+    assertRelative(fails("package-manifest", () -> HausPackage.read(temp.toRealPath().resolve("bad"))));
+    assertRelative(fails("import-not-found", () -> HausPackage.readFolder(missing)));
+  }
+
+  /** No path in the message starts at the file system's root: each is relative to the working directory. */
+  private static void assertRelative(HausException e) {
+    String m = e.getMessage();
+    assertFalse(m.startsWith("/") || m.contains(" /") || m.contains("(/"), m);
+  }
+
+  /**
+   * Spec §13.3, packages.files.walk-by-handle: where the platform opens a directory in another
+   * (Linux, macOS), relative imports are walked by handle; a link on the path is never followed.
+   */
+  @Test
+  void relativeImportsAreWalkedByHandle() throws IOException {
+    boolean windows = System.getProperty("os.name", "").startsWith("Windows");
+    try (java.nio.file.DirectoryStream<Path> d = Files.newDirectoryStream(temp)) {
+      assertEquals(!windows, d instanceof java.nio.file.SecureDirectoryStream, "SecureDirectoryStream");
+    }
+    write(temp.resolve("app/main.schema.haus"), "import ./sub/deep/x (X)\ntype R = X");
+    write(temp.resolve("app/sub/deep/x.schema.haus"), "type X = Int");
+    assertEquals(Haus.parse("1"), Schema.load(temp.resolve("app/main.schema.haus")).decode("R", Haus.parse("1")));
+    if (!windows) {
+      write(temp.resolve("outside/deep/x.schema.haus"), "type X = String");
+      Files.move(temp.resolve("app/sub"), temp.resolve("app/old"));
+      Files.createSymbolicLink(temp.resolve("app/sub"), temp.resolve("outside"));
+      HausException e = fails("import-not-found", () -> Schema.load(temp.resolve("app/main.schema.haus")));
+      assertTrue(e.getMessage().contains("symbolic link"), e.getMessage());
+    }
+  }
+
   @Test
   void codecsGoOnTheCompiledSchema() {
     Schema s = Schema.parse("type Log = Stream Entry\ntype Entry = { at: Int }\ntype Pair a = { a: a }");
-    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("Log")));
+    // The schema is text: its types' ids are ./schema#Name (spec §13.3), taken by name.
+    String log = s.type("Log").id();
+    String entry = s.type("Entry").id();
+    assertEquals("./schema#Entry", entry);
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec(log)));
     assertTrue(e.getMessage().contains("Log is a Stream: set the codec for Entry"), e.getMessage());
-    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("Pair")));
+    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("./schema#Pair")));
     assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("prelude#Maybe")));
-    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("Entry"), codec("Entry")));
-    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec("Entry")).withCodec(codec("Entry")));
-    Schema typo = s.withCodec(codec("Entri"));
+    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec(entry), codec(entry)));
+    assertThrows(IllegalArgumentException.class, () -> s.withCodec(codec(entry)).withCodec(codec(entry)));
+    Schema typo = s.withCodec(codec("Entry"));
     assertEquals(List.of(ErrorCode.UNUSED_CODEC), typo.warnings().stream().map(HausException::code).toList());
     assertTrue(s.warnings().isEmpty());
-    assertSame(s.withCodec(codec("Entry")).codecs().get("Entry").typeId(), "Entry");
+    assertSame(s.withCodec(codec(entry)).codecs().get(entry).typeId(), entry);
   }
 
   private static Codec<Value> codec(String id) {

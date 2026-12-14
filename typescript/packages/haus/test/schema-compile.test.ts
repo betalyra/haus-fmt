@@ -234,7 +234,7 @@ describe("codecs", () => {
       compileSchemaFile(`import @haus-fmt/money (Currency)\ntype Order = { shown: Currency }`, { resolver: builtIns(), codecs }).warnings
     const major2: Codec = { id: "@haus-fmt/money@2#Money", apply: (base) => base }
     expect(compiled([capitals, major2])).toEqual([{ code: "unused-codec", id: "@haus-fmt/money@2#Money", message: "a codec is set for @haus-fmt/money@2#Money, but no type has that id: it never runs" }])
-    const known = ["@haus-fmt/money@1#Money", "prelude#Decimal", "std/time#Instant", "Order"].map((id): Codec => ({ id, apply: (base) => base }))
+    const known = ["@haus-fmt/money@1#Money", "prelude#Decimal", "std/time#Instant", "./schema#Order"].map((id): Codec => ({ id, apply: (base) => base }))
     expect(compiled([capitals, ...known])).toEqual([])
   })
 
@@ -258,14 +258,15 @@ describe("codecs", () => {
   })
 
   it("apply to recursive types", () => {
-    const shallow: Codec = { id: "Tree", apply: (base) => h.refine(base, (t) => ((t as { kids: unknown[] }).kids.length <= 1 ? undefined : "at most one child")) }
+    // A schema from text with no file name has the ids ./schema#… (spec §13.3, packages.identity.text-schema).
+    const shallow: Codec = { id: "./schema#Tree", apply: (base) => h.refine(base, (t) => ((t as { kids: unknown[] }).kids.length <= 1 ? undefined : "at most one child")) }
     const { schemas } = compileSchemaFile(`type Tree = { kids: Array Tree }`, { codecs: [shallow] })
     expect(() => h.parse(schemas.Tree!, `{ kids: [{ kids: [] }] }`)).not.toThrow()
     expect(() => h.parse(schemas.Tree!, `{ kids: [{ kids: [{ kids: [] }, { kids: [] }] }] }`)).toThrow(/at most one child at \$\.kids\[0\]/)
   })
 
   it("can't apply to a record case by name: codec-unreachable", () => {
-    const rec: Codec = { id: "R", apply: (base) => base }
+    const rec: Codec = { id: "./schema#R", apply: (base) => base }
     expect(() => compileSchemaFile(`type R = { w: Int32 }\ntype V = < Box R >`, { codecs: [rec] })).toThrow(expect.objectContaining({ code: "codec-unreachable" }))
   })
 
@@ -307,11 +308,11 @@ describe("declarations", () => {
     expect(decl).toContain(`export type Level<H$ = {}> = "Debug" | "Info";`)
     expect(decl).toContain(`export type List<H$, A> = { readonly _tag: "Nil" } | { readonly _tag: "Cons"; readonly values: readonly [A, List<H$, A>] } | h$.Unknown;`)
     expect(decl).toContain(
-      `export type Root<H$ = {}> = { readonly level: h$.Host<H$, "Level", Level<H$>>; readonly n: List<H$, h$.Host<H$, "prelude#Int", bigint>>; readonly at: h$.Host<H$, "std/time#Instant", string>; readonly when?: h$.Maybe<h$.Host<H$, "std/time#Date", string>> };`,
+      `export type Root<H$ = {}> = { readonly level: h$.Host<H$, "./schema#Level", Level<H$>>; readonly n: List<H$, h$.Host<H$, "prelude#Int", bigint>>; readonly at: h$.Host<H$, "std/time#Instant", string>; readonly when?: h$.Maybe<h$.Host<H$, "std/time#Date", string>> };`,
     )
-    expect(decl).toContain(`export interface Root$ extends h$.TypeLambda { readonly type: h$.Host<this["hosts"], "Root", Root<this["hosts"]>> }`)
-    expect(decl).toContain(`export declare const Root: h$.Type<Root$, "Root">;`)
-    expect(decl).toContain(`export declare const Log: h$.StreamType<Log$, "Log">;`)
+    expect(decl).toContain(`export interface Root$ extends h$.TypeLambda { readonly type: h$.Host<this["hosts"], "./schema#Root", Root<this["hosts"]>> }`)
+    expect(decl).toContain(`export declare const Root: h$.Type<Root$, "./schema#Root">;`)
+    expect(decl).toContain(`export declare const Log: h$.StreamType<Log$, "./schema#Log">;`)
     expect(decl).not.toContain("export declare const List")
   })
 })

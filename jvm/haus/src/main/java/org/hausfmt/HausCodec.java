@@ -121,9 +121,14 @@ public final class HausCodec<T> {
     return fromValue(Haus.one(Haus.parseAll(text, options.limits()), "$"));
   }
 
-  /** {@code x} as haus text in the layout of {@code format}, ending with a line break. */
+  /**
+   * {@code x} as haus text in the layout of {@code format}, ending with a line break. A {@code Secret}
+   * is {@code cannot-encode} unless this codec's options or {@code format} have {@code revealSecrets}
+   * (spec §15).
+   */
   public String encode(T x, FormatOptions format) {
-    return Haus.write(toValue(x), format);
+    DecodeOptions opts = format.revealSecrets() ? options.withRevealSecrets(true) : options;
+    return Haus.write(type.encode(bind.write(x, new Path()), opts), format);
   }
 
   /** {@code x} as haus text in the pretty layout. */

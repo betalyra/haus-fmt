@@ -238,7 +238,7 @@ type B = { a: A, @deprecated n?: Int }`)
 		t.Errorf("warnings %v, want %v", got, want)
 	}
 	defs := s.Definitions()
-	if len(defs) != 2 || !defs[0].Deprecated || defs[0].Why != "use B" || defs[0].ID != "A" {
+	if len(defs) != 2 || !defs[0].Deprecated || defs[0].Why != "use B" || defs[0].ID != schema.TextSchemaID+"#A" {
 		t.Errorf("definitions %+v", defs)
 	}
 }
@@ -434,7 +434,8 @@ func TestDecodedHidesSecrets(t *testing.T) {
 
 func TestCodecs(t *testing.T) {
 	text := "import std/time (Instant)\ntype At = Instant\ntype Even = Int\ntype Pair = { a: Even, at: At }"
-	even := schema.NewCodec("Even", func(v haus.Value) (int64, error) {
+	// The schema's own Even, by its name: its id is ./schema#Even (spec §13.3).
+	even := schema.NewCodecFor("Even", func(v haus.Value) (int64, error) {
 		n, _ := v.(haus.Number).BigInt()
 		if n.Bit(0) != 0 {
 			return 0, fmt.Errorf("odd")
@@ -494,7 +495,7 @@ func TestRelativeImports(t *testing.T) {
 	for _, d := range s.Imported() {
 		ids[d.Name] = d.ID
 	}
-	if ids["Iban"] != "billing/common#Iban" || ids["Address"] != "shared#Address" {
+	if ids["Iban"] != "./billing/common#Iban" || ids["Address"] != "./shared#Address" {
 		t.Errorf("ids %v", ids)
 	}
 	if _, err := s.Decode("Root", parse(t, `{ iban: { number: "DE", holder: { city: "Berlin" } }, to: { city: "Paris" } }`)); err != nil {

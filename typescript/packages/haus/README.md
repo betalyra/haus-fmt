@@ -141,7 +141,7 @@ A schema's types have handles, which carry their TypeScript types.
 [`@haus-fmt/import`](../import) declares them for a schema file
 (`import { Order, schema } from "./order.schema.haus"`); the official
 packages export theirs (`@haus-fmt/haus/money`); `Prelude` and `StdTime` have
-the built-in ones; `Type.make<Const<A>>("app#Order")` makes one by hand.
+the built-in ones; `Type.make<Const<A>>("./app#Order")` makes one by hand.
 
 ```ts
 Schema.decode(schema, Order)(text)          // Result<Order, HausError>; also Schema.decode(schema, Order, text)

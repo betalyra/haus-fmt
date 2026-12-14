@@ -46,7 +46,7 @@ import { quoteText, unpairedSurrogate } from "./chars.js"
 import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
 import { STD_UUID_SCHEMA } from "./official-texts.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
-import { compileRules, PlacedRuleError, type Arg, type Item as RuleItem, type RuleCheck, type SingleCase, type TypeItem } from "./rules/compile.js"
+import { compileRules, LIMIT_LOAD_COST, PlacedRuleError, type Arg, type Item as RuleItem, type RuleCheck, type SingleCase, type TypeItem } from "./rules/compile.js"
 import { CLASS_NAMES, DEFINITION_WORDS, definedNames, ruleReader, WORDS, type Definition as RuleDefinition, type Rule } from "./rules/syntax.js"
 import * as h from "./schema.js"
 import { builder, type Builder } from "./schema-build.js"
@@ -1007,7 +1007,11 @@ export interface ParseSchemaOptions {
   readonly resolver?: ModuleResolver
   /** The root file's key for the resolver (e.g. its path), so relative imports resolve from it. */
   readonly key?: string
-  /** The root file's identity, for the ids of its types (see ResolvedModule.id). */
+  /**
+   * The root file's identity, for the ids of its types (see ResolvedModule.id).
+   * Default `./schema`: a schema from text with no file name has the ids
+   * `./schema#Root` (spec §13.3, packages.identity.text-schema).
+   */
   readonly id?: string
 }
 
@@ -1044,7 +1048,17 @@ interface Unit {
   readonly warnings: readonly RawWarning[]
   /** Its definitions of the rule language (`chars`, `fn`, `pattern`), in source order. */
   readonly definitions: readonly RuleDefinition[]
+  /** Where it imports std/time, if it does: the schema pays for std/time's patterns there (rules.md §7.8). */
+  timeAt?: number
+  /** A standard module's file: the import that first loaded it, where an error of its rules is reported. */
+  importedAt?: { readonly fail: Fail; readonly pos: number; readonly module: string }
 }
+
+/**
+ * The load cost of std/time's patterns (rules.md §7.8): its types are built in and their rules compiled apart
+ * (std-time.ts), so a schema that imports std/time pays for them at its first import (a test checks the number).
+ */
+export const STD_TIME_COST = 75_543
 
 interface Def {
   readonly decl: TypeDecl
@@ -1219,6 +1233,9 @@ function shortestPath<N>(start: N, goal: N, next: (n: N) => readonly N[]): N[] {
   return path.reverse()
 }
 
+/** The id of a schema from text with no file name, as a file `schema.schema.haus` at the root (spec §13.3, packages.identity.text-schema). */
+export const TEXT_SCHEMA_ID = "./schema"
+
 /** Parse and check a schema file and the files it imports. Throws HausSchemaFileError. */
 export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}): SchemaFile {
   const rootFail = failIn(text)
@@ -1262,9 +1279,10 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     try {
       for (const imp of imports) {
         if (imp.module in STD_SCHEMAS) {
-          importNames(imp, loadStd(imp.module))
+          importNames(imp, loadStd(imp.module, fail, imp.pos))
           continue
         }
+        if (imp.module === "std/time") unit.timeAt ??= imp.pos
         if (imp.module.startsWith("std/")) {
           const names = (STD_MODULES as Record<string, readonly StdType[]>)[imp.module]
           if (!names) {
@@ -1313,11 +1331,12 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
 
   /** A standard module that is a schema (`std/uuid`), from its built-in text: loaded once, its id the module's name. */
   const stdUnits = new Map<string, Unit>()
-  const loadStd = (module: string): Unit => {
+  const loadStd = (module: string, importer: Fail, pos: number): Unit => {
     const known = stdUnits.get(module)
     if (known !== undefined) return known
     const text = STD_SCHEMAS[module]!
     const unit = load(text, undefined, module, (code, reason, pos) => failIn(text)(code, `${module}: ${reason}`, pos), false)
+    unit.importedAt = { fail: importer, pos, module }
     stdUnits.set(module, unit)
     return unit
   }
@@ -1336,7 +1355,8 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
       r = resolver.resolve(name, from)
     } catch (e) {
       const code = e instanceof ModuleError ? e.code : "import-not-found"
-      const why = `can't import ${imp.module}: ${e instanceof Error ? e.message : String(e)}`
+      // The import as written, quoted (cut at 40); a relative import's message then gives its path from the root, whole (spec §13.3).
+      const why = `can't import ${quoteText(imp.module)}: ${e instanceof Error ? e.message : String(e)}`
       return code === "import-not-found" ? notFound(why) : fail(code, why, imp.pos)
     }
     const wanted = /^@.+@([0-9]+)$/.exec(imp.module)?.[1]
@@ -1386,7 +1406,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     return load(r.text, r.key, r.id, nested, false)
   }
 
-  const root = load(text, options.key, options.id, rootFail, true)
+  const root = load(text, options.key, options.id ?? TEXT_SCHEMA_ID, rootFail, true)
   for (const def of allDefs) {
     const { fail } = def.unit
     const params = new Set(def.params)
@@ -1459,7 +1479,9 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     const key = args.length === 0 ? nameKey(def) : `${nameKey(def)}(${args.map(keyOf).join(",")})`
     let inst = instances.get(key)
     if (inst) return inst
-    if (instances.size >= MAX_INSTANCES) fail("growing-recursion", `more than ${MAX_INSTANCES} type instances: a generic type grows without bound`, pos)
+    // Only instances of generic types count (spec §14, "Instances"): a definition without parameters is one instance
+    // of itself, and a schema of 20,000 of them loads.
+    if (args.length > 0 && ++genericInstances > MAX_INSTANCES) fail("growing-recursion", `more than ${MAX_INSTANCES} instances of generic types: a generic type grows without bound`, pos)
     inst = new Instance(definitionOf(def), args, key)
     instanceIds.set(inst, instances.size)
     instances.set(key, inst)
@@ -1468,6 +1490,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     return inst
   }
   const queue: [Instance, Def][] = []
+  let genericInstances = 0
 
   const evaluateInstance = (inst: Instance, def: Def): void =>
     within(def.unit, () => {
@@ -1718,8 +1741,18 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     })
   }
 
-  // The rules of every file, once its types are resolved (rules.md §8): the files it imports first.
-  for (const unit of loaded) loadRules(unit, defOf, definitionOf)
+  // The rules of every file, once its types are resolved (rules.md §8): the files it imports first. One load budget
+  // for all of them (rules.md §7.8), std/time's patterns paid at its first import.
+  const cost = { n: 0 }
+  let timePaid = false
+  for (const unit of loaded) {
+    if (unit.timeAt !== undefined && !timePaid) {
+      timePaid = true
+      cost.n = Math.min(cost.n + STD_TIME_COST, LIMIT_LOAD_COST + 1)
+      if (cost.n > LIMIT_LOAD_COST) unit.fail("rule-too-large", `std/time brings the schema's patterns above a load cost of ${LIMIT_LOAD_COST} (rules.md §7.8)`, unit.timeAt)
+    }
+    loadRules(unit, defOf, definitionOf, cost)
+  }
 
   const definitions = [...root.own.values()].map((d) => d.definition!)
   const byName = new Map(definitions.map((d) => [d.name, d]))
@@ -1741,7 +1774,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
  * order, through the load checks; each type with a rule gets its check (`Definition.rule`). The first error is
  * the file's, at the definition it is about. A file without rules costs nothing.
  */
-function loadRules(unit: Unit, defOf: ReadonlyMap<Instance, Def>, definitionOf: (def: Def) => Definition): void {
+function loadRules(unit: Unit, defOf: ReadonlyMap<Instance, Def>, definitionOf: (def: Def) => Definition, cost: { n: number }): void {
   const defs = [...unit.own.values()]
   if (unit.definitions.length === 0 && defs.every((d) => d.decl.rule === undefined)) return
   // Examples are decoded by their type's shape, with the schemas without rules or codecs (rules.md §4.4).
@@ -1750,9 +1783,11 @@ function loadRules(unit: Unit, defOf: ReadonlyMap<Instance, Def>, definitionOf: 
   const items: RuleItem[] = [...defs.map((def) => typeItem(def, definitionOf(def).template, defOf, shapeOf)), ...unit.definitions].sort((a, b) => a.pos - b.pos)
   let rules: ReturnType<typeof compileRules>
   try {
-    rules = compileRules(items)
+    rules = compileRules(items, { cost })
   } catch (e) {
-    if (e instanceof PlacedRuleError) unit.fail(e.code, e.message, e.pos)
+    // A standard module's rules load (a test checks it): only the schema's budget can fail them, reported at the import.
+    const at = unit.importedAt
+    if (e instanceof PlacedRuleError) at === undefined ? unit.fail(e.code, e.message, e.pos) : at.fail(e.code, `${at.module}: ${e.message}`, at.pos)
     throw e
   }
   for (const def of defs) {

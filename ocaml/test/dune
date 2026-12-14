@@ -6,7 +6,7 @@
 (executable
  (name unit)
  (modules unit)
- (libraries haus))
+ (libraries haus unix))
 
 (executable
  (name rules_test)

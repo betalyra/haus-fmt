@@ -247,7 +247,7 @@ theorem parseManifest_bytes {b : List UInt8} {o : String} {m : Manifest} (h : pa
     · cases x <;> intro h <;> cases h
     · cases x <;> cases y <;> try (intro h; cases h)
       rename_i n v
-      by_cases h1 : isPackageName n <;> by_cases h2 : isSemver v <;> simp [h1, h2]
+      by_cases h1 : isPackageName n <;> by_cases h3 : reservedName n <;> by_cases h2 : isSemver v <;> simp [h1, h2, h3]
       intro h; subst h; rfl
   · cases v <;> intro h <;> cases h
 

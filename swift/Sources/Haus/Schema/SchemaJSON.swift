@@ -13,14 +13,20 @@ extension SchemaType {
     /// is checked against every limit, as every writer does (spec §11,
     /// ``checkValue(_:limits:)``). A value of a record case with a field
     /// named `_tag` or `_args` has no schema-based form (`no-json-form`).
-    public func toJSON(_ value: HausValue, limits: Limits = Limits()) throws(HausError) -> String {
+    /// A `Secret` is `cannot-encode`, at the secret, unless `revealSecrets`
+    /// is set (spec §15, "Encoding a secret").
+    public func toJSON(
+        _ value: HausValue, limits: Limits = Limits(), revealSecrets: Bool = false
+    ) throws(HausError) -> String {
         var out: [UInt8] = []
-        try appendJSON(value, limits: limits, to: &out)
+        try appendJSON(value, limits: limits, revealSecrets: revealSecrets, to: &out)
         return String(decoding: out, as: UTF8.self)
     }
 
-    func appendJSON(_ value: HausValue, limits: Limits, to out: inout [UInt8]) throws(HausError) {
-        let encoded = try encode(value, limits: limits)
+    func appendJSON(
+        _ value: HausValue, limits: Limits, revealSecrets: Bool, to out: inout [UInt8]
+    ) throws(HausError) {
+        let encoded = try encode(value, limits: limits, revealSecrets: revealSecrets)
         try checkValue(encoded, limits: limits)
         var writer = SchemaJSONWriter()
         try writer.value(encoded, node)
@@ -55,11 +61,13 @@ extension SchemaType {
     /// JSON of each, followed by a line feed. For a `Stream` definition each
     /// value is one of the stream. An error's path starts with the value's
     /// index, `$[3].total`.
-    public func toJSONLines(_ values: [HausValue], limits: Limits = Limits()) throws(HausError) -> String {
+    public func toJSONLines(
+        _ values: [HausValue], limits: Limits = Limits(), revealSecrets: Bool = false
+    ) throws(HausError) -> String {
         var out: [UInt8] = []
         for (i, value) in values.enumerated() {
             do {
-                try appendJSON(value, limits: limits, to: &out)
+                try appendJSON(value, limits: limits, revealSecrets: revealSecrets, to: &out)
             } catch {
                 throw error.inLine(i)
             }

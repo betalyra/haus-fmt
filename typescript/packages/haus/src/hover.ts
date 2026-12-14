@@ -9,9 +9,13 @@
  *   hoverMarkdown(info)   // for editors
  *   hoverText(info)       // plain text, for tooltips
  *
+ * The markdown never lets the data or the schema write markdown: their text
+ * is in code blocks and spans nothing in it can close, or escaped.
+ *
  * Values of a `Secret` type, and everything inside them, are masked (spec
  * §15): the hover shows the schema's type, never the value.
  */
+import { quoteText } from "./chars.js"
 import { checkData, describeType } from "./check.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
 import { infer, printShape, type Inference } from "./infer.js"
@@ -166,40 +170,94 @@ export function hoverAt(ctx: HoverContext, offset: number, options: { readonly w
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
 
-/** What the value itself is: `record, 3 fields: a, b, c`. */
+// ── markdown ─────────────────────────────────────────────────
+// Data and schema text in a hover is never read as markdown: a key like
+// `[x](https://…)` or one with backticks shows as written.
+
+/** The longest run of backticks in `s`. */
+const longestBackticks = (s: string): number => {
+  let longest = 0
+  for (const run of s.matchAll(/`+/g)) longest = Math.max(longest, run[0].length)
+  return longest
+}
+
+/** `s` as a fenced code block whose fence is longer than any backtick run in it, so nothing in it closes the block. */
+export function codeBlock(s: string, language = "haus-schema"): string {
+  const fence = "`".repeat(Math.max(3, longestBackticks(s) + 1))
+  return `${fence}${language}\n${s}\n${fence}\n\n`
+}
+
+/**
+ * `s` as an inline code span: on one line (control, bidi and line-separator
+ * characters escaped, spec §9.2), between backtick runs longer than any in it.
+ */
+export function codeSpan(s: string): string {
+  const text = quoteText(s, Infinity)
+  const ticks = "`".repeat(longestBackticks(text) + 1)
+  // A span starting or ending with a backtick (or with a space at both ends) is padded with a space each side; the reader strips them.
+  const pad = /^`|`$/.test(text) || (/^ [^]* $/.test(text) && /[^ ]/.test(text)) ? " " : ""
+  return `${ticks}${pad}${text}${pad}${ticks}`
+}
+
+/** Plain text in markdown: every ASCII punctuation character backslash-escaped, control and bidi characters as `\u{…}`. */
+const escapeMarkdown = (s: string): string => quoteText(s, Infinity).replace(/[!-/:-@[-`{-~]/g, "\\$&")
+
+/** How a description shows the data's text: record keys, and the rest (a number's text, a tag). */
+interface Show {
+  readonly key: (key: string) => string
+  readonly text: (text: string) => string
+}
+
+const PLAIN: Show = { key: (k) => quoteText(k, Infinity), text: (t) => t }
+const MARKDOWN: Show = { key: codeSpan, text: escapeMarkdown }
+
+/** What the value itself is: `record, 3 fields: a, b, c`. Keys are shown with control and bidi characters escaped. */
 export function describeValue(v: Value): string {
+  return describe(v, PLAIN)
+}
+
+function describe(v: Value, show: Show): string {
   switch (v.kind) {
-    case "number": return `number ${v.text}, an exact decimal`
+    case "number": return `number ${show.text(v.text)}, an exact decimal`
     case "string": return `string, ${plural([...v.value].length, "character")}`
     case "bytes": return `bytes, ${plural(v.bytes.length, "byte")}`
     case "array": return `array, ${plural(v.items.length, "item")}`
-    case "record": return `record, ${plural(v.fields.size, "field")}: ${[...v.fields.keys()].join(", ")}`
+    case "record": return `record, ${plural(v.fields.size, "field")}: ${[...v.fields.keys()].map(show.key).join(", ")}`
     case "variant": {
       const [first] = v.args
       const payload = v.args.length === 0 ? "no payload"
         : v.args.length === 1 && first?.kind === "record" ? `record payload (${plural(first.fields.size, "field")})`
         : plural(v.args.length, "positional argument")
-      return `variant ${v.tag}, ${payload}`
+      return `variant ${show.text(v.tag)}, ${payload}`
     }
   }
 }
 
-/** Markdown for an editor hover: the types first (long hovers scroll), then the value. */
+/**
+ * Markdown for an editor hover: the types first (long hovers scroll), then
+ * the value. Data and schema text is in code blocks and spans no text in it
+ * can close, or escaped: it is never read as markdown (links, images, HTML).
+ */
 export function hoverMarkdown(info: HoverInfo): string {
-  const block = (s: string) => "```haus-schema\n" + s + "\n```\n\n"
   const parts: string[] = []
   if (info.schema) {
-    parts.push(info.schema.definition ? block(info.schema.definition.source) : block(info.schema.type))
+    parts.push(codeBlock(info.schema.definition ? info.schema.definition.source : info.schema.type))
     parts.push("_From the schema._\n\n---\n\n")
   } else if (info.inferred) {
     const seen = info.inferred.occurrences === 1 ? "1 value" : `${info.inferred.occurrences} values`
-    parts.push(block(info.inferred.type), `_Inferred from this file (${seen} at this position)._\n\n---\n\n`)
+    parts.push(codeBlock(info.inferred.type), `_Inferred from this file (${seen} at this position)._\n\n---\n\n`)
   }
-  const head = info.key === undefined ? "" : `**field** \`${info.key}\`\n\n`
-  const [kind, ...rest] = info.secret ? ["secret", "(the value is not shown)"] : describeValue(info.value).split(" ")
-  parts.push(`${head}**${kind}** ${rest.join(" ")}`)
-  if (info.note) parts.push(`\n\n${info.note}`)
+  const head = info.key === undefined ? "" : `**field** ${codeSpan(info.key)}\n\n`
+  const [kind, rest] = info.secret ? ["secret", "(the value is not shown)"] : splitKind(describe(info.value, MARKDOWN))
+  parts.push(`${head}**${kind}** ${rest}`)
+  if (info.note) parts.push(`\n\n${escapeMarkdown(info.note)}`)
   return parts.join("")
+}
+
+/** `record, 2 fields: …` as `record` and the rest. */
+const splitKind = (description: string): [string, string] => {
+  const space = description.indexOf(" ")
+  return [description.slice(0, space), description.slice(space + 1)]
 }
 
 /** Lines of a definition a tooltip shows; a longer one ends in `…`. */
@@ -211,7 +269,7 @@ const DEFINITION_LINES = 12
  */
 export function hoverText(info: HoverInfo): string {
   const type = info.schema?.type ?? info.inferred?.type ?? (info.secret ? "secret" : describeValue(info.value))
-  const lines = [info.key === undefined ? type : `${info.key}: ${type}`]
+  const lines = [info.key === undefined ? type : `${quoteText(info.key, Infinity)}: ${type}`]
   const definition = info.schema?.definition
   const doc = definition?.doc.trim()
   if (doc) lines.push(doc.split("\n")[0]!)

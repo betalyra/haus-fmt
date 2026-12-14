@@ -1,6 +1,7 @@
 package org.hausfmt;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * A schema package's manifest, its {@code package.haus} (spec §13.3): {@code { name:
@@ -11,6 +12,10 @@ import java.util.List;
 public final class Manifest {
   /** The longest package name (npm's limit). */
   private static final int MAX_NAME = 214;
+  /** The scope of the official packages (spec §13.3 {@code name}, packages.md §3): no other package has a name in it. */
+  static final String RESERVED_SCOPE = "@haus-fmt/";
+  /** The official packages this library has built in ({@link HausPackage#official()}): the only names in the scope. */
+  static final Set<String> OFFICIAL_NAMES = Set.of("@haus-fmt/money", "@haus-fmt/geo");
 
   private final String name;
   private final String version;
@@ -91,6 +96,10 @@ public final class Manifest {
       throw invalid(Quoting.forMessage(name.value()) + " is not a package name: @org/name in lowercase, each part "
           + "starting with a letter or digit, made of a-z, 0-9, -, . and _, and not node_modules, at most "
           + MAX_NAME + " characters");
+    }
+    if (name.value().startsWith(RESERVED_SCOPE) && !OFFICIAL_NAMES.contains(name.value())) {
+      throw invalid(Quoting.forMessage(name.value()) + " is in the scope " + RESERVED_SCOPE + ", reserved for the "
+          + "official packages built in (@haus-fmt/geo, @haus-fmt/money)");
     }
     if (!isSemver(version.value())) {
       throw invalid(Quoting.forMessage(version.value()) + " is not a semantic version, like 1.2.0");

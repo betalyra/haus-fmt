@@ -258,7 +258,7 @@ fn withCodecsAtSupportedDepth() !void {
         \\  bad B(-1)
     , .{});
     const def = s.get("T").?;
-    const codec = Codec(Decoded).init("local#T", struct {
+    const codec = Codec(Decoded).init("./schema#T", struct {
         fn dec(_: Allocator, d: Decoded, _: *decoding.Reason) !Decoded {
             return d;
         }

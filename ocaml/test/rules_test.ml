@@ -137,16 +137,16 @@ let decode_paths () =
   ok "text: accepted" (first_error (def "Box") {|{ at: Pos(2), code: Code("EUR"), hidden: None }|} = None);
   ok "text: rule-rejected at the part's place, with the type id"
     (first_error (def "Box") {|{ at: Pos(0), code: Code("EUR"), hidden: None }|}
-    = Some ("rule-rejected", "$.at", "not positive", Some "app#Pos"));
+    = Some ("rule-rejected", "$.at", "not positive", Some "./schema#Pos"));
   ok "text: length first and the match"
     (first_error (def "Box") {|{ at: Pos(1), code: Code("EURO"), hidden: None }|}
-    = Some ("rule-rejected", "$.code", "longer than 3 characters", Some "app#Code"));
+    = Some ("rule-rejected", "$.code", "longer than 3 characters", Some "./schema#Code"));
   ok "a Secret: invalid-secret at the secret, nothing of the value"
     (match first_error (def "Box") {|{ at: Pos(1), code: Code("EUR"), hidden: Some(Pos(-4)) }|} with
     | Some ("invalid-secret", "$.hidden[0]", m, None) -> not (String.contains m '4')
     | _ -> false);
   ok "a stream: each item, at its index"
-    (first_error (def "Items") "Pos(1), Pos(2), Pos(0), Pos(3)" = Some ("rule-rejected", "$[2]", "not positive", Some "app#Pos"));
+    (first_error (def "Items") "Pos(1), Pos(2), Pos(0), Pos(3)" = Some ("rule-rejected", "$[2]", "not positive", Some "./schema#Pos"));
   let all = Decode.read_text ~first:false ~hints:false (def "Items") "Pos(0), Pos(1), Pos(-1)" (fun _ _ -> ()) in
   ok "check-only, every error: the same errors"
     (List.filter_map (function Decode.Err e -> Some (e.code, e.path) | _ -> None) all = [ ("rule-rejected", "$[0]"); ("rule-rejected", "$[2]") ]);
@@ -156,8 +156,8 @@ let decode_paths () =
     | Ok _ -> false);
   (* the rule is checked on the value the shape decoded, before the type's codec (§9.1) *)
   let seen = ref [] in
-  let codec = { Decode.cdecode = (fun x -> seen := x :: !seen; Ok (Decode.Hosted ("app#Pos", x))); cencode = Fun.id } in
-  let cfg = { Decode.codec_of = (fun id -> if id = "app#Pos" then Some codec else None) } in
+  let codec = { Decode.cdecode = (fun x -> seen := x :: !seen; Ok (Decode.Hosted ("./schema#Pos", x))); cencode = Fun.id } in
+  let cfg = { Decode.codec_of = (fun id -> if id = "./schema#Pos" then Some codec else None) } in
   ok "a codec runs after the rule: a rejected value never reaches it"
     (match Decode.decode_value ~cfg (def "Pos") (Value.variant "Pos" [ Value.number "0" ]) with
     | Error e -> e.code = "rule-rejected" && !seen = []

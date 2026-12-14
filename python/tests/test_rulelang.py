@@ -431,6 +431,184 @@ def test_capture_range_ends_count_as_condition_nodes_before_anything_is_evaluate
     assert parse_schema_file(rule_text("s is {d: digit in 0..f12(0)}", before=fns)).rules
 
 
+def test_many_empty_readings_are_ambiguous_at_once() -> None:
+    """rules.md §5.5: `({c1: ""} | "") … ({c31: ""} | "") "a"` has 2^31 readings of "a" (P = 1, a load cost of 2).
+    A second empty reading of a part is already two readings: the build keeps at most two tag sequences, so the
+    load is rejected fast instead of growing 2^n sequences."""
+    pattern = " ".join(f'({{c{i}: ""}} | "")' for i in range(1, 32)) + ' "a"'
+    start = time.perf_counter()
+    assert load_error(rule_text(f"s is {pattern}")).code == "rule-invalid"
+    assert time.perf_counter() - start < 2
+    # Two readings of the empty text inside a part, then one tag after it: found on the edge, as before.
+    assert load_error(rule_text('s is ({c: ""} | "") {d: "a"}')).code == "rule-invalid"
+    assert parse_schema_file(rule_text('s is {c: "b"}? {d: "a"}')).rules
+
+
+# ── the load cost of a schema (rules.md §7.8, §9.6; security round 2, D11/D12) ──
+
+BIG = 'pattern big = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4\n'
+"""1024 literal characters: 2054 nodes, each use costs 2054 + 1024 * 2048 = 2,099,206; 7 uses load, 8 don't."""
+
+
+B = 1 << 24
+BIG_USE = 2_099_206
+
+
+def typed(name: str, conds: list[str]) -> str:
+    where = ", ".join(conds)
+    head = f'type {name} = closed < {name} String >\n  by "t"\n'
+    return head + f'  where {name}(s): {where}\n  ok {name}("a")\n  bad {name}("b")\n'
+
+
+def uses_of_big(name: str, uses: int) -> str:
+    """A type whose clause uses `big` `uses` times (the file's definition of `big` is one more use)."""
+    return typed(name, ["s is big"] * uses)
+
+
+def filler(cost: int) -> str:
+    """A type whose uses have no positions and cost `cost` together: `(""*255)*a ""*b` has 3 + 256a + b nodes."""
+    whole, rest = divmod(cost, 65_536)
+    if 0 < rest < 3:
+        whole, rest = whole - 1, rest + 65_536
+    a, b = divmod(rest - 3, 256)
+    return typed("F", ['s is (""*255)*255 ""*253'] * whole + ([f's is (""*255)*{a} ""*{b}'] if rest else []))
+
+
+class _Files:
+    """A resolver of the files `./name` from texts."""
+
+    def __init__(self, files: dict[str, str]) -> None:
+        self.files = files
+
+    def resolve(self, module: str, from_key: str | None) -> object:
+        from haus.schema import ResolvedModule
+
+        return ResolvedModule(module, module, self.files[module])
+
+
+def load_error_with(text: str, files: dict[str, str]) -> HausSchemaFileError:
+    with pytest.raises(HausSchemaFileError) as e:
+        parse_schema_file(text, resolver=_Files(files))  # type: ignore[arg-type]
+    return e.value
+
+
+def test_the_budget_is_the_schema_s_every_file_together() -> None:
+    """D12: one budget of 2^24 for every file a schema loads. Each file alone is under it (5 uses: its definition and 4
+    `is`); the entry file and the file it imports together pass it, and an imported file counts once."""
+    codes = BIG + uses_of_big("Code", 4)
+    assert parse_schema_file(codes).rules
+    files = {"./codes": codes, "./other": "import ./codes (Code)\ntype Other = { code: Code }\n"}
+    e = load_error_with("import ./codes (Code)\n" + BIG + uses_of_big("Tag", 4), files)
+    assert e.code == "rule-too-large" and "load" in e.reason
+    # 3 uses here and 5 in ./codes: 8 uses, over.
+    e = load_error_with("import ./codes (Code)\nimport ./other (Other)\n" + BIG + uses_of_big("Tag", 2), files)
+    assert e.code == "rule-too-large"
+    # 2 uses here and 5 there: 7, under: ./codes counts once, though two files import it.
+    text = "import ./codes (Code)\nimport ./other (Other)\n" + BIG + uses_of_big("Tag", 1)
+    f = parse_schema_file(text, resolver=_Files(files))  # type: ignore[arg-type]
+    assert "./codes#Code" in f.rules
+
+
+def test_std_time_and_std_uuid_count_once_toward_the_budget() -> None:
+    """std/time's patterns cost 75,543 and std/uuid's 3,790 (rules.md §7.8): a file whose own uses are within that of
+    the budget loads alone and is over it with the import, reported at the import when the module is counted last."""
+    from haus._schema_file import std_time_cost
+
+    assert std_time_cost() == 75_543
+    own = BIG + uses_of_big("Tag", 6)  # 7 uses: 14,694,442
+    text = own + filler(B - 7 * BIG_USE - 75_543)
+    assert parse_schema_file(text).rules
+    assert parse_schema_file("import std/time (Date)\n" + text).rules  # exactly 2^24
+    over = own + filler(B - 7 * BIG_USE - 75_543 + 1)
+    assert parse_schema_file(over).rules
+    e = load_error("import std/time (Date)\n" + over)
+    assert e.code == "rule-too-large"  # std/time is counted before the file's own uses: the last of them passes it
+    # A file loaded first fills the budget to 1000 below it: std/time, or std/uuid's use, passes it, at the import.
+    files = {"./full": own + filler(B - 7 * BIG_USE - 1000)}
+    assert parse_schema_file("import ./full (Tag)\ntype R = { t: Tag }\n", resolver=_Files(files)).rules  # type: ignore[arg-type]
+    e = load_error_with("import ./full (Tag)\nimport std/time (Date)\ntype R = { t: Tag, d: Date }\n", files)
+    assert (e.code, e.line) == ("rule-too-large", 2) and "std/time" in e.reason
+    e = load_error_with("import ./full (Tag)\nimport std/uuid (Uuid)\ntype R = { t: Tag, u: Uuid }\n", files)
+    assert (e.code, e.line) == ("rule-too-large", 2) and e.reason.startswith("std/uuid (")
+
+
+def _grid(k: int) -> str:
+    base = 0x20000
+    defs = [f'chars a{i} = "{chr(base + i * k)}".."{chr(base + i * k + k - 1)}"' for i in range(k)]
+    defs += [f"chars b{j} = " + " | ".join(f'"{chr(base + i * k + j)}"' for i in range(k)) for j in range(k)]
+    a = " | ".join(f"a{i}" for i in range(k))
+    b = " | ".join(f"b{j}" for j in range(k))
+    return "\n".join(defs) + "\n" + rule_text(f's is ({a})* "!" | ({b})* "?"')
+
+
+def _tries(depth: int, leaves: int) -> str:
+    def trie(d: int, z: str, o: str) -> str:
+        sub = "" if d == 1 else " " + trie(d - 1, z, o)
+        return f"({z}{sub} | {o}{sub})"
+
+    defs = (
+        'chars sig = "a".."d"\nchars z1 = "a".."b"\nchars o1 = "c".."d"\nchars z2 = "a" | "c"\nchars o2 = "b" | "d"\n'
+    )
+    xs = " | ".join(f'"e" "{chr(0x20000 + m)}"' for m in range(leaves))
+    ys = " | ".join(f'"e" "{chr(0x20000 + leaves + m)}"' for m in range(leaves))
+    return defs + rule_text(f"s is sig* {trie(depth, 'z1', 'o1')} ({xs}) | sig* {trie(depth, 'z2', 'o2')} ({ys})")
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        # Every (A_i, B_j) is a pair, each with k² pairs of targets: k⁴ steps for an unmasked search (§9.6).
+        ("grid", _grid(100)),
+        # Every leaf of one trie meets every leaf of the other: (P/8)⁴ steps for an unmasked search.
+        ("tries", _tries(6, 96)),
+        # 127 nested stars of 1024 alternatives: last(a) by first(a) at each star is P² per level.
+        (
+            "nested stars",
+            rule_text("s is " + "(" * 127 + " | ".join(f'"{chr(0x20000 + i)}"' for i in range(1024)) + ")*" * 127),
+        ),
+        # last(A) copied at each of 30,000 sequence nodes: N * P.
+        (
+            "empty chain",
+            rule_text("s is (" + " | ".join(f'"{chr(0x20000 + i)}"' for i in range(1024)) + ")" + ' ""' * 30_000),
+        ),
+        # 256 uses of 65,536 nodes without positions: 2^24 nodes, all of the budget.
+        ("node-heavy uses", rule_text(", ".join(['s is (""*255)*255 ""*253'] * 256))),
+    ],
+)
+def test_the_analysis_families_load_fast(name: str, text: str) -> None:
+    """rules.md §9.6: loading a use takes O(N + P² + P * R) row operations: the follow rows top down, one empty reading
+    per node, meets rows from classes and the masked pair search. These families (D2 revision proposal) took seconds
+    to minutes with the old methods; within the budget, each loads in about a second."""
+    start = time.perf_counter()
+    assert parse_rules_file(text).rules
+    assert time.perf_counter() - start < 3
+
+
+def test_the_masked_search_keeps_the_verdicts() -> None:
+    """The masked pair search gives the plain search's verdict (rules.md §9.6; spec/lean Proofs/MaskedSearch): the
+    meeting through a row taken earlier for the same state, both final, and ambiguities two levels down."""
+    assert load_error(rule_text('s is ("a" | "a") "b"')).code == "rule-invalid"
+    assert load_error(rule_text('s is "a"* ("a" "b" | "b")')).code == "rule-invalid"
+    assert load_error(rule_text('s is ("ab" | "a") ("c" | "bc")')).code == "rule-invalid"
+    assert load_error(rule_text('s is ("x" | "y")* "!" ("z" | "z")')).code == "rule-invalid"
+    assert load_error(rule_text('s is (("a")*)* ("" | {c: ""})')).code == "rule-invalid"
+    assert parse_schema_file(rule_text('s is ("a" | "b")* "c" ("a" | "b")*')).rules
+    assert parse_schema_file(rule_text('s is (("a")*)* "b" | "a"* "c"')).rules
+    e = load_error(_grid(20).replace('"!"', '"!" ("z" | "z")'))
+    assert e.code == "rule-invalid" and "two readings" in e.reason
+
+
+def test_generated_condition_code_holds_only_names_and_integers() -> None:
+    """Defence in depth (security round 2, R1-L2): a name that is no name of the rule language is never written
+    into the source a condition is compiled to."""
+    from haus._rulelang._expr import PUSH, VAR, program
+
+    assert program([(VAR, "len_ok")])({"len_ok": 3}) == 3
+    assert program([(PUSH, 7)])({}) == 7
+    with pytest.raises(ValueError, match="not a name"):
+        program([(VAR, "x'] or __import__('os') or e['x")])
+
+
 def test_digits_only_is_judged_as_written() -> None:
     """rules.md §5.4: every literal, range and set of an integer capture holds only digits, also under `p*0`."""
     assert load_error(rule_text('s is {d: alpha*0 "1" in 0..9}')).code == "rule-invalid"

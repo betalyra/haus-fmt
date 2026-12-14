@@ -13,8 +13,9 @@
  * Values of a `Secret` type are never shown (spec §15): a problem inside one
  * is reported as one error at the secret, with its type and not its value.
  */
+import { BARE_KEY, quoteText } from "./chars.js"
 import { deprecationNote, type Case, type Field, type Instance, type RecordType, type SchemaFile, type StdType, type Type, type VariantType } from "./schema-file.js"
-import { checkWellFormed, formatPath, HausSyntaxError, isValueDecodeError, payloadHint, type CasePayload, type ErrorCode } from "./errors.js"
+import { checkWellFormed, formatPath, formatShownPath, HausSyntaxError, isValueDecodeError, payloadHint, type CasePayload, type ErrorCode } from "./errors.js"
 import { checkRules, fileCheckRules, Schema, type CheckRules } from "./compile.js"
 import { Parser, withDefaults, type Limits } from "./parser.js"
 import { toFloat } from "./float.js"
@@ -42,6 +43,37 @@ export interface CheckIssue {
 
 /** A check stops after this many errors (hints don't count) and says so (spec §14, "Every error"). */
 export const MAX_ERRORS = 200
+/**
+ * A check reports at most this many hints, counted apart from the errors (spec §14, schema.check.hints-cap): it
+ * goes on checking, and counts the hints it leaves out (`CheckReport.moreHints`).
+ */
+export const MAX_HINTS = 200
+
+/** The steps of each issue's path, for `shownPath`: an issue's `path` is formatted only when read. */
+const pathSteps = new WeakMap<CheckIssue, readonly (string | number)[]>()
+
+/** An issue at the place `steps` (copied): its `path` formatted when first read, then kept. */
+const placed = (issue: Omit<CheckIssue, "path">, steps: readonly (string | number)[]): CheckIssue => {
+  let path: string | undefined
+  const out: CheckIssue = {
+    ...issue,
+    get path() {
+      return (path ??= formatPath(steps))
+    },
+  }
+  pathSteps.set(out, steps)
+  return out
+}
+
+/**
+ * The path of an issue as a tool shows it to a person (spec §14, schema.check.shown-paths): each key escaped and
+ * cut at 40 characters, marked with `…`; `path` itself is the place whole. Undefined for an issue without a path
+ * (a syntax error of the text).
+ */
+export const shownPath = (issue: CheckIssue): string | undefined => {
+  const steps = pathSteps.get(issue)
+  return steps === undefined ? issue.path : formatShownPath(steps)
+}
 
 
 const RANGES: Record<string, readonly [bigint, bigint]> = {
@@ -77,23 +109,24 @@ function distance(a: string, b: string): number {
   return prev[b.length]!
 }
 
-const suggest = (word: string, candidates: Iterable<string>): string => {
+const suggest = (word: string, candidates: Iterable<string>, show: (candidate: string) => string = (c) => c): string => {
   let best: string | undefined
   let bestDistance = 3
   for (const c of candidates) {
     const d = distance(word.toLowerCase(), c.toLowerCase())
     if (d < bestDistance) (best = c), (bestDistance = d)
   }
-  return best === undefined ? "" : ` Did you mean ${best}?`
+  return best === undefined ? "" : ` Did you mean ${show(best)}?`
 }
 
-const quoteKey = (k: string) => (/^[a-z_][A-Za-z0-9_]*$/.test(k) ? k : JSON.stringify(k))
+/** A key in a message as spec §9.2 shows text (escaped, at most 40 characters): bare, or quoted. */
+const quoteKey = (k: string) => (BARE_KEY.test(k) ? quoteText(k) : `"${quoteText(k)}"`)
 
 /** A short description of a value, for messages. */
 function found(v: Value): string {
   switch (v.kind) {
     case "string":
-      return v.value.length > 20 ? "a string" : `the string ${JSON.stringify(v.value)}`
+      return v.value.length > 20 ? "a string" : `the string "${quoteText(v.value)}"`
     case "number":
       return `the number ${v.text.length > 20 ? v.text.slice(0, 20) + "…" : v.text}`
     case "bytes":
@@ -187,11 +220,17 @@ const checkedWith = <O extends CheckOptions>(schema: CheckSchema, options: O): {
     ? { file: schema.file, options: options.rules === undefined ? { ...options, rules: checkRules(schema) } : options }
     : { file: schema, options: options.rules === undefined ? { ...options, rules: fileCheckRules(schema) } : options }
 
-/** What a check found: the issues, as a set (their order is not specified, spec §14), and whether it stopped at MAX_ERRORS with more to check. */
+/**
+ * What a check found: the issues, as a set (their order is not specified, spec §14), whether it stopped at
+ * MAX_ERRORS with more to check, and how many hints it found past MAX_HINTS and left out. A tool says both
+ * (`4900 more hints not shown`, spec §14), and shows each issue's path with `shownPath`.
+ */
 export interface CheckReport {
   readonly issues: readonly CheckIssue[]
   /** The check stopped after MAX_ERRORS errors: the data has more. */
   readonly stopped: boolean
+  /** Hints found past MAX_HINTS, not in `issues` (the check went on for errors). */
+  readonly moreHints: number
 }
 
 /**
@@ -221,7 +260,7 @@ export function checkData(schema: CheckSchema, typeName: string, values: readonl
 export function checkText(schema: CheckSchema, typeName: string, text: string, checkOptions: CheckOptions & { readonly limits?: Partial<Limits> } = {}): CheckReport {
   const { file, options } = checkedWith(schema, checkOptions)
   const walk = walker(file, typeName, options)
-  if (walk === undefined) return { issues: rootIssues(file, typeName), stopped: false }
+  if (walk === undefined) return { issues: rootIssues(file, typeName), stopped: false, moreHints: 0 }
   const parser = new Parser(text, undefined, withDefaults(options.limits ?? {}), true)
   // An unpaired surrogate has no UTF-8 form: a syntax error at its place (the items before it are read and checked).
   const surrogate = wellFormedError(text)
@@ -243,7 +282,7 @@ export function checkText(schema: CheckSchema, typeName: string, text: string, c
     if (!(e instanceof HausSyntaxError)) throw e
     walk.syntax(surrogate !== undefined && surrogate.offset <= e.offset ? surrogate : e)
   }
-  return { issues: walk.issues, stopped: walk.stopped() }
+  return { issues: walk.issues, stopped: walk.stopped(), moreHints: walk.moreHints() }
 }
 
 const wellFormedError = (text: string): HausSyntaxError | undefined => {
@@ -278,6 +317,8 @@ interface Walk {
   readonly halt: () => boolean
   /** Whether the check stopped at the cap with more to check. */
   readonly stopped: () => boolean
+  /** The hints found past MAX_HINTS, not reported. */
+  readonly moreHints: () => number
 }
 
 function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk | undefined {
@@ -288,6 +329,8 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
   /** The place being checked (spec §15): keys and indexes from `$`. */
   const path: (string | number)[] = []
   let errors = 0
+  let hints = 0
+  let moreHints = 0
   let capped = false
 
   const done = (): boolean => errors >= MAX_ERRORS || (options.first === true && errors > 0)
@@ -296,10 +339,14 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
     if (errors >= MAX_ERRORS) capped = true
     return done()
   }
-  const report = (severity: CheckIssue["severity"], code: ErrorCode, message: string, start = 0, end = start + 1, hint?: string) => {
+  const report = (severity: CheckIssue["severity"], code: ErrorCode, message: string | (() => string), start = 0, end = start + 1, hint?: string) => {
     if (halt()) return
     if (severity === "error") errors++
-    issues.push({ severity, code, message, ...(hint === undefined ? {} : { hint }), path: formatPath(path), start, end: Math.max(end, start + 1) })
+    // Past the cap of hints, a hint is counted, not made (its message neither).
+    else if (hints >= MAX_HINTS) return void moreHints++
+    else hints++
+    const text = typeof message === "string" ? message : message()
+    issues.push(placed({ severity, code, message: text, ...(hint === undefined ? {} : { hint }), start, end: Math.max(end, start + 1) }, [...path]))
   }
   /** `f` one step further in: a field's key, or an index. */
   const inside = (step: string | number, f: () => void): void => {
@@ -346,7 +393,7 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
       if (halt()) return
       errors++
       const [start, end] = at(v)
-      return void issues.push({ severity: "error", code: "rule-rejected", message: why, type: rule.type, path: formatPath(path), start, end: Math.max(end, start + 1) })
+      return void issues.push(placed({ severity: "error", code: "rule-rejected", message: why, type: rule.type, start, end: Math.max(end, start + 1) }, [...path]))
     }
   }
 
@@ -397,12 +444,15 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
         // Check what's inside, then replace whatever was found there (messages
         // quote values, keys and tags of the data) by one error without them.
         const before = issues.length
+        // No hint inside a Secret counts toward the cap of hints, nor as one left out.
+        const [hintsBefore, moreBefore] = [hints, moreHints]
         hidden++
         try {
           check(v, t.item)
         } finally {
           hidden--
         }
+        ;[hints, moreHints] = [hintsBefore, moreBefore]
         const within = issues.splice(before).filter((i) => i.severity === "error").length
         errors -= within
         if (within > 0) report("error", "invalid-secret", `expected ${describe(t.item)} (a Secret: the value is not shown)`, ...at(v))
@@ -437,7 +487,7 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
         if (v.kind === "variant" && ["NaN", "Infinity", "NegInfinity"].includes(v.tag) && v.args.length === 0) return
         if (v.kind !== "number") return mismatch(v, type)
         // Rounded to the nearest value; a number too large for the type is an error (spec §15).
-        if (toFloat(v.text, name) === undefined) report("error", "out-of-range", `${v.text} is too large for ${name}`, ...at(v))
+        if (toFloat(v.text, name) === undefined) report("error", "out-of-range", `${quoteText(v.text)} is too large for ${name}`, ...at(v))
         return
       case "Decimal":
         // Any number: `0xFF` is 255, as the parser reads it (spec §2), and decodes as such.
@@ -446,9 +496,9 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
       default: {
         if (v.kind !== "number") return mismatch(v, type)
         const n = integer(v.text)
-        if (n === undefined) return report("error", "not-an-integer", `expected a whole number (${name}), found ${v.text}`, ...at(v))
+        if (n === undefined) return report("error", "not-an-integer", `expected a whole number (${name}), found ${quoteText(v.text)}`, ...at(v))
         const range = RANGES[name]
-        if (range && (n < range[0] || n > range[1])) report("error", "out-of-range", `${v.text} is out of range for ${name} (${range[0]} to ${range[1]})`, ...at(v))
+        if (range && (n < range[0] || n > range[1])) report("error", "out-of-range", `${quoteText(v.text)} is out of range for ${name} (${range[0]} to ${range[1]})`, ...at(v))
       }
     }
   }
@@ -478,11 +528,12 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
         continue
       }
       const [keyStart, keyEnd] = v.keySpans?.get(key) ?? at(x)
-      const hint = suggest(key, [...known.keys()].filter((k) => !v.fields.has(k)))
+      // Made only for an issue reported (past the caps, none is).
+      const hint = () => suggest(key, [...known.keys()].filter((k) => !v.fields.has(k)), quoteKey)
       inside(key, () =>
         t.closed
-          ? report("error", "unknown-field", `${quoteKey(key)} is not a field of this closed record.${hint}`, keyStart, keyEnd)
-          : report("hint", "unlisted-field", `${quoteKey(key)} is not in the schema; a reader ignores it.${hint}`, keyStart, keyEnd),
+          ? report("error", "unknown-field", () => `${quoteKey(key)} is not a field of this closed record.${hint()}`, keyStart, keyEnd)
+          : report("hint", "unlisted-field", () => `${quoteKey(key)} is not in the schema; a reader ignores it.${hint()}`, keyStart, keyEnd),
       )
     }
   }
@@ -491,12 +542,12 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
     if (v.kind !== "variant") return mismatch(v, type)
     const c: Case | undefined = t.cases.find((x) => x.tag === v.tag)
     if (!c) {
-      const hint = suggest(v.tag, t.cases.map((x) => x.tag))
+      const hint = () => suggest(v.tag, t.cases.map((x) => x.tag))
       // `< >` lists no tags: any tag is meant, so there is nothing to hint.
       if (t.open) {
-        if (t.cases.length > 0) report("hint", "unlisted-tag", `${v.tag} is not in the schema; a reader keeps it as an unknown value.${hint}`, ...tagSpan(v))
+        if (t.cases.length > 0) report("hint", "unlisted-tag", () => `${quoteText(v.tag)} is not in the schema; a reader keeps it as an unknown value.${hint()}`, ...tagSpan(v))
       }
-      else report("error", "unknown-tag", `${v.tag} is not allowed here: expected ${tags(t)}.${hint}`, ...tagSpan(v))
+      else report("error", "unknown-tag", () => `${quoteText(v.tag)} is not allowed here: expected ${tags(t)}.${hint()}`, ...tagSpan(v))
       return
     }
     const note = deprecationNote(v.tag, c.attributes)
@@ -539,5 +590,6 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
     },
     halt,
     stopped: () => capped,
+    moreHints: () => moreHints,
   }
 }

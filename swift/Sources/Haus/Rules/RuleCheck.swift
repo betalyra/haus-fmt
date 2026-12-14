@@ -51,6 +51,11 @@ struct DepthForm {
 /// The most any count is taken to be: counts beyond every limit stay there.
 let countCap = 1 << 40
 
+/// The load cost of one schema's patterns (spec/rules.md §7.8): the uses of
+/// every file it loads (the entry file, its imports, the standard modules
+/// and the packages it reaches, each once) cost at most 2²⁴ together.
+let loadBudgetOfSchema = 1 << 24
+
 func capAdd(_ a: Int, _ b: Int) -> Int { min(a + b, countCap) }
 func capMul(_ a: Int, _ b: Int) -> Int { a == 0 || b == 0 ? 0 : (a > countCap / b ? countCap : min(a * b, countCap)) }
 
@@ -58,6 +63,8 @@ func capMul(_ a: Int, _ b: Int) -> Int { a == 0 || b == 0 ? 0 : (a > countCap / 
 struct PatternSummary {
     var nodes = 0
     var positions = 0
+    /// The runs of its positions' sets, summed (rules.md §7.8's R): a literal's character or a range 1, a set its ranges.
+    var runs = 0
     /// A capture, or a use of a named pattern with conditions, anywhere in it (references followed).
     var tagged = false
     var captures = 0
@@ -129,12 +136,25 @@ struct RuleCompiler {
     var fnKinds: [Int: FnKinds] = [:]
     var intervalMemo: [IntervalKey: Result<AV, SchemaFailure>] = [:]
     var compiled = CompiledRules()
+    /// The schema's load cost so far (§7.8), this file's uses added,
+    /// saturating just above the budget.
+    var loadCost: Int
+    /// The load cost of one schema's patterns (§7.8), every file it loads
+    /// together: 2²⁴.
+    let loadBudget = loadBudgetOfSchema
 
-    init(file: SchemaFile, shapes: RuleShapes, runner: Bool) {
+    /// A batch runner's index of the file's types by name (``typesByName(_:)``), made once.
+    let typeIndex: [String: TypeDef]
+
+    /// A compiler of `file`'s rules; `loadCost` is the load cost of the
+    /// schema's files compiled before it (§7.8: one budget per schema).
+    init(file: SchemaFile, shapes: RuleShapes, runner: Bool, loadCost: Int = 0) {
         self.file = file
         self.r = file.rules
         self.shapes = shapes
         self.runner = runner
+        self.loadCost = loadCost
+        self.typeIndex = runner ? typesByName(file) : [:]
     }
 
     func invalid(_ at: Int, _ message: String) -> SchemaFailure { SchemaFailure(at, .ruleInvalid, message) }
@@ -287,6 +307,7 @@ struct RuleCompiler {
         let captures = try checkPatternScope(p.body, taken: &taken)
         let env = captureEnv(captures)
         for c in p.conditions {
+            try checkTextKinds(c.otherwise, c.pos)
             guard case .expr(let root) = c.form else {
                 throw invalid(c.pos, "a named pattern's conditions are expressions: is stands only in a clause")
             }
@@ -303,8 +324,10 @@ struct RuleCompiler {
         whole.tagged = s.tagged || conditional
         whole.captures = s.captures + (conditional ? 1 : 0)
         try checkPatternSize(p.body, whole, summaries, depth: s.depth)
+        try addLoadCost(whole, at: r.patterns[Int(p.body)].pos)
         var nodes = s.conditionNodes
         for c in p.conditions {
+            try checkTextSize(c.otherwise, c.pos)
             guard case .expr(let root) = c.form else { continue }
             let (n, d) = exprSize(root)
             nodes = capAdd(nodes, n)
@@ -359,7 +382,7 @@ struct RuleCompiler {
                 rule.pos, "a rule stands only on a variant written directly as the type: type T = closed < … >")
         }
         guard def.params.isEmpty else { throw invalid(rule.pos, "a rule stands only on a type without parameters") }
-        if runner, let name = undefinedReached(def, in: file) {
+        if runner, let name = undefinedReached(def, byName: typeIndex) {
             throw invalid(rule.pos, "the shape of \(def.name) reaches \(name), which the file doesn't define")
         }
         guard !rule.clauses.isEmpty else { throw invalid(rule.pos, "a rule has at least one clause after by") }
@@ -387,17 +410,20 @@ struct RuleCompiler {
             }
         }
         // 2. Scope and kinds.
+        try checkTextKinds(rule.by, rule.pos)
         var clauseCaptures: [Int: [[CaptureInfo]]] = [:]
         for (ci, clause) in rule.clauses.enumerated() {
             switch clause {
-            case .tag(let p, _, _):
+            case .tag(let p, let otherwise, let at):
                 var taken = Set<String>()
                 clauseCaptures[ci] = [try checkPatternScope(p, taken: &taken)]
+                try checkTextKinds(otherwise, at)
             case .cases(_, let conditions, _):
                 var taken = Set(binders[ci]!.map(\.name))
                 var env: [String: Var] = Dictionary(binders[ci]!.map { ($0.name, Var(kind: $0.kind)) }) { a, _ in a }
                 var all: [[CaptureInfo]] = []
                 for c in conditions {
+                    try checkTextKinds(c.otherwise, c.pos)
                     switch c.form {
                     case .match(let name, let at, let p):
                         guard env[name]?.kind == .text, !env[name]!.capture else {
@@ -417,12 +443,15 @@ struct RuleCompiler {
             }
         }
         // 3. Size.
+        try checkTextSize(rule.by, rule.pos)
         for clause in rule.clauses {
             switch clause {
-            case .tag(let p, _, let at):
+            case .tag(let p, let otherwise, let at):
                 let sums = summarizePattern(p)
                 let s = sums[Int(p) - Int(r.patterns[Int(p)].start)]
                 try checkPatternSize(p, s, sums, depth: s.depth)
+                try addLoadCost(s, at: r.patterns[Int(p)].pos)
+                try checkTextSize(otherwise, at)
                 if s.conditionNodes > 4096 { throw tooLarge(at, "the clause's conditions have more than 4096 nodes") }
             case .cases(_, let conditions, let at):
                 var nodes = 0
@@ -432,12 +461,14 @@ struct RuleCompiler {
                         let sums = summarizePattern(p)
                         let s = sums[Int(p) - Int(r.patterns[Int(p)].start)]
                         try checkPatternSize(p, s, sums, depth: s.depth)
+                        try addLoadCost(s, at: r.patterns[Int(p)].pos)
                         nodes = capAdd(nodes, s.conditionNodes)
                     case .expr(let root):
                         let (n, dp) = exprSize(root)
                         if dp > 128 { throw tooLarge(c.pos, "a condition nested deeper than 128 levels") }
                         nodes = capAdd(nodes, n)
                     }
+                    try checkTextSize(c.otherwise, c.pos)
                 }
                 if nodes > 4096 { throw tooLarge(at, "the clause's conditions have more than 4096 nodes") }
             }
@@ -709,16 +740,18 @@ struct RuleCompiler {
             case .literal(let t):
                 s.nodes = 1 + t.count
                 s.positions = t.count
+                s.runs = t.count
                 s.nullable = t.isEmpty
                 s.digitsOnly = t.allSatisfy { (0x30...0x39).contains($0.value) }
                 s.longest = t.count
                 s.bound = t.count
             case .range:
-                s = PatternSummary(nodes: 1, positions: 1, longest: 1, bound: 1)
+                s = PatternSummary(nodes: 1, positions: 1, runs: 1, longest: 1, bound: 1)
             case .ref(let name):
                 if let set = CodePointSet.builtin(name) ?? charsets[name] {
                     s = PatternSummary(
-                        nodes: 1, positions: 1, digitsOnly: set.isSubset(of: .digit), longest: 1, bound: 1)
+                        nodes: 1, positions: 1, runs: set.ranges.count, digitsOnly: set.isSubset(of: .digit),
+                        longest: 1, bound: 1)
                 } else if let info = namedIndex[name].flatMap({ named[$0] }) {
                     s = info.summary
                     s.depth = info.summary.depth + 1
@@ -734,6 +767,7 @@ struct RuleCompiler {
                 for c in items.map(ch) {
                     s.nodes = capAdd(s.nodes, c.nodes)
                     s.positions = capAdd(s.positions, c.positions)
+                    s.runs = capAdd(s.runs, c.runs)
                     s.tagged = s.tagged || c.tagged
                     s.captures = capAdd(s.captures, c.captures)
                     s.depth = max(s.depth, c.depth)
@@ -748,6 +782,7 @@ struct RuleCompiler {
                 for c in items.map(ch) {
                     s.nodes = capAdd(s.nodes, c.nodes)
                     s.positions = capAdd(s.positions, c.positions)
+                    s.runs = capAdd(s.runs, c.runs)
                     s.tagged = s.tagged || c.tagged
                     s.captures = capAdd(s.captures, c.captures)
                     s.depth = max(s.depth, c.depth)
@@ -777,6 +812,7 @@ struct RuleCompiler {
                     // n copies, and a star of one more.
                     s.nodes = capAdd(capAdd(1, capMul(n, p.nodes)), capAdd(1, p.nodes))
                     s.positions = capMul(n + 1, p.positions)
+                    s.runs = capMul(n + 1, p.runs)
                     s.longest = p.longest == 0 ? 0 : nil
                     s.bound = p.longest == 0 ? 0 : nil
                 } else {
@@ -784,6 +820,7 @@ struct RuleCompiler {
                     // One sequence of m copies, the last m - n in options.
                     s.nodes = capAdd(capAdd(1, capMul(m, p.nodes)), max(m - n, 0))
                     s.positions = capMul(m, p.positions)
+                    s.runs = capMul(m, p.runs)
                     s.longest = m == 0 ? 0 : p.longest.map { capMul(m, $0) }
                     s.bound = m == 0 ? 0 : p.bound.map { capMul(m, $0) }
                     s.conditionNodes = capMul(p.conditionNodes, m)
@@ -843,6 +880,41 @@ struct RuleCompiler {
         if whole.nodes > 65536 { throw tooLarge(at, "the pattern has more than 65,536 nodes") }
         if whole.captures > 32 { throw tooLarge(at, "the pattern has more than 32 captures") }
         if depth > 128 { throw tooLarge(at, "the pattern is nested deeper than 128 levels") }
+    }
+
+    /// Adds one use's cost, `N + P × (P + R)`, to the schema's load cost
+    /// (§7.8), in the size step, before its automaton is built; the use that
+    /// brings it above 2²⁴ is `rule-too-large`.
+    mutating func addLoadCost(_ s: PatternSummary, at: Int) throws(SchemaFailure) {
+        let cost = capAdd(s.nodes, capMul(s.positions, capAdd(s.positions, s.runs)))
+        loadCost = min(capAdd(loadCost, cost), loadBudget + 1)
+        if loadCost > loadBudget {
+            throw tooLarge(at, "the schema's patterns cost more than \(loadBudget) to load (spec/rules.md §7.8)")
+        }
+    }
+
+    /// The characters of a text, a `by` or an `otherwise` (§4.1), in the
+    /// scope and kinds step: no control, bidirectional control, U+2028 or U+2029.
+    func checkTextKinds(_ text: String?, _ at: Int) throws(SchemaFailure) {
+        guard let text else { return }
+        for c in text.unicodeScalars {
+            switch c.value {
+            case 0...0x1F, 0x7F...0x9F, 0x202A...0x202E, 0x2066...0x2069, 0x2028, 0x2029:
+                let hex = String(c.value, radix: 16, uppercase: true)
+                throw invalid(
+                    at,
+                    "a text of a rule (by, otherwise) holds U+\(String(repeating: "0", count: max(0, 4 - hex.count)))\(hex), a control character"
+                )
+            default: continue
+            }
+        }
+    }
+
+    /// The length of a text (§4.1), in the size step: at most 512 code points.
+    func checkTextSize(_ text: String?, _ at: Int) throws(SchemaFailure) {
+        if let text, text.unicodeScalars.count > 512 {
+            throw tooLarge(at, "a text of a rule (by, otherwise) has more than 512 characters")
+        }
     }
 
     // ── expressions: size ───────────────────────────────────────
@@ -1271,6 +1343,19 @@ struct RuleCompiler {
                 let first = x.nodes[Int(root)].start
                 let slice = x.nodes[Int(first)...Int(root)].map { $0.moved(by: -first, tags: 0) }
                 x.nodes.removeLast(x.nodes.count - Int(first))
+                // A part without positions or tags reads the empty text one way
+                // and nothing else, as "" does: its copies are one "" (§9.6:
+                // what loading builds stays within the use's cost).
+                let bare = !slice.contains { n in
+                    switch n.form {
+                    case .pos, .tag: true
+                    default: false
+                    }
+                }
+                if bare {
+                    map[i - start] = x.add(.empty)
+                    continue
+                }
                 let n = lo.capped(255)
                 let total = open ? n + 1 : (hi ?? lo).capped(255)
                 var copies: [Int32] = []
@@ -1332,23 +1417,36 @@ func compare(_ op: BinaryOp, _ x: Int64, _ y: Int64) -> Bool {
 /// and the parameters it names that `def` doesn't have (`closed < T tring >`).
 func undefinedNames(_ def: TypeDef, in file: SchemaFile) -> [String] {
     let defined = Set(file.types.map(\.name))
+    return undefinedNames(def) { defined.contains($0) }
+}
+
+/// ``undefinedNames(_:in:)`` with a test of the file's type names: a caller
+/// that asks for each type makes its index once (one per type would take
+/// time quadratic in the types).
+func undefinedNames(_ def: TypeDef, defined: (String) -> Bool) -> [String] {
     var out: [String] = []
     def.type.walk { t in
-        if let n = t.name, preludeTypes[n] == nil, !defined.contains(n) { out.append(n) }
+        if let n = t.name, preludeTypes[n] == nil, !defined(n) { out.append(n) }
         if case .param(let p) = t.form, !def.params.contains(p) { out.append(p) }
-        for sp in t.spreads where !defined.contains(sp.name) && preludeTypes[sp.name] == nil { out.append(sp.name) }
+        for sp in t.spreads where !defined(sp.name) && preludeTypes[sp.name] == nil { out.append(sp.name) }
     }
     return out
 }
 
+/// The file's types by name, the first of each: the index of
+/// ``undefinedReached(_:byName:)``.
+func typesByName(_ file: SchemaFile) -> [String: TypeDef] {
+    Dictionary(file.types.map { ($0.name, $0) }) { a, _ in a }
+}
+
 /// The first type the shape of `def` reaches, directly or through the
-/// file's types it names, that neither the file nor the prelude defines.
-func undefinedReached(_ def: TypeDef, in file: SchemaFile) -> String? {
-    let byName = Dictionary(file.types.map { ($0.name, $0) }) { a, _ in a }
+/// file's types it names (`byName`, ``typesByName(_:)``), that neither the
+/// file nor the prelude defines.
+func undefinedReached(_ def: TypeDef, byName: [String: TypeDef]) -> String? {
     var seen: Set<String> = [def.name]
     var stack = [def]
     while let d = stack.popLast() {
-        if let missing = undefinedNames(d, in: file).first { return missing }
+        if let missing = undefinedNames(d, defined: { byName[$0] != nil }).first { return missing }
         var named: [String] = []
         d.type.walk { t in
             if let n = t.name { named.append(n) }

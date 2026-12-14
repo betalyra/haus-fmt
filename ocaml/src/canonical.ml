@@ -7,15 +7,18 @@ let too_many path max =
   Error.raise_path "too-many-nodes" path
     (Printf.sprintf "the value would write more than %d values" max)
 
-(* Adds the canonical form of [v] to [b]; errors at [path]. *)
-let add ?(max_nodes = Limits.default.max_nodes) ?(path = "$") b (v : Value.t) =
+(* Adds the canonical form of [v] to [b]; errors at [path]. A value that
+   exists is within the limits it was built or parsed with, so nothing is
+   counted by default (spec §7, "Size"); [max_nodes] bounds the values
+   written only when it is given. *)
+let add ?(max_nodes = max_int) ?(path = "$") b (v : Value.t) =
   let nodes = ref 0 in
   let stack = ref [ V v ] in
   let push w = stack := w :: !stack in
-  let rec push_list sep close = function
-    | [] -> push (Lit close)
-    | [ x ] -> push (Lit close); push (V x)
-    | x :: rest -> push_list sep close rest; push (Lit sep); push (V x)
+  (* the items pushed from the last, in a loop: a list of any length *)
+  let push_list sep close xs =
+    push (Lit close);
+    List.iteri (fun i x -> if i > 0 then push (Lit sep); push (V x)) (List.rev xs)
   in
   while !stack <> [] do
     let w = List.hd !stack in
@@ -30,23 +33,24 @@ let add ?(max_nodes = Limits.default.max_nodes) ?(path = "$") b (v : Value.t) =
         | Value.Number n -> Buffer.add_string b n
         | Value.String s -> Escape.add_string b s
         | Value.Bytes s -> Escape.add_bytes b s
-        | Value.Array xs ->
+        | Value.Array (xs, _) ->
             Buffer.add_char b '[';
             push_list "," "]" xs
-        | Value.Record fs ->
+        | Value.Record (fs, _) ->
             Buffer.add_char b '{';
             let sorted = List.stable_sort (fun (a, _) (c, _) -> String.compare a c) fs in
-            let rec go = function
-              | [] -> push (Lit "}")
-              | [ (k, x) ] -> push (Lit "}"); push (V x); push (Key k)
-              | (k, x) :: rest -> go rest; push (Lit ","); push (V x); push (Key k)
-            in
-            go sorted
-        | Value.Variant (t, []) -> Buffer.add_string b t
-        | Value.Variant (t, [ (Value.Record _ as r) ]) ->
+            push (Lit "}");
+            List.iteri
+              (fun i (k, x) ->
+                if i > 0 then push (Lit ",");
+                push (V x);
+                push (Key k))
+              (List.rev sorted)
+        | Value.Variant (t, [], _) -> Buffer.add_string b t
+        | Value.Variant (t, [ (Value.Record _ as r) ], _) ->
             Buffer.add_string b t;
             push (V r)
-        | Value.Variant (t, args) ->
+        | Value.Variant (t, args, _) ->
             Buffer.add_string b t;
             Buffer.add_char b '(';
             push_list "," ")" args)

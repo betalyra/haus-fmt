@@ -317,18 +317,19 @@ NOT read `node_modules`, which the cases check.
   No case has it yet: Cargo passes packages through build-script metadata,
   which a file tree can't express, and `haus-build` runs the core cases.
 
-There are 93 cases, all `"core"`; 4 of them have `os: "unix"`, and 2
+There are 102 cases, all `"core"`; 4 of them have `os: "unix"`, and 2
 `unmodelled` (below).
 
 **The 1.0 core and the package layer.** The specification freezes its core
 at 1.0, and the package layer has a version of its own (spec §10,
 [`../spec/packages.md`](../spec/packages.md)). The cases are told apart by
-their `mode`, without a field of their own: the 41 cases with
+their `mode`, without a field of their own: the 47 cases with
 `mode: Explicit {}` (all `"core"`) give the build no package, so they test
 only what the core defines (relative imports, the root, the files a build
-reads, the import rules); the other 52 give it packages and test the package
+reads, the import rules, ids, a package's `schema.haus` as the entry file);
+the other 55 give it packages and test the package
 layer as well. A binding that implements the core but finds no packages runs
-the 41 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
+the 47 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
 others too. (The `ecosystem` `"core"` is another thing: every implementation
 runs those cases.)
 
@@ -345,8 +346,15 @@ has no permissions); it skips it and names it, and the bindings run it.
 
 `expect` is the result:
 
-- `Ok { packages }`: the schema loads, and `packages` lists every package it
+- `Ok { packages, ids? }`: the schema loads, and `packages` lists every package it
   reaches, as `name@version` (the version of its `package.haus`), sorted.
+  `ids`, when there, gives the ids (spec §13.3, "Identity") of types the
+  entry file defines or imports, by the name the entry file uses:
+  `Id(name, id)`, that exact id: a type of a standard module, a package, or
+  a file, whose id is the same in every binding (`./app#Root` for
+  `app.schema.haus` at the root). A runner whose binding doesn't expose type
+  ids skips the comparison and says so. (`FileId(name)`, an id that only
+  started with `./`, is gone: file ids are exact now.)
 - `Err { code, mentions?, hides? }`: loading fails with the error code `code`.
   The message must contain each string of `mentions` and none of `hides`.
   Paths in `mentions` use `/`; adapters compare them with every `\` in the

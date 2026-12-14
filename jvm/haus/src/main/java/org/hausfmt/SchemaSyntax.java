@@ -1177,6 +1177,26 @@ final class SchemaSyntax {
     }
   }
 
+  /**
+   * Whether a name is a name of a path as an import spells it (grammar.ebnf {@code path_name}):
+   * {@code [A-Za-z0-9_-]} then {@code [A-Za-z0-9_.-]}. Also every name from the root to the entry
+   * file (spec §13.3, packages.identity.entry-names).
+   */
+  static boolean isPathName(String name) {
+    if (name.isEmpty() || name.charAt(0) == '.') {
+      return false;
+    }
+    for (int i = 0; i < name.length(); i++) {
+      char c = name.charAt(i);
+      boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+          || c == '.';
+      if (!ok) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** The package a package import names, without its {@code @major}. */
   static String packageOf(String module) {
     int at = module.indexOf('@', 1);

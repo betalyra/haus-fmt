@@ -33,6 +33,14 @@ pub const MAX_NODES: u64 = 4096;
 pub const MAX_PATTERN_NODES: u64 = 65_536;
 pub const MAX_NESTING: u64 = 128;
 pub const MAX_EXAMPLES: usize = 64;
+/// The load cost of one schema (§7.8): 2²⁴, one budget for every file it loads.
+pub const MAX_LOAD_COST: u64 = 1 << 24;
+/// The load cost of std/time's patterns (§7.8): its types are built in and
+/// their rules compiled apart, so a schema that imports std/time pays for
+/// them once, at its first import (a test checks the number).
+pub const STD_TIME_COST: u64 = 75_543;
+/// The characters of a text, `by` or `otherwise`, after escapes (§4.1).
+pub const MAX_TEXT: usize = 512;
 /// The string limit of core §7: the interval of `len`.
 const MAX_STRING: i128 = 16 * 1024 * 1024;
 
@@ -124,6 +132,8 @@ pub struct Compiled {
     /// Each type of the file, in source order, and the index of its rule
     /// in the program (None for a type without a rule).
     pub types: Vec<(String, Option<u32>)>,
+    /// The schema's load cost after this file's uses (§7.8), saturating.
+    pub cost: u64,
 }
 
 impl Compiled {
@@ -133,8 +143,16 @@ impl Compiled {
     }
 }
 
-/// Runs the load checks on a file's definitions, in source order.
+/// Runs the load checks on a file's definitions, in source order, with a
+/// load budget of its own.
 pub fn compile(ast: &Ast, items: &[Item], shapes: &dyn Shapes) -> R<Compiled> {
+    compile_in(ast, items, shapes, 0)
+}
+
+/// Runs the load checks on a file's definitions, in source order; `spent`
+/// is the schema's load cost before them (§7.8: one budget for every file a
+/// compile loads), and [`Compiled::cost`] the cost after them.
+pub fn compile_in(ast: &Ast, items: &[Item], shapes: &dyn Shapes, spent: u64) -> R<Compiled> {
     let mut c = Compiler {
         ast,
         shapes,
@@ -146,6 +164,7 @@ pub fn compile(ast: &Ast, items: &[Item], shapes: &dyn Shapes) -> R<Compiled> {
         kinds: HashMap::new(),
         program: Program::default(),
         types: vec![],
+        cost: spent,
     };
     for item in items {
         match item {
@@ -157,7 +176,7 @@ pub fn compile(ast: &Ast, items: &[Item], shapes: &dyn Shapes) -> R<Compiled> {
     }
     match c.fns.iter().find(|f| !f.used) {
         Some(f) => invalid(f.pos, format!("no definition calls the function {}", f.name)),
-        None => Ok(Compiled { program: c.program, types: c.types }),
+        None => Ok(Compiled { program: c.program, types: c.types, cost: c.cost }),
     }
 }
 
@@ -329,10 +348,22 @@ struct Stats {
     bound: Option<u64>,
     /// The nodes of the conditions of the named patterns it uses.
     cond_nodes: u64,
+    /// `R` of the load cost (§7.8): the sum over its positions of the
+    /// ranges (maximal runs) of each position's set.
+    ranges: u64,
 }
 
-fn leaf(n: u64, nodes: u64, digits: bool) -> Stats {
+impl Stats {
+    /// Its load cost as a use (§7.8): `N + P × (P + R)`, saturating.
+    fn cost(&self) -> u64 {
+        self.nodes.saturating_add(self.positions.saturating_mul(self.positions.saturating_add(self.ranges)))
+    }
+}
+
+/// `n` positions with `ranges` ranges among them.
+fn leaf(n: u64, nodes: u64, digits: bool, ranges: u64) -> Stats {
     Stats {
+        ranges,
         positions: n,
         nodes,
         captures: 0,
@@ -342,6 +373,48 @@ fn leaf(n: u64, nodes: u64, digits: bool) -> Stats {
         max: Some(n),
         bound: Some(n),
         cond_nodes: 0,
+    }
+}
+
+/// `ranges` as maximal runs of consecutive code points, sorted: the same
+/// set, which counts these runs as its ranges (§7.8).
+fn merged(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for (lo, hi) in ranges {
+        match out.last_mut() {
+            Some(last) if lo <= last.1.saturating_add(1) => last.1 = last.1.max(hi),
+            _ => out.push((lo, hi)),
+        }
+    }
+    out
+}
+
+/// The characters of a text (§4.1), step 2: after escapes, no control
+/// character (C0, DEL, C1), no bidirectional control, neither U+2028 nor
+/// U+2029.
+fn text_chars(text: Option<&str>, pos: usize) -> R<()> {
+    let bad = |c: char| {
+        c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+    };
+    match text.and_then(|t| t.chars().find(|c| bad(*c))) {
+        Some(c) => invalid(
+            pos,
+            format!(
+                "a text (by, otherwise) holds U+{:04X}: no control or bidirectional control character, nor U+2028 or \
+                 U+2029",
+                c as u32
+            ),
+        ),
+        None => Ok(()),
+    }
+}
+
+/// The length of a text (§4.1), step 3: at most [`MAX_TEXT`] code points.
+fn text_len(text: Option<&str>, pos: usize) -> R<()> {
+    match text.map_or(0, |t| t.chars().count()) > MAX_TEXT {
+        true => too_large(pos, format!("a text (by, otherwise) has more than {MAX_TEXT} characters")),
+        false => Ok(()),
     }
 }
 
@@ -380,6 +453,10 @@ struct PatInfo {
     nest: u64,
     /// Its conditions' index in the program, if it has conditions.
     program: Option<u32>,
+    /// The automaton built for its ambiguity check, kept when it tags
+    /// nothing (no capture, no condition anywhere in it): `s is p` and
+    /// `where tag is p` then use it as it is, instead of building it again.
+    alone: Option<haus::rules::Automaton>,
 }
 
 struct Compiler<'a> {
@@ -395,6 +472,8 @@ struct Compiler<'a> {
     kinds: HashMap<usize, (Vec<Kind>, Kind)>,
     program: Program,
     types: Vec<(String, Option<u32>)>,
+    /// The schema's load cost so far (§7.8), saturating: its earlier files' too.
+    cost: u64,
 }
 
 /// A clause's `is` after scope and kinds: its argument, pattern and position.
@@ -439,6 +518,23 @@ impl<'a> Compiler<'a> {
         self.names.insert(name.text.clone(), def);
     }
 
+    /// Adds the cost of a use, `stats` (§7.8), to the schema's load cost: the
+    /// use that brings it above [`MAX_LOAD_COST`] is `rule-too-large`.
+    fn add_cost(&mut self, stats: &Stats, pos: usize) -> R<()> {
+        self.cost = self.cost.saturating_add(stats.cost());
+        match self.cost > MAX_LOAD_COST {
+            true => too_large(
+                pos,
+                format!(
+                    "the patterns of this schema cost more than {MAX_LOAD_COST} to load (§7.8: each use costs its \
+                     nodes + positions × (positions + ranges)); this one costs {}",
+                    stats.cost()
+                ),
+            ),
+            false => Ok(()),
+        }
+    }
+
     // ── chars ───────────────────────────────────────────────────
 
     fn chars(&mut self, name: &Name, items: &[CharsItem], pos: usize) -> R<()> {
@@ -462,7 +558,7 @@ impl<'a> Compiler<'a> {
             }
         }
         self.define(name, Def::Class(self.classes.len()));
-        self.classes.push(ranges);
+        self.classes.push(merged(ranges));
         Ok(())
     }
 
@@ -507,6 +603,7 @@ impl<'a> Compiler<'a> {
             };
             let scope = Scope { caps: &caps, ..NO_SCOPE };
             self.condition(e, scope, c.pos)?;
+            text_chars(c.otherwise.as_deref(), c.pos)?;
             exprs.push((e, c.otherwise.clone()));
         }
         // 3. Size, as if used alone: its own marker counts when it has conditions.
@@ -516,6 +613,11 @@ impl<'a> Compiler<'a> {
         nesting(body_nest.max(cond_nest), pos)?;
         let alone = Stats { captures: own.captures.saturating_add(u64::from(!exprs.is_empty())), ..own };
         self.check_limits(body, &stats, &alone, !exprs.is_empty(), pos)?;
+        // Its definition is a use (§7.8): built for the ambiguity check below.
+        self.add_cost(&own, pos)?;
+        for c in conds {
+            text_len(c.otherwise.as_deref(), c.pos)?;
+        }
         let own_nodes = exprs.iter().fold(0u64, |n, (e, _)| n.saturating_add(self.affine(*e, &[]).c));
         if own_nodes.saturating_add(own.cond_nodes) > MAX_NODES {
             return too_large(pos, format!("the conditions of {} have more than {MAX_NODES} nodes", name.text));
@@ -534,11 +636,15 @@ impl<'a> Compiler<'a> {
         let top = {
             let mut b = Builder::new();
             let g = self.expand(body, &mut b, &mut x, &caps);
-            b.finish(g, x.slots).map(|_| ())
+            b.finish(g, x.slots)
         };
-        if let Err(w) = top {
-            return invalid(pos, format!("the pattern {} is ambiguous: {} has two readings", name.text, show(&w)));
-        }
+        let automaton = match top {
+            Ok(automaton) => automaton,
+            Err(w) => {
+                return invalid(pos, format!("the pattern {} is ambiguous: {} has two readings", name.text, show(&w)));
+            }
+        };
+        let alone = (x.slots == 0 && exprs.is_empty()).then_some(automaton);
         // Its conditions, lowered once; each use locates its captures.
         let program = match exprs.is_empty() {
             true => None,
@@ -551,8 +657,28 @@ impl<'a> Compiler<'a> {
             }
         };
         self.define(name, Def::Pat(self.pats.len()));
-        self.pats.push(PatInfo { body, conds: exprs, caps, stats: own, own_nodes, bound, nest: body_nest, program });
+        self.pats.push(PatInfo {
+            body,
+            conds: exprs,
+            caps,
+            stats: own,
+            own_nodes,
+            bound,
+            nest: body_nest,
+            program,
+            alone,
+        });
         Ok(())
+    }
+
+    /// The automaton of the pattern `p`, if it is a named pattern used alone
+    /// whose automaton was kept where it is defined ([`PatInfo::alone`]).
+    fn kept(&self, p: P) -> Option<haus::rules::Automaton> {
+        let Pat::Ref(name) = self.ast.pat(p) else { return None };
+        match self.names.get(&name.text) {
+            Some(Def::Pat(i)) => self.pats[*i].alone.clone(),
+            _ => None,
+        }
     }
 
     // ── types ───────────────────────────────────────────────────
@@ -613,7 +739,8 @@ impl<'a> Compiler<'a> {
                 cases.push(args);
             }
         }
-        // 2. Scope and kinds, in source order.
+        // 2. Scope and kinds, in source order: the `by`'s characters first.
+        text_chars(Some(&rule.by), rule.pos)?;
         let mut states = vec![];
         let mut arg_cases = cases.iter();
         for c in &rule.clauses {
@@ -622,23 +749,27 @@ impl<'a> Compiler<'a> {
                     let args = arg_cases.next().expect("one per case clause");
                     Step::Case(self.scope_clause(*binder, args, conds, *pos)?)
                 }
-                Clause::Tag { pattern, pos, .. } => {
+                Clause::Tag { pattern, pos, otherwise } => {
                     // Its captures are checked after the match, and seen by no condition.
                     let mut caps = vec![];
                     self.scope_pattern(*pattern, &[], &mut caps, *pos)?;
+                    text_chars(otherwise.as_deref(), *pos)?;
                     Step::Tag(caps)
                 }
             });
         }
-        // 3. Size.
+        // 3. Size: the `by`'s length first.
+        text_len(Some(&rule.by), rule.pos)?;
         for (c, state) in rule.clauses.iter().zip(&states) {
             match (c, state) {
                 (Clause::Case { conds, pos, .. }, Step::Case(s)) => self.size_clause(conds, s, *pos)?,
-                (Clause::Tag { pattern, pos, .. }, _) => {
+                (Clause::Tag { pattern, pos, otherwise }, _) => {
                     nesting(self.pat_depth(*pattern), *pos)?;
                     let stats = self.pat_stats(*pattern);
                     let top = stats[stats.len() - 1];
                     self.check_limits(*pattern, &stats, &top, false, *pos)?;
+                    self.add_cost(&top, *pos)?;
+                    text_len(otherwise.as_deref(), *pos)?;
                     if top.cond_nodes > MAX_NODES {
                         let message = format!("the tag clause's conditions have more than {MAX_NODES} nodes");
                         return too_large(*pos, message);
@@ -669,7 +800,10 @@ impl<'a> Compiler<'a> {
                     out.clauses.push(self.compile_clause(tag, conds, s)?);
                 }
                 (Clause::Tag { pattern, otherwise, pos }, Step::Tag(caps)) => {
-                    let (automaton, checks) = self.automaton(*pattern, 0, &caps, *pos)?;
+                    let (automaton, checks) = match self.kept(*pattern) {
+                        Some(kept) => (kept, vec![]),
+                        None => self.automaton(*pattern, 0, &caps, *pos)?,
+                    };
                     if !accepts_only_tags(&automaton) {
                         let message = format!(
                             "the tag pattern of {} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)",
@@ -805,12 +939,14 @@ impl<'a> Compiler<'a> {
                     tests.push(None);
                 }
             }
+            text_chars(c.otherwise.as_deref(), c.pos)?;
         }
         Ok(Scoped { binds, caps, tests })
     }
 
-    /// Step 3 of a case clause: nesting, each pattern's limits, and the nodes of its conditions.
-    fn size_clause(&self, conds: &[Cond], s: &Scoped, pos: usize) -> R<()> {
+    /// Step 3 of a case clause: nesting, each pattern's limits and load
+    /// cost, the length of its texts, and the nodes of its conditions.
+    fn size_clause(&mut self, conds: &[Cond], s: &Scoped, pos: usize) -> R<()> {
         let mut nodes = 0u64;
         for (c, test) in conds.iter().zip(&s.tests) {
             match (&c.test, test) {
@@ -819,6 +955,7 @@ impl<'a> Compiler<'a> {
                     let stats = self.pat_stats(*pattern);
                     let top = stats[stats.len() - 1];
                     self.check_limits(*pattern, &stats, &top, false, c.pos)?;
+                    self.add_cost(&top, c.pos)?;
                     nodes = nodes.saturating_add(top.cond_nodes);
                 }
                 (SynTest::Expr(e), _) => {
@@ -826,6 +963,7 @@ impl<'a> Compiler<'a> {
                     nodes = nodes.saturating_add(self.affine(*e, &[]).c);
                 }
             }
+            text_len(c.otherwise.as_deref(), c.pos)?;
         }
         match nodes > MAX_NODES {
             true => too_large(pos, format!("the clause's conditions have more than {MAX_NODES} nodes")),
@@ -864,12 +1002,16 @@ impl<'a> Compiler<'a> {
                     let (first, end) = is.caps;
                     let own = &s.caps[first..end];
                     let mut x = Expansion { run, slots: 0, checks: vec![], slot_of: HashMap::new() };
-                    let automaton = {
-                        let mut b = Builder::new();
-                        let g = self.expand(*pattern, &mut b, &mut x, own);
-                        b.finish(g, x.slots).or_else(|w| {
-                            invalid(c.pos, format!("the pattern is ambiguous: {} has two readings", show(&w)))
-                        })?
+                    // A named pattern used alone that tags nothing: the automaton of its definition.
+                    let automaton = match self.kept(*pattern) {
+                        Some(kept) => kept,
+                        None => {
+                            let mut b = Builder::new();
+                            let g = self.expand(*pattern, &mut b, &mut x, own);
+                            b.finish(g, x.slots).or_else(|w| {
+                                invalid(c.pos, format!("the pattern is ambiguous: {} has two readings", show(&w)))
+                            })?
+                        }
                     };
                     for (k, cap) in own.iter().enumerate() {
                         let slot = x.slot_of[&cap.node] as u32;
@@ -905,9 +1047,12 @@ impl<'a> Compiler<'a> {
         let at = |out: &Vec<Stats>, p: P| out[(p - first) as usize];
         for id in tree {
             let s = match self.ast.pat(id) {
-                Pat::Lit(cs) => leaf(cs.len() as u64, 1 + cs.len() as u64, cs.iter().all(char::is_ascii_digit)),
-                Pat::Range(a, b) => leaf(1, 1, a.chars().chain(b.chars()).all(|c| c.is_ascii_digit())),
-                Pat::Class(c) => leaf(1, 1, *c == Builtin::Digit),
+                Pat::Lit(cs) => {
+                    let n = cs.len() as u64;
+                    leaf(n, 1 + n, cs.iter().all(char::is_ascii_digit), n)
+                }
+                Pat::Range(a, b) => leaf(1, 1, a.chars().chain(b.chars()).all(|c| c.is_ascii_digit()), 1),
+                Pat::Class(c) => leaf(1, 1, *c == Builtin::Digit, c.ranges().len() as u64),
                 Pat::Seq(ps) => {
                     let s = ps
                         .iter()
@@ -922,6 +1067,7 @@ impl<'a> Compiler<'a> {
                             max: sum_opt(a.max, b.max),
                             bound: sum_opt(a.bound, b.bound),
                             cond_nodes: a.cond_nodes.saturating_add(b.cond_nodes),
+                            ranges: a.ranges.saturating_add(b.ranges),
                         })
                         .expect("a sequence has parts");
                     Stats { nodes: s.nodes.saturating_add(1), ..s }
@@ -940,6 +1086,7 @@ impl<'a> Compiler<'a> {
                             max: a.max.zip(b.max).map(|(x, y)| x.max(y)),
                             bound: a.bound.zip(b.bound).map(|(x, y)| x.max(y)),
                             cond_nodes: a.cond_nodes.saturating_add(b.cond_nodes),
+                            ranges: a.ranges.saturating_add(b.ranges),
                         })
                         .expect("an alternative has parts");
                     Stats { nodes: s.nodes.saturating_add(1), ..s }
@@ -949,6 +1096,17 @@ impl<'a> Compiler<'a> {
                     Stats { min: 0, nodes: s.nodes.saturating_add(1), ..s }
                 }
                 Pat::Group(q) => at(&out, *q),
+                Pat::Star(q) => {
+                    let s = at(&out, *q);
+                    let longest = s.max.filter(|&m| m == 0);
+                    Stats {
+                        min: 0,
+                        nodes: s.nodes.saturating_add(1),
+                        max: longest,
+                        bound: s.bound.filter(|&m| m == 0),
+                        ..s
+                    }
+                }
                 Pat::Rep(q, lo, hi) => {
                     let s = at(&out, *q);
                     let lo64 = u64::try_from(*lo).unwrap_or(u64::MAX);
@@ -970,6 +1128,7 @@ impl<'a> Compiler<'a> {
                         max: times(s.max),
                         bound: times(s.bound),
                         cond_nodes: s.cond_nodes.saturating_mul(copies),
+                        ranges: s.ranges.saturating_mul(copies),
                         ..s
                     }
                 }
@@ -987,7 +1146,8 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 Pat::Ref(name) => match self.names.get(&name.text) {
-                    Some(Def::Class(k)) => leaf(1, 1, digits_only(&self.classes[*k])),
+                    // Its ranges are merged into maximal runs where it is defined.
+                    Some(Def::Class(k)) => leaf(1, 1, digits_only(&self.classes[*k]), self.classes[*k].len() as u64),
                     Some(Def::Pat(i)) => {
                         let info = &self.pats[*i];
                         let conds = !info.conds.is_empty();
@@ -1001,7 +1161,7 @@ impl<'a> Compiler<'a> {
                         }
                     }
                     // Not defined: scope reports it.
-                    _ => leaf(1, 1, false),
+                    _ => leaf(1, 1, false, 1),
                 },
             };
             out.push(s);
@@ -1020,8 +1180,8 @@ impl<'a> Compiler<'a> {
         for id in tree.clone().rev() {
             let k = (id - first) as usize;
             let p = self.ast.pat(id);
-            let rep = matches!(p, Pat::Rep(..));
-            let opt = matches!(p, Pat::Opt(_) | Pat::Alt(_)) || matches!(p, Pat::Rep(_, 0, _));
+            let rep = matches!(p, Pat::Rep(..) | Pat::Star(_));
+            let opt = matches!(p, Pat::Opt(_) | Pat::Alt(_) | Pat::Star(_)) || matches!(p, Pat::Rep(_, 0, _));
             for c in pat_children(p) {
                 let j = (c - first) as usize;
                 in_rep[j] = in_rep[k] || rep;
@@ -1131,7 +1291,7 @@ impl<'a> Compiler<'a> {
                     _ => 0,
                 },
                 Pat::Seq(ps) | Pat::Alt(ps) => ps.iter().map(at).max().unwrap_or(0),
-                Pat::Opt(q) | Pat::Rep(q, ..) => at(q),
+                Pat::Opt(q) | Pat::Star(q) | Pat::Rep(q, ..) => at(q),
             };
             out.push(d);
         }
@@ -1208,6 +1368,10 @@ impl<'a> Compiler<'a> {
                 b.opt(g)
             }
             Pat::Group(q) => self.expand(*q, b, x, caps),
+            Pat::Star(q) => {
+                let g = self.expand(*q, b, x, caps);
+                b.star(g)
+            }
             Pat::Rep(q, lo, hi) => {
                 let (lo, hi) = (*lo as u32, hi.map(|h| h as u32));
                 let mut g = b.empty();

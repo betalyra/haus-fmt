@@ -63,7 +63,13 @@ checked against a `Stream` type is read item by item, so a syntax error ends
 its check after the errors of the items before it. The check stops after 200
 errors per file (hints don't count) and then says so (`note: order.haus:
 stopped after 200 errors; there may be more`, and `"stopped": true` with
-`--json`). `--first` stops at the first error of each file instead, keeping
+`--json`). Hints are capped too, at 200 per file, counted apart from errors:
+the rest are counted, not shown, and don't stop the check (`note: order.haus:
+4800 more hints not shown (after 200)`, and `"hintsNotShown": 4800`). What a
+diagnostic shows of the data is cut too: each key of the place in the value
+at 40 characters (`$.kkkk…`), and the source line to a window of at most 80
+characters around the column, marked with `…` where it is cut, its control
+and bidirectional characters escaped. `--first` stops at the first error of each file instead, keeping
 the hints found before it; on standard input, at the first error of the
 stream. The schema is, in this order:
 
@@ -187,6 +193,7 @@ value by value.
 | `files[].error` | why the file couldn't be read (then the exit code is 2) |
 | `files[].diagnostics[]` | the error form of spec §17, with `severity` first |
 | `files[].stopped` | `true` when the check stopped after 200 errors: the file may have more; absent otherwise |
+| `files[].hintsNotShown` | how many hints past the first 200 aren't listed; absent when none |
 | `severity` | `"error"` (fails the check), `"warning"` (schema files) or `"hint"` (data files) |
 | `code`, `message`, `hint`, `docs` | always: the [error code](/docs/errors), the message, a fix, its documentation |
 | `file` | when the place is in another file than the one checked: the data file's schema, when that schema is broken |

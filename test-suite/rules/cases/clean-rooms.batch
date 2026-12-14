@@ -3,7 +3,8 @@ parentheses (§9.2), digits only as written (§5.4), named patterns with
 conditions through other named patterns (§5.4), float set literals (§6.6),
 three quotes (§3.2), chained * (§6.2), kind errors in function bodies
 (§6.4), arguments passed on to unused parameters (§7.4), and core §14 in a
-runner (Appendix A).
+runner (Appendix A). Security round 2 (2026-12-13): two empty readings with
+the same tags are one, also before a position (§5.5, §9.6).
 
 === rules a len bound needs the capture unparenthesised: s is ({c: …}) has none (Python clean room)
 type T = closed < T String >
@@ -573,3 +574,31 @@ T 61 "a"
 00041 load ok
 00041 0 ok
 00041 1 err unknown-type
+
+=== rules two empty readings with the same tags are one, before a position: ("" | "") "a" (Zig; rules.md §5.5, §9.6)
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("" | "") "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00042 load ok
+00042 0 ok
+00042 1 no 6d
+
+=== rules the same inside a capture: {x: "" | ""} "a" (Zig; rules.md §5.5, §9.6)
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: "" | ""} "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61 "a"
+T 62 "b"
+=== expected
+00043 load ok
+00043 0 ok
+00043 1 no 6d

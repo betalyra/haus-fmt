@@ -37,6 +37,19 @@ pub const GRAPH: &str = "haus_graph.haus";
 /// it: `::haus_orders::__haus_deps::haus_money::Money`.
 pub const DEPS_MODULE: &str = "__haus_deps";
 
+/// The scope of the official packages, reserved for them (packages.md §3).
+const OFFICIAL_SCOPE: &str = "@haus-fmt/";
+
+/// The official packages (packages.md §3): name, manifest and schema, byte
+/// for byte the files of `extensions/` (a test checks it). A crate whose
+/// manifest takes one of these names must be byte for byte this package
+/// (`duplicate-package`), and any other name in the scope `@haus-fmt/` is
+/// no package's (`package-manifest`).
+pub(crate) const OFFICIAL: [(&str, &str, &str); 2] = [
+    ("@haus-fmt/money", include_str!("../official/money/package.haus"), include_str!("../official/money/schema.haus")),
+    ("@haus-fmt/geo", include_str!("../official/geo/package.haus"), include_str!("../official/geo/schema.haus")),
+];
+
 /// `package.haus`: `{ name: "@haus-fmt/money", version: "1.2.0" }`. Other
 /// fields are ignored (packages.md §4), except `rules`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +98,15 @@ impl Manifest {
                 "\"{}\" is not a package name: @org/name in lowercase, each part starting with a letter or digit, \
                  made of a-z, 0-9, -, . and _, and not node_modules, at most {MAX_NAME} characters",
                 quote(&name)
+            ));
+        }
+        if name.starts_with(OFFICIAL_SCOPE) && !OFFICIAL.iter().any(|(official, ..)| *official == name) {
+            let official: Vec<&str> = OFFICIAL.iter().map(|(official, ..)| *official).collect();
+            return Err(format!(
+                "\"{}\" is not a package name: the scope {OFFICIAL_SCOPE} is reserved for the official packages, \
+                 built in ({})",
+                quote(&name),
+                official.join(", ")
             ));
         }
         if !is_semver(&version) {
@@ -364,16 +386,34 @@ impl Crate {
     fn load(dir: &Path, krate: String) -> Result<Crate> {
         let dir = &dir.canonicalize().map_err(|e| Error::at(dir, ErrorCode::ImportNotFound, e))?;
         let mut files = FileCache::new();
-        let (manifest, _) = files.manifest(dir)?;
+        let (manifest, manifest_text) = files.manifest(dir)?;
         let path = dir.join(SCHEMA);
         let text = files.schema(&path, Kind::PackageSchema, || {
             format!("{} has no {SCHEMA} next to its manifest ({})", manifest.name, shown(dir))
         })?;
+        official_copy(&manifest.name, &manifest_text, &text, &krate)?;
         // Its own types are all that is read here: spreads of imported types are left in place.
         let file = syntax::parse_with_imported_spreads(&text).map_err(|e| Error::from(e).in_file(&path))?;
         imports_no_files(&manifest, &file, &text).map_err(|e| e.in_file(&path))?;
         let types = file.types.into_iter().map(|t| (t.name, t.params.len())).collect();
         Ok(Crate { manifest, dir: dir.to_owned(), krate, version: None, types, through: None })
+    }
+}
+
+/// An official package can't be replaced (packages.md §3): a crate whose
+/// manifest takes an official package's name must have its files byte for
+/// byte, else `duplicate-package`. Other names pass.
+fn official_copy(name: &str, manifest: &str, schema: &str, krate: &str) -> Result<()> {
+    match OFFICIAL.iter().find(|(official, ..)| *official == name) {
+        Some((_, m, s)) if (*m, *s) != (manifest, schema) => {
+            let reason = format!(
+                "{name} is an official package, built in, and the crate {krate} has a copy of it that differs \
+                 (its package.haus or schema.haus): an official package can't be replaced; depend on the \
+                 official crate of this haus-fmt-schema release"
+            );
+            Err(Error::new(ErrorCode::DuplicatePackage, reason))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -421,4 +461,56 @@ pub(crate) fn same_files(a: &Path, b: &Path) -> bool {
             .collect()
     };
     read(a).is_some_and(|a| read(b) == Some(a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Crate, Manifest, OFFICIAL};
+    use haus::ErrorCode;
+    use std::fs;
+    use std::path::Path;
+
+    /// The built-in texts are the files of extensions/, byte for byte.
+    #[test]
+    fn the_official_packages_are_the_files_of_extensions() {
+        let extensions = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+        for ((name, manifest, schema), dir) in OFFICIAL.into_iter().zip(["money", "geo"]) {
+            let read = |file: &str| fs::read_to_string(extensions.join(dir).join(file)).unwrap();
+            assert_eq!((manifest, schema), (read("package.haus").as_str(), read("schema.haus").as_str()), "{dir}");
+            assert_eq!(Manifest::parse(manifest).unwrap().name, name);
+        }
+    }
+
+    /// A package crate with `manifest` and `schema`, loaded as a dependency.
+    fn load(manifest: &str, schema: &str) -> crate::Result<Crate> {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("package.haus"), manifest).unwrap();
+        fs::write(dir.path().join("schema.haus"), schema).unwrap();
+        Crate::load(dir.path(), "dep".into())
+    }
+
+    /// A crate whose manifest says @haus-fmt/money must be the official
+    /// package byte for byte (packages.md §3, packages.official.not-replaced).
+    #[test]
+    fn an_official_package_is_byte_checked() {
+        let (_, manifest, schema) = OFFICIAL[0];
+        assert!(load(manifest, schema).is_ok());
+        let changed = schema.replace("EUR", "XEU");
+        assert_ne!(changed, schema, "the change changes the schema");
+        let e = load(manifest, &changed).err().expect("a changed copy is refused");
+        assert_eq!(e.code(), Some(ErrorCode::DuplicatePackage), "{e}");
+        let e = load(&format!("{manifest}\n"), schema).err().expect("a changed manifest is refused");
+        assert_eq!(e.code(), Some(ErrorCode::DuplicatePackage), "{e}");
+    }
+
+    /// Any other name in the scope @haus-fmt/ is no package's
+    /// (packages.md §3, packages.official.scope-reserved).
+    #[test]
+    fn the_official_scope_is_reserved() {
+        let e = load("{ name: \"@haus-fmt/uuid\", version: \"1.0.0\" }", "type Uuid = String").err().expect("refused");
+        assert_eq!(e.code(), Some(ErrorCode::PackageManifest), "{e}");
+        assert!(e.to_string().contains("@haus-fmt/uuid"), "{e}");
+        assert!(Manifest::parse("{ name: \"@haus-fmt/money2\", version: \"1.0.0\" }").is_err());
+        assert!(Manifest::parse("{ name: \"@haus-fmtx/money\", version: \"1.0.0\" }").is_ok());
+    }
 }

@@ -578,4 +578,80 @@ without a rule doesn't stop the file. -/
 #guard loads "type X = Strig\ntype T = closed < T String | U X >\n  by \"t\"\n  where T(s): len(s) > 0\n  ok T(\"a\")\n  bad T(\"\")\n" == "rule-invalid"
 #guard loads ("type X = Strig\n" ++ withRule "" "len(s) > 0") == "ok"
 
+/-! ## The load cost of a file (rules.md §7.8)
+
+Each `is`, tag clause and named pattern's definition costs `N + P · (P + R)`
+(D11); the file's sum is compared with the budget (`LoadEval.budget`,
+`loadBudget` = 2²⁴ by default). With a small budget given to the loader:
+`"abc"` (4 nodes) costs 4 + 3 · (3 + 3) = 22; `pattern p = "ab"` costs
+3 + 2 · (2 + 2) = 11 at its definition and 11 at each use;
+`chars c = "a" | "b" | "c".."e"` is one run, so `c*2` (3 nodes) costs
+3 + 2 · (2 + 2) = 11; `alnum` is three runs: 1 + 1 · (1 + 3) = 5. -/
+
+/-- The load verdict with the budget `b`. -/
+def loadsWith (b : Nat) (src : String) : String :=
+  match @load { LoadEval.std with budget := b } src.toList with
+  | .ok _ => "ok"
+  | .error e => e.code.name
+
+#guard useCost [] (.lit "abc") == 22
+#guard loadsWith 22 (withRule "" "s is \"abc\"") == "ok"
+#guard loadsWith 21 (withRule "" "s is \"abc\"") == "rule-too-large"
+-- A named pattern counts at its definition and at each use.
+#guard loadsWith 22 (withRule "pattern p = \"ab\"" "s is p") == "ok"
+#guard loadsWith 21 (withRule "pattern p = \"ab\"" "s is p") == "rule-too-large"
+#guard loadsWith 33 (withRule "pattern p = \"ab\"" "s is p, s is p") == "ok"
+#guard loadsWith 32 (withRule "pattern p = \"ab\"" "s is p, s is p") == "rule-too-large"
+-- Unused, it still counts.
+#guard loadsWith 11 (withRule "pattern p = \"ab\"" "len(s) > 0") == "ok"
+#guard loadsWith 10 (withRule "pattern p = \"ab\"" "len(s) > 0") == "rule-too-large"
+-- Sets count their runs after merging: one run here, three in alnum.
+#guard (CharSet.merged [(97, 97), (98, 98), (99, 101)]).length == 1
+#guard loadsWith 11 (withRule "chars c = \"a\" | \"b\" | \"c\"..\"e\"" "s is c*2") == "ok"
+#guard loadsWith 10 (withRule "chars c = \"a\" | \"b\" | \"c\"..\"e\"" "s is c*2") == "rule-too-large"
+#guard loadsWith 5 (withRule "" "s is alnum") == "ok"
+#guard loadsWith 4 (withRule "" "s is alnum") == "rule-too-large"
+-- A `chars` definition is merged where it is defined (§7.8, §9.6): `c_i = c_(i-1) | c_(i-1)`
+-- stays 2 runs, so 60 steps load at once (unmerged, c60 would hold 2^61 ranges).
+def charsChain (n : Nat) : String :=
+  "chars c0 = \"a\" | \"c\"" ++ String.join ((List.range n).map fun i => s!"\nchars c{i+1} = c{i} | c{i}")
+#guard (match loadClass [("c", .cls [(97, 97), (99, 99)])] [.name "c", .name "c"] with
+  | .ok s => s == [(97, 97), (99, 99)]
+  | .error _ => false)
+#guard isOk (charsChain 60) "s is c60*" == "ok"
+-- A use without positions costs its nodes (§7.8): `""*3` has 1 + 3 · 1 nodes.
+#guard useCost [] (.count (.lit "") 3 (some 3)) == 4
+-- The 1024-character pattern of §7.8: 2054 nodes, 2054 + 1024 · 2048.
+#guard
+  let p : Pat := .seq [.count (.lit "a") 255 (some 255), .count (.lit "b") 255 (some 255),
+    .count (.lit "c") 255 (some 255), .count (.lit "d") 255 (some 255), .count (.lit "e") 4 (some 4)]
+  useCost [] p == 2054 + 1024 * 2048
+-- A kind error of the same definition comes first (step 3 before the size step).
+#guard loadsWith 1 (withRule "" "s is \"abc\", len(s) == \"x\"") == "rule-invalid"
+-- The default budget: the official schemas are far below it.
+#guard loads (withRule "" "s is \"abc\"") == "ok"
+
+/-! ## Numbers and texts (rules.md §3.2, §4.1) -/
+
+#guard loads (withRule "" s!"len(s) in \{1, {String.ofList ('1' :: List.replicate 999 '0')}}") == "ok"
+#guard loads (withRule "" s!"len(s) in \{1, {String.ofList ('1' :: List.replicate 1000 '0')}}") == "number-too-long"
+#guard loads (withRule "" "s is \"a\" otherwise \"a\\u{1B}[2J\"") == "rule-invalid"
+#guard loads (withRule "" "s is \"a\" otherwise \"a\\u{2028}b\"") == "rule-invalid"
+#guard loads (withRule "" s!"s is \"a\" otherwise \"{String.ofList (List.replicate 512 'm')}\"") == "ok"
+#guard loads (withRule "" s!"s is \"a\" otherwise \"{String.ofList (List.replicate 513 'm')}\"") == "rule-too-large"
+
+/-! ## Linear loading (R1-M4): function chains and nested captures
+
+A chain of 3000 functions (`fn f_i(x) = f_(i−1)(x)`) called once, and a
+capture nested 3000 deep: both are too deep (128 levels), found in the
+size step after the kind step walked them, which now takes linear time
+(`kindOf_eq_fast`, `scopePat_eq_fast`). -/
+
+def capNest (n : Nat) : String :=
+  String.join ((List.range n).map fun i => s!"\{c{i}: ") ++ "\"a\"" ++ String.ofList (List.replicate n '}')
+
+#guard loads (withRule (fnChain 3000) "f3000(len(s)) > 0") == "rule-too-large"
+#guard loads (withRule "" ("s is " ++ capNest 3000)) == "rule-too-large"
+#guard loads (withRule (fnChain 100) "f100(len(s)) > 0") == "ok"
+
 end Haus.RuleLang.Tests

@@ -142,7 +142,7 @@ extension HausError {
         ///
         /// Reported at: The opening bracket of the first level too deep: the `(` of `Tag(`, the `{` of `Tag {`. Building a value in code: the constructor of the container too deep, informative (§11). Encoding with a schema: the place of the value (§15).
         case nestingTooDeep = "nesting-too-deep"
-        /// `number-too-long`: A number literal has more characters than the limit (default 1000), or a hex literal more hex digits than the number limit allows (default 829), so that every integer fits the limit in decimal (§7). A number built in code is measured on its normalized literal when it is built (§11); one over both the number and the exponent limit may fail with either code.
+        /// `number-too-long`: A number literal has more characters than the limit (default 1000), or a hex literal more hex digits than the number limit allows (default 829), so that every integer fits the limit in decimal (§7). A number built in code is measured on its normalized literal when it is built (§11); one over both the number and the exponent limit may fail with either code. Also a number of the rule language in a schema file over 1000 characters (rules.md §3.2).
         ///
         /// Reported at: The literal's first character. In JSON, the number token's first character, or the string's place for a string read as a number (§16). Building a value in code: the constructor, informative (§11).
         case numberTooLong = "number-too-long"
@@ -242,7 +242,7 @@ extension HausError {
         ///
         /// Reported at (informative): A definition in the cycle, at its `type`.
         case unguardedRecursion = "unguarded-recursion"
-        /// `growing-recursion`: Generic types whose instances could grow without bound: a type parameter passes, wrapped in a bigger type, along a cycle of references back to itself (`type T a = < X (T (Pair a a)) >`, §9.10).
+        /// `growing-recursion`: Generic types whose instances could grow without bound: a type parameter passes, wrapped in a bigger type, along a cycle of references back to itself (`type T a = < X (T (Pair a a)) >`, §9.10). Also a schema whose generic types make more instances than the bound a binding documents, at least 10,000 (definitions without parameters don't count, §14).
         ///
         /// Reported at (informative): The reference on the cycle that passes the parameter in a bigger type.
         case growingRecursion = "growing-recursion"
@@ -266,11 +266,11 @@ extension HausError {
         ///
         /// Reported at (informative): The attribute's `@`.
         case attributeOnSpread = "attribute-on-spread"
-        /// `rule-invalid`: A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls. Reported in the order of rules.md §8.1.
+        /// `rule-invalid`: A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls, a `by` or `otherwise` text that holds a control or bidirectional character, U+2028 or U+2029 after its escapes. Reported in the order of rules.md §8.1.
         ///
         /// Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
         case ruleInvalid = "rule-invalid"
-        /// `rule-too-large`: A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, patterns or expressions nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind; also text nested too deep to read (at least 2000 levels).
+        /// `rule-too-large`: A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, patterns or expressions nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind, a `by` or `otherwise` text of more than 512 characters, patterns whose load cost in one schema, all its files together, is above 2^24 (rules.md §7.8); also text nested too deep to read (at least 2000 levels).
         ///
         /// Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
         case ruleTooLarge = "rule-too-large"
@@ -318,7 +318,7 @@ extension HausError {
         ///
         /// Reported at (informative): No place in text: the message names the package and the wrapper.
         case undeclaredPackage = "undeclared-package"
-        /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
+        /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`, or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
         ///
         /// Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
         case packageManifest = "package-manifest"

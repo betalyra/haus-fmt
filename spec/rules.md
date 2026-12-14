@@ -165,7 +165,11 @@ characters `"a".."f"`, in patterns and character sets; a negative literal
 integers that follow the haus `int` rule (core grammar), without a sign:
 `0`, or a digit 1–9 followed by digits, with single `_` between digits.
 A number may not be followed by a digit, a `_`, or a `.` that doesn't start
-`..`: `p*01`, `1_`, `1.5` and `0x1` are `schema-syntax`.
+`..`: `p*01`, `1_`, `1.5` and `0x1` are `schema-syntax`. A number has at most
+1000 characters, its `_` counted, as a number literal of the core (core §7):
+a longer one is `number-too-long`, found while the file is read, in source
+order with the syntax errors (§8.1), wherever it stands (a literal, a count, a
+range end, a set's element).
 
 **Strings** are basic strings of the core grammar (`"…"`, with the escapes
 of core §4), never block strings. Their value is the code points after the
@@ -264,6 +268,15 @@ A rule starts with `by` and a string: the published definition it rests on
 (core §13.1, requirement 1), such as `"RFC 9562, section 4"`. It is required
 in packages and standard modules alike. Tools show it; it changes nothing. A
 `by` without any clause is `rule-invalid`.
+
+The string of a `by` and of every `otherwise` (§4.2, §4.3, §5.3) is a
+**text**, which tools and error messages show as it is (§9.3). After its
+escapes, a text holds no control character (U+0000–U+001F, U+007F–U+009F,
+tab and line feed included), no bidirectional control (U+202A–U+202E,
+U+2066–U+2069), and neither U+2028 nor U+2029, the characters core §4 forbids
+raw and messages escape (core §9, item 2): `otherwise "a\u{1B}[2J"` and
+`by "line\nbreak"` are `rule-invalid`. A text has at most 512 characters (code
+points, after escapes), else `rule-too-large` (§7.1).
 
 ### 4.2 Clauses and binders
 
@@ -466,7 +479,8 @@ opening and closing, in order. The readings of:
 - a tag around `p`: its opening, a reading of `p`, its closing.
 
 A pattern **accepts** a text when one of its readings reads that text.
-Readings are lists: two ways to the same list are one reading. So `("" | "")`
+Readings are lists: two ways to the same list are one reading, so readings
+differ by their positions and tags only, never by the branch taken. So `("" | "")`
 has one reading of the empty text, and `("a"*)*` one of each text it
 accepts.
 
@@ -681,6 +695,11 @@ passed.
 | nodes of one clause's conditions (§7.4) | 4096 | `len(s) + -1 + … > 0` with 2046 terms `-1` | 2047 terms |
 | nesting of a pattern or an expression (§7.5) | 128, as for types (core §14) | `f128(1)` (§7.5) | `f128(len(s))` |
 | examples of one kind (values, §4.4) | 64 | 64 `ok` values | 65 `ok` values |
+| characters of a text (`by`, `otherwise`), after escapes (§4.1) | 512 | `otherwise` and 512 characters | 513 |
+| load cost of a schema, all its files together (§7.8) | 2²⁴ (16,777,216) | 7 uses of a pattern of 1024 literal characters, its definition included | 8 |
+
+A number's length (§3.2) is limited where the file is read, as a number
+literal of the core is: more than 1000 characters is `number-too-long`.
 
 ### 7.2 Nodes of a pattern
 
@@ -821,13 +840,72 @@ condition of a named pattern is limited to 128 levels at the definition.
 
 A binding that reads rules with the call stack MAY stop reading a pattern or
 expression nested deeper, as written, than a depth it documents, of at
-least 2000 levels counted as §7.5 counts them before inlining, and report
+least 2000 levels counted as §7.5 counts them before inlining (a call
+`f(…)` then counts one level, as `len(…)` does), and report
 `rule-too-large` (such text is over the limit of 128 in any case). It MUST
 NOT overflow its stack on deeper text. It MUST read operator chains of any
 length, as long as the node limit allows (a chain of 4096 nodes loads and
 evaluates), without recursing per operator. A binding that stops there may
 report `rule-too-large` where a file has an error earlier in the order of
 §8.1; the conformance tests don't compare such files.
+
+### 7.8 The load cost of a schema
+
+Loading a pattern builds its automaton and checks it for ambiguity (§5.5,
+§9.6): work that grows with its nodes, its positions and their character
+sets. The limits above bound one pattern, and a file can use one pattern many
+times, and a schema can import many files (core §14: 256), so a schema has a
+budget for the patterns its files load:
+
+- The **uses** of a file are each `is`, each tag clause's pattern, and each
+  named pattern's definition (checked as if used alone, §7.6). Each counts
+  where it is written, also when it names a pattern another use names: a
+  binding need not cache automata.
+- The **cost** of a use is `N + P × (P + R)`, where `N` is its nodes (§7.2,
+  named patterns inlined), `P` its positions (§7.3, named patterns inlined)
+  and `R` the sum, over those positions, of the ranges of each position's
+  set: a character of a literal, and a range
+  `"a".."f"`, count 1; a character set counts the maximal runs of
+  consecutive code points it holds, its items merged, counted on its
+  definition (`chars hex = digit | "a".."f" | "A".."F"` counts 3,
+  `chars c = "a" | "b" | "c".."e"` counts 1); the built-in sets count 1
+  (`digit`, `upper`, `lower`), 2 (`alpha`) and 3 (`alnum`). `N`, `P` and
+  `R` are computed as §7.2 and §7.3 compute nodes and positions, without
+  expanding anything (`p*n` has n times the `R` of `p`).
+- The **load cost** of a schema is the sum of the costs of the uses of every
+  file it loads (the entry file, the files it imports, the standard modules
+  and the packages it reaches, each file once), and is at most 2²⁴
+  (16,777,216). One budget is shared by all of them, so a schema of many
+  small files costs no more to load than one file with the same rules. It
+  is counted in the size step of each definition (§8.2), in source order
+  within a file, each use before its automaton is built, with saturating
+  arithmetic (§7.1); the use that brings the sum above 2²⁴ is
+  `rule-too-large`. Whether a schema is over the budget doesn't depend on the
+  order in which a binding loads its files; which use it reports, when the
+  files together pass it, may (a binding names the file and place of the use
+  it reports). When that use is in a standard module, the error is reported
+  at the import of that module.
+
+So a pattern of 1024 literal characters (`"a"*255 "b"*255 "c"*255 "d"*255
+"e"*4`) has 2054 nodes and costs 2054 + 1024 × 2048 = 2,099,206 (2²¹ +
+2054). A schema may load it 7 times, its definition included (14,694,442);
+the 8th use is `rule-too-large` (16,793,648), whether its 8 uses are in one file or spread over several. A use without positions costs
+its nodes: `(""*255)*255 ""*253` costs 65,536 (2¹⁶), and 256 such uses
+fill the budget. One `is` of 1024 positions of one set of 14 runs
+(`c*255 c*255 c*255 c*255 c*4`, 1030 nodes) costs 1030 + 1024 × (1024 +
+1024 × 14) = 15,729,670; with 15 runs it is over the budget alone. The
+official schemas are far below it: `std/time` costs 75,543 (0.45%; its
+largest use, `Duration`'s pattern, 54,841), `std/uuid` 3,790 and
+`@haus-fmt/money` 22 (`@haus-fmt/geo` has no pattern). The largest of
+`test-suite/rules/candidates`, `ipv6.rules`, costs 2,549,650, about 15% of
+the budget, most of it its pattern `ipv6` (1353 nodes, 678 positions, 1190
+runs: 1,267,857), counted twice (its definition and its use).
+
+The cost bounds what loading builds for a use: at most `P × (P + 1)` edges,
+`P` rows of the positions whose sets meet a position's own, and at most `2R`
+boundaries of the classes the alphabet is cut into. It bounds the work too:
+loading a use takes at most a constant times its cost in operations on rows
+of `P + 1` bits (§9.6).
 
 ## 8. Loading a schema with rules
 
@@ -839,7 +917,8 @@ error in this order:
 1. The whole file is read first: any syntax error is reported before
    anything else, the first in source order (`schema-syntax`, with the
    codes of core §14 for comments, whitespace and strings, also inside an
-   example: an unterminated string there is `unterminated-string`). Nesting beyond
+   example: an unterminated string there is `unterminated-string`; a number
+   of the rule language over 1000 characters is `number-too-long`, §3.2). Nesting beyond
    128 and an integer capture of more than 18 digits are never syntax
    errors, wherever a binding finds them (except as §7.7 allows).
 2. Then the definitions, in source order. Within one definition, the steps
@@ -885,8 +964,10 @@ For a **named pattern**, as if it were used alone:
    patterns with captures or conditions not in a repetition; integer
    captures (digits only, never empty, range ends constant integer
    expressions); its conditions (no `is`, kinds, captures that may be
-   absent, functions).
-3. Size (`rule-too-large`): the limits of §7, at the definition (§7.6).
+   absent, functions); the characters of its texts (§4.1).
+3. Size (`rule-too-large`): the limits of §7, at the definition (§7.6), the
+   length of its texts (§4.1), and its cost added to the file's load cost
+   (§7.8).
 4. Intervals (`rule-invalid`): its capture ranges and conditions fit 64 bits
    (§6.5); capture ranges are evaluated and not empty.
 5. Ambiguity (`rule-invalid`, §5.5).
@@ -899,9 +980,12 @@ For a **type with a rule**:
    have, and a binder that doesn't fit its case (§4.2).
 2. Scope and kinds (`rule-invalid`): `is` only on a binder name of a
    `String`; patterns as for a named pattern; every name defined before its
-   use; the kinds of §6; captures that may be absent (§6.3).
+   use; the kinds of §6; captures that may be absent (§6.3); the characters
+   of its texts, the `by` and each `otherwise` (§4.1).
 3. Size (`rule-too-large`): the limits of §7 for each `is` and tag clause,
-   and for each clause's conditions; at most 64 examples of each kind.
+   and for each clause's conditions; at most 64 examples of each kind; the
+   length of its texts (§4.1); the cost of each `is` and tag clause added to
+   the file's load cost (§7.8).
 4. Intervals (`rule-invalid`, §6.5): capture ranges are evaluated and not
    empty, and every expression fits 64 bits.
 5. Patterns (`rule-invalid`): ambiguity (§5.5); a tag clause's pattern
@@ -914,14 +998,16 @@ For a **type with a rule**:
 | Code | When |
 |---|---|
 | `schema-syntax` | the grammar (§3); a word or built-in character set name as a name; a capture, parameter or binder named like a character set, pattern or function of the file; a missing `by`; a rule without examples; an example that is not a valid haus value |
-| `rule-invalid` | a rule that breaks the rules of §2, §4, §5 or §6: its place, its names and kinds, a capture, a range or count, the 64-bit check, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the shape, a missing `ok` or `bad`, a name defined twice, a function no definition calls |
-| `rule-too-large` | a limit of §7: positions, nodes, captures, counts, digits of an integer capture, condition nodes, nesting, examples; text nested too deep to read (§7.7) |
+| `number-too-long` | a number of more than 1000 characters (§3.2) |
+| `rule-invalid` | a rule that breaks the rules of §2, §4, §5 or §6: its place, its names and kinds, a capture, a range or count, the 64-bit check, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the shape, a missing `ok` or `bad`, a name defined twice, a function no definition calls, a control or bidirectional character, U+2028 or U+2029 in a text (§4.1) |
+| `rule-too-large` | a limit of §7: positions, nodes, captures, counts, digits of an integer capture, condition nodes, nesting, examples, the length of a text, the load cost of a schema; text nested too deep to read (§7.7) |
 | `rule-rejected` | a value a rule rejects (§9.5) |
 | `rule-example` | an example that doesn't hold, from a tool that runs them (§10) |
 
 Like the other errors of schema files, their places are informative (core
 §8): at what they are about, such as the definition, the clause, the
-condition or the pattern.
+condition or the pattern. An error of a text (§4.1) is placed at the text,
+or at the `by`, clause or condition it belongs to: which is the binding's.
 
 ## 9. Checking a value
 
@@ -1063,42 +1149,123 @@ Checking a value is linear in its length, with a constant fixed when the
 schema is loaded. A binding MUST match a pattern in one pass over the text,
 without backtracking: in an unambiguous pattern at most one path enters each
 position, so a simulation of the position automaton keeps at most one path
-per position. Per character, the cost is
-`O(positions + tagged edges × captures)`; capture offsets are shared between
+per position. No two live paths have an edge to one position (that would be
+two paths meeting, §5.5), so at most `P + 1` edges are tried per character.
+A binding MUST test whether a character is in a position's set in time
+logarithmic in the set's ranges or better (a binary search over its ranges,
+or a table of the classes below), never by a scan of them. Per character,
+the cost is then `O(P × log R + tagged edges × captures)` (`P` and `R` as
+in §7.8); capture offsets are shared between
 paths and copied only on an edge that crosses a tag. The conditions take at
 most 4096 steps. A binding MAY cache automaton states (a lazy DFA): the
 captures then come from the one reading, followed back from the end, since in
 an unambiguous pattern each position on it has one predecessor. A binding
 checks every rule, a standard module's included, with its rule engine: no
-code of its own for particular types. Loading may take time quadratic in the positions of a pattern; apart from
-that, it SHOULD take time about linear in the length of the schema text (work
-for one definition does not scan all the others).
+code of its own for particular types.
 
-*Note (not normative).* Most of the time spent loading a pattern goes into
-the ambiguity check (§5.5), and it is fast when it works on rows of bits:
-- for each state, the row of the positions its edges lead to;
-- for each position, the row of the positions whose character sets meet its
-  own. These rows are cheap to build from the alphabet cut into classes, the
-  code points between two boundaries of the sets.
+*Note (not normative).* At the string limit of core §7 (16 Mi characters),
+checking one value can take tens of seconds: the bindings measured take about
+2–3 µs per character with a pattern of many live positions and captures.
+There is no smaller limit for strings checked by rules; an application that
+checks long strings from untrusted sources bounds their length itself.
 
-The search starts from the pair `(start, start)`. A pair of one state twice
-is one path so far. From a pair `(p, q)`, the next pairs are `(x, y)` for each
-target `x` of `p`'s edges and each `y` in `targets(q) ∧ meets(x)`, 64
-positions to a machine word. From `(p, p)`, `(x, x)` is again one path, and
-`x ≠ y` is where two paths part. Each unordered pair is visited at most once.
-The check ends at the first ambiguity found:
-- a pair of two different states leads into one state;
-- or both states of a pair of two different states are final;
-- or one state has two edges to one target with different tag sequences;
-- or one final state has two different final tag sequences.
+Loading a use (§7.8) of `N` nodes and `P` positions, whose sets have `R`
+runs, MUST take `O(N + P² + P × R)` operations on rows of `P + 1` bits, one
+bit for each state of its automaton (the start and the positions). An
+operation is an and, or, and-not, copy or emptiness test of rows, or setting
+or reading one bit; a row is ⌈(P + 1) / w⌉ machine words of `w` bits. That
+is at most a constant times the use's cost, so the load cost of a schema
+bounds the work of loading its patterns. The character sets count as merged
+into sorted runs, which is done once, where each set is defined. A binding
+may use any method that gives the verdict of §5.5 within this bound; the
+note below gives one. It relies on every position reading at least one
+character: no character set is empty (a `chars` definition has at least one
+item, §5.2, and no built-in set is empty), so every position can be entered
+by some text. The Lean model proves the note's method gives the verdict of
+the plain pair search on every pattern that loads, within these counts
+(`spec/lean`, `Proofs/MaskedSearch.lean`, `Proofs/UseWork.lean`). Apart from that, loading SHOULD take time about linear
+in the length of the schema text (work for one definition does not scan all
+the others).
+
+Two facts make the bound possible. Both follow from §5.4 and §5.5:
+
+- **At most one empty reading per node.** If a node of a pattern has two
+  different readings of the empty text, the pattern is ambiguous: some text
+  has a reading that passes through the node, and it can pass either way
+  (`({x: ""} | "") "a"`). Two empty readings with the same tags are one
+  (§5.5): `("" | "") "a"` and `{x: "" | ""} "a"` are not ambiguous. In the same way, a position in the first set of a
+  node has one tag sequence from the node's start to it, and a position in
+  its last set one from it to the node's end; a second is an ambiguity. So a
+  binding keeps at most one of each and stops at the second, found bottom
+  up. It never keeps a set of them: with
+  `({c1: ""} | "") … ({c31: ""} | "") "a"` (one position) such a set grows
+  as 2 to the power of the captures.
+- **An edge's tags are fixed by the tree.** No capture and no named pattern
+  with conditions stands inside a repetition (§5.4), so an edge made by a
+  star crosses no tags. Any other edge from `p` to `q` crosses the tags
+  after `p` up to the sequence where `p` and `q` meet, the empty readings of
+  the parts between them, and the tags down to `q`: with one empty reading
+  and one tag sequence of each kind per node, an edge's tags are known once
+  its source and target are.
+
+*Note (not normative).* A method within the bound, in three parts, on the
+expansion of §5.5.
+
+1. **The edges.** Bottom up, each node gets whether it accepts the empty
+   text, its empty reading, and the rows `first(n)` and `last(n)` with each
+   position's one tag sequence (stopping at a second, above). Then top down,
+   each node gets the row `after(n)` of the positions that may follow its
+   end, with a flag for the end of the text:
+   - the whole pattern: no position, and the flag;
+   - `a b`: `after(b)` is `after(n)`; `after(a)` is `first(b)`, or with
+     `after(n)` and its flag when `b` accepts the empty text;
+   - `a*`: `after(a)` is `first(a) ∨ after(n)`;
+   - an alternative, an option, a tag: each part has `after(n)`.
+
+   The targets of a position `p` are `after(p)`, and `p` is final when the
+   flag reaches it; the start's targets are `first` of the whole pattern,
+   and the start is final when the whole pattern accepts the empty text.
+   This takes a few row operations per node, `O(N)` in all. Adding
+   `last(a) × first(b)` at each sequence and star instead costs `N × P` (a
+   pattern of many last positions followed by thousands of `""`) or `P²` per
+   level (stars nested 127 deep).
+   Brüggemann-Klein's star normal form also builds each edge once.
+2. **The meets rows.** For each position `x`, `meets(x)` is the row of the
+   positions whose sets meet its own. Cut the alphabet at the boundaries of
+   the sets' runs (at most `2R`) into classes; each class has the row of the
+   positions whose set holds it, and `meets(x)` is the or of the rows of the
+   classes in `x`'s set: at most `P × (2R + 1)` row operations. Merging the
+   sorted runs of two sets at a time also stays within `O(P × R)`.
+3. **The pair search.** Rows: `T(s)`, the targets of each state `s`;
+   `taken[q]` for each state `q`; `seen[x]` for each position `x`. The
+   search starts from the pair `(start, start)`; a pair of one state twice
+   is one path so far. For each pair `(p, q)`, in any order:
+   - if `p ≠ q` and `T(p) ∧ T(q)` is not empty, two paths meet: ambiguous;
+   - for each `x` in `T(p) ∧ ¬taken[q]`: set `x` in `taken[q]`, then for
+     each `y` in `T(q) ∧ meets(x) ∧ ¬seen[x]`, set `y` in `seen[x]` and `x`
+     in `seen[y]`; `(x, y)` is a new pair, and if `x ≠ y` and both are
+     final, ambiguous.
+
+   The pairs found from `(p, q)` through `x` are those of
+   `T(q) ∧ meets(x)`, whatever `p` is, so each `(x, q)` row is taken once.
+   The only stop that depends on `p`, `x = y` with `p ≠ q`, is the test
+   `T(p) ∧ T(q)`, made for every pair: it also catches an `x` already taken
+   for `q` from the pair `(q, q)`. Every bit found in a row is a new pair.
+   That is at most two row operations per pair and one per `(x, q)`: at
+   most `2(P + 1)²` in all, `O(P³ / w)` words. Scanning `T(q) ∧ meets(x)`
+   again for every pair and every `x` in `T(p)` instead does work up to
+   `P⁴`, which the cost doesn't bound.
 
 Stopping where two paths meet is exact because every position reads at least
-one character (§5.2) and can reach a final state. The last two stops can also
-be found while the automaton is built.
+one character (§5.2) and can reach a final state. The other ambiguities, a
+second empty reading or tag sequence of a node (two edges to one target with
+different tags, two final tag sequences of one state), are found while the
+edges are built.
 
-At 1024 positions this takes milliseconds in a compiled language, about n²/2
-pairs at worst. Listing each pair's edges one by one instead can take seconds.
-Matching a long text then costs more than loading.
+At 1024 positions the search takes at most 2,101,250 row operations of 17
+words of 64 bits, about 3.6 × 10⁷ words: milliseconds in a compiled
+language. Without the masks it can take seconds at a few hundred positions,
+within the budget. Matching a long text then costs more than loading.
 
 ## 10. Examples, run by tools
 

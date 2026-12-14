@@ -72,6 +72,40 @@ func TestCheckText(t *testing.T) {
 	}
 }
 
+// TestCheckCapsHints: hints are capped as errors are, counted apart (spec
+// §14, schema.check.hints-cap): 5000 unlisted fields report MaxHints hints
+// and count the rest, and don't stop the check; errors after them are still
+// reported. A key in a message is cut at 40 characters (spec §9, item 2).
+func TestCheckCapsHints(t *testing.T) {
+	s, err := schema.Parse([]byte("type Root = { id: Int }"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields []string
+	for i := range 5000 {
+		fields = append(fields, fmt.Sprintf("a%d: 1", i))
+	}
+	long := strings.Repeat("k", 50)
+	data := fmt.Sprintf(`{ %s, %s: 1, id: "x" }`, strings.Join(fields, ", "), long)
+	r := s.CheckTextResult("Root", []byte(data), schema.CheckOptions{})
+	hints, errs := 0, 0
+	for _, i := range r.Issues {
+		if i.Severity == schema.SeverityHint {
+			hints++
+		} else {
+			errs++
+		}
+	}
+	if hints != schema.MaxHints || r.HintsLeftOut != 5001-schema.MaxHints || errs != 1 || r.Stopped {
+		t.Errorf("%d hints, %d left out, %d errors, stopped %v", hints, r.HintsLeftOut, errs, r.Stopped)
+	}
+	// The cut key, where it is reported.
+	r = s.CheckTextResult("Root", []byte(fmt.Sprintf(`{ %s: 1, id: 1 }`, long)), schema.CheckOptions{})
+	if len(r.Issues) != 1 || strings.Contains(r.Issues[0].Message, long[:41]) || !strings.Contains(r.Issues[0].Message, "…") {
+		t.Errorf("%v", r.Issues)
+	}
+}
+
 func TestCheckStreamsAndSyntax(t *testing.T) {
 	s, err := schema.Parse([]byte(checkSchema))
 	if err != nil {

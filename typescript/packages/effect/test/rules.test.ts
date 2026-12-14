@@ -36,7 +36,7 @@ describe("rules through the Effect binding", () => {
   })
   it("rejects with a HausRuleRejected at the type's place: the schema's own rule and a package's", () => {
     const own = failureOf(Haus.decode(Trip)("{ seats: [Passengers(1), Passengers(10)], to: LatLng(1, 2) }"))
-    expect(own).toMatchObject({ _tag: "HausRuleRejected", code: "rule-rejected", type: "main#Passengers", place: "$.seats[1]", message: "1 to 9 passengers" })
+    expect(own).toMatchObject({ _tag: "HausRuleRejected", code: "rule-rejected", type: "./main#Passengers", place: "$.seats[1]", message: "1 to 9 passengers" })
     expect("rule" in own).toBe(false)
     const pkg = failureOf(Haus.decode(Trip)("{ seats: [], to: LatLng(1, 200) }"))
     expect(pkg).toMatchObject({ _tag: "HausRuleRejected", type: "@acme/geo@1#LatLng", place: "$.to", message: "the longitude is out of range" })
@@ -44,7 +44,7 @@ describe("rules through the Effect binding", () => {
   })
   it("checks rules when reading schema-based JSON", () => {
     const json = `{"seats": [{"_tag": "Passengers", "value": 0}], "to": {"_tag": "LatLng", "values": [1, 2]}}`
-    expect(failureOf(Haus.fromJson(Trip)(json))).toMatchObject({ _tag: "HausRuleRejected", type: "main#Passengers", place: "$.seats[0]" })
+    expect(failureOf(Haus.fromJson(Trip)(json))).toMatchObject({ _tag: "HausRuleRejected", type: "./main#Passengers", place: "$.seats[0]" })
   })
   it("reports a rule's load error at compile", () => {
     const e = failureOf(Haus.Sources.make("main.schema.haus", { "main.schema.haus": `fn unused() = 1\ntype T = < T >` }).pipe(Effect.flatMap(Haus.compile)))

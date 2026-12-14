@@ -1,6 +1,5 @@
 package org.hausfmt;
 
-import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -45,14 +44,10 @@ public final class Sources {
   /** The files of plain data, by their paths from the root; null for files read. */
   final Map<String, String> virtual;
   final List<HausPackage> packages;
-  final String id;
-  final String project;
-  final String projectDir;
   final boolean withoutAttributes;
 
   private Sources(String text, String entry, String root, String shownEntry, Map<String, Object> relative,
-      Object entryPackage, Map<String, String> virtual, List<HausPackage> packages, String id, String project,
-      String projectDir, boolean withoutAttributes) {
+      Object entryPackage, Map<String, String> virtual, List<HausPackage> packages, boolean withoutAttributes) {
     this.text = text;
     this.entry = entry;
     this.root = root;
@@ -61,9 +56,6 @@ public final class Sources {
     this.entryPackage = entryPackage;
     this.virtual = virtual;
     this.packages = packages;
-    this.id = id;
-    this.project = project;
-    this.projectDir = projectDir;
     this.withoutAttributes = withoutAttributes;
   }
 
@@ -114,7 +106,7 @@ public final class Sources {
     Map<String, Object> relative = new HashMap<>();
     walk(files, entry[1], entry[0], relative);
     return new Sources(entry[1], entry[0], files.root(), files.entry(), Collections.unmodifiableMap(relative),
-        entryPackage, null, List.of(), null, null, null, false);
+        entryPackage, null, List.of(), false);
   }
 
   /**
@@ -156,11 +148,13 @@ public final class Sources {
 
   /**
    * The schema text alone: its relative imports fail with {@code import-unavailable}, as it has no
-   * place among files; the packages it imports are the official ones and those given.
+   * place among files; the packages it imports are the official ones and those given. Its types'
+   * ids are {@code ./schema#Name}, as for a file {@code schema.schema.haus} at the root (spec
+   * §13.3, packages.identity.text-schema).
    */
   public static Sources of(String text) {
     Source.checkSurrogates(Objects.requireNonNull(text, "text")); // no UTF-8 form: invalid-utf8, as in a file
-    return new Sources(text, null, null, null, Map.of(), null, null, List.of(), null, null, null, false);
+    return new Sources(text, null, null, null, Map.of(), null, null, List.of(), false);
   }
 
   /** {@link #of(String)} of UTF-8 bytes; invalid UTF-8 is {@code invalid-utf8}. */
@@ -206,7 +200,7 @@ public final class Sources {
     if (text == null) {
       throw new IllegalArgumentException("the entry file " + Quoting.forMessage(entry) + " is not among the files");
     }
-    return new Sources(text, entry, null, entry, Map.of(), null, Map.copyOf(virtual), List.of(), null, null, null, false);
+    return new Sources(text, entry, null, entry, Map.of(), null, Map.copyOf(virtual), List.of(), false);
   }
 
   // ── what goes with them ──
@@ -226,35 +220,8 @@ public final class Sources {
     for (HausPackage p : more) {
       all.add(Objects.requireNonNull(p, "package"));
     }
-    return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, List.copyOf(all), id, project,
-        projectDir, withoutAttributes);
-  }
-
-  /**
-   * These sources with the entry file's id, for the ids of its types ({@code shop/order} gives
-   * {@code shop/order#Order}). Default: from its manifest for a package's schema.haus, else from
-   * its path.
-   */
-  public Sources withId(String value) {
-    return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, packages, value, project,
-        projectDir, withoutAttributes);
-  }
-
-  /**
-   * These sources with the ids of files outside packages: project {@code shop} and directory
-   * {@code dir} give {@code dir/src/common.schema.haus} the id {@code shop/src/common}. A file's id
-   * never has the form of a package's, {@code @org/name@N}: one that would start with {@code @}
-   * gets {@code ./} in front. Default: the path from the entry file's directory.
-   */
-  public Sources withProject(String name, Path dir) {
-    String real = dir.toString();
-    try {
-      real = SchemaFiles.realPath(real);
-    } catch (IOException | RuntimeException e) {
-      // the directory as given
-    }
-    return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, packages, id,
-        Objects.requireNonNull(name, "name"), real, withoutAttributes);
+    return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, List.copyOf(all),
+        withoutAttributes);
   }
 
   /**
@@ -262,8 +229,7 @@ public final class Sources {
    * is the same (spec §15). For tests of that.
    */
   public Sources withoutAttributes() {
-    return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, packages, id, project, projectDir,
-        true);
+    return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, packages, true);
   }
 
   /** The file the sources start from, as messages show it; empty for text alone. */

@@ -44,30 +44,87 @@ inductive Reach (F : Source) (ts : List Tm) : Inst → Prop
 /-- One round: `S` and every instance an instance of `S` mentions. -/
 def Source.grow (F : Source) (S : List Inst) : List Inst := addNew S (S.flatMap F.succs)
 
-/-- As the bindings: more instances than this is an error (`growing-recursion`). -/
+/--
+As the bindings: more instances of generic types than this is an error
+(`growing-recursion`). A definition without parameters is no instance and
+doesn't count (core §14, "Instances").
+-/
 def maxInstances : Nat := 10000
+
+/-- The instances of generic types among `S`: those with arguments. -/
+def genericCount (S : List Inst) : Nat := (S.filter fun i => !i.2.isEmpty).length
+
+theorem genericCount_le (S : List Inst) : genericCount S ≤ S.length := List.length_filter_le _ _
 
 /--
 Rounds of `grow` until nothing is added: every instance reachable from `S`,
-or `none` past `maxInstances` instances (or out of fuel). For a checked file
-there are finitely many (`Source.reach_finite`), and this finds exactly them
-(`Source.instances_reach`, `Source.instances_some`).
+or `none` past `maxInstances` instances of generic types (or out of fuel).
+For a checked file there are finitely many (`Source.reach_finite`), and
+this finds exactly them (`Source.instances_reach`, `Source.instances_some`).
 -/
 def Source.closure (F : Source) : Nat → List Inst → Option (List Inst)
   | 0, _ => none
   | k + 1, S =>
     let S' := F.grow S
     if S'.length == S.length then some S
-    else if S'.length > maxInstances then none
+    else if genericCount S' > maxInstances then none
     else F.closure k S'
 
 /-- The instances the types `ts` name, each once. -/
 def Source.rootInsts (F : Source) (ts : List Tm) : List Inst :=
   addNew [] ((ts.flatMap Tm.refs).filter (F.defined ·.1))
 
-/-- The instances reachable from `ts`, computed; `none` past `maxInstances`. -/
+/-- `addNew` from `racc.reverse` for instances: those seen kept by name in a hash map, the result last first. -/
+def addNewInstGo (seen : Std.HashMap String (List (List Tm))) (racc : List Inst) : List Inst → List Inst
+  | [] => racc.reverse
+  | y :: ys =>
+    if (seen.getD y.1 []).contains y.2 then addNewInstGo seen racc ys
+    else addNewInstGo (seen.insert y.1 (y.2 :: seen.getD y.1 [])) (y :: racc) ys
+
+theorem addNewInstGo_eq : ∀ (ys : List Inst) (seen : Std.HashMap String (List (List Tm))) (racc : List Inst),
+    (∀ i : Inst, (seen.getD i.1 []).contains i.2 = racc.reverse.contains i) →
+    addNewInstGo seen racc ys = addNew racc.reverse ys
+  | [], _, _, _ => by simp [addNewInstGo, addNew]
+  | y :: ys, seen, racc, h => by
+    simp only [addNewInstGo, addNew, h y]
+    split
+    · exact addNewInstGo_eq ys seen racc h
+    · rw [addNewInstGo_eq ys _ (y :: racc) ?_, List.reverse_cons]
+      intro i
+      obtain ⟨a, b⟩ := i
+      obtain ⟨c, d⟩ := y
+      rw [List.reverse_cons, List.contains_append]
+      by_cases hn : c = a
+      · subst hn
+        have hg : (seen.insert c (d :: seen.getD c [])).getD c [] = d :: seen.getD c [] := by simp
+        rw [hg, List.contains_cons, h ⟨c, b⟩]
+        by_cases hb : b = d
+        · subst hb; simp
+        · have : ((c, b) == (c, d)) = false := by simp [hb]
+          have : (b == d) = false := by simp [hb]
+          simp [*]
+      · have hg : (seen.insert c (d :: seen.getD c [])).getD a [] = seen.getD a [] := by
+          rw [Std.HashMap.getD_insert]; simp [hn]
+        rw [hg, h ⟨a, b⟩]
+        have : ((a, b) == (c, d)) = false := by simp [Ne.symm hn]
+        simp only [List.contains_cons, List.contains_nil, this, Bool.or_false]
+
+/-- `rootInsts` with the instances seen kept in a hash map (a file of `n` definitions: `n²` steps before). -/
+def Source.rootInstsFast (F : Source) (ts : List Tm) : List Inst :=
+  addNewInstGo {} [] ((ts.flatMap Tm.refs).filter (F.defined ·.1))
+
+@[csimp] theorem Source.rootInsts_eq_fast : @Source.rootInsts = @Source.rootInstsFast := by
+  funext F ts
+  exact (addNewInstGo_eq _ {} [] (fun i => by simp)).symm
+
+/--
+The instances reachable from `ts`, computed; `none` past `maxInstances` of
+generic types. Each round adds an instance, and there are at most
+`maxInstances` of generic types and one per definition without parameters,
+so the rounds never run out first.
+-/
 def Source.instances (F : Source) (ts : List Tm) : Option (List Inst) :=
-  F.closure (maxInstances + 1) (F.rootInsts ts)
+  F.closure (maxInstances + F.defs.length + 1) (F.rootInsts ts)
 
 /-- The definitions without parameters, as types: where decoding starts. -/
 def Source.roots (F : Source) : List Tm :=
@@ -223,6 +280,19 @@ def Source.instTy (F : Source) (i : Inst) : C Ty :=
 def Source.envOf (F : Source) (S : List Inst) : C Env := do
   return ⟨← S.mapM fun i => return (key i, ← F.instTy i)⟩
 
+/-- `instTy` with the fuel given. -/
+def Source.instTyWith (F : Source) (fuel : Nat) (i : Inst) : C Ty :=
+  match F.lookup i.1 with
+  | some d => translate F fuel (d.params.zip i.2) d.body
+  | none => err .unknownType s!"unknown type {msgText i.1}"
+
+/-- `envOf` with `F.fuel` computed once, not once per instance (a sum over every definition). -/
+def Source.envOfFast (F : Source) (S : List Inst) : C Env := do
+  let fuel := F.fuel
+  return ⟨← S.mapM fun i => return (key i, ← F.instTyWith fuel i)⟩
+
+@[csimp] theorem Source.envOf_eq_fast : @Source.envOf = @Source.envOfFast := rfl
+
 /--
 §9.9: from every name, following names and secrets reaches a type that
 consumes input. The decoder's own `whnf` (`Haus.Schema.Decode`) follows them.
@@ -234,6 +304,18 @@ def guarded (env : Env) : C Unit :=
     match whnf env env.fuel (.ref n) with
     | .error e => err .unguardedRecursion e
     | .ok _ => pure ()
+
+/-- `guarded` with the fuel (the number of definitions) counted once, not once per definition. -/
+def guardedFast (env : Env) : C Unit :=
+  let fuel := env.fuel
+  match env.defs.find? fun p => !(whnf env fuel (.ref p.1)).toBool with
+  | none => pure ()
+  | some (n, _) =>
+    match whnf env fuel (.ref n) with
+    | .error e => err .unguardedRecursion e
+    | .ok _ => pure ()
+
+@[csimp] theorem guarded_eq_fast : @guarded = @guardedFast := rfl
 
 mutual
 /-- The names a resolved type mentions. -/

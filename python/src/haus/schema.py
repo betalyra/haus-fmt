@@ -192,7 +192,9 @@ class SchemaType:
 
     name: str
     id: str
-    """The type's identity (spec §13.3): `@haus-fmt/money@1#Money`, or its name in a file without an id."""
+    """The type's id (spec §13.3), the same in every binding: `@haus-fmt/money@1#Money` in a package,
+    `./billing/order#Order` in a file (its path from the build's root), `./schema#Order` in a schema from text. What a
+    codec for one of your own types takes: `haus.Codec(s["Order"].id, decode, encode)`."""
     stream: bool
     """`type Events = Stream Event`: the type describes a whole file; each value decodes as `Event`."""
     _node: _decode._Node = field(repr=False)  # pyright: ignore[reportPrivateUsage]
@@ -477,9 +479,10 @@ def compile(sources: Sources | str) -> Schema:
     return from_schema_file(file)
 
 
-def compile_schema(text: str, *, id: str | None = None) -> Schema:
-    """`compile` of a schema's text: it imports the standard modules and the official packages only."""
-    return compile(Sources.make(text, id=id))
+def compile_schema(text: str) -> Schema:
+    """`compile` of a schema's text: it imports the standard modules and the official packages only. Its types'
+    ids are `./schema#Name` (spec §13.3)."""
+    return compile(Sources.make(text))
 
 
 def load_schema(

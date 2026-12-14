@@ -1,4 +1,4 @@
-import { unpairedSurrogate } from "./chars.js"
+import { quoteText, unpairedSurrogate } from "./chars.js"
 import { ERROR_CODES, type ErrorCode } from "./error-codes.js"
 import { escaped } from "./format.js"
 
@@ -193,6 +193,14 @@ export type Path = readonly (string | number)[]
  */
 export const formatPath = (path: Path) =>
   "$" + path.map((p) => (typeof p === "number" ? `[${p}]` : /^[a-z_]\w*$/.test(p) ? `.${p}` : `[${escaped(p)}]`)).join("")
+
+/**
+ * A path as a tool shows it to a person (spec §14, schema.check.shown-paths): as `formatPath`, each key quoted
+ * text (§9.2: control and bidirectional characters escaped) of at most 40 characters, a cut marked with `…`. So a
+ * path of long keys shows in a few hundred characters; `formatPath` gives the place whole.
+ */
+export const formatShownPath = (path: Path) =>
+  "$" + path.map((p) => (typeof p === "number" ? `[${p}]` : p.length <= 40 && /^[a-z_]\w*$/.test(p) ? `.${p}` : `["${quoteText(p)}"]`)).join("")
 
 /** Valid input (haus or JSON) that doesn't fit what is expected: a schema, or a JSON mapping (spec §15, §16). */
 export class HausDecodeError extends Error {

@@ -304,7 +304,7 @@ fn profileCase(arena: Allocator, profiles: []const *haus.schema.Schema, out: *st
         error.Haus => return fuzz_schema.errPlace(out, &d),
         else => return e,
     };
-    const encoded = haus.decoding.encode(arena, def, decoded, .{ .diagnostic = &d }) catch |e| switch (e) {
+    const encoded = haus.decoding.encode(arena, def, decoded, .{ .diagnostic = &d, .reveal_secrets = true }) catch |e| switch (e) {
         // Encoding what was decoded must work (the rules' "Encoding").
         error.Haus => return out.print("crash encoding failed: {s} at {s}\n", .{ d.code.name(), d.path() }),
         else => return e,

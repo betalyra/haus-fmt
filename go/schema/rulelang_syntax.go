@@ -282,6 +282,14 @@ func (p *parser) ruleNat() (digits string, value int64, err *synErr) {
 	if !p.atDigit() {
 		return "", 0, p.expected("a number")
 	}
+	// At most 1000 characters, _ counted, as a number literal of the core (§3.2).
+	end := start
+	for end < len(s) && (isDigit(s[end]) || s[end] == '_') {
+		end++
+	}
+	if end-start > maxRuleNumber {
+		return "", 0, failAt(start, haus.CodeNumberTooLong, "a number of %d characters: at most %d", end-start, maxRuleNumber)
+	}
 	i := start + 1
 	if s[start] != '0' {
 		for i < len(s) {
@@ -306,6 +314,10 @@ func (p *parser) ruleNat() (digits string, value int64, err *synErr) {
 	p.pos = i
 	return digits, saturated(digits), nil
 }
+
+// maxRuleNumber is the most characters of a number of the rule language,
+// its _ counted (§3.2).
+const maxRuleNumber = 1000
 
 func (p *parser) atDigit() bool { return p.pos < len(p.src) && isDigit(p.src[p.pos]) }
 

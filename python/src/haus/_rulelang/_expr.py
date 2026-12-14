@@ -12,6 +12,7 @@ the code it gives is postfix, run by a loop (`evaluate`).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -693,6 +694,8 @@ _NESTING = 40
 """The deepest expression made a Python function; deeper ones are run by `evaluate`, which needs no stack."""
 
 _INFIX = {ADD: "+", SUB: "-", MUL: "*", DIV: "//", MOD: "%"}
+_SOURCE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+"""The names `program` writes into generated source (§3.1's names; binder names of tags too)."""
 
 
 def program(code: Code) -> Program:
@@ -704,9 +707,15 @@ def program(code: Code) -> Program:
     consts: dict[str, object] = {"A": ABSENT}
     stack: list[tuple[str, int]] = []  # each operand's source and its nesting
 
+    def var(name: object) -> str:
+        # Defence in depth: only a name of the rule language (§3.1) is written into the source, as a literal.
+        if not isinstance(name, str) or _SOURCE_NAME.fullmatch(name) is None:
+            raise ValueError(f"not a name of the rule language: {name!r}")
+        return repr(name)
+
     def const(v: object) -> str:
         if type(v) is int:
-            return f"({v})"
+            return f"({int.__repr__(v)})"
         name = f"K{len(consts)}"
         consts[name] = v
         return name
@@ -720,11 +729,11 @@ def program(code: Code) -> Program:
         if op == PUSH:
             stack.append((const(arg), 0))
         elif op == VAR:
-            stack.append((f"e[{arg!r}]", 0))
+            stack.append((f"e[{var(arg)}]", 0))
         elif op == HAS:
-            stack.append((f"(e[{arg!r}] is not A)", 0))
+            stack.append((f"(e[{var(arg)}] is not A)", 0))
         elif op == DEFAULT:
-            stack.append((f"(_ if (_ := e[{arg[0]!r}]) is not A else {const(arg[1])})", 0))
+            stack.append((f"(_ if (_ := e[{var(arg[0])}]) is not A else {const(arg[1])})", 0))
         else:
             arity = {LEN: 1, NEG: 1, NOT: 1, SET: 1, RANGE: 3, IF: 3, AND: arg, OR: arg}.get(op, 2)
             (xs, depth) = take(arity)

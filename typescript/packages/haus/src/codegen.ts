@@ -128,6 +128,14 @@ const leafNote = (s: AnySchema, shape: Shape | undefined): string => {
 const member = (key: string) => (IDENTIFIER.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`)
 
 /** A property of an object literal: a quoted key, `__proto__` computed (a plain `__proto__:` would set the prototype). */
+/**
+ * Text for a `//` comment in generated source, printable ASCII only: keys,
+ * tags and type names come from schemas (packages from anyone), and U+2028,
+ * U+2029, CR or LF would end the comment and make the rest of the line code.
+ */
+export const commentSafe = (text: string): string =>
+  text.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
+
 const literalKey = (key: string) => (key === "__proto__" ? `["__proto__"]` : JSON.stringify(key))
 
 /**
@@ -177,7 +185,7 @@ class Generator {
     if (known !== undefined) return known
     const name = `e${this.env.length}`
     this.env.push(x)
-    this.notes.push(JSON.stringify(note))
+    this.notes.push(commentSafe(JSON.stringify(note)))
     this.envNames.set(x, name)
     return name
   }

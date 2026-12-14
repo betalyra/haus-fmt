@@ -81,7 +81,8 @@ fn schemaCase(arena: Allocator, schemas: *Schemas, out: *std.Io.Writer, line: []
         error.Haus => return errPlace(out, &d),
         else => return e,
     };
-    const encoded = haus.decoding.encode(arena, def, decoded, .{ .diagnostic = &d }) catch |e| switch (e) {
+    // Secrets written in full, as every runner writes them (spec §15).
+    const encoded = haus.decoding.encode(arena, def, decoded, .{ .diagnostic = &d, .reveal_secrets = true }) catch |e| switch (e) {
         // Encoding what was decoded must work (spec §15).
         error.Haus => return out.print("CRASH encoding failed: {s} at {s}\n", .{ d.code.name(), d.path() }),
         else => return e,
@@ -176,7 +177,7 @@ fn jsonCase(arena: Allocator, gpa: Allocator, schemas: *Schemas, out: *std.Io.Wr
                     error.Haus => return jsonErr(out, &d),
                     else => return e,
                 };
-                break :blk haus.json.toJson(arena, def.?, decoded, .{ .diagnostic = &d });
+                break :blk haus.json.toJson(arena, def.?, decoded, .{ .diagnostic = &d, .reveal_secrets = true });
             } else haus.json.toHausJson(arena, parsed.value[0], .{ .diagnostic = &d });
             const j = json_text catch |e| switch (e) {
                 error.Haus => return jsonErr(out, &d),
@@ -189,7 +190,7 @@ fn jsonCase(arena: Allocator, gpa: Allocator, schemas: *Schemas, out: *std.Io.Wr
                 error.Haus => return jsonErr(out, &d),
                 else => return e,
             };
-            const encoded = haus.decoding.encode(arena, def.?, decoded, .{ .diagnostic = &d }) catch |e| switch (e) {
+            const encoded = haus.decoding.encode(arena, def.?, decoded, .{ .diagnostic = &d, .reveal_secrets = true }) catch |e| switch (e) {
                 error.Haus => return out.print("CRASH encoding what was read failed: {s} at {s}\n", .{ d.code.name(), d.path() }),
                 else => return e,
             };

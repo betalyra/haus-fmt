@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { fileURLToPath } from "node:url"
-import { checkData, checkText, compileSchemaFile, MAX_ERRORS, parseSchemaFile, parseWithLocations, schemaFileAt } from "../src/index.js"
+import { checkData, checkText, compileSchemaFile, formatPath, MAX_ERRORS, MAX_HINTS, parseSchemaFile, parseWithLocations, schemaFileAt, shownPath } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { nodeFiles } from "../src/node.js"
 
@@ -55,6 +55,19 @@ describe("checkData", () => {
     expect(issues(schema, `{ id: 1 }`)).toEqual(["qty", "day", "status", "tags"].map((f) => `error {: missing field ${f}`))
   })
 
+  it("quotes keys and text from the data as messages do (spec §9.2): escaped, at most 40 characters", () => {
+    const long = "k".repeat(60)
+    const found = issues(`type Root = closed { "a\\u{202E}b": Int, s: Int, "${long}x": Int }`, `{ "a\\u{202E}b": "\\u{2028}", "x\\u{202E}y\\u{85}": 1, "${long}": 1 }`).map((m) => m.slice(m.indexOf(": ") + 2))
+    expect(found).toEqual([
+      "missing field s",
+      `missing field ${"k".repeat(39)}…`,
+      `expected Int, found the string "\\u{2028}"`,
+      `"x\\u{202E}y\\u{85}" is not a field of this closed record.`,
+      `${"k".repeat(39)}… is not a field of this closed record. Did you mean ${"k".repeat(39)}…?`,
+    ])
+    for (const m of found) expect(m).not.toMatch(/[\u0080-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/)
+  })
+
   it("places: the path of every issue (spec §15)", () => {
     const schema = `
       import std/time (Date)
@@ -95,6 +108,32 @@ describe("checkText", () => {
     const over = checkText(file, "Root", item.repeat(MAX_ERRORS + 5))
     expect(over.stopped).toBe(true)
     expect(over.issues.filter((i) => i.severity === "error")).toHaveLength(MAX_ERRORS)
+  })
+
+  it("reports at most MAX_HINTS hints, counted apart from errors, and counts the rest (spec §14, schema.check.hints-cap)", () => {
+    const file = parseSchemaFile("type Root = { id: Int }")
+    const fields = Array.from({ length: MAX_HINTS + 300 }, (_, i) => `a${i}: 1`).join(", ")
+    const report = checkText(file, "Root", `{ id: "x", ${fields} }`)
+    expect(report.issues.filter((i) => i.severity === "hint")).toHaveLength(MAX_HINTS)
+    expect(report.moreHints).toBe(300)
+    // Hints never use up the cap of errors: the error is reported, and the check didn't stop.
+    expect(report.issues.filter((i) => i.severity === "error").map((i) => i.code)).toEqual(["type-mismatch"])
+    expect(report.stopped).toBe(false)
+    // No hint inside a Secret counts.
+    const secret = checkText(parseSchemaFile("type Root = { k: Secret { id: Int }, o: {} }"), "Root", `{ k: { ${fields.replace("a0: 1", "id: 1")} }, o: { b: 1 } }`)
+    expect(secret.issues.map((i) => i.code)).toEqual(["unlisted-field"])
+    expect(secret.moreHints).toBe(0)
+  })
+
+  it("gives each issue's path whole, and shows long keys cut at 40 (spec §14, schema.check.shown-paths)", () => {
+    const key = "k".repeat(41)
+    const deep = "x\u202Ey".repeat(30)
+    const report = checkText(parseSchemaFile("type Root = Map (Map Int)"), "Root", `{ ${key}: { "${"x\\u{202E}y".repeat(30)}": "no" } }`)
+    const [issue] = report.issues
+    expect(issue!.path).toBe(formatPath([key, deep]))
+    expect(shownPath(issue!)).toBe(`$["${"k".repeat(39)}…"]["${"x\\u{202E}y".repeat(3)}x\\u{202E}…"]`)
+    // A syntax error has no path.
+    expect(shownPath(checkText(parseSchemaFile("type Root = Int"), "Root", "{").issues[0]!)).toBeUndefined()
   })
 
   it("open types: unknown fields and tags are hints; closed ones are errors", () => {

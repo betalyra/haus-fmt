@@ -68,7 +68,8 @@ fn decoding_checks_each_rule_at_its_place() {
         let (at, why, id) = rejected(haus::from_str::<Trip>(&text));
         assert_eq!((at.as_str(), why.as_str()), (place, message), "{bad}");
         let id = id.expect("a type id");
-        assert!(id.ends_with(&format!("haus-build-tests/{ty}")) || id.ends_with(&format!("lang#{ty}")), "{id}");
+        // lang.schema.haus or the file it imports, lang/codes.schema.haus: paths from the crate's directory.
+        assert!(id == format!("./lang#{ty}") || id == format!("./{ty}"), "{id}");
     }
 }
 
@@ -87,7 +88,7 @@ fn schema_based_json_checks_the_rules() {
 fn encoding_a_value_its_rule_rejects_fails() {
     let e = haus::to_string(&LatLng(91.0, 0.0)).expect_err("rejected");
     assert_eq!(e.code, Code::CannotEncode);
-    assert!(e.to_string().contains("(the rule of haus-build-tests/lang#LatLng)"), "{e}");
+    assert!(e.to_string().contains("(the rule of ./lang#LatLng)"), "{e}");
     let e = haus::to_string(&BBox(LatLng(10.0, 0.0), LatLng(0.0, 0.0))).expect_err("rejected");
     assert_eq!(e.code, Code::CannotEncode);
     assert!(haus::to_string(&Day("2024-02-28".into())).is_ok());

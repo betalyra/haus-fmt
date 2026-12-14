@@ -66,6 +66,15 @@ public struct HausSources: Sendable {
     public static func read(_ path: String, root: String? = nil) throws(HausError) -> HausSources {
         guard let entry = realPath(path) else { throw HausError(.importNotFound, "\(shown(path)): \(systemError())") }
         let files = SchemaFiles(root: try buildRoot(entry: entry, option: root))
+        // The names from the root to the entry file are path names, so that its
+        // id has the one form of every id (spec §13.3, packages.identity.entry-names).
+        for name in FilePath.relative(from: files.root, to: entry).split(separator: "/") where !isPathName(name) {
+            throw HausError(
+                .importNotFound,
+                "\(quoteForMessage(String(name))) on the path of the schema file from the build's root is not a name "
+                    + "an import can spell (letters, digits, _, - and ., not first): the file has no id, "
+                    + "and it is not read")
+        }
         let text = try entryText(entry, files: files)
         let package = try packageOfFile(entry, files: files)
         var relative: [String: Result<SchemaSource, HausError>] = [:]

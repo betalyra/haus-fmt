@@ -143,6 +143,42 @@ theorem charSet_ok_range (c : Char) (b : Nat) (hb : c.toNat ≤ b) : CharSet.Ok 
   subst hr
   exact ⟨hb, c, rfl⟩
 
+/-- Merging keeps a set well formed: each merged run starts where one of the set's ranges starts, and ends no lower. -/
+theorem charSet_ok_merged {s : CharSet} (hs : s.Ok) : (CharSet.merged s).Ok := by
+  have key : ∀ (l acc : CharSet), l.Ok → acc.Ok →
+      (l.foldl (fun (acc : CharSet) (r : Nat × Nat) => match acc with
+        | (lo, hi) :: rest => if r.1 ≤ hi + 1 then (lo, max hi r.2) :: rest else r :: acc
+        | [] => [r]) acc).Ok := by
+    intro l
+    induction l with
+    | nil => intro acc _ h; exact h
+    | cons a l ih =>
+      intro acc hl hacc
+      simp only [List.foldl_cons]
+      apply ih _ (fun r hr => hl r (List.mem_cons_of_mem _ hr))
+      have ha := hl a List.mem_cons_self
+      match acc, hacc with
+      | [], _ =>
+        intro r hr
+        rw [List.mem_singleton.mp hr]
+        exact ha
+      | (lo, hi) :: rest, hacc =>
+        dsimp only
+        split
+        · intro r hr
+          rcases List.mem_cons.mp hr with rfl | hr
+          · obtain ⟨h1, c, hc⟩ := hacc (lo, hi) List.mem_cons_self
+            exact ⟨Nat.le_trans h1 (Nat.le_max_left _ _), c, hc⟩
+          · exact hacc r (List.mem_cons_of_mem _ hr)
+        · intro r hr
+          rcases List.mem_cons.mp hr with rfl | hr
+          · exact ha
+          · exact hacc r hr
+  intro r hr
+  unfold CharSet.merged at hr
+  exact key _ [] (fun r hr => hs r (List.mem_mergeSort.mp hr)) (fun _ h => by cases h) r
+    (List.mem_reverse.mp hr)
+
 theorem builtinClass_ok {n : String} {s : CharSet} (h : builtinClass? n = some s) : s.Ok := by
   unfold builtinClass? at h
   have h48 : digitSet.Ok := charSet_ok_range '0' 57 (by decide)
@@ -1126,14 +1162,25 @@ theorem compilePat_ok {env : Env} {fuel : Nat} {p : Pat} {k : Nat} {x : Expanded
   simp only [compilePat] at h
   split at h
   · cases h
-  · next ha => cases h; exact ⟨rfl, by simpa using ha⟩
+  · split at h
+    · cases h
+    · next ha =>
+      cases h
+      rw [ambiguityCheck_eq] at ha
+      exact ⟨rfl, by simpa using ha⟩
 
-theorem compilePat_auto (env : Env) (fuel : Nat) (p : Pat) (k : Nat) :
-    (compilePat env fuel p k).2 = (expand env fuel k p).core.auto := rfl
+/-- A pattern that compiles has its automaton (one with two empty readings at a node has none built). -/
+theorem compilePat_auto {env : Env} {fuel : Nat} {p : Pat} {k : Nat} {x : Expanded}
+    (h : (compilePat env fuel p k).1 = .ok x) :
+    (compilePat env fuel p k).2 = (expand env fuel k p).core.auto := by
+  simp only [compilePat] at h ⊢
+  split at h
+  · cases h
+  · next he => simp [he]
 
 /-- **A named pattern loads well-formed**: its core, its tags `0 … caps − 1` each once. -/
-theorem loadPat_ok {env : Env} {fuel : Nat} {tbl tbl' : KState} {body : Pat} {conds : List Cond} {P : PatEntry}
-    (henv : EnvOk env) (h : loadPat env fuel tbl body conds = .ok (P, tbl')) : P.Ok := by
+theorem loadPat_ok {env : Env} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {body : Pat} {conds : List Cond}
+    {P : PatEntry} (henv : EnvOk env) (h : loadPat env fuel tbl spent body conds = .ok (P, tbl')) : P.Ok := by
   unfold loadPat at h
   obtain ⟨⟨ctx, s⟩, h1, h⟩ := bind_ok h
   obtain ⟨a, t, h1, -⟩ := kbind_ok h1
@@ -1141,12 +1188,15 @@ theorem loadPat_ok {env : Env} {fuel : Nat} {tbl tbl' : KState} {body : Pat} {co
   have hexp := (expand_ok env fuel henv hwf).2
   have hlong := expand_longest env fuel henv hwf
   dsimp only at h
+  obtain ⟨_, _, h⟩ := bind_ok h -- the texts' characters
   obtain ⟨_, h4, h⟩ := bind_ok h
   have hol : ownLimits env body = .ok () := by
     unfold patLimits at h4; obtain ⟨u, h4, _⟩ := bind_ok h4; cases u; exact h4
   have hrng := expand_ranges env fuel henv hwf hol
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
+  obtain ⟨_, _, h⟩ := bind_ok h -- the texts' length
+  obtain ⟨_, _, h⟩ := bind_ok h -- the load budget
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨x, hx, h⟩ := bind_ok h

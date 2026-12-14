@@ -9,8 +9,8 @@
  * it without codecs, its parts already checked), or undefined.
  */
 import {
-  CLASSES, alt, ambiguity, automaton, boundedMax, cap, charClass, chars, declaredMax, lengths, markers, match, onlyDigits, opt, positions, rep, seq,
-  tagOnly, text, type Automaton, type Pat, type Range,
+  CLASSES, alt, ambiguity, automaton, boundedMax, cap, charClass, chars, declaredMax, lengths, loadCost, markers, match, onlyDigits, opt, positions, rep, seq,
+  tagOnly, text, unionRanges, type Automaton, type Pat, type Range,
 } from "./pattern.js"
 import {
   BUILTINS, LIMITS, checkNames, codePoints, constant, depthForm, digitsValue, evaluator, floatArgs, inline, invalid, kindOf, kindsOf, newWidest, sizeForm,
@@ -29,6 +29,15 @@ const EXAMPLES = 6
 const LIMIT_NODES = 65_536
 const LIMIT_NESTING = 128
 const LIMIT_EXAMPLES = 64
+/**
+ * The load cost of a schema's patterns (rules.md §7.8): the sum of N + P × (P + R) over the uses of every file it
+ * loads (the entry, its imports, the standard modules and packages it reaches, each once).
+ */
+export const LIMIT_LOAD_COST = 2 ** 24
+/** The characters of a text (`by`, `otherwise`), code points after escapes (rules.md §4.1). */
+const LIMIT_TEXT = 512
+/** What a text may not hold after its escapes (rules.md §4.1): controls (C0, DEL, C1), bidirectional controls, U+2028 and U+2029. */
+const NOT_IN_TEXT = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u2028\u2029]/
 
 // ── what the caller gives ────────────────────────────────────
 
@@ -112,11 +121,24 @@ interface Defs {
   readonly current: { name: string }
   /** The current definition's errors of the later steps, the first of each step. */
   readonly deferred: Map<number, RuleError>
+  /** The schema's load cost so far (rules.md §7.8), saturating just above the limit: shared by its files. */
+  readonly cost: { n: number }
 }
 
 /** Records an error of a later step; the definition's earliest step wins when it ends. */
 const defer = (defs: Defs, step: number, code: "rule-invalid" | "rule-too-large", msg: string): void => {
   if (!defs.deferred.has(step)) defs.deferred.set(step, new RuleError(code, msg))
+}
+
+/**
+ * A text of a rule, a `by` or an `otherwise` (rules.md §4.1): no control, bidirectional control, U+2028 or
+ * U+2029 after its escapes (scope and kinds: at once), at most 512 code points (size: deferred).
+ */
+const checkText = (s: string | undefined, defs: Defs): void => {
+  if (s === undefined) return
+  const bad = NOT_IN_TEXT.exec(s)
+  if (bad !== null) invalid(`a text of a rule (by, otherwise) holds U+${bad[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}, a control character`)
+  if (s.length > LIMIT_TEXT && codePoints(s) > LIMIT_TEXT) defer(defs, SIZE, "rule-too-large", `a text of a rule (by, otherwise) of more than ${LIMIT_TEXT} characters`)
 }
 
 const FIXED = { match: "does not match", range: "a capture is out of its range", cond: "a condition does not hold" }
@@ -142,13 +164,14 @@ function* astNodesT(ast: PatAst, defs: Defs): Task<number> {
     case "ref": return ast.name in CLASSES || defs.classes.has(ast.name) ? 1 : defs.patterns.get(ast.name)?.nodes ?? 1
     case "seq": case "alt": {
       let n = 1
-      for (const x of ast.items) n = cap(n + (yield* sub(astNodesT(x, defs))))
+      // A literal part counted here, without a task: a sequence may have tens of thousands.
+      for (const x of ast.items) n = cap(n + (x.k === "str" ? 1 + codePoints(x.text) : yield* sub(astNodesT(x, defs))))
       return n
     }
     case "opt": case "cap": return cap(1 + (yield* sub(astNodesT(ast.p, defs))))
     case "rep": {
       const n = yield* sub(astNodesT(ast.p, defs))
-      return cap(ast.max === undefined ? 2 + (ast.min + 1) * n : 1 + ast.max * n + (ast.max - ast.min))
+      return cap(ast.star ? 1 + n : ast.max === undefined ? 2 + (ast.min + 1) * n : 1 + ast.max * n + (ast.max - ast.min))
     }
   }
 }
@@ -163,7 +186,7 @@ function* astDepthT(ast: PatAst, defs: Defs): Task<number> {
     case "ref": return group + (defs.patterns.has(ast.name) ? 1 + defs.patterns.get(ast.name)!.depth : 0)
     case "seq": case "alt": {
       let d = 0
-      for (const x of ast.items) d = Math.max(d, yield* sub(astDepthT(x, defs)))
+      for (const x of ast.items) d = Math.max(d, x.k === "str" || x.k === "range" ? x.group ?? 0 : yield* sub(astDepthT(x, defs)))
       return group + d
     }
     case "opt": case "rep": return group + (yield* sub(astDepthT(ast.p, defs)))
@@ -219,7 +242,7 @@ function* resolveT(ast: PatAst, scope: Scope, ctx: Ctx, defs: Defs): Task<Resolv
     case "range": return { pat: chars(charRange(ast.lo, ast.hi)), always: none }
     case "seq": {
       const rs: Resolved[] = []
-      for (const p of ast.items) rs.push(yield* go(p))
+      for (const p of ast.items) rs.push(p.k === "str" ? { pat: text(p.text), always: none } : yield* go(p))
       return { pat: seq(...rs.map((r) => r.pat)), always: new Set(rs.flatMap((r) => [...r.always])) }
     }
     case "alt": {
@@ -379,6 +402,11 @@ function compilePattern(p: Pat, slots: number, defs: Defs, nodeCount: number): A
   const limit = slots > 0 ? LIMITS.positionsWithCaptures : LIMITS.positions
   if (nodeCount > LIMIT_NODES) defer(defs, SIZE, "rule-too-large", `a pattern of more than ${LIMIT_NODES} nodes`)
   else if (positions(p) > limit) defer(defs, SIZE, "rule-too-large", `a pattern ${slots > 0 ? "with captures or conditions " : ""}of more than ${limit} positions`)
+  else {
+    // Each use adds its cost to the schema's before its automaton is built (rules.md §7.8), saturating.
+    defs.cost.n = Math.min(defs.cost.n + loadCost(p, nodeCount), LIMIT_LOAD_COST + 1)
+    if (defs.cost.n > LIMIT_LOAD_COST) defer(defs, SIZE, "rule-too-large", `the patterns of this schema cost more than ${LIMIT_LOAD_COST} to load (rules.md §7.8)`)
+  }
   // The definition fails on a size, reported before an ambiguity: no automaton (the pattern may nest deeper than
   // its 128 levels, and the automaton is built recursively).
   if (defs.deferred.has(SIZE) || slots > LIMITS.captures) return undefined
@@ -401,6 +429,7 @@ interface CondOptions {
 /** The steps of a list of conditions in source order; `s is p` binds the captures of p for the conditions after it. */
 function conditions(conds: readonly Cond[], scope: Scope, defs: Defs, opts: CondOptions): Step[] {
   return conds.map((cond): Step => {
+    checkText(cond.msg, defs)
     const e = cond.e
     if (e.k === "is") {
       if (opts.matches === undefined) invalid("`is` stands only in a type's clause, not in a named pattern's where")
@@ -578,6 +607,7 @@ function caseClause(args: readonly Arg[], c: Extract<Clause, { k: "case" }>, def
  * included (their nodes count toward the clause's limit).
  */
 function tagClause(name: string, clause: Extract<Clause, { k: "tag" }>, defs: Defs): (tag: string) => string | undefined {
+  checkText(clause.msg, defs)
   checkNesting(astDepth(clause.p, defs), defs)
   const nodes = { n: 0 }
   const { auto, test } = matcher(clause.p, clause.msg, new Map(), defs, 0, nodes, undefined)
@@ -635,6 +665,7 @@ function defineType(item: TypeItem, defs: Defs): TypeDef {
   checkPlace(item, rule)
   // A name the file doesn't define, reached by a ruled type's shape: only in the batch format (rules.md Appendix A).
   if (item.unresolved !== undefined) invalid(`${name}: its shape reaches ${item.unresolved}, which the file doesn't define`)
+  checkText(rule.by, defs)
   if (rule.examples.filter((x) => x.ok).length > LIMIT_EXAMPLES || rule.examples.filter((x) => !x.ok).length > LIMIT_EXAMPLES) {
     defer(defs, SIZE, "rule-too-large", `${name}: more than ${LIMIT_EXAMPLES} examples of a kind`)
   }
@@ -679,13 +710,17 @@ function checkExamples(item: TypeItem, defs: Defs, runExamples: boolean): void {
 
 // ── definitions ──────────────────────────────────────────────
 
+/**
+ * A `chars` definition's runs, merged where it is defined (rules.md §9.6): each item is a set's runs, so a set
+ * named by a later definition is used as it is, never merged again (`c_i = c_(i−1) | "x"`, `c_i = c_(i−1) | c_(i−1)`).
+ */
 function classRanges(item: Definition & { readonly k: "class" }, defs: Defs): readonly Range[] {
   const one = (x: ClassItem): readonly Range[] => {
     if (x.k === "char") return [[codePoint(x.s), codePoint(x.s)]]
     if (x.k === "range") return [charRange(x.lo, x.hi)]
     return CLASSES[x.name] ?? defs.classes.get(x.name) ?? invalid(`no character set ${x.name} defined before its use`)
   }
-  return item.items.flatMap(one)
+  return unionRanges(item.items.map(one))
 }
 
 function define(item: Item, defs: Defs, runExamples: boolean): void {
@@ -732,6 +767,11 @@ function define(item: Item, defs: Defs, runExamples: boolean): void {
 export interface CompileOptions {
   /** Run the examples (tools and tests); a runtime compile only checks their shape (rules.md §10). */
   readonly runExamples?: boolean
+  /**
+   * The schema's load cost so far (rules.md §7.8), which this file's uses add to: one budget for every file a
+   * compile loads. Without it, the file has a budget of its own.
+   */
+  readonly cost?: { n: number }
 }
 
 /**
@@ -741,7 +781,7 @@ export interface CompileOptions {
 export function compileRules(items: readonly Item[], options: CompileOptions = {}): Rules {
   const defs: Defs = {
     fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), sigs: new Map(), stats: new Map(),
-    current: { name: "" }, deferred: new Map(),
+    current: { name: "" }, deferred: new Map(), cost: options.cost ?? { n: 0 },
   }
   const placed = (pos: number, f: () => void) => {
     try {

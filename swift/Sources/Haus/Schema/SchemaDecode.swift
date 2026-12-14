@@ -32,6 +32,9 @@ struct SchemaWalker {
     var budget = budgetStart
     /// Whether the types' rules are checked: not on a rule's examples (spec/rules.md §4.4).
     var rules = true
+    /// Encoding: whether a `Secret` is written in full (spec §15, "Encoding a
+    /// secret"); else it is `cannot-encode`, at the secret.
+    var revealSecrets = false
 
     init(limits: Limits, encoding: Bool = false, reading: Bool = false, path: [PathStep] = []) {
         self.limits = limits
@@ -231,9 +234,15 @@ struct SchemaWalker {
     /// secret itself, with its type only (spec §15): messages quote values,
     /// keys and tags of the data, and paths may name keys. Decoding gives the
     /// value hidden, ``HausValue/secret(_:)`` (spec §15,
-    /// "decode.secret.generic-decoders"); encoding takes a hidden or a plain
-    /// value, and gives the plain value, written in full.
+    /// "decode.secret.generic-decoders"); encoding refuses it (`cannot-encode`,
+    /// at the secret, "decode.secret.encode-refused") unless the program
+    /// passes `revealSecrets`: then it takes a hidden or a plain value, and
+    /// gives the plain value, written in full.
     mutating func secret(_ v: HausValue, _ item: SchemaNode) throws(HausError) -> HausValue? {
+        if encoding && !revealSecrets {
+            // Nothing of what was given: it may be the secret itself.
+            throw fail(.cannotEncode, "a Secret is written only with revealSecrets (spec §15)")
+        }
         var input = v
         var hidden = false
         if case .secret(let s) = v { (input, hidden) = (s.reveal(), true) }

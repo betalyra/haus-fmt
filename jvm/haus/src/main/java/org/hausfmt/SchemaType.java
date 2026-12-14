@@ -47,7 +47,12 @@ public final class SchemaType {
     return name;
   }
 
-  /** The type's id (spec §13.3): {@code @haus-fmt/money@1#Money}. */
+  /**
+   * The type's id (spec §13.3), the same in every binding: {@code @haus-fmt/money@1#Money} in a
+   * package, {@code ./billing/order#Order} in a file (its path from the build's root), {@code
+   * ./schema#Order} in a schema from text. What a codec for one of your own types takes: {@code
+   * Codec.of(schema.type("Order").id(), Order.class, decode, encode)}.
+   */
   public String id() {
     return t.inst.id;
   }
@@ -79,7 +84,9 @@ public final class SchemaType {
   /**
    * Checks a value built in code against the type and returns the value to write (spec §15): what
    * {@link #decode} gives for it. Besides decode's errors, it detects strings and keys with an
-   * unpaired surrogate ({@code cannot-encode}) and numbers beyond the limits.
+   * unpaired surrogate ({@code cannot-encode}) and numbers beyond the limits. A value where the type
+   * has a {@code Secret} is {@code cannot-encode}, at the secret, unless the options have {@code
+   * revealSecrets} ({@link DecodeOptions#withRevealSecrets}, spec §15): then it is written in full.
    */
   public Value encode(Value v) {
     return encode(v, DecodeOptions.DEFAULT);
@@ -166,10 +173,15 @@ public final class SchemaType {
    * a line feed. An error's path starts with the value's index, {@code $[3].total}.
    */
   public String toJsonLines(List<Value> values) {
+    return toJsonLines(values, DecodeOptions.DEFAULT);
+  }
+
+  /** {@link #toJsonLines(List)} with options: limits, and {@code revealSecrets} to write secrets. */
+  public String toJsonLines(List<Value> values, DecodeOptions options) {
     StringBuilder b = new StringBuilder();
     for (int i = 0; i < values.size(); i++) {
       try {
-        b.append(toJson(values.get(i))).append('\n');
+        b.append(toJson(values.get(i), options)).append('\n');
       } catch (HausException e) {
         throw e.withPath(Path.under("$[" + i + "]", e.path() == null ? "$" : e.path()));
       }

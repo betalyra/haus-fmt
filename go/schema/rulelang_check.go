@@ -45,12 +45,17 @@ type ruleChecker struct {
 	used   map[string]bool       // the functions some definition calls
 	cfns   map[string]*cfn       // compiled function bodies
 	rules  map[int]*typeRule     // the compiled rules, by type
+	voids  map[*pat]bool         // the parts of patterns without positions or tags (void)
+	// budget is the schema's load cost so far (§7.8), saturating: one
+	// budget shared by every file a compile loads.
+	budget *int64
 }
 
-func newRuleChecker(u int, f *file, env ruleEnv) *ruleChecker {
+func newRuleChecker(u int, f *file, env ruleEnv, budget *int64) *ruleChecker {
 	return &ruleChecker{u: u, f: f, env: env, seen: map[string]bool{}, sets: map[string]*charSet{},
 		pats: map[string]*patInfo{}, fns: map[string]*fnInfo{}, kinds: map[string]kindResult{},
-		ranges: map[*pat][2]int64{}, used: map[string]bool{}, cfns: map[string]*cfn{}, rules: map[int]*typeRule{}}
+		ranges: map[*pat][2]int64{}, used: map[string]bool{}, cfns: map[string]*cfn{}, rules: map[int]*typeRule{},
+		budget: budget}
 }
 
 // hasRules reports whether a file has anything of the rule language.
@@ -296,6 +301,9 @@ func (c *ruleChecker) patDef(d *patDef) *fail {
 		if f := c.wantCond(cd.expr, sc); f != nil {
 			return f
 		}
+		if f := c.textChars(cd.other, cd.pos); f != nil {
+			return f
+		}
 	}
 	// 3. Size, as if the pattern were used alone (§7.6).
 	st, f := c.patStats(d.body)
@@ -315,6 +323,15 @@ func (c *ruleChecker) patDef(d *patDef) *fail {
 	}
 	if f := c.patLimits(st, d.pos); f != nil {
 		return f
+	}
+	// Its definition is a use (§7.8): built for the ambiguity check below.
+	if f := c.addCost(st, d.pos); f != nil {
+		return f
+	}
+	for _, cd := range d.conds {
+		if f := c.textLen(cd.other, cd.pos); f != nil {
+			return f
+		}
 	}
 	if d.body.kind == pCapture {
 		st.bound = minBound(st.bound, lenBound(d.conds, d.body.name))
@@ -1165,11 +1182,18 @@ func scalarKind(t *typ) (k kindT, lo, hi int64, ok bool) {
 
 // typeKinds is step 2 of a type with a rule.
 func (c *ruleChecker) typeKinds(r *ruleSpec, infos []*clauseInfo) *fail {
+	// The by's characters first, then the clauses in source order (§4.1).
+	if f := c.textChars(&r.by, r.pos); f != nil {
+		return f
+	}
 	for i, cl := range r.clauses {
 		info := infos[i]
 		if cl.tag {
 			x := &pctx{bound: map[string]bool{}}
 			if _, f := c.scopePat(cl.pat, x, false, false); f != nil {
+				return f
+			}
+			if f := c.textChars(cl.other, cl.pos); f != nil {
 				return f
 			}
 			continue
@@ -1186,6 +1210,9 @@ func (c *ruleChecker) typeKinds(r *ruleSpec, infos []*clauseInfo) *fail {
 				if f := c.wantCond(cd.expr, sc); f != nil {
 					return f
 				}
+				if f := c.textChars(cd.other, cd.pos); f != nil {
+					return f
+				}
 				continue
 			}
 			v := sc.vars[cd.subject]
@@ -1194,6 +1221,9 @@ func (c *ruleChecker) typeKinds(r *ruleSpec, infos []*clauseInfo) *fail {
 			}
 			x := &pctx{taken: taken, bound: map[string]bool{}}
 			if _, f := c.scopePat(cd.pat, x, false, false); f != nil {
+				return f
+			}
+			if f := c.textChars(cd.other, cd.pos); f != nil {
 				return f
 			}
 			info.caps[cd] = x
@@ -1209,6 +1239,10 @@ func (c *ruleChecker) typeKinds(r *ruleSpec, infos []*clauseInfo) *fail {
 
 // typeSize is step 3 of a type with a rule.
 func (c *ruleChecker) typeSize(r *ruleSpec, infos []*clauseInfo) *fail {
+	// The by's length first (§4.1).
+	if f := c.textLen(&r.by, r.pos); f != nil {
+		return f
+	}
 	for i, cl := range r.clauses {
 		info := infos[i]
 		if cl.tag {
@@ -1217,6 +1251,12 @@ func (c *ruleChecker) typeSize(r *ruleSpec, infos []*clauseInfo) *fail {
 				return f
 			}
 			if f := c.patLimits(st, cl.pat.pos); f != nil {
+				return f
+			}
+			if f := c.addCost(st, cl.pat.pos); f != nil {
+				return f
+			}
+			if f := c.textLen(cl.other, cl.pos); f != nil {
 				return f
 			}
 			info.stats[cl.pat] = st
@@ -1229,6 +1269,9 @@ func (c *ruleChecker) typeSize(r *ruleSpec, infos []*clauseInfo) *fail {
 				if f != nil {
 					return f
 				}
+				if f := c.textLen(cd.other, cd.pos); f != nil {
+					return f
+				}
 				total = sadd(total, nodes)
 				continue
 			}
@@ -1237,6 +1280,12 @@ func (c *ruleChecker) typeSize(r *ruleSpec, infos []*clauseInfo) *fail {
 				return f
 			}
 			if f := c.patLimits(st, cd.pat.pos); f != nil {
+				return f
+			}
+			if f := c.addCost(st, cd.pat.pos); f != nil {
+				return f
+			}
+			if f := c.textLen(cd.other, cd.pos); f != nil {
 				return f
 			}
 			info.stats[cd.pat] = st

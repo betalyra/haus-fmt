@@ -57,8 +57,9 @@ Rules := [].{
 	## each edge crosses the openings and closings of captures.
 	Automaton : { classes : List(Class), edges : List(List((U64, List(Mark)))), finals : List([None, Some(List(Mark))]), slots : U64 }
 
-	## A set of code points: a table for ASCII and ranges for the rest.
-	Class : { ascii : List(Bool), ranges : List((U64, U64)) }
+	## A set of code points: a table for ASCII, and its code points from 128 on
+	## as sorted maximal runs (searched by halves).
+	Class : { ascii : List(Bool), wide : List((U64, U64)) }
 
 	## A capture's opening or closing, by its slot.
 	Mark : [Open(U64), Close(U64)]
@@ -369,7 +370,7 @@ run = |a, text| {
 		for (src, offsets) in $live {
 			for (target, marks) in a.edges.get(src) ?? [] {
 				entered = ($stamp.get(target) ?? $step) == $step
-				if !entered and contains(a.classes.get(target) ?? { ascii: [], ranges: [] }, c) {
+				if !entered and contains(a.classes.get(target) ?? { ascii: [], wide: [] }, c) {
 					$stamp = $stamp.set(target, $step) ?? $stamp
 					$next = $next.append((target, apply(offsets, marks, $at)))
 				}
@@ -399,13 +400,46 @@ apply = |offsets, marks, at| marks.fold(
 	},
 )
 
+## Whether `c` is in the class: the table for ASCII, else a search by halves
+## over its runs, in time logarithmic in their number (spec/rules.md §9.6).
 contains : Rules.Class, U64 -> Bool
 contains = |class, c|
 	if c < 128 {
 		class.ascii.get(c) ?? Bool.False
 	} else {
-		class.ranges.any(|(lo, hi)| lo <= c and c <= hi)
+		# The first run that doesn't end below c.
+		var $lo = 0
+		var $hi = class.wide.len()
+		while $lo < $hi {
+			mid = ($lo + $hi) // 2
+			match class.wide.get(mid) {
+				Ok((_, end)) if end < c => {
+					$lo = mid + 1
+				}
+				_ => {
+					$hi = mid
+				}
+			}
+		}
+		match class.wide.get($lo) {
+			Ok((start, _)) => start <= c
+			Err(_) => Bool.False
+		}
 	}
+
+## The code points of `ranges` from 128 on, as sorted maximal runs.
+wide_runs : List((U64, U64)) -> List((U64, U64))
+wide_runs = |ranges| {
+	wide = ranges.keep_if(|(lo, hi)| hi >= 128 and lo <= hi).map(|(lo, hi)| (if (lo < 128) 128 else lo, hi))
+	sorted = wide.sort_with(|(a, _), (b, _)| if (a < b) Before else if (a > b) After else Same)
+	sorted.fold(
+		[],
+		|runs, (lo, hi)| match runs.last() {
+			Ok((plo, phi)) if lo <= phi + 1 => runs.drop_last(1).append((plo, if (hi > phi) hi else phi))
+			_ => runs.append((lo, hi))
+		},
+	)
+}
 
 ## The code point at `at` in valid UTF-8, and its length in bytes.
 code_point : List(U8), U64 -> (U64, U64)
@@ -881,7 +915,7 @@ class_at : List(U8), U64 -> Read(Rules.Class)
 class_at = |bytes, at| {
 	(ranges, next) = list_at(bytes, at, range_at)?
 	ascii = List.repeat(0, 128).map_with_index(|_, c| ranges.any(|(lo, hi)| lo <= c and c <= hi))
-	Ok(({ ascii, ranges }, next))
+	Ok(({ ascii, wide: wide_runs(ranges) }, next))
 }
 
 range_at : List(U8), U64 -> Read((U64, U64))
@@ -982,6 +1016,13 @@ expect Rules.check_tag(two_digits, 0, "T") == Ok({})
 expect Rules.load_hex("0101000101540101") == Err(BadProgram)
 expect Rules.load_hex("0x") == Err(BadProgram)
 
+# A class's runs from 128 on, sorted and merged, searched by halves.
+expect wide_runs([(300, 310), (50, 200), (311, 320), (1000, 1000)]) == [(128, 200), (300, 320), (1000, 1000)]
+expect {
+	evens = List.repeat(0, 5000).map_with_index(|_, i| (1000 + 2 * i, 1000 + 2 * i))
+	class = { ascii: List.repeat(Bool.False, 128), wide: wide_runs(evens) }
+	contains(class, 1000) and contains(class, 10998) and contains(class, 5000) and !contains(class, 5001) and !contains(class, 999) and !contains(class, 11000)
+}
 expect floor_div(-7, 2) == -4 and floor_mod(-7, 2) == 1 and floor_div(7, 2) == 3 and floor_mod(7, 2) == 1
 expect floor_div(-8, 4) == -2 and floor_mod(-8, 4) == 0
 expect code_point("é€😀".to_utf8(), 0) == (0xE9, 2) and code_point("é€😀".to_utf8(), 2) == (0x20AC, 3) and code_point("é€😀".to_utf8(), 5) == (0x1F600, 4)

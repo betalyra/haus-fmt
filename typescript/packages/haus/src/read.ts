@@ -59,6 +59,22 @@ const MAX_FILES = 256
 const PACKAGE_JSON = "package.json"
 const EXTENSION = ".schema.haus"
 
+/** A name of a path as an import spells it (grammar.ebnf `path_name`). */
+const PATH_NAME = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/
+
+/**
+ * The names on the entry file's path from the root (`app/order.schema.haus`),
+ * its directories and its own name, are path names as an import spells them,
+ * so that every id has one form (core §13.3, packages.identity.entry-names):
+ * else `import-not-found`, naming the first that isn't, before the file is read.
+ */
+export const checkEntryNames = (path: string): void => {
+  const name = path.split("/").find((n) => !PATH_NAME.test(n))
+  if (name !== undefined) {
+    throw new HausPackageError(`"${quoteText(name)}" on the entry file's path is not a name an import can spell (a letter, digit, _ or - first, then letters, digits, _ . -): its types would have no id`, "import-not-found")
+  }
+}
+
 /** A schema file: `*.schema.haus`, or a package's `schema.haus` (`/` or `\` before it). */
 export const isSchemaFile = (path: string): boolean => path.endsWith(EXTENSION) || path.split(/[\\/]/).pop() === PACKAGE_SCHEMA
 
@@ -251,6 +267,10 @@ const open = function* (r: Reader, key: string): Step<Opened | { readonly kind: 
 const readFile = function* (r: Reader, path: string, limit: number): Step<Read> {
   const dir = yield* realPathOf(dirname(resolve(r.cwd, path)))
   if (dir === undefined) return { kind: "missing" }
+  // The path was checked name by name, its directory a real one: if that now resolves elsewhere, a directory on
+  // it was swapped for a link since (core §13.3, packages.files.walk-by-handle), and nothing is read. The file
+  // access then checks the file it opens against this path where it can (nodeFiles on Linux, /proc/self/fd).
+  if (dir !== dirname(resolve(r.cwd, path))) return { kind: "missing" }
   const key = join(dir, basename(path))
   let o = r.opened.get(key)
   if (o === undefined) {
@@ -441,9 +461,9 @@ const upCount = (module: string): number => /^(?:\.\.\/)*/.exec(module)![0].leng
  * (spec §13.3): each name listed by its directory with that spelling, none a
  * symbolic link, each but the last a directory. The path reached has no links.
  */
-const walkDown = function* (r: Reader, dir: string, names: readonly string[], what: string): Step<string> {
+const walkDown = function* (r: Reader, dir: string, names: readonly string[], path: string): Step<string> {
   const notFound = (why: string): never => {
-    throw new Error(`file not found: ${shown(r, join(dir, ...names))} (${why})`)
+    throw new Error(`file not found: ${path} (${why})`)
   }
   let current = dir
   for (const [i, name] of names.entries()) {
@@ -454,7 +474,7 @@ const walkDown = function* (r: Reader, dir: string, names: readonly string[], wh
     const at = join(current, name)
     const kind = yield* kindOrNone(r, at)
     if (kind === undefined) return notFound(`${quoted} can't be looked at`)
-    if (kind === "link") throw new Error(`${what}, in which ${quoted} is a symbolic link: a relative import follows no link, and nothing behind it is read`)
+    if (kind === "link") throw new Error(`${path}: ${quoted} on its path is a symbolic link: a relative import follows no link, and nothing behind it is read`)
     if (i < names.length - 1 && kind !== "directory") notFound(`${quoted} is not a directory`)
     current = at
   }
@@ -481,26 +501,25 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
   if (!inside(root, key)) {
     throw new ModuleError("import-outside-root", `the build's root (${quoteText(fromRoot(entryDir, root), Infinity)} from the entry file's directory) doesn't contain the entry file (${shown(r, key)}): give a root that does`)
   }
+  checkEntryNames(fromRoot(root, key))
   if (!(yield* has(r, entryDir, basename(key)))) throw new ModuleError("import-not-found", `schema file not found: ${shown(r, key)}`)
   const texts = new Map<string, string>()
   const failures = new Map<string, ReadFailure>()
+  const packages: Package[] = []
   const entry = fromRoot(root, key)
-  texts.set(entry, yield* schemaFileText(r, key))
-  // A package's schema.haus as the entry: its id is the package's, and it imports no files.
-  const isPackageSchema = function* (p: string): Step<boolean> {
-    return basename(p) === PACKAGE_SCHEMA && (yield* has(r, dirname(p), MANIFEST))
+  // A package's schema.haus as the entry is that package (core §13.3, packages.identity.entry-package): its manifest
+  // read and checked, the package's ids, among the schema's packages as one given by its directory (a package given
+  // with its name is the same or a second one, `duplicate-package`; one in a folder is replaced), no files imported.
+  if (basename(key) === PACKAGE_SCHEMA && (yield* has(r, entryDir, MANIFEST))) {
+    const pkg = yield* packageIn(r, entryDir, shown(r, entryDir), "directory")
+    texts.set(entry, pkg.schema)
+    packages.push(pkg)
+  } else {
+    texts.set(entry, yield* schemaFileText(r, key))
   }
-  let id: string | undefined
-  if (yield* isPackageSchema(key)) {
-    try {
-      const m = readManifest(yield* schemaFileText(r, join(entryDir, MANIFEST), "package-manifest"), `${shown(r, entryDir)}/${MANIFEST}`)
-      id = `${m.name}@${m.version.split(".")[0]}`
-    } catch {
-      // An unreadable manifest: the file is read as a file.
-    }
-  }
-  // Every relative import, breadth first, from the real path of the file that imports it.
-  const queue: string[] = [key]
+  const id = packages.length === 0 ? undefined : `${packages[0]!.name}@${packages[0]!.version.split(".")[0]}`
+  // Every relative import, breadth first, from the real path of the file that imports it (none for a package).
+  const queue: string[] = id === undefined ? [key] : []
   const seen = new Set<string>([key])
   while (queue.length > 0) {
     const from = queue.shift()!
@@ -513,21 +532,19 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
     }
     for (const module of imports) {
       try {
-        if (yield* isPackageSchema(from)) {
-          throw new ModuleError("package-path", `the schema of a package can't import files, only packages by name`)
-        }
         const up = upCount(module)
         const start = resolve(dirname(from), ...Array<string>(up).fill(".."))
-        const importer = shown(r, from)
-        if (!inside(root, start)) throw new ModuleError("import-outside-root", `${importer} imports ${module}, which goes above the build's root (the entry file's directory, or the root option)`)
         const names = (module + EXTENSION).replace(/^\.\//, "").split("/").slice(up)
-        const target = yield* walkDown(r, start, names, `${importer} imports ${module}`)
+        // The path the import resolves to from the root, for messages (core §13.3, packages.root.import-in-messages).
+        const path = shown(r, join(start, ...names))
+        if (!inside(root, start)) throw new ModuleError("import-outside-root", `${path} is above the build's root (the entry file's directory, or the root option)`)
+        const target = yield* walkDown(r, start, names, path)
         // An application's file doesn't reach into a package: it imports the package by name.
         for (const d of ancestors(dirname(target))) {
           if (!inside(root, d)) break
           const listed = yield* list(r, d)
-          if (listed === undefined) throw new Error(`${importer} imports ${module}, and whether ${shown(r, d)} is a package's directory can't be checked (it can't be listed). It is not read`)
-          if (listed.includes(MANIFEST)) throw new ModuleError("package-path", `the file is in the package directory ${shown(r, d)}: import the package by its name`)
+          if (listed === undefined) throw new Error(`whether ${shown(r, d)} is a package's directory can't be checked (it can't be listed), so ${path} is not read`)
+          if (listed.includes(MANIFEST)) throw new ModuleError("package-path", `${path} is in the package directory ${shown(r, d)}: import the package by its name`)
         }
         if (seen.has(target)) continue
         if (seen.size >= MAX_FILES) throw new ModuleError("too-many-files", `more than ${MAX_FILES} schema files are imported`)
@@ -541,7 +558,6 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
     }
   }
   // Packages given by their directory, and folders of packages (packages.md §2), relative to the working directory.
-  const packages: Package[] = []
   for (const p of options.packages ?? []) {
     const dir = yield* givenDirectory(r, cwd, p, "package directory")
     if (!(yield* has(r, dir, MANIFEST))) throw new ModuleError("import-not-found", `${shown(r, dir)} is not a schema package: it has no ${MANIFEST}`)

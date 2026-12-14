@@ -15,6 +15,7 @@ open Rule_ast
 module Auto = Rule_auto
 module Cset = Rule_auto.Cset
 module E = Rule_eval
+module Hashtbl = Ptbl
 
 let fail code (l, c) msg = Error.raise_at code l c msg
 let invalid p msg = fail "rule-invalid" p msg
@@ -74,6 +75,7 @@ type patinfo = {
   tagged : bool;  (** has captures or conditions, also through other named patterns *)
   positions : int;
   nodes : int;
+  runs : int;  (** §7.8: R *)
   captures : int;  (** its own marker included *)
   condnodes : int;
   depth : int;  (** of its body *)
@@ -92,6 +94,7 @@ type ctx = {
   defs : (string, def) Hashtbl.t;  (** the character sets, patterns and functions defined so far *)
   called : (string, unit) Hashtbl.t;
   mutable wide : bool;  (** an interval seen since it was reset goes beyond OCaml's integers *)
+  budget : int ref;  (** the schema's load cost so far (§7.8), shared by its files *)
 }
 
 let find ctx n = Hashtbl.find_opt ctx.defs n
@@ -419,9 +422,11 @@ let rec edepth ctx params (e : expr) : int * int array =
 let nodes ctx e = fst (enodes ctx [] e)
 let depth ctx e = fst (edepth ctx [] e)
 
+
 type pm = {
   mpos : int;
   mnodes : int;
+  mruns : int;  (** the runs of its positions' sets, summed (§7.8: R) *)
   mcaps : int;
   mcnodes : int;  (** condition nodes: named patterns' conditions and capture range ends *)
   mdepth : int;
@@ -431,8 +436,9 @@ type pm = {
 
 let opt_map2 f a b = match (a, b) with Some x, Some y -> Some (f x y) | _ -> None
 
+(* The counts of a pattern, without expanding anything (§7.2, §7.3, §7.8). *)
 let rec metrics ctx (x : pat) : pm =
-  let leaf n = { mpos = n; mnodes = 1 +! n; mcaps = 0; mcnodes = 0; mdepth = 0; mlongest = Some n; mtagged = false } in
+  let leaf n = { mpos = n; mnodes = 1 +! n; mruns = n; mcaps = 0; mcnodes = 0; mdepth = 0; mlongest = Some n; mtagged = false } in
   let combine ~longest parts =
     let ms = List.map (metrics ctx) parts in
     List.fold_left
@@ -440,6 +446,7 @@ let rec metrics ctx (x : pat) : pm =
         {
           mpos = a.mpos +! m.mpos;
           mnodes = a.mnodes +! m.mnodes;
+          mruns = a.mruns +! m.mruns;
           mcaps = a.mcaps +! m.mcaps;
           mcnodes = a.mcnodes +! m.mcnodes;
           mdepth = max a.mdepth m.mdepth;
@@ -455,10 +462,19 @@ let rec metrics ctx (x : pat) : pm =
   | PRef n -> (
       match find ctx n with
       | Some (DPat pi) ->
-          { mpos = pi.positions; mnodes = pi.nodes; mcaps = pi.captures; mcnodes = pi.condnodes; mdepth = 1 + pi.depth; mlongest = pi.longest; mtagged = pi.tagged }
-      | _ -> { (leaf 1) with mnodes = 1 })
+          {
+            mpos = pi.positions;
+            mnodes = pi.nodes;
+            mruns = pi.runs;
+            mcaps = pi.captures;
+            mcnodes = pi.condnodes;
+            mdepth = 1 + pi.depth;
+            mlongest = pi.longest;
+            mtagged = pi.tagged;
+          }
+      | _ -> { (leaf 1) with mnodes = 1; mruns = (match set_of ctx n with Some s -> Cset.runs s | None -> 1) })
   | PSeq l -> combine ~longest:(opt_map2 ( +! )) l
-  | PAlt l -> { (combine ~longest:(opt_map2 max) l) with mlongest = List.fold_left (fun a y -> opt_map2 max a (metrics ctx y).mlongest) (Some 0) l }
+  | PAlt l -> combine ~longest:(opt_map2 max) l
   | POpt y -> let m = metrics ctx y in { m with mnodes = 1 +! m.mnodes }
   | PStar y -> let m = metrics ctx y in { m with mnodes = 1 +! m.mnodes; mlongest = (if m.mlongest = Some 0 then Some 0 else None) }
   | PParen y -> let m = metrics ctx y in { m with mdepth = m.mdepth + 1 }
@@ -472,6 +488,7 @@ let rec metrics ctx (x : pat) : pm =
         m with
         mpos = k *! m.mpos;
         mnodes = 1 +! (k *! m.mnodes) +! max 0 (k - n);
+        mruns = k *! m.mruns;
         mcaps = k *! m.mcaps;
         mcnodes = k *! m.mcnodes;
         mlongest = (if k = 0 then Some 0 else Option.map (fun l -> k *! l) m.mlongest);
@@ -482,10 +499,39 @@ let rec metrics ctx (x : pat) : pm =
         m with
         mpos = (n +! 1) *! m.mpos;
         mnodes = 1 +! (n *! m.mnodes) +! 1 +! m.mnodes;
+        mruns = (n +! 1) *! m.mruns;
         mcaps = (n +! 1) *! m.mcaps;
         mcnodes = (n +! 1) *! m.mcnodes;
         mlongest = (if m.mlongest = Some 0 then Some 0 else None);
       }
+
+(* The load cost of a schema (§7.8): one sum for every file a schema loads,
+   each use's cost N + P × (P + R) added in the size step, before its
+   automaton is built; the use that brings the sum above 2^24 is
+   `rule-too-large`. *)
+let max_load_cost = 1 lsl 24
+
+let charge ctx p (m : pm) =
+  let cost = m.mnodes +! (m.mpos *! (m.mpos +! m.mruns)) in
+  ctx.budget := !(ctx.budget) +! cost;
+  if !(ctx.budget) > max_load_cost then
+    too_large p (Printf.sprintf "the schema's patterns cost more than %d to load (rules.md §7.8)" max_load_cost)
+
+(* A text, `by` or `otherwise` (§4.1): no control or bidirectional character,
+   U+2028 or U+2029 after its escapes (the step of scope and kinds), at most
+   512 characters (the size step). *)
+let text_chars p (s : string) =
+  let i = ref 0 in
+  while !i < String.length s do
+    let c, j = Auto.next_cp s !i in
+    if c < 0x20 || (c >= 0x7F && c <= 0x9F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || c = 0x2028 || c = 0x2029
+    then invalid p (Printf.sprintf "a text holds U+%04X: a control or bidirectional character, U+2028 or U+2029" c);
+    i := j
+  done
+
+let max_text = 512
+let text_length p (s : string) = if E.length s > max_text then too_large p "a text longer than 512 characters"
+let opt_text f p = function Some s -> f p s | None -> ()
 
 (* The counts and integer captures written in a pattern (§5.1, §5.4). *)
 let rec check_counts ctx (x : pat) =
@@ -962,16 +1008,14 @@ let define ctx p name d =
 let load_chars ctx (cd : charsdef) =
   if Hashtbl.mem ctx.defs cd.cname then invalid cd.cdpos ("the name " ^ cd.cname ^ " is defined twice");
   let set =
-    List.fold_left
-      (fun acc (it : citem) ->
-        let s =
-          match it.ci with
-          | CChar s -> ( match code_points s with [ c ] -> Cset.single c | _ -> invalid it.cipos "a character set's item is one character")
-          | CRange (a, b) -> range_set it.cipos a b
-          | CName n -> ( match set_of ctx n with Some s -> s | None -> invalid it.cipos (Error.quote n ^ " is no character set defined before"))
-        in
-        Cset.union acc s)
-      [] cd.items
+    Cset.union_all
+      (List.map
+         (fun (it : citem) ->
+           match it.ci with
+           | CChar s -> ( match code_points s with [ c ] -> Cset.single c | _ -> invalid it.cipos "a character set's item is one character")
+           | CRange (a, b) -> range_set it.cipos a b
+           | CName n -> ( match set_of ctx n with Some s -> s | None -> invalid it.cipos (Error.quote n ^ " is no character set defined before")))
+         cd.items)
   in
   define ctx cd.cdpos cd.cname (DChars set)
 
@@ -1055,7 +1099,9 @@ let load_pattern ctx (pd : patdef) =
     (fun (c : cond) ->
       match c.c with
       | CIs _ -> invalid c.cpos "a named pattern's conditions are expressions"
-      | CExpr e -> if kind_of ctx vars [||] e <> KCond then invalid e.epos "a condition is of kind condition")
+      | CExpr e ->
+          if kind_of ctx vars [||] e <> KCond then invalid e.epos "a condition is of kind condition";
+          opt_text text_chars c.cpos c.otherwise)
     pd.conds;
   pat_calls pd.pbody (fun g -> Hashtbl.replace ctx.called g ());
   List.iter (fun (c : cond) -> match c.c with CExpr e -> calls e (fun g -> Hashtbl.replace ctx.called g ()) | CIs _ -> ()) pd.conds;
@@ -1067,6 +1113,8 @@ let load_pattern ctx (pd : patdef) =
   let condnodes = List.fold_left (fun a e -> a +! nodes ctx e) m.mcnodes cond_exprs in
   if condnodes > max_cond_nodes then too_large pd.pdpos "too many condition nodes";
   List.iter (fun e -> if depth ctx e > max_nesting then too_large e.epos "nested deeper than 128 levels") cond_exprs;
+  List.iter (fun (c : cond) -> opt_text text_length c.cpos c.otherwise) pd.conds;
+  charge ctx pd.pdpos m;
   (* 4. intervals *)
   ctx.wide <- false;
   eval_ranges ctx caps;
@@ -1083,6 +1131,7 @@ let load_pattern ctx (pd : patdef) =
          tagged = m.mtagged || has_conds;
          positions = m.mpos;
          nodes = m.mnodes;
+         runs = m.mruns;
          captures = m.mcaps +! (if has_conds then 1 else 0);
          condnodes;
          depth = m.mdepth;
@@ -1247,12 +1296,14 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
   in
   (* 2. scope and kinds *)
   let note_calls e = calls e (fun g -> Hashtbl.replace ctx.called g ()) in
+  text_chars r.bypos r.by;
   let scoped =
     List.map
       (function
         | `Tag (pt, o, p) ->
             let caps = scope_pat ctx ~forbidden:(fun _ -> false) ~first_slot:0 pt in
             pat_calls pt (fun g -> Hashtbl.replace ctx.called g ());
+            opt_text text_chars p o;
             `Tag (pt, o, p, caps)
         | `Case (b, conds, p, bind, names, nslots, wide) ->
             let vars = ref names and slots = ref nslots in
@@ -1269,10 +1320,12 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
                       pat_calls pt (fun g -> Hashtbl.replace ctx.called g ());
                       slots := !slots + List.length caps;
                       vars := List.rev_append (List.map (fun cp -> (cp.cname, Cap cp)) caps) !vars;
+                      opt_text text_chars c.cpos c.otherwise;
                       `Is (c, s, pt, caps)
                   | CExpr e ->
                       let snapshot = !vars in
                       if kind_of ctx (fun n -> List.assoc_opt n snapshot) [||] e <> KCond then invalid e.epos "a condition is of kind condition";
+                      opt_text text_chars c.cpos c.otherwise;
                       note_calls e;
                       `Expr (c, e, snapshot))
                 conds
@@ -1284,20 +1337,27 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
   let is_size pt ~depth_extra =
     let m = metrics ctx pt in
     check_pattern_size ctx ~marker:false pt m ~depth:(m.mdepth + depth_extra);
+    charge ctx pt.ppos m;
     m
   in
+  text_length r.bypos r.by;
   List.iter
     (function
-      | `Tag (pt, _, p, _) ->
+      | `Tag (pt, o, p, _) ->
           let m = is_size pt ~depth_extra:0 in
-          if m.mcnodes > max_cond_nodes then too_large p "too many condition nodes"
+          if m.mcnodes > max_cond_nodes then too_large p "too many condition nodes";
+          opt_text text_length p o
       | `Case (_, p, _, steps, _, _, _) ->
           let total =
             List.fold_left
               (fun acc -> function
-                | `Is (_, _, pt, _) -> acc +! (is_size pt ~depth_extra:0).mcnodes
-                | `Expr (_, e, _) ->
+                | `Is ((c : cond), _, pt, _) ->
+                    let m = is_size pt ~depth_extra:0 in
+                    opt_text text_length c.cpos c.otherwise;
+                    acc +! m.mcnodes
+                | `Expr ((c : cond), e, _) ->
                     if depth ctx e > max_nesting then too_large e.epos "nested deeper than 128 levels";
+                    opt_text text_length c.cpos c.otherwise;
                     acc +! nodes ctx e)
               0 steps
           in
@@ -1414,12 +1474,12 @@ type file_rules = (string * E.rule) list
    with its checked definition. In a [runner] (Appendix A), a type defined
    twice is `rule-invalid`, and so is a type with a rule whose shape reaches
    a type the file doesn't define. *)
-let load ~runner ~(is_prelude : string -> bool) (types : (Schema_ast.def * Types.def) list) (tops : top list) : file_rules
+let load ?(budget = ref 0) ~runner ~(is_prelude : string -> bool) (types : (Schema_ast.def * Types.def) list) (tops : top list) : file_rules
     =
   let has_rules = tops <> [] || List.exists (fun ((d : Schema_ast.def), _) -> d.rule <> None) types in
   if not has_rules then []
   else begin
-    let ctx = { defs = Hashtbl.create 16; called = Hashtbl.create 16; wide = false } in
+    let ctx = { defs = Hashtbl.create 16; called = Hashtbl.create 16; wide = false; budget } in
     let local n = Option.map fst (List.find_opt (fun ((d : Schema_ast.def), _) -> d.name = n) types) in
     let items =
       List.map (fun ((d : Schema_ast.def), td) -> (d.seq, `Type (d, td))) types

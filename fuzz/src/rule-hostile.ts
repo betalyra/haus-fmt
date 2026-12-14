@@ -24,10 +24,52 @@
  * - `examples-64`: 64 examples of each kind, or 65;
  * - `many-defs`: hundreds or thousands of functions, named patterns,
  *   character sets and types.
+ *
+ * Security round 2's families (D10), most of them near and past the load
+ * cost budget of a schema, 2^24 with a use costing `N + P × (P + R)`
+ * (spec/rules.md §7.8; a batch file is one schema). A file near the budget
+ * starts with a comment giving the cost of its uses and their sum:
+ * - `budget-uses`: one pattern of about 1024 positions (1024 alternatives
+ *   under a star, 1024 literal characters, wide sets before distinct
+ *   characters, two such universes, a star then a long tail) used one fewer
+ *   than the most the budget allows, the most, one or two more, and far more
+ *   (100): through a named pattern, written out again for each use, all in
+ *   one clause, in tag clauses, mixed;
+ * - `budget-nodes`: uses that cost by their nodes: `(""*255)*255 ""*253`
+ *   (2^16, no position) 255–1000 times, 1024 characters before or after
+ *   1000–62,000 `""`, stars nested 64–129 deep around 256 or 1024
+ *   alternatives, near the most uses;
+ * - `wide-sets`: character sets of 1000–10,000 items matched against texts of
+ *   up to 15,000 of their characters, unions, patterns of such sets just under
+ *   and past the budget alone, 1024 crossed sets of 13–15 runs (15: over by
+ *   the nodes alone), hundreds of copies of a set of 10,000 items;
+ * - `ambig-grid`: the ambiguity check's worst families (D11's analysis):
+ *   grid(k) up to k = 202 (one use 0.97 of the budget at 200, over at 202),
+ *   with a capture, ambiguous two levels down; tries(l, k); 512 nested
+ *   ranges and 512 sets of 27–29 runs;
+ * - `empty-readings`: `({c1: ""} | "") … "a"`, 2^n readings, n up to 33
+ *   (rule-invalid at once, not exponential), its variants and places, and
+ *   its unambiguous cousin `({c1: "b"} | "") …`, which loads;
+ * - `big-numbers`: rule numbers of 999 to 100,000 characters (1000 the
+ *   limit, `_` counted) in comparisons, sets (compared with data numbers of
+ *   up to 1001 digits), counts, capture ranges, calls and examples;
+ * - `messages`: `otherwise` and `by` texts of 1 to 20,000 characters (512
+ *   code points the limit: astral characters, escapes, combining marks),
+ *   with control and bidirectional characters and U+2028/U+2029, escaped or
+ *   raw, or their allowed neighbours;
+ * - `deep-chains`: chains of up to 10,000 definitions (functions, sets, named
+ *   patterns plain, doubling and counted), calls nested up to 20,000 deep,
+ *   captures nested up to 5000 deep.
+ *
+ * Files stay under about 400 KB (grid(200)'s sets, crossed sets and the
+ * longest texts are the largest), as every runner reads every batch.
  */
 import type { GenFile, Rng } from "./rule-gen.ts"
 
-export const HOSTILE = ["fn-cond", "fn-range", "fn-named", "fn-tag", "fn-unused", "fn-kinds", "pat-1024", "pat-256", "nest-128", "deep-text", "op-chain", "examples-64", "many-defs"] as const
+export const HOSTILE = [
+  "fn-cond", "fn-range", "fn-named", "fn-tag", "fn-unused", "fn-kinds", "pat-1024", "pat-256", "nest-128", "deep-text", "op-chain", "examples-64", "many-defs",
+  "budget-uses", "budget-nodes", "wide-sets", "ambig-grid", "empty-readings", "big-numbers", "messages", "deep-chains",
+] as const
 export type Category = (typeof HOSTILE)[number]
 
 interface Case { readonly type: string; readonly s: string }
@@ -428,6 +470,502 @@ function manyDefs(f: File): void {
   }
 }
 
+// ── the load cost (rules.md §7.8; security round 2, D10) ─────
+
+/** The load cost budget of a schema (rules.md §7.8); a batch file is one schema. */
+const BUDGET = 2 ** 24
+
+/**
+ * A pattern written out, with what §7.8 counts of it, named patterns
+ * inlined: its nodes `n` (§7.2), positions `p` (§7.3) and ranges `r` (the
+ * runs of each position's set, summed). `kind` says where it may stand
+ * without parentheses.
+ */
+interface Pt { readonly s: string; readonly n: number; readonly p: number; readonly r: number; readonly kind: "atom" | "post" | "seq" | "alt" }
+/** The cost of one use: `N + P × (P + R)`. */
+const cost = (x: Pt) => x.n + x.p * (x.p + x.r)
+const sum = (xs: readonly Pt[], f: (x: Pt) => number) => xs.reduce((a, x) => a + f(x), 0)
+const bare = (x: Pt, kinds: readonly Pt["kind"][]) => (kinds.includes(x.kind) ? x.s : `(${x.s})`)
+/** A literal (`""` too); its characters must not need escapes. */
+const lit = (t: string): Pt => {
+  const k = [...t].length
+  return { s: `"${t}"`, n: 1 + k, p: k, r: k, kind: "atom" }
+}
+/** A character set by name, or a range, of `runs` runs. */
+const set = (s: string, runs: number): Pt => ({ s, n: 1, p: 1, r: runs, kind: "atom" })
+const seq = (xs: readonly Pt[]): Pt =>
+  xs.length === 1 ? xs[0]! : { s: xs.map((x) => bare(x, ["atom", "post"])).join(" "), n: 1 + sum(xs, (x) => x.n), p: sum(xs, (x) => x.p), r: sum(xs, (x) => x.r), kind: "seq" }
+const alt = (xs: readonly Pt[]): Pt =>
+  xs.length === 1 ? xs[0]! : { s: xs.map((x) => bare(x, ["atom", "post", "seq"])).join(" | "), n: 1 + sum(xs, (x) => x.n), p: sum(xs, (x) => x.p), r: sum(xs, (x) => x.r), kind: "alt" }
+const star = (x: Pt): Pt => ({ s: `${bare(x, ["atom"])}*`, n: 1 + x.n, p: x.p, r: x.r, kind: "post" })
+const times = (x: Pt, k: number): Pt => ({ s: `${bare(x, ["atom"])}*${k}`, n: 1 + k * x.n, p: k * x.p, r: k * x.r, kind: "post" })
+const capture = (name: string, x: Pt): Pt => ({ s: `{${name}: ${x.s}}`, n: 1 + x.n, p: x.p, r: x.r, kind: "atom" })
+/** A reference to a named pattern: it counts its body. */
+const ref = (name: string, body: Pt): Pt => ({ ...body, s: name, kind: "atom" })
+/** The most uses of `x` a schema may load (§7.8). */
+const mostUses = (x: Pt) => Math.floor(BUDGET / cost(x))
+/** A comment for whoever reads a failing file: what its uses cost together. */
+const costNote = (f: File, what: string, each: number, uses: number) => f.defs.push(`// ${what}: ${uses === 1 ? "1 use" : `${uses} uses`} of cost ${each} = ${each * uses} (budget ${BUDGET})`)
+
+/** Printable characters needing no escape: CJK (3 bytes in UTF-8, 20,000 of them) and CJK extension B (4 bytes, 42,000). */
+const cjk = (i: number) => String.fromCodePoint(0x4e00 + (i % 20000))
+const extB = (i: number) => String.fromCodePoint(0x20000 + i)
+const CJK64 = repeat(64, cjk)
+const lits = (k: number, at: (i: number) => string) => Array.from({ length: k }, (_, i) => lit(at(i)))
+
+/** A use count near the most a schema may load, at it, just past it, and far past it. */
+const nearMost = (r: Rng, most: number, far = true) => r.pick([most - 1, most, most, most + 1, most + 1, most + 2, ...(far ? [3 * most, 100] : [])])
+
+/** Types of 1–3 `s is` conditions each, one per entry of `uses`, numbered from `from`; cases go to the first. */
+function isTypes(f: File, uses: readonly string[], cases: readonly string[], from = 0): void {
+  let at = 0
+  for (let t = from; at < uses.length; t++) {
+    const k = Math.min(uses.length - at, 1 + f.r.int(3))
+    stringType(f, `T${t}`, uses.slice(at, at + k).map((u) => `s is ${u}`), t === from ? cases : [])
+    at += k
+  }
+}
+
+// ── many uses of one large pattern ───────────────────────────
+
+const pairs = (o: number, k: number) => Array.from({ length: k }, (_, i) => seq([set("alnum", 3), lit(cjk(o + i))]))
+/** Patterns of about 1024 positions; `o` shifts their characters, so that copies written out differ. */
+const BIG: readonly ((o: number) => Pt)[] = [
+  // 1024 one-character alternatives under a star: about a million follow edges.
+  (o) => star(alt(lits(1024, (i) => cjk(o + i)))),
+  // rules.md §7.8's example: 1024 literal characters.
+  () => seq([times(lit("a"), 255), times(lit("b"), 255), times(lit("c"), 255), times(lit("d"), 255), times(lit("e"), 4)]),
+  // A wide set before each of 512 characters, under a star.
+  (o) => star(alt(pairs(o, 512))),
+  // Two universes of such pairs, told apart by their last character.
+  (o) => alt([seq([star(alt(pairs(o, 255))), lit("!")]), seq([star(alt(pairs(o + 255, 255))), lit("?")])]),
+  // A star of pairs, then a long tail of the wide set.
+  (o) => seq([star(alt(pairs(o, 255))), times(set("alnum", 3), 255), lit("!"), times(set("alnum", 3), 2)]),
+]
+
+/**
+ * One pattern of about 1024 positions used near, at and past the most uses
+ * the budget allows: through a named pattern (its definition is a use), in
+ * `is` conditions spread over types or all in one clause, written out again
+ * for each use, in tag clauses, and mixed.
+ */
+function budgetUses(f: File): void {
+  const { r } = f
+  const how = r.pick(["named", "named", "commas", "inline", "tags", "mixed"] as const)
+  // In a tag clause, `upper` before it: a tag starts with a capital.
+  const make = ((m: (o: number) => Pt) => (how === "tags" ? (o: number) => seq([set("upper", 1), m(o)]) : m))(r.pick(BIG))
+  const big = make(0)
+  const most = mostUses(big)
+  // A copy written out is about 8 KB: those stay near the budget.
+  const uses = Math.max(2, how === "inline" || how === "tags" || how === "mixed" ? nearMost(r, most, false) : nearMost(r, most))
+  costNote(f, how, cost(big), uses)
+  const cases = ["", "a", text(r, CJK64, 20), text(r, CJK64, longLength(r)), `${"a".repeat(255)}${"b".repeat(255)}${"c".repeat(255)}${"d".repeat(255)}eeee`, `a${cjk(0)}`.repeat(longLength(r) >> 1)]
+  // Each copy of other characters, so that no engine finds it written before.
+  const copy = (j: number) => make(1024 * (j % 19)).s
+  switch (how) {
+    case "named":
+      f.defs.push(`pattern big = ${big.s}`)
+      return isTypes(f, Array.from({ length: uses - 1 }, () => "big"), cases)
+    case "commas":
+      f.defs.push(`pattern big = ${big.s}`)
+      return stringType(f, "T0", Array.from({ length: uses - 1 }, () => "s is big"), cases)
+    case "inline":
+      return isTypes(f, Array.from({ length: uses }, (_, j) => copy(j)), cases)
+    case "tags":
+      for (let j = 0; j < uses; j++) tagType(f, `C${j}`, copy(j), j === 0 ? tags(r, CJK64) : [])
+      return
+    case "mixed": {
+      // The definition, some uses by name, the rest written out.
+      f.defs.push(`pattern big = ${big.s}`)
+      const named = r.int(uses)
+      isTypes(f, Array.from({ length: named }, () => "big"), cases)
+      for (let j = named + 1; j < uses; j++) stringType(f, `U${j}`, [`s is ${copy(j)}`], [])
+    }
+  }
+}
+
+// ── uses heavy in nodes ──────────────────────────────────────
+
+/**
+ * Uses whose nodes cost more than their positions: uses without positions
+ * (`(""*255)*255 ""*253`, 2^16 nodes: 256 fill the budget), a literal or an
+ * alternation of 1024 characters before or after a chain of thousands of
+ * `""` (list-based Glushkov copies its last set at each sequence node), and
+ * stars nested 64 to 129 deep around 256 or 1024 alternatives.
+ */
+function budgetNodes(f: File): void {
+  const { r } = f
+  switch (r.int(3)) {
+    case 0: {
+      const z = seq([times(times(lit(""), 255), 255), times(lit(""), 253)])
+      const uses = r.pick([255, 256, 256, 257, 257, 300, 1000])
+      costNote(f, "without positions", cost(z), uses)
+      const named = r.chance(0.5)
+      if (named) f.defs.push(`pattern z = ${z.s}`)
+      const conds = Array.from({ length: named ? uses - 1 : uses }, () => `s is ${named ? "z" : z.s}`)
+      // 64 conditions a type: a clause of a thousand conditions is another test (op-chain's).
+      for (let t = 0; t * 64 < conds.length; t++) stringType(f, `T${t}`, conds.slice(t * 64, t * 64 + 64), t === 0 ? ["", "a"] : [])
+      return
+    }
+    case 1: {
+      const k = r.pick([1, 256, 1024])
+      const a = k === 1 ? lit(repeat(1024, cjk)) : alt(lits(k, cjk))
+      const e = r.pick([1000, 10000, 30000, 62000])
+      const empties = Array.from({ length: e }, () => lit(""))
+      const front = r.chance(0.3)
+      const chain = seq(front ? [...empties, a] : [a, ...empties])
+      const uses = Math.max(1, nearMost(r, mostUses(chain), false))
+      costNote(f, `${e} empty literals ${front ? "before" : "after"} ${k === 1 ? "a literal of 1024" : `${k} alternatives`}`, cost(chain), uses)
+      f.defs.push(`pattern e = ${chain.s}`)
+      return isTypes(f, Array.from({ length: uses - 1 }, () => "e"), [cjk(0), text(r, CJK64, longLength(r)), repeat(1024, cjk)])
+    }
+    default: {
+      const k = r.pick([256, 1024])
+      const depth = r.pick([64, 126, 127, 128, 129])
+      let x = star(alt(lits(k, cjk)))
+      for (let i = 1; i < depth; i++) x = star(x)
+      const uses = Math.max(1, nearMost(r, mostUses(x), false))
+      costNote(f, `stars nested ${depth} deep around ${k} alternatives`, cost(x), uses)
+      // Written out again for each use only when there are few.
+      if (r.chance(0.5) || uses > 8) {
+        f.defs.push(`pattern n = ${x.s}`)
+        return isTypes(f, Array.from({ length: uses - 1 }, () => "n"), ["", text(r, CJK64, longLength(r))])
+      }
+      return isTypes(f, Array.from({ length: uses }, () => x.s), ["", text(r, CJK64, longLength(r))])
+    }
+  }
+}
+
+// ── wide character sets ──────────────────────────────────────
+
+/**
+ * Character sets of up to 10,000 items (`ev`, `od`: every other code point
+ * of CJK extension B, so each item is a run of its own; their union one
+ * run), matched against texts of thousands of their characters (membership
+ * must be logarithmic in the runs); patterns of such sets near and past the
+ * budget alone (`(ev | od)* ev ((ev | od)*255)*2 od` with 13–15 items each,
+ * then with thousands); 1024 crossed sets of 13–15 runs each (at 15 the
+ * cost passes 2^24 by its nodes alone); and hundreds of copies of a set of
+ * 10,000 items (no use counts them, so loading must stay near linear).
+ */
+function wideSets(f: File): void {
+  const { r } = f
+  const n = r.pick([1000, 5000, 10000, 10000])
+  const ev = (i: number) => extB(2 * i)
+  const od = (i: number) => extB(2 * i + 1)
+  const items = (k: number, at: (i: number) => string) => repeat(k, (i) => `"${at(i)}"`, " | ")
+  /** Texts of the sets' characters, one outside them (between two runs), and long ones. */
+  const members = (k: number): string[] => {
+    const one = () => (r.chance(0.5) ? ev(r.int(k)) : od(r.int(k)))
+    const long = (m: number) => repeat(m, one)
+    return ["", one(), long(20), long(r.pick([1000, 4000, 8000, 8000, 15000])), `${long(100)}${extB(2 * k + 3)}`, `${long(50)}a`]
+  }
+  const E = (k: number) => set("ev", k)
+  const O = (k: number) => set("od", k)
+  const tail = (k: number) => seq([star(alt([E(k), O(k)])), E(k), times(times(alt([E(k), O(k)]), 255), 2), O(k)])
+  const widePos = (k: number) => seq([star(alt([seq([E(k), lit("a")]), seq([O(k), lit("b")])])), times(E(k), 255), lit("!")])
+  /** The most items of each set for which `p` stays within the budget alone. */
+  const most = (p: (k: number) => Pt) => {
+    let k = 1
+    while (cost(p(k + 1)) <= BUDGET) k++
+    return k
+  }
+  switch (r.int(6)) {
+    case 0:
+      f.defs.push(`chars ev = ${items(n, ev)}`, `chars od = ${items(n, od)}`)
+      return stringType(f, "T0", [`s is ${r.pick(["(ev | od)*", "ev* od*", "(ev od)* ev?", "(ev | od | lower)*"])}`], members(n))
+    case 1:
+      f.defs.push(`chars ev = ${items(n, ev)}`, `chars od = ${items(n, od)}`, `chars all = ev | od`, `chars other = ${r.pick(["ev | lower", "od | digit | ev", "all | upper"])}`)
+      return stringType(f, "T0", [`s is ${r.pick(["all*", "other*", "(all | other)*", "ev* other*"])}`], members(n))
+    case 2:
+    case 3: {
+      const p = r.int(2) === 0 ? tail : widePos
+      const top = most(p)
+      const k = r.pick([top - 1, top, top + 1, top + 1, n])
+      costNote(f, `sets of ${k} items each`, cost(p(k)), 1)
+      f.defs.push(`chars ev = ${items(k, ev)}`, `chars od = ${items(k, od)}`)
+      return stringType(f, "T0", [`s is ${p(k).s}`], members(k))
+    }
+    case 4: {
+      // 1024 sets of m items each, crossed: set i holds i + 2048 j for j < m.
+      const m = r.pick([13, 14, 15, 15])
+      const at = (i: number, j: number) => extB(i + 2048 * j)
+      const cs = Array.from({ length: 1024 }, (_, i) => set(`c${i}`, m))
+      const p = star(alt(cs))
+      costNote(f, `1024 crossed sets of ${m} runs`, cost(p), 1)
+      f.defs.push(...Array.from({ length: 1024 }, (_, i) => `chars c${i} = ${repeat(m, (j) => `"${at(i, j)}"`, " | ")}`))
+      const long = (k: number) => repeat(k, (i) => at((i * 7) % 1024, i % m))
+      return stringType(f, "T0", [`s is ${p.s}`], ["", long(1), long(1000), long(r.pick([2000, 5000])), `${long(10)}${extB(1024)}`])
+    }
+    default: {
+      const copies = r.pick([10, 100, 300])
+      f.defs.push(`chars b = ${items(n, ev)}`, ...Array.from({ length: copies }, (_, i) => `chars c${i} = ${i === 0 ? "b" : `c${i - 1}`} | "${cjk(i)}"`))
+      return stringType(f, "T0", [`s is c${copies - 1}*`], members(n))
+    }
+  }
+}
+
+// ── the ambiguity check's worst families ─────────────────────
+
+/**
+ * `(A1|…|Ak)* "!" | (B1|…|Bk)* "?"`: A_i row i of a k × k block of code
+ * points (one run), B_j column j (k runs), so every A_i meets every B_j; at
+ * k = 200 one use costs 0.97 of the budget, at 202 it is over. Optionally a
+ * capture, and an ambiguity two levels below the `"!"`.
+ */
+function grid(k: number, cap: boolean, ambiguous: boolean): { defs: string[]; pattern: Pt } {
+  const at = (i: number, j: number) => extB(i * k + j)
+  const defs = [...Array.from({ length: k }, (_, i) => `chars a${i} = "${at(i, 0)}".."${at(i, k - 1)}"`), ...Array.from({ length: k }, (_, j) => `chars b${j} = ${repeat(k, (i) => `"${at(i, j)}"`, " | ")}`)]
+  const bang = cap ? capture("c", lit("!")) : lit("!")
+  const tail = ambiguous ? [lit("!"), alt([lit("z"), lit("z")])] : []
+  const rows = alt(Array.from({ length: k }, (_, i) => set(`a${i}`, 1)))
+  const cols = alt(Array.from({ length: k }, (_, j) => set(`b${j}`, k)))
+  return { defs, pattern: alt([seq([star(rows), bang, ...tail]), seq([star(cols), lit("?")])]) }
+}
+
+/**
+ * `sig* TX ("e" F_m)_m | sig* TY ("e" G_m)_m` over a b c d = (bit 1, bit 2):
+ * TX a binary trie of depth `l` over bit 1, TY over bit 2, so every leaf of
+ * TX is live with every leaf of TY; each leaf leads to `k` positions reading `"e"`.
+ */
+function tries(l: number, k: number): { defs: string[]; pattern: Pt } {
+  const defs = ['chars sig = "a".."d"', 'chars z1 = "a".."b"', 'chars o1 = "c".."d"', 'chars z2 = "a" | "c"', 'chars o2 = "b" | "d"']
+  const trie = (d: number, zero: Pt, one: Pt): Pt => (d === 1 ? alt([zero, one]) : alt([seq([zero, trie(d - 1, zero, one)]), seq([one, trie(d - 1, zero, one)])]))
+  const leaves = (o: number) => alt(Array.from({ length: k }, (_, m) => seq([lit("e"), lit(extB(o + m))])))
+  const sig = star(set("sig", 1))
+  return { defs, pattern: alt([seq([sig, trie(l, set("z1", 1), set("o1", 1)), leaves(0)]), seq([sig, trie(l, set("z2", 2), set("o2", 2)), leaves(k)])]) }
+}
+
+/** 512 nested ranges, then 512 sets of `runs` runs each, in a plain sequence: at 29 runs P × (P + R) is 2^24 exactly, and the nodes pass it. */
+function atoms(runs: number): { defs: string[]; pattern: Pt } {
+  const [nb, ns] = [512, 512]
+  const top = 2 * nb + 2 * ns * runs + 10
+  const defs = Array.from({ length: nb }, (_, i) => `chars g${i} = "${extB(i)}".."${extB(top - i)}"`)
+  for (let j = 0, c = nb + 2; j < ns; j++, c += 2 * runs) defs.push(`chars s${j} = ${repeat(runs, (i) => `"${extB(c + 2 * i)}"`, " | ")}`)
+  return { defs, pattern: seq([...Array.from({ length: nb }, (_, i) => set(`g${i}`, 1)), ...Array.from({ length: ns }, (_, j) => set(`s${j}`, runs))]) }
+}
+
+/**
+ * The families whose pair search is worst for the method engines had
+ * (security round 2, D11's analysis): grid(k) near the budget (k up to
+ * 202), with a capture, and ambiguous two levels down; tries(l, k); 512
+ * nested ranges and 512 sets of 27–29 runs. Each used once, or through a
+ * named pattern near the most uses the budget allows.
+ */
+function ambigGrid(f: File): void {
+  const { r } = f
+  const which = r.pick(["grid", "grid", "grid-big", "grid-cap", "grid-ambiguous", "tries", "tries", "atoms"] as const)
+  const { defs, pattern } =
+    which === "grid" ? grid(r.pick([20, 40, 70, 100]), false, false)
+    : which === "grid-big" ? grid(r.pick([150, 200, 201, 202]), false, false)
+    : which === "grid-cap" ? grid(r.pick([60, 100, 126]), true, false)
+    : which === "grid-ambiguous" ? grid(r.pick([40, 100, 200]), false, true)
+    : which === "tries" ? tries(r.pick([5, 6, 7]), r.pick([32, 64, 96, 128]))
+    : atoms(r.pick([27, 28, 29, 29]))
+  const most = mostUses(pattern)
+  const sample = [extB(0), text(r, "abcd", 7), `${text(r, "abcd", 7)}e${extB(0)}`]
+  const cases = ["", "!", "?", "!!z", ...sample, text(r, "abcd", longLength(r))]
+  if (most < 2) {
+    // Too large for two uses: one, or two (over).
+    const uses = r.chance(0.8) ? 1 : 2
+    costNote(f, which, cost(pattern), uses)
+    f.defs.push(...defs)
+    return isTypes(f, Array.from({ length: uses }, () => pattern.s), cases)
+  }
+  const uses = Math.max(2, nearMost(r, most))
+  costNote(f, which, cost(pattern), uses)
+  f.defs.push(...defs, `pattern g = ${pattern.s}`)
+  isTypes(f, Array.from({ length: uses - 1 }, () => "g"), cases)
+}
+
+// ── empty readings ───────────────────────────────────────────
+
+/**
+ * `({c1: ""} | "") … ({cn: ""} | "") "a"`: each group reads the empty text
+ * with its tag and without, so `"a"` has 2^n readings (rule-invalid; an
+ * engine that keeps every empty reading is exponential), also swapped, with
+ * two tags, as `{c: ""}?`, after the `"a"`, in a named pattern (used or not)
+ * and a tag clause; and its unambiguous cousin `({c1: "b"} | "") …` (one
+ * reading of each text, it loads), with one empty group among such groups.
+ * n up to 33, past the 32 captures.
+ */
+function emptyReadings(f: File): void {
+  const { r } = f
+  const n = r.pick([2, 8, 16, 24, 31, 31, 32, 33])
+  const letters = "bcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
+  const kind = r.pick(["empty", "empty", "swapped", "both", "optional", "letters", "letters", "mixed"] as const)
+  const odd = r.int(n)
+  const group = (i: number): string => {
+    switch (kind) {
+      case "empty": return `({c${i}: ""} | "")`
+      case "swapped": return `("" | {c${i}: ""})`
+      case "both": return `({c${i}: ""} | {d${i}: ""})`
+      case "optional": return `{c${i}: ""}?`
+      case "letters": return `({c${i}: "${letters[i]}"} | "")`
+      case "mixed": return i === odd ? `({c${i}: ""} | "")` : `({c${i}: "${letters[i]}"} | "")`
+    }
+  }
+  const groups = repeat(n, group, " ")
+  const mid = r.int(n + 1)
+  const pattern = r.pick([`${groups} "a"`, `${groups} "a"`, `"a" ${groups}`, `${repeat(mid, group, " ")} "a" ${repeat(n - mid, (i) => group(mid + i), " ")}`.trim()])
+  // Ordered subsets of the letters and "a", and some out of order.
+  const subset = () => [...letters.slice(0, n)].filter(() => r.chance(0.5)).join("")
+  const cases = ["a", "", "b", "ba", `${subset()}a`, `${subset()}a`, `a${subset()}`, `${letters.slice(0, n)}a`, `${[...letters.slice(0, n)].reverse().join("")}a`, `${letters.slice(0, n)}aa`]
+  switch (r.pick(["is", "is", "named", "unused", "tag"] as const)) {
+    case "is": return stringType(f, "T0", [`s is ${pattern}`], cases)
+    case "named":
+      f.defs.push(`pattern e = ${pattern}`)
+      return stringType(f, "T0", [`s is e`], cases)
+    case "unused":
+      f.defs.push(`pattern e = ${pattern}`)
+      return stringType(f, "T0", [`s is "a"`], cases)
+    case "tag": return tagType(f, "C0", `upper (${pattern})`, cases.map((s) => `A${s}`))
+  }
+}
+
+// ── long numbers ─────────────────────────────────────────────
+
+/**
+ * Rule numbers of 999 to 100,000 characters (`_` counted; at most 1000, else
+ * `number-too-long` wherever they stand, §3.2): literals in comparisons (past
+ * 64 bits: rule-invalid), set elements (not checked: they load, and are
+ * compared with data numbers of up to 1001 digits), counts, capture ranges'
+ * ends, arguments of calls and examples. A negative literal only with 999
+ * digits or more than 1000 (whether its `-` counts is not tested).
+ */
+function bigNumbers(f: File): void {
+  const { r } = f
+  const len = r.pick([999, 1000, 1000, 1001, 1001, 1200, 5000, 100000])
+  const underscore = r.chance(0.3)
+  const digits = (k: number) => repeat(k, () => String(r.int(10)))
+  const number = (k: number) => (underscore && k >= 3 ? `${1 + r.int(9)}_${digits(k - 2)}` : `${1 + r.int(9)}${digits(k - 1)}`)
+  const big = number(len)
+  const negative = number(len === 1000 ? 999 : len)
+  const strs = ["", "abcde", text(r, "ab", longLength(r))]
+  switch (r.int(7)) {
+    case 0: return stringType(f, "T0", [`len(s) ${r.pick(["<", ">=", "==", "!="])} ${big}`], strs)
+    case 1: return stringType(f, "T0", [`len(s) in {${big}, 5}`, ...(r.chance(0.5) ? [`len(s) in {-${negative}, 0, 5}`] : [])], strs)
+    case 2: return stringType(f, "T0", [`s is "a"*${big}`], strs)
+    case 3: return stringType(f, "T0", [`s is {d: digit*1..3 in ${r.pick([`0..${big}`, `${big}..1`])}}`], ["7", "999", ""])
+    case 4:
+      f.defs.push(`fn h(x) = x`)
+      return stringType(f, "T0", [`h(${big}) > len(s)`], strs)
+    default: {
+      // A compared-only number, its set holding the long literal (up to 5000 characters here), and data numbers of up to 1001.
+      const [lit_, neg] = len > 5000 ? [number(5000), number(5000)] : [big, negative]
+      const data = (s: string) => s.replaceAll("_", "").slice(0, 1001)
+      const type = r.pick(["Int", "Int", "UInt64", "Decimal", "Float64"])
+      const cond = r.pick([`n in {${lit_}, 5}`, `n in {-${neg}, ${lit_}}`, `n < ${lit_}`, `not (n in {${lit_}})`])
+      const example = r.chance(0.3) ? lit_ : "5"
+      f.defs.push(`type N = closed < N ${type} >\n  by "hostile"\n  where N(n):\n    ${otherwise(f, cond)}\n  ok N(${example})\n  bad N(6)`)
+      for (const v of [data(lit_), lit_.slice(0, 1000), `-${data(neg)}`, "5", "6", `${data(lit_).slice(0, 998)}.0`, `0x${repeat(Math.min(len, 998), () => "f")}`]) f.cases.push({ type: "=N", s: `N(${v})` })
+    }
+  }
+}
+
+// ── texts of messages ────────────────────────────────────────
+
+/** Characters a text may not hold (rules.md §4.1), written in the rules file as escapes, or raw (the last five). */
+const FORBIDDEN = ["\\u{0}", "\\u{1B}", "\\n", "\\t", "\\r", "\\u{7F}", "\\u{85}", "\\u{9F}", "\\u{202A}", "\\u{202E}", "\\u{2066}", "\\u{2069}", "\\u{2028}", "\\u{2029}", "\u{202E}", "\u{2028}", "\u0085", "\u{2066}", "\t"]
+/** Their neighbours, which a text may hold: escapes, and raw (the last two). */
+const ALLOWED = ["\\u{A0}", "\\u{200F}", "\\u{200E}", "\\u{2027}", "\\u{202F}", "\\u{2065}", "\\u{206A}", "\\u{FEFF}", "\\u{1F600}", "\u{A0}", "\u{200F}"]
+/** Pieces of a text in the rules file, and how many characters (code points) each is after its escapes. */
+const UNITS: readonly (readonly [string, number])[] = [["a", 1], ["\u{E9}", 1], ["\u{1F600}", 1], ["\\u{41}", 1], ["\\u{1F600}", 1], ["e\u{301}", 2], ["\\\\", 1], ['\\"', 1], ["\u{20000}", 1]]
+
+/**
+ * `otherwise` and `by` texts of 1 to 20,000 characters (at most 512 code
+ * points after escapes, §4.1: astral characters, escapes and combining marks
+ * at 511–513), holding a control character, a bidirectional control or
+ * U+2028/U+2029, as an escape or raw (rule-invalid), or a neighbour of
+ * them that is allowed; in a condition, the `by`, a named pattern's
+ * condition, a tag clause, and on many conditions at once. Its cases fail
+ * the conditions, so a loaded text is printed.
+ */
+function messages(f: File): void {
+  const { r } = f
+  /** A text; long ones (up to 20,000 characters, 200 KB written as escapes) only once a file. */
+  const make = (long = true, oddness = 0.5): string => {
+    const len = r.pick([1, 100, 511, 512, 512, 513, 1000, ...(long ? [20000] : [])])
+    const [unit, size] = r.pick(UNITS)
+    const parts = Array.from({ length: Math.floor(len / size) }, () => unit)
+    if (len % size) parts.push("a")
+    const odd = r.chance(oddness) ? r.pick(FORBIDDEN) : r.chance(0.4) ? r.pick(ALLOWED) : undefined
+    if (odd !== undefined) parts[r.int(parts.length)] = odd
+    return parts.join("")
+  }
+  const short = ["", "a", "ab", text(r, "ab", longLength(r))]
+  switch (r.pick(["otherwise", "otherwise", "by", "named", "tag", "many"] as const)) {
+    case "otherwise":
+      f.defs.push(`type T0 = closed < T0 String >\n  by "hostile"\n  where T0(s):\n    len(s) > 2 otherwise "${make()}"\n  ok T0("abc")\n  bad T0("")`)
+      break
+    case "by":
+      f.defs.push(`type T0 = closed < T0 String >\n  by "${make()}"\n  where T0(s):\n    ${otherwise(f, "len(s) > 2")}\n  ok T0("abc")\n  bad T0("")`)
+      break
+    case "named":
+      f.defs.push(`pattern q = {x: lower*}\n  where len(x) > 2 otherwise "${make()}"`)
+      f.defs.push(`type T0 = closed < T0 String >\n  by "hostile"\n  where T0(s):\n    s is q\n  ok T0("abc")\n  bad T0("")`)
+      break
+    case "tag":
+      f.defs.push(`type C0 = < >\n  by "hostile"\n  where tag is upper lower*2.. otherwise "${make()}"\n  ok Abc\n  bad A`)
+      for (const s of ["A", "Ab", "Abc", "Z"]) f.cases.push({ type: "@C0", s })
+      return
+    case "many":
+      f.defs.push(`type T0 = closed < T0 String >\n  by "${make(false, 0.1)}"\n  where T0(s):\n    ${repeat(1 + r.int(20), (i) => `len(s) > ${i} otherwise "${make(false, 0.05)}"`, ",\n    ")}\n  ok T0("${"a".repeat(25)}")\n  bad T0("")`)
+      break
+  }
+  for (const s of short) f.cases.push({ type: "T0", s })
+}
+
+// ── chains of definitions and deep calls ─────────────────────
+
+/**
+ * What deep-text and nest-128 leave out: chains of 127 to 10,000
+ * definitions (functions called down the chain, the last one called or not;
+ * character sets; named patterns, plain, doubling and with counts), calls
+ * nested 2000 to 20,000 deep, captures nested 33 to 5000 deep. Loading them
+ * must neither overflow the stack nor take time quadratic in the chain.
+ */
+function deepChains(f: File): void {
+  const { r } = f
+  const n = r.pick([127, 128, 129, 130, 2000, 2001, 5000, 10000])
+  const chainOf = (first: string, next: (i: number) => string) => [first, ...Array.from({ length: n }, (_, i) => next(i + 1))]
+  const strs = texts(r, "ab")
+  switch (r.int(8)) {
+    case 0:
+      f.defs.push(...chainOf("fn f0(x) = x", (i) => `fn f${i}(x) = f${i - 1}(x)`))
+      return stringType(f, "T0", [`f${n}(len(s)) >= 0`], strs)
+    case 1:
+      // The last function is called by nothing: rule-invalid, after every definition.
+      f.defs.push(...chainOf("fn f0(x) = x", (i) => `fn f${i}(x) = f${i - 1}(x)`))
+      return stringType(f, "T0", [`len(s) >= 0`], strs)
+    case 2:
+      f.defs.push(...chainOf('chars c0 = "a"', (i) => `chars c${i} = c${i - 1}${r.chance(0.1) ? ` | "${cjk(i)}"` : ""}`))
+      return stringType(f, "T0", [`s is c${n}*`], strs)
+    case 3:
+      f.defs.push(...chainOf('pattern p0 = "a"', (i) => `pattern p${i} = p${i - 1}`))
+      return stringType(f, "T0", [r.chance(0.5) ? `s is p${n}` : `s is "a"*1..`], strs)
+    case 4: {
+      const k = r.pick([10, 11, 64, 1000])
+      f.defs.push('pattern p0 = "a"', ...Array.from({ length: k }, (_, i) => `pattern p${i + 1} = p${i} p${i}`))
+      return stringType(f, "T0", [`s is ${r.pick(["p10", "p9", `p${k}`])}`], ["a".repeat(1024), "a".repeat(512)])
+    }
+    case 5: {
+      const k = r.pick([1, 2, 3, 100])
+      f.defs.push('pattern p0 = ""*255', ...Array.from({ length: k }, (_, i) => `pattern p${i + 1} = p${i}*255`))
+      return stringType(f, "T0", [`s is p${k}`], ["", "a"])
+    }
+    case 6: {
+      const d = r.pick([2000, 2001, 5000, 20000])
+      f.defs.push("fn g(x) = x")
+      return stringType(f, "T0", [`${"g(".repeat(d)}len(s)${")".repeat(d)} >= 0`], strs)
+    }
+    default: {
+      const d = r.pick([32, 33, 128, 2001, 5000])
+      return stringType(f, "T0", [`s is ${repeat(d, (i) => `{c${i}: `)}"a"${"}".repeat(d)}`], ["a", "b", ""])
+    }
+  }
+}
+
 // ── files ────────────────────────────────────────────────────
 
 const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
@@ -444,6 +982,14 @@ const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
   "op-chain": opChain,
   "examples-64": examples64,
   "many-defs": manyDefs,
+  "budget-uses": budgetUses,
+  "budget-nodes": budgetNodes,
+  "wide-sets": wideSets,
+  "ambig-grid": ambigGrid,
+  "empty-readings": emptyReadings,
+  "big-numbers": bigNumbers,
+  messages,
+  "deep-chains": deepChains,
 }
 
 /** One worst-case file of a category. */

@@ -574,6 +574,25 @@ fn schemaInvalidSuite() !void {
     try tally.report();
 }
 
+/// What an encoder without `reveal_secrets` must do (test-suite/README.md):
+/// with `secrets`, fail with `cannot-encode` at one of their places;
+/// without, succeed with what the encoder with the option gave (`want`,
+/// canonical, or JSON). Null if it did.
+fn secretsOutcome(arena: Allocator, fields: Value, got: anytype, d: *const haus.Diagnostic, want: []const u8, type_name: []const u8) !?[]const u8 {
+    if (get(fields, "secrets")) |places| {
+        if (got) |_| return try std.fmt.allocPrint(arena, "{s}: written without reveal_secrets, want cannot-encode at a secret", .{type_name}) else |_| {}
+        if (d.code != .@"cannot-encode") return try std.fmt.allocPrint(arena, "{s}: {f} without reveal_secrets, want cannot-encode", .{ type_name, d.* });
+        for (places.array) |p| if (std.mem.eql(u8, p.string, d.path())) return null;
+        return try std.fmt.allocPrint(arena, "{s}: cannot-encode at {s}, not at a secret", .{ type_name, d.path() });
+    }
+    const out = got catch return try std.fmt.allocPrint(arena, "{s}: without reveal_secrets: {f}", .{ type_name, d.* });
+    const text = if (@TypeOf(out) == Value) try canon(arena, out) else out;
+    if (@TypeOf(out) == Value) {
+        if (!std.mem.eql(u8, text, want)) return try std.fmt.allocPrint(arena, "{s}: without reveal_secrets {s}, want {s}", .{ type_name, text, want });
+    } else if (!sameJson(arena, text, want)) return try std.fmt.allocPrint(arena, "{s}: without reveal_secrets {s}, want {s}", .{ type_name, text, want });
+    return null;
+}
+
 /// One case of a schema suite: `Ok { type, input, output? }` or
 /// `Err { type, input, code, path }`. Returns why it failed, or null.
 fn schemaCase(arena: Allocator, s: *const haus.schema.Schema, case: haus.Variant) !?[]const u8 {
@@ -585,12 +604,14 @@ fn schemaCase(arena: Allocator, s: *const haus.schema.Schema, case: haus.Variant
     const decoded = haus.decoding.decode(arena, def, input, .{ .diagnostic = &d });
     if (std.mem.eql(u8, case.tag, "Ok")) {
         const got = decoded catch return try std.fmt.allocPrint(arena, "{s} {s}: rejected: {s} at {s}: {s}", .{ type_name, try canon(arena, input), d.code.name(), d.path(), d.message() });
-        const encoded = haus.decoding.encode(arena, def, got, .{ .diagnostic = &d }) catch return try std.fmt.allocPrint(arena, "{s} {s}: encoding failed: {s} at {s}: {s}", .{ type_name, try canon(arena, input), d.code.name(), d.path(), d.message() });
+        const encoded = haus.decoding.encode(arena, def, got, .{ .diagnostic = &d, .reveal_secrets = true }) catch return try std.fmt.allocPrint(arena, "{s} {s}: encoding failed: {s} at {s}: {s}", .{ type_name, try canon(arena, input), d.code.name(), d.path(), d.message() });
         const want = get(fields, "output") orelse input;
         const a = try canon(arena, encoded);
         const b = try canon(arena, want);
         if (!std.mem.eql(u8, a, b)) return try std.fmt.allocPrint(arena, "{s} {s}: encoded {s}, want {s}", .{ type_name, try canon(arena, input), a, b });
-        return null;
+        // Again without reveal_secrets (spec §15, "Encoding a secret").
+        const again = haus.decoding.encode(arena, def, got, .{ .diagnostic = &d });
+        return secretsOutcome(arena, fields, again, &d, a, type_name);
     }
     const code = get(fields, "code").?.string;
     const path = get(fields, "path").?.string;
@@ -650,7 +671,7 @@ fn typedSuite() !void {
                 tally.check(false, "{any}: {f} at {s}", .{ text, d, d.path() });
                 continue;
             };
-            const encoded = try haus.decoding.encodeText(arena, def, decoded, .{});
+            const encoded = try haus.decoding.encodeText(arena, def, decoded, .{ .reveal_secrets = true });
             tally.check(std.mem.eql(u8, try canon(arena, encoded), try canon(arena, get(fields, "output").?)), "{any}: encoded {s}", .{ text, try canon(arena, encoded) });
         } else {
             const code = get(fields, "code").?.string;
@@ -795,8 +816,11 @@ fn schemaJsonCase(arena: Allocator, s: *const haus.schema.Schema, case: haus.Var
     if (std.mem.eql(u8, case.tag, "Ok")) {
         const input = get(fields, "input").?;
         const decoded = haus.decoding.decode(arena, def, input, .{ .diagnostic = &d }) catch return try std.fmt.allocPrint(arena, "{s}: input rejected: {f}", .{ type_name, d });
-        const written = haus.json.toJson(arena, def, decoded, .{ .diagnostic = &d }) catch return try std.fmt.allocPrint(arena, "{s}: writing failed: {f}", .{ type_name, d });
+        const written = haus.json.toJson(arena, def, decoded, .{ .diagnostic = &d, .reveal_secrets = true }) catch return try std.fmt.allocPrint(arena, "{s}: writing failed: {f}", .{ type_name, d });
         if (!sameJson(arena, written, json_text)) return try std.fmt.allocPrint(arena, "{s}: wrote {s}, want {s}", .{ type_name, written, json_text });
+        // Again without reveal_secrets (spec §15, "Encoding a secret").
+        const again = haus.json.toJson(arena, def, decoded, .{ .diagnostic = &d });
+        if (try secretsOutcome(arena, fields, again, &d, json_text, type_name)) |why| return why;
     }
     if (std.mem.eql(u8, case.tag, "Err")) {
         if (haus.json.fromJson(arena, gpa, def, json_text, .{ .diagnostic = &d })) |_| {
@@ -806,7 +830,7 @@ fn schemaJsonCase(arena: Allocator, s: *const haus.schema.Schema, case: haus.Var
         return null;
     }
     const read = haus.json.fromJson(arena, gpa, def, json_text, .{ .diagnostic = &d }) catch return try std.fmt.allocPrint(arena, "{s} {s}: rejected: {f} at {s}", .{ type_name, json_text, d, d.path() });
-    const encoded = haus.decoding.encode(arena, def, read, .{ .diagnostic = &d }) catch return try std.fmt.allocPrint(arena, "{s} {s}: encoding failed: {f}", .{ type_name, json_text, d });
+    const encoded = haus.decoding.encode(arena, def, read, .{ .diagnostic = &d, .reveal_secrets = true }) catch return try std.fmt.allocPrint(arena, "{s} {s}: encoding failed: {f}", .{ type_name, json_text, d });
     const want = get(fields, "output") orelse get(fields, "input").?;
     const a = try canon(arena, encoded);
     const b = try canon(arena, want);
@@ -1106,6 +1130,17 @@ fn runCase(arena: Allocator, case_dir: []const u8, case: Value, as_trees: bool) 
         var want: std.ArrayList(u8) = .empty;
         for (get(expect.args[0], "packages").?.array) |p| try want.print(arena, "{s} ", .{p.string});
         if (!std.mem.eql(u8, have.items, want.items)) return try std.fmt.allocPrint(arena, "packages [{s}], want [{s}]", .{ have.items, want.items });
+        // The type ids (spec §13.3, "Identity"), by the names the entry
+        // file uses: `Id(name, id)`, that exact id, a file's too (the same
+        // in every binding).
+        if (get(expect.args[0], "ids")) |ids| for (ids.array) |x| {
+            if (!std.mem.eql(u8, x.variant.tag, "Id")) return error.UnknownIdEntry;
+            const name = x.variant.args[0].string;
+            const ref = b.root.scope.get(name) orelse return try std.fmt.allocPrint(arena, "no type {s}", .{name});
+            if (ref != .def) return try std.fmt.allocPrint(arena, "{s} is no definition", .{name});
+            const id = ref.def.id;
+            if (!std.mem.eql(u8, id, x.variant.args[1].string)) return try std.fmt.allocPrint(arena, "{s} has the id {s}, want {s}", .{ name, id, x.variant.args[1].string });
+        };
         return null;
     }
     const code = get(expect.args[0], "code").?.string;
@@ -1179,11 +1214,13 @@ fn hasEntry(case: Value, tag: []const u8) bool {
 }
 
 fn packagesSuite() !void {
-    try packageFile("packages/cases.haus", "haus-zig-packages");
-    try packageFile("packages/rules.haus", "haus-zig-rules");
+    // test-suite/README.md gives the number of cases of packages/cases.haus:
+    // a case the reader skipped would otherwise go unnoticed.
+    try packageFile("packages/cases.haus", "haus-zig-packages", 102);
+    try packageFile("packages/rules.haus", "haus-zig-rules", null);
 }
 
-fn packageFile(comptime file: []const u8, comptime dir_name: []const u8) !void {
+fn packageFile(comptime file: []const u8, comptime dir_name: []const u8, expected: ?usize) !void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1197,6 +1234,7 @@ fn packageFile(comptime file: []const u8, comptime dir_name: []const u8) !void {
     const now = std.Io.Clock.real.now(io).nanoseconds;
     const base = try std.fmt.allocPrint(arena, "{s}/" ++ dir_name ++ "-{d}", .{ std.mem.trimEnd(u8, tmp, "/\\"), now });
     const cases = try readCases(arena, file);
+    if (expected) |n| if (cases.len != n) tally.check(false, "{d} cases, want {d}", .{ cases.len, n });
     for (cases, 0..) |case, i| {
         const fields = case.variant.args[0];
         const name = get(fields, "name").?.string;

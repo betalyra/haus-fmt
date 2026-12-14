@@ -69,16 +69,16 @@ func TestRuleOnDecodePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := place.Parse([]byte(bad))
-	wantRejected(t, err, "$.at", "LatLng", "the latitude is out of range")
+	wantRejected(t, err, "$.at", "./schema#LatLng", "the latitude is out of range")
 
 	_, err = place.Decode(mustParse(t, bad))
-	wantRejected(t, err, "$.at", "LatLng", "the latitude is out of range")
+	wantRejected(t, err, "$.at", "./schema#LatLng", "the latitude is out of range")
 
 	// A part's rule comes first: BBox's rule never sees a bad LatLng.
 	_, err = place.Parse([]byte(`{ name: "x", at: LatLng(0, 0), box: Some(BBox(LatLng(10, 0), LatLng(91, 0))), key: None }`))
-	wantRejected(t, err, "$.box[0][1]", "LatLng", "the latitude is out of range")
+	wantRejected(t, err, "$.box[0][1]", "./schema#LatLng", "the latitude is out of range")
 	_, err = place.Parse([]byte(`{ name: "x", at: LatLng(0, 0), box: Some(BBox(LatLng(10, 0), LatLng(0, 0))), key: None }`))
-	wantRejected(t, err, "$.box[0]", "BBox", "the south edge is north of the north edge")
+	wantRejected(t, err, "$.box[0]", "./schema#BBox", "the south edge is north of the north edge")
 
 	// Inside a Secret: invalid-secret, at the secret.
 	_, err = place.Parse([]byte(`{ name: "x", at: LatLng(0, 0), box: None, key: Some(LatLng(0, 200)) }`))
@@ -90,7 +90,7 @@ func TestRuleOnDecodePaths(t *testing.T) {
 		t.Fatalf("ToJSON: %s, %v", j, err)
 	}
 	_, err = place.FromJSON(bytes.Replace(j, []byte("38.7223"), []byte("91"), 1))
-	wantRejected(t, err, "$.at", "LatLng", "the latitude is out of range")
+	wantRejected(t, err, "$.at", "./schema#LatLng", "the latitude is out of range")
 	places := mustType(t, s, "Places")
 	lines, err := places.ToJSONLines([]haus.Value{mustParse(t, good), mustParse(t, good)})
 	if err != nil {
@@ -98,16 +98,16 @@ func TestRuleOnDecodePaths(t *testing.T) {
 	}
 	at := bytes.LastIndex(lines, []byte("38.7223"))
 	_, err = places.FromJSONLines(append(append(lines[:at:at], "91"...), lines[at+len("38.7223"):]...))
-	wantRejected(t, err, "$[1].at", "LatLng", "the latitude is out of range")
+	wantRejected(t, err, "$[1].at", "./schema#LatLng", "the latitude is out of range")
 
 	// Streams: the value's index first.
 	var last error
 	for _, err := range places.DecodeStream(strings.NewReader(good+",\n"+bad+"\n"), haus.StreamOptions{}) {
 		last = err
 	}
-	wantRejected(t, last, "$[1].at", "LatLng", "the latitude is out of range")
+	wantRejected(t, last, "$[1].at", "./schema#LatLng", "the latitude is out of range")
 	_, err = places.DecodeAll([]haus.Value{mustParse(t, good), mustParse(t, bad)})
-	wantRejected(t, err, "$[1].at", "LatLng", "the latitude is out of range")
+	wantRejected(t, err, "$[1].at", "./schema#LatLng", "the latitude is out of range")
 
 	// Encoding: cannot-encode at the place of the type.
 	_, err = place.Encode(mustParse(t, bad))
@@ -123,7 +123,7 @@ func TestRuleOnDecodePaths(t *testing.T) {
 	// Checking reports what decoding does.
 	issues := s.CheckText("Place", []byte(bad))
 	if len(issues) != 1 || issues[0].Code != haus.CodeRuleRejected || issues[0].Path != "$.at" ||
-		issues[0].Type != "LatLng" || issues[0].Message != "the latitude is out of range" {
+		issues[0].Type != "./schema#LatLng" || issues[0].Message != "the latitude is out of range" {
 		t.Fatalf("CheckText: %+v", issues)
 	}
 	if issues := s.CheckText("Place", []byte(good)); len(issues) != 0 {
@@ -133,13 +133,13 @@ func TestRuleOnDecodePaths(t *testing.T) {
 
 func TestRuleBeforeCodec(t *testing.T) {
 	seen := 0
-	codec := schema.NewCodec("LatLng",
+	codec := schema.NewCodecFor("LatLng",
 		func(v haus.Value) (haus.Value, error) { seen++; return v, nil },
 		func(v haus.Value) (haus.Value, error) { return v, nil })
 	s := mustSchema(t, geoRules, schema.WithCodec(codec))
 	ll := mustType(t, s, "LatLng")
 	_, err := ll.Parse([]byte(`LatLng(-91, 0)`))
-	wantRejected(t, err, "$", "LatLng", "the latitude is out of range")
+	wantRejected(t, err, "$", "./schema#LatLng", "the latitude is out of range")
 	if seen != 0 {
 		t.Fatal("the codec ran on a value the rule rejects")
 	}
@@ -162,7 +162,7 @@ type Trip = { from: LatLng, to: LatLng }`),
 		t.Fatal(err)
 	}
 	_, err = mustType(t, s, "Trip").Parse([]byte(`{ from: LatLng(0, 0), to: LatLng(0, 181) }`))
-	wantRejected(t, err, "$.to", "geo#LatLng", "the longitude is out of range")
+	wantRejected(t, err, "$.to", "./geo#LatLng", "the longitude is out of range")
 }
 
 func TestRuleLoadErrors(t *testing.T) {
@@ -185,6 +185,27 @@ type T = closed < T String >`, haus.CodeRuleInvalid},
 		if !errors.As(err, &e) || e.Code != c.code {
 			t.Errorf("%s: got %v, want %s", c.text, err, c.code)
 		}
+	}
+}
+
+// TestEmptyReadingsAreBounded: ({c1: ""} | "") … ({c31: ""} | "") "a" has
+// 2^31 readings of its empty prefix, each a different tag sequence; Go kept
+// every one while building the automaton (exponential: ~45 minutes at 31).
+// Two are already the ambiguity (§5.5): it is rejected at once.
+func TestEmptyReadingsAreBounded(t *testing.T) {
+	var parts []string
+	for i := 1; i <= 31; i++ {
+		parts = append(parts, `({c`+strconv.Itoa(i)+`: ""} | "")`)
+	}
+	text := `type T = closed < T String > by "x" where T(s): s is ` + strings.Join(parts, " ") + ` "a" ok T("a") bad T("b")`
+	start := time.Now()
+	_, err := schema.Parse([]byte(text))
+	var e *haus.Error
+	if !errors.As(err, &e) || e.Code != haus.CodeRuleInvalid {
+		t.Errorf("got %v, want rule-invalid", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v", d)
 	}
 }
 
@@ -281,7 +302,7 @@ func TestRuleChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 2046) + `")`))
-	wantRejected(t, err, "$", "T", "m")
+	wantRejected(t, err, "$", "./schema#T", "m")
 	_, err = schema.Parse([]byte(chain(20_000)))
 	var e *haus.Error
 	if !errors.As(err, &e) || e.Code != haus.CodeRuleTooLarge {

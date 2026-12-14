@@ -1,0 +1,7 @@
+// 10,001 types without parameters load (spec §14, "Instances"), and each
+// decodes as its definition says. many-types.schema.haus is generated: type T1
+// to type T10001, each an Int.
+Ok { type: "T1", input: 1 },
+Ok { type: "T5000", input: -5 },
+Ok { type: "T10001", input: 42 },
+Err { type: "T7500", input: "x", code: "type-mismatch", path: "$" },

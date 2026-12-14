@@ -105,15 +105,16 @@ All the mappings: [host types](/docs/types#host-types-in-each-language).
 **Packages, rules and codecs.** A compile has the packages it is given and looks for none. The official packages (`@haus-fmt/money`, `geo`) and the standard modules (`std/time`, `std/uuid`) are built in. Others are values: `HausPackage.of(manifest, schema)` from plain data, or read with `HausPackage.read(dir)`, `readFolder(folder)` or `readResources(classLoader, prefix)` for a package in a jar. Packages go with the sources, codecs on the compiled schema:
 
 ```java
-Schema schema = Schema.compile(Sources.read("order.schema.haus")
-        .withPackage(HausPackage.read(Path.of("vendor/acme"))))
-    .withCodec(MoneyCodecs.MONEY);                                // org.hausfmt.ext.money
+Schema plain = Schema.compile(Sources.read("order.schema.haus")
+    .withPackage(HausPackage.read(Path.of("vendor/acme"))));
+Schema schema = plain.withCodec(MoneyCodecs.MONEY)                // org.hausfmt.ext.money
+    .withCodec(Codec.of(plain.type("Sku").id(), Sku.class, Sku::of, Sku::toValue));   // your own type, by name
 
 schema.decode("Root", Haus.parse(text));   // Money(1, Eur): rule-rejected, with or without codecs
 schema.warnings();                         // unused-codec for a codec whose id no type has
 ```
 
-Rules are written in schema files, a package's `schema.haus` and the standard modules' too, in the rule language, and every one is checked on every value of its type, always, by the library's rule engine. A rule's rejection is `rule-rejected`, with the type's id in `e.type()` and the rule's message in `e.reason()`; std/time's types report `invalid-time` at the string instead. A manifest with the field `rules` of packages.md 0.2 is `package-manifest`, and `import @haus-fmt/uuid` says to import `std/uuid`. `Codec.of(id, Host.class, decode, encode)` chooses a host type; it runs after the rule and may reject more: `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. Two codecs for one id, or one for a generic type or a `Stream`, throw `IllegalArgumentException`. [What haus checks](/docs/checks)
+Rules are written in schema files, a package's `schema.haus` and the standard modules' too, in the rule language, and every one is checked on every value of its type, always, by the library's rule engine. A rule's rejection is `rule-rejected`, with the type's id in `e.type()` and the rule's message in `e.reason()`; std/time's types report `invalid-time` at the string instead. A manifest with the field `rules` of packages.md 0.2 is `package-manifest`, and `import @haus-fmt/uuid` says to import `std/uuid`. `Codec.of(id, Host.class, decode, encode)` chooses a host type; it runs after the rule and may reject more: `codec-rejected`, with the type id (`e.type()`) and your exception as `e.getCause()`. Your own files' types have ids that start with `./` and the file's path from the build's root, the same in every language (`./order#Order`, `./billing/order#Order`; `./schema#Order` for a schema from text), so a codec for a standard module's or a package's type never runs on one of yours; take such an id from the schema by name, `schema.type("Order").id()`, rather than writing it. Two codecs for one id, or one for a generic type or a `Stream`, throw `IllegalArgumentException`. [What haus checks](/docs/checks)
 
 - **Values.** Values are checked when they are built: `Value.number`, `string`, `array`, `record` and `variant` apply the default limits (`number-too-long`, `nesting-too-deep` past 256 levels, `too-many-nodes`, …). They are immutable, so writing them, `value.canonical()`, `value.hash()`, `equals` and `Haus.compare` never fail.
 
@@ -121,7 +122,7 @@ Rules are written in schema files, a package's `schema.haus` and the standard mo
 - **Decimals.** `Decimal` is a `BigDecimal`, or a `Value.Number` to keep `-0` and exponents as written.
 - **Streams.** `new StreamReader(in, StreamOptions.DEFAULT.withStrict(true))` reads one value at a time; it is an `Iterator<Value>` with `stream()`. In Kotlin, `input.hausValues()` is a `Sequence`. For a log that may hold one entry so far, `FormatOptions.withStream(true)` makes `Haus.format` and `Haus.writeAll` keep the comma after it (Kotlin: `stream = true`). [Logs and streams](/docs/tours/streams)
 - **JSON.** `orders.toJson(o)` writes schema-based JSON; `HausJson.importJson` reads any JSON as haus. [Coming from JSON](/docs/from-json)
-- **Secrets.** `Secret a` is a `Secret<A>` in a typed codec, and a `Value.Secret` from `decode`; both show `<redacted>`, a `Value.Secret` is no haus value: `Haus.write` refuses it unless `FormatOptions.withRevealSecrets(true)`, `canonical` and `hash` refuse it, encoding with the schema writes it in full, and errors inside never show the value. `Secret<A>` hides it from `toString` only: don't give it to a JSON library that reads fields by reflection. [Config and secrets](/docs/tours/secrets)
+- **Secrets.** `Secret a` is a `Secret<A>` in a typed codec, and a `Value.Secret` from `decode`; both show `<redacted>`, a `Value.Secret` is no haus value: `Haus.write` refuses it unless `FormatOptions.withRevealSecrets(true)`, `canonical` and `hash` refuse it, encoding with the schema (`encode`, `toJson`, a typed codec) refuses it too (`cannot-encode`, at the secret) unless the options have `DecodeOptions.DEFAULT.withRevealSecrets(true)`, when it is written in full, and errors inside never show the value. `Secret<A>` hides it from `toString` only: don't give it to a JSON library that reads fields by reflection. [Config and secrets](/docs/tours/secrets)
 - **Threads.** Values, schemas and codecs are immutable and safe to share.
 - **Errors.** `HausException` is unchecked, with `code()`, `hint()` and `toJson()` for tools. [Error codes](/docs/errors)
 

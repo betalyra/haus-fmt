@@ -8,6 +8,7 @@ False
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Iterable
 from typing import TypeAlias
 
@@ -43,7 +44,9 @@ def union(*sets: Iterable[tuple[int, int]]) -> Ranges:
 
 
 def contains(s: Ranges, c: int) -> bool:
-    return any(lo <= c <= hi for lo, hi in s)
+    """Whether `c` is in `s`: a binary search over its ranges (rules.md §9.6)."""
+    k = bisect_right(s, (c, 0x10FFFF + 1)) - 1
+    return k >= 0 and s[k][0] <= c <= s[k][1]
 
 
 def intersection(a: Ranges, b: Ranges) -> Ranges:

@@ -209,6 +209,111 @@ Case {
   expect: Ok { packages: ["@acme/common@1.0.0", "@acme/orders@1.0.0"] },
 },
 
+// ── type ids (spec §13.3 "Identity"; security round 2, D1) ──────────────────
+
+Case {
+  name: "file-id-like-a-std-module",
+  about: "a file std/uuid.schema.haus imported as ./std/uuid: its Uuid has a file's id, its path from the root without the extension (./std/uuid#Uuid), never std/uuid#Uuid, so a codec for the standard Uuid doesn't apply to it",
+  files: [
+    File("app/app.schema.haus", "import ./std/uuid (Uuid)\ntype Root = { id: Uuid }"),
+    File("app/std/uuid.schema.haus", "type Uuid = closed < Uuid Int >"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Ok { packages: [], ids: [Id("Uuid", "./std/uuid#Uuid"), Id("Root", "./app#Root")] },
+},
+
+Case {
+  name: "file-ids-are-paths-from-the-root",
+  about: "with the root option proj, the entry file proj/app/a.schema.haus has the id ./app/a and the file it imports, proj/billing/order.schema.haus, ./billing/order: paths from the root, not from the entry file",
+  rootDir: "proj",
+  files: [
+    File("proj/app/a.schema.haus", "import ../billing/order (Order)\ntype Root = { order: Order }"),
+    File("proj/billing/order.schema.haus", "type Order = { id: Int }"),
+  ],
+  root: "proj/app/a.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Ok { packages: [], ids: [Id("Root", "./app/a#Root"), Id("Order", "./billing/order#Order")] },
+},
+
+Case {
+  name: "entry-name-not-a-path-name",
+  about: "the entry file's name has a space: not a path name as an import spells it, so it has no id; import-not-found, naming it, before it is read",
+  files: [
+    File("My Schema.schema.haus", "type Root = Int"),
+  ],
+  root: "My Schema.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Err { code: "import-not-found", mentions: ["My Schema"] },
+},
+
+Case {
+  name: "entry-directory-not-a-path-name",
+  about: "a directory between the root and the entry file has a # in its name: not a path name, so no id; import-not-found, naming it",
+  rootDir: "proj",
+  files: [
+    File("proj/a#b/app.schema.haus", "type Root = Int"),
+  ],
+  root: "proj/a#b/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Err { code: "import-not-found", mentions: ["a#b"] },
+},
+
+Case {
+  name: "ids-of-a-std-module-a-package-and-a-file",
+  about: "the ids of a standard module's type, a package's type and the entry file's own type",
+  files: [
+    File("app/app.schema.haus", "import std/uuid (Uuid)\nimport @acme/common@1 (Address)\ntype Root = { id: Uuid, to: Address }"),
+    Package("vendor/common", "@acme/common", "1.2.0", "type Address = { city: String }"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/common"] },
+  expect: Ok { packages: ["@acme/common@1.2.0"], ids: [Id("Uuid", "std/uuid#Uuid"), Id("Address", "@acme/common@1#Address"), Id("Root", "./app#Root")] },
+},
+
+Case {
+  name: "entry-package-schema-has-package-ids",
+  about: "a package's schema.haus given as the entry file is that package's schema, as when imported: its types have the package's ids, and the package is one of the schema's",
+  files: [
+    Package("vendor/orders", "@acme/orders", "1.0.0", "type Order = { id: Int }"),
+  ],
+  root: "vendor/orders/schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Ok { packages: ["@acme/orders@1.0.0"], ids: [Id("Order", "@acme/orders@1#Order")] },
+},
+
+Case {
+  name: "entry-package-and-another-copy",
+  about: "a package's schema.haus given as the entry file, and a package of the same name with other files given to the build: two packages with one name",
+  files: [
+    Package("vendor/orders", "@acme/orders", "1.0.0", "type Order = { id: Int }"),
+    Package("other/orders", "@acme/orders", "1.1.0", "type Order = { id: Int }"),
+  ],
+  root: "vendor/orders/schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["other/orders"] },
+  expect: Err { code: "duplicate-package" },
+},
+
+Case {
+  name: "entry-package-replaces-a-folder-copy",
+  about: "a package's schema.haus given as the entry file counts as a package given by its directory: a copy of its name with other files in a folder of packages is replaced by it, not a second package",
+  files: [
+    Package("vendor/orders", "@acme/orders", "1.0.0", "type Order = { id: Int }"),
+    Package("schemas/orders", "@acme/orders", "1.1.0", "type Order = { id: Int, note: String }"),
+  ],
+  root: "vendor/orders/schema.haus",
+  ecosystem: "core",
+  mode: Explicit { folders: ["schemas"] },
+  expect: Ok { packages: ["@acme/orders@1.0.0"], ids: [Id("Order", "@acme/orders@1#Order")] },
+},
+
 // ── what a package may reach (§9.2) ─────────────────────────────────────────
 
 Case {
@@ -1740,6 +1845,18 @@ Case {
   ecosystem: "core",
   mode: Explicit {},
   expect: Err { code: "file-too-large" },
+},
+Case {
+  name: "relative-import-path-shown-whole",
+  about: "a relative import not found: the message shows the import as written, as quoted text (cut at 40), and then the path it resolves to from the root, never cut",
+  files: [
+    File("app/a.schema.haus", "import ./sub/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (X)\ntype Root = { x: X }"),
+    File("app/sub/other.schema.haus", "type Y = Int"),
+  ],
+  root: "app/a.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Err { code: "import-not-found", mentions: ["sub/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.schema.haus"] },
 },
 
 // ── spelling (spec §13.3 "Spelling") ──

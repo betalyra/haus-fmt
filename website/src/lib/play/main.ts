@@ -12,6 +12,14 @@ import { inYourCode, type How } from "./in-code";
 import { createEditor, lintAgain, setLanguage, setText } from "./editor";
 import { presets } from "./presets";
 import { copyLink, decodeState, encodeState } from "../share";
+import { analysisBudget, BUDGET_MS } from "./budget";
+
+/** The data alone, and the schema's problem: its analysis took longer than the budget, and was stopped. */
+function tooSlow(data: string, schemaText: string): Analysis {
+  const a = analyze(data, "");
+  const message = `this schema takes too long to load or check (more than ${BUDGET_MS / 1000} s): the data is shown without it`;
+  return { ...a, schemaProblems: [{ from: 0, to: 0, severity: "error", message }], summary: `${a.summary}; ${message}` };
+}
 
 /** The output tabs; "code" shows the outputs of the chosen target. */
 type Output = "code" | "json" | "inferred" | "formatted";
@@ -47,7 +55,18 @@ async function start() {
   use.checked = !shared?.off;
   /** The schema text, if it is switched on. */
   const schemaIn = (text: string) => (use.checked ? text : "");
-  let analysis: Analysis = analyze(first.data, schemaIn(first.schema));
+  // Each pair of texts is analysed in a worker first, within a time budget (budget.ts): a shared link's
+  // schema that takes too long to load is stopped there, and the page shows the data without it.
+  const budget = analysisBudget();
+  let analysis: Analysis = analyze(first.data, "");
+  let updates = 0;
+  /** The analysis of the two texts, in the page once the worker finished it in time; undefined when newer texts came. */
+  const analysed = async (dataText: string, schemaText: string): Promise<Analysis | undefined> => {
+    const turn = ++updates;
+    const verdict = await budget.check(dataText, schemaText);
+    if (verdict === "stale" || turn !== updates) return undefined;
+    return verdict === "ok" ? analyze(dataText, schemaText) : tooSlow(dataText, schemaText);
+  };
   let output: Output = "code";
   const allowAny = $<HTMLInputElement>("#play-allow-any");
   /** The inferred schema "Use as schema" copies: none where no schema type fits, unless Any is allowed. */
@@ -85,7 +104,7 @@ async function start() {
     parent: $("#play-data"),
     doc: first.data,
     placeholder: "Write haus here…",
-    onChange: () => update(),
+    onChange: () => void update(),
     diagnostics: () => analysis.dataProblems.map((p) => ({ ...p })),
     hover: (pos) => {
       if (!analysis.hover) return undefined;
@@ -98,7 +117,7 @@ async function start() {
     parent: $("#play-schema"),
     doc: first.schema,
     placeholder: "Optional: a schema to check the data against, e.g.\n\ntype Root = { name: String }",
-    onChange: () => update(),
+    onChange: () => void update(),
     diagnostics: () => analysis.schemaProblems.map((p) => ({ ...p })),
   });
 
@@ -148,22 +167,26 @@ async function start() {
   };
 
   let saving = 0;
-  const update = () => {
-    analysis = analyze(data.state.doc.toString(), schemaIn(schema.state.doc.toString()));
+  /** Analyse the texts again and show it; `save` writes them into the link (not at the start). */
+  const update = async (save = true) => {
     $("#play-schema").toggleAttribute("data-off", !use.checked);
+    const next = await analysed(data.state.doc.toString(), schemaIn(schema.state.doc.toString()));
+    if (next === undefined) return;
+    analysis = next;
     show();
     // Both editors' problems depend on both texts: lint again once this update is done.
     requestAnimationFrame(() => {
       lintAgain(data);
       lintAgain(schema);
     });
+    if (!save) return;
     clearTimeout(saving);
     saving = window.setTimeout(async () => {
       history.replaceState(null, "", `#${await encode(data.state.doc.toString(), schema.state.doc.toString(), !use.checked)}`);
     }, 400);
   };
 
-  use.addEventListener("change", () => update());
+  use.addEventListener("change", () => void update());
 
   const load = (p: { data: string; schema: string }) => {
     use.checked = true;
@@ -221,7 +244,9 @@ async function start() {
   });
 
   $("#play-schema").toggleAttribute("data-off", !use.checked);
+  // The data at once, without the schema; then both, once the worker found they load in time.
   show();
+  void update(false);
 }
 
 start();

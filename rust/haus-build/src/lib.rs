@@ -78,6 +78,8 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     codecs: Vec<Codec>,
+    /// Codecs by a type's name in the schema compiled ([`Config::codec_for`]).
+    named: Vec<(String, String)>,
     quiet: bool,
     without_attributes: bool,
     /// The build's root, relative to the crate's directory ([`Config::root`]).
@@ -97,6 +99,29 @@ impl Config {
     pub fn codec(mut self, id: impl Into<String>, path: impl Into<String>) -> Config {
         self.codecs.push(Codec { id: id.into(), path: path.into() });
         self
+    }
+
+    /// Use the codec at `path` for the type called `name` in the schema
+    /// compiled (one it defines or imports), whatever its id: for the types
+    /// of your own files, `.codec_for("Money", "crate::Cents")` rather than
+    /// `.codec("./src/shared/money#Money", …)`. A name the schema doesn't
+    /// have fails the build, as a mistake of its configuration (an error
+    /// without a code).
+    pub fn codec_for(mut self, name: impl Into<String>, path: impl Into<String>) -> Config {
+        self.named.push((name.into(), path.into()));
+        self
+    }
+
+    /// The codecs for `schema`: those given by id, and those given by a type's name, with its id.
+    fn codecs_of(&self, schema: &Schema) -> Result<Vec<Codec>> {
+        let named = self.named.iter().map(|(name, path)| match schema.definition(name) {
+            Some(d) => Ok(Codec { id: d.id.clone(), path: path.clone() }),
+            // A mistake of the build's configuration, as two codecs for one id.
+            None => Err(Error::config(format!(
+                "codec_for({name:?}): the schema has no type {name} (it neither defines nor imports one)"
+            ))),
+        });
+        self.codecs.iter().cloned().map(Ok).chain(named).collect()
     }
 
     /// The build's root (spec §13.3, "The root"), relative to the crate's
@@ -147,30 +172,15 @@ impl Config {
         let schema = schema.as_ref();
         let crate_dir = PathBuf::from(var("CARGO_MANIFEST_DIR")?);
         let path = crate_dir.join(schema).canonicalize().map_err(|e| Error::at(schema, Code::ImportNotFound, e))?;
-        let krate = var("CARGO_PKG_NAME")?;
-        // Files in this crate: `<crate>/<path>`; elsewhere: the schema's name (like the TypeScript binding).
         let crate_dir = crate_dir.canonicalize().unwrap_or(crate_dir);
-        // Joined with `/` on every platform, as the ids of the files it imports are.
-        let id = match path.strip_prefix(&crate_dir) {
-            Ok(relative) => {
-                let parts = relative.with_file_name(stem(&path));
-                let parts: Vec<_> = parts.components().map(|c| c.as_os_str().to_string_lossy()).collect();
-                format!("{krate}/{}", parts.join("/"))
-            }
-            Err(_) => stem(&path),
-        };
         let packages = Packages::from_env()?;
+        // The ids of the crate's files are their paths from the build's root, as in every
+        // binding (spec §13.3, "Identity"): `./src/order#Order` with the crate's directory as the root.
         let root = match &self.root {
             Some(root) => Some(crate_dir.join(root)),
             None => path.starts_with(&crate_dir).then(|| crate_dir.clone()),
         };
-        let options = Options {
-            packages: &packages,
-            id: Some(&id),
-            project: Some((&krate, &crate_dir)),
-            root: root.as_deref(),
-            ..Options::default()
-        };
+        let options = Options { packages: &packages, root: root.as_deref(), ..Options::default() };
         self.emit(&path, &options, &packages, name, "")?;
         Ok(())
     }
@@ -187,13 +197,13 @@ impl Config {
         let manifest = Manifest::read(&dir)?;
         let version = var("CARGO_PKG_VERSION")?;
         if version != manifest.version {
+            // Paths relative to the crate's directory, the build's root (spec §13.3,
+            // packages.root.relative-messages): no directory above it is shown.
             let reason = format!(
-                "the package.haus of {} says version {}, its Cargo.toml {version} ({})",
-                manifest.name,
-                manifest.version,
-                dir.display()
+                "the package.haus of {} says version {}, its Cargo.toml {version}",
+                manifest.name, manifest.version
             );
-            return Err(Error::at(&dir.join(MANIFEST), Code::PackageVersion, reason));
+            return Err(Error::at(Path::new(MANIFEST), Code::PackageVersion, reason));
         }
         let lib = crate_lib(&dir)?;
         let schema_path = manifest.schema_path(&dir)?;
@@ -226,8 +236,9 @@ impl Config {
     /// The schema at `path`, and its code.
     fn load(&self, path: &Path, options: &Options, krate: &dyn Fn(&str) -> String) -> Result<(Schema, String)> {
         let schema = Schema::load_with(path, &Options { without_attributes: self.without_attributes, ..*options })?;
-        let units = graph::units_with(&schema, self.without_attributes, &codec_ids(&self.codecs), true)?;
-        let code = generate_units(&schema, &units, &self.codecs, krate)?;
+        let codecs = self.codecs_of(&schema)?;
+        let units = graph::units_with(&schema, self.without_attributes, &codec_ids(&codecs), true)?;
+        let code = generate_units(&schema, &units, &codecs, krate)?;
         Ok((schema, code))
     }
 

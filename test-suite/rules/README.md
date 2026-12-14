@@ -96,11 +96,14 @@ in a comment how they are built.
 | `limits-pattern-nodes.batch` | 20 | 10 / 10 | 14 | 65,536 nodes of a pattern (§7.2) |
 | `limits-condition-nodes.batch` | 27 | 14 / 13 | 29 | 4096 nodes of a clause's conditions (§7.4) |
 | `limits-nesting.batch` | 35 | 17 / 18 | 24 | 128 levels (§7.5, §7.6) |
-| `limits-deep-text.batch` | 11 | 0 / 11 | 0 | text 2000 levels deep, chains of 20,000 terms (§7.7) |
+| `limits-deep-text.batch` | 13 | 0 / 13 | 0 | text 2000 levels deep (2000 calls `f(` included, one level each), chains of 20,000 terms (§7.7) |
 | `limits-captures.batch` | 11 | 5 / 6 | 6 | 32 captures, markers included (§7.3) |
 | `limits-integer-captures.batch` | 10 | 3 / 7 | 12 | 18 digits of an integer capture (§5.4) |
 | `limits-counts.batch` | 11 | 4 / 7 | 7 | counts up to 255 (§5.1) |
 | `limits-examples.batch` | 10 | 5 / 5 | 5 | 64 examples of each kind, counting values (§4.4) |
+| `limits-load-cost.batch` | 21 | 10 / 11 | 23 | the load cost of a schema, 2²⁴ for all its files together (§7.8; a batch is one file), each use `N + P × (P + R)`: uses counted each, definitions included, nodes (uses without positions, nested stars), the runs of character sets and built-in sets, the budget across definitions, kinds before size; empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`, ambiguous) |
+| `limits-numbers.batch` | 12 | 2 / 10 | 4 | numbers of at most 1000 characters, `_` counted (§3.2): in a set, a range, a count, a capture's range; read with the syntax (`number-too-long`) |
+| `texts.batch` | 22 | 4 / 18 | 5 | `by` and `otherwise` texts (§4.1): no control, bidirectional control, U+2028 or U+2029 after escapes; at most 512 characters |
 | `syntax.batch` | 71 | 22 / 49 | 33 | words, names, blanks, numbers, the end of a pattern, examples and their comma lists, shapes (§3) |
 | `meaning.batch` | 108 | 33 / 75 | 67 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
 | `tag-clauses.batch` | 15 | 9 / 6 | 33 | tag clauses and `@TYPE` lines (§4.3) |
@@ -108,8 +111,8 @@ in a comment how they are built.
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
 | `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
-| `clean-rooms.batch` | 42 | 16 / 26 | 27 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner |
-| **Total** | **479** | **203 / 276** | **995** (296 `=`) | |
+| `clean-rooms.batch` | 44 | 18 / 26 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
+| **Total** | **538** | **221 / 317** | **1031** (296 `=`) | |
 
 ## Where the expected output comes from
 
@@ -155,6 +158,15 @@ The three runners were built and run on every file (`cargo build --release
 --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner`, `cd spec/lean && lake build
 haus-rulelang`, `cd typescript/packages/haus && npx tsc -p
 tsconfig.build.json`).
+
+`limits-load-cost.batch`, `limits-numbers.batch` and `texts.batch` (security
+round 2, 2026-12-13) were written from the spec before any engine implemented
+their rules: until one does, its runner fails their error sections (30 of 46
+in TypeScript, which gives every loading section exactly).
+`limits-load-cost.batch` was regenerated for the cost `N + P × (P + R)`
+(D11, 2026-12-13): until an engine counts the nodes, its runner loads the 7
+sections that are just over the budget (TypeScript gives the other 13
+exactly).
 
 **Lean (`haus-rulelang`)** and **TypeScript (`fuzz/src/rule-runner-ts.ts`)**:
 none. All 445 sections give exactly the expected output.
@@ -215,6 +227,8 @@ the findings fixed since. Titles are section titles of the files.
 | `class` became `chars` | syntax: "class is an ordinary name", "chars is a word" |
 | Spreads count for nested binders (§4.2): fixed in the TypeScript batch loader and the Lean model with the `=` lines | values: "a nested binder into a case copied by a spread" |
 | `=TYPE` lines (Appendix A, "Whole values") | values; geo; the second sections of std-time, std-uuid, money |
+| Zig clean room: `("" \| "")` is one reading, also before a position (§5.5, §9.6) | clean-rooms: "two empty readings with the same tags are one …", "the same inside a capture …" |
+| Zig clean room: a call `f(` is one level of deep text (§7.7) | limits-deep-text: "2000 calls f( : 2000 levels …", "… then a syntax error" |
 
 Attributes inside a rule type's shape (the TypeScript spike's known gap) have
 no case: a batch runner leaves core §14 out, and which attributes it accepts

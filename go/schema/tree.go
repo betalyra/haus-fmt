@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -56,15 +58,77 @@ func (p place) read(c *fileCache, name string, limit int64) openResult {
 
 // tree is a file tree given in code. Its id names it in keys and messages
 // (fs1:money/schema.haus): the files of two trees are never the same file.
+// Each of its directories is listed once, and at most MaxFolderEntries of
+// its entries are read: a directory with more lists nothing here (a folder
+// of packages with more is too-many-files, ReadPackagesFS).
 type tree struct {
 	fsys fs.FS
 	id   string
+
+	mu       sync.Mutex
+	listings map[string]treeListing
 }
+
+// treeListing is the entries of a tree's directory, by name, or why they
+// can't be read.
+type treeListing struct {
+	entries map[string]fs.DirEntry
+	sorted  []fs.DirEntry // by name
+	err     error
+}
+
+// errTooManyEntries is a tree's directory with more than MaxFolderEntries entries.
+var errTooManyEntries = fmt.Errorf("more than %d entries", MaxFolderEntries)
 
 var trees atomic.Uint64
 
 func newTree(fsys fs.FS) *tree {
-	return &tree{fsys: fsys, id: fmt.Sprintf("fs%d", trees.Add(1))}
+	return &tree{fsys: fsys, id: fmt.Sprintf("fs%d", trees.Add(1)), listings: map[string]treeListing{}}
+}
+
+// list returns the entries of the directory dir of the tree, read once: at
+// most MaxFolderEntries + 1 of them, through the directory's
+// fs.ReadDirFile. A tree whose directories are no fs.ReadDirFile is read
+// with fs.ReadDir (an fs.ReadDirFS), which reads them whole before they are
+// counted.
+func (t *tree) list(dir string) treeListing {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if l, ok := t.listings[dir]; ok {
+		return l
+	}
+	l := t.readDir(dir)
+	t.listings[dir] = l
+	return l
+}
+
+func (t *tree) readDir(dir string) treeListing {
+	var entries []fs.DirEntry
+	f, err := t.fsys.Open(dir)
+	if err != nil {
+		return treeListing{err: err}
+	}
+	if rd, ok := f.(fs.ReadDirFile); ok {
+		entries, err = rd.ReadDir(MaxFolderEntries + 1)
+		if isEOF(err) {
+			err = nil
+		}
+	} else {
+		entries, err = fs.ReadDir(t.fsys, dir)
+	}
+	_ = f.Close()
+	switch {
+	case err != nil:
+		return treeListing{err: err}
+	case len(entries) > MaxFolderEntries:
+		return treeListing{err: errTooManyEntries}
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	byName := make(map[string]fs.DirEntry, len(entries))
+	for _, e := range entries {
+		byName[e.Name()] = e
+	}
+	return treeListing{entries: byName, sorted: entries}
 }
 
 func (t *tree) at(inner string) place {
@@ -91,17 +155,12 @@ func (t *tree) entry(name string) (typ fs.FileMode, found bool, err error) {
 	dir := "."
 	parts := strings.Split(name, "/")
 	for i, part := range parts {
-		entries, err := fs.ReadDir(t.fsys, dir)
-		if err != nil {
-			return 0, false, err
+		// Each directory listed once (list), not once per file read.
+		l := t.list(dir)
+		if l.err != nil {
+			return 0, false, l.err
 		}
-		var e fs.DirEntry
-		for _, x := range entries {
-			if x.Name() == part {
-				e = x
-				break
-			}
-		}
+		e := l.entries[part]
 		switch {
 		case e == nil:
 			return 0, false, nil

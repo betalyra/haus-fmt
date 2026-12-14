@@ -23,12 +23,15 @@ A package that is also an npm package has a `package.json` next to its manifest:
 `version`, when it is a string, must be the manifest's (`package-version`), so that a
 package published with two versions is caught; nothing else in it is read.
 A package's schema imports other packages by name, never files. Files outside
-a schema package are identified by the nearest `pyproject.toml` project name
-and their path (`my-app/schemas/order#Root`), or without a project by their
-path relative to the root schema file's directory (`billing/common#Address`);
-their relative imports can't reach into a package directory. A file's id never
-has the form of a package's (`@org/name@N`): one that would start with `@` starts
-with `./@` instead.
+a schema package are identified by `./` and their path from the build's root
+without `.schema.haus` (`./order#Order`, `./billing/order#Order`), the same in
+every binding; an entry file whose name doesn't end in `.schema.haus` keeps its
+whole name (`./app.haus#Root`). The names from the root to the entry file are
+path names as an import spells them (else `import-not-found`, before it is
+read). Their relative imports can't reach into a package directory. So a file's
+id never has the form of a package's (`@org/name@N`), a standard module's
+(`std/uuid`) or the prelude's (spec §13.3, "Identity"). A package's
+`schema.haus` given as the entry file is that package.
 
 A build has a root directory (spec §13.3, "The root"): the directory of the
 real path of the schema file it starts from, or the `root` option, a directory
@@ -46,13 +49,12 @@ Messages show paths relative to the root (`../vendor/money` outside it), not
 absolute ones.
 
 Files are read as spec §13.3 says. The names looked up, `package.haus`,
-`schema.haus`, `package.json`, `pyproject.toml` and each name of a relative
-import, must be spelled as their directory lists them (a directory that can't
-be listed has none of them). Every file read is a regular file: it is opened in
-its real directory without following a link at its last name and without
-blocking, checked on the opened file and read from it. A package's
-`package.haus`, `schema.haus` and `package.json` are never links (its directory
-may be one); a `pyproject.toml` that is a link names no project. A schema file
+`schema.haus`, `package.json` and each name of a relative import, must be
+spelled as their directory lists them (a directory that can't be listed has
+none of them). Every file read is a regular file: it is opened in its real
+directory without following a link at its last name and without blocking,
+checked on the opened file and read from it. A package's `package.haus`,
+`schema.haus` and `package.json` are never links (its directory may be one). A schema file
 and a `package.json` are at most 1 MiB (`file-too-large`), and each file is read
 once, by its real path, also when it is needed in two roles: every use sees the
 same bytes, and the checks of each role still apply to it.
@@ -66,7 +68,6 @@ import os
 import re
 import stat
 import threading
-import tomllib
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from importlib.resources.abc import Traversable
@@ -76,7 +77,7 @@ from typing import TypeAlias, TypeGuard, cast
 from ._error_codes import ErrorCode
 from ._errors import HausError
 from ._parser import Parser
-from ._schema_file import FILE_PATH, ModuleError, ResolvedModule, escape, quote
+from ._schema_file import FILE_PATH, PATH_NAME, ModuleError, ResolvedModule, escape, quote
 from ._value import Record, String
 
 StrPath: TypeAlias = str | os.PathLike[str]
@@ -93,8 +94,6 @@ PACKAGE_SCHEMA = "schema.haus"
 """The file name of a schema package's one schema file, next to its manifest."""
 PACKAGE_JSON = "package.json"
 """The file name of npm's package file, which may sit next to a manifest: its `version` is checked."""
-PYPROJECT = "pyproject.toml"
-"""The file name of a Python project, whose `[project] name` names the files under it."""
 MAX_MANIFEST_SIZE = 64 * 1024
 """A manifest is at most 64 KiB (spec §13.3, `package-manifest`)."""
 MAX_SCHEMA_SIZE = 1024 * 1024
@@ -104,6 +103,11 @@ MAX_PACKAGE_JSON_SIZE = 1024 * 1024
 MAX_FOLDER_ENTRIES = 4096
 """A folder of packages has at most 4096 entries (spec §13.3, `too-many-files`)."""
 EXTENSION = ".schema.haus"
+RESERVED_SCOPE = "@haus-fmt/"
+"""The scope of the official packages (spec §13.3 `name`, packages.md §3): no other package may have a name in it."""
+OFFICIAL_NAMES = frozenset(("@haus-fmt/money", "@haus-fmt/geo"))
+"""The official packages this library has built in (`_packages.OFFICIAL_DIRECTORIES`): the only names in the
+reserved scope."""
 
 _SEGMENT = r"(?!node_modules/|node_modules\Z)[a-z0-9][a-z0-9._-]*"
 _NAME = re.compile(rf"@{_SEGMENT}/{_SEGMENT}")
@@ -121,6 +125,18 @@ _OPEN_FLAGS = (
 )
 """Never through a link; a FIFO or a device doesn't block the open (its type is checked right after), and a
 terminal doesn't become the process's controlling terminal."""
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+"""A directory of a relative import's walk, opened in the one before it, never through a link."""
+_BY_HANDLE = (
+    bool(_NOFOLLOW)
+    and hasattr(os, "O_DIRECTORY")
+    and os.open in os.supports_dir_fd
+    and os.stat in os.supports_dir_fd
+    and os.listdir in os.supports_fd
+)
+"""Whether relative imports are walked by handle (spec §13.3, packages.files.walk-by-handle): on Unix. On Windows
+each name is checked with `lstat` and the file opened by its real path, where a directory swapped for a junction
+between the check and the open could still be followed (the file opened is still checked to be a regular file)."""
 
 
 def _is_tree(source: object) -> TypeGuard[Traversable]:
@@ -147,14 +163,18 @@ def _is_link(st: os.stat_result) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _read_file(path: Path, limit: int, what: str, *, irregular: ErrorCode, too_large: ErrorCode) -> bytes:
+def _read_file(
+    path: Path, limit: int, what: str, *, irregular: ErrorCode, too_large: ErrorCode, dir_fd: int | None = None
+) -> bytes:
     """The bytes of the regular file `path`, which is not a link, at most `limit` of them (spec §13.3).
 
     Opened without following a link and without blocking (a FIFO), and checked
-    on the opened file, so that the file checked is the file read. Where there
-    is no `O_NOFOLLOW` (Windows), `lstat` first and the opened file must be the
-    same file. Raises `ModuleError` (`irregular`, `too_large`) without reading
-    the file, and `OSError` (such as `FileNotFoundError`) for one that can't be opened.
+    on the opened file, so that the file checked is the file read. With `dir_fd`,
+    the handle of `path`'s directory (`_walk`), its name is opened in that
+    directory. Where there is no `O_NOFOLLOW` (Windows), `lstat` first and the
+    opened file must be the same file. Raises `ModuleError` (`irregular`,
+    `too_large`) without reading the file, and `OSError` (such as
+    `FileNotFoundError`) for one that can't be opened.
     """
     refused = ModuleError(irregular, f"{what} is a symbolic link or not a regular file; it is not read")
     before = None
@@ -163,7 +183,7 @@ def _read_file(path: Path, limit: int, what: str, *, irregular: ErrorCode, too_l
         if not stat.S_ISREG(before.st_mode):
             raise refused
     try:
-        fd = os.open(path, _OPEN_FLAGS)
+        fd = os.open(path.name, _OPEN_FLAGS, dir_fd=dir_fd) if dir_fd is not None else os.open(path, _OPEN_FLAGS)
     except OSError as e:
         if e.errno in (errno.ELOOP, errno.EMLINK):  # a link (EMLINK on FreeBSD)
             raise refused from None
@@ -200,16 +220,29 @@ class _Files:
         self._read: dict[str, bytes] = {}
         self._listings: dict[Path, frozenset[str] | None] = {}
 
-    def read(self, path: Path, limit: int, what: str, *, irregular: ErrorCode, too_large: ErrorCode) -> bytes:
+    def read(
+        self,
+        path: Path,
+        limit: int,
+        what: str,
+        *,
+        irregular: ErrorCode,
+        too_large: ErrorCode,
+        dir_fd: int | None = None,
+    ) -> bytes:
         """`_read_file` on `path`'s name in its real directory, or the bytes already read from the same real path,
-        checked for this use."""
-        real = os.path.realpath(path)
+        checked for this use. With `dir_fd`, `path` is a real path that `_walk` reached and `dir_fd` the handle of
+        its directory: the file is opened there, its path not resolved again."""
+        real = str(path) if dir_fd is not None else os.path.realpath(path)
         if (data := self._read.get(real)) is None:
-            opened = Path(os.path.realpath(path.parent)) / path.name
-            data = self._read[real] = _read_file(opened, limit, what, irregular=irregular, too_large=too_large)
+            opened = path if dir_fd is not None else Path(os.path.realpath(path.parent)) / path.name
+            data = self._read[real] = _read_file(
+                opened, limit, what, irregular=irregular, too_large=too_large, dir_fd=dir_fd
+            )
             return data
         # Read in another role: this use's checks, on the path it uses and the bytes read.
-        if not stat.S_ISREG(os.lstat(path).st_mode):
+        st = os.lstat(path) if dir_fd is None else os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode):
             raise ModuleError(irregular, f"{what} is a symbolic link or not a regular file; it is not read")
         if len(data) > limit:
             raise ModuleError(too_large, f"{what} is larger than {limit // 1024} KiB; it is not read")
@@ -318,6 +351,12 @@ def _parse_manifest(data: bytes, shown: str, directory: Path | Traversable) -> M
             f'the name "{quote(manifest.name)}" isn\'t @org/name in lowercase'
             " (a-z, 0-9, -, ., _, no part node_modules, at most 214 characters)",
         )
+    if manifest.name.startswith(RESERVED_SCOPE) and manifest.name not in OFFICIAL_NAMES:
+        raise _invalid(
+            shown,
+            f'the name "{quote(manifest.name)}" is in the scope {RESERVED_SCOPE}, reserved for the official packages'
+            f" built in ({', '.join(sorted(OFFICIAL_NAMES))})",
+        )
     if not _SEMVER.fullmatch(manifest.version):
         raise _invalid(shown, f'the version "{quote(manifest.version)}" isn\'t a semantic version, like 1.2.0')
     return manifest
@@ -354,31 +393,6 @@ def _stem(path: Path) -> str:
     return path.as_posix().removesuffix(EXTENSION)
 
 
-def _project_name(directory: Path, files: _Files) -> str | None:
-    """The project name in the `pyproject.toml` of the real directory `directory`, if it has one.
-
-    Opened in the directory without following a link: a link, or a file that isn't regular, names no project."""
-    if not files.listed(directory, PYPROJECT):
-        return None
-    pyproject = directory / PYPROJECT
-    try:
-        text = files.read(
-            pyproject,
-            MAX_SCHEMA_SIZE,
-            f"the project file {files.shown(pyproject)}",
-            irregular="import-not-found",
-            too_large="file-too-large",
-        ).decode("utf-8")
-        data = tomllib.loads(text)
-    except (OSError, ModuleError, ValueError, RecursionError):  # TOMLDecodeError and UnicodeDecodeError too
-        return None
-    match data:
-        case {"project": {"name": str(name)}}:
-            return name
-        case _:
-            return None
-
-
 def _package_of(file: Path, files: _Files) -> Manifest | None:
     """The manifest of the package whose schema is `file`, if it is one (`schema.haus` next to a manifest)."""
     if file.name == PACKAGE_SCHEMA and files.listed(file.parent, MANIFEST):
@@ -397,13 +411,12 @@ def _relative(file: Path, root: Path) -> Path:
 def identify(path: StrPath, root: StrPath | None = None) -> str:
     """The identity of a schema file (spec §13.3).
 
-    `@haus-fmt/money@1` for a package's `schema.haus`; for other files, their
-    path without the extension, after the nearest `pyproject.toml`'s project
-    name (`my-app/schemas/order`), or without a project relative to `root`, by
-    default the file's own directory (`order`, `billing/common`). A file's id
-    never has the form of a package's: one that would start with `@` starts
-    with `./@`. Different files have different identities, apart from files of
-    two projects with the same name.
+    `@haus-fmt/money@1` for a package's `schema.haus`; for other files, `./` and
+    their path from `root` without `.schema.haus` at its end, `root` being the
+    build's root, by default the file's own directory (`./order`,
+    `./billing/order`; `./app.haus` for `app.haus`). The same in every binding,
+    and never the form of a package's, a standard module's or the prelude's id
+    (spec §13.3, "Identity").
     """
     file, files = Path(os.path.abspath(path)), _Files()
     return _identify(file, _package_of(file, files), root, files)
@@ -413,16 +426,28 @@ def _identify(file: Path, package: Manifest | None, root: StrPath | None, files:
     if package is not None:
         return f"{package.name}@{package.major}"
     file = Path(os.path.realpath(file))
-    for d in _ancestors(file.parent):
-        if (name := _project_name(d, files)) is not None:
-            return _file_id(f"{name}/{_stem(file.relative_to(d))}")
     return _file_id(_stem(_relative(file, Path(os.path.realpath(root)) if root is not None else file.parent)))
 
 
-def _file_id(id: str) -> str:
-    """A file's id, which never has the form of a package's, `@org/name@N` (spec §13.3, "Identity"): a project
-    or an entry file may be called `@org`, `name@1`."""
-    return f"./{id}" if id.startswith("@") else id
+def _file_id(path: str) -> str:
+    """A file's id (spec §13.3, "Identity", packages.identity.file-prefix): `./` and its path from the root without
+    `.schema.haus`, so never a package's (`@org/name@N`), a standard module's (`std/uuid`) or the prelude's, whatever
+    the file is called: `./std/uuid#Uuid` for `std/uuid.schema.haus`, and a codec for `std/uuid#Uuid` never runs on
+    it."""
+    return f"./{path}"
+
+
+def _entry_names(entry: Path, root: Path) -> None:
+    """The names from the root to the entry file (its directories and its own name), real paths both, are path
+    names as an import spells them (spec §13.3, packages.identity.entry-names): else `import-not-found`, naming
+    the name, before the file is read."""
+    for name in entry.relative_to(root).parts:
+        if not PATH_NAME.fullmatch(name):
+            raise ModuleError(
+                "import-not-found",
+                f"{quote(name)} on the path of the schema file from the build's root is not a name an import can"
+                " spell (letters, digits, '_', '-' and '.', not first): the file has no id, and it is not read",
+            )
 
 
 def read_module(path: StrPath, root: StrPath | None = None) -> ResolvedModule:
@@ -434,12 +459,15 @@ def read_module(path: StrPath, root: StrPath | None = None) -> ResolvedModule:
     return _read_module(path, root, _Files())
 
 
-def _read_module(path: StrPath, root: StrPath | None, files: _Files) -> ResolvedModule:
+def _read_module(path: StrPath, root: StrPath | None, files: _Files, dir_fd: int | None = None) -> ResolvedModule:
+    """`read_module`; with `dir_fd`, `path` is a real path `_walk` reached and `dir_fd` its directory's handle."""
     file = Path(os.path.abspath(path))
     package = _package_of(file, files)
-    key = Path(os.path.realpath(file))
+    key = file if dir_fd is not None else Path(os.path.realpath(file))
     what = f"the schema file {files.shown(key)}"
-    data = files.read(key, MAX_SCHEMA_SIZE, what, irregular="import-not-found", too_large="file-too-large")
+    data = files.read(
+        key, MAX_SCHEMA_SIZE, what, irregular="import-not-found", too_large="file-too-large", dir_fd=dir_fd
+    )
     identity = _identify(file, package, root, files)
     shown = files.relative(key) if files.root is not None else None
     return ResolvedModule(str(key), identity, _decode(data, what), package.version if package else None, shown)
@@ -506,10 +534,11 @@ class _Tree:
         return f"{escape(self.tree.name)}/{escape(name)} (a file tree)"
 
     def entries(self) -> dict[str, Traversable]:
-        """The tree's entries by name; none for one that can't be listed."""
+        """The tree's entries that a build looks up (`package.haus`, `schema.haus`, `package.json`), by name; none
+        for one that can't be listed. The listing is read once, and only those names are kept."""
         if self._entries is None:
             try:
-                self._entries = {entry.name: entry for entry in self.tree.iterdir()}
+                self._entries = {e.name: e for e in self.tree.iterdir() if e.name in _LOOKED_UP}
             except (OSError, ValueError):
                 self._entries = {}
         return self._entries
@@ -522,6 +551,14 @@ class _Tree:
             entry = self.entries().get(name)
             if entry is None:
                 raise FileNotFoundError(f"{what} is not there")
+            if isinstance(entry, os.PathLike):
+                # A file on disk (a namespace package's MultiplexedPath lists Paths): as a directory's file, opened
+                # in its real directory without following a link (`is_file` would follow one).
+                path = Path(os.fspath(entry))
+                opened = Path(os.path.realpath(path.parent)) / path.name
+                data = _read_file(opened, limit, what, irregular=irregular, too_large=too_large)
+                self._read[name] = data
+                return data
             if not entry.is_file():
                 raise ModuleError(irregular, f"{what} is not a regular file; it is not read")
             chunks: list[bytes] = []
@@ -553,6 +590,9 @@ class _Tree:
 
 
 _Source: TypeAlias = _Directory | _Tree
+
+_LOOKED_UP = frozenset((MANIFEST, PACKAGE_SCHEMA, PACKAGE_JSON))
+"""The names a build looks up in a package's directory or tree."""
 
 
 def check_no_rules_field(manifest: bytes, name: str, where: str) -> None:
@@ -650,6 +690,7 @@ class FileResolver:
         "_package_keys",
         "_real_base",
         "base",
+        "entry_package",
         "root",
     )
 
@@ -695,6 +736,8 @@ class FileResolver:
         """Every module resolved, by real path for files and by name for packages."""
         self._package_keys: dict[str, str] = {}
         """The key of each package's schema, with the package's name as messages quote it."""
+        self.entry_package: str | None = None
+        """The name of the package whose `schema.haus` is the entry file (`for_root`), if it is one."""
         self._lock = threading.Lock()
         """Held by `resolve`: the caches above are read and filled by one import at a time."""
 
@@ -726,8 +769,15 @@ class FileResolver:
                 if count > MAX_FOLDER_ENTRIES:
                     raise too_many()
                 try:
-                    if entry.is_dir() and (package := _Tree(entry)).has(MANIFEST):
-                        found.append((f"{escape(folder.name)}/{escape(entry.name)}", package))
+                    label = f"{escape(folder.name)}/{escape(entry.name)}"
+                    if isinstance(entry, os.PathLike):
+                        # A directory on disk (a namespace package's MultiplexedPath lists Paths): a tree follows no
+                        # links, so a link is skipped; the others are read as directories are.
+                        path = Path(os.fspath(entry))
+                        if not _is_link(os.lstat(path)) and path.is_dir() and self._files.listed(path, MANIFEST):
+                            found.append((label, _Directory(path, self._files, path)))
+                    elif entry.is_dir() and (package := _Tree(entry)).has(MANIFEST):
+                        found.append((label, package))
                 except OSError:  # an entry that can't be read is skipped
                     continue
             return sorted(found, key=lambda f: f[0])
@@ -899,15 +949,70 @@ class FileResolver:
                 st = os.lstat(path)
             except OSError:
                 raise FileNotFoundError(f"file not found: {self._files.shown(path)}") from None
-            if _is_link(st):
-                raise ModuleError(
-                    "import-not-found",
-                    f"{escape(part)} is a symbolic link; a relative import follows no link,"
-                    " and nothing behind it is read",
-                )
-            if i < len(names) - 1 and not stat.S_ISDIR(st.st_mode):
-                raise FileNotFoundError(f"file not found: {self._files.shown(path)} is not a directory")
+            self._step(st, part, path, last=i == len(names) - 1)
         return path
+
+    def _step(self, st: os.stat_result, part: str, path: Path, *, last: bool) -> None:
+        """A name of a relative import's walk, as `lstat` saw it: no link, and a directory unless it is the last."""
+        if _is_link(st):
+            raise ModuleError(
+                "import-not-found",
+                f"{escape(part)} is a symbolic link; a relative import follows no link, and nothing behind it is read",
+            )
+        if not last and not stat.S_ISDIR(st.st_mode):
+            raise FileNotFoundError(f"file not found: {self._files.shown(path)} is not a directory")
+
+    def _walk_by_handle(self, directory: Path, names: list[str]) -> tuple[Path, int]:
+        """`_walk` on handles (spec §13.3, packages.files.walk-by-handle): each directory of the path is opened in
+        the one before it (the first is the importing file's real directory) without following a link, and listed
+        through its handle for the spelling, so that a directory swapped for a link after it was looked at is never
+        followed. Gives the real path reached and the handle of its directory, which the caller closes: the file is
+        opened in it (`_read_file`)."""
+        fd = os.open(directory, _DIR_FLAGS)
+        try:
+            path = directory
+            for i, part in enumerate(names):
+                try:
+                    listed = part in os.listdir(fd)
+                except OSError:
+                    listed = False  # a directory that can't be listed lists nothing
+                if not listed:
+                    wanted = self._files.shown(directory.joinpath(*names))
+                    raise FileNotFoundError(
+                        f"file not found: {wanted} (no {escape(part)} in {self._files.shown(path)},"
+                        " spelled as the directory lists it)"
+                    )
+                path = path / part
+                try:
+                    st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                except OSError:
+                    raise FileNotFoundError(f"file not found: {self._files.shown(path)}") from None
+                last = i == len(names) - 1
+                self._step(st, part, path, last=last)
+                if last:
+                    return path, fd
+                try:  # no link, also one put there since the lstat: O_NOFOLLOW
+                    inner = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                except OSError as e:
+                    try:  # swapped since the lstat: said as the walk says it
+                        now: os.stat_result | None = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                    except OSError:
+                        now = None
+                    if now is not None:
+                        self._step(now, part, path, last=False)
+                        if e.errno in (errno.EACCES, errno.EPERM):  # can't be listed: it lists nothing
+                            raise FileNotFoundError(
+                                f"file not found: {self._files.shown(directory.joinpath(*names))} (no"
+                                f" {escape(names[i + 1])} in {self._files.shown(path)}, spelled as the directory"
+                                " lists it)"
+                            ) from None
+                    raise FileNotFoundError(f"file not found: {self._files.shown(path)}") from None
+                os.close(fd)
+                fd = inner
+            raise AssertionError("a relative import names a file")
+        except BaseException:
+            os.close(fd)
+            raise
 
     def _in_package(self, path: Path) -> None:
         """Raises if the real path `path` is in a package's directory (spec §13.3, "Imports"): the directories from
@@ -957,12 +1062,23 @@ class FileResolver:
                 f"{module} goes above the build's root directory: a relative import reaches only files inside it"
                 " (give the build a root option that contains both files)",
             )
-        path = self._walk(start, names)
-        # An application's file doesn't reach into a package: it imports the package by name.
-        self._in_package(path)
-        if (known := self._modules.get(str(path))) is not None:
-            return known
-        module_ = _read_module(path, self.base, files)
+        if not _BY_HANDLE:  # Windows: names checked with lstat, the file opened by its path (see `_read_file`)
+            path = self._walk(start, names)
+            self._in_package(path)
+            if (known := self._modules.get(str(path))) is not None:
+                return known
+            module_ = _read_module(path, self.root, files)
+            self._modules[module_.key] = module_
+            return module_
+        path, dir_fd = self._walk_by_handle(start, names)
+        try:
+            # An application's file doesn't reach into a package: it imports the package by name.
+            self._in_package(path)
+            if (known := self._modules.get(str(path))) is not None:
+                return known
+            module_ = _read_module(path, self.root, files, dir_fd)
+        finally:
+            os.close(dir_fd)
         self._modules[module_.key] = module_
         return module_
 
@@ -979,7 +1095,10 @@ class FileResolver:
 
         Its relative imports and relative directories are relative to the file's real directory, and so is
         `root`, the build's root directory, which must contain the file (`import-outside-root` otherwise);
-        by default the file's real directory. Imported (in a cycle), the root is not read again.
+        by default the file's real directory. Imported (in a cycle), the root is not read again. The names from
+        the root to the file must be path names (spec §13.3, packages.identity.entry-names: `import-not-found`
+        before it is read). A package's `schema.haus` (next to a manifest) is that package (spec §13.3,
+        packages.identity.entry-package): its directory is one of the packages given, `entry_package` names it.
         """
         entry = Path(os.path.realpath(path))
         base = entry.parent
@@ -989,12 +1108,16 @@ class FileResolver:
                 "import-outside-root",
                 f"the build's root directory doesn't contain the schema file it starts from ({escape(entry.name)})",
             )
+        _entry_names(entry, real_root)
         resolver = cls(base, packages, folders=folders, root=real_root)
-        module = _read_module(entry, None, resolver._files)
+        module = _read_module(entry, real_root, resolver._files)
         resolver._modules[module.key] = module
-        # An entry file read as a package's schema (`schema.haus` next to a manifest) imports no files either.
+        # An entry file read as a package's schema (`schema.haus` next to a manifest) is that package: it imports
+        # no files, and it is given to the build as the package's directory is (one package per name).
         if (package := _package_of(entry, resolver._files)) is not None:
             resolver._package_keys[module.key] = quote(package.name)
+            resolver._dirs = (resolver._source(base), *resolver._dirs)
+            resolver.entry_package = package.name
         return module, resolver
 
     def read_given(self) -> tuple[list[ReadPackage], dict[str, list[ReadPackage | Exception]], list[str]]:

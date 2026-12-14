@@ -10,7 +10,7 @@ import { Parser, withDefaults, type Limits } from "./parser.js"
 import type { Value } from "./value.js"
 
 export {
-  ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, causeMessage, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausPackageError, HausSyntaxError, isErrorCode, isHausError, isValueDecodeError, payloadHint,
+  ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, formatShownPath, causeMessage, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausPackageError, HausSyntaxError, isErrorCode, isHausError, isValueDecodeError, payloadHint,
   type CasePayload, type ErrorCategory, type ErrorCode, type ErrorDetails, type ErrorJson, type HausError, type Path, type ValueDecodeError,
 } from "./errors.js"
 export {
@@ -30,7 +30,7 @@ export { checkUnchanged } from "./written.js"
 export { floatText, floatValue, specialFloat, toFloat, toFloat32, toFloat64, type FloatType } from "./float.js"
 export { normalizeNumber } from "./number.js"
 export { unpairedSurrogate } from "./chars.js"
-export { HausInferenceError, infer, inferenceProblems, inferSchema, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type InferenceProblem, type InferOptions, type PrintOptions } from "./infer.js"
+export { HausInferenceError, infer, inferenceProblems, inferSchema, MAX_INFERENCE_PROBLEMS, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type InferenceProblem, type InferOptions, type PrintOptions } from "./infer.js"
 export { attempt, pipe, Result, type Failure, type Success } from "./result.js"
 
 /**
@@ -84,8 +84,8 @@ export { importEdits, missingImports, type ImportEdit } from "./schema-imports.j
 export { BUILT_IN_TYPE_IDS, unusedCodecs, type CodecWarning } from "./codec-ids.js"
 export { Secret } from "./secret.js"
 export { checkStdTime, isStdTimeType, STD_TIME_TYPES, type StdTimeType } from "./std-time.js"
-export { checkData, checkText, describeType, MAX_ERRORS, type CheckIssue, type CheckOptions, type CheckReport, type CheckSchema } from "./check.js"
-export { contextOf, describeValue, hoverAt, hoverContext, hoverMarkdown, hoverText, TAG_NOTES, type HoverContext, type HoverInfo } from "./hover.js"
+export { checkData, checkText, describeType, MAX_ERRORS, MAX_HINTS, shownPath, type CheckIssue, type CheckOptions, type CheckReport, type CheckSchema } from "./check.js"
+export { codeBlock, codeSpan, contextOf, describeValue, hoverAt, hoverContext, hoverMarkdown, hoverText, TAG_NOTES, type HoverContext, type HoverInfo } from "./hover.js"
 export { completeAt, type Completion } from "./complete.js"
 export { HausValidationError, parseWith, parseWithAsync, type StandardSchemaV1 } from "./standard.js"
 export { parsePlain, plainDeclarations, toPlain } from "./plain.js"
@@ -99,7 +99,7 @@ export {
   type FileRequest, type ReadSourcesOptions, type Walk,
 } from "./read.js"
 export { checkRules, Codec, fileCheckRules, engineSchemaOf, parseOptionsOf, schemaFileAt, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type CheckRule, type CheckRules, type WriteSchemaOptions } from "./compile.js"
-export { Package, packageOf, readManifest, rulesFieldProblem, type Manifest, type PackageData, type PackageOrigin } from "./package.js"
+export { MAX_SCHEMA_BYTES, Package, packageOf, readManifest, rulesFieldProblem, type Manifest, type PackageData, type PackageOrigin } from "./package.js"
 export { geo, money, OFFICIAL } from "./official.js"
 export { Prelude, StdTime, Type as TypeHandle, type Builtin as BuiltinLambda, type Const, type Host, type StreamType, type TypeLambda, type TypeOf } from "./types.js"
 export * as h from "./schema.js"

@@ -10,6 +10,14 @@
 //! takes the place of the file between the `lstat` and the `open` is caught
 //! by the `fstat` without blocking.
 //!
+//! A relative import is walked on handles (spec §13.3,
+//! `packages.files.walk-by-handle`): each directory is opened in the one
+//! before (`openDirIn`: `openat` with `O_NOFOLLOW | O_DIRECTORY`), listed
+//! through its handle (`listOpen`), and the file opened in the last one, so
+//! that a directory swapped for a link after it was checked is never
+//! followed. Listings are sorted and searched, never hashed (spec §7,
+//! "Work").
+//!
 //! On Windows, through `std.Io`: the name's kind without following a link,
 //! then an open with `FILE_FLAG_OPEN_REPARSE_POINT` (a link is opened, not
 //! followed), and the kind and file index of the handle, which must be a
@@ -195,17 +203,66 @@ fn readPortable(io: Io, arena: Allocator, dir: Io.Dir, name: []const u8, limit: 
     return .{ .bytes = buf[0..n] };
 }
 
+/// What a directory lists: its names, sorted, so that a name is looked up
+/// by a binary search (spec §7 "Work": no hash table whose keys an attacker
+/// names, which could all collide).
+pub const Names = struct {
+    sorted: []const []const u8 = &.{},
+
+    pub fn contains(n: Names, name: []const u8) bool {
+        var lo: usize = 0;
+        var hi: usize = n.sorted.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            switch (std.mem.order(u8, n.sorted[mid], name)) {
+                .eq => return true,
+                .lt => lo = mid + 1,
+                .gt => hi = mid,
+            }
+        }
+        return false;
+    }
+};
+
+fn lessName(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
+}
+
 /// The names `dir` lists, or null when it can't be listed (spec §13.3,
 /// "Spelling": a name is not found in a directory that can't be listed).
-pub fn list(io: Io, arena: Allocator, dir: Io.Dir, sub_path: []const u8) Allocator.Error!?std.StringHashMapUnmanaged(void) {
+pub fn list(io: Io, arena: Allocator, dir: Io.Dir, sub_path: []const u8) Allocator.Error!?Names {
     var d = dir.openDir(io, sub_path, .{ .iterate = true }) catch return null;
     defer d.close(io);
-    var names: std.StringHashMapUnmanaged(void) = .empty;
-    var it = d.iterate();
+    return listOpen(io, arena, d);
+}
+
+/// The names the open directory `dir` lists, read through its handle (it
+/// was opened with `.iterate = true`), or null when it can't be listed.
+pub fn listOpen(io: Io, arena: Allocator, dir: Io.Dir) Allocator.Error!?Names {
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
     while (it.next(io) catch return null) |entry| {
-        try names.put(arena, try arena.dupe(u8, entry.name), {});
+        try names.append(arena, try arena.dupe(u8, entry.name));
     }
-    return names;
+    std.mem.sort([]const u8, names.items, {}, lessName);
+    return .{ .sorted = names.items };
+}
+
+/// A key for the directory the handle `dir` is open on, the same for every
+/// handle on it: its device and inode on Unix; elsewhere null (the caller
+/// keys it by its path).
+pub fn dirKey(arena: Allocator, dir: Io.Dir) Allocator.Error!?[]const u8 {
+    if (!unix) return null;
+    const id = identify(dir.handle, "", dir.handle) orelse return null;
+    return try std.fmt.allocPrint(arena, "{d}:{d}", .{ id.dev, id.ino });
+}
+
+/// Opens the directory `name` of the open directory `dir` without
+/// following a link at `name` (`openat` with `O_NOFOLLOW | O_DIRECTORY`;
+/// on Windows a reparse point is opened, not followed), listable. Null if
+/// it can't be opened so.
+pub fn openDirIn(io: Io, dir: Io.Dir, name: []const u8) ?Io.Dir {
+    return dir.openDir(io, name, .{ .iterate = true, .follow_symlinks = false }) catch null;
 }
 
 test "a regular file is read, a link and a directory are not" {
@@ -240,6 +297,17 @@ test "a regular file is read, a link and a directory are not" {
     } else |_| {}
     const names = (try list(io, arena, tmp.dir, ".")).?;
     try testing.expect(names.contains("a.txt") and names.contains("sub") and !names.contains("A.txt"));
+    // Opened in the directory, without following a link.
+    var sub = openDirIn(io, tmp.dir, "sub").?;
+    defer sub.close(io);
+    try testing.expect(openDirIn(io, tmp.dir, "a.txt") == null);
+    if (unix) {
+        if (kindAt(io, tmp.dir, "dirlink") == .link) try testing.expect(openDirIn(io, tmp.dir, "dirlink") == null);
+        const k1 = (try dirKey(arena, sub)).?;
+        var again = try tmp.dir.openDir(io, "sub", .{});
+        defer again.close(io);
+        try testing.expectEqualStrings(k1, (try dirKey(arena, again)).?);
+    }
 }
 
 test "a directory that can't be listed lists nothing" {

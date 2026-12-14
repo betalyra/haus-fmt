@@ -146,14 +146,38 @@ pub fn record(arena: Allocator, fields: []const FieldIn, diag: ?*Diagnostic) Err
 
 fn checkKeys(arena: Allocator, fields: []const FieldIn, diag: ?*Diagnostic) Error!void {
     for (fields) |f| try textWithin(diag, f.key, "record key", .@"key-too-long");
-    var seen: std.StringHashMapUnmanaged(void) = .empty;
-    defer seen.deinit(arena);
-    for (fields) |f| {
-        if ((try seen.getOrPut(arena, f.key)).found_existing) {
-            var buf: [64]u8 = undefined;
-            return fail(diag, .@"duplicate-key", "the key {s} is there twice", .{errors.quoteText(&buf, f.key)});
+    const keys = try arena.alloc([]const u8, fields.len);
+    for (fields, keys) |f, *k| k.* = f.key;
+    if (try repeatedKey(arena, keys)) |i| {
+        var buf: [64]u8 = undefined;
+        return fail(diag, .@"duplicate-key", "the key {s} is there twice", .{errors.quoteText(&buf, keys[i])});
+    }
+}
+
+/// The first index whose key an earlier one has, or null: found by sorting
+/// the indices by key, O(n log n) whatever the keys (spec §7, "Work": no
+/// hash table, whose keys could all collide).
+pub fn repeatedKey(gpa: Allocator, keys: []const []const u8) Allocator.Error!?usize {
+    if (keys.len < 2) return null;
+    const order = try gpa.alloc(u32, keys.len);
+    defer gpa.free(order);
+    for (order, 0..) |*o, i| o.* = @intCast(i);
+    std.mem.sort(u32, order, keys, struct {
+        fn less(ks: []const []const u8, a: u32, b: u32) bool {
+            return switch (std.mem.order(u8, ks[a], ks[b])) {
+                .lt => true,
+                .gt => false,
+                .eq => a < b,
+            };
+        }
+    }.less);
+    var first: ?usize = null;
+    for (order[1..], order[0 .. order.len - 1]) |o, prev| {
+        if (std.mem.eql(u8, keys[o], keys[prev])) {
+            if (first == null or o < first.?) first = o;
         }
     }
+    return first;
 }
 
 /// A variant: `tag` (`[A-Z][A-Za-z0-9_]*`, else `invalid-tag`, checked

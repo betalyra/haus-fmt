@@ -6,7 +6,7 @@
  * there. `Person { type: Engineer }` and `Person { type: Designer }` both feed
  * the shape of `Person.type`, which then prints as `< Engineer | Designer >`.
  */
-import { formatPath } from "./errors.js"
+import { formatShownPath } from "./errors.js"
 import { Result } from "./result.js"
 import type { HRecord, Value } from "./value.js"
 
@@ -627,81 +627,111 @@ const paren = (t: string) => {
  */
 export interface InferenceProblem {
   readonly kind: "mixed-kinds" | "tag-forms" | "no-element" | "only-none" | "no-value"
-  /** Where, in the error path syntax (spec §15) with `[*]` for any element: `$.rows[*]`. */
+  /**
+   * Where, in the error path syntax (spec §15) with `[*]` for any element: `$.rows[*]`. Shown to a person, so
+   * each key is cut at 40 characters, marked with `…` (spec §14, schema.check.shown-paths).
+   */
   readonly path: string
   /** What was seen there and how to fix it. */
   readonly message: string
 }
 
-/** The data has no schema as it is: every position where inference had to stop. */
+/** At most this many problems are given (`inferenceProblems`, `HausInferenceError`); the others are counted. */
+export const MAX_INFERENCE_PROBLEMS = 100
+
+/** The data has no schema as it is: the positions where inference had to stop, at most MAX_INFERENCE_PROBLEMS, and how many more. */
 export class HausInferenceError extends Error {
   override readonly name = "HausInferenceError"
-  constructor(readonly problems: readonly InferenceProblem[]) {
-    super(`no schema fits this data as it is:\n${problems.map((p) => `  ${p.path}: ${p.message}`).join("\n")}`)
+  constructor(
+    readonly problems: readonly InferenceProblem[],
+    /** The problems past MAX_INFERENCE_PROBLEMS, not given. */
+    readonly more: number = 0,
+  ) {
+    super(`no schema fits this data as it is:\n${problems.map((p) => `  ${p.path}: ${p.message}`).join("\n")}${more > 0 ? `\n  …and ${more} more not shown` : ""}`)
   }
+}
+
+/** Any element of an array or a stream (`[*]`), as a step of a path. */
+const ANY: unique symbol = Symbol("any element")
+/** A path, kept as its last step and the path before it (made only into text for a problem given). */
+interface At { readonly up: At | undefined; readonly step: string | number | typeof ANY }
+
+const pathText = (at: At | undefined): string => {
+  const steps: (string | number | typeof ANY)[] = []
+  for (let a = at; a !== undefined; a = a.up) steps.push(a.step)
+  return "$" + steps.reverse().map((s) => (s === ANY ? "[*]" : formatShownPath([s]).slice(1))).join("")
 }
 
 /**
  * The positions of an inference that have no schema type, each once, at the
- * first path that reaches it (breadth first, so the shortest). Recursive
- * shapes are visited once.
+ * first path that reaches it (breadth first, so the shortest), and how many
+ * there are past MAX_INFERENCE_PROBLEMS. Recursive shapes are visited once.
  */
-export function inferenceProblems(inference: Inference): InferenceProblem[] {
+const problemsOf = (inference: Inference): { readonly problems: InferenceProblem[]; readonly more: number } => {
   const problems: InferenceProblem[] = []
-  const seen = new Set<Shape>()
-  const queue: [Shape, string][] = [[resolve(inference.root), inference.documents > 1 ? "$[*]" : "$"]]
-  const visit = (shape: Shape, path: string) => {
-    const s = resolve(shape)
-    if (!seen.has(s)) queue.push([s, path])
+  let more = 0
+  const problem = (kind: InferenceProblem["kind"], at: At | undefined, message: () => string): void => {
+    if (problems.length >= MAX_INFERENCE_PROBLEMS) more++
+    else problems.push({ kind, path: pathText(at), message: message() })
   }
-  const fields = (rs: RecordShape | undefined, path: string) => {
-    if (rs) for (const [key, e] of rs.fields) visit(e.shape, path + formatPath([key]).slice(1))
+  const seen = new Set<Shape>()
+  const step = (up: At | undefined, s: At["step"]): At => ({ up, step: s })
+  const queue: [Shape, At | undefined][] = [[resolve(inference.root), inference.documents > 1 ? step(undefined, ANY) : undefined]]
+  const visit = (shape: Shape, at: At) => {
+    const s = resolve(shape)
+    if (!seen.has(s)) queue.push([s, at])
+  }
+  const fields = (rs: RecordShape | undefined, at: At | undefined) => {
+    if (rs) for (const [key, e] of rs.fields) visit(e.shape, step(at, key))
   }
   for (let i = 0; i < queue.length; i++) {
-    const [s, path] = queue[i]!
+    const [s, at] = queue[i]!
     if (seen.has(s)) continue
     seen.add(s)
     if (kindCount(s) > 1) {
-      const { kinds, variant } = mixedKinds(s)
-      problems.push({
-        kind: "mixed-kinds",
-        path,
-        message: `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)} seen here; a schema has no untagged unions: use a variant, e.g. ${variant}`,
+      problem("mixed-kinds", at, () => {
+        const { kinds, variant } = mixedKinds(s)
+        return `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)} seen here; a schema has no untagged unions: use a variant, e.g. ${variant}`
       })
       continue
     }
     if (s.occurrences === 0) {
-      problems.push({ kind: "no-value", path, message: "no value seen: add data, or write the type" })
+      problem("no-value", at, () => "no value seen: add data, or write the type")
       continue
     }
     if (s.arrays) {
       const element = s.element && resolve(s.element)
-      if (element && element.occurrences > 0) visit(element, `${path}[*]`)
-      else problems.push({ kind: "no-element", path: `${path}[*]`, message: "no element seen: add data where this array has one, or write the element type" })
+      if (element && element.occurrences > 0) visit(element, step(at, ANY))
+      else problem("no-element", step(at, ANY), () => "no element seen: add data where this array has one, or write the element type")
     }
-    fields(s.records, path)
+    fields(s.records, at)
     if (s.variants.size === 0) continue
     if (isMaybeShape(s)) {
       const some = s.variants.get("Some")?.positional[0]
-      if (some) visit(some, `${path}[0]`)
-      else problems.push({ kind: "only-none", path, message: "only None seen: add data with Some(…) here, or write the type" })
+      if (some) visit(some, step(at, 0))
+      else problem("only-none", at, () => "only None seen: add data with Some(…) here, or write the type")
       continue
     }
     for (const [tag, v] of s.variants) {
       const forms = formsOf(tag, v)
       if (forms.length > 1) {
-        problems.push({
-          kind: "tag-forms",
-          path,
-          message: `${tag} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}; a variant lists a tag once, with one payload: use one form, or a tag for each`,
-        })
+        problem("tag-forms", at, () => `${tag} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}; a variant lists a tag once, with one payload: use one form, or a tag for each`)
         continue
       }
-      fields(v.record, path)
-      v.positional.forEach((p, i) => visit(p, `${path}[${i}]`))
+      fields(v.record, at)
+      v.positional.forEach((p, i) => visit(p, step(at, i)))
     }
   }
-  return problems
+  return { problems, more }
+}
+
+/**
+ * The positions of an inference that have no schema type, each once, at the
+ * first path that reaches it (breadth first, so the shortest): at most
+ * MAX_INFERENCE_PROBLEMS of them. Recursive shapes are visited once.
+ */
+export function inferenceProblems(inference: Inference): InferenceProblem[] {
+  return problemsOf(inference).problems
 }
 
 export interface InferOptions extends PrintOptions {
@@ -722,8 +752,8 @@ export interface InferOptions extends PrintOptions {
 export function inferSchema(values: readonly Value[], options: InferOptions = {}): Result<string, HausInferenceError> {
   const inference = infer(values)
   if (!options.allowAny) {
-    const problems = inferenceProblems(inference)
-    if (problems.length > 0) return Result.fail(new HausInferenceError(problems))
+    const { problems, more } = problemsOf(inference)
+    if (problems.length > 0) return Result.fail(new HausInferenceError(problems, more))
   }
   return Result.succeed(printSchema(inference, options))
 }

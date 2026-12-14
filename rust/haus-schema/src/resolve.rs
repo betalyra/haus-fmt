@@ -24,6 +24,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const MAX_INSTANCES: usize = 10_000;
+/// The id of a schema given as text with no file name, as a file
+/// `schema.schema.haus` at the root would have (spec §13.3,
+/// packages.identity.text-schema).
+pub const TEXT_SCHEMA_ID: &str = "./schema";
 pub(crate) const MAX_FILES: usize = 256;
 
 /// The prelude's types with parameters, and how many.
@@ -40,14 +44,14 @@ pub struct Options<'a> {
     /// own imports of packages are checked as its. None: a schema given as
     /// text, which imports no files.
     pub path: Option<&'a Path>,
-    /// The root file's id, for the ids of its types (`shop/order` gives
-    /// `shop/order#Order`). Default: from its manifest for a package's
-    /// `schema.haus`, else as for any file outside packages ([`Options::project`]).
+    /// The id of a schema given as text (no `path`), for the ids of its
+    /// types. Default `./schema` (spec §13.3, packages.identity.text-schema:
+    /// `./schema#Order`). A standard module's own text given with its id
+    /// (`std/uuid`) keeps it; any other id starts with `./`. Not used for a
+    /// file loaded from a path, whose id is the same in every binding: `./`
+    /// and its path from the build's root without `.schema.haus`
+    /// (`./billing/order#Order`), or its package's (`@acme/orders@1#Order`).
     pub id: Option<&'a str>,
-    /// Ids of files outside packages: `Some(("shop", dir))` gives
-    /// `dir/src/common.schema.haus` the id `shop/src/common`. None: the path
-    /// from the root file's directory (`common`, `billing/common`).
-    pub project: Option<(&'a str, &'a Path)>,
     /// The build's root (spec §13.3, "The root"): a directory that contains
     /// the root file, to widen the root, such as a repository whose schemas
     /// share files across folders, resolved to its real path once; a
@@ -66,7 +70,7 @@ pub struct Options<'a> {
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Options { packages: &NoImports, path: None, id: None, project: None, root: None, without_attributes: false }
+        Options { packages: &NoImports, path: None, id: None, root: None, without_attributes: false }
     }
 }
 
@@ -205,9 +209,13 @@ impl Schema {
     pub fn load_with(path: impl AsRef<Path>, options: &Options) -> Result<Schema> {
         let path = path.as_ref();
         let mut files = FileCache::new();
-        let (real, text) = files::root(path, &mut files)?;
-        // A root option that doesn't contain the file is reported at no place.
+        let real = files::root_path(path)?;
+        // A root option that doesn't contain the file is reported at no place,
+        // before the file is read (spec §13.3, "The root").
         let root = files::build_root(&real, options.root)?;
+        // Its names are path names, checked before it is read (spec §13.3, packages.identity.entry-names).
+        files::entry_names(&root, &real)?;
+        let text = files::read_root(path, &real, &mut files)?;
         // An error in the entry file names it relative to the root, like every
         // other path in messages (spec §13.3, packages.root.relative-messages).
         let shown = files::relative(&root, &real);
@@ -376,8 +384,8 @@ struct Loader<'a> {
     by_path: HashMap<PathBuf, usize>,
     /// Packages by name.
     packages: BTreeMap<String, Reached>,
-    /// Ids of files outside packages: a prefix, and the directory their paths start from.
-    base: Option<(String, PathBuf)>,
+    /// The build's root: the ids of files outside packages are their paths from it.
+    base: Option<PathBuf>,
     /// The files being loaded, for import cycles.
     loading: Vec<usize>,
     /// Every file read, each once.
@@ -395,6 +403,10 @@ struct Loader<'a> {
     /// Per instance: whether its body is being evaluated, or is done.
     state: Vec<State>,
     by_instance_key: HashMap<String, InstanceId>,
+    /// The instances of generic types made (definitions with parameters
+    /// applied to arguments): only these count toward [`MAX_INSTANCES`]
+    /// (core §14, "Instances").
+    generic: usize,
     /// The key of each record's and variant's shape, and of each record and
     /// variant object (kept, so its address stays its own): see [`Loader::key`].
     shapes: HashMap<String, String>,
@@ -422,6 +434,7 @@ impl<'a> Loader<'a> {
             def_of: vec![],
             state: vec![],
             by_instance_key: HashMap::new(),
+            generic: 0,
             shapes: HashMap::new(),
             records: HashMap::new(),
             variants: HashMap::new(),
@@ -472,28 +485,36 @@ impl<'a> Loader<'a> {
             false => dir.canonicalize().unwrap_or_else(|_| dir.to_owned()),
         };
         let path = self.options.path.map(real);
-        match (self.sources, &path) {
-            (Some(sources), _) => self.files.set_root(sources.root.clone()),
-            (None, Some(path)) => self.files.set_root(files::build_root(path, self.options.root)?),
-            (None, None) => {}
+        self.base = match (self.sources, &path) {
+            (Some(sources), _) => Some(sources.root.clone()),
+            (None, Some(path)) => Some(files::build_root(path, self.options.root)?),
+            (None, None) => None,
+        };
+        if let Some(root) = &self.base {
+            self.files.set_root(root.clone());
         }
-        let package = match &path {
-            Some(path) if !memory => files::package_of(path, &mut self.files)?,
-            _ => None,
+        // The names on the entry file's path are path names (spec §13.3, packages.identity.entry-names).
+        if let (Some(root), Some(path)) = (&self.base, &path) {
+            files::entry_names(root, path)?;
+        }
+        let package = match (self.sources, &path) {
+            (Some(sources), _) => sources.entry_package.clone(),
+            (None, Some(path)) => files::package_of(path, &mut self.files)?,
+            (None, None) => None,
         };
-        self.base = match self.options.project {
-            Some((name, dir)) => Some((format!("{name}/"), real(dir))),
-            None => path.as_deref().and_then(Path::parent).map(|dir| (String::new(), dir.to_owned())),
-        };
-        let id = match (self.options.id, &package, &path) {
-            (Some(id), Some(_), _) => Some(id.to_owned()),
-            (Some(id), None, _) => Some(files::file_id(id.to_owned())),
-            (None, Some(found), _) => Some(found.manifest.id()),
-            (None, None, Some(path)) => Some(self.app_id(path)),
-            (None, None, None) => None,
+        let id = match (&package, &path, self.options.id) {
+            // A package's schema.haus as the entry file is that package (spec §13.3, packages.identity.entry-package).
+            (Some(found), _, _) => Some(found.manifest.id()),
+            (None, Some(path), _) => Some(self.app_id(path)),
+            // A standard module's own text, given with its id (as the generators of
+            // the standard modules' code load it): the module's id, never a file's.
+            (None, None, Some(id)) if crate::std_module(id) == Some(text) => Some(id.to_owned()),
+            (None, None, Some(id)) => Some(files::file_id(id.to_owned())),
+            (None, None, None) => Some(TEXT_SCHEMA_ID.to_owned()),
         };
         let name = package.as_ref().map(|found| found.manifest.name.clone());
         if let (Some(found), Some(path)) = (package, &path) {
+            self.given_copy(&found, path, text)?;
             let reached = Reached { path: path.clone(), found, text: text.to_owned() };
             self.packages.insert(reached.found.manifest.name.clone(), reached);
         }
@@ -525,8 +546,24 @@ impl<'a> Loader<'a> {
         // The rules of every file, once the types are resolved (spec/rules.md §8),
         // the files it imports first; their examples decode with no rule yet.
         let mut type_rules: Vec<Option<TypeRule>> = vec![];
+        // One load budget for every file (spec/rules.md §7.8), std/time's patterns paid at its first import.
+        let mut spent = 0u64;
+        let mut time_paid = false;
         for u in (0..self.units.len()).rev() {
-            let Some(compiled) = self.compile_rules(u, &schema).map_err(|f| self.lift(f))? else { continue };
+            if let Some(imp) = self.units[u].file.imports.iter().find(|i| i.module == "std/time").filter(|_| !time_paid)
+            {
+                time_paid = true;
+                spent = spent.saturating_add(rulelang::STD_TIME_COST);
+                if spent > rulelang::MAX_LOAD_COST {
+                    let reason = format!(
+                        "std/time brings the schema's patterns above a load cost of {} (spec/rules.md §7.8)",
+                        rulelang::MAX_LOAD_COST
+                    );
+                    return Err(self.lift(Fail { unit: u, pos: imp.pos, code: Code::RuleTooLarge, reason }));
+                }
+            }
+            let Some(compiled) = self.compile_rules(u, &schema, spent).map_err(|f| self.lift(f))? else { continue };
+            spent = compiled.cost;
             let program = Arc::new(compiled.program.clone());
             for (d, def) in self.units[u].file.types.iter().enumerate() {
                 let Some(Some(index)) = compiled.rule_of(&def.name) else { continue };
@@ -543,8 +580,9 @@ impl<'a> Loader<'a> {
     }
 
     /// The rules of the file `u`, through the load checks (spec/rules.md
-    /// §8); None for a file without rules. `schema` decodes their examples.
-    fn compile_rules(&self, u: usize, schema: &Schema) -> Result<Option<Compiled>, Fail> {
+    /// §8); None for a file without rules. `schema` decodes their examples;
+    /// `spent` is the schema's load cost before them (§7.8).
+    fn compile_rules(&self, u: usize, schema: &Schema, spent: u64) -> Result<Option<Compiled>, Fail> {
         let unit = &self.units[u];
         let file = &unit.file;
         if file.rules.definitions.is_empty() && file.types.iter().all(|t| t.rule.is_none()) {
@@ -578,7 +616,7 @@ impl<'a> Loader<'a> {
         }
         items.extend(file.rules.definitions.iter().map(rulelang::Item::Def));
         items.sort_by_key(rulelang::Item::pos);
-        rulelang::compile(&file.rules.ast, &items, &shapes).map(Some).map_err(|e| Fail {
+        rulelang::compile_in(&file.rules.ast, &items, &shapes, spent).map(Some).map_err(|e| Fail {
             unit: u,
             pos: e.pos,
             code: e.code,
@@ -692,11 +730,35 @@ impl<'a> Loader<'a> {
         }
     }
 
-    /// The id of a file outside packages (spec §13.3): different for different files.
+    /// The id of a file outside packages (spec §13.3, packages.identity.file-prefix):
+    /// `./` and its path from the build's root without `.schema.haus`, the same in every binding.
     fn app_id(&self, path: &Path) -> String {
         match &self.base {
-            Some((prefix, dir)) => files::file_id(format!("{prefix}{}", files::relative_id(dir, path))),
+            Some(root) => files::file_id(files::relative_id(root, path)),
             None => files::file_id(path.display().to_string()),
+        }
+    }
+
+    /// The entry file's package (the entry file is its `schema.haus`) is
+    /// given to the build as by its directory (spec §13.3,
+    /// packages.identity.entry-package): a package given with its name is
+    /// the same package, or a second one, `duplicate-package`, whether a file
+    /// imports the name or not; one found in a folder is replaced by it.
+    fn given_copy(&mut self, entry: &Found, path: &Path, text: &str) -> Result<()> {
+        let name = &entry.manifest.name;
+        match self.options.packages.locate_in(name, Some(path), &mut self.files) {
+            Ok(location) if !location.scanned => {}
+            _ => return Ok(()),
+        }
+        let Ok(given) = files::package(self.options.packages, name, Some(path), &mut self.files) else {
+            return Ok(());
+        };
+        match &given.package {
+            Some(other) if given.path != path && (other.manifest_text != entry.manifest_text || given.text != text) => {
+                let (a, b) = (self.files.shown(&entry.dir), self.files.shown(&other.dir));
+                Err(duplicate((&entry.manifest, &a), (&other.manifest, &b)))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -869,7 +931,9 @@ impl<'a> Loader<'a> {
     /// The file an import names, loaded.
     fn import(&mut self, unit: usize, imp: &syntax::Import) -> Result<usize> {
         let from = self.units[unit].path.clone();
-        self.import_from(unit, imp.pos, &imp.module, &imp.module, from)
+        // The import as written, quoted (spec §9.2, cut at 40); a relative import's message then
+        // gives the path it resolves to from the root, whole (§13.3, packages.root.import-in-messages).
+        self.import_from(unit, imp.pos, &imp.module, &quote(&imp.module), from)
     }
 
     /// The file `module` names for the file at `from`, loaded; errors are
@@ -1106,8 +1170,11 @@ impl<'a> Loader<'a> {
         #[derive(Clone, Default)]
         struct Env<'s>(Rc<Vec<(&'s str, usize, &'s Ty, Env<'s>)>>);
         let (mut u, mut ty, mut env) = (u, ty, Env::default());
-        // Checked: every chain of names ends (§9.9); the bound is for safety.
-        for _ in 0..MAX_INSTANCES {
+        // Checked: every chain of names ends (§9.9); the bound is for safety,
+        // and above any chain of plain definitions (a schema may have more
+        // than MAX_INSTANCES of them).
+        let defs: usize = self.units.iter().map(|unit| unit.file.types.len()).sum();
+        for _ in 0..defs.saturating_mul(2).saturating_add(MAX_INSTANCES) {
             match ty {
                 Ty::Record { .. } => return true,
                 Ty::Variant { .. } => return false,
@@ -1152,7 +1219,12 @@ impl<'a> Loader<'a> {
         if let Some(&id) = self.by_instance_key.get(&key) {
             return Ok(id);
         }
-        if self.instances.len() >= MAX_INSTANCES {
+        // A definition without parameters is no instance of a generic type: a
+        // schema of any number of plain types loads (core §14, "Instances").
+        if !args.is_empty() {
+            self.generic += 1;
+        }
+        if self.generic > MAX_INSTANCES {
             return fail(
                 at,
                 pos,

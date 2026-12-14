@@ -85,13 +85,13 @@ mod types;
 pub use sources::{Folder, Package, PackageText, Sources, read_folder};
 
 pub use check::{
-    CheckOptions, CheckReport, EncodeOptions, Issue, MAX_ERRORS, Position, Segment, Severity, StreamCheck,
+    CheckOptions, CheckReport, EncodeOptions, Issue, MAX_ERRORS, MAX_HINTS, Position, Segment, Severity, StreamCheck,
 };
 pub use decoded::Decoded;
 pub use files::FileCache;
 pub use locator::{Explicit, Location, Locator, NoImports, Or};
 pub use packages::{Manifest, Packages};
-pub use resolve::{Definition, Options, Schema, SchemaFile, SchemaPackage};
+pub use resolve::{Definition, Options, Schema, SchemaFile, SchemaPackage, TEXT_SCHEMA_ID};
 pub use types::{Builtin, Case, Deprecation, Field, Instance, InstanceId, Payload, Record, Type, Variant};
 
 // A built schema, its types and its errors are Send and Sync (checked here,
@@ -262,24 +262,27 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Text from a file, for a message (spec §9.2): control and bidirectional
 /// characters escaped as `\u{…}`, and at most 40 characters, cut with `…`.
+/// Reads at most a few characters past the 40 shown, however long the text.
 pub(crate) fn quote(text: &str) -> String {
     const MAX: usize = 40;
-    let pieces: Vec<String> = text.chars().map(escape).collect();
-    let length: usize = pieces.iter().map(|p| p.chars().count()).sum();
-    if length <= MAX {
-        return pieces.concat();
-    }
     let mut out = String::new();
     let mut used = 0;
-    for piece in pieces {
+    // Where the text is cut if it is longer than MAX: before the first piece
+    // that wouldn't leave room for the `…`.
+    let mut cut = None;
+    for piece in text.chars().map(escape) {
         let n = piece.chars().count();
-        if used + n > MAX - 1 {
-            break;
+        if used + n > MAX - 1 && cut.is_none() {
+            cut = Some(out.len());
+        }
+        if used + n > MAX {
+            out.truncate(cut.unwrap_or(out.len()));
+            return out + "…";
         }
         out.push_str(&piece);
         used += n;
     }
-    out + "…"
+    out
 }
 
 /// A path, for a message: as the platform writes it, with its control and

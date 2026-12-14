@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { readPackage as readPackageWith, readPackages as readPackagesWith, Result, Schema, Sources, type HausError, type ReadSourcesOptions } from "../src/haus.js"
+import { Files, readPackage as readPackageWith, readPackages as readPackagesWith, Result, Schema, Sources, type HausError, type ReadSourcesOptions } from "../src/haus.js"
 import { nodeFiles } from "../src/node.js"
 
 const readSources = (path: string, options?: ReadSourcesOptions) => Sources.read(path, nodeFiles, options)
@@ -43,7 +43,22 @@ describe("readSources", () => {
     expect(opened.sort()).toEqual(["common", "more", "order"].map((n) => join(root, "app", `${n}.schema.haus`)))
     const schema = ok(Schema.compile(sources))
     // A file's id is its path from the build's root (spec §13.3, "Identity").
-    expect(schema.file.typeIds.has("common#Address")).toBe(true)
+    expect(schema.file.typeIds.has("./common#Address")).toBe(true)
+  })
+
+  it("reads nothing where a directory checked by the walk now resolves elsewhere (packages.files.walk-by-handle)", () => {
+    const base = Files.fromMap({
+      "app/app.schema.haus": "import ./sub/x (X)\ntype Root = { x: X }",
+      "app/sub/x.schema.haus": "type X = Int",
+      "evil/x.schema.haus": "type X = String",
+    })
+    const read: string[] = []
+    // `sub` swapped for a link to /evil after the walk checked it: its real path is now /evil.
+    const swapped = { ...base, read: (p: string, limit: number) => (read.push(p), base.read(p, limit)), realPath: (p: string) => (p === "/app/sub" ? "/evil" : p) }
+    const sources = ok(Sources.readSync("/app/app.schema.haus", swapped, {}))
+    expect(read).toEqual(["/app/app.schema.haus"])
+    const compiled = Schema.compile(sources)
+    expect(compiled._tag === "Failure" && compiled.failure.code).toBe("import-not-found")
   })
 
   it("a relative import it can't read is reported at the import when compiling", async () => {

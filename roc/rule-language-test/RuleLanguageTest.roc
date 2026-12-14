@@ -47,27 +47,27 @@ shown = |e| {
 # ── a type's own rule, and its message ───────────────────────
 
 expect decoded("Pos(1)", Ruled.decode_pos) == "ok"
-expect decoded("Pos(0)", Ruled.decode_pos) == "rule-rejected at $: not positive (ruled#Pos)"
+expect decoded("Pos(0)", Ruled.decode_pos) == "rule-rejected at $: not positive (./ruled#Pos)"
 # The shape first: no rule is checked on a value of another shape.
 expect decoded("Pos(\"1\")", Ruled.decode_pos) == "type-mismatch at $[0]: expected a number (Int32), found a string"
 expect decoded("EUR", Ruled.decode_code) == "ok"
-expect decoded("Eur", Ruled.decode_code) == "rule-rejected at $: not three capital letters (ruled#Code)"
+expect decoded("Eur", Ruled.decode_code) == "rule-rejected at $: not three capital letters (./ruled#Code)"
 # A tag clause rejects a value with a payload (§4.3).
-expect decoded("EUR(1)", Ruled.decode_code) == "rule-rejected at $: not three capital letters (ruled#Code)"
-expect decoded("EUR {}", Ruled.decode_code) == "rule-rejected at $: not three capital letters (ruled#Code)"
+expect decoded("EUR(1)", Ruled.decode_code) == "rule-rejected at $: not three capital letters (./ruled#Code)"
+expect decoded("EUR {}", Ruled.decode_code) == "rule-rejected at $: not three capital letters (./ruled#Code)"
 
 # A Float32 is checked as the float its literal rounds to (§2.3).
 expect decoded("Small(16777217)", Ruled.decode_small) == "ok"
-expect decoded("Small(16777218)", Ruled.decode_small) == "rule-rejected at $: above 2^24 (ruled#Small)"
+expect decoded("Small(16777218)", Ruled.decode_small) == "rule-rejected at $: above 2^24 (./ruled#Small)"
 
 # The conditions in order, length first, a capture's range, a named pattern's conditions (§9.2, §9.3).
 expect decoded("Item(\"AB-7\", Pos(1))", Ruled.decode_item) == "ok"
-expect decoded("Item(\"AB-8\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: an even number (ruled#Item)"
-expect decoded("Item(\"AB-1234567\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: longer than 6 characters (ruled#Item)"
-expect decoded("Item(\"AB-1234567890123\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: a condition does not hold (ruled#Item)"
-expect decoded("Item(\"ab-1\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: not a product code (ruled#Item)"
-expect decoded("Item(\"AB-000\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: not a product code (ruled#Item)"
-expect decoded("Item(\"AB-ÄÖ\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: not a product code (ruled#Item)"
+expect decoded("Item(\"AB-8\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: an even number (./ruled#Item)"
+expect decoded("Item(\"AB-1234567\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: longer than 6 characters (./ruled#Item)"
+expect decoded("Item(\"AB-1234567890123\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: a condition does not hold (./ruled#Item)"
+expect decoded("Item(\"ab-1\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: not a product code (./ruled#Item)"
+expect decoded("Item(\"AB-000\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: not a product code (./ruled#Item)"
+expect decoded("Item(\"AB-ÄÖ\", Pos(1))", Ruled.decode_item) == "rule-rejected at $: not a product code (./ruled#Item)"
 # A case without a clause is not checked.
 expect decoded("Gift", Ruled.decode_item) == "ok"
 
@@ -76,12 +76,12 @@ expect decoded("Gift", Ruled.decode_item) == "ok"
 order = |items, code, total| "{ items: [${items}], code: ${code}, total: ${total} }"
 
 expect decoded(order("Item(\"AB-1\", Pos(2)), Gift", "EUR", "Pos(3)"), Ruled.decode_order) == "ok"
-expect decoded(order("Gift, Item(\"AB-2\", Pos(1))", "EUR", "Pos(3)"), Ruled.decode_order) == "rule-rejected at $.items[1]: an even number (ruled#Item)"
+expect decoded(order("Gift, Item(\"AB-2\", Pos(1))", "EUR", "Pos(3)"), Ruled.decode_order) == "rule-rejected at $.items[1]: an even number (./ruled#Item)"
 # The part's rule, before the rule of the value it is in.
-expect decoded(order("Item(\"AB-2\", Pos(0))", "EUR", "Pos(3)"), Ruled.decode_order) == "rule-rejected at $.items[0][1]: not positive (ruled#Pos)"
-expect decoded(order("", "Eur", "Pos(3)"), Ruled.decode_order) == "rule-rejected at $.code: not three capital letters (ruled#Code)"
+expect decoded(order("Item(\"AB-2\", Pos(0))", "EUR", "Pos(3)"), Ruled.decode_order) == "rule-rejected at $.items[0][1]: not positive (./ruled#Pos)"
+expect decoded(order("", "Eur", "Pos(3)"), Ruled.decode_order) == "rule-rejected at $.code: not three capital letters (./ruled#Code)"
 # A type that names a type with a rule (`type Count = Pos`) has that rule.
-expect decoded(order("", "EUR", "Pos(0)"), Ruled.decode_order) == "rule-rejected at $.total: not positive (ruled#Pos)"
+expect decoded(order("", "EUR", "Pos(0)"), Ruled.decode_order) == "rule-rejected at $.total: not positive (./ruled#Pos)"
 # Inside a Secret, the error says nothing of the value (§9.5).
 expect decoded("{ items: [], code: EUR, total: Pos(1), pin: Pos(0) }", Ruled.decode_order) == "invalid-secret at $.pin: not a valid Secret Pos (the value is hidden)"
 expect decoded("{ items: [], code: EUR, total: Pos(1), pin: Pos(7) }", Ruled.decode_order) == "ok"
@@ -91,7 +91,7 @@ expect decoded("{ items: [], code: EUR, total: Pos(1), pin: Pos(7) }", Ruled.dec
 expect Encode.value(Bare("EUR"), Ruled.encode_code).map_ok(|v| Encode.to_str(v) ?? "") == Ok("EUR")
 expect
 	match Encode.value(Bare("Eur"), Ruled.encode_code) {
-		Err(e) => (e.code, e.reason, e.path) == ("cannot-encode", "not three capital letters (the rule of ruled#Code)", "")
+		Err(e) => (e.code, e.reason, e.path) == ("cannot-encode", "not three capital letters (the rule of ./ruled#Code)", "")
 		Ok(_) => Bool.False
 	}
 # A decoded value encodes; one changed so that its rule rejects it doesn't, at its place.
@@ -113,7 +113,7 @@ expect
 			match Ruled.to_json_small(x, Encode.top) {
 				Ok(written) =>
 					match JsonValue.to_str(written.value) {
-						Ok(text) => from_json(text, Ruled.from_json_small) == "ok" and from_json(Str.replace_first(text, "1.5", "16777218"), Ruled.from_json_small) == "rule-rejected at $: above 2^24 (ruled#Small)"
+						Ok(text) => from_json(text, Ruled.from_json_small) == "ok" and from_json(Str.replace_first(text, "1.5", "16777218"), Ruled.from_json_small) == "rule-rejected at $: above 2^24 (./ruled#Small)"
 						Err(_) => Bool.False
 					}
 				Err(_) => Bool.False
@@ -125,12 +125,12 @@ expect
 
 expect decoded("LatLng(38.7223, -9.1393)", Geo.decode_lat_lng) == "ok"
 expect decoded("LatLng(90.00000000000000001, 0)", Geo.decode_lat_lng) == "ok"
-expect decoded("LatLng(91, 0)", Geo.decode_lat_lng) == "rule-rejected at $: the latitude is not between -90 and 90 (geo#LatLng)"
-expect decoded("LatLng(0, NaN)", Geo.decode_lat_lng) == "rule-rejected at $: the longitude is not between -180 and 180 (geo#LatLng)"
-expect decoded("LatLng(-0, NegInfinity)", Geo.decode_lat_lng) == "rule-rejected at $: the longitude is not between -180 and 180 (geo#LatLng)"
+expect decoded("LatLng(91, 0)", Geo.decode_lat_lng) == "rule-rejected at $: the latitude is not between -90 and 90 (./geo#LatLng)"
+expect decoded("LatLng(0, NaN)", Geo.decode_lat_lng) == "rule-rejected at $: the longitude is not between -180 and 180 (./geo#LatLng)"
+expect decoded("LatLng(-0, NegInfinity)", Geo.decode_lat_lng) == "rule-rejected at $: the longitude is not between -180 and 180 (./geo#LatLng)"
 expect decoded("BBox(LatLng(0, 170), LatLng(10, -170))", Geo.decode_b_box) == "ok"
-expect decoded("BBox(LatLng(10, 0), LatLng(0, 0))", Geo.decode_b_box) == "rule-rejected at $: the south edge is north of the north edge (geo#BBox)"
-expect decoded("BBox(LatLng(0, 0), LatLng(91, 1))", Geo.decode_b_box) == "rule-rejected at $[1]: the latitude is not between -90 and 90 (geo#LatLng)"
+expect decoded("BBox(LatLng(10, 0), LatLng(0, 0))", Geo.decode_b_box) == "rule-rejected at $: the south edge is north of the north edge (./geo#BBox)"
+expect decoded("BBox(LatLng(0, 0), LatLng(91, 1))", Geo.decode_b_box) == "rule-rejected at $[1]: the latitude is not between -90 and 90 (./geo#LatLng)"
 expect decoded("Date(\"2024-02-29\")", StdTime.decode_date) == "ok"
 expect decoded("Date(\"2025-02-29\")", StdTime.decode_date) |> Str.starts_with("rule-rejected at $: ")
 expect decoded("Instant(\"2026-11-07T14:30:00Z\")", StdTime.decode_instant) == "ok"
@@ -141,7 +141,7 @@ expect decoded("ZonedDateTime(\"2027-03-29T10:00:00+01:00[${"A".repeat(300)}]\")
 # The error's JSON names the type (spec/rules.md §9.5), and no rule name: a rule has none.
 expect
 	match Decode.one("Pos(0)", Ruled.decode_pos) {
-		Err(Decode(e)) => Decode.error_json(e) |> Str.contains("\"path\":\"$\",\"type\":\"ruled#Pos\",\"hint\"")
+		Err(Decode(e)) => Decode.error_json(e) |> Str.contains("\"path\":\"$\",\"type\":\"./ruled#Pos\",\"hint\"")
 		_ => Bool.False
 	}
 

@@ -282,27 +282,18 @@ func ReadPackagesFS(fsys fs.FS, folder string) ([]Package, error) {
 		return nil, notFound("%s is not a directory of the file tree (reached without links)", quote(folder))
 	}
 	base := path.Base(folder)
-	f, err := fsys.Open(folder)
-	if err != nil {
-		return nil, notFound("%s: %s", quote(folder), errorText(err))
-	}
-	var entries []fs.DirEntry
-	if rd, ok := f.(fs.ReadDirFile); ok {
-		entries, err = rd.ReadDir(MaxFolderEntries + 1)
-	} else {
-		entries, err = fs.ReadDir(fsys, folder)
-	}
-	_ = f.Close()
-	if err != nil && len(entries) == 0 && !isEOF(err) {
-		return nil, notFound("%s: %s", quote(folder), errorText(err))
-	}
-	if len(entries) > MaxFolderEntries {
+	// Listed once, at most MaxFolderEntries + 1 entries read (tree.list): its
+	// subdirectories' lookups use the same listing.
+	l := t.list(path.Clean(folder))
+	switch {
+	case errors.Is(l.err, errTooManyEntries):
 		return nil, newError(haus.CodeTooManyFiles, "the folder of packages %s has more than %d entries", quote(folder), MaxFolderEntries)
+	case l.err != nil:
+		return nil, notFound("%s: %s", quote(folder), errorText(l.err))
 	}
-	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	files := newFileCache("")
 	var out []Package
-	for _, x := range entries {
+	for _, x := range l.sorted {
 		inner := path.Join(folder, x.Name())
 		if !x.Type().IsDir() {
 			continue
@@ -440,6 +431,20 @@ func newRegistry(given []Package) (*registry, error) {
 		}
 	}
 	return r, nil
+}
+
+// givenCopy checks the package given with the name of the entry file's
+// package (its schema.haus, whose text is text, is the entry file), which
+// is given to the build as by its directory (spec §13.3,
+// packages.identity.entry-package): a package given with its name is the
+// same package, or a second one, duplicate-package, whether a file imports
+// the name or not; one found in a folder is replaced by it.
+func (r *registry) givenCopy(entry *foundPackage, text string) error {
+	d, ok := r.byName[entry.manifest.Name]
+	if !ok || d.inFolder || d.manifestText == entry.manifestText && d.schemaText == text {
+		return nil
+	}
+	return duplicate(entry.manifest, entry.dir, d.manifest, where(d))
 }
 
 // where is a package's place for a message.

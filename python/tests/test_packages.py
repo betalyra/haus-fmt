@@ -181,7 +181,7 @@ def test_an_entry_file_below_a_package_directory_imports_files(tmp_path: Path) -
     write(tmp_path / "app" / "main" / "common.schema.haus", MONEY)
     write(tmp_path / "app" / "main" / "main.schema.haus", "import ./common (Money)\ntype Root = Money\n")
     s = load_schema(tmp_path / "app" / "main" / "main.schema.haus", root="..")
-    assert s.file.imported["Money"].id == "common#Money"
+    assert s.file.imported["Money"].id == "./main/common#Money"  # its path from the root
     # The package's own schema, read as the entry file, still imports no files.
     write(tmp_path / "schema.haus", "import ./app/main/common (Money)\ntype Root = Money\n")
     with pytest.raises(HausSchemaFileError) as info:
@@ -264,15 +264,25 @@ def test_messages_show_paths_from_the_root(tmp_path: Path) -> None:
 
 
 def test_file_ids_are_never_package_ids(tmp_path: Path) -> None:
-    """Spec §13.3, "Identity": a file's id never has the form `@org/name@N`, whatever its project is called."""
+    """Spec §13.3, "Identity": a file's id is `./` and its path from the root, never of the form `@org/name@N`; the
+    names from the root to the entry file are path names (packages.identity.entry-names), so `@` is in none."""
     write(tmp_path / "@acme" / "money@1.schema.haus", "type Money = Int")
     assert identify(tmp_path / "@acme" / "money@1.schema.haus", tmp_path) == "./@acme/money@1"
-    write(tmp_path / "proj" / "pyproject.toml", '[project]\nname = "@acme"\n')
-    write(tmp_path / "proj" / "money@1.schema.haus", "type Money = Int")
-    assert identify(tmp_path / "proj" / "money@1.schema.haus") == "./@acme/money@1"
-    s = load_schema(tmp_path / "proj" / "money@1.schema.haus")
-    assert s["Money"].id == "./@acme/money@1#Money"
-    assert identify(tmp_path / "proj" / "x.schema.haus") == "./@acme/x"
+    for root in (None, tmp_path):
+        with pytest.raises(HausSchemaFileError) as info:
+            load_schema(tmp_path / "@acme" / "money@1.schema.haus", root=root)
+        assert info.value.code == "import-not-found", str(info.value)
+        assert ("@acme" if root else "money@1") in str(info.value) and str(tmp_path) not in str(info.value)
+    # A project file names nothing: the id is the path from the root, the same in every binding.
+    write(tmp_path / "proj" / "pyproject.toml", '[project]\nname = "acme"\n')
+    write(tmp_path / "proj" / "billing" / "order.schema.haus", "type Order = Int")
+    write(tmp_path / "proj" / "app.haus", "import ./billing/order (Order)\ntype Root = Order")
+    assert identify(tmp_path / "proj" / "billing" / "order.schema.haus", tmp_path / "proj") == "./billing/order"
+    s = load_schema(tmp_path / "proj" / "app.haus")
+    assert (s["Root"].id, s["Order"].id) == ("./app.haus#Root", "./billing/order#Order")
+    assert load_schema(tmp_path / "proj" / "billing" / "order.schema.haus", root="..")["Order"].id == (
+        "./billing/order#Order"
+    )
 
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="needs permissions")
@@ -288,6 +298,33 @@ def test_a_directory_that_cant_be_listed_has_no_names(tmp_path: Path) -> None:
     finally:
         os.chmod(tmp_path / "app" / "sub", 0o755)
     load_schema(tmp_path / "app" / "main.schema.haus")
+
+
+@symlinks
+def test_a_directory_swapped_for_a_link_during_the_walk_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec §13.3, packages.files.walk-by-handle: `sub` is looked at, then swapped for a link to a directory
+    outside before it is opened: the walk opens it in its parent without following a link, so `outside/x` is
+    never read."""
+    write(tmp_path / "app" / "main.schema.haus", "import ./sub/x (X)\ntype Root = X")
+    write(tmp_path / "app" / "sub" / "x.schema.haus", "type X = Int")
+    write(tmp_path / "outside" / "x.schema.haus", "type X = String")
+    real_stat = os.stat
+    swapped: list[bool] = []
+
+    def swapping_stat(path: str, *args: object, **kwargs: object) -> os.stat_result:
+        st = real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+        if path == "sub" and kwargs.get("dir_fd") is not None and not swapped:
+            swapped.append(True)
+            (tmp_path / "app" / "sub").rename(tmp_path / "app" / "old")
+            (tmp_path / "app" / "sub").symlink_to(tmp_path / "outside")
+        return st
+
+    monkeypatch.setattr(os, "stat", swapping_stat)
+    with pytest.raises(HausSchemaFileError, match="symbolic link") as info:
+        load_schema(tmp_path / "app" / "main.schema.haus")
+    assert info.value.code == "import-not-found" and swapped
 
 
 @pytest.mark.parametrize("version", ["1.1", "1.1.0", "01", "x", ""])
@@ -512,14 +549,18 @@ def test_app_files_with_one_name_in_two_folders(tmp_path: Path) -> None:
         "type Root = { bill: Iban, ship: Address, rate: Rate }",
     )
     s = load_schema(tmp_path / "app" / "main.schema.haus", root="..")
-    assert s["Root"].id == "main#Root"
+    # Paths from the root (spec §13.3, packages.identity.file-prefix).
+    assert s["Root"].id == "./app/main#Root"
     ids = {name: s.file.imported[name].id for name in ["Iban", "Address", "Rate"]}
-    assert ids == {"Iban": "billing/common#Iban", "Address": "shipping/common#Address", "Rate": "../shared/common#Rate"}
-    # In a project, from the project's directory.
+    assert ids == {
+        "Iban": "./app/billing/common#Iban",
+        "Address": "./app/shipping/common#Address",
+        "Rate": "./shared/common#Rate",
+    }
+    # A project file changes nothing.
     write(tmp_path / "app" / "pyproject.toml", '[project]\nname = "shop"\n')
     s = load_schema(tmp_path / "app" / "main.schema.haus", root="..")
-    assert s.file.imported["Iban"].id == "shop/billing/common#Iban"
-    assert s.file.imported["Address"].id == "shop/shipping/common#Address"
+    assert s.file.imported["Iban"].id == "./app/billing/common#Iban"
 
 
 # ── files: spelling, real names, sizes, counts, reading once (spec §13.3) ──
@@ -583,14 +624,15 @@ def test_a_schema_reaches_at_most_256_files(tmp_path: Path) -> None:
 
 
 def count_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The names of the files opened from now on (not a link refused by `O_NOFOLLOW`), through a test hook on
-    `os.open`."""
+    """The names of the files opened from now on (not a link refused by `O_NOFOLLOW`, nor the directories a
+    relative import's walk opens), through a test hook on `os.open`."""
     opened: list[str] = []
     real_open = os.open
 
-    def counting_open(path: str, flags: int, *args: int) -> int:
-        fd = real_open(path, flags, *args)
-        opened.append(os.path.basename(path))
+    def counting_open(path: str, flags: int, *args: int, dir_fd: int | None = None) -> int:
+        fd = real_open(path, flags, *args, dir_fd=dir_fd)
+        if not flags & getattr(os, "O_DIRECTORY", 0):
+            opened.append(os.path.basename(path))
         return fd
 
     monkeypatch.setattr(os, "open", counting_open)
@@ -621,7 +663,7 @@ def test_a_file_in_two_roles_is_read_once(tmp_path: Path, monkeypatch: pytest.Mo
     schema = load_schema(app / "a.schema.haus", packages=[money])
     assert schema["Root"].parse("{ x: 1, m: Money(1.5, EUR) }") is not None
     assert sorted(opened) == ["a.schema.haus", "package.haus", "schema.haus", "x.schema.haus"]
-    assert schema.file.imported["X"].id == "x#X"
+    assert schema.file.imported["X"].id == "./x#X"
     # The root, imported again in a cycle, is not read again.
     write(app / "x.schema.haus", "import ./a (Root)\ntype X = Int")
     opened.clear()
@@ -743,10 +785,37 @@ def test_a_package_may_be_a_file_tree(tmp_path: Path) -> None:
     s = compile_schema("import @acme/geo@2 (Fee)\ntype Root = Fee", resolver=FileResolver(tmp_path, folders=[tree]))
     assert s.file.imported["Fee"].id == "@acme/geo@2#Fee"
     write(tmp_path / "app" / "main.schema.haus", USE)
-    assert load_schema(tmp_path / "app" / "main.schema.haus", packages=[tree / "money"])["Root"].id == "main#Root"
+    assert load_schema(tmp_path / "app" / "main.schema.haus", packages=[tree / "money"])["Root"].id == "./main#Root"
     # Given alone, not in a list: a mistake.
     with pytest.raises(TypeError):
         FileResolver(tmp_path, tree / "money")  # type: ignore[arg-type]
+
+
+@symlinks
+def test_a_namespace_package_tree_follows_no_links(tmp_path: Path) -> None:
+    """A namespace package's `importlib.resources` tree (a `MultiplexedPath`) lists `Path`s: its files and
+    subdirectories are read as a directory's, so a link is never followed (spec §13.3)."""
+    from importlib.resources.readers import MultiplexedPath
+
+    write(tmp_path / "elsewhere" / "manifest", '{ name: "@acme/money", version: "1.0.0" }')
+    linked = tmp_path / "ns" / "money"
+    write(linked / "schema.haus", MONEY)
+    (linked / "package.haus").symlink_to(tmp_path / "elsewhere" / "manifest")
+    package(tmp_path / "elsewhere" / "geo", "@acme/geo")
+    (tmp_path / "ns" / "geo").symlink_to(tmp_path / "elsewhere" / "geo")
+    write(tmp_path / "app" / "main.schema.haus", USE)
+    with pytest.raises(HausSchemaFileError) as info:
+        load_schema(tmp_path / "app" / "main.schema.haus", packages=[MultiplexedPath(linked)])
+    assert info.value.code == "package-path"
+    # In a folder: the package with a linked manifest is skipped, and so is a subdirectory that is a link.
+    with pytest.raises(HausSchemaFileError) as info:
+        load_schema(tmp_path / "app" / "main.schema.haus", package_folders=[MultiplexedPath(tmp_path / "ns")])
+    assert info.value.code == "import-not-found" and "ns/money" in str(info.value)
+    geo = "import @acme/geo@1 (Money)\ntype Root = Money"
+    write(tmp_path / "app" / "geo.schema.haus", geo)
+    with pytest.raises(HausSchemaFileError) as info:
+        load_schema(tmp_path / "app" / "geo.schema.haus", package_folders=[MultiplexedPath(tmp_path / "ns")])
+    assert info.value.code == "import-not-found"
 
 
 def test_a_file_tree_package_follows_the_rules_of_a_directory(tmp_path: Path) -> None:

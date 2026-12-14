@@ -3,8 +3,13 @@
 
 type literal = {
   stop : int;  (** index after the literal *)
-  normalized : string;  (** the normalized literal of spec §2 *)
+  normalized : string Lazy.t;
+      (** the normalized literal of spec §2. For a hex or binary literal it is
+          converted to decimal (quadratic in its digits) when forced: only
+          after the literal's limits are checked (spec §7, "Work") *)
   hex_digits : int;  (** hex digits of a hex literal (its `_` not counted), else 0 *)
+  base : int;  (** 16 or 2 for a hex or binary literal, else 10 *)
+  significant : int;  (** digits of a hex or binary literal after its leading zeros *)
   exponent : string;  (** the exponent's digits without leading zeros ("" for none or zero) *)
 }
 
@@ -85,12 +90,16 @@ let scan (s : string) (i : int) (stop : int) : literal option =
     match run (if hex then is_hex else is_bin) (j + 2) with
     | None -> None
     | Some (k, digits) ->
-        let dec = to_decimal (if hex then 16 else 2) digits in
+        let base = if hex then 16 else 2 in
+        let z = ref 0 in
+        while !z < String.length digits && digits.[!z] = '0' do incr z done;
         finish k
           {
             stop = k;
-            normalized = sign ^ dec;
+            normalized = lazy (sign ^ to_decimal base digits);
             hex_digits = (if hex then String.length digits else 0);
+            base;
+            significant = String.length digits - !z;
             exponent = "";
           }
   end
@@ -130,11 +139,20 @@ let scan (s : string) (i : int) (stop : int) : literal option =
                 finish k
                   {
                     stop = k;
-                    normalized = sign ^ int_digits ^ frac_digits ^ exp_text;
+                    normalized = Lazy.from_val (sign ^ int_digits ^ frac_digits ^ exp_text);
                     hex_digits = 0;
+                    base = 10;
+                    significant = 0;
                     exponent = exp_digits;
                   }))
   end
+
+(* Whether the decimal form of a hex or binary literal certainly has more
+   than [n] digits, [base]^(significant-1) >= 10^n, decided without
+   converting it. *)
+let surely_longer (l : literal) n =
+  l.base <> 10 && l.significant > 0
+  && Float.of_int (l.significant - 1) *. Float.log10 (Float.of_int l.base) >= Float.of_int n +. 1e-6
 
 (* Whether exponent digits (no leading zeros) exceed [max]. *)
 let exponent_exceeds digits max =
@@ -142,12 +160,21 @@ let exponent_exceeds digits max =
   String.length digits > String.length m
   || (String.length digits = String.length m && String.compare digits m > 0)
 
-(* The normalized literal of a number built from [text], or [None] if [text]
-   isn't a literal. *)
-let normalize text =
+(* The normalized literal of a number built from [text] (spec §7, "Values
+   built in code": the limits checked on the normalized literal), or the
+   error's code: `invalid-number` when [text] isn't a literal. A hex or
+   binary literal whose decimal form is certainly too long is refused before
+   it is converted. *)
+let normalize ?(max_length = 1000) ?(max_exponent = 6144) text : (string, string) result =
   match scan text 0 (String.length text) with
-  | Some l when l.stop = String.length text -> Some l.normalized
-  | _ -> None
+  | Some l when l.stop = String.length text ->
+      if surely_longer l max_length then Error "number-too-long"
+      else
+        let n = Lazy.force l.normalized in
+        if String.length n > max_length then Error "number-too-long"
+        else if exponent_exceeds l.exponent max_exponent then Error "exponent-too-large"
+        else Ok n
+  | _ -> Error "invalid-number"
 
 (* The exponent digits of a normalized literal ("" when it has none). *)
 let exponent_of_normalized n =

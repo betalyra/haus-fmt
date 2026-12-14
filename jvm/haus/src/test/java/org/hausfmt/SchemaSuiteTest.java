@@ -15,6 +15,8 @@ import org.junit.jupiter.api.Test;
  * test-suite/json.
  */
 class SchemaSuiteTest {
+  /** The suites write secrets back in full (spec §15, "Encoding a secret": the program's choice). */
+  private static final DecodeOptions REVEAL = DecodeOptions.DEFAULT.withRevealSecrets(true);
   private static Value field(Value.Variant c, String key) {
     return c.payload().get(key);
   }
@@ -46,13 +48,13 @@ class SchemaSuiteTest {
           if (c.tag().equals("Ok")) {
             Value want = field(c, "output") != null ? field(c, "output") : input;
             try {
-              // Secrets come back hidden (spec §15): revealed to compare, written in full by encode.
+              // Secrets come back hidden (spec §15): revealed to compare, written in full by encode with revealSecrets.
               Value out = Suite.revealed(t.decode(input));
               if (!Haus.canonical(out).equals(Haus.canonical(want))) {
                 failures.add(label + ": decoded as " + Haus.canonical(out));
                 continue;
               }
-              Value enc = t.encode(t.decode(input));
+              Value enc = t.encode(t.decode(input), REVEAL);
               if (!Haus.canonical(enc).equals(Haus.canonical(out))) {
                 failures.add(label + ": encoded as " + Haus.canonical(enc));
               }
@@ -71,7 +73,7 @@ class SchemaSuiteTest {
             if (!code(d).equals(wantCode) || !path(d).equals(wantPath)) {
               failures.add(label + ": " + d.getMessage() + ", expected " + wantCode + " at " + wantPath);
             }
-            HausException e = catching(() -> t.encode(input));
+            HausException e = catching(() -> t.encode(input, REVEAL));
             if (e == null || !code(e).equals(code(d)) || !path(e).equals(path(d))) {
               failures.add(label + ": encoding fails with " + (e == null ? "nothing" : e.getMessage()));
             }
@@ -127,7 +129,7 @@ class SchemaSuiteTest {
         switch (c.tag()) {
           case "Ok": {
             try {
-              String written = t.toJson(t.decode(field(c, "input")));
+              String written = t.toJson(t.decode(field(c, "input")), REVEAL);
               if (!HausJson.importJson(written).equals(HausJson.importJson(json))) {
                 failures.add(label + ": wrote " + written);
               }
@@ -161,7 +163,7 @@ class SchemaSuiteTest {
       return;
     }
     // The value read is a decoded value: encoding gives it back.
-    Value encoded = t.encode(got);
+    Value encoded = t.encode(got, REVEAL);
     if (!encoded.equals(want)) {
       failures.add(label + ": read " + Haus.canonical(encoded) + ", want " + Haus.canonical(want));
     }

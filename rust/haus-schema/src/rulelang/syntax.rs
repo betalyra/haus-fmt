@@ -188,7 +188,9 @@ pub enum Pat {
     Seq(Vec<P>),
     Alt(Vec<P>),
     Opt(P),
-    /// `p*`, `p*n`, `p*n..m`, `p*n..`: at least, at most (None: no bound);
+    /// `p*`: one node more than `p` (§7.2), where `p*0..` has two.
+    Star(P),
+    /// `p*n`, `p*n..m`, `p*n..`: at least, at most (None: no bound);
     /// counts beyond `u128` are its maximum (over the limit in any case).
     Rep(P, u128, Option<u128>),
     /// `( p )`: a level.
@@ -279,7 +281,7 @@ pub fn pat_children(p: &Pat) -> Vec<P> {
     match p {
         Pat::Lit(_) | Pat::Range(..) | Pat::Class(_) | Pat::Ref(_) => vec![],
         Pat::Seq(ps) | Pat::Alt(ps) => ps.clone(),
-        Pat::Opt(q) | Pat::Rep(q, ..) | Pat::Group(q) => vec![*q],
+        Pat::Opt(q) | Pat::Star(q) | Pat::Rep(q, ..) | Pat::Group(q) => vec![*q],
         Pat::Cap { body, .. } => vec![*body],
     }
 }
@@ -421,6 +423,9 @@ struct Token {
 const SYMBOLS: [&str; 20] =
     ["..", "??", "<=", ">=", "==", "!=", "(", ")", "{", "}", "<", ">", "=", ",", ":", "|", "?", "*", "+", "-"];
 
+/// The most characters of a number of the rule language, its `_` counted (§3.2).
+const MAX_NUMBER: usize = 1000;
+
 fn syntax<T>(pos: usize, reason: impl Into<String>) -> Result<T, Fail> {
     Err((pos, Code::SchemaSyntax, reason.into()))
 }
@@ -454,6 +459,11 @@ fn lex(text: &str, mut i: usize) -> Result<Token, Fail> {
         b'0'..=b'9' => {
             let end = i + b[i..].iter().take_while(|c| c.is_ascii_digit() || **c == b'_').count();
             let raw = &text[i..end];
+            // At most 1000 characters, `_` counted, as a number literal of the core (§3.2).
+            if raw.len() > MAX_NUMBER {
+                let reason = format!("a number of {} characters: at most {MAX_NUMBER}", raw.len());
+                return Err((i, Code::NumberTooLong, reason));
+            }
             // `0`, or a digit 1–9 then digits with single `_` between digits (§3.2).
             let ok = (raw == "0" || !raw.starts_with('0'))
                 && !raw.ends_with('_')
@@ -1319,7 +1329,7 @@ impl<'s, 'a> Reader<'s, 'a> {
                 }
                 self.bump()?;
                 if !matches!(self.cur.tok, Tok::Num(_)) {
-                    return Ok(self.pat(Pat::Rep(v, 0, None)));
+                    return Ok(self.pat(Pat::Star(v)));
                 }
                 let n = self.count()?;
                 if !self.is_sym("..") {

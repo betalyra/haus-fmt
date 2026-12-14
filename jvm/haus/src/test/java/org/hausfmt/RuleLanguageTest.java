@@ -65,7 +65,7 @@ class RuleLanguageTest {
     String json = x.toJson();
     assertTrue(json.contains("\"code\":\"rule-rejected\""), json);
     assertTrue(json.contains("\"path\":\"$.at\""), json);
-    assertTrue(json.contains("\"type\":\"Pos\""), json);
+    assertTrue(json.contains("\"type\":\"./schema#Pos\""), json);  // the id of a type of a schema from text
     assertTrue(json.contains("\"message\":\"negative\""), json);
     assertFalse(json.contains("\"rule\""), json);
   }
@@ -108,7 +108,7 @@ class RuleLanguageTest {
 
   @Test
   void codecsComeAfterTheRule() {
-    Codec<Integer> codec = Codec.of("Pos", Integer.class, v -> {
+    Codec<Integer> codec = Codec.of(SCHEMA.type("Pos").id(), Integer.class, v -> {
       int n = Integer.parseInt(((Value.Number) ((Value.Variant) v).get(0)).literal());
       if (n == 5) {
         throw new IllegalArgumentException("five");

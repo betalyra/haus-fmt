@@ -5,7 +5,7 @@
 //! stream is checked item by item, up to a syntax error.
 
 use haus::ErrorCode;
-use haus_schema::{CheckOptions, CheckReport, MAX_ERRORS, Schema, Severity};
+use haus_schema::{CheckOptions, CheckReport, MAX_ERRORS, MAX_HINTS, Schema, Severity};
 
 fn at_first() -> CheckOptions {
     CheckOptions { first: true, ..CheckOptions::default() }
@@ -176,13 +176,22 @@ fn says_when_it_stopped_at_the_cap() {
     assert_eq!(schema.check_text("Root", &items(MAX_ERRORS + 1)), more.issues);
 }
 
+/// Hints have a cap of their own (spec §14, schema.check.hints-cap): past
+/// it they are counted, not reported, and they never stop the check nor use
+/// up the cap of errors.
 #[test]
-fn the_cap_counts_errors_only() {
+fn hints_have_a_cap_of_their_own() {
     let schema = Schema::parse("type Root = Array { id: Int }").unwrap();
     let items = |n: usize| format!("[{}]", vec!["{ id: 1, a: 1 }"; n].join(", "));
-    let hints = schema.check_text_report("Root", &items(MAX_ERRORS * 2), &CheckOptions::default());
-    assert_eq!((hints.issues.len(), hints.stopped), (MAX_ERRORS * 2, false));
+    let hints = schema.check_text_report("Root", &items(MAX_HINTS * 2), &CheckOptions::default());
+    assert_eq!((hints.issues.len(), hints.stopped, hints.hints_left_out), (MAX_HINTS, false, MAX_HINTS));
     assert!(hints.ok());
+    // Errors after the hints' cap are all reported.
+    let mixed =
+        format!("[{}, {}]", vec!["{ id: 1, a: 1 }"; MAX_HINTS * 2].join(", "), ["{ id: \"x\" }"; 10].join(", "));
+    let report = schema.check_text_report("Root", &mixed, &CheckOptions::default());
+    let errors = report.issues.iter().filter(|i| i.severity == Severity::Error).count();
+    assert_eq!((errors, report.stopped, report.hints_left_out), (10, false, MAX_HINTS));
 }
 
 #[test]

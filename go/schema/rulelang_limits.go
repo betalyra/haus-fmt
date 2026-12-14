@@ -21,6 +21,8 @@ const (
 	maxConditionNodes  = 4096
 	maxRuleNesting     = 128
 	maxExamples        = 64
+	maxText            = 512     // characters of a text, by or otherwise, after escapes (§4.1)
+	maxLoadCost        = 1 << 24 // the load cost of one schema (§7.8)
 )
 
 // satMax is where counts stop growing: far above every limit.
@@ -193,7 +195,13 @@ type pstats struct {
 	positions, nodes, captures, depth, condNodes int64
 	tagged                                       bool  // a capture or a named pattern with conditions in it
 	longest, bound                               int64 // none if it has none
+	// ranges is R of the load cost (§7.8): the sum over its positions of the
+	// ranges (maximal runs) of each position's set.
+	ranges int64
 }
+
+// cost is the load cost of a use (§7.8): N + P × (P + R), saturating.
+func (s pstats) cost() int64 { return sadd(s.nodes, smul(s.positions, sadd(s.positions, s.ranges))) }
 
 // patStats counts p, with the named patterns it uses as their summaries,
 // and reports a count over 255 or an integer capture of too many digits.
@@ -201,13 +209,18 @@ func (c *ruleChecker) patStats(p *pat) (pstats, *fail) {
 	switch p.kind {
 	case pLit:
 		n := int64(utf8.RuneCountInString(p.text))
-		return pstats{positions: n, nodes: 1 + n, longest: n, bound: n}, nil
+		return pstats{positions: n, nodes: 1 + n, longest: n, bound: n, ranges: n}, nil
 	case pRange:
-		return pstats{positions: 1, nodes: 1, longest: 1, bound: 1}, nil
+		return pstats{positions: 1, nodes: 1, longest: 1, bound: 1, ranges: 1}, nil
 	case pName:
 		np := c.pats[p.name]
 		if np == nil {
-			return pstats{positions: 1, nodes: 1, longest: 1, bound: 1}, nil
+			// A character set: its maximal runs (its ranges are merged when it is made).
+			runs := int64(1)
+			if s := c.namedSet(p.name); s != nil {
+				runs = int64(len(s.ranges))
+			}
+			return pstats{positions: 1, nodes: 1, longest: 1, bound: 1, ranges: runs}, nil
 		}
 		s := np.stats
 		s.depth = sadd(s.depth, 1)
@@ -220,6 +233,7 @@ func (c *ruleChecker) patStats(p *pat) (pstats, *fail) {
 				return s, f
 			}
 			s.positions = sadd(s.positions, ks.positions)
+			s.ranges = sadd(s.ranges, ks.ranges)
 			s.nodes = sadd(s.nodes, ks.nodes)
 			s.captures = sadd(s.captures, ks.captures)
 			s.condNodes = sadd(s.condNodes, ks.condNodes)
@@ -260,10 +274,12 @@ func (c *ruleChecker) patStats(p *pat) (pstats, *fail) {
 		if p.m < 0 { // p*n..: n copies, then a star of one more
 			s.nodes = sadd(sadd(1, smul(p.n, k.nodes)), sadd(1, k.nodes))
 			s.positions = smul(p.n+1, k.positions)
+			s.ranges = smul(p.n+1, k.ranges)
 			s.longest, s.bound = starBound(k.longest), starBound(k.longest)
 		} else { // p*n..m: m copies, the last m − n in options
 			s.nodes = sadd(sadd(1, smul(p.m, k.nodes)), p.m-p.n)
 			s.positions = smul(p.m, k.positions)
+			s.ranges = smul(p.m, k.ranges)
 			s.longest, s.bound = 0, 0
 			if p.m > 0 {
 				s.longest = timesOrNone(p.m, k.longest)
@@ -354,6 +370,43 @@ func lenBound(conds []*cond, name string) int64 {
 		}
 	}
 	return b
+}
+
+// addCost adds the cost of a use (§7.8), s, to the schema's load cost: the
+// use that brings it above maxLoadCost is rule-too-large.
+func (c *ruleChecker) addCost(s pstats, pos int) *fail {
+	*c.budget = sadd(*c.budget, s.cost())
+	if *c.budget > maxLoadCost {
+		return c.tooLarge(pos, "the patterns of this schema cost more than %d to load (§7.8: each use costs its "+
+			"nodes + positions × (positions + ranges)); this one costs %d", maxLoadCost, s.cost())
+	}
+	return nil
+}
+
+// textChars checks the characters of a text, by or otherwise (§4.1), in
+// step 2: after escapes, no control character (C0, DEL, C1), no
+// bidirectional control, neither U+2028 nor U+2029.
+func (c *ruleChecker) textChars(text *string, pos int) *fail {
+	if text == nil {
+		return nil
+	}
+	for _, r := range *text {
+		if r < 0x20 || (r >= 0x7F && r <= 0x9F) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) ||
+			r == 0x2028 || r == 0x2029 {
+			return c.invalid(pos, "a text (by, otherwise) holds U+%04X: no control or bidirectional control "+
+				"character, nor U+2028 or U+2029", r)
+		}
+	}
+	return nil
+}
+
+// textLen checks the length of a text (§4.1), in step 3: at most maxText
+// characters, code points after escapes.
+func (c *ruleChecker) textLen(text *string, pos int) *fail {
+	if text != nil && utf8.RuneCountInString(*text) > maxText {
+		return c.tooLarge(pos, "a text (by, otherwise) has more than %d characters", maxText)
+	}
+	return nil
 }
 
 func (c *ruleChecker) tooLarge(pos int, format string, args ...any) *fail {

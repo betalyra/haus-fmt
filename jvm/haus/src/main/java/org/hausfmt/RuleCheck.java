@@ -55,6 +55,13 @@ final class RuleCheck {
   static final int CONDITION_NODES = 4096;
   static final int NESTING = 128;
   static final int EXAMPLES = 64;
+  /**
+   * The load cost of one schema's patterns (§7.8): the sum of N + P × (P + R) over the uses of every file it loads
+   * (the entry file, its imports, the standard modules and the packages it reaches, each once).
+   */
+  static final long LOAD_COST = 1L << 24;
+  /** The characters of a text ({@code by}, {@code otherwise}), code points after escapes (§4.1). */
+  static final int TEXT = 512;
   /** The string limit of core §7, the interval of {@code len} (§6.5). */
   static final long STRING_LIMIT = 16_777_216;
 
@@ -182,9 +189,14 @@ final class RuleCheck {
   private final Set<String> typeNames = new HashSet<>();
   /** The evaluated range of each integer capture (§5.4). */
   final Map<RuleAst.Cap, long[]> ranges = new IdentityHashMap<>();
+  /** The runs of each named pattern's body (§7.8's R), named patterns inlined. */
+  private final Map<String, Long> patternRuns = new HashMap<>();
+  /** The schema's load cost so far (§7.8), this file's uses added, saturating just above the limit: one cell. */
+  private final long[] cost;
 
-  private RuleCheck(Shapes shapes) {
+  private RuleCheck(Shapes shapes, long[] cost) {
     this.shapes = shapes;
+    this.cost = cost;
     sets.put("digit", new int[] {'0', '9'});
     sets.put("upper", new int[] {'A', 'Z'});
     sets.put("lower", new int[] {'a', 'z'});
@@ -192,9 +204,17 @@ final class RuleCheck {
     sets.put("alnum", new int[] {'0', '9', 'A', 'Z', 'a', 'z'});
   }
 
-  /** Checks the rules of a file and compiles them: the rule of each type that has one. */
+  /** Checks the rules of a file and compiles them: the rule of each type that has one; the file has a budget alone. */
   static Map<TypeDef, TypeRule> check(SchemaSyntax.File f, Shapes shapes) {
-    RuleCheck c = new RuleCheck(shapes);
+    return check(f, shapes, new long[1]);
+  }
+
+  /**
+   * Checks the rules of a file and compiles them: the rule of each type that has one. {@code cost[0]} is the load
+   * cost of the schema's files checked before this one (§7.8: one budget per schema); this file's uses are added.
+   */
+  static Map<TypeDef, TypeRule> check(SchemaSyntax.File f, Shapes shapes, long[] cost) {
+    RuleCheck c = new RuleCheck(shapes, cost);
     Map<TypeDef, TypeRule> out = new LinkedHashMap<>();
     for (Object o : f.order) {
       if (o instanceof RuleAst.CharsDef d) {
@@ -944,6 +964,80 @@ final class RuleCheck {
     }
   }
 
+  /**
+   * Adds one use's cost {@code N + P × (P + R)} to the schema's load cost (§7.8), in the size step, before its
+   * automaton is built; the use that brings it above 2^24 is {@code rule-too-large}. Called after {@link #sizes}, so
+   * the pattern nests at most 128 levels.
+   */
+  private void loadCost(Pat p, PInfo info) {
+    long positions = info.positions();
+    long use = add(info.nodes(), mul(positions, add(positions, runs(p))));
+    cost[0] = Math.min(add(cost[0], use), LOAD_COST + 1);
+    if (cost[0] > LOAD_COST) {
+      throw tooLarge(p.pos(), "the schema's patterns cost more than " + LOAD_COST + " to load (rules.md §7.8)");
+    }
+  }
+
+  /**
+   * The runs of a pattern's positions' sets, summed, as positions are counted (§7.8's R): a literal's character or a
+   * range is one run, a character set its maximal runs of code points (its ranges, merged by {@link #union}).
+   */
+  private long runs(Pat p) {
+    if (p instanceof RuleAst.Lit l) {
+      return l.cps().length;
+    }
+    if (p instanceof RuleAst.Range) {
+      return 1;
+    }
+    if (p instanceof RuleAst.Ref r) {
+      int[] set = sets.get(r.name());
+      return set != null ? set.length / 2 : patternRuns.get(r.name());
+    }
+    if (p instanceof RuleAst.Seq || p instanceof RuleAst.Alt) {
+      long n = 0;
+      for (Pat q : p instanceof RuleAst.Seq s ? s.parts() : ((RuleAst.Alt) p).alts()) {
+        n = add(n, runs(q));
+      }
+      return n;
+    }
+    if (p instanceof RuleAst.Opt o) {
+      return runs(o.p());
+    }
+    if (p instanceof RuleAst.Star s) {
+      return runs(s.p());
+    }
+    if (p instanceof RuleAst.Group g) {
+      return runs(g.p());
+    }
+    if (p instanceof RuleAst.Count c) {
+      long r = runs(c.p());
+      return c.m() == null ? mul(add(sat(c.n()), 1), r) : mul(sat(c.m()), r);
+    }
+    return runs(((RuleAst.Cap) p).p());
+  }
+
+  /** The characters of a text, a {@code by} or an {@code otherwise} (§4.1), in the kinds step. */
+  private static void textKinds(String s, int pos) {
+    if (s == null) {
+      return;
+    }
+    for (int i = 0; i < s.length(); ) {
+      int c = s.codePointAt(i);
+      if (c <= 0x1f || c >= 0x7f && c <= 0x9f || c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069
+          || c == 0x2028 || c == 0x2029) {
+        throw invalid(pos, String.format("a text of a rule (by, otherwise) holds U+%04X, a control character", c));
+      }
+      i += Character.charCount(c);
+    }
+  }
+
+  /** The length of a text (§4.1), in the size step: at most 512 code points. */
+  private static void textSize(String s, int pos) {
+    if (s != null && s.length() > TEXT && s.codePointCount(0, s.length()) > TEXT) {
+      throw tooLarge(pos, "a text of a rule (by, otherwise) has at most " + TEXT + " characters");
+    }
+  }
+
   private void condSize(Expr e) {
     if (depth(e) > NESTING) {
       throw tooLarge(e.pos(), "a condition nests at most " + NESTING + " levels, after inlining");
@@ -983,6 +1077,7 @@ final class RuleCheck {
     PInfo info = scope.run(d.body());
     Map<String, Name> env = captureNames(scope.captures);
     for (Cond c : d.conds()) {
+      textKinds(c.otherwise(), c.pos());
       if (c.isMatch()) {
         throw invalid(c.pos(), "the conditions of a named pattern are expressions: is can't stand there");
       }
@@ -994,9 +1089,11 @@ final class RuleCheck {
     // Step 3, as if the pattern were used alone (§7.6).
     long ownMarker = d.conds().isEmpty() ? 0 : 1;
     sizes(d.body(), scope, info, ownMarker);
+    loadCost(d.body(), info);
     long condNodes = info.condNodes();
     for (Cond c : d.conds()) {
       condSize(c.expr());
+      textSize(c.otherwise(), c.pos());
       condNodes = add(condNodes, nodes(c.expr()));
     }
     if (condNodes > CONDITION_NODES) {
@@ -1014,6 +1111,7 @@ final class RuleCheck {
     if (automaton(d.body()).ambiguous()) {
       throw invalid(d.pos(), "the pattern " + d.name() + " is ambiguous: some text has two readings");
     }
+    patternRuns.put(d.name(), runs(d.body()));
     patterns.put(d.name(), np);
   }
 
@@ -1269,17 +1367,20 @@ final class RuleCheck {
       checks.add(new CaseCheck(c, kase, bind(c.binder(), kase)));
     }
     // Step 2: scope and kinds.
+    textKinds(rule.by(), rule.pos());
     PatScope tagScope = null;
     PInfo tagInfo = null;
     for (Object o : checks) {
       if (o instanceof Clause c) {
         tagScope = new PatScope(Set.of());
         tagInfo = tagScope.run(c.tagPat());
+        textKinds(c.tagOtherwise(), c.pos());
         continue;
       }
       CaseCheck cc = (CaseCheck) o;
       Map<String, Name> env = new LinkedHashMap<>(cc.binder);
       for (Cond c : cc.clause.conds()) {
+        textKinds(c.otherwise(), c.pos());
         cc.envs.add(env);
         if (c.isMatch()) {
           Name s = env.get(c.isName());
@@ -1303,9 +1404,12 @@ final class RuleCheck {
       }
     }
     // Step 3: size.
+    textSize(rule.by(), rule.pos());
     for (Object o : checks) {
       if (o instanceof Clause c) {
         sizes(c.tagPat(), tagScope, tagInfo, 0);
+        loadCost(c.tagPat(), tagInfo);
+        textSize(c.tagOtherwise(), c.pos());
         if (tagInfo.condNodes() > CONDITION_NODES) {
           throw tooLarge(c.pos(), "a clause's conditions have at most " + CONDITION_NODES + " nodes, after inlining");
         }
@@ -1317,11 +1421,13 @@ final class RuleCheck {
         Cond c = cc.clause.conds().get(i);
         if (c.isMatch()) {
           sizes(c.pat(), cc.scopes.get(i), cc.infos.get(i), 0);
+          loadCost(c.pat(), cc.infos.get(i));
           nodes = add(nodes, cc.infos.get(i).condNodes());
         } else {
           condSize(c.expr());
           nodes = add(nodes, nodes(c.expr()));
         }
+        textSize(c.otherwise(), c.pos());
       }
       if (nodes > CONDITION_NODES) {
         throw tooLarge(cc.clause.pos(), "a clause's conditions have at most " + CONDITION_NODES + " nodes, after inlining");

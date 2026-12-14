@@ -189,7 +189,7 @@ fn generate(root: &Path, case: &Value) -> Result<(), Error> {
         Some(dir) => roc.root(dir),
         None => roc,
     };
-    roc.modules(&path, "Root", "root")?;
+    roc.modules(&path, "Root")?;
     Ok(())
 }
 
@@ -283,13 +283,13 @@ fn package_suite() {
         .collect();
     println!(
         "package suite through the generators: {} core cases run, {} skipped here ({}), {} npm cases skipped, \
-         {} cargo cases",
+         {} cargo cases (the ids of an Ok are compared by haus-schema's runner, not here)",
         run.len(),
         skipped.len(),
         if unix { "Mode cases as root" } else { "os: unix" },
         npm.len(),
         cargo.len(),
     );
-    assert_eq!((cases.len(), core.len(), npm.len(), cargo.len()), (93, 93, 0, 0), "the suite's cases");
+    assert_eq!((cases.len(), core.len(), npm.len(), cargo.len()), (102, 102, 0, 0), "the suite's cases");
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), run.len(), failures.join("\n"));
 }

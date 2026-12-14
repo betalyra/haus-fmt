@@ -209,6 +209,22 @@ def test_packages_are_values_and_reading_is_apart_from_compiling(tmp_path: Path)
     assert e.code == "duplicate-package" and "two packages are called @acme/ids" in str(e)
 
 
+def test_two_packages_with_one_name_fail_every_compile() -> None:
+    """packages.md §3 (packages.duplicates.eager): checked when the compile starts, whether a schema imports the
+    name or not."""
+    other = Package.make(manifest=ACME_MANIFEST.replace("1.0.0", "1.1.0"), schema=ACME_SCHEMA)
+    e = error(lambda: haus.compile(Sources.make("type T = Int").with_package(ACME, other)))
+    assert e.code == "duplicate-package" and "two packages are called @acme/ids" in str(e)
+    assert "T" in haus.compile(Sources.make("type T = Int").with_package(ACME, ACME)).types
+
+
+def test_the_official_scope_is_reserved() -> None:
+    """packages.md §3: a package named in @haus-fmt/ that isn't built in breaks the rules of a manifest's name."""
+    for name in ("@haus-fmt/uuid", "@haus-fmt/money2"):
+        e = error(lambda name=name: Package.make(manifest=f'{{ name: "{name}", version: "1.0.0" }}', schema=""))
+        assert e.code == "package-manifest" and name in str(e)
+
+
 @pytest.mark.parametrize("rules", ['{ "Id": "ulid" }', "{}", '"ulid"'])
 def test_a_manifest_with_the_rules_field_is_package_manifest(rules: str, tmp_path: Path) -> None:
     """packages.md §4: the field `rules` of draft 0.2, of any value, in a value, a package's directory, or a folder

@@ -12,7 +12,7 @@
  * type function, `F`, from the codecs' host types to the type:
  *
  *   interface Order$ extends TypeLambda { readonly type: Order<this["hosts"]> }
- *   declare const Order: Type<Order$, "app/order#Order">
+ *   declare const Order: Type<Order$, "./app/order#Order">
  *   TypeOf<Order$, {}>                                     // the type without codecs
  *   TypeOf<Order$, { "std/time#Instant": Date }>           // with an Instant codec
  */
@@ -32,7 +32,7 @@ export type Host<H, Id extends string, Default> = Id extends keyof H ? H[Id] : D
 /** A handle of a named type without parameters, which can have a codec and a rule (spec §13.4). */
 export interface Type<F extends TypeLambda = TypeLambda, Id extends string = string> {
   readonly _tag: "Type"
-  /** The type's id: `@haus-fmt/money@1#Money`, `prelude#Decimal`, `app/order#Order`. */
+  /** The type's id: `@haus-fmt/money@1#Money`, `prelude#Decimal`, `./app/order#Order`. */
   readonly id: Id
   /** The type's name: `Money`. */
   readonly name: string
@@ -64,7 +64,7 @@ export interface Builtin<Id extends string, A> extends TypeLambda {
 export const Type = Object.freeze({
   /**
    * The handle of the type `id`. Generated code makes them; by hand, give its
-   * TypeScript type: `Type.make<Const<MyRecord>>("app/x#MyRecord")`.
+   * TypeScript type: `Type.make<Const<MyRecord>>("./app/x#MyRecord")`.
    */
   make: <F extends TypeLambda, Id extends string = string>(id: Id): Type<F, Id> => Object.freeze({ _tag: "Type", id, name: nameOf(id) }),
   /** The handle of a stream type (`type Log = Stream Entry`). */

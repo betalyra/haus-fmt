@@ -30,10 +30,11 @@ fn imported_files_are_modules() {
 
 #[test]
 fn files_with_the_same_name_have_different_ids() {
-    assert_eq!(Order::ID, "haus-build-tests/app/main/order#Order");
-    assert_eq!(app::up_billing_common::Address::ID, "haus-build-tests/app/billing/common#Address");
-    assert_eq!(app::up_shipping_common::Address::ID, "haus-build-tests/app/shipping/common#Address");
-    assert_eq!(app::up_shared_money::Money::ID, "haus-build-tests/app/shared/money#Money");
+    // Paths from the build's root, the crate's directory, as in every binding (spec §13.3).
+    assert_eq!(Order::ID, "./app/main/order#Order");
+    assert_eq!(app::up_billing_common::Address::ID, "./app/billing/common#Address");
+    assert_eq!(app::up_shipping_common::Address::ID, "./app/shipping/common#Address");
+    assert_eq!(app::up_shared_money::Money::ID, "./app/shared/money#Money");
     // shipping's Address is closed, billing's isn't: they are different types.
     assert!(from_str::<app::up_shipping_common::Address>(r#"{ line: "x", extra: 1 }"#).is_err());
     assert!(from_str::<app::up_billing_common::Address>(r#"{ street: "x", extra: 1 }"#).is_ok());

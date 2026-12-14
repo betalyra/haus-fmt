@@ -64,22 +64,30 @@ extension SchemaType {
     /// Encodes a Swift value with the type: the value its `Encodable`
     /// conformance writes, built with the type (`nil` as `None` for a
     /// `Maybe`, a float in its one spelling), and then encoded by the schema
-    /// (spec §15), which checks it.
-    public func encode(_ value: some Encodable, limits: Limits = Limits()) throws(HausError) -> HausValue {
-        try encode(encodeTyped(value), limits: limits)
+    /// (spec §15), which checks it. A ``Secret`` is `cannot-encode`, at the
+    /// secret, unless `revealSecrets` is set (spec §15, "Encoding a secret").
+    public func encode(
+        _ value: some Encodable, limits: Limits = Limits(), revealSecrets: Bool = false
+    ) throws(HausError) -> HausValue {
+        try encode(encodeTyped(value), limits: limits, revealSecrets: revealSecrets)
     }
 
     /// Writes a Swift value as haus text, encoded with the type as
-    /// `encode(_:limits:)` encodes it.
+    /// `encode(_:limits:revealSecrets:)` encodes it; a secret only with
+    /// ``FormatOptions/revealSecrets``.
     public func stringify(_ value: some Encodable, _ options: FormatOptions = FormatOptions()) throws(HausError)
         -> String
     {
-        try Haus.stringify(encode(value, limits: options.limits), options)
+        try Haus.stringify(encode(value, limits: options.limits, revealSecrets: options.revealSecrets), options)
     }
 
-    /// Writes a Swift value as schema-based JSON (spec §16.3).
-    public func toJSON(_ value: some Encodable, limits: Limits = Limits()) throws(HausError) -> String {
-        try toJSON(encode(value, limits: limits), limits: limits)
+    /// Writes a Swift value as schema-based JSON (spec §16.3); a secret only
+    /// with `revealSecrets`.
+    public func toJSON(
+        _ value: some Encodable, limits: Limits = Limits(), revealSecrets: Bool = false
+    ) throws(HausError) -> String {
+        try toJSON(
+            encode(value, limits: limits, revealSecrets: revealSecrets), limits: limits, revealSecrets: revealSecrets)
     }
 
     func decodeTyped<T: Decodable>(

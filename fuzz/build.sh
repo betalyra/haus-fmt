@@ -37,11 +37,15 @@ go() {
 # fuzz jobs run on other machines, and a newer instruction there is SIGILL.
 zig() { (cd zig && command zig build fuzz-runner rule-runner -Doptimize=ReleaseSafe -Dcpu=baseline); }
 
+# The Swift runner (fuzz/swift-runner): fuzz/.build/swift-runner, and the rule
+# language's batch runner (src/rule-diff.ts, src/rules.ts), the haus-rule-runner
+# product of swift/: fuzz/.build/swift-rule-runner.
 swift() {
   mkdir -p fuzz/.build
-  # On Linux the Swift runner links Swift's standard library in, so the fuzz jobs run it without Swift.
+  # On Linux the Swift runners link Swift's standard library in, so the fuzz jobs run them without Swift.
   swift_static=""; [ "$(uname)" = Linux ] && swift_static="--static-swift-stdlib"
   (cd fuzz/swift-runner && command swift build -q -c release $swift_static && cp "$(command swift build -c release --show-bin-path)/swift-runner" ../.build/swift-runner)
+  (cd swift && command swift build -q -c release --product haus-rule-runner $swift_static && cp "$(command swift build -c release --show-bin-path)/haus-rule-runner" ../fuzz/.build/swift-rule-runner)
 }
 
 # The JVM runner (fuzz/jvm): Gradle installs it into fuzz/.build/jvm-runner; and the

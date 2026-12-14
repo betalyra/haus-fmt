@@ -55,11 +55,11 @@ it; it needs no libc.
 | Canonical form and hashes (§12) | `canonical`, `hash`, `hashAll` (SHA-256 of `std.crypto`) |
 | Standard modules (§13.2) | `std/time` and `std/uuid`, built in (`official.std_time`, `official.std_uuid`: byte for byte `../spec/std`); their rules are checked by the rule engine (below) |
 | Schema files (§14) | `schema.load`: the grammar, names, arities, parameters, spreads, `Stream`, attributes, guarded and growing recursion; warnings (`unknown-attribute`, `deprecated`, `no-json-form`) with their line and column; every type's id (`Def.id`, §13.3 "Identity") |
-| Decoding (§15) | `decoding.decode` to a `Decoded` (a `Secret` is hidden, below), `decoding.encode`, `decoding.decodeText`, `TypedStreamReader` (`$[i]` places; items are read one at a time, so an item's error comes before a syntax error in a later item), `decoding.check` / `checkWith` / `checkReport` (as a checker reports them, §14 "Every error": the hints and every error, each once (two missing fields are two `missing-field` at the record); a document with a syntax or limit error has that one error; a `Stream` is checked item by item, the items' errors before the syntax error that ends it, which has a line and column and no path; nothing below a value that failed at its own level, any error inside a `Secret` one `invalid-secret` at it; `.first = true` stops at the first error, with the hints found before it; at most `max_errors` errors in the whole check, hints not counted, 200 by default, and `CheckReport.stopped` says when it stopped). Decoding still ends at the first error |
+| Decoding (§15) | `decoding.decode` to a `Decoded` (a `Secret` is hidden, below), `decoding.encode` (a `Secret` refused unless `.reveal_secrets = true`), `decoding.decodeText`, `TypedStreamReader` (`$[i]` places; items are read one at a time, so an item's error comes before a syntax error in a later item), `decoding.check` / `checkWith` / `checkReport` (as a checker reports them, §14 "Every error": the hints and every error, each once (two missing fields are two `missing-field` at the record); a document with a syntax or limit error has that one error; a `Stream` is checked item by item, the items' errors before the syntax error that ends it, which has a line and column and no path; nothing below a value that failed at its own level, any error inside a `Secret` one `invalid-secret` at it; `.first = true` stops at the first error, with the hints found before it; at most `max_errors` errors in the whole check, hints not counted, 200 by default, and `CheckReport.stopped` says when it stopped; at most `max_hints` hints, a cap of their own, 200 by default, and `CheckReport.hints_left_out` counts the others). Decoding still ends at the first error |
 | Codecs (§13.4) | `Codec(T)`, `Codecs` by type id (`Build.makeCodecs` checks them against a build); std/time as Zig values in `codecs` (below) |
 | Rules (spec/rules.md, packages.md §6) | the rule language: loaded with each schema file (`haus.rulelang`), checked on every value of a type with a rule (below) |
 | JSON (§16) | `json.importJson` (§16.1), `json.toHausJson` / `fromHausJson` / `fromHausJsonLines` (§16.2), `json.toJson` / `fromJson` (§16.3) |
-| Packages (§13.3, packages.md) | `packages.build(gpa, io, entry, options)`: the official packages built in (`official`), packages given as values (`Package`: plain data or a library's bundle), by directory, by folder, or as file trees in code (`packages.Tree`: files embedded with `@embedFile`, or a directory handle); the build's root (`import-outside-root`); no links followed in relative imports; regular files only, checked on the open handle; names spelled as their directory lists them; manifests (the `rules` field of packages 0.2 is `package-manifest`), the version check, duplicates, cycles and the limits; messages show paths relative to the root. This binding belongs to no package manager's ecosystem: it never reads `node_modules` |
+| Packages (§13.3, packages.md) | `packages.build(gpa, io, entry, options)`: the official packages built in (`official`), packages given as values (`Package`: plain data or a library's bundle), by directory, by folder, or as file trees in code (`packages.Tree`: files embedded with `@embedFile`, or a directory handle); the build's root (`import-outside-root`), checked before the entry file is read; no links followed in relative imports, walked on directory handles; regular files only, checked on the open handle; names spelled as their directory lists them; manifests (the `rules` field of packages 0.2 is `package-manifest`, and so is a name in the reserved scope `@haus-fmt/` that isn't built in), the version check, duplicates (a value and a folder's package of one name with other files too), cycles and the limits; a package's `schema.haus` given as the entry file is that package's schema, and one of the build's packages, given as by its directory (it replaces a folder's copy); the names on the entry file's path from the root must be path names (`import-not-found`); a package given by its directory or as a tree is used instead of one with its name in a folder; messages show paths relative to the root, escaped and never cut, and a relative import as written (quoted, cut at 40, an escape never split) followed by its path from the root (`'./billing/order' ('billing/order.schema.haus')`). This binding belongs to no package manager's ecosystem: it never reads `node_modules` |
 | Values built in code (§7, §11) | `values`: `number`, `string`, `bytes`, `array`, `record`, `variant` check what they are given and the default limits when a value is built (below) |
 | Errors (§17) | `Diagnostic`: code, line and column, message, `path()`, `typeId()`, `cause`; `writeJson` gives the JSON form. `Code` has the 121 codes of `spec/errors.md` |
 | C ABI | `include/haus.h`, `src/c_api.zig` (below) |
@@ -70,8 +70,12 @@ pointer, `std.json` `"<redacted>"`, and `decoding.toValue` (the value without
 its schema, for the canonical form, the hash, the writers, `equals` and
 `compare`, which take `Value`s only) refuses it with `cannot-encode` at the
 secret's place. `reveal()` and `decoding.toValueRevealed` are the explicit
-calls that give it out; `decoding.encode` and `json.toJson` write it in full,
-with its schema.
+calls that give it out. The encoders with a schema (`decoding.encode`,
+`decoding.encodeText`, `json.toJson`) refuse a secret by default (spec §15,
+"Encoding a secret"): `cannot-encode` at the secret, its value not shown,
+also for a plain value built in code at a `Secret`'s place. With
+`.reveal_secrets = true` they write it in full (a program that saves a
+document with a secret in it again sets it).
 
 **Values built in code.** Build them with the constructors of `haus.values`
 (spec §7, §11): each checks what it is given (`invalid-number`, `cannot-encode`,
@@ -171,9 +175,30 @@ value, and a string the type's rule rejects is `invalid-time` at the string
 (`$[0]` for `Date("2026-02-30")`), not `rule-rejected`. std/uuid's `Uuid` is a
 type with a rule like any other (`std/uuid#Uuid`).
 
-Rule text is read and checked without recursion: text nested to any depth
-and operator chains of any length cost no stack (§7.7), and a function's
-body is analysed once per combination of its arguments' kinds (§6.4).
+Rule text is read and checked without recursion: operator chains of any
+length cost no stack, and a function's body is analysed once per combination
+of its arguments' kinds (§6.4). A pattern or an expression nested deeper than
+2000 levels as written (§7.5's levels, before inlining: a call `f(…)` counts
+one level, as `len(…)` does) is not read on:
+`rule-too-large` where reading stops (§7.7; such text is over the limit of
+128 anyway). A number of more than 1000 characters is `number-too-long`
+while the file is read (§3.2); a `by` or `otherwise` text with a control or
+bidirectional character, U+2028 or U+2029 is `rule-invalid`, one of more
+than 512 characters `rule-too-large` (§4.1).
+
+**Load cost (§7.8, §9.6).** Each use of a pattern (each `is`, tag clause and
+named pattern's definition) costs `N + P × (P + R)`; a schema, all its files
+together (`packages.build` shares one `schema.LoadBudget` among them, each
+standard module counted once), loads at most 2²⁴, else `rule-too-large` at
+the use that passes it, or at the import of the standard module when that
+use is in one. `Schema.load_cost` is a file's own. Loading a use
+takes `O(N + P² + P × R)` operations on rows of `P + 1` bits: the edges are
+built top down (what follows each node's end), the rows of the positions
+whose sets meet come from the classes the alphabet is cut into, and the
+ambiguity check is the masked pair search of §9.6 (`pairSearch` in
+`src/rulelang/glushkov.zig`, kept on its own). A character is tested against
+a set by a binary search over its ranges (an ASCII mask below 128), or by
+the classes of the cached automaton.
 
 ## Packages
 
@@ -210,8 +235,19 @@ its rules are checked as a build's are.
 A codec (spec §13.4) lets the application choose the Zig type of a named type
 without arguments. It is selected by the type's **id**: `@haus-fmt/money@1#Money`
 for a package's type, `std/time#Date`, `prelude#Decimal`, and, for a file
-outside a package, `local#Name` (a schema loaded from text) or
-`./path/from/root.schema.haus#Name` (a file of a build). Without a codec a value
+outside a package, `./` and its path from the build's root without
+`.schema.haus`, the same in every binding (spec §13.3,
+`packages.identity.file-prefix`): `./order#Order` for `order.schema.haus` at
+the root, `./billing/order#Order` for `billing/order.schema.haus`. A schema
+loaded from text has no file name: its ids are `./schema#Name`. The names on
+the entry file's path from the root (its directories and its own name) must
+be path names as an import spells them (a letter, digit, `_` or `-`, then
+letters, digits, `_`, `-` or `.`): `My Schema.schema.haus` is
+`import-not-found`, before it is read. A package's `schema.haus` given as the
+entry file has the package's ids, and the package is one of the build's
+(`packageList`): it counts as a package given by its directory, so it
+replaces a copy of its name found in a folder, and a copy with other files
+given by its directory or as a value is `duplicate-package`. Without a codec a value
 decodes to its default host type, which keeps the value: a `Decimal` as its
 exact text, a std/time value as its checked text.
 
@@ -307,7 +343,7 @@ isn't equal, with another canonical form and hash: hash and sign parsed values.
 | Building | `haus_doc_new`; `haus_new_number` (any spelling, `invalid-number`), `haus_new_string` (`cannot-encode`), `haus_new_bytes`, `haus_new_array`, `haus_new_record` (`duplicate-key`), `haus_new_variant` (`invalid-tag`); each checks the default limits of §7 when the value is built (the lengths, `nesting-too-deep`, `too-many-nodes`: a doc records the depth and size of what is built in it), so writing a built value never fails |
 | Writing, comparing | `haus_stringify` (layout, indent, width), `haus_stringify_doc` (`HAUS_STREAM` as for `haus_format`), `haus_value_canonical`, `haus_value_hash`, `haus_value_equals`, `haus_value_compare` |
 | JSON | `haus_import_json`, `haus_to_haus_json`, `haus_from_haus_json`; with a type `haus_type_to_json`, `haus_type_from_json` |
-| Schemas | `haus_schema_load` (text; it imports std/time and std/uuid), `haus_schema_build` (a file, with the official packages built in, packages as values (`haus_package_value`), by directory, folder or in-memory trees, and a root), `haus_schema_warning_count`/`_warning`, `haus_schema_type`, `haus_type_id`, `haus_type_is_stream`; `haus_decode`, `haus_decode_text`, `haus_encode`, `haus_check_text` (all hints and every error, at most `HAUS_CHECK_MAX_ERRORS` (200) in the whole check, `haus_issues_stopped` when it stopped there; a syntax or limit error has an empty path, and its line and column), `haus_check_text_first` (the hints before the first error, and that error), and the one-call `haus_check`, `haus_to_json`, `haus_from_json` |
+| Schemas | `haus_schema_load` (text; it imports std/time and std/uuid), `haus_schema_build` (a file, with the official packages built in, packages as values (`haus_package_value`), by directory, folder or in-memory trees, and a root), `haus_schema_warning_count`/`_warning`, `haus_schema_type`, `haus_type_id`, `haus_type_is_stream`; `haus_decode`, `haus_decode_text`, `haus_encode` (flags: `HAUS_REVEAL_SECRETS`), `haus_check_text` (the hints, at most `HAUS_CHECK_MAX_HINTS` (200), `haus_issues_hints_left_out` counting the others, and every error, at most `HAUS_CHECK_MAX_ERRORS` (200) in the whole check, `haus_issues_stopped` when it stopped there; a syntax or limit error has an empty path, and its line and column), `haus_check_text_first` (the hints before the first error, and that error), and the one-call `haus_check`, `haus_to_json`, `haus_from_json`; the encoders (`haus_encode`, `haus_type_to_json`, `haus_to_json`, `haus_from_json`) take `int flags` and refuse a `Secret` (`cannot-encode` at it) unless it has `HAUS_REVEAL_SECRETS` |
 | Streams | `haus_stream_new` (strict or not), `haus_typed_stream_new` (a `Stream` type), `haus_stream_push`, `haus_stream_end` |
 
 **Statuses.** `HAUS_OK`, `HAUS_ERROR` (the `haus_error` has the code of §17,
@@ -345,7 +381,9 @@ the accessors see nothing in it, every writer, the canonical form, the hash,
 equality and order reject it (`cannot-encode`, with the secret's place in
 `path`: `$.pin`, `$[0].pin` for a doc's values; for equality and order the
 message says which operand), and `haus_secret_reveal` is the one call that gives
-out its value. `haus_encode` gives the data to write, in full. The C ABI is tested
+out its value. `haus_encode` gives the data to write, in full, only with
+`HAUS_REVEAL_SECRETS` (a HAUS_SECRET value or a built value at a `Secret`'s
+place is refused without it). The C ABI is tested
 from C, every function and status ([`test/c_api_test.c`](test/c_api_test.c)),
 and from Zig.
 
@@ -380,12 +418,13 @@ zig build           # zig-out/lib/libhaus.a, zig-out/include/haus.h, zig-out/lib
 ```
 
 The suite runner (`test/suite.zig`) runs `valid/`, `invalid/`, `positions/`,
-`equality/`, the stream cases (whole, byte by byte, character by character, and
+`equality/`, the schema and schema-based JSON cases encoded with and without
+`reveal_secrets` (their `secrets`), the stream cases (whole, byte by byte, character by character, and
 split at every position), the format suite with its idempotence and round-trip
 checks, `schema/invalid/`, `schema/*.cases.haus` (also with every attribute
 removed), `stream/typed.cases.haus`, `check/cases.haus`, `json/`,
 `packages/cases.haus` and `packages/rules.haus` (every case, `official-…` ones
-too; again with their packages given as file trees; the `npm` and `cargo`
+too, and the type ids of `ids`; again with their packages given as file trees; the `npm` and `cargo`
 cases and, on Windows, the `os: "unix"` ones are skipped with a count).
 `test/rules.zig` checks that the built-in official packages and standard
 modules are byte for byte the files of `../extensions` and `../spec/std`, and

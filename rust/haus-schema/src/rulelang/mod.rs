@@ -17,4 +17,6 @@ mod compile;
 mod pattern;
 pub mod syntax;
 
-pub use compile::{Arg, Compiled, Item, RuleError, Shapes, SingleCase, TypeItem, compile};
+pub use compile::{
+    Arg, Compiled, Item, MAX_LOAD_COST, RuleError, STD_TIME_COST, Shapes, SingleCase, TypeItem, compile, compile_in,
+};

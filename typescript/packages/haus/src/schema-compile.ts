@@ -185,8 +185,8 @@ export interface DeclarationOptions {
  * A TypeScript module declaring the file's types and their handles:
  *
  *   export type Order<H$ = {}> = { readonly placed: h$.Host<H$, "std/time#Instant", string>; … }
- *   export interface Order$ extends h$.TypeLambda { readonly type: h$.Host<this["hosts"], "app/order#Order", Order<this["hosts"]>> }
- *   export declare const Order: h$.Type<Order$, "app/order#Order">
+ *   export interface Order$ extends h$.TypeLambda { readonly type: h$.Host<this["hosts"], "./app/order#Order", Order<this["hosts"]>> }
+ *   export declare const Order: h$.Type<Order$, "./app/order#Order">
  *
  * Each type takes the codecs' host types `H$` (by type id), so that
  * `Schema.decode(schema, Order)` with a codec for `std/time#Instant` gives

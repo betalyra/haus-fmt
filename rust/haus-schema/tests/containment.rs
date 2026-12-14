@@ -250,7 +250,8 @@ fn relative_imports_stay_inside_the_root() {
     // By default the root is app: ../shared goes above it, and nothing is looked at.
     let e = Schema::load(app.path("app/main.schema.haus"), &Explicit::new()).unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::ImportOutsideRoot, "{e}");
-    assert!(e.to_string().contains("go above the build's root"), "{e}");
+    // The import as written, then the path it resolves to from the root (spec §13.3, packages.root.import-in-messages).
+    assert!(e.to_string().contains("../shared/money: ../shared/money.schema.haus is above the build's root"), "{e}");
     // A link out of the root is not followed, nor looked behind: not found,
     // without saying where it points.
     fs::create_dir_all(app.path("app/sub")).unwrap();
@@ -278,6 +279,12 @@ fn relative_imports_stay_inside_the_root() {
     let options = Options { root: Some(&elsewhere), ..Options::default() };
     let e = Schema::load_with(app.path("app/main.schema.haus"), &options).unwrap_err();
     assert_eq!((e.code(), e.path(), e.position()), (Some(ErrorCode::ImportOutsideRoot), None, None), "{e}");
+    // The root is checked before the entry file is read: a file too large to read is not opened.
+    write(&app.path("app/main.schema.haus"), &format!("type R = Int\n//{}", "x".repeat(1024 * 1024)));
+    let e = Schema::load_with(app.path("app/main.schema.haus"), &options).unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::ImportOutsideRoot), "{e}");
+    let e = haus_schema::Sources::read_with_root(app.path("app/main.schema.haus"), Some(&elsewhere)).unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::ImportOutsideRoot), "{e}");
 }
 
 /// A directory that can't be listed can't show how a name in it is spelled:

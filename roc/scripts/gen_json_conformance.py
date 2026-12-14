@@ -67,7 +67,8 @@ modules = ["SchemaBased"]
 schema_based = SUITE / "json" / "schema-based.schema.haus"
 (OUT / "SchemaBased.roc").write_text(haus_gen("roc", str(schema_based), "--module", "SchemaBased", "--json"), encoding="utf-8")
 # Every kind of type, with JSON: these only have to compile.
-for schema in sorted((SUITE / "schema").glob("*.schema.haus")):
+# many-types.schema.haus (10,001 types) is left out, as in gen_schema_conformance.py.
+for schema in sorted(s for s in (SUITE / "schema").glob("*.schema.haus") if s.name != "many-types.schema.haus"):
     module = pascal(schema.name.removesuffix(".schema.haus")) + "Json"
     modules.append(module)
     (OUT / f"{module}.roc").write_text(haus_gen("roc", str(schema), "--module", module, "--json"), encoding="utf-8")

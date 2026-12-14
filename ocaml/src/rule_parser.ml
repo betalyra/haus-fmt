@@ -69,6 +69,7 @@ let str st =
    followed by a digit, `_` or a `.` that doesn't start `..`. *)
 let nat st : lit =
   if P.eof st || not (is_digit (P.peek st)) then syntax st ("expected a number, found " ^ P.describe st);
+  let l0 = st.P.line and c0 = st.P.col and p0 = st.P.pos in
   let b = Buffer.create 8 in
   if P.peek st = '0' then (Buffer.add_char b '0'; P.adv1 st)
   else begin
@@ -78,6 +79,8 @@ let nat st : lit =
       if (not (P.eof st)) && is_digit (P.peek st) then (Buffer.add_char b (P.peek st); P.adv1 st) else continue := false
     done
   end;
+  (* at most 1000 characters, its `_` counted, as a core number literal (§3.2) *)
+  if st.P.pos - p0 > 1000 then Error.raise_at "number-too-long" l0 c0 "a number longer than 1000 characters";
   if (not (P.eof st)) && (is_digit (P.peek st) || P.peek st = '_' || (P.peek st = '.' && byte st 1 <> 46)) then
     syntax st ("a number can't be followed by " ^ P.describe st);
   let digits = Buffer.contents b in

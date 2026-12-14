@@ -13,7 +13,7 @@ use crate::pieces::{Piece, Pieces};
 use annotate_snippets::Renderer;
 use haus::json::Json;
 use haus::{ErrorCode, Limits};
-use haus_schema::{CheckOptions, Explicit, MAX_ERRORS, Manifest, Options, Schema, StreamCheck};
+use haus_schema::{CheckOptions, Explicit, MAX_ERRORS, MAX_HINTS, Manifest, Options, Schema, StreamCheck};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::io::{self, Read, stdout};
@@ -32,6 +32,8 @@ struct Report {
     diagnostics: Vec<Diagnostic>,
     /// The check stopped at the cap ([`MAX_ERRORS`]): the file may have more.
     stopped: bool,
+    /// The hints found past their cap ([`MAX_HINTS`]): not shown.
+    hints_left_out: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -40,9 +42,14 @@ enum Kind {
     Schema,
 }
 
+/// What the schema found in a data file: the schema's label, the
+/// diagnostics, whether the check stopped at the cap on errors, and how many
+/// hints it left out past theirs.
+type DataReport = (Option<String>, Vec<Diagnostic>, bool, usize);
+
 impl Report {
     fn new(name: String, kind: Kind) -> Report {
-        Report { name, kind, schema: None, error: None, diagnostics: vec![], stopped: false }
+        Report { name, kind, schema: None, error: None, diagnostics: vec![], stopped: false, hints_left_out: 0 }
     }
 
     fn errors(&self) -> usize {
@@ -73,6 +80,8 @@ impl Report {
         m.add("diagnostics", Json::Array(self.diagnostics.iter().map(Diagnostic::to_json).collect()));
         // Only when it did, so that the document of a complete check stays as it was.
         m.opt("stopped", self.stopped.then(|| b(true)));
+        // How many hints past the cap aren't listed (spec §14, schema.check.hints-cap).
+        m.opt("hintsNotShown", (self.hints_left_out > 0).then(|| n(self.hints_left_out)));
         m.into()
     }
 }
@@ -82,11 +91,26 @@ enum Shown<'a> {
     Diagnostic(&'a Diagnostic),
     /// The check stopped at the cap, in the value starting on this line.
     Stopped(usize),
+    /// So many hints past their cap weren't shown.
+    HintsLeftOut(usize),
 }
 
 /// The note that a check stopped at the cap (spec §14, "Every error").
 fn stopped_note(name: &str) -> String {
     format!("note: {name}: stopped after {MAX_ERRORS} errors; there may be more\n\n")
+}
+
+/// The note that hints past their cap weren't shown (spec §14, schema.check.hints-cap).
+fn hints_note(name: &str, left_out: usize) -> String {
+    format!("note: {name}: {} not shown (after {MAX_HINTS})\n\n", more_hints(left_out))
+}
+
+/// `4900 more hints`, `1 more hint`.
+fn more_hints(n: usize) -> String {
+    match n {
+        1 => "1 more hint".to_owned(),
+        n => format!("{n} more hints"),
+    }
 }
 
 /// Where a data file's schema is.
@@ -222,6 +246,10 @@ fn text(checker: &mut Checker, targets: &[Target], renderer: &Renderer) -> Statu
                         output::write(&render(d, &name))
                     }
                     Shown::Stopped(line) => output::write(&stopped_note(&format!("{name}:{line}"))),
+                    Shown::HintsLeftOut(left_out) => {
+                        tally.hints += left_out;
+                        output::write(&hints_note(&name, left_out))
+                    }
                 };
                 match checker.check_stream(io::stdin().lock(), &mut show) {
                     Ok(Some(e)) => {
@@ -244,6 +272,10 @@ fn text(checker: &mut Checker, targets: &[Target], renderer: &Renderer) -> Statu
                 }
                 if report.stopped {
                     out.push_str(&stopped_note(&name));
+                }
+                if report.hints_left_out > 0 {
+                    tally.hints += report.hints_left_out;
+                    out.push_str(&hints_note(&name, report.hints_left_out));
                 }
                 output::write(&out)
             }
@@ -327,7 +359,8 @@ impl Checker {
                     Target::File(path) => adjacent_schema(path),
                     _ => None,
                 };
-                (report.schema, report.diagnostics, report.stopped) = self.check_data(adjacent, &bytes);
+                (report.schema, report.diagnostics, report.stopped, report.hints_left_out) =
+                    self.check_data(adjacent, &bytes);
             }
         }
         report
@@ -357,21 +390,22 @@ impl Checker {
         CheckOptions { first: self.first, limits: self.limits }
     }
 
-    /// A data file: syntax errors, then what its schema finds, and whether
-    /// that stopped at the cap. A `Stream` is checked item by item: a syntax
-    /// error ends its check, after the issues of the items before it.
-    fn check_data(&mut self, adjacent: Option<PathBuf>, bytes: &[u8]) -> (Option<String>, Vec<Diagnostic>, bool) {
+    /// A data file: syntax errors, then what its schema finds, whether that
+    /// stopped at the cap, and the hints left out past theirs. A `Stream` is
+    /// checked item by item: a syntax error ends its check, after the issues
+    /// of the items before it.
+    fn check_data(&mut self, adjacent: Option<PathBuf>, bytes: &[u8]) -> DataReport {
         let text = match diagnostic::utf8(bytes) {
             Ok(text) => text,
-            Err(d) => return (None, vec![*d], false),
+            Err(d) => return (None, vec![*d], false, 0),
         };
         let syntax = haus::parse_with(text, &self.limits).err();
         match (syntax, self.checking(adjacent)) {
             (Some(e), checking) if !matches!(&checking, Some((_, Ok(c))) if c.stream()) => {
-                (None, vec![Diagnostic::syntax(&e, Some(text))], false)
+                (None, vec![Diagnostic::syntax(&e, Some(text))], false, 0)
             }
-            (_, None) => (None, vec![], false),
-            (_, Some((label, Err(diagnostics)))) => (Some(label), diagnostics, false),
+            (_, None) => (None, vec![], false, 0),
+            (_, Some((label, Err(diagnostics)))) => (Some(label), diagnostics, false, 0),
             (_, Some((label, Ok(c)))) => {
                 let report = c.schema.check_text_report(&c.type_name, text, &self.options());
                 let diagnostics = (report.issues.iter())
@@ -380,7 +414,7 @@ impl Checker {
                         None => Diagnostic::issue(i, text),
                     })
                     .collect();
-                (Some(label), diagnostics, report.stopped)
+                (Some(label), diagnostics, report.stopped, report.hints_left_out)
             }
         }
     }
@@ -477,10 +511,13 @@ impl Checker {
                     }
                 }
                 (Some(Some(c)), None) => {
-                    let (diagnostics, more, stopped) = self.check_piece(c, &piece, seen);
+                    let (diagnostics, more, stopped, left_out) = self.check_piece(c, &piece, seen);
                     diagnostics.iter().try_for_each(|d| show(Shown::Diagnostic(d)))?;
                     if stopped {
                         show(Shown::Stopped(piece.line))?;
+                    }
+                    if left_out > 0 {
+                        show(Shown::HintsLeftOut(left_out))?;
                     }
                     // --first: the first error ends the checks.
                     let failed = diagnostics.iter().any(|d| d.severity == Severity::Error);
@@ -490,24 +527,30 @@ impl Checker {
             }
             seen += piece.values.len();
         }
+        // One cap on hints for the whole stream: how many it left out, at the end.
+        match stream.map(|s| s.hints_left_out()) {
+            Some(left_out) if left_out > 0 => show(Shown::HintsLeftOut(left_out))?,
+            _ => {}
+        }
         Ok(None)
     }
 
     /// What the schema finds in a value of a stream whose type isn't a
     /// `Stream` (or has parameters), after `seen` others; whether the values
-    /// after it are still to be checked; and whether its check stopped at the cap.
-    fn check_piece(&self, c: &Checking, piece: &Piece, seen: usize) -> (Vec<Diagnostic>, bool, bool) {
-        let Some(def) = c.schema.definition(&c.type_name) else { return (vec![], false, false) };
+    /// after it are still to be checked; whether its check stopped at the
+    /// cap; and the hints it left out past theirs.
+    fn check_piece(&self, c: &Checking, piece: &Piece, seen: usize) -> (Vec<Diagnostic>, bool, bool, usize) {
+        let Some(def) = c.schema.definition(&c.type_name) else { return (vec![], false, false, 0) };
         // A type with parameters can't describe a whole file: said once, at the first value.
         let more = def.params.is_empty() && seen == 0;
         if piece.values.is_empty() && seen > 0 {
-            return (vec![], more, false);
+            return (vec![], more, false, 0);
         }
         if seen > 0 {
             let message = format!("expected one value ({} is not a Stream), found more than one", c.type_name);
             let mut d = Diagnostic::new(Severity::Error, ErrorCode::NotOneValue, message);
             d.path = Some("$".to_owned());
-            return (vec![piece.place(d, value_span(&piece.text))], false, false);
+            return (vec![piece.place(d, value_span(&piece.text))], false, false, 0);
         }
         let report = c.schema.check_text_report(&c.type_name, &piece.text, &self.options());
         let diagnostics = report
@@ -518,7 +561,7 @@ impl Checker {
                 piece.place(Diagnostic::issue(&i, &piece.text), span)
             })
             .collect();
-        (diagnostics, more, report.stopped)
+        (diagnostics, more, report.stopped, report.hints_left_out)
     }
 
     /// The schema of a data file: --schema, else `x.schema.haus` next to
@@ -561,10 +604,15 @@ pub(crate) fn value_span(text: &str) -> Range<usize> {
     }
 }
 
-/// `x.schema.haus` next to the data file `x.haus`, if there is one.
+/// `x.schema.haus` next to the data file `x.haus`, if there is one: a
+/// regular file, not a symbolic link. Nobody named it, so it is not followed
+/// anywhere (a repository could link it to any file the checker can read,
+/// and its excerpts would print that file's lines), as no relative import is
+/// (spec §13.3).
 fn adjacent_schema(path: &Path) -> Option<PathBuf> {
     let stem = path.file_name()?.to_str()?.strip_suffix(".haus")?;
-    Some(path.with_file_name(format!("{stem}.schema.haus"))).filter(|p| p.is_file())
+    Some(path.with_file_name(format!("{stem}.schema.haus")))
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file()))
 }
 
 /// Why a check couldn't run at all (exit code 2): with --json, the

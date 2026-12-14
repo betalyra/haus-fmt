@@ -675,6 +675,11 @@ proofs still read the first:
 | `loadDefs` | `loadDefsFast` (`loadDefs_eq_fast`) | copied the list of types so far and looked through the names so far, at each definition |
 | `Auto.step` | `stepFast` (`step_eq_stepFast`) | looked through the states reached so far for each edge |
 | `Auto.ambiguous` | `ambiguousFast` (`ambiguous_eq_ambiguousFast`) | sorted both states' ranges for every pair state |
+| `Core.auto` | `autoFast` (`auto_eq_autoFast`, [AutoFast](Haus/RuleLang/Proofs/AutoFast.lean)) | kept every repeat in the `after` lists (127 stars around 256 alternatives: 8 million edges for `groupFollow`), computed `after` lists for parts without positions, copied `first`/`last` through `""` parts; the fast pass cuts each `after` list to its first occurrences with a hash set (`groupFollow` keeps first occurrences per source, `groupFollow_congr`, `flwF_spec`) |
+| `Auto.maskedC`, `Auto.masked` | `maskedCF`, `maskedF` (`maskedC_eq_fast`, `masked_eq_fast`, [MaskedFast](Haus/RuleLang/Proofs/MaskedFast.lean)) | hash sets of pairs and rows, a state's targets recomputed per row, every row's bits looked at; the fast search is the same search step for step (simulation `MRel`): pairs found as bit rows (natural numbers) and a flat table, rows taken as a flat table, targets and `meets` rows computed once (when first needed), a row whose `T(q) ∧ meets(x) ∧ ¬seen[x]` is zero skipped, and none of `x`'s once `meets(x) ⊆ seen[x]`; `meets` of two sorted sets in one pass (`meetsSorted_iff`) |
+| `compilePat` | `compilePatFast` (`compilePat_eq_fast`) | built the automaton twice (for the check and the match); a pattern without positions or tags takes the automaton of `""` (`auto_plain`) |
+| `expand` | `expandFast` (`expand_eq_fast`) | appended each part of a sequence to the list so far (62,000 `""`) |
+| `Core.shift` | `shiftFast` (`shift_eq_fast`) | copied a named pattern's body to shift its tags by 0 |
 
 The rules parser (`RuleLang.Parse`) has no proofs over its insides; it
 gathers lists last first and reads example values with the file's fuel.
@@ -929,3 +934,116 @@ step 4) as fast (`Tests.lean`, `reorderRule`).
   inlined expression is not proven. For the cost, it isn't needed: the
   bound is proven against `sizeForm` and `depthForm` themselves, the numbers
   step 4 compares with the limits.
+
+### The load cost of a file (rules.md §7.8, 2026-12-13)
+
+Definitions (`Load.lean`): `loadBudget` (2²⁴, the one place to change B),
+read through the new field `LoadEval.budget` (default `loadBudget`; tests
+load with a smaller one, `Tests.lean`, `loadsWith`); `CharSet.merged`
+(sorted, overlapping or adjacent ranges joined: the runs), `Core.ranges`,
+`patRanges` (R, computed as `patFacts` computes P), `useCost env p =
+P · (P + R)`, `ruleCost` (a type's tag clause and `is` conditions).
+`loadPat` and `loadType` take `spent`, the file's cost so far, and in their
+size step check `spent + cost ≤ budget` (`rule-too-large`) before step 5 and
+any automaton; `loadDefs` threads it, a named pattern's definition counting
+as a use. Also new: texts (`textsChars` in step 3, `rule-invalid`;
+`textsLength`, 512, in step 4), numbers of more than 1000 characters
+(`number-too-long`, a new `ErrCode`, in the parser). The proofs over
+`loadPat`/`loadType`/`loadDefs` changed only by the new argument and the new
+binds. Core §14: `maxInstances` counts instances of generic types only
+(`genericCount`).
+
+Theorems ([`LoadCost`](Haus/RuleLang/Proofs/LoadCost.lean)):
+
+| Theorem | Says |
+|---|---|
+| `searchC_fst`, `ambiguousC_fst` | The search with its work counted (one unit per pair state taken from the work list, one per pair of edges out of its states) answers as `search` / `ambiguous` |
+| `ambiguousC_le`, `auto_ambiguousC` | Its work is at most `(2 (P + 1)² + 1) · (1 + E²)`, `P` the positions, `E` the automaton's edges (`edgeCount`) |
+| `stepCost_le_edges`, `runCost_le_edges`, `auto_runCost_le_edges` | Matching a text of length `L` costs at most `(L + 1) · (P + 1 + E)` units: the live states are distinct, so a step follows each edge at most once |
+
+Not proven: `E ≤ P · (P + 1)` for a pattern that loads (so the bounds are
+not yet in P and R alone), the work of building the automaton (`glushkov`,
+`groupFollow`) and of `meetingPairs`' sorting. The model is not
+`O(P · (P + R))` in any case: its `glushkov` appends lists (`"a"* "b"* …`
+with P positions copies about P³/6 edges), its search can visit about
+`P²/4` pair states with `P²/4` successors each (two starred alternations of
+k sets each, every set of one meeting every set of the other: P⁴/16 pairs of
+edges against a cost of 4k³), and a pattern of no position, `({c1: ""} |
+"") … ({cn: ""} | "") "a"`, has 2ⁿ readings of the empty text, which
+`glushkov` lists before the search rejects it (n = 12: 23 s; the bindings
+reject it at once).
+
+Linear loading (R1-M4), compiled code proven equal: `kindOf` →
+`kindOfFast` (`kindOf_eq_fast`: functions looked up through an index of
+chunks of 1, 2, 4, … definitions, each built when first reached, instead of
+walking the list per call), `scopePat` → `scopePatFast` and `captureVars`
+→ `captureVarsFast` (`scopePat_eq_fast`, `captureVars_eq_fast`: hash sets
+for the names bound and present), the unused-function check
+(`checkCalled_eq_fast`), and the parser's check of local names (a hash
+set). Measured with `haus-rulelang` (before → after): function chain
+20,000 2.04 → 0.11 s, 40,000 8.63 → 0.22 s, 100,000 78.3 → 0.56 s; nested
+captures 20,000 1.33 → 0.02 s, 40,000 5.87 → 0.05 s, 100,000 41.2 → 0.13 s.
+
+### The load cost revised (D11) and one budget per schema (2026-12-13)
+
+The cost of a use is `N + P · (P + R)` (`useCost`, `N` = `patFacts`'
+`nodes`); the budget 2²⁴ is the schema's, shared by every file it loads:
+the package compile (`Packages.compile`, `checkPackages`) loads the
+standard modules reached, the application's schema files the run read (the
+entry and its relative imports, `appFiles`; for their cost only: an error of
+their own rules stays the schema-file checker's), then each reached
+package, each file once, on top of the cost so far (`loadWithFrom`,
+`defsCost`); a rules file run alone is one schema. Package rules suite
+19/19 (with D12's two cases). `Packages.Compile` checks the spec's numbers: `std/time`
+75,543, `std/uuid` 3,790, `@haus-fmt/money` 22.
+
+The plain pair search (`ambiguous`) stays the specification. New:
+
+| Theorem | Says |
+|---|---|
+| `Auto.masked_eq_ambiguous` ([MaskedSearch](Haus/RuleLang/Proofs/MaskedSearch.lean)) | The masked search of §9.6 (rows `T(p) ∧ ¬taken[q]`, `T(q) ∧ meets(x) ∧ ¬seen[x]`, each `(x, q)` row once, the test `T(p) ∧ T(q)` for `p ≠ q`, the stops at both final / two final tag sequences / two edges to one target with different tags) answers as `ambiguous`, on an automaton whose edges stay in range, whose `pairStep` steps on shared characters, whose `meetsAt` is "a character in both", and whose every position has a character and a path to the end |
+| `auto_masked_eq`, `auto_masked_eq_false_iff` | Hence on every `Core.auto` with no tag in a repetition, sets well formed and **every set non-empty** (`Core.SetsNonempty`): `masked = ambiguous`, false exactly when the pattern is unambiguous |
+| `Auto.maskedC_le`, `auto_maskedC_le` | At most `2 + 2 P (P + 1) ≤ 2 (P + 1)²` row operations |
+| `emp_compile_verdict`, `emp_none_ambiguous` ([EmptyReadings](Haus/RuleLang/Proofs/EmptyReadings.lean)) | `compilePat` first rejects a node with two empty readings (`Core.emp`, linear, before the automaton): same verdict as `ambiguous` (sets non-empty) |
+| `emp_glushkov_empty` | After that test every node's `empty` list has at most one entry |
+| `mem_followTD_nil`, `mem_flw_nil` ([FollowTD](Haus/RuleLang/Proofs/FollowTD.lean)) | `Core.auto` now builds the edges top down (`Core.flw`: `fl` bottom up, `after(n)` top down, edges in front of an accumulator): exactly Glushkov's edges as sets, no hypothesis |
+| `useWork_le`, `schemaWork_le` ([UseWork](Haus/RuleLang/Proofs/UseWork.lean)) | A use's work (edges `2N`, meets rows `P(2R + 1)` by the note's method, the masked search) is at most `2 · (N + P(P + R)) + 3P + 2` row operations of the expanded core; uses whose costs sum to at most `B`: `2B` plus `3P + 2` each |
+
+Why `SetsNonempty`: with an empty set, `({c: ""} | "") X` reads no text and
+is unambiguous by §5.5, yet its first part has two empty readings, and in
+`("a" | "a") X` the test `T(p) ∧ T(q)` stops at the pair of the two `"a"`
+on the target `X`, which no text reaches. Loading never builds an empty set (the grammar
+gives a `chars` definition at least one item), but `CharSet.Ok` in
+`Proofs.LoadPatterns` doesn't record it, so the theorems take it as a
+hypothesis. Not proven: that the core's `N`, `P`, `R` are those `useCost`
+computes without expanding (so the constant on `useCost` itself, expected
+about 4: the core's nodes are up to about twice the pattern's); the meets
+rows (the model doesn't build them by atoms); the spec note's "one tag
+sequence per first/last position per node" stop (the model stops on two
+final tag sequences and on `twoTags` in the search instead, which the
+theorem covers).
+
+`compilePat` now runs: `Core.emp` (no automaton is built at a node with two
+empty readings: its `.2` is then `default`; `compilePat_auto` gives the
+automaton of every pattern that compiles), then `Core.ambiguityCheck`: the
+masked search when the pattern passes a linear test of the hypotheses
+(`starsUntaggedB`, `setsOkB`: non-empty, well-formed sets), else
+`ambiguous`; `ambiguityCheck_eq`: it is `ambiguous` on every core, no
+hypothesis. `shareTarget` runs with `T(q)` in a hash set
+(`shareTarget_eq_fast`).
+
+Measured (`haus-rulelang`, `haus-ref`): `({c1: ""} | "") … ({c12: ""} |
+"") "a"` 27.7 → 0.36 s, with `c31` (limits-load-cost [16]) killed after
+5 min (memory) → 0.015 s (rule-invalid); the regenerated
+limits-load-cost batch (20 sections, nested stars 126 × 256 at the budget
+included) 5.1 s; the schema suite 61.8 → 2.8 s
+(`many-types.schema.haus`, 20,000 types: 61 → 1.5 s): the schema-file
+parser measured the text left at every definition (`typeDecl`, `items`:
+now the item loop's fuel), and `csimp`s proven equal give `Source` an index
+by name (`Source.lookup_eq_fast`), hash sets for `declareDefs` and
+`rootInsts`, `F.fuel`/`env.fuel`/`F.defs.length` counted once (`envOf`,
+`guarded`, `spreadCycle?`), and `iterReach` stopping at a round that adds
+nothing. Left: `guarded`'s `whnf` looks names up in the decoder's `Env`
+list (about 0.7 s twice at 20,000 types). The D7 scope: `parseManifest`
+refuses a name in `@haus-fmt/` that isn't an official package's
+(`reservedName`); the package rules suite passes 19/19.

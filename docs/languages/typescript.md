@@ -77,7 +77,7 @@ const schema = Result.flatMap(await Sources.read("order.schema.haus", nodeFiles)
 const order = Result.flatMap(schema, (s) => Schema.decode(s, Root)(text))   // Result<Root, HausError>
 ```
 
-`Sources.read` is the only step that reads files, and it reads them through the file access you give it: `@haus-fmt/haus` itself never touches a file system, so it runs on the web, Bun and Node alike. `nodeFiles` (from `@haus-fmt/haus/node`, for Node and Bun) reads from disk with every check of a real file system: no link followed, regular files only, the file opened the one looked at. Anything else is a `Files`, two methods (`read` and `list`) that may answer at once or with a Promise:
+`Sources.read` is the only step that reads files, and it reads them through the file access you give it: `@haus-fmt/haus` itself never touches a file system, so it runs on the web, Bun and Node alike. `nodeFiles` (from `@haus-fmt/haus/node`, for Node and Bun) reads from disk with every check of a real file system: no link followed, regular files only (opened without blocking, so a FIFO or a device never holds a read up), the file opened the one looked at. On Windows Node has no open that refuses a link: there `lstat` must see a regular file and the opened file must be that one (device and inode), which stands in. Node can't open a file in a directory it holds open (no `openat`), so a file is opened by the path the read checked name by name: on Linux the opened file's real path is read back from `/proc/self/fd` and must be that path, so a directory on it swapped for a link after the check is caught. On macOS and Windows there is no such check: the directory's real path is checked again just before the open, and a directory swapped for a link in the moment between the two can still be followed (the file opened is still a regular file). Anything else is a `Files`, two methods (`read` and `list`) that may answer at once or with a Promise:
 
 ```ts
 import { Files, Sources } from "@haus-fmt/haus"
@@ -95,7 +95,7 @@ const remote: Files = {
 const fetched = await Sources.read("order.schema.haus", remote)
 ```
 
-Whatever the file access, the read is the same (spec §13.3): relative imports stay inside the build's root, each name is listed by its directory with that spelling, a file inside a package is imported by the package's name, and sizes are checked. `Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you already have. With [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import), a schema file is a module that exports its compiled `schema` and a handle per type, and a data file is a module, typed and checked by the schema next to it. It works with Node, tsx, Vite and `tsc` 7.1.
+Whatever the file access, the read is the same (spec §13.3): relative imports stay inside the build's root, each name is listed by its directory with that spelling, a file inside a package is imported by the package's name, and sizes are checked. `Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you already have. The compiled schema has a handle for each type of the entry file by name (`schema.types.Root`, `schema.streams.Log`), each with its id (`schema.types.Root.id`, `./order#Root`). The entry file's name and the directories from the root to it must be names an import could spell (letters, digits, `_`, `-`, `.`): `My Schema.schema.haus` is [`import-not-found`](/docs/errors#import-not-found). A package's `schema.haus` given as the entry file is that package: its types have the package's ids (`@acme/orders@1#Order`) and it is among `schema.packages`. With [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import), a schema file is a module that exports its compiled `schema` and a handle per type, and a data file is a module, typed and checked by the schema next to it. It works with Node, tsx, Vite and `tsc` 7.1.
 
 A value that doesn't fit is a `Failure` with its place and a code:
 
@@ -108,7 +108,7 @@ Schema.decode(schema, Root)(text.replace("id: 7", `id: "7"`))
 
 ## Packages and rules
 
-The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Nothing is looked for: every other package is given, as a library's value or a directory.
+The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Nothing is looked for: every other package is given, as a library's value or a directory. Two different packages with one name given to a compile fail it when it starts ([`duplicate-package`](/docs/errors#duplicate-package)), whether a schema imports the name or not, and a package whose name is in the scope `@haus-fmt/` but isn't built in is [`package-manifest`](/docs/errors#package-manifest) (in a folder, it is skipped).
 
 ```ts
 import { Package, readPackage, Sources } from "@haus-fmt/haus"
@@ -116,12 +116,14 @@ import { nodeFiles } from "@haus-fmt/haus/node"
 
 const sources = await Sources.read("order.schema.haus", nodeFiles, { packages: ["vendor/acme"], folders: ["schemas"] })
 const acme = await readPackage("vendor/acme", nodeFiles)                         // a package value
-const ids = Package.make({ manifest, schema })                                  // or one from plain data
+const ids = Package.make({ manifest, schema })                                  // or one from plain data: a Result
 ```
+
+`readPackage` and `Package.make` give a `Result`: take the `Package` out before `Sources.withPackage(pkg)`. Anything that isn't a `Package` given to `withPackage` throws a `TypeError` right away, as other misuse does.
 
 Every rule is checked, always: the rules of your schema files, of the standard modules and of every package, each written beside its type in the [rule language](/docs/spec/rules). A package's rules are in its `schema.haus`, so they come with it; there is nothing to supply and nothing to switch off. `Money(44.40, Eur)` is rejected (`rule-rejected`), since `Eur` is not three capital letters. A rule that doesn't load fails the compile at its place (`rule-invalid`); a package whose manifest still has the field `rules` of packages draft 0.2 is [`package-manifest`](/docs/errors#package-manifest) at the import that reaches it. An import of the former package `@haus-fmt/uuid` fails with a hint to import `std/uuid`.
 
-A rule is handed the value its type's schema decoded without any codec, also when you set codecs for the type or for types inside it: `BBox`'s rule sees its corners as decoded `LatLng`s, whatever your codec for `LatLng` makes of them. A value it rejects is [`rule-rejected`](/docs/errors#rule-rejected) at the type's place (inside a `Secret`, [`invalid-secret`](/docs/errors#invalid-secret)): a `HausRuleRejectedError` with the type's id as `type`, so you can map it to text of your own, and the rule's message as the reason. Encoding it is `cannot-encode`. A std/time string that its type's rule rejects is [`invalid-time`](/docs/errors#invalid-time) at the string instead (the types are built in).
+A rule is handed the value its type's schema decoded without any codec, also when you set codecs for the type or for types inside it: `BBox`'s rule sees its corners as decoded `LatLng`s, whatever your codec for `LatLng` makes of them. A value it rejects is [`rule-rejected`](/docs/errors#rule-rejected) at the type's place (inside a `Secret`, [`invalid-secret`](/docs/errors#invalid-secret)): a `HausRuleRejectedError` with the type's id as `type` (`@haus-fmt/money@1#Currency`, `std/uuid#Uuid`; a type of your own files `./order#Order`, `./` and its path from the build's root, so it never looks like a package's or a standard module's), so you can map it to text of your own, and the rule's message as the reason. Encoding it is `cannot-encode`. A std/time string that its type's rule rejects is [`invalid-time`](/docs/errors#invalid-time) at the string instead (the types are built in).
 
 ```ts
 const r = Schema.decode(schema, Root)(text.replace("EUR", "Eur"))
@@ -132,7 +134,7 @@ if (Result.isFailure(r) && r.failure instanceof HausRuleRejectedError) {
 }
 ```
 
-Checking only, as tools do (`checkText(schema, "Root", text)`), checks the same rules on the same values, on by default: checking and decoding accept the same values and reject the others with the same code, at the same place. Given a schema file alone, it checks the rules of that file and of what it imports.
+Checking only, as tools do (`checkText(schema, "Root", text)`), checks the same rules on the same values, on by default: checking and decoding accept the same values and reject the others with the same code, at the same place. Given a schema file alone, it checks the rules of that file and of what it imports. A check reports at most `MAX_ERRORS` (200) errors, then stops (`stopped`), and at most `MAX_HINTS` (200) hints, counting the rest (`moreHints`); each issue's `path` is the place whole, and `shownPath(issue)` gives it as a tool shows it, each key cut at 40 characters. `inferSchema` gives at most 100 problems and counts the rest (`more`). A schema's patterns have one load budget ([rules.md §7.8](/docs/spec/rules)), shared by every file it loads (the files it imports, the standard modules and packages it reaches, each once), each use costing its nodes + positions × (positions + ranges): past it, `rule-too-large`. Anything within it loads in well under a second.
 
 ## Codecs
 
@@ -159,6 +161,17 @@ const shopCurrency = Codec.make(Currency, {
 })
 const r = Result.flatMap(Schema.withCodec(schema, shopCurrency), (s) => Schema.decode(s, Root)(text))   // Result<Root, HausError<UnsupportedCurrency>>
 if (Result.isFailure(r) && r.failure instanceof HausCodecRejectedError) r.failure.cause   // UnsupportedCurrency
+```
+
+A codec for a type of your own files takes its handle by name from the compiled schema, so you never write its id: `schema.types.Sku` (its `id` is `./order#Sku`, `./` and the file's path from the build's root without `.schema.haus`), the stream types in `schema.streams`. With `@haus-fmt/import` the module's exports are the same handles, typed.
+
+```ts
+const withSkus = Result.flatMap(schema, (s) =>
+  Schema.withCodec(s, Codec.make(s.types.Sku!, {      // s.types.Sku.id: "./order#Sku"
+    decode: (code) => Result.succeed(new Sku(code as string)),
+    encode: (sku) => Result.succeed(sku.code),
+  })),
+)
 ```
 
 A value a rule rejects is the rule's (`rule-rejected`), never a codec's. Inside a `Secret` either is `invalid-secret`; a failing `encode` is `cannot-encode`. The JSON form (`errorJson`) has `type`, never the cause. Two for one type, or one for a type that can't have one (a generic type, a `Stream`), are mistakes of your configuration; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec).

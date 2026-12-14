@@ -3,9 +3,15 @@
 
    The decoded tree ([Decoded.t], re-exported here) is the binding's generic
    result. Each type's rule (rules.md) is checked on it where the type is
-   decoded, after its parts and before its codec (§9.1). *)
+   decoded, after its parts and before its codec (§9.1).
+
+   The work is linear in the value (spec §7, "Work"; §9.8): each value is
+   visited once, a record's fields and a variant's cases are found in tables
+   made once per type ([Types.record_table], [Types.variant_table]), and a
+   work budget of 16 steps per value of the input guards the decoder. *)
 
 open Types
+module SSet = Set.Make (String)
 
 type t = Decoded.t =
   | Int of string  (** the integer, normalized: -0 is 0 *)
@@ -47,9 +53,22 @@ let path_string (rev_steps : step list) =
    `codec-rejected`. *)
 type error = { code : string; path : string; message : string; detail : string option }
 
-type issue = Err of error | Hint of string * string | Syntax of Error.t
+(* [Stopped]: the check stopped reporting errors or hints at its cap (spec
+   §14, "Every error"), with what it says about it. *)
+type issue = Err of error | Hint of string * string | Syntax of Error.t | Stopped of string
 
 exception Failed of error
+
+(* The caps of a check that reports every error (spec §14): 100 errors for
+   the whole check, a stream's items together, after which it stops; 100
+   hints, after which it counts the others without reporting them. So a
+   hostile input costs bounded work in messages: a path is built only for an
+   issue reported. *)
+let max_errors = 100
+let max_hints = 100
+
+(* The work budget of one decode (spec §9.8): steps per value of the input. *)
+let steps_per_value = 16
 
 (* ── the program's codecs (core §13.4, spec/packages.md §7): they choose
    host types, after the schema's check, and carry no rules ── *)
@@ -69,6 +88,9 @@ type ctx = {
   rules : bool;  (** check the types' rules (off for a rule's examples, rules.md §4.4) *)
   mutable issues : issue list;  (** reversed *)
   mutable errors : int;
+  mutable hints : int;  (** hints found, reported or not *)
+  steps : int ref;  (** shared with the decode of a Secret's content *)
+  budget : int ref;
 }
 
 exception Stop
@@ -77,9 +99,24 @@ let error ctx code path message ?detail () =
   let e = { code; path = path_string path; message; detail } in
   ctx.issues <- Err e :: ctx.issues;
   ctx.errors <- ctx.errors + 1;
-  if ctx.first then raise Stop
+  if ctx.first then raise Stop;
+  if ctx.errors >= max_errors then begin
+    ctx.issues <- Stopped (Printf.sprintf "the check stopped after %d errors" max_errors) :: ctx.issues;
+    raise Stop
+  end
 
-let hint ctx code path = if ctx.hints_on then ctx.issues <- Hint (code, path_string path) :: ctx.issues
+let hint ctx code path =
+  if ctx.hints_on then begin
+    if ctx.hints < max_hints then ctx.issues <- Hint (code, path_string path) :: ctx.issues;
+    ctx.hints <- ctx.hints + 1
+  end
+
+let budget_error () = { code = "step-budget"; path = "$"; message = "the decode took more steps than its input justifies"; detail = None }
+
+(* One step of the decode: a value visited at its own level. *)
+let step ctx =
+  incr ctx.steps;
+  if !(ctx.steps) > !(ctx.budget) then raise (Failed (budget_error ()))
 
 let kind (v : Value.t) =
   match v with
@@ -88,7 +125,7 @@ let kind (v : Value.t) =
   | Value.Bytes _ -> "a byte string"
   | Value.Array _ -> "an array"
   | Value.Record _ -> "a record"
-  | Value.Variant (t, _) -> "the tag " ^ t
+  | Value.Variant (t, _, _) -> "the tag " ^ Error.quote t
 
 let mismatch ctx path what v = error ctx "type-mismatch" path (Printf.sprintf "expected %s, found %s" what (kind v)) ()
 
@@ -137,14 +174,16 @@ let rec decode ctx (e : rexpr) (env : env) (v : Value.t) (path : step list) : t 
                 | Error why ->
                     error ctx "codec-rejected" path why ~detail:d.id ();
                     None)))
-  | Builtin (b, args) -> builtin ctx b args env v path
+  | Builtin (b, args) -> step ctx; builtin ctx b args env v path
   | Rec r -> (
+      step ctx;
       match v with
-      | Value.Record fs -> record ctx r env fs path
+      | Value.Record (fs, _) -> record ctx r env fs path
       | _ -> mismatch ctx path "a record" v; None)
   | Var var -> (
+      step ctx;
       match v with
-      | Value.Variant (tag, args) -> variant ctx var env tag args path
+      | Value.Variant (tag, args, _) -> variant ctx var env tag args path
       | _ -> mismatch ctx path "a variant" v; None)
 
 and builtin ctx b args env v path =
@@ -171,28 +210,28 @@ and builtin ctx b args env v path =
           | Floats.Overflow ->
               error ctx "out-of-range" path (Printf.sprintf "%s is too large for %s" (Error.quote n) (if is32 then "Float32" else "Float64")) ();
               None)
-      | Value.Variant ("NaN", []) -> Some (Float (Float.nan, is32))
-      | Value.Variant ("Infinity", []) -> Some (Float (Float.infinity, is32))
-      | Value.Variant ("NegInfinity", []) -> Some (Float (Float.neg_infinity, is32))
+      | Value.Variant ("NaN", [], _) -> Some (Float (Float.nan, is32))
+      | Value.Variant ("Infinity", [], _) -> Some (Float (Float.infinity, is32))
+      | Value.Variant ("NegInfinity", [], _) -> Some (Float (Float.neg_infinity, is32))
       | _ -> mismatch ctx path "a number, NaN, Infinity or NegInfinity" v; None)
   | BDecimal, _ -> (match v with Value.Number n -> Some (Dec n) | _ -> mismatch ctx path "a number" v; None)
   | BAny, _ -> Some (Any v)
   | BArray, [ a ] -> (
       match v with
-      | Value.Array xs ->
+      | Value.Array (xs, _) ->
           let ok = ref true in
           let out = List.mapi (fun i x -> match decode ctx a env x (I i :: path) with Some y -> y | None -> ok := false; Int "0") xs in
           if !ok then Some (Arr out) else None
       | _ -> mismatch ctx path "an array" v; None)
   | BMap, [ a ] -> (
       match v with
-      | Value.Record fs ->
+      | Value.Record (fs, _) ->
           let ok = ref true in
           let out = List.map (fun (k, x) -> (k, match decode ctx a env x (K k :: path) with Some y -> y | None -> ok := false; Int "0")) fs in
           if !ok then Some (Map out) else None
       | _ -> mismatch ctx path "a record (a Map)" v; None)
   | BSecret, [ a ] -> (
-      let sub = { cfg = ctx.cfg; first = true; hints_on = false; rules = ctx.rules; issues = []; errors = 0 } in
+      let sub = { ctx with first = true; hints_on = false; issues = []; errors = 0; hints = 0 } in
       match (try decode sub a env v path with Stop -> None) with
       | Some x when sub.errors = 0 -> Some (Secret { reveal = (fun () -> x) })
       | _ ->
@@ -200,7 +239,7 @@ and builtin ctx b args env v path =
           None)
   | BTime (tag, rule), _ -> (
       match v with
-      | Value.Variant (t, [ Value.String s ]) when t = tag -> (
+      | Value.Variant (t, [ Value.String s ], _) when t = tag -> (
           match rule (Case (tag, [ Str s ], false)) with
           | None -> Some (Time (tag, s))
           | Some why -> error ctx "invalid-time" (I 0 :: path) (Printf.sprintf "not a %s: %s" tag why) (); None)
@@ -208,18 +247,16 @@ and builtin ctx b args env v path =
   | (BArray | BMap | BSecret | BStream), _ -> mismatch ctx path "a value (a Stream is a whole file)" v; None
 
 and record ctx (r : rrec) env fs path =
-  let flat = flat_fields r env in
-  let table = Hashtbl.create (List.length flat) in
-  List.iter (fun ((f : rfield), fenv) -> Hashtbl.replace table f.key (f, fenv)) flat;
-  let ok = ref true in
-  let present = Hashtbl.create (List.length fs) in
+  let table = record_table r in
+  let ok = ref true and found = ref 0 in
   let out =
     List.filter_map
       (fun (k, x) ->
-        Hashtbl.replace present k ();
-        match Hashtbl.find_opt table k with
+        match SMap.find_opt k table.by_key with
         | Some (f, fenv) -> (
+            if not f.opt then incr found;
             if f.fdep then hint ctx "deprecated" (K k :: path);
+            let fenv = match fenv with Some e -> e | None -> env in
             match decode ctx f.fty fenv x (K k :: path) with
             | Some y -> Some (k, y)
             | None -> ok := false; None)
@@ -229,23 +266,29 @@ and record ctx (r : rrec) env fs path =
             None)
       fs
   in
-  List.iter
-    (fun ((f : rfield), _) ->
-      if (not f.opt) && not (Hashtbl.mem present f.key) then begin
-        error ctx "missing-field" path ("the record has no field " ^ Error.quote f.key) ();
-        ok := false
-      end)
-    flat;
+  (* a record's keys are distinct (spec §1): it lacks a field only when
+     fewer required ones were found than the type has *)
+  if !found < table.required then begin
+    let present = List.fold_left (fun s (k, _) -> SSet.add k s) SSet.empty fs in
+    SMap.iter
+      (fun _ ((f : rfield), _) ->
+        if (not f.opt) && not (SSet.mem f.key present) then begin
+          ok := false;
+          error ctx "missing-field" path ("the record has no field " ^ Error.quote f.key) ()
+        end)
+      table.by_key
+  end;
   if !ok then Some (Rec out) else None
 
 and variant ctx (var : rvar) env tag args path =
-  match List.find_opt (fun ((c : rcase), _) -> c.tag = tag) (flat_cases var env) with
+  match SMap.find_opt tag (variant_table var) with
   | None ->
-      if var.vclosed then (error ctx "unknown-tag" path ("a tag the closed variant doesn't list: " ^ tag) (); None)
+      if var.vclosed then (error ctx "unknown-tag" path ("a tag the closed variant doesn't list: " ^ Error.quote tag) (); None)
       else (hint ctx "unlisted-tag" path; Some (Unknown (tag, args)))
   | Some (c, cenv) -> (
+      let cenv = match cenv with Some e -> e | None -> env in
       if c.cdep then hint ctx "deprecated" path;
-      let wrong what = error ctx "wrong-payload" path (Printf.sprintf "the tag %s takes %s" tag what) (); None in
+      let wrong what = error ctx "wrong-payload" path (Printf.sprintf "the tag %s takes %s" (Error.quote tag) what) (); None in
       match (c.cargs, args) with
       | [], [] -> Some (Case (tag, [], false))
       | [], _ -> wrong "no payload"
@@ -268,9 +311,18 @@ and variant ctx (var : rvar) env tag args path =
 let item_type (d : def) : rexpr =
   match d.body with Builtin (BStream, [ a ]) -> a | _ -> Ref (d, [])
 
-let run ?(cfg = no_config) ?(rules = true) ~first ~hints (f : ctx -> 'a) : 'a option * issue list =
-  let ctx = { cfg; first; hints_on = hints; rules; issues = []; errors = 0 } in
-  let r = try Some (f ctx) with Stop -> None in
+(* Runs [f] on a fresh context whose budget is [steps_per_value] times the
+   size of [v], the value decoded. *)
+let run_ctx ?(cfg = no_config) ?(rules = true) ~first ~hints (v : Value.t) (f : ctx -> 'a) : 'a option * ctx =
+  let budget = ref (steps_per_value * (Value.size v + 1)) in
+  let ctx = { cfg; first; hints_on = hints; rules; issues = []; errors = 0; hints = 0; steps = ref 0; budget } in
+  let r = try Some (f ctx) with Stop -> None | Failed e -> ctx.issues <- Err e :: ctx.issues; None in
+  (r, ctx)
+
+let run ?cfg ?rules ~first ~hints (v : Value.t) (f : ctx -> 'a) : 'a option * issue list =
+  let r, ctx = run_ctx ?cfg ?rules ~first ~hints v f in
+  if ctx.hints > max_hints then
+    ctx.issues <- Stopped (Printf.sprintf "%d more hints not shown" (ctx.hints - max_hints)) :: ctx.issues;
   (r, List.rev ctx.issues)
 
 let first_error issues = List.find_map (function Err e -> Some e | _ -> None) issues
@@ -278,7 +330,7 @@ let first_error issues = List.find_map (function Err e -> Some e | _ -> None) is
 (* Decode one value as a definition's type (an item's type, for a stream),
    stopping at the first error. *)
 let decode_value ?cfg ?rules ?(path = []) (d : def) (v : Value.t) : (t, error) result =
-  match run ?cfg ?rules ~first:true ~hints:false (fun ctx -> decode ctx (item_type d) empty_env v path) with
+  match run ?cfg ?rules ~first:true ~hints:false v (fun ctx -> decode ctx (item_type d) empty_env v path) with
   | Some (Some x), _ -> Ok x
   | _, issues -> (
       match first_error issues with
@@ -287,32 +339,67 @@ let decode_value ?cfg ?rules ?(path = []) (d : def) (v : Value.t) : (t, error) r
 
 (* ── encoding (spec §15) ── *)
 
-let rec encode ?(reveal_secrets = false) ?(path = []) (x : t) : Value.t =
-  let enc p y = encode ~reveal_secrets ~path:p y in
-  match x with
-  | Int s -> Value.Unsafe.number s
-  | Float (f, is32) ->
-      if Float.is_nan f then Value.Unsafe.variant "NaN" []
-      else if f = Float.infinity then Value.Unsafe.variant "Infinity" []
-      else if f = Float.neg_infinity then Value.Unsafe.variant "NegInfinity" []
-      else Value.Unsafe.number (if is32 then Floats.write32 f else Floats.write64 f)
-  | Dec s -> Value.Unsafe.number s
-  | Str s -> Value.Unsafe.string s
-  | Byt s -> Value.Unsafe.bytes s
-  | Arr l -> Value.Unsafe.array (List.mapi (fun i y -> enc (I i :: path) y) l)
-  | Map l | Rec l -> Value.Unsafe.record (List.map (fun (k, y) -> (k, enc (K k :: path) y)) l)
-  | Case (tag, l, true) -> Value.Unsafe.variant tag (List.map (enc path) l)
-  | Case (tag, l, false) -> Value.Unsafe.variant tag (List.mapi (fun i y -> enc (I i :: path) y) l)
-  | Unknown (tag, args) -> Value.Unsafe.variant tag args
-  | Any v -> v
-  | Time (tag, s) -> Value.Unsafe.variant tag [ Value.Unsafe.string s ]
-  | Hosted (_, y) -> enc path y
-  | Secret s ->
-      if reveal_secrets then enc path (reveal s)
-      else
-        raise
-          (Failed
-             { code = "cannot-encode"; path = path_string path; message = "a Secret is written only with revealSecrets"; detail = None })
+(* Writes a decoded tree back as a value. The tree is the program's: it may
+   share parts (a DAG), so the values written are counted as they are made,
+   and more than the node limit is `too-many-nodes` at [$] (spec §7, "Size";
+   §9.8); deeper than the depth limit is `nesting-too-deep`. A raw value
+   ([Any], an unknown value's arguments) counts its recorded size and depth. *)
+let encode ?(reveal_secrets = false) ?(limits = Limits.default) ?(path = []) (x : t) : Value.t =
+  let nodes = ref 0 in
+  let failed code p message = raise (Failed { code; path = path_string p; message; detail = None }) in
+  let count n =
+    nodes := !nodes + n;
+    if !nodes > limits.Limits.max_nodes then
+      failed "too-many-nodes" [] (Printf.sprintf "the value would write more than %d values" limits.max_nodes)
+  in
+  let too_deep () = failed "nesting-too-deep" [] (Printf.sprintf "the value would be nested deeper than %d levels" limits.max_depth) in
+  let raw (v : Value.t) = count (Value.size v) in
+  (* [depth]: the containers around [y]; past the limit the value is too
+     deep whatever [y] is, which bounds the recursion *)
+  let rec enc depth path y =
+    if depth > limits.max_depth then too_deep ();
+    match y with
+    | Hosted (_, y) -> enc depth path y
+    | Secret s ->
+        if reveal_secrets then enc depth path (reveal s)
+        else failed "cannot-encode" path "a Secret is written only with revealSecrets"
+    | _ -> (
+        count 1;
+        match y with
+        | Int s -> Value.Unsafe.number s
+        | Float (f, is32) ->
+            if Float.is_nan f then Value.Unsafe.variant "NaN" []
+            else if f = Float.infinity then Value.Unsafe.variant "Infinity" []
+            else if f = Float.neg_infinity then Value.Unsafe.variant "NegInfinity" []
+            else Value.Unsafe.number (if is32 then Floats.write32 f else Floats.write64 f)
+        | Dec s -> Value.Unsafe.number s
+        | Str s -> Value.Unsafe.string s
+        | Byt s -> Value.Unsafe.bytes s
+        | Arr l -> Value.Unsafe.array (List.mapi (fun i y -> enc (depth + 1) (I i :: path) y) l)
+        | Map l | Rec l -> Value.Unsafe.record (List.map (fun (k, y) -> (k, enc (depth + 1) (K k :: path) y)) l)
+        | Case (tag, [], _) -> Value.Unsafe.variant tag []
+        | Case (tag, l, true) ->
+            (* the record payload is one level with its record (spec §7) *)
+            Value.Unsafe.variant tag (List.map (enc depth path) l)
+        | Case (tag, l, false) -> Value.Unsafe.variant tag (List.mapi (fun i y -> enc (depth + 1) (I i :: path) y) l)
+        | Unknown (tag, args) ->
+            let v = Value.Unsafe.variant tag args in
+            nodes := !nodes - 1;
+            raw v;
+            v
+        | Any v ->
+            nodes := !nodes - 1;
+            raw v;
+            v
+        | Time (tag, s) ->
+            count 1;
+            Value.Unsafe.variant tag [ Value.Unsafe.string s ]
+        | Hosted _ | Secret _ -> assert false)
+  in
+  let v = enc 0 path x in
+  (* the depth as recorded on the value written, raw parts included *)
+  if Value.depth v > limits.max_depth then too_deep ();
+  v
 
 (* The places of the secrets in a decoded tree. *)
 let rec secrets ?(path = []) (x : t) : string list =
@@ -331,14 +418,39 @@ let not_one = { code = "not-one-value"; path = "$"; message = "expected exactly 
 
 (* Read [text] for [d]: a Stream's items one at a time, each decoded (or
    checked) before the next is read, through [each]; any other type's one
-   value. Returns the issues; a syntax or limit error ends the reading. *)
+   value. Returns the issues; a syntax or limit error ends the reading. The
+   caps of errors and hints are one for the whole check, a stream's items
+   together (spec §14). *)
 let read_text ?cfg ~first ~hints (d : def) (text : string) (each : int -> t -> unit) : issue list =
   let issues = ref [] in
   let stopped = ref false in
-  let add l = issues := List.rev_append l !issues; if first && List.exists (function Err _ | Syntax _ -> true | Hint _ -> false) l then stopped := true in
+  let errors = ref 0 and hint_count = ref 0 in
+  let add l =
+    List.iter
+      (fun i ->
+        match i with
+        | Err _ ->
+            if not !stopped then begin
+              issues := i :: !issues;
+              incr errors;
+              if first then stopped := true
+              else if !errors >= max_errors then begin
+                issues := Stopped (Printf.sprintf "the check stopped after %d errors" max_errors) :: !issues;
+                stopped := true
+              end
+            end
+        | Syntax _ -> if not !stopped then (issues := i :: !issues; stopped := true)
+        | Hint _ -> if !hint_count < max_hints then issues := i :: !issues; incr hint_count
+        | Stopped _ -> ())
+      l
+  in
   let one i v =
-    let r, l = run ?cfg ~first ~hints (fun ctx -> decode ctx (item_type d) empty_env v (if d.is_stream then [ I i ] else [])) in
+    let r, ctx = run_ctx ?cfg ~first ~hints v (fun ctx -> decode ctx (item_type d) empty_env v (if d.is_stream then [ I i ] else [])) in
+    let l = List.rev ctx.issues in
+    let reported = List.length (List.filter (function Hint _ -> true | _ -> false) l) in
     add l;
+    (* the item's hints past its own cap: counted, never reported *)
+    hint_count := !hint_count + (ctx.hints - reported);
     match r with Some (Some x) when not (List.exists (function Err _ -> true | _ -> false) l) -> each i x | _ -> ()
   in
   if d.is_stream then begin
@@ -362,4 +474,5 @@ let read_text ?cfg ~first ~hints (d : def) (text : string) (each : int -> t -> u
     | [ v ] -> one 0 v
     | _ -> add [ Err not_one ]
   end;
+  if !hint_count > max_hints then issues := Stopped (Printf.sprintf "%d more hints not shown" (!hint_count - max_hints)) :: !issues;
   List.rev !issues

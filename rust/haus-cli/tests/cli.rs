@@ -130,6 +130,29 @@ fn check_a_valid_file_against_the_schema_next_to_it() {
     assert_eq!(str_of(file, "schema"), "adjacent/order.schema.haus#Root");
 }
 
+/// The schema next to a data file is found by its name, not given: a link
+/// there is not followed, so a repository can't make the checker print lines
+/// of another file (its excerpts quote the schema's text).
+#[cfg(unix)]
+#[test]
+fn a_linked_schema_next_to_the_data_is_not_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("secret.txt"), "TOKEN=hunter2\n").unwrap();
+    fs::create_dir(dir.path().join("repo")).unwrap();
+    fs::write(dir.path().join("repo/x.haus"), "1\n").unwrap();
+    std::os::unix::fs::symlink("../secret.txt", dir.path().join("repo/x.schema.haus")).unwrap();
+    let out = haus().current_dir(dir.path()).args(["check", "repo/x.haus"]).output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && !text.contains("hunter2"), "{text}");
+    // Given by name, a linked schema is the user's choice and is read.
+    let out = haus()
+        .current_dir(dir.path())
+        .args(["check", "--schema", "repo/x.schema.haus", "repo/x.haus"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 #[test]
 fn check_invalid_data_json() {
     let (code, json) = check_json(&fixtures(), &["--schema", ORDER, "adjacent/order-bad.haus"]);
@@ -300,6 +323,43 @@ fn check_says_when_it_stopped_at_the_cap() {
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("note: <stdin>:100: stopped after 200 errors; there may be more"), "{out}");
     assert!(out.ends_with("Checked 1 file: 200 errors.\n"), "{out}");
+}
+
+/// Hints are capped as errors are, on their own (spec §14,
+/// schema.check.hints-cap), and the output says how many it left out; shown
+/// paths cut each key at 40 characters, and an excerpt shows at most 80
+/// characters of its line (schema.check.shown-paths, shown-excerpt).
+#[test]
+fn check_caps_hints_and_cuts_what_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    // 5000 unlisted fields on one line of about 39,000 characters.
+    fs::write(dir.path().join("x.schema.haus"), "type Root = { id: Int }\n").unwrap();
+    let fields: Vec<String> = (1..=5000).map(|i| format!("a{i}: 1")).collect();
+    fs::write(dir.path().join("x.haus"), format!("{{ id: 1, {} }}\n", fields.join(", "))).unwrap();
+    let (code, json) = check_json(dir.path(), &["x.haus"]);
+    assert_eq!(code, 0);
+    let file = &array(&json, "files")[0];
+    assert_eq!(array(file, "diagnostics").len(), 200);
+    let left_out = file.get("hintsNotShown").map(|n| haus::json::write(n).unwrap());
+    assert_eq!(left_out.as_deref(), Some("4800"));
+    assert_eq!(file.get("stopped"), None, "hints don't stop the check");
+    let out = haus().current_dir(dir.path()).args(["check", "x.haus"]).assert().code(0).get_output().stdout.clone();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("note: x.haus: 4800 more hints not shown (after 200)"), "{out}");
+    assert!(out.ends_with("Checked 1 file: 5000 hints.\n"), "{out}");
+    // Each excerpt line is a window of the source line, never all of it.
+    let widest = out.lines().filter(|l| l.starts_with("1 | ")).map(|l| l.chars().count() - 4).max().unwrap();
+    assert!(widest <= 80, "an excerpt of {widest} characters");
+    assert!(out.contains('…'), "a cut is marked");
+
+    // A key of 41 characters is cut where a path is shown; the message cuts it too.
+    let key = "k".repeat(41);
+    fs::write(dir.path().join("y.schema.haus"), "type Root = Map { id: Int }\n").unwrap();
+    fs::write(dir.path().join("y.haus"), format!("{{ {key}: {{ id: \"x\" }} }}\n")).unwrap();
+    let (code, json) = check_json(dir.path(), &["y.haus"]);
+    assert_eq!(code, 1);
+    let issue = &array(&array(&json, "files")[0], "diagnostics")[0];
+    assert_eq!(str_of(issue, "path"), format!("$.{}….id", "k".repeat(39)));
 }
 
 #[test]

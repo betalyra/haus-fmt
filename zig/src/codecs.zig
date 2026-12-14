@@ -441,7 +441,7 @@ const Fixture = struct {
     /// The canonical text `d` encodes to.
     fn encode(f: *Fixture, ty: []const u8, d: Decoded, cs: ?*const decoding.Codecs, diag: *errors.Diagnostic) ![]const u8 {
         const a = f.arena_state.allocator();
-        const v = try decoding.encode(a, f.s.get(ty).?, d, .{ .codecs = cs, .diagnostic = diag });
+        const v = try decoding.encode(a, f.s.get(ty).?, d, .{ .codecs = cs, .diagnostic = diag, .reveal_secrets = true });
         return canonical.canonical(a, v, .{});
     }
 };
@@ -754,9 +754,11 @@ test "a codec's rejection inside a Secret is invalid-secret, when encoding too" 
 }
 
 test "the type ids" {
-    var f = try Fixture.init("type A = Int", "local");
-    defer f.deinit();
-    try testing.expectEqualStrings("local#A", f.s.get("A").?.id);
+    // A schema loaded from text, with no file name, has the id `./schema`
+    // (spec §13.3, `packages.identity.text-schema`).
+    const s = try schema.load(testing.allocator, "type A = Int", .{});
+    defer s.deinit();
+    try testing.expectEqualStrings("./schema#A", s.get("A").?.id);
     try testing.expectEqualStrings("prelude#Decimal", schema.builtinId(.Decimal));
     try testing.expectEqualStrings("std/time#ZonedDateTime", schema.timeId(.ZonedDateTime));
 }

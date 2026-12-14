@@ -99,6 +99,17 @@ pub fn isPackageName(name: []const u8) bool {
     return Reader.validPackageName(name);
 }
 
+/// A name of an import's path (grammar.ebnf, `path_name`):
+/// `[A-Za-z0-9_-]` then `[A-Za-z0-9_.-]*`, so no `.` or `..` name and no
+/// empty one.
+pub fn isPathName(name: []const u8) bool {
+    if (name.len == 0) return false;
+    const c = name[0];
+    if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return false;
+    for (name) |x| if (!(std.ascii.isAlphanumeric(x) or x == '_' or x == '-' or x == '.')) return false;
+    return true;
+}
+
 /// Whether `name` is a prelude type (spec §14: schemas can't redefine one).
 pub fn isPreludeName(name: []const u8) bool {
     if (std.meta.stringToEnum(Builtin, name) != null) return true;
@@ -253,7 +264,7 @@ pub const Def = struct {
     head_result: Head = .guarded,
     /// The type's id (spec §13.3, "Identity"): `@haus-fmt/money@1#Money`
     /// for a package's type, `prelude#Bool` for the prelude's, and the
-    /// schema's `module` and the name otherwise (`local#Order`). Codecs
+    /// schema's `module` and the name otherwise (`./schema#Order`). Codecs
     /// (§13.4) are selected by it.
     id: []const u8 = "",
     /// The rule written after the type's definition (spec/rules.md), as
@@ -294,7 +305,7 @@ pub const Schema = struct {
     /// The names the file imports.
     imported: std.StringHashMapUnmanaged(void) = .empty,
     /// What its types' ids start with (`LoadOptions.module`).
-    module: []const u8 = "local",
+    module: []const u8 = "./schema",
     /// The rule language's definitions of the file that its rules use when
     /// checking values (spec/rules.md), if it has rules.
     lang: ?*const rulelang.FileRules = null,
@@ -305,6 +316,8 @@ pub const Schema = struct {
     /// The standard modules the file imports, loaded from their schemas
     /// (`official.std_modules`, in that order), owned by this schema.
     std_loaded: [official.std_modules.len]?*Schema = @splat(null),
+    /// The load cost of the file's own uses (spec/rules.md §7.8).
+    load_cost: u64 = 0,
 
     pub fn deinit(s: *Schema) void {
         for (s.std_loaded) |m| if (m) |x| x.deinit();
@@ -343,17 +356,44 @@ pub const Module = union(enum) {
     file: []const u8,
 };
 
+/// The load cost of a schema (spec/rules.md §7.8): one budget of 2²⁴ for
+/// the uses of every file the schema loads, the entry file, its imports,
+/// the standard modules and the packages it reaches, each file once.
+/// `packages.build` shares one among the files of a build; `load` makes
+/// its own when given none.
+pub const LoadBudget = struct {
+    /// The sum so far, saturating.
+    used: u64 = 0,
+    /// The standard modules counted already (each once per schema).
+    std_counted: [official.std_modules.len]bool = @splat(false),
+
+    pub const max: u64 = 1 << 24;
+
+    /// Adds `cost`; false when the sum is now above the budget.
+    pub fn charge(b: *LoadBudget, cost: u64) bool {
+        b.used +|= cost;
+        return b.used <= max;
+    }
+};
+
 pub const LoadOptions = struct {
     diagnostic: ?*Diagnostic = null,
+    /// The load cost budget the file's uses are counted in (spec/rules.md
+    /// §7.8), shared by the files of one schema; null: a budget of its own.
+    budget: ?*LoadBudget = null,
     resolver: ?Resolver = null,
     /// What the ids of the file's types start with (spec §13.3,
     /// "Identity"): `@org/name@N` for a package's `schema.haus` (set by
-    /// `packages.build`), and for a file outside a package an id of this
-    /// binding's choosing: `local` for a schema loaded from text, and
-    /// `./` and the file's path from the build's root for a file of a
-    /// build. A file's id must not have the form of a package's (§13.3):
-    /// give `@org/name@N` only for a package's own `schema.haus`.
-    module: []const u8 = "local",
+    /// `packages.build`), and for a file outside a package `./` and its
+    /// path from the build's root without `.schema.haus`, the same in every
+    /// binding (§13.3, `packages.identity.file-prefix`): `./order` for
+    /// `order.schema.haus` at the root, `./billing/order` for
+    /// `billing/order.schema.haus`. A schema loaded from text, with no file
+    /// name, is `./schema` (`packages.identity.text-schema`). A file's id
+    /// must not have the form of a package's, a standard module's or the
+    /// prelude's (§13.3): give `@org/name@N` only for a package's own
+    /// `schema.haus`.
+    module: []const u8 = "./schema",
     /// The batch runner of spec/rules.md Appendix A (a testing interface):
     /// imports are read for their syntax only and their names stand for
     /// any value, a type defined twice is `rule-invalid`, and `closed < >`
@@ -585,12 +625,7 @@ const Reader = struct {
             if (rest.len == path.len) return false;
         }
         var names = std.mem.splitScalar(u8, rest, '/');
-        while (names.next()) |name| {
-            if (name.len == 0) return false;
-            const c = name[0];
-            if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return false;
-            for (name) |x| if (!(std.ascii.isAlphanumeric(x) or x == '_' or x == '-' or x == '.')) return false;
-        }
+        while (names.next()) |name| if (!isPathName(name)) return false;
         return true;
     }
 
@@ -1619,6 +1654,8 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
     s.* = .{ .arena = .init(gpa), .text = text, .defs = &.{} };
     errdefer s.deinit();
     const arena = s.arena.allocator();
+    var own_budget: LoadBudget = .{};
+    const budget = options.budget orelse &own_budget;
     var warnings: std.ArrayList(Warning) = .empty;
 
     // The prelude's variants, as definitions of their own.
@@ -1670,6 +1707,14 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
                     }
                     return c.fail(.@"unknown-module", imp.module_at, "unknown module std/{s}: the standard modules are std/time and std/uuid", .{errors.quoteText(&buf, name)});
                 };
+                // Its uses count in the schema's budget, once (spec/rules.md
+                // §7.8); it loads with a budget of its own, so the error is
+                // at the import.
+                for (official.std_modules, &budget.std_counted) |m, *counted| {
+                    if (!std.mem.eql(u8, m.name, name) or counted.*) continue;
+                    counted.* = true;
+                    if (!budget.charge(module.load_cost)) return c.fail(.@"rule-too-large", imp.module_at, "the patterns of std/{s} bring the schema's load cost above 2^24 (spec/rules.md §7.8)", .{name});
+                }
                 for (imp.names) |n| {
                     const d = module.get(n.name) orelse {
                         const types = try std.mem.join(arena, ", ", official.stdModule(name).?.types);
@@ -1738,7 +1783,7 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
             else => break true,
         }
     } else options.rule_runner;
-    if (has_rules) s.lang = try rulelang.check.load(arena, gpa, &r.p, r.items.items, .{ .runner = options.rule_runner });
+    if (has_rules) s.lang = try rulelang.check.load(arena, gpa, &r.p, r.items.items, .{ .runner = options.rule_runner, .budget = budget, .cost = &s.load_cost });
 
     std.sort.insertion(Warning, warnings.items, {}, lessWarning);
     s.warnings = warnings.items;

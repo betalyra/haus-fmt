@@ -24,6 +24,10 @@ export const MAX_MANIFEST_BYTES = 64 * 1024
 /** The largest schema file, in bytes (spec §13.3). */
 export const MAX_SCHEMA_BYTES = 1024 * 1024
 const MAX_NAME = 214
+/** The scope of the official packages (core §13.3 `name`, packages.md §3): no other package may have a name in it. */
+const RESERVED_SCOPE = "@haus-fmt/"
+/** The official packages this library has built in (official.ts): the only names in `@haus-fmt/`. */
+export const OFFICIAL_NAMES: ReadonlySet<string> = new Set(["@haus-fmt/money", "@haus-fmt/geo"])
 /** A semantic version (SemVer 2.0), with pre-release and build. ASCII digits only. */
 export const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/
 
@@ -95,6 +99,9 @@ export const readManifest = (text: string, shown: string): Manifest => {
   const version = field("version")
   if (!isPackageName(name) || name.length > MAX_NAME) {
     bad(`the name "${quoteText(name)}" is not a lowercase @org/name (a-z, 0-9, - . _, each part starting with a letter or digit and not node_modules, at most ${MAX_NAME} characters)`)
+  }
+  if (name.startsWith(RESERVED_SCOPE) && !OFFICIAL_NAMES.has(name)) {
+    bad(`the name "${quoteText(name)}" is in the scope ${RESERVED_SCOPE}, reserved for the official packages built in (${[...OFFICIAL_NAMES].join(", ")})`)
   }
   if (!SEMVER.test(version)) bad(`the version "${quoteText(version)}" is not a semantic version like 1.2.0`)
   return { name, version, rulesField: value.fields.has("rules") }

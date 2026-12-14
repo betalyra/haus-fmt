@@ -345,7 +345,7 @@ theorem parseManifest?_eq (bytes : List UInt8) (owner : String) :
     · cases x <;> rfl
     · cases x <;> cases y <;> try rfl
       rename_i n v
-      by_cases h1 : isPackageName n <;> by_cases h2 : isSemver v <;> simp [h1, h2]
+      by_cases h1 : isPackageName n <;> by_cases h3 : reservedName n <;> by_cases h2 : isSemver v <;> simp [h1, h2, h3]
   · cases v <;> rfl
 
 theorem Pure.manifestOf {dir : Path} {shown : String} : Pure env (manifestOf dir shown) (manifestV env.view dir) := by

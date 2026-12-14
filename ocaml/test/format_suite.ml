@@ -6,17 +6,17 @@ let read_file path = In_channel.with_open_bin path In_channel.input_all
 
 let int_of v k =
   match v with
-  | Value.Record fs -> (
+  | Value.Record (fs, _) -> (
       match List.assoc_opt k fs with Some (Value.Number n) -> Some (int_of_string n) | _ -> None)
   | _ -> None
 
 (* The option [stream], [True] or [False]; unset is [None]. *)
 let bool_of v k =
   match v with
-  | Value.Record fs -> (
+  | Value.Record (fs, _) -> (
       match List.assoc_opt k fs with
-      | Some (Value.Variant ("True", [])) -> Some true
-      | Some (Value.Variant ("False", [])) -> Some false
+      | Some (Value.Variant ("True", [], _)) -> Some true
+      | Some (Value.Variant ("False", [], _)) -> Some false
       | _ -> None)
   | _ -> None
 
@@ -84,8 +84,8 @@ let run ~root ~check =
   (* options.cases.haus *)
   List.iteri
     (fun i c ->
-      let input = match c with Value.Record fs -> (match List.assoc "input" fs with Value.String s -> s | _ -> "") | _ -> "" in
-      let result = match c with Value.Record fs -> List.assoc "result" fs | _ -> assert false in
+      let input = match c with Value.Record (fs, _) -> (match List.assoc "input" fs with Value.String s -> s | _ -> "") | _ -> "" in
+      let result = match c with Value.Record (fs, _) -> List.assoc "result" fs | _ -> assert false in
       let got =
         try
           let options = options_of c in
@@ -96,8 +96,8 @@ let run ~root ~check =
          the same text (test-suite/format/README.md). *)
       let ok =
         match (result, got) with
-        | Value.Variant ("Ok", [ Value.String s ]), Ok (g, w) -> s = g && s = w
-        | Value.Variant ("Rejected", []), Error () -> true
+        | Value.Variant ("Ok", [ Value.String s ], _), Ok (g, w) -> s = g && s = w
+        | Value.Variant ("Rejected", [], _), Error () -> true
         | _ -> false
       in
       check "format/options" (string_of_int i) ok (fun () ->

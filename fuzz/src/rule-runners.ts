@@ -12,8 +12,8 @@ export const RULE_RUNNERS: Readonly<Record<string, (root: string) => readonly st
   python: (root) => [join(root, "python/.venv/bin/python"), join(root, "python/fuzz/rule_runner.py")],
   go: (root) => [join(root, "fuzz/.build/go-rule-runner")],
   zig: (root) => [join(root, "zig/zig-out/bin/haus-rule-runner")],
-  // Not built by fuzz/build.sh: `swift build -c release --product haus-rule-runner` in swift/.
-  swift: (root) => [join(root, "swift/.build/release/haus-rule-runner")],
+  // fuzz/build.sh's swift part builds it (`swift build -c release --product haus-rule-runner` in swift/) and copies it here.
+  swift: (root) => [join(root, "fuzz/.build/swift-rule-runner")],
   // Roc's engine with Rust's load side: the script builds both when missing.
   roc: (root) => ["sh", join(root, "roc/scripts/rule-runner.sh")],
   // From jvm/haus/build's class directories (fuzz/build.sh's jvm part builds them: `./gradlew :haus:testClasses`).

@@ -59,6 +59,12 @@ extern "C" {
  * haus_stringify writes one value and refuses it (HAUS_INVALID_ARGUMENT). */
 #define HAUS_STREAM 0x100
 
+/* The flags of the encoders (haus_encode, haus_type_to_json, haus_to_json,
+ * haus_from_json). HAUS_REVEAL_SECRETS writes every Secret in full (spec
+ * §15, "Encoding a secret"); without it a Secret is refused, "cannot-encode"
+ * at the secret, its value not shown. Another bit is HAUS_INVALID_ARGUMENT. */
+#define HAUS_REVEAL_SECRETS 1
+
 /* Kinds of values (spec §1). */
 #define HAUS_NUMBER 1
 #define HAUS_STRING 2
@@ -155,7 +161,8 @@ const haus_value *haus_variant_arg(const haus_value *v, size_t i);
  * hash, equality and order reject it ("cannot-encode" with the secret's place
  * in path, the value not shown: "$.pin"; "$[i].pin" for haus_stringify_doc;
  * for equality and order the message says which operand), so it isn't
- * written or logged by mistake; haus_encode writes it in full.
+ * written or logged by mistake; haus_encode writes it in full only with
+ * HAUS_REVEAL_SECRETS.
  * This explicit call gives out the value it hides; NULL for another kind. */
 const haus_value *haus_secret_reveal(const haus_value *v);
 
@@ -230,7 +237,7 @@ int haus_to_haus_json(const haus_value *v, char **out, size_t *out_len, haus_err
 
 /* Loads a schema file from text. It imports the standard modules only,
  * std/time and std/uuid ("import-unavailable" otherwise: use
- * haus_schema_build). Its types' ids are "local#Name". */
+ * haus_schema_build). Its types' ids are "./schema#Name". */
 int haus_schema_load(const char *text, size_t len, haus_schema **out, haus_error *err);
 
 /* A package given as files in memory (spec §13.3, a file tree): its
@@ -271,8 +278,9 @@ typedef struct haus_build_options {
  * schema's rules, a package's too (in its schema.haus), are checked when
  * decoding, encoding and checking with the schema's types ("rule-rejected").
  * A manifest with the rules field of packages 0.2 is "package-manifest".
- * Types of a package have the ids "@org/name@N#Name"; those of other files
- * "./path/from/root.schema.haus#Name". */
+ * Types of a package have the ids "@org/name@N#Name" (also when entry is
+ * a package's schema.haus); those of other files "./path/from/root#Name",
+ * the path without ".schema.haus" ("./billing/order#Order"). */
 int haus_schema_build(const char *entry, const haus_build_options *options, haus_schema **out, haus_error *err);
 void haus_schema_free(haus_schema *schema);
 
@@ -297,9 +305,12 @@ int haus_decode(const haus_type *t, const haus_value *v, haus_doc **out_doc, con
 int haus_decode_text(const haus_type *t, const char *text, size_t len, haus_doc **out_doc, const haus_value **out, haus_error *err);
 /* Encodes a value built in code with a type: one the type doesn't accept is
  * "cannot-encode" at its place ("invalid-secret" inside a Secret); the
- * limits of spec §7 are checked. The result is the data to write, as
- * haus_decode has it but with every Secret's value in it (it is written in full). */
-int haus_encode(const haus_type *t, const haus_value *v, haus_doc **out_doc, const haus_value **out, haus_error *err);
+ * limits of spec §7 are checked. A value at a Secret's place (built, or a
+ * HAUS_SECRET value) is refused, "cannot-encode" at the secret, unless flags
+ * has HAUS_REVEAL_SECRETS (spec §15, "Encoding a secret"). The result is the
+ * data to write, as haus_decode has it but with every Secret's value in it
+ * (it is written in full). */
+int haus_encode(const haus_type *t, const haus_value *v, int flags, haus_doc **out_doc, const haus_value **out, haus_error *err);
 
 /* Checks a text as a tool does (spec §14): the hints ("unlisted-field",
  * "unlisted-tag", "deprecated") and every error (spec §14, "Every error"),
@@ -312,8 +323,11 @@ int haus_encode(const haus_type *t, const haus_value *v, haus_doc **out_doc, con
  * field; any error inside a Secret is one "invalid-secret" at the secret,
  * and there are no hints inside one. The check stops after
  * HAUS_CHECK_MAX_ERRORS errors in all (hints don't count) and then says so
- * (haus_issues_stopped). HAUS_OK when the check ran. */
+ * (haus_issues_stopped); it reports at most HAUS_CHECK_MAX_HINTS hints, a cap
+ * of their own, and counts the others (haus_issues_hints_left_out). HAUS_OK
+ * when the check ran. */
 #define HAUS_CHECK_MAX_ERRORS 200
+#define HAUS_CHECK_MAX_HINTS 200
 int haus_check_text(const haus_type *t, const char *text, size_t len, haus_issues **out, haus_error *err);
 /* The same, stopping at the first error: the hints found before it, and
  * that error (one of those haus_check_text reports). */
@@ -331,23 +345,28 @@ typedef struct haus_issue {
 size_t haus_issues_count(const haus_issues *issues);
 /* 1 when the check stopped at HAUS_CHECK_MAX_ERRORS errors (the rest of the text was not checked); 0 otherwise. */
 int haus_issues_stopped(const haus_issues *issues);
+/* The hints past HAUS_CHECK_MAX_HINTS, not reported ("4900 more hints not shown"); 0 for NULL. */
+uint64_t haus_issues_hints_left_out(const haus_issues *issues);
 int haus_issues_get(const haus_issues *issues, size_t i, haus_issue *out); /* strings borrowed from issues */
 void haus_issues_free(haus_issues *issues);
 
 /* Schema-based JSON (spec §16.3): a value decoded with the type and written
- * as JSON, and JSON read with the type into the value it encodes to. */
-int haus_type_to_json(const haus_type *t, const haus_value *v, char **out, size_t *out_len, haus_error *err);
+ * as JSON (a Secret refused unless flags has HAUS_REVEAL_SECRETS), and JSON
+ * read with the type into the value it encodes to. */
+int haus_type_to_json(const haus_type *t, const haus_value *v, int flags, char **out, size_t *out_len, haus_error *err);
 int haus_type_from_json(const haus_type *t, const char *json, size_t len, haus_doc **out_doc, const haus_value **out, haus_error *err);
 
 /* The one-call forms: a schema file's text and a type's name. A mistake in
  * the schema is HAUS_SCHEMA_ERROR; an unknown or generic type HAUS_INVALID_ARGUMENT. */
 int haus_check(const char *schema, size_t schema_len, const char *type_name,
                const char *text, size_t len, haus_error *err);
+/* The encoders take the flags above: a Secret is refused unless flags has
+ * HAUS_REVEAL_SECRETS. */
 int haus_to_json(const char *schema, size_t schema_len, const char *type_name,
-                 const char *text, size_t len, char **out, size_t *out_len, haus_error *err);
+                 const char *text, size_t len, int flags, char **out, size_t *out_len, haus_error *err);
 /* Writes the value in canonical form (spec §12). */
 int haus_from_json(const char *schema, size_t schema_len, const char *type_name,
-                   const char *json, size_t len, char **out, size_t *out_len, haus_error *err);
+                   const char *json, size_t len, int flags, char **out, size_t *out_len, haus_error *err);
 
 /* ── streams (spec §6, §7, §15 "Streams") ────────────────── */
 

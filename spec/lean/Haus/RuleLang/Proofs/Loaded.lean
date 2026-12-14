@@ -132,10 +132,10 @@ theorem TableOk.cons {env : Env} {n : String} {e : Entry} {tbl : KState} (h : Ta
     exact hk.append _
 
 /-- **A named pattern leaves a table of checked calls**: its step 3 kinds its conditions and capture ranges' ends. -/
-theorem loadPat_table {env : Env} {fuel : Nat} {tbl tbl' : KState} {body : Pat} {conds : List Cond}
+theorem loadPat_table {env : Env} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {body : Pat} {conds : List Cond}
     {P : PatEntry} (hnd : (env.map (·.1)).Nodup) (htbl : TableOk env tbl)
     (hL : (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ body.LitsOk ∧ ∀ cd ∈ conds, cd.LitsOk)
-    (h : loadPat env fuel tbl body conds = .ok (P, tbl')) : TableOk env tbl' := by
+    (h : loadPat env fuel tbl spent body conds = .ok (P, tbl')) : TableOk env tbl' := by
   unfold loadPat at h
   obtain ⟨⟨ctx, s⟩, h0, h⟩ := bind_ok h
   obtain ⟨a, t, h1, h1'⟩ := kbind_ok h0
@@ -167,14 +167,17 @@ theorem loadPat_table {env : Env} {fuel : Nat} {tbl tbl' : KState} {body : Pat} 
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
+  obtain ⟨_, _, h⟩ := bind_ok h
+  obtain ⟨_, _, h⟩ := bind_ok h
+  obtain ⟨_, _, h⟩ := bind_ok h
   split at h
   · cases h; exact H3
   · cases h; exact H3
 
 /-- **A type's rule loads well formed.** -/
-theorem loadType_ok {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {name : String}
+theorem loadType_ok {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {name : String}
     {ps : List String} {body : Ty} {r : Rule} {T : CType} (henv : EnvOk env) (htbl : TableOk env tbl)
-    (h : loadType env types fuel tbl name ps body r = .ok (T, tbl')) :
+    (h : loadType env types fuel tbl spent name ps body r = .ok (T, tbl')) :
     T.Ok (FnLits env ∧ ∀ c ∈ r.clauses, c.LitsOk) env.fns := by
   obtain ⟨h3, h4, h6t, h6c, -⟩ := loadType_steps henv.nodup htbl h
   refine ⟨fun c hc => ?_, fun bc hbc c hc => ?_, fun hL bc hbc e m hm => ?_⟩
@@ -211,7 +214,9 @@ theorem foldlM_inv_e {α β : Type} (f : β → α → Load β) (P : β → Prop
 theorem loadClass_ok {env : Env} {items : List CItem} {s : CharSet} (henv : EnvOk env)
     (h : loadClass env items = .ok s) : s.Ok := by
   unfold loadClass at h
-  refine foldlM_inv_e _ CharSet.Ok items [] s (fun item _ acc r hacc hr => ?_) (fun _ h => (by cases h)) h
+  obtain ⟨s₀, h₀, rfl⟩ := map_ok h
+  refine charSet_ok_merged
+    (foldlM_inv_e _ CharSet.Ok items [] s₀ (fun item _ acc r hacc hr => ?_) (fun _ h => (by cases h)) h₀)
   cases item with
   | char c =>
     simp only at hr
@@ -257,31 +262,31 @@ theorem EnvOk.cons {env : Env} {n : String} {e : Entry} (henv : EnvOk env) (hn :
 
 /-- **The definitions load well formed**, each type's rule with the definitions before it. -/
 theorem loadDefs_ok (types : Types) (fuel : Nat) :
-    ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String) (tbl : KState) (env' : Env)
-      (ts : List CType),
+    ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String) (tbl : KState) (spent : Nat)
+      (env' : Env) (ts : List CType),
       EnvOk env → FnLits env → TableOk env tbl → (∀ d ∈ ds, d.LitsOk) →
-      loadDefs types fuel env acc seen tbl ds = .ok (env', ts) →
+      loadDefs types fuel env acc seen tbl spent ds = .ok (env', ts) →
       EnvOk env' ∧ (∃ more, env' = more ++ env) ∧
       ((∀ d ∈ ds, d.LitsOk) → FnLits env → FnLits env') ∧
       ∀ T ∈ ts, T ∈ acc ∨ ∃ envT, (∃ more, env' = more ++ envT) ∧ EnvOk envT ∧
         T.Ok ((∀ d ∈ ds, d.LitsOk) ∧ FnLits envT) envT.fns
-  | [], env, acc, seen, tbl, env', ts, henv, _, _, _, h => by
+  | [], env, acc, seen, tbl, _, env', ts, henv, _, _, _, h => by
     simp only [loadDefs] at h; cases h
     exact ⟨henv, ⟨[], rfl⟩, fun _ h => h, fun T hT => .inl hT⟩
-  | d :: ds, env, acc, seen, tbl, env', ts, henv, hfl0, htbl, hl0, h => by
+  | d :: ds, env, acc, seen, tbl, spent, env', ts, henv, hfl0, htbl, hl0, h => by
     have ih := loadDefs_ok types fuel ds
     have hd0 : d.LitsOk := hl0 d List.mem_cons_self
-    have lift : ∀ env1 acc1 seen1 tbl1, EnvOk env1 → (∃ more, env1 = more ++ env) →
+    have lift : ∀ env1 acc1 seen1 tbl1 spent1, EnvOk env1 → (∃ more, env1 = more ++ env) →
         (FnLits env → d.LitsOk → FnLits env1) → TableOk env1 tbl1 →
         (∀ T ∈ acc1, T ∈ acc ∨ ∃ envT, (∃ more, env1 = more ++ envT) ∧
           EnvOk envT ∧ T.Ok ((∀ d' ∈ d :: ds, d'.LitsOk) ∧ FnLits envT) envT.fns) →
-        loadDefs types fuel env1 acc1 seen1 tbl1 ds = .ok (env', ts) →
+        loadDefs types fuel env1 acc1 seen1 tbl1 spent1 ds = .ok (env', ts) →
         EnvOk env' ∧ (∃ more, env' = more ++ env) ∧
         ((∀ d' ∈ d :: ds, d'.LitsOk) → FnLits env → FnLits env') ∧
         ∀ T ∈ ts, T ∈ acc ∨ ∃ envT, (∃ more, env' = more ++ envT) ∧ EnvOk envT ∧
           T.Ok ((∀ d' ∈ d :: ds, d'.LitsOk) ∧ FnLits envT) envT.fns := by
-      intro env1 acc1 seen1 tbl1 henv1 ⟨m1, hm1⟩ hfl1 htbl1 hacc1 h'
-      obtain ⟨henv', ⟨m2, hm2⟩, hfl', hts⟩ := ih env1 acc1 seen1 tbl1 env' ts henv1 (hfl1 hfl0 hd0) htbl1
+      intro env1 acc1 seen1 tbl1 spent1 henv1 ⟨m1, hm1⟩ hfl1 htbl1 hacc1 h'
+      obtain ⟨henv', ⟨m2, hm2⟩, hfl', hts⟩ := ih env1 acc1 seen1 tbl1 spent1 env' ts henv1 (hfl1 hfl0 hd0) htbl1
         (fun d' hd' => hl0 d' (List.mem_cons_of_mem _ hd')) h'
       refine ⟨henv', ⟨m2 ++ m1, by rw [hm2, hm1, List.append_assoc]⟩,
         fun hl hf => hfl' (fun d' hd' => hl d' (List.mem_cons_of_mem _ hd')) (hfl1 hf (hl d List.mem_cons_self)),
@@ -297,7 +302,7 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
       simp only [loadDefs] at h
       obtain ⟨_, hfr, h⟩ := bind_ok h
       obtain ⟨cs, hcs, h⟩ := bind_ok h
-      refine lift _ acc seen tbl (henv.cons (fresh_ok hfr) (show Entry.Ok (.cls cs) from loadClass_ok henv hcs))
+      refine lift _ acc seen tbl _ (henv.cons (fresh_ok hfr) (show Entry.Ok (.cls cs) from loadClass_ok henv hcs))
         ⟨[_], rfl⟩ ?_ (htbl.cons (fresh_ok hfr)) (fun T hT => .inl hT) h
       intro hf _ f F hm
       rcases List.mem_cons.mp hm with he | hm
@@ -307,7 +312,7 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
       simp only [loadDefs] at h
       obtain ⟨_, hfr, h⟩ := bind_ok h
       obtain ⟨F, hF, h⟩ := bind_ok h
-      refine lift _ acc seen tbl (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from loadFn_inlinable hF))
+      refine lift _ acc seen tbl _ (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from loadFn_inlinable hF))
         ⟨[_], rfl⟩ ?_ (htbl.cons (fresh_ok hfr)) (fun T hT => .inl hT) h
       intro hf hd f F' hm
       rcases List.mem_cons.mp hm with he | hm
@@ -324,7 +329,7 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
       obtain ⟨⟨P, t⟩, hP, h⟩ := bind_ok h
       dsimp only at h
       have ht := loadPat_table henv.nodup htbl ⟨hfl0.fn?, (hd0 : body.LitsOk ∧ ∀ cd ∈ conds, cd.LitsOk)⟩ hP
-      refine lift _ acc seen t (henv.cons (fresh_ok hfr) (show Entry.Ok (.pat P) from loadPat_ok henv hP))
+      refine lift _ acc seen t _ (henv.cons (fresh_ok hfr) (show Entry.Ok (.pat P) from loadPat_ok henv hP))
         ⟨[_], rfl⟩ ?_ (ht.cons (fresh_ok hfr)) (fun T hT => .inl hT) h
       intro hf _ f F hm
       rcases List.mem_cons.mp hm with he | hm
@@ -340,7 +345,7 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
         dsimp only at h
         have ht := (loadType_steps henv.nodup htbl hT).2.2.2.2
           ⟨hfl0.fn?, (hd0 : ∀ c ∈ r.clauses, c.LitsOk)⟩
-        refine lift env (acc ++ [T]) _ t henv ⟨[], rfl⟩ (fun hf _ => hf) ht (fun T' hT' => ?_) h
+        refine lift env (acc ++ [T]) _ t _ henv ⟨[], rfl⟩ (fun hf _ => hf) ht (fun T' hT' => ?_) h
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
@@ -348,7 +353,7 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
             ⟨hf, (hl (.type n ps body (some r)) List.mem_cons_self : ∀ c ∈ r.clauses, c.LitsOk)⟩⟩
       | none =>
         simp only at h
-        refine lift env (acc ++ [⟨n, none, []⟩]) _ tbl henv ⟨[], rfl⟩ (fun hf _ => hf) htbl (fun T' hT' => ?_) h
+        refine lift env (acc ++ [⟨n, none, []⟩]) _ tbl _ henv ⟨[], rfl⟩ (fun hf _ => hf) htbl (fun T' hT' => ?_) h
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
@@ -356,6 +361,6 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
             fun _ _ h => (by cases h)⟩⟩
     | imp =>
       simp only [loadDefs] at h
-      exact lift env acc seen tbl henv ⟨[], rfl⟩ (fun hf _ => hf) htbl (fun T hT => .inl hT) h
+      exact lift env acc seen tbl _ henv ⟨[], rfl⟩ (fun hf _ => hf) htbl (fun T hT => .inl hT) h
 
 end Haus.RuleLang

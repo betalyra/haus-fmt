@@ -12,11 +12,16 @@ import (
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-// seedSchemas adds the suite's schema files to a fuzz corpus.
+// seedSchemas adds the suite's schema files to a fuzz corpus. many-types
+// (10,001 types, spec §14 "Instances") is left out: fuzz targets check every
+// seed input against every type, and its own suite run covers it.
 func seedSchemas(f *testing.F, add func(string)) {
 	for _, pattern := range []string{"*.schema.haus", "invalid/*.schema.haus"} {
 		files, _ := filepath.Glob(filepath.Join(suite, pattern))
 		for _, file := range files {
+			if filepath.Base(file) == "many-types.schema.haus" {
+				continue
+			}
 			b, err := os.ReadFile(file)
 			if err != nil {
 				f.Fatal(err)

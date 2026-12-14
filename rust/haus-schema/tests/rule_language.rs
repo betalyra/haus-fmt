@@ -160,11 +160,11 @@ fn every_decoder_checks_the_rules() {
     let good = "Uuid(\"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\")";
     let bad = "Uuid(\"F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6\")";
     assert!(decode(&schema, "Uuid", good).is_ok());
-    // Decoding, with the type's id and no rule name.
+    // Decoding, with the type's id (a schema from text: ./schema, spec §13.3) and no rule name.
     let e = schema.decode("Uuid", &value(bad)).unwrap_err();
     assert_eq!(e.code, Code::RuleRejected);
-    assert!(matches!(e.rejection(), Some(Rejection::Rule { type_id: "Uuid" })), "{e:?}");
-    assert!(e.to_json().contains("\"type\":\"Uuid\"") && !e.to_json().contains("\"rule\""), "{}", e.to_json());
+    assert!(matches!(e.rejection(), Some(Rejection::Rule { type_id: "./schema#Uuid" })), "{e:?}");
+    assert!(e.to_json().contains("\"type\":\"./schema#Uuid\"") && !e.to_json().contains("\"rule\""), "{}", e.to_json());
     // Check-only: the same error, with its place in the text.
     let issues = schema.check_text("Uuid", bad);
     assert_eq!(issues.iter().map(|i| i.code).collect::<Vec<_>>(), [Code::RuleRejected]);
@@ -178,7 +178,7 @@ fn every_decoder_checks_the_rules() {
     let decoded = Schema::parse("type Uuid = closed < Uuid String >").unwrap().decode("Uuid", &value(bad)).unwrap();
     let e = schema.encode("Uuid", &decoded).unwrap_err();
     assert_eq!(e.code, Code::CannotEncode);
-    assert!(e.message.ends_with("(the rule of Uuid)"), "{}", e.message);
+    assert!(e.message.ends_with("(the rule of ./schema#Uuid)"), "{}", e.message);
     // Inside a Secret: invalid-secret, at the secret.
     let secret = format!("{STD_UUID}\ntype Key = {{ id: Secret Uuid }}");
     let schema = Schema::parse(&secret).unwrap();

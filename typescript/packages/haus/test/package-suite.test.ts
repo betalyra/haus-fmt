@@ -11,7 +11,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
-import { canonical, Package, parseAll, Result, Schema, Sources, type HausError, type ReadSourcesOptions, type Value } from "../src/index.js"
+import { canonical, Codec, Files, Package, parseAll, Result, Schema, Sources, type HausError, type ReadSourcesOptions, type Value } from "../src/index.js"
 import { nodeFiles } from "../src/node.js"
 
 const SUITE = join(import.meta.dirname, "../../../../test-suite/packages")
@@ -31,8 +31,14 @@ interface Mode {
   readonly folders: readonly string[]
 }
 
+/** A type's id the entry file uses by `name`: exactly `id`, the same in every binding (spec §13.3 "Identity"). */
+interface Id {
+  readonly name: string
+  readonly id: string
+}
+
 type Expect =
-  | { readonly ok: true; readonly packages: readonly string[] }
+  | { readonly ok: true; readonly packages: readonly string[]; readonly ids: readonly Id[] }
   | { readonly ok: false; readonly code: string; readonly mentions: readonly string[]; readonly hides: readonly string[] }
 
 type Ecosystem = "core" | "cargo"
@@ -51,7 +57,7 @@ interface Case {
 }
 
 /** The number of cases in each file: a reader that drops some fails. */
-const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 14 }
+const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 102, "rules.haus": 19 }
 
 /** Cases that are wrong in the suite, and why (kept short: they fail this test once fixed). */
 const BROKEN: Readonly<Record<string, string>> = {}
@@ -106,7 +112,13 @@ const bool = (v: Value | undefined): boolean => (v === undefined ? false : v.kin
 const expectation = (v: Value | undefined): Expect => {
   const e = variant(v)
   const f = fields(e.args[0])
-  if (e.tag === "Ok") return { ok: true, packages: strings(f.get("packages")) }
+  if (e.tag === "Ok") {
+    const ids = (f.get("ids")?.kind === "array" ? (f.get("ids") as Extract<Value, { kind: "array" }>).items : []).map((x): Id => {
+      const { tag, args } = variant(x)
+      return tag === "Id" ? { name: string(args[0]), id: string(args[1]) } : bad(x)
+    })
+    return { ok: true, packages: strings(f.get("packages")), ids }
+  }
   if (e.tag === "Err") return { ok: false, code: string(f.get("code")), mentions: strings(f.get("mentions")), hides: strings(f.get("hides")) }
   return bad(e)
 }
@@ -219,6 +231,8 @@ const run = (c: Case): void => {
     if (c.expect.ok) {
       if (result._tag === "Failure") throw result.failure
       expect([...result.success.packages.values()].map((p) => `${p.name}@${p.version}`).sort()).toEqual([...c.expect.packages].sort())
+      // Type ids (spec §13.3, "Identity"): exact, the same in every binding.
+      for (const want of c.expect.ids) expect(result.success.file.definition(want.name)?.id, want.name).toBe(want.id)
       return
     }
     expect(result._tag, "the schema compiles, but should fail").toBe("Failure")
@@ -277,5 +291,55 @@ describe("packages as values", () => {
     const schema = Result.flatMap(sources, Schema.compile)
     expect(schema._tag).toBe("Success")
     expect([...(schema as Extract<typeof schema, { _tag: "Success" }>).success.packages.keys()]).toEqual(["@acme/ids"])
+    // The types by name, with their ids (spec §13.3): no id written by hand.
+    const types = (schema as Extract<typeof schema, { _tag: "Success" }>).success.types
+    expect(Object.fromEntries(Object.entries(types).map(([name, t]) => [name, t.id]))).toEqual({ Root: "./app#Root", Id: "@acme/ids@1#Id", Tag: "./shared#Tag" })
+  })
+
+  it("a package's schema.haus as the entry file is given as by its directory: a folder's copy is replaced, a copy given by its directory is the same or a second one (packages.identity.entry-package)", () => {
+    const orders = (version: string) => ({ manifest: `{ name: "@acme/orders", version: "${version}" }`, schema: "type Order = { id: Int }" })
+    const tree = Files.fromMap({
+      "vendor/orders/package.haus": orders("1.0.0").manifest,
+      "vendor/orders/schema.haus": orders("1.0.0").schema,
+      "schemas/orders/package.haus": orders("1.1.0").manifest,
+      "schemas/orders/schema.haus": orders("1.1.0").schema,
+    })
+    const inFolder = Result.flatMap(Sources.readSync("vendor/orders/schema.haus", tree, { folders: ["schemas"] }), Schema.compile)
+    if (inFolder._tag === "Failure") throw inFolder.failure
+    expect([[...inFolder.success.packages.values()].map((p) => p.version), inFolder.success.types.Order?.id]).toEqual([["1.0.0"], "@acme/orders@1#Order"])
+    const given = Result.flatMap(Sources.readSync("vendor/orders/schema.haus", tree, { packages: ["schemas/orders"] }), Schema.compile)
+    expect(given._tag === "Failure" && given.failure.code).toBe("duplicate-package")
+  })
+
+  it("gives a codec for an app's own type by name, and stream types apart (schema.types, schema.streams)", () => {
+    const compiled = Result.flatMap(Sources.make("billing/order.schema.haus", { "billing/order.schema.haus": "type Sku = String\ntype Log = Stream Sku" }), Schema.compile)
+    if (compiled._tag === "Failure") throw compiled.failure
+    const schema = compiled.success
+    expect([schema.types.Sku?.id, schema.streams.Log?.id, schema.types.Log]).toEqual(["./billing/order#Sku", "./billing/order#Log", undefined])
+    const noX = Codec.make(schema.types.Sku!, { decode: (s) => (s === "x" ? Result.fail("no x") : Result.succeed(s)), encode: Result.succeed })
+    const decoded = Result.flatMap(Schema.withCodec(schema, noX), (s) => Schema.decode(s, schema.types.Sku!)(`"x"`))
+    expect(decoded._tag === "Failure" && [decoded.failure.code, "type" in decoded.failure ? decoded.failure.type : undefined]).toEqual(["codec-rejected", "./billing/order#Sku"])
+  })
+
+  it("refuses a package value in the reserved scope @haus-fmt/ that isn't built in (packages.official.scope-reserved)", () => {
+    for (const name of ["@haus-fmt/uuid", "@haus-fmt/money2"]) {
+      const p = Package.make({ manifest: `{ name: "${name}", version: "1.0.0" }`, schema: "type X = String" })
+      expect(p._tag === "Failure" && [p.failure.code, p.failure.message.includes(name)]).toEqual(["package-manifest", true])
+    }
+    expect(Package.make({ manifest: `{ name: "@haus-fmt/money", version: "1.0.0" }`, schema: "type X = String" })._tag).toBe("Success")
+  })
+
+  it("two different packages with one name fail the compile when it starts, imported or not (packages.duplicates.eager)", () => {
+    const one = (version: string) => {
+      const p = Package.make({ manifest: `{ name: "@acme/ids", version: "${version}" }`, schema: "type Id = String" })
+      if (p._tag === "Failure") throw p.failure
+      return p.success
+    }
+    const sources = Result.map(Sources.make("app.schema.haus", { "app.schema.haus": "type Root = Int" }), (s) => Sources.withPackage(Sources.withPackage(s, one("1.0.0")), one("1.1.0")))
+    const schema = Result.flatMap(sources, Schema.compile)
+    expect(schema._tag === "Failure" && schema.failure.code).toBe("duplicate-package")
+    // The same package twice is one.
+    const same = Result.map(Sources.make("app.schema.haus", { "app.schema.haus": "type Root = Int" }), (s) => Sources.withPackage(Sources.withPackage(s, one("1.0.0")), one("1.0.0")))
+    expect(Result.flatMap(same, Schema.compile)._tag).toBe("Success")
   })
 })

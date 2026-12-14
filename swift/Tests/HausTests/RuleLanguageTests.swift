@@ -149,7 +149,7 @@ struct RuleDecodeTests {
     static func expectLatitude(_ error: HausError?, at path: String) {
         #expect(error?.code == .ruleRejected)
         #expect(error?.path == path)
-        #expect(error?.type == "LatLng")
+        #expect(error?.type == "./schema#LatLng")  // the id of a type of a schema from text
         #expect(error?.message == "the latitude is not between -90 and 90")
     }
 
@@ -167,7 +167,7 @@ struct RuleDecodeTests {
             try Self.trip.decode(
                 parse("{ at: LatLng(0, 0), box: Some(BBox(LatLng(10, 0), LatLng(0, 1))), hidden: None }"))
         }
-        #expect(order?.type == "BBox")
+        #expect(order?.type == "./schema#BBox")
         #expect(order?.path == "$.box[0]")
         #expect(throws: Never.self) {
             try Self.trip.decode(parse("{ at: LatLng(90.00000000000000001, -0), box: None, hidden: None }"))
@@ -400,5 +400,171 @@ struct RuleMeaningTests {
         #expect(try Self.check("", "len(s) == 2 otherwise \"m\"", "e\u{301}") == nil)
         #expect(try Self.check("", "s is alpha \"\\u{301}\" otherwise \"m\"", "e\u{301}") == nil)
         #expect(try Self.check("", "s == \"\\u{e9}\" otherwise \"m\"", "e\u{301}") == "m")
+    }
+}
+
+/// The load cost of a schema (spec/rules.md §7.8, §9.6; security round 2,
+/// D11 and D12): `N + P × (P + R)` per use, one budget of 2²⁴ for every file
+/// a schema loads, and loading within it fast.
+struct RuleLoadCostTests {
+    static let budget = 1 << 24
+    /// 1024 literal characters: 2054 nodes, each use costs 2054 + 1024 × 2048.
+    static let big = "pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\n"
+    static let bigUse = 2_099_206
+
+    static func typed(_ name: String, _ conditions: [String]) -> String {
+        "type \(name) = closed < \(name) String >\n  by \"t\"\n  where \(name)(s): "
+            + conditions.joined(separator: ", ") + "\n  ok \(name)(\"a\")\n  bad \(name)(\"b\")\n"
+    }
+
+    /// A type whose clause uses `big` `uses` times (the definition of `big` is one more use).
+    static func usesOfBig(_ name: String, _ uses: Int) -> String {
+        typed(name, Array(repeating: "s is big", count: uses))
+    }
+
+    /// A type whose uses have no positions and cost `cost` together: `(""*255)*a ""*b` has 3 + 256a + b nodes.
+    static func filler(_ cost: Int) -> String {
+        var (whole, rest) = cost.quotientAndRemainder(dividingBy: 65_536)
+        if rest > 0 && rest < 3 { (whole, rest) = (whole - 1, rest + 65_536) }
+        let (a, b) = (rest - 3).quotientAndRemainder(dividingBy: 256)
+        let uses = Array(repeating: "s is (\"\"*255)*255 \"\"*253", count: whole)
+        return typed("F", uses + (rest > 0 ? ["s is (\"\"*255)*\(a) \"\"*\(b)"] : []))
+    }
+
+    static func package(_ name: String, _ schema: String) throws -> HausPackage {
+        try HausPackage(manifest: "{ name: \"\(name)\", version: \"1.0.0\" }", schema: schema)
+    }
+
+    static func compile(_ text: String, _ packages: [HausPackage] = []) throws(HausError) -> HausSchema {
+        try HausSchema.compile(HausSources(text: text).with(packages: packages))
+    }
+
+    @Test func theBudgetIsTheSchemasEveryFileTogether() throws {
+        // Each file alone is under the budget (5 uses: its definition and 4 is); together they pass it.
+        let codes = Self.big + Self.usesOfBig("Code", 4)
+        #expect(throws: Never.self) { try HausSchema(parsing: codes) }
+        let acme = try Self.package("@acme/codes", codes)
+        let other = try Self.package("@acme/other", "import @acme/codes (Code)\ntype Other = { code: Code }")
+        let over = #expect(throws: HausError.self) {
+            try Self.compile("import @acme/codes (Code)\n" + Self.big + Self.usesOfBig("Tag", 4), [acme])
+        }
+        #expect(over?.code == .ruleTooLarge)
+        // 3 uses here and 5 in @acme/codes: 8, over.
+        let eight = #expect(throws: HausError.self) {
+            try Self.compile(
+                "import @acme/codes (Code)\nimport @acme/other (Other)\n" + Self.big + Self.usesOfBig("Tag", 2),
+                [acme, other])
+        }
+        #expect(eight?.code == .ruleTooLarge)
+        // 2 uses here and 5 there: 7, under: @acme/codes counts once, though two files import it.
+        #expect(throws: Never.self) {
+            try Self.compile(
+                "import @acme/codes (Code)\nimport @acme/other (Other)\n" + Self.big + Self.usesOfBig("Tag", 1),
+                [acme, other])
+        }
+    }
+
+    @Test func stdTimeAndStdUuidCountOnce() throws {
+        #expect(standardTimeCost == 75_543)
+        let own = Self.big + Self.usesOfBig("Tag", 6)  // 7 uses
+        let text = own + Self.filler(Self.budget - 7 * Self.bigUse - 75_543)
+        #expect(throws: Never.self) { try HausSchema(parsing: text) }
+        #expect(throws: Never.self) { try HausSchema(parsing: "import std/time (Date)\n" + text) }  // exactly 2^24
+        let over = own + Self.filler(Self.budget - 7 * Self.bigUse - 75_543 + 1)
+        #expect(throws: Never.self) { try HausSchema(parsing: over) }
+        // std/time is counted at the file that imports it, before its own uses: the last of them passes the budget.
+        let time = #expect(throws: HausError.self) { try HausSchema(parsing: "import std/time (Date)\n" + over) }
+        #expect(time?.code == .ruleTooLarge)
+        // A file compiled before fills the budget to 1000 below it: std/uuid's use, or std/time in a package
+        // compiled after it, passes the budget, reported at the import.
+        let full = Self.big + Self.usesOfBig("Tag", 6) + Self.filler(Self.budget - 7 * Self.bigUse - 1000)
+        let uuid = #expect(throws: HausError.self) {
+            try HausSchema(parsing: "import std/uuid (Uuid)\n" + full)
+        }
+        #expect(uuid?.code == .ruleTooLarge && uuid?.position?.line == 1)
+        #expect(uuid?.message.hasPrefix("std/uuid (") == true)
+        let dates = try Self.package("@acme/dates", "import std/time (Date)\ntype D = { d: Date }")
+        let late = #expect(throws: HausError.self) { try Self.compile("import @acme/dates (D)\n" + full, [dates]) }
+        #expect(late?.code == .ruleTooLarge && late?.position?.line == 1)
+        #expect(late?.message.hasPrefix("@acme/dates (1:1): std/time") == true)
+    }
+
+    static func grid(_ k: Int) -> String {
+        let base = 0x20000
+        func ch(_ c: Int) -> String { String(UnicodeScalar(UInt32(c))!) }
+        var defs = (0..<k).map { i in "chars a\(i) = \"\(ch(base + i * k))\"..\"\(ch(base + i * k + k - 1))\"" }
+        defs += (0..<k).map { j in
+            "chars b\(j) = " + (0..<k).map { i in "\"\(ch(base + i * k + j))\"" }.joined(separator: " | ")
+        }
+        let a = (0..<k).map { "a\($0)" }.joined(separator: " | ")
+        let b = (0..<k).map { "b\($0)" }.joined(separator: " | ")
+        return defs.joined(separator: "\n") + "\n" + typed("T", ["s is (\(a))* \"!\" | (\(b))* \"?\""])
+    }
+
+    static func tries(_ depth: Int, _ leaves: Int) -> String {
+        func trie(_ d: Int, _ z: String, _ o: String) -> String {
+            let sub = d == 1 ? "" : " " + trie(d - 1, z, o)
+            return "(\(z)\(sub) | \(o)\(sub))"
+        }
+        func ch(_ c: Int) -> String { String(UnicodeScalar(UInt32(0x20000 + c))!) }
+        let defs =
+            "chars sig = \"a\"..\"d\"\nchars z1 = \"a\"..\"b\"\nchars o1 = \"c\"..\"d\"\n"
+            + "chars z2 = \"a\" | \"c\"\nchars o2 = \"b\" | \"d\"\n"
+        let xs = (0..<leaves).map { "\"e\" \"\(ch($0))\"" }.joined(separator: " | ")
+        let ys = (0..<leaves).map { "\"e\" \"\(ch(leaves + $0))\"" }.joined(separator: " | ")
+        return defs
+            + typed("T", ["s is sig* \(trie(depth, "z1", "o1")) (\(xs)) | sig* \(trie(depth, "z2", "o2")) (\(ys))"])
+    }
+
+    static let alternatives = (0..<1024).map { "\"\(String(UnicodeScalar(UInt32(0x20000 + $0))!))\"" }
+        .joined(separator: " | ")
+
+    /// The families of the D2 revision proposal: within the budget, each took seconds to minutes with the old
+    /// methods (an unmasked pair search, last × first at each sequence and star, a set of empty readings).
+    static let families: [(String, String)] = [
+        ("grid", grid(100)),
+        ("tries", tries(6, 96)),
+        (
+            "nested stars",
+            typed(
+                "T", ["s is " + String(repeating: "(", count: 127) + alternatives + String(repeating: ")*", count: 127)]
+            )
+        ),
+        ("empty chain", typed("T", ["s is (\(alternatives))" + String(repeating: " \"\"", count: 30_000)])),
+        ("node-heavy uses", typed("T", Array(repeating: "s is (\"\"*255)*255 \"\"*253", count: 256))),
+        (
+            "empty readings",
+            typed("T", ["s is " + (1...31).map { "({c\($0): \"\"} | \"\")" }.joined(separator: " ") + " \"a\""])
+        ),
+    ]
+
+    @Test(arguments: families.indices)
+    func theAnalysisFamiliesLoadFast(_ i: Int) throws {
+        // spec/rules.md §9.6: O(N + P² + P × R) row operations per use.
+        let (name, text) = Self.families[i]
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            _ = try RuleBatchFile.load(Array(text.utf8))
+            #expect(name != "empty readings")
+        } catch {
+            // Two readings of the empty text of a part: found at once, never a set of 2^31 of them.
+            #expect(name == "empty readings" && error.code == .ruleInvalid, "\(name): \(error.code)")
+        }
+        #expect(clock.now - start < .seconds(3), "\(name)")
+    }
+
+    @Test func theMaskedSearchKeepsTheVerdicts() throws {
+        for ambiguous in [
+            #"s is ("a" | "a") "b""#, #"s is "a"* ("a" "b" | "b")"#, #"s is ("ab" | "a") ("c" | "bc")"#,
+            #"s is ("x" | "y")* "!" ("z" | "z")"#, #"s is (("a")*)* ("" | {c: ""})"#,
+        ] {
+            #expect(RuleMeaningTests.loadCode("", ambiguous) == .ruleInvalid, "\(ambiguous)")
+        }
+        for unambiguous in [#"s is ("a" | "b")* "c" ("a" | "b")*"#, #"s is (("a")*)* "b" | "a"* "c""#] {
+            #expect(RuleMeaningTests.loadCode("", unambiguous) == nil, "\(unambiguous)")
+        }
+        let deep = Self.grid(20).replacingOccurrences(of: "\"!\"", with: "\"!\" (\"z\" | \"z\")")
+        #expect(throws: HausError.self) { try RuleBatchFile.load(Array(deep.utf8)) }
     }
 }

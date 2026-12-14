@@ -11,13 +11,14 @@ compiled rule.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Never
 
 from .._error_codes import ErrorCode
 from .._value import Value
-from ._automaton import Automaton, Lookup, Matcher, ambiguity, build, tag_problem
+from ._automaton import Ambiguous, Automaton, Lookup, Matcher, ambiguity, build, tag_problem
 from ._charset import BUILTIN, Ranges, range_problem, union
 from ._expr import (
     INT,
@@ -37,7 +38,7 @@ from ._expr import (
     node_form,
     program,
 )
-from ._measure import Measures, captures, counts, measure
+from ._measure import Measures, captures, counts, measure, runs
 from ._runtime import CompiledClause, CompiledPattern, CompiledRule, ExprStep, IsStep, TagCheck
 from ._syntax import (
     Binder,
@@ -83,6 +84,17 @@ MAX_DIGITS = 18
 MAX_CONDITION_NODES = 4096
 MAX_DEPTH = 128
 MAX_EXAMPLES = 64
+MAX_LOAD_COST = 1 << 24
+"""The load cost of one schema's patterns (§7.8): the sum of N + P * (P + R) over the uses of every file it loads."""
+MAX_TEXT = 512
+"""The characters of a text (`by`, `otherwise`), code points after escapes (§4.1)."""
+_NOT_IN_TEXT = re.compile(
+    "["
+    + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in ((0, 0x1F), (0x7F, 0x9F), (0x202A, 0x202E), (0x2066, 0x2069)))
+    + f"{chr(0x2028)}{chr(0x2029)}]"
+)
+"""What a text may not hold after its escapes (§4.1): controls (C0, DEL, C1), bidirectional controls, U+2028 and
+U+2029."""
 
 
 # ── what the schema checker says about a type ──────────────────
@@ -131,6 +143,19 @@ Definition = RuleDef | TypeInfo
 Fail = Callable[[ErrorCode, str, int], Never]
 
 
+@dataclass(slots=True)
+class LoadBudget:
+    """The load cost of a schema's patterns so far (§7.8): one budget, shared by every file a compile loads (the
+    entry file, the files it imports, the standard modules and the packages it reaches, each file once)."""
+
+    spent: int = 0
+
+    def add(self, cost: int) -> bool:
+        """Adds a use's cost, saturating just above the budget; whether the sum is now above it."""
+        self.spent = min(self.spent + cost, MAX_LOAD_COST + 1)
+        return self.spent > MAX_LOAD_COST
+
+
 # ── the file's definitions as they are checked ─────────────────
 
 
@@ -145,6 +170,8 @@ class _Named:
     tagged: bool
     """It has captures or conditions, also through the named patterns it uses: never in a repetition (§5.4)."""
     condition_nodes: int
+    runs: int
+    """Its body's runs (§7.8's R), named patterns inlined."""
     code: list[tuple[Program, str | None]] = field(default_factory=list)  # pyright: ignore
 
 
@@ -177,7 +204,7 @@ def _min(a: int | None, b: int | None) -> int | None:
 
 
 class _Loader:
-    def __init__(self, fail: Fail) -> None:
+    def __init__(self, fail: Fail, budget: LoadBudget) -> None:
         self.fail = fail
         self.chars: dict[str, Ranges] = {}
         self.patterns: dict[str, _Named] = {}
@@ -188,6 +215,10 @@ class _Loader:
         self.cond_captures: dict[IsCond, list[_Capture]] = {}
         self.kinds = Kinds(self.functions, self.invalid)
         self.intervals = Intervals(self.functions, self.invalid)
+        self.budget = budget
+        """The schema's load cost so far (§7.8)."""
+        self.measured: dict[int, Measures] = {}
+        """The sizes of each pattern measured in the size step, by its id: compiling it needs them again."""
 
     def invalid(self, reason: str, pos: int) -> Never:
         self.fail("rule-invalid", reason, pos)
@@ -282,8 +313,20 @@ class _Loader:
         if (k := self.kinds.kind_of(e, {})) != INT:
             self.invalid(f"a capture range's end is an integer, not {k}", e.pos)
 
+    def text_kinds(self, text: str | None, pos: int) -> None:
+        """A text of a rule, a `by` or an `otherwise` (§4.1): no control, bidirectional control, U+2028 or U+2029
+        after its escapes (scope and kinds)."""
+        if text is not None and (bad := _NOT_IN_TEXT.search(text)) is not None:
+            self.invalid(f"a text of a rule (by, otherwise) holds U+{ord(bad[0]):04X}, a control character", pos)
+
+    def text_size(self, text: str | None, pos: int) -> None:
+        """A text of a rule has at most 512 characters, code points after its escapes (§4.1, size)."""
+        if text is not None and len(text) > MAX_TEXT:
+            self.too_large(f"a text of a rule (by, otherwise) of {len(text)} characters, over {MAX_TEXT}", pos)
+
     def check_conditions(self, conds: Sequence[Cond], env: dict[str, Var], *, named: bool) -> None:
         for c in conds:
+            self.text_kinds(c.otherwise, c.pos)
             if isinstance(c, IsCond):
                 if named:
                     self.invalid("a named pattern's conditions are expressions: no is in them", c.pos)
@@ -308,7 +351,7 @@ class _Loader:
             for c in (rep.n, rep.m):
                 if c is not None and c > MAX_COUNT:
                     self.too_large(f"the count {c} is over {MAX_COUNT}", rep.pos)
-        m = self.measure(p)
+        m = self.measured[id(p)] = self.measure(p)
         tagged = m.tags or marker
         limit = MAX_TAGGED_POSITIONS if tagged else MAX_POSITIONS
         if m.positions > limit:
@@ -324,6 +367,10 @@ class _Loader:
                     self.too_large(f"the integer capture {cap.name} may have more than {MAX_DIGITS} digits", cap.pos)
         if m.depth > MAX_DEPTH:
             self.too_large(f"nested {m.depth} levels deep, over {MAX_DEPTH}", pos)
+        # Each use adds its cost N + P * (P + R) to the schema's before its automaton is built (§7.8), saturating.
+        r = runs(p, self.charset, lambda n: self.patterns[n].runs)
+        if self.budget.add(m.nodes + m.positions * (m.positions + r)):
+            self.too_large(f"the schema's patterns cost more than {MAX_LOAD_COST} to load (§7.8)", pos)
         return m
 
     def condition_nodes(self, p: Pattern) -> int:
@@ -383,7 +430,10 @@ class _Loader:
     # ── step 5: patterns ──
 
     def automaton(self, p: Pattern) -> Automaton:
-        a = build(p, self.lookup())
+        try:
+            a = build(p, self.lookup())
+        except Ambiguous as e:
+            self.invalid(f"the pattern is ambiguous: {e}", p.pos)
         if not self.checked(p) and (text := ambiguity(a)) is not None:
             self.invalid(f"the pattern is ambiguous: the text {text!r} has two readings", p.pos)
         return a
@@ -469,6 +519,7 @@ class _Loader:
         for c in d.conds:
             assert isinstance(c, ExprCond)
             own_nodes += self.limit_expr(c.expr)
+            self.text_size(c.otherwise, c.pos)
         total = own_nodes + self.condition_nodes(d.body)
         if total > MAX_CONDITION_NODES:
             self.too_large(f"its conditions have {total} nodes, over {MAX_CONDITION_NODES}", d.pos)
@@ -484,7 +535,8 @@ class _Loader:
         measures = Measures(
             m.positions, m.nodes, m.depth, m.captures, m.tags, m.longest, _min(m.bound, own), m.nullable, m.digits
         )
-        named = _Named(d, measures, bool(d.conds), m.tags or bool(d.conds), total)
+        body_runs = runs(d.body, self.charset, lambda n: self.patterns[n].runs)
+        named = _Named(d, measures, bool(d.conds), m.tags or bool(d.conds), total, body_runs)
         self.patterns[d.name] = named
         named.code = self.compile_conditions(d.conds)
 
@@ -523,18 +575,25 @@ class _Loader:
             if tag in seen_tags:
                 self.invalid(f"a second clause for the case {tag}", c.pos)
             seen_tags.add(tag)
-            binds[c] = self.binder(c.binder, t.cases[tag])
+            if (shape := t.cases.get(tag)) is None:
+                # Its shape wasn't evaluated: a batch runner goes on after an error of core §14 (Appendix A).
+                self.invalid(f"the shape of {t.name} is not known (the schema has an error)", c.binder.pos)
+            binds[c] = self.binder(c.binder, shape)
         # 2. Scope and kinds.
+        self.text_kinds(rule.by, rule.pos)
         for c in clauses:
             if isinstance(c, TagClause):
                 self.scope(c.pattern, set())
+                self.text_kinds(c.otherwise, c.pos)
             else:
                 env = {name: v for name, (v, _) in binds[c].items()}
                 self.check_conditions(c.conds, env, named=False)
         # 3. Size.
+        self.text_size(rule.by, rule.pos)
         for c in clauses:
             if isinstance(c, TagClause):
                 self.limit_pattern(c.pattern, c.pos)
+                self.text_size(c.otherwise, c.pos)
                 if (n := self.condition_nodes(c.pattern)) > MAX_CONDITION_NODES:
                     self.too_large(f"the tag clause has {n} condition nodes, over {MAX_CONDITION_NODES}", c.pos)
                 continue
@@ -545,6 +604,7 @@ class _Loader:
                     total += self.condition_nodes(cond.pattern)
                 else:
                     total += self.limit_expr(cond.expr)
+                self.text_size(cond.otherwise, cond.pos)
             if total > MAX_CONDITION_NODES:
                 self.too_large(f"the clause's conditions have {total} nodes, over {MAX_CONDITION_NODES}", c.pos)
         for ok in (True, False):
@@ -635,7 +695,7 @@ class _Loader:
             steps: list[IsStep | ExprStep] = []
             for cond in c.conds:
                 if isinstance(cond, IsCond):
-                    m = self.measure(cond.pattern)
+                    m = self.measured.get(id(cond.pattern)) or self.measure(cond.pattern)
                     bound = m.bound
                     if isinstance(cond.pattern, PCapture):
                         bound = _min(bound, _len_bound(c.conds, cond.pattern.name))
@@ -714,8 +774,12 @@ def _bound_names(d: Definition) -> list[tuple[str, int]]:
     return out
 
 
-def load_rules(definitions: Sequence[Definition], fail: Fail) -> dict[str, CompiledRule]:
-    """Checks the rules of one schema file (§8) and compiles them, by type name. Raises at the first error."""
+def load_rules(
+    definitions: Sequence[Definition], fail: Fail, budget: LoadBudget | None = None
+) -> dict[str, CompiledRule]:
+    """Checks the rules of one schema file (§8) and compiles them, by type name. Raises at the first error.
+
+    `budget` is the schema's load cost so far (§7.8), which this file's uses add to; a file alone has its own."""
     defined = {d.name for d in definitions if isinstance(d, CharsDef | PatternDef | FnDef)}
     for d in definitions:
         for name, pos in _bound_names(d):
@@ -726,7 +790,7 @@ def load_rules(definitions: Sequence[Definition], fail: Fail) -> dict[str, Compi
                     " capture, a parameter or a binder's argument",
                     pos,
                 )
-    loader = _Loader(fail)
+    loader = _Loader(fail, budget if budget is not None else LoadBudget())
     rules: dict[str, CompiledRule] = {}
     for d in definitions:
         match d:

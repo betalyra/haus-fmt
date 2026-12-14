@@ -98,7 +98,7 @@ theorem Source.closure_some {F : Source} {ts : List Tm} (hG : GrowthOk F) (hB : 
           simp [this, h0]
         omega
       split
-      · omega
+      · have := genericCount_le (F.grow S); omega
       · exact Source.closure_some hG hB fuel _ hS' hn' (by omega)
 
 /--

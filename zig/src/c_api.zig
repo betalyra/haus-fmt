@@ -47,6 +47,11 @@ pub const HAUS_MINIMISED: c_int = 2;
 /// file is a stream (spec §11, "Streams"), so a single item has a comma
 /// after it too. Not taken by `haus_stringify`, which writes one value.
 pub const HAUS_STREAM: c_int = 0x100;
+/// The flag of the encoders (`haus_encode`, `haus_type_to_json`,
+/// `haus_to_json`, `haus_from_json`) that writes every `Secret` in full
+/// (spec §15, "Encoding a secret", `revealSecrets`). Without it a secret is
+/// refused: `cannot-encode` at the secret, its value not shown.
+pub const HAUS_REVEAL_SECRETS: c_int = 1;
 
 pub const haus_error = extern struct {
     /// The code of spec §17, NUL-terminated; empty for statuses other than
@@ -671,8 +676,8 @@ pub export fn haus_new_record(doc: ?*haus_doc, fields: ?[*]const haus_field, n: 
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     if (n > 0 and fields == null) return HAUS_INVALID_ARGUMENT;
     const out_fields = d.a().alloc(haus.Field, n) catch return HAUS_OUT_OF_MEMORY;
-    var seen: std.StringHashMapUnmanaged(void) = .empty;
-    defer seen.deinit(allocator);
+    const keys = allocator.alloc([]const u8, n) catch return HAUS_OUT_OF_MEMORY;
+    defer allocator.free(keys);
     for (0..n) |i| {
         const f = fields.?[i];
         const key = input(f.key, f.key_len) orelse return HAUS_INVALID_ARGUMENT;
@@ -680,12 +685,13 @@ pub export fn haus_new_record(doc: ?*haus_doc, fields: ?[*]const haus_field, n: 
         if (!std.unicode.utf8ValidateSlice(key)) return failWith(err, .@"cannot-encode", "the key of field {d} is not UTF-8", .{i});
         const max = haus.values.limits.max_string_length;
         if (key.len > max and haus.value.countCodePoints(key) > max) return failWith(err, .@"key-too-long", "record key longer than {d} characters", .{max});
-        const gop = seen.getOrPut(allocator, key) catch return HAUS_OUT_OF_MEMORY;
-        if (gop.found_existing) {
-            var buf: [64]u8 = undefined;
-            return failWith(err, .@"duplicate-key", "the key {s} is there twice", .{haus.errors.quoteText(&buf, key)});
-        }
+        keys[i] = key;
         out_fields[i] = .{ .key = d.a().dupe(u8, key) catch return HAUS_OUT_OF_MEMORY, .value = val.* };
+    }
+    // Keys twice, found by sorting (spec §7, "Work": no hash table).
+    if (haus.values.repeatedKey(allocator, keys) catch return HAUS_OUT_OF_MEMORY) |i| {
+        var buf: [64]u8 = undefined;
+        return failWith(err, .@"duplicate-key", "the key {s} is there twice", .{haus.errors.quoteText(&buf, keys[i])});
     }
     const v: Value = .{ .record = out_fields };
     const status = d.checkBuilt(v, err);
@@ -974,7 +980,7 @@ fn schemaOf(h: ?*const haus_schema) ?*const SchemaHandle {
 /// Loads a schema file from text (spec §14). It can import the standard
 /// modules only, std/time and std/uuid (`import-unavailable` otherwise: use
 /// haus_schema_build for packages and files). Its types' ids start with
-/// `local#`.
+/// `./schema#` (spec §13.3, a schema given as text).
 pub export fn haus_schema_load(text: ?[*]const u8, len: usize, out: ?*?*haus_schema, err: ?*haus_error) c_int {
     clear(err);
     const t = input(text, len) orelse return HAUS_INVALID_ARGUMENT;
@@ -1208,17 +1214,57 @@ pub export fn haus_decode_text(t: ?*const haus_type, text: ?[*]const u8, len: us
     return decodedDoc(doc, decoded, out_doc, out, err);
 }
 
+/// The encoders' flags (`HAUS_REVEAL_SECRETS`), or null for a bit this
+/// binding doesn't define.
+fn revealFlag(flags: c_int) ?bool {
+    if (flags & ~HAUS_REVEAL_SECRETS != 0) return null;
+    return flags & HAUS_REVEAL_SECRETS != 0;
+}
+
+/// `v` with each secret handle (a decoded `Secret`, HAUS_SECRET) replaced
+/// by the value it holds, for an encoder: the type says again where the
+/// secrets are, and the encoder refuses or writes them.
+fn unwrapSecrets(arena: std.mem.Allocator, v: *const Value) std.mem.Allocator.Error!Value {
+    if (isSecret(v)) return unwrapSecrets(arena, &v.variant.args[0]);
+    return switch (v.*) {
+        .array => |xs| blk: {
+            const out = try arena.alloc(Value, xs.len);
+            for (xs, out) |*x, *slot| slot.* = try unwrapSecrets(arena, x);
+            break :blk .{ .array = out };
+        },
+        .record => |fs| blk: {
+            const out = try arena.alloc(haus.Field, fs.len);
+            for (fs, out) |*f, *slot| slot.* = .{ .key = f.key, .value = try unwrapSecrets(arena, &f.value) };
+            break :blk .{ .record = out };
+        },
+        .variant => |x| blk: {
+            const out = try arena.alloc(Value, x.args.len);
+            for (x.args, out) |*a, *slot| slot.* = try unwrapSecrets(arena, a);
+            break :blk .{ .variant = .{ .tag = x.tag, .args = out } };
+        },
+        else => v.*,
+    };
+}
+
 /// Encodes a value built in code with a type (spec §15): the value the
 /// type accepts, checked against it and against the limits; one the type
 /// doesn't accept is `cannot-encode` at its place (`invalid-secret` inside
-/// a `Secret`). It is written as decoding has it (haus_decode).
-pub export fn haus_encode(t: ?*const haus_type, value: ?*const haus_value, out_doc: ?*?*haus_doc, out: ?*?*const haus_value, err: ?*haus_error) c_int {
+/// a `Secret`). It is written as decoding has it (haus_decode). A value at
+/// a `Secret`'s place is refused (`cannot-encode` at the secret, spec §15
+/// "Encoding a secret") unless `flags` has HAUS_REVEAL_SECRETS.
+pub export fn haus_encode(t: ?*const haus_type, value: ?*const haus_value, flags: c_int, out_doc: ?*?*haus_doc, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     clear(err);
     const def = defOf(t) orelse return HAUS_INVALID_ARGUMENT;
-    const v = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
+    const v0 = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
+    const reveal = revealFlag(flags) orelse return HAUS_INVALID_ARGUMENT;
     if (out_doc == null or out == null or def.stream) return HAUS_INVALID_ARGUMENT;
     const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
     var d: Diagnostic = .{};
+    const unwrapped = unwrapSecrets(doc.a(), v0) catch {
+        doc.destroy();
+        return HAUS_OUT_OF_MEMORY;
+    };
+    const v = &unwrapped;
     // A value the type accepts decodes; what it decodes to is written.
     const decoded = haus.decoding.decode(doc.a(), def, v.*, .{ .diagnostic = &d }) catch |e| {
         doc.destroy();
@@ -1231,7 +1277,7 @@ pub export fn haus_encode(t: ?*const haus_type, value: ?*const haus_value, out_d
         }
         return report(err, e, &d);
     };
-    const encoded = haus.decoding.encode(doc.a(), def, decoded, .{ .diagnostic = &d }) catch |e| {
+    const encoded = haus.decoding.encode(doc.a(), def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal }) catch |e| {
         doc.destroy();
         return report(err, e, &d);
     };
@@ -1247,12 +1293,15 @@ pub export fn haus_encode(t: ?*const haus_type, value: ?*const haus_value, out_d
 comptime {
     // HAUS_CHECK_MAX_ERRORS in include/haus.h.
     std.debug.assert(haus.decoding.CheckOptions.default_max_errors == 200);
+    // HAUS_CHECK_MAX_HINTS.
+    std.debug.assert(haus.decoding.CheckOptions.default_max_hints == 200);
 }
 
 const Issues = struct {
     arena: std.heap.ArenaAllocator,
     list: []const haus.decoding.Issue,
     stopped: bool,
+    hints_left_out: u64 = 0,
 };
 
 /// Checks a text against a type as a tool does (spec §14): the hints
@@ -1284,6 +1333,7 @@ fn checkText(t: ?*const haus_type, text: ?[*]const u8, len: usize, out: ?*?*haus
     };
     h.list = found.issues;
     h.stopped = found.stopped;
+    h.hints_left_out = found.hints_left_out;
     o.* = @ptrCast(h);
     return HAUS_OK;
 }
@@ -1297,6 +1347,13 @@ pub export fn haus_issues_count(issues: ?*const haus_issues) usize {
 pub export fn haus_issues_stopped(issues: ?*const haus_issues) c_int {
     const h: *const Issues = @ptrCast(@alignCast(issues orelse return 0));
     return @intFromBool(h.stopped);
+}
+
+/// The hints found past `HAUS_CHECK_MAX_HINTS` and not reported (spec §14,
+/// `schema.check.hints-cap`); 0 for NULL.
+pub export fn haus_issues_hints_left_out(issues: ?*const haus_issues) u64 {
+    const h: *const Issues = @ptrCast(@alignCast(issues orelse return 0));
+    return h.hints_left_out;
 }
 
 /// The i-th issue; its strings are borrowed from `issues`.
@@ -1326,17 +1383,21 @@ pub export fn haus_issues_free(issues: ?*haus_issues) void {
     allocator.destroy(h);
 }
 
-/// Decodes a value with a type and writes its schema-based JSON (spec §16.3).
-pub export fn haus_type_to_json(t: ?*const haus_type, value: ?*const haus_value, out: ?*?[*]u8, out_len: ?*usize, err: ?*haus_error) c_int {
+/// Decodes a value with a type and writes its schema-based JSON (spec
+/// §16.3). A `Secret` is refused (`cannot-encode` at the secret) unless
+/// `flags` has HAUS_REVEAL_SECRETS.
+pub export fn haus_type_to_json(t: ?*const haus_type, value: ?*const haus_value, flags: c_int, out: ?*?[*]u8, out_len: ?*usize, err: ?*haus_error) c_int {
     clear(err);
     const def = defOf(t) orelse return HAUS_INVALID_ARGUMENT;
     const v = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
+    const reveal = revealFlag(flags) orelse return HAUS_INVALID_ARGUMENT;
     if (out == null or out_len == null or def.stream) return HAUS_INVALID_ARGUMENT;
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     var d: Diagnostic = .{};
-    const decoded = haus.decoding.decode(arena_state.allocator(), def, v.*, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
-    const json = haus.json.toJson(allocator, def, decoded, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
+    const plain = unwrapSecrets(arena_state.allocator(), v) catch return HAUS_OUT_OF_MEMORY;
+    const decoded = haus.decoding.decode(arena_state.allocator(), def, plain, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
+    const json = haus.json.toJson(allocator, def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal }) catch |e| return report(err, e, &d);
     return give(json, out, out_len);
 }
 
@@ -1522,10 +1583,12 @@ pub export fn haus_check(schema: ?[*]const u8, schema_len: usize, type_name: ?[*
 }
 
 /// Decodes a haus text with a type of a schema file and writes it as
-/// schema-based JSON (spec §16.3).
-pub export fn haus_to_json(schema: ?[*]const u8, schema_len: usize, type_name: ?[*:0]const u8, text: ?[*]const u8, len: usize, out: ?*?[*]u8, out_len: ?*usize, err: ?*haus_error) c_int {
+/// schema-based JSON (spec §16.3). A `Secret` is refused unless `flags`
+/// has HAUS_REVEAL_SECRETS.
+pub export fn haus_to_json(schema: ?[*]const u8, schema_len: usize, type_name: ?[*:0]const u8, text: ?[*]const u8, len: usize, flags: c_int, out: ?*?[*]u8, out_len: ?*usize, err: ?*haus_error) c_int {
     clear(err);
     const t = input(text, len) orelse return HAUS_INVALID_ARGUMENT;
+    const reveal = revealFlag(flags) orelse return HAUS_INVALID_ARGUMENT;
     if (out == null or out_len == null) return HAUS_INVALID_ARGUMENT;
     var status: c_int = HAUS_OK;
     const typed = loadType(schema, schema_len, type_name, err, &status) orelse return status;
@@ -1535,15 +1598,17 @@ pub export fn haus_to_json(schema: ?[*]const u8, schema_len: usize, type_name: ?
     defer arena_state.deinit();
     var d: Diagnostic = .{};
     const decoded = haus.decoding.decodeText(allocator, arena_state.allocator(), typed.def, t, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
-    const json = haus.json.toJson(allocator, typed.def, decoded, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
+    const json = haus.json.toJson(allocator, typed.def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal }) catch |e| return report(err, e, &d);
     return give(json, out, out_len);
 }
 
 /// Reads schema-based JSON (spec §16.3) with a type of a schema file and
-/// writes the value it encodes to in canonical form (spec §12).
-pub export fn haus_from_json(schema: ?[*]const u8, schema_len: usize, type_name: ?[*:0]const u8, json: ?[*]const u8, len: usize, out: ?*?[*]u8, out_len: ?*usize, err: ?*haus_error) c_int {
+/// writes the value it encodes to in canonical form (spec §12). A `Secret`
+/// is refused unless `flags` has HAUS_REVEAL_SECRETS.
+pub export fn haus_from_json(schema: ?[*]const u8, schema_len: usize, type_name: ?[*:0]const u8, json: ?[*]const u8, len: usize, flags: c_int, out: ?*?[*]u8, out_len: ?*usize, err: ?*haus_error) c_int {
     clear(err);
     const j = input(json, len) orelse return HAUS_INVALID_ARGUMENT;
+    const reveal = revealFlag(flags) orelse return HAUS_INVALID_ARGUMENT;
     if (out == null or out_len == null) return HAUS_INVALID_ARGUMENT;
     var status: c_int = HAUS_OK;
     const typed = loadType(schema, schema_len, type_name, err, &status) orelse return status;
@@ -1554,7 +1619,7 @@ pub export fn haus_from_json(schema: ?[*]const u8, schema_len: usize, type_name:
     const arena = arena_state.allocator();
     var d: Diagnostic = .{};
     const decoded = haus.json.fromJson(arena, allocator, typed.def, j, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
-    const val = haus.decoding.encode(arena, typed.def, decoded, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
+    const val = haus.decoding.encode(arena, typed.def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal }) catch |e| return report(err, e, &d);
     const c = haus.canonical(allocator, val, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
     return give(c, out, out_len);
 }
@@ -1685,14 +1750,39 @@ test "schemas through the C ABI" {
 
     var out: ?[*]u8 = null;
     var out_len: usize = 0;
-    try std.testing.expectEqual(HAUS_OK, haus_to_json(schema, schema.len, "Order", ok, ok.len, &out, &out_len, &err));
+    try std.testing.expectEqual(HAUS_OK, haus_to_json(schema, schema.len, "Order", ok, ok.len, 0, &out, &out_len, &err));
     try std.testing.expectEqualStrings("{\"id\":\"1\",\"lines\":[{\"qty\":2}]}", out.?[0..out_len]);
     var back: ?[*]u8 = null;
     var back_len: usize = 0;
-    try std.testing.expectEqual(HAUS_OK, haus_from_json(schema, schema.len, "Order", out.?, out_len, &back, &back_len, &err));
+    try std.testing.expectEqual(HAUS_OK, haus_from_json(schema, schema.len, "Order", out.?, out_len, 0, &back, &back_len, &err));
     haus_free(out, out_len);
     defer haus_free(back, back_len);
     try std.testing.expectEqualStrings("{id:1,lines:[{qty:2}]}", back.?[0..back_len]);
+    // An unknown flag.
+    try std.testing.expectEqual(HAUS_INVALID_ARGUMENT, haus_to_json(schema, schema.len, "Order", ok, ok.len, 2, &out, &out_len, &err));
+}
+
+test "the encoders refuse a secret unless told to reveal it" {
+    var err: haus_error = undefined;
+    const schema = "type User = { name: String, pin: Secret String }";
+    const text = "{ name: \"ada\", pin: \"1234\" }";
+    var out: ?[*]u8 = null;
+    var out_len: usize = 0;
+    try std.testing.expectEqual(HAUS_ERROR, haus_to_json(schema, schema.len, "User", text, text.len, 0, &out, &out_len, &err));
+    try std.testing.expectEqualStrings("cannot-encode", std.mem.sliceTo(&err.code, 0));
+    try std.testing.expectEqualStrings("$.pin", std.mem.sliceTo(&err.path, 0));
+    try std.testing.expect(std.mem.indexOf(u8, std.mem.sliceTo(&err.message, 0), "1234") == null);
+    try std.testing.expectEqual(HAUS_OK, haus_to_json(schema, schema.len, "User", text, text.len, HAUS_REVEAL_SECRETS, &out, &out_len, &err));
+    const json = out.?[0..out_len];
+    defer haus_free(out, out_len);
+    try std.testing.expectEqualStrings("{\"name\":\"ada\",\"pin\":\"1234\"}", json);
+    var back: ?[*]u8 = null;
+    var back_len: usize = 0;
+    try std.testing.expectEqual(HAUS_ERROR, haus_from_json(schema, schema.len, "User", json.ptr, json.len, 0, &back, &back_len, &err));
+    try std.testing.expectEqualStrings("$.pin", std.mem.sliceTo(&err.path, 0));
+    try std.testing.expectEqual(HAUS_OK, haus_from_json(schema, schema.len, "User", json.ptr, json.len, HAUS_REVEAL_SECRETS, &back, &back_len, &err));
+    defer haus_free(back, back_len);
+    try std.testing.expectEqualStrings("{name:\"ada\",pin:\"1234\"}", back.?[0..back_len]);
 }
 
 test "rules through the C ABI: load errors, rule-rejected in text, checks and JSON" {
@@ -1711,12 +1801,12 @@ test "rules through the C ABI: load errors, rule-rejected in text, checks and JS
     try std.testing.expectEqual(HAUS_ERROR, haus_check(schema, schema.len, "At", bad, bad.len, &err));
     try std.testing.expectEqualStrings("rule-rejected", std.mem.sliceTo(&err.code, 0));
     try std.testing.expectEqualStrings("$.at", std.mem.sliceTo(&err.path, 0));
-    try std.testing.expectEqualStrings("local#LatLng", std.mem.sliceTo(&err.type_id, 0));
+    try std.testing.expectEqualStrings("./schema#LatLng", std.mem.sliceTo(&err.type_id, 0));
     try std.testing.expectEqualStrings("the latitude is out of range", std.mem.sliceTo(&err.message, 0));
     const json = "{\"at\":{\"_tag\":\"LatLng\",\"values\":[91,0]}}";
     var out: ?[*]u8 = null;
     var out_len: usize = 0;
-    try std.testing.expectEqual(HAUS_ERROR, haus_from_json(schema, schema.len, "At", json, json.len, &out, &out_len, &err));
+    try std.testing.expectEqual(HAUS_ERROR, haus_from_json(schema, schema.len, "At", json, json.len, 0, &out, &out_len, &err));
     try std.testing.expectEqualStrings("rule-rejected", std.mem.sliceTo(&err.code, 0));
     try std.testing.expectEqualStrings("$.at", std.mem.sliceTo(&err.path, 0));
     const broken = "type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"* \"a\"*\n  ok T(\"a\")\n  bad T(\"b\")";

@@ -12,6 +12,11 @@
 /// The most instances of generic types one schema makes.
 let maxInstances = 10_000
 
+/// The id of a schema given as text, with no file name (spec §13.3,
+/// packages.identity.text-schema): as a file `schema.schema.haus` at the
+/// root would have, so its types are `./schema#Root`, `./schema#Order`.
+let textSchemaID = "./schema"
+
 /// The prelude's types with parameters, and how many.
 let genericTypes: [String: Int] = ["Array": 1, "Map": 1, "Maybe": 1, "Result": 2, "Secret": 1, "Stream": 1]
 
@@ -39,8 +44,8 @@ final class SchemaLoader {
         let file: SchemaFile
         /// Its real path; nil for a schema given as text.
         let path: String?
-        /// The id of its types (spec §13.3): `@haus-fmt/money@1`, `billing/common`;
-        /// "" for a schema given as text, whose types are known by their names.
+        /// The id of its types (spec §13.3): `@haus-fmt/money@1`, `./billing/common`,
+        /// `./schema` for a schema given as text.
         let id: String
         /// Whether it is a package's schema.haus or a standard module, which import no files.
         let isPackage: Bool
@@ -83,10 +88,10 @@ final class SchemaLoader {
     var loading: [Int] = []
     /// The copies of packages whose imports have been checked.
     var copies = Set<CodePointKey>()
-    /// The directory the ids of files outside packages start from: the root file's.
-    var baseDir: String?
 
     var instances: [Instance] = []
+    /// The instances of generic types made: at most `maxInstances` (spec §14, "Instances").
+    var genericInstances = 0
     /// The definition of each instance.
     var definitionOf: [DefRef] = []
     var states: [State] = []
@@ -103,6 +108,9 @@ final class SchemaLoader {
     var queueHead = 0
     /// The references to named types, and where they are written.
     var references: [(instance: Instance, unit: Int, pos: Int)] = []
+    /// The load cost of the schema's patterns so far (spec/rules.md §7.8):
+    /// one budget for every file it loads.
+    var loadCost = 0
 
     /// The files read, and the packages given.
     let sources: HausSources
@@ -150,28 +158,36 @@ final class SchemaLoader {
     /// as text), with its imports, and resolves every definition.
     func run(_ text: [UInt8], path: String?) throws(HausError) {
         let package = sources.package
-        if let path { baseDir = FilePath.dir(path) }
+        // Its manifest is checked as when the package is imported (spec §13.3, packages.identity.entry-package).
+        if let package, hasRulesField(package.manifestText) {
+            throw HausError(
+                .packageManifest,
+                "the manifest of \(package.manifest.name) has the field rules of packages.md 0.2; a package's rules "
+                    + "are written in its schema.haus, in the rule language (spec/packages.md §4, §6)")
+        }
         if let package, let path {
             reached[package.manifest.name] = Reached(path: path, package: package, text: text)
         }
-        let id = package?.manifest.id ?? path.map(appID) ?? ""
+        let id = package?.manifest.id ?? path.map(appID) ?? textSchemaID
         try load(text, path: path, id: id, isPackage: package != nil, origin: nil)
         try evaluateAll()
         try compileRules()
     }
 
-    /// The id of a file outside packages (spec §13.3): its path from the
-    /// root file's directory, without the extension (`billing/common`). An
-    /// id that would start with `@`, and so could have the form of a
-    /// package's id (`@org/name@1`, a file reached through a link or an entry
-    /// file named so), starts with `./` instead (`./@org/name@1`), so that a
-    /// file's types never have a package's ids.
+    /// The id of a file outside packages (spec §13.3, "Identity",
+    /// packages.identity.file-prefix), the same in every binding: `./` and
+    /// its path from the build's root, without `.schema.haus` at its end
+    /// (`./billing/common`; an entry file `app.haus` keeps its whole name,
+    /// `./app.haus`), so that it never has the form of a package's
+    /// (`@org/name@1`), a standard module's (`std/uuid`) or the prelude's id:
+    /// `std/uuid.schema.haus` defines `./std/uuid#Uuid`, and a codec for
+    /// `std/uuid#Uuid` never runs on it.
     func appID(_ path: String) -> String {
-        let relative = baseDir.map { FilePath.relative(from: $0, to: path) } ?? path
+        let relative = FilePath.relative(from: sources.root, to: path)
         let id =
             relative.hasSuffix(PackageFile.schemaExtension)
             ? String(relative.dropLast(PackageFile.schemaExtension.count)) : relative
-        return id.hasPrefix("@") ? "./" + id : id
+        return "./" + id
     }
 
     /// Parses a file, loads its imports and puts its types in scope.
@@ -468,12 +484,10 @@ final class SchemaLoader {
         return params.isEmpty ? key : key + "(" + params.map { "'" + $0 }.joined(separator: ",") + ")"
     }
 
-    /// The id of a definition (spec §13.3): `@haus-fmt/money@1#Money`;
-    /// its name for a schema given as text.
+    /// The id of a definition (spec §13.3): `@haus-fmt/money@1#Money`,
+    /// `./billing/order#Order`, `./schema#Order` for a schema given as text.
     func id(_ ref: DefRef) -> String {
-        let name = definition(ref).name
-        let id = units[ref.unit].id
-        return id.isEmpty ? name : id + "#" + name
+        units[ref.unit].id + "#" + definition(ref).name
     }
 
     /// The instance of definition `ref` with `args`, created if new. It is
@@ -481,11 +495,17 @@ final class SchemaLoader {
     func instance(_ ref: DefRef, args: [SchemaNode], at: Int, pos: Int) throws(HausError) -> Instance {
         let key = "\(ref.unit):\(ref.def)" + (args.isEmpty ? "" : "(" + args.map(key).joined(separator: ",") + ")")
         if let id = byKey[key] { return instances[id] }
-        guard instances.count < maxInstances else {
-            throw fail(
-                at, pos, .growingRecursion,
-                "more than \(maxInstances) type instances: a generic type grows without bound"
-            )
+        // Only instances of generic types count (spec §14, "Instances"): a
+        // definition without parameters is one instance of itself, and a
+        // schema of 20,000 of them loads.
+        if !args.isEmpty {
+            guard genericInstances < maxInstances else {
+                throw fail(
+                    at, pos, .growingRecursion,
+                    "more than \(maxInstances) instances of generic types: a generic type grows without bound"
+                )
+            }
+            genericInstances += 1
         }
         let inst = Instance(name: definition(ref).name, id: id(ref), args: args, index: instances.count)
         instances.append(inst)

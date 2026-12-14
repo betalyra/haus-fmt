@@ -37,8 +37,9 @@ def _unknown(value: object) -> Unknown:
     return Unknown(Variant(value))
 
 
-THREE_LETTERS = Codec("Currency", _three_letters, _unknown)
-"""A codec for `type Currency = < >`: the tag, of three letters."""
+THREE_LETTERS = Codec("./schema#Currency", _three_letters, _unknown)
+"""A codec for `type Currency = < >` in a schema from text (its id is `./schema#Currency`, spec §13.3): the tag, of
+three letters."""
 
 
 def test_codecs_are_opt_in_host_types() -> None:
@@ -61,14 +62,14 @@ def test_a_codec_set_is_one_per_id_and_for_a_type_that_can_have_one() -> None:
     """packages.md §7: two codecs for one id, a generic type or a Stream are mistakes of the configuration; an
     id no type has gives the warning `unused-codec`."""
     s = compile_schema(_MONEY + "\ntype Pair a = { a: a, b: a }\ntype Log = Stream Money")
-    with pytest.raises(ValueError, match="two codecs for Currency"):
+    with pytest.raises(ValueError, match=r"two codecs for \./schema#Currency"):
         s.with_codec(THREE_LETTERS, THREE_LETTERS)
-    with pytest.raises(ValueError, match="two codecs for Currency"):
+    with pytest.raises(ValueError, match=r"two codecs for \./schema#Currency"):
         s.with_codec(THREE_LETTERS).with_codec(THREE_LETTERS)
     with pytest.raises(ValueError, match="Log is a Stream: set the codec for Money"):
-        s.with_codec(Codec("Log", lambda x: x, lambda x: x))
+        s.with_codec(Codec(s["Log"].id, lambda x: x, lambda x: x))
     with pytest.raises(ValueError, match="Pair is a generic type"):
-        s.with_codec(Codec("Pair", lambda x: x, lambda x: x))
+        s.with_codec(Codec("./schema#Pair", lambda x: x, lambda x: x))  # a generic type has no SchemaType
     with pytest.raises(ValueError, match="generic"):
         s.with_codec(Codec("prelude#Maybe", lambda x: x, lambda x: x))
     unused = s.with_codec(Codec("@haus-fmt/money@2#Money", lambda x: x, lambda x: x))
@@ -77,8 +78,9 @@ def test_a_codec_set_is_one_per_id_and_for_a_type_that_can_have_one() -> None:
 
 
 def test_a_codec_applies_to_a_record_case_by_name() -> None:
-    width = Codec("R", lambda r: cast("Mapping[str, int]", r)["w"], lambda w: {"w": w})
-    s = compile_schema("type R = { w: Int32 }\ntype V = < Box R >").with_codec(width)
+    plain = compile_schema("type R = { w: Int32 }\ntype V = < Box R >")
+    width = Codec(plain["R"].id, lambda r: cast("Mapping[str, int]", r)["w"], lambda w: {"w": w})
+    s = plain.with_codec(width)
     assert s["V"].parse("Box { w: 7 }") == Tagged("Box", cast("dict[str, object]", 7))
     assert s["V"].to_json(Tagged("Box", cast("dict[str, object]", 7))) == '{"_tag":"Box","w":7}'
     assert s["V"].from_json('{"_tag":"Box","w":7}') == Tagged("Box", cast("dict[str, object]", 7))
@@ -103,9 +105,10 @@ def test_codecs_in_one_value_run_inside_out() -> None:
             raise ValueError("a negative amount")
         return value.payload
 
-    s = compile_schema(_MONEY + "\ntype Order = { total: Money }").with_codec(
-        Codec("Money", money, lambda v: Tagged("Money", cast("tuple[object, ...]", v))),
-        Codec("Currency", currency, lambda v: Unknown(Variant(str(v)))),
+    plain = compile_schema(_MONEY + "\ntype Order = { total: Money }")
+    s = plain.with_codec(
+        Codec(plain["Money"].id, money, lambda v: Tagged("Money", cast("tuple[object, ...]", v))),
+        Codec(plain["Currency"].id, currency, lambda v: Unknown(Variant(str(v)))),
     )
     assert s.decode("Order", "{ total: Money(19.90, EUR) }") == {"total": ("19.90", "EUR")}
     assert ran == ["Currency", "Money"]
@@ -126,9 +129,9 @@ def test_a_codec_rejection_is_codec_rejected_with_its_cause() -> None:
     for run in runs:
         with pytest.raises(HausDecodeError) as e:
             run()
-        assert (e.value.code, e.value.path, e.value.type) == ("codec-rejected", (), "Currency")
+        assert (e.value.code, e.value.path, e.value.type) == ("codec-rejected", (), "./schema#Currency")
         assert isinstance(e.value.__cause__, ValueError) and str(e.value.__cause__) == "not three letters"
-        assert e.value.to_json()["type"] == "Currency" and "rule" not in e.value.to_json()
+        assert e.value.to_json()["type"] == "./schema#Currency" and "rule" not in e.value.to_json()
 
 
 def test_codec_errors_inside_a_secret_and_when_encoding() -> None:

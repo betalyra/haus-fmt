@@ -443,4 +443,18 @@ describe("h.optimize", () => {
     h.parse(Other, "{ n: 1 }")
     expect(generatedOrigin(Other)).toBeUndefined() // only what is marked
   })
+
+  it("keys from a schema never become code: U+2028, U+2029, CR and LF stay inside the comments", () => {
+    const g = globalThis as { hausInjected?: number }
+    // The same escape in the schema's key and the data's (haus strings, spec §4).
+    for (const end of ["\\u{2028}", "\\u{2029}", "\\r", "\\n"]) {
+      const key = `"${end}globalThis.hausInjected = 1//"`
+      const { schemas } = compileSchemaFile(`type Root = { ${key}: Int, n: Int }`)
+      const Root = h.optimize(schemas.Root as h.Schema<unknown>)
+      const value = h.parse(Root, `{ ${key}: 1, n: 2 }`)
+      expect(generatedOrigin(Root)).toBe("new Function")
+      expect(h.stringify(Root, value, { style: "minimised" })).toContain("n:2")
+      expect(g.hausInjected).toBeUndefined()
+    }
+  })
 })

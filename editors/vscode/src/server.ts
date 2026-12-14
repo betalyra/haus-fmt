@@ -1,11 +1,12 @@
 // haus language server: syntax diagnostics, quick fixes for missing imports, outline, hover with inferred
 // types, formatting, and schema inference.
 // Runs in its own process; the parser is the TypeScript one from the repo.
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, statSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import {
   checkText,
+  codeBlock,
   completeAt,
   contextOf,
   format,
@@ -18,6 +19,9 @@ import {
   infer,
   inferSchema,
   MAX_ERRORS,
+  MAX_HINTS,
+  MAX_SCHEMA_BYTES,
+  quoteText,
   HausPackageError,
   isHausError,
   missingImports,
@@ -101,14 +105,37 @@ function schemaLink(document: TextDocument): SchemaLink | undefined {
   if (!document.uri.startsWith("file:")) return undefined
   const path = fileURLToPath(document.uri)
   const sibling = path.replace(/\.haus$/, ".schema.haus")
-  return sibling !== path && existsSync(sibling) ? { path: sibling, type: "Root" } : undefined
+  return sibling !== path && nodeFiles.kind?.(sibling) !== undefined ? { path: sibling, type: "Root" } : undefined
 }
 
-/** The schema file's text: from the editor if it is open (unsaved changes count), else from disk. */
-function schemaText(path: string): string | undefined {
+/** Why the schema file next to a data file wasn't read. */
+class Unread {
+  constructor(readonly message: string) {}
+}
+
+/**
+ * The schema file's text: from the editor if it is open (unsaved changes
+ * count), else from disk as the package reads a schema file (spec §13.3): a
+ * regular file, opened without following a link and without blocking (a FIFO
+ * or a device is never read), of at most 1 MiB, UTF-8.
+ */
+function schemaText(path: string): string | Unread {
   const open = documents.get(pathToFileURL(path).toString())
   if (open) return open.getText()
-  return existsSync(path) ? readFileSync(path, "utf8") : undefined
+  const shown = quoteText(path, Infinity)
+  const kind = nodeFiles.kind?.(path)
+  if (kind === undefined) return new Unread(`schema file not found: ${shown}`)
+  if (kind !== "file") return new Unread(`${shown} is ${kind === "link" ? "a link" : "not a regular file"}: it is not read`)
+  // Read at its real path, which nodeFiles.read checks the file opened against (on Linux, /proc/self/fd).
+  const dir = nodeFiles.realPath?.(dirname(path))
+  const bytes = nodeFiles.read(dir === undefined ? path : join(dir, path.split(/[\\/]/).pop()!), MAX_SCHEMA_BYTES)
+  if (bytes === undefined) return new Unread(`${shown} is not a regular file: it is not read`)
+  if (bytes.length > MAX_SCHEMA_BYTES) return new Unread(`${shown} is larger than ${MAX_SCHEMA_BYTES / 1024 / 1024} MiB: it is not read`)
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    return new Unread(`${shown} is not UTF-8 text`)
+  }
 }
 
 // ── packages ─────────────────────────────────────────────────
@@ -249,7 +276,7 @@ function schemaDiagnostics(document: TextDocument): { diagnostics: Diagnostic[];
   const unchecked = (message: string) => ({ diagnostics: [{ range: at, severity: DiagnosticSeverity.Error, source: "haus", message }], checked: false })
   const name = link.path.split(/[\\/]/).pop()!
   const text = schemaText(link.path)
-  if (text === undefined) return unchecked(`schema file not found: ${link.path}`)
+  if (text instanceof Unread) return unchecked(text.message)
   let schema: Schema
   try {
     schema = compileSchema(text, link.path).schema
@@ -267,15 +294,19 @@ function schemaDiagnostics(document: TextDocument): { diagnostics: Diagnostic[];
     // other hints are fields and tags not in the schema (dotted, see extension.ts);
     // a package's rule's rejection names the rule (packages.md §6).
     ...(issue.code === "deprecated" ? { code: "deprecated", tags: [DiagnosticTag.Deprecated] } : issue.severity === "hint" ? { code: "not-in-schema" } : issue.code === "rule-rejected" ? { code: "rule-rejected" } : {}),
-    // A syntax error of the data (no path) is the parser's, as without a schema.
-    source: issue.path === undefined ? "haus" : `haus (${name})`,
+    // A syntax error of the data (no path) is the parser's, as without a schema. (`in`: the path, whole, is
+    // made only when read, and a diagnostic doesn't show it.)
+    source: "path" in issue ? `haus (${name})` : "haus",
     message: issue.message,
   }))
-  // The check stops after MAX_ERRORS errors (spec §14): say so.
+  // The check stops after MAX_ERRORS errors, and reports at most MAX_HINTS hints (spec §14): say so.
   const stopped: Diagnostic[] = report.stopped
     ? [{ range: at, severity: DiagnosticSeverity.Information, source: `haus (${name})`, message: `stopped after ${MAX_ERRORS} errors: fix these to see the rest` }]
     : []
-  return { diagnostics: [...diagnostics, ...stopped], checked: true }
+  const moreHints: Diagnostic[] = report.moreHints > 0
+    ? [{ range: at, severity: DiagnosticSeverity.Information, source: `haus (${name})`, message: `${report.moreHints} more hints not shown (at most ${MAX_HINTS})` }]
+    : []
+  return { diagnostics: [...diagnostics, ...stopped, ...moreHints], checked: true }
 }
 
 // ── completion ───────────────────────────────────────────────
@@ -285,7 +316,7 @@ connection.onCompletion(({ textDocument, position }): CompletionItem[] => {
   if (!document || document.languageId !== "haus") return []
   const link = schemaLink(document)
   const text = link && schemaText(link.path)
-  if (!link || text === undefined) return []
+  if (!link || typeof text !== "string") return []
   let file: SchemaFile
   try {
     file = compileSchema(text, link.path).file
@@ -457,7 +488,7 @@ connection.onHover(({ textDocument, position }): Hover | null => {
     while (end < text.length && /[A-Za-z0-9_]/.test(text[end]!)) end++
     const name = text.slice(start, end)
     const d = schemas.get(textDocument.uri)?.definition(name)
-    if (d) return { contents: { kind: "markdown", value: `\`\`\`haus-schema\n${d.source}\n\`\`\`` } }
+    if (d) return { contents: { kind: "markdown", value: codeBlock(d.source) } }
     const module = moduleOfType(name)
     if (!module) return null
     const missing = missingImports(text).some((m) => m.name === name)
@@ -478,7 +509,7 @@ connection.onHover(({ textDocument, position }): Hover | null => {
 function hoverState(doc: TextDocument, state: Parsed): HoverContext {
   const link = schemaLink(doc)
   const text = link && schemaText(link.path)
-  if (!link || text === undefined) return { values: state.values, inference: state.inference }
+  if (!link || typeof text !== "string") return { values: state.values, inference: state.inference }
   try {
     return contextOf(state.values, { file: compileSchema(text, link.path).file, type: link.type })
   } catch (e) {
@@ -531,7 +562,7 @@ connection.onCodeAction(({ textDocument, context }): CodeAction[] => {
 function isStream(document: TextDocument): boolean {
   const link = schemaLink(document)
   const text = link && schemaText(link.path)
-  if (!link || text === undefined) return false
+  if (!link || typeof text !== "string") return false
   try {
     return compileSchema(text, link.path).file.definition(link.type)?.template.stream === true
   } catch {
@@ -571,15 +602,16 @@ connection.onRequest("haus/print", ({ uri, style }: { uri: string; style: "prett
 
 /**
  * The inferred schema, or none and the positions where no schema type fits
- * the data (`problems`, each `path: message`); null while the file doesn't parse.
+ * the data (`problems`, each `path: message`, at most MAX_INFERENCE_PROBLEMS,
+ * and `more`, how many past them); null while the file doesn't parse.
  */
-connection.onRequest("haus/inferSchema", ({ uri, allowAny }: { uri: string; allowAny?: boolean }): { schema: string | null; problems: string[] } | null => {
+connection.onRequest("haus/inferSchema", ({ uri, allowAny }: { uri: string; allowAny?: boolean }): { schema: string | null; problems: string[]; more: number } | null => {
   const state = parsed.get(uri)
   if (!state) return null
   const result = inferSchema(state.values, { allowAny: allowAny === true })
   return result._tag === "Success"
-    ? { schema: result.success, problems: [] }
-    : { schema: null, problems: result.failure.problems.map((p) => `${p.path}: ${p.message}`) }
+    ? { schema: result.success, problems: [], more: 0 }
+    : { schema: null, problems: result.failure.problems.map((p) => `${p.path}: ${p.message}`), more: result.failure.more }
 })
 
 /** What the prelude says a tag means. */

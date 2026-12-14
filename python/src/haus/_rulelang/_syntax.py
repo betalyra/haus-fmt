@@ -398,6 +398,9 @@ RuleDef: TypeAlias = CharsDef | PatternDef | FnDef
 
 TokenKind: TypeAlias = Literal["word", "tag", "nat", "str", "op", "eof"]
 
+_MAX_NUMBER = 1000
+"""The characters of a number of the rule language, `_` counted (§3.2)."""
+
 _OPS = ("..", "==", "!=", "<=", ">=", "??", "(", ")", "{", "}", ",", ":", "|", "?", "*", "+", "-", "<", ">", "=", "@")
 
 
@@ -454,6 +457,10 @@ class _Lexer:
                     " with single _ between digits",
                     pos,
                 )
+            # At most 1000 characters, `_` counted, as a number literal of the core (§3.2); checked before the
+            # number is made (Python's int() refuses more than 4300 digits).
+            if end - pos > _MAX_NUMBER:
+                self.fail("number-too-long", f"a number of more than {_MAX_NUMBER} characters", pos)
             return Token("nat", s[pos:end], pos, end, int(s[pos:end].replace("_", "")))
         if c == '"':
             if s.startswith('""', pos):  # a string ends at its first unescaped quote: `"""a"` is "" and "a" (§3.2)

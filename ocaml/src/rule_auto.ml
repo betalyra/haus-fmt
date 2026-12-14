@@ -11,16 +11,32 @@ module Cset = struct
   let range a b : t = [ (a, b) ]
   let single c : t = [ (c, c) ]
 
+  (* Two sets merged in one pass, linear in their runs, into maximal runs of
+     consecutive code points (rules.md §7.8 counts a set's runs). *)
   let union (a : t) (b : t) : t =
-    let sorted = List.sort compare (a @ b) in
-    let rec merge acc = function
-      | [] -> List.rev acc
-      | (lo, hi) :: rest -> (
-          match acc with
-          | (plo, phi) :: acc' when lo <= phi + 1 -> merge ((plo, max hi phi) :: acc') rest
-          | _ -> merge ((lo, hi) :: acc) rest)
+    let push acc (lo, hi) =
+      match acc with (plo, phi) :: acc' when lo <= phi + 1 -> (plo, max hi phi) :: acc' | _ -> (lo, hi) :: acc
     in
-    merge [] sorted
+    let rec go acc a b =
+      match (a, b) with
+      | [], rest | rest, [] -> List.rev (List.fold_left push acc rest)
+      | ((alo, _) as x) :: ra, ((blo, _) as y) :: rb -> if alo <= blo then go (push acc x) ra b else go (push acc y) a rb
+    in
+    if b = [] then a else if a = [] then b else go [] a b
+
+  (* Many sets merged, pairwise in rounds: linear in their runs times the
+     log of their number, where merging them one after another into one set
+     would be quadratic (a set of 10,000 items, rules.md §7.8). *)
+  let rec union_all (l : t list) : t =
+    match l with
+    | [] -> []
+    | [ s ] -> s
+    | _ ->
+        let rec pairs = function a :: b :: rest -> union a b :: pairs rest | rest -> rest in
+        union_all (pairs l)
+
+  (* The runs of a set (§7.8). *)
+  let runs (a : t) = List.length a
 
   let rec intersects (a : t) (b : t) =
     match (a, b) with
@@ -151,6 +167,9 @@ type auto = {
   post : int array;  (** the tags in post-order: innermost first, left to right *)
   sets : Cset.t array;
   ascii : Bytes.t array;  (** per position, 128 flags: does its set hold this ASCII character? *)
+  ranges : int array array;
+      (** per position, its set's runs as [lo0; hi0; lo1; hi1; …], searched
+          by halves for a character outside ASCII (§9.6: logarithmic) *)
   edges : (int * events) array array;  (** per state (the positions, then the start), its edges *)
   final : events option array;  (** per state, the tags crossed after its last character *)
   next : (int * events) array array;
@@ -169,84 +188,181 @@ let unset : (int * events) array = [| (-1, [||]) |]
 
 let start a = Array.length a.sets
 
-type gl = { null : int list option; first : (int * int list) list; last : (int * int list) list }
+(* ── the expansion normalized (§9.6) ──
 
-(* Builds the automaton of [x]; [Ambiguous] when two readings of one text
-   differ in an edge or in the tags after the last position (§5.5). Within
-   one subexpression, two empty readings, or one position entered or left
-   with two tag sequences, make two readings of some text: every
-   subexpression takes part in some reading, as no part of a pattern is
-   empty. *)
+   Loading a use takes O(N + P² + P × R) row operations (§9.6). The
+   expansion has N nodes, most of them without positions (`(""*255)*255`)
+   or chains of options (`p*0..255`). It is normalized first, in one pass:
+   a part without positions becomes its one empty reading (two different
+   ones are an ambiguity, §9.6 "at most one empty reading per node"),
+   sequences and alternatives are flattened, and options and stars around
+   options and stars merge. What is left has O(P + tags) nodes, every one
+   with a position below it, so the first, last and after sets of every
+   node, each with its positions' one tag sequence, cost O(P) per node and
+   O(P²) in all. *)
+
+type ev = int list  (** tag events crossed, in order: 2i opens tag i, 2i+1 closes it *)
+
+type nx =
+  | NNull of ev  (** a part without positions: its one empty reading *)
+  | NPos of int
+  | NSeq of nx list  (** two or more *)
+  | NAlt of nx list  (** two or more *)
+  | NOpt of nx
+  | NStar of nx
+  | NTag of int * nx
+
+let mk_opt = function
+  | NNull [] -> NNull []
+  | NNull _ -> raise Ambiguous (* the empty text with and without the tags *)
+  | (NOpt _ | NStar _) as y -> y
+  | y -> NOpt y
+
+let rec norm (x : x) : nx =
+  match x with
+  | XEps -> NNull []
+  | XPos p -> NPos p
+  | XTag (i, y) -> ( match norm y with NNull s -> NNull ((2 * i) :: (s @ [ (2 * i) + 1 ])) | y' -> NTag (i, y'))
+  | XSeq parts -> (
+      let rec add acc y =
+        match (y, acc) with
+        | NSeq l, _ -> List.fold_left add acc l
+        | NNull [], _ -> acc
+        | NNull s, NNull t :: rest -> NNull (t @ s) :: rest
+        | _ -> y :: acc
+      in
+      match List.rev (List.fold_left (fun acc y -> add acc (norm y)) [] parts) with
+      | [] -> NNull []
+      | [ y ] -> y
+      | l -> NSeq l)
+  | XAlt parts -> (
+      let items = List.concat_map (fun y -> match norm y with NAlt l -> l | y' -> [ y' ]) parts in
+      let nulls, others = List.partition (function NNull _ -> true | _ -> false) items in
+      let null =
+        match nulls with
+        | [] -> None
+        | first :: rest -> if List.exists (fun n -> n <> first) rest then raise Ambiguous else Some first
+      in
+      match (others, null) with
+      | [], Some n -> n
+      | [], None -> NNull []
+      | [ y ], None -> y
+      | [ y ], Some (NNull []) -> mk_opt y
+      | l, None -> NAlt l
+      | l, Some n -> NAlt (n :: l))
+  | XOpt y -> mk_opt (norm y)
+  | XStar y -> (
+      match norm y with
+      | NNull [] -> NNull []
+      | NNull _ -> raise Ambiguous
+      | NOpt z | NStar z -> NStar z
+      | z -> NStar z)
+
+(* A node with its empty reading, and its first and last positions, each
+   with its one tag sequence (from the node's start to it, from it to the
+   node's end). A position is in one node's subtree only once, so the lists
+   hold each position once. *)
+type ann = { n : nx; null : ev option; first : (int * ev) list; last : (int * ev) list; kids : ann list }
+
+let rec annotate (n : nx) : ann =
+  match n with
+  | NNull s -> { n; null = Some s; first = []; last = []; kids = [] }
+  | NPos p -> { n; null = None; first = [ (p, []) ]; last = [ (p, []) ]; kids = [] }
+  | NSeq parts ->
+      let kids = List.map annotate parts in
+      let rec firsts pre = function
+        | [] -> []
+        | k :: rest -> (
+            let f = if pre = [] then k.first else List.map (fun (q, u) -> (q, pre @ u)) k.first in
+            match k.null with Some s -> f @ firsts (pre @ s) rest | None -> f)
+      in
+      let rec lasts suf = function
+        | [] -> []
+        | k :: rest -> (
+            let l = if suf = [] then k.last else List.map (fun (p, t) -> (p, t @ suf)) k.last in
+            match k.null with Some s -> l @ lasts (s @ suf) rest | None -> l)
+      in
+      let null = List.fold_left (fun acc k -> match (acc, k.null) with Some s, Some u -> Some (s @ u) | _ -> None) (Some []) kids in
+      { n; null; first = firsts [] kids; last = lasts [] (List.rev kids); kids }
+  | NAlt parts ->
+      let kids = List.map annotate parts in
+      let null =
+        List.fold_left
+          (fun acc k ->
+            match (acc, k.null) with
+            | Some s, Some u -> if s <> u then raise Ambiguous else Some s
+            | Some s, None | None, Some s -> Some s
+            | None, None -> None)
+          None kids
+      in
+      { n; null; first = List.concat_map (fun k -> k.first) kids; last = List.concat_map (fun k -> k.last) kids; kids }
+  | NOpt y | NStar y ->
+      let k = annotate y in
+      (match k.null with Some (_ :: _) -> raise Ambiguous | _ -> ());
+      { n; null = Some []; first = k.first; last = k.last; kids = [ k ] }
+  | NTag (i, y) ->
+      let k = annotate y in
+      let o = 2 * i and cl = (2 * i) + 1 in
+      {
+        n;
+        null = Option.map (fun s -> (o :: s) @ [ cl ]) k.null;
+        first = List.map (fun (p, t) -> (p, o :: t)) k.first;
+        last = List.map (fun (p, t) -> (p, t @ [ cl ])) k.last;
+        kids = [ k ];
+      }
+
+(* Builds the automaton of [x] (§5.5, §9.6, the note's first part): bottom
+   up each node's empty reading and first and last sets; then top down the
+   set [after] of the positions that may follow each node's end, with the
+   tags crossed to each and a flag for the end of the text. A position's
+   edges are its [after], and it is final when the flag reaches it. Two ways
+   to one target with different tags, or two empty readings of one node, are
+   [Ambiguous]; the pairs of states are searched apart ([pair_search]). *)
 let build (b : builder) (x : x) : auto =
   let n = b.npos in
-  let follow = Array.make (n + 1) [] in
-  let add_edge p q t =
-    match List.assoc_opt q follow.(p) with
-    | Some t' -> if t' <> t then raise Ambiguous
-    | None -> follow.(p) <- (q, t) :: follow.(p)
+  let root = annotate (norm x) in
+  let edges = Array.make (n + 1) [] in
+  let final = Array.make (n + 1) None in
+  (* the union of two edge lists: a target in both is one edge only with the
+     same tags (two ways with the same triple, §5.5) *)
+  let mark = Array.make (max 1 n) (-1) and mark_ev = Array.make (max 1 n) [] and stamp = ref 0 in
+  let union l1 l2 =
+    if l2 = [] then l1
+    else if l1 = [] then l2
+    else begin
+      incr stamp;
+      List.iter (fun (q, u) -> mark.(q) <- !stamp; mark_ev.(q) <- u) l1;
+      List.fold_left
+        (fun acc (q, u) -> if mark.(q) = !stamp then (if mark_ev.(q) <> u then raise Ambiguous; acc) else (q, u) :: acc)
+        l1 l2
+    end
   in
-  let unique l =
-    let rec go seen = function
-      | [] -> ()
-      | (p, t) :: rest -> (
-          match List.assoc_opt p seen with
-          | Some t' -> if t' <> t then raise Ambiguous else go seen rest
-          | None -> go ((p, t) :: seen) rest)
-    in
-    go [] l;
-    l
+  let prefix s l = if s = [] then l else List.map (fun (q, u) -> (q, s @ u)) l in
+  let rec down (a : ann) after (flag : ev option) =
+    match a.n with
+    | NNull _ -> ()
+    | NPos p ->
+        edges.(p) <- after;
+        final.(p) <- flag
+    | NSeq _ ->
+        ignore
+          (List.fold_left
+             (fun (aft, fl) k ->
+               down k aft fl;
+               match k.null with
+               | Some s -> (union k.first (prefix s aft), Option.map (fun f -> s @ f) fl)
+               | None -> (k.first, None))
+             (after, flag) (List.rev a.kids))
+    | NAlt _ | NOpt _ -> List.iter (fun k -> down k after flag) a.kids
+    | NStar _ -> List.iter (fun k -> down k (union k.first after) flag) a.kids
+    | NTag (i, _) ->
+        let cl = (2 * i) + 1 in
+        List.iter (fun k -> down k (prefix [ cl ] after) (Option.map (fun f -> cl :: f) flag)) a.kids
   in
-  let rec gl (x : x) : gl =
-    match x with
-    | XEps -> { null = Some []; first = []; last = [] }
-    | XPos p -> { null = None; first = [ (p, []) ]; last = [ (p, []) ] }
-    | XSeq parts -> (
-        match parts with
-        | [] -> gl XEps
-        | first :: rest ->
-            List.fold_left
-              (fun a x ->
-                let c = gl x in
-                List.iter (fun (p, t) -> List.iter (fun (q, u) -> add_edge p q (t @ u)) c.first) a.last;
-                {
-                  null = (match (a.null, c.null) with Some s, Some u -> Some (s @ u) | _ -> None);
-                  first = (match a.null with Some s -> a.first @ List.map (fun (q, u) -> (q, s @ u)) c.first | None -> a.first);
-                  last = (match c.null with Some u -> c.last @ List.map (fun (p, t) -> (p, t @ u)) a.last | None -> c.last);
-                })
-              (gl first) rest)
-    | XAlt parts ->
-        List.fold_left
-          (fun a x ->
-            let c = gl x in
-            let null =
-              match (a.null, c.null) with
-              | Some s, Some u -> if s <> u then raise Ambiguous else Some s
-              | Some s, None | None, Some s -> Some s
-              | None, None -> None
-            in
-            { null; first = unique (a.first @ c.first); last = unique (a.last @ c.last) })
-          { null = None; first = []; last = [] }
-          parts
-    | XOpt y ->
-        let c = gl y in
-        (match c.null with Some (_ :: _) -> raise Ambiguous | _ -> ());
-        { c with null = Some [] }
-    | XStar y ->
-        let c = gl y in
-        (match c.null with Some (_ :: _) -> raise Ambiguous | _ -> ());
-        List.iter (fun (p, t) -> List.iter (fun (q, u) -> add_edge p q (t @ u)) c.first) c.last;
-        { c with null = Some [] }
-    | XTag (i, y) ->
-        let c = gl y in
-        let o = 2 * i and cl = (2 * i) + 1 in
-        {
-          null = Option.map (fun s -> (o :: s) @ [ cl ]) c.null;
-          first = List.map (fun (p, t) -> (p, o :: t)) c.first;
-          last = List.map (fun (p, t) -> (p, t @ [ cl ])) c.last;
-        }
-  in
-  let g = gl x in
-  List.iter (fun (q, t) -> add_edge n q t) g.first;
+  down root [] (Some []);
+  edges.(n) <- root.first;
+  final.(n) <- root.null;
+  let follow = edges in
   let sets = Array.of_list (List.rev b.sets) in
   let ascii =
     Array.map
@@ -256,22 +372,21 @@ let build (b : builder) (x : x) : auto =
         f)
       sets
   in
-  let final = Array.make (n + 1) None in
-  List.iter (fun (p, t) -> final.(p) <- Some (Array.of_list t)) g.last;
+  let final = Array.map (Option.map Array.of_list) final in
   let words = Bits.words n in
   let targets = Array.make ((n + 1) * words) 0 in
   Array.iteri (fun p l -> List.iter (fun (q, _) -> Bits.set targets (p * words) q) l) follow;
   let nonzero p w = targets.((p * words) + w) <> 0 in
   let rec up p w = if w < words && not (nonzero p w) then up p (w + 1) else w in
-  let rec down p w = if w >= 0 && not (nonzero p w) then down p (w - 1) else w in
+  let rec down_w p w = if w >= 0 && not (nonzero p w) then down_w p (w - 1) else w in
   let on_ascii = Array.make (128 * words) 0 in
   Array.iteri (fun q f -> Bytes.iteri (fun c b -> if b = '\001' then Bits.set on_ascii (c * words) q) f) ascii;
-  final.(n) <- Option.map Array.of_list g.null;
   {
     ntags = b.ntags;
     post = Array.of_list (List.rev b.post);
     sets;
     ascii;
+    ranges = Array.map (fun set -> Array.of_list (List.concat_map (fun (lo, hi) -> [ lo; hi ]) set)) sets;
     edges = Array.map (fun l -> Array.of_list (List.rev_map (fun (q, t) -> (q, Array.of_list t)) l)) follow;
     final;
     next = Array.make ((n + 1) * 128) unset;
@@ -282,42 +397,106 @@ let build (b : builder) (x : x) : auto =
     words;
     targets;
     lo = Array.init (n + 1) (fun p -> up p 0);
-    hi = Array.init (n + 1) (fun p -> down p (words - 1));
+    hi = Array.init (n + 1) (fun p -> down_w p (words - 1));
     on_ascii;
     dfa = { states = [||]; count = Atomic.make 0; index = Sets.create 16; held = 0; lock = Mutex.create () };
   }
 
-(* Two different readings of one text (§5.5), on the pairs of states reached
-   on the same text (§9.6, the note): from a pair (p, q), the pairs (x, y)
-   for each target x of p's edges and each y in the row of q's targets ANDed
-   with the row of the positions whose sets meet x's, each unordered pair
-   visited once. [build] has already found two edges from one state to one
-   target with different tags, and two final tag sequences of one state;
-   what is left is a pair of different states that leads into one state, or
-   whose states are both final. Every position reads some character and
-   reaches a final state, so either makes two readings of some text. *)
+(* The pair search (§9.6, the note's third part), on rows of bits: [targets]
+   holds the row T(s) of each state s (the positions 0 … n-1, then the start
+   n), [words] words each; [mrows] at [moff.(x)] the row meets(x) of the
+   positions whose sets meet position x's; [final] whether each state is
+   final. True when two different readings of one text exist, that is when
+   two different states reached on one text step into one state (two paths
+   meet) or are both final.
+
+   From each pair (p, q), started at (start, start), the new pairs are
+   (x, y) for x in T(p) and y in T(q) ∧ meets(x); a pair of one state twice
+   is one path so far. The rows [taken] (per state q, the x already taken
+   for q) and [seen] (per position x, the y already paired with x) make each
+   (x, q) row taken once and each pair found once: at most 2 (P + 1)² row
+   operations. Every position reads some character and reaches a final
+   state, so stopping where two paths meet is exact.
+
+   This function is the whole search: its correctness is proved apart (the
+   Lean model), and a change to the method changes only it. *)
+let pair_search ~n ~words ~(targets : int array) ~(mrows : int array) ~(moff : int array) ~(final : bool array) : bool =
+  let width = Bits.width in
+  let taken = Array.make (max 1 ((n + 1) * words)) 0 in
+  let seen = Array.make (max 1 (n * words)) 0 in
+  let stack = ref (Array.make 64 0) and top = ref 0 in
+  let push x y =
+    if !top + 2 > Array.length !stack then stack := Array.append !stack (Array.make (Array.length !stack) 0);
+    !stack.(!top) <- x;
+    !stack.(!top + 1) <- y;
+    top := !top + 2
+  in
+  let exception Found in
+  try
+    push n n;
+    while !top > 0 do
+      top := !top - 2;
+      let p = !stack.(!top) and q = !stack.(!top + 1) in
+      let tp = p * words and tq = q * words in
+      (* two paths meet: an and of two rows *)
+      if p <> q then
+        for w = 0 to words - 1 do
+          if targets.(tp + w) land targets.(tq + w) <> 0 then raise Found
+        done;
+      for w = 0 to words - 1 do
+        let xs = ref (targets.(tp + w) land lnot taken.(tq + w)) in
+        taken.(tq + w) <- taken.(tq + w) lor !xs;
+        while !xs <> 0 do
+          let x = (w * width) + Bits.lowest !xs in
+          xs := !xs land (!xs - 1);
+          let mx = moff.(x) and sx = x * words in
+          for v = 0 to words - 1 do
+            let ys = ref (targets.(tq + v) land mrows.(mx + v) land lnot seen.(sx + v)) in
+            while !ys <> 0 do
+              let y = (v * width) + Bits.lowest !ys in
+              ys := !ys land (!ys - 1);
+              seen.(sx + v) <- seen.(sx + v) lor (1 lsl (y mod width));
+              let sy = (y * words) + (x / width) in
+              seen.(sy) <- seen.(sy) lor (1 lsl (x mod width));
+              if x <> y && final.(x) && final.(y) then raise Found;
+              push x y
+            done
+          done
+        done
+      done
+    done;
+    false
+  with Found -> true
+
+module CsetMap = Map.Make (struct
+  type t = Cset.t
+
+  let compare = compare
+end)
+
+(* Two different readings of one text (§5.5), after [build] found none in
+   the edges: the meets rows (the note's second part: the alphabet cut into
+   classes at the boundaries of the sets' runs, each class with the row of
+   the positions whose sets hold it, each set's row the or of its classes'),
+   then [pair_search]. *)
 let ambiguous (a : auto) =
   let n = Array.length a.sets in
-  let states = n + 1 in
-  let words = a.words and targets = a.targets in
+  let words = a.words in
   let final = Array.map Option.is_some a.final in
-  (* the positions whose sets meet each position's, a row per distinct set,
-     built from the alphabet cut into classes: the code points between two
-     boundaries of the sets *)
-  let set_ids = Hashtbl.create 16 in
+  let ids = ref CsetMap.empty in
   let set_id =
     Array.map
       (fun set ->
-        match Hashtbl.find_opt set_ids set with
+        match CsetMap.find_opt set !ids with
         | Some k -> k
         | None ->
-            let k = Hashtbl.length set_ids in
-            Hashtbl.replace set_ids set k;
+            let k = CsetMap.cardinal !ids in
+            ids := CsetMap.add set k !ids;
             k)
       a.sets
   in
-  let distinct = Array.make (Hashtbl.length set_ids) [] in
-  Hashtbl.iter (fun set k -> distinct.(k) <- set) set_ids;
+  let distinct = Array.make (CsetMap.cardinal !ids) [] in
+  CsetMap.iter (fun set k -> distinct.(k) <- set) !ids;
   let bounds =
     Array.of_list
       (List.sort_uniq Int.compare
@@ -333,10 +512,8 @@ let ambiguous (a : auto) =
     in
     go 0 (Array.length bounds - 1)
   in
-  (* each distinct set's runs of classes and its positions; then each
-     class's positions, and each set's [meets] row *)
   let runs = Array.map (List.map (fun (lo, hi) -> (index lo, index (hi + 1) - 1))) distinct in
-  let members = Array.make (Array.length distinct * words) 0 in
+  let members = Array.make (max 1 (Array.length distinct * words)) 0 in
   Array.iteri (fun x k -> Bits.set members (k * words) x) set_id;
   let or_row into i from j =
     for w = 0 to words - 1 do
@@ -344,55 +521,11 @@ let ambiguous (a : auto) =
     done
   in
   let each_class f = Array.iteri (fun k -> List.iter (fun (i, j) -> for c = i to j do f k c done)) runs in
-  let in_class = Array.make (Array.length bounds * words) 0 in
+  let in_class = Array.make (max 1 (Array.length bounds * words)) 0 in
   each_class (fun k c -> or_row in_class c members k);
-  let meets = Array.make (Array.length distinct * words) 0 in
+  let meets = Array.make (max 1 (Array.length distinct * words)) 0 in
   each_class (fun k c -> or_row meets k in_class c);
-  (* The walk over the pairs, in one loop without closures: in OCaml 5 a
-     store into an array or a ref on the heap is a release store, which
-     would dominate the cost of a pair. So the pairs to visit are kept in
-     bytes, two 32-bit numbers each, and the counters are local. A pair (p,
-     q), p <= q, is bit p * states + q of [visited]. *)
-  let visited = Bytes.make (((states * states) + 7) / 8) '\000' in
-  let first_visit x y =
-    let k = if x <= y then (x * states) + y else (y * states) + x in
-    let byte = Bytes.get_uint8 visited (k lsr 3) and bit = 1 lsl (k land 7) in
-    byte land bit = 0 && (Bytes.set_uint8 visited (k lsr 3) (byte lor bit); true)
-  in
-  let stack = ref (Bytes.create 4096) and top = ref 0 in
-  ignore (first_visit n n);
-  Bytes.set_int32_le !stack 0 (Int32.of_int n);
-  Bytes.set_int32_le !stack 4 (Int32.of_int n);
-  top := 8;
-  let exception Found in
-  match
-    while !top > 0 do
-      top := !top - 8;
-      let p = Int32.to_int (Bytes.get_int32_le !stack !top) and q = Int32.to_int (Bytes.get_int32_le !stack (!top + 4)) in
-      if p <> q && final.(p) && final.(q) then raise Found;
-      let ep = a.edges.(p) in
-      for e = 0 to Array.length ep - 1 do
-        let x = fst ep.(e) in
-        let m = set_id.(x) * words in
-        for w = a.lo.(q) to a.hi.(q) do
-          let ys = ref (targets.((q * words) + w) land meets.(m + w)) in
-          while !ys <> 0 do
-            let y = (w * Bits.width) + Bits.lowest !ys in
-            ys := !ys land (!ys - 1);
-            if x = y && p <> q then raise Found;
-            if first_visit x y then begin
-              if !top = Bytes.length !stack then stack := Bytes.extend !stack 0 (Bytes.length !stack);
-              Bytes.set_int32_le !stack !top (Int32.of_int x);
-              Bytes.set_int32_le !stack (!top + 4) (Int32.of_int y);
-              top := !top + 8
-            end
-          done
-        done
-      done
-    done
-  with
-  | () -> false
-  | exception Found -> true
+  pair_search ~n ~words ~targets:a.targets ~mrows:meets ~moff:(Array.map (fun k -> k * words) set_id) ~final
 
 (* Every text accepted is a tag, [A-Z][A-Za-z0-9_]*, and not empty (§4.3). *)
 let only_tags (a : auto) =
@@ -405,9 +538,20 @@ let only_tags (a : auto) =
 
 (* ── matching (§9.2, §9.6) ── *)
 
+(* Whether position [q]'s set holds [c]: a table for ASCII, else a search by
+   halves over its runs (§9.6: logarithmic in the set's runs). *)
 let mem (a : auto) q c =
   if c < 128 then Bytes.unsafe_get a.ascii.(q) c = '\001'
-  else List.exists (fun (lo, hi) -> lo <= c && c <= hi) a.sets.(q)
+  else begin
+    let r = Array.unsafe_get a.ranges q in
+    (* the last run whose low end is at most c *)
+    let lo = ref 0 and hi = ref ((Array.length r / 2) - 1) and found = ref (-1) in
+    while !lo <= !hi do
+      let mid = (!lo + !hi) / 2 in
+      if Array.unsafe_get r (2 * mid) <= c then (found := mid; lo := mid + 1) else hi := mid - 1
+    done;
+    !found >= 0 && c <= Array.unsafe_get r ((2 * !found) + 1)
+  end
 
 (* One code point of [s] at byte [i]: the code point and the next byte.
    [s] is valid UTF-8. *)
