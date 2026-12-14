@@ -326,8 +326,8 @@ func TestOfficialFiles(t *testing.T) {
 func TestCodecConfiguration(t *testing.T) {
 	text := "type Pair a = { a: a }\ntype Entry = { at: Int }\ntype Log = Stream Entry\ntype Root = Pair Int"
 	for id, why := range map[string]string{
-		"Log":           "Log is a Stream: set the codec for Entry",
-		"Pair":          "Pair takes type parameters",
+		"./schema#Log":  "Log is a Stream: set the codec for Entry",
+		"./schema#Pair": "Pair takes type parameters",
 		"prelude#Maybe": "Maybe takes 1 type parameter",
 	} {
 		_, err := schema.Parse([]byte(text), schema.WithCodec(keep(id)))

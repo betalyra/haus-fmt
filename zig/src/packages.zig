@@ -158,7 +158,7 @@ const Importer = struct {
     package: ?*Pkg,
 };
 
-const Names = std.StringHashMapUnmanaged(void);
+const Names = files.Names;
 
 /// A schema built from an entry file and what it imports.
 pub const Build = struct {
@@ -182,6 +182,10 @@ pub const Build = struct {
     skipped: std.ArrayList([]const u8) = .empty,
     /// What each directory lists (null: it can't be listed), read once.
     listings: std.StringHashMapUnmanaged(?Names) = .empty,
+    /// What each directory a relative import walks through lists, read
+    /// through a handle on it, once per directory (keyed by its device
+    /// and inode).
+    open_listings: std.StringHashMapUnmanaged(?Names) = .empty,
     schemas: std.ArrayList(*Schema) = .empty,
     /// Whether an error's message already names the package whose
     /// `schema.haus` has it (an error passes through every file on the
@@ -189,6 +193,8 @@ pub const Build = struct {
     named_package: bool = false,
     /// The packages given as values, each once.
     values_seen: std.AutoArrayHashMapUnmanaged(*const Package, void) = .empty,
+    /// The schema's load cost (spec/rules.md §7.8), shared by its files.
+    budget: schema_mod.LoadBudget = .{},
 
     fn arena(b: *Build) Allocator {
         return b.arena_state.allocator();
@@ -251,9 +257,19 @@ pub const Build = struct {
         return error.Haus;
     }
 
+    /// Text quoted from the input (a name, a version, an import as
+    /// written): escaped, and at most 40 characters (spec §9 item 2).
     fn quote(b: *Build, text: []const u8) []const u8 {
         const buf = b.arena().alloc(u8, 256) catch return "…";
         return errors.quoteText(buf, text);
+    }
+
+    /// A path for a message, already relative to the root (`display`):
+    /// escaped, never cut (spec §9 item 2 cuts only text quoted from the
+    /// input).
+    fn quotePath(b: *Build, path: []const u8) []const u8 {
+        const buf = b.arena().alloc(u8, errors.pathQuoteSize(path.len)) catch return "…";
+        return errors.quotePath(buf, path);
     }
 
     /// A path with `\` written as `/`, for messages.
@@ -271,6 +287,14 @@ pub const Build = struct {
     fn display(b: *Build, path: []const u8) []const u8 {
         const abs = b.realPath(path) orelse (if (std.fs.path.isAbsolute(path)) path else return b.shownPath(path));
         return b.displayReal(abs);
+    }
+
+    /// A file of the build for messages: its path from the root, or for a
+    /// package given as a value or built in, the name it has here
+    /// (`<value 1>/schema.haus`).
+    fn shownFile(b: *Build, real: []const u8) []const u8 {
+        if (!std.fs.path.isAbsolute(real)) return real;
+        return b.displayReal(real);
     }
 
     /// `display` of a path that is real already: nothing is looked at.
@@ -307,6 +331,17 @@ pub const Build = struct {
     /// "Spelling").
     fn listed(b: *Build, dir: []const u8, name: []const u8) Error!bool {
         const names = try b.listing(dir) orelse return false;
+        return names.contains(name);
+    }
+
+    /// Whether the open directory `handle` (the real directory `path`)
+    /// lists an entry spelled exactly `name`, listed through the handle, so
+    /// that the directory listed is the one the walk is in.
+    fn listedIn(b: *Build, handle: Io.Dir, path: []const u8, name: []const u8) Error!bool {
+        const key = try files.dirKey(b.arena(), handle) orelse try std.fmt.allocPrint(b.arena(), "path:{s}", .{path});
+        const gop = try b.open_listings.getOrPut(b.arena(), key);
+        if (!gop.found_existing) gop.value_ptr.* = try files.listOpen(b.io, b.arena(), handle);
+        const names = gop.value_ptr.* orelse return false;
         return names.contains(name);
     }
 
@@ -348,7 +383,7 @@ pub const Build = struct {
 
     fn loadFile(b: *Build, real: []const u8, package: ?*Pkg, text: []const u8) Error!*Schema {
         if (b.files.get(real)) |st| {
-            if (st.loading) return b.fail(.@"import-cycle", "import cycle: {s} imports itself, directly or not", .{b.quote(std.fs.path.basename(real))});
+            if (st.loading) return b.fail(.@"import-cycle", "import cycle: {s} imports itself, directly or not", .{b.quotePath(b.shownFile(real))});
             return st.schema.?;
         }
         b.schema_files += 1;
@@ -359,14 +394,18 @@ pub const Build = struct {
         const importer = try b.arena().create(Importer);
         importer.* = .{ .build = b, .real = real, .package = package };
         // The ids of its types (§13.3, "Identity"): a package's name and
-        // major version, or `./` and the file's path from the root, which
-        // has no `@` at its start, so it never has a package's form.
+        // major version, or `./` and the file's path from the root without
+        // `.schema.haus` (`./billing/order`), the same in every binding,
+        // which never has a package's form.
         const module = if (package) |p|
             try std.fmt.allocPrint(b.arena(), "{s}@{s}", .{ p.name, p.version[0 .. std.mem.indexOfScalar(u8, p.version, '.') orelse p.version.len] })
         else
-            try std.fmt.allocPrint(b.arena(), "./{s}", .{b.displayReal(real)});
+            try std.fmt.allocPrint(b.arena(), "./{s}", .{fileModule(b.displayReal(real))});
         const s = schema_mod.load(b.gpa, text, .{
             .diagnostic = b.options.diagnostic,
+            // One load cost budget for every file of the schema
+            // (spec/rules.md §7.8).
+            .budget = &b.budget,
             .resolver = .{ .context = importer, .resolve = resolve },
             .module = module,
         }) catch |e| {
@@ -419,7 +458,7 @@ pub const Build = struct {
         if (imp.package) |p| {
             return b.fail(.@"package-path", "the package {s} imports a file ({s}): a package imports other packages by name", .{ b.quote(p.name), b.quote(rel) });
         }
-        const from = b.quote(b.displayReal(imp.real));
+        const from = b.quotePath(b.displayReal(imp.real));
         // The `..` names first, on the importing file's real directory
         // alone (it has no links): one that goes above the root looks at
         // nothing.
@@ -431,34 +470,61 @@ pub const Build = struct {
             rest = rest[3..];
             dir = std.fs.path.dirname(dir) orelse dir;
         }
+        // A message about the import shows it as written, as quoted text
+        // (cut at 40), then the path it resolves to from the root, as a
+        // path, never cut (spec §13.3, `packages.root.import-in-messages`):
+        // `'./billing/order' (billing/order.schema.haus)`. The path is
+        // made from the text alone: nothing is looked at for it.
+        const target = try std.fmt.allocPrint(b.arena(), "{s}.schema.haus", .{try std.fs.path.join(b.arena(), &.{ dir, rest })});
+        const what = try std.fmt.allocPrint(b.arena(), "{s} ({s})", .{ b.quote(rel), b.quotePath(b.displayReal(target)) });
         if (!within(b.root_dir, dir)) {
-            return b.fail(.@"import-outside-root", "{s} imports {s}, which goes above the build's root", .{ from, b.quote(rel) });
+            return b.fail(.@"import-outside-root", "{s} imports {s}, which goes above the build's root", .{ from, what });
         }
-        // The walk down the names: each listed by its directory with that
-        // spelling, none a link (not followed: nothing behind one is looked
-        // at), each but the last a directory. The path reached is real, and
+        // The walk down the names, on handles (spec §13.3,
+        // `packages.files.walk-by-handle`): the directory the `..` names
+        // reached, by its real path, then each directory opened in the one
+        // before without following a link, so that a directory swapped for
+        // a link after it was checked is never followed. Each name is
+        // listed by its directory, through its handle, with that spelling,
+        // none is a link (not followed: nothing behind one is looked at),
+        // each but the last a directory. The path reached is real, and
         // inside the root.
+        var handle = Io.Dir.cwd().openDir(b.io, dir, .{ .iterate = true }) catch
+            return b.fail(.@"import-not-found", "{s} imports {s}: the directory {s} can't be opened", .{ from, what, b.quotePath(b.displayReal(dir)) });
+        defer handle.close(b.io);
+        var file_name: []const u8 = "";
         var names = std.mem.splitScalar(u8, rest, '/');
         while (names.next()) |part| {
             const last = names.peek() == null;
             const name = if (last) try std.fmt.allocPrint(b.arena(), "{s}.schema.haus", .{part}) else part;
-            if (!try b.listed(dir, name)) return b.fail(.@"import-not-found", "{s} imports {s}, which isn't found (no file spelled so)", .{ from, b.quote(rel) });
             const path = try std.fs.path.join(b.arena(), &.{ dir, name });
-            const kind = files.kindAt(b.io, Io.Dir.cwd(), path) orelse return b.fail(.@"import-not-found", "{s} imports {s}, which isn't found", .{ from, b.quote(rel) });
+            // The file itself, or a directory on the way to it.
+            const wanted = if (last) "it" else try std.fmt.allocPrint(b.arena(), "the directory {s}", .{b.quotePath(b.displayReal(path))});
+            if (!try b.listedIn(handle, dir, name)) return b.fail(.@"import-not-found", "{s} imports {s}: {s} isn't found (its directory lists no {s} spelled so)", .{ from, what, wanted, b.quote(name) });
+            const kind = files.kindAt(b.io, handle, name) orelse return b.fail(.@"import-not-found", "{s} imports {s}: {s} isn't found", .{ from, what, wanted });
             switch (kind) {
-                .link => return b.fail(.@"import-not-found", "{s} imports {s}, in which {s} is a symbolic link; a relative import follows no link, and nothing behind it is read", .{ from, b.quote(rel), b.quote(name) }),
+                .link => return b.fail(.@"import-not-found", "{s} imports {s}, in which {s} is a symbolic link; a relative import follows no link, and nothing behind it is read", .{ from, what, b.quote(name) }),
                 .directory => {},
-                .file, .other => if (!last) return b.fail(.@"import-not-found", "{s} imports {s}, which isn't found ({s} is not a directory)", .{ from, b.quote(rel), b.quote(name) }),
+                .file, .other => if (!last) return b.fail(.@"import-not-found", "{s} imports {s}: {s} isn't found ({s} is not a directory)", .{ from, what, wanted, b.quote(name) }),
             }
             dir = path;
+            if (last) {
+                file_name = name;
+                break;
+            }
+            const next = files.openDirIn(b.io, handle, name) orelse
+                return b.fail(.@"import-not-found", "{s} imports {s}: {s} can't be opened as a directory without following a link", .{ from, what, wanted });
+            handle.close(b.io);
+            handle = next;
         }
         const real = dir;
-        try b.checkOutsidePackages(real, from, rel);
-        // The path has no links: its last name is opened, not followed.
-        const text = switch (try files.readRegular(b.io, b.arena(), Io.Dir.cwd(), real, b.options.max_file)) {
+        try b.checkOutsidePackages(real, from, what);
+        // Its last name is opened in the last directory's handle, not
+        // followed.
+        const text = switch (try files.readRegular(b.io, b.arena(), handle, file_name, b.options.max_file)) {
             .bytes => |t| t,
-            .too_large => return b.fail(.@"file-too-large", "{s} imports {s}, which is larger than {d} bytes; it is not read", .{ from, b.quote(rel), b.options.max_file }),
-            else => return b.fail(.@"import-not-found", "{s} imports {s}, which is not a regular file; it is not read", .{ from, b.quote(rel) }),
+            .too_large => return b.fail(.@"file-too-large", "{s} imports {s}, which is larger than {d} bytes; it is not read", .{ from, what, b.options.max_file }),
+            else => return b.fail(.@"import-not-found", "{s} imports {s}: it is not a regular file; it is not read", .{ from, what }),
         };
         return b.loadFile(real, null, text);
     }
@@ -468,12 +534,13 @@ pub const Build = struct {
     /// build's root, the root included, nearest first, each a package's
     /// when it lists `package.haus`. One that can't be listed can't show
     /// whether it is a package's: the import fails (it fails closed).
-    fn checkOutsidePackages(b: *Build, target: []const u8, from: []const u8, rel: []const u8) Error!void {
+    /// `what` is the import for messages (`resolveFile`).
+    fn checkOutsidePackages(b: *Build, target: []const u8, from: []const u8, what: []const u8) Error!void {
         var dir = std.fs.path.dirname(target);
         while (dir) |d| : (dir = std.fs.path.dirname(d)) {
             if (!within(b.root_dir, d)) return;
-            const names = try b.listing(d) orelse return b.fail(.@"import-not-found", "{s} imports {s}, and whether {s} is a package's directory can't be checked (it can't be listed); it is not read", .{ from, b.quote(rel), b.quote(b.displayReal(d)) });
-            if (names.contains("package.haus")) return b.fail(.@"package-path", "{s} imports {s}, a file in the package directory {s}: import the package by name", .{ from, b.quote(rel), b.quote(b.displayReal(d)) });
+            const names = try b.listing(d) orelse return b.fail(.@"import-not-found", "{s} imports {s}, and whether {s} is a package's directory can't be checked (it can't be listed); it is not read", .{ from, what, b.quotePath(b.displayReal(d)) });
+            if (names.contains("package.haus")) return b.fail(.@"package-path", "{s} imports {s}, a file in the package directory {s}: import the package by name", .{ from, what, b.quotePath(b.displayReal(d)) });
         }
     }
 
@@ -516,18 +583,19 @@ pub const Build = struct {
         if (official.byName(name)) |o| return b.builtIn(o);
         if (b.explicit.get(name)) |p| return p;
         if (b.folder.get(name)) |p| return p;
+        var skipped: std.ArrayList(u8) = .empty;
+        if (b.skipped.items.len > 0) {
+            try skipped.appendSlice(b.arena(), " (manifests that can't be read or break the rules of a manifest, skipped: ");
+            for (b.skipped.items, 0..) |s, i| {
+                if (i > 0) try skipped.appendSlice(b.arena(), ", ");
+                try skipped.appendSlice(b.arena(), b.quotePath(s));
+            }
+            try skipped.appendSlice(b.arena(), ")");
+        }
         // A former official package, now a standard module (spec §13.2,
         // `prelude.std.uuid-moved`).
-        if (std.mem.eql(u8, name, "@haus-fmt/uuid")) return b.fail(.@"import-not-found", "{s} is not given: Uuid is in the standard module std/uuid now (import std/uuid (Uuid))", .{b.quote(name)});
-        if (b.skipped.items.len > 0) {
-            var list: std.ArrayList(u8) = .empty;
-            for (b.skipped.items, 0..) |s, i| {
-                if (i > 0) try list.appendSlice(b.arena(), ", ");
-                try list.appendSlice(b.arena(), b.quote(s));
-            }
-            return b.fail(.@"import-not-found", "{s} is not given (manifests that can't be read: {s})", .{ b.quote(name), list.items });
-        }
-        return b.fail(.@"import-not-found", "{s} is not given", .{b.quote(name)});
+        if (std.mem.eql(u8, name, "@haus-fmt/uuid")) return b.fail(.@"import-not-found", "{s} is not given{s}: Uuid is in the standard module std/uuid now (import std/uuid (Uuid))", .{ b.quote(name), skipped.items });
+        return b.fail(.@"import-not-found", "{s} is not given{s}", .{ b.quote(name), skipped.items });
     }
 
     /// Two packages with one name: one package if their manifests and
@@ -539,7 +607,7 @@ pub const Build = struct {
             const tc = try b.schemaText(c);
             if (ta != null and tc != null and std.mem.eql(u8, ta.?, tc.?)) return;
         }
-        return b.fail(.@"duplicate-package", "two packages named {s}: {s} and {s}", .{ b.quote(a.name), b.quote(a.version), b.quote(c.version) });
+        return b.fail(.@"duplicate-package", "two packages named {s}: {s} given as {s}, and {s} given as {s}", .{ b.quote(a.name), b.quote(a.version), b.quotePath(a.shown), b.quote(c.version), b.quotePath(c.shown) });
     }
 
     fn schemaText(b: *Build, p: *Pkg) Error!?[]const u8 {
@@ -571,9 +639,9 @@ pub const Build = struct {
         p.* = .{ .dir = dir, .tree = tree, .shown = shown, .name = "", .version = "", .manifest = "" };
         const manifest = switch (try b.readPackageFile(p, "package.haus", b.options.max_manifest)) {
             .bytes => |t| t,
-            .too_large => return b.fail(.@"package-manifest", "the package.haus of {s} is larger than {d} bytes", .{ b.quote(shown), b.options.max_manifest }),
-            .missing => return b.fail(.@"import-not-found", "{s} has no package.haus", .{b.quote(shown)}),
-            .link, .not_regular => return b.fail(.@"package-path", "the package.haus of {s} is a link or not a regular file: it is not read", .{b.quote(shown)}),
+            .too_large => return b.fail(.@"package-manifest", "the package.haus of {s} is larger than {d} bytes", .{ b.quotePath(shown), b.options.max_manifest }),
+            .missing => return b.fail(.@"import-not-found", "{s} has no package.haus", .{b.quotePath(shown)}),
+            .link, .not_regular => return b.fail(.@"package-path", "the package.haus of {s} is a link or not a regular file: it is not read", .{b.quotePath(shown)}),
         };
         try b.setManifest(p, manifest);
         if (b.options.check_versions) try b.checkVersionBeside(p);
@@ -582,7 +650,13 @@ pub const Build = struct {
     }
 
     fn setManifest(b: *Build, p: *Pkg, manifest: []const u8) Error!void {
-        const m = parseManifest(b.arena(), manifest) orelse return b.fail(.@"package-manifest", "the package.haus of {s} is not a valid manifest {{ name: \"@org/name\", version: \"1.2.0\" }}", .{b.quote(p.shown)});
+        const m = parseManifest(b.arena(), manifest) orelse return b.fail(.@"package-manifest", "the package.haus of {s} is not a valid manifest {{ name: \"@org/name\", version: \"1.2.0\" }}", .{b.quotePath(p.shown)});
+        // The scope @haus-fmt/ is reserved for the official packages built
+        // in (packages.md §3): another name in it breaks the rules of a
+        // manifest's name.
+        if (p.origin != .official and std.mem.startsWith(u8, m.name, official.scope) and official.byName(m.name) == null) {
+            return b.fail(.@"package-manifest", "the package.haus of {s} names {s}, in the scope {s} reserved for the official packages built in ({s}): no other package may use it", .{ b.quotePath(p.shown), b.quote(m.name), official.scope, official.names });
+        }
         p.name = m.name;
         p.version = m.version;
         p.rules_field = m.has_rules;
@@ -631,7 +705,7 @@ pub const Build = struct {
                 const text = p.schema_text orelse try b.readSchemaText(p);
                 p.schema_text = text;
                 if (!std.mem.eql(u8, p.manifest, o.manifest) or !std.mem.eql(u8, text, o.schema)) {
-                    return b.fail(.@"duplicate-package", "two packages named {s}: the official one built in ({s}) and {s}, which differs from it; an official package can't be replaced", .{ b.quote(o.name), b.quote(b.builtInVersion(o)), b.quote(p.shown) });
+                    return b.fail(.@"duplicate-package", "two packages named {s}: the official one built in ({s}) and {s}, which differs from it; an official package can't be replaced", .{ b.quote(o.name), b.quote(b.builtInVersion(o)), b.quotePath(p.shown) });
                 }
             }
         }
@@ -669,7 +743,7 @@ pub const Build = struct {
     }
 
     fn addDirectory(b: *Build, path: []const u8) Error!void {
-        const real = b.realPath(path) orelse return b.fail(.@"import-not-found", "the package {s} doesn't exist", .{b.quote(b.display(path))});
+        const real = b.realPath(path) orelse return b.fail(.@"import-not-found", "the package {s} doesn't exist", .{b.quotePath(b.display(path))});
         try b.addExplicit(try b.openPackage(real, null, b.display(real)));
     }
 
@@ -680,13 +754,13 @@ pub const Build = struct {
     }
 
     fn addFolder(b: *Build, path: []const u8) Error!void {
-        const real_folder = b.realPath(path) orelse return b.fail(.@"import-not-found", "the folder {s} doesn't exist", .{b.quote(b.display(path))});
-        var d = Io.Dir.cwd().openDir(b.io, real_folder, .{ .iterate = true }) catch return b.fail(.@"import-not-found", "the folder {s} can't be read", .{b.quote(b.display(path))});
+        const real_folder = b.realPath(path) orelse return b.fail(.@"import-not-found", "the folder {s} doesn't exist", .{b.quotePath(b.display(path))});
+        var d = Io.Dir.cwd().openDir(b.io, real_folder, .{ .iterate = true }) catch return b.fail(.@"import-not-found", "the folder {s} can't be read", .{b.quotePath(b.display(path))});
         defer d.close(b.io);
         var names: std.ArrayList([]const u8) = .empty;
         var it = d.iterate();
-        while (it.next(b.io) catch return b.fail(.@"import-not-found", "the folder {s} can't be read", .{b.quote(b.display(path))})) |entry| {
-            if (names.items.len >= b.options.max_folder_entries) return b.fail(.@"too-many-files", "the folder {s} has more than {d} entries", .{ b.quote(b.display(path)), b.options.max_folder_entries });
+        while (it.next(b.io) catch return b.fail(.@"import-not-found", "the folder {s} can't be read", .{b.quotePath(b.display(path))})) |entry| {
+            if (names.items.len >= b.options.max_folder_entries) return b.fail(.@"too-many-files", "the folder {s} has more than {d} entries", .{ b.quotePath(b.display(path)), b.options.max_folder_entries });
             try names.append(b.arena(), try b.arena().dupe(u8, entry.name));
         }
         std.sort.pdq([]const u8, names.items, {}, struct {
@@ -719,6 +793,12 @@ pub const Build = struct {
             if (gop.found_existing) {
                 try b.sameOrDuplicate(gop.value_ptr.*, p);
             } else gop.value_ptr.* = p;
+            // A package given by its directory (or as a tree) is used
+            // instead of one found in a folder; a package found in a folder
+            // replaces none, so one given as a value with its name and
+            // other files is a second package of that name (packages.md
+            // §2, §3).
+            if (b.explicit.get(p.name)) |given| if (given.origin == .value) try b.sameOrDuplicate(given, p);
         }
     }
 
@@ -740,11 +820,57 @@ pub const Build = struct {
         const default = std.fs.path.dirname(real) orelse real;
         const option = b.options.root orelse return default;
         b.root_dir = default; // for the messages below
-        const r = real_root orelse return b.fail(.@"import-not-found", "the root {s} given doesn't exist", .{b.quote(b.display(option))});
+        const r = real_root orelse return b.fail(.@"import-not-found", "the root {s} given doesn't exist", .{b.quotePath(b.display(option))});
         if (!b.isDirectory(r) or !within(r, real)) {
-            return b.fail(.@"import-outside-root", "the schema file {s} is not inside the root {s} given", .{ b.quote(std.fs.path.basename(real)), b.quote(b.displayReal(r)) });
+            return b.fail(.@"import-outside-root", "the schema file {s} is not inside the root {s} given", .{ b.quotePath(std.fs.path.basename(real)), b.quotePath(b.displayReal(r)) });
         }
         return r;
+    }
+
+    /// The names on the entry file's path from the root, its directories
+    /// and its own name, are path names as an import spells them
+    /// (grammar.ebnf, `path_name`), so that its id has the one form of a
+    /// file's (spec §13.3, `packages.identity.entry-names`): else
+    /// `import-not-found`, naming the name, before the file is read. For
+    /// every entry file, a package's `schema.haus` too; after the root.
+    fn checkEntryNames(b: *Build, real: []const u8) Error!void {
+        const path = b.displayReal(real);
+        var names = std.mem.splitScalar(u8, path, '/');
+        while (names.next()) |name| {
+            if (schema_mod.isPathName(name)) continue;
+            return b.fail(.@"import-not-found", "the schema file {s} has the name {s} on its path from the root, which is not a path name as an import spells it (a letter, digit, _ or - and then letters, digits, _, - or .): its types would have no id; it is not read", .{ b.quotePath(path), b.quote(name) });
+        }
+    }
+
+    /// The package whose `schema.haus` the entry file is, if it is one: a
+    /// file named `schema.haus` whose directory lists `package.haus`
+    /// (spec §13.3, packages.md §2). It is read as that package's schema:
+    /// its manifest is checked, its types have the package's ids, and it
+    /// imports no files. A package given with the same name is the same
+    /// package or a second one (`duplicate-package`); one found in a folder
+    /// is replaced by it. Messages name it by its directory's path from the
+    /// root's parent (`orders`), as for a package given by its directory
+    /// before a build has a root.
+    fn entryPackage(b: *Build, real: []const u8, text: []const u8) Error!?*Pkg {
+        if (!std.mem.eql(u8, std.fs.path.basename(real), "schema.haus")) return null;
+        const dir = std.fs.path.dirname(real) orelse return null;
+        if (!try b.listed(dir, "package.haus")) return null;
+        const parent = std.fs.path.dirname(b.root_dir) orelse b.root_dir;
+        const shown = b.shownPath(std.fs.path.relativeAlloc(b.arena(), parent, null, parent, dir) catch std.fs.path.basename(dir));
+        const p = try b.openPackage(dir, null, shown);
+        // Read once (spec §13.3): the text read as the entry file.
+        if (p.schema_text == null) p.schema_text = text;
+        if (p.rules_field) return b.fail(.@"package-manifest", "the package.haus of {s} has the field rules of packages 0.2: a package's rules are written in its schema.haus now, in the rule language; remove the field", .{b.quote(p.name)});
+        if (official.byName(p.name)) |o| {
+            if (!std.mem.eql(u8, p.manifest, o.manifest) or !std.mem.eql(u8, p.schema_text.?, o.schema)) return b.fail(.@"duplicate-package", "two packages named {s}: the official one built in ({s}) and {s}, which differs from it; an official package can't be replaced", .{ b.quote(o.name), b.quote(b.builtInVersion(o)), b.quotePath(p.shown) });
+        }
+        // It counts as a package given by its directory (spec §13.3,
+        // `packages.identity.entry-package`): one given with its name and
+        // other files is a second package, and a copy found in a folder of
+        // packages is replaced by it.
+        try b.addExplicit(p);
+        try b.register(p);
+        return p;
     }
 };
 
@@ -754,6 +880,17 @@ fn within(root: []const u8, path: []const u8) bool {
     if (path.len == root.len) return true;
     if (root.len > 0 and std.fs.path.isSep(root[root.len - 1])) return true;
     return std.fs.path.isSep(path[root.len]);
+}
+
+/// The module of a file outside a package, from its path from the root
+/// (names separated by `/`): the path without `.schema.haus` at its end
+/// (spec §13.3, `packages.identity.file-prefix`), `billing/order` for
+/// `billing/order.schema.haus`. An entry file of another name keeps it
+/// whole.
+fn fileModule(path: []const u8) []const u8 {
+    const ext = ".schema.haus";
+    if (path.len > ext.len and std.mem.endsWith(u8, path, ext) and path[path.len - ext.len - 1] != '/') return path[0 .. path.len - ext.len];
+    return path;
 }
 
 const Manifest = struct { name: []const u8, version: []const u8, has_rules: bool };
@@ -848,13 +985,24 @@ pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) Error!
     for (options.values) |v| try b.addValue(v);
     for (options.folders) |f| try b.addFolder(f);
     try b.checkOfficialCopies();
-    const real = real_entry orelse return b.fail(.@"import-not-found", "the schema file {s} doesn't exist", .{b.quote(b.display(entry))});
+    const real = real_entry orelse return b.fail(.@"import-not-found", "the schema file {s} doesn't exist", .{b.quotePath(b.display(entry))});
+    // The root is checked before the entry file is read (spec §13.3,
+    // `packages.root.checked-first`): an entry file outside the root given
+    // is never opened.
+    b.root_dir = try b.checkRoot(real, real_root);
+    try b.checkEntryNames(real);
     const text = switch (try files.readRegular(io, b.arena(), Io.Dir.cwd(), real, options.max_file)) {
         .bytes => |t| t,
-        .too_large => return b.fail(.@"file-too-large", "the schema file {s} is larger than {d} bytes", .{ b.quote(std.fs.path.basename(real)), options.max_file }),
-        else => return b.fail(.@"import-not-found", "the schema file {s} is not a regular file", .{b.quote(std.fs.path.basename(real))}),
+        .too_large => return b.fail(.@"file-too-large", "the schema file {s} is larger than {d} bytes", .{ b.quotePath(b.displayReal(real)), options.max_file }),
+        else => return b.fail(.@"import-not-found", "the schema file {s} is not a regular file", .{b.quotePath(b.displayReal(real))}),
     };
-    b.root_dir = try b.checkRoot(real, real_root);
+    // A package's `schema.haus` given as the entry file is that package's
+    // schema.
+    if (try b.entryPackage(real, text)) |p| {
+        b.root = try b.loadFile(real, p, text);
+        p.schema = b.root;
+        return b;
+    }
     b.root = try b.loadFile(real, null, text);
     return b;
 }
@@ -874,6 +1022,14 @@ test "a root contains itself and what is below it" {
     try std.testing.expect(!within("/a/b", "/a/bc/x"));
     try std.testing.expect(!within("/a/b", "/a"));
     try std.testing.expect(within("/", "/a"));
+}
+
+test "a file's module is its path from the root without .schema.haus" {
+    try std.testing.expectEqualStrings("order", fileModule("order.schema.haus"));
+    try std.testing.expectEqualStrings("billing/order", fileModule("billing/order.schema.haus"));
+    try std.testing.expectEqualStrings("std/uuid", fileModule("std/uuid.schema.haus"));
+    try std.testing.expectEqualStrings("app.haus", fileModule("app.haus"));
+    try std.testing.expectEqualStrings("x/schema.haus", fileModule("x/schema.haus"));
 }
 
 test "a package given as embedded files" {
@@ -1012,6 +1168,274 @@ test "messages show paths relative to the root" {
     try testing.expectEqual(Code.@"import-not-found", d.code);
     try testing.expect(std.mem.indexOf(u8, d.message(), "'app/a.schema.haus'") != null);
     try testing.expect(std.mem.indexOf(u8, d.message(), root) == null);
+}
+
+test "not found: the missing name and the path wanted, paths not cut" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    const long = "a_directory_name_longer_than_forty_characters_in_all";
+    try tmp.dir.createDirPath(io, "proj/" ++ long);
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/" ++ long ++ "/a.schema.haus", .data = "import ./sub/missing (X)\ntype Root = { x: X }" });
+    try tmp.dir.createDirPath(io, "proj/" ++ long ++ "/sub");
+    const entry = try tmp.dir.realPathFileAlloc(io, "proj/" ++ long ++ "/a.schema.haus", testing.allocator);
+    defer testing.allocator.free(entry);
+    var d: Diagnostic = .{};
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .root = "..", .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-not-found", d.code);
+    // The importing file and the path wanted, from the root, whole.
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'" ++ long ++ "/a.schema.haus'") != null);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'" ++ long ++ "/sub/missing.schema.haus'") != null);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'missing.schema.haus'") != null);
+    // The import as written, quoted, then its path from the root (spec
+    // §13.3, `packages.root.import-in-messages`).
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'./sub/missing' ('" ++ long ++ "/sub/missing.schema.haus')") != null);
+    // A long import is cut at 40 as quoted text, its path never.
+    const name = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"; // 50
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/" ++ long ++ "/a.schema.haus", .data = "import ./sub/" ++ name ++ " (X)\ntype Root = { x: X }" });
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .root = "..", .diagnostic = &d }));
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'./sub/" ++ name[0..33] ++ "…' ('" ++ long ++ "/sub/" ++ name ++ ".schema.haus')") != null);
+    // Above the root: the path from the root, made from the text alone.
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/" ++ long ++ "/a.schema.haus", .data = "import ../../elsewhere/s (X)\ntype Root = { x: X }" });
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .root = "..", .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-outside-root", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'../../elsewhere/s' ('../elsewhere/s.schema.haus')") != null);
+}
+
+test "the root is checked before the entry file is read" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    try tmp.dir.createDirPath(io, "root");
+    // Too large to read: outside the root it is never opened.
+    try tmp.dir.writeFile(io, .{ .sub_path = "big.schema.haus", .data = "type A = Int                                                     " });
+    const entry = try tmp.dir.realPathFileAlloc(io, "big.schema.haus", testing.allocator);
+    defer testing.allocator.free(entry);
+    var d: Diagnostic = .{};
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .root = "root", .max_file = 8, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-outside-root", d.code);
+}
+
+test "a package's schema.haus as the entry file is the package's schema" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    try tmp.dir.createDirPath(io, "orders");
+    try tmp.dir.writeFile(io, .{ .sub_path = "orders/package.haus", .data = "{ name: \"@acme/orders\", version: \"1.2.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "orders/schema.haus", .data = "type Order = { id: Int }" });
+    const entry = try tmp.dir.realPathFileAlloc(io, "orders/schema.haus", testing.allocator);
+    defer testing.allocator.free(entry);
+    const b = try build(testing.allocator, io, entry, .{});
+    defer b.deinit();
+    try testing.expectEqualStrings("@acme/orders@1#Order", b.root.get("Order").?.id);
+    // The package is one of the schema's.
+    var list_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer list_arena.deinit();
+    const list = try b.packageList(list_arena.allocator());
+    try testing.expectEqual(1, list.len);
+    try testing.expectEqualStrings("@acme/orders@1.2.0", list[0]);
+    // A package given as a value with its name and other files: two packages.
+    var d: Diagnostic = .{};
+    const other = Package.make("{ name: \"@acme/orders\", version: \"1.3.0\" }", "type Order = { id: Int }");
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .values = &.{&other}, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"duplicate-package", d.code);
+    // A manifest in the reserved scope.
+    try tmp.dir.createDirPath(io, "fake");
+    try tmp.dir.writeFile(io, .{ .sub_path = "fake/package.haus", .data = "{ name: \"@haus-fmt/fake\", version: \"1.0.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "fake/schema.haus", .data = "type F = Int" });
+    const fake = try tmp.dir.realPathFileAlloc(io, "fake/schema.haus", testing.allocator);
+    defer testing.allocator.free(fake);
+    try testing.expectError(error.Haus, build(testing.allocator, io, fake, .{ .diagnostic = &d }));
+    try testing.expectEqual(Code.@"package-manifest", d.code);
+}
+
+test "a package's schema.haus as the entry file counts as given by its directory" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    try tmp.dir.createDirPath(io, "orders");
+    try tmp.dir.writeFile(io, .{ .sub_path = "orders/package.haus", .data = "{ name: \"@acme/orders\", version: \"1.0.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "orders/schema.haus", .data = "type Order = { id: Int }" });
+    try tmp.dir.createDirPath(io, "schemas/orders");
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/orders/package.haus", .data = "{ name: \"@acme/orders\", version: \"1.1.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/orders/schema.haus", .data = "type Order = { id: Int, note: String }" });
+    const entry = try tmp.dir.realPathFileAlloc(io, "orders/schema.haus", testing.allocator);
+    defer testing.allocator.free(entry);
+    const folder = try tmp.dir.realPathFileAlloc(io, "schemas", testing.allocator);
+    defer testing.allocator.free(folder);
+    // The copy found in the folder is replaced by it, not a second package.
+    const b = try build(testing.allocator, io, entry, .{ .folders = &.{folder} });
+    defer b.deinit();
+    try testing.expectEqualStrings("@acme/orders@1#Order", b.root.get("Order").?.id);
+    var list_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer list_arena.deinit();
+    const list = try b.packageList(list_arena.allocator());
+    try testing.expectEqual(1, list.len);
+    try testing.expectEqualStrings("@acme/orders@1.0.0", list[0]);
+    // A copy given by its directory with other files is a second package;
+    // the message names the entry's package by its directory's path from
+    // the root's parent.
+    const other = try tmp.dir.realPathFileAlloc(io, "schemas/orders", testing.allocator);
+    defer testing.allocator.free(other);
+    var d: Diagnostic = .{};
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .packages = &.{other}, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"duplicate-package", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "given as 'orders'") != null);
+    try testing.expect(std.mem.indexOf(u8, d.message(), entry) == null);
+}
+
+test "the names on the entry file's path from the root are path names" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "My Schema.schema.haus", .data = "type Root = Int" });
+    try tmp.dir.createDirPath(io, "proj/a#b");
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/a#b/app.schema.haus", .data = "type Root = Int" });
+    try tmp.dir.createDirPath(io, "proj/ok");
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/ok/.hidden.schema.haus", .data = "type Root = Int" });
+    try tmp.dir.createDirPath(io, "pkg dir");
+    try tmp.dir.writeFile(io, .{ .sub_path = "pkg dir/package.haus", .data = "{ name: \"@acme/orders\", version: \"1.0.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "pkg dir/schema.haus", .data = "type Order = Int" });
+    const proj = try tmp.dir.realPathFileAlloc(io, "proj", testing.allocator);
+    defer testing.allocator.free(proj);
+    var d: Diagnostic = .{};
+    // Its own name, checked before it is read (too large to read here).
+    const spaced = try tmp.dir.realPathFileAlloc(io, "My Schema.schema.haus", testing.allocator);
+    defer testing.allocator.free(spaced);
+    try testing.expectError(error.Haus, build(testing.allocator, io, spaced, .{ .max_file = 4, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-not-found", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'My Schema.schema.haus'") != null);
+    // A directory between the root and the entry file.
+    const hashed = try tmp.dir.realPathFileAlloc(io, "proj/a#b/app.schema.haus", testing.allocator);
+    defer testing.allocator.free(hashed);
+    try testing.expectError(error.Haus, build(testing.allocator, io, hashed, .{ .root = proj, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-not-found", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'a#b'") != null);
+    // Only the names from the root: the root's own name is no matter.
+    const b = try build(testing.allocator, io, hashed, .{});
+    b.deinit();
+    // The root is checked first.
+    const ok = try tmp.dir.realPathFileAlloc(io, "proj/ok", testing.allocator);
+    defer testing.allocator.free(ok);
+    try testing.expectError(error.Haus, build(testing.allocator, io, hashed, .{ .root = ok, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-outside-root", d.code);
+    // A name that starts with a dot.
+    const hidden = try tmp.dir.realPathFileAlloc(io, "proj/ok/.hidden.schema.haus", testing.allocator);
+    defer testing.allocator.free(hidden);
+    try testing.expectError(error.Haus, build(testing.allocator, io, hidden, .{ .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-not-found", d.code);
+    // A package's schema.haus too, its directory's name from a wider root.
+    const pkg = try tmp.dir.realPathFileAlloc(io, "pkg dir/schema.haus", testing.allocator);
+    defer testing.allocator.free(pkg);
+    const top = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(top);
+    try testing.expectError(error.Haus, build(testing.allocator, io, pkg, .{ .root = top, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-not-found", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'pkg dir'") != null);
+}
+
+test "a value and a folder's package of one name; the reserved scope" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    try tmp.dir.createDirPath(io, "schemas/ids");
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/ids/package.haus", .data = "{ name: \"@acme/ids\", version: \"1.0.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/ids/schema.haus", .data = "type Id = Int" });
+    try tmp.dir.createDirPath(io, "vendor/ids");
+    try tmp.dir.writeFile(io, .{ .sub_path = "vendor/ids/package.haus", .data = "{ name: \"@acme/ids\", version: \"1.1.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "vendor/ids/schema.haus", .data = "type Id = String" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.schema.haus", .data = "import @acme/ids@1 (Id)\ntype Root = { id: Id }" });
+    const entry = try tmp.dir.realPathFileAlloc(io, "app.schema.haus", testing.allocator);
+    defer testing.allocator.free(entry);
+    const folder = try tmp.dir.realPathFileAlloc(io, "schemas", testing.allocator);
+    defer testing.allocator.free(folder);
+    const vendor = try tmp.dir.realPathFileAlloc(io, "vendor/ids", testing.allocator);
+    defer testing.allocator.free(vendor);
+    const value = Package.make("{ name: \"@acme/ids\", version: \"1.1.0\" }", "type Id = String");
+    var d: Diagnostic = .{};
+    // A folder's package replaces no value: two packages named @acme/ids.
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .values = &.{&value}, .folders = &.{folder}, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"duplicate-package", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "schemas/ids") != null);
+    // The same value beside the same package by its directory: one package,
+    // and the folder's is not used.
+    const b = try build(testing.allocator, io, entry, .{ .values = &.{&value}, .packages = &.{vendor}, .folders = &.{folder} });
+    defer b.deinit();
+    const list = try b.packageList(b.arena());
+    try testing.expectEqualStrings("@acme/ids@1.1.0", list[0]);
+    // A value in the reserved scope, imported or not.
+    const fake = Package.make("{ name: \"@haus-fmt/uuid\", version: \"1.0.0\" }", "type Uuid = String");
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .values = &.{ &value, &fake }, .diagnostic = &d }));
+    try testing.expectEqual(Code.@"package-manifest", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "@haus-fmt/uuid") != null);
+}
+
+test "one load cost budget for the files of a schema (spec/rules.md §7.8)" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    // 4 uses of a pattern of 1024 literal characters (2,099,206 each): a
+    // file costs 8,396,824, two files 16,793,648, above 2^24.
+    const rules =
+        \\pattern big = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
+        \\type NAME = closed < NAME String >
+        \\  by "t"
+        \\  where NAME(s): s is big, s is big, s is big
+        \\  ok  NAME("x")
+        \\  bad NAME("y")
+        \\
+    ;
+    const b_text = try std.mem.replaceOwned(u8, testing.allocator, rules, "NAME", "B");
+    defer testing.allocator.free(b_text);
+    const a_rules = try std.mem.replaceOwned(u8, testing.allocator, rules, "NAME", "A");
+    defer testing.allocator.free(a_rules);
+    const a_text = try std.mem.concat(testing.allocator, u8, &.{ "import ./b (B)\n", a_rules, "type Root = { a: A, b: B }\n" });
+    defer testing.allocator.free(a_text);
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.schema.haus", .data = b_text });
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.schema.haus", .data = a_text });
+    try tmp.dir.writeFile(io, .{ .sub_path = "alone.schema.haus", .data = a_rules });
+    const alone = try tmp.dir.realPathFileAlloc(io, "alone.schema.haus", testing.allocator);
+    defer testing.allocator.free(alone);
+    const one = try build(testing.allocator, io, alone, .{});
+    try testing.expectEqual(@as(u64, 8_396_824), one.budget.used);
+    one.deinit();
+    const b_path = try tmp.dir.realPathFileAlloc(io, "b.schema.haus", testing.allocator);
+    defer testing.allocator.free(b_path);
+    const other = try build(testing.allocator, io, b_path, .{});
+    other.deinit();
+    const entry = try tmp.dir.realPathFileAlloc(io, "a.schema.haus", testing.allocator);
+    defer testing.allocator.free(entry);
+    var d: Diagnostic = .{};
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .diagnostic = &d }));
+    try testing.expectEqual(Code.@"rule-too-large", d.code);
 }
 
 test "a relative root is relative to the entry file's real directory" {

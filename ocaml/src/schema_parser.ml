@@ -5,6 +5,7 @@
 
 open Schema_ast
 module P = Parser
+module Hashtbl = Ptbl
 
 let max_type_depth = 128
 

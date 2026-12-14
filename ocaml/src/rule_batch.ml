@@ -24,15 +24,16 @@ let load (text : string) : (loaded, string) result =
   | Some _ -> Error "invalid-utf8"
   | None -> (
       match Schema_parser.parse text with
-      | exception Error.Haus_error e -> Error (if e.code = "rule-too-large" then e.code else "schema-syntax")
+      | exception Error.Haus_error e ->
+          Error (if e.code = "rule-too-large" || e.code = "number-too-long" then e.code else "schema-syntax")
       | file -> (
-          let resolve _ = Hashtbl.create 0 in
-          match Schema.check ~lenient:true ~id_prefix:"app" ~resolve file with
+          let resolve _ = Ptbl.create 0 in
+          match Schema.check ~lenient:true ~id_prefix:"./schema" ~resolve file with
           | exception Error.Haus_error e -> Error e.code
           | checked ->
               let strict =
                 lazy
-                  (match Schema.check ~id_prefix:"app" ~resolve:Schema.no_resolver { file with imports = [] } with
+                  (match Schema.check ~id_prefix:"./schema" ~resolve:Schema.no_resolver { file with imports = [] } with
                   | c -> Ok c
                   | exception Error.Haus_error e -> Error e.code)
               in
@@ -71,14 +72,14 @@ let case (l : loaded) (line : string) : string =
                 | Some d when d.arity > 0 -> "err unknown-type"
                 | Some d -> (
                     let issues = Decode.read_text ~first:true ~hints:false d s (fun _ _ -> ()) in
-                    match List.find_opt (function Decode.Hint _ -> false | _ -> true) issues with
+                    match List.find_opt (function Decode.Hint _ | Decode.Stopped _ -> false | _ -> true) issues with
                     | None -> "ok"
                     | Some (Decode.Syntax e) -> "err " ^ e.code
                     | Some (Decode.Err { code = "rule-rejected"; path; message; detail }) ->
                         let own = detail = Some d.id in
                         if path = "$" && own then "no " ^ hex message else Printf.sprintf "at %s %s" path (hex message)
                     | Some (Decode.Err e) -> "err " ^ e.code
-                    | Some (Decode.Hint _) -> "ok"))))
+                    | Some (Decode.Hint _ | Decode.Stopped _) -> "ok"))))
 
 (* The output of section [k]: its rules file and the text of its cases. *)
 let run (k : int) (rules : string) (cases : string) : string list =

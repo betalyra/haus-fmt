@@ -71,13 +71,16 @@ s, err := schema.Compile(sources, schema.WithPackage(acme))
 
 Rules are written in the rule language in the schemas, a package's `schema.haus` too, and every one is checked by the same rule engine, always: there is nothing to supply and nothing to turn off. A rule that doesn't load fails the compile ([`rule-invalid`](/docs/errors#rule-invalid)). A rule sees the value the schema decoded, before any codec, the same in a check as when decoding; a rejection is `rule-rejected` at the type's place, the error's `Type` names the type's id (`@haus-fmt/money@1#Currency`), and its message is the rule's. When encoding it is `cannot-encode`, inside a `Secret` `invalid-secret`; a std/time string its rule rejects is [`invalid-time`](/docs/errors#invalid-time).
 
-A codec chooses the host type of a named type, by its id:
+A codec chooses the host type of a named type, by its id, or for a type of your own files by its name in the schema:
 
 ```go
 instantAsTime := schema.NewCodec("std/time#Instant",
 	func(v haus.Value) (time.Time, error) { … },
 	func(t time.Time) (haus.Value, error) { … })
-s, err := schema.Compile(sources, schema.WithCodec(instantAsTime, money.MoneyCodec, geo.LatLngCodec))
+skus := schema.NewCodecFor("Sku", // the schema's own Sku: its id, ./order#Sku, is resolved by the compile
+	func(v haus.Value) (Sku, error) { … },
+	func(s Sku) (haus.Value, error) { … })
+s, err := schema.Compile(sources, schema.WithCodec(instantAsTime, skus, money.MoneyCodec, geo.LatLngCodec))
 
 root, _ := s.Type("Root")
 order, err := schema.Decode[Order](root, text) // with a codec for Root too
@@ -101,6 +104,10 @@ Two codecs for one type, or one for a type that can't have one (a generic type, 
 - **JSON.** `order.ToJSON(v)` writes schema-based JSON (`{"id":"7",…}`), `order.FromJSON` reads it back with the same checks. `haus.ImportJSON` reads any JSON as haus. [Coming from JSON](/docs/from-json)
 - **Secrets.** A secret is not a `haus.Value`: a `schema.Decoded` hides each one, printing, logging and marshalling as `<redacted>`, and `Reveal()` gives the value; `schema.Secret[T]` is the host type for your own structs. Encoding refuses a secret (`cannot-encode`, at the secret) unless you pass `schema.RevealSecrets()`. [Config and secrets](/docs/tours/secrets)
 - **Limits.** `haus.ParseAllWith(src, haus.Limits{MaxDepth: 64})`; fields left at zero keep the defaults.
+- **Type ids.** The types of your own schema files have ids that start with `./`, then the file's path from the build's root (by default the entry file's directory) without `.schema.haus`, the same in every language: `./order#Order`, `./billing/common#Iban` (`s.Definition("Iban")`, `Type.ID()`). A codec for one takes the type's name, `schema.NewCodecFor("Iban", …)`, so no path is written in code. A file's id is never a package's or a standard module's: a file of yours called `std/uuid.schema.haus` defines `./std/uuid#Uuid`, and a codec for the standard `std/uuid#Uuid` never runs on it. A schema from text (`schema.Parse`) has the ids `./schema#Order`. The entry file's name and the directories from the root to it must be names an import could spell (letters, digits, `_`, `-`, `.`, not `.` first): `My Schema.schema.haus` is [`import-not-found`](/docs/errors#import-not-found). A package's `schema.haus` read as the entry file is that package: its types have the package's ids, and a package given with its name and other files is [`duplicate-package`](/docs/errors#duplicate-package).
+- **Checking.** `CheckTextResult` reports at most `schema.MaxIssues` (200) errors and, counted apart, `schema.MaxHints` (200) hints: `Stopped` says it stopped at the errors' cap, `HintsLeftOut` counts the hints past theirs, which don't stop the check.
+- **Files.** On Unix a relative import is walked on handles (`os.Root`): each directory is opened in the one before it and must be the directory checked, and the file is opened in the last one without following a link, so a directory swapped for a link while the schema loads is never followed. On Windows the walk is by path, each name checked for a reparse point. A file tree (`fs.FS`) lists each directory once and reads at most 4096 entries of it; a folder of packages with more is [`too-many-files`](/docs/errors#too-many-files).
+- **Official packages.** A package whose name is in the scope `@haus-fmt/` and isn't an official one built in (`@haus-fmt/money`, `@haus-fmt/geo`) is [`package-manifest`](/docs/errors#package-manifest); in a folder it is skipped.
 - **Goroutines.** A compiled `*schema.Schema`, its types, packages and codecs don't change, so goroutines can share them.
 - **Errors.** Every error is a `*haus.Error` with a `Code`; `json.Marshal(e)` gives the JSON form. [Error codes](/docs/errors)
 

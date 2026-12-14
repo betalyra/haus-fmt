@@ -821,6 +821,7 @@ const Writer = struct {
     gpa: Allocator,
     out: *std.ArrayList(u8),
     diag: ?*Diagnostic,
+    reveal_secrets: bool,
 
     fn put(w: *Writer, s: []const u8) Allocator.Error!void {
         try w.out.appendSlice(w.gpa, s);
@@ -871,7 +872,12 @@ const Writer = struct {
             },
             .Decimal => try appendString(w.gpa, w.out, d.decimal),
             .Any => try appendHausValue(w.gpa, w.out, d.any),
-            .Secret => try w.write(.{ .e = args[0], .env = env }, d.secret.reveal(), path),
+            // Refused unless the writer was told to reveal secrets (spec
+            // §15, "Encoding a secret"), as `toJson`'s check already did.
+            .Secret => {
+                if (!w.reveal_secrets) return failAt(w.diag, .@"cannot-encode", path, "a Secret is not written unless the writer is told to reveal secrets (reveal_secrets); the value is not shown", .{});
+                try w.write(.{ .e = args[0], .env = env }, d.reveal(), path);
+            },
             .Array => {
                 try w.put("[");
                 for (d.array, 0..) |x, i| {
@@ -974,23 +980,27 @@ const Writer = struct {
 
 pub const WriteJsonOptions = struct {
     diagnostic: ?*Diagnostic = null,
+    /// Whether every `Secret` is written in full (spec §15, "Encoding a
+    /// secret", `revealSecrets`). Off by default: a secret is refused,
+    /// `cannot-encode` at the secret, without its value.
+    reveal_secrets: bool = false,
 };
 
 /// Writes a decoded value of `def` as schema-based JSON (§16.3). It may
-/// hold codecs' host values (§13.4).
+/// hold codecs' host values (§13.4). A `Secret` is refused
+/// (`cannot-encode` at the secret) unless `options.reveal_secrets` is set.
 pub fn toJson(gpa: Allocator, def: *const Def, d: Decoded, options: WriteJsonOptions) Error![]u8 {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    var w: Writer = .{ .arena = arena_state.allocator(), .gpa = gpa, .out = &out, .diag = options.diagnostic };
+    var w: Writer = .{ .arena = arena_state.allocator(), .gpa = gpa, .out = &out, .diag = options.diagnostic, .reveal_secrets = options.reveal_secrets };
     // Host values of codecs (§13.4) are written as their codec encodes them.
     const plain = try decode_mod.lower(arena_state.allocator(), d, options.diagnostic);
     // A value a type's rule rejects is not written (packages.md §6:
-    // `cannot-encode`, at the type's place).
-    if (try decode_mod.reachesRule(arena_state.allocator(), def)) {
-        _ = try decode_mod.encode(arena_state.allocator(), def, plain, .{ .diagnostic = options.diagnostic });
-    }
+    // `cannot-encode`, at the type's place); nor a secret, unless told to
+    // reveal it, nor a value built in code at a secret's place.
+    _ = try decode_mod.encode(arena_state.allocator(), def, plain, .{ .diagnostic = options.diagnostic, .reveal_secrets = options.reveal_secrets });
     try w.write(.{ .e = def.body, .env = null }, plain, &Path.root);
     return out.toOwnedSlice(gpa);
 }

@@ -21,18 +21,20 @@ import json
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import partial
+from functools import cache, partial
 from typing import Literal, Never, Protocol, TypeAlias, TypeVar
 
 from ._error_codes import ERROR_CODES, ErrorCode
 from ._errors import UNPAIRED_SURROGATE, HausSyntaxError, error_docs, unpaired_surrogate
 from ._parser import Parser
 from ._rulelang import (
+    MAX_LOAD_COST,
     RESERVED,
     RULE_DEFINITIONS,
     Arg,
     CaseShape,
     CompiledRule,
+    LoadBudget,
     RuleDef,
     RuleParser,
     TypeInfo,
@@ -384,7 +386,8 @@ class ResolvedModule:
     key: str
     """Unique for each file (e.g. its absolute path); passed back as `from_key` for its own imports."""
     id: str
-    """The file's identity: `@haus-fmt/money@1` for a package's schema, `<package>/<path>` for other files."""
+    """The file's identity: `@haus-fmt/money@1` for a package's schema, `./` and the path from the root without
+    `.schema.haus` for other files (`./billing/order`, spec §13.3)."""
     text: str
     version: str | None = None
     """The package version (semver), checked against an `@major` in the import."""
@@ -465,6 +468,9 @@ A package (`@org/name@1`) is read to the end of its version, so `@a/b@1~x` names
 so `./a~b` and `./a@1` end before the `~` and the `@`."""
 _PATH_NAME = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
 FILE_PATH = re.compile(rf"(?:\./|(?:\.\./)+){_PATH_NAME}(?:/{_PATH_NAME})*")
+PATH_NAME = re.compile(_PATH_NAME)
+"""A name of a path as an import spells it (grammar `path_name`): also every name from the root to the entry file
+(spec §13.3, packages.identity.entry-names). Always `fullmatch`."""
 """A file path (grammar `path`): `..` only at its start, then names; no `.` name, no empty name, no `/` at the end."""
 _MAJOR_VERSION = re.compile(r"0|[1-9][0-9]*")
 """The version an import may name: a major version, without leading zeros (spec §13.3)."""
@@ -1178,6 +1184,8 @@ class _Unit:
     std: dict[str, str] = field(default_factory=dict[str, str])
     items: list[_TypeDecl | RuleDef] = field(default_factory=list["_TypeDecl | RuleDef"])
     """Its type definitions and rule-language definitions, in source order (rules.md §8.1)."""
+    time_import: int | None = None
+    """Where it first imports std/time, whose patterns' cost the schema's load cost counts (rules.md §7.8)."""
 
 
 @dataclass(slots=True, eq=False)
@@ -1363,6 +1371,8 @@ class _Checker:
         """The package with each name: one schema reaches one package per name."""
         self.instances: dict[str, Instance] = {}
         self.instance_ids: dict[Instance, int] = {}
+        self.generic_instances = 0
+        """The instances of generic types made: at most `_MAX_INSTANCES` (spec §14, "Instances")."""
         self.shapes: dict[str, str] = {}
         self.shape_of: dict[int, tuple[Type, str]] = {}
         """The key of each record and variant object, by its id (the object kept, so the id stays its own)."""
@@ -1372,6 +1382,8 @@ class _Checker:
         self.root_cases: dict[int, Case] = {}
         """The root file's own cases, by position: checked for a JSON form once every type is evaluated."""
         self.current: _Unit | None = None
+        self.budget = LoadBudget()
+        """The load cost of the schema's patterns (rules.md §7.8): one budget for every file it loads, each once."""
 
     # ── loading ──
 
@@ -1416,8 +1428,10 @@ class _Checker:
                     imp.pos,
                 )
             if imp.module != STD_TIME:
-                self.import_names(unit, imp, self.load_std(imp.module), check_new)
+                self.import_names(unit, imp, self.load_std(imp, fail), check_new)
                 return
+            if unit.time_import is None:
+                unit.time_import = imp.pos
             for name, pos in imp.names:
                 if name not in names:
                     fail("unknown-import", f"{quote(imp.module)} has no type {name} (it has {', '.join(names)})", pos)
@@ -1447,12 +1461,29 @@ class _Checker:
             check_new(name, pos)
             unit.scope[name] = d
 
-    def load_std(self, module: str) -> _Unit:
-        """A standard module that is a schema file (std/uuid), built in: its types have the ids `std/uuid#Uuid`."""
+    def load_std(self, imp: _ImportDecl, fail: Fail) -> _Unit:
+        """A standard module that is a schema file (std/uuid), built in: its types have the ids `std/uuid#Uuid`.
+        An error in it (its patterns bringing the schema's load cost above the budget, rules.md §7.8) is reported
+        at the import that loads it."""
+        module = imp.module
         key = f"\0{module}"
         if (cached := self.units.get(key)) is not None:
             return cached
-        return self.load(std_schema(module), key, module, _fail_in(std_schema(module)), root=False)
+        text = std_schema(module)
+
+        def at_import(
+            code: ErrorCode,
+            reason: str,
+            pos: int,
+            *,
+            hint: str | None = None,
+            expected: str | None = None,
+            found: str | None = None,
+        ) -> Never:
+            at = HausSyntaxError.at(text, pos, code, reason)
+            fail(code, f"{module} ({at.line}:{at.column}): {reason}", imp.pos, hint=hint)
+
+        return self.load(text, key, module, at_import, root=False)
 
     def load_import(self, imp: _ImportDecl, from_key: str | None, fail: Fail) -> _Unit:
         if self.resolver is None:
@@ -1579,12 +1610,16 @@ class _Checker:
         key = self.name_key(d) if not args else f"{self.name_key(d)}({','.join(map(self.key_of, args))})"
         if (inst := self.instances.get(key)) is not None:
             return inst
-        if len(self.instances) >= _MAX_INSTANCES:
-            self.fail(
-                "growing-recursion",
-                f"more than {_MAX_INSTANCES} type instances: a generic type grows without bound",
-                pos,
-            )
+        # Only instances of generic types count (spec §14, "Instances"): a definition without parameters is one
+        # instance of itself, and a schema of 20,000 of them loads.
+        if args:
+            if self.generic_instances >= _MAX_INSTANCES:
+                self.fail(
+                    "growing-recursion",
+                    f"more than {_MAX_INSTANCES} instances of generic types: a generic type grows without bound",
+                    pos,
+                )
+            self.generic_instances += 1
         inst = Instance(self.definition_of(d), args, key)
         self.instance_ids[inst] = len(self.instances)
         self.instances[key] = inst
@@ -1877,7 +1912,16 @@ class _Checker:
         self.core(self.check_guarded)
         self.current = None
         rules: dict[str, CompiledRule] = {}
-        for unit in self.loaded:
+        time_counted = False
+        for unit in self.loaded:  # the files each file imports before it
+            if unit.time_import is not None and not time_counted:
+                time_counted = True
+                if self.budget.add(std_time_cost()):
+                    unit.fail(
+                        "rule-too-large",
+                        f"std/time brings the schema's patterns above a load cost of {MAX_LOAD_COST} (rules.md §7.8)",
+                        unit.time_import,
+                    )
             for name, rule in self.unit_rules(unit, templates).items():
                 rules[self.definition_of(unit.own[name]).id] = rule
 
@@ -1975,7 +2019,7 @@ class _Checker:
             )
 
         definitions = [info(item) if isinstance(item, _TypeDecl) else item for item in unit.items]
-        return load_rules(definitions, lambda code, reason, pos: unit.fail(code, reason, pos))
+        return load_rules(definitions, lambda code, reason, pos: unit.fail(code, reason, pos), self.budget)
 
     def case_shape(self, p: Payload) -> CaseShape:
         match p:
@@ -2078,6 +2122,15 @@ def parse_schema_file(
     Raises `HausSchemaFileError`.
     """
     return _Checker(resolver).check(text, key, id)
+
+
+@cache
+def std_time_cost() -> int:
+    """The load cost of std/time's patterns (rules.md §7.8; 75,543), from its rules, loaded once: a schema that
+    imports std/time counts it once."""
+    checker = _Checker(None)
+    checker.check(std_schema(STD_TIME), None, STD_TIME)
+    return checker.budget.spent
 
 
 @dataclass(frozen=True, slots=True)

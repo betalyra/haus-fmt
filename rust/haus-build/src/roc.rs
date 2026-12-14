@@ -125,6 +125,8 @@ pub type Modules = Vec<(String, String)>;
 pub struct RocConfig {
     /// Codecs: a type's id, and the Roc module of its codec.
     codecs: Vec<(String, String)>,
+    /// Codecs by a type's name in the schema ([`RocConfig::codec_for`]).
+    named: Vec<(String, String)>,
     /// Schema packages: their directory, and the alias the app gives their Roc package.
     packages: Vec<(PathBuf, String)>,
     /// Folders of schema packages.
@@ -145,6 +147,26 @@ impl RocConfig {
     pub fn codec(mut self, id: impl Into<String>, module: impl Into<String>) -> RocConfig {
         self.codecs.push((id.into(), module.into()));
         self
+    }
+
+    /// Use the codec module `module` for the type called `name` in the
+    /// schema (one it defines or imports), whatever its id: for the app's
+    /// own types, `.codec_for("Money", "Cents")`. A name the schema doesn't
+    /// have is a mistake of the configuration.
+    pub fn codec_for(mut self, name: impl Into<String>, module: impl Into<String>) -> RocConfig {
+        self.named.push((name.into(), module.into()));
+        self
+    }
+
+    /// The codecs for `schema`: those given by id, and those given by a type's name, with its id.
+    fn codecs_of(&self, schema: &Schema) -> Result<Vec<(String, String)>> {
+        let named = self.named.iter().map(|(name, module)| match schema.definition(name) {
+            Some(d) => Ok((d.id.clone(), module.clone())),
+            None => Err(Error::config(format!(
+                "codec_for({name:?}): the schema has no type {name} (it neither defines nor imports one)"
+            ))),
+        });
+        self.codecs.iter().cloned().map(Ok).chain(named).collect()
     }
 
     /// The schema package in `dir`, imported in Roc under `alias` (`money: "…/main.roc"`).
@@ -187,29 +209,31 @@ impl RocConfig {
         self
     }
 
-    /// The modules for an application's schema file, with id `id`: its own,
-    /// named `module`, then one for each file it imports, directly or not
-    /// (`OrderCommon`), as (name, code).
-    pub fn modules(&self, schema: &Path, module: &str, id: &str) -> Result<Modules> {
+    /// The modules for an application's schema file: its own, named
+    /// `module`, then one for each file it imports, directly or not
+    /// (`OrderCommon`), as (name, code). The ids of its types are their
+    /// files' paths from the build's root (`./order#Order`, spec §13.3), or
+    /// for a package's `schema.haus` the package's.
+    pub fn modules(&self, schema: &Path, module: &str) -> Result<Modules> {
         let packages = self.packages.iter().map(|(dir, alias)| (dir.as_path(), alias.as_str()));
         let given = Given::new(packages, &self.folders)?;
         let options = LoadOptions {
             packages: &given.explicit,
-            id: Some(id),
             without_attributes: self.without_attributes,
             root: self.root.as_deref(),
             ..LoadOptions::default()
         };
         let loaded = Schema::load_with(schema, &options)?;
-        let units = graph::units(&loaded, self.without_attributes, &codec_ids(&self.codecs))?;
-        generate_units(&loaded, &units, module, &given, &self.codecs, self.json)
+        let codecs = self.codecs_of(&loaded)?;
+        let units = graph::units(&loaded, self.without_attributes, &codec_ids(&codecs))?;
+        generate_units(&loaded, &units, module, &given, &codecs, self.json)
     }
 
-    /// The module for an application's schema file, named `module`, with id
-    /// `id`. A schema that imports other files of the application needs
-    /// their modules too: [`RocConfig::modules`].
-    pub fn generate(&self, schema: &Path, module: &str, id: &str) -> Result<String> {
-        let mut modules = self.modules(schema, module, id)?;
+    /// The module for an application's schema file, named `module`. A
+    /// schema that imports other files of the application needs their
+    /// modules too: [`RocConfig::modules`].
+    pub fn generate(&self, schema: &Path, module: &str) -> Result<String> {
+        let mut modules = self.modules(schema, module)?;
         match modules.len() {
             1 => Ok(modules.remove(0).1),
             _ => Err(Error::at(
@@ -226,13 +250,13 @@ impl RocConfig {
         let manifest = Manifest::read(dir)?;
         let module = package_module(&manifest.name);
         let schema = manifest.schema_path(dir)?;
-        let code = self.generate(&schema, &module, &manifest.id())?;
+        let code = self.generate(&schema, &module)?;
         Ok((module, code))
     }
 
     /// Write [`RocConfig::generate`]'s module to `out`.
-    pub fn write(&self, schema: &Path, module: &str, id: &str, out: &Path) -> Result<()> {
-        let code = self.generate(schema, module, id)?;
+    pub fn write(&self, schema: &Path, module: &str, out: &Path) -> Result<()> {
+        let code = self.generate(schema, module)?;
         fs::write(out, code).map_err(|e| Error::at(out, Code::ImportNotFound, e))
     }
 }
@@ -1122,7 +1146,7 @@ impl Gen<'_> {
             .chain(deprecations.iter().flat_map(|d| d.split('\n')))
             .skip_while(|l| l.is_empty())
             .fold(String::new(), |mut out, l| {
-                let _ = writeln!(out, "\t##{}{l}", if l.is_empty() { "" } else { " " });
+                let _ = writeln!(out, "\t##{}{}", if l.is_empty() { "" } else { " " }, doc_text(l));
                 out
             });
         if let Ty::Name { name, args, .. } = &def.ty
@@ -2306,6 +2330,21 @@ fn refers_to_itself(def: &TypeDef, defs: &HashMap<&str, &TypeDef>) -> bool {
     false
 }
 
+/// Text from a schema (a doc comment, a key, a deprecation's reason) for one
+/// `##` line of a module: its control characters (a CR, which would end the
+/// line in Roc and break the module), U+2028 and U+2029 escaped as `\u{…}`.
+fn doc_text(line: &str) -> String {
+    line.chars().fold(String::with_capacity(line.len()), |mut out, c| {
+        match (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}') {
+            true => {
+                let _ = write!(out, "\\u{{{:X}}}", c as u32);
+            }
+            false => out.push(c),
+        }
+        out
+    })
+}
+
 /// Doc lines for what is deprecated in a definition (spec §14), since Roc has
 /// no marker for it: the type itself, and its fields and tags, inline ones too.
 fn deprecations(def: &TypeDef) -> Vec<String> {
@@ -2562,7 +2601,7 @@ mod tests {
         );
         assert!(
             code.contains(
-                "\t## A client.\n\t##\n\t## haus type `m#Client`.\n\t##\n\t## Deprecated: use Customer\n\
+                "\t## A client.\n\t##\n\t## haus type `./m#Client`.\n\t##\n\t## Deprecated: use Customer\n\
                  \t## Deprecated field `mail`: use email\n\t## Deprecated tag `shape.Square`.\n"
             ),
             "{code}"
@@ -2575,6 +2614,15 @@ mod tests {
         assert!(code.contains("\t##\n\t## Deprecated field `mail`: use email\n\t## removed in 2.0\n\tA : {"), "{code}");
         let block = roc("@deprecated(\"\"\"\n  use B\n\n  removed in 2.0\n  \"\"\")\ntype A = Int");
         assert!(block.contains("\t## Deprecated: use B\n\t##\n\t## removed in 2.0\n\tA : Int"), "{block}");
+    }
+
+    /// A CR (or another control character) in a quoted key or a reason
+    /// would end a `##` line and break the module: it is escaped (R2-11).
+    #[test]
+    fn control_characters_in_doc_lines_are_escaped() {
+        let code = roc("type A = { @deprecated(\"use b\\rnow\") \"x\\ry\"?: String }");
+        assert!(code.contains("\t## Deprecated field `x\\u{D}y`: use b\\u{D}now\n"), "{code}");
+        assert!(!code.contains('\r'), "{code}");
     }
 
     #[test]
@@ -2684,12 +2732,12 @@ mod tests {
         assert!(code.contains("rule_pos = |v| Rules.check(rules, 0, v)"), "{code}");
         assert!(
             code.contains(
-                "read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, \"m#Pos\", rule_pos, encode_shape_pos)"
+                "read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, \"./m#Pos\", rule_pos, encode_shape_pos)"
             ),
             "{code}"
         );
         assert!(
-            code.contains("encode_pos = |v, e| Encode.ruled(encode_shape_pos(v, e), \"m#Pos\", rule_pos)"),
+            code.contains("encode_pos = |v, e| Encode.ruled(encode_shape_pos(v, e), \"./m#Pos\", rule_pos)"),
             "{code}"
         );
         // A type that names it has its rule through it; a type named like the module Rules gets a `_`.

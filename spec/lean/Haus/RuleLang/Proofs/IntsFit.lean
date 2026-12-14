@@ -36,10 +36,10 @@ def PatsFit (env : Env) (fuel : Nat) : Prop := ∀ n P, (n, Entry.pat P) ∈ env
 run after its body's range checks passed, so its captures hold what step 5
 assumed, and step 5 accepted every condition.
 -/
-theorem loadPat_checksFit {env : Env} {fuel : Nat} {tbl tbl' : KState} {body : Pat} {conds : List Cond}
-    {P : PatEntry} (henv : EnvOk env) (hpats : PatsFit env fuel) (ht0 : TableOk env tbl)
+theorem loadPat_checksFit {env : Env} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {body : Pat}
+    {conds : List Cond} {P : PatEntry} (henv : EnvOk env) (hpats : PatsFit env fuel) (ht0 : TableOk env tbl)
     (hL : (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ body.LitsOk ∧ ∀ cd ∈ conds, cd.LitsOk)
-    (h : loadPat env fuel tbl body conds = .ok (P, tbl')) : ChecksFit env.fns fuel P.checks := by
+    (h : loadPat env fuel tbl spent body conds = .ok (P, tbl')) : ChecksFit env.fns fuel P.checks := by
   have hpat : ∀ n P, env.lookup n = some (.pat P) → ChecksFit env.fns fuel P.checks :=
     fun n P hl => hpats n P (mem_of_lookup hl)
   have hag := agreeFns henv.nodup
@@ -77,6 +77,9 @@ theorem loadPat_checksFit {env : Env} {fuel : Nat} {tbl tbl' : KState} {body : P
       · simp only [List.mem_singleton] at hcd; subst hcd
         cases he'; exact hkb ▸ hke
   dsimp only at h
+  obtain ⟨_, _, h⟩ := bind_ok h
+  obtain ⟨_, _, h⟩ := bind_ok h
+  obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨_, _, h⟩ := bind_ok h
@@ -282,9 +285,9 @@ def Clause6 (env : Env) (fuel : Nat) (es : List Expr) (conds : List Cond) (out :
   out.length = conds.length ∧ ∀ (i : Nat) cd cc, conds[i]? = some cd → out[i]? = some cc → CompiledAs env fuel es cd cc
 
 /-- **A type's rule, clause by clause**: what steps 2, 3, 5 and 6 established for each case clause. -/
-theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {name : String}
+theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {name : String}
     {ps : List String} {body : Ty} {r : Rule} {T : CType} (hnd : (env.map (·.1)).Nodup) (htbl : TableOk env tbl)
-    (h : loadType env types fuel tbl name ps body r = .ok (T, tbl')) :
+    (h : loadType env types fuel tbl spent name ps body r = .ok (T, tbl')) :
     let L := (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ ∀ c ∈ r.clauses, c.LitsOk
     T.name = name ∧ ps = [] ∧ ∃ cl as ks, body = .variant cl as ks ∧
       ∀ bc ∈ T.cases, ∃ conds, Clause.case bc.1 conds ∈ r.clauses ∧
@@ -302,6 +305,9 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KS
     obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨st2, h2, h⟩ := bind_ok h
     obtain ⟨⟨_, kt⟩, h3, h⟩ := bind_ok h
+    obtain ⟨_, _, h⟩ := bind_ok h
+    obtain ⟨_, _, h⟩ := bind_ok h
+    obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨_, h5, h⟩ := bind_ok h
@@ -493,8 +499,9 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KS
           | is x p =>
             obtain ⟨ex, hex, hg⟩ := bind_ok hg
             cases hg
+            have hA := compilePat_auto hex
             obtain ⟨rfl, _⟩ := compilePat_ok hex
-            exact ⟨_, rfl, pair_snoc hJ.1 hJ.2 ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+            exact ⟨_, rfl, pair_snoc hJ.1 hJ.2 ⟨rfl, rfl, rfl, hA, rfl, rfl⟩⟩
         refine ⟨_, rfl, fun bc hbc => ?_⟩
         rcases List.mem_append.mp hbc with hbc | hbc
         · obtain ⟨conds', h1, h2⟩ := hI bc hbc
@@ -800,10 +807,10 @@ def ClausesFit (R : Rules) (t : CType) (type : String) (args : List Val) : Prop 
   ∀ b out, t.cases.find? (·.1.tag == type) = some (b, out) → CondsFit R (bindArgs b.subs args) out
 
 /-- **A type's rule computes only integers that fit**, for arguments of its case's types. -/
-theorem loadType_fits {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {name : String}
+theorem loadType_fits {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {name : String}
     {ps : List String} {body : Ty} {r : Rule} {T : CType} (henv : EnvOk env) (hfl : FnLits env)
     (hpats : PatsFit env fuel) (htbl : TableOk env tbl)
-    (hcl : ∀ c ∈ r.clauses, c.LitsOk) (h : loadType env types fuel tbl name ps body r = .ok (T, tbl')) :
+    (hcl : ∀ c ∈ r.clauses, c.LitsOk) (h : loadType env types fuel tbl spent name ps body r = .ok (T, tbl')) :
     T.name = name ∧ ps = [] ∧ ∃ cl as ks, body = .variant cl as ks ∧
       ∀ (R : Rules) more, R.fns = env.fns ++ more → R.fuel = fuel → ∀ args,
         (∀ tys, (caseArgs as ks).lookup name = some tys → ArgsFit args tys) → ClausesFit R T name args := by
@@ -831,9 +838,9 @@ def TagFits (R : Rules) (t : CType) (type : String) : Prop :=
     CapsFit type.toList caps c.checks ∧ PostFits R type.toList caps c.msg c.checks
 
 /-- **A tag clause loads as an `is` does**: well formed, its checks computing only integers that fit. -/
-theorem loadType_tagFits {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {name : String}
+theorem loadType_tagFits {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {name : String}
     {ps : List String} {body : Ty} {r : Rule} {T : CType} (henv : EnvOk env) (hpats : PatsFit env fuel)
-    (htbl : TableOk env tbl) (h : loadType env types fuel tbl name ps body r = .ok (T, tbl')) :
+    (htbl : TableOk env tbl) (h : loadType env types fuel tbl spent name ps body r = .ok (T, tbl')) :
     ∀ c, T.tagRule = some c → c.Ok ∧ ChecksFit env.fns fuel c.checks := by
   intro c hc
   refine ⟨(loadType_ok henv htbl h).tag c hc, ?_⟩
@@ -881,28 +888,28 @@ theorem TypeFits.sub {ds ds' : List Def} {envT : Env} {fuel : Nat} {T : CType} (
 
 /-- **The definitions load with every rule's integers fitting**, each rule with the definitions before it. -/
 theorem loadDefs_fits (types : Types) (fuel : Nat) :
-    ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String) (tbl : KState) (env' : Env)
+    ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String) (tbl : KState) (spent : Nat) (env' : Env)
       (ts : List CType),
       EnvOk env → FnLits env → PatsFit env fuel → TableOk env tbl → (∀ d ∈ ds, d.LitsOk) →
-      loadDefs types fuel env acc seen tbl ds = .ok (env', ts) →
+      loadDefs types fuel env acc seen tbl spent ds = .ok (env', ts) →
       ∀ T ∈ ts, T ∈ acc ∨ ∃ envT more, env' = more ++ envT ∧ TypeFits ds envT fuel T
-  | [], env, acc, seen, tbl, env', ts, _, _, _, _, _, h => by
+  | [], env, acc, seen, tbl, _, env', ts, _, _, _, _, _, h => by
     simp only [loadDefs] at h; cases h
     exact fun T hT => .inl hT
-  | d :: ds, env, acc, seen, tbl, env', ts, henv, hfl, hpats, htbl, hl, h => by
+  | d :: ds, env, acc, seen, tbl, spent, env', ts, henv, hfl, hpats, htbl, hl, h => by
     have ih := loadDefs_fits types fuel ds
     have hl' : ∀ d' ∈ ds, d'.LitsOk := fun d' hd' => hl d' (List.mem_cons_of_mem _ hd')
     have sub : ∀ d' ∈ ds, d' ∈ d :: ds := fun d' hd' => List.mem_cons_of_mem _ hd'
-    have lift : ∀ env1 acc1 seen1 tbl1, EnvOk env1 → FnLits env1 → PatsFit env1 fuel → TableOk env1 tbl1 →
+    have lift : ∀ env1 acc1 seen1 tbl1 spent1, EnvOk env1 → FnLits env1 → PatsFit env1 fuel → TableOk env1 tbl1 →
         (∃ more, env1 = more ++ env) →
         (∀ T ∈ acc1, T ∈ acc ∨ ∃ envT more, env1 = more ++ envT ∧ TypeFits (d :: ds) envT fuel T) →
-        loadDefs types fuel env1 acc1 seen1 tbl1 ds = .ok (env', ts) →
+        loadDefs types fuel env1 acc1 seen1 tbl1 spent1 ds = .ok (env', ts) →
         ∀ T ∈ ts, T ∈ acc ∨ ∃ envT more, env' = more ++ envT ∧ TypeFits (d :: ds) envT fuel T := by
-      intro env1 acc1 seen1 tbl1 he1 hf1 hp1 ht1 ⟨m1, hm1⟩ hacc h' T hT
-      rcases ih env1 acc1 seen1 tbl1 env' ts he1 hf1 hp1 ht1 hl' h' T hT with hT | ⟨envT, m2, hm2, hok⟩
+      intro env1 acc1 seen1 tbl1 spent1 he1 hf1 hp1 ht1 ⟨m1, hm1⟩ hacc h' T hT
+      rcases ih env1 acc1 seen1 tbl1 spent1 env' ts he1 hf1 hp1 ht1 hl' h' T hT with hT | ⟨envT, m2, hm2, hok⟩
       · rcases hacc T hT with hT | ⟨envT, m3, hm3, hok⟩
         · exact .inl hT
-        · obtain ⟨m4, hm4⟩ := loadDefs_ext types fuel ds env1 acc1 seen1 tbl1 env' ts h'
+        · obtain ⟨m4, hm4⟩ := loadDefs_ext types fuel ds env1 acc1 seen1 tbl1 spent1 env' ts h'
           exact .inr ⟨envT, m4 ++ m3, by rw [hm4, hm3, List.append_assoc], hok⟩
       · exact .inr ⟨envT, m2, hm2, hok.sub sub⟩
     cases d with
@@ -910,7 +917,7 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
       simp only [loadDefs] at h
       obtain ⟨_, hfr, h⟩ := bind_ok h
       obtain ⟨cs, hcs, h⟩ := bind_ok h
-      exact lift _ acc seen tbl (henv.cons (fresh_ok hfr) (show Entry.Ok (.cls cs) from loadClass_ok henv hcs))
+      exact lift _ acc seen tbl _ (henv.cons (fresh_ok hfr) (show Entry.Ok (.cls cs) from loadClass_ok henv hcs))
         (hfl.cons fun _ h => (by cases h)) (hpats.cons fun _ h => (by cases h)) (htbl.cons (fresh_ok hfr))
         ⟨[_], rfl⟩ (fun T hT => .inl hT) h
     | fn n ps body =>
@@ -922,7 +929,7 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
         obtain ⟨_, _, hF⟩ := bind_ok hF
         obtain ⟨_, _, hF⟩ := bind_ok hF
         cases hF; rfl
-      exact lift _ acc seen tbl (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from loadFn_inlinable hF))
+      exact lift _ acc seen tbl _ (henv.cons (fresh_ok hfr) (show Entry.Ok (.fn F) from loadFn_inlinable hF))
         (hfl.cons fun F' he => by cases he; rw [hbody]; exact hl _ List.mem_cons_self)
         (hpats.cons fun _ h => (by cases h)) (htbl.cons (fresh_ok hfr)) ⟨[_], rfl⟩ (fun T hT => .inl hT) h
     | pat n body conds =>
@@ -931,7 +938,7 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
       obtain ⟨⟨P, t⟩, hP, h⟩ := bind_ok h
       dsimp only at h
       have hlp : body.LitsOk ∧ ∀ cd ∈ conds, cd.LitsOk := hl _ List.mem_cons_self
-      exact lift _ acc seen t (henv.cons (fresh_ok hfr) (show Entry.Ok (.pat P) from loadPat_ok henv hP))
+      exact lift _ acc seen t _ (henv.cons (fresh_ok hfr) (show Entry.Ok (.pat P) from loadPat_ok henv hP))
         (hfl.cons fun _ h => (by cases h))
         (hpats.cons fun P' he => by cases he; exact loadPat_checksFit henv hpats htbl ⟨hfl.fn?, hlp⟩ hP)
         ((loadPat_table henv.nodup htbl ⟨hfl.fn?, hlp⟩ hP).cons (fresh_ok hfr))
@@ -947,7 +954,7 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
         have hcl : ∀ c ∈ r.clauses, c.LitsOk := hl (.type n ps body (some r)) List.mem_cons_self
         obtain ⟨hname, hps, cl, as, ks, hb, hfit⟩ := loadType_fits henv hfl hpats htbl hcl hT
         have ht := (loadType_steps henv.nodup htbl hT).2.2.2.2 ⟨hfl.fn?, hcl⟩
-        refine lift env (acc ++ [T]) _ t henv hfl hpats ht ⟨[], rfl⟩ (fun T' hT' => ?_) h
+        refine lift env (acc ++ [T]) _ t _ henv hfl hpats ht ⟨[], rfl⟩ (fun T' hT' => ?_) h
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
@@ -960,42 +967,42 @@ theorem loadDefs_fits (types : Types) (fuel : Nat) :
             exact ⟨_, _, _, conds, hc⟩
       | none =>
         simp only at h
-        refine lift env (acc ++ [⟨n, none, []⟩]) _ tbl henv hfl hpats htbl ⟨[], rfl⟩ (fun T' hT' => ?_) h
+        refine lift env (acc ++ [⟨n, none, []⟩]) _ tbl _ henv hfl hpats htbl ⟨[], rfl⟩ (fun T' hT' => ?_) h
         rcases List.mem_append.mp hT' with hT' | hT'
         · exact .inl hT'
         · simp only [List.mem_singleton] at hT'; subst hT'
           exact .inr ⟨env, [], rfl, fun _ h => (by cases h), .inl rfl, henv, fun _ h => (by cases h)⟩
     | imp =>
       simp only [loadDefs] at h
-      exact lift env acc seen tbl henv hfl hpats htbl ⟨[], rfl⟩ (fun T hT => .inl hT) h
+      exact lift env acc seen tbl _ henv hfl hpats htbl ⟨[], rfl⟩ (fun T hT => .inl hT) h
 where
   loadDefs_ext (types : Types) (fuel : Nat) :
-      ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String) (tbl : KState) (env' : Env)
+      ∀ (ds : List Def) (env : Env) (acc : List CType) (seen : List String) (tbl : KState) (spent : Nat) (env' : Env)
         (ts : List CType),
-        loadDefs types fuel env acc seen tbl ds = .ok (env', ts) → ∃ more, env' = more ++ env
-    | [], env, acc, seen, tbl, env', ts, h => by simp only [loadDefs] at h; cases h; exact ⟨[], rfl⟩
-    | d :: ds, env, acc, seen, tbl, env', ts, h => by
-      have step : ∀ env1, (∃ m, env1 = m ++ env) → ∀ acc1 seen1 tbl1,
-          loadDefs types fuel env1 acc1 seen1 tbl1 ds = .ok (env', ts) → ∃ more, env' = more ++ env := by
-        intro env1 ⟨m, hm⟩ acc1 seen1 tbl1 h'
-        obtain ⟨m', hm'⟩ := loadDefs_ext types fuel ds env1 acc1 seen1 tbl1 env' ts h'
+        loadDefs types fuel env acc seen tbl spent ds = .ok (env', ts) → ∃ more, env' = more ++ env
+    | [], env, acc, seen, tbl, _, env', ts, h => by simp only [loadDefs] at h; cases h; exact ⟨[], rfl⟩
+    | d :: ds, env, acc, seen, tbl, spent, env', ts, h => by
+      have step : ∀ env1, (∃ m, env1 = m ++ env) → ∀ acc1 seen1 tbl1 spent1,
+          loadDefs types fuel env1 acc1 seen1 tbl1 spent1 ds = .ok (env', ts) → ∃ more, env' = more ++ env := by
+        intro env1 ⟨m, hm⟩ acc1 seen1 tbl1 spent1 h'
+        obtain ⟨m', hm'⟩ := loadDefs_ext types fuel ds env1 acc1 seen1 tbl1 spent1 env' ts h'
         exact ⟨m' ++ m, by rw [hm', hm, List.append_assoc]⟩
       cases d with
       | cls n items =>
         simp only [loadDefs] at h
         obtain ⟨_, _, h⟩ := bind_ok h
         obtain ⟨_, _, h⟩ := bind_ok h
-        exact step _ ⟨[_], rfl⟩ _ _ _ h
+        exact step _ ⟨[_], rfl⟩ _ _ _ _ h
       | fn n ps body =>
         simp only [loadDefs] at h
         obtain ⟨_, _, h⟩ := bind_ok h
         obtain ⟨_, _, h⟩ := bind_ok h
-        exact step _ ⟨[_], rfl⟩ _ _ _ h
+        exact step _ ⟨[_], rfl⟩ _ _ _ _ h
       | pat n body conds =>
         simp only [loadDefs] at h
         obtain ⟨_, _, h⟩ := bind_ok h
         obtain ⟨_, _, h⟩ := bind_ok h
-        exact step _ ⟨[_], rfl⟩ _ _ _ h
+        exact step _ ⟨[_], rfl⟩ _ _ _ _ h
       | type n ps body r =>
         simp only [loadDefs] at h
         obtain ⟨_, _, h⟩ := bind_ok h
@@ -1003,9 +1010,9 @@ where
         | some r =>
           simp only at h
           obtain ⟨_, _, h⟩ := bind_ok h
-          exact step env ⟨[], rfl⟩ _ _ _ h
-        | none => simp only at h; exact step env ⟨[], rfl⟩ _ _ _ h
-      | imp => simp only [loadDefs] at h; exact step env ⟨[], rfl⟩ _ _ _ h
+          exact step env ⟨[], rfl⟩ _ _ _ _ h
+        | none => simp only at h; exact step env ⟨[], rfl⟩ _ _ _ _ h
+      | imp => simp only [loadDefs] at h; exact step env ⟨[], rfl⟩ _ _ _ _ h
 
 /--
 **Every integer checking a value computes fits a signed 64-bit integer.**
@@ -1042,7 +1049,7 @@ theorem load_intsFit {input : Text} {R : Rules} {ds : List Def} (h : load input 
   intro t hfind
   have hmem := List.mem_of_find?_eq_some hfind
   have hname : t.name = type := by simpa using List.find?_some hfind
-  rcases loadDefs_fits _ _ ds [] [] [] [] env ts ⟨List.nodup_nil, fun _ h => (by cases h)⟩
+  rcases loadDefs_fits _ _ ds [] [] [] [] 0 env ts ⟨List.nodup_nil, fun _ h => (by cases h)⟩
       (fun _ _ h => (by cases h)) (fun _ _ h => (by cases h)) (fun _ _ _ h => (by cases h)) (checkTexts_ok hlits)
       hdefs t hmem with
     ht | ⟨envT, more, rfl, hok⟩

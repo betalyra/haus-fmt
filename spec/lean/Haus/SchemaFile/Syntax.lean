@@ -1,4 +1,5 @@
 import Haus.Schema.Types
+import Std.Data.HashMap
 
 /-!
 # Schema files before resolution (spec §14)
@@ -180,17 +181,46 @@ structure Def where
   stream : Bool := false
   deriving Repr, Inhabited
 
+/-- The definitions by name, the first of each name. -/
+def defsIndex (defs : List Def) : Std.HashMap String Def :=
+  defs.foldr (fun d m => m.insert d.name d) {}
+
+theorem defsIndex_get (defs : List Def) (n : String) : (defsIndex defs)[n]? = defs.find? (·.name == n) := by
+  induction defs with
+  | nil => simp [defsIndex]
+  | cons d defs ih =>
+    simp only [defsIndex, List.foldr_cons] at ih ⊢
+    rw [Std.HashMap.getElem?_insert, ih, List.find?_cons]
+    by_cases h : d.name = n
+    · simp [h]
+    · have h1 : (d.name == n) = false := by simpa using h
+      simp [h1]
+
 /--
 A schema file once its imports are found: the std/time types it imports, and
 the definitions in scope (its own, and those of the packages it imports).
+`index` finds a definition by name for the compiled code (`Source.lookup`
+looks through `defs`: a file of 20,000 definitions took seconds for each pass
+that looks names up); it is made from `defs` and always agrees with them.
 -/
 structure Source where
   std : List String := []
   defs : List Def
-  deriving Repr, Inhabited
+  index : Std.HashMap String Def := defsIndex defs
+  index_ok : ∀ n, index[n]? = defs.find? (·.name == n) := by intro n; exact defsIndex_get _ n
+
+instance : Inhabited Source := ⟨{ defs := [] }⟩
+
+instance : Repr Source := ⟨fun F _ => "{ std := " ++ repr F.std ++ ", defs := " ++ repr F.defs ++ " }"⟩
 
 /-- The definition with this name. -/
 def Source.lookup (F : Source) (n : String) : Option Def := F.defs.find? (·.name == n)
+
+/-- `Source.lookup` through the index. -/
+def Source.lookupFast (F : Source) (n : String) : Option Def := F.index[n]?
+
+@[csimp] theorem Source.lookup_eq_fast : @Source.lookup = @Source.lookupFast := by
+  funext F n; exact (F.index_ok n).symm
 
 /-- Whether a name is one of the file's definitions (not a built-in or prelude type). -/
 def Source.defined (F : Source) (n : String) : Bool := (F.lookup n).isSome

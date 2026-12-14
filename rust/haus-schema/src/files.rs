@@ -13,10 +13,11 @@
 //! so the file checked is the file read (spec §13.3, "Files read").
 //! On Windows files are opened with `FILE_FLAG_OPEN_REPARSE_POINT` (the
 //! link itself, not its target), after a `symlink_metadata` check, and the
-//! type and size are checked on the handle; without a stable way to compare
-//! the two files' identities (`MetadataExt::file_index` is unstable), a file
-//! replaced between that check and the open is caught only by the handle's
-//! own type and size.
+//! type is checked on the handle; without a stable way to compare the two
+//! files' identities (`MetadataExt::file_index` and `volume_serial_number`
+//! are unstable), the size, creation time and last write time stand in for
+//! them, so a regular file replaced by another with all three the same,
+//! between that check and the open, is not told apart.
 //!
 //! The names a build looks up itself (`package.haus`, `schema.haus`,
 //! `package.json`) and every name of a relative import's path match only an
@@ -29,7 +30,14 @@
 //! be links. A relative import follows no link: it is walked down name by
 //! name from the importing file's real directory, each name listed with
 //! that spelling and none a symbolic link (`symlink_metadata`), so the path
-//! reached is a real path and its root check is on the text.
+//! reached is a real path and its root check is on the text. On Unix the
+//! walk is made on handles (spec §13.3, packages.files.walk-by-handle): each
+//! directory is opened in the one before it with `O_DIRECTORY | O_NOFOLLOW`
+//! and listed through that handle, and the file is opened in the last one,
+//! so a directory swapped for a link after it was checked is never
+//! followed. On Windows the walk is by path, each name checked for a reparse
+//! point: a directory swapped for a link between the walk and the open can
+//! still be followed there (the file opened is still a regular file).
 
 use crate::locator::{Locator, duplicate};
 use crate::packages::{MANIFEST, MAX_MANIFEST, Manifest, SCHEMA, has_manifest, is_semver};
@@ -139,11 +147,17 @@ fn read(path: &Path, limit: u64) -> Opened {
             };
         }
     };
+    read_opened(file, |meta| same_file(&before, meta), limit)
+}
+
+/// Reads the file opened, `file`: a regular file, the one checked before
+/// (`same`, on its metadata), of at most `limit` bytes.
+fn read_opened(file: fs::File, same: impl FnOnce(&Metadata) -> bool, limit: u64) -> Opened {
     let meta = match file.metadata() {
         Ok(meta) => meta,
         Err(e) => return Opened::Failed(e.to_string()),
     };
-    if !meta.is_file() || !same_file(&before, &meta) {
+    if !meta.is_file() || !same(&meta) {
         return Opened::NotRegular;
     }
     if meta.len() > limit {
@@ -165,9 +179,25 @@ fn same_file(before: &Metadata, after: &Metadata) -> bool {
     before.dev() == after.dev() && before.ino() == after.ino()
 }
 
+/// Whether the file opened (`after`) is the one checked before (`before`).
+/// The volume serial number and file index that identify a file on Windows
+/// (`MetadataExt::volume_serial_number`, `file_index`) are unstable in Rust's
+/// standard library, and this crate takes no dependency to reach
+/// `GetFileInformationByHandle`: so the same size, creation time and last
+/// write time stand in for them. A different file with all three the same,
+/// swapped in between the check and the open, is not told apart (it is still
+/// a regular file, checked on the handle, and not a link).
+#[cfg(windows)]
+fn same_file(before: &Metadata, after: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    before.file_size() == after.file_size()
+        && before.creation_time() == after.creation_time()
+        && before.last_write_time() == after.last_write_time()
+}
+
 /// Whether the file opened (`after`) is the one checked before (`before`):
-/// without a stable file index, the same size.
-#[cfg(not(unix))]
+/// with no file identity on this platform, the same size.
+#[cfg(not(any(unix, windows)))]
 fn same_file(before: &Metadata, after: &Metadata) -> bool {
     before.len() == after.len()
 }
@@ -297,7 +327,31 @@ impl FileCache {
     /// A schema file's text: a package's `schema.haus`, or a file outside
     /// packages at its real path. `missing` says why a missing one is missing.
     pub(crate) fn schema(&mut self, path: &Path, kind: Kind, missing: impl FnOnce() -> String) -> Result<String> {
-        match self.open(path, kind) {
+        let opened = self.open(path, kind);
+        self.schema_text(path, kind, opened, missing)
+    }
+
+    /// The text of the file of a relative import at `path` (a real path),
+    /// which [`handle::walk`] reached and opened as `last`: read from that
+    /// handle, unless the file was read already.
+    #[cfg(unix)]
+    fn schema_walked(&mut self, path: &Path, last: handle::Last, missing: impl FnOnce() -> String) -> Result<String> {
+        let opened = match self.opened.get(path) {
+            Some(opened) => opened.clone(),
+            None => {
+                let opened = last.read(path, MAX_READ);
+                if matches!(opened, Opened::Read(_)) {
+                    self.opened.insert(path.to_owned(), opened.clone());
+                }
+                opened
+            }
+        };
+        self.schema_text(path, Kind::Schema, within(opened, Kind::Schema), missing)
+    }
+
+    /// A schema file's text, from the file at `path` opened as `opened`.
+    fn schema_text(&self, path: &Path, kind: Kind, opened: Opened, missing: impl FnOnce() -> String) -> Result<String> {
+        match opened {
             Opened::Read(bytes) => String::from_utf8(bytes.to_vec())
                 .map_err(|_| Error::new(ErrorCode::InvalidUtf8, format!("{} is not UTF-8 text", self.shown(path)))),
             Opened::Missing => Err(not_found(missing())),
@@ -366,6 +420,7 @@ pub(crate) struct Source {
 }
 
 /// A package, with its manifest checked.
+#[derive(Debug, Clone)]
 pub(crate) struct Found {
     pub manifest: Manifest,
     /// Its directory's real path.
@@ -487,7 +542,13 @@ pub(crate) fn file(module: &str, from: Option<&Path>, package: Option<&str>, fil
         (None, _) => false,
     };
     if above {
-        let reason = "its .. names go above the build's root; nothing there is looked at";
+        // The path it resolves to from the root, on the text (spec §13.3, packages.root.import-in-messages).
+        let target = format!("{}{EXTENSION}", names[up..].join("/"));
+        let path = match (&root, start) {
+            (Some(root), Some(start)) => shown(&relative(root, start).join(&target)),
+            _ => quote(module),
+        };
+        let reason = format!("{path} is above the build's root; nothing there is looked at");
         return Err(Error::new(ErrorCode::ImportOutsideRoot, reason).with_hint(ROOT_HINT));
     }
     let Some(start) = start else {
@@ -497,11 +558,20 @@ pub(crate) fn file(module: &str, from: Option<&Path>, package: Option<&str>, fil
     if let Some(last) = down.last_mut() {
         last.push_str(EXTENSION);
     }
+    // Walked by handle: each directory opened in the one before it, and the
+    // file in the last one (spec §13.3, packages.files.walk-by-handle).
+    #[cfg(unix)]
+    let (path, last) = handle::walk(start, &down, files)?;
+    #[cfg(not(unix))]
     let path = walk(start, &down, files)?;
     // An application's file doesn't reach into a package: it imports the package by name.
     in_package(&path, root.as_deref(), files)?;
     let shown_path = files.shown(&path);
-    let text = files.schema(&path, Kind::Schema, || format!("file not found: {shown_path}"))?;
+    let missing = || format!("file not found: {shown_path}");
+    #[cfg(unix)]
+    let text = files.schema_walked(&path, last, missing)?;
+    #[cfg(not(unix))]
+    let text = files.schema(&path, Kind::Schema, missing)?;
     Ok(Source { text, path, package: None })
 }
 
@@ -514,7 +584,272 @@ fn list(dir: &Path) -> Option<Vec<std::ffi::OsString>> {
     fs::read_dir(dir).ok()?.map(|e| e.map(|e| e.file_name()).ok()).collect()
 }
 
+/// The messages of the walk down a relative import's names: `wanted` is the
+/// path it was walking to.
+mod walked {
+    use super::{FileCache, not_found, quote};
+    use crate::Error;
+    use std::path::Path;
+
+    /// The directory `at` on the way can't be listed.
+    pub(super) fn unlistable(files: &FileCache, wanted: &Path, at: &Path) -> Error {
+        not_found(format!(
+            "file not found: {} ({} can't be listed, so how the name in it is spelled can't be checked)",
+            files.shown(wanted),
+            files.shown(at)
+        ))
+    }
+
+    /// The directory doesn't list `name` with that spelling.
+    pub(super) fn unspelled(files: &FileCache, wanted: &Path, name: &str) -> Error {
+        not_found(format!(
+            "file not found: {} (no {} in its directory: names are spelled as the directory lists them)",
+            files.shown(wanted),
+            quote(name)
+        ))
+    }
+
+    pub(super) fn link(name: &str) -> Error {
+        not_found(format!(
+            "{} is a symbolic link: a relative import follows no link, and nothing behind it is read",
+            quote(name)
+        ))
+    }
+
+    pub(super) fn not_dir(files: &FileCache, wanted: &Path, name: &str) -> Error {
+        not_found(format!("file not found: {} ({} is not a directory)", files.shown(wanted), quote(name)))
+    }
+
+    pub(super) fn failed(files: &FileCache, wanted: &Path, e: std::io::Error) -> Error {
+        not_found(format!("file not found: {}: {e}", files.shown(wanted)))
+    }
+}
+
+/// The walk down a relative import's names by handle (spec §13.3,
+/// packages.files.walk-by-handle): the importing file's real directory is
+/// opened, then each directory on the path in the one before it with
+/// `O_DIRECTORY | O_NOFOLLOW`, listed through its handle for the spelling
+/// check, and the file in the last one with `O_NOFOLLOW | O_NONBLOCK |
+/// O_NOCTTY`. A directory swapped for a link after it was checked is never
+/// followed: opening it in its parent's handle fails.
+#[cfg(unix)]
+mod handle {
+    use super::{FileCache, Opened, walked};
+    use crate::Result;
+    use std::ffi::{CStr, CString, OsStr, OsString};
+    use std::fs::{File, Metadata};
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+
+    /// The file a walk reached, opened (with the device and inode `fstatat`
+    /// saw before it was opened), or why it wasn't; not read yet, so that
+    /// the checks after the walk come first.
+    pub(crate) enum Last {
+        File(File, (u64, u64)),
+        Not(Opened),
+    }
+
+    impl Last {
+        /// Reads it: a regular file, the one checked, of at most `limit` bytes.
+        pub(crate) fn read(self, path: &Path, limit: u64) -> Opened {
+            #[cfg(test)]
+            super::tests::OPENED.with(|o| o.borrow_mut().push(path.to_owned()));
+            #[cfg(not(test))]
+            let _ = path;
+            match self {
+                Last::File(file, id) => {
+                    super::read_opened(file, |meta: &Metadata| (meta.dev(), meta.ino()) == id, limit)
+                }
+                Last::Not(opened) => opened,
+            }
+        }
+    }
+
+    fn c_name(name: &OsStr) -> io::Result<CString> {
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    }
+
+    fn owned(fd: libc::c_int) -> io::Result<OwnedFd> {
+        match fd {
+            -1 => Err(io::Error::last_os_error()),
+            // SAFETY: a descriptor the call just opened, owned by nothing else.
+            fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        }
+    }
+
+    /// The directory at `path`, a real path, opened.
+    fn open_dir(path: &Path) -> io::Result<OwnedFd> {
+        let path = c_name(path.as_os_str())?;
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        owned(unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) })
+    }
+
+    /// `name` opened in the directory `dir` with `flags`, never through a link at `name`.
+    fn open_at(dir: &OwnedFd, name: &OsStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+        let name = c_name(name)?;
+        let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `dir` is an open descriptor and `name` a NUL-terminated string that outlives the call.
+        owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) })
+    }
+
+    /// A test's swap, run between the check and the open of a name.
+    #[cfg(test)]
+    type Swap = Box<dyn FnMut(&Path)>;
+
+    #[cfg(test)]
+    thread_local! {
+        /// Called with the path of each name on the walk between its check
+        /// and its open: tests swap a directory or the file for a link there.
+        pub(crate) static BETWEEN: std::cell::RefCell<Option<Swap>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// The test hook [`BETWEEN`], at `at`.
+    fn between(at: &Path) {
+        #[cfg(test)]
+        BETWEEN.with(|b| {
+            if let Some(f) = b.borrow_mut().as_mut() {
+                f(at)
+            }
+        });
+        #[cfg(not(test))]
+        let _ = at;
+    }
+
+    /// What `name` in the directory `dir` is, without following a link.
+    fn stat_at(dir: &OwnedFd, name: &OsStr) -> io::Result<libc::stat> {
+        let name = c_name(name)?;
+        // SAFETY: a `stat` is plain integers, for which all zeros is a valid value.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `dir` is open, `name` NUL-terminated, and `st` a valid place to write a `stat`.
+        match unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } {
+            0 => Ok(st),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// The device and inode of a `stat`, as `MetadataExt` gives them.
+    #[allow(clippy::unnecessary_cast)] // their types differ between platforms
+    fn id(st: &libc::stat) -> (u64, u64) {
+        (st.st_dev as u64, st.st_ino as u64)
+    }
+
+    /// Sets `errno` to 0, where this binding knows how: whether it did.
+    fn clear_errno() -> bool {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // SAFETY: the calling thread's errno, which it may write.
+        unsafe {
+            *libc::__errno_location() = 0;
+        }
+        #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "dragonfly"))]
+        // SAFETY: the calling thread's errno, which it may write.
+        unsafe {
+            *libc::__error() = 0;
+        }
+        cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly"
+        ))
+    }
+
+    /// The names the directory `dir` lists, read through its handle; None if
+    /// it can't be listed, or not to the end.
+    fn list(dir: &OwnedFd) -> Option<Vec<OsString>> {
+        // A handle of its own, at the start of the directory, which the stream takes.
+        let own = open_at(dir, OsStr::new("."), libc::O_RDONLY | libc::O_DIRECTORY).ok()?.into_raw_fd();
+        // SAFETY: `own` is an open directory descriptor; a stream made of it owns it from then on.
+        let stream = unsafe { libc::fdopendir(own) };
+        if stream.is_null() {
+            // SAFETY: no stream took it, so it is still ours to close, once.
+            unsafe { libc::close(own) };
+            return None;
+        }
+        let mut names = vec![];
+        let complete = loop {
+            let cleared = clear_errno();
+            // SAFETY: `stream` is an open directory stream, used by this thread only.
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                // The end of the directory, or an error (errno set).
+                break !cleared || io::Error::last_os_error().raw_os_error().unwrap_or(0) == 0;
+            }
+            // SAFETY: the `d_name` of an entry `readdir` returned is a NUL-terminated
+            // string, valid until the next call on the stream.
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            names.push(OsString::from_vec(name.to_bytes().to_vec()));
+        };
+        // SAFETY: the stream is open, and closed once (which closes `own`).
+        unsafe { libc::closedir(stream) };
+        complete.then_some(names)
+    }
+
+    /// The path `names` lead to from the real directory `dir`, walked as
+    /// [`super`]'s `walk` describes, by handle; and the file at its end,
+    /// opened in its directory's handle.
+    pub(crate) fn walk(dir: &Path, names: &[String], files: &FileCache) -> Result<(PathBuf, Last)> {
+        let wanted = names.iter().fold(dir.to_owned(), |path, name| path.join(name));
+        let mut handle = open_dir(dir).map_err(|e| walked::failed(files, &wanted, e))?;
+        let mut at = dir.to_owned();
+        for (i, name) in names.iter().enumerate() {
+            let Some(listed) = list(&handle) else {
+                return Err(walked::unlistable(files, &wanted, &at));
+            };
+            if !listed.iter().any(|n| n == name.as_str()) {
+                return Err(walked::unspelled(files, &wanted, name));
+            }
+            at.push(name);
+            let name_os = OsStr::new(name);
+            let st = stat_at(&handle, name_os).map_err(|e| walked::failed(files, &wanted, e))?;
+            let kind = st.st_mode & libc::S_IFMT;
+            if kind == libc::S_IFLNK {
+                return Err(walked::link(name));
+            }
+            between(&at);
+            if i + 1 < names.len() {
+                if kind != libc::S_IFDIR {
+                    return Err(walked::not_dir(files, &wanted, name));
+                }
+                // In its parent's handle, without following a link: one swapped in
+                // since is refused (ELOOP on Linux, ENOTDIR on macOS).
+                handle = match open_at(&handle, name_os, libc::O_RDONLY | libc::O_DIRECTORY) {
+                    Ok(next) => next,
+                    Err(e) => {
+                        let now = stat_at(&handle, name_os).map(|st| st.st_mode & libc::S_IFMT);
+                        return Err(match now {
+                            Ok(libc::S_IFLNK) => walked::link(name),
+                            Ok(kind) if kind != libc::S_IFDIR => walked::not_dir(files, &wanted, name),
+                            // Not readable: it can't be listed, so it lists nothing (§13.3, "Spelling").
+                            Ok(_) if e.raw_os_error() == Some(libc::EACCES) => walked::unlistable(files, &wanted, &at),
+                            _ => walked::failed(files, &wanted, e),
+                        });
+                    }
+                };
+                continue;
+            }
+            // A link, a directory, a FIFO, a device: never opened.
+            let last = match kind == libc::S_IFREG {
+                false => Last::Not(Opened::NotRegular),
+                true => match open_at(&handle, name_os, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY) {
+                    Ok(fd) => Last::File(File::from(fd), id(&st)),
+                    // Replaced by a link (ELOOP) or removed since the check.
+                    Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Last::Not(Opened::NotRegular),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Last::Not(Opened::Missing),
+                    Err(e) => Last::Not(Opened::Failed(e.to_string())),
+                },
+            };
+            return Ok((at, last));
+        }
+        unreachable!("a relative import names a file")
+    }
+}
+
 /// Whether `lstat` saw a symbolic link (on Windows, any reparse point: a junction too).
+#[cfg(not(unix))]
 fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -536,39 +871,31 @@ fn is_link(meta: &Metadata) -> bool {
 /// nothing), and none a symbolic link, checked without following it, so
 /// nothing behind a link is looked at; each name but the last a directory.
 /// The path reached has no links: it is a real path.
+///
+/// This walk is by path, where there is no `openat` (Windows: reparse
+/// points are checked at each name, and the file is opened with
+/// `FILE_FLAG_OPEN_REPARSE_POINT`): a directory on the path swapped for a
+/// link between this walk and the open can still be followed there (spec
+/// §13.3, packages.files.walk-by-handle; the file opened is still checked to
+/// be a regular file). On Unix, [`handle::walk`] walks by handle.
+#[cfg(not(unix))]
 fn walk(dir: &Path, names: &[String], files: &FileCache) -> Result<PathBuf> {
     let wanted = names.iter().fold(dir.to_owned(), |path, name| path.join(name));
     let mut at = dir.to_owned();
     for (i, name) in names.iter().enumerate() {
         let Some(listed) = list(&at) else {
-            return Err(not_found(format!(
-                "file not found: {} ({} can't be listed, so how the name in it is spelled can't be checked)",
-                files.shown(&wanted),
-                files.shown(&at)
-            )));
+            return Err(walked::unlistable(files, &wanted, &at));
         };
         if !listed.iter().any(|n| n == name.as_str()) {
-            return Err(not_found(format!(
-                "file not found: {} (no {} in its directory: names are spelled as the directory lists them)",
-                files.shown(&wanted),
-                quote(name)
-            )));
+            return Err(walked::unspelled(files, &wanted, name));
         }
         at.push(name);
-        let meta = fs::symlink_metadata(&at)
-            .map_err(|e| not_found(format!("file not found: {}: {e}", files.shown(&wanted))))?;
+        let meta = fs::symlink_metadata(&at).map_err(|e| walked::failed(files, &wanted, e))?;
         if is_link(&meta) {
-            return Err(not_found(format!(
-                "{} is a symbolic link: a relative import follows no link, and nothing behind it is read",
-                quote(name)
-            )));
+            return Err(walked::link(name));
         }
         if i + 1 < names.len() && !meta.is_dir() {
-            return Err(not_found(format!(
-                "file not found: {} ({} is not a directory)",
-                files.shown(&wanted),
-                quote(name)
-            )));
+            return Err(walked::not_dir(files, &wanted, name));
         }
     }
     Ok(at)
@@ -588,24 +915,29 @@ fn in_package(path: &Path, root: Option<&Path>, files: &FileCache) -> Result<()>
             )));
         };
         if names.iter().any(|n| n == MANIFEST) {
-            let reason =
-                format!("the file is in the package directory {}: import the package by its name", files.shown(dir));
+            let (path, dir) = (files.shown(path), files.shown(dir));
+            let reason = format!("{path} is in the package directory {dir}: import the package by its name");
             return Err(Error::new(ErrorCode::PackagePath, reason));
         }
     }
     Ok(())
 }
 
-/// The root schema file at `path` (the entry file): its real path and text.
-/// A package's `schema.haus` is read as one.
-pub(crate) fn root(path: &Path, files: &mut FileCache) -> Result<(PathBuf, String)> {
-    let real = path.canonicalize().map_err(|e| Error::at(path, ErrorCode::ImportNotFound, e))?;
-    let kind = match is_package_schema(&real) {
+/// The real path of the root schema file at `path` (the entry file), not
+/// read yet: the build's root is checked against it first ([`build_root`]),
+/// then [`read_root`] reads it.
+pub(crate) fn root_path(path: &Path) -> Result<PathBuf> {
+    path.canonicalize().map_err(|e| Error::at(path, ErrorCode::ImportNotFound, e))
+}
+
+/// The text of the root schema file `path`, whose real path is `real`
+/// ([`root_path`]). A package's `schema.haus` is read as one.
+pub(crate) fn read_root(path: &Path, real: &Path, files: &mut FileCache) -> Result<String> {
+    let kind = match is_package_schema(real) {
         true => Kind::PackageSchema,
         false => Kind::Schema,
     };
-    let text = files.schema(&real, kind, || format!("file not found: {}", shown(path))).map_err(|e| e.in_file(path))?;
-    Ok((real, text))
+    files.schema(real, kind, || format!("file not found: {}", shown(path))).map_err(|e| e.in_file(path))
 }
 
 /// The build's root (spec §13.3, "The root") for the entry file whose real
@@ -649,23 +981,49 @@ pub(crate) fn package_of(path: &Path, files: &mut FileCache) -> Result<Option<Fo
     Ok(Some(Found { manifest, dir: dir.to_owned(), manifest_text }))
 }
 
-/// The id of a file outside packages: its path from `base`, `/`-separated,
-/// without the extension (`billing/common`, `../shared/money`). Different
-/// files have different ids.
+/// The names on the entry file's path from the build's root (its directories
+/// and its own name) are path names as an import spells them (grammar.ebnf
+/// `path_name`), so that every id has one form (spec §13.3,
+/// packages.identity.entry-names): else `import-not-found`, naming the first
+/// that isn't, before the file is read.
+pub(crate) fn entry_names(root: &Path, entry: &Path) -> Result<()> {
+    let names = relative(root, entry);
+    match names.components().map(|c| c.as_os_str()).find(|n| !n.to_str().is_some_and(is_path_name)) {
+        None => Ok(()),
+        Some(name) => Err(not_found(format!(
+            "\"{}\" on the entry file's path is not a name an import can spell (a letter, digit, _ or - first, \
+             then letters, digits, _ . -): its types would have no id",
+            quote(&name.to_string_lossy())
+        ))),
+    }
+}
+
+/// A name of a path as an import spells it (grammar.ebnf `path_name`): `[A-Za-z0-9_-][A-Za-z0-9_.-]*`.
+fn is_path_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// The id of a file outside packages: its path from `base` (the build's
+/// root), `/`-separated, without `.schema.haus` at its end (`billing/common`;
+/// an entry file `app.haus` keeps its whole name). Different files have
+/// different ids.
 pub(crate) fn relative_id(base: &Path, path: &Path) -> String {
     let id = relative(base, path).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     id.strip_suffix(EXTENSION).map(str::to_owned).unwrap_or(id)
 }
 
-/// The id of a file outside packages, as given or built: one that would
-/// have the form of a package's id, `@org/name@N` (a project or an entry
-/// file whose name starts with `@`), starts with `./` instead, so that a
-/// codec selected for a package's type never applies to a file's (spec
-/// §13.3, "Identity").
+/// The id of a file outside packages, as given or built, prefixed with
+/// `./` (spec §13.3, "Identity", packages.identity.file-prefix): so it never
+/// has the form of a package's id (`@org/name@N`), a standard module's
+/// (`std/uuid`) or the prelude's, and a codec selected for their types never
+/// applies to a file's. `order` gives `./order`; one given that starts with
+/// `./` already is kept.
 pub(crate) fn file_id(id: String) -> String {
-    match id.starts_with('@') {
-        true => format!("./{id}"),
-        false => id,
+    match id.starts_with("./") {
+        true => id,
+        false => format!("./{id}"),
     }
 }
 
@@ -707,6 +1065,70 @@ pub(crate) mod tests {
         let opened = OPENED.with(|o| o.borrow().clone());
         let x_opens = opened.iter().filter(|p| p.canonicalize().ok().as_ref() == Some(&x)).count();
         assert_eq!(x_opens, 1, "{opened:?}");
+    }
+
+    /// Loads `app/a.schema.haus`, which imports `./sub/x`, with `swap` run
+    /// between the check and the open of each name of the walk; `outside/x`
+    /// is what a link would lead to.
+    #[cfg(unix)]
+    fn load_swapped(swap: impl FnMut(&Path) + 'static) -> (PathBuf, crate::Result<crate::Schema>) {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let app = root.join("app");
+        fs::create_dir_all(app.join("sub")).unwrap();
+        fs::create_dir_all(root.join("outside")).unwrap();
+        fs::write(app.join("sub/x.schema.haus"), "type X = Int").unwrap();
+        fs::write(root.join("outside/x.schema.haus"), "type X = String").unwrap();
+        fs::write(app.join("a.schema.haus"), "import ./sub/x (X)\ntype A = X").unwrap();
+        super::handle::BETWEEN.with(|b| *b.borrow_mut() = Some(Box::new(swap)));
+        let loaded = crate::Schema::load(app.join("a.schema.haus"), &crate::NoImports);
+        super::handle::BETWEEN.with(|b| *b.borrow_mut() = None);
+        // The temporary directory lives until here.
+        (app, loaded)
+    }
+
+    /// A directory on an import's path swapped for a link after the walk
+    /// checked it is not followed (spec §13.3, packages.files.walk-by-handle):
+    /// it is opened in its parent's handle without following a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_swapped_for_a_link_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let (_, loaded) = load_swapped(|at: &Path| {
+            if at.ends_with("app/sub") {
+                std::fs::rename(at, at.with_file_name("sub.real")).unwrap();
+                symlink("../outside", at).unwrap();
+            }
+        });
+        let e = loaded.expect_err("the link is followed");
+        assert_eq!(e.code(), Some(haus::ErrorCode::ImportNotFound), "{e}");
+        assert!(e.to_string().contains("symbolic link"), "{e}");
+    }
+
+    /// The file itself swapped for a link after the walk checked it is not
+    /// followed either: it is opened without following a link at its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_for_a_link_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let (_, loaded) = load_swapped(|at: &Path| {
+            if at.ends_with("sub/x.schema.haus") {
+                std::fs::rename(at, at.with_file_name("x.real")).unwrap();
+                symlink("../../outside/x.schema.haus", at).unwrap();
+            }
+        });
+        let e = loaded.expect_err("the link is followed");
+        assert_eq!(e.code(), Some(haus::ErrorCode::ImportNotFound), "{e}");
+        assert!(e.to_string().contains("not a regular file"), "{e}");
+    }
+
+    /// Without a swap, the same walk loads the file.
+    #[cfg(unix)]
+    #[test]
+    fn the_walk_by_handle_reads_the_file() {
+        let (_, loaded) = load_swapped(|_: &Path| {});
+        assert!(loaded.is_ok(), "{:?}", loaded.err());
     }
 
     /// Each use of a file read once keeps its own checks: a package's files
@@ -751,15 +1173,19 @@ pub(crate) mod tests {
         assert_eq!(relative(root, root), Path::new("."));
     }
 
-    /// A file's id never has the form of a package's id (spec §13.3, "Identity").
+    /// A file's id starts with `./`, so it never has the form of a package's
+    /// id, a standard module's or the prelude's (spec §13.3, "Identity").
     #[test]
-    fn file_ids_are_not_package_ids() {
+    fn file_ids_start_with_dot_slash() {
         use super::{file_id, relative_id};
         assert_eq!(file_id("@acme/x@1".into()), "./@acme/x@1");
         assert_eq!(
             file_id(format!("@acme/{}", relative_id(Path::new("/p"), Path::new("/p/x@1.schema.haus")))),
             "./@acme/x@1"
         );
-        assert_eq!(file_id("shop/x".into()), "shop/x");
+        assert_eq!(file_id("shop/x".into()), "./shop/x");
+        assert_eq!(file_id(relative_id(Path::new("/p"), Path::new("/p/std/uuid.schema.haus"))), "./std/uuid");
+        assert_eq!(file_id("prelude".into()), "./prelude");
+        assert_eq!(file_id("./order".into()), "./order");
     }
 }

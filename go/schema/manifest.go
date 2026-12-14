@@ -2,6 +2,7 @@ package schema
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -78,11 +79,23 @@ func parseManifest(text []byte) (m Manifest, why string) {
 		return Manifest{}, `"` + quote(name) + fmt.Sprintf(`" is not a package name: @org/name in lowercase, each part starting with a letter or digit, `+
 			"made of a-z, 0-9, -, . and _, and not node_modules, at most %d characters", maxName)
 	}
+	if strings.HasPrefix(name, officialScope) && !slices.Contains(officialNames, name) {
+		return Manifest{}, `"` + quote(name) + `" is not a package name: the scope ` + officialScope +
+			` is reserved for the official packages, built in (` + strings.Join(officialNames, ", ") + `)`
+	}
 	if !isSemver(version) {
 		return Manifest{}, `"` + quote(version) + `" is not a semantic version, like 1.2.0`
 	}
 	return Manifest{Name: name, Version: version}, ""
 }
+
+// officialScope is the scope of the official packages, reserved for them
+// (spec/packages.md §3, packages.official.scope-reserved): a manifest with
+// another name in it breaks the rules of a name.
+const officialScope = "@haus-fmt/"
+
+// officialNames are the official packages built into this library.
+var officialNames = []string{"@haus-fmt/money", "@haus-fmt/geo"}
 
 // hasRulesField reports whether a manifest has the field rules of
 // packages.md 0.2 (spec/packages.md §4).
@@ -233,7 +246,7 @@ func isControlOrBidi(r rune) bool {
 // quoteKey writes a key as data writes it: bare if it can be, else quoted.
 func quoteKey(k string) string {
 	if isIdent(k) {
-		return k
+		return quote(k) // cut at 40 characters too (spec §9, item 2)
 	}
 	return quote(string(appendQuoted(nil, k)))
 }

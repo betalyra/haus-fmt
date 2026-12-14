@@ -1,6 +1,5 @@
 package org.hausfmt;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -12,8 +11,9 @@ import org.hausfmt.RuleAst.Pat;
  * The position automaton of a pattern (spec/rules.md §5.5): Glushkov's, with the tags of captures
  * and of the uses of named patterns with conditions crossed on its edges. Its states are the start
  * and the positions of the pattern's expansion. It is built from a pattern whose limits were
- * checked (at most 1024 positions, 128 levels), decides ambiguity exactly, and matches a text in
- * one pass with at most one path per state.
+ * checked (at most 1024 positions, 128 levels) as §9.6's note says, in row operations bounded by
+ * the use's load cost (§7.8); it decides ambiguity exactly, by the masked pair search, and matches
+ * a text in one pass with at most one path per state.
  */
 final class RuleAutomaton {
   private RuleAutomaton() {}
@@ -42,51 +42,60 @@ final class RuleAutomaton {
   /** The owner of a tag inside a named pattern without conditions: no one sees it (§5.3). */
   static final int NOBODY = -2;
 
-  /** A pattern that is ambiguous (§5.5). */
-  static final class Ambiguous extends RuntimeException {
-    private static final long serialVersionUID = 1L;
-
-    Ambiguous() {
-      super("ambiguous", null, false, false);
-    }
-  }
-
   private static final int[] NO_TAGS = new int[0];
-
-  private record Entry(int pos, int[] tags) {}
-
-  /** A piece of the automaton: the first and last positions of a part, with the tags crossed. */
-  private static final class Frag {
-    final List<Entry> first;
-    final List<Entry> last;
-    final int[] nullTags; // the tags of the empty reading, or null if there is none
-
-    Frag(List<Entry> first, List<Entry> last, int[] nullTags) {
-      this.first = first;
-      this.last = last;
-      this.nullTags = nullTags;
-    }
-  }
+  /** Two different tag sequences to one position (§9.6): two readings, where a position's edges come to it. */
+  private static final int[] CLASH = {-1};
 
   /** Builds the automaton of a pattern; its tags in post-order. */
   static Built build(Pat p, Names names) {
     Builder b = new Builder(names);
-    Frag f = b.build(p);
-    return b.finish(f);
+    int root = b.build(p);
+    return b.finish(root);
   }
 
   /** The automaton and its tags. */
   record Built(Matcher matcher, List<TagSite> tags, boolean ambiguous) {}
 
+  /** The kinds of the nodes of an expansion. */
+  private static final byte POS = 0;
+  private static final byte EMPTY = 1;
+  private static final byte SEQ = 2;
+  private static final byte ALT = 3;
+  private static final byte OPT = 4;
+  private static final byte STAR = 5;
+  private static final byte TAG = 6;
+
+  private static int[] concat(int[] a, int[] b) {
+    if (a == CLASH || b == CLASH) {
+      return CLASH;
+    }
+    if (a.length == 0) {
+      return b;
+    }
+    if (b.length == 0) {
+      return a;
+    }
+    int[] c = Arrays.copyOf(a, a.length + b.length);
+    System.arraycopy(b, 0, c, a.length, b.length);
+    return c;
+  }
+
+  /**
+   * The expansion of a pattern (named patterns inlined, counts copied) in post-order, each node after its children
+   * and the root last, and its automaton built from it.
+   */
   private static final class Builder {
     final Names names;
     final List<int[]> sets = new ArrayList<>();
-    final Map<Long, int[]> edges = new HashMap<>();
     final List<TagSite> tags = new ArrayList<>();
     /** The scopes of the named patterns being expanded: the marker's id, or NOBODY; TOP outside any. */
     final List<int[]> scopes = new ArrayList<>();
-    boolean ambiguous;
     int placeholders;
+    byte[] kind = new byte[64];
+    /** A position's number, or a tag's. */
+    int[] arg = new int[64];
+    int[][] kids = new int[64][];
+    int count;
 
     Builder(Names names) {
       this.names = names;
@@ -96,54 +105,57 @@ final class RuleAutomaton {
       return scopes.isEmpty() ? TOP : scopes.get(scopes.size() - 1)[0];
     }
 
+    int node(byte k, int a, int[] ch) {
+      if (count == kind.length) {
+        kind = Arrays.copyOf(kind, 2 * count);
+        arg = Arrays.copyOf(arg, 2 * count);
+        kids = Arrays.copyOf(kids, 2 * count);
+      }
+      kind[count] = k;
+      arg[count] = a;
+      kids[count] = ch;
+      return count++;
+    }
+
     int position(int[] set) {
       sets.add(set);
-      return sets.size() - 1;
+      return node(POS, sets.size() - 1, null);
     }
 
-    void edge(int from, int to, int[] t) {
-      long key = (long) from << 32 | to;
-      int[] old = edges.putIfAbsent(key, t);
-      if (old != null && !Arrays.equals(old, t)) {
-        ambiguous = true;
+    int seq(List<Integer> items) {
+      if (items.isEmpty()) {
+        return node(EMPTY, -1, null);
       }
+      if (items.size() == 1) {
+        return items.get(0);
+      }
+      return node(SEQ, -1, items.stream().mapToInt(Integer::intValue).toArray());
     }
 
-    Frag build(Pat p) {
+    int build(Pat p) {
       if (p instanceof RuleAst.Lit l) {
-        if (l.cps().length == 0) {
-          return new Frag(List.of(), List.of(), NO_TAGS);
-        }
-        int prev = -1;
-        int first = -1;
+        List<Integer> chars = new ArrayList<>(l.cps().length);
         for (int cp : l.cps()) {
-          int q = position(new int[] {cp, cp});
-          if (prev >= 0) {
-            edge(prev, q, NO_TAGS);
-          } else {
-            first = q;
-          }
-          prev = q;
+          chars.add(position(new int[] {cp, cp}));
         }
-        return new Frag(List.of(new Entry(first, NO_TAGS)), List.of(new Entry(prev, NO_TAGS)), null);
+        return seq(chars);
       }
       if (p instanceof RuleAst.Range r) {
-        int q = position(new int[] {r.from().codePointAt(0), r.to().codePointAt(0)});
-        return single(q);
+        return position(new int[] {r.from().codePointAt(0), r.to().codePointAt(0)});
       }
       if (p instanceof RuleAst.Ref r) {
         int[] set = names.set(r.name());
         if (set != null) {
-          return single(position(set));
+          return position(set);
         }
         boolean marker = names.marker(r.name());
         // A marker's id comes after its body's tags (post-order): they own a placeholder until then.
         int placeholder = marker ? -100 - placeholders++ : NOBODY;
         scopes.add(new int[] {placeholder});
-        Frag f = build(names.body(r.name()));
+        int body = build(names.body(r.name()));
         scopes.remove(scopes.size() - 1);
         if (!marker) {
-          return f;
+          return body;
         }
         int id = tags.size();
         for (int i = 0; i < id; i++) {
@@ -153,185 +165,317 @@ final class RuleAutomaton {
           }
         }
         tags.add(new TagSite(null, r.name(), owner()));
-        return tag(f, id);
+        return node(TAG, id, new int[] {body});
       }
       if (p instanceof RuleAst.Seq s) {
-        Frag acc = build(s.parts().get(0));
-        for (int i = 1; i < s.parts().size(); i++) {
-          acc = seq(acc, build(s.parts().get(i)));
+        List<Integer> parts = new ArrayList<>(s.parts().size());
+        for (Pat q : s.parts()) {
+          parts.add(build(q));
         }
-        return acc;
+        return seq(parts);
       }
       if (p instanceof RuleAst.Alt a) {
-        Frag acc = build(a.alts().get(0));
-        for (int i = 1; i < a.alts().size(); i++) {
-          acc = alt(acc, build(a.alts().get(i)));
+        if (a.alts().size() == 1) {
+          return build(a.alts().get(0));
         }
-        return acc;
+        int[] parts = new int[a.alts().size()];
+        for (int i = 0; i < parts.length; i++) {
+          parts[i] = build(a.alts().get(i));
+        }
+        return node(ALT, -1, parts);
       }
       if (p instanceof RuleAst.Opt o) {
-        return opt(build(o.p()));
+        return node(OPT, -1, new int[] {build(o.p())});
       }
       if (p instanceof RuleAst.Star s) {
-        return star(build(s.p()));
+        return node(STAR, -1, new int[] {build(s.p())});
       }
       if (p instanceof RuleAst.Count c) {
         int n = c.n().intValueExact();
-        Frag acc = new Frag(List.of(), List.of(), NO_TAGS);
-        for (int i = 0; i < n; i++) {
-          acc = seq(acc, build(c.p()));
+        int m = c.m() == null ? -1 : c.m().intValueExact();
+        int markNodes = count;
+        int markSets = sets.size();
+        int markTags = tags.size();
+        int one = build(c.p());
+        if (m == 0 || sets.size() == markSets && tags.size() == markTags) {
+          // A part without positions or tags reads the empty text one way and nothing else, as "" does: its copies
+          // are one "" (§9.6: what loading builds stays within the use's cost).
+          count = markNodes;
+          sets.subList(markSets, sets.size()).clear();
+          tags.subList(markTags, tags.size()).clear();
+          return node(EMPTY, -1, null);
         }
-        if (c.m() == null) {
-          return seq(acc, star(build(c.p())));
-        }
-        int k = c.m().intValueExact() - n;
-        if (k == 0) {
-          return acc;
-        }
-        // p*n..m: n copies, then m - n copies nested in options: (p (p (p)?)?)?.
-        List<Frag> copies = new ArrayList<>(k);
-        for (int i = 0; i < k; i++) {
+        // p*n..m: n copies, then m - n copies nested in options: (p (p (p)?)?)?; p*n..: n copies and a star.
+        int total = m < 0 ? n + 1 : m;
+        List<Integer> copies = new ArrayList<>(total);
+        copies.add(one);
+        for (int i = 1; i < total; i++) {
           copies.add(build(c.p()));
         }
-        Frag x = opt(copies.get(k - 1));
-        for (int i = k - 2; i >= 0; i--) {
-          x = opt(seq(copies.get(i), x));
+        List<Integer> parts = new ArrayList<>(copies.subList(0, n));
+        if (m < 0) {
+          parts.add(node(STAR, -1, new int[] {copies.get(n)}));
+        } else if (m > n) {
+          int x = node(OPT, -1, new int[] {copies.get(m - 1)});
+          for (int i = m - 2; i >= n; i--) {
+            x = node(OPT, -1, new int[] {node(SEQ, -1, new int[] {copies.get(i), x})});
+          }
+          parts.add(x);
         }
-        return seq(acc, x);
+        return seq(parts);
       }
       if (p instanceof RuleAst.Group g) {
         return build(g.p());
       }
       RuleAst.Cap cap = (RuleAst.Cap) p;
       int owner = owner();
-      Frag f = build(cap.p());
+      int body = build(cap.p());
       int id = tags.size();
       tags.add(new TagSite(cap, null, owner));
-      return tag(f, id);
+      return node(TAG, id, new int[] {body});
     }
 
-    Frag single(int q) {
-      return new Frag(List.of(new Entry(q, NO_TAGS)), List.of(new Entry(q, NO_TAGS)), null);
-    }
-
-    Frag seq(Frag a, Frag b) {
-      for (Entry x : a.last) {
-        for (Entry y : b.first) {
-          edge(x.pos, y.pos, concat(x.tags, y.tags));
-        }
-      }
-      List<Entry> first = new ArrayList<>(a.first);
-      if (a.nullTags != null) {
-        for (Entry y : b.first) {
-          first.add(new Entry(y.pos, concat(a.nullTags, y.tags)));
-        }
-      }
-      List<Entry> last = new ArrayList<>(b.last);
-      if (b.nullTags != null) {
-        for (Entry x : a.last) {
-          last.add(new Entry(x.pos, concat(x.tags, b.nullTags)));
-        }
-      }
-      int[] nul = a.nullTags != null && b.nullTags != null ? concat(a.nullTags, b.nullTags) : null;
-      return new Frag(first, last, nul);
-    }
-
-    Frag alt(Frag a, Frag b) {
-      List<Entry> first = new ArrayList<>(a.first);
-      first.addAll(b.first);
-      List<Entry> last = new ArrayList<>(a.last);
-      last.addAll(b.last);
-      int[] nul = a.nullTags != null ? a.nullTags : b.nullTags;
-      if (a.nullTags != null && b.nullTags != null && !Arrays.equals(a.nullTags, b.nullTags)) {
-        ambiguous = true;
-      }
-      return new Frag(first, last, nul);
-    }
-
-    Frag opt(Frag a) {
-      if (a.nullTags != null && a.nullTags.length > 0) {
-        ambiguous = true;
-      }
-      return new Frag(a.first, a.last, NO_TAGS);
-    }
-
-    Frag star(Frag a) {
-      for (Entry x : a.last) {
-        for (Entry y : a.first) {
-          edge(x.pos, y.pos, concat(x.tags, y.tags));
-        }
-      }
-      if (a.nullTags != null && a.nullTags.length > 0) {
-        ambiguous = true;
-      }
-      return new Frag(a.first, a.last, NO_TAGS);
-    }
-
-    Frag tag(Frag a, int id) {
-      int[] open = {2 * id};
-      int[] close = {2 * id + 1};
-      List<Entry> first = new ArrayList<>(a.first.size());
-      for (Entry x : a.first) {
-        first.add(new Entry(x.pos, concat(open, x.tags)));
-      }
-      List<Entry> last = new ArrayList<>(a.last.size());
-      for (Entry x : a.last) {
-        last.add(new Entry(x.pos, concat(x.tags, close)));
-      }
-      int[] nul = a.nullTags == null ? null : concat(concat(open, a.nullTags), close);
-      return new Frag(first, last, nul);
-    }
-
-    Built finish(Frag f) {
+    /**
+     * The automaton of the expansion whose root is {@code root} (§9.6, the note's part 1), in a few row operations per
+     * node: bottom up, each node's one empty reading (a second one is two readings) and the row of its first
+     * positions; then top down, the row {@code after(n)} of the positions that may follow the end of each node, whose
+     * value at a position is its edges. Then the masked pair search ({@link Matcher#ambiguous}).
+     */
+    Built finish(int root) {
       int n = sets.size();
       int start = n;
-      List<List<int[]>> out = new ArrayList<>(n + 1);
-      for (int i = 0; i <= n; i++) {
-        out.add(new ArrayList<>());
-      }
-      for (Map.Entry<Long, int[]> e : edges.entrySet()) {
-        int from = (int) (e.getKey() >>> 32);
-        int to = (int) (long) e.getKey();
-        out.get(from).add(edgeOf(to, e.getValue()));
-      }
-      for (Entry x : f.first) {
-        out.get(start).add(edgeOf(x.pos, x.tags));
-      }
-      int[][] finals = new int[n + 1][];
-      for (Entry x : f.last) {
-        if (finals[x.pos] != null && !Arrays.equals(finals[x.pos], x.tags)) {
-          ambiguous = true;
+      int w = (n + 64) >>> 6;
+      boolean tagged = !tags.isEmpty();
+      boolean ambiguous = false;
+      // Bottom up: the empty reading (null: none) and the first positions with the tags crossed before them.
+      int[][] nul = new int[count][];
+      long[] first = new long[count * w];
+      List<Map<Integer, int[]>> firstTags = new ArrayList<>(tagged ? count : 0);
+      for (int i = 0; i < count; i++) {
+        Map<Integer, int[]> ft = Map.of();
+        int[] ch = kids[i];
+        switch (kind[i]) {
+          case POS -> first[i * w + (arg[i] >>> 6)] |= 1L << arg[i];
+          case EMPTY -> nul[i] = NO_TAGS;
+          case SEQ -> {
+            int[] e = NO_TAGS;
+            Map<Integer, int[]> tagsSoFar = tagged ? new HashMap<>() : ft;
+            for (int c : ch) {
+              if (e == null) {
+                break;
+              }
+              or(first, i * w, first, c * w, w);
+              if (tagged) {
+                // The parts' positions are their own: the rows don't overlap.
+                tagsSoFar.putAll(prefixed(e, first, c * w, w, firstTags.get(c)));
+              }
+              e = nul[c] == null ? null : concat(e, nul[c]);
+            }
+            nul[i] = e;
+            ft = tagsSoFar;
+          }
+          case ALT -> {
+            int[] e = null;
+            Map<Integer, int[]> tagsSoFar = tagged ? new HashMap<>() : ft;
+            for (int c : ch) {
+              if (nul[c] != null) {
+                if (e != null && !Arrays.equals(e, nul[c])) {
+                  ambiguous = true; // two readings of the empty text of a part
+                }
+                e = nul[c];
+              }
+              or(first, i * w, first, c * w, w);
+              if (tagged) {
+                tagsSoFar.putAll(firstTags.get(c));
+              }
+            }
+            nul[i] = e;
+            ft = tagsSoFar;
+          }
+          case OPT, STAR -> {
+            int c = ch[0];
+            if (nul[c] != null && nul[c].length > 0) {
+              ambiguous = true; // an empty reading that crosses tags, and the one that skips the part
+            }
+            nul[i] = NO_TAGS;
+            System.arraycopy(first, c * w, first, i * w, w);
+            ft = tagged ? firstTags.get(c) : ft;
+          }
+          default -> { // TAG
+            int c = ch[0];
+            int[] open = {2 * arg[i]};
+            nul[i] = nul[c] == null ? null : concat(concat(open, nul[c]), new int[] {2 * arg[i] + 1});
+            System.arraycopy(first, c * w, first, i * w, w);
+            ft = tagged ? prefixed(open, first, c * w, w, firstTags.get(c)) : ft;
+          }
         }
-        finals[x.pos] = x.tags;
+        if (tagged) {
+          firstTags.add(ft);
+        }
+        if (ambiguous) {
+          return new Built(null, List.copyOf(tags), true);
+        }
       }
-      if (f.nullTags != null) {
-        finals[start] = f.nullTags;
+      // Top down: the positions that may follow the end of each node, with the tags crossed on the way, and the tags
+      // to the end of the text if it may end there (null if not).
+      long[] after = new long[count * w];
+      List<Map<Integer, int[]>> afterTags = new ArrayList<>(tagged ? count : 0);
+      for (int i = 0; tagged && i < count; i++) {
+        afterTags.add(Map.of());
       }
-      Matcher m = new Matcher(sets, out, finals, tags.size());
-      if (!ambiguous) {
-        ambiguous = m.ambiguous();
+      int[][] afterEnd = new int[count][];
+      afterEnd[root] = NO_TAGS;
+      int[][] targets = new int[n + 1][];
+      int[][][] edgeTags = new int[n + 1][][];
+      int[][] finals = new int[n + 1][];
+      long[] cur = new long[w];
+      for (int i = count - 1; i >= 0; i--) {
+        int[] ch = kids[i];
+        switch (kind[i]) {
+          case POS -> {
+            int p = arg[i];
+            Map<Integer, int[]> at = tagged ? afterTags.get(i) : Map.of();
+            int size = 0;
+            for (int k = 0; k < w; k++) {
+              size += Long.bitCount(after[i * w + k]);
+            }
+            int[] to = new int[size];
+            int[][] et = new int[size][];
+            int e = 0;
+            for (int k = 0; k < w; k++) {
+              for (long bits = after[i * w + k]; bits != 0; bits &= bits - 1) {
+                int q = k << 6 | Long.numberOfTrailingZeros(bits);
+                int[] t = at.get(q);
+                if (t == CLASH) {
+                  return new Built(null, List.copyOf(tags), true); // two ways from p to q, crossing different tags
+                }
+                to[e] = q;
+                et[e++] = t == null || t.length == 0 ? null : t;
+              }
+            }
+            targets[p] = to;
+            edgeTags[p] = et;
+            finals[p] = afterEnd[i];
+          }
+          case SEQ -> {
+            System.arraycopy(after, i * w, cur, 0, w);
+            Map<Integer, int[]> t = tagged ? afterTags.get(i) : Map.of();
+            int[] end = afterEnd[i];
+            for (int j = ch.length - 1; j >= 0; j--) {
+              int c = ch[j];
+              System.arraycopy(cur, 0, after, c * w, w);
+              if (tagged) {
+                afterTags.set(c, t);
+              }
+              afterEnd[c] = end;
+              if (j == 0) {
+                break;
+              }
+              if (nul[c] != null) { // through c's empty reading
+                if (tagged) {
+                  t = merged(first, c * w, firstTags.get(c), cur, 0, prefixed(nul[c], cur, 0, w, t), w);
+                }
+                end = end == null ? null : concat(nul[c], end);
+                or(cur, 0, first, c * w, w);
+              } else {
+                System.arraycopy(first, c * w, cur, 0, w);
+                t = tagged ? firstTags.get(c) : t;
+                end = null;
+              }
+            }
+          }
+          case ALT, OPT -> {
+            for (int c : ch) {
+              System.arraycopy(after, i * w, after, c * w, w);
+              if (tagged) {
+                afterTags.set(c, afterTags.get(i));
+              }
+              afterEnd[c] = afterEnd[i];
+            }
+          }
+          case STAR -> {
+            int c = ch[0];
+            if (tagged) {
+              afterTags.set(c, merged(first, c * w, firstTags.get(c), after, i * w, afterTags.get(i), w));
+            }
+            System.arraycopy(after, i * w, after, c * w, w);
+            or(after, c * w, first, c * w, w);
+            afterEnd[c] = afterEnd[i];
+          }
+          case TAG -> {
+            int c = ch[0];
+            int[] close = {2 * arg[i] + 1};
+            System.arraycopy(after, i * w, after, c * w, w);
+            if (tagged) {
+              afterTags.set(c, prefixed(close, after, i * w, w, afterTags.get(i)));
+            }
+            afterEnd[c] = afterEnd[i] == null ? null : concat(close, afterEnd[i]);
+          }
+          default -> {} // EMPTY
+        }
       }
-      return new Built(m, List.copyOf(tags), ambiguous);
+      Map<Integer, int[]> st = tagged ? firstTags.get(root) : Map.of();
+      int size = 0;
+      for (int k = 0; k < w; k++) {
+        size += Long.bitCount(first[root * w + k]);
+      }
+      targets[start] = new int[size];
+      edgeTags[start] = new int[size][];
+      int e = 0;
+      for (int k = 0; k < w; k++) {
+        for (long bits = first[root * w + k]; bits != 0; bits &= bits - 1) {
+          int q = k << 6 | Long.numberOfTrailingZeros(bits);
+          int[] t = st.get(q);
+          targets[start][e] = q;
+          edgeTags[start][e++] = t == null || t.length == 0 ? null : t;
+        }
+      }
+      finals[start] = nul[root];
+      Matcher m = new Matcher(sets, targets, edgeTags, finals, tags.size());
+      return new Built(m, List.copyOf(tags), m.ambiguous());
     }
 
-    /** An edge: the target, then the tags crossed. */
-    private static int[] edgeOf(int to, int[] tags) {
-      int[] e = new int[1 + tags.length];
-      e[0] = to;
-      System.arraycopy(tags, 0, e, 1, tags.length);
-      return e;
+    /** Ors the {@code w} words of {@code from} at {@code f} into {@code into} at {@code i}. */
+    private static void or(long[] into, int i, long[] from, int f, int w) {
+      for (int k = 0; k < w; k++) {
+        into[i + k] |= from[f + k];
+      }
     }
 
-    private static int[] concat(int[] a, int[] b) {
-      if (a.length == 0) {
-        return b;
+    /** The tags of the positions of a row ({@code w} words of {@code row} at {@code at}) with {@code before} first. */
+    private static Map<Integer, int[]> prefixed(int[] before, long[] row, int at, int w, Map<Integer, int[]> tags) {
+      if (before.length == 0) {
+        return tags;
       }
-      if (b.length == 0) {
-        return a;
+      Map<Integer, int[]> out = new HashMap<>();
+      for (int k = 0; k < w; k++) {
+        for (long bits = row[at + k]; bits != 0; bits &= bits - 1) {
+          int q = k << 6 | Long.numberOfTrailingZeros(bits);
+          out.put(q, concat(before, tags.getOrDefault(q, NO_TAGS)));
+        }
       }
-      int[] c = Arrays.copyOf(a, a.length + b.length);
-      System.arraycopy(b, 0, c, a.length, b.length);
-      return c;
+      return out;
+    }
+
+    /** The tags of the union of two rows; a position in both with two different tag sequences is {@link #CLASH}. */
+    private static Map<Integer, int[]> merged(long[] a, int atA, Map<Integer, int[]> tagsA, long[] b, int atB,
+        Map<Integer, int[]> tagsB, int w) {
+      if (tagsA.isEmpty() && tagsB.isEmpty()) {
+        return Map.of();
+      }
+      Map<Integer, int[]> out = new HashMap<>(tagsB);
+      out.putAll(tagsA);
+      for (int k = 0; k < w; k++) {
+        for (long bits = a[atA + k] & b[atB + k]; bits != 0; bits &= bits - 1) {
+          int q = k << 6 | Long.numberOfTrailingZeros(bits);
+          int[] x = tagsA.getOrDefault(q, NO_TAGS);
+          int[] y = tagsB.getOrDefault(q, NO_TAGS);
+          if (x == CLASH || y == CLASH || !Arrays.equals(x, y)) {
+            out.put(q, CLASH);
+          }
+        }
+      }
+      return out;
     }
   }
 
@@ -391,7 +535,7 @@ final class RuleAutomaton {
 
     private final ThreadLocal<Scratch> scratch;
 
-    Matcher(List<int[]> sets, List<List<int[]>> out, int[][] finals, int tagCount) {
+    Matcher(List<int[]> sets, int[][] targets, int[][][] edgeTags, int[][] finals, int tagCount) {
       n = sets.size();
       start = n;
       ranges = sets.toArray(new int[0][]);
@@ -413,36 +557,13 @@ final class RuleAutomaton {
           }
         }
       }
-      targets = new int[n + 1][];
-      edgeTags = new int[n + 1][][];
-      for (int p = 0; p <= n; p++) {
-        List<int[]> es = out.get(p);
-        es.sort((a, b) -> Integer.compare(a[0], b[0]));
-        targets[p] = new int[es.size()];
-        edgeTags[p] = new int[es.size()][];
-        for (int i = 0; i < es.size(); i++) {
-          int[] e = es.get(i);
-          targets[p][i] = e[0];
-          edgeTags[p][i] = e.length == 1 ? null : Arrays.copyOfRange(e, 1, e.length);
-        }
-      }
+      this.targets = targets;
+      this.edgeTags = edgeTags;
       this.finals = finals;
       this.tagCount = tagCount;
       int states = n + 1;
       scratch = ThreadLocal.withInitial(() -> new Scratch(states));
-      boolean det = true;
-      for (int p = 0; p <= n && det; p++) {
-        int[] t = targets[p];
-        for (int i = 0; i < t.length && det; i++) {
-          for (int j = i + 1; j < t.length; j++) {
-            if (overlap(t[i], t[j])) {
-              det = false;
-              break;
-            }
-          }
-        }
-      }
-      deterministic = det;
+      deterministic = isDeterministic();
       if (n + 1 <= TABLE_STATES) {
         ascii = new int[(n + 1) * 128];
         Arrays.fill(ascii, -1);
@@ -485,33 +606,55 @@ final class RuleAutomaton {
       if (!beyondAscii[q]) {
         return false;
       }
+      // A binary search over the sorted, disjoint ranges (§9.6: logarithmic in the set's ranges).
       int[] r = ranges[q];
-      for (int i = 0; i < r.length; i += 2) {
-        if (cp >= r[i] && cp <= r[i + 1]) {
+      int lo = 0;
+      int hi = r.length / 2 - 1;
+      while (lo <= hi) {
+        int mid = (lo + hi) >>> 1;
+        if (cp < r[2 * mid]) {
+          hi = mid - 1;
+        } else if (cp > r[2 * mid + 1]) {
+          lo = mid + 1;
+        } else {
           return true;
         }
       }
       return false;
     }
 
-    /** Whether two positions read a common character. */
-    boolean overlap(int a, int b) {
-      if ((lowMask[a] & lowMask[b]) != 0 || (highMask[a] & highMask[b]) != 0) {
-        return true;
-      }
-      if (!beyondAscii[a] || !beyondAscii[b]) {
-        return false;
-      }
-      int[] x = ranges[a];
-      int[] y = ranges[b];
-      for (int i = 0; i < x.length; i += 2) {
-        for (int j = 0; j < y.length; j += 2) {
-          if (Math.max(x[i], Math.max(y[j], 128)) <= Math.min(x[i + 1], y[j + 1])) {
-            return true;
+    /**
+     * Whether no state has two edges whose targets read a common character: each state's targets' ranges sorted and
+     * compared with their neighbours, in time about the sum of their runs (which the load cost bounds, §7.8).
+     */
+    private boolean isDeterministic() {
+      for (int p = 0; p <= n; p++) {
+        int[] t = targets[p];
+        if (t.length < 2) {
+          continue;
+        }
+        int count = 0;
+        for (int q : t) {
+          count += ranges[q].length / 2;
+        }
+        long[] rs = new long[count];
+        int k = 0;
+        for (int q : t) {
+          int[] r = ranges[q];
+          for (int i = 0; i < r.length; i += 2) {
+            rs[k++] = (long) r[i] << 32 | r[i + 1];
           }
         }
+        Arrays.sort(rs);
+        long hi = -1;
+        for (long x : rs) {
+          if ((x >>> 32) <= hi) {
+            return false;
+          }
+          hi = x & 0xffffffffL;
+        }
       }
-      return false;
+      return true;
     }
 
     /** Whether the start accepts the empty text and the pattern reads only tags (§4.3). */
@@ -559,33 +702,65 @@ final class RuleAutomaton {
     }
 
     /**
-     * Whether two different paths read one text (§5.5). Every state is on a path that accepts,
-     * so paths that part from one state on one character, to two different states, read a text
-     * twice exactly when they can go on to accept the same rest: they meet again in one state, or
-     * both accept at once. That is searched over the pairs of states that two such paths reach.
+     * Whether two different paths read one text (§5.5): the masked pair search of spec/rules.md §9.6 (the note's
+     * part 3), on rows of bits, in at most 2(P + 1)² row operations. Every state is on a path that accepts (no
+     * character set is empty), so some text has two readings exactly when two different states that one text reaches
+     * lead into one state, or are both final.
+     *
+     * <p>From the pair (start, start), for each pair (p, q) found, in any order: if p ≠ q and T(p) ∧ T(q) isn't
+     * empty, two paths meet; else for each x in T(p) ∧ ¬taken[q], the row (x, q) is taken once: each y in T(q) ∧
+     * meets(x) ∧ ¬seen[x] is a new pair (x, y), two readings if x ≠ y and both are final. The pairs found from (p, q)
+     * through x don't depend on p; the test T(p) ∧ T(q) catches a meeting through an x taken earlier for q.
      */
     boolean ambiguous() {
       int states = n + 1;
-      boolean[] seen = new boolean[states * states];
-      ArrayDeque<int[]> work = new ArrayDeque<>();
+      int w = (states + 63) >>> 6;
+      long[] rows = new long[states * w];
       for (int p = 0; p <= n; p++) {
-        int[] t = targets[p];
-        for (int i = 0; i < t.length; i++) {
-          for (int j = i + 1; j < t.length; j++) {
-            if (overlap(t[i], t[j]) && visit(seen, states, t[i], t[j], work)) {
+        for (int q : targets[p]) {
+          rows[p * w + (q >>> 6)] |= 1L << q;
+        }
+      }
+      long[] meets = meetRows(w);
+      // taken[q]: the positions x whose row (x, q) is taken; seen[x]: the positions y paired with x (both orders).
+      long[] taken = new long[states * w];
+      long[] seen = new long[n * w];
+      int[] work = new int[64];
+      int top = 0;
+      work[top++] = start;
+      work[top++] = start;
+      while (top > 0) {
+        int q = work[--top];
+        int p = work[--top];
+        if (p != q) {
+          for (int k = 0; k < w; k++) {
+            if ((rows[p * w + k] & rows[q * w + k]) != 0) {
               return true;
             }
           }
         }
-      }
-      while (!work.isEmpty()) {
-        int[] pq = work.poll();
-        int[] a = targets[pq[0]];
-        int[] b = targets[pq[1]];
-        for (int x : a) {
-          for (int y : b) {
-            if (overlap(x, y) && visit(seen, states, x, y, work)) {
-              return true;
+        for (int k = 0; k < w; k++) {
+          long xs = rows[p * w + k] & ~taken[q * w + k];
+          taken[q * w + k] |= xs;
+          for (; xs != 0; xs &= xs - 1) {
+            int x = k << 6 | Long.numberOfTrailingZeros(xs);
+            for (int k2 = 0; k2 < w; k2++) {
+              long ys = rows[q * w + k2] & meets[x * w + k2] & ~seen[x * w + k2];
+              seen[x * w + k2] |= ys;
+              for (; ys != 0; ys &= ys - 1) {
+                int y = k2 << 6 | Long.numberOfTrailingZeros(ys);
+                if (y != x) {
+                  if (finals[x] != null && finals[y] != null) {
+                    return true;
+                  }
+                  seen[y * w + (x >>> 6)] |= 1L << x;
+                }
+                if (top + 2 > work.length) {
+                  work = Arrays.copyOf(work, 2 * work.length);
+                }
+                work[top++] = x;
+                work[top++] = y;
+              }
             }
           }
         }
@@ -593,21 +768,53 @@ final class RuleAutomaton {
       return false;
     }
 
-    /** Marks the pair of two paths' states; true when it shows ambiguity. */
-    private boolean visit(boolean[] seen, int states, int x, int y, ArrayDeque<int[]> work) {
-      if (x == y) {
-        return true;
+    /**
+     * For each position, the row of the positions whose sets meet its own (§9.6, the note's part 2): the alphabet cut
+     * into classes at the ends of the sets' ranges (at most 2R of them), each class with the row of the positions that
+     * read it, and meets(x) the or of the rows of the classes in x's set; at most P × (2R + 1) row operations.
+     */
+    private long[] meetRows(int w) {
+      int bounds = 0;
+      for (int[] r : ranges) {
+        bounds += r.length;
       }
-      int a = Math.min(x, y);
-      int b = Math.max(x, y);
-      if (finals[a] != null && finals[b] != null) {
-        return true;
+      int[] cuts = new int[bounds];
+      int k = 0;
+      for (int[] r : ranges) {
+        for (int i = 0; i < r.length; i += 2) {
+          cuts[k++] = r[i];
+          cuts[k++] = r[i + 1] + 1;
+        }
       }
-      if (!seen[a * states + b]) {
-        seen[a * states + b] = true;
-        work.add(new int[] {a, b});
+      Arrays.sort(cuts);
+      int classes = 0;
+      for (int i = 0; i < cuts.length; i++) {
+        if (i == 0 || cuts[i] != cuts[i - 1]) {
+          cuts[classes++] = cuts[i];
+        }
       }
-      return false;
+      // members[c]: the positions whose sets hold class c (the code points from cuts[c] to cuts[c + 1] - 1).
+      long[] members = new long[classes * w];
+      for (int x = 0; x < n; x++) {
+        int[] r = ranges[x];
+        for (int i = 0; i < r.length; i += 2) {
+          for (int c = Arrays.binarySearch(cuts, 0, classes, r[i]); cuts[c] <= r[i + 1]; c++) {
+            members[c * w + (x >>> 6)] |= 1L << x;
+          }
+        }
+      }
+      long[] meets = new long[n * w];
+      for (int x = 0; x < n; x++) {
+        int[] r = ranges[x];
+        for (int i = 0; i < r.length; i += 2) {
+          for (int c = Arrays.binarySearch(cuts, 0, classes, r[i]); cuts[c] <= r[i + 1]; c++) {
+            for (int j = 0; j < w; j++) {
+              meets[x * w + j] |= members[c * w + j];
+            }
+          }
+        }
+      }
+      return meets;
     }
 
     /**

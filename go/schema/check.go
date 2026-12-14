@@ -24,6 +24,12 @@ import (
 // error"). A check that finds more stops, and says so ([CheckResult]).
 const MaxIssues = 200
 
+// MaxHints is the most hints a check reports, for the whole file, counted
+// apart from errors (spec §14, schema.check.hints-cap): the others are
+// counted ([CheckResult.HintsLeftOut]), not reported, and never stop the
+// check.
+const MaxHints = 200
+
 // Severity says how bad an [Issue] is.
 type Severity uint8
 
@@ -120,6 +126,9 @@ type CheckResult struct {
 	// Stopped is set when the check stopped at [MaxIssues] errors: there
 	// are more.
 	Stopped bool
+	// HintsLeftOut is how many hints were found past [MaxHints]: counted,
+	// not reported.
+	HintsLeftOut int
 }
 
 // OK reports whether the result has no errors (hints don't count): the
@@ -298,6 +307,18 @@ type checker struct {
 	located bool
 	first   bool // stop at the first error
 	capped  bool // an issue past MaxIssues was found: nothing more is checked
+	hints   int  // the hints among issues
+	leftOut int  // the hints found past MaxHints: counted, not reported
+}
+
+// hintLeftOut counts a hint past MaxHints, and reports whether it is one:
+// then it is not built or reported.
+func (c *checker) hintLeftOut() bool {
+	if c.hints < MaxHints {
+		return false
+	}
+	c.leftOut++
+	return true
 }
 
 func (c *checker) stopped() bool { return c.fatal || c.capped || (c.first && c.errors > 0) }
@@ -310,23 +331,33 @@ func (c *checker) item(i int, v haus.Value, t Type, l *loc) {
 	c.value(v, t.t, l)
 }
 
-func (c *checker) result() CheckResult { return CheckResult{Issues: c.issues, Stopped: c.capped} }
+func (c *checker) result() CheckResult {
+	return CheckResult{Issues: c.issues, Stopped: c.capped, HintsLeftOut: c.leftOut}
+}
 
 // add adds an issue, unless it is an error past the first MaxIssues: then
-// the check stops, and says so (spec §14, "Every error"). Hints don't
-// count.
+// the check stops, and says so (spec §14, "Every error"); or a hint past the
+// first MaxHints: then it is counted, and the check goes on. The two caps
+// are counted apart.
 func (c *checker) add(is Issue) {
-	if is.Severity == SeverityError {
-		if c.errors >= MaxIssues {
-			c.capped = true
-			return
-		}
+	switch {
+	case is.Severity == SeverityError && c.errors >= MaxIssues:
+		c.capped = true
+		return
+	case is.Severity == SeverityError:
 		c.errors++
+	case c.hintLeftOut():
+		return
+	default:
+		c.hints++
 	}
 	c.issues = append(c.issues, is)
 }
 
 func (c *checker) report(sev Severity, code haus.ErrorCode, msg, fix string, sp span) {
+	if sev == SeverityHint && c.hintLeftOut() {
+		return
+	}
 	c.add(c.issue(sev, code, msg, fix, sp))
 }
 
@@ -548,6 +579,10 @@ func (c *checker) record(r haus.Record, rt *recordType, l *loc) {
 				c.w.path = c.w.path[:len(c.w.path)-1]
 			}
 			c.child(step{key: k, index: -1}, x, f.typ, at)
+			continue
+		}
+		// A hint past the cap is only counted: no suggestion is looked for.
+		if !rt.closed && c.hintLeftOut() {
 			continue
 		}
 		var unused []string

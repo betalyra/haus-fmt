@@ -1,6 +1,7 @@
 import Haus.Packages.Fs
 import Haus.Packages.SchemaFile
 import Haus.Json.Text
+import Haus.Packages.Official
 
 /-!
 # The reference resolver for schema packages (spec §13.3, §9.2)
@@ -298,7 +299,16 @@ def openPackageFile (dir : Path) (name : String) (limit : Nat) (tooLarge : Code)
   | some (.link _) => fail .packagePath s!"the {name} of {owner} is a symbolic link; it is not read"
   | some _ => fail .packagePath s!"the {name} of {owner} is not a regular file; it is not read"
 
-/-- A manifest's text checked (§13.3): one record, a valid `name` and `version`. -/
+/-- A name in the scope `@haus-fmt/`, reserved for the official packages (D7), that names none of them. -/
+def reservedName (n : String) : Bool :=
+  n.startsWith "@haus-fmt/" && !official.any (·.name == n)
+
+/--
+A manifest's text checked (§13.3): one record, a valid `name` and `version`.
+A name in the scope `@haus-fmt/` must be an official package's (packages.md
+§3, D7): any other breaks the rules of names, so a package given by its
+directory is `package-manifest` and one in a folder is skipped.
+-/
 def parseManifest (bytes : List UInt8) (owner : String) : Except Err Manifest :=
   let bad (why : String) : Except Err Manifest := .error ⟨.packageManifest, s!"the package.haus of {owner} {why}"⟩
   match utf8 bytes with
@@ -310,6 +320,8 @@ def parseManifest (bytes : List UInt8) (owner : String) : Except Err Manifest :=
       match fs.lookup "name", fs.lookup "version" with
       | some (.str n), some (.str v) =>
         if !isPackageName n then bad s!"has the name {quote n}, not @org/name in lowercase"
+        else if reservedName n then
+          bad s!"has the name {quote n}: the scope @haus-fmt/ is reserved for the official packages, which are built in"
         else if !isSemver v then bad s!"has the version {quote v}, not a semantic version"
         else .ok ⟨n, v, bytes⟩
       | some (.str _), _ => bad "has no version that is a string"

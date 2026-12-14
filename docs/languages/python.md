@@ -65,11 +65,12 @@ A codec chooses the host type of a named type, by its id, on a compiled schema:
 
 ```python
 instant_as_datetime = haus.Codec("std/time#Instant", decode, encode)   # schema.instant_as_datetime is built in
-s = s.with_codec(instant_as_datetime)
-order = s.decode("Order", text)
+as_order = haus.Codec(s["Order"].id, to_order, from_order)              # your own type, by its name
+s = s.with_codec(instant_as_datetime, as_order)
+order = s.decode("Order", text)                                         # an Order dataclass
 ```
 
-Codecs run after the type's schema is checked, its rule included, so they can reject more values, never fewer; a codec chooses a host type and carries no rules. An exception a codec raises is [`codec-rejected`](/docs/errors#codec-rejected), with the codec's type id as `type` and your exception as `__cause__`. Two codecs for one type, or one for a type that can't have one (a generic type, a `Stream`), are a `ValueError`; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec) (`s.warnings`). [What haus checks](/docs/checks)
+`s["Order"].id` is a type's id: for your own files' types, `./` and the file's path from the build's root without `.schema.haus` (`./order#Order`, `./billing/order#Order`; a schema from text is `./schema`), the same in every language. Take it from the schema rather than writing the path. A codec for a standard module's or a package's type never runs on a type of your files: `std/uuid.schema.haus` imported as `./std/uuid` defines `./std/uuid#Uuid`, not `std/uuid#Uuid`. Codecs run after the type's schema is checked, its rule included, so they can reject more values, never fewer; a codec chooses a host type and carries no rules. An exception a codec raises is [`codec-rejected`](/docs/errors#codec-rejected), with the codec's type id as `type` and your exception as `__cause__`. Two codecs for one type, or one for a type that can't have one (a generic type, a `Stream`), are a `ValueError`; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec) (`s.warnings`). [What haus checks](/docs/checks)
 
 ## What else you need to know
 

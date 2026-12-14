@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
-import { compileSchemaFile, format, inferSchema, parse, parseAll, parseDocument, parseWithLocations, stringify, infer, printShape } from "../src/index.js"
+import { compileSchemaFile, format, inferSchema, MAX_INFERENCE_PROBLEMS, parse, parseAll, parseDocument, parseWithLocations, stringify, infer, printShape } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { suiteJson } from "./suite-json.js"
 import { decode, fixtures, repoFile, schemaText } from "./haus.js"
@@ -273,6 +273,16 @@ describe("infer: where no schema type fits, inference fails", () => {
     expect(r._tag === "Failure" && r.failure.message).toBe(
       "no schema fits this data as it is:\n  $[*].id: String and Int seen here; a schema has no untagged unions: use a variant, e.g. < Text String | Num Int >",
     )
+  })
+
+  it("gives at most MAX_INFERENCE_PROBLEMS problems, counts the rest, and cuts long keys in their paths", () => {
+    const fields = Array.from({ length: MAX_INFERENCE_PROBLEMS + 50 }, (_, i) => `a${i}: []`).join(", ")
+    const r = inferSchema(parseAll(`{ ${fields} }`))
+    if (r._tag === "Success") throw new Error("expected a failure")
+    expect(r.failure.problems).toHaveLength(MAX_INFERENCE_PROBLEMS)
+    expect(r.failure.more).toBe(50)
+    expect(r.failure.message).toContain("…and 50 more not shown")
+    expect(problems(`{ ${"k".repeat(60)}: [] }`)).toEqual([`no-element $["${"k".repeat(39)}…"][*]`])
   })
 
   it("a tag seen in several payload forms", () => {

@@ -70,12 +70,23 @@ public struct HausManifest: Sendable, Hashable {
                 "\"\(quoteFromFile(name))\" is not a package name: @org/name in lowercase, each part starting with a "
                     + "letter or digit, made of a-z, 0-9, -, . and _, and not node_modules, at most 214 characters")
         }
+        // The scope @haus-fmt/ is the official packages' (spec §13.3 `name`, packages.md §3).
+        guard !name.hasPrefix(reservedScope) || officialNames.contains(name) else {
+            return invalid(
+                "\"\(quoteFromFile(name))\" is in the scope \(reservedScope), reserved for the official packages built "
+                    + "in (@haus-fmt/geo, @haus-fmt/money)")
+        }
         guard isSemanticVersion(version) else {
             return invalid("\"\(quoteFromFile(version))\" is not a semantic version, like 1.2.0")
         }
         return .success(HausManifest(name: name, version: version))
     }
 }
+
+/// The scope of the official packages: no other package has a name in it.
+let reservedScope = "@haus-fmt/"
+/// The official packages this library has built in (``HausPackage/official``): the only names in the scope.
+let officialNames: Set<String> = ["@haus-fmt/money", "@haus-fmt/geo"]
 
 /// Whether `version` is a semantic version (SemVer 2.0): `1.2.0`,
 /// `1.0.0-rc.1+build.5`.

@@ -26,12 +26,15 @@ inductive ErrCode where
   | syntax
   | invalid
   | tooLarge
+  /-- A number of the rule language of more than 1000 characters (rules.md §3.2): read with the syntax. -/
+  | numberTooLong
   deriving Repr, DecidableEq, Inhabited
 
 def ErrCode.name : ErrCode → String
   | .syntax => "schema-syntax"
   | .invalid => "rule-invalid"
   | .tooLarge => "rule-too-large"
+  | .numberTooLong => "number-too-long"
 
 structure LoadError where
   code : ErrCode

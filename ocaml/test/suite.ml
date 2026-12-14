@@ -46,10 +46,10 @@ let err_str = function
 let code_of f = match f () with _ -> None | exception Error.Haus_error e -> Some e
 
 (* fields of a suite record *)
-let field v k = match v with Value.Record fs -> List.assoc_opt k fs | _ -> None
+let field v k = match v with Value.Record (fs, _) -> List.assoc_opt k fs | _ -> None
 let str v k = match field v k with Some (Value.String s) -> s | _ -> failwith ("no string " ^ k)
 let int_field v k = match field v k with Some (Value.Number n) -> Some (int_of_string n) | _ -> None
-let is_true v k = match field v k with Some (Value.Variant ("True", [])) -> true | _ -> false
+let is_true v k = match field v k with Some (Value.Variant ("True", [], _)) -> true | _ -> false
 
 (* ── valid ── *)
 let valid () =
@@ -159,8 +159,8 @@ let stream_limits () =
           let got = try Ok (read_parts ~limits ~strict parts) with Error.Haus_error e -> Error e in
           let ok =
             match (expect, got) with
-            | Value.Variant ("Ok", [ Value.Array vs ]), Ok got -> same_values vs got
-            | Value.Variant ("Err", [ Value.String code ]), Error e ->
+            | Value.Variant ("Ok", [ Value.Array (vs, _) ], _), Ok got -> same_values vs got
+            | Value.Variant ("Err", [ Value.String code ], _), Error e ->
                 e.code = code
                 && (match (int_field c "line", int_field c "column") with
                    | Some l, Some col -> e.place = Error.At (l, col)
@@ -172,7 +172,7 @@ let stream_limits () =
                 (match got with Ok vs -> "ok " ^ String.concat "," (List.map Canonical.canonical vs) | Error e -> Error.to_string e)))
         (splits text);
       match field c "whole" with
-      | Some (Value.Variant ("Ok", [ Value.Array vs ])) ->
+      | Some (Value.Variant ("Ok", [ Value.Array (vs, _) ], _)) ->
           check "stream" (name ^ " whole")
             (try same_values vs (Parser.parse_all text) with _ -> false)
             (fun () -> "whole parse differs")
@@ -187,8 +187,8 @@ let stream_document () =
       let got = try Ok (Parser.parse text) with Error.Haus_error e -> Error e in
       let ok =
         match (Option.get (field c "result"), got) with
-        | Value.Variant ("Ok", [ v ]), Ok g -> Canonical.equals v g
-        | Value.Variant ("Err", [ Value.String code ]), Error e -> e.code = code
+        | Value.Variant ("Ok", [ v ], _), Ok g -> Canonical.equals v g
+        | Value.Variant ("Err", [ Value.String code ], _), Error e -> e.code = code
         | _ -> false
       in
       check "stream-document" name ok (fun () -> match got with Ok v -> Canonical.canonical v | Error e -> Error.to_string e))

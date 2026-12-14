@@ -54,7 +54,7 @@ struct PackageSuiteTests {
     static let core = cases.filter { skipped($0) == nil }
 
     @Test func everyCase() {
-        #expect(Self.cases.count == 93)
+        #expect(Self.cases.count == 102)
         #expect(Self.cases.allSatisfy { $0.string("ecosystem") == "core" })
         let reasons = Dictionary(grouping: Self.cases.compactMap(Self.skipped), by: { $0 }).mapValues(\.count)
         print("package suite: \(Self.core.count) cases run, skipped: \(reasons)")
@@ -99,12 +99,24 @@ struct PackageSuiteTests {
             return
         }
         switch (tag, outcome) {
-        case ("Ok", .success(let reached)):
-            #expect(reached == strings(want["packages"]))
+        case ("Ok", .success(let loaded)):
+            #expect(loaded.reached == strings(want["packages"]))
+            // The types' ids (spec §13.3, "Identity"): Id(name, id), exactly, the same in every binding.
+            if case .array(let ids)? = want["ids"] {
+                for id in ids {
+                    guard case .variant("Id", let args) = id, args.count == 2, case .string(let name) = args[0],
+                        case .string(let exact) = args[1]
+                    else {
+                        Issue.record("not an id: \(id)")
+                        continue
+                    }
+                    #expect(loaded.ids[name] == exact, "\(name): \(loaded.ids[name] ?? "(none)")")
+                }
+            }
         case ("Ok", .failure(let error)):
             Issue.record("failed: \(error)")
-        case (_, .success(let reached)):
-            Issue.record("loaded (reaching \(reached)), expected \(String(describing: want["code"]))")
+        case (_, .success(let loaded)):
+            Issue.record("loaded (reaching \(loaded.reached)), expected \(String(describing: want["code"]))")
         case (_, .failure(let error)):
             let message = error.description.replacingOccurrences(of: "\\", with: "/")
             #expect(.string(error.code.rawValue) == want["code"], "\(message)")
@@ -119,11 +131,11 @@ struct PackageSuiteTests {
 
     /// Runs `body` on a thread of its own, and gives up after `seconds`: a
     /// resolver that opens a FIFO blocking would hang (the thread is left).
-    static func withTimeout(seconds: Int, _ body: @escaping @Sendable () throws(HausError) -> [String])
-        -> Result<[String], HausError>?
+    static func withTimeout(seconds: Int, _ body: @escaping @Sendable () throws(HausError) -> Loaded)
+        -> Result<Loaded, HausError>?
     {
         final class Box: @unchecked Sendable {
-            var result: Result<[String], HausError>?
+            var result: Result<Loaded, HausError>?
         }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
@@ -137,7 +149,7 @@ struct PackageSuiteTests {
     /// Reads the packages the case gives, as this binding reads them, then
     /// compiles its root with them and the built-in official packages: the
     /// packages reached, as `name@version`, sorted.
-    static func load(_ root: String, _ c: Case, tree: Bool) throws(HausError) -> [String] {
+    static func load(_ root: String, _ c: Case, tree: Bool) throws(HausError) -> Loaded {
         let (given, folders) = c.given
         var packages: [HausPackage] = []
         if tree {
@@ -150,7 +162,16 @@ struct PackageSuiteTests {
         }
         let rootDir = c.fields["rootDir"] == nil ? nil : root + "/" + c.string("rootDir")
         let sources = try HausSources.read(root + "/" + c.string("root"), root: rootDir).with(packages: packages)
-        return try HausSchema.compile(sources).packages.map { "\($0.name)@\($0.version)" }.sorted()
+        let schema = try HausSchema.compile(sources)
+        var ids: [String: String] = [:]
+        for d in schema.definitions + schema.imported { ids[d.name] = d.id }
+        return Loaded(reached: schema.packages.map { "\($0.name)@\($0.version)" }.sorted(), ids: ids)
+    }
+
+    /// What a case's compile gave: the packages reached, as `name@version`, and each type's id by its name.
+    struct Loaded: Sendable {
+        let reached: [String]
+        let ids: [String: String]
     }
 }
 
@@ -169,7 +190,7 @@ struct PackageRulesSuiteTests {
         }
     }()
 
-    @Test func everyCase() { #expect(Self.cases.count == 14) }
+    @Test func everyCase() { #expect(Self.cases.count == 19) }
 
     @Test(arguments: cases.filter { PackageSuiteTests.skipped($0) == nil })
     func run(_ c: PackageSuiteTests.Case) throws {
@@ -283,7 +304,7 @@ struct SchemaFileTests {
         #expect(schema.packages.allSatisfy { $0.directory == nil })
         #expect(schema.imported.map(\.name) == ["LatLng", "Money"])
         #expect(schema.imported.first { $0.name == "Money" }?.id == "@haus-fmt/money@1#Money")
-        #expect(schema.definitions.first { $0.name == "Root" }?.id == "order#Root")
+        #expect(schema.definitions.first { $0.name == "Root" }?.id == "./order#Root")
         let order = try schema.type("Root")
         let value = try parse(
             #"""
@@ -328,7 +349,7 @@ struct SchemaFileTests {
         #expect(error?.message.hasPrefix("./common (1:24): ") == true)
         try root.file("common.schema.haus", "type Address = { city: String }")
         let schema = try Self.compile(root.path + "/app.schema.haus")
-        #expect(schema.imported.map(\.id) == ["common#Address"])
+        #expect(schema.imported.map(\.id) == ["./common#Address"])
         #expect(try schema.type("Root").decode(["home": ["city": "Graz"]]) == ["home": ["city": "Graz"]])
         let text = #expect(throws: HausError.self) {
             try HausSchema(parsing: "import ./common (Address)\ntype Root = { home: Address }")
@@ -388,14 +409,54 @@ struct SchemaFileTests {
         #expect(error?.message.contains("@acme") == false, "\(error!)")
     }
 
-    /// A file's id never has the form of a package's id (spec §13.3): an
-    /// entry file named `@acme@1` gets `./`.
+    /// The walk down a relative import is made on handles (spec §13.3,
+    /// packages.files.walk-by-handle): a directory on the path that is a
+    /// link is never followed, and a deep path is read.
+    @Test func relativeImportsWalkByHandle() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        try root.file("app/a.schema.haus", "import ./sub/deep/x (X)\ntype Root = { x: X }")
+        try root.file("app/sub/deep/x.schema.haus", "type X = Int")
+        #expect(throws: Never.self) { try Self.compile(root.path + "/app/a.schema.haus") }
+        try root.file("outside/deep/x.schema.haus", "type X = String")
+        try FileManager.default.moveItem(atPath: root.path + "/app/sub", toPath: root.path + "/app/old")
+        try FileManager.default.createSymbolicLink(
+            atPath: root.path + "/app/sub", withDestinationPath: root.path + "/outside")
+        let error = #expect(throws: HausError.self) { try Self.compile(root.path + "/app/a.schema.haus") }
+        #expect(error?.code == .importNotFound && error?.message.contains("symbolic link") == true, "\(error!)")
+    }
+
+    /// Bundles that share dependencies (diamonds) are walked once each
+    /// (security round 2, R2-7): 40 levels of two bundles over the level
+    /// below compile at once, not in 2⁴⁰ steps.
+    @Test func bundleDiamonds() throws {
+        var level = [try HausPackage(manifest: #"{ name: "@acme/base", version: "1.0.0" }"#, schema: "type B = Int")]
+        for i in 0..<40 {
+            let a = try HausPackage(manifest: #"{ name: "@acme/a\#(i)", version: "1.0.0" }"#, schema: "type A = Int")
+            let b = try HausPackage(manifest: #"{ name: "@acme/b\#(i)", version: "1.0.0" }"#, schema: "type A = Int")
+            level = [a.with(dependencies: level), b.with(dependencies: level)]
+        }
+        let schema = try HausSchema.compile(
+            HausSources(text: "import @acme/base@1 (B)\ntype Root = B").with(packages: level))
+        #expect(schema.packages.map(\.name) == ["@acme/base"])
+    }
+
+    /// A file's id is `./` and its path from the root, never of the form of a
+    /// package's id (spec §13.3): an entry file named `@acme@1` has no id, as
+    /// `@` is in no path name (packages.identity.entry-names); one not named
+    /// `*.schema.haus` keeps its whole name; a schema from text is `./schema`.
     @Test func fileIdsAreNotPackageIds() throws {
         let root = try TemporaryTree()
         defer { root.remove() }
         try root.file("app/@acme@1.schema.haus", "type Root = Int")
-        let schema = try Self.compile(root.path + "/app/@acme@1.schema.haus")
-        #expect(schema.definitions.map(\.id) == ["./@acme@1#Root"])
+        let error = #expect(throws: HausError.self) { try Self.compile(root.path + "/app/@acme@1.schema.haus") }
+        #expect(error?.code == .importNotFound && error?.message.contains("@acme@1") == true)
+        try root.file("app/app.haus", "import ./billing/order (Order)\ntype Root = Order")
+        try root.file("app/billing/order.schema.haus", "type Order = Int")
+        let schema = try Self.compile(root.path + "/app/app.haus")
+        #expect(schema.definitions.map(\.id) == ["./app.haus#Root"])
+        #expect(schema.imported.map(\.id) == ["./billing/order#Order"])
+        #expect(try HausSchema(parsing: "type Order = Int").type("Order").id == "./schema#Order")
     }
 
     /// A relative root option is from the entry file's real directory, not
@@ -410,7 +471,7 @@ struct SchemaFileTests {
         let entry = root.path + "/current/a.schema.haus"
         for given in ["..", "../../proj"] {
             let schema = try Self.compile(entry, root: given)
-            #expect(schema.imported.map(\.id) == ["../shared/s#S"], "\(given)")
+            #expect(schema.imported.map(\.id) == ["./shared/s#S"], "\(given)")  // its path from the root
         }
         let narrow = #expect(throws: HausError.self) { try Self.compile(entry, root: ".") }
         #expect(narrow?.code == .importOutsideRoot)

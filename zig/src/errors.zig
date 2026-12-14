@@ -333,33 +333,83 @@ pub fn quoteChar(buf: []u8, cp: u21) []const u8 {
 /// within those 40 (spec §9 item 2). Bytes that aren't UTF-8 (a tag or key
 /// built in code, spec §11) are shown as U+FFFD, one per byte.
 pub fn quoteText(buf: []u8, text: []const u8) []const u8 {
-    var w = std.Io.Writer.fixed(buf);
+    return quoteWithin(buf, text, max_quoted);
+}
+
+/// The most characters of quoted text, as shown (spec §9 item 2).
+pub const max_quoted = 40;
+
+/// Writes a path for a message (spec §9 item 2, §13.3 "The root"): escaped
+/// as `quoteText` escapes, and never cut, since only text quoted from the
+/// input is cut. `buf` needs `pathQuoteSize(text.len)` bytes for all of it.
+pub fn quotePath(buf: []u8, text: []const u8) []const u8 {
+    return quoteWithin(buf, text, null);
+}
+
+/// The bytes `quotePath` may write for a text of `len` bytes: each byte as
+/// at most six (`\u{7F}`), and the quotes.
+pub fn pathQuoteSize(len: usize) usize {
+    return len * 6 + 2;
+}
+
+/// One code point of `text` at `i.*`, U+FFFD for a byte that isn't UTF-8.
+fn nextPoint(text: []const u8, i: *usize) u21 {
+    const at = i.*;
+    const n = std.unicode.utf8ByteSequenceLength(text[at]) catch {
+        i.* = at + 1;
+        return 0xFFFD;
+    };
+    if (at + n > text.len) {
+        i.* = at + 1;
+        return 0xFFFD;
+    }
+    const c = std.unicode.utf8Decode(text[at .. at + n]) catch {
+        i.* = at + 1;
+        return 0xFFFD;
+    };
+    i.* = at + n;
+    return c;
+}
+
+/// `cp` as shown in a message: escaped when it is a control or bidi
+/// character, U+2028 or U+2029, else itself.
+fn shownPoint(tmp: *[12]u8, cp: u21) []const u8 {
+    if (cp < 0x20 or (cp >= 0x7F and cp <= 0x9F) or (cp >= 0x202A and cp <= 0x202E) or
+        (cp >= 0x2066 and cp <= 0x2069) or cp == 0x2028 or cp == 0x2029)
+        return std.fmt.bufPrint(tmp, "\\u{{{X}}}", .{cp}) catch unreachable;
+    const n = std.unicode.utf8Encode(cp, tmp) catch unreachable;
+    return tmp[0..n];
+}
+
+/// The characters `text` takes as shown, escapes included, counting at
+/// most up to `stop`.
+fn shownWidth(text: []const u8, stop: usize) usize {
     var shown: usize = 0;
     var i: usize = 0;
-    w.writeByte('\'') catch return buf[0..0];
-    while (i < text.len) {
-        const cp: u21 = blk: {
-            const n = std.unicode.utf8ByteSequenceLength(text[i]) catch break :blk 0xFFFD;
-            if (i + n > text.len) break :blk 0xFFFD;
-            const c = std.unicode.utf8Decode(text[i .. i + n]) catch break :blk 0xFFFD;
-            i += n - 1;
-            break :blk c;
-        };
-        i += 1;
+    while (i < text.len and shown <= stop) {
         var tmp: [12]u8 = undefined;
-        const piece: []const u8 = if (cp < 0x20 or (cp >= 0x7F and cp <= 0x9F) or (cp >= 0x202A and cp <= 0x202E) or
-            (cp >= 0x2066 and cp <= 0x2069) or cp == 0x2028 or cp == 0x2029)
-            std.fmt.bufPrint(&tmp, "\\u{{{X}}}", .{cp}) catch unreachable
-        else blk: {
-            const n = std.unicode.utf8Encode(cp, &tmp) catch unreachable;
-            break :blk tmp[0..n];
-        };
+        const piece = shownPoint(&tmp, nextPoint(text, &i));
+        shown += std.unicode.utf8CountCodepoints(piece) catch piece.len;
+    }
+    return shown;
+}
+
+fn quoteWithin(buf: []u8, text: []const u8, max: ?usize) []const u8 {
+    var w = std.Io.Writer.fixed(buf);
+    w.writeByte('\'') catch return buf[0..0];
+    // A text that fits whole is shown whole; a longer one is cut with room
+    // for the cut mark within the most.
+    const limit: ?usize = if (max) |m| (if (shownWidth(text, m) <= m) null else m - 1) else null;
+    var shown: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        var tmp: [12]u8 = undefined;
+        const piece = shownPoint(&tmp, nextPoint(text, &i));
         const width = std.unicode.utf8CountCodepoints(piece) catch piece.len;
-        // Leave room for the cut mark within the 40.
-        if (shown + width > 39) {
+        if (limit) |l| if (shown + width > l) {
             w.writeAll("…") catch {};
             break;
-        }
+        };
         w.writeAll(piece) catch break;
         shown += width;
     }
@@ -375,4 +425,16 @@ test "quoteText cuts at 40 characters" {
     try std.testing.expectEqual(@as(usize, 39 + "…".len + 2), q.len);
     try std.testing.expectEqualStrings("'a\\u{1B}b'", quoteText(&buf, "a\x1bb"));
     try std.testing.expectEqualStrings("'A\u{FFFD}\u{FFFD}é'", quoteText(&buf, "A\xff\xc3é"));
+    // Exactly 40 characters fit: not cut.
+    try std.testing.expectEqual(@as(usize, 40 + 2), quoteText(&buf, long[0..40]).len);
+    // An escape that would cross the cut is left out whole, never split
+    // (spec §9 item 2, `security.errors.escape-not-cut`): 36 characters,
+    // then `\u{1B}` (6 characters) would end past the 39th.
+    try std.testing.expectEqualStrings("'" ++ long[0..36] ++ "…'", quoteText(&buf, long[0..36] ++ "\x1b" ++ long[0..10]));
+    // One that ends at the 39th is shown whole, then the cut mark.
+    try std.testing.expectEqualStrings("'" ++ long[0..33] ++ "\\u{1B}…'", quoteText(&buf, long[0..33] ++ "\x1b" ++ long[0..10]));
+    // A path is escaped, never cut.
+    var big: [pathQuoteSize(long.len + 1)]u8 = undefined;
+    const p = quotePath(&big, long ++ "\x1b");
+    try std.testing.expectEqualStrings("'" ++ long ++ "\\u{1B}'", p);
 }

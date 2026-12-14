@@ -80,7 +80,7 @@ What each haus type becomes: [host types](/docs/types#host-types-in-each-languag
 
 **Packages** are crates. For the official ones, add `haus-fmt-money` or `haus-fmt-geo` (`cargo add haus-fmt-money`), and `import @haus-fmt/money (Money)` works; don't rename the dependency. UUIDs are the standard module `std/uuid` (`import std/uuid (Uuid)`, `haus::uuid::Uuid`), no crate needed. **Rules** are written in the schemas, in the [rule language](/docs/checks), a package's in its `schema.haus`, and the generated code always checks them, on the value the schema decoded, before any codec: `Money(19.90, Bitcoin)` is [`rule-rejected`](/docs/errors#rule-rejected) whatever codecs you set, for the type or for a type inside it (your codec for `LatLng` doesn't change what `BBox`'s rule sees). No rule can be turned off or replaced: for another definition, write a type of your own with its own rule. The error's `rejection()` names the type (`Rejection::Rule { type_id: "@haus-fmt/money@1#Currency" }`), so you can map it to a message of your own; its message is the rule's. std/time's rules give [`invalid-time`](/docs/errors#invalid-time) at the string instead. `haus_schema`'s `check_text` checks them too, on the same value as decoding, so checking and decoding accept the same values.
 
-**Codecs** choose your Rust type for a haus type, by its id, in `build.rs`. A codec runs after the type's schema is checked, its rule included, and carries no rule: it may reject more, never less:
+**Codecs** choose your Rust type for a haus type, by its id (your own types by their names, below), in `build.rs`. A codec runs after the type's schema is checked, its rule included, and carries no rule: it may reject more, never less:
 
 ```rust
 haus_build::Config::new()
@@ -91,12 +91,25 @@ haus_build::Config::new()
 
 A codec rejects with its own error type (`type Error = MyError;`, any `std::error::Error + Send + Sync`, or simply `String`). The value is then [`codec-rejected`](/docs/errors#codec-rejected), and your error comes back as the cause: `e.source().and_then(|c| c.downcast_ref::<MyError>())`.
 
+For a type of your own schema files, name the type instead of writing its id: `.codec_for("Money", "crate::Cents")` is the codec for the `Money` the schema compiled defines or imports, wherever its file is (a name it doesn't have fails the build).
+
+```rust
+haus_build::Config::new()
+    .codec_for("Money", "crate::Cents")   // Money of src/shared/money.schema.haus: ./src/shared/money#Money
+    .compile("src/order.schema.haus")?;
+```
+
+Their ids start with `./`, then the file's path from the build's root (by default the crate's directory) without `.schema.haus`, the same in every language: `./src/order#Order` for `Order` in `src/order.schema.haus` (`Order::ID`). So a file's id is never a package's (`@haus-fmt/money@1#Money`) or a standard module's (`std/uuid#Uuid`): a file of yours called `src/std/uuid.schema.haus` defines `./src/std/uuid#Uuid`, and a codec for the standard `Uuid` never runs on it. With `haus_schema`, `schema.definition("Order")` gives a type of the file by name, with its `id`; a schema from text has the ids `./schema#Order`. The entry file's name and the directories from the root to it must be names an import could spell (letters, digits, `_`, `-`, `.`, not `.` first): `My Schema.schema.haus` is [`import-not-found`](/docs/errors#import-not-found). A package's `schema.haus` loaded as the entry file is that package: its types have the package's ids.
+
 A rule that doesn't load (a third-party package's too) fails the build with [`rule-invalid`](/docs/errors#rule-invalid), at its place; a package whose manifest still has the field `rules` of packages 0.2 with [`package-manifest`](/docs/errors#package-manifest). A rule decides on the value the schema decoded: numbers in their decoded spelling (`1.50` as a `Float64` is `1.5`), also in `check_text`. A codec for a type that can't have one (a generic type, a `Stream`) fails the build too. [What haus checks](/docs/checks)
 - **Streams.** `haus::stream::decode::<T, _>(reader)` iterates over any `std::io::Read`; `haus::stream::Reader` takes byte chunks and does no I/O, for async code. `haus::to_string_all` writes a comma after every value, a single one too; to format a log that holds one value so far as a stream, set `FormatOptions { stream: true, .. }` (`haus fmt --stream`). [Logs and streams](/docs/tours/streams)
 - **JSON.** `haus::json::to_string(&order)` writes schema-based JSON (`{"id":"7",…}`), `haus::json::from_str` reads it. [Coming from JSON](/docs/from-json)
 - **Integers.** `Int` is `haus::Int`, any size, kept as its digits; `to_i64()` and `to_i128()` convert it. Use `Int64` in the schema for a native integer.
 - **Secrets.** `Secret a` is `haus::Secret<A>`: `Debug` and `Display` print `<redacted>`, `expose()` gives the value. Encoding refuses a secret (`cannot-encode`, at the secret) unless you ask for it: `haus::to_string_with(&config, haus::Encoder::default().reveal_secrets())`. Decoded at runtime with `haus_schema`, a value is a `Decoded` that hides its secrets the same way; `reveal()` makes it a `haus::Value`. [Config and secrets](/docs/tours/secrets)
 - **Limits.** `haus::Limits` holds the spec's limits; the `_with` functions take other ones. The depth is at most 256.
+- **Checking.** `Schema::check_text_report` reports at most `MAX_ERRORS` (200) errors and, counted apart, `MAX_HINTS` (200) hints; `stopped` says it stopped at the errors' cap, and `hints_left_out` counts the hints past theirs, which don't stop the check. An issue's `path` is whole; `shown_path()` cuts each key at 40 characters, as `haus check` shows it.
+- **Files.** A relative import is walked on handles on Unix: each directory is opened in the one before it without following a link, and the file in the last one, so a directory swapped for a link while the schema loads is never followed. On Windows the walk is by path (each name checked for a reparse point) and Rust's standard library has no stable file identity: a file is compared with the one checked by its size, creation time and last write time, and a regular file swapped in between with all three the same isn't told apart.
+- **Official packages.** A crate whose `package.haus` says `@haus-fmt/money` or `@haus-fmt/geo` must be the official package byte for byte (else [`duplicate-package`](/docs/errors#duplicate-package)), and any other name in the scope `@haus-fmt/` is [`package-manifest`](/docs/errors#package-manifest).
 - **Errors.** Each has a `haus::ErrorCode` with `hint()` and `docs()`, and `to_json()` gives the JSON form. [Error codes](/docs/errors)
 
 ## More

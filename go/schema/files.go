@@ -345,6 +345,60 @@ func (c *fileCache) manifest(at place) (Manifest, string, error) {
 // packages at its real path. missingWhy says why a missing one is missing.
 func (c *fileCache) schemaText(at place, name string, kind fileKind, missingWhy func() string) (string, error) {
 	path, r := c.open(at, name, kind)
+	return c.textOf(path, r, kind, missingWhy)
+}
+
+// walkedText reads the file of a relative import at path (a real path),
+// which a walk by handle reached and opened as last: read from that handle,
+// unless the file was read already. Where the walk is by path (last is
+// nil), the file is opened by its path.
+func (c *fileCache) walkedText(path string, last *lastFile, missingWhy func() string) (string, error) {
+	if last == nil {
+		return c.schemaText(onDisk(filepath.Dir(path)), filepath.Base(path), kindSchema, missingWhy)
+	}
+	r, ok := c.opened[path]
+	if !ok {
+		r = last.read(max(MaxFile, MaxManifest))
+		if r.state == opened {
+			c.opened[path] = r
+		}
+	}
+	return c.textOf(path, within(r, kindSchema), kindSchema, missingWhy)
+}
+
+// lastFile is the file at the end of a walk by handle, opened (with what
+// Lstat saw of it before it was opened) or why it wasn't, not read yet: the
+// checks after the walk come first.
+type lastFile struct {
+	f      *os.File
+	before fs.FileInfo
+	state  openState
+	err    string
+}
+
+func (l *lastFile) close() {
+	if l != nil && l.f != nil {
+		_ = l.f.Close()
+	}
+}
+
+// read reads it: a regular file, the one Lstat saw, of at most limit bytes.
+func (l *lastFile) read(limit int64) openResult {
+	if l.f == nil {
+		return openResult{state: l.state, err: l.err}
+	}
+	fi, err := l.f.Stat()
+	switch {
+	case err != nil:
+		return openResult{state: failed, err: errorText(err)}
+	case !fi.Mode().IsRegular() || !os.SameFile(l.before, fi):
+		return openResult{state: notRegular}
+	}
+	return readOpened(l.f, fi.Size(), limit)
+}
+
+// textOf is the text of the schema file at path, read as r.
+func (c *fileCache) textOf(path string, r openResult, kind fileKind, missingWhy func() string) (string, error) {
 	switch r.state {
 	case opened:
 		return string(r.bytes), nil
@@ -435,61 +489,52 @@ func (c *fileCache) readRelative(module, from string) (*source, error) {
 	base := filepath.Dir(from)
 	for len(names) > 0 && names[0] == ".." {
 		if base == c.root || !inside(c.root, base) {
-			return nil, newError(haus.CodeImportOutsideRoot, "%s goes above the root directory of the build: a relative import "+
-				"stays inside it (give the build a root option that contains both files, or import a package)", quote(module))
+			// The path it resolves to from the root, on the text (spec §13.3, packages.root.import-in-messages).
+			target := filepath.Join(append([]string{base}, names...)...)
+			return nil, newError(haus.CodeImportOutsideRoot, "%s is above the root directory of the build: a relative import "+
+				"stays inside it (give the build a root option that contains both files, or import a package)", c.show(target))
 		}
 		base, names = filepath.Dir(base), names[1:]
 	}
-	path, err := c.walk(base, names)
+	// By handle where the platform can (spec §13.3, packages.files.walk-by-handle).
+	path, last, err := c.walkFile(base, names)
 	if err != nil {
 		return nil, err
 	}
+	defer last.close()
 	// An application's file doesn't reach into a package: it imports the package by name.
 	if err := c.inPackage(path); err != nil {
 		return nil, err
 	}
-	text, err := c.schemaText(onDisk(filepath.Dir(path)), filepath.Base(path), kindSchema,
-		func() string { return "file not found: " + c.show(path) })
+	text, err := c.walkedText(path, last, func() string { return "file not found: " + c.show(path) })
 	if err != nil {
 		return nil, err
 	}
 	return &source{path: path, text: text}, nil
 }
 
-// walk returns the path names lead to from the real directory dir, walked
-// down one name at a time (spec §13.3, "Resolution"): each name listed by
-// its directory byte for byte (on file systems that ignore case or Unicode
-// normalization, ./Billing/common would find billing/common.schema.haus,
-// and on Windows ./sub./x would find sub/x; a directory that can't be listed
-// lists no name), and none a symbolic link, checked without following it
-// (os.Lstat), so nothing behind a link is looked at; each name but the last
-// a directory. The path reached has no links: it is a real path.
-func (c *fileCache) walk(dir string, names []string) (string, error) {
-	wanted := filepath.Join(append([]string{dir}, names...)...)
-	at := dir
-	for i, name := range names {
-		ok, err := c.lists(at, name)
-		switch {
-		case err != nil:
-			return "", notFound("file not found: %s (the directory of %s can't be listed: %s)",
-				c.show(wanted), quote(name), errorText(err))
-		case !ok:
-			return "", notFound("file not found: %s (no %s in its directory: names are spelled as the directory lists them)",
-				c.show(wanted), quote(name))
-		}
-		at = filepath.Join(at, name)
-		fi, err := os.Lstat(at)
-		switch {
-		case err != nil:
-			return "", notFound("file not found: %s: %s", c.show(wanted), errorText(err))
-		case isLink(fi):
-			return "", notFound("%s is a symbolic link: a relative import follows no link, and nothing behind it is read",
-				quote(name))
-		case i < len(names)-1 && !fi.IsDir():
-			return "", notFound("file not found: %s (%s is not a directory)", c.show(wanted), quote(name))
-		}
-	}
-	return at, nil
+// The messages of a walk down a relative import's names; wanted is the
+// path it walks to.
+
+func (c *fileCache) unlistable(wanted, name string, err error) error {
+	return notFound("file not found: %s (the directory of %s can't be listed: %s)", c.show(wanted), quote(name), errorText(err))
+}
+
+func (c *fileCache) unspelled(wanted, name string) error {
+	return notFound("file not found: %s (no %s in its directory: names are spelled as the directory lists them)",
+		c.show(wanted), quote(name))
+}
+
+func linkMet(name string) error {
+	return notFound("%s is a symbolic link: a relative import follows no link, and nothing behind it is read", quote(name))
+}
+
+func (c *fileCache) notADir(wanted, name string) error {
+	return notFound("file not found: %s (%s is not a directory)", c.show(wanted), quote(name))
+}
+
+func (c *fileCache) walkFailed(wanted string, err error) error {
+	return notFound("file not found: %s: %s", c.show(wanted), errorText(err))
 }
 
 // inPackage fails if the file at path (a real path inside the root) is in a
@@ -505,7 +550,7 @@ func (c *fileCache) inPackage(path string) error {
 		case err != nil:
 			return notFound("whether %s is a package's directory can't be checked (it can't be listed); it is not read", c.show(d))
 		case ok:
-			return newError(haus.CodePackagePath, "the file is in the package directory %s: import the package by its name", c.show(d))
+			return newError(haus.CodePackagePath, "%s is in the package directory %s: import the package by its name", c.show(path), c.show(d))
 		case d == c.root || filepath.Dir(d) == d:
 			return nil
 		}
@@ -547,9 +592,37 @@ func packageOfFile(path string, files *fileCache) (*foundPackage, error) {
 	return &foundPackage{manifest: m, dir: files.show(dir), manifestText: text}, nil
 }
 
+// entryNames checks the names on the entry file's path from the build's
+// root (rel, /-separated: its directories and its own name) are path names
+// as an import spells them (grammar.ebnf path_name), so that every id has
+// one form (spec §13.3, packages.identity.entry-names): else
+// import-not-found, naming the first that isn't, before the file is read.
+func entryNames(rel string) error {
+	for name := range strings.SplitSeq(rel, "/") {
+		if !isPathName(name) {
+			return notFound("\"%s\" on the entry file's path is not a name an import can spell (a letter, digit, _ or - first, "+
+				"then letters, digits, _ . -): its types would have no id", quote(name))
+		}
+	}
+	return nil
+}
+
+// isPathName reports whether name is a path name: [A-Za-z0-9_-][A-Za-z0-9_.-]*.
+func isPathName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		ok := 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '_' || b == '-' || b == '.' && i > 0
+		if !ok {
+			return false
+		}
+	}
+	return name != ""
+}
+
 // relativeID returns the id of a file outside packages: its path from
-// base, /-separated, without the extension (billing/common,
-// ../shared/money). Different files have different ids.
+// base (the build's root), /-separated, without .schema.haus at its end
+// (billing/common; an entry file app.haus keeps its whole name). Different
+// files have different ids.
 func relativeID(base, path string) string {
 	rel, err := filepath.Rel(base, path)
 	if err != nil {

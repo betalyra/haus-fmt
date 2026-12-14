@@ -1,4 +1,4 @@
-import Haus.RuleLang.Proofs.Glushkov
+import Haus.RuleLang.Proofs.FollowTD
 
 /-!
 # The automaton `Core.auto` builds is Glushkov's
@@ -379,17 +379,21 @@ theorem auto_edges (e : Core) :
     intro p hp; rw [hpos, List.mem_range'] at hp; omega
   refine ⟨fun s q t => ?_, fun s t => ?_, fun q c => ?_⟩
   · cases s with
-    | none => exact Iff.rfl
+    | none =>
+      show (q, t) ∈ ((e.number 0).1.flw).1.first ↔ _
+      rw [flw_fst, fl_first]; exact Iff.rfl
     | some p =>
-      show (q, t) ∈ (groupFollow (e.number 0).2 (glushkov (e.number 0).1).follow).getD p [] ↔ _
-      rw [mem_groupFollow, number_snd]
+      show (q, t) ∈ (groupFollow (e.number 0).2 (((e.number 0).1.flw).2 [] [])).getD p [] ↔ _
+      rw [mem_groupFollow, number_snd, mem_flw_nil]
       simp only [Gl.edges, Nat.zero_add]
       exact ⟨fun h => h.2, fun h => ⟨inRange _ (wa _ _ _ h).1, h⟩⟩
   · cases s with
-    | none => exact Iff.rfl
+    | none =>
+      show t ∈ ((e.number 0).1.flw).1.empty ↔ _
+      rw [flw_fst, fl_empty]; exact Iff.rfl
     | some p =>
-      show t ∈ (List.foldl _ (Array.replicate (e.number 0).2 []) (glushkov (e.number 0).1).last).getD p [] ↔ _
-      rw [mem_lastTable, number_snd]
+      show t ∈ (List.foldl _ (Array.replicate (e.number 0).2 []) ((e.number 0).1.flw).1.last).getD p [] ↔ _
+      rw [mem_lastTable, number_snd, flw_fst, fl_last]
       simp only [Gl.edges, Nat.zero_add]
       exact ⟨fun h => h.2, fun h => ⟨inRange _ (la _ _ h), h⟩⟩
   · show ((e.number 0).1.sets.toArray.getD q []).mem c = true ↔ _

@@ -58,7 +58,7 @@ fn exampleFails(gpa: Allocator, arena: Allocator, def: *const haus.schema.Def, t
         for (try haus.decoding.checkWith(gpa, arena, def, text, .{ .codecs = cs })) |i| if (i.kind == .err) try errs.append(arena, i);
         if (ex.ok) {
             const v = decoded catch return std.fmt.allocPrint(arena, "rejected: {s} {s}", .{ d.code.name(), d.message() });
-            _ = haus.decoding.encode(arena, def, v, .{ .diagnostic = &d, .codecs = cs }) catch return std.fmt.allocPrint(arena, "not encoded: {s}", .{d.message()});
+            _ = haus.decoding.encode(arena, def, v, .{ .diagnostic = &d, .codecs = cs, .reveal_secrets = true }) catch return std.fmt.allocPrint(arena, "not encoded: {s}", .{d.message()});
             if (errs.items.len != 0) return "the check-only mode rejects it";
             continue;
         }
@@ -110,6 +110,17 @@ pub fn main(init: std.process.Init) !void {
             if (!std.mem.eql(u8, a, b)) break false;
         } else true;
         if (!same) try out.fail("std/{s} defines other types than StdModule.types lists", .{m.name});
+    }
+
+    // The load cost of spec/rules.md §7.8, against its worked example: the
+    // candidate ipv6.rules of the rules suite.
+    {
+        const path = try std.fs.path.join(arena, &.{ spec, "..", "test-suite", "rules", "candidates", "ipv6.rules" });
+        const text = try cwd.readFileAlloc(io, path, arena, .unlimited);
+        var d: haus.Diagnostic = .{};
+        const s = haus.schema.load(arena, text, .{ .diagnostic = &d }) catch return out.fail("ipv6.rules doesn't load: {f}", .{d});
+        if (s.load_cost != 2_549_650) try out.fail("ipv6.rules costs {d}, the spec says 2,549,650", .{s.load_cost});
+        try out.w.print("ipv6.rules: load cost {d}\n", .{s.load_cost});
     }
 
     // The rules' examples, as an application meets the values.

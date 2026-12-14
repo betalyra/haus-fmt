@@ -205,3 +205,74 @@ Case {
   mode: Explicit { folders: ["schemas"] },
   expect: Err { code: "duplicate-package", mentions: ["@haus-fmt/geo"] },
 },
+
+// ── the reserved scope @haus-fmt/ (packages.md §3; security round 2, D7) ────
+
+Case {
+  name: "official-scope-reserved",
+  about: "a package given by its directory that calls itself @haus-fmt/uuid, which is no official package (std/uuid replaced it): its manifest breaks the rules of name",
+  files: [
+    File("app/app.schema.haus", "import @haus-fmt/uuid@1 (Uuid)\ntype Root = { id: Uuid }"),
+    Package("vendor/uuid", "@haus-fmt/uuid", "1.0.0", "type Uuid = closed < Uuid String >"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/uuid"] },
+  expect: Err { code: "package-manifest", mentions: ["@haus-fmt/uuid"] },
+},
+
+Case {
+  name: "official-scope-reserved-not-imported",
+  about: "the same package given by its directory, imported by no schema: still package-manifest",
+  files: [
+    File("app/app.schema.haus", "type Root = { id: String }"),
+    Package("vendor/money2", "@haus-fmt/money2", "1.0.0", "type Money = closed < Money Decimal >"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/money2"] },
+  expect: Err { code: "package-manifest", mentions: ["@haus-fmt/money2"] },
+},
+
+Case {
+  name: "official-scope-reserved-in-a-folder",
+  about: "in a folder, such a package is skipped as any manifest that breaks the rules: the import isn't found, and its message names the subdirectory",
+  files: [
+    File("app/app.schema.haus", "import @haus-fmt/uuid@1 (Uuid)\ntype Root = { id: Uuid }"),
+    Package("schemas/uuid", "@haus-fmt/uuid", "1.0.0", "type Uuid = closed < Uuid String >"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { folders: ["schemas"] },
+  expect: Err { code: "import-not-found", mentions: ["schemas/uuid"] },
+},
+
+// ── the load cost of a schema, all its files together (rules.md §7.8; security round 2, D12) ──
+// `big` is 1024 literal characters: 2054 nodes, each use costs 2,099,206; 7 uses load, 8 don't.
+
+Case {
+  name: "rules-load-cost-files-together",
+  about: "the entry file and a package each use a pattern of 1024 characters 5 times (its definition and 4 is): each file alone is under the budget of 2^24, the two together pass it: rule-too-large, at whichever use a binding reaches last (places are not compared)",
+  files: [
+    File("app/app.schema.haus", "import @acme/codes@1 (Code)\npattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\ntype Tag = closed < Tag String >\n  by \"long\"\n  where Tag(s): s is big, s is big, s is big, s is big\n  ok  Tag(\"a\")\n  bad Tag(\"\")\ntype Root = { code: Code, tag: Tag }"),
+    Package("vendor/codes", "@acme/codes", "1.0.0", "pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\ntype Code = closed < Code String >\n  by \"long\"\n  where Code(s): s is big, s is big, s is big, s is big\n  ok  Code(\"a\")\n  bad Code(\"\")"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/codes"] },
+  expect: Err { code: "rule-too-large" },
+},
+
+Case {
+  name: "rules-load-cost-each-file-once",
+  about: "a package reached twice (by the entry file and through another package) counts once: its 4 uses and the other package's 3 are 7, under the budget",
+  files: [
+    File("app/app.schema.haus", "import @acme/big@1 (Big)\nimport @acme/mid@1 (Mid)\ntype Root = { big: Big, mid: Mid }"),
+    Package("vendor/big", "@acme/big", "1.0.0", "pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\ntype Big = closed < Big String >\n  by \"long\"\n  where Big(s): s is big, s is big, s is big\n  ok  Big(\"a\")\n  bad Big(\"\")"),
+    Package("vendor/mid", "@acme/mid", "1.0.0", "import @acme/big@1 (Big)\npattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\ntype Mid = closed < Mid String >\n  by \"long\"\n  where Mid(s): s is big, s is big\n  ok  Mid(\"a\")\n  bad Mid(\"\")\ntype Pair = { big: Big, mid: Mid }"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/big", "vendor/mid"] },
+  expect: Ok { packages: ["@acme/big@1.0.0", "@acme/mid@1.0.0"] },
+},

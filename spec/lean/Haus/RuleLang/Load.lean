@@ -5,6 +5,12 @@ import Haus.RuleLang.Eval
 import Std.Data.HashSet
 -- For its `@[csimp]` lemma: the compiled code checks ambiguity with `Auto.ambiguousFast`.
 import Haus.RuleLang.Proofs.AmbiguityFast
+-- The ambiguity check loading runs (`Core.ambiguityCheck`, the masked pair search, proven `ambiguous`).
+import Haus.RuleLang.Proofs.MaskedSearch
+-- For their `@[csimp]` lemmas: the compiled code builds automata with `Core.autoFast` and runs the
+-- masked search on bit rows (`Auto.maskedCF`).
+import Haus.RuleLang.Proofs.AutoFast
+import Haus.RuleLang.Proofs.MaskedFast
 
 /-!
 # Loading a rules file (draft, "Compiling a schema with rules")
@@ -31,8 +37,9 @@ draft's order, each over the whole definition:
 5. **Intervals** (`ivOf`): every integer expression within 64 bits;
    capture ranges evaluated, never empty.
 6. **Patterns**: expanded (`expand`), the position automaton built, and
-   ambiguity decided (`Auto.ambiguous`, which the compiled code computes
-   as `Auto.ambiguousFast`); a tag pattern accepts only tags.
+   ambiguity decided (`Auto.ambiguous`: first a node with two empty
+   readings, `Core.emp`, then the masked pair search, `Core.ambiguityCheck`,
+   both proven to give its verdict); a tag pattern accepts only tags.
    A tag clause's pattern goes through steps 3 to 6 as an `is` pattern does,
    and its named patterns' conditions count toward the condition nodes
    (rules.md §4.3, §7.4).
@@ -95,6 +102,22 @@ def Core.shift (n : Nat) : Core → Core
   | .opt a => .opt (a.shift n)
   | .star a => .star (a.shift n)
   | .tag k a => .tag (k + n) (a.shift n)
+
+theorem Core.shift_zero : ∀ (e : Core), e.shift 0 = e
+  | .eps | .sym _ _ => rfl
+  | .seq a b | .alt a b => by simp [Core.shift, Core.shift_zero a, Core.shift_zero b]
+  | .opt a | .star a => by simp [Core.shift, Core.shift_zero a]
+  | .tag k a => by simp [Core.shift, Core.shift_zero a]
+
+/-- `Core.shift`, without copying the pattern when nothing moves. The compiled code runs it (`shift_eq_fast`). -/
+def Core.shiftFast (n : Nat) (e : Core) : Core := if n = 0 then e else e.shift n
+
+@[csimp] theorem shift_eq_fast : @Core.shift = @Core.shiftFast := by
+  funext n e
+  unfold Core.shiftFast
+  split
+  · next h => subst h; exact Core.shift_zero e
+  · rfl
 
 /-- What the limits read of a pattern, computed without expanding it (step 4). -/
 structure PatFacts where
@@ -171,6 +194,18 @@ def maxDigits : Nat := 18
 def maxCondNodes : Nat := 4096
 def maxNesting : Nat := 128
 def maxExamples : Nat := 64
+
+/--
+The load budget `B` of one file (rules.md §7.8): the most the pattern uses
+of a file (its `is` conditions, tag clauses and named patterns' definitions)
+may cost together, each use `N + P · (P + R)` (`useCost`). This is the one
+place to change it. Loading reads it through `LoadEval.budget`, whose
+default it is, so tests can load with a smaller one.
+-/
+def loadBudget : Nat := 2 ^ 24
+
+/-- The characters of a text (`by`, `otherwise`), after escapes (rules.md §4.1, §7.1). -/
+def maxTextLength : Nat := 512
 
 /-! ## Small helpers -/
 
@@ -435,6 +470,80 @@ def patLimits (env : Env) (f : PatFacts) (p : Pat) : Load Unit := do
   check (f.caps ≤ maxCaptures) .tooLarge s!"more than {maxCaptures} captures"
   check (f.depth ≤ maxNesting) .tooLarge s!"nested deeper than {maxNesting} levels"
 
+/-! ## The load cost (D2, counted in step 4, before any automaton is built)
+
+One use of a pattern (an `is`, a tag clause's pattern) costs
+`N + P · (P + R)` (D11): `N` its nodes as §7.2 counts them (`patFacts`'
+`nodes`, named patterns inlined), `P` its positions as §7.3 counts them
+(`patFacts`' `positions`), `R` the sum over its positions of the ranges of that
+position's set: one for a literal code point or a range, a set's ranges
+after merging (a `chars` set as defined, a built-in one as it is). The load
+cost of a file is the sum over its uses, each use counted (a named pattern
+used twice counts twice); over the budget it is `rule-too-large`. -/
+
+/-- The ranges of a set, sorted, with overlapping or adjacent ranges joined. -/
+def CharSet.merged (s : CharSet) : CharSet :=
+  ((s.mergeSort fun a b => a.1 ≤ b.1).foldl (fun (acc : CharSet) (r : Nat × Nat) => match acc with
+    | (lo, hi) :: rest => if r.1 ≤ hi + 1 then (lo, max hi r.2) :: rest else r :: acc
+    | [] => [r]) []).reverse
+
+/-- `R` of an expanded pattern: its positions' ranges after merging. -/
+def Core.ranges (e : Core) : Nat := (e.sets.map fun s => s.merged.length).sum
+
+/-- `R` of a pattern, computed as `patFacts` computes `P`, without expanding it. -/
+def patRanges (env : Env) : Pat → Nat
+  | .lit s => s.length
+  | .range _ _ => 1
+  | .name n => match env.class? n with
+    | some s => s.merged.length
+    | none => match env.lookup n with
+      | some (.pat P) => P.core.ranges
+      | _ => 0
+  | .group p | .opt p | .star p | .cap _ p _ => patRanges env p
+  | .seq ps | .alt ps => (ps.attach.map fun ⟨p, _⟩ => patRanges env p).sum
+  | .count p _ (some hi) => hi * patRanges env p
+  | .count p lo none => (lo + 1) * patRanges env p
+termination_by p => sizeOf p
+decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
+
+/-- The cost of one use of the pattern `p`: `N + P · (P + R)` (rules.md §7.8, D11). -/
+def useCost (env : Env) (p : Pat) : Nat :=
+  let f := patFacts env p
+  f.nodes + f.positions * (f.positions + patRanges env p)
+
+/-- The cost of a type's rule: its tag clause's pattern and every `is` of its case clauses. -/
+def ruleCost (env : Env) (clauses : List Clause) : Nat :=
+  (clauses.map fun
+    | .tag p _ => useCost env p
+    | .case _ conds => (conds.map fun cd => match cd.body with
+      | .is _ p => useCost env p
+      | .expr _ => 0).sum).sum
+
+/-! ## Texts (rules.md §4.1): `by` and `otherwise` -/
+
+/-- A text holds no control character (C0, DEL, C1), no bidirectional control, neither U+2028 nor U+2029. -/
+def textOk (s : String) : Bool :=
+  s.toList.all fun c =>
+    let n := c.toNat
+    !(n ≤ 0x1F || (0x7F ≤ n && n ≤ 0x9F) || (0x202A ≤ n && n ≤ 0x202E) || (0x2066 ≤ n && n ≤ 0x2069)
+      || n == 0x2028 || n == 0x2029)
+
+/-- The `otherwise` texts of conditions. -/
+def condTexts (cs : List Cond) : List String := cs.filterMap (·.msg)
+
+/-- The texts of a rule: its `by` and every `otherwise`, in source order. -/
+def ruleTexts (r : Rule) : List String :=
+  r.source :: r.clauses.flatMap fun
+    | .tag _ m => m.toList
+    | .case _ cs => condTexts cs
+
+/-- Step 3's check of texts (`rule-invalid`) and step 4's (`rule-too-large`). -/
+def textsChars (ts : List String) : Load Unit :=
+  check (ts.all textOk) .invalid "a text with a control or bidirectional character, U+2028 or U+2029"
+
+def textsLength (ts : List String) : Load Unit :=
+  check (ts.all (·.length ≤ maxTextLength)) .tooLarge s!"a text of more than {maxTextLength} characters"
+
 /-! ## Scope and kinds (step 3) -/
 
 /--
@@ -539,6 +648,205 @@ def kindOf (env : Env) : Nat → List (String × Var) → Expr → KindM Kind
           pure r
       | none => bad s!"{f} is not a function defined before"
 
+/-! ### Looking up functions, faster (R1-M4)
+
+`kindOf` finds a function with `Env.fn?`, a walk down the definitions,
+newest first, at every call it checks: through a chain of `n` functions
+(`fn f_i(x) = f_(i−1)(x)`) that is `n²/2` steps. The compiled code runs
+`kindOfFast` (`kindOf_eq_fast`): `kindOf` with the definitions looked up
+in an index made for each expression it is called on, in chunks of 1, 2,
+4, … definitions, each chunk indexed when a lookup first reaches it
+(`Thunk`), so the index costs at most twice the walk to the oldest
+function the expression reaches, once. -/
+
+/-- The first entry of each name of `seg`, in a hash map. -/
+def segIndex (seg : Env) : Std.HashMap String Entry :=
+  seg.foldr (fun (p : String × Entry) m => m.insert p.1 p.2) {}
+
+theorem segIndex_get (seg : Env) (g : String) : (segIndex seg)[g]? = seg.lookup g := by
+  induction seg with
+  | nil => simp [segIndex]
+  | cons p seg ih =>
+    obtain ⟨n, e⟩ := p
+    simp only [segIndex, List.foldr_cons] at ih ⊢
+    rw [Std.HashMap.getElem?_insert, ih, List.lookup_cons]
+    by_cases h : n = g
+    · subst h; simp
+    · have h1 : (n == g) = false := by simpa using h
+      have h2 : (g == n) = false := by simpa using Ne.symm h
+      simp [h1, h2]
+
+/-- A chunk: the index of a segment of the definitions, and the definitions after it, computed when first needed. -/
+abbrev Chunk := Thunk (Std.HashMap String Entry × Env)
+
+/-- `k + 1` chunks of `rest`: segments of `size`, `2 · size`, …, the last one everything left. -/
+def mkChunks : Nat → Nat → Thunk Env → List Chunk
+  | 0, _, rest => [Thunk.mk fun _ => (segIndex rest.get, [])]
+  | k + 1, size, rest =>
+    let t : Chunk := Thunk.mk fun _ => (segIndex (rest.get.take size), rest.get.drop size)
+    t :: mkChunks k (2 * size) (Thunk.mk fun _ => t.get.2)
+
+/-- A name looked up through the chunks, in order. -/
+def findIn : List Chunk → String → Option Entry
+  | [], _ => none
+  | t :: ts, g => match t.get.1[g]? with
+    | some e => some e
+    | none => findIn ts g
+
+theorem lookup_take_none {g : String} : ∀ (l : Env) (n : Nat), (l.take n).lookup g = none →
+    l.lookup g = (l.drop n).lookup g
+  | [], _, _ => by simp
+  | _ :: _, 0, _ => by simp
+  | (m, e) :: l, n + 1, h => by
+    show (match g == m with | true => some e | false => l.lookup g) = (l.drop n).lookup g
+    have h' : (match g == m with | true => some e | false => (l.take n).lookup g) = none := h
+    cases hgm : (g == m) with
+    | true => rw [hgm] at h'; cases h'
+    | false => rw [hgm] at h'; exact lookup_take_none l n h'
+
+theorem lookup_take_some {g : String} {e : Entry} : ∀ (l : Env) (n : Nat), (l.take n).lookup g = some e →
+    l.lookup g = some e
+  | [], _, h => by simp at h
+  | _ :: _, 0, h => by simp at h
+  | (m, e') :: l, n + 1, h => by
+    show (match g == m with | true => some e' | false => l.lookup g) = some e
+    have h' : (match g == m with | true => some e' | false => (l.take n).lookup g) = some e := h
+    cases hgm : (g == m) with
+    | true => rw [hgm] at h'; exact h'
+    | false => rw [hgm] at h'; exact lookup_take_some l n h'
+
+theorem findIn_mkChunks (g : String) : ∀ (k size : Nat) (rest : Thunk Env),
+    findIn (mkChunks k size rest) g = rest.get.lookup g
+  | 0, _, rest => by
+    show (match (segIndex rest.get)[g]? with | some e => some e | none => findIn [] g) = _
+    rw [segIndex_get]
+    cases rest.get.lookup g <;> rfl
+  | k + 1, size, rest => by
+    show (match (segIndex (rest.get.take size))[g]? with
+      | some e => some e
+      | none => findIn (mkChunks k (2 * size) (Thunk.mk fun _ => rest.get.drop size)) g) = _
+    rw [segIndex_get]
+    cases he : (rest.get.take size).lookup g with
+    | some e => exact (lookup_take_some _ _ he).symm
+    | none =>
+      show findIn (mkChunks k (2 * size) (Thunk.mk fun _ => rest.get.drop size)) g = _
+      rw [findIn_mkChunks g k (2 * size), lookup_take_none _ _ he]
+      rfl
+
+/-- The definitions, chunked for lookups: 63 chunks, of 1, 2, 4, … definitions. -/
+def fnIndex (env : Env) : List Chunk := mkChunks 62 1 (Thunk.mk fun _ => env)
+
+/-- `Env.fn?`, through the chunks. -/
+def fnLook (cs : List Chunk) (f : String) : Option FnEntry :=
+  match findIn cs f with
+  | some (.fn F) => some F
+  | _ => none
+
+theorem fnLook_fnIndex (env : Env) (f : String) : fnLook (fnIndex env) f = env.fn? f := by
+  simp only [fnLook, fnIndex, findIn_mkChunks, Env.fn?, Thunk.get]
+
+/-- `kindOf`, with the functions found by `look` instead of `Env.fn?`. -/
+def kindOfL (look : String → Option FnEntry) : Nat → List (String × Var) → Expr → KindM Kind
+  | 0, _, _ => bad "expressions nested too deep"
+  | n + 1, ctx, e =>
+    let k := kindOfL look n ctx
+    match e with
+    | .num _ => pure .int
+    | .str _ => pure .text
+    | .var x => match ctx.lookup x with
+      | some v => do
+        need (!v.capture || v.present) s!"the capture {x} may be absent: write has({x}) or {x} ?? …"
+        pure v.kind
+      | none => bad s!"{x} is not defined here"
+    | .paren a => k a
+    | .neg a => do need ((← k a) == .int) "- on a non-integer"; pure .int
+    | .bin op a b => do
+      need ((← k a) == .int && (← k b) == .int) "arithmetic on integers only"
+      match op with
+      | .mul => need ((isLit a).isSome || (isLit b).isSome) "* by a literal only"
+      | .div | .mod => need (match b with | .num m => m > 0 | _ => false) "div and mod by a positive literal only"
+      | _ => pure ()
+      pure .int
+    | .cmp op a b => do
+      let ka ← k a
+      let kb ← k b
+      let ok := match ka, kb with
+        | .int, .int => true
+        | .text, .text => op == .eq || op == .ne
+        | .cmp t, .cmp t' => t == t'
+        | .cmp t, _ => (isLit b).any (litFits t)
+        | _, .cmp t => (isLit a).any (litFits t)
+        | _, _ => false
+      need ok "a comparison of two different kinds"
+      pure .bool
+    | .range a lo hi => do
+      match ← k a with
+      | .int => need ((← k lo) == .int && (← k hi) == .int) "a range of integers needs integer ends"
+      | .cmp t =>
+        let ok := (isLit lo).any (litFits t) && (isLit hi).any (litFits t)
+        need ok "a range on a compared-only number has literal ends"
+      | _ => bad "in a..b on a non-number"
+      pure .bool
+    | .set a ls => do
+      let ok := match ← k a with
+        | .int => ls.all fun | .num _ => true | _ => false
+        | .text => ls.all fun | .str _ => true | _ => false
+        | .cmp t => ls.all fun | .num m => litFits t m | _ => false
+        | _ => false
+      need ok "a set of literals of another kind"
+      pure .bool
+    | .not a => do need ((← k a) == .bool) "not on a non-condition"; pure .bool
+    | .and a b | .or a b => do
+      need ((← k a) == .bool && (← k b) == .bool) "and/or on a non-condition"; pure .bool
+    | .ite c a b => do
+      need ((← k c) == .bool) "if on a non-condition"
+      let ka ← k a
+      need (ka == (← k b) && (ka == .int || ka == .bool)) "if chooses between two integers or two conditions"
+      pure ka
+    | .dflt x d => match ctx.lookup x, d with
+      | some v, .num _ => do need (v.capture && v.kind == .int) s!"{x} ?? needs an integer capture"; pure .int
+      | some v, .str _ => do need (v.capture && v.kind == .text) s!"{x} ?? needs a text capture"; pure .text
+      | none, _ => bad s!"{x} is not defined here"
+    | .call "has" as => match as with
+      | [.var x] => match ctx.lookup x with
+        | some v => do need v.capture "has(…) takes a capture"; pure .bool
+        | none => bad s!"{x} is not defined here"
+      | _ => bad "has(…) takes one capture"
+    | .call "len" as => match as with
+      | [a] => do
+        let ka ← k a
+        need (ka == .text || ka == .bytes) "len(…) of a text or bytes"
+        pure .int
+      | _ => bad "len(…) takes one argument"
+    | .call f as => match look f with
+      | some F => do
+        need (as.length == F.params.length) s!"{f} takes {F.params.length} arguments"
+        let ks ← as.mapM k
+        match (← get).lookup (f, ks) with
+        | some r => pure r
+        | none =>
+          need ((← get).all (·.1.1 != f)) s!"{f} was called before with arguments of other kinds"
+          let r ← kindOfL look n (F.params.zip (ks.map fun kd => ({ kind := kd } : Var))) F.body
+          modify ((((f, ks), r)) :: ·)
+          pure r
+      | none => bad s!"{f} is not a function defined before"
+
+theorem kindOfL_eq (env : Env) (look : String → Option FnEntry) (hl : ∀ f, look f = env.fn? f) :
+    ∀ n, kindOfL look n = kindOf env n
+  | 0 => by funext ctx e; simp only [kindOfL, kindOf]
+  | n + 1 => by
+    have ih := kindOfL_eq env look hl n
+    funext ctx e
+    simp only [kindOfL, kindOf, ih, hl]
+
+/-- `kindOf` with the functions looked up in `fnIndex`. -/
+def kindOfFast (env : Env) (n : Nat) (ctx : List (String × Var)) (e : Expr) : KindM Kind :=
+  kindOfL (fnLook (fnIndex env)) n ctx e
+
+@[csimp] theorem kindOf_eq_fast : @kindOf = @kindOfFast := by
+  funext env n ctx e
+  simp only [kindOfFast, kindOfL_eq env _ (fnLook_fnIndex env)]
+
 /-- A condition's kind must be a condition. -/
 def condKind (env : Env) (fuel : Nat) (ctx : List (String × Var)) (e : Expr) : KindM Unit := do
   need ((← kindOf env fuel ctx e) == .bool) "a condition that isn't true or false"
@@ -610,6 +918,108 @@ def captureVars (p : Pat) (caps : List (String × Bool)) : List (String × Var) 
   let always := present p
   caps.map fun (x, int) => (x, { kind := if int then .int else .text, capture := true, present := always.contains x })
 
+/-! ### Step 3 of patterns, faster (R1-M4)
+
+`scopePat` looks a capture's name up in the list of the names bound so far,
+and `captureVars` each capture in the list of those present: captures
+nested `n` deep take `n²/2` steps in each. The compiled code runs the same
+with the names in hash sets (`scopePat_eq_fast`, `captureVars_eq_fast`). -/
+
+/-- `scopePat` with the names bound so far also in `bset`, for the test whether a capture's name is bound. -/
+def scopePatS (env : Env) (fuel : Nat) (rep : Bool) (bound : List String) (bset : Std.HashSet String) :
+    Pat → KindM (List (String × Bool))
+  | .lit _ => pure []
+  | .range lo hi => do need (rangeOk lo hi) s!"\"{lo}\"..\"{hi}\" is not a range of one kind, in order"; pure []
+  | .name n =>
+    if (env.class? n).isSome then pure []
+    else match env.lookup n with
+      | some (.pat P) => do
+        need (!rep || !P.facts.tagged) s!"{n} has captures or conditions and stands in a repetition"
+        pure []
+      | some _ => bad s!"{n} is not a pattern or character set"
+      | none => bad s!"{n} is not defined before"
+  | .group p | .opt p => scopePatS env fuel rep bound bset p
+  | .star p => scopePatS env fuel true bound bset p
+  | .count p lo hi => do
+    need (hi.all (lo ≤ ·)) "a count whose end is below its start"
+    scopePatS env fuel true bound bset p
+  | .cap x p r => do
+    need (!rep) s!"the capture {x} stands in a repetition"
+    need (!bset.contains x) s!"{x} is bound twice"
+    let inner ← scopePatS env fuel rep (x :: bound) (bset.insert x) p
+    if let some (lo, hi) := r then
+      let f := patFacts env p
+      need f.digits s!"the integer capture {x} reads more than digits"
+      need (!f.nullable) s!"the integer capture {x} can be empty"
+      need ((← kindOf env fuel [] lo) == .int && (← kindOf env fuel [] hi) == .int) s!"the range of {x} isn't two integers"
+    pure ((x, r.isSome) :: inner)
+  | .seq ps | .alt ps =>
+    ps.attach.foldlM (fun acc ⟨p, _⟩ => do
+      return acc ++ (← scopePatS env fuel rep (bound ++ acc.map (·.1)) (bset.insertMany (acc.map (·.1))) p)) []
+termination_by p => sizeOf p
+decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
+
+theorem foldlM_congr_mem {m : Type → Type} [Monad m] {α β : Type} :
+    ∀ (l : List α) (f g : β → α → m β), (∀ a ∈ l, ∀ b, f b a = g b a) → ∀ b, l.foldlM f b = l.foldlM g b
+  | [], _, _, _, _ => rfl
+  | a :: l, f, g, h, b => by
+    simp only [List.foldlM_cons, h a List.mem_cons_self b]
+    congr 1; funext b'
+    exact foldlM_congr_mem l f g (fun a' ha' => h a' (List.mem_cons_of_mem _ ha')) b'
+
+theorem scopePatS_eq (env : Env) (fuel : Nat) : ∀ (n : Nat) (p : Pat), sizeOf p < n →
+    ∀ (rep : Bool) (bound : List String) (bset : Std.HashSet String), (∀ x, bset.contains x = bound.contains x) →
+      scopePatS env fuel rep bound bset p = scopePat env fuel rep bound p
+  | 0, _, h => absurd h (Nat.not_lt_zero _)
+  | n + 1, p, hp => by
+    intro rep bound bset hb
+    have ih := scopePatS_eq env fuel n
+    cases p with
+    | lit s => rw [scopePat, scopePatS]
+    | range lo hi => rw [scopePat, scopePatS]
+    | name m => rw [scopePat, scopePatS]
+    | group q => rw [scopePat, scopePatS]; exact ih q (by simp at hp; omega) rep bound bset hb
+    | opt q => rw [scopePat, scopePatS]; exact ih q (by simp at hp; omega) rep bound bset hb
+    | star q => rw [scopePat, scopePatS]; exact ih q (by simp at hp; omega) true bound bset hb
+    | count q lo hi =>
+      rw [scopePat, scopePatS, ih q (by simp at hp; omega) true bound bset hb]
+    | cap x q r =>
+      rw [scopePat, scopePatS, hb x, ih q (by simp at hp; omega) rep (x :: bound) (bset.insert x) (fun y => by
+        rw [Std.HashSet.contains_insert, hb y, List.contains_cons, Bool.beq_comm])]
+    | seq ps =>
+      rw [scopePat, scopePatS]
+      refine foldlM_congr_mem _ _ _ (fun ⟨q, hq⟩ _ acc => ?_) []
+      have hs : sizeOf q < n := by have := List.sizeOf_lt_of_mem hq; simp at hp; omega
+      simp only
+      rw [ih q hs rep _ _ (fun y => by
+        rw [Std.HashSet.contains_insertMany_list, hb y, List.contains_append])]
+    | alt ps =>
+      rw [scopePat, scopePatS]
+      refine foldlM_congr_mem _ _ _ (fun ⟨q, hq⟩ _ acc => ?_) []
+      have hs : sizeOf q < n := by have := List.sizeOf_lt_of_mem hq; simp at hp; omega
+      simp only
+      rw [ih q hs rep _ _ (fun y => by
+        rw [Std.HashSet.contains_insertMany_list, hb y, List.contains_append])]
+
+/-- `scopePat`, its bound names also in a hash set. -/
+def scopePatFast (env : Env) (fuel : Nat) (rep : Bool) (bound : List String) (p : Pat) :
+    KindM (List (String × Bool)) :=
+  scopePatS env fuel rep bound (Std.HashSet.ofList bound) p
+
+@[csimp] theorem scopePat_eq_fast : @scopePat = @scopePatFast := by
+  funext env fuel rep bound p
+  exact (scopePatS_eq env fuel (sizeOf p + 1) p (Nat.lt_succ_self _) rep bound _
+    (fun x => Std.HashSet.contains_ofList)).symm
+
+/-- `captureVars` with the names present in a hash set. -/
+def captureVarsFast (p : Pat) (caps : List (String × Bool)) : List (String × Var) :=
+  let always := Std.HashSet.ofList (present p)
+  caps.map fun (x, int) => (x, { kind := if int then .int else .text, capture := true, present := always.contains x })
+
+@[csimp] theorem captureVars_eq_fast : @captureVars = @captureVarsFast := by
+  funext p caps
+  simp only [captureVars, captureVarsFast, Std.HashSet.contains_ofList]
+
 /-! ## Intervals (step 5) -/
 
 def fitsOrFail (a : Iv) : Load Iv :=
@@ -677,12 +1087,16 @@ what it evaluates: `load` gives the same result with an evaluator that
 refuses every expression over the limits of §7.4 and §7.5
 (`Proofs/LoadSized.lean`), so nothing is evaluated before step 4 has
 checked its size.
+
+It also carries the load budget (`budget`, `loadBudget` unless a test
+gives a smaller one): loading compares the file's load cost with it.
 -/
 class LoadEval where
   const : Env → Nat → Expr → Option Int
   iv : Env → Nat → List (String × Var) → Expr → Load (Option Iv)
+  budget : Nat := loadBudget
 
-instance LoadEval.std : LoadEval := ⟨fun env fuel e => evalConst env.fns fuel e, ivOf⟩
+instance LoadEval.std : LoadEval := { const := fun env fuel e => evalConst env.fns fuel e, iv := ivOf }
 
 /-- The integer ranges of the captures written in `p` (not inside named patterns): fit 64 bits and not empty. -/
 def capRanges [LoadEval] (env : Env) (fuel : Nat) : Pat → Load Unit
@@ -774,6 +1188,105 @@ def expand [LoadEval] (env : Env) (fuel : Nat) (k : Nat) : Pat → Expanded
 termination_by p => sizeOf p
 decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
 
+/--
+`expand` without appending each part's results to the lists so far, which
+takes time quadratic in the parts of a sequence (62,000 `""`): the parts'
+results are put in front and joined once. The compiled code runs it
+(`expand_eq_fast`).
+-/
+def expandFast [LoadEval] (env : Env) (fuel : Nat) (k : Nat) : Pat → Expanded
+  | .lit s => ⟨Core.lit s.toList, [], [], k⟩
+  | .range lo hi => ⟨.sym 0 (rangeSet lo hi), [], [], k⟩
+  | .name n => match env.class? n with
+    | some s => ⟨.sym 0 s, [], [], k⟩
+    | none => match env.lookup n with
+      | some (.pat P) => ⟨P.core.shift k, P.checks.map (·.shift k), [], k + P.facts.caps⟩
+      | _ => ⟨.eps, [], [], k⟩
+  | .group p => expandFast env fuel k p
+  | .opt p => let x := expandFast env fuel k p; { x with core := .opt x.core }
+  | .star p => let x := expandFast env fuel k p; { x with core := .star x.core }
+  | .count p lo hi => let x := expandFast env fuel k p; { x with core := Core.count x.core lo hi }
+  | .cap name p r =>
+    let x := expandFast env fuel (k + 1) p
+    let range := match r with
+      | some (lo, hi) => match LoadEval.const env fuel lo, LoadEval.const env fuel hi with
+        | some a, some b => [PostCheck.range k a b]
+        | _, _ => []
+      | none => []
+    ⟨.tag k x.core, x.checks ++ range, ⟨name, k, r.isSome⟩ :: x.caps, x.next⟩
+  | .seq ps =>
+    let (cs, checks, caps, next) := ps.attach.foldl (fun (cs, checks, caps, next) ⟨p, _⟩ =>
+      let x := expandFast env fuel next p
+      (x.core :: cs, x.checks :: checks, x.caps :: caps, x.next)) ([], [], [], k)
+    ⟨Core.seqs cs.reverse, checks.reverse.flatten, caps.reverse.flatten, next⟩
+  | .alt ps =>
+    let (cs, checks, caps, next) := ps.attach.foldl (fun (cs, checks, caps, next) ⟨p, _⟩ =>
+      let x := expandFast env fuel next p
+      (x.core :: cs, x.checks :: checks, x.caps :: caps, x.next)) ([], [], [], k)
+    ⟨Core.alts cs.reverse, checks.reverse.flatten, caps.reverse.flatten, next⟩
+termination_by p => sizeOf p
+decreasing_by all_goals (simp_wf; try (have := List.sizeOf_lt_of_mem ‹_›; omega)); all_goals omega
+
+/-- The parts' fold of `expand` and of `expandFast`, when they expand each part alike. -/
+theorem foldl_parts {β : Type} (g h : Nat → β → Expanded)
+    (f1 : List Core × List PostCheck × List CapInfo × Nat → β → List Core × List PostCheck × List CapInfo × Nat)
+    (f2 : List Core × List (List PostCheck) × List (List CapInfo) × Nat → β →
+      List Core × List (List PostCheck) × List (List CapInfo) × Nat)
+    (hf1 : ∀ cs ch ca n b, f1 (cs, ch, ca, n) b =
+      (cs ++ [(g n b).core], ch ++ (g n b).checks, ca ++ (g n b).caps, (g n b).next))
+    (hf2 : ∀ cs ch ca n b, f2 (cs, ch, ca, n) b =
+      ((h n b).core :: cs, (h n b).checks :: ch, (h n b).caps :: ca, (h n b).next)) :
+    ∀ (l : List β), (∀ b ∈ l, ∀ n, g n b = h n b) →
+      ∀ cs ch ca cs' ch' ca' n, cs = cs'.reverse → ch = ch'.reverse.flatten → ca = ca'.reverse.flatten →
+        l.foldl f1 (cs, ch, ca, n) =
+          let r := l.foldl f2 (cs', ch', ca', n)
+          (r.1.reverse, r.2.1.reverse.flatten, r.2.2.1.reverse.flatten, r.2.2.2)
+  | [], _, _, _, _, _, _, _, _, h1, h2, h3 => by subst h1 h2 h3; rfl
+  | b :: l, hgh, cs, ch, ca, cs', ch', ca', n, h1, h2, h3 => by
+    subst h1 h2 h3
+    simp only [List.foldl_cons, hf1, hf2, hgh b List.mem_cons_self n]
+    exact foldl_parts g h f1 f2 hf1 hf2 l (fun b' hb' => hgh b' (List.mem_cons_of_mem _ hb')) _ _ _
+      ((h n b).core :: cs') ((h n b).checks :: ch') ((h n b).caps :: ca') (h n b).next
+      (by simp) (by simp) (by simp)
+
+theorem expand_eq_fast_lt [LoadEval] (env : Env) (fuel : Nat) :
+    ∀ (n : Nat) (p : Pat) (k : Nat), sizeOf p < n → expand env fuel k p = expandFast env fuel k p
+  | 0, _, _, h => absurd h (Nat.not_lt_zero _)
+  | n + 1, p, k, h => by
+    have ih : ∀ (q : Pat) (k : Nat), sizeOf q < sizeOf p → expand env fuel k q = expandFast env fuel k q :=
+      fun q k hq => expand_eq_fast_lt env fuel n q k (by omega)
+    cases p with
+    | lit s => simp only [expand, expandFast]
+    | range lo hi => simp only [expand, expandFast]
+    | name m => simp only [expand, expandFast]
+    | group q => rw [expand, expandFast, ih q k (by simp)]
+    | opt q => rw [expand, expandFast, ih q k (by simp)]
+    | star q => rw [expand, expandFast, ih q k (by simp)]
+    | count q lo hi => rw [expand, expandFast, ih q k (by simp; omega)]
+    | cap name q r =>
+      unfold expand expandFast
+      rw [ih q (k + 1) (by simp; omega)]
+    | seq ps =>
+      rw [expand, expandFast]
+      rw [foldl_parts (fun n (b : {x // x ∈ ps}) => expand env fuel n b.1)
+        (fun n (b : {x // x ∈ ps}) => expandFast env fuel n b.1) _ _ ?hf1 ?hf2
+        ps.attach (fun b _ n => ih b.1 n (by have := List.sizeOf_lt_of_mem b.2; simp; omega)) [] [] [] [] [] [] k
+        rfl rfl rfl]
+      case hf1 => intros; rfl
+      case hf2 => intros; rfl
+    | alt ps =>
+      rw [expand, expandFast]
+      rw [foldl_parts (fun n (b : {x // x ∈ ps}) => expand env fuel n b.1)
+        (fun n (b : {x // x ∈ ps}) => expandFast env fuel n b.1) _ _ ?hf1 ?hf2
+        ps.attach (fun b _ n => ih b.1 n (by have := List.sizeOf_lt_of_mem b.2; simp; omega)) [] [] [] [] [] [] k
+        rfl rfl rfl]
+      case hf1 => intros; rfl
+      case hf2 => intros; rfl
+
+@[csimp] theorem expand_eq_fast : @expand = @expandFast := by
+  funext _ env fuel k p
+  exact expand_eq_fast_lt env fuel _ p k (Nat.lt_succ_self _)
+
 /-! ## Compiled rules -/
 
 /-- `s is p`, compiled. -/
@@ -824,11 +1337,48 @@ def wholeBound (p : Pat) (es : List Expr) : Option Nat :=
   | .cap c _ _ => condsBound c es
   | _ => none
 
-/-- Compiles a pattern: expands it, builds its automaton, rejects it when ambiguous. -/
+/--
+Compiles a pattern: expands it, builds its automaton, rejects it when
+ambiguous. A node with two empty readings is an ambiguity found before the
+automaton is built (`Core.emp`, rules.md §9.6), so `glushkov` never
+multiplies sets of empty readings; `Proofs.EmptyReadings` proves the verdict
+is `ambiguous`'s. Ambiguity is then decided by the masked pair search of
+§9.6 (`Core.ambiguityCheck`, at most `2 (P + 1)²` row operations), which is
+`ambiguous` on every pattern (`ambiguityCheck_eq`).
+-/
 def compilePat [LoadEval] (env : Env) (fuel : Nat) (p : Pat) (k : Nat := 0) : Load Expanded × Auto :=
   let x := expand env fuel k p
-  (if x.core.auto.ambiguous then invalid "the pattern is ambiguous: some text has two readings" else .ok x,
-   x.core.auto)
+  -- With two empty readings at a node, no automaton is built (its empty lists could be 2ⁿ long).
+  if x.core.emp.isNone then (invalid "the pattern is ambiguous: some text has two readings", default)
+  else
+    (if x.core.ambiguityCheck then invalid "the pattern is ambiguous: some text has two readings" else .ok x,
+     x.core.auto)
+
+/--
+`compilePat` building the automaton once, for the check and the match, and
+taking the automaton of `""` for a pattern without positions or tags
+(`auto_plain`). The compiled code runs it (`compilePat_eq_fast`).
+-/
+def compilePatFast [LoadEval] (env : Env) (fuel : Nat) (p : Pat) (k : Nat := 0) : Load Expanded × Auto :=
+  let x := expand env fuel k p
+  if x.core.emp.isNone then (invalid "the pattern is ambiguous: some text has two readings", default)
+  else if x.core.plainB then
+    (if plainAuto.masked then invalid "the pattern is ambiguous: some text has two readings" else .ok x, plainAuto)
+  else
+    let A := x.core.auto
+    (if x.core.ambiguityCheckOn A then invalid "the pattern is ambiguous: some text has two readings" else .ok x, A)
+
+@[csimp] theorem compilePat_eq_fast : @compilePat = @compilePatFast := by
+  funext _ env fuel p k
+  unfold compilePat compilePatFast
+  simp only
+  by_cases he : (expand env fuel k p).core.emp.isNone = true
+  · simp only [he, ↓reduceIte]
+  · simp only [he, Bool.false_eq_true, ↓reduceIte]
+    by_cases h : (expand env fuel k p).core.plainB = true
+    · simp only [h, ↓reduceIte, ambiguityCheck_plain _ h, auto_plain _ h]
+    · simp only [h, Bool.false_eq_true, ↓reduceIte, ambiguityCheckOn_auto]
+      rfl
 
 /-! ## Definitions -/
 
@@ -837,9 +1387,14 @@ def condExprs (cs : List Cond) : List Expr :=
     | .expr e => some e
     | .is _ _ => none
 
-/-- A `chars` definition, a character set (step 3). -/
+/--
+A `chars` definition, a character set (step 3), merged into its maximal
+runs once, where it is defined (rules.md §7.8, §9.6): a use takes the
+merged set, so `chars c_i = c_(i-1) | c_(i-1)` stays as small as `c0`
+(its items' ranges are not copied into it again at each step).
+-/
 def loadClass (env : Env) (items : List CItem) : Load CharSet :=
-  items.foldlM (fun acc item => match item with
+  CharSet.merged <$> items.foldlM (fun acc item => match item with
     | .char s => match s.toList with
       | [c] => .ok (acc ++ [(c.toNat, c.toNat)])
       | _ => invalid "a character of a character set is one character"
@@ -860,11 +1415,11 @@ def itemSet (env : Env) : CItem → Load CharSet
 
 /--
 `loadClass` without copying the set so far at each item, which takes time
-quadratic in the items: the items' sets, joined once. The compiled code
-runs it (`loadClass_eq_fast`).
+quadratic in the items: the items' sets, joined once, then merged. The
+compiled code runs it (`loadClass_eq_fast`).
 -/
 def loadClassFast (env : Env) (items : List CItem) : Load CharSet :=
-  List.flatten <$> items.mapM (itemSet env)
+  (fun ss => CharSet.merged ss.flatten) <$> items.mapM (itemSet env)
 
 theorem foldlM_itemSet (env : Env) : ∀ (items : List CItem) (acc : CharSet),
     items.foldlM (fun acc item => (acc ++ ·) <$> itemSet env item) acc =
@@ -908,7 +1463,7 @@ def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do
   return ⟨ps, body, sizeForm env ps body, depthForm env ps body⟩
 
 /-- A named pattern (steps 3–6, as if used alone: `s is p`, its marker included, the reference level not). -/
-def loadPat [LoadEval] (env : Env) (fuel : Nat) (tbl : KState) (body : Pat) (conds : List Cond) :
+def loadPat [LoadEval] (env : Env) (fuel : Nat) (tbl : KState) (spent : Nat) (body : Pat) (conds : List Cond) :
     Load (PatEntry × KState) := do
   -- Step 3
   let (ctx, tbl) ← (do
@@ -918,6 +1473,7 @@ def loadPat [LoadEval] (env : Env) (fuel : Nat) (tbl : KState) (body : Pat) (con
         | .is _ _ => bad "is stands only on a bound String argument, not in a named pattern's where"
         | .expr e => condKind env fuel ctx e
       pure ctx : KindM _).run tbl
+  textsChars (condTexts conds)
   -- Step 4
   let es := condExprs conds
   let own := es.foldl (fun n e => n + exprNodes env e) 0
@@ -934,6 +1490,10 @@ def loadPat [LoadEval] (env : Env) (fuel : Nat) (tbl : KState) (body : Pat) (con
   patLimits env facts body
   check (facts.condNodes ≤ maxCondNodes) .tooLarge s!"conditions of more than {maxCondNodes} nodes"
   for e in es do check (exprDepth env e ≤ maxNesting) .tooLarge s!"nested deeper than {maxNesting} levels"
+  textsLength (condTexts conds)
+  -- The load cost (rules.md §7.8): the definition is built for its ambiguity check, so it counts as a use.
+  check (spent + useCost env body ≤ LoadEval.budget) .tooLarge
+    s!"the patterns of this schema cost more than the load budget of {LoadEval.budget}"
   -- Step 5
   capRanges env fuel body
   let ivs := capIv env fuel body
@@ -1246,9 +1806,12 @@ def fits (types : Types) : Nat → Ty → Value → Bool
     | _, _ => false
 termination_by n => n
 
-/-- A type definition with a rule: steps 2–7. `tbl`: the functions called so far, with their kinds. -/
-def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) (name : String) (ps : List String)
-    (body : Ty) (r : Rule) : Load (CType × KState) := do
+/--
+A type definition with a rule: steps 2–7. `tbl`: the functions called so
+far, with their kinds; `spent`: the load cost of the uses before this rule.
+-/
+def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) (spent : Nat) (name : String)
+    (ps : List String) (body : Ty) (r : Rule) : Load (CType × KState) := do
   -- Step 2: place
   -- A variant written directly, whose shape reaches only types the file defines (Appendix A: a runner).
   let cases ← match body, undefinedOf types ps body with
@@ -1292,6 +1855,7 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) 
               ctx := ctx ++ captureVars p caps
             | .expr e => condKind env fuel ctx e
       : KindM Unit).run tbl
+  textsChars (ruleTexts r)
   -- Step 4: size
   for c in r.clauses do
     match c with
@@ -1313,6 +1877,10 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) 
       check (nodes ≤ maxCondNodes) .tooLarge s!"conditions of more than {maxCondNodes} nodes"
   check ((r.examples.filter (·.ok)).length ≤ maxExamples && (r.examples.filter (!·.ok)).length ≤ maxExamples)
     .tooLarge s!"more than {maxExamples} examples of one kind"
+  textsLength (ruleTexts r)
+  -- The load cost (rules.md §7.8): this rule's uses on top of the file's so far, before any automaton is built.
+  check (spent + ruleCost env r.clauses ≤ LoadEval.budget) .tooLarge
+    s!"the patterns of this schema cost more than the load budget of {LoadEval.budget}"
   -- Step 5: intervals
   for (c, bs) in r.clauses.zip binds do
     match c with
@@ -1393,33 +1961,34 @@ def fresh (env : Env) (n : String) : Load Unit :=
 /--
 Loads the definitions in order. The table of the functions called so far
 (`KState`) goes from one definition to the next: a function's first call
-fixes its parameters' kinds for the whole file (rules.md §6.4).
+fixes its parameters' kinds for the whole file (rules.md §6.4). So does the
+load cost spent so far (`spent`).
 -/
 def loadDefs [LoadEval] (types : Types) (fuel : Nat) :
-    Env → List CType → List String → KState → List Def → Load (Env × List CType)
-  | env, acc, _, _, [] => .ok (env, acc)
-  | env, acc, seenTypes, tbl, d :: ds => do
+    Env → List CType → List String → KState → Nat → List Def → Load (Env × List CType)
+  | env, acc, _, _, _, [] => .ok (env, acc)
+  | env, acc, seenTypes, tbl, spent, d :: ds => do
     match d with
     | .cls n items =>
       fresh env n
       let s ← loadClass env items
-      loadDefs types fuel ((n, .cls s) :: env) acc seenTypes tbl ds
+      loadDefs types fuel ((n, .cls s) :: env) acc seenTypes tbl spent ds
     | .fn n ps body =>
       fresh env n
       let F ← loadFn env ps body
-      loadDefs types fuel ((n, .fn F) :: env) acc seenTypes tbl ds
+      loadDefs types fuel ((n, .fn F) :: env) acc seenTypes tbl spent ds
     | .pat n body conds =>
       fresh env n
-      let P ← loadPat env fuel tbl body conds
-      loadDefs types fuel ((n, .pat P.1) :: env) acc seenTypes P.2 ds
+      let P ← loadPat env fuel tbl spent body conds
+      loadDefs types fuel ((n, .pat P.1) :: env) acc seenTypes P.2 (spent + useCost env body) ds
     | .type n ps body r =>
       check (!seenTypes.contains n) .invalid s!"the type {n} is defined twice"
       match r with
       | some r =>
-        let t ← loadType env types fuel tbl n ps body r
-        loadDefs types fuel env (acc ++ [t.1]) (n :: seenTypes) t.2 ds
-      | none => loadDefs types fuel env (acc ++ [⟨n, none, []⟩]) (n :: seenTypes) tbl ds
-    | .imp => loadDefs types fuel env acc seenTypes tbl ds
+        let t ← loadType env types fuel tbl spent n ps body r
+        loadDefs types fuel env (acc ++ [t.1]) (n :: seenTypes) t.2 (spent + ruleCost env r.clauses) ds
+      | none => loadDefs types fuel env (acc ++ [⟨n, none, []⟩]) (n :: seenTypes) tbl spent ds
+    | .imp => loadDefs types fuel env acc seenTypes tbl spent ds
 
 /--
 `loadDefs` for the compiled code: the types loaded so far last first, and
@@ -1428,34 +1997,35 @@ a file of many definitions doesn't copy the list of types or look through
 the names for each one (`loadDefs_eq_fast`).
 -/
 def loadDefsGo [LoadEval] (types : Types) (fuel : Nat) :
-    Env → Std.HashSet String → List CType → Std.HashSet String → KState → List Def → Load (Env × List CType)
-  | env, _, racc, _, _, [] => .ok (env, racc.reverse)
-  | env, names, racc, seenTypes, tbl, d :: ds => do
+    Env → Std.HashSet String → List CType → Std.HashSet String → KState → Nat → List Def → Load (Env × List CType)
+  | env, _, racc, _, _, _, [] => .ok (env, racc.reverse)
+  | env, names, racc, seenTypes, tbl, spent, d :: ds => do
     match d with
     | .cls n items =>
       check (!names.contains n) .invalid s!"{n} is defined twice"
       let s ← loadClass env items
-      loadDefsGo types fuel ((n, .cls s) :: env) (names.insert n) racc seenTypes tbl ds
+      loadDefsGo types fuel ((n, .cls s) :: env) (names.insert n) racc seenTypes tbl spent ds
     | .fn n ps body =>
       check (!names.contains n) .invalid s!"{n} is defined twice"
       let F ← loadFn env ps body
-      loadDefsGo types fuel ((n, .fn F) :: env) (names.insert n) racc seenTypes tbl ds
+      loadDefsGo types fuel ((n, .fn F) :: env) (names.insert n) racc seenTypes tbl spent ds
     | .pat n body conds =>
       check (!names.contains n) .invalid s!"{n} is defined twice"
-      let P ← loadPat env fuel tbl body conds
-      loadDefsGo types fuel ((n, .pat P.1) :: env) (names.insert n) racc seenTypes P.2 ds
+      let P ← loadPat env fuel tbl spent body conds
+      loadDefsGo types fuel ((n, .pat P.1) :: env) (names.insert n) racc seenTypes P.2 (spent + useCost env body) ds
     | .type n ps body r =>
       check (!seenTypes.contains n) .invalid s!"the type {n} is defined twice"
       match r with
       | some r =>
-        let t ← loadType env types fuel tbl n ps body r
-        loadDefsGo types fuel env names (t.1 :: racc) (seenTypes.insert n) t.2 ds
-      | none => loadDefsGo types fuel env names (⟨n, none, []⟩ :: racc) (seenTypes.insert n) tbl ds
-    | .imp => loadDefsGo types fuel env names racc seenTypes tbl ds
+        let t ← loadType env types fuel tbl spent n ps body r
+        loadDefsGo types fuel env names (t.1 :: racc) (seenTypes.insert n) t.2 (spent + ruleCost env r.clauses) ds
+      | none => loadDefsGo types fuel env names (⟨n, none, []⟩ :: racc) (seenTypes.insert n) tbl spent ds
+    | .imp => loadDefsGo types fuel env names racc seenTypes tbl spent ds
 
 def loadDefsFast [LoadEval] (types : Types) (fuel : Nat) (env : Env) (acc : List CType) (seenTypes : List String)
-    (tbl : KState) (ds : List Def) : Load (Env × List CType) :=
-  loadDefsGo types fuel env (Std.HashSet.ofList (env.map (·.1))) acc.reverse (Std.HashSet.ofList seenTypes) tbl ds
+    (tbl : KState) (spent : Nat) (ds : List Def) : Load (Env × List CType) :=
+  loadDefsGo types fuel env (Std.HashSet.ofList (env.map (·.1))) acc.reverse (Std.HashSet.ofList seenTypes) tbl
+    spent ds
 
 theorem lookup_isSome_eq (env : Env) (x : String) : (env.lookup x).isSome = (env.map (·.1)).contains x := by
   induction env with
@@ -1470,11 +2040,11 @@ theorem lookup_isSome_eq (env : Env) (x : String) : (env.lookup x).isSome = (env
 
 theorem loadDefsGo_eq [LoadEval] (types : Types) (fuel : Nat) :
     ∀ (ds : List Def) (env : Env) (names : Std.HashSet String) (racc : List CType) (seenH : Std.HashSet String)
-      (seenL : List String) (tbl : KState),
+      (seenL : List String) (tbl : KState) (spent : Nat),
       (∀ x, names.contains x = (env.lookup x).isSome) → (∀ x, seenH.contains x = seenL.contains x) →
-      loadDefsGo types fuel env names racc seenH tbl ds = loadDefs types fuel env racc.reverse seenL tbl ds
-  | [], _, _, _, _, _, _, _, _ => rfl
-  | d :: ds, env, names, racc, seenH, seenL, tbl, hn, hs => by
+      loadDefsGo types fuel env names racc seenH tbl spent ds = loadDefs types fuel env racc.reverse seenL tbl spent ds
+  | [], _, _, _, _, _, _, _, _, _ => rfl
+  | d :: ds, env, names, racc, seenH, seenL, tbl, spent, hn, hs => by
     have hins : ∀ n (e : Entry) x, (names.insert n).contains x = (((n, e) :: env).lookup x).isSome := by
       intro n e x
       rw [Std.HashSet.contains_insert, hn, lookup_isSome_eq, lookup_isSome_eq]
@@ -1489,15 +2059,15 @@ theorem loadDefsGo_eq [LoadEval] (types : Types) (fuel : Nat) :
     | cls n items =>
       simp only [loadDefsGo, loadDefs, fresh, hfresh]
       congr 1; funext _; congr 1; funext s
-      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ (hins n _) hs
+      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ _ (hins n _) hs
     | fn n ps body =>
       simp only [loadDefsGo, loadDefs, fresh, hfresh]
       congr 1; funext _; congr 1; funext F
-      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ (hins n _) hs
+      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ _ (hins n _) hs
     | pat n body conds =>
       simp only [loadDefsGo, loadDefs, fresh, hfresh]
       congr 1; funext _; congr 1; funext P
-      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ (hins n _) hs
+      exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ _ (hins n _) hs
     | type n ps body r =>
       simp only [loadDefsGo, loadDefs, hs]
       congr 1; funext _
@@ -1505,18 +2075,31 @@ theorem loadDefsGo_eq [LoadEval] (types : Types) (fuel : Nat) :
       | some r =>
         simp only
         congr 1; funext t
-        rw [loadDefsGo_eq types fuel ds _ _ _ _ _ _ hn (hsins n), List.reverse_cons]
+        rw [loadDefsGo_eq types fuel ds _ _ _ _ _ _ _ hn (hsins n), List.reverse_cons]
       | none =>
         simp only
-        rw [loadDefsGo_eq types fuel ds _ _ _ _ _ _ hn (hsins n), List.reverse_cons]
-    | imp => exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ hn hs
+        rw [loadDefsGo_eq types fuel ds _ _ _ _ _ _ _ hn (hsins n), List.reverse_cons]
+    | imp => exact loadDefsGo_eq types fuel ds _ _ _ _ _ _ _ hn hs
 
 @[csimp] theorem loadDefs_eq_fast : @loadDefs = @loadDefsFast := by
-  funext inst types fuel env acc seenTypes tbl ds
+  funext inst types fuel env acc seenTypes tbl spent ds
   unfold loadDefsFast
-  rw [loadDefsGo_eq types fuel ds env _ acc.reverse _ seenTypes tbl
+  rw [loadDefsGo_eq types fuel ds env _ acc.reverse _ seenTypes tbl spent
     (fun x => by rw [Std.HashSet.contains_ofList, lookup_isSome_eq]) (fun x => Std.HashSet.contains_ofList),
     List.reverse_reverse]
+
+/--
+The load cost of a file's definitions (rules.md §7.8): what `loadDefs` adds
+to `spent`, read off the definitions `env` it returns. Names are defined
+once and only after the definitions they name, so each use sees in `env`
+the entries it saw when it was loaded. A compile adds it to the schema's
+cost so far (D2 revised: one budget per schema, shared by its files).
+-/
+def defsCost (env : Env) (ds : List Def) : Nat :=
+  (ds.map fun
+    | .pat _ body _ => useCost env body
+    | .type _ _ _ (some r) => ruleCost env r.clauses
+    | _ => 0).sum
 
 /-! ## Text literals -/
 
@@ -1566,6 +2149,28 @@ def checkTexts (ds : List Def) : Load Unit :=
   let limit := ({} : Limits).maxStringLength
   check ((ds.flatMap Def.texts).all (·.length ≤ limit)) .syntax s!"string longer than {limit} characters"
 
+/-- Every function of the file is called somewhere in it: the first one that isn't is `rule-invalid`. -/
+def checkCalled (ds : List Def) : Load Unit := do
+  let called := ds.flatMap defCalls
+  for d in ds do
+    if let .fn n _ _ := d then
+      check (called.contains n) .invalid s!"the function {n} is never called"
+
+/--
+`checkCalled` with the names called in a hash set: looking each function up
+in the list of calls takes time quadratic in the functions (R1-M4). The
+compiled code runs it (`checkCalled_eq_fast`).
+-/
+def checkCalledFast (ds : List Def) : Load Unit := do
+  let called := Std.HashSet.ofList (ds.flatMap defCalls)
+  for d in ds do
+    if let .fn n _ _ := d then
+      check (called.contains n) .invalid s!"the function {n} is never called"
+
+@[csimp] theorem checkCalled_eq_fast : @checkCalled = @checkCalledFast := by
+  funext ds
+  simp only [checkCalled, checkCalledFast, Std.HashSet.contains_ofList]
+
 /-- **Loading a rules file**: its compiled rules, or the first error (draft, "Which error is reported first"). -/
 def load [LoadEval] (input : Text) : Load Rules := do
   let ds ← parseFile input
@@ -1574,11 +2179,8 @@ def load [LoadEval] (input : Text) : Load Rules := do
     | .type n ps body _ => some (n, ps, body)
     | _ => none
   let fuel := 4 * input.length + 64
-  let (env, ts) ← loadDefs types fuel [] [] [] [] ds
-  let called := ds.flatMap defCalls
-  for d in ds do
-    if let .fn n _ _ := d then
-      check (called.contains n) .invalid s!"the function {n} is never called"
+  let (env, ts) ← loadDefs types fuel [] [] [] [] 0 ds
+  checkCalled ds
   return ⟨env.fns, ts, fuel⟩
 
 end Haus.RuleLang

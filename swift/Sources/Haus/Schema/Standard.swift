@@ -51,10 +51,15 @@ func timeError(_ type: String, _ text: String) -> String? {
     }
 }
 
-/// std/time's rules, compiled once, and the clause of each type.
+/// The load cost of std/time's patterns (spec/rules.md §7.8; 75,543): a
+/// schema that imports std/time counts it once.
+var standardTimeCost: Int { standardTime.cost }
+
+/// std/time's rules, compiled once, the clause of each type, and the load cost of its patterns.
 private struct StandardTime: Sendable {
     let rules: CompiledRules
     let clauses: [(name: String, clause: CompiledClause)]
+    let cost: Int
 }
 
 private let standardTime: StandardTime = {
@@ -74,7 +79,7 @@ private let standardTime: StandardTime = {
             }
             return (name, clause)
         }
-        return StandardTime(rules: rules, clauses: clauses)
+        return StandardTime(rules: rules, clauses: clauses, cost: loader.loadCost)
     } catch {
         fatalError("std/time doesn't compile: \(error)")
     }

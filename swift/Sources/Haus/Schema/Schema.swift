@@ -41,11 +41,10 @@ public struct HausSchema: Sendable {
     public struct Definition: Sendable {
         /// Its name in the file (imported types keep their names).
         public let name: String
-        /// Its id (spec §13.3): `@haus-fmt/money@1#Money`, `billing/common#Address`
-        /// for a file outside packages (its path from the root file's
-        /// directory, with `./` before one that would start with `@`, so that
-        /// it never has a package's form), or its name for a schema read
-        /// from text.
+        /// Its id (spec §13.3), the same in every binding: `@haus-fmt/money@1#Money`
+        /// in a package, `./billing/common#Address` in a file outside packages
+        /// (`./` and its path from the build's root without `.schema.haus`),
+        /// `./schema#Order` in a schema read from text.
         public let id: String
         /// Its type parameters.
         public let params: [String]
@@ -107,7 +106,17 @@ public struct HausSchema: Sendable {
     }
 
     private init(sources: HausSources, options: Options) throws(HausError) {
-        let registry = try PackageRegistry(given: sources.packages, files: SchemaFiles(root: sources.root))
+        // A package's schema.haus as the entry file is that package, one of the
+        // compile's (spec §13.3, packages.identity.entry-package): a package
+        // given with its name and other files is a second one, `duplicate-package`.
+        let entry = sources.package.map { p in
+            HausPackage(
+                PackageData(
+                    manifest: p.manifest, manifestText: p.manifestText, schemaText: sources.text,
+                    origin: .directory(p.dir)))
+        }
+        let registry = try PackageRegistry(
+            given: (entry.map { [$0] } ?? []) + sources.packages, files: SchemaFiles(root: sources.root))
         let loader = SchemaLoader(options: options, sources: sources, registry: registry)
         try loader.run(sources.text, path: sources.path)
         let root = loader.units[0]
@@ -204,7 +213,9 @@ public struct SchemaType: Sendable {
     /// The schema's codecs, by type id.
     let codecs: [String: any SchemaCodec]
 
-    /// Its id (spec §13.3): `@haus-fmt/money@1#Money`, `Order`.
+    /// Its id (spec §13.3): `@haus-fmt/money@1#Money`, `./order#Order`,
+    /// `./schema#Order` in a schema read from text. What a codec for one of
+    /// your own types takes: `try schema.type("Order").id`.
     public var id: String {
         if case .ref(let inst) = node.kind { return inst.id }
         return name
@@ -240,9 +251,14 @@ public struct SchemaType: Sendable {
     /// Checks a value built in code against the type and returns the value
     /// to write (spec §15): what ``decode(_:limits:)`` gives for it, with the
     /// numbers also checked against the number limits. A value a type's
-    /// rule rejects is `cannot-encode`.
-    public func encode(_ value: HausValue, limits: Limits = Limits()) throws(HausError) -> HausValue {
-        try run(value, limits: limits, encoding: true, path: [])
+    /// rule rejects is `cannot-encode`. A value where the type has a
+    /// `Secret` is `cannot-encode` too, at the secret (spec §15, "Encoding a
+    /// secret"), unless `revealSecrets` is set: then it is written in full,
+    /// as a program that saves a document with a secret in it again does.
+    public func encode(
+        _ value: HausValue, limits: Limits = Limits(), revealSecrets: Bool = false
+    ) throws(HausError) -> HausValue {
+        try run(value, limits: limits, encoding: true, path: [], revealSecrets: revealSecrets)
     }
 
     /// Decodes the values of a file: each one on its own with the type a
@@ -268,10 +284,12 @@ public struct SchemaType: Sendable {
     }
 
     func run(
-        _ value: HausValue, limits: Limits, encoding: Bool, path: [PathStep], rules: Bool = true
+        _ value: HausValue, limits: Limits, encoding: Bool, path: [PathStep], rules: Bool = true,
+        revealSecrets: Bool = false
     ) throws(HausError) -> HausValue {
         var walker = SchemaWalker(limits: try limits.checked(), encoding: encoding, path: path)
         walker.rules = rules
+        walker.revealSecrets = revealSecrets
         return try walker.value(value, node) ?? value
     }
 }

@@ -27,19 +27,23 @@ type Sources struct {
 }
 
 type sourcesData struct {
-	root    string // the build's root (a real path; "" for plain data)
-	entry   string // the entry file: its real path, or its name among plain data
-	text    string
-	project string // the prefix of the ids of files outside packages
-	replay  *replayed
+	root   string // the build's root (a real path; "" for plain data)
+	entry  string // the entry file: its real path, or its name among plain data
+	text   string
+	replay *replayed
 }
 
 // ReadOption configures [ReadSources].
 type ReadOption func(*readOptions)
 
 type readOptions struct {
-	root, project string
+	root string
 }
+
+// TextSchemaID is the id of a schema compiled from text that has no file
+// name ([Parse]), as a file schema.schema.haus at the root would have (spec
+// §13.3, packages.identity.text-schema): its types are ./schema#Order.
+const TextSchemaID = "./schema"
 
 // Root sets the build's root directory (spec §13.3, "The root"), resolved to
 // its real path once: relative imports never go above it
@@ -50,11 +54,6 @@ type readOptions struct {
 // import-outside-root.
 func Root(dir string) ReadOption { return func(o *readOptions) { o.root = dir } }
 
-// Project sets the ids of files outside packages: with Project("shop"),
-// src/common.schema.haus under the root has the id shop/src/common. Default:
-// the path from the directory of the file the build starts from.
-func Project(name string) ReadOption { return func(o *readOptions) { o.project = name } }
-
 // ReadSources reads the schema file at file (the entry file, read at its
 // real path, a regular file) and the files its relative imports reach,
 // inside the root, under the rules of spec §13.3: names spelled as their
@@ -63,7 +62,13 @@ func Project(name string) ReadOption { return func(o *readOptions) { o.project =
 // Errors in an imported file are reported at the import, with their place
 // in that file; messages show paths relative to the root. The imports of
 // packages are not looked at: [Compile] resolves them with the packages it
-// is given.
+// is given. The names on the entry file's path from the root are path
+// names as an import spells them, so that its id has one form (spec §13.3,
+// packages.identity.entry-names): else import-not-found, before it is read.
+// The types of a file have the id ./ and its path from the root without
+// .schema.haus (./billing/order#Order), the same in every binding; a
+// package's schema.haus as the entry file is that package
+// (@acme/orders@1#Order).
 func ReadSources(file string, opts ...ReadOption) (Sources, error) {
 	var o readOptions
 	for _, opt := range opts {
@@ -86,6 +91,11 @@ func ReadSources(file string, opts ...ReadOption) (Sources, error) {
 		}
 		root = r
 	}
+	if rel, err := filepath.Rel(root, resolved); err == nil {
+		if err := entryNames(filepath.ToSlash(rel)); err != nil {
+			return Sources{}, err
+		}
+	}
 	files := newFileCache(root)
 	files.recording = &replayed{rel: map[string]relResult{}}
 	text, err := files.entryText(resolved)
@@ -99,10 +109,10 @@ func ReadSources(file string, opts ...ReadOption) (Sources, error) {
 	files.recording.entryPkg = pkg
 	l := newLoader(&config{}, files, nil)
 	l.reading = true
-	if _, err := l.run(text, resolved, o.project, root); err != nil {
+	if _, err := l.run(text, resolved, root); err != nil {
 		return Sources{}, inFile(err, files.show(resolved))
 	}
-	return Sources{&sourcesData{root: root, entry: resolved, text: text, project: o.project, replay: files.recording}}, nil
+	return Sources{&sourcesData{root: root, entry: resolved, text: text, replay: files.recording}}, nil
 }
 
 // NewSources makes sources from plain data (spec/packages.md §2): the
@@ -127,6 +137,9 @@ func NewSources(entry string, files map[string][]byte) (Sources, error) {
 	text, ok := virtual[entry]
 	if !ok {
 		return Sources{}, fmt.Errorf("schema: the entry file %q is not among the files", entry)
+	}
+	if err := entryNames(entry); err != nil {
+		return Sources{}, err
 	}
 	return Sources{&sourcesData{entry: entry, text: text, replay: &replayed{virtual: virtual}}}, nil
 }
@@ -195,14 +208,16 @@ func Compile(sources Sources, opts ...Option) (*Schema, error) {
 	src := sources.s
 	files := newFileCache(src.root)
 	files.replay = src.replay
-	return compile(src.text, src.entry, src.project, src.root, files, opts)
+	return compile(src.text, src.entry, src.root, files, opts)
 }
 
 // Parse compiles a schema from its text alone: its relative imports fail
 // with the code import-unavailable, as it has no place among files; the
 // packages it imports are the official ones and those the options give.
+// Its types have the ids of a file schema.schema.haus at the root
+// ([TextSchemaID]: ./schema#Order).
 func Parse(src []byte, opts ...Option) (*Schema, error) {
-	return compile(string(src), "", "", "", newFileCache(""), opts)
+	return compile(string(src), "", "", newFileCache(""), opts)
 }
 
 // Load reads the schema file at file with [ReadSources] and compiles it
@@ -215,7 +230,7 @@ func Load(file string, opts ...Option) (*Schema, error) {
 	return Compile(sources, opts...)
 }
 
-func compile(text, entry, project, root string, files *fileCache, opts []Option) (*Schema, error) {
+func compile(text, entry, root string, files *fileCache, opts []Option) (*Schema, error) {
 	cfg := &config{}
 	for _, opt := range opts {
 		opt(cfg)
@@ -225,7 +240,7 @@ func compile(text, entry, project, root string, files *fileCache, opts []Option)
 		return nil, err
 	}
 	l := newLoader(cfg, files, reg)
-	s, err := l.run(text, entry, project, root)
+	s, err := l.run(text, entry, root)
 	if err != nil {
 		if e, ok := err.(*haus.Error); ok && e.Line > 0 && entry != "" {
 			return nil, inFile(err, files.show(entry))

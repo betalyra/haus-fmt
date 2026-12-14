@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -93,8 +94,10 @@ public final class RuleRunner {
     try {
       f = SchemaSyntax.parseRules(text);
     } catch (Fail e) {
-      // Every syntax error is schema-syntax in a runner, those of comments and strings too.
-      throw e.code == ErrorCode.RULE_TOO_LARGE ? e : new Fail(e.pos, ErrorCode.SCHEMA_SYNTAX, e.msg);
+      // Every syntax error is schema-syntax in a runner, those of comments and strings too; a number of the rule
+      // language over 1000 characters keeps number-too-long (rules.md §3.2).
+      boolean kept = e.code == ErrorCode.RULE_TOO_LARGE || e.code == ErrorCode.NUMBER_TOO_LONG;
+      throw kept ? e : new Fail(e.pos, ErrorCode.SCHEMA_SYNTAX, e.msg);
     }
     Map<TypeDef, TypeRule> rules = RuleCheck.check(f, new Closures(text, f));
     return new Loaded(text, f, rules);
@@ -107,12 +110,15 @@ public final class RuleRunner {
     final List<TypeDef> order;
     final Map<TypeDef, Instance> resolved = new IdentityHashMap<>();
     final Set<TypeDef> unresolved = new HashSet<>();
+    /** Each type's place in the file. */
+    final Map<TypeDef, Integer> index = new IdentityHashMap<>();
 
     Closures(String text, SchemaSyntax.File f) {
       this.text = text;
       this.order = f.types;
       for (TypeDef d : f.types) {
         first.putIfAbsent(d.name, d);
+        index.put(d, index.size());
       }
     }
 
@@ -162,12 +168,17 @@ public final class RuleRunner {
           }
         }
       }
-      SchemaSyntax.File g = new SchemaSyntax.File();
-      for (TypeDef d : order) {
-        if (closure.contains(d) && first.get(d.name) == d) {
-          g.types.add(d);
+      // The closure's types in source order: sorted by their place, not found by a scan of every type (which made
+      // a file of n types load in n² steps).
+      List<TypeDef> reached = new ArrayList<>();
+      for (TypeDef d : closure) {
+        if (first.get(d.name) == d) {
+          reached.add(d);
         }
       }
+      reached.sort(Comparator.comparingInt(index::get));
+      SchemaSyntax.File g = new SchemaSyntax.File();
+      g.types.addAll(reached);
       try {
         return SchemaLoader.resolveLenient(text, g).get(def.name);
       } catch (Fail | HausException e) {

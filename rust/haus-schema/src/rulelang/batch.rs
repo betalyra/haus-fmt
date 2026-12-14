@@ -20,8 +20,9 @@ pub struct BatchRules {
     compiled: Compiled,
 }
 
-/// The codes a batch runner reports for a file that doesn't load.
-const RULE_CODES: [Code; 3] = [Code::SchemaSyntax, Code::RuleInvalid, Code::RuleTooLarge];
+/// The codes a batch runner reports for a file that doesn't load: a number
+/// of the rule language over 1000 characters is `number-too-long` (§3.2).
+const RULE_CODES: [Code; 4] = [Code::SchemaSyntax, Code::NumberTooLong, Code::RuleInvalid, Code::RuleTooLarge];
 
 /// The rules of the schema file `text`, or the code and message of its first error (§8.1).
 pub fn load(text: &str) -> Result<BatchRules, (Code, String)> {

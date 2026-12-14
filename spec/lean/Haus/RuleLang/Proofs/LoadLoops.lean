@@ -111,9 +111,9 @@ theorem mem_zip_of_length {α β : Type} : ∀ {l : List α} {l' : List β} {a :
       exact ⟨b, by simp [hb]⟩
 
 /-- **Steps 3 and 6 of a type's rule**: every clause passed step 3, and every compiled condition comes from one. -/
-theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {name : String}
+theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {name : String}
     {ps : List String} {body : Ty} {r : Rule} {T : CType} (hnd : (env.map (·.1)).Nodup) (htbl : TableOk env tbl)
-    (h : loadType env types fuel tbl name ps body r = .ok (T, tbl')) :
+    (h : loadType env types fuel tbl spent name ps body r = .ok (T, tbl')) :
     let L := (∀ f F, env.fn? f = some F → F.body.LitsOk) ∧ ∀ c ∈ r.clauses, c.LitsOk
     (∀ c ∈ r.clauses, ClauseOk3 env L c) ∧ (∀ c ∈ r.clauses, ClauseOk4 env c) ∧
     (∀ c, T.tagRule = some c → TagFrom env fuel r.clauses c) ∧
@@ -131,8 +131,11 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KSta
     obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨st2, h2, h⟩ := bind_ok h
     obtain ⟨⟨_, kt⟩, h3, h⟩ := bind_ok h
+    obtain ⟨_, _, h⟩ := bind_ok h -- the texts' characters
     obtain ⟨_, h4, h⟩ := bind_ok h
     obtain ⟨_, _, h⟩ := bind_ok h
+    obtain ⟨_, _, h⟩ := bind_ok h -- the texts' length
+    obtain ⟨_, _, h⟩ := bind_ok h -- the load budget
     obtain ⟨_, _, h⟩ := bind_ok h
     obtain ⟨st6, h6, h⟩ := bind_ok h
     obtain ⟨_, _, h⟩ := bind_ok h
@@ -274,10 +277,11 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KSta
         obtain ⟨x, hx, hf⟩ := bind_ok hf
         obtain ⟨_, _, hf⟩ := bind_ok hf
         cases hf
+        have hA := compilePat_auto hx
         obtain ⟨rfl, hamb⟩ := compilePat_ok hx
         refine ⟨_, rfl, fun c hc => ?_, fun bc hbc => ?_⟩
         · cases hc
-          exact ⟨p, msg, by simp, rfl, rfl, hamb, rfl⟩
+          exact ⟨p, msg, by simp, hA, rfl, by rw [hA]; exact hamb, rfl⟩
         · obtain ⟨conds, h1, h2⟩ := hI.2 bc hbc
           exact ⟨conds, by simp [h1], h2⟩
       | case b conds =>
@@ -305,12 +309,13 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KSta
           | is x p =>
             obtain ⟨ex, hex, hg⟩ := bind_ok hg
             cases hg
+            have hA := compilePat_auto hex
             obtain ⟨rfl, hamb⟩ := compilePat_ok hex
             refine ⟨_, rfl, fun cc hcc => ?_⟩
             rcases List.mem_append.mp hcc with hcc | hcc
             · exact mono cc hcc
             · simp only [List.mem_singleton] at hcc; subst hcc
-              exact ⟨p, msg', by simp, rfl, rfl, hamb, rfl⟩
+              exact ⟨p, msg', by simp, hA, rfl, by rw [hA]; exact hamb, rfl⟩
         refine ⟨_, rfl, fun c hc => ?_, fun bc hbc => ?_⟩
         · obtain ⟨p, msg, h1, h2⟩ := hI.1 c hc
           exact ⟨p, msg, by simp [h1], h2⟩

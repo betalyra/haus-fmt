@@ -19,7 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            if let Some(name) = file.strip_suffix(".schema.haus") {
+            // many-types (10,001 types, spec §14 "Instances") is left out: one match
+            // arm per type overflows rustc's stack, and the fuzzers need no such
+            // schema (its own suite run covers it).
+            if let Some(name) = file.strip_suffix(".schema.haus").filter(|n| *n != "many-types") {
                 schemas.push((name.to_owned(), path));
             }
         }

@@ -27,14 +27,18 @@ struct SchemaSuiteTests {
                 let decoded = try type.decode(input)
                 #expect(
                     try canonical(revealed(decoded)) == canonical(c.fields["output"] ?? input), "\(c.testDescription)")
-                // Encoding the result gives it back, its secrets in full, and that can be written.
-                #expect(try canonical(type.encode(decoded)) == canonical(revealed(decoded)), "\(c.testDescription)")
-                #expect(throws: Never.self) { try stringify(type.encode(decoded)) }
+                // Encoding the result gives it back, its secrets in full (revealSecrets), and that can be written.
+                #expect(
+                    try canonical(type.encode(decoded, revealSecrets: true)) == canonical(revealed(decoded)),
+                    "\(c.testDescription)")
+                #expect(throws: Never.self) { try stringify(type.encode(decoded, revealSecrets: true)) }
             case "Err":
                 let error = #expect(throws: HausError.self, "\(c.testDescription)") { try type.decode(input) }
                 c.check(error)
                 // Encoding fails alike.
-                let encoding = #expect(throws: HausError.self, "\(c.testDescription)") { try type.encode(input) }
+                let encoding = #expect(throws: HausError.self, "\(c.testDescription)") {
+                    try type.encode(input, revealSecrets: true)
+                }
                 #expect(encoding?.code == error?.code && encoding?.path == error?.path, "\(c.testDescription)")
             default:
                 Issue.record("unknown case \(c.tag)")
@@ -74,7 +78,7 @@ struct SchemaJSONSuiteTests {
             switch c.tag {
             case "Ok":
                 let input = try #require(c.fields["input"])
-                let written = try type.toJSON(type.decode(input))
+                let written = try type.toJSON(type.decode(input), revealSecrets: true)
                 #expect(sameJSON(written, text), "\(c.testDescription): wrote \(written)")
                 try checkRead(c, type, read, c.fields["output"] ?? input)
             case "Read":
@@ -94,7 +98,8 @@ struct SchemaJSONSuiteTests {
     /// The value read is a decoded value: encoding gives it back.
     func checkRead(_ c: SuiteCase, _ type: SchemaType, _ read: Result<HausValue, HausError>, _ want: HausValue) throws {
         switch read {
-        case .success(let v): #expect(try canonical(type.encode(v)) == canonical(want), "\(c.testDescription)")
+        case .success(let v):
+            #expect(try canonical(type.encode(v, revealSecrets: true)) == canonical(want), "\(c.testDescription)")
         case .failure(let e): Issue.record("\(c.testDescription): \(e)")
         }
     }

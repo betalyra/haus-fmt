@@ -112,14 +112,23 @@ pub const Options = struct {
     /// The batch runner of rules.md Appendix A: a type defined twice is
     /// `rule-invalid` (a schema binding reports `duplicate-type` first).
     runner: bool = false,
+    /// The schema's load cost budget (§7.8), shared by its files; null: one
+    /// of the file's own.
+    budget: ?*schema.LoadBudget = null,
+    /// Where the cost of the file's own uses is written.
+    cost: ?*u64 = null,
 };
 
 /// Checks and compiles the rules of a schema file whose types are resolved
 /// (core §14): each definition in source order (§8.1), then the functions
 /// no definition calls. Sets `lang_rule` of each type with a rule.
 pub fn load(arena: Allocator, gpa: Allocator, p: *Parser, items: []const Item, options: Options) Error!*const eval.FileRules {
-    var l: Loader = .{ .arena = arena, .gpa = gpa, .p = p, .items = items, .options = options };
+    var own_budget: schema.LoadBudget = .{};
+    var l: Loader = .{ .arena = arena, .gpa = gpa, .p = p, .items = items, .options = options, .budget = options.budget orelse &own_budget };
     defer l.deinit();
+    defer if (options.cost) |c| {
+        c.* = l.own_cost;
+    };
     for (items, 0..) |item, order| {
         l.order = @intCast(order);
         switch (item) {
@@ -186,6 +195,8 @@ const NP = struct {
 /// What a use of a named pattern counts (rules.md §7, §9.2).
 const Summary = struct {
     positions: u64,
+    /// R of §7.8.
+    runs: u64,
     nodes: u64,
     /// Its body's depth (a reference adds 1).
     depth: u64,
@@ -232,6 +243,18 @@ const Loader = struct {
     fns: std.ArrayList(Fn) = .empty,
     types: std.StringHashMapUnmanaged(void) = .empty,
     pending: std.ArrayList(PendingRule) = .empty,
+    budget: *schema.LoadBudget,
+    /// The cost of this file's uses so far.
+    own_cost: u64 = 0,
+
+    /// Counts a use of a pattern in the schema's load cost (§7.8), before
+    /// its automaton is built: `N + P × (P + R)`, saturating; the use that
+    /// brings the sum above 2²⁴ is `rule-too-large`.
+    fn chargeUse(l: *Loader, at: u32, s: PatSize) Error!void {
+        const cost = s.nodes +| (s.positions *| (s.positions +| s.runs));
+        l.own_cost +|= cost;
+        if (!l.budget.charge(cost)) return l.tooLarge(at, "this pattern brings the schema's load cost above 2^24: {d} for this use (nodes + positions × (positions + runs), spec/rules.md §7.8)", .{cost});
+    }
 
     fn deinit(l: *Loader) void {
         l.defs.deinit(l.gpa);
@@ -248,6 +271,26 @@ const Loader = struct {
 
     fn tooLarge(l: *Loader, at: u32, comptime fmt: []const u8, args: anytype) Error {
         return l.p.fail(.@"rule-too-large", at, fmt, args);
+    }
+
+    /// A text (`by`, `otherwise`) holds, after its escapes, no control
+    /// character, no bidirectional control, and neither U+2028 nor U+2029
+    /// (rules.md §4.1): else `rule-invalid`, at what it belongs to.
+    fn textChars(l: *Loader, at: u32, text: ?[]const u8) Error!void {
+        const t = text orelse return;
+        var it = std.unicode.Utf8View.initUnchecked(t).iterator();
+        while (it.nextCodepoint()) |c| {
+            if (c < 0x20 or (c >= 0x7F and c <= 0x9F) or (c >= 0x202A and c <= 0x202E) or (c >= 0x2066 and c <= 0x2069) or c == 0x2028 or c == 0x2029) {
+                return l.invalid(at, "a by or otherwise text holds U+{X:0>4}, a control or bidirectional character or a line separator: tools show texts as they are", .{c});
+            }
+        }
+    }
+
+    /// A text has at most 512 characters, code points after escapes
+    /// (rules.md §4.1): else `rule-too-large`.
+    fn textLength(l: *Loader, at: u32, text: ?[]const u8) Error!void {
+        const t = text orelse return;
+        if (codePoints(t) > syntax.max_text_length) return l.tooLarge(at, "a by or otherwise text has more than {d} characters", .{syntax.max_text_length});
     }
 
     /// Step 1 of a character set, a named pattern or a function: its name
@@ -546,6 +589,8 @@ const Loader = struct {
             if (t.kind != .cond) return l.invalid(c.at, "a condition is a comparison, in, has, not, and or or", .{});
             cs.* = .{ .expr = e, .callees = t.callees };
         }
+        // The characters of its texts (§4.1).
+        for (d.conds) |c| try l.textChars(c.at, c.otherwise);
         // 3. Size, at the definition (§7.6).
         var cond_nodes: u64 = 0;
         for (d.conds, conds) |c, cs| {
@@ -557,6 +602,9 @@ const Loader = struct {
         const sum = try l.patternSize(&ps, .{ .own_conds = d.conds.len > 0 });
         cond_nodes +|= sum.cond_nodes;
         if (cond_nodes > limits.condition_nodes) return l.tooLarge(d.at, "the conditions of {s} have more than {d} nodes", .{ d.name, limits.condition_nodes });
+        for (d.conds) |c| try l.textLength(c.at, c.otherwise);
+        // Its cost, as a use of its own (§7.8).
+        try l.chargeUse(d.at, sum);
         // 4. Intervals.
         try l.patternIntervals(&ps);
         for (ps.captures.items) |cap| if (cap.integer) {
@@ -580,6 +628,7 @@ const Loader = struct {
         const progs = try l.compile(sources, &scope);
         const summary: Summary = .{
             .positions = sum.positions,
+            .runs = sum.runs,
             .nodes = sum.nodes,
             .depth = sum.depth,
             .captures = sum.captures +| @intFromBool(d.conds.len > 0),
@@ -740,6 +789,8 @@ const Loader = struct {
 
     const PatSize = struct {
         positions: u64,
+        /// R of §7.8: the runs of each position's set, summed.
+        runs: u64,
         nodes: u64,
         depth: u64,
         captures: u64,
@@ -768,22 +819,25 @@ const Loader = struct {
             s[k] = switch (n.data) {
                 .lit => |t| blk: {
                     const cps = codePoints(t);
-                    break :blk .{ .positions = cps, .nodes = 1 + cps, .depth = 0, .captures = 0, .tagged = false, .nullable = cps == 0, .digits = allDigits(t), .longest = cps, .bound = cps, .cond_nodes = 0 };
+                    break :blk .{ .positions = cps, .runs = cps, .nodes = 1 + cps, .depth = 0, .captures = 0, .tagged = false, .nullable = cps == 0, .digits = allDigits(t), .longest = cps, .bound = cps, .cond_nodes = 0 };
                 },
                 .range, .ref => switch (ps.resolved[k]) {
-                    .set => |set| .{ .positions = 1, .nodes = 1, .depth = 0, .captures = 0, .tagged = false, .nullable = false, .digits = set.subsetOf(glushkov.builtin.digit), .longest = 1, .bound = 1, .cond_nodes = 0 },
+                    // A set counts its maximal runs (§7.8): its ranges,
+                    // merged when its definition was read.
+                    .set => |set| .{ .positions = 1, .runs = set.ranges.len, .nodes = 1, .depth = 0, .captures = 0, .tagged = false, .nullable = false, .digits = set.subsetOf(glushkov.builtin.digit), .longest = 1, .bound = 1, .cond_nodes = 0 },
                     .pattern => |pi| blk: {
                         const sm = l.npats.items[pi].summary;
-                        break :blk .{ .positions = sm.positions, .nodes = sm.nodes, .depth = sm.depth +| 1, .captures = sm.captures, .tagged = sm.tagged, .nullable = sm.nullable, .digits = sm.digits, .longest = sm.longest, .bound = sm.bound, .cond_nodes = sm.cond_nodes };
+                        break :blk .{ .positions = sm.positions, .runs = sm.runs, .nodes = sm.nodes, .depth = sm.depth +| 1, .captures = sm.captures, .tagged = sm.tagged, .nullable = sm.nullable, .digits = sm.digits, .longest = sm.longest, .bound = sm.bound, .cond_nodes = sm.cond_nodes };
                     },
                     .none => unreachable,
                 },
                 .seq, .alt => |parts| blk: {
                     const is_seq = n.data == .seq;
-                    var x: PatSize = .{ .positions = 0, .nodes = 1, .depth = 0, .captures = 0, .tagged = false, .nullable = is_seq, .digits = true, .longest = 0, .bound = 0, .cond_nodes = 0 };
+                    var x: PatSize = .{ .positions = 0, .runs = 0, .nodes = 1, .depth = 0, .captures = 0, .tagged = false, .nullable = is_seq, .digits = true, .longest = 0, .bound = 0, .cond_nodes = 0 };
                     for (parts) |q| {
                         const y = s[q];
                         x.positions +|= y.positions;
+                        x.runs +|= y.runs;
                         x.nodes +|= y.nodes;
                         x.depth = @max(x.depth, y.depth);
                         x.captures +|= y.captures;
@@ -825,6 +879,7 @@ const Loader = struct {
                     switch (c.form) {
                         .exact, .range => {
                             x.positions = m *| y.positions;
+                            x.runs = m *| y.runs;
                             x.nodes = 1 +| (m *| y.nodes) +| (m - nn);
                             x.captures = m *| y.captures;
                             x.cond_nodes = m *| y.cond_nodes;
@@ -833,6 +888,7 @@ const Loader = struct {
                         },
                         .open => {
                             x.positions = (nn +| 1) *| y.positions;
+                            x.runs = (nn +| 1) *| y.runs;
                             x.nodes = 1 +| (nn *| y.nodes) +| 1 +| y.nodes;
                             x.captures = (nn +| 1) *| y.captures;
                             x.cond_nodes = (nn +| 1) *| y.cond_nodes;
@@ -890,7 +946,7 @@ const Loader = struct {
         }
     }
 
-    const Built = struct { root: glushkov.Frag, capture_tags: []const u32 };
+    const Built = struct { root: u32, capture_tags: []const u32 };
 
     /// The expansion of a pattern (§5.5), built bottom-up; the parts in a
     /// repetition of zero copies are not built.
@@ -906,8 +962,10 @@ const Loader = struct {
             const zero = nodes[i].data == .count and nodes[i].data.count.m.value == @as(?u64, 0);
             for (syntax.patternChildren(nodes[i], &buf)) |k| live[k] = live[i] and !zero;
         }
-        const frags = try l.gpa.alloc(glushkov.Frag, nodes.len);
+        const frags = try l.gpa.alloc(u32, nodes.len);
         defer l.gpa.free(frags);
+        var parts_buf: std.ArrayList(u32) = .empty;
+        defer parts_buf.deinit(l.gpa);
         const capture_tags = try l.arena.alloc(u32, ps.captures.items.len);
         var cap_index: u32 = 0;
         for (nodes, 0..) |n, k| {
@@ -917,17 +975,14 @@ const Loader = struct {
             }
             frags[k] = switch (n.data) {
                 .lit => |t| blk: {
-                    var f = b.empty();
+                    parts_buf.clearRetainingCapacity();
                     var it = std.unicode.Utf8View.initUnchecked(t).iterator();
-                    var first = true;
                     while (it.nextCodepoint()) |cp| {
                         const one = try l.arena.alloc(glushkov.Range, 1);
                         one[0] = .{ .lo = cp, .hi = cp };
-                        const a = try b.atom(.{ .ranges = one });
-                        f = if (first) a else try b.seq(f, a);
-                        first = false;
+                        try parts_buf.append(l.gpa, try b.atom(.{ .ranges = one }));
                     }
-                    break :blk f;
+                    break :blk try b.seqOf(parts_buf.items);
                 },
                 .range, .ref => switch (ps.resolved[k]) {
                     .set => |set| try b.atom(set),
@@ -941,17 +996,12 @@ const Loader = struct {
                     },
                     .none => unreachable,
                 },
-                .seq => |parts| blk: {
-                    var f = frags[parts[0]];
-                    for (parts[1..]) |q| f = try b.seq(f, frags[q]);
-                    break :blk f;
+                .seq, .alt => |parts| blk: {
+                    parts_buf.clearRetainingCapacity();
+                    for (parts) |q| try parts_buf.append(l.gpa, frags[q]);
+                    break :blk if (n.data == .seq) try b.seqOf(parts_buf.items) else try b.altOf(parts_buf.items);
                 },
-                .alt => |parts| blk: {
-                    var f = frags[parts[0]];
-                    for (parts[1..]) |q| f = try b.alt(f, frags[q]);
-                    break :blk f;
-                },
-                .opt => |q| b.opt(frags[q]),
+                .opt => |q| try b.opt(frags[q]),
                 .star => |q| try b.star(frags[q]),
                 .group => |q| frags[q],
                 .count => |c| try countFrag(b, frags[c.child], c),
@@ -967,14 +1017,14 @@ const Loader = struct {
         return .{ .root = frags[nodes.len - 1], .capture_tags = capture_tags };
     }
 
-    fn countFrag(b: *glushkov.Builder, child: glushkov.Frag, c: PNode.Count) Error!glushkov.Frag {
+    fn countFrag(b: *glushkov.Builder, child: u32, c: PNode.Count) Error!u32 {
         const n: u32 = @intCast(c.n.value.?);
         const m: u32 = @intCast(c.m.value.?);
         if (m == 0 and c.form != .open) return b.empty();
         // Copies: the child itself first, then fresh ones.
         var used = false;
         const S = struct {
-            fn next(bb: *glushkov.Builder, ch: glushkov.Frag, u: *bool) Error!glushkov.Frag {
+            fn next(bb: *glushkov.Builder, ch: u32, u: *bool) Error!u32 {
                 if (!u.*) {
                     u.* = true;
                     return ch;
@@ -982,32 +1032,28 @@ const Loader = struct {
                 return bb.clone(ch);
             }
         };
-        var prefix: ?glushkov.Frag = null;
+        var parts: std.ArrayList(u32) = .empty;
+        defer parts.deinit(b.gpa);
         var k: u32 = 0;
-        while (k < n) : (k += 1) {
-            const copy = try S.next(b, child, &used);
-            prefix = if (prefix) |p| try b.seq(p, copy) else copy;
-        }
-        var tail: ?glushkov.Frag = null;
+        while (k < n) : (k += 1) try parts.append(b.gpa, try S.next(b, child, &used));
         switch (c.form) {
             .exact => {},
-            .open => tail = try b.star(try S.next(b, child, &used)),
+            .open => try parts.append(b.gpa, try b.star(try S.next(b, child, &used))),
             .range => if (m > n) {
                 // n copies, then m − n copies nested in options: p (p (p)?)?
-                const copies = try b.gpa.alloc(glushkov.Frag, m - n);
+                const copies = try b.gpa.alloc(u32, m - n);
                 defer b.gpa.free(copies);
                 for (copies) |*cp| cp.* = try S.next(b, child, &used);
-                var t = b.opt(copies[copies.len - 1]);
+                var t = try b.opt(copies[copies.len - 1]);
                 var j = copies.len - 1;
                 while (j > 0) {
                     j -= 1;
-                    t = b.opt(try b.seq(copies[j], t));
+                    t = try b.opt(try b.seq(copies[j], t));
                 }
-                tail = t;
+                try parts.append(b.gpa, t);
             },
         }
-        if (prefix) |p| return if (tail) |t| b.seq(p, t) else p;
-        return tail orelse b.empty();
+        return b.seqOf(parts.items);
     }
 
     // ── types with rules (rules.md §4, §8.2) ─────────────────
@@ -1177,20 +1223,35 @@ const TypeCheck = struct {
                 },
             },
         };
+        // The characters of its texts, the `by` and each `otherwise` (§4.1).
+        try l.textChars(t.rule.at, t.rule.by);
+        for (t.rule.clauses) |cl| switch (cl.form) {
+            .tag => |tc| try l.textChars(cl.at, tc.otherwise),
+            .case => |c| for (c.conds) |cond| try l.textChars(cond.at, cond.otherwise),
+        };
     }
 
     // 3. Size.
     fn size(t: *TypeCheck) Error!void {
         const l = t.l;
+        // The uses (each `is` and tag clause) and their sizes, counted in
+        // the load cost last (§8.2 step 3, §7.8).
+        var uses: std.ArrayList(struct { at: u32, size: Loader.PatSize }) = .empty;
+        defer uses.deinit(l.gpa);
         for (t.clauses.items) |*cs| switch (cs.clause.form) {
-            .tag => {
+            .tag => |tc| {
                 const s = try l.patternSize(&cs.tag.?, .{});
                 if (s.cond_nodes > limits.condition_nodes) return l.tooLarge(cs.clause.at, "the clause's conditions have more than {d} nodes", .{limits.condition_nodes});
+                try uses.append(l.gpa, .{ .at = tc.pattern.at, .size = s });
             },
             .case => |c| {
                 var nodes: u64 = 0;
                 for (cs.conds.items, c.conds) |st, cond| switch (st) {
-                    .is => |is| nodes +|= (try l.patternSize(&is.ps, .{})).cond_nodes,
+                    .is => |is| {
+                        const s = try l.patternSize(&is.ps, .{});
+                        nodes +|= s.cond_nodes;
+                        try uses.append(l.gpa, .{ .at = cond.form.is.pattern.at, .size = s });
+                    },
                     .expr => |e| {
                         const s = try l.exprSize(e.expr, e.callees);
                         if (s.depth > limits.depth) return l.tooLarge(cond.at, "a condition nested deeper than {d} levels", .{limits.depth});
@@ -1206,6 +1267,14 @@ const TypeCheck = struct {
             if (ex.ok) oks += 1 else bads += 1;
         }
         if (oks > limits.examples or bads > limits.examples) return l.tooLarge(t.rule.at, "a rule has at most {d} examples of each kind", .{limits.examples});
+        // The length of its texts (§4.1).
+        try l.textLength(t.rule.at, t.rule.by);
+        for (t.rule.clauses) |cl| switch (cl.form) {
+            .tag => |tc| try l.textLength(cl.at, tc.otherwise),
+            .case => |c| for (c.conds) |cond| try l.textLength(cond.at, cond.otherwise),
+        };
+        // The cost of each use, in source order (§7.8).
+        for (uses.items) |u| try l.chargeUse(u.at, u.size);
     }
 
     // 4. Intervals.

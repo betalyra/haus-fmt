@@ -4,6 +4,7 @@
 
 open Types
 module A = Schema_ast
+module Hashtbl = Ptbl
 
 type entry = EBuiltin of builtin * int | EDef of def
 type exports = (string, def) Hashtbl.t
@@ -14,7 +15,16 @@ type checked = {
   defs : (string * def) list;  (** this file's definitions, in order *)
   warnings : warning list;
   rules : Rule_load.file_rules;  (** the rules of its types, by type name (also set on the types) *)
+  imports : (string * def) list;  (** the types its imports make available, by name *)
+  cost : int;  (** the load cost of its own patterns (rules.md §7.8) *)
 }
+
+(* The load cost of one schema (rules.md §7.8): one sum for every file it
+   loads, each once, the standard modules it imports included (their files
+   are checked once per process, their cost added once per schema). *)
+type load = { spent : int ref; mutable std : string list }
+
+let new_load () = { spent = ref 0; std = [] }
 
 let fail (l, c) code msg = Error.raise_at code l c msg
 
@@ -48,7 +58,7 @@ let builtins =
 let case ?(args = []) tag = RCase { tag; cdep = false; cargs = args; tpos = (0, 0); record_case = false }
 
 let prelude_def name arity alts =
-  make_def ~prelude:true ("prelude#" ^ name) name arity (Var { vclosed = true; alts })
+  make_def ~prelude:true ("prelude#" ^ name) name arity (Var { vclosed = true; alts; vtable = None })
 
 let bool_def = prelude_def "Bool" 0 [ case "False"; case "True" ]
 let maybe_def = prelude_def "Maybe" 1 [ case "None"; case ~args:[ Par 0 ] "Some" ]
@@ -76,7 +86,7 @@ let check_attrs warn (attrs : A.attr list) =
         | None | Some [ Value.String _ ] -> ()
         | Some _ -> fail a.apos "attribute-arguments" "@deprecated takes nothing, or one string"
       end
-      else warn a.apos "unknown-attribute" ("an attribute this version of haus doesn't define: @" ^ a.aname))
+      else warn a.apos "unknown-attribute" ("an attribute this version of haus doesn't define: @" ^ Error.quote a.aname))
     attrs;
   !seen
 
@@ -86,9 +96,75 @@ let opaque = { ce = Builtin (BAny, []); cenv = empty_env }
 
 (* A type that decodes nothing: what the lenient check puts where a type
    can't be resolved. *)
-let poison = Var { vclosed = true; alts = [] }
+let poison = Var { vclosed = true; alts = []; vtable = None }
 
-let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix : string)
+(* The strongly connected components of a graph (Tarjan), linear in its
+   nodes and edges: the component of each node, and each component's size.
+   The checks of recursion and spreads run on it once, rather than a search
+   from every definition (quadratic in a chain of 20,000 aliases). *)
+let components ~(nodes : 'n list) ~(key : 'n -> 'k) ~(next : 'n -> 'n list) : ('n -> int) * (int -> int) =
+  let index = Hashtbl.create 16 and low = Hashtbl.create 16 and on_stack = Hashtbl.create 16 in
+  let comp = Hashtbl.create 16 and sizes = Hashtbl.create 16 in
+  let counter = ref 0 and stack = ref [] and ncomp = ref 0 in
+  let get t k = Option.get (Hashtbl.find_opt t k) in
+  let rec visit v =
+    let k = key v in
+    Hashtbl.replace index k !counter;
+    Hashtbl.replace low k !counter;
+    incr counter;
+    stack := v :: !stack;
+    Hashtbl.replace on_stack k true;
+    List.iter
+      (fun w ->
+        let kw = key w in
+        match Hashtbl.find_opt index kw with
+        | None ->
+            visit w;
+            Hashtbl.replace low k (min (get low k) (get low kw))
+        | Some iw -> if Hashtbl.find_opt on_stack kw = Some true then Hashtbl.replace low k (min (get low k) iw))
+      (next v);
+    if get low k = get index k then begin
+      let c = !ncomp in
+      incr ncomp;
+      let rec pop n =
+        match !stack with
+        | w :: rest ->
+            stack := rest;
+            let kw = key w in
+            Hashtbl.replace on_stack kw false;
+            Hashtbl.replace comp kw c;
+            if kw <> k then pop (n + 1) else n + 1
+        | [] -> n
+      in
+      Hashtbl.replace sizes c (pop 0)
+    end
+  in
+  List.iter (fun v -> if not (Hashtbl.mem index (key v)) then visit v) nodes;
+  ((fun v -> match Hashtbl.find_opt comp (key v) with Some c -> c | None -> -1), fun c -> Option.value (Hashtbl.find_opt sizes c) ~default:0)
+
+(* Whether a node reaches itself: it is in a component of two or more, or
+   has an edge to itself. *)
+let on_cycle ~nodes ~key ~next =
+  let comp, size = components ~nodes ~key ~next in
+  fun v -> size (comp v) > 1 || List.exists (fun w -> key w = key v) (next v)
+
+(* The cost of a standard module's patterns, added to [load] once. *)
+let std_costs : (string * int) list ref = ref []
+
+let charge_std (load : load) (i : A.import) =
+  match i.module_ with
+  | A.Std n when not (List.mem n load.std) -> (
+      load.std <- n :: load.std;
+      match List.assoc_opt n !std_costs with
+      | Some c ->
+          load.spent := !(load.spent) + c;
+          if !(load.spent) > Rule_load.max_load_cost then
+            fail i.ipos "rule-too-large"
+              (Printf.sprintf "std/%s brings the schema's patterns above a load cost of %d (rules.md §7.8)" n Rule_load.max_load_cost)
+      | None -> ())
+  | _ -> ()
+
+let check ?(package : (string * string) option) ?(lenient = false) ?(load = new_load ()) ~(id_prefix : string)
     ~(resolve : A.import -> exports) (file : A.file) : checked =
   (* [lenient] (a rules batch runner, rules.md Appendix A): the errors of §14
      are not reported; what they break decodes nothing *)
@@ -98,21 +174,30 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
   let warn (l, c) code msg = warnings := { wcode = code; wline = l; wcol = c; wmessage = msg } :: !warnings in
   let scope : (string, entry) Hashtbl.t = Hashtbl.create 16 in
   let imported = Hashtbl.create 8 in
+  let imports = ref [] in
   (* imports *)
   if not lenient then
   List.iter
     (fun (i : A.import) ->
       let ex = resolve i in
+      charge_std load i;
       List.iter
         (fun (n, p) ->
-          if Hashtbl.mem imported n then fail p "duplicate-import" ("the type " ^ n ^ " is imported twice");
+          if Hashtbl.mem imported n then fail p "duplicate-import" ("the type " ^ Error.quote n ^ " is imported twice");
           match Hashtbl.find_opt ex n with
           | None ->
-              let have = Hashtbl.fold (fun k _ acc -> k :: acc) ex [] |> List.sort compare in
-              fail p "unknown-import" (Printf.sprintf "the module has no type %s (it has: %s)" n (String.concat ", " have))
+              (* a message is built in constant time (spec §9.8): a few of
+                 the module's types, each quoted, never its whole list *)
+              let have = Hashtbl.fold (fun k _ acc -> k :: acc) ex [] in
+              let total = List.length have in
+              let shown = List.filteri (fun i _ -> i < 5) (List.sort compare have) |> List.map Error.quote in
+              let more = if total > 5 then Printf.sprintf ", and %d more" (total - 5) else "" in
+              fail p "unknown-import"
+                (Printf.sprintf "the module has no type %s (it has: %s%s)" (Error.quote n) (String.concat ", " shown) more)
           | Some d ->
               Hashtbl.replace imported n ();
-              Hashtbl.replace scope n (EDef d))
+              Hashtbl.replace scope n (EDef d);
+              imports := (n, d) :: !imports)
         i.names)
     file.imports;
   (* definitions: names, parameters, attributes *)
@@ -121,12 +206,12 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
       (fun (d : A.def) ->
         soft (fun () ->
             if is_prelude d.name then fail d.typos "redefine-prelude" (d.name ^ " is a prelude type, which schemas can't redefine");
-            if Hashtbl.mem scope d.name then fail d.typos "duplicate-type" ("the type " ^ d.name ^ " is defined twice, or imported and defined");
+            if Hashtbl.mem scope d.name then fail d.typos "duplicate-type" ("the type " ^ Error.quote d.name ^ " is defined twice, or imported and defined");
             let seen = Hashtbl.create 4 in
             List.iter
               (fun (p, pp) ->
-                if p.[0] = '_' then fail pp "invalid-parameter" ("a type parameter starts with '_': " ^ p);
-                if Hashtbl.mem seen p then fail pp "invalid-parameter" ("the parameter " ^ p ^ " twice");
+                if p.[0] = '_' then fail pp "invalid-parameter" ("a type parameter starts with '_': " ^ Error.quote p);
+                if Hashtbl.mem seen p then fail pp "invalid-parameter" ("the parameter " ^ Error.quote p ^ " twice");
                 Hashtbl.replace seen p ())
               d.params);
         let is_stream = match d.body with A.Name ("Stream", _, [ _ ]) -> true | _ -> false in
@@ -146,27 +231,28 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
     match t with
     | A.Name (n, p, args) -> (
         match lookup n with
-        | None -> fail p "unknown-type" ("unknown type " ^ n)
+        | None -> fail p "unknown-type" ("unknown type " ^ Error.quote n)
         | Some (EBuiltin (b, ar)) ->
             if List.length args <> ar then
-              fail p "wrong-arity" (Printf.sprintf "%s takes %d argument%s, not %d" n ar (if ar = 1 then "" else "s") (List.length args));
+              fail p "wrong-arity" (Printf.sprintf "%s takes %d argument%s, not %d" (Error.quote n) ar (if ar = 1 then "" else "s") (List.length args));
             if b = BStream && not top then fail p "misplaced-stream" "Stream is only the whole type of a definition";
             Builtin (b, List.map (conv params ~top:false) args)
         | Some (EDef d) ->
             if List.length args <> d.arity then
-              fail p "wrong-arity" (Printf.sprintf "%s takes %d argument%s, not %d" n d.arity (if d.arity = 1 then "" else "s") (List.length args));
-            if d.is_stream then fail p "misplaced-stream" (n ^ " is a Stream: a stream is a whole file");
-            if d.deprecated then warn p "deprecated" (n ^ " is deprecated");
+              fail p "wrong-arity" (Printf.sprintf "%s takes %d argument%s, not %d" (Error.quote n) d.arity (if d.arity = 1 then "" else "s") (List.length args));
+            if d.is_stream then fail p "misplaced-stream" (Error.quote n ^ " is a Stream: a stream is a whole file");
+            if d.deprecated then warn p "deprecated" (Error.quote n ^ " is deprecated");
             Ref (d, List.map (conv params ~top:false) args))
     | A.Param (n, p) -> (
         let rec index i = function [] -> None | (x, _) :: r -> if x = n then Some i else index (i + 1) r in
         match index 0 params with
         | Some i -> Par i
-        | None -> fail p "unknown-parameter" ("unknown parameter " ^ n ^ ": declare it after the type's name"))
+        | None -> fail p "unknown-parameter" ("unknown parameter " ^ Error.quote n ^ ": declare it after the type's name"))
     | A.Record r ->
         Rec
           {
             rclosed = r.rclosed;
+            rtable = None;
             members =
               List.map
                 (function
@@ -181,6 +267,7 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
         Var
           {
             vclosed = v.vclosed;
+            vtable = None;
             alts =
               List.map
                 (function
@@ -194,19 +281,21 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
     if lenient then (try spread_target' s with Exit -> make_def "lenient#poison" s.sname 0 poison) else spread_target' s
   and spread_target' (s : A.spread) =
     match lookup s.sname with
-    | None -> fail s.spos "unknown-type" ("unknown type " ^ s.sname)
-    | Some (EBuiltin _) -> fail s.spos "invalid-spread" (s.sname ^ " is a prelude type, which can't be spread")
+    | None -> fail s.spos "unknown-type" ("unknown type " ^ Error.quote s.sname)
+    | Some (EBuiltin _) -> fail s.spos "invalid-spread" (Error.quote s.sname ^ " is a prelude type, which can't be spread")
     | Some (EDef d) ->
-        if d.prelude then fail s.spos "invalid-spread" (s.sname ^ " is a prelude or standard type, which can't be spread");
-        if d.arity > 0 then fail s.spos "invalid-spread" (s.sname ^ " has parameters: only a type without parameters can be spread");
-        if d.is_stream then fail s.spos "invalid-spread" (s.sname ^ " is a Stream, which can't be spread");
-        if d.deprecated then warn s.spos "deprecated" (s.sname ^ " is deprecated");
+        if d.prelude then fail s.spos "invalid-spread" (Error.quote s.sname ^ " is a prelude or standard type, which can't be spread");
+        if d.arity > 0 then fail s.spos "invalid-spread" (Error.quote s.sname ^ " has parameters: only a type without parameters can be spread");
+        if d.is_stream then fail s.spos "invalid-spread" (Error.quote s.sname ^ " is a Stream, which can't be spread");
+        if d.deprecated then warn s.spos "deprecated" (Error.quote s.sname ^ " is deprecated");
         d
   in
   List.iter (fun ((d : A.def), def) -> def.body <- conv d.params ~top:true d.body) locals;
   let local_defs = List.map snd locals in
-  let is_local d = List.memq d local_defs in
-  let typos d = (fst (List.find (fun (_, x) -> x == d) locals)).A.typos in
+  let local_ids = Hashtbl.create 16 in
+  List.iter (fun ((a : A.def), d) -> if not (Hashtbl.mem local_ids d.id) then Hashtbl.replace local_ids d.id a.typos) locals;
+  let is_local d = Hashtbl.mem local_ids d.id in
+  let typos d = match Hashtbl.find_opt local_ids d.id with Some p -> p | None -> (0, 0) in
   (* unguarded recursion (spec §9.9): which parameters each definition uses
      unguarded, then the definitions it reaches unguarded *)
   let unguarded_params = Hashtbl.create 16 in
@@ -236,16 +325,12 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
     ug_walk d.body (fun _ -> ()) (fun t -> if is_local t then out := t :: !out);
     !out
   in
-  let reaches edges src dst =
-    let seen = Hashtbl.create 16 in
-    let rec go d = List.exists (fun t -> t == dst || ((not (Hashtbl.mem seen t.id)) && (Hashtbl.replace seen t.id (); go t))) (edges d) in
-    go src
-  in
+  let ug_on_cycle = on_cycle ~nodes:local_defs ~key:(fun d -> d.id) ~next:ug_edges in
   List.iter
     (fun d ->
-      if reaches ug_edges d d then
+      if ug_on_cycle d then
         if lenient then d.body <- poison
-        else fail (typos d) "unguarded-recursion" (d.dname ^ " refers to itself without a record field, array element or variant payload in between"))
+        else fail (typos d) "unguarded-recursion" (Error.quote d.dname ^ " refers to itself without a record field, array element or variant payload in between"))
     local_defs;
   (* growing recursion (spec §9.10): an expanding edge on a cycle of the
      parameter graph *)
@@ -272,23 +357,21 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
     | Var v -> List.iter (function RCase c -> List.iter (collect d) c.cargs | RVSpread _ -> ()) v.alts
   in
   List.iter (fun d -> collect d d.body) local_defs;
-  let pnext (d, i) = List.filter_map (fun ((s, k), t, _) -> if s == d && k = i then Some t else None) !pedges in
-  let preaches src (dd, di) =
-    let seen = Hashtbl.create 16 in
-    let rec go n =
-      let (nd, ni) = n in
-      if nd == dd && ni = di then true
-      else if Hashtbl.mem seen (nd.id, ni) then false
-      else (Hashtbl.replace seen (nd.id, ni) (); List.exists go (pnext n))
-    in
-    go src
-  in
+  (* an edge s -> t lies on a cycle when t reaches s: s and t are in one
+     strongly connected component *)
+  let pkey (d, i) = (d.id, i) in
+  let adj = Hashtbl.create 16 in
+  List.iter
+    (fun (s, t, _) -> Hashtbl.replace adj (pkey s) (t :: Option.value (Hashtbl.find_opt adj (pkey s)) ~default:[]))
+    !pedges;
+  let pnodes = List.concat_map (fun (s, t, _) -> [ s; t ]) !pedges in
+  let pcomp, _ = components ~nodes:pnodes ~key:pkey ~next:(fun n -> Option.value (Hashtbl.find_opt adj (pkey n)) ~default:[]) in
   if not lenient then
   List.iter
     (fun (s, t, expanding) ->
-      if expanding && preaches t s then
+      if expanding && pcomp s = pcomp t then
         fail (typos (fst s)) "growing-recursion"
-          ((fst s).dname ^ " passes a parameter, inside a bigger type, along a cycle back to itself"))
+          (Error.quote (fst s).dname ^ " passes a parameter, inside a bigger type, along a cycle back to itself"))
     (List.rev !pedges);
   (* spreads: cycles, then kinds *)
   let rec spreads_in (e : rexpr) =
@@ -301,9 +384,10 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
   in
   let through_of t = let _, _, th = whnf t.body empty_env in t :: th in
   let sp_edges d = List.concat_map (fun (t, _, _) -> through_of t) (spreads_in d.body) |> List.filter is_local in
+  let sp_on_cycle = on_cycle ~nodes:local_defs ~key:(fun d -> d.id) ~next:sp_edges in
   List.iter
     (fun d ->
-      if reaches sp_edges d d then if lenient then d.body <- poison else fail (typos d) "spread-cycle" (d.dname ^ " spreads itself"))
+      if sp_on_cycle d then if lenient then d.body <- poison else fail (typos d) "spread-cycle" (Error.quote d.dname ^ " spreads itself"))
     local_defs;
   if not lenient then
   List.iter
@@ -312,8 +396,8 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
         (fun (t, p, kind) ->
           match (whnf t.body empty_env, kind) with
           | (Rec _, _, _), `Rec | (Var _, _, _), `Var -> ()
-          | _, `Rec -> fail p "invalid-spread" (t.dname ^ " is no record, so it can't be spread into a record")
-          | _, `Var -> fail p "invalid-spread" (t.dname ^ " is no variant, so it can't be spread into a variant"))
+          | _, `Rec -> fail p "invalid-spread" (Error.quote t.dname ^ " is no record, so it can't be spread into a record")
+          | _, `Var -> fail p "invalid-spread" (Error.quote t.dname ^ " is no variant, so it can't be spread into a variant"))
         (spreads_in d.body))
     local_defs;
   (* duplicate fields and tags, also those a spread copies *)
@@ -348,7 +432,7 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
             in
             List.iter
               (fun k ->
-                if Hashtbl.mem seen k then fail p "duplicate-tag" ("the tag " ^ k ^ " twice");
+                if Hashtbl.mem seen k then fail p "duplicate-tag" ("the tag " ^ Error.quote k ^ " twice");
                 Hashtbl.replace seen k ())
               tags;
             match a with RCase c -> List.iter dups c.cargs | RVSpread _ -> ())
@@ -374,7 +458,7 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
                     | Rec r, renv, _ ->
                         c.record_case <- true;
                         if List.exists (fun ((f : rfield), _) -> f.key = "_tag" || f.key = "_args") (flat_fields r renv) then
-                          warn c.tpos "no-json-form" ("the case " ^ c.tag ^ " has a field _tag or _args: no schema-based JSON form")
+                          warn c.tpos "no-json-form" ("the case " ^ Error.quote c.tag ^ " has a field _tag or _args: no schema-based JSON form")
                     | _ -> ())
                 | _ -> ())
             | RVSpread _ -> ())
@@ -382,8 +466,9 @@ let check ?(package : (string * string) option) ?(lenient = false) ~(id_prefix :
   in
   List.iter (fun d -> cases d.body (Array.make d.arity opaque)) local_defs;
   (* the rules (rules.md §8), on the checked types *)
-  let rules = Rule_load.load ~runner:lenient ~is_prelude locals file.tops in
-  { defs = List.map (fun d -> (d.dname, d)) local_defs; warnings = List.rev !warnings; rules }
+  let before = !(load.spent) in
+  let rules = Rule_load.load ~budget:load.spent ~runner:lenient ~is_prelude locals file.tops in
+  { defs = List.map (fun d -> (d.dname, d)) local_defs; warnings = List.rev !warnings; rules; imports = List.rev !imports; cost = !(load.spent) - before }
 
 let exports_of (c : checked) : exports =
   let t = Hashtbl.create 16 in
@@ -396,7 +481,9 @@ let exports_of (c : checked) : exports =
    it: the ids std/NAME#Type. A standard module imports nothing. *)
 let std_file name =
   let resolve (i : A.import) = fail i.ipos "import-unavailable" ("std/" ^ name ^ " imports nothing") in
-  check ~id_prefix:("std/" ^ name) ~resolve (Schema_parser.parse (List.assoc name Official.std))
+  let c = check ~id_prefix:("std/" ^ name) ~resolve (Schema_parser.parse (List.assoc name Official.std)) in
+  std_costs := (name, c.cost) :: !std_costs;
+  c
 
 (* std/time's types are built in (§15): each decodes its own tag around one
    string, which the type's rule in the module's schema checks, with the
@@ -419,7 +506,7 @@ let std_module ipos name : exports =
   | "uuid" -> std_uuid
   | "money" ->
       fail ipos "unknown-module" "std/money is no standard module any more: import @haus-fmt/money (Money) instead"
-  | _ -> fail ipos "unknown-module" ("no standard module std/" ^ name ^ ": the standard modules are std/time and std/uuid")
+  | _ -> fail ipos "unknown-module" ("no standard module std/" ^ Error.quote name ^ ": the standard modules are std/time and std/uuid")
 
 (* A schema text with no resolver: standard modules only. *)
 let no_resolver (i : A.import) : exports =
@@ -427,7 +514,8 @@ let no_resolver (i : A.import) : exports =
   | A.Std n -> std_module i.ipos n
   | _ -> fail i.ipos "import-unavailable" "this schema is read without a module resolver: only standard modules can be imported"
 
-let check_text ?(id_prefix = "app") ?(resolve = no_resolver) text =
-  check ~id_prefix ~resolve (Schema_parser.parse text)
+(* A schema text with no file name has the id ./schema (§13.3, "text-schema"). *)
+let check_text ?(id_prefix = "./schema") ?(resolve = no_resolver) ?load text =
+  check ?load ~id_prefix ~resolve (Schema_parser.parse text)
 
 let find (c : checked) name = List.assoc_opt name c.defs

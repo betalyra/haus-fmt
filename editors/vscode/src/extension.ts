@@ -76,7 +76,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     vscode.commands.registerCommand("haus.inferSchema", async () => {
       const document = vscode.window.activeTextEditor?.document
       if (!document || document.languageId !== "haus" || !client) return
-      type Inferred = { schema: string | null; problems: string[] } | null
+      type Inferred = { schema: string | null; problems: string[]; more: number } | null
       const uri = document.uri.toString()
       let inferred = await client.sendRequest<Inferred>("haus/inferSchema", { uri })
       if (inferred === null) {
@@ -88,7 +88,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
         // say where, and offer a schema with `Any` there instead.
         const withAny = "Infer with Any"
         const shown = inferred.problems.slice(0, 5).join("\n")
-        const more = inferred.problems.length > 5 ? `\n…and ${inferred.problems.length - 5} more` : ""
+        // The server gives at most 100 problems and how many more.
+        const hidden = inferred.problems.length - 5 + (inferred.more ?? 0)
+        const more = hidden > 0 ? `\n…and ${hidden} more` : ""
         const choice = await vscode.window.showErrorMessage(
           "haus: no schema fits this data as it is.",
           { modal: true, detail: `${shown}${more}\n\n"${withAny}" writes Any at these positions, with a comment.` },

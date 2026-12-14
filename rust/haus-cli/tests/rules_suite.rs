@@ -82,13 +82,25 @@ fn run(case: &Value) -> Result<Vec<String>, haus_schema::Error> {
     // Read: the packages given by their directory, then those in folders.
     let mut given: Vec<Package> =
         strings(field("packages")).iter().map(|p| Package::read(dir.join(p))).collect::<Result<_, _>>()?;
+    let mut skipped = vec![];
     for folder in strings(field("folders")) {
-        given.extend(read_folder(dir.join(folder))?.packages);
+        let read = read_folder(dir.join(folder))?;
+        given.extend(read.packages);
+        skipped.extend(read.skipped);
     }
     let sources = Sources::read(dir.join(string(case.get("root").expect("a root"))))?
         .with_packages(official())?
         .with_packages(given)?;
-    let schema = Schema::compile(&sources)?;
+    // A subdirectory of a folder whose manifest breaks the rules is skipped
+    // (packages.md §2); as the command does, an import not found names it.
+    let schema = Schema::compile(&sources).map_err(|e| match (e.code(), skipped.is_empty()) {
+        (Some(haus::ErrorCode::ImportNotFound), false) => {
+            let named: Vec<String> = skipped.iter().map(|(dir, why)| format!("{dir} ({})", why.reason())).collect();
+            let reason = format!("{} (packages skipped in the folders given: {})", e.reason(), named.join(", "));
+            haus_schema::Error::new(haus::ErrorCode::ImportNotFound, reason)
+        }
+        _ => e,
+    })?;
     let mut reached: Vec<String> = schema.packages().iter().map(|p| format!("{}@{}", p.name, p.version)).collect();
     reached.sort();
     Ok(reached)
@@ -137,6 +149,6 @@ fn rules_suite() {
         failures.extend(failure.map(|why| format!("{name}: {why}")));
     }
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), cases.len(), failures.join("\n"));
-    assert_eq!(cases.len(), 14, "the suite's cases");
+    assert_eq!(cases.len(), 19, "the suite's cases");
     println!("rules suite: {} cases passed", cases.len());
 }

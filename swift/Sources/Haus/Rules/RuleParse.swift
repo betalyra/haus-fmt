@@ -97,6 +97,10 @@ extension SchemaParser {
                 "a number of the rule language is 0, or digits without a leading zero, with single _ between digits: found \(found(start))"
             )
         }
+        // At most 1000 characters, `_` counted, as a number literal of the core (§3.2), read with the syntax.
+        if pos - start > 1000 {
+            throw SchemaFailure(start, .numberTooLong, "a number of more than 1000 characters")
+        }
         return Nat(digits: String(decoding: digits, as: UTF8.self))
     }
 

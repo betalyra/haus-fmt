@@ -27,8 +27,14 @@ type Entry =
   | { readonly kind: "Large"; readonly path: string; readonly bytes: number }
   | { readonly kind: "Mode"; readonly path: string; readonly mode: number }
 
+/** A type's id the entry file uses by `name`: exactly `id`, the same in every binding (spec §13.3 "Identity"). */
+interface Id {
+  readonly name: string
+  readonly id: string
+}
+
 type Expect =
-  | { readonly ok: true; readonly packages: readonly string[] }
+  | { readonly ok: true; readonly packages: readonly string[]; readonly ids: readonly Id[] }
   | { readonly ok: false; readonly code: string; readonly mentions: readonly string[]; readonly hides: readonly string[] }
 
 interface Case {
@@ -45,7 +51,7 @@ interface Case {
 }
 
 /** The number of cases in each file: a reader that drops some fails. */
-const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 93, "rules.haus": 14 }
+const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 102, "rules.haus": 19 }
 
 // ── reading the cases ────────────────────────────────────────
 
@@ -83,6 +89,12 @@ const entry = (v: Value): Entry => {
   }
 }
 
+const ids = (v: Value | undefined): Id[] =>
+  (v === undefined ? [] : v.kind === "array" ? v.items : bad(v)).map((x) => {
+    const { tag, args } = variant(x)
+    return tag === "Id" ? { name: string(args[0]), id: string(args[1]) } : bad(x)
+  })
+
 const readCases = (file: string): Case[] =>
   parseAll(readFileSync(join(SUITE, file), "utf8")).map((v) => {
     const c = variant(v)
@@ -104,7 +116,7 @@ const readCases = (file: string): Case[] =>
       folders: strings(given.get("folders")),
       should: bool(f.get("should")),
       expect: e.tag === "Ok"
-        ? { ok: true, packages: strings(ef.get("packages")) }
+        ? { ok: true, packages: strings(ef.get("packages")), ids: ids(ef.get("ids")) }
         : { ok: false, code: string(ef.get("code")), mentions: strings(ef.get("mentions")), hides: strings(ef.get("hides")) },
     }
   })
@@ -177,6 +189,11 @@ const run = async (c: Case): Promise<void> => {
     if (c.expect.ok) {
       if (Exit.isFailure(exit)) throw new Error(Cause.pretty(exit.cause))
       expect([...exit.value.packages.values()].map((p) => `${p.name}@${p.version}`).sort()).toEqual([...c.expect.packages].sort())
+      // Type ids (spec §13.3, "Identity"): exact. The Effect schema of an own type has its id (Haus.idOf); an imported type's is the core's handle.
+      for (const want of c.expect.ids) {
+        const own = exit.value.schemas[want.name]
+        expect(own === undefined ? exit.value.compiled.types[want.name]?.id : Haus.idOf(own), want.name).toBe(want.id)
+      }
       return
     }
     expect(Exit.isFailure(exit), "the schema compiles, but should fail").toBe(true)

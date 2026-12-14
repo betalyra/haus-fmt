@@ -745,3 +745,14 @@ fn no_blank_is_needed_before_a_keyword() {
 fn all_patterns_unambiguous_even_unused() {
     fails("pattern p = digit* digit*", Code::Invalid, "ambiguous");
 }
+
+/// `({c1: ""} | "") … ({c31: ""} | "") "a"`: 2^31 readings of the empty
+/// prefix, two of which are already the ambiguity (§5.5); rejected at once
+/// (an engine that keeps every reading takes exponential time).
+#[test]
+fn many_empty_readings_are_rejected_at_once() {
+    let parts: Vec<String> = (1..=31).map(|i| format!("({{c{i}: \"\"}} | \"\")")).collect();
+    let start = std::time::Instant::now();
+    fails(&clause(&format!("s is {} \"a\"", parts.join(" "))), Code::Invalid, "ambiguous");
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+}

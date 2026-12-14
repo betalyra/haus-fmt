@@ -155,6 +155,9 @@ pub struct Sources {
     pub(crate) root: PathBuf,
     pub(crate) files: BTreeMap<PathBuf, String>,
     pub(crate) packages: Explicit,
+    /// The package whose `schema.haus` is the entry file, read with it (spec
+    /// §13.3, packages.identity.entry-package): it imports no files.
+    pub(crate) entry_package: Option<files::Found>,
 }
 
 impl Sources {
@@ -189,7 +192,8 @@ impl Sources {
         if !files.contains_key(&entry) {
             return Err(Error::new(Code::ImportNotFound, format!("file not found: {}", shown(&entry))));
         }
-        Ok(Sources { entry, root, files, packages: Explicit::new() })
+        files::entry_names(&root, &entry)?;
+        Ok(Sources { entry, root, files, packages: Explicit::new(), entry_package: None })
     }
 
     /// The schema file at `path` and the files its relative imports reach,
@@ -207,11 +211,17 @@ impl Sources {
     pub fn read_with_root(path: impl AsRef<Path>, root: Option<&Path>) -> Result<Sources> {
         let path = path.as_ref();
         let mut cache = FileCache::new();
-        let (entry, text) = files::root(path, &mut cache)?;
+        // The root is checked against the entry file before the file is read (spec §13.3).
+        let entry = files::root_path(path)?;
         let root = files::build_root(&entry, root)?;
+        files::entry_names(&root, &entry)?;
+        let text = files::read_root(path, &entry, &mut cache)?;
         cache.set_root(root.clone());
+        // A package's schema.haus as the entry file is that package, its manifest read and checked: it imports no files.
+        let entry_package =
+            files::package_of(&entry, &mut cache).map_err(|e| e.in_file(&files::relative(&root, &entry)))?;
         let mut files = BTreeMap::from([(entry.clone(), text)]);
-        let mut todo = vec![entry.clone()];
+        let mut todo = if entry_package.is_some() { vec![] } else { vec![entry.clone()] };
         while let Some(from) = todo.pop() {
             let text = files[&from].clone();
             let shown_from = cache.shown(&from);
@@ -219,7 +229,7 @@ impl Sources {
                 .map_err(|e| Error::from(e).in_file(Path::new(&shown_from)))?;
             for import in file.imports.iter().filter(|i| i.module.starts_with("./") || i.module.starts_with("../")) {
                 let at = |e: Error| {
-                    let reason = format!("can't import {}: {}", import.module, e.reason());
+                    let reason = format!("can't import {}: {}", quote(&import.module), e.reason());
                     let code = e.code().unwrap_or(Code::ImportNotFound);
                     Error::from(syntax::error(&text, import.pos, code, reason)).in_file(Path::new(&shown_from))
                 };
@@ -234,7 +244,7 @@ impl Sources {
                 }
             }
         }
-        Ok(Sources { entry, root, files, packages: Explicit::new() })
+        Ok(Sources { entry, root, files, packages: Explicit::new(), entry_package })
     }
 
     /// The same sources, with the package `package` given to the build: two
@@ -310,8 +320,9 @@ impl Schema {
         Schema::compile_options(sources, &Options::default())
     }
 
-    /// [`Schema::compile`], with `options`: the ids of files (`id`,
-    /// `project`). Their packages, path and root are the sources'.
+    /// [`Schema::compile`], with `options` (`without_attributes`). Their
+    /// packages, path and root are the sources': the ids of their files are
+    /// their paths from the root (spec §13.3, "Identity").
     pub fn compile_options(sources: &Sources, options: &Options) -> Result<Schema> {
         let options =
             Options { packages: &sources.packages, path: Some(&sources.entry), root: Some(&sources.root), ..*options };

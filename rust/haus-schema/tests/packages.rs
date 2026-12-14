@@ -163,9 +163,16 @@ fn given(root: &Path, given: Option<&Value>) -> Result<Explicit, Error> {
     folders.iter().try_fold(explicit, |e, dir| e.folder(root.join(dir)))
 }
 
+/// What a case's schema loaded to: the packages it reached, sorted, and
+/// the id of each type the entry file defines or imports, by its name there.
+struct Loaded {
+    reached: Vec<String>,
+    ids: Vec<(String, String)>,
+}
+
 /// Loads the case's root with the packages it gives, and its `rootDir` as
-/// the build's root: the packages reached, or the error.
-fn load(root: &Path, case: &Value) -> Result<Vec<String>, Error> {
+/// the build's root: the packages reached and the ids, or the error.
+fn load(root: &Path, case: &Value) -> Result<Loaded, Error> {
     let path = root.join(string(field(case, "root").expect("root")));
     let packages = match variant(field(case, "mode").expect("mode")) {
         ("Explicit", args) => given(root, args.first())?,
@@ -176,7 +183,21 @@ fn load(root: &Path, case: &Value) -> Result<Vec<String>, Error> {
     let schema = Schema::load_with(&path, &options)?;
     let mut reached: Vec<String> = schema.packages().iter().map(|p| format!("{}@{}", p.name, p.version)).collect();
     reached.sort();
-    Ok(reached)
+    let ids = schema.definitions().iter().chain(schema.imported()).map(|d| (d.name.clone(), d.id.clone())).collect();
+    Ok(Loaded { reached, ids })
+}
+
+/// The ids an `Ok { ids }` expects (`Id(name, id)`, exact: spec §13.3
+/// "Identity") that the schema doesn't give, each as a message.
+fn wrong_ids(want: &Value, ids: &[(String, String)]) -> Vec<String> {
+    let Some(Value::Array(want)) = field(want, "ids") else { return vec![] };
+    want.iter()
+        .filter_map(|entry| {
+            let ("Id", [name, id]) = variant(entry) else { panic!("unknown id entry {}", haus::canonical(entry)) };
+            let got = ids.iter().find(|(n, _)| n == string(name)).map(|(_, id)| id.as_str());
+            (got != Some(string(id))).then(|| format!("{}: id {got:?}, expected {}", string(name), string(id)))
+        })
+        .collect()
 }
 
 /// Writes the case's tree into a temporary directory and loads it: None if
@@ -198,12 +219,17 @@ fn failure(case: &Value) -> Option<String> {
     // The owner's permissions back (chmod -R u+rwx), so the directory can be removed.
     modes.iter().for_each(|(path, mode)| chmod(path, mode | 0o700));
     match (variant(field(case, "expect").expect("expect")), result) {
-        (("Ok", [want]), Ok(reached)) => {
-            let want = strings(field(want, "packages"));
-            (reached != want).then(|| format!("reached {reached:?}, expected {want:?}"))
+        (("Ok", [want]), Ok(Loaded { reached, ids })) => {
+            let packages = strings(field(want, "packages"));
+            let wrong = wrong_ids(want, &ids);
+            match (reached == packages, wrong.is_empty()) {
+                (false, _) => Some(format!("reached {reached:?}, expected {packages:?}")),
+                (true, false) => Some(wrong.join("; ")),
+                (true, true) => None,
+            }
         }
         (("Ok", _), Err(e)) => Some(format!("failed with {:?}: {e}", e.code())),
-        (("Err", [want]), Ok(reached)) => {
+        (("Err", [want]), Ok(Loaded { reached, .. })) => {
             Some(format!("loaded (reaching {reached:?}), expected {}", string(field(want, "code").unwrap())))
         }
         (("Err", [want]), Err(e)) => {
@@ -290,7 +316,7 @@ fn package_suite() {
         skipped.len(),
         if unix { "Mode cases as root" } else { "os: unix" }
     );
-    assert_eq!((cases.len(), core.len(), npm), (93, 93, 0), "the suite's cases: all, core, npm");
+    assert_eq!((cases.len(), core.len(), npm), (102, 102, 0), "the suite's cases: all, core, npm");
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), run.len(), failures.join("\n"));
 }
 

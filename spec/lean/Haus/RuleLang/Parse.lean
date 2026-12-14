@@ -1,5 +1,6 @@
 import Haus.Parser
 import Haus.RuleLang.Syntax
+import Std.Data.HashSet
 
 /-!
 # The rule language: parsing (draft, "Grammar (provisional)")
@@ -93,6 +94,9 @@ def nat : P Nat := do
   | some (ds, r) =>
     if r.head?.any (fun c => isDigit c || c == '_') || (r.head? == some '.' && (r.drop 1).head? != some '.') then
       expected "a whole number (decimal, no leading zeros)"
+    else if ds.length > 1000 then
+      -- rules.md §3.2: at most 1000 characters, its `_` counted, as a number literal of the core.
+      fail .numberTooLong "a number of more than 1000 characters"
     else
       set r
       return digitsValue 10 (ds.filter (· != '_'))
@@ -808,12 +812,13 @@ def parseFile (input : Text) : Load (List Def) :=
   let fuel := 16 * (t.length + 2)
   match (Parse.defs fuel fuel []).run' t with
   | .ok ds =>
-    let global := ds.filterMap fun
+    -- In a hash set: a list would make the check quadratic in the definitions (R1-M4).
+    let global := Std.HashSet.ofList <| ds.filterMap fun
       | .pat n _ _ | .cls n _ | .fn n _ _ => some n
       | _ => none
     match (ds.flatMap Def.localNames).find? global.contains with
     | some x => .error ⟨.syntax, s!"{x} names a definition and can't name a capture, parameter or binder"⟩
     | none => .ok ds
-  | .error e => .error ⟨.syntax, e.reason⟩
+  | .error e => .error ⟨if e.code == .numberTooLong then .numberTooLong else .syntax, e.reason⟩
 
 end Haus.RuleLang

@@ -49,6 +49,16 @@ const { parentPort, workerData } = require("node:worker_threads")
     "raw JSON": () => H.stringifyJson(H.parseJson(nested(H.hausJsonDepth(N)), { maxDepth: H.hausJsonDepth(N) })),
     "import JSON": () => H.importJson(nested(N), limits),
   }
+  // Schema files importing each other in a chain, as many as a compile reads (256, spec §14):
+  // compiling must work on the stack the paths above need, and fail with a code, never a RangeError.
+  const chain = {}
+  for (let i = 0; i < 256; i++) chain["f" + i + ".schema.haus"] = i < 255 ? "import ./f" + (i + 1) + " (T" + (i + 1) + ")\\ntype T" + i + " = { next: T" + (i + 1) + " }\\n" : "type T255 = Int\\n"
+  paths["compile a chain of 256 imports"] = () => {
+    const sources = H.Sources.make("f0.schema.haus", chain)
+    if (sources._tag === "Failure") throw sources.failure
+    const r = H.Schema.compile(sources.success)
+    if (r._tag === "Failure") throw r.failure
+  }
   const deep = (k, f) => (k === 0 ? f() : deep(k - 1, f))
   const out = {}
   for (const [name, f] of Object.entries(paths)) {
@@ -76,7 +86,7 @@ describe(`the stack needed at MAX_SUPPORTED_DEPTH (${MAX_SUPPORTED_DEPTH})`, () 
     expect(existsSync(join(DIST, "index.js")), "build the package first (pnpm build): the worker loads dist/").toBe(true)
     const results = await runPaths(STACK_NEEDED_MB, MAX_SUPPORTED_DEPTH)
     expect(Object.entries(results).filter(([, r]) => r !== "ok")).toEqual([])
-    expect(Object.keys(results)).toHaveLength(15)
+    expect(Object.keys(results)).toHaveLength(16)
   })
 
   it("on a 512 KiB thread (spec §7: a secondary thread's default on macOS), every path works to 128 levels", async () => {
@@ -86,7 +96,7 @@ describe(`the stack needed at MAX_SUPPORTED_DEPTH (${MAX_SUPPORTED_DEPTH})`, () 
 
   it("on a stack too small for the depth, every path fails with nesting-too-deep, never with the engine's RangeError (spec §7)", async () => {
     const results = await runPaths(0.5, MAX_SUPPORTED_DEPTH)
-    expect(Object.keys(results)).toHaveLength(15)
+    expect(Object.keys(results)).toHaveLength(16)
     const failed = Object.entries(results).filter(([, r]) => r !== "ok")
     // The stack is too small for most paths at 512 levels: the guard is what is tested.
     expect(failed.length).toBeGreaterThan(5)

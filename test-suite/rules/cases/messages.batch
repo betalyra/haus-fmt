@@ -401,7 +401,7 @@ T 62 "b"
 === rules otherwise texts are code points after escapes
 type T = closed < T String >
   by "test"
-  where T(s): s is "a" otherwise "tab\there \"q\" \\ \u{e9} \u{1F600}", len(s) == 2 otherwise "größer ≤ 😀"
+  where T(s): s is "a" otherwise "tab here \"q\" \\ \u{e9} \u{1F600}", len(s) == 2 otherwise "größer ≤ 😀"
   ok  T("a")
   bad T("b")
 === cases
@@ -409,5 +409,5 @@ T 62 "b"
 T 61 "a"
 === expected
 00028 load ok
-00028 0 no 746162096865726520227122205c20c3a920f09f9880
+00028 0 no 746162206865726520227122205c20c3a920f09f9880
 00028 1 no 6772c3b6c39f657220e289a420f09f9880

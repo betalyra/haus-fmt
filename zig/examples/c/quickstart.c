@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
     haus_new_variant(built, S("Comment"), &liked_rec, 1, &liked, &err);
     haus_doc *encoded_doc = NULL;
     const haus_value *encoded = NULL;
-    if (haus_encode(comment_type, liked, &encoded_doc, &encoded, &err) != HAUS_OK) return fail("encode", &err);
+    if (haus_encode(comment_type, liked, 0, &encoded_doc, &encoded, &err) != HAUS_OK) return fail("encode", &err);
     char *out = NULL;
     size_t out_len = 0;
     if (haus_stringify(encoded, HAUS_COMPACT, 2, 80, &out, &out_len, &err) != HAUS_OK) return fail("stringify", &err);

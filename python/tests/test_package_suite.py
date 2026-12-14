@@ -61,6 +61,25 @@ class Npm:
 @dataclass(frozen=True, slots=True)
 class Ok:
     packages: tuple[str, ...]
+    ids: tuple[tuple[str, str], ...] = ()
+    """Each type's name and its exact id (spec §13.3, "Identity")."""
+
+
+def type_ids(value: Value | None) -> tuple[tuple[str, str], ...]:
+    match value:
+        case None:
+            return ()
+        case Array(items):
+            out: list[tuple[str, str]] = []
+            for v in items:
+                match v:
+                    case Variant("Id", (String(name), String(id))):
+                        out.append((name, id))
+                    case _:
+                        raise ValueError(f"not an id: {haus.canonical(v)}")
+            return tuple(out)
+        case _:
+            raise ValueError(f"not a list of ids: {haus.canonical(value)}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +144,7 @@ def mode(value: Value) -> Explicit | Npm:
 def expect(value: Value) -> Ok | Err:
     match value:
         case Variant("Ok", (Record(f),)):
-            return Ok(strings(f.get("packages")))
+            return Ok(strings(f.get("packages")), type_ids(f.get("ids")))
         case Variant("Err", (Record(f),)):
             return Err(text(f.get("code")), strings(f.get("mentions")), strings(f.get("hides")))
         case _:
@@ -304,7 +323,7 @@ def test_the_suite_runs_core_cases() -> None:
         f"package suite: {len(ALL)} cases, {len(RUN)} run (core), {len(SKIPPED)} skipped"
         f" for the OS or the user; {len(TREES) - len(TREE_SKIPPED)} run again with file trees"
     )
-    assert len(ALL) == 93, "test-suite/packages/cases.haus has 93 cases"
+    assert len(ALL) == 102, "test-suite/packages/cases.haus has 102 cases"
     # No implementation searches for packages (packages.md §2): every case is core.
     assert all(c.ecosystem == "core" for c in ALL)
     assert len({c.name for c in ALL}) == len(ALL), "case names are unique"
@@ -333,18 +352,21 @@ def within(seconds: float, run: Callable[[], None]) -> None:
         raise error
 
 
-def compile_case(case: Case, tmp_path: Path, packages: list[PackageSource], folders: list[PackageSource]) -> Sources:
+def compile_case(
+    case: Case, tmp_path: Path, packages: list[PackageSource], folders: list[PackageSource]
+) -> tuple[Sources, haus.Schema]:
     """The case's sources read and compiled (`load_schema`)."""
     root_dir = tmp_path / case.root_dir if case.root_dir is not None else None
     sources = read_sources(tmp_path / case.root, packages=packages, folders=folders, root=root_dir)
-    haus.compile(sources)
-    return sources
+    return sources, haus.compile(sources)
 
 
 def check(case: Case, tmp_path: Path, packages: list[PackageSource], folders: list[PackageSource]) -> None:
     match case.expect:
-        case Ok(expected):
-            sources = compile_case(case, tmp_path, packages, folders)
+        case Ok(expected, ids):
+            sources, schema = compile_case(case, tmp_path, packages, folders)
+            for name, id in ids:  # spec §13.3, "Identity": the same id in every binding
+                assert schema[name].id == id, f"{name}: {schema[name].id}"
             # The compile, by hand, to see which packages it took: it reads nothing.
             resolver = Resolver(sources)
             entry = sources.entry
@@ -391,7 +413,7 @@ RULE_CASES = read_cases(RULES)
 
 
 def test_the_rules_cases_are_read() -> None:
-    assert len(RULE_CASES) == 14, "test-suite/packages/rules.haus has 14 cases"
+    assert len(RULE_CASES) == 19, "test-suite/packages/rules.haus has 19 cases"
     assert all(c.ecosystem == "core" and isinstance(c.mode, Explicit) for c in RULE_CASES)
 
 

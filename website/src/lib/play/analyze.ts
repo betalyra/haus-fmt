@@ -9,6 +9,8 @@ import {
   format,
   HausSyntaxError,
   inferSchema,
+  MAX_ERRORS,
+  MAX_HINTS,
   parseDocument,
   parseOptionsOf,
   parseSchemaFile,
@@ -87,6 +89,7 @@ const inferred = (values: Value[]): { inferred: string; inferredWithAny?: string
       "// No schema fits this data as it is:",
       "//",
       ...strict.failure.problems.map((p) => `//   ${p.path}: ${p.message}`),
+      ...(strict.failure.more > 0 ? [`//   …and ${strict.failure.more} more not shown`] : []),
       "//",
       "// Change the data, or turn on Allow Any for a schema with Any at these places.",
       "",
@@ -148,6 +151,9 @@ export function analyze(data: string, schemaText: string): Analysis {
     message: i.message,
   }));
   const errors = issues.filter((i) => i.severity === "error").length;
+  // A check reports at most MAX_ERRORS errors and MAX_HINTS hints (spec §14): the summary says when it stopped.
+  const hints = issues.length - errors;
+  const capped = [errors >= MAX_ERRORS ? `stopped after ${MAX_ERRORS} errors` : "", hints >= MAX_HINTS ? `more than ${MAX_HINTS} hints, the first shown` : ""].filter((s) => s !== "");
 
   // What a program gets: decoded with the schema when the data fits it, else the plain view.
   let program: unknown;
@@ -177,7 +183,7 @@ export function analyze(data: string, schemaText: string): Analysis {
   };
   const code: CodeInput = { values, data, program, ...(schema ? { schema } : {}), fits, ...(first ? { error: `${first.message} (at ${at(first.start)})` } : {}) };
   const what = values.length === 1 ? "1 value" : `${values.length} values (a stream)`;
-  const checked = schema ? `, checked against ${schema.type}: ${errors === 0 ? "no errors" : plural(errors, "error")}` : "";
+  const checked = schema ? `, checked against ${schema.type}: ${errors === 0 ? "no errors" : plural(errors, "error")}${capped.length > 0 ? ` (${capped.join("; ")})` : ""}` : "";
   return {
     dataProblems,
     schemaProblems,

@@ -8,11 +8,11 @@ let read_file path = In_channel.with_open_bin path In_channel.input_all
 let files dir ext =
   Sys.readdir dir |> Array.to_list |> List.filter (fun f -> Filename.check_suffix f ext) |> List.sort compare
 
-let field v k = match v with Value.Record fs -> List.assoc_opt k fs | _ -> None
+let field v k = match v with Value.Record (fs, _) -> List.assoc_opt k fs | _ -> None
 let str v k = match field v k with Some (Value.String s) -> s | _ -> failwith ("no string " ^ k)
 let str_opt v k = match field v k with Some (Value.String s) -> Some s | _ -> None
-let is_true v k = match field v k with Some (Value.Variant ("True", [])) -> true | _ -> false
-let strings v k = match field v k with Some (Value.Array l) -> List.map (function Value.String s -> s | _ -> "") l | _ -> []
+let is_true v k = match field v k with Some (Value.Variant ("True", [], _)) -> true | _ -> false
+let strings v k = match field v k with Some (Value.Array (l, _)) -> List.map (function Value.String s -> s | _ -> "") l | _ -> []
 
 let short v = let s = Canonical.canonical v in if String.length s > 80 then String.sub s 0 80 else s
 
@@ -26,7 +26,7 @@ let err_str = function
 (* One Ok or Err case of the schema suite, decoded with [def]. *)
 let run_case ~check dir name (c : Value.t) (find : string -> Types.def option) =
   match c with
-  | Value.Variant (kind, [ c ]) -> (
+  | Value.Variant (kind, [ c ], _) -> (
       let ty = str c "type" in
       let input = Option.get (field c "input") in
       match find ty with
@@ -70,7 +70,7 @@ let rec strip_ty (t : Schema_ast.ty) : Schema_ast.ty =
 
 let without_attributes text =
   let f = Schema_parser.parse text in
-  Schema.check ~id_prefix:"app" ~resolve:Schema.no_resolver
+  Schema.check ~id_prefix:"./schema" ~resolve:Schema.no_resolver
     { f with defs = List.map (fun (d : Schema_ast.def) -> { d with dattrs = []; body = strip_ty d.body }) f.defs }
 
 let schema_cases ~root ~check =
@@ -115,7 +115,7 @@ let spec_files ~root ~check =
       | exception e -> check "spec-schemas" ("std/" ^ name) false (fun () -> err_str e)
       | sc ->
           let names = List.sort compare (List.map fst sc.defs) in
-          let have = List.sort compare (Hashtbl.fold (fun k _ acc -> k :: acc) built_in []) in
+          let have = List.sort compare (Ptbl.fold (fun k _ acc -> k :: acc) built_in []) in
           check "spec-schemas" ("std/" ^ name) (names = have) (fun () -> String.concat "," names))
     [ ("time", Schema.std_time); ("uuid", Schema.std_uuid) ]
 
@@ -127,7 +127,7 @@ let stream_typed ~root ~check =
   List.iteri
     (fun i c ->
       match c with
-      | Value.Variant (kind, [ c ]) -> (
+      | Value.Variant (kind, [ c ], _) -> (
           let name = Printf.sprintf "#%d %s" i (short c) in
           let d = Option.get (Schema.find sc (str c "type")) in
           let out = ref [] in
@@ -141,7 +141,7 @@ let stream_typed ~root ~check =
               check "stream-typed" name (e.code = str c "code" && e.path = str c "path") (fun () -> show_err e)
           | _, l ->
               check "stream-typed" name false (fun () ->
-                  String.concat "; " (List.map (function Decode.Err e -> show_err e | Decode.Syntax e -> Error.to_string e | Decode.Hint (c, p) -> c ^ " " ^ p) l)))
+                  String.concat "; " (List.map (function Decode.Err e -> show_err e | Decode.Syntax e -> Error.to_string e | Decode.Hint (c, p) -> c ^ " " ^ p | Decode.Stopped m -> m) l)))
       | _ -> ())
     cases
 
@@ -159,10 +159,10 @@ let entry_of (v : Value.t) =
   let n = function Value.Number n -> int_of_string n | _ -> 0 in
   let s = function Value.String s -> s | _ -> "" in
   match v with
-  | Value.Variant ("Warning", [ c; l; col ]) -> W (s c, n l, n col)
-  | Value.Variant ("Error", [ c; p ]) -> E (s c, s p)
-  | Value.Variant ("Hint", [ c; p ]) -> H (s c, s p)
-  | Value.Variant ("Syntax", [ c; l; col ]) -> S (s c, n l, n col)
+  | Value.Variant ("Warning", [ c; l; col ], _) -> W (s c, n l, n col)
+  | Value.Variant ("Error", [ c; p ], _) -> E (s c, s p)
+  | Value.Variant ("Hint", [ c; p ], _) -> H (s c, s p)
+  | Value.Variant ("Syntax", [ c; l; col ], _) -> S (s c, n l, n col)
   | _ -> W ("?", 0, 0)
 
 (* invalid-utf8's place is informative: compared by code only *)
@@ -187,7 +187,7 @@ let check_suite ~root ~check =
   List.iteri
     (fun i c ->
       match c with
-      | Value.Variant (kind, [ c ]) ->
+      | Value.Variant (kind, [ c ], _) ->
           let name = Printf.sprintf "#%d %s" i (short c) in
           let got =
             try
@@ -198,16 +198,17 @@ let check_suite ~root ~check =
                   let d = Option.get (Schema.find sc (str c "type")) in
                   let issues = Decode.read_text ~first:(is_true c "first") ~hints:true d (str c "data") (fun _ _ -> ()) in
                   Ok
-                    (List.map
+                    (List.filter_map
                        (function
-                         | Decode.Err e -> E (e.code, e.path)
-                         | Decode.Hint (c, p) -> H (c, p)
+                         | Decode.Err e -> Some (E (e.code, e.path))
+                         | Decode.Hint (c, p) -> Some (H (c, p))
+                         | Decode.Stopped _ -> None
                          | Decode.Syntax e -> (
-                             match e.place with Error.At (l, col) -> S (e.code, l, col) | _ -> S (e.code, 0, 0)))
+                             match e.place with Error.At (l, col) -> Some (S (e.code, l, col)) | _ -> Some (S (e.code, 0, 0))))
                        issues)
             with e -> Error (err_str e)
           in
-          let want = match field c (if kind = "Schema" then "warnings" else "issues") with Some (Value.Array l) -> List.map entry_of l | _ -> [] in
+          let want = match field c (if kind = "Schema" then "warnings" else "issues") with Some (Value.Array (l, _)) -> List.map entry_of l | _ -> [] in
           (match got with
           | Ok g -> check "check" name (multiset_equal want g) (fun () -> "got " ^ String.concat " " (List.map entry_str g))
           | Error m -> check "check" name false (fun () -> m))

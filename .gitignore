@@ -9,7 +9,7 @@ roc/**/build/
 # Rust build output
 rust/target/
 # Zig cache when zig runs from the repository root (zig/ has its own .gitignore)
-/.zig-cache/
+.zig-cache/
 # Swift build output
 swift/.build/
 swift/.swiftpm/
@@ -32,3 +32,4 @@ extensions/*/LICENSE
 # Gradle state of the fuzzer's JVM runner (built from jvm/)
 fuzz/jvm/.gradle/
 fuzz/jvm/build/
+**/fuzz/.out/

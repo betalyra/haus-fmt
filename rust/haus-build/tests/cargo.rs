@@ -48,6 +48,9 @@ fn package_crates_and_their_dependents() {
     let e = haus_build::package().unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::PackageVersion, "{e}");
     assert!(e.to_string().contains("says version 1.0.0, its Cargo.toml 1.0.1"), "{e}");
+    // No directory above the crate's is shown (spec §13.3, packages.root.relative-messages).
+    let tmp = dir.path().to_string_lossy().into_owned();
+    assert!(!e.to_string().contains(&tmp), "{e}");
 
     set("CARGO_PKG_VERSION", "1.0.0");
     set("CARGO_MANIFEST_LINKS", "acme_ids");
@@ -76,7 +79,8 @@ fn package_crates_and_their_dependents() {
     haus_build::Config::new().compile("src/app.schema.haus").unwrap();
     let code = fs::read_to_string(out.join("app.rs")).unwrap();
     assert!(code.contains("pub id: ::haus_ids::Id"), "{code}");
-    assert!(code.contains("\"app/src/app#A\""), "{code}");
+    // Its path from the build's root, the crate's directory: the same id in every binding (spec §13.3).
+    assert!(code.contains("\"./src/app#A\""), "{code}");
 
     write(&app.join("src/app.schema.haus"), "import @acme/ids@2 (Id)\ntype A = { id: Id }");
     let e = haus_build::Config::new().compile("src/app.schema.haus").unwrap_err();

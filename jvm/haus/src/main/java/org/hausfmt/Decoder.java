@@ -39,6 +39,8 @@ final class Decoder {
 
   private final Limits lim;
   private final boolean encoding;
+  /** Encoding: whether a {@code Secret} is written in full (spec §15, "Encoding a secret"); else cannot-encode. */
+  private boolean reveal;
   private final boolean reading; // the value is JSON read as by the import: schema-based JSON (§16.3)
   private final Codecs codecs;
   /** Whether the types' rules are checked: not for the examples of a rule, decoded by their shape (spec/rules.md §4.4). */
@@ -69,7 +71,9 @@ final class Decoder {
 
   /** Decodes {@code v} with {@code t}, or checks it for encoding; error paths start at {@code root}. */
   static Value run(Typ t, Codecs codecs, Value v, DecodeOptions opts, boolean encoding, String root) {
-    return new Decoder(opts.limits(), encoding, false, codecs, root, true).value(v, t);
+    Decoder d = new Decoder(opts.limits(), encoding, false, codecs, root, true);
+    d.reveal = opts.revealSecrets();
+    return d.value(v, t);
   }
 
   /**
@@ -291,10 +295,15 @@ final class Decoder {
    * Decodes {@code v} as {@code item}, and replaces any error inside by one at the secret itself,
    * with its type only (spec §15): messages quote values, keys and tags of the data, and paths may
    * name keys. Decoding gives the value hidden in a {@link Value.Secret} (spec §15,
-   * "decode.secret.generic-decoders"); encoding takes a hidden or a plain value, and gives the plain
-   * value, written in full.
+   * "decode.secret.generic-decoders"); encoding refuses it ({@code cannot-encode}, at the secret,
+   * "decode.secret.encode-refused") unless the program passes {@code revealSecrets}: then it takes
+   * a hidden or a plain value, and gives the plain value, written in full.
    */
   private Value secret(Value v, Typ item) {
+    if (encoding && !reveal) {
+      // Nothing of what was given: it may be the secret itself.
+      throw fail(ErrorCode.CANNOT_ENCODE, "a Secret is written only with revealSecrets (spec §15)");
+    }
     Value input = v instanceof Value.Secret s ? s.reveal() : v;
     int at = path.size();
     int d = depth;

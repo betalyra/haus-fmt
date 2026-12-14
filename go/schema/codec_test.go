@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,6 +39,97 @@ func failsWith(t *testing.T, err error, code haus.ErrorCode, path string) {
 	if !errors.As(err, &e) || e.Code != code || e.Path != path {
 		t.Errorf("got %v, want %s at %s", err, code, path)
 	}
+}
+
+// TestFileIDNotAStdModule: a file std/uuid.schema.haus imported as
+// ./std/uuid defines ./std/uuid#Uuid, never std/uuid#Uuid (spec §13.3,
+// packages.identity.file-prefix), so the application's codec for the
+// standard Uuid never runs on it.
+func TestFileIDNotAStdModule(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "app.schema.haus"), "import ./std/uuid (Uuid)\ntype Root = { id: Uuid }")
+	write(t, filepath.Join(dir, "std", "uuid.schema.haus"), "type Uuid = closed < Uuid Int >")
+	var runs int
+	s, err := schema.Load(filepath.Join(dir, "app.schema.haus"), schema.WithCodec(counting("std/uuid#Uuid", &runs)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range s.Imported() {
+		if d.Name == "Uuid" && d.ID != "./std/uuid#Uuid" {
+			t.Errorf("id %s", d.ID)
+		}
+	}
+	if _, err := decodeHaus(t, mustType(t, s, "Root"), `{ id: Uuid(7) }`); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Errorf("the codec for std/uuid#Uuid ran %d times on a file's type", runs)
+	}
+}
+
+// TestCodecForATypeByName: a codec for a type of the application's own files
+// given by the type's name (NewCodecFor), its id resolved by the compile:
+// ./shared/money#Money, the path from the root (spec §13.3), never written.
+func TestCodecForATypeByName(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "app.schema.haus"), "import ./shared/money (Money)\ntype Root = { total: Money }")
+	write(t, filepath.Join(dir, "shared", "money.schema.haus"), "type Money = { cents: Int }")
+	noMoney := schema.NewCodecFor("Money",
+		func(haus.Value) (haus.Value, error) { return nil, errors.New("no money here") },
+		func(v haus.Value) (haus.Value, error) { return v, nil })
+	s, err := schema.Load(filepath.Join(dir, "app.schema.haus"), schema.WithCodec(noMoney))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := s.Definition("Money"); !ok || d.ID != "./shared/money#Money" {
+		t.Errorf("Money: %v %v", d.ID, ok)
+	}
+	_, err = decodeHaus(t, mustType(t, s, "Root"), `{ total: { cents: 5 } }`)
+	failsWith(t, err, haus.CodeCodecRejected, "$.total")
+	if e := (*haus.Error)(nil); errors.As(err, &e) && e.Type != "./shared/money#Money" {
+		t.Errorf("type %s", e.Type)
+	}
+	// A name the schema doesn't have: a mistake of the configuration, without a code.
+	_, err = schema.Load(filepath.Join(dir, "app.schema.haus"), schema.WithCodec(schema.NewCodecFor("Mony",
+		func(v haus.Value) (haus.Value, error) { return v, nil }, func(v haus.Value) (haus.Value, error) { return v, nil })))
+	if e := (*haus.Error)(nil); err == nil || errors.As(err, &e) || !strings.Contains(err.Error(), "Mony") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// TestEntryPackageAndAFolderCopy: a package's schema.haus as the entry file
+// is that package, given as by its directory: a copy with other files in a
+// folder given is replaced, one given by its directory is a second package,
+// duplicate-package (spec §13.3, packages.identity.entry-package).
+func TestEntryPackageAndAFolderCopy(t *testing.T) {
+	dir := t.TempDir()
+	pkg := func(at, version string) {
+		write(t, filepath.Join(dir, at, "package.haus"), fmt.Sprintf(`{ name: "@acme/orders", version: %q }`, version))
+		write(t, filepath.Join(dir, at, "schema.haus"), "type Order = { id: Int }")
+	}
+	pkg("vendor/orders", "1.0.0")
+	pkg("schemas/orders", "1.1.0")
+	sources, err := schema.ReadSources(filepath.Join(dir, "vendor", "orders", "schema.haus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, err := schema.ReadPackages(filepath.Join(dir, "schemas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := schema.Compile(sources, schema.WithPackage(folder...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := s.Definition("Order"); !ok || d.ID != "@acme/orders@1#Order" || len(s.Packages()) != 1 || s.Packages()[0].Version() != "1.0.0" {
+		t.Errorf("Order: %v, packages %v", d.ID, s.Packages())
+	}
+	given, err := schema.ReadPackage(filepath.Join(dir, "schemas", "orders"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = schema.Compile(sources, schema.WithPackage(given))
+	failsWith(t, err, haus.CodeDuplicatePackage, "")
 }
 
 // TestPreludeAndStdCodecs: a codec for a type of the prelude or of std/time

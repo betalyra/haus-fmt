@@ -4,6 +4,7 @@
  * `Files.fromMap` and file access over Promises; only `nodeFiles` touches
  * `node:*`, and the main entry imports nothing of Node.
  */
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -71,7 +72,7 @@ describe("Files", () => {
       expect([...s.files]).toEqual([...fromDisk.files])
       expect(s.packages.map((p) => [p.name, p.schema])).toEqual(fromDisk.packages.map((p) => [p.name, p.schema]))
     }
-    expect(ok(Schema.compile(fromRemote)).file.typeIds.has("shared/address#Address")).toBe(true)
+    expect(ok(Schema.compile(fromRemote)).file.typeIds.has("./shared/address#Address")).toBe(true)
   })
 
   it("the read's checks hold for any file access: spelling, the root, packages' files", () => {
@@ -116,5 +117,17 @@ describe("nodeFiles", () => {
     symlinkSync(join(root, "vendor/acme"), join(root, "acme"))
     const pkg = await readPackage(join(root, "acme"), nodeFiles)
     expect(ok(pkg).name).toBe("@acme/ids")
+  })
+
+  // The VS Code server reads the schema next to a data file with it: none of these may hang it.
+  it.skipIf(process.platform === "win32")("reads no FIFO or device, nor a link to one, and doesn't block on them", { timeout: 5000 }, () => {
+    const root = tree({ "a.txt": "" })
+    const made = spawnSync("mkfifo", [join(root, "fifo.schema.haus")])
+    expect(made.status).toBe(0)
+    symlinkSync("/dev/zero", join(root, "zero.schema.haus"))
+    symlinkSync(join(root, "fifo.schema.haus"), join(root, "to-fifo.schema.haus"))
+    for (const name of ["fifo.schema.haus", "zero.schema.haus", "to-fifo.schema.haus"]) expect(nodeFiles.read(join(root, name), 1024 * 1024)).toBeUndefined()
+    expect(nodeFiles.read("/dev/zero", 1024 * 1024)).toBeUndefined()
+    expect([nodeFiles.kind?.(join(root, "fifo.schema.haus")), nodeFiles.kind?.(join(root, "zero.schema.haus"))]).toEqual(["other", "link"])
   })
 })

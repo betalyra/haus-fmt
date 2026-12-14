@@ -183,7 +183,7 @@ type Root = { i: Instant, z: ZonedDateTime }`
     for (const name of ["Named", "Chain", "ById"]) {
       const e = thrown(() => Haus.decode(schemas[name]!, toNumber as never))
       expect(e).toBeInstanceOf(Haus.HausSchemaError)
-      expect(e).toMatchObject({ code: "codec-unreachable", message: expect.stringContaining("the codec for main#Rec can't apply in the record case Box") })
+      expect(e).toMatchObject({ code: "codec-unreachable", message: expect.stringContaining("the codec for ./main#Rec can't apply in the record case Box") })
     }
   })
 
@@ -275,8 +275,8 @@ type Root = { i: Instant, z: ZonedDateTime }`
     const path = "examples/syntax-tour.schema.haus"
     const d = Haus.schemaDeclarations(compileFile(path).file)
     // The entry file's id is its path from the build's root (spec §13.3, "Identity").
-    expect(d).toContain(`export type Level<C$ = {}> = Haus$.Lookup<C$, "syntax-tour#Level", "Debug" | "Info" | "Warn" | "Error">;`)
-    expect(d).toContain(`export declare const Root: Haus$.Named<Schema$.Codec<Root>, "syntax-tour#Root", Root$F, `)
+    expect(d).toContain(`export type Level<C$ = {}> = Haus$.Lookup<C$, "./syntax-tour#Level", "Debug" | "Info" | "Warn" | "Error">;`)
+    expect(d).toContain(`export declare const Root: Haus$.Named<Schema$.Codec<Root>, "./syntax-tour#Root", Root$F, `)
     expect(d).toContain(`interface Root$F extends Haus$.TypeLambda { readonly type: Root<this["C"]> }`)
     // Every type of the prelude can have a codec (spec §13.4).
     expect(d).toContain(`readonly timeout: Option$.Option<Haus$.Lookup<C$, "prelude#Int", bigint>>`)

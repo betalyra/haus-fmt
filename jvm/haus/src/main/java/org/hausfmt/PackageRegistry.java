@@ -90,19 +90,24 @@ final class PackageRegistry {
    */
   SchemaFiles.Source open(String name) {
     HausPackage p = byName.get(name);
-    if (p == null && name.equals(FORMER_UUID)) {
-      // spec §13.2: the former package's types are a standard module's now.
-      throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, "package " + name + " is not among the packages given: "
-          + "it became the standard module std/uuid, so import std/uuid instead, with the same types");
-    }
     if (p == null) {
-      StringBuilder why = new StringBuilder("package ").append(name).append(" is not among the packages given (give it ")
-          .append("with Sources.withPackage: a package value, or one read with HausPackage.read or readFolder)");
+      StringBuilder why = new StringBuilder("package ").append(name);
+      if (name.equals(FORMER_UUID)) {
+        // spec §13.2: the former package's types are a standard module's now.
+        why.append(" is not among the packages given: it became the standard module std/uuid, so import std/uuid ")
+            .append("instead, with the same types");
+      } else {
+        why.append(" is not among the packages given (give it with Sources.withPackage: a package value, or one ")
+            .append("read with HausPackage.read or readFolder)");
+      }
       if (!skipped.isEmpty()) {
         why.append("; packages in the folders given that could not be read: ");
-        for (int i = 0; i < skipped.size(); i++) {
+        for (int i = 0; i < Math.min(skipped.size(), 10); i++) {
           HausPackage s = skipped.get(i);
           why.append(i > 0 ? ", " : "").append(SchemaFiles.shown(s.label)).append(" (").append(s.skipped.reason()).append(')');
+        }
+        if (skipped.size() > 10) {
+          why.append(" and ").append(skipped.size() - 10).append(" more");
         }
       }
       throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, why.toString());

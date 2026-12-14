@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 /** Typed codecs: records, sealed interfaces and enums, decoded and encoded with a schema. */
 class HausCodecTest {
@@ -98,11 +99,21 @@ class HausCodecTest {
     assertEquals("<redacted>", o.key().toString());
     assertEquals("sk-1", o.key().reveal());
     assertEquals(Haus.parse("[1, Tag(2)]"), o.extra());
-    // Encoding gives the decoded value back: the unlisted field is gone, 0.10 is 0.1.
-    Value back = codec.toValue(o);
+    // The secret is refused when encoding (spec §15), at the secret, unless the program reveals secrets.
+    for (Executable w : List.<Executable>of(() -> codec.toValue(o), () -> codec.encode(o), () -> codec.toJson(o))) {
+      HausException e = assertThrows(HausException.class, w);
+      assertEquals(ErrorCode.CANNOT_ENCODE, e.code());
+      assertEquals("$.key", e.path());
+      assertFalse(e.getMessage().contains("sk-1"), e.getMessage());
+    }
+    // Revealed, encoding gives the decoded value back: the unlisted field is gone, 0.10 is 0.1.
+    HausCodec<Order> revealing = HausCodec.of(SCHEMA.type("Order"), Order.class,
+        DecodeOptions.DEFAULT.withRevealSecrets(true));
+    Value back = revealing.toValue(o);
     assertEquals(Suite.revealed(SCHEMA.type("Order").decode(Haus.parse(ORDER))), back);
-    assertEquals(o, codec.decode(codec.encode(o, FormatOptions.COMPACT)));
-    assertEquals(o, codec.fromJson(codec.toJson(o)));
+    assertEquals(o, codec.decode(revealing.encode(o, FormatOptions.COMPACT)));
+    assertEquals(o, codec.decode(codec.encode(o, FormatOptions.COMPACT.withRevealSecrets(true))));
+    assertEquals(o, codec.fromJson(revealing.toJson(o)));
   }
 
   @Test
@@ -178,9 +189,9 @@ class HausCodecTest {
 
   @Test
   void codecsGiveHostTypes() {
-    Schema s = Schema.compile(Sources.of("type Money = < Money Decimal String >\ntype Price = { total: Money }"
-        ).withId("shop"));
-    Codec<Amount> cents = Codec.of("shop#Money", Amount.class,
+    Schema s = Schema.compile(Sources.of("type Money = < Money Decimal String >\ntype Price = { total: Money }"));
+    // The app's own type by its name: its id is ./schema#Money, a schema from text (spec §13.3).
+    Codec<Amount> cents = Codec.of(s.type("Money").id(), Amount.class,
         v -> {
           Value.Variant m = (Value.Variant) v;
           return new Amount(((Value.Number) m.get(0)).toBigDecimal().movePointRight(2).toBigIntegerExact(),
@@ -197,9 +208,9 @@ class HausCodecTest {
     // codec's type id (a member of the JSON form) and the exception it failed with as its cause
     // (not one).
     assertEquals(ErrorCode.CODEC_REJECTED, e.code(), e.getMessage());
-    assertEquals("shop#Money", e.type(), e.getMessage());
+    assertEquals("./schema#Money", e.type(), e.getMessage());
     assertEquals(ArithmeticException.class, e.getCause().getClass(), e.getMessage());
-    assertTrue(e.toJson().contains("\"type\":\"shop#Money\""), e.toJson());
+    assertTrue(e.toJson().contains("\"type\":\"./schema#Money\""), e.toJson());
     assertFalse(e.toJson().contains("\"rule\""), e.toJson());
   }
 

@@ -10,16 +10,18 @@ every value a schema decodes.
 Everything that recurses goes through `_trampoline`, so no text is too deep for Python's stack.
 """
 
-from ._load import Arg, CaseShape, TypeInfo, load_rules
+from ._load import MAX_LOAD_COST, Arg, CaseShape, LoadBudget, TypeInfo, load_rules
 from ._runtime import CompiledRule
 from ._syntax import RESERVED, RULE_DEFINITIONS, Rule, RuleDef, RuleParser
 
 __all__ = [
+    "MAX_LOAD_COST",
     "RESERVED",
     "RULE_DEFINITIONS",
     "Arg",
     "CaseShape",
     "CompiledRule",
+    "LoadBudget",
     "Rule",
     "RuleDef",
     "RuleParser",

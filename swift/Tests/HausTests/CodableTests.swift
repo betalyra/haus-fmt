@@ -98,9 +98,21 @@ struct CodableTests {
         #expect(order.shape == .dot(Disc(r: 1)))
         #expect(order.key.reveal() == "hunter2" && "\(order.key)" == "<redacted>")
         #expect(order.level == .debug)
+        // The secret is refused, at the secret, unless the program reveals secrets (spec §15).
+        for error in [
+            #expect(throws: HausError.self) { try type.encode(order) },
+            #expect(throws: HausError.self) { try type.toJSON(order) },
+            #expect(throws: HausError.self) { try type.stringify(order) },
+        ] {
+            #expect(
+                error?.code == .cannotEncode && error?.path == "$.key" && error?.message.contains("hunter2") == false)
+        }
         // What the schema decodes, written back.
-        #expect(try type.encode(order) == revealed(type.decode(parse(Self.orderText))))
-        #expect(try type.decode(Order.self, fromJSON: type.toJSON(order)) == order)
+        #expect(try type.encode(order, revealSecrets: true) == revealed(type.decode(parse(Self.orderText))))
+        #expect(try type.decode(Order.self, fromJSON: type.toJSON(order, revealSecrets: true)) == order)
+        var reveal = FormatOptions()
+        reveal.revealSecrets = true
+        #expect(try type.stringify(order, reveal).contains(#""hunter2""#))
     }
 
     @Test func variants() throws {
@@ -191,7 +203,7 @@ struct CodableTests {
     /// A codec (spec §13.4): a Swift type of the application's for a named type.
     @Test func codecs() throws {
         struct Cents: HausCodec, Equatable {
-            static let hausTypeID = "Money"
+            static let hausTypeID = "./schema#Money"  // the schema is text (spec §13.3)
             enum Base: Codable { case money(HausNumber, String) }
             let cents: Int
             init(cents: Int) { self.cents = cents }
@@ -218,11 +230,11 @@ struct CodableTests {
         }
         #expect(rejected?.code == .codecRejected)
         #expect(rejected?.path == "$.total")
-        #expect(rejected?.message == "type Money: not two decimal places")
+        #expect(rejected?.message == "type ./schema#Money: not two decimal places")
         // The codec's type id, a member of the JSON form, and its error as the cause, which is none.
-        #expect(rejected?.type == "Money")
+        #expect(rejected?.type == "./schema#Money")
         #expect((rejected?.underlyingError as? HausCodecError).map { "\($0)" } == "not two decimal places")
-        #expect(rejected?.json.contains(#""type":"Money""#) == true)
+        #expect(rejected?.json.contains(#""type":"./schema#Money""#) == true)
         let elsewhere = #expect(throws: HausError.self) {
             try schema.type("Money").decode(Cents.Base.self, fromText: "1")
         }
@@ -247,8 +259,8 @@ struct CodableTests {
     }
 
     /// Secrets stay hidden (spec §15): the generic decoder gives
-    /// `HausValue.secret`, which the writers refuse and the schema writes in
-    /// full; a `Secret` can't be written by Foundation's `JSONEncoder`.
+    /// `HausValue.secret`, which the writers refuse, and the schema too unless
+    /// told to reveal secrets; a `Secret` can't be written by Foundation's `JSONEncoder`.
     @Test func secretsStayHidden() throws {
         let schema = try HausSchema(parsing: "type Config = { name: String, key: Secret String }")
         let type = try schema.type("Config")
@@ -269,10 +281,20 @@ struct CodableTests {
             #expect(error?.code == HausError.Code.cannotEncode && error?.message.contains("hunter2") == false)
         }
         #expect(decoded != decoded)
-        #expect(try type.encode(decoded) == parse(#"{ name: "a", key: "hunter2" }"#))
-        #expect(try stringify(type.encode(decoded)).contains(#""hunter2""#))
-        #expect(try type.toJSON(decoded) == #"{"name":"a","key":"hunter2"}"#)
-        #expect(try revealed(type.decode(type.encode(decoded))) == revealed(decoded))
+        // With the schema too, a secret is refused (spec §15), at the secret, unless revealed.
+        for error in [
+            #expect(throws: HausError.self) { try type.encode(decoded) },
+            #expect(throws: HausError.self) { try type.toJSON(decoded) },
+            #expect(throws: HausError.self) { try type.toJSONLines([decoded]) },
+            #expect(throws: HausError.self) { try type.encode(parse(#"{ name: "a", key: "hunter2" }"#)) },
+        ] {
+            #expect(error?.code == .cannotEncode && error?.message.contains("hunter2") == false)
+            #expect(error?.path?.hasSuffix(".key") == true, "\(String(describing: error))")
+        }
+        #expect(try type.encode(decoded, revealSecrets: true) == parse(#"{ name: "a", key: "hunter2" }"#))
+        #expect(try stringify(type.encode(decoded, revealSecrets: true)).contains(#""hunter2""#))
+        #expect(try type.toJSON(decoded, revealSecrets: true) == #"{"name":"a","key":"hunter2"}"#)
+        #expect(try revealed(type.decode(type.encode(decoded, revealSecrets: true))) == revealed(decoded))
         #expect(throws: EncodingError.self) { try JSONEncoder().encode(["key": Secret("hunter2")]) }
     }
 

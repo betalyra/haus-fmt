@@ -8,7 +8,10 @@
  * nothing.
  */
 import { describe, expect, it } from "@effect/vitest"
-import { ByteSize, Effect, Exit, FileSystem, Option, Redacted, Schema, SchemaTransformation } from "effect"
+import { ByteSize, Effect, Exit, FileSystem, Option, PlatformError, Redacted, Schema, SchemaTransformation } from "effect"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { geoTypes } from "../src/geo.js"
 import * as Haus from "../src/index.js"
@@ -215,6 +218,41 @@ describe("Sources and Package values; reading and compiling", () => {
       const e = yield* Effect.flip(Haus.readSources("/app/note.schema.haus").pipe(Effect.provide(links)))
       expect(e).toMatchObject({ _tag: "HausCompileError", code: "import-not-found" })
     }).pipe(Effect.runPromise))
+
+  it.skipIf(process.platform === "win32")("a FileSystem that can't open without following a link reads nothing (no open that follows one)", async () =>
+    Effect.gen(function* () {
+      // lstat sees a regular file; were it opened as it is, a link put in its place since would be followed.
+      let followed = false
+      const noNoFollow = FileSystem.layerNoop({
+        realPath: (path) => Effect.succeed(path),
+        readDirectory: () => Effect.succeed(["note.schema.haus"]),
+        lstat: (path) => Effect.succeed({ ...INFO, type: path.endsWith(".schema.haus") ? "File" : "Directory" }),
+        open: (_path, options) => {
+          if (options?.noFollow === true) return Effect.fail(PlatformError.badArgument({ module: "FileSystem", method: "open", description: "noFollow is not supported on this platform" }))
+          followed = true
+          return Effect.die("opened following links")
+        },
+      })
+      const e = yield* Effect.flip(Haus.readSources("/app/note.schema.haus").pipe(Effect.provide(noNoFollow)))
+      expect(e).toMatchObject({ _tag: "HausCompileError" })
+      expect(followed).toBe(false)
+    }).pipe(Effect.runPromise))
+
+  it.skipIf(process.platform === "win32")("NodeFileSystem: a FIFO, a link to /dev/zero or to a FIFO is not read and holds nothing up", { timeout: 5000 }, async () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), "haus-effect-special-"))
+      expect(spawnSync("mkfifo", [join(dir, "fifo.schema.haus")]).status).toBe(0)
+      symlinkSync("/dev/zero", join(dir, "zero.schema.haus"))
+      symlinkSync(join(dir, "fifo.schema.haus"), join(dir, "to-fifo.schema.haus"))
+      writeFileSync(join(dir, "app.schema.haus"), "import ./fifo (A)\ntype Root = A")
+      for (const name of ["fifo", "zero", "to-fifo"]) {
+        const e = yield* Effect.flip(Haus.readSources(join(dir, `${name}.schema.haus`)))
+        expect(e).toMatchObject({ _tag: "HausCompileError" })
+      }
+      // Imported, the FIFO is an import that isn't there.
+      const e = yield* Effect.flip(Effect.flatMap(Haus.readSources(join(dir, "app.schema.haus")), Haus.compile))
+      expect(e).toMatchObject({ _tag: "HausCompileError" })
+    }).pipe(Effect.provide(NodeFileSystem.layer), Effect.runPromise))
 
   it("sources from anywhere: @haus-fmt/haus's Sources.read with a Files, compiled here", async () =>
     Effect.gen(function* () {

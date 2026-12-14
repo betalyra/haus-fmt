@@ -64,7 +64,7 @@ type BBox = closed < BBox LatLng LatLng >
 const geo = ok(Package.make({ manifest: `{ name: "@acme/geo", version: "1.0.0" }`, schema: GEO }))
 const compile = (app = APP) => Schema.compile(Sources.withPackage(ok(Sources.make("app.schema.haus", { "app.schema.haus": app })), geo))
 const schema = ok(compile())
-const Order = TypeHandle.make("app#Order")
+const Order = TypeHandle.make("./app#Order")
 const LatLngId = "@acme/geo@1#LatLng"
 
 /** The failure of a decode as `code path type message`, or "ok". */
@@ -82,13 +82,13 @@ describe("rules in schema files: decoding", () => {
     expect(outcome(Schema.decode(schema, Order, order(`${line()}, ${line(`Sku("ZZZ-abcd")`, "Passengers(9)", "USD")}`, "Some(Box(BBox(LatLng(0, 170), LatLng(10, -170))))")))).toBe("ok")
   })
   it("rejects with rule-rejected at the type's place, with its id and the rule's message", () => {
-    expect(outcome(Schema.decode(schema, Order, order(`${line()}, ${line(undefined, "Passengers(10)")}`)))).toBe("rule-rejected | $.lines[1].qty | app#Passengers | at most 9 passengers")
-    expect(outcome(Schema.decode(schema, Order, order(line(undefined, "Passengers(0)"))))).toBe("rule-rejected | $.lines[0].qty | app#Passengers | at least one passenger")
-    expect(outcome(Schema.decode(schema, Order, order(line(`Sku("XXX-0001")`))))).toBe("rule-rejected | $.lines[0].sku | app#Sku | XXX is no code")
-    expect(outcome(Schema.decode(schema, Order, order(line(`Sku("ABC-00FF")`))))).toBe("rule-rejected | $.lines[0].sku | app#Sku | not a SKU")
-    expect(outcome(Schema.decode(schema, Order, order(line(undefined, undefined, "Eur"))))).toBe("rule-rejected | $.lines[0].price | app#Currency | three capital letters")
+    expect(outcome(Schema.decode(schema, Order, order(`${line()}, ${line(undefined, "Passengers(10)")}`)))).toBe("rule-rejected | $.lines[1].qty | ./app#Passengers | at most 9 passengers")
+    expect(outcome(Schema.decode(schema, Order, order(line(undefined, "Passengers(0)"))))).toBe("rule-rejected | $.lines[0].qty | ./app#Passengers | at least one passenger")
+    expect(outcome(Schema.decode(schema, Order, order(line(`Sku("XXX-0001")`))))).toBe("rule-rejected | $.lines[0].sku | ./app#Sku | XXX is no code")
+    expect(outcome(Schema.decode(schema, Order, order(line(`Sku("ABC-00FF")`))))).toBe("rule-rejected | $.lines[0].sku | ./app#Sku | not a SKU")
+    expect(outcome(Schema.decode(schema, Order, order(line(undefined, undefined, "Eur"))))).toBe("rule-rejected | $.lines[0].price | ./app#Currency | three capital letters")
     // A value with a payload fails a tag clause.
-    expect(outcome(Schema.decode(schema, Order, order(line(undefined, undefined, "EUR(1)"))))).toBe("rule-rejected | $.lines[0].price | app#Currency | three capital letters")
+    expect(outcome(Schema.decode(schema, Order, order(line(undefined, undefined, "EUR(1)"))))).toBe("rule-rejected | $.lines[0].price | ./app#Currency | three capital letters")
   })
   it("checks a package's rules, inside nested variants, parts first", () => {
     // Some(x) and each case's argument are steps of their own (spec §15): `$.where[0][0]` is Dot's point.
@@ -104,14 +104,14 @@ describe("rules in schema files: decoding", () => {
   })
   it("checks a parsed value and a stream's items", () => {
     const value = parseAll(order(line(undefined, "Passengers(10)")))[0]!
-    expect(outcome(Schema.decodeValue(schema, Order, value))).toBe("rule-rejected | $.lines[0].qty | app#Passengers | at most 9 passengers")
+    expect(outcome(Schema.decodeValue(schema, Order, value))).toBe("rule-rejected | $.lines[0].qty | ./app#Passengers | at most 9 passengers")
     const log = ok(Schema.compile(Sources.withPackage(ok(Sources.make("log.schema.haus", { "log.schema.haus": `import @acme/geo (LatLng)\ntype Log = Stream LatLng` })), geo)))
-    expect(outcome(Schema.decode(log, TypeHandle.stream("log#Log"), "LatLng(1, 2),\nLatLng(1, 200),\n"))).toBe(`rule-rejected | $[1] | ${LatLngId} | the longitude is out of range`)
+    expect(outcome(Schema.decode(log, TypeHandle.stream("./log#Log"), "LatLng(1, 2),\nLatLng(1, 200),\n"))).toBe(`rule-rejected | $[1] | ${LatLngId} | the longitude is out of range`)
   })
   it("gives the error's JSON form with the type and no rule name", () => {
     const r = Schema.decode(schema, Order, order(line(undefined, "Passengers(10)")))
     expect(r._tag === "Failure" ? errorJson(r.failure) : undefined).toEqual({
-      code: "rule-rejected", message: "at most 9 passengers", path: "$.lines[0].qty", type: "app#Passengers",
+      code: "rule-rejected", message: "at most 9 passengers", path: "$.lines[0].qty", type: "./app#Passengers",
       hint: expect.any(String), docs: "https://haus-fmt.org/docs/errors#rule-rejected",
     })
   })
@@ -131,22 +131,22 @@ describe("rules in schema files: encoding, JSON, check-only", () => {
   it("checks rules when reading schema-based JSON, at the value's place in the JSON (rules.md §9.5)", () => {
     const json = (qty: number, at = "null") => `{"lines": [{"sku": {"_tag": "Sku", "value": "ABC-0001"}, "qty": {"_tag": "Passengers", "value": ${qty}}, "price": {"_tag": "EUR"}}], "where": ${at}}`
     expect(outcome(Schema.fromJson(schema, Order, json(3)))).toBe("ok")
-    expect(outcome(Schema.fromJson(schema, Order, json(10)))).toBe("rule-rejected | $.lines[0].qty | app#Passengers | at most 9 passengers")
+    expect(outcome(Schema.fromJson(schema, Order, json(10)))).toBe("rule-rejected | $.lines[0].qty | ./app#Passengers | at most 9 passengers")
     expect(outcome(Schema.fromJson(schema, Order, json(3, `{"_tag": "Box", "value": {"_tag": "BBox", "values": [{"_tag": "LatLng", "values": [1, 2]}, {"_tag": "LatLng", "values": [1, 200]}]}}`))))
       .toBe(`rule-rejected | $.where.value.values[1] | ${LatLngId} | the longitude is out of range`)
   })
   it("checks rules in check-only mode, with the same errors as decoding", () => {
     const report = checkText(schema, "Order", order(`${line(undefined, "Passengers(10)")}, ${line(`Sku("nope")`, undefined, "Eur")}`, "Some(Dot(LatLng(0, 999)))"))
     expect(report.issues.map((i) => `${i.code} ${i.path} ${i.type} ${i.message}`)).toEqual([
-      "rule-rejected $.lines[0].qty app#Passengers at most 9 passengers",
-      "rule-rejected $.lines[1].sku app#Sku not a SKU",
-      "rule-rejected $.lines[1].price app#Currency three capital letters",
+      "rule-rejected $.lines[0].qty ./app#Passengers at most 9 passengers",
+      "rule-rejected $.lines[1].sku ./app#Sku not a SKU",
+      "rule-rejected $.lines[1].price ./app#Currency three capital letters",
       `rule-rejected $.where[0][0] ${LatLngId} the longitude is out of range`,
     ])
   })
   it("checks a schema file's own rules in check-only mode without a compile", () => {
     const file = parseSchemaFile(`type Small = closed < Small Int8 > by "t" where Small(n): n < 5 otherwise "small" ok Small(1) bad Small(5)\ntype Root = Array Small`)
-    expect(checkText(file, "Root", "[Small(1), Small(7)]").issues.map((i) => `${i.code} ${i.path} ${i.type}`)).toEqual(["rule-rejected $[1] Small"])
+    expect(checkText(file, "Root", "[Small(1), Small(7)]").issues.map((i) => `${i.code} ${i.path} ${i.type}`)).toEqual(["rule-rejected $[1] ./schema#Small"])
   })
 })
 

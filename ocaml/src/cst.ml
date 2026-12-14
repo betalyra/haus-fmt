@@ -47,11 +47,11 @@ let rec value (n : node) : Value.t =
 let rec of_value (v : Value.t) : node =
   match v with
   | Value.Number _ | Value.String _ | Value.Bytes _ -> Scalar (v, Generated)
-  | Value.Array xs -> Arr { lead = []; items = List.map (fun x -> (of_value x, [])) xs }
-  | Value.Record fs -> Rec (fields_of fs)
-  | Value.Variant (t, []) -> Tag t
-  | Value.Variant (t, [ Value.Record fs ]) -> Payload (t, fields_of fs)
-  | Value.Variant (t, args) -> Args (t, { lead = []; items = List.map (fun x -> (of_value x, [])) args })
+  | Value.Array (xs, _) -> Arr { lead = []; items = List.map (fun x -> (of_value x, [])) xs }
+  | Value.Record (fs, _) -> Rec (fields_of fs)
+  | Value.Variant (t, [], _) -> Tag t
+  | Value.Variant (t, [ Value.Record (fs, _) ], _) -> Payload (t, fields_of fs)
+  | Value.Variant (t, args, _) -> Args (t, { lead = []; items = List.map (fun x -> (of_value x, [])) args })
 
 and fields_of fs =
   {

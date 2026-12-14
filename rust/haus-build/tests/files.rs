@@ -46,11 +46,16 @@ fn app(root: &Path) -> std::path::PathBuf {
 }
 
 /// The Rust code for the schema at `path`, packages given explicitly, in
-/// crates named after them. The build's root is the directory above the
-/// schema's, so that the app's `../` imports stay inside it (spec §13.3).
+/// crates named after them. The build's root is `app` for the app's schema
+/// in `app/main`, so that its `../` imports stay inside it (spec §13.3),
+/// else the schema's own directory.
 fn rust(config: &Config, path: &Path, packages: &Explicit) -> Result<String, haus_build::Error> {
     let krate = |name: &str| name.trim_start_matches('@').replace(['/', '-', '.'], "_");
-    let root = path.parent().and_then(Path::parent);
+    let dir = path.parent();
+    let root = match dir.and_then(Path::file_name) == Some("main".as_ref()) {
+        true => dir.and_then(Path::parent),
+        false => dir,
+    };
     config.generate(path, &Options { packages, root, ..Options::default() }, &krate)
 }
 
@@ -66,10 +71,10 @@ fn an_application_split_into_files_in_rust() {
         "pub ship: self::up_shipping_common::Parcel,",
         "pub lines: self::up_shared_money::Page<self::up_shared_money::Money>,",
         "pub owes: ::std::option::Option<super::up_shared_money::Money>,",
-        // Ids from the root file's directory: different files, different ids.
-        "\"order#Order\"",
-        "\"../billing/common#Address\"",
-        "\"../shipping/common#Address\"",
+        // Ids from the build's root (app): different files, different ids, the same in every binding.
+        "\"./main/order#Order\"",
+        "\"./billing/common#Address\"",
+        "\"./shipping/common#Address\"",
     ] {
         assert!(code.contains(part), "{part}\n{code}");
     }
@@ -79,7 +84,7 @@ fn an_application_split_into_files_in_rust() {
 #[test]
 fn an_application_split_into_files_in_roc() {
     let dir = tempfile::tempdir().unwrap();
-    let modules = RocConfig::new().root(dir.path()).modules(&app(dir.path()), "Order", "order").unwrap();
+    let modules = RocConfig::new().root(dir.path()).modules(&app(dir.path()), "Order").unwrap();
     let names: Vec<&str> = modules.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["Order", "OrderUpBillingCommon", "OrderUpSharedMoney", "OrderUpShippingCommon"]);
     let code = |name: &str| modules.iter().find(|(n, _)| n == name).map(|(_, c)| c.as_str()).unwrap();
@@ -94,13 +99,14 @@ fn an_application_split_into_files_in_roc() {
     }
     let billing = code("OrderUpBillingCommon");
     assert!(billing.contains("import OrderUpSharedMoney\n"), "{billing}");
-    assert!(billing.contains("haus type `../billing/common#Address`"), "{billing}");
-    assert!(code("OrderUpShippingCommon").contains("haus type `../shipping/common#Address`"));
+    // The root is the temporary directory: ids are paths from it (spec §13.3).
+    assert!(billing.contains("haus type `./app/billing/common#Address`"), "{billing}");
+    assert!(code("OrderUpShippingCommon").contains("haus type `./app/shipping/common#Address`"));
     // One module has no room for the others.
-    let e = RocConfig::new().root(dir.path()).generate(&app(dir.path()), "Order", "order").unwrap_err();
+    let e = RocConfig::new().root(dir.path()).generate(&app(dir.path()), "Order").unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::ImportUnavailable, "{e}");
     // By default the root is the schema's directory: ../billing goes above it.
-    let e = RocConfig::new().modules(&app(dir.path()), "Order", "order").unwrap_err();
+    let e = RocConfig::new().modules(&app(dir.path()), "Order").unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::ImportOutsideRoot, "{e}");
 }
 
@@ -140,7 +146,7 @@ fn import_cycles_between_files() {
     write(&dir.path().join("b.schema.haus"), "import ./a (A)\ntype B = { a?: A }");
     let e = rust(&Config::new(), &a, &Explicit::new()).unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::ImportCycle, "{e}");
-    let e = RocConfig::new().modules(&a, "A", "a").unwrap_err();
+    let e = RocConfig::new().modules(&a, "A").unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::ImportCycle, "{e}");
 }
 
@@ -153,7 +159,7 @@ fn a_file_outside_packages_cant_reach_into_one() {
     write(&a, "import ./ids/x (Id)\ntype A = Id");
     let e = rust(&Config::new(), &a, &Explicit::new()).unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::PackagePath, "{e}");
-    let e = RocConfig::new().modules(&a, "A", "a").unwrap_err();
+    let e = RocConfig::new().modules(&a, "A").unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::PackagePath, "{e}");
 }
 
@@ -163,7 +169,7 @@ fn the_major_version_of_an_import_is_checked() {
     package(&dir.path().join("x"), "@acme/x", "1.0.0", "type X = Int");
     let a = dir.path().join("a.schema.haus");
     write(&a, "import @acme/x@7 (X)\ntype A = X");
-    let e = RocConfig::new().package(dir.path().join("x"), "x").modules(&a, "A", "a").unwrap_err();
+    let e = RocConfig::new().package(dir.path().join("x"), "x").modules(&a, "A").unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::ImportVersion, "{e}");
     assert!(e.to_string().contains("@acme/x@7 wants major version 7, but version 1.0.0 was found"), "{e}");
     let packages = Explicit::new().package(dir.path().join("x")).unwrap();
@@ -173,7 +179,7 @@ fn the_major_version_of_an_import_is_checked() {
     let cargo = Packages::none().with(&dir.path().join("x"), "acme_x").unwrap();
     assert_eq!(haus_build::generate(text, "a", &[], &cargo).unwrap_err().code(), Some(ErrorCode::ImportVersion));
     write(&a, "import @acme/x@1 (X)\ntype A = X");
-    RocConfig::new().package(dir.path().join("x"), "x").modules(&a, "A", "a").unwrap();
+    RocConfig::new().package(dir.path().join("x"), "x").modules(&a, "A").unwrap();
 }
 
 #[test]
@@ -181,7 +187,7 @@ fn roc_messages_are_about_the_packages_given() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.schema.haus");
     write(&a, "import @acme/x (X)\ntype A = X");
-    let e = RocConfig::new().modules(&a, "A", "a").unwrap_err();
+    let e = RocConfig::new().modules(&a, "A").unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::ImportNotFound, "{e}");
     let message = e.to_string();
     assert!(message.contains("not among the packages given"), "{message}");
@@ -196,7 +202,7 @@ fn roc_finds_packages_in_folders() {
     package(&dir.path().join("vendor/whatever"), "@acme/ids", "2.0.0", "type Id = Int");
     let a = dir.path().join("a.schema.haus");
     write(&a, "import @acme/ids@2 (Id)\ntype A = { id: Id }");
-    let modules = RocConfig::new().folder(dir.path().join("vendor")).modules(&a, "A", "a").unwrap();
+    let modules = RocConfig::new().folder(dir.path().join("vendor")).modules(&a, "A").unwrap();
     assert!(modules[0].1.contains("import ids.AcmeIds\n"), "{}", modules[0].1);
 }
 
@@ -207,23 +213,23 @@ fn the_version_of_a_package_json_is_the_manifests() {
     write(&dir.path().join("x/package.json"), r#"{ "name": "@acme/x", "version": "1.2.0" }"#);
     let a = dir.path().join("a.schema.haus");
     write(&a, "import @acme/x (X)\ntype A = X");
-    let e = RocConfig::new().package(dir.path().join("x"), "x").modules(&a, "A", "a").unwrap_err();
+    let e = RocConfig::new().package(dir.path().join("x"), "x").modules(&a, "A").unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::PackageVersion, "{e}");
     assert!(e.to_string().contains("1.0.0") && e.to_string().contains("1.2.0"), "{e}");
 }
 
-/// `@acme/orders` imports `@acme/ledger`, which imports `@haus-fmt/money`:
+/// `@acme/orders` imports `@acme/ledger`, which imports `@acme/money`:
 /// Money in ledger's types directly, in a field and in a variant's payloads,
 /// and in orders' types two levels deep, in arrays. The app imports Order
 /// and Customer, and Money.
 fn closure(root: &Path) -> [std::path::PathBuf; 4] {
     let (orders, ledger, money) = (root.join("orders"), root.join("ledger"), root.join("money"));
-    package(&money, "@haus-fmt/money", "1.0.0", "type Money = { amount: Decimal }\ntype Rate = { percent: Int }");
+    package(&money, "@acme/money", "1.0.0", "type Money = { amount: Decimal }\ntype Rate = { percent: Int }");
     package(
         &ledger,
         "@acme/ledger",
         "1.0.0",
-        "import @haus-fmt/money@1 (Money, Rate)\ntype Entry = { amount: Money, note: Note }\n\
+        "import @acme/money@1 (Money, Rate)\ntype Entry = { amount: Money, note: Note }\n\
          type Note = { text: String }\ntype Move = < Credit Money | Debit { amount: Money } | Memo Note >\n\
          type Terms = { rate: Rate }",
     );
@@ -238,7 +244,7 @@ fn closure(root: &Path) -> [std::path::PathBuf; 4] {
     let a = root.join("a.schema.haus");
     write(
         &a,
-        "import @acme/orders@1 (Order, Customer)\nimport @haus-fmt/money@1 (Money)\n\
+        "import @acme/orders@1 (Order, Customer)\nimport @acme/money@1 (Money)\n\
          type A = { order: Order, customer: Customer, price: Money }",
     );
     [a, orders, ledger, money]
@@ -249,7 +255,7 @@ fn a_codec_applies_inside_other_crates_types() {
     let dir = tempfile::tempdir().unwrap();
     let [a, orders, ledger, money] = closure(dir.path());
     let explicit = Explicit::new().package(&orders).unwrap().package(&ledger).unwrap().package(&money).unwrap();
-    let code = rust(&Config::new().codec("@haus-fmt/money@1#Money", "crate::Cents"), &a, &explicit).unwrap();
+    let code = rust(&Config::new().codec("@acme/money@1#Money", "crate::Cents"), &a, &explicit).unwrap();
     let cents = "<crate::Cents as ::haus::Codec>::Target";
     for part in [
         // The packages' types that contain Money are copied, each package's in a module.
@@ -282,12 +288,12 @@ fn a_codec_applies_inside_other_crates_types() {
     let plain = rust(&Config::new(), &a, &explicit).unwrap();
     assert!(plain.contains("pub order: ::acme_orders::Order,") && !plain.contains("pub mod "), "{plain}");
     // A codec only for a type inside packages' types: Rate is in ledger's Terms.
-    let code = rust(&Config::new().codec("@haus-fmt/money@1#Rate", "crate::Percent"), &a, &explicit).unwrap();
+    let code = rust(&Config::new().codec("@acme/money@1#Rate", "crate::Percent"), &a, &explicit).unwrap();
     assert!(code.contains("pub terms: super::acme_ledger::Terms,"), "{code}");
     assert!(code.contains("pub rate: <crate::Percent as ::haus::Codec>::Target,"), "{code}");
     assert!(code.contains("pub entries: ::std::vec::Vec<::acme_ledger::Entry>,"), "{code}");
     // A type the schema doesn't have at all: a codec that would never run (spec §13.4, rejected).
-    let e = rust(&Config::new().codec("@haus-fmt/money@1#Coin", "crate::Cents"), &a, &explicit).unwrap_err();
+    let e = rust(&Config::new().codec("@acme/money@1#Coin", "crate::Cents"), &a, &explicit).unwrap_err();
     assert_eq!(e.code().unwrap(), ErrorCode::UnusedCodec, "{e}");
     assert!(e.to_string().contains("the schema has no such type"), "{e}");
     // A codec for a prelude type applies inside packages' types too: Money's amount is a Decimal,
@@ -297,10 +303,9 @@ fn a_codec_applies_inside_other_crates_types() {
     assert!(code.contains("pub order: self::acme_orders::Order,"), "{code}");
     assert!(code.contains("pub terms: ::acme_ledger::Terms,"), "{code}");
     // Two codecs for one id are a mistake of the configuration, not the last one winning.
-    let twice =
-        Config::new().codec("@haus-fmt/money@1#Money", "crate::Cents").codec("@haus-fmt/money@1#Money", "crate::Euros");
+    let twice = Config::new().codec("@acme/money@1#Money", "crate::Cents").codec("@acme/money@1#Money", "crate::Euros");
     let e = rust(&twice, &a, &explicit).unwrap_err();
-    assert!(e.to_string().contains("two codecs for @haus-fmt/money@1#Money"), "{e}");
+    assert!(e.to_string().contains("two codecs for @acme/money@1#Money"), "{e}");
     assert_eq!(e.code(), None, "{e}");
 }
 
@@ -316,7 +321,7 @@ fn a_crate_names_its_dependencies_dependencies_through_them() {
         .unwrap()
         .through(&ledger, "haus_orders::__haus_deps::haus_ledger")
         .unwrap();
-    let codec = Codec { id: "@haus-fmt/money@1#Money".into(), path: "crate::Cents".into() };
+    let codec = Codec { id: "@acme/money@1#Money".into(), path: "crate::Cents".into() };
     let text = fs::read_to_string(&a).unwrap();
     let code = haus_build::generate(&text, "app", std::slice::from_ref(&codec), &cargo).unwrap();
     for part in [
@@ -341,8 +346,8 @@ fn a_codec_applies_inside_other_packages_roc_modules() {
         .package(&orders, "orders")
         .package(&ledger, "ledger")
         .package(&money, "money")
-        .codec("@haus-fmt/money@1#Money", "Cents")
-        .modules(&a, "A", "a")
+        .codec("@acme/money@1#Money", "Cents")
+        .modules(&a, "A")
         .unwrap();
     let names: Vec<&str> = modules.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["A", "AAcmeOrders", "AAcmeLedger"]);
@@ -351,7 +356,7 @@ fn a_codec_applies_inside_other_packages_roc_modules() {
         (
             "A",
             &[
-                "import AAcmeOrders\nimport orders.AcmeOrders\nimport money.HausFmtMoney\nimport Cents\n",
+                "import AAcmeOrders\nimport orders.AcmeOrders\nimport money.AcmeMoney\nimport Cents\n",
                 "A_ : { order : AAcmeOrders.Order, customer : AcmeOrders.Customer, price : Cents.Target }",
             ][..],
         ),
@@ -368,10 +373,10 @@ fn a_codec_applies_inside_other_packages_roc_modules() {
         (
             "AAcmeLedger",
             &[
-                "import money.HausFmtMoney\nimport ledger.AcmeLedger\nimport Cents\n",
+                "import money.AcmeMoney\nimport ledger.AcmeLedger\nimport Cents\n",
                 "Entry : { amount : Cents.Target, note : AcmeLedger.Note }",
                 "Move := [Credit(Cents.Target), Debit({ amount : Cents.Target }), Memo(AcmeLedger.Note), Unknown(Str, List(Value))]",
-                "Decode.codec(x1, \"@haus-fmt/money@1#Money\", HausFmtMoney.read_value_money, Cents.decode)",
+                "Decode.codec(x1, \"@acme/money@1#Money\", AcmeMoney.read_value_money, Cents.decode)",
             ][..],
         ),
     ] {
@@ -386,13 +391,17 @@ fn a_codec_applies_inside_other_packages_roc_modules() {
 fn a_codec_for_a_type_of_an_imported_file() {
     let dir = tempfile::tempdir().unwrap();
     let main = app(dir.path());
-    let code = rust(&Config::new().codec("../shared/money#Money", "crate::Cents"), &main, &Explicit::new()).unwrap();
+    // By its id (its path from the root, app) or by its name in the schema, without writing the path.
+    let code = rust(&Config::new().codec("./shared/money#Money", "crate::Cents"), &main, &Explicit::new()).unwrap();
     assert!(code.contains("pub owes: ::std::option::Option<<crate::Cents as ::haus::Codec>::Target>"), "{code}");
-    let modules = RocConfig::new()
-        .root(dir.path())
-        .codec("../shared/money#Money", "Cents")
-        .modules(&main, "Order", "order")
-        .unwrap();
+    let by_name = rust(&Config::new().codec_for("Money", "crate::Cents"), &main, &Explicit::new()).unwrap();
+    assert_eq!(by_name, code);
+    let e = rust(&Config::new().codec_for("Mony", "crate::Cents"), &main, &Explicit::new()).unwrap_err();
+    assert!(e.code().is_none() && e.to_string().contains("no type Mony"), "{e}");
+    let modules =
+        RocConfig::new().root(dir.path()).codec("./app/shared/money#Money", "Cents").modules(&main, "Order").unwrap();
+    let by_name = RocConfig::new().root(dir.path()).codec_for("Money", "Cents").modules(&main, "Order").unwrap();
+    assert_eq!(by_name, modules);
     for (name, code) in &modules {
         let uses = code.contains("Cents.decode");
         assert_eq!(code.contains("import Cents\n"), uses, "{name}: {code}");
@@ -419,17 +428,17 @@ fn spreads(root: &Path) -> std::path::PathBuf {
     main
 }
 
-/// `@acme/base` has a record and a variant whose fields are `@haus-fmt/money`'s
+/// `@acme/base` has a record and a variant whose fields are `@acme/money`'s
 /// Money, and spreads Money itself; the app spreads the first two and
 /// imports nothing from money itself.
 fn spread_package(root: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
     let (base, money) = (root.join("base"), root.join("money"));
-    package(&money, "@haus-fmt/money", "1.0.0", "type Money = { amount: Decimal }");
+    package(&money, "@acme/money", "1.0.0", "type Money = { amount: Decimal }");
     package(
         &base,
         "@acme/base",
         "1.0.0",
-        "import @haus-fmt/money@1 (Money)\ntype Base = { id: Int, total: Money }\n\
+        "import @acme/money@1 (Money)\ntype Base = { id: Int, total: Money }\n\
          type Events = < Created | Paid { amount: Money } >\ntype Priced = { ...Money, label: String }",
     );
     let a = root.join("a.schema.haus");
@@ -461,9 +470,9 @@ fn spreads_of_imported_types_in_rust() {
     let packages = Explicit::new().package(&base).unwrap().package(&money).unwrap();
     let code = rust(&Config::new(), &a, &packages).unwrap();
     for part in [
-        "pub struct Order {\n    pub id: ::haus::Int,\n    pub total: ::haus_fmt_money::Money,\n    pub note: ::std::string::String,\n}",
-        "pub enum Event {\n    Created,\n    Paid { amount: ::haus_fmt_money::Money },\n    Shipped,\n}",
-        "<::haus_fmt_money::Money as ::haus::FromJson>::from_json_with",
+        "pub struct Order {\n    pub id: ::haus::Int,\n    pub total: ::acme_money::Money,\n    pub note: ::std::string::String,\n}",
+        "pub enum Event {\n    Created,\n    Paid { amount: ::acme_money::Money },\n    Shipped,\n}",
+        "<::acme_money::Money as ::haus::FromJson>::from_json_with",
         // Hints name types as the schema writes them.
         "record_payload(tag, args, __d, \"{ amount: Money }\")",
     ] {
@@ -484,7 +493,7 @@ fn spreads_of_imported_types_in_rust() {
 #[test]
 fn spreads_of_imported_types_in_roc() {
     let dir = tempfile::tempdir().unwrap();
-    let modules = RocConfig::new().root(dir.path()).json().modules(&spreads(dir.path()), "Order", "order").unwrap();
+    let modules = RocConfig::new().root(dir.path()).json().modules(&spreads(dir.path()), "Order").unwrap();
     let order = &modules.iter().find(|(n, _)| n == "Order").unwrap().1;
     for part in [
         // Order imports no Money: the copied field brings its module in.
@@ -498,14 +507,13 @@ fn spreads_of_imported_types_in_roc() {
     }
 
     let (a, base, money) = spread_package(dir.path());
-    let modules =
-        RocConfig::new().json().package(&base, "base").package(&money, "money").modules(&a, "A", "a").unwrap();
+    let modules = RocConfig::new().json().package(&base, "base").package(&money, "money").modules(&a, "A").unwrap();
     let code = &modules[0].1;
     for part in [
-        "import base.AcmeBase\nimport money.HausFmtMoney\n",
-        "Order : { id : Int, total : HausFmtMoney.Money, note : Str }",
-        "Event := [Created, Paid({ amount : HausFmtMoney.Money }), Shipped]",
-        "ToJson.tagged_object(\"Paid\", e, [(\"amount\", ToJson.required(r.amount, HausFmtMoney.to_json_money))])",
+        "import base.AcmeBase\nimport money.AcmeMoney\n",
+        "Order : { id : Int, total : AcmeMoney.Money, note : Str }",
+        "Event := [Created, Paid({ amount : AcmeMoney.Money }), Shipped]",
+        "ToJson.tagged_object(\"Paid\", e, [(\"amount\", ToJson.required(r.amount, AcmeMoney.to_json_money))])",
     ] {
         assert!(code.contains(part), "{part}\n{code}");
     }
@@ -521,7 +529,7 @@ fn a_spread_of_a_std_time_type_is_invalid() {
         write(&a, text);
         let e = rust(&Config::new(), &a, &Explicit::new()).unwrap_err();
         assert_eq!(e.code().unwrap(), ErrorCode::InvalidSpread, "{e}");
-        let e = RocConfig::new().modules(&a, "A", "a").unwrap_err();
+        let e = RocConfig::new().modules(&a, "A").unwrap_err();
         assert_eq!(e.code().unwrap(), ErrorCode::InvalidSpread, "{e}");
     }
 }
@@ -549,7 +557,7 @@ fn a_maybe_of_a_package_type_whose_json_can_be_null_in_roc() {
          type A = { opt: Maybe Opt, plain: Maybe Plain, loop: Maybe Loop, gen: Maybe (Gen Int32), \
          genPlain: Maybe (Gen Plain), inPlace: Maybe InPlace, hidden: Maybe Hidden, named: Maybe Named, held: Gen Opt }",
     );
-    let modules = RocConfig::new().json().package(&p, "p").modules(&a, "A", "a").unwrap();
+    let modules = RocConfig::new().json().package(&p, "p").modules(&a, "A").unwrap();
     let code = &modules[0].1;
     // Whether the field's writer writes `None` as `null`: the flag after its encoder.
     let flag = |field: &str| {

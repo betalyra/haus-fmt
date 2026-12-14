@@ -135,16 +135,17 @@ func given(root string, mode haus.Variant, h how) ([]schema.Package, error) {
 	return out, nil
 }
 
-// load reads and compiles the case's root: the packages reached, or the
-// error.
-func load(root string, c haus.Record, h how) ([]string, error) {
+// loadIDs reads and compiles the case's root: the packages reached and the
+// id of each type the entry file defines or imports, by its name there; or
+// the error.
+func loadIDs(root string, c haus.Record, h how) (reachedOut []string, idsOut map[string]string, errOut error) {
 	mode := get(c, "mode").(haus.Variant)
 	if mode.Tag().String() != "Explicit" {
-		return nil, fmt.Errorf("mode %s: no implementation searches for packages", mode.Tag().String())
+		return nil, nil, fmt.Errorf("mode %s: no implementation searches for packages", mode.Tag().String())
 	}
 	packages, err := given(root, mode, h)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var readOpts []schema.ReadOption
 	if dir, ok := get(c, "rootDir").(haus.String); ok {
@@ -152,18 +153,44 @@ func load(root string, c haus.Record, h how) ([]string, error) {
 	}
 	sources, err := schema.ReadSources(filepath.Join(root, str(get(c, "root"))), readOpts...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s, err := schema.Compile(sources, schema.WithPackage(packages...))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var reached []string
 	for _, p := range s.Packages() {
 		reached = append(reached, p.Name()+"@"+p.Version())
 	}
 	slices.Sort(reached)
-	return reached, nil
+	ids := map[string]string{}
+	for _, d := range append(s.Definitions(), s.Imported()...) {
+		ids[d.Name] = d.ID
+	}
+	return reached, ids, nil
+}
+
+// wrongIDs checks the ids an Ok { ids } expects (Id(name, id), exact: spec
+// §13.3 "Identity"): what doesn't match, as messages.
+func wrongIDs(want haus.Record, ids map[string]string) []string {
+	list, ok := get(want, "ids").(haus.Array)
+	if !ok {
+		return nil
+	}
+	var wrong []string
+	for e := range list.Values() {
+		entry := e.(haus.Variant)
+		if entry.Tag().String() != "Id" || entry.Len() != 2 {
+			wrong = append(wrong, fmt.Sprintf("unknown id entry %v", entry))
+			continue
+		}
+		name, id := str(entry.Arg(0)), str(entry.Arg(1))
+		if got, has := ids[name]; !has || got != id {
+			wrong = append(wrong, fmt.Sprintf("%s: id %q, expected %q", name, got, id))
+		}
+	}
+	return wrong
 }
 
 // entries returns the case's file entries tagged tag.
@@ -212,12 +239,13 @@ func failure(t *testing.T, c haus.Record, h how) string {
 	writeTree(t, root, c)
 	type result struct {
 		reached []string
+		ids     map[string]string
 		err     error
 	}
 	done := make(chan result, 1)
 	go func() {
-		reached, err := load(root, c, h)
-		done <- result{reached, err}
+		reached, ids, err := loadIDs(root, c, h)
+		done <- result{reached, ids, err}
 	}()
 	var r result
 	select {
@@ -235,7 +263,7 @@ func failure(t *testing.T, c haus.Record, h how) string {
 		if w := strs(get(want, "packages")); !slices.Equal(reached, w) && (len(reached) != 0 || len(w) != 0) {
 			return fmt.Sprintf("reached %v, expected %v", reached, w)
 		}
-		return ""
+		return strings.Join(wrongIDs(want, r.ids), "; ")
 	case err == nil:
 		return fmt.Sprintf("loaded (reaching %v), expected %s", reached, str(get(want, "code")))
 	}
@@ -324,8 +352,8 @@ func TestPackageSuite(t *testing.T) {
 			}
 		})
 	}
-	if len(cases) != 93 {
-		t.Errorf("%d cases, expected 93", len(cases))
+	if len(cases) != 102 {
+		t.Errorf("%d cases, expected 102", len(cases))
 	}
 	t.Logf("package suite: %d cases run (%d of them the SHOULD version check), skipped: %v", ran, should, skips)
 }
@@ -347,8 +375,8 @@ func TestPackageRulesSuite(t *testing.T) {
 			}
 		})
 	}
-	if len(cases) != 14 {
-		t.Errorf("%d cases, expected 14", len(cases))
+	if len(cases) != 19 {
+		t.Errorf("%d cases, expected 19", len(cases))
 	}
 }
 

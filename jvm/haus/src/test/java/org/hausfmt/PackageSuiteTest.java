@@ -42,9 +42,9 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class PackageSuiteTest {
   /** The cases in the suite. */
-  private static final int CASES = 93;
+  private static final int CASES = 102;
   /** The cases of packages/rules.haus. */
-  private static final int RULES_CASES = 14;
+  private static final int RULES_CASES = 19;
   /** How long a case may take: a resolver that opens a FIFO blocking would hang. */
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
   private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");
@@ -105,7 +105,9 @@ class PackageSuiteTest {
             () -> assertTimeoutPreemptively(TIMEOUT, () -> run(again, r, true))));
       }
     }
-    assertEquals(expected, cases.size(), "cases in the suite");
+    // A test of its own, so that a suite with another number of cases still runs every case.
+    tests.add(0, dynamicTest(file + " has " + expected + " cases",
+        () -> assertEquals(expected, cases.size(), "cases in the suite")));
     System.out.println("package suite, " + file + ": " + core + " core cases (" + otherOs + " skipped on this OS, " + asRoot
         + " skipped as root, " + asResources + " run again as classpath resources, " + withFolders
         + " with folders not)");
@@ -136,9 +138,11 @@ class PackageSuiteTest {
     Value.Variant expect = (Value.Variant) c.get("expect");
     Value.Record want = expect.payload();
     List<String> reached;
+    Schema schema;
     boolean[] loading = {false};
     try {
-      reached = load(root, c, resources, loading);
+      schema = load(root, c, resources, loading);
+      reached = schema.packages().stream().map(p -> p.name() + "@" + p.version()).sorted().collect(Collectors.toList());
     } catch (HausException e) {
       if (expect.tag().equals("Ok")) {
         fail("failed: " + e.getMessage());
@@ -168,13 +172,23 @@ class PackageSuiteTest {
       fail("loaded (reaching " + reached + "), expected " + text(want.get("code")));
     }
     assertEquals(strings(want.get("packages")), reached, "packages reached");
+    // The types' ids (spec §13.3, "Identity"): Id(name, id), exactly, the same in every binding.
+    if (want.get("ids") instanceof Value.Array ids) {
+      for (Value v : ids) {
+        Value.Variant id = (Value.Variant) v;
+        assertEquals("Id", id.tag(), "an id is Id(name, id)");
+        List<Value> args = id.args();
+        String name = text(args.get(0));
+        assertEquals(text(args.get(1)), schema.type(name).id(), name);
+      }
+    }
   }
 
   /**
    * Loads the case's root with its packages: each one reached, as name@version, sorted. {@code
    * loading[0]} is set once the packages are given and the schema is loaded.
    */
-  private static List<String> load(Path root, Value.Record c, boolean resources, boolean[] loading) throws IOException {
+  private static Schema load(Path root, Value.Record c, boolean resources, boolean[] loading) throws IOException {
     Value.Variant mode = (Value.Variant) c.get("mode");
     List<HausPackage> packages = new ArrayList<>();
     Value.Record given = mode.payload();
@@ -190,8 +204,7 @@ class PackageSuiteTest {
       }
       loading[0] = true;
       Sources sources = Sources.read(root.resolve(text(c.get("root"))), rootDir).withPackages(packages);
-      Schema s = Schema.compile(sources);
-      return s.packages().stream().map(p -> p.name() + "@" + p.version()).sorted().collect(Collectors.toList());
+      return Schema.compile(sources);
     }
   }
 

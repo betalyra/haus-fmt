@@ -156,19 +156,43 @@ pub fn appendNormalized(gpa: std.mem.Allocator, out: *std.ArrayList(u8), literal
 
 /// Appends the decimal form of the digits (`_` allowed) in `base`.
 fn appendDecimal(gpa: std.mem.Allocator, out: *std.ArrayList(u8), digits: []const u8, base: u32) !void {
-    // Little-endian limbs of 10^9.
+    // Little-endian limbs of 10^9. The digits are taken in chunks (7 hex
+    // digits, 29 binary ones: base^chunk < 2^29, so a limb times it plus a
+    // carry fits 64 bits), each one pass over the limbs, not one pass per
+    // digit (spec §7, "Work": the literal is within the limits already).
+    const chunk: u32 = if (base == 16) 7 else 29;
     var limbs: std.ArrayList(u32) = .empty;
     defer limbs.deinit(gpa);
-    for (digits) |c| {
-        if (c == '_') continue;
-        const d: u64 = std.fmt.charToDigit(c, 16) catch unreachable;
-        var carry: u64 = d;
-        for (limbs.items) |*limb| {
-            const x = @as(u64, limb.*) * base + carry;
-            limb.* = @intCast(x % 1_000_000_000);
-            carry = x / 1_000_000_000;
+    var value: u64 = 0;
+    var scale: u64 = 1;
+    var taken: u32 = 0;
+    var i: usize = 0;
+    while (true) {
+        const end = i >= digits.len;
+        if (!end) {
+            const c = digits[i];
+            i += 1;
+            if (c == '_') continue;
+            value = value * base + (std.fmt.charToDigit(c, 16) catch unreachable);
+            scale *= base;
+            taken += 1;
         }
-        if (carry > 0) try limbs.append(gpa, @intCast(carry));
+        if (taken == chunk or (end and taken > 0)) {
+            var carry: u64 = value;
+            for (limbs.items) |*limb| {
+                const x = @as(u64, limb.*) * scale + carry;
+                limb.* = @intCast(x % 1_000_000_000);
+                carry = x / 1_000_000_000;
+            }
+            while (carry > 0) {
+                try limbs.append(gpa, @intCast(carry % 1_000_000_000));
+                carry /= 1_000_000_000;
+            }
+            value = 0;
+            scale = 1;
+            taken = 0;
+        }
+        if (end) break;
     }
     if (limbs.items.len == 0) return out.append(gpa, '0');
     var buf: [9]u8 = undefined;
@@ -242,6 +266,9 @@ test "normalized literals" {
     try testNormalize("1_000.000_1e1_0", "1000.0001e10");
     try testNormalize("19.90", "19.90");
     try testNormalize("0x1_0000_0000_0000_0000", "18446744073709551616");
+    try testNormalize("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "340282366920938463463374607431768211455");
+    try testNormalize("0b" ++ "1111111111111111111111111111111111111111111111111111111111111111", "18446744073709551615");
+    try testNormalize("0x0000000000000001", "1");
     try std.testing.expect(!isNormalized("1e+5"));
     try std.testing.expect(!isNormalized("01"));
     try std.testing.expect(!isNormalized("1e05"));

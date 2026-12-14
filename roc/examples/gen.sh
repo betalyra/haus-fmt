@@ -32,7 +32,7 @@ gen roc-package $packages/money --json --out $closure/money/HausTestMoney.roc
 gen roc-package $packages/ledger --json --package $packages/money=money --out $closure/ledger/HausTestLedger.roc
 gen roc-package $packages/orders --json --package $packages/ledger=ledger --package $packages/money=money \
   --out $closure/orders/HausTestOrders.roc
-gen roc ../../rust/haus-build-tests/shop.schema.haus --module Shop --id shop --json --out $closure/Shop.roc \
+gen roc ../../rust/haus-build-tests/shop.schema.haus --module Shop --json --out $closure/Shop.roc \
   --package $packages/orders=orders --package $packages/ledger=ledger --package $packages/money=money \
   --codec "@haus-test/money@1#Money=Cents"
 
@@ -46,7 +46,7 @@ done
 rules=../rules-test
 official="--package ../../extensions/money=money --package ../../extensions/geo=geo"
 gen roc-package $packages/travel $official --out $rules/travel/HausTestTravel.roc
-gen roc ../../rust/haus-build-tests/travel.schema.haus --module Travel --id travel --out $rules/Travel.roc \
+gen roc ../../rust/haus-build-tests/travel.schema.haus --module Travel --out $rules/Travel.roc \
   --package $packages/travel=travel $official
 for f in $rules/travel/HausTestTravel.roc $rules/Travel.roc; do
   roc fmt "$f" >/dev/null
@@ -55,9 +55,9 @@ done
 # Types with rules in the rule language (spec/rules.md), checked by
 # haus.Rules (../rule-language-test, `roc test main.roc` there).
 lang=../rule-language-test
-gen roc $lang/ruled.schema.haus --module Ruled --id ruled --json --out $lang/Ruled.roc
-gen roc ../../test-suite/rules/schemas/geo.schema.haus --module Geo --id geo --json --out $lang/Geo.roc
-gen roc ../../test-suite/rules/schemas/std-time.schema.haus --module StdTime --id std/time --out $lang/StdTime.roc
+gen roc $lang/ruled.schema.haus --module Ruled --json --out $lang/Ruled.roc
+gen roc ../../test-suite/rules/schemas/geo.schema.haus --module Geo --json --out $lang/Geo.roc
+gen roc ../../test-suite/rules/schemas/std-time.schema.haus --module StdTime --out $lang/StdTime.roc
 for f in $lang/Ruled.roc $lang/Geo.roc $lang/StdTime.roc; do
   roc fmt "$f" >/dev/null
 done

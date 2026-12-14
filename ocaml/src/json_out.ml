@@ -31,11 +31,11 @@ let rec add ?(prefix = "_") b (v : Value.t) =
       Buffer.add_char b '"';
       String.iter (fun c -> Buffer.add_string b (Printf.sprintf "%02x" (Char.code c))) s;
       Buffer.add_string b "\"}"
-  | Value.Array xs ->
+  | Value.Array (xs, _) ->
       Buffer.add_char b '[';
       List.iteri (fun i x -> if i > 0 then Buffer.add_char b ','; add ~prefix b x) xs;
       Buffer.add_char b ']'
-  | Value.Record fs ->
+  | Value.Record (fs, _) ->
       Buffer.add_char b '{';
       key "rec";
       Buffer.add_char b '{';
@@ -47,7 +47,7 @@ let rec add ?(prefix = "_") b (v : Value.t) =
           add ~prefix b x)
         fs;
       Buffer.add_string b "}}"
-  | Value.Variant (t, args) ->
+  | Value.Variant (t, args, _) ->
       Buffer.add_char b '{';
       key "tag";
       add_json_string b t;

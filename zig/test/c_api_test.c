@@ -346,7 +346,7 @@ static void test_schema(void) {
     CHECK(haus_schema_type(schema, "Nope") == NULL);
     CHECK(haus_schema_type(NULL, "Order") == NULL);
     size_t len = 0;
-    CHECK(eq(haus_type_id(order, &len), len, "local#Order"));
+    CHECK(eq(haus_type_id(order, &len), len, "./schema#Order"));
     CHECK(haus_type_is_stream(log) == 1 && haus_type_is_stream(order) == 0);
 
     /* Decoding a text. */
@@ -377,14 +377,31 @@ static void test_schema(void) {
     CHECK(canonical_is(haus_record_get(v, S("lines")), "[{qty:2,sku:\"a\"}]"));
     CHECK(canonical_is(haus_record_get(v, S("id")), "0"));
     haus_doc_free(doc);
-    /* Encoding writes the data in full. */
+    /* Encoding refuses the secret (spec §15, "Encoding a secret"), and
+     * with HAUS_REVEAL_SECRETS writes the data in full. */
     haus_doc *with_pin = NULL;
     const haus_value *wp = NULL;
     CHECK(haus_parse(S(ok), &with_pin, &wp, &err) == HAUS_OK);
-    CHECK(haus_encode(order, wp, &doc, &v, &err) == HAUS_OK);
+    CHECK(haus_encode(order, wp, 0, &doc, &v, &err) == HAUS_ERROR && code_is(&err, "cannot-encode"));
+    CHECK(strcmp(err.path, "$.pin") == 0 && strstr(err.message, "1234") == NULL);
+    CHECK(haus_encode(order, wp, 2, &doc, &v, &err) == HAUS_INVALID_ARGUMENT);
+    CHECK(haus_encode(order, wp, HAUS_REVEAL_SECRETS, &doc, &v, &err) == HAUS_OK);
     CHECK(canonical_is(v, "{id:0,lines:[{qty:2,sku:\"a\"}],pin:\"1234\",placed:Date(\"2026-11-09\")}"));
     haus_doc_free(doc);
     haus_doc_free(with_pin);
+    /* A decoded value, its secret a HAUS_SECRET value, encodes the same way. */
+    haus_doc *decoded = NULL;
+    const haus_value *dv = NULL;
+    CHECK(haus_decode_text(order, S(ok), &decoded, &dv, &err) == HAUS_OK);
+    CHECK(haus_encode(order, dv, 0, &doc, &v, &err) == HAUS_ERROR && code_is(&err, "cannot-encode") && strcmp(err.path, "$.pin") == 0);
+    CHECK(haus_encode(order, dv, HAUS_REVEAL_SECRETS, &doc, &v, &err) == HAUS_OK);
+    CHECK(canonical_is(v, "{id:0,lines:[{qty:2,sku:\"a\"}],pin:\"1234\",placed:Date(\"2026-11-09\")}"));
+    haus_doc_free(doc);
+    CHECK(haus_type_to_json(order, dv, 0, &written, &len, &err) == HAUS_ERROR && code_is(&err, "cannot-encode") && strcmp(err.path, "$.pin") == 0);
+    CHECK(haus_type_to_json(order, dv, HAUS_REVEAL_SECRETS, &written, &len, &err) == HAUS_OK);
+    CHECK(eq(written, len, "{\"id\":\"0\",\"placed\":\"2026-11-09\",\"lines\":[{\"sku\":\"a\",\"qty\":2}],\"pin\":\"1234\"}"));
+    haus_free(written, len);
+    haus_doc_free(decoded);
     CHECK(haus_decode_text(order, S("{ id: 1, placed: Date(\"2026-02-30\"), lines: [] }"), &doc, &v, &err) == HAUS_ERROR);
     CHECK(code_is(&err, "invalid-time") && strcmp(err.path, "$.placed[0]") == 0);
     CHECK(haus_decode_text(order, S("{ id: 1, placed: Date(\"2026-02-03\"), lines: [], pin: 7 }"), &doc, &v, &err) == HAUS_ERROR);
@@ -408,7 +425,7 @@ static void test_schema(void) {
     haus_doc_free(doc);
     CHECK(haus_decode(log, iv, &doc, &v, &err) == HAUS_INVALID_ARGUMENT);
     CHECK(haus_decode(order, NULL, &doc, &v, &err) == HAUS_INVALID_ARGUMENT);
-    CHECK(haus_encode(order, iv, &doc, &v, &err) == HAUS_OK);
+    CHECK(haus_encode(order, iv, 0, &doc, &v, &err) == HAUS_OK);
     CHECK(canonical_is(v, "{id:7,lines:[],placed:Date(\"2026-11-09\")}"));
     haus_doc_free(doc);
     haus_doc_free(in);
@@ -426,17 +443,17 @@ static void test_schema(void) {
     haus_new_variant(b, S("Date"), &date_s, 1, &date, &err);
     haus_field of[] = {{S("id"), id}, {S("placed"), date}, {S("lines"), lines}};
     CHECK(haus_new_record(b, of, 3, &o, &err) == HAUS_OK);
-    CHECK(haus_encode(order, o, &doc, &v, &err) == HAUS_ERROR);
+    CHECK(haus_encode(order, o, 0, &doc, &v, &err) == HAUS_ERROR);
     CHECK(code_is(&err, "cannot-encode") && strcmp(err.path, "$.lines[0].qty") == 0);
-    CHECK(haus_encode(log, o, &doc, &v, &err) == HAUS_INVALID_ARGUMENT);
+    CHECK(haus_encode(log, o, 0, &doc, &v, &err) == HAUS_INVALID_ARGUMENT);
 
     /* Schema-based JSON. */
     char *out = NULL;
-    CHECK(haus_type_to_json(order, o, &out, &len, &err) == HAUS_ERROR && code_is(&err, "out-of-range"));
+    CHECK(haus_type_to_json(order, o, 0, &out, &len, &err) == HAUS_ERROR && code_is(&err, "out-of-range"));
     haus_doc *p = NULL;
     const haus_value *pv = NULL;
     CHECK(haus_parse(S("{ id: 1, placed: Date(\"2026-11-09\"), lines: [{ sku: \"a\", qty: 3 }] }"), &p, &pv, &err) == HAUS_OK);
-    CHECK(haus_type_to_json(order, pv, &out, &len, &err) == HAUS_OK);
+    CHECK(haus_type_to_json(order, pv, 0, &out, &len, &err) == HAUS_OK);
     CHECK(eq(out, len, "{\"id\":\"1\",\"placed\":\"2026-11-09\",\"lines\":[{\"sku\":\"a\",\"qty\":3}]}"));
     CHECK(haus_type_from_json(order, out, len, &doc, &v, &err) == HAUS_OK);
     int same = 0;
@@ -446,7 +463,7 @@ static void test_schema(void) {
     CHECK(haus_type_from_json(order, S("{\"id\": 1}"), &doc, &v, &err) == HAUS_ERROR);
     CHECK(err.path[0] == '$');
     CHECK(haus_type_from_json(log, S("[]"), &doc, &v, &err) == HAUS_INVALID_ARGUMENT);
-    CHECK(haus_type_to_json(log, pv, &out, &len, &err) == HAUS_INVALID_ARGUMENT);
+    CHECK(haus_type_to_json(log, pv, 0, &out, &len, &err) == HAUS_INVALID_ARGUMENT);
     haus_doc_free(p);
     haus_doc_free(b);
 
@@ -461,7 +478,8 @@ static void test_schema(void) {
     CHECK(haus_issues_get(issues, 2, &is) == HAUS_OK && is.is_error && strcmp(is.code, "type-mismatch") == 0);
     CHECK(eq(is.path, is.path_len, "$.lines[1].sku") && is.message_len > 0);
     CHECK(haus_issues_get(issues, 3, &is) == HAUS_INVALID_ARGUMENT);
-    CHECK(haus_issues_stopped(issues) == 0);
+    CHECK(haus_issues_stopped(issues) == 0 && haus_issues_hints_left_out(issues) == 0);
+    CHECK(haus_issues_hints_left_out(NULL) == 0);
     haus_issues_free(issues);
     /* Every error; nothing inside a Secret but "invalid-secret" at it. */
     static const char many[] = "{ id: \"1\", lines: [{ sku: 1, qty: 300 }, { sku: \"b\", qty: 1 }, 2], pin: 5, zz: 1 }";
@@ -530,8 +548,8 @@ static void test_schema(void) {
     CHECK(haus_check(order_schema, sizeof order_schema - 1, "Order", S("{ id: 1, placed: Date(\"2026-11-09\"), lines: [] }"), &err) == HAUS_OK);
     CHECK(haus_check(order_schema, sizeof order_schema - 1, "Box", S("1"), &err) == HAUS_INVALID_ARGUMENT);
     CHECK(haus_check(order_schema, sizeof order_schema - 1, NULL, S("1"), &err) == HAUS_INVALID_ARGUMENT);
-    CHECK(haus_to_json(order_schema, sizeof order_schema - 1, "Log", S("1"), &out, &len, &err) == HAUS_INVALID_ARGUMENT);
-    CHECK(haus_from_json(S("type A = Int"), "A", S("\"x\""), &out, &len, &err) == HAUS_ERROR);
+    CHECK(haus_to_json(order_schema, sizeof order_schema - 1, "Log", S("1"), 0, &out, &len, &err) == HAUS_INVALID_ARGUMENT);
+    CHECK(haus_from_json(S("type A = Int"), "A", S("\"x\""), 0, &out, &len, &err) == HAUS_ERROR);
 }
 
 static void test_plain_stream(void) {
@@ -580,7 +598,7 @@ static void test_build(const char *extensions, const char *examples, const char 
     if (built != HAUS_OK) fprintf(stderr, "  %s %s\n", err.code, err.message);
     const haus_type *root = haus_schema_type(schema, "Root");
     size_t len = 0;
-    CHECK(eq(haus_type_id(root, &len), len, "./order.schema.haus#Root"));
+    CHECK(eq(haus_type_id(root, &len), len, "./order#Root"));
     CHECK(haus_schema_type(schema, "Money") == NULL); /* imported */
     char data[1024];
     snprintf(data, sizeof data, "%s/order.haus", examples);

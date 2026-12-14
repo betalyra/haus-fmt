@@ -11,6 +11,7 @@
  *
  * A schema binding loads rules with its schemas instead (schema-file.ts).
  */
+import { quoteText } from "../chars.js"
 import { formatPath, HausRuleRejectedError, HausSchemaFileError, HausSyntaxError, isValueDecodeError, type ErrorCode } from "../errors.js"
 import * as h from "../schema.js"
 import { compileSchemaFile, type CompiledSchemaFile } from "../schema-compile.js"
@@ -159,8 +160,11 @@ const shapes = (types: readonly SyntaxType[]) => {
   })
 }
 
-/** The codes a batch runner reports: the rule language's, and `schema-syntax` for every other error of reading (rules.md Appendix A). */
-const RULE_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>(["schema-syntax", "rule-invalid", "rule-too-large", "rule-example"])
+/**
+ * The codes a batch runner reports: the rule language's (`number-too-long` for a number of a rule, rules.md §3.2),
+ * and `schema-syntax` for every other error of reading (rules.md Appendix A).
+ */
+const RULE_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>(["schema-syntax", "number-too-long", "rule-invalid", "rule-too-large", "rule-example"])
 
 export type Loaded = { readonly ok: true; readonly rules: Rules } | { readonly ok: false; readonly error: { readonly code: ErrorCode; readonly message: string } }
 
@@ -189,7 +193,7 @@ export function checkRule(rules: Rules, type: string, value: string): string | u
   const own = rules.types.get(type)?.own
   if (own === undefined) return `${type} has no rule`
   const why = own({ _tag: type, values: [value] })
-  return why === undefined ? undefined : `${JSON.stringify(value)} is not a valid ${type}: ${why}`
+  return why === undefined ? undefined : `"${quoteText(value)}" is not a valid ${type}: ${why}`
 }
 
 /**

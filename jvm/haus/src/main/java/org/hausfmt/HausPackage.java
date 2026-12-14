@@ -118,14 +118,20 @@ public final class HausPackage {
    * @throws HausException if the package can't be read
    */
   public static HausPackage read(Path dir) {
+    // Messages show the directory relative to the working directory, never absolute (spec §13.3).
+    return read(dir, SchemaFiles.givenPath(dir.toString()));
+  }
+
+  /** {@link #read(Path)}, its messages naming the package {@code display}. */
+  private static HausPackage read(Path dir, String display) {
     String resolved;
     try {
       resolved = SchemaFiles.realPath(dir.toString());
     } catch (IOException e) {
-      throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, SchemaFiles.shown(dir.toString()) + ": " + SchemaFiles.describe(e));
+      throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, SchemaFiles.shown(display) + ": " + SchemaFiles.describe(e));
     }
-    SchemaFiles.PackageFiles files = SchemaFiles.readPackage(resolved, dir.toString());
-    checkVersion(files.pkg(), SchemaFiles.lenientVersion(resolved), dir.toString());
+    SchemaFiles.PackageFiles files = SchemaFiles.readPackage(resolved, display);
+    checkVersion(files.pkg(), SchemaFiles.lenientVersion(resolved), display);
     return of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, false);
   }
 
@@ -164,7 +170,8 @@ public final class HausPackage {
       } catch (URISyntaxException | IllegalArgumentException e) {
         throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, SchemaFiles.shown(res.label()) + ": it can't be read");
       }
-      HausPackage pkg = read(manifest != null ? path.getParent() : path);
+      // Named by its label in messages, not by the absolute path of its file: URL.
+      HausPackage pkg = read(manifest != null ? path.getParent() : path, res.label());
       return pkg.withLabel(res.label());
     }
     if (manifest == null) {
@@ -189,7 +196,7 @@ public final class HausPackage {
    *     too-many-files} if it has more than 4096 entries
    */
   public static List<HausPackage> readFolder(Path folder) {
-    String shownFolder = SchemaFiles.shown(folder.toString());
+    String shownFolder = SchemaFiles.shown(SchemaFiles.givenPath(folder.toString()));
     List<String> dirs = new ArrayList<>();
     int entries = 0;
     Path real;

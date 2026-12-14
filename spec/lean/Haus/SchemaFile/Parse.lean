@@ -392,36 +392,45 @@ def params : Nat → List String → P (List String)
       else return acc
     | [] => return acc
 
-/-- A definition, after `type`. `type X = Stream T` is a stream of `T`. -/
-def typeDecl : P Def := do
+/--
+A definition, after `type`. `type X = Stream T` is a stream of `T`. The
+fuel `n` is at least the length of the text left plus one (`items` gives
+its own): measuring the text at each definition took time quadratic in a
+file of many definitions (20,000 types: seconds).
+-/
+def typeDecl (n : Nat) : P Def := do
   let name ← typeName "a type name (starting with a capital letter)"
-  let ps ← params ((← get).length + 1) []
+  let ps ← params n []
   punct '='
-  let t ← get
-  let body ← app (8 * (t.length + 1)) 0
+  let body ← app (8 * n) 0
   return match body with
     | .ref "Stream" [item] => { name, params := ps, body := item, stream := true }
     | body => { name, params := ps, body }
 
-/-- The items of a file. -/
+/--
+The items of a file, newest first (`parse` puts them in order). The fuel
+`n + 1` is at least the length of the text left plus one: it starts so, and
+each item takes at least four characters and one unit of fuel, so the
+attributes and the definition take it instead of measuring the text.
+-/
 def items : Nat → Parsed → P Parsed
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, acc => do
     ws
     let t ← get
     if t.isEmpty then return acc
-    let attrs ← attributes (t.length + 1) []
+    let attrs ← attributes (n + 1) []
     ws
     let t ← get
     let w := ident t
     if w == "type".toList then
       set (t.drop 4)
-      items n { acc with defs := acc.defs ++ [← typeDecl] }
+      items n { acc with defs := (← typeDecl (n + 1)) :: acc.defs }
     else if !attrs.isEmpty then
       unexpected "a type definition after the attribute (attributes go before a type, a field or a tag)"
     else if w == "import".toList then
       set (t.drop 6)
-      items n { acc with imports := acc.imports ++ [← importDecl] }
+      items n { acc with imports := (← importDecl) :: acc.imports }
     else unexpected "'type' or 'import'"
 
 end Parse
@@ -431,7 +440,7 @@ def parse (input : Text) : Except Parser.Error Parsed :=
   let t := match input with
     | '﻿' :: r => r
     | r => r
-  (Parse.items (t.length + 1) ⟨[], []⟩).run' t
+  (Parse.items (t.length + 1) ⟨[], []⟩).run' t |>.map fun p => ⟨p.imports.reverse, p.defs.reverse⟩
 
 private def codeOf (src : String) : Option Code :=
   match parse src.toList with

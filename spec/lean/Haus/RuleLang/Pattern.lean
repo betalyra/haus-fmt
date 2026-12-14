@@ -136,6 +136,50 @@ def Core.sets : Core → List CharSet
   | .seq a b | .alt a b => a.sets ++ b.sets
   | .opt a | .star a | .tag _ a => a.sets
 
+/-! ## At most one empty reading per node (rules.md §9.6)
+
+`glushkov` keeps, at every node, the set of the tag sequences of its
+readings of the empty text, and a sequence multiplies its parts' sets:
+`({c1: ""} | "") … ({cn: ""} | "") "a"` has `2ⁿ` of them before the
+ambiguity search starts. But a part with two different empty readings
+makes the whole pattern ambiguous (`Proofs.EmptyReadings`: any reading
+through that part reads the same text with either), so the loader first
+computes, bottom up, the one empty reading of each node and stops at the
+first node with two (`Core.emp`): linear in the nodes, and afterwards
+every `empty` list of `glushkov` has at most one entry. -/
+
+/--
+The empty reading of a pattern, computed bottom up: `some none` when it
+doesn't read the empty text, `some (some t)` when it reads it once, crossing
+the tags `t`, and `none` when some part of it reads the empty text in two
+different ways (two different tag sequences, or a repetition of a part that
+crosses tags on the empty text).
+-/
+def Core.emp : Core → Option (Option (List Nat))
+  | .eps => some (some [])
+  | .sym _ _ => some none
+  | .seq a b => match a.emp, b.emp with
+    | some (some t), some (some t') => some (some (t ++ t'))
+    | some _, some _ => some none
+    | _, _ => none
+  | .alt a b => match a.emp, b.emp with
+    | some (some t), some (some t') => if t == t' then some (some t) else none
+    | some (some t), some none => some (some t)
+    | some none, some (some t') => some (some t')
+    | some none, some none => some none
+    | _, _ => none
+  | .opt a => match a.emp with
+    | some (some t) => if t.isEmpty then some (some []) else none
+    | some none => some (some [])
+    | none => none
+  | .star a => match a.emp with
+    | some (some t) => if t.isEmpty then some (some []) else none
+    | some none => some (some [])
+    | none => none
+  | .tag k a => match a.emp with
+    | some x => some (x.map fun t => 2 * k :: t ++ [2 * k + 1])
+    | none => none
+
 /-! ## The position automaton -/
 
 /--
@@ -190,6 +234,100 @@ def glushkov : Core → Gl
       last := A.last.map fun (p, t) => (p, t ++ [2 * k + 1])
       follow := A.follow }
 
+/-! ### The edges, top down (rules.md §9.6, the note's part 1; D11)
+
+`glushkov` adds `last(a) × first(b)` at each sequence and `last(a) ×
+first(a)` at each star, and appends its parts' lists: `N × P` copies for a
+pattern of many last positions followed by thousands of `""`, `P²` per level
+for nested stars, `P³` for `"a"* "b"* …`. The loader builds the edges
+instead from `after(n)`, the positions (with the tags crossed on the way)
+that may follow the end of node `n`, computed top down, one list of at most
+`P` entries per node (a row): the targets of a position `p` are
+`after(p)`. `Core.fl` is `glushkov` without its edges (bottom up: empty
+readings, first and last), `Core.followTD` the edges top down;
+`Proofs.FollowTD` proves they are `glushkov`'s, entry for entry as sets. -/
+
+/-- `glushkov`'s empty readings, first and last, without its edges. -/
+def Core.fl : Core → Gl
+  | .eps => ⟨[[]], [], [], []⟩
+  | .sym i _ => ⟨[], [(i, [])], [(i, [])], []⟩
+  | .seq a b =>
+    let A := a.fl
+    let B := b.fl
+    { empty := A.empty.flatMap fun t => B.empty.map (t ++ ·)
+      first := A.first ++ A.empty.flatMap fun t => B.first.map fun (q, t') => (q, t ++ t')
+      last := B.last ++ A.last.flatMap fun (p, t) => B.empty.map fun t' => (p, t ++ t')
+      follow := [] }
+  | .alt a b =>
+    let A := a.fl
+    let B := b.fl
+    ⟨dedup (A.empty ++ B.empty), A.first ++ B.first, A.last ++ B.last, []⟩
+  | .opt a =>
+    let A := a.fl
+    { A with empty := dedup ([] :: A.empty) }
+  | .star a =>
+    let A := a.fl
+    ⟨[[]], A.first, A.last, []⟩
+  | .tag k a =>
+    let A := a.fl
+    { empty := A.empty.map fun t => 2 * k :: t ++ [2 * k + 1]
+      first := A.first.map fun (q, t) => (q, 2 * k :: t)
+      last := A.last.map fun (p, t) => (p, t ++ [2 * k + 1])
+      follow := [] }
+
+/-- What may follow the end of `a` in `a b`: `first(b)`, and what follows `a b` through `b`'s empty reading. -/
+def afterSeq (B : Gl) (aft : List (Nat × List Nat)) : List (Nat × List Nat) :=
+  B.first ++ B.empty.flatMap fun te => aft.map fun (q, t) => (q, te ++ t)
+
+/-- What may follow the end of `a` in `{k: a}`: what follows the capture, crossing its close first. -/
+def afterTag (k : Nat) (aft : List (Nat × List Nat)) : List (Nat × List Nat) :=
+  aft.map fun (q, t) => (q, (2 * k + 1) :: t)
+
+/-- The edges out of the positions of `e`, given `after(e)`: the specification of `Core.flw`'s second part. -/
+def Core.followTD : Core → List (Nat × List Nat) → List (Nat × Nat × List Nat)
+  | .eps, _ => []
+  | .sym i _, aft => aft.map fun (q, t) => (i, q, t)
+  | .seq a b, aft => a.followTD (afterSeq b.fl aft) ++ b.followTD aft
+  | .alt a b, aft => a.followTD aft ++ b.followTD aft
+  | .opt a, aft => a.followTD aft
+  | .star a, aft => a.followTD (a.fl.first ++ aft)
+  | .tag k a, aft => a.followTD (afterTag k aft)
+
+/--
+One pass that computes `Core.fl` bottom up and returns, for the top-down
+pass, a function from `after(e)` and the edges found so far to the edges:
+each node's `fl` is computed once, and the edges are put in front of an
+accumulator, never copied.
+-/
+def Core.flw : Core → Gl × (List (Nat × List Nat) → List (Nat × Nat × List Nat) → List (Nat × Nat × List Nat))
+  | .eps => (⟨[[]], [], [], []⟩, fun _ acc => acc)
+  | .sym i _ => (⟨[], [(i, [])], [(i, [])], []⟩, fun aft acc => aft.map (fun (q, t) => (i, q, t)) ++ acc)
+  | .seq a b =>
+    let (A, fa) := a.flw
+    let (B, fb) := b.flw
+    ({ empty := A.empty.flatMap fun t => B.empty.map (t ++ ·)
+       first := A.first ++ A.empty.flatMap fun t => B.first.map fun (q, t') => (q, t ++ t')
+       last := B.last ++ A.last.flatMap fun (p, t) => B.empty.map fun t' => (p, t ++ t')
+       follow := [] },
+     fun aft acc => fa (afterSeq B aft) (fb aft acc))
+  | .alt a b =>
+    let (A, fa) := a.flw
+    let (B, fb) := b.flw
+    (⟨dedup (A.empty ++ B.empty), A.first ++ B.first, A.last ++ B.last, []⟩, fun aft acc => fa aft (fb aft acc))
+  | .opt a =>
+    let (A, fa) := a.flw
+    ({ A with empty := dedup ([] :: A.empty) }, fa)
+  | .star a =>
+    let (A, fa) := a.flw
+    (⟨[[]], A.first, A.last, []⟩, fun aft acc => fa (A.first ++ aft) acc)
+  | .tag k a =>
+    let (A, fa) := a.flw
+    ({ empty := A.empty.map fun t => 2 * k :: t ++ [2 * k + 1]
+       first := A.first.map fun (q, t) => (q, 2 * k :: t)
+       last := A.last.map fun (p, t) => (p, t ++ [2 * k + 1])
+       follow := [] },
+     fun aft acc => fa (afterTag k aft) acc)
+
 /-- The position automaton of a numbered pattern with `size` positions. -/
 structure Auto where
   size : Nat
@@ -214,15 +352,19 @@ def groupFollow (size : Nat) (es : List (Nat × Nat × List Nat)) : Array (List 
       else if kept.contains (q, t) then (seen, kept) else (seen, (q, t) :: kept)) (Array.replicate size false, [])
     kept.reverse
 
-/-- The automaton of a core pattern: its positions numbered from 0, then Glushkov's sets. -/
+/--
+The automaton of a core pattern: its positions numbered from 0, then
+Glushkov's sets, the edges built top down (`Core.flw`; `Proofs.FollowTD`:
+the same edges as `glushkov`'s).
+-/
 def Core.auto (e : Core) : Auto :=
   let (e, size) := e.number 0
-  let g := glushkov e
+  let (g, edges) := e.flw
   { size
     sets := e.sets.toArray
     empty := g.empty
     first := g.first
-    follow := groupFollow size g.follow
+    follow := groupFollow size (edges [] [])
     last := g.last.foldl (fun (acc : Array (List (List Nat))) (p, t) =>
       if p < size then acc.modify p fun ts => if ts.contains t then ts else ts ++ [t] else acc)
       (Array.replicate size []) }

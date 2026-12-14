@@ -147,17 +147,70 @@ let leading tr =
 
 let width_of s = Utf8.length s
 
-(* Whether a positional payload can be written inline: nothing in it spans
-   lines or holds a comment. *)
-let rec inlineable n =
-  match normalize_payload n with
-  | Scalar _ -> not (is_multiline_string n)
-  | Arr { lead; items } -> items = [] && not (has_comment lead)
-  | Rec f | Payload (_, f) -> f.fields = [] && not (has_comment f.flead)
-  | Tag _ -> true
-  | Args (_, { lead; items }) ->
-      (not (has_comment lead))
-      && List.for_all (fun (x, g) -> (not (has_comment g)) && inlineable x) items
+exception Too_wide
+
+(* A positional payload written inline, when it can be: nothing in it spans
+   lines or holds a comment, and it fits in [budget] characters. Writing
+   stops as soon as it can't fit (a text of more than 4 × budget bytes is
+   wider than budget), so each payload costs O(budget) whatever it holds,
+   and the pretty layout stays linear in the value (spec §7, "Work"). *)
+let inline_fits budget n =
+  let ib = Buffer.create 64 in
+  let cap = if budget > max_int / 8 then max_int else (4 * budget) + 4 in
+  let check () = if Buffer.length ib > cap then raise Too_wide in
+  let longer s = if String.length s > cap then raise Too_wide in
+  let rec go n =
+    match normalize_payload n with
+    | Scalar (v, sp) ->
+        (match v with Value.String s | Value.Number s | Value.Bytes s -> longer s | _ -> ());
+        (match sp with Source s -> longer s | _ -> ());
+        if is_multiline_string n then raise Too_wide;
+        add_scalar ~style:Compact ib v sp;
+        check ()
+    | Arr { lead; items } ->
+        if items <> [] || has_comment lead then raise Too_wide;
+        Buffer.add_string ib "[]";
+        check ()
+    | Rec f ->
+        if f.fields <> [] || has_comment f.flead then raise Too_wide;
+        Buffer.add_string ib "{}";
+        check ()
+    | Payload (t, f) ->
+        if f.fields <> [] || has_comment f.flead then raise Too_wide;
+        longer t;
+        Buffer.add_string ib t;
+        Buffer.add_string ib " {}";
+        check ()
+    | Tag t ->
+        longer t;
+        Buffer.add_string ib t;
+        check ()
+    | Args (t, { lead; items }) ->
+        if has_comment lead then raise Too_wide;
+        longer t;
+        Buffer.add_string ib t;
+        Buffer.add_char ib '(';
+        List.iteri
+          (fun i (x, g) ->
+            if has_comment g then raise Too_wide;
+            if i > 0 then Buffer.add_string ib ", ";
+            go x)
+          items;
+        Buffer.add_char ib ')';
+        check ()
+  in
+  match go n with
+  | () ->
+      let text = Buffer.contents ib in
+      if width_of text <= budget then Some text else None
+  | exception Too_wide -> None
+
+(* Whether the buffer holds a line break from [start] on: the first one is
+   right after an opener when the value spans lines, so this looks at little. *)
+let breaks_from b start =
+  let n = Buffer.length b in
+  let rec go i = i < n && (Buffer.nth b i = '\n' || go (i + 1)) in
+  go start
 
 type entry = { ekey : string option; moved : trivia list; node : node; gap : trivia list }
 
@@ -173,19 +226,14 @@ let rec render o b ~ind ~used ~tail n =
       Buffer.add_string b t;
       Buffer.add_char b ' ';
       record o b ~ind f
-  | Args (t, { lead; items }) as a ->
-      let fits =
-        inlineable a
-        &&
-        let ib = Buffer.create 64 in
-        add_inline ~min:false ib a;
-        used + width_of (Buffer.contents ib) + tail <= o.width
-      in
-      if fits then add_inline ~min:false b a
-      else begin
+  | Args (t, { lead; items }) as a -> (
+      let budget = o.width - used - tail in
+      match if budget < 0 then None else inline_fits budget a with
+      | Some text -> Buffer.add_string b text
+      | None ->
         Buffer.add_string b t;
         container o b ~ind "(" ")" lead (List.map (fun (x, g) -> { ekey = None; moved = []; node = x; gap = g }) items)
-      end
+      )
 
 and record o b ~ind f =
   container o b ~ind "{" "}" f.flead
@@ -256,7 +304,7 @@ and body o b ~ind ~top lead entries =
       in
       let vstart = Buffer.length b in
       render o b ~ind ~used ~tail:(if comma then 1 else 0) e.node;
-      let multiline = String.contains (Buffer.sub b vstart (Buffer.length b - vstart)) '\n' in
+      let multiline = breaks_from b vstart in
       ignore start;
       if comma then Buffer.add_char b ',';
       let trail, rest = split_trailing e.gap in
@@ -315,17 +363,17 @@ let check_limits ?(limits = Limits.default) path (v : Value.t) =
           fail "exponent-too-large" "an exponent larger than the limit"
     | Value.String s -> str "a string" "string-too-long" s
     | Value.Bytes s -> if 2 * String.length s > limits.max_string_length then fail "string-too-long" "a byte string longer than the string limit"
-    | Value.Array xs ->
+    | Value.Array (xs, _) ->
         deeper (d + 1);
         List.iter (fun x -> stack := (x, d + 1) :: !stack) xs
-    | Value.Record fs ->
+    | Value.Record (fs, _) ->
         deeper (d + 1);
         List.iter (fun (k, x) -> str "a key" "key-too-long" k; stack := (x, d + 1) :: !stack) fs
-    | Value.Variant (t, args) -> (
+    | Value.Variant (t, args, _) -> (
         str "a tag" "tag-too-long" t;
         match args with
         | [] -> ()
-        | [ Value.Record fs ] ->
+        | [ Value.Record (fs, _) ] ->
             deeper (d + 1);
             incr nodes;
             List.iter (fun (k, x) -> str "a key" "key-too-long" k; stack := (x, d + 1) :: !stack) fs

@@ -169,6 +169,7 @@ final class RuleParser {
       throw new Fail(start, ErrorCode.SCHEMA_SYNTAX,
           "a number of the rule language is 0 or a digit 1-9 followed by digits, with single _ between them");
     }
+    checkLength(start, i);
     BigInteger n = new BigInteger(s.substring(start, i).replace("_", ""));
     c.pos = i;
     lastEnd = i;
@@ -656,9 +657,20 @@ final class RuleParser {
       throw new Fail(start, ErrorCode.SCHEMA_SYNTAX,
           "a count is 0 or a digit 1-9 followed by digits, with single _ between them");
     }
+    checkLength(start, i);
     c.pos = i;
     lastEnd = i;
     return new BigInteger(s.substring(start, i).replace("_", ""));
+  }
+
+  /** The characters of a number of the rule language, {@code _} counted (§3.2), as a number literal of the core. */
+  private static final int MAX_NUMBER = 1000;
+
+  /** A number of more than 1000 characters is {@code number-too-long}, read with the syntax (§3.2, §8.1). */
+  private static void checkLength(int start, int end) {
+    if (end - start > MAX_NUMBER) {
+      throw new Fail(start, ErrorCode.NUMBER_TOO_LONG, "a number of more than " + MAX_NUMBER + " characters");
+    }
   }
 
   // ── Expressions (§6) ──

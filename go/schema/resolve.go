@@ -64,6 +64,17 @@ func (s *Schema) Definitions() []Definition { return slices.Clone(s.definitions[
 // they have in it.
 func (s *Schema) Imported() []Definition { return slices.Clone(s.definitions[s.own:]) }
 
+// Definition returns the type called name in the file, its own or imported,
+// with its id (spec §13.3): s.Definition("Order") has the ID
+// ./order#Order, so no id is written by hand.
+func (s *Schema) Definition(name string) (Definition, bool) {
+	i, ok := s.byName[name]
+	if !ok {
+		return Definition{}, false
+	}
+	return s.definitions[i], true
+}
+
 // Packages returns every schema package the schema reaches, by name: the
 // official ones it imports too.
 func (s *Schema) Packages() []Package { return slices.Clone(s.packages) }
@@ -146,8 +157,7 @@ type loader struct {
 	units     []*unit
 	byPath    map[string]int
 	reached   map[string]*reached
-	base      string // ids of files outside packages: a prefix
-	baseDir   string // and the directory their paths start from
+	baseDir   string // the build's root: the ids of files outside packages are their paths from it
 	hasBase   bool
 	loading   []int
 	files     *fileCache
@@ -156,6 +166,9 @@ type loader struct {
 	defOf     []defRef
 	states    []state
 	byKey     map[string]int
+	// generic counts the instances of generic types made (definitions with
+	// parameters applied to arguments): only these count toward maxInstances.
+	generic int
 	// The key of each record's and variant's shape, and of each record and
 	// variant: see key.
 	shapes  map[string]string
@@ -205,9 +218,10 @@ func (l *loader) lift(f *fail) *haus.Error {
 }
 
 // run loads the entry file, text at path ("" for a schema given as text),
-// and what it imports, and compiles it; project and root set the ids of
-// files outside packages (Project). When reading, it only reads.
-func (l *loader) run(text, path, project, root string) (*Schema, error) {
+// and what it imports, and compiles it; the ids of files outside packages
+// are their paths from root (spec §13.3, "Identity"; "" for plain data,
+// whose paths are from the root already). When reading, it only reads.
+func (l *loader) run(text, path, root string) (*Schema, error) {
 	var pkg *foundPackage
 	if path != "" {
 		var err error
@@ -216,21 +230,29 @@ func (l *loader) run(text, path, project, root string) (*Schema, error) {
 		}
 	}
 	switch {
-	case project != "":
-		l.base, l.baseDir, l.hasBase = project+"/", root, true
+	case path != "" && root != "":
+		l.baseDir, l.hasBase = root, true
 	case path != "":
-		l.base, l.baseDir, l.hasBase = "", filepath.Dir(path), true
+		l.baseDir, l.hasBase = ".", true
 	}
 	var id string
 	switch {
 	case pkg != nil:
+		// A package's schema.haus as the entry file is that package (packages.identity.entry-package).
 		id = pkg.manifest.ID()
 	case path != "":
 		id = l.appID(path)
+	default:
+		id = TextSchemaID
 	}
 	name := ""
 	if pkg != nil {
 		name = pkg.manifest.Name
+		if l.reg != nil {
+			if err := l.reg.givenCopy(pkg, text); err != nil {
+				return nil, err
+			}
+		}
 		l.reached[name] = &reached{path: path, pkg: pkg, text: text}
 	}
 	rootUnit, err := l.load(text, path, name, id, nil)
@@ -244,7 +266,11 @@ func (l *loader) run(text, path, project, root string) (*Schema, error) {
 		return nil, l.lift(f)
 	}
 	s := l.schema(rootUnit)
-	codecs, warnings, err := l.checkCodecs(l.cfg.codecs, s.ids)
+	given, err := byName(l.cfg.codecs, s)
+	if err != nil {
+		return nil, err
+	}
+	codecs, warnings, err := l.checkCodecs(given, s.ids)
 	if err != nil {
 		return nil, err
 	}
@@ -321,15 +347,19 @@ func (l *loader) definition(name string, at defRef) Definition {
 	}
 }
 
-// appID is the id of a file outside packages (spec §13.3): different for
-// different files, and never of the form of a package's id, @org/name@N:
-// one that would start with @ (a project called @acme) starts with ./.
+// appID is the id of a file outside packages (spec §13.3, "Identity"):
+// different for different files, and always starting with ./
+// (packages.identity.file-prefix), so that it never has the form of a
+// package's id (@org/name@N), a standard module's (std/uuid) or the
+// prelude's: order.schema.haus is ./order, std/uuid.schema.haus ./std/uuid.
+// It is ./ and the path from the build's root without .schema.haus, the
+// same in every binding (packages.identity.file-prefix).
 func (l *loader) appID(path string) string {
 	id := filepath.ToSlash(path)
 	if l.hasBase {
-		id = l.base + relativeID(l.baseDir, path)
+		id = relativeID(l.baseDir, path)
 	}
-	if strings.HasPrefix(id, "@") {
+	if !strings.HasPrefix(id, "./") {
 		id = "./" + id
 	}
 	return id
@@ -423,7 +453,9 @@ func (l *loader) imports(u int) error {
 		if !isModule {
 			return at(haus.CodeUnknownModule, "unknown module %s: import std/…, a package @org/name or a file ./name", quote(imp.module))
 		}
-		dep, err := l.importFrom(u, imp.pos, imp.module, imp.module, l.units[u].path)
+		// The import as written, quoted (spec §9.2, cut at 40); a relative import's message then
+		// gives the path it resolves to from the root, whole (§13.3, packages.root.import-in-messages).
+		dep, err := l.importFrom(u, imp.pos, imp.module, quote(imp.module), l.units[u].path)
 		if err != nil {
 			return err
 		}
@@ -1014,7 +1046,12 @@ func (l *loader) instance(u, d int, args []*typ, at, pos int) (*instance, *fail)
 	if id, ok := l.byKey[key]; ok {
 		return l.instances[id], nil
 	}
-	if len(l.instances) >= maxInstances {
+	// A definition without parameters is no instance of a generic type: a
+	// schema of any number of plain types loads (spec §14, "Instances").
+	if len(args) > 0 {
+		l.generic++
+	}
+	if l.generic > maxInstances {
 		return nil, failIn(at, pos, haus.CodeGrowingRecursion,
 			"more than %d type instances: a generic type grows without bound", maxInstances)
 	}
@@ -1169,7 +1206,14 @@ func (l *loader) isRecord(u int, t *ty) bool {
 		env   *[]binding
 	}
 	var env *[]binding
-	for range maxInstances {
+	// Every chain of names ends (§9.9); the bound is for safety, and above
+	// any chain of plain definitions (a schema may have more than
+	// maxInstances of them).
+	defs := 0
+	for _, unit := range l.units {
+		defs += len(unit.file.types)
+	}
+	for range 2*defs + maxInstances {
 		switch t.kind {
 		case tyRecord:
 			return true

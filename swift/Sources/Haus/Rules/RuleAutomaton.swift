@@ -271,116 +271,139 @@ struct Ambiguity: Error {
     let message: String
 }
 
+/// The tags of some positions of a row, by state: a position of the row not
+/// in it crosses no tags.
+private typealias RowTags = [Int32: TagSeq]
+
+/// Two different tag sequences to one position (§9.6): two readings, where a
+/// position's edges come to it. No real event is `UInt16.max`.
+private let clash: TagSeq = [UInt16.max]
+
+private func cat(_ a: TagSeq, _ b: TagSeq) -> TagSeq {
+    a == clash || b == clash ? clash : a + b
+}
+
+/// Calls `body` with each bit set in the `w` words of `words` from `base`.
+@inline(__always)
+private func forEachBit<E>(_ words: [UInt64], _ base: Int, _ w: Int, _ body: (Int) throws(E) -> Void) throws(E) {
+    for k in 0..<w {
+        var word = words[base + k]
+        while word != 0 {
+            try body(k << 6 | word.trailingZeroBitCount)
+            word &= word &- 1
+        }
+    }
+}
+
+/// The tags of the positions of a row (`w` words of `words` from `base`) with `before` crossed first.
+private func prefixed(_ before: TagSeq, _ words: [UInt64], _ base: Int, _ w: Int, _ tags: RowTags) -> RowTags {
+    guard !before.isEmpty else { return tags }
+    var out: RowTags = [:]
+    forEachBit(words, base, w) { q in out[Int32(q)] = cat(before, tags[Int32(q)] ?? []) }
+    return out
+}
+
+/// The tags of the union of two rows; a position in both with two different tag sequences is `clash`.
+private func merged(
+    _ a: [UInt64], _ baseA: Int, _ tagsA: RowTags, _ b: [UInt64], _ baseB: Int, _ tagsB: RowTags, _ w: Int
+) -> RowTags {
+    if tagsA.isEmpty && tagsB.isEmpty { return [:] }
+    var out = tagsB.merging(tagsA) { _, x in x }
+    for k in 0..<w {
+        var both = a[baseA + k] & b[baseB + k]
+        while both != 0 {
+            let q = Int32(k << 6 | both.trailingZeroBitCount)
+            both &= both &- 1
+            if (tagsA[q] ?? []) != (tagsB[q] ?? []) { out[q] = clash }
+        }
+    }
+    return out
+}
+
 /// Builds the automaton of an expansion, and checks that it is unambiguous
-/// (§5.5). The search over pairs of states may be skipped (`pairsChecked`)
-/// when the same expansion, up to a tag around it, has passed it already.
+/// (§5.5), as spec/rules.md §9.6's note does, in a few row operations per
+/// node: bottom up, each node's one empty reading (a second one is two
+/// readings) and the row of its first positions; then top down, the row
+/// `after(n)` of the positions that may follow the end of each node, whose
+/// value at a position is its edges; then the masked pair search. The search
+/// may be skipped (`pairsChecked`) when the same expansion, up to a tag
+/// around it, has passed it already.
 func buildAutomaton(
     _ x: Expansion, sets setTable: [CodePointSet], pairsChecked: Bool = false
 ) throws(Ambiguity) -> Automaton {
-    // Per node: its ε-readings (tag sequences of the empty text), and its
-    // first and last positions with the tags before and after them.
-    typealias Ends = [Int32: Set<TagSeq>]
-    var eps: [Set<TagSeq>?] = Array(repeating: nil, count: x.nodes.count)
-    var first: [Ends] = Array(repeating: [:], count: x.nodes.count)
-    var last: [Ends] = Array(repeating: [:], count: x.nodes.count)
-    var posOf: [Int32] = Array(repeating: 0, count: x.nodes.count)
-    var sets: [CodePointSet] = [CodePointSet([])]
-    var follow: [Int64: Set<TagSeq>] = [:]
     let ambiguous = Ambiguity(message: "the pattern is ambiguous: some text has two readings")
-
-    func addAll(_ into: inout Ends, _ from: Ends, prefix: Set<TagSeq>? = nil, suffix: Set<TagSeq>? = nil) {
-        for (p, seqs) in from {
-            for s in seqs {
-                if let prefix {
-                    for e in prefix { into[p, default: []].insert(e + s) }
-                } else if let suffix {
-                    for e in suffix { into[p, default: []].insert(s + e) }
-                } else {
-                    into[p, default: []].insert(s)
-                }
-            }
-        }
-    }
-    func link(_ a: Ends, _ b: Ends, _ follow: inout [Int64: Set<TagSeq>]) throws(Ambiguity) {
-        for (p, sa) in a {
-            for (q, sb) in b {
-                let key = Int64(p) << 32 | Int64(q)
-                for s in sa {
-                    for t in sb {
-                        follow[key, default: []].insert(s + t)
-                        if follow[key]!.count > 1 { throw ambiguous }
-                    }
-                }
-            }
-        }
-    }
-
+    let count = x.nodes.count
+    var sets: [CodePointSet] = [CodePointSet([])]
+    var posOf = [Int32](repeating: 0, count: count)
     for (i, n) in x.nodes.enumerated() {
-        switch n.form {
+        guard case .pos(let s) = n.form else { continue }
+        sets.append(setTable[Int(s)])
+        posOf[i] = Int32(sets.count - 1)
+    }
+    let states = sets.count
+    let w = (states + 63) >> 6
+    let tagged = !x.tags.isEmpty
+
+    // Bottom up: each node's one empty reading (nil: it doesn't accept the
+    // empty text), and the row of its first positions, with the tags crossed
+    // before them.
+    var eps = [TagSeq?](repeating: nil, count: count)
+    var first = [UInt64](repeating: 0, count: count * w)
+    var firstTags = [RowTags](repeating: [:], count: tagged ? count : 0)
+    for i in 0..<count {
+        switch x.nodes[i].form {
         case .empty:
-            eps[i] = [[]]
-        case .pos(let s):
-            sets.append(setTable[Int(s)])
-            let p = Int32(sets.count - 1)
-            posOf[i] = p
-            first[i] = [p: [[]]]
-            last[i] = [p: [[]]]
+            eps[i] = []
+        case .pos:
+            let p = Int(posOf[i])
+            first[i * w + p >> 6] |= 1 << UInt64(p & 63)
         case .seq(let items):
-            var e: Set<TagSeq>? = [[]]
-            var f: Ends = [:]
-            var l: Ends = [:]
-            for c in items.map(Int.init) {
-                // Positions that end what is read so far, then start c.
-                try link(l, first[c], &follow)
-                if let e { addAll(&f, first[c], prefix: e) }
-                var nl: Ends = [:]
-                if let ce = eps[c] { addAll(&nl, l, suffix: ce) }
-                addAll(&nl, last[c])
-                l = nl
-                if let pe = e, let ce = eps[c] {
-                    var ne = Set<TagSeq>()
-                    for a in pe { for b in ce { ne.insert(a + b) } }
-                    e = ne
-                } else {
-                    e = nil
-                }
+            var e: TagSeq? = []
+            var tags: RowTags = [:]
+            for c32 in items {
+                guard let pe = e else { break }
+                let c = Int(c32)
+                for k in 0..<w { first[i * w + k] |= first[c * w + k] }
+                // The parts' positions are their own: the rows don't overlap.
+                if tagged { tags.merge(prefixed(pe, first, c * w, w, firstTags[c])) { a, _ in a } }
+                e = eps[c].map { pe + $0 }
             }
-            (eps[i], first[i], last[i]) = (e, f, l)
+            eps[i] = e
+            if tagged { firstTags[i] = tags }
         case .alt(let items):
-            var e: Set<TagSeq>?
-            var f: Ends = [:]
-            var l: Ends = [:]
-            for c in items.map(Int.init) {
-                if let ce = eps[c] { e = (e ?? []).union(ce) }
-                addAll(&f, first[c])
-                addAll(&l, last[c])
+            var e: TagSeq?
+            var tags: RowTags = [:]
+            for c32 in items {
+                let c = Int(c32)
+                if let ce = eps[c] {
+                    // Two readings of the empty text of a part.
+                    if let pe = e, pe != ce { throw ambiguous }
+                    e = ce
+                }
+                for k in 0..<w { first[i * w + k] |= first[c * w + k] }
+                if tagged { tags.merge(firstTags[c]) { a, _ in a } }
             }
-            (eps[i], first[i], last[i]) = (e, f, l)
-        case .opt(let c):
-            eps[i] = (eps[Int(c)] ?? []).union([[]])
-            (first[i], last[i]) = (first[Int(c)], last[Int(c)])
-        case .star(let c):
-            // No tags inside a repetition (§5.4): every sequence here is empty.
-            try link(last[Int(c)], first[Int(c)], &follow)
-            eps[i] = [[]]
-            (first[i], last[i]) = (first[Int(c)], last[Int(c)])
-        case .tag(let g, let c):
-            let open = Set([TagSeq([UInt16(g) * 2])])
-            let close = Set([TagSeq([UInt16(g) * 2 + 1])])
-            eps[i] = eps[Int(c)].map { inner in Set(inner.map { [UInt16(g) * 2] + $0 + [UInt16(g) * 2 + 1] }) }
-            addAll(&first[i], first[Int(c)], prefix: open)
-            addAll(&last[i], last[Int(c)], suffix: close)
-        }
-        // Two readings of the empty text of a part, or two tag sequences
-        // before or after one position, give a text two readings.
-        if let e = eps[i], e.count > 1 { throw ambiguous }
-        if first[i].values.contains(where: { $0.count > 1 }) || last[i].values.contains(where: { $0.count > 1 }) {
-            throw ambiguous
+            eps[i] = e
+            if tagged { firstTags[i] = tags }
+        case .opt(let c32), .star(let c32):
+            let c = Int(c32)
+            // An empty reading that crosses tags, and the one that skips the part.
+            if let ce = eps[c], !ce.isEmpty { throw ambiguous }
+            eps[i] = []
+            for k in 0..<w { first[i * w + k] = first[c * w + k] }
+            if tagged { firstTags[i] = firstTags[c] }
+        case .tag(let g, let c32):
+            let c = Int(c32)
+            let open = UInt16(g) * 2
+            eps[i] = eps[c].map { [open] + $0 + [open + 1] }
+            for k in 0..<w { first[i * w + k] = first[c * w + k] }
+            if tagged { firstTags[i] = prefixed([open], first, c * w, w, firstTags[c]) }
         }
     }
 
-    let root = x.nodes.count - 1
-    let count = sets.count
+    // Top down: the row `after(n)` of the positions that may follow the end
+    // of each node, with the tags crossed on the way, and the tags to the end
+    // of the text if it may end there (nil if not).
     var seqs: [TagSeq] = [[]]
     var seqIndex: [TagSeq: Int32] = [[]: 0]
     func index(_ s: TagSeq) -> Int32 {
@@ -389,15 +412,86 @@ func buildAutomaton(
         seqIndex[s] = Int32(seqs.count - 1)
         return Int32(seqs.count - 1)
     }
-    var edges: [[Edge]] = Array(repeating: [], count: count)
-    for (q, s) in first[root] { edges[0].append(Edge(target: q, seq: index(s.first!))) }
-    for (key, s) in follow {
-        edges[Int(key >> 32)].append(Edge(target: Int32(truncatingIfNeeded: key), seq: index(s.first!)))
+    let root = count - 1
+    var after = [UInt64](repeating: 0, count: count * w)
+    var afterTags = [RowTags](repeating: [:], count: tagged ? count : 0)
+    var afterEnd = [TagSeq?](repeating: nil, count: count)
+    afterEnd[root] = []
+    var edges: [[Edge]] = Array(repeating: [], count: states)
+    var finals: [Int32?] = Array(repeating: nil, count: states)
+    var cur = [UInt64](repeating: 0, count: w)
+    for i in stride(from: root, through: 0, by: -1) {
+        switch x.nodes[i].form {
+        case .empty:
+            break
+        case .pos:
+            let p = Int(posOf[i])
+            var out: [Edge] = []
+            let tags = tagged ? afterTags[i] : [:]
+            try forEachBit(after, i * w, w) { q throws(Ambiguity) in
+                var s: Int32 = 0
+                if let t = tags[Int32(q)] {
+                    // Two ways from p to q, crossing different tags: two readings.
+                    if t == clash { throw ambiguous }
+                    s = index(t)
+                }
+                out.append(Edge(target: Int32(q), seq: s))
+            }
+            edges[p] = out
+            finals[p] = afterEnd[i].map(index)
+        case .seq(let items):
+            for k in 0..<w { cur[k] = after[i * w + k] }
+            var tags = tagged ? afterTags[i] : [:]
+            var end = afterEnd[i]
+            for j in stride(from: items.count - 1, through: 0, by: -1) {
+                let c = Int(items[j])
+                for k in 0..<w { after[c * w + k] = cur[k] }
+                if tagged { afterTags[c] = tags }
+                afterEnd[c] = end
+                if j == 0 { break }
+                if let ce = eps[c] {
+                    // Through c's empty reading.
+                    if tagged {
+                        tags = merged(first, c * w, firstTags[c], cur, 0, prefixed(ce, cur, 0, w, tags), w)
+                    }
+                    end = end.map { cat(ce, $0) }
+                    for k in 0..<w { cur[k] |= first[c * w + k] }
+                } else {
+                    for k in 0..<w { cur[k] = first[c * w + k] }
+                    if tagged { tags = firstTags[c] }
+                    end = nil
+                }
+            }
+        case .alt(let items):
+            for c32 in items {
+                let c = Int(c32)
+                for k in 0..<w { after[c * w + k] = after[i * w + k] }
+                if tagged { afterTags[c] = afterTags[i] }
+                afterEnd[c] = afterEnd[i]
+            }
+        case .opt(let c32):
+            let c = Int(c32)
+            for k in 0..<w { after[c * w + k] = after[i * w + k] }
+            if tagged { afterTags[c] = afterTags[i] }
+            afterEnd[c] = afterEnd[i]
+        case .star(let c32):
+            let c = Int(c32)
+            if tagged { afterTags[c] = merged(first, c * w, firstTags[c], after, i * w, afterTags[i], w) }
+            for k in 0..<w { after[c * w + k] = after[i * w + k] | first[c * w + k] }
+            afterEnd[c] = afterEnd[i]
+        case .tag(let g, let c32):
+            let c = Int(c32)
+            let close = UInt16(g) * 2 + 1
+            for k in 0..<w { after[c * w + k] = after[i * w + k] }
+            if tagged { afterTags[c] = prefixed([close], after, i * w, w, afterTags[i]) }
+            afterEnd[c] = afterEnd[i].map { cat([close], $0) }
+        }
     }
-    for i in edges.indices { edges[i].sort { $0.target < $1.target } }
-    var finals: [Int32?] = Array(repeating: nil, count: count)
-    if let e = eps[root] { finals[0] = index(e.first!) }
-    for (p, s) in last[root] { finals[Int(p)] = index(s.first!) }
+    let startTags = tagged ? firstTags[root] : [:]
+    forEachBit(first, root * w, w) { q in
+        edges[0].append(Edge(target: Int32(q), seq: startTags[Int32(q)].map(index) ?? 0))
+    }
+    finals[0] = eps[root].map(index)
     let automaton = Automaton(
         sets: sets, edges: edges, finals: finals, seqs: seqs, tags: x.tags, classes: CharClasses(sets))
     if !pairsChecked { try checkPairs(automaton) }
@@ -510,72 +604,62 @@ extension Array where Element: Comparable {
     }
 }
 
-/// The rest of the ambiguity check (§5.5, §9.6): two paths that read the
-/// same text and part (reach a pair of different states), then end
-/// together, or meet again. Every state of a position automaton is reached
-/// by some text and leads to some end, so the pairs reached are those of two
-/// readings of some text, and two paths that meet again give two readings.
+/// The rest of the ambiguity check (§5.5): the masked pair search of
+/// spec/rules.md §9.6 (the note's part 3), on rows of bits, in at most
+/// 2(P + 1)² row operations. Every state of a position automaton is reached
+/// by some text and leads to some end (no character set is empty), so some
+/// text has two readings exactly when two different states that one text
+/// reaches lead into one state, or are both final.
+///
+/// From the pair `(start, start)`, for each pair `(p, q)` found, in any
+/// order: if `p ≠ q` and `T(p) ∧ T(q)` isn't empty, two paths meet; else for
+/// each `x` in `T(p) ∧ ¬taken[q]`, the row `(x, q)` is taken once: each `y`
+/// in `T(q) ∧ meets(x) ∧ ¬seen[x]` is a new pair `(x, y)`, two readings if
+/// `x ≠ y` and both are final. The pairs found from `(p, q)` through `x`
+/// don't depend on `p`; the test `T(p) ∧ T(q)` catches a meeting through an
+/// `x` taken earlier for `q`.
 private func checkPairs(_ a: Automaton) throws(Ambiguity) {
-    var search = PairSearch(a)
-    try search.run()
-}
-
-/// The pairs of states that two different paths reach reading the same
-/// text, on rows of bits: from a pair `(p, q)`, the next pairs are `(x, y)`
-/// for each target `x` of `p` and each `y` in `targets(q) ∧ meets(x)`. Each
-/// unordered pair is visited once; the search stops at the first ambiguity.
-private struct PairSearch {
-    let a: Automaton
-    /// For each state, the targets of its edges.
-    let targets: BitRows
-    /// For each state, the states whose sets meet its own.
-    let meets: BitRows
-    /// The unordered pairs reached, as `(p, q)` with `p` < `q`.
-    var seen: BitRows
-    var pending: [(Int, Int)] = []
     let ambiguous = Ambiguity(message: "the pattern is ambiguous: some text has two readings")
-
-    init(_ a: Automaton) {
-        let n = a.sets.count
-        var targets = BitRows(rows: n, columns: n)
-        for (s, edges) in a.edges.enumerated() {
-            for e in edges { _ = targets.insert(s, Int(e.target)) }
-        }
-        self.a = a
-        self.targets = targets
-        meets = a.classes.meetingRows(count: n)
-        seen = BitRows(rows: n, columns: n)
+    let n = a.sets.count
+    let meets = a.classes.meetingRows(count: n)
+    let w = meets.width
+    var targets = [UInt64](repeating: 0, count: n * w)
+    for (s, edges) in a.edges.enumerated() {
+        for e in edges { targets[s * w + Int(e.target) >> 6] |= 1 << UInt64(e.target & 63) }
     }
-
-    mutating func run() throws(Ambiguity) {
-        // Two paths part where two edges of one state read one character.
-        for s in a.edges.indices {
-            for e in a.edges[s] {
-                let x = Int(e.target)
-                try targets.forEachCommon(s, meets, x) { y throws(Ambiguity) in if y > x { try reach(x, y) } }
-            }
+    let m = meets.words
+    let final = a.finals.map { $0 != nil }
+    // `taken[q]`: the positions x whose row (x, q) is taken; `seen[x]`: the
+    // positions y paired with x (both orders of each pair).
+    var taken = [UInt64](repeating: 0, count: n * w)
+    var seen = [UInt64](repeating: 0, count: n * w)
+    var work: [(Int32, Int32)] = [(0, 0)]
+    while let (p32, q32) = work.popLast() {
+        let (p, q) = (Int(p32), Int(q32))
+        if p != q {
+            for k in 0..<w where targets[p * w + k] & targets[q * w + k] != 0 { throw ambiguous }
         }
-        while let (p, q) = pending.popLast() {
-            for e in a.edges[p] {
-                let x = Int(e.target)
-                // Two paths that meet again: a text has two readings.
-                if targets.contains(q, x) && meets.contains(x, x) { throw ambiguous }
-                if a.edges[q].count < targets.width {
-                    // Fewer edges than words in a row: test them one by one.
-                    for f in a.edges[q] where meets.contains(x, Int(f.target)) { try reach(x, Int(f.target)) }
-                } else {
-                    try targets.forEachCommon(q, meets, x) { y throws(Ambiguity) in try reach(x, y) }
+        for k in 0..<w {
+            var xs = targets[p * w + k] & ~taken[q * w + k]
+            taken[q * w + k] |= xs
+            while xs != 0 {
+                let x = k << 6 | xs.trailingZeroBitCount
+                xs &= xs &- 1
+                for k2 in 0..<w {
+                    var ys = targets[q * w + k2] & m[x * w + k2] & ~seen[x * w + k2]
+                    seen[x * w + k2] |= ys
+                    while ys != 0 {
+                        let y = k2 << 6 | ys.trailingZeroBitCount
+                        ys &= ys &- 1
+                        if y != x {
+                            if final[x] && final[y] { throw ambiguous }
+                            seen[y * w + x >> 6] |= 1 << UInt64(x & 63)
+                        }
+                        work.append((Int32(x), Int32(y)))
+                    }
                 }
             }
         }
-    }
-
-    mutating func reach(_ x: Int, _ y: Int) throws(Ambiguity) {
-        let (p, q) = x < y ? (x, y) : (y, x)
-        guard seen.insert(p, q) else { return }
-        // Both may end here: the text read so far has two readings.
-        if a.finals[p] != nil && a.finals[q] != nil { throw ambiguous }
-        pending.append((p, q))
     }
 }
 

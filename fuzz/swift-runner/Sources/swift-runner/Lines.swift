@@ -163,7 +163,8 @@ func roundtrip(_ type: SchemaType, _ bytes: [UInt8]) -> String {
             return placed(error)
         }
         do throws(HausError) {
-            return "ok " + (try canonical(type.encode(decoded)))
+            // Secrets are written in full, as every runner writes them (spec §15: only with revealSecrets).
+            return "ok " + (try canonical(type.encode(decoded, revealSecrets: true)))
         } catch {
             return "crash encoding failed: \(error)"
         }
@@ -230,7 +231,7 @@ func jsonLine(_ mode: String) -> (String) -> String {
 func writeJSON(_ type: SchemaType, _ bytes: [UInt8]) -> String {
     switch single(bytes) {
     case .failure(let line): line.text
-    case .success(let v): okOr { () throws(HausError) in try type.toJSON(type.decode(v)) }
+    case .success(let v): okOr { () throws(HausError) in try type.toJSON(type.decode(v), revealSecrets: true) }
     }
 }
 
@@ -243,7 +244,7 @@ func readJSON(_ type: SchemaType, _ bytes: [UInt8]) -> String {
         return placed(error)
     }
     do throws(HausError) {
-        return "ok " + (try canonical(type.encode(read)))
+        return "ok " + (try canonical(type.encode(read, revealSecrets: true)))
     } catch {
         return "crash encoding what was read failed: \(error)"
     }

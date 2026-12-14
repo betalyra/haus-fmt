@@ -136,6 +136,36 @@ def measure(
     return run(walk(p))
 
 
+def runs(p: Pattern, charset: Callable[[str], Ranges | None], named: Callable[[str], int]) -> int:
+    """The runs of the positions' sets, summed, as `positions` counts positions (rules.md §7.8's R): a literal's
+    character or a range is one run, a character set its maximal runs of code points (its ranges, merged by
+    `union`). `named` gives a named pattern's runs."""
+
+    def walk(p: Pattern) -> Step[int]:
+        match p:
+            case PLit(text):
+                return len(text)
+            case PRange():
+                return 1
+            case PName(name):
+                r = charset(name)
+                return len(r) if r is not None else named(name)
+            case PGroup(inner) | PCapture(inner=inner):
+                return (yield walk(inner))
+            case PSeq(items) | PAlt(items):
+                total = 0
+                for item in items:
+                    total += yield walk(item)
+                return total
+            case PRep(inner, kind, n, m):
+                r = yield walk(inner)
+                if kind in ("?", "*"):
+                    return r
+                return (n + 1) * r if m is None else m * r
+
+    return run(walk(p))
+
+
 def counts(p: Pattern) -> Step[list[PRep]]:
     """The counts written in `p` itself (not in the named patterns it uses), in source order."""
     match p:

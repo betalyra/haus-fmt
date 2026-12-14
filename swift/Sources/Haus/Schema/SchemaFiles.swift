@@ -107,11 +107,15 @@ func isFilePath(_ module: String) -> Bool {
         guard rest.hasPrefix("../") else { return false }
         while rest.hasPrefix("../") { rest = rest.dropFirst(3) }
     }
-    let names = rest.split(separator: "/", omittingEmptySubsequences: false)
-    return names.allSatisfy { name in
-        guard let first = name.utf8.first, isPathNameStart(first) else { return false }
-        return name.utf8.allSatisfy { isPathNameStart($0) || $0 == ASCII.dot }
-    }
+    return rest.split(separator: "/", omittingEmptySubsequences: false).allSatisfy(isPathName)
+}
+
+/// Whether `name` is a name of a path as an import spells it (grammar
+/// `path_name`): `[A-Za-z0-9_-]` then `[A-Za-z0-9_.-]`. Also every name from
+/// the root to the entry file (spec §13.3, packages.identity.entry-names).
+func isPathName(_ name: Substring) -> Bool {
+    guard let first = name.utf8.first, isPathNameStart(first) else { return false }
+    return name.utf8.allSatisfy { isPathNameStart($0) || $0 == ASCII.dot }
 }
 
 /// `[A-Za-z0-9_-]`: what a name of a path starts with.
@@ -146,6 +150,29 @@ func directoryEntries(_ path: String, limit: Int = .max) -> [String]? {
     defer { closedir(dir) }
     var names: [String] = []
     while names.count < limit, let entry = readdir(dir) {
+        let name = withUnsafePointer(to: entry.pointee.d_name) {
+            $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: entry.pointee.d_name)) {
+                String(cString: $0)
+            }
+        }
+        if name != "." && name != ".." { names.append(name) }
+    }
+    return names
+}
+
+/// The names in the directory whose handle is `fd` (left open); nil if it
+/// can't be read.
+func directoryEntries(handle fd: Int32) -> [String]? {
+    let copy = dup(fd)
+    guard copy >= 0 else { return nil }
+    guard let dir = fdopendir(copy) else {
+        close(copy)
+        return nil
+    }
+    defer { closedir(dir) }
+    rewinddir(dir)
+    var names: [String] = []
+    while let entry = readdir(dir) {
         let name = withUnsafePointer(to: entry.pointee.d_name) {
             $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: entry.pointee.d_name)) {
                 String(cString: $0)
@@ -206,8 +233,22 @@ func readFile(_ path: String, limit: Int) -> Opened {
         let code = errno
         return code == ENOENT || code == ENOTDIR ? .missing : .failed(systemError())
     }
+    return readChecked(seen, limit: limit) { open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY) }
+}
+
+/// Opens the file `name` in the directory whose handle is `dir`, as
+/// ``readFile(_:limit:)`` opens one by its path: `seen` is what `fstatat`
+/// saw at that name, without following a link (spec §13.3,
+/// packages.files.walk-by-handle).
+func readFile(in dir: Int32, _ name: String, seen: stat, limit: Int) -> Opened {
+    readChecked(seen, limit: limit) { openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY) }
+}
+
+/// Reads the file `openFile` opens, which must be the regular file `seen`
+/// describes (the same device and inode), at most `limit` bytes.
+private func readChecked(_ seen: stat, limit: Int, _ openFile: () -> Int32) -> Opened {
     guard seen.st_mode & S_IFMT == S_IFREG else { return .notRegular }
-    let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY)
+    let fd = openFile()
     guard fd >= 0 else {
         let code = errno
         // Swapped for a link since lstat.
@@ -313,6 +354,15 @@ final class SchemaFiles {
         let read = readFile(path, limit: max(SchemaFileLimits.maxFile, HausManifest.maxSize))
         opened[path] = read
         return read.within(kind)
+    }
+
+    /// Reads the file at `path`, a real path that a relative import's walk
+    /// reached, by its name in its directory's handle `dir`, once: a later
+    /// ``read(_:_:)`` of the path gives what this read.
+    func read(_ path: String, in dir: Int32, seen: stat) {
+        guard opened[path] == nil else { return }
+        opened[path] = readFile(
+            in: dir, FilePath.base(path), seen: seen, limit: max(SchemaFileLimits.maxFile, HausManifest.maxSize))
     }
 
     /// The package.json beside a package's manifest at `path`; nil if there
@@ -476,33 +526,61 @@ func openRelative(_ module: String, from: String?, fromPackage: Bool, files: Sch
 /// a message about one doesn't say where it points. The path reached has no
 /// links; what its last name is (a regular file or not) is checked when it is
 /// opened.
+///
+/// The walk is made on handles (spec §13.3, packages.files.walk-by-handle):
+/// each directory is opened in the one before it (the first is the importing
+/// file's real directory) with `O_DIRECTORY | O_NOFOLLOW`, listed and looked
+/// at through its handle (`fdopendir`, `fstatat`), and the file is opened in
+/// the last one (``SchemaFiles/read(_:in:seen:)``), so that a directory
+/// swapped for a link after it was looked at is never followed.
 func walkNames(_ names: some Collection<String>, from dir: String, files: SchemaFiles) throws(HausError) -> String {
     // The file the import names, for messages.
     let target = files.show(FilePath.join(dir, names.joined(separator: "/")))
     var at = dir
+    var fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    defer { if fd >= 0 { close(fd) } }
     for (i, name) in names.enumerated() {
         let path = FilePath.join(at, name)
-        guard files.listing(at) != nil else {
+        guard fd >= 0, let listing = directoryEntries(handle: fd) else {
             throw notFound(
                 "file not found: \(target) (\(files.show(at)) can't be listed, so how \(quoteFromFile(name)) is spelled can't be checked)"
             )
         }
-        guard files.lists(at, name) else {
+        guard listing.contains(where: { sameCodePoints($0, name) }) else {
             throw notFound(
                 "file not found: \(target) (no \(quoteFromFile(name)) in its directory: names are spelled as the directory lists them)"
             )
         }
-        switch fileType(path) {
-        case .typeSymbolicLink?:
-            throw notFound(
-                "\(files.show(path)) is a symbolic link: a relative import follows no link, and nothing behind it is read"
-            )
-        case .typeDirectory?: break
+        var seen = stat()
+        guard fstatat(fd, name, &seen, AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw notFound("file not found: \(target) (\(files.show(path)): \(systemError()))")
+        }
+        let link = notFound(
+            "\(files.show(path)) is a symbolic link: a relative import follows no link, and nothing behind it is read")
+        switch seen.st_mode & S_IFMT {
+        case S_IFLNK: throw link
+        case S_IFDIR: break
         default:
             guard i == names.count - 1 else {
                 throw notFound("file not found: \(target) (\(files.show(path)) is not a directory)")
             }
         }
+        if i == names.count - 1 {
+            files.read(path, in: fd, seen: seen)
+            return path
+        }
+        let next = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if next < 0 {
+            let code = errno
+            // Swapped for a link since fstatat: O_NOFOLLOW refused it.
+            if code == ELOOP || code == ENOTDIR { throw link }
+            // A directory that can be entered and not read: it lists nothing.
+            guard code == EACCES else {
+                throw notFound("file not found: \(target) (\(files.show(path)): \(systemError()))")
+            }
+        }
+        close(fd)
+        fd = next
         at = path
     }
     return at

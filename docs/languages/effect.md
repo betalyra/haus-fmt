@@ -66,13 +66,13 @@ const program = Effect.gen(function* () {
 }).pipe(Effect.provide(NodeFileSystem.layer))
 ```
 
-The read is `@haus-fmt/haus`'s, with every rule of spec §13.3 (the build's root, exact spelling, packages' files, sizes), and with the checks a real file system needs, made on `FileSystem`: no link followed at the last name, regular files only, the file opened the one `lstat` saw. `Haus.Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you have from anywhere; for files from memory or over `fetch`, read with `@haus-fmt/haus`'s `Sources.read(path, files)` and a `Files` ([TypeScript](/docs/languages/typescript#with-a-schema)), then `Haus.compile` the result. Compile errors are a `HausCompileError`, at their line and column in a schema file.
+The read is `@haus-fmt/haus`'s, with every rule of spec §13.3 (the build's root, exact spelling, packages' files, sizes), and with the checks a real file system needs, made on `FileSystem`: no link followed at the last name, regular files only, the file opened the one `lstat` saw. A `FileSystem` that can't open without following a link reads nothing (on Windows, where Node can't refuse a link at open, the `lstat` check stands in). `FileSystem.open` has no non-blocking open, so a FIFO swapped in between the check and the open can still hang that read; `@haus-fmt/haus`'s own reader opens non-blocking. Nor does a `FileSystem` file give its descriptor, so the file opened isn't checked against the path the read checked (`@haus-fmt/haus`'s reader does, on Linux, through `/proc/self/fd`): a directory on the path swapped for a link in the moment between the read's last check of it and the open can still be followed, on every system. `Haus.Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you have from anywhere; for files from memory or over `fetch`, read with `@haus-fmt/haus`'s `Sources.read(path, files)` and a `Files` ([TypeScript](/docs/languages/typescript#with-a-schema)), then `Haus.compile` the result. Compile errors are a `HausCompileError`, at their line and column in a schema file.
 
 Or import them: with [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import) and the target `"effect"`, `import { Order } from "./order.schema.haus"` gives Effect schemas, and `import order from "./order.haus"` the decoded data. `Int` is a `bigint`, `Decimal` and the std/time types their exact text, `Maybe` an `Option`. All of them: [host types](/docs/types#host-types-in-each-language).
 
 ## Packages and rules
 
-The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Nothing is looked for: every other package is given, as a directory (`Haus.readSources(path, { packages, folders })`, `Haus.readPackage`) or a value (`Haus.Package.make({ manifest, schema })`), with `Haus.Sources.withPackage`.
+The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Nothing is looked for: every other package is given, as a directory (`Haus.readSources(path, { packages, folders })`, `Haus.readPackage`) or a value (`Haus.Package.make({ manifest, schema })`), with `Haus.Sources.withPackage`. Two different packages with one name fail the compile ([`duplicate-package`](/docs/errors#duplicate-package)), imported or not; a name in the scope `@haus-fmt/` that isn't built in is [`package-manifest`](/docs/errors#package-manifest).
 
 ```ts
 const acme = yield* Haus.readPackage("vendor/acme")
@@ -81,7 +81,7 @@ const { schemas } = yield* Haus.compile(Haus.Sources.withPackage(sources, acme))
 
 Every rule is checked, always: the rules of your schema files, of the standard modules and of every package, each written beside its type in the [rule language](/docs/spec/rules). A package's rules are in its `schema.haus`, so they come with it; there is nothing to supply and nothing to switch off. `Money(1, Eur)` and `LatLng(91, 0)` fail with `rule-rejected`, whatever codecs you pass. A rule that doesn't load is a `HausCompileError` (`rule-invalid`) at its place; a package whose manifest still has the field `rules` of packages draft 0.2 is a `HausCompileError` [`package-manifest`](/docs/errors#package-manifest) at the import that reaches it. An import of the former package `@haus-fmt/uuid` fails with a hint to import `std/uuid`.
 
-A rule runs on the haus value before Effect decodes it, on the value as `@haus-fmt/haus` decodes its type without codecs, so a codec for the type or for a type inside it never changes what it sees. A value it rejects is a `HausRuleRejected` (`rule-rejected`) at the type's place, with `type` (the type's id, `@haus-fmt/money@1#Currency`) and the rule's message as its message; inside a `Secret` it is a `HausSchemaError` `invalid-secret`; encoding it, `cannot-encode`. A std/time string that its type's rule rejects is a `HausSchemaError` [`invalid-time`](/docs/errors#invalid-time) at the string instead (the types are built in). [What haus checks](/docs/checks)
+A rule runs on the haus value before Effect decodes it, on the value as `@haus-fmt/haus` decodes its type without codecs, so a codec for the type or for a type inside it never changes what it sees. A value it rejects is a `HausRuleRejected` (`rule-rejected`) at the type's place, with `type` (the type's id, `@haus-fmt/money@1#Currency`; a type of your own files `./order#Order`) and the rule's message as its message; inside a `Secret` it is a `HausSchemaError` `invalid-secret`; encoding it, `cannot-encode`. A std/time string that its type's rule rejects is a `HausSchemaError` [`invalid-time`](/docs/errors#invalid-time) at the string instead (the types are built in). [What haus checks](/docs/checks)
 
 ## Codecs
 
@@ -104,6 +104,8 @@ Haus.decode(schemas.Order!, shopCurrency)(text).pipe(
   }),
 )
 ```
+
+A codec takes the type's schema by name (`schemas.Currency`, a type of your own files), never its id: `Haus.idOf(schemas.Currency!)` gives the id if you need it (`./order#Currency`, `./` and the file's path from the build's root without `.schema.haus`).
 
 A `HausCodecRejected` is at the codec's type's place, with its `type` and your error as `cause`, from which its message comes; its JSON form has no cause. Inside a `Secret` it is a `HausSchemaError` `invalid-secret`; a failing `encode` is `cannot-encode`. A codec can also be an ordinary Effect Schema transformation of the base schema, `Haus.codec(schemas.Money!, (base) => base.pipe(Schema.decodeTo(Cents, toCents)))`: what it rejects is a `HausCodecRejected<unknown>`, Effect's issue as the cause.
 

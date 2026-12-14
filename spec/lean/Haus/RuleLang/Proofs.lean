@@ -26,6 +26,13 @@ import Haus.RuleLang.Proofs.Inline
 import Haus.RuleLang.Proofs.EvalCost
 import Haus.RuleLang.Proofs.LoadSized
 import Haus.RuleLang.Proofs.KindsOnce
+import Haus.RuleLang.Proofs.LoadCost
+import Haus.RuleLang.Proofs.EmptyReadings
+import Haus.RuleLang.Proofs.MaskedSearch
+import Haus.RuleLang.Proofs.MaskedFast
+import Haus.RuleLang.Proofs.AutoFast
+import Haus.RuleLang.Proofs.FollowTD
+import Haus.RuleLang.Proofs.UseWork
 
 /-!
 # The rule language: proofs about the model (phases 2 to 5)
@@ -63,4 +70,9 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | Evaluating and computing intervals cost at most `nodes · (2 · depth + 2)` (step 4's counts) | `Haus.RuleLang.Proofs.EvalCost` |
 | Nothing is evaluated before step 4 has checked its size; load-time evaluation is cheap | `Haus.RuleLang.Proofs.LoadSized` |
 | The kind step checks each function's body once: its table only grows, one entry per function | `Haus.RuleLang.Proofs.KindsOnce` |
+| The ambiguity search, counted, is polynomial in positions and edges; matching is linear with the edges as constant | `Haus.RuleLang.Proofs.LoadCost` |
+| A node with two empty readings is an ambiguity: the test before the automaton changes no verdict; after it every `empty` list has at most one entry | `Haus.RuleLang.Proofs.EmptyReadings` |
+| The masked pair search (rows taken once) answers as `ambiguous`, in at most `2 (P + 1)²` row operations | `Haus.RuleLang.Proofs.MaskedSearch` |
+| The edges built top down (`after(n)`, one row per node) are Glushkov's | `Haus.RuleLang.Proofs.FollowTD` |
+| A use's load work is at most `2 · (N + P · (P + R)) + 3P + 2` row operations; a schema within the budget, `2B` plus that per use | `Haus.RuleLang.Proofs.UseWork` |
 -/

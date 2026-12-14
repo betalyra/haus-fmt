@@ -61,7 +61,8 @@ export type PatAst = (
   | { readonly k: "ref"; readonly name: string }
   | { readonly k: "seq" | "alt"; readonly items: readonly PatAst[] }
   | { readonly k: "opt"; readonly p: PatAst }
-  | { readonly k: "rep"; readonly p: PatAst; readonly min: number; readonly max: number | undefined }
+  /** `star`: written `p*` (one node more than `p`), not `p*0..` (rules.md §7.2). */
+  | { readonly k: "rep"; readonly p: PatAst; readonly min: number; readonly max: number | undefined; readonly star?: true }
   | { readonly k: "cap"; readonly name: string; readonly p: PatAst; readonly range: readonly [Expr, Expr] | undefined }
 ) & { readonly group?: number }
 
@@ -131,6 +132,8 @@ const IMPORT = "import"
  * stack only: the nesting limit (128) is a size check, after inlining (compile.ts).
  */
 const MAX_NESTING = 2000
+/** The characters of a number of the rule language, `_` counted (rules.md §3.2), as a number literal of the core (core §7). */
+const MAX_NUMBER = 1000
 
 /** The core's lexical errors, which keep their codes inside an example too (core §14); any other is `schema-syntax`. */
 const LEXICAL: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
@@ -279,10 +282,15 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
   /** A capture's, a parameter's or a binder's name: as `fresh`, and not a character set, pattern or function of the file. */
   const bound = () => (peek().t === "id" && defined.has(peek().v) ? syntax("a character set, pattern or function name can't name a capture, a parameter or a binder's argument") : fresh())
   const string = () => (peek().t === "str" ? take().v : syntax("expected a string"))
-  /** An integer of the rule language: no leading zero (core grammar `int`: `007` is not a number). */
+  /**
+   * An integer of the rule language: no leading zero (core grammar `int`: `007` is not a number), at most
+   * `MAX_NUMBER` characters, its `_` counted (rules.md §3.2): a longer one is `number-too-long`, read with the syntax.
+   */
   const number = (): string => {
-    if (peek().t !== "num") return syntax("expected a number")
-    if (/^0[0-9_]/.test(text.slice(peek().at, peek().end))) syntax("a number has no leading zero")
+    const t = peek()
+    if (t.t !== "num") return syntax("expected a number")
+    if (/^0[0-9_]/.test(text.slice(t.at, t.end))) syntax("a number has no leading zero")
+    if (t.end - t.at > MAX_NUMBER) fail("number-too-long", `a number of more than ${MAX_NUMBER} characters`, t.at)
     return take().v
   }
   const nat = () => Number(number())
@@ -317,7 +325,7 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     if (is("?")) return take(), { k: "opt", p }
     if (!is("*")) return p
     take()
-    if (peek().t !== "num" || !touching()) return { k: "rep", p, min: 0, max: undefined }
+    if (peek().t !== "num" || !touching()) return { k: "rep", p, min: 0, max: undefined, star: true }
     const min = nat()
     if (!is("..") || !touching()) return { k: "rep", p, min, max: min }
     take()

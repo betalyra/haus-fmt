@@ -727,9 +727,10 @@ jobs:
               extensions/money/dist extensions/geo/dist
           - part: go zig
             files: fuzz/.build/go-runner fuzz/.build/go-rule-runner zig/zig-out/bin/zig-runner zig/zig-out/bin/haus-rule-runner
-          # Built with the runner image's Swift, its standard library linked in, so the fuzz jobs don't need Swift.
+          # Built with the runner image's Swift, its standard library linked in, so the fuzz jobs don't need Swift;
+          # with the rule language's batch runner (swift/'s haus-rule-runner).
           - part: swift
-            files: fuzz/.build/swift-runner
+            files: fuzz/.build/swift-runner fuzz/.build/swift-rule-runner
           # Installed by Gradle into fuzz/.build/jvm-runner, its jars with it; the rule runner
           # (jvm/scripts/rule-runner.sh) runs from the haus project's class directories.
           - part: jvm
@@ -792,7 +793,9 @@ jobs:
       - if: matrix.part == 'swift'
         uses: actions/cache@v4
         with:
-          path: fuzz/swift-runner/.build
+          path: |
+            fuzz/swift-runner/.build
+            swift/.build
           key: fuzz-swift-${{ runner.os }}-${{ hashFiles('swift/Package.swift', 'swift/Sources/**', 'fuzz/swift-runner/Package.swift', 'fuzz/swift-runner/Sources/**') }}
           restore-keys: fuzz-swift-${{ runner.os }}-
       - if: matrix.part == 'ocaml'
@@ -831,11 +834,12 @@ jobs:
           - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
           # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
-          # (Swift's isn't), compared with Lean's model line by line; the count is per schema.
-          - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,jvm,ocaml", pr: 30000, nightly: 700000 }
-          # Generated rules files (2% worst-case ones) through every rule-language engine CI builds (Swift's isn't),
-          # compared line by line, each run under rule-diff.ts's time limit (a cost bug every engine shares).
-          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig,jvm,ocaml", pr: 2000, nightly: 30000 }
+          # (TypeScript's always), compared with Lean's model line by line; the count is per schema.
+          - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml", pr: 30000, nightly: 700000 }
+          # Generated rules files (2% worst-case ones, fuzz/src/rule-hostile.ts) through every rule-language engine CI
+          # builds (TypeScript's always), compared line by line, each run under rule-diff.ts's time limit (a cost bug
+          # every engine shares).
+          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml", pr: 2000, nightly: 30000 }
           - { mode: schema, run: "node fuzz/src/main.ts --schema", pr: 20000, nightly: 500000 }
           - { mode: json, run: "node fuzz/src/main.ts --json", pr: 4000, nightly: 50000 }
           - { mode: format, run: "node fuzz/src/main.ts --format", pr: 5000, nightly: 100000 }

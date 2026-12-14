@@ -83,6 +83,27 @@ describe("rules: pattern engine", () => {
     expect(amb(seq(opt(seq(cap(0, star(digit)), text("Y"))), opt(seq(star(digit), text("M")))))).toBeUndefined()
   })
 
+  it("builds no table of states × atoms: a wide set and 400 characters inside it, under a star, load and match quickly", () => {
+    // (W x1 | W x2 | …)*: 160,000 edges into W's positions, each cut into ~800 atoms by the x's (a full table: ~10^8 cells).
+    const xs = Array.from({ length: 400 }, (_, i) => 0x1000 + 2 * i)
+    const wide = chars([0x100, 0xffff])
+    const p = star(alt(...xs.map((x) => seq(wide, chars([x, x])))))
+    const t0 = performance.now()
+    const a = automaton(p, 0)
+    expect(ambiguity(a)).toBeUndefined()
+    const s = xs.map((x, i) => String.fromCodePoint(0x2000 + i, x)).join("")
+    expect(match(a, s)).toBeDefined()
+    expect(match(a, s + " ")).toBeUndefined()
+    expect(performance.now() - t0).toBeLessThan(5000)
+  })
+
+  it("tests a character against a set of many ranges by a binary search", () => {
+    const ev = Array.from({ length: 10_000 }, (_, i): [number, number] => [0x10000 + 2 * i, 0x10000 + 2 * i])
+    const a = automaton(star(alt(chars(...ev), text("!"))), 0)
+    expect(match(a, String.fromCodePoint(0x10000, 0x10000 + 2 * 9_999, 0x21))).toBeDefined()
+    expect(match(a, String.fromCodePoint(0x10001))).toBeUndefined()
+  })
+
   // The matcher goes by one path (deterministic), by sets of states, or state by state when the sets would pass
   // their cells: the same answers, whichever it takes.
   describe("matchers agree", () => {

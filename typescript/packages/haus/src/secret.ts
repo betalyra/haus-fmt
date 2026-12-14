@@ -8,8 +8,9 @@
  *   JSON.stringify({ key })               // {"key":"<redacted>"}
  *   key.expose()                          // "sk-123"
  *
- * The data is the same as without `Secret`: the value is written in full, as
- * the receiver needs it. Only the host side hides it.
+ * Writers refuse a secret (`cannot-encode`, spec §15) unless given
+ * `revealSecrets`: then it is written in full, as the receiver needs it, the
+ * data the same as without `Secret`.
  */
 export class Secret<A> {
   /** A private field: not an enumerable property, so `Object.entries`, spreads and structured logging don't see it. */

@@ -1,6 +1,7 @@
 (* The parser of haus text (grammar.ebnf, spec §1–§8). *)
 
 open Cst
+module SSet = Set.Make (String)
 
 type st = {
   s : string;
@@ -358,7 +359,8 @@ let number st =
         fail_at "exponent-too-large" l c (Printf.sprintf "an exponent larger than %d" st.lim.max_exponent);
       st.pos <- lit.stop;
       st.col <- st.col + len;
-      Scalar (Value.Unsafe.number lit.normalized, Source (String.sub st.s p len))
+      (* converted (a hex or binary literal) only now, within its limits *)
+      Scalar (Value.Unsafe.number (Lazy.force lit.normalized), Source (String.sub st.s p len))
 
 let word st =
   let p = st.pos in
@@ -449,8 +451,8 @@ and key st seen =
     | 'A' .. 'Z' -> fail st "uppercase-key" "a key starts with a lowercase letter or '_': quote it, or it's a tag"
     | _ -> fail st "expected-key" ("expected a key, found " ^ describe st)
   in
-  if Hashtbl.mem seen k then fail_at "duplicate-key" l c ("the key " ^ Error.quote k ^ " twice");
-  Hashtbl.replace seen k ();
+  if SSet.mem k !seen then fail_at "duplicate-key" l c ("the key " ^ Error.quote k ^ " twice");
+  seen := SSet.add k !seen;
   k
 
 and record st depth =
@@ -458,7 +460,10 @@ and record st depth =
   open_level st depth;
   adv1 st;
   let flead = ws st in
-  let seen = Hashtbl.create ~random:true 8 in
+  (* duplicate keys are found with a sorted set, O(n log n) whatever the
+     keys (spec §7: never a hash table whose collisions an attacker can
+     choose, and OCaml's hash has collisions whatever its seed) *)
+  let seen = ref SSet.empty in
   let rec go acc =
     if eof st then fail_at "unclosed-bracket" l c "a bracket that is never closed"
     else if peek st = '}' then (adv1 st; List.rev acc)

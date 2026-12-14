@@ -41,10 +41,20 @@ class SecretTest {
         assertFalse(e.getMessage().contains("hunter2"), e.getMessage());
       }
       assertNotEquals(v, CONFIG.decode(Haus.parse(text)));
-      // With the schema, it is written in full, and decodes again.
-      Value encoded = CONFIG.encode(v);
+      // With the schema too, a secret is refused, at the secret, unless the program reveals secrets (spec §15).
+      for (Supplier<Object> w : List.<Supplier<Object>>of(() -> CONFIG.encode(v), () -> CONFIG.toJson(v),
+          () -> CONFIG.toJsonLines(List.of(v)), () -> CONFIG.encode(Haus.parse(text)))) {
+        HausException e = assertThrows(HausException.class, w::get);
+        assertEquals(ErrorCode.CANNOT_ENCODE, e.code(), e.getMessage());
+        assertTrue(e.path().endsWith(".key"), e.path());
+        assertFalse(e.getMessage().contains("hunter2"), e.getMessage());
+      }
+      // Revealed, it is written in full, and decodes again.
+      DecodeOptions reveal = DecodeOptions.DEFAULT.withRevealSecrets(true);
+      Value encoded = CONFIG.encode(v, reveal);
       assertTrue(Haus.write(encoded).contains("\"hunter2\""));
-      assertTrue(CONFIG.toJson(v).contains("\"hunter2\""));
+      assertTrue(CONFIG.toJson(v, reveal).contains("\"hunter2\""));
+      assertTrue(CONFIG.toJsonLines(List.of(v), reveal).contains("\"hunter2\""));
       assertInstanceOf(Value.Secret.class, ((Value.Record) CONFIG.decode(encoded)).get("key"));
     }
   }

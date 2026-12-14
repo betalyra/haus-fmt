@@ -180,7 +180,7 @@ decoded as whole values (rules.md Appendix A, `=TYPE HEX`) with the suite's
 copies of the schemas (`test-suite/rules/schemas/`, byte for byte the live
 files) by every rule-language runner of the batch format, the ones
 [`rule-diff.ts`](src/rule-diff.ts) runs ([`src/rule-runners.ts`](src/rule-runners.ts)):
-`lean`, `rust`, `python`, `go`, `zig`, `swift` (not built by `fuzz/build.sh`),
+`lean`, `rust`, `python`, `go`, `zig`, `swift` (`fuzz/.build/swift-rule-runner`),
 `roc` (`roc/scripts/rule-runner.sh`), `jvm` (`jvm/scripts/rule-runner.sh`, from
 the class directories `fuzz/build.sh jvm` builds) and `ocaml`
 (`ocaml/_build/default/fuzz/rule_runner.exe`), TypeScript's always.
@@ -218,6 +218,42 @@ given): the verdict of the batch format, `ok`, `no HEX` (the type's own
 rule), `at PATH HEX` (a part's rule, at its place) or `err CODE` (the schema
 or the syntax), the rule's message included. A disagreeing case is written
 with each runner's verdict, at most three per pattern of disagreement.
+
+### Rules files
+
+[`src/rule-diff.ts`](src/rule-diff.ts) fuzzes the rule language itself:
+generated rules files and test strings ([`src/rule-gen.ts`](src/rule-gen.ts))
+through the same runners, comparing each file's load verdict (with its error
+code) and every case's verdict and message. Each runner's batch has a time
+limit, so a cost bug that every engine shares still fails. A share of the
+files (`--hostile-share`, 2%) are worst cases ([`src/rule-hostile.ts`](src/rule-hostile.ts)),
+and `--hostile` runs only those, one category a batch (`--categories`), and
+prints each runner's batch times by category:
+
+```sh
+node fuzz/src/rule-diff.ts --count 2000 --runners lean,rust,python,go,zig,swift,jvm,ocaml
+node fuzz/src/rule-diff.ts --hostile --categories budget-uses,ambig-grid --count 100 --runners zig,lean
+```
+
+The worst-case categories: function chains that double or triple (`fn-cond`,
+`fn-range`, `fn-named`, `fn-tag`, `fn-unused`, `fn-kinds`), patterns at the
+position limits (`pat-1024`, `pat-256`), nesting at 128 and deep text
+(`nest-128`, `deep-text`), long chains of operators and items (`op-chain`),
+64 examples (`examples-64`) and thousands of definitions (`many-defs`); and
+security round 2's, most of them near and past the load cost budget of a
+schema (2^24, a use costing `N + P × (P + R)`, spec/rules.md §7.8; a file
+near the budget starts with a comment giving its cost):
+
+| Category | What | Size |
+|---|---|---|
+| `budget-uses` | one pattern of about 1024 positions (1024 alternatives under a star, 1024 literal characters, wide sets before distinct characters, two such universes, a star and a long tail) used one fewer than the most the budget allows, the most, one or two more, and 100 times: by name, written out for each use, all in one clause, in tag clauses | ≤ 130 KB |
+| `budget-nodes` | uses that cost by their nodes: `(""*255)*255 ""*253` 255–1000 times, 1024 characters before or after 1000–62,000 `""`, stars nested 64–129 deep around 256 or 1024 alternatives | ≤ 230 KB |
+| `wide-sets` | sets of 1000–10,000 items against texts of up to 15,000 of their characters, unions, patterns of such sets just under and past the budget alone, 1024 crossed sets of 13–15 runs (15: over by the nodes alone), hundreds of copies of a 10,000-item set | ≤ 300 KB |
+| `ambig-grid` | the ambiguity check's worst families: grid(k) up to k = 202 (0.97 of the budget at 200), with a capture, ambiguous two levels down; tries(l, k); 512 nested ranges and 512 sets of 27–29 runs | ≤ 390 KB |
+| `empty-readings` | `({c1: ""} \| "") … "a"` (2^n readings, rule-invalid at once), its variants and places, and the unambiguous `({c1: "b"} \| "") …`; n up to 33 | ≤ 2 KB |
+| `big-numbers` | rule numbers of 999–100,000 characters (`_` counted) in comparisons, sets (with data numbers of up to 1001 digits), counts, capture ranges, calls, examples | ≤ 110 KB |
+| `messages` | `otherwise`/`by` texts of 1–20,000 characters (511–513 code points with astral characters, escapes, combining marks), with control, bidi and U+2028/9 characters escaped or raw, or allowed neighbours | ≤ 200 KB |
+| `deep-chains` | chains of up to 10,000 definitions (functions, sets, named patterns plain, doubling, counted), calls nested up to 20,000 deep, captures up to 5000 | ≤ 270 KB |
 
 ## Schema decoding
 
@@ -710,7 +746,7 @@ Each of them runs in every mode its library has the API for:
 | `--strings` | strings are bytes: the byte fuzzers cover a lone surrogate's bytes (`cannot-encode`, Z2) | strings are Unicode scalars | `Str` is UTF-8 |
 | `--schema-check` | yes | yes | no schema-file checker |
 | `--format` | yes | yes | writers only (`--write`): no formatter of documents, no pretty writer |
-| rules | yes (the batch format's runner) | yes (not built by `fuzz/build.sh`) | yes (`roc/scripts/rule-runner.sh`) |
+| rules | yes (the batch format's runner) | yes (`haus-rule-runner`, which `fuzz/build.sh swift` builds) | yes (`roc/scripts/rule-runner.sh`) |
 
 Zig's constructors (`haus_new_number` and `haus.values.number`) read a
 literal's exponent of any length (saturated) and refuse one past the limit

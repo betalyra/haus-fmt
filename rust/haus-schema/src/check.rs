@@ -29,6 +29,11 @@ use std::{fmt, iter};
 /// item together (spec §14, "Every error"); hints don't count. The check
 /// says when it stopped there ([`CheckReport::stopped`]).
 pub const MAX_ERRORS: usize = 200;
+/// At most this many hints are reported for one check, a stream's every
+/// item together, counted apart from errors (spec §14,
+/// schema.check.hints-cap): the others are counted
+/// ([`CheckReport::hints_left_out`]), not reported, and never stop the check.
+pub const MAX_HINTS: usize = 200;
 const STEPS_PER_VALUE: usize = 16;
 
 /// How to check ([`Schema::check_report`]).
@@ -62,6 +67,8 @@ pub struct CheckReport {
     pub issues: Vec<Issue>,
     /// The check stopped at [`MAX_ERRORS`] errors: there are more.
     pub stopped: bool,
+    /// The hints found past [`MAX_HINTS`]: counted, not reported.
+    pub hints_left_out: usize,
 }
 
 impl CheckReport {
@@ -217,6 +224,37 @@ impl Issue {
     }
 }
 
+impl Issue {
+    /// The place in the value as a tool shows it to a person or writes it
+    /// out (spec §14, "Showing issues", schema.check.shown-paths): each key
+    /// escaped and at most 40 characters as shown, a cut marked with `…`
+    /// (`$.kkkk…[0]`). [`Issue::path`] itself is whole.
+    pub fn shown_path(&self) -> String {
+        let mut out = String::from("$");
+        for s in &self.path {
+            match s {
+                Segment::Index(i) => {
+                    out.push('[');
+                    out.push_str(&i.to_string());
+                    out.push(']');
+                }
+                Segment::Field(k) if is_word(k) => {
+                    out.push('.');
+                    out.push_str(&crate::quote(k));
+                }
+                Segment::Field(k) => {
+                    // 41 characters decide what 40 show: the rest of a long key isn't looked at.
+                    let head: String = k.chars().take(41).collect();
+                    out.push_str("[\"");
+                    out.push_str(&crate::quote(&head.replace('\\', "\\\\").replace('"', "\\\"")));
+                    out.push_str("\"]");
+                }
+            }
+        }
+        out
+    }
+}
+
 /// `expected Int, found the string "7" at $.items[2].id`.
 impl fmt::Display for Issue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -340,7 +378,7 @@ impl Schema {
             }
             Err(e) => match self.root(name) {
                 Ok(root) if root.stream => self.check_stream_text(root.body, text, options),
-                _ => CheckReport { issues: vec![syntax_issue(text, e)], stopped: false },
+                _ => CheckReport { issues: vec![syntax_issue(text, e)], ..CheckReport::default() },
             },
         };
         place(&mut report.issues, text);
@@ -383,7 +421,7 @@ impl Schema {
         if let Some(e) = failed.filter(|_| !check.done()) {
             issues.push(syntax_issue(text, e));
         }
-        CheckReport { issues, stopped: check.stopped() }
+        CheckReport { issues, stopped: check.stopped(), hints_left_out: check.hints_left_out }
     }
 
     /// A check of a stream's values one at a time, as they arrive (spec §14,
@@ -410,7 +448,7 @@ impl Schema {
     fn check_mode(&self, name: &str, values: &[Value], nodes: Option<&[Node]>, options: &CheckOptions) -> CheckReport {
         let root = match self.root(name) {
             Ok(root) => root,
-            Err(e) => return CheckReport { issues: vec![Issue::error(e)], stopped: false },
+            Err(e) => return CheckReport { issues: vec![Issue::error(e)], ..CheckReport::default() },
         };
         let mode = if options.first { Mode::First } else { Mode::Check };
         let mut w = Walker::new(self, options.limits, mode, nodes);
@@ -432,7 +470,7 @@ impl Schema {
             false => w.budget(values).map_err(Issue::error),
         };
         if let Err(e) = budget {
-            return CheckReport { issues: vec![e], stopped: false };
+            return CheckReport { issues: vec![e], ..CheckReport::default() };
         }
         if root.stream {
             for (i, v) in values.iter().enumerate() {
@@ -447,7 +485,7 @@ impl Schema {
         } else {
             w.value(&values[0], &root.body, node(0));
         }
-        CheckReport { issues: w.issues, stopped: w.capped }
+        CheckReport { issues: w.issues, stopped: w.capped, hints_left_out: w.hints_left_out }
     }
 
     /// What a whole file is checked with: a definition without parameters.
@@ -488,11 +526,31 @@ pub struct StreamCheck<'s> {
     capped: bool,
     /// Nothing more is checked: at the cap, the first error with `first`, or a fatal error.
     done: bool,
+    /// The hints reported so far, every value's together.
+    hints: usize,
+    /// The hints found past [`MAX_HINTS`], every value's together.
+    hints_left_out: usize,
 }
 
 impl<'s> StreamCheck<'s> {
     fn new(schema: &'s Schema, body: Cow<'s, Type>, options: CheckOptions) -> StreamCheck<'s> {
-        StreamCheck { schema, body, options, index: 0, errors: 0, capped: false, done: false }
+        StreamCheck {
+            schema,
+            body,
+            options,
+            index: 0,
+            errors: 0,
+            capped: false,
+            done: false,
+            hints: 0,
+            hints_left_out: 0,
+        }
+    }
+
+    /// The hints found so far past [`MAX_HINTS`] (one cap for the whole
+    /// stream): counted, not reported.
+    pub fn hints_left_out(&self) -> usize {
+        self.hints_left_out
     }
 
     /// The issues of the next value, without positions; none once the check is [done](Self::done).
@@ -538,7 +596,7 @@ impl<'s> StreamCheck<'s> {
         self.index += 1;
         let mode = if self.options.first { Mode::First } else { Mode::Check };
         let mut w = Walker::new(self.schema, self.options.limits, mode, nodes);
-        w.errors = self.errors;
+        (w.errors, w.hints, w.hints_left_out) = (self.errors, self.hints, self.hints_left_out);
         let node = nodes.and_then(|n| n.first());
         w.path.push(Step::Index(index));
         match w.budget(std::slice::from_ref(value)) {
@@ -550,7 +608,7 @@ impl<'s> StreamCheck<'s> {
                 w.issues.iter_mut().for_each(|i| i.span = i.span.take().or_else(|| span(node)));
             }
         }
-        self.errors = w.errors;
+        (self.errors, self.hints, self.hints_left_out) = (w.errors, w.hints, w.hints_left_out);
         self.capped |= w.capped;
         self.done = w.fatal || w.capped || (self.options.first && self.errors > 0);
         w.issues
@@ -612,6 +670,10 @@ struct Walker<'s, 'v> {
     errors: usize,
     /// An error past [`MAX_ERRORS`] was found: nothing more is checked.
     capped: bool,
+    /// The hints in `issues`.
+    hints: usize,
+    /// The hints found past [`MAX_HINTS`]: counted, not reported.
+    hints_left_out: usize,
     located: bool,
     /// Which fields the records being walked have.
     marks: Marks,
@@ -711,6 +773,8 @@ impl<'s, 'v> Walker<'s, 'v> {
             fatal: false,
             errors: 0,
             capped: false,
+            hints: 0,
+            hints_left_out: 0,
             located: nodes.is_some(),
             marks: Marks::default(),
             secrets: vec![],
@@ -837,6 +901,14 @@ impl<'s, 'v> Walker<'s, 'v> {
     ) {
         if severity == Severity::Hint && self.decoding() {
             return;
+        }
+        // Hints past their cap are counted, not reported; they never stop the check (spec §14).
+        if severity == Severity::Hint {
+            if self.hints >= MAX_HINTS {
+                self.hints_left_out += 1;
+                return;
+            }
+            self.hints += 1;
         }
         let error = severity == Severity::Error;
         if error && self.errors >= MAX_ERRORS {
@@ -1312,6 +1384,11 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// closed record, else a hint. Whether it is allowed.
     #[inline(never)]
     fn unlisted_field(&mut self, key: &'v str, r: &Record, mark: Mark, key_span: Option<Range<usize>>) -> bool {
+        // A hint past the cap is only counted: no suggestion is looked for.
+        if !r.closed && !self.decoding() && self.hints >= MAX_HINTS {
+            self.hints_left_out += 1;
+            return true;
+        }
         let unused =
             (r.fields.iter().enumerate()).filter(|&(i, _)| !self.marks.has(mark, r, i)).map(|(_, f)| f.key.as_str());
         let hint = suggest(key, unused);
@@ -1575,11 +1652,12 @@ fn found(v: &Value) -> String {
     }
 }
 
-/// A key as written: bare if it can be, else quoted.
+/// A key as written, for a message: bare if it can be, else quoted; at most
+/// 40 characters as shown, a cut marked with `…`, and escaped (spec §9, item 2).
 fn quote_key(k: &str) -> String {
     let bare = k.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
         && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
-    if bare { k.to_owned() } else { json_quote(k) }
+    crate::quote(&if bare { k.to_owned() } else { json_quote(k) })
 }
 
 /// A key that a path writes after a dot: `.price`.

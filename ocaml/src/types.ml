@@ -4,6 +4,8 @@
    written in ([Par], by index); a definition's body is read in an
    environment that gives each parameter its argument. *)
 
+module SMap = Map.Make (String)
+
 type int_kind = { iname : string; lo : string option; hi : string option }
 
 type builtin =
@@ -29,10 +31,30 @@ type rexpr =
   | Rec of rrec
   | Var of rvar
 
-and rrec = { rclosed : bool; members : rmember list }
+and rrec = {
+  rclosed : bool;
+  members : rmember list;
+  mutable rtable : ftable option;  (** the fields by key, made once when first decoded *)
+}
+
 and rmember = RField of rfield | RSpread of def * Schema_ast.pos
 and rfield = { key : string; opt : bool; fdep : bool; fty : rexpr; kpos : Schema_ast.pos }
-and rvar = { vclosed : bool; alts : ralt list }
+
+(* A record's fields by key, spreads copied: each with the environment of
+   the spread it comes from, or [None] for the record's own. Made once per
+   record type, so that decoding a record value costs O(fields log fields)
+   whatever the schema, and no key can collide in it. *)
+and ftable = {
+  by_key : (rfield * env option) SMap.t;
+  required : int;  (** the fields without `?` *)
+}
+
+and rvar = {
+  vclosed : bool;
+  alts : ralt list;
+  mutable vtable : (rcase * env option) SMap.t option;  (** the cases by tag, spreads copied *)
+}
+
 and ralt = RCase of rcase | RVSpread of def * Schema_ast.pos
 
 and rcase = {
@@ -116,6 +138,29 @@ and spread_cases d =
       in
       d.flat_alts <- Some l;
       l
+
+(* The tables of a record or variant type, made when first needed and kept
+   on it. A schema is used from several domains at once: two may make the
+   same table, and either is kept (the value is the same). *)
+let record_table (r : rrec) : ftable =
+  match r.rtable with
+  | Some t -> t
+  | None ->
+      let own = List.concat_map (function RField f -> [ (f, None) ] | RSpread (d, _) -> List.map (fun (f, e) -> (f, Some e)) (spread_fields d)) r.members in
+      let by_key = List.fold_left (fun m ((f : rfield), e) -> if SMap.mem f.key m then m else SMap.add f.key (f, e) m) SMap.empty own in
+      let required = SMap.fold (fun _ ((f : rfield), _) n -> if f.opt then n else n + 1) by_key 0 in
+      let t = { by_key; required } in
+      r.rtable <- Some t;
+      t
+
+let variant_table (v : rvar) =
+  match v.vtable with
+  | Some t -> t
+  | None ->
+      let own = List.concat_map (function RCase c -> [ (c, None) ] | RVSpread (d, _) -> List.map (fun (c, e) -> (c, Some e)) (spread_cases d)) v.alts in
+      let t = List.fold_left (fun m ((c : rcase), e) -> if SMap.mem c.tag m then m else SMap.add c.tag (c, e) m) SMap.empty own in
+      v.vtable <- Some t;
+      t
 
 let make_def ?(prelude = false) ?package ?(is_stream = false) id name arity body =
   {

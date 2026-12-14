@@ -79,12 +79,11 @@ final class SchemaLoader {
   private final Map<String, Reached> reached = new TreeMap<>();
   /** The files of the standard modules loaded from their texts, such as std/uuid, by module. */
   private final Map<String, Integer> stdUnits = new HashMap<>();
-  private String base = "";
-  private String baseDir;
-  private boolean hasBase;
   private final List<Integer> loading = new ArrayList<>();
   private final Set<String> copies = new HashSet<>();
   private final List<Instance> instances = new ArrayList<>();
+  /** The instances of generic types made: at most {@link #MAX_INSTANCES} (spec §14, "Instances"). */
+  private int genericInstances;
   private final List<DefRef> defOf = new ArrayList<>();
   private final List<State> states = new ArrayList<>();
   private final Map<String, Integer> byKey = new HashMap<>();
@@ -99,6 +98,8 @@ final class SchemaLoader {
    * record, array or variant in between resolves to a type no value has, instead of an error.
    */
   private boolean lenient;
+  /** The load cost of the schema's patterns, once its rules are checked (spec/rules.md §7.8). */
+  private long loadCost;
 
   SchemaLoader(Sources opts, SchemaFiles files, PackageRegistry packages) {
     this.opts = opts;
@@ -114,7 +115,16 @@ final class SchemaLoader {
   static Schema compile(Sources src) {
     SchemaFiles files = SchemaFiles.replaying(src.root, src.shownEntry, src.relative, src.entryPackage, src.virtual);
     try {
-      PackageRegistry packages = new PackageRegistry(src.packages, files);
+      List<HausPackage> given = src.packages;
+      if (src.entryPackage instanceof SchemaFiles.FoundPackage found) {
+        // A package's schema.haus as the entry file is that package, one of the compile's (spec
+        // §13.3, packages.identity.entry-package): a package given with its name and other files is
+        // a second one, duplicate-package.
+        given = new ArrayList<>();
+        given.add(HausPackage.entry(found, src.entry, src.text));
+        given.addAll(src.packages);
+      }
+      PackageRegistry packages = new PackageRegistry(given, files);
       return new SchemaLoader(src, files, packages).run(src.text, src.entry);
     } catch (HausException e) {
       throw files.inFile(e);
@@ -143,18 +153,7 @@ final class SchemaLoader {
 
   private Schema run(String text, String path) {
     SchemaFiles.FoundPackage pkg = path != null ? files.packageOfFile(path) : null;
-    if (opts.project != null) {
-      base = opts.project + "/";
-      baseDir = opts.projectDir;
-      hasBase = true;
-    } else if (path != null) {
-      baseDir = opts.virtual != null ? (path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "") : parent(path);
-      hasBase = true;
-    }
-    String id = opts.id;
-    if (id == null) {
-      id = pkg != null ? pkg.manifest.id() : path != null ? appId(path) : "";
-    }
+    String id = pkg != null ? pkg.manifest.id() : path != null ? appId(path) : TEXT_SCHEMA_ID;
     if (pkg != null) {
       pkg.manifest.checkReached();
       reached.put(pkg.manifest.name(), new Reached(path, pkg, text));
@@ -171,11 +170,26 @@ final class SchemaLoader {
 
   /**
    * The rules of every file loaded (spec/rules.md §8), once its types are resolved: checked, then
-   * compiled onto the instances of their types, whose values the decoder checks (§9).
+   * compiled onto the instances of their types, whose values the decoder checks (§9). One load cost
+   * (§7.8) counts the uses of every file, each once, and std/time's once, at the first file that
+   * imports it; a use that passes the budget in an imported file, std/uuid's included, is reported
+   * at the import.
    */
   private void checkRules() {
+    long[] cost = new long[1];
+    boolean timeCounted = false;
     for (int u = 0; u < units.size(); u++) {
       Unit unit = units.get(u);
+      for (SchemaSyntax.ImportDecl imp : unit.file.imports) {
+        if (!timeCounted && imp.module.equals("std/time")) {
+          timeCounted = true;
+          cost[0] = Math.min(cost[0] + StdTimeCost.COST, RuleCheck.LOAD_COST + 1);
+          if (cost[0] > RuleCheck.LOAD_COST) {
+            throw failIn(u, imp.pos, ErrorCode.RULE_TOO_LARGE, "std/time brings the schema's patterns above a load cost of "
+                + RuleCheck.LOAD_COST + " (rules.md §7.8)");
+          }
+        }
+      }
       if (!hasRules(unit.file)) {
         continue;
       }
@@ -203,13 +217,27 @@ final class SchemaLoader {
           public boolean runner() {
             return false;
           }
-        });
+        }, cost);
       } catch (Fail f) {
         throw failIn(u, f.pos, f.code, f.msg);
       }
       for (Map.Entry<TypeDef, TypeRule> e : rules.entrySet()) {
         instanceOf(u, index.get(e.getKey())).typeRule = e.getValue();
       }
+    }
+    loadCost = cost[0];
+  }
+
+  /** The load cost of std/time's patterns (rules.md §7.8; 75,543), from its rules, loaded once. */
+  private static final class StdTimeCost {
+    static final long COST = measure();
+
+    private static long measure() {
+      Sources src = Sources.of(StdModules.text("time"));
+      SchemaFiles files = SchemaFiles.replaying(src.root, src.shownEntry, src.relative, src.entryPackage, src.virtual);
+      SchemaLoader loader = new SchemaLoader(src, files, new PackageRegistry(src.packages, files));
+      loader.run(src.text, src.entry);
+      return loader.loadCost;
     }
   }
 
@@ -272,11 +300,6 @@ final class SchemaLoader {
     return HausPackage.entry(r.pkg, r.path, r.text);
   }
 
-  private static String parent(String path) {
-    java.nio.file.Path p = java.nio.file.Paths.get(path).getParent();
-    return p == null ? path : p.toString();
-  }
-
   /** Builds the result for the root file. */
   private Schema schema(int root) {
     Unit u = units.get(root);
@@ -335,15 +358,21 @@ final class SchemaLoader {
   }
 
   /**
-   * The id of a file outside packages (spec §13.3): different for different files, and never of
-   * the form of a package's id.
+   * The id of a file outside packages (spec §13.3, packages.identity.file-prefix), the same in
+   * every binding: {@code ./} and its path from the build's root without {@code .schema.haus} at
+   * its end ({@code ./billing/order}; an entry file {@code app.haus} keeps its whole name). Files
+   * of plain data are named by their paths from the root already.
    */
   private String appId(String path) {
-    if (hasBase) {
-      return SchemaFiles.fileId(base + SchemaFiles.relativeID(baseDir, path));
-    }
-    return SchemaFiles.fileId(path.replace('\\', '/'));
+    return SchemaFiles.fileId(opts.virtual != null || opts.root == null ? SchemaFiles.relativeID("", path)
+        : SchemaFiles.relativeID(opts.root, path));
   }
+
+  /**
+   * The id of a schema compiled from text with no file name (spec §13.3,
+   * packages.identity.text-schema): its types are {@code ./schema#Order}.
+   */
+  static final String TEXT_SCHEMA_ID = "./schema";
 
   private String defId(int u, int d) {
     String name = units.get(u).file.types.get(d).name;
@@ -978,9 +1007,11 @@ final class SchemaLoader {
     if (known != null) {
       return instances.get(known);
     }
-    if (instances.size() >= MAX_INSTANCES) {
+    // Only instances of generic types count (spec §14, "Instances"): a definition without parameters is one
+    // instance of itself, and a schema of 20,000 of them loads.
+    if (!args.isEmpty() && ++genericInstances > MAX_INSTANCES) {
       throw failIn(at, pos, ErrorCode.GROWING_RECURSION,
-          "more than " + MAX_INSTANCES + " type instances: a generic type grows without bound");
+          "more than " + MAX_INSTANCES + " instances of generic types: a generic type grows without bound");
     }
     int id = instances.size();
     Instance inst = new Instance(units.get(u).file.types.get(d).name, defId(u, d), args, id);

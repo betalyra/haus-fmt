@@ -71,6 +71,7 @@ public struct HausPackage: Sendable {
     /// A subdirectory of a folder that was skipped, and why.
     let skippedEntry: Skipped?
     var dependencies: [HausPackage] = []
+    private(set) var identity = Identity()
 
     struct Skipped: Sendable {
         /// The folder's last name and its own: `schemas/broken`.
@@ -129,8 +130,14 @@ public struct HausPackage: Sendable {
     public func with(dependencies: [HausPackage]) -> HausPackage {
         var p = self
         p.dependencies += dependencies
+        p.identity = Identity()
         return p
     }
+
+    /// Who this value is: copies of it share one, and each bundle made has a
+    /// new one, so that a compile walks each bundle's dependencies once
+    /// (bundles that share dependencies, diamonds, aren't walked again).
+    final class Identity: Sendable {}
 }
 
 // ── reading packages ────────────────────────────────────────────
@@ -313,10 +320,14 @@ struct PackageRegistry {
     init(given: [HausPackage], files: SchemaFiles) throws(HausError) {
         for p in HausPackage.official { byName[p.name] = p.data! }
         var pending = given
+        // Each package value once: a bundle given twice, or reached through two
+        // bundles (a diamond), is walked once, not once per path to it.
+        var seen = Set<ObjectIdentifier>()
         var i = 0
         while i < pending.count {
             let p = pending[i]
             i += 1
+            guard seen.insert(ObjectIdentifier(p.identity)).inserted else { continue }
             pending += p.dependencies
             if let skipped = p.skippedEntry {
                 unreadable.append(skipped)
@@ -374,13 +385,16 @@ struct PackageRegistry {
     /// instead (spec §13.2).
     func open(_ name: String) throws(HausError) -> PackageData {
         guard let data = byName[name] else {
+            let unread = unreadable.prefix(10).map { "\(shown($0.shown)) (\($0.error.message))" }.joined(
+                separator: ", ")
+            let more = unreadable.count > 10 ? " and \(unreadable.count - 10) more" : ""
+            let why =
+                unreadable.isEmpty ? "" : " (packages in the folders given that could not be read: \(unread)\(more))"
             if name == "@haus-fmt/uuid" {
                 throw notFound(
                     "@haus-fmt/uuid is no longer a package: its Uuid is the standard module std/uuid; "
-                        + "import std/uuid (Uuid) instead")
+                        + "import std/uuid (Uuid) instead\(why)")
             }
-            let unread = unreadable.map { "\(shown($0.shown)) (\($0.error.message))" }.joined(separator: ", ")
-            let why = unreadable.isEmpty ? "" : " (packages in the folders given that could not be read: \(unread))"
             throw notFound(
                 "package \(name) is not among the packages given\(why); give it to the compile "
                     + "(HausSources.with(package:), HausPackage.read)")

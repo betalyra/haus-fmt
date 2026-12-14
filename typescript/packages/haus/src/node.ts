@@ -18,12 +18,26 @@
  *   its last name and without blocking (O_NOFOLLOW, O_NONBLOCK, O_NOCTTY),
  *   checked on the open handle (a regular file, the same file as `lstat`
  *   saw: device and inode) and read from it, at most `limit + 1` bytes.
- *   Where O_NOFOLLOW doesn't exist (Windows), the comparison with `lstat`
- *   stands in for it.
+ *   On Windows Node has no open that refuses a link (no O_NOFOLLOW, nor
+ *   O_NONBLOCK): `lstat` must see a regular file, not a
+ *   link, and the handle must be that file (device and inode), so a link put
+ *   in its place between the two is opened but never read.
+ * - The walk down a relative import's directories (core §13.3,
+ *   packages.files.walk-by-handle): Node has no `openat`, so a file is opened
+ *   by its whole path, which the read checked name by name (no link, inside
+ *   the build's root) just before. On Linux the opened file's real path is
+ *   then read from `/proc/self/fd/N` and must be that path: a directory on it
+ *   swapped for a link after the check is caught, and nothing is read. On
+ *   macOS, the BSDs and Windows there is no such check: the read checks the
+ *   directory's real path once more just before the open, and a directory
+ *   swapped for a link in the moment between that and the open can still be
+ *   followed (the file opened is still checked to be a regular file, not a
+ *   link at its last name). `read` takes the real path the read checked.
  * - `kind` is `lstat`'s (a link is a link), `realPath` is `realpath`'s.
  * - Paths are given with `/` (Windows' `\` turned into `/`).
  */
-import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync, realpathSync } from "node:fs"
+import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs"
+import { resolve as resolvePath } from "node:path"
 import type { FileKind, FilesSync } from "./files.js"
 import { slashes } from "./paths.js"
 
@@ -44,6 +58,25 @@ const kind = (path: string): FileKind | undefined => {
     if (errno(e) === "EACCES" || errno(e) === "EPERM") return "other"
     throw e
   }
+}
+
+/**
+ * On Linux, whether the open handle `fd` is the file at `path` (core §13.3, packages.files.walk-by-handle): its
+ * real path, read from `/proc/self/fd/N`, is `path`, the real path the read checked (inside the build's root). So
+ * a directory of the path swapped for a link after the check, which `open` follows (Node has no `openat`), is
+ * caught: the file opened is elsewhere. Where `/proc` isn't mounted, and on other systems, true (the gap that is
+ * left is documented above).
+ */
+const openedAt = (fd: number, path: string): boolean => {
+  if (process.platform !== "linux") return true
+  let opened: string
+  try {
+    opened = readlinkSync(`/proc/self/fd/${fd}`)
+  } catch (e) {
+    if (isMissing(e)) return true
+    throw e
+  }
+  return opened === resolvePath(path)
 }
 
 /**
@@ -74,6 +107,7 @@ const read = (path: string, limit: number): Uint8Array | undefined => {
   try {
     const stats = fstatSync(fd, { bigint: true })
     if (stats.ino !== before.ino || stats.dev !== before.dev || !stats.isFile()) return undefined
+    if (!openedAt(fd, path)) return undefined
     const chunks: Uint8Array[] = []
     let total = 0
     while (total <= limit) {

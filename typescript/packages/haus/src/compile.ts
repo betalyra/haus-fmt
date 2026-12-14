@@ -27,17 +27,17 @@ import { quoteText } from "./chars.js"
 import { checkWellFormed, decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, START, type ErrorCode, type HausError } from "./errors.js"
 import type { FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
-import { checkSchemaText, rulesFieldProblem, sameTexts, shownPackage, type Package } from "./package.js"
+import { checkSchemaText, Package, rulesFieldProblem, sameTexts, shownPackage } from "./package.js"
 import { Parser, withDefaults } from "./parser.js"
 import { BUILT_IN_TYPE_IDS, type CodecWarning } from "./codec-ids.js"
 import { attempt, Result } from "./result.js"
 import * as h from "./schema.js"
 import { fromSchemaFile, type CompiledSchemaFile } from "./schema-compile.js"
 import { ModuleError, parseSchemaFile, PRELUDE_ARITY, type Definition, type Instance, type ModuleResolver, type ParseSchemaOptions, type ResolvedModule, type SchemaFile, type SchemaWarning, type Type as SchemaType } from "./schema-file.js"
-import { readSources, readSourcesSync, type ReadSourcesOptions } from "./read.js"
+import { checkEntryNames, readSources, readSourcesSync, type ReadSourcesOptions } from "./read.js"
 import type { FilesSync } from "./files.js"
 import type { StandardSchemaV1 } from "./standard.js"
-import type { StreamType, Type, TypeLambda, TypeOf } from "./types.js"
+import { Type, type StreamType, type TypeLambda, type TypeOf } from "./types.js"
 import { isValue, type Value } from "./value.js"
 
 // ── Sources ──────────────────────────────────────────────────
@@ -68,7 +68,11 @@ export interface Sources {
   readonly entry: string
   /** The schema files by their paths from the build's root, `/`-separated. */
   readonly files: ReadonlyMap<string, string>
-  /** The entry file's id (spec §13.3, "Identity"), when it isn't its path: a package's `schema.haus` is `@org/name@N`. */
+  /**
+   * The entry file's id (spec §13.3, "Identity"), when it isn't its path: a
+   * package's `schema.haus` is `@org/name@N`, and `Sources.read` gives the
+   * package among `packages` (packages.identity.entry-package).
+   */
   readonly id: string | undefined
   /** Relative imports that reading refused (`from \0 module`), reported at the import when compiling. */
   readonly failures: ReadonlyMap<string, ReadFailure>
@@ -106,14 +110,26 @@ const make = (entry: string, files: Readonly<Record<string, string>> | ReadonlyM
       checkSchemaText(text, quoteText(path))
     }
     if (!all.has(entry)) throw new HausPackageError(`the entry file ${quoteText(entry)} is not among the files given`, "import-not-found")
+    checkEntryNames(entry)
     return sourcesOf({ entry, files: all, id: options.id, failures: new Map(), packages: [], folders: [] })
   }, (e): e is HausPackageError => e instanceof HausPackageError)
 
+/** The package given to `withPackage`, else a TypeError: anything else (Package.make's Result, say) is a misuse of the API. */
+const givenPackage = (pkg: unknown): Package => {
+  if (Package.is(pkg)) return pkg
+  const tag = typeof pkg === "object" && pkg !== null ? (pkg as { _tag?: unknown })._tag : undefined
+  const what = tag === "Success" || tag === "Failure" ? "a Result (take the Package out of Package.make's Result first)" : `not a Package (${pkg === null ? "null" : typeof pkg})`
+  throw new TypeError(`Sources.withPackage: the package given is ${what}`)
+}
+
+/** Sources with one more package given. Throws a TypeError when `pkg` is not a Package (a programming error). */
 const withPackage: {
   (pkg: Package): (sources: Sources) => Sources
   (sources: Sources, pkg: Package): Sources
-} = ((...args: [Sources, Package] | [Package]) =>
-  args.length === 2 ? sourcesOf({ ...args[0], packages: [...args[0].packages, args[1]] }) : (s: Sources) => sourcesOf({ ...s, packages: [...s.packages, args[0]] })) as never
+} = ((...args: [Sources, Package] | [Package]) => {
+  const pkg = givenPackage(args.length === 2 ? args[1] : args[0])
+  return args.length === 2 ? sourcesOf({ ...args[0], packages: [...args[0].packages, pkg] }) : (s: Sources) => sourcesOf({ ...s, packages: [...s.packages, pkg] })
+}) as never
 
 /**
  * Sources: `Sources.read(path, files)` reads a schema through file access
@@ -196,6 +212,15 @@ export interface Schema<H = {}, E = never> {
   readonly _tag: "Schema"
   /** The schema file, checked (its definitions, imports and warnings). */
   readonly file: SchemaFile
+  /**
+   * The handles of the entry file's named types by name, its own and those it
+   * imports: `schema.types.Order` decodes, takes a codec (`Codec.make`), and
+   * has the type's id (`schema.types.Order.id`, `./order#Order`, spec §13.3),
+   * so no id is written by hand. Stream types are in `streams`.
+   */
+  readonly types: Readonly<Record<string, Type>>
+  /** The handles of the entry file's stream types by name (`type Log = Stream Entry`): `schema.streams.Log`. */
+  readonly streams: Readonly<Record<string, StreamType>>
   /** The packages the schema reaches, by name, with the version used: built-in ones too. */
   readonly packages: ReadonlyMap<string, Package>
   /** Warnings: the schema file's own (`deprecated`, `unknown-attribute`, `no-json-form`) and `unused-codec`. */
@@ -215,16 +240,16 @@ export interface Schema<H = {}, E = never> {
 
 const isSchema = (u: unknown): u is Schema<unknown, unknown> => typeof u === "object" && u !== null && (u as { _tag?: unknown })._tag === "Schema"
 
-/** A file's id, from its path: never in the form of a package's (`@org/name@N`, spec §13.3). */
-const fileIdOf = (path: string): string => {
-  const stem = path.replace(/\.schema\.haus$/, "")
-  return stem.startsWith("@") ? `./${stem}` : stem
-}
+/**
+ * A file's id, from its path from the root: `./` and the path without the extension (spec §13.3, "Identity",
+ * packages.identity.file-prefix), so never a package's (`@org/name@N`), a standard module's (`std/uuid`) or the
+ * prelude's id: `./std/uuid#Uuid` for `std/uuid.schema.haus`, and a codec for `std/uuid#Uuid` never runs on it.
+ */
+const fileIdOf = (path: string): string => `./${path.replace(/\.schema\.haus$/, "")}`
 
-/** The packages of a compile, by name, with the names of packages given twice with other files (packages.md §2, §3). */
+/** The packages of a compile, by name, and the subdirectories of folders skipped (packages.md §2, §3). */
 interface Collected {
   readonly byName: ReadonlyMap<string, Package>
-  readonly clashes: ReadonlyMap<string, string>
   readonly skipped: readonly string[]
 }
 
@@ -232,13 +257,12 @@ interface Collected {
  * The packages a compile has: the official ones (built in), the packages
  * given (values, their bundles' dependencies, directories), and those found
  * in folders, which replace none. A copy of an official package must be the
- * built-in one byte for byte (`duplicate-package`, whether a schema imports
- * it or not); two different packages with one name are `duplicate-package`
- * when a schema imports the name.
+ * built-in one byte for byte, and two different packages with one name are
+ * `duplicate-package`: both checked when the compile starts, whether a
+ * schema imports the name or not (packages.md §3, packages.duplicates.eager).
  */
 const collect = (sources: Sources): Collected => {
   const byName = new Map<string, Package>(OFFICIAL)
-  const clashes = new Map<string, string>()
   const fromDirectory = new Set<string>()
   const official = (p: Package): boolean => {
     const builtIn = OFFICIAL.get(p.name)
@@ -253,7 +277,7 @@ const collect = (sources: Sources): Collected => {
     if (official(p)) return
     const first = byName.get(p.name)
     if (first === undefined) byName.set(p.name, p)
-    else if (!sameTexts(first, p) && !clashes.has(p.name)) clashes.set(p.name, `two packages are named ${p.name}: ${shownPackage(first)} and ${shownPackage(p)}`)
+    else if (!sameTexts(first, p)) throw new HausPackageError(`two packages are named ${p.name}: ${shownPackage(first)} and ${shownPackage(p)}`, "duplicate-package")
   }
   // Given packages, with the dependencies of bundles (each once).
   const seen = new Set<Package>()
@@ -265,7 +289,8 @@ const collect = (sources: Sources): Collected => {
     p.dependencies.forEach(given)
   }
   sources.packages.forEach(given)
-  // Folders: a package given by its directory is used instead; any other with its name and other files is a second package.
+  // Folders: a package given by its directory (the entry file's package too) is used instead; any other with its
+  // name and other files is a second package.
   const skipped: string[] = []
   for (const folder of sources.folders) {
     skipped.push(...folder.skipped)
@@ -275,11 +300,36 @@ const collect = (sources: Sources): Collected => {
       add(p)
     }
   }
-  return { byName, clashes, skipped }
+  return { byName, skipped }
 }
 
 /** The id of a package's schema: `@org/name@N`. */
 const packageId = (p: Package): string => `${p.name}@${p.version.split(".")[0]}`
+
+/**
+ * The package whose `schema.haus` is the entry file (`Sources.read` gives its
+ * id, `@org/name@N`, and the package among those given; core §13.3,
+ * packages.identity.entry-package), or undefined.
+ */
+const entryPackageOf = (sources: Sources, collected: Collected): Package | undefined => {
+  const name = sources.id === undefined ? undefined : /^(@[^@]+)@[0-9]+$/.exec(sources.id)?.[1]
+  const p = name === undefined ? undefined : collected.byName.get(name)
+  return p !== undefined && packageId(p) === sources.id && p.schema === sources.files.get(sources.entry) ? p : undefined
+}
+
+/**
+ * How the entry file is parsed: its key for the resolver and its id. A
+ * package's schema is keyed as a package (it imports no files) and is one of
+ * the packages reached; any other entry has the id of its path (`./order`).
+ */
+const entryOf = (sources: Sources, collected: Collected, reached: Map<string, Package>): { readonly key: string; readonly id: string } => {
+  const p = entryPackageOf(sources, collected)
+  if (p === undefined) return { key: sources.entry, id: sources.id ?? fileIdOf(sources.entry) }
+  const problem = rulesFieldProblem(p)
+  if (problem !== undefined) throw new HausPackageError(problem, "package-manifest")
+  reached.set(p.name, p)
+  return { key: `pkg:${p.name}`, id: packageId(p) }
+}
 
 /** The resolver of a compile: relative files from the sources, packages by name from `collected`. Records the packages reached. */
 const resolverOf = (sources: Sources, collected: Collected, reached: Map<string, Package>): ModuleResolver => ({
@@ -293,14 +343,15 @@ const resolverOf = (sources: Sources, collected: Collected, reached: Map<string,
       const names = module.split("/")
       let up = 0
       while (names[up] === "..") up++
-      if (up > dir.length) throw new ModuleError("import-outside-root", `${origin} imports ${module}, which goes above the build's root`)
+      if (up > dir.length) {
+        const above = [...Array<string>(up - dir.length).fill(".."), ...names.slice(up)].join("/")
+        throw new ModuleError("import-outside-root", `${quoteText(above, Infinity)}.schema.haus is above the build's root`)
+      }
       const path = [...dir.slice(0, dir.length - up), ...names.slice(names[0] === "." ? 1 : up)].join("/") + ".schema.haus"
       const text = sources.files.get(path)
-      if (text === undefined) throw new Error(`file not found: ${path}`)
+      if (text === undefined) throw new Error(`file not found: ${quoteText(path, Infinity)}`)
       return { key: path, id: fileIdOf(path), text, path }
     }
-    const clash = collected.clashes.get(module)
-    if (clash !== undefined) throw new ModuleError("duplicate-package", clash)
     const p = collected.byName.get(module)
     if (p === undefined) {
       const skipped = collected.skipped.length === 0 ? "" : `; these packages could not be read: ${collected.skipped.join(", ")}`
@@ -365,6 +416,17 @@ const reach = (file: SchemaFile): { readonly instances: Map<string, Instance>; r
   return { instances, definitions }
 }
 
+/** The handles of the entry file's named types by name (its own and those it imported), types and streams apart, in objects without a prototype. */
+const handlesOf = (file: SchemaFile): Pick<Schema, "types" | "streams"> => {
+  const types = Object.create(null) as Record<string, Type>
+  const streams = Object.create(null) as Record<string, StreamType>
+  for (const [name, d] of [...file.imported, ...file.definitions.map((d) => [d.name, d] as const)]) {
+    if (d.template.stream) streams[name] = Type.stream(d.id)
+    else types[name] = Type.make(d.id)
+  }
+  return { types: Object.freeze(types), streams: Object.freeze(streams) }
+}
+
 /** The Schema of `file` with `codecs`; its engine is built when first used. */
 const schemaOf = <H, E>(parts: Omit<Schema<H, E>, "_tag" | "engine" | "~hosts" | "~errors">): Schema<H, E> => {
   let engine: CompiledSchemaFile | undefined
@@ -390,10 +452,10 @@ const compile = (sources: Sources): Result<Schema, HausError> =>
     const reached = new Map<string, Package>()
     const resolver = resolverOf(sources, collected, reached)
     const entryText = sources.files.get(sources.entry)!
-    const file = parseSchemaFile(entryText, { key: sources.entry, id: sources.id ?? fileIdOf(sources.entry), resolver })
+    const file = parseSchemaFile(entryText, { ...entryOf(sources, collected, reached), resolver })
     const { instances, definitions } = reach(file)
     const packages = new Map([...reached.values()].sort((a, b) => (a.name < b.name ? -1 : 1)).map((p) => [p.name, p]))
-    return schemaOf<{}, never>({ file, packages, warnings: file.warnings, codecs: new Map(), instances, definitions })
+    return schemaOf<{}, never>({ file, ...handlesOf(file), packages, warnings: file.warnings, codecs: new Map(), instances, definitions })
   }, isHausError)
 
 /** Why the type `id` can't have a codec (packages.md §7), or undefined. */
@@ -696,10 +758,11 @@ export const fileCheckRules = (file: SchemaFile): CheckRules => {
  * hovers, declarations). Throws HausPackageError for packages that can't be
  * given together (an official package replaced).
  */
-export const parseOptionsOf = (sources: Sources): { readonly text: string; readonly options: ParseSchemaOptions } => ({
-  text: sources.files.get(sources.entry)!,
-  options: { key: sources.entry, id: sources.id ?? fileIdOf(sources.entry), resolver: resolverOf(sources, collect(sources), new Map()) },
-})
+export const parseOptionsOf = (sources: Sources): { readonly text: string; readonly options: ParseSchemaOptions } => {
+  const collected = collect(sources)
+  const reached = new Map<string, Package>()
+  return { text: sources.files.get(sources.entry)!, options: { ...entryOf(sources, collected, reached), resolver: resolverOf(sources, collected, reached) } }
+}
 
 /**
  * @internal For first-party tools and tests: the schema file at `path` read

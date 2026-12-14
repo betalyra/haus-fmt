@@ -128,7 +128,8 @@ final class SchemaModes {
       return Runner.placed(e);
     }
     try {
-      return "ok " + Haus.canonical(t.encode(decoded, options));
+      // Secrets are written in full, as every runner writes them (spec §15: only with revealSecrets).
+      return "ok " + Haus.canonical(t.encode(decoded, options.withRevealSecrets(true)));
     } catch (HausException e) {
       return "crash encoding failed: " + e.getMessage();
     }
@@ -156,7 +157,7 @@ final class SchemaModes {
           return e.line;
         }
         try {
-          return "ok " + t.toJson(t.decode(v));
+          return "ok " + t.toJson(t.decode(v), DecodeOptions.DEFAULT.withRevealSecrets(true));
         } catch (HausException e) {
           return Runner.placed(e);
         }
@@ -170,7 +171,7 @@ final class SchemaModes {
         return Runner.placed(e);
       }
       try {
-        return "ok " + Haus.canonical(t.encode(read));
+        return "ok " + Haus.canonical(t.encode(read, DecodeOptions.DEFAULT.withRevealSecrets(true)));
       } catch (HausException e) {
         return "crash encoding what was read failed: " + e.getMessage();
       }

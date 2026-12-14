@@ -37,10 +37,10 @@ type Order<H = {}> = {
   readonly key?: Secret<Host<H, "prelude#String", string>>
 }
 interface Order$ extends TypeLambda {
-  readonly type: Host<this["hosts"], "order#Order", Order<this["hosts"]>>
+  readonly type: Host<this["hosts"], "./order#Order", Order<this["hosts"]>>
 }
-const Order = Type.make<Order$, "order#Order">("order#Order")
-const Log = Type.stream<Order$, "order#Log">("order#Log")
+const Order = Type.make<Order$, "./order#Order">("./order#Order")
+const Log = Type.stream<Order$, "./order#Log">("./order#Log")
 
 const sources = (text = ORDER) => ok(Sources.make("order.schema.haus", { "order.schema.haus": text }))
 const schema = ok(Schema.compile(sources()))
@@ -107,7 +107,7 @@ describe("rules, always checked (spec/rules.md, packages.md §6)", () => {
 
   it("inside a Secret, a rule's rejection is invalid-secret, with nothing of the value and no type", () => {
     const secret = ok(Schema.compile(sources(`import @haus-fmt/money (Currency)\ntype Root = { c: Secret Currency }`)))
-    const Root = Type.make<Const<unknown>, "order#Root">("order#Root")
+    const Root = Type.make<Const<unknown>, "./order#Root">("./order#Root")
     const e = failure(Schema.decode(secret, Root)(`{ c: Eur }`))
     expect(e.code).toBe("invalid-secret")
     expect(e).not.toHaveProperty("type")
@@ -127,6 +127,14 @@ describe("rules, always checked (spec/rules.md, packages.md §6)", () => {
     expect(failure(Schema.compile(Sources.withPackage(sources(), copy))).code).toBe("duplicate-package")
     // The same files are the built-in package.
     expect(ok(Schema.compile(Sources.withPackage(sources(), ok(Package.make({ manifest: money.manifest, schema: money.schema })))))).toBeDefined()
+  })
+
+  it("withPackage given anything but a Package (Package.make's Result, say) is a TypeError that says so, at once", () => {
+    const made = Package.make({ manifest: money.manifest, schema: money.schema })
+    expect(() => Sources.withPackage(sources(), made as never)).toThrow(new TypeError("Sources.withPackage: the package given is a Result (take the Package out of Package.make's Result first)"))
+    expect(() => Sources.withPackage(made as never)).toThrow(TypeError)
+    expect(() => Sources.withPackage(sources(), undefined as never)).toThrow("Sources.withPackage: the package given is not a Package (undefined)")
+    expect(() => Sources.withPackage(sources(), { name: "@acme/x" } as never)).toThrow("not a Package (object)")
   })
 
   const CODES = `type Code = < >\n  by "three capital letters"\n  where tag is upper*3 otherwise "three capitals"\n  ok  ABC\n  bad Abc\ntype Label = String`
@@ -159,6 +167,22 @@ describe("rules, always checked (spec/rules.md, packages.md §6)", () => {
     expect(moved.code).toBe("import-not-found")
     expect(moved.message).toContain("import std/uuid (Uuid)")
     expect("hint" in moved && moved.hint).toContain("std/uuid")
+  })
+
+  it("a file std/uuid.schema.haus has a file's id, ./std/uuid#Uuid: a codec for the standard Uuid never runs on it (packages.identity.file-prefix)", () => {
+    const s = ok(Schema.compile(ok(Sources.make("app.schema.haus", {
+      "app.schema.haus": "import ./std/uuid (Uuid)\ntype Root = { id: Uuid }",
+      "std/uuid.schema.haus": "type Uuid = closed < Uuid Int >",
+    }))))
+    expect(s.file.definition("Uuid")?.id).toBe("./std/uuid#Uuid")
+    expect(s.file.definition("Root")?.id).toBe("./app#Root")
+    let ran = false
+    const codec = Codec.make(Uuid, { decode: (u) => ((ran = true), Result.succeed(u)), encode: Result.succeed })
+    const withCodec = ok(Schema.withCodec(s, codec))
+    expect(withCodec.warnings.map((w) => w.code)).toContain("unused-codec")
+    const Root = Type.make<Const<unknown>, "./app#Root">("./app#Root")
+    expect(ok(Schema.decode(withCodec, Root)("{ id: Uuid(7) }"))).toEqual({ id: { _tag: "Uuid", values: [7n] } })
+    expect(ran).toBe(false)
   })
 
   it("std/time's rules come from its schema; a string they reject is invalid-time at the string", () => {
@@ -227,7 +251,7 @@ describe("codecs: typed pairs (spec §13.4, packages.md §7)", () => {
 
   it("a codec's rejection inside a Secret is invalid-secret; a codec's encode failing is cannot-encode", () => {
     const secret = ok(Schema.compile(sources(`import @haus-fmt/money (Currency)\ntype Root = { c: Secret Currency }`)))
-    const Root = Type.make<Const<unknown>, "order#Root">("order#Root")
+    const Root = Type.make<Const<unknown>, "./order#Root">("./order#Root")
     const e = failure(Schema.decode(ok(Schema.withCodec(secret, shopCurrency)), Root)(`{ c: CHF }`))
     expect(e.code).toBe("invalid-secret")
     expect(e).not.toHaveProperty("type")
@@ -247,7 +271,7 @@ describe("codecs: typed pairs (spec §13.4, packages.md §7)", () => {
   it("two for one id, or one for a type that can't have one, are mistakes of the configuration; an id no type has warns", () => {
     const twice = ok(Schema.withCodec(schema, instantAsDate))
     expect(failure(Schema.withCodec(twice, instantAsDate)).message).toContain("two codecs for std/time#Instant")
-    const log = Codec.make(Type.make<Const<unknown>, "order#Log">("order#Log"), { decode: Result.succeed, encode: Result.succeed })
+    const log = Codec.make(Type.make<Const<unknown>, "./order#Log">("./order#Log"), { decode: Result.succeed, encode: Result.succeed })
     expect(failure(Schema.withCodec(schema, log)).message).toContain("Log is a Stream: set the codec for Order")
     const maybe = Codec.make(Type.make<Const<unknown>, "prelude#Maybe">("prelude#Maybe"), { decode: Result.succeed, encode: Result.succeed })
     expect(failure(Schema.withCodec(schema, maybe)).message).toContain("Maybe has type parameters")

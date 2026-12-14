@@ -5,18 +5,31 @@
 
 use std::cell::RefCell;
 
-/// A set of code points: a bitmap for ASCII and ranges for the rest.
+/// A set of code points: a bitmap for ASCII and, for the rest, sorted
+/// disjoint ranges, searched in time logarithmic in their number (spec/rules.md §9.6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Class {
     ascii: u128,
     ranges: Vec<(u32, u32)>,
+    /// The code points from 128 on, as sorted maximal runs.
+    wide: Vec<(u32, u32)>,
 }
 
 impl Class {
     /// The code points of `ranges`, both ends included.
     pub fn new(ranges: Vec<(u32, u32)>) -> Class {
         let ascii = ranges.iter().fold(0u128, |m, &(lo, hi)| (lo..=hi.min(127)).fold(m, |m, c| m | 1 << c));
-        Class { ascii, ranges }
+        let mut wide: Vec<(u32, u32)> =
+            ranges.iter().filter(|&&(lo, hi)| hi >= 128 && lo <= hi).map(|&(lo, hi)| (lo.max(128), hi)).collect();
+        wide.sort_unstable();
+        let mut runs: Vec<(u32, u32)> = Vec::with_capacity(wide.len());
+        for (lo, hi) in wide {
+            match runs.last_mut() {
+                Some(last) if lo <= last.1.saturating_add(1) => last.1 = last.1.max(hi),
+                _ => runs.push((lo, hi)),
+            }
+        }
+        Class { ascii, ranges, wide: runs }
     }
 
     /// The ranges it was made of.
@@ -24,12 +37,42 @@ impl Class {
         &self.ranges
     }
 
+    /// Its smallest code point.
+    pub fn first(&self) -> Option<char> {
+        match self.ascii {
+            0 => self.wide.first().and_then(|&(lo, _)| char::from_u32(lo)),
+            ascii => char::from_u32(ascii.trailing_zeros()),
+        }
+    }
+
+    /// The smallest code point in both classes: a merge of their runs.
+    pub fn meet(&self, other: &Class) -> Option<char> {
+        if self.ascii & other.ascii != 0 {
+            return char::from_u32((self.ascii & other.ascii).trailing_zeros());
+        }
+        let (mut i, mut j) = (0, 0);
+        while let (Some(&(a, b)), Some(&(c, d))) = (self.wide.get(i), other.wide.get(j)) {
+            if a.max(c) <= b.min(d) {
+                return char::from_u32(a.max(c));
+            }
+            match b < d {
+                true => i += 1,
+                false => j += 1,
+            }
+        }
+        None
+    }
+
     #[inline]
     pub fn contains(&self, c: char) -> bool {
         let c = c as u32;
         match c < 128 {
             true => self.ascii >> c & 1 == 1,
-            false => self.ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi),
+            false => {
+                // The first run that doesn't end below `c`: binary search.
+                let i = self.wide.partition_point(|&(_, hi)| hi < c);
+                self.wide.get(i).is_some_and(|&(lo, _)| lo <= c)
+            }
         }
     }
 }
@@ -302,19 +345,22 @@ impl Automaton {
     }
 }
 
-/// Whether no character is in two of `classes`.
+/// Whether no character is in two of `classes`: their runs, each class's
+/// disjoint, sorted together and compared with their neighbours only
+/// (`O(R log R)` for `R` runs in all).
 fn disjoint<'c>(classes: impl Iterator<Item = &'c Class>) -> bool {
     let mut ascii = 0u128;
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
     for c in classes {
-        let wide = c.ranges.iter().filter(|&&(_, hi)| hi >= 128).map(|&(lo, hi)| (lo.max(128), hi));
-        if ascii & c.ascii != 0 || wide.clone().any(|(lo, hi)| ranges.iter().any(|&(a, b)| lo <= b && a <= hi)) {
+        if ascii & c.ascii != 0 {
             return false;
         }
         ascii |= c.ascii;
-        ranges.extend(wide);
+        runs.extend_from_slice(&c.wide);
     }
-    true
+    runs.sort_unstable();
+    // Sorted by start: two runs meet only if some run meets the next one.
+    runs.windows(2).all(|w| w[0].1 < w[1].0)
 }
 
 /// Buffers reused between runs: the live paths, and a stamp per state

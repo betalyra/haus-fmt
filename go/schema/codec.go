@@ -38,6 +38,52 @@ func NewCodec[T any](id string, decode func(haus.Value) (T, error), encode func(
 	return funcCodec[T]{id, decode, encode}
 }
 
+// NewCodecFor makes a [Codec] for the type called name in the schema it is
+// compiled with (one its entry file defines or imports), whatever the
+// type's id: for the types of your own files, so that no file path is
+// written in code. A compile resolves the name to the type's id
+// (./shared/money#Money), which its errors then carry; a name the schema
+// doesn't have is a mistake of the program's configuration (an error
+// without a code). Before a compile, TypeID returns the name.
+//
+//	cents := schema.NewCodecFor("Money", toCents, fromCents)
+//	s, err := schema.Compile(sources, schema.WithCodec(cents))
+func NewCodecFor[T any](name string, decode func(haus.Value) (T, error), encode func(T) (haus.Value, error)) Codec {
+	return namedCodec{funcCodec[T]{name, decode, encode}, name}
+}
+
+// namedCodec is a codec for a type by its name in the schema compiled.
+type namedCodec struct {
+	Codec
+	name string
+}
+
+// resolvedCodec is a codec given by a type's name, with the type's id.
+type resolvedCodec struct {
+	Codec
+	id string
+}
+
+func (c resolvedCodec) TypeID() string { return c.id }
+
+// byName resolves the codecs given by a type's name (NewCodecFor) to the
+// types of s's entry file.
+func byName(codecs []Codec, s *Schema) ([]Codec, error) {
+	out := slices.Clone(codecs)
+	for i, c := range out {
+		n, ok := c.(namedCodec)
+		if !ok {
+			continue
+		}
+		d, ok := s.Definition(n.name)
+		if !ok {
+			return nil, fmt.Errorf("schema: a codec for the type %s, but the schema has no type of that name (it neither defines nor imports one)", n.name)
+		}
+		out[i] = resolvedCodec{n.Codec, d.ID}
+	}
+	return out, nil
+}
+
 type funcCodec[T any] struct {
 	id     string
 	decode func(haus.Value) (T, error)

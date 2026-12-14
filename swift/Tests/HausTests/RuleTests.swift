@@ -120,10 +120,15 @@ struct OfficialPackageTests {
         let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
         #expect(error?.code == .importNotFound && error?.position?.line == 1)
         #expect(error?.message.contains("import std/uuid (Uuid)") == true, "\(String(describing: error))")
-        let given = try HausPackage(
-            manifest: #"{ name: "@haus-fmt/uuid", version: "2.0.0" }"#, schema: "type Uuid = < Uuid String >")
-        let schema = try HausSchema.compile(HausSources(text: text).with(package: given))
-        #expect(schema.packages.map(\.name) == ["@haus-fmt/uuid"])
+        // The scope @haus-fmt/ is the official packages' (packages.md §3): a
+        // package that calls itself @haus-fmt/uuid can't be given.
+        for name in ["@haus-fmt/uuid", "@haus-fmt/money2"] {
+            let given = #expect(throws: HausError.self) {
+                try HausPackage(
+                    manifest: #"{ name: "\#(name)", version: "2.0.0" }"#, schema: "type Uuid = < Uuid String >")
+            }
+            #expect(given?.code == .packageManifest && given?.message.contains(name) == true)
+        }
     }
 
     /// std/time's types are built in: a string the type's rule rejects is
@@ -157,9 +162,10 @@ struct OfficialPackageTests {
             parsing: "import @haus-fmt/money (Money)\ntype Pair a = { a: a, b: a }\ntype Log = Stream Money")
         let money = WrapCodec(typeID: "@haus-fmt/money@1#Money")
         #expect(throws: HausConfigurationError.self) { try schema.with(codec: money).with(codec: money) }
-        let stream = #expect(throws: HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: "Log")) }
+        let log = try schema.type("Log").id  // ./schema#Log: a schema from text
+        let stream = #expect(throws: HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: log)) }
         #expect(stream?.message.contains("Log is a Stream: set the codec for Money") == true)
-        #expect(throws: HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: "Pair")) }
+        #expect(throws: HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: "./schema#Pair")) }
         #expect(throws: HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: "prelude#Maybe")) }
         let unused = try schema.with(codec: WrapCodec(typeID: "@haus-fmt/money@2#Money"))
         #expect(unused.warnings.map(\.code) == [.unusedCodec])

@@ -26,7 +26,7 @@ fn a_package_schema_outside_the_package_is_not_read() {
         RocConfig::new().generate_package(&package).map(|_| ()).unwrap_err(),
         RocConfig::new()
             .package(&package, "evil")
-            .generate(&dir.path().join("app.schema.haus"), "App", "app")
+            .generate(&dir.path().join("app.schema.haus"), "App")
             .map(|_| ())
             .unwrap_err(),
     ] {
@@ -56,7 +56,7 @@ fn a_package_schema_imports_no_files() {
         RocConfig::new().generate_package(&package).map(|_| ()).unwrap_err(),
         RocConfig::new()
             .package(&package, "evil")
-            .generate(&dir.path().join("app.schema.haus"), "App", "app")
+            .generate(&dir.path().join("app.schema.haus"), "App")
             .map(|_| ())
             .unwrap_err(),
     ] {

@@ -582,6 +582,10 @@ pub const DecodeOptions = struct {
     /// except where only the shape is asked for (a rule's examples when a
     /// schema is loaded, §4.4).
     rules: bool = true,
+    /// Used by the encoders without `reveal_secrets` (spec §15, "Encoding
+    /// a secret"): a value at a `Secret`'s place is refused there,
+    /// `cannot-encode`, without being looked at.
+    refuse_secrets: bool = false,
 };
 
 /// Whether `val` is nested deeper than `max` levels, as values built in
@@ -646,6 +650,10 @@ fn CtxOf(comptime all_mode: bool) type {
         all: ?*AllErrors = null,
         /// Whether the types' rules are checked (`DecodeOptions.rules`).
         rules: bool = true,
+        /// `DecodeOptions.refuse_secrets`.
+        refuse_secrets: bool = false,
+        /// A check's cap of hints, counted apart from its errors.
+        hint_cap: ?*HintCap = null,
 
         fn collecting(c: *const Self) bool {
             return all_mode and c.secret_depth == 0;
@@ -765,6 +773,13 @@ fn CtxOf(comptime all_mode: bool) type {
         noinline fn hint(c: *Self, code: Code, path: *const Path) Error!void {
             if (c.secret_depth > 0) return;
             const list = c.hints orelse return;
+            if (c.hint_cap) |cap| {
+                if (cap.max != 0 and cap.count >= cap.max) {
+                    cap.left_out += 1;
+                    return;
+                }
+                cap.count += 1;
+            }
             try list.append(c.arena, .{ .kind = .hint, .code = code, .path = try path.toOwned(c.arena) });
         }
 
@@ -894,6 +909,7 @@ fn CtxOf(comptime all_mode: bool) type {
                     return .{ .map = out };
                 },
                 .Secret => {
+                    if (c.refuse_secrets) return c.fail(.@"cannot-encode", path, secret_refused, .{});
                     // Inside, the first error ends the check (nothing is
                     // collected): it is one `invalid-secret` at the secret.
                     c.secret_depth += 1;
@@ -1172,7 +1188,7 @@ pub fn unfoldRecord(arena: Allocator, e0: *const Expr, env0: ?*const Env) Alloca
 /// Decodes `val` with the definition `def` of its schema (spec §15).
 /// `def` must have no parameters. The result is allocated with `arena`.
 pub fn decode(arena: Allocator, def: *const Def, val: Value, options: DecodeOptions) Error!Decoded {
-    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .rules = options.rules };
+    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .rules = options.rules, .refuse_secrets = options.refuse_secrets };
     const base = options.base orelse &Path.root;
     try checkDepth(&c, val, options.limits, base);
     const d = try c.decode(def.body, null, val, base);
@@ -1185,7 +1201,7 @@ pub fn decode(arena: Allocator, def: *const Def, val: Value, options: DecodeOpti
 /// is at most the supported depth.
 fn decodeWithin(arena: Allocator, def: *const Def, val: Value, options: DecodeOptions) Error!Decoded {
     std.debug.assert(options.limits.max_depth <= v.Limits.supported_depth);
-    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs };
+    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .refuse_secrets = options.refuse_secrets };
     const base = options.base orelse &Path.root;
     const d = try c.decode(def.body, null, val, base);
     return if (def.params.len == 0 and !def.stream) c.finishDef(def, d, base) else d;
@@ -1194,7 +1210,7 @@ fn decodeWithin(arena: Allocator, def: *const Def, val: Value, options: DecodeOp
 /// Decodes `val` with a type expression read in `env` (for bindings that
 /// build types of their own from a schema's).
 pub fn decodeExpr(arena: Allocator, e: *const Expr, env: ?*const Env, val: Value, options: DecodeOptions) Error!Decoded {
-    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs };
+    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .refuse_secrets = options.refuse_secrets };
     const base = options.base orelse &Path.root;
     try checkDepth(&c, val, options.limits, base);
     return c.decode(e, env, val, base);
@@ -1276,9 +1292,11 @@ pub fn toValueRevealed(arena: Allocator, d: Decoded, diag: ?*Diagnostic) Error!V
 }
 
 /// How the walks below treat a `Secret`: refuse it (a writer without the
-/// schema), write it (encoding), or the walk is inside one (an error is
+/// schema, `toValue`), refuse it as an encoder does without
+/// `reveal_secrets` (spec §15, "Encoding a secret"), write it (encoding
+/// with `reveal_secrets`), or the walk is inside one (an error is
 /// `invalid-secret` at the secret, without the codec's reason).
-const SecretMode = enum(u8) { refuse, write, inside };
+const SecretMode = enum(u8) { refuse, refuse_encode, write, inside };
 
 /// What a codec gives back for a host value (spec §13.4), its own inner
 /// host values left in; a rejection is `cannot-encode` at `path`, or,
@@ -1295,10 +1313,15 @@ noinline fn encodeHost(arena: Allocator, h: Decoded.Host, diag: ?*Diagnostic, pa
     };
 }
 
-noinline fn refuseSecret(arena: Allocator, diag: ?*Diagnostic, path: *const Path) Error {
+noinline fn refuseSecret(arena: Allocator, diag: ?*Diagnostic, path: *const Path, mode: SecretMode) Error {
     var c: Ctx = .{ .arena = arena, .diag = diag, .hints = null };
-    return c.fail(.@"cannot-encode", path, "a Secret is written only with its schema (the value is not shown)", .{});
+    if (mode == .refuse_encode) return c.fail(.@"cannot-encode", path, secret_refused, .{});
+    return c.fail(.@"cannot-encode", path, "a Secret is written only by an encoder told to reveal it, or by toValueRevealed (the value is not shown)", .{});
 }
+
+/// The message of a secret an encoder refuses (spec §15, "Encoding a
+/// secret").
+const secret_refused = "a Secret is not written unless the encoder is told to reveal secrets (reveal_secrets); the value is not shown";
 
 fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, mode: SecretMode) Error!Value {
     return switch (d) {
@@ -1335,7 +1358,7 @@ fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, 
         },
         .unknown => |u| .{ .variant = u },
         .any => |x| x,
-        .secret => |s| if (mode == .refuse) refuseSecret(arena, diag, path) else valueAt(arena, s.reveal(), diag, path, .inside),
+        .secret => |s| if (mode == .refuse or mode == .refuse_encode) refuseSecret(arena, diag, path, mode) else valueAt(arena, s.reveal(), diag, path, .inside),
         .time => |t| blk: {
             const args = try arena.alloc(Value, 1);
             args[0] = .{ .string = t.text };
@@ -1395,24 +1418,35 @@ pub const EncodeOptions = struct {
     /// ones it was decoded with, so their rules run when encoding too.
     /// Host values are encoded by their own codec in any case.
     codecs: ?*const Codecs = null,
+    /// Whether every `Secret` is written in full (spec §15, "Encoding a
+    /// secret", `revealSecrets`). Off by default: a secret is refused,
+    /// `cannot-encode` at the secret, in an error that doesn't show it, so
+    /// a secret leaves the program only by its choice. With it, the value
+    /// built is ordinary data, and its canonical form and hash include the
+    /// secret.
+    reveal_secrets: bool = false,
 };
 
 /// Encodes a decoded result with the definition `def` (spec §15): the
 /// value it is written as, checked to be one the type accepts and within
 /// the limits (§9 item 8). A result the type doesn't accept (one built in
 /// code) is `cannot-encode` at its place; inside a `Secret`,
-/// `invalid-secret`.
+/// `invalid-secret`. A `Secret` is refused (`cannot-encode` at the
+/// secret) unless `options.reveal_secrets` is set.
 pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOptions) Error!Value {
-    const val = try valueAt(arena, d, options.diagnostic, &Path.root, .write);
+    const val = try valueAt(arena, d, options.diagnostic, &Path.root, if (options.reveal_secrets) .write else .refuse_encode);
     // The limits of values built in code (§9 item 8): checked as written.
     try canonical.checkWritable(arena, val, .{ .limits = options.limits, .diagnostic = options.diagnostic });
     var inner: Diagnostic = .{};
+    // A value at a `Secret`'s place that isn't held in one (built in code)
+    // is refused there too.
+    const decode_options: DecodeOptions = .{ .diagnostic = &inner, .limits = options.limits, .codecs = options.codecs, .refuse_secrets = !options.reveal_secrets };
     // `checkWritable` has checked the depth limit as `decode` does: within
     // the supported depth, `decode` needn't walk the value for it again.
     const decoded = if (options.limits.max_depth <= v.Limits.supported_depth)
-        decodeWithin(arena, def, val, .{ .diagnostic = &inner, .limits = options.limits, .codecs = options.codecs })
+        decodeWithin(arena, def, val, decode_options)
     else
-        decode(arena, def, val, .{ .diagnostic = &inner, .limits = options.limits, .codecs = options.codecs });
+        decode(arena, def, val, decode_options);
     _ = decoded catch |e| switch (e) {
         error.Haus => {
             if (options.diagnostic) |dg| {
@@ -1569,8 +1603,8 @@ pub fn encodeText(arena: Allocator, def: *const Def, d: Decoded, options: Encode
     const out = try arena.alloc(Value, d.array.len);
     for (d.array, 0..) |x, i| {
         const p = Path.root.index(i);
-        out[i] = try valueAt(arena, x, options.diagnostic, &p, .write);
-        _ = decodeExpr(arena, item, null, out[i], .{ .diagnostic = options.diagnostic, .limits = options.limits, .codecs = options.codecs, .base = &p }) catch |e| switch (e) {
+        out[i] = try valueAt(arena, x, options.diagnostic, &p, if (options.reveal_secrets) .write else .refuse_encode);
+        _ = decodeExpr(arena, item, null, out[i], .{ .diagnostic = options.diagnostic, .limits = options.limits, .codecs = options.codecs, .base = &p, .refuse_secrets = !options.reveal_secrets }) catch |e| switch (e) {
             error.Haus => {
                 if (options.diagnostic) |dg| dg.code = .@"cannot-encode";
                 return e;
@@ -1602,8 +1636,15 @@ pub const CheckOptions = struct {
     /// every item together; hints don't count. 0: no cap. The spec asks a
     /// tool that stops for at least 100.
     max_errors: u32 = default_max_errors,
+    /// The check reports at most this many hints (spec §14,
+    /// `schema.check.hints-cap`), counted apart from the errors: hints
+    /// never use up the cap of errors, nor errors that of hints. Past it,
+    /// the hints are counted, not kept (`CheckReport.hints_left_out`). One
+    /// cap for the whole check. 0: no cap. The spec asks for at least 100.
+    max_hints: u32 = default_max_hints,
 
     pub const default_max_errors = 200;
+    pub const default_max_hints = 200;
 };
 
 /// What a check found.
@@ -1615,6 +1656,9 @@ pub const CheckReport = struct {
     /// The check stopped at `CheckOptions.max_errors` errors: the rest of
     /// the text was not checked, and may have more.
     stopped: bool = false,
+    /// The hints found past `CheckOptions.max_hints` and not reported
+    /// (`4900 more hints not shown`).
+    hints_left_out: u64 = 0,
 };
 
 /// The state of a check reporting every error.
@@ -1624,6 +1668,15 @@ const AllErrors = struct {
     /// The errors found so far.
     count: u32 = 0,
     stopped: bool = false,
+    /// The cap of hints, counted apart.
+    hints: HintCap = .{ .max = 0 },
+};
+
+/// A check's cap of hints (0: none), its count, and the hints past it.
+const HintCap = struct {
+    max: u32,
+    count: u32 = 0,
+    left_out: u64 = 0,
 };
 
 /// `check` with limits, codecs, the first-error mode and the cap.
@@ -1645,10 +1698,10 @@ pub fn checkWith(gpa: Allocator, arena: Allocator, def: *const Def, text: []cons
 /// the secret, and no hints.
 pub fn checkReport(gpa: Allocator, arena: Allocator, def: *const Def, text: []const u8, options: CheckOptions) Error!CheckReport {
     var issues: std.ArrayList(Issue) = .empty;
-    var all: AllErrors = .{ .max = options.max_errors };
+    var all: AllErrors = .{ .max = options.max_errors, .hints = .{ .max = options.max_hints } };
     if (def.stream) {
         try checkStream(gpa, arena, def, text, options, &all, &issues);
-        return .{ .issues = issues.items, .stopped = all.stopped };
+        return .{ .issues = issues.items, .stopped = all.stopped, .hints_left_out = all.hints.left_out };
     }
     // A document: parsed whole first; a syntax or limit error is its one error.
     var d: Diagnostic = .{};
@@ -1667,7 +1720,7 @@ pub fn checkReport(gpa: Allocator, arena: Allocator, def: *const Def, text: []co
         return .{ .issues = issues.items };
     }
     _ = try checkValue(arena, def, parsed.value[0], &Path.root, options, &all, &issues, &d);
-    return .{ .issues = issues.items, .stopped = all.stopped };
+    return .{ .issues = issues.items, .stopped = all.stopped, .hints_left_out = all.hints.left_out };
 }
 
 /// A `Stream` checked item by item, as a stream decoder reads it (spec
@@ -1710,10 +1763,10 @@ noinline fn checkStream(gpa: Allocator, arena: Allocator, def: *const Def, text:
 fn checkValue(arena: Allocator, def: *const Def, val: Value, path: *const Path, options: CheckOptions, all: *AllErrors, issues: *std.ArrayList(Issue), d: *Diagnostic) Error!bool {
     const before = all.count;
     const result = if (options.first) blk: {
-        var c: Ctx = .{ .arena = arena, .diag = d, .hints = issues, .codecs = options.codecs };
+        var c: Ctx = .{ .arena = arena, .diag = d, .hints = issues, .codecs = options.codecs, .hint_cap = &all.hints };
         break :blk checkOne(&c, def, val, path, options.limits);
     } else blk: {
-        var c: AllCtx = .{ .arena = arena, .diag = d, .hints = issues, .codecs = options.codecs, .all = all };
+        var c: AllCtx = .{ .arena = arena, .diag = d, .hints = issues, .codecs = options.codecs, .all = all, .hint_cap = &all.hints };
         break :blk checkOne(&c, def, val, path, options.limits);
     };
     result catch |e| switch (e) {
@@ -1815,6 +1868,31 @@ test "every error of a stream, item by item" {
     try t.expectEqualStrings("Error invalid-utf8 ; ", (try checkText(a, "type Root = Array String", "Root", "[1, \"\xff\"]", .{}))[0]);
 }
 
+test "hints have a cap of their own, and the check says how many it left out" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const t = std.testing;
+    const s = try schema_mod.load(a, "type R = Array { id: Int }", .{});
+    var text: std.ArrayList(u8) = .empty;
+    try text.append(a, '[');
+    for (0..250) |_| try text.appendSlice(a, "{ id: \"x\", a: 1 }, ");
+    try text.append(a, ']');
+    // 250 errors and 250 hints: each cap counts its own.
+    const r = try checkReport(t.allocator, a, s.get("R").?, text.items, .{ .max_errors = 0 });
+    var hints: usize = 0;
+    var errs: usize = 0;
+    for (r.issues) |i| {
+        if (i.kind == .hint) hints += 1 else errs += 1;
+    }
+    try t.expectEqual(CheckOptions.default_max_hints, hints);
+    try t.expectEqual(250, errs);
+    try t.expectEqual(50, r.hints_left_out);
+    const none = try checkReport(t.allocator, a, s.get("R").?, text.items, .{ .max_errors = 0, .max_hints = 0 });
+    try t.expectEqual(500, none.issues.len);
+    try t.expectEqual(0, none.hints_left_out);
+}
+
 test "every error stops at the cap, and says so" {
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();
@@ -1859,11 +1937,30 @@ test "a secret is hidden: printing, inspecting, std.json and writers without the
     try t.expectEqual(Code.@"cannot-encode", diag.code);
     try t.expectEqualStrings("$.key", diag.path());
     try t.expect(std.mem.indexOf(u8, diag.message(), "hunter2") == null);
-    // The explicit calls give it out; encoding with the schema writes it in full.
+    // The explicit calls give it out.
     try t.expectEqualStrings("hunter2", key.reveal().string);
     try t.expectEqualStrings("hunter2", (try toValueRevealed(a, key, null)).string);
-    const written = try encode(a, s.get("T").?, d, .{});
+    // Encoding refuses it by default (spec §15, "Encoding a secret"): at
+    // the secret, without the value; also a plain value built in code at a
+    // secret's place.
+    try t.expectError(error.Haus, encode(a, s.get("T").?, d, .{ .diagnostic = &diag }));
+    try t.expectEqual(Code.@"cannot-encode", diag.code);
+    try t.expectEqualStrings("$.key", diag.path());
+    try t.expect(std.mem.indexOf(u8, diag.message(), "hunter2") == null);
+    const plain: Decoded = .{ .record = &.{ .{ .key = "key", .value = .{ .string = "hunter2" } }, .{ .key = "n", .value = .{ .int = "1" } } } };
+    try t.expectError(error.Haus, encode(a, s.get("T").?, plain, .{ .diagnostic = &diag }));
+    try t.expectEqual(Code.@"cannot-encode", diag.code);
+    try t.expectEqualStrings("$.key", diag.path());
+    try t.expect(std.mem.indexOf(u8, diag.message(), "hunter2") == null);
+    // With `reveal_secrets` it is written in full.
+    const written = try encode(a, s.get("T").?, d, .{ .reveal_secrets = true });
     try t.expectEqualStrings("{key:\"hunter2\",n:1}", try canonical.canonical(a, written, .{}));
+    // A stream's items too.
+    const ls = try schema_mod.load(a, "type L = Stream (Secret String)", .{});
+    const items = try decodeText(t.allocator, a, ls.get("L").?, "\"a\",\n\"b\"", .{});
+    try t.expectError(error.Haus, encodeText(a, ls.get("L").?, items, .{ .diagnostic = &diag }));
+    try t.expectEqualStrings("$[0]", diag.path());
+    _ = try encodeText(a, ls.get("L").?, items, .{ .reveal_secrets = true });
 }
 
 test "float spelling" {

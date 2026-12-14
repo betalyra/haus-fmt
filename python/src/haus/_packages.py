@@ -37,6 +37,9 @@ Origin = Literal["value", "directory", "folder", "official"]
 
 _PACKAGE_KEY: Final = "\0package:"
 """The key of a package's schema for the checker: never a file's."""
+TEXT_SCHEMA_ID: Final = "./schema"
+"""The id of a schema compiled from text with no file name (spec §13.3, packages.identity.text-schema): its types
+are `./schema#Root`, `./schema#Order`."""
 
 OFFICIAL_DIRECTORIES: Final[Mapping[str, str]] = {"@haus-fmt/money": "money", "@haus-fmt/geo": "geo"}
 """The official packages (packages.md §3) and where each one's `package.haus` and `schema.haus` are in
@@ -151,11 +154,12 @@ class Sources:
     """The subdirectories of folders skipped (no valid manifest, or another version in a `package.json`)."""
 
     @staticmethod
-    def make(schema: str, files: Mapping[str, str] | None = None, *, id: str | None = None) -> Sources:
+    def make(schema: str, files: Mapping[str, str] | None = None) -> Sources:
         """Sources from texts you already have: the entry schema, and the files it imports relatively, by path
         (`"common.schema.haus"`, `"lib/address.schema.haus"`), from the entry file's directory, which is the
         build's root: an import above it is `import-outside-root`. Without `files`, the schema imports no files:
-        a relative import is `import-unavailable`."""
+        a relative import is `import-unavailable`. The entry's id is `./schema` (its types are `./schema#Order`,
+        spec §13.3); a file's is `./` and its path without `.schema.haus` (`./lib/address`)."""
         texts = dict(files or {})
 
         def read(module: str, from_key: str | None) -> ResolvedModule:
@@ -171,9 +175,11 @@ class Sources:
                 )
             if (text := texts.get(path)) is None:
                 raise FileNotFoundError(f"file not found: {escape(path)} (not among the files given)")
-            return ResolvedModule(path, path.removesuffix(EXTENSION), text, None, path)
+            # A file's id starts with `./` (spec §13.3, "Identity"): never a package's or a standard module's.
+            return ResolvedModule(path, f"./{path.removesuffix(EXTENSION)}", text, None, path)
 
-        entry = ResolvedModule("", id or "", schema)
+        # A schema from text has the id of a file schema.schema.haus at the root (packages.identity.text-schema).
+        entry = ResolvedModule("", TEXT_SCHEMA_ID, schema)
         return Sources(entry, _walk(entry, read))
 
     def with_package(self, *packages: Package) -> Sources:
@@ -209,6 +215,11 @@ def read_sources(
     except ModuleError as e:
         raise _error(e.code, str(e)) from None
     in_folders = {name: tuple(_read_or_error(r) for r in reads) for name, reads in found.items()}
+    if (name := resolver.entry_package) is not None:
+        # A package's schema.haus as the entry file is that package (spec §13.3, packages.identity.entry-package):
+        # its directory is among the packages given, and the entry is its schema, which imports no files.
+        entry = replace(entry, key=f"{_PACKAGE_KEY}{name}")
+        return Sources(entry, MappingProxyType({}), given, MappingProxyType(in_folders), tuple(skipped))
     return Sources(entry, _walk(entry, resolver.read_file), given, MappingProxyType(in_folders), tuple(skipped))
 
 
@@ -261,7 +272,9 @@ class Resolver:
         self.sources = sources
         self.table = _table(sources)
         self.used: dict[str, Package] = {}
-        """The packages the schema imports, by name."""
+        """The packages the schema imports, by name, and the one whose schema is the entry."""
+        if sources.entry.key.startswith(_PACKAGE_KEY):
+            self.package(sources.entry.key.removeprefix(_PACKAGE_KEY))
 
     def resolve(self, module: str, from_key: str | None) -> ResolvedModule:
         if module.startswith(("./", "../")):
@@ -317,16 +330,27 @@ class Resolver:
 def _table(sources: Sources) -> dict[str, list[Package | Exception]]:
     """The packages of a compile by name, each name's copies (which must be one package): the official ones,
     then those given. A package given by its directory is used instead of those found in folders; one given as
-    a value is not (packages.md §2). A copy of an official package must be byte for byte the built-in one,
-    whether the schema imports it or not (`duplicate-package`)."""
+    a value is not (packages.md §2). A copy of an official package must be byte for byte the built-in one, and
+    the copies of any other name the same, whether the schema imports it or not (`duplicate-package`)."""
     given: dict[str, list[Package]] = {}
     for p in sources.packages:
         given.setdefault(p.name, []).append(p)
     table: dict[str, list[Package | Exception]] = {}
-    for name in sources.found.keys() | given.keys():
+    for name in sorted(sources.found.keys() | given.keys()):
         mine = given.get(name, [])
         by_directory = any(p.origin == "directory" for p in mine)
-        table[name] = [*mine, *(() if by_directory else sources.found.get(name, ()))]
+        table[name] = entries = [*mine, *(() if by_directory else sources.found.get(name, ()))]
+        # Two different packages with one name: when the compile starts, whether a schema imports the name or not
+        # (packages.md §3, packages.duplicates.eager). A copy that couldn't be read fails where it is imported.
+        read = [c for c in entries if isinstance(c, Package)]
+        for other in read[1:]:
+            if not other.same_files(read[0]) and name not in official_packages():
+                first = read[0]
+                raise _error(
+                    "duplicate-package",
+                    f"two packages are called {quote(name)}: {quote(first.version)} in {escape(first.where)}"
+                    f" and {quote(other.version)} in {escape(other.where)}; give one of them",
+                )
     for name, official in official_packages().items():
         copies = [c for c in [*table.get(name, ()), *sources.found.get(name, ())] if isinstance(c, Package)]
         for copy in copies:
