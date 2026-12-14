@@ -214,7 +214,8 @@ func TestAnalysisFamiliesLoadFast(t *testing.T) {
 		if codeOf(err) != c.code {
 			t.Errorf("%s: got %v, want %q", c.name, err, c.code)
 		}
-		if took > 3*time.Second {
+		// Timed in the plain run only: -short is CI's -race run, several times slower.
+		if !testing.Short() && took > 3*time.Second {
 			t.Errorf("%s: took %v", c.name, took)
 		}
 		t.Logf("%s: %v", c.name, took)
