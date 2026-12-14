@@ -57,6 +57,22 @@ file. Every file read is a regular file, opened in a real directory without
 following a link: the project's `package.json` too (§13.3, "Files read"),
 which declares nothing when it isn't one.
 
+A message about a relative import shows it as written, cut at 40
+characters, then the path it resolves to from the root, computed on its
+text and never cut (`importShown`; `../…` above the root).
+
+**The entry file** (`main`): its real path, the root (`baseRes`), and then
+the names on its path from the root, which must be path names as an import
+spells them (`entryNameFault`, `import-not-found` before it is read). A
+package's `schema.haus` as the entry file (`entryPkgDir`: its directory
+lists `package.haus`) is loaded as that package's copy (`entryTarget`):
+its manifest is read, it imports no files, and it is one of the schema's
+packages. It counts as given by its directory (`withEntry`): a copy of its
+name in a folder is replaced by it, and a copy given by its directory must be
+byte for byte the same (`checkEntryCopies`, else `duplicate-package`). This
+step reads only the package's own files and leaves the loading state alone,
+so the proofs about `load` (R3, R6, R7) hold of the target it gives.
+
 **One package per name.** Copies are compared after their imports are
 resolved: a copy's *class* is its name, its `package.haus` and `schema.haus`
 bytes, and the classes its imports reach, in order. Copies of one class are
@@ -468,11 +484,40 @@ def Stop.code : Stop → Code
   | .pkg _ => .packagePath
   | .unchecked _ => .importNotFound
 
-/-- The message of a relative import `path` of the file `p` that `stop` stops. -/
-def Stop.message (stop : Stop) (p : Path) (path : String) : String :=
+/-- How many `..` names a path starts with: how far it goes up (`..` appears only at the start, grammar `path`). -/
+def upCount (comps : List String) : Nat := (comps.takeWhile (· == "..")).length
+
+/-- The names of a schema file an import of a file names (`./x` is `x.schema.haus`). -/
+def fileComps (path : String) : List String :=
+  (splitPath path).dropLast ++ [(splitPath path).getLastD "" ++ ".schema.haus"]
+
+/-- A path in a message, escaped (§9, item 2) but never cut. -/
+def escPath (p : Path) : String := String.ofList ((showPath p).toList.map shownChar).flatten
+
+/--
+The path the relative import `path` of the file `p` resolves to from the
+build's root `base`, computed on its text (§13.3, "The root"): it starts
+with `..` names when the import goes above the root. Shown in the messages
+about the import after the import as written, escaped and never cut.
+-/
+def importPath (base p : Path) (path : String) : Path :=
+  let start := p.dropLast.take (p.dropLast.length - upCount (splitPath path))
+  List.replicate (base.length - start.length) ".." ++ start.drop base.length ++
+    (fileComps path).dropWhile fun c => c == "." || c == ".."
+
+/-- A relative import `path` of `p` in a message: as written (cut at 40 characters), then its path from the root `base`. -/
+def importShown (base p : Path) (path : String) : String :=
+  s!"{msgText path} ({escPath (importPath base p path)} from the root)"
+
+#guard importPath ["app"] ["app", "a.schema.haus"] "./sub/x" = ["sub", "x.schema.haus"]
+#guard importPath ["app"] ["app", "a.schema.haus"] "../elsewhere/s" = ["..", "elsewhere", "s.schema.haus"]
+#guard importPath [] ["proj", "app", "a.schema.haus"] "../billing/order" = ["proj", "billing", "order.schema.haus"]
+
+/-- The message of a relative import `path` of the file `p` that `stop` stops; `base` is the build's root. -/
+def Stop.message (stop : Stop) (p base : Path) (path : String) : String :=
   match stop with
-  | .pkg d => s!"{showPath p} imports {msgText path}, a file in the package directory {showPath d}; import the package by its name"
-  | .unchecked d => s!"{showPath p} imports {msgText path}, and whether {showPath d} is a package's directory can't be checked (it can't be listed); it is not read"
+  | .pkg d => s!"{showPath p} imports {importShown base p path}, a file in the package directory {showPath d}; import the package by its name"
+  | .unchecked d => s!"{showPath p} imports {importShown base p path}, and whether {showPath d} is a package's directory can't be checked (it can't be listed); it is not read"
 
 /--
 Is the real path `p`, inside the build's root `base`, in a package's
@@ -489,13 +534,6 @@ def inPackage (t : Tree) (base p : Path) : Option Stop :=
 structure Loaded where
   types : List String
   cls : Option Nat := none
-
-/-- How many `..` names a path starts with: how far it goes up (`..` appears only at the start, grammar `path`). -/
-def upCount (comps : List String) : Nat := (comps.takeWhile (· == "..")).length
-
-/-- The names of a schema file an import of a file names (`./x` is `x.schema.haus`). -/
-def fileComps (path : String) : List String :=
-  (splitPath path).dropLast ++ [(splitPath path).getLastD "" ++ ".schema.haus"]
 
 /-- Why a relative import leads to no file (§13.3). -/
 inductive FileFault where
@@ -544,9 +582,9 @@ def FileFault.code : FileFault → Code
 
 def FileFault.message (f : FileFault) (p base : Path) (path : String) : String :=
   match f with
-  | .above => s!"{showPath p} imports {msgText path}, which goes above the build's root {showPath base}"
-  | .link n => s!"{showPath p} imports {msgText path}, in which {msgText n} is a symbolic link; a relative import follows no link, and nothing behind it is read"
-  | .missing _ => s!"{showPath p} imports {msgText path}, which isn't found"
+  | .above => s!"{showPath p} imports {importShown base p path}, which goes above the build's root; nothing there is looked at"
+  | .link n => s!"{showPath p} imports {importShown base p path}, in which {msgText n} is a symbolic link; a relative import follows no link, and nothing behind it is read"
+  | .missing _ => s!"{showPath p} imports {importShown base p path}, which isn't found"
 
 def checkNames (imp : Import) (types : List String) (what : String) : M Unit := do
   if let some n := imp.names.find? (· ∉ types) then
@@ -591,12 +629,12 @@ def resolveImport (loadFn : Target → M Loaded) (importer : Importer) (imp : Im
       | .error f => fail f.code (f.message p base path)
       | .ok real =>
         if let some stop ← look (inPackage · base real) then
-          fail stop.code (stop.message p path)
+          fail stop.code (stop.message p base path)
         -- Always true: the walk gives the import's names, the last spelled with `.schema.haus` (`fileComps`); R7 (`Haus.Packages.Reads`) uses it.
         if !(real.getLast?.any (·.endsWith ".schema.haus")) then
-          fail .importNotFound s!"{showPath p} imports {msgText path}, which is not a schema file; it is not read"
+          fail .importNotFound s!"{showPath p} imports {importShown base p path}, which is not a schema file; it is not read"
         if (← look (·.kindAt? real)) != some .file then
-          fail .importNotFound s!"{showPath p} imports {msgText path}, which is not a regular file; it is not read"
+          fail .importNotFound s!"{showPath p} imports {importShown base p path}, which is not a regular file; it is not read"
         let r ← loadFn (.file real)
         checkNames imp r.types path
         pure none
@@ -822,17 +860,36 @@ def Outcome.of (p : Except Err Unit × St) : Outcome :=
   ⟨p.1.map fun _ => packagesOf p.2.classes.list, p.2.reads, p.2.classes⟩
 
 /--
+The first name on the entry file's path from the root (`real` inside
+`base`: its directories and its own name) that is not a path name as an
+import spells it (grammar `path_name`, §13.3 "Identity"): with it, the
+file's types would have no id.
+-/
+def entryNameFault (base real : Path) : Option String :=
+  (real.drop base.length).find? (!isPathName ·)
+
+/-- The names on the entry file's path from the root `b` are path names (§13.3, "Identity"); then `b` is the root. -/
+def entryNamesOk (b real : Path) : Except Err Path :=
+  match entryNameFault b real with
+  | some n => .error ⟨.importNotFound, s!"the schema file's path from the root has the name \"{msgText n}\", \
+      which an import can't spell (a letter, digit, _ or - first, then letters, digits, _ . -): \
+      its types would have no id; it is not read"⟩
+  | none => .ok b
+
+/--
 The build's root (§13.3, "The root"), for the entry file `root` whose real
 path is `real`: the directory of `real`, or the real path of the `root`
-option, which must be a directory that contains `real`.
+option, which must be a directory that contains `real`. Then the names on
+the entry file's path from the root are checked (`entryNamesOk`), before it
+is read: after the root option, for every entry file.
 -/
 def baseRes (t : Tree) (option : Option Path) (root real : Path) : Except Err Path :=
   match option with
-  | none => .ok real.dropLast
+  | none => entryNamesOk real.dropLast real
   | some r =>
     match t.realPath r with
     | .ok rr =>
-      if t.isDir rr && rr.isPrefixOf real then .ok rr
+      if t.isDir rr && rr.isPrefixOf real then entryNamesOk rr real
       else .error ⟨.importOutsideRoot, s!"the schema file {showPath root} is not inside the root {showPath r} given"⟩
     | .error _ => .error ⟨.importNotFound, s!"the root {showPath r} given doesn't exist"⟩
 
@@ -842,6 +899,66 @@ def baseOf (root real : Path) : M Path := do
   match ← look (baseRes · option root real) with
   | .ok b => pure b
   | .error e => throw e
+
+/-! ## A package's schema as the entry file -/
+
+/--
+The directory of the package whose `schema.haus` the entry file (its real
+path `real`) is (§13.3, "Identity"): a file so named whose directory lists
+`package.haus` ("Spelling").
+-/
+def entryPkgDir (t : Tree) (real : Path) : Option Path :=
+  if real.getLast? == some "schema.haus" && (t.childKind? real.dropLast "package.haus").isSome then some real.dropLast
+  else none
+
+/-- How messages name the entry file's package: its directory's path from the parent of the root `base`. -/
+def entryShown (base dir : Path) : String := showPath (base.getLast?.toList ++ dir.drop base.length)
+
+/--
+The packages given, with the entry file's package `e` given by its
+directory (§13.3): a copy of its name in a folder of packages is replaced by
+it, and so is a package given with its directory.
+-/
+def withEntry (gs : List Given) (e : Given) : List Given :=
+  gs.filter (fun g => (g.byDir || g.name != e.name) && g.dir != e.dir) ++ [e]
+
+/--
+A package given by its directory with the name of the entry file's package
+(in `dir`, with the manifest `m`) is the same package, byte for byte in its
+`package.haus` and `schema.haus`, or a second one (`duplicate-package`),
+whether a file imports the name or not (§13.3, "Identity").
+-/
+def checkEntryCopies (dir : Path) (shown : String) (m : Manifest) (gs : List Given) : M Unit := do
+  let limit := (← cfg).limits.schemaFile
+  for g in gs do
+    if g.byDir && g.name == m.name && g.dir != dir then
+      let some gm ← manifestOf g.dir g.shown
+        | fail .importNotFound s!"the package directory {g.shown} given has no package.haus"
+      let mine ← openPackageFile dir "schema.haus" limit .fileTooLarge s!"{m.name} ({shown})"
+      let other ← openPackageFile g.dir "schema.haus" limit .fileTooLarge s!"{gm.name} ({g.shown})"
+      if gm.bytes != m.bytes || other != mine then
+        let differ := if gm.version == m.version then ", with other files" else ""
+        fail .duplicatePackage s!"two packages named {msgText m.name}: {msgText m.version} in {shown}, \
+          the schema file's, and {msgText gm.version} in {g.shown}{differ}"
+
+/--
+What the run loads first, and the packages given while it does (§13.3,
+"Identity"): the entry file (its real path `real`), or, when it is a
+package's `schema.haus`, that package's copy, as when it is imported: its
+manifest is read and checked, its types have the package's ids, it imports
+no files, and it is one of the schema's packages. It counts as a package
+given by its directory (`withEntry`), shown by its directory's path from
+the parent of the root `base`.
+-/
+def entryTarget (real base : Path) (gs : List Given) : M (Target × List Given) := do
+  match ← look (entryPkgDir · real) with
+  | none => pure (.file real, gs)
+  | some dir =>
+    let shown := entryShown base dir
+    let some m ← manifestOf dir shown
+      | fail .importNotFound s!"the package directory {shown} of the schema file has no package.haus"
+    checkEntryCopies dir shown m gs
+    pure (.copy dir, withEntry gs { dir, shown, name := m.name, byDir := true })
 
 /-- The whole run: the explicit packages, then the schema file `root` and everything it imports. -/
 def main (root : Path) (w : Walk := .file) : M Unit := do
@@ -853,8 +970,9 @@ def main (root : Path) (w : Walk := .file) : M Unit := do
     if (← look (·.kindAt? real)) != some .file then
       fail .importNotFound s!"the schema file {showPath root} is not a regular file"
     let base ← baseOf root real
+    let entry ← entryTarget real base given
     let fuel := (← cfg).limits.files + 1
-    let _ ← withReader (fun e => { e with base }) (load w fuel (.file real))
+    let _ ← withReader (fun e => { e with given := entry.2, base }) (load w fuel entry.1)
 
 /--
 Loads the schema file `root` of `tree` and everything it imports. On success,

@@ -211,6 +211,10 @@ theorem fileTarget (h : Same D t t') (base p : Path) (path : String) :
     Haus.Packages.fileTarget t base p path = Haus.Packages.fileTarget t' base p path := by
   unfold Haus.Packages.fileTarget; simp only [h.walkNames]
 
+theorem entryPkgDir (h : Same D t t') (real : Path) :
+    Haus.Packages.entryPkgDir t real = Haus.Packages.entryPkgDir t' real := by
+  unfold Haus.Packages.entryPkgDir; rw [h.childKind]
+
 end Same
 
 end Haus.Packages
@@ -290,6 +294,13 @@ theorem withReader {x : M α} (hx : NI D x) (g : List Given) (b : List String) :
   rw [go_withReader, go_withReader]
   exact this
 
+theorem withReaderEntry {x : M α} (hx : NI D x) (g : List Given) (b : Path) :
+    NI D (MonadWithReader.withReader (fun (e : Env) => { e with given := g, base := b }) x) := by
+  intro env t' s h
+  have := hx { env with given := g, base := b } t' s h
+  rw [go_withReader, go_withReader]
+  exact this
+
 theorem withReaderBase {x : M α} (hx : NI D x) (b : Path) :
     NI D (MonadWithReader.withReader (fun (e : Env) => { e with base := b }) x) := by
   intro env t' s h
@@ -362,6 +373,7 @@ macro "look_ok" : tactic => `(tactic| first
   | exact fun _ _ h => h.stops _ _
   | exact fun _ _ h => h.fileTarget _ _ _
   | exact fun _ _ h => h.baseRes _ _ _
+  | exact fun _ _ h => h.entryPkgDir _
   | exact fun _ _ h => congrArg (· + 1) h.length)
 
 macro "nistep" : tactic => `(tactic| first
@@ -380,6 +392,7 @@ macro "nistep" : tactic => `(tactic| first
   | with_reducible refine NI.map ?_
   | with_reducible refine NI.withReader ?_ _ _
   | with_reducible refine NI.withReaderBase ?_ _
+  | with_reducible refine NI.withReaderEntry ?_ _ _
   | split
   | dsimp only
   | exact NI.pure
@@ -505,10 +518,26 @@ theorem NI.givenPackages : NI D givenPackages := by
     | with_reducible exact NI.folderVersion
     | nistep)
 
+theorem NI.checkEntryCopies {dir : Path} {shown : String} {m : Manifest} {gs : List Given} :
+    NI D (checkEntryCopies dir shown m gs) := by
+  unfold Haus.Packages.checkEntryCopies
+  repeat (first
+    | with_reducible exact NI.manifestOf
+    | with_reducible exact NI.openPackageFile
+    | nistep)
+
+theorem NI.entryTarget {real base : Path} {gs : List Given} : NI D (entryTarget real base gs) := by
+  unfold Haus.Packages.entryTarget
+  repeat (first
+    | with_reducible exact NI.manifestOf
+    | with_reducible exact NI.checkEntryCopies
+    | nistep)
+
 theorem NI.main {root : Path} {w : Walk} : NI D (main root w) := by
   unfold Haus.Packages.main
   repeat (first
     | with_reducible exact NI.givenPackages
+    | with_reducible exact NI.entryTarget
     | with_reducible exact NI.load _ _
     | nistep)
 

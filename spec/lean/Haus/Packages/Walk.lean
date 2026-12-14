@@ -767,20 +767,30 @@ theorem runIn_walk {t : Tree} {c : Config} {root : Path} {w₁ w₂ : Walk} (h :
     | ok base =>
       simp only at hbs
       subst hbs
-      simp only [go_withReader, go_pure] at h hc1 ⊢
-      rcases hl : go (load w₁ (c.limits.files + 1) (.file real))
-          { tree := t, config := c, given := g, broken := b, base } sb with ⟨rl, S⟩
-      try rw [hl] at h
-      try rw [hl] at hc1
-      cases rl with
+      obtain ⟨htr, hcore⟩ := hgiven
+      -- The first target and the packages given while it loads: the same in both orders.
+      have hE := entryTarget_at (env := { tree := t, config := c, given := g, broken := b }) (κ := sb.core)
+        (real := real) (base := base) (gs := g) sb ⟨Tr.of_view htr rfl rfl, rfl⟩
+      rcases he : go (entryTarget real base g) { tree := t, config := c, given := g, broken := b } sb with ⟨re, s₂⟩
+      rw [he] at hE
+      simp only [he] at h hc1 ⊢
+      cases re with
       | error e => simp at h
-      | ok r =>
-        try simp only at hc1
-        obtain ⟨htr, hcore⟩ := hgiven
-        obtain ⟨r', S', hB, hin⟩ := load_walk (env := { tree := t, config := c, given := g, broken := b, base })
-          (w₂ := w₂) (Tr.of_view htr rfl rfl) hcore hc1 hl
-        rw [hB]
-        exact ⟨rfl, hin⟩
+      | ok entry =>
+        obtain ⟨⟨htr₂, hcore₂⟩, -⟩ := hE
+        simp only [go_withReader, go_pure] at h hc1 ⊢
+        rcases hl : go (load w₁ (c.limits.files + 1) entry.1)
+            { tree := t, config := c, given := entry.2, broken := b, base } s₂ with ⟨rl, S⟩
+        try rw [hl] at h
+        try rw [hl] at hc1
+        cases rl with
+        | error e => simp at h
+        | ok r =>
+          try simp only at hc1
+          obtain ⟨r', S', hB, hin⟩ := load_walk (env := { tree := t, config := c, given := entry.2, broken := b, base })
+            (w₂ := w₂) (Tr.of_view htr₂ rfl rfl) (hcore₂.trans hcore) hc1 hl
+          rw [hB]
+          exact ⟨rfl, hin⟩
 
 theorem nodup_pairs : ∀ {l : List Class}, (l.map (·.name)).Nodup → (l.map fun c => (c.name, c.version)).Nodup
   | [], _ => List.nodup_nil

@@ -431,6 +431,15 @@ theorem Keeps.givenPackages {L : Nat} : Keeps (Closed L) givenPackages := by
 theorem Keeps.baseOf {P : St → Prop} {root real : Path} : Keeps P (baseOf root real) := by
   unfold Haus.Packages.baseOf; keeps
 
+theorem Keeps.checkEntryCopies {L : Nat} {dir : Path} {shown : String} {m : Manifest} {gs : List Given} :
+    Keeps (Closed L) (checkEntryCopies dir shown m gs) := by
+  unfold Haus.Packages.checkEntryCopies
+  repeat (first | with_reducible exact Keeps.manifestOf | with_reducible exact Keeps.openPackageFile | kstep)
+
+theorem Keeps.entryTarget {L : Nat} {real base : Path} {gs : List Given} : Keeps (Closed L) (entryTarget real base gs) := by
+  unfold Haus.Packages.entryTarget
+  repeat (first | with_reducible exact Keeps.manifestOf | with_reducible exact Keeps.checkEntryCopies | kstep)
+
 theorem main_closed {env : Env} {root : Path} {w : Walk} : Triple env (Closed 0) (main root w) (fun _ => Closed 0) (Closed 0) := by
   unfold main
   refine Triple.bind (Keeps.givenPackages env) fun _ => ?_
@@ -438,6 +447,7 @@ theorem main_closed {env : Env} {root : Path} {w : Walk} : Triple env (Closed 0)
   refine Triple.withReader ?_
   repeat (first
     | refine Triple.bind (Keeps.baseOf _) fun _ => ?_
+    | refine Triple.bind (Keeps.entryTarget _) fun _ => ?_
     | exact Triple.bind (Triple.withReader (Triple.mono (load_closed _ _ 0) (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h)))
         fun _ => Triple.pure fun _ h => h
     | cstep)

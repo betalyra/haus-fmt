@@ -9,7 +9,9 @@ different successful result: it gives the same packages or an error
 folders and everything else the same, `MoreFolders`).
 
 A folder only adds packages given with `byDir` false (`givenPackages_ok`:
-the packages given are exactly those of the directories and folders given),
+the packages given are exactly those of the directories and folders given;
+an entry file that is a package's `schema.haus` adds the same package by
+its directory to both runs and drops the same copies, `EntryRes.wider`),
 so every candidate set of an import only grows (`Wider`, `Wider.cand`);
 `declared`, the npm walk, manifests and files are the same. Two successful
 runs, `S` without the folders and `S'` with them (both `Good`, R3's
@@ -848,17 +850,48 @@ theorem FolderEntry.congr {V V' : View} (ht : V'.tree = V.tree) (hl : V'.limits 
 
 /-! ## Two whole runs -/
 
-/-- What a successful run does: it reads the packages given, then loads the root's real path. -/
+/--
+What a successful run does: it reads the packages given, finds the root,
+then the first target (`entryTarget`: the entry file's real path, or its
+package's copy) and loads it.
+-/
 theorem go_baseOf {env : Env} {s : St} {root real : Path} :
     go (baseOf root real) env s = (baseRes env.tree env.config.root root real, s) := by
   unfold baseOf
   simp only [go_bind, go_cfg, go_look]
   split <;> rename_i h <;> simp [h]
 
+/--
+The first target and the packages given while it loads, in two runs whose
+packages given are wider in the second: the same target, and wider packages
+given (the entry file's package replaces the same copies in both).
+-/
+theorem EntryRes.wider {V V' : View} {real base : Path} {gs gs' : List Given} {r r' : Target × List Given}
+    (ht : V'.tree = V.tree) (hl : V'.limits = V.limits)
+    (hg : ∀ x ∈ gs, x ∈ gs') (hb : ∀ x ∈ gs', x.byDir = true → x ∈ gs)
+    (h : EntryRes V real base gs r) (h' : EntryRes V' real base gs' r') :
+    r'.1 = r.1 ∧ (∀ x ∈ r.2, x ∈ r'.2) ∧ (∀ x ∈ r'.2, x.byDir = true → x ∈ r.2) := by
+  rcases h with ⟨hn, rfl⟩ | ⟨dir, m, hd, hm, rfl⟩ <;> rcases h' with ⟨hn', rfl⟩ | ⟨dir', m', hd', hm', rfl⟩
+  · exact ⟨rfl, hg, hb⟩
+  · rw [ht, hn] at hd'; cases hd'
+  · rw [ht, hd] at hn'; cases hn'
+  · rw [ht, hd] at hd'; cases hd'
+    rw [manifestV_congr ht hl, hm] at hm'; cases hm'
+    refine ⟨rfl, fun x hx => ?_, fun x hx hxb => ?_⟩
+    · simp only [withEntry, List.mem_append, List.mem_filter, List.mem_singleton] at hx ⊢
+      rcases hx with ⟨hx, hp⟩ | rfl
+      · exact Or.inl ⟨hg x hx, hp⟩
+      · exact Or.inr rfl
+    · simp only [withEntry, List.mem_append, List.mem_filter, List.mem_singleton] at hx ⊢
+      rcases hx with ⟨hx, hp⟩ | rfl
+      · exact Or.inl ⟨hb x hx hxb, hp⟩
+      · exact Or.inr rfl
+
 theorem runIn_load {t : Tree} {c : Config} {root : Path} {w : Walk} {S : St} (h : runIn t c root w = (.ok (), S)) :
-    ∃ g b s₁ real base r, go givenPackages { tree := t, config := c } {} = (.ok (g, b), s₁) ∧
+    ∃ g b s₁ real base entry s₂ r, go givenPackages { tree := t, config := c } {} = (.ok (g, b), s₁) ∧
       t.realPath root = .ok real ∧ baseRes t c.root root real = .ok base ∧
-      go (load w (c.limits.files + 1) (.file real)) { tree := t, config := c, given := g, broken := b, base } s₁ =
+      go (entryTarget real base g) { tree := t, config := c, given := g, broken := b } s₁ = (.ok entry, s₂) ∧
+      go (load w (c.limits.files + 1) entry.1) { tree := t, config := c, given := entry.2, broken := b, base } s₂ =
         (.ok r, S) := by
   unfold runIn main at h
   simp only [go_bind] at h
@@ -877,15 +910,21 @@ theorem runIn_load {t : Tree} {c : Config} {root : Path} {w : Walk} {S : St} (h 
     simp only [hk, Bool.false_eq_true, ↓reduceIte, go_bind, go_cfg, go_baseOf] at h
     rcases hb : baseRes t c.root root real with e | base
     · simp [hb] at h
-    simp only [hb, go_withReader] at h
-    rcases hl : go (load w (c.limits.files + 1) (.file real))
-        { tree := t, config := c, given := g, broken := b, base } s₁ with ⟨rl, S'⟩
-    rw [hl] at h
-    cases rl with
+    simp only [hb] at h
+    rcases he : go (entryTarget real base g) { tree := t, config := c, given := g, broken := b } s₁ with ⟨re, s₂⟩
+    rw [he] at h
+    cases re with
     | error e => simp at h
-    | ok r =>
-      simp only [go_pure, Prod.mk.injEq] at h
-      exact ⟨g, b, s₁, real, base, r, rfl, rfl, hb, by rw [hl, h.2]⟩
+    | ok entry =>
+      simp only [go_withReader] at h
+      rcases hl : go (load w (c.limits.files + 1) entry.1)
+          { tree := t, config := c, given := entry.2, broken := b, base } s₂ with ⟨rl, S'⟩
+      rw [hl] at h
+      cases rl with
+      | error e => simp at h
+      | ok r =>
+        simp only [go_pure, Prod.mk.injEq] at h
+        exact ⟨g, b, s₁, real, base, entry, s₂, r, rfl, rfl, hb, he, by rw [hl, h.2]⟩
 
 /-- `c'` is `c` with more folders of packages: everything else the same, every folder of `c` one of `c'`. -/
 structure MoreFolders (c c' : Config) : Prop where
@@ -901,9 +940,9 @@ structure MoreFolders (c c' : Config) : Prop where
 theorem runIn_folders {t : Tree} {c c' : Config} {root : Path} {w w' : Walk} (hm : MoreFolders c c')
     (h : (runIn t c root w).1 = .ok ()) (h' : (runIn t c' root w').1 = .ok ()) :
     ClassesIn (runIn t c root w).2 (runIn t c' root w').2 ∧ ClassesIn (runIn t c' root w').2 (runIn t c root w).2 := by
-  obtain ⟨g, b, s₁, real, base, r, hg, hr, hb, hl⟩ := runIn_load (S := (runIn t c root w).2)
+  obtain ⟨g, b, s₁, real, base, e, s₂, r, hg, hr, hb, he, hl⟩ := runIn_load (S := (runIn t c root w).2)
     (by rw [← h])
-  obtain ⟨g', b', s₁', real', base', r', hg', hr', hb', hl'⟩ := runIn_load (S := (runIn t c' root w').2)
+  obtain ⟨g', b', s₁', real', base', e', s₂', r', hg', hr', hb', he', hl'⟩ := runIn_load (S := (runIn t c' root w').2)
     (by rw [← h'])
   rw [hr] at hr'; cases hr'
   rw [hm.root, hb] at hb'; cases hb'
@@ -920,19 +959,32 @@ theorem runIn_folders {t : Tree} {c c' : Config} {root : Path} {w w' : Walk} (hm
   have f1 : ∀ f x, FolderEntry ({ tree := t, config := c } : Env).view f x →
       FolderEntry ({ tree := t, config := c' } : Env).view f x := fun _ _ he =>
     he.congr (by rfl) hm.limits hm.checkVersions
-  have hw : Wider { tree := t, config := c, given := g, broken := b, base : Env }.view
-      { tree := t, config := c', given := g', broken := b', base : Env }.view :=
+  have hgw : ∀ x ∈ g, x ∈ g' := fun x hx => by
+    rcases hok.sound x hx with ⟨-, d, hd, he⟩ | ⟨-, f, hf, he⟩
+    · exact hok'.pkgs d (by rw [hm.packages]; exact hd) x (p1 d x he)
+    · exact hok'.folders f (hm.folders f hf) x (f1 f x he)
+  have hbw : ∀ x ∈ g', x.byDir = true → x ∈ g := fun x hx hb => by
+    rcases hok'.sound x hx with ⟨-, d, hd, he⟩ | ⟨hb', -⟩
+    · exact hok.pkgs d (by rw [← hm.packages]; exact hd) x (p2 d x he)
+    · rw [hb] at hb'; cases hb'
+  -- The first target: the same in both runs, and the packages given while it loads still wider.
+  have eA := entryTarget_at (env := { tree := t, config := c, given := g, broken := b }) (κ := s₁.core)
+    (real := real) (base := base) (gs := g) s₁ ⟨Tr.of_view htr rfl rfl, rfl⟩
+  rw [he] at eA
+  obtain ⟨⟨htr₂, hcore₂⟩, hres⟩ := eA
+  have eB := entryTarget_at (env := { tree := t, config := c', given := g', broken := b' }) (κ := s₁'.core)
+    (real := real) (base := base) (gs := g') s₁' ⟨Tr.of_view htr' rfl rfl, rfl⟩
+  rw [he'] at eB
+  obtain ⟨⟨htr₂', hcore₂'⟩, hres'⟩ := eB
+  obtain ⟨hT, hgE, hbE⟩ := EntryRes.wider (V := ({ tree := t, config := c, given := g, broken := b } : Env).view)
+    (V' := ({ tree := t, config := c', given := g', broken := b' } : Env).view) rfl hm.limits hgw hbw hres hres'
+  have hw : Wider { tree := t, config := c, given := e.2, broken := b, base : Env }.view
+      { tree := t, config := c', given := e'.2, broken := b', base : Env }.view :=
     { tree := rfl, limits := hm.limits, npm := hm.npm, worldWritable := hm.worldWritable,
-      checkVersions := hm.checkVersions, base := rfl,
-      given := fun x hx => by
-        rcases hok.sound x hx with ⟨-, d, hd, he⟩ | ⟨-, f, hf, he⟩
-        · exact hok'.pkgs d (by rw [hm.packages]; exact hd) x (p1 d x he)
-        · exact hok'.folders f (hm.folders f hf) x (f1 f x he)
-      byDir := fun x hx hb => by
-        rcases hok'.sound x hx with ⟨-, d, hd, he⟩ | ⟨hb', -⟩
-        · exact hok.pkgs d (by rw [← hm.packages]; exact hd) x (p2 d x he)
-        · rw [hb] at hb'; cases hb' }
-  exact load_wider hw (Tr.of_view htr rfl rfl) hcore (Tr.of_view htr' rfl rfl) hcore' hl hl'
+      checkVersions := hm.checkVersions, base := rfl, given := hgE, byDir := hbE }
+  rw [hT] at hl'
+  exact load_wider hw (Tr.of_view htr₂ rfl rfl) (hcore₂.trans hcore) (Tr.of_view htr₂' rfl rfl) (hcore₂'.trans hcore')
+    hl hl'
 
 /--
 **Folders are conservative** (R6, security review F2): two successful runs,

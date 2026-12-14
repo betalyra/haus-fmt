@@ -576,9 +576,26 @@ with another only if its `package.haus`, `schema.haus` and imports are the
 same (`addClass_same`); and type ids `@org/name@N#Type` are injective
 (`typeId_injective`). A relative import follows no link: its names are
 walked down from the importer's real directory (`walkNames`), and its checks
-come in the order of §13.3 (`fileTarget`, `inPackage`, `resolveImport`). The
-tree has no permissions (`Tree.listable` holds of every directory), so the
-suite's cases with a `Mode` entry are not run.
+come in the order of §13.3 (`fileTarget`, `inPackage`, `resolveImport`); a
+message about one shows it as written (cut at 40 characters) and then the
+path it resolves to from the root, never cut (`importShown`, `../…` above the
+root). The tree has no permissions (`Tree.listable` holds of every
+directory), so the suite's cases with a `Mode` entry are not run.
+
+The entry file (§13.3, "Identity"): after the root option, the names on its
+path from the root must be path names as an import spells them
+(`entryNameFault`, checked in `baseRes`: `import-not-found` before it is
+read). A package's `schema.haus` as the entry file (its directory lists
+`package.haus`, `entryPkgDir`) is loaded as that package's copy
+(`entryTarget`): its manifest is read, it imports no files, and it is one of
+the schema's packages, given by its directory (`withEntry`): a copy of its
+name in a folder is replaced by it, and one given by its directory must be
+byte for byte the same (`checkEntryCopies`, else `duplicate-package`).
+Messages name it by its directory's path from the root's parent
+(`entryShown`). This step only reads a package's own files and leaves the
+loading state alone (`entryTarget_spec`, `entryTarget_at`, `NI.entryTarget`,
+`Keeps.entryTarget`), so the theorems below cover it; with folders, both runs
+get the same target and still wider packages (`EntryRes.wider`).
 
 The resolver sees the tree only through `look`, which tells kinds, names,
 links and real paths but never a file's bytes, and `openFile`, which records

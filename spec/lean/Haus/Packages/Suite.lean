@@ -249,6 +249,46 @@ private def common : Value := pkg "vendor/common" "@acme/common" "1.0.0" "type A
   lnk "app/node_modules" "node_modules",
   pkg "node_modules/@acme/common" "@acme/common" "1.0.0" "type Address = { city: String }"] (mode := { npm := true }) == "import-not-found"
 
+/-- Resolving the entry file `root` in the tree of `files`: the packages, or the error's code and message. -/
+private def runAt (files : List Value) (root : String) (mode : Mode := { npm := false }) (rootOpt : Option Path := none) :
+    String :=
+  match files.foldlM addFile [] with
+  | .error e => s!"bad tree: {e}"
+  | .ok es =>
+    match (resolveIn ⟨es⟩ { mode, root := rootOpt } (splitPath root)).result with
+    | .ok ps => s!"ok {ps}"
+    | .error e => s!"{e.code.name}: {e.message}"
+
+private def orders (dir version schema : String) : Value := pkg dir "@acme/orders" version schema
+
+-- A package's schema.haus as the entry file, and a copy given by its directory that is byte for byte the same: one package.
+#guard runAt [orders "vendor/orders" "1.0.0" "type Order = Int", orders "other/orders" "1.0.0" "type Order = Int"]
+  "vendor/orders/schema.haus" { npm := false, packages := [["other", "orders"]] } == "ok [@acme/orders@1.0.0]"
+-- The same version with another schema.haus: a second package, named by the entry's directory from the root's parent.
+private def twoOrders : String :=
+  runAt [orders "vendor/orders" "1.0.0" "type Order = Int", orders "other/orders" "1.0.0" "type Order = String"]
+    "vendor/orders/schema.haus" { npm := false, packages := [["other", "orders"]] }
+#guard twoOrders.startsWith "duplicate-package" && contains twoOrders "in orders, the schema file's" &&
+  contains twoOrders "with other files"
+-- The entry's package is named by its directory's path from the root's parent: proj/vendor/orders with the root proj.
+#guard contains (runAt [f "proj/vendor/orders/package.haus" "{ name: \"orders\", version: \"1.0.0\" }",
+    f "proj/vendor/orders/schema.haus" "type Order = Int"] "proj/vendor/orders/schema.haus" (rootOpt := some ["proj"]))
+  "the package.haus of proj/vendor/orders"
+-- A schema.haus whose directory has no package.haus is a file, with no package.
+#guard runAt [f "x/schema.haus" "type Root = Int"] "x/schema.haus" == "ok []"
+-- The names on the entry's path are checked after the root option: a root that doesn't contain the entry comes first.
+#guard (runAt [f "a b/app.schema.haus" "type Root = Int", f "lib/x.schema.haus" "type X = Int"] "a b/app.schema.haus"
+  (rootOpt := some ["lib"])).startsWith "import-outside-root"
+#guard (runAt [f "a b/app.schema.haus" "type Root = Int"] "a b/app.schema.haus" (rootOpt := some [])).startsWith
+  "import-not-found"
+-- Names above the root are not on the entry's path from the root.
+#guard runAt [f "a b/app.schema.haus" "type Root = Int"] "a b/app.schema.haus" == "ok []"
+-- An import above the root: its path from the root, computed on the text, starts with `..`.
+#guard contains (runAt [f "proj/app/a.schema.haus" "import ../../elsewhere/s (S)\ntype Root = S"] "proj/app/a.schema.haus")
+  "(../../elsewhere/s.schema.haus from the root)"
+#guard contains (runAt [f "proj/app/a.schema.haus" "import ../../elsewhere/s (S)\ntype Root = S"] "proj/app/a.schema.haus"
+  (rootOpt := some ["proj"])) "(../elsewhere/s.schema.haus from the root)"
+
 end Examples
 
 end Haus.Packages.Suite
