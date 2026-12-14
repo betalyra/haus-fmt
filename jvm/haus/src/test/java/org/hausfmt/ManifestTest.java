@@ -344,6 +344,12 @@ class ManifestTest {
   void messagesShowNoAbsolutePaths() throws IOException {
     Path missing = temp.toRealPath().resolve("vendor/missing");
     HausException e = fails("import-not-found", () -> HausPackage.read(missing));
+    if (!missing.getRoot().equals(Path.of("").toAbsolutePath().getRoot())) {
+      // On Windows the temporary directory can be on another drive than the working directory (CI:
+      // C: and D:), where no relative path reaches it: it is shown as the application gave it.
+      assertTrue(e.getMessage().contains(missing.toString()), e.getMessage());
+      return;
+    }
     assertRelative(e);
     assertTrue(e.getMessage().contains("vendor/missing"), e.getMessage());
     write(temp.resolve("bad/package.haus"), "{ name: \"acme\" }");
