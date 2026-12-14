@@ -469,6 +469,45 @@ theorem givenPackages_spec :
 theorem baseOf_spec {P : St → Prop} {real : Path} : Triple env P (baseOf root real) (fun _ => P) P := by
   unfold baseOf; tdone
 
+/-- Comparing the entry file's package with a copy given by its directory reads only their own files. -/
+theorem checkEntryCopies_spec {dir : Path} {shown : String} {m : Manifest} {gs : List Given} (hd : PkgDir env.tree dir) :
+    Triple env (K env root j) (checkEntryCopies dir shown m gs) (fun _ => K env root j) (K env root j) := by
+  unfold checkEntryCopies
+  apply Triple.bind_cfg
+  refine Triple.bind (Triple.forIn (fun _ _ => K env root j) ?_ fun _ _ h => h) fun _ => ?_
+  · intro g rest b _
+    dsimp only
+    split
+    · refine Triple.bind manifestOf_spec fun gm => ?_
+      apply Triple.pre_and; intro hgm
+      split
+      · rename_i gm'
+        have hgd : PkgDir env.tree g.dir := hgm rfl
+        refine Triple.bind (Triple.mono (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr (Or.inl hd)))
+          (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h)) fun _ => ?_
+        refine Triple.bind (Triple.mono (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr (Or.inl hgd)))
+          (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h)) fun _ => ?_
+        tdone
+      · tdone
+    · tdone
+  · tdone
+
+/-- The first target reads only a package's own files, and is the entry file or a package's copy. -/
+theorem entryTarget_spec {real base : Path} {gs : List Given} :
+    Triple env (K env root j) (entryTarget real base gs)
+      (fun r s => K env root j s ∧ (r.1 = .file real ∨ ∃ d, r.1 = .copy d)) (K env root j) := by
+  unfold entryTarget
+  apply Triple.bind_look
+  split
+  · exact Triple.pure fun _ h => ⟨h, Or.inl rfl⟩
+  · rename_i dir _
+    dsimp only
+    refine Triple.bind manifestOf_spec fun mo => ?_
+    apply Triple.pre_and; intro hmo
+    split
+    · exact Triple.bind (checkEntryCopies_spec (hmo rfl)) fun _ => Triple.pure fun _ h => ⟨h, Or.inr ⟨dir, rfl⟩⟩
+    · tdone
+
 theorem main_spec : Triple env (K env root 0) (main root w) (fun _ => K env root 0) (K env root 0) := by
   unfold main
   refine Triple.bind givenPackages_spec fun r => ?_
@@ -483,8 +522,13 @@ theorem main_spec : Triple env (K env root 0) (main root w) (fun _ => K env root
     · tdone
     · rename_i hkind
       refine Triple.bind baseOf_spec fun base => ?_
+      refine Triple.bind entryTarget_spec fun entry => Triple.pre_and fun he => ?_
       apply Triple.bind_cfg
-      exact Triple.bind (Triple.withReader (load_spec _ _ 0 ⟨by simpa using hkind, Or.inr hreal⟩)) fun _ => Triple.pure fun _ h => h
+      have hT : GoodTarget { env with given := entry.2, base } root entry.1 := by
+        rcases he with he | ⟨d, he⟩ <;> rw [he]
+        · exact ⟨by simpa using hkind, Or.inr hreal⟩
+        · trivial
+      exact Triple.bind (Triple.withReader (load_spec _ _ 0 hT)) fun _ => Triple.pure fun _ h => h
   · intro s hs
     rw [go_bind]
     exact hs

@@ -538,7 +538,9 @@ struct RuleLoadCostTests {
         ),
     ]
 
-    @Test(arguments: families.indices)
+    /// One after another: CI's `swift test` is a debug build on a shared runner, where cases run side by side
+    /// took 4 s for what takes under a second here. 10 s still catches the old methods (minutes).
+    @Test(.serialized, arguments: families.indices)
     func theAnalysisFamiliesLoadFast(_ i: Int) throws {
         // spec/rules.md §9.6: O(N + P² + P × R) row operations per use.
         let (name, text) = Self.families[i]
@@ -551,7 +553,7 @@ struct RuleLoadCostTests {
             // Two readings of the empty text of a part: found at once, never a set of 2^31 of them.
             #expect(name == "empty readings" && error.code == .ruleInvalid, "\(name): \(error.code)")
         }
-        #expect(clock.now - start < .seconds(3), "\(name)")
+        #expect(clock.now - start < .seconds(10), "\(name)")
     }
 
     @Test func theMaskedSearchKeepsTheVerdicts() throws {

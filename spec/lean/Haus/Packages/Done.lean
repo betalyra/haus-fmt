@@ -951,6 +951,47 @@ theorem givenPackages_at {κ : Core} : Triple env (At env κ) givenPackages (fun
         | tstep)
     · tdone
 
+/-- Comparing the entry file's package with the copies given leaves the core alone and the caches truthful. -/
+theorem checkEntryCopies_at {κ : Core} {dir : Path} {shown : String} {m : Manifest} {gs : List Given} :
+    Triple env (At env κ) (checkEntryCopies dir shown m gs) (fun _ => At env κ) (At env κ) := by
+  unfold checkEntryCopies
+  apply Triple.bind_cfg
+  refine Triple.bind (Triple.forIn (fun _ _ => At env κ) ?_ fun _ _ h => h) fun _ => ?_
+  · intro g rest b _
+    repeat (first
+      | with_reducible refine (Triple.bind (Pure.keep Pure.manifestOf) fun _ => ?_)
+      | with_reducible refine (Triple.bind (Pure.keep Pure.openPackageFile) fun _ => ?_)
+      | tstep)
+  · tdone
+
+/--
+What `entryTarget` gives, as the tree says: the entry file, with the packages
+given; or, when the entry file is a package's `schema.haus`, that package's
+copy, with the packages given and the package (`withEntry`).
+-/
+def EntryRes (V : View) (real base : Path) (gs : List Given) (r : Target × List Given) : Prop :=
+  (entryPkgDir V.tree real = none ∧ r = (.file real, gs)) ∨
+  ∃ dir m, entryPkgDir V.tree real = some dir ∧ manifestV V dir = some (some m) ∧
+    r = (.copy dir, withEntry gs { dir, shown := entryShown base dir, name := m.name, byDir := true })
+
+/-- The first target leaves the core alone and the caches truthful, and is what the tree says (`EntryRes`). -/
+theorem entryTarget_at {κ : Core} {real base : Path} {gs : List Given} :
+    Triple env (At env κ) (entryTarget real base gs) (fun r s => At env κ s ∧ EntryRes env.view real base gs r)
+      (At env κ) := by
+  unfold entryTarget
+  apply Triple.bind_look
+  split
+  · rename_i h
+    exact Triple.pure fun _ hs => ⟨hs, Or.inl ⟨h, rfl⟩⟩
+  · rename_i dir h
+    dsimp only
+    refine Triple.bind (Triple.mono (Pure.manifestOf (env := env) (dir := dir) (shown := entryShown base dir) κ)
+      (fun _ h => h) (fun _ _ h => h) (fun _ h => h.1)) fun mo => Triple.pre_and fun hm => ?_
+    split
+    · rename_i m
+      exact Triple.bind checkEntryCopies_at fun _ => Triple.pure fun _ hs => ⟨hs, Or.inr ⟨dir, m, h, hm, rfl⟩⟩
+    · tdone
+
 end Good
 
 end Haus.Packages
