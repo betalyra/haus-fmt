@@ -17,7 +17,7 @@ import { Rng } from "./generate.ts"
 import { caseRecord, Generator, onlyNamed, type Env, type Type } from "./schema-gen.ts"
 import { codecStats } from "./codec.ts"
 import {
-  caseLine, codecRunner, effectRunner, go, jvm, lean, ocaml, python, roc, rust, rustCheck, schemaTexts, swift, typescriptRunner, zig, type Outcome, type SchemaCase, type SchemaRunner,
+  caseLine, codecRunner, effectRunner, go, jvm, lean, ocaml, python, roc, rust, rustCheck, schemaTexts, swift, typescriptRunner, unfuzzed, zig, type Outcome, type SchemaCase, type SchemaRunner,
 } from "./schema-runners.ts"
 
 const root = new URL("../..", import.meta.url).pathname
@@ -46,7 +46,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const suites = SCHEMA_DIRS.flatMap((dir) => {
     const p = spawnSync(process.execPath, [join(root, "spec/lean/scripts/schema-types.ts"), dir], { encoding: "utf8", maxBuffer: 1 << 28 })
     if (p.status !== 0) throw new Error(`schema-types.ts ${dir}: ${p.stderr}`)
-    return JSON.parse(p.stdout).suites as { name: string; defs?: [string, Type][]; error?: string }[]
+    return (JSON.parse(p.stdout).suites as { name: string; defs?: [string, Type][]; error?: string }[]).filter((s) => !unfuzzed(s.name))
   })
   const typesFile = join(out, "types.json")
   writeFileSync(typesFile, JSON.stringify({ suites }))
