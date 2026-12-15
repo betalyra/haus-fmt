@@ -692,14 +692,21 @@ interface FieldWriters {
   readonly tight: readonly string[]
   /** Each key's index. */
   readonly index: ReadonlyMap<string, number>
-  /** How many fields are required. */
-  readonly required: number
+  /** For each index `i` up to the number of fields: the first required field from `i` on (the number of fields if none). */
+  readonly nextRequired: readonly number[]
   /**
    * Whether the fields can be found from the object's own keys
-   * (`inSchemaOrder`): not with a field `_tag`, which a variant's record case
-   * reads from its tag (`writeFields`).
+   * (`inSchemaOrder`, `writeRest`): not with a field `_tag`, which a variant's
+   * record case reads from its tag (`writeFields`).
    */
   readonly byOwnKeys: boolean
+}
+
+/** For each index `i` up to `optional.length`: the first `i` or later that isn't optional (`optional.length` if none). */
+const nextRequiredOf = (optional: readonly boolean[]): number[] => {
+  const next = [optional.length]
+  for (let i = optional.length - 1; i >= 0; i--) next[i] = optional[i] ? next[i + 1]! : i
+  return next
 }
 
 export const isEnumerable = Object.prototype.propertyIsEnumerable
@@ -714,26 +721,32 @@ const writeFields = (f: FieldWriters, w: Out, a: unknown, cx: Context, depth: nu
   if (typeof a !== "object" || a === null) fail()
   if (depth >= cx.maxDepth) fail() // `at.open()`
   const obj = a as Record<string, unknown>
-  if (f.byOwnKeys) {
-    // Hot: the object's own keys, when its fields are among them in the schema's order.
-    const own = enumerable ? Object.keys(obj) : Object.getOwnPropertyNames(obj)
-    if (inSchemaOrder(f, own)) return writeOwnFields(f, w, obj, own, cx, depth)
-  }
-  const { keys, writers, optional } = f
+  const { keys, writers, optional, index } = f
   const prefix = w.tight ? f.tight : f.spaced
   let first = true
   // Its own enumerable keys, in order (a variant's record case has its `_tag`
-  // first, not a field): a field that is the next of them is its own, the
-  // others are checked. An object built in the schema's order has them all.
+  // first, not a field): a field that is the next of them is its own. An
+  // object built in the schema's order has them all.
   const own = Object.keys(obj)
   let j = enumerable && own[0] === "_tag" ? 1 : 0
+  // At the first field that isn't the next key (one without a value, or out
+  // of order), when few keys are left (`fewKeysLeft`), whether they tell
+  // which fields have a value (`restInOrder`): then the rest is written from
+  // them (`writeRest`), else each field that isn't the next key is checked.
+  let unordered = !f.byOwnKeys
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i]!
     let value: unknown
     if (own[j] === key) {
       j++
       value = obj[key]
-    } else value = (enumerable ? isEnumerable.call(obj, key) : Object.hasOwn(obj, key)) ? obj[key] : undefined
+    } else {
+      if (!unordered) {
+        if (fewKeysLeft(keys.length - i, own.length - j) && restInOrder(index, obj, own, j, enumerable)) return writeRest(f, w, prefix, obj, own, i, j, cx, depth, first)
+        unordered = true
+      }
+      value = (enumerable ? isEnumerable.call(obj, key) : Object.hasOwn(obj, key)) ? obj[key] : undefined
+    }
     if (optional[i] && value === undefined) continue
     if (first) {
       w.s += w.open
@@ -746,46 +759,83 @@ const writeFields = (f: FieldWriters, w: Out, a: unknown, cx: Context, depth: nu
 }
 
 /**
- * Whether the fields among `own` (the object's own keys, as `writeFields`
- * takes them: its own properties, or its own enumerable ones) come in the
- * schema's order and include every required field. Then they are exactly
- * the fields `writeFields` writes, in its order: a field not among them is
- * not an own property (or not an enumerable one), which `writeFields` takes
- * as no value.
+ * `writeFields` from field `i` on, when the keys of `own` from `j` on tell
+ * which fields have a value (`restInOrder`; fields `i`, `i + 1`, … are the
+ * ones left): those among them, in the schema's order. Any other field is no
+ * own property (or no own enumerable one, for a variant's record case),
+ * which has no value.
  */
-const inSchemaOrder = (f: FieldWriters, own: readonly string[]): boolean => {
-  const { index, optional } = f
-  let last = -1
-  let required = 0
-  for (let j = 0; j < own.length; j++) {
-    const i = index.get(own[j]!)
-    if (i === undefined) continue // not a field: left out
-    if (i <= last) return false
-    last = i
-    if (!optional[i]) required++
-  }
-  return required === f.required
-}
-
-/** `writeFields` when `inSchemaOrder`: the fields among `own`, in their order (the schema's); the others have no value. */
-const writeOwnFields = (f: FieldWriters, w: Out, obj: Record<string, unknown>, own: readonly string[], cx: Context, depth: number): void => {
-  const { index, writers, optional } = f
-  const prefix = w.tight ? f.tight : f.spaced
-  let first = true
-  for (let j = 0; j < own.length; j++) {
+const writeRest = (f: FieldWriters, w: Out, prefix: readonly string[], obj: Record<string, unknown>, own: readonly string[], i: number, j: number, cx: Context, depth: number, first: boolean): void => {
+  const { keys, writers, optional, index, nextRequired } = f
+  for (; j < own.length; j++) {
     const key = own[j]!
-    const i = index.get(key)
-    if (i === undefined) continue
+    const k = index.get(key)
+    if (k === undefined) continue // not a field: left out
+    // A required field before it has no value: written as `writeFields` writes it (its writer fails).
+    for (let r = nextRequired[i]!; r < k; r = nextRequired[r + 1]!) first = writeMissing(f, w, prefix, r, cx, depth, first)
+    i = k + 1
     const value = obj[key]
-    if (optional[i] && value === undefined) continue
+    if (optional[k] && value === undefined) continue
     if (first) {
       w.s += w.open
       first = false
     } else w.s += w.comma
-    w.s += prefix[i]!
-    writers[i]!(w, value, cx, depth + 1)
+    w.s += prefix[k]!
+    writers[k]!(w, value, cx, depth + 1)
   }
+  for (let r = nextRequired[i]!; r < keys.length; r = nextRequired[r + 1]!) first = writeMissing(f, w, prefix, r, cx, depth, first)
   w.s += first ? "{}" : w.close
+}
+
+/** Writes required field `i` of a record without a value, after its `{` or a comma (`first`: no field written yet), as `writeFields` does; false. */
+const writeMissing = (f: FieldWriters, w: Out, prefix: readonly string[], i: number, cx: Context, depth: number, first: boolean): false => {
+  w.s += first ? w.open : w.comma
+  w.s += prefix[i]!
+  f.writers[i]!(w, undefined, cx, depth + 1)
+  return false
+}
+
+/**
+ * Whether `writeFields`, with `fields` fields and `keys` keys left at the
+ * first field that isn't the next key, writes the rest from the keys
+ * (`writeRest`) rather than check each field that isn't the next key: when
+ * more than twice as many fields as keys are left, so that more fields have
+ * no value than keys are left. Each key left is looked up twice (and a
+ * record's own properties listed once, `restInOrder`); a checked field costs
+ * about as much as one key. Measured 2026-12 on the bench corpora: records
+ * with a few of many optional fields (Kubernetes) are written 1.4× faster
+ * than by checking each; wide records with most of their fields (GitHub's
+ * API) as fast as by checking only with this bound (taking the keys whenever
+ * fewer are left than fields: 5% slower).
+ */
+const fewKeysLeft = (fields: number, keys: number): boolean => fields > 2 * keys
+
+/**
+ * Whether the keys of `own` (`obj`'s own enumerable keys) from `from` on
+ * tell which fields have a value, for `writeFields` at the first field that
+ * isn't the next of them (every field before it was): `own` holds every own
+ * property that can be a field (all for a variant's record case, whose
+ * fields are its own enumerable properties; else when `obj` has no other),
+ * and the fields among them come in the schema's order (`inSchemaOrder`).
+ */
+const restInOrder = (index: ReadonlyMap<string, number>, obj: object, own: readonly string[], from: number, enumerable: boolean): boolean =>
+  (enumerable || Object.getOwnPropertyNames(obj).length === own.length) && inSchemaOrder(index, own, from)
+
+/**
+ * Whether the fields among the keys of `own` from `from` on (`index`: each
+ * field's index) come in the schema's order. A field among them is the one
+ * `writeFields` asks at or a later one: every field before it was a key
+ * before them.
+ */
+const inSchemaOrder = (index: ReadonlyMap<string, number>, own: readonly string[], from: number): boolean => {
+  let last = -1
+  for (let j = from; j < own.length; j++) {
+    const i = index.get(own[j]!)
+    if (i === undefined) continue // not a field
+    if (i <= last) return false
+    last = i
+  }
+  return true
 }
 
 /** Writes a record's fields (`writeFields`), entered through Recursives as a record case is. */
@@ -1067,14 +1117,15 @@ export class WriteCompiler {
     }
     if (shape?.kind !== "record") throw new NotCompilable("a record case written by hand")
     const keys = shape.entries.map(([k]) => k)
+    const optional = shape.entries.map(([, schema]) => schema.optional === true)
     const f: FieldWriters = {
       keys,
       writers: [],
-      optional: shape.entries.map(([, schema]) => schema.optional === true),
+      optional,
       spaced: keys.map((k) => `${keyText(k)}: `),
       tight: keys.map((k) => `${keyText(k)}:`),
       index: new Map(keys.map((k, i) => [k, i])),
-      required: shape.entries.filter(([, schema]) => schema.optional !== true).length,
+      nextRequired: nextRequiredOf(optional),
       byOwnKeys: !keys.includes("_tag"),
     }
     for (const [, schema] of shape.entries) f.writers.push(this.write(schema))

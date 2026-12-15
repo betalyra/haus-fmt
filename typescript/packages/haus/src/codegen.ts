@@ -79,16 +79,22 @@ const runtime = () => ({
   Secret,
   quote,
   keyText,
-  ownFieldsInOrder,
+  keysTellFields,
 })
 
 /**
- * Whether every key of `own` from `from` on is a field (`index`: each
- * field's index) and they come in the schema's order. Then a generated
- * record writer, matching its fields against `own` in order, knows a field
- * that isn't the next of them is no own property (`fieldWriterBody`).
+ * Whether the keys of `own` (`a`'s own enumerable keys) from `from` on tell
+ * which fields have a value, for a generated record writer at the first
+ * field that isn't the next of them (`fieldWriterBody`; every field before
+ * it was a key before them): when `own` holds every own property that can
+ * be a field (all for a variant's record case, whose fields are its own
+ * enumerable properties; else when `a` has no other), every key from `from`
+ * on is a field (`index`: each field's index) and they come in the schema's
+ * order. Then a field that isn't the next of them is no own property; else
+ * each such field is checked.
  */
-const ownFieldsInOrder = (index: ReadonlyMap<string, number>, own: readonly string[], from: number): boolean => {
+const keysTellFields = (index: ReadonlyMap<string, number>, a: object, own: readonly string[], from: number, enumerable: boolean): boolean => {
+  if (!enumerable && Object.getOwnPropertyNames(a).length !== own.length) return false
   let last = -1
   for (let j = from; j < own.length; j++) {
     const i = index.get(own[j]!)
@@ -100,7 +106,7 @@ const ownFieldsInOrder = (index: ReadonlyMap<string, number>, own: readonly stri
 
 let rt: ReturnType<typeof runtime> | undefined
 
-const PRELUDE = `"use strict"\nconst { fail, HOLE, readValue, readVariantAfter, recursionOf, unknownOf, At, checkedValue, isMaybe, isEnumerable, hasOwn, define, Out, Secret, quote, keyText, ownFieldsInOrder } = rt\n`
+const PRELUDE = `"use strict"\nconst { fail, HOLE, readValue, readVariantAfter, recursionOf, unknownOf, At, checkedValue, isMaybe, isEnumerable, hasOwn, define, Out, Secret, quote, keyText, keysTellFields } = rt\n`
 
 /**
  * A function made from the generated source: `(rt, env) => { roots, made }`,
@@ -657,14 +663,16 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
       "  const tight = w.tight",
       "  let v, x, t",
     ]
-    // Its own keys (its own enumerable ones for a variant's record case, which has its `_tag` first, not a field).
-    // When they are all fields, in the schema's order (`exact`), a field that isn't the next of them has no value.
-    if (shape.entries.length > 0) {
-      const keys = shape.entries.map(([k]) => k)
-      lines.push("  const ks = enumerable ? Object.keys(a) : Object.getOwnPropertyNames(a)", '  let j = enumerable && ks[0] === "_tag" ? 1 : 0')
+    // Its own enumerable keys, in order (a variant's record case has its `_tag` first, not a field).
+    // At the first field that isn't the next of them, whether the rest tell which fields have a value
+    // (`exact`, from `keysTellFields`): then a field that isn't the next of them has none.
+    const keys = shape.entries.map(([k]) => k)
+    if (keys.length > 0) {
+      lines.push("  const ks = Object.keys(a)", '  let j = enumerable && ks[0] === "_tag" ? 1 : 0')
       // A field `_tag` of a variant's record case is read from its tag: always checked.
-      lines.push(keys.includes("_tag") ? "  const exact = false" : `  const exact = ownFieldsInOrder(${this.ref(new Map(keys.map((k, i) => [k, i])), `the keys ${JSON.stringify(keys)}`)}, ks, j)`)
+      lines.push(keys.includes("_tag") ? "  const exact = false" : "  let exact")
     }
+    const index = keys.length === 0 || keys.includes("_tag") ? "" : this.ref(new Map(keys.map((k, i) => [k, i])), `the keys ${JSON.stringify(keys)}`)
     // Whether something was written before a field: no, yes, or only known when writing.
     let written: "no" | "yes" | "maybe" = "no"
     const usesFirst = shape.entries.some(([, schema]) => schema.optional === true)
@@ -678,7 +686,8 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
       const before = written === "no" ? prefix("{", text) : written === "yes" ? prefix(",", text) : `(first ? ${prefix("{", text)} : ${prefix(",", text)})`
       const write = `${this.writeAfter(schema, "v", before)}${usesFirst ? "; first = false" : ""}`
       // The next of its own keys, in order: its own field (an object built in the schema's order has every one); else none if `exact`, else checked.
-      lines.push(`  v = ks[j] === ${k} ? (j++, a${member(key)}) : exact ? undefined : (enumerable ? isEnumerable.call(a, ${k}) : hasOwn(a, ${k})) ? a${member(key)} : undefined`)
+      const exact = index === "" ? "exact" : `(exact ??= keysTellFields(${index}, a, ks, j, enumerable))`
+      lines.push(`  v = ks[j] === ${k} ? (j++, a${member(key)}) : ${exact} ? undefined : (enumerable ? isEnumerable.call(a, ${k}) : hasOwn(a, ${k})) ? a${member(key)} : undefined`)
       if (schema.optional === true) {
         lines.push(`  if (v !== undefined) { ${write} }`)
         if (written === "no") written = "maybe"
