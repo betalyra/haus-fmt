@@ -372,6 +372,52 @@ describe("schemas in code", () => {
     encodeSame(h.Record({ _tag: h.Optional(h.String), a: h.Int32 }), { a: 1, _tag: "x" })
   })
 
+  it("records with a few of many fields: the rest written from the object's own keys, or each field checked", () => {
+    // At the first field that isn't the next own key, with more than twice as many fields as keys
+    // left, the writers take the rest from the keys when their fields come in the schema's order
+    // (and, for a record, it has no other own properties); else they check each field.
+    const o = h.Optional(h.Int32)
+    const Wide = h.Record({ a: o, b: o, c: o, d: h.Int32, e: o, f: o, g: h.Maybe(h.Int32), h: o, i: o, j: o })
+    const none = h.Maybe.none
+    const some = h.Maybe.some(1)
+    // Required fields `d` and `g` with values, the rest left out, in the schema's order, or not.
+    for (const value of [
+      { d: 1, g: none }, { a: 1, d: 2, g: some }, { a: 1, b: 2, d: 3, g: none, j: 4 }, { d: 1, g: none, i: 2 },
+      { d: 1, x: 2, g: none }, { y: 0, d: 1, g: none, z: 3 }, { d: 1, g: none, e: undefined, j: undefined }, { a: undefined, d: 1, g: none },
+      { g: none, d: 1 }, { j: 1, d: 2, g: none }, { a: 1, g: none, d: 2 }, { d: 1, g: none, _tag: "x" },
+    ]) encodeSame(Wide, value)
+    // A required field left out (before, between or after the keys), or without a value.
+    for (const value of [{ g: none }, { d: 1 }, { a: 1, j: 2 }, {}, { d: undefined, g: none }, { e: 1, g: none }, { a: 1, d: 1, i: 1 }]) encodeSame(Wide, value)
+    // Inherited, hidden (own but not enumerable: a record's field, not a variant record case's), getters.
+    encodeSame(Wide, Object.assign(Object.create({ a: 5, e: 6 }), { d: 1, g: none }))
+    encodeSame(Wide, Object.defineProperty({ d: 1, g: none }, "e", { value: 7, enumerable: false }))
+    encodeSame(Wide, Object.defineProperty({ d: 1, g: none }, "x", { value: 7, enumerable: false }))
+    encodeSame(Wide, Object.defineProperty({ d: 1, g: none }, "h", { get: () => 8, enumerable: true }))
+    encodeSame(Wide, Object.defineProperty({ d: 1 }, "g", { get: () => none, enumerable: false }))
+    encodeSame(Wide, new (class { d = 1; g = none; get e() { return 9 } })())
+    encodeSame(Wide, Object.assign(Object.create(null) as object, { b: 1, d: 2, g: none }))
+    encodeSame(Wide, Object.assign([], { d: 1, g: none }))
+    const Cases = h.Variant({ W: Wide, N: h.Unit })
+    for (const value of [
+      { _tag: "W", d: 1, g: none }, { _tag: "W", a: 1, d: 2, g: none }, { d: 1, _tag: "W", g: none }, { d: 1, g: none, _tag: "W" },
+      { _tag: "W", g: none, d: 1 }, { _tag: "W", d: 1, x: 1, g: none }, { _tag: "W", g: none },
+    ]) encodeSame(Cases, value)
+    encodeSame(Cases, Object.defineProperty({ _tag: "W", d: 1, g: none }, "e", { value: 7, enumerable: false }))
+    encodeSame(Cases, Object.defineProperty({ _tag: "W", g: none }, "d", { value: 1, enumerable: false }))
+    // Integer-like keys come first, in their order, whatever the schema's.
+    const Numbered = h.Record({ z: o, 10: o, y: o, 2: o, x: h.Int32, w: o, v: o, 1: o })
+    for (const value of [{ x: 1 }, { 2: 1, x: 2 }, { 10: 1, x: 2 }, { x: 1, 1: 2 }, { 10: 1, 2: 2, x: 3 }, { z: 1, x: 2, 1: 3 }]) encodeSame(Numbered, value)
+    // A field `_tag`: checked, as before.
+    const Tagged = h.Variant({ T: h.Record({ a: o, b: o, c: o, d: o, e: o, _tag: o, f: h.Int32 }), N: h.Unit })
+    for (const value of [{ _tag: "T", f: 1 }, { _tag: "T", a: 1, f: 2 }, { f: 1, _tag: "T" }]) encodeSame(Tagged, value)
+    // Nested, against the depth and step limits.
+    const Nested = h.Record({ a: o, b: o, c: o, d: o, inner: h.Optional(Wide), e: o, f: o })
+    for (const limits of [{}, { maxDepth: 1 }, { maxDepth: 2 }, { maxSteps: 2 }, { maxSteps: 4 }, { maxSteps: 5 }]) {
+      encodeSame(Nested, { inner: { d: 1, g: some } }, limits)
+      encodeSame(Nested, { b: 1, inner: { a: 1, d: 1, g: none }, f: 2 }, limits)
+    }
+  })
+
   it("a schema that is only itself fails on first use as it does on the generic path", () => {
     // Built ahead by the compiler, a failing build is tried again on the generic path. (Each path
     // gets its own schema: on both, a second use says "used while it is being built" instead.)
