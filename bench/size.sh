@@ -7,12 +7,13 @@
 #
 #   bench/size.sh                  # writes bench/results/size-<date>-<commit>/
 #
-# Environment: BENCH_SOURCES (default github-rest,vega-lite,kubernetes,stripe,bfcl,geojson:
-# every source but gh-archive, which holds people's names), BENCH_COMMIT.
+# Environment: BENCH_SOURCES (default github-rest,vega-lite,kubernetes,stripe,geojson:
+# every source but gh-archive, which holds people's names, and bfcl, whose live
+# categories are user-contributed queries: left out until that is settled), BENCH_COMMIT.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-sources=${BENCH_SOURCES:-github-rest,vega-lite,kubernetes,stripe,bfcl,geojson}
+sources=${BENCH_SOURCES:-github-rest,vega-lite,kubernetes,stripe,geojson}
 commit=${BENCH_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 dest=bench/results/size-$(date -u +%Y-%m-%dT%H%MZ)-$(printf %.12s "$commit")

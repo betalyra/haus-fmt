@@ -9,7 +9,7 @@ A first, small benchmark of haus against JSON:
 bench/
   sources.haus            the manifest (one, shared)
   package.json, main.*.ts the TypeScript program (one Effect CLI, entries per runtime) and its dependencies
-  size/                   TypeScript: fetch, convert, tokens, compress, report (src/), the hand-written BFCL schema (schemas/)
+  size/                   TypeScript: fetch, convert, tokens, compress, report (src/)
   speed/
     ts/                   TypeScript speed: tinybench (speed.ts, the `speed` command of the same CLI)
     rust/                 Rust speed: criterion (its own Cargo crate, outside the rust/ workspace)
@@ -29,7 +29,6 @@ The data is real, from seven sources in five categories, each measured and repor
 | API responses | **`stripe`** | the example objects of Stripe's fixtures file ([stripe/openapi](https://github.com/stripe/openapi), MIT) | generated from Stripe's OpenAPI 3.0 description |
 | Configuration | **`vega-lite`** | every example specification of [Vega-Lite](https://github.com/vega/vega-lite) (BSD-3-Clause) | generated from Vega-Lite's JSON Schema (draft-07) |
 | Configuration | **`kubernetes`** | every YAML manifest of [kubernetes/examples](https://github.com/kubernetes/examples) (Apache-2.0), one document per YAML document | generated from the OpenAPI v3 description of Kubernetes v1.37.2 (Apache-2.0) |
-| LLM tool calls | **`bfcl`** | the single-turn entries of the [Berkeley Function Calling Leaderboard](https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard) (Apache-2.0): function definitions, question and expected call | **hand-written** (`size/schemas/bfcl.schema.haus`): BFCL has none |
 | Events and logs | **`gh-archive`** | ~2,000 public GitHub events of one hour of [GH Archive](https://www.gharchive.org), stratified by event type; also measured as one stream (JSON Lines against a haus stream) | the event schemas of GitHub's OpenAPI description |
 | Geo (number-heavy) | **`geojson`** | the 177 country features of Natural Earth's 1:110m admin-0 countries ([nvkelso/natural-earth-vector](https://github.com/nvkelso/natural-earth-vector), public domain) | the GeoJSON Feature JSON Schema ([geojson/schema](https://github.com/geojson/schema), MIT) |
 
@@ -57,7 +56,7 @@ Or step by step:
 | build the bindings | `pnpm --filter haus-bench prepare-haus` | ~10 s | `typescript/packages/{haus,effect}/dist/` |
 | download | `pnpm --filter haus-bench fetch` | ~1 min (~140 MB, once) | `bench/.data/` |
 | convert | `pnpm --filter haus-bench convert` | ~15 s | `bench/.out/<source>/corpus.json`, `<source>.schema.haus`, `<source>-strings.schema.haus`, `<source>.haus`; the exported corpus `bench/.out/<source>/corpus/` ([below](#the-exported-corpus)), with the schema as a JSON Schema too |
-| tokens | `pnpm --filter haus-bench tokens` | ~15 min (4 tokenizers × 7 sources; bfcl and gh-archive are most of it) | `bench/.out/<source>/tokens.json` |
+| tokens | `pnpm --filter haus-bench tokens` | ~15 min (4 tokenizers × the sources; gh-archive is most of it) | `bench/.out/<source>/tokens.json` |
 | compress | `pnpm --filter haus-bench compress` | ~3 min (brotli 11 is most of it) | `bench/.out/<source>/compression.json` |
 | speed (TypeScript) | `pnpm --filter haus-bench speed` | ~8 min (21 tasks × 2.5 s × 7 sources, and building the JSON validators and writers and the checks before timing: fast-json-stringify takes ~25 s for Stripe's 173 types; `--quick` alone takes ~3 min) | `bench/.out/<source>/speed-typescript.json` |
 | speed (Rust) | `pnpm --filter haus-bench speed-rust`, or `cargo bench` in `bench/speed/rust/` | ~7 min (11 tasks × ~4.5 s × 7 sources, and the first build) | `bench/.out/<source>/speed-rust.json` |
@@ -189,7 +188,6 @@ The steps are [Effect](https://effect.website) programs (Effect 4): services and
 | `size/src/steps/compress.ts`, `size/src/compress.ts` | compressed sizes: gzip, brotli, zstd (node:zlib), per document and as one stream |
 | `size/src/steps/report.ts` | the tables, as markdown and as `results.haus`, with every language's speed results |
 | `size/src/openapi.ts` | OpenAPI 3.0/3.1 / JSON Schema → haus schema types, and the JSON ↔ haus mapping for those types |
-| `size/src/hand.ts`, `size/schemas/bfcl.schema.haus` | a hand-written haus schema → the same types (for BFCL, which has no schema) |
 | `size/src/corpus.ts` | the documents of each source (YAML 1.1 → JSON for Kubernetes, with `yaml` 2.9.1) |
 | `size/src/manifest.ts`, `size/src/results.ts` | the manifest and results files, as Effect Schemas (the speed results' shape is shared by every language); the `Manifest` and `Results` services |
 | `size/src/paths.ts`, `size/src/host.ts`, `size/src/sources.ts`, `size/src/listing.ts`, `size/src/stats.ts`, `size/src/errors.ts` | directories (`BenchPaths`), the machine and its garbage collector (`Host`), source selection, directory listings, statistics and tables, errors |
@@ -235,12 +233,6 @@ YAML is read with [`yaml`](https://eemeli.org/yaml/) 2.9.1 (2026-09-11) as **YAM
 
 `openapi/fixtures3.json` and `openapi/spec3.json` (the OpenAPI 3.0.0 description, 1,538 schemas) of [stripe/openapi](https://github.com/stripe/openapi) at tag v2590 (`af2d19d63ea42049abecf784482898c654ab42d5`, 2026-10-23). The fixtures file holds one example object per resource, `{ resources: { <component name>: object } }`; each is one document, of the component of its name (`customer` → `#/components/schemas/customer`). Of 181 fixtures, 6 have no component of that name (`reserve.hold`, `billing.alert_triggered`, …) and 2 repeat another's JSON: **173 documents, 0.12 MB of minified JSON**.
 
-### `bfcl`: Berkeley Function Calling Leaderboard
-
-The data files of [BFCL v4](https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard) at commit `6ea57973c7a6097fd7c5915698c54c17c5b1b6c8` (2026-03-23): `bfcl_eval/data/*.json` (20 question files, JSON Lines despite the name) and `bfcl_eval/data/possible_answer/*.json` (16 answer files), each set pinned by a listing. One document is one entry of the ten single-turn categories (`simple_python`, `simple_java`, `simple_javascript`, `multiple`, `parallel`, `parallel_multiple` and the four `live_` ones): its `id`, `question` (the messages), `function` (the function definitions, each with a JSON Schema for its parameters) and, from the answer file, `ground_truth` (the expected calls, with every acceptable value of each argument): **2,501 documents, 5.7 MB of minified JSON**. Left out, 2,196 entries of the other categories, whose shape is another or that have no call: multi-turn (800: several turns, an initial state, calls as Python strings), irrelevance and relevance (1,140: no expected call), memory (155) and web search (100: no function definitions), and `format_sensitivity` (a list of ids).
-
-BFCL has no schema for its files, so its schema is **written by hand**, [`size/schemas/bfcl.schema.haus`](size/schemas/bfcl.schema.haus), and labelled so: `Entry`, `Message` (role a closed variant `User | System | Assistant`, `"user"` in JSON), `Function`, `Parameters` and `Parameter` (the JSON Schema keywords BFCL uses; defaults, enum values and items as `Any`); the expected calls are `Array (Map (Map (Array Any)))`, since arguments are free-form. `size/src/hand.ts` turns it into the converter's types; the JSON mapping is the same as for generated schemas.
-
 ### `gh-archive`: GitHub events
 
 One hour of [GH Archive](https://www.gharchive.org): `https://data.gharchive.org/2026-11-02-15.json.gz` (Monday 2 November 2026, 15:00–16:00 UTC; 4,994,332 bytes, pinned by SHA-256), 4,630 public events of 12 types (none of them `PushEvent` in this hour). GH Archive states no license for its files; the events are GitHub's public data, under GitHub's terms. The sample is **stratified by event type** with a seeded generator (mulberry32, seed 20261102): each type's share of 2,000, at least 20 (or all) of each, which gives **2,027 events, 9.8 MB of minified JSON** (PullRequestEvent 790, IssueCommentEvent 359, IssuesEvent 313, WatchEvent 135, ReleaseEvent 119, PullRequestReviewEvent 113, ForkEvent 22, MemberEvent 18, GollumEvent 12, CommitCommentEvent 11, DiscussionEvent 5, PublicEvent 4).
@@ -257,7 +249,7 @@ All repositories are fetched with git from github.com: a shallow, blob-less fetc
 
 Each document is measured in three haus forms, next to JSON minified (`JSON.stringify(v)`) and pretty (`JSON.stringify(v, null, 2)`), with numbers exactly as written in the source:
 
-- **idiomatic** (the main form, "typed"): read with a schema generated from the source's own schema (an OpenAPI description, a JSON Schema), or for BFCL the hand-written one, enums as tags;
+- **idiomatic** (the main form, "typed"): read with a schema generated from the source's own schema (an OpenAPI description, a JSON Schema), enums as tags;
 - **enums as strings**: the same schema with every enum a `String`, so enums map exactly as spec §16.3 says;
 - **plain**: the JSON import of spec §16.1, without a schema (keys unquoted where they can be, `null` → `None`, `true` → `True`).
 
@@ -323,13 +315,12 @@ The 8 reachable variants are `TopLevelSpec` (Unit 430 documents, Layer 114, VCon
 - **Stripe.** OpenAPI 3.0: `nullable: true` is `Maybe` (2,703 reachable `Maybe` types: Stripe writes `null` for most absent values, and each present one becomes `Some(…)`). Expandable fields, `anyOf [an id string, the object]`, are `Any` (321 unions mixing records and other types). The const rule finds 5 reachable variants (7 in the whole description) by the one-value enum `object` Stripe gives each resource; 74 unions of records stay `Any` (records whose keys don't tell them apart). **173 of 173 documents round-trip.**
 - **GH Archive.** `event` with its typed payloads, as described above; with the rules on, 1 more union is a variant (by required keys) and 2 are `Any`. **1,901 of 2,027 events round-trip; 126 are excluded** because GitHub's description doesn't match the events: `payload.review.body` is `null` where the description says string (119), `payload.label` or `payload.assignee` is `null` where it says object (7).
 - **GeoJSON.** `Feature.json` is the root (inline, so the type is named `Feature`): `type` is a one-tag enum (`type: Feature`), `geometry` a closed variant by `type` (the const rule: `Polygon { coordinates: … }`, `MultiPolygon { … }`, `GeometryCollection { geometries: … }`) inside `Maybe`, as `null` is allowed; coordinates are `Array Float64` nested 1 to 4 deep; `properties` is `Maybe (Map Any)` (`oneOf [null, object]`); `id` is `Any` (number or string). **177 of 177 documents round-trip**, every coordinate's digits as written.
-- **BFCL.** Hand-written (above); its 52 members the schema doesn't list (rare JSON Schema keywords: `optional`, `format`, `maximum`, …) are kept as imported JSON. **2,501 of 2,501 documents round-trip.**
 
 ### The JSON mapping and the round trip
 
 GitHub's JSON is not schema-based JSON (§16.3), so the conversion uses §16.3 with the reader options the plan names: an enum is its JSON string (by the tag → value map), integers are JSON numbers (§16.3 quotes `Int`), a discriminated union's tag is its discriminator member (`"user_view_type": "public"`) instead of `"_tag"`, and unlisted members are kept. `Any` maps as the import (§16.1) and back. With enums as strings, the enum part is exactly §16.3.
 
-Every document must round-trip, in every form: the minimised, compact and pretty texts parse to the same haus value; it decodes with the compiled schema (`h.decode`); written back to JSON it **equals the original** (`equalsJson`: member order ignored, numbers compared by their exact text, strings exactly); the plain form maps back to the same JSON too. A document that fails is excluded from every number, and counted. One exception to "exact text": haus keeps a number's digits and scale but writes its exponent one way (spec §3: `1e-09` → `1e-9`, `1E5` → `1e5`), so numbers are compared in that normalized spelling where the exact text differs; 5 BFCL documents have such numbers (`1e-09`, `2e-09`), none of the other sources.
+Every document must round-trip, in every form: the minimised, compact and pretty texts parse to the same haus value; it decodes with the compiled schema (`h.decode`); written back to JSON it **equals the original** (`equalsJson`: member order ignored, numbers compared by their exact text, strings exactly); the plain form maps back to the same JSON too. A document that fails is excluded from every number, and counted. One exception to "exact text": haus keeps a number's digits and scale but writes its exponent one way (spec §3: `1e-09` → `1e-9`, `1E5` → `1e5`), so numbers are compared in that normalized spelling where the exact text differs.
 
 **532 of 619 GitHub documents round-trip; 87 are excluded**, because the example doesn't match GitHub's own schema for that response:
 
@@ -353,7 +344,6 @@ The full tables are in `bench/.out/results.md` after a run; this is the headline
 | API responses | `stripe` | 173 | 0.937 | 0.913 | 1.018 | 0.979 | 1.040 | 1.052 | 1.036 |
 | Configuration | `vega-lite` | 625 | 0.945 | 0.890 | 1.024 | 0.978 | 1.047 | 1.016 | 1.006 |
 | Configuration | `kubernetes` | 239 | 0.882 | 0.902 | 0.970 | 0.996 | 0.974 | 0.988 | 0.980 |
-| LLM tool calls | `bfcl` | 2,501 | 0.948 | 0.949 | 0.983 | 0.983 | 0.999 | 0.997 | 0.992 |
 | Events and logs | `gh-archive` (stream) | 1,901 | 0.976 | 0.963 | 1.003 | 0.991 | 1.012 | 1.001 | 1.001 |
 | Geo | `geojson` | 177 | 0.997 | 0.997 | 1.001 | 1.000 | 1.001 | 1.001 | 1.000 |
 
@@ -362,7 +352,6 @@ What this says, source by source:
 - **Vega-Lite, typed: it hurts.** With `TopLevelSpec`, the transforms and the specs typed, idiomatic haus is 5.5% smaller than JSON in bytes but **2.4% more tokens** (o200k 121,788 against 119,823; Gemma 4 +2.9%, Qwen 3.8 +3.9%, DeepSeek V4 +1.2%), where plain haus is 11% smaller in bytes and 2.2% fewer tokens. Typed against plain: +6.1% bytes, **+4.7% tokens**. The tags (`Unit`, `Layer`, `Calculate`, the long `GenericUnitSpecEncodingAnyMark`) and `Some(…)` around nullable fields (`data: Some { … }`) are what JSON doesn't write; the enums the schema types save little, since most of Vega-Lite's values are `Any` unions. Typing helps a reader (a decoder knows a `Layer` from a `Unit` by its tag), not the size.
 - **Kubernetes, typed: it helps.** The root variant writes the kind as a tag and drops the member: `Deployment { apiVersion: "apps/v1", … }` against `{"apiVersion":"apps/v1","kind":"Deployment",…}`. Typed haus is 11.8% smaller in bytes, 3.0% fewer tokens than JSON, 2.6% fewer than plain haus; the only case here where the typed form wins on every measure, compressed too.
 - **Stripe: the nullable fields cost.** 2,703 `Maybe` types: every present nullable value is `Some(…)`. Typed haus is 6% smaller in bytes but 1.8% more tokens than JSON; plain haus 2.1% fewer. Compressed, typed haus is 3.6% (gzip) to 5.2% (brotli 11) larger than JSON.
-- **BFCL (hand-written schema):** typed and plain are the same within 0.1% (the only types that change the text are the role tags, `User` for `"user"`); haus is 5% smaller in bytes and 1.7% fewer tokens than JSON, mostly unquoted keys. Compressed: 0.3–1.8% smaller.
 - **GH Archive, as a stream:** JSON Lines against a haus stream: typed +0.3% tokens, plain −0.9%; bytes −2.4% typed, −3.7% plain; compressed, the same as JSON within 0.5%. The `type` member becomes the tag (saved), but `created_at` is `Maybe Instant` (`Some(Instant("…"))` on every event) and the payload types bring more `Maybe`s.
 - **GeoJSON, the expected worst case:** coordinates are numbers in both formats, written the same way; the only difference is the few keys and the geometry's `type`. Typed and plain are both within 0.3% of JSON in bytes and 0.1% in tokens, minified and compressed; pretty haus is worse: both put each coordinate on its own line, haus adds a comma after every last item, and typed haus nests the geometry one level deeper (`geometry: Some(\n    Polygon { … })`), so +0.6% bytes plain and +6.5% typed (tokens +0.6% typed).
 - **GitHub** is unchanged from its first measurement: bytes and every tokenizer's counts are identical to before this rule and these sources were added.
@@ -378,7 +367,6 @@ The first Rust run (criterion, `rustc 1.99.0`, M1 Max), per document, haus again
 | `github-rest` | 124 / 243 | 1.9× | 64 | 3.7× | 92 / 766 | 8.1× |
 | `vega-lite` | 60 / 119 | 1.9× | 25 | 4.5× | 44 / 424 | 9.1× |
 | `kubernetes` | 68 / 136 | 1.8× | 33 | 3.6× | 46 / 502 | 9.6× |
-| `bfcl` | 113 / 228 | 1.9× | 59 | 3.7× | 85 / 620 | 6.9× |
 | `stripe` | 66 / 137 | 2.0× | 33 | 3.9× | 51 / 512 | 9.4× |
 | `gh-archive` | 131 / 324 | 2.4× | 77 | 4.1× | 106 / 841 | 7.8× |
 | `geojson` | 74 / 134 | 1.8× | 27 | 5.0× | 70 / 544 | 7.7× |
@@ -386,7 +374,7 @@ The first Rust run (criterion, `rustc 1.99.0`, M1 Max), per document, haus again
 - **Parsing** is 1.8–2.4× serde_json's time, within the plan's guess (1.5–3× to `Value`), though not yet near its throughput guess (150–300 MB/s). On GeoJSON, where serde_json converts every coordinate to `f64` and haus keeps the text, haus is still 1.8× slower.
 - **Writing** is the weak spot: 7–10× serde_json's time, and slower than the TypeScript binding (whose writers were sped up 5–7.5× recently; the Rust binding hasn't had that pass).
 - **The Rust binding is slower than the TypeScript one** in MB/s on every source (per document, same files, same machine): TypeScript parses at 74–173 MB/s and writes minimised at 88–250 MB/s, Rust at 60–131 and 44–106 MB/s. Against its own language's JSON library, Rust's parse ratio is about TypeScript's (1.7–2.5× both), its write ratio worse (7–10× against 1.4–10×).
-- A first profile (macOS `sample`, bfcl): parse time goes to `Parser::basic_string` (a byte-at-a-time loop with a bounds-checked `peek`, a full `char` decode for every non-ASCII character, a `String` grown by `push_str`), to `malloc`/`free` (a `String` per key and per string), and to the duplicate-key check (a `HashSet<String>` per record: SipHash, cloned keys, rehashing), about 8%. Writing goes to `ser::quote` (per-character escaping), to `Value::clone` (`Encoder::value` checks the value, then clones the whole tree before writing it) and `malloc`/`free`, and to `unique_keys`. Not optimised here: this benchmark measures.
+- A first profile (macOS `sample`): parse time goes to `Parser::basic_string` (a byte-at-a-time loop with a bounds-checked `peek`, a full `char` decode for every non-ASCII character, a `String` grown by `push_str`), to `malloc`/`free` (a `String` per key and per string), and to the duplicate-key check (a `HashSet<String>` per record: SipHash, cloned keys, rehashing), about 8%. Writing goes to `ser::quote` (per-character escaping), to `Value::clone` (`Encoder::value` checks the value, then clones the whole tree before writing it) and `malloc`/`free`, and to `unique_keys`. Not optimised here: this benchmark measures.
 
 ### Go
 
@@ -400,7 +388,6 @@ Reading (parse: text → generic value; typed: text → checked typed value):
 | `vega-lite` | 132 | 3.1× faster (45) | 1.06× faster (133) | 115 | 4.2× faster (29) | 1.42× faster (85) |
 | `kubernetes` | 148 | 3.4× faster (49; 3.35–3.48) | 1.21× faster (139) | 114 | 2.9× faster (45; 2.60–2.88) | ≈ equal (124) |
 | `stripe` | 150 | 2.6× faster (62; 2.51–2.65) | 1.16× slower (186) | 110 | 1.14× faster (105) | 2.8× slower (324; 2.68–3.02) |
-| `bfcl` | 272 | 3.4× faster (84; 3.40–3.57) | ≈ equal (275) | 226 | 1.86× faster (128) | 1.58× slower (377) |
 | `gh-archive` | 320 | 2.9× faster (114; 2.79–2.96) | 1.32× slower (444) | 263 | 3.0× faster (92) | 1.36× slower (364) |
 | `geojson` | 140 | 2.8× faster (50) | 1.68× slower (231) | 79 | 1.51× faster (52) | 2.5× slower (198; 2.48–2.59) |
 
@@ -412,7 +399,6 @@ Writing (minimised; typed: haus's `Type.Format` of the decoded value, against `M
 | `vega-lite` | 320 | 3.2× faster (105) | 2.0× faster (164; 1.99–2.10) | 152 | 2.4× faster (67) | 1.36× faster (115) |
 | `kubernetes` | 296 | 2.8× faster (120; 2.72–2.83) | 1.68× faster (201; 1.59–1.70) | 248 | 2.9× faster (97; 2.64–2.92) | 1.98× faster (142; 1.81–1.98) |
 | `stripe` | 402 | 3.7× faster (117; 3.59–3.80) | 1.63× faster (260) | 296 | 1.12× faster (224) | 2.3× slower (572; 2.23–2.42) |
-| `bfcl` | 510 | 2.4× faster (229) | 1.55× faster (353) | 358 | 1.69× faster (221) | 1.89× slower (713) |
 | `gh-archive` | 605 | 2.4× faster (261) | 1.26× faster (506; 1.21–1.32) | 496 | 2.3× faster (230; 2.21–2.34) | 1.21× faster (425; 1.19–1.29) |
 | `geojson` | 449 | 3.9× faster (113; 3.91–4.06) | 2.5× faster (180) | 118 | 1.50× faster (80; 1.39–1.52) | 1.52× slower (181; 1.49–1.60) |
 
@@ -438,7 +424,6 @@ The Python benchmark (CPython 3.14.10, M1 Max, shared with builds and fuzzers of
 | `vega-lite` | 9.8 / 69 / 112 | 6.6× slower | 10.8× slower | 14.3× slower | 24.2 / 87 / 743 | 3.4× slower | 29.1× slower | 5.1× slower |
 | `kubernetes` | 12.4 / 84 / 175 | 5.9× slower | 12.4× slower | 12.0× slower | 25.0 / 83 / 886 | 2.9× slower | 31.2× slower | 4.0× slower |
 | `stripe` | 13.5 / 115 / 277 | 7.9× slower | 19.2× slower | 17.4× slower | 27.2 / 117 / 857 | 4.0× slower | 29.5× slower | 5.3× slower |
-| `bfcl` | 9.0 / 49 / 50 | 5.1× slower | 5.3× slower | 8.4× slower | 42.9 / 147 / 1543 | 3.2× slower | 34.1× slower | 4.5× slower |
 | `gh-archive` | 20.5 / 206 / 485 | 9.8× slower | 23.0× slower | 15.1× slower | 69.3 / 203 / 2054 | 2.9× slower | 28.9× slower | 4.3× slower |
 | `geojson` | 12.5 / 88 / 204 | 7.0× slower | 16.2× slower | 18.8× slower | 54.7 / 81 / 844 | 1.47× slower | 15.4× slower | 3.9× slower |
 
@@ -448,12 +433,11 @@ The Python benchmark (CPython 3.14.10, M1 Max, shared with builds and fuzzers of
 | `vega-lite` | 7.7 / 25 / 48 | 3.1× slower | 5.8× slower | 6.2× slower | 8.7 / 53 / 406 | 5.8× slower | 44.1× slower | 6.7× slower |
 | `kubernetes` | 8.4 / 40 / 159 | 4.2× slower | 16.7× slower | 8.0× slower | 9.6 / 50 / 586 | 4.6× slower | 53.8× slower | 5.1× slower |
 | `stripe` | 8.9 / 73 / 359 | 7.7× slower | 38.0× slower | 18.0× slower | 12.7 / 153 / 642 | 11.3× slower | 47.4× slower | 12.7× slower |
-| `bfcl` | 12.0 / 28 / 76 | 2.2× slower | 6.0× slower | 4.5× slower | 18.7 / 274 / 1096 | 13.9× slower | 55.7× slower | 16.5× slower |
 | `gh-archive` | 22.7 / 99 / 604 | 4.2× slower | 25.9× slower | 9.6× slower | 33.3 / 301 / 1556 | 8.8× slower | 45.7× slower | 10.6× slower |
 | `geojson` | 10.7 / 124 / 182 | 11.6× slower | 16.9× slower | 34.0× slower | 11.0 / 233 / 553 | 21.0× slower | 49.9× slower | 30.9× slower |
 
 - **haus is pure Python, the baselines are not**: `json`'s scanner and `dumps` are C, orjson and msgspec C (Rust for orjson), pydantic-core Rust. haus parses 5–10× slower than `json.loads` (before: 8–19×), writes 1.5–4× slower than `json.dumps` (before: 4–5×), and its typed parse, which checks every rule of the schema, is 2.2–12× pydantic's time (before: 4.5–34×) and 6–38× msgspec's. The typed write (`SchemaType.canonical`: encode to a `haus.Value`, then write it) stays the slowest task.
-- **Parsing** is 1.4–2.7× faster (paired A/B runs of haus alone, 3 rounds, medians: 1.9× BFCL to 3.2× GeoJSON): valid text is read in one loop without recursion, the common forms in one regular-expression match each (a plain string, a plain decimal, a bare or plain quoted key, a `key: scalar,` field, an `item,` of an array, a whole array of plain decimals), and the recursive parser, unchanged, reads anything else again from the start, for the exact error. BFCL gains least: long strings with escapes, read by the recursive parser's string reader.
+- **Parsing** is 1.4–2.7× faster (paired A/B runs of haus alone, 3 rounds, medians: up to 3.2× GeoJSON): valid text is read in one loop without recursion, the common forms in one regular-expression match each (a plain string, a plain decimal, a bare or plain quoted key, a `key: scalar,` field, an `item,` of an array, a whole array of plain decimals), and the recursive parser, unchanged, reads anything else again from the start, for the exact error.
 - **Decoding** is 1.7–2.2× faster: a scalar field is decoded without making its place (`_Node.quick`: the place is made, and the full decode run, only for anything else or an error), the step budget's count walks the value level by level instead of value by value, and each record calls its fields' bound methods directly.
 - **The canonical form** is 1.3–2.6× faster: scalars written where they are met, an array of numbers joined at once, `key:` texts reused across records.
 - Tried and left out: letting a run of items close its container (2%, within the noise).
@@ -468,11 +452,10 @@ The JVM benchmark (JMH 1.37, Temurin 25.0.5, M1 Max, shared with builds and fuzz
 | `vega-lite` | 1.26 → 1.27 (166) | 1.17 → 0.99 (193) | 1.78 → 1.63 (117) | 1.88 → 1.29 (271) | 1.93 → 1.23 (308) | 3.07 → 2.32 (164) | 1.84 → 1.66 (229) |
 | `kubernetes` | 1.20 → 1.05 (242) | 1.09 → 0.89 (254) | 1.54 → 1.36 (166) | 2.12 → 1.08 (401) | 1.91 → 1.28 (320) | 3.23 → 1.94 (210) | 2.04 → 1.32 (309) |
 | `stripe` | 1.83 → 1.57 (195) | 1.85 → 1.62 (181) | 3.27 → 2.35 (125) | 2.11 → 1.01 (561) | 2.12 → 1.02 (484) | 4.06 → 2.17 (223) | 1.96 → 1.16 (425) |
-| `bfcl` | 1.18 → 1.07 (396) | 1.14 → 1.03 (357) | 1.58 → 1.39 (265) | 1.31 → 0.97 (532) | 1.90 → 2.03* (287) | 3.35 → 1.90 (306) | 1.61 → 1.84* (317) |
 | `gh-archive` | 1.66 → 1.22 (508) | 1.55 → 1.20 (489) | 2.30 → 1.74 (337) | 2.12 → 1.09 (575) | 2.23 → 1.14 (587) | 3.62 → 1.87 (354) | 1.83 → 1.38 (487) |
 | `geojson` | 1.26 → 0.84 (239) | 1.28 → 0.84 (231) | 2.72 → 1.46 (132) | 0.78 → 0.72 (353) | 0.78 → 0.55 (291) | 3.18 → 2.04 (78) | 1.27 → 0.66 (240) |
 
-\* One slow fork: BFCL's minimised write took 18.7 ms there, more than its typed write (17.5 ms), which does the same write after a check, and 11.7 ms over 3 rounds of the same build; its canonical form 11.4 ms over those rounds (Jackson's sorted writer: 12.6 ms). A single fork per task is cheap, not stable: rows with a wide p75–p99 spread are worth a second run (`HAUS_BENCH_ROUNDS=3`).
+A single fork per task is cheap, not stable: rows with a wide p75–p99 spread are worth a second run (`HAUS_BENCH_ROUNDS=3`).
 
 - **Writing** was 1.3–2.9× Jackson's time (GeoJSON aside, where Jackson writes doubles): every string was scanned twice, once for unpaired surrogates (`Quoting.hasLoneSurrogate`, about a third of the time) and once to quote it, and every key was looked at to see whether it is an identifier. The surrogate check is now part of quoting (the same error at the same place), printable ASCII is told apart by a table and written in one piece, a record whose keys the parser read as identifiers knows it (`bareKeys`) so its keys are appended as they are, and the writers test a value's class instead of calling `kind()`. Writing is now 0.6–1.5× Jackson's time.
 - **Parsing**: the UTF-8 check was a pass of its own over the whole text; it is now done in strings and comments as they are read (the only places bytes beyond ASCII can stand), and over the whole text only when something else is wrong, so invalid UTF-8 is still the error wherever it is. The duplicate-key table of large records hashed every key with a polynomial modulo a prime at a random point (a division per character); it now starts with `String.hashCode` and rebuilds itself with the polynomial (reduced without a division) once any key lands more than 24 slots from its own, so crafted keys still cost linear time. Each value's depth is worked out while reading rather than asked of its items, strings known to be ASCII are made without a UTF-8 decode, the integers 0–99 are shared values, and the scratch stacks aren't cleared (the parser lives for one text). Parsing is now 0.8–1.6× Jackson's tree.
@@ -490,7 +473,6 @@ The Zig benchmark ([below](#speed-zig), Zig 0.17.1 ReleaseFast, M1 Max, shared w
 | `vega-lite` | 0.89 → 0.62 | 0.98 → 0.68 | 1.38 → 1.00 | 2.84 → 1.21 | 2.54 → 1.14 | 6.02 → 2.71 |
 | `kubernetes` | 0.87 → 0.56 | 0.99 → 0.64 | 1.42 → 1.01 | 2.42 → 1.02 | 2.24 → 1.14 | 5.43 → 2.64 |
 | `stripe` | 0.99 → 0.64 | 1.14 → 0.73 | 1.89 → 1.32 | 2.48 → 1.32 | 2.39 → 1.36 | 6.52 → 3.63 |
-| `bfcl` | 1.15 → 0.49 | 1.16 → 0.52 | 1.53 → 0.85 | 2.91 → 0.99 | 2.63 → 0.88 | 6.08 → 1.73 |
 | `geojson`* | 1.10 → 0.92 | 0.94 → 0.72 | 1.35 → 0.96 | 2.28 → 1.18 | 2.25 → 1.56 | 6.13 → 4.19 |
 
 \* GeoJSON's two after runs differ by up to 1.7× (machine noise); read its row as a range.
@@ -510,7 +492,6 @@ haus's typed parse reads and checks in one pass; the fair JSON counterpart is `J
 | `vega-lite` | 57 | 151 | 18 | 65 | 57 | 2.5× | **0.29×** | 1.11× | 0.99× |
 | `kubernetes` | 66 | 148 | 36 | 81 | 71 | 2.0× | **0.45×** | 1.02× | 0.96× |
 | `stripe` | 70 | 233 | 57 | 168 | 170 | 3.3× | **0.76×** | 2.3× | 2.2× |
-| `bfcl` | 166 | 311 | 159 | 293 | 245 | 1.8× (0.8–2.0) | **0.90×** | 1.65× | 1.38× |
 | `gh-archive` | 148 | 495 | 237 | 419 | 372 | 2.8× | 1.87× (1.2–2.1) | 2.3× | 2.3× |
 | `geojson` | 73 | 100 | 37 | 103 | 118 | 1.4× (1.2–2.0) | **0.87×** (0.4–1.0) | 1.7× | 2.1× |
 
@@ -520,7 +501,6 @@ haus's typed parse reads and checks in one pass; the fair JSON counterpart is `J
 | `vega-lite` | 56 | 517 | 557 | 8.8× | 8.7× (fast-json-stringify writes its specs as `JSON.stringify` does: it can't build them) |
 | `kubernetes` | 107 | 629 | 57 | 5.2× | **0.47×** |
 | `stripe` | 170 | 772 | 139 | 4.5× | **0.85×** |
-| `bfcl` | 245 | 1,148 | 376 | 4.5× | 1.42× |
 | `gh-archive` | 253 | 814 | 312 | 3.1× | 1.20× |
 | `geojson` | 98 | 102 | 118 | 1.9× (1.0–2.6) | 1.30× |
 
@@ -528,7 +508,7 @@ haus's typed parse reads and checks in one pass; the fair JSON counterpart is `J
 - **Against `JSON.parse` + Ajv or TypeBox** (compiled validators that only check, building nothing), haus is at par on Vega-Lite and Kubernetes (0.96–1.11×) and 1.4–2.3× their time elsewhere, against 1.4–3.3× `JSON.parse` alone. Checking what haus checks closes part of the gap to `JSON.parse` (all of it on Vega-Lite and Kubernetes, about a fifth on GitHub and Stripe, with Ajv); the rest is haus's reader, slower than the engine's native `JSON.parse`.
 - **Writing:** haus's typed write (which checks the value as it writes) is 0.47–1.42× fast-json-stringify's time, Vega-Lite aside (faster on Kubernetes and Stripe, where fast-json-stringify picks branches of unions and nullable references with Ajv at run time), and 1.9–8.8× `JSON.stringify`'s, which knows no schema.
 - **The corpus input** (one text, all documents) is slower for haus's typed parse (3.1–6.4× `JSON.parse`; 0.53–3.1× Zod's time): it takes the generic path (`parseAll`, then `h.decode` each value), not the compiled reader `h.parse` uses per document. The full tables, with the corpus input, are in `bench/.out/results.md`.
-- **Spread:** the machine was shared, and single tasks moved by up to 2× between runs (BFCL's and GeoJSON's `JSON.parse`, GH Archive's corpus tasks); the ratios above are each run's own, then the median. Bun 1.4 and Deno 2.9 ran the same tasks and checks in quick mode (harness checks, not measurements): every validator accepts every document and rejects the mutated ones there too.
+- **Spread:** the machine was shared, and single tasks moved by up to 2× between runs (GeoJSON's `JSON.parse`, GH Archive's corpus tasks); the ratios above are each run's own, then the median. Bun 1.4 and Deno 2.9 ran the same tasks and checks in quick mode (harness checks, not measurements): every validator accepts every document and rejects the mutated ones there too.
 
 ## Measurements
 
@@ -687,7 +667,6 @@ A struct that would hold itself by value gets a pointer there. The variants' met
 | `vega-lite` | 5 of 5 | 1 of 5 | 0 of 5 | |
 | `kubernetes` | 5 of 5 | 5 of 5 | | |
 | `stripe` | 5 of 5 | 0 of 5 | 0 of 5 | |
-| `bfcl` | 5 of 5 | 0 of 5 | 0 of 5 | |
 | `gh-archive` | 5 of 5 | 5 of 5 | 0 of 5 | 5 of 5 |
 | `geojson` | 5 of 5 | 0 of 5 | 0 of 5 | |
 
@@ -702,7 +681,7 @@ A struct that would hold itself by value gets a pointer there. The variants' met
 | `Int` | any size; `1.0` and `1e3` rejected | `int64`: `1.0`, `1e3` and integers beyond ±2⁶³ rejected |
 | `Float64` | the number as written | `float64` (no document's number is rounded here) |
 | `Instant` (`date-time`) | `T` and `Z` upper case, seconds required, 1–9 fraction digits, no leap second (`:60`), not `-00:00`, the day must exist | `time.Time`: the same, but `-00:00` and more than 9 fraction digits (truncated) accepted |
-| `Maybe` in an optional member (`field?: Maybe T`) | absent and `None` are two values | both are nil: a `null` member is left out when written back (54 GitHub documents, 35 Vega-Lite, 112 Stripe, 321 BFCL, 720 GH Archive) |
+| `Maybe` in an optional member (`field?: Maybe T`) | absent and `None` are two values | both are nil: a `null` member is left out when written back (54 GitHub documents, 35 Vega-Lite, 112 Stripe, 720 GH Archive) |
 | invalid UTF-8 in a string | rejected | replaced by U+FFFD |
 | what comes out | a `haus.Value` tree, checked, numbers as their text (the Go binding has no generated types: a program maps it to its own) | Go structs of the schema's types, ready to use; `any` for `Any` (`float64` numbers) |
 | limits | depth, sizes, number lengths (haus's defaults) | a depth limit (encoding/json: 10,000) |
@@ -787,9 +766,8 @@ Timing: per task, warm-up for `warmup_ms`, then 30 samples (10 with `HAUS_BENCH_
 ## Caveats
 
 - **Examples, not traffic.** GitHub's and Stripe's documents are hand-written examples, small (a few hundred bytes to a few KB) and heavy in URLs and ids, which neither format can shorten; Vega-Lite's and Kubernetes' are examples too. Only `gh-archive` is traffic, and one hour of it. Tabular data is still to come (plan §4.1).
-- **Seven sources, from 173 to 2,501 documents**, each reported on its own, never averaged together, not even within a category: enough for a first number per category, not "on average".
+- **Six sources, from 173 to 2,027 documents**, each reported on its own, never averaged together, not even within a category: enough for a first number per category, not "on average".
 - **The schema decides the haus form.** A nullable field is `Maybe T`, so every present value is written `Some(…)` (in GitHub's corpus 1,110 times, about 6.7 KB; Stripe has 2,703 nullable types), dates are `Instant("…")` (703 times in GitHub's), and a union of records told apart by keys writes a tag JSON doesn't (Vega-Lite). These are what a schema author following the source's description writes; they cost bytes and tokens that the plain form doesn't pay, which is why plain haus is often smaller than idiomatic haus. Where the schema removes something JSON writes (Kubernetes' `kind`, GH Archive's `type`, enums' quotes), typed haus is smaller.
-- **A hand-written schema** (BFCL) is one reasonable schema, not the only one; it types what is regular (messages, functions, parameter keywords) and leaves arguments and defaults `Any`.
 - **Minimised vs compact.** Compact haus keeps a space after `:` and `,` and is larger than minified JSON; the like-for-like comparison is minimised haus against minified JSON.
 - **Unlisted members** (388 in GitHub's corpus) are kept as imported JSON, so the haus text holds all of the document's data; a strict reader with a closed schema would reject these documents.
 - **Speed**: in TypeScript, pure-JS haus against the engine's native `JSON.parse`/`JSON.stringify`; in Rust, against serde_json into its generic `Value` (which converts numbers to `f64`/`i64`/`u64`, where haus keeps their text: on number-heavy data such as GeoJSON, that is work serde_json does and haus doesn't); in Go, encoding/json into `any` is slow (reflection, a map per object) and flatters haus: the typed rows and go-json are the fairer comparison, and Go types check less than haus's schema ([above](#the-go-types-of-the-typed-tasks)); in Python, pure-Python haus (no C extension, no dependencies) against C (json's scanner, orjson and msgspec, pydantic-core in Rust); on the JVM, against Jackson's `JsonNode` tree, which converts numbers the same way. One machine, wall-clock. Ratios measured in the same run are more stable than absolute numbers. The quick modes (`--quick`, used by `smoke`; `HAUS_BENCH_QUICK=1`) are harness checks only.
