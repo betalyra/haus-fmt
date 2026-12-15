@@ -29,6 +29,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from itertools import chain, repeat
 from typing import Final
 
+from . import _accel
 from ._errors import HausEncodeError, PathKey
 from ._scan import ESCAPED, key_text, quote
 from ._value import Array, Number, Record, String, Value, Variant, size_of
@@ -123,7 +124,12 @@ def canonical_at(value: Value, path: tuple[PathKey, ...], operand: str = "") -> 
     """`canonical`, failing at `path` for a changed value: the values are counted a container's children at a
     time, up to the size recorded when it was built (spec §11, `value-changed`).
 
-    `operand` starts the error's message: which value of `equals` or `compare` it is."""
+    `operand` starts the error's message: which value of `equals` or `compare` it is.
+
+    With the native core (_accel.py), it writes the form first; for a changed value, or anything but a value, it
+    gives none, and the code here runs."""
+    if (core := _accel.native) is not None and (text := core.canonical(value)) is not None:
+        return text
     max_nodes = size_of(value)
     nodes = 1  # the value itself
     out: list[str] = []

@@ -8,7 +8,7 @@
 pip install haus-fmt
 ```
 
-The parser follows the [specification](https://github.com/betalyra/haus-fmt/tree/main/spec): exact numbers, limits enforced while parsing, and error positions in code points. It needs Python 3.11 or later and has no dependencies.
+The parser follows the [specification](https://github.com/betalyra/haus-fmt/tree/main/spec): exact numbers, limits enforced while parsing, and error positions in code points. It needs Python 3.11 or later and has no dependencies. On the common platforms it parses, formats and writes with a [native core](#the-native-core) compiled from Rust; everywhere else the same package runs as pure Python.
 
 ```python
 import haus
@@ -316,9 +316,31 @@ s = haus.compile(sources).with_codec(
 
 `schema.parse_schema_file(text, …)` gives the checked file without building decoders: its definitions (with `doc`, `source`, `attributes` and `id`), the resolved types, imports and warnings. `schema.without_attributes(text)` blanks every attribute out (positions stay), which never changes decoding (spec §15).
 
+## The native core
+
+`haus-fmt` is one package, built two ways, with the same API and the same results:
+
+- **Native wheels**, one per platform: Linux x86_64 and aarch64 (manylinux), macOS arm64 and x86_64, Windows x64, each for CPython 3.11 and later (abi3). They hold the Python code and `haus._native`, compiled from [`native/`](native) with PyO3 and the Rust crate [`haus-fmt`](../rust/haus). pip picks the one for its platform.
+- **The pure wheel** (`py3-none-any`) and the sdist: the Python code only, for every other platform and interpreter (PyPy, free-threaded CPython).
+
+With the native core, parsing (`parse`, `parse_all`, `parse_bytes`, each value of a stream, and the parse of `SchemaType.parse`), `format`, `has_comments`, `stringify`, `stringify_all`, `canonical`, `hash`, `hash_all`, `equals` and `compare` run in Rust. Schemas, decoding and encoding, rules, the stream reader's scanner and the JSON mappings stay Python. The native core builds the same `Value` objects (the same classes, numbers as the same normalized text, records in source order) and never decides an error: for text that isn't valid haus it returns nothing, and the pure parser reads the text again and raises its error, with its code, message and position. A depth limit above 256 (`Limits(max_depth=…)`, up to 512) is read by the pure code alone.
+
+`HAUS_PURE=1` in the environment, set before `haus` is imported, switches the native core off.
+
+From the sources (Rust 1.99, [uv](https://docs.astral.sh/uv/)):
+
+```sh
+uv run --group native maturin develop --release --uv   # builds haus/_native, next to the sources
+uv run pytest                                          # with it; HAUS_PURE=1 uv run pytest without
+uv build                                               # the pure wheel and the sdist (uv_build)
+uv run --group native maturin build --release          # the native wheel of this platform
+```
+
+`tests/test_native.py` reads, formats and writes every text of the conformance suites both ways and compares the values, errors and text written.
+
 ## Threads
 
-Parsing, writing, formatting, the canonical form, hashing and the JSON functions keep their state in the call, and a built `Schema` and its types don't change, so threads can share them, also on free-threaded CPython (the test suite passes on 3.14t). `Sources`, `Package` and `Schema` are frozen values: threads compile and decode with them at once, and compiling reads no file. A `StreamReader` belongs to one stream.
+Parsing, writing, formatting, the canonical form, hashing and the JSON functions keep their state in the call, and a built `Schema` and its types don't change, so threads can share them, also on free-threaded CPython (the test suite passes on 3.14t; the native wheels, abi3, don't install there, so it runs the pure code). The native core parses a long text without holding the GIL. `Sources`, `Package` and `Schema` are frozen values: threads compile and decode with them at once, and compiling reads no file. A `StreamReader` belongs to one stream.
 
 ## Error codes
 
@@ -368,6 +390,8 @@ uv run pytest            # unit tests and the shared conformance suites in ../te
 uv run ruff check . && uv run mypy && uv run pyright
 ```
 
+With the native core built ([above](#the-native-core)), `uv run pytest` tests it and `HAUS_PURE=1 uv run pytest` the pure code; CI runs both.
+
 The parser, the stream reader and `canonical` also run in the [differential fuzzer](../fuzz) against the Lean reference and the Rust, Roc and TypeScript bindings, error codes included, the formatter and the value writers against the other formatters and Lean's layout writers (`node fuzz/src/main.ts --format`), and so do the std/time check (`node fuzz/src/time.ts`, through [`fuzz/time_runner.py`](fuzz/time_runner.py)), the rule language (`node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py` for the rules suite, and the rules fuzzer, through [`fuzz/rule_runner.py`](fuzz/rule_runner.py)) and schema decoding (`node fuzz/src/main.ts --schema`, through [`fuzz/schema_runner.py`](fuzz/schema_runner.py)). The rule engine (`haus._rulelang`: patterns loaded in row operations within their cost, `N + P × (P + R)` a use and 2^24 for all the files of a schema together, std/time's and the packages' included (rules.md §7.8, §9.6: follow rows top down, the masked pair search); a lazy DFA over classes of characters, the post-order checks of a reading kept by its texts' classes, conditions compiled to Python functions) and float rounding and spelling (`haus._float`, spec §15) are the building blocks of schema decoding; floats are rounded to binary32 exactly, from the decimal, never through binary64.
 
-Speed is measured in [`bench/speed/py`](../bench/speed/py) (see [`bench/README.md`](../bench/README.md)), against `json`, orjson, pydantic and msgspec. The binding stays pure Python: the parser reads valid text in one loop, the common forms (a plain string, a `key: value,` field, an array of numbers) in one regular-expression match each ([`_scan.py`](src/haus/_scan.py) has every pattern), and reads anything else again by recursive descent for the exact error; `tests/test_linear.py` checks that parsing, formatting, writing and decoding stay linear in the input.
+Speed is measured in [`bench/speed/py`](../bench/speed/py) (see [`bench/README.md`](../bench/README.md)), against `json`, orjson, pydantic and msgspec. Without the native core, the parser reads valid text in one loop, the common forms (a plain string, a `key: value,` field, an array of numbers) in one regular-expression match each ([`_scan.py`](src/haus/_scan.py) has every pattern), and reads anything else again by recursive descent for the exact error; `tests/test_linear.py` checks that parsing, formatting, writing and decoding stay linear in the input.

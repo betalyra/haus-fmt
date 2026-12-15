@@ -25,12 +25,32 @@ Specification = "https://github.com/betalyra/haus-fmt/tree/main/spec"
 requires = ["uv_build>=0.13.8,<0.14"]
 build-backend = "uv_build"
 
+# Two builds of the one package (README.md, "The native core"):
+#
+# - The pure wheel (py3-none-any) and the sdist: `uv build`, with uv_build, the
+#   build backend. They never hold the native module: a platform without a
+#   native wheel installs this one and runs the pure Python code.
+# - A native wheel per platform (abi3, CPython 3.11 and later): `maturin build
+#   --release`, with [tool.maturin] below. The same Python code, and the
+#   module haus._native compiled from native/ (Rust, PyO3).
+#
 # Installed as `haus-fmt`, imported as `haus`.
 [tool.uv.build-backend]
 module-name = "haus"
+source-exclude = ["*.so", "*.pyd"]
+wheel-exclude = ["*.so", "*.pyd"]
+
+[tool.maturin]
+manifest-path = "native/Cargo.toml"
+module-name = "haus._native"
+python-source = "src"
+exclude = ["**/__pycache__/**", "**/*.pyc"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.14", "pyright>=1.1.400", "mypy>=1.18"]
+# Builds the native core: `uv run --group native maturin develop --release --uv` puts haus/_native next to the
+# sources (README.md, "The native core").
+native = ["maturin>=1.9,<2"]
 
 [tool.ruff]
 line-length = 120

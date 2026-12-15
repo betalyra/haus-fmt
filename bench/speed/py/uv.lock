@@ -35,7 +35,7 @@ requires-dist = [
 
 [[package]]
 name = "haus-fmt"
-version = "0.0.1"
+version = "0.1.0"
 source = { editable = "../../../python" }
 
 [package.metadata]
@@ -47,6 +47,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.14" },
 ]
+native = [{ name = "maturin", specifier = ">=1.9,<2" }]
 
 [[package]]
 name = "msgspec"

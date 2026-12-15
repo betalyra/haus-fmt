@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from decimal import Context, Decimal
 from typing import Any, Final, Literal, Never, cast
 
+from . import _accel
 from ._error_codes import ErrorCode
 from ._errors import UNPAIRED_SURROGATE, HausLimitsError, HausSyntaxError, unpaired_surrogate
 from ._scan import (
@@ -138,6 +139,39 @@ DEFAULT_LIMITS = Limits()
 UNLIMITED = Limits(max_number_length=1 << 62, max_exponent=1 << 62)
 """Limits that let `normalize_number` read any literal: for `Number`, which has none (spec §11).
 A parser with these very limits reads an exponent of any size, also beyond `max_exponent`."""
+
+NativeLimits = tuple[int, int, int, int]
+"""Limits as the native core takes them: depth, number length, exponent, string length."""
+
+_WORD: Final = 2 * sys.maxsize + 1
+"""The largest machine word: the largest length the native core takes. No text is that long."""
+_U64: Final = (1 << 64) - 1
+NATIVE_MAX_DEPTH: Final = 256
+"""The deepest nesting the native core reads: the Rust parser's limit."""
+
+
+def native_limits(limits: Limits) -> NativeLimits | None:
+    """The limits for the native core (_accel.py), or None for limits only the pure code reads with: a depth limit
+    above `NATIVE_MAX_DEPTH` (so that a text costs the same at any depth within the limits), a negative length or
+    exponent limit, or one that isn't an `int`. One beyond a machine word is the same limit for any text; the native
+    core refuses an exponent beyond 2**64 - 2 even when the limit is larger, and the pure code then reads the text
+    (any refusal of the native core falls back to the pure code)."""
+    if limits is DEFAULT_LIMITS:
+        return _DEFAULT_NATIVE
+    if limits.max_depth > NATIVE_MAX_DEPTH:
+        return None
+    n, e, s = limits.max_number_length, limits.max_exponent, limits.max_string_length
+    if type(n) is not int or type(e) is not int or type(s) is not int or n < 0 or e < 0 or s < 0:
+        return None
+    return limits.max_depth, min(n, _WORD), min(e, _U64), min(s, _WORD)
+
+
+_DEFAULT_NATIVE: Final[NativeLimits] = (
+    DEFAULT_LIMITS.max_depth,
+    DEFAULT_LIMITS.max_number_length,
+    DEFAULT_LIMITS.max_exponent,
+    DEFAULT_LIMITS.max_string_length,
+)
 
 
 _PRECISE = Context(prec=60)
@@ -289,7 +323,14 @@ class Parser:
 
         A `str` can hold a lone surrogate, which UTF-8 can't: text with one is `invalid-utf8` at the
         first, before anything else, as bytes that aren't UTF-8 are (spec §4).
+
+        With the native core (_accel.py), it reads the text first: the values if it is valid, and
+        nothing else. Any text it doesn't return values for is read here, which reports the error.
         """
+        if (core := _accel.native) is not None and (args := native_limits(self.limits)) is not None:
+            values = core.parse(self.src, *args)
+            if values is not None:
+                return values
         if (at := unpaired_surrogate(self.src)) is not None:
             self._fail("invalid-utf8", UNPAIRED_SURROGATE, at)
         try:
