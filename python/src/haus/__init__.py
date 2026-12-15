@@ -23,6 +23,9 @@ With a schema: read, then compile (the compile reads nothing), then decode:
 
 from __future__ import annotations
 
+from typing import Final
+
+from . import _accel
 from ._canonical import canonical, compare, equals, hash, hash_all
 from ._error_codes import ERROR_CODES, ErrorCategory, ErrorCode, ErrorInfo
 from ._errors import (
@@ -50,11 +53,16 @@ from .schema import Codec, Package, Schema, SchemaType, Sources, compile, read_p
 
 __version__ = "0.0.1"
 
+NATIVE: Final[bool] = _accel.native is not None
+"""Whether the native core is in use: a native wheel is installed and `HAUS_PURE=1` wasn't set when haus was
+imported (README.md, "The native core"). The results are the same either way."""
+
 __all__ = [
     "DEFAULT_LIMITS",
     "DEFAULT_MAX_VALUE_LENGTH",
     "ERROR_CODES",
     "MAX_SUPPORTED_DEPTH",
+    "NATIVE",
     "Array",
     "Bytes",
     "Codec",

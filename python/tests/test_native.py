@@ -38,10 +38,14 @@ SUITE = Path(__file__).resolve().parents[2] / "test-suite"
 
 
 def test_native_core_is_loaded_when_expected() -> None:
+    """`haus.NATIVE` says whether the native core is in use: `HAUS_PURE=1` switches it off, and CI's native run
+    (`HAUS_EXPECT_NATIVE=1`) must have it."""
+    assert isinstance(haus.NATIVE, bool)
+    assert (_accel.native is not None) is haus.NATIVE
     if os.environ.get("HAUS_EXPECT_NATIVE", "") not in ("", "0"):
-        assert _accel.native is not None, "HAUS_EXPECT_NATIVE is set, but haus._native isn't loaded"
+        assert haus.NATIVE, "HAUS_EXPECT_NATIVE is set, but haus._native isn't loaded"
     if os.environ.get("HAUS_PURE", "") not in ("", "0"):
-        assert _accel.native is None
+        assert not haus.NATIVE
 
 
 needs_native = pytest.mark.skipif(_accel.native is None, reason="no native core (pure wheel, or HAUS_PURE=1)")

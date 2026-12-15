@@ -325,7 +325,7 @@ s = haus.compile(sources).with_codec(
 
 With the native core, parsing (`parse`, `parse_all`, `parse_bytes`, each value of a stream, and the parse of `SchemaType.parse`), `format`, `has_comments`, `stringify`, `stringify_all`, `canonical`, `hash`, `hash_all`, `equals` and `compare` run in Rust. Schemas, decoding and encoding, rules, the stream reader's scanner and the JSON mappings stay Python. The native core builds the same `Value` objects (the same classes, numbers as the same normalized text, records in source order) and never decides an error: for text that isn't valid haus it returns nothing, and the pure parser reads the text again and raises its error, with its code, message and position. A depth limit above 256 (`Limits(max_depth=…)`, up to 512) is read by the pure code alone.
 
-`HAUS_PURE=1` in the environment, set before `haus` is imported, switches the native core off.
+`haus.NATIVE` is `True` when the native core is in use. `HAUS_PURE=1` in the environment, set before `haus` is imported, switches it off.
 
 From the sources (Rust 1.99, [uv](https://docs.astral.sh/uv/)):
 
