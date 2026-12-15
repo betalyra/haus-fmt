@@ -1,14 +1,13 @@
 {
   "kind": "size",
-  "commit": "89216ad80545d5f0808b6ee468848aa5161f4aec",
-  "started": "2026-12-15T11:23:33Z",
-  "finished": "2026-12-15T11:32:04Z",
+  "commit": "fede1d2b48c7b2ed133a7bd08c4ddd92ebb7042d",
+  "started": "2026-12-15T16:18:11Z",
+  "finished": "2026-12-15T16:21:19Z",
   "sources": [
     "github-rest",
     "vega-lite",
     "kubernetes",
     "stripe",
-    "bfcl",
     "geojson"
   ],
   "node": "v26.13.1"

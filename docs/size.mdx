@@ -11,7 +11,7 @@ export const mb = (b) => (b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.roun
 
 haus isn't built to be small. It is built to be clear, and it ends up about the size of JSON: a little smaller where JSON repeats quotes and spells out type tags, the same where the data is mostly numbers.
 
-Everything here compares minified haus with minified JSON, the form that goes over the wire and into a prompt, on the six datasets [below](#the-datasets).
+Everything here compares minified haus with minified JSON, the form that goes over the wire and into a prompt, on the five datasets [below](#the-datasets).
 
 ## Bytes
 
@@ -29,7 +29,7 @@ For a language model, minified haus and minified JSON take about the same number
 
 {z && <RatioChart rows={z.tokensMin} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as minified haus, relative to minified JSON" />}
 
-Formatted with indentation, haus takes 5 to 12% fewer tokens than formatted JSON:
+Formatted with indentation, haus takes 5 to 12% fewer tokens than formatted JSON, and about the same on number-heavy data:
 
 {z && <RatioChart rows={z.tokens} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as formatted haus, relative to formatted JSON" />}
 
@@ -50,7 +50,6 @@ Real, openly licensed data, each converted to idiomatic haus with a schema: tags
 - **API objects (Stripe):** the example objects in Stripe's API fixtures.
 - **Configuration (Kubernetes):** the manifests of the Kubernetes examples.
 - **Chart specs (Vega-Lite):** Vega-Lite's example chart specifications.
-- **LLM tool calls (BFCL):** questions, function definitions and calls from the Berkeley Function Calling Leaderboard.
 - **Numbers (GeoJSON countries):** Natural Earth's country outlines, mostly coordinates.
 
 ## The tokenizers
