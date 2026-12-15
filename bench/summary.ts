@@ -1,0 +1,134 @@
+/**
+ * The tables of docs/benchmarks.md, from one run of bench/run.sh: for each
+ * language, haus's time per document divided by its JSON libraries' (the
+ * median over the run's rounds), and how much the rounds differ. Writes
+ * between the page's `<!-- results -->` and `<!-- /results -->` lines; the rest
+ * of the page is written by hand.
+ *
+ *   node bench/summary.ts bench/results/2026-12-15T1023Z-6836d40c1306
+ *   node bench/summary.ts <run> --print     # the tables only, to the terminal
+ */
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+
+interface Row {
+  readonly group: "parse" | "typed" | "write"
+  readonly input: "corpus" | "per doc"
+  readonly format: "json" | "haus"
+  readonly impl: string
+  readonly mean_ms: number
+  readonly us_per_doc: number
+  readonly docs: number
+}
+interface Speed {
+  readonly harness: string
+  readonly machine: { readonly runtime: string }
+  readonly rows: readonly Row[]
+}
+interface Run {
+  readonly commit: string
+  readonly started: string
+  readonly machine: string
+  readonly sources: readonly string[]
+  readonly rounds: number
+  readonly cpu: string | null
+  readonly cpus: string | null
+  readonly memory: string | null
+  readonly toolchains: Readonly<Record<string, string | null>>
+}
+
+const LANGS = [
+  ["typescript", "TypeScript"],
+  ["rust", "Rust"],
+  ["go", "Go"],
+  ["python", "Python"],
+] as const
+
+const [dir, ...flags] = process.argv.slice(2)
+if (dir === undefined) throw new Error("usage: node bench/summary.ts <results directory> [--print]")
+const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as Run
+const rounds = readdirSync(dir).filter((d) => /^round-\d+$/.test(d)).sort()
+const load = (round: string, source: string, lang: string): Speed =>
+  JSON.parse(readFileSync(join(dir, round, source, `speed-${lang}.json`), "utf8")) as Speed
+
+const median = (xs: readonly number[]): number => {
+  const s = [...xs].sort((a, b) => a - b)
+  const m = s.length >> 1
+  return s.length % 2 === 1 ? s[m]! : (s[m - 1]! + s[m]!) / 2
+}
+/** A write that knows the schema: compared with the JSON writers that do too. */
+const typedWrite = (impl: string) => /typed|Go types|fast-json-stringify/.test(impl)
+/** The haus rows shown: one writer layout is enough (compact and minimised take the same time). */
+const shown = (r: Row) => r.input === "per doc" && !r.impl.includes("compact")
+
+/** Each haus task against each JSON task of its group, per document; the ratio per round. */
+const pairs = (lang: string, source: string) => {
+  const byRound = rounds.map((r) => load(r, source, lang).rows)
+  const first = byRound[0]!
+  const out: { task: string; haus: string; json: string; ratios: number[]; usPerDoc: number }[] = []
+  first.forEach((h, i) => {
+    if (h.format !== "haus" || !shown(h)) return
+    first.forEach((j, k) => {
+      if (j.format !== "json" || j.input !== "per doc" || j.group !== h.group) return
+      if (h.group === "write" && typedWrite(h.impl) !== typedWrite(j.impl)) return
+      const task = h.group === "write" ? (typedWrite(h.impl) ? "write with the schema" : "write") : h.group === "typed" ? "parse with the schema" : "parse"
+      out.push({ task, haus: h.impl, json: j.impl, ratios: byRound.map((rows) => rows[i]!.mean_ms / rows[k]!.mean_ms), usPerDoc: h.us_per_doc })
+    })
+  })
+  return out
+}
+
+/** How much the rounds differ: per task, the largest relative distance from the median of its rounds. */
+const noise = (lang: string): { median: number; p90: number } => {
+  const d: number[] = []
+  for (const source of run.sources) {
+    const byRound = rounds.map((r) => load(r, source, lang).rows)
+    byRound[0]!.forEach((_, i) => {
+      const xs = byRound.map((rows) => rows[i]!.mean_ms)
+      const m = median(xs)
+      d.push(Math.max(...xs.map((x) => Math.abs(x / m - 1))))
+    })
+  }
+  d.sort((a, b) => a - b)
+  return { median: median(d), p90: d[Math.min(d.length - 1, Math.floor(d.length * 0.9))]! }
+}
+
+const ratio = (x: number) => `${x < 10 ? x.toFixed(2) : x.toFixed(1)}×`
+const pct = (x: number) => `${(x * 100).toFixed(1)}%`
+const model = (run.cpu ?? "").split("\n").find((l) => l.startsWith("Model name:"))?.replace("Model name:", "").trim() ?? "unknown CPU"
+const memory = run.memory?.match(/(\d+) kB/) ? `${Math.round(Number(run.memory.match(/(\d+) kB/)![1]) / 1e6)} GB` : (run.memory ?? "")
+
+const lines: string[] = []
+lines.push(
+  `Run \`${run.started.slice(0, 16).replace("T", " ")} UTC\`, commit [\`${run.commit.slice(0, 12)}\`](https://github.com/betalyra/haus-fmt/commit/${run.commit}), on a ${run.machine} (${model}, ${run.cpus ?? "?"} dedicated vCPUs, ${memory}), ${rounds.length} rounds. Raw results: [\`bench/results/${dir.split("/").filter(Boolean).pop()}\`](https://github.com/betalyra/haus-fmt/tree/main/bench/results/${dir.split("/").filter(Boolean).pop()}).`,
+  "",
+  `Toolchains: ${Object.entries(run.toolchains).map(([k, v]) => `${k} ${(v ?? "?").replace(/^(rustc|go version go|uv|Python) ?/, "").split(" ")[0]}`).join(", ")}.`,
+  "",
+)
+for (const [lang, title] of LANGS) {
+  const n = noise(lang)
+  lines.push(`### ${title}`, "", `Rounds differ by ${pct(n.median)} for the median task, ${pct(n.p90)} at the 90th percentile.`, "")
+  lines.push(`| Task | haus | against | ${run.sources.join(" | ")} |`, `|---|---|---|${run.sources.map(() => "---:").join("|")}|`)
+  const bySource = run.sources.map((s) => pairs(lang, s))
+  bySource[0]!.forEach((p, i) => {
+    const cells = bySource.map((ps) => {
+      const q = ps[i]
+      return q === undefined || q.haus !== p.haus || q.json !== p.json ? "" : ratio(median(q.ratios))
+    })
+    lines.push(`| ${p.task} | ${p.haus} | ${p.json} | ${cells.join(" | ")} |`)
+  })
+  lines.push("")
+}
+const tables = lines.join("\n")
+
+if (flags.includes("--print")) {
+  process.stdout.write(tables + "\n")
+} else {
+  const page = "docs/benchmarks.md"
+  const text = readFileSync(page, "utf8")
+  const start = "<!-- results -->", end = "<!-- /results -->"
+  const a = text.indexOf(start), b = text.indexOf(end)
+  if (a < 0 || b < a) throw new Error(`${page} has no ${start} … ${end} section`)
+  writeFileSync(page, `${text.slice(0, a + start.length)}\n\n${tables}\n${text.slice(b)}`)
+  process.stdout.write(`wrote the tables of ${page} from ${dir}\n`)
+}
