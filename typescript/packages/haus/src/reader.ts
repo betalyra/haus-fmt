@@ -95,6 +95,9 @@ export const PAYLOAD_RECORD = 2
 export const CLOSE_ARRAY = CLOSE_BRACKET
 export const CLOSE_ARGS = CLOSE_PAREN
 
+/** 10^0 … 10^22: each exact in binary64 (`Reader.float64`), read from its literal (which rounds correctly; `**` needn't). */
+const POWERS_OF_TEN: readonly number[] = Array.from({ length: 23 }, (_, e) => Number(`1e${e}`))
+
 /** log₁₆ 10: a power of ten 10^e is 16^(e · this). */
 const HEX_PER_DECIMAL = Math.log(10) / Math.log(16)
 
@@ -494,6 +497,77 @@ export class Reader {
     if (i - start > this.limits.maxNumberLength) return undefined
     this.pos = i
     return src.slice(start, i)
+  }
+
+  /**
+   * Hot, for the typed readers: at a number, its binary64 value straight from
+   * its digits, when that is exact by construction. A plain decimal
+   * `-?(0|[1-9][0-9]*)(\.[0-9]+)?` (followed by something that can't continue
+   * it) with at most 15 significant digits and at most 22 after the point is
+   * m / 10^f with m < 2^53 and 10^f both exact, so the one division rounds
+   * correctly: the value `Number(text)` gives (the classic exact fast path).
+   * Undefined, with nothing moved, for anything else: the caller then reads
+   * `number()` as before.
+   */
+  float64(): number | undefined {
+    const src = this.src
+    const start = this.pos
+    let i = start
+    const negative = src.charCodeAt(i) === MINUS
+    if (negative) i++
+    let m = 0
+    let digits = 0
+    let c = src.charCodeAt(i)
+    if (c === DIGIT_0) i++
+    else if (c >= DIGIT_1 && c <= DIGIT_9) {
+      do {
+        m = m * 10 + (c - DIGIT_0)
+        digits++
+        c = src.charCodeAt(++i)
+      } while (c >= DIGIT_0 && c <= DIGIT_9)
+    } else return undefined
+    let f = 0
+    if (src.charCodeAt(i) === DOT && isDigit(src.charCodeAt(i + 1))) {
+      c = src.charCodeAt(++i)
+      do {
+        m = m * 10 + (c - DIGIT_0)
+        // Leading zeros of the fraction (`0.05`) aren't significant.
+        if (m !== 0) digits++
+        f++
+        c = src.charCodeAt(++i)
+      } while (c >= DIGIT_0 && c <= DIGIT_9)
+    }
+    if (digits > 15 || f > 22 || continuesNumber(src.charCodeAt(i)) || i - start > this.limits.maxNumberLength) return undefined
+    this.pos = i
+    const x = f === 0 ? m : m / POWERS_OF_TEN[f]!
+    return negative ? -x : x
+  }
+
+  /**
+   * Hot, for the typed readers: at a number, a whole number of at most 15
+   * digits `-?(0|[1-9][0-9]*)` (followed by something that can't continue
+   * it), as a JavaScript number, which holds it exactly (`-0` is -0).
+   * Undefined, with nothing moved, for anything else: the caller then reads
+   * `number()` as before.
+   */
+  smallInteger(): number | undefined {
+    const src = this.src
+    const start = this.pos
+    let i = start
+    const negative = src.charCodeAt(i) === MINUS
+    if (negative) i++
+    let c = src.charCodeAt(i)
+    let m = 0
+    if (c === DIGIT_0) i++
+    else if (c >= DIGIT_1 && c <= DIGIT_9) {
+      do {
+        m = m * 10 + (c - DIGIT_0)
+        c = src.charCodeAt(++i)
+      } while (c >= DIGIT_0 && c <= DIGIT_9)
+    } else return undefined
+    if (i - start - (negative ? 1 : 0) > 15 || continuesNumber(src.charCodeAt(i)) || i - start > this.limits.maxNumberLength) return undefined
+    this.pos = i
+    return negative ? -m : m
   }
 
   private anyNumber(): string {

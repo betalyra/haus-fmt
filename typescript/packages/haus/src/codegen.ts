@@ -13,10 +13,19 @@
  *
  * Generated code is used only for schemas marked by `h.optimize` (or by
  * @haus-fmt/import, for the types its `optimize` option lists): it is
- * faster for a schema read or written many times (+12-40%), while a workload
- * of hundreds of types, each used a few times, runs as fast or faster on the
- * closures, which V8 optimizes once for all types; and code built ahead for a
- * whole schema file can be large. Every other schema takes the closures.
+ * faster for a schema read or written many times (+5-25% on one type or a
+ * few, 2026-12), while a workload of hundreds of types, each used a few
+ * times, runs faster on the closures, which V8 optimizes once for all types.
+ * Measured on GitHub's API examples (444 root types, 532 documents): their
+ * generated code is 6,600 functions (6 MB of source), made at first use
+ * (~0.2 s); each is optimized only once it has run often enough, so reading
+ * them all is 0.83× the closures' speed at first and about equal only after
+ * some 3 s of the same work; and a full garbage collection that frees every
+ * object of a shape deoptimizes the code built for it ("embedded weak
+ * objects cleared": one GC there deoptimized ~1,900 generated functions),
+ * which a rarely used type takes long to re-optimize (0.81× again). The
+ * closures recover after a few documents. Code built ahead for a whole
+ * schema file can be large too. Every other schema takes the closures.
  *
  * For a marked schema, the source is run in one of two ways:
  * - built ahead: @haus-fmt/import generates it for the types its `optimize`
@@ -70,11 +79,28 @@ const runtime = () => ({
   Secret,
   quote,
   keyText,
+  ownFieldsInOrder,
 })
+
+/**
+ * Whether every key of `own` from `from` on is a field (`index`: each
+ * field's index) and they come in the schema's order. Then a generated
+ * record writer, matching its fields against `own` in order, knows a field
+ * that isn't the next of them is no own property (`fieldWriterBody`).
+ */
+const ownFieldsInOrder = (index: ReadonlyMap<string, number>, own: readonly string[], from: number): boolean => {
+  let last = -1
+  for (let j = from; j < own.length; j++) {
+    const i = index.get(own[j]!)
+    if (i === undefined || i <= last) return false
+    last = i
+  }
+  return true
+}
 
 let rt: ReturnType<typeof runtime> | undefined
 
-const PRELUDE = `"use strict"\nconst { fail, HOLE, readValue, readVariantAfter, recursionOf, unknownOf, At, checkedValue, isMaybe, isEnumerable, hasOwn, define, Out, Secret, quote, keyText } = rt\n`
+const PRELUDE = `"use strict"\nconst { fail, HOLE, readValue, readVariantAfter, recursionOf, unknownOf, At, checkedValue, isMaybe, isEnumerable, hasOwn, define, Out, Secret, quote, keyText, ownFieldsInOrder } = rt\n`
 
 /**
  * A function made from the generated source: `(rt, env) => { roots, made }`,
@@ -631,8 +657,14 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
       "  const tight = w.tight",
       "  let v, x, t",
     ]
-    // A variant's record case has its `_tag` first, which is not a field.
-    if (shape.entries.length > 0) lines.push("  const ks = Object.keys(a)", '  let j = enumerable && ks[0] === "_tag" ? 1 : 0')
+    // Its own keys (its own enumerable ones for a variant's record case, which has its `_tag` first, not a field).
+    // When they are all fields, in the schema's order (`exact`), a field that isn't the next of them has no value.
+    if (shape.entries.length > 0) {
+      const keys = shape.entries.map(([k]) => k)
+      lines.push("  const ks = enumerable ? Object.keys(a) : Object.getOwnPropertyNames(a)", '  let j = enumerable && ks[0] === "_tag" ? 1 : 0')
+      // A field `_tag` of a variant's record case is read from its tag: always checked.
+      lines.push(keys.includes("_tag") ? "  const exact = false" : `  const exact = ownFieldsInOrder(${this.ref(new Map(keys.map((k, i) => [k, i])), `the keys ${JSON.stringify(keys)}`)}, ks, j)`)
+    }
     // Whether something was written before a field: no, yes, or only known when writing.
     let written: "no" | "yes" | "maybe" = "no"
     const usesFirst = shape.entries.some(([, schema]) => schema.optional === true)
@@ -645,8 +677,8 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
       const text = keyText(key)
       const before = written === "no" ? prefix("{", text) : written === "yes" ? prefix(",", text) : `(first ? ${prefix("{", text)} : ${prefix(",", text)})`
       const write = `${this.writeAfter(schema, "v", before)}${usesFirst ? "; first = false" : ""}`
-      // The next of its own enumerable keys, in order: its own field (an object built in the schema's order has every one); else checked.
-      lines.push(`  v = ks[j] === ${k} ? (j++, a${member(key)}) : (enumerable ? isEnumerable.call(a, ${k}) : hasOwn(a, ${k})) ? a${member(key)} : undefined`)
+      // The next of its own keys, in order: its own field (an object built in the schema's order has every one); else none if `exact`, else checked.
+      lines.push(`  v = ks[j] === ${k} ? (j++, a${member(key)}) : exact ? undefined : (enumerable ? isEnumerable.call(a, ${k}) : hasOwn(a, ${k})) ? a${member(key)} : undefined`)
       if (schema.optional === true) {
         lines.push(`  if (v !== undefined) { ${write} }`)
         if (written === "no") written = "maybe"

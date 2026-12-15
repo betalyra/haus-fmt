@@ -357,6 +357,19 @@ describe("schemas in code", () => {
     encodeSame(Cases, { b: 1, _tag: "R" })
     encodeSame(Cases, Object.defineProperty({ _tag: "R", b: 1 }, "a", { value: "hidden", enumerable: false }))
     encodeSame(Cases, Object.assign(Object.create({ a: "inherited" }), { _tag: "R", b: 1 }))
+    // Found from the object's own keys when they are in the schema's order; anything else as before.
+    encodeSame(Inner, { b: 1, a: undefined, c: undefined })
+    encodeSame(Inner, { a: "x", c: h.Maybe.none })
+    encodeSame(Inner, { a: "x", b: undefined })
+    encodeSame(Inner, Object.defineProperty({ a: "x" }, "b", { get: () => 2, enumerable: true }))
+    encodeSame(Inner, Object.defineProperty({ a: "x", b: 1 }, "c", { value: h.Maybe.none, enumerable: false }))
+    encodeSame(Cases, Object.defineProperty({ _tag: "R", a: "x" }, "b", { value: 1, enumerable: false }))
+    const Numbered = h.Record({ a: h.Int32, 10: h.Optional(h.Int32), 2: h.Int32 })
+    encodeSame(Numbered, { a: 1, 10: 3, 2: 2 })
+    encodeSame(Numbered, { a: 1, 2: 2 })
+    const Tagged = h.Variant({ R: h.Record({ a: h.Int32, _tag: h.Optional(h.String) }), N: h.Unit })
+    encodeSame(Tagged, { _tag: "R", a: 1 })
+    encodeSame(h.Record({ _tag: h.Optional(h.String), a: h.Int32 }), { a: 1, _tag: "x" })
   })
 
   it("a schema that is only itself fails on first use as it does on the generic path", () => {
@@ -455,6 +468,47 @@ describe("h.optimize", () => {
       expect(generatedOrigin(Root)).toBe("new Function")
       expect(h.stringify(Root, value, { style: "minimised" })).toContain("n:2")
       expect(g.hausInjected).toBeUndefined()
+    }
+  })
+})
+
+describe("numbers from their digits", () => {
+  // The typed readers read short plain literals straight from their digits
+  // (Reader.float64, Reader.smallInteger); every other literal takes its
+  // normalized text, as the generic path does. Both must give the same values
+  // and errors: here on literals around the fast path's edges (15 and 16
+  // significant digits, 22 and 23 decimals, leading and trailing zeros, -0)
+  // and on random ones.
+  const next = random(20261215)
+  const digits = (n: number, first = "123456789") =>
+    n === 0 ? "" : first[Math.floor(next() * first.length)]! + Array.from({ length: n - 1 }, () => String(Math.floor(next() * 10))).join("")
+  const literal = (): string => {
+    const sign = next() < 0.3 ? "-" : ""
+    const whole = next() < 0.3 ? "0" : digits(1 + Math.floor(next() * 18))
+    const fraction = next() < 0.4 ? "" : `.${next() < 0.3 ? "0".repeat(Math.floor(next() * 6)) : ""}${digits(1 + Math.floor(next() * 26), "0123456789")}`
+    const exponent = next() < 0.05 ? `e${Math.floor(next() * 40) - 20}` : ""
+    return sign + whole + fraction + exponent
+  }
+  const edges = [
+    "0", "-0", "0.0", "-0.0", "1", "-1", "0.1", "0.3", "1.5", "19.90", "123456789012345", "1234567890123456", "999999999999999", "9999999999999999",
+    "-999999999999999", "0.000000000000000000001", "0.0000000000000000000001", "0.00000000000000000000001", "1.0000000000000000000000", "0.1234567890123456789012",
+    "12345678901234.5", "1234567890123.45", "123456789012345.6", "9007199254740993", "4294967295", "4294967296", "-2147483648", "-2147483649",
+    "1_000", "0x10", "-0b101", "1e5", "1E-5", "2147483647.0", "01", "1.", ".5", "1.5x", "1__0",
+  ]
+  const texts = [...edges, ...Array.from({ length: 400 }, literal)]
+  const types = ["Float64", "Float32", "Int", "Int32", "UInt8", "Int64", "UInt64"] as const
+  it.each(types)("%s", (type) => {
+    const schema = h[type] as h.AnySchema
+    const list = h.Array(schema)
+    for (const text of texts) {
+      decodeSame(schema, text)
+      decodeSame(list, `[${text}, ${text}]`)
+    }
+  })
+  it("Float64 is Number(text) wherever the literal reads", () => {
+    for (const text of texts) {
+      const n = Number(text.replaceAll("_", ""))
+      if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(text)) expect(Object.is(h.parse(h.Float64, text), n), text).toBe(true)
     }
   })
 })

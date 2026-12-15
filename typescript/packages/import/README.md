@@ -121,7 +121,8 @@ starts, not at some import.
 ## Optimizing hot schemas
 
 A schema read or written very often can use generated code instead of the
-default closures (12–40% faster for one type used over and over). The
+default closures (about 5–25% faster for one type, or a few, used over and
+over; marking hundreds of types each used a few times is slower). The
 `optimize` option (plain target) builds that code ahead, into the schema
 file's module, and switches the listed types to it when the module loads: no
 `eval` (under a strict content security policy too), and no change to your code:

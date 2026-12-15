@@ -93,6 +93,15 @@ export const floatValue = (x: number, type: FloatType): HNumber | HVariant | und
   return Number.isFinite(rounded) ? uncheckedNum(floatText(rounded, type)) : undefined
 }
 
+/** `floatValue` as the text it is written as (the tag, or the number's spelling), without making the value: for the compiled writers. */
+export const floatWritten = (x: number, type: FloatType): string | undefined => {
+  if (Number.isNaN(x)) return "NaN"
+  if (x === Infinity) return "Infinity"
+  if (x === -Infinity) return "NegInfinity"
+  const rounded = type === "Float32" ? Math.fround(x) : x
+  return Number.isFinite(rounded) ? floatText(rounded, type) : undefined
+}
+
 /** JavaScript's layout without the exponent's `+`: 1e+21 → 1e21. */
 const layout = (shortest: string) => shortest.replace("e+", "e")
 
@@ -103,9 +112,13 @@ const layout = (shortest: string) => shortest.replace("e+", "e")
  */
 export const floatText = (x: number, type: FloatType): string => {
   if (x === 0) return Object.is(x, -0) ? "-0" : "0"
+  // Hot: JavaScript's shortest round-trip spelling, its sign included (`String(-x)` is "-" + `String(x)`).
+  if (type === "Float64") {
+    const shortest = String(x)
+    return shortest.includes("e+") ? layout(shortest) : shortest
+  }
   const sign = x < 0 ? "-" : ""
   const a = Math.abs(x)
-  if (type === "Float64") return sign + layout(String(a))
   for (let p = 1; p <= 9; p++) {
     // The closest p-digit decimal N × 10^E (exact ties rounded up), and its
     // neighbour on the other side of a: near a power of two the rounding
