@@ -1,0 +1,620 @@
+{
+  "source": "geojson",
+  "machine": "Apple M1 Max (10 cores), darwin 25.5.0 arm64, Node 26.13.1",
+  "time_ms": 1000,
+  "warmup_ms": 250,
+  "quick": false,
+  "rows": [
+    {
+      "group": "a parse",
+      "impl": "JSON.parse",
+      "variant": "",
+      "bytes": 838365,
+      "docs": 177,
+      "mean_ms": 4.597874660550488,
+      "p99_ms": 4.957001889987441,
+      "samples": 218
+    },
+    {
+      "group": "a parse",
+      "impl": "TS parse",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 10.013266891088351,
+      "p99_ms": 15.127999999996973,
+      "samples": 101
+    },
+    {
+      "group": "a parse",
+      "impl": "TS parse, from bytes (TextDecoder + parse)",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 10.997425813186636,
+      "p99_ms": 17.07479139999189,
+      "samples": 91
+    },
+    {
+      "group": "b canonical",
+      "impl": "TS canonical(parse)",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 28.809856781250808,
+      "p99_ms": 38.92860124999858,
+      "samples": 64
+    },
+    {
+      "group": "b hash",
+      "impl": "TS hash(parse) (Web Crypto, async)",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 31.892736937498288,
+      "p99_ms": 43.212316540006405,
+      "samples": 64
+    },
+    {
+      "group": "b hash",
+      "impl": "TS canonical(parse) + node:crypto sha256 (sync)",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 28.84436387499909,
+      "p99_ms": 35.92184549999624,
+      "samples": 64
+    },
+    {
+      "group": "b haus→JSON",
+      "impl": "TS toHausJson(parse)",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 42.8281686718733,
+      "p99_ms": 56.11216496000063,
+      "samples": 64
+    },
+    {
+      "group": "c few fields",
+      "impl": "JSON.parse + read",
+      "variant": "",
+      "bytes": 838365,
+      "docs": 177,
+      "mean_ms": 4.441715902653891,
+      "p99_ms": 4.741875249987061,
+      "samples": 226
+    },
+    {
+      "group": "c few fields",
+      "impl": "TS parse + read",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 9.815604186271875,
+      "p99_ms": 13.526563829981894,
+      "samples": 102
+    },
+    {
+      "group": "d geometry → Float64Array",
+      "impl": "JSON.parse + walk",
+      "variant": "",
+      "bytes": 838365,
+      "docs": 177,
+      "mean_ms": 5.115835051020199,
+      "p99_ms": 6.040308650009685,
+      "samples": 196
+    },
+    {
+      "group": "d geometry → Float64Array",
+      "impl": "TS parse + walk (Number(text))",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 11.171181044445257,
+      "p99_ms": 18.351289499989935,
+      "samples": 90
+    },
+    {
+      "group": "d geometry → Float64Array",
+      "impl": "TS h.parse(schema) + walk",
+      "variant": "",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 8.388041341666877,
+      "p99_ms": 11.164791959984875,
+      "samples": 120
+    },
+    {
+      "group": "d stream → one Float64Array",
+      "impl": "JSON.parse + walk",
+      "variant": "",
+      "bytes": 838543,
+      "docs": 177,
+      "mean_ms": 4.975194835821941,
+      "p99_ms": 5.599333999998635,
+      "samples": 201
+    },
+    {
+      "group": "d stream → one Float64Array",
+      "impl": "TS parseAll + walk (Number(text))",
+      "variant": "",
+      "bytes": 835887,
+      "docs": 177,
+      "mean_ms": 11.106453296704123,
+      "p99_ms": 17.32693300000677,
+      "samples": 91
+    },
+    {
+      "group": "d stream → one Float64Array",
+      "impl": "TS parseAll + h.decode + walk",
+      "variant": "",
+      "bytes": 835887,
+      "docs": 177,
+      "mean_ms": 14.791803367646503,
+      "p99_ms": 30.10663625001296,
+      "samples": 68
+    },
+    {
+      "group": "boundary",
+      "impl": "call (noop)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 0.00577771467944435,
+      "p99_ms": 0.006667000008746982,
+      "samples": 173079
+    },
+    {
+      "group": "boundary",
+      "impl": "copy in (encodeInto)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 0.23847191320937958,
+      "p99_ms": 0.295937369983585,
+      "samples": 4194
+    },
+    {
+      "group": "boundary",
+      "impl": "copy in (bytes)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 0.03254021716776309,
+      "p99_ms": 0.05631998001510505,
+      "samples": 30732
+    },
+    {
+      "group": "a parse",
+      "impl": "plain JS objects from the tape (floor, not a haus mapping)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 7.623240181816402,
+      "p99_ms": 16.87191098000156,
+      "samples": 132
+    },
+    {
+      "group": "a parse",
+      "impl": "tape only (no JS values)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.264451006515004,
+      "p99_ms": 3.6469930400000883,
+      "samples": 307
+    },
+    {
+      "group": "a parse",
+      "impl": "rust/haus parse_one (Value tree inside, no JS values)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 5.498057912087999,
+      "p99_ms": 5.7535179999828685,
+      "samples": 182
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 8.68697092241426,
+      "p99_ms": 9.368348199994943,
+      "samples": 116
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values, from bytes",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 9.319475731481498,
+      "p99_ms": 22.068689689995317,
+      "samples": 108
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.7043816405409076,
+      "p99_ms": 7.668602750004793,
+      "samples": 370
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape), from bytes",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.4623985331688907,
+      "p99_ms": 2.745279000008595,
+      "samples": 407
+    },
+    {
+      "group": "b canonical",
+      "impl": "canonical (rust/haus), text out",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 8.503981703388707,
+      "p99_ms": 9.790387499986682,
+      "samples": 118
+    },
+    {
+      "group": "b canonical",
+      "impl": "canonical (rust/haus), left inside",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 8.06655950806523,
+      "p99_ms": 8.534755929991661,
+      "samples": 124
+    },
+    {
+      "group": "b hash",
+      "impl": "hash (rust/haus + sha2)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 11.256347303371617,
+      "p99_ms": 12.668875039990526,
+      "samples": 89
+    },
+    {
+      "group": "b haus→JSON",
+      "impl": "toHausJson (rust/haus)",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 15.337145818183973,
+      "p99_ms": 15.856272800006263,
+      "samples": 66
+    },
+    {
+      "group": "c few fields",
+      "impl": "tape + lookup",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.809813337078616,
+      "p99_ms": 3.0779500000047846,
+      "samples": 356
+    },
+    {
+      "group": "d geometry → Float64Array",
+      "impl": "tape + floats",
+      "variant": "scalar",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.999082706586845,
+      "p99_ms": 3.364384999999603,
+      "samples": 334
+    },
+    {
+      "group": "d stream → one Float64Array",
+      "impl": "tape + floats",
+      "variant": "scalar",
+      "bytes": 835887,
+      "docs": 177,
+      "mean_ms": 2.862124302855891,
+      "p99_ms": 3.3856693299929606,
+      "samples": 350
+    },
+    {
+      "group": "a parse",
+      "impl": "tape only (no JS values)",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.1849239585991795,
+      "p99_ms": 3.4184122899943032,
+      "samples": 314
+    },
+    {
+      "group": "a parse",
+      "impl": "rust/haus parse_one (Value tree inside, no JS values)",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 5.417694864865407,
+      "p99_ms": 5.7257564399950205,
+      "samples": 185
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 9.100015518181186,
+      "p99_ms": 13.014231969993553,
+      "samples": 110
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values, from bytes",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 9.578819819046961,
+      "p99_ms": 22.01103467999138,
+      "samples": 105
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape)",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.5859271343669623,
+      "p99_ms": 2.8629413599940015,
+      "samples": 387
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape), from bytes",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.4988101970075167,
+      "p99_ms": 2.73537499998929,
+      "samples": 401
+    },
+    {
+      "group": "b canonical",
+      "impl": "canonical (rust/haus), text out",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 8.505453000001268,
+      "p99_ms": 9.290931610002298,
+      "samples": 118
+    },
+    {
+      "group": "b canonical",
+      "impl": "canonical (rust/haus), left inside",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 7.988514198413457,
+      "p99_ms": 8.594750000018394,
+      "samples": 126
+    },
+    {
+      "group": "b hash",
+      "impl": "hash (rust/haus + sha2)",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 11.091368153846084,
+      "p99_ms": 11.57517060000973,
+      "samples": 91
+    },
+    {
+      "group": "b haus→JSON",
+      "impl": "toHausJson (rust/haus)",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 15.503835215385948,
+      "p99_ms": 26.139641239999314,
+      "samples": 65
+    },
+    {
+      "group": "c few fields",
+      "impl": "tape + lookup",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.881361724138418,
+      "p99_ms": 3.2739252600152384,
+      "samples": 348
+    },
+    {
+      "group": "d geometry → Float64Array",
+      "impl": "tape + floats",
+      "variant": "autovec",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.118592554516945,
+      "p99_ms": 6.11530039998471,
+      "samples": 321
+    },
+    {
+      "group": "d stream → one Float64Array",
+      "impl": "tape + floats",
+      "variant": "autovec",
+      "bytes": 835887,
+      "docs": 177,
+      "mean_ms": 2.83088556779731,
+      "p99_ms": 3.1436719799958506,
+      "samples": 354
+    },
+    {
+      "group": "a parse",
+      "impl": "tape only (no JS values)",
+      "variant": "simd",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.320861880795388,
+      "p99_ms": 4.439402920017314,
+      "samples": 302
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values",
+      "variant": "simd",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 9.642591692308017,
+      "p99_ms": 14.11729499998764,
+      "samples": 104
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values, from bytes",
+      "variant": "simd",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 10.2942100204073,
+      "p99_ms": 17.56696899000382,
+      "samples": 98
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape)",
+      "variant": "simd",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.7331328306019826,
+      "p99_ms": 6.006954050005903,
+      "samples": 366
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape), from bytes",
+      "variant": "simd",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.5793723298969424,
+      "p99_ms": 3.3489937499817457,
+      "samples": 388
+    },
+    {
+      "group": "c few fields",
+      "impl": "tape + lookup",
+      "variant": "simd",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.5228851126759224,
+      "p99_ms": 12.661053389992752,
+      "samples": 284
+    },
+    {
+      "group": "d geometry → Float64Array",
+      "impl": "tape + floats",
+      "variant": "simd",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.1792060793646324,
+      "p99_ms": 4.621007499983536,
+      "samples": 315
+    },
+    {
+      "group": "d stream → one Float64Array",
+      "impl": "tape + floats",
+      "variant": "simd",
+      "bytes": 835887,
+      "docs": 177,
+      "mean_ms": 3.4095929591840477,
+      "p99_ms": 8.1767031300126,
+      "samples": 294
+    },
+    {
+      "group": "a parse",
+      "impl": "tape only (no JS values)",
+      "variant": "simd-digits",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 5.112486382651917,
+      "p99_ms": 23.828169050002202,
+      "samples": 196
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values",
+      "variant": "simd-digits",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 10.077933339999289,
+      "p99_ms": 13.428828830023717,
+      "samples": 100
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values, from bytes",
+      "variant": "simd-digits",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 10.247959989794218,
+      "p99_ms": 19.763368729996436,
+      "samples": 98
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape)",
+      "variant": "simd-digits",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.0677751809816747,
+      "p99_ms": 5.228281249997963,
+      "samples": 326
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape), from bytes",
+      "variant": "simd-digits",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 2.851393045583424,
+      "p99_ms": 4.083853500007535,
+      "samples": 351
+    },
+    {
+      "group": "c few fields",
+      "impl": "tape + lookup",
+      "variant": "simd-digits",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.58284687500023,
+      "p99_ms": 7.764940679986271,
+      "samples": 280
+    },
+    {
+      "group": "d geometry → Float64Array",
+      "impl": "tape + floats",
+      "variant": "simd-digits",
+      "bytes": 835533,
+      "docs": 177,
+      "mean_ms": 3.443781357388377,
+      "p99_ms": 4.932658100020495,
+      "samples": 291
+    },
+    {
+      "group": "d stream → one Float64Array",
+      "impl": "tape + floats",
+      "variant": "simd-digits",
+      "bytes": 835887,
+      "docs": 177,
+      "mean_ms": 3.1868896974524263,
+      "p99_ms": 3.5742281299864413,
+      "samples": 314
+    }
+  ],
+  "checksum": 471242996803
+}

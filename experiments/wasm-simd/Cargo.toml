@@ -1,0 +1,36 @@
+[package]
+name = "haus-wasm-simd-experiment"
+version = "0.0.0"
+description = "Experiment: the haus parser compiled to WebAssembly (with and without simd128), measured in Node against the TypeScript parser and JSON.parse"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+# Its own workspace: not a member of rust/ (CI's cargo fmt, clippy and test
+# there don't build it), with its own lock file.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[features]
+# The explicit simd128 scanners in src/scan.rs (16 bytes at a time). Without
+# it, the scanners are the SWAR ones of rust/haus (8 bytes in a u64), and a
+# +simd128 build only gets what LLVM vectorizes on its own.
+explicit-simd = []
+# With explicit-simd: digit runs of numbers 16 bytes at a time too (slower on
+# the corpora, whose digit runs are short; kept to measure that).
+simd-digits = ["explicit-simd"]
+
+[dependencies]
+# The reference parser, canonical form, hash (SHA-256 via sha2) and JSON forms.
+haus = { package = "haus-fmt", path = "../../rust/haus", features = ["hash"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false

@@ -216,9 +216,34 @@ published again (the release workflow no longer lists them). Their
 A release is a PR that bumps `haus-fmt`'s version. Merged, it runs
 [python-release.yml](.github/workflows/python-release.yml): it checks PyPI for
 the version, and if it is new runs the tests and builds it.
-A second job, the only one with the OIDC permission, uploads what was built,
+A last job, the only one with the OIDC permission, uploads what was built,
 with attestations. A failed release: run the workflow by hand (Actions →
-Python release → Run workflow).
+Python release → Run workflow); files already on PyPI are skipped
+(`skip-existing`), so a re-run finishes a partial upload.
+
+`haus-fmt` is one package built two ways ([python/README.md](python/README.md#the-native-core)),
+seven files per version:
+
+- **The pure wheel** (`py3-none-any`) and **the sdist**, Python only:
+  `uv build` with uv_build, the build backend in `python/pyproject.toml`.
+  They never hold the native module. pip installs the pure wheel where no
+  native wheel fits (other platforms, PyPy, free-threaded CPython), and the
+  sdist builds the same pure wheel.
+- **Five native wheels**, one per platform, each for CPython 3.11 and later
+  (abi3): Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64. The
+  same Python code and `haus._native`, compiled from `python/native/` (Rust,
+  PyO3, the crate `rust/haus` by path) by maturin, through
+  `PyO3/maturin-action` with `[tool.maturin]` in `python/pyproject.toml`. The
+  release installs the stable Rust toolchain for them (the crates need Rust
+  1.99); Linux's are built in the manylinux container (`manylinux: auto`,
+  manylinux2014), the aarch64 one cross-compiled, macOS x86_64 cross-compiled
+  on an arm64 runner. Each wheel is installed on its own platform, on Python
+  3.11, and the tests run against it before anything is uploaded.
+
+The version is `python/pyproject.toml`'s: maturin takes it from there, not
+from `python/native/Cargo.toml`. CI builds and tests the same wheels on every
+change to `python/` or `rust/haus/` (ci.yml, `python-wheels`), so a release
+builds what CI has built.
 
 ### A new project
 

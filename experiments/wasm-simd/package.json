@@ -1,0 +1,15 @@
+{
+  "name": "haus-wasm-simd-experiment",
+  "private": true,
+  "description": "Experiment: the haus parser in WebAssembly (simd128 on and off) against the TypeScript parser and JSON.parse, in Node. Not a package: nothing here ships.",
+  "type": "module",
+  "scripts": {
+    "build": "sh build.sh",
+    "check": "node js/correctness.ts",
+    "bench": "node --expose-gc js/speed.ts"
+  },
+  "dependencies": {
+    "@haus-fmt/haus": "link:../../typescript/packages/haus",
+    "tinybench": "6.2.3"
+  }
+}

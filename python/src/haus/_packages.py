@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib.resources import files as _resources
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from ._resolve import (
     EXTENSION,
@@ -136,6 +136,15 @@ def _file_key(from_key: str | None, module: str) -> str:
     return f"{from_key or ''}\n{module}"
 
 
+_EMPTY: Mapping[str, Any] = MappingProxyType({})
+
+
+def _empty_mapping() -> Mapping[str, Any]:
+    """The default of Sources' mappings: one shared empty read-only mapping. A factory, as Python 3.11 refuses
+    an unhashable default such as a MappingProxyType."""
+    return _EMPTY
+
+
 @dataclass(frozen=True, slots=True)
 class Sources:
     """What a build compiles (packages.md §2): the entry schema file's text, the files it imports relatively
@@ -143,12 +152,12 @@ class Sources:
     `Sources.make`; `with_package` gives a package value. Immutable."""
 
     entry: ResolvedModule
-    files: Mapping[str, ResolvedModule | Exception] = field(default=MappingProxyType({}), repr=False)
+    files: Mapping[str, ResolvedModule | Exception] = field(default_factory=_empty_mapping, repr=False)
     """Each relative import read, by the importing file's key and the module, or the error reading it, raised
     when the schema is compiled, at the import."""
     packages: tuple[Package, ...] = ()
     """The packages given: as values, and by their directories."""
-    found: Mapping[str, tuple[Package | Exception, ...]] = field(default=MappingProxyType({}), repr=False)
+    found: Mapping[str, tuple[Package | Exception, ...]] = field(default_factory=_empty_mapping, repr=False)
     """The packages found in folders given, by name, or the error reading one."""
     skipped: tuple[str, ...] = ()
     """The subdirectories of folders skipped (no valid manifest, or another version in a `package.json`)."""

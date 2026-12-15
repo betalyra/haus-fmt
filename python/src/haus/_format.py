@@ -32,9 +32,10 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Final, Literal
 
+from . import _accel
 from ._canonical import changed
 from ._errors import HausSyntaxError, PathKey
-from ._parser import DEFAULT_LIMITS, Limits, Parser, make_room
+from ._parser import DEFAULT_LIMITS, Limits, Parser, make_room, native_limits
 from ._scan import (
     BIDI,
     BIN_LITERAL,
@@ -755,6 +756,12 @@ def _options(style: object, indent: object, width: object, stream: object) -> No
         raise ValueError(f"stream must be True or False, not {stream!r}")
 
 
+def _native_options(indent: int, width: int) -> bool:
+    """Whether the native core (_accel.py) writes with these options: an indent of at most 65536 spaces (more fails
+    for lack of memory, which the pure code reports as a `MemoryError`) and a width of at most 2**62."""
+    return indent <= 1 << 16 and width <= 1 << 62
+
+
 def _text(text: str | bytes) -> str:
     """The text of a file given as a `str` or as UTF-8 bytes."""
     if isinstance(text, str):
@@ -811,6 +818,10 @@ def format(
     code and position), and `ValueError` for an unknown style or a negative indent or width.
     """
     _options(style, indent, width, stream)
+    if (core := _accel.native) is not None and _native_options(indent, width) and (args := native_limits(limits)):
+        out = core.format(text, style, indent, width, stream, *args)
+        if out is not None:
+            return out
     _, items, dangling = _scan(text, limits)
     printer = _Printer(style, indent, width, stream)
     return printer.pretty(items, dangling) if style == "pretty" else printer.lines(items)
@@ -825,6 +836,10 @@ def has_comments(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> bool:
         >>> has_comments('{ a: "// not one" }'), has_comments("{ a: 1 } // why")
         (False, True)
     """
+    if (core := _accel.native) is not None and (args := native_limits(limits)):
+        found = core.has_comments(text, *args)
+        if found is not None:
+            return found
     return bool(_scan(text, limits)[0].spans)
 
 
@@ -861,6 +876,11 @@ def stringify_all(
 def _written(values: Iterable[Value], style: Style, indent: int, width: int, stream: bool, *, indexed: bool) -> str:
     """`stringify_all`; its errors under `$[i]` if `indexed`, else (one value, `stringify`) under `$`."""
     _options(style, indent, width, stream)
+    if (core := _accel.native) is not None and _native_options(indent, width):
+        values = tuple(values)
+        out = core.stringify(values, style, indent, width, stream)
+        if out is not None:
+            return out
     builder = _Builder()
     items: list[_Item] = []
     for i, v in enumerate(values):

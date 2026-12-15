@@ -1,0 +1,26 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@haus-fmt/haus':
+        specifier: link:../../typescript/packages/haus
+        version: link:../../typescript/packages/haus
+      tinybench:
+        specifier: 6.2.3
+        version: 6.2.3
+
+packages:
+
+  tinybench@6.2.3:
+    resolution: {integrity: sha512-Al01C2JIBnO2CXCAPbpAl6sUiOZHeThGtHYNTa51JRw9PyWOCdr+9Ong05R4qg/Sk3+H645E8ov1h2c58ityNw==}
+    engines: {node: '>=20.0.0'}
+
+snapshots:
+
+  tinybench@6.2.3: {}
