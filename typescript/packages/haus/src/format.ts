@@ -24,8 +24,8 @@ import { BACKSLASH, BARE_KEY, codePoints, CR, highSurrogates, isBidiControl, isC
 import { encodeTooDeep, guardStack, HausEncodeError, type Path } from "./errors.js"
 import { numberLimitIssue } from "./number.js"
 import { longerThan, type Limits } from "./reader.js"
-import type { HRecord, HVariant, Value } from "./value.js"
-import { checkUnchanged } from "./written.js"
+import { isContainer, type HRecord, type HVariant, type Value } from "./value.js"
+import { changed, checkUnchanged } from "./written.js"
 
 /** The limits the formatter's walk knows of: none (spec §11). Kept as a structure so the walk stays as it was written. */
 type WriteLimits = Pick<Limits, "maxDepth" | "maxNumberLength" | "maxExponent" | "maxStringLength" | "maxNodes">
@@ -74,13 +74,13 @@ export interface FormatOptions {
  */
 export function format(values: readonly Value[], options: FormatOptions = {}): string {
   // A value's errors are at `$[i]`, value i of the stream (of one value too).
-  const f = formatter(options, values, (i) => [i])
   if (oneLine(options)) {
+    const f = lineFormatter(options, values, (i) => [i])
     if (values.length === 0) return ""
     if (values.length === 1 && options.stream !== true) return f.line(values[0]!, [0]) + "\n"
     return values.map((v, i) => f.line(v, [i]) + ",\n").join("")
   }
-  const text = f.file(values, options.stream === true)
+  const text = formatter(options, values, (i) => [i]).file(values, options.stream === true)
   return text === "" ? "" : text + "\n"
 }
 
@@ -90,10 +90,8 @@ export function stringify(value: Value, options: FormatOptions = {}): string {
 }
 
 /** `stringify`, with the value's errors under `at` (`$[i]` for value i of a stream written a value at a time). */
-export const stringifyAt = (value: Value, options: FormatOptions, at: Path): string => {
-  const f = formatter(options, [value], () => at)
-  return oneLine(options) ? f.line(value, at) : f.value(value, at)
-}
+export const stringifyAt = (value: Value, options: FormatOptions, at: Path): string =>
+  oneLine(options) ? lineFormatter(options, [value], () => at).line(value, at) : formatter(options, [value], () => at).value(value, at)
 
 /**
  * The formatter for `options`, once the values are known to be unchanged
@@ -103,6 +101,23 @@ export const stringifyAt = (value: Value, options: FormatOptions, at: Path): str
 const formatter = (options: FormatOptions, values: readonly Value[], at: (i: number) => Path): Formatter => {
   values.forEach((v, i) => checkUnchanged(v, at(i)))
   return new Formatter(options, UNLIMITED)
+}
+
+/** The shared formatters of the one-line layouts, without a source (they keep no state between lines). */
+let compactFormatter: Formatter | undefined
+let minimisedFormatter: Formatter | undefined
+
+/**
+ * The formatter of a one-line layout for `options`. It makes the safety
+ * net's check (written.ts) on each value as it writes it (`line`), in the
+ * same walk; with an option that is a misuse of the API, the values are
+ * checked first, as `formatter` does, so a changed value is reported before
+ * the `RangeError`. Without a source, one formatter per layout is shared.
+ */
+const lineFormatter = (options: FormatOptions, values: readonly Value[], at: (i: number) => Path): Formatter => {
+  if (wholeOptionIssue("indent", options.indent ?? 2) !== undefined || wholeOptionIssue("width", options.width ?? 80) !== undefined) return formatter(options, values, at)
+  if (options.source !== undefined) return new Formatter(options, UNLIMITED)
+  return options.style === "minimised" ? (minimisedFormatter ??= new Formatter({ style: "minimised" }, UNLIMITED)) : (compactFormatter ??= new Formatter({ style: "compact" }, UNLIMITED))
 }
 
 /** Why an indent or width is not one (spec §11): a whole number of at least 0, taken literally (0 means 0). */
@@ -230,12 +245,14 @@ class Formatter {
    * Compact and minimised: the value on one line, with spaces between tokens
    * (compact) or without (minimised), its errors under `at`. Multi-line
    * strings use `\n` escapes, so a stream has exactly one item per line
-   * (like NDJSON).
+   * (like NDJSON). The value is checked as it is written: it must still be
+   * the value that was built (`checkUnchanged`, written.ts, in the same walk),
+   * else HausEncodeError `value-changed` at `at`.
    */
   line(v: Value, at: Path): string {
     this.begin(v, at)
     // The engine's stack overflow is `nesting-too-deep` at the value (spec §7).
-    return guardStack(() => this.inline(v, false, Infinity, 0, this.spacing)!, encodeTooDeep(at))
+    return guardStack(() => this.inline(v, false, Infinity, 0, this.spacing, at)!, encodeTooDeep(at))
   }
 
   // ── checks ─────────────────────────────────────────────────
@@ -252,9 +269,19 @@ class Formatter {
     throw new HausEncodeError("haus: the writer found a limit broken, but writers have none", this.at, "value-changed")
   }
 
-  /** Unreachable without limits. */
-  private overNodes(): number {
+  /**
+   * More values written than fit: in a value checked as it is written
+   * (`changedAt`, see `inline`), more than it was built with, so it was
+   * changed (`value-changed`); else unreachable without limits.
+   */
+  private overNodes(changedAt?: Path): number {
+    if (changedAt !== undefined) changed(changedAt)
     return (this.nodeLimit = Infinity)
+  }
+
+  /** A container as deep as the depth limit: in a value checked as it is written, as deep as it was built (`value-changed`); else unreachable without limits. */
+  private tooDeep(changedAt: Path | undefined): never {
+    return changedAt !== undefined ? changed(changedAt) : this.fail()
   }
 
   /** One more value written that is not on one line (`inline` counts its own). */
@@ -287,28 +314,38 @@ class Formatter {
    * there (a block string, a non-empty record or array). Iterative, like
    * `run`. Checks every value it writes; their count is added to `nodes`
    * only if the line is written.
+   *
+   * `unchanged`: `v` is a value to check as it is written, its errors at this
+   * path. A container must still be the value that was built: the walk stops
+   * as soon as it counts more values than `v`'s recorded size, or meets a
+   * container as deep as its recorded depth, and in the end must have
+   * counted exactly its size, as `checkUnchanged` (written.ts) counts them;
+   * else HausEncodeError `value-changed`. So it ends whatever was done to `v`.
    */
-  private inline(v: Value, pretty: boolean, budget: number, depth: number, spacing: Spacing = SPACED): string | undefined {
+  private inline(v: Value, pretty: boolean, budget: number, depth: number, spacing: Spacing = SPACED, unchanged?: Path): string | undefined {
     // Pretty: a non-empty record or array is always broken over lines.
     if (pretty && (v.kind === "array" ? v.items.length > 0 : v.kind === "record" && v.fields.size > 0)) return undefined
     const { comma, colon } = spacing
-    const { maxDepth, maxStringLength, maxNumberLength } = this.limits
+    const { maxStringLength, maxNumberLength } = this.limits
+    // Checked as written (a scalar is always the value that was built): bounded by its size and depth.
+    const changedAt = unchanged !== undefined && isContainer(v) ? unchanged : undefined
+    const maxDepth = changedAt !== undefined ? v.depth : this.limits.maxDepth
     let out = ""
     // The width is in code points: `out.length` less the high surrogates in
     // `out`. Those are counted only once the length is over the budget, each
     // part of `out` once (up to `counted`).
     let highs = 0
     let counted = 0
-    // Values written on this line, and how many more fit before `nodeLimit`.
+    // Values written on this line, and how many more fit before `nodeLimit` (checked: `v`'s size).
     let nodes = 0
-    let room = this.nodeLimit - this.nodes
+    let room = changedAt !== undefined ? v.size : this.nodeLimit - this.nodes
     const work: Pending[] = [v]
     while (work.length > 0) {
       const x = work.pop()!
       if (typeof x === "string") out += x
       else switch (x.kind) {
         case "string":
-          if (++nodes > room) room = this.overNodes()
+          if (++nodes > room) room = this.overNodes(changedAt)
           if (longerThan(x.value, maxStringLength)) this.fail()
           if (pretty && x.value.includes("\n")) return undefined
           out += this.basicString(x)
@@ -325,7 +362,7 @@ class Formatter {
           break
         }
         case "number":
-          if (++nodes > room) room = this.overNodes() // Infinity
+          if (++nodes > room) room = this.overNodes(changedAt)
           // Most numbers are short and have no exponent: nothing to check (as written.ts's `checkLeaf`).
           if ((x.text.length > maxNumberLength || x.text.includes("e")) && numberLimitIssue(x.text, this.limits) !== undefined) this.fail()
           out += this.number(x)
@@ -335,13 +372,13 @@ class Formatter {
           depth--
           break
         case "bytes":
-          if (++nodes > room) room = this.overNodes()
+          if (++nodes > room) room = this.overNodes(changedAt)
           if (x.bytes.length * 2 > maxStringLength) this.fail()
           out += this.bytes(x)
           break
         case "array":
-          if (++nodes > room) room = this.overNodes()
-          if (depth >= maxDepth) this.fail()
+          if (++nodes > room) room = this.overNodes(changedAt)
+          if (depth >= maxDepth) this.tooDeep(changedAt)
           if (x.items.length === 0) out += "[]"
           else if (pretty) return undefined // pretty: one item per line
           else {
@@ -351,8 +388,8 @@ class Formatter {
           }
           break
         case "record":
-          if (++nodes > room) room = this.overNodes()
-          if (depth >= maxDepth) this.fail()
+          if (++nodes > room) room = this.overNodes(changedAt)
+          if (depth >= maxDepth) this.tooDeep(changedAt)
           if (x.fields.size === 0) out += "{}"
           else if (pretty) return undefined // pretty: one field per line
           else {
@@ -362,13 +399,13 @@ class Formatter {
           }
           break
         case "variant": {
-          if (++nodes > room) room = this.overNodes()
+          if (++nodes > room) room = this.overNodes(changedAt)
           const args = x.args
           const first = args[0]
           if (x.tag.length > maxStringLength) this.fail()
           out += x.tag
           if (args.length === 0) break
-          if (depth >= maxDepth) this.fail()
+          if (depth >= maxDepth) this.tooDeep(changedAt)
           // `Tag { … }` is one level, the record's (spec §7): the record is next, at this depth.
           if (args.length === 1 && first!.kind === "record") {
             out += spacing.tag
@@ -388,6 +425,8 @@ class Formatter {
         if (out.length - highs > budget) return undefined
       }
     }
+    // Fewer values than it was built with: a part was removed.
+    if (changedAt !== undefined && nodes !== v.size) changed(changedAt)
     this.nodes += nodes
     return out
   }

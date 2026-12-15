@@ -44,7 +44,7 @@
 import { BARE_KEY, TAG } from "./chars.js"
 import type { Origin } from "./errors.js"
 import { keyText, quote, stringify as stringifyValue, toHex } from "./format.js"
-import { floatValue, specialFloat, toFloat, type FloatType } from "./float.js"
+import { floatWritten, specialFloat, toFloat, type FloatType } from "./float.js"
 import { INTEGER, normalizeNumber, numberLimitIssue } from "./number.js"
 import { defineOwn } from "./own.js"
 import { readValue, readVariantAfter } from "./parser.js"
@@ -290,16 +290,25 @@ export class ReadCompiler {
       case "int":
         return (r, cx) => {
           step(cx)
-          const text = numberText(r)
+          if (r.next() !== NUMBER) fail()
+          // Hot: up to 15 digits straight from the text (exact), else its normalized text.
+          const small = r.smallInteger()
+          if (small !== undefined) return BigInt(small)
+          const text = r.number()
           return INTEGER.test(text) ? BigInt(text) : fail()
         }
       case "smallInt": {
         const { min, max } = shape
         return (r, cx) => {
           step(cx)
-          const text = numberText(r)
-          if (!INTEGER.test(text)) fail()
-          const n = Number(text) + 0 // + 0: -0 is 0, as in schema.ts
+          if (r.next() !== NUMBER) fail()
+          let n = r.smallInteger()
+          if (n === undefined) {
+            const text = r.number()
+            if (!INTEGER.test(text)) fail()
+            n = Number(text)
+          }
+          n += 0 // -0 is 0, as in schema.ts
           return n >= min && n <= max ? n : fail()
         }
       }
@@ -307,9 +316,15 @@ export class ReadCompiler {
         const { min, max } = shape
         return (r, cx) => {
           step(cx)
-          const text = numberText(r)
-          if (!INTEGER.test(text)) fail()
-          const n = BigInt(text)
+          if (r.next() !== NUMBER) fail()
+          const small = r.smallInteger()
+          let n: bigint
+          if (small !== undefined) n = BigInt(small)
+          else {
+            const text = r.number()
+            if (!INTEGER.test(text)) fail()
+            n = BigInt(text)
+          }
           return n >= min && n <= max ? n : fail()
         }
       }
@@ -557,10 +572,23 @@ export class ReadCompiler {
   }
 }
 
-const floatRead = (name: FloatType): Read => (r, cx) => {
+const floatRead = (name: FloatType): Read => (name === "Float64" ? float64Read : (r, cx) => {
   step(cx)
   const kind = r.next()
   if (kind === NUMBER) return toFloat(r.number(), name) ?? fail()
+  return specialFloatRead(r, kind)
+})
+
+/** Hot: a Float64 straight from its digits when that is exact (`Reader.float64`), else from its normalized text, as `toFloat` reads it. */
+const float64Read: Read = (r, cx) => {
+  step(cx)
+  const kind = r.next()
+  if (kind === NUMBER) return r.float64() ?? toFloat(r.number(), "Float64") ?? fail()
+  return specialFloatRead(r, kind)
+}
+
+/** `NaN`, `Infinity` or `NegInfinity`, after `next` found `kind`. */
+const specialFloatRead = (r: Reader, kind: number): number => {
   if (kind !== VARIANT) fail()
   const tag = r.tag()
   if (r.payload(tag) !== NO_PAYLOAD) fail()
@@ -662,6 +690,16 @@ interface FieldWriters {
   /** `key: ` and `key:` (the key bare or quoted), for compact and minimised. */
   readonly spaced: readonly string[]
   readonly tight: readonly string[]
+  /** Each key's index. */
+  readonly index: ReadonlyMap<string, number>
+  /** How many fields are required. */
+  readonly required: number
+  /**
+   * Whether the fields can be found from the object's own keys
+   * (`inSchemaOrder`): not with a field `_tag`, which a variant's record case
+   * reads from its tag (`writeFields`).
+   */
+  readonly byOwnKeys: boolean
 }
 
 export const isEnumerable = Object.prototype.propertyIsEnumerable
@@ -676,6 +714,11 @@ const writeFields = (f: FieldWriters, w: Out, a: unknown, cx: Context, depth: nu
   if (typeof a !== "object" || a === null) fail()
   if (depth >= cx.maxDepth) fail() // `at.open()`
   const obj = a as Record<string, unknown>
+  if (f.byOwnKeys) {
+    // Hot: the object's own keys, when its fields are among them in the schema's order.
+    const own = enumerable ? Object.keys(obj) : Object.getOwnPropertyNames(obj)
+    if (inSchemaOrder(f, own)) return writeOwnFields(f, w, obj, own, cx, depth)
+  }
   const { keys, writers, optional } = f
   const prefix = w.tight ? f.tight : f.spaced
   let first = true
@@ -691,6 +734,49 @@ const writeFields = (f: FieldWriters, w: Out, a: unknown, cx: Context, depth: nu
       j++
       value = obj[key]
     } else value = (enumerable ? isEnumerable.call(obj, key) : Object.hasOwn(obj, key)) ? obj[key] : undefined
+    if (optional[i] && value === undefined) continue
+    if (first) {
+      w.s += w.open
+      first = false
+    } else w.s += w.comma
+    w.s += prefix[i]!
+    writers[i]!(w, value, cx, depth + 1)
+  }
+  w.s += first ? "{}" : w.close
+}
+
+/**
+ * Whether the fields among `own` (the object's own keys, as `writeFields`
+ * takes them: its own properties, or its own enumerable ones) come in the
+ * schema's order and include every required field. Then they are exactly
+ * the fields `writeFields` writes, in its order: a field not among them is
+ * not an own property (or not an enumerable one), which `writeFields` takes
+ * as no value.
+ */
+const inSchemaOrder = (f: FieldWriters, own: readonly string[]): boolean => {
+  const { index, optional } = f
+  let last = -1
+  let required = 0
+  for (let j = 0; j < own.length; j++) {
+    const i = index.get(own[j]!)
+    if (i === undefined) continue // not a field: left out
+    if (i <= last) return false
+    last = i
+    if (!optional[i]) required++
+  }
+  return required === f.required
+}
+
+/** `writeFields` when `inSchemaOrder`: the fields among `own`, in their order (the schema's); the others have no value. */
+const writeOwnFields = (f: FieldWriters, w: Out, obj: Record<string, unknown>, own: readonly string[], cx: Context, depth: number): void => {
+  const { index, writers, optional } = f
+  const prefix = w.tight ? f.tight : f.spaced
+  let first = true
+  for (let j = 0; j < own.length; j++) {
+    const key = own[j]!
+    const i = index.get(key)
+    if (i === undefined) continue
+    const value = obj[key]
     if (optional[i] && value === undefined) continue
     if (first) {
       w.s += w.open
@@ -784,8 +870,7 @@ export class WriteCompiler {
         const name = shape.name
         return (w, a, cx) => {
           step(cx)
-          const v = typeof a === "number" ? (floatValue(a, name) ?? fail()) : fail()
-          w.s += v.kind === "number" ? v.text : v.tag
+          w.s += typeof a === "number" ? (floatWritten(a, name) ?? fail()) : fail()
         }
       }
       case "decimal":
@@ -988,6 +1073,9 @@ export class WriteCompiler {
       optional: shape.entries.map(([, schema]) => schema.optional === true),
       spaced: keys.map((k) => `${keyText(k)}: `),
       tight: keys.map((k) => `${keyText(k)}:`),
+      index: new Map(keys.map((k, i) => [k, i])),
+      required: shape.entries.filter(([, schema]) => schema.optional !== true).length,
+      byOwnKeys: !keys.includes("_tag"),
     }
     for (const [, schema] of shape.entries) f.writers.push(this.write(schema))
     return (w, a, cx, depth, enumerable) => writeFields(f, w, a, cx, depth, enumerable)

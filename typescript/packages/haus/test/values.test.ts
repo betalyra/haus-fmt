@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest"
 import * as haus from "../src/haus.js"
 import { Result, Value, type HausError } from "../src/haus.js"
-import { arr, num, parse, rec, str, variant } from "../src/index.js"
+import { arr, format, num, parse, rec, str, stringify, variant, type HRecord } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { withCodec } from "../src/codegen.js"
 
@@ -131,6 +131,62 @@ describe("the safety net: a value changed after it was built (spec §11)", () =>
     ;(r.fields as Map<string, haus.Value>).set("b", num(2))
     expect(() => haus.stringify(r)).toThrow(expect.objectContaining({ code: "value-changed", path: [] }))
     expect(() => haus.hashAll([num(1), r])).toThrow(expect.objectContaining({ code: "value-changed", path: [1] }))
+  })
+
+  it("on one line (compact, minimised, checked as it is written): the same error as in the other layouts", () => {
+    const cases: Record<string, () => haus.Value> = {
+      "contains itself": () => {
+        const v = parse("[[1], 2]")
+        ;(v as unknown as { items: haus.Value[] }).items.push(v)
+        return v
+      },
+      "a field added": () => {
+        const v = rec({ a: num(1), b: arr([num(2)]) })
+        ;(v.fields as Map<string, haus.Value>).set("c", num(3))
+        return v
+      },
+      "a field removed": () => {
+        const v = rec({ a: num(1), b: arr([num(2)]) })
+        ;(v.fields as Map<string, haus.Value>).delete("a")
+        return v
+      },
+      // As many values as it was built with, one level deeper.
+      "deeper, the same size": () => {
+        const v = parse("[[1], 2, 3]")
+        const items = (v as unknown as { items: haus.Value[] }).items
+        items.splice(0, 3, parse("[[1]]"), num(2))
+        return v
+      },
+      "deeper inside a payload": () => {
+        const v = parse("Some(Tag { a: [1], b: 2 })")
+        const inner = (v as unknown as { args: haus.Value[] }).args[0]! as unknown as { args: HRecord[] }
+        ;(inner.args[0]!.fields as Map<string, haus.Value>).set("b", parse("[[2]]"))
+        ;(inner.args[0]!.fields as Map<string, haus.Value>).delete("a")
+        return v
+      },
+    }
+    const thrown = (f: () => unknown) => {
+      try {
+        f()
+      } catch (e) {
+        return { error: e, message: (e as Error).message, code: (e as { code?: string }).code, path: (e as { path?: unknown }).path }
+      }
+      return undefined
+    }
+    for (const [name, make] of Object.entries(cases)) {
+      const { error: _p, ...pretty } = thrown(() => stringify(make()))!
+      const { error: _q, ...prettyFile } = thrown(() => format([num(1), make()]))!
+      expect(pretty.code, name).toBe("value-changed")
+      expect(prettyFile.path, name).toEqual([1])
+      for (const style of ["compact", "minimised"] as const) {
+        const { error: _e, ...one } = thrown(() => stringify(make(), { style }))!
+        expect(one, `${name}, ${style}`).toEqual(pretty)
+        const { error: _f, ...inFile } = thrown(() => format([num(1), make()], { style }))!
+        expect(inFile, `${name}, ${style}, in a file`).toEqual(prettyFile)
+      }
+    }
+    // Unchanged values on one line are written as before.
+    expect(stringify(parse("Some(Tag { a: [1, [2]], b: x\"ff\" })"), { style: "minimised" })).toBe('Some(Tag{a:[1,[2]],b:x"ff"})')
   })
 
   it("constructors freeze what they build: a plain assignment changes nothing", () => {

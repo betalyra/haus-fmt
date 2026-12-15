@@ -244,7 +244,11 @@ no type has adds the warning `unused-codec` to `schema.warnings`.
 
 `Schema.optimize(schema, Order)` makes `decode` and `stringify` of a type
 read and written very often use generated code (`new Function`, or code
-`@haus-fmt/import` built ahead).
+`@haus-fmt/import` built ahead): about 5–25% faster for one type, or a few,
+used over and over. Mark only the types you measured as hot: each type gets
+code of its own, which the engine optimizes only once that type has been
+used often, so marking hundreds of types that are each used a few times is
+slower than the default (0.8× on GitHub's 444 API types).
 
 ## Secrets
 

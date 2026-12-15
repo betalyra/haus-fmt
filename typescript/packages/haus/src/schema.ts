@@ -1605,9 +1605,16 @@ export type Options = Limits
  * Mark a schema as read or written very often, so that `parse`,
  * `stringify`, `formatAll`, `encodeStream` and `decodeStream` use generated
  * code for it: a function per record, array, variant…, with a fixed object
- * shape per record and keys as constant text. That is 12-40% faster for
- * one type used over and over; for many types each used a few times, the
- * default (closures shared by all schemas) is as fast or faster.
+ * shape per record and keys as constant text. For one type, or a few, used
+ * over and over that is about 5-25% faster than the default (closures
+ * shared by all schemas). Don't mark many types that are each used a few
+ * times: every type gets functions of its own (444 GitHub API types: 6,600
+ * functions, 6 MB of source), made at first use, and each must be used
+ * often before the engine optimizes it, while the shared closures are
+ * optimized after a few values of any type. A full garbage collection can
+ * also drop the optimized code of a type whose values are all gone, and a
+ * type used rarely takes long to get it back. On GitHub's 444 types,
+ * marking all of them reads about 0.8× as fast as the closures.
  *
  * Returns the same schema, now marked (every later use of it, anywhere, is
  * optimized); marking it again changes nothing. The code is the one

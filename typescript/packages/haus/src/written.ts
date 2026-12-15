@@ -14,12 +14,20 @@
  * HausEncodeError `value-changed`. So it ends, linear in the recorded size,
  * whatever was done to the value. A change that keeps the size and depth is
  * not noticed: what the writers make of it is undefined (spec §11).
+ *
+ * The one-line layouts (compact, minimised) don't walk a value twice: their
+ * writer (format.ts `Formatter.line`) counts and bounds the values it writes
+ * by the same rules as it goes, and throws the same error.
  */
 import { HausEncodeError, type Path } from "./errors.js"
 import { isContainer, type Value } from "./value.js"
 
-/** `value-changed`, at `at`, naming `which` operand when there are two. */
-const changed = (at: Path, which?: string): never => {
+/**
+ * `value-changed`, at `at`, naming `which` operand when there are two. The
+ * one-line writer (format.ts `Formatter.line`) makes the same check as
+ * `checkUnchanged` while it writes, and throws this too.
+ */
+export const changed = (at: Path, which?: string): never => {
   throw new HausEncodeError(
     `${which === undefined ? "the value" : `the ${which} value`} was changed after it was built (a part added, removed, or made to contain itself): values are read-only`,
     at,
