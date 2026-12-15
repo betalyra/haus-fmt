@@ -51,7 +51,16 @@ has() { case $langs in *,$1,*) return 0 ;; *) return 1 ;; esac; }
 step "build"
 if has go; then go -C bench/speed/go generate; fi
 if has rust; then cargo bench --manifest-path bench/speed/rust/Cargo.toml --no-run; fi
-if has python; then uv sync --directory bench/speed/py --frozen; fi
+if has python; then
+  uv sync --directory bench/speed/py --frozen
+  # The binding's native core (python/native, Rust via PyO3), where the checkout has one: built
+  # into the benchmark's environment, so the run measures what users install from a wheel.
+  if [ -d python/native ]; then
+    (cd python && VIRTUAL_ENV="$OLDPWD/bench/speed/py/.venv" uvx --from 'maturin>=1.9,<2' maturin develop --release --uv)
+  fi
+  python_core=$(uv run --directory bench/speed/py --frozen --no-sync python -c "import haus, haus._accel as a; print('native' if getattr(a, 'native', None) else 'pure')" 2>/dev/null || echo pure)
+  echo "python binding: $python_core"
+fi
 if has jvm; then jvm/gradlew -p bench/speed/jvm --quiet classes; fi
 if has zig; then zig build --build-file bench/speed/zig/build.zig; fi
 
@@ -59,7 +68,7 @@ for round in $(seq 1 "$rounds"); do
   if has typescript; then step "round $round of $rounds: typescript"; bench speed --sources "$sources" ${ts_quick:+"$ts_quick"}; fi
   if has rust; then step "round $round of $rounds: rust"; cargo bench --manifest-path bench/speed/rust/Cargo.toml; fi
   if has go; then step "round $round of $rounds: go"; go -C bench/speed/go run ./cmd/speed; fi
-  if has python; then step "round $round of $rounds: python"; uv run --directory bench/speed/py --frozen python -m haus_bench_speed; fi
+  if has python; then step "round $round of $rounds: python"; uv run --directory bench/speed/py --frozen --no-sync python -m haus_bench_speed; fi
   if has jvm; then step "round $round of $rounds: jvm"; jvm/gradlew -p bench/speed/jvm --quiet run; fi
   if has zig; then step "round $round of $rounds: zig"; zig build --build-file bench/speed/zig/build.zig run; fi
   bench report --sources "$sources"
@@ -72,7 +81,7 @@ for round in $(seq 1 "$rounds"); do
 done
 
 step "run.json"
-RUN_COMMIT=$commit RUN_STARTED=$started RUN_MACHINE=$machine RUN_SOURCES=$sources RUN_ROUNDS=$rounds RUN_QUICK=$quick \
+RUN_COMMIT=$commit RUN_STARTED=$started RUN_MACHINE=$machine RUN_SOURCES=$sources RUN_ROUNDS=$rounds RUN_QUICK=$quick RUN_PYTHON_CORE=${python_core:-} \
   node - "$dest/run.json" <<'EOF'
 const { writeFileSync } = require("node:fs")
 const { execSync } = require("node:child_process")
@@ -99,6 +108,7 @@ writeFileSync(process.argv[2], JSON.stringify({
     go: sh("go version"),
     uv: sh("uv --version"),
     python: sh("uv run --no-project python --version"),
+    python_core: env.RUN_PYTHON_CORE || null,
   },
 }, null, 2) + "\n")
 EOF
