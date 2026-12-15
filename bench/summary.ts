@@ -42,6 +42,8 @@ const LANGS = [
   ["rust", "Rust"],
   ["go", "Go"],
   ["python", "Python"],
+  ["jvm", "Java / Kotlin"],
+  ["zig", "Zig"],
 ] as const
 
 const [dir, ...flags] = process.argv.slice(2)
@@ -102,7 +104,7 @@ const lines: string[] = []
 lines.push(
   `Run \`${run.started.slice(0, 16).replace("T", " ")} UTC\`, commit [\`${run.commit.slice(0, 12)}\`](https://github.com/betalyra/haus-fmt/commit/${run.commit}), on a ${run.machine} (${model}, ${run.cpus ?? "?"} dedicated vCPUs, ${memory}), ${rounds.length} rounds. Raw results: [\`bench/results/${dir.split("/").filter(Boolean).pop()}\`](https://github.com/betalyra/haus-fmt/tree/main/bench/results/${dir.split("/").filter(Boolean).pop()}).`,
   "",
-  `Toolchains: ${Object.entries(run.toolchains).map(([k, v]) => `${k} ${(v ?? "?").replace(/^(rustc|go version go|uv|Python) ?/, "").split(" ")[0]}`).join(", ")}.`,
+  `Toolchains: ${Object.entries(run.toolchains).map(([k, v]) => `${k} ${(v ?? "?").replace(/^(rustc|go version go|uv|Python|openjdk version) ?/, "").replace(/"/g, "").split(" ")[0]}`).join(", ")}.`,
   "",
 )
 for (const [lang, title] of LANGS) {
