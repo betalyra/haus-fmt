@@ -14,6 +14,9 @@ ARG PNPM_VERSION=12.4.1
 ARG RUST_VERSION=1.99.0
 ARG GO_VERSION=1.27.4
 ARG UV_VERSION=0.13.8
+ARG ZIG_VERSION=0.17.1
+# The JDK's feature release: the newest Temurin build of it (the run records the exact version).
+ARG JDK_FEATURE=25
 ARG PYTHON_VERSION=3.14
 
 # git: bench fetch reads each corpus's pinned commit from its repository (shallow, blob-less).
@@ -44,6 +47,23 @@ RUN arch=$(dpkg --print-architecture) \
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON=${PYTHON_VERSION} UV_PYTHON_PREFERENCE=only-managed
 RUN uv python install "${PYTHON_VERSION}"
 
+# A JDK (Eclipse Temurin) for the JVM benchmark, which runs through jvm/'s Gradle wrapper.
+ENV JAVA_HOME=/opt/jdk PATH=/opt/jdk/bin:$PATH
+RUN arch=$(dpkg --print-architecture) \
+ && case "$arch" in amd64) jdk=x64 ;; arm64) jdk=aarch64 ;; *) echo "unsupported: $arch" >&2; exit 1 ;; esac \
+ && mkdir -p /opt/jdk \
+ && curl -fsSL "https://api.adoptium.net/v3/binary/latest/${JDK_FEATURE}/ga/linux/${jdk}/jdk/hotspot/normal/eclipse" \
+    | tar -xz -C /opt/jdk --strip-components=1
+
+# Zig (the official build).
+ENV PATH=/opt/zig:$PATH
+RUN arch=$(dpkg --print-architecture) \
+ && case "$arch" in amd64) zig=x86_64 ;; arm64) zig=aarch64 ;; *) echo "unsupported: $arch" >&2; exit 1 ;; esac \
+ && mkdir -p /opt/zig \
+ && curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${zig}-linux-${ZIG_VERSION}.tar.xz" \
+    | tar -xJ -C /opt/zig --strip-components=1
+
 # Caches outside the mounted checkout, so a run leaves only results in it (pnpm reads
 # its store from npm_config_store_dir and PNPM_STORE_DIR, depending on the version).
-ENV npm_config_store_dir=/cache/pnpm PNPM_STORE_DIR=/cache/pnpm GOPATH=/cache/go GOCACHE=/cache/go-build UV_CACHE_DIR=/cache/uv
+ENV npm_config_store_dir=/cache/pnpm PNPM_STORE_DIR=/cache/pnpm GOPATH=/cache/go GOCACHE=/cache/go-build UV_CACHE_DIR=/cache/uv \
+    GRADLE_USER_HOME=/cache/gradle ZIG_GLOBAL_CACHE_DIR=/cache/zig

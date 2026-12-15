@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The speed benchmark of one machine: TypeScript, Rust, Go and Python, each
-# against its language's JSON library, on a few sources. Meant for the image of
+# The speed benchmark of one machine: TypeScript, Rust, Go, Python, the JVM and
+# Zig, each against its language's JSON libraries, on a few sources. Meant for the image of
 # bench/Dockerfile (bench/remote.sh runs it on a Hetzner server), but runs
 # anywhere with the same toolchains:
 #
@@ -9,7 +9,7 @@
 #   BENCH_QUICK=1 bench/run.sh                     # each harness's quick mode, to check the script (bench/.out/run-quick/)
 #
 # Environment: BENCH_SOURCES (default github-rest,kubernetes,geojson),
-# BENCH_ROUNDS (default 1), BENCH_QUICK, BENCH_COMMIT (the commit the checkout
+# BENCH_LANGS (default typescript,rust,go,python,jvm,zig), BENCH_ROUNDS (default 1), BENCH_QUICK, BENCH_COMMIT (the commit the checkout
 # is; git rev-parse HEAD when it is a git checkout), BENCH_MACHINE (what the
 # machine is, e.g. "hetzner ccx23 fsn1").
 set -euo pipefail
@@ -17,6 +17,7 @@ cd "$(dirname "$0")/.."
 
 sources=${BENCH_SOURCES:-github-rest,kubernetes,geojson}
 rounds=${BENCH_ROUNDS:-1}
+langs=,${BENCH_LANGS:-typescript,rust,go,python,jvm,zig},
 quick=${BENCH_QUICK:-}
 commit=${BENCH_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
 machine=${BENCH_MACHINE:-$(uname -n)}
@@ -46,20 +47,21 @@ step "fetch (every source, SHA-256 checked)"
 bench fetch
 step "convert $sources"
 bench convert --sources "$sources"
-step "build (Go types, Rust, Python environment)"
-go -C bench/speed/go generate
-cargo bench --manifest-path bench/speed/rust/Cargo.toml --no-run
-uv sync --directory bench/speed/py --frozen
+has() { case $langs in *,$1,*) return 0 ;; *) return 1 ;; esac; }
+step "build"
+if has go; then go -C bench/speed/go generate; fi
+if has rust; then cargo bench --manifest-path bench/speed/rust/Cargo.toml --no-run; fi
+if has python; then uv sync --directory bench/speed/py --frozen; fi
+if has jvm; then jvm/gradlew -p bench/speed/jvm --quiet classes; fi
+if has zig; then zig build --build-file bench/speed/zig/build.zig; fi
 
 for round in $(seq 1 "$rounds"); do
-  step "round $round of $rounds: typescript"
-  bench speed --sources "$sources" ${ts_quick:+"$ts_quick"}
-  step "round $round of $rounds: rust"
-  cargo bench --manifest-path bench/speed/rust/Cargo.toml
-  step "round $round of $rounds: go"
-  go -C bench/speed/go run ./cmd/speed
-  step "round $round of $rounds: python"
-  uv run --directory bench/speed/py --frozen python -m haus_bench_speed
+  if has typescript; then step "round $round of $rounds: typescript"; bench speed --sources "$sources" ${ts_quick:+"$ts_quick"}; fi
+  if has rust; then step "round $round of $rounds: rust"; cargo bench --manifest-path bench/speed/rust/Cargo.toml; fi
+  if has go; then step "round $round of $rounds: go"; go -C bench/speed/go run ./cmd/speed; fi
+  if has python; then step "round $round of $rounds: python"; uv run --directory bench/speed/py --frozen python -m haus_bench_speed; fi
+  if has jvm; then step "round $round of $rounds: jvm"; jvm/gradlew -p bench/speed/jvm --quiet run; fi
+  if has zig; then step "round $round of $rounds: zig"; zig build --build-file bench/speed/zig/build.zig run; fi
   bench report --sources "$sources"
   out=$dest/round-$round
   for name in $(echo "$sources" | tr , ' '); do
@@ -91,6 +93,8 @@ writeFileSync(process.argv[2], JSON.stringify({
   toolchains: {
     node: process.version,
     pnpm: sh("pnpm --version"),
+    java: sh("java -version 2>&1 | head -1"),
+    zig: sh("zig version"),
     rustc: sh("rustc --version"),
     go: sh("go version"),
     uv: sh("uv --version"),
