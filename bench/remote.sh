@@ -23,6 +23,11 @@
 # bench/results/), --keep (leave the server running, to look at it; delete it
 # by hand with `hcloud server delete <name>`).
 set -euo pipefail
+
+# The whole script is one function, called on the last line: bash reads all of it before it
+# runs anything, so editing or checking out this file during a run (it takes hours) can't
+# change what the run does. Without it, bash reads on from the changed file and fails.
+main() {
 cd "$(dirname "$0")/.."
 
 type=ccx23
@@ -120,3 +125,7 @@ else
   ls -d bench/results/*-"$(printf %.12s "$commit")"
 fi
 [ -z "$keep" ] || say "the server is kept: ssh -i $key root@$ip; delete it with hcloud server delete $name"
+}
+
+main "$@"
+exit
