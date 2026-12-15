@@ -18,17 +18,17 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 /// A new reference, released when dropped unless taken.
-struct Owned(Obj);
+pub(crate) struct Owned(pub(crate) Obj);
 
 impl Owned {
     /// `p`, a new reference, or the Python error if it is null.
     #[inline]
-    fn new(py: Python<'_>, p: Obj) -> PyResult<Owned> {
+    pub(crate) fn new(py: Python<'_>, p: Obj) -> PyResult<Owned> {
         if p.is_null() { Err(PyErr::fetch(py)) } else { Ok(Owned(p)) }
     }
 
     #[inline]
-    fn take(self) -> Obj {
+    pub(crate) fn take(self) -> Obj {
         let p = self.0;
         std::mem::forget(self);
         p
@@ -95,6 +95,16 @@ impl<'py, 'v> Builder<'py, 'v> {
             }
             Ok(Bound::from_owned_ptr(self.py, list.take()))
         }
+    }
+
+    /// One value (with everything in it), as the parser's values are built.
+    pub(crate) fn one(&mut self, v: &'v Value) -> PyResult<Owned> {
+        self.value(v).map(|b| b.obj)
+    }
+
+    /// A record key as a `str`, made once per parse (or kept across parses).
+    pub(crate) fn key(&mut self, s: &'v str) -> PyResult<Owned> {
+        unsafe { self.name(s) }
     }
 
     fn value(&mut self, v: &'v Value) -> PyResult<Built> {

@@ -1,7 +1,8 @@
 //! haus._native: the native core of the Python package haus-fmt.
 //!
-//! Parsing, formatting, the value writers and the canonical form, for
-//! haus/_accel.py to call. Every function returns None where it doesn't
+//! Parsing, formatting, the value writers, the canonical form and decoding
+//! with a schema (schema.rs), for haus/_accel.py and haus/_decode.py to call.
+//! Every function returns None where it doesn't
 //! produce the result itself: for text that isn't valid haus (or that the
 //! Rust parser's narrower limits refuse, such as nesting deeper than 256),
 //! for values that aren't as the constructors build them. The pure Python
@@ -11,12 +12,13 @@
 
 mod build;
 mod model;
+mod schema;
 mod write;
 
 use model::{Obj, model};
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString, PyTuple, PyType};
+use pyo3::types::{PyBytes, PyList, PyString, PyTuple, PyType};
 
 /// Texts at least this long are parsed without holding the GIL.
 const DETACH_AT: usize = 16 * 1024;
@@ -178,9 +180,75 @@ fn stringify(
     Ok(unsafe { write::stringify(m, values.as_ptr(), &options) })
 }
 
+/// Hands the host classes (haus/_host.py) to the native core, once, after `setup`.
+#[pyfunction]
+fn setup_schema(
+    py: Python<'_>,
+    some: &Bound<'_, PyType>,
+    nothing: &Bound<'_, PyType>,
+    tagged: &Bound<'_, PyType>,
+    unknown: &Bound<'_, PyType>,
+    secret: &Bound<'_, PyType>,
+) -> PyResult<()> {
+    schema::setup(model(py)?, [some, nothing, tagged, unknown, secret])
+}
+
+/// The native plan of a type (`_plan_nodes` in haus/_decode.py), or None if it has a node the native
+/// core doesn't decode.
+#[pyfunction]
+fn schema_plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<schema::Plan>> {
+    schema::plan(nodes)
+}
+
+/// `SchemaType.parse`: the text's one value decoded with the plan, or None (the pure code then parses
+/// and decodes, and raises its error). `max_steps` None: 16 per value, as the pure code.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn schema_parse<'py>(
+    py: Python<'py>,
+    plan: &Bound<'py, schema::Plan>,
+    text: &Bound<'py, PyAny>,
+    max_depth: usize,
+    max_number_length: usize,
+    max_exponent: u64,
+    max_string_length: usize,
+    max_nodes: u64,
+    max_steps: Option<u64>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let m = model(py)?;
+    let Some(source) = Source::of(text) else { return Ok(None) };
+    let Some(src) = source.text() else { return Ok(None) };
+    let limits = limits(max_depth, max_number_length, max_exponent, max_string_length);
+    let Ok(values) = on_text(py, src, |src| haus::parse_with(src, &limits)) else { return Ok(None) };
+    let [root] = values.as_slice() else { return Ok(None) };
+    schema::run(py, m, plan.get(), schema::Val::R(root), limits.max_depth as u64, max_nodes, max_steps)
+}
+
+/// `SchemaType.decode` of a value object, or None.
+#[pyfunction]
+fn schema_decode<'py>(
+    py: Python<'py>,
+    plan: &Bound<'py, schema::Plan>,
+    value: &Bound<'py, PyAny>,
+    max_depth: usize,
+    max_nodes: u64,
+    max_steps: Option<u64>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let m = model(py)?;
+    if max_depth > haus::MAX_SUPPORTED_DEPTH {
+        return Ok(None);
+    }
+    schema::run(py, m, plan.get(), schema::Val::P(value.as_ptr()), max_depth as u64, max_nodes, max_steps)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(setup, m)?)?;
+    m.add_function(wrap_pyfunction!(setup_schema, m)?)?;
+    m.add_function(wrap_pyfunction!(schema_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(schema_parse, m)?)?;
+    m.add_function(wrap_pyfunction!(schema_decode, m)?)?;
+    m.add_class::<schema::Plan>()?;
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(format, m)?)?;
     m.add_function(wrap_pyfunction!(has_comments, m)?)?;

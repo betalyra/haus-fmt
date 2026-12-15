@@ -303,7 +303,7 @@ tests the check: `node --test fuzz/src/`.
 | Rust | [`schema-rust`](schema-rust): the code haus-fmt-build generates for each schema |
 | Rust (`rust-check`) | [`schema-rust/src/check_runner.rs`](schema-rust/src/check_runner.rs): haus-fmt-schema's runtime checker, `Schema::decode` |
 | Roc | [`roc/schema_runner.roc`](roc/schema_runner.roc), with the modules `haus-gen roc` generates ([`roc/gen_schemas.ts`](roc/gen_schemas.ts)) |
-| Python | [`python/fuzz/schema_runner.py`](../python/fuzz/schema_runner.py): `haus.schema.compile_schema`, `decode`, `encode` |
+| Python | [`python/fuzz/schema_runner.py`](../python/fuzz/schema_runner.py): `haus.schema.compile_schema`, `decode`, `encode`; with `--compare`, each case is also decoded with the native core switched off (from the text and from the value, with the default limits, small ones and a small step budget), and a decoded value or error that differs is a crash. To compare on many cases: `node fuzz/src/schema.ts --runners lean --count 50000 --batch 50000 --out DIR`, then `python/.venv/bin/python python/fuzz/schema_runner.py --compare DIR/cases.txt.lean` |
 | Go | [`go-runner --schema`](go/schema.go): package schema's `Parse`, `Type.Decode`, `Type.Encode` |
 | Swift | [`swift-runner --schema`](swift-runner/Sources/swift-runner/Lines.swift): `HausSchema(bytes:)`, `SchemaType.decode`, `encode` |
 | JVM | [`jvm-runner --schema`](jvm/src/main/java/org/hausfmt/fuzz/SchemaModes.java): `Schema.parse`, `SchemaType.decode`, `SchemaType.encode` |

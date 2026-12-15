@@ -7,6 +7,12 @@ Linear whatever the schema (spec §9.8): a variant's case is one dict lookup
 on its tag, the nesting depth is limited (256 by default), and every call has
 a work budget, 16 steps per value of the input when decoding. A secret's
 errors never show its value. The host types are described in `haus.schema`.
+
+With the native core (_accel.py), `decode` and `native_parse` (`SchemaType.parse`) run in Rust
+(python/native/src/schema.rs), from a plan of a type's nodes made once (`_plan_nodes`): the same
+steps, the same limits, the rules checked by the rule engine here, the same host values. It returns
+nothing for any value these nodes reject (and for a type with a codec), and these nodes then decode
+it and raise their error.
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ from decimal import Decimal
 from functools import cache
 from typing import Any, Final, Generic, Never, TypeVar, cast
 
+from . import _accel
 from ._error_codes import ErrorCode
 from ._errors import HausDecodeError, HausEncodeError, HausJsonError, PathKey
 from ._float import FloatKind, float_text, to_float32, to_float64
@@ -38,7 +45,7 @@ from ._json import (
     to_base64,
 )
 from ._number import INTEGER, UNLIMITED, int_text, normalize_number, number_limit_issue, to_int
-from ._parser import Limits, make_room
+from ._parser import Limits, make_room, native_limits
 from ._rulelang import CompiledRule
 from ._scan import TAG, quote_for_message
 from ._schema_file import (
@@ -135,6 +142,10 @@ _NOTHING: Final = object()
 """`Nothing()` where a `Some`'s value is expected."""
 _MISS: Final = object()
 """What `_Node.quick` gives for a value it doesn't decode: `decode` then decodes it, or says what is wrong."""
+_UNPLANNED: Final = object()
+"""A node's `native_plan` before it is made."""
+MISS: Final = _MISS
+"""What `native_parse` gives where the pure code parses and decodes."""
 
 
 class _At:
@@ -454,7 +465,7 @@ class _Node:
     `read_json` and `write_json` do the same with the type's schema-based JSON (spec §16.3).
     """
 
-    __slots__ = ("expected",)
+    __slots__ = ("expected", "native_plan")
 
     has_quick = False
     """Whether `quick` decodes some values: the loops over a container's children call it first."""
@@ -462,6 +473,8 @@ class _Node:
     def __init__(self, expected: str) -> None:
         self.expected = expected
         """What it accepts, for error messages."""
+        self.native_plan: object = _UNPLANNED
+        """The native core's plan of the type this node is the root of (`_native_plan`), made on first use."""
 
     def decode(self, v: Value, at: _At) -> object:
         raise NotImplementedError
@@ -1829,6 +1842,132 @@ class Builder:
         return _Record(tuple(_Field(f.key, self.build(f.type), f.optional) for f in t.fields), t.closed)
 
 
+# ── the native core's plan (python/native/src/schema.rs) ─────
+
+
+def _resolved(n: _Node) -> _Node:
+    """The node a back reference stands for (through back references to back references)."""
+    seen: set[int] = set()
+    while type(n) is _BackRef:
+        if n.target is None:
+            raise _Unplanned(final=False)  # its type is still being built (a rule's examples are checked then)
+        if id(n) in seen:
+            raise _Unplanned(final=True)  # a name that is only itself: the pure code says what is wrong
+        seen.add(id(n))
+        n = n.target
+    return n
+
+
+def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
+    """The nodes a type reaches, as the native core takes them: one tuple per node, the root's first,
+    children by index (a back reference is its type's node). Raises `_Unplanned` if one of them is a
+    codec (an application's code, which only the pure code runs) or a node the native core doesn't know."""
+    index: dict[int, int] = {}
+    order: list[_Node] = []
+
+    def at(n: _Node) -> int:
+        n = _resolved(n)
+        if (i := index.get(id(n))) is None:
+            i = index[id(n)] = len(order)
+            order.append(n)
+        return i
+
+    def case(tag: str, payload: _CasePayload) -> tuple[object, ...]:
+        if payload is None:
+            return (tag, 0, None)
+        if isinstance(payload, _RecordCase):
+            node = _resolved(payload.node)
+            if type(node) is not _Record:
+                raise _Unplanned(final=True)  # a codec around the record: `chain` applies it
+            return (tag, 1, at(node))
+        return (tag, 2, tuple(at(x) for x in payload))
+
+    out: list[tuple[object, ...]] = []
+    at(root)
+    while len(out) < len(order):
+        n = order[len(out)]
+        kind = type(n)
+        if kind is _String or kind is _Bytes or kind is _Bool or kind is _Decimal or kind is _Any:
+            out.append((kind.__name__[1:].lower(),))
+        elif kind is _Int:
+            n = cast("_Int", n)
+            out.append(("int", n.low, n.high))
+        elif kind is _Float:
+            n = cast("_Float", n)
+            special = _SPECIAL_FLOATS
+            out.append((n.kind.lower(), special["NaN"], special["Infinity"], special["NegInfinity"]))
+        elif kind is _StdTime:
+            n = cast("_StdTime", n)
+            out.append(("time", n.expected, n.rule.check))
+        elif kind is _Array or kind is _Maybe or kind is _Secret:
+            n = cast("_Array | _Maybe | _Secret", n)
+            out.append((kind.__name__[1:].lower(), at(n.item)))
+        elif kind is _Map:
+            out.append(("map", at(cast("_Map", n).value)))
+        elif kind is _Record:
+            n = cast("_Record", n)
+            out.append(("record", n.closed, tuple((f.key, at(f.node), f.optional) for f in n.fields)))
+        elif kind is _Variant:
+            n = cast("_Variant", n)
+            out.append(("variant", n.open, tuple(case(t, p) for t, p in n.cases.items())))
+        elif kind is _Checked and cast("_Checked", n).plain is None:
+            n = cast("_Checked", n)
+            out.append(("checked", at(n.inner), n.rule.check))
+        else:
+            raise _Unplanned(final=True)  # a codec (`_Coded`, and a rule's `plain` node beside one)
+    return out
+
+
+class _Unplanned(Exception):
+    """A type the native core doesn't decode: for good (`final`), or not until all of its types are built."""
+
+    def __init__(self, *, final: bool) -> None:
+        super().__init__()
+        self.final = final
+
+
+def _native_plan(node: _Node, core: _accel.NativeCore) -> object | None:
+    """The native core's plan of the type `node` is the root of, made once; None if it has none (yet)."""
+    plan = node.native_plan
+    if plan is _UNPLANNED:
+        try:
+            plan = core.schema_plan(_plan_nodes(node))
+        except _Unplanned as e:
+            if not e.final:
+                return None
+            plan = None
+        node.native_plan = plan
+    return plan
+
+
+def _native_budget(limits: Limits, max_steps: int | None) -> tuple[int, int | None] | None:
+    """`max_nodes` and `max_steps` as the native core takes them, or None for ones only the pure code reads."""
+    nodes = limits.max_nodes
+    if type(nodes) is not int or nodes < 0:
+        return None
+    if max_steps is not None and (type(max_steps) is not int or max_steps < 0):
+        return None
+    return min(nodes, _U64), None if max_steps is None else min(max_steps, _U64)
+
+
+_U64: Final = (1 << 64) - 1
+
+
+def native_parse(node: _Node, text: str, limits: Limits, max_steps: int | None) -> object:
+    """`SchemaType.parse` by the native core: the decoded value, or `_MISS` where the pure code parses and
+    decodes (and raises its error)."""
+    if (
+        (core := _accel.native) is None
+        or type(text) is not str
+        or (args := native_limits(limits)) is None
+        or (budget := _native_budget(limits, max_steps)) is None
+        or (plan := _native_plan(node, core)) is None
+    ):
+        return _MISS
+    result = core.schema_parse(plan, text, *args, *budget)
+    return _MISS if result is None else result
+
+
 # ── entry points ─────────────────────────────────────────────
 
 
@@ -1879,6 +2018,14 @@ def _too_deep(at: _At) -> Never:
 
 
 def decode(node: _Node, value: Value, limits: Limits, max_steps: int | None, key: PathKey | None = None) -> object:
+    if (
+        (core := _accel.native) is not None
+        and native_limits(limits) is not None
+        and (budget := _native_budget(limits, max_steps)) is not None
+        and (plan := _native_plan(node, core)) is not None
+        and (result := core.schema_decode(plan, value, limits.max_depth, *budget)) is not None
+    ):
+        return result
     make_room(limits.max_depth)
     probe = _At(_Context(decoding=True, limits=limits, max_steps=limits.max_nodes), None, key, 0)
     steps = max_steps if max_steps is not None else STEPS_PER_VALUE * _count_values(value, limits, probe) + 1024

@@ -7,15 +7,22 @@ order, the spelling of their numbers and the depth and size each container recor
 (class, code, message, hint, expected, found, offset, line and column), and the text written, byte for
 byte. The whole test suite also runs both ways (`HAUS_PURE=1`, README.md).
 
+Decoding with a schema (`SchemaType.parse` and `decode`) is compared the same way on the schema suite
+(every input with every type of its schema, with several limits and step budgets) and the examples:
+the host values (their classes, dict key order, a secret's value, a float's bits) or the errors.
+
 Skipped without the native core. `HAUS_EXPECT_NATIVE=1` (CI's native run) makes its absence a failure.
 """
 
 from __future__ import annotations
 
 import os
+import struct
+import threading
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -30,11 +37,25 @@ from haus import (
     Value,
     Variant,
     _accel,  # pyright: ignore[reportPrivateUsage]
+    _decode,  # pyright: ignore[reportPrivateUsage]
 )
 from haus._parser import native_limits
 from haus._value import array_unchecked, depth_of, size_of, variant_unchecked
+from haus.schema import (
+    Nothing,
+    Schema,
+    SchemaType,
+    Secret,
+    Some,
+    Tagged,
+    Unknown,
+    compile_schema,
+    date_as_date,
+    decimal_as_decimal,
+)
 
 SUITE = Path(__file__).resolve().parents[2] / "test-suite"
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 
 def test_native_core_is_loaded_when_expected() -> None:
@@ -321,3 +342,413 @@ def test_changed_values_fall_back() -> None:
     r = Record({"a": Number("1")})
     object.__setattr__(r, "fields", {"a": Number("1")})  # a dict, not the read-only view
     same(haus.canonical, r)
+
+
+# ── decoding with a schema ──
+
+SPECIAL_FLOATS = tuple(_decode._SPECIAL_FLOATS.values())  # pyright: ignore[reportPrivateUsage]
+"""The pure code's NaN and infinities: a decoded NaN is this very object."""
+
+
+def host(x: object) -> object:
+    """Everything about a decoded value: each part's class exactly, a dict's key order, a secret's value, a
+    float's bits and whether it is the pure code's own NaN or infinity object."""
+    t = type(x)
+    if t is Secret:
+        return ("Secret", host(cast("Secret[object]", x).expose()))
+    if t is Some:
+        return ("Some", host(cast("Some[object]", x).value))
+    if t is Nothing:
+        return ("Nothing",)
+    if t is Tagged:
+        tagged = cast("Tagged", x)
+        return ("Tagged", type(tagged.tag), tagged.tag, host(tagged.payload))
+    if t is Unknown:
+        return ("Unknown", shape(cast("Unknown", x).value))
+    if t is dict:
+        return ("dict", tuple((type(k), k, host(v)) for k, v in cast("dict[object, object]", x).items()))
+    if t is tuple or t is list:  # a list: the values of a stream
+        return (t.__name__, tuple(host(v) for v in cast("tuple[object, ...]", x)))
+    if t is float:
+        f = cast("float", x)
+        return ("float", struct.pack(">d", f), tuple(f is s for s in SPECIAL_FLOATS))
+    if t in (Number, String, Bytes, Array, Record, Variant):
+        return shape(cast("Value", x))
+    if t in (str, int, bool, bytes):
+        return (t.__name__, x)
+    return ("codec", t.__name__, repr(x))  # a codec's host value (`datetime.date`, `decimal.Decimal`)
+
+
+def decoded(f: Callable[..., object], args: tuple[object, ...], kwargs: dict[str, object]) -> object:
+    """What `f(*args, **kwargs)` decodes, or everything about the error it raises."""
+    try:
+        result = f(*args, **kwargs)
+    except haus.HausError as e:
+        place = (e.offset, e.line, e.column) if isinstance(e, haus.HausSyntaxError) else None
+        cause = e.__cause__
+        return ("error", type(e).__name__, str(e), e.to_json(), place, None if cause is None else repr(cause))
+    except Exception as e:  # the pure code's own failures (a codec's or rule's), the same either way
+        return ("exception", type(e).__name__, str(e))
+    return host(result)
+
+
+def same_decoded(f: Callable[..., object], /, *args: object, **kwargs: object) -> object:
+    """What `f(*args, **kwargs)` decodes, the same with and without the native core."""
+    fast = decoded(f, args, kwargs)
+    with pure():
+        slow = decoded(f, args, kwargs)
+    assert fast == slow
+    return fast
+
+
+SCHEMA_SUITE = SUITE / "schema"
+SCHEMAS = sorted(p.name.removesuffix(".schema.haus") for p in SCHEMA_SUITE.glob("*.schema.haus"))
+
+DECODE_LIMITS = (
+    Limits(max_depth=2, max_number_length=8, max_exponent=20, max_string_length=6),
+    Limits(max_depth=0),
+    Limits(max_depth=1),
+    Limits(max_nodes=0),
+    Limits(max_nodes=3),
+    Limits(max_depth=300),
+)
+STEPS = (0, 1, 2, 3, 5, 8, 13, 40)
+
+
+def schema_inputs(name: str) -> list[tuple[str, bool, Value]]:
+    """The type, whether it is an `Ok` case, and the input of each case of a schema suite file."""
+    with pure():
+        values = haus.parse_all((SCHEMA_SUITE / f"{name}.cases.haus").read_text("utf-8"))
+    out: list[tuple[str, bool, Value]] = []
+    for v in values:
+        match v:
+            case Variant(tag, (Record(fields),)):
+                t = fields["type"]
+                assert isinstance(t, String)
+                out.append((t.value, tag == "Ok", fields["input"]))
+            case _:
+                raise AssertionError("not a case")
+    return out
+
+
+def compare_type(t: SchemaType, value: Value, *, thorough: bool) -> None:
+    """`t.decode` and `t.parse` of a value, both ways, with the default limits; `thorough`: with other limits and
+    step budgets too."""
+    with pure():
+        texts = [haus.stringify(value), haus.stringify(value, style="pretty")]
+    same_decoded(t.decode, value)
+    for text in texts:
+        same_decoded(t.parse, text)
+    if not thorough:
+        return
+    for limits in DECODE_LIMITS:
+        same_decoded(t.decode, value, limits=limits)
+        same_decoded(t.parse, texts[0], limits=limits)
+    for steps in STEPS:
+        same_decoded(t.decode, value, max_steps=steps)
+        same_decoded(t.parse, texts[0], max_steps=steps)
+
+
+@needs_native
+@pytest.mark.parametrize("name", SCHEMAS)
+def test_schema_decoding(name: str) -> None:
+    """Each input of the schema suite with its case's type, with several limits and step budgets, and with every
+    other type of its schema (but in many-types, which has 10,001)."""
+    s = compile_schema((SCHEMA_SUITE / f"{name}.schema.haus").read_text("utf-8"))
+    for type_name, _, value in schema_inputs(name):
+        compare_type(s[type_name], value, thorough=True)
+        if name != "many-types":
+            for other in s.types.values():
+                compare_type(other, value, thorough=False)
+
+
+def native_decodes(t: SchemaType, value: Value) -> bool:
+    """Whether the native core decodes `value` itself, from the value and from its text."""
+    core = _accel.native
+    assert core is not None
+    plan = _decode._native_plan(t._node, core)  # pyright: ignore[reportPrivateUsage]
+    if plan is None:
+        return False
+    limits = haus.DEFAULT_LIMITS
+    from_value = core.schema_decode(plan, value, limits.max_depth, limits.max_nodes, None)
+    args = native_limits(limits)
+    assert args is not None
+    from_text = core.schema_parse(plan, haus.stringify(value), *args, limits.max_nodes, None)
+    return from_value is not None and from_text is not None
+
+
+@needs_native
+@pytest.mark.parametrize("name", SCHEMAS)
+def test_the_native_core_does_the_decoding(name: str) -> None:
+    """It decodes every value the schema suite accepts itself, without the pure code."""
+    s = compile_schema((SCHEMA_SUITE / f"{name}.schema.haus").read_text("utf-8"))
+    cases = [(t, v) for t, ok, v in schema_inputs(name) if ok]
+    assert cases
+    for type_name, value in cases:
+        assert native_decodes(s[type_name], value), (type_name, haus.canonical(value))
+
+
+EXAMPLE_SCHEMAS = sorted(EXAMPLES.glob("*.schema.haus"))
+
+
+def stream_decoded(t: SchemaType, text: str) -> list[object]:
+    """Each value of a stream, decoded as it arrives."""
+    return list(cast("Iterator[object]", t.parse_stream([text])))
+
+
+@needs_native
+@pytest.mark.parametrize("path", EXAMPLE_SCHEMAS, ids=lambda p: p.name)
+def test_examples(path: Path) -> None:
+    """The examples' data with every type of their schema, without codecs and with the built-in ones (which
+    are an application's code: the types that reach one are decoded by the pure code)."""
+    s = haus.compile(haus.read_sources(path))
+    text = path.with_name(path.name.replace(".schema.haus", ".haus")).read_text("utf-8")
+    with pure():
+        values = haus.parse_all(text)
+    coded = s.with_codec(date_as_date, decimal_as_decimal) if "order" in path.name else s
+    for schema in (s, coded):
+        for t in schema.types.values():
+            for v in values:
+                compare_type(t, v, thorough=False)
+            same_decoded(stream_decoded, t, text)
+    for v in values:
+        if (root := s.types.get("Root")) is not None and not root.stream:
+            assert native_decodes(root, v)
+    if coded is not s:
+        assert not native_decodes(coded["Root"], values[0])
+
+
+RULED = """
+import @haus-fmt/money@1 (Money)
+import @haus-fmt/geo@1 (LatLng)
+import std/uuid (Uuid)
+import std/time (Instant, Date, Duration, ZonedDateTime)
+
+type Code = < >
+  by "three capital letters"
+  where tag is upper*3
+  ok  ABC
+  bad Abc
+
+type Small = < Small Int32 >
+  by "below ten"
+  where Small(n): n < 10 otherwise "too large"
+  ok  Small(9)
+  bad Small(10)
+
+type Root = {
+  money: Money, at: LatLng, id: Uuid, code: Code, when: Instant, day: Date, took: Duration,
+  zoned: ZonedDateTime, small?: Small, key?: Secret Code, keys?: Array (Secret Small),
+}
+"""
+
+
+@needs_native
+def test_rules() -> None:
+    """Rules (the official packages', std/time's and std/uuid's, a schema's own) are checked by the rule engine
+    on the same values, also inside a secret."""
+    t = compile_schema(RULED)["Root"]
+    good = (
+        '{ money: Money(44.40, EUR), at: LatLng(38.7223, -9.1393), id: Uuid("0190a3c4-7e5b-7c3a-9f1e-2b4d6c8a0e1f"),'
+        ' code: ABC, when: Instant("2026-11-09T14:30:00.5-23:59"), day: Date("2024-02-29"), took: Duration("PT1H30M"),'
+        ' zoned: ZonedDateTime("2027-03-29T10:00:00+01:00[Europe/Lisbon]"), small: Small(9), key: XYZ,'
+        " keys: [Small(1), Small(2)] }"
+    )
+    assert native_decodes(t, haus.parse(good))
+    changes = [
+        ("44.40", "44.405"),
+        ("EUR", "Eur"),
+        ("38.7223", "91"),
+        ("0190a3c4", "0190A3C4"),
+        ("code: ABC", "code: AB"),
+        ("14:30:00.5-23:59", "14:30:00-00:00"),
+        ("2024-02-29", "2026-02-29"),
+        ("PT1H30M", "PT0H30M"),
+        ("Europe/Lisbon", "Europe/../etc"),
+        ("Small(9)", "Small(10)"),
+        ("key: XYZ", "key: Xyz"),
+        ("Small(2)", "Small(12)"),
+        ("Small(2)", "Small(2147483648)"),
+    ]
+    for old, new in [("", ""), *changes]:
+        text = good.replace(old, new) if old else good
+        same_decoded(t.parse, text)
+        same_decoded(t.decode, haus.parse(text))
+
+
+NUMBERS = """
+type Root = { i: Int, i8: Int8, u8: UInt8, i64: Int64, u64: UInt64, f32: Float32, f64: Float64, d: Decimal }
+"""
+
+
+@needs_native
+def test_numbers() -> None:
+    """Integers at and beyond their ranges, floats rounded to binary32 and binary64 at the edges (subnormals,
+    ties, overflow), the special floats as the pure code's own objects."""
+    t = compile_schema(NUMBERS)["Root"]
+    ints = [
+        "0",
+        "-0",
+        "1",
+        "-1",
+        "127",
+        "-128",
+        "128",
+        "255",
+        "256",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+        "1e2",
+        "1.5",
+        "0x10",
+        "1_000",
+        "9" * 18,
+        "9" * 19,
+        "-" + "9" * 21,
+        "9" * 22,
+        "9" * 999,
+    ]
+    floats = [
+        "0",
+        "-0",
+        "0.1",
+        "1e-46",
+        "-1e-46",
+        "1.4e-45",
+        "7e-46",
+        "7.1e-46",
+        "1e-45",
+        "3.4028235e38",
+        "3.4028236e38",
+        "3.40282356e38",
+        "3.40282357e38",
+        "16777217",
+        "16777219",
+        "1e308",
+        "1.8e308",
+        "2.2250738585072011e-308",
+        "4.9e-324",
+        "2e-324",
+        "2.4703282292062328e-324",
+        "1e-400",
+        "-1e-400",
+        "0.30000000000000004",
+        "123456789012345678901234567890e-20",
+        "1" + "0" * 400 + "e-400",
+        "1e6144",
+    ]
+    for i in ints:
+        for key in ("i", "i8", "u8", "i64", "u64"):
+            same_decoded(
+                t.parse,
+                f"{{ i: 0, i8: 0, u8: 0, i64: 0, u64: 0, f32: 0, f64: 0, d: 0, {key}: {i} }}".replace(
+                    f"{key}: 0, ", "", 1
+                ),
+            )
+    for f in [*floats, *("-" + x for x in floats if not x.startswith("-"))]:
+        for key in ("f32", "f64", "d"):
+            same_decoded(
+                t.parse,
+                f"{{ i: 0, i8: 0, u8: 0, i64: 0, u64: 0, f32: 0, f64: 0, d: 0, {key}: {f} }}".replace(
+                    f"{key}: 0, ", "", 1
+                ),
+            )
+    for special in ("NaN", "Infinity", "NegInfinity", "Nan", "NaN(1)"):
+        text = f"{{ i: 0, i8: 0, u8: 0, i64: 0, u64: 0, f32: {special}, f64: {special}, d: 0 }}"
+        assert same_decoded(t.parse, text) == same_decoded(t.decode, haus.parse(text))
+    big = Limits(max_number_length=5000)
+    same_decoded(t.parse, "{ i: " + "9" * 4500 + ", i8: 0, u8: 0, i64: 0, u64: 0, f32: 0, f64: 0, d: 0 }", limits=big)
+
+
+@needs_native
+def test_step_budget_and_limits_at_their_edges() -> None:
+    """The step budget and the node and depth limits, one below, at and one above what a value needs."""
+    s = compile_schema("type T = { a: Array (Maybe (Secret Int)), m: Map T, v?: < A T | B { x: T } | C > }")
+    t = s["T"]
+    text = (
+        "{ a: [Some(1), None, Some(2)], m: { x: { a: [], m: {}, v: A { a: [], m: {} } } },"
+        " v: B { x: { a: [], m: {} } } }"
+    )
+    value = haus.parse(text)
+    for n in range(0, 60):
+        same_decoded(t.parse, text, max_steps=n)
+        same_decoded(t.decode, value, max_steps=n)
+    for n in range(0, 30):
+        same_decoded(t.parse, text, limits=Limits(max_nodes=n))
+        same_decoded(t.decode, value, limits=Limits(max_nodes=n))
+    for d in range(0, 8):
+        same_decoded(t.parse, text, limits=Limits(max_depth=d))
+        same_decoded(t.decode, value, limits=Limits(max_depth=d))
+    # `T {}` at the deepest level is counted after the last check of the node limit (as the pure code counts).
+    e = compile_schema("type E = < T { } >")["E"]
+    for n in range(0, 3):
+        same_decoded(e.parse, "T {}", limits=Limits(max_nodes=n))
+        same_decoded(e.decode, haus.parse("T {}"), limits=Limits(max_nodes=n))
+
+
+@needs_native
+def test_open_variants_any_and_unknown_keep_the_values() -> None:
+    """`Any` and an unknown case are the parsed values, with the depth and size they record; from a value object,
+    the very object."""
+    t = compile_schema("type T = { a: Any, u: < Known >, m: Map Any }")["T"]
+    text = '{ a: [1, { b: x"00ff" }, T { c: "d" }], u: Other(1, [2]), m: { k: X {} } }'
+    same_decoded(t.parse, text)
+    value = haus.parse(text)
+    decoded_value = cast("dict[str, Any]", t.decode(value))
+    assert isinstance(value, Record)
+    assert decoded_value["a"] is value.fields["a"]
+    assert cast("Unknown", decoded_value["u"]).value is value.fields["u"]
+
+
+@needs_native
+def test_values_the_native_core_leaves_to_the_pure_code() -> None:
+    """A value changed after it was built, a subclass, nesting above 256 levels: decoded by the pure code."""
+    t = compile_schema("type T = { a: Array T }")["T"]
+    r = Record({"a": Array([])})
+    object.__setattr__(r, "fields", {"a": Array([])})  # a dict, not the read-only view
+    same_decoded(t.decode, r)
+    deep = "{ a: [" * 200 + "{ a: [] }" + "] }" * 200
+    for limits in (haus.DEFAULT_LIMITS, Limits(max_depth=512), Limits(max_depth=400)):
+        same_decoded(t.parse, deep, limits=limits)
+    same_decoded(t.decode, "not a value")  # pyright: ignore[reportArgumentType]
+
+
+@needs_native
+def test_types_that_only_name_themselves() -> None:
+    """A rules file whose types don't resolve (`type R = R`, rules.md Appendix A) loads: the ruled type's examples
+    are decoded while its types are built, and a type reaching `R` is left to the pure code."""
+    from haus._rule_batch import section  # pyright: ignore[reportPrivateUsage]
+
+    rules = b'type R = R\ntype T = closed < T String | U R >\n  by "test"\n  where T(s): len(s) > 0\n  ok  T("a")\n'
+    assert section("00000", rules + b'  bad T("")\n', "T 61\n") == ["00000 load ok", "00000 0 ok"]
+
+
+@needs_native
+def test_deep_values_on_a_small_stack() -> None:
+    """The deepest value the native core decodes (256 levels, secrets and rules at each) on a thread with a
+    512 KiB stack."""
+    s: Schema = compile_schema(
+        'type Small = < Small T Int32 > by "below ten" where Small(_, n): n < 10 otherwise "too large"'
+        " ok Small(Leaf, 1) bad Small(Leaf, 10)\n"
+        "type T = < Leaf | Node (Secret (Maybe Small)) >"
+    )
+    t = s["T"]
+    text = "Node(Some(Small(" * 85 + "Leaf" + ", 1)))" * 85
+    results: list[object] = []
+
+    def run() -> None:
+        results.append(same_decoded(t.parse, text))
+        results.append(same_decoded(t.decode, haus.parse(text)))
+
+    old = threading.stack_size(512 * 1024)
+    try:
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join()
+    finally:
+        threading.stack_size(old)
+    assert len(results) == 2 and results[0] == results[1]
+    assert native_decodes(t, haus.parse(text))
