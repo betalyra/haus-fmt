@@ -1,0 +1,69 @@
+---
+title: Size and tokens
+description: How big haus files are compared with JSON, raw and compressed, and how many tokens they take for a language model, on real datasets.
+---
+
+import RatioChart from "../website/src/components/docs/RatioChart.astro";
+import { size } from "../website/src/lib/bench";
+
+export const z = size();
+export const mb = (b) => (b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`);
+
+haus isn't built to be small. It is built to be clear, and it ends up about the size of JSON: a little smaller where JSON repeats quotes and spells out type tags, the same where the data is mostly numbers.
+
+Everything here compares minified haus with minified JSON, the form that goes over the wire and into a prompt, on the six datasets [below](#the-datasets).
+
+## Bytes
+
+Up to 12% smaller minified:
+
+{z && <RatioChart rows={z.bytes} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as minified haus, relative to minified JSON" />}
+
+Compressed with brotli, as files travel over HTTP, the difference mostly disappears (hover for gzip and zstd):
+
+{z && <RatioChart rows={z.compressed} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as minified haus, relative to minified JSON, both compressed with brotli" />}
+
+## Tokens
+
+For a language model, minified haus and minified JSON take about the same number of tokens. Each bar is the average of the four [tokenizers](#the-tokenizers); hover for each:
+
+{z && <RatioChart rows={z.tokensMin} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as minified haus, relative to minified JSON" />}
+
+Formatted with indentation, haus takes 5 to 12% fewer tokens than formatted JSON:
+
+{z && <RatioChart rows={z.tokens} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as formatted haus, relative to formatted JSON" />}
+
+## The datasets
+
+Real, openly licensed data, each converted to idiomatic haus with a schema: tags where JSON has `{"type": …}`, no `null`.
+
+{z && (
+  <table>
+    <thead><tr><th>Dataset</th><th>Documents</th><th>As minified JSON</th></tr></thead>
+    <tbody>
+      {z.datasets.map((d) => <tr><td>{d.label}</td><td>{d.docs.toLocaleString("en")}</td><td>{mb(d.jsonBytes)}</td></tr>)}
+    </tbody>
+  </table>
+)}
+
+- **API responses (GitHub):** the example responses in GitHub's REST API description.
+- **API objects (Stripe):** the example objects in Stripe's API fixtures.
+- **Configuration (Kubernetes):** the manifests of the Kubernetes examples.
+- **Chart specs (Vega-Lite):** Vega-Lite's example chart specifications.
+- **LLM tool calls (BFCL):** questions, function definitions and calls from the Berkeley Function Calling Leaderboard.
+- **Numbers (GeoJSON countries):** Natural Earth's country outlines, mostly coordinates.
+
+## The tokenizers
+
+Public tokenizers of four model families. Claude's tokenizer isn't public, so it can't be measured.
+
+{z && (
+  <table>
+    <thead><tr><th>Model family</th><th>Tokenizer</th><th>Vocabulary</th></tr></thead>
+    <tbody>
+      {z.tokenizers.map((t) => <tr><td>{t.family}</td><td><a href={`https://huggingface.co/${t.repo}`}>{t.repo}</a></td><td>{t.vocab.toLocaleString("en")}</td></tr>)}
+    </tbody>
+  </table>
+)}
+
+Every haus library writes the same text, so these sizes hold in every language. The [benchmark details](/docs/benchmarks/) say how each dataset was converted and how to run it yourself. How fast haus reads and writes: [Performance](/docs/performance/).
