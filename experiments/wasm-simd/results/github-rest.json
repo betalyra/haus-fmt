@@ -1,0 +1,480 @@
+{
+  "source": "github-rest",
+  "machine": "Apple M1 Max (10 cores), darwin 25.5.0 arm64, Node 26.13.1",
+  "time_ms": 1000,
+  "warmup_ms": 250,
+  "quick": false,
+  "rows": [
+    {
+      "group": "a parse",
+      "impl": "JSON.parse",
+      "variant": "",
+      "bytes": 813290,
+      "docs": 532,
+      "mean_ms": 1.5810511342811975,
+      "p99_ms": 1.9637231199994114,
+      "samples": 633
+    },
+    {
+      "group": "a parse",
+      "impl": "TS parse",
+      "variant": "",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.781426985714314,
+      "p99_ms": 9.344565000000019,
+      "samples": 210
+    },
+    {
+      "group": "a parse",
+      "impl": "TS parse, from bytes (TextDecoder + parse)",
+      "variant": "",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 5.166051798969056,
+      "p99_ms": 8.7873929399995,
+      "samples": 194
+    },
+    {
+      "group": "b canonical",
+      "impl": "TS canonical(parse)",
+      "variant": "",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 10.351073020618456,
+      "p99_ms": 13.740030319998352,
+      "samples": 97
+    },
+    {
+      "group": "b hash",
+      "impl": "TS hash(parse) (Web Crypto, async)",
+      "variant": "",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 20.7383091875002,
+      "p99_ms": 40.765463959999536,
+      "samples": 64
+    },
+    {
+      "group": "b hash",
+      "impl": "TS canonical(parse) + node:crypto sha256 (sync)",
+      "variant": "",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 11.88005581176498,
+      "p99_ms": 23.04422355999818,
+      "samples": 85
+    },
+    {
+      "group": "b haus→JSON",
+      "impl": "TS toHausJson(parse)",
+      "variant": "",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 18.76384634374984,
+      "p99_ms": 26.3656872900001,
+      "samples": 64
+    },
+    {
+      "group": "c few fields",
+      "impl": "JSON.parse + read",
+      "variant": "",
+      "bytes": 813290,
+      "docs": 532,
+      "mean_ms": 1.647010422697402,
+      "p99_ms": 1.985931620000301,
+      "samples": 608
+    },
+    {
+      "group": "c few fields",
+      "impl": "TS parse + read",
+      "variant": "",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.788904124402065,
+      "p99_ms": 8.296569999999171,
+      "samples": 209
+    },
+    {
+      "group": "boundary",
+      "impl": "call (noop)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 0.005208328045159112,
+      "p99_ms": 0.006416000000172062,
+      "samples": 192001
+    },
+    {
+      "group": "boundary",
+      "impl": "copy in (encodeInto)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 0.08071489120256872,
+      "p99_ms": 0.11875462000141854,
+      "samples": 12390
+    },
+    {
+      "group": "boundary",
+      "impl": "copy in (bytes)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 0.03895651928321929,
+      "p99_ms": 0.0599427299983655,
+      "samples": 25670
+    },
+    {
+      "group": "a parse",
+      "impl": "plain JS objects from the tape (floor, not a haus mapping)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 3.114202354037425,
+      "p99_ms": 3.6581743600018677,
+      "samples": 322
+    },
+    {
+      "group": "a parse",
+      "impl": "tape only (no JS values)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.239165458488134,
+      "p99_ms": 1.384888039998841,
+      "samples": 807
+    },
+    {
+      "group": "a parse",
+      "impl": "rust/haus parse_one (Value tree inside, no JS values)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 2.886031936599559,
+      "p99_ms": 3.137448180001231,
+      "samples": 347
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.011900839999828,
+      "p99_ms": 4.631124739999977,
+      "samples": 250
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values, from bytes",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.38668089473684,
+      "p99_ms": 7.892148819998175,
+      "samples": 228
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.3115766107470177,
+      "p99_ms": 2.294632580000034,
+      "samples": 763
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape), from bytes",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.3738823351648055,
+      "p99_ms": 3.077651819998575,
+      "samples": 728
+    },
+    {
+      "group": "b canonical",
+      "impl": "canonical (rust/haus), text out",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.902062897058869,
+      "p99_ms": 6.769807500001988,
+      "samples": 204
+    },
+    {
+      "group": "b canonical",
+      "impl": "canonical (rust/haus), left inside",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.62548518433192,
+      "p99_ms": 4.968538280003995,
+      "samples": 217
+    },
+    {
+      "group": "b hash",
+      "impl": "hash (rust/haus + sha2)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 8.28335884297506,
+      "p99_ms": 17.969233400005006,
+      "samples": 121
+    },
+    {
+      "group": "b haus→JSON",
+      "impl": "toHausJson (rust/haus)",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 9.02296099099148,
+      "p99_ms": 11.990495799998463,
+      "samples": 111
+    },
+    {
+      "group": "c few fields",
+      "impl": "tape + lookup",
+      "variant": "scalar",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.629351524429886,
+      "p99_ms": 2.2080465800004463,
+      "samples": 614
+    },
+    {
+      "group": "a parse",
+      "impl": "tape only (no JS values)",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.284636544287699,
+      "p99_ms": 1.805695759999073,
+      "samples": 779
+    },
+    {
+      "group": "a parse",
+      "impl": "rust/haus parse_one (Value tree inside, no JS values)",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 2.946899511764723,
+      "p99_ms": 5.882326869997926,
+      "samples": 340
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.127476181069974,
+      "p99_ms": 6.039732500000092,
+      "samples": 243
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values, from bytes",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.258850170212718,
+      "p99_ms": 6.008732279999821,
+      "samples": 235
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape)",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.2522234780976005,
+      "p99_ms": 1.4206135199994605,
+      "samples": 799
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape), from bytes",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.2886777719071798,
+      "p99_ms": 1.4986037500002567,
+      "samples": 776
+    },
+    {
+      "group": "b canonical",
+      "impl": "canonical (rust/haus), text out",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.726658240565744,
+      "p99_ms": 5.039028629998647,
+      "samples": 212
+    },
+    {
+      "group": "b canonical",
+      "impl": "canonical (rust/haus), left inside",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.731597099056673,
+      "p99_ms": 7.6586147400027205,
+      "samples": 212
+    },
+    {
+      "group": "b hash",
+      "impl": "hash (rust/haus + sha2)",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 8.077879677419448,
+      "p99_ms": 10.351226090000344,
+      "samples": 124
+    },
+    {
+      "group": "b haus→JSON",
+      "impl": "toHausJson (rust/haus)",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 8.77173546086946,
+      "p99_ms": 10.024507000000593,
+      "samples": 115
+    },
+    {
+      "group": "c few fields",
+      "impl": "tape + lookup",
+      "variant": "autovec",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.7145833150686343,
+      "p99_ms": 3.283075219999227,
+      "samples": 584
+    },
+    {
+      "group": "a parse",
+      "impl": "tape only (no JS values)",
+      "variant": "simd",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.2146125157765184,
+      "p99_ms": 1.4362944999963654,
+      "samples": 824
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values",
+      "variant": "simd",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.000617860000116,
+      "p99_ms": 4.5013883399998305,
+      "samples": 250
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values, from bytes",
+      "variant": "simd",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.128706283950778,
+      "p99_ms": 4.653835920002166,
+      "samples": 243
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape)",
+      "variant": "simd",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.1860523471565299,
+      "p99_ms": 1.3356848099979104,
+      "samples": 844
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape), from bytes",
+      "variant": "simd",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.2103469975815822,
+      "p99_ms": 1.3915875000023517,
+      "samples": 827
+    },
+    {
+      "group": "c few fields",
+      "impl": "tape + lookup",
+      "variant": "simd",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.5358845107359786,
+      "p99_ms": 1.785877160000382,
+      "samples": 652
+    },
+    {
+      "group": "a parse",
+      "impl": "tape only (no JS values)",
+      "variant": "simd-digits",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.1930832836711107,
+      "p99_ms": 1.3413815000007163,
+      "samples": 839
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values",
+      "variant": "simd-digits",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.00253350800014,
+      "p99_ms": 5.000617830003829,
+      "samples": 250
+    },
+    {
+      "group": "a parse",
+      "impl": "parse → TS Values, from bytes",
+      "variant": "simd-digits",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 4.145622599173548,
+      "p99_ms": 5.312699030001388,
+      "samples": 242
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape)",
+      "variant": "simd-digits",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.2091217753623256,
+      "p99_ms": 1.3632850199957467,
+      "samples": 828
+    },
+    {
+      "group": "b check",
+      "impl": "check (tape), from bytes",
+      "variant": "simd-digits",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.2449567462685422,
+      "p99_ms": 1.4999935299981009,
+      "samples": 804
+    },
+    {
+      "group": "c few fields",
+      "impl": "tape + lookup",
+      "variant": "simd-digits",
+      "bytes": 791545,
+      "docs": 532,
+      "mean_ms": 1.6566822003311987,
+      "p99_ms": 2.7198367599964004,
+      "samples": 604
+    }
+  ],
+  "checksum": 228672483639
+}
