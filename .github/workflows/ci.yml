@@ -57,19 +57,20 @@ jobs:
       tree_sitter: ${{ steps.diff.outputs.tree_sitter }}
       jvm: ${{ steps.diff.outputs.jvm }}
       go: ${{ steps.diff.outputs.go }}
+      wheels: ${{ steps.diff.outputs.wheels }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - id: diff
         run: |
-          everything='tests=true\nfuzz=true\ncode=true\npackages=true\ntree_sitter=true\njvm=true\ngo=true\n'
+          everything='tests=true\nfuzz=true\ncode=true\npackages=true\ntree_sitter=true\njvm=true\ngo=true\nwheels=true\n'
           case "${{ github.event_name }}" in
             pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}"; base="${{ github.event.pull_request.base.sha }}" ;;
             push) range="${{ github.event.before }}..${{ github.sha }}"; base="${{ github.event.before }}" ;;
             schedule)
               if [ "${{ github.event.schedule }}" = "17 3 * * 0,2-6" ]; then
-                printf 'tests=false\nfuzz=true\ncode=false\npackages=false\ntree_sitter=false\njvm=false\ngo=true\n' >> "$GITHUB_OUTPUT"
+                printf 'tests=false\nfuzz=true\ncode=false\npackages=false\ntree_sitter=false\njvm=false\ngo=true\nwheels=false\n' >> "$GITHUB_OUTPUT"
               else
                 printf "$everything" >> "$GITHUB_OUTPUT"
               fi
@@ -97,6 +98,9 @@ jobs:
           # Go's own fuzz targets (the differential fuzzer covers Go on every run).
           if printf '%s\n' "$files" | grep -qE '^(go/|\.github/workflows/ci\.yml)'; then go=true; else go=false; fi
           echo "go=$go" >> "$GITHUB_OUTPUT"
+          # The Python package's native wheels: the package, the Rust crate its native core is built from.
+          if printf '%s\n' "$files" | grep -qE '^(python/|rust/haus/|rust/Cargo\.(toml|lock)|test-suite/|\.github/workflows/ci\.yml)'; then wheels=true; else wheels=false; fi
+          echo "wheels=$wheels" >> "$GITHUB_OUTPUT"
 
   docs:
     name: Generated docs are up to date
@@ -299,6 +303,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v10.3.3
+      # The native core (python/native/, Rust): built from rust/haus.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: python/native
       - name: Lint and type check
         working-directory: python
         run: |
@@ -306,21 +317,117 @@ jobs:
           uv run ruff format --check .
           uv run mypy
           uv run pyright
-      - name: Test
+      - name: Lint the native core
+        working-directory: python/native
+        run: |
+          cargo fmt --check -- --config-path ../../rust/rustfmt.toml
+          cargo clippy --locked --all-targets -- -D warnings
+      # Every test runs twice: with the native core, and with the pure Python code alone (HAUS_PURE=1).
+      # tests/test_native.py compares the two on the conformance suites, in one process.
+      - name: Build the native core
         working-directory: python
-        run: uv run pytest
+        run: uv run --group native maturin develop --release --locked --uv
+      - name: Test (native core)
+        working-directory: python
+        run: HAUS_EXPECT_NATIVE=1 uv run pytest
+      - name: Test (pure Python)
+        working-directory: python
+        run: HAUS_PURE=1 uv run pytest
+      # The pure wheel and the sdist (uv_build) never hold the native module, even next to the sources.
+      - name: Build the pure wheel
+        working-directory: python
+        run: |
+          uv build --out-dir "$RUNNER_TEMP/pure"
+          ls "$RUNNER_TEMP/pure"/haus_fmt-*-py3-none-any.whl
+          ! unzip -Z1 "$RUNNER_TEMP"/pure/*.whl | grep -E '\.(so|pyd)$'
+          ! tar -tzf "$RUNNER_TEMP"/pure/*.tar.gz | grep -E '\.(so|pyd)$'
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
-      # The rules conformance suite (test-suite/rules) through the batch runner (spec/rules.md, Appendix A).
+      # The rules conformance suite (test-suite/rules) through the batch runner (spec/rules.md, Appendix A),
+      # with the native core, then without.
       - name: Rules suite
-        run: node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py
+        run: |
+          node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py
+          HAUS_PURE=1 node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py
       # The official extensions' Python packages (haus-fmt-money, haus-fmt-geo), deprecated.
       - name: Extensions, lint, type check and test
         run: |
           for dir in extensions/money/python extensions/geo/python; do
             (cd "$dir" && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyright && uv run pytest)
           done
+
+  # The native wheels of haus-fmt (python/README.md, "The native core"): one abi3 wheel per platform
+  # (CPython 3.11 and later), built with maturin from python/pyproject.toml's [tool.maturin], Linux's in
+  # the manylinux container. They are kept as artifacts; publishing them is the release workflow's
+  # (not yet: PUBLISHING.md). The next job installs each and runs the tests against it.
+  python-wheels:
+    name: Python wheel / ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.wheels == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64, manylinux: auto }
+          - { name: linux-aarch64, os: ubuntu-latest, target: aarch64, manylinux: auto }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+          - { name: windows-x64, os: windows-latest, target: x64 }
+    steps:
+      - uses: actions/checkout@v5
+      - if: runner.os != 'Linux'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || '' }}
+          maturin-version: "1.16.0"
+          rust-toolchain: stable
+          args: --release --locked --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel-${{ matrix.name }}
+          path: python/dist/*.whl
+          retention-days: 7
+
+  python-wheels-test:
+    name: Python wheel / ${{ matrix.name }} / test (${{ matrix.python }})
+    needs: python-wheels
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, python: "3.11" }
+          - { name: linux-x86_64, os: ubuntu-latest, python: "3.14" }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, python: "3.11" }
+          - { name: macos-arm64, os: macos-latest, python: "3.11" }
+          - { name: macos-x86_64, os: macos-15-intel, python: "3.11" }
+          - { name: windows-x64, os: windows-latest, python: "3.11" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-wheel-${{ matrix.name }}
+          path: wheels
+      # The wheel installed, not the sources: the tests alone (the doctests read src/), without the
+      # project's pytest options (which name src/).
+      - name: Test the installed wheel
+        run: |
+          python -m pip install wheels/*.whl pytest
+          cd python/tests
+          HAUS_EXPECT_NATIVE=1 python -m pytest -q -p no:cacheprovider -o addopts= --rootdir . .
 
   go:
     name: Go ${{ matrix.go }}

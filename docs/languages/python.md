@@ -3,7 +3,7 @@ title: Python
 description: Parse haus into values you can match on, or decode it with a schema into dicts, tuples and tagged values.
 ---
 
-Parse haus into frozen dataclasses you can `match` on, or decode it with a schema file into `dict`s, `tuple`s, `int`s and `Tagged` values. Pure Python, no dependencies, Python 3.11 or later.
+Parse haus into frozen dataclasses you can `match` on, or decode it with a schema file into `dict`s, `tuple`s, `int`s and `Tagged` values. No dependencies, Python 3.11 or later; a native core compiled from Rust where there is a wheel for the platform, pure Python everywhere else.
 
 ## Install
 
@@ -78,6 +78,7 @@ order = s.decode("Order", text)                                         # an Ord
 - **Streams.** `haus.parse_stream(f)` yields each value as its comma arrives; `s["Events"].parse_stream(f)` decodes them too. `haus.StreamReader` does no I/O, for sockets and event loops. [Logs and streams](/docs/tours/streams)
 - **JSON.** `s["Order"].to_json(order)` gives `{"id":"7","lines":[…],"note":null}`; `from_json` reads it back with the same checks. `haus.import_json` reads any JSON as haus. [Coming from JSON](/docs/from-json)
 - **Secrets.** `Secret a` decodes to a `Secret`: `str`, `repr` and logs show `<redacted>`, `expose()` gives the value. A secret is not a `haus.Value`: encoding refuses one (`cannot-encode`) unless you pass `reveal_secrets=True`. [Config and secrets](/docs/tours/secrets)
+- **Native core.** The wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64) parse, format, write and give the canonical form in Rust; schemas, rules and JSON stay Python. Every other platform and interpreter (PyPy, free-threaded CPython) installs the pure wheel. Values, errors (code, message, position) and text written are the same either way: an error is always the pure parser's. `HAUS_PURE=1`, set before `import haus`, switches the native core off. A depth limit above 256 is read by the pure code.
 - **Threads.** `Sources`, `Package` and `Schema` are frozen values; threads share them.
 - **Versions.** haus 1.0, packages 0.2.
 - **Limits.** `haus.Limits(max_depth=…)` sets the spec's limits; the depth is at most 512.

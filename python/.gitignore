@@ -3,6 +3,12 @@ dist/
 __pycache__/
 *.egg-info/
 .pytest_cache/
+# The native core: its build output, and the module maturin develop puts next to the sources
+native/target/
+src/haus/_native.*.so
+src/haus/_native.so
+src/haus/_native.*.pyd
+src/haus/_native.pyd
 
 # secrets
 .env*

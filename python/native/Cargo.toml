@@ -1,0 +1,29 @@
+# The native core of the Python package haus-fmt: the module haus._native,
+# built with maturin (python/pyproject.toml, [tool.maturin]). It parses with
+# the Rust crate (rust/haus) and builds the package's own Value objects; it
+# formats, writes and gives the canonical form of them. Its own crate, not a
+# member of the rust/ workspace: a Python extension doesn't link outside a
+# Python process (cargo test there would fail), and PyO3 is only its
+# dependency.
+[package]
+name = "haus-fmt-python"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+haus = { package = "haus-fmt", path = "../../rust/haus" }
+# One wheel per platform for CPython 3.11 and later (the stable ABI). maturin
+# builds it as an extension module (PYO3_BUILD_EXTENSION_MODULE): no
+# `extension-module` feature, so cargo check and clippy work here too.
+pyo3 = { version = "=0.28.3", default-features = false, features = ["macros", "abi3-py311"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
