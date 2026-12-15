@@ -1,0 +1,83 @@
+---
+/**
+ * The charts' tooltip: shows a mark's data-tip (see tips() in chart-wash.ts) right
+ * away on hover, keyboard focus or tap, in the docs' style. One script per page.
+ */
+---
+
+<script>
+  const tip = document.createElement("div");
+  tip.className = "chart-tip";
+  tip.setAttribute("role", "tooltip");
+  document.body.append(tip);
+  let current: Element | null = null;
+  const show = (el: Element) => {
+    const text = el.getAttribute("data-tip");
+    if (!text) return;
+    current = el;
+    const [head, ...rest] = text.split("\n");
+    tip.replaceChildren(
+      Object.assign(document.createElement("strong"), { textContent: head }),
+      ...rest.map((line) => Object.assign(document.createElement("span"), { textContent: line.trim() })),
+    );
+    const r = el.getBoundingClientRect();
+    tip.style.display = "block";
+    const w = tip.offsetWidth;
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+    tip.style.left = `${left + window.scrollX}px`;
+    tip.style.top = `${r.top + window.scrollY - tip.offsetHeight - 8}px`;
+  };
+  const hide = () => {
+    current = null;
+    tip.style.display = "none";
+  };
+  const target = (e: Event) => (e.target instanceof Element ? e.target.closest("[data-tip]") : null);
+  document.addEventListener("pointerover", (e) => {
+    const el = target(e);
+    if (el) show(el);
+  });
+  document.addEventListener("pointerout", (e) => {
+    if (target(e) === current) hide();
+  });
+  document.addEventListener("focusin", (e) => {
+    const el = target(e);
+    if (el) show(el);
+  });
+  document.addEventListener("focusout", hide);
+  window.addEventListener("scroll", hide, { passive: true });
+</script>
+
+<style is:global>
+  .chart-tip {
+    display: none;
+    position: absolute;
+    z-index: 50;
+    max-width: 22rem;
+    padding: 0.55rem 0.75rem;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    box-shadow: 0 6px 24px color-mix(in oklab, var(--ink) 10%, transparent);
+    font: 0.8rem/1.45 var(--font-sans);
+    color: var(--ink-2);
+    pointer-events: none;
+  }
+  .chart-tip strong {
+    display: block;
+    color: var(--ink);
+    font-weight: 600;
+    margin-bottom: 0.15rem;
+  }
+  .chart-tip span {
+    display: block;
+    white-space: nowrap;
+  }
+  [data-tip] {
+    cursor: default;
+    outline: none;
+  }
+  [data-tip]:focus-visible {
+    outline: 2px solid var(--ink-2);
+    outline-offset: 2px;
+  }
+</style>

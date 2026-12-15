@@ -170,7 +170,7 @@ export interface SizeRun {
   readonly sources: readonly string[];
   /** Minified haus bytes over minified JSON bytes, per source. */
   readonly bytes: readonly Ratio[];
-  /** The same, each document compressed with brotli (gzip and zstd in the hover text). */
+  /** The same, each document compressed with brotli at its lowest level measured (as servers compress on the fly); every codec and level in the tooltip. */
   readonly compressed: readonly Ratio[];
   /** Tokens of formatted haus over formatted JSON, per source: the geometric mean over the tokenizers. */
   readonly tokens: readonly Ratio[];
@@ -197,7 +197,7 @@ export function size(): SizeRun | undefined {
     const j = c.forms["json_min"]!, h = c.forms["haus_min"]!;
     bytes.push({ label: sourceName(source), value: h.bytes / j.bytes, parts: [] });
     const codecs = c.codecs.map((name) => ({ label: name, value: h.perDoc[name]! / j.perDoc[name]! }));
-    compressed.push({ label: sourceName(source), value: codecs.find((x) => x.label === "brotli")?.value ?? geomean(codecs.map((x) => x.value)), parts: codecs });
+    compressed.push({ label: sourceName(source), value: (codecs.find((x) => x.label.startsWith("brotli")) ?? codecs[0]!).value, parts: codecs });
     const t = json<{ tokenizers: { name: string; family: string; repo: string; vocab: number }[]; documents: string[]; counts: Record<string, Record<string, number[]>> }>(id, source, "tokens.json");
     tokenizers = t.tokenizers.map((k) => ({ family: k.family, repo: k.repo, vocab: k.vocab }));
     datasets.push({ name: source, label: sourceName(source), docs: t.documents.length, jsonBytes: j.bytes });

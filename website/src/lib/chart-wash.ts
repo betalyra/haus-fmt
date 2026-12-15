@@ -45,3 +45,18 @@ export const chartPigments = {
 /** A wash is the pigment with water: this much of it reaches the paper. */
 export const WASH_OPACITY = 0.62;
 export const JSON_OPACITY = 0.32;
+
+/**
+ * Moves each mark's SVG <title> (Plot's `title` channel) into a data-tip attribute,
+ * for the charts' own tooltip (ChartTips.astro): the browser's title tooltip comes
+ * late, looks tiny and never shows on touch screens.
+ */
+export function tips(svg: Element) {
+  for (const t of [...svg.querySelectorAll("title")]) {
+    const owner = t.parentElement;
+    if (owner === null || owner === svg) continue;
+    owner.setAttribute("data-tip", t.textContent ?? "");
+    owner.setAttribute("tabindex", "0");
+    t.remove();
+  }
+}

@@ -19,13 +19,13 @@ Up to 12% smaller minified:
 
 {z && <RatioChart rows={z.bytes} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as minified haus, relative to minified JSON" />}
 
-Compressed with brotli, as files travel over HTTP, the difference mostly disappears (hover for gzip and zstd):
+Compressed with brotli (level 4, as web servers do on the fly), the difference mostly disappears. Hover over or tap a bar for gzip, zstd and other levels:
 
 {z && <RatioChart rows={z.compressed} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as minified haus, relative to minified JSON, both compressed with brotli" />}
 
 ## Tokens
 
-For a language model, minified haus and minified JSON take about the same number of tokens. Each bar is the average of the four [tokenizers](#the-tokenizers); hover for each:
+For a language model, minified haus and minified JSON take about the same number of tokens. Each bar is the average of the four [tokenizers](#the-tokenizers); hover over or tap a bar for each:
 
 {z && <RatioChart rows={z.tokensMin} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as minified haus, relative to minified JSON" />}
 

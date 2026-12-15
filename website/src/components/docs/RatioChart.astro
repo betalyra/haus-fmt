@@ -8,9 +8,10 @@
  * made of (each dataset, or each codec or tokenizer).
  */
 import * as Plot from "@observablehq/plot";
+import ChartTips from "./ChartTips.astro";
 import { parseHTML } from "linkedom";
 import type { Ratio } from "@/lib/bench";
-import { wash, chartPigments, WASH_OPACITY } from "@/lib/chart-wash";
+import { tips, wash, chartPigments, WASH_OPACITY } from "@/lib/chart-wash";
 import { hash } from "@/lib/pigments";
 
 interface Props {
@@ -80,12 +81,14 @@ const svg = Plot.plot({
   ],
 }) as unknown as Element;
 wash(document as unknown as Document, svg, `wash-${hash(label)}`, "g.wash-bars rect");
+tips(svg);
 svg.setAttribute("role", "img");
 svg.setAttribute("aria-label", label);
 ---
 
 <figure class="ratio-chart not-content">
   <Fragment set:html={svg.outerHTML} />
+  <ChartTips />
 </figure>
 
 <style>
