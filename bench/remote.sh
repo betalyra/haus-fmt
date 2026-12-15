@@ -16,7 +16,8 @@
 # about 10 for the server, the image and the builds.
 #
 # Options: --type (default ccx23), --location (fsn1), --image (ubuntu-24.04),
-# --rounds (1), --sources (run.sh's default), --quick (each harness's quick
+# --rounds (1), --sources (run.sh's default), --langs (run.sh's BENCH_LANGS, e.g.
+# python: only these languages), --quick (each harness's quick
 # mode, about 15 minutes in all: checks the whole pipeline on a fresh server
 # before a real run; its results go to bench/.out/remote-quick/, not
 # bench/results/), --keep (leave the server running, to look at it; delete it
@@ -29,6 +30,7 @@ location=fsn1
 image=ubuntu-24.04
 rounds=1
 sources=
+langs=
 quick=
 keep=
 while [ $# -gt 0 ]; do
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
     --image) image=$2; shift 2 ;;
     --rounds) rounds=$2; shift 2 ;;
     --sources) sources=$2; shift 2 ;;
+    --langs) langs=$2; shift 2 ;;
     --keep) keep=1; shift ;;
     *) echo "unknown option $1 (see the comment at the top of $0)" >&2; exit 2 ;;
   esac
@@ -105,7 +108,7 @@ remote 'docker build -q -t haus-bench - < /work/bench/Dockerfile'
 say "running bench/run.sh ($rounds round(s))"
 remote "docker run --rm -v /work:/work -w /work \
   -e BENCH_COMMIT=$commit -e BENCH_ROUNDS=$rounds -e BENCH_MACHINE='hetzner $type $location' \
-  ${sources:+-e BENCH_SOURCES=$sources} ${quick:+-e BENCH_QUICK=1} haus-bench bench/run.sh"
+  ${sources:+-e BENCH_SOURCES=$sources} ${langs:+-e BENCH_LANGS=$langs} ${quick:+-e BENCH_QUICK=1} haus-bench bench/run.sh"
 
 say "copying the results"
 if [ -n "$quick" ]; then
