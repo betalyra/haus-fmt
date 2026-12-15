@@ -16,8 +16,11 @@
 # about 10 for the server, the image and the builds.
 #
 # Options: --type (default ccx23), --location (fsn1), --image (ubuntu-24.04),
-# --rounds (1), --sources (run.sh's default), --keep (leave the server running,
-# to look at it; delete it by hand with `hcloud server delete <name>`).
+# --rounds (1), --sources (run.sh's default), --quick (each harness's quick
+# mode, about 15 minutes in all: checks the whole pipeline on a fresh server
+# before a real run; its results go to bench/.out/remote-quick/, not
+# bench/results/), --keep (leave the server running, to look at it; delete it
+# by hand with `hcloud server delete <name>`).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -26,9 +29,11 @@ location=fsn1
 image=ubuntu-24.04
 rounds=1
 sources=
+quick=
 keep=
 while [ $# -gt 0 ]; do
   case $1 in
+    --quick) quick=1; shift ;;
     --type) type=$2; shift 2 ;;
     --location) location=$2; shift 2 ;;
     --image) image=$2; shift 2 ;;
@@ -100,9 +105,15 @@ remote 'docker build -q -t haus-bench - < /work/bench/Dockerfile'
 say "running bench/run.sh ($rounds round(s))"
 remote "docker run --rm -v /work:/work -w /work \
   -e BENCH_COMMIT=$commit -e BENCH_ROUNDS=$rounds -e BENCH_MACHINE='hetzner $type $location' \
-  ${sources:+-e BENCH_SOURCES=$sources} haus-bench bench/run.sh"
+  ${sources:+-e BENCH_SOURCES=$sources} ${quick:+-e BENCH_QUICK=1} haus-bench bench/run.sh"
 
 say "copying the results"
-remote 'tar -c -C /work bench/results' | tar -x -C .
-ls -d bench/results/*-"$(printf %.12s "$commit")"
+if [ -n "$quick" ]; then
+  mkdir -p bench/.out/remote-quick
+  remote 'tar -c -C /work/bench/.out/run-quick .' | tar -x -C bench/.out/remote-quick
+  ls -d bench/.out/remote-quick
+else
+  remote 'tar -c -C /work bench/results' | tar -x -C .
+  ls -d bench/results/*-"$(printf %.12s "$commit")"
+fi
 [ -z "$keep" ] || say "the server is kept: ssh -i $key root@$ip; delete it with hcloud server delete $name"

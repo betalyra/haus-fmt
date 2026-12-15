@@ -16,8 +16,9 @@ ARG GO_VERSION=1.27.4
 ARG UV_VERSION=0.13.8
 ARG PYTHON_VERSION=3.14
 
+# git: bench fetch reads each corpus's pinned commit from its repository (shallow, blob-less).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl xz-utils build-essential pkg-config util-linux procps
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils build-essential pkg-config util-linux procps git
 
 # Node (the official build) and pnpm.
 RUN arch=$(dpkg --print-architecture) \
@@ -43,5 +44,6 @@ RUN arch=$(dpkg --print-architecture) \
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON=${PYTHON_VERSION} UV_PYTHON_PREFERENCE=only-managed
 RUN uv python install "${PYTHON_VERSION}"
 
-# Caches outside the mounted checkout, so a run leaves only results in it.
-ENV npm_config_store_dir=/cache/pnpm GOPATH=/cache/go GOCACHE=/cache/go-build UV_CACHE_DIR=/cache/uv
+# Caches outside the mounted checkout, so a run leaves only results in it (pnpm reads
+# its store from npm_config_store_dir and PNPM_STORE_DIR, depending on the version).
+ENV npm_config_store_dir=/cache/pnpm PNPM_STORE_DIR=/cache/pnpm GOPATH=/cache/go GOCACHE=/cache/go-build UV_CACHE_DIR=/cache/uv
