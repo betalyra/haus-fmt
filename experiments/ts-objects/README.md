@@ -2,6 +2,11 @@
 
 A one-day spike (2026-12-15). It measures how much each of a few techniques speeds up turning haus text into JavaScript objects, alone and combined, in the plain TypeScript binding. Nothing in `typescript/packages/haus` was changed. The parts that were changed are copied here and given switches: the `Reader`, the generic `readValue`, and the read side of the code generator. Everything else is imported from the package's built `dist/`.
 
+## Decision (2026-12-15)
+
+- **No `Value` redesign.** haus puts safety, security and human friendliness first; performance never at their cost. Records as plain objects (T3) would break key order for integer-like keys (`"1"` moves first), safety against `__proto__` keys, immutability (values are frozen) and validity by construction (`str` checks Unicode). The variant that keeps all of them (null-prototype, frozen, order kept) keeps almost none of the gain. Generic values may get ergonomic helpers on top of the current model instead.
+- **Next:** numbers from their digits in the typed readers (T8), and finding out why `h.optimize`'s generated code is slower than the default closures on varied data. The rest is not worth doing.
+
 ## In short
 
 - **Two premises of the brief were already out of date.**
