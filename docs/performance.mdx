@@ -14,7 +14,7 @@ export const kb = (b) => `${(b / 1000).toFixed(1)} KB`;
 haus aims to be as fast as JSON in every language, and we keep optimizing until it is.
 
 - **Compiled languages and the JVM: on par.** Rust, Go, Zig and Java / Kotlin read and write haus about as fast as JSON. Go and Zig even read it faster than their built-in JSON libraries.
-- **TypeScript: a little slower.** `JSON.parse` is C++ inside the JavaScript engine; haus is plain JavaScript. About 7 microseconds more to read an API response, fast enough for almost anything.
+- **TypeScript: a little slower.** `JSON.parse` is C++ inside the JavaScript engine; haus is plain JavaScript. About 9 microseconds more to read an API response, fast enough for almost anything.
 - **Python: close.** haus for Python has a core written in Rust. It reads in about twice the time of the built-in `json` and writes faster than it.
 
 For scale: one API response takes microseconds; one request across the internet takes 20 to 100 milliseconds.
