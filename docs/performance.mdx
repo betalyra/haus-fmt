@@ -1,0 +1,53 @@
+---
+title: Performance
+description: How fast haus is to read and write, and how big its files are, compared with JSON in each language.
+---
+
+import RatioChart from "../website/src/components/docs/RatioChart.astro";
+import TimeChart from "../website/src/components/docs/TimeChart.astro";
+import { speed, size, perDocument } from "../website/src/lib/bench";
+
+export const s = speed();
+export const z = size();
+export const read = perDocument("parse");
+export const write = perDocument("write");
+export const kb = (b) => `${(b / 1000).toFixed(1)} KB`;
+
+haus aims to be as fast as JSON in every language, and we keep optimizing until it is.
+
+- **Compiled languages: on par.** Rust and Go handle haus about as fast as JSON. Go even beats its built-in `encoding/json`.
+- **TypeScript: a little slower.** `JSON.parse` is C++ inside the JavaScript engine; haus is plain JavaScript. A few microseconds more per document, fast enough for almost anything.
+- **Python: not yet.** Today's library is pure Python. One built on the Rust library is planned.
+
+For scale: one API response takes microseconds; one request across the internet takes 20 to 100 milliseconds.
+
+## Reading
+
+One API response{read && <> ({kb(read.docBytes)} on average, from GitHub's API)</>}, from text to values. Hover over a bar for the library and its throughput.
+
+{read && <TimeChart rows={read.rows} label="Microseconds to read one API response, haus beside the standard JSON library, per language" />}
+
+While it reads, haus also rejects duplicate keys and invalid Unicode, keeps numbers exact and enforces size limits.
+
+## Writing
+
+The same response, from values to compact text.
+
+{write && <TimeChart rows={write.rows} label="Microseconds to write one API response, haus beside the standard JSON library, per language" />}
+
+{z && (
+  <>
+    <h2 id="size">Size</h2>
+    <p>About the same size as JSON: up to 12% smaller written compactly, and about the same once compressed. Each dataset as compact haus against minified JSON:</p>
+    <RatioChart rows={z.bytes} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as haus, relative to JSON, without compression" />
+    <p>Compressed with brotli, as files travel over HTTP (hover for gzip and zstd):</p>
+    <RatioChart rows={z.compressed} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as haus, relative to JSON, compressed with brotli" />
+    <h2 id="tokens">Tokens</h2>
+    <p>Fewer tokens for a language model to read: formatted haus against formatted JSON, averaged over four tokenizers (OpenAI, Gemma, Qwen and DeepSeek; hover for each).</p>
+    <RatioChart rows={z.tokens} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as haus, relative to JSON, averaged over four tokenizers" />
+  </>
+)}
+
+## How this was measured
+
+Every language reads and writes the same openly licensed documents on one cloud server with dedicated CPUs{s && <> ({s.machine}, the median of {s.rounds} rounds)</>}. The [benchmark details](/docs/benchmarks/) have every number, the fastest JSON libraries of each language (orjson, msgspec, goccy/go-json, Ajv) and how to run it yourself.

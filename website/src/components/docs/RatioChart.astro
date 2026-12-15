@@ -1,0 +1,100 @@
+---
+/**
+ * haus relative to JSON, one bar per row, drawn when the site is built (Observable
+ * Plot on a server-side DOM: the page gets an SVG and no script). Bars grow from the
+ * dashed line at "the same as JSON" (1) on a log scale, so twice as fast and twice as
+ * slow are the same length; cerulean where haus does better, sienna where it does
+ * worse, and the words at each bar's tip say which. Hovering a bar shows what it is
+ * made of (each dataset, or each codec or tokenizer).
+ */
+import * as Plot from "@observablehq/plot";
+import { parseHTML } from "linkedom";
+import type { Ratio } from "@/lib/bench";
+import { wash, chartPigments, WASH_OPACITY } from "@/lib/chart-wash";
+import { hash } from "@/lib/pigments";
+
+interface Props {
+  rows: readonly Ratio[];
+  /** speed: times (lower is faster); size: bytes or tokens (lower is smaller). */
+  kind: "speed" | "size";
+  /** The reference line's name, e.g. "as fast as JSON". */
+  reference: string;
+  /** What the chart shows, for screen readers. */
+  label: string;
+  /** The wash's pigment (chart-wash.ts). */
+  pigment?: keyof typeof chartPigments;
+}
+const { rows, kind, reference, label, pigment = "haus" } = Astro.props;
+
+const same = (v: number) => Math.abs(Math.log(v)) < Math.log(1.03);
+
+const words = (v: number): string => {
+  if (same(v)) return kind === "speed" ? "about as fast" : "about the same";
+  if (kind === "speed") return v < 1 ? `${(1 / v).toFixed(1)}× faster` : `${v.toFixed(1)}× slower`;
+  const pct = Math.round(Math.abs(1 - v) * 100);
+  return v < 1 ? `${pct}% smaller` : `${pct}% larger`;
+};
+const number = (v: number) => (kind === "speed" ? `${v.toFixed(2)}× the time` : `${Math.round(v * 100)}% of the size`);
+const hover = (r: Ratio) =>
+  [`${r.label}: ${words(r.value)}`, ...(r.note ? [`against ${r.note}`] : []), ...r.parts.map((p) => `  ${p.label}: ${words(p.value)} (${number(p.value)})`)].join("\n");
+
+// The domain: symmetric around 1 on the log scale, with room for the words at the tips.
+const reach = Math.max(Math.log(kind === "speed" ? 2 : 1.12), ...rows.map((r) => Math.abs(Math.log(r.value))));
+const domain = [Math.exp(-reach * 1.45), Math.exp(reach * 1.45)];
+const ticks =
+  kind === "speed"
+    ? [1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 2, 4, 8, 16, 32].filter((t) => t >= domain[0]! && t <= domain[1]!)
+    : [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.5, 2].filter((t) => t >= domain[0]! && t <= domain[1]!);
+const tickFormat = (t: number) =>
+  kind === "speed" ? (t === 1 ? "same" : t < 1 ? `${1 / t}× faster` : `${t}× slower`) : t === 1 ? "same" : `${t < 1 ? "−" : "+"}${Math.round(Math.abs(1 - t) * 100)}%`;
+
+// Rows of 38px, bars of 22px (padding 0.42), so every position is known: Plot's band
+// scale puts text at the top of a row, and its log axis drops tick labels it finds crowded.
+const ROW = 38, PAD = 0.42, BAR = ROW * (1 - PAD), MID = BAR / 2;
+const marginTop = 30, marginBottom = 30;
+const longest = Math.max(...rows.map((r) => r.label.length));
+const marginLeft = Math.round(longest * 7.4) + 22;
+const { document } = parseHTML("<!doctype html><html><body></body></html>");
+const data = rows.map((r) => ({ ...r, words: words(r.value), hover: hover(r), better: r.value < 1 && !same(r.value) }));
+const fill = chartPigments[pigment];
+const svg = Plot.plot({
+  document: document as unknown as Document,
+  width: 720,
+  height: marginTop + marginBottom + ROW * (rows.length + PAD),
+  marginLeft,
+  marginRight: 16,
+  marginTop,
+  marginBottom,
+  style: { fontFamily: "var(--font-sans)", fontSize: "13.5px", color: "var(--ink-2)", background: "transparent", overflow: "visible" },
+  x: { type: "log", domain, axis: null },
+  y: { domain: rows.map((r) => r.label), axis: null, padding: PAD },
+  marks: [
+    Plot.ruleX(ticks, { stroke: "var(--line-soft)", strokeWidth: 1 }),
+    Plot.text(ticks, { x: (t) => t, frameAnchor: "bottom", dy: 18, text: tickFormat, fill: "#7a726a", fontSize: 11.5 }),
+    Plot.text(data, { y: "label", frameAnchor: "left", dx: -14, textAnchor: "end", text: "label", fill: "var(--ink)" }),
+    Plot.barX(data, { x1: () => 1, x2: "value", y: "label", fill, fillOpacity: WASH_OPACITY, rx: 4, title: "hover", className: "wash-bars" }),
+    Plot.ruleX([1], { stroke: "var(--ink-2)", strokeWidth: 1.5, strokeDasharray: "6,4" }),
+    Plot.text([reference], { x: 1, frameAnchor: "top", dy: -16, text: (d) => d, fill: "var(--ink-2)", fontSize: 12 }),
+    Plot.text(data.filter((d) => d.value < 1), { x: "value", y: "label", dx: -8, textAnchor: "end", text: "words", fill: "var(--ink)", fontWeight: 500, title: "hover" }),
+    Plot.text(data.filter((d) => d.value >= 1), { x: "value", y: "label", dx: 8, textAnchor: "start", text: "words", fill: "var(--ink)", fontWeight: 500, title: "hover" }),
+  ],
+}) as unknown as Element;
+wash(document as unknown as Document, svg, `wash-${hash(label)}`, "g.wash-bars rect");
+svg.setAttribute("role", "img");
+svg.setAttribute("aria-label", label);
+---
+
+<figure class="ratio-chart not-content">
+  <Fragment set:html={svg.outerHTML} />
+</figure>
+
+<style>
+  .ratio-chart {
+    margin: 1.5rem 0 2rem;
+    overflow-x: auto;
+  }
+  .ratio-chart :global(svg) {
+    max-width: 100%;
+    height: auto;
+  }
+</style>

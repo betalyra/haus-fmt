@@ -1,0 +1,101 @@
+---
+/**
+ * The time one document takes, haus beside the language's standard JSON library, one
+ * pair of bars per language, drawn when the site is built (Observable Plot on a
+ * server-side DOM: an SVG, no script). haus in the site's accent (ultramarine), JSON in
+ * a quiet grey: the point is how small both are, not who wins. Hovering a bar names
+ * the library and its throughput.
+ */
+import * as Plot from "@observablehq/plot";
+import { parseHTML } from "linkedom";
+import type { PerDoc } from "@/lib/bench";
+import { wash, chartPigments, WASH_OPACITY, JSON_OPACITY } from "@/lib/chart-wash";
+import { hash } from "@/lib/pigments";
+
+interface Props {
+  rows: readonly PerDoc[];
+  /** What the chart shows, for screen readers. */
+  label: string;
+}
+const { rows, label } = Astro.props;
+
+const HAUS = chartPigments.haus;
+const JSON_GREY = chartPigments.json;
+const us = (v: number) => (v < 10 ? `${v.toFixed(1)} µs` : `${Math.round(v)} µs`);
+const mbs = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)} GB/s` : `${Math.round(v)} MB/s`);
+
+// Each language: a haus row, a JSON row and a gap, so pairs read as pairs.
+const ROW = 24, PAD = 0.28, MID_PAIR = ROW / 2;
+const bars = rows.flatMap((r, i) => [
+  { key: `${i}h`, lang: r.label, format: "haus", value: r.haus, hover: `${r.label}, haus: ${us(r.haus)} per document (${mbs(r.hausMbs)})` },
+  { key: `${i}j`, lang: r.label, format: "JSON", value: r.json, hover: `${r.label}, ${r.against}: ${us(r.json)} per document (${mbs(r.jsonMbs)})` },
+]);
+const domainY = rows.flatMap((_, i) => [`${i}h`, `${i}j`, `${i}gap`]).slice(0, -1);
+const max = Math.max(...bars.map((b) => b.value));
+// Round ticks: 1, 2 or 5 times a power of ten, about five of them.
+const tickStep = (() => {
+  const raw = max / 5, p = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw)!;
+})();
+const ticks = Array.from({ length: Math.floor(max / tickStep) + 1 }, (_, i) => i * tickStep);
+const marginLeft = Math.round(Math.max(...rows.map((r) => r.label.length)) * 7.4) + 22;
+const { document } = parseHTML("<!doctype html><html><body></body></html>");
+const svg = Plot.plot({
+  document: document as unknown as Document,
+  width: 720,
+  height: 12 + 30 + ROW * (domainY.length + PAD),
+  marginLeft,
+  marginRight: 70,
+  marginTop: 12,
+  marginBottom: 30,
+  style: { fontFamily: "var(--font-sans)", fontSize: "13.5px", color: "var(--ink-2)", background: "transparent", overflow: "visible" },
+  x: { domain: [0, max * 1.05], axis: null },
+  y: { domain: domainY, axis: null, padding: PAD },
+  marks: [
+    Plot.ruleX(ticks, { stroke: "var(--line-soft)" }),
+    Plot.text(ticks, { x: (t) => t, frameAnchor: "bottom", dy: 18, text: (t) => `${t} µs`, fill: "#7a726a", fontSize: 11.5 }),
+    Plot.text(bars.filter((b) => b.format === "haus"), { y: "key", frameAnchor: "left", dx: -14, dy: MID_PAIR, textAnchor: "end", text: "lang", fill: "var(--ink)" }),
+    Plot.barX(bars, { x: "value", y: "key", fill: (d) => (d.format === "haus" ? HAUS : JSON_GREY), fillOpacity: (d) => (d.format === "haus" ? WASH_OPACITY : JSON_OPACITY), rx: 3, title: "hover", className: "wash-bars" }),
+    Plot.ruleX([0], { stroke: "var(--line)" }),
+    Plot.text(bars.filter((b) => b.format === "haus"), { x: "value", y: "key", dx: 7, textAnchor: "start", text: (d) => us(d.value), fill: "var(--ink)", fontWeight: 500, title: "hover" }),
+    Plot.text(bars.filter((b) => b.format === "JSON"), { x: "value", y: "key", dx: 7, textAnchor: "start", text: (d) => us(d.value), fill: "#7a726a", title: "hover" }),
+  ],
+}) as unknown as Element;
+wash(document as unknown as Document, svg, `wash-${hash(label)}`, "g.wash-bars rect");
+svg.setAttribute("role", "img");
+svg.setAttribute("aria-label", label);
+---
+
+<figure class="time-chart not-content">
+  <figcaption>
+    <span><i style={`background:${HAUS};opacity:${WASH_OPACITY}`}></i>haus</span>
+    <span><i style={`background:${JSON_GREY};opacity:${JSON_OPACITY}`}></i>JSON, the language's standard library</span>
+  </figcaption>
+  <Fragment set:html={svg.outerHTML} />
+</figure>
+
+<style>
+  .time-chart {
+    margin: 1.25rem 0 2rem;
+    overflow-x: auto;
+  }
+  .time-chart :global(svg) {
+    max-width: 100%;
+    height: auto;
+  }
+  figcaption {
+    display: flex;
+    gap: 1.25rem;
+    font-size: 0.8rem;
+    color: var(--ink-2);
+    margin-bottom: 0.5rem;
+  }
+  figcaption i {
+    display: inline-block;
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 2px;
+    margin-right: 0.4rem;
+    vertical-align: -0.05rem;
+  }
+</style>
