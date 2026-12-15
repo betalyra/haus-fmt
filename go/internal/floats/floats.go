@@ -43,6 +43,63 @@ func Parse(lit string, bits int) float64 {
 	return f
 }
 
+// IsShortest reports, without rounding, whether the normalized literal lit
+// is already what Append writes for the float Parse reads it as (bits 32 or
+// 64). It says so for 0, -0 and plain decimals that are, read as the regular
+// expression -?(0|[1-9][0-9]*)(\.[0-9]*[1-9])?:
+//
+//   - of at most 15 significant digits for float64, 6 for float32 (zeros at
+//     the end of an integer don't count);
+//   - below 10^21 (at most 21 digits before the point);
+//   - below 1, at least 10^-6 (at most five zeros after the point before the
+//     first digit).
+//
+// Any two decimals of at most 15 significant digits read as different
+// float64s, and of at most 6 as different float32s (DBL_DIG and FLT_DIG,
+// from 10^-6 to 10^21 all normal floats), so no shorter or closer digits
+// read as the float such a decimal does: they are its shortest digits. Append
+// writes these magnitudes without an exponent, and as written here: no zero
+// at the end of a fraction, no point in an integer. Every other literal,
+// which may or may not be the spelling, is false: the caller rounds it.
+func IsShortest(lit string, bits int) bool {
+	maxDigits := 15
+	if bits == 32 {
+		maxDigits = 6
+	}
+	s := strings.TrimPrefix(lit, "-")
+	if s == "0" {
+		return true
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	whole := s[:i]
+	if whole == "" || len(whole) > 21 || len(whole) > 1 && whole[0] == '0' {
+		return false
+	}
+	if i == len(s) {
+		return len(strings.TrimRight(whole, "0")) <= maxDigits
+	}
+	if s[i] != '.' {
+		return false // an exponent
+	}
+	frac := s[i+1:]
+	if frac == "" || frac[len(frac)-1] == '0' {
+		return false
+	}
+	for j := 0; j < len(frac); j++ {
+		if frac[j] < '0' || frac[j] > '9' {
+			return false
+		}
+	}
+	if whole != "0" {
+		return len(whole)+len(frac) <= maxDigits
+	}
+	digits := strings.TrimLeft(frac, "0")
+	return len(frac)-len(digits) <= 5 && len(digits) <= maxDigits
+}
+
 // significant is the number of mantissa digits from the first nonzero one.
 func significant(lit string) int {
 	m, _, _ := strings.Cut(lit, "e")

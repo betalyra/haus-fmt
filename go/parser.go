@@ -748,7 +748,7 @@ func (p *parser) basicString(tooLong ErrorCode) (string, error) {
 	var b []byte // the value, once an escape needs decoding
 	plain := i   // start of the current run of plain characters
 	for {
-		i = plainRun(s, i, &stringStop)
+		i = stringRun(s, i)
 		if i >= len(s) {
 			return "", p.fail(start, CodeUnterminatedString, "a string without its closing '\"'")
 		}

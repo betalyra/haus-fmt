@@ -953,20 +953,26 @@ func (w *walker) float(v haus.Value, n haus.Number, k kind) (haus.Value, bool, e
 		bits = 32
 	}
 	text := n.String()
-	f := floats.Parse(text, bits)
-	if math.IsInf(f, 0) {
-		return nil, false, w.fail(haus.CodeOutOfRange, "%s is too large for %s", short(text), builtinNames[k])
+	var buf [32]byte
+	spelled := buf[:0]
+	if floats.IsShortest(text, bits) {
+		// Most floats are written in their spelling already, which tells at a
+		// glance for short plain decimals: no rounding to do (spec §15).
+		spelled = append(spelled, text...)
+	} else {
+		f := floats.Parse(text, bits)
+		if math.IsInf(f, 0) {
+			return nil, false, w.fail(haus.CodeOutOfRange, "%s is too large for %s", short(text), builtinNames[k])
+		}
+		spelled = floats.Append(spelled, f, bits)
 	}
 	if w.writing {
-		start := len(w.b)
-		w.b = floats.Append(w.b, f, bits)
-		if len(w.b)-start > w.lim.MaxNumberLength {
+		w.b = append(w.b, spelled...)
+		if len(spelled) > w.lim.MaxNumberLength {
 			return nil, false, errTwoPasses
 		}
 		return v, false, nil
 	}
-	var buf [32]byte
-	spelled := floats.Append(buf[:0], f, bits)
 	if string(spelled) == text {
 		return v, false, nil
 	}
