@@ -7,8 +7,10 @@
  *
  *   node bench/summary.ts bench/results/2026-12-15T1023Z-6836d40c1306
  *   node bench/summary.ts <run> --print     # the tables only, to the terminal
+ *   node bench/summary.ts <run> <newer run>  # each language from the last run that measured it
+ *                                            # (a run of some languages: remote.sh --langs)
  */
-import { readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 interface Row {
@@ -46,11 +48,16 @@ const LANGS = [
   ["zig", "Zig"],
 ] as const
 
-const [dir, ...flags] = process.argv.slice(2)
-if (dir === undefined) throw new Error("usage: node bench/summary.ts <results directory> [--print]")
-const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as Run
-const rounds = readdirSync(dir).filter((d) => /^round-\d+$/.test(d)).sort()
-const load = (round: string, source: string, lang: string): Speed =>
+const args = process.argv.slice(2)
+const flags = args.filter((a) => a.startsWith("--"))
+const dirs = args.filter((a) => !a.startsWith("--"))
+if (dirs.length === 0) throw new Error("usage: node bench/summary.ts <results directory>... [--print]")
+const runOf = (dir: string) => JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as Run
+const roundsOf = (dir: string) => readdirSync(dir).filter((d) => /^round-\d+$/.test(d)).sort()
+/** The last of the given runs that measured `lang`. */
+const dirOf = (lang: string): string | undefined =>
+  dirs.findLast((dir) => roundsOf(dir).some((r) => readdirSync(join(dir, r)).some((src) => existsSync(join(dir, r, src, `speed-${lang}.json`)))))
+const load = (dir: string, round: string, source: string, lang: string): Speed =>
   JSON.parse(readFileSync(join(dir, round, source, `speed-${lang}.json`), "utf8")) as Speed
 
 const median = (xs: readonly number[]): number => {
@@ -64,8 +71,8 @@ const typedWrite = (impl: string) => /typed|Go types|fast-json-stringify/.test(i
 const shown = (r: Row) => r.input === "per doc" && !r.impl.includes("compact")
 
 /** Each haus task against each JSON task of its group, per document; the ratio per round. */
-const pairs = (lang: string, source: string) => {
-  const byRound = rounds.map((r) => load(r, source, lang).rows)
+const pairs = (dir: string, lang: string, source: string) => {
+  const byRound = roundsOf(dir).map((r) => load(dir, r, source, lang).rows)
   const first = byRound[0]!
   const out: { task: string; haus: string; json: string; ratios: number[]; usPerDoc: number }[] = []
   first.forEach((h, i) => {
@@ -81,10 +88,10 @@ const pairs = (lang: string, source: string) => {
 }
 
 /** How much the rounds differ: per task, the largest relative distance from the median of its rounds. */
-const noise = (lang: string): { median: number; p90: number } => {
+const noise = (dir: string, lang: string): { median: number; p90: number } => {
   const d: number[] = []
-  for (const source of run.sources) {
-    const byRound = rounds.map((r) => load(r, source, lang).rows)
+  for (const source of runOf(dir).sources) {
+    const byRound = roundsOf(dir).map((r) => load(dir, r, source, lang).rows)
     byRound[0]!.forEach((_, i) => {
       const xs = byRound.map((rows) => rows[i]!.mean_ms)
       const m = median(xs)
@@ -97,21 +104,29 @@ const noise = (lang: string): { median: number; p90: number } => {
 
 const ratio = (x: number) => `${x < 10 ? x.toFixed(2) : x.toFixed(1)}×`
 const pct = (x: number) => `${(x * 100).toFixed(1)}%`
-const model = (run.cpu ?? "").split("\n").find((l) => l.startsWith("Model name:"))?.replace("Model name:", "").trim() ?? "unknown CPU"
-const memory = run.memory?.match(/(\d+) kB/) ? `${Math.round(Number(run.memory.match(/(\d+) kB/)![1]) / 1e6)} GB` : (run.memory ?? "")
+const model = (run: Run) => (run.cpu ?? "").split("\n").find((l) => l.startsWith("Model name:"))?.replace("Model name:", "").trim() ?? "unknown CPU"
+const memory = (run: Run) => run.memory?.match(/(\d+) kB/) ? `${Math.round(Number(run.memory.match(/(\d+) kB/)![1]) / 1e6)} GB` : (run.memory ?? "")
+const name = (dir: string) => dir.split("/").filter(Boolean).pop()!
+const measured = LANGS.flatMap(([lang, title]) => { const dir = dirOf(lang); return dir === undefined ? [] : [{ lang, title, dir }] })
+const used = dirs.filter((dir) => measured.some((l) => l.dir === dir))
 
 const lines: string[] = []
-lines.push(
-  `Run \`${run.started.slice(0, 16).replace("T", " ")} UTC\`, commit [\`${run.commit.slice(0, 12)}\`](https://github.com/betalyra/haus-fmt/commit/${run.commit}), on a ${run.machine} (${model}, ${run.cpus ?? "?"} dedicated vCPUs, ${memory}), ${rounds.length} rounds. Raw results: [\`bench/results/${dir.split("/").filter(Boolean).pop()}\`](https://github.com/betalyra/haus-fmt/tree/main/bench/results/${dir.split("/").filter(Boolean).pop()}).`,
-  "",
-  `Toolchains: ${Object.entries(run.toolchains).map(([k, v]) => `${k} ${(v ?? "?").replace(/^(rustc|go version go|uv|Python|openjdk version) ?/, "").replace(/"/g, "").split(" ")[0]}`).join(", ")}.`,
-  "",
-)
-for (const [lang, title] of LANGS) {
-  const n = noise(lang)
+for (const dir of used) {
+  const run = runOf(dir)
+  const langs = measured.filter((l) => l.dir === dir).map((l) => l.title)
+  lines.push(
+    `${used.length > 1 ? `**${langs.join(", ")}:** run` : "Run"} \`${run.started.slice(0, 16).replace("T", " ")} UTC\`, commit [\`${run.commit.slice(0, 12)}\`](https://github.com/betalyra/haus-fmt/commit/${run.commit}), on a ${run.machine} (${model(run)}, ${run.cpus ?? "?"} dedicated vCPUs, ${memory(run)}), ${roundsOf(dir).length} rounds. Raw results: [\`bench/results/${name(dir)}\`](https://github.com/betalyra/haus-fmt/tree/main/bench/results/${name(dir)}).`,
+    "",
+    `Toolchains: ${Object.entries(run.toolchains).map(([k, v]) => `${k} ${(v ?? "?").replace(/^(rustc|go version go|uv|Python|openjdk version) ?/, "").replace(/"/g, "").split(" ")[0]}`).join(", ")}.`,
+    "",
+  )
+}
+for (const { lang, title, dir } of measured) {
+  const sources = runOf(dir).sources
+  const n = noise(dir, lang)
   lines.push(`### ${title}`, "", `Rounds differ by ${pct(n.median)} for the median task, ${pct(n.p90)} at the 90th percentile.`, "")
-  lines.push(`| Task | haus | against | ${run.sources.join(" | ")} |`, `|---|---|---|${run.sources.map(() => "---:").join("|")}|`)
-  const bySource = run.sources.map((s) => pairs(lang, s))
+  lines.push(`| Task | haus | against | ${sources.join(" | ")} |`, `|---|---|---|${sources.map(() => "---:").join("|")}|`)
+  const bySource = sources.map((s) => pairs(dir, lang, s))
   bySource[0]!.forEach((p, i) => {
     const cells = bySource.map((ps) => {
       const q = ps[i]
@@ -132,5 +147,5 @@ if (flags.includes("--print")) {
   const a = text.indexOf(start), b = text.indexOf(end)
   if (a < 0 || b < a) throw new Error(`${page} has no ${start} … ${end} section`)
   writeFileSync(page, `${text.slice(0, a + start.length)}\n\n${tables}\n${text.slice(b)}`)
-  process.stdout.write(`wrote the tables of ${page} from ${dir}\n`)
+  process.stdout.write(`wrote the tables of ${page} from ${used.join(", ")}\n`)
 }

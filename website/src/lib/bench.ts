@@ -86,7 +86,17 @@ export interface SpeedRun {
 }
 
 /**
- * The newest speed run. For each language and task: per source, the median over
+ * The newest speed run that measured `lang`: a run can measure only some
+ * languages (`remote.sh --langs`), and each language shows its newest numbers.
+ */
+const runFor = (lang: string): string | undefined =>
+  runs(false).findLast((id) =>
+    readdirSync(join(results, id)).some((round) => /^round-\d+$/.test(round) && readdirSync(join(results, id, round)).some((source) => existsSync(join(results, id, round, source, `speed-${lang}.json`)))),
+  );
+const roundsOf = (id: string) => readdirSync(join(results, id)).filter((d) => /^round-\d+$/.test(d));
+
+/**
+ * The newest speed run (its machine and rounds), and for each language its own newest run. For each language and task: per source, the median over
  * the rounds of haus's time over the standard JSON library's (the first JSON task
  * of the group, as each harness lists it); the bar is the median over the sources.
  */
@@ -94,14 +104,16 @@ export function speed(): SpeedRun | undefined {
   const id = runs(false).at(-1);
   if (id === undefined) return undefined;
   const run = json<{ machine: string; sources: string[] }>(id, "run.json");
-  const rounds = readdirSync(join(results, id)).filter((d) => /^round-\d+$/.test(d));
+  const rounds = roundsOf(id);
   const ratios = (group: "parse" | "write"): Ratio[] =>
     LANGS.flatMap(([lang, label]) => {
       const parts: { label: string; value: number }[] = [];
       let against = "";
-      for (const source of run.sources) {
-        const perRound = rounds.flatMap((round) => {
-          const file = join(results, id, round, source, `speed-${lang}.json`);
+      const own = runFor(lang);
+      if (own === undefined) return [];
+      for (const source of json<{ sources: string[] }>(own, "run.json").sources) {
+        const perRound = roundsOf(own).flatMap((round) => {
+          const file = join(results, own, round, source, `speed-${lang}.json`);
           if (!existsSync(file)) return [];
           const rows = (JSON.parse(readFileSync(file, "utf8")) as { rows: SpeedRow[] }).rows.filter(
             (r) => r.input === "per doc" && r.group === group && !typed(r.impl) && !r.impl.includes("compact"),
@@ -136,13 +148,13 @@ export interface PerDoc {
  * reading (`parse`) or writing (`write`): haus against the standard JSON library.
  */
 export function perDocument(group: "parse" | "write", source = "github-rest"): { rows: PerDoc[]; docBytes: number } | undefined {
-  const id = runs(false).at(-1);
-  if (id === undefined) return undefined;
-  const rounds = readdirSync(join(results, id)).filter((d) => /^round-\d+$/.test(d));
+  if (runs(false).length === 0) return undefined;
   let docBytes = 0;
   const rows = LANGS.flatMap(([lang, label]) => {
-    const pick = rounds.flatMap((round) => {
-      const file = join(results, id, round, source, `speed-${lang}.json`);
+    const own = runFor(lang);
+    if (own === undefined) return [];
+    const pick = roundsOf(own).flatMap((round) => {
+      const file = join(results, own, round, source, `speed-${lang}.json`);
       if (!existsSync(file)) return [];
       const all = (JSON.parse(readFileSync(file, "utf8")) as { rows: (SpeedRow & { us_per_doc: number; mb_s: number; bytes: number; docs: number })[] }).rows;
       const rows = all.filter((r) => r.input === "per doc" && r.group === group && !typed(r.impl) && !r.impl.includes("compact"));
