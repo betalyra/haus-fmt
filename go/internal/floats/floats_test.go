@@ -1,6 +1,7 @@
 package floats
 
 import (
+	"flag"
 	"math"
 	"math/big"
 	"math/rand/v2"
@@ -124,5 +125,104 @@ func TestAppend(t *testing.T) {
 				t.Fatalf("%v as float%d: Append writes %s, want %s", x, bits, got, want)
 			}
 		}
+	}
+}
+
+var shortestN = flag.Int("shortest", 300_000, "how many random literals TestIsShortest checks")
+
+// plain lays out the value 0.digits × 10^n as a plain decimal, as a
+// normalized literal.
+func plain(digits string, n int) string {
+	switch {
+	case n >= len(digits):
+		return digits + strings.Repeat("0", n-len(digits))
+	case n > 0:
+		return digits[:n] + "." + digits[n:]
+	default:
+		return "0." + strings.Repeat("0", -n) + digits
+	}
+}
+
+// TestIsShortest: wherever IsShortest says a literal is the spelling of its
+// float, Append(Parse(lit)) gives it back. The literals are plain decimals of
+// 1 to 18 digits at every magnitude around the limits, many of them the
+// digits of a random float cut short, so near halfway between two floats,
+// with zeros added at the end, and the exponent forms of the same.
+func TestIsShortest(t *testing.T) {
+	type want struct {
+		lit  string
+		bits int
+		fast bool
+	}
+	// The fast path takes what it should, and leaves the rest.
+	for _, c := range []want{
+		{"0", 64, true}, {"-0", 64, true}, {"0", 32, true}, {"1", 64, true}, {"180", 64, true}, {"-16.0671326636", 64, true},
+		{"0.5", 64, true}, {"0.000001", 64, true}, {"123456789012345", 64, true}, {"123456789012345000000", 64, true},
+		{"0.1", 32, true}, {"3.14159", 32, true}, {"1.5", 32, true}, {"100000000000000000000", 32, true},
+		{"0.0", 64, false}, {"-0.0", 64, false}, {"1.0", 64, false}, {"1.50", 64, false}, {"0.0000001", 64, false},
+		{"1234567890123456", 64, false}, {"1234567.8901234567", 64, false}, {"1000000000000000000000", 64, false},
+		{"1e5", 64, false}, {"1e-7", 64, false}, {"0e0", 64, false}, {"3.141593", 32, false}, {"16777217", 32, false},
+		{"0.30000000000000004", 64, false}, {"01", 64, false}, {"00.5", 64, false}, {".5", 64, false}, {"1.", 64, false},
+		{"", 64, false}, {"-", 64, false}, {"--1", 64, false}, {"1_000", 64, false}, {"+1", 64, false}, {"1.5x", 64, false},
+	} {
+		if got := IsShortest(c.lit, c.bits); got != c.fast {
+			t.Errorf("IsShortest(%q, %d) = %v, want %v", c.lit, c.bits, got, c.fast)
+		}
+	}
+	rng := rand.New(rand.NewPCG(3, 4))
+	var lits []string
+	add := func(digits string, n int) {
+		lit := plain(digits, n)
+		if rng.IntN(2) == 0 {
+			lit = "-" + lit
+		}
+		lits = append(lits, lit, lit+"0", digits[:1]+"."+digits[1:]+"e"+strconv.Itoa(n-1))
+		if !strings.Contains(lit, ".") {
+			lits = append(lits, lit+".0")
+		}
+	}
+	n := *shortestN
+	if testing.Short() {
+		n /= 10
+	}
+	for range n {
+		// Random digits, the first not zero.
+		k := 1 + rng.IntN(18)
+		b := []byte{byte('1' + rng.IntN(9))}
+		for range k - 1 {
+			b = append(b, byte('0'+rng.IntN(10)))
+		}
+		add(strings.TrimRight(string(b), "0"), rng.IntN(32)-8)
+		// The digits of a random float64 or float32, cut to 1 to 17 digits.
+		f := math.Float64frombits(rng.Uint64() &^ (1 << 63))
+		bits := 64
+		if rng.IntN(2) == 0 {
+			f, bits = float64(math.Float32frombits(rng.Uint32()&^(1<<31))), 32
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) || f == 0 {
+			continue
+		}
+		e := strconv.FormatFloat(f, 'e', rng.IntN(17), bits)
+		mant, exp, _ := strings.Cut(e, "e")
+		x, _ := strconv.Atoi(exp)
+		digits := strings.TrimRight(strings.Replace(mant, ".", "", 1), "0")
+		// At its own magnitude when that is near the plain ones, else at one.
+		if x < -8 || x > 23 {
+			x = rng.IntN(32) - 9
+		}
+		add(digits, x+1)
+	}
+	for _, bits := range []int{64, 32} {
+		fast := 0
+		for _, lit := range lits {
+			if !IsShortest(lit, bits) {
+				continue
+			}
+			fast++
+			if got := string(Append(nil, Parse(lit, bits), bits)); got != lit {
+				t.Fatalf("float%d: IsShortest(%s), but Append(Parse) writes %s", bits, lit, got)
+			}
+		}
+		t.Logf("float%d: %d of %d literals on the fast path", bits, fast, len(lits))
 	}
 }

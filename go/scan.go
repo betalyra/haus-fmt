@@ -101,3 +101,57 @@ func plainRun(s string, i int, stop *[256]bool) int {
 	}
 	return i
 }
+
+// stringRun is plainRun(s, i, &stringStop), the end of the run of plain
+// bytes in a "…" string from s[i]: eight bytes at a time over plain ASCII,
+// then byte by byte through the next eight, as the Rust binding's
+// next_special.
+func stringRun(s string, i int) int {
+	for {
+		i = skipPlainASCII(s, i)
+		end := min(i+8, len(s))
+		for i < end && !stringStop[s[i]] {
+			i++
+		}
+		if i < end || end == len(s) {
+			return i
+		}
+	}
+}
+
+// ones has a one in each byte of a word, high the high bit of each byte.
+const (
+	ones uint64 = 0x0101010101010101
+	high uint64 = 0x8080808080808080
+)
+
+// hasZeroByte reports whether one of the eight bytes of x is zero.
+func hasZeroByte(x uint64) bool { return (x-ones)&^x&high != 0 }
+
+// mayStop reports whether one of the eight bytes of x might end a run of
+// plain string text: not ASCII, a control character, '"', '\\' or DEL. It
+// may say so for a word without one (a borrow crosses into the next byte),
+// never the other way round.
+func mayStop(x uint64) bool {
+	return x&high != 0 ||
+		(x-ones*0x20)&high != 0 ||
+		hasZeroByte(x^(ones*'"')) ||
+		hasZeroByte(x^(ones*'\\')) ||
+		hasZeroByte(x^(ones*del))
+}
+
+// skipPlainASCII returns the offset past the blocks of eight bytes of plain
+// ASCII string text from s[i] (see mayStop): the first block that might
+// hold a stop byte, or the last fewer than eight bytes.
+func skipPlainASCII(s string, i int) int {
+	for len(s)-i >= 8 {
+		b := s[i : i+8]
+		x := uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24 |
+			uint64(b[4])<<32 | uint64(b[5])<<40 | uint64(b[6])<<48 | uint64(b[7])<<56
+		if mayStop(x) {
+			break
+		}
+		i += 8
+	}
+	return i
+}
