@@ -5,10 +5,19 @@
  * "the same as JSON"; the details page (docs/benchmarks.md) has the tables.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
-const results = fileURLToPath(new URL("../../../bench/results/", import.meta.url));
+/**
+ * bench/results/, found from where the site is built (website/ or the repo root):
+ * the bundled build moves this module, so its own URL doesn't lead there.
+ */
+const results = (() => {
+  for (let dir = process.cwd(); ; dir = dirname(dir)) {
+    const candidate = join(dir, "bench", "results");
+    if (existsSync(candidate)) return candidate;
+    if (dirname(dir) === dir) throw new Error(`bench/results not found above ${process.cwd()}`);
+  }
+})();
 
 interface SpeedRow {
   readonly group: "parse" | "typed" | "write";
@@ -165,7 +174,11 @@ export interface SizeRun {
   readonly compressed: readonly Ratio[];
   /** Tokens of formatted haus over formatted JSON, per source: the geometric mean over the tokenizers. */
   readonly tokens: readonly Ratio[];
-  readonly tokenizers: readonly string[];
+  /** The same for minified haus over minified JSON. */
+  readonly tokensMin: readonly Ratio[];
+  readonly tokenizers: readonly { readonly family: string; readonly repo: string; readonly vocab: number }[];
+  /** The datasets: documents and their minified JSON size. */
+  readonly datasets: readonly { readonly name: string; readonly label: string; readonly docs: number; readonly jsonBytes: number }[];
 }
 
 /** The newest size run (bench/size.sh). */
@@ -176,18 +189,25 @@ export function size(): SizeRun | undefined {
   const bytes: Ratio[] = [];
   const compressed: Ratio[] = [];
   const tokens: Ratio[] = [];
-  let tokenizers: string[] = [];
+  const tokensMin: Ratio[] = [];
+  let tokenizers: { family: string; repo: string; vocab: number }[] = [];
+  const datasets: { name: string; label: string; docs: number; jsonBytes: number }[] = [];
   for (const source of run.sources) {
     const c = json<{ codecs: string[]; forms: Record<string, FormCompression> }>(id, source, "compression.json");
     const j = c.forms["json_min"]!, h = c.forms["haus_min"]!;
     bytes.push({ label: sourceName(source), value: h.bytes / j.bytes, parts: [] });
     const codecs = c.codecs.map((name) => ({ label: name, value: h.perDoc[name]! / j.perDoc[name]! }));
     compressed.push({ label: sourceName(source), value: codecs.find((x) => x.label === "brotli")?.value ?? geomean(codecs.map((x) => x.value)), parts: codecs });
-    const t = json<{ tokenizers: { name: string; family: string }[]; counts: Record<string, Record<string, number[]>> }>(id, source, "tokens.json");
-    tokenizers = t.tokenizers.map((k) => k.family);
+    const t = json<{ tokenizers: { name: string; family: string; repo: string; vocab: number }[]; documents: string[]; counts: Record<string, Record<string, number[]>> }>(id, source, "tokens.json");
+    tokenizers = t.tokenizers.map((k) => ({ family: k.family, repo: k.repo, vocab: k.vocab }));
+    datasets.push({ name: source, label: sourceName(source), docs: t.documents.length, jsonBytes: j.bytes });
     const sum = (xs: readonly number[] | undefined) => (xs ?? []).reduce((a, x) => a + x, 0);
-    const per = t.tokenizers.map((k) => ({ label: k.family, value: sum(t.counts[k.name]?.["haus_pretty"]) / sum(t.counts[k.name]?.["json_pretty"]) }));
-    tokens.push({ label: sourceName(source), value: geomean(per.map((p) => p.value)), parts: per });
+    const ratios = (haus: string, json: string) =>
+      t.tokenizers.map((k) => ({ label: k.family, value: sum(t.counts[k.name]?.[haus]) / sum(t.counts[k.name]?.[json]) }));
+    const pretty = ratios("haus_pretty", "json_pretty");
+    const min = ratios("haus_min", "json_min");
+    tokens.push({ label: sourceName(source), value: geomean(pretty.map((p) => p.value)), parts: pretty });
+    tokensMin.push({ label: sourceName(source), value: geomean(min.map((p) => p.value)), parts: min });
   }
-  return { id, sources: run.sources, bytes, compressed, tokens, tokenizers };
+  return { id, sources: run.sources, bytes, compressed, tokens, tokensMin, tokenizers, datasets };
 }

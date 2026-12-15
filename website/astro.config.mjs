@@ -100,6 +100,7 @@ export default defineConfig({
             { label: 'A tour of haus', slug: 'docs/tour' },
             { label: 'Coming from JSON', slug: 'docs/from-json' },
             { label: 'Performance', slug: 'docs/performance' },
+            { label: 'Size and tokens', slug: 'docs/size' },
             { label: 'Cheat sheet', slug: 'docs/cheat-sheet' },
             { label: 'Using haus with agents', slug: 'docs/using-agents' },
           ],

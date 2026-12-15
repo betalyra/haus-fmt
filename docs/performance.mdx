@@ -1,14 +1,12 @@
 ---
 title: Performance
-description: How fast haus is to read and write, and how big its files are, compared with JSON in each language.
+description: How fast haus is to read and write, compared with JSON in each language.
 ---
 
-import RatioChart from "../website/src/components/docs/RatioChart.astro";
 import TimeChart from "../website/src/components/docs/TimeChart.astro";
-import { speed, size, perDocument } from "../website/src/lib/bench";
+import { speed, perDocument } from "../website/src/lib/bench";
 
 export const s = speed();
-export const z = size();
 export const read = perDocument("parse");
 export const write = perDocument("write");
 export const kb = (b) => `${(b / 1000).toFixed(1)} KB`;
@@ -35,19 +33,8 @@ The same response, from values to compact text.
 
 {write && <TimeChart rows={write.rows} label="Microseconds to write one API response, haus beside the standard JSON library, per language" />}
 
-{z && (
-  <>
-    <h2 id="size">Size</h2>
-    <p>About the same size as JSON: up to 12% smaller written compactly, and about the same once compressed. Each dataset as compact haus against minified JSON:</p>
-    <RatioChart rows={z.bytes} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as haus, relative to JSON, without compression" />
-    <p>Compressed with brotli, as files travel over HTTP (hover for gzip and zstd):</p>
-    <RatioChart rows={z.compressed} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as haus, relative to JSON, compressed with brotli" />
-    <h2 id="tokens">Tokens</h2>
-    <p>Fewer tokens for a language model to read: formatted haus against formatted JSON, averaged over four tokenizers (OpenAI, Gemma, Qwen and DeepSeek; hover for each).</p>
-    <RatioChart rows={z.tokens} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as haus, relative to JSON, averaged over four tokenizers" />
-  </>
-)}
-
 ## How this was measured
 
 Every language reads and writes the same openly licensed documents on one cloud server with dedicated CPUs{s && <> ({s.machine}, the median of {s.rounds} rounds)</>}. The [benchmark details](/docs/benchmarks/) have every number, the fastest JSON libraries of each language (orjson, msgspec, goccy/go-json, Ajv) and how to run it yourself.
+
+How big haus files are, and how many tokens they take: [Size and tokens](/docs/size/).
