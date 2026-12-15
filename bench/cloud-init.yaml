@@ -1,0 +1,5 @@
+#cloud-config
+# The benchmark server (bench/remote.sh): Docker, nothing else.
+package_update: true
+packages:
+  - docker.io

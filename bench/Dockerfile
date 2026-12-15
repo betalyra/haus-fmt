@@ -1,0 +1,43 @@
+# The benchmark image: the toolchains of the speed benchmarks, pinned, so two
+# runs on two machines measure the same compilers and runtimes. No source is
+# copied in: bench/run.sh runs in a checkout mounted at /work.
+#
+#   docker build -t haus-bench - < bench/Dockerfile
+#   docker run --rm -v "$PWD:/work" -w /work haus-bench bench/run.sh
+#
+# The versions are the ones the bindings were last tested with (CI uses Node 26,
+# Rust stable, Go 1.27.x; bench/README.md). Change them here, in one place.
+FROM debian:trixie-slim
+
+ARG NODE_VERSION=26.13.1
+ARG PNPM_VERSION=12.4.1
+ARG RUST_VERSION=1.99.0
+ARG GO_VERSION=1.27.4
+ARG PYTHON_VERSION=3.14
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils build-essential pkg-config util-linux procps
+
+# Node (the official build) and pnpm.
+RUN arch=$(dpkg --print-architecture) \
+ && case "$arch" in amd64) node=x64 ;; arm64) node=arm64 ;; *) echo "unsupported: $arch" >&2; exit 1 ;; esac \
+ && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node}.tar.xz" \
+    | tar -xJ -C /usr/local --strip-components=1 \
+ && npm install -g "pnpm@${PNPM_VERSION}"
+
+# Rust, through rustup, the one toolchain only.
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}"
+
+# Go (the official build).
+ENV PATH=/usr/local/go/bin:$PATH
+RUN arch=$(dpkg --print-architecture) \
+ && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" | tar -xz -C /usr/local
+
+# uv and CPython, installed into the image (not downloaded at run time).
+COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /uvx /usr/local/bin/
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON=${PYTHON_VERSION} UV_PYTHON_PREFERENCE=only-managed
+RUN uv python install "${PYTHON_VERSION}"
+
+# Caches outside the mounted checkout, so a run leaves only results in it.
+ENV npm_config_store_dir=/cache/pnpm GOPATH=/cache/go GOCACHE=/cache/go-build UV_CACHE_DIR=/cache/uv

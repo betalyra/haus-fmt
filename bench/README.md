@@ -152,6 +152,26 @@ One program, one thin entry per runtime; everything else is runtime-neutral (`si
 
 `<command>` is `fetch`, `convert`, `tokens`, `compress`, `speed`, `report`, `all` or `smoke` (`all` and `smoke` run `compress` after `tokens`). Downloads use Effect's fetch-based `HttpClient` on every runtime; `--use-env-proxy` makes Node's fetch use `HTTPS_PROXY` (Bun's and Deno's always do). `--expose-gc` lets the speed step collect garbage before each task (Bun always can). All three give the same conversions and token counts (checked on the smoke sample); compressed sizes differ a little, since each runtime has its own zlib, brotli and zstd builds (gzip by up to 2%, the others by less than 0.5%), so `compression.json` records the runtime; speed differs by engine (V8 for Node and Deno, JavaScriptCore for Bun), and the runtime is recorded in the results.
 
+### On a quiet machine
+
+Numbers from a laptop vary with what else runs on it. The published speed numbers come from a Hetzner Cloud server with dedicated vCPUs, one run of TypeScript, Rust, Go and Python on the same machine, with the same toolchains every time:
+
+| File | What it does |
+|---|---|
+| `Dockerfile` | the toolchains, pinned (Node, pnpm, Rust, Go, uv and CPython); no source is copied in |
+| `run.sh` | in a checkout: install, fetch, convert, build, then each language's speed benchmark and the report, per round; writes `bench/results/<date>-<commit>/` (`round-N/<source>/speed-<lang>.json`, `round-N/results.md`, `run.json` with the commit, the machine, `lscpu` and the toolchain versions) |
+| `remote.sh` | on your machine: creates the server (`hcloud`, `cloud-init.yaml` installs Docker), ships the commit (`git archive`), builds the image, runs `run.sh` in it, copies `bench/results/` back and deletes the server, also on failure or Ctrl-C |
+| `remote.env` | the 1Password reference of the Hetzner API token, for `op run` |
+
+```sh
+op run --env-file=bench/remote.env -- bench/remote.sh             # one round, about 40 minutes
+op run --env-file=bench/remote.env -- bench/remote.sh --rounds 2  # twice: the difference between rounds is the noise
+BENCH_QUICK=1 bench/run.sh                                        # locally, each harness's quick mode: checks the script (bench/.out/run-quick/)
+docker build -t haus-bench - < bench/Dockerfile                   # the image alone
+```
+
+`run.sh` measures three sources by default (`github-rest`, `kubernetes`, `geojson`; `BENCH_SOURCES` or `--sources` for others) and keeps its results apart from the other steps' (`bench/.out/run/`). `remote.sh` measures the commit HEAD points to, not uncommitted changes. Its servers and SSH keys carry the label `bench=haus`, and it deletes any it finds before it starts, so a run that was killed leaves nothing behind for longer than until the next one; `--keep` leaves the server running to look at it. Options: `--type` (default `ccx23`, 4 dedicated vCPUs), `--location` (`fsn1`), `--image`, `--rounds`, `--sources`. The SSH key it uses is made once, in `bench/.remote/` (git-ignored).
+
 ## Code
 
 The steps are [Effect](https://effect.website) programs (Effect 4): services and layers for what they need, tagged errors for what can fail, Effect Schemas for the manifest and the results files. The conversion, the statistics and the tables are pure functions; Effect is at the edges (files, git, HTTP, the command line, errors).
