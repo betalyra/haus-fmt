@@ -170,7 +170,7 @@ BENCH_QUICK=1 bench/run.sh                                        # locally, eac
 docker build -t haus-bench - < bench/Dockerfile                   # the image alone
 ```
 
-`run.sh` measures three sources by default (`github-rest`, `kubernetes`, `geojson`; `BENCH_SOURCES` or `--sources` for others) and keeps its results apart from the other steps' (`bench/.out/run/`). `remote.sh` measures the commit HEAD points to, not uncommitted changes. Its servers and SSH keys carry the label `bench=haus`, and it deletes any it finds before it starts, so a run that was killed leaves nothing behind for longer than until the next one; `--keep` leaves the server running to look at it. Options: `--type` (default `ccx23`, 4 dedicated vCPUs), `--location` (`fsn1`), `--image`, `--rounds`, `--sources`. The SSH key it uses is made once, in `bench/.remote/` (git-ignored).
+`run.sh` measures three sources by default (`github-rest`, `kubernetes`, `geojson`; `BENCH_SOURCES` or `--sources` for others) and keeps its results apart from the other steps' (`bench/.out/run/`). `remote.sh` measures the commit HEAD points to, not uncommitted changes. Its servers and SSH keys carry the label `bench=haus`, and it deletes any it finds before it starts, so a run that was killed leaves nothing behind for longer than until the next one; `--keep` leaves the server running to look at it. Options: `--type` (default `ccx23`, 4 dedicated vCPUs), `--location` (`fsn1`), `--image`, `--rounds`, `--sources`, `--quick` (each harness's quick mode on the server, about 15 minutes: checks the whole pipeline before a real run; results in `bench/.out/remote-quick/`). The SSH key it uses is made once, in `bench/.remote/` (git-ignored).
 
 ## Code
 

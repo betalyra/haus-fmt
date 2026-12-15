@@ -35,7 +35,8 @@ export HAUS_BENCH_SOURCES=$sources
 export HAUS_BENCH_OUT=$PWD/bench/.out/run
 
 step() { printf '\n== %s (%s)\n' "$*" "$(date -u +%H:%M:%S)"; }
-bench() { pnpm --dir typescript --filter haus-bench "$@"; }
+# `run`: pnpm has commands of its own named like some scripts (`pnpm fetch`), and they win.
+bench() { pnpm --dir typescript --filter haus-bench run "$@"; }
 
 step "install (the bench package and the bindings it builds)"
 pnpm --dir typescript install --frozen-lockfile --filter 'haus-bench...'
