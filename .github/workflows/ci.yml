@@ -527,7 +527,11 @@ jobs:
       - name: Build
         run: swift build -Xswiftc -warnings-as-errors
       - name: Test
-        run: swift test
+        run: swift test --skip RuleLoadCostTests
+      # The rule-load timing tests (time limits) alone, with no other suite running beside them:
+      # side by side on the shared runner, a case that takes 4 s took 19 s.
+      - name: Rule-load timing
+        run: swift test --skip-build --filter RuleLoadCostTests
       # The examples print what the other bindings' examples print (Examples/*/expected.txt, Go's output).
       - name: Examples
         run: |

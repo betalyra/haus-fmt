@@ -539,7 +539,8 @@ struct RuleLoadCostTests {
     ]
 
     /// One after another: CI's `swift test` is a debug build on a shared runner, where cases run side by side
-    /// took 4 s for what takes under a second here. 10 s still catches the old methods (minutes).
+    /// took 4 s for what takes under a second here. 10 s still catches the old methods (minutes). CI runs this
+    /// suite in a step of its own, after the others (`--filter RuleLoadCostTests`): beside them, a case took 19 s.
     @Test(.serialized, arguments: families.indices)
     func theAnalysisFamiliesLoadFast(_ i: Int) throws {
         // spec/rules.md §9.6: O(N + P² + P × R) row operations per use.
