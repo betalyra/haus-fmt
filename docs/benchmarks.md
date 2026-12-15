@@ -32,29 +32,33 @@ They run on a Hetzner Cloud server with dedicated vCPUs that exists only for the
 - **Go** is faster than `encoding/json` at every task, and close to goccy/go-json. Parsing with the schema is its slowest task against goccy: 1.0–1.8×, most on number-heavy data.
 - **Java / Kotlin** is at parity with Jackson: 0.83–1.03× to parse, 0.83–1.02× to write. The canonical form (members sorted) is about as fast as Jackson writing with sorted members.
 - **Zig** parses faster than `std.json` (0.35–0.67×). It writes at 0.91–1.19×, and 1.77× on number-heavy data, where haus writes every number exactly.
-- **TypeScript** is 2.3–3.7× slower to parse than `JSON.parse` and 2.3–3.3× slower to write than `JSON.stringify`; both are built into the JavaScript engine in C++. With a schema, it is about as fast as Zod and 1.6–3.1× slower than Ajv. Its ratios move between runs more than the other bindings' do.
-- **Python** uses its native core, written in Rust. It parses in about twice the time of the standard `json` module (1.9–2.0×; orjson is 3.3–3.7× faster) and writes faster than it (0.43–0.67×). Parsing with the schema runs in the native core too: from twice as fast as pydantic to 1.9× slower, 2.6–5.8× slower than msgspec. Writing with the schema still checks the types in Python, so msgspec and pydantic are well ahead there; moving that into the native core is next.
+- **TypeScript** is 2.4–3.6× slower to parse than `JSON.parse` and 1.3–3.2× slower to write than `JSON.stringify`; both are built into the JavaScript engine in C++. With a schema, it is about as fast as Zod and 1.5–2.5× slower than Ajv to read, and from 2.4× faster to 1.5× slower than fast-json-stringify to write. Its ratios move between runs more than the other bindings' do.
+- **Python** uses its native core, written in Rust. It parses in 1.4–1.8× the time of the standard `json` module (orjson is 2.7–4.0× faster) and writes faster than it (0.40–0.65×). Parsing with the schema runs in the native core too: from 1.8× faster than pydantic to 1.9× slower, 2.8–4.5× slower than msgspec. Writing with the schema still checks the types in Python, so msgspec and pydantic are well ahead there; moving that into the native core is next.
 
 ## Results
 
 <!-- results -->
 
-Run `2026-12-15 17:39 UTC`, commit [`b938a12974c2`](https://github.com/betalyra/haus-fmt/commit/b938a12974c2e75367008bede1973359b2d4c3d0), on a hetzner ccx23 fsn1 (AMD EPYC-Milan Processor, 4 dedicated vCPUs, 16 GB), 2 rounds. Raw results: [`bench/results/2026-12-15T1739Z-b938a12974c2`](https://github.com/betalyra/haus-fmt/tree/main/bench/results/2026-12-15T1739Z-b938a12974c2).
+**Rust, Go, Java / Kotlin, Zig:** run `2026-12-15 17:39 UTC`, commit [`b938a12974c2`](https://github.com/betalyra/haus-fmt/commit/b938a12974c2e75367008bede1973359b2d4c3d0), on a hetzner ccx23 fsn1 (AMD EPYC-Milan Processor, 4 dedicated vCPUs, 16 GB), 2 rounds. Raw results: [`bench/results/2026-12-15T1739Z-b938a12974c2`](https://github.com/betalyra/haus-fmt/tree/main/bench/results/2026-12-15T1739Z-b938a12974c2).
+
+Toolchains: node v26.13.1, pnpm 12.4.1, java 25.0.5.1, zig 0.17.1, rustc 1.99.0, go 1.27.4, uv 0.13.8, python 3.14.10, python_core native.
+
+**TypeScript, Python:** run `2026-12-15 20:52 UTC`, commit [`a27b8f620bd1`](https://github.com/betalyra/haus-fmt/commit/a27b8f620bd1fff568729e2c6b105281d7c784da), on a hetzner ccx23 fsn1 (AMD EPYC-Milan Processor, 4 dedicated vCPUs, 16 GB), 2 rounds. Raw results: [`bench/results/2026-12-15T2052Z-a27b8f620bd1`](https://github.com/betalyra/haus-fmt/tree/main/bench/results/2026-12-15T2052Z-a27b8f620bd1).
 
 Toolchains: node v26.13.1, pnpm 12.4.1, java 25.0.5.1, zig 0.17.1, rustc 1.99.0, go 1.27.4, uv 0.13.8, python 3.14.10, python_core native.
 
 ### TypeScript
 
-Rounds differ by 2.2% for the median task, 7.9% at the 90th percentile.
+Rounds differ by 0.7% for the median task, 11.0% at the 90th percentile.
 
 | Task | haus | against | github-rest | kubernetes | geojson |
 |---|---|---|---:|---:|---:|
-| parse | haus parse | JSON.parse | 3.73× | 2.32× | 2.69× |
-| parse with the schema | haus parse + decode (h.parse) | JSON.parse + Zod | 1.05× | 0.65× | 1.06× |
-| parse with the schema | haus parse + decode (h.parse) | JSON.parse + Ajv | 3.12× | 1.56× | 2.09× |
-| parse with the schema | haus parse + decode (h.parse) | JSON.parse + TypeBox | 2.30× | 1.34× | 2.22× |
-| write | haus stringify minimised | JSON.stringify | 3.32× | 3.15× | 2.29× |
-| write with the schema | haus h.stringify minimised (typed) | fast-json-stringify | 1.18× | 0.41× | 1.46× |
+| parse | haus parse | JSON.parse | 3.61× | 2.36× | 2.48× |
+| parse with the schema | haus parse + decode (h.parse) | JSON.parse + Zod | 1.13× | 0.67× | 1.03× |
+| parse with the schema | haus parse + decode (h.parse) | JSON.parse + Ajv | 2.46× | 1.52× | 1.99× |
+| parse with the schema | haus parse + decode (h.parse) | JSON.parse + TypeBox | 2.08× | 1.30× | 2.14× |
+| write | haus stringify minimised | JSON.stringify | 3.03× | 3.19× | 1.27× |
+| write with the schema | haus h.stringify minimised (typed) | fast-json-stringify | 1.25× | 0.42× | 1.50× |
 
 ### Rust
 
@@ -82,18 +86,18 @@ Rounds differ by 1.3% for the median task, 3.4% at the 90th percentile.
 
 ### Python
 
-Rounds differ by 1.4% for the median task, 3.7% at the 90th percentile.
+Rounds differ by 0.6% for the median task, 2.2% at the 90th percentile.
 
 | Task | haus | against | github-rest | kubernetes | geojson |
 |---|---|---|---:|---:|---:|
-| parse | haus.parse | json.loads | 2.03× | 1.97× | 1.86× |
-| parse | haus.parse | orjson.loads | 3.72× | 3.68× | 3.33× |
-| parse with the schema | SchemaType.parse | pydantic TypeAdapter.validate_json (strict) | 1.56× | 0.50× | 1.87× |
-| parse with the schema | SchemaType.parse | msgspec.json.Decoder(type).decode | 5.75× | 2.61× | 2.69× |
-| write | haus.canonical | json.dumps | 0.67× | 0.43× | 0.61× |
-| write | haus.canonical | orjson.dumps | 6.48× | 4.19× | 5.73× |
-| write with the schema | SchemaType.canonical (typed) | pydantic TypeAdapter.dump_json (typed) | 9.14× | 4.10× | 19.9× |
-| write with the schema | SchemaType.canonical (typed) | msgspec.json.Encoder.encode (typed) | 33.0× | 54.9× | 45.2× |
+| parse | haus.parse | json.loads | 1.84× | 1.83× | 1.41× |
+| parse | haus.parse | orjson.loads | 3.19× | 4.01× | 2.74× |
+| parse with the schema | SchemaType.parse | pydantic TypeAdapter.validate_json (strict) | 1.56× | 0.55× | 1.85× |
+| parse with the schema | SchemaType.parse | msgspec.json.Decoder(type).decode | 4.51× | 2.82× | 2.77× |
+| write | haus.canonical | json.dumps | 0.65× | 0.41× | 0.40× |
+| write | haus.canonical | orjson.dumps | 6.22× | 4.16× | 3.52× |
+| write with the schema | SchemaType.canonical (typed) | pydantic TypeAdapter.dump_json (typed) | 8.78× | 3.95× | 18.8× |
+| write with the schema | SchemaType.canonical (typed) | msgspec.json.Encoder.encode (typed) | 28.8× | 52.3× | 42.8× |
 
 ### Java / Kotlin
 
