@@ -13,6 +13,7 @@ ARG NODE_VERSION=26.13.1
 ARG PNPM_VERSION=12.4.1
 ARG RUST_VERSION=1.99.0
 ARG GO_VERSION=1.27.4
+ARG UV_VERSION=0.13.8
 ARG PYTHON_VERSION=3.14
 
 RUN apt-get update \
@@ -34,8 +35,11 @@ ENV PATH=/usr/local/go/bin:$PATH
 RUN arch=$(dpkg --print-architecture) \
  && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" | tar -xz -C /usr/local
 
-# uv and CPython, installed into the image (not downloaded at run time).
-COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /uvx /usr/local/bin/
+# uv (the release build) and CPython, installed into the image (not downloaded at run time).
+RUN arch=$(dpkg --print-architecture) \
+ && case "$arch" in amd64) uv=x86_64 ;; arm64) uv=aarch64 ;; *) echo "unsupported: $arch" >&2; exit 1 ;; esac \
+ && curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv}-unknown-linux-gnu.tar.gz" \
+    | tar -xz -C /usr/local/bin --strip-components=1
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON=${PYTHON_VERSION} UV_PYTHON_PREFERENCE=only-managed
 RUN uv python install "${PYTHON_VERSION}"
 

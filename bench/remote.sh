@@ -7,7 +7,9 @@
 #   op run --env-file=bench/remote.env -- bench/remote.sh --rounds 2  # twice: the noise between rounds
 #
 # Needs hcloud, ssh and git, and HCLOUD_TOKEN (a Hetzner Cloud API token with
-# read and write access, e.g. from 1Password through `op run`). What is
+# read and write access, e.g. from 1Password through `op run`, with
+# bench/remote.env, git-ignored, holding its secret reference:
+# HCLOUD_TOKEN="op://<vault>/<item>/<field>"). What is
 # measured is the commit HEAD points to (git archive): uncommitted changes are
 # not shipped. Servers and SSH keys carry the label bench=haus; leftovers of an
 # earlier run are deleted first. A run takes about 30 minutes per round plus
