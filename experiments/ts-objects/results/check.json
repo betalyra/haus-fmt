@@ -1,0 +1,258 @@
+{
+  "mutationsPerSource": 300,
+  "report": {
+    "generic: base": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T1 scan": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T2 key cache": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T6 key reuse": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T4 lazy numbers": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T4 eager numbers": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T3 light, {}": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T3 light, null-proto": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T3 light, pairs": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: T7 factory (on T3 {})": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: API-compatible: T1+T2+T6+T4 lazy": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: all but T7: T1+T2+T3{}+T4 lazy+T6": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "generic: all: T1+T2+T3{}+T4 lazy+T6+T7": {
+      "documents": 948,
+      "documentDiffs": 0,
+      "suite": 164,
+      "suiteDiffs": 0,
+      "mutations": 900,
+      "mutationDiffs": 0,
+      "mutationsRejected": 367
+    },
+    "typed: github-rest: T5 one pass, leaves in place": {
+      "documents": 532,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 143,
+      "mutationDiffs": 0
+    },
+    "typed: github-rest: T5 + T1 scan": {
+      "documents": 532,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 143,
+      "mutationDiffs": 0
+    },
+    "typed: github-rest: T5 + T2 key cache": {
+      "documents": 532,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 143,
+      "mutationDiffs": 0
+    },
+    "typed: github-rest: T5 + T4/T8 numbers from digits": {
+      "documents": 532,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 143,
+      "mutationDiffs": 0
+    },
+    "typed: github-rest: T5 + T1 + T2 + T4/T8": {
+      "documents": 532,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 143,
+      "mutationDiffs": 0
+    },
+    "typed: kubernetes: T5 one pass, leaves in place": {
+      "documents": 239,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 141,
+      "mutationDiffs": 0
+    },
+    "typed: kubernetes: T5 + T1 scan": {
+      "documents": 239,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 141,
+      "mutationDiffs": 0
+    },
+    "typed: kubernetes: T5 + T2 key cache": {
+      "documents": 239,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 141,
+      "mutationDiffs": 0
+    },
+    "typed: kubernetes: T5 + T4/T8 numbers from digits": {
+      "documents": 239,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 141,
+      "mutationDiffs": 0
+    },
+    "typed: kubernetes: T5 + T1 + T2 + T4/T8": {
+      "documents": 239,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 141,
+      "mutationDiffs": 0
+    },
+    "typed: geojson: T5 one pass, leaves in place": {
+      "documents": 177,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 137,
+      "mutationDiffs": 0
+    },
+    "typed: geojson: T5 + T1 scan": {
+      "documents": 177,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 137,
+      "mutationDiffs": 0
+    },
+    "typed: geojson: T5 + T2 key cache": {
+      "documents": 177,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 137,
+      "mutationDiffs": 0
+    },
+    "typed: geojson: T5 + T4/T8 numbers from digits": {
+      "documents": 177,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 137,
+      "mutationDiffs": 0
+    },
+    "typed: geojson: T5 + T1 + T2 + T4/T8": {
+      "documents": 177,
+      "documentDiffs": 0,
+      "fallbacksOnValid": 0,
+      "notGenerated": 0,
+      "mutations": 300,
+      "mutationsRejected": 137,
+      "mutationDiffs": 0
+    }
+  },
+  "problems": []
+}
