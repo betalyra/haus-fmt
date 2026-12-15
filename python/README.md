@@ -8,7 +8,7 @@
 pip install haus-fmt
 ```
 
-The parser follows the [specification](https://github.com/betalyra/haus-fmt/tree/main/spec): exact numbers, limits enforced while parsing, and error positions in code points. It needs Python 3.11 or later and has no dependencies. On the common platforms it parses, formats and writes with a [native core](#the-native-core) compiled from Rust; everywhere else the same package runs as pure Python.
+The parser follows the [specification](https://github.com/betalyra/haus-fmt/tree/main/spec): exact numbers, limits enforced while parsing, and error positions in code points. It needs Python 3.11 or later and has no dependencies. On the common platforms it parses, formats, writes and decodes with a schema with a [native core](#the-native-core) compiled from Rust; everywhere else the same package runs as pure Python.
 
 ```python
 import haus
@@ -323,7 +323,9 @@ s = haus.compile(sources).with_codec(
 - **Native wheels**, one per platform: Linux x86_64 and aarch64 (manylinux), macOS arm64 and x86_64, Windows x64, each for CPython 3.11 and later (abi3). They hold the Python code and `haus._native`, compiled from [`native/`](native) with PyO3 and the Rust crate [`haus-fmt`](../rust/haus). pip picks the one for its platform.
 - **The pure wheel** (`py3-none-any`) and the sdist: the Python code only, for every other platform and interpreter (PyPy, free-threaded CPython).
 
-With the native core, parsing (`parse`, `parse_all`, `parse_bytes`, each value of a stream, and the parse of `SchemaType.parse`), `format`, `has_comments`, `stringify`, `stringify_all`, `canonical`, `hash`, `hash_all`, `equals` and `compare` run in Rust. Schemas, decoding and encoding, rules, the stream reader's scanner and the JSON mappings stay Python. The native core builds the same `Value` objects (the same classes, numbers as the same normalized text, records in source order) and never decides an error: for text that isn't valid haus it returns nothing, and the pure parser reads the text again and raises its error, with its code, message and position. A depth limit above 256 (`Limits(max_depth=…)`, up to 512) is read by the pure code alone.
+With the native core, parsing (`parse`, `parse_all`, `parse_bytes`, each value of a stream), `format`, `has_comments`, `stringify`, `stringify_all`, `canonical`, `hash`, `hash_all`, `equals` and `compare` run in Rust, and so does decoding with a schema: `SchemaType.parse` (text straight to the decoded value, without `Value` objects in between), `SchemaType.decode`, `decode_all`, `parse_stream` and `Schema.decode`. The native core builds the same `Value` objects (the same classes, numbers as the same normalized text, records in source order) and the same decoded values (the same classes, `Some`, `Tagged`, `Secret` and the others of `haus.schema`, dicts in the same key order, floats rounded the same), and it never decides an error: for text that isn't valid haus, or a value the schema rejects, it returns nothing, and the pure code reads or decodes again and raises its error, with its code, message and position. A depth limit above 256 (`Limits(max_depth=…)`, up to 512) is read and decoded by the pure code alone.
+
+Decoding keeps every check of the pure code: the limits, the step budget (the same steps, counted the same way) and the rules, which the rule engine checks in Python on the same values (the native core calls it). A type that reaches a codec (`with_codec`) is decoded by the pure code, since a codec is the application's own Python code. Encoding (`encode`, `canonical` of a `SchemaType`), the schema-based JSON (`to_json`, `from_json`), compiling schemas, the rule engine, the stream reader's scanner and the JSON mappings stay Python.
 
 `haus.NATIVE` is `True` when the native core is in use. `HAUS_PURE=1` in the environment, set before `haus` is imported, switches it off.
 
@@ -336,7 +338,7 @@ uv build                                               # the pure wheel and the 
 uv run --group native maturin build --release          # the native wheel of this platform
 ```
 
-`tests/test_native.py` reads, formats and writes every text of the conformance suites both ways and compares the values, errors and text written.
+`tests/test_native.py` reads, formats and writes every text of the conformance suites both ways and compares the values, errors and text written; it decodes every input of the schema suite with every type of its schema, and the examples' data, both ways, with several limits and step budgets, and compares the decoded values (classes, key order, a secret's value, a float's bits) and errors. `fuzz/schema_runner.py --compare FILE` does the same for the schema fuzzer's cases (fuzz/README.md, "Schema decoding").
 
 ## Threads
 

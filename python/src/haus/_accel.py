@@ -1,7 +1,8 @@
 """The switch between the native core and the pure Python code.
 
 The native wheels of haus-fmt hold `haus._native`, compiled from python/native/ (Rust, with the Rust
-crate's parser and formatter): it parses, formats, writes values and gives their canonical form. The
+crate's parser and formatter): it parses, formats, writes values and gives their canonical form, and
+decodes with a schema (`SchemaType.parse` and `decode`, _decode.py) into the same host values. The
 pure wheel, and the sources, don't: there `native` is None, and everything runs as pure Python.
 Setting the environment variable `HAUS_PURE=1` before haus is imported does the same with a native
 wheel installed (the tests run both ways).
@@ -18,6 +19,7 @@ import importlib
 import os
 from typing import Protocol, cast
 
+from ._host import Nothing, Secret, Some, Tagged, Unknown
 from ._value import Array, Bytes, Number, Record, String, Value, Variant
 
 
@@ -66,6 +68,37 @@ class NativeCore(Protocol):
 
     def canonical(self, value: Value, /) -> str | None: ...
 
+    def setup_schema(
+        self,
+        some: type[Some[object]],
+        nothing: type[Nothing],
+        tagged: type[Tagged],
+        unknown: type[Unknown],
+        secret: type[Secret[object]],
+        /,
+    ) -> None: ...
+
+    def schema_plan(self, nodes: list[tuple[object, ...]], /) -> object | None:
+        """The native plan of a type (`_plan_nodes` in _decode.py), or None if the native core doesn't decode it."""
+        ...
+
+    def schema_parse(
+        self,
+        plan: object,
+        text: str,
+        max_depth: int,
+        max_number_length: int,
+        max_exponent: int,
+        max_string_length: int,
+        max_nodes: int,
+        max_steps: int | None,
+        /,
+    ) -> object | None: ...
+
+    def schema_decode(
+        self, plan: object, value: Value, max_depth: int, max_nodes: int, max_steps: int | None, /
+    ) -> object | None: ...
+
     def stringify(
         self, values: tuple[Value, ...], style: str, indent: int, width: int, stream: bool, /
     ) -> str | None: ...
@@ -80,6 +113,7 @@ def _load() -> NativeCore | None:
         return None
     core = cast(NativeCore, module)
     core.setup(Number, String, Bytes, Array, Record, Variant)
+    core.setup_schema(Some, Nothing, Tagged, Unknown, Secret)
     return core
 
 

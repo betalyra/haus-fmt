@@ -52,6 +52,8 @@ pub(crate) struct Model {
     pub(crate) variant_size: Obj,
     get: ffi::descrgetfunc,
     set: ffi::descrsetfunc,
+    /// The type of the slots' member descriptors.
+    pub(crate) member: *mut ffi::PyTypeObject,
     proxy: *mut ffi::PyTypeObject,
     proxy_traverse: ffi::traverseproc,
 }
@@ -124,15 +126,6 @@ pub(crate) fn setup(classes: [&Bound<'_, PyType>; 6]) -> PyResult<()> {
     if get.is_null() || set.is_null() || traverse.is_null() {
         return Err(PyTypeError::new_err("haus._native: no descriptor or traverse slot"));
     }
-    let class = |cls: &Bound<'_, PyType>, keep: &mut Vec<Py<PyAny>>| -> PyResult<Class> {
-        let ty = cls.as_type_ptr();
-        let alloc = unsafe { ffi::PyType_GetSlot(ty, ffi::Py_tp_alloc) };
-        if alloc.is_null() {
-            return Err(PyTypeError::new_err("haus._native: a value class has no tp_alloc"));
-        }
-        keep.push(cls.clone().into_any().unbind());
-        Ok(Class { ty, alloc: unsafe { std::mem::transmute::<*mut c_void, ffi::allocfunc>(alloc) } })
-    };
     let m = Model {
         number: class(number, &mut keep)?,
         string: class(string, &mut keep)?,
@@ -156,11 +149,23 @@ pub(crate) fn setup(classes: [&Bound<'_, PyType>; 6]) -> PyResult<()> {
         variant_size,
         get: unsafe { std::mem::transmute::<*mut c_void, ffi::descrgetfunc>(get) },
         set: unsafe { std::mem::transmute::<*mut c_void, ffi::descrsetfunc>(set) },
+        member,
         proxy: proxy_ptr,
         proxy_traverse: unsafe { std::mem::transmute::<*mut c_void, ffi::traverseproc>(traverse) },
     };
     let _ = MODEL.set(py, m);
     Ok(())
+}
+
+/// A class and the function that allocates its instances (kept alive in `keep`).
+pub(crate) fn class(cls: &Bound<'_, PyType>, keep: &mut Vec<Py<PyAny>>) -> PyResult<Class> {
+    let ty = cls.as_type_ptr();
+    let alloc = unsafe { ffi::PyType_GetSlot(ty, ffi::Py_tp_alloc) };
+    if alloc.is_null() {
+        return Err(PyTypeError::new_err("haus._native: a class has no tp_alloc"));
+    }
+    keep.push(cls.clone().into_any().unbind());
+    Ok(Class { ty, alloc: unsafe { std::mem::transmute::<*mut c_void, ffi::allocfunc>(alloc) } })
 }
 
 /// Stores the first object `tp_traverse` visits in `*arg`, and stops.
@@ -197,7 +202,7 @@ impl Model {
 
     /// The slot of descriptor `d` of `obj`, borrowed (`obj` holds it), or null.
     #[inline]
-    unsafe fn slot(&self, obj: Obj, d: Obj) -> Obj {
+    pub(crate) unsafe fn slot(&self, obj: Obj, d: Obj) -> Obj {
         unsafe {
             let v = (self.get)(d, obj, ffi::Py_TYPE(obj).cast());
             if v.is_null() {

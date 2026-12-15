@@ -208,6 +208,8 @@ class SchemaType:
 
         Raises `HausSyntaxError` for text that isn't haus, `HausDecodeError` for a value the type rejects.
         """
+        if (result := _decode.native_parse(self._node, text, limits, max_steps)) is not _decode.MISS:
+            return result
         values = Parser(text, limits).parse_sequence()
         if len(values) != 1:
             n = len(values)
