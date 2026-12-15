@@ -25,7 +25,9 @@
     const w = tip.offsetWidth;
     const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
     tip.style.left = `${left + window.scrollX}px`;
-    tip.style.top = `${r.top + window.scrollY - tip.offsetHeight - 8}px`;
+    // Above the mark, or below it where there is no room above.
+    const above = r.top - tip.offsetHeight - 8;
+    tip.style.top = `${(above >= 8 ? above : r.bottom + 8) + window.scrollY}px`;
   };
   const hide = () => {
     current = null;
@@ -52,7 +54,9 @@
     display: none;
     position: absolute;
     z-index: 50;
-    max-width: 22rem;
+    width: max-content;
+    max-width: min(22rem, calc(100vw - 16px));
+    overflow-wrap: anywhere;
     padding: 0.55rem 0.75rem;
     background: #fff;
     border: 1px solid var(--line);
@@ -70,7 +74,8 @@
   }
   .chart-tip span {
     display: block;
-    white-space: nowrap;
+    padding-left: 0.75rem;
+    text-indent: -0.75rem;
   }
   [data-tip] {
     cursor: default;
