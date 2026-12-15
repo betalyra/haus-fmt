@@ -5,6 +5,10 @@
 # their packages are built into haus-fmt, and 1.0.0 on PyPI is deprecated, as
 # is haus-fmt-uuid's, whose type is now std/uuid (PUBLISHING.md).
 #
+# haus-fmt is uploaded as six wheels and an sdist: the pure wheel and the sdist
+# (uv build), and the five native abi3 wheels (maturin), each tested on its
+# platform before anything is uploaded.
+#
 # Trusted publishing: PyPI takes this workflow's OIDC token, so no token is
 # stored, and the upload carries attestations. Each project lists this
 # repository, this file and the environment pypi as its trusted publisher (on
@@ -62,10 +66,83 @@ jobs:
           name: dist
           path: dist/
 
-  # Publishing gets its own job, with only the OIDC permission and the built
-  # files: nothing from the build runs where the token can be had.
-  publish:
+  # The native wheels of haus-fmt (python/README.md, "The native core"): one
+  # abi3 wheel per platform (CPython 3.11 and later), built with maturin from
+  # python/pyproject.toml's [tool.maturin], Linux's in the manylinux
+  # container, as CI's python-wheels job builds them. The build job above
+  # makes the pure wheel and the sdist (uv_build).
+  wheels:
+    name: Wheel / ${{ matrix.name }}
     needs: build
+    if: needs.build.outputs.new != ''
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64, manylinux: auto }
+          - { name: linux-aarch64, os: ubuntu-latest, target: aarch64, manylinux: auto }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+          - { name: windows-x64, os: windows-latest, target: x64 }
+    steps:
+      - uses: actions/checkout@v5
+      - if: runner.os != 'Linux'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || '' }}
+          maturin-version: "1.16.0"
+          rust-toolchain: stable
+          args: --release --locked --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: python/dist/*.whl
+
+  # Each wheel installed on its own platform, the tests run against it (not
+  # the sources), on the oldest Python it is for.
+  test-wheels:
+    name: Test wheel / ${{ matrix.name }}
+    needs: wheels
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-latest }
+          - { name: macos-x86_64, os: macos-15-intel }
+          - { name: windows-x64, os: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: wheels
+      - name: Test the installed wheel
+        run: |
+          python -m pip install wheels/*.whl pytest
+          cd python/tests
+          HAUS_EXPECT_NATIVE=1 python -m pytest -q -p no:cacheprovider -o addopts= --rootdir . .
+
+  # Publishing gets its own job, with only the OIDC permission and the built
+  # files: nothing from the build runs where the token can be had. It uploads
+  # the pure wheel and the sdist, and the native wheels once all of them are
+  # built and tested; `skip-existing` lets a re-run finish a partial upload.
+  publish:
+    needs: [build, test-wheels]
     if: needs.build.outputs.new != ''
     runs-on: ubuntu-latest
     environment: pypi
@@ -76,4 +153,11 @@ jobs:
         with:
           name: dist
           path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist/
+          merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
