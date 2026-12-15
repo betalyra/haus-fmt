@@ -24,6 +24,8 @@ plans/
 # Benchmark downloads and results
 bench/.data/
 bench/.out/
+# bench/remote.sh: its SSH key and each server's host key (bench/results/ is committed)
+bench/.remote/
 bench/speed/py/.venv/
 bench/speed/py/**/__pycache__/
 # Copies of LICENSE made by typescript/scripts/license.mts
