@@ -40,6 +40,8 @@ bench() { pnpm --dir typescript --filter haus-bench run "$@"; }
 
 step "install (the bench package and the bindings it builds)"
 pnpm --dir typescript install --frozen-lockfile --filter 'haus-bench...'
+# Every bench command imports the built bindings (convert and speed build them again).
+bench prepare-haus
 step "fetch (every source, SHA-256 checked)"
 bench fetch
 step "convert $sources"
