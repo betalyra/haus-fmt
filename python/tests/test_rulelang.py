@@ -241,7 +241,12 @@ type Node = closed < Node Int64 (Array Node) >
 DEEP = Limits(max_depth=512)
 
 
-def node_chain(depth: int, leaves: list[int], host: Callable[[int], int] = lambda n: n) -> Tagged:
+def same(n: int) -> int:
+    """A host value for Int64 without a codec: the number itself."""
+    return n
+
+
+def node_chain(depth: int, leaves: list[int], host: Callable[[int], int] = same) -> Tagged:
     """`depth` Nodes nested in each other, the innermost holding a leaf Node for each of `leaves`; each Int64
     as `host` makes it."""
     x = Tagged("Node", (host(1), tuple(Tagged("Node", (host(n), ())) for n in leaves)))
@@ -288,7 +293,7 @@ def test_a_rule_deep_inside_rejects_the_same_with_and_without_codecs() -> None:
             e = decode_error(lambda: read(text_of, limits=DEEP))  # noqa: B023 (called at once)
             assert (e.code, e.path, e.type, e.reason) == ("rule-rejected", paths[form], "Node", "negative")
     # Host values whose second leaf encodes as Node(-1, []).
-    for s, host in ((plain, lambda n: n), (coded, negative)):
+    for s, host in ((plain, same), (coded, negative)):
         x = node_chain(40, [2, -1], host)
         for form, write in (("haus", s.encode), ("json", s.to_json)):
             with pytest.raises(HausEncodeError) as raised:
