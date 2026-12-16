@@ -314,3 +314,41 @@ fn inline_types_in_a_whole_maybe_or_secret_are_named_after_the_definition() {
         assert!(roc.contains(part), "{part}\n{roc}");
     }
 }
+
+/// Keys become field names by one rule (`deliverTo` → `deliver_to`, `+1` →
+/// `_1` in Rust and `f1` in Roc); two keys of one record that become the
+/// same name stop the build, in both generators, naming all of them.
+#[test]
+fn keys_that_become_the_same_field_name() {
+    let roc = |schema: &str| {
+        haus_build::roc::generate(schema, "Schema", "test/schema", &[], &Packages::none())
+            .expect_err("an error")
+            .to_string()
+    };
+    let reactions = "type Reactions = { \"+1\": Int64, \"-1\": Int64 }";
+    assert_eq!(error(reactions), "1:33: in Reactions, the keys \"+1\" and \"-1\" both become the Rust field `_1`");
+    assert_eq!(roc(reactions), "1:33: in Reactions, the keys \"+1\" and \"-1\" both become the Roc field `f1`");
+    // Keys that differ only in case.
+    let case = "type A = { \"Id\": String, id: String }";
+    assert_eq!(error(case), "1:26: in A, the keys \"Id\" and \"id\" both become the Rust field `id`");
+    assert_eq!(roc(case), "1:26: in A, the keys \"Id\" and \"id\" both become the Roc field `id`");
+    // `-` and `_`; a keyword stays escaped.
+    let dash = "type A = { \"x-y\": Int, x_y: Int, \"Type\": Int, type: Int }";
+    assert_eq!(error(dash), "1:24: in A, the keys \"x-y\" and \"x_y\" both become the Rust field `x_y`");
+    assert_eq!(roc(dash), "1:24: in A, the keys \"x-y\" and \"x_y\" both become the Roc field `x_y`");
+    let keyword = "type A = { \"Type\": Int, type: Int }";
+    assert_eq!(error(keyword), "1:25: in A, the keys \"Type\" and \"type\" both become the Rust field `r#type`");
+    // Three keys, in schema order, wherever records are: inline, and as a tag's payload.
+    let three = "type O = { r: { \"a b\": Int, x: Int, \"a-b\": Int, a_b: Int } }";
+    assert_eq!(error(three), "1:37: in OR, the keys \"a b\", \"a-b\" and \"a_b\" all become the Rust field `a_b`");
+    assert_eq!(roc(three), "1:37: in OR, the keys \"a b\", \"a-b\" and \"a_b\" all become the Roc field `a_b`");
+    let payload = "type S = < C { \"+1\": Int, \"-1\": Int } >";
+    assert_eq!(error(payload), "1:27: in tag C of S, the keys \"+1\" and \"-1\" both become the Rust field `_1`");
+    assert_eq!(roc(payload), "1:27: in tag C of S, the keys \"+1\" and \"-1\" both become the Roc field `f1`");
+    // One such key alone is fine.
+    let one = "type Reactions = { \"+1\": Int64, laugh: Int64 }";
+    let rust = generate(one, "test/schema", &[], &Packages::none()).unwrap();
+    assert!(rust.contains("pub _1: i64,"), "{rust}");
+    let code = haus_build::roc::generate(one, "Schema", "test/schema", &[], &Packages::none()).unwrap();
+    assert!(code.contains("f1 : I64"), "{code}");
+}

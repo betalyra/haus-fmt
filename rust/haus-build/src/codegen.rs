@@ -1056,8 +1056,13 @@ impl<'a> Gen<'a> {
         Ok(Rs::plain(quote!(#ident #g)))
     }
 
-    fn fields(&mut self, fields: &'a [Field], at: &At<'a>) -> Result<Vec<FieldRs>, Error> {
-        let out = fields
+    /// The fields of the record `place` (`Reactions`, `tag Circle of Shape`):
+    /// two keys that become one Rust name are an error, before any code.
+    fn fields(&mut self, fields: &'a [Field], at: &At<'a>, place: &str) -> Result<Vec<FieldRs>, Error> {
+        if let Some((pos, clash)) = crate::field_clash(fields, |k| field_ident(k).to_string(), place, "Rust") {
+            return self.fail(pos, Code::DuplicateField, clash);
+        }
+        fields
             .iter()
             .map(|f| {
                 let rs = self.lower(&f.ty, &at.inner(&f.key))?;
@@ -1069,25 +1074,16 @@ impl<'a> Gen<'a> {
                     deprecated: deprecated([f.attrs.as_slice()]),
                 })
             })
-            .collect::<Result<Vec<_>, Error>>()?;
-        // The first field whose Rust name an earlier one has (a set: linear in the fields).
-        let mut seen = HashSet::new();
-        match out.iter().enumerate().find(|(_, f)| !seen.insert(f.name.to_string())) {
-            Some((i, f)) => self.fail(
-                fields[i].pos,
-                Code::DuplicateField,
-                format!("fields {} and another one are both {} in Rust", f.key, f.name),
-            ),
-            None => Ok(out),
-        }
+            .collect()
     }
 
     fn payload(&mut self, case: &'a Case, at: &At<'a>) -> Result<Payload<'a>, Error> {
+        let place = format!("tag {} of {}", case.tag, at.hint);
         let at = at.inner(&case.tag);
         Ok(match case.payload.as_slice() {
             [] => Payload::None,
             [Ty::Record { closed, fields, .. }] => {
-                Payload::Record { closed: *closed, fields, rs: self.fields(fields, &at)? }
+                Payload::Record { closed: *closed, fields, rs: self.fields(fields, &at, &place)? }
             }
             [one] => {
                 let imports = self.input.imports;
@@ -1111,7 +1107,7 @@ impl<'a> Gen<'a> {
 
     /// `{ … }`: a struct.
     fn record(&mut self, item: &Item<'a>, closed: bool, fields: &'a [Field]) -> Result<TokenStream, Error> {
-        let fs = self.fields(fields, &item.at)?;
+        let fs = self.fields(fields, &item.at, &item.at.hint)?;
         let (name, g, label) = (&item.name, item.generics(), item.name.to_string());
         let decls = fs.iter().map(|f| f.decl(quote!(pub)));
         let decoded = fs.iter().map(FieldRs::de);
@@ -1679,7 +1675,7 @@ fn param(p: &str) -> Ident {
     format_ident!("{}", pascal(p))
 }
 
-/// `deliverTo` → `DeliverTo`, `pt-BR` → `PtBr`.
+/// `deliverTo` → `DeliverTo`, `pt-BR` → `PtBR`.
 fn pascal(s: &str) -> String {
     s.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -1695,7 +1691,7 @@ const KEYWORDS: &[&str] = &[
     "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
 ];
 
-/// A field name in Rust: `deliverTo` → `deliver_to`, `type` → `r#type`, `pt-BR` → `pt_br`.
+/// A field name in Rust: `deliverTo` → `deliver_to`, `type` → `r#type`, `pt-BR` → `pt_b_r`, `+1` → `_1`.
 fn field_ident(key: &str) -> Ident {
     let snake = key.chars().enumerate().fold(String::new(), |mut out, (i, c)| {
         match c {
