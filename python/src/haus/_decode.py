@@ -118,7 +118,7 @@ class Codec(Generic[H]):
 
 
 class _Context:
-    __slots__ = ("ancestors", "decoding", "json", "limits", "max_steps", "nodes", "reveal_secrets", "steps")
+    __slots__ = ("ancestors", "checked", "decoding", "json", "limits", "max_steps", "nodes", "reveal_secrets", "steps")
 
     def __init__(
         self, *, decoding: bool, limits: Limits, max_steps: int, json: bool = False, reveal_secrets: bool = False
@@ -135,6 +135,12 @@ class _Context:
         """Encoding: the values of `Value`s written again so far (an `Any`), for the node limit (spec §7)."""
         self.ancestors: set[int] = set()
         """Encoding: the ids of the containers on the current path, to detect values that contain themselves."""
+        self.checked: dict[tuple[int, int, int], tuple[object, object]] | None = None
+        """The values a rule was handed and accepted (`_Checked`), by the id of the node that decoded them for
+        it, the id of the input and its depth: (the input, kept so that its id stays its own, and the value
+        decoded). Made only when a rule needs its value decoded apart from the value returned (a codec is set,
+        or encoding), so that a ruled type inside another is decoded for its rule once, not once more for every
+        ruled type around it (core §7, "Work"). None otherwise."""
 
 
 _NO_KEY: Final = object()
@@ -1624,7 +1630,12 @@ class _Checked(_Node):
     what the rule sees.
 
     Rejected: `rule-rejected` at the type's place, with the type's id and the failure's message; `cannot-encode`
-    when encoding; inside a `Secret`, `invalid-secret` (§9.5)."""
+    when encoding; inside a `Secret`, `invalid-secret` (§9.5).
+
+    Where the value a rule is handed is decoded apart (with a codec set, and when encoding: the value written,
+    decoded back), a ruled type inside another would be decoded again for every ruled type around it, O(n·depth)
+    for a recursive one. So each node without a codec keeps what it decoded and checked (`_Context.checked`),
+    and the rules around it take it from there: each value is decoded for the rules once (core §7, "Work")."""
 
     __slots__ = ("id", "inner", "plain", "rule")
 
@@ -1642,31 +1653,76 @@ class _Checked(_Node):
             at.fail(message, code="rule-rejected", type_id=self.id)
         at.fail(f"{self.id} rejects it: {message}", code="cannot-encode")
 
-    def decode(self, v: Value, at: _At) -> object:
-        if self.plain is None:
-            x = self.inner.decode(v, at)
+    def own(self, v: object, at: _At, read: _Read) -> object:
+        """What `inner` (no codec inside) reads from `v`, checked by the rule. Kept when a rule around may ask
+        for it again (`ctx.checked` is made), and then taken from there: the same node, input and depth read
+        the same value, and the rule accepted it."""
+        memo = at.ctx.checked
+        if memo is None:
+            x = read(self.inner, v, at)
             self.checked(x, at)
             return x
-        self.checked(self.plain.decode(v, at), at)
+        key = (id(self), id(v), at.depth)
+        if (hit := memo.get(key)) is not None and hit[0] is v:
+            return hit[1]
+        x = read(self.inner, v, at)
+        self.checked(x, at)
+        memo[key] = (v, x)
+        return x
+
+    def plain_checked(self, v: object, at: _At, read: _Read) -> None:
+        """With a codec set: `v` read by `plain`, the type's node without any codec, and checked by the rule,
+        unless `plain` read and checked it before (inside a ruled type around this one)."""
+        assert self.plain is not None
+        ctx = at.ctx
+        if ctx.checked is None:
+            ctx.checked = {}
+        hit = ctx.checked.get((id(self.plain), id(v), at.depth))
+        if hit is None or hit[0] is not v:
+            self.checked(read(self.plain, v, at), at)
+
+    def decode(self, v: Value, at: _At) -> object:
+        if self.plain is None:
+            return self.own(v, at, _decode_with)
+        self.plain_checked(v, at, _decode_with)
         return self.inner.decode(v, at)
 
     def read_json(self, j: Json, at: _At) -> object:
         if self.plain is None:
-            x = self.inner.read_json(j, at)
-            self.checked(x, at)
-            return x
-        self.checked(self.plain.read_json(j, at), at)
+            return self.own(j, at, _read_json_with)
+        self.plain_checked(j, at, _read_json_with)
         return self.inner.read_json(j, at)
+
+    def written(self, v: object, at: _At, read: _Read) -> None:
+        """Encoding: the value written (`v`), read back and checked by the rule."""
+        if self.plain is not None:
+            self.plain_checked(v, at, read)
+            return
+        if at.ctx.checked is None:
+            at.ctx.checked = {}
+        self.own(v, at, read)
 
     def encode(self, x: object, at: _At) -> Value:
         v = self.inner.encode(x, at)
-        self.checked((self.plain or self.inner).decode(v, at), at)
+        self.written(v, at, _decode_with)
         return v
 
     def write_json(self, x: object, at: _At) -> Json:
         j = self.inner.write_json(x, at)
-        self.checked((self.plain or self.inner).read_json(j, at), at)
+        self.written(j, at, _read_json_with)
         return j
+
+
+_Read = Callable[[_Node, Any, _At], object]
+"""How a rule's value is read: `_Node.decode` or `_Node.read_json`."""
+
+
+def _decode_with(node: _Node, v: Value, at: _At) -> object:
+    return node.decode(v, at)
+
+
+def _read_json_with(node: _Node, j: Json, at: _At) -> object:
+    return node.read_json(j, at)
 
 
 def _null_step(node: _Node) -> _Node | None:
