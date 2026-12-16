@@ -156,55 +156,94 @@ pub fn appendNormalized(gpa: std.mem.Allocator, out: *std.ArrayList(u8), literal
 
 /// Appends the decimal form of the digits (`_` allowed) in `base`.
 fn appendDecimal(gpa: std.mem.Allocator, out: *std.ArrayList(u8), digits: []const u8, base: u32) !void {
-    // Little-endian limbs of 10^9. The digits are taken in chunks (7 hex
-    // digits, 29 binary ones: base^chunk < 2^29, so a limb times it plus a
-    // carry fits 64 bits), each one pass over the limbs, not one pass per
-    // digit (spec §7, "Work": the literal is within the limits already).
-    const chunk: u32 = if (base == 16) 7 else 29;
-    var limbs: std.ArrayList(u32) = .empty;
+    // Little-endian limbs of 10^19. The digits are taken in chunks of 60
+    // bits (15 hex digits, 60 binary ones), the short chunk first, and each
+    // chunk is one pass over the limbs: limbs · 2^60 + chunk. A limb times
+    // 2^60 stays below 2^124, and its quotient by 10^19 is a multiplication
+    // by a reciprocal, no division instruction. So the passes
+    // are few and cheap (spec §7, "Work": the literal is within the limits
+    // already): 829 hex digits are 56 passes over at most 53 limbs.
+    const bits: u6 = if (base == 16) 4 else 1;
+    const chunk: usize = 60 / @as(usize, bits);
+    var count: usize = 0;
+    for (digits) |c| count += @intFromBool(c != '_');
+    if (count == 0) return out.append(gpa, '0');
+    var limbs: std.ArrayList(u64) = .empty;
     defer limbs.deinit(gpa);
+    // 10^19 > 2^63: a limb holds at least 63 bits of the value.
+    try limbs.ensureTotalCapacity(gpa, count * bits / 63 + 1);
     var value: u64 = 0;
-    var scale: u64 = 1;
-    var taken: u32 = 0;
-    var i: usize = 0;
-    while (true) {
-        const end = i >= digits.len;
-        if (!end) {
-            const c = digits[i];
-            i += 1;
-            if (c == '_') continue;
-            value = value * base + (std.fmt.charToDigit(c, 16) catch unreachable);
-            scale *= base;
-            taken += 1;
-        }
-        if (taken == chunk or (end and taken > 0)) {
-            var carry: u64 = value;
-            for (limbs.items) |*limb| {
-                const x = @as(u64, limb.*) * scale + carry;
-                limb.* = @intCast(x % 1_000_000_000);
-                carry = x / 1_000_000_000;
+    var taken: usize = 0;
+    var wanted = (count - 1) % chunk + 1;
+    for (digits) |c| {
+        if (c == '_') continue;
+        value = value << bits | (std.fmt.charToDigit(c, 16) catch unreachable);
+        taken += 1;
+        if (taken < wanted) continue;
+        var carry = value;
+        for (limbs.items) |*limb| {
+            // limb · 2^60 doesn't depend on the carry: its quotient is
+            // computed apart, and the carry (at most 2^60) adds 1 at most.
+            // So the chain from limb to limb is an addition, not a division.
+            const qr = divRemLimb(@as(u128, limb.*) << 60);
+            if (qr.rem >= limb_base - carry) {
+                limb.* = qr.rem - (limb_base - carry);
+                carry = qr.quot + 1;
+            } else {
+                limb.* = qr.rem + carry;
+                carry = qr.quot;
             }
-            while (carry > 0) {
-                try limbs.append(gpa, @intCast(carry % 1_000_000_000));
-                carry /= 1_000_000_000;
-            }
-            value = 0;
-            scale = 1;
-            taken = 0;
         }
-        if (end) break;
+        if (carry > 0) try limbs.append(gpa, carry);
+        value = 0;
+        taken = 0;
+        wanted = chunk;
     }
     if (limbs.items.len == 0) return out.append(gpa, '0');
-    var buf: [9]u8 = undefined;
-    var k = limbs.items.len;
-    const top = std.fmt.bufPrint(&buf, "{d}", .{limbs.items[k - 1]}) catch unreachable;
-    try out.appendSlice(gpa, top);
-    k -= 1;
+    const top = limbs.items[limbs.items.len - 1];
+    var buf: [19]u8 = undefined;
+    try out.appendSlice(gpa, std.fmt.bufPrint(&buf, "{d}", .{top}) catch unreachable);
+    try out.ensureUnusedCapacity(gpa, (limbs.items.len - 1) * 19);
+    var k = limbs.items.len - 1;
     while (k > 0) {
         k -= 1;
-        const part = std.fmt.bufPrint(&buf, "{d:0>9}", .{limbs.items[k]}) catch unreachable;
-        try out.appendSlice(gpa, part);
+        // Nineteen digits, leading zeros kept.
+        var limb = limbs.items[k];
+        const part = out.addManyAsSliceAssumeCapacity(19);
+        var j: usize = 19;
+        while (j > 0) {
+            j -= 1;
+            part[j] = '0' + @as(u8, @intCast(limb % 10));
+            limb /= 10;
+        }
     }
+}
+
+/// 10^19, the largest power of ten in 64 bits. Its top bit is set, as the
+/// division below needs.
+const limb_base: u64 = 10_000_000_000_000_000_000;
+/// floor((2^128 - 1) / limb_base) - 2^64, the reciprocal of Möller and
+/// Granlund ("Improved division by invariant integers", 2011, algorithm 4).
+const limb_reciprocal: u64 = @intCast(std.math.maxInt(u128) / @as(u128, limb_base) - (1 << 64));
+
+/// `x / limb_base` and `x % limb_base` for `x < limb_base * 2^64`, with one
+/// multiplication and no division instruction (Möller and Granlund,
+/// algorithm 4).
+fn divRemLimb(x: u128) struct { quot: u64, rem: u64 } {
+    const hi: u64 = @intCast(x >> 64);
+    const lo: u64 = @truncate(x);
+    const q = @as(u128, limb_reciprocal) * hi +% x;
+    var quot: u64 = @as(u64, @intCast(q >> 64)) +% 1;
+    var rem: u64 = lo -% quot *% limb_base;
+    if (rem > @as(u64, @truncate(q))) {
+        quot -%= 1;
+        rem +%= limb_base;
+    }
+    if (rem >= limb_base) {
+        quot += 1;
+        rem -= limb_base;
+    }
+    return .{ .quot = quot, .rem = rem };
 }
 
 /// Whether `s` is a normalized literal (spec §2): what parsing gives, and
@@ -309,4 +348,73 @@ test "exponents of any length" {
     try std.testing.expect(!isLiteral("1e"));
     try std.testing.expect(!isLiteral("1 "));
     try std.testing.expect(!isLiteral(""));
+}
+
+test "hex literals at the digit limit" {
+    // Expected values from Python's int(x, 16), not from this code.
+    const fs: [829]u8 = @splat('F');
+    const zeros: [828]u8 = @splat('0');
+    const cases = [_][2][]const u8{
+        .{ "0x" ++ fs, "164234964807013028240249441062194481953144051752131477468311245646927324254404654772745904991605240992921002852135344761002405681372336240870169765953973393094296632765013362813020432606625105383474587438786740548166732265307106883232362781112099779703125409164605006026534576320722199331277510996380688506951414287508848272078297365385569618566122144141954400755826896743108898288587874761216724554699771858107112562234232948645902318315401631619183911286592604964139905911776715064657973419327991091490555226633581310625704030770858688577686208120337410217424770322420297186704445945167884103430816997616560035488653171055424185809713956922054293830378903440588851880145740571301935777430587586878950249156453176414254731831060300029768390406158020882745188672430615119994225045597252611017846707424211105293945013943871139451848545539069888856779961794922368444726560389164764991761007570217245649524005137037477216664129769956010017114026614917086286635032197456350937956758343625740535554113535" },
+        .{ "0x1" ++ zeros, "10264685300438314265015590066387155122071503234508217341769452852932957765900290923296619061975327562057562678258459047562650355085771015054385610372123337068393539547813335175813777037914069086467161714924171284260420766581694180202022673819506236231445338072787812876658411020045137458204844437273793031684463392969303017004893585336598101160382634008872150047239181046444306143036742172576045284668735741131694535139639559290368894894712601976198994455412037810258744119486044691541123338707999443218159701664598831914106501923178668036105388007521088138589048145151268574169027871572992756464426062351035002218040823190964011613107122307628393364398681465036803242509108785706370986089411724179934390572278323525890920739441268751860524400384876305171574292026913444999639065349828288188615419214013194080871563371491946215740534096191868053548747612182648027795410024322797811985062973138577853095250321064842326041508110622250626069626663432317892914689512341021933622297396476608783472132096" },
+        .{ "0x69f6C09DA1AcCA28B8cB22AFb6e890f3bDbBCA1fDA1dCfBA2b9de41D3aE2Ce84bdF4F74Aaa9CBeDE4aafb4d5F8E9dfAc4EE644eC37CA7038846aEce9aA4c205DD2c6CadBf3f00D87fA05aeC5d016bCf6750D9ACC24cB85A58A7AcdDAcC208B27dBD530D3A2Ef8dbd4FF7bb85ed7e8fCC1AefDE70eBf6034A33CFC94DB5EEA1Cf00d0ff810BEbB8AAcc57a3C744cdAfd0Faa0B170b5AA4Df1d47b218EB371671EdAE01DDB7c551d4eDFbBce5375477DeEbFAc6314BdD6CeaA32C0608Eb7c3C3B2bE82820Ae6fB45DDB1a5f42adcF2B153c06E967B79F37FCED4F10cEBF5E36e0bdA71DEB26333d39a8FbEbd62ADA4EFdbec59AdD1EcC5EBbB3519975CFAf934bCaBB667894bbfECcA91dDcBbB7ac926E82AFbEac4c848a7c8c3459fEADef96Be7082daDDf1EC5d8391ca582e0B5A13F937aC247AEE849f2AADCEDf04D0fbC5E49c49F918c9b15afa9A9bDb1aE657AD2357cB61fcc97742c442c1729B52D4bbB53a0efC4211bdAe2e1A3adA1Ed98E0b4fC2AbCFd0fd24F8dbc8481ccfdf02cFF27FD05EFabDAA8e8a473b858A36bdaEAd1a99C7970E33D9FbC0b1d1c41A4e9E", "67980365396232502683803674243416942339179550075389972296211036350331617775307298839779484649059770939160930648917474905447333023698907610844126561788690919284833216429415878955579579704236264795105252622153506169246312720197984987754784992280387066990758900581011022893098089727216970598429741167475116164684661517265321931002094245761797782222353805529754531520176023375390704238899926752606700921478357358466171112262578154603875202920977083734199620649412938256283555428492478147729078960167174891257983523824507568331307981388014756520339186540021280524798637293676410045088413636672397195926474745466789644034236724414076429721821234821233190219664701826530170545959989371169160004659639540809542866597550652054185299582004686357961698181790872733397222323041393032568192837400659496914340191350072246021903009904078562339515534844142171146240220435418466518534589663920510106764582184540343716758149357104303470498233652146231416371685759287362802063703689779033626329109290042529706254421662" },
+        .{ "-0xfe14_de6d_3174_ee1b_c354_46ac_4520_13ea_16d1_8e84_0f07_4b76_1a38_7228_6bc2_869d_321f_3c79_ff50_28b9_b87d_f8b4_c591_fb4c_680b_f9b9_9c01_9071_19f5_7774_0972_1697_264f_12aa_bf02_5be1_c4bb_1e97_01a8_b9e3_2a14_40ca_9804_6d26_5f63_33b3_604a_1266_67c5_489d_a5f9_6093_929a_395d_c7b6_833d_a514_46a6_5702_7104_1546_3e33_c87f_9bfc_6988_aced_a4cd_4494_5764_f451_3ac1_63fe_dd01_f3fc_1db8_14c7_cdd1_3640_b4f6_f8d2_13eb_3c7c_8686_6ff8_9f57_0426_30e3_ae24_d684_0d93_4163_1b50_655b_4a8a_9bce_26af_c5c9_c29c_841c_121a_4c91_d98b_55d1_1584_1f5d_f71f_13e3_b143_5d90_5b6e_e78e_29af_31b6_f67e_4817_1478_effa_c0eb_f056_57a1_2b13_9e4c_8383_2b8f_4ecb_7284_99a3_a4b6_25ae_22bd_ef46_867c_8445_8d10_d1c5_c0b2_0b36_5ec0_f945_0215_1511_9345_f878_f3b8_0bca_01ab_8133_7aaf_4e3e_90b5_f1db_9ae3_a5d5_b79e_7fa7_4d92_c534_e9b0_472d_b1d0_056a_7e8f_182f_456d_01d5_4e31_c393_ad1c_3e21_21d1_510d_23f0_2605_8021_4ab8_0094_cd41_2fd5_f031_2532_ea5a_8bf7_8fa4_1d09_c6b4_5c92_b8a8_6203_56ee_1310_b0b4_1449_a41c_22dd_b5fc_55cb_fd1e_1f49_6d5c_bdc9_c030_bbd4_1f2b_c5b1_f98a_469b_c2ed", "-10187761065537403176351455053779399538808051350220629355655982563896027868943753047677653671164589605089368270488473329695553835540344070652090507337292648109448296235901148660442891935317122991850953547957841250099881390120169596597960380894731788613021016990033661722295550333300881122135559514193008819885442668174033527198598298670829232793818133820561641971987129310845333729647613566156233730928016301475266576577188854636165015952444197594882358960235676505028091293736115323988955394311438613023927599271330952133242755703791520736840215747112129171169242356493877910789574558580590859353097114709738813599704315166771013643753685599114466474600926058343492746498847549056456102248045767380162866655137370066995286599073404420810227991854661796928878116039788896286068933286838464082102744644022413847323294613428865737855050226076531450251844862199647001684315988023348709349919229610334708729319636932134256828571801897940242516483790557445670422143376919317321205635955248968918456058605" },
+    };
+    for (cases) |c| try testNormalize(c[0], c[1]);
+}
+
+test "hex and binary literals of every length agree with std.math.big" {
+    // Every length up to the limit crosses each 60-bit chunk boundary of
+    // appendDecimal; std.math.big converts on its own.
+    const gpa = std.testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(829);
+    const random = prng.random();
+    var big: std.math.big.int.Managed = try .init(gpa);
+    defer big.deinit();
+    var literal: std.ArrayList(u8) = .empty;
+    defer literal.deinit(gpa);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    for ([_]u8{ 16, 2 }) |base| {
+        const max: usize = if (base == 16) 829 else 1000;
+        for (1..max + 1) |len| {
+            literal.clearRetainingCapacity();
+            try literal.appendSlice(gpa, if (base == 16) "0x" else "0b");
+            for (0..len) |k| {
+                // All-ones at even lengths: the largest value, every carry.
+                const d = if (len % 2 == 0) base - 1 else random.uintLessThan(u8, base);
+                try literal.append(gpa, if (k == 0 and d == 0) '1' else "0123456789abcdef"[d]);
+            }
+            try big.setString(base, literal.items[2..]);
+            const expected = try big.toString(gpa, 10, .lower);
+            defer gpa.free(expected);
+            out.clearRetainingCapacity();
+            try appendNormalized(gpa, &out, literal.items);
+            try std.testing.expectEqualStrings(expected, out.items);
+        }
+    }
+}
+
+test "divRemLimb agrees with division" {
+    var prng: std.Random.DefaultPrng = .init(19);
+    const random = prng.random();
+    const top = @as(u128, limb_base) << 64;
+    const edges = [_]u128{ 0, 1, limb_base - 1, limb_base, limb_base + 1, top - 1, top - limb_base, top - limb_base - 1 };
+    for (edges) |x| try expectDivRem(x);
+    for (0..100_000) |_| {
+        const quot = random.int(u64);
+        // Remainders near 0 and near limb_base too, where the corrections are.
+        const rem = switch (random.uintLessThan(u8, 3)) {
+            0 => random.uintLessThan(u64, 4),
+            1 => limb_base - 1 - random.uintLessThan(u64, 4),
+            else => random.uintLessThan(u64, limb_base),
+        };
+        try expectDivRem(@as(u128, quot) * limb_base + rem);
+    }
+}
+
+fn expectDivRem(x: u128) !void {
+    const qr = divRemLimb(x);
+    try std.testing.expectEqual(x / limb_base, qr.quot);
+    try std.testing.expectEqual(x % limb_base, qr.rem);
 }
