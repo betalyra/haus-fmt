@@ -8,7 +8,9 @@ through the formatters and value writers: see [Formatters](#formatters); with
 `--schema-check`, through every schema-file checker: see
 [Schema files](#schema-files); with `--build`, `--imports` and `--strings`,
 through the APIs that take no bytes: see [Values built in code](#values-built-in-code),
-[Relative imports](#relative-imports) and [String APIs](#string-apis)). They must agree on every input:
+[Relative imports](#relative-imports) and [String APIs](#string-apis); and
+[`src/timing.ts`](src/timing.ts) times them on hostile inputs: see
+[Timing](#timing)). They must agree on every input:
 accepted with the same values, or rejected. A disagreement is a bug in at
 least one of them, or a gap in the spec.
 
@@ -762,6 +764,81 @@ spec and with each other except:
 | F3 | Rust's `Number::new` and Python's `Number` rejected a literal whose exponent doesn't fit 64 bits (`3E70955681357760880162`, `1e+99999999999999999999`) as `invalid-number`; TypeScript, Go and the JVM build it, and the writers reject it (`exponent-too-large`), as §11 says (a number past a limit is still a number). Only the normalized spelling (`1e9999…`) was built. Fixed: an exponent limit of `u64::MAX` is none in Rust's checks (`Limits::exponent_exceeds`), and Python's parser reads any exponent with the constructors' limits (`UNLIMITED`); unit tests in `rust/haus/tests/values.rs` and `python/tests/test_canonical.py`. |
 | F1 | A tag with an unpaired surrogate (`variant("\uD800")`): TypeScript and Python report `cannot-encode`, Go and the JVM `invalid-tag`. §11 listed both and ordered neither. Decided in spec round 3: `invalid-tag` (a tag is checked before it is encoded); TypeScript and Python fixed, and `--build` and `--strings` expect `invalid-tag`. |
 | F2 | Lean's package resolver calls `import Lib/x` and `import .` `unknown-module`; its schema-file checker and every binding `schema-syntax`. For `Lib/x` the grammar agrees with them ("any other word where a module belongs (foo/bar) is a syntax error"); for `.` alone its comment reads the other way ("one that starts with "." but not with "./" or "../" … is unknown-module"), while every checker makes `..` and `.x` `unknown-module` and `.` `schema-syntax`. Decided in spec round 3: `schema-syntax` for both (errors.haus, grammar); Lean's resolver fixed, and `--imports` counts them again. |
+
+## Timing
+
+[`src/timing.ts`](src/timing.ts) checks spec §7 "Work" (rule
+`limits.work.proportional`): parsing and the canonical form take time
+O(*n* log *n*) in their input, whatever the input. It runs each binding's
+runner (parse, `--canonical`, `--stream`; the protocol above, one case per
+call; TypeScript through [`src/ts-runner.ts`](src/ts-runner.ts), the same
+runner as a program of its own) on families of hostile documents that grow
+step by step, and fails a family when the time grows clearly faster than
+the input. It compares no results: a document that gives another outcome
+than the family expects (accepted, or rejected with a code) is only noted.
+
+```sh
+node fuzz/src/timing.ts --quick                     # every runner that is built (CI's setting)
+node fuzz/src/timing.ts --runners rust,go --families keys-murmur,hex-length --modes canonical
+node fuzz/src/timing.ts --max 32M --timeout 120     # bigger documents; default 64K → 8M, 60 s a call
+node fuzz/src/timing.ts --list                      # the families
+node fuzz/src/timing.ts --show keys-murmur --min 1K # one family's document, to look at
+node fuzz/src/timing.ts --program ocaml=PATH        # a runner built elsewhere
+```
+
+| Families | |
+|---|---|
+| Keys | many keys in one record (`keys-many`); keys that collide under `h = 31·h + c`, Java's `String.hashCode` (`keys-collide`), and in MurmurHash3 whatever its seed, OCaml's `Hashtbl.hash` among others (`keys-murmur`: 8-byte segments in two spellings with one hash, 2^20 keys); keys sharing a 200-character prefix; a duplicate key after all of them (`dup-late`, `dup-late-murmur`); one key or tag of *n* characters |
+| Numbers | many literals at the limits (829 hex digits, 1000 digits, exponents ±6144), and, with the bytes fixed, literals whose length or exponent doubles up to the limit (`hex-length`, `decimal-length`, `fraction-length`, `exponent-size`): the work per byte must stay flat |
+| Strings | one long string, of escapes only, of 2- to 4-byte characters; a block string of many lines; a long byte string |
+| Shape | wide arrays and payloads, many lines, many top-level values, many comments, block comments nested *n* deep (they have no depth limit); an error at the end of a long line or of many lines (its place is counted); values nested 256 deep, doubling the depth with the bytes fixed (`depth`), and one level past the limit around *n* bytes (`deep-past`: rejected at once) |
+
+**Measuring.** Each call pays the start of its process (a JVM, Python,
+Node), which would flatten the ratios at small sizes. So a tiny document
+(`0`) is timed three times first, the runner's baseline, and its fastest
+time is subtracted from every run: what is left is the work. A step whose
+work is near or above the floor is timed three times and the fastest
+counts (noise only adds time); while the work is tiny, one run, and the
+sizes grow fourfold.
+
+**Judging.** The ratio of a step is how its work grew against the step
+before, scaled to a doubling of the input: 2 is linear, about 2.1–2.2 is
+*n* log *n* at these sizes, 4 is quadratic. For the families that keep the
+bytes fixed it is the growth of the work per byte as the parameter doubles,
+on the same scale (flat is 2). A ratio counts (is *judged*) only when both
+steps did at least 25 ms of work (`--floor`): below that, start-up noise,
+JITs and caches decide it. A family fails when two judged steps in a row
+have a ratio above 3: one high ratio is often a garbage collection, two in a
+row are not, and a quadratic binding gives 4 at every step. A suspected
+failure is timed again (three runs of the last three steps) before it
+counts. A step that runs out of time where the step before predicted far
+less fails too; a family stops growing at its first failure or crash, and
+before a step that would take about half the time limit (a warning, not a
+failure, when the last ratio was above 3: rerun it with a larger `--timeout`
+or a smaller `--min` to confirm).
+
+**Safety.** One runner call at a time, never in parallel. Each call has a
+time limit (`--timeout`, SIGKILL) and a memory watchdog: the resident memory
+of the runner's process tree is read every 100 ms (Linux: `/proc`; macOS:
+libproc's `proc_pid_rusage` through one `python3` helper, the larger of the
+resident size and the footprint, which counts compressed and swapped pages;
+else `ps`), and the tree is killed above `--rss` MB (1500 by default):
+macOS caps no process's memory, and swapping hurts the machine. A kill for
+memory is a warning, not a failure. Without a way to read memory the run
+stops, unless `--rss 0`. Documents go to one temporary directory, removed at
+the end.
+
+`--quick` (CI): sizes 256K → 1M, every other parameter, one run per step,
+10 s a call, a family stops after two judged steps that pass; parse mode
+only for the rejected documents (canonical mode parses the accepted ones,
+with less output to print). On a laptop (M-series): Rust, Go and Zig about
+5 s each, Swift 10 s, OCaml and Roc 15 s, the JVM 30 s, Lean 40 s,
+TypeScript 45 s, Python 70 s; all ten about 4 minutes.
+
+The rule-language engines' worst cases ([`src/rule-hostile.ts`](src/rule-hostile.ts))
+are still checked only by a fixed time limit in `rule-diff.ts`; they are
+the next families (rules files whose cost budget doubles, timed through the
+rule runners).
 
 ## When it finds something
 

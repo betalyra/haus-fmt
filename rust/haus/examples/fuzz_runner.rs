@@ -23,6 +23,13 @@ use serde_json::{Map, Value as Json, json};
 use std::io::{BufWriter, Write};
 use std::{env, fs};
 
+/// A JSON object of the given members. Not `json!` around a computed value:
+/// `json!` serializes such a value again (`to_value`), which copies the whole
+/// subtree at every level, quadratic in the depth (the timing suite found it).
+fn object<const N: usize>(members: [(&str, Json); N]) -> Json {
+    Json::Object(members.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
 fn canonical(v: &Value) -> Json {
     match v {
         Value::String(s) => json!(s.as_str()),
@@ -30,11 +37,11 @@ fn canonical(v: &Value) -> Json {
         Value::Bytes(b) => json!({ "bytes": b.iter().map(|x| format!("{x:02x}")).collect::<String>() }),
         Value::Array(items) => Json::Array(items.iter().map(canonical).collect()),
         Value::Record(fields) => {
-            json!({ "rec": fields.iter().map(|(k, v)| (k.clone(), canonical(v))).collect::<Map<_, _>>() })
+            object([("rec", Json::Object(fields.iter().map(|(k, v)| (k.clone(), canonical(v))).collect::<Map<_, _>>()))])
         }
         Value::Variant { tag, args } if args.is_empty() => json!({ "tag": tag.as_str() }),
         Value::Variant { tag, args } => {
-            json!({ "tag": tag.as_str(), "args": args.iter().map(canonical).collect::<Vec<_>>() })
+            object([("tag", json!(tag.as_str())), ("args", Json::Array(args.iter().map(canonical).collect()))])
         }
     }
 }
