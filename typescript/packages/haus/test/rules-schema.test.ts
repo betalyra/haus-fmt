@@ -171,6 +171,66 @@ describe("rules in schema files: codecs", () => {
   })
 })
 
+describe("rules in schema files: nested ruled types with codecs (spec §7, \"Work\")", () => {
+  const NODE = `type Node = closed < Node Int64 (Array Node) >
+  by "a tree of counts"
+  where Node(n, _): n in 0..9 otherwise "a count is a digit"
+  ok  Node(1, [])
+  bad Node(10, [])
+`
+  type Node<N> = { readonly _tag: "Node"; readonly values: readonly [N, readonly Node<N>[]] }
+  const plain = ok(Schema.compile(ok(Sources.make("app.schema.haus", { "app.schema.haus": NODE }))))
+  // Int64 as a JS number: every Node reaches a codec, so each rule is handed the value decoded without it.
+  const asNumber = Codec.make(TypeHandle.make<Const<bigint>>("prelude#Int64"), {
+    decode: (n) => Result.succeed(Number(n)),
+    encode: (n: number) => Result.succeed(BigInt(n)),
+  })
+  const coded = ok(Schema.withCodec(plain, asNumber))
+  const NodeT = TypeHandle.make("./app#Node")
+  const DEEP = { maxDepth: 512 }
+  /** `depth` Nodes of 1, each the one child of the one before, around Nodes of `leaves`. */
+  const chain = <N>(depth: number, leaves: readonly number[], n: (x: number) => N): Node<N> => {
+    let x: Node<N> = { _tag: "Node", values: [n(1), leaves.map((l) => ({ _tag: "Node", values: [n(l), []] }))] }
+    for (let i = 1; i < depth; i++) x = { _tag: "Node", values: [n(1), [x]] }
+    return x
+  }
+
+  it("decodes a ruled type inside another for its rule once, not again for each ruled type around it", () => {
+    // 160 ruled Nodes over 500 more: within the default step budgets, as without a codec
+    // (before, each Node decoded everything inside it again for its rule).
+    const x = chain(160, Array(500).fill(2), BigInt)
+    const text = ok(Schema.stringify(plain, NodeT, x as never, DEEP))
+    const json = ok(Schema.toJson(plain, NodeT, x as never, DEEP))
+    const y = chain(160, Array(500).fill(2), Number)
+    expect(ok(Schema.decode(coded, NodeT, text, DEEP))).toEqual(y)
+    expect(ok(Schema.fromJson(coded, NodeT, json, DEEP))).toEqual(y)
+    // Encoding decodes the value written back for the rules: within 16 steps per value too.
+    const budget = { ...DEEP, maxSteps: 16 * 3 * (160 + 501) + 1024 }
+    for (const [s, v] of [[plain, x], [coded, y]] as const) {
+      expect(ok(Schema.stringify(s, NodeT, v as never, budget))).toBe(text)
+      expect(ok(Schema.toJson(s, NodeT, v as never, budget))).toBe(json)
+    }
+  })
+
+  it("rejects a rule failing deep inside the same with and without codecs", () => {
+    const bad = `${"Node(1, [".repeat(39)}Node(1, [Node(2, []), Node(12, [])])${"])".repeat(39)}`
+    const goodJson = ok(Schema.toJson(plain, NodeT, chain(40, [2, 3], BigInt) as never, DEEP))
+    const badJson = goodJson.replace('"3"', '"12"')
+    expect(badJson).not.toBe(goodJson)
+    // The 39 Nodes around the one with the leaves, then its second leaf.
+    const at = (step: string) => `$${step.repeat(39)}[1][1]`
+    for (const s of [plain, coded]) {
+      expect(outcome(Schema.decode(s, NodeT, bad, DEEP))).toBe(`rule-rejected | ${at("[1][0]")} | ./app#Node | a count is a digit`)
+      expect(outcome(Schema.fromJson(s, NodeT, badJson, DEEP))).toBe(`rule-rejected | ${at(".values[1][0]").replace(/\[1\]\[1\]$/, ".values[1][1]")} | ./app#Node | a count is a digit`)
+    }
+    // Host values whose second leaf is written Node(12, []): cannot-encode at the same place.
+    for (const [s, v] of [[plain, chain(40, [2, 12], BigInt)], [coded, chain(40, [2, 12], Number)]] as const) {
+      expect(outcome(Schema.encode(s, NodeT, v as never, DEEP))).toBe(`cannot-encode | ${at("[1][0]")} |  | a count is a digit`)
+      expect(outcome(Schema.toJson(s, NodeT, v as never, DEEP))).toBe(`cannot-encode | ${at("[1][0]")} |  | a count is a digit`)
+    }
+  })
+})
+
 /** The error of loading `text` as a schema file: `code line:column`, or "ok". */
 const load = (text: string): string => {
   try {

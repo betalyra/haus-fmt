@@ -97,26 +97,55 @@ const codecReach = (byId: ReadonlyMap<string, Codec>): { readonly instance: (ins
 
 /**
  * A type with a rule whose parts have codecs (rules.md §2.3, spec §13.4): the
- * value is decoded with them (`schema`), and again without any (`plain`, the
- * type's schema without codecs), which is what the rule is handed. So an
- * inner type's codec never changes what the rule sees. A value the rule
- * rejects is `rule-rejected` (encoding: `cannot-encode`).
+ * value is decoded with them (`schema`), and again without any (`checked`,
+ * the type's schema without codecs, with its rule), which is what the rule is
+ * handed. So an inner type's codec never changes what the rule sees. A value
+ * the rule rejects is `rule-rejected` (encoding: `cannot-encode`).
+ * (Encoding, the value written is decoded back for the rule.)
  */
-const ruled = (schema: h.AnySchema, plain: h.AnySchema, type: string, rule: RuleCheck): h.AnySchema =>
+const ruled = (schema: h.AnySchema, checked: h.AnySchema): h.AnySchema =>
   h.withStandard<unknown, Omit<h.AnySchema, "~standard">>({
     expected: schema.expected,
     json: schema.json,
     decode: (v, at) => {
       const host: unknown = schema.decode(v, at)
-      const why = rule(plain.decode(v, at))
-      return why === undefined ? host : at.ruleRejected(type, why)
+      checked.decode(v, at)
+      return host
     },
     encode: (host, at) => {
       const v = schema.encode(host, at)
-      const why = rule(plain.decode(v, at))
-      return why === undefined ? v : at.ruleRejected(type, why)
+      checked.decode(v, at)
+      return v
     },
   })
+
+/**
+ * A type's schema without codecs and with its rule, as `ruled` decodes a
+ * value for its rule: each value it decoded and whose rule accepted it is
+ * kept for the rest of the call (`Context.checked`), by input and depth. The
+ * same input at the same depth decodes to the same value, so a ruled type
+ * inside another, decoded for its own rule already, is not decoded again for
+ * each ruled type around it (spec §7, "Work"). Only accepted values are kept,
+ * so errors, and their order, are the same as without.
+ */
+const remembered = (schema: h.AnySchema): h.AnySchema => {
+  const self: h.AnySchema = h.withStandard<unknown, Omit<h.AnySchema, "~standard">>({
+    expected: schema.expected,
+    json: schema.json,
+    decode: (v, at) => {
+      const checked = (at.context.checked ??= new Map())
+      let byInput = checked.get(self)
+      if (byInput === undefined) checked.set(self, (byInput = new Map()))
+      const known = byInput.get(v)
+      if (known !== undefined && known.depth === at.depth) return known.value
+      const value: unknown = schema.decode(v, at)
+      byInput.set(v, { depth: at.depth, value })
+      return value
+    },
+    encode: (a, at) => schema.encode(a, at),
+  })
+  return self
+}
 
 /** A file's schemas, built with some codecs (or none). */
 export interface Builder {
@@ -127,12 +156,17 @@ export interface Builder {
 /**
  * The schemas of a file's types with `byId`'s codecs. With codecs, `plain`
  * are the schemas without: a type whose parts have no codec is plain's, and a
- * type with a rule is handed plain's value (`ruled`).
+ * type with a rule is handed the value the schemas without codecs decode
+ * (`ruled`), from schemas of their own that keep what they decoded for the
+ * call (`remember`, `remembered`).
  */
-export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined): Builder => {
+export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined, remember = false): Builder => {
   const built = new Map<Instance, h.AnySchema>()
   const building = new Set<Instance>()
   const reaches = plain === undefined ? undefined : codecReach(byId)
+  /** With codecs: the schemas without, whose ruled types keep what they decoded for the call. Built when first needed. */
+  let forRules: Builder | undefined
+  const ruleSchema = (inst: Instance): h.AnySchema => (forRules ??= builder(new Map(), ruleFor, undefined, true)).ref(inst)
   /** The schema with the codec for `id` applied, if one is set. */
   const withCodec = (id: string, schema: h.AnySchema): h.AnySchema => byId.get(id)?.apply(schema) ?? schema
 
@@ -150,7 +184,10 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
     if (plain !== undefined && !reaches!.type(inst.body)) checked = plain.ref(inst)
     else {
       const body = build(inst.body)
-      checked = rule === undefined ? body : plain === undefined ? h.ruleChecked(body, inst.definition.id, rule) : ruled(body, plain.build(inst.body), inst.definition.id, rule)
+      checked = rule === undefined ? body
+        : plain !== undefined ? ruled(body, ruleSchema(inst))
+        : remember ? remembered(h.ruleChecked(body, inst.definition.id, rule))
+        : h.ruleChecked(body, inst.definition.id, rule)
     }
     const schema = inst.args.length === 0 ? withCodec(inst.definition.id, checked) : checked
     building.delete(inst)
