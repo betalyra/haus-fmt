@@ -393,7 +393,6 @@ fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn
                     )
                 })
                 .collect::<HashMap<_, _>>();
-            let package_crate = unit.package.as_deref().map(krate);
             // The checks of the rules of every type with one, by id.
             let rules: Vec<Codec> = ruled
                 .iter()
@@ -407,7 +406,6 @@ fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn
                 rules: &rules,
                 check_codecs: u == 0,
                 copy: unit.package.is_some(),
-                package_crate: package_crate.as_deref(),
             };
             let items = codegen::generate(&unit.file, &input).map_err(|e| {
                 let e = Error::from(e);

@@ -72,13 +72,9 @@ pub struct Input<'a> {
     pub check_codecs: bool,
     /// Whether the file is the application's copy of a package's types (the
     /// codec closure): its types keep their names, as the codecs' inputs.
+    /// A copied type's rule sees the value the schema decoded, which the
+    /// codecs inside it don't change (packages.md §6).
     pub copy: bool,
-    /// For a copy of a package's types, the path of the package's crate
-    /// (`haus_geo`), whose types are the package's without the
-    /// application's codecs: a copied type's rule is checked on its
-    /// crate's type, so that no codec inside it changes what the rule sees
-    /// (packages.md §6).
-    pub package_crate: Option<&'a str>,
 }
 
 pub(crate) use crate::schema::unknown_type;
@@ -181,18 +177,22 @@ fn rust_path(path: &str) -> Option<TokenStream> {
 /// `inside`, the type (a copy of a package's) whose other codecs run first,
 /// from the inside out (spec §13.4).
 fn coded(codec: &TokenStream, inside: Option<&TokenStream>) -> Rs {
-    let (de, from_json) = match inside {
-        Some(path) => (
-            quote!(::haus::de::codec_inside_out::<#codec, #path>),
-            quote!(::haus::json::de::codec_inside_out::<#codec, #path>),
-        ),
-        None => (quote!(::haus::de::codec::<#codec>), quote!(::haus::json::de::codec::<#codec>)),
+    let helper = |name: &str| {
+        let (name, value) = (format_ident!("{name}"), format_ident!("{name}_value"));
+        let generics = match inside {
+            Some(path) => quote!(<#codec, #path>),
+            None => quote!(<#codec>),
+        };
+        (quote!(#name::#generics), quote!(#value::#generics))
     };
+    let (de, de_value) = helper(if inside.is_some() { "codec_inside_out" } else { "codec" });
     Rs {
         ty: quote!(<#codec as ::haus::Codec>::Target),
-        de: Fun::Path(de),
+        de: Fun::Path(quote!(::haus::de::#de)),
+        de_value: Fun::Path(quote!(::haus::de::#de_value)),
         en: Fun::Path(quote!(::haus::ser::codec::<#codec>)),
-        from_json: Fun::Path(from_json),
+        from_json: Fun::Path(quote!(::haus::json::de::#de)),
+        from_json_value: Fun::Path(quote!(::haus::json::de::#de_value)),
         to_json: Fun::Path(quote!(::haus::json::ser::codec::<#codec>)),
         shadow: quote!(<#codec as ::haus::Codec>::Base),
     }
@@ -204,21 +204,30 @@ fn coded_ruled(codec: &TokenStream, rule: &TokenStream) -> Rs {
     Rs {
         ty: quote!(<#codec as ::haus::Codec>::Target),
         de: Fun::Path(quote!(::haus::de::codec_ruled::<#codec, #rule>)),
+        de_value: Fun::Path(quote!(::haus::de::codec_ruled_value::<#codec, #rule>)),
         en: Fun::Path(quote!(::haus::ser::codec_ruled::<#codec, #rule>)),
         from_json: Fun::Path(quote!(::haus::json::de::codec_ruled::<#codec, #rule>)),
+        from_json_value: Fun::Path(quote!(::haus::json::de::codec_ruled_value::<#codec, #rule>)),
         to_json: Fun::Path(quote!(::haus::json::ser::codec_ruled::<#codec, #rule>)),
         shadow: quote!(<#codec as ::haus::Codec>::Base),
     }
 }
 
 /// `rs` with the rule at `rule` checked on the values it decodes
-/// and encodes (packages.md §6): `rule-rejected` and `cannot-encode`.
+/// and encodes (packages.md §6): `rule-rejected` and `cannot-encode`. It
+/// is checked on the value the schema decoded, built as it decodes.
 fn ruled(rs: Rs, rule: &TokenStream) -> Rs {
-    let (de, en, from) = (rs.de.call(quote!(x)), rs.en.encode(quote!(x)), rs.from_json.read(quote!(x)));
+    let (de, en, from) = (rs.de_value.call(quote!(x)), rs.en.encode(quote!(x)), rs.from_json_value.read(quote!(x)));
+    let (de, from) = (
+        quote!(::haus::de::ruled_value::<#rule, _>(#de, __d)),
+        quote!(::haus::de::ruled_value::<#rule, _>(#from, __d)),
+    );
     Rs {
-        de: Fun::Expr(quote!(#de.and_then(|__v| ::haus::de::ruled::<#rule, _>(__v, __d)))),
+        de: Fun::Expr(quote!(#de.map(|(x, _)| x))),
+        de_value: Fun::Expr(de),
         en: Fun::Expr(quote!(#en.and_then(|__v| ::haus::ser::ruled::<#rule>(__v, __e)))),
-        from_json: Fun::Expr(quote!(#from.and_then(|__v| ::haus::de::ruled::<#rule, _>(__v, __d)))),
+        from_json: Fun::Expr(quote!(#from.map(|(x, _)| x))),
+        from_json_value: Fun::Expr(from),
         to_json: Fun::Expr(quote!(::haus::json::ser::ruled::<#rule, _>(x, __e))),
         ..rs
     }
@@ -411,12 +420,16 @@ impl Fun {
 /// A Rust type, how to decode it from `x: &Value` and encode `x: &T`, and
 /// how to read it from `x: &Json` and write `x: &T` as schema-based JSON. Encoding
 /// and writing also take `__e: ::haus::Encoder`, and decoding and reading
-/// JSON `__d: ::haus::Decoder`, which count the depth.
+/// JSON `__d: ::haus::Decoder`, which count the depth. `de_value` and
+/// `from_json_value` decode and read it with the value the schema decoded
+/// (`::haus::de::Seen`), which the rules around it are checked on.
 struct Rs {
     ty: TokenStream,
     de: Fun,
+    de_value: Fun,
     en: Fun,
     from_json: Fun,
+    from_json_value: Fun,
     to_json: Fun,
     /// `ty` with every codec's target replaced by its base type: a type that
     /// implements `FromJson` and `ToJson`, and says whether the JSON can be `null`.
@@ -433,8 +446,10 @@ impl Rs {
     fn named(ty: TokenStream, shadow: TokenStream) -> Rs {
         Rs {
             de: Fun::Path(quote!(<#ty as ::haus::Decode>::decode_with)),
+            de_value: Fun::Path(quote!(<#ty as ::haus::Decode>::decode_with_value)),
             en: Fun::Path(quote!(::haus::Encode::encode_with)),
             from_json: Fun::Path(quote!(<#ty as ::haus::FromJson>::from_json_with)),
+            from_json_value: Fun::Path(quote!(<#ty as ::haus::FromJson>::from_json_with_value)),
             to_json: Fun::Path(quote!(::haus::ToJson::to_json_with)),
             ty,
             shadow,
@@ -450,14 +465,20 @@ impl Rs {
     /// A container with helpers `::haus::de::<helper>`, `::haus::ser::<helper>`
     /// and the same in `::haus::json`.
     fn container(ty: TokenStream, shadow: TokenStream, helper: &str, items: &[&Rs]) -> Rs {
-        let helper = format_ident!("{helper}");
+        let (helper, value) = (format_ident!("{helper}"), format_ident!("{helper}_value"));
         let (de, en): (Vec<_>, Vec<_>) = items.iter().map(|r| (r.de.value(), r.en.encoder())).unzip();
         let (from, to): (Vec<_>, Vec<_>) = items.iter().map(|r| (r.from_json.reader(), r.to_json.encoder())).unzip();
+        let (de_value, from_value): (Vec<_>, Vec<_>) =
+            items.iter().map(|r| (r.de_value.value(), r.from_json_value.reader())).unzip();
         Rs {
             ty,
             de: Fun::Expr(quote!(::haus::de::#helper(x, __d, #(#de),*))),
+            de_value: Fun::Expr(quote!(::haus::de::#value(::haus::de::#helper(x, __d, #(#de_value),*), __d))),
             en: Fun::Expr(quote!(::haus::ser::#helper(x, __e, #(#en),*))),
             from_json: Fun::Expr(quote!(::haus::json::de::#helper(x, __d, #(#from),*))),
+            from_json_value: Fun::Expr(
+                quote!(::haus::de::#value(::haus::json::de::#helper(x, __d, #(#from_value),*), __d)),
+            ),
             to_json: Fun::Expr(quote!(::haus::json::ser::#helper(x, __e, #(#to),*))),
             shadow,
         }
@@ -465,11 +486,14 @@ impl Rs {
 
     fn boxed(self) -> Rs {
         let (ty, shadow, de, from) = (self.ty, self.shadow, self.de.call(quote!(x)), self.from_json.read(quote!(x)));
+        let (de_value, from_value) = (self.de_value.call(quote!(x)), self.from_json_value.read(quote!(x)));
         Rs {
             ty: quote!(::std::boxed::Box<#ty>),
             de: Fun::Expr(quote!(#de.map(::std::boxed::Box::new))),
+            de_value: Fun::Expr(quote!(::haus::de::boxed_value(#de_value))),
             en: Fun::Expr(self.en.encode(quote!(&**x))),
             from_json: Fun::Expr(quote!(#from.map(::std::boxed::Box::new))),
+            from_json_value: Fun::Expr(quote!(::haus::de::boxed_value(#from_value))),
             to_json: Fun::Expr(self.to_json.encode(quote!(&**x))),
             shadow: quote!(::std::boxed::Box<#shadow>),
         }
@@ -496,20 +520,12 @@ impl FieldRs {
         }
     }
 
-    /// `name: r.required("key", decode)?`.
-    fn de(&self) -> TokenStream {
-        self.read(self.rs.de.value())
-    }
-
-    /// `name: r.required("key", from_json)?`, `r` being a JSON object.
-    fn read_json(&self) -> TokenStream {
-        self.read(self.rs.from_json.reader())
-    }
-
-    fn read(&self, f: TokenStream) -> TokenStream {
-        let (name, key) = (&self.name, &self.key);
+    /// `r.required("key", f)` or `r.optional("key", f)`, `r` being a
+    /// record or a JSON object, read as `reading` reads.
+    fn read(&self, reading: Reading) -> TokenStream {
+        let (key, f) = (&self.key, reading.of(&self.rs).value());
         let how = format_ident!("{}", if self.optional { "optional" } else { "required" });
-        quote!(#name: r.#how(#key, #f)?)
+        quote!(r.#how(#key, #f))
     }
 
     /// The entry for `ser::record`: `place` is the field (`self.name`), or a
@@ -610,14 +626,11 @@ struct Item<'a> {
     /// Its attributes: `@deprecated` becomes `#[deprecated]`.
     attrs: &'a [Attribute],
     at: At<'a>,
-    /// The check of its rule, if it has one: its `Decode`
-    /// and `Encode` check it (packages.md §6).
+    /// The check of its rule, if it has one: its `Decode` and `Encode`
+    /// check it (packages.md §6), decoding on the value the schema decoded,
+    /// built as it decodes, free of codecs (in a copy of a package's types
+    /// too: the codecs inside give their base types' values).
     rule: Option<TokenStream>,
-    /// For a type with a rule in a copy of a package's types: the package's
-    /// crate's type, which decoding checks the rule on (the value the schema
-    /// decoded, without the application's codecs inside it), and whether
-    /// that type checks the rule itself.
-    original: Option<(TokenStream, bool)>,
 }
 
 impl Item<'_> {
@@ -641,83 +654,42 @@ impl Item<'_> {
         quote!(#doc #deprecated)
     }
 
-    /// The type definition, after `header`, its `Decode` and `Encode`
-    /// implementations, and its `FromJson` and `ToJson` ones (`json`).
-    fn implement(
-        &self,
-        header: TokenStream,
-        definition: TokenStream,
-        decode: TokenStream,
-        encode: TokenStream,
-        json: Json,
-    ) -> TokenStream {
+    /// The type definition, after `header`, and its implementations of
+    /// `Decode`, `Encode`, `FromJson` and `ToJson`, with `bodies`.
+    fn implement(&self, header: TokenStream, definition: TokenStream, bodies: Bodies) -> TokenStream {
         let (name, g) = (&self.name, self.generics());
         let (de_g, en_g) = (self.bounded("Decode"), self.bounded("Encode"));
         let (from_g, to_g) = (self.bounded("FromJson"), self.bounded("ToJson"));
-        let Json { from, to, nullable } = json;
+        let Bodies { decode, decode_value, encode, from, from_value, to, nullable } = bodies;
         // The rule, on the value the schema decoded (packages.md §6).
-        let (decode, encode, from, to) = match (&self.rule, &self.original) {
-            (None, _) => (decode, encode, from, to),
-            (Some(rule), None) => (
+        let (decode, decode_value, encode, from, from_value, to) = match &self.rule {
+            None => (decode, decode_value, encode, from, from_value, to),
+            Some(rule) => (
+                quote!(<Self as ::haus::Decode>::decode_with_value(v, __d).map(|(x, _)| x)),
                 quote! {
-                    let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #decode };
-                    ::haus::de::ruled::<#rule, Self>(shape?, __d)
+                    let shape: ::std::result::Result<::haus::de::Seen<Self>, ::haus::DecodeError> = { #decode_value };
+                    ::haus::de::ruled_value::<#rule, Self>(shape, __d)
                 },
                 quote! {
                     let value: ::std::result::Result<::haus::Value, ::haus::EncodeError> = { #encode };
                     ::haus::ser::ruled::<#rule>(value?, __e)
                 },
+                quote!(<Self as ::haus::FromJson>::from_json_with_value(j, __d).map(|(x, _)| x)),
                 quote! {
-                    let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #from };
-                    ::haus::de::ruled::<#rule, Self>(shape?, __d)
+                    let shape: ::std::result::Result<::haus::de::Seen<Self>, ::haus::DecodeError> = { #from_value };
+                    ::haus::de::ruled_value::<#rule, Self>(shape, __d)
                 },
                 quote! {
-                    ::haus::Encode::encode_with(self, __e)?;
+                    let __e = ::haus::json::ser::rules_checked(self, __e)?;
                     #to
                 },
             ),
-            // A copy of a package's type: the codecs inside it run first, at
-            // their own places, then the rule is checked on the package's own
-            // type, which the codecs don't change.
-            (Some(rule), Some((original, checks_itself))) => {
-                let (check, check_json) = match checks_itself {
-                    true => (
-                        quote!(<#original as ::haus::Decode>::decode_with(v, __d)?;),
-                        quote!(<#original as ::haus::FromJson>::from_json_with(j, __d)?;),
-                    ),
-                    false => (
-                        quote!(::haus::de::ruled::<#rule, #original>(<#original as ::haus::Decode>::decode_with(v, __d)?, __d)?;),
-                        quote!(::haus::de::ruled::<#rule, #original>(<#original as ::haus::FromJson>::from_json_with(j, __d)?, __d)?;),
-                    ),
-                };
-                (
-                    quote! {
-                        let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #decode };
-                        let shape = shape?;
-                        #check
-                        Ok(shape)
-                    },
-                    quote! {
-                        let value: ::std::result::Result<::haus::Value, ::haus::EncodeError> = { #encode };
-                        ::haus::ser::ruled::<#rule>(value?, __e)
-                    },
-                    quote! {
-                        let shape: ::std::result::Result<Self, ::haus::DecodeError> = { #from };
-                        let shape = shape?;
-                        #check_json
-                        Ok(shape)
-                    },
-                    quote! {
-                        ::haus::Encode::encode_with(self, __e)?;
-                        #to
-                    },
-                )
-            }
         };
         let (from_null, to_null) = match nullable {
             Some((from, to)) => (quote!(const NULLABLE: bool = #from;), quote!(const NULLABLE: bool = #to;)),
             None => (quote!(), quote!()),
         };
+        let seen = quote!(::std::result::Result<::haus::de::Seen<Self>, ::haus::DecodeError>);
         quote! {
             #header
             #[derive(Debug, Clone, PartialEq)]
@@ -729,6 +701,11 @@ impl Item<'_> {
                 #[allow(unused_variables)]
                 fn decode_with(v: &::haus::Value, __d: ::haus::Decoder) -> ::std::result::Result<Self, ::haus::DecodeError> {
                     #decode
+                }
+
+                #[allow(unused_variables)]
+                fn decode_with_value(v: &::haus::Value, __d: ::haus::Decoder) -> #seen {
+                    #decode_value
                 }
             }
 
@@ -746,6 +723,11 @@ impl Item<'_> {
                 fn from_json_with(j: &::haus::Json, __d: ::haus::Decoder) -> ::std::result::Result<Self, ::haus::DecodeError> {
                     #from
                 }
+
+                #[allow(unused_variables)]
+                fn from_json_with_value(j: &::haus::Json, __d: ::haus::Decoder) -> #seen {
+                    #from_value
+                }
             }
 
             #[allow(deprecated)]
@@ -759,12 +741,141 @@ impl Item<'_> {
     }
 }
 
-/// The bodies of `FromJson::from_json_with` (of `j: &Json` and `__d`) and `ToJson::to_json_with`,
-/// and `NULLABLE` in each if it isn't false.
-struct Json {
+/// The bodies of a type's implementations: `Decode::decode_with` and
+/// `decode_with_value` (of `v: &Value` and `__d`), `Encode::encode_with`
+/// (of `__e`), `FromJson::from_json_with` and `from_json_with_value` (of
+/// `j: &Json` and `__d`) and `ToJson::to_json_with`; and `NULLABLE` in
+/// `FromJson` and `ToJson`, if it isn't false.
+struct Bodies {
+    decode: TokenStream,
+    decode_value: TokenStream,
+    encode: TokenStream,
     from: TokenStream,
+    from_value: TokenStream,
     to: TokenStream,
     nullable: Option<(TokenStream, TokenStream)>,
+}
+
+/// What a decoder's body reads: haus (`v`) or schema-based JSON (`j`), and
+/// whether it gives the value the schema decoded too (`decode_with_value`,
+/// `from_json_with_value`), built from its parts' values.
+#[derive(Clone, Copy)]
+struct Reading {
+    json: bool,
+    seen: bool,
+}
+
+impl Reading {
+    /// The bodies of `decode_with`, `decode_with_value`, `from_json_with`
+    /// and `from_json_with_value`, made by `body`.
+    fn bodies(body: impl Fn(Reading) -> TokenStream) -> [TokenStream; 4] {
+        [(false, false), (false, true), (true, false), (true, true)].map(|(json, seen)| body(Reading { json, seen }))
+    }
+
+    /// How it reads a value of `rs`.
+    fn of(self, rs: &Rs) -> &Fun {
+        match (self.json, self.seen) {
+            (false, false) => &rs.de,
+            (false, true) => &rs.de_value,
+            (true, false) => &rs.from_json,
+            (true, true) => &rs.from_json_value,
+        }
+    }
+
+    /// `Ok(made)`; with the value the schema decoded, which `value` builds
+    /// (an `R<Option<Value>>`), `Ok((made, value))`.
+    fn ok(self, made: TokenStream, value: TokenStream) -> TokenStream {
+        match self.seen {
+            false => quote!(::std::result::Result::Ok(#made)),
+            true => quote!({
+                let __value = #value?;
+                ::std::result::Result::Ok((#made, __value))
+            }),
+        }
+    }
+
+    /// The fields `fs` read from `r` (a record or a JSON object), then
+    /// `ctor { … }`; its value is built by `value` from an array of the
+    /// fields' values (`("key", Some(value))`, `None` for a field missing).
+    fn fields(self, fs: &[FieldRs], ctor: TokenStream, value: impl FnOnce(TokenStream) -> TokenStream) -> TokenStream {
+        let names = fs.iter().map(|f| &f.name);
+        if !self.seen {
+            let read = fs.iter().map(|f| f.read(self));
+            return self.ok(quote!(#ctor { #(#names: #read?),* }), quote!());
+        }
+        let (xs, vs) = (numbered("__x", fs.len()), numbered("__v", fs.len()));
+        let reads = fs.iter().zip(xs.iter().zip(&vs)).map(|(f, (x, v))| {
+            let read = f.read(self);
+            match f.optional {
+                true => quote!(let (#x, #v) = ::haus::de::optional(#read?);),
+                false => quote!(let (#x, #v) = #read?;),
+            }
+        });
+        let entries = fs.iter().zip(&vs).map(|(f, v)| {
+            let key = &f.key;
+            match f.optional {
+                true => quote!((#key, #v)),
+                false => quote!((#key, ::std::option::Option::Some(#v))),
+            }
+        });
+        let made = self.ok(quote!(#ctor { #(#names: #xs),* }), value(quote!([#(#entries),*])));
+        quote!({ #(#reads)* #made })
+    }
+
+    /// The payload values `reads` (each an `R<…>`), then `ctor(…)`; its
+    /// value is `tag(…)` with theirs.
+    fn values(self, reads: &[TokenStream], ctor: TokenStream, tag: &str) -> TokenStream {
+        if !self.seen {
+            return self.ok(quote!(#ctor(#(#reads?),*)), quote!());
+        }
+        let (xs, vs) = (numbered("__x", reads.len()), numbered("__v", reads.len()));
+        let made = self.ok(quote!(#ctor(#(#xs),*)), quote!(::haus::de::tagged_value(#tag, __d, [#(#vs),*])));
+        quote!({ #(let (#xs, #vs) = #reads?;)* #made })
+    }
+
+    /// A value of a tag without payload: `ctor`, whose value is `tag`.
+    fn bare(self, ctor: TokenStream, tag: &str) -> TokenStream {
+        self.ok(ctor, quote!(::haus::de::tagged_value(#tag, __d, [])))
+    }
+
+    /// The payload values `a0`, `a1`, … of a positional case with `types`
+    /// (the case's `items`), as bound by [`tuple_bind`] (haus) or
+    /// [`tuple_json_bind`] (JSON).
+    fn args(self, items: &[Rs]) -> Vec<TokenStream> {
+        let n = Literal::usize_unsuffixed(items.len());
+        items
+            .iter()
+            .zip(vars(items.len()))
+            .enumerate()
+            .map(|(i, (r, var))| {
+                let (i, f) = (Literal::usize_unsuffixed(i), self.of(r).value());
+                match self.json {
+                    false => quote!(::haus::de::arg::<#n, _>(tag, #i, #var, __d, #f)),
+                    true => quote!(::haus::json::de::arg::<#n, _>(#i, #var, __d, #f)),
+                }
+            })
+            .collect()
+    }
+
+    /// The record of a record case whose record is a named type (`rs`),
+    /// read from the case's payload (haus) or its tag's object (JSON).
+    fn record_arg(self, rs: &Rs, shown: &str) -> TokenStream {
+        let f = self.of(rs).value();
+        match self.json {
+            false => quote!(::haus::de::record_arg(tag, args, __d, #shown, #f)),
+            true => quote!(::haus::json::de::record_case(j, __d, #f)),
+        }
+    }
+
+    /// An unknown tag of an open variant, kept: `Self::Unknown(…)`.
+    fn unknown(self) -> TokenStream {
+        let read = match self.json {
+            false => quote!(::haus::de::unknown(tag, args, __d)?),
+            true => quote!(r.unknown(tag)?),
+        };
+        let made = self.ok(quote!(Self::Unknown(__u)), quote!(::haus::de::unknown_value(&__u, __d)));
+        quote!({ let __u = #read; #made })
+    }
 }
 
 impl<'a> Gen<'a> {
@@ -799,17 +910,6 @@ impl<'a> Gen<'a> {
         };
         // A struct or enum checks its rule itself (an alias's uses do).
         let rule = self.rules.get(id.as_str()).filter(|_| def.params.is_empty());
-        // In a copy, on its package's crate's type, which checks the rules its crate carries.
-        let original = match (rule, self.input.package_crate) {
-            (Some((_, program)), Some(krate)) => {
-                let path = format!("::{krate}::{}", def.name);
-                let path = rust_path(&path).ok_or_else(|| {
-                    error(self.input.text, def.pos, Code::UnknownType, format!("{path} is not a Rust path"))
-                })?;
-                Some((path, !program))
-            }
-            _ => None,
-        };
         let item = Item {
             name: format_ident!("{base}"),
             params: def.params.iter().map(|p| param(p)).collect(),
@@ -817,7 +917,6 @@ impl<'a> Gen<'a> {
             attrs: &def.attrs,
             at: At { owner: def, hint: def.name.clone(), contained: false },
             rule: rule.map(|(rule, _)| rule.clone()),
-            original,
         };
         self.define(&item, &def.ty, Some(&id))?;
         if let Some((codec, base)) = codec {
@@ -967,12 +1066,20 @@ impl<'a> Gen<'a> {
                 let inner = self.lower(&args[0], &at.wrapped())?;
                 let (ty, shadow, de, en) = (&inner.ty, &inner.shadow, inner.de.value(), inner.en.encoder());
                 let (from, to) = (inner.from_json.reader(), inner.to_json.encoder());
+                let (de_value, from_value) = (inner.de_value.value(), inner.from_json_value.reader());
                 let what = format!("Secret {}", args[0]);
                 Ok(Rs {
                     ty: quote!(::haus::Secret<#ty>),
                     de: Fun::Expr(quote!(::haus::de::secret(x, __d, #what, #de))),
+                    de_value: Fun::Expr(quote!(::haus::de::secret_value(::haus::de::secret(x, __d, #what, #de_value)))),
                     en: Fun::Expr(quote!(::haus::ser::secret(x, __e, #what, #en))),
                     from_json: Fun::Expr(quote!(::haus::json::de::secret(x, __d, #what, #from))),
+                    from_json_value: Fun::Expr(quote!(::haus::de::secret_value(::haus::json::de::secret(
+                        x,
+                        __d,
+                        #what,
+                        #from_value
+                    )))),
                     to_json: Fun::Expr(quote!(::haus::json::ser::secret(x, __e, #what, #to))),
                     shadow: quote!(::haus::Secret<#shadow>),
                 })
@@ -996,6 +1103,7 @@ impl<'a> Gen<'a> {
                 let some = self.lower(&args[0], &at.wrapped())?;
                 let (ty, shadow) = (&some.ty, &some.shadow);
                 let (from, to) = (some.from_json.reader(), some.to_json.encoder());
+                let from_value = some.from_json_value.reader();
                 // `true` forces the tagged form, as for an inner type whose JSON can be null.
                 let (from_null, to_null) = match self.tagged_maybes.contains(&pos) {
                     true => (quote!(true), quote!(true)),
@@ -1003,6 +1111,10 @@ impl<'a> Gen<'a> {
                 };
                 Ok(Rs {
                     from_json: Fun::Expr(quote!(::haus::json::de::maybe(x, __d, #from_null, #from))),
+                    from_json_value: Fun::Expr(quote!(::haus::de::maybe_value(
+                        ::haus::json::de::maybe(x, __d, #from_null, #from_value),
+                        __d
+                    ))),
                     to_json: Fun::Expr(quote!(::haus::json::ser::maybe(x, __e, #to_null, #to))),
                     ..Rs::container(
                         quote!(::std::option::Option<#ty>),
@@ -1049,7 +1161,6 @@ impl<'a> Gen<'a> {
             attrs: &[],
             at: At { hint: name, ..at.clone() },
             rule: None,
-            original: None,
         };
         self.define(&item, ty, None)?;
         let (ident, g) = (&item.name, item.generics());
@@ -1114,33 +1225,32 @@ impl<'a> Gen<'a> {
         let fs = self.fields(fields, &item.at)?;
         let (name, g, label) = (&item.name, item.generics(), item.name.to_string());
         let decls = fs.iter().map(|f| f.decl(quote!(pub)));
-        let decoded = fs.iter().map(FieldRs::de);
         let entries = fs.iter().map(|f| {
             let n = &f.name;
             f.en(quote!(self.#n), false)
         });
         let bind = bind_record(quote!(::haus::de::Record::new(v, __d, #label)), closed, fields);
         let json_bind = bind_record(quote!(::haus::json::de::Object::new(j, __d, #label)), closed, fields);
-        let read = fs.iter().map(FieldRs::read_json);
         let written = fs.iter().map(|f| {
             let n = &f.name;
             f.write_json(quote!(self.#n), false)
         });
+        let [decode, decode_value, from, from_value] = Reading::bodies(|reading| {
+            let bind = if reading.json { &json_bind } else { &bind };
+            let read = reading.fields(&fs, quote!(Self), |fields| quote!(::haus::de::record_value(__d, #fields)));
+            quote! { #bind #read }
+        });
         Ok(item.implement(
             item.header(&[]),
             quote!(pub struct #name #g { #(#decls),* }),
-            quote! {
-                #bind
-                ::std::result::Result::Ok(Self { #(#decoded),* })
-            },
-            quote!(::haus::ser::record(__e, |__e| [#(#entries),*])),
-            Json {
-                nullable: None,
-                from: quote! {
-                    #json_bind
-                    ::std::result::Result::Ok(Self { #(#read),* })
-                },
+            Bodies {
+                decode,
+                decode_value,
+                encode: quote!(::haus::ser::record(__e, |__e| [#(#entries),*])),
+                from,
+                from_value,
                 to: quote!(::haus::json::ser::object(__e, |__e| [#(#written),*])),
+                nullable: None,
             },
         ))
     }
@@ -1160,19 +1270,22 @@ impl<'a> Gen<'a> {
             Ty::Name { name, pos, .. } if name == "Maybe" && self.tagged_maybes.contains(pos) => None,
             _ => Some((inner.nullable("FromJson"), inner.nullable("ToJson"))),
         };
+        let [decode, decode_value, from, from_value] = Reading::bodies(|reading| {
+            let read = reading.of(&inner).call(if reading.json { quote!(j) } else { quote!(v) });
+            match reading.seen {
+                false => quote!(#read.map(Self)),
+                true => quote!(#read.map(|(x, value)| (Self(x), value))),
+            }
+        });
         Ok(item.implement(
             item.header(&[]),
             quote!(pub struct #name #g (pub #inner_ty);),
-            {
-                let de = inner.de.call(quote!(v));
-                quote!(#de.map(Self))
-            },
-            inner.en.encode(quote!(&self.0)),
-            Json {
-                from: {
-                    let from = inner.from_json.read(quote!(j));
-                    quote!(#from.map(Self))
-                },
+            Bodies {
+                decode,
+                decode_value,
+                encode: inner.en.encode(quote!(&self.0)),
+                from,
+                from_value,
                 to: inner.to_json.encode(quote!(&self.0)),
                 nullable,
             },
@@ -1182,135 +1295,153 @@ impl<'a> Gen<'a> {
     /// `closed < Tag … >`: a struct, checked for its tag.
     fn single(&mut self, item: &Item<'a>, case: &'a Case) -> Result<TokenStream, Error> {
         let (name, g, label, tag) = (&item.name, item.generics(), item.name.to_string(), &case.tag);
-        // Checks the tag a JSON object or string holds.
+        // Checks the tag a value, a JSON object or a string holds.
         let check = quote! {
             if tag != #tag {
                 return ::std::result::Result::Err(::haus::de::unknown_tag(tag, &[#tag]));
             }
         };
+        let variant = quote!(let (tag, args) = ::haus::de::variant(v, #label)?; #check);
         let tagged = quote!(let (tag, r) = ::haus::json::de::variant(j, __d, #label)?; #check);
-        let (definition, decode, encode, json) = match self.payload(case, &item.at)? {
+        // The bodies of the decoders: after the tag, `haus` reads the payload
+        // and `json` reads it from the tag's object.
+        let bodies = |haus: &dyn Fn(Reading) -> TokenStream, json: &dyn Fn(Reading) -> TokenStream| {
+            Reading::bodies(|reading| match reading.json {
+                false => {
+                    let read = haus(reading);
+                    quote! { #variant #read }
+                }
+                true => {
+                    let read = json(reading);
+                    quote! { #tagged #read }
+                }
+            })
+        };
+        let (definition, [decode, decode_value, from, from_value], encode, to) = match self.payload(case, &item.at)? {
             Payload::None => (
                 quote!(pub struct #name;),
-                quote! {
-                    ::haus::de::args::<0>(tag, args)?;
-                    ::std::result::Result::Ok(Self)
-                },
+                Reading::bodies(|reading| {
+                    let made = reading.bare(quote!(Self), tag);
+                    match reading.json {
+                        false => quote! { #variant ::haus::de::args::<0>(tag, args)?; #made },
+                        // A closed variant whose tags have no payload: a string.
+                        true => quote! { let tag = ::haus::json::de::tag_name(j, #label)?; #check #made },
+                    }
+                }),
                 quote!(__e.tag(#tag)),
-                // A closed variant whose tags have no payload: a string.
-                Json {
-                    nullable: None,
-                    from: quote! {
-                        let tag = ::haus::json::de::tag_name(j, #label)?;
-                        #check
-                        ::std::result::Result::Ok(Self)
-                    },
-                    to: quote!(::haus::json::ser::tag_name(#tag, __e)),
-                },
+                quote!(::haus::json::ser::tag_name(#tag, __e)),
             ),
             Payload::Tuple(items) => {
                 let tys = items.iter().map(|r| &r.ty);
-                let (bind, values) = tuple_de(&items, &case.payload);
-                let (json_bind, read) = tuple_from_json(&items);
+                let (bind, json_bind) = (tuple_bind(&items, &case.payload), tuple_json_bind(items.len()));
                 let vars = vars(items.len());
                 let encoded = tuple_en(&items);
                 let written = tuple_to_json(&items);
+                let read = |reading: Reading| reading.values(&reading.args(&items), quote!(Self), tag);
                 (
                     quote!(pub struct #name #g (#(pub #tys),*);),
-                    quote! { #bind ::std::result::Result::Ok(Self(#(#values),*)) },
+                    bodies(
+                        &|reading| {
+                            let read = read(reading);
+                            quote! { #bind #read }
+                        },
+                        &|reading| {
+                            let read = read(reading);
+                            quote! { #json_bind #read }
+                        },
+                    ),
                     quote! {
                         let Self(#(#vars),*) = self;
                         ::haus::ser::tagged(#tag, __e, |__e| [#(#encoded),*])
                     },
-                    Json {
-                        nullable: None,
-                        from: quote! { #tagged #json_bind ::std::result::Result::Ok(Self(#(#read),*)) },
-                        to: quote! {
-                            let Self(#(#vars),*) = self;
-                            ::haus::json::ser::tagged(#tag, __e, |__e| [#(#written),*])
-                        },
+                    quote! {
+                        let Self(#(#vars),*) = self;
+                        ::haus::json::ser::tagged(#tag, __e, |__e| [#(#written),*])
                     },
                 )
             }
             Payload::Named { rs, shown, reserved } => {
-                let (ty, de) = (&rs.ty, rs.de.value());
-                let (encoded, from, written) =
-                    (rs.en.encode(quote!(a0)), rs.from_json.reader(), rs.to_json.encode(quote!(a0)));
-                let json = match reserved {
-                    Some(field) => Json {
-                        nullable: None,
-                        from: quote! { #tagged ::std::result::Result::Err(::haus::json::de::no_json_form(#tag, #field)) },
-                        to: quote!(::haus::json::ser::no_json_form(#tag, #field)),
-                    },
-                    None => Json {
-                        nullable: None,
-                        from: quote! { #tagged ::haus::json::de::record_case(j, __d, #from).map(Self) },
-                        to: quote! {
+                let ty = &rs.ty;
+                let (encoded, written) = (rs.en.encode(quote!(a0)), rs.to_json.encode(quote!(a0)));
+                let read = |reading: Reading| reading.values(&[reading.record_arg(&rs, &shown)], quote!(Self), tag);
+                let (json, to) = match &reserved {
+                    Some(field) => (
+                        quote!(::std::result::Result::Err(::haus::json::de::no_json_form(#tag, #field))),
+                        quote!(::haus::json::ser::no_json_form(#tag, #field)),
+                    ),
+                    None => (
+                        quote!(),
+                        quote! {
                             let Self(a0) = self;
                             ::haus::json::ser::record_case(#tag, __e, #written)
                         },
-                    },
+                    ),
                 };
                 (
                     quote!(pub struct #name #g (pub #ty);),
-                    quote!(::haus::de::record_arg(tag, args, __d, #shown, #de).map(Self)),
+                    bodies(&read, &|reading| match reserved {
+                        Some(_) => json.clone(),
+                        None => read(reading),
+                    }),
                     quote! {
                         let Self(a0) = self;
                         ::haus::ser::tagged(#tag, __e, |__e| [#encoded])
                     },
-                    json,
+                    to,
                 )
             }
             Payload::Record { closed, fields, rs } => {
                 let decls = rs.iter().map(|f| f.decl(quote!(pub)));
-                let decoded = rs.iter().map(FieldRs::de);
                 let entries = rs.iter().map(|f| {
                     let n = &f.name;
                     f.en(quote!(self.#n), false)
                 });
                 let bind = bind_record(record_payload(fields), closed, fields);
-                let json = if let Some(field) = reserved_field(fields) {
-                    Json {
-                        nullable: None,
-                        from: quote! { #tagged ::std::result::Result::Err(::haus::json::de::no_json_form(#tag, #field)) },
-                        to: quote!(::haus::json::ser::no_json_form(#tag, #field)),
-                    }
-                } else {
-                    let read = rs.iter().map(FieldRs::read_json);
-                    let written = rs.iter().map(|f| {
-                        let n = &f.name;
-                        f.write_json(quote!(self.#n), false)
-                    });
-                    let json_bind = bind_payload(closed, fields);
-                    Json {
-                        nullable: None,
-                        from: quote! { #tagged #json_bind ::std::result::Result::Ok(Self { #(#read),* }) },
-                        to: quote!(::haus::json::ser::tagged_object(#tag, __e, |__e| [#(#written),*])),
+                let json_bind = bind_payload(closed, fields);
+                let reserved = reserved_field(fields);
+                let read = |reading: Reading| {
+                    reading.fields(
+                        &rs,
+                        quote!(Self),
+                        |fields| quote!(::haus::de::tagged_record_value(#tag, __d, #fields)),
+                    )
+                };
+                let to = match reserved {
+                    Some(field) => quote!(::haus::json::ser::no_json_form(#tag, #field)),
+                    None => {
+                        let written = rs.iter().map(|f| {
+                            let n = &f.name;
+                            f.write_json(quote!(self.#n), false)
+                        });
+                        quote!(::haus::json::ser::tagged_object(#tag, __e, |__e| [#(#written),*]))
                     }
                 };
                 (
                     quote!(pub struct #name #g { #(#decls),* }),
-                    quote! {
-                        #bind
-                        ::std::result::Result::Ok(Self { #(#decoded),* })
-                    },
+                    bodies(
+                        &|reading| {
+                            let read = read(reading);
+                            quote! { #bind #read }
+                        },
+                        &|reading| match reserved {
+                            Some(field) => {
+                                quote!(::std::result::Result::Err(::haus::json::de::no_json_form(#tag, #field)))
+                            }
+                            None => {
+                                let read = read(reading);
+                                quote! { #json_bind #read }
+                            }
+                        },
+                    ),
                     quote!(::haus::ser::tagged_record(#tag, __e, |__e| [#(#entries),*])),
-                    json,
+                    to,
                 )
             }
         };
         Ok(item.implement(
             item.header(&case.attrs),
             definition,
-            quote! {
-                let (tag, args) = ::haus::de::variant(v, #label)?;
-                if tag != #tag {
-                    return ::std::result::Result::Err(::haus::de::unknown_tag(tag, &[#tag]));
-                }
-                #decode
-            },
-            encode,
-            json,
+            Bodies { decode, decode_value, encode, from, from_value, to, nullable: None },
         ))
     }
 
@@ -1334,12 +1465,15 @@ impl<'a> Gen<'a> {
                 Ok(match self.payload(case, &item.at)? {
                     Payload::None => Arm {
                         decl: quote!(#deprecated #v),
-                        de: quote!(#tag => { ::haus::de::args::<0>(tag, args)?; ::std::result::Result::Ok(Self::#v) }),
+                        reads: Reading::bodies(|reading| {
+                            let made = reading.bare(quote!(Self::#v), tag);
+                            match (reading.json, names_only) {
+                                (false, _) => quote!(#tag => { ::haus::de::args::<0>(tag, args)?; #made }),
+                                (true, true) => quote!(#tag => #made,),
+                                (true, false) => quote!(#tag => { r.args::<0>()?; #made }),
+                            }
+                        }),
                         en: quote!(Self::#v => __e.tag(#tag)),
-                        from_json: match names_only {
-                            true => quote!(#tag => ::std::result::Result::Ok(Self::#v),),
-                            false => quote!(#tag => { r.args::<0>()?; ::std::result::Result::Ok(Self::#v) }),
-                        },
                         to_json: match names_only {
                             true => quote!(Self::#v => ::haus::json::ser::tag_name(#tag, __e)),
                             false => quote!(Self::#v => ::haus::json::ser::tagged(#tag, __e, |_| [])),
@@ -1347,181 +1481,179 @@ impl<'a> Gen<'a> {
                     },
                     Payload::Tuple(items) => {
                         let tys = items.iter().map(|r| &r.ty);
-                        let (bind, values) = tuple_de(&items, &case.payload);
-                        let (json_bind, read) = tuple_from_json(&items);
+                        let (bind, json_bind) = (tuple_bind(&items, &case.payload), tuple_json_bind(items.len()));
                         let vars = vars(items.len());
                         let encoded = tuple_en(&items);
                         let written = tuple_to_json(&items);
                         Arm {
                             decl: quote!(#deprecated #v(#(#tys),*)),
-                            de: quote!(#tag => { #bind ::std::result::Result::Ok(Self::#v(#(#values),*)) }),
+                            reads: Reading::bodies(|reading| {
+                                let read = reading.values(&reading.args(&items), quote!(Self::#v), tag);
+                                let bind = if reading.json { &json_bind } else { &bind };
+                                quote!(#tag => { #bind #read })
+                            }),
                             en: quote!(Self::#v(#(#vars),*) => ::haus::ser::tagged(#tag, __e, |__e| [#(#encoded),*])),
-                            from_json: quote!(#tag => { #json_bind ::std::result::Result::Ok(Self::#v(#(#read),*)) }),
                             to_json: quote!(Self::#v(#(#vars),*) => ::haus::json::ser::tagged(#tag, __e, |__e| [#(#written),*])),
                         }
                     }
                     Payload::Named { rs, shown, reserved } => {
-                        let (ty, de) = (&rs.ty, rs.de.value());
-                        let (encoded, from, written) =
-                            (rs.en.encode(quote!(a0)), rs.from_json.reader(), rs.to_json.encode(quote!(a0)));
-                        let (from_json, to_json) = match reserved {
-                            Some(field) => (
-                                quote!(#tag => ::std::result::Result::Err(::haus::json::de::no_json_form(#tag, #field)),),
-                                quote!(Self::#v(_) => ::haus::json::ser::no_json_form(#tag, #field)),
-                            ),
-                            None => (
-                                quote!(#tag => ::haus::json::de::record_case(j, __d, #from).map(Self::#v),),
-                                quote!(Self::#v(a0) => ::haus::json::ser::record_case(#tag, __e, #written)),
-                            ),
-                        };
+                        let ty = &rs.ty;
+                        let (encoded, written) = (rs.en.encode(quote!(a0)), rs.to_json.encode(quote!(a0)));
                         Arm {
                             decl: quote!(#deprecated #v(#ty)),
-                            de: quote!(#tag => ::haus::de::record_arg(tag, args, __d, #shown, #de).map(Self::#v),),
+                            reads: Reading::bodies(|reading| match (reading.json, &reserved) {
+                                (true, Some(field)) => {
+                                    quote!(#tag => ::std::result::Result::Err(::haus::json::de::no_json_form(#tag, #field)),)
+                                }
+                                _ => {
+                                    let read = reading.values(&[reading.record_arg(&rs, &shown)], quote!(Self::#v), tag);
+                                    quote!(#tag => #read,)
+                                }
+                            }),
                             en: quote!(Self::#v(a0) => ::haus::ser::tagged(#tag, __e, |__e| [#encoded])),
-                            from_json,
-                            to_json,
+                            to_json: match &reserved {
+                                Some(field) => quote!(Self::#v(_) => ::haus::json::ser::no_json_form(#tag, #field)),
+                                None => quote!(Self::#v(a0) => ::haus::json::ser::record_case(#tag, __e, #written)),
+                            },
                         }
                     }
                     Payload::Record { closed, fields, rs } => {
                         let decls = rs.iter().map(|f| f.decl(quote!()));
-                        let decoded = rs.iter().map(FieldRs::de);
                         let names: Vec<_> = rs.iter().map(|f| &f.name).collect();
                         let entries = rs.iter().map(|f| {
                             let n = &f.name;
                             f.en(quote!(#n), true)
                         });
                         let bind = bind_record(record_payload(fields), closed, fields);
-                        let (from_json, to_json) = if let Some(field) = reserved_field(fields) {
-                            (
-                                quote!(#tag => ::std::result::Result::Err(::haus::json::de::no_json_form(#tag, #field)),),
-                                quote!(Self::#v { .. } => ::haus::json::ser::no_json_form(#tag, #field)),
-                            )
-                        } else {
-                            let read = rs.iter().map(FieldRs::read_json);
-                            let written = rs.iter().map(|f| {
-                                let n = &f.name;
-                                f.write_json(quote!(#n), true)
-                            });
-                            let json_bind = bind_payload(closed, fields);
-                            (
-                                quote!(#tag => { #json_bind ::std::result::Result::Ok(Self::#v { #(#read),* }) }),
-                                quote!(Self::#v { #(#names),* } => ::haus::json::ser::tagged_object(#tag, __e, |__e| [#(#written),*])),
-                            )
-                        };
+                        let json_bind = bind_payload(closed, fields);
+                        let reserved = reserved_field(fields);
                         Arm {
                             decl: quote!(#deprecated #v { #(#decls),* }),
-                            de: quote!(#tag => {
-                                #bind
-                                ::std::result::Result::Ok(Self::#v { #(#decoded),* })
+                            reads: Reading::bodies(|reading| match (reading.json, reserved) {
+                                (true, Some(field)) => {
+                                    quote!(#tag => ::std::result::Result::Err(::haus::json::de::no_json_form(#tag, #field)),)
+                                }
+                                _ => {
+                                    let bind = if reading.json { &json_bind } else { &bind };
+                                    let read = reading.fields(&rs, quote!(Self::#v), |fields| {
+                                        quote!(::haus::de::tagged_record_value(#tag, __d, #fields))
+                                    });
+                                    quote!(#tag => { #bind #read })
+                                }
                             }),
                             en: quote!(Self::#v { #(#names),* } => ::haus::ser::tagged_record(#tag, __e, |__e| [#(#entries),*])),
-                            from_json,
-                            to_json,
+                            to_json: match reserved {
+                                Some(field) => quote!(Self::#v { .. } => ::haus::json::ser::no_json_form(#tag, #field)),
+                                None => {
+                                    let written = rs.iter().map(|f| {
+                                        let n = &f.name;
+                                        f.write_json(quote!(#n), true)
+                                    });
+                                    quote!(Self::#v { #(#names),* } => ::haus::json::ser::tagged_object(#tag, __e, |__e| [#(#written),*]))
+                                }
+                            },
                         }
                     }
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
         let decls = arms.iter().map(|a| &a.decl);
-        let (decode, encode) = (arms.iter().map(|a| &a.de), arms.iter().map(|a| &a.en));
-        let (from_json, to_json) = (arms.iter().map(|a| &a.from_json), arms.iter().map(|a| &a.to_json));
+        let (encode, to_json) = (arms.iter().map(|a| &a.en), arms.iter().map(|a| &a.to_json));
         let tags = cases.iter().map(|c| &c.tag);
         let unknown_tag = quote!(::haus::de::unknown_tag(tag, &[#(#tags),*]));
-        let (other_decl, other_de, other_en, other_from_json, other_to_json) = if closed {
-            // An unknown tag is at the variant (spec §15), in JSON too.
-            (
-                quote!(),
-                quote!(_ => ::std::result::Result::Err(#unknown_tag)),
-                quote!(),
-                quote!(_ => ::std::result::Result::Err(#unknown_tag)),
-                quote!(),
-            )
-        } else {
-            (
+        let (other_decl, other_en, other_to_json) = match closed {
+            true => (quote!(), quote!(), quote!()),
+            false => (
                 quote! {
                     /// A tag this schema doesn't list, kept as it was.
                     Unknown(::haus::Unknown),
                 },
-                quote!(_ => ::std::result::Result::Ok(Self::Unknown(::haus::de::unknown(tag, args, __d)?))),
                 quote!(Self::Unknown(u) => ::haus::Encode::encode_with(u, __e),),
-                quote!(_ => ::std::result::Result::Ok(Self::Unknown(r.unknown(tag)?))),
                 quote!(Self::Unknown(u) => ::haus::json::ser::unknown(u, __e),),
-            )
+            ),
         };
-        let read_tag = match names_only {
-            true => quote!(let tag = ::haus::json::de::tag_name(j, #label)?;),
-            false => quote!(let (tag, r) = ::haus::json::de::variant(j, __d, #label)?;),
+        // The tag, from the value, or from the JSON: a string, or an object's `"_tag"`.
+        let read_tag = |reading: Reading| match (reading.json, names_only) {
+            (false, _) => quote!(let (tag, args) = ::haus::de::variant(v, #label)?;),
+            (true, true) => quote!(let tag = ::haus::json::de::tag_name(j, #label)?;),
+            (true, false) => quote!(let (tag, r) = ::haus::json::de::variant(j, __d, #label)?;),
         };
         if closed && arms.is_empty() {
             // A closed variant without tags (`closed < ...NoTags >`, spec
             // §14): a type with no values, which decoding never makes.
+            let [decode, decode_value, from, from_value] = Reading::bodies(|reading| {
+                let read = match (reading.json, names_only) {
+                    (false, _) => quote!(let (tag, _) = ::haus::de::variant(v, #label)?;),
+                    (true, true) => read_tag(reading),
+                    (true, false) => quote!(let (tag, _) = ::haus::json::de::variant(j, __d, #label)?;),
+                };
+                quote! { #read ::std::result::Result::Err(#unknown_tag) }
+            });
             return Ok(item.implement(
                 item.header(&[]),
                 quote!(pub enum #name #g {}),
-                quote! {
-                    let (tag, _) = ::haus::de::variant(v, #label)?;
-                    ::std::result::Result::Err(#unknown_tag)
-                },
-                quote!(match *self {}),
-                Json {
-                    nullable: None,
-                    from: match names_only {
-                        true => quote! {
-                            let tag = ::haus::json::de::tag_name(j, #label)?;
-                            ::std::result::Result::Err(#unknown_tag)
-                        },
-                        false => quote! {
-                            let (tag, _) = ::haus::json::de::variant(j, __d, #label)?;
-                            ::std::result::Result::Err(#unknown_tag)
-                        },
-                    },
+                Bodies {
+                    decode,
+                    decode_value,
+                    encode: quote!(match *self {}),
+                    from,
+                    from_value,
                     to: quote!(match *self {}),
+                    nullable: None,
                 },
             ));
         }
+        let [decode, decode_value, from, from_value] = Reading::bodies(|reading| {
+            let i = usize::from(reading.json) * 2 + usize::from(reading.seen);
+            let (read_tag, reads) = (read_tag(reading), arms.iter().map(|a| &a.reads[i]));
+            // An unknown tag is at the variant (spec §15), in JSON too.
+            let other = match closed {
+                true => quote!(_ => ::std::result::Result::Err(#unknown_tag)),
+                false => {
+                    let kept = reading.unknown();
+                    quote!(_ => #kept)
+                }
+            };
+            quote! {
+                #read_tag
+                match tag {
+                    #(#reads)*
+                    #other
+                }
+            }
+        });
         Ok(item.implement(
             item.header(&[]),
             quote!(pub enum #name #g { #(#decls,)* #other_decl }),
-            quote! {
-                let (tag, args) = ::haus::de::variant(v, #label)?;
-                match tag {
-                    #(#decode)*
-                    #other_de
-                }
-            },
-            quote! {
-                match self {
-                    #(#encode,)*
-                    #other_en
-                }
-            },
-            Json {
-                nullable: None,
-                from: quote! {
-                    #read_tag
-                    match tag {
-                        #(#from_json)*
-                        #other_from_json
+            Bodies {
+                decode,
+                decode_value,
+                encode: quote! {
+                    match self {
+                        #(#encode,)*
+                        #other_en
                     }
                 },
+                from,
+                from_value,
                 to: quote! {
                     match self {
                         #(#to_json,)*
                         #other_to_json
                     }
                 },
+                nullable: None,
             },
         ))
     }
 }
 
-/// A case of an enum: its declaration, and its arms in `decode`, `encode`,
-/// `from_json` and `to_json`.
+/// A case of an enum: its declaration, its arms in the decoders' bodies
+/// (as [`Reading::bodies`] makes them), and in `encode` and `to_json`.
 struct Arm {
     decl: TokenStream,
-    de: TokenStream,
+    reads: [TokenStream; 4],
     en: TokenStream,
-    from_json: TokenStream,
     to_json: TokenStream,
 }
 
@@ -1546,25 +1678,20 @@ fn written(ty: &Ty) -> String {
 
 /// `a0, a1, …`: the payload values, bound by a pattern.
 fn vars(n: usize) -> Vec<Ident> {
-    (0..n).map(|i| format_ident!("a{i}")).collect()
+    numbered("a", n)
 }
 
-/// `let [a0, a1] = typed_args::<2>(tag, args, &["Float64", "Float64"])?;`
-/// and the decoded values; `types` are the case's, which the hint names.
-fn tuple_de(items: &[Rs], types: &[Ty]) -> (TokenStream, Vec<TokenStream>) {
+/// `prefix0, prefix1, …`.
+fn numbered(prefix: &str, n: usize) -> Vec<Ident> {
+    (0..n).map(|i| format_ident!("{prefix}{i}")).collect()
+}
+
+/// `let [a0, a1] = typed_args::<2>(tag, args, &["Float64", "Float64"])?;`:
+/// the payload values of a case with `items`, whose types `types` the hint names.
+fn tuple_bind(items: &[Rs], types: &[Ty]) -> TokenStream {
     let (vars, n) = (vars(items.len()), Literal::usize_unsuffixed(items.len()));
     let types = types.iter().map(written);
-    let bind = quote!(let [#(#vars),*] = ::haus::de::typed_args::<#n>(tag, args, &[#(#types),*])?;);
-    let values = items
-        .iter()
-        .zip(&vars)
-        .enumerate()
-        .map(|(i, (r, var))| {
-            let (i, f) = (Literal::usize_unsuffixed(i), r.de.value());
-            quote!(::haus::de::arg::<#n, _>(tag, #i, #var, __d, #f)?)
-        })
-        .collect();
-    (bind, values)
+    quote!(let [#(#vars),*] = ::haus::de::typed_args::<#n>(tag, args, &[#(#types),*])?;)
 }
 
 /// `record_payload(tag, args, "{ r: Float64 }")`: the record payload of a
@@ -1593,21 +1720,12 @@ fn tuple_en(items: &[Rs]) -> Vec<TokenStream> {
     items.iter().zip(vars(items.len())).map(|(r, var)| r.en.encode(quote!(#var))).collect()
 }
 
-/// `let [a0, a1] = r.args::<2>()?;` (`r` a tag's JSON object), `__d` inside
-/// the payload, and the values read.
-fn tuple_from_json(items: &[Rs]) -> (TokenStream, Vec<TokenStream>) {
-    let (vars, n) = (vars(items.len()), Literal::usize_unsuffixed(items.len()));
-    let bind = quote!(let [#(#vars),*] = r.args::<#n>()?; let __d = r.inner()?;);
-    let values = items
-        .iter()
-        .zip(&vars)
-        .enumerate()
-        .map(|(i, (r, var))| {
-            let (i, f) = (Literal::usize_unsuffixed(i), r.from_json.reader());
-            quote!(::haus::json::de::arg::<#n, _>(#i, #var, __d, #f)?)
-        })
-        .collect();
-    (bind, values)
+/// `let [a0, a1] = r.args::<2>()?;` (`r` a tag's JSON object), with `__d`
+/// inside the payload: the payload values of a case with `n`.
+fn tuple_json_bind(n: usize) -> TokenStream {
+    let vars = vars(n);
+    let n = Literal::usize_unsuffixed(n);
+    quote!(let [#(#vars),*] = r.args::<#n>()?; let __d = r.inner()?;)
 }
 
 /// The payload values `a0`, `a1`, … as JSON.

@@ -13,7 +13,14 @@ impl ::haus::Decode for Uuid {
         v: &::haus::Value,
         __d: ::haus::Decoder,
     ) -> ::std::result::Result<Self, ::haus::DecodeError> {
-        let shape: ::std::result::Result<Self, ::haus::DecodeError> = {
+        <Self as ::haus::Decode>::decode_with_value(v, __d).map(|(x, _)| x)
+    }
+    #[allow(unused_variables)]
+    fn decode_with_value(
+        v: &::haus::Value,
+        __d: ::haus::Decoder,
+    ) -> ::std::result::Result<::haus::de::Seen<Self>, ::haus::DecodeError> {
+        let shape: ::std::result::Result<::haus::de::Seen<Self>, ::haus::DecodeError> = {
             let (tag, args) = ::haus::de::variant(v, "Uuid")?;
             if tag != "Uuid" {
                 return ::std::result::Result::Err(
@@ -21,22 +28,24 @@ impl ::haus::Decode for Uuid {
                 );
             }
             let [a0] = ::haus::de::typed_args::<1>(tag, args, &["String"])?;
-            ::std::result::Result::Ok(
-                Self(
-                    ::haus::de::arg::<
-                        1,
-                        _,
-                    >(
-                        tag,
-                        0,
-                        a0,
-                        __d,
-                        <::std::string::String as ::haus::Decode>::decode_with,
-                    )?,
-                ),
-            )
+            {
+                let (__x0, __v0) = ::haus::de::arg::<
+                    1,
+                    _,
+                >(
+                    tag,
+                    0,
+                    a0,
+                    __d,
+                    <::std::string::String as ::haus::Decode>::decode_with_value,
+                )?;
+                {
+                    let __value = ::haus::de::tagged_value("Uuid", __d, [__v0])?;
+                    ::std::result::Result::Ok((Self(__x0), __value))
+                }
+            }
         };
-        ::haus::de::ruled::<self::__haus_rules::Uuid, Self>(shape?, __d)
+        ::haus::de::ruled_value::<self::__haus_rules::Uuid, Self>(shape, __d)
     }
 }
 #[allow(deprecated)]
@@ -63,7 +72,14 @@ impl ::haus::FromJson for Uuid {
         j: &::haus::Json,
         __d: ::haus::Decoder,
     ) -> ::std::result::Result<Self, ::haus::DecodeError> {
-        let shape: ::std::result::Result<Self, ::haus::DecodeError> = {
+        <Self as ::haus::FromJson>::from_json_with_value(j, __d).map(|(x, _)| x)
+    }
+    #[allow(unused_variables)]
+    fn from_json_with_value(
+        j: &::haus::Json,
+        __d: ::haus::Decoder,
+    ) -> ::std::result::Result<::haus::de::Seen<Self>, ::haus::DecodeError> {
+        let shape: ::std::result::Result<::haus::de::Seen<Self>, ::haus::DecodeError> = {
             let (tag, r) = ::haus::json::de::variant(j, __d, "Uuid")?;
             if tag != "Uuid" {
                 return ::std::result::Result::Err(
@@ -72,21 +88,23 @@ impl ::haus::FromJson for Uuid {
             }
             let [a0] = r.args::<1>()?;
             let __d = r.inner()?;
-            ::std::result::Result::Ok(
-                Self(
-                    ::haus::json::de::arg::<
-                        1,
-                        _,
-                    >(
-                        0,
-                        a0,
-                        __d,
-                        <::std::string::String as ::haus::FromJson>::from_json_with,
-                    )?,
-                ),
-            )
+            {
+                let (__x0, __v0) = ::haus::json::de::arg::<
+                    1,
+                    _,
+                >(
+                    0,
+                    a0,
+                    __d,
+                    <::std::string::String as ::haus::FromJson>::from_json_with_value,
+                )?;
+                {
+                    let __value = ::haus::de::tagged_value("Uuid", __d, [__v0])?;
+                    ::std::result::Result::Ok((Self(__x0), __value))
+                }
+            }
         };
-        ::haus::de::ruled::<self::__haus_rules::Uuid, Self>(shape?, __d)
+        ::haus::de::ruled_value::<self::__haus_rules::Uuid, Self>(shape, __d)
     }
 }
 #[allow(deprecated)]
@@ -95,7 +113,7 @@ impl ::haus::ToJson for Uuid {
         &self,
         __e: ::haus::Encoder,
     ) -> ::std::result::Result<::haus::Json, ::haus::EncodeError> {
-        ::haus::Encode::encode_with(self, __e)?;
+        let __e = ::haus::json::ser::rules_checked(self, __e)?;
         let Self(a0) = self;
         ::haus::json::ser::tagged(
             "Uuid",

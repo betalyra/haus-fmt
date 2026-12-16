@@ -1,0 +1,17 @@
+[package]
+name = "haus-test-forest"
+version = "1.0.0"
+description = "@haus-test/forest: a schema package of haus-build-tests (a recursive type with a rule, copied by the codec closure)"
+edition.workspace = true
+publish = false
+# Its library name: crates that depend on it find its schema (haus_build::package).
+links = "haus_test_forest"
+
+[lib]
+name = "haus_test_forest"
+
+[dependencies]
+haus = { package = "haus-fmt", path = "../../../haus" }
+
+[build-dependencies]
+haus-fmt-build = { path = "../../../haus-build" }

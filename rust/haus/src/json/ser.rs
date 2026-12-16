@@ -185,8 +185,23 @@ where
 /// rule decides on the haus value `x` encodes to, and a value it rejects is
 /// `cannot-encode`, at the place of the type; then `x` is written.
 pub fn ruled<Ru: Ruled, T: Encode + ToJson + ?Sized>(x: &T, e: Encoder) -> R {
-    crate::ser::ruled::<Ru>(x.encode_with(e)?, e)?;
-    x.to_json_with(e)
+    let checked = match e.checks_rules() {
+        true => crate::ser::ruled::<Ru>(x.encode_with(e)?, e).map(|_| e.without_rules())?,
+        false => e,
+    };
+    x.to_json_with(checked)
+}
+
+/// The encoder to write a value `x` of a type with a rule with, once its
+/// rules are checked: encoding `x` checks its own and every one inside it
+/// (rules.md §9.1), so the encoder then checks none again, and a value
+/// with rules nested in it is encoded once, not once for each rule around
+/// it (spec §7, `limits.work.proportional`).
+pub fn rules_checked<T: Encode + ?Sized>(x: &T, e: Encoder) -> Result<Encoder, EncodeError> {
+    match e.checks_rules() {
+        true => x.encode_with(e).map(|_| e.without_rules()),
+        false => Ok(e),
+    }
 }
 
 /// A type with the rule `Ru` and the codec `C`: back to its base

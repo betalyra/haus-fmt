@@ -6,7 +6,7 @@
 //! and a variant's case is chosen by its `"_tag"`.
 
 use super::{FromJson, Json, JsonObject, base64};
-use crate::de::{AnyTag, Bytes, Decimal, Int, Unknown};
+use crate::de::{AnyTag, Bytes, Decimal, Int, Seen, Unknown};
 use crate::{Codec, DecodeError, Decoder, EncodeError, ErrorCode as Code, Number, Secret, Value};
 use std::collections::{BTreeMap, HashMap};
 
@@ -311,6 +311,19 @@ where
     C::decode(C::Base::from_json_with(json, d)?).map_err(crate::de::codec_rejected::<C>)
 }
 
+/// [`codec`], with the value the schema decoded (see [`crate::de::codec_value`]).
+pub fn codec_value<C: Codec>(json: &Json, d: Decoder) -> R<Seen<C::Target>>
+where
+    C::Base: FromJson,
+{
+    let (base, value) = C::Base::from_json_with_value(json, d)?;
+    let (base, value) = match value {
+        Some(value) => (base, Some(value)),
+        None => crate::de::encoded(Ok(base), d)?,
+    };
+    C::decode(base).map(|x| (x, value)).map_err(crate::de::codec_rejected::<C>)
+}
+
 /// [`codec`] for a type that contains other codecs' types, which run first
 /// (see [`crate::de::codec_inside_out`]).
 pub fn codec_inside_out<C: Codec, Inner: FromJson>(json: &Json, d: Decoder) -> R<C::Target>
@@ -321,24 +334,53 @@ where
     codec::<C>(json, d)
 }
 
+/// [`codec_inside_out`], with the value the schema decoded: `Inner`'s (see
+/// [`crate::de::codec_inside_out_value`]).
+pub fn codec_inside_out_value<C: Codec, Inner: FromJson>(json: &Json, d: Decoder) -> R<Seen<C::Target>>
+where
+    C::Base: FromJson,
+{
+    let (_, value) = Inner::from_json_with_value(json, d)?;
+    let base = C::Base::from_json_with(json, d)?;
+    let (base, value) = match value {
+        Some(value) => (base, Some(value)),
+        None => crate::de::encoded(Ok(base), d)?,
+    };
+    C::decode(base).map(|x| (x, value)).map_err(crate::de::codec_rejected::<C>)
+}
+
 /// A type with the rule `Ru` and the codec `C`: its base type read,
 /// checked by the rule (see [`crate::de::ruled`]), then given to the codec.
 pub fn codec_ruled<C: Codec, Ru: crate::Ruled>(json: &Json, d: Decoder) -> R<C::Target>
 where
     C::Base: FromJson,
 {
-    let base = crate::de::ruled::<Ru, _>(C::Base::from_json_with(json, d)?, d)?;
-    C::decode(base).map_err(crate::de::codec_rejected::<C>)
+    codec_ruled_value::<C, Ru>(json, d).map(|(x, _)| x)
+}
+
+/// [`codec_ruled`], with the value the schema decoded.
+pub fn codec_ruled_value<C: Codec, Ru: crate::Ruled>(json: &Json, d: Decoder) -> R<Seen<C::Target>>
+where
+    C::Base: FromJson,
+{
+    let (base, value) = crate::de::ruled_value::<Ru, _>(C::Base::from_json_with_value(json, d), d)?;
+    C::decode(base).map(|x| (x, value)).map_err(crate::de::codec_rejected::<C>)
 }
 
 impl<T: FromJson> FromJson for Vec<T> {
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         array(json, d, T::from_json_with)
     }
+    fn from_json_with_value(json: &Json, d: Decoder) -> R<Seen<Self>> {
+        crate::de::array_value(array(json, d, T::from_json_with_value), d)
+    }
 }
 impl<T: FromJson> FromJson for BTreeMap<String, T> {
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         map(json, d, T::from_json_with)
+    }
+    fn from_json_with_value(json: &Json, d: Decoder) -> R<Seen<Self>> {
+        crate::de::map_value(map(json, d, T::from_json_with_value), d)
     }
 }
 impl<T: FromJson> FromJson for Option<T> {
@@ -346,10 +388,16 @@ impl<T: FromJson> FromJson for Option<T> {
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         maybe(json, d, T::NULLABLE, T::from_json_with)
     }
+    fn from_json_with_value(json: &Json, d: Decoder) -> R<Seen<Self>> {
+        crate::de::maybe_value(maybe(json, d, T::NULLABLE, T::from_json_with_value), d)
+    }
 }
 impl<A: FromJson, E: FromJson> FromJson for Result<A, E> {
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         result(json, d, A::from_json_with, E::from_json_with)
+    }
+    fn from_json_with_value(json: &Json, d: Decoder) -> R<Seen<Self>> {
+        crate::de::result_value(result(json, d, A::from_json_with_value, E::from_json_with_value), d)
     }
 }
 impl<T: FromJson> FromJson for Box<T> {
@@ -357,12 +405,29 @@ impl<T: FromJson> FromJson for Box<T> {
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         T::from_json_with(json, d).map(Box::new)
     }
+    fn from_json_with_value(json: &Json, d: Decoder) -> R<Seen<Self>> {
+        crate::de::boxed_value(T::from_json_with_value(json, d))
+    }
 }
 impl<T: FromJson> FromJson for Secret<T> {
     const NULLABLE: bool = T::NULLABLE;
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         secret(json, d, "Secret", T::from_json_with)
     }
+    fn from_json_with_value(json: &Json, d: Decoder) -> R<Seen<Self>> {
+        crate::de::secret_value(secret(json, d, "Secret", T::from_json_with_value))
+    }
+}
+
+/// [`FromJson::from_json_with_value`] for a type without parts that have
+/// values of their own (a number, a string, an `Any`): the value is what it
+/// encodes to.
+macro_rules! seen_encoded {
+    () => {
+        fn from_json_with_value(json: &Json, d: Decoder) -> R<Seen<Self>> {
+            crate::de::encoded(Self::from_json_with(json, d), d)
+        }
+    };
 }
 
 // ── scalars ──────────────────────────────────────────────────
@@ -370,6 +435,7 @@ impl<T: FromJson> FromJson for Secret<T> {
 /// `Any`: its self-describing value (spec §16.2), without the envelope,
 /// within the limits.
 impl FromJson for Value {
+    seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         super::haus_json::from_value_at(json, d.limits(), d.depth())
     }
@@ -377,6 +443,7 @@ impl FromJson for Value {
 
 /// `< >`: any tag, as an unknown value.
 impl FromJson for AnyTag {
+    seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         let (tag, object) = variant(json, d, "a tag")?;
         let unknown = object.unknown(tag)?;
@@ -386,6 +453,7 @@ impl FromJson for AnyTag {
 
 /// A string, within the string limit: its characters after escapes are read (spec §16).
 impl FromJson for String {
+    seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         match json {
             Json::String(s) => {
@@ -400,6 +468,7 @@ impl FromJson for String {
 /// `Bytes`: base64 with padding (RFC 4648 §4), within the string limit as
 /// the haus byte string's hex: two characters per byte (spec §16).
 impl FromJson for Bytes {
+    seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         let Json::String(text) = json else { return Err(mismatch("a base64 string (Bytes)", json)) };
         let bytes = base64::decode(text)
@@ -410,6 +479,7 @@ impl FromJson for Bytes {
 }
 
 impl FromJson for bool {
+    seen_encoded!();
     fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
         match json {
             Json::Bool(b) => Ok(*b),
@@ -429,6 +499,7 @@ fn integer(text: &str) -> Option<&str> {
 macro_rules! numbers {
     ($($t:ty => $name:literal),*) => {$(
         impl FromJson for $t {
+            seen_encoded!();
             fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
                 let Json::Number(text) = json else { return Err(mismatch(concat!("a number (", $name, ")"), json)) };
                 let n = integer(text).ok_or_else(|| {
@@ -463,6 +534,7 @@ fn integer_string<'a>(json: &'a Json, name: &str) -> R<&'a str> {
 macro_rules! strings {
     ($($t:ty => $name:literal),*) => {$(
         impl FromJson for $t {
+            seen_encoded!();
             fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
                 let n = integer_string(json, $name)?;
                 n.parse().map_err(|_| out_of_range(n, $name, <$t>::MIN, <$t>::MAX))
@@ -474,6 +546,7 @@ strings!(i64 => "Int64", u64 => "UInt64");
 
 /// `Int`: a string, the decimal integer of any size (within the number limits).
 impl FromJson for Int {
+    seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         let n = Number::from_normalized(integer_string(json, "Int")?.to_owned());
         crate::ser::check_number(&n, d.limits()).map_err(number_error)?;
@@ -483,6 +556,7 @@ impl FromJson for Int {
 
 /// `Decimal`: a string holding a number (`"19.90"`, `"1E+05"`), kept as its normalized literal.
 impl FromJson for Decimal {
+    seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         match json {
             Json::String(text) if super::is_number(text) => {
@@ -502,6 +576,7 @@ impl FromJson for Decimal {
 macro_rules! floats {
     ($($t:ty => $name:literal),*) => {$(
         impl FromJson for $t {
+            seen_encoded!();
             fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
                 match json {
                     Json::Number(text) => match text.parse::<$t>() {
@@ -525,6 +600,7 @@ floats!(f32 => "Float32", f64 => "Float64");
 macro_rules! times {
     ($($name:ident),*) => {$(
         impl FromJson for crate::time::$name {
+            seen_encoded!();
             fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
                 match json {
                     Json::String(s) => {

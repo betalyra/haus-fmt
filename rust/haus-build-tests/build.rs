@@ -33,6 +33,10 @@
 //! one of its own for Currency, and reshaped.schema.haus with codecs of its
 //! own for LatLng inside the geo package's BBox (one that gives another host
 //! value, and one that changes the value).
+//!
+//! deep.schema.haus has types with rules nested in types with rules, and
+//! forest.schema.haus uses a package's (packages/forest), each without and
+//! with a codec inside: tests/deep_rules.rs decodes them nested deep.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -66,6 +70,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     haus_build::Config::new()
         .codec("@haus-fmt/geo@1#LatLng", "crate::MirroredLatLng")
         .compile_as("reshaped.schema.haus", "mirrored")?;
+
+    haus_build::Config::new().compile_as("deep.schema.haus", "deep")?;
+    haus_build::Config::new().codec("prelude#Int64", "crate::Counted").compile_as("deep.schema.haus", "deep_coded")?;
+    haus_build::Config::new().compile_as("forest.schema.haus", "forest")?;
+    haus_build::Config::new()
+        .codec("@haus-test/forest@1#Price", "crate::CountedPrice")
+        .compile_as("forest.schema.haus", "forest_coded")?;
 
     let suite = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("../../test-suite/schema");
     println!("cargo::rerun-if-changed={}", suite.display());

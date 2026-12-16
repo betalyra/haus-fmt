@@ -107,6 +107,33 @@ pub trait Decode: Sized {
     fn decode(v: &Value) -> R<Self> {
         Self::decode_with(v, Decoder::default())
     }
+
+    /// The value, decoded at `d` as [`Decode::decode_with`] decodes it, and
+    /// the haus value the schema decoded (see [`Seen`]). Generated code and
+    /// this crate's types give that value; a hand-written type gives `None`,
+    /// and is encoded where it is needed.
+    #[doc(hidden)]
+    fn decode_with_value(v: &Value, d: Decoder) -> R<Seen<Self>> {
+        Self::decode_with(v, d).map(|x| (x, None))
+    }
+}
+
+/// A decoded value and the haus value the schema decoded, free of codecs
+/// and with its secrets (rules.md §2.3), which a rule is checked on: built
+/// alongside, from the values of its parts, so that a type with a rule
+/// inside another one is decoded once, not once for each rule around it
+/// (spec §7, `limits.work.proportional`). `None` if not known (a type with a
+/// hand-written [`Decode`]): the value is then encoded where it is needed.
+pub type Seen<T> = (T, Option<Value>);
+
+/// [`Decode::decode_with_value`] for a type without parts that have values
+/// of their own (a number, a string, an `Any`): the value is what it encodes to.
+macro_rules! seen_encoded {
+    () => {
+        fn decode_with_value(v: &Value, d: Decoder) -> R<Seen<Self>> {
+            encoded(Self::decode_with(v, d), d)
+        }
+    };
 }
 
 /// Whether `v` nests within the depth limit at `d` (a raw value kept as it
@@ -403,6 +430,7 @@ impl std::fmt::Display for AnyTag {
 }
 
 impl Decode for AnyTag {
+    seen_encoded!();
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
         match v {
             Value::Variant { tag, args } if args.is_empty() => Ok(AnyTag::Bare(tag.clone())),
@@ -486,6 +514,14 @@ pub(crate) fn codec_rejected<C: Codec>(cause: C::Error) -> DecodeError {
     DecodeError::codec_rejected(C::ID, cause)
 }
 
+/// [`codec`], with the value the schema decoded: the base type's (no codec
+/// changes what a rule sees, rules.md §2.3).
+pub fn codec_value<C: Codec>(v: &Value, d: Decoder) -> R<Seen<C::Target>> {
+    let (base, value) = C::Base::decode_with_value(v, d)?;
+    let value = known(&base, value, d)?;
+    C::decode(base).map(|x| (x, Some(value))).map_err(codec_rejected::<C>)
+}
+
 /// [`codec`] for a type that contains other codecs' types: `Inner`, the
 /// type with those codecs (generated code's copy of a package's type),
 /// decodes `v` first, so that they run before `C`, and the first that
@@ -496,16 +532,34 @@ pub fn codec_inside_out<C: Codec, Inner: Decode>(v: &Value, d: Decoder) -> R<C::
     codec::<C>(v, d)
 }
 
+/// [`codec_inside_out`], with the value the schema decoded: `Inner`'s, which
+/// is free of codecs as the base type's is.
+pub fn codec_inside_out_value<C: Codec, Inner: Decode>(v: &Value, d: Decoder) -> R<Seen<C::Target>> {
+    let (_, value) = Inner::decode_with_value(v, d)?;
+    let base = C::Base::decode_with(v, d)?;
+    let value = known(&base, value, d)?;
+    C::decode(base).map(|x| (x, Some(value))).map_err(codec_rejected::<C>)
+}
+
 /// A value of a type with the rule `Ru`, as the schema decoded it (`x`),
 /// checked by the rule (rules.md §9.1): on the value the schema decoded
 /// (what `x` encodes to, its secrets included), before any codec. A value
 /// the rule rejects is `rule-rejected`, at the place of the type, with the
 /// type's id. The rules of the types inside `x` were checked when they were
-/// decoded: encoding it checks none.
+/// decoded: encoding it checks none. Generated code checks the value built
+/// as it decoded ([`ruled_value`]) instead of encoding it again.
 pub fn ruled<Ru: Ruled, T: Encode>(x: T, d: Decoder) -> R<T> {
-    let decoded = x.encode_with(Encoder::new(d.limits()).reveal_secrets().without_rules());
-    match Ru::check(&decoded.map_err(crate::EncodeError::into_decode)?) {
-        Ok(()) => Ok(x),
+    ruled_value::<Ru, T>(Ok((x, None)), d).map(|(x, _)| x)
+}
+
+/// A value of a type with the rule `Ru` and the value the schema decoded
+/// (encoded from it if not known), decoded by `decoded`, checked by the
+/// rule as [`ruled`] checks it.
+pub fn ruled_value<Ru: Ruled, T: Encode>(decoded: R<Seen<T>>, d: Decoder) -> R<Seen<T>> {
+    let (x, value) = decoded?;
+    let value = known(&x, value, d)?;
+    match Ru::check(&value) {
+        Ok(()) => Ok((x, Some(value))),
         Err(reason) => Err(rule_rejected::<Ru>(reason)),
     }
 }
@@ -521,33 +575,181 @@ fn rule_rejected<Ru: Ruled>(reason: String) -> DecodeError {
 /// checked by the rule, then given to the codec (packages.md §7: no codec
 /// can make a value pass a rule).
 pub fn codec_ruled<C: Codec, Ru: Ruled>(v: &Value, d: Decoder) -> R<C::Target> {
-    let base = ruled::<Ru, _>(C::Base::decode_with(v, d)?, d)?;
-    C::decode(base).map_err(codec_rejected::<C>)
+    codec_ruled_value::<C, Ru>(v, d).map(|(x, _)| x)
+}
+
+/// [`codec_ruled`], with the value the schema decoded.
+pub fn codec_ruled_value<C: Codec, Ru: Ruled>(v: &Value, d: Decoder) -> R<Seen<C::Target>> {
+    let (base, value) = ruled_value::<Ru, _>(C::Base::decode_with_value(v, d), d)?;
+    C::decode(base).map(|x| (x, value)).map_err(codec_rejected::<C>)
+}
+
+// ── the value the schema decoded ─────────────────────────────
+
+/// The encoder that builds the value a rule sees: secrets revealed, no
+/// rules checked (the decoder checks them).
+fn seen_by_rules(d: Decoder) -> Encoder {
+    Encoder::new(d.limits()).reveal_secrets().without_rules()
+}
+
+/// `value`, or if it isn't known, what `x` encodes to.
+fn known<T: Encode>(x: &T, value: Option<Value>, d: Decoder) -> R<Value> {
+    match value {
+        Some(value) => Ok(value),
+        None => x.encode_with(seen_by_rules(d)).map_err(crate::EncodeError::into_decode),
+    }
+}
+
+/// A value whose type has no parts with values of their own (a number, a
+/// string, an `Any`): with what it encodes to.
+pub fn encoded<T: Encode>(decoded: R<T>, d: Decoder) -> R<Seen<T>> {
+    let x = decoded?;
+    known(&x, None, d).map(|value| (x, Some(value)))
+}
+
+/// The values, if all are known.
+fn all<const N: usize>(values: [Option<Value>; N]) -> Option<[Value; N]> {
+    values.into_iter().collect::<Option<Vec<_>>>().and_then(|v| v.try_into().ok())
+}
+
+/// The value of a field `key?: T` that may be missing, split.
+pub fn optional<T>(field: Option<Seen<T>>) -> (Option<T>, Option<Option<Value>>) {
+    match field {
+        Some((x, value)) => (Some(x), Some(value)),
+        None => (None, None),
+    }
+}
+
+/// The fields given (`Some`), if each value is known.
+fn fields<const N: usize>(fields: [(&str, Option<Option<Value>>); N]) -> Option<[(&str, Option<Value>); N]> {
+    let known = fields.into_iter().map(|(k, v)| match v {
+        Some(v) => v.map(|v| (k, Some(v))),
+        None => Some((k, None)),
+    });
+    known.collect::<Option<Vec<_>>>().and_then(|f| f.try_into().ok())
+}
+
+/// The record of the fields `fields` (missing optional ones are `None`), as
+/// [`crate::ser::record`] builds it.
+pub fn record_value<const N: usize>(d: Decoder, fields: [(&str, Option<Option<Value>>); N]) -> R<Option<Value>> {
+    self::fields(fields)
+        .map(|f| crate::ser::record(seen_by_rules(d), |_| f.map(|(k, v)| (k, v.map(Ok)))))
+        .transpose()
+        .map_err(crate::EncodeError::into_decode)
+}
+
+/// `Tag { … }` with the fields `fields`, as [`crate::ser::tagged_record`] builds it.
+pub fn tagged_record_value<const N: usize>(
+    tag: &str,
+    d: Decoder,
+    fields: [(&str, Option<Option<Value>>); N],
+) -> R<Option<Value>> {
+    self::fields(fields)
+        .map(|f| crate::ser::tagged_record(tag, seen_by_rules(d), |_| f.map(|(k, v)| (k, v.map(Ok)))))
+        .transpose()
+        .map_err(crate::EncodeError::into_decode)
+}
+
+/// `Tag(…)` with `values`, or the tag alone, as [`crate::ser::tagged`] builds it.
+pub fn tagged_value<const N: usize>(tag: &str, d: Decoder, values: [Option<Value>; N]) -> R<Option<Value>> {
+    all(values)
+        .map(|v| crate::ser::tagged(tag, seen_by_rules(d), |_| v.map(Ok)))
+        .transpose()
+        .map_err(crate::EncodeError::into_decode)
+}
+
+/// A tag an open variant doesn't list, as it encodes.
+pub fn unknown_value(u: &Unknown, d: Decoder) -> R<Option<Value>> {
+    u.encode_with(seen_by_rules(d)).map(Some).map_err(crate::EncodeError::into_decode)
+}
+
+/// [`array`] of values with the values the schema decoded.
+pub fn array_value<T>(items: R<Vec<Seen<T>>>, d: Decoder) -> R<Seen<Vec<T>>> {
+    let (items, values): (Vec<T>, Vec<Option<Value>>) = items?.into_iter().unzip();
+    let value = values.into_iter().collect::<Option<Vec<_>>>().map(|v| crate::ser::array_of(v, seen_by_rules(d)));
+    Ok((items, value.transpose().map_err(crate::EncodeError::into_decode)?))
+}
+
+/// [`map`] of values with the values the schema decoded.
+pub fn map_value<T>(entries: R<BTreeMap<String, Seen<T>>>, d: Decoder) -> R<Seen<BTreeMap<String, T>>> {
+    let (mut map, mut values) = (BTreeMap::new(), Some(vec![]));
+    for (k, (x, value)) in entries? {
+        values = values.zip(value).map(|(mut vs, v)| {
+            vs.push((k.clone(), v));
+            vs
+        });
+        map.insert(k, x);
+    }
+    let value = values.map(|v| crate::ser::map_of(v, seen_by_rules(d)));
+    Ok((map, value.transpose().map_err(crate::EncodeError::into_decode)?))
+}
+
+/// [`maybe`] of a value with the value the schema decoded.
+pub fn maybe_value<T>(decoded: R<Option<Seen<T>>>, d: Decoder) -> R<Seen<Option<T>>> {
+    match decoded? {
+        None => Ok((None, tagged_value("None", d, [])?)),
+        Some((x, value)) => Ok((Some(x), tagged_value("Some", d, [value])?)),
+    }
+}
+
+/// [`result`] of values with the values the schema decoded.
+pub fn result_value<A, E>(decoded: R<Result<Seen<A>, Seen<E>>>, d: Decoder) -> R<Seen<Result<A, E>>> {
+    match decoded? {
+        Ok((x, value)) => Ok((Ok(x), tagged_value("Ok", d, [value])?)),
+        Err((x, value)) => Ok((Err(x), tagged_value("Err", d, [value])?)),
+    }
+}
+
+/// [`secret`] of a value with the value the schema decoded: the secret's,
+/// revealed (rules.md §2.3).
+pub fn secret_value<T>(decoded: R<Secret<Seen<T>>>) -> R<Seen<Secret<T>>> {
+    let (x, value) = decoded?.into_inner();
+    Ok((Secret::new(x), value))
+}
+
+/// A boxed value with the value the schema decoded.
+pub fn boxed_value<T>(decoded: R<Seen<T>>) -> R<Seen<Box<T>>> {
+    decoded.map(|(x, value)| (Box::new(x), value))
 }
 
 impl<T: Decode> Decode for Vec<T> {
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
         array(v, d, T::decode_with)
     }
+    fn decode_with_value(v: &Value, d: Decoder) -> R<Seen<Self>> {
+        array_value(array(v, d, T::decode_with_value), d)
+    }
 }
 impl<T: Decode> Decode for BTreeMap<String, T> {
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
         map(v, d, T::decode_with)
+    }
+    fn decode_with_value(v: &Value, d: Decoder) -> R<Seen<Self>> {
+        map_value(map(v, d, T::decode_with_value), d)
     }
 }
 impl<T: Decode> Decode for Option<T> {
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
         maybe(v, d, T::decode_with)
     }
+    fn decode_with_value(v: &Value, d: Decoder) -> R<Seen<Self>> {
+        maybe_value(maybe(v, d, T::decode_with_value), d)
+    }
 }
 impl<A: Decode, E: Decode> Decode for Result<A, E> {
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
         result(v, d, A::decode_with, E::decode_with)
     }
+    fn decode_with_value(v: &Value, d: Decoder) -> R<Seen<Self>> {
+        result_value(result(v, d, A::decode_with_value, E::decode_with_value), d)
+    }
 }
 impl<T: Decode> Decode for Box<T> {
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
         T::decode_with(v, d).map(Box::new)
+    }
+    fn decode_with_value(v: &Value, d: Decoder) -> R<Seen<Self>> {
+        boxed_value(T::decode_with_value(v, d))
     }
 }
 
@@ -555,12 +757,14 @@ impl<T: Decode> Decode for Box<T> {
 
 /// `Any`: the value as it is, if it nests within the depth limit here.
 impl Decode for Value {
+    seen_encoded!();
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
         within_depth(v, d).map(|()| v.clone())
     }
 }
 
 impl Decode for String {
+    seen_encoded!();
     fn decode_with(v: &Value, _: Decoder) -> R<Self> {
         match v {
             Value::String(s) => Ok(s.to_string()),
@@ -574,6 +778,7 @@ impl Decode for String {
 pub struct Bytes(pub Vec<u8>);
 
 impl Decode for Bytes {
+    seen_encoded!();
     fn decode_with(v: &Value, _: Decoder) -> R<Self> {
         match v {
             Value::Bytes(b) => Ok(Bytes(b.to_vec())),
@@ -583,6 +788,7 @@ impl Decode for Bytes {
 }
 
 impl Decode for bool {
+    seen_encoded!();
     fn decode_with(v: &Value, _: Decoder) -> R<Self> {
         match variant(v, "Bool")? {
             ("True", []) => Ok(true),
@@ -612,6 +818,7 @@ fn not_whole(name: &str, text: &str) -> DecodeError {
 macro_rules! integers {
     ($($t:ty => $name:literal),*) => {$(
         impl Decode for $t {
+            seen_encoded!();
             fn decode_with(v: &Value, _: Decoder) -> R<Self> {
                 let Value::Number(text) = v else { return Err(mismatch(concat!("a number (", $name, ")"), v)) };
                 let Some(n) = whole(text) else { return Err(not_whole($name, text)) };
@@ -634,6 +841,7 @@ integers!(i8 => "Int8", i16 => "Int16", i32 => "Int32", i64 => "Int64", u8 => "U
 macro_rules! floats {
     ($($t:ty => $name:literal),*) => {$(
         impl Decode for $t {
+            seen_encoded!();
             fn decode_with(v: &Value, _: Decoder) -> R<Self> {
                 match v {
                     Value::Number(text) => match text.parse::<$t>() {
@@ -709,6 +917,7 @@ impl From<i128> for Int {
 }
 
 impl Decode for Int {
+    seen_encoded!();
     fn decode_with(v: &Value, _: Decoder) -> R<Self> {
         match v {
             Value::Number(text) => match whole(text) {
@@ -787,6 +996,7 @@ impl From<Number> for Decimal {
 }
 
 impl Decode for Decimal {
+    seen_encoded!();
     fn decode_with(v: &Value, _: Decoder) -> R<Self> {
         match v {
             Value::Number(text) => Ok(Decimal(text.clone())),

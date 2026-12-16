@@ -562,6 +562,14 @@ pub trait FromJson: Sized {
     fn from_json(json: &Json) -> Result<Self, DecodeError> {
         Self::from_json_with(json, Decoder::default())
     }
+
+    /// The value of `json`, read at `d` as [`FromJson::from_json_with`]
+    /// reads it, and the haus value the schema decoded, as
+    /// [`Decode::decode_with_value`](crate::Decode) gives it.
+    #[doc(hidden)]
+    fn from_json_with_value(json: &Json, d: Decoder) -> Result<crate::de::Seen<Self>, DecodeError> {
+        Self::from_json_with(json, d).map(|x| (x, None))
+    }
 }
 
 // ── reading and writing JSON text ─────────────────────────────

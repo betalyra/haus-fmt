@@ -1,0 +1,6 @@
+// An application that uses @haus-test/forest, without and with a codec for
+// its Price (build.rs): with it, the package's Tree is copied, and its rule
+// is checked on the values the schema decoded (tests/deep_rules.rs).
+import @haus-test/forest@1 (Tree)
+
+type Forest = { trees: Array Tree }
