@@ -344,34 +344,38 @@ theorem itemsLoop_last {L : Limits} {g n : Nat} {close : Char} {start : Text} {a
   simp only [itemsLoop, run_bind, run_get, hc', Bool.false_eq_true, ↓reduceIte, hv, hw]
   split <;> simp_all
 
-theorem fields_close (L : Limits) (g n : Nat) (start r : Text) (acc : List (String × Value)) :
-    (fields L (g + 1) n start acc).run ('}' :: r) = .ok (acc.reverse, r) := by
+theorem fields_close (L : Limits) (g n : Nat) (start r : Text) (acc : List (String × Value)) (ks : Linear.KeySet) :
+    (fields L (g + 1) n start acc ks).run ('}' :: r) = .ok (acc.reverse, r) := by
   simp [fields]
 
 theorem fields_comma {L : Limits} {g n : Nat} {start : Text} {acc : List (String × Value)}
     {c : Char} {t s1 s2 s3 s4 s5 s6 : Text} {k : String} {x : Value} (hc : c ≠ '}')
     (hk : (Parser.key L).run (c :: t) = .ok (k, s1)) (hw1 : ws.run s1 = .ok ((), ':' :: s2))
     (hw2 : ws.run s2 = .ok ((), s3)) (hv : (value L g n).run s3 = .ok (x, s4))
-    (hdup : acc.any (·.1 == k) = false)
+    (hdup : acc.any (·.1 == k) = false) {ks : Linear.KeySet} (hks : Linear.KeysOf ks acc)
     (hw3 : ws.run s4 = .ok ((), ',' :: s5)) (hw4 : ws.run s5 = .ok ((), s6)) :
-    (fields L (g + 1) n start acc).run (c :: t) = (fields L g n start ((k, x) :: acc)).run s6 := by
+    (fields L (g + 1) n start acc ks).run (c :: t) =
+      (fields L g n start ((k, x) :: acc) (ks.insert (Linear.keyBits k.toList))).run s6 := by
+  have hdup' : ks.mem (Linear.keyBits k.toList) = false := (hks k).trans hdup
   simp only [fields, run_bind, run_get]
   split
   · rename_i heq; exact absurd (List.cons.inj heq).1 hc
   · rename_i heq; simp at heq
-  · simp [hk, hw1, hw2, hv, hdup, hw3, hw4, expect]
+  · simp [hk, hw1, hw2, hv, hdup', hw3, hw4, expect]
 
 theorem fields_last {L : Limits} {g n : Nat} {start : Text} {acc : List (String × Value)}
     {c : Char} {t s1 s2 s3 s4 r : Text} {k : String} {x : Value} (hc : c ≠ '}')
     (hk : (Parser.key L).run (c :: t) = .ok (k, s1)) (hw1 : ws.run s1 = .ok ((), ':' :: s2))
     (hw2 : ws.run s2 = .ok ((), s3)) (hv : (value L g n).run s3 = .ok (x, s4))
-    (hdup : acc.any (·.1 == k) = false) (hw3 : ws.run s4 = .ok ((), '}' :: r)) :
-    (fields L (g + 1) n start acc).run (c :: t) = .ok (((k, x) :: acc).reverse, r) := by
+    (hdup : acc.any (·.1 == k) = false) {ks : Linear.KeySet} (hks : Linear.KeysOf ks acc)
+    (hw3 : ws.run s4 = .ok ((), '}' :: r)) :
+    (fields L (g + 1) n start acc ks).run (c :: t) = .ok (((k, x) :: acc).reverse, r) := by
+  have hdup' : ks.mem (Linear.keyBits k.toList) = false := (hks k).trans hdup
   simp only [fields, run_bind, run_get]
   split
   · rename_i heq; exact absurd (List.cons.inj heq).1 hc
   · rename_i heq; simp at heq
-  · simp [hk, hw1, hw2, hv, hdup, hw3, expect]
+  · simp [hk, hw1, hw2, hv, hdup', hw3, expect]
 
 /-! ## Assembling arrays and records -/
 
@@ -384,7 +388,7 @@ theorem items_run {L : Limits} {f n : Nat} {close o : Char} {inner x r : Text} {
 
 theorem record_run {L : Limits} {f n : Nat} {inner x r : Text} {fs : List (String × Value)}
     (hw : ws.run (inner ++ '}' :: r) = .ok ((), x ++ '}' :: r))
-    (hl : (fields L f n ('{' :: inner ++ '}' :: r) []).run (x ++ '}' :: r) = .ok (fs, r)) :
+    (hl : (fields L f n ('{' :: inner ++ '}' :: r) [] .empty).run (x ++ '}' :: r) = .ok (fs, r)) :
     (record L (f + 1) (n + 1)).run ('{' :: inner ++ '}' :: r) = .ok (fs, r) := by
   simp only [List.cons_append] at hl ⊢
   simp [record, hw, hl]
@@ -613,32 +617,32 @@ theorem _root_.Haus.Grammar.Record.complete {L : Limits} {n : Nat} {t : Text} {f
 theorem _root_.Haus.Grammar.Fields.complete {L : Limits} {n : Nat} {inner : Text} {fs : List (String × Value)} :
     Fields L n inner fs → ∀ r, (fs.map Prod.fst).Nodup →
     ∃ x, x.length ≤ inner.length ∧ ws.run (inner ++ '}' :: r) = .ok ((), x ++ '}' :: r) ∧
-      ∀ fuel start, 2 * (x.length + 1) < fuel → (fields L fuel n start []).run (x ++ '}' :: r) = .ok (fs, r)
+      ∀ fuel start, 2 * (x.length + 1) < fuel → (fields L fuel n start [] .empty).run (x ++ '}' :: r) = .ok (fs, r)
   | .empty _ w hw, r, _ => by
     refine ⟨[], by simp, ws_complete hw (wsFollow_close (c := '}') (by simp) r), ?_⟩
     intro fuel start hf
     obtain ⟨g, rfl⟩ : ∃ g, fuel = g + 1 := ⟨fuel - 1, by omega⟩
-    simpa using fields_close L g _ start r []
+    simpa using fields_close L g _ start r [] .empty
   | .some _ w t fs hw hff, r, hnd => by
     obtain ⟨c, t', rfl, hcs⟩ := fieldsFrom_head hff
     refine ⟨c :: t', by simp, ?_, ?_⟩
     · rw [List.append_assoc]; exact ws_complete hw (keyStart_wsFollow hcs _)
     · intro fuel start hf
-      simpa using hff.complete r fuel start [] (by simpa using hnd) hf
+      simpa using hff.complete r fuel start [] .empty Linear.KeysOf.empty (by simpa using hnd) hf
 
 theorem _root_.Haus.Grammar.FieldsFrom.complete {L : Limits} {n : Nat} {t : Text} {fs : List (String × Value)} :
-    FieldsFrom L n t fs → ∀ r fuel start acc, ((acc.reverse ++ fs).map Prod.fst).Nodup →
+    FieldsFrom L n t fs → ∀ r fuel start acc ks, Linear.KeysOf ks acc → ((acc.reverse ++ fs).map Prod.fst).Nodup →
       2 * (t.length + 1) < fuel →
-      (fields L fuel n start acc).run (t ++ '}' :: r) = .ok (acc.reverse ++ fs, r)
-  | .last _ f w kv hfield hw, r, fuel, start, acc, hnd, hf => by
+      (fields L fuel n start acc ks).run (t ++ '}' :: r) = .ok (acc.reverse ++ fs, r)
+  | .last _ f w kv hfield hw, r, fuel, start, acc, ks, hks, hnd, hf => by
     obtain ⟨g, rfl⟩ : ∃ g, fuel = g + 1 := ⟨fuel - 1, by omega⟩
     obtain ⟨c, rest, s1, s2, s3, heq, hc, hk, hw1, hw2, hv⟩ := hfield.complete (w ++ '}' :: r) g
       (ws_valFollow hw (y := '}' :: r) (by intro d hd; simp at hd; subst hd; simp)) (by simp at hf ⊢; omega)
     have hws := ws_complete hw (wsFollow_close (c := '}') (by simp) r)
-    have := fields_last (start := start) (acc := acc) hc hk hw1 hw2 hv (nodup_any hnd) hws
+    have := fields_last (start := start) (acc := acc) hc hk hw1 hw2 hv (nodup_any hnd) hks hws
     rw [List.append_assoc, heq, this]
     simp
-  | .lastComma _ f w w' kv hfield hw hw', r, fuel, start, acc, hnd, hf => by
+  | .lastComma _ f w w' kv hfield hw hw', r, fuel, start, acc, ks, hks, hnd, hf => by
     obtain ⟨g, rfl⟩ : ∃ g, fuel = g + 1 + 1 := ⟨fuel - 2, by simp at hf; omega⟩
     obtain ⟨c, rest, s1, s2, s3, heq, hc, hk, hw1, hw2, hv⟩ :=
       hfield.complete (w ++ (',' :: (w' ++ '}' :: r))) (g + 1)
@@ -647,11 +651,11 @@ theorem _root_.Haus.Grammar.FieldsFrom.complete {L : Limits} {n : Nat} {t : Text
     have hws := ws_complete hw (r := ',' :: (w' ++ '}' :: r)) (wsFollow_close (c := ',') (by simp) _)
     have hws' := ws_complete hw' (wsFollow_close (c := '}') (by simp) r)
     have := fields_comma (start := start) (acc := acc) hc hk hw1 hw2 hv (nodup_any (rest := []) (by simpa using hnd))
-      hws hws'
+      hks hws hws'
     simp only [List.cons_append, List.append_assoc] at heq this ⊢
     rw [heq, this, fields_close]
     simp
-  | .cons _ f w w' t kv fs hfield hw hw' hff, r, fuel, start, acc, hnd, hf => by
+  | .cons _ f w w' t kv fs hfield hw hw' hff, r, fuel, start, acc, ks, hks, hnd, hf => by
     obtain ⟨c2, t', rfl, hcs2⟩ := fieldsFrom_head hff
     obtain ⟨g, rfl⟩ : ∃ g, fuel = g + 1 := ⟨fuel - 1, by omega⟩
     obtain ⟨c, rest, s1, s2, s3, heq, hc, hk, hw1, hw2, hv⟩ :=
@@ -660,8 +664,8 @@ theorem _root_.Haus.Grammar.FieldsFrom.complete {L : Limits} {n : Nat} {t : Text
           (by intro d hd; simp at hd; subst hd; simp)) (by simp at hf ⊢; omega)
     have hws := ws_complete hw (r := ',' :: (w' ++ (c2 :: (t' ++ '}' :: r)))) (wsFollow_close (c := ',') (by simp) _)
     have hws' := ws_complete hw' (r := c2 :: (t' ++ '}' :: r)) (keyStart_wsFollow hcs2 _)
-    have := fields_comma (start := start) (acc := acc) hc hk hw1 hw2 hv (nodup_any hnd) hws hws'
-    have ih := hff.complete r g start (kv :: acc) (by simpa using hnd) (by simp at hf ⊢; omega)
+    have := fields_comma (start := start) (acc := acc) hc hk hw1 hw2 hv (nodup_any hnd) hks hws hws'
+    have ih := hff.complete r g start (kv :: acc) _ (hks.cons kv.1 kv.2) (by simpa using hnd) (by simp at hf ⊢; omega)
     simp only [List.cons_append, List.append_assoc] at heq this ih ⊢
     rw [heq, this, ih]
     simp

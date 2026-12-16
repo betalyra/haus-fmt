@@ -288,7 +288,7 @@ The host language's own hooks on a value, at the deepest depth the binding suppo
 
 <!-- rule: limits.time.linear -->
 <!-- rule: limits.duplicate-keys.unpredictable -->
-Parsing time MUST be linear in the input size for any input within the limits, also for input crafted against the implementation, with one allowance: duplicate keys (§1) MAY be found with a sorted structure in O(n log n). Otherwise they are found with a method that is linear in the worst case, whatever the keys, such as a trie over the keys' code points (the Lean reference model uses one), or with a hash table whose hash an attacker can't predict (seeded at random per process, as SipHash in Rust, Python and JavaScript engines are); never with a list scan or a hash with a fixed seed, which crafted keys turn quadratic.
+Parsing time MUST be linear in the input size for any input within the limits, also for input crafted against the implementation, with one allowance: duplicate keys (§1) MAY be found with a sorted structure in O(n log n). Otherwise they are found with a method that is linear in the worst case, whatever the keys, such as a trie over the keys' code points (the Lean reference parser uses one), or with a hash table whose hash an attacker can't predict (seeded at random per process, as SipHash in Rust, Python and JavaScript engines are); never with a list scan or a hash with a fixed seed, which crafted keys turn quadratic.
 
 ## 8. Error positions
 

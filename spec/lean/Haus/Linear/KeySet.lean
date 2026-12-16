@@ -4,9 +4,10 @@ import Haus.Lexical
 # A set of keys without hashing (plan step P3; design review D2)
 
 Spec §7: duplicate keys are found in linear time (or `n log n` with a
-sorted structure), also on crafted input. The reference parser compares
-each key with the keys before it, which is quadratic. Here is a set that
-needs neither hashing nor balancing: a **binary trie** over the bits of the
+sorted structure), also on crafted input, never by comparing each key with
+the keys before it, which is quadratic. The reference parser
+(`Parser.fields`) keeps a record's keys in a set that needs neither hashing
+nor balancing: a **binary trie** over the bits of the
 keys' code points. Every code point is at most U+10FFFF, so it has 21 bits
 (`charBits`), and a key of `n` characters is a path of `21 · n` bits
 (`keyBits`), the same length for every key of `n` characters, so different
@@ -19,7 +20,9 @@ keys are different paths (`keyBits_inj`).
   set holds and whatever they are (`KeySet.memC_cost`, `KeySet.insertC_cost`).
 
 So checking a record's keys takes steps linear in their characters, with
-no `log n` factor and no assumption about hash collisions. The bindings'
+no `log n` factor and no assumption about hash collisions. `KeysOf ks acc`:
+the set `ks` answers for the fields `acc` exactly what scanning them would
+(`KeysOf.empty`, `KeysOf.cons`), the invariant the parser's proofs carry. The bindings'
 seeded hash tables meet §7 in expectation; this is the deterministic bound.
 -/
 
@@ -156,5 +159,30 @@ theorem mem_keySet (ks : List String) (k : String) :
     · subst h; simp
     · have : keyBits k.toList ≠ keyBits k'.toList := fun e => h (String.toList_inj.mp (keyBits_inj e)).symm
       rw [beq_false_of_ne this, beq_false_of_ne h]
+
+/--
+`ks` holds exactly the keys of the fields `acc`: the invariant of
+`Parser.fields`, which keeps the keys read so far in a trie next to the
+fields, and asks the trie whether a new key is a duplicate.
+-/
+def KeysOf {β : Type} (ks : KeySet) (acc : List (String × β)) : Prop :=
+  ∀ k : String, ks.mem (keyBits k.toList) = acc.any (·.1 == k)
+
+theorem KeysOf.empty {β : Type} : KeysOf KeySet.empty ([] : List (String × β)) := by
+  intro k; simp
+
+theorem KeysOf.cons {β : Type} {ks : KeySet} {acc : List (String × β)} (h : KeysOf ks acc) (k : String) (v : β) :
+    KeysOf (ks.insert (keyBits k.toList)) ((k, v) :: acc) := by
+  intro k'
+  rw [KeySet.mem_insert, h k', List.any_cons]
+  by_cases e : k = k'
+  · subst e; simp
+  · have : keyBits k'.toList ≠ keyBits k.toList := fun e' => e (String.toList_inj.mp (keyBits_inj e')).symm
+    rw [beq_false_of_ne this]
+    simp [e]
+
+/-- The trie of `acc`'s keys (`keySet`) is one. -/
+theorem keysOf_keySet {β : Type} (acc : List (String × β)) : KeysOf (keySet (acc.map Prod.fst)) acc := by
+  intro k; rw [mem_keySet, List.any_map]; rfl
 
 end Haus.Linear
