@@ -101,12 +101,18 @@ thread_local! {
 }
 
 impl Budget {
+    /// No budget: the values made are not counted (no encoding has the id 0).
+    const UNCOUNTED: Budget = Budget { id: 0, max: u64::MAX };
+
     fn new(max: u64) -> Budget {
         Budget { id: ENCODINGS.fetch_add(1, Ordering::Relaxed), max }
     }
 
     /// Make `n` more values: `too-many-nodes` beyond the most.
     fn take(self, n: u64) -> Result<(), EncodeError> {
+        if self.id == Budget::UNCOUNTED.id {
+            return Ok(());
+        }
         let steps = STEPS.with(|cell| {
             let (id, steps) = cell.get();
             let steps = if id == self.id { steps } else { 0 }.saturating_add(n);
@@ -146,6 +152,16 @@ impl Encoder {
             rules: true,
             budget: Budget::new(max_nodes(limits)),
         }
+    }
+
+    /// An encoder at the top for a reader with `limits`, which counts no
+    /// values against the node limit: for the parts of the value a decoder
+    /// hands a rule ([`crate::de::ruled_value`]), each built from parts it
+    /// decoded, so that building them takes no budget of its own (a
+    /// [`Budget::new`] for each part would be a step on a counter shared by
+    /// every thread). Secrets are refused.
+    pub(crate) fn uncounted(limits: &Limits) -> Encoder {
+        Encoder { limits: *limits, depth: 0, payload: false, reveal: false, rules: true, budget: Budget::UNCOUNTED }
     }
 
     /// The same encoder, checking no rule: for the value a decoder
