@@ -36,9 +36,10 @@ fn canonical(v: &Value) -> Json {
         Value::Number(n) => json!({ "num": n.as_str() }),
         Value::Bytes(b) => json!({ "bytes": b.iter().map(|x| format!("{x:02x}")).collect::<String>() }),
         Value::Array(items) => Json::Array(items.iter().map(canonical).collect()),
-        Value::Record(fields) => {
-            object([("rec", Json::Object(fields.iter().map(|(k, v)| (k.clone(), canonical(v))).collect::<Map<_, _>>()))])
-        }
+        Value::Record(fields) => object([(
+            "rec",
+            Json::Object(fields.iter().map(|(k, v)| (k.clone(), canonical(v))).collect::<Map<_, _>>()),
+        )]),
         Value::Variant { tag, args } if args.is_empty() => json!({ "tag": tag.as_str() }),
         Value::Variant { tag, args } => {
             object([("tag", json!(tag.as_str())), ("args", Json::Array(args.iter().map(canonical).collect()))])
