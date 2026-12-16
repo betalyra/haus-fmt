@@ -96,6 +96,14 @@ export interface Context {
    * the node limit fails at once with `too-many-nodes`, instead of expanding.
    */
   readonly encoded: WeakMap<object, Map<object, Value>>
+  /**
+   * With codecs, per codec-free schema of a type with a rule (schema-build.ts):
+   * the values it already decoded and its rule accepted in this call, by
+   * input, with the depth they were decoded at. A ruled type inside another
+   * is then decoded for its rule once, not again for each ruled type around
+   * it (spec §7, "Work"). Made on first use.
+   */
+  checked?: Map<object, Map<unknown, { readonly depth: number; readonly value: unknown }>>
 }
 
 /**

@@ -292,7 +292,9 @@ The contract, as this binding keeps it:
   schema decoded (`Decoded.schemaView`), never on what an inner codec made of
   it. So `Money(19.90, Bitcoin)` is `rule-rejected` (type
   `@haus-fmt/money@1#Currency`) whatever codec is set for `Currency` or
-  `Money`.
+  `Money`. The rule reads that only where it looks (its tag and binders),
+  without copying the value, so nested ruled types cost the same with codecs
+  as without.
 - A codec applies wherever its type occurs: inside imported packages' types,
   for a record case's payload (`Shipped Address`), in typed streams. A decoded
   value always has a place of its own for a host value (`Decoded.host`), so

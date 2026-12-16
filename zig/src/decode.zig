@@ -496,6 +496,91 @@ test "unused-codec: a codec for an id no type has" {
     _ = try decodeText(t.allocator, a, s.get("Money").?, "Money(1, EUR)", .{ .codecs = &cs });
 }
 
+const tree_schema =
+    \\type Node = closed < Node Int64 (Array Node) >
+    \\  by "a tree of counts"
+    \\  where Node(n, _): n in 0..9 otherwise "a count is a digit"
+    \\  ok  Node(1, [])
+    \\  bad Node(10, [])
+;
+
+/// `Node(1, [` `depth` times around `inner`, closed again.
+fn nestedNodes(a: Allocator, depth: usize, inner: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (0..depth) |_| try out.appendSlice(a, "Node(1, [");
+    try out.appendSlice(a, inner);
+    for (0..depth) |_| try out.appendSlice(a, "])");
+    return out.items;
+}
+
+test "nested ruled types with a codec: each value's rule reads it once, without a copy of its parts" {
+    const t = std.testing;
+    var state = std.heap.ArenaAllocator.init(t.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const s = try schema_mod.load(a, tree_schema, .{ .module = "@acme/tree@1" });
+    const def = s.get("Node").?;
+    const node = keepCodec("@acme/tree@1#Node");
+    var cs = try Codecs.init(t.allocator, &.{&node});
+    defer cs.deinit(t.allocator);
+    // 120 levels (240 of the depth limit's 256), over 2000 leaves.
+    var leaves: std.ArrayList(u8) = .empty;
+    for (0..2000) |i| try leaves.appendSlice(a, if (i == 0) "Node(2, [])" else ",Node(2, [])");
+    const text = try nestedNodes(a, 120, leaves.items);
+    var used: [2]usize = undefined;
+    for ([_]?*const Codecs{ null, &cs }, &used) |codecs, *u| {
+        var arena = std.heap.ArenaAllocator.init(t.allocator);
+        defer arena.deinit();
+        const d = try decodeText(t.allocator, arena.allocator(), def, text, .{ .codecs = codecs });
+        _ = try encodeText(arena.allocator(), def, d, .{ .codecs = codecs });
+        u.* = arena.queryCapacity();
+    }
+    // The codec's host values cost a few words per node; a copy of each
+    // ruled value's parts for its rule cost 120 copies of the leaves.
+    try t.expect(used[1] < 2 * used[0]);
+}
+
+test "a rule failing deep inside nested ruled types: the same error with and without a codec" {
+    const t = std.testing;
+    var state = std.heap.ArenaAllocator.init(t.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const s = try schema_mod.load(a, tree_schema, .{ .module = "@acme/tree@1" });
+    const def = s.get("Node").?;
+    const node = keepCodec("@acme/tree@1#Node");
+    const int = keepCodec("prelude#Int64");
+    var cs = try Codecs.init(t.allocator, &.{ &node, &int });
+    defer cs.deinit(t.allocator);
+    // The parts' rules before the value's own (spec/rules.md §9.1): the
+    // deepest failure is the one reported, not the outer `Node(10, …)`.
+    const inner = try nestedNodes(a, 100, "Node(3, []), Node(12, [])");
+    const text = try std.fmt.allocPrint(a, "Node(10, [{s}])", .{inner});
+    var diags: [2]Diagnostic = .{ .{}, .{} };
+    var issues: [2][]const Issue = undefined;
+    for ([_]?*const Codecs{ null, &cs }, &diags, &issues) |codecs, *dg, *is| {
+        try t.expectError(error.Haus, decodeText(t.allocator, a, def, text, .{ .codecs = codecs, .diagnostic = dg }));
+        is.* = try checkWith(t.allocator, a, def, text, .{ .codecs = codecs });
+    }
+    try t.expectEqual(Code.@"rule-rejected", diags[0].code);
+    try t.expectEqualStrings("a count is a digit", diags[0].message());
+    try t.expectEqualStrings("@acme/tree@1#Node", diags[0].typeId());
+    try t.expect(std.mem.endsWith(u8, diags[0].path(), "[1][0][1][1]"));
+    try t.expectEqual(diags[0].code, diags[1].code);
+    try t.expectEqualStrings(diags[0].message(), diags[1].message());
+    try t.expectEqualStrings(diags[0].path(), diags[1].path());
+    try t.expectEqualStrings(diags[0].typeId(), diags[1].typeId());
+    // Checking for every error: the same, the outer value's rule unchecked
+    // (its parts failed).
+    try t.expectEqual(1, issues[0].len);
+    try t.expectEqualStrings(diags[0].path(), issues[0][0].path);
+    try t.expectEqual(issues[0].len, issues[1].len);
+    for (issues[0], issues[1]) |x, y| {
+        try t.expectEqual(x.code, y.code);
+        try t.expectEqualStrings(x.path, y.path);
+        try t.expectEqualStrings(x.message, y.message);
+    }
+}
+
 /// What a checker points out (spec §14): a hint, or an error, at its place.
 pub const Issue = struct {
     kind: enum { hint, err },
@@ -707,9 +792,11 @@ fn CtxOf(comptime all_mode: bool) type {
         /// The type's rule (spec/rules.md §9): a rejection is
         /// `rule-rejected` at the type's place, with the type's id and the
         /// failure's message (§9.5).
+        /// The rule reads the value free of codecs only where it looks
+        /// (`langRule`): no copy of the value, so that nested ruled types
+        /// cost no more with codecs than without (spec §7, "Work").
         noinline fn checkLangRule(c: *Self, def: *const Def, r: *const rulelang.TypeRule, d: Decoded, path: *const Path) Error!void {
-            const view = if (c.codecs != null) try d.schemaView(c.arena) else d;
-            switch (try langRule(c.arena, r, view)) {
+            switch (try langRule(c.arena, r, d)) {
                 .ok => {},
                 .rejected => |m| return c.failRejected(.@"rule-rejected", path, def.id, null, "{f}", .{m}),
             }
@@ -1109,9 +1196,13 @@ pub fn hasRule(def: *const Def) bool {
 
 /// The verdict of a type's rule (spec/rules.md §9.1) on a value its shape
 /// decoded, free of codecs: its tag clause, then the clause of its case,
-/// with the binder's names bound to the case's arguments.
+/// with the binder's names bound to the case's arguments. A rule reads
+/// only the tag and the arguments its binders name, so each of these is
+/// taken free of codecs where it is read (`ruleValue`): the same verdict
+/// as on `d0.schemaView(…)`, without copying the value, whose parts may
+/// be checked by their own rules already (spec §7, "Work").
 pub fn langRule(arena: Allocator, rule: *const rulelang.TypeRule, d0: Decoded) Allocator.Error!rulelang.Verdict {
-    const d = d0.schemaValue();
+    const d = ruleValue(d0);
     return switch (d) {
         .variant => |t| variantRule(arena, rule, t.tag, t.args.len > 0, t.args),
         .unknown => |u| variantRule(arena, rule, u.tag, u.args.len > 0, null),
@@ -1141,7 +1232,7 @@ fn binderValue(args0: []const Decoded, slot: rulelang.eval.BinderSlot) rulelang.
     var args = args0;
     var x: Decoded = undefined;
     for (slot.path, 0..) |i, k| {
-        x = args[i].schemaValue();
+        x = ruleValue(args[i]);
         if (k + 1 < slot.path.len) args = x.variant.args;
     }
     return switch (slot.kind) {
@@ -1155,6 +1246,14 @@ fn binderValue(args0: []const Decoded, slot: rulelang.eval.BinderSlot) rulelang.
         .n_f64 => .{ .num = .{ .float = x.float64 } },
         .cond => unreachable,
     };
+}
+
+/// One level of `d.schemaView(…)`: what the schema decoded, through every
+/// codec stacked on it (an alias of a type with a codec, both with codecs).
+fn ruleValue(d: Decoded) Decoded {
+    var x = d;
+    while (x == .host) x = (x.host.schema orelse break).*;
+    return x;
 }
 
 /// The record type a record case's argument is, with the arguments its
