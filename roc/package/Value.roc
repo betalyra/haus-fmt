@@ -926,33 +926,65 @@ normalize_exponent = |literal| {
 }
 
 ## Hex or binary digits from `start` to `end`, converted to a decimal integer of any size.
+## The digits go in 32 bits at a time (8 hex digits, 32 binary ones) into limbs
+## of nine decimal digits, not one by one into decimal digits: a literal at the
+## hex limit takes about a hundred passes over 111 limbs, not 829 over 1000
+## digits (spec §7, "Work").
 radix_text : List(U8), U64, U64, U64, Bool -> Str
 radix_text = |src, start, end, radix, neg| {
-	# Little-endian decimal digits; multiply by radix and add each digit.
-	var $decimal = [0]
+	# Little-endian limbs of base 10^9.
+	var $limbs = [0]
+	var $chunk = 0
+	var $scale = 1
 	for b in src.sublist({ start, len: end - start }) {
 		if b != '_' {
-			$decimal = mul_add($decimal, radix, hex_value(b))
+			$chunk = $chunk * radix + hex_value(b)
+			$scale = $scale * radix
+			if $scale == chunk_scale {
+				$limbs = mul_add($limbs, $scale, $chunk)
+				$chunk = 0
+				$scale = 1
+			}
 		}
 	}
-	digits = bytes_to_str(reverse($decimal).map(|d| d.to_u8_wrap() + '0'))
+	limbs = if ($scale > 1) mul_add($limbs, $scale, $chunk) else $limbs
+	# The most significant limb as is, the others padded to nine digits.
+	var $digits = []
+	var $i = limbs.len()
+	while $i > 0 {
+		$i = $i - 1
+		text = (limbs.get($i) ?? 0).to_str().to_utf8()
+		pad = if ($digits.is_empty()) 0 else 9 - text.len()
+		$digits = $digits.concat(List.repeat('0', pad)).concat(text)
+	}
 	# The sign stays, also on zero: `-0x0` is `-0`, as `-0` is (spec §2).
 	sign = if (neg) "-" else ""
-	"${sign}${digits}"
+	"${sign}${bytes_to_str($digits)}"
 }
 
+## 2^32: digits are taken in chunks this large.
+chunk_scale : U64
+chunk_scale = 4294967296
+
+limb_base : U64
+limb_base = 1000000000
+
+## `limbs` (base 10^9, little-endian) times `factor` plus `add`, in place.
+## Each limb is below 10^9 and `factor`, `add` at most 2^32: no step overflows.
 mul_add : List(U64), U64, U64 -> List(U64)
-mul_add = |digits, factor, add| {
+mul_add = |limbs, factor, add| {
+	var $out = limbs
 	var $carry = add
-	var $out = []
-	for d in digits {
-		v = d * factor + $carry
-		$out = $out.append(v % 10)
-		$carry = v // 10
+	var $i = 0
+	while $i < $out.len() {
+		v = ($out.get($i) ?? 0) * factor + $carry
+		$out = $out.set($i, v % limb_base) ?? $out
+		$carry = v // limb_base
+		$i = $i + 1
 	}
 	while $carry > 0 {
-		$out = $out.append($carry % 10)
-		$carry = $carry // 10
+		$out = $out.append($carry % limb_base)
+		$carry = $carry // limb_base
 	}
 	$out
 }
@@ -1285,15 +1317,6 @@ skip_block_comment = |src, open| {
 
 # ── helpers ──────────────────────────────────────────────────
 
-reverse : List(a) -> List(a)
-reverse = |list| {
-	var $out = []
-	for x in list {
-		$out = [x].concat($out)
-	}
-	$out
-}
-
 ## The byte at `pos`, or 0 past the end (0 never matches anything we look for).
 at : List(U8), U64 -> U8
 at = |src, pos| match src.get(pos) {
@@ -1490,6 +1513,50 @@ expect match Value.parse_all("-0x${"f".repeat(829)}, 0b${"1".repeat(998)}") {
 	Ok([Num(hex), Num(bin)]) => hex.count_utf8_bytes() == 1000 and bin.count_utf8_bytes() == 301
 	_ => False
 }
+
+## The reference for the conversion: decimal digits (little-endian), times
+## the radix plus the next digit, one digit at a time.
+digit_by_digit : List(U8), U64 -> Str
+digit_by_digit = |digits, radix| {
+	times_add = |decimal, add| {
+		var $carry = add
+		var $out = []
+		for d in decimal {
+			v = d * radix + $carry
+			$out = $out.append(v % 10)
+			$carry = v // 10
+		}
+		while $carry > 0 {
+			$out = $out.append($carry % 10)
+			$carry = $carry // 10
+		}
+		$out
+	}
+	var $decimal = [0]
+	for b in digits {
+		$decimal = times_add($decimal, hex_value(b))
+	}
+	var $text = []
+	for d in $decimal {
+		$text = [d.to_u8_wrap() + '0'].concat($text)
+	}
+	bytes_to_str($text)
+}
+
+# Hex and binary literals, short and at the hex limit, convert to the decimal
+# that a conversion digit by digit gives.
+expect {
+	hex = "fedcba9876543210f0e1d2c3b4a5968778695a4b3c2d1e0f".repeat(18).to_utf8()
+	binary = "1101001110001".repeat(77).to_utf8()
+	lengths = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 826, 827, 829, 998]
+	lengths.all(
+		|len| {
+			cases = [(hex.sublist({ start: 0, len }), 16), (List.repeat('f', len), 16), (binary.sublist({ start: 0, len }), 2)]
+			cases.all(|(digits, radix)| radix_text(digits, 0, len, radix, False) == digit_by_digit(digits, radix))
+		},
+	)
+}
+expect radix_text("0000000000000000000000000001".to_utf8(), 0, 28, 16, True) == "-1"
 # The hex digit limit follows the number limit: the largest h with 16^h ≤ 10^(n − 1).
 expect [0, 1, 2, 3, 12, 1000, 2000, 1000000].map(max_hex_digits) == [0, 0, 0, 1, 9, 829, 1660, 830481]
 expect Value.parse_all_with("0x${"f".repeat(9)}", { ..small, max_number_length: 12 }).is_ok() and Value.parse_all_with("0x${"f".repeat(10)}", { ..small, max_number_length: 12 }).map_ok(|_| {}).map_err(|e| e.reason) == Err("hex literal with more than 9 hex digits")

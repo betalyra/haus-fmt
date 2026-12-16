@@ -1120,18 +1120,28 @@ fn decimal_exponent(s: &str) -> Option<&str> {
 }
 
 /// Digits in base 2 or 16 as a decimal integer string.
+///
+/// Quadratic in the number of digits, which the number limit bounds (spec
+/// §7), but the digits go in 32 bits at a time (8 hex digits, 32 binary ones),
+/// not one by one: a literal at the hex limit takes about a hundred passes
+/// over its limbs instead of 829 (spec §7, "Work").
 fn to_decimal(digits: &[u8], radix: u32) -> String {
+    const BASE: u64 = 1_000_000_000;
+    let bits = radix.trailing_zeros();
     // Little-endian limbs of base 10^9.
     let mut limbs: Vec<u64> = vec![0];
-    for &d in digits {
-        let mut carry = u64::from((d as char).to_digit(radix).unwrap_or(0));
+    for chunk in digits.chunks((32 / bits) as usize) {
+        // limb < 10^9, scale ≤ 2^32 and carry < 2^32 + 10: v stays below 2^63.
+        let scale = 1u64 << (bits * chunk.len() as u32);
+        let mut carry = chunk.iter().fold(0, |n, &d| n << bits | u64::from((d as char).to_digit(radix).unwrap_or(0)));
         for limb in &mut limbs {
-            let v = *limb * u64::from(radix) + carry;
-            *limb = v % 1_000_000_000;
-            carry = v / 1_000_000_000;
+            let v = *limb * scale + carry;
+            *limb = v % BASE;
+            carry = v / BASE;
         }
-        if carry > 0 {
-            limbs.push(carry);
+        while carry > 0 {
+            limbs.push(carry % BASE);
+            carry /= BASE;
         }
     }
     // The most significant limb as is, the others padded to 9 digits.
@@ -1154,7 +1164,42 @@ pub(crate) fn normalize_exponent(text: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::to_decimal;
     use crate::parse;
+
+    /// The conversion by chunks agrees with the one digit at a time, for hex
+    /// and binary literals of every length up to past the hex limit.
+    #[test]
+    fn radix_literals_convert_to_their_decimal_value() {
+        fn digit_by_digit(digits: &[u8], radix: u32) -> String {
+            let mut decimal = vec![0u32]; // little-endian decimal digits
+            for &d in digits {
+                let mut carry = (d as char).to_digit(radix).unwrap();
+                for digit in &mut decimal {
+                    let v = *digit * radix + carry;
+                    (*digit, carry) = (v % 10, v / 10);
+                }
+                while carry > 0 {
+                    decimal.push(carry % 10);
+                    carry /= 10;
+                }
+            }
+            decimal.iter().rev().map(|&d| char::from_digit(d, 10).unwrap()).collect()
+        }
+        let hex: Vec<u8> =
+            b"fedcba9876543210f0e1d2c3b4a5968778695a4b3c2d1e0f".iter().copied().cycle().take(840).collect();
+        let binary: Vec<u8> = b"1101001110001".iter().copied().cycle().take(1000).collect();
+        for len in (0..=40).chain(820..=840) {
+            let ones = vec![b'f'; len];
+            for (digits, radix) in [(&hex[..len], 16), (&ones[..], 16), (&binary[..len], 2)] {
+                let digits = if digits.is_empty() { &b"0"[..] } else { digits };
+                assert_eq!(to_decimal(digits, radix), digit_by_digit(digits, radix), "{len} digits in base {radix}");
+            }
+        }
+        assert_eq!(to_decimal(b"00000000000000000000000000001", 16), "1");
+        let at_limit = parse(&format!("0x{}", "f".repeat(829))).unwrap();
+        assert_eq!(at_limit, parse(&digit_by_digit(&[b'f'; 829], 16)).unwrap());
+    }
 
     #[test]
     fn a_version_directive_needs_a_newer_version() {

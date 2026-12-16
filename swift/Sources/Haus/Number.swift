@@ -187,24 +187,42 @@ func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) ->
 }
 
 /// The decimal form of a non-negative integer from its digits in `base`,
-/// most significant first. Quadratic in the number of digits, which the
-/// number limit bounds (spec §7).
+/// most significant first (`base` 2 or 16). Quadratic in the number of
+/// digits, which the number limit bounds (spec §7), but the digits go in 32
+/// bits at a time (8 hex digits, 32 binary ones), not one by one: a literal
+/// at the hex limit takes about a hundred passes over its limbs instead of
+/// 829 (spec §7, "Work").
 func decimal(digits: [UInt8], base: Int) -> String {
     // Limbs of nine decimal digits, least significant first.
     let limbBase: UInt64 = 1_000_000_000
+    let bits = UInt64(base.trailingZeroBitCount)
+    let width = 32 / Int(bits)  // digits in 32 bits
     var limbs: [UInt64] = [0]
-    for d in digits {
-        var carry = UInt64(d)
+    for start in stride(from: 0, to: digits.count, by: width) {
+        let chunk = digits[start..<min(start + width, digits.count)]
+        // limb < 10^9, scale ≤ 2^32 and carry < 2^32 + 10: x stays below 2^63.
+        let scale: UInt64 = 1 << (bits * UInt64(chunk.count))
+        var carry = chunk.reduce(0) { $0 << bits | UInt64($1) }
         for k in limbs.indices {
-            let x = limbs[k] * UInt64(base) + carry
+            let x = limbs[k] * scale + carry
             limbs[k] = x % limbBase
             carry = x / limbBase
         }
-        if carry > 0 { limbs.append(carry) }
+        while carry > 0 {
+            limbs.append(carry % limbBase)
+            carry /= limbBase
+        }
     }
-    let rest = limbs.dropLast().reversed().map { limb in
-        let s = String(limb)
-        return String(repeating: "0", count: 9 - s.count) + s
+    // The most significant limb as is, the others padded to nine digits.
+    var text = Array(String(limbs.last!).utf8)
+    text.reserveCapacity(text.count + 9 * (limbs.count - 1))
+    for limb in limbs.dropLast().reversed() {
+        var rest = limb
+        text.append(contentsOf: repeatElement(ASCII.zero, count: 9))
+        for k in (text.count - 9..<text.count).reversed() {
+            text[k] += UInt8(rest % 10)
+            rest /= 10
+        }
     }
-    return String(limbs.last!) + rest.joined()
+    return String(decoding: text, as: UTF8.self)
 }
