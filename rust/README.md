@@ -117,6 +117,12 @@ let order: order::Root = haus::json::from_str(&json)?;
 | `Secret a` | `haus::Secret<A>`: `Debug` and `Display` print `<redacted>`; `expose()` / `into_inner()` give the value |
 | `@deprecated("why")` on a type, field or tag | `#[deprecated(note = "why")]` |
 
+A key becomes a field in snake case, with every other character as `_`
+(`deliverTo` → `deliver_to`, `x.y` → `x_y`, `+1` → `_1`, `type` →
+`r#type`). Two keys of one record that become the same field fail the build
+(`duplicate-field`), naming them: ``in Reactions, the keys "+1" and "-1"
+both become the Rust field `_1` ``. Type such a record as a map (`Map Int64`).
+
 A `Secret` is refused when encoded (`cannot-encode`, at the secret, spec
 §15): a secret leaves the program only by its choice,
 `haus::to_string_with(&x, Encoder::default().reveal_secrets())`, which writes

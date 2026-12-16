@@ -70,6 +70,13 @@ like a Roc builtin or an imported module gets a `_` in Roc (`type List a`
 is `List_(a)`, `type F64 = Float64` is `F64_`); its functions keep their
 names (`decode_list`).
 
+A key becomes a field in snake case (`deliverTo` → `deliver_to`, `x.y` →
+`x_y`); a key that starts with a digit gets an `f` (`+1` → `f1`), a Roc
+keyword a `_` (`if` → `if_`), the empty key is `field`. Two keys of one
+record that become the same field are an error of `haus-gen`
+(`duplicate-field`), naming them: ``in Reactions, the keys "+1" and "-1"
+both become the Roc field `f1` ``. Type such a record as a map (`Map Int64`).
+
 A recursive Roc type passes its parameters on in order, so a type that refers
 to itself with them in another order is unfolded into one Roc type for each
 order: `type Swap a b = < S a (Swap b a) | E >` is `Swap(a, b) := [S(a,

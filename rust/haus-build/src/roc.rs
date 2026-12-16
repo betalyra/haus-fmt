@@ -1736,27 +1736,31 @@ impl Gen<'_> {
         })
     }
 
-    fn fields<'f>(&mut self, owner: &str, fields: &'f [Field]) -> Result<Vec<(String, &'static str, &'f Field, R)>> {
-        let out = fields
+    /// The fields of the record `place` (`Reactions`, `tag Circle of Shape`), whose
+    /// inline types are named after `owner`: two keys that become one Roc
+    /// name are an error, before any code.
+    fn fields<'f>(
+        &mut self,
+        owner: &str,
+        place: &str,
+        fields: &'f [Field],
+    ) -> Result<Vec<(String, &'static str, &'f Field, R)>> {
+        if let Some((pos, clash)) = crate::field_clash(fields, field_name, place, "Roc") {
+            return self.fail(pos, Code::DuplicateField, clash);
+        }
+        fields
             .iter()
             .map(|f| {
                 let r = self.lower(&f.ty, &format!("{owner}{}", pascal(&f.key)))?;
                 Ok((field_name(&f.key), if f.optional { "optional_field" } else { "field" }, f, r))
             })
-            .collect::<Result<Vec<_>>>()?;
-        // The first field whose Roc name an earlier one has (a set: linear in the fields).
-        let mut seen = HashSet::new();
-        match out.iter().enumerate().find(|(_, f)| !seen.insert(f.0.as_str())) {
-            Some((_, (n, _, f, _))) => {
-                self.fail(f.pos, Code::DuplicateField, format!("fields {} and another one are both {n} in Roc", f.key))
-            }
-            None => Ok(out),
-        }
+            .collect()
     }
 
     /// A record: its type, and the bodies of its functions.
     fn record(&mut self, owner: &str, closed: bool, fields: &[Field]) -> Result<(String, Bodies)> {
-        let fs = self.fields(owner, fields)?;
+        let place = self.shown(owner).to_owned();
+        let fs = self.fields(owner, &place, fields)?;
         let parts = self.record_parts(&fs, "v");
         let check =
             |m: &str| if closed { format!("\t\t{m}.closed(fs, [{}])?\n", quoted(fields)) } else { String::new() };
@@ -1883,7 +1887,8 @@ impl Gen<'_> {
                     }
                 }
                 [Ty::Record { closed: rc, fields, .. }] => {
-                    let fs = self.fields(&hint, fields)?;
+                    let place = format!("tag {tag} of {}", self.shown(owner));
+                    let fs = self.fields(&hint, &place, fields)?;
                     let parts = self.record_parts(&fs, "r");
                     let check =
                         if *rc { format!("Decode.closed(fs, [{}])?\n\t\t\t", quoted(fields)) } else { String::new() };
@@ -2524,6 +2529,24 @@ mod tests {
 
     fn error(schema: &str) -> String {
         generate(schema, "M", "m", &[], &Packages::none()).expect_err("an error").to_string()
+    }
+
+    #[test]
+    fn keys_that_become_one_roc_field_are_an_error() {
+        // Roc's own escapes: `field` for an empty key, `if_` for a keyword, `f1` for a digit.
+        assert_eq!(
+            error("type A = { \"\": Int, field: Int }"),
+            "1:21: in A, the keys \"\" and \"field\" both become the Roc field `field`"
+        );
+        assert_eq!(
+            error("type A = { if_: Int, \"if\": Int }"),
+            "1:22: in A, the keys \"if_\" and \"if\" both become the Roc field `if_`"
+        );
+        assert_eq!(
+            error("type A = < B { f1: Int, \"1\": Int, \"+1\": Int } >"),
+            "1:25: in tag B of A, the keys \"f1\", \"1\" and \"+1\" all become the Roc field `f1`"
+        );
+        assert!(roc("type A = { if: Int64, \"1\": Int64 }").contains("A : { if_ : I64, f1 : I64 }"));
     }
 
     #[test]

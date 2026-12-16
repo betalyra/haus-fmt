@@ -458,6 +458,33 @@ fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn
     codegen::print(quote! { #(#items)* }, &units[0].id)
 }
 
+/// Keys of one record that become the same field name in `language`, with
+/// each key's name from `name`: where to report it (the second of them) and
+/// the message, which names the record (`place`), all those keys in schema
+/// order, and the name. The first such name in schema order, so the error is
+/// the same however often the schema is generated.
+fn field_clash(
+    fields: &[schema::Field],
+    name: impl Fn(&str) -> String,
+    place: &str,
+    language: &str,
+) -> Option<(usize, String)> {
+    let names: Vec<String> = fields.iter().map(|f| name(&f.key)).collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    names.iter().for_each(|n| *counts.entry(n.as_str()).or_default() += 1);
+    let first = names.iter().find(|n| counts[n.as_str()] > 1)?;
+    let keys: Vec<(String, usize)> =
+        fields.iter().zip(&names).filter(|(_, n)| *n == first).map(|(f, _)| (format!("{:?}", f.key), f.pos)).collect();
+    let listed = match keys.split_last() {
+        Some((last, [one])) => format!("{} and {} both", one.0, last.0),
+        Some((last, rest)) => {
+            format!("{} and {} all", rest.iter().map(|k| k.0.as_str()).collect::<Vec<_>>().join(", "), last.0)
+        }
+        None => return None,
+    };
+    Some((keys[1].1, format!("in {place}, the keys {listed} become the {language} field `{first}`")))
+}
+
 /// An error about the schema as a whole, in its root file.
 fn in_root(e: Error, units: &[Unit]) -> Error {
     match units[0].path.as_deref() {

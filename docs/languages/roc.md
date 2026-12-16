@@ -74,6 +74,7 @@ haus-gen roc app.schema.haus --module App --out App.roc \
 - **No checker.** Roc decodes and stops at the first error; there is no call that lists every problem of a file. Use [`haus check`](/docs/cli) for that.
 - **Streams.** `Streaming.reader` takes chunks of bytes and gives each value as its comma arrives; it does no I/O. [Logs and streams](/docs/tours/streams)
 - **JSON.** Generate with `haus-gen roc --json` for `to_json_<name>` and `from_json_<name>`; `JsonValue.import_json` reads any JSON as a `Value`. JSON is opt-in for now. [Coming from JSON](/docs/from-json)
+- **Field names.** A key becomes a field in snake case (`deliverTo` → `deliver_to`, `+1` → `f1`, `if` → `if_`). Two keys of one record that become the same field are an error of `haus-gen` ([`duplicate-field`](/docs/errors#duplicate-field)): `{ "+1": Int64, "-1": Int64 }` would both be `f1`. Type such a record as a map (`Map Int64`).
 - **Layouts.** `Encode.to_str` writes the compact layout, `Encode.minimised` the minimised one. There is no pretty writer.
 - **Equality.** `==` on `Value`s is structural, so field order matters; `Encode.equals` is haus equality.
 - **Secrets.** `Secret a` is `Secret(a)`: `Str.inspect` and `dbg` show `<redacted>`, `.expose()` gives the value. [Config and secrets](/docs/tours/secrets)
