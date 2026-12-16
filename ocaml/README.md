@@ -30,7 +30,8 @@ found with a sorted set (`Set.Make (String)`), never a hash table, as OCaml's
 `Hashtbl.hash` has collisions whatever its seed; the schema checker, the rule
 loader and the package layer use `Ptbl` (a balanced tree under the name
 `Hashtbl`) for the names they read; a hex or binary literal is counted
-(characters, hex digits) before it is converted to decimal; the canonical
+(characters, hex digits) before it is converted to decimal, and converted
+32 bits at a time (8 hex digits a pass over the decimal limbs); the canonical
 form pushes lists of any length in a loop; the pretty layout writes a
 positional payload inline only when it fits, stopping at the width, and
 looks for a line break from the value's start only; recursion and spread

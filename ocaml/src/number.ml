@@ -5,7 +5,7 @@ type literal = {
   stop : int;  (** index after the literal *)
   normalized : string Lazy.t;
       (** the normalized literal of spec §2. For a hex or binary literal it is
-          converted to decimal (quadratic in its digits) when forced: only
+          converted to decimal (32 bits a pass, [to_decimal]) when forced: only
           after the literal's limits are checked (spec §7, "Work") *)
   hex_digits : int;  (** hex digits of a hex literal (its `_` not counted), else 0 *)
   base : int;  (** 16 or 2 for a hex or binary literal, else 10 *)
@@ -21,41 +21,59 @@ let is_bin c = c = '0' || c = '1'
 let is_follow c =
   (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit c || c = '_' || c = '.'
 
-(* Digits converted from base 16 or 2 to decimal (big integers, base 10^9 limbs). *)
+(* Digits converted from base 16 or 2 to decimal (big integers, base 10^9
+   limbs). The digits are taken 32 bits at a time (8 hex or 32 binary
+   digits): each pass multiplies every limb by 2^32 and adds the chunk, so a
+   literal of d digits takes d/8 (hex) passes, not d (spec §7, "Work": never
+   digit by digit). A limb times 2^32 plus the carry stays below
+   10^9 * 2^32 + 2^32 < 2^62, within OCaml's 63-bit ints. *)
 let to_decimal base (digits : string) =
   let limb = 1_000_000_000 in
-  let limbs = ref [| 0 |] in
+  let bits = if base = 16 then 4 else 1 in
+  let per_chunk = 32 / bits in
+  let len = String.length digits in
+  (* at most ceil (len * bits / 29.89) limbs (10^9 > 2^29.89) *)
+  let a = Array.make (((len * bits) / 29) + 2) 0 in
   let n = ref 1 in
-  String.iter
-    (fun c ->
-      let d =
-        if is_digit c then Char.code c - 48
-        else if c >= 'a' then Char.code c - 87
-        else Char.code c - 55
-      in
-      let carry = ref d in
-      let a = !limbs in
-      for i = 0 to !n - 1 do
-        let x = (a.(i) * base) + !carry in
-        a.(i) <- x mod limb;
-        carry := x / limb
-      done;
-      if !carry > 0 then begin
-        if !n = Array.length a then begin
-          let b = Array.make (2 * !n) 0 in
-          Array.blit a 0 b 0 !n;
-          limbs := b
-        end;
-        !limbs.(!n) <- !carry;
-        incr n
-      end)
-    digits;
-  let b = Buffer.create (!n * 9) in
-  Buffer.add_string b (string_of_int !limbs.(!n - 1));
-  for i = !n - 2 downto 0 do
-    Buffer.add_string b (Printf.sprintf "%09d" !limbs.(i))
+  let value c =
+    if is_digit c then Char.code c - 48 else if c >= 'a' then Char.code c - 87 else Char.code c - 55
+  in
+  let pos = ref 0 in
+  while !pos < len do
+    (* the first chunk takes what is left over, so the others are whole *)
+    let k = if !pos = 0 && len mod per_chunk <> 0 then len mod per_chunk else per_chunk in
+    let chunk = ref 0 in
+    for j = !pos to !pos + k - 1 do
+      chunk := (!chunk lsl bits) lor value (String.unsafe_get digits j)
+    done;
+    pos := !pos + k;
+    let shift = k * bits in
+    let carry = ref !chunk in
+    for i = 0 to !n - 1 do
+      let x = (Array.unsafe_get a i lsl shift) + !carry in
+      let q = x / limb in
+      Array.unsafe_set a i (x - (q * limb));
+      carry := q
+    done;
+    while !carry > 0 do
+      a.(!n) <- !carry mod limb;
+      carry := !carry / limb;
+      incr n
+    done
   done;
-  Buffer.contents b
+  let out = Bytes.make (!n * 9) '0' in
+  for i = 0 to !n - 1 do
+    let v = ref a.(i) in
+    let p = ref ((!n - i) * 9) in
+    while !v > 0 do
+      decr p;
+      Bytes.unsafe_set out !p (Char.unsafe_chr (48 + (!v mod 10)));
+      v := !v / 10
+    done
+  done;
+  let z = ref 0 in
+  while !z < Bytes.length out - 1 && Bytes.get out !z = '0' do incr z done;
+  Bytes.sub_string out !z (Bytes.length out - !z)
 
 (* Scans a literal at [i] of [s], reading before [stop]. [None] when the text
    there is no number literal (`invalid-number`). *)
