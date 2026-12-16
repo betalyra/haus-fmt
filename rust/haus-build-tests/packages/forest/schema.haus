@@ -1,0 +1,11 @@
+// A schema package of the tests of rules nested deep (tests/deep_rules.rs):
+// a recursive type with a rule, around a type the application has a codec
+// for, so that the application copies it (the codec closure, spec §13.4).
+type Price = closed < Price Int64 >
+
+type Tree = closed < Tree Price (Array Tree) >
+  by "a price is not negative"
+  where Tree(Price(n), _):
+    n >= 0 otherwise "negative"
+  ok  Tree(Price(1), [])
+  bad Tree(Price(-1), [])

@@ -149,9 +149,17 @@ impl Encoder {
     }
 
     /// The same encoder, checking no rule: for the value a decoder
-    /// hands a rule ([`crate::de::ruled`]), whose parts' rules it checked.
+    /// hands a rule ([`crate::de::ruled`]), whose parts' rules it checked,
+    /// and for writing the JSON of a value whose rules were checked
+    /// ([`crate::json::ser::rules_checked`]).
     pub(crate) fn without_rules(self) -> Encoder {
         Encoder { rules: false, ..self }
+    }
+
+    /// Whether rules are checked: not for the parts of a value whose rules
+    /// were checked already.
+    pub(crate) fn checks_rules(&self) -> bool {
+        self.rules
     }
 
     /// The same encoder, writing every secret in full (spec §15,
@@ -355,6 +363,21 @@ pub fn array<T>(items: &[T], e: Encoder, f: impl Fn(&T, Encoder) -> R) -> R {
         .map(|(i, x)| f(x, inner).map_err(|e| e.within(Segment::Index(i))))
         .collect::<Result<_, _>>()
         .map(|items| Value::Array(List::from_checked(items)))
+}
+
+/// An array of values built already, as [`array`] builds it.
+pub(crate) fn array_of(items: Vec<Value>, e: Encoder) -> R {
+    e.nested()?;
+    Ok(Value::Array(List::from_checked(items)))
+}
+
+/// A map of values built already, in key order, as [`map`] builds it.
+pub(crate) fn map_of(entries: Vec<(String, Value)>, e: Encoder) -> R {
+    let inner = e.record_level()?;
+    entries
+        .iter()
+        .try_for_each(|(k, _)| check_key(k, &inner.limits).map_err(|e| e.within(Segment::Field(k.clone()))))?;
+    Ok(Value::Record(Record::from_unique(entries)))
 }
 
 pub fn map<T>(m: &BTreeMap<String, T>, e: Encoder, f: impl Fn(&T, Encoder) -> R) -> R {

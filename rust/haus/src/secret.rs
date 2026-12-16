@@ -61,6 +61,9 @@ impl<T: Decode> Decode for Secret<T> {
     fn decode_with(v: &Value, d: crate::Decoder) -> Result<Self, DecodeError> {
         crate::de::secret(v, d, "Secret", T::decode_with)
     }
+    fn decode_with_value(v: &Value, d: crate::Decoder) -> Result<crate::de::Seen<Self>, DecodeError> {
+        crate::de::secret_value(crate::de::secret(v, d, "Secret", T::decode_with_value))
+    }
 }
 
 #[cfg(test)]

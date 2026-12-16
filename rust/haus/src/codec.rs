@@ -168,6 +168,9 @@ impl<C: Codec> Decode for Coded<C> {
     fn decode_with(v: &Value, d: Decoder) -> Result<Self, DecodeError> {
         crate::de::codec::<C>(v, d).map(Coded)
     }
+    fn decode_with_value(v: &Value, d: Decoder) -> Result<crate::de::Seen<Self>, DecodeError> {
+        crate::de::codec_value::<C>(v, d).map(|(x, value)| (Coded(x), value))
+    }
 }
 
 impl<C: Codec> Encode for Coded<C> {
@@ -183,6 +186,9 @@ where
     const NULLABLE: bool = <C::Base as FromJson>::NULLABLE;
     fn from_json_with(json: &Json, d: Decoder) -> Result<Self, DecodeError> {
         crate::json::de::codec::<C>(json, d).map(Coded)
+    }
+    fn from_json_with_value(json: &Json, d: Decoder) -> Result<crate::de::Seen<Self>, DecodeError> {
+        crate::json::de::codec_value::<C>(json, d).map(|(x, value)| (Coded(x), value))
     }
 }
 

@@ -45,6 +45,10 @@ macro_rules! types {
             }
 
             impl Decode for $name {
+                fn decode_with_value(v: &Value, d: Decoder) -> Result<crate::de::Seen<Self>, DecodeError> {
+                    crate::de::encoded(Self::decode_with(v, d), d)
+                }
+
                 fn decode_with(v: &Value, d: Decoder) -> Result<Self, DecodeError> {
                     const NAME: &str = stringify!($name);
                     match variant(v, NAME)? {

@@ -14,6 +14,8 @@ haus-test-orders = { path = "packages/orders" }
 haus-fmt-money = { path = "../../extensions/money" }
 haus-fmt-geo = { path = "../../extensions/geo" }
 haus-test-travel = { path = "packages/travel" }
+# A recursive type with a rule, copied by the codec closure (tests/deep_rules.rs).
+haus-test-forest = { path = "packages/forest" }
 
 [dev-dependencies]
 haus-fmt-build = { path = "../haus-build" }

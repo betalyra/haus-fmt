@@ -337,6 +337,7 @@ dependencies = [
  "haus-fmt-geo",
  "haus-fmt-money",
  "haus-fmt-schema",
+ "haus-test-forest",
  "haus-test-money",
  "haus-test-orders",
  "haus-test-travel",
@@ -435,6 +436,14 @@ dependencies = [
  "libc",
  "tempfile",
  "winnow",
+]
+
+[[package]]
+name = "haus-test-forest"
+version = "1.0.0"
+dependencies = [
+ "haus-fmt",
+ "haus-fmt-build",
 ]
 
 [[package]]

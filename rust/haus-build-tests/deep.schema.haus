@@ -1,0 +1,20 @@
+// Types with rules inside types with rules, nested deep: tests/deep_rules.rs
+// decodes them without and with a codec for Int64 (build.rs). Each value is
+// decoded once, not once for each rule around it (spec §7).
+type Node = closed < Node Int64 (Array Node) >
+  by "a node's number is not negative"
+  where Node(n, _):
+    n >= 0 otherwise "negative"
+  ok  Node(1, [Node(2, [])])
+  bad Node(-1, [])
+
+// A rule around records, maps, optional fields, `Maybe`, `Secret` and an
+// open variant's unknown tags.
+type Tree = closed < Tree Int64 Branch >
+  by "a tree's number is not negative"
+  where Tree(n, _):
+    n >= 0 otherwise "negative"
+  ok  Tree(1, Leaf)
+  bad Tree(-1, Leaf)
+
+type Branch = < Leaf | Fork { note?: String, pin?: Secret Int64, kids: Map Tree, next: Maybe Tree, nodes: Array Node } >

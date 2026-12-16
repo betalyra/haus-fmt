@@ -147,10 +147,13 @@ rejects is `cannot-encode` (inside a `Secret`, `invalid-secret`).
 `DecodeError::rejection()` says who rejected a value the shape accepts:
 `Rejection::Rule { type_id }` for a type's rule, `Rejection::Codec {
 type_id, cause }` for an application's codec (`codec-rejected`). A codec for
-a type inside it doesn't change what the rule sees: the application's copy
-of a package's type with a rule (`BBox`, with a codec for `LatLng` inside)
-runs those codecs, then checks the rule on the package crate's own type,
-which has no codecs. No rule can be turned off or replaced: a different
+a type inside it doesn't change what the rule sees: decoding builds the
+value the schema decoded alongside the Rust value, from its parts' values
+(a codec's part gives its base type's), and the rule is checked on that,
+also in the application's copy of a package's type with a rule (`BBox`,
+with a codec for `LatLng` inside). So a value with rules nested in it is
+decoded, read from JSON and written once, however deep the rules nest
+(spec §7). No rule can be turned off or replaced: a different
 definition is a type of your own, with its own rule. A codec only chooses
 the Rust type (and may reject more), and carries no rule; a codec for a type
 that can't have one (a generic type, a `Stream` definition) fails the build
