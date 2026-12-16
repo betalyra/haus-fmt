@@ -113,6 +113,38 @@ struct ValueTests {
         #expect(try HausNumber(long).literal == long)
     }
 
+    /// Hex and binary literals, short and at the hex limit, convert to the
+    /// decimal that a conversion digit by digit gives.
+    @Test func radixLiteralsConvertToTheirDecimalValue() throws {
+        func digitByDigit(_ digits: String, radix: Int) -> String {
+            var decimal = [0]  // little-endian decimal digits
+            for d in digits {
+                var carry = d.hexDigitValue!
+                for k in decimal.indices {
+                    let v = decimal[k] * radix + carry
+                    (decimal[k], carry) = (v % 10, v / 10)
+                }
+                while carry > 0 {
+                    decimal.append(carry % 10)
+                    carry /= 10
+                }
+            }
+            return String(decimal.reversed().map { Character(String($0)) })
+        }
+        let hex = String(repeating: "fedcba9876543210f0e1d2c3b4a5968778695a4b3c2d1e0f", count: 18)
+        let binary = String(repeating: "1101001110001", count: 77)
+        for length in Array(1...17) + [826, 827, 829, 998] {
+            for (prefix, digits, radix) in [
+                ("0x", hex.prefix(length), 16), ("0x", Substring(repeating: "f", count: length), 16),
+                ("0b", binary.prefix(length), 2),
+            ] {
+                let expected = digitByDigit(String(digits), radix: radix)
+                #expect(try HausNumber(prefix + digits).literal == expected, "\(length) digits in base \(radix)")
+            }
+        }
+        #expect(try HausNumber("0x00000000000000000000000000001").literal == "1")
+    }
+
     @Test func tags() throws {
         // Names in variables: `HausTag("…")` with a literal is the literal's init, which doesn't throw.
         let (some, shipped) = ("Some_1", "Shipped")
