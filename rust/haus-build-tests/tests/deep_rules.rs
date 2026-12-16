@@ -12,6 +12,9 @@ mod deep {
 mod deep_coded {
     haus::include_schema!("deep_coded");
 }
+mod deep_by_hand {
+    haus::include_schema!("deep_by_hand");
+}
 mod forest {
     haus::include_schema!("forest");
 }
@@ -67,6 +70,53 @@ impl haus::Codec for CountedPrice {
     }
 }
 
+/// An Int64 with hand-written `Decode`, `Encode`, `FromJson` and `ToJson`,
+/// which give no value the schema decoded (`decode_with_value`'s default),
+/// and count the values encoded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hand(i64);
+
+impl Decode for Hand {
+    fn decode_with(v: &Value, d: Decoder) -> Result<Hand, haus::DecodeError> {
+        i64::decode_with(v, d).map(Hand)
+    }
+}
+
+impl Encode for Hand {
+    fn encode_with(&self, e: Encoder) -> Result<Value, haus::EncodeError> {
+        ENCODED.with(|c| c.set(c.get() + 1));
+        self.0.encode_with(e)
+    }
+}
+
+impl FromJson for Hand {
+    fn from_json_with(json: &haus::Json, d: Decoder) -> Result<Hand, haus::DecodeError> {
+        i64::from_json_with(json, d).map(Hand)
+    }
+}
+
+impl ToJson for Hand {
+    fn to_json_with(&self, e: Encoder) -> Result<haus::Json, haus::EncodeError> {
+        self.0.to_json_with(e)
+    }
+}
+
+/// A codec for Int64 whose base is [`Hand`].
+pub struct ByHand;
+
+impl haus::Codec for ByHand {
+    const ID: &'static str = "prelude#Int64";
+    type Base = Hand;
+    type Target = i64;
+    type Error = std::convert::Infallible;
+    fn decode(Hand(n): Hand) -> Result<i64, std::convert::Infallible> {
+        Ok(n)
+    }
+    fn encode(n: &i64) -> Hand {
+        Hand(*n)
+    }
+}
+
 /// Deep enough for the chains below: a node is two levels (its payload and its array).
 fn limits() -> Limits {
     Limits { max_depth: 256, ..Limits::default() }
@@ -118,6 +168,29 @@ fn rules_nested_deep_are_checked_without_encoding_again() {
     // The same value as without the codec.
     let plain: deep::Node = decode(&v).expect("decodes");
     assert_eq!(plain.encode_with(Encoder::new(&limits())).expect("encoded"), value);
+}
+
+#[test]
+fn a_part_with_a_hand_written_decode_is_encoded_alone() {
+    // A codec's base with a hand-written `Decode` gives no value: the value
+    // of that part alone is encoded, once, not the values around it at
+    // every rule around them.
+    let v = parse(&chain("Node", &[0; DEPTH], WIDTH));
+    let numbers = DEPTH + WIDTH;
+    encoded();
+    let node: deep_by_hand::Node = decode(&v).expect("decodes");
+    assert_eq!(encoded(), numbers, "decoding");
+    let json = node.to_json_with(Encoder::new(&limits())).expect("written");
+    encoded();
+    let again: deep_by_hand::Node = read(&json).expect("read");
+    assert_eq!(encoded(), numbers, "reading JSON");
+    assert_eq!(again, node);
+    // The same value, and the same errors, as without the codec.
+    let plain: deep::Node = decode(&v).expect("decodes");
+    let value = |e| node.encode_with(e).expect("encoded");
+    assert_eq!(plain.encode_with(Encoder::new(&limits())).expect("encoded"), value(Encoder::new(&limits())));
+    let bad = chain("Node", &(0..DEPTH as i64).map(|i| if i == 60 { -1 } else { 0 }).collect::<Vec<_>>(), 3);
+    same_error::<deep_by_hand::Node, deep::Node>(&bad, None);
 }
 
 #[test]

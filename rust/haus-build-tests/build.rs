@@ -36,7 +36,8 @@
 //!
 //! deep.schema.haus has types with rules nested in types with rules, and
 //! forest.schema.haus uses a package's (packages/forest), each without and
-//! with a codec inside: tests/deep_rules.rs decodes them nested deep.
+//! with a codec inside (deep.schema.haus also with one whose base has a
+//! hand-written `Decode`): tests/deep_rules.rs decodes them nested deep.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -73,6 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     haus_build::Config::new().compile_as("deep.schema.haus", "deep")?;
     haus_build::Config::new().codec("prelude#Int64", "crate::Counted").compile_as("deep.schema.haus", "deep_coded")?;
+    haus_build::Config::new().codec("prelude#Int64", "crate::ByHand").compile_as("deep.schema.haus", "deep_by_hand")?;
     haus_build::Config::new().compile_as("forest.schema.haus", "forest")?;
     haus_build::Config::new()
         .codec("@haus-test/forest@1#Price", "crate::CountedPrice")

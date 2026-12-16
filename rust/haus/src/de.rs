@@ -515,7 +515,10 @@ pub(crate) fn codec_rejected<C: Codec>(cause: C::Error) -> DecodeError {
 }
 
 /// [`codec`], with the value the schema decoded: the base type's (no codec
-/// changes what a rule sees, rules.md §2.3).
+/// changes what a rule sees, rules.md §2.3). A base with a hand-written
+/// [`Decode`] gives none: it is encoded here, this part alone, so that the
+/// values around it are known and built from their parts' (the containers'
+/// and generated types' values are only known if all their parts' are).
 pub fn codec_value<C: Codec>(v: &Value, d: Decoder) -> R<Seen<C::Target>> {
     let (base, value) = C::Base::decode_with_value(v, d)?;
     let value = known(&base, value, d)?;
@@ -586,17 +589,23 @@ pub fn codec_ruled_value<C: Codec, Ru: Ruled>(v: &Value, d: Decoder) -> R<Seen<C
 
 // ── the value the schema decoded ─────────────────────────────
 
-/// The encoder that builds the value a rule sees: secrets revealed, no
-/// rules checked (the decoder checks them).
+/// The encoder that builds the value a rule sees from the values of its
+/// parts: secrets revealed, no rules checked (the decoder checks them), and
+/// no node budget of its own (the parts were decoded, not expanded).
 fn seen_by_rules(d: Decoder) -> Encoder {
-    Encoder::new(d.limits()).reveal_secrets().without_rules()
+    Encoder::uncounted(d.limits()).reveal_secrets().without_rules()
 }
 
-/// `value`, or if it isn't known, what `x` encodes to.
-fn known<T: Encode>(x: &T, value: Option<Value>, d: Decoder) -> R<Value> {
+/// `value`, or if it isn't known (a type with a hand-written [`Decode`],
+/// which only a codec's base can be inside a generated type: see
+/// [`codec_value`]), what `x` encodes to, within the node limit as any
+/// encoding of a Rust value.
+pub(crate) fn known<T: Encode>(x: &T, value: Option<Value>, d: Decoder) -> R<Value> {
     match value {
         Some(value) => Ok(value),
-        None => x.encode_with(seen_by_rules(d)).map_err(crate::EncodeError::into_decode),
+        None => x
+            .encode_with(Encoder::new(d.limits()).reveal_secrets().without_rules())
+            .map_err(crate::EncodeError::into_decode),
     }
 }
 
@@ -604,7 +613,8 @@ fn known<T: Encode>(x: &T, value: Option<Value>, d: Decoder) -> R<Value> {
 /// string, an `Any`): with what it encodes to.
 pub fn encoded<T: Encode>(decoded: R<T>, d: Decoder) -> R<Seen<T>> {
     let x = decoded?;
-    known(&x, None, d).map(|value| (x, Some(value)))
+    let value = x.encode_with(seen_by_rules(d)).map_err(crate::EncodeError::into_decode)?;
+    Ok((x, Some(value)))
 }
 
 /// The values, if all are known.

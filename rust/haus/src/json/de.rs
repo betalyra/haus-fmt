@@ -317,11 +317,8 @@ where
     C::Base: FromJson,
 {
     let (base, value) = C::Base::from_json_with_value(json, d)?;
-    let (base, value) = match value {
-        Some(value) => (base, Some(value)),
-        None => crate::de::encoded(Ok(base), d)?,
-    };
-    C::decode(base).map(|x| (x, value)).map_err(crate::de::codec_rejected::<C>)
+    let value = crate::de::known(&base, value, d)?;
+    C::decode(base).map(|x| (x, Some(value))).map_err(crate::de::codec_rejected::<C>)
 }
 
 /// [`codec`] for a type that contains other codecs' types, which run first
@@ -342,11 +339,8 @@ where
 {
     let (_, value) = Inner::from_json_with_value(json, d)?;
     let base = C::Base::from_json_with(json, d)?;
-    let (base, value) = match value {
-        Some(value) => (base, Some(value)),
-        None => crate::de::encoded(Ok(base), d)?,
-    };
-    C::decode(base).map(|x| (x, value)).map_err(crate::de::codec_rejected::<C>)
+    let value = crate::de::known(&base, value, d)?;
+    C::decode(base).map(|x| (x, Some(value))).map_err(crate::de::codec_rejected::<C>)
 }
 
 /// A type with the rule `Ru` and the codec `C`: its base type read,
