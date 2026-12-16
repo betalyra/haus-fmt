@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from haus import Codec, String, Variant
+from haus import Codec, Limits, String, Variant, canonical
 from haus._rule_batch import section
 from haus._schema_file import parse_rules_file
 from haus.schema import (
@@ -227,6 +227,73 @@ def test_the_rule_runs_before_the_codec_on_the_value_the_shape_decoded() -> None
     seen.clear()
     assert decode_error(lambda: s["LatLng"].parse("LatLng(91, 0)")).code == "rule-rejected"
     assert seen == []  # a rejected value never reaches the codec
+
+
+NODE = """
+type Node = closed < Node Int64 (Array Node) >
+  by "test"
+  where Node(n, _):
+    n >= 0                                    otherwise "negative"
+  ok  Node(1, [])
+  bad Node(-1, [])
+"""
+
+DEEP = Limits(max_depth=512)
+
+
+def node_chain(depth: int, leaves: list[int], host: Callable[[int], int] = lambda n: n) -> Tagged:
+    """`depth` Nodes nested in each other, the innermost holding a leaf Node for each of `leaves`; each Int64
+    as `host` makes it."""
+    x = Tagged("Node", (host(1), tuple(Tagged("Node", (host(n), ())) for n in leaves)))
+    for _ in range(depth):
+        x = Tagged("Node", (host(0), (x,)))
+    return x
+
+
+def negative(n: int) -> int:
+    """A codec's host value for Int64 that a rule must not see: every number negative."""
+    return -n - 1
+
+
+def test_nested_ruled_types_are_decoded_for_their_rules_once() -> None:
+    """core §7 "Work": with a codec set, a rule's value is decoded apart from the codecs' (and when encoding,
+    the value written is decoded back for it). A ruled type inside another is decoded for its rule once, not
+    again for every ruled type around it: a chain of 200 ruled Nodes over 500 more decodes, encodes, reads and
+    writes JSON within 16 steps per value, the default decoding budget, as without a codec."""
+    file = parse_schema_file(NODE)
+    plain = from_schema_file(file)["Node"]
+    coded = from_schema_file(file, codecs=[Codec("prelude#Int64", negative, negative)])["Node"]
+    x = node_chain(200, [2] * 500)
+    text, json = canonical(plain.encode(x, limits=DEEP)), plain.to_json(x, limits=DEEP)
+    budget = 16 * 3 * (200 + 501) + 1024  # each Node: itself, its Int64 and its array
+    y = coded.parse(text, limits=DEEP)
+    assert y == coded.from_json(json, limits=DEEP) == node_chain(200, [2] * 500, negative)
+    for s, v in ((plain, x), (coded, y)):
+        assert canonical(s.encode(v, limits=DEEP, max_steps=budget)) == text
+        assert s.to_json(v, limits=DEEP, max_steps=budget) == json
+
+
+def test_a_rule_deep_inside_rejects_the_same_with_and_without_codecs() -> None:
+    """The rules of nested ruled types (rules.md §9.1) reject at the same place, with or without a codec set:
+    `rule-rejected` when decoding and reading JSON, `cannot-encode` when encoding and writing JSON."""
+    file = parse_schema_file(NODE)
+    plain = from_schema_file(file)["Node"]
+    coded = from_schema_file(file, codecs=[Codec("prelude#Int64", negative, negative)])["Node"]
+    good = node_chain(40, [2, 3])
+    text, json = canonical(plain.encode(good, limits=DEEP)), plain.to_json(good, limits=DEEP)
+    bad_text, bad_json = text.replace("Node(3,[])", "Node(-1,[])"), json.replace('"3"', '"-1"')
+    paths = {"haus": (1, 0) * 40 + (1, 1), "json": ("values", 1, 0) * 40 + ("values", 1, 1)}
+    for s in (plain, coded):
+        for form, read, text_of in (("haus", s.parse, bad_text), ("json", s.from_json, bad_json)):
+            e = decode_error(lambda: read(text_of, limits=DEEP))  # noqa: B023 (called at once)
+            assert (e.code, e.path, e.type, e.reason) == ("rule-rejected", paths[form], "Node", "negative")
+    # Host values whose second leaf encodes as Node(-1, []).
+    for s, host in ((plain, lambda n: n), (coded, negative)):
+        x = node_chain(40, [2, -1], host)
+        for form, write in (("haus", s.encode), ("json", s.to_json)):
+            with pytest.raises(HausEncodeError) as raised:
+                write(x, limits=DEEP)
+            assert (raised.value.code, raised.value.path) == ("cannot-encode", paths[form])
 
 
 def test_examples_are_checked_against_the_shape_not_run() -> None:
