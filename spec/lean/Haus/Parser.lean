@@ -1,6 +1,7 @@
 import Haus.Lexical
 import Haus.Value
 import Haus.ErrorCode
+import Haus.Linear.KeySet
 
 /-!
 # The reference parser
@@ -14,6 +15,13 @@ the recursive ones take *fuel*, a bound on their recursion depth. A value
 needs fuel above twice its length, so `4 * (length + 1)` is always enough
 (the completeness proof shows it), and running out is a bug, not an
 answer.
+
+One concession to speed, which spec §7 requires of every parser: a record's
+keys read so far are kept in a trie (`Linear.KeySet`, a binary trie over
+the bits of the keys' code points) next to its fields, so that a duplicate
+key is found in steps linear in the key's characters, not by scanning the
+keys before it. `fields` asks the trie exactly what the scan would answer
+(`Linear.KeysOf`).
 -/
 
 namespace Haus.Parser
@@ -629,25 +637,26 @@ mutual
       let start ← get
       skip
       ws
-      fields L fuel budget start []
+      fields L fuel budget start [] .empty
 
-  def fields (L : Limits) : Nat → Nat → Text → List (String × Value) → P (List (String × Value))
-    | 0, _, _, _ => fail .outOfFuel "out of fuel"
-    | fuel + 1, budget, start, acc => do
+  /-- The fields after `{`: `acc` the fields read so far, `ks` the trie of their keys (`Linear.KeysOf`). -/
+  def fields (L : Limits) : Nat → Nat → Text → List (String × Value) → Linear.KeySet → P (List (String × Value))
+    | 0, _, _, _, _ => fail .outOfFuel "out of fuel"
+    | fuel + 1, budget, start, acc, ks => do
       match ← get with
       | '}' :: r => set r; return acc.reverse
       | [] => failAt .unclosedBracket "unclosed '{'" start
       | t =>
           let k ← key L
           -- A duplicate key is reported at its name, before its value is read (§8).
-          if acc.any (·.1 == k) then failAt .duplicateKey s!"duplicate key '{msgText k}'" t
+          if ks.mem (Linear.keyBits k.toList) then failAt .duplicateKey s!"duplicate key '{msgText k}'" t
           ws
           expect ':' .missingColon s!"expected ':' after key '{msgText k}'"
           ws
           let v ← value L fuel budget
           ws
           match ← get with
-          | ',' :: r => set r; ws; fields L fuel budget start ((k, v) :: acc)
+          | ',' :: r => set r; ws; fields L fuel budget start ((k, v) :: acc) (ks.insert (Linear.keyBits k.toList))
           | '}' :: r => set r; return ((k, v) :: acc).reverse
           | [] => failAt .unclosedBracket "unclosed '{'" start
           | r => fail (separatorCode v r) s!"expected ',' or '}', found {describe r}"

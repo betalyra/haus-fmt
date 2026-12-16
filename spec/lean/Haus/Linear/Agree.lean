@@ -5,8 +5,9 @@ import Haus.Sound.Monad
 # The counting parser returns what `parse` returns (plan step P3)
 
 `parseC_eq`: `parseC L t` returns exactly `parse L t`, values, errors and
-their positions alike. The only change, the trie of keys in `fieldsC`,
-answers each duplicate check as the reference's scan does (`mem_keySet`).
+their positions alike. Both keep a record's keys in a trie (`KeySet`);
+`fieldsC` walks it with `memC` and `insertC`, which count their steps and
+return what `mem` and `insert` return (`KeySet.memC_eq`, `KeySet.insertC_eq`).
 Proven by induction on the fuel, all value functions together.
 -/
 
@@ -23,8 +24,8 @@ structure AgreeAt (L : Limits) (fuel : Nat) : Prop where
   value : ∀ b t, res (valueC L fuel b) t = (value L fuel b).run t
   variant : ∀ b t, res (variantC L fuel b) t = (variant L fuel b).run t
   record : ∀ b t, res (recordC L fuel b) t = (record L fuel b).run t
-  fields : ∀ b start acc t, res (fieldsC L fuel b start acc (keySet (acc.map Prod.fst))) t =
-    (fields L fuel b start acc).run t
+  fields : ∀ b start acc ks t, res (fieldsC L fuel b start acc ks) t =
+    (fields L fuel b start acc ks).run t
   items : ∀ b close t, res (itemsC L fuel b close) t = (items L fuel b close).run t
   itemsLoop : ∀ b close start acc t, res (itemsLoopC L fuel b close start acc) t =
     (itemsLoop L fuel b close start acc).run t
@@ -56,20 +57,17 @@ theorem agreeAt_succ (L : Limits) (fuel : Nat) (ih : AgreeAt L fuel) : AgreeAt L
     | zero => simp [recordC, record]
     | succ b =>
       simp only [recordC, record, res_bind, run_bind, res_tick, res_get, run_get, skipC, wsC, res_liftP]
-      have hf : ∀ u, res (fieldsC L fuel b t [] .empty) u = (fields L fuel b t []).run u := ih.fields b t []
+      have hf : ∀ u, res (fieldsC L fuel b t [] .empty) u = (fields L fuel b t [] .empty).run u := ih.fields b t [] .empty
       split <;> simp_all <;> split <;> simp_all
-  · intro b start acc t
-    have hmem : ∀ k : String, ((keySet (acc.map Prod.fst)).memC (keyBits k.toList)).1 = acc.any (·.1 == k) := by
-      intro k; rw [KeySet.memC_eq, mem_keySet, List.any_map]; rfl
-    have hins : ∀ (k : String) (v : Value), ((keySet (acc.map Prod.fst)).insertC (keyBits k.toList)).1 =
-        keySet (((k, v) :: acc).map Prod.fst) := by
-      intro k v; rw [KeySet.insertC_eq]; rfl
+  · intro b start acc ks t
+    have hmem : ∀ k : String, (ks.memC (keyBits k.toList)).1 = ks.mem (keyBits k.toList) := fun k =>
+      KeySet.memC_eq ks _
     have hrec : ∀ (k : String) (v : Value) u, res (fieldsC L fuel b start ((k, v) :: acc)
-        ((keySet (acc.map Prod.fst)).insertC (keyBits k.toList)).1) u = (fields L fuel b start ((k, v) :: acc)).run u := by
-      intro k v u; rw [hins k v]; exact ih.fields b start _ u
+        (ks.insertC (keyBits k.toList)).1) u =
+          (fields L fuel b start ((k, v) :: acc) (ks.insert (keyBits k.toList))).run u := by
+      intro k v u; rw [KeySet.insertC_eq]; exact ih.fields b start _ _ u
     simp only [fieldsC, fields, res_bind, run_bind, res_tick, res_get, run_get, keyC, wsC, expectC, hmem]
     have hv := ih.value b
-    clear hins
     split <;> simp only [res_bind, run_bind, res_tick, res_get, run_get, res_liftP, hv, res_set, run_set,
       res_pure, run_pure, res_ite, run_ite, res_failAtC, run_failAt]
     all_goals (repeat' (split <;> simp_all))

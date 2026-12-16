@@ -5,10 +5,10 @@ import Haus.Linear.KeySet
 # A reference parser that counts its steps (plan step P3)
 
 `parseC` is `Parser.parse` (`Haus.Parser`) with its steps counted (the cost
-model of `Haus.Linear.Monad`) and one change: a record's keys are kept in a
-`KeySet` (a binary trie, `Haus.Linear.KeySet`) instead of a list scanned for
-each new key, so that finding duplicates takes steps linear in the keys'
-characters. `Haus.Linear.Agree` proves that it returns exactly what `parse`
+model of `Haus.Linear.Monad`). Like `parse`, it keeps a record's keys in a
+`KeySet` (a binary trie, `Haus.Linear.KeySet`), so that finding duplicates
+takes steps linear in the keys' characters; here the trie's walks count
+their steps too (`memC`, `insertC`). `Haus.Linear.Agree` proves that it returns exactly what `parse`
 returns; `Haus.Linear.Bound` that it takes linear time.
 
 **Leaves.** Whitespace, numbers, strings, block strings, byte strings and

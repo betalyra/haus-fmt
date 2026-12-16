@@ -12,7 +12,7 @@ and a reference parser that computes it.
 | [`Haus/Sound/`](Haus/Sound) | Proofs that the parser only accepts what the grammar allows |
 | [`Haus/Complete/`](Haus/Complete) | Proofs that the parser accepts everything the grammar allows |
 | [`Haus/Correct.lean`](Haus/Correct.lean) | Both together, and unambiguity |
-| [`Haus/DupKeys.lean`](Haus/DupKeys.lean) | Duplicate keys found by sorting (spec §7): the same answer as the parser's scan, in n log n comparisons |
+| [`Haus/DupKeys.lean`](Haus/DupKeys.lean) | Duplicate keys found by sorting (spec §7): the same answer as a scan of the keys before each, in n log n comparisons |
 | [`Haus/Linear/`](Haus/Linear), [`Haus/Stream/Cost.lean`](Haus/Stream/Cost.lean) | Linear time (spec §7): a cost model (steps counted next to results), a reference parser with a trie of keys that returns what the parser returns and takes at most `256 · n + 68` steps, the stream reader's buffer in at most `3 · n + 3 · p + 6` steps, the design before S17 shown quadratic |
 | [`Haus/Canonical.lean`](Haus/Canonical.lean), [`Haus/RoundTrip/`](Haus/RoundTrip) | The canonical form (spec §12), and the proofs that it parses back and is unique |
 | [`Haus/Built.lean`](Haus/Built.lean) | Values checked when built, total afterwards (spec §7, §11, §12): `Value.Valid` (numbers normalized, tags, unique keys), `Built` (a valid value with its size and depth recorded), constructors that are the only fallible step (`invalid-number`, `invalid-tag`, `duplicate-key`, and the limits of §7: lengths, numbers on their normalized literal, depth, and the node limit as `too-many-nodes`), `parse_valid` (parsing builds valid values), and the canonical form, hash input, equality, order and layouts as total functions of a built value |
@@ -151,10 +151,11 @@ By soundness, A1–A4 hold for everything the parser returns
 `parse_uniqueKeys`, `parse_bounded`).
 
 **Duplicate keys in n log n** (spec §7, design review D2), in
-[`Haus/DupKeys.lean`](Haus/DupKeys.lean). The reference parser checks each
-key against the keys before it (`scanDup`), which is quadratic. Sorting
-the keys and comparing neighbours (`keysDup`, a merge sort that counts its
-comparisons) reports a duplicate exactly when the parser's scan does
+[`Haus/DupKeys.lean`](Haus/DupKeys.lean). Checking each key against the
+keys before it (`scanDup`) is quadratic; the reference parser uses a trie
+instead (below, `KeySet`). Sorting the keys and comparing neighbours
+(`keysDup`, a merge sort that counts its comparisons) reports a duplicate
+exactly when the scan does
 (`keysDup_eq_scanDup`, `keysDup_iff`: exactly when the keys aren't
 distinct), in at most `n · (log₂ n + 2)` comparisons of two keys
 (`keysDup_cost`; `msort_cost`: `n ≤ 2^k` keys sort in `n · k`).
@@ -172,7 +173,7 @@ step per operation. Steps are proven with a small Hoare-style calculus
 
 | Theorem | Says |
 |---|---|
-| `parseC_eq` | `parseC`, the reference parser written with step counts, returns exactly what `parse` returns: values, errors and positions. Its one change: a record's keys are kept in a `KeySet`, a binary trie over the 21 bits of each code point, so a duplicate check takes `21 · n + 1` steps for a key of `n` characters, with no hashing and no `log` factor (`mem_keySet`, `KeySet.memC_cost`, `KeySet.insertC_cost`) |
+| `parseC_eq` | `parseC`, the reference parser written with step counts, returns exactly what `parse` returns: values, errors and positions. Both keep a record's keys in a `KeySet`, a binary trie over the 21 bits of each code point, so a duplicate check takes `21 · n + 1` steps for a key of `n` characters, with no hashing and no `log` factor (`KeysOf`: the trie answers as a scan of the keys would; `KeySet.memC_cost`, `KeySet.insertC_cost`) |
 | `parseC_cost` | On any input of `n` characters, valid or not, crafted or not, `parseC` takes at most `256 · n + 68` steps |
 | `splitB_view`, `splitB_steps` | The stream reader with one buffer (`Buf`: offsets for the current value and the scan, the completed values dropped once per chunk, as Rust's reader since S17) finds the pieces of `split`, and takes at most `3 · n + 3 · p + 6` steps for `n` characters in `p` chunks: each character appended once, scanned once, moved at most once |
 | `splitOld_view`, `splitOld_steps_vals`, `splitOld_not_linear` | The design before S17 (each value's bytes dropped as its comma is found) finds the same pieces, but `k` values `0,` in one chunk take at least `k · (k + 1)` steps, so no linear bound holds for it |

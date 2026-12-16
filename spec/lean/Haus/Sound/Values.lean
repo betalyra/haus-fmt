@@ -84,8 +84,8 @@ def RecordOk (L : Limits) (fuel : Nat) : Prop :=
     ∃ x b, budget = b + 1 ∧ '{' :: t0 = x ++ rest ∧ Record L b x fs
 
 def FieldsOk (L : Limits) (fuel : Nat) : Prop :=
-  ∀ budget start acc t fs rest, (acc.map Prod.fst).Nodup →
-    (fields L fuel budget start acc).run t = .ok (fs, rest) →
+  ∀ budget start acc ks t fs rest, Linear.KeysOf ks acc → (acc.map Prod.fst).Nodup →
+    (fields L fuel budget start acc ks).run t = .ok (fs, rest) →
     ∃ inner fs', t = inner ++ '}' :: rest ∧ fs = acc.reverse ++ fs' ∧ (fs.map Prod.fst).Nodup ∧
       ((inner = [] ∧ fs' = []) ∨ FieldsFrom L budget inner fs')
 
@@ -111,7 +111,7 @@ theorem record_step (L : Limits) (fuel : Nat) (hf : FieldsOk L fuel) : RecordOk 
     | ok res =>
       obtain ⟨⟨⟩, r1⟩ := res
       simp only [hw] at h
-      obtain ⟨inner, fs', hr1, hfs, hnd, hcases⟩ := hf b _ [] r1 fs rest (by simp) h
+      obtain ⟨inner, fs', hr1, hfs, hnd, hcases⟩ := hf b _ [] .empty r1 fs rest Linear.KeysOf.empty (by simp) h
       obtain ⟨w, ht0, hW⟩ := ws_ws hw (by simp [hr1])
       simp only [List.reverse_nil, List.nil_append] at hfs
       subst hfs
@@ -193,7 +193,7 @@ theorem itemsLoop_step (L : Limits) (fuel : Nat) (hv : ValueOk L fuel) (hl : Ite
 
 theorem fields_step (L : Limits) (fuel : Nat) (hv : ValueOk L fuel) (hf : FieldsOk L fuel) :
     FieldsOk L (fuel + 1) := by
-  intro budget start acc t fs rest hnd h
+  intro budget start acc ks t fs rest hks hnd h
   simp only [fields, run_bind, run_get] at h
   split at h
   · -- the closing brace
@@ -207,7 +207,7 @@ theorem fields_step (L : Limits) (fuel : Nat) (hv : ValueOk L fuel) (hf : Fields
     | ok res =>
       obtain ⟨k, r1⟩ := res
       obtain ⟨xk, hxk, hkey⟩ := key_sound L t r1 k hk
-      simp only [hk, run_bind] at h
+      simp only [hk, run_bind, hks k] at h
       by_cases hdup : (acc.any fun x => x.fst == k) = true
       · simp [hdup] at h
       have hk' : k ∉ acc.map Prod.fst := by
@@ -257,7 +257,7 @@ theorem fields_step (L : Limits) (fuel : Nat) (hv : ValueOk L fuel) (hf : Fields
                     obtain ⟨⟨⟩, r8⟩ := res
                     simp only [hw4] at h
                     obtain ⟨inner', fs'', hr8, hfs, hnd', hcases⟩ :=
-                      hf budget start ((k, v) :: acc) r8 fs rest (List.nodup_cons.mpr ⟨hk', hnd⟩) h
+                      hf budget start ((k, v) :: acc) _ r8 fs rest (hks.cons k v) (List.nodup_cons.mpr ⟨hk', hnd⟩) h
                     obtain ⟨w3, hr5, hW3⟩ := ws_ws hw3 (by simp)
                     obtain ⟨w4, hr7, hW4⟩ := ws_ws hw4 (by simp [hr8])
                     refine ⟨(xk ++ w1 ++ ':' :: w2 ++ xv) ++ w3 ++ ',' :: w4 ++ inner', (k, v) :: fs'',
@@ -403,7 +403,7 @@ theorem values_ok (L : Limits) : ∀ fuel, ValueOk L fuel ∧ VariantOk L fuel �
     · intro _ _ _ _ h; simp [value] at h
     · intro _ _ _ _ _ _ h; simp [variant] at h
     · intro _ _ _ _ h; simp [record] at h
-    · intro _ _ _ _ _ _ _ h; simp [fields] at h
+    · intro _ _ _ _ _ _ _ _ _ h; simp [fields] at h
     · intro _ _ _ _ _ _ h; simp [items] at h
     · intro _ _ _ _ _ _ _ h; simp [itemsLoop] at h
   | succ n ih =>

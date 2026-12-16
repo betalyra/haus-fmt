@@ -3,10 +3,12 @@
 
 Spec §7: parsing takes linear time, also on crafted input, so duplicate
 keys (§3) are found with a seeded hash table or a sorted structure, never
-with a list scan. The reference parser scans (`Parser.fields`: each key
-against the keys read before it, `scanDup` here), which is quadratic.
+with a list scan (each key against the keys read before it, `scanDup`
+here), which is quadratic. The reference parser (`Parser.fields`) uses a
+trie (`Haus.Linear.KeySet`), linear in the keys' characters.
 
-This file gives the sorted alternative and proves it right:
+This file gives the sorted alternative, the one §7 allows in `n log n`, and
+proves it right against the scan:
 
 - `msort`: merge sort that also counts its comparisons;
   `msort_perm`, `msort_sorted`: it sorts; `msort_cost`: with `n ≤ 2^k`
@@ -31,7 +33,7 @@ variable {α : Type}
 
 /-! ## The reference: a scan -/
 
-/-- The parser's check: each key against the keys before it (`acc`). -/
+/-- The scan: each key against the keys before it (`acc`). -/
 def scanDup [BEq α] : List α → List α → Bool
   | _, [] => false
   | acc, k :: ks => acc.any (· == k) || scanDup (k :: acc) ks
@@ -253,7 +255,7 @@ theorem sortDup_iff (ks : List α) : (sortDup le ks).1 = true ↔ ¬ ks.Nodup :=
   simp only [sortDup]
   rw [adjDup_iff hanti _ (msort_sorted le htot htrans ks), (msort_perm le ks).nodup_iff]
 
-/-- **It is the reference check**: the parser's scan gives the same answer. -/
+/-- **It is the scan's check**: the scan gives the same answer. -/
 theorem sortDup_eq_scanDup (ks : List α) : (sortDup le ks).1 = scanDup [] ks := by
   apply Bool.eq_iff_iff.mpr
   rw [sortDup_iff le htot htrans hanti, scanDup_nil_iff]
@@ -294,7 +296,7 @@ theorem keyLe_antisymm (a b : String) (h1 : keyLe a b = true) (h2 : keyLe b a = 
 /-- The sorted check for a record's keys. -/
 def keysDup (ks : List String) : Bool × Nat := sortDup keyLe ks
 
-/-- **For record keys: a duplicate exactly when the parser's scan finds one**, and so when the keys aren't distinct (`Grammar`'s `Record` rule). -/
+/-- **For record keys: a duplicate exactly when the scan finds one**, and so when the keys aren't distinct (`Grammar`'s `Record` rule). -/
 theorem keysDup_eq_scanDup (ks : List String) : (keysDup ks).1 = scanDup [] ks :=
   sortDup_eq_scanDup keyLe keyLe_total keyLe_trans keyLe_antisymm ks
 
