@@ -31,6 +31,7 @@ import org.hausfmt.Value;
  *
  * <pre>
  * jvm-runner [--stream | --canonical] DIR N                       the parser, stream reader, canonical form
+ * jvm-runner --stream-stdin                                       one stream from standard input: ok COUNT (timing.ts --flat)
  * jvm-runner --format STYLE [--indent N] [--width N] [--stream] DIR N   Haus.format
  * jvm-runner --write STYLE [--indent N] [--width N] [--stream] DIR N    the value writers, Haus.write and writeAll
  * jvm-runner --json MODE FILE                                     write, read (schema-based JSON), haus-json-write, haus-json-read, import
@@ -70,7 +71,7 @@ public final class Runner {
       "usage: jvm-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream]"
           + " | --write STYLE [--indent N] [--width N] [--stream]] DIR N"
           + " | --json MODE FILE | --time FILE | --rule FILE | --schema FILE | --schema-check FILE"
-          + " | --build FILE | --imports FILE | --strings FILE";
+          + " | --build FILE | --imports FILE | --strings FILE | --stream-stdin";
   private static final int[] CHUNKS = {1, 2, 3, 5, 8, 13, 64};
 
   private Runner() {}
@@ -115,6 +116,10 @@ public final class Runner {
   private static void run(String[] args, PrintStream out) throws IOException {
     if (args.length == 0) {
       throw new IllegalArgumentException(USAGE);
+    }
+    if (args.length == 1 && args[0].equals("--stream-stdin")) {
+      out.println(oneLine(streamStdin()));
+      return;
     }
     if (args[0].equals("--time") && args.length == 2) {
       TimeMode.run(Paths.get(args[1]), out);
@@ -281,6 +286,19 @@ public final class Runner {
       }
     }
     return values;
+  }
+
+  /** One stream from standard input, each value dropped as it comes: {@code ok COUNT}. */
+  private static String streamStdin() throws IOException {
+    long count = 0;
+    try (StreamReader r = new StreamReader(System.in)) {
+      while (r.read() != null) {
+        count++;
+      }
+    } catch (HausException e) {
+      return syntaxLine(e);
+    }
+    return "ok " + count;
   }
 
   /** Gives at most one chunk per read. */

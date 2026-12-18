@@ -4,6 +4,8 @@
 //   swift-runner DIR N                 `ok <values>` in the test suite's JSON encoding, or
 //                                      `err <line> <column> <code> <reason>`
 //   swift-runner --stream DIR N        the same through the stream reader, the input in chunks
+//   swift-runner --stream-stdin        one stream from standard input, each value dropped:
+//                                      `ok COUNT` (the timing suite's flat-memory check)
 //   swift-runner --canonical DIR N     `ok` and the canonical form of each value, a JSON array of strings
 //   swift-runner --format STYLE [--indent N] [--width N] [--stream] DIR N
 //                                      `ok` and `format`'s output as a JSON string
@@ -23,7 +25,7 @@ let usage =
     "usage: swift-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream]"
     + " | --write STYLE [--indent N] [--width N] [--stream]] DIR N"
     + " | --time FILE | --schema FILE | --schema-check FILE | --rule FILE | --json MODE FILE | --build FILE"
-    + " | --imports FILE"
+    + " | --imports FILE | --stream-stdin"
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -171,7 +173,30 @@ func mode(_ flags: ArraySlice<String>) -> ([UInt8], Int) -> String {
     }
 }
 
+/// `--stream-stdin`: standard input in chunks of 64 KiB through the stream reader.
+func streamStdin() -> String {
+    line { () throws(HausError) in
+        var reader = StreamReader()
+        var chunk = [UInt8](repeating: 0, count: 1 << 16)
+        var count = 0
+        while true {
+            let n = chunk.withUnsafeMutableBytes { read(0, $0.baseAddress, $0.count) }
+            if n < 0 && errno == EINTR { continue }
+            if n <= 0 { break }
+            reader.push(chunk[0..<n])
+            while try reader.next() != nil { count += 1 }
+        }
+        reader.finish()
+        while try reader.next() != nil { count += 1 }
+        return String(count)
+    }
+}
+
 let args = CommandLine.arguments.dropFirst()
+if Array(args) == ["--stream-stdin"] {
+    FileHandle.standardOutput.write(Data((streamStdin() + "\n").utf8))
+    exit(0)
+}
 if let (file, one) = lineMode(args) {
     runLines(file, one)
     exit(0)

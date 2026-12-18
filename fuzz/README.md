@@ -70,7 +70,9 @@ them report codes.
 A new binding needs a program that reads `DIR/00000.haus` … `DIR/{N-1}.haus`
 and prints those lines (with `--stream`: through its stream reader, chunk k
 of case i being `[1, 2, 3, 5, 8, 13, 64][(i + k) % 7]` bytes), plus an entry
-in `runners.ts`.
+in `runners.ts`; for the timing suite's flat-memory check, also
+`--stream-stdin` (below) and `stdin: true` in its entry of `BINDINGS` in
+`src/timing.ts`.
 
 **The line formats.** A runner is called `program [MODE …] DIR N` and prints
 exactly one line per case, in order, and nothing else on standard output:
@@ -78,6 +80,7 @@ exactly one line per case, in order, and nothing else on standard output:
 | Mode | A case that is accepted | A case that is rejected |
 |---|---|---|
 | (none), `--stream` | `ok ` and a JSON array with one element per top-level value, each in the suite's JSON encoding of `test-suite/README.md` but with its keys written without `_`: `{"num": "19.90"}`, `{"bytes": "0b34"}`, `{"rec": {…}}`, `{"tag": "Some", "args": […]}` (`{"tag": "None"}` without arguments) | `err LINE COLUMN CODE REASON` |
+| `--stream-stdin` (no `DIR N`) | one stream read from standard input through the binding's stream reader as a program would read it (Rust `haus::stream::values`, TypeScript `parseStream`, Python `parse_stream`, Go `NewStreamReader`, the JVM's `StreamReader` on `System.in`; Swift and Zig push 64 KiB reads, Zig's values in an arena reset after each), each value dropped once read: `ok COUNT`, the number of values (the timing suite's `--flat`, below) | `err LINE COLUMN CODE REASON` |
 | `--canonical` | `ok ` and a JSON array of strings, the canonical form (spec §12) of each top-level value | `err LINE COLUMN CODE REASON` |
 | `--format STYLE --indent N --width N [--stream]` | `ok ` and the formatted text as a JSON string; with `--stream`, formatted as a stream (spec §11: a comma after a single item too) | `err LINE COLUMN CODE REASON` |
 | `--write STYLE --indent N --width N [--stream]` | `ok ` and a JSON object: `"values"`, the array of each value written alone, and `"file"` (the whole file; with `--stream`, written as a stream, a comma after a single value too) or `"stream"` (a writer that always writes a stream: every value with a comma, `--stream` or not), or `null` where the binding has no such writer | `err LINE COLUMN CODE REASON` (an encoding error `0 0`: a writer's error has a path, not a place, and paths aren't compared) |
@@ -773,14 +776,20 @@ O(*n* log *n*) in their input, whatever the input. It runs each binding's
 runner (parse, `--canonical`, `--stream`; the protocol above, one case per
 call; TypeScript through [`src/ts-runner.ts`](src/ts-runner.ts), the same
 runner as a program of its own) on families of hostile documents that grow
-step by step, and fails a family when the time grows clearly faster than
-the input. It compares no results: a document that gives another outcome
-than the family expects (accepted, or rejected with a code) is only noted.
+step by step, and fails a family when the time or the memory grows clearly
+faster than the input (spec §7: parse memory linear in the input). It
+compares no results: a document that gives another outcome than the family
+expects (accepted, or rejected with a code) is only noted. With `--flat` it
+checks instead that each stream reader's memory stays flat on a long stream
+(below).
 
 ```sh
 node fuzz/src/timing.ts --quick                     # every runner that is built (CI's setting)
 node fuzz/src/timing.ts --runners rust,go --families keys-murmur,hex-length --modes canonical
 node fuzz/src/timing.ts --max 32M --timeout 120     # bigger documents; default 64K → 8M, 60 s a call
+node fuzz/src/timing.ts --no-memory                 # memory reported, not judged (--mem-floor MB: 32 by default)
+node fuzz/src/timing.ts --flat                      # 1G of small values through every stream reader
+node fuzz/src/timing.ts --flat --quick --runners go # 256M
 node fuzz/src/timing.ts --list                      # the families
 node fuzz/src/timing.ts --show keys-murmur --min 1K # one family's document, to look at
 node fuzz/src/timing.ts --program ocaml=PATH        # a runner built elsewhere
@@ -817,19 +826,82 @@ before a step that would take about half the time limit (a warning, not a
 failure, when the last ratio was above 3: rerun it with a larger `--timeout`
 or a smaller `--min` to confirm).
 
+**Memory.** Each run's peak RSS is recorded (the high-water mark, below),
+and the baseline document's peak is subtracted, as its time is: what is
+left (column `MB`) is the memory the input took. A step's memory is the
+smallest peak of its runs. Memory is judged as time is: its ratio per
+doubling of the input (`memory ratios`; 2 linear, 4 quadratic; flat on the
+`param` families), judged when both steps took at least 32 MB
+(`--mem-floor`: below that, allocator and heap sizing decide), and a family
+fails when two judged ratios in a row are above 3 (measured again first, as
+for time). `--no-memory` reports the memory without judging it. The
+default sizes (up to 8M) judge only the steps above the floor, a few per
+family; `--quick` (up to 1M) rarely reaches the floor, so in CI the memory
+is mostly reported. A peak is unknown (`?`) when a run ended before the
+first poll (100 ms): the fast runners on small inputs, which take little
+memory anyway; the baseline's peak is then taken as 0. On 2026-12-18
+(Rust, TypeScript, Go, Zig, the JVM, Swift; canonical and stream, the
+default sizes, 20 minutes) no family's memory grew faster than linear (the
+judged ratios 1.0 to 2.9). Many small values cost the most: Rust's runner takes
+about 420 MB for a 2M `wide-array` and Go's about 240 MB, in parse and
+stream mode alike (the values, then their JSON for the output line), so
+Rust's and Go's stream mode on `wide-array`, `wide-payload`, `many-values`
+and `deep-many` reach the 1500 MB watchdog at 4M or 8M: warnings, not
+failures.
+
+**Flat memory** (`--flat`). Spec §7: a stream reader holds at most the
+longest value (`maxValueLength`), one chunk and a bounded amount per
+nesting level, never the values it has given. A proof of the reader's
+design can't see a binding that keeps the values it read or never shrinks
+its buffer, so this streams small values (about 50 bytes each, of every
+kind: records, strings with escapes, block strings, byte strings, numbers,
+variants, comments) through each runner's `--stream-stdin` mode (the
+protocol above): made piece by piece as the runner reads them, through a
+pipe, never written to disk. Three streams per runner: 16M (a warm-up:
+garbage-collected heaps grow to their working size; the JVM's grew from
+276 to 673 MB between 16M and 64M), 64M (the reference) and 1G (`--flat-max`;
+256M with `--quick`), each checked for the right number of values. A runner
+fails when its peak RSS at the largest stream is more than 32 MB
+(`--slack`) above the reference's: a reader that keeps its values or its
+input grows by at least the bytes between the two (960 MB; 192 MB with
+`--quick`), and one that leaks a few bytes per value by tens of MB, while
+the readers that keep nothing stay within a few MB (below). A kill by the
+memory watchdog is a failure here. A runner without `--stream-stdin` (OCaml
+and Roc so far; Lean has no stream reader) is skipped with a note.
+
+| `--flat`, peak RSS in MB, M-series laptop, 2026-12-18 | 16M | 64M | 1G | MB/s | 1G takes |
+|---|---|---|---|---|---|
+| Rust | 3 | 3 | 3 | 60 | 17 s |
+| TypeScript | 188 | 190 | 185 | 26 | 39 s |
+| Python (pure) | 27 | 28 | 29 | 3 | 389 s |
+| Go | 13 | 13 | 13 | 63 | 16 s |
+| Zig | 3 | 3 | 3 | 49 | 21 s |
+| JVM | 301 | 675 | 678 | 77 | 13 s |
+| Swift | 6 | 6 | 6 | 33 | 31 s |
+
+The whole `--flat` run takes about 10 minutes, 7 of them Python's pure
+reader (about 3 MB/s); `--flat --quick` about 3 minutes (Python 2.5 of
+them, the others 5 to 15 s each). It is not in CI.
+
 **Safety.** One runner call at a time, never in parallel. Each call has a
-time limit (`--timeout`, SIGKILL) and a memory watchdog: the resident memory
-of the runner's process tree is read every 100 ms (Linux: `/proc`; macOS:
+time limit (`--timeout`, SIGKILL; 600 s with `--flat`, which stops before a
+stream that the speed so far says would take most of it) and a memory
+watchdog: the resident memory of the runner's process tree is read every
+100 ms (Linux: `/proc`, VmRSS and the high-water mark VmHWM; macOS:
 libproc's `proc_pid_rusage` through one `python3` helper, the larger of the
-resident size and the footprint, which counts compressed and swapped pages;
-else `ps`), and the tree is killed above `--rss` MB (1500 by default):
-macOS caps no process's memory, and swapping hurts the machine. A kill for
-memory is a warning, not a failure. Without a way to read memory the run
-stops, unless `--rss 0`. Documents go to one temporary directory, removed at
-the end.
+resident size and the footprint, which counts compressed and swapped pages,
+and the lifetime maximum footprint as the high-water mark; else `ps`, whose
+peak is the largest poll), and the tree is killed above `--rss` MB (1500 by
+default): macOS caps no process's memory, and swapping hurts the machine.
+Since the high-water mark is read, a peak between two polls is not missed,
+only one after the last. A kill for memory is a warning, not a failure
+(except with `--flat`). Without a way to read memory the run stops, unless
+`--rss 0` (no watchdog, and no memory to judge). Documents go to one
+temporary directory, removed at the end.
 
 `--quick` (CI): sizes 256K → 1M, every other parameter, one run per step,
-10 s a call, a family stops after two judged steps that pass; parse mode
+10 s a call, a family stops after two judged steps that pass (judged for
+time; the memory is judged where it reaches the floor); parse mode
 only for the rejected documents (canonical mode parses the accepted ones,
 with less output to print). On a laptop (M-series): Rust, Go and Zig about
 5 s each, Swift 10 s, OCaml and Roc 15 s, the JVM 30 s, Lean 40 s,

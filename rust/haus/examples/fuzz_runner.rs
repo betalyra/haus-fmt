@@ -4,7 +4,9 @@
 //! (the error code of spec §17).
 //! With `--stream`, each file goes through the stream reader in chunks
 //! (see `chunks`); with `--canonical`, `ok` is followed by the canonical form
-//! of each value (spec §12) as a JSON array of strings.
+//! of each value (spec §12) as a JSON array of strings. `fuzz_runner
+//! --stream-stdin` reads one stream from standard input and prints `ok COUNT`
+//! (the timing suite's flat-memory check).
 //!
 //! The formatter fuzzer (`main.ts --format`) uses two more modes:
 //! `--format STYLE [--indent N] [--width N] DIR N` formats each file in the
@@ -141,8 +143,27 @@ enum Mode {
 
 const USAGE: &str = "usage: fuzz_runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream] | --write STYLE [--stream]] DIR N";
 
+/// With `--stream-stdin` (the timing suite's flat-memory check): one stream
+/// from standard input through `haus::stream::values`, each value dropped as
+/// it comes; `ok COUNT` or the error line.
+fn stream_stdin() -> String {
+    let mut count = 0u64;
+    for v in haus::stream::values(std::io::stdin().lock()) {
+        match v {
+            Ok(_) => count += 1,
+            Err(haus::Error::Syntax(e)) => return line(Err(e)),
+            Err(e) => return format!("err 0 0 {} {e}", e.code().map_or("io".to_string(), |c| c.to_string())),
+        }
+    }
+    format!("ok {count}")
+}
+
 fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
+    if args == ["--stream-stdin"] {
+        println!("{}", stream_stdin());
+        return;
+    }
     assert!(args.len() >= 2, "{USAGE}");
     let n: usize = args.pop().expect("N").parse().expect("N");
     let dir = args.pop().expect("DIR");

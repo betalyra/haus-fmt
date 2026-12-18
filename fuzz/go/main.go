@@ -2,6 +2,7 @@
 // for every fuzzer, the mode first.
 //
 //	go-runner [--stream | --canonical] DIR N        the parser, stream reader, canonical form
+//	go-runner --stream-stdin                         one stream from standard input: `ok COUNT` (timing.ts --flat)
 //	go-runner --format STYLE [--indent N] [--width N] [--stream] DIR N   haus.Format
 //	go-runner --write STYLE [--indent N] [--width N] [--stream] DIR N    the value writers, haus.FormatValue and FormatValues
 //	go-runner --time FILE                            schema.CheckTime
@@ -31,7 +32,7 @@ import (
 )
 
 const usage = "usage: go-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream] | --write STYLE [--indent N] [--width N] [--stream]] DIR N" +
-	" | --time FILE | --rule FILE | --schema FILE | --json MODE FILE | --schema-check FILE | --build FILE | --imports FILE"
+	" | --stream-stdin | --time FILE | --rule FILE | --schema FILE | --json MODE FILE | --schema-check FILE | --build FILE | --imports FILE"
 
 // root is the checkout this program was built from: the schema files and
 // extensions it reads are found there.
@@ -55,6 +56,9 @@ func run(args []string, out *bufio.Writer) error {
 		return errors.New(usage)
 	}
 	switch args[0] {
+	case "--stream-stdin":
+		fmt.Fprintln(out, streamStdin())
+		return nil
 	case "--time":
 		return perLine(args[1:], out, timeLine)
 	case "--rule":

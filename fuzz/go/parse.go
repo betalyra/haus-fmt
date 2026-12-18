@@ -248,6 +248,20 @@ func (p *pieces) Read(b []byte) (int, error) {
 	return n, nil
 }
 
+// streamStdin (--stream-stdin, the timing suite's flat-memory check): one
+// stream from standard input, each value dropped as it comes; `ok COUNT` or
+// the error line.
+func streamStdin() string {
+	count := 0
+	for _, err := range haus.NewStreamReader(os.Stdin, haus.StreamOptions{}).All() {
+		if err != nil {
+			return syntaxLine(err)
+		}
+		count++
+	}
+	return fmt.Sprintf("ok %d", count)
+}
+
 func streamed(src []byte, i int) ([]haus.Value, error) {
 	var vs []haus.Value
 	r := pieces(chunks(src, i))

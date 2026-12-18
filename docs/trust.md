@@ -22,6 +22,7 @@ haus has a reference implementation in [Lean](https://lean-lang.org), a programm
 - **One canonical form per value.** Two values have the same canonical form exactly when they are equal, so a hash means the same thing everywhere.
 - **Block strings survive editors.** In the pretty layout, no line of a block string ends in a space or a tab, so an editor that trims trailing blanks leaves it unchanged.
 - **Chunks don't matter.** A model of the bindings' stream readers returns the same values and the same error however the input is split into chunks. A value it has returned is never taken back.
+- **Streams take bounded memory.** With the value limit, the model's buffer holds at most the limit, three characters and one chunk, however long the stream, and the values it has returned are the caller's to keep or drop. It stops at the first value over the limit, and whatever follows, the answer the spec gives is already known there: so the spec's rules for streams (the text after the last comma counted too, strict mode, `value-too-long` at the start of the value) can be met in bounded memory.
 
 ### What is proven about schemas
 
@@ -86,7 +87,7 @@ Some of the bugs it found, all fixed:
 
 haus is meant to be read from sources you don't control: a request body, a file a user uploaded, a message from another service. A parser that follows the spec gives such input no way to make it slow or show something other than what the file holds.
 
-Memory is bounded piece by piece, not for a whole file. The limits below cap each number, string and nesting level, and a stream reader holds one value at a time, but nothing caps the size of a file: a parser given the whole text holds all of it, and what it returns grows with it. The limits also count characters, not the bytes or objects your language stores them in. So cap the size of what you accept before you parse it, or read it as a stream and handle each value as it arrives.
+Memory is bounded piece by piece, not for a whole file. The limits below cap each number, string and nesting level, and a stream reader holds one value at a time (the value limit and the chunk it was last given), but nothing caps the size of a file: a parser given the whole text holds all of it, and what it returns grows with it, linearly (spec §7, "Memory"). The limits also count characters, not the bytes or objects your language stores them in. So cap the size of what you accept before you parse it, or read it as a stream and handle each value as it arrives.
 
 ### Limits
 

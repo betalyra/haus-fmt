@@ -14,7 +14,10 @@ The formatter fuzzer's modes (`main.ts --format`):
   that can't be written is `err 0 0 <code> <reason>`.
 
 Either takes `--stream` after the width: the file is a stream (spec §11), so `haus.format` and
-`haus.stringify_all` put a comma after a single item too."""
+`haus.stringify_all` put a comma after a single item too.
+
+`--stream-stdin` reads one stream from standard input through `haus.parse_stream`, drops each
+value, and prints `ok COUNT` (the timing suite's flat-memory check)."""
 
 from __future__ import annotations
 
@@ -106,14 +109,27 @@ def run(mode: str, data: bytes, i: int, options: dict[str, Any], stream: bool) -
 
 USAGE = (
     "usage: runner.py [--stream | --canonical | --format STYLE --indent N --width N [--stream]"
-    " | --write STYLE --indent N --width N [--stream]] DIR N"
+    " | --write STYLE --indent N --width N [--stream]] DIR N | --stream-stdin"
 )
+
+
+def stream_stdin() -> str:
+    count = 0
+    try:
+        for _ in haus.parse_stream(sys.stdin.buffer):
+            count += 1
+    except haus.HausSyntaxError as e:
+        return syntax_error(e)
+    return f"ok {count}"
 
 
 def main() -> None:
     options: dict[str, Any] = {}
     stream = False
     match sys.argv[1:]:
+        case ["--stream-stdin"]:
+            print(stream_stdin())
+            return
         case [("--stream" | "--canonical") as mode, directory, count]:
             pass
         case [

@@ -14,6 +14,7 @@ and a reference parser that computes it.
 | [`Haus/Correct.lean`](Haus/Correct.lean) | Both together, and unambiguity |
 | [`Haus/DupKeys.lean`](Haus/DupKeys.lean) | Duplicate keys found by sorting (spec §7): the same answer as a scan of the keys before each, in n log n comparisons |
 | [`Haus/Linear/`](Haus/Linear), [`Haus/Stream/Cost.lean`](Haus/Stream/Cost.lean) | Linear time (spec §7): a cost model (steps counted next to results), a reference parser with a trie of keys that returns what the parser returns and takes at most `256 · n + 68` steps, the stream reader's buffer in at most `3 · n + 3 · p + 6` steps, the design before S17 shown quadratic |
+| [`Haus/Stream/Memory.lean`](Haus/Stream/Memory.lean) | Bounded memory (spec §7, "Memory"): the stream reader with the value limit holds at most the limit, 3 characters and one chunk, however long the stream, and stops only where the spec's answer no longer depends on what it hasn't kept |
 | [`Haus/Canonical.lean`](Haus/Canonical.lean), [`Haus/RoundTrip/`](Haus/RoundTrip) | The canonical form (spec §12), and the proofs that it parses back and is unique |
 | [`Haus/Built.lean`](Haus/Built.lean) | Values checked when built, total afterwards (spec §7, §11, §12): `Value.Valid` (numbers normalized, tags, unique keys), `Built` (a valid value with its size and depth recorded), constructors that are the only fallible step (`invalid-number`, `invalid-tag`, `duplicate-key`, and the limits of §7: lengths, numbers on their normalized literal, depth, and the node limit as `too-many-nodes`), `parse_valid` (parsing builds valid values), and the canonical form, hash input, equality, order and layouts as total functions of a built value |
 | [`Haus/Pretty/`](Haus/Pretty) | The block strings of the pretty layout (spec §4, §11), and the proofs that they parse back and that no line ends in a blank |
@@ -178,6 +179,18 @@ step per operation. Steps are proven with a small Hoare-style calculus
 | `splitB_view`, `splitB_steps` | The stream reader with one buffer (`Buf`: offsets for the current value and the scan, the completed values dropped once per chunk, as Rust's reader since S17) finds the pieces of `split`, and takes at most `3 · n + 3 · p + 6` steps for `n` characters in `p` chunks: each character appended once, scanned once, moved at most once |
 | `splitOld_view`, `splitOld_steps_vals`, `splitOld_not_linear` | The design before S17 (each value's bytes dropped as its comma is found) finds the same pieces, but `k` values `0,` in one chunk take at least `k · (k + 1)` steps, so no linear bound holds for it |
 | `readCost_le` | The whole stream reader, scanning and parsing every piece: at most `259 · n + 3 · p + 75` steps |
+
+**Bounded memory** (spec §7, "Memory", rule `limits.memory.stream-reader`),
+in [`Haus/Stream/Memory.lean`](Haus/Stream/Memory.lean): `Buf.pushL` is
+`Buf.push` that stops once the current value's text, counted as §7 counts it,
+is over the value limit; the values found are handed out, the reader holds
+its buffer.
+
+| Theorem | Says |
+|---|---|
+| `readL_memory` | After any chunks, the buffer holds at most `maxValueLength + 3 + c` characters, `c` the longest chunk, whatever the stream's length; between chunks a reader that goes on holds at most `maxValueLength + 3` (the current value, a byte order mark, two characters of lookahead) |
+| `stop_sound` | If after some chunks the current value is over the limit, then whatever follows, `readWith` gives the values of the pieces already found, then their first error or `value-too-long` at the start of the current value (`stopWith`): stopping there loses nothing. A spec change that needs more memory (not counting the text after the last comma when it holds no value, strict mode before the value limit, `value-too-long` placed elsewhere than the value's start) breaks it |
+| `readL_correct` | The limited reader is `Buf.push` on a first part of the chunks: stopped as in `stop_sound`, or it read them all and finishing gives `split` |
 
 Not covered: the bindings' own code and constant factors (the benchmarks'
 doubling tests are for that), and bit-level costs of big numbers (a hex
