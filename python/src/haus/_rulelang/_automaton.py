@@ -185,10 +185,13 @@ def build(pattern: Pattern, lookup: Lookup) -> Automaton:
     def seq(items: list[int]) -> int:
         return node(_EMPTY) if not items else items[0] if len(items) == 1 else node(_SEQ, ch=tuple(items))
 
+    def lit(text: str) -> int:
+        return seq([position(((ord(ch), ord(ch)),)) for ch in text])
+
     def walk(p: Pattern, scope: int) -> Step[int]:
         match p:
             case PLit(text):
-                return seq([position(((ord(ch), ord(ch)),)) for ch in text])
+                return lit(text)
             case PRange(lo, hi):
                 return position(((ord(lo), ord(hi)),))
             case PName(name):
@@ -211,7 +214,8 @@ def build(pattern: Pattern, lookup: Lookup) -> Automaton:
             case PSeq(items) | PAlt(items):
                 parts: list[int] = []
                 for item in items:
-                    parts.append((yield walk(item, scope)))
+                    # A literal without a step of its own (a sequence may have tens of thousands of them).
+                    parts.append(lit(item.text) if isinstance(item, PLit) else (yield walk(item, scope)))
                 if isinstance(p, PSeq):
                     return seq(parts)
                 return parts[0] if len(parts) == 1 else node(_ALT, ch=tuple(parts))

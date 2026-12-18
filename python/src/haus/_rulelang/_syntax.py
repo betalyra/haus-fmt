@@ -772,14 +772,20 @@ class RuleParser:
 
     def pseq(self) -> Step[Pattern]:
         pos = self.tok.pos
-        items = [(yield self.prep())]
-        while self.starts_part():
-            items.append((yield self.prep()))
-        return items[0] if len(items) == 1 else PSeq(tuple(items), pos)
+        items: list[Pattern] = []
+        while True:
+            # A part with a suffix: a string, range or name read here, without a step of its own (a sequence may
+            # have tens of thousands of them); a group or a capture through the trampoline.
+            at = self.tok.pos
+            p = self.patom()
+            if p is None:
+                p = yield self.pprim()
+            items.append(self.suffix(p, at))
+            if not self.starts_part():
+                return items[0] if len(items) == 1 else PSeq(tuple(items), pos)
 
-    def prep(self) -> Step[Pattern]:
-        pos = self.tok.pos
-        p = yield self.pprim()
+    def suffix(self, p: Pattern, pos: int) -> Pattern:
+        """`p`, read from `pos`, with the suffix after it (`?`, `*`, `*n`, `*n..`, `*n..m`), if any."""
         if not (self.is_op("?") or self.is_op("*")):
             return p
         if not self.adjacent():
@@ -798,7 +804,8 @@ class RuleParser:
             return PRep(p, "count", n, None, pos)
         return PRep(p, "count", n, self.advance().number, pos)
 
-    def pprim(self) -> Step[Pattern]:
+    def patom(self) -> Pattern | None:
+        """A string, a range or a name; None (nothing read) at anything else."""
         t = self.tok
         if t.kind == "str":
             self.advance()
@@ -811,6 +818,11 @@ class RuleParser:
         if t.kind == "word" and is_pname(t.text):
             self.advance()
             return PName(t.text, t.pos)
+        return None
+
+    def pprim(self) -> Step[Pattern]:
+        """A group or a capture (strings, ranges and names: `patom`)."""
+        t = self.tok
         if self.is_op("("):
             self.advance()
             inner = yield self.pattern()

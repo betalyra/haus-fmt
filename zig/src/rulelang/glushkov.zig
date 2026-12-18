@@ -1149,6 +1149,14 @@ pub const Automaton = struct {
                 }
                 try steps.append(gpa, .{ .next = id << dfa.shift, .seq = seq });
             }
+            // Each state found and not yet expanded is expanded later, its
+            // work of at least (1 + nc) × words (it has a position: only the
+            // dead state has none) checked against the budget, and adds
+            // `width` entries. When that already passes a limit, the end is
+            // null: stop now, not after expanding states that are thrown
+            // away (a schema may load many uses that end here, §7.8).
+            const pending: u64 = states.count() - s - 1;
+            if (pending > 0 and (work + pending * (1 + nc) * words > budget or @as(u64, states.count()) * width > Dfa.max_entries)) return null;
         }
         dfa.steps = try out.dupe(Dfa.Step, steps.items);
         dfa.final = try out.dupe(u32, finals.items);

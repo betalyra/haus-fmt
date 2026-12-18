@@ -44,6 +44,9 @@ def _times(m: int, x: int | None) -> int | None:
 
 _DIGITS: Ranges = BUILTIN["digit"]
 
+_EMPTY_TEXT = Measures(0, 1, 0, 0, False, 0, 0, True, True)
+"""The measures of `""`: no position, one node, and it reads digits only (it reads no character)."""
+
 
 def measure(
     p: Pattern,
@@ -54,13 +57,18 @@ def measure(
     """The sizes of `p`. `named` gives a named pattern's body measures (its bound with its own `len` bound) and
     whether it has conditions; `expr_depth` the depth of a capture range's end."""
 
+    def lit(text: str) -> Measures:
+        if not text:
+            return _EMPTY_TEXT
+        return Measures(
+            len(text), 1 + len(text), 0, 0, False, len(text), len(text), not text,
+            all("0" <= c <= "9" for c in text),
+        )  # fmt: skip
+
     def walk(p: Pattern) -> Step[Measures]:
         match p:
             case PLit(text):
-                return Measures(
-                    len(text), 1 + len(text), 0, 0, False, len(text), len(text), not text,
-                    all("0" <= c <= "9" for c in text),
-                )  # fmt: skip
+                return lit(text)
             case PRange(lo, hi):
                 return Measures(1, 1, 0, 0, False, 1, 1, False, lo >= "0" and hi <= "9")
             case PName(name):
@@ -85,7 +93,8 @@ def measure(
             case PSeq(items) | PAlt(items):
                 ms: list[Measures] = []
                 for item in items:
-                    ms.append((yield walk(item)))
+                    # A literal without a step of its own (a sequence may have tens of thousands of them).
+                    ms.append(lit(item.text) if isinstance(item, PLit) else (yield walk(item)))
                 seq = isinstance(p, PSeq)
                 return Measures(
                     sum(m.positions for m in ms),
@@ -155,7 +164,7 @@ def runs(p: Pattern, charset: Callable[[str], Ranges | None], named: Callable[[s
             case PSeq(items) | PAlt(items):
                 total = 0
                 for item in items:
-                    total += yield walk(item)
+                    total += len(item.text) if isinstance(item, PLit) else (yield walk(item))
                 return total
             case PRep(inner, kind, n, m):
                 r = yield walk(inner)
@@ -176,7 +185,8 @@ def counts(p: Pattern) -> Step[list[PRep]]:
         case PSeq(items) | PAlt(items):
             out: list[PRep] = []
             for item in items:
-                out += yield counts(item)
+                if not isinstance(item, PLit):  # a literal has none: no step for it
+                    out += yield counts(item)
             return out
         case _:
             return []
@@ -192,7 +202,8 @@ def captures(p: Pattern) -> Step[list[PCapture]]:
         case PSeq(items) | PAlt(items):
             out: list[PCapture] = []
             for item in items:
-                out += yield captures(item)
+                if not isinstance(item, PLit):  # a literal has none: no step for it
+                    out += yield captures(item)
             return out
         case _:
             return []

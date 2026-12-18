@@ -771,7 +771,9 @@ final class RuleAutomaton {
     /**
      * For each position, the row of the positions whose sets meet its own (§9.6, the note's part 2): the alphabet cut
      * into classes at the ends of the sets' ranges (at most 2R of them), each class with the row of the positions that
-     * read it, and meets(x) the or of the rows of the classes in x's set; at most P × (2R + 1) row operations.
+     * read it, and meets(x) the or of the rows of the classes in x's set; at most P × (2R + 1) row operations. The
+     * class rows are the leaves of a segment tree, so a range of many classes takes about twice the logarithm of
+     * their number (a set of wide ranges would otherwise or the rows of every class it spans).
      */
     private long[] meetRows(int w) {
       int bounds = 0;
@@ -793,28 +795,46 @@ final class RuleAutomaton {
           cuts[classes++] = cuts[i];
         }
       }
-      // members[c]: the positions whose sets hold class c (the code points from cuts[c] to cuts[c + 1] - 1).
-      long[] members = new long[classes * w];
+      // tree[v * w ..]: node v's row. Leaf classes + c: the positions whose sets hold class c (the code points from
+      // cuts[c] to cuts[c + 1] - 1); node v < classes: the or of nodes 2v and 2v + 1.
+      long[] tree = new long[2 * classes * w];
       for (int x = 0; x < n; x++) {
         int[] r = ranges[x];
         for (int i = 0; i < r.length; i += 2) {
           for (int c = Arrays.binarySearch(cuts, 0, classes, r[i]); cuts[c] <= r[i + 1]; c++) {
-            members[c * w + (x >>> 6)] |= 1L << x;
+            tree[(classes + c) * w + (x >>> 6)] |= 1L << x;
           }
+        }
+      }
+      for (int v = classes - 1; v > 0; v--) {
+        for (int j = 0; j < w; j++) {
+          tree[v * w + j] = tree[2 * v * w + j] | tree[(2 * v + 1) * w + j];
         }
       }
       long[] meets = new long[n * w];
       for (int x = 0; x < n; x++) {
         int[] r = ranges[x];
         for (int i = 0; i < r.length; i += 2) {
-          for (int c = Arrays.binarySearch(cuts, 0, classes, r[i]); cuts[c] <= r[i + 1]; c++) {
-            for (int j = 0; j < w; j++) {
-              meets[x * w + j] |= members[c * w + j];
+          // The classes from lo's to the one before hi + 1's, as tree leaves [a, b): the or of the nodes covering them.
+          int a = classes + Arrays.binarySearch(cuts, 0, classes, r[i]);
+          int b = classes + Arrays.binarySearch(cuts, 0, classes, r[i + 1] + 1);
+          for (; a < b; a >>>= 1, b >>>= 1) {
+            if ((a & 1) != 0) {
+              orRow(meets, x * w, tree, a++ * w, w);
+            }
+            if ((b & 1) != 0) {
+              orRow(meets, x * w, tree, --b * w, w);
             }
           }
         }
       }
       return meets;
+    }
+
+    private static void orRow(long[] into, int at, long[] from, int start, int w) {
+      for (int j = 0; j < w; j++) {
+        into[at + j] |= from[start + j];
+      }
     }
 
     /**
