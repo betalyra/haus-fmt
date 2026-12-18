@@ -172,6 +172,14 @@ impl Encoder {
         Encoder { rules: false, ..self }
     }
 
+    /// The same encoder, counting no values against the node limit: for
+    /// writing the JSON of a value already encoded with this encoder's
+    /// budget to check its rules ([`crate::json::ser::rules_checked`]),
+    /// whose values that encoding counted, so that each counts once.
+    pub(crate) fn counted_already(self) -> Encoder {
+        Encoder { budget: Budget::UNCOUNTED, ..self }
+    }
+
     /// Whether rules are checked: not for the parts of a value whose rules
     /// were checked already.
     pub(crate) fn checks_rules(&self) -> bool {

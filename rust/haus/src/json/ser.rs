@@ -186,7 +186,7 @@ where
 /// `cannot-encode`, at the place of the type; then `x` is written.
 pub fn ruled<Ru: Ruled, T: Encode + ToJson + ?Sized>(x: &T, e: Encoder) -> R {
     let checked = match e.checks_rules() {
-        true => crate::ser::ruled::<Ru>(x.encode_with(e)?, e).map(|_| e.without_rules())?,
+        true => crate::ser::ruled::<Ru>(x.encode_with(e)?, e).map(|_| written_after_check(e))?,
         false => e,
     };
     x.to_json_with(checked)
@@ -199,9 +199,18 @@ pub fn ruled<Ru: Ruled, T: Encode + ToJson + ?Sized>(x: &T, e: Encoder) -> R {
 /// it (spec §7, `limits.work.proportional`).
 pub fn rules_checked<T: Encode + ?Sized>(x: &T, e: Encoder) -> Result<Encoder, EncodeError> {
     match e.checks_rules() {
-        true => x.encode_with(e).map(|_| e.without_rules()),
+        true => x.encode_with(e).map(|_| written_after_check(e)),
         false => Ok(e),
     }
+}
+
+/// The encoder that writes the JSON of a value encoded with `e` to check
+/// its rules: it checks none again, and counts no values against the node
+/// limit, as that encoding counted each of them on `e`'s budget (the JSON
+/// has the values of the haus value), so that a value counts once, ruled
+/// or not (spec §7).
+fn written_after_check(e: Encoder) -> Encoder {
+    e.without_rules().counted_already()
 }
 
 /// A type with the rule `Ru` and the codec `C`: back to its base

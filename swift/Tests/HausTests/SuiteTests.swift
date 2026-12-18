@@ -271,14 +271,16 @@ struct StreamSuiteTests {
         }
     }()
 
-    /// Reads the pieces as one stream: the values, or the error's code and place.
-    static func read(_ c: Case, _ pieces: [[UInt8]]) -> (Outcome, place: [Int]?) {
+    /// Reads the pieces as one stream: the values, or the error's code and
+    /// place. With `eager`, the values are read after each piece; otherwise
+    /// only once all are pushed.
+    static func read(_ c: Case, _ pieces: [[UInt8]], eager: Bool = true) -> (Outcome, place: [Int]?) {
         var reader = StreamReader(limits: Limits(maxValueLength: c.maxValueLength), strict: c.strict)
         var values: [HausValue] = []
         do {
             for piece in pieces {
                 reader.push(piece)
-                while let v = try reader.next() { values.append(v) }
+                while eager, let v = try reader.next() { values.append(v) }
             }
             reader.finish()
             while let v = try reader.next() { values.append(v) }
@@ -299,12 +301,37 @@ struct StreamSuiteTests {
         var splits: [[[UInt8]]] = [[bytes], c.text.unicodeScalars.map { Array(String($0).utf8) }]
         splits += (0...bytes.count).map { [Array(bytes[..<$0]), Array(bytes[$0...])] }
         for pieces in splits {
-            let (got, place) = Self.read(c, pieces)
-            #expect(got == c.result, "\(pieces)")
-            if let want = c.place {
-                #expect(place == want, "\(pieces)")
+            for eager in [true, false] {
+                let (got, place) = Self.read(c, pieces, eager: eager)
+                #expect(got == c.result, "\(pieces), eager: \(eager)")
+                if let want = c.place {
+                    #expect(place == want, "\(pieces), eager: \(eager)")
+                }
             }
         }
+    }
+
+    /// A value that never ends, pushed in many chunks with no call to
+    /// `next()`: the reader keeps no more than the limit and a chunk
+    /// (spec §7, limits.memory.stream-reader), and `next()` then reports
+    /// `value-too-long` where reading after every chunk does.
+    @Test func memoryIsBoundedWithoutNext() throws {
+        let limits = Limits(maxValueLength: 1000)
+        let chunk = Array("[1, \"a,b\", /* , */ ".utf8)
+        var reader = StreamReader(limits: limits)
+        reader.push("1,\n 2,\n")
+        for _ in 0..<10_000 {
+            reader.push(chunk)
+            #expect(reader.bufferedCount <= 1000 + 7 + chunk.count)
+        }
+        #expect(try reader.next() == 1)
+        #expect(try reader.next() == 2)
+        let error = #expect(throws: HausError.self) { try reader.next() }
+        #expect(error?.code == .valueTooLong)
+        #expect(error?.position == SourcePosition(line: 2, column: 4))
+        // Sticky, and later input is ignored.
+        reader.push("3,")
+        #expect((#expect(throws: HausError.self) { try reader.next() })?.code == .valueTooLong)
     }
 
     @Test func hasWholeCases() {

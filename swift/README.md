@@ -83,7 +83,7 @@ reader.finish()
 while let value = try reader.next() { handle(value) } // stream-truncated if the last value has no comma
 ```
 
-`HausValues(chunks, strict: true)` is the same as an `AsyncSequence` over an `AsyncSequence` of byte chunks. Whatever the chunks, the reader gives what parsing the whole input gives, with the same error codes and positions. `strict` requires a comma after the last value, so that a stream cut off after a complete-looking value is an error.
+`HausValues(chunks, strict: true)` is the same as an `AsyncSequence` over an `AsyncSequence` of byte chunks. Whatever the chunks, the reader gives what parsing the whole input gives, with the same error codes and positions. `push` scans each chunk as it comes, so the value limit (`Limits.maxValueLength`) bounds what the reader holds even if `next()` isn't called in between: input after a value over the limit is dropped, and `next()` reports `value-too-long` once it has returned the values before it. Values pushed but not yet read with `next()` stay in the reader until they are, so read them after each chunk, as above. `strict` requires a comma after the last value, so that a stream cut off after a complete-looking value is an error.
 
 ## Formatting
 

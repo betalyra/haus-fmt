@@ -18,3 +18,7 @@ type Tree = closed < Tree Int64 Branch >
   bad Tree(-1, Leaf)
 
 type Branch = < Leaf | Fork { note?: String, pin?: Secret Int64, kids: Map Tree, next: Maybe Tree, nodes: Array Node } >
+
+// Node without its rule: the node limit counts the values of either once
+// when they are written (tests/deep_rules.rs).
+type Plain = closed < Node Int64 (Array Plain) >

@@ -335,3 +335,70 @@ fn parts_are_checked_before_the_rule_around_them_codecs_too() {
     let e = decode::<forest::Forest>(&parse(text)).expect_err(text);
     assert_eq!((e.code, e.place().as_str()), (Code::RuleRejected, "$.trees[0]"));
 }
+
+/// `limits()` with a node limit of `max_nodes`.
+fn nodes(max_nodes: usize) -> Encoder {
+    Encoder::new(&Limits { max_nodes, ..limits() })
+}
+
+/// The fewest values `x` may write to encode: the smallest node limit it fits.
+fn node_count<T: Encode>(x: &T) -> usize {
+    let (mut low, mut high) = (1, 1 << 24);
+    while low < high {
+        let mid = (low + high) / 2;
+        match x.encode_with(nodes(mid)) {
+            Ok(_) => high = mid,
+            Err(_) => low = mid + 1,
+        }
+    }
+    low
+}
+
+/// Writing `ruled` and `plain` (the same values) as JSON with the node
+/// limit at their count and one below: written, then the same error.
+fn same_at_the_node_limit<T: ToJson, U: ToJson>(ruled: &T, plain: &U, count: usize) {
+    // An encoder for each: one encoder's budget counts all it writes.
+    let at = |max| (ruled.to_json_with(nodes(max)), plain.to_json_with(nodes(max)));
+    let (r, p) = at(count);
+    assert_eq!(r.expect("ruled, at the limit"), p.expect("plain, at the limit"));
+    let (r, p) = at(count - 1);
+    let (r, p) = (r.expect_err("ruled, over the limit"), p.expect_err("plain, over the limit"));
+    assert_eq!(r.code, Code::TooManyNodes);
+    assert_eq!(r, p);
+}
+
+#[test]
+fn a_ruled_value_counts_each_value_once_against_the_node_limit() {
+    // Checking the rules encodes the value, and writing it makes the JSON:
+    // the node limit counts each value once (spec §7), as for the same
+    // value without rules.
+    let v = parse(&chain("Node", &[0; DEPTH], WIDTH));
+    let plain: deep::Plain = decode(&v).expect("decodes");
+    let count = node_count(&plain);
+    let node: deep::Node = decode(&v).expect("decodes");
+    assert_eq!(node_count(&node), count);
+    same_at_the_node_limit(&node, &plain, count);
+    let coded: deep_coded::Node = decode(&v).expect("decodes");
+    same_at_the_node_limit(&coded, &plain, count);
+
+    // A type with a rule it doesn't check itself (a prelude or package
+    // type, or one with a codec): json::ser::ruled.
+    struct Small;
+    impl haus::Ruled for Small {
+        const ID: &'static str = "test#Small";
+        fn check(value: &Value) -> Result<(), String> {
+            match value {
+                Value::Array(items) if items.len() <= 1000 => Ok(()),
+                _ => Err("too many".into()),
+            }
+        }
+    }
+    struct Checked(Vec<i64>);
+    impl ToJson for Checked {
+        fn to_json_with(&self, e: Encoder) -> Result<haus::Json, haus::EncodeError> {
+            haus::json::ser::ruled::<Small, _>(&self.0, e)
+        }
+    }
+    let items: Vec<i64> = (0..100).collect();
+    same_at_the_node_limit(&Checked(items.clone()), &items, node_count(&items));
+}

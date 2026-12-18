@@ -1,7 +1,8 @@
 /// Reads the top-level values of a file or stream (spec §6) from chunks of
 /// UTF-8, one value at a time: whatever the chunks, it gives what parsing
-/// the whole input gives. Memory stays bounded by the largest value
-/// (``Limits/maxValueLength``). Errors carry the line and column in the whole
+/// the whole input gives. Memory stays bounded by the value limit
+/// (``Limits/maxValueLength``) and the last chunk, plus the values pushed
+/// but not yet read with ``next()``. Errors carry the line and column in the whole
 /// input, and the same codes as when the whole input is parsed at once.
 ///
 /// ```swift
@@ -23,20 +24,33 @@ public struct StreamReader: Sendable {
     private var failure: HausError?
     /// The input from the start of the current value on.
     private var buffer: [UInt8] = []
-    /// Where the current value starts in `buffer`.
+    /// Where the current value (the next one ``next()`` reads) starts in `buffer`.
     private var start = 0
-    /// How far the scanner has read.
-    private var scanned = 0
     /// No more input comes.
     private var ended = false
     /// The current value is the first of the stream.
     private var first = true
-    /// The characters of the current value so far.
-    private var characters = 0
     /// The position of `buffer[start]` in the whole input.
     private var line = 1
     private var column = 1
+
+    // The scanner runs ahead of `start`: ``push(_:)`` scans each chunk as it
+    // comes, so the value limit holds whether or not ``next()`` is called.
+    /// The top-level commas found from `commas[nextComma]` on are at or
+    /// after `start`, in order: each ends a value's text.
+    private var commas: [Int] = []
+    private var nextComma = 0
+    /// How far the scanner has read.
+    private var scanned = 0
+    /// The scanner is in the first value of the stream.
+    private var scanFirst = true
+    /// The characters of the value being scanned so far.
+    private var characters = 0
     private var scan = ScanState()
+    /// The value being scanned (after the last comma found) is longer than
+    /// the limit: ``next()`` reports `value-too-long` when it gets there, and
+    /// the input after it is not kept.
+    private var tooLong = false
 
     /// A reader with these limits; with `strict`, a stream must end with a
     /// comma after its last value, so that one cut off after a
@@ -52,12 +66,22 @@ public struct StreamReader: Sendable {
         }
     }
 
-    /// Adds a chunk of UTF-8 to the input.
+    /// Adds a chunk of UTF-8 to the input, and scans it for the ends of
+    /// values. The reader keeps the values not yet read with ``next()`` and
+    /// at most ``Limits/maxValueLength`` characters (plus this chunk) of the
+    /// value after them: input past a value over the limit is dropped, as
+    /// ``next()`` reports `value-too-long` there.
     public mutating func push(_ chunk: some Collection<UInt8>) {
         precondition(!ended, "StreamReader: push after finish")
+        // Nothing after an error or a value over the limit is ever read.
+        guard failure == nil && !tooLong else { return }
         compact()
         buffer += chunk
+        scanAhead()
     }
+
+    /// The bytes of input the reader holds.
+    var bufferedCount: Int { buffer.count }
 
     /// Adds a chunk of text to the input.
     public mutating func push(_ chunk: String) {
@@ -87,18 +111,38 @@ public struct StreamReader: Sendable {
         guard start > 0 && start >= buffer.count / 2 else { return }
         buffer.removeFirst(start)
         scanned -= start
+        commas.removeFirst(nextComma)
+        nextComma = 0
+        for i in commas.indices { commas[i] -= start }
         start = 0
+    }
+
+    /// Scans the input for top-level commas as far as it can.
+    private mutating func scanAhead() {
+        while !tooLong, let comma = findComma() { commas.append(comma) }
     }
 
     /// The next value, or nil if more input is needed or there is none.
     private mutating func read() throws(HausError) -> HausValue? {
+        // After finish(), the last bytes, kept back for lookahead, are scanned.
+        scanAhead()
         while true {
-            if let comma = try findComma() {
+            if nextComma < commas.count {
+                let comma = commas[nextComma]
+                nextComma += 1
                 let value = try parse(to: comma + 1)
                 advance(to: comma + 1)
                 // Only whitespace and comments: impossible before a comma, but harmless.
                 if let value { return value }
                 continue
+            }
+            if tooLong {
+                // At the first character counted: after the previous comma, or the
+                // first of the stream, after a byte order mark (spec §7).
+                let bom = first && start == 0 && buffer.starts(with: byteOrderMark) ? 1 : 0
+                throw HausError(
+                    .valueTooLong, "a top-level value of more than \(limits.maxValueLength) characters",
+                    position: SourcePosition(line: line, column: column + bom))
             }
             guard ended, start < buffer.count else { return nil }
             // The rest of the input, after the last comma.
@@ -136,16 +180,14 @@ public struct StreamReader: Sendable {
             column += codePoints(in: text)
         }
         start = end
-        scanned = max(scanned, end)
         first = false
-        characters = 0
-        scan = ScanState()
     }
 
     /// The offset of the next top-level comma, or nil if more input is needed
-    /// (or there is none). It fails when the value is longer than the limit.
-    private mutating func findComma() throws(HausError) -> Int? {
-        if first && start == 0 && scanned == 0 && buffer.starts(with: byteOrderMark) {
+    /// (or there is none). It sets `tooLong` when the value being scanned is
+    /// longer than the limit.
+    private mutating func findComma() -> Int? {
+        if scanFirst && scanned == 0 && buffer.starts(with: byteOrderMark) {
             scanned = byteOrderMark.count  // the byte order mark is not part of the first value
         }
         var i = scanned
@@ -157,18 +199,16 @@ public struct StreamReader: Sendable {
             if !isContinuation(c) { characters += 1 }
             let skipped = scan.step(c, at: i, in: buffer)
             if skipped < 0 {
-                characters -= 1
-                return i
+                // The next value's text starts after the comma.
+                (characters, scan, scanFirst) = (0, ScanState(), false)
+                i += 1
+                return i - 1
             }
             characters += skipped
             i += 1 + skipped
             if characters > limits.maxValueLength {
-                // At the first character counted: after the previous comma, or the
-                // first of the stream, after a byte order mark (spec §7).
-                let bom = first && start == 0 && buffer.starts(with: byteOrderMark) ? 1 : 0
-                throw HausError(
-                    .valueTooLong, "a top-level value of more than \(limits.maxValueLength) characters",
-                    position: SourcePosition(line: line, column: column + bom))
+                tooLong = true
+                return nil
             }
         }
         return nil
