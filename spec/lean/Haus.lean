@@ -40,6 +40,7 @@ import Haus.Stream.Scan
 import Haus.Stream.Correct
 import Haus.Stream.Limited
 import Haus.Stream.Cost
+import Haus.Stream.Memory
 import Haus.Linear.Monad
 import Haus.Linear.KeySet
 import Haus.Linear.Parser

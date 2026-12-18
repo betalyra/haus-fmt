@@ -3,6 +3,7 @@
 //!   zig-runner DIR N                 parse each DIR/00000.haus …: `ok <values>` or `err LINE COLUMN CODE REASON`
 //!   zig-runner --stream DIR N        the same through the stream reader, in chunks of 1, 2, 3, 5, 8, 13, 64 bytes
 //!   zig-runner --canonical DIR N     `ok ["<canonical form>", …]`
+//!   zig-runner --stream-stdin        one stream from standard input, each value dropped: `ok COUNT` (timing.ts --flat)
 //!   zig-runner --format STYLE --indent N --width N DIR N   `ok "<formatted text>"` or `err LINE COLUMN CODE REASON`
 //!   zig-runner --write STYLE --indent N --width N DIR N    `ok {"values": […], "file": "…"}` or `err LINE COLUMN CODE REASON`
 //!   (with `--stream` too: formatted and written with the stream option of spec §11; `"file"` stays the key)
@@ -181,10 +182,46 @@ fn runCase(arena: Allocator, gpa: Allocator, out: *std.Io.Writer, mode: Mode, by
     }
 }
 
+/// `--stream-stdin`: one stream from standard input, read in chunks of 64
+/// KiB; each chunk's values live in an arena that is reset after it.
+fn streamStdin(io: std.Io, gpa: Allocator, out: *std.Io.Writer) !void {
+    var d: haus.Diagnostic = .{};
+    var r = try haus.StreamReader.init(gpa, .{ .diagnostic = &d });
+    defer r.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var chunk: [1 << 16]u8 = undefined;
+    var count: usize = 0;
+    while (true) {
+        _ = arena_state.reset(.retain_capacity);
+        const n = std.Io.File.stdin().readStreaming(io, &.{&chunk}) catch |e| switch (e) {
+            error.EndOfStream => break,
+            else => return e,
+        };
+        const vals = r.push(arena_state.allocator(), chunk[0..n]) catch |e| switch (e) {
+            error.Haus => return errLine(out, &d),
+            else => return e,
+        };
+        count += vals.len;
+    }
+    const last = r.end(arena_state.allocator()) catch |e| switch (e) {
+        error.Haus => return errLine(out, &d),
+        else => return e,
+    };
+    if (last != null) count += 1;
+    try out.print("ok {d}\n", .{count});
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--stream-stdin")) {
+        var obuf: [256]u8 = undefined;
+        var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &obuf);
+        try streamStdin(io, gpa, &stdout.interface);
+        return stdout.interface.flush();
+    }
     if (args.len == 3 and std.mem.startsWith(u8, args[1], "--")) {
         if (std.meta.stringToEnum(fuzz_schema.FileMode, args[1][2..])) |m| return fuzz_schema.run(io, gpa, m, args[2]);
         if (std.meta.stringToEnum(fuzz_api.Mode, args[1][2..])) |m| return fuzz_api.run(io, gpa, m, args[2]);

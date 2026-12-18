@@ -242,6 +242,11 @@ The hex digit limit is not a setting of its own: it follows the number limit, an
 <!-- rule: limits.work.proportional -->
 **Work.** The limits bound sizes; the work they allow is bounded too. Parsing, decoding and checking with a schema, encoding and writing, the canonical form and the hash MUST take time O(*n* log *n*) in the length *n* of their input (the text read, or the value written as it is written out), with a constant fixed when the schema is loaded (spec [rules.md](rules.md) §9.6 for rules). A limit is checked before the work it guards: a number literal is counted before it is converted, a string before it is copied. No input within the limits may make an implementation do much more work than its length: many keys that collide in a hash table, a long hex literal converted to decimal digit by digit, or a value with a long path or line repeated in every message about it.
 
+<!-- rule: limits.memory.parse -->
+<!-- rule: limits.memory.stream-reader -->
+<!-- rule: limits.memory.worklist -->
+**Memory.** Memory is bounded as work is. Parsing MUST use memory O(*n*) in the length *n* of the text, the values it builds included. A stream reader (§6) MUST hold O(*m* + *c*) memory while it reads, whatever the length of the stream: the current value's text, at most the value limit *m* (below), the chunk of input it was last given, *c*, and the state of the brackets open in that value, O(*d*) for depth *d*; parsing that one value takes O(*m*) more (above). It doesn't keep the values it has returned: what to keep is the caller's choice, so a stream of any length is read in bounded memory (proven in [Lean](lean/Haus/Stream/Memory.lean) for the value limit as counted below). `canonical`, `hash`, `hashAll`, `equals` and `compare` (§12) keep their pending work on a worklist, not the call stack (below), and MUST use memory linear in the size (below) of their values, their result included.
+
 <!-- rule: limits.value.counting -->
 <!-- rule: limits.value.stream-only -->
 A stream reader counts a value's characters from the previous top-level comma (or the start of the stream, after a byte order mark) up to the next one: everything between the two commas counts, whitespace and comments before and after the value included, and the commas don't. A value of exactly the limit is accepted.
