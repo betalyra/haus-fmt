@@ -690,15 +690,18 @@ fn lessString(_: void, a: []const u8, b: []const u8) bool {
 
 /// An issue of the checker as the cases write it: `Hint code path`,
 /// `Error code path`, or `Syntax code line:column` for an error in the
-/// text (it has no path).
+/// text (it has no path). `invalid-utf8` without its place, which is
+/// informative (spec §8): compared by its code only.
 fn issueLine(arena: Allocator, i: haus.decoding.Issue) ![]const u8 {
     if (i.kind == .hint) return std.fmt.allocPrint(arena, "Hint {s} {s}; ", .{ i.code.name(), i.path });
+    if (i.path.len == 0 and i.code == .@"invalid-utf8") return "Syntax invalid-utf8; ";
     if (i.path.len == 0) return std.fmt.allocPrint(arena, "Syntax {s} {d}:{d}; ", .{ i.code.name(), i.line, i.column });
     return std.fmt.allocPrint(arena, "Error {s} {s}; ", .{ i.code.name(), i.path });
 }
 
 /// `Hint(code, path)`, `Error(code, path)`, `Syntax(code, line, column)`.
 fn expectedIssueLine(arena: Allocator, x: haus.Variant) ![]const u8 {
+    if (std.mem.eql(u8, x.tag, "Syntax") and std.mem.eql(u8, x.args[0].string, "invalid-utf8")) return "Syntax invalid-utf8; ";
     if (std.mem.eql(u8, x.tag, "Syntax")) return std.fmt.allocPrint(arena, "Syntax {s} {s}:{s}; ", .{ x.args[0].string, x.args[1].number, x.args[2].number });
     return std.fmt.allocPrint(arena, "{s} {s} {s}; ", .{ x.tag, x.args[0].string, x.args[1].string });
 }
@@ -726,7 +729,9 @@ fn checkSuite() !void {
             for (get(fields, "warnings").?.array) |w| try want.print(arena, "{s} {s}:{s}; ", .{ w.variant.args[0].string, w.variant.args[1].number, w.variant.args[2].number });
         } else {
             const def = s.get(get(fields, "type").?.string).?;
-            const data = get(fields, "data").?.string;
+            // A string, or a byte string for a text that isn't UTF-8.
+            const data_value = get(fields, "data").?;
+            const data = if (data_value == .bytes) data_value.bytes else data_value.string;
             // `first: True`: the mode that stops at the first error.
             const first_case = if (get(fields, "first")) |f| std.mem.eql(u8, f.variant.tag, "True") else false;
             const report = try haus.decoding.checkReport(gpa, arena, def, data, .{ .first = first_case });

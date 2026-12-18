@@ -197,7 +197,13 @@ case, one file without imports.
   reports every error (spec §14, "Every error"); with `first: True`, it stops
   at the first (`haus check --first`). Runners check the text as a whole,
   through the binding's checker of text, not a parse of their own, so that
-  a stream is read as the checker reads it.
+  a stream is read as the checker reads it. `data` is a string, or a byte
+  string (`x"…"`) for a text that isn't UTF-8 (invalid UTF-8 in a stream is
+  an error of the item it is in, spec §14). A runner whose checker takes the
+  language's strings (UTF-16 in JavaScript) gives it such a text with each
+  byte that isn't part of a well-formed UTF-8 sequence as an unpaired
+  surrogate, U+DC00 plus the byte (Python's `surrogateescape`), which the
+  checker rejects as `invalid-utf8` (spec §4).
 
 Warnings and issues are compared as multisets of (code, place): the order
 doesn't matter (spec §14 fixes none), and an entry listed twice must be

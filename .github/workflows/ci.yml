@@ -931,8 +931,9 @@ jobs:
     needs: fuzz-build
     runs-on: ubuntu-24.04
     # A pull request's fuzzing takes a minute or two per mode: a stall fails after
-    # 15 minutes instead of an hour (the nightly counts take longer).
-    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && 60 || 15 }}
+    # 15 minutes instead of an hour (the nightly counts take longer). The timing
+    # suite runs the same families every time, longer than a pull request's modes: 30.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && 60 || matrix.mode == 'timing' && 30 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -962,6 +963,10 @@ jobs:
           - { mode: imports, run: "node fuzz/src/main.ts --imports", pr: 1500, nightly: 20000 }
           # Text with lone surrogates through the string APIs of TypeScript, Effect, Python and the JVM.
           - { mode: strings, run: "node fuzz/src/main.ts --strings", pr: 100000, nightly: 2000000 }
+          # Hostile inputs that grow step by step through every runner (spec §7 "Work": time O(n log n) in the input);
+          # fails a family whose time grows clearly faster than its input (fuzz/README.md, "Timing"). No count:
+          # the same families every run, about 4 minutes on a laptop, longer here (its own time limit below).
+          - { mode: timing, run: "node fuzz/src/timing.ts --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc,lean", pr: 0, nightly: 0 }
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v10.3.3

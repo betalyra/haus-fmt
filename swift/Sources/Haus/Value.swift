@@ -23,9 +23,12 @@
 /// levels, and ``description`` is the compact layout, which a value deeper
 /// than ``Limits/maxSupportedDepth`` doesn't have (it shows the error).
 /// Swift releases an enum's payloads itself, once per level of nesting, on
-/// the call stack: the parser never gives values deeper than
-/// ``Limits/maxSupportedDepth``, which any stack holds, and a value built in
-/// code deeper than that is released with ``release()``, a level at a time.
+/// the call stack, and no hook of the type can change that. The parser never
+/// gives values deeper than ``Limits/maxSupportedDepth``, which any stack
+/// holds. A value built in code more than about 1,000 levels deep (`Tag { … }`
+/// on each level, in a debug build; about 2,000 of arrays) overflows a
+/// 512 KiB thread when it is dropped: release it with ``release()``, which
+/// takes a level at a time.
 ///
 /// ```swift
 /// let order = try parse(#"{ id: 7, status: Shipped { tracking: "DE-4711" } }"#)

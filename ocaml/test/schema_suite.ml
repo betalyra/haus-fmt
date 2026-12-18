@@ -196,7 +196,9 @@ let check_suite ~root ~check =
               | "Schema" -> Ok (List.map (fun (w : Schema.warning) -> W (w.wcode, w.wline, w.wcol)) sc.warnings)
               | _ ->
                   let d = Option.get (Schema.find sc (str c "type")) in
-                  let issues = Decode.read_text ~first:(is_true c "first") ~hints:true d (str c "data") (fun _ _ -> ()) in
+                  (* a string, or a byte string for a text that isn't UTF-8 *)
+                  let data = match field c "data" with Some (Value.Bytes b) -> b | _ -> str c "data" in
+                  let issues = Decode.read_text ~first:(is_true c "first") ~hints:true d data (fun _ _ -> ()) in
                   Ok
                     (List.filter_map
                        (function

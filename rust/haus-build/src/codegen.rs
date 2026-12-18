@@ -893,6 +893,12 @@ impl<'a> Gen<'a> {
                 _ => self.fail(*pos, Code::WrongArity, "Stream takes one named type: type Events = Stream Event"),
             };
         }
+        if reserved(&def.name) {
+            let name = &def.name;
+            let reason = format!("the type name `{name}` can't be a Rust type: `{name}` is reserved in Rust");
+            return self.fail(def.pos, Code::DuplicateType, reason);
+        }
+        self.params(def)?;
         let id = format!("{}#{}", self.input.id, def.name);
         // A type with a codec: its name is the codec's host type, so that decoding
         // as it runs the codec (spec §13.4), and the type without the codec is
@@ -943,6 +949,49 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The type parameters of `def` become Rust type parameters in Pascal
+    /// case (`item` → `Item`): each must be a name Rust takes, other than the
+    /// type's own and the other parameters'. Reported at the type, as the
+    /// schema's own parameter errors are.
+    fn params(&self, def: &TypeDef) -> Result<(), Error> {
+        let mut seen: HashMap<String, &str> = HashMap::new();
+        for p in &def.params {
+            let rust = pascal(p);
+            let place = format!("in {}, the type parameter `{p}` becomes the Rust type parameter `{rust}`", def.name);
+            let reason = if reserved(&rust) {
+                format!("{place}, which is reserved in Rust")
+            } else if rust == def.name {
+                format!("{place}, the name of the type itself")
+            } else if let Some(first) = seen.insert(rust.clone(), p) {
+                format!(
+                    "in {}, the type parameters `{first}` and `{p}` both become the Rust type parameter `{rust}`",
+                    def.name
+                )
+            } else {
+                continue;
+            };
+            return self.fail(def.pos, Code::InvalidParameter, reason);
+        }
+        Ok(())
+    }
+
+    /// A type parameter of the definition at `at` whose Rust name is `name`,
+    /// the name of a type used in it, which it would hide: an error at `pos`.
+    fn hidden_by_param(&self, name: &str, what: &str, pos: usize, at: &At<'a>) -> Result<(), Error> {
+        match at.owner.params.iter().find(|p| pascal(p) == name) {
+            Some(p) => self.fail(
+                pos,
+                Code::InvalidParameter,
+                format!(
+                    "in {}, the type parameter `{p}` becomes the Rust type parameter `{name}`, which hides {what} \
+                     {name} used here",
+                    at.owner.name
+                ),
+            ),
+            None => Ok(()),
+        }
+    }
+
     /// The item for a type, with its id if it has one.
     fn define(&mut self, item: &Item<'a>, ty: &'a Ty, id: Option<&str>) -> Result<(), Error> {
         let (header, name, g) = (item.header(&[]), &item.name, item.generics());
@@ -952,7 +1001,7 @@ impl<'a> Gen<'a> {
                 (quote! { #header pub type #name #g = ::haus::AnyTag; }, false)
             }
             Ty::Variant { closed: true, cases, .. } if cases.len() == 1 => (self.single(item, &cases[0])?, true),
-            Ty::Variant { closed, cases, .. } => (self.variant(item, *closed, cases)?, true),
+            Ty::Variant { closed, cases, .. } => (self.variant(item, *closed, cases, id.is_some())?, true),
             ty if id.is_some() && self.cyclic.contains(item.name.to_string().as_str()) => {
                 (self.newtype(item, ty)?, true)
             }
@@ -1023,6 +1072,10 @@ impl<'a> Gen<'a> {
         };
         if let Some(reason) = arity(params) {
             return self.fail(pos, Code::WrongArity, reason);
+        }
+        // A type of this file is named by its bare name, which a parameter could hide.
+        if self.defs.contains_key(name) {
+            self.hidden_by_param(name, "the type", pos, at)?;
         }
         // The rule, where the type doesn't check it itself (packages.md §6).
         let rule = self.rules.get(id.as_str()).filter(|_| args.is_empty() && !checks_itself).map(|(r, _)| r.clone());
@@ -1152,6 +1205,7 @@ impl<'a> Gen<'a> {
                 format!("the inline type here would be called {name}, which is taken; give it a name"),
             );
         }
+        self.hidden_by_param(&name, "the inline type", ty.pos(), at)?;
         let mut used = HashSet::new();
         params_in(ty, &mut used);
         let item = Item {
@@ -1441,16 +1495,36 @@ impl<'a> Gen<'a> {
         ))
     }
 
-    /// `< A | B T | C { … } >`: an enum, with `Unknown` for other tags if it's open.
-    fn variant(&mut self, item: &Item<'a>, closed: bool, cases: &'a [Case]) -> Result<TokenStream, Error> {
-        if let Some(case) = cases.iter().find(|c| !closed && c.tag == "Unknown") {
-            return self.fail(
-                case.pos,
-                Code::DuplicateTag,
-                "an open variant can't have a tag Unknown in Rust (unknown tags decode to Unknown); close it",
-            );
-        }
+    /// `< A | B T | C { … } >`: an enum, with `Unknown` for other tags if it's
+    /// open. With `id`, it has the constant `ID` (a type defined by name).
+    fn variant(&mut self, item: &Item<'a>, closed: bool, cases: &'a [Case], id: bool) -> Result<TokenStream, Error> {
         let (name, g, label) = (&item.name, item.generics(), item.name.to_string());
+        // Tags are the variants' names unchanged: the first that Rust can't
+        // take, or that would take a name the enum has already.
+        let clash = cases.iter().find_map(|case| {
+            let tag = &case.tag;
+            let reason = match tag.as_str() {
+                "Unknown" if !closed => {
+                    "an open variant can't have a tag Unknown in Rust (unknown tags decode to Unknown); close it"
+                        .to_owned()
+                }
+                // A variant hides an associated item: `Answer::ID` would be the variant.
+                "ID" if id => format!(
+                    "in {label}, the tag `ID` can't be a Rust enum variant: it would hide `{label}::ID`, the type's id"
+                ),
+                // Of the names a tag can be (`[A-Z][A-Za-z0-9_]*`), Rust
+                // reserves `Self`, which can't be a raw identifier either.
+                _ if reserved(tag) => format!(
+                    "in {}, the tag `{tag}` can't be a Rust enum variant: `{tag}` is reserved in Rust",
+                    item.at.hint
+                ),
+                _ => return None,
+            };
+            Some((case.pos, reason))
+        });
+        if let Some((pos, reason)) = clash {
+            return self.fail(pos, Code::DuplicateTag, reason);
+        }
         // A closed variant whose tags have no payload is a string in JSON.
         let names_only = closed && cases.iter().all(|c| c.payload.is_empty());
         let arms = cases
@@ -1786,6 +1860,13 @@ fn params_in<'a>(ty: &'a Ty, out: &mut HashSet<&'a str>) {
         Ty::Record { fields, .. } => fields.iter().for_each(|f| params_in(&f.ty, out)),
         Ty::Variant { cases, .. } => cases.iter().flat_map(|c| &c.payload).for_each(|t| params_in(t, out)),
     }
+}
+
+/// Whether Rust reserves `name`, a schema's type name, tag or parameter in
+/// Pascal case, so that it can't be an identifier. Of the capitalised names
+/// that is only `Self`, which can't be a raw identifier either.
+fn reserved(name: &str) -> bool {
+    syn::parse_str::<Ident>(name).is_err()
 }
 
 /// A type parameter: `a` → `A`, `elem` → `Elem`.

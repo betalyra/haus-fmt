@@ -64,13 +64,20 @@ export class HausParseError extends Schema.TaggedError<HausParseError, { readonl
 /**
  * Valid haus, but it doesn't match the schema (or a value can't be encoded).
  * `index` is set for stream elements, whose `place` then starts with it (`$[3].price`).
+ * Encoding, `path` is where in the host object given to the encoder, and the
+ * message ends with it as a place: `at $.order.items[3].price`, `at
+ * $.order.note.value.price` for an Option's content (whose `place`, in the
+ * haus value written, is `$.order.note[0].price`).
  */
 export class HausSchemaError extends Schema.TaggedError<HausSchemaError, { readonly brand: unique symbol }>()("HausSchemaError", {
   message: Schema.String,
   index: Schema.optionalKey(Schema.Int),
-  /** Where in the decoded value the error is: field names and array indexes (see `locateIssue`). */
+  /**
+   * Where in the decoded value the error is (see `locateIssue`); encoding, in the host object
+   * given to the encoder (an Option's content `value`, a payload's arguments `values`): field names and array indexes.
+   */
   path: Schema.optionalKey(Schema.Array(Schema.Union([Schema.String, Schema.Int]))),
-  /** Where in the haus value the error is, as spec §17 writes it: `$.items[2].price`, `$.point[1]` for an argument. */
+  /** Where in the haus value the error is (read, or written), as spec §17 writes it: `$.items[2].price`, `$.point[1]` for an argument. */
   place: Schema.optionalKey(Schema.String),
   ...details,
 }) {
@@ -81,8 +88,9 @@ export class HausSchemaError extends Schema.TaggedError<HausSchemaError, { reado
 
   /** The JSON form of spec §17: `{ code, message, path?, expected?, found?, hint, docs }`, and the `index` of a stream element. */
   override toJSON(): ErrorJson & { readonly index?: number } {
-    const at = this.path === undefined ? "" : `\n  at ${effectPath(this.path)}`
-    const message = at !== "" && this.message.endsWith(at) ? this.message.slice(0, -at.length) : this.message
+    // Without the path the message ends with: decoding, Effect's; encoding, the place in the host object.
+    const at = this.path === undefined ? undefined : [`\n  at ${effectPath(this.path)}`, `\n  at ${hostPlace(this.path, this.index)}`].find((s) => this.message.endsWith(s))
+    const message = at === undefined ? this.message : this.message.slice(0, -at.length)
     return {
       code: this.code,
       message,
@@ -297,10 +305,19 @@ export const schemaErrorOf = (message: string, code: ErrorCode): HausSchemaError
  * The same error for the stream element `index`: its place starts with the
  * element's index (spec §15, `$[3].price`); `path` stays the one in the element.
  */
-export const atIndex = <X extends ValueError>(e: X, index: number): X =>
-  e instanceof HausSchemaError
-    ? new HausSchemaError({ ...fieldsOf(e), ...(e.place !== undefined ? { place: `$[${index}]${e.place.slice(1)}` } : {}), index }) as X
-    : rejectionAt(e as HausRuleRejected | HausCodecRejected, `$[${index}]${(e as HausRuleRejected).place.slice(1)}`, index) as X
+export const atIndex = <X extends ValueError>(e: X, index: number): X => {
+  if (!(e instanceof HausSchemaError)) return rejectionAt(e as HausRuleRejected | HausCodecRejected, `$[${index}]${(e as HausRuleRejected).place.slice(1)}`, index) as X
+  // A message that ends with the place in the host object (encoding) names the element too.
+  const at = e.path === undefined ? undefined : `\n  at ${hostPlace(e.path, e.index)}`
+  const message = at !== undefined && e.message.endsWith(at) ? `${e.message.slice(0, -at.length)}\n  at ${hostPlace(e.path!, index)}` : e.message
+  return new HausSchemaError({ ...fieldsOf(e), message, ...(e.place !== undefined ? { place: `$[${index}]${e.place.slice(1)}` } : {}), index }) as X
+}
+
+/** A place in the host object given to an encoder, as a place (`$.order.note.value`), in the stream element `index`. */
+const hostPlace = (path: ReadonlyArray<Key>, index: number | undefined): string => {
+  const place = formatPath(path)
+  return index === undefined ? place : `$[${index}]${place.slice(1)}`
+}
 
 /** A rule's or a codec's rejection at another place (and the index of a stream element). */
 const rejectionAt = (e: HausRuleRejected | HausCodecRejected, place: string, index = e.index): HausRuleRejected | HausCodecRejected => {
@@ -361,22 +378,51 @@ type Key = string | number
 const effectPath = (path: ReadonlyArray<Key>) => path.map((k) => `[${JSON.stringify(k)}]`).join("")
 
 /**
- * An error at `path` (where in the decoded value, as Effect's issues have it),
- * with its place in `input`, the haus value decoded (see `hausPath`).
+ * Encoding: the place in the haus value written of a place in the host object
+ * given to the encoder (`hausKeys`, convert.ts): `.note.value` is `.note[0]`.
  */
-const located = (message: string, code: ErrorCode, path: ReadonlyArray<Key>, input: Value | undefined, d: { readonly expected?: string; readonly found?: string; readonly hint?: string } = {}) =>
-  new HausSchemaError({
-    message: path.length === 0 ? message : `${message}\n  at ${effectPath(path)}`,
+export interface Encoding {
+  readonly hausPlace: (path: ReadonlyArray<Key>) => Path
+}
+
+/**
+ * Where an error's `path` leads: decoding, into the decoded value, and its
+ * place into the haus value read; encoding (an `Encoding`, or nothing), into
+ * the host object given to the encoder.
+ */
+export type Source = Value | Encoding | undefined
+
+const isEncoding = (source: Source): source is Encoding | undefined => source === undefined || "hausPlace" in source
+
+/** The haus value read, decoding. */
+const inputOf = (source: Source): Value | undefined => (isEncoding(source) ? undefined : source)
+
+/**
+ * An error at `path` (where in the decoded value, as Effect's issues have it),
+ * with its place in the haus value: decoding, in the value read (see
+ * `hausPath`), with Effect's path in the message (`["items"][2]`). Encoding,
+ * `path` is where in the host object given to the encoder, and the message
+ * ends with it as haus writes places (`$.order.items[3].price`), as the
+ * core's encoding errors do; the place is in the value written (spec §17),
+ * the same but where the host object has a level of its own (`.note.value`
+ * is `.note[0]`, see `hausKeys`).
+ */
+const located = (message: string, code: ErrorCode, path: ReadonlyArray<Key>, source: Source, d: { readonly expected?: string; readonly found?: string; readonly hint?: string } = {}) => {
+  const encoding = isEncoding(source)
+  const place = source === undefined ? path : encoding ? source.hausPlace(path) : hausPath(source, path, code)
+  return new HausSchemaError({
+    message: path.length === 0 ? message : `${message}\n  at ${encoding ? formatPath(path) : effectPath(path)}`,
     ...(path.length === 0 ? {} : { path: [...path] }),
-    place: formatPath(input === undefined ? path : hausPath(input, path, code)),
+    place: formatPath(place),
     ...withCode(code, d),
   })
+}
 
-/** A conversion error (convert.ts), decoding `input` or encoding: a rule's rejection is a HausRuleRejected. */
-export const conversionError = (e: ConversionError, input?: Value): HausSchemaError | HausRuleRejected =>
+/** A conversion error (convert.ts), decoding or encoding (see `Source`): a rule's rejection is a HausRuleRejected. */
+export const conversionError = (e: ConversionError, source?: Source): HausSchemaError | HausRuleRejected =>
   e.rule !== undefined && e.code === "rule-rejected"
-    ? ruleRejected(e.message, e.rule.type, e.path, input)
-    : located(e.message, e.code, e.path, input, e.hint === undefined ? {} : { hint: e.hint })
+    ? ruleRejected(e.message, e.rule.type, e.path, inputOf(source))
+    : located(e.message, e.code, e.path, source, e.hint === undefined ? {} : { hint: e.hint })
 
 /** An error of the core's JSON mapping (spec §16): its path is already a place in the haus value. */
 export const jsonError = (e: { readonly reason: string; readonly code: ErrorCode; readonly path: Path; readonly expected?: string; readonly found?: string }): HausSchemaError =>
@@ -545,19 +591,20 @@ const secretIssue = (issue: unknown): Option.Option<{ readonly path: ReadonlyArr
  * the same value (spec §17): decoding `input`, or encoding (`cannot-encode`).
  * Anything inside a Secret is `invalid-secret`, at the secret's place.
  */
-export const issueError = (e: { readonly message: string; readonly issue: unknown }, input: Value | undefined, mode: "decode" | "encode"): HausSchemaError | HausCodecRejected =>
+export const issueError = (e: { readonly message: string; readonly issue: unknown }, source: Source, mode: "decode" | "encode"): HausSchemaError | HausCodecRejected =>
   Option.match(secretIssue(e.issue), {
-    onSome: ({ path, message }) => located(message, "invalid-secret", path, input),
+    onSome: ({ path, message }) => located(message, "invalid-secret", path, source),
     onNone: () => {
       const rejected = mode === "decode" ? codecRejection(e.issue) : undefined
       if (rejected !== undefined) {
         const { path, type, cause, message } = rejected
+        const input = inputOf(source)
         return new HausCodecRejected({ message, type, path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "codec-rejected")), cause, code: "codec-rejected", hint: errorHint("codec-rejected") })
       }
       const { code, path } = classify(e.issue)
       const message = e.message
       const at = path.length === 0 ? "" : `\n  at ${effectPath(path)}`
       const reason = at !== "" && message.endsWith(at) ? message.slice(0, -at.length) : message
-      return located(reason, mode === "encode" ? "cannot-encode" : code, path, input)
+      return located(reason, mode === "encode" ? "cannot-encode" : code, path, source)
     },
   })

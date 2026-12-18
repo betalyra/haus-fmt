@@ -59,9 +59,9 @@ missing two fields has two `missing-field` errors), nothing below a value
 that failed at its own level (a string where a record is expected is one
 error, its contents aren't looked at), and an error inside a `Secret` once,
 at the secret. A document with a syntax error has that one error; a file
-checked against a `Stream` type is read item by item, so a syntax error ends
-its check after the errors of the items before it. The check stops after 200
-errors per file (hints don't count) and then says so (`note: order.haus:
+checked against a `Stream` type is read item by item, so a syntax error, or
+invalid UTF-8, ends its check after the errors of the items before it. The
+check stops after 200 errors per file (hints don't count) and then says so (`note: order.haus:
 stopped after 200 errors; there may be more`, and `"stopped": true` with
 `--json`). Hints are capped too, at 200 per file, counted apart from errors:
 the rest are counted, not shown, and don't stop the check (`note: order.haus:

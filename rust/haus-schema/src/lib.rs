@@ -55,7 +55,9 @@
 //!   error"); [`Schema::check_text_report`] and [`Schema::check_report`] also
 //!   stop at the first one if asked ([`CheckOptions::first`]) and say whether
 //!   they stopped at the cap. A `Stream` is checked item by item: a syntax
-//!   error ends the check after the items before it. [`Schema::check_stream`]
+//!   error ends the check after the items before it, and so does invalid
+//!   UTF-8 in a file's bytes ([`Schema::check_bytes_report`]), an error of
+//!   the item it is in. [`Schema::check_stream`]
 //!   checks a stream's values as they arrive, with one cap for all of them.
 //! - [`Locator`]: where packages are: [`Explicit`] (packages given by the
 //!   user) and [`Packages`] (a Cargo crate's direct dependencies). This

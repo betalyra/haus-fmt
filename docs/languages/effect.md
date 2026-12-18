@@ -52,6 +52,16 @@ Haus.errorJson(error)
 
 Text that isn't haus is a `HausParseError`, with a line and column. A value a rule rejects is a `HausRuleRejected`, and one your codec rejects a `HausCodecRejected` (below), so `Effect.catchTags` tells them apart.
 
+A value that can't be encoded is a `HausSchemaError` too (`cannot-encode`, or the limit it is beyond), with its `path` in the value you gave the encoder, which its message ends with:
+
+```ts
+const Order = Schema.Struct({ items: Schema.Array(Schema.Struct({ price: Schema.Finite })), note: Schema.Option(Schema.Struct({ weight: Haus.Float32 })) })
+const error = yield* Effect.flip(Haus.encode(Order)({ items: [{ price: 1 }, { price: "2" }], note: Option.none() }))
+error.message   // "Expected number\n  at $.items[1].price"
+```
+
+An `Option`'s content is `.value` there (`$.note.value.weight`), a payload's arguments `.values[1]`, a positional argument its field, as Effect names them. `place`, and the JSON form's `path`, is the place in the haus value written, as every binding reports it: `$.note[0].weight`.
+
 ## Schema files
 
 Reading is an `Effect` that needs Effect's own `FileSystem` (`effect/FileSystem`): provide `NodeFileSystem.layer` from `@effect/platform-node`, `BunFileSystem.layer` from `@effect/platform-bun`, or a layer of your own. Compiling reads nothing:

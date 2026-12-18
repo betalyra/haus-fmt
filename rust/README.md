@@ -85,7 +85,9 @@ are a multiset: their order is not part of the result. `check_text_report` (and
 `check_report` for parsed values) takes `CheckOptions { first, limits }`,
 `first` to stop at the first error with the hints before it, and returns a
 `CheckReport` whose `stopped` says that the check stopped at the cap.
-`check_stream` checks a stream's values as they arrive, with one cap for all
+`check_bytes_report` checks a file's bytes, which may not be UTF-8: in a
+`Stream`, invalid UTF-8 is an error of the item it is in, after the errors of
+the items before it; a document's is its one error. `check_stream` checks a stream's values as they arrive, with one cap for all
 of them (`haus check -`), and `decode_item` decodes one, at its index.
 
 ## Use
@@ -122,6 +124,15 @@ A key becomes a field in snake case, with every other character as `_`
 `r#type`). Two keys of one record that become the same field fail the build
 (`duplicate-field`), naming them: ``in Reactions, the keys "+1" and "-1"
 both become the Rust field `_1` ``. Type such a record as a map (`Map Int64`).
+A type name is the Rust type's and a tag its enum variant's, unchanged; a
+type parameter is a Rust type parameter in Pascal case (`item` → `Item`).
+`Self` is reserved in Rust, so a type `Self`, a parameter `self` or a
+variant with the tag `Self` fails the build at the name, as does a parameter
+whose Rust name is its type's, another parameter's, or that of a type the
+definition uses (which it would hide): ``in Answer, the tag `Self` can't be a
+Rust enum variant: `Self` is reserved in Rust``. A variant defined by name
+can't have the tag `ID`, which would hide the type's id (`Answer::ID`). The
+one tag of a `closed < Self … >` (a struct) is fine.
 
 A `Secret` is refused when encoded (`cannot-encode`, at the secret, spec
 §15): a secret leaves the program only by its choice,

@@ -6,7 +6,7 @@
 //! - `Schema { schema, warnings }`: the schema loads, with exactly the
 //!   warnings `Warning(code, line, column)`.
 //! - `Data { schema, type, data, issues, first? }`: checking the text
-//!   (`check_text_report`, stopping at the first error with `first: True`)
+//!   (`check_bytes_report`, stopping at the first error with `first: True`)
 //!   gives exactly the issues `Hint(code, path)` / `Error(code, path)`, and
 //!   `Syntax(code, line, column)` for a syntax or limit error of the text.
 
@@ -36,7 +36,7 @@ fn show(v: &Value) -> String {
 /// The entries of the array field `key`, shown, as a multiset (sorted).
 fn entries(fields: &Value, key: &str) -> Vec<String> {
     match fields.get(key) {
-        Some(Value::Array(items)) => sorted(items.iter().map(show).collect()),
+        Some(Value::Array(items)) => sorted(items.iter().map(|i| compared(show(i))).collect()),
         _ => panic!("not a case: {}", canonical(fields)),
     }
 }
@@ -63,15 +63,32 @@ fn warnings(schema: &Schema) -> Vec<String> {
     )
 }
 
+/// The data of a case: a string, or a byte string for a text that isn't UTF-8.
+fn data(fields: &Value) -> &[u8] {
+    match fields.get("data") {
+        Some(Value::String(s)) => s.as_bytes(),
+        Some(Value::Bytes(b)) => b,
+        _ => panic!("not a case: {}", canonical(fields)),
+    }
+}
+
+/// An entry with its place, but `invalid-utf8` by its code only: its place is informative (spec §8).
+fn compared(entry: String) -> String {
+    match entry.starts_with("Syntax invalid-utf8 ") {
+        true => "Syntax invalid-utf8".to_owned(),
+        false => entry,
+    }
+}
+
 /// The issues of checking `data` as `ty`, as a multiset.
-fn issues(schema: &Schema, ty: &str, data: &str, first: bool) -> Vec<String> {
-    let report = schema.check_text_report(ty, data, &CheckOptions { first, ..CheckOptions::default() });
+fn issues(schema: &Schema, ty: &str, data: &[u8], first: bool) -> Vec<String> {
+    let report = schema.check_bytes_report(ty, data, &CheckOptions { first, ..CheckOptions::default() });
     sorted(
         report
             .issues
             .iter()
             .map(|i| match (i.syntax(), i.severity) {
-                (Some(e), _) => format!("Syntax {} {} {}", e.code, e.line, e.column),
+                (Some(e), _) => compared(format!("Syntax {} {} {}", e.code, e.line, e.column)),
                 (None, Severity::Hint) => format!("Hint {} {}", i.code, i.path_string()),
                 (None, Severity::Error) => format!("Error {} {}", i.code, i.path_string()),
             })
@@ -97,9 +114,7 @@ fn checker_suite() {
             let first = matches!(fields.get("first"), Some(Value::Variant { tag, .. }) if tag == "True");
             let (got, want) = match tag.as_str() {
                 "Schema" => (warnings(&schema), entries(fields, "warnings")),
-                "Data" => {
-                    (issues(&schema, text(fields, "type"), text(fields, "data"), first), entries(fields, "issues"))
-                }
+                "Data" => (issues(&schema, text(fields, "type"), data(fields), first), entries(fields, "issues")),
                 _ => panic!("not a case: {}", canonical(c)),
             };
             (got != want).then(|| {
