@@ -4,11 +4,11 @@ The haus schema package `@haus-fmt/geo` for Rust: points and boxes on the earth,
 
 ```toml
 [dependencies]
-haus-fmt = "0.2"                # imported as haus
+haus-fmt = "0.3"                # imported as haus
 haus-fmt-geo = "1"
 
 [build-dependencies]
-haus-fmt-build = "0.2"
+haus-fmt-build = "0.3"
 ```
 
 > ⚠️ haus is a draft. Everything may still change.

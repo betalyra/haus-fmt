@@ -17,8 +17,8 @@ name = "haus"
 path = "src/main.rs"
 
 [dependencies]
-haus = { package = "haus-fmt", path = "../haus", version = "0.2.0", features = ["hash"] }
-haus-schema = { package = "haus-fmt-schema", path = "../haus-schema", version = "0.2.0" }
+haus = { package = "haus-fmt", path = "../haus", version = "0.3.0", features = ["hash"] }
+haus-schema = { package = "haus-fmt-schema", path = "../haus-schema", version = "0.3.0" }
 # The official packages, built in (packages.md §2, "Tools"): their files and rules.
 haus-fmt-money = { path = "../../extensions/money", version = "1.0.2" }
 haus-fmt-geo = { path = "../../extensions/geo", version = "1.0.2" }

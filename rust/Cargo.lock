@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "haus-fmt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "num-bigint",
  "serde",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "haus-fmt-build"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "haus-fmt",
  "haus-fmt-schema",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "haus-fmt-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "annotate-snippets",
  "assert_cmd",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "haus-fmt-schema"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "haus-fmt",
  "libc",
