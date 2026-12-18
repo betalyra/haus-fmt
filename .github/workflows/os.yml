@@ -154,9 +154,13 @@ jobs:
       - run: git config --global core.autocrlf false
         working-directory: .
       - uses: actions/checkout@v5
+      # No cache: on Windows the restored Zig cache named outputs that weren't in
+      # it, so builds failed with FileNotFound on files Zig took as cached
+      # (maker.exe, options.zig), on every run since 2026-12-16.
       - uses: mlugg/setup-zig@v2.2.1
         with:
           version: 0.17.1
+          use-cache: false
       # The unit tests, the C ABI's tests and the conformance suite, in a safe
       # build mode, then the suite in debug (as ci.yml runs them on Linux).
       - name: Test
