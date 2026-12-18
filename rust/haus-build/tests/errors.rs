@@ -352,3 +352,115 @@ fn keys_that_become_the_same_field_name() {
     let code = haus_build::roc::generate(one, "Schema", "test/schema", &[], &Packages::none()).unwrap();
     assert!(code.contains("f1 : I64"), "{code}");
 }
+
+/// Tags are enum variants unchanged. Of the names a tag can be
+/// (`[A-Z][A-Za-z0-9_]*`), Rust reserves only `Self`, which can't be a raw
+/// identifier: the build stops at the tag, naming the variant.
+#[test]
+fn a_tag_rust_reserves() {
+    assert_eq!(
+        error("type Answer = < Self | No >"),
+        "1:17: in Answer, the tag `Self` can't be a Rust enum variant: `Self` is reserved in Rust"
+    );
+    assert_eq!(
+        error("type Answer = closed < Yes | Self >"),
+        "1:30: in Answer, the tag `Self` can't be a Rust enum variant: `Self` is reserved in Rust"
+    );
+    // An inline variant is named after its place.
+    assert_eq!(
+        error("type A = { b: closed < Self | C > }"),
+        "1:24: in AB, the tag `Self` can't be a Rust enum variant: `Self` is reserved in Rust"
+    );
+    // Roc takes it.
+    let roc = haus_build::roc::generate("type Answer = < Self | No >", "Schema", "test/schema", &[], &Packages::none());
+    assert!(roc.is_ok(), "{roc:?}");
+    // A closed variant with one tag is a struct named after the type: the tag is only its text.
+    let single = generate("type Me = closed < Self { a: Int } >", "test/schema", &[], &Packages::none()).unwrap();
+    assert!(single.contains("pub struct Me {"), "{single}");
+    // Names near it are fine.
+    let near = generate("type Answer = < SelfTest | Selfie | SELF >", "test/schema", &[], &Packages::none()).unwrap();
+    for part in ["SelfTest,", "Selfie,", "SELF,"] {
+        assert!(near.contains(part), "{part}\n{near}");
+    }
+}
+
+/// A type defined by name has the constant `ID`, its id (`Answer::ID`); a
+/// variant `ID` would hide it, so the tag `ID` stops the build there. An
+/// inline variant and a closed variant with one tag (a struct) take it.
+#[test]
+fn a_tag_that_would_hide_the_types_id() {
+    assert_eq!(
+        error("type Answer = < ID | No >"),
+        "1:17: in Answer, the tag `ID` can't be a Rust enum variant: it would hide `Answer::ID`, the type's id"
+    );
+    assert_eq!(
+        error("type Answer = closed < Yes | ID >"),
+        "1:30: in Answer, the tag `ID` can't be a Rust enum variant: it would hide `Answer::ID`, the type's id"
+    );
+    let inline = generate("type A = { b: < ID | No > }", "test/schema", &[], &Packages::none()).unwrap();
+    assert!(inline.contains("pub enum AB {\n    ID,"), "{inline}");
+    let single = generate("type Answer = closed < ID >", "test/schema", &[], &Packages::none()).unwrap();
+    assert!(single.contains("pub struct Answer;"), "{single}");
+    let roc = haus_build::roc::generate("type Answer = < ID | No >", "Schema", "test/schema", &[], &Packages::none());
+    assert!(roc.is_ok(), "{roc:?}");
+}
+
+/// Type names are Rust types unchanged, and parameters Rust type parameters
+/// in Pascal case (`item` → `Item`): `Self` is reserved, and a parameter
+/// can't take the name of its type, of another parameter, or of a type
+/// used in the definition, which it would hide. Roc takes them all.
+#[test]
+fn type_names_and_parameters_rust_cant_take() {
+    let roc = |schema: &str| haus_build::roc::generate(schema, "Schema", "test/schema", &[], &Packages::none());
+    let cases = [
+        ("type Self = Int", "1:6: the type name `Self` can't be a Rust type: `Self` is reserved in Rust"),
+        (
+            "type A self = { x: self }",
+            "1:6: in A, the type parameter `self` becomes the Rust type parameter `Self`, which is reserved in Rust",
+        ),
+        (
+            "type A self_ = { x: self_ }",
+            "1:6: in A, the type parameter `self_` becomes the Rust type parameter `Self`, which is reserved in Rust",
+        ),
+        (
+            "type A a = { x: a }",
+            "1:6: in A, the type parameter `a` becomes the Rust type parameter `A`, the name of the type itself",
+        ),
+        (
+            "type A x_y xY = { x: x_y, y: xY }",
+            "1:6: in A, the type parameters `x_y` and `xY` both become the Rust type parameter `XY`",
+        ),
+        // `y: Item` would be the parameter, not the type `Item`.
+        (
+            "type Item = Int\ntype Box item = { x: item, y: Item }",
+            "2:31: in Box, the type parameter `item` becomes the Rust type parameter `Item`, which hides the type \
+             Item used here",
+        ),
+        (
+            "type A aB = { b: { c: aB } }",
+            "1:18: in A, the type parameter `aB` becomes the Rust type parameter `AB`, which hides the inline type \
+             AB used here",
+        ),
+    ];
+    for (schema, message) in cases {
+        assert_eq!(error(schema), message);
+        assert!(roc(schema).is_ok(), "{schema}");
+    }
+    // Names near them, and a type the definition doesn't use, are fine.
+    let near = "type SelfTest = Int\ntype Selfie selfish = { x: selfish, t: SelfTest }\n\
+                type Item = Int\ntype Box item = { v: item }";
+    let rust = generate(near, "test/schema", &[], &Packages::none()).unwrap();
+    for part in ["pub type SelfTest = ::haus::Int;", "pub struct Selfie<Selfish> {", "pub struct Box<Item> {"] {
+        assert!(rust.contains(part), "{part}\n{rust}");
+    }
+}
+
+#[test]
+fn an_open_variant_with_a_tag_unknown() {
+    assert_eq!(
+        error("type A = < B | Unknown >"),
+        "1:16: an open variant can't have a tag Unknown in Rust (unknown tags decode to Unknown); close it"
+    );
+    let closed = generate("type A = closed < B | Unknown >", "test/schema", &[], &Packages::none()).unwrap();
+    assert!(closed.contains("Unknown,"), "{closed}");
+}

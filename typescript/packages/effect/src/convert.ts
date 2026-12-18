@@ -100,7 +100,9 @@ export interface RuleOf {
  * Thrown during conversion; `decodeValue` turns it into a HausSchemaError
  * (a HausRuleRejected for a rule's rejection, which has `rule`, the type).
  * `code` is its error code (spec §17), `path` is where, as in Effect's issues
- * (a number on a variant: its argument).
+ * (decoding, a number on a variant is its argument; encoding, the keys of the
+ * host object given to the encoder: an Option's content `value`, a payload's
+ * arguments `values`, a positional argument's field).
  */
 export class ConversionError {
   /** `hint`: a concrete fix (`wrong-payload`: what the tag's case takes); without one, the catalogue's. */
@@ -117,10 +119,16 @@ const at = <A>(key: string | number, f: () => A): A => {
   try {
     return f()
   } catch (e) {
-    if (e instanceof ConversionError) throw e.within(key)
-    throw e
+    throw within(e, key)
   }
 }
+
+/**
+ * `e`, thrown while converting the value at `key`: a conversion error one
+ * step further out. For `catch` blocks of loops, which then need no closure
+ * per value: the place is built only for an error, as it unwinds.
+ */
+const within = (e: unknown, key: string | number): unknown => (e instanceof ConversionError ? e.within(key) : e)
 
 /** A short description of a value, for errors. */
 const describe = (v: Value): string => {
@@ -1262,17 +1270,40 @@ const encodeGenericNode = (js: unknown): Value => {
   if (typeof js === "boolean") return vVariant(js ? "True" : "False")
   if (js instanceof Uint8Array) return vBytes(js)
   if (js === null || js === undefined) return vVariant("None")
-  if (Array.isArray(js)) return vArr(js.map(encodeGeneric))
-  if (Option.isOption(js)) return Option.match(js, { onNone: () => vVariant("None"), onSome: (x) => vVariant("Some", [encodeGeneric(x)]) })
+  if (Array.isArray(js)) {
+    const items = new Array<Value>(js.length)
+    for (let i = 0; i < js.length; i++) {
+      try {
+        items[i] = encodeGeneric(js[i])
+      } catch (e) {
+        throw within(e, i)
+      }
+    }
+    return vArr(items)
+  }
+  if (Option.isOption(js)) {
+    if (Option.isNone(js)) return vVariant("None")
+    try {
+      return vVariant("Some", [encodeGeneric(js.value)])
+    } catch (e) {
+      throw within(e, "value")
+    }
+  }
   if (BigDecimal.isBigDecimal(js)) return decimalValue(decimalText(js))
   if (DateTime.isDateTime(js)) return dateTimeValue(js)
-  const entries = Object.entries(js as Record<string, unknown>).filter(([, v]) => v !== undefined)
   const tag = (js as { _tag?: unknown })._tag
-  if (typeof tag === "string" && TAG_NAME.test(tag)) {
-    const fields = entries.filter(([k]) => k !== "_tag")
-    return fields.length === 0 ? vVariant(tag) : vVariant(tag, [vRec(new Map(fields.map(([k, v]) => [k, encodeGeneric(v)])))])
+  const tagged = typeof tag === "string" && TAG_NAME.test(tag)
+  const fields = new Map<string, Value>()
+  for (const [k, v] of Object.entries(js as Record<string, unknown>)) {
+    if (v === undefined || (tagged && k === "_tag")) continue
+    try {
+      fields.set(k, encodeGeneric(v))
+    } catch (e) {
+      throw within(e, k)
+    }
   }
-  return vRec(new Map(entries.map(([k, v]) => [k, encodeGeneric(v)])))
+  if (!tagged) return vRec(fields)
+  return fields.size === 0 ? vVariant(tag) : vVariant(tag, [vRec(fields)])
 }
 
 /** Without a zero fraction: `…T09:00:00Z`, not `…T09:00:00.000Z` (the same instant, as written). */
@@ -1351,7 +1382,8 @@ const encodeNode = (ast: AST): Encoder => {
       why = rule.check(v, guard.limits)
     } catch (e) {
       // What was written is not a value of the type's schema (a tag `eur`): nothing else checks that here.
-      if (h.isValueDecodeError(e)) throw new ConversionError(e.reason, "cannot-encode", e.path)
+      // Its place in what was written, as a place in `js`.
+      if (h.isValueDecodeError(e)) throw new ConversionError(e.reason, "cannot-encode", hostKeys(ast, js, e.path))
       throw e
     }
     if (why !== undefined) throw new ConversionError(why, "cannot-encode")
@@ -1400,18 +1432,20 @@ function encodeObject(ast: SchemaAST.Objects): Encoder {
     .map((p) => ({ name: String(p.name), encode: compileEncoder(p.type) }))
   const declared = new Set(props.map((p) => p.name))
   const rest = Arr.head(ast.indexSignatures).pipe(Option.map((i) => compileEncoder(i.type)))
+  const valuesProp = props.find((p) => p.name === "values")
+  const valueProp = props.find((p) => p.name === "value")
   return (js) => {
     if (typeof js !== "object" || js === null) return encodeGeneric(js)
     const obj = js as Record<string, unknown>
     // The raw value of an unknown variant is written back as it was received,
     // after the same checks as an `Any` (spec §9.8).
-    if (tag === UNKNOWN_TAG) return encodeValue(obj["value"])
+    if (tag === UNKNOWN_TAG) return at("value", () => encodeValue(obj["value"]))
     if (values && tag !== undefined) {
-      const items = props.find((p) => p.name === "values")?.encode(obj["values"])
+      const items = valuesProp === undefined ? undefined : at("values", () => valuesProp.encode(obj["values"]))
       return vVariant(tag, items?.kind === "array" ? items.items : [])
     }
     if (nested && tag !== undefined) {
-      const payload = props.find((p) => p.name === "value")?.encode(obj["value"])
+      const payload = valueProp === undefined ? undefined : at("value", () => valueProp.encode(obj["value"]))
       return payload?.kind === "record" ? vVariant(tag, [payload]) : fail(`'${tag}' takes a record payload, its value`, "cannot-encode")
     }
     const present: { name: string; encode: Encoder }[] = props.filter((p) => Object.hasOwn(obj, p.name) && obj[p.name] !== undefined)
@@ -1420,48 +1454,140 @@ function encodeObject(ast: SchemaAST.Objects): Encoder {
         if (!declared.has(key) && isField(key) && obj[key] !== undefined) present.push({ name: key, encode: rest.value })
       }
     }
-    // Errors at their place in the haus value (spec §15): a field by name (a record payload's fields are the variant's own), an argument by index.
+    // Errors at their place in the host object, the value given to the encoder: a field by
+    // its name, a positional argument too (its field), as Effect's encoder names them.
     const field = (p: { readonly name: string; readonly encode: Encoder }): readonly [string, Value] => [p.name, at(p.name, () => p.encode(obj[p.name]))]
     if (tag === undefined) return vRec(new Map(present.map(field)))
     // A tag without fields takes no payload; one with fields always a record, `Tag {}` included (spec §15).
     if (props.length === 0 && Option.isNone(rest)) return vVariant(tag)
-    if (positional) return vVariant(tag, present.map((p, i) => at(i, () => p.encode(obj[p.name]))))
+    if (positional) return vVariant(tag, present.map((p) => at(p.name, () => p.encode(obj[p.name]))))
     return vVariant(tag, [vRec(new Map(present.map(field)))])
   }
 }
+
+/** Whether `js` is a value of the untagged union member `m`, as `encodeUnion` picks one: by its kind. */
+const fits = (js: unknown, m: AST): boolean => {
+  switch (m._tag) {
+    case "String":
+    case "TemplateLiteral":
+      return typeof js === "string"
+    case "Number":
+      return typeof js === "number"
+    case "BigInt":
+      return typeof js === "bigint"
+    case "Boolean":
+      return typeof js === "boolean"
+    case "Arrays":
+      return Array.isArray(js)
+    case "Objects":
+      return typeof js === "object" && js !== null && !Array.isArray(js) && Option.isNone(tagOf(m))
+    case "Declaration": {
+      const id = Option.getOrUndefined(declarationId(m))
+      return id === "effect/schema/Option" ? Option.isOption(js)
+        : id === "effect/schema/BigDecimal" ? BigDecimal.isBigDecimal(js)
+        : id === "effect/schema/DateTimeUtc" || id === "effect/schema/DateTimeZoned" ? DateTime.isDateTime(js)
+        : id === "effect/schema/Redacted" ? Redacted.isRedacted(js)
+        : false
+    }
+    default:
+      return false
+  }
+}
+
+/**
+ * A place in a host object to encode, `js`, and the same place in the haus
+ * value written from it with the encoded-side `ast`, one into the other
+ * (`to`): they differ where the host object has a level the haus value
+ * doesn't, or names it otherwise, as Effect's encoder does:
+ *
+ *   host                                   haus
+ *   an Option's content    .note.value     .note[0]
+ *   a payload's arguments  .v.values[1]    .v[1]
+ *   a positional argument  .pos.y          .pos[1]
+ *   a payload `{ _tag, value: { … } }`     its fields, `.n.value.f` and `.n.f`
+ *   an Unknown's value     .open.value[0]  .open[0]
+ *
+ * For an error only: one walk down the path, never on the way to success.
+ * Inside an object it can't follow (a haus Value, a declaration), the rest of
+ * the place as it is; the host place of a value inside a scalar (`Date("…")`
+ * written from a string) is the scalar's.
+ */
+const translatePlace = (ast: AST, js: unknown, path: ReadonlyArray<Key>, to: "host" | "haus"): ReadonlyArray<Key> => {
+  const host = to === "host"
+  const out: Key[] = []
+  let node: AST | undefined = ast
+  let v = js
+  let i = 0
+  /** One step: `key` written out, `taken` keys of `path` read, to the value `value` of `next`. */
+  const down = (key: Key | undefined, taken: number, next: AST | undefined, value: unknown) => {
+    if (key !== undefined) out.push(key)
+    i += taken
+    node = next
+    v = value
+  }
+  while (i < path.length && node !== undefined && typeof v === "object" && v !== null) {
+    const n: AST = resolve(node)
+    const k = path[i]!
+    if (n.annotations?.[VALUE] === true) break
+    if (n._tag === "Union") {
+      const tag = (v as { _tag?: unknown })._tag
+      node = members(n).find((m) => Option.contains(tagOf(m), tag)) ?? members(n).find((m) => fits(v, m))
+      continue
+    }
+    // Where the schema says nothing, plain data as `encodeGeneric` writes it.
+    const plain = n._tag === "Unknown" || n._tag === "Any" || n._tag === "ObjectKeyword"
+    if ((n._tag === "Arrays" || plain) && Array.isArray(v) && typeof k === "number") {
+      down(k, 1, plain ? n : elementAst(n as SchemaAST.Arrays, k, v.length), v[k])
+      continue
+    }
+    if ((plain || (n._tag === "Declaration" && Option.contains(declarationId(n), "effect/schema/Option"))) && Option.isOption(v) && Option.isSome(v)) {
+      if (k !== (host ? 0 : "value")) break
+      down(host ? "value" : 0, 1, plain ? n : (n as SchemaAST.Declaration).typeParameters[0], v.value)
+      continue
+    }
+    if (plain && typeof k === "string" && Object.getPrototypeOf(v) === Object.prototype) {
+      down(k, 1, n, (v as Record<string, unknown>)[k])
+      continue
+    }
+    if (n._tag !== "Objects" || Array.isArray(v)) break
+    const obj = v as Record<string, unknown>
+    const typeOf = (name: string): AST | undefined => n.propertySignatures.find((p) => p.name === name)?.type ?? n.indexSignatures[0]?.type
+    const tag = Option.getOrUndefined(tagOf(n))
+    const values = tag !== undefined && n.annotations?.[VALUES] === true
+    const nested = tag !== undefined && n.annotations?.[NESTED] === true
+    if (tag === UNKNOWN_TAG) {
+      if (host) out.push("value")
+      else if (k === "value") i++
+      break
+    }
+    if (values && (host ? typeof k === "number" : k === "values")) down(host ? "values" : undefined, host ? 0 : 1, typeOf("values"), obj["values"])
+    else if (nested && (host ? typeof k === "string" : k === "value")) down(host ? "value" : undefined, host ? 0 : 1, typeOf("value"), obj["value"])
+    else if (tag !== undefined && n.annotations?.[POSITIONAL] === true) {
+      const present = n.propertySignatures.map((p) => String(p.name)).filter((p) => p !== "_tag" && obj[p] !== undefined)
+      const name = host ? (typeof k === "number" ? present[k] : undefined) : (typeof k === "string" && present.includes(k) ? k : undefined)
+      if (name === undefined) break
+      down(host ? name : present.indexOf(name), 1, typeOf(name), obj[name])
+    } else if (typeof k === "string") down(k, 1, typeOf(k), obj[k])
+    else break
+  }
+  return host && (typeof v !== "object" || v === null) ? out : [...out, ...path.slice(i)]
+}
+
+/** Where the place `path` in the haus value written from `js` (with the encoded-side `ast`) is in `js` (see `translatePlace`). */
+const hostKeys = (ast: AST, js: unknown, path: ReadonlyArray<Key>): ReadonlyArray<Key> => translatePlace(ast, js, path, "host")
+
+/**
+ * Where the place `path` in the host object `js` is in the haus value
+ * written from it with the encoded-side `ast` (see `translatePlace`): the
+ * place an encoding error reports (spec §17), for errors found in the host object.
+ */
+export const hausKeys = (ast: AST, js: unknown, path: ReadonlyArray<Key>): ReadonlyArray<Key> => translatePlace(ast, js, path, "haus")
 
 function encodeUnion(ast: SchemaAST.Union): Encoder {
   const types = members(ast)
   const byTag = new Map<string, Encoder>()
   for (const m of types) Option.match(tagOf(m), { onSome: (t) => byTag.set(t, compileEncoder(m)), onNone: () => undefined })
   const literals = types.filter((m): m is SchemaAST.Literal => m._tag === "Literal")
-  const fits = (js: unknown, m: AST): boolean => {
-    switch (m._tag) {
-      case "String":
-      case "TemplateLiteral":
-        return typeof js === "string"
-      case "Number":
-        return typeof js === "number"
-      case "BigInt":
-        return typeof js === "bigint"
-      case "Boolean":
-        return typeof js === "boolean"
-      case "Arrays":
-        return Array.isArray(js)
-      case "Objects":
-        return typeof js === "object" && js !== null && !Array.isArray(js) && Option.isNone(tagOf(m))
-      case "Declaration": {
-        const id = Option.getOrUndefined(declarationId(m))
-        return id === "effect/schema/Option" ? Option.isOption(js)
-          : id === "effect/schema/BigDecimal" ? BigDecimal.isBigDecimal(js)
-          : id === "effect/schema/DateTimeUtc" || id === "effect/schema/DateTimeZoned" ? DateTime.isDateTime(js)
-          : id === "effect/schema/Redacted" ? Redacted.isRedacted(js)
-          : false
-      }
-      default:
-        return false
-    }
-  }
   return (js) => {
     const tag = typeof js === "object" && js !== null ? (js as { _tag?: unknown })._tag : undefined
     if (typeof tag === "string") {
@@ -1484,7 +1610,7 @@ function encodeDeclaration(ast: SchemaAST.Declaration): Encoder {
     case "effect/schema/Option": {
       const inner = Arr.head(ast.typeParameters).pipe(Option.map(compileEncoder), Option.getOrElse(() => encodeGeneric))
       return (js) =>
-        Option.isOption(js) ? Option.match(js, { onNone: () => vVariant("None"), onSome: (x) => vVariant("Some", [at(0, () => inner(x))]) }) : encodeGeneric(js)
+        Option.isOption(js) ? Option.match(js, { onNone: () => vVariant("None"), onSome: (x) => vVariant("Some", [at("value", () => inner(x))]) }) : encodeGeneric(js)
     }
     case "effect/schema/Redacted": {
       // Written in full only with `revealSecrets` (spec §15, "Encoding a secret"), and never shown in an error.

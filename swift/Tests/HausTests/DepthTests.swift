@@ -100,6 +100,52 @@ struct DepthTests {
         }
     }
 
+    /// One level of each shape a value nests in.
+    static let shapes: [String: @Sendable (HausValue) -> HausValue] = [
+        "array": { .array([$0]) },
+        "arguments": { .tag("Some", $0, 1) },
+        "record": { ["next": $0] },
+        "record payload": { .tag("Node", ["next": $0]) },
+        "secret": { .secret(Secret($0)) },
+    ]
+
+    /// Each shape, 100,000 levels deep, is released by ``HausValue/release()``
+    /// on a 512 KiB thread. Dropped as it is, it would overflow that stack:
+    /// Swift frees one level per call, and about 1,000 levels of `Tag { … }`
+    /// (2,000 of arrays) fill 512 KiB in a debug build.
+    @Test(arguments: ["array", "arguments", "record", "record payload", "secret"])
+    func releaseEveryShape(_ shape: String) throws {
+        let wrap = try #require(Self.shapes[shape])
+        try onStack(kibibytes: 512) { () throws in
+            var v: HausValue = "leaf"
+            for _ in 0..<100_000 { v = wrap(v) }
+            v.release()
+            #expect(v == [])
+        }
+    }
+
+    /// The other hooks of the host don't recurse, on a value built in code
+    /// 100,000 levels deep on a 512 KiB thread: `description` (and so `print`,
+    /// interpolation and `String(reflecting:)`) is the compact writer's, which
+    /// stops at the depth limit and shows the error; hashing covers
+    /// ``HausValue/hashedLevels`` levels; `==` keeps its pairs in a list.
+    @Test func hostHooksAnyDepth() throws {
+        try onStack(kibibytes: 512) { () throws in
+            var a = Self.veryDeep(100_000, 1)
+            var b = Self.veryDeep(100_000, 1)
+            let description = a.description
+            #expect(description.hasPrefix("<$[0]"))
+            #expect(description.contains("nesting deeper than the limit of 256"))
+            #expect("\(a)" == description)
+            #expect(String(reflecting: a) == description)
+            #expect("\([a])" == "[\(description)]")
+            #expect(a.hashValue == b.hashValue)
+            #expect(Set([a, b]).count == 1)
+            a.release()
+            b.release()
+        }
+    }
+
     /// The canonical form, hashing and equality work at any depth, bounded
     /// only by memory (spec §12), on a thread with the default stack of a
     /// secondary thread (512 KiB): 100,000 levels, far deeper than the parser's

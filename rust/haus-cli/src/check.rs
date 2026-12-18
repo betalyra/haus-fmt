@@ -393,25 +393,27 @@ impl Checker {
     /// A data file: syntax errors, then what its schema finds, whether that
     /// stopped at the cap, and the hints left out past theirs. A `Stream` is
     /// checked item by item: a syntax error ends its check, after the issues
-    /// of the items before it.
+    /// of the items before it, and so does invalid UTF-8, an error of the
+    /// item it is in.
     fn check_data(&mut self, adjacent: Option<PathBuf>, bytes: &[u8]) -> DataReport {
-        let text = match diagnostic::utf8(bytes) {
-            Ok(text) => text,
-            Err(d) => return (None, vec![*d], false, 0),
+        // Places are counted in this text: `bytes` up to the first byte that isn't UTF-8.
+        let text = String::from_utf8_lossy(bytes);
+        let syntax = match std::str::from_utf8(bytes) {
+            Ok(text) => haus::parse_with(text, &self.limits).err(),
+            Err(_) => haus::parse_bytes(bytes).err(),
         };
-        let syntax = haus::parse_with(text, &self.limits).err();
         match (syntax, self.checking(adjacent)) {
             (Some(e), checking) if !matches!(&checking, Some((_, Ok(c))) if c.stream()) => {
-                (None, vec![Diagnostic::syntax(&e, Some(text))], false, 0)
+                (None, vec![Diagnostic::syntax(&e, Some(&text))], false, 0)
             }
             (_, None) => (None, vec![], false, 0),
             (_, Some((label, Err(diagnostics)))) => (Some(label), diagnostics, false, 0),
             (_, Some((label, Ok(c)))) => {
-                let report = c.schema.check_text_report(&c.type_name, text, &self.options());
+                let report = c.schema.check_bytes_report(&c.type_name, bytes, &self.options());
                 let diagnostics = (report.issues.iter())
                     .map(|i| match i.syntax() {
-                        Some(e) => Diagnostic::syntax(e, Some(text)),
-                        None => Diagnostic::issue(i, text),
+                        Some(e) => Diagnostic::syntax(e, Some(&text)),
+                        None => Diagnostic::issue(i, &text),
                     })
                     .collect();
                 (Some(label), diagnostics, report.stopped, report.hints_left_out)

@@ -230,6 +230,29 @@ writes it (`$.items[0].qty`; a variant's argument as `[i]`, the text of
 `unsupported-depth`. Stream errors keep their `index`, and their `place`
 starts with it (`$[3].price`).
 
+Encoding, `path` is where the error is in the value you gave the encoder,
+wherever it is found (by Effect's encoder, by the conversion to haus after it,
+or by a type's rule on the value written), and the message ends with it as a
+place:
+
+```ts
+const Order = Schema.Struct({ items: Schema.Array(Schema.Struct({ price: Schema.Finite })), note: Schema.Option(Schema.Struct({ weight: Haus.Float32 })) })
+const error = yield* Effect.flip(Haus.encode(Order)({ items: [{ price: 1 }, { price: "2" }], note: Option.none() }))
+error.message   // 'Expected number\n  at $.items[1].price'
+const big = yield* Effect.flip(Haus.encode(Order)({ items: [], note: Option.some({ weight: 1e39 }) }))
+big.message     // '1e+39 is too large for Float32\n  at $.note.value.weight'
+big.path        // ["note", "value", "weight"]
+big.place       // "$.note[0].weight", the JSON form's path
+```
+
+An `Option`'s content is `value`, a payload's arguments `values[i]` (`{ _tag:
+"Point", values: [1, 2] }`), a positional argument (`Haus.Positional`) its
+field, as Effect names them; a stream item's place starts with `$[i]`. `place`
+is the place in the haus value written, as every haus binding reports it
+(spec §17): the same, but where the value you gave has a level haus doesn't
+(`$.note[0].weight`, `$.point[1]`). Inside a codec's value, both are in the
+form the codec writes. Encoding reports the first error it finds.
+
 ## Schema files, packages and rules
 
 Read a schema with its imports, compile it, and decode with its Effect

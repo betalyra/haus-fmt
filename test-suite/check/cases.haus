@@ -92,6 +92,17 @@ Data { schema: "type Root = closed < P Int String >", type: "Root", data: "P(\"1
 // A stream is checked item by item: an item's error, then the syntax error that ends the stream.
 Data { schema: "type Root = Stream String", type: "Root", data: "1,\n\"ok\",\n\"ok\" \"oops\"", issues: [Error("type-mismatch", "$[0]"), Syntax("missing-comma", 3, 6)] },
 Data { schema: "type Root = Stream String", type: "Root", data: "1,\n\"ok\",\n\"ok\" \"oops\"", first: True, issues: [Error("type-mismatch", "$[0]")] },
+// Invalid UTF-8 in a stream is an error of the item it is in: after the errors of the items before it, and it ends the check.
+// `data` is a byte string where the text isn't UTF-8; the place of `invalid-utf8` is compared by code only.
+// 1,⏎"ok",⏎"<FF>"
+Data { schema: "type Root = Stream String", type: "Root", data: x"312c0a 226f6b222c0a 22ff22", issues: [Error("type-mismatch", "$[0]"), Syntax("invalid-utf8", 3, 2)] },
+Data { schema: "type Root = Stream String", type: "Root", data: x"312c0a 226f6b222c0a 22ff22", first: True, issues: [Error("type-mismatch", "$[0]")] },
+// Also between items, in a comment: 1,⏎"ok",⏎/* <FF> */ "x"
+Data { schema: "type Root = Stream String", type: "Root", data: x"312c0a 226f6b222c0a 2f2a20ff202a2f20227822", issues: [Error("type-mismatch", "$[0]"), Syntax("invalid-utf8", 3, 4)] },
+// In the first item, the items after it are not checked: "<FF>",⏎1
+Data { schema: "type Root = Stream String", type: "Root", data: x"22ff222c0a 31", issues: [Syntax("invalid-utf8", 1, 2)] },
+// A document's invalid UTF-8 is its one error: [1, "<FF>"]
+Data { schema: "type Root = Array String", type: "Root", data: x"5b312c2022ff225d", issues: [Syntax("invalid-utf8", 1, 6)] },
 // Stopping at the first error: the hints found before it, and the error.
 Data { schema: "type Root = Stream { id: Int }", type: "Root", data: "{ id: 1, x: 2 },\n{ id: \"y\" },\n{ id: \"z\" }", first: True, issues: [Hint("unlisted-field", "$[0].x"), Error("type-mismatch", "$[1].id")] },
 // The caps are at least 100 each, and counted apart (errors and hints): 99 errors and 100 hints are all reported.

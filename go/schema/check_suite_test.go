@@ -47,6 +47,28 @@ func showEntries(t *testing.T, v haus.Value) []string {
 	return out
 }
 
+// caseData is the data of a case: a string, or a byte string for a text
+// that isn't UTF-8.
+func caseData(v haus.Value) []byte {
+	if b, ok := v.(haus.Bytes); ok {
+		return b.Bytes()
+	}
+	return []byte(str(v))
+}
+
+// compared is the entries with their places, but invalid-utf8 by its code
+// only: its place is informative (spec §8).
+func compared(entries []string) []string {
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		if strings.HasPrefix(e, "Syntax invalid-utf8 ") {
+			e = "Syntax invalid-utf8"
+		}
+		out[i] = e
+	}
+	return out
+}
+
 // TestCheckSuite runs test-suite/check/cases.haus (spec §14, §15, §16): the
 // warnings of schema files (Schema.Warnings), and the hints and errors of
 // checking data text (Schema.CheckTextResult, every error or the first),
@@ -87,7 +109,7 @@ func TestCheckSuite(t *testing.T) {
 				got = append(got, fmt.Sprintf("Warning %s %d %d", w.Code, w.Line, w.Column))
 			}
 		case "Data":
-			typ, data := str(get(r, "type")), str(get(r, "data"))
+			typ, data := str(get(r, "type")), caseData(get(r, "data"))
 			name = fmt.Sprintf("data %q as %s of %q", data, typ, text)
 			want = showEntries(t, get(r, "issues"))
 			first := false
@@ -95,7 +117,7 @@ func TestCheckSuite(t *testing.T) {
 				first = f.(haus.Variant).Tag().String() == "True"
 				name += " (first)"
 			}
-			result := s.CheckTextResult(typ, []byte(data), schema.CheckOptions{First: first})
+			result := s.CheckTextResult(typ, data, schema.CheckOptions{First: first})
 			got = []string{}
 			for _, i := range result.Issues {
 				switch {
@@ -109,6 +131,7 @@ func TestCheckSuite(t *testing.T) {
 			}
 		}
 		// Multisets of (code, place): no order (spec §14), each as often as listed.
+		got, want = compared(got), compared(want)
 		slices.Sort(got)
 		slices.Sort(want)
 		if !slices.Equal(got, want) {

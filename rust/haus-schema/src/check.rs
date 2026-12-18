@@ -377,7 +377,7 @@ impl Schema {
                 self.check_mode(name, &values, nodes.as_deref(), options)
             }
             Err(e) => match self.root(name) {
-                Ok(root) if root.stream => self.check_stream_text(root.body, text, options),
+                Ok(root) if root.stream => self.check_stream_text(root.body, text.as_bytes(), text, options),
                 _ => CheckReport { issues: vec![syntax_issue(text, e)], ..CheckReport::default() },
             },
         };
@@ -385,9 +385,31 @@ impl Schema {
         report
     }
 
-    /// A stream whose text has a syntax or limit error, checked item by item
-    /// up to it: its items are read one at a time, each parsed, then checked.
-    fn check_stream_text(&self, body: Cow<'_, Type>, text: &str, options: &CheckOptions) -> CheckReport {
+    /// [`Schema::check_text_report`] of a file's bytes, which may not be
+    /// UTF-8. A document with invalid UTF-8 has that one error; in a
+    /// `Stream`, invalid UTF-8 is an error of the item it is in (spec §14,
+    /// "Every error"): reported after the issues of the items before it, it
+    /// ends the check.
+    pub fn check_bytes_report(&self, name: &str, bytes: &[u8], options: &CheckOptions) -> CheckReport {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return self.check_text_report(name, text, options);
+        }
+        // Places are counted in this text: the same as in `bytes` up to the first byte that isn't UTF-8.
+        let text = String::from_utf8_lossy(bytes);
+        let mut report = match (self.root(name), haus::parse_bytes(bytes)) {
+            (Ok(root), _) if root.stream => self.check_stream_text(root.body, bytes, &text, options),
+            (_, Err(e)) => CheckReport { issues: vec![syntax_issue(&text, e)], ..CheckReport::default() },
+            (_, Ok(_)) => unreachable!("bytes that aren't UTF-8 don't parse"),
+        };
+        place(&mut report.issues, &text);
+        report
+    }
+
+    /// A stream whose text has a syntax or limit error (or isn't UTF-8),
+    /// checked item by item up to it: its items are read one at a time from
+    /// `bytes`, each parsed, then checked. Places are in `text`, which is
+    /// `bytes` up to the error.
+    fn check_stream_text(&self, body: Cow<'_, Type>, bytes: &[u8], text: &str, options: &CheckOptions) -> CheckReport {
         let mut check = StreamCheck::new(self, body, *options);
         let mut reader = Reader::new(StreamOptions { limits: options.limits, ..StreamOptions::default() });
         let mut issues = vec![];
@@ -396,7 +418,7 @@ impl Schema {
         let mut failed = None;
         // An item ends only at a top-level comma, and a comma never waits for
         // more input: each part that ends at one completes at most one item.
-        for part in text.as_bytes().split_inclusive(|&b| b == b',') {
+        for part in bytes.split_inclusive(|&b| b == b',') {
             end += part.len();
             match reader.push(part) {
                 Ok(values) => values.iter().for_each(|v| {

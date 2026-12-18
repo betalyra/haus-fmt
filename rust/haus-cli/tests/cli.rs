@@ -382,6 +382,18 @@ fn check_reads_a_stream_item_by_item_up_to_its_syntax_error() {
     fs::write(dir.path().join("x.haus"), "[1, \"ok\" \"oops\"]\n").unwrap();
     let (_, json) = check_json(dir.path(), &["x.haus"]);
     assert_eq!(found(&json).iter().map(|(_, c, _)| c.as_str()).collect::<Vec<_>>(), ["missing-comma"]);
+    // Invalid UTF-8 in a stream is an error of the item it is in: after the items before it.
+    fs::write(dir.path().join("x.schema.haus"), "type Root = Stream String\n").unwrap();
+    fs::write(dir.path().join("x.haus"), b"1,\n\"ok\",\n\"\xff\"\n").unwrap();
+    let (_, json) = check_json(dir.path(), &["x.haus"]);
+    let mut all = found(&json);
+    all.sort();
+    assert_eq!(all.iter().map(|(_, c, _)| c.as_str()).collect::<Vec<_>>(), ["invalid-utf8", "type-mismatch"]);
+    // A document's invalid UTF-8 is its one error.
+    fs::write(dir.path().join("x.schema.haus"), "type Root = Array String\n").unwrap();
+    fs::write(dir.path().join("x.haus"), b"[1, \"\xff\"]\n").unwrap();
+    let (_, json) = check_json(dir.path(), &["x.haus"]);
+    assert_eq!(found(&json).iter().map(|(_, c, _)| c.as_str()).collect::<Vec<_>>(), ["invalid-utf8"]);
 }
 
 #[test]

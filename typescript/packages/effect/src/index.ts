@@ -50,11 +50,13 @@ import { codec, entries, isCodec, setId, type AnyCodec, type Checked, type Codec
 import {
   atIndex as errorAt, CODE, CODEC_REJECTED, conversionError, HausLimitsError, HausParseError, HausRuleRejected, HausSchemaError, inJson, invalidUtf8Error, isValueError, issueError, jsonError, limitsError, parseError,
   schemaErrorOf,
+  type Encoding,
   type HausError,
+  type Source,
 } from "./errors.js"
 import { withCodecs } from "./schema-file.js"
 import {
-  checkEncodable, checkSchema, compile, compileEncoder, ConversionError, dateTimeText, DECIMAL, decimalText, decoding, encoding, isStackOverflow, NUMBER, POSITIONAL, PRELUDE_TAG, UNKNOWN_TAG,
+  checkEncodable, checkSchema, compile, compileEncoder, ConversionError, dateTimeText, DECIMAL, decimalText, decoding, encoding, hausKeys, isStackOverflow, NUMBER, POSITIONAL, PRELUDE_TAG, UNKNOWN_TAG,
   VALUE,
 } from "./convert.js"
 import { jsonTypeOf } from "./json.js"
@@ -154,17 +156,23 @@ const parseErrorOf = (e: unknown): Option.Option<HausParseError> =>
   : errorCode(e) === "invalid-utf8" ? Option.some(invalidUtf8Error())
   : Option.none()
 
-/** A conversion error as a HausSchemaError, decoding `input` or encoding. */
-const conversionErrorOf = (input?: Value) => (e: unknown): Option.Option<HausSchemaError | HausRuleRejected> =>
-  e instanceof ConversionError ? Option.some(conversionError(e, input)) : Option.none()
+/** A conversion error as a HausSchemaError, decoding `input` or encoding (see `Source`). */
+const conversionErrorOf = (source?: Source) => (e: unknown): Option.Option<HausSchemaError | HausRuleRejected> =>
+  e instanceof ConversionError ? Option.some(conversionError(e, source)) : Option.none()
 
 /**
  * An encoding error as a HausSchemaError: a conversion error, or what the
  * core's constructors reject as no haus value (spec §11: a string with an
  * unpaired surrogate, a schema's tag that isn't one), with its code.
  */
-const encodeErrorOf = (e: unknown): Option.Option<HausSchemaError | HausRuleRejected> =>
-  e instanceof HausEncodeError ? Option.some(jsonError(e)) : conversionErrorOf()(e)
+const encodeErrorOf = (source: Encoding) => (e: unknown): Option.Option<HausSchemaError | HausRuleRejected> =>
+  e instanceof HausEncodeError ? Option.some(jsonError(e)) : conversionErrorOf(source)(e)
+
+/**
+ * Encoding `js` with the encoded-side `ast`: an error's path is in `js`, its
+ * place in the haus value written (spec §17), found only for an error.
+ */
+const inHost = (ast: SchemaAST.AST, js: unknown): Encoding => ({ hausPlace: (path) => hausKeys(ast, js, path) })
 
 /**
  * A synchronous step of the core or the converters (which report errors by
@@ -431,11 +439,11 @@ export const convert = <S extends Schema.Top, const C extends ReadonlyArray<AnyC
   const fromValue = valueDecoder<S, C>(schema, codecs)
   return (value: S["Type"]): Effect.Effect<Decoded<S, C>, HausSchemaError | HausRuleRejected | CodecRejectedOf<C>> =>
     // Bounded before Effect's encoder walks the value (see `checkEncodable`).
-    fromSync(() => checkEncodable(value, schema.ast, {}), conversionErrorOf()).pipe(
+    fromSync(() => checkEncodable(value, schema.ast, {}), conversionErrorOf(inHost(ast, value))).pipe(
       Effect.flatMap(() => withinStack(encode(value))),
-      Effect.mapError((e) => (isValueError(e) ? e : issueError(e, undefined, "encode"))),
+      Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode"))),
       // The haus value, secrets included (it is never written), its rules left to the decoding, which checks them (and reports rule-rejected).
-      Effect.flatMap((encoded) => fromSync(() => encoding({}, () => toValue(encoded), true, false), encodeErrorOf)),
+      Effect.flatMap((encoded) => fromSync(() => encoding({}, () => toValue(encoded), true, false), encodeErrorOf(inHost(ast, encoded)))),
       Effect.flatMap((v) => fromValue(v)),
     ) as Effect.Effect<Decoded<S, C>, HausSchemaError | HausRuleRejected | CodecRejectedOf<C>>
 }
@@ -522,10 +530,11 @@ export const encodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
     return withLimits(
       limits,
       // Effect's encoder has no budget: the value is checked first (see `checkEncodable`).
-      fromSync(() => checkEncodable(value, s.ast, limits), conversionErrorOf()).pipe(
+      // Errors are at their place in `value`, the host object (a conversion's, in the value Effect encoded from it).
+      fromSync(() => checkEncodable(value, s.ast, limits), conversionErrorOf(inHost(ast, value))).pipe(
         Effect.flatMap(() => withinStack(encode(value, { errors: "first" }))),
-        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, undefined, "encode"))),
-        Effect.flatMap((encoded) => fromSync(() => encoding(limits, () => toValue(encoded), revealSecrets === true), encodeErrorOf)),
+        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode"))),
+        Effect.flatMap((encoded) => fromSync(() => encoding(limits, () => toValue(encoded), revealSecrets === true), encodeErrorOf(inHost(ast, encoded)))),
       ),
     ) as Effect.Effect<Value, HausSchemaError | HausLimitsError, S["EncodingServices"]>
   }

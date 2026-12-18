@@ -29,8 +29,36 @@ const show = (v: Value): string => {
 /** An issue as the suite writes it. */
 const entry = (i: CheckIssue): string =>
   i.path === undefined ? `Syntax ${i.code} ${i.line} ${i.column}` : `${i.severity === "hint" ? "Hint" : "Error"} ${i.code} ${i.path}`
-/** A multiset, as a sorted list. */
-const multiset = (xs: readonly string[]): string[] => [...xs].sort()
+/** A multiset, as a sorted list; `invalid-utf8` by its code only, as its place is informative (spec §8). */
+const multiset = (xs: readonly string[]): string[] => xs.map((x) => (x.startsWith("Syntax invalid-utf8 ") ? "Syntax invalid-utf8" : x)).sort()
+
+/** The length of the UTF-8 sequence a lead byte starts; 0 if it starts none. */
+const width = (b: number): number => (b < 0x80 ? 1 : b >= 0xc2 && b <= 0xdf ? 2 : b >= 0xe0 && b <= 0xef ? 3 : b >= 0xf0 && b <= 0xf4 ? 4 : 0)
+const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+const decoded = (bytes: Uint8Array): string | undefined => {
+  try {
+    return strict.decode(bytes)
+  } catch {
+    return undefined
+  }
+}
+/**
+ * A `data` byte string as a JavaScript string (test-suite/README.md): each
+ * byte that isn't part of a well-formed UTF-8 sequence as an unpaired
+ * surrogate, U+DC00 plus the byte, which the checker rejects as `invalid-utf8`.
+ */
+const hostText = (bytes: Uint8Array): string => {
+  let out = ""
+  for (let i = 0; i < bytes.length; ) {
+    const n = width(bytes[i]!)
+    const char = n > 0 && i + n <= bytes.length ? decoded(bytes.subarray(i, i + n)) : undefined
+    out += char ?? String.fromCharCode(0xdc00 + bytes[i]!)
+    i += char === undefined ? 1 : n
+  }
+  return out
+}
+/** The data of a case: a string, or a byte string for a text that isn't UTF-8. */
+const dataText = (v: Value | undefined): string => (v?.kind === "bytes" ? hostText(v.bytes) : str(v))
 
 const all = parseAll(readFileSync(CASES, "utf8")).map((v) => {
   if (v.kind !== "variant" || (v.tag !== "Schema" && v.tag !== "Data") || v.args[0] === undefined) throw new Error(`not a case: ${canonical(v)}`)
@@ -49,7 +77,7 @@ describe("checker suite", () => {
   const dataCases = all.filter((c) => c.kind === "Data").map(({ fields }) => {
     const first = field(fields, "first")
     return {
-      schema: str(field(fields, "schema")), type: str(field(fields, "type")), data: str(field(fields, "data")),
+      schema: str(field(fields, "schema")), type: str(field(fields, "type")), data: dataText(field(fields, "data")),
       first: first?.kind === "variant" && first.tag === "True",
       want: items(field(fields, "issues")).map(show),
     }
