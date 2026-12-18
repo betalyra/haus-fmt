@@ -21,7 +21,7 @@ cargo install haus-fmt-cli         # anywhere with Rust
 Prebuilt binaries for macOS, Linux and Windows, with shell and PowerShell
 installers, are on each [release](https://github.com/betalyra/haus-fmt/releases?q=haus-fmt-cli).
 `haus --version` prints the version and the spec version it implements:
-`haus 0.2.0 (spec draft 0.1)`.
+`haus 0.3.0 (spec draft 0.1)`.
 
 ## Commands
 

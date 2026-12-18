@@ -4,11 +4,11 @@ The haus schema package `@haus-fmt/money` for Rust: exact amounts with a currenc
 
 ```toml
 [dependencies]
-haus-fmt = "0.2"                # imported as haus
+haus-fmt = "0.3"                # imported as haus
 haus-fmt-money = "1"
 
 [build-dependencies]
-haus-fmt-build = "0.2"
+haus-fmt-build = "0.3"
 ```
 
 > ⚠️ haus is a draft. Everything may still change.
