@@ -93,6 +93,7 @@ export type StdType = (typeof STD_MODULES)[keyof typeof STD_MODULES][number]
 export const OFFICIAL_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   "@haus-fmt/money": ["Money", "Currency"],
   "@haus-fmt/geo": ["LatLng", "BBox"],
+  "@haus-fmt/net": ["Url", "Email", "Ipv4", "Ipv6", "Ip"],
 }
 
 /** The types of every standard module, by module. */

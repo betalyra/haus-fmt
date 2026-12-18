@@ -16,6 +16,7 @@ import { join } from "node:path"
 import { geoTypes } from "../src/geo.js"
 import * as Haus from "../src/index.js"
 import { currencyAsString, money } from "../src/money.js"
+import { netAsStrings } from "../src/net.js"
 import { NodeFileSystem } from "@effect/platform-node"
 import { uuidAsString } from "../src/uuid.js"
 import { compileText, compileTextEffect, failureOf } from "./support.js"
@@ -271,5 +272,31 @@ describe("Sources and Package values; reading and compiling", () => {
     if (schema._tag === "Failure") throw schema.failure
     const { schemas } = Haus.fromSchema(schema.success)
     expect(failureOf(Haus.decode(schemas.C!)("Eur")).code).toBe("rule-rejected")
+  })
+})
+
+describe("@haus-fmt/net built in (packages.md §3)", () => {
+  const { schemas } = compileText(`import @haus-fmt/net (Url, Email, Ipv4, Ipv6, Ip)\ntype User = { home: Url, mail: Email, v4: Ipv4, v6: Ipv6, at: Ip }`)
+  const User = schemas.User!
+  const ok = `{ home: Url("https://example.org/a?b#c"), mail: Email("jan@example.org"), v4: Ipv4("192.0.2.1"), v6: Ipv6("2001:db8::1"), at: Ip("::1") }`
+
+  it("checks each type's rule, at its place, with or without the codecs", () => {
+    for (const [bad, place, type] of [
+      [ok.replace("https://", "//"), "$.home", "@haus-fmt/net@1#Url"],
+      [ok.replace("jan@", "jan.@"), "$.mail", "@haus-fmt/net@1#Email"],
+      [ok.replace("192.0.2.1", "192.0.2.01"), "$.v4", "@haus-fmt/net@1#Ipv4"],
+      [ok.replace("2001:db8::1", "2001:db8::1%eth0"), "$.v6", "@haus-fmt/net@1#Ipv6"],
+      [ok.replace(`Ip("::1")`, `Ip("localhost")`), "$.at", "@haus-fmt/net@1#Ip"],
+    ] as const) {
+      expect(failureOf(Haus.decode(User)(bad))).toMatchObject({ _tag: "HausRuleRejected", code: "rule-rejected", place, type })
+      expect(failureOf(Haus.decode(User, netAsStrings)(bad))).toMatchObject({ code: "rule-rejected", place, type })
+    }
+  })
+
+  it("netAsStrings gives each value as its text, and keeps it", () => {
+    const typed = Effect.runSync(Haus.decode(User, netAsStrings)(ok)) as { readonly home: string; readonly at: string }
+    expect([typed.home, typed.at]).toEqual(["https://example.org/a?b#c", "::1"])
+    expect(Effect.runSync(Haus.encode(User, netAsStrings)(typed, { style: "compact" }))).toBe(ok)
+    expect(failureOf(Haus.encode(User, netAsStrings)({ ...typed, home: "example.org" }))).toMatchObject({ code: "cannot-encode", place: "$.home" })
   })
 })

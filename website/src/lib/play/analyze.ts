@@ -103,7 +103,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /**
  * How to parse the schema editor's text: as the entry file of a compile, so its imports resolve as in
  * a program, the standard modules (std/time, std/uuid) and the official packages (@haus-fmt/money,
- * @haus-fmt/geo) built in. The schema still writes its `import`; there is just nothing to set up.
+ * @haus-fmt/geo, @haus-fmt/net) built in. The schema still writes its `import`; there is just nothing to set up.
  */
 export function schemaOptions(schemaText: string): ParseSchemaOptions {
   const sources = Sources.make("data.schema.haus", { "data.schema.haus": schemaText });

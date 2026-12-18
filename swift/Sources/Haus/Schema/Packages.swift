@@ -63,7 +63,7 @@ final class PackageData: Sendable {
 /// let schema = try HausSchema.compile(sources)
 /// ```
 ///
-/// The official packages (``money``, ``geo``) are built in and part of
+/// The official packages (``money``, ``geo``, ``net``) are built in and part of
 /// every compile. A package given with an official package's name must be
 /// byte for byte the built-in one (`duplicate-package`).
 public struct HausPackage: Sendable {

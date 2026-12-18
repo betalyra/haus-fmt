@@ -209,6 +209,7 @@ test "the load cost of the official schemas (rules.md §7.8)" {
         .{ .text = official.std_uuid.schema, .module = "std/uuid", .cost = 3_790 },
         .{ .text = official.money.schema, .module = "@haus-fmt/money@1", .cost = 22 },
         .{ .text = official.geo.schema, .module = "@haus-fmt/geo@1", .cost = 0 },
+        .{ .text = official.net.schema, .module = "@haus-fmt/net@1", .cost = 1_743_425 },
     }) |w| {
         const s = try schema.load(gpa, w.text, .{ .module = w.module });
         defer s.deinit();

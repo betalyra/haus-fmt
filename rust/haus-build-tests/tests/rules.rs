@@ -129,6 +129,7 @@ struct Of(&'static str);
 
 const MONEY: Of = Of("@haus-fmt/money@1");
 const GEO: Of = Of("@haus-fmt/geo@1");
+const NET: Of = Of("@haus-fmt/net@1");
 
 impl Of {
     /// Whether a bad example's error is right: `rule-rejected` by the rule
@@ -275,6 +276,11 @@ fn geo() -> Package {
     Package::make(haus_geo::MANIFEST, haus_geo::SCHEMA).unwrap()
 }
 
+/// `@haus-fmt/net`, its rules in its schema.
+fn net() -> Package {
+    Package::make(haus_net::MANIFEST, haus_net::SCHEMA).unwrap()
+}
+
 /// Runs `check` on every example of `schema`: how many ok and bad ones.
 fn run(schema: &str, check: impl Fn(&Example) -> Result<(), String>) -> (usize, usize) {
     let examples = examples(schema);
@@ -367,6 +373,47 @@ fn the_geo_examples() {
         .and_then(|()| check_only(GEO, geo(), x))
     });
     assert!(ok > 0 && bad > 0, "{ok} ok, {bad} bad");
+}
+
+/// `T`'s example `x` through the type generated for it: an ok one decodes
+/// and is written back as it was, a bad one is `rule-rejected` by `T`'s rule
+/// and can't be encoded either.
+fn net_example<T: haus::Decode + haus::Encode + std::fmt::Debug>(id: &str, x: &Example) -> Result<(), String> {
+    match (x.ok, haus::from_str::<T>(&x.value)) {
+        (true, Ok(v)) => match haus::to_string(&v) {
+            Ok(written) if written == x.value => Ok(()),
+            other => Err(format!("written as {other:?}")),
+        },
+        (false, Err(haus::Error::Decode(e)))
+            if NET.rejected(e.code, e.rejection()) && e.rejection().map(|r| r.type_id()) == Some(id) =>
+        {
+            Ok(())
+        }
+        (_, other) => Err(format!("{other:?}")),
+    }
+}
+
+/// `@haus-fmt/net`: its types are strings in a tag, generated without
+/// codecs; each checks its rule (an absolute URI, an email address, IP
+/// addresses) on decoding and encoding.
+#[test]
+fn the_net_examples() {
+    let (ok, bad) = run(haus_net::SCHEMA, |x| {
+        match x.ty.as_str() {
+            "Url" => net_example::<haus_net::Url>(haus_net::Url::ID, x),
+            "Email" => net_example::<haus_net::Email>(haus_net::Email::ID, x),
+            "Ipv4" => net_example::<haus_net::Ipv4>(haus_net::Ipv4::ID, x),
+            "Ipv6" => net_example::<haus_net::Ipv6>(haus_net::Ipv6::ID, x),
+            "Ip" => net_example::<haus_net::Ip>(haus_net::Ip::ID, x),
+            other => Err(format!("no type {other}")),
+        }
+        .and_then(|()| check_only(NET, net(), x))
+    });
+    assert!(ok > 0 && bad > 0, "{ok} ok, {bad} bad");
+    // Encoding a value the rule rejects: cannot-encode, in haus and in JSON.
+    let url = haus_net::Url("example.org".to_owned());
+    assert_eq!(haus::to_string(&url).unwrap_err().code, haus::ErrorCode::CannotEncode);
+    assert_eq!(haus::json::to_string(&url).unwrap_err().code, haus::ErrorCode::CannotEncode);
 }
 
 /// std/uuid (spec §13.2): `haus::uuid::Uuid`, generated from its schema,

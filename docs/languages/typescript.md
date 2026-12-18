@@ -108,7 +108,7 @@ Schema.decode(schema, Root)(text.replace("id: 7", `id: "7"`))
 
 ## Packages and rules
 
-The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Nothing is looked for: every other package is given, as a library's value or a directory. Two different packages with one name given to a compile fail it when it starts ([`duplicate-package`](/docs/errors#duplicate-package)), whether a schema imports the name or not, and a package whose name is in the scope `@haus-fmt/` but isn't built in is [`package-manifest`](/docs/errors#package-manifest) (in a folder, it is skipped).
+The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in. Nothing is looked for: every other package is given, as a library's value or a directory. Two different packages with one name given to a compile fail it when it starts ([`duplicate-package`](/docs/errors#duplicate-package)), whether a schema imports the name or not, and a package whose name is in the scope `@haus-fmt/` but isn't built in is [`package-manifest`](/docs/errors#package-manifest) (in a folder, it is skipped).
 
 ```ts
 import { Package, readPackage, Sources } from "@haus-fmt/haus"

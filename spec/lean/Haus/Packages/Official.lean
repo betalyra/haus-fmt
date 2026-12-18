@@ -34,7 +34,10 @@ def official : List BuiltIn := [
     schema := include_str "../../../../extensions/money/schema.haus" },
   { name := "@haus-fmt/geo", dir := "geo",
     manifest := include_str "../../../../extensions/geo/package.haus",
-    schema := include_str "../../../../extensions/geo/schema.haus" }]
+    schema := include_str "../../../../extensions/geo/schema.haus" },
+  { name := "@haus-fmt/net", dir := "net",
+    manifest := include_str "../../../../extensions/net/package.haus",
+    schema := include_str "../../../../extensions/net/schema.haus" }]
 
 /--
 Where a run puts the built-in packages in its tree, as packages given by

@@ -10,5 +10,6 @@ package
 		geo: "../../extensions/geo/roc/main.roc",
 		haus: "../package/main.roc",
 		money: "../../extensions/money/roc/main.roc",
+		net: "../../extensions/net/roc/main.roc",
 		travel: "travel/main.roc",
 	}

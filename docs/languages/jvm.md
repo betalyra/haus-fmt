@@ -102,7 +102,7 @@ All the mappings: [host types](/docs/types#host-types-in-each-language).
 
 ## What else you need to know
 
-**Packages, rules and codecs.** A compile has the packages it is given and looks for none. The official packages (`@haus-fmt/money`, `geo`) and the standard modules (`std/time`, `std/uuid`) are built in. Others are values: `HausPackage.of(manifest, schema)` from plain data, or read with `HausPackage.read(dir)`, `readFolder(folder)` or `readResources(classLoader, prefix)` for a package in a jar. Packages go with the sources, codecs on the compiled schema:
+**Packages, rules and codecs.** A compile has the packages it is given and looks for none. The official packages (`@haus-fmt/money`, `geo`, `net`) and the standard modules (`std/time`, `std/uuid`) are built in. Others are values: `HausPackage.of(manifest, schema)` from plain data, or read with `HausPackage.read(dir)`, `readFolder(folder)` or `readResources(classLoader, prefix)` for a package in a jar. Packages go with the sources, codecs on the compiled schema:
 
 ```java
 Schema plain = Schema.compile(Sources.read("order.schema.haus")

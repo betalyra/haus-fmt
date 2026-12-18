@@ -336,6 +336,7 @@ dependencies = [
  "haus-fmt-build",
  "haus-fmt-geo",
  "haus-fmt-money",
+ "haus-fmt-net",
  "haus-fmt-schema",
  "haus-test-forest",
  "haus-test-money",
@@ -404,6 +405,7 @@ dependencies = [
  "haus-fmt",
  "haus-fmt-geo",
  "haus-fmt-money",
+ "haus-fmt-net",
  "haus-fmt-schema",
  "ignore",
  "insta",
@@ -423,6 +425,14 @@ dependencies = [
 [[package]]
 name = "haus-fmt-money"
 version = "1.0.2"
+dependencies = [
+ "haus-fmt",
+ "haus-fmt-build",
+]
+
+[[package]]
+name = "haus-fmt-net"
+version = "1.0.0"
 dependencies = [
  "haus-fmt",
  "haus-fmt-build",

@@ -17,7 +17,7 @@
 A build reads, then compiles (packages.md §2): `haus.read_sources` reads a schema file, the files it
 imports and the packages given by their directories; `haus.compile` takes the sources and reads nothing.
 The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`,
-`@haus-fmt/geo`) are built in; every other package is given, as a value (`Sources.with_package`) or a
+`@haus-fmt/geo`, `@haus-fmt/net`) are built in; every other package is given, as a value (`Sources.with_package`) or a
 directory. Every rule, theirs included, is written in the rule language and checked by the rule engine
 (rules.md), on every value, whatever codecs are set.
 

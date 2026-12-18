@@ -13,7 +13,13 @@ let compile_schema_text (text : string) : unit = ignore (Packages.compile (Packa
 (* --rule FILE: lines `TYPE HEX`; each value decoded with its official
    package or standard module, the rules in its schema on, then encoded:
    ok <canonical> | err <place> <code> <reason>. *)
-let modules = [ ("@haus-fmt/money@1", [ "Money"; "Currency" ]); ("@haus-fmt/geo@1", [ "LatLng"; "BBox" ]); ("std/uuid", [ "Uuid" ]) ]
+let modules =
+  [
+    ("@haus-fmt/money@1", [ "Money"; "Currency" ]);
+    ("@haus-fmt/geo@1", [ "LatLng"; "BBox" ]);
+    ("@haus-fmt/net@1", [ "Url"; "Email"; "Ipv4"; "Ipv6"; "Ip" ]);
+    ("std/uuid", [ "Uuid" ]);
+  ]
 
 let compiled =
   lazy

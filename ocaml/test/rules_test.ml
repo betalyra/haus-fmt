@@ -290,7 +290,7 @@ let examples () =
                   ok (Printf.sprintf "%s %s example %s" name d.name (Canonical.canonical x.value)) holds)
                 r.examples)
         file.defs)
-    [ "std-time.schema.haus"; "std-uuid.schema.haus"; "money.schema.haus"; "geo.schema.haus" ]
+    [ "std-time.schema.haus"; "std-uuid.schema.haus"; "money.schema.haus"; "geo.schema.haus"; "net.schema.haus" ]
 
 (* ── error codes ── *)
 

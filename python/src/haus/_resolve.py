@@ -105,7 +105,7 @@ MAX_FOLDER_ENTRIES = 4096
 EXTENSION = ".schema.haus"
 RESERVED_SCOPE = "@haus-fmt/"
 """The scope of the official packages (spec §13.3 `name`, packages.md §3): no other package may have a name in it."""
-OFFICIAL_NAMES = frozenset(("@haus-fmt/money", "@haus-fmt/geo"))
+OFFICIAL_NAMES = frozenset(("@haus-fmt/money", "@haus-fmt/geo", "@haus-fmt/net"))
 """The official packages this library has built in (`_packages.OFFICIAL_DIRECTORIES`): the only names in the
 reserved scope."""
 

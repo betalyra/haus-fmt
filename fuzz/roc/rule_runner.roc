@@ -3,14 +3,15 @@
 ## hex-encoded UTF-8), decodes the value with the generated module of its
 ## type, which checks the type's rule in the rule language (the official
 ## packages' schemas, and std/uuid's): money.HausFmtMoney for `Money` and
-## `Currency`, geo.HausFmtGeo for `LatLng` and `BBox`, haus.StdUuid for
-## `Uuid`. It encodes the result and prints one line each: `ok <canonical
-## form>` or `err <place> <code> <reason>` (`-` for an input that isn't one
-## value).
+## `Currency`, geo.HausFmtGeo for `LatLng` and `BBox`, net.HausFmtNet for
+## `Url`, `Email`, `Ipv4`, `Ipv6` and `Ip`, haus.StdUuid for `Uuid`. It
+## encodes the result and prints one line each: `ok <canonical form>` or
+## `err <place> <code> <reason>` (`-` for an input that isn't one value).
 app [main!] {
 	haus: "../../roc/package/main.roc",
 	money: "../../extensions/money/roc/main.roc",
 	geo: "../../extensions/geo/roc/main.roc",
+	net: "../../extensions/net/roc/main.roc",
 	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
 }
 
@@ -24,6 +25,7 @@ import haus.ErrorCode
 import haus.StdUuid
 import money.HausFmtMoney
 import geo.HausFmtGeo
+import net.HausFmtNet
 
 main! : List(OsStr) => Try({}, _)
 main! = |args| {
@@ -65,6 +67,11 @@ run = |line| {
 				"Currency" => typed(v, HausFmtMoney.decode_currency, HausFmtMoney.encode_currency)
 				"LatLng" => typed(v, HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng)
 				"BBox" => typed(v, HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box)
+				"Url" => typed(v, HausFmtNet.decode_url, HausFmtNet.encode_url)
+				"Email" => typed(v, HausFmtNet.decode_email, HausFmtNet.encode_email)
+				"Ipv4" => typed(v, HausFmtNet.decode_ipv4, HausFmtNet.encode_ipv4)
+				"Ipv6" => typed(v, HausFmtNet.decode_ipv6, HausFmtNet.encode_ipv6)
+				"Ip" => typed(v, HausFmtNet.decode_ip, HausFmtNet.encode_ip)
 				"Uuid" => typed(v, StdUuid.decode_uuid, StdUuid.encode_uuid)
 				_ => "crash no type ${ty}"
 			}

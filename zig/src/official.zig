@@ -1,9 +1,9 @@
 //! The texts this binding has built in: the official packages
-//! (packages.md §3), `@haus-fmt/money` and `@haus-fmt/geo`, part of every
-//! compile, their rules in their schemas (packages.md §6); and the standard
-//! modules (spec §13.2), `std/time` and `std/uuid`. A schema imports them
-//! by name; nothing gives them to a build, and a package given with an
-//! official package's name must be byte for byte the same
+//! (packages.md §3), `@haus-fmt/money`, `@haus-fmt/geo` and `@haus-fmt/net`,
+//! part of every compile, their rules in their schemas (packages.md §6);
+//! and the standard modules (spec §13.2), `std/time` and `std/uuid`. A
+//! schema imports them by name; nothing gives them to a build, and a package
+//! given with an official package's name must be byte for byte the same
 //! (`packages.official.not-replaced`).
 //!
 //! The texts are the files of ../extensions and ../spec/std at the
@@ -35,7 +35,14 @@ pub const geo: File = .{
     .schema = @embedFile("official/geo/schema.haus"),
 };
 
-pub const all = [_]*const File{ &money, &geo };
+pub const net: File = .{
+    .name = "@haus-fmt/net",
+    .dir = "net",
+    .manifest = @embedFile("official/net/package.haus"),
+    .schema = @embedFile("official/net/schema.haus"),
+};
+
+pub const all = [_]*const File{ &money, &geo, &net };
 
 /// The scope reserved for the official packages (packages.md §3,
 /// `packages.official.scope-reserved`): a package given with another name
@@ -43,7 +50,7 @@ pub const all = [_]*const File{ &money, &geo };
 pub const scope = "@haus-fmt/";
 
 /// The official packages' names, for messages.
-pub const names = "@haus-fmt/money, @haus-fmt/geo";
+pub const names = "@haus-fmt/money, @haus-fmt/geo, @haus-fmt/net";
 
 /// The official package named `name`, if it is one.
 pub fn byName(name: []const u8) ?*const File {

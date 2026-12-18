@@ -1691,6 +1691,8 @@ class _Checker:
             module = "@haus-fmt/money"
         if name in ("LatLng", "BBox"):
             module = "@haus-fmt/geo"
+        if name in ("Url", "Email", "Ipv4", "Ipv6", "Ip"):
+            module = "@haus-fmt/net"
         if module is None:
             self.fail("unknown-type", f"unknown type {name}", pos)
         how = f"import it with: import {module} ({name})"

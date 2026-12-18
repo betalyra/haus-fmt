@@ -13,7 +13,7 @@ dependencies {
 // the manifests and schemas of extensions/, and the schemas of spec/std/, at the version this
 // library ships, as resources of org.hausfmt.HausPackage and org.hausfmt.StdModules.
 val officialPackages by tasks.registering(Copy::class) {
-    for (name in listOf("money", "geo")) {
+    for (name in listOf("money", "geo", "net")) {
         from(rootDir.parentFile.resolve("extensions/$name")) {
             include("package.haus", "schema.haus")
             into("org/hausfmt/official/$name")

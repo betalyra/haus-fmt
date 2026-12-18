@@ -282,7 +282,7 @@ one over `fetch`) for `Haus.compile`. `Haus.fromSchema` gives the Effect
 schemas of a schema `@haus-fmt/haus` compiled.
 
 **Packages.** The standard modules (`std/time`, `std/uuid`) and the official
-packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Nothing is looked
+packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in. Nothing is looked
 for: any other package is given, as a directory (`Haus.readSources`'
 `packages` and `folders`, `Haus.readPackage`) or as a value
 (`Haus.Package.make({ manifest, schema })`, a library's bundle), with
@@ -368,6 +368,7 @@ and the official packages' values:
 ```ts
 import { currencyAsString, money } from "@haus-fmt/effect/money"   // a Currency as its tag, a string
 import { geo, geoTypes } from "@haus-fmt/effect/geo"               // LatLng and BBox typed as such
+import { netAsStrings } from "@haus-fmt/effect/net"               // Url, Email, Ipv4, Ipv6, Ip as their texts
 import { uuidAsString } from "@haus-fmt/effect/uuid"               // std/uuid: a Uuid as its text
 
 const order = yield* Haus.decode(Order, currencyAsString, geoTypes, uuidAsString)(text)

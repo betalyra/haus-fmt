@@ -6,7 +6,7 @@
 | [`haus-fmt-schema`](haus-schema) | Imported as `haus_schema`. Schema files parsed, their imports resolved (std/time, std/uuid, schema packages, relative files) and checked (spec §14), their rules loaded (spec/rules.md); data decoded and checked against them at runtime (spec §15), rules included, with positions, hints for unknown and deprecated fields and tags, and `Secret`s never shown. What `haus check` uses. Passes the schema conformance suite and the rules suite. |
 | [`haus-fmt-build`](haus-build) | Imported as `haus_build`. Rust types from `.schema.haus` files, generated in `build.rs`. Also `haus-gen`, which generates the Roc modules. Uses `haus-fmt-schema` for parsing and resolving schemas. |
 | [`haus-build-tests`](haus-build-tests) | Tests of the generated code. |
-| [`haus-fmt-money`, `haus-fmt-geo`](../extensions) | Imported as `haus_money`, `haus_geo`. The official schema packages, as crates: their types, whose rules (in their `schema.haus`) the generated code checks, and codecs. |
+| [`haus-fmt-money`, `haus-fmt-geo`, `haus-fmt-net`](../extensions) | Imported as `haus_money`, `haus_geo`, `haus_net`. The official schema packages, as crates: their types, whose rules (in their `schema.haus`) the generated code checks, and codecs (`haus_net` has none: its types are strings). |
 
 ## Examples
 

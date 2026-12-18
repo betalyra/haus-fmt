@@ -895,8 +895,10 @@ fill the budget. One `is` of 1024 positions of one set of 14 runs
 (`c*255 c*255 c*255 c*255 c*4`, 1030 nodes) costs 1030 + 1024 × (1024 +
 1024 × 14) = 15,729,670; with 15 runs it is over the budget alone. The
 official schemas are far below it: `std/time` costs 75,543 (0.45%; its
-largest use, `Duration`'s pattern, 54,841), `std/uuid` 3,790 and
-`@haus-fmt/money` 22 (`@haus-fmt/geo` has no pattern). The largest of
+largest use, `Duration`'s pattern, 54,841), `std/uuid` 3,790,
+`@haus-fmt/money` 22, `@haus-fmt/geo` 0 (it has no pattern) and
+`@haus-fmt/net` 1,743,425 (10%; its largest use, `Url`'s pattern, with the
+IPv6 grammar inside, 517,541). The largest of
 `test-suite/rules/candidates`, `ipv6.rules`, costs 2,549,650, about 15% of
 the budget, most of it its pattern `ipv6` (1353 nodes, 678 positions, 1190
 runs: 1,267,857), counted twice (its definition and its use).

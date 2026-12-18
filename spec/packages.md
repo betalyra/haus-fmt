@@ -127,7 +127,7 @@ A package value's version is its manifest's `version`. The version of the librar
 **The official packages.**
 
 <!-- rule: packages.official.built-in -->
-The official packages (`@haus-fmt/money` and `@haus-fmt/geo`, core §13) are built into every schema binding's library, their rules with them (they are in their schemas, §6), and are part of every compile: a schema imports them by name, and nothing gives them to the build. Their texts are byte for byte the files of [`../extensions`](../extensions) at the version the library ships. In Rust they are crates of their own instead ("Cargo", below), which a program adds as dependencies.
+The official packages (`@haus-fmt/money`, `@haus-fmt/geo` and `@haus-fmt/net`, core §13) are built into every schema binding's library, their rules with them (they are in their schemas, §6), and are part of every compile: a schema imports them by name, and nothing gives them to the build. Their texts are byte for byte the files of [`../extensions`](../extensions) at the version the library ships. In Rust they are crates of their own instead ("Cargo", below), which a program adds as dependencies.
 
 <!-- rule: packages.official.not-replaced -->
 An official package can't be replaced. A package given to a compile with an official package's name, as a value, by its directory or found in a folder, MUST be byte for byte the built-in one, its manifest and its schema, else `duplicate-package`, whether a schema imports it or not. So a vendored or modified copy can't change the official types or their rules, and a library's own release doesn't decide which version of an official package a program uses.

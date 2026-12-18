@@ -1211,6 +1211,9 @@ final class SchemaSyntax {
     if (name.equals("LatLng") || name.equals("BBox")) {
       return "unknown type " + name + " (import it with: import @haus-fmt/geo (" + name + "))";
     }
+    if (List.of("Url", "Email", "Ipv4", "Ipv6", "Ip").contains(name)) {
+      return "unknown type " + name + " (import it with: import @haus-fmt/net (" + name + "))";
+    }
     String module = StdModules.moduleOf(name);
     if (module != null) {
       return "unknown type " + name + " (import it with: import std/" + module + " (" + name + "))";

@@ -74,7 +74,7 @@ public struct HausManifest: Sendable, Hashable {
         guard !name.hasPrefix(reservedScope) || officialNames.contains(name) else {
             return invalid(
                 "\"\(quoteFromFile(name))\" is in the scope \(reservedScope), reserved for the official packages built "
-                    + "in (@haus-fmt/geo, @haus-fmt/money)")
+                    + "in (@haus-fmt/geo, @haus-fmt/money, @haus-fmt/net)")
         }
         guard isSemanticVersion(version) else {
             return invalid("\"\(quoteFromFile(version))\" is not a semantic version, like 1.2.0")
@@ -86,7 +86,7 @@ public struct HausManifest: Sendable, Hashable {
 /// The scope of the official packages: no other package has a name in it.
 let reservedScope = "@haus-fmt/"
 /// The official packages this library has built in (``HausPackage/official``): the only names in the scope.
-let officialNames: Set<String> = ["@haus-fmt/money", "@haus-fmt/geo"]
+let officialNames: Set<String> = ["@haus-fmt/money", "@haus-fmt/geo", "@haus-fmt/net"]
 
 /// Whether `version` is a semantic version (SemVer 2.0): `1.2.0`,
 /// `1.0.0-rc.1+build.5`.

@@ -100,6 +100,6 @@ export {
 } from "./read.js"
 export { checkRules, Codec, fileCheckRules, engineSchemaOf, parseOptionsOf, schemaFileAt, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type CheckRule, type CheckRules, type WriteSchemaOptions } from "./compile.js"
 export { MAX_SCHEMA_BYTES, Package, packageOf, readManifest, rulesFieldProblem, type Manifest, type PackageData, type PackageOrigin } from "./package.js"
-export { geo, money, OFFICIAL } from "./official.js"
+export { geo, money, net, OFFICIAL } from "./official.js"
 export { Prelude, StdTime, Type as TypeHandle, type Builtin as BuiltinLambda, type Const, type Host, type StreamType, type TypeLambda, type TypeOf } from "./types.js"
 export * as h from "./schema.js"

@@ -79,7 +79,7 @@ schema file loaded: `..` names that go above it are `import-outside-root`,
 before anything is looked at. A relative import follows no symbolic link: a
 link anywhere on its path is `import-not-found` (the message doesn't say
 where it points), and nothing behind it is read. The official packages
-(`@haus-fmt/money`, `@haus-fmt/geo`) are built in (packages.md §2,
+(`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in (packages.md §2,
 "Tools"); other schema packages are given explicitly. An import of the
 former package `@haus-fmt/uuid` that nothing gives is `import-not-found`
 with a hint to import `std/uuid` (spec §13.2). This tool searches for none: not in `node_modules`, `NODE_PATH`,

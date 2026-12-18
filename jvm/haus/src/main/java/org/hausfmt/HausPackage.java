@@ -34,10 +34,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>a directory, a folder of them, or classpath resources (a package inside a library's jar):
  *       {@link #read(Path)}, {@link #readFolder(Path)}, {@link #readResources}. Reading is the only
  *       step that touches files; compiling reads none;
- *   <li>the official packages ({@code @haus-fmt/money} and {@code @haus-fmt/geo}), built into this
- *       library: every schema can import them, and nothing gives them. One with an official
- *       package's name given to a compile must be byte for byte the built-in one ({@code
- *       duplicate-package}).
+ *   <li>the official packages ({@code @haus-fmt/money}, {@code @haus-fmt/geo} and {@code
+ *       @haus-fmt/net}), built into this library: every schema can import them, and nothing
+ *       gives them. One with an official package's name given to a compile must be byte for byte
+ *       the built-in one ({@code duplicate-package}).
  * </ul>
  *
  * <p>Immutable and safe for concurrent use: the {@code with…} methods return new values.
@@ -267,7 +267,7 @@ public final class HausPackage {
 
     private static Map<String, HausPackage> load() {
       Map<String, HausPackage> out = new LinkedHashMap<>();
-      for (String name : List.of("money", "geo")) {
+      for (String name : List.of("money", "geo", "net")) {
         byte[] manifest = resource(name, SchemaFiles.MANIFEST_FILE);
         byte[] schema = resource(name, SchemaFiles.SCHEMA_FILE);
         SchemaFiles.FoundPackage found = SchemaFiles.manifestOf(manifest, "@haus-fmt/" + name);
@@ -299,7 +299,7 @@ public final class HausPackage {
     return Optional.ofNullable(Official.BY_NAME.get(name));
   }
 
-  /** The official packages, built in: {@code @haus-fmt/money} and {@code @haus-fmt/geo}. */
+  /** The official packages, built in: {@code @haus-fmt/money}, {@code @haus-fmt/geo} and {@code @haus-fmt/net}. */
   public static List<HausPackage> official() {
     return List.copyOf(Official.BY_NAME.values());
   }

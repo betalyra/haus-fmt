@@ -9,7 +9,7 @@ supports it, so no registry token is stored in the repository's secrets.
 | TypeScript | `@haus-fmt/haus`, `@haus-fmt/effect`, `@haus-fmt/import` | npm | changesets, [release.yml](.github/workflows/release.yml) | published, 0.1.0 |
 | Schema packages | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid` | npm | | 1.0.0 published, deprecated: money and geo built into `@haus-fmt/haus`, uuid replaced by `std/uuid` |
 | Zig, C | the Zig package, `libhaus` | GitHub release | tag `zig-vX.Y.Z`, [zig-release.yml](.github/workflows/zig-release.yml) | published, 0.1.0 |
-| Rust | `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build`, `haus-fmt-cli`; `haus-fmt-money`, `-geo` | crates.io | a version bump merged to main, [rust-release.yml](.github/workflows/rust-release.yml) | published, 0.3.0 (schema crates 1.0.2; `haus-fmt-uuid` 1.0.0 not released again, replaced by `std/uuid`) |
+| Rust | `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build`, `haus-fmt-cli`; `haus-fmt-money`, `-geo`, `-net` | crates.io | a version bump merged to main, [rust-release.yml](.github/workflows/rust-release.yml) | published, 0.3.0 (schema crates 1.0.2; `haus-fmt-net` 1.0.0 not yet: a new crate, published once by hand ("A new crate"); `haus-fmt-uuid` 1.0.0 not released again, replaced by `std/uuid`) |
 | Python | `haus-fmt`; `haus-fmt-money`, `-geo` | PyPI | a version bump merged to main, [python-release.yml](.github/workflows/python-release.yml) | published, 0.1.0 (schema packages 1.0.0, deprecated: built into `haus-fmt`; `haus-fmt-uuid` 1.0.0 too, replaced by `std/uuid`) |
 | Go | `github.com/betalyra/haus-fmt/go` | the Go proxy, from git tags | tag `go/vX.Y.Z` | published, v0.1.0 |
 | Swift | `Haus` (root `Package.swift`) | SwiftPM, from git tags | tag `vX.Y.Z` | published, 0.1.0 |
@@ -24,9 +24,9 @@ Three packages from the pnpm workspace in `typescript/`:
 
 - `@haus-fmt/haus`, `@haus-fmt/effect` and `@haus-fmt/import` share one version
   (a `fixed` group in [typescript/.changeset/config.json](typescript/.changeset/config.json)).
-- The official schema packages `@haus-fmt/money` and `@haus-fmt/geo` are built
+- The official schema packages `@haus-fmt/money`, `@haus-fmt/geo` and `@haus-fmt/net` are built
   into `@haus-fmt/haus` (`@haus-fmt/haus/money`, …) and `@haus-fmt/effect` (spec/packages.md §3), byte for byte the files in
-  `extensions/`. Their npm packages are private now and not published again;
+  `extensions/`. The npm packages of money and geo are private now and not published again (`@haus-fmt/net` never had one);
   their 1.0.0 on npm is deprecated with `npm deprecate`, naming the new
   import. Their version is still in `extensions/<name>/package.json`, set by
   hand: the major version is part of their types' identity
@@ -124,16 +124,17 @@ an app that is a member of the Marketplace publisher. The setup, once:
 
 ## Rust
 
-Six crates from the Cargo workspace in `rust/`:
+Seven crates from the Cargo workspace in `rust/`:
 
 - `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build` and `haus-fmt-cli` share the
   version in `rust/Cargo.toml` (`workspace.package.version`). Their
   dependencies on each other name it too (`version = "0.2.0"` next to
   `path`): bump those with it.
-- The schema crates `haus-fmt-money` and `-geo` (in `extensions/`)
+- The schema crates `haus-fmt-money`, `-geo` and `-net` (in `extensions/`)
   are the official packages in Rust, which has no built-in copy of them
   (spec/packages.md §3, "Cargo"). Each has its package's version: the one in
-  `extensions/<name>/package.json`, which
+  `extensions/<name>/package.json` (`package.haus` for `-net`, which has no
+  `package.json`), which
   [sync-versions.mts](typescript/scripts/sync-versions.mts) writes into its
   `Cargo.toml` and `package.haus` (`node scripts/sync-versions.mts` in
   `typescript/`; the npm release PR runs it too). Their README on crates.io is
@@ -384,8 +385,8 @@ or a git dependency, or as a copy in their project. What it is:
   build script and `links`, as in `extensions/money`). The rules are in the
   schema text, and every binding checks them, always: there is nothing to
   implement per language.
-- **The official packages are built in.** `@haus-fmt/money` and
-  `@haus-fmt/geo` are part of every compile and can't be replaced: a
+- **The official packages are built in.** `@haus-fmt/money`,
+  `@haus-fmt/geo` and `@haus-fmt/net` are part of every compile and can't be replaced: a
   copy given with one of their names must be byte for byte the built-in
   one (`duplicate-package`). A bundle never carries them; a schema that
   imports one names it, and the built-in one is used.

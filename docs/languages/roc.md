@@ -62,7 +62,7 @@ A record is a Roc record, a variant a tag union (an open one gets `Unknown(Str, 
 
 ## What else you need to know
 
-**Rules** are checked by the generated code, always: every type's rule in the rule language, in your schema, in the packages it imports and in the standard modules. `haus-gen` compiles the rules when it generates a module (a rule that doesn't load is its error), and the module checks them with `haus.Rules`. The official packages are Roc packages in `extensions/money/roc` and `extensions/geo/roc`, whose generated modules carry their rules:
+**Rules** are checked by the generated code, always: every type's rule in the rule language, in your schema, in the packages it imports and in the standard modules. `haus-gen` compiles the rules when it generates a module (a rule that doesn't load is its error), and the module checks them with `haus.Rules`. The official packages are Roc packages in `extensions/money/roc`, `extensions/geo/roc` and `extensions/net/roc`, whose generated modules carry their rules:
 
 ```sh
 haus-gen roc app.schema.haus --module App --out App.roc \

@@ -716,7 +716,7 @@ Types come from three tiers:
 |---|---|---|---|
 | **Prelude** ([`prelude.schema.haus`](prelude.schema.haus)) | the data model: `Bool`, `Maybe`, `Result`, `String`, `Bytes`, `Array a`, `Map v`, records, `Stream a` (only as the whole type of a definition, §14), `Int`, `Int8`…`UInt64`, `Float32`, `Float64`, `Decimal`, `Any`, `Secret a` | built in (ranges of `Int8`…) | MUST support |
 | **Standard modules** ([`std/`](std)) | [`std/time`](std/time.schema.haus) and [`std/uuid`](std/uuid.schema.haus) | rules in the rule language, in the modules' schemas ([`rules.md`](rules.md)) | MUST support |
-| **Schema packages** (§13.3) | the official extensions ([`../extensions`](../extensions)): `@haus-fmt/money`, `@haus-fmt/geo`; packages of any other organisation | rules in the rule language, in the package's schema ([`rules.md`](rules.md)), which every schema binding checks | MAY offer codecs |
+| **Schema packages** (§13.3) | the official extensions ([`../extensions`](../extensions)): `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`; packages of any other organisation | rules in the rule language, in the package's schema ([`rules.md`](rules.md)), which every schema binding checks | MAY offer codecs |
 
 The official extensions are schema packages like any other, under the scope `@haus-fmt/`, which is reserved for them (§13.3).
 

@@ -46,7 +46,7 @@ def test_the_built_in_packages_are_the_extensions_files(name: str, directory: st
     built_in = official_packages()[name]
     assert built_in.manifest == (REPO / "extensions" / directory / "package.haus").read_text("utf-8")
     assert built_in.schema == (REPO / "extensions" / directory / "schema.haus").read_text("utf-8")
-    assert sorted(official_packages()) == ["@haus-fmt/geo", "@haus-fmt/money"]
+    assert sorted(official_packages()) == ["@haus-fmt/geo", "@haus-fmt/money", "@haus-fmt/net"]
 
 
 @pytest.mark.parametrize("module", STD_MODULES)
@@ -242,3 +242,22 @@ def test_a_manifest_with_the_rules_field_is_package_manifest(rules: str, tmp_pat
     assert haus.compile(Sources.make("type T = Int").with_package(*sources.packages))
     (tmp_path / "b.schema.haus").write_text("type T = Int")
     assert haus.compile(haus.read_sources(tmp_path / "b.schema.haus", folders=[tmp_path / "vendor"]))
+
+
+def test_net_is_built_in_with_its_rules() -> None:
+    """packages.md §3: `@haus-fmt/net` is built in; each of its types checks its rule, decoding and encoding."""
+    s = haus.compile("import @haus-fmt/net (Url, Email, Ipv4, Ipv6, Ip)\ntype U = { home: Url, mail?: Email, at?: Ip }")
+    assert s.decode("U", '{ home: Url("https://example.org/a?b#c") }') == {
+        "home": Tagged("Url", ("https://example.org/a?b#c",))
+    }
+    for text, place, type_ in (
+        ('{ home: Url("example.org") }', ("home",), "@haus-fmt/net@1#Url"),
+        ('{ home: Url("a:"), mail: Email("jan.@example.org") }', ("mail",), "@haus-fmt/net@1#Email"),
+        ('{ home: Url("a:"), at: Ip("fe80::1%eth0") }', ("at",), "@haus-fmt/net@1#Ip"),
+    ):
+        with pytest.raises(HausDecodeError) as e:
+            s.decode("U", text)
+        assert (e.value.code, e.value.path, e.value.type) == ("rule-rejected", place, type_)
+    with pytest.raises(HausEncodeError) as f:
+        s.encode("U", {"home": Tagged("Url", ("//example.org",))})
+    assert (f.value.code, f.value.path) == ("cannot-encode", ("home",))

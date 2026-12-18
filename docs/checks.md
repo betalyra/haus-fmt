@@ -17,7 +17,7 @@ haus decides what a value is; your application decides whether it accepts it.
 Rules about values beyond the prelude's are written in the [rule language](/docs/spec/rules), next to the type, in any schema file:
 
 - the standard modules: `std/time` (a date that exists, a time without a leap second) and `std/uuid` (a UUID in its lowercase text form);
-- a package's `schema.haus`: `@haus-fmt/money` (a currency is three letters A–Z), `@haus-fmt/geo` (latitudes and longitudes in range);
+- a package's `schema.haus`: `@haus-fmt/money` (a currency is three letters A–Z), `@haus-fmt/geo` (latitudes and longitudes in range), `@haus-fmt/net` (an absolute URI, an email address, IP addresses);
 - your own schema files.
 
 A schema binding checks every rule with its rule engine, always. There is nothing to turn on or off: no rule to supply, no package to take for its shape only, no codec needed. The rule is checked on the value the schema decoded, after the value's parts and before any codec of the type runs. `Money(19.90, Eur)` is [`rule-rejected`](/docs/errors#rule-rejected), at the currency, with the type's id (`@haus-fmt/money@1#Currency`) and the rule's message, so your program can map it to a message of its own. A `std/time` value is [`invalid-time`](/docs/errors#invalid-time) instead, at the string. Inside a `Secret` it is `invalid-secret`, like every error there; encoding a value the rule rejects is `cannot-encode`.

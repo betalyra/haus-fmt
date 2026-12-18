@@ -294,7 +294,7 @@ func TestOfficialFiles(t *testing.T) {
 			t.Errorf("std/%s.schema.haus differs from spec/std/", module)
 		}
 	}
-	for _, dir := range []string{"money", "geo"} {
+	for _, dir := range []string{"money", "geo", "net"} {
 		p, err := schema.ReadPackage(filepath.Join("..", "..", "extensions", dir))
 		if err != nil {
 			t.Fatal(err)
@@ -353,5 +353,35 @@ func TestCodecConfiguration(t *testing.T) {
 	}
 	if len(unused) != 1 || !strings.Contains(unused[0], "@haus-fmt/money@2#Money") {
 		t.Errorf("unused: %v", unused)
+	}
+}
+
+// TestNetBuiltIn: @haus-fmt/net is built in (spec/packages.md §3), and each
+// of its types checks its rule, decoding and encoding, at its place.
+func TestNetBuiltIn(t *testing.T) {
+	s := mustSchema(t, "import @haus-fmt/net (Url, Email, Ipv4, Ipv6, Ip)\ntype User = { home: Url, mail: Email, v4: Ipv4, v6: Ipv6, at: Ip }")
+	user := mustType(t, s, "User")
+	ok := `{ home: Url("https://example.org/a?b#c"), mail: Email("jan@example.org"), v4: Ipv4("192.0.2.1"), v6: Ipv6("2001:db8::1"), at: Ip("::1") }`
+	if _, err := user.Decode(mustParse(t, ok)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ from, to, path, id string }{
+		{"https://", "//", "$.home", "@haus-fmt/net@1#Url"},
+		{"jan@", "jan.@", "$.mail", "@haus-fmt/net@1#Email"},
+		{"192.0.2.1", "192.0.2.01", "$.v4", "@haus-fmt/net@1#Ipv4"},
+		{"2001:db8::1", "2001:db8::1%eth0", "$.v6", "@haus-fmt/net@1#Ipv6"},
+		{`Ip("::1")`, `Ip("localhost")`, "$.at", "@haus-fmt/net@1#Ip"},
+	} {
+		v := mustParse(t, strings.Replace(ok, c.from, c.to, 1))
+		_, err := user.Decode(v)
+		var e *haus.Error
+		if code, p := codeAndPath(err); code != haus.CodeRuleRejected || p != c.path || !errors.As(err, &e) || e.Type != c.id {
+			t.Errorf("%s: %v, want rule-rejected at %s by %s", c.to, err, c.path, c.id)
+		}
+		if _, err := user.Encode(v); err == nil {
+			t.Errorf("%s: encoded", c.to)
+		} else if code, p := codeAndPath(err); code != haus.CodeCannotEncode || p != c.path {
+			t.Errorf("encode %s: %v, want cannot-encode at %s", c.to, err, c.path)
+		}
 	}
 }

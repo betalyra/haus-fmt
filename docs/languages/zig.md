@@ -52,7 +52,7 @@ Every function that allocates takes an allocator. Errors are `error.Haus`, descr
 ## With a schema
 
 ```zig
-// @haus-fmt/money and @haus-fmt/geo are built in, std/time and std/uuid too.
+// @haus-fmt/money, @haus-fmt/geo and @haus-fmt/net are built in, std/time and std/uuid too.
 const build = try haus.packages.build(gpa, io, "order.schema.haus", .{});
 defer build.deinit();
 const root = build.root.get("Root").?;

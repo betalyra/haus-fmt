@@ -129,6 +129,7 @@ def liveTime : String := include_str "../../../std/time.schema.haus"
 def liveUuid : String := include_str "../../../std/uuid.schema.haus"
 def liveMoney : String := include_str "../../../../extensions/money/schema.haus"
 def liveGeo : String := include_str "../../../../extensions/geo/schema.haus"
+def liveNet : String := include_str "../../../../extensions/net/schema.haus"
 
 /-- Whether every example of every rule of `src` holds: an `ok` one decodes with every rule, a `bad` one doesn't. -/
 def examplesHold (src : String) : Bool :=
@@ -138,8 +139,8 @@ def examplesHold (src : String) : Bool :=
     | _ => true
   | _, _ => false
 
-#guard [liveTime, liveUuid, liveMoney, liveGeo].all (loads · == "ok")
-#guard [liveTime, liveUuid, liveMoney, liveGeo].all examplesHold
+#guard [liveTime, liveUuid, liveMoney, liveGeo, liveNet].all (loads · == "ok")
+#guard [liveTime, liveUuid, liveMoney, liveGeo, liveNet].all examplesHold
 -- An example that doesn't hold is noticed.
 #guard !examplesHold (liveUuid.replace "ok  Uuid(\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\")" "ok  Uuid(\"0000\")")
 
@@ -160,6 +161,11 @@ def examplesHold (src : String) : Bool :=
   "BBox(LatLng(10, 0), LatLng(0, 1))") == some (.no "the south edge is north of the north edge")
 #guard (load liveGeo.toList).toOption.map (fun R => checkWhole R ((parseFile liveGeo.toList).toOption.getD []) "BBox"
   "BBox(LatLng(91, 0), LatLng(92, 1))") == some (.at "$[0]" "the latitude is not between -90 and 90")
+#guard verdict liveNet "Ipv4" "1.2.3.04" == "not an IPv4 address: four numbers 0-255 without leading zeros, separated by dots"
+#guard verdict liveNet "Ipv4" "123.123.123.1234" == "longer than 15 characters"
+#guard verdict liveNet "Ipv6" "fe80::1%eth0" == "not an IPv6 address: eight groups of 1-4 hex digits, \"::\" at most once, no zone id"
+#guard verdict liveNet "Url" "https://example.org/%zz" == "not an absolute URI (RFC 3986): a scheme, \":\", then only URI characters, with \"%\" and two hex digits for any other"
+#guard verdict liveNet "Email" (String.ofList (List.replicate 65 'a') ++ "@example.org") == "the local part has more than 64 characters"
 
 /-! ## Ambiguity (draft, Compiling step 6, and the spike's corrections) -/
 
