@@ -1,6 +1,6 @@
 {
   "name": "@haus-fmt/haus",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The haus data format: parser, writer, values, schemas with packages, rules and codecs, Standard Schema support; no dependencies",
   "keywords": [
     "haus",
