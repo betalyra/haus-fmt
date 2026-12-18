@@ -286,10 +286,12 @@ class _Loader:
                             self.constant(end)
                 case PSeq(items):
                     for item in items:
-                        yield walk(item, repeated, optional)
+                        if not isinstance(item, PLit):  # nothing to check in a literal: no step for it
+                            yield walk(item, repeated, optional)
                 case PAlt(items):
                     for item in items:
-                        yield walk(item, repeated, True)
+                        if not isinstance(item, PLit):
+                            yield walk(item, repeated, True)
                 case PRep(inner, kind, n, m, pos):
                     if kind == "count" and m is not None and m < n:
                         self.invalid(f"the count *{n}..{m} is reversed", pos)
@@ -389,7 +391,8 @@ class _Loader:
                 case PSeq(items) | PAlt(items):
                     total = 0
                     for item in items:
-                        total += yield walk(item)
+                        if not isinstance(item, PLit):  # a literal has none: no step for it
+                            total += yield walk(item)
                     return total
                 case _:
                     return 0
@@ -737,7 +740,8 @@ def _bound_names(d: Definition) -> list[tuple[str, int]]:
                 yield pattern(inner)
             case PSeq(items) | PAlt(items):
                 for item in items:
-                    yield pattern(item)
+                    if not isinstance(item, PLit):  # a literal binds no name: no step for it
+                        yield pattern(item)
             case _:
                 pass
 
