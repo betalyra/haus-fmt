@@ -174,11 +174,13 @@ func roundtrip(_ type: SchemaType, _ bytes: [UInt8]) -> String {
 // ── the official schemas' rules ─────────────────────────────────
 
 /// The types of the official packages (@haus-fmt/money, @haus-fmt/geo,
-/// built in) and of std/uuid, with the rules in their schemas, always
-/// checked (spec/packages.md §6): from a schema that imports them, compiled.
+/// @haus-fmt/net, built in) and of std/uuid, with the rules in their
+/// schemas, always checked (spec/packages.md §6): from a schema that imports
+/// them, compiled.
 func ruleTypes() -> [String: SchemaType] {
     let modules = [
-        ("@haus-fmt/money@1", ["Money", "Currency"]), ("@haus-fmt/geo@1", ["LatLng", "BBox"]), ("std/uuid", ["Uuid"]),
+        ("@haus-fmt/money@1", ["Money", "Currency"]), ("@haus-fmt/geo@1", ["LatLng", "BBox"]),
+        ("@haus-fmt/net@1", ["Url", "Email", "Ipv4", "Ipv6", "Ip"]), ("std/uuid", ["Uuid"]),
     ]
     var out: [String: SchemaType] = [:]
     for (module, names) in modules {

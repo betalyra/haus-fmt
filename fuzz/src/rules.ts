@@ -1,14 +1,14 @@
 /**
  * Differential testing of the official schemas' rules (spec/packages.md §6,
  * spec/rules.md): generated values and near misses of @haus-fmt/money,
- * @haus-fmt/geo and std/uuid, decoded as whole values (rules.md Appendix A,
+ * @haus-fmt/geo, @haus-fmt/net and std/uuid, decoded as whole values (rules.md Appendix A,
  * `=TYPE HEX`) with their schemas (test-suite/rules/schemas/, byte for byte
  * the live files) by every rule-language runner, compared line by line:
  * verdict, place and message, or the error code. The first runner is the one
  * the others are compared with (Lean's model, when it is given). See
  * ../README.md, "Rules".
  *
- *   node fuzz/src/rules.ts [--count N] [--seed S] [--schemas money,geo,std-uuid] [--runners lean,rust,…] [--out DIR]
+ *   node fuzz/src/rules.ts [--count N] [--seed S] [--schemas money,geo,net,std-uuid] [--runners lean,rust,…] [--out DIR]
  *
  * `--count` is the number of cases for each schema. The runners are those of
  * rule-diff.ts (rule-runners.ts), with TypeScript's always.
@@ -46,6 +46,7 @@ const SUITES: readonly Suite[] = [
   { name: "money", types: ["Money", "Currency"] },
   { name: "geo", types: ["LatLng", "BBox"] },
   { name: "std-uuid", types: ["Uuid"] },
+  { name: "net", types: ["Url", "Email", "Ipv4", "Ipv6", "Ip"] },
 ]
 
 interface Case {
@@ -445,6 +446,113 @@ function uuid(r: Rng): string {
   ])
 }
 
+// ── generating: net ──────────────────────────────────────────
+
+const ANY_HEX = "0123456789abcdefABCDEF"
+const ALNUM = UPPER + LOWER + "0123456789"
+const chars = (r: Rng, from: string, n: number) => Array.from({ length: n }, () => r.pick([...from])).join("")
+/** Characters near the ones a URL, an address or an IP takes, and some it never does. */
+const NET_NOISE = ["%", ":", "/", "?", "#", "[", "]", "@", ".", "-", " ", "\t", "\n", "\0", "ü", "é", "٣", "０", "\\", '"', "<", "|", "{", "^", "`", "\u{202E}"]
+
+/** A small edit of a text: a character removed, inserted, replaced or doubled, the end cut off. */
+function nearText(r: Rng, s: string): string {
+  const cs = [...s]
+  for (let k = 1 + r.int(2); k > 0; k--) {
+    const at = r.int(cs.length + 1)
+    switch (r.int(5)) {
+      case 0: cs.splice(at, 1); break
+      case 1: cs.splice(at, 0, r.pick(NET_NOISE)); break
+      case 2: cs.splice(at, 1, r.chance(0.5) ? r.pick(NET_NOISE) : r.pick([...ALNUM])); break
+      case 3: cs.splice(at, 0, ...cs.slice(at, at + 1 + r.int(3))); break
+      case 4: cs.length = at; break
+    }
+  }
+  return cs.join("")
+}
+
+/** An octet: mostly 0–255, sometimes with a leading zero, too large or empty. */
+const octet = (r: Rng) => (r.chance(0.85) ? String(r.int(256)) : r.pick(["256", "300", "999", "01", "00", "007", "1000", ""]))
+const ipv4Text = (r: Rng) => Array.from({ length: r.chance(0.9) ? 4 : r.pick([3, 5]) }, () => octet(r)).join(".")
+
+/** An IPv6 text: up to ten groups of 1–5 hex digits, an IPv4 tail, "::" none, once or twice, sometimes a zone id. */
+function ipv6Text(r: Rng): string {
+  const n = r.chance(0.8) ? r.int(9) : r.pick([9, 10])
+  const groups = Array.from({ length: n }, () => chars(r, ANY_HEX, r.chance(0.95) ? 1 + r.int(4) : 5))
+  if (r.chance(0.3)) groups.splice(Math.max(0, groups.length - 2), 2, ipv4Text(r))
+  let s = groups.join(":")
+  for (let k = r.chance(0.6) ? 1 : r.chance(0.3) ? 2 : 0; k > 0; k--) {
+    const at = r.int(s.length + 1)
+    s = s.slice(0, at) + "::" + s.slice(at)
+  }
+  return s + (r.chance(0.03) ? r.pick(["%eth0", "%1", "%"]) : "")
+}
+
+/** A part of a URL from `from`, some characters percent-encoded (now and then badly). */
+function urlPart(r: Rng, from: string, max: number): string {
+  let s = ""
+  for (let n = r.int(max + 1); n > 0; n--) s += r.chance(0.1) ? "%" + chars(r, ANY_HEX, r.chance(0.95) ? 2 : 1) : r.pick([...from])
+  return s
+}
+const URL_CHARS = ALNUM + "-._~!$&'()*+,;=:@"
+
+/** A URI: a scheme, an authority (a name, an IPv4, an IPv6 or IPvFuture in brackets) or a path, a query, a fragment. */
+function urlText(r: Rng): string {
+  let s = r.pick(["http", "https", "mailto", "urn", "file", "ftp", "tel", "a", "git+ssh", "x-y.z", "H2"]) + ":"
+  switch (r.int(4)) {
+    case 0:
+      s += "//" + (r.chance(0.2) ? urlPart(r, ALNUM + "-._~!$&'()*+,;=:", 8) + "@" : "")
+      s += r.pick([
+        () => urlPart(r, ALNUM + "-._~!$&'()*+,;=", 12),
+        () => chars(r, ALNUM, 1 + r.int(8)) + "." + r.pick(["org", "com", "de"]),
+        () => ipv4Text(r),
+        () => `[${ipv6Text(r)}]`,
+        () => `[${r.pick(["v", "V"])}${chars(r, ANY_HEX, 1 + r.int(3))}.${urlPart(r, ALNUM + ":", 6)}]`,
+      ])()
+      if (r.chance(0.3)) s += ":" + (r.chance(0.9) ? String(r.int(70000)) : "")
+      for (let n = r.int(4); n > 0; n--) s += "/" + urlPart(r, URL_CHARS, 8)
+      break
+    case 1:
+      s += "/" + (r.chance(0.7) ? urlPart(r, URL_CHARS, 8) : "")
+      break
+    case 2:
+      s += urlPart(r, URL_CHARS, 10)
+      for (let n = r.int(3); n > 0; n--) s += "/" + urlPart(r, URL_CHARS, 6)
+      break
+  }
+  if (r.chance(0.3)) s += "?" + urlPart(r, URL_CHARS + "/?", 12)
+  if (r.chance(0.2)) s += "#" + urlPart(r, URL_CHARS + "/?", 8)
+  return s
+}
+
+const ATEXT = ALNUM + "!#$%&'*+-/=?^_`{|}~"
+/** A domain label: mostly letters and digits with inner hyphens, sometimes 64 long or with a hyphen at an end. */
+const label = (r: Rng) =>
+  r.chance(0.95) ? chars(r, ALNUM, 1) + (r.chance(0.6) ? chars(r, ALNUM + "-", r.int(r.chance(0.97) ? 10 : 64)) + chars(r, ALNUM, 1) : "") : r.pick(["-a", "a-", "", "a".repeat(64)])
+
+/** An email address: a dot-atom, "@", labels; at and over the lengths of RFC 5321 now and then. */
+function emailText(r: Rng): string {
+  const local = r.chance(0.97)
+    ? Array.from({ length: 1 + r.int(3) }, () => chars(r, ATEXT, 1 + r.int(r.chance(0.95) ? 8 : 40))).join(".")
+    : r.pick(["", ".a", "a.", "a..b", '"a b"'])
+  const domain = r.chance(0.02) ? Array(4).fill("b".repeat(62)).join(".") + r.pick([".c", ".cd", ".cde"]) : Array.from({ length: 1 + r.int(r.chance(0.97) ? 3 : 8) }, () => label(r)).join(".")
+  return `${local}@${domain}`
+}
+
+/** A value of one of net's types: its text, a near miss, another type's text, or not that type's shape. */
+const netValue = (tag: string, text: (r: Rng) => string) => (r: Rng): string => {
+  const k = r.next()
+  const s = k < 0.55 ? text(r) : k < 0.9 ? nearText(r, text(r)) : r.pick([ipv4Text, ipv6Text, urlText, emailText])(r)
+  if (r.chance(0.94)) return call(r, tag, [quoted(r, s)])
+  return r.pick([
+    call(r, tag, []),
+    call(r, tag, [quoted(r, s), quoted(r, s)]),
+    call(r, r.pick(["Uri", "URL", "Ipv", "IP", "Mail"]), [quoted(r, s)]),
+    call(r, tag, [r.pick(OTHER_KINDS)]),
+    quoted(r, s),
+    tag,
+  ])
+}
+
 // ── generating: cases ────────────────────────────────────────
 
 const valueFor: Record<string, (r: Rng) => string> = {
@@ -453,6 +561,11 @@ const valueFor: Record<string, (r: Rng) => string> = {
   LatLng: (r) => latLng(r),
   BBox: bbox,
   Uuid: uuid,
+  Url: netValue("Url", urlText),
+  Email: netValue("Email", emailText),
+  Ipv4: netValue("Ipv4", ipv4Text),
+  Ipv6: netValue("Ipv6", ipv6Text),
+  Ip: netValue("Ip", (r) => (r.chance(0.5) ? ipv4Text(r) : ipv6Text(r))),
 }
 
 function generate(r: Rng, s: Suite): Case {

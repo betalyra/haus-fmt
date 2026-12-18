@@ -45,9 +45,10 @@ const OFFICIAL_SCOPE: &str = "@haus-fmt/";
 /// manifest takes one of these names must be byte for byte this package
 /// (`duplicate-package`), and any other name in the scope `@haus-fmt/` is
 /// no package's (`package-manifest`).
-pub(crate) const OFFICIAL: [(&str, &str, &str); 2] = [
+pub(crate) const OFFICIAL: [(&str, &str, &str); 3] = [
     ("@haus-fmt/money", include_str!("../official/money/package.haus"), include_str!("../official/money/schema.haus")),
     ("@haus-fmt/geo", include_str!("../official/geo/package.haus"), include_str!("../official/geo/schema.haus")),
+    ("@haus-fmt/net", include_str!("../official/net/package.haus"), include_str!("../official/net/schema.haus")),
 ];
 
 /// `package.haus`: `{ name: "@haus-fmt/money", version: "1.2.0" }`. Other
@@ -474,7 +475,7 @@ mod tests {
     #[test]
     fn the_official_packages_are_the_files_of_extensions() {
         let extensions = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
-        for ((name, manifest, schema), dir) in OFFICIAL.into_iter().zip(["money", "geo"]) {
+        for ((name, manifest, schema), dir) in OFFICIAL.into_iter().zip(["money", "geo", "net"]) {
             let read = |file: &str| fs::read_to_string(extensions.join(dir).join(file)).unwrap();
             assert_eq!((manifest, schema), (read("package.haus").as_str(), read("schema.haus").as_str()), "{dir}");
             assert_eq!(Manifest::parse(manifest).unwrap().name, name);

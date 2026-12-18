@@ -43,6 +43,25 @@ struct OfficialPackageTests {
         }
     }
 
+    /// @haus-fmt/net is built in: each of its types checks its rule,
+    /// decoding (rule-rejected, with the type's id) and encoding
+    /// (cannot-encode).
+    @Test func netIsBuiltIn() throws {
+        let schema = try HausSchema(parsing: "import @haus-fmt/net (Url, Email, Ipv4, Ipv6, Ip)")
+        let ok = try parse(#"Url("https://example.org/a?b#c")"#)
+        #expect(try schema.type("Url").decode(ok) == ok)
+        for (type, text) in [
+            ("Url", #"Url("example.org")"#), ("Email", #"Email("jan.@example.org")"#), ("Ipv4", #"Ipv4("01.2.3.4")"#),
+            ("Ipv6", #"Ipv6("fe80::1%eth0")"#), ("Ip", #"Ip("localhost")"#),
+        ] {
+            let value = try parse(text)
+            let error = #expect(throws: HausError.self) { try schema.type(type).decode(value) }
+            #expect(error?.code == .ruleRejected && error?.type == "@haus-fmt/net@1#\(type)", "\(text)")
+            let encoding = #expect(throws: HausError.self) { try schema.type(type).encode(value) }
+            #expect(encoding?.code == .cannotEncode, "\(text)")
+        }
+    }
+
     /// A rule sees the value the schema decoded, whatever codecs are set
     /// (spec/packages.md §6): Money(19.90, Bitcoin) is rejected with a looser
     /// codec for Currency; a BBox is accepted with a codec that changes

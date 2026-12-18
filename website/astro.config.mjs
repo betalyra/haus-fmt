@@ -162,6 +162,7 @@ export default defineConfig({
         { find: /^@haus-fmt\/haus\/internal$/, replacement: hausSrc('index.ts') },
         { find: /^@haus-fmt\/haus\/money$/, replacement: hausSrc('money.ts') },
         { find: /^@haus-fmt\/haus\/geo$/, replacement: hausSrc('geo.ts') },
+        { find: /^@haus-fmt\/haus\/net$/, replacement: hausSrc('net.ts') },
         { find: /^@haus-fmt\/haus\/uuid$/, replacement: hausSrc('uuid.ts') },
       ],
       dedupe: ['effect'],

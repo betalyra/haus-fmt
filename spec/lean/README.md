@@ -425,7 +425,7 @@ every check does):
 | `Codec.same_value` | Two codecs that both accept a value agree on what it is; they differ only in what they accept |
 | `Codec.decode_encode_of` | A codec whose host type keeps less (a `Date` for an `Instant`) still has decode, encode, decode, when what it writes is a value of the type that reads back as the same host value |
 
-The official packages' rules (`@haus-fmt/money`, `@haus-fmt/geo`) and
+The official packages' rules (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) and
 std/uuid's are written in the rule language in their schemas, like
 std/time's. The model has no Lean code of its own for them: the rule engine
 loads the live files, and [`Haus/RuleLang/Tests.lean`](Haus/RuleLang/Tests.lean)

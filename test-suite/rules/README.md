@@ -4,9 +4,9 @@ Tests for the rule language of [`spec/rules.md`](../../spec/rules.md), run by
 every implementation of it through its batch runner (Appendix A). The suite
 has two halves:
 
-- the schemas of `std/time`, `std/uuid`, `@haus-fmt/money` and `@haus-fmt/geo`
-  with their rules written inline, and cases for them, every `ok` and `bad`
-  example among them;
+- the schemas of `std/time`, `std/uuid`, `@haus-fmt/money`, `@haus-fmt/geo`
+  and `@haus-fmt/net` with their rules written inline, and cases for them,
+  every `ok` and `bad` example among them;
 - hand-written cases for the language itself: every limit of §7 on both sides
   of its edge, the order of load errors, the messages, whole values of any
   type (`values.batch`), and one case for each disagreement the spike's
@@ -41,7 +41,7 @@ no dependencies.
 |---|---|
 | `schemas/NAME.schema.haus` | the standard modules and official packages with their rules (below) |
 | `cases/NAME.batch` | test files: rules, cases and the expected output of a runner |
-| `candidates/NAME.rules` | candidate types for later packages (url, email, ip, …), checked by the TypeScript binding's tests (`rules-candidates.test.ts`), not part of the batch suite |
+| `candidates/NAME.rules` | candidate types for later packages (email, ipv4 and ipv6 became `@haus-fmt/net`), checked by the TypeScript binding's tests (`rules-candidates.test.ts`), not part of the batch suite |
 | `check.ts` | the runner harness |
 
 ### The `.batch` format
@@ -92,6 +92,7 @@ in a comment how they are built.
 | `std-uuid.batch` | 2 | 2 / 0 | 34 | `schemas/std-uuid.schema.haus`: 26 `String` lines; its 8 examples as `=` lines |
 | `money.batch` | 2 | 2 / 0 | 33 | `schemas/money.schema.haus`: 22 `@`/`String` lines; its 11 examples as `=` lines |
 | `geo.batch` | 1 | 1 / 0 | 42 | `schemas/geo.schema.haus`, `=` lines: its 19 examples, the vector failing at `$[1]`, NaN, `-0`, infinities, errors |
+| `net.batch` | 2 | 2 / 0 | 285 | `schemas/net.schema.haus`: 206 `String` lines (hand-picked from RFC 3986, RFC 4291, WHATWG HTML and RFC 5321, length first included); its 79 examples as `=` lines |
 | `limits-positions.batch` | 22 | 10 / 12 | 20 | 1024 and 256 positions (§7.3) |
 | `limits-pattern-nodes.batch` | 20 | 10 / 10 | 14 | 65,536 nodes of a pattern (§7.2) |
 | `limits-condition-nodes.batch` | 27 | 14 / 13 | 29 | 4096 nodes of a clause's conditions (§7.4) |
@@ -112,7 +113,7 @@ in a comment how they are built.
 | `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
 | `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
 | `clean-rooms.batch` | 44 | 18 / 26 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
-| **Total** | **538** | **221 / 317** | **1031** (296 `=`) | |
+| **Total** | **540** | **223 / 317** | **1316** (375 `=`) | |
 
 ## Where the expected output comes from
 
@@ -269,6 +270,7 @@ byte the live files:
 | `schemas/std-uuid.schema.haus` | `spec/std/uuid.schema.haus` |
 | `schemas/money.schema.haus` | `extensions/money/schema.haus` |
 | `schemas/geo.schema.haus` | `extensions/geo/schema.haus` |
+| `schemas/net.schema.haus` | `extensions/net/schema.haus` |
 
 Bindings' tests read the copies, so the suite is one folder. `check.ts`
 compares each copy with its live file before it runs the cases, and fails
@@ -302,6 +304,17 @@ deleted) and cover the rule rows of `test-suite/schema/time.cases.haus`.
   a `bad` example must fail at `$` (§10); it is a case of its own
   (`at $[1]`). Then extra cases: NaN, `-0`, the infinities, literals that
   round to a bound (`90.000000000000001`), and shape and syntax errors.
+- `net`: `String` lines picked by hand for each type: RFC 3986's own example
+  URIs, RFC 4291's IPv6 examples, the edges of each grammar (a `%` without
+  two hex digits, a zone id, IPvFuture, `dec-octet`'s leading zeros, a label
+  of 63 and 64 characters, the lengths of RFC 5321 at their edges, length
+  first at 15 and 45 characters) and what the standards leave out
+  (non-ASCII, quoted local parts, address literals). The expected lines are
+  the verdicts and messages of references written from the standards (RFC
+  3986 Appendix A as a regular expression, `node:net`, WHATWG's expression
+  with a dot-atom local part and RFC 5321's lengths), the same ones
+  `typescript/packages/haus/test/net.test.ts` fuzzes the rules against; the
+  generator is not in the repository, the cases are.
 - Every file: the schema's `ok` and `bad` examples, as `=` lines, in a
   section of their own (geo's in its one section), so a runner without `=`
   lines still runs the `String` lines.

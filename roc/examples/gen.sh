@@ -13,6 +13,7 @@ gen roc-std std/uuid --out ../package/StdUuid.roc
 # The official schema packages, as Roc packages, with their rules.
 gen roc-package ../../extensions/money --out ../../extensions/money/roc/HausFmtMoney.roc
 gen roc-package ../../extensions/geo --out ../../extensions/geo/roc/HausFmtGeo.roc
+gen roc-package ../../extensions/net --out ../../extensions/net/roc/HausFmtNet.roc
 
 # The examples, from the shared files in ../../examples.
 gen roc ../../examples/thread.schema.haus --module Thread --out quickstart/Thread.roc
@@ -62,6 +63,6 @@ for f in $lang/Ruled.roc $lang/Geo.roc $lang/StdTime.roc; do
   roc fmt "$f" >/dev/null
 done
 
-for f in ../package/StdTime.roc ../package/StdUuid.roc ../../extensions/money/roc/HausFmtMoney.roc ../../extensions/geo/roc/HausFmtGeo.roc quickstart/Thread.roc logs/Logs.roc order/Order.roc order/Typed.roc; do
+for f in ../package/StdTime.roc ../package/StdUuid.roc ../../extensions/money/roc/HausFmtMoney.roc ../../extensions/geo/roc/HausFmtGeo.roc ../../extensions/net/roc/HausFmtNet.roc quickstart/Thread.roc logs/Logs.roc order/Order.roc order/Typed.roc; do
   roc fmt "$f" >/dev/null
 done

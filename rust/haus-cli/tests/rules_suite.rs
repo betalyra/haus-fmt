@@ -67,9 +67,13 @@ fn write_tree(dir: &Path, files: &[Value]) {
 
 /// The official packages, as the command has them built in.
 fn official() -> Vec<Package> {
-    [(haus_money::MANIFEST, haus_money::SCHEMA), (haus_geo::MANIFEST, haus_geo::SCHEMA)]
-        .map(|(manifest, schema)| Package::make(manifest, schema).unwrap())
-        .into()
+    [
+        (haus_money::MANIFEST, haus_money::SCHEMA),
+        (haus_geo::MANIFEST, haus_geo::SCHEMA),
+        (haus_net::MANIFEST, haus_net::SCHEMA),
+    ]
+    .map(|(manifest, schema)| Package::make(manifest, schema).unwrap())
+    .into()
 }
 
 /// The case compiled: the packages the schema reaches (`name@version`, sorted), or the error.

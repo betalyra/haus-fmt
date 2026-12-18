@@ -74,7 +74,7 @@ types show five of them and say how many more.
   trees or plain data (`read_dir`, `read_folder`, `read_tree`, `make`; a
   tree is the names its top lists and a reader of its files, `dir_tree` or
   `files_tree`, checked as a directory is), the official packages
-  `@haus-fmt/money` and `@haus-fmt/geo` built in byte for byte (`Official`),
+  `@haus-fmt/money`, `@haus-fmt/geo` and `@haus-fmt/net` built in byte for byte (`Official`),
   their rules in their schemas; relative imports with the root option, links,
   exact spellings and the file checks of §13.3 (`compile`). A manifest with
   the field `rules` of packages.md 0.2 is `package-manifest` at the import

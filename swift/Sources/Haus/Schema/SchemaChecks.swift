@@ -221,6 +221,8 @@ func unknownTypeMessage(_ name: String) -> String {
         "unknown type \(name) (import it with: import @haus-fmt/money (\(name)), and install @haus-fmt/money with your package manager)"
     case "LatLng", "BBox":
         "unknown type \(name) (import it with: import @haus-fmt/geo (\(name)), and install @haus-fmt/geo with your package manager)"
+    case "Url", "Email", "Ipv4", "Ipv6", "Ip":
+        "unknown type \(name) (import it with: import @haus-fmt/net (\(name)), and install @haus-fmt/net with your package manager)"
     case "Uuid":
         "unknown type \(name) (import it with: import std/uuid (\(name)))"
     case _ where timeTypes.contains(name):

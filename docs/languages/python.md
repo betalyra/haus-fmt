@@ -52,7 +52,7 @@ s.decode("Order", '{ id: 7, lines: [{ sku: "TEA-01", qty: -1 }] }')
 
 ## Packages, rules and codecs
 
-The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built into `haus`, with their rules: `Money(44.40, Eur)` is rejected ([`rule-rejected`](/docs/errors#rule-rejected)) by `Currency`'s rule. Nothing is looked for: every other package is given, as a value or a directory.
+The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built into `haus`, with their rules: `Money(44.40, Eur)` is rejected ([`rule-rejected`](/docs/errors#rule-rejected)) by `Currency`'s rule. Nothing is looked for: every other package is given, as a value or a directory.
 
 ```python
 acme = haus.read_package("vendor/acme-ids")              # or haus.Package.make(manifest=…, schema=…)

@@ -2,8 +2,9 @@
 # publishes, in dependency order, every crate whose version isn't on crates.io
 # yet: bumping a version in a PR is the decision to release. The core crates
 # (haus-fmt, haus-fmt-schema, haus-fmt-build, haus-fmt-cli) share the version
-# in rust/Cargo.toml; the schema crates (haus-fmt-money, -geo) have
-# their own, which the npm release PR sets (typescript/scripts/sync-versions.mts).
+# in rust/Cargo.toml; the schema crates (haus-fmt-money, -geo, -net) have
+# their own, which the npm release PR sets (typescript/scripts/sync-versions.mts;
+# -net's is in its package.haus).
 #
 # Trusted publishing: crates-io-auth-action exchanges this workflow's OIDC token
 # for a crates.io token that lives 30 minutes, so no token is stored. Each crate
@@ -31,7 +32,7 @@ concurrency:
 
 env:
   # The published crates, each after the ones it depends on.
-  CRATES: "haus-fmt haus-fmt-schema haus-fmt-build haus-fmt-cli haus-fmt-money haus-fmt-geo"
+  CRATES: "haus-fmt haus-fmt-schema haus-fmt-build haus-fmt-money haus-fmt-geo haus-fmt-net haus-fmt-cli"
   # crates.io asks API clients to say who they are.
   USER_AGENT: "haus-fmt release workflow (github.com/betalyra/haus-fmt)"
 

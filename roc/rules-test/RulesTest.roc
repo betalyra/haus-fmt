@@ -11,6 +11,7 @@ import haus.StdUuid
 import haus.Value
 import money.HausFmtMoney
 import geo.HausFmtGeo
+import net.HausFmtNet
 import travel.HausTestTravel
 import Travel
 
@@ -81,6 +82,110 @@ RulesTest := [].{
 		(False, "Uuid(\"\")"),
 	]
 
+	## The examples of `@haus-fmt/net@1#Ipv4`.
+	ipv4 : List((Bool, Str))
+	ipv4 = [
+		(True, "Ipv4(\"192.0.2.1\")"),
+		(True, "Ipv4(\"0.0.0.0\")"),
+		(True, "Ipv4(\"255.255.255.255\")"),
+		(True, "Ipv4(\"10.0.0.255\")"),
+		(False, "Ipv4(\"256.0.0.1\")"),
+		(False, "Ipv4(\"01.2.3.4\")"),
+		(False, "Ipv4(\"1.2.3\")"),
+		(False, "Ipv4(\"1.2.3.4.5\")"),
+		(False, "Ipv4(\"1.2.3.4 \")"),
+		(False, "Ipv4(\"0x7f.0.0.1\")"),
+		(False, "Ipv4(\"\")"),
+	]
+
+	## The examples of `@haus-fmt/net@1#Ipv6`.
+	ipv6 : List((Bool, Str))
+	ipv6 = [
+		(True, "Ipv6(\"2001:db8::ff00:42:8329\")"),
+		(True, "Ipv6(\"2001:0DB8:0000:0000:0000:ff00:0042:8329\")"),
+		(True, "Ipv6(\"::\")"),
+		(True, "Ipv6(\"::1\")"),
+		(True, "Ipv6(\"fe80::\")"),
+		(True, "Ipv6(\"::ffff:192.0.2.128\")"),
+		(True, "Ipv6(\"1:2:3:4:5:6:7:8\")"),
+		(False, "Ipv6(\"2001:db8::ff00::8329\")"),
+		(False, "Ipv6(\"1:2:3:4:5:6:7:8:9\")"),
+		(False, "Ipv6(\"1:2:3:4:5:6:7\")"),
+		(False, "Ipv6(\"fe80::1%eth0\")"),
+		(False, "Ipv6(\"::ffff:192.0.2.256\")"),
+		(False, "Ipv6(\"12345::\")"),
+		(False, "Ipv6(\"[::1]\")"),
+		(False, "Ipv6(\":::\")"),
+		(False, "Ipv6(\"\")"),
+	]
+
+	## The examples of `@haus-fmt/net@1#Ip`.
+	ip : List((Bool, Str))
+	ip = [
+		(True, "Ip(\"192.0.2.1\")"),
+		(True, "Ip(\"2001:db8::1\")"),
+		(True, "Ip(\"::\")"),
+		(True, "Ip(\"::ffff:192.0.2.1\")"),
+		(False, "Ip(\"256.0.0.1\")"),
+		(False, "Ip(\"2001:db8::1::\")"),
+		(False, "Ip(\"fe80::1%eth0\")"),
+		(False, "Ip(\"localhost\")"),
+		(False, "Ip(\"\")"),
+	]
+
+	## The examples of `@haus-fmt/net@1#Url`.
+	url : List((Bool, Str))
+	url = [
+		(True, "Url(\"https://example.org\")"),
+		(True, "Url(\"https://example.org/a/b?q=1&r=%C3%A9#top\")"),
+		(True, "Url(\"http://user:pass@example.org:8080/\")"),
+		(True, "Url(\"http://[2001:db8::1]:80/\")"),
+		(True, "Url(\"http://192.0.2.1/\")"),
+		(True, "Url(\"mailto:jan@example.org\")"),
+		(True, "Url(\"urn:isbn:9780306406157\")"),
+		(True, "Url(\"file:///etc/hosts\")"),
+		(True, "Url(\"HTTPS://EXAMPLE.ORG/\")"),
+		(True, "Url(\"http://[v1.fe80::a+en1]/\")"),
+		(True, "Url(\"tel:+1-201-555-0123\")"),
+		(True, "Url(\"a:\")"),
+		(False, "Url(\"example.org\")"),
+		(False, "Url(\"//example.org/a\")"),
+		(False, "Url(\"/a/b\")"),
+		(False, "Url(\"https://exa mple.org\")"),
+		(False, "Url(\"https://example.org/%zz\")"),
+		(False, "Url(\"https://example.org/%4\")"),
+		(False, "Url(\"http://[::1%eth0]/\")"),
+		(False, "Url(\"http://[2001:db8::1/\")"),
+		(False, "Url(\"https://example.org/ü\")"),
+		(False, "Url(\"1http://x\")"),
+		(False, "Url(\"http://a:b:c/\")"),
+		(False, "Url(\"https://example.org/a#b#c\")"),
+		(False, "Url(\"\")"),
+	]
+
+	## The examples of `@haus-fmt/net@1#Email`.
+	email : List((Bool, Str))
+	email = [
+		(True, "Email(\"jan@example.org\")"),
+		(True, "Email(\"first.last+tag@sub.example.co.uk\")"),
+		(True, "Email(\"jan@localhost\")"),
+		(True, "Email(\"!#$%&'*+-/=?^_`{|}~@example.org\")"),
+		(True, "Email(\"a@b-c.d1\")"),
+		(False, "Email(\"jan@-example.org\")"),
+		(False, "Email(\"jan@example-.org\")"),
+		(False, "Email(\"jan.@example.org\")"),
+		(False, "Email(\".jan@example.org\")"),
+		(False, "Email(\"j..an@example.org\")"),
+		(False, "Email(\"jan\")"),
+		(False, "Email(\"jan@\")"),
+		(False, "Email(\"@example.org\")"),
+		(False, "Email(\"jan@example..org\")"),
+		(False, "Email(\"jan@ex ample.org\")"),
+		(False, "Email(\"\\\"jan\\\"@example.org\")"),
+		(False, "Email(\"jan@[192.0.2.1]\")"),
+		(False, "Email(\"jän@example.org\")"),
+	]
+
 	## The same travel as rust/haus-build-tests/tests/rules.rs.
 	travel : Str
 	travel =
@@ -96,6 +201,11 @@ encoded_text = |x, encode| Encode.to_str(Encode.value(x, encode)?)
 expect RulesTest.failures("@haus-fmt/money@1#Currency", RulesTest.currency, HausFmtMoney.decode_currency, HausFmtMoney.encode_currency) == []
 expect RulesTest.failures("@haus-fmt/geo@1#LatLng", RulesTest.lat_lng, HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng) == []
 expect RulesTest.failures("@haus-fmt/geo@1#BBox", RulesTest.b_box, HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box) == []
+expect RulesTest.failures("@haus-fmt/net@1#Url", RulesTest.url, HausFmtNet.decode_url, HausFmtNet.encode_url) == []
+expect RulesTest.failures("@haus-fmt/net@1#Email", RulesTest.email, HausFmtNet.decode_email, HausFmtNet.encode_email) == []
+expect RulesTest.failures("@haus-fmt/net@1#Ipv4", RulesTest.ipv4, HausFmtNet.decode_ipv4, HausFmtNet.encode_ipv4) == []
+expect RulesTest.failures("@haus-fmt/net@1#Ipv6", RulesTest.ipv6, HausFmtNet.decode_ipv6, HausFmtNet.encode_ipv6) == []
+expect RulesTest.failures("@haus-fmt/net@1#Ip", RulesTest.ip, HausFmtNet.decode_ip, HausFmtNet.encode_ip) == []
 expect RulesTest.failures("std/uuid#Uuid", RulesTest.uuid, StdUuid.decode_uuid, StdUuid.encode_uuid) == []
 
 # A Money has no rule of its own: its currency's rejects, at its place.

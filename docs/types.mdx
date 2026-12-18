@@ -74,8 +74,13 @@ Everything else is a schema package: an ordinary schema file, `schema.haus`, wit
 |---|---|---|
 | [`@haus-fmt/money`](https://github.com/betalyra/haus-fmt/tree/main/extensions/money) | `Money`, `Currency` | a currency is three letters A–Z, the form of an ISO 4217 code |
 | [`@haus-fmt/geo`](https://github.com/betalyra/haus-fmt/tree/main/extensions/geo) | `LatLng`, `BBox` | latitude and longitude in range; a box's south edge not north of its north edge |
+| [`@haus-fmt/net`](https://github.com/betalyra/haus-fmt/tree/main/extensions/net) | `Url`, `Email`, `Ipv4`, `Ipv6`, `Ip` | an absolute URI (RFC 3986); an email address (WHATWG HTML, the local part a dot-atom, RFC 5321's lengths); IPv4 without leading zeros, IPv6 in RFC 4291's text forms, no zone id |
 
-The schema says a `Money` is a `Decimal` and a `Currency`, and the rule of `Currency` says a currency is three capital letters, the form of an ISO 4217 code. It doesn't check that the code is assigned: the list changes, and which currencies you take (your shop's list, BTC) is your choice, made in your own code or with a type of your own. So `Money(19.90, XYZ)` decodes, and `Money(19.90, Eur)` is `rule-rejected`. Every binding checks the rules, always, with its rule engine, and the conformance suite runs every official schema's rules through each one.
+The schema says a `Money` is a `Decimal` and a `Currency`, and the rule of `Currency` says a currency is three capital letters, the form of an ISO 4217 code. It doesn't check that the code is assigned: the list changes, and which currencies you take (your shop's list, BTC) is your choice, made in your own code or with a type of your own. So `Money(19.90, XYZ)` decodes, and `Money(19.90, Eur)` is `rule-rejected`.
+
+`@haus-fmt/net`'s types are strings in a tag, checked by the syntax of their standards only: nothing is looked up, nothing is normalised. `Url("https://example.org/")` and `Url("urn:isbn:9780306406157")` decode, `Url("example.org")` (no scheme) and `Url("https://example.org/a b")` don't; `Email("jan.@example.org")` is `rule-rejected`, and so is `Ip("fe80::1%eth0")`. `HTTP://Example.org` and `http://example.org` are both valid and stay two values.
+
+Every binding checks the rules, always, with its rule engine, and the conformance suite runs every official schema's rules through each one.
 
 An import can name the major version it expects: `import @haus-fmt/money@1 (Money)`.
 
@@ -120,16 +125,16 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 
 ### std/time and the official packages
 
-| | std/time | std/time, other host types | `@haus-fmt/money`, `@haus-fmt/geo` |
+| | std/time | std/time, other host types | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net` |
 |---|---|---|---|
 | TypeScript | `string`, the checked text | a codec of your own: `Codec.make(StdTime.Instant, …)` to a `Date` (lossy), set with `Schema.withCodec` | built in, rules always checked: the same values, checked |
-| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | built in, rules always checked; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `geoTypes` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox` |
-| Rust | `haus::time::Date`, …: the checked text | a codec of your own (to `jiff`, say) | `MoneyCodec` → `MoneyValue`, `CurrencyCodec` → `CurrencyCode`, `LatLngCodec` → `Point`, `BBoxCodec` → `Bounds` |
+| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | built in, rules always checked; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `geoTypes` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox`, `netAsStrings` (`@haus-fmt/effect/net`) → `string` |
+| Rust | `haus::time::Date`, …: the checked text | a codec of your own (to `jiff`, say) | `MoneyCodec` → `MoneyValue`, `CurrencyCodec` → `CurrencyCode`, `LatLngCodec` → `Point`, `BBoxCodec` → `Bounds`; `haus_net::Url`, …: the checked text |
 | Python | `str`, the checked text | `schema.date_as_date` → `datetime.date`, `schema.instant_as_datetime` → `datetime.datetime` (lossy) | built into `haus`, rules always checked: the same values, a currency as `"EUR"` |
-| Go | the checked `haus.Value` | `schema.InstantTime` → `time.Time` (lossy) | `money.MoneyCodec` → `money.Money`, `money.CurrencyCodec` → `money.Currency`, `geo.LatLngCodec` → `geo.LatLng`, `geo.BBoxCodec` → `geo.BBox` |
+| Go | the checked `haus.Value` | `schema.InstantTime` → `time.Time` (lossy) | `money.MoneyCodec` → `money.Money`, `money.CurrencyCodec` → `money.Currency`, `geo.LatLngCodec` → `geo.LatLng`, `geo.BBoxCodec` → `geo.BBox`; net's, the checked `haus.Value` |
 | Swift | `String`, the checked text | a `SchemaCodec` of your own (Foundation's `Date`, say) | built in, rules always checked: the same values, checked |
 | JVM | `String`, the checked text | `LocalDate`, `YearMonth`, `LocalTime`, `LocalDateTime`, `Instant`, `OffsetDateTime`, `ZoneId` (lossy) | built in, rules always checked; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
-| Roc | `Str`, the checked text | a codec module of your own | the generated modules `HausFmtMoney`, `HausFmtGeo`, rules always checked: `Money(Str, Currency)`, the amount's exact literal, `LatLng(F64, F64)`, `BBox(LatLng, LatLng)`; other host types with a codec module of your own |
+| Roc | `Str`, the checked text | a codec module of your own | the generated modules `HausFmtMoney`, `HausFmtGeo`, `HausFmtNet`, rules always checked: `Money(Str, Currency)`, the amount's exact literal, `LatLng(F64, F64)`, `BBox(LatLng, LatLng)`, `Url(Str)`, …; other host types with a codec module of your own |
 | Zig | `Decoded`, the checked text | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules always checked (`haus.rules`): the same values, checked |
 
 | | `std/uuid` |

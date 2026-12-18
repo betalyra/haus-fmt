@@ -7,10 +7,10 @@ rules, and each line of `DIR/k.cases` (`TYPE HEX`, `@TYPE HEX`, `=TYPE HEX`) che
 
 `rule_runner.py FILE` (fuzz/README.md, "Rules"): reads lines `TYPE HEX` (a value's haus text as
 hex-encoded UTF-8), decodes the value with its type, built into `haus` with its rule in the rule
-language (Money and Currency of @haus-fmt/money, LatLng and BBox of @haus-fmt/geo, Uuid of std/uuid), encodes the
-result, and prints one line each: `ok <canonical form>` or `err <place> <code> <reason>` (`-` for an
-input that isn't one value). Encoding what was decoded must work, so an encode error is printed as
-`crash …`.
+language (Money and Currency of @haus-fmt/money, LatLng and BBox of @haus-fmt/geo, Url, Email, Ipv4, Ipv6
+and Ip of @haus-fmt/net, Uuid of std/uuid), encodes the result, and prints one line each:
+`ok <canonical form>` or `err <place> <code> <reason>` (`-` for an input that isn't one value). Encoding what
+was decoded must work, so an encode error is printed as `crash …`.
 """
 
 from __future__ import annotations
@@ -46,9 +46,11 @@ def run_batch(directory: Path, count: int, out: TextIO) -> None:
 def schemas() -> dict[str, SchemaType]:
     """Each type with a rule, from the official packages and std/uuid, built in, with their rules."""
     s = haus.compile(
-        "import @haus-fmt/money (Money, Currency)\nimport @haus-fmt/geo (LatLng, BBox)\nimport std/uuid (Uuid)"
+        "import @haus-fmt/money (Money, Currency)\nimport @haus-fmt/geo (LatLng, BBox)\n"
+        "import @haus-fmt/net (Url, Email, Ipv4, Ipv6, Ip)\nimport std/uuid (Uuid)"
     )
-    return {name: s[name] for name in ("Money", "Currency", "LatLng", "BBox", "Uuid")}
+    names = ("Money", "Currency", "LatLng", "BBox", "Url", "Email", "Ipv4", "Ipv6", "Ip", "Uuid")
+    return {name: s[name] for name in names}
 
 
 def outcome(types: dict[str, SchemaType], line: str) -> str:

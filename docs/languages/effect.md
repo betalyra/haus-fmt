@@ -82,7 +82,7 @@ Or import them: with [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/t
 
 ## Packages and rules
 
-The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in. Nothing is looked for: every other package is given, as a directory (`Haus.readSources(path, { packages, folders })`, `Haus.readPackage`) or a value (`Haus.Package.make({ manifest, schema })`), with `Haus.Sources.withPackage`. Two different packages with one name fail the compile ([`duplicate-package`](/docs/errors#duplicate-package)), imported or not; a name in the scope `@haus-fmt/` that isn't built in is [`package-manifest`](/docs/errors#package-manifest).
+The standard modules (`std/time`, `std/uuid`) and the official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in. Nothing is looked for: every other package is given, as a directory (`Haus.readSources(path, { packages, folders })`, `Haus.readPackage`) or a value (`Haus.Package.make({ manifest, schema })`), with `Haus.Sources.withPackage`. Two different packages with one name fail the compile ([`duplicate-package`](/docs/errors#duplicate-package)), imported or not; a name in the scope `@haus-fmt/` that isn't built in is [`package-manifest`](/docs/errors#package-manifest).
 
 ```ts
 const acme = yield* Haus.readPackage("vendor/acme")
@@ -121,7 +121,7 @@ A `HausCodecRejected` is at the codec's type's place, with its `type` and your e
 
 ## What else you need to know
 
-**Codecs** go with the decoder: `Haus.decode(schemas.Order!, cents)(text)`. The modules `@haus-fmt/effect/money` and `/geo` (the official packages, with their package values) and `/uuid` (std/uuid) export codecs for host types, which carry no rules: `currencyAsString`, `geoTypes`, `uuidAsString`.
+**Codecs** go with the decoder: `Haus.decode(schemas.Order!, cents)(text)`. The modules `@haus-fmt/effect/money`, `/geo` and `/net` (the official packages, with their package values) and `/uuid` (std/uuid) export codecs for host types, which carry no rules: `currencyAsString`, `geoTypes`, `netAsStrings`, `uuidAsString`.
 
 - **Lossy types, by choice.** `Haus.DecimalAsBigDecimal` gives a `BigDecimal`, `Haus.InstantAsDateTime` a `DateTime.Utc`. Encoding them back can write another value with another hash, so they are opt-in.
 - **Streams.** `Haus.decodeStream(Event)(response.body!)` is a `Stream<Event, HausError>`; `Haus.encodeStream(Event)(events)` writes one value per chunk. [Logs and streams](/docs/tours/streams)

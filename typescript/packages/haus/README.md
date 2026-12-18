@@ -171,7 +171,7 @@ standard modules by theirs: `import std/uuid (Uuid)`. Nothing is ever looked
 for (no `node_modules` search): a compile has
 
 - the **standard modules** (`std/time`, `std/uuid`), built in;
-- the **official packages** (`@haus-fmt/money`, `@haus-fmt/geo`), built in.
+- the **official packages** (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`), built in.
   A copy given must be the built-in one byte for byte, else
   `duplicate-package`;
 - packages given **as values**: `Sources.withPackage(pkg)`, a library's
@@ -309,7 +309,7 @@ Result.match(parse("Heartbeat\n{ at: 1 }"), {
 |---|---|
 | `@haus-fmt/haus` | everything above |
 | `@haus-fmt/haus/node` | `nodeFiles`: file access for Node and Bun (`node:fs`), the only module that imports `node:*` |
-| `@haus-fmt/haus/money`, `/geo`, `/uuid` | the official packages' values and handles, and std/uuid's handle |
+| `@haus-fmt/haus/money`, `/geo`, `/net`, `/uuid` | the official packages' values and handles, and std/uuid's handle |
 | `@haus-fmt/haus/internal` | the internals for first-party tools (Effect, the import tool, the editor); not a stable API |
 
 Typed `.haus` imports: [`@haus-fmt/import`](../import). Effect: [`@haus-fmt/effect`](../effect).

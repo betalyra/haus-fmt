@@ -41,7 +41,11 @@ TEXT_SCHEMA_ID: Final = "./schema"
 """The id of a schema compiled from text with no file name (spec §13.3, packages.identity.text-schema): its types
 are `./schema#Root`, `./schema#Order`."""
 
-OFFICIAL_DIRECTORIES: Final[Mapping[str, str]] = {"@haus-fmt/money": "money", "@haus-fmt/geo": "geo"}
+OFFICIAL_DIRECTORIES: Final[Mapping[str, str]] = {
+    "@haus-fmt/money": "money",
+    "@haus-fmt/geo": "geo",
+    "@haus-fmt/net": "net",
+}
 """The official packages (packages.md §3) and where each one's `package.haus` and `schema.haus` are in
 `haus/_official/`: byte for byte the files of `extensions/<name>/` at the version this library ships. Their
 rules are in their schemas (packages.md §6)."""

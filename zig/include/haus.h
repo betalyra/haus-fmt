@@ -274,9 +274,10 @@ typedef struct haus_build_options {
 /* Builds the schema of the schema file at the path entry, with what it
  * imports (spec §13.3, packages.md). options may be NULL. This binding
  * never looks in node_modules: packages are the ones given, and the
- * official packages (@haus-fmt/money, @haus-fmt/geo) are built in. Every
- * schema's rules, a package's too (in its schema.haus), are checked when
- * decoding, encoding and checking with the schema's types ("rule-rejected").
+ * official packages (@haus-fmt/money, @haus-fmt/geo, @haus-fmt/net) are
+ * built in. Every schema's rules, a package's too (in its schema.haus), are
+ * checked when decoding, encoding and checking with the schema's types
+ * ("rule-rejected").
  * A manifest with the rules field of packages 0.2 is "package-manifest".
  * Types of a package have the ids "@org/name@N#Name" (also when entry is
  * a package's schema.haus); those of other files "./path/from/root#Name",

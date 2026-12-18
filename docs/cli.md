@@ -82,7 +82,7 @@ file can't make `haus check` read another file. Comments in it mean nothing.
 
 Imports in schemas resolve as in the other bindings: `std/time` and
 `std/uuid`, files next to the schema (`import ./common (Address)`), and
-schema packages. The official packages (`@haus-fmt/money`, `@haus-fmt/geo`)
+schema packages. The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`)
 are built in: `import @haus-fmt/money (Money)` needs no option. `haus check`
 checks the rules of every schema it loads, as every binding does: those of
 `std/time` and `std/uuid`, of a package, and of your own files.

@@ -1,6 +1,6 @@
 /**
  * The rules suite (test-suite/rules/) through the real decode path: the
- * suite's schemas of std/time, std/uuid, @haus-fmt/money and @haus-fmt/geo
+ * suite's schemas of std/time, std/uuid, @haus-fmt/money, @haus-fmt/geo and @haus-fmt/net
  * are byte for byte the live files (test-suite/rules/check.ts), which this
  * library has built in (official.test.ts), so the suite's cases run on the
  * built-in modules and packages, imported as any schema imports them. Every
@@ -29,6 +29,7 @@ const SUITE = {
   "std-uuid": { module: "std/uuid", id: "std/uuid", types: ["Uuid"] },
   money: { module: "@haus-fmt/money", id: "@haus-fmt/money@1", types: ["Money", "Currency"] },
   geo: { module: "@haus-fmt/geo", id: "@haus-fmt/geo@1", types: ["LatLng", "BBox"] },
+  net: { module: "@haus-fmt/net", id: "@haus-fmt/net@1", types: ["Url", "Email", "Ipv4", "Ipv6", "Ip"] },
 } as const
 type Name = keyof typeof SUITE
 

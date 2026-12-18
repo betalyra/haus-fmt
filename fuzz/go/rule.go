@@ -2,7 +2,7 @@ package main
 
 // The rule fuzzer (`rules.ts`): lines `TYPE HEX` (a value's haus text
 // as hex UTF-8). The value is decoded with the type of its official package
-// (@haus-fmt/money, @haus-fmt/geo) or standard module (std/uuid), built into
+// (@haus-fmt/money, @haus-fmt/geo, @haus-fmt/net) or standard module (std/uuid), built into
 // package schema with its rules in the rule language, which the rule engine
 // checks, and with the codecs of ext/money (MoneyCodec, CurrencyCodec) and
 // ext/geo (LatLngCodec, BBoxCodec), which run after the rules; what was decoded is encoded
@@ -29,6 +29,7 @@ func ruleTypes() (map[string]schema.Type, error) {
 	}{
 		{"@haus-fmt/money", []string{"Money", "Currency"}, []schema.Codec{money.MoneyCodec, money.CurrencyCodec}},
 		{"@haus-fmt/geo", []string{"LatLng", "BBox"}, []schema.Codec{geo.LatLngCodec, geo.BBoxCodec}},
+		{"@haus-fmt/net", []string{"Url", "Email", "Ipv4", "Ipv6", "Ip"}, nil},
 		{"std/uuid", []string{"Uuid"}, nil},
 	}
 	for _, p := range packages {

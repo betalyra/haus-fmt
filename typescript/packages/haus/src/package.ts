@@ -9,7 +9,7 @@
  *
  * A library that publishes a schema package exports one (a *bundle*); a
  * program gives it to a compile (`Sources.withPackage`). The official
- * packages (`@haus-fmt/money`, `@haus-fmt/geo`) are built in: nothing gives
+ * packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in: nothing gives
  * them, and a copy given must be the built-in one byte for byte.
  */
 import { quoteText } from "./chars.js"
@@ -27,7 +27,7 @@ const MAX_NAME = 214
 /** The scope of the official packages (core §13.3 `name`, packages.md §3): no other package may have a name in it. */
 const RESERVED_SCOPE = "@haus-fmt/"
 /** The official packages this library has built in (official.ts): the only names in `@haus-fmt/`. */
-export const OFFICIAL_NAMES: ReadonlySet<string> = new Set(["@haus-fmt/money", "@haus-fmt/geo"])
+export const OFFICIAL_NAMES: ReadonlySet<string> = new Set(["@haus-fmt/money", "@haus-fmt/geo", "@haus-fmt/net"])
 /** A semantic version (SemVer 2.0), with pre-release and build. ASCII digits only. */
 export const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/
 

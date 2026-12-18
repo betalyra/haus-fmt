@@ -176,7 +176,8 @@ above.
 
 The same idea for the rules of the official schemas (spec/packages.md §6,
 spec/rules.md): `Money` and `Currency` of `@haus-fmt/money`, `LatLng` and
-`BBox` of `@haus-fmt/geo`, and `Uuid` of `std/uuid`, their rules in the rule
+`BBox` of `@haus-fmt/geo`, `Url`, `Email`, `Ipv4`, `Ipv6` and `Ip` of
+`@haus-fmt/net`, and `Uuid` of `std/uuid`, their rules in the rule
 language in their schemas. Generated values and near misses of each type are
 decoded as whole values (rules.md Appendix A, `=TYPE HEX`) with the suite's
 copies of the schemas (`test-suite/rules/schemas/`, byte for byte the live
@@ -211,8 +212,16 @@ and variant, the nil and the max UUID, and near misses of them (uppercase
 digits, one or all; a character that is no lowercase digit, non-ASCII digits
 and hyphens among them; hyphens moved, missing or replaced; one character
 more or less; braces, `urn:uuid:`, space around), some characters written as
-escapes. Near misses: the wrong number of
-arguments, record payloads, other tags, other kinds of values, the other type
+escapes. For `@haus-fmt/net`'s types: URIs of several schemes with an
+authority (a name, an IPv4 address, an IPv6 or IPvFuture literal in brackets,
+userinfo, a port), a path, a query and a fragment, percent-encodings good and
+bad; dot-atom addresses with labels at and over 63 characters and domains at
+the lengths of RFC 5321; IPv4 octets with leading zeros and out of range;
+IPv6 texts of up to ten groups with `::` none, once or twice, IPv4 tails and
+zone ids; each also as a near miss (a character removed, doubled or replaced
+by one a URL, an address or an IP never takes) or as another type's text,
+some characters written as escapes. Near misses: the wrong number of
+arguments), record payloads, other tags, other kinds of values, the other type
 of the schema; a few are mutated as text.
 
 Compared, line by line, with the first runner (Lean's model when it is

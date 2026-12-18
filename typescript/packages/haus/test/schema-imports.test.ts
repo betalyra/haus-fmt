@@ -35,6 +35,8 @@ describe("missing imports", () => {
     expect(moduleOfType("Instant")).toBe("std/time")
     expect(moduleOfType("Currency")).toBe("@haus-fmt/money")
     expect(moduleOfType("BBox")).toBe("@haus-fmt/geo")
+    expect(moduleOfType("Url")).toBe("@haus-fmt/net")
+    expect(schemaError("type A = { home: Url }").missingImport).toEqual({ module: "@haus-fmt/net", name: "Url" })
     expect(moduleOfType("Strin")).toBeUndefined()
   })
 

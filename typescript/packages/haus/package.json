@@ -36,6 +36,10 @@
       "types": "./dist/geo.d.ts",
       "default": "./dist/geo.js"
     },
+    "./net": {
+      "types": "./dist/net.d.ts",
+      "default": "./dist/net.js"
+    },
     "./uuid": {
       "types": "./dist/uuid.d.ts",
       "default": "./dist/uuid.js"

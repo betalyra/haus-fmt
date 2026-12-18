@@ -1,0 +1,25 @@
+[package]
+name = "haus-fmt-net"
+version = "1.0.0"
+description = "@haus-fmt/net: URLs, email addresses and IP addresses (a haus schema package)"
+edition = "2024"
+license = "MIT"
+readme = "README.rust.md"
+repository = "https://github.com/betalyra/haus-fmt"
+homepage = "https://haus-fmt.org"
+# Tested with the Rust workspace (cargo test --workspace in rust/).
+workspace = "../../rust"
+# Its library name: tells crates that depend on this one where its schema is,
+# and which crate has its types (haus_build::package).
+links = "haus_net"
+include = ["/Cargo.toml", "/build.rs", "/src", "/package.haus", "/schema.haus", "/README.rust.md"]
+
+# Imported as haus_net (the crate is haus-fmt-net: crates.io has no scopes).
+[lib]
+name = "haus_net"
+
+[dependencies]
+haus = { package = "haus-fmt", path = "../../rust/haus", version = "0.3.0" }
+
+[build-dependencies]
+haus-fmt-build = { path = "../../rust/haus-build", version = "0.3.0" }

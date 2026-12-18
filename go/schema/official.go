@@ -5,9 +5,9 @@ import (
 	"path"
 )
 
-// The official packages (spec/packages.md §3): @haus-fmt/money and
-// @haus-fmt/geo, built into every compile, their rules with them (in their
-// schemas, spec/packages.md §6). Their texts are byte for byte the files of
+// The official packages (spec/packages.md §3): @haus-fmt/money,
+// @haus-fmt/geo and @haus-fmt/net, built into every compile, their rules
+// with them (in their schemas, spec/packages.md §6). Their texts are byte for byte the files of
 // the repository's extensions/ at the version this library ships
 // (std_test.go checks it).
 
@@ -17,7 +17,7 @@ var officialFiles embed.FS
 // official is the built-in packages, by name.
 var official = func() map[string]*pkgData {
 	out := map[string]*pkgData{}
-	for _, dir := range []string{"money", "geo"} {
+	for _, dir := range []string{"money", "geo", "net"} {
 		read := func(name string) string {
 			b, err := officialFiles.ReadFile(path.Join("official", dir, name))
 			if err != nil {
@@ -37,7 +37,7 @@ var official = func() map[string]*pkgData {
 }()
 
 // Official returns the official package called name, built into this
-// library ("@haus-fmt/money", "@haus-fmt/geo"), and whether there is one.
+// library ("@haus-fmt/money", "@haus-fmt/geo", "@haus-fmt/net"), and whether there is one.
 // Every compile has them without being given them.
 func Official(name string) (Package, bool) {
 	d, ok := official[name]

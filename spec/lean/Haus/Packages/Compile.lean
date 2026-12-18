@@ -294,6 +294,8 @@ private def ordersText : Text := (utf8 orders.schema).getD []
 #guard stdCost "std/uuid" == 3790
 #guard (official.find? (·.name == "@haus-fmt/money")).map (fun b => (loadWithFrom 0 [] b.schema.toList).toOption.map (·.2)) ==
   some (some 22)
+#guard (official.find? (·.name == "@haus-fmt/net")).map (fun b => (loadWithFrom 0 [] b.schema.toList).toOption.map (·.2)) ==
+  some (some 1743425)
 #guard stdReached [ordersText] == []
 -- The cost so far carries over: a package loaded on top of a cost near the budget is over it.
 #guard (checkPackageFrom [codes, orders] 0 orders).toOption.isSome

@@ -6,7 +6,11 @@
 use haus_schema::Package;
 
 /// The official packages' files: manifest and schema.
-const FILES: [(&str, &str); 2] = [(haus_money::MANIFEST, haus_money::SCHEMA), (haus_geo::MANIFEST, haus_geo::SCHEMA)];
+const FILES: [(&str, &str); 3] = [
+    (haus_money::MANIFEST, haus_money::SCHEMA),
+    (haus_geo::MANIFEST, haus_geo::SCHEMA),
+    (haus_net::MANIFEST, haus_net::SCHEMA),
+];
 
 /// The official packages, as values.
 pub(crate) fn packages() -> Vec<Package> {
@@ -22,7 +26,7 @@ mod tests {
     #[test]
     fn the_official_packages_are_the_files_of_extensions() {
         let extensions = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
-        for ((manifest, schema), dir) in super::FILES.into_iter().zip(["money", "geo"]) {
+        for ((manifest, schema), dir) in super::FILES.into_iter().zip(["money", "geo", "net"]) {
             let read = |file: &str| std::fs::read_to_string(extensions.join(dir).join(file)).unwrap();
             assert_eq!((manifest, schema), (read("package.haus").as_str(), read("schema.haus").as_str()), "{dir}");
         }

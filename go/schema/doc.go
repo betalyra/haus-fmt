@@ -7,7 +7,7 @@
 // [ReadPackages] read packages, and [NewSources] and [NewPackage] make the
 // same from plain data. [Compile] reads no file: it is given the sources and
 // the packages ([WithPackage]); the standard modules std/time and std/uuid
-// and the official packages @haus-fmt/money and @haus-fmt/geo are built in.
+// and the official packages @haus-fmt/money, @haus-fmt/geo and @haus-fmt/net are built in.
 // [Parse] compiles a schema from text. Every rule of spec §14 and §13.3 is
 // checked when a schema is compiled, and the rules of its types
 // (spec/rules.md) are loaded, so a [Schema] decodes in time linear in the

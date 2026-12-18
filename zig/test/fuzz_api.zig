@@ -15,7 +15,7 @@
 //!                                  (type names sorted, joined by `,`, `-` for none) or `err CODE`
 //!   zig-runner --rule FILE         lines `TYPE HEX`: the value decoded with the schema
 //!                                  of its official package or standard module
-//!                                  (`haus.official`: money, geo, std/uuid), its rules
+//!                                  (`haus.official`: money, geo, net, std/uuid), its rules
 //!                                  in it, encoded again: `ok <canonical form>` or
 //!                                  `err PLACE CODE REASON`
 //!
@@ -326,6 +326,7 @@ pub fn run(io: std.Io, gpa: Allocator, mode: Mode, path: []const u8) !void {
     const profiles: []const *haus.schema.Schema = if (mode == .rule) &.{
         try loadProfile(profile_arena.allocator(), haus.official.money.schema, "@haus-fmt/money@1"),
         try loadProfile(profile_arena.allocator(), haus.official.geo.schema, "@haus-fmt/geo@1"),
+        try loadProfile(profile_arena.allocator(), haus.official.net.schema, "@haus-fmt/net@1"),
         try loadProfile(profile_arena.allocator(), haus.official.std_uuid.schema, "std/uuid"),
     } else &.{};
     var lines = std.mem.splitScalar(u8, data, '\n');

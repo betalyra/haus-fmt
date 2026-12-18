@@ -128,7 +128,7 @@ defer gpa.free(pretty);
 With a schema and the packages it imports:
 
 ```zig
-// @haus-fmt/money and @haus-fmt/geo are built in, std/time and std/uuid too;
+// @haus-fmt/money, @haus-fmt/geo and @haus-fmt/net are built in, std/time and std/uuid too;
 // other packages are given as values (a library's bundle), directories or
 // folders.
 const build = try haus.packages.build(gpa, io, "order.schema.haus", .{ .values = &.{&acme.bundle} });
@@ -206,7 +206,7 @@ the classes of the cached automaton.
 ([`../spec/packages.md`](../spec/packages.md)). A package's rules are in its
 `schema.haus` and come with it:
 
-- The **official packages** (`@haus-fmt/money`, `@haus-fmt/geo`) are built
+- The **official packages** (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built
   in (`haus.official`, byte for byte the files of `../extensions`) and part
   of every build: a schema imports them by name. A package given with an
   official name (as a value, by its directory or in a folder) must be byte
@@ -450,7 +450,7 @@ writers (`--write`; both with `--stream`, the stream option of spec §11, which
 `--time FILE` and `--json MODE FILE`, and the API modes `--build FILE` (the C
 ABI's builders), `--build-value FILE` (Zig's constructors, `haus.values`),
 `--imports FILE` and `--rule FILE` (the types of the built-in `@haus-fmt/money`,
-`@haus-fmt/geo` and `std/uuid`, their rules in their schemas); `--time FILE`
+`@haus-fmt/geo`, `@haus-fmt/net` and `std/uuid`, their rules in their schemas); `--time FILE`
 checks std/time's strings with the rule engine. It is registered as `zig` and `zig-stream` in
 `fuzz/src/runners.ts` and `fuzz/src/format.ts`, as `zig` in `schema.ts`,
 `schema-check.ts`, `time.ts`, `json.ts`, `imports.ts` and `rules.ts`, and as

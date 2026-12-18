@@ -95,7 +95,7 @@ func parseManifest(text []byte) (m Manifest, why string) {
 const officialScope = "@haus-fmt/"
 
 // officialNames are the official packages built into this library.
-var officialNames = []string{"@haus-fmt/money", "@haus-fmt/geo"}
+var officialNames = []string{"@haus-fmt/money", "@haus-fmt/geo", "@haus-fmt/net"}
 
 // hasRulesField reports whether a manifest has the field rules of
 // packages.md 0.2 (spec/packages.md §4).

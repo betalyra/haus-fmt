@@ -15,7 +15,7 @@ public final class Manifest {
   /** The scope of the official packages (spec §13.3 {@code name}, packages.md §3): no other package has a name in it. */
   static final String RESERVED_SCOPE = "@haus-fmt/";
   /** The official packages this library has built in ({@link HausPackage#official()}): the only names in the scope. */
-  static final Set<String> OFFICIAL_NAMES = Set.of("@haus-fmt/money", "@haus-fmt/geo");
+  static final Set<String> OFFICIAL_NAMES = Set.of("@haus-fmt/money", "@haus-fmt/geo", "@haus-fmt/net");
 
   private final String name;
   private final String version;
@@ -99,7 +99,7 @@ public final class Manifest {
     }
     if (name.value().startsWith(RESERVED_SCOPE) && !OFFICIAL_NAMES.contains(name.value())) {
       throw invalid(Quoting.forMessage(name.value()) + " is in the scope " + RESERVED_SCOPE + ", reserved for the "
-          + "official packages built in (@haus-fmt/geo, @haus-fmt/money)");
+          + "official packages built in (@haus-fmt/geo, @haus-fmt/money, @haus-fmt/net)");
     }
     if (!isSemver(version.value())) {
       throw invalid(Quoting.forMessage(version.value()) + " is not a semantic version, like 1.2.0");

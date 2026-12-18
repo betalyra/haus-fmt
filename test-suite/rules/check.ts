@@ -27,6 +27,7 @@ const copies: [string, string][] = [
   ["schemas/std-uuid.schema.haus", "spec/std/uuid.schema.haus"],
   ["schemas/money.schema.haus", "extensions/money/schema.haus"],
   ["schemas/geo.schema.haus", "extensions/geo/schema.haus"],
+  ["schemas/net.schema.haus", "extensions/net/schema.haus"],
 ]
 
 /** The copies that differ from their live files, each with a message. */

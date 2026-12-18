@@ -26,6 +26,7 @@ Imported types:
 ```haus-schema
 import std/time (Date, Instant)    // also Time, DateTime, ZonedDateTime, Duration, YearMonth, TimeZone
 import @haus-fmt/money (Money)     // Money(19.90, EUR); built in (Rust: the crate haus-fmt-money)
+import @haus-fmt/net (Url, Email)  // Url("https://example.org/"), Email("jan@example.org"); also Ipv4, Ipv6, Ip; built in (Rust: haus-fmt-net)
 import ./common (Address)          // ./common.schema.haus, next to this file
 ```
 

@@ -92,6 +92,8 @@ pub fn main(init: std.process.Init) !void {
         .{ .text = official.money.schema, .live = &.{ ext, "money", "schema.haus" } },
         .{ .text = official.geo.manifest, .live = &.{ ext, "geo", "package.haus" } },
         .{ .text = official.geo.schema, .live = &.{ ext, "geo", "schema.haus" } },
+        .{ .text = official.net.manifest, .live = &.{ ext, "net", "package.haus" } },
+        .{ .text = official.net.schema, .live = &.{ ext, "net", "schema.haus" } },
         .{ .text = official.std_time.schema, .live = &.{ spec, "std", "time.schema.haus" } },
         .{ .text = official.std_uuid.schema, .live = &.{ spec, "std", "uuid.schema.haus" } },
     };
@@ -127,6 +129,7 @@ pub fn main(init: std.process.Init) !void {
     const modules = [_]Module{
         .{ .schema = official.money.schema, .id = "@haus-fmt/money@1" },
         .{ .schema = official.geo.schema, .id = "@haus-fmt/geo@1" },
+        .{ .schema = official.net.schema, .id = "@haus-fmt/net@1" },
         .{ .schema = official.std_time.schema, .id = "std/time", .std_name = "time" },
         .{ .schema = official.std_uuid.schema, .id = "std/uuid", .std_name = "uuid" },
     };
