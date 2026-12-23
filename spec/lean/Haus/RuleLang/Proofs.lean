@@ -74,5 +74,5 @@ with the hypotheses it needs stated in its theorem (see `spec/lean/README.md`).
 | A node with two empty readings is an ambiguity: the test before the automaton changes no verdict; after it every `empty` list has at most one entry | `Haus.RuleLang.Proofs.EmptyReadings` |
 | The masked pair search (rows taken once) answers as `ambiguous`, in at most `2 (P + 1)²` row operations | `Haus.RuleLang.Proofs.MaskedSearch` |
 | The edges built top down (`after(n)`, one row per node) are Glushkov's | `Haus.RuleLang.Proofs.FollowTD` |
-| A use's load work is at most `2 · (N + P · (P + R)) + 3P + 2` row operations; a schema within the budget, `2B` plus that per use | `Haus.RuleLang.Proofs.UseWork` |
+| A use's load work is at most `2 · (N + P · (P + R)) + 3P + 2` row operations on the core, and bridged from `patFacts`/`patRanges`/`useCost` and `load`: exact `P` and `R`, `N + 1 ≤ 2 · nodes + caps`, `tagDepth ≤ depth`, `useWork ≤ 4 · useCost + 3P + 2 · caps`, and end-to-end budget and limit bounds from `load` | `Haus.RuleLang.Proofs.UseWork` |
 -/
