@@ -143,7 +143,7 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | Effect | built in: `Uuid` (branded lowercase string) |
 | Rust | built in: `haus::uuid::Uuid` (private field, validating `Uuid::new`) |
 | Python | built into `haus`: `uuid.UUID` (lossless stdlib default) |
-| Go | built into `schema`: `schema.Uuid` struct (wrapped until Go 1.28) |
+| Go | built into `schema`: `schema.UUID` struct (wrapped until Go 1.28) |
 | Swift | built in: `Foundation.UUID` (lossless stdlib default, encoded lowercase) |
 | JVM | built in: `java.util.UUID` (lossless stdlib default); `UuidCodecs.TEXT` for `String` |
 | Roc | built in: `StdUuid.Uuid` (`Uuid(Str)`), nominal |

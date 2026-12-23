@@ -106,7 +106,7 @@ func timeProblem(rule *typeRule, typeName, text string) error {
 }
 
 // uuidRule is the compiled rule of std/uuid's Uuid, compiled from its schema
-// the first time CheckUuid is called.
+// the first time CheckUUID is called.
 var uuidRule = sync.OnceValue(func() *typeRule {
 	s, err := Parse([]byte(stdText("uuid")))
 	if err != nil {
@@ -120,10 +120,10 @@ var uuidRule = sync.OnceValue(func() *typeRule {
 	panic("schema: std/uuid has no rule for Uuid")
 })
 
-// CheckUuid reports whether text is a valid value of std/uuid's Uuid
+// CheckUUID reports whether text is a valid value of std/uuid's Uuid
 // (spec/std/uuid.schema.haus: 8-4-4-4-12 lowercase hexadecimal digits),
 // and if not, why: nil if it is.
-func CheckUuid(text string) error {
+func CheckUUID(text string) error {
 	s, err := haus.NewString(text)
 	if err != nil {
 		return fmt.Errorf("the text of a Uuid is not UTF-8")
