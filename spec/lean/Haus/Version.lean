@@ -92,7 +92,8 @@ def Keeps {α : Type} (r r' : Reads α) : Prop := ∀ t a, r t = .ok a → r' t 
 /-- Default limits that are at least as large (§7: they may only grow). -/
 def Limits.Le (L L' : Limits) : Prop :=
   L.maxDepth ≤ L'.maxDepth ∧ L.maxNumberLength ≤ L'.maxNumberLength ∧
-  L.maxExponent ≤ L'.maxExponent ∧ L.maxStringLength ≤ L'.maxStringLength
+  L.maxExponent ≤ L'.maxExponent ∧ L.maxStringLength ≤ L'.maxStringLength ∧
+  L.maxNodes ≤ L'.maxNodes
 
 /-- Two types decode alike and have the same schema-based JSON on what `V` can express, and the new one reads all JSON the old one reads. -/
 def Version.SameType (V : Version) (T T' : TypeV) : Prop :=
@@ -140,10 +141,12 @@ theorem trans {α : Type} {r r' r'' : Reads α} (h : Keeps r r') (h' : Keeps r' 
 
 end Keeps
 
-theorem Limits.Le.refl (L : Limits) : Limits.Le L L := ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _⟩
+theorem Limits.Le.refl (L : Limits) : Limits.Le L L :=
+  ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _⟩
 
 theorem Limits.Le.trans {a b c : Limits} (h : Limits.Le a b) (h' : Limits.Le b c) : Limits.Le a c :=
-  ⟨Nat.le_trans h.1 h'.1, Nat.le_trans h.2.1 h'.2.1, Nat.le_trans h.2.2.1 h'.2.2.1, Nat.le_trans h.2.2.2 h'.2.2.2⟩
+  ⟨Nat.le_trans h.1 h'.1, Nat.le_trans h.2.1 h'.2.1, Nat.le_trans h.2.2.1 h'.2.2.1,
+   Nat.le_trans h.2.2.2.1 h'.2.2.2.1, Nat.le_trans h.2.2.2.2 h'.2.2.2.2⟩
 
 namespace Extends
 

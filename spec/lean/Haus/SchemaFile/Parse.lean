@@ -49,7 +49,15 @@ def ident (t : Text) : Text := match t with
   | c :: _ => if isUpper c || isLowerIdentStart c then t.takeWhile isIdentChar else []
   | [] => []
 
-def isKeyword (w : Text) : Bool := w == "type".toList || w == "import".toList || w == "closed".toList
+/-- Words that can't be type parameters (`grammar.ebnf` `param`, `rules.md` §3.1):
+schema keywords, rule-language keywords, and built-in character set names. -/
+def reservedWords : List String :=
+  ["type", "import", "closed",
+   "fn", "pattern", "chars", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag",
+   "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len",
+   "digit", "upper", "lower", "alpha", "alnum"]
+
+def isKeyword (w : Text) : Bool := reservedWords.contains (String.ofList w)
 
 /-- Whether a type starts here: a name, a parameter, `closed`, `(`, `{` or `<`. -/
 def startsAtom (t : Text) : Bool :=
@@ -327,13 +335,14 @@ def isModuleChar (c : Char) : Bool :=
   isIdentChar c || c == '.' || c == '-' || c == '/' || c == '@'
 
 /--
-A character of a package module after its `@`: a module character or `~`.
-The bindings read a package import to its end this way, so what follows the
-version's `@` (`@a/b@1~x`) is the version, and anything but a `major` there is
-`import-version`. A file path has no `~` (grammar `path`): `./a~b` ends
-before it, a syntax error.
+A character of a package module after its `@` (`grammar.ebnf` `module_char`):
+everything up to the first space, tab, line break or `(`. What follows is
+then checked by `declare` (`unknown-module` for the name, `import-version`
+for the version). A file path has no `~` or `@` (`Packages.isPathChar`):
+`./a~b` ends before it, a syntax error.
 -/
-def isPackageModuleChar (c : Char) : Bool := isModuleChar c || c == '~'
+def isPackageModuleChar (c : Char) : Bool :=
+  !(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '(')
 
 /--
 The module of an import (grammar `module`): `std/` and an identifier, or `@`
@@ -459,6 +468,11 @@ private def codeOf (src : String) : Option Code :=
 #guard codeOf "type B = < X >\ntype A = < ...\nB >" == some .schemaSyntax
 #guard codeOf "type B = < X >\ntype A = < ...B | Y >" == none
 #guard codeOf "type P _x = { a: _x }" == some .invalidParameter
+#guard codeOf "type P where = { a: Int }" == some .schemaSyntax
+#guard codeOf "type P fn = { a: Int }" == some .schemaSyntax
+#guard codeOf "type P digit = { a: Int }" == some .schemaSyntax
+#guard codeOf "type P alnum = { a: Int }" == some .schemaSyntax
+#guard codeOf "type A = { fn: Int, where: String, digit: Bool, alnum: Int }" == none
 #guard codeOf "type A = < Y | >" == some .schemaSyntax
 #guard codeOf "type A = < | Y >" == none
 #guard codeOf "type A = < | >" == none
