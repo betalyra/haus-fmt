@@ -186,16 +186,6 @@ theorem inPackage (h : Same D t t') (base p : Path) :
   rw [h.childKind]
   rfl
 
-theorem present (h : Same D t t') (p : Path) : t.present p = t'.present p := by
-  have hc : ∀ d n, (t.child? d n).isSome = (t'.child? d n).isSome := fun d n => by
-    simpa [Tree.childKind?] using congrArg Option.isSome (h.childKind d n)
-  unfold Tree.present
-  rw [h.realPath]
-  cases p.getLast? <;> cases t'.realPath p.dropLast <;> simp [hc]
-
-theorem stops (h : Same D t t') (p : Path) (f : Fault) : t.stops p f = t'.stops p f := by
-  unfold Tree.stops; rw [h.present]
-
 theorem baseRes (h : Same D t t') (o : Option Path) (root real : Path) :
     Haus.Packages.baseRes t o root real = Haus.Packages.baseRes t' o root real := by
   unfold Haus.Packages.baseRes; simp only [h.realPath, h.isDir]
@@ -370,7 +360,6 @@ macro "look_ok" : tactic => `(tactic| first
   | exact fun _ _ h => h.list _
   | exact fun _ _ h => h.resolve _ _ _
   | exact fun _ _ h => h.inPackage _ _
-  | exact fun _ _ h => h.stops _ _
   | exact fun _ _ h => h.fileTarget _ _ _
   | exact fun _ _ h => h.baseRes _ _ _
   | exact fun _ _ h => h.entryPkgDir _
@@ -427,7 +416,6 @@ theorem NI.lenientNpm {dir : Path} {owner : String} : NI D (lenientNpm dir owner
 theorem NI.copyNpm {config : Config} {dir : Path} {owner : String} : NI D (copyNpm config dir owner) := by
   unfold Haus.Packages.copyNpm
   repeat (first
-    | with_reducible exact NI.packageJsonOf
     | with_reducible exact NI.lenientNpm
     | nistep)
 
@@ -445,23 +433,8 @@ theorem NI.folderVersion {config : Config} {m : Manifest} {sub : Path} {shown : 
 theorem NI.checkNoFiles {m : Manifest} {sc : Scanned} : NI D (checkNoFiles m sc) := by
   unfold Haus.Packages.checkNoFiles; ni
 
-theorem NI.projectOf {p : Path} : NI D (projectOf p) := by unfold Haus.Packages.projectOf; ni
-
-theorem NI.declared {imp : Importer} : NI D (declared imp) := by
-  unfold Haus.Packages.declared
-  repeat (first
-    | with_reducible exact NI.projectOf
-    | nistep)
-
-theorem NI.npmLookup {start : Path} {name : String} : NI D (npmLookup start name) := by
-  unfold Haus.Packages.npmLookup; ni
-
 theorem NI.candidates {imp : Importer} {name : String} : NI D (candidates imp name) := by
-  unfold Haus.Packages.candidates
-  repeat (first
-    | with_reducible exact NI.declared
-    | with_reducible exact NI.npmLookup
-    | nistep)
+  unfold Haus.Packages.candidates; ni
 
 theorem NI.checkNames {imp : Import} {types : List String} {what : String} : NI D (checkNames imp types what) := by
   unfold Haus.Packages.checkNames; ni

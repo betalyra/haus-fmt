@@ -10,8 +10,8 @@ Each `Case` (format in `test-suite/README.md`, "Package suite") becomes a
 directories made as needed), the tree's root being the adapter's empty
 temporary directory. The tree has no permissions: a case with a `Mode` entry
 is marked `unmodelled`, and `haus-ref --packages` skips it. The case's
-`rootDir` is the build's `root` option, its mode is `Explicit` (no case turns
-on the resolver's npm lookup), and its `ecosystem` is `core` or `cargo`.
+`rootDir` is the build's `root` option, its mode is `Explicit`, and its
+`ecosystem` is `core` or `cargo`.
 `Package(dir, name, version, schema)`
 writes `dir/package.haus` as the record `{ name, version }` in canonical
 form, and `Npm(dir, {…})` writes `dir/package.json` with each dependency
@@ -107,10 +107,10 @@ def addFile (es : List (Path × Entry)) : Value → D (List (Path × Entry))
 /-- Whether a list of files has a `Mode` entry. -/
 def hasMode (files : List Value) : Bool := files.any fun | .variant "Mode" _ => true | _ => false
 
-/-- A case's mode: `Explicit` only. The resolver's npm lookup (`Mode.npm`, packages 0.1) stays in the model for its proofs, but no case turns it on (packages.md §2: no implementation searches). -/
+/-- A case's mode: `Explicit` only (packages.md §2: no implementation searches `node_modules`). -/
 def mode : Value → D Mode
   | .variant "Explicit" [.record fs] => do
-    pure { npm := false, packages := (← strs (field fs "packages")).map splitPath,
+    pure { packages := (← strs (field fs "packages")).map splitPath,
            folders := (← strs (field fs "folders")).map splitPath }
   | v => .error s!"not a mode: {repr v}"
 
@@ -196,7 +196,7 @@ private def pkg (dir name version schema : String) : Value := .variant "Package"
 private def lnk (p target : String) : Value := .variant "Link" [.str p, .str target]
 
 /-- The code of the result of resolving `app/app.schema.haus` in the tree of `files` plus `extra`. -/
-private def codeOf (files : List Value) (extra : List (Path × Entry) := []) (mode : Mode := { npm := false, packages := [["vendor", "common"]] })
+private def codeOf (files : List Value) (extra : List (Path × Entry) := []) (mode : Mode := { packages := [["vendor", "common"]] })
     (limits : Limits := {}) (root : Option Path := none) : String :=
   match files.foldlM addFile [] with
   | .error e => s!"bad tree: {e}"
@@ -213,19 +213,15 @@ private def common : Value := pkg "vendor/common" "@acme/common" "1.0.0" "type A
   f "vendor/common/package.haus" "{ name: \"@acme/common\", version: \"1.0.0\" }"]
   [(["vendor", "common", "schema.haus"], .other)] == "package-path"
 -- A FIFO named like a schema file, imported by an application file.
-#guard codeOf [app "import ./x (X)\ntype Root = X"] [(["app", "x.schema.haus"], .other)] (mode := { npm := false }) == "import-not-found"
-#guard codeOf [app "import ./x (X)\ntype Root = X", f "app/x.schema.haus" "type X = Int"] (mode := { npm := false }) == "ok []"
--- A cycle of links in node_modules ends, and is not a package.
-#guard codeOf [.variant "Npm" [.str "app", .record [("dependencies", .arr [.str "@acme/common"])]],
-  app "import @acme/common@1 (Address)\ntype Root = Address",
-  lnk "app/node_modules/@acme/common" "common"] (mode := { npm := true }) == "import-not-found"
+#guard codeOf [app "import ./x (X)\ntype Root = X"] [(["app", "x.schema.haus"], .other)] (mode := {}) == "import-not-found"
+#guard codeOf [app "import ./x (X)\ntype Root = X", f "app/x.schema.haus" "type X = Int"] (mode := {}) == "ok []"
 -- An application file importing itself through a link: a relative import follows no link.
-#guard codeOf [app "import ./self (Root)", lnk "app/self.schema.haus" "app.schema.haus"] (mode := { npm := false }) == "import-not-found"
+#guard codeOf [app "import ./self (Root)", lnk "app/self.schema.haus" "app.schema.haus"] (mode := {}) == "import-not-found"
 -- A link in the middle of a relative import's path, to a directory inside the root: not followed.
 #guard codeOf [app "import ./lib/x (X)\ntype Root = X", lnk "app/lib" "shared", f "app/shared/x.schema.haus" "type X = Int"]
-  (mode := { npm := false }) == "import-not-found"
+  (mode := {}) == "import-not-found"
 #guard codeOf [app "import ./shared/x (X)\ntype Root = X", lnk "app/lib" "shared", f "app/shared/x.schema.haus" "type X = Int"]
-  (mode := { npm := false }) == "ok []"
+  (mode := {}) == "ok []"
 -- An imported type the package doesn't define.
 #guard codeOf [app "import @acme/common@1 (Adress)\ntype Root = Adress", common] == "unknown-import"
 -- The limits: schema files, their size, entries in a folder.
@@ -233,24 +229,19 @@ private def common : Value := pkg "vendor/common" "@acme/common" "1.0.0" "type A
 #guard codeOf [app "import @acme/common@1 (Address)\ntype Root = Address", common] (limits := { files := 2 }) == "ok [@acme/common@1.0.0]"
 #guard codeOf [app "import @acme/common@1 (Address)\ntype Root = Address", common] (limits := { schemaFile := 20 }) == "file-too-large"
 #guard codeOf [app "import @acme/common@1 (Address)\ntype Root = Address", common, f "vendor/README.md" ""]
-  (mode := { npm := false, folders := [["vendor"]] }) (limits := { folderEntries := 1 }) == "too-many-files"
+  (mode := { folders := [["vendor"]] }) (limits := { folderEntries := 1 }) == "too-many-files"
 -- A manifest of more than 64 KiB.
 #guard codeOf [app "import @acme/common@1 (Address)\ntype Root = Address", common] (limits := { manifest := 10 }) == "package-manifest"
 -- A relative import of a file next to a package directory, whose name starts like it: not in the package.
 #guard codeOf [app "import ../vendor/common-extra/x (X)\ntype Root = X", common, f "vendor/common-extra/x.schema.haus" "type X = Int"] (root := some []) == "ok []"
 -- The root (§13.3): by default the entry file's directory; `..` above it is rejected before anything is looked at.
 #guard codeOf [app "import ../vendor/common-extra/x (X)\ntype Root = X", common, f "vendor/common-extra/x.schema.haus" "type X = Int"] == "import-outside-root"
-#guard codeOf [app "import ../nowhere/x (X)\ntype Root = X"] (mode := { npm := false }) == "import-outside-root"
+#guard codeOf [app "import ../nowhere/x (X)\ntype Root = X"] (mode := {}) == "import-outside-root"
 -- A root option that doesn't contain the entry file.
 #guard codeOf [app "type Root = Int", common] (root := some ["vendor"]) == "import-outside-root"
--- A cycle of links on the npm walk's way stops it (§13.3).
-#guard codeOf [.variant "Npm" [.str "app", .record [("dependencies", .arr [.str "@acme/common"])]],
-  app "import @acme/common@1 (Address)\ntype Root = Address",
-  lnk "app/node_modules" "node_modules",
-  pkg "node_modules/@acme/common" "@acme/common" "1.0.0" "type Address = { city: String }"] (mode := { npm := true }) == "import-not-found"
 
 /-- Resolving the entry file `root` in the tree of `files`: the packages, or the error's code and message. -/
-private def runAt (files : List Value) (root : String) (mode : Mode := { npm := false }) (rootOpt : Option Path := none) :
+private def runAt (files : List Value) (root : String) (mode : Mode := {}) (rootOpt : Option Path := none) :
     String :=
   match files.foldlM addFile [] with
   | .error e => s!"bad tree: {e}"
@@ -263,11 +254,11 @@ private def orders (dir version schema : String) : Value := pkg dir "@acme/order
 
 -- A package's schema.haus as the entry file, and a copy given by its directory that is byte for byte the same: one package.
 #guard runAt [orders "vendor/orders" "1.0.0" "type Order = Int", orders "other/orders" "1.0.0" "type Order = Int"]
-  "vendor/orders/schema.haus" { npm := false, packages := [["other", "orders"]] } == "ok [@acme/orders@1.0.0]"
+  "vendor/orders/schema.haus" { packages := [["other", "orders"]] } == "ok [@acme/orders@1.0.0]"
 -- The same version with another schema.haus: a second package, named by the entry's directory from the root's parent.
 private def twoOrders : String :=
   runAt [orders "vendor/orders" "1.0.0" "type Order = Int", orders "other/orders" "1.0.0" "type Order = String"]
-    "vendor/orders/schema.haus" { npm := false, packages := [["other", "orders"]] }
+    "vendor/orders/schema.haus" { packages := [["other", "orders"]] }
 #guard twoOrders.startsWith "duplicate-package" && contains twoOrders "in orders, the schema file's" &&
   contains twoOrders "with other files"
 -- The entry's package is named by its directory's path from the root's parent: proj/vendor/orders with the root proj.

@@ -13,9 +13,9 @@ the packages given are exactly those of the directories and folders given;
 an entry file that is a package's `schema.haus` adds the same package by
 its directory to both runs and drops the same copies, `EntryRes.wider`),
 so every candidate set of an import only grows (`Wider`, `Wider.cand`);
-`declared`, the npm walk, manifests and files are the same. Two successful
-runs, `S` without the folders and `S'` with them (both `Good`, R3's
-`load_good`), make the same packages:
+manifests and files are the same. Two successful runs, `S` without the
+folders and `S'` with them (both `Good`, R3's `load_good`), make the same
+packages:
 
 * Every target a run finishes is reached from the root (`Reach`,
   `load_reach`): the root, or what a reached target's import loads
@@ -40,15 +40,15 @@ namespace Haus.Packages
 def Scan (V : View) : Target → Importer → List Import → Prop
   | .file p, importer, imps => ∃ bs sc, fileBytes V.tree p V.limits.schemaFile = some bs ∧ decodeV bs = some sc ∧
       importer = .app p ∧ imps = sc.imports
-  | .copy d, importer, imps => ∃ m npm bs sc, manifestV V d = some (some m) ∧ npmOf V d = some npm ∧
+  | .copy d, importer, imps => ∃ m bs sc, manifestV V d = some (some m) ∧
       pkgFile V.tree d "schema.haus" V.limits.schemaFile = some (some bs) ∧ decodeV bs = some sc ∧
-      importer = .pkg d m.name npm ∧ imps = sc.imports
+      importer = .pkg d m.name ∧ imps = sc.imports
 
 /-- A target that the import `imp` of `importer` loads: the file it names, or a candidate. -/
 def Res (V : View) (importer : Importer) (imp : Import) (T : Target) : Prop :=
   match imp.module, importer with
   | .file path, .app p => ∃ real, fileTarget V.tree V.base p path = .ok real ∧ T = .file real
-  | .pkg name _, _ => ∃ cands, candV V importer name = some cands ∧ ∃ c ∈ cands, T = .copy c.1
+  | .pkg name _, _ => ∃ cands, candV V name = some cands ∧ ∃ c ∈ cands, T = .copy c.1
   | _, _ => False
 
 /-- Loading `T` loads `T'`. -/
@@ -231,8 +231,8 @@ theorem load_reach {w : Walk} : ∀ n T, Reach env.view T₀ T →
     · intro imp rest b hsuf
       have hmem : imp ∈ sc.imports := (w.perm _).mem_iff.mp (hsuf.subset List.mem_cons_self)
       refine Triple.bind (resolveImport_reach (fun T h => load_reach n T h)
-        fun T' hres => Reach.tail hT ⟨.pkg dir m.name npm, sc.imports,
-          ⟨m, npm, bytes, sc, hm, hnpm, hbo, hsc, rfl, rfl⟩, imp, hmem, hres⟩) fun r => ?_
+        fun T' hres => Reach.tail hT ⟨.pkg dir m.name, sc.imports,
+          ⟨m, bytes, sc, hm, hbo, hsc, rfl, rfl⟩, imp, hmem, hres⟩) fun r => ?_
       split
       · exact Triple.pure fun _ h => h
       · exact Triple.pure fun _ h => h
@@ -257,10 +257,9 @@ theorem Local.imports {V : View} {P : Target → Prop} {T : Target} {importer : 
     rw [h2] at h2'; cases h2'
     exact h3
   | copy d =>
-    obtain ⟨m, npm, bs, sc, h1, h2, -, h4, h5, -, h7⟩ := hl
-    obtain ⟨m', npm', bs', sc', h1', h2', h4', h5', rfl, rfl⟩ := hs
+    obtain ⟨m, -, bs, sc, h1, -, -, h4, h5, -, h7⟩ := hl
+    obtain ⟨m', bs', sc', h1', h4', h5', rfl, rfl⟩ := hs
     rw [h1] at h1'; cases h1'
-    rw [h2] at h2'; cases h2'
     rw [h4] at h4'; cases h4'
     rw [h5] at h5'; cases h5'
     exact h7
@@ -302,8 +301,6 @@ the same packages given by their directory.
 structure Wider (V V' : View) : Prop where
   tree : V'.tree = V.tree
   limits : V'.limits = V.limits
-  npm : V'.mode.npm = V.mode.npm
-  worldWritable : V'.worldWritable = V.worldWritable
   checkVersions : V'.checkVersions = V.checkVersions
   base : V'.base = V.base
   given : ∀ g ∈ V.given, g ∈ V'.given
@@ -315,33 +312,16 @@ variable {V V' : View}
 theorem Wider.manifestV (hw : Wider V V') (d : Path) : manifestV V' d = manifestV V d := by
   unfold Haus.Packages.manifestV; rw [hw.tree, hw.limits]
 
-/-- The packages given by their directory are the same with the folders (a folder adds none). -/
-theorem Wider.byDirAny (hw : Wider V V') (d : Path) :
-    V'.given.any (fun g => g.byDir && g.dir == d) = V.given.any (fun g => g.byDir && g.dir == d) := by
-  apply Bool.eq_iff_iff.mpr
-  simp only [List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
-  constructor
-  · rintro ⟨g, hg, hb, hd⟩; exact ⟨g, hw.byDir g hg hb, hb, hd⟩
-  · rintro ⟨g, hg, hb, hd⟩; exact ⟨g, hw.given g hg, hb, hd⟩
-
-theorem Wider.npmOf (hw : Wider V V') (d : Path) : npmOf V' d = npmOf V d := by
-  unfold Haus.Packages.npmOf lenientNpmV packageJsonV
-  rw [hw.tree, hw.limits, hw.npm, hw.checkVersions, hw.byDirAny]
-
 theorem Wider.scan (hw : Wider V V') {T : Target} {importer : Importer} {imps : List Import} :
     Scan V' T importer imps ↔ Scan V T importer imps := by
-  cases T <;> simp only [Scan, hw.manifestV, hw.npmOf, hw.tree, hw.limits]
+  cases T <;> simp only [Scan, hw.manifestV, hw.tree, hw.limits]
 
 theorem Wider.corr (hw : Wider V V') {d : Path} {c : Class} : Corr V' d c ↔ Corr V d c := by
   unfold Corr; rw [hw.manifestV, hw.tree, hw.limits]
 
-theorem Wider.declaredV (hw : Wider V V') (importer : Importer) :
-    Haus.Packages.declaredV V' importer = Haus.Packages.declaredV V importer := by
-  cases importer <;> simp only [Haus.Packages.declaredV, projectV, projectStep, packageJsonV, hw.tree, hw.limits]
-
 /-- Every candidate without the folders is one with them (by its directory). -/
-theorem Wider.cand (hw : Wider V V') {importer : Importer} {name : String} {cands cands' : List (Path × String)}
-    (hc : candV V importer name = some cands) (hc' : candV V' importer name = some cands') :
+theorem Wider.cand (hw : Wider V V') {name : String} {cands cands' : List (Path × String)}
+    (hc : candV V name = some cands) (hc' : candV V' name = some cands') :
     ∀ c ∈ cands, ∃ c' ∈ cands', c'.1 = c.1 := by
   intro c hcm
   unfold candV at hc hc'
@@ -357,42 +337,15 @@ theorem Wider.cand (hw : Wider V V') {importer : Importer} {name : String} {cand
       simp at this
     rw [if_neg' (by simp [hb])] at hc
     rw [if_neg' (by simp [hb'])] at hc'
-    obtain ⟨f, hF, hc⟩ := Option.bind_eq_some_iff.mp hc
-    obtain ⟨f', hF', hc'⟩ := Option.bind_eq_some_iff.mp hc'
     split at hc
     · cases hc
     cases hc
     split at hc'
     · cases hc'
     cases hc'
-    rcases List.mem_append.mp hcm with h1 | h1
-    · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp h1
-      obtain ⟨hg, hgb⟩ := List.mem_filter.mp hg
-      exact ⟨(g.dir, g.shown), List.mem_append_left _
-        (List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨hw.given g hg, hgb⟩, rfl⟩), rfl⟩
-    · have hcf : c ∈ f := (List.mem_filter.mp h1).1
-      have key : c ∈ f' := by
-        rw [hw.npm, hw.declaredV, hw.tree, hw.worldWritable] at hF'
-        split at hF
-        · cases hF; simp at hcf
-        rename_i hnpm
-        rw [if_neg' hnpm] at hF'
-        obtain ⟨x, hx, hF⟩ := Option.bind_eq_some_iff.mp hF
-        obtain ⟨x', hx', hF'⟩ := Option.bind_eq_some_iff.mp hF'
-        rw [hx] at hx'; cases hx'
-        split at hF
-        · rename_i hin
-          rw [if_pos' hin, hF] at hF'
-          cases hF'
-          exact hcf
-        · split at hF
-          · cases hF
-          · cases hF; simp at hcf
-      by_cases hin : ((V'.given.filter fun g => !g.byDir && g.name == name).map fun g => (g.dir, g.shown)).any
-          (·.1 == c.1) = true
-      · obtain ⟨c', hc', e⟩ := List.any_eq_true.mp hin
-        exact ⟨c', List.mem_append_left _ hc', by simpa using e⟩
-      · exact ⟨c, List.mem_append_right _ (List.mem_filter.mpr ⟨key, by simpa using hin⟩), rfl⟩
+    obtain ⟨g, hg, rfl⟩ := List.mem_map.mp hcm
+    obtain ⟨hg, hgb⟩ := List.mem_filter.mp hg
+    exact ⟨(g.dir, g.shown), List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨hw.given g hg, hgb⟩, rfl⟩, rfl⟩
   · rw [if_pos' (by simpa using hb)] at hc
     cases hc
     have hne : (V'.given.filter fun g => g.byDir && g.name == name).isEmpty = false := by
@@ -447,8 +400,8 @@ theorem Local.scan {V : View} {P : Target → Prop} {T : Target} (h : Local V P 
   cases T with
   | file p => obtain ⟨bs, sc, h1, h2, -⟩ := h; exact ⟨_, _, bs, sc, h1, h2, rfl, rfl⟩
   | copy d =>
-    obtain ⟨m, npm, bs, sc, h1, h2, -, h4, h5, -⟩ := h
-    exact ⟨_, _, m, npm, bs, sc, h1, h2, h4, h5, rfl, rfl⟩
+    obtain ⟨m, -, bs, sc, h1, -, -, h4, h5, -⟩ := h
+    exact ⟨_, _, m, bs, sc, h1, h4, h5, rfl, rfl⟩
 
 /-- An import of a package that resolves names a finished copy of a package with that name. -/
 theorem ImpOk.found {V : View} {P : Target → Prop} {importer : Importer} {imp : Import} {name : String}
@@ -488,12 +441,11 @@ theorem Good.same_scan {V : View} {κ : Core} (h : Good V 0 κ) {d e : Path} (hd
   have hb : bse = bsd := h7'.symm.trans h7
   subst hb
   rw [h3] at h3'; cases h3'
-  obtain ⟨m₁, npm₁, bs₁, sc₁, e1, -, e3, e4, -, rfl⟩ := hs
+  obtain ⟨m₁, bs₁, sc₁, e1, e3, e4, -, rfl⟩ := hs
   rw [hm] at e1; cases e1
   rw [h2] at e3; cases e3
   rw [h3] at e4; cases e4
-  obtain ⟨-, npme, -, -, -, hnpme, -⟩ := h.local_ (.copy e) he
-  exact ⟨_, m', npme, _, _, hm', hnpme, h2', h3, rfl, rfl⟩
+  exact ⟨_, m', _, _, hm', h2', h3, rfl, rfl⟩
 
 /--
 **Folders are conservative, for `load`** (R6): two successful loads of `T₀`
@@ -554,7 +506,7 @@ theorem load_wider {env env' : Env} {w w' : Walk} {T₀ : Target} {n n' : Nat} {
             exact ⟨m, m', by rw [hw.manifestV]; exact h1, by rw [hw.manifestV]; exact h2, h3⟩
           obtain ⟨importer', hs'⟩ := hg'.same_scan hT' (hsub _ he) hn' hs
           refine ⟨.copy e, he, importer', hw.scan.mp hs', fun p hp => absurd hp ?_⟩
-          obtain ⟨-, -, -, -, -, -, -, -, rfl, -⟩ := hs
+          obtain ⟨-, -, -, -, -, -, rfl, -⟩ := hs
           exact fun h => nomatch h
       have himpE := (hg.local_ E hE).imports hsE imp hi
       have himp' := (hg'.local_ T hT').imports hs imp hi
@@ -928,11 +880,9 @@ theorem runIn_load {t : Tree} {c : Config} {root : Path} {w : Walk} {S : St} (h 
 
 /-- `c'` is `c` with more folders of packages: everything else the same, every folder of `c` one of `c'`. -/
 structure MoreFolders (c c' : Config) : Prop where
-  npm : c'.mode.npm = c.mode.npm
   packages : c'.mode.packages = c.mode.packages
   folders : ∀ f ∈ c.mode.folders, f ∈ c'.mode.folders
   limits : c'.limits = c.limits
-  worldWritable : c'.worldWritable = c.worldWritable
   checkVersions : c'.checkVersions = c.checkVersions
   root : c'.root = c.root
 
@@ -980,7 +930,7 @@ theorem runIn_folders {t : Tree} {c c' : Config} {root : Path} {w w' : Walk} (hm
     (V' := ({ tree := t, config := c', given := g', broken := b' } : Env).view) rfl hm.limits hgw hbw hres hres'
   have hw : Wider { tree := t, config := c, given := e.2, broken := b, base : Env }.view
       { tree := t, config := c', given := e'.2, broken := b', base : Env }.view :=
-    { tree := rfl, limits := hm.limits, npm := hm.npm, worldWritable := hm.worldWritable,
+    { tree := rfl, limits := hm.limits,
       checkVersions := hm.checkVersions, base := rfl, given := hgE, byDir := hbE }
   rw [hT] at hl'
   exact load_wider hw (Tr.of_view htr₂ rfl rfl) (hcore₂.trans hcore) (Tr.of_view htr₂' rfl rfl) (hcore₂'.trans hcore')
@@ -1004,7 +954,7 @@ def Config.addFolders (c : Config) (fs : List Path) : Config :=
   { c with mode := { c.mode with folders := c.mode.folders ++ fs } }
 
 theorem moreFolders_add (c : Config) (fs : List Path) : MoreFolders c (c.addFolders fs) :=
-  ⟨rfl, rfl, fun _ h => List.mem_append_left _ h, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, fun _ h => List.mem_append_left _ h, rfl, rfl, rfl⟩
 
 /--
 **Adding folders never changes a successful result** (R6, F2): with the

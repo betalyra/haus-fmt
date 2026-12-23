@@ -3,6 +3,7 @@
 
      runner DIR N                       parse:      ok <values> | err LINE COLUMN CODE REASON
      runner --stream DIR N              the stream reader, in chunks of [1,2,3,5,8,13,64][(i+k) % 7]
+     runner --stream-stdin              one stream from stdin, each value dropped: ok COUNT (timing.ts --flat)
      runner --canonical DIR N           ok <canonical forms as a JSON array>
      runner --format STYLE [--indent N] [--width N] DIR N    ok <the formatted text as a JSON string>
      runner --write STYLE [--indent N] [--width N] DIR N     ok {"values": [...], "file": ...}
@@ -70,9 +71,33 @@ let schema_check file =
       print_endline line)
     (lines file)
 
+(* --stream-stdin: one stream from standard input in 64 KiB chunks, each value
+   dropped once counted (the timing suite's flat-memory check). *)
+let stream_stdin () =
+  set_binary_mode_in stdin true;
+  let line =
+    try
+      let r = Stream.create () in
+      let buf = Bytes.create 65536 in
+      let count = ref 0 in
+      let rec loop () =
+        let n = input stdin buf 0 65536 in
+        if n > 0 then begin
+          count := !count + List.length (Stream.push r (Bytes.sub_string buf 0 n));
+          loop ()
+        end
+      in
+      loop ();
+      count := !count + List.length (Stream.finish r);
+      Printf.sprintf "ok %d" !count
+    with Error.Haus_error e -> err e
+  in
+  print_endline line
+
 let () =
   let args = List.tl (Array.to_list Sys.argv) in
   match args with
+  | [ "--stream-stdin" ] -> stream_stdin ()
   | [ "--schema-check"; file ] -> schema_check file
   | [ "--rule"; file ] -> Lines.rule_batch (lines file) |> List.iter print_endline
   | [ "--schema"; file ] -> Lines.schema_batch (lines file) |> List.iter print_endline

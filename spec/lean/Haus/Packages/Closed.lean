@@ -120,7 +120,7 @@ theorem Keeps.lenientNpm {dir : Path} {owner : String} : Keeps (Closed L) (lenie
 
 theorem Keeps.copyNpm {config : Config} {dir : Path} {owner : String} : Keeps (Closed L) (copyNpm config dir owner) := by
   unfold Haus.Packages.copyNpm
-  repeat (first | with_reducible exact Keeps.packageJsonOf | with_reducible exact Keeps.lenientNpm | kstep)
+  repeat (first | with_reducible exact Keeps.lenientNpm | kstep)
 
 theorem Keeps.checkVersion {config : Config} {m : Manifest} {npm : Option NpmInfo} {owner : String} :
     Keeps (Closed L) (checkVersion config m npm owner) := by
@@ -134,20 +134,8 @@ theorem Keeps.folderVersion {config : Config} {m : Manifest} {sub : Path} {shown
 theorem Keeps.checkNoFiles {m : Manifest} {sc : Scanned} : Keeps (Closed L) (checkNoFiles m sc) := by
   unfold Haus.Packages.checkNoFiles; keeps
 
-theorem Keeps.projectOf {p : Path} : Keeps (Closed L) (projectOf p) := by
-  unfold Haus.Packages.projectOf
-  repeat (first | with_reducible exact Keeps.openFile | kstep)
-
-theorem Keeps.declared {imp : Importer} : Keeps (Closed L) (declared imp) := by
-  unfold Haus.Packages.declared
-  repeat (first | with_reducible exact Keeps.projectOf | kstep)
-
-theorem Keeps.npmLookup {start : Path} {name : String} : Keeps (Closed L) (npmLookup start name) := by
-  unfold Haus.Packages.npmLookup; keeps
-
 theorem Keeps.candidates {imp : Importer} {name : String} : Keeps (Closed L) (candidates imp name) := by
-  unfold Haus.Packages.candidates
-  repeat (first | with_reducible exact Keeps.declared | with_reducible exact Keeps.npmLookup | kstep)
+  unfold Haus.Packages.candidates; keeps
 
 theorem Keeps.checkNames {imp : Import} {types : List String} {what : String} :
     Keeps (Closed L) (checkNames imp types what) := by

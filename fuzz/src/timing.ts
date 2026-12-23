@@ -102,8 +102,8 @@ const BINDINGS: readonly Binding[] = [
   { name: "zig", program: ZIG, modes: standard, stdin: true },
   { name: "jvm", program: JVM, modes: standard, stdin: true },
   { name: "swift", program: SWIFT, modes: standard, stdin: true },
-  { name: "ocaml", program: OCAML, modes: standard },
-  { name: "roc", program: join(root, "fuzz/.build/roc-runner"), modes: standard },
+  { name: "ocaml", program: OCAML, modes: standard, stdin: true },
+  { name: "roc", program: join(root, "fuzz/.build/roc-runner"), modes: standard, stdin: true },
   { name: "lean", program: join(root, "spec/lean/.lake/build/bin/haus-ref"), modes: { parse: ["--batch"], canonical: ["--canonical-batch"] } },
 ]
 

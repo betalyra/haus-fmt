@@ -58,21 +58,16 @@ def ImpOk (V : View) (P : Target → Prop) (importer : Importer) (imp : Import) 
     | .app p => ∃ real, fileTarget V.tree V.base p path = .ok real ∧
         inPackage V.tree V.base real = none ∧ (real.getLast?.any (·.endsWith ".schema.haus")) = true ∧
         V.tree.kindAt? real = some .file ∧ P (.file real) ∧ ∃ ts, typesV V (.file real) = some ts ∧ namesOk imp ts
-  | .pkg name major => ∃ cands, candV V importer name = some cands ∧ ∀ c ∈ cands, CandOk V P imp name major c.1
+  | .pkg name major => ∃ cands, candV V name = some cands ∧ ∀ c ∈ cands, CandOk V P imp name major c.1
 
 theorem CandOk.mono {V : View} {P P' : Target → Prop} {imp : Import} {name : String} {major : Option String}
     {dir : Path} (h : CandOk V P imp name major dir) (hP : ∀ T, P T → P' T) : CandOk V P' imp name major dir := by
   obtain ⟨m, h1, h2, h3, h4, h5⟩ := h
   exact ⟨m, h1, h2, h3, hP _ h4, h5⟩
 
-/--
-What a copy's `package.json` declares: if `npm` is on and the copy wasn't
-given by its directory, under the rule of a package's files; else, if `npm`
-is on or versions are checked, read leniently (`lenientNpmV`).
--/
+/-- What a copy's `package.json` gives when versions are checked, read leniently (`lenientNpmV`). -/
 def npmOf (V : View) (dir : Path) : Option (Option NpmInfo) :=
-  if (V.mode.npm && !V.given.any (fun g => g.byDir && g.dir == dir)) = true then packageJsonV V dir
-  else if (V.mode.npm || V.checkVersions) = true then some (lenientNpmV V dir) else some none
+  if V.checkVersions = true then some (lenientNpmV V dir) else some none
 
 /-- The SHOULD check of "Package versions" (§13.3) passes. -/
 def VersionOk (V : View) (m : Manifest) (npm : Option NpmInfo) : Prop :=
@@ -84,7 +79,7 @@ def Local (V : View) (P : Target → Prop) : Target → Prop
       ∀ imp ∈ sc.imports, ImpOk V P (.app p) imp
   | .copy d => ∃ m npm bs sc, manifestV V d = some (some m) ∧ npmOf V d = some npm ∧ VersionOk V m npm ∧
       pkgFile V.tree d "schema.haus" V.limits.schemaFile = some (some bs) ∧ decodeV bs = some sc ∧
-      sc.imports.find? Import.isFile = none ∧ ∀ imp ∈ sc.imports, ImpOk V P (.pkg d m.name npm) imp
+      sc.imports.find? Import.isFile = none ∧ ∀ imp ∈ sc.imports, ImpOk V P (.pkg d m.name) imp
 
 /-- The class of the copy `d`: its package's name, version, files and types. -/
 def Corr (V : View) (d : Path) (c : Class) : Prop :=
@@ -529,8 +524,7 @@ variable {env : Env} {κ : Core}
 
 theorem Pure.copyNpm {dir : Path} {owner : String} : Pure env (copyNpm env.config dir owner) (npmOf env.view dir) := by
   unfold Haus.Packages.copyNpm npmOf
-  apply Pure.bind_ask
-  exact Pure.ite2 (fun _ => Pure.packageJsonOf) (fun _ => Pure.ite2 (fun _ => Pure.lenientNpm) (fun _ => Pure.ret))
+  exact Pure.ite2 (fun _ => Pure.lenientNpm) (fun _ => Pure.ret)
 
 theorem checkVersion_atA {m : Manifest} {npm : Option NpmInfo} {owner : String} :
     Triple env (At env κ) (checkVersion env.config m npm owner)
@@ -882,19 +876,19 @@ theorem load_good : ∀ (n : Nat), LoadOk env (load w n)
       refine Triple.bind (Triple.mono (Triple.forIn (b := []) (fun rest _ s => Tr env.view s ∧
         (Good env.view 0 s.core ∧ Grows (κ.markCopy dir).countUp s.core ∧
           ∃ pre, pre ++ rest = w.order sc.imports ∧
-            ∀ imp ∈ pre, ImpOk env.view (· ∈ s.core.finished) (.pkg dir m.name npm) imp)) ?_ fun _ _ h => h)
+            ∀ imp ∈ pre, ImpOk env.view (· ∈ s.core.finished) (.pkg dir m.name) imp)) ?_ fun _ _ h => h)
         (fun s hs => ⟨hs.1, by rw [hs.2]; exact ⟨hg2, Grows.refl _, [], rfl, fun _ h => nomatch h⟩⟩)
         (fun _ _ h => h) (fun _ h => h)) fun targets => ?_
       · intro imp rest b hsuf
         refine Triple.intro_core (fun s₀ hs₀ => ?_) (fun _ h => h.1)
         obtain ⟨-, hg', hgr', pre, hpre, hcs⟩ := hs₀
         generalize s₀.core = κ' at *
-        refine Triple.bind (Triple.mono (resolveImport_good (importer := .pkg dir m.name npm) (imp := imp)
+        refine Triple.bind (Triple.mono (resolveImport_good (importer := .pkg dir m.name) (imp := imp)
           (load_good n) κ') (fun s hs => G.at hs hg' (Grows.refl _)) (fun _ _ h => h) (fun _ h => h)) fun r => ?_
-        have post : ∀ s : St, (G env κ' s ∧ ImpOk env.view (· ∈ s.core.finished) (.pkg dir m.name npm) imp) →
+        have post : ∀ s : St, (G env κ' s ∧ ImpOk env.view (· ∈ s.core.finished) (.pkg dir m.name) imp) →
             Tr env.view s ∧ (Good env.view 0 s.core ∧ Grows (κ.markCopy dir).countUp s.core ∧
               ∃ pre, pre ++ rest = w.order sc.imports ∧
-                ∀ imp ∈ pre, ImpOk env.view (· ∈ s.core.finished) (.pkg dir m.name npm) imp) := by
+                ∀ imp ∈ pre, ImpOk env.view (· ∈ s.core.finished) (.pkg dir m.name) imp) := by
           rintro s ⟨⟨h1, hg'', hgr''⟩, himp⟩
           refine ⟨h1, hg'', hgr'.trans hgr'', pre ++ [imp], by rw [← hpre]; simp, fun i hi => ?_⟩
           rcases List.mem_append.mp hi with hi | hi

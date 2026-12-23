@@ -17,28 +17,22 @@ links and real paths (`Tree.childKind?` for `lstat`, `Tree.realPath`,
 the same model, and the bytes of a file it doesn't open can't matter (R7,
 `Haus.Packages.Reads`).
 
-**How packages are found** (`Mode`). The packages given explicitly, by their
+**How packages are found** (`Mode`). Packages are given explicitly, by their
 directory (`packages`) or as a folder whose subdirectories with a
-`package.haus` are packages (`folders`); and, with `npm`, `node_modules` by
-the npm rules. Explicit packages are read first, once: a given directory
-without a valid manifest is an error at the start; a folder's subdirectory
-whose manifest can't be read is skipped, and named when an import isn't
-found (security review Q5). An import `@org/name` from a file:
+`package.haus` are packages (`folders`; packages.md §2: no implementation
+searches `node_modules`). Explicit packages are read first, once: a given
+directory without a valid manifest is an error at the start; a folder's
+subdirectory whose manifest can't be read is skipped, and named when an
+import isn't found (security review Q5). An import `@org/name` from a file:
 
 1. A package given by its directory with that name is used, and nothing else
    is looked at.
-2. Otherwise the folders' packages with that name, and, with `npm`, the one
-   the npm walk finds, all count. The walk runs only if the importer declares
-   the name (checked before anything is looked for, F5); a name that is
-   neither declared nor in a folder is `undeclared-package`.
+2. Otherwise the folders' packages with that name all count; if there are
+   none, it is `import-not-found`.
 3. Every candidate is loaded, its own imports resolved (F4); candidates that
    aren't one package are `duplicate-package`.
 
-The model is one resolver for every ecosystem (§13.3): the core rules, and
-the npm lookup as an option (`Mode.npm`). The npm walk takes the first
-`node_modules/@org/name` that is there as `lstat` sees it; one that is there
-but can't be followed (a dangling link, a cycle of links) stops it
-(`Tree.stops`). The tree has no permissions, so `EACCES` is not modelled.
+The tree has no permissions, so `EACCES` is not modelled.
 
 **Relative imports** (`fileTarget`, `resolveImport`): a path goes up with
 `..` only at its start (grammar `path`, checked by `Haus.Packages.isRelPath`
@@ -54,8 +48,7 @@ entry file's real path, or the `root` option), before anything is looked at
 package's directory, looked for from its directory up to the root, failing
 closed on a directory that can't be listed (`inPackage`); and opening the
 file. Every file read is a regular file, opened in a real directory without
-following a link: the project's `package.json` too (§13.3, "Files read"),
-which declares nothing when it isn't one.
+following a link.
 
 A message about a relative import shows it as written, cut at 40
 characters, then the path it resolves to from the root, computed on its
@@ -93,9 +86,8 @@ imports, so `too-many-files` ends a run before the fuel runs out.
 
 namespace Haus.Packages
 
-/-- How packages are found: the packages and folders given explicitly, and whether `node_modules` is read. -/
+/-- How packages are found: the packages and folders given explicitly. -/
 structure Mode where
-  npm : Bool
   /-- Package directories, given one by one. -/
   packages : List Path := []
   /-- Folders whose subdirectories with a `package.haus` are packages. -/
@@ -114,12 +106,6 @@ structure Limits where
 structure Config where
   mode : Mode
   limits : Limits := {}
-  /--
-  Directories everyone may write to, such as `/tmp`, which the npm walk
-  SHOULD skip (§13.3). The tree has no owners or permissions, so this is a
-  parameter; the suite can't express it and gives none.
-  -/
-  worldWritable : Path → Bool := fun _ => false
   /-- Whether the SHOULD check of "Package versions" (§13.3) is made. -/
   checkVersions : Bool := true
   /--
@@ -150,14 +136,8 @@ structure Manifest where
   bytes : List UInt8
   deriving Repr, Inhabited
 
-/-- What a `package.json` says. -/
+/-- What a package's `package.json` says, for the version check (§13.3). -/
 structure NpmInfo where
-  /-- It has a `name` or a dependency field: it is a project's (§13.3 skips the others). -/
-  project : Bool
-  /-- The keys of `dependencies`, `peerDependencies` and `optionalDependencies` (objects only). -/
-  deps : List String
-  /-- The keys of `devDependencies`. -/
-  dev : List String
   /-- Its `version`, if it is a string. -/
   version : Option String
   deriving Repr, Inhabited
@@ -357,25 +337,15 @@ def manifestOf (dir : Path) (shown : String) : M (Option Manifest) := do
     modify fun s => { s with manifests := (dir, m) :: s.manifests }
     pure (some m)
 
-def keys (j : Option JSON) : List String :=
-  match j with
-  | some (.obj ms) => ms.map (·.1)
-  | _ => []
-
-/-- What a `package.json`'s text says; `none` if it isn't valid JSON (§13.3: it declares nothing). -/
+/-- What a `package.json`'s text says; `none` if it isn't valid JSON. -/
 def parseNpm (bytes : List UInt8) : Option NpmInfo :=
   match utf8 bytes with
   | none => none
   | some t =>
     match JSON.parse {} t with
     | .ok (.obj ms) =>
-      let fields := ["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"]
-      some {
-        project := ms.any fun (k, _) => k == "name" || k ∈ fields
-        deps := keys (ms.lookup "dependencies") ++ keys (ms.lookup "peerDependencies") ++ keys (ms.lookup "optionalDependencies")
-        dev := keys (ms.lookup "devDependencies")
-        version := match ms.lookup "version" with | some (.str v) => some v | _ => none }
-    | .ok _ => some { project := false, deps := [], dev := [], version := none }
+      some { version := match ms.lookup "version" with | some (.str v) => some v | _ => none }
+    | .ok _ => some { version := none }
     | .error _ => none
 
 /-- A package's own `package.json` (in `dir`, a real path), read once, under the rule of its other files. -/
@@ -389,89 +359,16 @@ def packageJsonOf (dir : Path) (owner : String) : M (Option NpmInfo) := do
     modify fun s => { s with npm := (p, r) :: s.npm }
     pure r
 
-/--
-The `package.json` that speaks for a file outside a package (§13.3): the
-nearest above its real path `p`, skipping one that has neither a `name` nor
-a dependency field. Like every file a build reads ("Files read"), it is
-opened without following a link, and must be a regular file: one that isn't
-(a link, a directory, a FIFO) declares nothing and is not read, and so does
-one that isn't valid JSON. The directories above a real path are real, so
-it is read as a package's `package.json` is (`packageJsonOf`), once.
-Returns where it is, and what it declares (with `devDependencies`; `none`: nothing, as it can't be read).
--/
-def projectOf (p : Path) : M (Option (Path × Option (List String))) := do
-  for d in ancestors p.dropLast do
-    match ← look (·.childKind? d "package.json") with
-    | none => continue
-    | some .file =>
-      match ← packageJsonOf d (showPath d) with
-      | none => return some (d, none)
-      | some i => if i.project then return some (d, some (i.deps ++ i.dev)) else continue
-    | some _ => return some (d, none)
-  return none
-
 /-! ## Finding packages -/
 
 /-- Who imports: a schema file outside packages (its real path), or a package's `schema.haus`. -/
 inductive Importer where
   | app (p : Path)
-  | pkg (dir : Path) (name : String) (npm : Option NpmInfo)
+  | pkg (dir : Path) (name : String)
 
 def Importer.show : Importer → String
   | .app p => showPath p
-  | .pkg dir name _ => s!"{name} ({showPath dir})"
-
-/-- The packages an importer declares (§13.3), and what to say when a name isn't one of them. -/
-def declared : Importer → M (List String × String)
-  | .pkg _ _ (some i) => pure (i.deps, "its package.json doesn't declare it")
-  | .pkg _ _ none => pure ([], "it has no package.json, so it declares nothing")
-  | .app p => do
-    match ← projectOf p with
-    | some (d, some names) => pure (names, s!"{showPath (d ++ ["package.json"])} doesn't declare it")
-    | some (d, none) => pure ([], s!"{showPath (d ++ ["package.json"])} can't be read as JSON, so it declares nothing")
-    | none => pure ([], "there is no package.json above it, so it declares nothing")
-
-/-- Where the npm walk doesn't look (§13.3): `node_modules`, a scope directory in one, a directory everyone may write to. -/
-def skipped (worldWritable : Path → Bool) (d : Path) : Bool :=
-  d.getLast? == some "node_modules"
-    || (d.dropLast.getLast? == some "node_modules" && (d.getLast?.any (·.startsWith "@")))
-    || worldWritable d
-
-/--
-Where the npm walk (§13.3) looks for `name` (`@org/n`) from the directory
-`start`: `D/node_modules/@org/n` for `D` from `start` up, nearest first,
-skipping the directories of `skipped`.
--/
-def walk (worldWritable : Path → Bool) (start : Path) (name : String) : List Path :=
-  ((ancestors start).filter fun d => !skipped worldWritable d).map (· ++ "node_modules" :: splitPath name)
-
-/-- The directory `D` of a place `D/node_modules/@org/n` of `walk` for `name`. -/
-def placeDir (name : String) (p : Path) : Path := p.take (p.length - ((splitPath name).length + 1))
-
-/--
-The npm walk (§13.3) for the package `name` (`@org/n`) from the directory
-`start` (a real path): the first place of `walk` that exists. Its real
-path; an error if it has no `package.haus`, or if it is there but can't be
-followed (a dangling link, a cycle of links: `Tree.stops`); `none` if there
-is none. Only a place that isn't there lets the walk go on. A directory `D`
-on the way up that can't be listed can't show whether it has a
-`node_modules`: it stops the walk too (it fails closed). The model has no
-permissions (`Tree.listable`), so this names the rule; the bindings' tests
-check it.
--/
-def npmLookup (start : Path) (name : String) : M (Option Path) := do
-  for p in walk (← cfg).worldWritable start name do
-    if !(← look (·.listable (placeDir name p))) then
-      fail .importNotFound s!"{msgText name}: {showPath (placeDir name p)} can't be listed, so whether it has a node_modules can't be told; the search stops there"
-    match ← look (·.realPath p) with
-    | .ok real =>
-      if (← look (·.childKind? real "package.haus")).isSome then return some real
-      fail .importNotFound s!"{msgText name}: {showPath p} has no package.haus (not a schema package); the search stops there"
-    | .error f =>
-      if ← look (·.stops p f) then
-        fail .importNotFound s!"{msgText name}: {showPath p} is there but can't be followed (a broken link or a cycle of links); the search stops there"
-      continue
-  return none
+  | .pkg dir name => s!"{name} ({showPath dir})"
 
 /-- A directory that stops a relative import into it (§13.3, "Imports"). -/
 inductive Stop where
@@ -590,28 +487,19 @@ def checkNames (imp : Import) (types : List String) (what : String) : M Unit := 
   if let some n := imp.names.find? (· ∉ types) then
     fail .unknownImport s!"{what} has no type {n}"
 
-/-- The candidates for `@org/n` from `importer` (§13.3, "Resolution" and "npm"): real directories, with how they are shown. -/
+/-- The candidates for `@org/n` from `importer` (§13.3, "Resolution"): real directories, with how they are shown. -/
 def candidates (importer : Importer) (name : String) : M (List (Path × String)) := do
   modify fun s => { s with lookups := s.lookups + 1 }
   let given ← ask (·.given)
   let byDir := given.filter fun g => g.byDir && g.name == name
   if !byDir.isEmpty then return byDir.map fun g => (g.dir, g.shown)
   let inFolders := (given.filter fun g => !g.byDir && g.name == name).map fun g => (g.dir, g.shown)
-  let fromNpm ← if !(← cfg).mode.npm then pure [] else do
-    let (decl, where_) ← declared importer
-    if name ∈ decl then
-      let start := match importer with | .app p => p.dropLast | .pkg dir _ _ => dir
-      pure ((← npmLookup start name).toList.map fun d => (d, showPath d))
-    else if inFolders.isEmpty then
-      fail .undeclaredPackage s!"{importer.show} imports {msgText name}, but {where_}"
-    else pure []
-  let all := inFolders ++ fromNpm.filter fun (d, _) => !inFolders.any (·.1 == d)
-  if all.isEmpty then
+  if inFolders.isEmpty then
     let broken ← ask (·.broken)
     let broken := if broken.isEmpty then "" else
       s!"; these entries of the folders given have no valid package.haus: {", ".intercalate broken}"
     fail .importNotFound s!"{importer.show} imports {msgText name}, which isn't found{broken}"
-  return all
+  return inFolders
 
 /--
 One import of `importer`. `loadFn` loads a target (it is `load` with less
@@ -622,7 +510,7 @@ def resolveImport (loadFn : Target → M Loaded) (importer : Importer) (imp : Im
   | .std _ => pure none  -- checked by `scan`
   | .file path =>
     match importer with
-    | .pkg _ name _ => fail .packagePath s!"the schema of {name} imports the file {msgText path}; a package imports only packages, by name"
+    | .pkg _ name => fail .packagePath s!"the schema of {name} imports the file {msgText path}; a package imports only packages, by name"
     | .app p =>
       let base ← ask (·.base)
       match ← look (fileTarget · base p path) with
@@ -709,33 +597,18 @@ def classify (c : Class) : M Nat := do
 /--
 A package's own `package.json`, read leniently: one that can't be read (a
 symbolic link, not a regular file, too large) is ignored, as one that isn't
-JSON is (§13.3, "Package versions": beside a package given by its directory, it
-only catches a version that differs, and, with `npm`, declares the package's own
-dependencies).
+JSON is (§13.3, "Package versions": beside a package, it only catches a
+version that differs).
 -/
 def lenientNpm (dir : Path) (owner : String) : M (Option NpmInfo) :=
   tryCatch (packageJsonOf dir owner) fun _ => pure none
 
 /--
-A copy's `package.json`: what it declares, and the version its package
-manager gives it. With `npm`, a package the npm walk found, or found in a
-folder given, reads it under the rule of a package's files (§13.3, npm; a
-folder's `package.json` was read leniently when the folder was read, for its
-version). A package given by its directory reads it leniently (`lenientNpm`),
-in every ecosystem: with `npm`, for what it declares and its version;
-without, for its version only, when versions are checked ("Package
-versions"). Explicit packages count as declared.
-
-Only a package given by its directory is read leniently with `npm`, not one
-found in a folder: so a folder doesn't change how a package that the npm
-walk finds inside it is read, and folders stay conservative (R6,
-`Haus.Packages.Folders`).
+A copy's `package.json`: the version its package manager gives it, read
+leniently when versions are checked (§13.3, "Package versions").
 -/
-def copyNpm (config : Config) (dir : Path) (owner : String) : M (Option NpmInfo) := do
-  let given ← ask (·.given)
-  if config.mode.npm && !given.any (fun g => g.byDir && g.dir == dir) then packageJsonOf dir owner
-  else if config.mode.npm || config.checkVersions then lenientNpm dir owner
-  else pure none
+def copyNpm (config : Config) (dir : Path) (owner : String) : M (Option NpmInfo) :=
+  if config.checkVersions then lenientNpm dir owner else pure none
 
 /-- The SHOULD check of "Package versions" (§13.3): the `package.json`'s version is the manifest's. -/
 def checkVersion (config : Config) (m : Manifest) (npm : Option NpmInfo) (owner : String) : M Unit := do
@@ -792,7 +665,7 @@ def load (w : Walk) : Nat → Target → M Loaded
     checkNoFiles m s
     let mut targets : List Nat := []
     for imp in w.order s.imports do
-      if let some c ← resolveImport (load w n) (.pkg dir m.name npm) imp then targets := targets ++ [c]
+      if let some c ← resolveImport (load w n) (.pkg dir m.name) imp then targets := targets ++ [c]
     let c ← classify { name := m.name, version := m.version, manifest := m.bytes, schema := bytes,
                        imports := targets, types := s.types, dir }
     modify fun st => { st with copies := (dir, .done c) :: st.copies, finished := addNew st.finished (.copy dir) }
