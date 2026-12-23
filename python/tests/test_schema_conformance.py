@@ -136,6 +136,7 @@ INVALID = {
     "growing-self-recursion": "T passes its parameter a to itself inside a bigger type: instances could grow",
     "growing-swap": "S passes its parameter a to itself inside a bigger type, and it comes back (S → S → S)",
     "growing-three-cycle": "B passes its parameter b to C inside a bigger type, and it comes back (B → C → A → B)",
+    "hash-other": 'unexpected character "#"',
     "import-and-define": "type Date is already imported",
     "import-bare-path": "expected a module like std/time, @org/name or ./file, found 'foo'",
     "import-dot-alone": 'unexpected character "."',
@@ -207,7 +208,8 @@ INVALID = {
     "unterminated-comment": "unterminated block comment",
     "unterminated-string": "unterminated string",
     "variant-trailing-bar": "expected a tag or ...Name after '|'",
-    "version-directive": 'unexpected character "#"',
+    "version-directive": "this file starts with a #haus version directive: it needs a newer version of haus",
+    "version-directive-bom": "this file starts with a #haus version directive: it needs a newer version of haus",
     "wrong-arity-generic": "P needs 1 argument (P a), got 2",
 }
 

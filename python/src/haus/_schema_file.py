@@ -516,6 +516,12 @@ class _Lexer:
         self.text = text
         self.fail = fail
         self.pos = 1 if text.startswith("\ufeff") else 0
+        if text.startswith("#haus", self.pos):
+            fail(
+                "version-directive",
+                "this file starts with a #haus version directive: it needs a newer version of haus",
+                self.pos,
+            )
         self.data = Parser(text)
         """Comments, whitespace and `"…"` strings are those of data files (spec §14), read by the data parser."""
         self.quote_at = -1

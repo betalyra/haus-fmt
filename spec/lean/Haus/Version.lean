@@ -227,9 +227,266 @@ theorem trans {a b c : Version} (hab : Extends a b) (hbc : Extends b c) : Extend
 
 end Extends
 
+/-! ## Security & spec-bug carve-out (`ExtendsExcept`, spec §10)
+
+Spec §10 allows a narrow exception to unconditional `Extends` when a security
+/ DoS vulnerability or an unambiguous specification contradiction can only be
+fixed by rejecting pathological inputs or tightening a limit. `ExtendsExcept Bad
+old new` states that `new` extends `old` on every input outside the explicitly
+named pathological class `Bad : Text → Prop`: error codes still never leave the
+catalogue, and on every non-`Bad` input and every value expressible outside
+`Bad`, parsing, canonical form, hash, built-in types, schemas, JSON mappings,
+and layouts agree identically.
+
+When `Bad = fun _ => False` (no carve-out), `ExtendsExcept` is equivalent to
+`Extends` (`ExtendsExcept.iff_extends`). Across two releases with carve-outs
+`B1` and `B2`, the combined carve-out is `fun t => B1 t ∨ B2 t`
+(`ExtendsExcept.trans`), so every security tightening remains audited.
+-/
+
+/-- The values a version can express via texts outside the carve-out `Bad`. -/
+def Version.ExpressesExcept (Bad : Text → Prop) (V : Version) (v : Value) : Prop :=
+  ∃ t vs, ¬ Bad t ∧ V.parse t = .ok vs ∧ v ∈ vs
+
+/-- `r'` reads everything `r` reads outside `Bad`, as `r` does. -/
+def KeepsExcept {α : Type} (Bad : Text → Prop) (r r' : Reads α) : Prop :=
+  ∀ t a, ¬ Bad t → r t = .ok a → r' t = .ok a
+
+/-- Two types agree on every value `V` expresses outside `Bad` and on every JSON text outside `Bad`. -/
+def Version.SameTypeExcept (Bad : Text → Prop) (V : Version) (T T' : TypeV) : Prop :=
+  (∀ v, V.ExpressesExcept Bad v → T'.decode v = T.decode v) ∧
+  (∀ v, V.ExpressesExcept Bad v → T'.toJson v = T.toJson v) ∧
+  KeepsExcept Bad T.fromJson T'.fromJson
+
+/-- Two schemas have the same types, agreeing outside `Bad`. -/
+def Version.SameTypesExcept (Bad : Text → Prop) (V : Version) (types types' : String → Option TypeV) : Prop :=
+  ∀ name T, types name = some T → ∃ T', types' name = some T' ∧ V.SameTypeExcept Bad T T'
+
+/--
+**`new` extends `old` outside `Bad`** (spec §10, security & spec-bug carve-out):
+identical to `Extends old new` on every text and schema outside `Bad` and every
+value expressible outside `Bad`; when `Bad` is empty (`∀ t, ¬ Bad t`), default
+limits may also only grow. Error codes never leave the catalogue.
+-/
+structure ExtendsExcept (Bad : Text → Prop) (old new : Version) : Prop where
+  parse : KeepsExcept Bad old.parse new.parse
+  canonical : ∀ v, old.ExpressesExcept Bad v → new.canonical v = old.canonical v
+  hashAll : ∀ vs, (∀ v ∈ vs, old.ExpressesExcept Bad v) → new.hashAll vs = old.hashAll vs
+  builtin : ∀ name T, old.builtin name = some T → ∃ T', new.builtin name = some T' ∧ old.SameTypeExcept Bad T T'
+  schema : ∀ s types, ¬ Bad s → old.schema s = some types →
+    ∃ types', new.schema s = some types' ∧ old.SameTypesExcept Bad types types'
+  writeHausJson : ∀ v, old.ExpressesExcept Bad v → new.writeHausJson v = old.writeHausJson v
+  readHausJson : KeepsExcept Bad old.readHausJson new.readHausJson
+  readImport : KeepsExcept Bad old.readImport new.readImport
+  limits : (∀ t, ¬ Bad t) → Limits.Le old.limits new.limits
+  maxValueLength : (∀ t, ¬ Bad t) → old.maxValueLength ≤ new.maxValueLength
+  codes : old.codes ⊆ new.codes
+  fixed : ∀ t c, ¬ Bad t → old.fixed t = some c → new.fixed t = some c ∨ ∃ vs, new.parse t = .ok vs
+  compactAll : ∀ vs, (∀ v ∈ vs, old.ExpressesExcept Bad v) → new.compactAll vs = old.compactAll vs
+  minimisedAll : ∀ vs, (∀ v ∈ vs, old.ExpressesExcept Bad v) → new.minimisedAll vs = old.minimisedAll vs
+
+theorem Version.expressesExcept_false {V : Version} {v : Value} :
+    V.ExpressesExcept (fun _ => False) v ↔ V.Expresses v := by
+  constructor
+  · rintro ⟨t, vs, -, hp, hm⟩; exact ⟨t, vs, hp, hm⟩
+  · rintro ⟨t, vs, hp, hm⟩; exact ⟨t, vs, not_false, hp, hm⟩
+
+theorem Version.expressesExcept_mono {B1 B2 : Text → Prop} (h : ∀ t, B1 t → B2 t) {V : Version} {v : Value}
+    (hv : V.ExpressesExcept B2 v) : V.ExpressesExcept B1 v := by
+  obtain ⟨t, vs, hnb, hp, hm⟩ := hv
+  exact ⟨t, vs, fun hb => hnb (h t hb), hp, hm⟩
+
+namespace ExtendsExcept
+
+/-- Every unconditional `Extends` is an `ExtendsExcept` with an empty carve-out (`False`). -/
+theorem of_extends {old new : Version} (h : Extends old new) : ExtendsExcept (fun _ => False) old new where
+  parse t a _ hp := h.parse t a hp
+  canonical v hv := h.canonical v (Version.expressesExcept_false.mp hv)
+  hashAll vs hv := h.hashAll vs fun v hm => Version.expressesExcept_false.mp (hv v hm)
+  builtin name T hb := by
+    obtain ⟨T', hT', s1, s2, s3⟩ := h.builtin name T hb
+    exact ⟨T', hT', fun v hv => s1 v (Version.expressesExcept_false.mp hv),
+      fun v hv => s2 v (Version.expressesExcept_false.mp hv), fun t a _ hr => s3 t a hr⟩
+  schema s types _ hs := by
+    obtain ⟨types', h', st⟩ := h.schema s types hs
+    refine ⟨types', h', fun name T hT => ?_⟩
+    obtain ⟨T', hT', s1, s2, s3⟩ := st name T hT
+    exact ⟨T', hT', fun v hv => s1 v (Version.expressesExcept_false.mp hv),
+      fun v hv => s2 v (Version.expressesExcept_false.mp hv), fun t a _ hr => s3 t a hr⟩
+  writeHausJson v hv := h.writeHausJson v (Version.expressesExcept_false.mp hv)
+  readHausJson t a _ hr := h.readHausJson t a hr
+  readImport t a _ hr := h.readImport t a hr
+  limits _ := h.limits
+  maxValueLength _ := h.maxValueLength
+  codes := h.codes
+  fixed t c _ hf := h.fixed t c hf
+  compactAll vs hv := h.compactAll vs fun v hm => Version.expressesExcept_false.mp (hv v hm)
+  minimisedAll vs hv := h.minimisedAll vs fun v hm => Version.expressesExcept_false.mp (hv v hm)
+
+/-- An empty carve-out (`False`) recovers unconditional `Extends`. -/
+theorem to_extends {old new : Version} (h : ExtendsExcept (fun _ => False) old new) : Extends old new where
+  parse t a hp := h.parse t a not_false hp
+  canonical v hv := h.canonical v (Version.expressesExcept_false.mpr hv)
+  hashAll vs hv := h.hashAll vs fun v hm => Version.expressesExcept_false.mpr (hv v hm)
+  builtin name T hb := by
+    obtain ⟨T', hT', s1, s2, s3⟩ := h.builtin name T hb
+    exact ⟨T', hT', fun v hv => s1 v (Version.expressesExcept_false.mpr hv),
+      fun v hv => s2 v (Version.expressesExcept_false.mpr hv), fun t a hr => s3 t a not_false hr⟩
+  schema s types hs := by
+    obtain ⟨types', h', st⟩ := h.schema s types not_false hs
+    refine ⟨types', h', fun name T hT => ?_⟩
+    obtain ⟨T', hT', s1, s2, s3⟩ := st name T hT
+    exact ⟨T', hT', fun v hv => s1 v (Version.expressesExcept_false.mpr hv),
+      fun v hv => s2 v (Version.expressesExcept_false.mpr hv), fun t a hr => s3 t a not_false hr⟩
+  writeHausJson v hv := h.writeHausJson v (Version.expressesExcept_false.mpr hv)
+  readHausJson t a hr := h.readHausJson t a not_false hr
+  readImport t a hr := h.readImport t a not_false hr
+  limits := h.limits (fun _ => not_false)
+  maxValueLength := h.maxValueLength (fun _ => not_false)
+  codes := h.codes
+  fixed t c hf := h.fixed t c not_false hf
+  compactAll vs hv := h.compactAll vs fun v hm => Version.expressesExcept_false.mpr (hv v hm)
+  minimisedAll vs hv := h.minimisedAll vs fun v hm => Version.expressesExcept_false.mpr (hv v hm)
+
+theorem iff_extends {old new : Version} : ExtendsExcept (fun _ => False) old new ↔ Extends old new :=
+  ⟨to_extends, of_extends⟩
+
+theorem refl (V : Version) : ExtendsExcept (fun _ => False) V V :=
+  of_extends (Extends.refl V)
+
+/-- Values expressible in `a` outside `B1 ∨ B2` are expressible in `b` outside `B2`. -/
+theorem expresses_right {B1 B2 : Text → Prop} {a b : Version} (hab : ExtendsExcept B1 a b) {v : Value}
+    (hv : a.ExpressesExcept (fun t => B1 t ∨ B2 t) v) : b.ExpressesExcept B2 v := by
+  obtain ⟨t, vs, hnb, hp, hm⟩ := hv
+  exact ⟨t, vs, fun h2 => hnb (.inr h2), hab.parse t vs (fun h1 => hnb (.inl h1)) hp, hm⟩
+
+theorem sameType_trans {B1 B2 : Text → Prop} {a b : Version} (hab : ExtendsExcept B1 a b) {T T' T'' : TypeV}
+    (s1 : a.SameTypeExcept B1 T T') (s2 : b.SameTypeExcept B2 T' T'') :
+    a.SameTypeExcept (fun t => B1 t ∨ B2 t) T T'' :=
+  ⟨fun v hv => (s2.1 v (expresses_right hab hv)).trans
+      (s1.1 v (Version.expressesExcept_mono (fun _ => Or.inl) hv)),
+   fun v hv => (s2.2.1 v (expresses_right hab hv)).trans
+      (s1.2.1 v (Version.expressesExcept_mono (fun _ => Or.inl) hv)),
+   fun t x hnb hr => s2.2.2 t x (fun h2 => hnb (.inr h2)) (s1.2.2 t x (fun h1 => hnb (.inl h1)) hr)⟩
+
+theorem trans {B1 B2 : Text → Prop} {a b c : Version}
+    (hab : ExtendsExcept B1 a b) (hbc : ExtendsExcept B2 b c) :
+    ExtendsExcept (fun t => B1 t ∨ B2 t) a c where
+  parse t vs hnb hp := hbc.parse t vs (fun h2 => hnb (.inr h2)) (hab.parse t vs (fun h1 => hnb (.inl h1)) hp)
+  canonical v hv :=
+    (hbc.canonical v (expresses_right hab hv)).trans
+      (hab.canonical v (Version.expressesExcept_mono (fun _ => Or.inl) hv))
+  hashAll vs hv :=
+    (hbc.hashAll vs fun v hm => expresses_right hab (hv v hm)).trans
+      (hab.hashAll vs fun v hm => Version.expressesExcept_mono (fun _ => Or.inl) (hv v hm))
+  builtin name T h := by
+    obtain ⟨T', h', s1⟩ := hab.builtin name T h
+    obtain ⟨T'', h'', s2⟩ := hbc.builtin name T' h'
+    exact ⟨T'', h'', sameType_trans hab s1 s2⟩
+  schema s types hnb h := by
+    obtain ⟨types', h', s1⟩ := hab.schema s types (fun h1 => hnb (.inl h1)) h
+    obtain ⟨types'', h'', s2⟩ := hbc.schema s types' (fun h2 => hnb (.inr h2)) h'
+    refine ⟨types'', h'', fun name T hT => ?_⟩
+    obtain ⟨T', hT', e1⟩ := s1 name T hT
+    obtain ⟨T'', hT'', e2⟩ := s2 name T' hT'
+    exact ⟨T'', hT'', sameType_trans hab e1 e2⟩
+  writeHausJson v hv :=
+    (hbc.writeHausJson v (expresses_right hab hv)).trans
+      (hab.writeHausJson v (Version.expressesExcept_mono (fun _ => Or.inl) hv))
+  readHausJson t x hnb hr :=
+    hbc.readHausJson t x (fun h2 => hnb (.inr h2)) (hab.readHausJson t x (fun h1 => hnb (.inl h1)) hr)
+  readImport t x hnb hr :=
+    hbc.readImport t x (fun h2 => hnb (.inr h2)) (hab.readImport t x (fun h1 => hnb (.inl h1)) hr)
+  limits h := (hab.limits fun t h1 => h t (.inl h1)).trans (hbc.limits fun t h2 => h t (.inr h2))
+  maxValueLength h :=
+    Nat.le_trans (hab.maxValueLength fun t h1 => h t (.inl h1)) (hbc.maxValueLength fun t h2 => h t (.inr h2))
+  codes := List.Subset.trans hab.codes hbc.codes
+  fixed t code hnb hf := by
+    rcases hab.fixed t code (fun h1 => hnb (.inl h1)) hf with hf' | ⟨vs, hp⟩
+    · exact hbc.fixed t code (fun h2 => hnb (.inr h2)) hf'
+    · exact .inr ⟨vs, hbc.parse t vs (fun h2 => hnb (.inr h2)) hp⟩
+  compactAll vs hv :=
+    (hbc.compactAll vs fun v hm => expresses_right hab (hv v hm)).trans
+      (hab.compactAll vs fun v hm => Version.expressesExcept_mono (fun _ => Or.inl) (hv v hm))
+  minimisedAll vs hv :=
+    (hbc.minimisedAll vs fun v hm => expresses_right hab (hv v hm)).trans
+      (hab.minimisedAll vs fun v hm => Version.expressesExcept_mono (fun _ => Or.inl) (hv v hm))
+
+/-- Weakening a carve-out to a larger set `B2 ⊇ B1`. -/
+theorem mono {B1 B2 : Text → Prop} (hsub : ∀ t, B1 t → B2 t) {a b : Version}
+    (h : ExtendsExcept B1 a b) : ExtendsExcept B2 a b where
+  parse t vs hnb hp := h.parse t vs (fun h1 => hnb (hsub t h1)) hp
+  canonical v hv := h.canonical v (Version.expressesExcept_mono hsub hv)
+  hashAll vs hv := h.hashAll vs fun v hm => Version.expressesExcept_mono hsub (hv v hm)
+  builtin name T hb := by
+    obtain ⟨T', hT', s1, s2, s3⟩ := h.builtin name T hb
+    exact ⟨T', hT', fun v hv => s1 v (Version.expressesExcept_mono hsub hv),
+      fun v hv => s2 v (Version.expressesExcept_mono hsub hv),
+      fun t x hnb hr => s3 t x (fun h1 => hnb (hsub t h1)) hr⟩
+  schema s types hnb hs := by
+    obtain ⟨types', h', st⟩ := h.schema s types (fun h1 => hnb (hsub s h1)) hs
+    refine ⟨types', h', fun name T hT => ?_⟩
+    obtain ⟨T', hT', s1, s2, s3⟩ := st name T hT
+    exact ⟨T', hT', fun v hv => s1 v (Version.expressesExcept_mono hsub hv),
+      fun v hv => s2 v (Version.expressesExcept_mono hsub hv),
+      fun t x hnb hr => s3 t x (fun h1 => hnb (hsub t h1)) hr⟩
+  writeHausJson v hv := h.writeHausJson v (Version.expressesExcept_mono hsub hv)
+  readHausJson t x hnb hr := h.readHausJson t x (fun h1 => hnb (hsub t h1)) hr
+  readImport t x hnb hr := h.readImport t x (fun h1 => hnb (hsub t h1)) hr
+  limits hnb := h.limits fun t h1 => hnb t (hsub t h1)
+  maxValueLength hnb := h.maxValueLength fun t h1 => hnb t (hsub t h1)
+  codes := h.codes
+  fixed t c hnb hf := h.fixed t c (fun h1 => hnb (hsub t h1)) hf
+  compactAll vs hv := h.compactAll vs fun v hm => Version.expressesExcept_mono hsub (hv v hm)
+  minimisedAll vs hv := h.minimisedAll vs fun v hm => Version.expressesExcept_mono hsub (hv v hm)
+
+end ExtendsExcept
+
+/-! ## Multi-axis schema editions & versioned standard modules (spec §10, §13.2)
+
+Because 1.0 rejects `#haus 2` schema files (`version-directive`) and versioned
+standard module imports like `import std/time@2 (Instant)` (`schema-syntax`),
+`old.schema` returns `none` on every such text. Extending `schema` only where
+`old.schema` returned `none` satisfies unconditional `Extends` without touching
+wire data, canonical form, hashes, layouts, or existing schemas.
+-/
+
+/--
+Extending a version's `schema` resolver on texts where `old.schema` returned
+`none` (e.g. `#haus 2` schema/rule editions or `import std/time@2` syntax)
+preserves `Extends` unconditionally.
+-/
+theorem extends_new_edition (old : Version) (extra : Text → Option (String → Option TypeV)) :
+    Extends old { old with
+      schema := fun s => match old.schema s with
+        | some types => some types
+        | none => extra s } where
+  parse := Keeps.refl _
+  canonical _ _ := rfl
+  hashAll _ _ := rfl
+  builtin _ T h := ⟨T, h, fun _ _ => rfl, fun _ _ => rfl, Keeps.refl _⟩
+  schema s types h := by
+    refine ⟨types, ?_, fun _ T hT => ⟨T, hT, fun _ _ => rfl, fun _ _ => rfl, Keeps.refl _⟩⟩
+    simp [h]
+  writeHausJson _ _ := rfl
+  readHausJson := Keeps.refl _
+  readImport := Keeps.refl _
+  limits := Limits.Le.refl _
+  maxValueLength := Nat.le_refl _
+  codes := List.Subset.refl _
+  fixed _ _ h := .inl h
+  compactAll _ _ := rfl
+  minimisedAll _ _ := rfl
+
 /-! ## This version -/
 
-/-- The built-in types without parameters (§13): the prelude's and std/time's. -/
+/--
+The built-in types without parameters (§13): the prelude's and `std/time`'s.
+`std/uuid`'s `Uuid` is not a separate `Ty` constructor: its resolved schema
+shape is `closed < Uuid String >` (`uuidShape`, matching
+`Haus.SchemaFile.builtinTy`), and its RFC 9562 rule lives in
+`spec/std/uuid.schema.haus` and is enforced by `Haus.RuleLang` (`uuidTypeV`).
+-/
 def builtinTy : String → Option Ty
   | "String" => some .string | "Bytes" => some .bytes | "Bool" => some .bool
   | "Int" => some (.int .int) | "Decimal" => some .decimal | "Any" => some .any
@@ -240,11 +497,43 @@ def builtinTy : String → Option Ty
   | "UInt32" => some (.int (.unsigned 32)) | "UInt64" => some (.int (.unsigned 64))
   | name => (Time.TimeType.all.find? (·.name == name)).map .time
 
+/-- The live schema of `std/uuid` (`spec/std/uuid.schema.haus`), with its RFC 9562 rule. -/
+def uuidSchemaText : String := include_str "../../std/uuid.schema.haus"
+
+/-- `std/uuid`'s rules as the rule engine loads them. -/
+def uuidRules : RuleLang.Rules := (RuleLang.load uuidSchemaText.toList).toOption.getD default
+
+/-- `std/uuid#Uuid`'s resolved schema shape: `closed < Uuid String >`. -/
+def uuidShape : Ty := .variant true [.positional "Uuid" [.string]]
+
+/-- Whether `s` is accepted by `std/uuid`'s live RFC 9562 rule. -/
+@[irreducible] def checkUuid (s : String) : Bool :=
+  (RuleLang.checkCase uuidRules "Uuid" [.text s]).isNone
+
 /-- Decoding with a type, written as the value the encoder writes. -/
 def decoder (env : Env) (t : Ty) (v : Value) : Option Value := (decode env t v).toOption.map encode
 
 /-- The code of a schema error, by its name. -/
 def Schema.Error.codeName (e : Schema.Error) : String := (e.code.map Code.name).getD ""
+
+/-- `std/uuid#Uuid` as a `TypeV`: its `closed < Uuid String >` shape refined by `std/uuid.schema.haus`. -/
+def uuidTypeV (L : Limits) : TypeV where
+  decode v := match decode ⟨[]⟩ uuidShape v with
+    | .ok (.case "Uuid" [.str s]) => if checkUuid s then some (encode (.case "Uuid" [.str s])) else none
+    | _ => none
+  toJson v := match decode ⟨[]⟩ uuidShape v with
+    | .ok (x@(.case "Uuid" [.str s])) => if checkUuid s then (writeJson ⟨[]⟩ uuidShape x).toOption else none
+    | _ => none
+  fromJson text := match (readJson L ⟨[]⟩ uuidShape text).mapError Schema.Error.codeName with
+    | .error c => .error c
+    | .ok (x@(.case "Uuid" [.str s])) =>
+      if checkUuid s then .ok (encode x) else .error Code.ruleRejected.name
+    | .ok _ => .error Code.typeMismatch.name
+
+#guard (uuidTypeV {}).decode (.variant "Uuid" [.str "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"]) ==
+  some (.variant "Uuid" [.str "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"])
+#guard (uuidTypeV {}).decode (.variant "Uuid" [.str "0190C7A8-5b6e-7d3f-9a41-6c2e8f1b0d57"]) == none
+#guard (uuidTypeV {}).decode (.variant "Uuid" [.str "not-a-uuid"]) == none
 
 /-- A type of this version, with the default limits `L`. -/
 def typeV (L : Limits) (env : Env) (t : Ty) : TypeV where
@@ -269,7 +558,9 @@ def current (resolve : Text → Option Env) (fixed : Text → Option String := f
   fixed := fixed
   canonical := Canonical.canonical
   hashAll := Canonical.canonicalAll
-  builtin name := (builtinTy name).map (typeV {} ⟨[]⟩)
+  builtin name :=
+    if name == "Uuid" then some (uuidTypeV {})
+    else (builtinTy name).map (typeV {} ⟨[]⟩)
   schema s := (resolve s).map fun env name => (env.lookup name).map fun _ => typeV {} env (.ref name)
   writeHausJson := JSON.writeHausJson
   readHausJson t := (JSON.readHausJson {} t).mapError (·.code.name)

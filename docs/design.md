@@ -81,7 +81,7 @@ Parsers enforce limits while they read: nesting depth 256, 1000 characters per n
 
 ### Never breaking
 
-Until 1.0 the spec is a draft. From 1.0 on, haus only grows: a new version may make invalid text valid, but never makes valid text invalid, never changes what it means, and never changes a canonical form or a hash. The prelude is fixed at 1.0; new built-in types go into standard modules that a schema imports, so no existing schema breaks. There is no breaking version. Files starting with `#` are reserved for a version directive, should a breaking version ever become unavoidable. [§10](/docs/spec#10-evolution-and-versions)
+Until 1.0 the spec is a draft. From 1.0 on, haus's data format only grows: a new minor version may make invalid text valid, but never makes valid text invalid, never changes what it means, and never changes a canonical form or a hash (subject only to a narrow security and spec-contradiction carve-out). The prelude is fixed at 1.0; new built-in types go into standard modules that a schema imports (and a future minor version may add a versioned standard module such as `std/time@2` if an external standard ever changes), so no existing schema breaks. Files starting with `#haus` are reserved as a version directive (`version-directive`) for per-file schema and rule editions and, as a last resort, a breaking data version. [§10](/docs/spec#10-evolution-and-versions)
 
 ### A small core, extended by packages
 
@@ -153,7 +153,7 @@ A few lines of YAML with anchors can expand to gigabytes (the "billion laughs" a
 
 ### Why no version header in files?
 
-Every version of haus reads every earlier version's text the same way, so there is nothing to declare. New syntax is always an error in older versions, so an old parser fails loudly instead of misreading newer data. Files starting with `#` stay reserved for a directive like `#haus 2`; parsers report them as needing a newer haus ([`version-directive`](/docs/errors#version-directive)). [§10](/docs/spec#10-evolution-and-versions)
+Every 1.x version of haus reads every earlier 1.x text the same way, so there is nothing to declare. New syntax is always an error in older versions, so an old parser fails loudly instead of misreading newer data. Files starting with `#haus` (after an optional byte order mark) stay reserved for a version directive like `#haus 2` — for per-file schema and rule editions in `.schema.haus` files and as a last resort in data files; parsers and schema loaders report them as needing a newer haus ([`version-directive`](/docs/errors#version-directive)). [§10](/docs/spec#10-evolution-and-versions)
 
 ### Is the format stable?
 

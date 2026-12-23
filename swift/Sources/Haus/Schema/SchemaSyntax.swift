@@ -167,6 +167,10 @@ func parseSchemaFile(_ text: [UInt8]) throws(SchemaFailure) -> SchemaFile {
     }
     var p = SchemaParser(text)
     if text.starts(with: byteOrderMark) { p.pos = byteOrderMark.count }
+    if p.hasPrefix("#haus", at: p.pos) {
+        throw SchemaFailure(
+            p.pos, .versionDirective, "the file starts with a version directive: it needs a newer version of haus")
+    }
     var file = try p.file()
     try checkRuleNames(file)
     file.warnings = try checkSchemaFile(file) + deprecatedUses(file)

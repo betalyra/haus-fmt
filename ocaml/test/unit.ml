@@ -228,6 +228,19 @@ let () =
   ok "stream strict truncated" (code (fun () -> feed r [ "]" ]) = "stream-truncated");
   ok "stream BOM then BOM is a mistake" (code (fun () -> feed (Stream.create ()) [ "\xef\xbb"; "\xbf\xef\xbb\xbf1" ]) = "expected-value");
   ok "#haus after a comma" (code (fun () -> Stream.read_chunks "1,#haus 2" [ 1 ]) = "expected-value");
+  let schema_err s =
+    try ignore (Schema.check_text s); ("ok", 0, 0)
+    with Error.Haus_error { code; place = Error.At (l, c); _ } -> (code, l, c)
+  in
+  ok "schema #haus" (schema_err "#haus 2\ntype A = Int" = ("version-directive", 1, 1));
+  ok "schema BOM #haus" (schema_err "\xef\xbb\xbf#haus 2\ntype A = Int" = ("version-directive", 1, 2));
+  ok "schema #haus2" (schema_err "#haus2\ntype A = Int" = ("version-directive", 1, 1));
+  ok "schema #hausfoo" (schema_err "#hausfoo\ntype A = Int" = ("version-directive", 1, 1));
+  ok "schema #not-haus" (schema_err "#not-haus\ntype A = Int" = ("schema-syntax", 1, 1));
+  ok "schema BOM #not-haus" (schema_err "\xef\xbb\xbf#not-haus\ntype A = Int" = ("schema-syntax", 1, 2));
+  ok "schema space #haus" (schema_err " #haus 2\ntype A = Int" = ("schema-syntax", 1, 2));
+  ok "schema comment #haus" (schema_err "// c\n#haus 2\ntype A = Int" = ("schema-syntax", 2, 1));
+  ok "schema attr #haus" (schema_err "@deprecated(#haus 2)\ntype A = Int" = ("expected-value", 1, 13));
 
   (* writers from values *)
   let v = Parser.parse "{ b: 0xFF, a: x\"0A FF\", s: \"x\\ny\", p: P(1, 2) }" in

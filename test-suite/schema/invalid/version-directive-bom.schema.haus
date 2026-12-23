@@ -1,0 +1,3 @@
+﻿#haus 2
+// BOM followed by #haus at the start of a schema file is version-directive (spec §10, §14).
+type A = Int

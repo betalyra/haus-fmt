@@ -1,0 +1,3 @@
+#not-haus
+// Any leading # other than #haus in a schema file is schema-syntax (spec §10, §14).
+type A = Int

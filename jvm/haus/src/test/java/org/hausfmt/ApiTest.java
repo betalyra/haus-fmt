@@ -271,6 +271,22 @@ class ApiTest {
     assertEquals(ErrorCode.VERSION_DIRECTIVE, code(() -> Haus.parseAll("\uFEFF#haus 2\n{ a: 1 }")));
     assertEquals(ErrorCode.EXPECTED_VALUE, code(() -> Haus.parseAll("#hello")));
     assertEquals(ErrorCode.EXPECTED_VALUE, code(() -> Haus.parseAll(" #haus 2")));
+
+    HausException s1 = assertThrows(HausException.class, () -> Schema.parse("#haus 2\ntype A = Int"));
+    assertEquals(ErrorCode.VERSION_DIRECTIVE, s1.code());
+    assertEquals(1, s1.line());
+    assertEquals(1, s1.column());
+    HausException s2 = assertThrows(HausException.class, () -> Schema.parse("\uFEFF#haus 2\ntype A = Int"));
+    assertEquals(ErrorCode.VERSION_DIRECTIVE, s2.code());
+    assertEquals(1, s2.line());
+    assertEquals(2, s2.column());
+    assertEquals(ErrorCode.VERSION_DIRECTIVE, code(() -> Schema.parse("#haus2\ntype A = Int")));
+    assertEquals(ErrorCode.VERSION_DIRECTIVE, code(() -> Schema.parse("#hausfoo\ntype A = Int")));
+    assertEquals(ErrorCode.SCHEMA_SYNTAX, code(() -> Schema.parse("#not-haus\ntype A = Int")));
+    assertEquals(ErrorCode.SCHEMA_SYNTAX, code(() -> Schema.parse("\uFEFF#not-haus\ntype A = Int")));
+    assertEquals(ErrorCode.SCHEMA_SYNTAX, code(() -> Schema.parse(" #haus 2\ntype A = Int")));
+    assertEquals(ErrorCode.SCHEMA_SYNTAX, code(() -> Schema.parse("// comment\n#haus 2\ntype A = Int")));
+    assertEquals(ErrorCode.EXPECTED_VALUE, code(() -> Schema.parse("@deprecated(#haus 2)\ntype A = Int")));
   }
 
   @Test

@@ -241,6 +241,23 @@ struct SchemaTests {
         #expect(error?.code == .invalidUtf8)
     }
 
+    @Test func versionDirective() {
+        let cases: [(String, HausError.Code, SourcePosition)] = [
+            ("#haus 2\ntype A = Int", .versionDirective, SourcePosition(line: 1, column: 1)),
+            ("#haus2\ntype A = Int", .versionDirective, SourcePosition(line: 1, column: 1)),
+            ("#hausfoo\ntype A = Int", .versionDirective, SourcePosition(line: 1, column: 1)),
+            ("\u{FEFF}#haus 2\ntype A = Int", .versionDirective, SourcePosition(line: 1, column: 2)),
+            ("#not-haus\ntype A = Int", .schemaSyntax, SourcePosition(line: 1, column: 1)),
+            (" #haus 2\ntype A = Int", .schemaSyntax, SourcePosition(line: 1, column: 2)),
+            ("// comment\n#haus 2\ntype A = Int", .schemaSyntax, SourcePosition(line: 2, column: 1)),
+            ("@deprecated(#haus 2)\ntype A = Int", .expectedValue, SourcePosition(line: 1, column: 13)),
+        ]
+        for (text, code, pos) in cases {
+            let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+            #expect(error?.code == code && error?.position == pos, "\(text): \(String(describing: error))")
+        }
+    }
+
     /// `./a~b` ends before the `~`, which the grammar's `path` doesn't have:
     /// the `(` is missing there.
     @Test func tildeEndsAFilePath() {

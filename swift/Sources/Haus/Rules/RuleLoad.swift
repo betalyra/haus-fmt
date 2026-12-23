@@ -122,6 +122,11 @@ public struct RuleBatchFile {
         }
         var p = SchemaParser(bytes)
         if bytes.starts(with: byteOrderMark) { p.pos = byteOrderMark.count }
+        if p.hasPrefix("#haus", at: p.pos) {
+            throw HausError(
+                .versionDirective, "the file starts with a version directive: it needs a newer version of haus",
+                position: bytes.withUnsafeBufferPointer { sourcePosition(of: p.pos, in: $0) })
+        }
         let file: SchemaFile
         do throws(SchemaFailure) {
             file = try p.file()

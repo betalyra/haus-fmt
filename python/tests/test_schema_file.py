@@ -117,6 +117,15 @@ def test_rejects(text: str, reason: str) -> None:
         # A string is read only where one may be (as Lean): a '"' anywhere else is a syntax error, whatever follows it.
         ('type A = { "a: Int, b: "" }\n', "schema-syntax", (1, 25)),
         ('type A = { a: "b\n }', "schema-syntax", (1, 15)),
+        # #haus version directive (spec §10, §14): only at byte 0 (after an optional BOM).
+        ("#haus 2\ntype A = Int", "version-directive", (1, 1)),
+        ("#haus2\ntype A = Int", "version-directive", (1, 1)),
+        ("#hausfoo\ntype A = Int", "version-directive", (1, 1)),
+        ("\ufeff#haus 2\ntype A = Int", "version-directive", (1, 2)),
+        ("#not-haus\ntype A = Int", "schema-syntax", (1, 1)),
+        (" #haus 2\ntype A = Int", "schema-syntax", (1, 2)),
+        ("// comment\n#haus 2\ntype A = Int", "schema-syntax", (2, 1)),
+        ("@deprecated(#haus 2)\ntype A = Int", "expected-value", (1, 13)),
     ],
 )
 def test_comments_whitespace_and_strings_are_those_of_data_files(text: str, code: str, at: tuple[int, int]) -> None:

@@ -713,6 +713,31 @@ func TestTildeInFilePath(t *testing.T) {
 	}
 }
 
+func TestVersionDirective(t *testing.T) {
+	cases := []struct {
+		src  string
+		code haus.ErrorCode
+		line int
+		col  int
+	}{
+		{"#haus 2\ntype A = Int", haus.CodeVersionDirective, 1, 1},
+		{"#haus2\ntype A = Int", haus.CodeVersionDirective, 1, 1},
+		{"#hausfoo\ntype A = Int", haus.CodeVersionDirective, 1, 1},
+		{"\uFEFF#haus 2\ntype A = Int", haus.CodeVersionDirective, 1, 2},
+		{"#not-haus\ntype A = Int", haus.CodeSchemaSyntax, 1, 1},
+		{" #haus 2\ntype A = Int", haus.CodeSchemaSyntax, 1, 2},
+		{"// comment\n#haus 2\ntype A = Int", haus.CodeSchemaSyntax, 2, 1},
+		{"@deprecated(#haus 2)\ntype A = Int", haus.CodeExpectedValue, 1, 13},
+	}
+	for _, c := range cases {
+		_, err := schema.Parse([]byte(c.src))
+		var e *haus.Error
+		if !asError(err, &e) || e.Code != c.code || e.Line != c.line || e.Column != c.col {
+			t.Errorf("%q: got %v, want %s at %d:%d", c.src, err, c.code, c.line, c.col)
+		}
+	}
+}
+
 // A typed single document that doesn't hold one value is not-one-value at
 // $, as in the other bindings (stream/typed.cases.haus).
 func TestTypedNotOneValue(t *testing.T) {
