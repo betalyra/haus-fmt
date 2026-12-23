@@ -379,7 +379,7 @@ async function start() {
     }
     const dropped = state.s !== "pretty" && r.comments.length > 0 ? ` ${plural(r.comments.length, "comment")} dropped.` : "";
     fmtSummary.textContent = {
-      pretty: "One entry per line, comments kept.",
+      pretty: "Standard layout (short scalar arrays and positional payloads inline), comments kept.",
       compact: `Each value on one line, spellings kept.${dropped}`,
       minimised: `Each value on one line without spaces, spellings kept: for the wire and storage.${dropped}`,
       canonical: `Keys sorted, spellings normalized, no whitespace: the exact text the hash is computed from, one value per line.${dropped}`,
