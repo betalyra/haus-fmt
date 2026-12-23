@@ -8,6 +8,7 @@ import haus.ToJson
 import haus.Int
 import haus.StdTime
 import haus.Secret
+import haus.StdUuid
 
 BuiltinsJson := [].{
 
@@ -312,6 +313,48 @@ BuiltinsJson := [].{
 
 	to_json_vault : Vault, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_vault = |v, e| ToJson.map(v, e, |y6, e6| ToJson.secret(y6, "Secret { … }", e6, to_json_vault_item))
+
+	## haus type `./builtins#Id`.
+	Id : StdUuid.Uuid
+
+	decode_id : Value -> Try(Id, Decode.Error)
+	decode_id = |v| Decode.within_depth(v, read_value_id)
+
+	read_value_id : Value -> Try(Id, Decode.Error)
+	read_value_id = |v| StdUuid.read_value_uuid(v)
+
+	encode_id : Id, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_id = |v, e| StdUuid.encode_uuid(v, e)
+
+	from_json_id : JsonValue -> Try(Id, Decode.Error)
+	from_json_id = |j| FromJson.within_depth(j, read_json_id, encode_id)
+
+	read_json_id : JsonValue -> Try(Id, Decode.Error)
+	read_json_id = |j| StdUuid.read_json_uuid(j)
+
+	to_json_id : Id, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_id = |v, e| StdUuid.to_json_uuid(v, e)
+
+	## haus type `./builtins#SecretId`.
+	SecretId : Secret(StdUuid.Uuid)
+
+	decode_secret_id : Value -> Try(SecretId, Decode.Error)
+	decode_secret_id = |v| Decode.within_depth(v, read_value_secret_id)
+
+	read_value_secret_id : Value -> Try(SecretId, Decode.Error)
+	read_value_secret_id = |v| Decode.secret(v, "Secret Uuid", StdUuid.read_value_uuid)
+
+	encode_secret_id : SecretId, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_secret_id = |v, e| Encode.secret(v, "Secret Uuid", e, StdUuid.encode_uuid)
+
+	from_json_secret_id : JsonValue -> Try(SecretId, Decode.Error)
+	from_json_secret_id = |j| FromJson.within_depth(j, read_json_secret_id, encode_secret_id)
+
+	read_json_secret_id : JsonValue -> Try(SecretId, Decode.Error)
+	read_json_secret_id = |j| FromJson.secret(j, "Secret Uuid", StdUuid.read_json_uuid)
+
+	to_json_secret_id : SecretId, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_secret_id = |v, e| ToJson.secret(v, "Secret Uuid", e, StdUuid.to_json_uuid)
 
 	decode_vault_item : Value -> Try({ id : Int }, Decode.Error)
 	decode_vault_item = |v| {

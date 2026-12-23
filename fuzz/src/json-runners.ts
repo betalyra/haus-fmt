@@ -20,7 +20,7 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import {
-  canonical, compileSchemaFile, fromHausJson, HausDecodeError, HausEncodeError, HausSyntaxError, importJson, parseAll, toHausJson,
+  canonical, compileSchemaFile, fromHausJson, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausSyntaxError, importJson, parseAll, toHausJson,
 } from "../../typescript/packages/haus/dist/index.js"
 import * as h from "../../typescript/packages/haus/dist/schema.js"
 import { parseOutcome, type Outcome } from "./schema-runners.ts"
@@ -135,7 +135,10 @@ const crash = (e: unknown): Outcome => ({ kind: "crash", reason: `CRASH: ${e ins
 function hausError(e: unknown): Outcome | undefined {
   const reason = e instanceof Error ? e.message.slice(0, 300) : ""
   if (e instanceof HausSyntaxError) return { kind: "err", reason, code: e.code, place: "$" }
-  if (e instanceof HausDecodeError || e instanceof HausEncodeError || e instanceof h.HausDecodeError || e instanceof h.HausEncodeError) {
+  if (
+    e instanceof HausDecodeError || e instanceof HausEncodeError || e instanceof HausRuleRejectedError ||
+    e instanceof h.HausDecodeError || e instanceof h.HausEncodeError || e instanceof h.HausRuleRejectedError
+  ) {
     return { kind: "err", reason, code: e.code, place: h.formatPath(e.path) }
   }
   return undefined

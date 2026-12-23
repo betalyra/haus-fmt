@@ -58,6 +58,8 @@ inductive Ty where
   | any
   /-- A std/time type: its own tag around a string (§13.2). -/
   | time (k : Time.TimeType)
+  /-- `std/uuid`'s `Uuid`: `Uuid("…")`, checked by `std/uuid.schema.haus` (§13.2, §15, §16.3). -/
+  | uuid
   /-- `Secret a`: the same data as `a`, hidden on the host side. -/
   | secret (t : Ty)
   | array (t : Ty)
@@ -120,6 +122,7 @@ def Ty.name : Ty → String
   | .decimal => "Decimal"
   | .any => "Any"
   | .time k => k.name
+  | .uuid => "Uuid"
   | .secret _ => "Secret"
   | .array _ => "an array"
   | .map _ => "a Map"

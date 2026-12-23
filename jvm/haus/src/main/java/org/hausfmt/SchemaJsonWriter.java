@@ -26,6 +26,14 @@ final class SchemaJsonWriter {
 
   /** Writes {@code v}, which the type {@code t} decoded (or encoded). */
   void value(Value v, Typ t) {
+    if (SchemaTypes.isStdUuid(t)) {
+      if (v instanceof Value.Variant && ((Value.Variant) v).size() == 1
+          && ((Value.Variant) v).get(0) instanceof Value.Text) {
+        JsonWriter.appendString(b, ((Value.Text) ((Value.Variant) v).get(0)).value());
+        return;
+      }
+      throw fail(ErrorCode.CANNOT_ENCODE, "expected " + SchemaTypes.describe(t) + ", found " + Decoder.found(v));
+    }
     Typ rt = t.resolve();
     switch (rt.kind) {
       case STRING:

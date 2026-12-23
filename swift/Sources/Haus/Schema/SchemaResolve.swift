@@ -648,6 +648,9 @@ final class SchemaLoader {
         var inst = try instance(at, args: [], at: u, pos: s.pos)
         var seen = Set<ObjectIdentifier>()
         while true {
+            if units[definitionOf[inst.index].unit].isStandard {
+                throw fail(u, s.pos, .invalidSpread, "\(s.name) is a type of a standard module, which can't be spread")
+            }
             try evaluateInstance(inst.index)
             if inst.stream { throw fail(u, s.pos, .invalidSpread, "\(s.name) is a Stream and can't be spread") }
             switch inst.body.kind {

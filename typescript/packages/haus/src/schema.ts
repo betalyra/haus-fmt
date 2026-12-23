@@ -565,6 +565,18 @@ export const refine = <A>(schema: Schema<A>, check: (value: A) => string | undef
 export const ruleChecked = <A>(schema: Schema<A>, type: string, check: (value: A) => string | undefined): Schema<A> =>
   refined(schema, check, (at, why) => at.ruleRejected(type, why))
 
+/** @internal Returns `schema` with a different schema-based JSON form (e.g. `std/uuid#Uuid` as a bare string, §16.3), preserving its shape. */
+export const withJson = <A>(schema: Schema<A>, json: JsonType): Schema<A> => {
+  const copy: Schema<A> = withStandard<A, Omit<Schema<A>, "~standard">>({
+    expected: schema.expected,
+    json,
+    decode: schema.decode,
+    encode: schema.encode,
+  })
+  const s = shapeOf(schema)
+  return s !== undefined ? shaped(copy, s) : copy
+}
+
 /**
  * @internal What a codec's function throws to fail with a value of its own
  * (a Result's failure): `h.transform` reports `cause`, not this wrapper.

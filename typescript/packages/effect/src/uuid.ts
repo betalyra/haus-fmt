@@ -17,7 +17,7 @@ import { checkUuid } from "@haus-fmt/haus/internal"
 import { UUID_ID } from "@haus-fmt/haus/uuid"
 import { Schema, SchemaTransformation } from "effect"
 import { codecs, CodecTypeId, setId, type Codec, type Named } from "./codec.js"
-import { RULE, STRICT, VALUES, type RuleCheck } from "./convert.js"
+import { RULE, STRICT, UUID, VALUES, type RuleCheck } from "./convert.js"
 import { CODE } from "./errors.js"
 
 export { UUID_ID }
@@ -54,7 +54,7 @@ const uuidRule: RuleCheck = {
 
 const uuidTagged = Schema.TaggedStruct("Uuid", {
   values: Schema.Tuple([Schema.String.annotate({ [STRICT]: true })]),
-}).annotate({ [VALUES]: true, [RULE]: uuidRule })
+}).annotate({ [VALUES]: true, [RULE]: uuidRule, [UUID]: true })
 
 /**
  * `Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")` as a branded lowercase string

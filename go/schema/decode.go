@@ -568,7 +568,16 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 	for x := t; x.kind == kRef; x = x.inst.body {
 		if x.inst.lang != nil && !w.noRules {
 			if w.writing {
-				return nil, false, errTwoPasses // checked on the value encoded
+				// std/uuid#Uuid is closed < Uuid String >: encoding never alters
+				// the string, so out is already the encoded value and can be
+				// checked in one pass (rejections fall back to two passes).
+				if x.inst.id != "std/uuid#Uuid" {
+					return nil, false, errTwoPasses // checked on the value encoded
+				}
+				if _, bad := x.inst.lang.check(out); bad {
+					return nil, false, errTwoPasses
+				}
+				continue
 			}
 			if msg, bad := x.inst.lang.check(out); bad {
 				if w.encoding {

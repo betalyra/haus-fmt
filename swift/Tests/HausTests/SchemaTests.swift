@@ -35,11 +35,12 @@ struct SchemaSuiteTests {
             case "Err":
                 let error = #expect(throws: HausError.self, "\(c.testDescription)") { try type.decode(input) }
                 c.check(error)
-                // Encoding fails alike.
+                // Encoding fails alike (rule-rejected becomes cannot-encode).
                 let encoding = #expect(throws: HausError.self, "\(c.testDescription)") {
                     try type.encode(input, revealSecrets: true)
                 }
-                #expect(encoding?.code == error?.code && encoding?.path == error?.path, "\(c.testDescription)")
+                let wantEncode: HausError.Code? = error?.code == .ruleRejected ? .cannotEncode : error?.code
+                #expect(encoding?.code == wantEncode && encoding?.path == error?.path, "\(c.testDescription)")
             default:
                 Issue.record("unknown case \(c.tag)")
             }

@@ -164,9 +164,29 @@ func atIndex(err error, i int) error {
 
 // ── reading ──────────────────────────────────────────────────
 
+// isStdUUID reports whether t is std/uuid#Uuid (directly or through aliases).
+func isStdUUID(t *typ) bool {
+	for x := t; x.kind == kRef; x = x.inst.body {
+		if x.inst.id == "std/uuid#Uuid" {
+			return true
+		}
+	}
+	return false
+}
+
 // readJSON reads the JSON j (as the import reads it) with the type t, whose
 // resolved form is rt.
 func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
+	if isStdUUID(t) {
+		s, ok := j.(haus.String)
+		if !ok {
+			return w.jsonMismatch(j, t, "a string")
+		}
+		if err := w.length(s.String(), haus.CodeStringTooLong, "string"); err != nil {
+			return nil, err
+		}
+		return variantOwned("Uuid", []haus.Value{s}), nil
+	}
 	switch rt.kind {
 	case kString:
 		if s, ok := j.(haus.String); ok {
@@ -847,6 +867,15 @@ func (jw *jsonWriter) quoted(s string) {
 
 // value writes v, which the type t encoded.
 func (jw *jsonWriter) value(v haus.Value, t *typ) error {
+	if isStdUUID(t) {
+		if x, ok := v.(haus.Variant); ok && x.Len() == 1 {
+			if s, ok := x.Arg(0).(haus.String); ok {
+				jw.b = appendJSONString(jw.b, s.String())
+				return nil
+			}
+		}
+		return jw.fail(haus.CodeCannotEncode, "expected %s, found %s", describe(t), found(v))
+	}
 	rt := resolve(t)
 	switch rt.kind {
 	case kString:

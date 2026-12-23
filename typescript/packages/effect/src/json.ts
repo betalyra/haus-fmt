@@ -14,7 +14,7 @@
  */
 import type { JsonCase, JsonRecordType, JsonType } from "@haus-fmt/haus/internal"
 import { Option, SchemaAST } from "effect"
-import { BARE_TAG, CLOSED, DECIMAL, declarationId, members, NESTED, NUMBER, POSITIONAL, PRELUDE_TAG, SECRET, tagOf, UNKNOWN_TAG, VALUE, VALUES } from "./convert.js"
+import { BARE_TAG, CLOSED, DECIMAL, declarationId, members, NESTED, NUMBER, POSITIONAL, PRELUDE_TAG, SECRET, tagOf, UNKNOWN_TAG, UUID, VALUE, VALUES } from "./convert.js"
 
 type AST = SchemaAST.AST
 
@@ -112,8 +112,9 @@ const record = (ast: SchemaAST.Objects, tagged: boolean): JsonRecordType => ({
   closed: ast.annotations?.[CLOSED] === true,
 })
 
-const objects = (ast: SchemaAST.Objects): JsonType =>
-  Option.match(tagOf(ast), {
+const objects = (ast: SchemaAST.Objects): JsonType => {
+  if (ast.annotations?.[UUID] === true) return { kind: "uuid" }
+  return Option.match(tagOf(ast), {
     onSome: (tag) => (tag === UNKNOWN_TAG ? none("Haus.Unknown outside an OpenUnion") : { kind: "variant", open: false, cases: new Map([[tag, variantCase(ast)]]) }),
     onNone: (): JsonType => {
       if (ast.indexSignatures.length === 0) return record(ast, false)
@@ -123,6 +124,7 @@ const objects = (ast: SchemaAST.Objects): JsonType =>
         : none("a struct with both fields and an index signature")
     },
   })
+}
 
 /** A tagged struct as the case convert.ts writes: no payload, positional arguments, or a record payload. */
 const variantCase = (ast: SchemaAST.Objects): JsonCase => {

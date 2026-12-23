@@ -631,6 +631,11 @@ export class PlainGen {
       if (miss) return r.pick<() => J>([() => timeText(r, r.pick(TIME_TYPES)), () => `${t.time}("${timeText(r, t.time)}")`, () => num("1"), () => obj(["_tag", t.time]), () => timeText(r, t.time) + " "])()
       return timeText(r, t.time)
     }
+    if ("uuid" in t) {
+      const ok = r.pick(["0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57", "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"])
+      if (miss) return r.pick<() => J>([() => "0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57", () => "not-a-uuid", () => "", () => num("1"), () => obj(["_tag", "Uuid"], ["value", ok]), () => ok + " "])()
+      return ok
+    }
     if ("ref" in t) return this.gen(r, this.env.get(t.ref)!, c, depth, deep)
     if ("secret" in t) return this.gen(r, t.secret, c, depth, deep)
     if ("maybe" in t) {
@@ -807,6 +812,7 @@ export class PlainGen {
     if ("time" in t) {
       return ({ Date: "2026-11-14", Time: "10:00:00", DateTime: "2026-11-14T10:00:00", Instant: "2026-11-14T10:00:00Z", ZonedDateTime: "2026-11-14T10:00:00+01:00[Europe/Paris]", Duration: "PT1H", YearMonth: "2026-11", TimeZone: "UTC" } as Record<string, string>)[t.time]!
     }
+    if ("uuid" in t) return "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"
     if ("array" in t) return []
     if ("map" in t) return obj()
     if ("maybe" in t) return this.usesNull(t) ? null : obj(["_tag", "None"])

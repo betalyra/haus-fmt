@@ -118,6 +118,8 @@ SchemaTest := [].{
 		"Key" => Decoded(encoded(Builtins.decode_key(v), Builtins.encode_key))
 		"Config" => Decoded(encoded(Builtins.decode_config(v), Builtins.encode_config))
 		"Vault" => Decoded(encoded(Builtins.decode_vault(v), Builtins.encode_vault))
+		"Id" => Decoded(encoded(Builtins.decode_id(v), Builtins.encode_id))
+		"SecretId" => Decoded(encoded(Builtins.decode_secret_id(v), Builtins.encode_secret_id))
 		_ => NoType
 	}
 
@@ -332,7 +334,7 @@ expect SchemaTest.check(attributes_cases, 9, SchemaTest.attributes)
 expect SchemaTest.check(attributes_cases, 9, SchemaTest.attributes_bare)
 
 # builtins.cases.haus
-expect SchemaTest.count(builtins_cases) == 85
+expect SchemaTest.count(builtins_cases) == 99
 
 # Ok { type: "S", input: "" },
 expect SchemaTest.check(builtins_cases, 0, SchemaTest.builtins)
@@ -588,6 +590,48 @@ expect SchemaTest.check(builtins_cases, 83, SchemaTest.builtins)
 
 # Err { type: "Vault", input: { a: { } }, code: "invalid-secret", path: "$.a" },
 expect SchemaTest.check(builtins_cases, 84, SchemaTest.builtins)
+
+# Ok { type: "Id", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57") },
+expect SchemaTest.check(builtins_cases, 85, SchemaTest.builtins)
+
+# Ok { type: "Id", input: Uuid("00000000-0000-0000-0000-000000000000") },
+expect SchemaTest.check(builtins_cases, 86, SchemaTest.builtins)
+
+# Ok { type: "Id", input: Uuid("ffffffff-ffff-ffff-ffff-ffffffffffff") },
+expect SchemaTest.check(builtins_cases, 87, SchemaTest.builtins)
+
+# Err { type: "Id", input: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57"), code: "rule-rejected", path: "$" },
+expect SchemaTest.check(builtins_cases, 88, SchemaTest.builtins)
+
+# Err { type: "Id", input: Uuid("not-a-uuid"), code: "rule-rejected", path: "$" },
+expect SchemaTest.check(builtins_cases, 89, SchemaTest.builtins)
+
+# Err { type: "Id", input: Uuid(""), code: "rule-rejected", path: "$" },
+expect SchemaTest.check(builtins_cases, 90, SchemaTest.builtins)
+
+# Err { type: "Id", input: "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57", code: "type-mismatch", path: "$" },
+expect SchemaTest.check(builtins_cases, 91, SchemaTest.builtins)
+
+# Err { type: "Id", input: Other("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), code: "unknown-tag", path: "$" },
+expect SchemaTest.check(builtins_cases, 92, SchemaTest.builtins)
+
+# Err { type: "Id", input: Uuid, code: "wrong-payload", path: "$" },
+expect SchemaTest.check(builtins_cases, 93, SchemaTest.builtins)
+
+# Err { type: "Id", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57", "extra"), code: "wrong-payload", path: "$" },
+expect SchemaTest.check(builtins_cases, 94, SchemaTest.builtins)
+
+# Err { type: "Id", input: Uuid(123), code: "type-mismatch", path: "$[0]" },
+expect SchemaTest.check(builtins_cases, 95, SchemaTest.builtins)
+
+# Ok { type: "SecretId", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), secrets: ["$"] },
+expect SchemaTest.check(builtins_cases, 96, SchemaTest.builtins)
+
+# Err { type: "SecretId", input: Uuid("not-a-uuid"), code: "invalid-secret", path: "$" },
+expect SchemaTest.check(builtins_cases, 97, SchemaTest.builtins)
+
+# Err { type: "SecretId", input: 123, code: "invalid-secret", path: "$" },
+expect SchemaTest.check(builtins_cases, 98, SchemaTest.builtins)
 
 # numbers.cases.haus
 expect SchemaTest.count(numbers_cases) == 91

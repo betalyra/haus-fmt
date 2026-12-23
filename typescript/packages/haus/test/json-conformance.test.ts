@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
-  canonical, compileSchemaFile, equals, equalsJson, errorCode, formatPath, fromHausJson, fromHausJsonLines, HausDecodeError, HausSyntaxError, importJson, parseAll, parseJson,
+  canonical, compileSchemaFile, equals, equalsJson, errorCode, formatPath, fromHausJson, fromHausJsonLines, HausDecodeError, HausRuleRejectedError, HausSyntaxError, importJson, parseAll, parseJson,
   stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, type Json, type Value,
 } from "../src/index.js"
 import * as h from "../src/schema.js"
@@ -65,9 +65,9 @@ const rejects = (f: () => unknown, c: Case) => {
   try {
     f()
   } catch (e) {
-    expect(e instanceof HausDecodeError || e instanceof HausSyntaxError, String(e)).toBe(true)
+    expect(e instanceof HausDecodeError || e instanceof HausRuleRejectedError || e instanceof HausSyntaxError, String(e)).toBe(true)
     expect(errorCode(e), String(e)).toBe(c.code)
-    if (c.path !== undefined) expect(e instanceof HausDecodeError ? formatPath(e.path) : undefined, String(e)).toBe(c.path)
+    if (c.path !== undefined) expect(e instanceof HausDecodeError || e instanceof HausRuleRejectedError ? formatPath(e.path) : undefined, String(e)).toBe(c.path)
     return
   }
   throw new Error("expected an error")

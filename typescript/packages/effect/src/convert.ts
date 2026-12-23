@@ -30,6 +30,9 @@ export const POSITIONAL = "hausPositional"
 /** Annotation set by `Haus.Date` & co.: a string written as a prelude tag, `Date("…")`. */
 export const PRELUDE_TAG = "hausPreludeTag"
 
+/** Annotation on `std/uuid#Uuid`'s tagged struct: bare string in schema-based JSON (spec §16.3). */
+export const UUID = "hausUuid"
+
 /** Annotation on a string schema: the value is a bare tag, `EUR` ↔ "EUR". */
 export const BARE_TAG = "hausBareTag"
 

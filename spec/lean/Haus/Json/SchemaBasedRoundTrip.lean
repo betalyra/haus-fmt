@@ -378,7 +378,7 @@ theorem under_map_ne_null {α : Type} {s : Seg} {r : Except Error α} {f : α �
 theorem toJsonC_null {env : Env} {F : Nat} {o : String} {b : Bool} {c : Ty} (hn : nullArg? env F o c = none) :
     ∀ x : Typed, toJsonC env F b o c x ≠ .ok .null
   | .secret x => by simp only [toJsonC]; exact toJsonC_null hn x
-  | .str _ | .bytes _ | .int _ | .float _ _ | .decimal _ | .time _ _ => by
+  | .str _ | .bytes _ | .int _ | .float _ _ | .decimal _ | .time _ _ | .uuid _ => by
     cases c <;> simp [toJsonC, mismatch, fail, intJson] <;> (try split) <;> (try simp [floatJson]) <;>
       (try split <;> simp)
   | .any v => by cases c <;> simp [toJsonC, mismatch, fail, selfDescribing_ne_null]
@@ -562,6 +562,10 @@ theorem Core.roundTrip {c : Ty} {v : Value} {x : Typed} {b : Bool} {j : JSON} :
     rw [fromJsonC_none _ (nullArg?_notVariant (by simp)), readCore.eq_def]
     simp [JSON.fromSelfDescribing_selfDescribing v hv]
   | .time (k := k) (s := s) hc, _, _, h => by
+    simp only [toJsonC, Except.ok.injEq] at h; subst h
+    rw [fromJsonC_none _ (nullArg?_notVariant (by simp)), readCore.eq_def]
+    simp [hc]
+  | .uuid (s := s) hc, _, _, h => by
     simp only [toJsonC, Except.ok.injEq] at h; subst h
     rw [fromJsonC_none _ (nullArg?_notVariant (by simp)), readCore.eq_def]
     simp [hc]
@@ -755,7 +759,7 @@ theorem Core.payload {cl : Bool} {fields : List Field} {c : Ty} {s : Nat} {a : V
     rw [missingJ?_eq ((toJsonFields_keys h).trans (encodeFields_keys _).symm)]
     exact hf.missing hm
   | .string _, hw, _, _ | .bytes _, hw, _, _ | .int _ _, hw, _, _ | .float _, hw, _, _
-  | .floatTag _, hw, _, _ | .decimal _, hw, _, _ | .any _, hw, _, _ | .time _, hw, _, _
+  | .floatTag _, hw, _, _ | .decimal _, hw, _, _ | .any _, hw, _, _ | .time _, hw, _, _ | .uuid _, hw, _, _
   | .array _, hw, _, _ | .map _, hw, _, _ | .bare _, hw, _, _ | .recordCase _ _, hw, _, _
   | .positional _ _, hw, _, _ | .unknown _, hw, _, _ => by
     rw [whnf_record] at hw; cases hw
@@ -860,6 +864,7 @@ theorem Core.writeErr {c : Ty} {v : Value} {x : Typed} {b : Bool} {e : Error} :
     Core env c v x → (b = true → isBool c = true) → toJsonC env F b o c x = .error e → TagErr e
   | .string _, _, h | .bytes _, _, h | .int _ _, _, h | .decimal _, _, h | .any _, _, h
   | .time _, _, h => by simp [toJsonC] at h
+  | .uuid _, _, h => by simp [toJsonC] at h
   | .float _, _, h | .floatTag _, _, h => by simp [toJsonC] at h
   | .array hi, _, h => by simp only [toJsonC] at h; exact hi.writeErr (map_error h)
   | .map he, _, h => by simp only [toJsonC] at h; exact he.writeErr (map_error h)
@@ -959,7 +964,7 @@ theorem Core.payloadErr {cl : Bool} {fields : List Field} {c : Ty} {s : Nat} {a 
     rw [← e.1]
     exact ⟨ys, rfl, IH⟩
   | .string _, hw | .bytes _, hw | .int _ _, hw | .float _, hw
-  | .floatTag _, hw | .decimal _, hw | .any _, hw | .time _, hw
+  | .floatTag _, hw | .decimal _, hw | .any _, hw | .time _, hw | .uuid _, hw
   | .array _, hw | .map _, hw | .bare _, hw | .recordCase _ _, hw
   | .positional _ _, hw | .unknown _, hw => by
     rw [whnf_record] at hw; cases hw

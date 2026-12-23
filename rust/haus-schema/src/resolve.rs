@@ -1383,6 +1383,14 @@ impl<'a> Loader<'a> {
         let mut id = self.instance(du, dd, vec![], u, s.pos)?;
         let mut seen = HashSet::new();
         loop {
+            if self.standard.values().any(|&su| su == self.def_of[id.0].0) {
+                return fail(
+                    u,
+                    s.pos,
+                    Code::InvalidSpread,
+                    format!("{} is a standard type, so it can't be spread here", s.name),
+                );
+            }
             self.evaluate_instance(id)?;
             if self.instances[id.0].stream {
                 return fail(u, s.pos, Code::InvalidSpread, format!("{} is a Stream and can't be spread", s.name));

@@ -326,7 +326,7 @@ theorem recordOf?_whnf : ∀ {f : Nat} {t : Ty} {cl : Bool} {fields : List Field
       simp [recordOf?_whnf h, Except.map]
   | 0, .ref _, _, _, h => by simp [recordOf?] at h
   | f, .string, _, _, h | f, .bytes, _, _, h | f, .int _, _, _, h | f, .float _, _, _, h
-  | f, .decimal, _, _, h | f, .any, _, _, h | f, .time _, _, _, h | f, .secret _, _, _, h | f, .array _, _, _, h
+  | f, .decimal, _, _, h | f, .any, _, _, h | f, .time _, _, _, h | f, .uuid, _, _, h | f, .secret _, _, _, h | f, .array _, _, _, h
   | f, .map _, _, _, h | f, .variant _ _, _, _, h => by cases f <;> simp [recordOf?] at h
 
 theorem peel_zero {t c : Ty} (h : peel t = (0, c)) : t = c := by

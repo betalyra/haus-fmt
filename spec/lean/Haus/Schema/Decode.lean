@@ -1,5 +1,6 @@
 import Haus.Schema.Float
 import Haus.Time.Check
+import Haus.Uuid.Check
 import Haus.Canonical
 
 /-!
@@ -31,6 +32,7 @@ inductive Typed where
   | str (s : String)
   | bytes (bs : List UInt8)
   | time (k : Time.TimeType) (s : String)
+  | uuid (s : String)
   /-- An `Any`: the value as parsed. -/
   | any (v : Value)
   /-- A `Secret`: a host type that hides what it holds. -/
@@ -70,6 +72,7 @@ def encode : Typed → Value
   | .str s => .str s
   | .bytes bs => .bytes bs
   | .time k s => .variant k.name [.str s]
+  | .uuid s => .variant "Uuid" [.str s]
   | .any v => v
   | .secret x => encode x
   | .arr xs => .arr (encodeList xs)
@@ -262,6 +265,14 @@ def decode (env : Env) (t : Ty) (v : Value) : Except Error Typed :=
       -- Text the std/time rule rejects: at the string, `Date("…")`'s argument.
       else if tag == k.name then under (.arg tag 0) (reject .invalidTime s!"not a valid {k.name}")
       else reject .typeMismatch s!"expected {k.name}"
+    | .uuid, .variant tag args =>
+      if tag != "Uuid" then reject .unknownTag s!"unknown tag {msgText tag}"
+      else match args with
+      | [.str x] =>
+        if Uuid.check x then .ok (.uuid x)
+        else reject .ruleRejected "not a UUID: 8-4-4-4-12 lowercase hexadecimal digits"
+      | [_] => under (.arg tag 0) (reject .typeMismatch "expected String")
+      | _ => reject .wrongPayload "Uuid takes 1 argument"
     | .array t, .arr xs => (decodeItems env t 0 xs).map .arr
     | .map t, .record fs => (decodeEntries env t fs).map .map
     | .record closed fields, .record fs =>

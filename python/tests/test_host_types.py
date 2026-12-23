@@ -220,9 +220,9 @@ def test_std_uuid_decodes_and_encodes_as_stdlib_uuid() -> None:
     upper = UUID(raw.upper())
     assert s["Envelope"].canonical({"id": upper, "opt": Nothing()}) == f'{{id:Uuid("{raw}"),opt:None}}'
 
-    # Schema-based JSON: Maybe Uuid still uses null.
+    # Schema-based JSON: std/uuid#Uuid is a bare JSON string (§16.3), and Maybe Uuid uses null.
     json_text = s["Envelope"].to_json({"id": upper, "opt": Nothing()})
-    assert json_text == f'{{"id":{{"_tag":"Uuid","value":"{raw}"}},"opt":null}}'
+    assert json_text == f'{{"id":"{raw}","opt":null}}'
     assert s["Envelope"].from_json(json_text) == {"id": u, "opt": Nothing()}
 
     # Non-UUID values are rejected on encode.
@@ -259,6 +259,11 @@ def test_outer_rule_destructuring_std_uuid() -> None:
     v7 = "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"
     v4 = "0190c7a8-5b6e-4d3f-9a41-6c2e8f1b0d57"
     assert s.decode("V7", f'V7(Uuid("{v7}"))') == Tagged("V7", (UUID(v7),))
+    assert s["V7"].to_json(Tagged("V7", (UUID(v7),))) == f'{{"_tag":"V7","value":"{v7}"}}'
+    assert s["V7"].from_json(f'{{"_tag":"V7","value":"{v7}"}}') == Tagged("V7", (UUID(v7),))
     with pytest.raises(HausDecodeError) as e:
         s.decode("V7", f'V7(Uuid("{v4}"))')
+    assert (e.value.code, e.value.reason) == ("rule-rejected", "not a v7 UUID")
+    with pytest.raises(HausDecodeError) as e:
+        s["V7"].from_json(f'{{"_tag":"V7","value":"{v4}"}}')
     assert (e.value.code, e.value.reason) == ("rule-rejected", "not a v7 UUID")

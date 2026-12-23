@@ -164,7 +164,7 @@ let charge_std (load : load) (i : A.import) =
       | None -> ())
   | _ -> ()
 
-let check ?(package : (string * string) option) ?(lenient = false) ?(load = new_load ()) ~(id_prefix : string)
+let check ?(package : (string * string) option) ?(prelude = false) ?(lenient = false) ?(load = new_load ()) ~(id_prefix : string)
     ~(resolve : A.import -> exports) (file : A.file) : checked =
   (* [lenient] (a rules batch runner, rules.md Appendix A): the errors of §14
      are not reported; what they break decodes nothing *)
@@ -215,7 +215,7 @@ let check ?(package : (string * string) option) ?(lenient = false) ?(load = new_
                 Hashtbl.replace seen p ())
               d.params);
         let is_stream = match d.body with A.Name ("Stream", _, [ _ ]) -> true | _ -> false in
-        let def = make_def ?package ~is_stream (id_prefix ^ "#" ^ d.name) d.name (List.length d.params) (Builtin (BAny, [])) in
+        let def = make_def ~prelude ?package ~is_stream (id_prefix ^ "#" ^ d.name) d.name (List.length d.params) (Builtin (BAny, [])) in
         def.paren <- d.paren;
         if not (Hashtbl.mem scope d.name) then Hashtbl.replace scope d.name (EDef def);
         (d, def))
@@ -394,8 +394,11 @@ let check ?(package : (string * string) option) ?(lenient = false) ?(load = new_
     (fun d ->
       List.iter
         (fun (t, p, kind) ->
-          match (whnf t.body empty_env, kind) with
-          | (Rec _, _, _), `Rec | (Var _, _, _), `Var -> ()
+          let e, _, th = whnf t.body empty_env in
+          if List.exists (fun (x : def) -> x.prelude) th then
+            fail p "invalid-spread" (Error.quote t.dname ^ " stands for a prelude or standard type, which can't be spread");
+          match (e, kind) with
+          | Rec _, `Rec | Var _, `Var -> ()
           | _, `Rec -> fail p "invalid-spread" (Error.quote t.dname ^ " is no record, so it can't be spread into a record")
           | _, `Var -> fail p "invalid-spread" (Error.quote t.dname ^ " is no variant, so it can't be spread into a variant"))
         (spreads_in d.body))
@@ -481,7 +484,7 @@ let exports_of (c : checked) : exports =
    it: the ids std/NAME#Type. A standard module imports nothing. *)
 let std_file name =
   let resolve (i : A.import) = fail i.ipos "import-unavailable" ("std/" ^ name ^ " imports nothing") in
-  let c = check ~id_prefix:("std/" ^ name) ~resolve (Schema_parser.parse (List.assoc name Official.std)) in
+  let c = check ~prelude:true ~id_prefix:("std/" ^ name) ~resolve (Schema_parser.parse (List.assoc name Official.std)) in
   std_costs := (name, c.cost) :: !std_costs;
   c
 

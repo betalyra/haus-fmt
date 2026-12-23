@@ -54,12 +54,13 @@ const run = (schemas: Readonly<Record<string, h.Schema<unknown>>>, c: Case) => {
     expect(canonical(h.encode(schema, decoded, { revealSecrets: true }))).toBe(canonical(c.output))
     checkSecrets(() => canonical(h.encode(schema, decoded)), c.secrets, () => canonical(h.encode(schema, decoded, { revealSecrets: true })))
   } else {
-    expect(() => h.decode(schema, c.input)).toThrow(h.HausDecodeError)
     try {
       h.decode(schema, c.input)
+      expect.unreachable("expected decode to fail")
     } catch (e) {
+      expect(e instanceof h.HausDecodeError || e instanceof h.HausRuleRejectedError, String(e)).toBe(true)
       expect(errorCode(e)).toBe(c.code)
-      expect(e instanceof h.HausDecodeError && formatPath(e.path), String(e)).toBe(c.path)
+      expect((e instanceof h.HausDecodeError || e instanceof h.HausRuleRejectedError) && formatPath(e.path), String(e)).toBe(c.path)
     }
   }
 }

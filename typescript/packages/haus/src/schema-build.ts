@@ -201,6 +201,7 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
         : plain !== undefined ? ruled(body, ruleSchema(inst))
         : remember ? remembered(h.ruleChecked(body, inst.definition.id, rule))
         : h.ruleChecked(body, inst.definition.id, rule)
+      if (inst.args.length === 0 && inst.definition.id === UUID_ID) checked = h.withJson(checked, { kind: "uuid" })
     }
     const host = unwrapHost && inst.args.length === 0 && inst.definition.id === UUID_ID ? unwrapUuid(checked) : checked
     const schema = inst.args.length === 0 ? withCodec(inst.definition.id, host) : host

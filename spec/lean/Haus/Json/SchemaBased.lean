@@ -107,7 +107,7 @@ lawful (`Ty.beq_eq`, `Ty.beq_refl`), and computes the same.
 mutual
 /-- Structural equality of types. -/
 def Ty.beq : Ty → Ty → Bool
-  | .string, .string | .bytes, .bytes | .decimal, .decimal | .any, .any => true
+  | .string, .string | .bytes, .bytes | .decimal, .decimal | .any, .any | .uuid, .uuid => true
   | .int k, .int k' => decide (k = k')
   | .float k, .float k' => decide (k = k')
   | .time k, .time k' => decide (k = k')
@@ -145,7 +145,7 @@ end
 
 mutual
 theorem Ty.beq_eq : ∀ a b : Ty, Ty.beq a b = true → a = b
-  | .string, b, h | .bytes, b, h | .decimal, b, h | .any, b, h | .int _, b, h | .float _, b, h | .time _, b, h
+  | .string, b, h | .bytes, b, h | .decimal, b, h | .any, b, h | .int _, b, h | .float _, b, h | .time _, b, h | .uuid, b, h
   | .ref _, b, h => by cases b <;> simp_all [Ty.beq]
   | .secret t, b, h => by cases b <;> simp [Ty.beq] at h; rw [Ty.beq_eq _ _ h]
   | .array t, b, h => by cases b <;> simp [Ty.beq] at h; rw [Ty.beq_eq _ _ h]
@@ -183,7 +183,7 @@ end
 
 mutual
 theorem Ty.beq_refl : ∀ a : Ty, Ty.beq a a = true
-  | .string | .bytes | .decimal | .any | .int _ | .float _ | .time _ | .ref _ => by simp [Ty.beq]
+  | .string | .bytes | .decimal | .any | .int _ | .float _ | .time _ | .uuid | .ref _ => by simp [Ty.beq]
   | .secret t | .array t | .map t => by simp only [Ty.beq]; exact Ty.beq_refl t
   | .record c fs => by simp only [Ty.beq, beq_self_eq_true, Bool.true_and]; exact Field.beqs_refl fs
   | .variant c cs => by simp only [Ty.beq, beq_self_eq_true, Bool.true_and]; exact Case.beqs_refl cs
@@ -423,6 +423,9 @@ def toJsonC (env : Env) (F : Nat) (b : Bool) (o : String) (c : Ty) : Typed → E
   | .time _ s => match c with
     | .time _ => .ok (.str s)
     | c => mismatch c
+  | .uuid s => match c with
+    | .uuid => .ok (.str s)
+    | c => mismatch c
   | .any v => match c with
     | .any => .ok (JSON.selfDescribing v)
     | c => mismatch c
@@ -597,6 +600,7 @@ def readCore (env : Env) (F : Nat) (b : Bool) (o : String) (c : Ty) (j : JSON) :
     | .ok v => .ok (.any v)
     | .error r => .error ⟨jsonPlace (JSON.selfDescribingPlace j), s!"expected Any: {r.reason}", some r.code⟩
   | .time k, .str s => if Time.check k s.toList then .ok (.time k s) else reject .invalidTime s!"not a valid {k.name}"
+  | .uuid, .str s => if Uuid.check s then .ok (.uuid s) else reject .ruleRejected "not a UUID: 8-4-4-4-12 lowercase hexadecimal digits"
   | .array t, .arr xs => (readItems env F o t 0 xs).map .arr
   | .map t, .obj ms => (readEntries env F o t ms).map .map
   | .record closed fields, .obj ms =>

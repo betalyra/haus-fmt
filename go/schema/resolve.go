@@ -110,6 +110,7 @@ type unit struct {
 	own    map[string]int    // its own definitions: what other files can import
 	scope  map[string]defRef // every named type in scope, its own and imported ones
 	std    map[string]string // the types imported from std/time
+	isStd  bool              // a standard module (std/uuid), whose types can't be spread
 }
 
 // fail is a mistake at an offset of a file.
@@ -476,7 +477,11 @@ func (l *loader) stdModule(name string, u, pos int) (int, error) {
 	if cached, ok := l.byPath[path]; ok {
 		return cached, nil
 	}
-	return l.load(stdText(name), path, "", "std/"+name, &origin{unit: u, pos: pos, label: "std/" + name})
+	dep, err := l.load(stdText(name), path, "", "std/"+name, &origin{unit: u, pos: pos, label: "std/" + name})
+	if err == nil {
+		l.units[dep].isStd = true
+	}
+	return dep, err
 }
 
 // bringFrom puts the names an import lists in scope, from the file dep.
@@ -1266,6 +1271,9 @@ func (l *loader) spread(u int, s spreadDef, want string) (*typ, *fail) {
 		}
 		return nil, failIn(u, s.pos, haus.CodeUnknownType, "%s", unknownType(s.name))
 	}
+	if l.units[at.u].isStd {
+		return nil, failIn(u, s.pos, haus.CodeInvalidSpread, "%s is a type of a standard module, which can't be spread", s.name)
+	}
 	if params := l.units[at.u].file.types[at.d].params; len(params) > 0 {
 		return nil, failIn(u, s.pos, haus.CodeInvalidSpread,
 			"%s has parameters (%s %s); only a type without parameters can be spread", s.name, s.name, strings.Join(params, " "))
@@ -1276,6 +1284,9 @@ func (l *loader) spread(u int, s spreadDef, want string) (*typ, *fail) {
 	}
 	seen := map[*instance]bool{}
 	for {
+		if l.units[l.defOf[inst.idx].u].isStd {
+			return nil, failIn(u, s.pos, haus.CodeInvalidSpread, "%s is a type of a standard module, which can't be spread", s.name)
+		}
 		if f := l.evaluateInstance(inst.idx); f != nil {
 			return nil, f
 		}

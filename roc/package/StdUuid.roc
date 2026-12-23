@@ -51,20 +51,11 @@ StdUuid := [].{
 	}
 
 	read_json_shape_uuid : JsonValue -> Try(Uuid, Decode.Error)
-	read_json_shape_uuid = |j| {
-		(tag, ms) = FromJson.variant(j, "Uuid")?
-		match tag {
-			"Uuid" => match FromJson.args(ms, 1)? {
-				[a0] => Ok(Uuid(FromJson.arg(1, 0, a0, FromJson.str)?))
-				_ => FromJson.arity("Uuid", 1)
-			}
-			_ => Decode.unknown_tag(tag, ["Uuid"])
-		}
-	}
+	read_json_shape_uuid = |j| Ok(Uuid(FromJson.str(j)?))
 
 	to_json_shape_uuid : Uuid, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_shape_uuid = |v, e| match v {
-		Uuid(a0) => ToJson.tagged("Uuid", e, |e1| ToJson.str(a0, e1))
+		Uuid(a0) => ToJson.str(a0, { ..Encode.payload(e)?, steps: Encode.step(e)? })
 	}
 
 	## The rule of `std/uuid#Uuid` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.

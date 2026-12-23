@@ -610,11 +610,9 @@ theorem extends_new_edition (old : Version) (extra : Text → Option (String →
 /-! ## This version -/
 
 /--
-The built-in types without parameters (§13): the prelude's and `std/time`'s.
-`std/uuid`'s `Uuid` is not a separate `Ty` constructor: its resolved schema
-shape is `closed < Uuid String >` (`uuidShape`, matching
-`Haus.SchemaFile.builtinTy`), and its RFC 9562 rule lives in
-`spec/std/uuid.schema.haus` and is enforced by `Haus.RuleLang` (`uuidTypeV`).
+The built-in types without parameters (§13): the prelude's, `std/time`'s, and
+`std/uuid`'s `Uuid` (`Ty.uuid`, checked by `spec/std/uuid.schema.haus` via
+`Haus.Uuid.check`, bare JSON string in §16.3).
 -/
 def builtinTy : String → Option Ty
   | "String" => some .string | "Bytes" => some .bytes | "Bool" => some .bool
@@ -624,45 +622,14 @@ def builtinTy : String → Option Ty
   | "Int32" => some (.int (.signed 32)) | "Int64" => some (.int (.signed 64))
   | "UInt8" => some (.int (.unsigned 8)) | "UInt16" => some (.int (.unsigned 16))
   | "UInt32" => some (.int (.unsigned 32)) | "UInt64" => some (.int (.unsigned 64))
+  | "Uuid" => some .uuid
   | name => (Time.TimeType.all.find? (·.name == name)).map .time
-
-/-- The live schema of `std/uuid` (`spec/std/uuid.schema.haus`), with its RFC 9562 rule. -/
-def uuidSchemaText : String := include_str "../../std/uuid.schema.haus"
-
-/-- `std/uuid`'s rules as the rule engine loads them. -/
-def uuidRules : RuleLang.Rules := (RuleLang.load uuidSchemaText.toList).toOption.getD default
-
-/-- `std/uuid#Uuid`'s resolved schema shape: `closed < Uuid String >`. -/
-def uuidShape : Ty := .variant true [.positional "Uuid" [.string]]
-
-/-- Whether `s` is accepted by `std/uuid`'s live RFC 9562 rule. -/
-@[irreducible] def checkUuid (s : String) : Bool :=
-  (RuleLang.checkCase uuidRules "Uuid" [.text s]).isNone
 
 /-- Decoding with a type, written as the value the encoder writes. -/
 def decoder (env : Env) (t : Ty) (v : Value) : Option Value := (decode env t v).toOption.map encode
 
 /-- The code of a schema error, by its name. -/
 def Schema.Error.codeName (e : Schema.Error) : String := (e.code.map Code.name).getD ""
-
-/-- `std/uuid#Uuid` as a `TypeV`: its `closed < Uuid String >` shape refined by `std/uuid.schema.haus`. -/
-def uuidTypeV (L : Limits) : TypeV where
-  decode v := match decode ⟨[]⟩ uuidShape v with
-    | .ok (.case "Uuid" [.str s]) => if checkUuid s then some (encode (.case "Uuid" [.str s])) else none
-    | _ => none
-  toJson v := match decode ⟨[]⟩ uuidShape v with
-    | .ok (x@(.case "Uuid" [.str s])) => if checkUuid s then (writeJson ⟨[]⟩ uuidShape x).toOption else none
-    | _ => none
-  fromJson text := match (readJson L ⟨[]⟩ uuidShape text).mapError Schema.Error.codeName with
-    | .error c => .error c
-    | .ok (x@(.case "Uuid" [.str s])) =>
-      if checkUuid s then .ok (encode x) else .error Code.ruleRejected.name
-    | .ok _ => .error Code.typeMismatch.name
-
-#guard (uuidTypeV {}).decode (.variant "Uuid" [.str "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"]) ==
-  some (.variant "Uuid" [.str "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"])
-#guard (uuidTypeV {}).decode (.variant "Uuid" [.str "0190C7A8-5b6e-7d3f-9a41-6c2e8f1b0d57"]) == none
-#guard (uuidTypeV {}).decode (.variant "Uuid" [.str "not-a-uuid"]) == none
 
 /-- A type of this version, with the default limits `L`. -/
 def typeV (L : Limits) (env : Env) (t : Ty) : TypeV where
@@ -671,6 +638,22 @@ def typeV (L : Limits) (env : Env) (t : Ty) : TypeV where
     | .ok x => (writeJson env t x).toOption
     | .error _ => none
   fromJson text := ((readJson L env t text).map encode).mapError Schema.Error.codeName
+
+#guard (typeV {} ⟨[]⟩ .uuid).decode (.variant "Uuid" [.str "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"]) ==
+  some (.variant "Uuid" [.str "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"])
+#guard (typeV {} ⟨[]⟩ .uuid).decode (.variant "Uuid" [.str "0190C7A8-5b6e-7d3f-9a41-6c2e8f1b0d57"]) == none
+#guard (typeV {} ⟨[]⟩ .uuid).decode (.variant "Uuid" [.str "not-a-uuid"]) == none
+#guard (typeV {} ⟨[]⟩ .uuid).toJson (.variant "Uuid" [.str "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"]) ==
+  some "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"".toList
+#guard match (typeV {} ⟨[]⟩ .uuid).fromJson "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"".toList with
+  | .ok v => v == .variant "Uuid" [.str "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"]
+  | .error _ => false
+#guard match (typeV {} ⟨[]⟩ .uuid).fromJson "\"not-a-uuid\"".toList with
+  | .error c => c == Code.ruleRejected.name
+  | .ok _ => false
+#guard match (typeV {} ⟨[]⟩ .uuid).fromJson "123".toList with
+  | .error c => c == Code.typeMismatch.name
+  | .ok _ => false
 
 /--
 The version this model describes. Schema files are parsed outside Lean
@@ -687,9 +670,7 @@ def current (resolve : Text → Option Env) (fixed : Text → Option String := f
   fixed := fixed
   canonical := Canonical.canonical
   hashAll := Canonical.canonicalAll
-  builtin name :=
-    if name == "Uuid" then some (uuidTypeV {})
-    else (builtinTy name).map (typeV {} ⟨[]⟩)
+  builtin name := (builtinTy name).map (typeV {} ⟨[]⟩)
   schema s := (resolve s).map fun env name => (env.lookup name).map fun _ => typeV {} env (.ref name)
   writeHausJson := JSON.writeHausJson
   readHausJson t := (JSON.readHausJson {} t).mapError (·.code.name)

@@ -41,6 +41,8 @@ export type JsonType =
   | { readonly kind: "decimal" }
   /** A std/time type: `Date("2026-11-13")` ↔ `"2026-11-13"`. */
   | { readonly kind: "time"; readonly tag: string }
+  /** `std/uuid#Uuid`: `Uuid("0190c7a8-…")` ↔ `"0190c7a8-…"` (spec §16.3). */
+  | { readonly kind: "uuid" }
   | { readonly kind: "any" }
   /** `Secret a`: as `a`; errors inside name `expected` only, never the value. */
   | { readonly kind: "secret"; readonly item: JsonType; readonly expected: string }
@@ -260,6 +262,10 @@ export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<
         const [arg] = v.kind === "variant" && v.tag === t.tag && v.args.length === 1 ? v.args : []
         return arg?.kind === "string" ? arg.value : mismatch(`${t.tag}("…")`, v, at)
       }
+      case "uuid": {
+        const [arg] = v.kind === "variant" && v.tag === "Uuid" && v.args.length === 1 ? v.args : []
+        return arg?.kind === "string" ? arg.value : mismatch(`Uuid("…")`, v, at)
+      }
       case "any":
         return hausJsonOf(v, at)
       case "array":
@@ -407,6 +413,8 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
         return typeof j === "string" ? numberText(j, at) : mismatch(`a decimal in a string ("19.90")`, j, at)
       case "time":
         return typeof j === "string" ? uncheckedVariant(t.tag, [stringOfJson(j, l, at)]) : mismatch(`a ${t.tag} string`, j, at)
+      case "uuid":
+        return typeof j === "string" ? uncheckedVariant("Uuid", [stringOfJson(j, l, at)]) : mismatch("a Uuid string", j, at)
       case "any":
         return valueOfHausJson(j, l, at, places)
       case "array":

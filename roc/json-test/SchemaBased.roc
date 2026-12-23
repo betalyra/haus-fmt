@@ -9,6 +9,7 @@ import haus.Int
 import haus.Decimal
 import haus.StdTime
 import haus.Secret
+import haus.StdUuid
 
 SchemaBased := [].{
 
@@ -1337,7 +1338,7 @@ SchemaBased := [].{
 	## a document for the places of errors (spec §16.3 "Places")
 	##
 	## haus type `./schema-based#Doc`.
-	Doc : { shape : [Missing, Present(Shape)], maybe : [Missing, Present(Nested)], users : [Missing, Present(List(User))], strict : [Missing, Present(Strict)], counts : [Missing, Present(Counts)], raw : [Missing, Present(Raw)], key : [Missing, Present(Key)], boxed : [Missing, Present(GenRec)], level : [Missing, Present(Level)], bits : [Missing, Present(Bits)] }
+	Doc : { shape : [Missing, Present(Shape)], maybe : [Missing, Present(Nested)], users : [Missing, Present(List(User))], strict : [Missing, Present(Strict)], counts : [Missing, Present(Counts)], raw : [Missing, Present(Raw)], key : [Missing, Present(Key)], boxed : [Missing, Present(GenRec)], level : [Missing, Present(Level)], bits : [Missing, Present(Bits)], id : [Missing, Present(StdUuid.Uuid)] }
 
 	decode_doc : Value -> Try(Doc, Decode.Error)
 	decode_doc = |v| Decode.within_depth(v, read_value_doc)
@@ -1345,11 +1346,11 @@ SchemaBased := [].{
 	read_value_doc : Value -> Try(Doc, Decode.Error)
 	read_value_doc = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ shape: Decode.optional_field(fs, "shape", read_value_shape)?, maybe: Decode.optional_field(fs, "maybe", read_value_nested)?, users: Decode.optional_field(fs, "users", |x40| Decode.list(x40, read_value_user))?, strict: Decode.optional_field(fs, "strict", read_value_strict)?, counts: Decode.optional_field(fs, "counts", read_value_counts)?, raw: Decode.optional_field(fs, "raw", read_value_raw)?, key: Decode.optional_field(fs, "key", read_value_key)?, boxed: Decode.optional_field(fs, "boxed", read_value_gen_rec)?, level: Decode.optional_field(fs, "level", read_value_level)?, bits: Decode.optional_field(fs, "bits", read_value_bits)? })
+		Ok({ shape: Decode.optional_field(fs, "shape", read_value_shape)?, maybe: Decode.optional_field(fs, "maybe", read_value_nested)?, users: Decode.optional_field(fs, "users", |x40| Decode.list(x40, read_value_user))?, strict: Decode.optional_field(fs, "strict", read_value_strict)?, counts: Decode.optional_field(fs, "counts", read_value_counts)?, raw: Decode.optional_field(fs, "raw", read_value_raw)?, key: Decode.optional_field(fs, "key", read_value_key)?, boxed: Decode.optional_field(fs, "boxed", read_value_gen_rec)?, level: Decode.optional_field(fs, "level", read_value_level)?, bits: Decode.optional_field(fs, "bits", read_value_bits)?, id: Decode.optional_field(fs, "id", StdUuid.read_value_uuid)? })
 	}
 
 	encode_doc : Doc, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_doc = |v, e| Encode.record(e, [("shape", Encode.optional(v.shape, encode_shape)), ("maybe", Encode.optional(v.maybe, encode_nested)), ("users", Encode.optional(v.users, |x41, e41| Encode.list(x41, e41, encode_user))), ("strict", Encode.optional(v.strict, encode_strict)), ("counts", Encode.optional(v.counts, encode_counts)), ("raw", Encode.optional(v.raw, encode_raw)), ("key", Encode.optional(v.key, encode_key)), ("boxed", Encode.optional(v.boxed, encode_gen_rec)), ("level", Encode.optional(v.level, encode_level)), ("bits", Encode.optional(v.bits, encode_bits))])
+	encode_doc = |v, e| Encode.record(e, [("shape", Encode.optional(v.shape, encode_shape)), ("maybe", Encode.optional(v.maybe, encode_nested)), ("users", Encode.optional(v.users, |x41, e41| Encode.list(x41, e41, encode_user))), ("strict", Encode.optional(v.strict, encode_strict)), ("counts", Encode.optional(v.counts, encode_counts)), ("raw", Encode.optional(v.raw, encode_raw)), ("key", Encode.optional(v.key, encode_key)), ("boxed", Encode.optional(v.boxed, encode_gen_rec)), ("level", Encode.optional(v.level, encode_level)), ("bits", Encode.optional(v.bits, encode_bits)), ("id", Encode.optional(v.id, StdUuid.encode_uuid))])
 
 	from_json_doc : JsonValue -> Try(Doc, Decode.Error)
 	from_json_doc = |j| FromJson.within_depth(j, read_json_doc, encode_doc)
@@ -1357,11 +1358,11 @@ SchemaBased := [].{
 	read_json_doc : JsonValue -> Try(Doc, Decode.Error)
 	read_json_doc = |j| {
 		fs = FromJson.object(j, "Doc")?
-		Ok({ shape: FromJson.optional_field(fs, "shape", read_json_shape)?, maybe: FromJson.optional_field(fs, "maybe", read_json_nested)?, users: FromJson.optional_field(fs, "users", |y26| FromJson.list(y26, read_json_user))?, strict: FromJson.optional_field(fs, "strict", read_json_strict)?, counts: FromJson.optional_field(fs, "counts", read_json_counts)?, raw: FromJson.optional_field(fs, "raw", read_json_raw)?, key: FromJson.optional_field(fs, "key", read_json_key)?, boxed: FromJson.optional_field(fs, "boxed", read_json_gen_rec)?, level: FromJson.optional_field(fs, "level", read_json_level)?, bits: FromJson.optional_field(fs, "bits", read_json_bits)? })
+		Ok({ shape: FromJson.optional_field(fs, "shape", read_json_shape)?, maybe: FromJson.optional_field(fs, "maybe", read_json_nested)?, users: FromJson.optional_field(fs, "users", |y26| FromJson.list(y26, read_json_user))?, strict: FromJson.optional_field(fs, "strict", read_json_strict)?, counts: FromJson.optional_field(fs, "counts", read_json_counts)?, raw: FromJson.optional_field(fs, "raw", read_json_raw)?, key: FromJson.optional_field(fs, "key", read_json_key)?, boxed: FromJson.optional_field(fs, "boxed", read_json_gen_rec)?, level: FromJson.optional_field(fs, "level", read_json_level)?, bits: FromJson.optional_field(fs, "bits", read_json_bits)?, id: FromJson.optional_field(fs, "id", StdUuid.read_json_uuid)? })
 	}
 
 	to_json_doc : Doc, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_doc = |v, e| ToJson.object(e, [("shape", ToJson.optional(v.shape, to_json_shape)), ("maybe", ToJson.optional(v.maybe, to_json_nested)), ("users", ToJson.optional(v.users, |y27, e27| ToJson.list(y27, e27, to_json_user))), ("strict", ToJson.optional(v.strict, to_json_strict)), ("counts", ToJson.optional(v.counts, to_json_counts)), ("raw", ToJson.optional(v.raw, to_json_raw)), ("key", ToJson.optional(v.key, to_json_key)), ("boxed", ToJson.optional(v.boxed, to_json_gen_rec)), ("level", ToJson.optional(v.level, to_json_level)), ("bits", ToJson.optional(v.bits, to_json_bits))])
+	to_json_doc = |v, e| ToJson.object(e, [("shape", ToJson.optional(v.shape, to_json_shape)), ("maybe", ToJson.optional(v.maybe, to_json_nested)), ("users", ToJson.optional(v.users, |y27, e27| ToJson.list(y27, e27, to_json_user))), ("strict", ToJson.optional(v.strict, to_json_strict)), ("counts", ToJson.optional(v.counts, to_json_counts)), ("raw", ToJson.optional(v.raw, to_json_raw)), ("key", ToJson.optional(v.key, to_json_key)), ("boxed", ToJson.optional(v.boxed, to_json_gen_rec)), ("level", ToJson.optional(v.level, to_json_level)), ("bits", ToJson.optional(v.bits, to_json_bits)), ("id", ToJson.optional(v.id, StdUuid.to_json_uuid))])
 
 	## a record case with a field named _tag has no schema-based form; the other cases have (spec §16.3)
 	##
@@ -1428,6 +1429,131 @@ SchemaBased := [].{
 		Plain => ToJson.tag("Plain", e)
 		Fine(r) => ToJson.tagged_object("Fine", e, [("tag", ToJson.required(r.tag, ToJson.i32))])
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
+	}
+
+	## std/uuid's Uuid is a bare JSON string (§16.3); a schema's own closed < Uuid String > stays a variant
+	##
+	## haus type `./schema-based#Id`.
+	Id : StdUuid.Uuid
+
+	decode_id : Value -> Try(Id, Decode.Error)
+	decode_id = |v| Decode.within_depth(v, read_value_id)
+
+	read_value_id : Value -> Try(Id, Decode.Error)
+	read_value_id = |v| StdUuid.read_value_uuid(v)
+
+	encode_id : Id, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_id = |v, e| StdUuid.encode_uuid(v, e)
+
+	from_json_id : JsonValue -> Try(Id, Decode.Error)
+	from_json_id = |j| FromJson.within_depth(j, read_json_id, encode_id)
+
+	read_json_id : JsonValue -> Try(Id, Decode.Error)
+	read_json_id = |j| StdUuid.read_json_uuid(j)
+
+	to_json_id : Id, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_id = |v, e| StdUuid.to_json_uuid(v, e)
+
+	## haus type `./schema-based#OptId`.
+	OptId : [None, Some(StdUuid.Uuid)]
+
+	decode_opt_id : Value -> Try(OptId, Decode.Error)
+	decode_opt_id = |v| Decode.within_depth(v, read_value_opt_id)
+
+	read_value_opt_id : Value -> Try(OptId, Decode.Error)
+	read_value_opt_id = |v| Decode.maybe(v, StdUuid.read_value_uuid)
+
+	encode_opt_id : OptId, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_opt_id = |v, e| Encode.maybe(v, e, StdUuid.encode_uuid)
+
+	from_json_opt_id : JsonValue -> Try(OptId, Decode.Error)
+	from_json_opt_id = |j| FromJson.within_depth(j, read_json_opt_id, encode_opt_id)
+
+	read_json_opt_id : JsonValue -> Try(OptId, Decode.Error)
+	read_json_opt_id = |j| FromJson.maybe(j, False, StdUuid.read_json_uuid)
+
+	to_json_opt_id : OptId, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_opt_id = |v, e| ToJson.maybe(v, e, False, StdUuid.to_json_uuid)
+
+	## haus type `./schema-based#NestedId`.
+	NestedId : [None, Some([None, Some(StdUuid.Uuid)])]
+
+	decode_nested_id : Value -> Try(NestedId, Decode.Error)
+	decode_nested_id = |v| Decode.within_depth(v, read_value_nested_id)
+
+	read_value_nested_id : Value -> Try(NestedId, Decode.Error)
+	read_value_nested_id = |v| Decode.maybe(v, |x44| Decode.maybe(x44, StdUuid.read_value_uuid))
+
+	encode_nested_id : NestedId, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_nested_id = |v, e| Encode.maybe(v, e, |x45, e45| Encode.maybe(x45, e45, StdUuid.encode_uuid))
+
+	from_json_nested_id : JsonValue -> Try(NestedId, Decode.Error)
+	from_json_nested_id = |j| FromJson.within_depth(j, read_json_nested_id, encode_nested_id)
+
+	read_json_nested_id : JsonValue -> Try(NestedId, Decode.Error)
+	read_json_nested_id = |j| FromJson.maybe(j, True, |y28| FromJson.maybe(y28, False, StdUuid.read_json_uuid))
+
+	to_json_nested_id : NestedId, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_nested_id = |v, e| ToJson.maybe(v, e, True, |y29, e29| ToJson.maybe(y29, e29, False, StdUuid.to_json_uuid))
+
+	## haus type `./schema-based#SecretId`.
+	SecretId : Secret(StdUuid.Uuid)
+
+	decode_secret_id : Value -> Try(SecretId, Decode.Error)
+	decode_secret_id = |v| Decode.within_depth(v, read_value_secret_id)
+
+	read_value_secret_id : Value -> Try(SecretId, Decode.Error)
+	read_value_secret_id = |v| Decode.secret(v, "Secret Uuid", StdUuid.read_value_uuid)
+
+	encode_secret_id : SecretId, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_secret_id = |v, e| Encode.secret(v, "Secret Uuid", e, StdUuid.encode_uuid)
+
+	from_json_secret_id : JsonValue -> Try(SecretId, Decode.Error)
+	from_json_secret_id = |j| FromJson.within_depth(j, read_json_secret_id, encode_secret_id)
+
+	read_json_secret_id : JsonValue -> Try(SecretId, Decode.Error)
+	read_json_secret_id = |j| FromJson.secret(j, "Secret Uuid", StdUuid.read_json_uuid)
+
+	to_json_secret_id : SecretId, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_secret_id = |v, e| ToJson.secret(v, "Secret Uuid", e, StdUuid.to_json_uuid)
+
+	## haus type `./schema-based#UserUuid`.
+	UserUuid := [Uuid(Str)]
+
+	decode_user_uuid : Value -> Try(UserUuid, Decode.Error)
+	decode_user_uuid = |v| Decode.within_depth(v, read_value_user_uuid)
+
+	read_value_user_uuid : Value -> Try(UserUuid, Decode.Error)
+	read_value_user_uuid = |v| match v.view() {
+		Tag("Uuid", [a0]) => Ok(Uuid(Decode.arg("Uuid", 0, a0, Decode.str)?))
+		Tag("Uuid", _) => Decode.arity("Uuid", 1)
+		Tag(tag, _) => Decode.unknown_tag(tag, ["Uuid"])
+		_ => Decode.expected("a variant (UserUuid)", v)
+	}
+
+	encode_user_uuid : UserUuid, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_user_uuid = |v, e| match v {
+		Uuid(a0) => Encode.tagged("Uuid", e, |e46| Encode.str(a0, e46))
+	}
+
+	from_json_user_uuid : JsonValue -> Try(UserUuid, Decode.Error)
+	from_json_user_uuid = |j| FromJson.within_depth(j, read_json_user_uuid, encode_user_uuid)
+
+	read_json_user_uuid : JsonValue -> Try(UserUuid, Decode.Error)
+	read_json_user_uuid = |j| {
+		(tag, ms) = FromJson.variant(j, "UserUuid")?
+		match tag {
+			"Uuid" => match FromJson.args(ms, 1)? {
+				[a0] => Ok(Uuid(FromJson.arg(1, 0, a0, FromJson.str)?))
+				_ => FromJson.arity("Uuid", 1)
+			}
+			_ => Decode.unknown_tag(tag, ["Uuid"])
+		}
+	}
+
+	to_json_user_uuid : UserUuid, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_user_uuid = |v, e| match v {
+		Uuid(a0) => ToJson.tagged("Uuid", e, |e30| ToJson.str(a0, e30))
 	}
 
 	decode_inline_secret_box_box : Value -> Try({ w : I32 }, Decode.Error)

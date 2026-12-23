@@ -139,10 +139,14 @@ func TestSchemaSuite(t *testing.T) {
 					if string(code) != c.code || path != c.path {
 						t.Errorf("%s: failed with %s at %s (%v), expected %s at %s", label, code, path, err, c.code, c.path)
 					}
-					// Encoding, with the secrets revealed, fails alike.
+					// Encoding, with the secrets revealed, fails alike (rule-rejected becomes cannot-encode).
+					wantEncode := code
+					if code == haus.CodeRuleRejected {
+						wantEncode = haus.CodeCannotEncode
+					}
 					if _, eerr := typ.Encode(c.input, schema.RevealSecrets()); eerr == nil {
 						t.Errorf("%s: encodes", label)
-					} else if ecode, epath := codeAndPath(eerr); ecode != code || epath != path {
+					} else if ecode, epath := codeAndPath(eerr); ecode != wantEncode || epath != path {
 						t.Errorf("%s: encoding fails with %s at %s, decoding with %s at %s", label, ecode, epath, code, path)
 					}
 				}

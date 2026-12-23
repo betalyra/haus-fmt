@@ -302,6 +302,8 @@ partial def tyOfJsonM (prelude : Bool) (j : Json) : TyM Schema.Ty := do
   if let .ok (name : String) := j.getObjValAs? String "time" then
     let some k := Time.TimeType.all.find? (·.name == name) | throw s!"unknown std/time type {name}"
     return .time k
+  if let .ok (_ : Bool) := j.getObjValAs? Bool "uuid" then
+    return .uuid
   if let .ok (name : String) := j.getObjValAs? String "ref" then return .ref name
   if let .ok t := j.getObjVal? "array" then return .array (← go t)
   if let .ok t := j.getObjVal? "map" then return .map (← go t)

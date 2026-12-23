@@ -190,7 +190,7 @@ def builtinTy (F : Source) (n : String) : Option Ty :=
   | "UInt32" => some (.int (.unsigned 32)) | "UInt64" => some (.int (.unsigned 64))
   | "Float32" => some (.float .f32) | "Float64" => some (.float .f64)
   | n => if F.std.contains n then
-      if n == "Uuid" then some (.variant true [.positional "Uuid" [.string]])
+      if n == "Uuid" then some .uuid
       else (stdTime.lookup n).map .time
     else none
 

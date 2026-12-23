@@ -1623,6 +1623,9 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
       if (!known) lookupName(sp.name, sp.pos)
       return fail("invalid-spread", `${sp.name} is not a ${want}, so it can't be spread here`, sp.pos)
     }
+    if (def.unit.id !== undefined && stdUnits.get(def.unit.id) === def.unit) {
+      fail("invalid-spread", `${sp.name} is a standard type, so it can't be spread here`, sp.pos)
+    }
     if (def.params.length > 0) {
       fail("invalid-spread", `${sp.name} has parameters (${[sp.name, ...def.params].join(" ")}); only a type without parameters can be spread`, sp.pos)
     }

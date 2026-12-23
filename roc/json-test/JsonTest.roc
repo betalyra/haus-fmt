@@ -335,6 +335,11 @@ write = |ty, v| match ty {
 	"OptOpt" => written(SchemaBased.decode_opt_opt(v), SchemaBased.to_json_opt_opt)
 	"Doc" => written(SchemaBased.decode_doc(v), SchemaBased.to_json_doc)
 	"NoForm" => written(SchemaBased.decode_no_form(v), SchemaBased.to_json_no_form)
+	"Id" => written(SchemaBased.decode_id(v), SchemaBased.to_json_id)
+	"OptId" => written(SchemaBased.decode_opt_id(v), SchemaBased.to_json_opt_id)
+	"NestedId" => written(SchemaBased.decode_nested_id(v), SchemaBased.to_json_nested_id)
+	"SecretId" => written(SchemaBased.decode_secret_id(v), SchemaBased.to_json_secret_id)
+	"UserUuid" => written(SchemaBased.decode_user_uuid(v), SchemaBased.to_json_user_uuid)
 	_ => Err("no type ${ty}")
 }
 
@@ -387,6 +392,11 @@ read = |ty, j| match ty {
 	"OptOpt" => encoded(SchemaBased.from_json_opt_opt(j), SchemaBased.encode_opt_opt)
 	"Doc" => encoded(SchemaBased.from_json_doc(j), SchemaBased.encode_doc)
 	"NoForm" => encoded(SchemaBased.from_json_no_form(j), SchemaBased.encode_no_form)
+	"Id" => encoded(SchemaBased.from_json_id(j), SchemaBased.encode_id)
+	"OptId" => encoded(SchemaBased.from_json_opt_id(j), SchemaBased.encode_opt_id)
+	"NestedId" => encoded(SchemaBased.from_json_nested_id(j), SchemaBased.encode_nested_id)
+	"SecretId" => encoded(SchemaBased.from_json_secret_id(j), SchemaBased.encode_secret_id)
+	"UserUuid" => encoded(SchemaBased.from_json_user_uuid(j), SchemaBased.encode_user_uuid)
 	_ => Decode.fail("no-type", "no type ${ty}")
 }
 
@@ -503,7 +513,7 @@ report = |result| match result {
 }
 
 # json/schema-based.cases.haus
-expect JsonTest.count(schema_based_cases) == 214
+expect JsonTest.count(schema_based_cases) == 234
 
 # Ok { type: "S", input: "café \u{1F600}", json: "\"café \u{1F600}\"" },
 expect JsonTest.schema_based(schema_based_cases, 0)
@@ -1146,6 +1156,66 @@ expect JsonTest.schema_based(schema_based_cases, 212)
 
 # Err { type: "NoForm", json: "{\"_tag\": \"Tagged\"}", code: "no-json-form" },
 expect JsonTest.schema_based(schema_based_cases, 213)
+
+# Ok { type: "Id", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"" },
+expect JsonTest.schema_based(schema_based_cases, 214)
+
+# Ok { type: "Id", input: Uuid("00000000-0000-0000-0000-000000000000"), json: "\"00000000-0000-0000-0000-000000000000\"" },
+expect JsonTest.schema_based(schema_based_cases, 215)
+
+# Ok { type: "Id", input: Uuid("ffffffff-ffff-ffff-ffff-ffffffffffff"), json: "\"ffffffff-ffff-ffff-ffff-ffffffffffff\"" },
+expect JsonTest.schema_based(schema_based_cases, 216)
+
+# Ok { type: "OptId", input: None, json: "null" },
+expect JsonTest.schema_based(schema_based_cases, 217)
+
+# Ok { type: "OptId", input: Some(Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"" },
+expect JsonTest.schema_based(schema_based_cases, 218)
+
+# Ok { type: "NestedId", input: None, json: "{\"_tag\": \"None\"}" },
+expect JsonTest.schema_based(schema_based_cases, 219)
+
+# Ok { type: "NestedId", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": null}" },
+expect JsonTest.schema_based(schema_based_cases, 220)
+
+# Ok { type: "NestedId", input: Some(Some(Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"))), json: "{\"_tag\": \"Some\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}" },
+expect JsonTest.schema_based(schema_based_cases, 221)
+
+# Ok { type: "SecretId", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"", secrets: ["$"] },
+expect JsonTest.schema_based(schema_based_cases, 222)
+
+# Ok { type: "UserUuid", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "{\"_tag\": \"Uuid\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}" },
+expect JsonTest.schema_based(schema_based_cases, 223)
+
+# Ok { type: "UserUuid", input: Uuid("not-a-uuid"), json: "{\"_tag\": \"Uuid\", \"value\": \"not-a-uuid\"}" },
+expect JsonTest.schema_based(schema_based_cases, 224)
+
+# Err { type: "Id", json: "123", code: "type-mismatch", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 225)
+
+# Err { type: "Id", json: "{\"_tag\": \"Uuid\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}", code: "type-mismatch", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 226)
+
+# Err { type: "Id", json: "\"not-a-uuid\"", code: "rule-rejected", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 227)
+
+# Err { type: "Id", json: "\"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57\"", code: "rule-rejected", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 228)
+
+# Err { type: "OptId", json: "\"not-a-uuid\"", code: "rule-rejected", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 229)
+
+# Err { type: "SecretId", json: "\"not-a-uuid\"", code: "invalid-secret", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 230)
+
+# Err { type: "SecretId", json: "123", code: "invalid-secret", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 231)
+
+# Err { type: "Doc", json: "{\"id\": \"not-a-uuid\"}", code: "rule-rejected", path: "$.id" },
+expect JsonTest.schema_based(schema_based_cases, 232)
+
+# Err { type: "Doc", json: "{\"id\": 123}", code: "type-mismatch", path: "$.id" },
+expect JsonTest.schema_based(schema_based_cases, 233)
 
 # json/self-describing.cases.haus
 expect JsonTest.count(self_describing_cases) == 60

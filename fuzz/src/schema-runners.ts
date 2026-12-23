@@ -136,7 +136,7 @@ export function typescriptRunner(texts: ReadonlyMap<string, string>): SchemaRunn
     try {
       decoded = h.decode(schema, value)
     } catch (e) {
-      if (e instanceof h.HausDecodeError) return { kind: "err", reason: e.message, code: e.code, place: h.formatPath(e.path) }
+      if (e instanceof h.HausDecodeError || e instanceof h.HausRuleRejectedError) return { kind: "err", reason: e.message, code: e.code, place: h.formatPath(e.path) }
       throw e
     }
     try {
@@ -197,7 +197,7 @@ export async function codecRunner(texts: ReadonlyMap<string, string>, dirs: read
             const e = r.decoded.error
             // Not one value (as the other in-process runners say it): no code.
             if (e instanceof HausSyntaxError || (e instanceof h.HausDecodeError && e.code === "not-one-value")) return { kind: "err", reason: e.message }
-            if (e instanceof h.HausDecodeError) return { kind: "err", reason: e.message, code: e.code, place: h.formatPath(e.path) }
+            if (e instanceof h.HausDecodeError || e instanceof h.HausRuleRejectedError) return { kind: "err", reason: e.message, code: e.code, place: h.formatPath(e.path) }
             throw e
           }
           const encoded = r.encoded!

@@ -256,7 +256,7 @@ theorem Dec.fits (hL : L.SchemaBasedOk) {t : Ty} {v : Value} {x : Typed} {j : JS
 theorem Core.fits (hL : L.SchemaBasedOk) {c : Ty} {v : Value} {x : Typed} {b : Bool} {j : JSON} {d : Nat} :
     Core env c v x → (encode x).leaves L = true → jsonNeed (encode x) ≤ d → toJsonC env F b o c x = .ok j →
       Fits L d j
-  | .string _, hl, _, h | .time _, hl, _, h => by
+  | .string _, hl, _, h | .time _, hl, _, h | .uuid _, hl, _, h => by
     simp only [toJsonC, Except.ok.injEq] at h; subst h
     simp only [encode, Value.leaves, Value.leavesList, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq] at hl
     first | exact .str _ _ hl | exact .str _ _ hl.2
@@ -462,7 +462,7 @@ theorem Core.payloadFits (hL : L.SchemaBasedOk) {cl : Bool} {fields : List Field
     rw [← e.1]
     exact ⟨ys, rfl, IH⟩
   | .string _, hw | .bytes _, hw | .int _ _, hw | .float _, hw
-  | .floatTag _, hw | .decimal _, hw | .any _, hw | .time _, hw
+  | .floatTag _, hw | .decimal _, hw | .any _, hw | .time _, hw | .uuid _, hw
   | .array _, hw | .map _, hw | .bare _, hw | .recordCase _ _, hw
   | .positional _ _, hw | .unknown _, hw => by
     rw [whnf_record] at hw; cases hw

@@ -141,7 +141,7 @@ private theorem dec_secretAt_none (env : Env) :
     | zero =>
       simp only [Typed.hide] at hs ⊢
       cases hc with
-      | string _ | bytes _ | int _ _ | float _ | floatTag _ | decimal _ | any _ | time _ | unknown _ | bare _ =>
+      | string _ | bytes _ | int _ _ | float _ | floatTag _ | decimal _ | any _ | time _ | uuid _ | unknown _ | bare _ =>
         rfl
       | array hi =>
         simp only [secretAt, hw] at hs
