@@ -9,13 +9,13 @@ supports it, so no registry token is stored in the repository's secrets.
 | TypeScript | `@haus-fmt/haus`, `@haus-fmt/effect`, `@haus-fmt/import` | npm | changesets, [release.yml](.github/workflows/release.yml) | published, 0.1.0 |
 | Schema packages | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/uuid` | npm | | 1.0.0 published, deprecated: money and geo built into `@haus-fmt/haus`, uuid replaced by `std/uuid` |
 | Zig, C | the Zig package, `libhaus` | GitHub release | tag `zig-vX.Y.Z`, [zig-release.yml](.github/workflows/zig-release.yml) | published, 0.1.0 |
-| Rust | `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build`, `haus-fmt-cli`; `haus-fmt-money`, `-geo`, `-net` | crates.io | a version bump merged to main, [rust-release.yml](.github/workflows/rust-release.yml) | published, 0.3.0 (schema crates 1.0.2; `haus-fmt-net` 1.0.0 not yet: a new crate, published once by hand ("A new crate"); `haus-fmt-uuid` 1.0.0 not released again, replaced by `std/uuid`) |
+| Rust | `haus-fmt`, `haus-fmt-schema`, `haus-fmt-build`, `haus-fmt-cli`; `haus-fmt-money`, `-geo`, `-net` | crates.io | a version bump merged to main, [rust-release.yml](.github/workflows/rust-release.yml) | published, 0.3.1 (schema crates 1.0.2; `haus-fmt-net` 1.0.0 not yet: a new crate, published once by hand ("A new crate"); `haus-fmt-uuid` 1.0.0 not released again, replaced by `std/uuid`) |
 | Python | `haus-fmt`; `haus-fmt-money`, `-geo` | PyPI | a version bump merged to main, [python-release.yml](.github/workflows/python-release.yml) | published, 0.1.0 (schema packages 1.0.0, deprecated: built into `haus-fmt`; `haus-fmt-uuid` 1.0.0 too, replaced by `std/uuid`) |
 | Go | `github.com/betalyra/haus-fmt/go` | the Go proxy, from git tags | tag `go/vX.Y.Z` | published, v0.1.0 |
 | Swift | `Haus` (root `Package.swift`) | SwiftPM, from git tags | tag `vX.Y.Z` | published, 0.1.0 |
 | JVM | `org.haus-fmt:haus`, `org.haus-fmt:haus-kotlin` | Maven Central | a version bump merged to main, [jvm-release.yml](.github/workflows/jvm-release.yml) (secrets, no OIDC) | published, 0.1.0 |
 | Roc | the Roc packages | GitHub release | | not yet, deferred |
-| Command line | `haus` (crate `haus-fmt-cli`): binaries, installers, Homebrew | GitHub release, tap `betalyra/homebrew-tap` | with the crate's release, [haus-fmt-cli-release.yml](.github/workflows/haus-fmt-cli-release.yml) (dist) | published, 0.3.0 |
+| Command line | `haus` (crate `haus-fmt-cli`): binaries, installers, Homebrew | GitHub release, tap `betalyra/homebrew-tap` | with the crate's release, [haus-fmt-cli-release.yml](.github/workflows/haus-fmt-cli-release.yml) (dist) | published, 0.3.1 |
 | Editors | VS Code extension `betalyra.haus` | VS Code Marketplace | a version bump merged to main, [vscode-release.yml](.github/workflows/vscode-release.yml) | published, 0.2.0 |
 
 ## npm
