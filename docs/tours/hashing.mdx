@@ -1,0 +1,69 @@
+---
+title: Hashing and normalization
+description: What haus hashes normalize automatically, what stays exact, and the normalize-then-hash recipe.
+---
+
+Every haus value has one **canonical form** and one **SHA-256 hash**, identical across all ten bindings ([Spec §12](/docs/spec#12-canonical-form-equality-and-hashing)). Two values have the same hash if and only if they are equal under [Spec §2](/docs/spec#2-equality).
+
+## What the hash already normalizes
+
+You never have to pre-format a file before hashing it. `canonical()`, `hash()` and `hashAll()` automatically erase layout and spelling differences:
+
+| Difference in source text | Canonical form | Same hash? |
+|---|---|---|
+| Whitespace, line breaks, trailing commas, comments | stripped | **Yes** |
+| Record key order (`{ b: 2, a: 1 }` vs `{ a: 1, b: 2 }`) | sorted by Unicode code point | **Yes** |
+| Number spellings (`0xFF`, `255`, `0b1111_1111`; `1e+05`, `1E5`) | normalized decimal (`255`, `1e5`) | **Yes** |
+| Payload syntax (`Circle({ r: 1 })` vs `Circle { r: 1 }`) | `Circle{r:1}` | **Yes** |
+| String escape spellings (`"\u{41}"` vs `"A"`) | minimal escapes (`"A"`) | **Yes** |
+| Byte string case and spaces (`x"0B 34"` vs `x"0b34"`) | lowercase, no spaces (`x"0b34"`) | **Yes** |
+
+## What stays distinct on purpose
+
+Three things are **not** collapsed by equality or hashing:
+
+1. **Unicode normalization:** `"café"` as one code point (`U+00E9`, NFC) and `"cafe\u{0301}"` as `e` + combining accent (NFD) are different strings — in values and in record keys alike ([§4](/docs/spec#4-strings-and-unicode)). Hashing never depends on a Unicode version's normalization tables, which change over time.
+2. **Numeric scale and signed zero:** `19.90`, `19.9` and `19.900` are three distinct values, and `-0` is distinct from `0` ([§2](/docs/spec#2-equality)). Financial and scientific data keeps its precision.
+3. **Application conventions:** letter case (`"Ada"` vs `"ada"`), surrounding whitespace (`" ada "` vs `"ada"`), and timezone offsets (`Instant("2026-11-08T10:00:00+01:00")` vs `Instant("2026-11-08T09:00:00Z")`).
+
+## Recipe: normalize, then hash
+
+When two producers should hash to the same digest despite Unicode form or decimal scale differences, normalize the data **before** building the haus value and hashing it:
+
+1. **Unicode:** normalize strings and map keys to **NFC** (`s.normalize("NFC")` in JS, `unicodedata.normalize("NFC", s)` in Python, `unicode_normalization::UnicodeNormalization::nfc` in Rust).
+2. **Application text:** trim or case-fold any fields whose identity ignores case or outer whitespace (e.g., emails or slugs).
+3. **Numeric scale (only if your domain ignores it):** either decode through `Float64` (which writes the shortest round-trip decimal) or canonicalize your `Decimal` text before encoding (strip trailing fractional zeros and map `-0` to `0`).
+4. **Hash the normalized value** with `hash(v)` (or `hashAll(vs)` for a stream).
+
+```ts
+import { arr, hash, parse, rec, str, variant, type Value } from "@haus-fmt/haus";
+
+/** Recursively NFC-normalize all strings and record keys before hashing. */
+function normalizeUnicode(v: Value): Value {
+  switch (v.kind) {
+    case "string":
+      return str(v.value.normalize("NFC"));
+    case "array":
+      return arr(v.items.map(normalizeUnicode));
+    case "record":
+      // Map keys normalized to NFC; duplicate keys after normalization fail cleanly in rec().
+      return rec(new Map([...v.fields].map(([k, x]) => [k.normalize("NFC"), normalizeUnicode(x)])));
+    case "variant":
+      return variant(v.tag, v.args.map(normalizeUnicode));
+    default:
+      return v;
+  }
+}
+
+const a = parse('{ "caf\\u{E9}": "na\\u{EF}ve" }');        // NFC
+const b = parse('{ "cafe\\u{301}": "nai\\u{308}ve" }');    // NFD
+
+await hash(a) === await hash(b);                               // false (exact code points)
+await hash(normalizeUnicode(a)) === await hash(normalizeUnicode(b)); // true
+```
+
+> Watch for key collisions when normalizing record keys: `{ "caf\u{E9}": 1, "cafe\u{301}": 2 }` has two distinct keys before NFC and a `duplicate-key` conflict after NFC. `rec()` rejects that conflict instead of silently dropping one entry.
+
+## Secrets and published hashes
+
+Never publish an unsalted `hash(v)` of data that contains a `Secret` (such as an API token or a low-entropy PIN): anyone who guesses the secret can compute the canonical hash and confirm their guess ([Spec §9.11](/docs/spec#9-security-considerations)). Exclude `Secret` fields before hashing, or compute an HMAC over `canonical(v)` with a server-side key instead.

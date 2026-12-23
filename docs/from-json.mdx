@@ -106,6 +106,16 @@ Not any more. Three flags become **one variant**, and the time moves inside `Shi
 | a password is just a string | `Secret String` in the schema keeps it out of logs ([tour](/docs/tours/secrets)) |
 | `1794129120000` (milliseconds since 1970) | `Instant("2026-11-08T09:12:00Z")`, or a tagged `Int64` (below) |
 
+## A contract format, not a drop-in for JSON
+
+haus maps to and from JSON in three distinct ways ([Spec §16](/docs/spec#16-json)), because arbitrary JSON and a typed contract have different jobs:
+
+- **JSON import** reads *any* JSON without a schema into haus values (`true` → `True`, `null` → `None`, numbers kept exact). Use it when migrating or ingesting untyped JSON.
+- **Schema-based JSON** is a **strict contract**: one JSON form per value. It will not coerce `1.0` to an `Int`, read `"42"` as an `Int32`, or treat `"note": null` as a missing optional field `note?: String` — because `1.0 ≠ 1` and missing ≠ `None`. That strictness guarantees a clean round trip between haus and JSON for every schema-typed API.
+- **Self-describing JSON** wraps every haus value losslessly without a schema (`{"_haus": 1, "_value": …}`), for carrying haus through JSON-only queues or databases.
+
+If you need to accept messy third-party JSON, parse it with your language's JSON library (or JSON import) and map it into your haus types at the boundary.
+
 ## Timestamps as numbers
 
 Many JSON APIs send a time as a number: `"shippedAt": 1794129120000`, milliseconds since 1970. You have two ways to bring it over:

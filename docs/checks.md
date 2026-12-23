@@ -7,6 +7,49 @@ haus decides what a value is; your application decides whether it accepts it.
 
 `Date("2026-02-30")` is no date: no one who knows the calendar would call it one, so haus rejects it. "At most 9 passengers" is different: another airline allows 12, and a booking for 10 is still a booking. That rule is your application's. When you are unsure where a check goes, ask: if two services disagreed about it, would they disagree about what the data is, or only about whether it is acceptable? The first is haus's; the second is yours. [Spec §13.1](/docs/spec#131-rules-about-values)
 
+## One order, three checks
+
+Take one order file with four different mistakes in it:
+
+```haus
+{
+  id: 1042,
+  qty: "2",                         // string instead of UInt32
+  placed: Date("2026-02-30"),       // February 30 does not exist
+  total: Money(19.90, Eur),         // currency must be 3 uppercase letters A-Z
+  deliverTo: LatLng(91, 0),         // latitude stops at 90
+  coupon: "WINTER",                 // expired yesterday in your database
+}
+```
+
+And its schema:
+
+```haus-schema
+import std/time (Date)
+import @haus-fmt/money (Money)
+import @haus-fmt/geo (LatLng)
+
+type Root = {
+  id: UInt64,
+  qty: UInt32,
+  placed: Date,
+  total: Money,
+  deliverTo: LatLng,
+  coupon?: String,
+}
+```
+
+Here is what each layer catches on the exact same bytes:
+
+| Layer | What runs | Result on this file |
+|---|---|---|
+| **1. Syntax only** | `parse` / `parseAll`, no schema | **Valid.** Every literal, key and tag follows the grammar. `Date("2026-02-30")`, `Money(19.90, Eur)` and `LatLng(91, 0)` are just variants with values. |
+| **2. Schema shape** | A schema's structure (`{ … }`, `UInt32`, `Date`, …) | Rejects `qty: "2"` as [`type-mismatch`](/docs/errors#type-mismatch) at `$.qty`. (The shapes of `Date(String)`, `Money(Decimal, Currency)` and `LatLng(Float64, Float64)` all match.) |
+| **3. Value rules** *(always on in every schema binding)* | Rules of `std/time`, `@haus-fmt/money`, `@haus-fmt/geo` and your schema | Also rejects `placed` as [`invalid-time`](/docs/errors#invalid-time) at `$.placed[0]`, `total` as [`rule-rejected`](/docs/errors#rule-rejected) at `$.total[1]` (`@haus-fmt/money@1#Currency`), and `deliverTo` as [`rule-rejected`](/docs/errors#rule-rejected) at `$.deliverTo` (`@haus-fmt/geo@1#LatLng`). |
+| **4. Your application** | Business logic after decoding | Rejects `coupon: "WINTER"` (only your database and clock know it expired). |
+
+`haus check --schema order.schema.haus order.haus` runs layers 1–3 together and reports all four schema and rule errors in one pass.
+
 ## What haus checks
 
 | Who | Checks | When |

@@ -11,6 +11,18 @@ the chapter [`rules.md`](rules.md), a draft.
 
 "MUST", "SHOULD" and "MAY" are used as in RFC 2119.
 
+### What haus specifies
+
+| Layer | What it defines | Where | Freezes at 1.0 |
+|---|---|---|---|
+| **Data model & syntax** | Values, equality, exact numbers, UTF-8/Unicode strings, variants, streams, limits, error positions, security | §1–§9, [`grammar.ebnf`](grammar.ebnf) | Yes |
+| **Standard format** | Pretty, compact and minimised layouts; stream option; comment preservation | §11 | Yes (pretty may evolve in a minor version) |
+| **Canonical form & hash** | One byte sequence per value, total order, SHA-256 `hash` / `hashAll` | §12 | Yes |
+| **Standard types & schemas** | Prelude, `std/time`, `std/uuid`, schema files, relative imports, decoding & encoding, `Secret` | §13–§15, [`std/`](std) | Yes |
+| **Value rules** | Total, linear-time rule language for types (`where`, `pattern`, `chars`, `fn`, `ok`/`bad`) | [`rules.md`](rules.md) | Yes |
+| **JSON mappings** | JSON import, self-describing JSON, schema-based JSON | §16 | Yes |
+| **Package layer** | Manifest fields beyond `name`/`version`, bundle wiring, tool discovery, codec plumbing | [`packages.md`](packages.md) | Separate 0.x version (§10) |
+
 ## 1. Data model
 
 <!-- rule: data.value.kinds -->
@@ -319,8 +331,8 @@ An error inside a string is at the character that is wrong, in a block string to
 - `not-one-value` is at the end of the input.
 - In a stream reader, `value-too-long` is at the start of the value's text (the character after the previous top-level comma, or the start of the stream), and `stream-truncated` at the end of the stream.
 - An error in JSON text (§16) is at `$`, with the line and column of its place in the text, found as in haus text: a duplicate member name at the second name, a number at its first character, an unterminated string at its opening quote, an escape at its backslash, a syntax error at the token found or at the end of the text.
-- A schema file's errors (§14, §13.3) are at what they are about: a name, parameter, field, tag or attribute (a second one at the second), a definition as a whole at its `type`, a module at its `import`. These places are informative for now, and so is the catalogue's column for them: they come from one checker, and become normative once the fuzzer has compared them across bindings. Warnings about schema files (§14) are not affected: the conformance suite pins their places.
-- The errors of the package layer ([`packages.md`](packages.md): the packages given to a build, a manifest's fields beyond `name` and `version`, a package's version, and codecs) are informative too, as long as that document is a draft (§10).
+- A schema file's errors (§14, §13.3) and rule-file errors ([`rules.md`](rules.md) §8) SHOULD point at what they are about: a name, parameter, field, tag, rule clause or attribute (a second one at the second), a definition as a whole at its `type`, a module at its `import`. Their error codes are normative; their line and column places are permanently informative (and so is the catalogue's column for them), so checker improvements need not break conformance. Warnings about schema files (§14) are not affected: the conformance suite pins their places.
+- The errors of the package layer ([`packages.md`](packages.md): the packages given to a build, a manifest's fields beyond `name` and `version`, a package's version, and codecs) have informative places too, as long as that document is a draft (§10).
 
 <!-- rule: positions.error.invalid-utf8 -->
 **Invalid UTF-8** has an informative place: bytes that aren't UTF-8 are no character to point at. An implementation SHOULD give the line and column of the first byte of the maximal ill-formed subsequence (Unicode §3.9), counting the characters before it as for any other place, and of an unpaired surrogate in a host string, the surrogate (§4); it MAY give none. The conformance suites and the fuzzer compare its code only.
@@ -1004,7 +1016,7 @@ Inside a `Secret` (§15) they report no hints: no `unlisted-field`, `unlisted-ta
   <!-- rule: schema.check.all-errors-once -->
 - Each error once, at its place of §15 (`$.items[2].price`). Several errors can share a place: a record missing two fields has two `missing-field` errors, both at the record.
   <!-- rule: schema.check.all-errors-nothing-below -->
-- Nothing below a value that failed at its own level: a value of another kind (an array where a record is expected), an unknown tag of a closed variant, a tag with another payload than its case takes, or a value its type rejects (a number out of range, a `Date` that doesn't exist) is one error, and what it holds is not looked at. A record checks every field: each missing one is `missing-field` at the record, each one a closed record doesn't list `unknown-field` at the field, and the others are checked. An array, a map and a stream check every element, and a positional payload every argument (`P("1", 2)` for `P Int String` has two errors, at `$[0]` and `$[1]`). A `Secret` with any error inside is one `invalid-secret` at the secret (§15).
+- Nothing below a value that failed at its own level: a value of another kind (an array where a record is expected), an unknown tag of a closed variant, a tag with another payload than its case takes, or a value its type rejects (a number out of range, a `Date` that doesn't exist) is one error, and what it holds is not looked at. A record checks every field: each missing one is `missing-field` at the record, each one a closed record doesn't list `unknown-field` at the field, and the others are checked. An array, a map and a stream check every element, and a positional payload every argument (`P("1", 2)` for `P Int String` has two errors, at `$[0]` and `$[1]`). A type with a rule (§15, "Rules") checks its shape and every part first; if any part fails, its rule does not run. When every part succeeds and the rule rejects the value, it reports at most one `rule-rejected` error at the value's place (the first failing condition in `where` order, [`rules.md`](rules.md) §9.3), never one error per condition. A `Secret` with any error inside — whether a shape error, missing or unknown field, or a rule rejection — is a single `invalid-secret` error at the secret (§15), with no hints inside.
   <!-- rule: schema.check.all-errors-no-order -->
 - No order: which errors are reported is specified, their order is not, and a tool may sort them by place for display. The error of a check that stops at the first is one of them.
   <!-- rule: schema.check.all-errors-cap -->

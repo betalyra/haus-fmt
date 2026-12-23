@@ -213,3 +213,26 @@ Data {
   Hint("unlisted-field", "$[99].a"),
   ],
 },
+
+// ── rules and secrets in all-errors mode (spec §14, §15) ──
+// A type with several failing conditions in `where` reports at most one `rule-rejected` at the value.
+Data {
+  schema: "type Box = closed < Box Int Int >\n  by \"non-negative pair\"\n  where Box(a, b):\n    a >= 0 otherwise \"a negative\",\n    b >= 0 otherwise \"b negative\"\n  ok  Box(0, 0)\n  bad Box(-1, 0), Box(0, -1)\ntype Root = { x: Box, y: Box }",
+  type: "Root",
+  data: "{ x: Box(-1, -2), y: Box(-3, 4) }",
+  issues: [Error("rule-rejected", "$.x"), Error("rule-rejected", "$.y")],
+},
+// When a part of a ruled value fails shape checking, its rule does not run.
+Data {
+  schema: "type Box = closed < Box Int Int >\n  by \"non-negative pair\"\n  where Box(a, b):\n    a >= 0 otherwise \"a negative\"\n  ok  Box(0, 0)\n  bad Box(-1, 0)\ntype Root = Box",
+  type: "Root",
+  data: "Box(-1, \"oops\")",
+  issues: [Error("type-mismatch", "$[1]")],
+},
+// A rule rejection inside a Secret collapses to a single `invalid-secret` at the secret (no hints, no `rule-rejected`).
+Data {
+  schema: "type Pin = closed < Pin Int >\n  by \"four-digit PIN\"\n  where Pin(n):\n    n >= 1000 otherwise \"too short\",\n    n <= 9999 otherwise \"too long\"\n  ok  Pin(1234)\n  bad Pin(7), Pin(99999)\ntype Root = { pin: Secret { code: Pin, extra?: Int }, other: Pin }",
+  type: "Root",
+  data: "{ pin: { code: Pin(7), stray: 1 }, other: Pin(99999) }",
+  issues: [Error("invalid-secret", "$.pin"), Error("rule-rejected", "$.other")],
+},
