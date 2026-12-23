@@ -3,6 +3,7 @@
 Generated inputs go through every haus parser: the Lean reference parser
 (`spec/lean`), Rust, Roc, TypeScript, Python, Go, Swift, the JVM and Zig (and, with `--schema`,
 through every schema decoder: see [Schema decoding](#schema-decoding); with
+`--all-errors`, through every data checker: see [Every error](#every-error); with
 `--json`, through every JSON converter: see [JSON](#json); with `--format`,
 through the formatters and value writers: see [Formatters](#formatters); with
 `--schema-check`, through every schema-file checker: see
@@ -332,6 +333,52 @@ runner made with `external(…, codes = true)` in
 [`src/schema-runners.ts`](src/schema-runners.ts) is read the same way
 (TypeScript and Effect report codes in this process, and Python, Roc, Go, Swift, Zig and both Rust runners are made so). Lossy host types (Effect's
 `BigDecimal` and `DateTime`) are opt-in codecs that the runners don't use.
+
+## Every error
+
+`--all-errors` tests data checking in every-error mode (spec §14, "Every
+error"): generated documents and streams are checked against the types of
+[`test-suite/schema`](../test-suite/schema), [`schema/fuzz.schema.haus`](schema/fuzz.schema.haus),
+[`test-suite/stream/typed.schema.haus`](../test-suite/stream/typed.schema.haus)
+and [`test-suite/rules/schemas`](../test-suite/rules/schemas) by every
+binding that implements a data checker (TypeScript, Rust, Go, Zig and OCaml;
+Python, Swift, the JVM and Roc have no data checker with hints and all-errors
+mode).
+
+```sh
+sh fuzz/build.sh rust typescript go zig ocaml
+node fuzz/src/main.ts --all-errors --count 2000
+node fuzz/src/main.ts --all-errors --seed 7 --runners typescript,rust,go,zig,ocaml
+```
+
+[`src/all-errors.ts`](src/all-errors.ts) generates a mix of valid values,
+single-error and multi-error values (records with multiple missing/wrong/extra
+fields, arrays and maps with multiple failing elements, positional variants
+with multiple bad arguments), values hitting `Secret` (verifying one
+`invalid-secret` at the secret and zero hints inside), `@deprecated` fields
+and tags, `std/time`, `std/uuid` and ruled types (verifying `rule-rejected` /
+`invalid-time` and that failed parts suppress the outer rule), and `Stream`
+inputs with valid items, failing items, and trailing syntax or invalid-UTF-8
+errors.
+
+Each runner takes `--all-errors FILE` with lines `SUITE TYPE MODE HEX` (`MODE`
+is `all` or `first`; `HEX` is raw UTF-8 bytes) and prints one JSON line per
+case: `ok [{"kind":"error"|"hint"|"syntax","code":"…","place":"$.a","line":0,"column":0}, …]`.
+In `all` mode, `error` and `hint` issues are compared as a **multiset** of
+`(kind, code, place)` (spec §14, `schema.check.all-errors-no-order`), and
+`syntax` errors by `(code, line, column)` (`invalid-utf8` by code only, spec
+§8). Every runner is also checked for consistency between `all` and `first`
+modes: `first` reports 0 errors iff `all` reports 0 errors, at most 1 error,
+and every issue in `first` appears in `all`'s multiset. Shrunk disagreements
+are saved to `.out/all-errors/failures/`.
+
+| Checker | Runner (`--all-errors FILE`) |
+|---|---|
+| TypeScript | in this process: `parseSchemaFile`, `checkText` |
+| Rust | [`schema-rust/src/check_runner.rs`](schema-rust/src/check_runner.rs) `--all-errors`: `Schema::check_bytes_report` |
+| Go | [`go-runner --all-errors`](go/schema.go): `Schema.CheckTextResult` |
+| Zig | [`zig-runner --all-errors`](../zig/test/fuzz_schema.zig): `haus.decoding.checkReport` |
+| OCaml | [`runner.exe --all-errors`](../ocaml/fuzz/lines.ml): `Decode.read_text` |
 
 ## JSON
 

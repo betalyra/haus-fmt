@@ -36,7 +36,7 @@ const program = Effect.gen(function* () {
 })
 ```
 
-`Shipped { tracking: … }` is a `TaggedStruct`, `None` and `Some(x)` an `Option`, a decimal its exact text. `Haus.OpenUnion` keeps tags it doesn't list as `{ _tag: "@unknown", tag, value }`, so data from a newer sender still decodes.
+`Shipped { tracking: … }` is a `TaggedStruct`, `None` and `Some(x)` an `Option`, and `Haus.Decimal` a branded string keeping the exact decimal text. `Haus.OpenUnion` keeps tags it doesn't list as `{ _tag: "@unknown", tag, value }`, so data from a newer sender still decodes.
 
 ## Errors
 
@@ -78,7 +78,7 @@ const program = Effect.gen(function* () {
 
 The read is `@haus-fmt/haus`'s, with every rule of spec §13.3 (the build's root, exact spelling, packages' files, sizes), and with the checks a real file system needs, made on `FileSystem`: no link followed at the last name, regular files only, the file opened the one `lstat` saw. A `FileSystem` that can't open without following a link reads nothing (on Windows, where Node can't refuse a link at open, the `lstat` check stands in). `FileSystem.open` has no non-blocking open, so a FIFO swapped in between the check and the open can still hang that read; `@haus-fmt/haus`'s own reader opens non-blocking. Nor does a `FileSystem` file give its descriptor, so the file opened isn't checked against the path the read checked (`@haus-fmt/haus`'s reader does, on Linux, through `/proc/self/fd`): a directory on the path swapped for a link in the moment between the read's last check of it and the open can still be followed, on every system. `Haus.Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you have from anywhere; for files from memory or over `fetch`, read with `@haus-fmt/haus`'s `Sources.read(path, files)` and a `Files` ([TypeScript](/docs/languages/typescript#with-a-schema)), then `Haus.compile` the result. Compile errors are a `HausCompileError`, at their line and column in a schema file.
 
-Or import them: with [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import) and the target `"effect"`, `import { Order } from "./order.schema.haus"` gives Effect schemas, and `import order from "./order.haus"` the decoded data. `Int` is a `bigint`, `Decimal` and the std/time types their exact text, `Maybe` an `Option`. All of them: [host types](/docs/types#host-types-in-each-language).
+Or import them: with [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import) and the target `"effect"`, `import { Order } from "./order.schema.haus"` gives Effect schemas, and `import order from "./order.haus"` the decoded data. `Int` is a `bigint`, `Decimal`, the `std/time` types and `Uuid` branded strings keeping their exact text, `Maybe` an `Option`. All of them: [host types](/docs/types#host-types-in-each-language).
 
 ## Packages and rules
 
@@ -121,9 +121,10 @@ A `HausCodecRejected` is at the codec's type's place, with its `type` and your e
 
 ## What else you need to know
 
-**Codecs** go with the decoder: `Haus.decode(schemas.Order!, cents)(text)`. The modules `@haus-fmt/effect/money`, `/geo` and `/net` (the official packages, with their package values) and `/uuid` (std/uuid) export codecs for host types, which carry no rules: `currencyAsString`, `geoTypes`, `netAsStrings`, `uuidAsString`.
+**Codecs** go with the decoder: `Haus.decode(schemas.Order!, cents)(text)`. The modules `@haus-fmt/effect/money`, `/geo` and `/net` export the official packages and host-type codecs, which carry no rules: `currencyAsString`, `geoTypes`, `netAsStrings`. `std/uuid`'s `Uuid` is already a branded lowercase string (`Haus.Uuid`, also in `@haus-fmt/effect/uuid`) by default (`uuidAsString` is deprecated and only widens its static type to `string`).
 
-- **Lossy types, by choice.** `Haus.DecimalAsBigDecimal` gives a `BigDecimal`, `Haus.InstantAsDateTime` a `DateTime.Utc`. Encoding them back can write another value with another hash, so they are opt-in.
+- **Temporal (lossless).** `Haus.DateAsPlainDate` / `Haus.dateAsPlainDate` map `std/time#Date` to `Temporal.PlainDate`, and `Haus.YearMonthAsPlainYearMonth` / `Haus.yearMonthAsPlainYearMonth` map `std/time#YearMonth` to `Temporal.PlainYearMonth` without losing anything.
+- **Lossy types, by choice.** `Haus.DecimalAsBigDecimal` gives a `BigDecimal`, `Haus.InstantAsDateTime` a `DateTime.Utc`, and `Haus.ZonedDateTimeAsDateTime` a `DateTime.Zoned` (with schema-file codecs `Haus.decimalAsBigDecimal`, `Haus.instantAsDateTime` and `Haus.zonedDateTimeAsDateTime`). Encoding them back can write another value with another hash, so they are opt-in.
 - **Streams.** `Haus.decodeStream(Event)(response.body!)` is a `Stream<Event, HausError>`; `Haus.encodeStream(Event)(events)` writes one value per chunk. [Logs and streams](/docs/tours/streams)
 - **JSON.** `Haus.toJson(Order)(order)` and `Haus.fromJson(Order)(json)` read and write schema-based JSON; `encodeJsonLines` and `decodeJsonLines` do JSON Lines. [Coming from JSON](/docs/from-json)
 - **Secrets.** `Secret a` is a `Redacted`: it shows `<redacted>`, and errors inside never show the value. Encoding refuses one (`cannot-encode`) unless you pass `revealSecrets: true`. [Config and secrets](/docs/tours/secrets)

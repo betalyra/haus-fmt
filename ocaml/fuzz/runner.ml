@@ -12,6 +12,8 @@
                                         ok <canonical> | err <place> <code> <reason>
      runner --schema FILE               lines SUITE TYPE HEX, values decoded with the suite's schema:
                                         ok <canonical> | err <place> <code> <reason>
+     runner --all-errors FILE           lines SUITE TYPE MODE HEX, data checked with every error / hints:
+                                        ok [{"kind":...,"code":...,"place":...,"line":...,"column":...}, ...]
    Every mode's error is err LINE COLUMN CODE REASON, 0 0 where there is no place.
 
    Values are printed in the fuzzer's JSON encoding (num, bytes, rec, tag,
@@ -76,6 +78,7 @@ let () =
   | [ "--schema-check"; file ] -> schema_check file
   | [ "--rule"; file ] -> Lines.rule_batch (lines file) |> List.iter print_endline
   | [ "--schema"; file ] -> Lines.schema_batch (lines file) |> List.iter print_endline
+  | [ "--all-errors"; file ] -> Lines.all_errors_batch (lines file) |> List.iter print_endline
   | _ ->
   let mode = ref `Parse and indent = ref None and width = ref None and stream = ref false in
   let rec opts = function

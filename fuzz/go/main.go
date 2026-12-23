@@ -8,6 +8,7 @@
 //	go-runner --time FILE                            schema.CheckTime
 //	go-runner --rule FILE                            the official types and std/uuid, with the codecs of ext/money and ext/geo
 //	go-runner --schema FILE                          decoding with a schema (package schema)
+//	go-runner --all-errors FILE                      checking data with every error / hints (Schema.CheckTextResult)
 //	go-runner --json MODE FILE                       the JSON mappings
 //	go-runner --schema-check FILE                    schema files, as schema.Parse reads them
 //	go-runner --build FILE                           values built in code, then written (api.go)
@@ -32,7 +33,7 @@ import (
 )
 
 const usage = "usage: go-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream] | --write STYLE [--indent N] [--width N] [--stream]] DIR N" +
-	" | --stream-stdin | --time FILE | --rule FILE | --schema FILE | --json MODE FILE | --schema-check FILE | --build FILE | --imports FILE"
+	" | --stream-stdin | --time FILE | --rule FILE | --schema FILE | --all-errors FILE | --json MODE FILE | --schema-check FILE | --build FILE | --imports FILE"
 
 // root is the checkout this program was built from: the schema files and
 // extensions it reads are found there.
@@ -65,6 +66,8 @@ func run(args []string, out *bufio.Writer) error {
 		return withLines(args[1:], out, ruleLines)
 	case "--schema":
 		return withLines(args[1:], out, schemaLines)
+	case "--all-errors":
+		return withLines(args[1:], out, allErrorsLines)
 	case "--schema-check":
 		return perLine(args[1:], out, checkLine)
 	case "--build":

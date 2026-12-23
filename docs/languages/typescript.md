@@ -104,7 +104,7 @@ Schema.decode(schema, Root)(text.replace("id: 7", `id: "7"`))
 // Failure: HausDecodeError: expected Int, found string "7" at $.id   (code "type-mismatch")
 ```
 
-`Schema.encode`, `Schema.stringify`, `Schema.toJson` and `Schema.fromJson` work the same way, and `Schema.standard(schema, Root)` is a [Standard Schema](https://standardschema.dev). What each haus type becomes: [host types](/docs/types#host-types-in-each-language).
+`Schema.encode`, `Schema.stringify`, `Schema.toJson` and `Schema.fromJson` work the same way, and `Schema.standard(schema, Root)` is a [Standard Schema](https://standardschema.dev). `Decimal`, the `std/time` types and `Uuid` decode to zero-cost branded strings (distinct at compile time, exact text at runtime), each exported with strict `.make(text)` and `.is(u)` companions; what every haus type becomes: [host types](/docs/types#host-types-in-each-language).
 
 ## Packages and rules
 
@@ -134,18 +134,18 @@ if (Result.isFailure(r) && r.failure instanceof HausRuleRejectedError) {
 }
 ```
 
-Checking only, as tools do (`checkText(schema, "Root", text)`), checks the same rules on the same values, on by default: checking and decoding accept the same values and reject the others with the same code, at the same place. Given a schema file alone, it checks the rules of that file and of what it imports. A check reports at most `MAX_ERRORS` (200) errors, then stops (`stopped`), and at most `MAX_HINTS` (200) hints, counting the rest (`moreHints`); each issue's `path` is the place whole, and `shownPath(issue)` gives it as a tool shows it, each key cut at 40 characters. `inferSchema` gives at most 100 problems and counts the rest (`more`). A schema's patterns have one load budget ([rules.md §7.8](/docs/spec/rules)), shared by every file it loads (the files it imports, the standard modules and packages it reaches, each once), each use costing its nodes + positions × (positions + ranges): past it, `rule-too-large`. Anything within it loads in well under a second.
+Checking only, as tools do (`checkText(schema, "Root", text)`, from `@haus-fmt/haus/internal`), checks the same rules on the same values, on by default: checking and decoding accept the same values and reject the others with the same code, at the same place. Given a schema file alone, it checks the rules of that file and of what it imports. A check reports at most `MAX_ERRORS` (200) errors, then stops (`stopped`), and at most `MAX_HINTS` (200) hints, counting the rest (`moreHints`); each issue's `path` is the place whole, and `shownPath(issue)` gives it as a tool shows it, each key cut at 40 characters. `inferSchema` gives at most 100 problems and counts the rest (`more`). A schema's patterns have one load budget ([rules.md §7.8](/docs/spec/rules)), shared by every file it loads (the files it imports, the standard modules and packages it reaches, each once), each use costing its nodes + positions × (positions + ranges): past it, `rule-too-large`. Anything within it loads in well under a second.
 
 ## Codecs
 
 A codec chooses the host type of a named type, as a typed pair:
 
 ```ts
-import { Codec, StdTime } from "@haus-fmt/haus"
+import { Codec, Instant, StdTime } from "@haus-fmt/haus"
 
 const instantAsDate = Codec.make(StdTime.Instant, {
   decode: (s) => Result.succeed(new Date(s)),     // keeps the instant, drops the offset as written
-  encode: (d) => Result.succeed(d.toISOString()),
+  encode: (d) => (Number.isNaN(d.getTime()) ? Result.fail("an invalid Date") : Instant.make(d.toISOString())),
 })
 const withDates = Result.flatMap(schema, Schema.withCodec(instantAsDate))
 // Schema.decode(withDates, Root)(text): every Instant is a Date, in the types too
@@ -156,7 +156,10 @@ Codecs run after the type's schema, its rules included, and carry no rules of th
 ```ts
 class UnsupportedCurrency extends Error {}
 const shopCurrency = Codec.make(Currency, {
-  decode: (c) => (SHOP.has(c) ? Result.succeed(c) : Result.fail(new UnsupportedCurrency(`${c} is not sold here`))),
+  decode: (c) =>
+    typeof c === "string" && SHOP.has(c)
+      ? Result.succeed(c as "EUR" | "USD")
+      : Result.fail(new UnsupportedCurrency(`${typeof c === "string" ? c : c.tag} is not sold here`)),
   encode: Result.succeed,
 })
 const r = Result.flatMap(Schema.withCodec(schema, shopCurrency), (s) => Schema.decode(s, Root)(text))   // Result<Root, HausError<UnsupportedCurrency>>
@@ -178,6 +181,7 @@ A value a rule rejects is the rule's (`rule-rejected`), never a codec's. Inside 
 
 ## What else you need to know
 
+- **Host types and Temporal.** `Decimal`, `Date`, `Time`, `DateTime`, `Instant`, `ZonedDateTime`, `Duration`, `YearMonth`, `TimeZone` and `Uuid` are branded strings with strict `.make(text)` (no normalizing) and `.is(u)` companions. `dateAsPlainDate` and `yearMonthAsPlainYearMonth` are opt-in lossless codecs for `Temporal.PlainDate` and `Temporal.PlainYearMonth`.
 - **Checking data.** Decoding reports the first error; the editor tools report them all with their places.
 - **Streams.** `parseStream(source)` and `Schema.decodeStream(schema, Log, source)` yield a Result per value as it arrives. `format(values, { stream: true })` writes a comma after a single value too, so the next can be appended. [Logs and streams](/docs/tours/streams)
 - **JSON.** `Schema.toJson(schema, Root)(order)` gives the JSON a JSON consumer expects; `importJson` reads any JSON as haus; `toHausJson` and `fromHausJson` carry any value through JSON. [Coming from JSON](/docs/from-json)

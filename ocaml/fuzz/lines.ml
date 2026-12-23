@@ -62,7 +62,12 @@ let schema_of suite =
   | None ->
       let r =
         let candidates =
-          [ Filename.concat (Lazy.force repo) ("test-suite/schema/" ^ suite ^ ".schema.haus"); Filename.concat (Lazy.force repo) ("fuzz/schema/" ^ suite ^ ".schema.haus") ]
+          [
+            Filename.concat (Lazy.force repo) ("test-suite/schema/" ^ suite ^ ".schema.haus");
+            Filename.concat (Lazy.force repo) ("fuzz/schema/" ^ suite ^ ".schema.haus");
+            Filename.concat (Lazy.force repo) ("test-suite/stream/" ^ suite ^ ".schema.haus");
+            Filename.concat (Lazy.force repo) ("test-suite/rules/schemas/" ^ suite ^ ".schema.haus");
+          ]
         in
         match List.find_opt Sys.file_exists candidates with
         | None -> Error ("no schema " ^ suite)
@@ -104,5 +109,51 @@ let schema_batch (lines : string list) : string list =
       match String.split_on_char ' ' l with
       | [ suite; ty; h ] -> (try schema_line suite ty (of_hex h) with e -> "crash " ^ Printexc.to_string e)
       | [ suite; ty ] -> (try schema_line suite ty "" with e -> "crash " ^ Printexc.to_string e)
+      | _ -> "crash bad line")
+    lines
+
+let json_string s =
+  let b = Buffer.create (String.length s + 2) in
+  Json_out.add_json_string b s;
+  Buffer.contents b
+
+let all_errors_line suite ty mode text =
+  let first =
+    match mode with
+    | "all" -> Some false
+    | "first" -> Some true
+    | _ -> None
+  in
+  match first with
+  | None -> "crash bad mode " ^ mode
+  | Some first -> (
+      match schema_of suite with
+      | Error m -> "crash " ^ one_line m
+      | Ok c -> (
+          match Packages.find c ty with
+          | None -> "crash no type " ^ suite ^ "." ^ ty
+          | Some d ->
+              let issues = Decode.read_text ~cfg:c.config ~first ~hints:true d text (fun _ _ -> ()) in
+              let entries =
+                List.filter_map
+                  (function
+                    | Decode.Err e ->
+                        Some (Printf.sprintf "{\"kind\":\"error\",\"code\":%s,\"place\":%s,\"line\":0,\"column\":0}" (json_string e.code) (json_string e.path))
+                    | Decode.Hint (code, path) ->
+                        Some (Printf.sprintf "{\"kind\":\"hint\",\"code\":%s,\"place\":%s,\"line\":0,\"column\":0}" (json_string code) (json_string path))
+                    | Decode.Syntax e ->
+                        let l, col = match e.place with Error.At (l, col) -> (l, col) | _ -> (0, 0) in
+                        Some (Printf.sprintf "{\"kind\":\"syntax\",\"code\":%s,\"place\":\"\",\"line\":%d,\"column\":%d}" (json_string e.code) l col)
+                    | Decode.Stopped _ -> None)
+                  issues
+              in
+              "ok [" ^ String.concat "," entries ^ "]"))
+
+let all_errors_batch (lines : string list) : string list =
+  List.map
+    (fun l ->
+      match String.split_on_char ' ' l with
+      | [ suite; ty; mode; h ] -> (try all_errors_line suite ty mode (of_hex h) with e -> "crash " ^ one_line (Printexc.to_string e))
+      | [ suite; ty; mode ] -> (try all_errors_line suite ty mode "" with e -> "crash " ^ one_line (Printexc.to_string e))
       | _ -> "crash bad line")
     lines

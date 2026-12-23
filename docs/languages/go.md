@@ -99,7 +99,7 @@ Two codecs for one type, or one for a type that can't have one (a generic type, 
 
 ## What else you need to know
 
-- **Time.** std/time values stay checked `haus.Value`s; `schema.InstantTime` is an opt-in codec to `time.Time`, which keeps the instant and its offset but not the spelling.
+- **Host types and time.** Without codecs, `Decimal`, `std/time` and `std/uuid` values stay checked `haus.Value`s. `schema` also provides distinct lossless wrapper structs (`schema.Decimal`, `schema.Date`…`schema.TimeZone`, `schema.UUID`) with strict `ParseDecimal` / `ParseDate` / `ParseUUID` constructors (no normalizing) and matching codecs (`schema.DecimalCodec`, `schema.DateCodec`…`schema.TimeZoneCodec`, `schema.UUIDCodec`). `schema.InstantTime` is an opt-in lossy codec to `time.Time`, which keeps the instant and its offset but not the spelling.
 - **Streams.** `haus.NewStreamReader(r, haus.StreamOptions{Strict: true})` reads one value at a time from an `io.Reader`; `range reader.All()` iterates. `Type.DecodeStream` decodes them. `FormatOptions.Stream` makes `Format` and `FormatValues` write a comma after a single value too, for a log that holds one value so far. [Logs and streams](/docs/tours/streams)
 - **JSON.** `order.ToJSON(v)` writes schema-based JSON (`{"id":"7",…}`), `order.FromJSON` reads it back with the same checks. `haus.ImportJSON` reads any JSON as haus. [Coming from JSON](/docs/from-json)
 - **Secrets.** A secret is not a `haus.Value`: a `schema.Decoded` hides each one, printing, logging and marshalling as `<redacted>`, and `Reveal()` gives the value; `schema.Secret[T]` is the host type for your own structs. Encoding refuses a secret (`cannot-encode`, at the secret) unless you pass `schema.RevealSecrets()`. [Config and secrets](/docs/tours/secrets)

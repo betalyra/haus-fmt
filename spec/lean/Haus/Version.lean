@@ -1,4 +1,5 @@
 import Haus.Canonical
+import Haus.RoundTrip.Values
 import Haus.Schema.Decode
 import Haus.Json.SchemaBased
 import Haus.Stream.Limited
@@ -147,6 +148,134 @@ theorem Limits.Le.refl (L : Limits) : Limits.Le L L :=
 theorem Limits.Le.trans {a b c : Limits} (h : Limits.Le a b) (h' : Limits.Le b c) : Limits.Le a c :=
   ⟨Nat.le_trans h.1 h'.1, Nat.le_trans h.2.1 h'.2.1, Nat.le_trans h.2.2.1 h'.2.2.1,
    Nat.le_trans h.2.2.2.1 h'.2.2.2.1, Nat.le_trans h.2.2.2.2 h'.2.2.2.2⟩
+
+/-- Widening `maxNumberLength` widens the derived `maxHexDigits` limit (§7). -/
+theorem Limits.Le.maxHexDigits {L L' : Limits} (h : Limits.Le L L') :
+    L.maxHexDigits ≤ L'.maxHexDigits := by
+  rw [Limits.maxHexDigits_iff]
+  have h1 := (Limits.maxHexDigits_iff L L.maxHexDigits).mp (Nat.le_refl _)
+  exact Nat.le_trans h1 (Nat.pow_le_pow_right (by decide) (Nat.sub_le_sub_right h.2.1 1))
+
+/-! ## Limits monotonicity (spec §7, §10) -/
+
+/-- Widening limits preserves `NumberLit`. -/
+theorem Grammar.NumberLit.monoLimits {L L' : Limits} {t : Text}
+    (hn : Grammar.NumberLit L t) (h : Limits.Le L L') : Grammar.NumberLit L' t := by
+  cases hn with
+  | decimal s i f e hs hi hf he hexp hlen =>
+    exact .decimal s i f e hs hi hf he (Nat.le_trans hexp h.2.2.1) (Nat.le_trans hlen h.2.1)
+  | hex s ds hs hd hlen hhex =>
+    exact .hex s ds hs hd (Nat.le_trans hlen h.2.1) (Nat.le_trans hhex h.maxHexDigits)
+  | binary s ds hs hd hlen =>
+    exact .binary s ds hs hd (Nat.le_trans hlen h.2.1)
+
+/-- Widening limits preserves `BasicString`. -/
+theorem Grammar.BasicString.monoLimits {L L' : Limits} {t : Text} {s : String}
+    (hb : Grammar.BasicString L t s) (h : Limits.Le L L') : Grammar.BasicString L' t s := by
+  cases hb with
+  | mk raw s' hc hl => exact .mk raw s' hc (Nat.le_trans hl h.2.2.2.1)
+
+/-- Widening limits preserves `BlockString`. -/
+theorem Grammar.BlockString.monoLimits {L L' : Limits} {t : Text} {s : String}
+    (hb : Grammar.BlockString L t s) (h : Limits.Le L L') : Grammar.BlockString L' t s := by
+  cases hb with
+  | mk sp nl content indent ss hsp hnl hind hbl hnq hl =>
+    exact .mk sp nl content indent ss hsp hnl hind hbl hnq (Nat.le_trans hl h.2.2.2.1)
+
+/-- Widening limits preserves `Key`. -/
+theorem Grammar.Key.monoLimits {L L' : Limits} :
+    ∀ {t : Text} {s : String}, Grammar.Key L t s → Limits.Le L L' → Grammar.Key L' t s
+  | _, _, .ident t hi hl, h => .ident t hi (Nat.le_trans hl h.2.2.2.1)
+  | _, _, .quoted t s hb, h => .quoted t s (hb.monoLimits h)
+
+mutual
+/-- Widening limits preserves `Grammar.Val` at the same depth budget. -/
+theorem Grammar.Val.monoLimits {L L' : Limits} {n : Nat} {t : Text} {v : Value} :
+    Grammar.Val L n t v → Limits.Le L L' → Grammar.Val L' n t v
+  | .number n t hn, h => .number n t (hn.monoLimits h)
+  | .string n t s hs, h => .string n t s (hs.monoLimits h)
+  | .blockString n t s hs, h => .blockString n t s (hs.monoLimits h)
+  | .bytes n raw bs hb hl, h => .bytes n raw bs hb (Nat.le_trans hl h.2.2.2.1)
+  | .array n inner xs hi, h => .array n inner xs (hi.monoLimits h)
+  | .record n t fs hr, h => .record n t fs (hr.monoLimits h)
+  | .tag n t ht hl, h => .tag n t ht (Nat.le_trans hl h.2.2.2.1)
+  | .payload n t sp inner xs ht hl hsp hi hne, h =>
+    .payload n t sp inner xs ht (Nat.le_trans hl h.2.2.2.1) hsp (hi.monoLimits h) hne
+  | .recordPayload n t sp r fs ht hl hsp hr, h =>
+    .recordPayload n t sp r fs ht (Nat.le_trans hl h.2.2.2.1) hsp (hr.monoLimits h)
+
+/-- Widening limits preserves `Grammar.Items`. -/
+theorem Grammar.Items.monoLimits {L L' : Limits} {n : Nat} {t : Text} {xs : List Value} :
+    Grammar.Items L n t xs → Limits.Le L L' → Grammar.Items L' n t xs
+  | .empty n w hw, _ => .empty n w hw
+  | .some n w t xs hw hi, h => .some n w t xs hw (hi.monoLimits h)
+
+/-- Widening limits preserves `Grammar.ItemsFrom`. -/
+theorem Grammar.ItemsFrom.monoLimits {L L' : Limits} {n : Nat} {t : Text} {xs : List Value} :
+    Grammar.ItemsFrom L n t xs → Limits.Le L L' → Grammar.ItemsFrom L' n t xs
+  | .last n v w x hv hw, h => .last n v w x (hv.monoLimits h) hw
+  | .lastComma n v w w' x hv hw hw', h => .lastComma n v w w' x (hv.monoLimits h) hw hw'
+  | .cons n v w w' t x xs hv hw hw' hi, h => .cons n v w w' t x xs (hv.monoLimits h) hw hw' (hi.monoLimits h)
+
+/-- Widening limits preserves `Grammar.Record`. -/
+theorem Grammar.Record.monoLimits {L L' : Limits} {n : Nat} {t : Text} {fs : List (String × Value)} :
+    Grammar.Record L n t fs → Limits.Le L L' → Grammar.Record L' n t fs
+  | .mk n inner fs hf hnd, h => .mk n inner fs (hf.monoLimits h) hnd
+
+/-- Widening limits preserves `Grammar.Fields`. -/
+theorem Grammar.Fields.monoLimits {L L' : Limits} {n : Nat} {t : Text} {fs : List (String × Value)} :
+    Grammar.Fields L n t fs → Limits.Le L L' → Grammar.Fields L' n t fs
+  | .empty n w hw, _ => .empty n w hw
+  | .some n w t fs hw hf, h => .some n w t fs hw (hf.monoLimits h)
+
+/-- Widening limits preserves `Grammar.FieldsFrom`. -/
+theorem Grammar.FieldsFrom.monoLimits {L L' : Limits} {n : Nat} {t : Text} {fs : List (String × Value)} :
+    Grammar.FieldsFrom L n t fs → Limits.Le L L' → Grammar.FieldsFrom L' n t fs
+  | .last n f w x hf hw, h => .last n f w x (hf.monoLimits h) hw
+  | .lastComma n f w w' x hf hw hw', h => .lastComma n f w w' x (hf.monoLimits h) hw hw'
+  | .cons n f w w' t x xs hf hw hw' hi, h => .cons n f w w' t x xs (hf.monoLimits h) hw hw' (hi.monoLimits h)
+
+/-- Widening limits preserves `Grammar.Field`. -/
+theorem Grammar.Field.monoLimits {L L' : Limits} {n : Nat} {t : Text} {f : String × Value} :
+    Grammar.Field L n t f → Limits.Le L L' → Grammar.Field L' n t f
+  | .mk n k w w' v key x hk hw hw' hv, h => .mk n k w w' v key x (hk.monoLimits h) hw hw' (hv.monoLimits h)
+end
+
+/-- Widening limits preserves `Grammar.FileItems` (both value limits and `maxDepth`). -/
+theorem Grammar.FileItems.monoLimits {L L' : Limits} {t : Text} {vs : List Value}
+    (hf : Grammar.FileItems L t vs) (h : Limits.Le L L') : Grammar.FileItems L' t vs := by
+  induction hf with
+  | last v w x hv hw => exact .last v w x ((hv.monoLimits h).mono L'.maxDepth h.1) hw
+  | lastComma v w w' x hv hw hw' => exact .lastComma v w w' x ((hv.monoLimits h).mono L'.maxDepth h.1) hw hw'
+  | cons v w w' t x xs hv hw hw' _ ih =>
+    exact .cons v w w' t x xs ((hv.monoLimits h).mono L'.maxDepth h.1) hw hw' ih
+
+/-- Widening limits preserves `Grammar.File`: every file accepted under `L` is accepted under `L'` with the same values. -/
+theorem Grammar.File.monoLimits {L L' : Limits} {t : Text} {vs : List Value} :
+    Grammar.File L t vs → Limits.Le L L' → Grammar.File L' t vs
+  | .empty b w hb hw, _ => .empty b w hb hw
+  | .values b w t xs hb hw hi, h => .values b w t xs hb hw (hi.monoLimits h)
+
+/--
+**Widening limits preserves parsing** (spec §7, §10): if `Limits.Le L L'`,
+every text accepted by `Parser.parse L` is accepted by `Parser.parse L'`
+with the same values.
+-/
+theorem Parser.parse_mono_limits {L L' : Limits} {t : Text} {vs : List Value}
+    (h : Limits.Le L L') (hp : Parser.parse L t = .ok vs) : Parser.parse L' t = .ok vs :=
+  (parse_correct L' t vs).mpr (((parse_correct L t vs).mp hp).monoLimits h)
+
+/-- In `Keeps` form: widening default limits satisfies the `parse` obligation of `Extends`. -/
+theorem Limits.Le.keeps_parse {L L' : Limits} (h : Limits.Le L L') :
+    Keeps (fun t => (Parser.parse L t).mapError (·.code.name))
+          (fun t => (Parser.parse L' t).mapError (·.code.name)) := by
+  intro t vs hp
+  cases h0 : Parser.parse L t with
+  | error e => simp [h0, Except.mapError] at hp
+  | ok vs' =>
+    simp only [h0, Except.mapError, Except.ok.injEq] at hp
+    subst hp
+    simp [Parser.parse_mono_limits h h0, Except.mapError]
 
 namespace Extends
 

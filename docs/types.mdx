@@ -135,7 +135,7 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | Swift | `HausDate`, `HausInstant`, … (`RawRepresentable` structs) | `InstantAsDate` → `Foundation.Date` (lossy), or a `SchemaCodec` of your own | built in, rules always checked: the same values, checked |
 | JVM | `java.time.LocalDate` and `YearMonth` (lossless); `StdTime.Instant`, … validating records for the other six | `StdTime.LOCAL_TIME`, `JAVA_INSTANT`, `OFFSET_DATE_TIME`, `JAVA_ZONED_DATE_TIME`, `JAVA_DURATION`, `ZONE_ID` (lossy) | built in, rules always checked; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
 | Roc | `StdTime.Date`, `StdTime.Instant`, … (opaque over `Str`) | a codec module of your own | the generated modules `HausFmtMoney`, `HausFmtGeo`, `HausFmtNet`, rules always checked: `Money(Decimal, Currency)`, `LatLng(F64, F64)`, `BBox(LatLng, LatLng)`, `Url(Str)`, …; other host types with a codec module of your own |
-| Zig | `Decoded` / `haus.Date`, `haus.Instant`, … structs | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules always checked (`haus.rules`): the same values, checked |
+| Zig | `Decoded` / `haus.Date`, `haus.Instant`, … structs | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules always checked (`haus.rulelang`): the same values, checked |
 
 | | `std/uuid` |
 |---|---|
@@ -151,7 +151,7 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 
 Python's `uuid.UUID` and Java's `java.util.UUID` keep the value too: the rule allows one spelling per UUID, and that is the one they write.
 
-Without a codec, a package's type decodes like any type of its schema: a `Money` is a variant with a `Decimal` and a tag, and its currency is checked by the rule of `Currency`, as every rule is: `Money(1, XYZ)` passes the rule, `Money(1, Bitcoin)` is `rule-rejected`. Codecs for JavaScript's Temporal are planned after 1.0.
+Without a codec, a package's type decodes like any type of its schema: a `Money` is a variant with a `Decimal` and a tag, and its currency is checked by the rule of `Currency`, as every rule is: `Money(1, XYZ)` passes the rule, `Money(1, Bitcoin)` is `rule-rejected`. Lossless JavaScript `Temporal` codecs exist for `Date` and `YearMonth` (`dateAsPlainDate`, `yearMonthAsPlainYearMonth`); additional `Temporal` codecs are planned after 1.0.
 
 ## Why three?
 

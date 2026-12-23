@@ -474,11 +474,11 @@ is `Option`, readers by `Keeps`).
 
 Left: `Version.Conforms` (the version reports the codes it fixes) is checked
 for this version only at run time by `haus-ref --suite`; `fixed` for the
-schema and JSON suites' error cases; and a first non-trivial instance,
-`current` with larger default limits extends `current` (needs `parse`
-monotone in the limits: `File L t vs → Limits.Le L L' → File L' t vs`, by
-induction over the grammar, with `maxHexDigits` monotone; the JSON readers
-likewise), which the first release that raises a limit will need.
+schema and JSON suites' error cases; and a full `Extends` instance for
+`current` with larger default limits (the grammar/parser half is now proven
+in `Haus/Version.lean`: `Limits.Le.maxHexDigits`, `Grammar.Val.monoLimits`,
+`Grammar.File.monoLimits`, `Parser.parse_mono_limits`, `Limits.Le.keeps_parse`;
+the JSON readers' limit monotonicity remains).
 
 ## Error codes without a counterpart
 

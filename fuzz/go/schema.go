@@ -8,6 +8,7 @@ package main
 // `$.items[2].price` and the code of spec §17 (`-` for none).
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,5 +82,77 @@ func schemaLines() (func(string) string, error) {
 			return bad
 		}
 		return roundtrip(t, v)
+	}, nil
+}
+
+type allErrorsIssue struct {
+	Kind   string `json:"kind"`
+	Code   string `json:"code"`
+	Place  string `json:"place"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+}
+
+func allErrorsLines() (func(string) string, error) {
+	suites := map[string]loaded{}
+	for _, dir := range []string{"test-suite/schema", "fuzz/schema", "test-suite/stream", "test-suite/rules/schemas"} {
+		entries, err := os.ReadDir(filepath.Join(root, dir))
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			name, ok := strings.CutSuffix(e.Name(), ".schema.haus")
+			if !ok || name == "many-types" {
+				continue
+			}
+			text, err := os.ReadFile(filepath.Join(root, dir, e.Name()))
+			if err != nil {
+				return nil, err
+			}
+			s, err := schema.Parse(text)
+			suites[name] = loaded{s, err}
+		}
+	}
+	return func(line string) string {
+		parts := strings.Split(line, " ")
+		if len(parts) != 4 {
+			return "crash bad line"
+		}
+		l, ok := suites[parts[0]]
+		switch {
+		case !ok:
+			return "crash no schema " + parts[0]
+		case l.err != nil:
+			return "crash schema rejected: " + l.err.Error()
+		}
+		if _, err := l.schema.Type(parts[1]); err != nil {
+			return "crash no type " + parts[0] + "." + parts[1]
+		}
+		var first bool
+		switch parts[2] {
+		case "all":
+			first = false
+		case "first":
+			first = true
+		default:
+			return "crash bad mode " + parts[2]
+		}
+		result := l.schema.CheckTextResult(parts[1], unhex(parts[3]), schema.CheckOptions{First: first})
+		out := make([]allErrorsIssue, 0, len(result.Issues))
+		for _, i := range result.Issues {
+			switch {
+			case i.Path == "":
+				out = append(out, allErrorsIssue{Kind: "syntax", Code: string(i.Code), Place: "", Line: i.Line, Column: i.Column})
+			case i.Severity == schema.SeverityHint:
+				out = append(out, allErrorsIssue{Kind: "hint", Code: string(i.Code), Place: i.Path})
+			default:
+				out = append(out, allErrorsIssue{Kind: "error", Code: string(i.Code), Place: i.Path})
+			}
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return "crash marshal: " + err.Error()
+		}
+		return "ok " + string(b)
 	}, nil
 }

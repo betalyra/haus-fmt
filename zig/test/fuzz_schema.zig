@@ -17,7 +17,7 @@ const Value = haus.Value;
 const Allocator = std.mem.Allocator;
 const Schema = haus.schema.Schema;
 
-pub const schema_dirs = [_][]const u8{ "test-suite/schema", "fuzz/schema", "test-suite/json", "fuzz/json" };
+pub const schema_dirs = [_][]const u8{ "test-suite/schema", "fuzz/schema", "test-suite/json", "fuzz/json", "test-suite/stream", "test-suite/rules/schemas" };
 
 /// The schema files by suite name, loaded once (null when rejected).
 pub const Schemas = struct {
@@ -122,7 +122,57 @@ fn timeCase(arena: Allocator, times: *const haus.schema.Schema, out: *std.Io.Wri
     try out.writeAll(if (ok) "ok\n" else "no\n");
 }
 
-pub const FileMode = enum { schema, @"schema-check", time };
+fn jsonString(out: *std.Io.Writer, s: []const u8) !void {
+    try out.writeByte('"');
+    for (s) |c| switch (c) {
+        '"' => try out.writeAll("\\\""),
+        '\\' => try out.writeAll("\\\\"),
+        '\n' => try out.writeAll("\\n"),
+        '\r' => try out.writeAll("\\r"),
+        '\t' => try out.writeAll("\\t"),
+        0...8, 11, 12, 14...0x1f, 0x7f => try out.print("\\u{x:0>4}", .{c}),
+        else => try out.writeByte(c),
+    };
+    try out.writeByte('"');
+}
+
+fn allErrorsCase(arena: Allocator, gpa: Allocator, schemas: *Schemas, out: *std.Io.Writer, line: []const u8) !void {
+    var parts = std.mem.splitScalar(u8, line, ' ');
+    const suite = parts.next() orelse return out.writeAll("crash bad line\n");
+    const type_name = parts.next() orelse return out.writeAll("crash bad line\n");
+    const mode = parts.next() orelse return out.writeAll("crash bad line\n");
+    const hex = parts.next() orelse return out.writeAll("crash bad line\n");
+    if (parts.next() != null) return out.writeAll("crash bad line\n");
+    const first = if (std.mem.eql(u8, mode, "all")) false else if (std.mem.eql(u8, mode, "first")) true else return out.print("crash bad mode {s}\n", .{mode});
+    const text = try hexDecode(arena, hex);
+    const s = try schemas.get(suite) orelse return out.print("crash no schema {s}\n", .{suite});
+    const def = s.get(type_name) orelse return out.print("crash no type {s}.{s}\n", .{ suite, type_name });
+    const report = try haus.decoding.checkReport(gpa, arena, def, text, .{ .first = first });
+    try out.writeAll("ok [");
+    for (report.issues, 0..) |issue, idx| {
+        if (idx > 0) try out.writeByte(',');
+        if (issue.kind == .hint) {
+            try out.writeAll("{\"kind\":\"hint\",\"code\":");
+            try jsonString(out, issue.code.name());
+            try out.writeAll(",\"place\":");
+            try jsonString(out, issue.path);
+            try out.writeAll(",\"line\":0,\"column\":0}");
+        } else if (issue.path.len == 0) {
+            try out.writeAll("{\"kind\":\"syntax\",\"code\":");
+            try jsonString(out, issue.code.name());
+            try out.print(",\"place\":\"\",\"line\":{d},\"column\":{d}}}", .{ issue.line, issue.column });
+        } else {
+            try out.writeAll("{\"kind\":\"error\",\"code\":");
+            try jsonString(out, issue.code.name());
+            try out.writeAll(",\"place\":");
+            try jsonString(out, issue.path);
+            try out.writeAll(",\"line\":0,\"column\":0}");
+        }
+    }
+    try out.writeAll("]\n");
+}
+
+pub const FileMode = enum { schema, @"schema-check", time, @"all-errors" };
 
 /// Runs a mode that reads a file of lines.
 pub fn run(io: std.Io, gpa: Allocator, mode: FileMode, path: []const u8) !void {
@@ -145,6 +195,7 @@ pub fn run(io: std.Io, gpa: Allocator, mode: FileMode, path: []const u8) !void {
             .schema => try schemaCase(arena, &schemas, out, line),
             .@"schema-check" => try schemaCheckCase(arena, gpa, out, line),
             .time => try timeCase(arena, times, out, line),
+            .@"all-errors" => try allErrorsCase(arena, gpa, &schemas, out, line),
         }
     }
     try out.flush();

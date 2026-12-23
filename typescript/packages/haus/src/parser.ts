@@ -180,17 +180,26 @@ export class Parser {
     return out
   }
 
+  /** Current UTF-16 offset in the source text. */
+  get pos(): number {
+    return this.r.pos
+  }
+
   /**
-   * The values of `parseSequence`, one at a time: each is given before the
-   * next is read, so a syntax error is thrown when the reading reaches it
-   * (a stream checked item by item, spec §14).
+   * The values of `parseSequence`, one at a time: each is given only once its
+   * trailing `,` (or end of text) has been verified, before the trivia and
+   * value of the next item are read (a stream checked item by item, spec §14).
    */
   *sequence(): Generator<Value, void, undefined> {
     const r = this.r
     r.begin()
-    if (r.atEnd()) return
-    do yield r.guarded(() => readValue(r))
-    while (r.nextTop())
+    while (!r.atEnd()) {
+      const value = r.guarded(() => readValue(r))
+      const more = r.endTop()
+      yield value
+      if (!more) return
+      r.skipSpacesAndComments()
+    }
   }
 
   /**

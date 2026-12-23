@@ -674,14 +674,13 @@ test "a package's rule is checked on what the schema decoded, before any codec" 
     try testing.expectEqual(errors.Code.@"cannot-encode", diag.code);
     try testing.expectEqualStrings("$[1]", diag.path());
     // In the check-only mode too, with the same error at the same place.
+    // Currency is `< >` (lists no tags), so there is no `unlisted-tag` hint.
     const a2 = f.arena_state.allocator();
     const issues = try decoding.checkWith(testing.allocator, a2, f.s.get("Money").?, "Money(19.90, Bitcoin)", .{ .codecs = &cs });
-    // The hint `unlisted-tag` (Currency is open), then the error.
-    try testing.expectEqual(2, issues.len);
-    try testing.expectEqual(errors.Code.@"unlisted-tag", issues[0].code);
-    try testing.expectEqual(errors.Code.@"rule-rejected", issues[1].code);
-    try testing.expectEqualStrings("$[1]", issues[1].path);
-    try testing.expectEqualStrings(currency_id, issues[1].type_id);
+    try testing.expectEqual(1, issues.len);
+    try testing.expectEqual(errors.Code.@"rule-rejected", issues[0].code);
+    try testing.expectEqualStrings("$[1]", issues[0].path);
+    try testing.expectEqualStrings(currency_id, issues[0].type_id);
 }
 
 test "a codec for any named type: the prelude's, inside a package's type, and the decoded type itself" {
