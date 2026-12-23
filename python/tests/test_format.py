@@ -48,15 +48,17 @@ def test_limits_apply() -> None:
 def test_indent_and_width_are_taken_as_given() -> None:
     """An indent of 0 doesn't indent; with a width of 0 nothing fits on a line."""
     text = "{ a: [1], m: Money(7.90, EUR) }"
-    assert haus.format(text, indent=0) == "{\na: [\n1,\n],\nm: Money(7.90, EUR),\n}\n"
+    assert haus.format(text, indent=0) == "{\na: [1],\nm: Money(7.90, EUR),\n}\n"
     assert haus.format(text, width=0) == "{\n  a: [\n    1,\n  ],\n  m: Money(\n    7.90,\n    EUR,\n  ),\n}\n"
     assert haus.format("Point(1, 2)", indent=0, width=0) == "Point(\n1,\n2,\n)\n"
     assert haus.stringify(Variant("A", (Variant("B"),)), indent=0, width=0) == "A(\nB,\n)"
 
 
 def test_width_counts_code_points_and_the_comma() -> None:
-    assert haus.format('[P(1, "😀")]', width=12) == '[\n  P(1, "😀"),\n]\n'
-    assert haus.format('[P(1, "😀")]', width=11) == '[\n  P(\n    1,\n    "😀",\n  ),\n]\n'
+    assert haus.format('[{}, P(1, "😀")]', width=12) == '[\n  {},\n  P(1, "😀"),\n]\n'
+    assert haus.format('[{}, P(1, "😀")]', width=11) == '[\n  {},\n  P(\n    1,\n    "😀",\n  ),\n]\n'
+    assert haus.format('[P(1, "😀")]', width=11) == '[P(1, "😀")]\n'
+    assert haus.format('[P(1, "😀")]', width=10) == '[\n  P(\n    1,\n    "😀",\n  ),\n]\n'
     assert haus.format('P(1, "😀")', width=9) == 'P(1, "😀")\n'  # a single item has no comma
 
 
@@ -183,7 +185,8 @@ def test_written_values() -> None:
         '  "x-y": Point(1e5, 255),\n  tags: [],\n  p: P {},\n}'
     )
     assert haus.stringify_all([]) == ""
-    assert haus.stringify_all([Variant("A"), Array((Number("1"),))]) == "A,\n[\n  1,\n],\n"
+    assert haus.stringify_all([Variant("A"), Array((Number("1"),))]) == "A,\n[1],\n"
+    assert haus.stringify_all([Variant("A"), Array((Record({}),))]) == "A,\n[\n  {},\n],\n"
     assert haus.stringify_all(iter([Variant("A")]), style="compact") == "A\n"
 
 

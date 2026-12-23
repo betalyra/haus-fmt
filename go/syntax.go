@@ -51,7 +51,8 @@ type node struct {
 	dangling []comment // comments after the last item, before the closer
 	sameLine bool      // the closer is on the line where the last item ends
 	closeNL  int       // line breaks before the closer, after the last item or comment
-	iw       int       // memo for the inline width: 0 unknown, -1 never inline, else width+1
+	iw       int       // memo for the inline width (flat): 0 unknown, -1 never inline, else width+1
+	sw       int       // memo for the scalar width (in an inline array): 0 unknown, -1 not a scalar, else width+1
 }
 
 // item is an entry of a container or file: a field, an element or an
@@ -130,6 +131,7 @@ func mergeRecordArg(parens *node) *node {
 	rec.val = parens.val
 	rec.form = formBraces
 	rec.iw = 0
+	rec.sw = 0
 	// Comments before the record lead its first entry. In an empty record a
 	// blank line between them and the record goes to the comment after them
 	// (pending, if that comment comes from after the record).

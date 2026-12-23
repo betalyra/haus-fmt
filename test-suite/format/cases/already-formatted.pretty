@@ -1,10 +1,7 @@
 // Already in the standard layout: formatting changes nothing.
 Person {
   name: "John Doe", // the name
-  tags: [
-    "a",
-    "b",
-  ],
+  tags: ["a", "b"],
 
   price: Money(7.90, EUR),
   text: """

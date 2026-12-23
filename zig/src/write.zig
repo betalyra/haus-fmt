@@ -19,8 +19,8 @@ pub const FormatOptions = struct {
     layout: Layout = .pretty,
     /// Spaces per level (pretty only). 0 indents nothing (spec §11).
     indent: u32 = 2,
-    /// The line width a positional payload must fit in to stay on one line
-    /// (pretty only), counted in code points. 0 fits nothing.
+    /// The line width a positional payload or scalar array must fit in to stay
+    /// on one line (pretty only), counted in code points. 0 fits nothing.
     width: u32 = 80,
     /// Keep the comments of a formatted document (pretty). False drops
     /// them, which the user has to ask for (spec §11, "Comments and layouts").
@@ -89,9 +89,13 @@ pub const Kind = union(enum) {
 pub const Node = struct {
     kind: Kind,
     /// The width in code points of the value written on one line, when it
-    /// can be (no comment, block string or non-empty container in it);
-    /// null otherwise (spec §11).
+    /// can be (no comment, block string, non-empty record, or non-scalar
+    /// array); null otherwise (spec §11).
     flat: ?usize,
+    /// The width in code points of the value as a scalar (allowed as an
+    /// element of an inline scalar array), with no comments; null otherwise
+    /// (spec §11).
+    scalar: ?usize,
 };
 
 fn cps(s: []const u8) usize {
@@ -126,16 +130,38 @@ fn quotedWidth(s: []const u8) usize {
 
 pub fn makeNode(arena: Allocator, kind: Kind) Allocator.Error!*Node {
     const n = try arena.create(Node);
-    n.* = .{ .kind = kind, .flat = flatWidth(kind) };
+    const s = scalarWidth(kind);
+    n.* = .{ .kind = kind, .scalar = s, .flat = s orelse flatWidth(kind) };
     return n;
 }
 
-fn flatWidth(kind: Kind) ?usize {
+fn scalarWidth(kind: Kind) ?usize {
     return switch (kind) {
         .atom => |a| cps(a),
         .string => |s| if (std.mem.indexOfScalar(u8, s.value, '\n') != null) null else if (s.spelling) |sp| spellingWidth(sp) else quotedWidth(s.value),
-        .array, .record => |c| if (c.entries.len == 0 and c.dangling.len == 0) 2 else null,
+        .array, .record, .record_payload => null,
         .tag => |t| t.len,
+        .positional => |p| blk: {
+            if (p.args.hasComments()) break :blk null;
+            var w: usize = p.tag.len + 2 + 2 * (p.args.entries.len - 1);
+            for (p.args.entries) |e| w += e.value.scalar orelse break :blk null;
+            break :blk w;
+        },
+    };
+}
+
+/// Only called when `scalarWidth(kind)` is null.
+fn flatWidth(kind: Kind) ?usize {
+    return switch (kind) {
+        .atom, .string, .tag => null,
+        .record => |c| if (c.entries.len == 0 and c.dangling.len == 0) 2 else null,
+        .array => |c| blk: {
+            if (c.hasComments()) break :blk null;
+            if (c.entries.len == 0) break :blk 2;
+            var w: usize = 2 + 2 * (c.entries.len - 1);
+            for (c.entries) |e| w += e.value.scalar orelse break :blk null;
+            break :blk w;
+        },
         .record_payload => |r| if (r.body.entries.len == 0 and r.body.dangling.len == 0) r.tag.len + 3 else null,
         .positional => |p| blk: {
             if (p.args.hasComments()) break :blk null;
@@ -424,7 +450,13 @@ pub const Writer = struct {
                 if (std.mem.indexOfScalar(u8, s.value, '\n') != null) return w.blockString(s.value, level + 1);
                 try w.quoted(s.value, s.spelling);
             },
-            .array => |c| try w.block(c, level, '[', ']'),
+            .array => |c| {
+                if (c.entries.len == 0 and c.dangling.len == 0) return w.put("[]");
+                if (n.flat) |f| {
+                    if (col + f + @intFromBool(comma) <= w.width) return w.flat(n, false);
+                }
+                try w.block(c, level, '[', ']');
+            },
             .record => |c| try w.block(c, level, '{', '}'),
             .tag => |t| try w.put(t),
             .record_payload => |r| {

@@ -6,9 +6,5 @@
 
   // a comment after a blank line
 
-  d: [
-    1,
-
-    2,
-  ],
+  d: [1, 2],
 }

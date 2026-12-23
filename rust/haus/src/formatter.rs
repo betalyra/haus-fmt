@@ -16,9 +16,10 @@ use std::fmt::Write as _;
 /// The layout [`format()`] writes (spec §11).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {
-    /// For people: one entry per line in every non-empty record and array,
-    /// each followed by a comma; positional payloads stay inline when they
-    /// fit the width. Comments and blank lines are kept.
+    /// For people: one entry per line in every non-empty record and every
+    /// array that doesn't stay inline, each followed by a comma; short scalar
+    /// arrays and positional payloads stay inline when they fit the width.
+    /// Comments and blank lines are kept.
     #[default]
     Pretty,
     /// Every top-level item on one line (`{ a: 1, b: [1, 2] }`), multi-line
@@ -38,9 +39,10 @@ pub struct FormatOptions {
     pub style: Style,
     /// Spaces per indentation level (default 2).
     pub indent: usize,
-    /// Line width for positional payloads like `Money(7.90, EUR)` to stay
-    /// inline (default 80). Counted in code points (as error columns are,
-    /// spec §8), including the comma after the entry.
+    /// Line width for scalar arrays like `["a", "b"]` and positional payloads
+    /// like `Money(7.90, EUR)` to stay inline (default 80). Counted in code
+    /// points (as error columns are, spec §8), including the comma after the
+    /// entry.
     pub width: usize,
     /// The file is a stream (spec §11), in every layout: a comma after every
     /// top-level item, a single one too, so that the next can be appended
@@ -72,7 +74,7 @@ impl Default for FormatOptions {
 /// ```
 /// let text = "{ name: \"Ada\", // who\n tags: [0xFF] }";
 /// let out = haus::format(text, &haus::FormatOptions::default()).unwrap();
-/// assert_eq!(out, "{\n  name: \"Ada\", // who\n  tags: [\n    0xFF,\n  ],\n}\n");
+/// assert_eq!(out, "{\n  name: \"Ada\", // who\n  tags: [0xFF],\n}\n");
 /// let compact = haus::FormatOptions { style: haus::Style::Compact, ..Default::default() };
 /// assert_eq!(haus::format(text, &compact).unwrap(), "{ name: \"Ada\", tags: [0xFF] }\n");
 /// let minimised = haus::FormatOptions { style: haus::Style::Minimised, ..Default::default() };
@@ -498,6 +500,8 @@ fn width(s: &str) -> i64 {
 enum Piece<'a> {
     Node(&'a Node),
     Text(&'static str),
+    /// Closing `]` of a non-empty array (decrements `in_array`).
+    CloseArray,
     /// A record key, after `, ` unless it is the first.
     Key(&'a str, bool),
 }
@@ -546,13 +550,19 @@ impl<'a> Formatter<'a> {
 
     /// `node` on one line, or None if it is wider than `budget`. Pretty: also
     /// None if it can't be written on one line (a block string, a non-empty
-    /// record or array). Loops over a stack, like `run`.
+    /// record, or a non-scalar array). Loops over a stack, like `run`.
     fn inline(&self, node: &'a Node, pretty: bool, budget: i64) -> Option<String> {
         let mut line = Line { out: String::new(), width: 0 };
         let mut work = vec![Piece::Node(node)];
+        // Pretty: inside an inline array, only scalars (no records or arrays) may appear.
+        let mut in_array = 0usize;
         while let Some(piece) = work.pop() {
             match piece {
                 Piece::Text(t) => line.push(t),
+                Piece::CloseArray => {
+                    line.push("]");
+                    in_array -= 1;
+                }
                 Piece::Key(k, first) => {
                     if !first {
                         line.push(self.gaps.comma);
@@ -571,24 +581,29 @@ impl<'a> Formatter<'a> {
                         line.push(&self.basic_string(n, s));
                     }
                     Kind::Array(items) => {
-                        if pretty && !items.is_empty() {
+                        if pretty && in_array > 0 {
                             return None;
                         }
-                        line.push("[");
-                        self.items(&mut work, items, "]");
+                        if items.is_empty() {
+                            line.push("[]");
+                        } else {
+                            line.push("[");
+                            in_array += 1;
+                            self.items(&mut work, items, Piece::CloseArray);
+                        }
                     }
-                    Kind::Record(fields) => self.inline_record(&mut line, &mut work, fields, pretty)?,
+                    Kind::Record(fields) => self.inline_record(&mut line, &mut work, fields, pretty, in_array)?,
                     Kind::Variant { tag_end, args, .. } => {
                         line.push(&self.src[n.start..*tag_end]);
                         match self.record_payload(args) {
                             Some(fields) => {
                                 line.push(self.gaps.tag);
-                                self.inline_record(&mut line, &mut work, fields, pretty)?;
+                                self.inline_record(&mut line, &mut work, fields, pretty, in_array)?;
                             }
                             None if args.is_empty() => {}
                             None => {
                                 line.push("(");
-                                self.items(&mut work, args, ")");
+                                self.items(&mut work, args, Piece::Text(")"));
                             }
                         }
                     }
@@ -604,8 +619,8 @@ impl<'a> Formatter<'a> {
     }
 
     /// `items` next, separated by commas, then `close`.
-    fn items(&self, work: &mut Vec<Piece<'a>>, items: &[usize], close: &'static str) {
-        work.push(Piece::Text(close));
+    fn items(&self, work: &mut Vec<Piece<'a>>, items: &[usize], close: Piece<'a>) {
+        work.push(close);
         for (i, &item) in items.iter().enumerate().rev() {
             work.push(Piece::Node(self.node(item)));
             if i > 0 {
@@ -614,18 +629,21 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// A record on one line; None in the pretty layout unless it is empty.
+    /// A record on one line; None in the pretty layout unless it is empty and
+    /// not inside an array.
     fn inline_record(
         &self,
         line: &mut Line,
         work: &mut Vec<Piece<'a>>,
         fields: &'a [Field],
         pretty: bool,
+        in_array: usize,
     ) -> Option<()> {
+        if pretty && (in_array > 0 || !fields.is_empty()) {
+            return None;
+        }
         if fields.is_empty() {
             line.push("{}");
-        } else if pretty {
-            return None;
         } else {
             line.push(self.gaps.open);
             work.push(Piece::Text(self.gaps.close));

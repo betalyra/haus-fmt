@@ -1181,7 +1181,7 @@ fn fmt_stdin_to_stdout() {
         .write_stdin("{a:1,b:[Some(2)]}")
         .assert()
         .success()
-        .stdout("{\n  a: 1,\n  b: [\n    Some(2),\n  ],\n}\n");
+        .stdout("{\n  a: 1,\n  b: [Some(2)],\n}\n");
     // Standard output needs no --drop-comments. `--style` is the layout's older name.
     for layout in ["--layout", "--style"] {
         haus()
@@ -1199,7 +1199,7 @@ fn fmt_stdin_to_stdout() {
             .success()
             .stdout("{a:1_000,b:[x\"9f86 d081\",Tag{c:0xFF}]},\n2,\n");
     }
-    haus().args(["fmt", "--indent", "4", "-"]).write_stdin("[1]").assert().stdout("[\n    1,\n]\n");
+    haus().args(["fmt", "--indent", "4", "-"]).write_stdin("{ a: 1 }").assert().stdout("{\n    a: 1,\n}\n");
     haus()
         .args(["fmt", "--width", "10", "-"])
         .write_stdin("Money(7.90, EUR)")
@@ -1211,7 +1211,7 @@ fn fmt_stdin_to_stdout() {
         .write_stdin("{ a: [1], b: \"one\\ntwo\" }")
         .assert()
         .success()
-        .stdout("{\na: [\n1,\n],\nb: \"\"\"\none\ntwo\n\"\"\",\n}\n");
+        .stdout("{\na: [1],\nb: \"\"\"\none\ntwo\n\"\"\",\n}\n");
     haus()
         .args(["fmt", "--width", "0", "-"])
         .write_stdin("[Some(1), None]")
@@ -1219,7 +1219,7 @@ fn fmt_stdin_to_stdout() {
         .success()
         .stdout("[\n  Some(\n    1,\n  ),\n  None,\n]\n");
     haus().args(["fmt", "--check", "-"]).write_stdin("[1]").assert().code(1).stdout("<stdin>\n");
-    haus().args(["fmt", "--check", "-"]).write_stdin("[\n  1,\n]\n").assert().success().stdout("");
+    haus().args(["fmt", "--check", "-"]).write_stdin("[1]\n").assert().success().stdout("");
     haus().args(["fmt", "-"]).write_stdin("[1 2]").assert().code(1).stdout("");
 }
 

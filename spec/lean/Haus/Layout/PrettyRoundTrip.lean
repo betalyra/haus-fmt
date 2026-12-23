@@ -132,10 +132,17 @@ theorem _root_.Haus.Grammar.Val.pretty (o : Options) {n : Nat} {t : Text} {v : V
       · exact Pretty.blockString_val (deeper_blank o hind) hl n
       · exact string_canonical _ hl n
   | .bytes _ raw bs hb hl => fun _ _ _ => by simpa [Layout.pretty] using bytes_canonical hb hl n
-  | .array m inner xs hi => fun ind hind _ => by
-    obtain ⟨inner', he, hi'⟩ := block_items o hind '[' ']' xs (hi.pretty o)
-    simp only [Layout.pretty, he]
-    exact .array m _ _ hi'
+  | .array m inner xs hi => fun ind hind used => by
+    cases xs with
+    | nil =>
+      simpa [Layout.pretty] using Val.array m [] [] (.empty m [] .nil)
+    | cons x xs =>
+      simp only [Layout.pretty]
+      split
+      · simpa [compact] using (Val.array m inner (x :: xs) hi).line .spaced Spacing.spaced_blank
+      · obtain ⟨inner', he, hi'⟩ := block_items o hind '[' ']' (x :: xs) (hi.pretty o)
+        rw [he]
+        exact .array m _ _ hi'
   | .record m t fs hr => fun ind hind _ => by
     rw [pretty_record]; exact .record m _ _ (hr.pretty o ind hind)
   | .tag _ t ht hl => fun _ _ _ => by simpa [Layout.pretty] using Val.tag n t ht hl
@@ -150,7 +157,7 @@ theorem _root_.Haus.Grammar.Val.pretty (o : Options) {n : Nat} {t : Text} {v : V
       obtain ⟨k, rfl, hr⟩ := val_record hv
       have := Val.recordPayload (k + 1) t [' '] _ _ ht hl (by decide) (hr.mono (k + 1) (by omega))
       simpa [Layout.pretty] using this
-    · rw [pretty.eq_8 o ind used _ x xs hp]
+    · rw [pretty.eq_9 o ind used _ x xs hp]
       split
       · -- on its line: the compact layout (L3)
         simpa [compact] using (Val.payload m t sp inner _ ht hl hsp hi hxs).line .spaced Spacing.spaced_blank

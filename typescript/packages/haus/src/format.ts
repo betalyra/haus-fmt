@@ -2,8 +2,9 @@
  * Serializer and standard formatter (spec §11, "Standard format").
  *
  * Three official layouts, like gofmt there are no other style options:
- * - pretty (default): every non-empty record and array has one entry per
- *   line, each with a trailing comma; short positional payloads stay inline.
+ * - pretty (default): one entry per line in every non-empty record and every
+ *   array that doesn't stay inline, each with a trailing comma; short scalar
+ *   arrays and positional payloads stay inline.
  * - compact: every top-level item on a single line, `{ a: 1, b: [1, 2] }`.
  * - minimised: compact without the whitespace between tokens, `{a:1,b:[1,2]}`.
  *
@@ -33,7 +34,7 @@ const UNLIMITED: WriteLimits = { maxDepth: Infinity, maxNumberLength: Infinity, 
 
 /**
  * The layouts of spec §11:
- * - `"pretty"`: one entry per line in every non-empty record and array, comments kept. For people who edit.
+ * - `"pretty"`: indented; short scalar arrays and positional payloads stay inline, comments kept. For people who edit.
  * - `"compact"`: every top-level item on one line, `{ a: 1, b: [1, 2] }`. Comments are dropped. For logs.
  * - `"minimised"`: compact without the whitespace between tokens, `{a:1,b:[1,2]}`. Comments are dropped. For the wire and storage.
  */
@@ -45,8 +46,9 @@ export interface FormatOptions {
   /** Spaces per indentation level (default 2). */
   readonly indent?: number
   /**
-   * Line width for positional payloads like `Money(7.90, EUR)` to stay inline
-   * (default 80), in code points, counting the comma after the entry.
+   * Line width for scalar arrays like `["a", "b"]` and positional payloads like
+   * `Money(7.90, EUR)` to stay inline (default 80), in code points, counting
+   * the comma after the entry.
    */
   readonly width?: number
   /**
@@ -323,8 +325,8 @@ class Formatter {
    * else HausEncodeError `value-changed`. So it ends whatever was done to `v`.
    */
   private inline(v: Value, pretty: boolean, budget: number, depth: number, spacing: Spacing = SPACED, unchanged?: Path): string | undefined {
-    // Pretty: a non-empty record or array is always broken over lines.
-    if (pretty && (v.kind === "array" ? v.items.length > 0 : v.kind === "record" && v.fields.size > 0)) return undefined
+    // Pretty: a non-empty record is always broken over lines.
+    if (pretty && v.kind === "record" && v.fields.size > 0) return undefined
     const { comma, colon } = spacing
     const { maxStringLength, maxNumberLength } = this.limits
     // Checked as written (a scalar is always the value that was built): bounded by its size and depth.
@@ -336,6 +338,8 @@ class Formatter {
     // part of `out` once (up to `counted`).
     let highs = 0
     let counted = 0
+    // Pretty: inside an inline array, only scalars (no records or arrays) may appear.
+    let inArray = 0
     // Values written on this line, and how many more fit before `nodeLimit` (checked: `v`'s size).
     let nodes = 0
     let room = changedAt !== undefined ? v.size : this.nodeLimit - this.nodes
@@ -370,6 +374,7 @@ class Formatter {
         case "close":
           out += x.text
           depth--
+          if (x.array) inArray--
           break
         case "bytes":
           if (++nodes > room) room = this.overNodes(changedAt)
@@ -379,19 +384,20 @@ class Formatter {
         case "array":
           if (++nodes > room) room = this.overNodes(changedAt)
           if (depth >= maxDepth) this.tooDeep(changedAt)
+          if (pretty && inArray > 0) return undefined // pretty: nested arrays (even empty) are not scalars
           if (x.items.length === 0) out += "[]"
-          else if (pretty) return undefined // pretty: one item per line
           else {
             out += "["
             depth++
+            if (pretty) inArray++
             pushItems(work, x.items, comma, CLOSE_ARRAY)
           }
           break
         case "record":
           if (++nodes > room) room = this.overNodes(changedAt)
           if (depth >= maxDepth) this.tooDeep(changedAt)
+          if (pretty && (inArray > 0 || x.fields.size > 0)) return undefined // pretty: no records inside arrays; non-empty records break
           if (x.fields.size === 0) out += "{}"
-          else if (pretty) return undefined // pretty: one field per line
           else {
             out += spacing.open
             depth++
@@ -680,10 +686,10 @@ class FieldsLeft {
 /** The end of a container being written on one line: its closing bracket, and one level less deep. */
 class Close {
   readonly kind = "close"
-  constructor(readonly text: string) {}
+  constructor(readonly text: string, readonly array = false) {}
 }
 
-const CLOSE_ARRAY = new Close("]")
+const CLOSE_ARRAY = new Close("]", true)
 const CLOSE_ARGS = new Close(")")
 const CLOSE_SPACED = new Close(SPACED.close)
 const CLOSE_TIGHT = new Close(TIGHT.close)

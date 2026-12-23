@@ -10,8 +10,8 @@ import java.util.Objects;
  *
  * @param layout the layout
  * @param indent spaces per level in the pretty layout; default 2
- * @param width the line width in code points, which only decides whether a positional payload fits
- *     on one line in the pretty layout; default 80
+ * @param width the line width in code points, which only decides whether a positional payload or a
+ *     scalar array fits on one line in the pretty layout; default 80
  * @param limits the limits of the text read by {@link Haus#format}. Writers of values apply no
  *     limits (spec §11): a value that exists is within the limits it was built with
  * @param stream whether the file is a stream, in every layout: then every top-level item is

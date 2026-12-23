@@ -77,8 +77,10 @@ final class Node {
     var sameLine = false
     /// Line breaks before the closer, after the last item or comment.
     var closeLineBreaks = 0
-    /// The width on one line, once measured: nil unknown, .some(nil) never inline.
+    /// The width on one line (flat), once measured: nil unknown, .some(nil) never inline.
     var inlineWidth: Int??
+    /// The width as an element of an inline array (scalar), once measured: nil unknown, .some(nil) not a scalar.
+    var scalarWidth: Int??
 
     init(_ value: HausValue, text: [UInt8]? = nil, form: Form = .bare, items: [Item] = []) {
         self.value = value
@@ -192,6 +194,7 @@ func mergeRecordArgument(_ parens: Node) -> Node {
     record.value = parens.value
     record.form = .braces
     record.inlineWidth = nil
+    record.scalarWidth = nil
     // Comments before the record lead its first entry. In an empty record a
     // blank line between them and the record goes to the comment after them
     // (pending, if that comment comes from after the record).

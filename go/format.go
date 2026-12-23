@@ -70,8 +70,8 @@ func (l Layout) Options() FormatOptions {
 // NewFormatOptions returns the options of a layout with an indent and a
 // width, taken literally (spec §11): with an indent of 0 no line is
 // indented, and with a width of 0 nothing fits on one line, so every
-// positional payload is written one argument per line. The compact and
-// minimised layouts ignore both. It fails with an error wrapping
+// non-empty array and positional payload is written one entry per line. The
+// compact and minimised layouts ignore both. It fails with an error wrapping
 // [ErrInvalidOptions] for a negative indent or width, or a layout other than
 // the three.
 func NewFormatOptions(layout Layout, indent, width int) (FormatOptions, error) {
@@ -411,6 +411,12 @@ func (pr *printer) value(n *node, level, col, suffix int) {
 	case Record:
 		pr.container('{', '}', n, level)
 	case Array:
+		if len(n.items) > 0 {
+			if w := pr.inlineWidth(n); w >= 0 && col+w+suffix <= pr.width {
+				pr.compact(n)
+				return
+			}
+		}
 		pr.container('[', ']', n, level)
 	case Variant:
 		switch n.form {
@@ -452,12 +458,13 @@ func (pr *printer) container(open, closer byte, n *node, level int) {
 
 // inlineWidth returns the width of a value written on one line in the
 // compact layout, or -1 if the pretty layout never writes it on one line: it
-// holds a non-empty record or array, a multi-line string or a comment.
+// holds a non-empty record, a non-scalar array, a multi-line string or a
+// comment.
 func (pr *printer) inlineWidth(n *node) int {
 	if n.iw != 0 {
 		return max(n.iw-1, -1)
 	}
-	w := pr.measure(n)
+	w := pr.measure(n, false)
 	if w < 0 {
 		n.iw = -1
 	} else {
@@ -466,7 +473,24 @@ func (pr *printer) inlineWidth(n *node) int {
 	return w
 }
 
-func (pr *printer) measure(n *node) int {
+// scalarWidth returns the width of a scalar value written on one line in the
+// compact layout, or -1 if it isn't allowed as an element of an inline array:
+// any array or record (even empty), a record variant, a positional variant
+// with a non-scalar argument, a multi-line string or a comment.
+func (pr *printer) scalarWidth(n *node) int {
+	if n.sw != 0 {
+		return max(n.sw-1, -1)
+	}
+	w := pr.measure(n, true)
+	if w < 0 {
+		n.sw = -1
+	} else {
+		n.sw = w + 1
+	}
+	return w
+}
+
+func (pr *printer) measure(n *node, scalar bool) int {
 	switch v := n.val.(type) {
 	case String:
 		if strings.IndexByte(v.s, '\n') >= 0 {
@@ -476,17 +500,36 @@ func (pr *printer) measure(n *node) int {
 			return utf8.RuneCount(appendSpelling(nil, n.text))
 		}
 		return utf8.RuneCount(appendQuoted(nil, v.s))
-	case Record, Array:
-		if len(n.items) == 0 && len(n.dangling) == 0 {
+	case Record:
+		if !scalar && len(n.items) == 0 && len(n.dangling) == 0 {
 			return 2
 		}
 		return -1
+	case Array:
+		if scalar || len(n.dangling) > 0 {
+			return -1
+		}
+		if len(n.items) == 0 {
+			return 2
+		}
+		w := 2 + 2*(len(n.items)-1)
+		for _, it := range n.items {
+			if len(it.leading) > 0 || len(it.trailing) > 0 {
+				return -1
+			}
+			a := pr.scalarWidth(it.val)
+			if a < 0 {
+				return -1
+			}
+			w += a
+		}
+		return w
 	case Variant:
 		switch n.form {
 		case formBare:
 			return len(v.tag.name)
 		case formBraces:
-			if len(n.items) == 0 && len(n.dangling) == 0 {
+			if !scalar && len(n.items) == 0 && len(n.dangling) == 0 {
 				return len(v.tag.name) + 3
 			}
 			return -1
@@ -499,7 +542,12 @@ func (pr *printer) measure(n *node) int {
 			if len(it.leading) > 0 || len(it.trailing) > 0 {
 				return -1
 			}
-			a := pr.inlineWidth(it.val)
+			var a int
+			if scalar {
+				a = pr.scalarWidth(it.val)
+			} else {
+				a = pr.inlineWidth(it.val)
+			}
 			if a < 0 {
 				return -1
 			}

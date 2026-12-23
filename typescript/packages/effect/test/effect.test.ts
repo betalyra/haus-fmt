@@ -265,7 +265,7 @@ describe("encode", () => {
       const order = yield* Haus.decode(Order)(src)
       const text = yield* Haus.encode(Order)(order)
       expect(text).toBe(
-        '{\n  id: 1,\n  total: Money(19.90, EUR),\n  paid: True,\n  note: Some("gift"),\n  coupon: "X",\n  tags: [\n    "a",\n    "b",\n  ],\n  origin: Point(1, 2),\n}',
+        '{\n  id: 1,\n  total: Money(19.90, EUR),\n  paid: True,\n  note: Some("gift"),\n  coupon: "X",\n  tags: ["a", "b"],\n  origin: Point(1, 2),\n}',
       )
       expect(yield* Haus.decode(Order)(text)).toEqual(order)
     }))

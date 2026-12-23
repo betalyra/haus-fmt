@@ -20,9 +20,7 @@ linear in the text.
     >>> print(haus.format('{ name: "Ada", // who\\n tags: [0xFF] }'), end="")
     {
       name: "Ada", // who
-      tags: [
-        0xFF,
-      ],
+      tags: [0xFF],
     }
 """
 
@@ -54,7 +52,7 @@ from ._value import Array, Bytes, Number, Record, String, Value, Variant, depth_
 Style = Literal["pretty", "compact", "minimised"]
 """The layouts of spec §11:
 
-- `"pretty"`: one entry per line in every non-empty record and array, comments and blank lines kept.
+- `"pretty"`: indented; short scalar arrays and positional payloads stay inline, comments and blank lines kept.
   For people who edit.
 - `"compact"`: every top-level item on one line, `{ a: 1, b: [1, 2] }`. Comments are dropped. For logs.
 - `"minimised"`: compact without the whitespace between tokens, `{a:1,b:[1,2]}`. Comments are dropped.
@@ -86,7 +84,7 @@ class _Comment:
 class _Node:
     """One value of the tree."""
 
-    __slots__ = ("close_nl", "dangling", "form", "items", "iw", "kind", "same_line", "string", "tag", "text")
+    __slots__ = ("close_nl", "dangling", "form", "items", "iw", "kind", "same_line", "string", "sw", "tag", "text")
 
     def __init__(self, kind: int, text: str | None = None) -> None:
         self.kind = kind
@@ -106,6 +104,8 @@ class _Node:
         """Line breaks before the closer, after the last item or comment."""
         self.iw = 0
         """Memo of the width on one line: 0 unknown, -1 never on one line, else the width + 1."""
+        self.sw = 0
+        """Memo of the scalar width on one line: 0 unknown, -1 not a scalar, else the width + 1."""
 
 
 class _Item:
@@ -196,7 +196,7 @@ def _merge_record_arg(parens: _Node) -> _Node:
     inside the parentheses but outside the braces move inside the braces (spec §11)."""
     arg = parens.items[0]
     rec = arg.node
-    rec.kind, rec.tag, rec.form, rec.iw = _VARIANT, parens.tag, _BRACES, 0
+    rec.kind, rec.tag, rec.form, rec.iw, rec.sw = _VARIANT, parens.tag, _BRACES, 0, 0
     # Comments before the record lead its first entry. In an empty record a blank line between them
     # and the record goes to the comment after them (pending, if that comment comes from after the record).
     pending = 0
@@ -620,7 +620,10 @@ class _Printer:
         elif kind == _RECORD:
             self.container("{", "}", n, level)
         elif kind == _ARRAY:
-            self.container("[", "]", n, level)
+            if n.items and (w := self.inline_width(n)) >= 0 and col + w + suffix <= self.width:
+                self.compact(n)
+            else:
+                self.container("[", "]", n, level)
         elif kind == _VARIANT:
             if n.form == _BARE:
                 self.out.append(n.tag)
@@ -651,10 +654,42 @@ class _Printer:
 
     def inline_width(self, n: _Node) -> int:
         """The width of a value on one line, as compact writes it, or -1 if pretty never writes it on one
-        line: it holds a non-empty record or array, a multi-line string or a comment."""
+        line: it holds a non-empty record, a non-scalar array, a multi-line string or a comment."""
         if n.iw == 0:
             n.iw = self.measure(n) + 1
         return max(n.iw - 1, -1)
+
+    def scalar_width(self, n: _Node) -> int:
+        """The width of a scalar value on one line, or -1 if it is not a scalar (any record, any array,
+        any record variant, a multi-line string, or holding a comment)."""
+        if n.sw == 0:
+            n.sw = self.measure_scalar(n) + 1
+        return max(n.sw - 1, -1)
+
+    def measure_scalar(self, n: _Node) -> int:
+        kind = n.kind
+        if kind == _STRING:
+            if "\n" in n.string:
+                return -1
+            return len(quote(n.string) if n.text is None else _spelling(n.text))
+        if kind in (_RECORD, _ARRAY):
+            return -1
+        if kind == _VARIANT:
+            if n.form == _BARE:
+                return len(n.tag)
+            if n.form == _BRACES or n.dangling:
+                return -1
+            w = len(n.tag) + 2 * len(n.items)
+            for item in n.items:
+                if item.leading or item.trailing:
+                    return -1
+                a = self.scalar_width(item.node)
+                if a < 0:
+                    return -1
+                w += a
+            return w
+        assert n.text is not None
+        return len(n.text)
 
     def measure(self, n: _Node) -> int:
         kind = n.kind
@@ -662,8 +697,22 @@ class _Printer:
             if "\n" in n.string:
                 return -1
             return len(quote(n.string) if n.text is None else _spelling(n.text))
-        if kind in (_RECORD, _ARRAY):
+        if kind == _RECORD:
             return 2 if not n.items and not n.dangling else -1
+        if kind == _ARRAY:
+            if n.dangling:
+                return -1
+            if not n.items:
+                return 2
+            w = 2 * len(n.items)
+            for item in n.items:
+                if item.leading or item.trailing:
+                    return -1
+                a = self.scalar_width(item.node)
+                if a < 0:
+                    return -1
+                w += a
+            return w
         if kind == _VARIANT:
             if n.form == _BARE:
                 return len(n.tag)
@@ -800,9 +849,10 @@ def format(
     the input. Bytes must be UTF-8.
 
     `indent` is the number of spaces per level in the pretty layout, and `width` the line width in
-    code points (counting the comma after the entry) up to which a positional payload such as
-    `Money(7.90, EUR)` stays on one line. Both are taken as given: an indent of 0 doesn't indent, and
-    with a width of 0 every payload is broken over lines.
+    code points (counting the comma after the entry) up to which a scalar array such as `["a", "b"]`
+    or a positional payload such as `Money(7.90, EUR)` stays on one line. Both are taken as given:
+    an indent of 0 doesn't indent, and with a width of 0 every positional payload and non-empty
+    array is broken over lines.
 
     `stream=True` says the file is a stream, in every layout: every top-level item is followed by a
     comma, a single one too, so a log with one entry so far keeps the comma the next one is appended

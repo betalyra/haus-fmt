@@ -113,7 +113,7 @@ struct APITests {
                 == "{id:7,tags:[\"a\",\"b\"],note:\"two\\nlines\",raw:x\"0bff\"}\n")
         #expect(
             try Haus.stringify(v)
-                == "{\n  id: 7,\n  tags: [\n    \"a\",\n    \"b\",\n  ],\n  note: \"\"\"\n    two\n    lines\n    \"\"\",\n  raw: x\"0bff\",\n}\n"
+                == "{\n  id: 7,\n  tags: [\"a\", \"b\"],\n  note: \"\"\"\n    two\n    lines\n    \"\"\",\n  raw: x\"0bff\",\n}\n"
         )
         #expect(try stringifyAll([1, 2], FormatOptions(layout: .compact)) == "1,\n2,\n")
         let long = HausValue.number(try HausNumber("0x" + String(repeating: "f", count: 829)))
@@ -290,7 +290,7 @@ struct APITests {
     /// with a negative one can't be made (no trap, no error code).
     @Test func formatOptionsTakenLiterally() throws {
         #expect(
-            try format("{ a: { b: [1] } }", FormatOptions(indent: 0)) == "{\na: {\nb: [\n1,\n],\n},\n}\n")
+            try format("{ a: { b: [1] } }", FormatOptions(indent: 0)) == "{\na: {\nb: [1],\n},\n}\n")
         #expect(try format("Point(1, 2)", FormatOptions(width: 0)) == "Point(\n  1,\n  2,\n)\n")
         #expect(try format("Point(1, 2)", FormatOptions(indent: 0, width: 0)) == "Point(\n1,\n2,\n)\n")
         #expect(
@@ -304,7 +304,7 @@ struct APITests {
 
     @Test func formatAndComments() throws {
         let text = "{ a: 1, // one\n  b: [2,3] }"
-        #expect(try format(text) == "{\n  a: 1, // one\n  b: [\n    2,\n    3,\n  ],\n}\n")
+        #expect(try format(text) == "{\n  a: 1, // one\n  b: [2, 3],\n}\n")
         #expect(try format(text, FormatOptions(layout: .compact)) == "{ a: 1, b: [2, 3] }\n")
         #expect(try hasComments(text))
         #expect(try !hasComments("{ a: 1 }"))

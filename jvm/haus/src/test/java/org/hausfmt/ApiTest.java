@@ -209,7 +209,9 @@ class ApiTest {
 
   @Test
   void formatOptionsAreTakenLiterally() {
-    assertEquals("{\na: {\nb: [\n1,\n],\n},\n}\n", Haus.format("{ a: { b: [1] } }", FormatOptions.PRETTY.withIndent(0)));
+    assertEquals("{\na: {\nb: [1],\n},\n}\n", Haus.format("{ a: { b: [1] } }", FormatOptions.PRETTY.withIndent(0)));
+    assertEquals("[\n  1,\n  2,\n]\n", Haus.format("[1, 2]", FormatOptions.PRETTY.withWidth(0)));
+    assertEquals("[]\n", Haus.format("[]", FormatOptions.PRETTY.withWidth(0)));
     assertEquals("Point(\n  1,\n  2,\n)\n", Haus.format("Point(1, 2)", FormatOptions.PRETTY.withWidth(0)));
     assertEquals("Point(\n1,\n2,\n)\n", Haus.format("Point(1, 2)", FormatOptions.PRETTY.withIndent(0).withWidth(0)));
     assertEquals("{\n  a: Point(\n    1,\n    2,\n  ),\n}\n", Haus.format("{ a: Point(1, 2) }", FormatOptions.PRETTY.withWidth(0)));

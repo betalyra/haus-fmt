@@ -599,6 +599,8 @@ def pretty (o : Options) (ind : Text) (used : Nat) : Node → Text → Text
   | .arr g xs, rest =>
     let (cs, w) := comments g .none
     if xs.isEmpty && cs.isEmpty then '[' :: ']' :: rest
+    else if Gap.quiet g && Item.quiet xs && scalarList (Item.values xs) && used + (line .spaced (.arr g xs)).length ≤ o.width
+    then line .spaced (.arr g xs) ++ rest
     else '[' :: '\n' :: items o ⟨deeper o ind, [','], false, []⟩ true false cs w xs (ind ++ ']' :: rest)
   | .record g fs, rest =>
     let (cs, w) := comments g .none
@@ -706,7 +708,7 @@ private def fmt (style : Style) (src : String) (o : Options := {}) : String :=
 
 -- Spec §11's example, from a compact source.
 #guard fmt .pretty "Person { name: \"John Doe\", tags: [\"a\", \"b\"], price: Money(7.90, EUR) }" ==
-  "Person {\n  name: \"John Doe\",\n  tags: [\n    \"a\",\n    \"b\",\n  ],\n  price: Money(7.90, EUR),\n}\n"
+  "Person {\n  name: \"John Doe\",\n  tags: [\"a\", \"b\"],\n  price: Money(7.90, EUR),\n}\n"
 -- Spellings kept; keys from their value.
 #guard fmt .compact "{ \"a\": 0xFF, b: 1_000, \"c-d\": x\"0B 34\", e: \"\\u{41}\" }" ==
   "{ a: 0xFF, b: 1_000, \"c-d\": x\"0B 34\", e: \"\\u{41}\" }\n"
@@ -719,8 +721,8 @@ private def fmt (style : Style) (src : String) (o : Options := {}) : String :=
   "[\n  After {\n    a: 1, /* c */\n  },\n  Empty {\n    /* n */\n  },\n]\n"
 -- A comment in a positional payload breaks it.
 #guard fmt .pretty "Pair(1 /* one */, 2)" == "Pair(\n  1, /* one */\n  2,\n)\n"
--- Streams: a blank line after a multi-line item, not after its comments.
-#guard fmt .pretty "[1], // c\n2" == "[\n  1,\n], // c\n\n2,\n"
+-- Streams: a blank line after a multi-line item, not after its comments; a short scalar array is single-line.
+#guard fmt .pretty "[1], // c\n2" == "[1], // c\n2,\n" && fmt .pretty "{ a: 1 }, // c\n2" == "{\n  a: 1,\n}, // c\n\n2,\n"
 -- Comments only: kept in pretty, nothing in compact and minimised.
 #guard fmt .pretty "// a\n\n/* b */" == "// a\n\n/* b */\n" && fmt .compact "// a\n" == "" && fmt .minimised "" == ""
 -- CR LF in comments as LF; block strings from their value.
@@ -734,10 +736,11 @@ private def fmt (style : Style) (src : String) (o : Options := {}) : String :=
 #guard fmt .pretty "{ a: 1,\n  e\n\n  : // c\n  1 }" == "{\n  a: 1,\n\n  // c\n  e: 1,\n}\n"
 -- F20c: a blank line before the `}` stays before a comment after it that goes to the end.
 #guard fmt .pretty "S({ a: 1\n\n} /* c */)" == "S {\n  a: 1,\n\n  /* c */\n}\n"
--- F20d: blank lines inside a positional payload don't break it.
-#guard fmt .pretty "N(7,\n\n1)" == "N(7, 1)\n"
+-- F20d: blank lines inside a positional payload or scalar array don't break it.
+#guard fmt .pretty "N(7,\n\n1)" == "N(7, 1)\n" && fmt .pretty "[1,\n\n2]" == "[1, 2]\n"
 -- A blank line is two line breaks with only blanks between them: a comma between them makes none.
-#guard fmt .pretty "[1\n,\n2]" == "[\n  1,\n  2,\n]\n" && fmt .pretty "[1\n\n,2]" == "[\n  1,\n\n  2,\n]\n"
+#guard fmt .pretty "[{ a: 1 }\n,\n{ b: 2 }]" == "[\n  {\n    a: 1,\n  },\n  {\n    b: 2,\n  },\n]\n" &&
+  fmt .pretty "[{ a: 1 }\n\n,{ b: 2 }]" == "[\n  {\n    a: 1,\n  },\n\n  {\n    b: 2,\n  },\n]\n"
 -- Blank lines inside an entry (between its key and its value) are dropped; so are those at the start and end of a file.
 #guard fmt .pretty "{ a: 1, b\n\n: 2 }" == "{\n  a: 1,\n  b: 2,\n}\n" && fmt .pretty "\n\n// c\n\n1\n\n" == "// c\n\n1\n"
 -- After a comment with a line break, the comments lead the next entry; at most one blank line.

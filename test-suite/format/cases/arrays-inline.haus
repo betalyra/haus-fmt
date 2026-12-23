@@ -1,0 +1,41 @@
+// Short scalar arrays stay inline when they fit; non-scalars, comments,
+// multi-line strings, and arrays exceeding the line width break (spec §11).
+{
+  numbers: [1, 2, 3, 4],
+  strings: ["a", "b", "c"],
+  bytes: [x"0a", x"0b"],
+  tags: [True, False, None, EUR],
+  variants: [Date("2026-01-01"), Money(7.90, EUR), Some(42)],
+  spellings: [0xFF, 1_000, x"0B 34", "\u{41}"],
+  blankLinesDropped: [
+    1,
+
+    2,
+  ],
+
+  // Exact 80-column boundary (2 indent + 6 prefix + 71 array + 1 comma = 80).
+  fits: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+  // One column over (81): breaks to one entry per line.
+  over: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+  // Code points, not UTF-16 units or bytes: each emoji is 1 column (80 total).
+  emoji: ["😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"],
+
+  // Non-scalars break the outer array; inner scalar arrays still stay inline.
+  matrix: [[1, 2], [3, 4]],
+  emptyArrayInArray: [[]],
+  emptyRecordInArray: [{}],
+  emptyBracesInArray: [Empty {}],
+  recordInArray: [{ a: 1 }],
+  payloadWithArrayInArray: [Some([1, 2])],
+
+  // Positional payloads containing scalar arrays stay inline when they fit.
+  someArray: Some([1, 2, 3]),
+  pairArrays: Pair([1, 2], [3, 4]),
+  someMatrix: Some([[1, 2]]),
+  someRecords: Some([{ a: 1 }]),
+
+  // Disqualifiers: comments and multi-line strings break the array.
+  withComment: [1 /* one */, 2],
+  withLeadingComment: [/* c */ 1],
+  withMultilineString: ["a", "line 1\nline 2"],
+}

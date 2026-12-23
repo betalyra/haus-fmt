@@ -437,7 +437,7 @@ func TestFormatOptionsHeldCases(t *testing.T) {
 		indent, width int
 		want          string
 	}{
-		{"{ a: { b: [1] } }", 0, 80, "{\na: {\nb: [\n1,\n],\n},\n}\n"},
+		{"{ a: { b: [1] } }", 0, 80, "{\na: {\nb: [1],\n},\n}\n"},
 		{"Point(1, 2)", 2, 0, "Point(\n  1,\n  2,\n)\n"},
 		{"Point(1, 2)", 0, 0, "Point(\n1,\n2,\n)\n"},
 		{"{ a: Point(1, 2) }", 2, 0, "{\n  a: Point(\n    1,\n    2,\n  ),\n}\n"},
