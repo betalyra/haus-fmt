@@ -108,14 +108,27 @@ export function mask(text: string, spans: readonly (readonly [number, number])[]
 
 const BARE_KEY = /^[a-z_][A-Za-z0-9_]*$/
 
-/** Whether a value can't be on one line in pretty, wherever it is: a block string, a non-empty container. */
-const unbreakable = (v: Value): boolean => {
+/** Whether `v` can be an element of an inline array (spec §11): a scalar or a positional variant of scalars. */
+const isScalar = (v: Value): boolean => {
   switch (v.kind) {
-    case "string": return v.value.includes("\n")
-    case "array": return v.items.length > 0
-    case "record": return v.fields.size > 0
-    case "variant": return v.args.some(unbreakable)
-    default: return false
+    case "number": return true
+    case "string": return !v.value.includes("\n")
+    case "bytes": return true
+    case "array": return false
+    case "record": return false
+    case "variant": return v.args.every(isScalar)
+  }
+}
+
+/** Whether `v` can stay on one line inside a positional payload (spec §11): no non-empty record, non-scalar array, or multi-line string. */
+const isFlat = (v: Value): boolean => {
+  switch (v.kind) {
+    case "number": return true
+    case "string": return !v.value.includes("\n")
+    case "bytes": return true
+    case "array": return v.items.every(isScalar)
+    case "record": return v.fields.size === 0
+    case "variant": return v.args.every(isFlat)
   }
 }
 
@@ -177,6 +190,23 @@ export function layoutRules(style: Style, out: string, options: Options): [strin
       }
       entries(keys)
     }
+    const checkInlineable = (canInline: boolean) => {
+      if (!pretty || inline) return
+      const before = codePoints(out.slice(lineOf(start), start))
+      const comma = out[end] === "," ? 1 : 0
+      if (!broken) {
+        if (!canInline) problem("containers", `non-inlineable container on one line: ${show(text)}`)
+        // The whole line, without the comments after the entry.
+        const lineEnd = out.indexOf("\n", end) < 0 ? out.length : out.indexOf("\n", end)
+        const after = comments.find(([s]) => s >= end && s < lineEnd)
+        const line = out.slice(lineOf(start), after ? after[0] : lineEnd).trimEnd()
+        if (codePoints(line) > options.width) problem("width", `${codePoints(line)} code points, wider than ${options.width}: ${show(line)}`)
+      } else if (!hasComment(start, end) && canInline) {
+        const flat = format(parseDocument(text).values, { style: "compact", source: text }).replace(/\n$/, "")
+        const used = before + codePoints(flat) + comma
+        if (used <= options.width) problem("width", `broken, but ${show(flat)} fits in ${used} code points of ${options.width}: ${show(text)}`)
+      }
+    }
     switch (v.kind) {
       case "string":
         literals.push([start, end])
@@ -190,28 +220,14 @@ export function layoutRules(style: Style, out: string, options: Options): [strin
       case "number":
         return
       case "array":
-        if (pretty && v.items.length > 0 && !broken) problem("containers", `an array on one line: ${show(text)}`)
-        v.items.forEach((x) => walk(x, level + 1, inline))
+        if (v.items.length > 0) checkInlineable(v.items.every(isScalar))
+        v.items.forEach((x) => walk(x, level + 1, inline || !broken))
         return entries(v.items.map((x) => x.start!))
       case "record":
         return record(v)
       case "variant": {
         if (!positional(v)) return v.args.forEach((x) => (x.kind === "record" ? record(x) : walk(x, level + 1, inline)))
-        if (pretty && !inline) {
-          const before = codePoints(out.slice(lineOf(start), start))
-          const comma = out[end] === "," ? 1 : 0
-          if (!broken) {
-            // The whole line, without the comments after the entry.
-            const lineEnd = out.indexOf("\n", end) < 0 ? out.length : out.indexOf("\n", end)
-            const after = comments.find(([s]) => s >= end && s < lineEnd)
-            const line = out.slice(lineOf(start), after ? after[0] : lineEnd).trimEnd()
-            if (codePoints(line) > options.width) problem("width", `${codePoints(line)} code points, wider than ${options.width}: ${show(line)}`)
-          } else if (!hasComment(start, end) && !unbreakable(v)) {
-            const flat = format(parseDocument(text).values, { style: "compact", source: text }).replace(/\n$/, "")
-            const used = before + codePoints(flat) + comma
-            if (used <= options.width) problem("width", `broken, but ${show(flat)} fits in ${used} code points of ${options.width}: ${show(text)}`)
-          }
-        }
+        checkInlineable(v.args.every(isFlat))
         v.args.forEach((x) => walk(x, level + 1, inline || !broken))
         return entries(v.args.map((x) => x.start!))
       }
