@@ -85,7 +85,7 @@ Until 1.0 the spec is a draft. From 1.0 on, haus only grows: a new version may m
 
 ### A small core, extended by packages
 
-The prelude is the data model and little more: numbers, strings, bytes, `Bool`, `Maybe`, `Result`, arrays, maps, records, `Any` and `Secret`. Time is a standard module, `std/time`, that every schema binding supports. Money, coordinates and your own types are schema packages, installed with npm, Cargo or pip like any other dependency, and versioned on their own. [Where types come from](/docs/types)
+The prelude is the data model and little more: numbers, strings, bytes, `Bool`, `Maybe`, `Result`, arrays, maps, records, `Any` and `Secret`. Time (`std/time`) and UUIDs (`std/uuid`) are standard modules that every schema binding supports. Official extensions (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are schema packages built into every binding (in Rust, separate crates), and your own types are schema packages installed with npm, Cargo or pip like any other dependency, versioned on their own. [Where types come from](/docs/types)
 
 ## FAQ
 
@@ -189,7 +189,7 @@ The reference parser, written in Lean, is. Proven in Lean:
 - Every valid file has unique keys at every depth, no bidi controls, no control characters but tab, line feed and carriage return before a line feed, and only values within the limits.
 - The canonical form parses back to its value, and two values have the same canonical form exactly when they are equal.
 - The model of the stream readers gives the same result however the input is split into chunks.
-- The std/time checker computes exactly the rule, with one spelling per date.
+- The rule engine matches patterns in one pass with unique captures and proven load bounds, and `std/time`'s Lean specification has a proven proleptic Gregorian calendar with one spelling per date.
 - Schema decoding follows §15, and decoding what was encoded gives the same result. Both JSON mappings round-trip.
 
 Not proven:

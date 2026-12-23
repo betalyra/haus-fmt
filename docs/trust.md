@@ -38,7 +38,7 @@ The proofs use only Lean's standard axioms.
 ### What is not proven
 
 - **The bindings you use.** TypeScript, Rust, Python, Go, Swift, Java and Kotlin, Zig and Roc are separate programs. They are tested against the reference, as described [below](#the-same-everywhere), but testing is not proof.
-- **Running time in the bindings.** The linear bound is about the reference parser in its cost model. The bindings' own speed is not proven; they have tests with hostile inputs that would make a quadratic implementation slow. Converting a long hex literal to decimal is quadratic in its digits, which the number limit keeps small when parsing. Constructors of values built in code check no limit (spec §11), so a number built from a million hex digits is slow before any writer rejects it: text from outside goes through the parser, not a constructor.
+- **Running time in the bindings.** The linear bound is about the reference parser in its cost model. The bindings' own speed is not proven; they have tests with hostile inputs that would make a quadratic implementation slow. Converting a long hex literal to decimal is quadratic in its digits, which the number limit keeps small when parsing and when building numbers in code (constructors check the default limits when a value is built, spec §7, §11).
 - **Some parts below the model.** The model reads Unicode code points, so UTF-8 decoding isn't covered, and neither are error positions. The hash proofs are about the text that is hashed, not SHA-256 itself.
 - **Imports in schema files.** Finding packages is modelled and proven on its own, but the Lean schema-file reader doesn't bring in the definitions of imported packages.
 
@@ -101,6 +101,7 @@ Every parser enforces these while it reads, not afterwards:
 | Absolute exponent | 6144 |
 | Characters in one string, record key or tag, or between the quotes of a byte string | 16 Mi (16,777,216) |
 | Characters in one top-level value of a stream (stream readers only) | 64 Mi (67,108,864) |
+| Size of one value built in code, counted as it is written out | 64 Mi (67,108,864) |
 
 All of them can be configured. With the defaults, every parser accepts every input within them, so a file one binding accepts, the others accept too. A binding that can't go as deep as you ask (because it uses the call stack) rejects the setting with an error that names its maximum, rather than crash on deep input.
 
