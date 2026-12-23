@@ -104,22 +104,24 @@ def checkModule (m : String) : C Unit := do
     err .schemaSyntax s!"{msgText m} is not a path: .. only at its start, then names; no . or empty name, no .. after a name, no / at its end"
   err .importUnavailable s!"can't import {msgText m}: no module resolver (only std modules are found here)"
 
-/-- The names a `std/time` import brings in, after those of `std`: each a std/time type, none twice. -/
-def stdNames (m : String) : List String → List String → C (List String)
+/-- The names a standard-module import brings in, after those of `std`: each a type of the module, none twice. -/
+def stdNames (m : String) (allowed : List String) : List String → List String → C (List String)
   | std, [] => pure std
   | std, n :: ns =>
-    if !(stdTime.any (·.1 == n)) then
-      err .unknownImport s!"{msgText m} has no type {msgText n} (it has {", ".intercalate (stdTime.map (·.1))})"
+    if !(allowed.contains n) then
+      err .unknownImport s!"{msgText m} has no type {msgText n} (it has {", ".intercalate allowed})"
     else if std.contains n then err .duplicateImport s!"{msgText n} is imported twice"
-    else stdNames m (std ++ [n]) ns
+    else stdNames m allowed (std ++ [n]) ns
 
-/-- The std/time types the imports bring in, after those of `std`, in order. -/
+/-- The standard-module types the imports bring in, after those of `std`, in order. -/
 def declareImports : List String → List Import → C (List String)
   | std, [] => pure std
   | std, i :: is =>
     if i.module.startsWith "std/" then
-      if i.module != "std/time" then err .unknownModule s!"unknown module {msgText i.module}: the standard modules are std/time"
-      else do declareImports (← stdNames i.module std i.names) is
+      match i.module with
+      | "std/time" => do declareImports (← stdNames i.module (stdTime.map (·.1)) std i.names) is
+      | "std/uuid" => do declareImports (← stdNames i.module ["Uuid"] std i.names) is
+      | _ => err .unknownModule s!"unknown module {msgText i.module}: the standard modules are std/time and std/uuid"
     else do checkModule i.module; declareImports std is
 
 /--

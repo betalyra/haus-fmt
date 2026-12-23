@@ -176,11 +176,8 @@ def module (m : String) : R Module :=
 /-- An import, after `import`. -/
 def importDecl (t : Text) : R (Import × Text) := do
   let t ← ws t
-  -- A package module ends where the bindings end it: after its path, `@` and `~` characters
-  -- (`@a/b@1~x` has the version `1~x`, `import-version`; `@a/b@1!x` ends before `!`).
-  let tok := match t with
-    | '@' :: _ => t.takeWhile fun c => isPathChar c || c == '@' || c == '~'
-    | _ => t.takeWhile fun c => !(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '(')
+  -- A package module is one token up to whitespace or `(` (`grammar.ebnf` `module_char`).
+  let tok := t.takeWhile fun c => !(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '(')
   let m ← module (String.ofList tok)
   let t ← ws (t.drop tok.length)
   match t with
@@ -269,7 +266,7 @@ private def scanCode (s : String) : Option Code :=
 #guard scanCode "import @a/b@1.1 (A)" == some .importVersion
 #guard scanCode "import @a/b@01 (A)" == some .importVersion
 #guard scanCode "import @a/b@x (A)" == some .importVersion
-#guard scanCode "import @a/b@1!x (A)" == some .schemaSyntax
+#guard scanCode "import @a/b@1!x (A)" == some .importVersion
 #guard scanCode "import std/money (Money)" == some .unknownModule
 #guard scanCode "import @Acme/common (A)" == some .unknownModule
 #guard scanCode "import @acme/a (A)\nimport @acme/b (A)" == some .duplicateImport

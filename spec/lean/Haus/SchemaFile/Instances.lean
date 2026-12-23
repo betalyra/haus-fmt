@@ -189,7 +189,10 @@ def builtinTy (F : Source) (n : String) : Option Ty :=
   | "UInt8" => some (.int (.unsigned 8)) | "UInt16" => some (.int (.unsigned 16))
   | "UInt32" => some (.int (.unsigned 32)) | "UInt64" => some (.int (.unsigned 64))
   | "Float32" => some (.float .f32) | "Float64" => some (.float .f64)
-  | n => if F.std.contains n then (stdTime.lookup n).map .time else none
+  | n => if F.std.contains n then
+      if n == "Uuid" then some (.variant true [.positional "Uuid" [.string]])
+      else (stdTime.lookup n).map .time
+    else none
 
 /--
 What a spread's name stands for: its definition's body, through names that
@@ -437,7 +440,10 @@ private def loadCode (src : String) : Option Code :=
 #guard loadCode "import @a/b@1.1 (A)\ntype B = A" == some .importVersion
 #guard loadCode "import @a/b@01 (A)\ntype B = A" == some .importVersion
 #guard loadCode "import @a/b@x (A)\ntype B = A" == some .importVersion
-#guard loadCode "import @a/b@1!x (A)\ntype B = A" == some .schemaSyntax
+#guard loadCode "import @a/b@1!x (A)\ntype B = A" == some .importVersion
+#guard loadCode "import std/uuid (Uuid)\ntype A = { id: Uuid }" == none
+#guard loadCode "import std/uuid (Guid)\ntype A = Guid" == some .unknownImport
+#guard loadCode "import std/uuid (Uuid, Uuid)\ntype A = Uuid" == some .duplicateImport
 -- Accepted: spreads through names and instances, mutually recursive generics, Result, std/time.
 #guard loadCode "type P a = { x: a }\ntype Q = P Int\ntype A = closed { ...Q, y: Int }" == none
 #guard loadCode "type T a = { kids: F a }\ntype F a = Array (T a)\ntype X = T Int" == none

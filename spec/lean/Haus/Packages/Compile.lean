@@ -255,6 +255,33 @@ def Config.withOfficial (config : Config) : Config :=
 /-! ## A compile -/
 
 /--
+Two non-official packages given to the compile with the same name must be
+byte for byte the same in `package.haus` and `schema.haus`, whether a schema
+imports the name or not (`packages.md` §3, "One package per name"). A package
+given by its directory replaces any copy in a folder (§2) and is no duplicate
+of it.
+-/
+def givenDuplicates (tree : Tree) (config : Config) : Option Err :=
+  match (((givenPackages.run { tree, config }).run).run {}).1 with
+  | .error _ => none
+  | .ok (given, _) =>
+    let nonOfficial := given.filter fun g => !official.any (·.name == g.name)
+    let names := (nonOfficial.map (·.name)).eraseDups
+    names.findSome? fun name =>
+      let all := nonOfficial.filter (·.name == name)
+      let byDir := all.filter (·.byDir)
+      let active := if byDir.isEmpty then all else byDir
+      match active with
+      | [] | [_] => none
+      | g0 :: rest =>
+        let sameAs (g : Given) : Bool :=
+          tree.at? (g.dir ++ ["package.haus"]) == tree.at? (g0.dir ++ ["package.haus"]) &&
+          tree.at? (g.dir ++ ["schema.haus"]) == tree.at? (g0.dir ++ ["schema.haus"])
+        rest.findSome? fun g =>
+          if sameAs g then none
+          else some ⟨.duplicatePackage, s!"two packages named {msgText name}: in {g0.shown} and in {g.shown}"⟩
+
+/--
 A compile with packages (steps 1–3): on success the packages reached, as
 `name@version`, sorted, the built-in ones among them when reached.
 -/
@@ -266,9 +293,12 @@ def compile (tree : Tree) (config : Config) (root : Path) (w : Walk := .file) : 
     match o.result with
     | .error _ => o
     | .ok _ =>
-      match checkPackages (withOfficial tree) o.classes.list o.reads with
+      match givenDuplicates tree config with
       | some e => { o with result := .error e }
-      | none => o
+      | none =>
+        match checkPackages (withOfficial tree) o.classes.list o.reads with
+        | some e => { o with result := .error e }
+        | none => o
 
 section Examples
 
