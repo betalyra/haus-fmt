@@ -46,7 +46,7 @@ describe("recursive schemas", () => {
   })
 
   it("recursive variants", () => {
-    type Expr = { _tag: "Num"; value: string } | { _tag: "Add"; values: readonly [Expr, Expr] }
+    type Expr = { _tag: "Num"; value: h.Infer<typeof h.Decimal> } | { _tag: "Add"; values: readonly [Expr, Expr] }
     const Expr: h.Schema<Expr> = h.Recursive<Expr>("Expr", (self) => h.Variant({ Num: h.Decimal, Add: h.Tuple(self, self) }))
     const e = h.parse(Expr, "Add(Num(1), Add(Num(2), Num(3)))")
     expect(h.stringify(Expr, e)).toBe("Add(Num(1), Add(Num(2), Num(3)))")

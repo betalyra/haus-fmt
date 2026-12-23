@@ -16,10 +16,12 @@
 ##
 ## Its errors have the codes of spec §17 (`ErrorCode`), like `Encode`'s, and
 ## `no-json-form` for a record payload with a field named `_tag` or `_args`.
+import Decimal
 import ErrorCode
 import Int
 import JsonValue
 import Secret
+import StdTime
 import Value
 import Encode
 
@@ -145,18 +147,38 @@ ToJson := [].{
 	f32 = |x, e| float(Encode.f32(x, e)?)
 
 	## `Decimal`: a string, the normalized literal (`"19.90"`).
-	decimal : Str, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	decimal = |text, e| {
-		n = Encode.decimal(text, e)?
+	decimal : Decimal, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	decimal = |d, e| {
+		n = Encode.decimal(d, e)?
 		match n.value.view() {
 			Num(literal) => Ok({ value: String(literal), steps: n.steps })
 			_ => Err({ code: ErrorCode.cannot_encode, reason: "not a number literal", path: "" })
 		}
 	}
 
-	## A std/time value: its string, as written.
-	time : Str, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	time = |s, e| Encode.made(String(s), e)
+	date : StdTime.Date, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	date = |v, e| Encode.made(String(v.to_str()), e)
+
+	time : StdTime.Time, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	time = |v, e| Encode.made(String(v.to_str()), e)
+
+	date_time : StdTime.DateTime, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	date_time = |v, e| Encode.made(String(v.to_str()), e)
+
+	instant : StdTime.Instant, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	instant = |v, e| Encode.made(String(v.to_str()), e)
+
+	zoned_date_time : StdTime.ZonedDateTime, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	zoned_date_time = |v, e| Encode.made(String(v.to_str()), e)
+
+	duration : StdTime.Duration, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	duration = |v, e| Encode.made(String(v.to_str()), e)
+
+	year_month : StdTime.YearMonth, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	year_month = |v, e| Encode.made(String(v.to_str()), e)
+
+	time_zone : StdTime.TimeZone, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	time_zone = |v, e| Encode.made(String(v.to_str()), e)
 
 	## `Any`: its self-describing value (spec §16.2), without the envelope,
 	## checked as `Encode.any` checks it here, a step for each value in it.
@@ -387,7 +409,7 @@ expect ToJson.to_str(-12, ToJson.i64) == Ok("\"-12\"")
 expect ToJson.to_str(0.1, ToJson.f64) == Ok("0.1")
 expect ToJson.to_str(-0.0, ToJson.f64) == Ok("-0")
 expect ToJson.to_str(0.0 / 0.0, ToJson.f64) == Ok("\"NaN\"")
-expect ToJson.to_str("1E5", ToJson.decimal) == Ok("\"1e5\"")
+expect Decimal.from_str("1e5").map_ok(|d| ToJson.to_str(d, ToJson.decimal)) == Ok(Ok("\"1e5\""))
 expect ToJson.to_str([0x0B, 0x34], ToJson.bytes) == Ok("\"CzQ=\"")
 expect ToJson.to_str(Some(None), |m, e| ToJson.maybe(m, e, True, |x, e1| ToJson.maybe(x, e1, False, ToJson.i32))) == Ok("{\"_tag\":\"Some\",\"value\":null}")
 expect ToJson.to_str(Some(5), |m, e| ToJson.maybe(m, e, False, ToJson.i32)) == Ok("5")
@@ -440,13 +462,13 @@ expect limited([0x0B], ToJson.bytes, Encode.bytes, 2) == "\"Cw==\"" and limited(
 expect limited([0x0B, 0x34, 0xFF], ToJson.bytes, Encode.bytes, 6) == "\"CzT/\"" and limited([0x0B, 0x34, 0xFF, 0], ToJson.bytes, Encode.bytes, 6) == "string-too-long"
 # Map keys are keys; Int64 and Decimal strings are numbers, which the number limit bounds.
 expect limited([("abcd", 1)], |m, e| ToJson.map(m, e, ToJson.i32), |m, e| Encode.map(m, e, number), 4) == "{\"abcd\":1}" and limited([("abcde", 1)], |m, e| ToJson.map(m, e, ToJson.i32), |m, e| Encode.map(m, e, number), 4) == "key-too-long"
-expect limited(-123456, ToJson.i64, |n, e| Encode.number(n.to_str(), e), 2) == "\"-123456\"" and limited("19.90", ToJson.decimal, Encode.decimal, 2) == "\"19.90\""
+expect limited(-123456, ToJson.i64, |n, e| Encode.number(n.to_str(), e), 2) == "\"-123456\"" and (Decimal.from_str("19.90").map_ok(|d| limited(d, ToJson.decimal, Encode.decimal, 2)) == Ok("\"19.90\""))
 # A record case by name: the record's members beside `"_tag"`.
 expect ToJson.record_case("Box", Encode.top, |e| ToJson.object(e, [("w", ToJson.required(1, ToJson.i32))])).map_ok(|o| o.value) == Ok(Object([("_tag", String("Box")), ("w", Number("1"))]))
 expect ToJson.record_case("Box", Encode.top, |e| ToJson.i32(1, e)).map_err(|e| e.code) == Err("cannot-encode")
 expect ToJson.unknown("hexagon", [], Encode.top).map_err(|e| e.code) == Err("invalid-tag") and ToJson.no_json_form("Odd", "_tag").map_err(|e| e.code) == Err("no-json-form")
-expect ToJson.to_str(Secret.new("x"), |s, e| ToJson.secret(s, "Secret Decimal", e, ToJson.decimal)).map_err(|e| (e.code, e.reason)) == Err(("invalid-secret", "not a valid Secret Decimal (the value is hidden)"))
-expect ToJson.to_str([("pt-BR", "1E5x")], |m, e| ToJson.map(m, e, ToJson.decimal)).map_err(|e| (e.code, ErrorCode.place(e.path))) == Err(("cannot-encode", "$[\"pt-BR\"]"))
+expect Decimal.from_str("1e7000").map_ok(|d| ToJson.to_str(Secret.new(d), |s, e| ToJson.secret(s, "Secret Decimal", e, ToJson.decimal)).map_err(|e| (e.code, e.reason))) == Ok(Err(("invalid-secret", "not a valid Secret Decimal (the value is hidden)")))
+expect Decimal.from_str("1e7000").map_ok(|d| ToJson.to_str([("pt-BR", d)], |m, e| ToJson.map(m, e, ToJson.decimal)).map_err(|e| (e.code, ErrorCode.place(e.path)))) == Ok(Err(("exponent-too-large", "$[\"pt-BR\"]")))
 # An error inside a Secret says nothing of the value: not a key of its Map, not where in its Any.
 expect ToJson.to_str(Secret.new([("alice-pw", Value.num("1e7000") ?? Value.text(""))]), |s, e| ToJson.secret(s, "Secret (Map Any)", e, |m, e1| ToJson.map(m, e1, ToJson.any))) == Err({ code: "invalid-secret", reason: "not a valid Secret (Map Any) (the value is hidden)", path: "" })
 

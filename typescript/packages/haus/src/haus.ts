@@ -50,6 +50,12 @@ export { Package, type PackageData, type PackageOrigin } from "./package.js"
 export { Files, type FileKind, type FilesSync } from "./files.js"
 export { readPackage, readPackages, type ReadSourcesOptions } from "./read.js"
 export { Prelude, StdTime, Type, type Builtin, type Const, type Host, type StreamType, type TypeLambda, type TypeOf } from "./types.js"
+export { Date, DateTime, Decimal, Duration, Instant, Time, TimeZone, YearMonth, ZonedDateTime, type Branded, type BrandedCompanion, type StdTimeHost } from "./host.js"
+export { Uuid, UUID_ID, type Uuid$ } from "./uuid.js"
+export {
+  dateAsPlainDate, yearMonthAsPlainYearMonth,
+  type PlainDate, type PlainYearMonth, type TemporalPlainDate, type TemporalPlainYearMonth,
+} from "./temporal.js"
 export type { CodecWarning } from "./codec-ids.js"
 export type { Unknown } from "./schema.js"
 

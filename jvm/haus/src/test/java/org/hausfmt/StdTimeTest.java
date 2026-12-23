@@ -209,4 +209,29 @@ class StdTimeTest {
     assertTrue(problem("ZonedDateTime", "2027-03-29T10:00:00+01:00[" + "[".repeat(1_000_000)) != null);
     assertNull(problem("Duration", "PT1." + "0".repeat(8) + "1S"));
   }
+
+  @Test
+  void recordWrappersValidateStrictly() {
+    assertEquals("14:30:00.250", new StdTime.Time("14:30:00.250").toString());
+    assertEquals("2026-11-09T14:30:00.25", new StdTime.DateTime("2026-11-09T14:30:00.25").toString());
+    assertEquals("2026-11-09T10:00:00+00:00", new StdTime.Instant("2026-11-09T10:00:00+00:00").toString());
+    assertEquals("2027-03-29T10:00:00+01:00[Europe/Atlantis]",
+        new StdTime.ZonedDateTime("2027-03-29T10:00:00+01:00[Europe/Atlantis]").toString());
+    assertEquals("PT0.000S", new StdTime.Duration("PT0.000S").toString());
+    assertEquals("Foo/Bar", new StdTime.TimeZone("Foo/Bar").toString());
+
+    // Distinct spellings are distinct values under haus equality.
+    assertFalse(new StdTime.Instant("2026-11-09T10:00:00Z").equals(new StdTime.Instant("2026-11-09T10:00:00+00:00")));
+    assertFalse(new StdTime.Time("14:30:00.250").equals(new StdTime.Time("14:30:00.25")));
+    assertFalse(new StdTime.Duration("PT0S").equals(new StdTime.Duration("PT0.000S")));
+
+    // Invalid spellings throw INVALID_TIME; null throws NullPointerException.
+    assertEquals(ErrorCode.INVALID_TIME, assertThrows(HausException.class, () -> new StdTime.Time("14:30")).code());
+    assertEquals(ErrorCode.INVALID_TIME, assertThrows(HausException.class, () -> new StdTime.DateTime("2026-11-09 14:30:00")).code());
+    assertEquals(ErrorCode.INVALID_TIME, assertThrows(HausException.class, () -> new StdTime.Instant("2026-11-09T14:30:00z")).code());
+    assertEquals(ErrorCode.INVALID_TIME, assertThrows(HausException.class, () -> new StdTime.ZonedDateTime("2027-03-29T10:00:00+01:00")).code());
+    assertEquals(ErrorCode.INVALID_TIME, assertThrows(HausException.class, () -> new StdTime.Duration("PT1.5H")).code());
+    assertEquals(ErrorCode.INVALID_TIME, assertThrows(HausException.class, () -> new StdTime.TimeZone("Z")).code());
+    assertThrows(NullPointerException.class, () -> new StdTime.Instant(null));
+  }
 }

@@ -5,7 +5,7 @@
  */
 import { describe, expect, expectTypeOf, it } from "vitest"
 import {
-  Codec, Package, pipe, Prelude, Result, Schema, Secret, Sources, StdTime, Type, type Const, type HausError, type Host, type TypeLambda,
+  Codec, Decimal, Instant, Package, pipe, Prelude, Result, Schema, Secret, Sources, StdTime, Type, type Const, type HausError, type Host, type TypeLambda,
 } from "../src/haus.js"
 import { Currency, money, Money } from "../src/money.js"
 import { LatLng } from "../src/geo.js"
@@ -101,7 +101,7 @@ describe("rules, always checked (spec/rules.md, packages.md §6)", () => {
     // Its JSON form has the member type (spec §17), and no other.
     expect(errorJson(e)).toEqual({ code: "rule-rejected", message: e.reason, path: "$.total[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
     const order = ok(Schema.decode(schema, Order)(text))
-    const bad = { ...order, total: { _tag: "Money" as const, values: ["1", "Eur"] as const } }
+    const bad = { ...order, total: { _tag: "Money" as const, values: [ok(Decimal.make("1")), "Eur"] as const } }
     expect(failure(Schema.encode(schema, Order)(bad)).code).toBe("cannot-encode")
   })
 
@@ -161,7 +161,7 @@ describe("rules, always checked (spec/rules.md, packages.md §6)", () => {
 
   it("std/uuid is a standard module, its rule built in; the former package @haus-fmt/uuid says where it went", () => {
     const s = ok(Schema.compile(sources(`import std/uuid (Uuid)\ntype Root = { id: Uuid }`)))
-    expect(ok(Schema.decode(s, Uuid)(`Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")`))).toEqual({ _tag: "Uuid", values: ["0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"] })
+    expect(ok(Schema.decode(s, Uuid)(`Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")`))).toBe("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")
     expect(failure(Schema.decode(s, Uuid)(`Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57")`))).toMatchObject({ code: "rule-rejected", type: "std/uuid#Uuid" })
     const moved = failure(Schema.compile(sources(`import @haus-fmt/uuid (Uuid)\ntype Root = { id: Uuid }`)))
     expect(moved.code).toBe("import-not-found")
@@ -198,13 +198,13 @@ describe("rules, always checked (spec/rules.md, packages.md §6)", () => {
 describe("codecs: typed pairs (spec §13.4, packages.md §7)", () => {
   const instantAsDate = Codec.make(StdTime.Instant, {
     decode: (s) => Result.succeed(new Date(s)),
-    encode: (d) => (Number.isNaN(d.getTime()) ? Result.fail("an invalid Date") : Result.succeed(d.toISOString())),
+    encode: (d) => (Number.isNaN(d.getTime()) ? Result.fail("an invalid Date") : Instant.make(d.toISOString())),
   })
 
   it("change the host type wherever the type is, typed through the schema", () => {
     const withDates = ok(Schema.withCodec(schema, instantAsDate))
     const order = ok(Schema.decode(withDates, Order)(text))
-    expectTypeOf(order.placed).toEqualTypeOf<Date>()
+    expectTypeOf(order.placed).toEqualTypeOf<globalThis.Date>()
     expect(order.placed).toBeInstanceOf(Date)
     expect(ok(Schema.stringify(withDates, Order)(order, { style: "compact" }))).toBe(text.replace("10:00:00+01:00", "09:00:00.000Z"))
     expect(failure(Schema.encode(withDates, Order)({ ...order, placed: new Date(Number.NaN) })).code).toBe("cannot-encode")
@@ -257,7 +257,7 @@ describe("codecs: typed pairs (spec §13.4, packages.md §7)", () => {
     expect(e).not.toHaveProperty("type")
     expect(e.message).not.toContain("CHF")
     const strict = Codec.make(Currency, { decode: (c) => Result.succeed(c), encode: (c) => (typeof c === "string" && SHOP.has(c) ? Result.succeed(c) : Result.fail(new UnsupportedCurrency(String(c)))) })
-    const written = failure(Schema.stringify(ok(Schema.withCodec(schema, strict)), Money)({ _tag: "Money", values: ["1", "CHF"] }))
+    const written = failure(Schema.stringify(ok(Schema.withCodec(schema, strict)), Money)({ _tag: "Money", values: [ok(Decimal.make("1")), "CHF"] }))
     expect(written.code).toBe("cannot-encode")
     expect(written.message).toContain("CHF is not sold here")
   })

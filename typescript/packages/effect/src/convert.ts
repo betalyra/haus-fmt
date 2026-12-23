@@ -1246,7 +1246,7 @@ export const decimalText = ({ value, scale }: BigDecimal.BigDecimal): string => 
 /** A decimal's text as a number value: a number literal within the limits (spec §9.8), normalized as the parser would. */
 const decimalValue = (text: string): Value => {
   try {
-    return h.encode(h.Decimal, text, guard.limits)
+    return h.encode(h.Decimal, text as h.Infer<typeof h.Decimal>, guard.limits)
   } catch (e) {
     if (e instanceof h.HausEncodeError) throw new ConversionError(e.reason, e.code, e.path)
     throw e

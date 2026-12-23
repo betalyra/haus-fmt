@@ -69,8 +69,9 @@ pub mod stream;
 pub mod time;
 #[rustfmt::skip]
 mod time_rules;
-#[rustfmt::skip]
 pub mod uuid;
+#[rustfmt::skip]
+mod uuid_rules;
 mod value;
 
 // Generated code names this crate `::haus`, also the standard modules' code here.
@@ -131,6 +132,7 @@ const _: () = {
     shared::<stream::Values<std::io::Empty>>();
     shared::<time::Date>();
     shared::<time::Instant>();
+    shared::<uuid::Uuid>();
 };
 
 /// Include the Rust types haus-fmt-build generated for a schema:

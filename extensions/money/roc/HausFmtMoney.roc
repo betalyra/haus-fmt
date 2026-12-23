@@ -2,16 +2,16 @@
 import haus.Value
 import haus.Decode
 import haus.Encode
+import haus.Decimal
 import haus.Rules
 
 HausFmtMoney := [].{
-
 	## An exact amount: Money(19.99, EUR). The scale is kept (19.90 is not 19.9).
 	## Any Decimal: negative amounts, zero and any scale. Money has no rule of its
 	## own: its currency is checked as a Currency (a value's parts first).
 	##
 	## haus type `@haus-fmt/money@1#Money`.
-	Money := [Money(Str, Currency)]
+	Money := [Money(Decimal, Currency)]
 
 	decode_money : Value -> Try(Money, Decode.Error)
 	decode_money = |v| Decode.within_depth(v, read_value_money)

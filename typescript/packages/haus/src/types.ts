@@ -17,6 +17,8 @@
  *   TypeOf<Order$, { "std/time#Instant": Date }>           // with an Instant codec
  */
 
+import type { Date as HausDate, DateTime, Decimal, Duration, Instant, Time, TimeZone, YearMonth, ZonedDateTime } from "./host.js"
+
 /** A type as a function of the host types the codecs choose (`hosts`, by type id). */
 export interface TypeLambda {
   readonly hosts: unknown
@@ -85,7 +87,7 @@ export const Prelude = Object.freeze({
   String: builtin<string>()("prelude#String"),
   Bytes: builtin<Uint8Array>()("prelude#Bytes"),
   Bool: builtin<boolean>()("prelude#Bool"),
-  Decimal: builtin<string>()("prelude#Decimal"),
+  Decimal: builtin<Decimal>()("prelude#Decimal"),
   Int: builtin<bigint>()("prelude#Int"),
   Int8: builtin<number>()("prelude#Int8"),
   Int16: builtin<number>()("prelude#Int16"),
@@ -101,12 +103,12 @@ export const Prelude = Object.freeze({
 
 /** The handles of `std/time`'s types (spec §13.2): each the text as written, checked (`Instant` → "2026-11-07T10:00:00Z"). */
 export const StdTime = Object.freeze({
-  Date: builtin<string>()("std/time#Date"),
-  Time: builtin<string>()("std/time#Time"),
-  DateTime: builtin<string>()("std/time#DateTime"),
-  Instant: builtin<string>()("std/time#Instant"),
-  ZonedDateTime: builtin<string>()("std/time#ZonedDateTime"),
-  Duration: builtin<string>()("std/time#Duration"),
-  YearMonth: builtin<string>()("std/time#YearMonth"),
-  TimeZone: builtin<string>()("std/time#TimeZone"),
+  Date: builtin<HausDate>()("std/time#Date"),
+  Time: builtin<Time>()("std/time#Time"),
+  DateTime: builtin<DateTime>()("std/time#DateTime"),
+  Instant: builtin<Instant>()("std/time#Instant"),
+  ZonedDateTime: builtin<ZonedDateTime>()("std/time#ZonedDateTime"),
+  Duration: builtin<Duration>()("std/time#Duration"),
+  YearMonth: builtin<YearMonth>()("std/time#YearMonth"),
+  TimeZone: builtin<TimeZone>()("std/time#TimeZone"),
 })

@@ -23,6 +23,7 @@ from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
+from uuid import UUID
 
 import pytest
 
@@ -376,6 +377,8 @@ def host(x: object) -> object:
         return shape(cast("Value", x))
     if t in (str, int, bool, bytes):
         return (t.__name__, x)
+    if t is UUID:
+        return ("UUID", x)
     return ("codec", t.__name__, repr(x))  # a codec's host value (`datetime.date`, `decimal.Decimal`)
 
 

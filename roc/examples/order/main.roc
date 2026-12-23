@@ -33,7 +33,7 @@ main! = |_args| {
 	typed = Decode.one(text, Typed.decode_root)?
 	(lng, lat) = typed.deliver_to
 	Stdout.line!("typed:  ${user(typed.customer)} pays ${typed.total.cents.to_str()} cents, deliver to [lng, lat] [${lng.to_str()}, ${lat.to_str()}]")?
-	Stdout.line!("placed: ${CivilDate.encode(typed.placed)}, a ${CivilDate.weekday(typed.placed)}")?
+	Stdout.line!("placed: ${CivilDate.encode(typed.placed).to_str()}, a ${CivilDate.weekday(typed.placed)}")?
 
 	# Variants are tag unions: match on them.
 	Stdout.line!(status(typed.status))?
@@ -56,8 +56,8 @@ describe_plain = |order| {
 		UserId(id) => id
 	}
 	match order.total {
-		Money(amount, Bare(currency)) => "plain:  ${customer} pays ${amount} ${currency}"
-		Money(amount, Other(tag, _)) => "plain:  ${customer} pays ${amount} ${tag}(…)"
+		Money(amount, Bare(currency)) => "plain:  ${customer} pays ${amount.to_str()} ${currency}"
+		Money(amount, Other(tag, _)) => "plain:  ${customer} pays ${amount.to_str()} ${tag}(…)"
 	}
 }
 

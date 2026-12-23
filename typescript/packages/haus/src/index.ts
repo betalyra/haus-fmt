@@ -28,7 +28,7 @@ export { format, quote, stringify, wholeOptionIssue, type FormatOptions, type Fo
 export { canonical, compare, compareCodePoints, equals, hash, hashAll } from "./canonical.js"
 export { checkUnchanged } from "./written.js"
 export { floatText, floatValue, specialFloat, toFloat, toFloat32, toFloat64, type FloatType } from "./float.js"
-export { normalizeNumber } from "./number.js"
+export { isNormalizedNumber, normalizeNumber } from "./number.js"
 export { unpairedSurrogate } from "./chars.js"
 export { HausInferenceError, infer, inferenceProblems, inferSchema, MAX_INFERENCE_PROBLEMS, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type InferenceProblem, type InferOptions, type PrintOptions } from "./infer.js"
 export { attempt, pipe, Result, type Failure, type Success } from "./result.js"
@@ -84,6 +84,15 @@ export { importEdits, missingImports, type ImportEdit } from "./schema-imports.j
 export { BUILT_IN_TYPE_IDS, unusedCodecs, type CodecWarning } from "./codec-ids.js"
 export { Secret } from "./secret.js"
 export { checkStdTime, isStdTimeType, STD_TIME_TYPES, type StdTimeType } from "./std-time.js"
+export {
+  checkUuid, Date, DateTime, Decimal, Duration, Instant, isUuid, makeUuid, Time, TimeZone, YearMonth, ZonedDateTime,
+  type Branded, type BrandedCompanion, type StdTimeHost, type Uuid as UuidText,
+} from "./host.js"
+export {
+  dateAsPlainDate, globalTemporal, plainDateToHaus, plainYearMonthToHaus, yearMonthAsPlainYearMonth,
+  type PlainDate, type PlainYearMonth, type TemporalPlainDate, type TemporalPlainYearMonth,
+} from "./temporal.js"
+export { Uuid, UUID_ID, type Uuid$ } from "./uuid.js"
 export { checkData, checkText, describeType, MAX_ERRORS, MAX_HINTS, shownPath, type CheckIssue, type CheckOptions, type CheckReport, type CheckSchema } from "./check.js"
 export { codeBlock, codeSpan, contextOf, describeValue, hoverAt, hoverContext, hoverMarkdown, hoverText, TAG_NOTES, type HoverContext, type HoverInfo } from "./hover.js"
 export { completeAt, type Completion } from "./complete.js"

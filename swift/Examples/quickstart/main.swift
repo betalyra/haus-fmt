@@ -12,8 +12,8 @@ let examples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().delet
 /// type `Comment`, so a struct holds it; its replies are comments again.
 struct Comment: Codable {
     let author: String
-    /// An `Instant`, as its text.
-    let at: String
+    /// An `Instant`, as a distinct lossless ``HausInstant``.
+    let at: HausInstant
     let text: String
     var likes: Int
     let replies: [Comment]

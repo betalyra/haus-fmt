@@ -13,7 +13,7 @@ import java.util.stream.Stream;
  * safe for concurrent use.
  *
  * <pre>{@code
- * record Line(String sku, BigDecimal price, Optional<String> note) {}
+ * record Line(String sku, Decimal price, Optional<String> note) {}
  * record Order(long id, List<Line> lines, Status status) {}
  * sealed interface Status permits Pending, Shipped {}
  * record Pending() implements Status {}
@@ -39,17 +39,22 @@ import java.util.stream.Stream;
  *       {@code unknown-tag};
  *   <li>{@code String}: String; {@code Bytes}: byte[]; {@code Bool}: boolean; integers: long, int,
  *       short, byte or BigInteger ({@code out-of-range} for a value the host type can't hold);
- *       {@code Float64}: double; {@code Float32}: float or double; {@code Decimal}: BigDecimal
- *       (which forgets {@code -0} and how an exponent is written) or {@link Value.Number}, which
- *       keeps it;
+ *       {@code Float64}: double; {@code Float32}: float or double; {@code Decimal}: {@link Decimal}
+ *       or {@link Value.Number} (lossless), or {@code BigDecimal} (lossy: forgets {@code -0} and
+ *       how an exponent is written);
  *   <li>{@code Maybe a}: {@code Optional<A>}, or A with null for None; {@code Array a}: {@code
  *       List<A>}; {@code Map v}: {@code Map<String, V>}; {@code Secret a}: {@link Secret} (of A);
  *       {@code Any}: {@link Value};
- *   <li>std/time types: the text, a String, which keeps the value; or, keeping what it means but
- *       not how it is written (spec §13.4): {@code LocalDate} (Date), {@code YearMonth}, {@code
+ *   <li>{@code std/uuid#Uuid}: {@link java.util.UUID} (lossless);
+ *   <li>std/time types: lossless defaults are {@code LocalDate} (Date), {@code YearMonth}
+ *       (YearMonth), and the validating records {@link StdTime.Time}, {@link StdTime.DateTime},
+ *       {@link StdTime.Instant}, {@link StdTime.ZonedDateTime}, {@link StdTime.Duration} and {@link
+ *       StdTime.TimeZone}; explicit lossy {@code java.time} types (spec §13.4) are {@code
  *       LocalTime} (Time), {@code LocalDateTime} (DateTime), {@code java.time.Instant} (which drops
- *       the offset) or {@code OffsetDateTime} (Instant), {@code ZoneId} (TimeZone); a value the
- *       host type can't hold, such as a zone the JDK doesn't know, is {@code codec-rejected};
+ *       the offset) or {@code OffsetDateTime} (Instant), {@code java.time.ZonedDateTime}
+ *       (ZonedDateTime), {@code java.time.Duration} (Duration), and {@code ZoneId} (TimeZone); a
+ *       value the host type can't hold, such as a zone the JDK doesn't know, is {@code
+ *       codec-rejected};
  *   <li>any type as a {@link Value} of its kind; a named type with a {@link Codec} as the codec's
  *       host type.
  * </ul>

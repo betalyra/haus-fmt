@@ -8,11 +8,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -46,7 +55,7 @@ class HausCodecTest {
       "type Small = { n: Int }",
       ""));
 
-  record Line(String sku, BigDecimal price, int qty, double weight) {}
+  record Line(String sku, Decimal price, int qty, double weight) {}
 
   sealed interface Status permits Pending, Shipped, Moved, Other {}
 
@@ -64,7 +73,7 @@ class HausCodecTest {
       long id,
       BigInteger big,
       LocalDate placed,
-      String at,
+      StdTime.Instant at,
       List<Line> lines,
       Status status,
       Level level,
@@ -88,8 +97,8 @@ class HausCodecTest {
     assertEquals(7, o.id());
     assertEquals(new BigInteger("123456789012345678901234567890"), o.big());
     assertEquals(LocalDate.of(2026, 11, 9), o.placed());
-    assertEquals("2026-11-09T10:00:00.250+01:00", o.at());
-    assertEquals(List.of(new Line("a", new BigDecimal("19.90"), 2, 0.1)), o.lines());
+    assertEquals(new StdTime.Instant("2026-11-09T10:00:00.250+01:00"), o.at());
+    assertEquals(List.of(new Line("a", new Decimal("19.90"), 2, 0.1)), o.lines());
     assertEquals(new Shipped("DE-4711"), o.status());
     assertEquals(Level.High, o.level());
     assertEquals(null, o.note());
@@ -253,5 +262,154 @@ class HausCodecTest {
     Times t = c.decode("{ at: Instant(\"2026-11-09T10:00:00.250+01:00\") }");
     assertEquals(Instant.parse("2026-11-09T09:00:00.250Z"), t.at());
     assertEquals("{ at: Instant(\"2026-11-09T09:00:00.250Z\") }\n", c.encode(t, FormatOptions.COMPACT));
+  }
+
+  @Test
+  void decimalRecordValidatesExactHausSpelling() {
+    // Valid exact normalized haus spellings.
+    for (String valid : List.of("0", "-0", "19.90", "19.9", "15e2", "1.5e3", "1e0", "1e-7", "0.0000001", "-123.45e-6")) {
+      Decimal d = new Decimal(valid);
+      assertEquals(valid, d.text());
+      assertEquals(valid, d.toString());
+      assertEquals(Value.number(valid), d.toValue());
+    }
+    // Distinct spellings are distinct values under haus equality.
+    assertFalse(new Decimal("19.90").equals(new Decimal("19.9")));
+    assertFalse(new Decimal("-0").equals(new Decimal("0")));
+    assertFalse(new Decimal("15e2").equals(new Decimal("1.5e3")));
+    assertFalse(new Decimal("1e-7").equals(new Decimal("0.0000001")));
+    // Non-normalized or invalid spellings are rejected without normalizing.
+    for (String bad : List.of("", "1E+05", "1e+5", "1e-0", "1e05", "1_000", "0xFF", "0b101", "01", "+1", ".5", "1.", "NaN", " 1", "1 ")) {
+      HausException e = assertThrows(HausException.class, () -> new Decimal(bad), bad);
+      assertEquals(ErrorCode.INVALID_NUMBER, e.code(), bad);
+    }
+    assertThrows(NullPointerException.class, () -> new Decimal(null));
+  }
+
+  record DecimalBox(Decimal d) {}
+
+  record BigDecimalBox(BigDecimal d) {}
+
+  @Test
+  void decimalDefaultsLosslessAndBigDecimalOptIn() {
+    Schema s = Schema.parse("type Box = { d: Decimal }");
+    HausCodec<DecimalBox> lossless = s.codec("Box", DecimalBox.class);
+    for (String lit : List.of("19.90", "-0", "15e2", "1.5e3", "0.0000001", "1e-7")) {
+      DecimalBox b = lossless.decode("{ d: " + lit + " }");
+      assertEquals(new Decimal(lit), b.d());
+      assertEquals("{ d: " + lit + " }\n", lossless.encode(b, FormatOptions.COMPACT));
+    }
+    // Explicit component binding and opt-in codec for BigDecimal both work.
+    HausCodec<BigDecimalBox> byComponent = s.codec("Box", BigDecimalBox.class);
+    assertEquals(new BigDecimal("19.90"), byComponent.decode("{ d: 19.90 }").d());
+    HausCodec<BigDecimalBox> byCodec = s.withCodec(Decimal.BIG_DECIMAL).codec("Box", BigDecimalBox.class);
+    assertEquals(new BigDecimal("19.90"), byCodec.decode("{ d: 19.90 }").d());
+    assertEquals("{ d: 19.90 }\n", byCodec.encode(new BigDecimalBox(new BigDecimal("19.90")), FormatOptions.COMPACT));
+  }
+
+  record AllDefaultTimes(
+      LocalDate date,
+      YearMonth yearMonth,
+      StdTime.Time time,
+      StdTime.DateTime dateTime,
+      StdTime.Instant instant,
+      StdTime.ZonedDateTime zonedDateTime,
+      StdTime.Duration duration,
+      StdTime.TimeZone timeZone) {}
+
+  @Test
+  void stdTimeLosslessDefaults() {
+    Schema s = Schema.parse(
+        "import std/time (Date, YearMonth, Time, DateTime, Instant, ZonedDateTime, Duration, TimeZone)\n"
+            + "type All = { date: Date, yearMonth: YearMonth, time: Time, dateTime: DateTime, "
+            + "instant: Instant, zonedDateTime: ZonedDateTime, duration: Duration, timeZone: TimeZone }");
+    HausCodec<AllDefaultTimes> c = s.codec("All", AllDefaultTimes.class);
+    String doc = "{ date: Date(\"0000-02-29\"), yearMonth: YearMonth(\"0000-01\"), "
+        + "time: Time(\"14:30:00.250\"), dateTime: DateTime(\"2026-11-09T14:30:00.250\"), "
+        + "instant: Instant(\"2026-11-09T10:00:00.250+00:00\"), "
+        + "zonedDateTime: ZonedDateTime(\"2027-03-29T10:00:00+05:00[Europe/Atlantis]\"), "
+        + "duration: Duration(\"PT0.000S\"), timeZone: TimeZone(\"Foo/Bar\") }";
+    AllDefaultTimes v = c.decode(doc);
+    assertEquals(LocalDate.of(0, 2, 29), v.date());
+    assertEquals(YearMonth.of(0, 1), v.yearMonth());
+    assertEquals(new StdTime.Time("14:30:00.250"), v.time());
+    assertEquals(new StdTime.DateTime("2026-11-09T14:30:00.250"), v.dateTime());
+    assertEquals(new StdTime.Instant("2026-11-09T10:00:00.250+00:00"), v.instant());
+    assertEquals(new StdTime.ZonedDateTime("2027-03-29T10:00:00+05:00[Europe/Atlantis]"), v.zonedDateTime());
+    assertEquals(new StdTime.Duration("PT0.000S"), v.duration());
+    assertEquals(new StdTime.TimeZone("Foo/Bar"), v.timeZone());
+    assertEquals(doc + "\n", c.encode(v, FormatOptions.COMPACT));
+  }
+
+  @Test
+  void stdTimeRejectsPlainStringWithoutCodec() {
+    Schema s = Schema.parse("import std/time (Instant)\ntype T = { at: Instant }");
+    record PlainString(String at) {}
+    assertThrows(IllegalArgumentException.class, () -> s.codec("T", PlainString.class));
+  }
+
+  record AllLossyJavaTimes(
+      LocalTime time,
+      LocalDateTime dateTime,
+      OffsetDateTime offsetDateTime,
+      ZonedDateTime zonedDateTime,
+      Duration duration,
+      ZoneId timeZone) {}
+
+  @Test
+  void stdTimeLossyJavaTimeBindingsAndCodecs() {
+    Schema s = Schema.parse(
+        "import std/time (Time, DateTime, Instant, ZonedDateTime, Duration, TimeZone)\n"
+            + "type All = { time: Time, dateTime: DateTime, offsetDateTime: Instant, "
+            + "zonedDateTime: ZonedDateTime, duration: Duration, timeZone: TimeZone }");
+    String doc = "{ time: Time(\"14:30:00.250\"), dateTime: DateTime(\"2026-11-09T14:30:00.25\"), "
+        + "offsetDateTime: Instant(\"2026-11-09T10:00:00+01:00\"), "
+        + "zonedDateTime: ZonedDateTime(\"2027-03-29T10:00:00+01:00[Europe/Lisbon]\"), "
+        + "duration: Duration(\"-PT1H30M\"), timeZone: TimeZone(\"Europe/Lisbon\") }";
+    for (Schema candidate : List.of(
+        s,
+        s.withCodec(StdTime.LOCAL_TIME, StdTime.LOCAL_DATE_TIME, StdTime.OFFSET_DATE_TIME,
+            StdTime.JAVA_ZONED_DATE_TIME, StdTime.JAVA_DURATION, StdTime.ZONE_ID))) {
+      HausCodec<AllLossyJavaTimes> c = candidate.codec("All", AllLossyJavaTimes.class);
+      AllLossyJavaTimes v = c.decode(doc);
+      assertEquals(LocalTime.of(14, 30, 0, 250_000_000), v.time());
+      assertEquals(LocalDateTime.of(2026, 11, 9, 14, 30, 0, 250_000_000), v.dateTime());
+      assertEquals(OffsetDateTime.parse("2026-11-09T10:00:00+01:00"), v.offsetDateTime());
+      assertEquals(ZonedDateTime.parse("2027-03-29T10:00:00+01:00[Europe/Lisbon]"), v.zonedDateTime());
+      assertEquals(Duration.ofMinutes(-90), v.duration());
+      assertEquals(ZoneId.of("Europe/Lisbon"), v.timeZone());
+      // Round-trip encode produces valid std/time values (incl. negative duration "-PT1H30M").
+      AllLossyJavaTimes back = c.decode(c.encode(v, FormatOptions.COMPACT));
+      assertEquals(v, back);
+    }
+    // ZonedDateTime with ZoneOffset encodes with [offset] (never [Z]).
+    Schema zs = Schema.parse("import std/time (ZonedDateTime)\ntype Z = { z: ZonedDateTime }");
+    record ZBox(ZonedDateTime z) {}
+    HausCodec<ZBox> zc = zs.codec("Z", ZBox.class);
+    ZBox utc = new ZBox(ZonedDateTime.of(2026, 11, 9, 14, 30, 0, 0, ZoneOffset.UTC));
+    assertEquals("{ z: ZonedDateTime(\"2026-11-09T14:30:00Z[+00:00]\") }\n", zc.encode(utc, FormatOptions.COMPACT));
+    // Duration with calendar units is codec-rejected by java.time.Duration.
+    Schema ds = Schema.parse("import std/time (Duration)\ntype D = { d: Duration }");
+    record DBox(Duration d) {}
+    HausException e = assertThrows(HausException.class, () -> ds.codec("D", DBox.class).decode("{ d: Duration(\"P1Y\") }"));
+    assertEquals(ErrorCode.CODEC_REJECTED, e.code());
+    assertEquals("std/time#Duration", e.type());
+  }
+
+  record UuidUser(UUID id, UUID alias) {}
+
+  @Test
+  void uuidDefaultsToJavaUtilUuidWithoutCodec() {
+    Schema s = Schema.parse("import std/uuid (Uuid)\ntype UserId = Uuid\ntype User = { id: Uuid, alias: UserId }");
+    HausCodec<UuidUser> c = s.codec("User", UuidUser.class);
+    String id = "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57";
+    String doc = "{ id: Uuid(\"" + id + "\"), alias: Uuid(\"" + id + "\") }";
+    UuidUser u = c.decode(doc);
+    assertEquals(UUID.fromString(id), u.id());
+    assertEquals(UUID.fromString(id), u.alias());
+    assertEquals(doc + "\n", c.encode(u, FormatOptions.COMPACT));
+    // Plain String is rejected without UuidCodecs.TEXT.
+    record StringUser(String id, String alias) {}
+    assertThrows(IllegalArgumentException.class, () -> s.codec("User", StringUser.class));
   }
 }

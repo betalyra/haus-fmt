@@ -3,11 +3,12 @@ import haus.Value
 import haus.Decode
 import haus.Encode
 import haus.Int
+import haus.StdTime
 
 Thread := [].{
 
 	## haus type `./thread#Comment`.
-	Comment := [Comment({ author : Str, at : Str, text : Str, likes : Int, replies : List(Comment) })]
+	Comment := [Comment({ author : Str, at : StdTime.Instant, text : Str, likes : Int, replies : List(Comment) })]
 
 	decode_comment : Value -> Try(Comment, Decode.Error)
 	decode_comment = |v| Decode.within_depth(v, read_value_comment)
@@ -18,7 +19,7 @@ Thread := [].{
 			"Comment",
 			p,
 			|fs| {
-				Ok(Comment({ author: Decode.field(fs, "author", Decode.str)?, at: Decode.field(fs, "at", Decode.time("Instant"))?, text: Decode.field(fs, "text", Decode.str)?, likes: Decode.field(fs, "likes", Decode.int)?, replies: Decode.field(fs, "replies", |x1| Decode.list(x1, read_value_comment))? }))
+				Ok(Comment({ author: Decode.field(fs, "author", Decode.str)?, at: Decode.field(fs, "at", Decode.instant)?, text: Decode.field(fs, "text", Decode.str)?, likes: Decode.field(fs, "likes", Decode.int)?, replies: Decode.field(fs, "replies", |x1| Decode.list(x1, read_value_comment))? }))
 			},
 		)
 		Tag("Comment", _) => Decode.arity("Comment", 1)
@@ -28,7 +29,7 @@ Thread := [].{
 
 	encode_comment : Comment, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_comment = |v, e| match v {
-		Comment(r) => Encode.tagged_record("Comment", e, [("author", Encode.required(r.author, Encode.str)), ("at", Encode.required(r.at, Encode.time("Instant"))), ("text", Encode.required(r.text, Encode.str)), ("likes", Encode.required(r.likes, Encode.int)), ("replies", Present(|e2| Encode.list(r.replies, e2, encode_comment)))])
+		Comment(r) => Encode.tagged_record("Comment", e, [("author", Encode.required(r.author, Encode.str)), ("at", Encode.required(r.at, Encode.instant)), ("text", Encode.required(r.text, Encode.str)), ("likes", Encode.required(r.likes, Encode.int)), ("replies", Present(|e2| Encode.list(r.replies, e2, encode_comment)))])
 	}
 
 	## haus type `./thread#Root`.

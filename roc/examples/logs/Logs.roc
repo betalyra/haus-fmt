@@ -2,6 +2,7 @@
 import haus.Value
 import haus.Decode
 import haus.Encode
+import haus.StdTime
 
 Logs := [].{
 
@@ -37,7 +38,7 @@ Logs := [].{
 	## values instead of failing the whole stream.
 	##
 	## haus type `./logs#Entry`.
-	Entry := [Log({ at : Str, level : Level, service : Str, message : Str }), Request({ at : Str, method : Str, path : Str, status : U16, ms : U32 }), Unknown(Str, List(Value))]
+	Entry := [Log({ at : StdTime.Instant, level : Level, service : Str, message : Str }), Request({ at : StdTime.Instant, method : Str, path : Str, status : U16, ms : U32 }), Unknown(Str, List(Value))]
 
 	decode_entry : Value -> Try(Entry, Decode.Error)
 	decode_entry = |v| Decode.within_depth(v, read_value_entry)
@@ -48,14 +49,14 @@ Logs := [].{
 			"Log",
 			p,
 			|fs| {
-				Ok(Log({ at: Decode.field(fs, "at", Decode.time("Instant"))?, level: Decode.field(fs, "level", read_value_level)?, service: Decode.field(fs, "service", Decode.str)?, message: Decode.field(fs, "message", Decode.str)? }))
+				Ok(Log({ at: Decode.field(fs, "at", Decode.instant)?, level: Decode.field(fs, "level", read_value_level)?, service: Decode.field(fs, "service", Decode.str)?, message: Decode.field(fs, "message", Decode.str)? }))
 			},
 		)
 		Tag("Request", [p]) => Decode.payload(
 			"Request",
 			p,
 			|fs| {
-				Ok(Request({ at: Decode.field(fs, "at", Decode.time("Instant"))?, method: Decode.field(fs, "method", Decode.str)?, path: Decode.field(fs, "path", Decode.str)?, status: Decode.field(fs, "status", Decode.u16)?, ms: Decode.field(fs, "ms", Decode.u32)? }))
+				Ok(Request({ at: Decode.field(fs, "at", Decode.instant)?, method: Decode.field(fs, "method", Decode.str)?, path: Decode.field(fs, "path", Decode.str)?, status: Decode.field(fs, "status", Decode.u16)?, ms: Decode.field(fs, "ms", Decode.u32)? }))
 			},
 		)
 		Tag("Log", _) => Decode.arity("Log", 1)
@@ -66,8 +67,8 @@ Logs := [].{
 
 	encode_entry : Entry, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_entry = |v, e| match v {
-		Log(r) => Encode.tagged_record("Log", e, [("at", Encode.required(r.at, Encode.time("Instant"))), ("level", Encode.required(r.level, encode_level)), ("service", Encode.required(r.service, Encode.str)), ("message", Encode.required(r.message, Encode.str))])
-		Request(r) => Encode.tagged_record("Request", e, [("at", Encode.required(r.at, Encode.time("Instant"))), ("method", Encode.required(r.method, Encode.str)), ("path", Encode.required(r.path, Encode.str)), ("status", Present(|e1| Encode.number(r.status.to_str(), e1))), ("ms", Present(|e2| Encode.number(r.ms.to_str(), e2)))])
+		Log(r) => Encode.tagged_record("Log", e, [("at", Encode.required(r.at, Encode.instant)), ("level", Encode.required(r.level, encode_level)), ("service", Encode.required(r.service, Encode.str)), ("message", Encode.required(r.message, Encode.str))])
+		Request(r) => Encode.tagged_record("Request", e, [("at", Encode.required(r.at, Encode.instant)), ("method", Encode.required(r.method, Encode.str)), ("path", Encode.required(r.path, Encode.str)), ("status", Present(|e1| Encode.number(r.status.to_str(), e1))), ("ms", Present(|e2| Encode.number(r.ms.to_str(), e2)))])
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 

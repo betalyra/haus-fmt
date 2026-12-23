@@ -4,15 +4,46 @@
 /// notation are part of the value: `1.0` and `1` are different numbers, and
 /// so are `1e2` and `100`. Converting to a binary float is up to the
 /// application (or a schema), never the parser.
-public struct HausNumber: Sendable, Hashable, CustomStringConvertible {
+///
+/// `HausNumber` is the default host type for `prelude#Decimal`. Its
+/// `RawRepresentable` initializer ``init(rawValue:)`` and ``make(_:)``
+/// accept only exact normalized haus spellings (no normalizing), while
+/// ``init(_:)-1`` accepts and normalizes any haus number literal (spec §3).
+public struct HausNumber: RawRepresentable, Sendable, Hashable, CustomStringConvertible {
     /// The normalized literal: `255`, `19.90`, `-0`, `1e5`. It is ASCII, so
     /// Swift's `==` compares it exactly.
     public let literal: String
+
+    /// The exact normalized literal (`RawRepresentable`).
+    public var rawValue: String { literal }
 
     init(normalized literal: String) { self.literal = literal }
 
     /// The integer `value`.
     public init(_ value: some BinaryInteger) { self.literal = String(value) }
+
+    /// Strict validating constructor (`RawRepresentable`): accepts only an
+    /// already-normalized haus number spelling (`19.90`, `-0`, `1e5`, `255`),
+    /// never normalizing (`1E+05`, `1_000`, `0xFF`, `1e+5`, `1e-0` return
+    /// `nil`).
+    public init?(rawValue: String) {
+        guard let n = try? Self.make(rawValue) else { return nil }
+        self = n
+    }
+
+    /// Strict validating constructor: accepts only an exact normalized haus
+    /// number spelling (no normalizing). Rejects non-normalized literals such
+    /// as `1E+05`, `1_000`, `0xFF`, `1e+5` or `1e-0` with `invalid-number`.
+    public static func make(_ literal: String) throws(HausError) -> HausNumber {
+        let parsed = try HausNumber(literal)
+        guard parsed.literal == literal else {
+            throw HausError(
+                .invalidNumber,
+                "not a normalized haus number spelling: \(quoteForMessage(literal)) (normalized form is \(quoteForMessage(parsed.literal)))"
+            )
+        }
+        return parsed
+    }
 
     /// Reads a number literal (spec §3), such as `19.90`, `-1e10`, `0xFF` or
     /// `1_000`, normalized as the parser does: `1E+05` is `1e5`, `0xFF` is
@@ -50,6 +81,9 @@ public struct HausNumber: Sendable, Hashable, CustomStringConvertible {
         isInteger ? T(literal) : nil
     }
 }
+
+/// Alias for ``HausNumber``, the default lossless host type for `prelude#Decimal`.
+public typealias HausDecimal = HausNumber
 
 /// A mistake in a number literal, at a byte offset: the literal's first
 /// character, a sign or a leading `.` included (spec §8).

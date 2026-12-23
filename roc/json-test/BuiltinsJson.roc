@@ -6,6 +6,7 @@ import haus.JsonValue
 import haus.FromJson
 import haus.ToJson
 import haus.Int
+import haus.StdTime
 import haus.Secret
 
 BuiltinsJson := [].{
@@ -158,67 +159,67 @@ BuiltinsJson := [].{
 	to_json_counts = |v, e| ToJson.map(v, e, ToJson.int)
 
 	## haus type `./builtins#Day`.
-	Day : Str
+	Day : StdTime.Date
 
 	decode_day : Value -> Try(Day, Decode.Error)
 	decode_day = |v| Decode.within_depth(v, read_value_day)
 
 	read_value_day : Value -> Try(Day, Decode.Error)
-	read_value_day = |v| Decode.time("Date")(v)
+	read_value_day = |v| Decode.date(v)
 
 	encode_day : Day, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_day = |v, e| Encode.time("Date")(v, e)
+	encode_day = |v, e| Encode.date(v, e)
 
 	from_json_day : JsonValue -> Try(Day, Decode.Error)
 	from_json_day = |j| FromJson.within_depth(j, read_json_day, encode_day)
 
 	read_json_day : JsonValue -> Try(Day, Decode.Error)
-	read_json_day = |j| FromJson.time("Date")(j)
+	read_json_day = |j| FromJson.date(j)
 
 	to_json_day : Day, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_day = |v, e| ToJson.time(v, e)
+	to_json_day = |v, e| ToJson.date(v, e)
 
 	## haus type `./builtins#At`.
-	At : Str
+	At : StdTime.Instant
 
 	decode_at : Value -> Try(At, Decode.Error)
 	decode_at = |v| Decode.within_depth(v, read_value_at)
 
 	read_value_at : Value -> Try(At, Decode.Error)
-	read_value_at = |v| Decode.time("Instant")(v)
+	read_value_at = |v| Decode.instant(v)
 
 	encode_at : At, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_at = |v, e| Encode.time("Instant")(v, e)
+	encode_at = |v, e| Encode.instant(v, e)
 
 	from_json_at : JsonValue -> Try(At, Decode.Error)
 	from_json_at = |j| FromJson.within_depth(j, read_json_at, encode_at)
 
 	read_json_at : JsonValue -> Try(At, Decode.Error)
-	read_json_at = |j| FromJson.time("Instant")(j)
+	read_json_at = |j| FromJson.instant(j)
 
 	to_json_at : At, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_at = |v, e| ToJson.time(v, e)
+	to_json_at = |v, e| ToJson.instant(v, e)
 
 	## haus type `./builtins#Span`.
-	Span : Str
+	Span : StdTime.Duration
 
 	decode_span : Value -> Try(Span, Decode.Error)
 	decode_span = |v| Decode.within_depth(v, read_value_span)
 
 	read_value_span : Value -> Try(Span, Decode.Error)
-	read_value_span = |v| Decode.time("Duration")(v)
+	read_value_span = |v| Decode.duration(v)
 
 	encode_span : Span, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_span = |v, e| Encode.time("Duration")(v, e)
+	encode_span = |v, e| Encode.duration(v, e)
 
 	from_json_span : JsonValue -> Try(Span, Decode.Error)
 	from_json_span = |j| FromJson.within_depth(j, read_json_span, encode_span)
 
 	read_json_span : JsonValue -> Try(Span, Decode.Error)
-	read_json_span = |j| FromJson.time("Duration")(j)
+	read_json_span = |j| FromJson.duration(j)
 
 	to_json_span : Span, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_span = |v, e| ToJson.time(v, e)
+	to_json_span = |v, e| ToJson.duration(v, e)
 
 	## haus type `./builtins#Payload`.
 	Payload : Value

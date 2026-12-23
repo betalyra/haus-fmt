@@ -4,6 +4,7 @@
 // conformances (one key, the case name, whose nested container holds the
 // payload: a record case's fields, `_0`, `_1`… for positional arguments);
 // arrays and byte strings unkeyed containers; the rest single values.
+import Foundation
 
 /// Decodes a `T` with `decoder`. The recursion is this function (or its
 /// copy in the keyed container's `decode(_:forKey:)`) and the conformance's
@@ -19,7 +20,8 @@ func decodeValue<T: Decodable>(_ type: T.Type, _ decoder: SchemaDecoder) throws 
     }
 }
 
-/// A `T` at a `Maybe` or a `Secret`, a ``HausValue`` or a ``HausNumber``;
+/// A `T` at a `Maybe` or a `Secret`, a ``HausValue``, a ``HausNumber``,
+/// a `std/time` wrapper (`HausDate`, …), or a `std/uuid#Uuid` (`UUID`);
 /// nil for the others.
 @inline(never)
 func decodeSpecial<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder) throws -> T? {
@@ -29,7 +31,32 @@ func decodeSpecial<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder) throws -> T
     default:
         if !d.state.codecs.isEmpty, let node = d.node, let x = try decodeWithCodec(type, d, node) { return x }
         if T.self == HausValue.self { return (d.value as! T) }
-        return T.self == HausNumber.self ? (try d.number() as! T) : nil
+        if T.self == HausNumber.self { return (try d.number() as! T) }
+        if let timeType = T.self as? any HausTimeCoding.Type { return (try decodeTimeValue(timeType, d) as! T) }
+        if T.self == UUID.self, isUuidNode(d.node) || isUntypedUuid(d.node, d.value) {
+            return (try d.uuid() as! T)
+        }
+        return nil
+    }
+}
+
+private func decodeTimeValue<T: HausTimeCoding>(_ type: T.Type, _ d: SchemaDecoder) throws -> T {
+    try d.time(type)
+}
+
+/// Whether `node` is `std/uuid#Uuid` (or an alias of it).
+func isUuidNode(_ node: SchemaNode?) -> Bool {
+    guard let node else { return false }
+    return typeIDs(node).contains("std/uuid#Uuid")
+}
+
+private func isUntypedUuid(_ node: SchemaNode?, _ value: HausValue) -> Bool {
+    switch node?.resolved.kind {
+    case nil, .builtin(.any)?:
+        if case .variant("Uuid", let args) = value, args.count == 1, case .string = args[0] { return true }
+        return false
+    default:
+        return false
     }
 }
 
@@ -130,6 +157,37 @@ final class SchemaDecoder: Place, Decoder, SingleValueDecodingContainer {
     /// The value as a number, for ``HausNumber``.
     func number() throws -> HausNumber { try slot.number() }
 
+    /// The value as a `std/time` wrapper (`HausDate`, `HausInstant`, …).
+    func time<T: HausTimeCoding>(_ type: T.Type) throws -> T {
+        switch node?.resolved.kind {
+        case .time(let name)?:
+            guard name == T.hausTimeType,
+                case .variant(let tag, let args) = value, tag.name == name,
+                args.count == 1, case .string(let text) = args[0]
+            else { throw slot.mismatch("\(T.self)") }
+            return T(valid: text)
+        case nil, .builtin(.any)?:
+            guard case .variant(let tag, let args) = value, tag.name == T.hausTimeType,
+                args.count == 1, case .string(let text) = args[0]
+            else { throw slot.mismatch("\(T.self)") }
+            do {
+                return try T(text)
+            } catch {
+                throw place.fail(error.code, error.message)
+            }
+        default:
+            throw slot.mismatch("\(T.self)")
+        }
+    }
+
+    /// The value as a Foundation `UUID`, for `std/uuid#Uuid`.
+    func uuid() throws -> UUID {
+        guard case .variant("Uuid", let args) = value, args.count == 1, case .string(let text) = args[0],
+            let u = UUID(uuidString: text), text == u.uuidString.lowercased()
+        else { throw slot.mismatch("UUID") }
+        return u
+    }
+
     // ── codecs and errors ───────────────────────────────────────
 
     /// A codec's rejection of the value (spec §13.4): `codec-rejected`, with
@@ -211,23 +269,11 @@ struct Slot {
     func string() throws -> String {
         switch try present() {
         case .string(let s): return s
-        // A tag without payload (a closed enum, an unknown value), or a std/time value's text.
+        // A tag without payload (a closed enum, an unknown value).
         case .variant(let tag, let args) where args.isEmpty: return tag.name
-        case .variant(_, let args) where args.count == 1:
-            if case .string(let text) = args[0], isTime { return text }
         default: break
         }
         throw mismatch("String")
-    }
-
-    var isTime: Bool {
-        if case .time? = node?.resolved.kind {
-            true
-        } else if case .maybe(let e)? = node?.resolved.kind, case .time = e.resolved.kind {
-            true
-        } else {
-            false
-        }
     }
 
     func bool() throws -> Bool {

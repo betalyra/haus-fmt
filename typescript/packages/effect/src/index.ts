@@ -38,7 +38,10 @@
  * `Schema.DateTimeUtc` and `Schema.DateTimeZoned` work as well, with the same losses).
  */
 import { errorCode, HausSyntaxError, parseAll, parseStream, stringify, type ChunkSource, type FormatOptions, type Path, type Value } from "@haus-fmt/haus/internal"
-import { checkStdTime, normalizeNumber, type StdTimeType } from "@haus-fmt/haus/internal"
+import {
+  checkStdTime, globalTemporal, isNormalizedNumber, plainDateToHaus, plainYearMonthToHaus, type PlainDate, type PlainYearMonth, type StdTimeType, type TemporalPlainDate,
+  type TemporalPlainYearMonth,
+} from "@haus-fmt/haus/internal"
 import {
   fromHausJson as valueOfHausJson, fromSchemaBasedJson, HausDecodeError, HausEncodeError, importJson as importedValue, jsonDepth, JsonPlaces, limitsIssue, MAX_DEPTH, MAX_SUPPORTED_DEPTH,
   parseJson, parseJsonLines, stringifyJson, toHausJson as hausJsonOf, toSchemaBasedJson, type Json, type JsonType,
@@ -243,11 +246,12 @@ export const DECIMAL_ID = "prelude#Decimal"
  * library, or use `Haus.DecimalAsBigDecimal`.
  */
 export const Decimal = setId(
-  Schema.String.annotate({ [DECIMAL]: true }).check(
-    Schema.makeFilter((s: string) => normalizeNumber(s) !== undefined || "a number literal, like \"19.90\""),
-  ),
+  Schema.String.annotate({ [DECIMAL]: true })
+    .check(Schema.makeFilter((s: string) => isNormalizedNumber(s) || 'a normalized number literal, like "19.90"'))
+    .pipe(Schema.brand(DECIMAL_ID)),
   DECIMAL_ID,
-) as Named<Schema.String, typeof DECIMAL_ID>
+) as Named<Schema.brand<Schema.String, typeof DECIMAL_ID>, typeof DECIMAL_ID>
+export type Decimal = typeof Decimal.Type
 
 /** A `Haus.Decimal` read as a BigDecimal: the text → BigDecimal, and back with its scale. */
 const asBigDecimal = <S extends Schema.Codec<string, string>>(base: S) =>
@@ -274,29 +278,111 @@ export const decimalAsBigDecimal = codec(Decimal, asBigDecimal)
 
 const stdTime = <S extends Schema.Top>(name: StdTimeType, schema: S) => setId(schema, `std/time#${name}`)
 
-/** A std/time type written as `Tag("…")`, kept as its validated string (the std/time profile, spec/std/time.md). */
+/** A std/time type written as `Tag("…")`, kept as its validated branded string (the std/time profile, spec/std/time.md). */
 const timeString = <const Name extends StdTimeType>(name: Name) =>
   stdTime(
     name,
-    Schema.String.annotate({ [PRELUDE_TAG]: name }).check(Schema.makeFilter((s: string) => checkStdTime(name, s) ?? true, { [CODE]: "invalid-time" })),
-  ) as Named<Schema.String, `std/time#${Name}`>
+    Schema.String.annotate({ [PRELUDE_TAG]: name })
+      .check(Schema.makeFilter((s: string) => checkStdTime(name, s) ?? true, { [CODE]: "invalid-time" }))
+      .pipe(Schema.brand(`std/time#${name}` as never)),
+  ) as unknown as Named<Schema.brand<Schema.String, `std/time#${Name}`>, `std/time#${Name}`>
 
-/** `Date("2026-11-07")` as the ISO date string; encodes back to `Date("…")`. */
+/** `Date("2026-11-07")` as a branded ISO date string; encodes back to `Date("…")`. */
 export const Date = timeString("Date")
-/** `Time("14:30:00")` as the ISO time string. */
+export type Date = typeof Date.Type
+/** `Time("14:30:00")` as a branded ISO time string. */
 export const Time = timeString("Time")
-/** `DateTime("2026-11-07T14:30:00")` (no zone) as the ISO string. */
+export type Time = typeof Time.Type
+/** `DateTime("2026-11-07T14:30:00")` (no zone) as a branded ISO string. */
 export const DateTime = timeString("DateTime")
-/** `Duration("PT30S")` as the ISO 8601 duration string. */
+export type DateTime = typeof DateTime.Type
+/** `Duration("PT30S")` as a branded ISO 8601 duration string. */
 export const Duration = timeString("Duration")
-/** `YearMonth("2026-11")` as the ISO string. */
+export type Duration = typeof Duration.Type
+/** `YearMonth("2026-11")` as a branded ISO string. */
 export const YearMonth = timeString("YearMonth")
-/** `TimeZone("Europe/Lisbon")` as the IANA name (not looked up). */
+export type YearMonth = typeof YearMonth.Type
+/** `TimeZone("Europe/Lisbon")` as a branded IANA name or offset (not looked up). */
 export const TimeZone = timeString("TimeZone")
-/** `Instant("2026-11-07T10:00:00.250+01:00")` as its validated text, exactly as written (offset and fraction included). */
+export type TimeZone = typeof TimeZone.Type
+/** `Instant("2026-11-07T10:00:00.250+01:00")` as its validated branded text, exactly as written (offset and fraction included). */
 export const Instant = timeString("Instant")
-/** `ZonedDateTime("2026-11-07T10:00:00+01:00[Europe/Lisbon]")` as its validated text, exactly as written. */
+export type Instant = typeof Instant.Type
+/** `ZonedDateTime("2026-11-07T10:00:00+01:00[Europe/Lisbon]")` as its validated branded text, exactly as written. */
 export const ZonedDateTime = timeString("ZonedDateTime")
+export type ZonedDateTime = typeof ZonedDateTime.Type
+
+export { Uuid, UUID_ID } from "./uuid.js"
+export type { PlainDate, PlainYearMonth, TemporalPlainDate, TemporalPlainYearMonth }
+
+const PlainDateSchema = Schema.declare((u): u is PlainDate => {
+  const T = globalTemporal()?.PlainDate
+  return T !== undefined && typeof u === "object" && u !== null && u instanceof (T as unknown as new (...args: never[]) => object)
+})
+
+const PlainYearMonthSchema = Schema.declare((u): u is PlainYearMonth => {
+  const T = globalTemporal()?.PlainYearMonth
+  return T !== undefined && typeof u === "object" && u !== null && u instanceof (T as unknown as new (...args: never[]) => object)
+})
+
+const asPlainDate = <S extends Schema.Codec<string, string>>(base: S) =>
+  base.pipe(
+    Schema.decodeTo(
+      PlainDateSchema,
+      SchemaTransformation.transformEffect({
+        decode: (s: string) => {
+          const T = globalTemporal()?.PlainDate
+          return T === undefined
+            ? Effect.fail(new SchemaIssue.InvalidValue({ message: "Temporal.PlainDate is not available in this JavaScript runtime", ...CODEC_REJECTED }))
+            : Effect.succeed(T.from(s))
+        },
+        encode: (d: PlainDate) => {
+          const r = plainDateToHaus(d)
+          return r._tag === "Success" ? Effect.succeed(r.success) : Effect.fail(new SchemaIssue.InvalidValue({ message: r.failure.message }))
+        },
+      }),
+    ),
+  )
+
+const asPlainYearMonth = <S extends Schema.Codec<string, string>>(base: S) =>
+  base.pipe(
+    Schema.decodeTo(
+      PlainYearMonthSchema,
+      SchemaTransformation.transformEffect({
+        decode: (s: string) => {
+          const T = globalTemporal()?.PlainYearMonth
+          return T === undefined
+            ? Effect.fail(new SchemaIssue.InvalidValue({ message: "Temporal.PlainYearMonth is not available in this JavaScript runtime", ...CODEC_REJECTED }))
+            : Effect.succeed(T.from(s))
+        },
+        encode: (ym: PlainYearMonth) => {
+          const r = plainYearMonthToHaus(ym)
+          return r._tag === "Success" ? Effect.succeed(r.success) : Effect.fail(new SchemaIssue.InvalidValue({ message: r.failure.message }))
+        },
+      }),
+    ),
+  )
+
+/**
+ * Opt-in lossless schema: `std/time#Date` ↔ `Temporal.PlainDate` (years
+ * 0000–9999, ISO 8601 calendar). Fails if `globalThis.Temporal.PlainDate` is
+ * unavailable at runtime. For schema files, use `Haus.dateAsPlainDate`.
+ */
+export const DateAsPlainDate = asPlainDate(Date)
+
+/**
+ * Opt-in lossless schema: `std/time#YearMonth` ↔ `Temporal.PlainYearMonth`
+ * (years 0000–9999, ISO 8601 calendar). Fails if
+ * `globalThis.Temporal.PlainYearMonth` is unavailable at runtime. For schema
+ * files, use `Haus.yearMonthAsPlainYearMonth`.
+ */
+export const YearMonthAsPlainYearMonth = asPlainYearMonth(YearMonth)
+
+/** Lossless codec for schema files: their `Date`s as `Temporal.PlainDate`. */
+export const dateAsPlainDate = codec(Date, asPlainDate)
+
+/** Lossless codec for schema files: their `YearMonth`s as `Temporal.PlainYearMonth`. */
+export const yearMonthAsPlainYearMonth = codec(YearMonth, asPlainYearMonth)
 
 /** An Effect DateTime as std/time text; a DateTime that std/time can't write (a year beyond 9999) is an encoding error. */
 const writeDateTime = (d: EffectDateTime.DateTime) =>

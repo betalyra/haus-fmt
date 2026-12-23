@@ -1,6 +1,7 @@
 ## A codec (spec §13.4) for `@haus-fmt/money@1#Money`: integer cents, as payment
 ## APIs want them. `Money(44.40, EUR)` ↔ `{ cents: 4440, currency: "EUR" }`.
 ## More than 2 decimal places, or a currency that isn't ISO-shaped, is an error.
+import haus.Decimal
 import money.HausFmtMoney
 
 Cents := [].{
@@ -8,11 +9,11 @@ Cents := [].{
 
 	decode : HausFmtMoney.Money -> Try(Target, Str)
 	decode = |money| match money {
-		Money(amount, currency) => Ok({ cents: to_cents(amount)?, currency: currency_code(currency)? })
+		Money(amount, currency) => Ok({ cents: to_cents(amount.to_str())?, currency: currency_code(currency)? })
 	}
 
 	encode : Target -> HausFmtMoney.Money
-	encode = |{ cents, currency }| Money(from_cents(cents), Bare(currency))
+	encode = |{ cents, currency }| Money(Decimal.from_str(from_cents(cents)) ?? crash "from_cents writes a decimal", Bare(currency))
 }
 
 ## The currency's code as a `Str`: a bare tag of three letters A–Z, as the rule

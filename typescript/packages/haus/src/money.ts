@@ -9,6 +9,7 @@
  *
  * `money` is the package value.
  */
+import type { Decimal } from "./host.js"
 import { money } from "./official.js"
 import type { Unknown } from "./schema.js"
 import { Type, type Host, type TypeLambda } from "./types.js"
@@ -24,7 +25,7 @@ export type Currency<H = {}> = string | Unknown
 /** An exact amount: the `Decimal` as its literal text (`"19.90"`) and the currency. */
 export type Money<H = {}> = {
   readonly _tag: "Money"
-  readonly values: readonly [amount: Host<H, "prelude#Decimal", string>, currency: Host<H, typeof CURRENCY_ID, Currency<H>>]
+  readonly values: readonly [amount: Host<H, "prelude#Decimal", Decimal>, currency: Host<H, typeof CURRENCY_ID, Currency<H>>]
 }
 
 export interface Currency$ extends TypeLambda {

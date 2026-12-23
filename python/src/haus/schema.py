@@ -28,8 +28,9 @@ directory. Every rule, theirs included, is written in the rule language and chec
 Host types (the defaults keep the value, spec §13.4):
 
     String → str               Int, Int8 … UInt64 → int        Float32, Float64 → float
-    Bytes → bytes              Bool → bool                     Decimal → str ("19.90", "1.5e3")
-    std/time types → str       Array a → tuple                 Map v → dict[str, V]
+    Bytes → bytes              Bool → bool                     Decimal → Decimal (NewType over str; make_decimal)
+    std/time types → Date, Time, DateTime, Instant, ZonedDateTime, Duration, YearMonth, TimeZone (NewTypes over str)
+    std/uuid Uuid → uuid.UUID  Array a → tuple                 Map v → dict[str, V]
     { a: T, b?: T } → dict     (a missing optional field is a missing key, never None)
     Maybe a → Some(x) | Nothing()
     variants → Tagged(tag), Tagged(tag, {fields}), Tagged(tag, (args, …)); open ones also Unknown(raw)
@@ -52,7 +53,32 @@ from ._canonical import canonical_at
 from ._codecs import date_as_date, decimal_as_decimal, instant_as_datetime
 from ._decode import Codec
 from ._errors import HausDecodeError, HausEncodeError, HausJsonError, format_path
-from ._host import Maybe, Nothing, Secret, Some, Tagged, Unknown
+from ._host import (
+    Date,
+    DateTime,
+    Decimal,
+    Duration,
+    Instant,
+    Maybe,
+    Nothing,
+    Secret,
+    Some,
+    Tagged,
+    Time,
+    TimeZone,
+    Unknown,
+    YearMonth,
+    ZonedDateTime,
+    make_date,
+    make_date_time,
+    make_decimal,
+    make_duration,
+    make_instant,
+    make_time,
+    make_time_zone,
+    make_year_month,
+    make_zoned_date_time,
+)
 from ._json import Json, read_json, read_lines, schema_json_depth, write_json
 from ._packages import Package, Resolver, Sources, official_packages, read_package, read_sources
 from ._parser import DEFAULT_LIMITS, Limits, Parser
@@ -121,13 +147,18 @@ __all__ = [
     "BuiltinType",
     "Case",
     "Codec",
+    "Date",
+    "DateTime",
+    "Decimal",
     "Definition",
+    "Duration",
     "Field",
     "HausDecodeError",
     "HausEncodeError",
     "HausJsonError",
     "HausSchemaFileError",
     "Instance",
+    "Instant",
     "Manifest",
     "MapType",
     "Maybe",
@@ -157,9 +188,13 @@ __all__ = [
     "StdType",
     "StrPath",
     "Tagged",
+    "Time",
+    "TimeZone",
     "Type",
     "Unknown",
     "VariantType",
+    "YearMonth",
+    "ZonedDateTime",
     "compile",
     "compile_schema",
     "date_as_date",
@@ -170,6 +205,15 @@ __all__ = [
     "identify",
     "instant_as_datetime",
     "load_schema",
+    "make_date",
+    "make_date_time",
+    "make_decimal",
+    "make_duration",
+    "make_instant",
+    "make_time",
+    "make_time_zone",
+    "make_year_month",
+    "make_zoned_date_time",
     "official_packages",
     "parse_schema_file",
     "read_manifest",

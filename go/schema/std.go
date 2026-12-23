@@ -105,6 +105,32 @@ func timeProblem(rule *typeRule, typeName, text string) error {
 	return nil
 }
 
+// uuidRule is the compiled rule of std/uuid's Uuid, compiled from its schema
+// the first time CheckUuid is called.
+var uuidRule = sync.OnceValue(func() *typeRule {
+	s, err := Parse([]byte(stdText("uuid")))
+	if err != nil {
+		panic(fmt.Sprintf("schema: std/uuid doesn't compile: %v", err))
+	}
+	for _, def := range s.definitions {
+		if def.Name == "Uuid" && def.template.lang != nil {
+			return def.template.lang
+		}
+	}
+	panic("schema: std/uuid has no rule for Uuid")
+})
+
+// CheckUuid reports whether text is a valid value of std/uuid's Uuid
+// (spec/std/uuid.schema.haus: 8-4-4-4-12 lowercase hexadecimal digits),
+// and if not, why: nil if it is.
+func CheckUuid(text string) error {
+	s, err := haus.NewString(text)
+	if err != nil {
+		return fmt.Errorf("the text of a Uuid is not UTF-8")
+	}
+	return timeProblem(uuidRule(), "Uuid", s.String())
+}
+
 // stdModules are the standard modules other than std/time, which a schema
 // imports as schema files, by name.
 var stdModules = map[string]bool{"uuid": true}

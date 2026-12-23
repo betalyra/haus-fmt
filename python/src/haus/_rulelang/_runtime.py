@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import TypeAlias
+from uuid import UUID
 
 from .._host import Tagged, Unknown
 from ._automaton import Matcher
@@ -148,6 +149,10 @@ class CompiledClause:
 def _argument(payload: object, path: tuple[int, ...]) -> object:
     x = payload
     for i in path:
+        if isinstance(x, UUID):
+            assert i == 0
+            x = UUID.__str__(x)
+            continue
         assert isinstance(x, Tagged) and isinstance(x.payload, tuple)
         x = x.payload[i]
     return x

@@ -18,6 +18,7 @@
 ##
 ## Each error has a code (spec §17, `ErrorCode`): `type-mismatch` for a value
 ## of another kind, `missing-field`, `out-of-range` and so on.
+import Decimal
 import Encode
 import ErrorCode
 import Int
@@ -171,10 +172,10 @@ Decode := [].{
 	}
 
 	## An exact decimal: any number, kept as its normalized literal, scale and
-	## exponent included (`19.90` stays "19.90", `1.5e3` stays "1.5e3").
-	decimal : Value -> Try(Str, Error)
+	## exponent included (`19.90` stays `19.90`, `1.5e3` stays `1.5e3`).
+	decimal : Value -> Try(Decimal, Error)
 	decimal = |v| match v.view() {
-		Num(text) => Ok(text)
+		Num(text) => Decimal.from_str(text).map_err(|_| { code: ErrorCode.invalid_number, reason: "invalid number ${ErrorCode.shown(text)}", path: "", detail: None })
 		_ => expected("a number", v)
 	}
 
@@ -193,29 +194,48 @@ Decode := [].{
 		_ => expected("a tag without payload", v)
 	}
 
-	## A std/time value, checked by its type's rule (spec/std/time.schema.haus,
-	## compiled in StdTime) and returned as its text: `Decode.time("Date")`
-	## reads `Date("2026-11-07")` as "2026-11-07". A string the rule rejects is
-	## `invalid-time` at the string (spec §15).
-	time : Str -> (Value -> Try(Str, Error))
-	time = |name| |v| {
-		text = tagged_string(name, v)?
-		StdTime.check(name, text).map_err(|why| { code: ErrorCode.invalid_time, reason: invalid_time(name, text, why), path: "(${name})[0]", detail: None })?
-		Ok(text)
-	}
-
 	## The message of `invalid-time` for the string `text` of the std/time
 	## type `name` that its rule rejects with `why`.
 	invalid_time : Str, Str, Str -> Str
 	invalid_time = |name, text, why| "\"${ErrorCode.shown(text)}\" is not a valid ${name}: ${why}"
 
-	## `Instant("2026-11-07T10:00:00Z")`, checked, as its text.
-	instant : Value -> Try(Str, Error)
-	instant = |v| time("Instant")(v)
+	time_value : Str, (Str -> Try(a, Str)) -> (Value -> Try(a, Error))
+	time_value = |name, make| |v| {
+		text = tagged_string(name, v)?
+		make(text).map_err(|why| { code: ErrorCode.invalid_time, reason: invalid_time(name, text, why), path: "(${name})[0]", detail: None })
+	}
 
-	## `Date("2026-11-07")`, checked, as its text.
-	date : Value -> Try(Str, Error)
-	date = |v| time("Date")(v)
+	## `Date("2026-11-07")`, checked by its rule in std/time.
+	date : Value -> Try(StdTime.Date, Error)
+	date = time_value("Date", StdTime.Date.from_str)
+
+	## `Time("14:30:00")`, checked by its rule in std/time.
+	time : Value -> Try(StdTime.Time, Error)
+	time = time_value("Time", StdTime.Time.from_str)
+
+	## `DateTime("2026-11-07T14:30:00")`, checked by its rule in std/time.
+	date_time : Value -> Try(StdTime.DateTime, Error)
+	date_time = time_value("DateTime", StdTime.DateTime.from_str)
+
+	## `Instant("2026-11-07T10:00:00Z")`, checked by its rule in std/time.
+	instant : Value -> Try(StdTime.Instant, Error)
+	instant = time_value("Instant", StdTime.Instant.from_str)
+
+	## `ZonedDateTime("2026-11-07T10:00:00Z[UTC]")`, checked by its rule in std/time.
+	zoned_date_time : Value -> Try(StdTime.ZonedDateTime, Error)
+	zoned_date_time = time_value("ZonedDateTime", StdTime.ZonedDateTime.from_str)
+
+	## `Duration("PT30S")`, checked by its rule in std/time.
+	duration : Value -> Try(StdTime.Duration, Error)
+	duration = time_value("Duration", StdTime.Duration.from_str)
+
+	## `YearMonth("2026-11")`, checked by its rule in std/time.
+	year_month : Value -> Try(StdTime.YearMonth, Error)
+	year_month = time_value("YearMonth", StdTime.YearMonth.from_str)
+
+	## `TimeZone("Europe/Lisbon")`, checked by its rule in std/time.
+	time_zone : Value -> Try(StdTime.TimeZone, Error)
+	time_zone = time_value("TimeZone", StdTime.TimeZone.from_str)
 
 	## `< >`: a bare tag by its name, or any other variant as it was.
 	any_tag : Value -> Try([Bare(Str), Other(Str, List(Value))], Error)
@@ -629,7 +649,7 @@ rec = |fields| Value.rec(fields) ?? Value.text("(not a record)")
 variant : Str, List(Value) -> Value
 variant = |name, args| Value.tag(name, args) ?? Value.text("(not a tag: ${name})")
 
-Order : { id : U64, note : [Missing, Present(Str)], coupon : [None, Some(Str)], prices : List(Str), paid : Bool }
+Order : { id : U64, note : [Missing, Present(Str)], coupon : [None, Some(Str)], prices : List(Decimal), paid : Bool }
 
 order : Value -> Try(Order, Error)
 order = |v| {
@@ -643,7 +663,7 @@ order = |v| {
 	})
 }
 
-expect Decode.one("{ id: 1, coupon: None, prices: [19.90], paid: True }", order) == Ok({ id: 1, note: Missing, coupon: None, prices: ["19.90"], paid: True })
+expect Decode.one("{ id: 1, coupon: None, prices: [19.90], paid: True }", order).map_ok(|o| o.prices.map(|d| d.to_str())) == Ok(["19.90"])
 expect Decode.one("{ id: 1, note: \"hi\", coupon: Some(\"X1\"), prices: [], paid: False }", order) == Ok({ id: 1, note: Present("hi"), coupon: Some("X1"), prices: [], paid: False })
 # A Maybe must be written; an optional field is never None.
 expect Decode.one("{ id: 1, prices: [], paid: True }", order) == Err(Decode({ code: "missing-field", reason: "missing field 'coupon'", path: "", detail: None }))

@@ -5,175 +5,176 @@ import haus.Encode
 import haus.JsonValue
 import haus.FromJson
 import haus.ToJson
+import haus.StdTime
 
 TimeJson := [].{
 
 	## haus type `./time#Day`.
-	Day : Str
+	Day : StdTime.Date
 
 	decode_day : Value -> Try(Day, Decode.Error)
 	decode_day = |v| Decode.within_depth(v, read_value_day)
 
 	read_value_day : Value -> Try(Day, Decode.Error)
-	read_value_day = |v| Decode.time("Date")(v)
+	read_value_day = |v| Decode.date(v)
 
 	encode_day : Day, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_day = |v, e| Encode.time("Date")(v, e)
+	encode_day = |v, e| Encode.date(v, e)
 
 	from_json_day : JsonValue -> Try(Day, Decode.Error)
 	from_json_day = |j| FromJson.within_depth(j, read_json_day, encode_day)
 
 	read_json_day : JsonValue -> Try(Day, Decode.Error)
-	read_json_day = |j| FromJson.time("Date")(j)
+	read_json_day = |j| FromJson.date(j)
 
 	to_json_day : Day, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_day = |v, e| ToJson.time(v, e)
+	to_json_day = |v, e| ToJson.date(v, e)
 
 	## haus type `./time#Clock`.
-	Clock : Str
+	Clock : StdTime.Time
 
 	decode_clock : Value -> Try(Clock, Decode.Error)
 	decode_clock = |v| Decode.within_depth(v, read_value_clock)
 
 	read_value_clock : Value -> Try(Clock, Decode.Error)
-	read_value_clock = |v| Decode.time("Time")(v)
+	read_value_clock = |v| Decode.time(v)
 
 	encode_clock : Clock, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_clock = |v, e| Encode.time("Time")(v, e)
+	encode_clock = |v, e| Encode.time(v, e)
 
 	from_json_clock : JsonValue -> Try(Clock, Decode.Error)
 	from_json_clock = |j| FromJson.within_depth(j, read_json_clock, encode_clock)
 
 	read_json_clock : JsonValue -> Try(Clock, Decode.Error)
-	read_json_clock = |j| FromJson.time("Time")(j)
+	read_json_clock = |j| FromJson.time(j)
 
 	to_json_clock : Clock, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_clock = |v, e| ToJson.time(v, e)
 
 	## haus type `./time#Local`.
-	Local : Str
+	Local : StdTime.DateTime
 
 	decode_local : Value -> Try(Local, Decode.Error)
 	decode_local = |v| Decode.within_depth(v, read_value_local)
 
 	read_value_local : Value -> Try(Local, Decode.Error)
-	read_value_local = |v| Decode.time("DateTime")(v)
+	read_value_local = |v| Decode.date_time(v)
 
 	encode_local : Local, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_local = |v, e| Encode.time("DateTime")(v, e)
+	encode_local = |v, e| Encode.date_time(v, e)
 
 	from_json_local : JsonValue -> Try(Local, Decode.Error)
 	from_json_local = |j| FromJson.within_depth(j, read_json_local, encode_local)
 
 	read_json_local : JsonValue -> Try(Local, Decode.Error)
-	read_json_local = |j| FromJson.time("DateTime")(j)
+	read_json_local = |j| FromJson.date_time(j)
 
 	to_json_local : Local, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_local = |v, e| ToJson.time(v, e)
+	to_json_local = |v, e| ToJson.date_time(v, e)
 
 	## haus type `./time#At`.
-	At : Str
+	At : StdTime.Instant
 
 	decode_at : Value -> Try(At, Decode.Error)
 	decode_at = |v| Decode.within_depth(v, read_value_at)
 
 	read_value_at : Value -> Try(At, Decode.Error)
-	read_value_at = |v| Decode.time("Instant")(v)
+	read_value_at = |v| Decode.instant(v)
 
 	encode_at : At, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_at = |v, e| Encode.time("Instant")(v, e)
+	encode_at = |v, e| Encode.instant(v, e)
 
 	from_json_at : JsonValue -> Try(At, Decode.Error)
 	from_json_at = |j| FromJson.within_depth(j, read_json_at, encode_at)
 
 	read_json_at : JsonValue -> Try(At, Decode.Error)
-	read_json_at = |j| FromJson.time("Instant")(j)
+	read_json_at = |j| FromJson.instant(j)
 
 	to_json_at : At, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_at = |v, e| ToJson.time(v, e)
+	to_json_at = |v, e| ToJson.instant(v, e)
 
 	## haus type `./time#Zoned`.
-	Zoned : Str
+	Zoned : StdTime.ZonedDateTime
 
 	decode_zoned : Value -> Try(Zoned, Decode.Error)
 	decode_zoned = |v| Decode.within_depth(v, read_value_zoned)
 
 	read_value_zoned : Value -> Try(Zoned, Decode.Error)
-	read_value_zoned = |v| Decode.time("ZonedDateTime")(v)
+	read_value_zoned = |v| Decode.zoned_date_time(v)
 
 	encode_zoned : Zoned, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_zoned = |v, e| Encode.time("ZonedDateTime")(v, e)
+	encode_zoned = |v, e| Encode.zoned_date_time(v, e)
 
 	from_json_zoned : JsonValue -> Try(Zoned, Decode.Error)
 	from_json_zoned = |j| FromJson.within_depth(j, read_json_zoned, encode_zoned)
 
 	read_json_zoned : JsonValue -> Try(Zoned, Decode.Error)
-	read_json_zoned = |j| FromJson.time("ZonedDateTime")(j)
+	read_json_zoned = |j| FromJson.zoned_date_time(j)
 
 	to_json_zoned : Zoned, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_zoned = |v, e| ToJson.time(v, e)
+	to_json_zoned = |v, e| ToJson.zoned_date_time(v, e)
 
 	## haus type `./time#Span`.
-	Span : Str
+	Span : StdTime.Duration
 
 	decode_span : Value -> Try(Span, Decode.Error)
 	decode_span = |v| Decode.within_depth(v, read_value_span)
 
 	read_value_span : Value -> Try(Span, Decode.Error)
-	read_value_span = |v| Decode.time("Duration")(v)
+	read_value_span = |v| Decode.duration(v)
 
 	encode_span : Span, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_span = |v, e| Encode.time("Duration")(v, e)
+	encode_span = |v, e| Encode.duration(v, e)
 
 	from_json_span : JsonValue -> Try(Span, Decode.Error)
 	from_json_span = |j| FromJson.within_depth(j, read_json_span, encode_span)
 
 	read_json_span : JsonValue -> Try(Span, Decode.Error)
-	read_json_span = |j| FromJson.time("Duration")(j)
+	read_json_span = |j| FromJson.duration(j)
 
 	to_json_span : Span, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_span = |v, e| ToJson.time(v, e)
+	to_json_span = |v, e| ToJson.duration(v, e)
 
 	## haus type `./time#Month`.
-	Month : Str
+	Month : StdTime.YearMonth
 
 	decode_month : Value -> Try(Month, Decode.Error)
 	decode_month = |v| Decode.within_depth(v, read_value_month)
 
 	read_value_month : Value -> Try(Month, Decode.Error)
-	read_value_month = |v| Decode.time("YearMonth")(v)
+	read_value_month = |v| Decode.year_month(v)
 
 	encode_month : Month, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_month = |v, e| Encode.time("YearMonth")(v, e)
+	encode_month = |v, e| Encode.year_month(v, e)
 
 	from_json_month : JsonValue -> Try(Month, Decode.Error)
 	from_json_month = |j| FromJson.within_depth(j, read_json_month, encode_month)
 
 	read_json_month : JsonValue -> Try(Month, Decode.Error)
-	read_json_month = |j| FromJson.time("YearMonth")(j)
+	read_json_month = |j| FromJson.year_month(j)
 
 	to_json_month : Month, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_month = |v, e| ToJson.time(v, e)
+	to_json_month = |v, e| ToJson.year_month(v, e)
 
 	## haus type `./time#Zone`.
-	Zone : Str
+	Zone : StdTime.TimeZone
 
 	decode_zone : Value -> Try(Zone, Decode.Error)
 	decode_zone = |v| Decode.within_depth(v, read_value_zone)
 
 	read_value_zone : Value -> Try(Zone, Decode.Error)
-	read_value_zone = |v| Decode.time("TimeZone")(v)
+	read_value_zone = |v| Decode.time_zone(v)
 
 	encode_zone : Zone, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_zone = |v, e| Encode.time("TimeZone")(v, e)
+	encode_zone = |v, e| Encode.time_zone(v, e)
 
 	from_json_zone : JsonValue -> Try(Zone, Decode.Error)
 	from_json_zone = |j| FromJson.within_depth(j, read_json_zone, encode_zone)
 
 	read_json_zone : JsonValue -> Try(Zone, Decode.Error)
-	read_json_zone = |j| FromJson.time("TimeZone")(j)
+	read_json_zone = |j| FromJson.time_zone(j)
 
 	to_json_zone : Zone, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_zone = |v, e| ToJson.time(v, e)
+	to_json_zone = |v, e| ToJson.time_zone(v, e)
 
 }

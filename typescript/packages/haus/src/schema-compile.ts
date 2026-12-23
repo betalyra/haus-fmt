@@ -36,6 +36,7 @@ import { unusedCodecs, type CodecWarning } from "./codec-ids.js"
 import * as h from "./schema.js"
 import { builder, isEnum, type Codec, type RuleCheck } from "./schema-build.js"
 import { deprecation, parseSchemaFile, type Attribute, type Builtin, type Definition, type Field, type Instance, type ParseSchemaOptions, type SchemaFile, type Type } from "./schema-file.js"
+import { UUID_ID } from "./uuid.js"
 import type { Value } from "./value.js"
 
 export type { Codec, RuleCheck } from "./schema-build.js"
@@ -101,9 +102,9 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
   const byId = codecsById(options.codecs ?? [])
   // Rules and codecs target named types without arguments, by id.
   const ruleFor = (inst: Instance): RuleCheck | undefined => (inst.args.length === 0 ? inst.definition.rule : undefined)
-  // The schemas without codecs: what every rule is handed (rules.md §2.3).
-  const plain = builder(new Map(), ruleFor, undefined)
-  const engine = byId.size === 0 ? plain : builder(byId, ruleFor, plain)
+  // The schemas without codecs or host unwraps: what every rule is handed (rules.md §2.3).
+  const plain = builder(new Map(), ruleFor, undefined, false, false)
+  const engine = byId.size === 0 && !file.typeIds.has(UUID_ID) ? plain : builder(byId, ruleFor, plain, false, true)
 
   const ruleChecks = new Map<Instance, ((value: Value, limits?: h.Limits) => string | undefined) | undefined>()
   const ruleOf = (inst: Instance): ((value: Value, limits?: h.Limits) => string | undefined) | undefined => {
@@ -226,7 +227,8 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
   const host = (id: string, type: string) => `h$.Host<H$, ${JSON.stringify(id)}, ${type}>`
   const builtinType = (name: Builtin): string => {
     switch (name) {
-      case "String": case "Decimal": return "string"
+      case "String": return "string"
+      case "Decimal": return "h$.Decimal"
       case "Bytes": return "Uint8Array"
       case "Bool": return "boolean"
       case "Int": case "Int64": case "UInt64": return "bigint"
@@ -239,7 +241,7 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
       case "builtin":
         return host(`prelude#${t.name}`, builtinType(t.name))
       case "std":
-        return host(`std/time#${t.name}`, "string")
+        return host(`std/time#${t.name}`, `h$.${t.name}`)
       case "array":
         return `ReadonlyArray<${print(t.item)}>`
       case "map":
@@ -287,7 +289,8 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
     const stream = d.template.stream ? "A stream: a file of values of this type.\n\n" : ""
     const from = own.has(d) ? "" : `From ${d.module ?? "another file"} (${d.id}).\n\n`
     const params = d.params.length ? `<H$, ${d.params.map(paramName).join(", ")}>` : "<H$ = {}>"
-    out.push(`${definitionDoc(d, from + stream)}${exported}type ${name}${params} = ${print(d.template.body)};\n`)
+    const body = d.id === UUID_ID ? "h$.Uuid" : print(d.template.body)
+    out.push(`${definitionDoc(d, from + stream)}${exported}type ${name}${params} = ${body};\n`)
     if (own.has(d) && d.params.length === 0) {
       const id = JSON.stringify(d.id)
       const lambda = d.template.stream ? `${name}<this["hosts"]>` : `h$.Host<this["hosts"], ${id}, ${name}<this["hosts"]>>`

@@ -179,8 +179,9 @@ The defaults keep the value: encoding what they decoded gives back an equal haus
 | `Bool` | `bool` | |
 | `Int`, `Int8` … `UInt64` | `int` | any size for `Int`; out of range is an error, never clamped |
 | `Float32`, `Float64` | `float` | the nearest value (binary32 rounded directly from the decimal), `nan`, `inf`; written in one spelling |
-| `Decimal` | `str`, the literal: `"19.90"`, `"1.5e3"` | `decimal.Decimal` can't tell `15e2` from `1.5e3`, so it is opt-in (codecs below); encoding also accepts a `Decimal` |
-| `Date`, `Instant`, … (std/time) | `str`, the checked text: `"2026-11-13"` | |
+| `Decimal` | `Decimal` (`NewType` over `str`, `"19.90"`, `"1.5e3"`) | build with `make_decimal` (exact normalized spelling, no normalizing); `decimal.Decimal` is opt-in (`decimal_as_decimal`) |
+| `Date`, `Time`, `DateTime`, `Instant`, `ZonedDateTime`, `Duration`, `YearMonth`, `TimeZone` (std/time) | distinct `NewType` over `str` (`"2026-11-13"`) | build with `make_date`, `make_time`, `make_date_time`, `make_instant`, `make_zoned_date_time`, `make_duration`, `make_year_month`, `make_time_zone` |
+| `Uuid` (std/uuid) | `uuid.UUID` | lossless; always encoded as lowercase RFC 9562 text |
 | `Array a` | `tuple` | encoding accepts a `list` too |
 | `Map v` | `dict[str, V]` | |
 | `{ a: T, b?: T }` | `dict` | a missing optional field is a missing key, never `None`; `None` is never a value |

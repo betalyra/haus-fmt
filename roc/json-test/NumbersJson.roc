@@ -6,6 +6,7 @@ import haus.JsonValue
 import haus.FromJson
 import haus.ToJson
 import haus.Int
+import haus.Decimal
 
 NumbersJson := [].{
 
@@ -160,7 +161,7 @@ NumbersJson := [].{
 	to_json_f32 = |v, e| ToJson.f32(v, e)
 
 	## haus type `./numbers#Dec`.
-	Dec_ : Str
+	Dec_ : Decimal
 
 	decode_dec : Value -> Try(Dec_, Decode.Error)
 	decode_dec = |v| Decode.within_depth(v, read_value_dec)

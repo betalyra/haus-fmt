@@ -42,7 +42,7 @@ struct CodableTests {
 
     struct Order: Codable, Equatable {
         let id: Int
-        let placed: String
+        let placed: HausDate
         let total: HausNumber
         let weight: Double
         let ratio: Float
@@ -87,7 +87,8 @@ struct CodableTests {
         let type = try Self.schema.type("Order")
         let order = try type.decode(Order.self, fromText: Self.orderText)
         #expect(order.id == 16)
-        #expect(order.placed == "2026-11-13")
+        #expect(order.placed == HausDate(rawValue: "2026-11-13"))
+        #expect(order.placed.rawValue == "2026-11-13")
         #expect(order.total.literal == "19.90")
         #expect(order.weight == 0.1)
         #expect(order.ratio == 0.1)
@@ -312,6 +313,252 @@ struct CodableTests {
             ["Shipped", "URL", "HTTPError", "NaN", "A", "UserId", "ID2"].map(caseName) == [
                 "shipped", "url", "httpError", "naN", "a", "userId", "id2",
             ])
+    }
+
+    // ── R8: distinct default host types & opt-in lossy codecs ───
+
+    @Test func strictHausNumberAndDecimal() throws {
+        // Exact normalized spellings are accepted by make(_:) and init?(rawValue:).
+        for good in ["0", "-0", "19.90", "19.9", "1e5", "1e-5", "1e0", "255", "-1234.560"] {
+            let n = try HausNumber.make(good)
+            #expect(n.rawValue == good)
+            #expect(n.literal == good)
+            #expect(HausNumber(rawValue: good) == n)
+            #expect(HausDecimal(rawValue: good) == n)
+        }
+        // Scale and notation stay distinct (spec §2).
+        #expect(try HausNumber.make("19.90") != HausNumber.make("19.9"))
+        #expect(try HausNumber.make("1e2") != HausNumber.make("100"))
+        #expect(try HausNumber.make("15e2") != HausNumber.make("1.5e3"))
+        #expect(try HausNumber.make("-0") != HausNumber.make("0"))
+
+        // Non-normalized spellings and invalid literals are rejected (no normalizing).
+        for bad in ["1E+05", "1e+5", "1e05", "1e-0", "1_000", "0xFF", "0b101", "01", ".5", "+1", "1.", "", "abc"] {
+            #expect(HausNumber(rawValue: bad) == nil, "\(bad)")
+            let err = #expect(throws: HausError.self, "\(bad)") { try HausNumber.make(bad) }
+            #expect(err?.code == .invalidNumber, "\(bad)")
+        }
+    }
+
+    @Test func timeWrapperTypes() throws {
+        // All 8 std/time RawRepresentable structs: strict validation, no normalizing,
+        // exact haus equality, schema round-trip, and Foundation JSON Codable.
+        struct AllTime: Codable, Equatable {
+            let date: HausDate
+            let time: HausTime
+            let dateTime: HausDateTime
+            let instant: HausInstant
+            let zoned: HausZonedDateTime
+            let duration: HausDuration
+            let yearMonth: HausYearMonth
+            let zone: HausTimeZone
+            let maybeDate: HausDate?
+            let secretInstant: Secret<HausInstant>
+        }
+
+        let schema = try HausSchema(
+            parsing: """
+                import std/time (Date, Time, DateTime, Instant, ZonedDateTime, Duration, YearMonth, TimeZone)
+                type AllTime = {
+                  date: Date,
+                  time: Time,
+                  dateTime: DateTime,
+                  instant: Instant,
+                  zoned: ZonedDateTime,
+                  duration: Duration,
+                  yearMonth: YearMonth,
+                  zone: TimeZone,
+                  maybeDate: Maybe Date,
+                  secretInstant: Secret Instant,
+                }
+                """)
+        let allType = try schema.type("AllTime")
+        let text = #"""
+            {
+              date: Date("0000-02-29"),
+              time: Time("14:30:00.250"),
+              dateTime: DateTime("2026-11-09T14:30:00.000"),
+              instant: Instant("2026-11-09T14:30:00.250+00:00"),
+              zoned: ZonedDateTime("2027-03-29T10:00:00+01:00[Foo/Bar]"),
+              duration: Duration("PT0.000S"),
+              yearMonth: YearMonth("0000-01"),
+              zone: TimeZone("Europe/Lisbon"),
+              maybeDate: Some(Date("2026-11-13")),
+              secretInstant: Instant("2026-11-09T14:30:00Z"),
+            }
+            """#
+        let decoded = try allType.decode(AllTime.self, fromText: text)
+        #expect(decoded.date == (try HausDate.make("0000-02-29")))
+        #expect(decoded.time == (try HausTime.make("14:30:00.250")))
+        #expect(decoded.dateTime == (try HausDateTime.make("2026-11-09T14:30:00.000")))
+        #expect(decoded.instant == (try HausInstant.make("2026-11-09T14:30:00.250+00:00")))
+        #expect(decoded.zoned == (try HausZonedDateTime.make("2027-03-29T10:00:00+01:00[Foo/Bar]")))
+        #expect(decoded.duration == (try HausDuration.make("PT0.000S")))
+        #expect(decoded.yearMonth == (try HausYearMonth.make("0000-01")))
+        #expect(decoded.zone == (try HausTimeZone.make("Europe/Lisbon")))
+        #expect(decoded.maybeDate == HausDate(rawValue: "2026-11-13"))
+        #expect(decoded.secretInstant.reveal() == HausInstant(rawValue: "2026-11-09T14:30:00Z"))
+
+        // Round-trips losslessly (exact spelling preserved).
+        #expect(try allType.encode(decoded, revealSecrets: true) == revealed(allType.decode(parse(text))))
+
+        // Exact spelling equality: .250 != .25, Z != +00:00, PT0S != PT0.000S.
+        #expect(try HausTime("14:30:00.250") != HausTime("14:30:00.25"))
+        #expect(try HausInstant("2026-11-09T14:30:00Z") != HausInstant("2026-11-09T14:30:00+00:00"))
+        #expect(try HausDuration("PT0S") != HausDuration("PT0.000S"))
+
+        // Invalid spellings rejected by init(_:), make(_:), and init?(rawValue:).
+        #expect(HausDate(rawValue: "2026-02-29") == nil)
+        #expect((#expect(throws: HausError.self) { try HausDate("2026-02-29") })?.code == .invalidTime)
+        #expect(HausTime(rawValue: "23:59:60") == nil)
+        #expect(HausDateTime(rawValue: "2026-11-09T14:30:00Z") == nil)
+        #expect(HausInstant(rawValue: "2026-11-09T14:30:00-00:00") == nil)
+        #expect(HausZonedDateTime(rawValue: "2024-01-01T00:00:00Z[Z]") == nil)
+        #expect(HausDuration(rawValue: "-PT0S") == nil)
+        #expect(HausYearMonth(rawValue: "2026-13") == nil)
+        #expect(HausTimeZone(rawValue: "Z") == nil)
+
+        // Plain String is rejected for std/time fields (distinct default host types).
+        struct PlainDate: Codable { let date: String }
+        let strErr = #expect(throws: HausError.self) { try allType.decode(PlainDate.self, fromText: text) }
+        #expect(strErr?.code == .typeMismatch && strErr?.path == "$.date")
+
+        // Mismatched std/time wrapper is rejected.
+        struct WrongTime: Codable { let date: HausInstant }
+        let wrongErr = #expect(throws: HausError.self) { try allType.decode(WrongTime.self, fromText: text) }
+        #expect(wrongErr?.code == .typeMismatch && wrongErr?.path == "$.date")
+
+        // Foundation JSONEncoder/JSONDecoder round-trip and validation.
+        let json = try JSONEncoder().encode(try HausDate("2026-11-13"))
+        #expect(try JSONDecoder().decode(HausDate.self, from: json) == HausDate("2026-11-13"))
+        #expect(throws: HausError.self) { try JSONDecoder().decode(HausDate.self, from: Data(#""2026-02-29""#.utf8)) }
+    }
+
+    @Test func uuidDefaultHostType() throws {
+        struct Item: Codable, Equatable {
+            let id: UUID
+            let aliasId: UUID
+            let optional: UUID?
+            let secret: Secret<UUID>
+            let list: [UUID]
+        }
+
+        let schema = try HausSchema(
+            parsing: """
+                import std/uuid (Uuid)
+                type AliasId = Uuid
+                type Item = {
+                  id: Uuid,
+                  aliasId: AliasId,
+                  optional: Maybe Uuid,
+                  secret: Secret Uuid,
+                  list: Array Uuid,
+                }
+                """)
+        let itemType = try schema.type("Item")
+        let lower = "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"
+        let nilUuid = "00000000-0000-0000-0000-000000000000"
+        let maxUuid = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        let text = #"""
+            {
+              id: Uuid("\#(lower)"),
+              aliasId: Uuid("\#(nilUuid)"),
+              optional: Some(Uuid("\#(maxUuid)")),
+              secret: Uuid("\#(lower)"),
+              list: [Uuid("\#(lower)"), Uuid("\#(maxUuid)")],
+            }
+            """#
+        let item = try itemType.decode(Item.self, fromText: text)
+        #expect(item.id == UUID(uuidString: lower))
+        #expect(item.aliasId == UUID(uuidString: nilUuid))
+        #expect(item.optional == UUID(uuidString: maxUuid))
+        #expect(item.secret.reveal() == UUID(uuidString: lower))
+        #expect(item.list == [UUID(uuidString: lower)!, UUID(uuidString: maxUuid)!])
+
+        // Encoder MUST write lowercase hex (Foundation's UUID.uuidString is uppercase).
+        let encoded = try itemType.encode(item, revealSecrets: true)
+        #expect(encoded == revealed(try itemType.decode(parse(text))))
+        var revealOpts = FormatOptions(layout: .compact)
+        revealOpts.revealSecrets = true
+        let printed = try itemType.stringify(item, revealOpts)
+        #expect(printed.contains(#"Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")"#))
+        #expect(printed.contains(#"Uuid("ffffffff-ffff-ffff-ffff-ffffffffffff")"#))
+        #expect(!printed.contains("0190C7A8"))
+
+        // Plain String is rejected for std/uuid#Uuid.
+        struct PlainId: Codable { let id: String }
+        let err = #expect(throws: HausError.self) { try itemType.decode(PlainId.self, fromText: text) }
+        #expect(err?.code == .typeMismatch && err?.path == "$.id")
+    }
+
+    @Test func optInLossyFoundationCodecs() throws {
+        // DecimalAsDecimal (lossy: drops scale, -0, notation)
+        struct Prices: Codable, Equatable {
+            let a: Decimal
+            let b: Decimal
+            let c: Decimal
+        }
+        let decSchema = try HausSchema(parsing: "type Prices = { a: Decimal, b: Decimal, c: Decimal }")
+            .with(codec: DecimalAsDecimal())
+        let pricesType = try decSchema.type("Prices")
+        let prices = try pricesType.decode(Prices.self, fromText: "{ a: 19.90, b: -0, c: 1.5e3 }")
+        #expect(prices.a == Decimal(string: "19.9")!)
+        #expect(prices.b == Decimal(0))
+        #expect(prices.c == Decimal(1500))
+        let encodedPrices = try pricesType.encode(prices)
+        #expect(encodedPrices == (try parse("{ a: 19.9, b: 0, c: 1500 }")))
+
+        // Out-of-range exponent rejected with codec-rejected; NaN rejected on encode with cannot-encode.
+        let overflow = #expect(throws: HausError.self) {
+            try pricesType.decode(Prices.self, fromText: "{ a: 1e200, b: 0, c: 0 }")
+        }
+        #expect(overflow?.code == .codecRejected && overflow?.path == "$.a" && overflow?.type == "prelude#Decimal")
+        let nanErr = #expect(throws: HausError.self) {
+            try pricesType.encode(Prices(a: .nan, b: 0, c: 0))
+        }
+        #expect(nanErr?.code == .cannotEncode && nanErr?.path == "$.a")
+
+        // InstantAsDate (lossy: offset -> Z, Double precision)
+        struct Log: Codable, Equatable {
+            let at: Date
+            let epoch: Date
+            let early: Date
+        }
+        let timeSchema = try HausSchema(
+            parsing: "import std/time (Instant)\ntype Log = { at: Instant, epoch: Instant, early: Instant }"
+        ).with(codec: InstantAsDate())
+        let logType = try timeSchema.type("Log")
+        let log = try logType.decode(
+            Log.self,
+            fromText: #"""
+                {
+                  at: Instant("2026-11-09T14:30:00.250+01:00"),
+                  epoch: Instant("1970-01-01T00:00:00Z"),
+                  early: Instant("0000-02-29T00:00:00Z"),
+                }
+                """#)
+        #expect(log.epoch == Date(timeIntervalSince1970: 0))
+        let encodedLog = try logType.encode(log)
+        #expect(
+            encodedLog
+                == (try parse(
+                    #"""
+                    {
+                      at: Instant("2026-11-09T13:30:00.25Z"),
+                      epoch: Instant("1970-01-01T00:00:00Z"),
+                      early: Instant("0000-02-29T00:00:00Z"),
+                    }
+                    """#)))
+
+        // Dates outside 0000-9999 are rejected on encode with cannot-encode.
+        let outOfRange = #expect(throws: HausError.self) {
+            try logType.encode(
+                Log(
+                    at: Date(timeIntervalSince1970: 300_000_000_000),
+                    epoch: Date(timeIntervalSince1970: 0),
+                    early: Date(timeIntervalSince1970: 0)))
+        }
+        #expect(outOfRange?.code == .cannotEncode && outOfRange?.path == "$.at")
     }
 }
 

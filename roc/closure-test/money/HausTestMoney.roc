@@ -6,6 +6,7 @@ import haus.JsonValue
 import haus.FromJson
 import haus.ToJson
 import haus.Int
+import haus.Decimal
 
 HausTestMoney := [].{
 
@@ -13,7 +14,7 @@ HausTestMoney := [].{
 	## application has a codec for Money.
 	##
 	## haus type `@haus-test/money@1#Money`.
-	Money : { amount : Str, currency : Str }
+	Money : { amount : Decimal, currency : Str }
 
 	decode_money : Value -> Try(Money, Decode.Error)
 	decode_money = |v| Decode.within_depth(v, read_value_money)

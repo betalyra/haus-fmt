@@ -70,10 +70,10 @@ Typed := [].{
 	read_value_root : Value -> Try(Root, Decode.Error)
 	read_value_root = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ id: Decode.field(fs, "id", Decode.int)?, customer: Decode.field(fs, "customer", read_value_user_id)?, placed: Decode.field(fs, "placed", |x2| Decode.codec(x2, "std/time#Date", Decode.time("Date"), CivilDate.decode))?, total: Decode.field(fs, "total", |x3| Decode.codec(x3, "@haus-fmt/money@1#Money", HausFmtMoney.read_value_money, Cents.decode))?, deliver_to: Decode.field(fs, "deliverTo", |x4| Decode.codec(x4, "@haus-fmt/geo@1#LatLng", HausFmtGeo.read_value_lat_lng, GeoJson.decode))?, status: Decode.field(fs, "status", read_value_status)? })
+		Ok({ id: Decode.field(fs, "id", Decode.int)?, customer: Decode.field(fs, "customer", read_value_user_id)?, placed: Decode.field(fs, "placed", |x2| Decode.codec(x2, "std/time#Date", Decode.date, CivilDate.decode))?, total: Decode.field(fs, "total", |x3| Decode.codec(x3, "@haus-fmt/money@1#Money", HausFmtMoney.read_value_money, Cents.decode))?, deliver_to: Decode.field(fs, "deliverTo", |x4| Decode.codec(x4, "@haus-fmt/geo@1#LatLng", HausFmtGeo.read_value_lat_lng, GeoJson.decode))?, status: Decode.field(fs, "status", read_value_status)? })
 	}
 
 	encode_root : Root, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_root = |v, e| Encode.record(e, [("id", Encode.required(v.id, Encode.int)), ("customer", Encode.required(v.customer, encode_user_id)), ("placed", Present(|e5| Encode.time("Date")(CivilDate.encode(v.placed), e5))), ("total", Present(|e6| HausFmtMoney.encode_money(Cents.encode(v.total), e6))), ("deliverTo", Present(|e7| HausFmtGeo.encode_lat_lng(GeoJson.encode(v.deliver_to), e7))), ("status", Encode.required(v.status, encode_status))])
+	encode_root = |v, e| Encode.record(e, [("id", Encode.required(v.id, Encode.int)), ("customer", Encode.required(v.customer, encode_user_id)), ("placed", Present(|e5| Encode.date(CivilDate.encode(v.placed), e5))), ("total", Present(|e6| HausFmtMoney.encode_money(Cents.encode(v.total), e6))), ("deliverTo", Present(|e7| HausFmtGeo.encode_lat_lng(GeoJson.encode(v.deliver_to), e7))), ("status", Encode.required(v.status, encode_status))])
 
 }

@@ -26,6 +26,8 @@ pub const files = @import("files.zig");
 pub const values = @import("values.zig");
 /// Codecs this binding ships: std/time as Zig values (spec §13.4).
 pub const codecs = @import("codecs.zig");
+/// Distinct lossless default host types for Decimal, std/time, and Uuid (spec §13.4, R8).
+pub const host = @import("host.zig");
 /// The official packages' files and the standard modules' schemas, built
 /// in (packages.md §3, spec §13.2).
 pub const official = @import("official.zig");
@@ -44,6 +46,16 @@ pub const StreamReader = stream.StreamReader;
 pub const Layout = write.Layout;
 pub const FormatOptions = write.FormatOptions;
 pub const Decoded = decoding.Decoded;
+pub const Decimal = host.Decimal;
+pub const Date = host.Date;
+pub const Time = host.Time;
+pub const DateTime = host.DateTime;
+pub const Instant = host.Instant;
+pub const ZonedDateTime = host.ZonedDateTime;
+pub const Duration = host.Duration;
+pub const YearMonth = host.YearMonth;
+pub const TimeZone = host.TimeZone;
+pub const Uuid = host.Uuid;
 pub const Codec = decoding.Codec;
 pub const AnyCodec = decoding.AnyCodec;
 pub const Codecs = decoding.Codecs;
@@ -176,6 +188,7 @@ test {
     _ = packages;
     _ = files;
     _ = codecs;
+    _ = host;
     _ = official;
     _ = values;
     _ = rulelang;
