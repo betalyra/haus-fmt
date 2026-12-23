@@ -347,6 +347,9 @@ class Lexer {
   private quoteAt = -1
   constructor(readonly text: string, readonly fail: Fail) {
     this.pos = text.startsWith("\ufeff") ? 1 : 0
+    if (text.startsWith("#haus", this.pos)) {
+      fail("version-directive", "this file starts with a #haus version directive: it needs a newer version of haus", this.pos)
+    }
     this.data = new Parser(text, START, DEFAULT_LIMITS)
   }
 

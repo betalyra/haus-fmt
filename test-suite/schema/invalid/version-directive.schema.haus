@@ -1,3 +1,3 @@
 #haus 2
-// The version directive is a rule of data files: in a schema file, #haus is a syntax error (spec §14).
+// A schema file starting with #haus is a version directive for a later schema/rule edition (spec §10, §14).
 type A = Int

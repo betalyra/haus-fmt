@@ -425,11 +425,7 @@ let check_names (defs : def list) (tops : Rule_ast.top list) =
 let parse (text : string) : file =
   P.check_utf8 text;
   let st = P.make Limits.default text in
-  if P.byte_at st 0 = 0xEF && P.byte_at st 1 = 0xBB && P.byte_at st 2 = 0xBF then begin
-    st.pos <- 3;
-    st.col <- 2
-  end;
-  if at st '#' then syntax st "a schema file has no version directive";
+  P.start st;
   let _ = P.ws st in
   let rec go imports defs tops seq =
     if P.eof st then begin

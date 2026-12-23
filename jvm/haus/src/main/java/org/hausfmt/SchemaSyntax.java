@@ -174,6 +174,10 @@ final class SchemaSyntax {
     if (src.startsWith("﻿")) {
       p.pos = 1;
     }
+    if (src.startsWith("#haus", p.pos)) {
+      throw new Fail(p.pos, ErrorCode.VERSION_DIRECTIVE,
+          "the file starts with a version directive: it needs a newer version of haus");
+    }
     File f = p.file();
     RuleNames.check(f);
     return f;

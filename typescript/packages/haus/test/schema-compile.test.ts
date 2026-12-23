@@ -357,6 +357,17 @@ describe("comments, whitespace and strings are those of data files (spec §14)",
     expect(() => parseSchemaFile("\ufeff// a\tb\r\ntype A = Int\r\n")).not.toThrow()
   })
 
+  it("#haus at the start of a schema file (after an optional BOM) is version-directive (spec §10, §14)", () => {
+    expect(codeAt("#haus 2\ntype A = Int")).toEqual(["version-directive", 1, 1])
+    expect(codeAt("#haus2\ntype A = Int")).toEqual(["version-directive", 1, 1])
+    expect(codeAt("#hausfoo\ntype A = Int")).toEqual(["version-directive", 1, 1])
+    expect(codeAt("\ufeff#haus 2\ntype A = Int")).toEqual(["version-directive", 1, 2])
+    expect(codeAt("#not-haus\ntype A = Int")).toEqual(["schema-syntax", 1, 1])
+    expect(codeAt(" #haus 2\ntype A = Int")).toEqual(["schema-syntax", 1, 2])
+    expect(codeAt("// comment\n#haus 2\ntype A = Int")).toEqual(["schema-syntax", 2, 1])
+    expect(codeAt("@deprecated(#haus 2)\ntype A = Int")).toEqual(["expected-value", 1, 13])
+  })
+
   it("a file path has no ~ (grammar path); a package's version may (finding #30)", () => {
     const syntax = (code: string, column: number) => expect.objectContaining({ code, line: 1, column })
     expect(() => parseSchemaFile("import ./a~b (A)\ntype T = A")).toThrow(syntax("schema-syntax", 11))

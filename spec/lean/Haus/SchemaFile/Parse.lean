@@ -444,17 +444,39 @@ def items : Nat → Parsed → P Parsed
 
 end Parse
 
-/-- A schema file's imports and definitions, or the first error (spec §14). -/
+/-- A schema file's imports and definitions, or the first error (spec §14).
+A leading byte order mark is skipped. If the text immediately after it starts
+with `#haus`, it is a version directive for a later schema/rule edition
+(`version-directive` at 1:1, or 1:2 after BOM, matching `Parser.parse`). -/
 def parse (input : Text) : Except Parser.Error Parsed :=
   let t := match input with
-    | '﻿' :: r => r
+    | '\uFEFF' :: r => r
     | r => r
-  (Parse.items (t.length + 1) ⟨[], []⟩).run' t |>.map fun p => ⟨p.imports.reverse, p.defs.reverse⟩
+  ((Parse.items (t.length + 1) ⟨[], []⟩).run' t |>.map fun p => ⟨p.imports.reverse, p.defs.reverse⟩).mapError
+    (Parser.directive t)
 
 private def codeOf (src : String) : Option Code :=
   match parse src.toList with
   | .error e => some e.code
   | .ok _ => none
+
+-- Version directives (spec §10, §14): `#haus` at byte 0 (after optional BOM) is `version-directive`.
+#guard codeOf "#haus 2\ntype A = Int" == some .versionDirective
+#guard codeOf "\uFEFF#haus 2\ntype A = Int" == some .versionDirective
+#guard codeOf "#haus2\ntype A = Int" == some .versionDirective
+#guard codeOf "#hausfoo" == some .versionDirective
+#guard codeOf "#haus" == some .versionDirective
+#guard (match parse "#haus 2\ntype A = Int".toList with
+  | .error e => e.code == .versionDirective && e.remaining == "#haus 2\ntype A = Int".length
+  | .ok _ => false)
+#guard (match parse "\uFEFF#haus 2\ntype A = Int".toList with
+  | .error e => e.code == .versionDirective && e.remaining == "#haus 2\ntype A = Int".length
+  | .ok _ => false)
+#guard codeOf "#not-haus\ntype A = Int" == some .schemaSyntax
+#guard codeOf " #haus 2\ntype A = Int" == some .schemaSyntax
+#guard codeOf "// c\n#haus 2\ntype A = Int" == some .schemaSyntax
+#guard codeOf "@deprecated(#haus 2)\ntype A = Int" == some .expectedValue
+#guard codeOf "// c\n@deprecated(#haus 2)\ntype A = Int" == some .expectedValue
 
 #guard codeOf "type A = { @deprecated (\"x\") x: Int }" == some .attributeSpace
 #guard codeOf "type A = { @deprecated(1) x: Int }" == some .attributeArguments

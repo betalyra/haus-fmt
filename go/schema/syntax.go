@@ -177,6 +177,10 @@ func parseText(src string) (*file, *synErr) {
 	if strings.HasPrefix(src, "\uFEFF") {
 		p.pos = 3
 	}
+	if strings.HasPrefix(src[p.pos:], "#haus") {
+		return nil, failAt(p.pos, haus.CodeVersionDirective,
+			"the file starts with a version directive: it needs a newer version of haus")
+	}
 	f, err := p.file()
 	// A capture, parameter or binder named like a definition of the file,
 	// also one after it, is a syntax error (spec/rules.md §3.1): the first

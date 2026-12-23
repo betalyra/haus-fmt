@@ -407,6 +407,22 @@ fn comments_whitespace_and_strings_are_those_of_data_files() {
 }
 
 #[test]
+fn version_directive_in_schema_files() {
+    for (schema, code, at) in [
+        ("#haus 2\ntype A = Int", "version-directive", (1, 1)),
+        ("#haus2\ntype A = Int", "version-directive", (1, 1)),
+        ("#hausfoo\ntype A = Int", "version-directive", (1, 1)),
+        ("\u{feff}#haus 2\ntype A = Int", "version-directive", (1, 2)),
+        ("#not-haus\ntype A = Int", "schema-syntax", (1, 1)),
+        (" #haus 2\ntype A = Int", "schema-syntax", (1, 2)),
+        ("// comment\n#haus 2\ntype A = Int", "schema-syntax", (2, 1)),
+        ("@deprecated(#haus 2)\ntype A = Int", "expected-value", (1, 13)),
+    ] {
+        assert_eq!(code_at(schema), (code.to_string(), at), "{schema:?}");
+    }
+}
+
+#[test]
 fn quoted_keys_take_every_escape_of_data_strings() {
     let schema =
         Schema::parse(r#"type A = closed { "tab\there": Int, "cr\r": Int, "\u{1F600}": Int, "q\"\\": Int }"#).unwrap();

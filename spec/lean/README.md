@@ -25,7 +25,8 @@ and a reference parser that computes it.
 | [`Haus/SchemaFile/`](Haus/SchemaFile) | Schema files (spec §14): types as written, a reader for `.schema.haus` text, the checker of §14's static rules, instances of generic types and their resolved types (`load`: text to the environment decoding reads); the proofs that a checked file has finitely many instances (§9.10, with a bound) and that decoding with what `load` returns never fails because of the schema |
 | [`Haus/Schema/Secrets.lean`](Haus/Schema/Secrets.lean) | Encoding a secret (spec §15): refused without `revealSecrets` (`cannot-encode` at the first secret, `secretAt`), written in full with it (`encodeWith`), and completeness (`secretAt_none_noSecret`, `encodeWith_no_secret_leak`: no secret in a decoded value can slip past `secretAt` and leak without `revealSecrets`) |
 | [`Haus/Schema/Codec.lean`](Haus/Schema/Codec.lean) | Codecs (spec §13.4): a codec as a check on the value the schema decoded, and the laws of §13.4 proven once for every codec |
-| [`Haus/Version.lean`](Haus/Version.lean) | Versions (spec §10): `Extends old new`, with the JSON mappings, the hash, the default limits and the error codes |
+| [`Haus/Schema/Evolution.lean`](Haus/Schema/Evolution.lean) | Package SemVer & schema evolution (spec §13.3, `rules.md` §11): both directions of minor compatibility on `Schema.decode` (`older_decodes_newer`, `newer_decodes_older` with `ListedOnly`), Major-column tightness counterexamples, and a verified decidable SemVer checker (`checkMinor_sound`, `classifyBump`, conservative `classifyRuleChange`) |
+| [`Haus/Version.lean`](Haus/Version.lean) | Versions (spec §10, §13.2): `Extends old new` (JSON mappings, hash, default limits, error codes, `std/uuid`), `ExtendsExcept` for audited security & spec-bug carve-outs, and `extends_new_edition` showing Edition 2 / `std/time@2` additions preserve `Extends` unconditionally |
 | [`Haus/Json/`](Haus/Json) | The JSON mappings (spec §16): JSON as data and as text, base64 and hex, the JSON import, self-describing and schema-based JSON, and the proofs that they round-trip and are unique, that naming a record case's record changes nothing, that an older reader reads a newer writer's JSON (§13.3), and that the readers return no duplicate keys |
 | [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §6; `Compile.lean`, `Official.lean`): the built-in official packages, no `rules` field in a manifest, and the rules in each reached package's `schema.haus` loaded by the rule engine |
 | [`Main.lean`](Main.lean) | `haus-ref`, the parser, the layout writers, the schema-file reader and the decoders on the command line |
@@ -450,6 +451,22 @@ they were Lean definitions with checkers proven to compute them
 above (`codec_decode`, `codec_keeps`, `codec_decode_encode`), one spelling
 per UUID (`Uuid.one_spelling`) and a runner of their test vectors
 (`haus-rules`); those went with the rules they were about.
+
+**About schema evolution and versioning** (spec §10, §13.2, §13.3,
+`rules.md` §11), in [`Haus/Schema/Evolution.lean`](Haus/Schema/Evolution.lean)
+and [`Haus/Version.lean`](Haus/Version.lean). Reusing `Env.Minor`, `MinorTy`,
+and `Older` from [`Haus/Json/Evolution.lean`](Haus/Json/Evolution.lean), the
+same minor-compatibility relation covers both haus decoding and schema-based
+JSON:
+
+| Theorem | Says |
+|---|---|
+| `older_decodes_newer`, `older_decodes_newer_name` | Newer data, older reader (§13.3): when `env.Minor env'` and `decode env' t' v = .ok x'`, `decode env t v = .ok y` with `Older x' y` (new optional fields ignored, new variant tags decoded to `Typed.unknown`) |
+| `newer_decodes_older`, `newer_decodes_older_name` | Older data, newer reader (§13.3, `packages.versions.unlisted-reserved`): when `env.Minor env'`, `decode env t v = .ok x`, and `ListedOnly env t v`, `decode env' t' v = .ok x` with the exact same decoded value (`newer_decodes_older_needs_listedOnly` witnesses necessity of `ListedOnly`) |
+| `major_add_required_maybe_field`, `major_add_field_closed_record`, `major_add_tag_closed_variant`, `major_open_to_closed_record`, `major_open_to_closed_variant`, `major_closed_to_open_record`, `major_closed_to_open_variant`, `major_optional_to_required`, `major_required_to_optional`, `major_remove_required_field`, `major_remove_optional_field`, `major_remove_tag_closed`, `major_remove_tag_open`, `major_change_field_type`, `major_change_tag_payload` | Tightness of §13.3's Major column: concrete witnesses showing each major change breaks compatibility |
+| `checkMinor_sound`, `classifyBump_minor_sound`, `classifyPackageBump_minor_sound` | Verified, decidable SemVer checker (`checkMinor`, `classifyBump`, plus conservative `classifyRuleChange` ignoring `by`, `otherwise` messages, and examples while treating rule-logic changes as `.major` per `rules.md` §11): passing implies `old.Minor new` |
+| `ExtendsExcept.of_extends`, `ExtendsExcept.to_extends`, `ExtendsExcept.iff_extends`, `ExtendsExcept.refl`, `ExtendsExcept.trans`, `ExtendsExcept.mono` | Audited security & spec-bug carve-out (§10): `ExtendsExcept Bad old new` agrees with `Extends` outside `Bad`, reduces to `Extends` when `Bad = False`, and composes carve-outs by disjunction `B1 ∨ B2` |
+| `extends_new_edition` | Extending `schema` only where `old.schema` returns `none` (e.g. `#haus 2` schema editions rejected with `version-directive` by `SchemaFile.parse`, or `import std/time@2`) preserves `Extends` unconditionally |
 
 **About JSON** (spec §16), in [`Haus/Json/`](Haus/Json). JSON is modelled
 as data (`JSON`): numbers keep their text, and `JSON.Equiv` compares as §16

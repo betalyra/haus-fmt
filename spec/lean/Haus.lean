@@ -86,6 +86,7 @@ import Haus.Json.WellFormed
 import Haus.Json.Correct
 import Haus.Json.Fuel
 import Haus.Json.Evolution
+import Haus.Schema.Evolution
 import Haus.Json.NullFuel
 import Haus.Json.Readers
 import Haus.Pretty.BlockString

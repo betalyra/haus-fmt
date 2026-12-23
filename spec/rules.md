@@ -1297,6 +1297,12 @@ values a rule accepts is a major version (core §13.3), as a change to a
 closed type is. Messages, `by`, examples, and rewrites that keep the set are
 a patch.
 
+Breaking changes to the **rule language itself** (new keywords, revised
+semantics or stricter limits beyond core §10's narrow security carve-out)
+belong to per-file schema and rule editions (`#haus 2` at the start of a
+`.schema.haus` file, core §10, §14), leaving Edition 1 schemas and haus 1.x
+data unchanged.
+
 ## Appendix A. Batch format for differential runners
 
 *A testing interface, not a feature of the language.* Every implementation

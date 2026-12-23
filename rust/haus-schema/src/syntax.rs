@@ -323,6 +323,16 @@ struct State<'t> {
 }
 
 fn parse_file(text: &str, imported_spreads: bool, for_rules: bool) -> Result<File, Error> {
+    // Reserved for a version directive at the start of the file (after an optional BOM, spec §10, §14).
+    let start = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    if text[start..].starts_with("#haus") {
+        return Err(error(
+            text,
+            start,
+            Code::VersionDirective,
+            "the file starts with a version directive (#haus): it needs a newer version of haus",
+        ));
+    }
     // The first mistake of the file, read from its start: a lexical one (or
     // types nested too deep) only if the grammar has no complaint before it.
     // So the text is parsed up to it, never past it; types nested too deep

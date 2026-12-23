@@ -144,7 +144,7 @@ A bundle never carries an official package: a library whose schema imports one r
 ## 4. Manifests and package versions
 
 <!-- rule: packages.manifest.other-fields-ignored -->
-A manifest's fields other than `name` and `version` (core §13.3) are ignored, so later versions of this document can add some. The one exception is the field `rules` of draft 0.2: a manifest that has it is `package-manifest`, since rules are written in the package's `schema.haus` ([`rules.md`](rules.md)) and a package that still lists them would otherwise load with its rules unchecked.
+A manifest's fields other than `name` and `version` (core §13.3) are ignored, so later versions of this document can add some (for example, a minimum core `haus` version or a default schema `edition`). The one exception is the field `rules` of draft 0.2: a manifest that has it is `package-manifest`, since rules are written in the package's `schema.haus` ([`rules.md`](rules.md)) and a package that still lists them would otherwise load with its rules unchecked.
 
 <!-- rule: packages.version.check-manager -->
 **Package versions** (`package-version`): where a package read from files comes with a version of its package manager, implementations SHOULD check that it equals the manifest's `version`: the `version` of a `package.json` beside the package's `package.haus`, or Cargo's package version of a package crate (§3). The check catches publishing mistakes and doesn't change what a schema means. A package value has no such version (§3).

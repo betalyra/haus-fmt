@@ -493,7 +493,7 @@ const Reader = struct {
     // ── file ─────────────────────────────────────────────────
 
     fn file(r: *Reader) Error!void {
-        if (r.p.startsWith(r.p.pos, "\xEF\xBB\xBF")) r.p.pos += 3;
+        try r.p.fileStart();
         try r.ws();
         while (!r.eof()) {
             const w = r.wordAt(r.p.pos);
@@ -1843,4 +1843,40 @@ test "load a schema" {
     try std.testing.expectEqual(Code.@"unguarded-recursion", d.code);
     try std.testing.expectError(error.Haus, load(gpa, "type L a = < X (L (Array a)) | E >", .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"growing-recursion", d.code);
+}
+
+test "schema version directive" {
+    const gpa = std.testing.allocator;
+    var d: Diagnostic = .{};
+    try std.testing.expectError(error.Haus, load(gpa, "#haus 2\ntype A = Int", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"version-directive", d.code);
+    try std.testing.expectEqual(@as(u32, 1), d.line);
+    try std.testing.expectEqual(@as(u32, 1), d.column);
+
+    d = .{};
+    try std.testing.expectError(error.Haus, load(gpa, "\xEF\xBB\xBF#haus 2\ntype A = Int", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"version-directive", d.code);
+    try std.testing.expectEqual(@as(u32, 1), d.line);
+    try std.testing.expectEqual(@as(u32, 2), d.column);
+
+    for ([_][]const u8{ "#haus2\ntype A = Int", "#hausfoo\ntype A = Int" }) |text| {
+        d = .{};
+        try std.testing.expectError(error.Haus, load(gpa, text, .{ .diagnostic = &d }));
+        try std.testing.expectEqual(Code.@"version-directive", d.code);
+    }
+
+    for ([_][]const u8{
+        "#not-haus\ntype A = Int",
+        "\xEF\xBB\xBF#not-haus\ntype A = Int",
+        " #haus 2\ntype A = Int",
+        "// c\n#haus 2\ntype A = Int",
+    }) |text| {
+        d = .{};
+        try std.testing.expectError(error.Haus, load(gpa, text, .{ .diagnostic = &d }));
+        try std.testing.expectEqual(Code.@"schema-syntax", d.code);
+    }
+
+    d = .{};
+    try std.testing.expectError(error.Haus, load(gpa, "@deprecated(#haus 2)\ntype A = Int", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"expected-value", d.code);
 }
