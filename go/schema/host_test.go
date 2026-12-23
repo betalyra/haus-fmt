@@ -146,15 +146,15 @@ func TestParseTimeAndUuidStrict(t *testing.T) {
 		}
 	}
 
-	// Uuid: exact lowercase RFC 9562 only, no normalizing.
+	// UUID: exact lowercase RFC 9562 only, no normalizing.
 	for _, ok := range []string{
 		"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57",
 		"00000000-0000-0000-0000-000000000000",
 		"ffffffff-ffff-ffff-ffff-ffffffffffff",
 	} {
-		u, err := schema.ParseUuid(ok)
+		u, err := schema.ParseUUID(ok)
 		if err != nil || u.String() != ok || u.IsZero() {
-			t.Errorf("ParseUuid(%q): %v, %v", ok, u, err)
+			t.Errorf("ParseUUID(%q): %v, %v", ok, u, err)
 		}
 	}
 	for _, bad := range []string{
@@ -163,8 +163,8 @@ func TestParseTimeAndUuidStrict(t *testing.T) {
 		"0190c7a85b6e7d3f9a416c2e8f1b0d57",
 		"",
 	} {
-		if _, err := schema.ParseUuid(bad); err == nil {
-			t.Errorf("ParseUuid(%q) succeeded", bad)
+		if _, err := schema.ParseUUID(bad); err == nil {
+			t.Errorf("ParseUUID(%q) succeeded", bad)
 		}
 	}
 }
@@ -193,7 +193,7 @@ type U = Uuid
 		schema.DurationCodec,
 		schema.YearMonthCodec,
 		schema.TimeZoneCodec,
-		schema.UuidCodec,
+		schema.UUIDCodec,
 	))
 
 	// Decimal keeps exact spelling.
@@ -222,27 +222,27 @@ type U = Uuid
 		t.Error("EncodeFrom zero Instant succeeded")
 	}
 
-	// Uuid round-trips losslessly.
-	u, err := schema.Decode[schema.Uuid](mustType(t, s, "Uuid"), []byte(`Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")`))
+	// UUID round-trips losslessly.
+	u, err := schema.Decode[schema.UUID](mustType(t, s, "Uuid"), []byte(`Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")`))
 	if err != nil || u.String() != "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57" {
-		t.Fatalf("Decode Uuid: %v, %v", u, err)
+		t.Fatalf("Decode UUID: %v, %v", u, err)
 	}
 	v, err = schema.EncodeFrom(mustType(t, s, "Uuid"), u)
 	if err != nil || haus.Canonical(v) != `Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")` {
-		t.Fatalf("EncodeFrom Uuid: %v, %v", v, err)
+		t.Fatalf("EncodeFrom UUID: %v, %v", v, err)
 	}
 
 	// Text marshaling round-trips via encoding/json.
 	raw, err := json.Marshal(u)
 	if err != nil || string(raw) != `"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"` {
-		t.Fatalf("Marshal Uuid: %s, %v", raw, err)
+		t.Fatalf("Marshal UUID: %s, %v", raw, err)
 	}
-	var u2 schema.Uuid
+	var u2 schema.UUID
 	if err := json.Unmarshal(raw, &u2); err != nil || u2 != u {
-		t.Fatalf("Unmarshal Uuid: %v, %v", u2, err)
+		t.Fatalf("Unmarshal UUID: %v, %v", u2, err)
 	}
 	if err := json.Unmarshal([]byte(`"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57"`), &u2); err == nil {
-		t.Error("Unmarshal uppercase Uuid succeeded")
+		t.Error("Unmarshal uppercase UUID succeeded")
 	}
 
 	// Opt-in lossy InstantTime codec remains available.
@@ -256,9 +256,9 @@ type U = Uuid
 		t.Fatalf("InstantTime encode: %v, %v", v, err)
 	}
 	// Verify zero-value encode error code is cannot-encode.
-	_, err = schema.EncodeFrom(mustType(t, s, "Uuid"), schema.Uuid{})
+	_, err = schema.EncodeFrom(mustType(t, s, "Uuid"), schema.UUID{})
 	var he *haus.Error
 	if !errors.As(err, &he) || he.Code != haus.CodeCannotEncode {
-		t.Errorf("zero Uuid encode err = %v, want cannot-encode", err)
+		t.Errorf("zero UUID encode err = %v, want cannot-encode", err)
 	}
 }

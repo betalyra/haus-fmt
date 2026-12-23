@@ -9,7 +9,7 @@ import (
 // Default lossless host types for haus scalars whose values are exact text
 // (spec §13.4): [Decimal], the eight std/time types ([Date], [Time],
 // [DateTime], [Instant], [ZonedDateTime], [Duration], [YearMonth],
-// [TimeZone]), and [Uuid] (wrapped until Go 1.28 makes stdlib uuid available
+// [TimeZone]), and [UUID] (wrapped until Go 1.28 makes stdlib uuid available
 // at the module's minimum Go version).
 //
 // Each type is a distinct struct holding an unexported string, so values
@@ -83,10 +83,19 @@ func ParseDate(text string) (Date, error) {
 	return Date{text: text}, nil
 }
 
-func (d Date) String() string               { return d.text }
-func (d Date) IsZero() bool                 { return d.text == "" }
-func (d Date) Value() (haus.Value, error)   { return taggedHostValue("Date", d.text) }
+// String returns the exact haus Date spelling, or "" for the zero Date.
+func (d Date) String() string { return d.text }
+
+// IsZero reports whether d is the zero Date, which holds no value.
+func (d Date) IsZero() bool { return d.text == "" }
+
+// Value returns d as a Date(String) variant. It fails with cannot-encode on the zero Date.
+func (d Date) Value() (haus.Value, error) { return taggedHostValue("Date", d.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
 func (d Date) MarshalText() ([]byte, error) { return marshalHostText("Date", d.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseDate].
 func (d *Date) UnmarshalText(b []byte) error {
 	v, err := ParseDate(string(b))
 	if err == nil {
@@ -107,10 +116,19 @@ func ParseTime(text string) (Time, error) {
 	return Time{text: text}, nil
 }
 
-func (t Time) String() string               { return t.text }
-func (t Time) IsZero() bool                 { return t.text == "" }
-func (t Time) Value() (haus.Value, error)   { return taggedHostValue("Time", t.text) }
+// String returns the exact haus Time spelling, or "" for the zero Time.
+func (t Time) String() string { return t.text }
+
+// IsZero reports whether t is the zero Time, which holds no value.
+func (t Time) IsZero() bool { return t.text == "" }
+
+// Value returns t as a Time(String) variant. It fails with cannot-encode on the zero Time.
+func (t Time) Value() (haus.Value, error) { return taggedHostValue("Time", t.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
 func (t Time) MarshalText() ([]byte, error) { return marshalHostText("Time", t.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseTime].
 func (t *Time) UnmarshalText(b []byte) error {
 	v, err := ParseTime(string(b))
 	if err == nil {
@@ -131,10 +149,19 @@ func ParseDateTime(text string) (DateTime, error) {
 	return DateTime{text: text}, nil
 }
 
-func (d DateTime) String() string               { return d.text }
-func (d DateTime) IsZero() bool                 { return d.text == "" }
-func (d DateTime) Value() (haus.Value, error)   { return taggedHostValue("DateTime", d.text) }
+// String returns the exact haus DateTime spelling, or "" for the zero DateTime.
+func (d DateTime) String() string { return d.text }
+
+// IsZero reports whether d is the zero DateTime, which holds no value.
+func (d DateTime) IsZero() bool { return d.text == "" }
+
+// Value returns d as a DateTime(String) variant. It fails with cannot-encode on the zero DateTime.
+func (d DateTime) Value() (haus.Value, error) { return taggedHostValue("DateTime", d.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
 func (d DateTime) MarshalText() ([]byte, error) { return marshalHostText("DateTime", d.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseDateTime].
 func (d *DateTime) UnmarshalText(b []byte) error {
 	v, err := ParseDateTime(string(b))
 	if err == nil {
@@ -157,10 +184,19 @@ func ParseInstant(text string) (Instant, error) {
 	return Instant{text: text}, nil
 }
 
-func (i Instant) String() string               { return i.text }
-func (i Instant) IsZero() bool                 { return i.text == "" }
-func (i Instant) Value() (haus.Value, error)   { return taggedHostValue("Instant", i.text) }
+// String returns the exact haus Instant spelling, or "" for the zero Instant.
+func (i Instant) String() string { return i.text }
+
+// IsZero reports whether i is the zero Instant, which holds no value.
+func (i Instant) IsZero() bool { return i.text == "" }
+
+// Value returns i as an Instant(String) variant. It fails with cannot-encode on the zero Instant.
+func (i Instant) Value() (haus.Value, error) { return taggedHostValue("Instant", i.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
 func (i Instant) MarshalText() ([]byte, error) { return marshalHostText("Instant", i.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseInstant].
 func (i *Instant) UnmarshalText(b []byte) error {
 	v, err := ParseInstant(string(b))
 	if err == nil {
@@ -182,10 +218,19 @@ func ParseZonedDateTime(text string) (ZonedDateTime, error) {
 	return ZonedDateTime{text: text}, nil
 }
 
-func (z ZonedDateTime) String() string               { return z.text }
-func (z ZonedDateTime) IsZero() bool                 { return z.text == "" }
-func (z ZonedDateTime) Value() (haus.Value, error)   { return taggedHostValue("ZonedDateTime", z.text) }
+// String returns the exact haus ZonedDateTime spelling, or "" for the zero ZonedDateTime.
+func (z ZonedDateTime) String() string { return z.text }
+
+// IsZero reports whether z is the zero ZonedDateTime, which holds no value.
+func (z ZonedDateTime) IsZero() bool { return z.text == "" }
+
+// Value returns z as a ZonedDateTime(String) variant. It fails with cannot-encode on the zero ZonedDateTime.
+func (z ZonedDateTime) Value() (haus.Value, error) { return taggedHostValue("ZonedDateTime", z.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
 func (z ZonedDateTime) MarshalText() ([]byte, error) { return marshalHostText("ZonedDateTime", z.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseZonedDateTime].
 func (z *ZonedDateTime) UnmarshalText(b []byte) error {
 	v, err := ParseZonedDateTime(string(b))
 	if err == nil {
@@ -206,10 +251,19 @@ func ParseDuration(text string) (Duration, error) {
 	return Duration{text: text}, nil
 }
 
-func (d Duration) String() string               { return d.text }
-func (d Duration) IsZero() bool                 { return d.text == "" }
-func (d Duration) Value() (haus.Value, error)   { return taggedHostValue("Duration", d.text) }
+// String returns the exact haus Duration spelling, or "" for the zero Duration.
+func (d Duration) String() string { return d.text }
+
+// IsZero reports whether d is the zero Duration, which holds no value.
+func (d Duration) IsZero() bool { return d.text == "" }
+
+// Value returns d as a Duration(String) variant. It fails with cannot-encode on the zero Duration.
+func (d Duration) Value() (haus.Value, error) { return taggedHostValue("Duration", d.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
 func (d Duration) MarshalText() ([]byte, error) { return marshalHostText("Duration", d.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseDuration].
 func (d *Duration) UnmarshalText(b []byte) error {
 	v, err := ParseDuration(string(b))
 	if err == nil {
@@ -230,10 +284,19 @@ func ParseYearMonth(text string) (YearMonth, error) {
 	return YearMonth{text: text}, nil
 }
 
-func (y YearMonth) String() string               { return y.text }
-func (y YearMonth) IsZero() bool                 { return y.text == "" }
-func (y YearMonth) Value() (haus.Value, error)   { return taggedHostValue("YearMonth", y.text) }
+// String returns the exact haus YearMonth spelling, or "" for the zero YearMonth.
+func (y YearMonth) String() string { return y.text }
+
+// IsZero reports whether y is the zero YearMonth, which holds no value.
+func (y YearMonth) IsZero() bool { return y.text == "" }
+
+// Value returns y as a YearMonth(String) variant. It fails with cannot-encode on the zero YearMonth.
+func (y YearMonth) Value() (haus.Value, error) { return taggedHostValue("YearMonth", y.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
 func (y YearMonth) MarshalText() ([]byte, error) { return marshalHostText("YearMonth", y.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseYearMonth].
 func (y *YearMonth) UnmarshalText(b []byte) error {
 	v, err := ParseYearMonth(string(b))
 	if err == nil {
@@ -254,10 +317,19 @@ func ParseTimeZone(text string) (TimeZone, error) {
 	return TimeZone{text: text}, nil
 }
 
-func (z TimeZone) String() string               { return z.text }
-func (z TimeZone) IsZero() bool                 { return z.text == "" }
-func (z TimeZone) Value() (haus.Value, error)   { return taggedHostValue("TimeZone", z.text) }
+// String returns the exact haus TimeZone spelling, or "" for the zero TimeZone.
+func (z TimeZone) String() string { return z.text }
+
+// IsZero reports whether z is the zero TimeZone, which holds no value.
+func (z TimeZone) IsZero() bool { return z.text == "" }
+
+// Value returns z as a TimeZone(String) variant. It fails with cannot-encode on the zero TimeZone.
+func (z TimeZone) Value() (haus.Value, error) { return taggedHostValue("TimeZone", z.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
 func (z TimeZone) MarshalText() ([]byte, error) { return marshalHostText("TimeZone", z.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseTimeZone].
 func (z *TimeZone) UnmarshalText(b []byte) error {
 	v, err := ParseTimeZone(string(b))
 	if err == nil {
@@ -266,26 +338,35 @@ func (z *TimeZone) UnmarshalText(b []byte) error {
 	return err
 }
 
-// Uuid is a lossless std/uuid#Uuid value (RFC 9562 lowercase 8-4-4-4-12 text).
+// UUID is a lossless std/uuid#Uuid value (RFC 9562 lowercase 8-4-4-4-12 text).
 // It stays a distinct struct wrapper until Go 1.28 makes stdlib uuid available
-// at the module's minimum Go version. The zero Uuid holds no value ([Uuid.IsZero]).
-type Uuid struct{ text string }
+// at the module's minimum Go version. The zero UUID holds no value ([UUID.IsZero]).
+type UUID struct{ text string }
 
-// ParseUuid validates text against std/uuid#Uuid's rule (exact lowercase
+// ParseUUID validates text against std/uuid#Uuid's rule (exact lowercase
 // 8-4-4-4-12 hex spelling only, no normalizing).
-func ParseUuid(text string) (Uuid, error) {
-	if err := CheckUuid(text); err != nil {
-		return Uuid{}, err
+func ParseUUID(text string) (UUID, error) {
+	if err := CheckUUID(text); err != nil {
+		return UUID{}, err
 	}
-	return Uuid{text: text}, nil
+	return UUID{text: text}, nil
 }
 
-func (u Uuid) String() string               { return u.text }
-func (u Uuid) IsZero() bool                 { return u.text == "" }
-func (u Uuid) Value() (haus.Value, error)   { return taggedHostValue("Uuid", u.text) }
-func (u Uuid) MarshalText() ([]byte, error) { return marshalHostText("Uuid", u.text) }
-func (u *Uuid) UnmarshalText(b []byte) error {
-	v, err := ParseUuid(string(b))
+// String returns the exact haus UUID spelling, or "" for the zero UUID.
+func (u UUID) String() string { return u.text }
+
+// IsZero reports whether u is the zero UUID, which holds no value.
+func (u UUID) IsZero() bool { return u.text == "" }
+
+// Value returns u as a Uuid(String) variant. It fails with cannot-encode on the zero UUID.
+func (u UUID) Value() (haus.Value, error) { return taggedHostValue("Uuid", u.text) }
+
+// MarshalText implements [encoding.TextMarshaler].
+func (u UUID) MarshalText() ([]byte, error) { return marshalHostText("Uuid", u.text) }
+
+// UnmarshalText implements [encoding.TextUnmarshaler] with [ParseUUID].
+func (u *UUID) UnmarshalText(b []byte) error {
+	v, err := ParseUUID(string(b))
 	if err == nil {
 		*u = v
 	}
@@ -346,5 +427,5 @@ var (
 	DurationCodec      = NewCodec("std/time#Duration", decodeTaggedHost("Duration", ParseDuration), func(x Duration) (haus.Value, error) { return x.Value() })
 	YearMonthCodec     = NewCodec("std/time#YearMonth", decodeTaggedHost("YearMonth", ParseYearMonth), func(x YearMonth) (haus.Value, error) { return x.Value() })
 	TimeZoneCodec      = NewCodec("std/time#TimeZone", decodeTaggedHost("TimeZone", ParseTimeZone), func(x TimeZone) (haus.Value, error) { return x.Value() })
-	UuidCodec          = NewCodec("std/uuid#Uuid", decodeTaggedHost("Uuid", ParseUuid), func(x Uuid) (haus.Value, error) { return x.Value() })
+	UUIDCodec          = NewCodec("std/uuid#Uuid", decodeTaggedHost("Uuid", ParseUUID), func(x UUID) (haus.Value, error) { return x.Value() })
 )
