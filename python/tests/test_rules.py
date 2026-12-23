@@ -6,6 +6,7 @@ the field `rules` of packages.md 0.2 is `package-manifest`."""
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -127,13 +128,16 @@ def test_an_inner_codec_never_changes_what_an_outer_rule_sees() -> None:
 
 
 def test_std_uuid_is_a_standard_module_with_its_rule() -> None:
-    """core §13.2: `Uuid` of std/uuid, a variant with a rule; its id is `std/uuid#Uuid`."""
+    """core §13.2: `Uuid` of std/uuid, decoded as stdlib `uuid.UUID` with its rule; its id is `std/uuid#Uuid`."""
     s = haus.compile("import std/uuid (Uuid)\ntype T = { id: Uuid }")
     assert s["Uuid"].id == "std/uuid#Uuid"
     value = '{ id: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57") }'
-    assert s.decode("T", value) == {"id": Tagged("Uuid", ("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57",))}
+    expected = UUID("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")
+    assert s.decode("T", value) == {"id": expected}
+    assert s["T"].canonical({"id": expected}) == '{id:Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")}'
     json = '{"id":{"_tag":"Uuid","value":"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"}}'
     assert s["T"].to_json(s.decode("T", value)) == json
+    assert s["T"].from_json(json) == {"id": expected}
     with pytest.raises(HausDecodeError) as e:
         s.decode("T", '{ id: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57") }')
     assert (e.value.code, e.value.path, e.value.type) == ("rule-rejected", ("id",), "std/uuid#Uuid")

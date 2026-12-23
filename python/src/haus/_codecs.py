@@ -13,11 +13,13 @@ from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from ._decode import Codec
+from ._host import Date, Instant
+from ._host import Decimal as HausDecimal
 
 _FRACTION: Final = re.compile(r"(\.[0-9]{6})[0-9]+")
 
 
-def _to_decimal(value: str) -> Decimal:
+def _to_decimal(value: HausDecimal) -> Decimal:
     try:
         return Decimal(value)
     except InvalidOperation:
@@ -38,25 +40,25 @@ decimal_as_decimal: Final[Codec[Decimal]] = Codec("prelude#Decimal", _to_decimal
 (`Decimal("19.90") == Decimal("19.9")`), unlike haus (§3)."""
 
 
-def _from_date(value: object) -> object:
+def _from_date(value: object) -> Date:
     if not isinstance(value, dt.date) or isinstance(value, dt.datetime):
         raise TypeError("expected a datetime.date")
-    return value.isoformat()
+    return Date(value.isoformat())
 
 
 date_as_date: Final[Codec[dt.date]] = Codec("std/time#Date", dt.date.fromisoformat, _from_date)
 """std/time `Date` as `datetime.date`. Keeps the value; rejects the year 0000, which Python lacks."""
 
 
-def _to_datetime(value: str) -> dt.datetime:
+def _to_datetime(value: Instant) -> dt.datetime:
     return dt.datetime.fromisoformat(_FRACTION.sub(r"\1", value))
 
 
-def _from_datetime(value: object) -> object:
+def _from_datetime(value: object) -> Instant:
     if not isinstance(value, dt.datetime) or value.utcoffset() is None:
         raise TypeError("expected an aware datetime.datetime")
     text = value.isoformat()
-    return text.removesuffix("+00:00") + "Z" if value.utcoffset() == dt.timedelta(0) else text
+    return Instant(text.removesuffix("+00:00") + "Z" if value.utcoffset() == dt.timedelta(0) else text)
 
 
 instant_as_datetime: Final[Codec[dt.datetime]] = Codec("std/time#Instant", _to_datetime, _from_datetime)

@@ -14,9 +14,11 @@
 ## characters per byte), the length and exponent of its numbers, and the
 ## values written for it (the node limit, `max_nodes`). The canonical form,
 ## hashing, equality and order apply only the node limit (spec §12).
+import Decimal
 import ErrorCode
 import Int
 import Secret
+import StdTime
 import Value
 
 Encode := [].{
@@ -243,9 +245,9 @@ Encode := [].{
 		made(v, e)
 	}
 
-	## An exact decimal, as its text: `19.90`.
-	decimal : Str, Encoder -> Try(Encoded(Value), Error)
-	decimal = |text, e| number(text, e)
+	## An exact decimal, as its exact literal: `19.90`.
+	decimal : Decimal, Encoder -> Try(Encoded(Value), Error)
+	decimal = |d, e| number(d.to_str(), e)
 
 	## A Float64 in its one spelling (spec §15): the fewest digits that read
 	## back as the same binary64 value, laid out like JavaScript's
@@ -279,9 +281,37 @@ Encode := [].{
 			number(float_text(x.to_str()), e)
 		}
 
-	## A std/time value: `Date("2026-11-09")`.
-	time : Str -> (Str, Encoder -> Try(Encoded(Value), Error))
-	time = |name| |text, e| tagged(name, e, |inner| str(text, inner))
+	## `Date("2026-11-09")`.
+	date : StdTime.Date, Encoder -> Try(Encoded(Value), Error)
+	date = |v, e| tagged("Date", e, |inner| str(v.to_str(), inner))
+
+	## `Time("14:30:00")`.
+	time : StdTime.Time, Encoder -> Try(Encoded(Value), Error)
+	time = |v, e| tagged("Time", e, |inner| str(v.to_str(), inner))
+
+	## `DateTime("2026-11-09T14:30:00")`.
+	date_time : StdTime.DateTime, Encoder -> Try(Encoded(Value), Error)
+	date_time = |v, e| tagged("DateTime", e, |inner| str(v.to_str(), inner))
+
+	## `Instant("2026-11-09T14:30:00Z")`.
+	instant : StdTime.Instant, Encoder -> Try(Encoded(Value), Error)
+	instant = |v, e| tagged("Instant", e, |inner| str(v.to_str(), inner))
+
+	## `ZonedDateTime("2026-11-09T14:30:00Z[UTC]")`.
+	zoned_date_time : StdTime.ZonedDateTime, Encoder -> Try(Encoded(Value), Error)
+	zoned_date_time = |v, e| tagged("ZonedDateTime", e, |inner| str(v.to_str(), inner))
+
+	## `Duration("PT30S")`.
+	duration : StdTime.Duration, Encoder -> Try(Encoded(Value), Error)
+	duration = |v, e| tagged("Duration", e, |inner| str(v.to_str(), inner))
+
+	## `YearMonth("2026-11")`.
+	year_month : StdTime.YearMonth, Encoder -> Try(Encoded(Value), Error)
+	year_month = |v, e| tagged("YearMonth", e, |inner| str(v.to_str(), inner))
+
+	## `TimeZone("Europe/Lisbon")`.
+	time_zone : StdTime.TimeZone, Encoder -> Try(Encoded(Value), Error)
+	time_zone = |v, e| tagged("TimeZone", e, |inner| str(v.to_str(), inner))
 
 	list : List(a), Encoder, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
 	list = |items, e, encode| {
@@ -1140,7 +1170,7 @@ expect Encode.value({}, |_, e| Encode.tag("lower", e)).map_ok(|_| {}) == Err({ c
 expect Encode.value([Value.text("a")], |args, e| Encode.unknown("Hexagon", args, e)).map_ok(canonical_text) == Ok("Hexagon(\"a\")")
 expect Encode.value([], |args, e| Encode.unknown("hexagon", args, e)).map_err(|e| e.code).map_ok(|_| {}) == Err("invalid-tag") and Encode.value(Bare("x"), Encode.any_tag).map_err(|e| e.code).map_ok(|_| {}) == Err("invalid-tag")
 expect Encode.value(Some(1.I32), |m, e| Encode.maybe(m, e, |_, e1| Encode.tag("no", e1))).map_err(|e| (e.code, e.path)).map_ok(|_| {}) == Err(("invalid-tag", "(Some)[0]"))
-expect Encode.value("19.9O", Encode.decimal).map_err(|e| (e.code, e.reason)).map_ok(|_| {}) == Err(("cannot-encode", "invalid number '19.9O': not a number literal"))
+expect Encode.value("19.9O", Encode.number).map_err(|e| (e.code, e.reason)).map_ok(|_| {}) == Err(("cannot-encode", "invalid number '19.9O': not a number literal"))
 expect Encode.value({}, |_, e| Encode.record(e, [("a", Encode.required("x", Encode.str)), ("a", Encode.required("y", Encode.str))])).map_err(|e| (e.code, e.reason)).map_ok(|_| {}) == Err(("duplicate-key", "duplicate key 'a'"))
 # Nesting: as deep as the parser reads, and no deeper.
 wrapped : U64, Value, (Value -> Value) -> Value

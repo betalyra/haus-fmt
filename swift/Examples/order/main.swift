@@ -35,7 +35,7 @@ enum LatLng: Codable {
 struct PlainOrder: Codable {
     let id: Int
     let customer: UserId
-    let placed: String
+    let placed: HausDate
     let total: Money
     let deliverTo: LatLng
     let status: Status

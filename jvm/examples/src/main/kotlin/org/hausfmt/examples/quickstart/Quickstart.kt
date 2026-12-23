@@ -8,15 +8,16 @@ import org.hausfmt.FormatOptions
 import org.hausfmt.HausException
 import org.hausfmt.Schema
 import org.hausfmt.Sources
+import org.hausfmt.StdTime
 import org.hausfmt.examples.SharedFiles
 import org.hausfmt.kotlin.codec
 
 private const val REPLY = """Comment { author: "me", at: Instant("2026-11-16T09:00:00Z"), text: "+1", likes: 0, replies: [] }"""
 
-/** A comment: the one case of the schema's closed variant `Comment`; the instant as its exact text. */
+/** A comment: the one case of the schema's closed variant `Comment`; the instant as a lossless [StdTime.Instant]. */
 public data class Comment(
     val author: String,
-    val at: String,
+    val at: StdTime.Instant,
     val text: String,
     val likes: BigInteger,
     val replies: List<Comment>,

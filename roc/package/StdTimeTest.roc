@@ -117,7 +117,21 @@ expect StdTime.check("Datum", "2026-11-09") == Err("Datum is not a std/time type
 # Decoding: invalid-time at the string, the text escaped and at most 40 characters long (spec §9).
 expect Decode.invalid_time("Date", "\u(1B)[31m", "not a date YYYY-MM-DD") == "\"\\u{1B}[31m\" is not a valid Date: not a date YYYY-MM-DD"
 expect Decode.one("Date(\"2026-02-30\")", Decode.date) == Err(Decode({ code: "invalid-time", reason: "\"2026-02-30\" is not a valid Date: the month has no such day", path: "(Date)[0]", detail: None }))
-expect match Decode.one("TimeZone(\"${Str.repeat("a", 300)}\")", Decode.time("TimeZone")) {
+expect match Decode.one("TimeZone(\"${Str.repeat("a", 300)}\")", Decode.time_zone) {
 	Err(Decode(e)) => e.reason.starts_with("\"${Str.repeat("a", 39)}…\" is not a valid TimeZone")
 	_ => False
 }
+
+# Opaque constructors: strict validation, exact text preserved, no normalizing.
+expect StdTime.Date.from_str("2026-11-09").map_ok(|d| d.to_str()) == Ok("2026-11-09")
+expect StdTime.Date.make("2026-11-09") == StdTime.Date.from_str("2026-11-09")
+expect StdTime.Date.make("2026-02-30").is_err()
+expect StdTime.Date.make("20261109").is_err()
+expect StdTime.Instant.make("2026-11-09T14:30:00Z") != StdTime.Instant.make("2026-11-09T14:30:00+00:00")
+expect StdTime.Instant.make("2026-11-09T14:30:00z").is_err()
+expect StdTime.Time.make("14:30:00.250").map_ok(|t| t.to_str()) == Ok("14:30:00.250")
+expect StdTime.DateTime.make("2026-11-09T14:30:00").map_ok(|dt| dt.to_str()) == Ok("2026-11-09T14:30:00")
+expect StdTime.ZonedDateTime.make("2027-03-29T10:00:00+01:00[Europe/Lisbon]").map_ok(|z| z.to_str()) == Ok("2027-03-29T10:00:00+01:00[Europe/Lisbon]")
+expect StdTime.Duration.make("PT0.000S").map_ok(|d| d.to_str()) == Ok("PT0.000S")
+expect StdTime.YearMonth.make("2026-11").map_ok(|ym| ym.to_str()) == Ok("2026-11")
+expect StdTime.TimeZone.make("Europe/Lisbon").map_ok(|tz| tz.to_str()) == Ok("Europe/Lisbon")

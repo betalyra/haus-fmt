@@ -282,11 +282,11 @@ type Root = { i: Instant, z: ZonedDateTime }`
     expect(d).toContain(`readonly timeout: Option$.Option<Haus$.Lookup<C$, "prelude#Int", bigint>>`)
     expect(d).toContain(`readonly owner?: Haus$.Lookup<C$, "prelude#String", string>`)
     // Imported types are declared too, with their ids.
-    expect(d).toContain(`type Money<C$ = {}> = Haus$.Lookup<C$, "@haus-fmt/money@1#Money", { readonly _tag: "Money"; readonly values: readonly [Haus$.Lookup<C$, "prelude#Decimal", string>, Currency<C$>] }>;`)
+    expect(d).toContain(`type Money<C$ = {}> = Haus$.Lookup<C$, "@haus-fmt/money@1#Money", { readonly _tag: "Money"; readonly values: readonly [Haus$.Lookup<C$, "prelude#Decimal", Haus$.Decimal>, Currency<C$>] }>;`)
     expect(d).not.toContain("BigDecimal")
     expect(d).not.toContain("DateTime$")
     expect(d).toContain(`"@haus-fmt/money@1#Money"`)
-    expect(d).toContain(`Haus$.Lookup<C$, "std/time#Date", string>`)
+    expect(d).toContain(`Haus$.Lookup<C$, "std/time#Date", Haus$.Date>`)
     const g = Haus.schemaDeclarations(parseSchemaFile("type List a = closed < Nil | Cons a (List a) >"))
     expect(g).toContain(`export type List<A, C$ = {}> = { readonly _tag: "Nil" } | { readonly _tag: "Cons"; readonly values: readonly [A, List<A, C$>] };`)
   })

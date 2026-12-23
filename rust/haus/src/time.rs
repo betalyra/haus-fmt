@@ -21,7 +21,7 @@ macro_rules! types {
     ($($name:ident),* $(,)?) => {
         $(
             #[doc = concat!("`", stringify!($name), "(\"…\")`, checked by its rule in std/time.")]
-            #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+            #[derive(Debug, Clone, PartialEq, Eq, Hash)]
             pub struct $name(String);
 
             impl $name {

@@ -987,15 +987,36 @@ impl Decimal {
         Decimal(Number::from_normalized(text))
     }
 
-    /// A decimal from a number literal, normalized (`1E+05` is `1e5`); None
-    /// if `text` isn't one (see [`Number::new`]).
+    /// An exact decimal from a normalized haus number literal (`19.90`, `-0`,
+    /// `1e5`). Does not normalize: `1E+05`, `1_000`, `0xFF`, `01`, `+1` are
+    /// rejected (`invalid-number`), as are numbers beyond the default limits
+    /// (`number-too-long`, `exponent-too-large`).
+    pub fn new(text: &str) -> std::result::Result<Decimal, crate::ValueError> {
+        if !crate::value::is_normalized(text) {
+            return Err(crate::ValueError::new(
+                Code::InvalidNumber,
+                format!("invalid decimal '{}': expected an exact haus number spelling", crate::scan::shown(text)),
+            ));
+        }
+        crate::value::check_number(text, &crate::Limits::default())?;
+        Ok(Decimal(Number::from_normalized(text.to_owned())))
+    }
+
+    /// An exact decimal from a normalized haus number literal (`19.90`, `-0`,
+    /// `1e5`), without normalizing; None if `text` isn't one (see [`Decimal::new`]).
     pub fn parse(text: &str) -> Option<Decimal> {
-        Number::new(text).ok().map(Decimal)
+        Decimal::new(text).ok()
     }
 
     /// The number.
     pub fn as_number(&self) -> &Number {
         &self.0
+    }
+}
+
+impl std::fmt::Display for Decimal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 

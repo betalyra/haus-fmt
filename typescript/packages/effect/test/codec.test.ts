@@ -66,7 +66,7 @@ const geojson = Haus.codec(LatLngSchema, (base) =>
 const jsDate = Haus.codec(Haus.Date, (base) =>
   base.pipe(Schema.decodeTo(Schema.instanceOf(globalThis.Date), SchemaTransformation.transform({
     decode: (s) => new globalThis.Date(`${s}T00:00:00Z`),
-    encode: (d) => d.toISOString().slice(0, 10),
+    encode: (d) => Haus.Date.make(d.toISOString().slice(0, 10)),
   }))))
 
 const text = `{ total: Money(19.90, EUR), to: LatLng(38.7223, -9.1393), day: Date("2026-11-09") }`

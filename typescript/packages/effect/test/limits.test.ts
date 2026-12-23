@@ -200,8 +200,8 @@ describe("encoding", () => {
   it.effect("a decimal's number limits apply when encoding", () =>
     Effect.gen(function* () {
       const S = Schema.Struct({ n: Haus.Decimal })
-      expect(yield* Haus.encode(S)({ n: "12345" }, { style: "compact", limits: { maxNumberLength: 5 } })).toBe("{ n: 12345 }")
-      expect((yield* Effect.flip(Haus.encode(S)({ n: "123456" }, { limits: { maxNumberLength: 5 } })))._tag).toBe("HausSchemaError")
+      expect(yield* Haus.encode(S)({ n: Haus.Decimal.make("12345") }, { style: "compact", limits: { maxNumberLength: 5 } })).toBe("{ n: 12345 }")
+      expect((yield* Effect.flip(Haus.encode(S)({ n: Haus.Decimal.make("123456") }, { limits: { maxNumberLength: 5 } })))._tag).toBe("HausSchemaError")
     }))
 })
 

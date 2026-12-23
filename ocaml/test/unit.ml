@@ -402,5 +402,50 @@ let () =
   ok "an entry name that isn't a path name is import-not-found"
     (code (fun () -> entry "bad name.schema.haus") = "import-not-found");
 
+  (* R8 distinct default host types (private string, strict exact-spelling constructors) *)
+  ok "Host.Decimal accepts exact normalized spellings"
+    (Result.is_ok (Host.Decimal.make "19.90")
+    && Result.is_ok (Host.Decimal.make "-0")
+    && Result.is_ok (Host.Decimal.make "1e5")
+    && Result.is_ok (Host.Decimal.make "1e-5")
+    && Result.is_ok (Host.Decimal.make "1e0"));
+  ok "Host.Decimal rejects non-normalized spellings without normalising"
+    (Result.is_error (Host.Decimal.make "1E+05")
+    && Result.is_error (Host.Decimal.make "1E5")
+    && Result.is_error (Host.Decimal.make "1e+5")
+    && Result.is_error (Host.Decimal.make "1e05")
+    && Result.is_error (Host.Decimal.make "1e-0")
+    && Result.is_error (Host.Decimal.make "1_000")
+    && Result.is_error (Host.Decimal.make "0xFF")
+    && Result.is_error (Host.Decimal.make "0b101")
+    && Result.is_error (Host.Decimal.make "01")
+    && Result.is_error (Host.Decimal.make ""));
+  ok "Host.Decimal preserves scale and -0 in equality and coerces to string"
+    (let a = Host.Decimal.make_exn "19.90" and b = Host.Decimal.make_exn "19.9" in
+     not (Host.Decimal.equal a b) && (a :> string) = "19.90");
+  ok "Host std/time strict constructors"
+    (Result.is_ok (Host.Date.make "0000-02-29")
+    && Result.is_error (Host.Date.make "2026-02-29")
+    && Result.is_error (Host.Date.make "20261109")
+    && Result.is_ok (Host.Time.make "14:30:00.250")
+    && Result.is_error (Host.Time.make "23:59:60")
+    && Result.is_ok (Host.DateTime.make "2026-11-09T14:30:00")
+    && Result.is_error (Host.DateTime.make "2026-11-09t14:30:00")
+    && Result.is_ok (Host.Instant.make "2026-11-09T14:30:00+00:00")
+    && Result.is_error (Host.Instant.make "2026-11-09T14:30:00-00:00")
+    && Result.is_ok (Host.ZonedDateTime.make "2027-03-29T10:00:00+01:00[Foo/Bar]")
+    && Result.is_error (Host.ZonedDateTime.make "2024-01-01T00:00:00Z[Z]")
+    && Result.is_ok (Host.Duration.make "PT0.000S")
+    && Result.is_error (Host.Duration.make "-PT0S")
+    && Result.is_ok (Host.YearMonth.make "0000-01")
+    && Result.is_error (Host.YearMonth.make "2026-13")
+    && Result.is_ok (Host.TimeZone.make "Foo/Bar")
+    && Result.is_error (Host.TimeZone.make "Z"));
+  ok "Host.Uuid accepts lowercase RFC 9562 only"
+    (Result.is_ok (Host.Uuid.make "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")
+    && Result.is_error (Host.Uuid.make "0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57")
+    && Result.is_error (Host.Uuid.make "{0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57}")
+    && Result.is_error (Host.Uuid.make ""));
+
   Printf.printf "unit: %d passed, %d failed\n" !passed !failures;
   if !failures > 0 then exit 1

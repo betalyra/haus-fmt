@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import cache
 from typing import Any, Final, Generic, Never, TypeVar, cast
+from uuid import UUID
 
 from . import _accel
 from ._error_codes import ErrorCode
@@ -1725,12 +1726,48 @@ def _read_json_with(node: _Node, j: Json, at: _At) -> object:
     return node.read_json(j, at)
 
 
+class _StdUuid(_Node):
+    """`std/uuid#Uuid` as stdlib `uuid.UUID` (spec §13.4): lossless, lowercase on encode."""
+
+    __slots__ = ("inner",)
+
+    def __init__(self, inner: _Node) -> None:
+        super().__init__(inner.expected)
+        self.inner = inner
+
+    @staticmethod
+    def _from_tagged(tagged: object) -> UUID:
+        assert isinstance(tagged, Tagged) and isinstance(tagged.payload, tuple) and len(tagged.payload) == 1
+        text = tagged.payload[0]
+        assert isinstance(text, str)
+        return UUID(text)
+
+    @staticmethod
+    def _to_tagged(x: object, at: _At) -> Tagged:
+        if not isinstance(x, UUID):
+            at.step()
+            _invalid("a uuid.UUID", x, at)
+        return Tagged("Uuid", (UUID.__str__(x),))
+
+    def decode(self, v: Value, at: _At) -> object:
+        return self._from_tagged(self.inner.decode(v, at))
+
+    def encode(self, x: object, at: _At) -> Value:
+        return self.inner.encode(self._to_tagged(x, at), at)
+
+    def read_json(self, j: Json, at: _At) -> object:
+        return self._from_tagged(self.inner.read_json(j, at))
+
+    def write_json(self, x: object, at: _At) -> Json:
+        return self.inner.write_json(self._to_tagged(x, at), at)
+
+
 def _null_step(node: _Node) -> _Node | None:
     """The node whose JSON `node` writes in place, if any: through a `Maybe` (its `Some`), `Secret`, codec or name."""
     match node:
         case _Maybe() | _Secret():
             return node.item
-        case _Coded() | _Checked():
+        case _Coded() | _Checked() | _StdUuid():
             return node.inner
         case _BackRef():
             return node.resolved()
@@ -1795,10 +1832,17 @@ _BUILTINS: Final[Mapping[str, _Node]] = {
 class Builder:
     """Builds the nodes of resolved types, once per instance; recursion becomes back references."""
 
-    def __init__(self, codecs: Mapping[str, Codec[Any]], rules: Mapping[str, CompiledRule] | None = None) -> None:
+    def __init__(
+        self,
+        codecs: Mapping[str, Codec[Any]],
+        rules: Mapping[str, CompiledRule] | None = None,
+        *,
+        _for_rules: bool = False,
+    ) -> None:
         self.codecs = codecs
         self.rules: Mapping[str, CompiledRule] = rules or {}
         """The rules of the schema's types (rules.md), by type id."""
+        self._for_rules = _for_rules
         self._plain: Builder | None = None
         self.built: dict[_Instance, _Node] = {}
         self.building: set[_Instance] = set()
@@ -1819,10 +1863,10 @@ class Builder:
 
     def plain(self) -> Builder:
         """The builder of the nodes without any codec, with the same rules: what a rule is handed."""
-        if not self.codecs:
+        if not self.codecs and self._for_rules:
             return self
         if self._plain is None:
-            self._plain = Builder({}, self.rules)
+            self._plain = Builder({}, self.rules, _for_rules=True)
         return self._plain
 
     def ruled(self, node: _Node, inst: _Instance) -> _Node:
@@ -1843,7 +1887,10 @@ class Builder:
         self.building.add(inst)
         node = self.build(inst.body)
         if not inst.args:
-            node = self.coded(self.ruled(node, inst), inst.definition.id)
+            node = self.ruled(node, inst)
+            if inst.definition.id == "std/uuid#Uuid" and inst.definition.id in self.rules and not self._for_rules:
+                node = _StdUuid(node)
+            node = self.coded(node, inst.definition.id)
         self.building.discard(inst)
         self.built[inst] = node
         for back in self.back.pop(inst, []):
@@ -1969,6 +2016,9 @@ def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
         elif kind is _Checked and cast("_Checked", n).plain is None:
             n = cast("_Checked", n)
             out.append(("checked", at(n.inner), n.rule.check))
+        elif kind is _StdUuid:
+            n = cast("_StdUuid", n)
+            out.append(("uuid", at(n.inner)))
         else:
             raise _Unplanned(final=True)  # a codec (`_Coded`, and a rule's `plain` node beside one)
     return out

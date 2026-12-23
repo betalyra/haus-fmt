@@ -14,6 +14,7 @@ package org.hausfmt.kotlin
 import java.io.InputStream
 import java.math.BigDecimal
 import java.math.BigInteger
+import org.hausfmt.Decimal
 import org.hausfmt.DecodeOptions
 import org.hausfmt.FormatOptions
 import org.hausfmt.Haus
@@ -147,6 +148,9 @@ public val Value.string: String? get() = (this as? Value.Text)?.value()
 /** The integer of a [Value.Number] without fraction or exponent, or null otherwise. */
 public val Value.bigInteger: BigInteger? get() = (this as? Value.Number)?.takeIf { it.isInteger }?.toBigInteger()
 
+/** The lossless haus [Decimal] of a [Value.Number], or null for another kind of value. */
+public val Value.decimal: Decimal? get() = (this as? Value.Number)?.let { Decimal(it.literal()) }
+
 /** The exact decimal of a [Value.Number], or null for another kind of value. */
 public val Value.bigDecimal: BigDecimal? get() = (this as? Value.Number)?.toBigDecimal()
 
@@ -173,6 +177,9 @@ public val Long.haus: Value.Number get() = Value.number(this)
 
 /** The integer as a haus number. */
 public val BigInteger.haus: Value.Number get() = Value.number(this)
+
+/** The lossless [Decimal] as a haus number. */
+public val Decimal.haus: Value.Number get() = toValue()
 
 /** The exact decimal as a haus number, scale included. */
 public val BigDecimal.haus: Value.Number get() = Value.number(this)

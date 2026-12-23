@@ -249,8 +249,8 @@ describe("schema-based (spec §16.3), hand-written schemas", () => {
   const order = {
     id: 9007199254740993n,
     count: 7,
-    total: "19.90",
-    when: "2026-11-13",
+    total: "19.90" as h.Infer<typeof h.Decimal>,
+    when: "2026-11-13" as h.Infer<typeof h.Date>,
     raw: new Uint8Array([0x0b, 0x34]),
     shape: { _tag: "Point" as const, values: [1, 2.5] as const },
     level: "Info" as const,

@@ -15,6 +15,7 @@ import java.lang.reflect.WildcardType;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.DateTimeException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -22,6 +23,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -33,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import org.hausfmt.SchemaTypes.CaseType;
 import org.hausfmt.SchemaTypes.FieldType;
 import org.hausfmt.SchemaTypes.Kind;
@@ -95,6 +98,9 @@ final class Binder {
     if (Value.class.isAssignableFrom(raw)) {
       return new ValueBind(raw);
     }
+    if (isStdUuid(t) && raw == UUID.class) {
+      return Scalar.UUID;
+    }
     if (t.kind == Kind.REF) {
       Map<Type, Bind> byHost = named.computeIfAbsent(t.inst, k -> new HashMap<>());
       Bind known = byHost.get(host);
@@ -115,7 +121,13 @@ final class Binder {
       case BOOL:
         return expect(box(raw) == Boolean.class, Scalar.BOOL, where, host, "is not a boolean");
       case DECIMAL:
-        return expect(raw == BigDecimal.class, Scalar.DECIMAL, where, host, "is not a BigDecimal or a Value.Number");
+        if (raw == Decimal.class) {
+          return Scalar.DECIMAL;
+        }
+        if (raw == BigDecimal.class) {
+          return Scalar.BIG_DECIMAL;
+        }
+        throw misfit(where, host, "is not a Decimal, Value.Number, or BigDecimal");
       case FLOAT32:
       case FLOAT64:
         if (box(raw) == Double.class || box(raw) == Float.class && t.kind == Kind.FLOAT32) {
@@ -158,6 +170,15 @@ final class Binder {
       default:
         return IntBind.of(t.kind, raw, where, host);
     }
+  }
+
+  private static boolean isStdUuid(Typ t) {
+    for (Typ x = t; x.kind == Kind.REF; x = x.inst.body) {
+      if (x.inst.args.isEmpty() && "std/uuid#Uuid".equals(x.inst.id)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static Bind expect(boolean fits, Bind bind, String where, Type host, String why) {
@@ -623,12 +644,36 @@ final class Binder {
     static final Scalar DECIMAL = new Scalar() {
       @Override
       Object read(Value v, Path path) {
+        return new Decimal(((Value.Number) v).literal());
+      }
+
+      @Override
+      Value write(Object x, Path path) {
+        return new Value.Number(cast(x, Decimal.class, path).text());
+      }
+    };
+
+    static final Scalar BIG_DECIMAL = new Scalar() {
+      @Override
+      Object read(Value v, Path path) {
         return ((Value.Number) v).toBigDecimal();
       }
 
       @Override
       Value write(Object x, Path path) {
         return Value.Number.parse(cast(x, BigDecimal.class, path).toString());
+      }
+    };
+
+    static final Scalar UUID = new Scalar() {
+      @Override
+      Object read(Value v, Path path) {
+        return java.util.UUID.fromString(((Value.Text) ((Value.Variant) v).get(0)).value());
+      }
+
+      @Override
+      Value write(Object x, Path path) {
+        return new Value.Variant("Uuid", new Value[] {new Value.Text(cast(x, java.util.UUID.class, path).toString())});
       }
     };
   }
@@ -744,10 +789,10 @@ final class Binder {
   }
 
   /**
-   * A std/time type: the checked text as a {@link String} (the default, which keeps the value), or
-   * a {@code java.time} type, which keeps what the value means but may drop its spelling (spec
-   * §13.4): {@code Instant} keeps the instant and not the offset, {@code OffsetDateTime} the offset
-   * and not a fraction's trailing zeros.
+   * A std/time type: lossless defaults ({@link LocalDate} for {@code Date}, {@link YearMonth} for
+   * {@code YearMonth}, and the validating {@code StdTime.*} records for the other six types), or an
+   * explicit lossy {@code java.time} type (spec §13.4): {@code Instant} keeps the instant and not
+   * the offset, {@code OffsetDateTime} the offset and not a fraction's trailing zeros, etc.
    */
   private static final class TimeBind extends Bind {
     private final String name;
@@ -761,24 +806,42 @@ final class Binder {
     private static final Map<String, List<Class<?>>> HOSTS = Map.of(
         "Date", List.of(LocalDate.class),
         "YearMonth", List.of(YearMonth.class),
-        "Time", List.of(LocalTime.class),
-        "DateTime", List.of(LocalDateTime.class),
-        "Instant", List.of(Instant.class, OffsetDateTime.class),
-        "TimeZone", List.of(ZoneId.class));
+        "Time", List.of(StdTime.Time.class, LocalTime.class),
+        "DateTime", List.of(StdTime.DateTime.class, LocalDateTime.class),
+        "Instant", List.of(StdTime.Instant.class, Instant.class, OffsetDateTime.class),
+        "ZonedDateTime", List.of(StdTime.ZonedDateTime.class, ZonedDateTime.class),
+        "Duration", List.of(StdTime.Duration.class, Duration.class),
+        "TimeZone", List.of(StdTime.TimeZone.class, ZoneId.class));
 
     static Bind of(String name, Class<?> raw, String where, Type host) {
-      if (raw == String.class || HOSTS.getOrDefault(name, List.of()).contains(raw)) {
+      List<Class<?>> allowed = HOSTS.getOrDefault(name, List.of());
+      if (allowed.contains(raw)) {
         return new TimeBind(name, raw);
       }
-      throw misfit(where, host, "is not a String" + (HOSTS.containsKey(name) ? " or " + HOSTS.get(name) : "") + " for " + name);
+      throw misfit(where, host, "is not " + allowed + " for " + name);
     }
 
     @Override
     Object read(Value v, Path path) {
       String text = ((Value.Text) ((Value.Variant) v).get(0)).value();
       try {
-        if (host == String.class) {
-          return text;
+        if (host == StdTime.Time.class) {
+          return new StdTime.Time(text);
+        }
+        if (host == StdTime.DateTime.class) {
+          return new StdTime.DateTime(text);
+        }
+        if (host == StdTime.Instant.class) {
+          return new StdTime.Instant(text);
+        }
+        if (host == StdTime.ZonedDateTime.class) {
+          return new StdTime.ZonedDateTime(text);
+        }
+        if (host == StdTime.Duration.class) {
+          return new StdTime.Duration(text);
+        }
+        if (host == StdTime.TimeZone.class) {
+          return new StdTime.TimeZone(text);
         }
         if (host == LocalDate.class) {
           return LocalDate.parse(text);
@@ -798,6 +861,12 @@ final class Binder {
         if (host == Instant.class) {
           return OffsetDateTime.parse(text).toInstant();
         }
+        if (host == ZonedDateTime.class) {
+          return ZonedDateTime.parse(text);
+        }
+        if (host == Duration.class) {
+          return Duration.parse(text);
+        }
         return ZoneId.of(text);
       } catch (DateTimeException e) {
         path.index(0);
@@ -810,14 +879,32 @@ final class Binder {
     Value write(Object x, Path path) {
       Object t = cast(x, host, path);
       String text;
-      if (t instanceof String) {
-        text = (String) t;
+      if (t instanceof StdTime.Time v) {
+        text = v.text();
+      } else if (t instanceof StdTime.DateTime v) {
+        text = v.text();
+      } else if (t instanceof StdTime.Instant v) {
+        text = v.text();
+      } else if (t instanceof StdTime.ZonedDateTime v) {
+        text = v.text();
+      } else if (t instanceof StdTime.Duration v) {
+        text = v.text();
+      } else if (t instanceof StdTime.TimeZone v) {
+        text = v.text();
       } else if (t instanceof LocalTime) {
         text = DateTimeFormatter.ISO_LOCAL_TIME.format((LocalTime) t);
       } else if (t instanceof LocalDateTime) {
         text = DateTimeFormatter.ISO_LOCAL_DATE_TIME.format((LocalDateTime) t);
       } else if (t instanceof OffsetDateTime) {
         text = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format((OffsetDateTime) t);
+      } else if (t instanceof ZonedDateTime) {
+        text = StdTime.formatZonedDateTime((ZonedDateTime) t);
+      } else if (t instanceof Duration) {
+        try {
+          text = StdTime.formatDuration((Duration) t);
+        } catch (ArithmeticException e) {
+          throw error(path, ErrorCode.CANNOT_ENCODE, "Duration can't encode the value: " + e.getMessage());
+        }
       } else if (t instanceof ZoneId) {
         text = ((ZoneId) t).getId();
       } else {

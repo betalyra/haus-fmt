@@ -6,8 +6,21 @@
  * with the schemas without rules or codecs (rules.md §4.4).
  */
 import { HausSchemaFileError } from "./errors.js"
+import type { Uuid } from "./host.js"
 import * as h from "./schema.js"
 import type { Builtin, Case, Field, Instance, Type } from "./schema-file.js"
+import { UUID_ID } from "./uuid.js"
+
+const unwrapUuid = (base: h.AnySchema): h.AnySchema =>
+  h.transform(
+    base,
+    (u: unknown) => (u as { readonly values: readonly [string] }).values[0] as Uuid,
+    (s: unknown) => {
+      if (typeof s !== "string") throw new Error(`expected a Uuid string, got ${s === null ? "null" : typeof s}`)
+      return { _tag: "Uuid" as const, values: [s] as const }
+    },
+    { type: UUID_ID },
+  )
 
 /**
  * A codec (spec §13.4): the application's host type for the named type `id`
@@ -51,7 +64,7 @@ const builtin = (name: Builtin): h.AnySchema => {
  * `byId`'s codecs: only those are built again with codecs, the others are
  * shared with the schemas without codecs.
  */
-const codecReach = (byId: ReadonlyMap<string, Codec>): { readonly instance: (inst: Instance) => boolean; readonly type: (t: Type) => boolean } => {
+const codecReach = (byId: ReadonlyMap<string, Codec>, unwrapHost: boolean): { readonly instance: (inst: Instance) => boolean; readonly type: (t: Type) => boolean } => {
   // Results of whole searches: a search that finds no codec finds none from anything it visited.
   const known = new Map<Instance | Type, boolean>()
   const search = (root: Instance | Type, visitRoot: (visitInstance: (i: Instance) => boolean, visitType: (t: Type) => boolean) => boolean): boolean => {
@@ -63,7 +76,7 @@ const codecReach = (byId: ReadonlyMap<string, Codec>): { readonly instance: (ins
       if (k !== undefined) return k
       if (seen.has(i)) return false
       seen.add(i)
-      return (i.args.length === 0 && byId.has(i.definition.id)) || visitType(i.body)
+      return (i.args.length === 0 && (byId.has(i.definition.id) || (unwrapHost && i.definition.id === UUID_ID))) || visitType(i.body)
     }
     const visitType = (t: Type): boolean => {
       const k = known.get(t)
@@ -160,13 +173,13 @@ export interface Builder {
  * (`ruled`), from schemas of their own that keep what they decoded for the
  * call (`remember`, `remembered`).
  */
-export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined, remember = false): Builder => {
+export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined, remember = false, unwrapHost = false): Builder => {
   const built = new Map<Instance, h.AnySchema>()
   const building = new Set<Instance>()
-  const reaches = plain === undefined ? undefined : codecReach(byId)
+  const reaches = plain === undefined ? undefined : codecReach(byId, unwrapHost)
   /** With codecs: the schemas without, whose ruled types keep what they decoded for the call. Built when first needed. */
   let forRules: Builder | undefined
-  const ruleSchema = (inst: Instance): h.AnySchema => (forRules ??= builder(new Map(), ruleFor, undefined, true)).ref(inst)
+  const ruleSchema = (inst: Instance): h.AnySchema => (forRules ??= builder(new Map(), ruleFor, undefined, true, false)).ref(inst)
   /** The schema with the codec for `id` applied, if one is set. */
   const withCodec = (id: string, schema: h.AnySchema): h.AnySchema => byId.get(id)?.apply(schema) ?? schema
 
@@ -178,7 +191,7 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
     // limited only by the call's nesting depth (spec §9.9).
     if (building.has(inst)) return h.Recursive(inst.key, () => built.get(inst)!)
     building.add(inst)
-    // The rule on the value the schema decoded without codecs, then the type's codec.
+    // The rule on the value the schema decoded without codecs, then the default host unwrap (e.g. std/uuid#Uuid), then the type's codec.
     const rule = ruleFor(inst)
     let checked: h.AnySchema
     if (plain !== undefined && !reaches!.type(inst.body)) checked = plain.ref(inst)
@@ -189,7 +202,8 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
         : remember ? remembered(h.ruleChecked(body, inst.definition.id, rule))
         : h.ruleChecked(body, inst.definition.id, rule)
     }
-    const schema = inst.args.length === 0 ? withCodec(inst.definition.id, checked) : checked
+    const host = unwrapHost && inst.args.length === 0 && inst.definition.id === UUID_ID ? unwrapUuid(checked) : checked
+    const schema = inst.args.length === 0 ? withCodec(inst.definition.id, host) : host
     building.delete(inst)
     built.set(inst, schema)
     return schema

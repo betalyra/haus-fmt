@@ -40,6 +40,7 @@ import { Schema } from "effect"
 import { applyCodec, entries, idOf, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
 import { BARE_TAG, CLOSED, NESTED, NUMBER, RULE, SECRET, STRICT, VALUES, type RuleCheck } from "./convert.js"
 import { CODE, schemaErrorOf } from "./errors.js"
+import { unwrapUuid, UUID_ID } from "./uuid.js"
 
 // Circular import: only used when a schema file is compiled, after both modules have loaded.
 import * as Haus from "./index.js"
@@ -223,7 +224,11 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     building.add(inst)
     let schema = build(inst.body).annotate({ identifier: inst.key })
     // Codecs and rules target named types without arguments, by id: the rule first, on what the type's schema decoded (packages.md §6).
-    if (inst.args.length === 0) schema = named(inst.definition.id, setId(checked(inst.definition.id, schema), inst.definition.id))
+    if (inst.args.length === 0) {
+      schema = checked(inst.definition.id, schema)
+      if (inst.definition.id === UUID_ID) schema = unwrapUuid(schema)
+      schema = named(inst.definition.id, setId(schema, inst.definition.id))
+    }
     building.delete(inst)
     built.set(inst, schema)
     return schema
@@ -348,8 +353,9 @@ export { definitionDoc }
 const builtinType = (name: Builtin): string => {
   switch (name) {
     case "String":
-    case "Decimal":
       return "string"
+    case "Decimal":
+      return "Haus$.Decimal"
     case "Bytes":
       return "globalThis.Uint8Array"
     case "Bool":
@@ -447,7 +453,7 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
         // Every type of the prelude can have a codec (spec §13.4).
         return `Haus$.Lookup<${C}, ${JSON.stringify(preludeId(t.name))}, ${builtinType(t.name)}>`
       case "std":
-        return `Haus$.Lookup<${C}, ${JSON.stringify(stdId(t.name))}, string>`
+        return `Haus$.Lookup<${C}, ${JSON.stringify(stdId(t.name))}, Haus$.${t.name}>`
       case "array":
         return `ReadonlyArray<${print(t.item)}>`
       case "map":
@@ -509,7 +515,7 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
     const stream = d.template.stream ? "A stream: a file of values of this type.\n\n" : ""
     const from = own.has(d) ? "" : `From ${d.module ?? "another file"} (${d.id}).\n\n`
     const params = [...d.params.map(paramName), `${C} = {}`].join(", ")
-    const body = print(d.template.body)
+    const body = d.id === UUID_ID ? "Haus$.Uuid" : print(d.template.body)
     // Codecs replace named types without arguments.
     const type = d.params.length === 0 ? `Haus$.Lookup<${C}, ${JSON.stringify(d.id)}, ${body}>` : body
     out.push(`${definitionDoc(d, from + stream)}${exported}type ${name}<${params}> = ${type};\n`)

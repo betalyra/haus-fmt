@@ -308,7 +308,7 @@ describe("declarations", () => {
     expect(decl).toContain(`export type Level<H$ = {}> = "Debug" | "Info";`)
     expect(decl).toContain(`export type List<H$, A> = { readonly _tag: "Nil" } | { readonly _tag: "Cons"; readonly values: readonly [A, List<H$, A>] } | h$.Unknown;`)
     expect(decl).toContain(
-      `export type Root<H$ = {}> = { readonly level: h$.Host<H$, "./schema#Level", Level<H$>>; readonly n: List<H$, h$.Host<H$, "prelude#Int", bigint>>; readonly at: h$.Host<H$, "std/time#Instant", string>; readonly when?: h$.Maybe<h$.Host<H$, "std/time#Date", string>> };`,
+      `export type Root<H$ = {}> = { readonly level: h$.Host<H$, "./schema#Level", Level<H$>>; readonly n: List<H$, h$.Host<H$, "prelude#Int", bigint>>; readonly at: h$.Host<H$, "std/time#Instant", h$.Instant>; readonly when?: h$.Maybe<h$.Host<H$, "std/time#Date", h$.Date>> };`,
     )
     expect(decl).toContain(`export interface Root$ extends h$.TypeLambda { readonly type: h$.Host<this["hosts"], "./schema#Root", Root<this["hosts"]>> }`)
     expect(decl).toContain(`export declare const Root: h$.Type<Root$, "./schema#Root">;`)

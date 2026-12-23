@@ -1,8 +1,9 @@
 // The `Encoder` of typed values: a Swift value's `Encodable` conformance
 // writes a haus value, built with its type, the mirror of Decoder.swift. The
 // type decides what Swift's values become: `nil` is `None` for a `Maybe`
-// and a missing field otherwise, a `String` is a std/time value's text or a
-// tag, a `Double` a float in its one spelling (spec §15).
+// and a missing field otherwise, a `String` is a tag for a variant, a
+// `Double` a float in its one spelling (spec §15).
+import Foundation
 
 /// The value `x` writes with `encoder`. The recursion is this function (or
 /// its copy in the keyed container's `encode(_:forKey:)`) and the
@@ -17,7 +18,8 @@ func encodeValue<T: Encodable>(_ x: T, _ encoder: SchemaEncoder) throws -> HausV
     }
 }
 
-/// `x` at a `Maybe` or a `Secret`, a ``HausValue`` or a ``HausNumber``; nil
+/// `x` at a `Maybe` or a `Secret`, a ``HausValue``, a ``HausNumber``,
+/// a `std/time` wrapper (`HausDate`, …), or a `std/uuid#Uuid` (`UUID`); nil
 /// for the others.
 @inline(never)
 func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue? {
@@ -27,7 +29,14 @@ func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue
     default:
         if !e.state.codecs.isEmpty, let node = e.node, let v = try encodeWithCodec(x, e, node) { return v }
         if let v = x as? HausValue { return v }
-        return (x as? HausNumber).map { .number($0) }
+        if let n = x as? HausNumber { return .number(n) }
+        if let t = x as? any HausTimeCoding {
+            return .tag(HausTag(valid: type(of: t).hausTimeType), .string(t.rawValue))
+        }
+        if let u = x as? UUID, isUuidNode(e.node) {
+            return .tag(HausTag(valid: "Uuid"), .string(u.uuidString.lowercased()))
+        }
+        return nil
     }
 }
 
@@ -90,7 +99,6 @@ func scalarOf(_ s: Scalar, _ n: SchemaNode?) throws(HausError) -> HausValue? {
     switch (s, kind) {
     case (_, .secret?): return nil
     case (.bool(let b), _): return .tag(b ? "True" : "False")
-    case (.string(let text), .time(let name)?): return .tag(HausTag(valid: name), .string(text))
     case (.string(let tag), .variant?): return .tag(try HausTag(tag))
     case (.string(let s), _): return .string(s)
     case (.integer(let n), _): return .number(n)

@@ -33,7 +33,7 @@ const order: typeof Order.Type = {
   counts: { a: 1n },
   shape: { _tag: "Circle", r: 1.5 },
   data: new Uint8Array([0x0b, 0x34]),
-  day: "2026-11-13",
+  day: Haus.Date.make("2026-11-13"),
   key: Redacted.make("sk-1"),
 }
 

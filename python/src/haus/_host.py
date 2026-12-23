@@ -21,11 +21,114 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Generic, TypeAlias, TypeVar
+from typing import Generic, NewType, TypeAlias, TypeVar
 
+from ._scan import NORMALIZED_NUMBER, quote_for_message
 from ._value import Variant
 
 A = TypeVar("A")
+
+# ── distinct text host types (R8, spec §13.4) ────────────────
+
+Decimal = NewType("Decimal", str)
+"""A haus `Decimal` as its exact normalized literal text (`"19.90"`, `"1.5e3"`, `"-0"`).
+
+Distinct from plain `str` for static type checkers with zero runtime cost. Build one with `make_decimal`."""
+
+Date = NewType("Date", str)
+"""A `std/time` `Date` as its checked `YYYY-MM-DD` text (`"2026-11-13"`). Build one with `make_date`."""
+
+Time = NewType("Time", str)
+"""A `std/time` `Time` as its checked `hh:mm:ss[.f]` text (`"14:30:00.250"`). Build one with `make_time`."""
+
+DateTime = NewType("DateTime", str)
+"""A `std/time` `DateTime` as its checked local date-time text (`"2026-11-09T14:30:00"`).
+
+Build one with `make_date_time`."""
+
+Instant = NewType("Instant", str)
+"""A `std/time` `Instant` as its checked UTC/offset timestamp text (`"2026-11-09T14:30:00Z"`).
+
+Build one with `make_instant`."""
+
+ZonedDateTime = NewType("ZonedDateTime", str)
+"""A `std/time` `ZonedDateTime` as its checked RFC 9557 zoned timestamp text.
+
+Build one with `make_zoned_date_time`."""
+
+Duration = NewType("Duration", str)
+"""A `std/time` `Duration` as its checked ISO 8601 duration text (`"PT1H30M"`). Build one with `make_duration`."""
+
+YearMonth = NewType("YearMonth", str)
+"""A `std/time` `YearMonth` as its checked `YYYY-MM` text (`"2026-11"`). Build one with `make_year_month`."""
+
+TimeZone = NewType("TimeZone", str)
+"""A `std/time` `TimeZone` as its checked time zone text (`"Europe/Lisbon"`, `"+01:00"`).
+
+Build one with `make_time_zone`."""
+
+
+def _check_str(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"expected a str, got {type(value).__name__}")
+    return value
+
+
+def _make_time(name: str, text: object) -> str:
+    s = _check_str(text)
+    from ._decode import _time_rules  # pyright: ignore[reportPrivateUsage]
+
+    if (message := _time_rules()[name].check(Tagged(name, (s,)))) is not None:
+        raise ValueError(f'"{quote_for_message(s)}" is not a valid {name}: {message}')
+    return s
+
+
+def make_decimal(text: str) -> Decimal:
+    """Validate an exact normalized haus `Decimal` literal (no normalizing: `"1E+05"` and `"1_000"` are rejected)."""
+    s = _check_str(text)
+    if NORMALIZED_NUMBER.fullmatch(s) is None:
+        raise ValueError(f'"{quote_for_message(s)}" is not a normalized haus Decimal literal')
+    return Decimal(s)
+
+
+def make_date(text: str) -> Date:
+    """Validate an exact `std/time` `Date` spelling (`YYYY-MM-DD`)."""
+    return Date(_make_time("Date", text))
+
+
+def make_time(text: str) -> Time:
+    """Validate an exact `std/time` `Time` spelling (`hh:mm:ss[.f]`)."""
+    return Time(_make_time("Time", text))
+
+
+def make_date_time(text: str) -> DateTime:
+    """Validate an exact `std/time` `DateTime` spelling (`YYYY-MM-DDThh:mm:ss[.f]`)."""
+    return DateTime(_make_time("DateTime", text))
+
+
+def make_instant(text: str) -> Instant:
+    """Validate an exact `std/time` `Instant` spelling (`YYYY-MM-DDThh:mm:ss[.f](Z|±hh:mm)`)."""
+    return Instant(_make_time("Instant", text))
+
+
+def make_zoned_date_time(text: str) -> ZonedDateTime:
+    """Validate an exact `std/time` `ZonedDateTime` spelling (`...[<zone>]`)."""
+    return ZonedDateTime(_make_time("ZonedDateTime", text))
+
+
+def make_duration(text: str) -> Duration:
+    """Validate an exact `std/time` `Duration` spelling (`[-]P...`)."""
+    return Duration(_make_time("Duration", text))
+
+
+def make_year_month(text: str) -> YearMonth:
+    """Validate an exact `std/time` `YearMonth` spelling (`YYYY-MM`)."""
+    return YearMonth(_make_time("YearMonth", text))
+
+
+def make_time_zone(text: str) -> TimeZone:
+    """Validate an exact `std/time` `TimeZone` spelling (IANA name or `±hh:mm`)."""
+    return TimeZone(_make_time("TimeZone", text))
 
 
 @dataclass(frozen=True, slots=True)

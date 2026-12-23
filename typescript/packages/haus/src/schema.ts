@@ -25,6 +25,7 @@ import { INTEGER, normalizeNumber, numberLimitIssue } from "./number.js"
 import { checkLimits, longerThan, Parser, withDefaults, type Limits as ValueLimits } from "./parser.js"
 import { readStream, type ChunkSource, type ItemReader } from "./stream.js"
 import { checkStdTime, type StdTimeType } from "./std-time.js"
+import type { Date as HausDate, Decimal as DecimalHost, Instant as InstantHost, StdTimeHost } from "./host.js"
 import { floatValue, specialFloat, toFloat, type FloatType } from "./float.js"
 import { isValue, uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type HNumber, type HRecord, type HVariant, type Value } from "./value.js"
 import { issuesOf, type StandardSchemaV1 } from "./standard.js"
@@ -803,9 +804,9 @@ const float32 = float("Float32")
  * Exact decimal, returned as its normalized literal text (e.g. "19.90",
  * "1.5e3"): any number, scale and exponent kept. Pass it to a decimal library.
  */
-const decimal = make(
+const decimal: Schema<DecimalHost> = make(
   "Decimal",
-  (v, p) => (v.kind === "number" ? v.text : mismatch("Decimal", v, p)),
+  (v, p) => (v.kind === "number" ? (v.text as DecimalHost) : mismatch("Decimal", v, p)),
   (d, p) => numberFromText(d, 'a decimal string like "19.90"', p),
   { kind: "decimal" },
   { kind: "decimal" },
@@ -862,19 +863,19 @@ const taggedString = <A>(tag: string, format: RegExp, convert: (s: string) => A 
     return uncheckedVariant(tag, [uncheckedStr(text)])
   }, { kind: "time", tag }, { kind: "tagged", tag, format, convert, toText: toText as (a: never) => string })
 
-/** `Date("2026-11-07")`, returned as the validated ISO string. */
-const date = taggedString("Date", /^\d{4}-\d{2}-\d{2}$/, (s) => (checkStdTime("Date", s) === undefined ? s : undefined), (s) => s)
+/** `Date("2026-11-07")`, returned as the validated ISO string (branded `Date`). */
+const date: Schema<HausDate> = taggedString("Date", /^\d{4}-\d{2}-\d{2}$/, (s) => (checkStdTime("Date", s) === undefined ? (s as HausDate) : undefined), (s) => s)
 
 /**
- * Any std/time type as its validated text, exactly as written:
+ * Any std/time type as its validated text (branded), exactly as written:
  * `Time("09:30:00")` → "09:30:00", `Duration("PT48H")` → "PT48H". Encoding
  * writes it back unchanged, offsets and fractions included.
  */
-export const StdTime = (type: StdTimeType): Schema<string> =>
-  taggedString(type, /^/, (s) => (checkStdTime(type, s) === undefined ? s : undefined), (s) => s)
+export const StdTime = <T extends StdTimeType>(type: T): Schema<StdTimeHost[T]> =>
+  taggedString(type, /^/, (s) => (checkStdTime(type, s) === undefined ? (s as StdTimeHost[T]) : undefined), (s) => s)
 
 /** `Instant("2026-11-07T10:00:00.250+01:00")` → "2026-11-07T10:00:00.250+01:00", as written. For a JS Date, `h.InstantAsDate`. */
-const instant = StdTime("Instant")
+const instant: Schema<InstantHost> = StdTime("Instant")
 
 /**
  * `Instant("2026-11-07T10:00:00Z")` as a JS Date, for applications that want
@@ -889,7 +890,7 @@ export const InstantAsDate: Schema<globalThis.Date> = transform(
   (s) => new globalThis.Date(s),
   (d) => {
     if (!(d instanceof globalThis.Date) || isNaN(d.getTime())) throw new Error(`expected a valid Date, got ${describeJs(d)}`)
-    return d.toISOString()
+    return d.toISOString() as InstantHost
   },
 )
 

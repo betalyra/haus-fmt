@@ -14,6 +14,7 @@
  */
 import { CURRENCY_ID, money, MONEY_ID } from "@haus-fmt/haus/money"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
+import type { Decimal } from "./index.js"
 
 export { CURRENCY_ID, money, MONEY_ID }
 
@@ -23,7 +24,7 @@ export type Currency = string
 /** A `Money`: the amount as its exact text ("19.90") and the currency. */
 export interface Money {
   readonly _tag: "Money"
-  readonly values: readonly [amount: string, currency: Currency]
+  readonly values: readonly [amount: Decimal, currency: Currency]
 }
 
 const currency: Codec<{ readonly [CURRENCY_ID]: Currency }, typeof CURRENCY_ID> = {

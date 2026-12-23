@@ -49,6 +49,7 @@ pub(crate) struct Host {
     tagged_payload: Obj,
     unknown_value: Obj,
     secret_value: Obj,
+    uuid_cls: Py<PyAny>,
 }
 
 // As `Model`: pointers to objects `_keep` holds, used with the GIL held.
@@ -83,6 +84,7 @@ pub(crate) fn setup(m: &Model, classes: [&Bound<'_, PyType>; 5]) -> PyResult<()>
     let tagged_payload = descr(tagged, "payload")?;
     let unknown_value = descr(unknown, "value")?;
     let secret_value = descr(secret, "_Secret__value")?;
+    let uuid_cls = py.import("uuid")?.getattr("UUID")?.unbind();
     let h = Host {
         some: class(some, &mut keep)?,
         nothing: class(nothing, &mut keep)?,
@@ -95,6 +97,7 @@ pub(crate) fn setup(m: &Model, classes: [&Bound<'_, PyType>; 5]) -> PyResult<()>
         tagged_payload,
         unknown_value,
         secret_value,
+        uuid_cls,
     };
     let _ = HOST.set(py, h);
     Ok(())
@@ -183,6 +186,8 @@ enum Node {
         inner: usize,
         check: Py<PyAny>,
     },
+    /// `std/uuid#Uuid` as stdlib `uuid.UUID`.
+    Uuid(usize),
 }
 
 /// The native plan of one type: its nodes, the type's own first.
@@ -238,6 +243,7 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
             "maybe" => Node::Maybe(index(&t.get_item(1)?, n)?),
             "secret" => Node::Secret(index(&t.get_item(1)?, n)?),
             "checked" => Node::Checked { inner: index(&t.get_item(1)?, n)?, check: t.get_item(2)?.unbind() },
+            "uuid" => Node::Uuid(index(&t.get_item(1)?, n)?),
             "record" => {
                 let closed: bool = t.get_item(1)?.extract()?;
                 let mut fields = Vec::new();
@@ -293,7 +299,7 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
     // Secret and Checked decode their node at the same value: a cycle of them would never end (the
     // schema checker refuses one; this doesn't rely on it).
     let same_value = |node: &Node| match node {
-        Node::Secret(i) | Node::Checked { inner: i, .. } => Some(*i),
+        Node::Secret(i) | Node::Checked { inner: i, .. } | Node::Uuid(i) => Some(*i),
         _ => None,
     };
     for start in 0..out.len() {
@@ -515,6 +521,19 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                 let x = self.decode(*inner, v, depth)?;
                 self.check(check, x.0)?;
                 return Ok(x);
+            }
+            Node::Uuid(inner) => {
+                let x = self.decode(*inner, v, depth)?;
+                let payload = unsafe { self.m.slot(x.0, self.h.tagged_payload) };
+                if payload.is_null()
+                    || unsafe { ffi::PyTuple_CheckExact(payload) } == 0
+                    || unsafe { tuple_len(payload) } != 1
+                {
+                    return Err(Stop::Back);
+                }
+                let s = unsafe { Bound::from_borrowed_ptr(self.py, tuple_item(payload, 0)) };
+                let u = self.h.uuid_cls.bind(self.py).call1((s,)).map_err(|e| stop(self.py, e))?;
+                return Ok(Owned(u.into_ptr()));
             }
             Node::Secret(item) => {
                 self.step()?;

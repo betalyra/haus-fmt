@@ -13,6 +13,7 @@ import pf.Path
 import pf.Stdout
 import haus.Decode
 import haus.Encode
+import haus.StdTime
 import haus.Streaming
 import Logs
 
@@ -82,8 +83,11 @@ level_name = |level| match level {
 }
 
 ## `09:00:02` of `2026-11-11T09:00:02Z`.
-time : Str -> Str
-time = |at| match Str.from_utf8(at.to_utf8().sublist({ start: 11, len: 8 })) {
-	Ok(t) => t
-	Err(_) => at
+time : StdTime.Instant -> Str
+time = |at| {
+	text = at.to_str()
+	match Str.from_utf8(text.to_utf8().sublist({ start: 11, len: 8 })) {
+		Ok(t) => t
+		Err(_) => text
+	}
 }

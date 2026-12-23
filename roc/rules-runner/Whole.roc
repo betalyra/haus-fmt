@@ -83,7 +83,14 @@ walk = |schema, ty, v| {
 		Tag("Float64", []) => written(Decode.f64(v)?, Encode.f64)
 		Tag("Time", [name]) =>
 			match name.view() {
-				Text(n) => Decode.time(n)(v).map_ok(|_| v)
+				Text("Date") => Decode.date(v).map_ok(|_| v)
+				Text("Time") => Decode.time(v).map_ok(|_| v)
+				Text("DateTime") => Decode.date_time(v).map_ok(|_| v)
+				Text("Instant") => Decode.instant(v).map_ok(|_| v)
+				Text("ZonedDateTime") => Decode.zoned_date_time(v).map_ok(|_| v)
+				Text("Duration") => Decode.duration(v).map_ok(|_| v)
+				Text("YearMonth") => Decode.year_month(v).map_ok(|_| v)
+				Text("TimeZone") => Decode.time_zone(v).map_ok(|_| v)
 				_ => Ok(v)
 			}
 		Tag("Array", [t]) => Decode.list(v, |x| go(t, x)).map_ok(Value.arr)

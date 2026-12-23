@@ -16,6 +16,7 @@
 ## `invalid-base64`, `invalid-number` for a string that should hold a number,
 ## and `haus-json-form` for an `Any` or an unknown value's `"_args"` that
 ## isn't self-describing JSON.
+import Decimal
 import ErrorCode
 import Int
 import JsonValue
@@ -156,7 +157,7 @@ FromJson := [].{
 
 	## `Decimal`: a string holding a JSON number (`"19.90"`, `"1E+05"`), kept
 	## as its normalized literal (`"1e5"`).
-	decimal : JsonValue -> Try(Str, Decode.Error)
+	decimal : JsonValue -> Try(Decimal, Decode.Error)
 	decimal = |j| match j {
 		String(s) if JsonValue.is_number(s) => {
 			v = built(Value.num(s))?
@@ -167,15 +168,35 @@ FromJson := [].{
 		_ => expected("a string holding a number (Decimal)", j)
 	}
 
-	## A std/time value: the string, checked by its type's rule (`invalid-time`).
-	time : Str -> (JsonValue -> Try(Str, Decode.Error))
-	time = |name| |j| match j {
-		String(s) => {
-			StdTime.check(name, s).map_err(|why| { code: ErrorCode.invalid_time, reason: Decode.invalid_time(name, s, why), path: "", detail: None })?
-			Ok(s)
-		}
+	time_value : Str, (Str -> Try(a, Str)) -> (JsonValue -> Try(a, Decode.Error))
+	time_value = |name, make| |j| match j {
+		String(s) => make(s).map_err(|why| { code: ErrorCode.invalid_time, reason: Decode.invalid_time(name, s, why), path: "", detail: None })
 		_ => expected("a string (${name})", j)
 	}
+
+	date : JsonValue -> Try(StdTime.Date, Decode.Error)
+	date = time_value("Date", StdTime.Date.from_str)
+
+	time : JsonValue -> Try(StdTime.Time, Decode.Error)
+	time = time_value("Time", StdTime.Time.from_str)
+
+	date_time : JsonValue -> Try(StdTime.DateTime, Decode.Error)
+	date_time = time_value("DateTime", StdTime.DateTime.from_str)
+
+	instant : JsonValue -> Try(StdTime.Instant, Decode.Error)
+	instant = time_value("Instant", StdTime.Instant.from_str)
+
+	zoned_date_time : JsonValue -> Try(StdTime.ZonedDateTime, Decode.Error)
+	zoned_date_time = time_value("ZonedDateTime", StdTime.ZonedDateTime.from_str)
+
+	duration : JsonValue -> Try(StdTime.Duration, Decode.Error)
+	duration = time_value("Duration", StdTime.Duration.from_str)
+
+	year_month : JsonValue -> Try(StdTime.YearMonth, Decode.Error)
+	year_month = time_value("YearMonth", StdTime.YearMonth.from_str)
+
+	time_zone : JsonValue -> Try(StdTime.TimeZone, Decode.Error)
+	time_zone = time_value("TimeZone", StdTime.TimeZone.from_str)
 
 	## `Any`: its self-describing value (spec §16.2), without the envelope.
 	any : JsonValue -> Try(Value, Decode.Error)
@@ -630,7 +651,7 @@ expect FromJson.one("1.0", FromJson.i32).map_err(|_| {}) == Err({})
 expect FromJson.one("\"-12\"", FromJson.i64) == Ok(-12)
 expect FromJson.one("\"007\"", FromJson.i64).is_err()
 expect FromJson.one("\"123456789012345678901234567890\"", FromJson.int).map_ok(|n| n.to_str()) == Ok("123456789012345678901234567890")
-expect FromJson.one("\"1E+05\"", FromJson.decimal) == Ok("1e5")
+expect FromJson.one("\"1E+05\"", FromJson.decimal).map_ok(|d| d.to_str()) == Ok("1e5")
 expect FromJson.one("\"0xFF\"", FromJson.decimal).is_err()
 expect FromJson.one("\"CzQ=\"", FromJson.bytes) == Ok([0x0B, 0x34])
 expect FromJson.one("\"-Infinity\"", FromJson.f64) == Ok(-1.0 / 0.0)
@@ -803,7 +824,7 @@ expect code_of("123", FromJson.int) == "type-mismatch at $" and code_of("\"1e3\"
 expect FromJson.one("\"-${"9".repeat(999)}\"", FromJson.int).map_ok(|n| n.to_str()) == Ok("-${"9".repeat(999)}")
 expect code_of("\"1${"0".repeat(1000)}\"", FromJson.int) == "number-too-long at $" and code_of("\"1${"0".repeat(1000)}\"", FromJson.u64) == "out-of-range at $"
 expect code_of("\"9223372036854775808\"", FromJson.i64) == "out-of-range at $" and code_of("1e400", FromJson.f64) == "out-of-range at $" and code_of("\"1.5\"", FromJson.f64) == "type-mismatch at $"
-expect code_of("19.90", FromJson.decimal) == "type-mismatch at $" and code_of("\"19,90\"", FromJson.decimal) == "invalid-number at $" and code_of("\"2026-02-30\"", FromJson.time("Date")) == "invalid-time at $"
+expect code_of("19.90", FromJson.decimal) == "type-mismatch at $" and code_of("\"19,90\"", FromJson.decimal) == "invalid-number at $" and code_of("\"2026-02-30\"", FromJson.date) == "invalid-time at $"
 expect code_of("null", |j| FromJson.maybe(j, True, |x| FromJson.maybe(x, False, FromJson.i32))) == "type-mismatch at $"
 expect code_of("{\"_tag\": \"Some\", \"value\": null, \"x\": 1}", |j| FromJson.maybe(j, True, |x| FromJson.maybe(x, False, FromJson.i32))) == "unexpected-member at $.x"
 expect code_of("{\"_tag\": \"Just\", \"value\": 1}", |j| FromJson.maybe(j, True, FromJson.i32)) == "unknown-tag at $" and code_of("{\"value\": 1}", |j| FromJson.maybe(j, True, FromJson.i32)) == "missing-member at $"

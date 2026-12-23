@@ -3,6 +3,7 @@ import haus.Value
 import haus.Decode
 import haus.Encode
 import haus.Int
+import haus.Decimal
 
 Numbers := [].{
 
@@ -94,7 +95,7 @@ Numbers := [].{
 	encode_f32 = |v, e| Encode.f32(v, e)
 
 	## haus type `./numbers#Dec`.
-	Dec_ : Str
+	Dec_ : Decimal
 
 	decode_dec : Value -> Try(Dec_, Decode.Error)
 	decode_dec = |v| Decode.within_depth(v, read_value_dec)

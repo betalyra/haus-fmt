@@ -3,6 +3,7 @@ import haus.Value
 import haus.Decode
 import haus.Encode
 import haus.Int
+import haus.StdTime
 import money.HausFmtMoney
 import geo.HausFmtGeo
 
@@ -59,7 +60,7 @@ Order := [].{
 	}
 
 	## haus type `./order#Root`.
-	Root : { id : Int, customer : UserId, placed : Str, total : HausFmtMoney.Money, deliver_to : HausFmtGeo.LatLng, status : Status }
+	Root : { id : Int, customer : UserId, placed : StdTime.Date, total : HausFmtMoney.Money, deliver_to : HausFmtGeo.LatLng, status : Status }
 
 	decode_root : Value -> Try(Root, Decode.Error)
 	decode_root = |v| Decode.within_depth(v, read_value_root)
@@ -67,10 +68,10 @@ Order := [].{
 	read_value_root : Value -> Try(Root, Decode.Error)
 	read_value_root = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ id: Decode.field(fs, "id", Decode.int)?, customer: Decode.field(fs, "customer", read_value_user_id)?, placed: Decode.field(fs, "placed", Decode.time("Date"))?, total: Decode.field(fs, "total", HausFmtMoney.read_value_money)?, deliver_to: Decode.field(fs, "deliverTo", HausFmtGeo.read_value_lat_lng)?, status: Decode.field(fs, "status", read_value_status)? })
+		Ok({ id: Decode.field(fs, "id", Decode.int)?, customer: Decode.field(fs, "customer", read_value_user_id)?, placed: Decode.field(fs, "placed", Decode.date)?, total: Decode.field(fs, "total", HausFmtMoney.read_value_money)?, deliver_to: Decode.field(fs, "deliverTo", HausFmtGeo.read_value_lat_lng)?, status: Decode.field(fs, "status", read_value_status)? })
 	}
 
 	encode_root : Root, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_root = |v, e| Encode.record(e, [("id", Encode.required(v.id, Encode.int)), ("customer", Encode.required(v.customer, encode_user_id)), ("placed", Encode.required(v.placed, Encode.time("Date"))), ("total", Encode.required(v.total, HausFmtMoney.encode_money)), ("deliverTo", Encode.required(v.deliver_to, HausFmtGeo.encode_lat_lng)), ("status", Encode.required(v.status, encode_status))])
+	encode_root = |v, e| Encode.record(e, [("id", Encode.required(v.id, Encode.int)), ("customer", Encode.required(v.customer, encode_user_id)), ("placed", Encode.required(v.placed, Encode.date)), ("total", Encode.required(v.total, HausFmtMoney.encode_money)), ("deliverTo", Encode.required(v.deliver_to, HausFmtGeo.encode_lat_lng)), ("status", Encode.required(v.status, encode_status))])
 
 }

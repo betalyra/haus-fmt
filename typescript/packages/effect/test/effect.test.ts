@@ -108,9 +108,11 @@ describe("decode", () => {
       expect(v.d).toEqual(["-0", "15e2", "19.90", "255"])
       expect(v.i).toBe("2026-11-07T10:00:00.250999+01:00")
       expect(yield* Haus.encode(S, { style: "compact" })(v)).toBe(text.replace("0xFF", "255"))
-      // Text built in code is normalized as the parser would; anything else is an error.
-      expect(yield* Haus.encode(S, { style: "compact" })({ ...v, d: ["1E+05", "1_000"] })).toContain("d: [1e5, 1000]")
-      expect((yield* Effect.flip(Haus.encode(S)({ ...v, d: ["19,90"] }))).message).toContain("number literal")
+      // Strict make(): accepts exact normalized haus spellings only; non-normalized spellings are rejected.
+      expect(yield* Haus.encode(S, { style: "compact" })({ ...v, d: [Haus.Decimal.make("1e5"), Haus.Decimal.make("1000")] })).toContain("d: [1e5, 1000]")
+      expect(() => Haus.Decimal.make("1E+05")).toThrow()
+      expect(() => Haus.Decimal.make("1_000")).toThrow()
+      expect((yield* Effect.flip(Haus.encode(S)({ ...v, d: ["19,90" as Haus.Decimal] }))).message).toContain("number literal")
       expect((yield* Effect.flip(Haus.decode(S)(text.replace("19.90", '"19.90"')))).message).toContain("expected a number")
     }))
 

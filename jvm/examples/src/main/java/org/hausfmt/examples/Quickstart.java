@@ -7,6 +7,7 @@ import org.hausfmt.HausCodec;
 import org.hausfmt.HausException;
 import org.hausfmt.Schema;
 import org.hausfmt.Sources;
+import org.hausfmt.StdTime;
 
 /**
  * The quickstart: the steps of go/examples/quickstart and rust/examples/quickstart, on the same
@@ -22,9 +23,10 @@ public final class Quickstart {
 
   /**
    * A comment: the one case of the schema's closed variant {@code Comment}. The instant is kept as
-   * its text, which keeps the value exactly; {@code java.time.Instant} would keep the instant.
+   * {@link StdTime.Instant}, which keeps the value exactly; {@code java.time.Instant} would keep
+   * the instant without its offset spelling.
    */
-  record Comment(String author, String at, String text, BigInteger likes, List<Comment> replies) {
+  record Comment(String author, StdTime.Instant at, String text, BigInteger likes, List<Comment> replies) {
     /** The likes of the comment and of all its replies. */
     BigInteger allLikes() {
       return replies.stream().map(Comment::allLikes).reduce(likes, BigInteger::add);

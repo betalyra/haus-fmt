@@ -1,17 +1,19 @@
 ## A codec (spec §13.4) for `std/time#Date`: `Date("2026-11-09")` ↔
 ## `{ year: 2026, month: 11, day: 9 }`. The std/time profile has already
 ## checked the text, so decoding can't fail.
+import haus.StdTime
+
 CivilDate := [].{
 	Target : { year : U64, month : U64, day : U64 }
 
-	decode : Str -> Try(Target, Str)
-	decode = |text| {
-		b = text.to_utf8()
+	decode : StdTime.Date -> Try(Target, Str)
+	decode = |date| {
+		b = date.to_str().to_utf8()
 		Ok({ year: number(b, 0, 4), month: number(b, 5, 2), day: number(b, 8, 2) })
 	}
 
-	encode : Target -> Str
-	encode = |{ year, month, day }| "${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}"
+	encode : Target -> StdTime.Date
+	encode = |{ year, month, day }| StdTime.Date.from_str("${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}") ?? crash "CivilDate writes YYYY-MM-DD"
 
 	## `Monday` for 2026-11-09 (Sakamoto's method).
 	weekday : Target -> Str

@@ -140,17 +140,14 @@ let order = try schema.decode(Order.self, from: text)     // the type named like
 let value = try schema.type("Order").encode(order)       // a HausValue the type accepts
 ```
 
-Records are structs (or `[String: V]` for a `Map`), variants enums whose cases are the tags with a lowercase first letter (`Shipped` is `shipped`, `HTTPError` `httpError`), with the fields of a record case as labelled values and positional arguments as `_0`, `_1`. A payload-less closed variant can also be a `String` raw-value enum. `Maybe` is an `Optional`, integers any fixed-width integer (range checked, `out-of-range`), `Float64` a `Double`, `Decimal` a `HausNumber` (exact), `Bytes` `[UInt8]`, a std/time value its text, `Any` a `HausValue`. An enum with a case `unknown(HausValue)` keeps the tags an open variant doesn't list; without it, they are `unknown-tag`.
+Records are structs (or `[String: V]` for a `Map`), variants enums whose cases are the tags with a lowercase first letter (`Shipped` is `shipped`, `HTTPError` `httpError`), with the fields of a record case as labelled values and positional arguments as `_0`, `_1`. A payload-less closed variant can also be a `String` raw-value enum. `Maybe` is an `Optional`, integers any fixed-width integer (range checked, `out-of-range`), `Float64` a `Double`, `Decimal` a `HausNumber` (exact; alias `HausDecimal`), `Bytes` `[UInt8]`, `std/uuid#Uuid` a Foundation `UUID` (lossless, written lowercase), `std/time` values their distinct `RawRepresentable` structs (`HausDate`, `HausTime`, `HausDateTime`, `HausInstant`, `HausZonedDateTime`, `HausDuration`, `HausYearMonth`, `HausTimeZone`), `Any` a `HausValue`. An enum with a case `unknown(HausValue)` keeps the tags an open variant doesn't list; without it, they are `unknown-tag`.
 
-**Codecs** (§13.4, spec/packages.md §7) choose another Swift type for a named type, by its id, and are set on the compiled schema, which returns a new one:
+**Codecs** (§13.4, spec/packages.md §7) choose another Swift type for a named type, by its id, and are set on the compiled schema, which returns a new one. The library ships opt-in, documented-lossy codecs for Foundation's `Decimal` (`DecimalAsDecimal`) and `Date` (`InstantAsDate`):
 
 ```swift
-struct InstantAsDate: SchemaCodec {
-    let typeID = "std/time#Instant"
-    func decode(_ value: HausValue) throws -> Date { … }   // throw to reject the value
-    func encode(_ date: Date) throws -> HausValue { … }
-}
-let schema = try HausSchema.compile(HausSources.read("log.schema.haus")).with(codec: InstantAsDate())
+let schema = try HausSchema.compile(HausSources.read("log.schema.haus"))
+    .with(codec: InstantAsDate())        // lossy: UTC only, Double precision
+    .with(codec: DecimalAsDecimal())     // lossy: drops scale, -0, notation
 let entry = try schema.decode(Entry.self, from: text)    // Entry's `at: Date` field goes through the codec
 ```
 

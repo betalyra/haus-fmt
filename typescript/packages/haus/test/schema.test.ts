@@ -240,10 +240,10 @@ describe("encoding", () => {
   const order: Order = {
     id: 1,
     big: 123456789012345678901n,
-    price: "19.90",
+    price: "19.90" as h.Infer<typeof h.Decimal>,
     ratio: 0.1,
     paid: true,
-    day: "2026-11-07",
+    day: "2026-11-07" as h.Infer<typeof h.Date>,
     at: new Date("2026-11-07T10:00:00.000Z"),
     note: h.Maybe.none,
     tags: ["a", 'quote "x"'],

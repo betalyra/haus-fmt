@@ -195,9 +195,9 @@ describe("Any", () => {
     expect(() => h.stringify(h.Int, 10n ** 20n, small)).toThrow(/number literal longer than 20/)
     expect(h.stringify(h.Int, 2n ** 72n - 1n)).toBe("4722366482869645213695")
     // Decimal takes the same literals and limits.
-    expect(h.encode(h.Decimal, "1E5")).toEqual({ kind: "number", text: "1e5" })
-    expect(h.encode(h.Decimal, "1".repeat(2500), limits)).toEqual({ kind: "number", text: "1".repeat(2500) })
-    expect(() => h.encode(h.Decimal, "1".repeat(2500))).toThrow(/longer than 1000/)
+    expect(h.encode(h.Decimal, "1E5" as h.Infer<typeof h.Decimal>)).toEqual({ kind: "number", text: "1e5" })
+    expect(h.encode(h.Decimal, "1".repeat(2500) as h.Infer<typeof h.Decimal>, limits)).toEqual({ kind: "number", text: "1".repeat(2500) })
+    expect(() => h.encode(h.Decimal, "1".repeat(2500) as h.Infer<typeof h.Decimal>)).toThrow(/longer than 1000/)
   })
 
   // A DAG of depth 64 would expand to 2^64 nodes: the node limit (spec §7)

@@ -3,6 +3,7 @@ import haus.Value
 import haus.Decode
 import haus.Encode
 import haus.Int
+import haus.StdTime
 import haus.Secret
 
 Builtins := [].{
@@ -92,40 +93,40 @@ Builtins := [].{
 	encode_counts = |v, e| Encode.map(v, e, Encode.int)
 
 	## haus type `./builtins#Day`.
-	Day : Str
+	Day : StdTime.Date
 
 	decode_day : Value -> Try(Day, Decode.Error)
 	decode_day = |v| Decode.within_depth(v, read_value_day)
 
 	read_value_day : Value -> Try(Day, Decode.Error)
-	read_value_day = |v| Decode.time("Date")(v)
+	read_value_day = |v| Decode.date(v)
 
 	encode_day : Day, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_day = |v, e| Encode.time("Date")(v, e)
+	encode_day = |v, e| Encode.date(v, e)
 
 	## haus type `./builtins#At`.
-	At : Str
+	At : StdTime.Instant
 
 	decode_at : Value -> Try(At, Decode.Error)
 	decode_at = |v| Decode.within_depth(v, read_value_at)
 
 	read_value_at : Value -> Try(At, Decode.Error)
-	read_value_at = |v| Decode.time("Instant")(v)
+	read_value_at = |v| Decode.instant(v)
 
 	encode_at : At, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_at = |v, e| Encode.time("Instant")(v, e)
+	encode_at = |v, e| Encode.instant(v, e)
 
 	## haus type `./builtins#Span`.
-	Span : Str
+	Span : StdTime.Duration
 
 	decode_span : Value -> Try(Span, Decode.Error)
 	decode_span = |v| Decode.within_depth(v, read_value_span)
 
 	read_value_span : Value -> Try(Span, Decode.Error)
-	read_value_span = |v| Decode.time("Duration")(v)
+	read_value_span = |v| Decode.duration(v)
 
 	encode_span : Span, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_span = |v, e| Encode.time("Duration")(v, e)
+	encode_span = |v, e| Encode.duration(v, e)
 
 	## haus type `./builtins#Payload`.
 	Payload : Value

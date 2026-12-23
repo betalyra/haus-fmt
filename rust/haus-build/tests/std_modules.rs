@@ -1,19 +1,18 @@
-//! The standard modules' code in haus-fmt is generated from their schemas
-//! (spec/std, the copies in haus-fmt-schema): haus/src/time_rules.rs, the
-//! checks of std/time's rules (its types are built in, haus/src/time.rs),
-//! and haus/src/uuid.rs, std/uuid's types. This test checks that both are
-//! what haus-fmt-build generates now; with `HAUS_WRITE_STD_MODULES=1` it
-//! writes them.
+//! The standard modules' compiled rules in haus-fmt are generated from their
+//! schemas (spec/std, the copies in haus-fmt-schema): haus/src/time_rules.rs
+//! for std/time (its types are in haus/src/time.rs), and
+//! haus/src/uuid_rules.rs for std/uuid (its type is in haus/src/uuid.rs). This
+//! test checks that both are what haus-fmt-build generates now; with
+//! `HAUS_WRITE_STD_MODULES=1` it writes them.
 
 use std::path::Path;
 
 /// Each generated file, and what it is generated from.
 fn generated() -> [(&'static str, String); 2] {
     let text = |module: &str| haus_schema::std_module(module).expect("a standard module");
-    let none = haus_build::Packages::none();
     [
         ("haus/src/time_rules.rs", haus_build::rules_module(text("std/time"), "std/time").expect("std/time")),
-        ("haus/src/uuid.rs", haus_build::generate(text("std/uuid"), "std/uuid", &[], &none).expect("std/uuid")),
+        ("haus/src/uuid_rules.rs", haus_build::rules_module(text("std/uuid"), "std/uuid").expect("std/uuid")),
     ]
 }
 

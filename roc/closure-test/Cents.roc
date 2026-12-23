@@ -1,16 +1,17 @@
 ## A codec (spec §13.4) for `@haus-test/money@1#Money`: integer cents.
 ## `{ amount: 9.90, currency: "EUR" }` ↔ `{ cents: 990, currency: "EUR" }`;
 ## more than 2 decimal places is an error.
+import haus.Decimal
 import money.HausTestMoney
 
 Cents := [].{
 	Target : { cents : I128, currency : Str }
 
 	decode : HausTestMoney.Money -> Try(Target, Str)
-	decode = |money| Ok({ cents: to_cents(money.amount)?, currency: money.currency })
+	decode = |money| Ok({ cents: to_cents(money.amount.to_str())?, currency: money.currency })
 
 	encode : Target -> HausTestMoney.Money
-	encode = |{ cents, currency }| { amount: from_cents(cents), currency }
+	encode = |{ cents, currency }| { amount: Decimal.from_str(from_cents(cents)) ?? crash "from_cents writes a decimal", currency }
 }
 
 ## `9.90` → 990.

@@ -67,9 +67,12 @@ class UuidTest {
 
   @Test
   void decodesToTheTextOrAUuid() {
+    HausCodec<UUID> defaultUuid = UUIDS.codec("Uuid", UUID.class);
     HausCodec<String> text = UUIDS.withCodec(UuidCodecs.TEXT).codec("Uuid", String.class);
     HausCodec<UUID> uuid = UUIDS.withCodec(UuidCodecs.UUID).codec("Uuid", UUID.class);
     String v = "Uuid(\"" + ID + "\")";
+    assertEquals(UUID.fromString(ID), defaultUuid.decode(v));
+    assertEquals(v, Haus.canonical(defaultUuid.toValue(UUID.fromString(ID))));
     assertEquals(ID, text.decode(v));
     assertEquals(UUID.fromString(ID), uuid.decode(v));
     assertEquals(v, Haus.canonical(text.toValue(ID)));
