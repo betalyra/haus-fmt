@@ -81,7 +81,7 @@ exactly one line per case, in order, and nothing else on standard output:
 | Mode | A case that is accepted | A case that is rejected |
 |---|---|---|
 | (none), `--stream` | `ok ` and a JSON array with one element per top-level value, each in the suite's JSON encoding of `test-suite/README.md` but with its keys written without `_`: `{"num": "19.90"}`, `{"bytes": "0b34"}`, `{"rec": {…}}`, `{"tag": "Some", "args": […]}` (`{"tag": "None"}` without arguments) | `err LINE COLUMN CODE REASON` |
-| `--stream-stdin` (no `DIR N`) | one stream read from standard input through the binding's stream reader as a program would read it (Rust `haus::stream::values`, TypeScript `parseStream`, Python `parse_stream`, Go `NewStreamReader`, the JVM's `StreamReader` on `System.in`; Swift and Zig push 64 KiB reads, Zig's values in an arena reset after each), each value dropped once read: `ok COUNT`, the number of values (the timing suite's `--flat`, below) | `err LINE COLUMN CODE REASON` |
+| `--stream-stdin` (no `DIR N`) | one stream read from standard input through the binding's stream reader as a program would read it (Rust `haus::stream::values`, TypeScript `parseStream`, Python `parse_stream`, Go `NewStreamReader`, the JVM's `StreamReader` on `System.in`; Swift, Zig and OCaml push 64 KiB reads, Zig's values in an arena reset after each; Roc pushes `Stdin.bytes!` chunks), each value dropped once read: `ok COUNT`, the number of values (the timing suite's `--flat`, below) | `err LINE COLUMN CODE REASON` |
 | `--canonical` | `ok ` and a JSON array of strings, the canonical form (spec §12) of each top-level value | `err LINE COLUMN CODE REASON` |
 | `--format STYLE --indent N --width N [--stream]` | `ok ` and the formatted text as a JSON string; with `--stream`, formatted as a stream (spec §11: a comma after a single item too) | `err LINE COLUMN CODE REASON` |
 | `--write STYLE --indent N --width N [--stream]` | `ok ` and a JSON object: `"values"`, the array of each value written alone, and `"file"` (the whole file; with `--stream`, written as a stream, a comma after a single value too) or `"stream"` (a writer that always writes a stream: every value with a comma, `--stream` or not), or `null` where the binding has no such writer | `err LINE COLUMN CODE REASON` (an encoding error `0 0`: a writer's error has a path, not a place, and paths aren't compared) |
@@ -922,8 +922,8 @@ fails when its peak RSS at the largest stream is more than 32 MB
 input grows by at least the bytes between the two (960 MB; 192 MB with
 `--quick`), and one that leaks a few bytes per value by tens of MB, while
 the readers that keep nothing stay within a few MB (below). A kill by the
-memory watchdog is a failure here. A runner without `--stream-stdin` (OCaml
-and Roc so far; Lean has no stream reader) is skipped with a note.
+memory watchdog is a failure here. A runner without `--stream-stdin` (Lean
+has no stream reader) is skipped with a note.
 
 | `--flat`, peak RSS in MB, M-series laptop, 2026-12-18 | 16M | 64M | 1G | MB/s | 1G takes |
 |---|---|---|---|---|---|

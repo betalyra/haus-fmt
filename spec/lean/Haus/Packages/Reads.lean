@@ -10,10 +10,9 @@ every run, proven a function at a time with `Triple` (`Haus.Packages.Run`),
 - **The read set** (R7, P1, F6–F8), `reads_allowed`: every file opened is
   `Allowed`: a package's own `package.haus`, `schema.haus` or
   `package.json` (a regular file directly in a directory with a
-  `package.haus`, never through a link: `PkgFile`), a schema file (a regular
-  file whose real path ends in `.schema.haus`, or the root: `SchemaFile`),
-  or `D/package.json` for a directory `D` above a schema file, a regular
-  file and not a link (`ProjectJson`, §13.3 "Files read").
+  `package.haus`, never through a link: `PkgFile`), or a schema file (a
+  regular file whose real path ends in `.schema.haus`, or the root:
+  `SchemaFile`).
 - **Each file once** (R4, P3), `reads_nodup`; so at most as many as the tree
   has files (`reads_length_le`).
 - **The limits** (R4): `count_le`, at most `Limits.files` schema files, the
@@ -45,18 +44,9 @@ def PkgFile (t : Tree) (p : Path) : Prop :=
 def SchemaFile (t : Tree) (root : Path) (p : Path) : Prop :=
   t.kindAt? p = some .file ∧ (p.getLast?.any (·.endsWith ".schema.haus") = true ∨ t.realPath root = .ok p)
 
-/-- A project's `package.json`: `D/package.json`, a regular file (not a link), for a directory `D` above a schema file. -/
-def ProjectJson (t : Tree) (root : Path) (p : Path) : Prop :=
-  ∃ f d, SchemaFile t root f ∧ d ∈ ancestors f.dropLast ∧ p = d ++ ["package.json"] ∧
-    t.childKind? d "package.json" = some .file
-
-/-- A directory whose `package.json` may be read: a package's, or one above a schema file. -/
-def JsonDir (t : Tree) (root : Path) (d : Path) : Prop :=
-  PkgDir t d ∨ ∃ f, SchemaFile t root f ∧ d ∈ ancestors f.dropLast
-
 /-- What the resolver may open (R7). -/
 def Allowed (t : Tree) (root : Path) (p : Path) : Prop :=
-  PkgFile t p ∨ SchemaFile t root p ∨ ProjectJson t root p
+  PkgFile t p ∨ SchemaFile t root p
 
 /-- What holds of every state of a run (R4, R7). -/
 structure Inv (t : Tree) (c : Config) (root : Path) (s : St) : Prop where
@@ -138,7 +128,7 @@ theorem openFile_spec {p : Path} {limit : Nat} {tl : Nat → Err} (hp : Allowed 
 
 theorem openPackageFile_spec {dir : Path} {name : String} {limit : Nat} {code : Code} {owner : String}
     (hname : name = "package.haus" ∨ name = "schema.haus" ∨ name = "package.json")
-    (hdir : name = "package.haus" ∨ PkgDir env.tree dir ∨ (name = "package.json" ∧ JsonDir env.tree root dir)) :
+    (hdir : name = "package.haus" ∨ PkgDir env.tree dir) :
     Triple env (K env root j) (openPackageFile dir name limit code owner)
       (fun r s => K env root j s ∧ (r.isSome → env.tree.childKind? dir name = some .file)) (K env root j) := by
   unfold openPackageFile
@@ -147,11 +137,9 @@ theorem openPackageFile_spec {dir : Path} {name : String} {limit : Nat} {code : 
   · exact Triple.pure fun s hs => ⟨hs, by simp⟩
   · rename_i heq
     refine Triple.bind (openFile_spec ?_) fun bs => Triple.pure fun s hs => ⟨hs.1, fun _ => heq⟩
-    rcases hdir with rfl | h | ⟨rfl, h | ⟨f, hf, hd⟩⟩
+    rcases hdir with rfl | h
     · exact Or.inl ⟨dir, _, rfl, hname, heq, heq⟩
     · exact Or.inl ⟨dir, name, rfl, hname, heq, h⟩
-    · exact Or.inl ⟨dir, _, rfl, hname, heq, h⟩
-    · exact Or.inr (Or.inr ⟨f, dir, hf, hd, rfl, heq⟩)
   · exact Triple.fail fun _ h => h
   · exact Triple.fail fun _ h => h
 
@@ -183,7 +171,7 @@ theorem manifestOf_spec {dir : Path} {shown : String} :
         · exact hm d m' hd
       · exact Triple.bind_throw fun _ h => h
 
-theorem packageJsonOf_spec {dir : Path} {owner : String} (hd : JsonDir env.tree root dir) :
+theorem packageJsonOf_spec {dir : Path} {owner : String} (hd : PkgDir env.tree dir) :
     Triple env (K env root j) (packageJsonOf dir owner) (fun _ => K env root j) (K env root j) := by
   unfold packageJsonOf
   apply Triple.bind_get'
@@ -191,48 +179,12 @@ theorem packageJsonOf_spec {dir : Path} {owner : String} (hd : JsonDir env.tree 
   split
   · exact Triple.pure fun _ h => h
   · apply Triple.bind_cfg
-    refine Triple.bind (openPackageFile_spec (Or.inr (Or.inr rfl)) (Or.inr (Or.inr ⟨rfl, hd⟩))) fun r => ?_
+    refine Triple.bind (openPackageFile_spec (Or.inr (Or.inr rfl)) (Or.inr hd)) fun r => ?_
     split
     · exact Triple.pure fun _ h => h.1
     · exact Triple.bind_modify' (fun _ h => ⟨K.congr h.1 rfl rfl rfl rfl rfl rfl rfl, h.2⟩) (Triple.pure fun _ h => h.1)
 
-theorem projectOf_spec {p : Path} (hp : SchemaFile env.tree root p) :
-    Triple env (K env root j) (projectOf p) (fun _ => K env root j) (K env root j) := by
-  unfold projectOf
-  refine Triple.bind (Triple.forIn (fun _ _ => K env root j) ?_ fun _ _ h => h) fun r => ?_
-  · intro d rest b hd
-    have hd : d ∈ ancestors p.dropLast := hd.subset List.mem_cons_self
-    apply Triple.bind_look
-    split
-    · tdone
-    · exact Triple.bind (packageJsonOf_spec (Or.inr ⟨p, hp, hd⟩)) fun _ => by tdone
-    · tdone
-  · tdone
-
-/-- An importer whose files may be read: an application file is a schema file. -/
-def GoodImporter (env : Env) (root : Path) : Importer → Prop
-  | .app p => SchemaFile env.tree root p
-  | .pkg _ _ _ => True
-
-theorem declared_spec {imp : Importer} (h : GoodImporter env root imp) :
-    Triple env (K env root j) (declared imp) (fun _ => K env root j) (K env root j) := by
-  unfold declared
-  split
-  · tdone
-  · tdone
-  · exact Triple.bind (projectOf_spec h) fun _ => by tdone
-
-/-- `npmLookup` changes nothing of the state. -/
-theorem npmLookup_spec {P : St → Prop} {start : Path} {name : String} :
-    Triple env P (npmLookup start name) (fun _ => P) P := by
-  unfold npmLookup
-  apply Triple.bind_cfg
-  refine Triple.bind (Triple.forIn (fun _ _ => P) ?_ fun _ _ h => h) fun r => ?_
-  · intro d rest b _
-    tdone
-  · tdone
-
-theorem candidates_spec {imp : Importer} {name : String} (h : GoodImporter env root imp) :
+theorem candidates_spec {imp : Importer} {name : String} :
     Triple env (K env root (j + 1)) (candidates imp name) (fun _ => K env root j) (K env root j) := by
   unfold candidates
   refine Triple.bind_modify (K env root j) (fun s h => ?_) ?_
@@ -240,16 +192,7 @@ theorem candidates_spec {imp : Importer} {name : String} (h : GoodImporter env r
     exact ⟨⟨hi.nodup, hi.allowed, hi.manifests, hi.count, hi.scanned, hi.imports⟩, by simp; omega⟩
   apply Triple.bind_ask
   dsimp only
-  split
-  · tdone
-  apply Triple.bind_cfg
-  split
-  · tdone
-  · refine Triple.bind (declared_spec h) fun r => ?_
-    split
-    · refine Triple.bind npmLookup_spec fun _ => ?_
-      tdone
-    · tdone
+  tdone
 
 theorem K.weaken {s : St} {k : Nat} (h : K env root (j + k) s) : K env root j s :=
   ⟨h.1, by have := h.2; omega⟩
@@ -273,8 +216,7 @@ theorem decodeScan_spec {P E : St → Prop} {bytes : List UInt8} {what : String}
     · exact Triple.fail hE
 
 theorem resolveImport_spec {loadFn : Target → M Loaded} {importer : Importer} {imp : Import}
-    (hload : ∀ T j, GoodTarget env root T → Triple env (K env root j) (loadFn T) (fun _ => K env root j) (K env root j))
-    (himp : GoodImporter env root importer) :
+    (hload : ∀ T j, GoodTarget env root T → Triple env (K env root j) (loadFn T) (fun _ => K env root j) (K env root j)) :
     Triple env (K env root (j + 1)) (resolveImport loadFn importer imp) (fun _ => K env root j) (K env root j) := by
   unfold resolveImport
   split
@@ -300,7 +242,7 @@ theorem resolveImport_spec {loadFn : Target → M Loaded} {importer : Importer} 
       refine Triple.bind (hload _ j ⟨by simpa using hkind, Or.inl (by simpa using ‹¬(!Option.any _ (List.getLast? real)) = true›)⟩) fun r => ?_
       exact Triple.bind checkNames_spec fun _ => by tdone
   · rename_i name major
-    refine Triple.bind (candidates_spec himp) fun cands => ?_
+    refine Triple.bind candidates_spec fun cands => ?_
     refine Triple.bind (Triple.forIn (fun _ _ => K env root j) ?_ fun _ _ h => h) fun r => by tdone
     intro c rest b _
     dsimp only
@@ -349,17 +291,14 @@ theorem classify_spec {c : Class} :
 theorem lenientNpm_spec {dir : Path} {owner : String} (hd : PkgDir env.tree dir) :
     Triple env (K env root j) (lenientNpm dir owner) (fun _ => K env root j) (K env root j) := by
   unfold lenientNpm
-  exact Triple.tryCatch (packageJsonOf_spec (Or.inl hd)) fun _ => Triple.pure fun _ h => h
+  exact Triple.tryCatch (packageJsonOf_spec hd) fun _ => Triple.pure fun _ h => h
 
 theorem copyNpm_spec {config : Config} {dir : Path} {owner : String} (hd : PkgDir env.tree dir) :
     Triple env (K env root j) (copyNpm config dir owner) (fun _ => K env root j) (K env root j) := by
   unfold copyNpm
-  apply Triple.bind_ask
   split
-  · exact packageJsonOf_spec (Or.inl hd)
-  · split
-    · exact lenientNpm_spec hd
-    · exact Triple.pure fun _ h => h
+  · exact lenientNpm_spec hd
+  · exact Triple.pure fun _ h => h
 
 theorem checkVersion_spec {P : St → Prop} {config : Config} {m : Manifest} {npm : Option NpmInfo} {owner : String} :
     Triple env P (checkVersion config m npm owner) (fun _ => P) P := by
@@ -389,7 +328,7 @@ theorem load_spec : ∀ (n : Nat) (T : Target) (j : Nat), GoodTarget env root T 
     · tdone
     tmod
     apply Triple.bind_cfg
-    refine Triple.bind (openFile_spec (Or.inr (Or.inl hT))) fun bytes => ?_
+    refine Triple.bind (openFile_spec (Or.inr hT)) fun bytes => ?_
     apply Triple.pre_and; intro _
     refine Triple.bind countFile_spec fun _ => ?_
     refine Triple.bind (decodeScan_spec fun _ h => h.1) fun sc => ?_
@@ -399,7 +338,7 @@ theorem load_spec : ∀ (n : Nat) (T : Target) (j : Nat), GoodTarget env root T 
       (Triple.forIn (fun rest _ => K env root (j + rest.length)) ?_ fun _ _ h => h) fun _ => ?_
     · intro imp rest b _
       exact Triple.bind (Triple.mono
-        (resolveImport_spec (j := j + rest.length) (importer := .app p) (fun T j hT => load_spec n T j hT) hT)
+        (resolveImport_spec (j := j + rest.length) (importer := .app p) (fun T j hT => load_spec n T j hT))
         (fun _ h => h) (fun _ _ h => h) (fun _ h => K.weaken h))
         fun _ => Triple.pure fun _ h => h
     · tmod; tdone
@@ -424,7 +363,7 @@ theorem load_spec : ∀ (n : Nat) (T : Target) (j : Nat), GoodTarget env root T 
         | with_reducible refine Triple.bind (Triple.mono checkNoFiles_spec (fun _ h => h) (fun _ _ h => h)
             (fun _ h => K.weaken h)) fun _ => ?_
         | tstep
-        | (with_reducible refine (Triple.bind (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr (Or.inl hdir))) fun _ => ?_)
+        | (with_reducible refine (Triple.bind (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr hdir)) fun _ => ?_)
            apply Triple.pre_and; intro _)
         | with_reducible refine Triple.bind countFile_spec fun _ => ?_
         | with_reducible refine (Triple.bind (decodeScan_spec (P := fun s => K env root j s ∧ s.scanned < s.count)
@@ -435,7 +374,7 @@ theorem load_spec : ∀ (n : Nat) (T : Target) (j : Nat), GoodTarget env root T 
         | with_reducible refine (Triple.bind (R := fun _ => K env root j)
             (Triple.forIn (fun rest _ => K env root (j + rest.length)) ?_ fun _ _ h => K.weaken h) fun _ => ?_)
         | (intro imp rest b _; refine (Triple.bind (Triple.mono (resolveImport_spec (j := j + rest.length)
-             (importer := .pkg _ _ _) (fun T j hT => load_spec n T j hT) trivial)
+             (importer := .pkg _ _) (fun T j hT => load_spec n T j hT))
              (fun _ h => h) (fun _ _ h => h) (fun _ h => K.weaken h)) fun _ => ?_))
         | with_reducible refine Triple.bind classify_spec fun _ => ?_
         | tmod)
@@ -483,9 +422,9 @@ theorem checkEntryCopies_spec {dir : Path} {shown : String} {m : Manifest} {gs :
       split
       · rename_i gm'
         have hgd : PkgDir env.tree g.dir := hgm rfl
-        refine Triple.bind (Triple.mono (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr (Or.inl hd)))
+        refine Triple.bind (Triple.mono (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr hd))
           (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h)) fun _ => ?_
-        refine Triple.bind (Triple.mono (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr (Or.inl hgd)))
+        refine Triple.bind (Triple.mono (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr hgd))
           (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h)) fun _ => ?_
         tdone
       · tdone
@@ -555,9 +494,8 @@ theorem reads_nodup (t : Tree) (c : Config) (root : Path) : (resolveIn t c root)
 /--
 **The read set** (R7, P1): every file a run opens is a package's own file
 (its `package.haus`, `schema.haus` or `package.json`, a regular file directly
-in a directory with a `package.haus`, never through a link), a schema file
-(a regular file whose real path ends in `.schema.haus`, or the root), or the
-`package.json` that a directory above a schema file names, as its real path.
+in a directory with a `package.haus`, never through a link), or a schema file
+(a regular file whose real path ends in `.schema.haus`, or the root).
 -/
 theorem reads_allowed (t : Tree) (c : Config) (root : Path) : ∀ p ∈ (resolveIn t c root).reads, Allowed t root p :=
   (runIn_inv t c root).allowed
@@ -567,8 +505,7 @@ theorem count_le (t : Tree) (c : Config) (root : Path) : (runIn t c root).2.coun
   (runIn_inv t c root).count
 
 /--
-**Bounded lookups** (R4, P3): the searches for a package (`candidates`, each
-an npm walk of at most one `realPath` per directory above the importer) are
+**Bounded lookups** (R4, P3): the searches for a package (`candidates`) are
 at most the imports of the schema files loaded, so at most the number of
 files loaded times the most imports in one file.
 -/
@@ -607,10 +544,9 @@ theorem kindAt_file_mem {t : Tree} {p : Path} (h : t.kindAt? p = some .file) : p
     · simp at h
 
 theorem Allowed.file {t : Tree} {root p : Path} (h : Allowed t root p) : t.kindAt? p = some .file := by
-  rcases h with ⟨dir, name, rfl, -, hk, -⟩ | ⟨hk, -⟩ | ⟨-, dir, -, -, rfl, hk⟩
+  rcases h with ⟨dir, name, rfl, -, hk, -⟩ | ⟨hk, -⟩
   · simpa [Tree.kindAt?, Tree.at?, Tree.childKind?] using hk
   · exact hk
-  · simpa [Tree.kindAt?, Tree.at?, Tree.childKind?] using hk
 
 /-- A run opens at most as many files as the tree has entries (R4). -/
 theorem reads_length_le (t : Tree) (c : Config) (root : Path) :

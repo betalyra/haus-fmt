@@ -309,8 +309,8 @@ def LoadSim (env : Env) (w : Walk) (fin : List Target) (r0 : Nat) (loadFn : Targ
       (fun r s => Tr env.view s ∧ Below env.view w fin 0 s.core ∧ Frame κ s.core ∧ RetB env.view T r s.core)
       (fun _ => False)
 
-theorem candV_ne_nil {V : View} {importer : Importer} {name : String} {cands : List (Path × String)}
-    (h : candV V importer name = some cands) : cands ≠ [] := by
+theorem candV_ne_nil {V : View} {name : String} {cands : List (Path × String)}
+    (h : candV V name = some cands) : cands ≠ [] := by
   unfold candV at h
   dsimp only at h
   split at h
@@ -319,19 +319,9 @@ theorem candV_ne_nil {V : View} {importer : Importer} {name : String} {cands : L
     intro e
     simp only [List.map_eq_nil_iff] at e
     simp [e] at hne
-  · cases e : (if (!V.mode.npm) = true then some []
-      else (declaredV V importer).bind fun x => if name ∈ x.1 then
-        (npmFind V.tree name (walk V.worldWritable importer.dir name)).toOption.map fun r =>
-          r.toList.map fun d => (d, showPath d)
-      else if ((V.given.filter fun g => !g.byDir && g.name == name).map fun g => (g.dir, g.shown)).isEmpty = true
-        then none else some []) with
-    | none => rw [e] at h; cases h
-    | some f =>
-      rw [e] at h
-      simp only [Option.bind_some] at h
-      split at h
-      · cases h
-      · rename_i hne; cases h; intro e'; exact hne (by rw [e']; rfl)
+  · split at h
+    · cases h
+    · rename_i hne; cases h; intro e; exact hne (by rw [e]; rfl)
 
 theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {imp : Import} {r0 : Nat} {κ : Core}
     (hload : LoadSim env w fin r0 loadFn) (himp : ImpOk env.view (fun T' => T' ∈ fin ∧ fin.idxOf T' < r0) importer imp)

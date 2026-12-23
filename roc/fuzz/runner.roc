@@ -4,7 +4,9 @@
 ## the error code of spec §17 (invalid UTF-8 at `0 0`, as the other runners
 ## that report codes give it). With
 ## `--stream`, each file goes through the stream reader in chunks (see `chunks`);
-## with `--canonical`, `ok` is followed by the canonical form of each value
+## with `--stream-stdin`, one stream is read from standard input in chunks and
+## each value dropped once counted (`ok COUNT`, the timing suite's flat-memory
+## check); with `--canonical`, `ok` is followed by the canonical form of each value
 ## (spec §12) as a JSON array of strings. With `--write compact` or
 ## `--write minimised` (the formatter fuzzer, `main.ts --format`), each value
 ## goes through the value writer, `Encode.to_str` or `Encode.minimised`, and
@@ -29,6 +31,7 @@ app [main!] {
 
 import pf.OsStr
 import pf.Path
+import pf.Stdin
 import pf.Stdout
 import haus.Encode
 import haus.ErrorCode
@@ -38,6 +41,7 @@ import haus.Value
 main! : List(OsStr) => Try({}, _)
 main! = |args| {
 	match args.map(|a| OsStr.to_str_try(a) ?? "") {
+		["--stream-stdin"] => return stream_stdin!()
 		["--build", file] => return build_file!(file)
 		_ => {}
 	}
@@ -71,11 +75,53 @@ main! = |args| {
 line : Try(List(Value), Value.ParseError) -> Str
 line = |result| match result {
 	Ok(values) => "ok [${Str.join_with(values.map(Value.to_test_json), ",")}]"
+	Err(e) => error_line(e)
+}
+
+error_line : Value.ParseError -> Str
+error_line = |{ code, reason, line: l, column }| {
 	# One line per case: line breaks in the reason are written as \n.
-	Err({ code, reason, line: l, column }) => {
-		place = if (code == ErrorCode.invalid_utf8) "0 0" else "${l.to_str()} ${column.to_str()}"
-		"err ${place} ${code} ${reason.replace_each("\r", "\\r").replace_each("\n", "\\n")}"
+	place = if (code == ErrorCode.invalid_utf8) "0 0" else "${l.to_str()} ${column.to_str()}"
+	"err ${place} ${code} ${reason.replace_each("\r", "\\r").replace_each("\n", "\\n")}"
+}
+
+## `--stream-stdin`: one stream from standard input in chunks through the
+## stream reader, each value dropped once counted (the timing suite's
+## flat-memory check).
+stream_stdin! : () => Try({}, _)
+stream_stdin! = || {
+	var $reader = Streaming.reader(Streaming.defaults)
+	var $count = 0
+	var $done = False
+	while !$done {
+		match Stdin.bytes!() {
+			Ok(chunk) =>
+				match Streaming.push($reader, chunk) {
+					Ok((next, values)) => {
+						$reader = next
+						$count = $count + values.len()
+					}
+					Err(e) => {
+						Stdout.line!(error_line(e))?
+						return Ok({})
+					}
+				}
+			Err(Interrupted) => {}
+			Err(EndOfInput) => {
+				$done = True
+			}
+			Err(StdinErr(_)) => {
+				Stdout.line!("err 0 0 io stdin read error")?
+				return Ok({})
+			}
+		}
 	}
+	output = match Streaming.finish($reader) {
+		Ok(values) => "ok ${($count + values.len()).to_str()}"
+		Err(e) => error_line(e)
+	}
+	Stdout.line!(output)?
+	Ok({})
 }
 
 ## With `--canonical`: the canonical form of each value (spec §12), as JSON strings.

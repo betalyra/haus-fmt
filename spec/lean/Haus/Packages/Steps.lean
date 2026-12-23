@@ -21,23 +21,19 @@ namespace Haus.Packages
 /-- The run's settings without the walk order: all that the steps other than `load` see. -/
 structure View where
   tree : Tree
-  mode : Mode
   limits : Limits
-  worldWritable : Path → Bool
   checkVersions : Bool
   given : List Given
   broken : List String
   base : Path
 
 def Env.view (e : Env) : View :=
-  ⟨e.tree, e.config.mode, e.config.limits, e.config.worldWritable, e.config.checkVersions, e.given, e.broken, e.base⟩
+  ⟨e.tree, e.config.limits, e.config.checkVersions, e.given, e.broken, e.base⟩
 
 section
 variable (e : Env)
 theorem Env.view_tree : e.view.tree = e.tree := rfl
-theorem Env.view_mode : e.view.mode = e.config.mode := rfl
 theorem Env.view_limits : e.view.limits = e.config.limits := rfl
-theorem Env.view_worldWritable : e.view.worldWritable = e.config.worldWritable := rfl
 theorem Env.view_checkVersions : e.view.checkVersions = e.config.checkVersions := rfl
 theorem Env.view_given : e.view.given = e.given := rfl
 theorem Env.view_broken : e.view.broken = e.broken := rfl
@@ -45,8 +41,8 @@ theorem Env.view_base : e.view.base = e.base := rfl
 end
 
 /-- Rewrites the parts of `env.view` to those of `env`. -/
-macro "view" : tactic => `(tactic| simp only [Env.view_tree, Env.view_mode, Env.view_limits,
-  Env.view_worldWritable, Env.view_checkVersions, Env.view_given, Env.view_broken, Env.view_base])
+macro "view" : tactic => `(tactic| simp only [Env.view_tree, Env.view_limits,
+  Env.view_checkVersions, Env.view_given, Env.view_broken, Env.view_base])
 
 /-! ## The values -/
 
@@ -80,58 +76,15 @@ def packageJsonV (V : View) (dir : Path) : Option (Option NpmInfo) :=
     | none => none
     | some bytes => parseNpm bytes
 
-/-- What `lenientNpm dir` gives: a `package.json` that can't be read declares nothing. -/
+/-- What `lenientNpm dir` gives: a `package.json` that can't be read gives no version. -/
 def lenientNpmV (V : View) (dir : Path) : Option NpmInfo := (packageJsonV V dir).getD none
 
-/-- What the body of `projectOf`'s loop gives for the directory `d`. -/
-def projectStep (V : View) (d : Path) :
-    Option (ForInStep (Option (Option (Path × Option (List String))) × Unit)) :=
-  match V.tree.childKind? d "package.json" with
-  | none => some (.yield (none, ()))
-  | some .file =>
-    (packageJsonV V d).bind fun
-      | none => some (.done (some (some (d, none)), ()))
-      | some i => if i.project = true then some (.done (some (some (d, some (i.deps ++ i.dev))), ()))
-        else some (.yield (none, ()))
-  | some _ => some (.done (some (some (d, none)), ()))
-
-/-- A `for` loop's value, from the values of its body. -/
-def forInV {γ β : Type} (fv : γ → β → Option (ForInStep β)) : List γ → β → Option β
-  | [], b => some b
-  | a :: as, b => (fv a b).bind fun
-    | .done b' => some b'
-    | .yield b' => forInV fv as b'
-
-/-- What `projectOf p` gives. -/
-def projectV (V : View) (p : Path) : Option (Option (Path × Option (List String))) :=
-  (forInV (fun d _ => projectStep V d) (ancestors p.dropLast) (none, ())).map fun r =>
-    match r.1 with
-    | some r => r
-    | none => none
-
-/-- What `declared importer` gives. -/
-def declaredV (V : View) : Importer → Option (List String × String)
-  | .pkg _ _ (some i) => some (i.deps, "its package.json doesn't declare it")
-  | .pkg _ _ none => some ([], "it has no package.json, so it declares nothing")
-  | .app p => (projectV V p).map fun
-    | some (d, some names) => (names, s!"{showPath (d ++ ["package.json"])} doesn't declare it")
-    | some (d, none) => ([], s!"{showPath (d ++ ["package.json"])} can't be read as JSON, so it declares nothing")
-    | none => ([], "there is no package.json above it, so it declares nothing")
-
 /-- What `candidates importer name` gives. -/
-def candV (V : View) (importer : Importer) (name : String) : Option (List (Path × String)) :=
+def candV (V : View) (name : String) : Option (List (Path × String)) :=
   let byDir := V.given.filter fun g => g.byDir && g.name == name
   if (!byDir.isEmpty) = true then some (byDir.map fun g => (g.dir, g.shown)) else
   let inFolders := (V.given.filter fun g => !g.byDir && g.name == name).map fun g => (g.dir, g.shown)
-  let fromNpm : Option (List (Path × String)) :=
-    if (!V.mode.npm) = true then some [] else
-    (declaredV V importer).bind fun (decl, _) =>
-      if name ∈ decl then
-        (npmFind V.tree name (walk V.worldWritable importer.dir name)).toOption.map fun r => r.toList.map fun d => (d, showPath d)
-      else if inFolders.isEmpty = true then none else some []
-  fromNpm.bind fun fromNpm =>
-    let all := inFolders ++ fromNpm.filter fun (d, _) => !inFolders.any (·.1 == d)
-    if all.isEmpty = true then none else some all
+  if inFolders.isEmpty = true then none else some inFolders
 
 /-- What `decodeScan bytes` gives. -/
 def decodeV (bytes : List UInt8) : Option Scanned :=
@@ -250,17 +203,6 @@ theorem tryCatch_pure {x : M α} {v : Option α} {d : α} (hx : Pure env x v) :
     Pure env (tryCatch x fun _ => (Pure.pure d : M α)) (some (v.getD d)) := fun κ =>
   Triple.tryCatch (Triple.mono (hx κ) (fun _ h => h) (fun _ _ h => ⟨h.1, by rw [h.2]; rfl⟩) (fun _ h => h))
     fun _ => Triple.pure fun _ h => ⟨h.1, by rw [h.2]; rfl⟩
-
-theorem forIn {xs : List γ} {b : β} {f : γ → β → M (ForInStep β)} {fv : γ → β → Option (ForInStep β)}
-    (h : ∀ a b, Pure env (f a b) (fv a b)) : Pure env (ForIn.forIn xs b f) (forInV fv xs b) := by
-  induction xs generalizing b with
-  | nil => rw [List.forIn_nil]; exact ret
-  | cons a as ih =>
-    rw [List.forIn_cons]
-    refine bind (h a b) fun r _ => ?_
-    cases r with
-    | done b' => exact ret
-    | yield b' => exact ih
 
 /-- A pure step in a proof about a predicate of the core. -/
 theorem triple {x : M α} {v : Option α} {I : Core → Prop} (h : Pure env x v) :
@@ -432,41 +374,6 @@ theorem Pure.lenientNpm {dir : Path} {owner : String} :
   unfold Haus.Packages.lenientNpm lenientNpmV
   exact Pure.tryCatch_pure Pure.packageJsonOf
 
-theorem Pure.projectOf {p : Path} : Pure env (projectOf p) (projectV env.view p) := by
-  unfold Haus.Packages.projectOf projectV
-  rw [Option.map_eq_bind]
-  refine Pure.bind (Pure.forIn fun d _ => ?_) fun r _ => ?_
-  · unfold projectStep
-    apply Pure.bind_look
-    simp only [Env.view_tree]
-    rcases env.tree.childKind? d "package.json" with _ | k
-    · exact Pure.ret
-    cases k
-    · exact Pure.ret
-    · refine Pure.bind Pure.packageJsonOf fun info _ => ?_
-      rcases info with _ | i
-      · exact Pure.ret
-      · dsimp only; split <;> exact Pure.ret
-    · exact Pure.ret
-    · exact Pure.ret
-  · rcases r with ⟨_ | r, _⟩ <;> exact Pure.ret
-
-theorem Pure.declared {imp : Importer} : Pure env (declared imp) (declaredV env.view imp) := by
-  rcases imp with p | ⟨dir, name, _ | i⟩
-  · unfold Haus.Packages.declared declaredV
-    dsimp only
-    rw [Option.map_eq_bind]
-    refine Pure.bind Pure.projectOf fun r _ => ?_
-    rcases r with _ | ⟨d, _ | names⟩ <;> exact Pure.ret
-  · exact Pure.ret
-  · exact Pure.ret
-
-theorem Pure.npmLookup {start : Path} {name : String} :
-    Pure env (npmLookup start name) (npmFind env.tree name (walk env.config.worldWritable start name)).toOption := by
-  intro κ s hs
-  rw [npmLookup_eq]
-  cases npmFind env.tree name (walk env.config.worldWritable start name) <;> first | exact ⟨hs, rfl⟩ | rfl
-
 theorem Pure.decodeScan {bytes : List UInt8} {what : String} : Pure env (decodeScan bytes what) (decodeV bytes) := by
   unfold Haus.Packages.decodeScan decodeV
   split <;> rename_i h <;> rw [h]
@@ -510,43 +417,15 @@ theorem if_neg' {c : Prop} {inst : Decidable c} (h : ¬c) {α : Sort _} {a b : �
   · rfl
   · contradiction
 
-theorem Pure.candidatesTail {imp : Importer} {name : String} {inF fromNpm : List (Path × String)} :
-    Pure env
-      (if (inF ++ fromNpm.filter fun x => !inF.any fun y => y.1 == x.1).isEmpty = true then
-        (do let broken ← ask fun x => x.broken
-            let _ ← Haus.Packages.fail (α := Unit) Code.importNotFound
-              (toString imp.show ++ toString " imports " ++ toString name ++ toString ", which isn't found" ++
-                toString (if broken.isEmpty = true then ""
-                  else toString "; these entries of the folders given have no valid package.haus: " ++
-                    toString (", ".intercalate broken)))
-            pure (inF ++ fromNpm.filter fun x => !inF.any fun y => y.1 == x.1))
-      else pure (inF ++ fromNpm.filter fun x => !inF.any fun y => y.1 == x.1))
-      (if (inF ++ fromNpm.filter fun x => !inF.any fun y => y.1 == x.1).isEmpty = true then none
-        else some (inF ++ fromNpm.filter fun x => !inF.any fun y => y.1 == x.1)) := by
-  split
-  · exact Pure.bind_ask Pure.bind_fail
-  · exact Pure.ret
-
 theorem Pure.candidates {imp : Importer} {name : String} :
-    Pure env (candidates imp name) (candV env.view imp name) := by
-  rcases imp with p | ⟨dir, pn, npm⟩
-  all_goals
-    unfold Haus.Packages.candidates candV
-    refine Pure.bind_modify (fun s h => ⟨⟨h.manifests, h.npm⟩, rfl⟩) ?_
-    apply Pure.bind_ask
-    dsimp only
-    view
-    refine Pure.ite2 (fun _ => Pure.ret) (fun _ => ?_)
-    apply Pure.bind_cfg
-    refine Pure.ite2bind (fun _ => Pure.bind_pure Pure.candidatesTail) (fun _ => ?_)
-    rw [Option.bind_assoc]
-    refine Pure.bind Pure.declared fun x _ => ?_
-    rcases x with ⟨decl, where_⟩
-    dsimp only
-    refine Pure.ite2bind (fun _ => ?_) (fun _ => ?_)
-    · rw [Option.map_eq_bind, Option.bind_assoc]
-      exact Pure.bind Pure.npmLookup fun r _ => Pure.bind_pure Pure.candidatesTail
-    refine Pure.ite2bind (fun _ => Pure.bind_fail) (fun _ => Pure.bind_pure Pure.candidatesTail)
+    Pure env (candidates imp name) (candV env.view name) := by
+  unfold Haus.Packages.candidates candV
+  refine Pure.bind_modify (fun s h => ⟨⟨h.manifests, h.npm⟩, rfl⟩) ?_
+  apply Pure.bind_ask
+  dsimp only
+  view
+  refine Pure.ite2 (fun _ => Pure.ret) (fun _ => ?_)
+  refine Pure.ite2 (fun _ => Pure.bind_ask Pure.bind_fail) (fun _ => Pure.ret)
 
 end
 
