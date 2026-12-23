@@ -6,6 +6,7 @@ import haus.Decimal
 import haus.Rules
 
 HausFmtMoney := [].{
+
 	## An exact amount: Money(19.99, EUR). The scale is kept (19.90 is not 19.9).
 	## Any Decimal: negative amounts, zero and any scale. Money has no rule of its
 	## own: its currency is checked as a Currency (a value's parts first).

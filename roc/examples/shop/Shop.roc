@@ -3,6 +3,8 @@
 ## haus variants map to Roc tag unions and haus records to Roc records. Both
 ## are structural in Roc, like in haus, so no class or wrapper declarations
 ## are needed: a tag union type is just the set of tags.
+import haus.Decimal
+import haus.StdTime
 import haus.Value
 import haus.Decode
 import "../../../examples/events.haus" as stream_src : Str
@@ -59,22 +61,22 @@ Shop := [].{
 
 ## `Money(19.99, EUR)` as a record. (The full @haus-fmt/money package, generated
 ## from its schema, is in extensions/money/roc; see examples/order.)
-money : Value -> Try({ amount : Str, currency : Str }, Decode.Error)
+money : Value -> Try({ amount : Decimal, currency : Str }, Decode.Error)
 money = |v| match v.view() {
 	Tag("Money", [amount, currency]) => Ok({ amount: Decode.arg("Money", 0, amount, Decode.decimal)?, currency: Decode.arg("Money", 1, currency, Decode.tag_name)? })
 	_ => Decode.expected("Money(Decimal, Currency)", v)
 }
 
 UserEvent : [
-	UserCreated({ id : U64, email : Str, at : Str }),
-	UserRenamed({ id : U64, from : Str, to : Str, at : Str }),
+	UserCreated({ id : U64, email : Str, at : StdTime.Instant }),
+	UserRenamed({ id : U64, from : Str, to : Str, at : StdTime.Instant }),
 	Unknown(Str),
 ]
 
 AppEvent : [
-	UserCreated({ id : U64, email : Str, at : Str }),
-	UserRenamed({ id : U64, from : Str, to : Str, at : Str }),
-	PaymentReceived({ id : U64, amount : { amount : Str, currency : Str }, at : Str }),
+	UserCreated({ id : U64, email : Str, at : StdTime.Instant }),
+	UserRenamed({ id : U64, from : Str, to : Str, at : StdTime.Instant }),
+	PaymentReceived({ id : U64, amount : { amount : Decimal, currency : Str }, at : StdTime.Instant }),
 	Heartbeat,
 	Unknown(Str),
 ]
@@ -84,11 +86,19 @@ AppEvent : [
 # The server's view of examples/events.haus: PaymentReceived and Heartbeat
 # aren't user events, so they decode as Unknown.
 expect {
+	t1 = match StdTime.Instant.make("2026-11-07T10:00:00Z") {
+		Ok(t) => t
+		Err(_) => crash "bad instant"
+	}
+	t2 = match StdTime.Instant.make("2026-11-07T10:05:12Z") {
+		Ok(t) => t
+		Err(_) => crash "bad instant"
+	}
 	events = Decode.all(stream_src, Shop.decode_user_event)
 	events
 		== Ok([
-			UserCreated({ id: 42, email: "jan@example.com", at: "2026-11-07T10:00:00Z" }),
-			UserRenamed({ id: 42, from: "Jan", to: "Jan S.", at: "2026-11-07T10:05:12Z" }),
+			UserCreated({ id: 42, email: "jan@example.com", at: t1 }),
+			UserRenamed({ id: 42, from: "Jan", to: "Jan S.", at: t2 }),
 			Unknown("PaymentReceived"),
 			Unknown("Heartbeat"),
 		])
@@ -98,17 +108,21 @@ expect {
 expect {
 	events = Decode.all(stream_src, Shop.decode_app_event)
 	match events {
-		Ok([_, _, PaymentReceived({ amount, .. }), Heartbeat]) => amount == { amount: "19.99", currency: "EUR" }
+		Ok([_, _, PaymentReceived({ amount, .. }), Heartbeat]) => amount.amount.to_str() == "19.99" and amount.currency == "EUR"
 		_ => False
 	}
 }
 
 # One handler, two different union types.
 expect {
+	t = match StdTime.Instant.make("2026-11-07T10:00:00Z") {
+		Ok(v) => v
+		Err(_) => crash "bad instant"
+	}
 	server : UserEvent
-	server = UserRenamed({ id: 42, from: "Jan", to: "Jan S.", at: "now" })
+	server = UserRenamed({ id: 42, from: "Jan", to: "Jan S.", at: t })
 	analytics : AppEvent
-	analytics = UserCreated({ id: 7, email: "ada@example.com", at: "now" })
+	analytics = UserCreated({ id: 7, email: "ada@example.com", at: t })
 	Shop.describe_user(server) == "user 42 renamed to Jan S." and Shop.describe_user(analytics) == "user 7 created (ada@example.com)"
 }
 

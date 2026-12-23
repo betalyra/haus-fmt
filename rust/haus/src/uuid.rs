@@ -25,9 +25,8 @@ impl Uuid {
     /// otherwise why not. Does not normalize.
     pub fn new(text: impl Into<String>) -> Result<Self, String> {
         let text = text.into();
-        let value = Value::string(text.as_str())
-            .and_then(|s| Value::variant("Uuid", vec![s]))
-            .map_err(|e| e.to_string())?;
+        let value =
+            Value::string(text.as_str()).and_then(|s| Value::variant("Uuid", vec![s])).map_err(|e| e.to_string())?;
         __haus_rules::Uuid::check(&value).map(|()| Uuid(text))
     }
 
