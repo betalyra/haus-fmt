@@ -64,10 +64,10 @@ theorem recordOf?_mono {env : Env} {r : Bool × List Field} :
       exact recordOf?_mono (by omega) h
   | f + 1, 0, .ref _, hle, _ => by omega
   | 0, _, .string, _, h | 0, _, .bytes, _, h | 0, _, .int _, _, h | 0, _, .float _, _, h
-  | 0, _, .decimal, _, h | 0, _, .any, _, h | 0, _, .time _, _, h | 0, _, .secret _, _, h
+  | 0, _, .decimal, _, h | 0, _, .any, _, h | 0, _, .time _, _, h | 0, _, .uuid, _, h | 0, _, .secret _, _, h
   | 0, _, .array _, _, h | 0, _, .map _, _, h | 0, _, .variant _ _, _, h => by simp [recordOf?] at h
   | _ + 1, _, .string, _, h | _ + 1, _, .bytes, _, h | _ + 1, _, .int _, _, h | _ + 1, _, .float _, _, h
-  | _ + 1, _, .decimal, _, h | _ + 1, _, .any, _, h | _ + 1, _, .time _, _, h | _ + 1, _, .secret _, _, h
+  | _ + 1, _, .decimal, _, h | _ + 1, _, .any, _, h | _ + 1, _, .time _, _, h | _ + 1, _, .uuid, _, h | _ + 1, _, .secret _, _, h
   | _ + 1, _, .array _, _, h | _ + 1, _, .map _, _, h | _ + 1, _, .variant _ _, _, h => by simp [recordOf?] at h
 
 /-- `Tag T` with `T` a record (through names) is the record case of that record. -/
@@ -155,7 +155,7 @@ theorem toJsonC_variant_congr {env : Env} {F : Nat} {b : Bool} {o : String} {cl 
     rw [toJsonC.eq_def, toJsonC.eq_def]
     simp only [nullArg?_none hm, nullArg?_none hm', isEnum_congr (cl := cl) h, caseOf?_congr h tag, mismatch,
       Ty.name]
-  | .str _ | .bytes _ | .int _ | .float _ _ | .decimal _ | .time _ _ | .any _ | .arr _ | .map _ | .record _
+  | .str _ | .bytes _ | .int _ | .float _ _ | .decimal _ | .time _ _ | .uuid _ | .any _ | .arr _ | .map _ | .record _
   | .unknown _ _ => by rw [toJsonC.eq_def, toJsonC.eq_def] <;> simp only [mismatch, Ty.name]
 
 /-- Reading JSON with a variant that isn't a `Maybe` only sees its resolved cases. -/

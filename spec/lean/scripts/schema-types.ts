@@ -52,6 +52,7 @@ function resolve(text: string): [string, Json][] {
   const pending: any[] = []
 
   const ref = (inst: any): Json => {
+    if (inst.args.length === 0 && inst.definition.id === "std/uuid#Uuid") return { uuid: true }
     if (!defs.has(inst.key)) {
       defs.set(inst.key, null)
       pending.push(inst)

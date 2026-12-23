@@ -1184,6 +1184,7 @@ A value outside an integer type's range is an error, never wrapped or clamped. F
 <!-- rule: decode.builtin.any -->
 <!-- rule: decode.builtin.secret -->
 <!-- rule: decode.builtin.std-time -->
+<!-- rule: decode.builtin.std-uuid -->
 | Type | Accepts |
 |---|---|
 | `String` | a string, kept exactly (§4: no normalization) |
@@ -1196,6 +1197,7 @@ A value outside an integer type's range is an error, never wrapped or clamped. F
 | `Any` | any value, kept exactly as parsed: the binding's value tree (§9.5 applies, as for unknown values). Encoding writes it back unchanged, after checking it is a value within the limits (§9.8). |
 | `Secret a` | exactly what `a` accepts, decoded as `a` decodes it, in a host type that hides it (below) |
 | `Date`, `Time`, … (std/time) | the type's own tag with exactly one string argument that the type's rule ([`std/time.schema.haus`](std/time.schema.haus)) accepts: `Date("2026-11-13")`. `Instant("2026-11-13T10:00:00Z")` is not a `Date`. These types are built in: any other value is `type-mismatch` at the value (`Date(1)` and `Instant("…")` for a `Date` at `$`, not `unknown-tag` or `wrong-payload` as the module's schema text would say), and a string the type's rule rejects is `invalid-time` at the string (`$[0]`), not `rule-rejected`. |
+| `Uuid` (std/uuid) | `Uuid("…")` with one string argument that the type's rule ([`std/uuid.schema.haus`](std/uuid.schema.haus)) accepts (RFC 9562 lowercase 8-4-4-4-12 hex): `Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")`. Unlike `std/time`, `std/uuid` is a schema module (`type Uuid = closed < Uuid String >` with its rule): another tag is `unknown-tag` at `$`, another arity is `wrong-payload` at `$`, a non-string argument is `type-mismatch` at `$[0]`, and a string the rule rejects is `rule-rejected` at `$` with `type: "std/uuid#Uuid"` (inside `Secret`, `invalid-secret`). |
 
 **Records.** `{ … }` accepts a record in which:
 
@@ -1405,7 +1407,7 @@ With a schema type, the decoded value (§15) is written as:
 <!-- rule: json.schema.unknown -->
 | Type | JSON |
 |---|---|
-| `String`, std/time types | a string; std/time values as written |
+| `String`, `std/time` types, `std/uuid`'s `Uuid` | a string; `std/time` and `std/uuid` values as written (`"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"` for `Uuid`; a schema's own `closed < Uuid String >` is a variant like any other). For `std/uuid`'s `Uuid`, a string the rule rejects is `rule-rejected` at the string (`type: "std/uuid#Uuid"`, or `invalid-secret` inside `Secret`), and any non-string (including `{"_tag": "Uuid", …}`) is `type-mismatch`. |
 | `Bytes` | a string, base64 with padding (RFC 4648 §4); readers accept only this canonical form: no whitespace, no URL alphabet, zero pad bits |
 | `Bool` | `true` or `false` (the prelude's `Bool` only; a schema's own `closed < False \| True >` is a closed enum like any other) |
 | `Int8`, `Int16`, `Int32`, `UInt8`, `UInt16`, `UInt32` | a number: the decimal integer |

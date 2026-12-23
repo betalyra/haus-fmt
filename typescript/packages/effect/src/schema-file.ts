@@ -38,7 +38,7 @@ import {
 } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
 import { applyCodec, entries, idOf, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
-import { BARE_TAG, CLOSED, NESTED, NUMBER, RULE, SECRET, STRICT, VALUES, type RuleCheck } from "./convert.js"
+import { BARE_TAG, CLOSED, NESTED, NUMBER, RULE, SECRET, STRICT, UUID, VALUES, type RuleCheck } from "./convert.js"
 import { CODE, schemaErrorOf } from "./errors.js"
 import { unwrapUuid, UUID_ID } from "./uuid.js"
 
@@ -226,7 +226,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     // Codecs and rules target named types without arguments, by id: the rule first, on what the type's schema decoded (packages.md §6).
     if (inst.args.length === 0) {
       schema = checked(inst.definition.id, schema)
-      if (inst.definition.id === UUID_ID) schema = unwrapUuid(schema)
+      if (inst.definition.id === UUID_ID) schema = unwrapUuid(schema.annotate({ [UUID]: true }))
       schema = named(inst.definition.id, setId(schema, inst.definition.id))
     }
     building.delete(inst)

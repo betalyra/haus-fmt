@@ -100,6 +100,16 @@ final class SchemaTypes {
     }
   }
 
+  /** Whether {@code t} is {@code std/uuid}'s {@code Uuid}, directly or through aliases. */
+  static boolean isStdUuid(Typ t) {
+    for (Typ x = t; x.kind == Kind.REF; x = x.inst.body) {
+      if (x.inst.args.isEmpty() && "std/uuid#Uuid".equals(x.inst.id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** {@code { … }} or {@code closed { … }}. */
   static final class RecordType {
     final boolean closed;

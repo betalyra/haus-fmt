@@ -74,6 +74,7 @@ theorem Core.olderDec (hE : env.Minor env') :
   | _, _, _, .decimal a => fun h => by cases h; exact ⟨.decimal a, .decimal a, .refl _⟩
   | _, _, _, .any v => fun h => by cases h; exact ⟨.any v, .any v, .refl _⟩
   | _, _, _, .time hc => fun h => by cases h; exact ⟨.time _ _, .time hc, .refl _⟩
+  | _, _, _, .uuid hc => fun h => by cases h; exact ⟨.uuid _, .uuid hc, .refl _⟩
   | _, _, _, .array hi => fun h => by
     cases h with
     | array ht =>
@@ -221,6 +222,7 @@ inductive ListedCore (env : Env) : Ty → Value → Prop
   | decimal (a : String) : ListedCore env .decimal (.num a)
   | any (v : Value) : ListedCore env .any v
   | time {k s} : ListedCore env (.time k) (.variant k.name [.str s])
+  | uuid {s} : ListedCore env .uuid (.variant "Uuid" [.str s])
   | array {t xs} : ListedItems env t xs → ListedCore env (.array t) (.arr xs)
   | map {t fs} : ListedEntries env t fs → ListedCore env (.map t) (.record fs)
   | record {cl fields fs} : ListedFields env fields fs → ListedCore env (.record cl fields) (.record fs)
@@ -314,6 +316,7 @@ theorem Core.newer (hE : env.Minor env') :
   | _, _, _, _, .decimal a, .decimal, _ => .decimal a
   | _, _, _, _, .any v, .any, _ => .any v
   | _, _, _, _, .time hc, .time _, _ => .time hc
+  | _, _, _, _, .uuid hc, .uuid, _ => .uuid hc
   | _, _, _, _, .array hi, .array ht, .array hli => .array (hi.newer hE ht hli)
   | _, _, _, _, .map he, .map ht, .map hle => .map (he.newer hE ht hle)
   | _, _, _, _, .record hm hf, .record hmf, .record hlf =>
@@ -588,6 +591,7 @@ def checkMinorTy (env : Env) : Ty → Ty → Bool
   | .decimal, .decimal => true
   | .any, .any => true
   | .time k, .time k' => k == k'
+  | .uuid, .uuid => true
   | .ref n, .ref n' => n == n' && (env.lookup n).isSome
   | .secret t, .secret t' => checkMinorTy env t t'
   | .array t, .array t' => checkMinorTy env t t'
@@ -637,6 +641,7 @@ theorem checkMinorTy_sound {env : Env} : ∀ {t t' : Ty}, checkMinorTy env t t' 
   | .decimal, .decimal, _ => .decimal
   | .any, .any, _ => .any
   | .time k, .time k', h => by simp [checkMinorTy] at h; subst h; exact .time k
+  | .uuid, .uuid, _ => .uuid
   | .ref n, .ref n', h => by
     simp [checkMinorTy] at h
     obtain ⟨rfl, hl⟩ := h
@@ -656,43 +661,46 @@ theorem checkMinorTy_sound {env : Env} : ∀ {t t' : Ty}, checkMinorTy env t t' 
     · exact .inl (Option.isNone_iff_eq_none.mp hm)
     · exact .inr (Case.beqs_eq cs' cs hm)
   | .string, .bytes, h | .string, .int _, h | .string, .float _, h | .string, .decimal, h
-  | .string, .any, h | .string, .time _, h | .string, .ref _, h | .string, .secret _, h
+  | .string, .any, h | .string, .time _, h | .string, .uuid, h | .string, .ref _, h | .string, .secret _, h
   | .string, .array _, h | .string, .map _, h | .string, .record _ _, h | .string, .variant _ _, h
   | .bytes, .string, h | .bytes, .int _, h | .bytes, .float _, h | .bytes, .decimal, h
-  | .bytes, .any, h | .bytes, .time _, h | .bytes, .ref _, h | .bytes, .secret _, h
+  | .bytes, .any, h | .bytes, .time _, h | .bytes, .uuid, h | .bytes, .ref _, h | .bytes, .secret _, h
   | .bytes, .array _, h | .bytes, .map _, h | .bytes, .record _ _, h | .bytes, .variant _ _, h
   | .int _, .string, h | .int _, .bytes, h | .int _, .float _, h | .int _, .decimal, h
-  | .int _, .any, h | .int _, .time _, h | .int _, .ref _, h | .int _, .secret _, h
+  | .int _, .any, h | .int _, .time _, h | .int _, .uuid, h | .int _, .ref _, h | .int _, .secret _, h
   | .int _, .array _, h | .int _, .map _, h | .int _, .record _ _, h | .int _, .variant _ _, h
   | .float _, .string, h | .float _, .bytes, h | .float _, .int _, h | .float _, .decimal, h
-  | .float _, .any, h | .float _, .time _, h | .float _, .ref _, h | .float _, .secret _, h
+  | .float _, .any, h | .float _, .time _, h | .float _, .uuid, h | .float _, .ref _, h | .float _, .secret _, h
   | .float _, .array _, h | .float _, .map _, h | .float _, .record _ _, h | .float _, .variant _ _, h
   | .decimal, .string, h | .decimal, .bytes, h | .decimal, .int _, h | .decimal, .float _, h
-  | .decimal, .any, h | .decimal, .time _, h | .decimal, .ref _, h | .decimal, .secret _, h
+  | .decimal, .any, h | .decimal, .time _, h | .decimal, .uuid, h | .decimal, .ref _, h | .decimal, .secret _, h
   | .decimal, .array _, h | .decimal, .map _, h | .decimal, .record _ _, h | .decimal, .variant _ _, h
   | .any, .string, h | .any, .bytes, h | .any, .int _, h | .any, .float _, h
-  | .any, .decimal, h | .any, .time _, h | .any, .ref _, h | .any, .secret _, h
+  | .any, .decimal, h | .any, .time _, h | .any, .uuid, h | .any, .ref _, h | .any, .secret _, h
   | .any, .array _, h | .any, .map _, h | .any, .record _ _, h | .any, .variant _ _, h
   | .time _, .string, h | .time _, .bytes, h | .time _, .int _, h | .time _, .float _, h
-  | .time _, .decimal, h | .time _, .any, h | .time _, .ref _, h | .time _, .secret _, h
+  | .time _, .decimal, h | .time _, .any, h | .time _, .uuid, h | .time _, .ref _, h | .time _, .secret _, h
   | .time _, .array _, h | .time _, .map _, h | .time _, .record _ _, h | .time _, .variant _ _, h
+  | .uuid, .string, h | .uuid, .bytes, h | .uuid, .int _, h | .uuid, .float _, h
+  | .uuid, .decimal, h | .uuid, .any, h | .uuid, .time _, h | .uuid, .ref _, h | .uuid, .secret _, h
+  | .uuid, .array _, h | .uuid, .map _, h | .uuid, .record _ _, h | .uuid, .variant _ _, h
   | .ref _, .string, h | .ref _, .bytes, h | .ref _, .int _, h | .ref _, .float _, h
-  | .ref _, .decimal, h | .ref _, .any, h | .ref _, .time _, h | .ref _, .secret _, h
+  | .ref _, .decimal, h | .ref _, .any, h | .ref _, .time _, h | .ref _, .uuid, h | .ref _, .secret _, h
   | .ref _, .array _, h | .ref _, .map _, h | .ref _, .record _ _, h | .ref _, .variant _ _, h
   | .secret _, .string, h | .secret _, .bytes, h | .secret _, .int _, h | .secret _, .float _, h
-  | .secret _, .decimal, h | .secret _, .any, h | .secret _, .time _, h | .secret _, .ref _, h
+  | .secret _, .decimal, h | .secret _, .any, h | .secret _, .time _, h | .secret _, .uuid, h | .secret _, .ref _, h
   | .secret _, .array _, h | .secret _, .map _, h | .secret _, .record _ _, h | .secret _, .variant _ _, h
   | .array _, .string, h | .array _, .bytes, h | .array _, .int _, h | .array _, .float _, h
-  | .array _, .decimal, h | .array _, .any, h | .array _, .time _, h | .array _, .ref _, h
+  | .array _, .decimal, h | .array _, .any, h | .array _, .time _, h | .array _, .uuid, h | .array _, .ref _, h
   | .array _, .secret _, h | .array _, .map _, h | .array _, .record _ _, h | .array _, .variant _ _, h
   | .map _, .string, h | .map _, .bytes, h | .map _, .int _, h | .map _, .float _, h
-  | .map _, .decimal, h | .map _, .any, h | .map _, .time _, h | .map _, .ref _, h
+  | .map _, .decimal, h | .map _, .any, h | .map _, .time _, h | .map _, .uuid, h | .map _, .ref _, h
   | .map _, .secret _, h | .map _, .array _, h | .map _, .record _ _, h | .map _, .variant _ _, h
   | .record _ _, .string, h | .record _ _, .bytes, h | .record _ _, .int _, h | .record _ _, .float _, h
-  | .record _ _, .decimal, h | .record _ _, .any, h | .record _ _, .time _, h | .record _ _, .ref _, h
+  | .record _ _, .decimal, h | .record _ _, .any, h | .record _ _, .time _, h | .record _ _, .uuid, h | .record _ _, .ref _, h
   | .record _ _, .secret _, h | .record _ _, .array _, h | .record _ _, .map _, h | .record _ _, .variant _ _, h
   | .variant _ _, .string, h | .variant _ _, .bytes, h | .variant _ _, .int _, h | .variant _ _, .float _, h
-  | .variant _ _, .decimal, h | .variant _ _, .any, h | .variant _ _, .time _, h | .variant _ _, .ref _, h
+  | .variant _ _, .decimal, h | .variant _ _, .any, h | .variant _ _, .time _, h | .variant _ _, .uuid, h | .variant _ _, .ref _, h
   | .variant _ _, .secret _, h | .variant _ _, .array _, h | .variant _ _, .map _, h | .variant _ _, .record _ _, h =>
     by simp [checkMinorTy] at h
 

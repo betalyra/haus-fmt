@@ -746,6 +746,13 @@ final class Decoder {
 
   /** Reads the JSON {@code j} (as the import reads it) with the type {@code t}, resolved {@code rt}. */
   private Value readJson(Value j, Typ rt, Typ t) {
+    if (SchemaTypes.isStdUuid(t)) {
+      if (!(j instanceof Value.Text)) {
+        throw jsonMismatch(j, t, "a string");
+      }
+      length(((Value.Text) j).value(), ErrorCode.STRING_TOO_LONG, "string");
+      return new Value.Variant("Uuid", new Value[] {j});
+    }
     switch (rt.kind) {
       case STRING:
         if (j instanceof Value.Text) {

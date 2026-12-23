@@ -65,7 +65,7 @@ describe.each(suites)("%s", (suite) => {
       if (Exit.isFailure(decoded)) {
         const error = Cause.findErrorOption(decoded.cause).pipe(Option.getOrUndefined)
         expect(error?.code, error?.message).toBe(c.code)
-        expect(error?._tag === "HausSchemaError" ? error.place : undefined, error?.message).toBe(c.path)
+        expect(error?._tag === "HausSchemaError" || error?._tag === "HausRuleRejected" ? error.place : undefined, error?.message).toBe(c.path)
       }
       return
     }

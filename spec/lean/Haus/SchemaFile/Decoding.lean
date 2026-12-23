@@ -129,7 +129,7 @@ theorem peel_names : ∀ (t : Ty), ∀ n ∈ tyNames (peel t).2, n ∈ tyNames t
     simp only [peel] at h
     simpa [tyNames] using peel_names t n h
   | .string, _, h | .bytes, _, h | .int _, _, h | .float _, _, h | .decimal, _, h | .any, _, h
-  | .time _, _, h | .array _, _, h | .map _, _, h | .record _ _, _, h | .variant _ _, _, h
+  | .time _, _, h | .uuid, _, h | .array _, _, h | .map _, _, h | .record _ _, _, h | .variant _ _, _, h
   | .ref _, _, h => by simpa [peel] using h
 
 theorem whnf_closed {env : Env} (hE : EnvClosed env) : ∀ (f : Nat) (t : Ty) (r : Nat × Ty),
@@ -210,7 +210,7 @@ theorem recordOf?_closed {env : Env} (hE : EnvClosed env) : ∀ (f : Nat) (t : T
     · cases h
   | 0, .ref _, _, _, _, h => by simp [recordOf?] at h
   | _, .string, _, _, _, h | _, .bytes, _, _, _, h | _, .int _, _, _, _, h | _, .float _, _, _, _, h
-  | _, .decimal, _, _, _, h | _, .any, _, _, _, h | _, .time _, _, _, _, h | _, .secret _, _, _, _, h
+  | _, .decimal, _, _, _, h | _, .any, _, _, _, h | _, .time _, _, _, _, h | _, .uuid, _, _, _, h | _, .secret _, _, _, _, h
   | _, .array _, _, _, _, h | _, .map _, _, _, _, h | _, .variant _ _, _, _, _, h => by simp [recordOf?] at h
 
 /-- The case a tag selects in a closed variant, resolved, has closed types. -/
@@ -345,6 +345,19 @@ theorem decode_noFault_all {env : Env} (hE : EnvClosed env) (hg : guarded env = 
       next => cases hy
       next =>
         split at hy
+        next =>
+          obtain ⟨e', he', hcode⟩ := under_error hy
+          exact fault_code hcode (reject_noFault he' (by decide))
+        next => exact reject_noFault hy (by decide)
+    next =>
+      split at hy
+      next => exact reject_noFault hy (by decide)
+      next =>
+        split at hy
+        next =>
+          split at hy
+          next => cases hy
+          next => exact reject_noFault hy (by decide)
         next =>
           obtain ⟨e', he', hcode⟩ := under_error hy
           exact fault_code hcode (reject_noFault he' (by decide))

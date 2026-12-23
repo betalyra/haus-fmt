@@ -135,9 +135,15 @@ def test_std_uuid_is_a_standard_module_with_its_rule() -> None:
     expected = UUID("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")
     assert s.decode("T", value) == {"id": expected}
     assert s["T"].canonical({"id": expected}) == '{id:Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")}'
-    json = '{"id":{"_tag":"Uuid","value":"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"}}'
+    json = '{"id":"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"}'
     assert s["T"].to_json(s.decode("T", value)) == json
     assert s["T"].from_json(json) == {"id": expected}
+    with pytest.raises(HausDecodeError) as e:
+        s["T"].from_json('{"id":"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57"}')
+    assert (e.value.code, e.value.path, e.value.type) == ("rule-rejected", ("id",), "std/uuid#Uuid")
+    with pytest.raises(HausDecodeError) as e:
+        s["T"].from_json('{"id":{"_tag":"Uuid","value":"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"}}')
+    assert (e.value.code, e.value.path) == ("type-mismatch", ("id",))
     with pytest.raises(HausDecodeError) as e:
         s.decode("T", '{ id: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57") }')
     assert (e.value.code, e.value.path, e.value.type) == ("rule-rejected", ("id",), "std/uuid#Uuid")

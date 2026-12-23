@@ -173,12 +173,7 @@ final class Binder {
   }
 
   private static boolean isStdUuid(Typ t) {
-    for (Typ x = t; x.kind == Kind.REF; x = x.inst.body) {
-      if (x.inst.args.isEmpty() && "std/uuid#Uuid".equals(x.inst.id)) {
-        return true;
-      }
-    }
-    return false;
+    return SchemaTypes.isStdUuid(t);
   }
 
   private static Bind expect(boolean fits, Bind bind, String where, Type host, String why) {

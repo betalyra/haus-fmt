@@ -1192,6 +1192,8 @@ class _Unit:
     """Its type definitions and rule-language definitions, in source order (rules.md §8.1)."""
     time_import: int | None = None
     """Where it first imports std/time, whose patterns' cost the schema's load cost counts (rules.md §7.8)."""
+    is_standard: bool = False
+    """A standard module loaded as a schema file (std/uuid), whose types can't be spread (spec §14)."""
 
 
 @dataclass(slots=True, eq=False)
@@ -1489,7 +1491,9 @@ class _Checker:
             at = HausSyntaxError.at(text, pos, code, reason)
             fail(code, f"{module} ({at.line}:{at.column}): {reason}", imp.pos, hint=hint)
 
-        return self.load(text, key, module, at_import, root=False)
+        unit = self.load(text, key, module, at_import, root=False)
+        unit.is_standard = True
+        return unit
 
     def load_import(self, imp: _ImportDecl, from_key: str | None, fail: Fail) -> _Unit:
         if self.resolver is None:
@@ -1782,6 +1786,8 @@ class _Checker:
             if sp.name not in self.unit.std and sp.name not in BUILTINS and sp.name not in _PRELUDE_GENERIC:
                 self.lookup_name(sp.name, sp.pos)
             self.fail("invalid-spread", f"{sp.name} is not a {want}, so it can't be spread here", sp.pos)
+        if d.unit.is_standard:
+            self.fail("invalid-spread", f"{sp.name} is a type of a standard module, which can't be spread", sp.pos)
         if d.params:
             own = " ".join((sp.name, *d.params))
             self.fail(
@@ -1790,9 +1796,22 @@ class _Checker:
                 sp.pos,
             )
         inst = self.instance(d, (), sp.pos)
-        t = self.resolve_ref(RefType(inst), sp.pos)
-        if inst.stream:
-            self.fail("invalid-spread", f"{sp.name} is a Stream and can't be spread", sp.pos)
+        seen: set[Instance] = set()
+        t: Type = RefType(inst)
+        while isinstance(t, RefType):
+            cur = t.instance
+            if cur in seen:
+                self.fail(
+                    "unguarded-recursion",
+                    f"type {cur.name} refers to itself without a record, array or variant in between",
+                    sp.pos,
+                )
+            if self.def_of[cur].unit.is_standard:
+                self.fail("invalid-spread", f"{sp.name} is a type of a standard module, which can't be spread", sp.pos)
+            seen.add(cur)
+            t = self.body_of(cur)
+            if cur.stream:
+                self.fail("invalid-spread", f"{sp.name} is a Stream and can't be spread", sp.pos)
         match t:
             case RecordType() if want == "record":
                 return t

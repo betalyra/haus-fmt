@@ -59,6 +59,7 @@ inductive MinorTy (env : Env) : Ty → Ty → Prop
   | decimal : MinorTy env .decimal .decimal
   | any : MinorTy env .any .any
   | time (k : Time.TimeType) : MinorTy env (.time k) (.time k)
+  | uuid : MinorTy env .uuid .uuid
   /-- A name stays the name: its definition changes in the environment. -/
   | ref {n : String} : (env.lookup n).isSome = true → MinorTy env (.ref n) (.ref n)
   | secret {t t' : Ty} : MinorTy env t t' → MinorTy env (.secret t) (.secret t')
@@ -164,6 +165,7 @@ theorem peel_minor : ∀ {t t' : Ty}, MinorTy env t t' → (peel t).1 = (peel t'
   | _, _, .decimal => ⟨rfl, .decimal⟩
   | _, _, .any => ⟨rfl, .any⟩
   | _, _, .time k => ⟨rfl, .time k⟩
+  | _, _, .uuid => ⟨rfl, .uuid⟩
   | _, _, .ref h => ⟨rfl, .ref h⟩
   | _, _, .array h => ⟨rfl, .array h⟩
   | _, _, .map h => ⟨rfl, .map h⟩
@@ -1065,6 +1067,12 @@ theorem Core.older (hE : env.Minor env') {F : Nat} {o : String} {c c' : Ty} {v :
     refine ⟨_, ?_, .refl _⟩
     rw [fromJsonC_none _ (nullArg?_notVariant (by simp)), readCore.eq_def]
     simp [hc]
+  | .uuid (s := s) hc, _, _, ht, _, h => by
+    cases ht
+    simp only [toJsonC, Except.ok.injEq] at h; subst h
+    refine ⟨_, ?_, .refl _⟩
+    rw [fromJsonC_none _ (nullArg?_notVariant (by simp)), readCore.eq_def]
+    simp [hc]
   | .array (t := t1') (xs := xs) (ys := ys') hi, hv, hu, ht, _, h => by
     cases ht with
     | @array t1 _ ht1 =>
@@ -1338,7 +1346,7 @@ theorem Core.olderPayload (hE : env.Minor env') {F : Nat} {o : String} {cl' : Bo
     rw [missingJ?_eq ((toJsonFields_keys h).trans (encodeFields_keys _).symm)]
     exact hf.missing hm
   | .string _, hw, _, _, _ | .bytes _, hw, _, _, _ | .int _ _, hw, _, _, _ | .float _, hw, _, _, _
-  | .floatTag _, hw, _, _, _ | .decimal _, hw, _, _, _ | .any _, hw, _, _, _ | .time _, hw, _, _, _
+  | .floatTag _, hw, _, _, _ | .decimal _, hw, _, _, _ | .any _, hw, _, _, _ | .time _, hw, _, _, _ | .uuid _, hw, _, _, _
   | .array _, hw, _, _, _ | .map _, hw, _, _, _ | .bare _, hw, _, _, _ | .recordCase _ _, hw, _, _, _
   | .positional _ _, hw, _, _, _ | .unknown _, hw, _, _, _ => by
     rw [whnf_record] at hw; cases hw

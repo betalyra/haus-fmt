@@ -226,6 +226,8 @@ let standard () =
     | Error e -> e.code = "rule-rejected" && e.path = "$.id" && e.detail = Some "std/uuid#Uuid"
     | Ok _ -> false);
   ok "std/uuid: no other type" (load_code "import std/uuid (Guid)\ntype T = Guid\n" = "unknown-import");
+  ok "std/uuid: can't be spread directly" (load_code "import std/uuid (Uuid)\ntype V = < ...Uuid | Other >\n" = "invalid-spread");
+  ok "std/uuid: can't be spread through an alias" (load_code "import std/uuid (Uuid)\ntype U = Uuid\ntype V = < ...U | Other >\n" = "invalid-spread");
   ok "std/nothing is unknown-module" (load_code "import std/nothing (X)\ntype T = X\n" = "unknown-module");
   (* core §13.2: the former package @haus-fmt/uuid points to std/uuid *)
   ok "import @haus-fmt/uuid: import-not-found, saying to import std/uuid"

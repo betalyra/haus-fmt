@@ -91,6 +91,19 @@ theorem decode_sound_all (env : Env) :
         next => simp [under, reject, fail] at hy
         next => exact absurd hy fail_ne_ok
     next =>
+      split at hy
+      next => exact absurd hy fail_ne_ok
+      next htag =>
+        simp at htag
+        subst htag
+        split at hy
+        next x =>
+          split at hy
+          next hc => cases hy; exact .uuid hc
+          next => exact absurd hy fail_ne_ok
+        next => simp [under, reject, fail] at hy
+        next => exact absurd hy fail_ne_ok
+    next =>
       obtain ⟨ys, h1, rfl⟩ := map_ok.mp hy
       exact .array (ih ys h1)
     next =>
@@ -215,6 +228,7 @@ theorem Core.decode {env : Env} {c t : Ty} {s : Nat} {v : Value} {x : Typed} :
   | .decimal _, hw => by rw [decode, hw]; exact hidden_of rfl
   | .any v, hw => by rw [decode, hw]; cases v <;> exact hidden_of rfl
   | .time hc, hw => by rw [decode, hw]; exact hidden_of (by simp [hc])
+  | .uuid hc, hw => by rw [decode, hw]; exact hidden_of (by simp [hc])
   | .array hi, hw => by rw [decode, hw]; exact hidden_of (by simp [hi.decode 0, Except.map])
   | .map he, hw => by rw [decode, hw]; exact hidden_of (by simp [he.decode, Except.map])
   | .record hm hf, hw => by rw [decode, hw]; exact hidden_of (by simp [hm, hf.decode, Except.map])

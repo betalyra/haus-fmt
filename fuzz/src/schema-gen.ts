@@ -10,6 +10,7 @@ import { blockString, Rng, value as anyValue, ws } from "./generate.ts"
 export type Type =
   | { readonly builtin: string }
   | { readonly time: string }
+  | { readonly uuid: true }
   | { readonly array: Type }
   | { readonly map: Type }
   | { readonly maybe: Type }
@@ -359,6 +360,11 @@ export class Generator {
     const miss = r.chance(c.miss)
     if ("builtin" in t) return this.builtin(r, t.builtin, miss, depth)
     if ("time" in t) return timeValue(r, t.time, miss)
+    if ("uuid" in t) {
+      const ok = r.pick(["0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57", "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"])
+      if (!miss) return `Uuid("${ok}")`
+      return r.pick([`Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57")`, `Uuid("not-a-uuid")`, `Uuid("")`, `Uuid(1)`, `Uuid`, `Uuid("${ok}", "x")`, `Other("${ok}")`, `"${ok}"`])
+    }
     if ("ref" in t) return this.gen(r, this.env.get(t.ref)!, c, depth, deep)
     if ("secret" in t) return this.gen(r, t.secret, c, depth, deep)
     if ("maybe" in t) {
@@ -492,6 +498,7 @@ export class Generator {
     if ("time" in t) {
       return `${t.time}("${{ Date: "2026-11-14", Time: "10:00:00", DateTime: "2026-11-14T10:00:00", Instant: "2026-11-14T10:00:00Z", ZonedDateTime: "2026-11-14T10:00:00+01:00[Europe/Paris]", Duration: "PT1H", YearMonth: "2026-11", TimeZone: "UTC" }[t.time]}")`
     }
+    if ("uuid" in t) return 'Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")'
     if ("array" in t) return "[]"
     if ("map" in t) return "{}"
     if ("maybe" in t) return "None"

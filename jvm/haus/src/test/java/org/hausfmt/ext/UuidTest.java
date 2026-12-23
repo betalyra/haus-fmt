@@ -97,4 +97,53 @@ class UuidTest {
     assertEquals(UuidCodecs.UUID_ID, e.type(), e.getMessage());
     assertTrue(e.toJson().contains("\"type\":\"std/uuid#Uuid\""), e.toJson());
   }
+
+  @Test
+  void schemaBasedJsonAndInvalidSpread() {
+    Schema s = Schema.parse("import std/uuid (Uuid)\n"
+        + "type Id = Uuid\n"
+        + "type OptId = Maybe Uuid\n"
+        + "type SecretId = Secret Uuid\n"
+        + "type UserUuid = closed < Uuid String >\n"
+        + "type Doc = { id: Uuid }");
+    String json = "\"" + ID + "\"";
+    SchemaType id = s.type("Id");
+    assertEquals(json, id.toJson(Value.variant("Uuid", Value.string(ID))));
+    assertEquals(Value.variant("Uuid", Value.string(ID)), id.fromJson(json));
+
+    // HausCodec<UUID> uses bare JSON string too
+    HausCodec<UUID> codec = s.codec("Id", UUID.class);
+    assertEquals(json, codec.toJson(UUID.fromString(ID)));
+    assertEquals(UUID.fromString(ID), codec.fromJson(json));
+
+    // rule-rejected carries std/uuid#Uuid at the string's JSON place
+    HausException bad = assertThrows(HausException.class, () -> s.type("Doc").fromJson("{\"id\":\"not-a-uuid\"}"));
+    assertEquals(ErrorCode.RULE_REJECTED, bad.code());
+    assertEquals("$.id", bad.path());
+    assertEquals(UuidCodecs.UUID_ID, bad.type());
+
+    // Tagged object form is type-mismatch for std/uuid#Uuid
+    HausException tagged = assertThrows(HausException.class,
+        () -> id.fromJson("{\"_tag\":\"Uuid\",\"value\":" + json + "}"));
+    assertEquals(ErrorCode.TYPE_MISMATCH, tagged.code());
+    assertEquals("$", tagged.path());
+
+    // User's own closed < Uuid String > stays a variant
+    SchemaType user = s.type("UserUuid");
+    assertEquals("{\"_tag\":\"Uuid\",\"value\":\"not-a-uuid\"}",
+        user.toJson(Value.variant("Uuid", Value.string("not-a-uuid"))));
+
+    // Secret Uuid reports invalid-secret
+    HausException sec = assertThrows(HausException.class, () -> s.type("SecretId").fromJson("\"not-a-uuid\""));
+    assertEquals(ErrorCode.INVALID_SECRET, sec.code());
+    assertEquals("$", sec.path());
+
+    // Spreading Uuid directly or through an alias is invalid-spread
+    HausException sp1 = assertThrows(HausException.class,
+        () -> Schema.parse("import std/uuid (Uuid)\ntype V = < ...Uuid | Other >"));
+    assertEquals(ErrorCode.INVALID_SPREAD, sp1.code());
+    HausException sp2 = assertThrows(HausException.class,
+        () -> Schema.parse("import std/uuid (Uuid)\ntype U = Uuid\ntype V = < ...U | Other >"));
+    assertEquals(ErrorCode.INVALID_SPREAD, sp2.code());
+  }
 }

@@ -183,6 +183,7 @@ theorem Core.encode {env : Env} {c : Ty} {v : Value} {x : Typed} :
   | .decimal a => .decimal a
   | .any v => .any v
   | .time hc => .time hc
+  | .uuid hc => .uuid hc
   | .array hi => .array hi.encode
   | .map he => .map he.encode
   | .record hm hf => .record (hf.missing hm) hf.encode
@@ -246,6 +247,7 @@ theorem Core.agree {env : Env} {c : Ty} {v : Value} {x : Typed} :
   | .decimal a => .same _ _
   | .any v => .same _ _
   | .time _ => .same _ _
+  | .uuid _ => .same _ _
   | .array hi => .array hi.agree
   | .map he => .map he.agree
   | .record _ hf => .record hf.agree

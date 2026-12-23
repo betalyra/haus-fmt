@@ -23,6 +23,7 @@ Every JSON text becomes valid haus with these changes:
 |---|---|---|
 | `"19.90"`, `"9007199254740993"` | `Decimal`, `Int64` | `19.90`, `9007199254740993` |
 | `"2026-11-08"` | `Date` | `Date("2026-11-08")` |
+| `"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"` | `Uuid` | `Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")` |
 | `1.0` | `Int` | `1` |
 | `"debug"` | `closed < Debug \| … >` | `Debug` |
 | `{"type": "circle", "r": 1}` | `< Circle { r: Float64 } \| … >` | `Circle { r: 1 }` |
@@ -34,6 +35,6 @@ Tags start with an uppercase letter and contain only letters, digits and `_`: `"
 
 ## haus to JSON
 
-- **For JSON consumers, with a schema** (schema-based JSON): `Int`, `Int64`, `UInt64` and `Decimal` become strings (`"19.90"`); smaller integers and floats numbers; `Bool` `true`/`false`; `Bytes` base64; time values their string; `Maybe` `null` or the value; a missing optional field a missing member. Closed variants without payloads become strings (`"Debug"`); other variants objects with `"_tag"`: `{"_tag": "Circle", "r": 1.5}`, positional arguments as `"value"` (one) or `"values"` (several).
+- **For JSON consumers, with a schema** (schema-based JSON): `Int`, `Int64`, `UInt64` and `Decimal` become strings (`"19.90"`); smaller integers and floats numbers; `Bool` `true`/`false`; `Bytes` base64; `std/time` and `std/uuid` values their string; `Maybe` `null` or the value; a missing optional field a missing member. Closed variants without payloads become strings (`"Debug"`); other variants objects with `"_tag"`: `{"_tag": "Circle", "r": 1.5}`, positional arguments as `"value"` (one) or `"values"` (several).
 - **Without a schema, exact** (self-describing JSON, for haus tools): `{"_haus": 1, "_value": …}` around `{"_num": "19.90"}`, `{"_rec": {…}}`, `{"_tag": "Some", "_args": […]}`, `{"_bytes": "0b34ff"}`; strings and arrays as themselves.
 - A stream becomes JSON Lines.

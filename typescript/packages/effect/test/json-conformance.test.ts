@@ -67,7 +67,7 @@ const fails = <A>(effect: Effect.Effect<A, Haus.HausError>, c: Case) => {
   if (Exit.isFailure(exit)) {
     const error = Cause.findErrorOption(exit.cause).pipe(Option.getOrUndefined)
     expect(error?.code, error?.message).toBe(c.code)
-    if (c.path !== undefined) expect(error instanceof Haus.HausSchemaError ? error.place : undefined, error?.message).toBe(c.path)
+    if (c.path !== undefined) expect(error instanceof Haus.HausSchemaError || error instanceof Haus.HausRuleRejected ? error.place : undefined, error?.message).toBe(c.path)
   }
 }
 

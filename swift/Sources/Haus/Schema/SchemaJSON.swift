@@ -111,6 +111,11 @@ extension SchemaWalker {
     /// The plan for reading the JSON `j` (as the import reads it) with the
     /// type `t`, whose resolved form is `rt`.
     mutating func planJSON(_ j: HausValue, _ rt: SchemaNode, _ t: SchemaNode) throws(HausError) -> Plan {
+        if t.isStdUuid {
+            guard case .string(let s) = j else { throw jsonMismatch(j, t, "a string") }
+            try checkLength(s, .stringTooLong, "string")
+            return .done(.variant(HausTag(valid: "Uuid"), [j]))
+        }
         switch (rt.kind, j) {
         case (.builtin(let b), _):
             return .done(try readBuiltin(j, b, t))
@@ -510,6 +515,13 @@ struct SchemaJSONWriter {
     /// Writes a scalar whole, or a container up to its parts, which it returns.
     @inline(never)
     mutating func open(_ v: HausValue, _ t: SchemaNode) throws(HausError) -> Opened? {
+        if t.isStdUuid {
+            guard case .variant(_, let args) = v, args.count == 1, case .string(let s) = args[0] else {
+                throw cannotEncode(v, t)
+            }
+            appendJSONString(s, to: &out)
+            return nil
+        }
         let rt = t.resolved
         switch (rt.kind, v) {
         case (.array(let element), .array(let items)):

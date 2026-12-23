@@ -154,6 +154,25 @@ fn spreads_of_types_that_are_not_records_or_variants() {
         error("import std/time (Date)\ntype D = Date\ntype T = < ...D >"),
         "3:15: D is not a variant, so it can't be spread here"
     );
+    // std/uuid's Uuid is a closed variant in its schema, yet still a standard type: it can't be spread, directly or through an alias.
+    assert_eq!(
+        error("import std/uuid (Uuid)\ntype V = < ...Uuid | Other >"),
+        "2:15: Uuid is not a variant, so it can't be spread here"
+    );
+    assert_eq!(
+        error("import std/uuid (Uuid)\ntype Id = Uuid\ntype V = < ...Id | Other >"),
+        "3:15: Id is not a variant, so it can't be spread here"
+    );
+    let sources = haus_schema::Sources::make(
+        "b.schema.haus",
+        [
+            ("a.schema.haus", "import std/uuid (Uuid)\ntype Id = Uuid"),
+            ("b.schema.haus", "import ./a (Id)\ntype V = < ...Id | Other >"),
+        ],
+    )
+    .unwrap();
+    let e = Schema::compile(&sources).expect_err("an error");
+    assert_eq!(e.code(), Some(haus::ErrorCode::InvalidSpread));
     // Not imported: unknown, with how to import it.
     assert_eq!(error("type T = { ...Date }"), "1:15: unknown type Date (import it with: import std/time (Date))");
 }

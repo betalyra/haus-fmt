@@ -1210,6 +1210,10 @@ final class SchemaLoader {
     Instance inst = instance(at.u, at.d, List.of(), u, s.pos());
     Set<Instance> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     while (true) {
+      if (inst.id.startsWith("std/")) {
+        throw failIn(u, s.pos(), ErrorCode.INVALID_SPREAD,
+            s.name() + " is a standard module type, which can't be spread");
+      }
       evaluateInstance(inst.idx);
       if (inst.stream) {
         throw failIn(u, s.pos(), ErrorCode.INVALID_SPREAD, s.name() + " is a Stream and can't be spread");

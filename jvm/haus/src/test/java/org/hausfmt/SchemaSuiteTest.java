@@ -74,7 +74,8 @@ class SchemaSuiteTest {
               failures.add(label + ": " + d.getMessage() + ", expected " + wantCode + " at " + wantPath);
             }
             HausException e = catching(() -> t.encode(input, REVEAL));
-            if (e == null || !code(e).equals(code(d)) || !path(e).equals(path(d))) {
+            String wantEncode = wantCode.equals("rule-rejected") ? "cannot-encode" : code(d);
+            if (e == null || !code(e).equals(wantEncode) || !path(e).equals(path(d))) {
               failures.add(label + ": encoding fails with " + (e == null ? "nothing" : e.getMessage()));
             }
           }

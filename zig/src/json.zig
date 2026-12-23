@@ -742,7 +742,7 @@ fn unfold(arena: Allocator, t0: Typed, through_secret: bool) Allocator.Error!Typ
             },
             .name => |n| switch (n.ref) {
                 .def => |d| {
-                    if (d.prelude != .none) return t;
+                    if (d.prelude != .none or d.isStdUuid()) return t;
                     t = .{ .e = d.body, .env = try pushEnv(arena, n.args, t.env) };
                 },
                 .builtin => |b| {
@@ -835,17 +835,20 @@ const Writer = struct {
             .name => |n| switch (n.ref) {
                 .time => return appendString(w.gpa, w.out, d.time.text),
                 .builtin => |b| return w.builtin(b, n.args, t.env, d, path),
-                .def => |def| switch (def.prelude) {
-                    .Bool => return w.put(if (std.mem.eql(u8, d.variant.tag, "True")) "true" else "false"),
-                    .Maybe => {
-                        if (try usesNull(w.arena, t)) {
-                            if (std.mem.eql(u8, d.variant.tag, "None")) return w.put("null");
-                            return w.write(.{ .e = n.args[0], .env = t.env }, d.variant.args[0], path);
-                        }
-                        return w.variant(def.body.kind.variant, try pushEnv(w.arena, n.args, t.env), d, path);
-                    },
-                    .Result => return w.variant(def.body.kind.variant, try pushEnv(w.arena, n.args, t.env), d, path),
-                    .none => unreachable,
+                .def => |def| {
+                    if (def.isStdUuid()) return appendString(w.gpa, w.out, d.variant.args[0].string);
+                    switch (def.prelude) {
+                        .Bool => return w.put(if (std.mem.eql(u8, d.variant.tag, "True")) "true" else "false"),
+                        .Maybe => {
+                            if (try usesNull(w.arena, t)) {
+                                if (std.mem.eql(u8, d.variant.tag, "None")) return w.put("null");
+                                return w.write(.{ .e = n.args[0], .env = t.env }, d.variant.args[0], path);
+                            }
+                            return w.variant(def.body.kind.variant, try pushEnv(w.arena, n.args, t.env), d, path);
+                        },
+                        .Result => return w.variant(def.body.kind.variant, try pushEnv(w.arena, n.args, t.env), d, path),
+                        .none => unreachable,
+                    }
                 },
                 .unresolved => unreachable,
             },
@@ -1001,7 +1004,11 @@ pub fn toJson(gpa: Allocator, def: *const Def, d: Decoded, options: WriteJsonOpt
     // `cannot-encode`, at the type's place); nor a secret, unless told to
     // reveal it, nor a value built in code at a secret's place.
     _ = try decode_mod.encode(arena_state.allocator(), def, plain, .{ .diagnostic = options.diagnostic, .reveal_secrets = options.reveal_secrets });
-    try w.write(.{ .e = def.body, .env = null }, plain, &Path.root);
+    if (def.isStdUuid()) {
+        try appendString(gpa, &out, plain.variant.args[0].string);
+    } else {
+        try w.write(.{ .e = def.body, .env = null }, plain, &Path.root);
+    }
     return out.toOwnedSlice(gpa);
 }
 
@@ -1043,6 +1050,17 @@ const JsonReader = struct {
         return .{ .time = .{ .kind = t.kind, .text = j.string } };
     }
 
+    /// `std/uuid`'s `Uuid` JSON form: a bare string (spec §16.3), checked
+    /// with the type's rule (`rule-rejected` with `std/uuid#Uuid`).
+    noinline fn uuidString(r: *JsonReader, def: *const Def, j: Json, path: *const Path) Error!Decoded {
+        if (j != .string) return r.mismatch(path, "a string", j);
+        const args = try r.arena.alloc(Decoded, 1);
+        args[0] = .{ .string = j.string };
+        const d: Decoded = .{ .variant = .{ .tag = "Uuid", .args = args } };
+        try r.checkRule(def, d, path);
+        return d;
+    }
+
     /// Reads `j` as a value of `t0`, then checks the rules of the named
     /// types `t0` is written with (packages.md §6: a rule is checked
     /// where a binding decodes haus JSON), from the inside out.
@@ -1061,7 +1079,7 @@ const JsonReader = struct {
             .paren => |inner| e = inner,
             .name => |n| switch (n.ref) {
                 .def => |d| {
-                    if (d.prelude != .none) return false;
+                    if (d.prelude != .none or d.isStdUuid()) return false;
                     if (decode_mod.hasRule(d)) return true;
                     e = d.body;
                 },
@@ -1078,7 +1096,7 @@ const JsonReader = struct {
         const e = t.e.strip();
         if (e.kind != .name or e.kind.name.ref != .def) return;
         const def = e.kind.name.ref.def;
-        if (def.prelude != .none) return;
+        if (def.prelude != .none or def.isStdUuid()) return;
         try r.rules(.{ .e = def.body, .env = null }, d, path);
         if (e.kind.name.args.len > 0) return;
         try r.checkRule(def, d, path);
@@ -1108,23 +1126,26 @@ const JsonReader = struct {
             .name => |n| switch (n.ref) {
                 .time => |tt| return r.timeString(tt, j, path),
                 .builtin => |b| return r.builtin(b, n.args, t.env, j, path),
-                .def => |def| switch (def.prelude) {
-                    .Bool => {
-                        if (j != .bool) return r.mismatch(path, "true or false", j);
-                        return .{ .variant = .{ .tag = if (j.bool) "True" else "False" } };
-                    },
-                    .Maybe => {
-                        if (try usesNull(r.arena, t)) {
-                            if (j == .null) return .{ .variant = .{ .tag = "None" } };
-                            const inner = try r.read(.{ .e = n.args[0], .env = t.env }, j, path);
-                            const args = try r.arena.alloc(Decoded, 1);
-                            args[0] = inner;
-                            return .{ .variant = .{ .tag = "Some", .args = args } };
-                        }
-                        return r.variant(def.body.kind.variant, try pushEnv(r.arena, n.args, t.env), j, path);
-                    },
-                    .Result => return r.variant(def.body.kind.variant, try pushEnv(r.arena, n.args, t.env), j, path),
-                    .none => unreachable,
+                .def => |def| {
+                    if (def.isStdUuid()) return r.uuidString(def, j, path);
+                    switch (def.prelude) {
+                        .Bool => {
+                            if (j != .bool) return r.mismatch(path, "true or false", j);
+                            return .{ .variant = .{ .tag = if (j.bool) "True" else "False" } };
+                        },
+                        .Maybe => {
+                            if (try usesNull(r.arena, t)) {
+                                if (j == .null) return .{ .variant = .{ .tag = "None" } };
+                                const inner = try r.read(.{ .e = n.args[0], .env = t.env }, j, path);
+                                const args = try r.arena.alloc(Decoded, 1);
+                                args[0] = inner;
+                                return .{ .variant = .{ .tag = "Some", .args = args } };
+                            }
+                            return r.variant(def.body.kind.variant, try pushEnv(r.arena, n.args, t.env), j, path);
+                        },
+                        .Result => return r.variant(def.body.kind.variant, try pushEnv(r.arena, n.args, t.env), j, path),
+                        .none => unreachable,
+                    }
                 },
                 .unresolved => unreachable,
             },
@@ -1387,9 +1408,14 @@ fn builtinExpr(b: schema_mod.Builtin) *const Expr {
 pub fn fromJson(arena: Allocator, gpa: Allocator, def: *const Def, text: []const u8, options: ReadOptions) Error!Decoded {
     const j = try readJson(arena, gpa, text, .{ .strict_controls = false, .max_depth = 4 * options.limits.max_depth + 1 }, options);
     var r: JsonReader = .{ .arena = arena, .diag = options.diagnostic, .options = options };
-    const d = try r.read(.{ .e = def.body, .env = null }, j, &Path.root);
-    // The definition's own rule, as where its name is used.
-    if (def.params.len == 0 and !def.stream) try r.checkRule(def, d, &Path.root);
+    const d = if (def.isStdUuid())
+        try r.uuidString(def, j, &Path.root)
+    else blk: {
+        const res = try r.read(.{ .e = def.body, .env = null }, j, &Path.root);
+        // The definition's own rule, as where its name is used.
+        if (def.params.len == 0 and !def.stream) try r.checkRule(def, res, &Path.root);
+        break :blk res;
+    };
     // The limits apply to the value the result encodes to (§16 "Limits").
     try checkDepth(try decode_mod.toValueRevealed(arena, d, options.diagnostic), options.limits, options.diagnostic);
     return d;
@@ -1415,6 +1441,59 @@ test "a package's rules are checked reading and writing schema-based JSON" {
     const bad: Decoded = .{ .record = &.{ .{ .key = "m", .value = ok.get("m").? }, .{ .key = "c", .value = .{ .unknown = .{ .tag = "Chf" } } } } };
     try std.testing.expectError(error.Haus, toJson(a, t, bad, .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"cannot-encode", d.code);
+}
+
+test "std/uuid#Uuid schema-based JSON is a bare string directly, through aliases and generics" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s = try schema_mod.load(a,
+        \\import std/uuid (Uuid)
+        \\type Id = Uuid
+        \\type Box a = { item: a }
+        \\type UuidBox = Box Uuid
+        \\type Opt2 a = Maybe a
+        \\type OptUuid = Opt2 Uuid
+        \\type SecretId = Secret Uuid
+        \\type UserUuid = closed < Uuid String >
+    , .{});
+    const id_str = "0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57";
+    const id_json = "\"" ++ id_str ++ "\"";
+    var d: Diagnostic = .{};
+
+    // Direct std/uuid#Uuid definition itself
+    const uuid_def = s.scope.get("Uuid").?.def;
+    const direct = try fromJson(a, a, uuid_def, id_json, .{ .diagnostic = &d });
+    try std.testing.expectEqualStrings(id_json, try toJson(a, uuid_def, direct, .{ .diagnostic = &d }));
+    try std.testing.expectError(error.Haus, fromJson(a, a, uuid_def, "\"not-a-uuid\"", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"rule-rejected", d.code);
+    try std.testing.expectEqualStrings("std/uuid#Uuid", d.typeId());
+    try std.testing.expectEqualStrings("$", d.path());
+
+    // Through generic parameter (record and Maybe)
+    const box = s.get("UuidBox").?;
+    const boxed = try fromJson(a, a, box, "{\"item\":" ++ id_json ++ "}", .{ .diagnostic = &d });
+    try std.testing.expectEqualStrings("{\"item\":" ++ id_json ++ "}", try toJson(a, box, boxed, .{ .diagnostic = &d }));
+    try std.testing.expectError(error.Haus, fromJson(a, a, box, "{\"item\":\"not-a-uuid\"}", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"rule-rejected", d.code);
+    try std.testing.expectEqualStrings("std/uuid#Uuid", d.typeId());
+    try std.testing.expectEqualStrings("$.item", d.path());
+
+    const opt = s.get("OptUuid").?;
+    try std.testing.expectError(error.Haus, fromJson(a, a, opt, "\"not-a-uuid\"", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"rule-rejected", d.code);
+    try std.testing.expectEqualStrings("std/uuid#Uuid", d.typeId());
+
+    // Secret Uuid masks rule-rejected as invalid-secret
+    const sec = s.get("SecretId").?;
+    try std.testing.expectError(error.Haus, fromJson(a, a, sec, "\"not-a-uuid\"", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"invalid-secret", d.code);
+    try std.testing.expectEqualStrings("", d.typeId());
+
+    // User's own closed < Uuid String > stays a variant
+    const user = s.get("UserUuid").?;
+    const uv = try fromJson(a, a, user, "{\"_tag\":\"Uuid\",\"value\":\"not-a-uuid\"}", .{ .diagnostic = &d });
+    try std.testing.expectEqualStrings("{\"_tag\":\"Uuid\",\"value\":\"not-a-uuid\"}", try toJson(a, user, uv, .{ .diagnostic = &d }));
 }
 
 test "base64 is canonical" {

@@ -1,5 +1,6 @@
 // Strings, bytes and the prelude's containers and variants (spec §15).
 import std/time (Date, Instant, Duration)
+import std/uuid (Uuid)
 
 type S = String
 type B = Bytes
@@ -15,3 +16,5 @@ type Payload = Any
 type Key = Secret String
 type Config = closed { name: String, key: Secret String, pin?: Secret Int, extra: Any }
 type Vault = Map (Secret { id: Int })
+type Id = Uuid
+type SecretId = Secret Uuid

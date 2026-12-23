@@ -1251,7 +1251,19 @@ impl Gen<'_> {
             // A rule stands only on a type without parameters (spec/rules.md §2.2).
             Some((index, check)) if !params_given => {
                 let id = format!("{}#{}", self.id, def.name);
-                let shape = shape_functions(&snake_name, &head, &body, self.json);
+                // std/uuid#Uuid is a bare JSON string (spec §16.3), while its
+                // haus shape stays `closed < Uuid String >`.
+                let shape_body = if id == "std/uuid#Uuid" {
+                    Bodies {
+                        from_json: "Ok(Uuid(FromJson.str(j)?))".into(),
+                        to_json: "match v {\n\t\tUuid(a0) => ToJson.str(a0, { ..Encode.payload(e)?, steps: Encode.step(e)? })\n\t}"
+                            .into(),
+                        ..body
+                    }
+                } else {
+                    body
+                };
+                let shape = shape_functions(&snake_name, &head, &shape_body, self.json);
                 let ruled = ruled_bodies(&snake_name, &id, check);
                 let own = match self.carries_rules {
                     true => rule_function(&snake_name, &id, *index),
@@ -2839,6 +2851,13 @@ mod tests {
         assert!(uuid.contains("StdUuid := [].{") && uuid.contains("import Decode\n") && !uuid.contains("import haus."));
         assert!(uuid.contains("Decode.ruled(read_shape_uuid(v)?, \"std/uuid#Uuid\", rule_uuid,"), "{uuid}");
         assert!(uuid.contains("from_json_uuid"), "with JSON: {uuid}");
+        assert!(
+            uuid.contains("Ok(Uuid(FromJson.str(j)?))")
+                && uuid.contains("ToJson.str(a0, { ..Encode.payload(e)?, steps: Encode.step(e)? })")
+                && !uuid.contains("FromJson.variant")
+                && !uuid.contains("ToJson.tagged"),
+            "std/uuid#Uuid uses bare JSON string: {uuid}"
+        );
         assert_eq!(std_module("std/money").unwrap_err().code(), Some(Code::UnknownModule));
         // A schema that imports std/uuid uses the package's module.
         let code = roc("import std/uuid (Uuid)\ntype Order = { id: Uuid }");

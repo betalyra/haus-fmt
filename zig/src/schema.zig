@@ -272,6 +272,16 @@ pub const Def = struct {
     /// on every value of the type decoded, encoded or checked (§9).
     lang_syntax: ?*const rulelang.syntax.Rule = null,
     lang_rule: ?*const rulelang.TypeRule = null,
+
+    /// Whether this definition belongs to a standard module (`std/…`).
+    pub fn isStd(d: *const Def) bool {
+        return std.mem.startsWith(u8, d.id, "std/");
+    }
+
+    /// Whether this definition is `std/uuid`'s `Uuid` (`std/uuid#Uuid`).
+    pub fn isStdUuid(d: *const Def) bool {
+        return std.mem.eql(u8, d.id, "std/uuid#Uuid");
+    }
 };
 
 pub const Visit = enum { unvisited, visiting, done };
@@ -1106,7 +1116,7 @@ const Checker = struct {
         s.ref = ref;
         switch (ref) {
             .def => |d| {
-                if (d.prelude != .none) return c.fail(.@"invalid-spread", s.at, "{s} is a prelude type, which can't be spread", .{s.name});
+                if (d.prelude != .none or d.isStd()) return c.fail(.@"invalid-spread", s.at, "{s} is a prelude or standard module type, which can't be spread", .{s.name});
                 if (d.params.len > 0) return c.fail(.@"invalid-spread", s.at, "{s} has parameters: only a named type without parameters can be spread", .{s.name});
                 if (d.stream) return c.fail(.@"invalid-spread", s.at, "{s} is a Stream, which can't be spread", .{s.name});
                 if (d.deprecated != null) try c.warn(.deprecated, s.at);
@@ -1144,7 +1154,7 @@ const Checker = struct {
             const body = d.body.strip();
             if (body.kind != .name or body.kind.name.ref != .def) return;
             d = body.kind.name.ref.def;
-            if (d.prelude != .none) return;
+            if (d.prelude != .none or d.isStd()) return;
         }
     }
 
@@ -1212,7 +1222,7 @@ const Checker = struct {
                 },
                 .name => |n| switch (n.ref) {
                     .def => |d| {
-                        if (d.prelude != .none or d.stream) return .{ .e = e, .env = env };
+                        if (d.prelude != .none or d.isStd() or d.stream) return .{ .e = e, .env = env };
                         if (n.args.len > 0) {
                             const en = try c.arena.create(Env);
                             en.* = .{ .args = n.args, .parent = env };
@@ -1825,6 +1835,10 @@ test "the standard modules: std/time's types built in, std/uuid's a definition w
     try std.testing.expectError(error.Haus, load(gpa, "import std/geo (LatLng)", .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"unknown-module", d.code);
     try std.testing.expect(std.mem.indexOf(u8, d.message(), "std/time and std/uuid") != null);
+    try std.testing.expectError(error.Haus, load(gpa, "import std/uuid (Uuid)\ntype V = < ...Uuid | Other >", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"invalid-spread", d.code);
+    try std.testing.expectError(error.Haus, load(gpa, "import std/uuid (Uuid)\ntype U = Uuid\ntype V = < ...U | Other >", .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"invalid-spread", d.code);
 }
 
 test "prelude names" {

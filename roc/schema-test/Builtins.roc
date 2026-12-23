@@ -5,6 +5,7 @@ import haus.Encode
 import haus.Int
 import haus.StdTime
 import haus.Secret
+import haus.StdUuid
 
 Builtins := [].{
 
@@ -179,6 +180,30 @@ Builtins := [].{
 
 	encode_vault : Vault, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_vault = |v, e| Encode.map(v, e, |x6, e6| Encode.secret(x6, "Secret { … }", e6, encode_vault_item))
+
+	## haus type `./builtins#Id`.
+	Id : StdUuid.Uuid
+
+	decode_id : Value -> Try(Id, Decode.Error)
+	decode_id = |v| Decode.within_depth(v, read_value_id)
+
+	read_value_id : Value -> Try(Id, Decode.Error)
+	read_value_id = |v| StdUuid.read_value_uuid(v)
+
+	encode_id : Id, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_id = |v, e| StdUuid.encode_uuid(v, e)
+
+	## haus type `./builtins#SecretId`.
+	SecretId : Secret(StdUuid.Uuid)
+
+	decode_secret_id : Value -> Try(SecretId, Decode.Error)
+	decode_secret_id = |v| Decode.within_depth(v, read_value_secret_id)
+
+	read_value_secret_id : Value -> Try(SecretId, Decode.Error)
+	read_value_secret_id = |v| Decode.secret(v, "Secret Uuid", StdUuid.read_value_uuid)
+
+	encode_secret_id : SecretId, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_secret_id = |v, e| Encode.secret(v, "Secret Uuid", e, StdUuid.encode_uuid)
 
 	decode_vault_item : Value -> Try({ id : Int }, Decode.Error)
 	decode_vault_item = |v| {

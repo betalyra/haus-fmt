@@ -83,16 +83,14 @@ impl FromJson for Uuid {
     }
 
     fn from_json_with_value(j: &Json, d: Decoder) -> Result<Seen<Self>, DecodeError> {
-        let shape = {
-            let (tag, r) = crate::json::de::variant(j, d, "Uuid")?;
-            if tag != "Uuid" {
-                return Err(crate::de::unknown_tag(tag, &["Uuid"]));
+        let shape = match j {
+            Json::String(_) => {
+                let inner = d.payload()?;
+                let (s, v0) = <String as FromJson>::from_json_with_value(j, inner)?;
+                let value = crate::de::tagged_value("Uuid", d, [v0])?;
+                Ok((Uuid(s), value))
             }
-            let [a0] = r.args::<1>()?;
-            let d = r.inner()?;
-            let (s, v0) = crate::json::de::arg::<1, _>(0, a0, d, <String as FromJson>::from_json_with_value)?;
-            let value = crate::de::tagged_value("Uuid", d, [v0])?;
-            Ok((Uuid(s), value))
+            _ => Err(crate::json::de::mismatch("a string (Uuid)", j)),
         };
         crate::de::ruled_value::<__haus_rules::Uuid, Self>(shape, d)
     }
@@ -100,6 +98,7 @@ impl FromJson for Uuid {
 
 impl ToJson for Uuid {
     fn to_json_with(&self, e: Encoder) -> Result<Json, EncodeError> {
-        crate::json::ser::tagged("Uuid", e, |e| [self.0.to_json_with(e)])
+        crate::ser::check_tag("Uuid", e.limits())?;
+        self.0.to_json_with(e.payload()?)
     }
 }

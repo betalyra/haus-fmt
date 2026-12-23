@@ -374,7 +374,7 @@ theorem Dec.wellFormed {t : Ty} {v : Value} {x : Typed} {j : JSON} :
 
 theorem Core.wellFormed {c : Ty} {v : Value} {x : Typed} {b : Bool} {j : JSON} :
     Core env c v x → UniqueKeys v → toJsonC env F b o c x = .ok j → JSON.WellFormed j
-  | .string _, _, h | .bytes _, _, h | .decimal _, _, h | .time _, _, h => by
+  | .string _, _, h | .bytes _, _, h | .decimal _, _, h | .time _, _, h | .uuid _, _, h => by
     simp only [toJsonC, Except.ok.injEq] at h; subst h; exact .str _
   | .int _ _, _, h => by simp only [toJsonC, Except.ok.injEq] at h; subst h; exact intJson_wf _ _
   | .float _, _, h | .floatTag _, _, h => by
@@ -521,7 +521,7 @@ theorem Core.payloadWF {cl : Bool} {fields : List Field} {c : Ty} {s : Nat} {a :
       rw [← e.1]
       exact ⟨ys, rfl, hnd.sublist hf.keys_sublist, hf.keys_listed, IH⟩
   | .string _, hw, _ | .bytes _, hw, _ | .int _ _, hw, _ | .float _, hw, _
-  | .floatTag _, hw, _ | .decimal _, hw, _ | .any _, hw, _ | .time _, hw, _
+  | .floatTag _, hw, _ | .decimal _, hw, _ | .any _, hw, _ | .time _, hw, _ | .uuid _, hw, _
   | .array _, hw, _ | .map _, hw, _ | .bare _, hw, _ | .recordCase _ _, hw, _
   | .positional _ _, hw, _ | .unknown _, hw, _ => by
     rw [whnf_record] at hw; cases hw

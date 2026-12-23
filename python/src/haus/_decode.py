@@ -1726,6 +1726,34 @@ def _read_json_with(node: _Node, j: Json, at: _At) -> object:
     return node.read_json(j, at)
 
 
+class _StdUuidJson(_Checked):
+    """`std/uuid#Uuid` with its rule and bare-string schema-based JSON (spec §16.3).
+
+    Only `std/uuid#Uuid` uses this node: in schema-based JSON it is a bare string (`"0190c7a8-…"`)
+    rather than `{"_tag": "Uuid", "value": "…"}`; a schema's own `closed < Uuid String >` stays an
+    ordinary `_Variant`."""
+
+    __slots__ = ()
+
+    def read_json(self, j: Json, at: _At) -> object:
+        at.step()
+        if not isinstance(j, str):
+            _json_mismatch("Uuid (a string)", j, at)
+        tagged = Tagged("Uuid", (_checked_string(j, at),))
+        self.checked(tagged, at)
+        return tagged
+
+    def write_json(self, x: object, at: _At) -> Json:
+        at.step()
+        match x:
+            case Tagged("Uuid", (str() as text,)):
+                _checked_string(text, at)
+                self.checked(x, at)
+                return text
+            case _:
+                _invalid('Tagged("Uuid", (str,))', x, at)
+
+
 class _StdUuid(_Node):
     """`std/uuid#Uuid` as stdlib `uuid.UUID` (spec §13.4): lossless, lowercase on encode."""
 
@@ -1875,6 +1903,8 @@ class Builder:
         if (rule := self.rules.get(id)) is None:
             return node
         plain = None if not self.codecs else self.plain().ref(inst)
+        if id == "std/uuid#Uuid":
+            return _StdUuidJson(node, id, rule, plain)
         return _Checked(node, id, rule, plain)
 
     def ref(self, inst: _Instance) -> _Node:
@@ -2013,7 +2043,7 @@ def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
         elif kind is _Variant:
             n = cast("_Variant", n)
             out.append(("variant", n.open, tuple(case(t, p) for t, p in n.cases.items())))
-        elif kind is _Checked and cast("_Checked", n).plain is None:
+        elif kind in (_Checked, _StdUuidJson) and cast("_Checked", n).plain is None:
             n = cast("_Checked", n)
             out.append(("checked", at(n.inner), n.rule.check))
         elif kind is _StdUuid:

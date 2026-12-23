@@ -194,6 +194,8 @@ INVALID = {
     "spread-cycle-nested": "spreads itself",
     "spread-generic": "P has parameters (P a); only a type without parameters can be spread",
     "spread-prelude-variant": "Bool is not a variant, so it can't be spread here",
+    "spread-std-time": "Date is not a variant, so it can't be spread here",
+    "spread-std-uuid": "Uuid is a type of a standard module, which can't be spread",
     "spread-stream": "S is a Stream and can't be spread",
     "spread-variant-into-record": "V is not a record, so it can't be spread here",
     "std-type-without-import": "unknown type Date; import it with: import std/time (Date)",

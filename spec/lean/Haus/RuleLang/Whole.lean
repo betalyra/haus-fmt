@@ -239,6 +239,14 @@ def decodeR (env : Schema.Env) (ruled : String → Bool) (check : String → Typ
       if tag == k.name && Time.check k x.toList then .ok (.time k x)
       else if tag == k.name then underR (.arg tag 0) (rejectR .invalidTime s!"not a valid {k.name}")
       else rejectR .typeMismatch s!"expected {k.name}"
+    | .uuid, .variant tag args =>
+      if tag != "Uuid" then rejectR .unknownTag s!"unknown tag {msgText tag}"
+      else match args with
+      | [.str x] =>
+        if Uuid.check x then .ok (.uuid x)
+        else rejectR .ruleRejected "not a UUID: 8-4-4-4-12 lowercase hexadecimal digits"
+      | [_] => underR (.arg tag 0) (rejectR .typeMismatch "expected String")
+      | _ => rejectR .wrongPayload "Uuid takes 1 argument"
     | .array t, .arr xs => (decodeItemsR env ruled check t 0 xs).map .arr
     | .map t, .record fs => (decodeEntriesR env ruled check t fs).map .map
     | .record closed fields, .record fs =>

@@ -82,6 +82,16 @@ final class SchemaNode: @unchecked Sendable {
         return self
     }
 
+    /// Whether this node is `std/uuid#Uuid` (directly or through aliases).
+    var isStdUuid: Bool {
+        var cur = self
+        while case .ref(let inst) = cur.kind {
+            if inst.id == "std/uuid#Uuid" { return true }
+            cur = inst.body
+        }
+        return false
+    }
+
     /// The element of an array, map, maybe or secret.
     var element: SchemaNode? {
         switch kind {

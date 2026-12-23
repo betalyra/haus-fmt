@@ -73,10 +73,12 @@ structure LeafCost where
   float : FloatType → String → Nat
   /-- Checking a std/time string (`Time.check`). -/
   time : Time.TimeType → String → Nat
+  /-- Checking a std/uuid string (`Uuid.check`). -/
+  uuid : String → Nat
 
 /-- Leaf costs at most `k` steps per character of the literal, and `k`. -/
 def LeafCost.Linear (lc : LeafCost) (k : Nat) : Prop :=
-  (∀ f a, lc.float f a ≤ k * (a.length + 1)) ∧ (∀ tt x, lc.time tt x ≤ k * (x.length + 1))
+  (∀ f a, lc.float f a ≤ k * (a.length + 1)) ∧ (∀ tt x, lc.time tt x ≤ k * (x.length + 1)) ∧ (∀ x, lc.uuid x ≤ k * (x.length + 1))
 
 /-- `peel`: one step per secret, and one. -/
 def peelSteps : Ty → Nat
@@ -128,6 +130,7 @@ def decodeSteps (lc : LeafCost) (env : Env) (t : Ty) (v : Value) : Nat :=
     | .float k, .num a => lc.float k a + 1
     | .float _, .variant tag [] => tag.length + 1
     | .time k, .variant tag [.str x] => tag.length + lc.time k x + 1
+    | .uuid, .variant tag [.str x] => tag.length + lc.uuid x + 1
     | .array t, .arr xs => itemsSteps lc env t xs + 1
     | .map t, .record fs => entriesSteps lc env t fs + 1
     | .record _ fields, .record fs => fields.length * keysSteps fs + fieldsSteps lc env fields fs + 1
@@ -172,7 +175,7 @@ theorem length_le_sizeOf {α : Type} [SizeOf α] : ∀ l : List α, l.length ≤
 
 theorem peelSteps_le : ∀ t : Ty, peelSteps t ≤ sizeOf t
   | .secret t => by have := peelSteps_le t; simp [peelSteps]; omega
-  | .string | .bytes | .int _ | .float _ | .decimal | .any | .time _ | .array _ | .map _ | .record _ _
+  | .string | .bytes | .int _ | .float _ | .decimal | .any | .time _ | .uuid | .array _ | .map _ | .record _ _
   | .variant _ _ | .ref _ => by
     simp only [peelSteps]; exact one_le_sizeOf_ty _
 
@@ -180,7 +183,7 @@ theorem peel_size : ∀ t : Ty, sizeOf (peel t).2 ≤ sizeOf t ∧ (peel t).1 �
   | .secret t => by
     have := peel_size t
     simp only [peel, peelSteps]; simp; omega
-  | .string | .bytes | .int _ | .float _ | .decimal | .any | .time _ | .array _ | .map _ | .record _ _
+  | .string | .bytes | .int _ | .float _ | .decimal | .any | .time _ | .uuid | .array _ | .map _ | .record _ _
   | .variant _ _ | .ref _ => by simp [peel, peelSteps]
 
 /-- Every type of the environment is at most `M`. -/
@@ -277,7 +280,7 @@ theorem recordOfSteps_le (env : Env) : ∀ (f : Nat) (t : Ty), recordOfSteps env
   | 0, t => by
     cases t <;> simp [recordOfSteps]
   | _ + 1, .string | _ + 1, .bytes | _ + 1, .int _ | _ + 1, .float _ | _ + 1, .decimal | _ + 1, .any
-  | _ + 1, .time _ | _ + 1, .secret _ | _ + 1, .array _ | _ + 1, .map _ | _ + 1, .record _ _
+  | _ + 1, .time _ | _ + 1, .uuid | _ + 1, .secret _ | _ + 1, .array _ | _ + 1, .map _ | _ + 1, .record _ _
   | _ + 1, .variant _ _ => by
     simp only [recordOfSteps]
     exact Nat.le_trans (Nat.succ_le_succ (Nat.zero_le _)) (Nat.le_mul_of_pos_left _ (Nat.succ_pos _))
@@ -296,7 +299,7 @@ theorem recordOf_size {env : Env} {M : Nat} (hE : EnvBound env M) :
     · cases h
   | 0, .ref _, _, _, _, h => by simp [recordOf?] at h
   | _, .string, _, _, _, h | _, .bytes, _, _, _, h | _, .int _, _, _, _, h | _, .float _, _, _, _, h
-  | _, .decimal, _, _, _, h | _, .any, _, _, _, h | _, .time _, _, _, _, h | _, .secret _, _, _, _, h
+  | _, .decimal, _, _, _, h | _, .any, _, _, _, h | _, .time _, _, _, _, h | _, .uuid, _, _, _, h | _, .secret _, _, _, _, h
   | _, .array _, _, _, _, h | _, .map _, _, _, _, h | _, .variant _ _, _, _, _, h => by
     simp [recordOf?] at h
 
@@ -539,7 +542,15 @@ theorem decodeSteps_le {lc : LeafCost} {k : Nat} (hlc : lc.Linear k) {env : Env}
       -- .time
       · next tk tag x =>
         refine finish hws hs hv1 (c := k + 1) (by omega) ?_
-        have h1 := hlc.2 tk x
+        have h1 := hlc.2.1 tk x
+        have h2 : k * (x.length + 1) ≤ k * (tag.length + (x.length + 1 + 1 + 0) + 1) :=
+          Nat.mul_le_mul_left _ (by omega)
+        simp only [inputSize, sizeItems, Nat.add_mul, Nat.one_mul] at h2 ⊢
+        omega
+      -- .uuid
+      · next tag x =>
+        refine finish hws hs hv1 (c := k + 1) (by omega) ?_
+        have h1 := hlc.2.2 x
         have h2 : k * (x.length + 1) ≤ k * (tag.length + (x.length + 1 + 1 + 0) + 1) :=
           Nat.mul_le_mul_left _ (by omega)
         simp only [inputSize, sizeItems, Nat.add_mul, Nat.one_mul] at h2 ⊢

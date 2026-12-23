@@ -21,7 +21,6 @@ json.limits.lengths-on-value
 grammar.schema.rules
 grammar.schema.patterns
 grammar.schema.expressions
-prelude.std.uuid
 codecs.rules.after-schema
 codecs.rules.round-trip
 codecs.apply.everywhere
