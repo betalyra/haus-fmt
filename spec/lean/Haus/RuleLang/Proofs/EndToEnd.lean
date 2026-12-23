@@ -1,4 +1,5 @@
 import Haus.RuleLang.Proofs.Loaded
+import Haus.RuleLang.Proofs.MaskedSearch
 
 /-!
 # End to end: what every loaded rule guarantees
@@ -97,10 +98,25 @@ theorem load_captures {input : Text} {R : Rules} (h : load input = .ok R) :
       ∃ e : Core, c.auto = e.auto ∧ Unambiguous e.numbered ∧
         ∀ w cs, c.auto.run c.tags w = some cs → ∀ u, Reads e.numbered u → Ev.text u = w → cs = capsOf c.tags u := by
   intro T hT c hc
-  obtain ⟨e, hA, hst, hsets, hnd, hlt, hamb, -⟩ := load_patterns h T hT c hc
+  obtain ⟨e, hA, hst, hsets, _, hnd, hlt, hamb, -⟩ := load_patterns h T hT c hc
   have hun : Unambiguous e.numbered := (ambiguous_eq_false_iff e hst hsets).mp (hA ▸ hamb)
   refine ⟨e, hA, hun, fun w cs hrun => ?_⟩
   rw [hA] at hrun
   exact run_captures e hst c.tags hnd hlt hun w cs hrun
+
+/--
+**The masked ambiguity search is exact for every loaded pattern.**
+Every pattern `load` accepts has non-empty well-formed sets (`Core.SetsNonempty`)
+and no tag inside a repetition, discharging the `SetsNonempty` hypothesis of
+`auto_masked_eq` and `emp_compile_verdict` end to end from `load`.
+-/
+theorem load_masked_eq {input : Text} {R : Rules} (h : load input = .ok R) :
+    ∀ T ∈ R.types, ∀ c, T.HasPat c →
+      ∃ e : Core, c.auto = e.auto ∧ e.SetsNonempty ∧
+        c.auto.masked = c.auto.ambiguous ∧ c.auto.masked = false := by
+  intro T hT c hc
+  obtain ⟨e, hA, hst, hsets, hne, _, _, hamb, -⟩ := load_patterns h T hT c hc
+  have hm := auto_masked_eq e hst hsets hne
+  exact ⟨e, hA, hne, by rw [hA]; exact hm, by rw [hA, hm, ← hA]; exact hamb⟩
 
 end Haus.RuleLang

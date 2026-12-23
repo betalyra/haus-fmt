@@ -1,4 +1,4 @@
-import Haus.Schema.Decode
+import Haus.Schema.Correct
 
 /-!
 # Encoding a secret (spec §15, "Encoding a secret")
@@ -109,6 +109,115 @@ theorem encodeWith_no_secret {env : Env} {t : Ty} {x : Typed} (h : secretAt env 
 theorem encodeWith_secret {env : Env} {t : Ty} {x : Typed} {p : List Seg} (h : secretAt env t x = some p) :
     encodeWith env t false x = .error (secretRefused p) := by
   simp [encodeWith, h]
+
+/-! ## Completeness: no secret can slip past `secretAt` -/
+
+mutual
+/-- Whether a decoded value holds any `Secret` node at any depth. -/
+def Typed.hasSecret : Typed → Bool
+  | .secret _ => true
+  | .arr xs => hasSecretList xs
+  | .map fs => hasSecretFields fs
+  | .record fs => hasSecretFields fs
+  | .case _ xs => hasSecretList xs
+  | _ => false
+
+def hasSecretList : List Typed → Bool
+  | [] => false
+  | x :: xs => x.hasSecret || hasSecretList xs
+
+def hasSecretFields : List (String × Typed) → Bool
+  | [] => false
+  | (_, x) :: fs => x.hasSecret || hasSecretFields fs
+end
+
+mutual
+private theorem dec_secretAt_none (env : Env) :
+    ∀ {t v x}, Dec env t v x → secretAt env t x = none → x.hasSecret = false
+  | _, _, _, .intro hw hc, hs => by
+    rename_i s c x₀
+    cases s with
+    | succ s' => simp [Typed.hide, secretAt] at hs
+    | zero =>
+      simp only [Typed.hide] at hs ⊢
+      cases hc with
+      | string _ | bytes _ | int _ _ | float _ | floatTag _ | decimal _ | any _ | time _ | unknown _ | bare _ =>
+        rfl
+      | array hi =>
+        simp only [secretAt, hw] at hs
+        exact items_secretAt_none env hi 0 hs
+      | map he =>
+        simp only [secretAt, hw] at hs
+        exact entries_secretAt_none env he hs
+      | record _ hf =>
+        simp only [secretAt, hw] at hs
+        exact fields_secretAt_none env hf hs
+      | recordCase hcase hdec =>
+        simp only [secretAt, hw, hcase, secretOne] at hs
+        simp [Typed.hasSecret, hasSecretList, dec_secretAt_none env hdec hs]
+      | positional hcase ha =>
+        simp only [secretAt, hw, hcase] at hs
+        exact args_secretAt_none env ha _ 0 hs
+
+private theorem items_secretAt_none (env : Env) :
+    ∀ {t xs ys}, Items env t xs ys → ∀ i, secretItems env t i ys = none → hasSecretList ys = false
+  | _, _, _, .nil, _, _ => rfl
+  | _, _, _, .cons (t := t) (y := y) hd hr, i, hs => by
+    simp only [secretItems] at hs
+    cases h1 : secretAt env t y with
+    | some _ => simp [h1] at hs
+    | none =>
+      simp only [h1] at hs
+      simp [hasSecretList, dec_secretAt_none env hd h1, items_secretAt_none env hr (i + 1) hs]
+
+private theorem entries_secretAt_none (env : Env) :
+    ∀ {t fs ys}, Entries env t fs ys → secretEntries env t ys = none → hasSecretFields ys = false
+  | _, _, _, .nil, _ => rfl
+  | _, _, _, .cons (t := t) (y := y) hd hr, hs => by
+    simp only [secretEntries] at hs
+    cases h1 : secretAt env t y with
+    | some _ => simp [h1] at hs
+    | none =>
+      simp only [h1] at hs
+      simp [hasSecretFields, dec_secretAt_none env hd h1, entries_secretAt_none env hr hs]
+
+private theorem fields_secretAt_none (env : Env) :
+    ∀ {closed fields fs ys}, Fields env closed fields fs ys → secretFields env fields ys = none → hasSecretFields ys = false
+  | _, _, _, _, .nil, _ => rfl
+  | _, _, _, _, .skip _ hr, hs => fields_secretAt_none env hr hs
+  | _, _, _, _, .keep (f := f) (y := y) hfo hd hr, hs => by
+    simp only [secretFields, hfo, Option.bind_some] at hs
+    cases h1 : secretAt env f.ty y with
+    | some _ => simp [h1] at hs
+    | none =>
+      simp only [h1] at hs
+      simp [hasSecretFields, dec_secretAt_none env hd h1, fields_secretAt_none env hr hs]
+
+private theorem args_secretAt_none (env : Env) :
+    ∀ {ts xs ys}, Args env ts xs ys → ∀ tag i, secretArgs env tag i ts ys = none → hasSecretList ys = false
+  | _, _, _, .nil, _, _, _ => rfl
+  | _, _, _, .cons (t := t) (y := y) hd hr, tag, i, hs => by
+    simp only [secretArgs] at hs
+    cases h1 : secretAt env t y with
+    | some _ => simp [h1] at hs
+    | none =>
+      simp only [h1] at hs
+      simp [hasSecretList, dec_secretAt_none env hd h1, args_secretAt_none env hr tag (i + 1) hs]
+end
+
+/-- **Completeness of `secretAt`**: if `secretAt` finds no secret in a decoded value, the value contains none at any depth. -/
+theorem secretAt_none_noSecret {env : Env} {t : Ty} {v : Value} {x : Typed}
+    (hd : decode env t v = .ok x) (hs : secretAt env t x = none) : x.hasSecret = false :=
+  dec_secretAt_none env (decode_iff.mp hd) hs
+
+/-- **No secret leaks without `revealSecrets`**: encoding a decoded value with `reveal = false` succeeds only if it holds no `Secret` anywhere. -/
+theorem encodeWith_no_secret_leak {env : Env} {t : Ty} {v : Value} {x : Typed} {w : Value}
+    (hd : decode env t v = .ok x) (he : encodeWith env t false x = .ok w) : x.hasSecret = false := by
+  unfold encodeWith at he
+  simp only [Bool.false_eq_true, ↓reduceIte] at he
+  cases hs : secretAt env t x with
+  | some p => simp [hs] at he
+  | none => exact secretAt_none_noSecret hd hs
 
 /-! ## Examples -/
 

@@ -649,6 +649,13 @@ one beyond 64 bits matches no value of kind integer. A capture's
 interval is its declared range: that is sound because the range is checked
 before any condition reads the capture (§9.2). With `len(s) * 549755813887 > 0`
 a rule loads; with `len(s) * 549755813888 > 0` it is `rule-invalid`.
+`len(x)`'s static interval `0..16777216` is fixed at the default string limit
+of core §7 (and does not grow with later minor versions, core §10): if a
+binding decodes with a higher configured string limit and a rule evaluates
+`len(x)` on a `String` or `Bytes` longer than 16,777,216, it MUST NOT wrap
+or trap on 64-bit overflow (it evaluates with exact arithmetic that cannot
+overflow, such as arbitrary-precision or checked wider integers, or rejects
+the value with `string-too-long`).
 An `Int64` binder name spans all 64 bits, so `g + 1`, `g - 1` and `-g` are
 `rule-invalid`; it can be compared, and `g div k`, `g mod k` and `g * 1`
 load.

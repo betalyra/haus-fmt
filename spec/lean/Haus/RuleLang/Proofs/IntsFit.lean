@@ -534,7 +534,7 @@ number below `2 · 10¹⁸`.
 -/
 theorem isC_capsFit {c : IsC} (hok : c.Ok) {w : List Char} {caps : Caps}
     (hrun : c.auto.run c.tags w = some caps) : CapsFit w caps c.checks := by
-  obtain ⟨e, hA, hst, _, hnd, hlt, _, hrng⟩ := hok
+  obtain ⟨e, hA, hst, _, _, hnd, hlt, _, hrng⟩ := hok
   intro k lo hi hm
   obtain ⟨a, hsub, ha⟩ := hrng k lo hi hm
   rw [hA] at hrun

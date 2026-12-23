@@ -70,7 +70,7 @@ well-formed sets, distinct tags below `tags`, unambiguous; every capture
 range it checks is on a tag whose body reads at most `maxDigits` characters.
 -/
 def IsC.Ok (c : IsC) : Prop :=
-  ∃ e : Core, c.auto = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ e.tagList.Nodup ∧ (∀ k ∈ e.tagList, k < c.tags) ∧
+  ∃ e : Core, c.auto = e.auto ∧ e.StarsUntagged ∧ e.SetsOk ∧ e.SetsNonempty ∧ e.tagList.Nodup ∧ (∀ k ∈ e.tagList, k < c.tags) ∧
     c.auto.ambiguous = false ∧
     ∀ k lo hi, PostCheck.range k lo hi ∈ c.checks → ∃ a, TagSub k a e ∧ Within (some maxDigits) a
 
@@ -184,7 +184,7 @@ theorem loadType_ok {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState}
   · obtain ⟨p, msg, hmem, hauto, htags, hamb, hchk⟩ := h6t c hc
     have hwf : PatWF env false p := h3 _ hmem
     have hx := (expand_ok env fuel henv hwf).2 0
-    refine ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb,
+    refine ⟨_, hauto, hx.stars, hx.sets, hx.nonempty, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb,
       fun k lo hi hm => ?_⟩
     rw [hchk] at hm
     exact expand_ranges env fuel henv hwf (h4 _ hmem) 0 k lo hi hm
@@ -192,7 +192,7 @@ theorem loadType_ok {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KState}
     obtain ⟨p, msg, hcd, hauto, htags, hamb, hchk⟩ := hcc _ hc
     have hwf : PatWF env false p := h3 _ hmem _ hcd
     have hx := (expand_ok env fuel henv hwf).2 0
-    refine ⟨_, hauto, hx.stars, hx.sets, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb,
+    refine ⟨_, hauto, hx.stars, hx.sets, hx.nonempty, hx.nodup, fun k hk => by rw [htags]; exact (hx.range k hk).2, hamb,
       fun k lo hi hm => ?_⟩
     rw [hchk] at hm
     exact expand_ranges env fuel henv hwf (h4 _ hmem _ hcd) 0 k lo hi hm
@@ -210,29 +210,52 @@ theorem foldlM_inv_e {α β : Type} (f : β → α → Load β) (P : β → Prop
     obtain ⟨b', h1, h⟩ := bind_ok h
     exact foldlM_inv_e f P l b' r (fun x hx => hf x (List.mem_cons_of_mem _ hx)) (hf a List.mem_cons_self b b' hb h1) h
 
-/-- A class loads as well-formed ranges. -/
+/-- A class loads as non-empty well-formed ranges. -/
 theorem loadClass_ok {env : Env} {items : List CItem} {s : CharSet} (henv : EnvOk env)
-    (h : loadClass env items = .ok s) : s.Ok := by
+    (h : loadClass env items = .ok s) : s.Ok ∧ s ≠ [] := by
   unfold loadClass at h
-  obtain ⟨s₀, h₀, rfl⟩ := map_ok h
-  refine charSet_ok_merged
-    (foldlM_inv_e _ CharSet.Ok items [] s₀ (fun item _ acc r hacc hr => ?_) (fun _ h => (by cases h)) h₀)
-  cases item with
-  | char c =>
-    simp only at hr
-    split at hr
-    · next d _ => cases hr; exact charSet_ok_append hacc (charSet_ok_single d)
-    · cases hr
-  | range lo hi =>
-    simp only at hr
-    split at hr
-    · next hok => cases hr; exact charSet_ok_append hacc (rangeSet_ok hok)
-    · cases hr
-  | name n =>
-    simp only at hr
-    split at hr
-    · next cs hc => cases hr; exact charSet_ok_append hacc (henv.class hc)
-    · cases hr
+  cases items with
+  | nil => simp [List.isEmpty] at h; cases h
+  | cons a rest =>
+    simp only [List.isEmpty, Bool.false_eq_true, ite_false] at h
+    obtain ⟨s₀, h₀, rfl⟩ := map_ok h
+    have step : ∀ (item : CItem) (acc r : CharSet), acc.Ok →
+        ((match item with
+          | .char s => match s.toList with
+            | [c] => .ok (acc ++ [(c.toNat, c.toNat)])
+            | _ => invalid "a character of a character set is one character"
+          | .range lo hi => if rangeOk lo hi then .ok (acc ++ rangeSet lo hi) else invalid "a range of one kind, in order"
+          | .name n => match env.class? n with
+            | some s => .ok (acc ++ s)
+            | none => invalid s!"{n} is not a character set defined before") : Load CharSet) = .ok r →
+        r.Ok ∧ r ≠ [] := by
+      intro item acc r hacc hr
+      cases item with
+      | char c =>
+        simp only at hr
+        split at hr
+        · next d _ => cases hr; exact ⟨charSet_ok_append hacc (charSet_ok_single d), by simp⟩
+        · cases hr
+      | range lo hi =>
+        simp only at hr
+        split at hr
+        · next hok =>
+          cases hr
+          exact ⟨charSet_ok_append hacc (rangeSet_ok hok), fun he => rangeSet_ne_nil hok (List.append_eq_nil_iff.mp he).2⟩
+        · cases hr
+      | name n =>
+        simp only at hr
+        split at hr
+        · next cs hc =>
+          cases hr
+          exact ⟨charSet_ok_append hacc (henv.class hc), fun he => henv.class_ne_nil hc (List.append_eq_nil_iff.mp he).2⟩
+        · cases hr
+    simp only [List.foldlM_cons] at h₀
+    obtain ⟨b₁, hb₁, hrest⟩ := bind_ok h₀
+    have h1 := step a [] b₁ (fun _ h => by cases h) hb₁
+    have hfinal := foldlM_inv_e _ (fun (x : CharSet) => x.Ok ∧ x ≠ []) rest b₁ s₀
+      (fun item _ acc r hacc hr => step item acc r hacc.1 hr) h1 hrest
+    exact ⟨charSet_ok_merged hfinal.1, charSet_merged_ne_nil hfinal.2⟩
 
 /-! ## The definitions -/
 
