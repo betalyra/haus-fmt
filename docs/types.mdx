@@ -28,7 +28,7 @@ type Root = { signupBy: Date, price: Money, seats: UInt16 }
 | In a schema | nothing: always in scope | `import std/time (Date)` | `import @haus-fmt/money (Money)` |
 | Defined by | the spec | the spec | package authors: `@haus-fmt/` for the official extensions, anyone else under a name they own |
 | Versions | fixed from haus 1.0 on | versioned with the spec; a module only gains types | its own semantic version |
-| Comes with every schema binding | yes | yes | no: you add it as a dependency, from npm, crates.io, PyPI, … |
+| Comes with every schema binding | yes | yes | official packages (`@haus-fmt/money`, `geo`, `net`) are built into every binding (in Rust, separate crates); others you add as a dependency from npm, crates.io, PyPI, … |
 | Rules beyond the shape | built in: integer ranges, exact decimals | in the module's schema, in the rule language | in the package's schema, in the rule language |
 | Your schema can define a type with the same name | no | yes, if it doesn't import it | yes, if it doesn't import it |
 
@@ -111,15 +111,15 @@ What a value becomes in your code. Every default keeps the value exactly: encodi
 
 | | `Int` | `Int8` … `UInt64` | `Decimal` | `Bytes` | `Maybe a` |
 |---|---|---|---|---|---|
-| TypeScript | `bigint` | `number`; `bigint` for `Int64`, `UInt64` | `string`, the exact literal | `Uint8Array` | `Maybe<A>`: `{ _tag: "None" }` or `{ _tag: "Some", value }` |
-| Effect | `bigint` | `number`; `bigint` for `Int64`, `UInt64` | `string`, the exact literal; `BigDecimal` with `Haus.DecimalAsBigDecimal` (lossy) | `Uint8Array` | `Option<A>` |
+| TypeScript | `bigint` | `number`; `bigint` for `Int64`, `UInt64` | `Decimal` (branded string, exact literal) | `Uint8Array` | `Maybe<A>`: `{ _tag: "None" }` or `{ _tag: "Some", value }` |
+| Effect | `bigint` | `number`; `bigint` for `Int64`, `UInt64` | `Decimal` (branded string, exact literal); `BigDecimal` with `Haus.DecimalAsBigDecimal` (lossy) | `Uint8Array` | `Option<A>` |
 | Rust | `haus::Int` | `i8` … `u64` | `haus::Decimal`, the exact literal | `haus::Bytes` | `Option<A>` |
-| Python | `int` | `int` | `str`, the exact literal; `decimal.Decimal` with `DecimalCodec` (lossy) | `bytes` | `Some(x)`, `Nothing()` |
-| Go | `haus.Number`, the literal (`BigInt()` for a `*big.Int`) | `haus.Number` | `haus.Number`, the literal | `haus.Bytes` | the `haus.Variant` |
-| Swift | `HausNumber`, or a fixed-width integer | `Int8` … `UInt64`, or any fixed-width integer | `HausNumber`, the exact literal | `[UInt8]` | `Optional` |
-| JVM | `BigInteger`, `long`, `int`, … | `long`, `int`, `short`, `byte`, `BigInteger` | `Value.Number`, the exact literal; `BigDecimal` (lossy) | `byte[]` | `Optional<A>`, or `null` |
-| Roc | `Int`, the exact digits | `I8` … `U64` | `Str`, the exact literal | `List(U8)` | `[None, Some(a)]` |
-| Zig | `Decoded` | `Decoded` | `Decoded` | `Decoded` | `Decoded` |
+| Python | `int` | `int` | `Decimal` (`NewType` over `str`, exact literal); `decimal.Decimal` with `decimal_as_decimal` (lossy) | `bytes` | `Some(x)`, `Nothing()` |
+| Go | `haus.Number`, the literal (`BigInt()` for a `*big.Int`) | `haus.Number` | `haus.Number` / `schema.Decimal` struct, exact literal | `haus.Bytes` | the `haus.Variant` |
+| Swift | `HausNumber`, or a fixed-width integer | `Int8` … `UInt64`, or any fixed-width integer | `HausNumber` (`HausDecimal`), exact literal; `Foundation.Decimal` with `DecimalAsDecimal` (lossy) | `[UInt8]` | `Optional` |
+| JVM | `BigInteger`, `long`, `int`, … | `long`, `int`, `short`, `byte`, `BigInteger` | `Decimal` record or `Value.Number`, exact literal; `BigDecimal` opt-in (lossy) | `byte[]` | `Optional<A>`, or `null` |
+| Roc | `Int`, the exact digits | `I8` … `U64` | `Decimal` (opaque over `Str`, exact literal) | `List(U8)` | `[None, Some(a)]` |
+| Zig | `Decoded` | `Decoded` | `Decoded` / `haus.Decimal` struct | `Decoded` | `Decoded` |
 
 Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type), and Zig to its own `Decoded`, which keeps every value. In Swift and on the JVM, you choose among the listed types when you write your `Codable` types or records; a value that doesn't fit is `out-of-range`.
 
@@ -127,27 +127,27 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 
 | | std/time | std/time, other host types | `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net` |
 |---|---|---|---|
-| TypeScript | `string`, the checked text | a codec of your own: `Codec.make(StdTime.Instant, …)` to a `Date` (lossy), set with `Schema.withCodec` | built in, rules always checked: the same values, checked |
-| Effect | `string`, the checked text | `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime`: `DateTime` (lossy) | built in, rules always checked; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `geoTypes` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox`, `netAsStrings` (`@haus-fmt/effect/net`) → `string` |
-| Rust | `haus::time::Date`, …: the checked text | a codec of your own (to `jiff`, say) | `MoneyCodec` → `MoneyValue`, `CurrencyCodec` → `CurrencyCode`, `LatLngCodec` → `Point`, `BBoxCodec` → `Bounds`; `haus_net::Url`, …: the checked text |
-| Python | `str`, the checked text | `schema.date_as_date` → `datetime.date`, `schema.instant_as_datetime` → `datetime.datetime` (lossy) | built into `haus`, rules always checked: the same values, a currency as `"EUR"` |
-| Go | the checked `haus.Value` | `schema.InstantTime` → `time.Time` (lossy) | `money.MoneyCodec` → `money.Money`, `money.CurrencyCodec` → `money.Currency`, `geo.LatLngCodec` → `geo.LatLng`, `geo.BBoxCodec` → `geo.BBox`; net's, the checked `haus.Value` |
-| Swift | `String`, the checked text | a `SchemaCodec` of your own (Foundation's `Date`, say) | built in, rules always checked: the same values, checked |
-| JVM | `String`, the checked text | `LocalDate`, `YearMonth`, `LocalTime`, `LocalDateTime`, `Instant`, `OffsetDateTime`, `ZoneId` (lossy) | built in, rules always checked; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
-| Roc | `Str`, the checked text | a codec module of your own | the generated modules `HausFmtMoney`, `HausFmtGeo`, `HausFmtNet`, rules always checked: `Money(Str, Currency)`, the amount's exact literal, `LatLng(F64, F64)`, `BBox(LatLng, LatLng)`, `Url(Str)`, …; other host types with a codec module of your own |
-| Zig | `Decoded`, the checked text | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules always checked (`haus.rules`): the same values, checked |
+| TypeScript | branded string per type (`Date`, `Instant`, …) | `dateAsPlainDate`, `yearMonthAsPlainYearMonth` (Temporal, lossless); or `Codec.make(StdTime.Instant, …)` to `Date` (lossy) | built in, rules always checked: the same values, checked |
+| Effect | branded string per type (`Date`, `Instant`, …) | `dateAsPlainDate`, `yearMonthAsPlainYearMonth` (Temporal, lossless); `Haus.InstantAsDateTime`, `Haus.ZonedDateTimeAsDateTime` (lossy) | built in, rules always checked; `currencyAsString` (`@haus-fmt/effect/money`) → `string`, `geoTypes` (`@haus-fmt/effect/geo`) → `LatLng`, `BBox`, `netAsStrings` (`@haus-fmt/effect/net`) → `string` |
+| Rust | `haus::time::Date`, …: checked text (no text `Ord`) | a codec of your own (to `jiff`, say) | `MoneyCodec` → `MoneyValue`, `CurrencyCodec` → `CurrencyCode`, `LatLngCodec` → `Point`, `BBoxCodec` → `Bounds`; `haus_net::Url`, …: checked text |
+| Python | `Date`, `Instant`, … (`NewType` over `str`, checked text) | `schema.date_as_date` → `datetime.date`, `schema.instant_as_datetime` → `datetime.datetime` (lossy) | built into `haus`, rules always checked: the same values, a currency as `"EUR"` |
+| Go | `schema.Date`, `schema.Instant`, … structs (or checked `haus.Value`) | `schema.InstantTime` → `time.Time` (lossy) | `money.MoneyCodec` → `money.Money`, `money.CurrencyCodec` → `money.Currency`, `geo.LatLngCodec` → `geo.LatLng`, `geo.BBoxCodec` → `geo.BBox`; net's, the checked `haus.Value` |
+| Swift | `HausDate`, `HausInstant`, … (`RawRepresentable` structs) | `InstantAsDate` → `Foundation.Date` (lossy), or a `SchemaCodec` of your own | built in, rules always checked: the same values, checked |
+| JVM | `java.time.LocalDate` and `YearMonth` (lossless); `StdTime.Instant`, … validating records for the other six | `StdTime.LOCAL_TIME`, `JAVA_INSTANT`, `OFFSET_DATE_TIME`, `JAVA_ZONED_DATE_TIME`, `JAVA_DURATION`, `ZONE_ID` (lossy) | built in, rules always checked; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
+| Roc | `StdTime.Date`, `StdTime.Instant`, … (opaque over `Str`) | a codec module of your own | the generated modules `HausFmtMoney`, `HausFmtGeo`, `HausFmtNet`, rules always checked: `Money(Decimal, Currency)`, `LatLng(F64, F64)`, `BBox(LatLng, LatLng)`, `Url(Str)`, …; other host types with a codec module of your own |
+| Zig | `Decoded` / `haus.Date`, `haus.Instant`, … structs | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules always checked (`haus.rules`): the same values, checked |
 
 | | `std/uuid` |
 |---|---|
-| TypeScript | built in: `{ _tag: "Uuid", values: [text] }`, the checked text |
-| Effect | built in; `uuidAsString` (`@haus-fmt/effect/uuid`) → `string`, the checked text |
-| Rust | built in: `haus::uuid::Uuid`, the checked text |
-| Python | built into `haus`: `str`, the checked text |
-| Go | built into `schema`: the checked `haus.Value`, `Uuid` around the text |
-| Swift | built in: `String`, the checked text |
-| JVM | `UuidCodecs.TEXT` → `String`, the checked text; `UuidCodecs.UUID` → `java.util.UUID` |
-| Roc | built in: `StdUuid.Uuid` (`Uuid(Str)`), the checked text |
-| Zig | built in: `Decoded`, the variant with the checked text |
+| TypeScript | built in: `Uuid` (branded lowercase string) |
+| Effect | built in: `Uuid` (branded lowercase string) |
+| Rust | built in: `haus::uuid::Uuid` (private field, validating `Uuid::new`) |
+| Python | built into `haus`: `uuid.UUID` (lossless stdlib default) |
+| Go | built into `schema`: `schema.Uuid` struct (wrapped until Go 1.28) |
+| Swift | built in: `Foundation.UUID` (lossless stdlib default, encoded lowercase) |
+| JVM | built in: `java.util.UUID` (lossless stdlib default); `UuidCodecs.TEXT` for `String` |
+| Roc | built in: `StdUuid.Uuid` (`Uuid(Str)`), nominal |
+| Zig | built in: `Decoded` / `haus.Uuid` struct |
 
 Python's `uuid.UUID` and Java's `java.util.UUID` keep the value too: the rule allows one spelling per UUID, and that is the one they write.
 

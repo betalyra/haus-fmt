@@ -84,7 +84,7 @@ import thread from "./thread.haus"     // checked against its schema
 import { Comment } from "./thread.schema.haus"
 
 thread.author      // String        → string
-thread.at          // Instant       → string, checked and exact
+thread.at          // Instant       → Instant (branded string, exact)
 thread.likes       // Int           → bigint, no size limit
 thread.replies     // Array Comment → Comment[]
 
@@ -100,7 +100,7 @@ import thread from "./thread.haus"     // checked against its schema
 import { Comment, schema } from "./thread.schema.haus"
 
 thread.author      // String        → string
-thread.at          // Instant       → string, checked and exact
+thread.at          // Instant       → Instant (branded string, exact)
 thread.likes       // Int           → bigint, no size limit
 thread.replies     // Array Comment → Comment[]
 
@@ -189,7 +189,7 @@ import Haus
 
 struct Comment: Codable {      // from thread.schema.haus
     let author: String         // String        → String
-    let at: String             // Instant       → String, checked and exact
+    let at: HausInstant        // Instant       → HausInstant, checked and exact
     let text: String
     var likes: Int             // Int           → Int, range checked
     let replies: [Comment]     // Array Comment → [Comment]
@@ -209,10 +209,11 @@ export const codeJava = `
 import org.hausfmt.FormatOptions;
 import org.hausfmt.HausCodec;
 import org.hausfmt.Schema;
+import org.hausfmt.StdTime;
 
 record Comment(                 // from thread.schema.haus
     String author,              // String        → String
-    String at,                  // Instant       → String, checked and exact
+    StdTime.Instant at,         // Instant       → StdTime.Instant, checked and exact
     String text,
     BigInteger likes,           // Int           → BigInteger, no size limit
     List<Comment> replies) {}   // Array Comment → List<Comment>
@@ -230,11 +231,12 @@ System.out.print(comments.encode(liked, FormatOptions.COMPACT));
 export const codeKotlin = `
 import org.hausfmt.FormatOptions
 import org.hausfmt.Schema
+import org.hausfmt.StdTime
 import org.hausfmt.kotlin.codec
 
 data class Comment(             // from thread.schema.haus
     val author: String,         // String        → String
-    val at: String,             // Instant       → String, checked and exact
+    val at: StdTime.Instant,    // Instant       → StdTime.Instant, checked and exact
     val text: String,
     val likes: BigInteger,      // Int           → BigInteger, no size limit
     val replies: List<Comment>, // Array Comment → List<Comment>
