@@ -1149,7 +1149,8 @@ fn CtxOf(comptime all_mode: bool) type {
                     var buf: [64]u8 = undefined;
                     return c.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, x.tag)});
                 }
-                try c.hint(.@"unlisted-tag", path);
+                // `< >` lists no tags: any tag is meant, so there is nothing to hint.
+                if (vt.cases.len > 0) try c.hint(.@"unlisted-tag", path);
                 return .{ .unknown = x };
             };
             const case = vt.cases[k];

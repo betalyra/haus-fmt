@@ -73,13 +73,14 @@ formatted exactly when it is a haus file, and rejected with the parser's
 error otherwise. Then `parseTree` builds the tree: the structure as the
 parser reads it, the parser's own readers for keys and leaves, a one-pass
 scanner for the gaps (`scan`) and for the leaves' spellings
-(`leafSpelling`). `read` checks that the tree's values are the parser's and
-that each leaf's spelling reads as its value (`Node.ok`); a text failing
-that would be rejected as a bug of the model (no input does).
+(`leafSpelling`). `read` checks that the tree's values are the parser's, that each leaf's
+spelling reads as its value (`Node.ok`), and that each gap's comments are
+valid and properly terminated (`File.gapsOk`); a text failing that would be
+rejected as a bug of the model (no input does).
 
-Proven in `Haus.Layout.FormatRoundTrip`: the compact and minimised layouts
-of a document parse to the document's values (`parse_format_compact`,
-`parse_format_minimised`).
+Proven in `Haus.Layout.FormatRoundTrip`: all three layouts of a document —
+pretty, compact and minimised — parse to the document's values
+(`parse_format_pretty`, `parse_format_compact`, `parse_format_minimised`).
 -/
 
 namespace Haus.Format
@@ -446,6 +447,62 @@ def Field.ok (L : Limits) : List Field → Bool
   | .mk _ _ _ v _ :: fs => v.ok L && Field.ok L fs
 end
 
+/-- A comment's text with LF line endings. -/
+def clean (t : Text) : Text := t.filter (· != '\r')
+
+/-- Whether a comment piece (with LF endings) is a line comment. -/
+def isLineComment (t : Text) : Bool :=
+  match clean t with
+  | '/' :: '/' :: _ => true
+  | _ => false
+
+/-- A comment's LF-cleaned text is a valid line comment or nested block comment. -/
+def commentOk (t : Text) : Bool :=
+  match clean t with
+  | '/' :: '/' :: body => body.all fun c => (c == '\t' || !isRawControl c) && !isBidi c
+  | '/' :: '*' :: rest =>
+    match Parser.blockComment rest 1 rest with
+    | .ok [] => true
+    | _ => false
+  | _ => false
+
+/--
+Every comment in the gap is valid, and no line comment is followed by another
+comment without a line break (nor ends the gap unless `allowEndLine` is true).
+-/
+def Gap.okAux (allowEndLine : Bool) : Bool → Gap → Bool
+  | afterLine, [] => !afterLine || allowEndLine
+  | _, .ws .line :: g => Gap.okAux allowEndLine false g
+  | _, .ws .blank :: g => Gap.okAux allowEndLine false g
+  | afterLine, .ws .none :: g => Gap.okAux allowEndLine afterLine g
+  | afterLine, .comment t :: g =>
+    !afterLine && commentOk t && Gap.okAux allowEndLine (isLineComment t) g
+
+/-- Every comment in the gap is valid and properly terminated before any subsequent comment. -/
+def Gap.ok (allowEndLine : Bool) (g : Gap) : Bool := Gap.okAux allowEndLine false g
+
+mutual
+/-- Every gap inside the node has valid, properly terminated comments. -/
+def Node.gapsOk : Node → Bool
+  | .leaf _ _ | .bare _ => true
+  | .arr g xs | .args _ g xs => Gap.ok false g && Item.gapsOk false xs
+  | .record g fs | .braces _ g fs => Gap.ok false g && Field.gapsOk fs
+
+def Item.gapsOk (allowEndLine : Bool) : List Item → Bool
+  | [] => true
+  | [.mk v g] => v.gapsOk && Gap.ok allowEndLine g
+  | .mk v g :: x :: xs => v.gapsOk && Gap.ok false g && Item.gapsOk allowEndLine (x :: xs)
+
+def Field.gapsOk : List Field → Bool
+  | [] => true
+  | .mk _ g₁ g₂ v g :: fs =>
+    Gap.ok false g₁ && Gap.ok false g₂ && v.gapsOk && Gap.ok false g && Field.gapsOk fs
+end
+
+/-- Every gap of the file has valid comments (the trailing gap at EOF may end in a line comment). -/
+def File.gapsOk (f : File) : Bool :=
+  Gap.ok f.items.isEmpty f.first && Item.gapsOk true f.items
+
 /--
 **A document read for formatting**: rejected exactly when `Parser.parse`
 rejects it, with its error; otherwise its tree, which holds the parser's
@@ -457,7 +514,7 @@ def read (L : Limits) (input : Text) : Except Error File :=
   | .ok vs =>
     match parseTree L input with
     | .ok f =>
-      if valuesEq f.values vs && Item.ok L f.items then .ok f
+      if valuesEq f.values vs && Item.ok L f.items && f.gapsOk then .ok f
       else .error ⟨.outOfFuel, "model bug: the tree doesn't hold the parser's values", 0⟩
     | .error e => .error { e with reason := s!"model bug: no tree ({e.reason})" }
 
@@ -555,9 +612,6 @@ them since the entry, also not in an earlier comment), and the rest.
 def trailing : List (Text × Ws) → List Text × List (Text × Ws)
   | (t, .none) :: cs => if t.contains '\n' then ([t], cs) else let r := trailing cs; (t :: r.1, r.2)
   | cs => ([], cs)
-
-/-- A comment's text with LF line endings. -/
-def clean (t : Text) : Text := t.filter (· != '\r')
 
 /-- A line break before a line, for a blank line, unless the line is the first of its container. -/
 def blankLine (first blank : Bool) : Text := if !first && blank then ['\n'] else []

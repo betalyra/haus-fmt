@@ -217,12 +217,27 @@ export class Reader {
    * and the `,` in between; anything else after the value is an error.
    */
   nextTop(): boolean {
+    if (!this.endTop()) return false
+    this.skipTrivia()
+    return !this.atEnd()
+  }
+
+  /**
+   * After a top-level value in a stream: skip trivia and require `,` or end of
+   * text (completing the current item), returning whether a `,` was consumed.
+   * Trivia after the `,` belongs to the next item.
+   */
+  endTop(): boolean {
     this.skipTrivia()
     if (this.atEnd()) return false
     if (this.src.charCodeAt(this.pos) !== COMMA) this.failSeparator("expected ',' between top-level values")
     this.pos++
+    return true
+  }
+
+  /** Skip whitespace and comments at the current position. */
+  skipSpacesAndComments(): void {
     this.skipTrivia()
-    return !this.atEnd()
   }
 
   /**

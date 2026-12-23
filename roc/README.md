@@ -56,7 +56,8 @@ examples/gen.sh
 | `Maybe a`, `Result e a` | `[None, Some(a)]`, `Try(a, e)` |
 | `Array a`, `Map v` | `List(a)`, `List((Str, v))` |
 | `Int`, `Int8`…`UInt64`, `Float32`, `Float64` | `Int`, `I8`…`U64`, `F32`, `F64` |
-| `Decimal`, `Date`, `Instant`, … | `Str`: exact text, std/time checked by its rules (`StdTime`): a string they reject is `invalid-time` |
+| `Decimal` | `Decimal` (`haus.Decimal`, opaque nominal wrapper over `Str`), exact literal |
+| `Date`, `Instant`, … (`std/time`) | `StdTime.Date`, `StdTime.Instant`, … (`haus.StdTime`, opaque nominal wrappers over `Str`), checked by their rules (`invalid-time`) |
 | `Uuid` (std/uuid) | `StdUuid.Uuid` (`haus.StdUuid`), checked by its rule |
 | `< >` | `[Bare(Str), Other(Str, List(Value))]`: any variant, kept as it was |
 | `type Pair a = …` | `Pair(a)`, decoded with `decode_pair(v, decode_a)` |

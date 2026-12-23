@@ -273,10 +273,11 @@ export function checkText(schema: CheckSchema, typeName: string, text: string, c
       for (const item of parser.sequence()) {
         // There is more: at the cap, the check says it stopped.
         if (walk.halt()) break
-        if (surrogate !== undefined && (item.end ?? 0) > surrogate.offset) throw surrogate
+        if (surrogate !== undefined && parser.pos > surrogate.offset) throw surrogate
         walk.item(item, i++)
+        if (options.first && walk.halt()) break
       }
-      if (surrogate !== undefined) throw surrogate
+      if (surrogate !== undefined && !(options.first && walk.halt())) throw surrogate
     }
   } catch (e) {
     if (!(e instanceof HausSyntaxError)) throw e

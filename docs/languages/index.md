@@ -23,12 +23,12 @@ Every library reads and writes the same haus. They all run one [conformance suit
 - A stream reader that gives values as their commas arrive.
 - Writers for the layouts of the spec, the canonical form and SHA-256 hashes. Roc writes the compact and minimised layouts only; Swift hashes where CryptoKit exists.
 - The three JSON mappings: schema-based JSON, self-describing JSON and the JSON import.
-- Schema files with their imports and `std/time` checked, and decoding errors at their place (`$.lines[0].qty`). Roc reads schema files when it generates code, not at run time.
+- Schema files with their imports, standard modules (`std/time`, `std/uuid`) and official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) checked, and decoding errors at their place (`$.lines[0].qty`). Roc reads schema files when it generates code, not at run time.
 
 ## Where they differ
 
 - **Rules.** Every library checks the rules of the rule language with its own engine, the same verdicts and messages in each ([What haus checks](/docs/checks)). Roc compiles a schema's rules when it generates code, with `haus-gen`; the others load them with the schema.
-- **Host-type codecs for the official packages** (`Money` as a currency amount, `LatLng` as a point): Effect, Rust, Go, Java and Kotlin, Zig and C.
+- **Host-type codecs for the official packages** (`Money` as a currency amount, `LatLng` as a point): Effect, Rust, Go, Java and Kotlin.
 - **Every error of a file at once**, with positions, as an editor shows them: TypeScript (`checkText`), Rust (`haus-fmt-schema`), Go (`CheckText`), Zig (`decoding.check`) and C (`haus_check_text`). The others stop at the first error.
 - **Host types.** What `Int`, `Decimal`, `Maybe` and `Date` become in each language: [Host types in each language](/docs/types#host-types-in-each-language).
 

@@ -80,10 +80,7 @@ text = '{ "name": "Ada", // who\n tags: [0xFF, 1_000], price: Money(7.90, EUR) }
 print(haus.format(text), end="")
 # {
 #   name: "Ada", // who
-#   tags: [
-#     0xFF,
-#     1_000,
-#   ],
+#   tags: [0xFF, 1_000],
 #   price: Money(7.90, EUR),
 # }
 haus.format(text, style="compact")  # '{ name: "Ada", tags: [0xFF, 1_000], price: Money(7.90, EUR) }\n'
@@ -91,7 +88,7 @@ haus.format(text, style="minimised")  # '{name:"Ada",tags:[0xFF,1_000],price:Mon
 haus.has_comments(text)  # True: compact and minimised drop them
 ```
 
-**Pretty** (the default) is for people who edit: one entry per line in every non-empty record and array, comments and blank lines kept (at most one in a row), strings with line feeds as `"""` block strings, and positional payloads like `Money(7.90, EUR)` on one line when they fit. **Compact** writes each top-level item on one line, for logs; **minimised** is compact without the spaces, for the wire and storage. Both drop comments, so a tool that rewrites a file in place in them must refuse when `has_comments` says it has some, unless asked to drop them (spec §11). The options are `indent` (spaces per level, 2 by default) and `width` (80 by default, in code points, counting the comma after the entry), both whole numbers taken as given: `indent=0` doesn't indent, and with `width=0` every payload is broken over lines. `stream=True` (off by default) says the file is a stream, in every layout: a single item gets a comma after it too, so a log with one entry so far keeps the comma the next one is appended after; a file of several items, or of none, is written the same either way. The text is a `str` or UTF-8 `bytes`; invalid text raises the parser's `HausSyntaxError`, with the same code and position, and formatting the output again changes nothing.
+**Pretty** (the default) is for people who edit: one entry per line in every non-empty record (and in arrays that don't stay inline), comments and blank lines kept (at most one in a row), strings with line feeds as `"""` block strings, and short scalar arrays (`[0xFF, 1_000]`) and positional payloads (`Money(7.90, EUR)`) on one line when they fit. **Compact** writes each top-level item on one line, for logs; **minimised** is compact without the spaces, for the wire and storage. Both drop comments, so a tool that rewrites a file in place in them must refuse when `has_comments` says it has some, unless asked to drop them (spec §11). The options are `indent` (spaces per level, 2 by default) and `width` (80 by default, in code points, counting the comma after the entry), both whole numbers taken as given: `indent=0` doesn't indent, and with `width=0` every payload and non-empty array is broken over lines. `stream=True` (off by default) says the file is a stream, in every layout: a single item gets a comma after it too, so a log with one entry so far keeps the comma the next one is appended after; a file of several items, or of none, is written the same either way. The text is a `str` or UTF-8 `bytes`; invalid text raises the parser's `HausSyntaxError`, with the same code and position, and formatting the output again changes nothing.
 
 `haus.stringify(value)` writes one value built in code (without a line break after it) and `haus.stringify_all(values)` a whole file: one value alone, more as a stream with a comma after each. They take the same `style`, `indent`, `width` and `limits` (`stringify_all` takes `stream` too), and write numbers normalized, byte strings in lowercase hex and strings with the fewest escapes:
 

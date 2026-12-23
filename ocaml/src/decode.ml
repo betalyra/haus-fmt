@@ -281,10 +281,12 @@ and record ctx (r : rrec) env fs path =
   if !ok then Some (Rec out) else None
 
 and variant ctx (var : rvar) env tag args path =
-  match SMap.find_opt tag (variant_table var) with
+  let tbl = variant_table var in
+  match SMap.find_opt tag tbl with
   | None ->
       if var.vclosed then (error ctx "unknown-tag" path ("a tag the closed variant doesn't list: " ^ Error.quote tag) (); None)
-      else (hint ctx "unlisted-tag" path; Some (Unknown (tag, args)))
+      (* `< >` lists no tags: any tag is meant, so there is nothing to hint. *)
+      else (if not (SMap.is_empty tbl) then hint ctx "unlisted-tag" path; Some (Unknown (tag, args)))
   | Some (c, cenv) -> (
       let cenv = match cenv with Some e -> e | None -> env in
       if c.cdep then hint ctx "deprecated" path;

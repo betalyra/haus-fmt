@@ -4,6 +4,7 @@
  *
  *   node fuzz/src/main.ts [--count N] [--seed S] [--out DIR] [--canonical] [--runners lean,go,zig]
  *   node fuzz/src/main.ts --schema [--count N] [--seed S] [--runners …]   schema decoding (schema.ts)
+ *   node fuzz/src/main.ts --all-errors [--count N] [--seed S] [--runners …]   data checking / every error (all-errors.ts)
  *   node fuzz/src/main.ts --json [--count N] [--seed S] [--modes …] [--runners …]   the JSON mappings (json.ts)
  *   node fuzz/src/main.ts --format [--count N] [--seed S]   the formatters and value writers (format.ts)
  *   node fuzz/src/main.ts --schema-check [--count N] [--seed S] [--runners …]   the schema-file checkers (schema-check.ts)
@@ -19,6 +20,7 @@ import { activeRunners, runAll, selectRunners, useCanonical, type Result } from 
 import { run as runFormat } from "./format.ts"
 import { run as runJson } from "./json.ts"
 import { run as runSchema } from "./schema.ts"
+import { run as runAllErrors } from "./all-errors.ts"
 import { run as runSchemaCheck } from "./schema-check.ts"
 import { run as runBuild } from "./build.ts"
 import { run as runImports } from "./imports.ts"
@@ -33,6 +35,8 @@ const { values: args } = parseArgs({
     canonical: { type: "boolean", default: false },
     // Decode generated values with the schema suite's types instead (schema.ts).
     schema: { type: "boolean", default: false },
+    // Check generated data for every error and hint instead (all-errors.ts).
+    "all-errors": { type: "boolean", default: false },
     // The JSON mappings instead (json.ts).
     json: { type: "boolean", default: false },
     // The formatters (spec §11) and value writers instead (format.ts).
@@ -51,7 +55,7 @@ const { values: args } = parseArgs({
   },
 })
 if (args.canonical) useCanonical()
-const otherMode = args.schema || args.json || args.format || args["schema-check"] || args.build || args.imports || args.strings
+const otherMode = args.schema || args["all-errors"] || args.json || args.format || args["schema-check"] || args.build || args.imports || args.strings
 if (args.runners && !otherMode) selectRunners(args.runners.split(","))
 const runners = activeRunners()
 const count = Number(args.count)
@@ -118,6 +122,7 @@ function describe(bytes: Uint8Array): string {
 // ── run ──────────────────────────────────────────────────────
 
 if (args.schema) process.exitCode = await runSchema(process.argv.slice(2))
+else if (args["all-errors"]) process.exitCode = await runAllErrors(process.argv.slice(2))
 else if (args.json) process.exitCode = await runJson(process.argv.slice(2))
 else if (args.format) process.exitCode = await runFormat(process.argv.slice(2))
 else if (args["schema-check"]) process.exitCode = await runSchemaCheck(process.argv.slice(2))

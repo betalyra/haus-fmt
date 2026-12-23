@@ -48,7 +48,7 @@ s.decode("Order", '{ id: 7, lines: [{ sku: "TEA-01", qty: -1 }] }')
 # HausDecodeError: -1 is out of range for UInt16 (0 to 65535) at $.lines[0].qty   (e.code == "out-of-range")
 ```
 
-`Maybe` is `Some(x)` or `Nothing()`, never Python's `None`: a missing optional field is a missing key, and `None` in the data is `Nothing()`. Variants are `Tagged("Shipped", {"tracking": …})`, and a tag an open variant doesn't list is `Unknown(raw)`. All of them: [host types](/docs/types#host-types-in-each-language).
+`Maybe` is `Some(x)` or `Nothing()`, never Python's `None`: a missing optional field is a missing key, and `None` in the data is `Nothing()`. Variants are `Tagged("Shipped", {"tracking": …})`, and a tag an open variant doesn't list is `Unknown(raw)`. `Decimal` and the eight `std/time` types (`Date`, `Time`, `DateTime`, `Instant`, `ZonedDateTime`, `Duration`, `YearMonth`, `TimeZone`) are distinct `NewType`s over `str` in `haus.schema` with strict constructors (`make_decimal`, `make_date`, `make_instant`, …, no normalizing), and `std/uuid`'s `Uuid` decodes to `uuid.UUID` (lossless, encoded lowercase). All of them: [host types](/docs/types#host-types-in-each-language).
 
 ## Packages, rules and codecs
 
@@ -74,13 +74,13 @@ order = s.decode("Order", text)                                         # an Ord
 
 ## What else you need to know
 
-- **Other host types.** `schema.decimal_as_decimal` gives `decimal.Decimal`, `schema.date_as_date` `datetime.date`, `schema.instant_as_datetime` an aware `datetime`. They keep less than the haus value, so they are opt-in.
+- **Other host types.** `schema.decimal_as_decimal` gives `decimal.Decimal`, `schema.date_as_date` `datetime.date` (rejects year `0000`), `schema.instant_as_datetime` an aware `datetime`. They drop spelling details or year `0000`, so they are opt-in.
 - **Streams.** `haus.parse_stream(f)` yields each value as its comma arrives; `s["Events"].parse_stream(f)` decodes them too. `haus.StreamReader` does no I/O, for sockets and event loops. [Logs and streams](/docs/tours/streams)
 - **JSON.** `s["Order"].to_json(order)` gives `{"id":"7","lines":[…],"note":null}`; `from_json` reads it back with the same checks. `haus.import_json` reads any JSON as haus. [Coming from JSON](/docs/from-json)
 - **Secrets.** `Secret a` decodes to a `Secret`: `str`, `repr` and logs show `<redacted>`, `expose()` gives the value. A secret is not a `haus.Value`: encoding refuses one (`cannot-encode`) unless you pass `reveal_secrets=True`. [Config and secrets](/docs/tours/secrets)
 - **Native core.** The wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64) parse, format, write, give the canonical form and decode with a schema (`parse`, `decode`) in Rust; encoding with a schema, compiling schemas, the rule engine (which the native decoder calls), codecs and JSON stay Python. Every other platform and interpreter (PyPy, free-threaded CPython) installs the pure wheel. Values, errors (code, message, position) and text written, and values decoded with a schema, are the same either way: an error is always the pure code's. `haus.NATIVE` says whether the native core is in use; `HAUS_PURE=1`, set before `import haus`, switches it off. A depth limit above 256 is read by the pure code.
 - **Threads.** `Sources`, `Package` and `Schema` are frozen values; threads share them.
-- **Versions.** haus 1.0, packages 0.2.
+- **Versions.** haus 1.0, packages 0.3.
 - **Limits.** `haus.Limits(max_depth=…)` sets the spec's limits; the depth is at most 512.
 - **Errors.** Every error is a `haus.HausError` (a `ValueError`) with `code`, `hint` and `to_json()`. [Error codes](/docs/errors)
 

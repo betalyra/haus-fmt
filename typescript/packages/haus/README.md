@@ -207,11 +207,11 @@ A codec chooses the host type of a named type without parameters: yours, a
 package's, `prelude#Decimal` or `std/time#Instant`. It is a typed pair:
 
 ```ts
-import { Codec, Schema, StdTime } from "@haus-fmt/haus"
+import { Codec, Instant, Result, Schema, StdTime } from "@haus-fmt/haus"
 
 const instantAsDate = Codec.make(StdTime.Instant, {
   decode: (s) => Result.succeed(new Date(s)),     // lossy: the offset as written is dropped
-  encode: (d) => (Number.isNaN(d.getTime()) ? Result.fail("an invalid Date") : Result.succeed(d.toISOString())),
+  encode: (d) => (Number.isNaN(d.getTime()) ? Result.fail("an invalid Date") : Instant.make(d.toISOString())),
 })
 const withDates = Result.flatMap(schema, Schema.withCodec(instantAsDate))
 // Schema.decode(withDates, Order)(text): every Instant is a Date, in the types too
