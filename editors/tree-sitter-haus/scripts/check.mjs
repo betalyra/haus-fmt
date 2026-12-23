@@ -65,6 +65,7 @@ const SEMANTIC_DATA_CODES = new Set([
 // the syntax (spec §14).
 const SYNTAX_SCHEMA_CODES = new Set([
   'schema-syntax',
+  'version-directive',
   'attribute-space',
   'attribute-on-spread',
   'row-parameter',
