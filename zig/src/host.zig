@@ -520,10 +520,9 @@ test "Decimal.make accepts exact normalized haus spellings only" {
         try testing.expectEqualStrings(s, d.text);
     }
     const bad_cases = [_][]const u8{
-        "", " 1", "1 ", "+1", ".5", "01", "-01", "1.",
-        "1E5", "1E+05", "1e+5", "1e05", "1e-0", "1e+0",
-        "1_000", "1.0_0", "0xFF", "0xff", "0b101", "-0x1",
-        "NaN", "Infinity", "1e6145",
+        "",     " 1",    "1 ",    "+1",   ".5",   "01",       "-01",    "1.",
+        "1E5",  "1E+05", "1e+5",  "1e05", "1e-0", "1e+0",     "1_000",  "1.0_0",
+        "0xFF", "0xff",  "0b101", "-0x1", "NaN",  "Infinity", "1e6145",
     };
     for (bad_cases) |s| {
         try testing.expectError(error.Invalid, Decimal.make(s));

@@ -83,11 +83,17 @@ func ParseDate(text string) (Date, error) {
 	return Date{text: text}, nil
 }
 
-func (d Date) String() string                 { return d.text }
-func (d Date) IsZero() bool                   { return d.text == "" }
-func (d Date) Value() (haus.Value, error)     { return taggedHostValue("Date", d.text) }
-func (d Date) MarshalText() ([]byte, error)   { return marshalHostText("Date", d.text) }
-func (d *Date) UnmarshalText(b []byte) error  { v, err := ParseDate(string(b)); if err == nil { *d = v }; return err }
+func (d Date) String() string               { return d.text }
+func (d Date) IsZero() bool                 { return d.text == "" }
+func (d Date) Value() (haus.Value, error)   { return taggedHostValue("Date", d.text) }
+func (d Date) MarshalText() ([]byte, error) { return marshalHostText("Date", d.text) }
+func (d *Date) UnmarshalText(b []byte) error {
+	v, err := ParseDate(string(b))
+	if err == nil {
+		*d = v
+	}
+	return err
+}
 
 // Time is a lossless std/time#Time value (RFC 3339 partial-time, exact spelling).
 // The zero Time holds no value ([Time.IsZero]).
@@ -101,11 +107,17 @@ func ParseTime(text string) (Time, error) {
 	return Time{text: text}, nil
 }
 
-func (t Time) String() string                 { return t.text }
-func (t Time) IsZero() bool                   { return t.text == "" }
-func (t Time) Value() (haus.Value, error)     { return taggedHostValue("Time", t.text) }
-func (t Time) MarshalText() ([]byte, error)   { return marshalHostText("Time", t.text) }
-func (t *Time) UnmarshalText(b []byte) error  { v, err := ParseTime(string(b)); if err == nil { *t = v }; return err }
+func (t Time) String() string               { return t.text }
+func (t Time) IsZero() bool                 { return t.text == "" }
+func (t Time) Value() (haus.Value, error)   { return taggedHostValue("Time", t.text) }
+func (t Time) MarshalText() ([]byte, error) { return marshalHostText("Time", t.text) }
+func (t *Time) UnmarshalText(b []byte) error {
+	v, err := ParseTime(string(b))
+	if err == nil {
+		*t = v
+	}
+	return err
+}
 
 // DateTime is a lossless std/time#DateTime value (RFC 3339 date-time without
 // offset, exact spelling). The zero DateTime holds no value ([DateTime.IsZero]).
@@ -119,11 +131,17 @@ func ParseDateTime(text string) (DateTime, error) {
 	return DateTime{text: text}, nil
 }
 
-func (d DateTime) String() string                 { return d.text }
-func (d DateTime) IsZero() bool                   { return d.text == "" }
-func (d DateTime) Value() (haus.Value, error)     { return taggedHostValue("DateTime", d.text) }
-func (d DateTime) MarshalText() ([]byte, error)   { return marshalHostText("DateTime", d.text) }
-func (d *DateTime) UnmarshalText(b []byte) error  { v, err := ParseDateTime(string(b)); if err == nil { *d = v }; return err }
+func (d DateTime) String() string               { return d.text }
+func (d DateTime) IsZero() bool                 { return d.text == "" }
+func (d DateTime) Value() (haus.Value, error)   { return taggedHostValue("DateTime", d.text) }
+func (d DateTime) MarshalText() ([]byte, error) { return marshalHostText("DateTime", d.text) }
+func (d *DateTime) UnmarshalText(b []byte) error {
+	v, err := ParseDateTime(string(b))
+	if err == nil {
+		*d = v
+	}
+	return err
+}
 
 // Instant is a lossless std/time#Instant value (RFC 3339 date-time with offset,
 // exact spelling kept: Z and +00:00 stay distinct, trailing fraction zeros kept).
@@ -139,11 +157,17 @@ func ParseInstant(text string) (Instant, error) {
 	return Instant{text: text}, nil
 }
 
-func (i Instant) String() string                 { return i.text }
-func (i Instant) IsZero() bool                   { return i.text == "" }
-func (i Instant) Value() (haus.Value, error)     { return taggedHostValue("Instant", i.text) }
-func (i Instant) MarshalText() ([]byte, error)   { return marshalHostText("Instant", i.text) }
-func (i *Instant) UnmarshalText(b []byte) error  { v, err := ParseInstant(string(b)); if err == nil { *i = v }; return err }
+func (i Instant) String() string               { return i.text }
+func (i Instant) IsZero() bool                 { return i.text == "" }
+func (i Instant) Value() (haus.Value, error)   { return taggedHostValue("Instant", i.text) }
+func (i Instant) MarshalText() ([]byte, error) { return marshalHostText("Instant", i.text) }
+func (i *Instant) UnmarshalText(b []byte) error {
+	v, err := ParseInstant(string(b))
+	if err == nil {
+		*i = v
+	}
+	return err
+}
 
 // ZonedDateTime is a lossless std/time#ZonedDateTime value (RFC 9557 instant
 // with one syntactic [zone], exact spelling kept).
@@ -158,11 +182,17 @@ func ParseZonedDateTime(text string) (ZonedDateTime, error) {
 	return ZonedDateTime{text: text}, nil
 }
 
-func (z ZonedDateTime) String() string                 { return z.text }
-func (z ZonedDateTime) IsZero() bool                   { return z.text == "" }
-func (z ZonedDateTime) Value() (haus.Value, error)     { return taggedHostValue("ZonedDateTime", z.text) }
-func (z ZonedDateTime) MarshalText() ([]byte, error)   { return marshalHostText("ZonedDateTime", z.text) }
-func (z *ZonedDateTime) UnmarshalText(b []byte) error  { v, err := ParseZonedDateTime(string(b)); if err == nil { *z = v }; return err }
+func (z ZonedDateTime) String() string               { return z.text }
+func (z ZonedDateTime) IsZero() bool                 { return z.text == "" }
+func (z ZonedDateTime) Value() (haus.Value, error)   { return taggedHostValue("ZonedDateTime", z.text) }
+func (z ZonedDateTime) MarshalText() ([]byte, error) { return marshalHostText("ZonedDateTime", z.text) }
+func (z *ZonedDateTime) UnmarshalText(b []byte) error {
+	v, err := ParseZonedDateTime(string(b))
+	if err == nil {
+		*z = v
+	}
+	return err
+}
 
 // Duration is a lossless std/time#Duration value (ISO 8601 duration in its
 // haus spelling). The zero Duration holds no value ([Duration.IsZero]).
@@ -176,11 +206,17 @@ func ParseDuration(text string) (Duration, error) {
 	return Duration{text: text}, nil
 }
 
-func (d Duration) String() string                 { return d.text }
-func (d Duration) IsZero() bool                   { return d.text == "" }
-func (d Duration) Value() (haus.Value, error)     { return taggedHostValue("Duration", d.text) }
-func (d Duration) MarshalText() ([]byte, error)   { return marshalHostText("Duration", d.text) }
-func (d *Duration) UnmarshalText(b []byte) error  { v, err := ParseDuration(string(b)); if err == nil { *d = v }; return err }
+func (d Duration) String() string               { return d.text }
+func (d Duration) IsZero() bool                 { return d.text == "" }
+func (d Duration) Value() (haus.Value, error)   { return taggedHostValue("Duration", d.text) }
+func (d Duration) MarshalText() ([]byte, error) { return marshalHostText("Duration", d.text) }
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := ParseDuration(string(b))
+	if err == nil {
+		*d = v
+	}
+	return err
+}
 
 // YearMonth is a lossless std/time#YearMonth value (YYYY-MM, years 0000–9999).
 // The zero YearMonth holds no value ([YearMonth.IsZero]).
@@ -194,11 +230,17 @@ func ParseYearMonth(text string) (YearMonth, error) {
 	return YearMonth{text: text}, nil
 }
 
-func (y YearMonth) String() string                 { return y.text }
-func (y YearMonth) IsZero() bool                   { return y.text == "" }
-func (y YearMonth) Value() (haus.Value, error)     { return taggedHostValue("YearMonth", y.text) }
-func (y YearMonth) MarshalText() ([]byte, error)   { return marshalHostText("YearMonth", y.text) }
-func (y *YearMonth) UnmarshalText(b []byte) error  { v, err := ParseYearMonth(string(b)); if err == nil { *y = v }; return err }
+func (y YearMonth) String() string               { return y.text }
+func (y YearMonth) IsZero() bool                 { return y.text == "" }
+func (y YearMonth) Value() (haus.Value, error)   { return taggedHostValue("YearMonth", y.text) }
+func (y YearMonth) MarshalText() ([]byte, error) { return marshalHostText("YearMonth", y.text) }
+func (y *YearMonth) UnmarshalText(b []byte) error {
+	v, err := ParseYearMonth(string(b))
+	if err == nil {
+		*y = v
+	}
+	return err
+}
 
 // TimeZone is a lossless std/time#TimeZone value (syntactic IANA zone name or
 // ±hh:mm offset). The zero TimeZone holds no value ([TimeZone.IsZero]).
@@ -212,11 +254,17 @@ func ParseTimeZone(text string) (TimeZone, error) {
 	return TimeZone{text: text}, nil
 }
 
-func (z TimeZone) String() string                 { return z.text }
-func (z TimeZone) IsZero() bool                   { return z.text == "" }
-func (z TimeZone) Value() (haus.Value, error)     { return taggedHostValue("TimeZone", z.text) }
-func (z TimeZone) MarshalText() ([]byte, error)   { return marshalHostText("TimeZone", z.text) }
-func (z *TimeZone) UnmarshalText(b []byte) error  { v, err := ParseTimeZone(string(b)); if err == nil { *z = v }; return err }
+func (z TimeZone) String() string               { return z.text }
+func (z TimeZone) IsZero() bool                 { return z.text == "" }
+func (z TimeZone) Value() (haus.Value, error)   { return taggedHostValue("TimeZone", z.text) }
+func (z TimeZone) MarshalText() ([]byte, error) { return marshalHostText("TimeZone", z.text) }
+func (z *TimeZone) UnmarshalText(b []byte) error {
+	v, err := ParseTimeZone(string(b))
+	if err == nil {
+		*z = v
+	}
+	return err
+}
 
 // Uuid is a lossless std/uuid#Uuid value (RFC 9562 lowercase 8-4-4-4-12 text).
 // It stays a distinct struct wrapper until Go 1.28 makes stdlib uuid available
@@ -232,11 +280,17 @@ func ParseUuid(text string) (Uuid, error) {
 	return Uuid{text: text}, nil
 }
 
-func (u Uuid) String() string                 { return u.text }
-func (u Uuid) IsZero() bool                   { return u.text == "" }
-func (u Uuid) Value() (haus.Value, error)     { return taggedHostValue("Uuid", u.text) }
-func (u Uuid) MarshalText() ([]byte, error)   { return marshalHostText("Uuid", u.text) }
-func (u *Uuid) UnmarshalText(b []byte) error  { v, err := ParseUuid(string(b)); if err == nil { *u = v }; return err }
+func (u Uuid) String() string               { return u.text }
+func (u Uuid) IsZero() bool                 { return u.text == "" }
+func (u Uuid) Value() (haus.Value, error)   { return taggedHostValue("Uuid", u.text) }
+func (u Uuid) MarshalText() ([]byte, error) { return marshalHostText("Uuid", u.text) }
+func (u *Uuid) UnmarshalText(b []byte) error {
+	v, err := ParseUuid(string(b))
+	if err == nil {
+		*u = v
+	}
+	return err
+}
 
 func taggedHostValue(tag, text string) (haus.Value, error) {
 	if text == "" {
