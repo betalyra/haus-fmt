@@ -114,7 +114,7 @@
       },
       {
         "command": "haus.print.pretty",
-        "title": "Pretty Print (one entry per line)",
+        "title": "Pretty Print (standard layout)",
         "category": "haus"
       },
       {

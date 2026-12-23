@@ -249,7 +249,7 @@ is 1.
 
 | `--layout` | | For |
 |---|---|---|
-| `pretty` (default) | one entry per line; comments and blank lines kept | people who edit |
+| `pretty` (default) | standard layout (short scalar arrays and payloads inline); comments and blank lines kept | people who edit |
 | `compact` | one line per top-level value, with spaces: `Person { name: "Ada", age: 36 },` | logs and streams people look at |
 | `minimised` | one line per top-level value, no whitespace between tokens: `Person{name:"Ada",age:36},` | the wire and storage |
 
