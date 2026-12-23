@@ -130,7 +130,16 @@ final class Printer {
         container('{', '}', n, level);
         break;
       case ARRAY:
-        container('[', ']', n, level);
+        if (n.empty()) {
+          b.append("[]");
+        } else {
+          int w = inlineWidth(n);
+          if (w >= 0 && (long) col + w + suffix <= width) {
+            compact(n);
+          } else {
+            container('[', ']', n, level);
+          }
+        }
         break;
       case VARIANT:
         String tag = ((Value.Variant) n.value).tag();
@@ -144,7 +153,7 @@ final class Printer {
             break;
           case PARENS:
             int w = inlineWidth(n);
-            if (w >= 0 && col + w + suffix <= width) {
+            if (w >= 0 && (long) col + w + suffix <= width) {
               compact(n);
             } else {
               b.append(tag);
@@ -177,8 +186,8 @@ final class Printer {
 
   /**
    * The width of a value written on one line in the compact layout, or −1 if the pretty layout
-   * never writes it on one line: it holds a non-empty record or array, a multi-line string or a
-   * comment.
+   * never writes it on one line: it holds a non-empty record, a non-scalar array, a multi-line
+   * string or a comment.
    */
   private int inlineWidth(Node n) {
     if (n.inlineWidth == 0) {
@@ -186,6 +195,57 @@ final class Printer {
       n.inlineWidth = w < 0 ? -1 : w + 1;
     }
     return n.inlineWidth < 0 ? -1 : n.inlineWidth - 1;
+  }
+
+  /**
+   * The width of a scalar written on one line, or −1 if the value is not a scalar (spec §11) or
+   * holds a comment.
+   */
+  private int scalarWidth(Node n) {
+    if (n.scalarWidth == 0) {
+      int w = measureScalar(n);
+      n.scalarWidth = w < 0 ? -1 : w + 1;
+    }
+    return n.scalarWidth < 0 ? -1 : n.scalarWidth - 1;
+  }
+
+  private int measureScalar(Node n) {
+    switch (n.value.kind()) {
+      case STRING:
+        String s = ((Value.Text) n.value).value();
+        if (s.indexOf('\n') >= 0) {
+          return -1;
+        }
+        return width(scalarText(n));
+      case RECORD:
+      case ARRAY:
+        return -1;
+      case VARIANT:
+        String tag = ((Value.Variant) n.value).tag();
+        if (n.form == Form.BARE) {
+          return tag.length();
+        }
+        if (n.form == Form.BRACES) {
+          return -1;
+        }
+        if (!n.dangling.isEmpty()) {
+          return -1;
+        }
+        int w = tag.length() + 2 + 2 * (n.items.size() - 1);
+        for (Item it : n.items) {
+          if (!it.leading.isEmpty() || !it.trailing.isEmpty()) {
+            return -1;
+          }
+          int a = scalarWidth(it.node);
+          if (a < 0) {
+            return -1;
+          }
+          w += a;
+        }
+        return w;
+      default:
+        return width(scalarText(n));
+    }
   }
 
   private int measure(Node n) {
@@ -197,8 +257,26 @@ final class Printer {
         }
         return width(scalarText(n));
       case RECORD:
-      case ARRAY:
         return n.empty() ? 2 : -1;
+      case ARRAY:
+        if (n.empty()) {
+          return 2;
+        }
+        if (n.items.isEmpty() || !n.dangling.isEmpty()) {
+          return -1;
+        }
+        int aw = 2 + 2 * (n.items.size() - 1);
+        for (Item it : n.items) {
+          if (!it.leading.isEmpty() || !it.trailing.isEmpty()) {
+            return -1;
+          }
+          int a = scalarWidth(it.node);
+          if (a < 0) {
+            return -1;
+          }
+          aw += a;
+        }
+        return aw;
       case VARIANT:
         String tag = ((Value.Variant) n.value).tag();
         if (n.form == Form.BARE) {

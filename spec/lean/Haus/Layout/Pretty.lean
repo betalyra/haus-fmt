@@ -11,13 +11,17 @@ default 2, and line width, default 80): `v` starts on a line that is
 indented by `ind` and has `used` columns taken before `v` and after it (an
 entry's indent, its key and `: `, and the comma after it).
 
-* A non-empty record or array is one entry per line, each followed by `,`,
-  indented one level deeper, with the closing bracket on its own line at
-  `ind`; empty ones are `{}` and `[]`. `Tag({ … })` is `Tag { … }`.
+* A non-empty record is one entry per line, each followed by `,`, indented one
+  level deeper, with the closing bracket on its own line at `ind`; empty
+  containers are `{}` and `[]`. `Tag({ … })` is `Tag { … }`.
+* A non-empty array whose elements are all scalars (`scalar`: numbers,
+  single-line strings, byte strings, bare variants, and positional variants
+  whose arguments are all scalars) stays on its line when it fits the width,
+  counted in code points over the whole line, comma included; otherwise it
+  has one entry per line.
 * A positional payload `Tag(a, b)` stays on its line when it can (`flat`:
-  no non-empty record or array in it, and no string with a line feed) and
-  fits the width, counted in code points over the whole line, comma
-  included; otherwise it has one argument per line, like an array.
+  no non-empty record, no non-scalar array, and no string with a line feed)
+  and fits the width; otherwise it has one argument per line, like an array.
 * A string with a line feed is a block string (`Pretty.blockString`, L4)
   with its lines one level deeper than the entry; other strings are `"…"`.
   Numbers, byte strings and keys as in every layout (`Canonical`).
@@ -47,13 +51,28 @@ structure Options where
 def deeper (o : Options) (ind : Text) : Text := ind ++ List.replicate o.indent ' '
 
 mutual
-/-- Can the value stay on one line in the pretty layout: no non-empty record or array, no string with a line feed. -/
+/-- Can the value be an element of an inline array: a number, single-line string, byte string,
+    bare variant, or positional variant whose arguments are all scalars. -/
+def scalar : Value → Bool
+  | .num _ => true
+  | .str s => !s.toList.contains '\n'
+  | .bytes _ => true
+  | .arr _ => false
+  | .record _ => false
+  | .variant _ xs => scalarList xs
+
+def scalarList : List Value → Bool
+  | [] => true
+  | x :: xs => scalar x && scalarList xs
+end
+
+mutual
+/-- Can the value stay on one line inside a positional payload: no non-empty record, no non-scalar array, no string with a line feed. -/
 def flat : Value → Bool
   | .num _ => true
   | .str s => !s.toList.contains '\n'
   | .bytes _ => true
-  | .arr [] => true
-  | .arr (_ :: _) => false
+  | .arr xs => scalarList xs
   | .record [] => true
   | .record (_ :: _) => false
   | .variant _ xs => flatList xs
@@ -75,7 +94,13 @@ def pretty (o : Options) (ind : Text) (used : Nat) : Value → Text
   | .num s => number s
   | .str s => if s.toList.contains '\n' then Pretty.blockString (deeper o ind) s else string s
   | .bytes bs => bytes bs
-  | .arr xs => block ind '[' ']' xs (prettyItems o (deeper o ind) xs)
+  | .arr xs =>
+    match xs with
+    | [] => ['[', ']']
+    | _ :: _ =>
+      if scalarList xs && used + (compact (.arr xs)).length ≤ o.width then
+        compact (.arr xs)
+      else block ind '[' ']' xs (prettyItems o (deeper o ind) xs)
   | .record fs => block ind '{' '}' fs (prettyFields o (deeper o ind) fs)
   | .variant t [] => t.toList
   | .variant t [.record fs] => t.toList ++ ' ' :: block ind '{' '}' fs (prettyFields o (deeper o ind) fs)
@@ -123,9 +148,10 @@ private def prettyOf (src : String) (o : Options := {}) : Option String :=
 
 -- Spec §11's example.
 #guard prettyOf "Person { name: \"John Doe\", tags: [\"a\", \"b\"], price: Money(7.90, EUR) }" ==
-  some "Person {\n  name: \"John Doe\",\n  tags: [\n    \"a\",\n    \"b\",\n  ],\n  price: Money(7.90, EUR),\n}\n"
--- A payload holding a non-empty record or array never fits: `Some([1])` is five lines.
-#guard prettyOf "Some([1])" == some "Some(\n  [\n    1,\n  ],\n)\n"
+  some "Person {\n  name: \"John Doe\",\n  tags: [\"a\", \"b\"],\n  price: Money(7.90, EUR),\n}\n"
+-- A payload holding a scalar array stays inline when it fits; a nested array breaks.
+#guard prettyOf "Some([1])" == some "Some([1])\n"
+#guard prettyOf "Some([[1]])" == some "Some(\n  [\n    [1],\n  ],\n)\n"
 -- Empty containers, `Tag {}`, and a string with a line feed as a block string one level deeper.
 #guard prettyOf "{ a: {}, b: [], c: E {}, d: \"x\\ny\" }" ==
   some "{\n  a: {},\n  b: [],\n  c: E {},\n  d: \"\"\"\n    x\n    y\n    \"\"\",\n}\n"
@@ -136,7 +162,7 @@ private def prettyOf (src : String) (o : Options := {}) : Option String :=
   some "{\n  over: Pair(\n    \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  ),\n}\n"
 -- Streams: a comma after every item, a blank line after each multi-line item that another follows.
 #guard prettyOf "A, B { x: 1 }, C, [1, 2], \"s\", D(1, 2), { y: [] }, E," ==
-  some "A,\nB {\n  x: 1,\n},\n\nC,\n[\n  1,\n  2,\n],\n\n\"s\",\nD(1, 2),\n{\n  y: [],\n},\n\nE,\n"
+  some "A,\nB {\n  x: 1,\n},\n\nC,\n[1, 2],\n\"s\",\nD(1, 2),\n{\n  y: [],\n},\n\nE,\n"
 -- A single item has no comma, so it has one column more.
 #guard prettyOf "Pair(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\")" ==
   some "Pair(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\")\n"

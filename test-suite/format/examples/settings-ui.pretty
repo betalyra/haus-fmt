@@ -70,11 +70,7 @@ Screen {
                           children: [
                             Picker {
                               label: "Mode",
-                              options: [
-                                Auto,
-                                Manual,
-                                Off,
-                              ],
+                              options: [Auto, Manual, Off],
                               selected: Manual,
                             },
                             Section {

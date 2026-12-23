@@ -70,13 +70,7 @@
       width: 10.0,
       height: 4.0,
     },
-    Polygon(
-      [
-        Point(0, 0),
-        Point(1, 0),
-        Point(0, 1),
-      ],
-    ),
+    Polygon([Point(0, 0), Point(1, 0), Point(0, 1)]),
     Empty,
   ],
 
@@ -123,16 +117,8 @@
 
   // ── Nesting, empty values, trailing commas ─────────────────
   matrix: [
-    [
-      1,
-      2,
-      3,
-    ],
-    [
-      4,
-      5,
-      6,
-    ],
+    [1, 2, 3],
+    [4, 5, 6],
   ],
   nothing: {},
   noItems: [],

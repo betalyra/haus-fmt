@@ -10,11 +10,7 @@
   },
   Point(1, 2),
   Pair({}, 1),
-  Some(
-    [
-      1,
-    ],
-  ),
+  Some([1]),
   Some([]),
   Nested(Some(Some(Some(1)))),
   Empty {},

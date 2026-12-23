@@ -12,12 +12,7 @@
     radius: 5,
   },
   Err(NotFound("x")),
-  Polygon(
-    [
-      Point(0, 0),
-      Point(1, 1),
-    ],
-  ),
+  Polygon([Point(0, 0), Point(1, 1)]),
   True,
   False,
   A1_b,

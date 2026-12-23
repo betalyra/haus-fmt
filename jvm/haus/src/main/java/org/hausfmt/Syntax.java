@@ -86,6 +86,8 @@ final class Syntax {
     int closeNl;
     /** Memo for the inline width: 0 unknown, −1 never inline, else width + 1. */
     int inlineWidth;
+    /** Memo for the scalar width: 0 unknown, −1 not a scalar (or has comments), else width + 1. */
+    int scalarWidth;
 
     Node(Value value, String text) {
       this.value = value;
@@ -201,6 +203,7 @@ final class Syntax {
     rec.value = parens.value;
     rec.form = Form.BRACES;
     rec.inlineWidth = 0;
+    rec.scalarWidth = 0;
     // Comments before the record lead its first entry. In an empty record a blank line between
     // them and the record goes to the comment after them (pending, if that comment comes from
     // after the record).

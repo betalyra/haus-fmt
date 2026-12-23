@@ -23,8 +23,9 @@ public struct FormatOptions: Sendable, Hashable {
     public var layout: Layout
     /// The number of spaces per level in the pretty layout. Default 2.
     public private(set) var indent: Int
-    /// The line width in code points, which only decides whether a
-    /// positional payload fits on one line in the pretty layout. Default 80.
+    /// The line width in code points, which decides whether a short scalar
+    /// array or a positional payload fits on one line in the pretty layout.
+    /// Default 80.
     public private(set) var width: Int
     /// Whether the file is a stream (spec §11), in every layout: then every
     /// top-level item is followed by a comma, a single one too, so a log with
@@ -385,8 +386,14 @@ struct Printer {
         switch node.value {
         case .string(let s) where s.utf8.contains(ASCII.lf):
             blockString(s, level: level)
-        case .record, .array:
+        case .record:
             return true
+        case .array:
+            if !node.items.isEmpty, let w = inlineWidth(node), column + w + suffix <= width {
+                compact(node)
+            } else {
+                return true
+            }
         case .variant(let tag, _):
             switch node.form {
             case .bare:
@@ -452,15 +459,26 @@ struct Printer {
 
     /// The width of a value written on one line in the compact layout, or nil
     /// if the pretty layout never writes it on one line: it holds a
-    /// non-empty record or array, a multi-line string or a comment.
+    /// non-empty record, a non-scalar array, a multi-line string or a comment.
     func inlineWidth(_ node: Node) -> Int? {
         if let known = node.inlineWidth { return known }
-        let w = measure(node)
+        let w = measure(node, scalar: false)
         node.inlineWidth = .some(w)
         return w
     }
 
-    func measure(_ node: Node) -> Int? {
+    /// The width of a scalar value written on one line in the compact layout,
+    /// or nil if it isn't allowed as an element of an inline array: any array
+    /// or record (even empty), a record variant, a positional variant with a
+    /// non-scalar argument, a multi-line string or a comment.
+    func scalarWidth(_ node: Node) -> Int? {
+        if let known = node.scalarWidth { return known }
+        let w = measure(node, scalar: true)
+        node.scalarWidth = .some(w)
+        return w
+    }
+
+    func measure(_ node: Node, scalar: Bool) -> Int? {
         let empty = node.items.isEmpty && node.dangling.isEmpty
         switch node.value {
         case .string(let s):
@@ -468,17 +486,30 @@ struct Printer {
             var text: [UInt8] = []
             if let spelling = node.text { appendSpelling(spelling, to: &text) } else { appendQuoted(s, to: &text) }
             return codePoints(in: text[...])
-        case .record, .array:
-            return empty ? 2 : nil
+        case .record:
+            return !scalar && empty ? 2 : nil
+        case .array:
+            guard !scalar, node.dangling.isEmpty else { return nil }
+            if node.items.isEmpty { return 2 }
+            var w = 2 + 2 * (node.items.count - 1)
+            for item in node.items {
+                guard item.leading.isEmpty, item.trailing.isEmpty, let a = scalarWidth(item.node) else {
+                    return nil
+                }
+                w += a
+            }
+            return w
         case .variant(let tag, _):
             switch node.form {
             case .bare: return tag.name.utf8.count
-            case .braces: return empty ? tag.name.utf8.count + 3 : nil
+            case .braces: return !scalar && empty ? tag.name.utf8.count + 3 : nil
             case .parens:
                 guard node.dangling.isEmpty else { return nil }
                 var w = tag.name.utf8.count + 2 + 2 * (node.items.count - 1)
                 for item in node.items {
-                    guard item.leading.isEmpty, item.trailing.isEmpty, let a = inlineWidth(item.node) else {
+                    guard item.leading.isEmpty, item.trailing.isEmpty,
+                        let a = scalar ? scalarWidth(item.node) : inlineWidth(item.node)
+                    else {
                         return nil
                     }
                     w += a

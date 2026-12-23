@@ -149,17 +149,18 @@ let width_of s = Utf8.length s
 
 exception Too_wide
 
-(* A positional payload written inline, when it can be: nothing in it spans
-   lines or holds a comment, and it fits in [budget] characters. Writing
-   stops as soon as it can't fit (a text of more than 4 × budget bytes is
-   wider than budget), so each payload costs O(budget) whatever it holds,
-   and the pretty layout stays linear in the value (spec §7, "Work"). *)
+(* A positional payload or scalar array written inline, when it can be:
+   nothing in it spans lines or holds a comment, and it fits in [budget]
+   characters. Writing stops as soon as it can't fit (a text of more than
+   4 × budget bytes is wider than budget), so each node costs O(budget)
+   whatever it holds, and the pretty layout stays linear in the value
+   (spec §7, "Work"). *)
 let inline_fits budget n =
   let ib = Buffer.create 64 in
   let cap = if budget > max_int / 8 then max_int else (4 * budget) + 4 in
   let check () = if Buffer.length ib > cap then raise Too_wide in
   let longer s = if String.length s > cap then raise Too_wide in
-  let rec go n =
+  let rec go ~in_array n =
     match normalize_payload n with
     | Scalar (v, sp) ->
         (match v with Value.String s | Value.Number s | Value.Bytes s -> longer s | _ -> ());
@@ -168,15 +169,22 @@ let inline_fits budget n =
         add_scalar ~style:Compact ib v sp;
         check ()
     | Arr { lead; items } ->
-        if items <> [] || has_comment lead then raise Too_wide;
-        Buffer.add_string ib "[]";
+        if in_array || has_comment lead then raise Too_wide;
+        Buffer.add_char ib '[';
+        List.iteri
+          (fun i (x, g) ->
+            if has_comment g then raise Too_wide;
+            if i > 0 then Buffer.add_string ib ", ";
+            go ~in_array:true x)
+          items;
+        Buffer.add_char ib ']';
         check ()
     | Rec f ->
-        if f.fields <> [] || has_comment f.flead then raise Too_wide;
+        if in_array || f.fields <> [] || has_comment f.flead then raise Too_wide;
         Buffer.add_string ib "{}";
         check ()
     | Payload (t, f) ->
-        if f.fields <> [] || has_comment f.flead then raise Too_wide;
+        if in_array || f.fields <> [] || has_comment f.flead then raise Too_wide;
         longer t;
         Buffer.add_string ib t;
         Buffer.add_string ib " {}";
@@ -194,12 +202,12 @@ let inline_fits budget n =
           (fun i (x, g) ->
             if has_comment g then raise Too_wide;
             if i > 0 then Buffer.add_string ib ", ";
-            go x)
+            go ~in_array x)
           items;
         Buffer.add_char ib ')';
         check ()
   in
-  match go n with
+  match go ~in_array:false n with
   | () ->
       let text = Buffer.contents ib in
       if width_of text <= budget then Some text else None
@@ -219,8 +227,15 @@ let rec render o b ~ind ~used ~tail n =
   | Scalar (Value.String s, _) when String.contains s '\n' -> add_block b (ind + o.indent) s
   | Scalar (v, sp) -> add_scalar ~style:Pretty b v sp
   | Tag t -> Buffer.add_string b t
-  | Arr { lead; items } ->
-      container o b ~ind "[" "]" lead (List.map (fun (x, g) -> { ekey = None; moved = []; node = x; gap = g }) items)
+  | Arr { lead; items } as a ->
+      if items = [] && not (has_comment lead) then Buffer.add_string b "[]"
+      else
+        let budget = o.width - used - tail in
+        (match if budget < 0 then None else inline_fits budget a with
+        | Some text -> Buffer.add_string b text
+        | None ->
+            container o b ~ind "[" "]" lead
+              (List.map (fun (x, g) -> { ekey = None; moved = []; node = x; gap = g }) items))
   | Rec f -> record o b ~ind f
   | Payload (t, f) ->
       Buffer.add_string b t;

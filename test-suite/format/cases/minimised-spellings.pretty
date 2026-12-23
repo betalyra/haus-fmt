@@ -8,11 +8,7 @@ Order {
   hash: x"9f86 D081	884c",
   /* before a key */
   note: "tab\there \u{41} \"quoted\"",
-  "x-y": [
-    1,
-    2,
-    3,
-  ],
+  "x-y": [1, 2, 3],
   empty: {},
   none: [],
   shape: Circle {
@@ -31,7 +27,4 @@ Order {
 // Between top-level items.
 Bare,
 /* and here */
-[
-  Pair(1, 2),
-  Tag,
-], // after the last
+[Pair(1, 2), Tag], // after the last

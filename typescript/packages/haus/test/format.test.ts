@@ -121,9 +121,9 @@ describe("format: comments are kept", () => {
 describe("format: pretty (default)", () => {
   const fmt = (src: string) => format(parseAll(src))
 
-  it("puts every record and array entry on its own line, keeps positional payloads inline", () => {
+  it("puts every record entry on its own line, keeps short scalar arrays and positional payloads inline", () => {
     expect(fmt('Person { name: "John Doe", tags: ["a"], price: Money(7.90, EUR), empty: {}, none: [] },')).toBe(
-      'Person {\n  name: "John Doe",\n  tags: [\n    "a",\n  ],\n  price: Money(7.90, EUR),\n  empty: {},\n  none: [],\n}\n',
+      'Person {\n  name: "John Doe",\n  tags: ["a"],\n  price: Money(7.90, EUR),\n  empty: {},\n  none: [],\n}\n',
     )
   })
 
@@ -408,8 +408,9 @@ describe("infer with allowAny: positions holding several kinds", () => {
 describe("format options are taken literally (spec §11)", () => {
   const pretty = (text: string, options: { indent?: number; width?: number }) => format(parseAll(text), options)
   it("indent and width 0 mean 0", () => {
-    expect(pretty("{ a: { b: [1] } }", { indent: 0 })).toBe("{\na: {\nb: [\n1,\n],\n},\n}\n")
+    expect(pretty("{ a: { b: [1] } }", { indent: 0 })).toBe("{\na: {\nb: [1],\n},\n}\n")
     expect(pretty("Point(1, 2)", { width: 0 })).toBe("Point(\n  1,\n  2,\n)\n")
+    expect(pretty("[1, 2]", { width: 0 })).toBe("[\n  1,\n  2,\n]\n")
     expect(pretty("Point(1, 2)", { indent: 0, width: 0 })).toBe("Point(\n1,\n2,\n)\n")
     expect(pretty("{ a: Point(1, 2) }", { width: 0 })).toBe("{\n  a: Point(\n    1,\n    2,\n  ),\n}\n")
   })

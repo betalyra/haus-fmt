@@ -1,8 +1,8 @@
 A, /* a comment
 over two lines */
 B,
-[
-  1,
-],
+{
+  a: 1,
+},
 
 C,

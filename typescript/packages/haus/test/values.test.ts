@@ -111,7 +111,7 @@ describe("what takes a value is total (spec §11, §12)", () => {
     expect(codeOf(haus.WriteOptions.make({ indent: -1 }))).toBe("config")
     expect(codeOf(haus.WriteOptions.make({ width: 1.5 }))).toBe("config")
     const o = haus.WriteOptions.make({ indent: 4 })
-    expect(o._tag === "Success" && haus.stringify(rec({ a: arr([num(1), num(2)]) }), o.success)).toBe("{\n    a: [\n        1,\n        2,\n    ],\n}")
+    expect(o._tag === "Success" && haus.stringify(rec({ a: arr([num(1), num(2)]) }), o.success)).toBe("{\n    a: [1, 2],\n}")
   })
 })
 

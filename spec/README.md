@@ -419,8 +419,8 @@ Schema packages are versioned separately, with the rules of §13.3.
 <!-- rule: format.options.width-positional-only -->
 There are three official layouts, and like `gofmt` they have no style options
 beyond two numbers for pretty: the indent, in spaces per level (default 2), and
-the line width (default 80), which only decides whether a positional payload
-fits on one line. Formatters MUST produce them exactly.
+the line width (default 80), which only decides whether a positional payload or
+a scalar array fits on one line. Formatters MUST produce them exactly.
 
 <!-- rule: format.options.zero-literal -->
 <!-- rule: format.options.reject-negative -->
@@ -429,7 +429,7 @@ fits on one line. Formatters MUST produce them exactly.
 <!-- rule: format.options.compact-minimised-none -->
 Both numbers are whole numbers of zero or more, and mean what they say: indent 0
 writes every line without indentation, and width 0 is a width nothing fits in,
-so every positional payload gets one argument per line. A formatter MUST reject
+so every positional payload and non-empty array gets one entry per line. A formatter MUST reject
 a negative indent or width rather than clamp it, as a misuse of its API (the
 codes of §17 name mistakes in documents, so none applies), and MUST NOT read 0
 as "use the default": an API that needs a way to leave an option unset uses a
@@ -469,22 +469,21 @@ Strings are escaped alike in every layout: `\"`, `\\`, line feed, carriage retur
 For people.
 
 <!-- rule: format.pretty.one-entry-per-line -->
-- **One entry per line in every non-empty record and array,** each followed by a comma, indented one level, with the closing bracket on its own line:
+- **One entry per line in every non-empty record, and in every array that doesn't stay inline,** each followed by a comma, indented one level, with the closing bracket on its own line:
   ```haus
   Person {
     name: "John Doe",
-    tags: [
-      "a",
-      "b",
-    ],
+    tags: ["a", "b"],
     price: Money(7.90, EUR),
   }
   ```
+  <!-- rule: format.pretty.scalar-arrays-inline -->
+- **Short scalar arrays stay inline when they fit** the line width (`["a", "b"]`, `[1, 2, 3]`, `[Money(7.90, EUR), Money(12.50, EUR)]`, `[Date("2026-01-01"), Date("2026-01-02")]`), with no trailing comma. A **scalar** is a number, a single-line string (no line feed), a byte string, a bare variant (`True`, `EUR`), or a positional variant whose arguments are all scalars (`Money(7.90, EUR)`). An array holding any non-scalar (a record, another array, `Tag { … }`, or a multi-line string), or holding any comment, or exceeding the width gets one entry per line instead — so `[[1, 2], [3, 4]]` breaks the outer array while keeping each inner row inline.
   <!-- rule: format.pretty.positional-inline -->
   <!-- rule: format.pretty.width.code-points -->
   <!-- rule: format.pretty.width.whole-line -->
   <!-- rule: format.pretty.container-payload-never-fits -->
-- **Positional payloads stay inline when they fit** the line width (`Money(7.90, EUR)`, `Point(1, 2)`). Otherwise they get one argument per line. The width is counted in code points, as columns are (§8), over the whole line including the comma after the entry (a single top-level item has none, so nothing is added for it, unless the file is formatted as a stream, above), so a pretty line is never wider than the width when it can fit. A payload holding a non-empty record or array never fits, as those are always one entry per line: `Some([1])` is written over five lines.
+- **Positional payloads stay inline when they fit** the line width (`Money(7.90, EUR)`, `Point(1, 2)`, `Some([1, 2])`). Otherwise they get one argument per line. The width is counted in code points, as columns are (§8), over the whole line including the comma after the entry (a single top-level item has none, so nothing is added for it, unless the file is formatted as a stream, above), so a pretty line is never wider than the width when it can fit. A payload holding a non-empty record or a non-scalar array never fits, as those are always one entry per line: `Some([[1]])` and `WithRecordArg(1, { a: 1 })` are written over multiple lines.
   <!-- rule: format.pretty.spacing -->
 - **Spacing:** one space after `:` and `,`; one space between a tag and its `{`; none between a tag and its `(`. Empty containers are written `{}` and `[]`.
   <!-- rule: format.keys.minimal -->
@@ -536,7 +535,7 @@ For people.
     <!-- rule: format.comments.width-excluded -->
   - A comment after an entry's comma doesn't count toward the line width (above).
     <!-- rule: format.comments.payload-never-fits -->
-  - A positional payload that holds a comment or a multi-line string never fits on one line. Blank lines inside it don't count: `N(7,⏎⏎1)` is written `N(7, 1)` when it fits.
+  - A positional payload or array that holds a comment or a multi-line string never fits on one line. Blank lines inside it don't count: `N(7,⏎⏎1)` is written `N(7, 1)` and `[1,⏎⏎2]` is written `[1, 2]` when they fit.
     <!-- rule: format.comments.verbatim -->
   - A comment's text is written as in the source, apart from CR LF (below). The lines of a block comment that spans lines are not indented again when the comment moves to another level.
   <!-- rule: format.pretty.blank-lines -->

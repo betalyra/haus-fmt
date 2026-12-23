@@ -255,7 +255,7 @@ describe("encoding", () => {
     const text = h.stringify(Order, order)
     expect(text).toBe(
       '{\n  id: 1,\n  big: 123456789012345678901,\n  price: 19.90,\n  ratio: 0.1,\n  paid: True,\n  day: Date("2026-11-07"),\n' +
-        '  at: Instant("2026-11-07T10:00:00.000Z"),\n  note: None,\n  tags: [\n    "a",\n    "quote \\"x\\"",\n  ],\n  shape: Point(1, 2),\n  level: Info,\n}',
+        '  at: Instant("2026-11-07T10:00:00.000Z"),\n  note: None,\n  tags: ["a", "quote \\"x\\""],\n  shape: Point(1, 2),\n  level: Info,\n}',
     )
     expect(h.parse(Order, text)).toEqual(order)
   })

@@ -209,6 +209,7 @@
 { rule: "format.layouts.same-values", cases: ["format/cases/spellings", "format/cases/minimised-spellings", "format/cases/block-strings"], note: "the format suite parses every result and compares its values with the input's" },
 { rule: "format.strings.escaped-alike", cases: ["format/cases/line-separators", "format/cases/block-strings", "format/valid/line-separators", "format/valid/escaped-controls", "format/valid/bidi-escaped"] },
 { rule: "format.pretty.one-entry-per-line", cases: ["format/cases/containers", "format/cases/already-formatted", "format/examples/person"] },
+{ rule: "format.pretty.scalar-arrays-inline", cases: ["format/cases/containers", "format/cases/arrays-inline", "format/cases/width-options", "format/cases/width-zero"] },
 { rule: "format.pretty.positional-inline", cases: ["format/cases/width", "format/cases/variants", "format/cases/width-options"] },
 { rule: "format.pretty.width.code-points", cases: ["format/cases/width-code-points"] },
 { rule: "format.pretty.width.whole-line", cases: ["format/cases/width", "format/cases/width-single", "format/cases/width-stream"] },

@@ -10,7 +10,4 @@ UserRenamed {
 Heartbeat,
 42,
 "text",
-[
-  1,
-  2,
-],
+[1, 2],

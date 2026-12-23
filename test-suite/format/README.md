@@ -99,12 +99,13 @@ wrong:
   after the `)` is the entry's own (`cases/comments-moved-to-end`).
 - A block comment over several lines is written as it is, its later lines not
   indented again (`cases/comments-block-verbatim`).
-- Blank lines inside a positional payload don't keep it from fitting
-  (`cases/payload-blank-lines`).
+- Blank lines inside a positional payload or comment-free scalar array don't
+  keep it from fitting (`cases/payload-blank-lines`, `cases/arrays-inline`).
 - An indent or width of 0 is taken literally, not as the default: indent 0
-  indents nothing, and with width 0 every positional payload is written one
-  argument per line (`cases/indent-zero`, `cases/width-zero`). Their options
-  files name one option each; the other keeps its default.
+  indents nothing, and with width 0 every positional payload and non-empty
+  array is written one entry per line (`cases/indent-zero`,
+  `cases/width-zero`). Their options files name one option each; the other
+  keeps its default.
 - In `options.cases.haus`, an option given alone leaves the other at its
   default, and a negative option is rejected also next to a valid one.
 - Formatted as a stream (`stream: True`), a single item has a comma after it

@@ -252,6 +252,8 @@ struct Node<'a> {
     items: Vec<Item<'a>>,
     /// Memo of the width on one line: 0 unknown, -1 never on one line, else the width + 1.
     iw: Cell<i64>,
+    /// Memo of the scalar width on one line: 0 unknown, -1 not a scalar, else the width + 1.
+    sw: Cell<i64>,
 }
 
 struct Item<'a> {
@@ -261,7 +263,7 @@ struct Item<'a> {
 
 impl<'a> Node<'a> {
     fn new(kind: Kind<'a>, items: Vec<Item<'a>>) -> Self {
-        Node { kind, items, iw: Cell::new(0) }
+        Node { kind, items, iw: Cell::new(0), sw: Cell::new(0) }
     }
 }
 
@@ -453,7 +455,16 @@ impl Printer {
         match &n.kind {
             Kind::String(s) if s.contains('\n') => self.block_string(s, level),
             Kind::Record => self.container('{', '}', n, level),
-            Kind::Array => self.container('[', ']', n, level),
+            Kind::Array => {
+                if !n.items.is_empty() {
+                    let w = inline_width(n);
+                    if w >= 0 && col.saturating_add(w).saturating_add(suffix) <= self.width {
+                        self.compact(n);
+                        return;
+                    }
+                }
+                self.container('[', ']', n, level);
+            }
             Kind::Variant(tag, Form::Bare) => self.out.push_str(tag),
             Kind::Variant(tag, Form::Braces) => {
                 self.out.push_str(tag);
@@ -564,12 +575,47 @@ impl Printer {
 }
 
 /// The width of a value on one line, as compact writes it, or -1 if pretty never writes it on one
-/// line: it holds a non-empty record or array, or a multi-line string. Measured once per node.
+/// line: it holds a non-empty record, a non-scalar array, or a multi-line string. Measured once per node.
 fn inline_width(n: &Node<'_>) -> i64 {
     if n.iw.get() == 0 {
         n.iw.set(measure(n).saturating_add(1));
     }
     (n.iw.get() - 1).max(-1)
+}
+
+/// The width of a scalar value on one line, or -1 if it is not a scalar (any record, any array,
+/// any record variant, or a multi-line string). Measured once per node.
+fn scalar_width(n: &Node<'_>) -> i64 {
+    if n.sw.get() == 0 {
+        n.sw.set(measure_scalar(n).saturating_add(1));
+    }
+    (n.sw.get() - 1).max(-1)
+}
+
+fn measure_scalar(n: &Node<'_>) -> i64 {
+    match &n.kind {
+        Kind::String(s) => {
+            if s.contains('\n') {
+                -1
+            } else {
+                quoted_width(s)
+            }
+        }
+        Kind::Text(t) => chars(t),
+        Kind::Record | Kind::Array | Kind::Variant(_, Form::Braces) => -1,
+        Kind::Variant(tag, Form::Bare) => chars(tag),
+        Kind::Variant(tag, Form::Parens) => {
+            let mut w = chars(tag) + 2 * n.items.len() as i64;
+            for item in &n.items {
+                let a = scalar_width(&item.node);
+                if a < 0 {
+                    return -1;
+                }
+                w = w.saturating_add(a);
+            }
+            w
+        }
+    }
 }
 
 fn measure(n: &Node<'_>) -> i64 {
@@ -582,12 +628,26 @@ fn measure(n: &Node<'_>) -> i64 {
             }
         }
         Kind::Text(t) => chars(t),
-        Kind::Record | Kind::Array => {
+        Kind::Record => {
             if n.items.is_empty() {
                 2
             } else {
                 -1
             }
+        }
+        Kind::Array => {
+            if n.items.is_empty() {
+                return 2;
+            }
+            let mut w = 2 * n.items.len() as i64;
+            for item in &n.items {
+                let a = scalar_width(&item.node);
+                if a < 0 {
+                    return -1;
+                }
+                w = w.saturating_add(a);
+            }
+            w
         }
         Kind::Variant(tag, Form::Bare) => chars(tag),
         Kind::Variant(tag, Form::Braces) => {

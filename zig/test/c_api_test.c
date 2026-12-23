@@ -244,7 +244,7 @@ static void test_build_and_write(void) {
     CHECK(haus_new_variant(doc, S("Point"), payload, 1, &var, &err) == HAUS_OK);
 
     CHECK(haus_stringify(var, HAUS_PRETTY, 2, 80, &out, &len, &err) == HAUS_OK);
-    CHECK(eq(out, len, "Point {\n  b: 42,\n  \"a-b\": [\n    42,\n    \"ok\",\n    x\"0001fe\",\n  ],\n}"));
+    CHECK(eq(out, len, "Point {\n  b: 42,\n  \"a-b\": [42, \"ok\", x\"0001fe\"],\n}"));
     haus_free(out, len);
     CHECK(haus_stringify(var, HAUS_COMPACT, 2, 80, &out, &len, &err) == HAUS_OK);
     CHECK(eq(out, len, "Point { b: 42, \"a-b\": [42, \"ok\", x\"0001fe\"] }"));
