@@ -1394,7 +1394,8 @@ merged set, so `chars c_i = c_(i-1) | c_(i-1)` stays as small as `c0`
 (its items' ranges are not copied into it again at each step).
 -/
 def loadClass (env : Env) (items : List CItem) : Load CharSet :=
-  CharSet.merged <$> items.foldlM (fun acc item => match item with
+  if items.isEmpty then invalid "a character set has at least one item"
+  else CharSet.merged <$> items.foldlM (fun acc item => match item with
     | .char s => match s.toList with
       | [c] => .ok (acc ++ [(c.toNat, c.toNat)])
       | _ => invalid "a character of a character set is one character"
@@ -1419,7 +1420,8 @@ quadratic in the items: the items' sets, joined once, then merged. The
 compiled code runs it (`loadClass_eq_fast`).
 -/
 def loadClassFast (env : Env) (items : List CItem) : Load CharSet :=
-  (fun ss => CharSet.merged ss.flatten) <$> items.mapM (itemSet env)
+  if items.isEmpty then invalid "a character set has at least one item"
+  else (fun ss => CharSet.merged ss.flatten) <$> items.mapM (itemSet env)
 
 theorem foldlM_itemSet (env : Env) : ∀ (items : List CItem) (acc : CharSet),
     items.foldlM (fun acc item => (acc ++ ·) <$> itemSet env item) acc =
@@ -1453,8 +1455,10 @@ theorem foldlM_itemSet (env : Env) : ∀ (items : List CItem) (acc : CharSet),
     | range lo hi => simp only [itemSet]; split <;> rfl
     | name n => simp only [itemSet]; split <;> rfl
   unfold loadClass loadClassFast
-  rw [hstep, foldlM_itemSet]
-  cases items.mapM (itemSet env) <;> rfl
+  split
+  · rfl
+  · rw [hstep, foldlM_itemSet]
+    cases items.mapM (itemSet env) <;> rfl
 
 /-- A function definition (step 3: scope only; its kinds are fixed at its first call, where its body is checked). -/
 def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do

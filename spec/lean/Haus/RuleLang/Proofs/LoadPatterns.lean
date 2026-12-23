@@ -1,6 +1,6 @@
 import Haus.RuleLang.Proofs.Bound
 import Haus.RuleLang.Proofs.Inlinable
-import Haus.RuleLang.Proofs.Ambiguity
+import Haus.RuleLang.Proofs.EmptyReadings
 import Haus.RuleLang.Proofs.Intervals
 
 /-!
@@ -203,6 +203,47 @@ theorem rangeSet_ok {lo hi : String} (h : rangeOk lo hi = true) : (rangeSet lo h
     exact ⟨h.2, a, rfl⟩
   · cases h
 
+theorem charSet_merged_ne_nil {s : CharSet} (hs : s ≠ []) : CharSet.merged s ≠ [] := by
+  have key : ∀ (l acc : CharSet), (l ≠ [] ∨ acc ≠ []) →
+      (l.foldl (fun (acc : CharSet) (r : Nat × Nat) => match acc with
+        | (lo, hi) :: rest => if r.1 ≤ hi + 1 then (lo, max hi r.2) :: rest else r :: acc
+        | [] => [r]) acc) ≠ [] := by
+    intro l
+    induction l with
+    | nil => intro acc h; rcases h with h | h; exact absurd rfl h; exact h
+    | cons a l ih =>
+      intro acc _
+      simp only [List.foldl_cons]
+      apply ih _ (.inr ?_)
+      cases acc with
+      | nil => simp
+      | cons b rest => dsimp only; split <;> simp
+  unfold CharSet.merged
+  intro h
+  have hr := List.reverse_eq_nil_iff.mp h
+  refine key _ [] (.inl ?_) hr
+  intro hm
+  have := congrArg List.length hm
+  rw [List.length_mergeSort, List.length_nil] at this
+  exact hs (List.eq_nil_of_length_eq_zero this)
+
+theorem builtinClass_ne_nil {n : String} {s : CharSet} (h : builtinClass? n = some s) : s ≠ [] := by
+  unfold builtinClass? at h
+  split at h <;> cases h <;> decide
+
+theorem rangeSet_ne_nil {lo hi : String} (h : rangeOk lo hi = true) : rangeSet lo hi ≠ [] := by
+  unfold rangeOk at h
+  split at h
+  · next a b ha hb => simp [rangeSet, ha, hb]
+  · cases h
+
+theorem charSet_mem_of_ok_ne_nil {s : CharSet} (hok : s.Ok) (hne : s ≠ []) : ∃ c, s.mem c = true := by
+  cases s with
+  | nil => exact absurd rfl hne
+  | cons r rest =>
+    obtain ⟨hle, c, hc⟩ := hok r List.mem_cons_self
+    exact ⟨c, by simp only [CharSet.mem, List.any_cons, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+
 theorem untagged_iff : ∀ (e : Core), e.Untagged ↔ e.tagList = []
   | .eps | .sym _ _ => by simp [Core.Untagged, Core.tagList]
   | .seq a b | .alt a b => by simp [Core.Untagged, Core.tagList, untagged_iff a, untagged_iff b]
@@ -250,6 +291,20 @@ theorem lit_sets : ∀ (cs : List Char), ∀ s ∈ (Core.lit cs).sets, s.Ok
     rcases hs with rfl | hs
     · exact charSet_ok_single c
     · exact lit_sets (d :: r) s hs
+
+theorem lit_nonempty : ∀ (cs : List Char), (Core.lit cs).SetsNonempty
+  | [] => by intro s hs; simp [Core.lit, Core.sets] at hs
+  | [c] => by
+    intro s hs
+    simp only [Core.lit, Core.sets, List.mem_singleton] at hs
+    subst hs
+    exact charSet_mem_of_ok_ne_nil (charSet_ok_single c) (by simp)
+  | c :: d :: r => by
+    intro s hs
+    simp only [Core.lit, Core.sets, List.mem_append, List.mem_singleton] at hs
+    rcases hs with rfl | hs
+    · exact charSet_mem_of_ok_ne_nil (charSet_ok_single c) (by simp)
+    · exact lit_nonempty (d :: r) s hs
 
 theorem lit_untagged : ∀ (cs : List Char), (Core.lit cs).Untagged
   | [] | [_] => trivial
@@ -369,6 +424,7 @@ theorem alts_stars : ∀ (cs : List Core), (∀ c ∈ cs, c.StarsUntagged) → (
 /-- A named pattern as loading stores it: its core well-formed, its tags `0 … caps − 1`, none without a tag. -/
 structure PatEntry.Ok (P : PatEntry) : Prop where
   sets : P.core.SetsOk
+  nonempty : P.core.SetsNonempty
   stars : P.core.StarsUntagged
   nodup : P.core.tagList.Nodup
   lt : ∀ k ∈ P.core.tagList, k < P.facts.caps
@@ -383,7 +439,7 @@ structure PatEntry.Ok (P : PatEntry) : Prop where
   bound : WithinB (JOf P.checks) P.facts.bound P.core
 
 def Entry.Ok : Entry → Prop
-  | .cls s => s.Ok
+  | .cls s => s.Ok ∧ s ≠ []
   | .pat P => P.Ok
   | .fn F => F.body.Inlinable F.params
 
@@ -413,7 +469,15 @@ theorem EnvOk.class {env : Env} (h : EnvOk env) {n : String} {s : CharSet} (hs :
   split at hs
   · next hb => cases hs; exact builtinClass_ok hb
   · split at hs
-    · next hl => cases hs; exact h.lookup hl
+    · next hl => cases hs; exact (h.lookup hl).1
+    · cases hs
+
+theorem EnvOk.class_ne_nil {env : Env} (h : EnvOk env) {n : String} {s : CharSet} (hs : env.class? n = some s) : s ≠ [] := by
+  unfold Env.class? at hs
+  split at hs
+  · next hb => cases hs; exact builtinClass_ne_nil hb
+  · split at hs
+    · next hl => cases hs; exact (h.lookup hl).2
     · cases hs
 
 /-! ## Expanding a well-scoped pattern -/
@@ -421,6 +485,7 @@ theorem EnvOk.class {env : Env} (h : EnvOk env) {n : String} {s : CharSet} (hs :
 /-- What expanding `p` with tags from `k` gives: a well-formed core, tags `k … next − 1`, each once. -/
 structure ExpOk (env : Env) (fuel k : Nat) (p : Pat) : Prop where
   sets : (expand env fuel k p).core.SetsOk
+  nonempty : (expand env fuel k p).core.SetsNonempty
   stars : (expand env fuel k p).core.StarsUntagged
   nodup : (expand env fuel k p).core.tagList.Nodup
   range : ∀ t ∈ (expand env fuel k p).core.tagList, k ≤ t ∧ t < (expand env fuel k p).next
@@ -439,10 +504,10 @@ theorem ExpOk.untagged {env : Env} {fuel k : Nat} {p : Pat} (h : ExpOk env fuel 
 
 /-- A core without tags, expanded with no tag. -/
 theorem expOk_of_untagged {env : Env} {fuel k : Nat} {p : Pat} (hu : (expand env fuel k p).core.Untagged)
-    (hs : (expand env fuel k p).core.SetsOk) (hn : (expand env fuel k p).next = k)
-    (hc : (patFacts env p).caps = 0) : ExpOk env fuel k p := by
+    (hs : (expand env fuel k p).core.SetsOk) (hne : (expand env fuel k p).core.SetsNonempty)
+    (hn : (expand env fuel k p).next = k) (hc : (patFacts env p).caps = 0) : ExpOk env fuel k p := by
   have ht := (untagged_iff _).mp hu
-  refine ⟨hs, starsUntagged_of_untagged hu, ?_, ?_, ?_, fun _ => hc⟩
+  refine ⟨hs, hne, starsUntagged_of_untagged hu, ?_, ?_, ?_, fun _ => hc⟩
   · rw [ht]; exact List.nodup_nil
   · rw [ht]; intro t h; cases h
   · rw [hn, hc]; rfl
@@ -508,7 +573,7 @@ theorem altFacts_caps (fs : List PatFacts) :
 
 /-- The state of the loop over a sequence's parts: the cores so far are well-formed, their tags `k … next − 1`. -/
 structure FoldInv (k : Nat) (acc : ExpAcc) : Prop where
-  ok : ∀ c ∈ acc.1, c.SetsOk ∧ c.StarsUntagged
+  ok : ∀ c ∈ acc.1, c.SetsOk ∧ c.SetsNonempty ∧ c.StarsUntagged
   nodup : (acc.1.flatMap Core.tagList).Nodup
   range : ∀ t ∈ acc.1.flatMap Core.tagList, k ≤ t ∧ t < acc.2.2.2
   le : k ≤ acc.2.2.2
@@ -525,7 +590,7 @@ theorem fold_ok (env : Env) (fuel k : Nat) {ps : List Pat} :
       refine ⟨fun c hc => ?_, ?_, fun t ht => ?_, ?_⟩
       · rcases List.mem_append.mp hc with h | h
         · exact hi.ok c h
-        · simp only [List.mem_singleton] at h; subst h; exact ⟨hq.sets, hq.stars⟩
+        · simp only [List.mem_singleton] at h; subst h; exact ⟨hq.sets, hq.nonempty, hq.stars⟩
       · simp only [List.flatMap_append, List.flatMap_singleton]
         refine List.nodup_append.mpr ⟨hi.nodup, hq.nodup, fun a ha b hb hab => ?_⟩
         have := hi.range a ha
@@ -573,21 +638,26 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
     (rep = true → (patFacts env p).tagged = false) ∧ ∀ k, ExpOk env fuel k p := by
   induction hwf with
   | lit =>
-    refine ⟨fun _ => (by rw [patFacts]), fun k => expOk_of_untagged ?_ ?_ ?_ ?_⟩
+    refine ⟨fun _ => (by rw [patFacts]), fun k => expOk_of_untagged ?_ ?_ ?_ ?_ ?_⟩
     · rw [expand]; exact lit_untagged _
     · rw [expand]; exact lit_sets _
+    · rw [expand]; exact lit_nonempty _
     · rw [expand]
     · rw [patFacts]
   | range h =>
-    refine ⟨fun _ => (by rw [patFacts]; rfl), fun k => expOk_of_untagged ?_ ?_ ?_ ?_⟩
+    refine ⟨fun _ => (by rw [patFacts]; rfl), fun k => expOk_of_untagged ?_ ?_ ?_ ?_ ?_⟩
     · rw [expand]; trivial
     · rw [expand]; intro s hs; simp only [Core.sets, List.mem_singleton] at hs; subst hs; exact rangeSet_ok h
+    · rw [expand]; intro s hs; simp only [Core.sets, List.mem_singleton] at hs; subst hs
+      exact charSet_mem_of_ok_ne_nil (rangeSet_ok h) (rangeSet_ne_nil h)
     · rw [expand]
     · rw [patFacts]; rfl
   | cls h =>
-    refine ⟨fun _ => (by rw [patFacts, h]; rfl), fun k => expOk_of_untagged ?_ ?_ ?_ ?_⟩
+    refine ⟨fun _ => (by rw [patFacts, h]; rfl), fun k => expOk_of_untagged ?_ ?_ ?_ ?_ ?_⟩
     · rw [expand, h]; trivial
     · rw [expand, h]; intro s hs; simp only [Core.sets, List.mem_singleton] at hs; subst hs; exact henv.class h
+    · rw [expand, h]; intro s hs; simp only [Core.sets, List.mem_singleton] at hs; subst hs
+      exact charSet_mem_of_ok_ne_nil (henv.class h) (henv.class_ne_nil h)
     · rw [expand, h]
     · rw [patFacts, h]; rfl
   | @pat rep n P hc hl hrep =>
@@ -595,8 +665,9 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
     have hf : patFacts env (.name n) = { P.facts with depth := P.facts.depth + 1 } := by rw [patFacts, hc, hl]
     have he : ∀ k, expand env fuel k (.name n) = ⟨P.core.shift k, P.checks.map (·.shift k), [], k + P.facts.caps⟩ := by
       intro k; rw [expand, hc, hl]
-    refine ⟨fun h => (by rw [hf]; exact hrep h), fun k => ⟨?_, ?_, ?_, ?_, ?_, ?_⟩⟩
+    refine ⟨fun h => (by rw [hf]; exact hrep h), fun k => ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩
     · rw [he]; intro s hs; rw [shift_sets] at hs; exact hP.sets s hs
+    · rw [he]; intro s hs; rw [shift_sets] at hs; exact hP.nonempty s hs
     · rw [he]; exact (shift_starsUntagged k _).mpr hP.stars
     · rw [he, shift_tagList]; exact hP.nodup.map (· + k) (fun a b h e => h (by omega))
     · rw [he, shift_tagList]; intro t ht
@@ -612,8 +683,9 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
     have he : ∀ k, expand env fuel k (.group p) = expand env fuel k p := fun k => by rw [expand]
     refine ⟨fun h => (by rw [hf]; exact ih1 h), fun k => ?_⟩
     have := ih2 k
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp only [he, hf]
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp only [he, hf]
     · exact this.sets
+    · exact this.nonempty
     · exact this.stars
     · exact this.nodup
     · exact this.range
@@ -627,8 +699,9 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
         (expand env fuel k (.opt p)).next = (expand env fuel k p).next := fun k => by rw [expand]; exact ⟨rfl, rfl⟩
     refine ⟨fun h => (by rw [hf.2]; exact ih1 h), fun k => ?_⟩
     have := ih2 k
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp only [(he k).1, (he k).2, hf.1, hf.2]
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp only [(he k).1, (he k).2, hf.1, hf.2]
     · exact this.sets
+    · exact this.nonempty
     · exact this.stars
     · exact this.nodup
     · exact this.range
@@ -642,9 +715,10 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
     refine ⟨fun _ => (by rw [hf.2]; exact ht), fun k => ?_⟩
     have := ih2 k
     have hu := this.untagged ht
-    refine expOk_of_untagged ?_ ?_ ?_ ?_
+    refine expOk_of_untagged ?_ ?_ ?_ ?_ ?_
     · rw [expand]; exact hu
     · rw [expand]; exact this.sets
+    · rw [expand]; exact this.nonempty
     · rw [expand]; simp only; rw [this.next, this.caps0 ht]; rfl
     · rw [hf.1]; exact this.caps0 ht
   | @count _ p lo hi _ _ ih =>
@@ -656,9 +730,10 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
     refine ⟨fun _ => hfacts.1, fun k => ?_⟩
     have := ih2 k
     have hu := this.untagged ht
-    refine expOk_of_untagged ?_ ?_ ?_ hfacts.2
+    refine expOk_of_untagged ?_ ?_ ?_ ?_ hfacts.2
     · rw [expand]; exact count_untagged hu lo hi
     · rw [expand]; intro s hs; exact this.sets s (count_sets _ lo hi s hs)
+    · rw [expand]; intro s hs; exact this.nonempty s (count_sets _ lo hi s hs)
     · rw [expand]; simp only; rw [this.next, h0]; rfl
   | @cap x p r _ ih =>
     obtain ⟨_, ih2⟩ := ih
@@ -670,8 +745,9 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
     have he : (expand env fuel k (.cap x p r)).core = .tag k (expand env fuel (k + 1) p).core ∧
         (expand env fuel k (.cap x p r)).next = (expand env fuel (k + 1) p).next := by
       rcases r with _ | ⟨lo, hi⟩ <;> rw [expand] <;> exact ⟨rfl, rfl⟩
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [he.1]; exact this.sets
+    · rw [he.1]; exact this.nonempty
     · rw [he.1]; exact this.stars
     · rw [he.1]
       refine List.nodup_cons.mpr ⟨fun h => ?_, this.nodup⟩
@@ -691,11 +767,14 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
       simp only [List.any_eq_false, List.mem_map, Bool.not_eq_true]
       rintro _ ⟨p, hp, rfl⟩; exact (ih p hp).1 h
     · obtain ⟨hinv, hnext⟩ := fold_parts env fuel k ps hih
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> try (rw [expand_seq]; dsimp only)
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> try (rw [expand_seq]; dsimp only)
       · intro s hs
         obtain ⟨c, hc, hs⟩ := seqs_sets _ s hs
         exact (hinv.ok c hc).1 s hs
-      · exact seqs_stars _ fun c hc => (hinv.ok c hc).2
+      · intro s hs
+        obtain ⟨c, hc, hs⟩ := seqs_sets _ s hs
+        exact (hinv.ok c hc).2.1 s hs
+      · exact seqs_stars _ fun c hc => (hinv.ok c hc).2.2
       · rw [seqs_tagList]; exact hinv.nodup
       · rw [seqs_tagList]; exact hinv.range
       · rw [hnext, hfc.1, List.map_map]; rfl
@@ -710,11 +789,14 @@ theorem expand_ok (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p : 
       simp only [List.any_eq_false, List.mem_map, Bool.not_eq_true]
       rintro _ ⟨p, hp, rfl⟩; exact (ih p hp).1 h
     · obtain ⟨hinv, hnext⟩ := fold_parts env fuel k ps hih
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> try (rw [expand_alt]; dsimp only)
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> try (rw [expand_alt]; dsimp only)
       · intro s hs
         obtain ⟨c, hc, hs⟩ := alts_sets _ s hs
         exact (hinv.ok c hc).1 s hs
-      · exact alts_stars _ fun c hc => (hinv.ok c hc).2
+      · intro s hs
+        obtain ⟨c, hc, hs⟩ := alts_sets _ s hs
+        exact (hinv.ok c hc).2.1 s hs
+      · exact alts_stars _ fun c hc => (hinv.ok c hc).2.2
       · rw [alts_tagList]; exact hinv.nodup
       · rw [alts_tagList]; exact hinv.range
       · rw [hnext, hfc.1, List.map_map]; rfl
@@ -1131,7 +1213,7 @@ theorem expand_bound (env : Env) (fuel : Nat) (henv : EnvOk env) {rep : Bool} {p
     intro k
     obtain ⟨xs, hp, h1, h2⟩ := expand_parts env fuel k ps
     have hinv := (fold_parts env fuel k ps fun p hp => (expand_ok env fuel henv (hps p hp)).2).1
-    have hst : ∀ c ∈ xs.map (·.core), c.StarsUntagged := fun c hc => (hinv.ok c (h1 ▸ hc)).2
+    have hst : ∀ c ∈ xs.map (·.core), c.StarsUntagged := fun c hc => (hinv.ok c (h1 ▸ hc)).2.2
     have hnd : ((xs.map (·.core)).flatMap Core.tagList).Nodup := h1 ▸ hinv.nodup
     rw [patFacts_seq, seqFacts_bound, expand_seq]
     dsimp only
@@ -1206,7 +1288,7 @@ theorem loadPat_ok {env : Env} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {b
     cases h
     simp only [hc, ite_true] at *
     have := hexp 1
-    refine ⟨this.sets, this.stars, ?_, ?_, fun ht => by simp at ht, within_tag (hlong 1),
+    refine ⟨this.sets, this.nonempty, this.stars, ?_, ?_, fun ht => by simp at ht, within_tag (hlong 1),
       fun ht => by simp at ht, fun k lo hi hm => ?_, ?_⟩
     · refine List.nodup_cons.mpr ⟨fun h => ?_, this.nodup⟩
       have := this.range 0 h; omega
@@ -1250,7 +1332,7 @@ theorem loadPat_ok {env : Env} {fuel : Nat} {tbl tbl' : KState} {spent : Nat} {b
     have hnil : conds = [] := by simpa using hc
     simp only [hc] at *
     have := hexp 0
-    refine ⟨this.sets, this.stars, this.nodup, fun t ht => ?_, fun ht => ?_, hlong 0, fun ht => ?_, hrng 0, ?_⟩
+    refine ⟨this.sets, this.nonempty, this.stars, this.nodup, fun t ht => ?_, fun ht => ?_, hlong 0, fun ht => ?_, hrng 0, ?_⟩
     · have h1 := this.range t ht; have h2 := this.next; simp only; omega
     · simp only [Bool.or_false] at ht; simpa using this.caps0 ht
     · simp only [Bool.or_false] at ht

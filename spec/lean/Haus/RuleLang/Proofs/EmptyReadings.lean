@@ -21,10 +21,10 @@ case: `2ⁿ` sequences before, one now).
 The hypothesis that every set has a character (`Core.SetsNonempty`) is
 needed: with an empty set, `({c: ""} | "") X` reads no text at all, so it
 is unambiguous, though its first part has two empty readings. Loading never
-builds an empty set (every literal, range and built-in class has a
-character, and the grammar gives a `chars` definition at least one item),
-but the loader's invariants (`Proofs.LoadPatterns`, `CharSet.Ok`) don't
-record it.
+builds an empty set (`loadClass` rejects an empty item list, and every
+literal, range and built-in class has a character), and `Proofs.LoadPatterns`
+/ `Proofs.EndToEnd` (`load_masked_eq`) discharge `Core.SetsNonempty` end to
+end from `load`.
 -/
 
 namespace Haus.RuleLang

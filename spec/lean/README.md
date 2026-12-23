@@ -23,7 +23,7 @@ and a reference parser that computes it.
 | [`Haus/Time/`](Haus/Time) | std/time ([`std/time.md`](../std/time.md)): checked by the rule engine on the live schema [`std/time.schema.haus`](../std/time.schema.haus) (`Check.lean`); the rules as Lean definitions (`Spec.lean`) and what valid values guarantee: one spelling per value, zone names that stay in the tz database, durations that fit, the calendar |
 | [`Haus/Schema/`](Haus/Schema) | Decoding with a schema (spec §15): resolved types, exact float rounding and spelling, the reference decoder and encoder, the rules they follow, and the round trip |
 | [`Haus/SchemaFile/`](Haus/SchemaFile) | Schema files (spec §14): types as written, a reader for `.schema.haus` text, the checker of §14's static rules, instances of generic types and their resolved types (`load`: text to the environment decoding reads); the proofs that a checked file has finitely many instances (§9.10, with a bound) and that decoding with what `load` returns never fails because of the schema |
-| [`Haus/Schema/Secrets.lean`](Haus/Schema/Secrets.lean) | Encoding a secret (spec §15): refused without `revealSecrets` (`cannot-encode` at the first secret, `secretAt`), written in full with it (`encodeWith`) |
+| [`Haus/Schema/Secrets.lean`](Haus/Schema/Secrets.lean) | Encoding a secret (spec §15): refused without `revealSecrets` (`cannot-encode` at the first secret, `secretAt`), written in full with it (`encodeWith`), and completeness (`secretAt_none_noSecret`, `encodeWith_no_secret_leak`: no secret in a decoded value can slip past `secretAt` and leak without `revealSecrets`) |
 | [`Haus/Schema/Codec.lean`](Haus/Schema/Codec.lean) | Codecs (spec §13.4): a codec as a check on the value the schema decoded, and the laws of §13.4 proven once for every codec |
 | [`Haus/Version.lean`](Haus/Version.lean) | Versions (spec §10): `Extends old new`, with the JSON mappings, the hash, the default limits and the error codes |
 | [`Haus/Json/`](Haus/Json) | The JSON mappings (spec §16): JSON as data and as text, base64 and hex, the JSON import, self-describing and schema-based JSON, and the proofs that they round-trip and are unique, that naming a record case's record changes nothing, that an older reader reads a newer writer's JSON (§13.3), and that the readers return no duplicate keys |
@@ -748,11 +748,12 @@ automaton of an `s is p` (`c.auto.run c.tags`, inside `runIs`), a tag rule's
 
 | Theorem | Says | Hypotheses |
 |---|---|---|
-| `load_patterns` (EndToEnd) | Every compiled `s is p` is the automaton of a core (`IsC.Ok`): no tag inside a repetition, every range of every set from a character low to high, tags distinct and below the tag count `run` is given, not ambiguous; since phase 4 the same for the tag clause's pattern (`CType.HasPat`), and every capture range it checks is on a capture of at most 18 characters | — |
+| `load_patterns` (EndToEnd) | Every compiled `s is p` is the automaton of a core (`IsC.Ok`): no tag inside a repetition, every range of every set from a character low to high, every set non-empty (`Core.SetsNonempty`), tags distinct and below the tag count `run` is given, not ambiguous; since phase 4 the same for the tag clause's pattern (`CType.HasPat`), and every capture range it checks is on a capture of at most 18 characters | — |
 | `load_kinds` (EndToEnd) | Every compiled condition expression is `HasKind … .bool` with the functions evaluation calls (`R.fns`) | — (until phase 4: the file's text literals within the string limit, `Def.LitsOk`) |
 | `load_agreeFns` (EndToEnd) | `R.fns` is `env.fns` of definitions with each name once, and `AgreeFns env R.fns` | — |
 | `load_run_iff` (EndToEnd) | For every loaded `s is p` there is a core `e` with `c.auto = e.auto` and `c.auto.run c.tags w ≠ none ↔ Accepts e w`; the same for the tag clause's pattern | — |
 | `load_captures` (EndToEnd) | … and `Unambiguous e.numbered`, and the captures `run` reports are those of the one reading (`capsOf c.tags u`) | — |
+| `load_masked_eq` (EndToEnd) | … and `e.SetsNonempty`, so `c.auto.masked = c.auto.ambiguous` and `c.auto.masked = false` unconditionally for every pattern `load` accepts | — |
 | `scopePat_wf`, `expand_ok`, `loadPat_ok` (LoadPatterns) | Step 3's scoping gives `PatWF`; expanding such a pattern gives a well-formed core with tags `k … next − 1`, each once, `next − k` its count of captures and markers; named patterns are stored that way (`EnvOk`) | — |
 | `kindOf_hasKind`, `scopePat_table`, `agreeFns` (LoadKinds) | `kindOf` accepting gives `HasKind` with `Env.fns`, and keeps its table of checked calls valid (`TableOk`); with each name once, `Env.fns` agrees with `Env.fn?` | text literals within the limit |
 | `loadType_steps` (LoadLoops), `loadType_ok`, `loadDefs_ok`, `load_spec` (Loaded) | Steps 3 and 6 of `loadType`, read off its loops (`forIn_inv`); every type's rule well formed (`CType.Ok`); the definitions keep `EnvOk` | — |
@@ -1043,10 +1044,10 @@ The plain pair search (`ambiguous`) stays the specification. New:
 Why `SetsNonempty`: with an empty set, `({c: ""} | "") X` reads no text and
 is unambiguous by §5.5, yet its first part has two empty readings, and in
 `("a" | "a") X` the test `T(p) ∧ T(q)` stops at the pair of the two `"a"`
-on the target `X`, which no text reaches. Loading never builds an empty set (the grammar
-gives a `chars` definition at least one item), but `CharSet.Ok` in
-`Proofs.LoadPatterns` doesn't record it, so the theorems take it as a
-hypothesis. Not proven: that the core's `N`, `P`, `R` are those `useCost`
+on the target `X`, which no text reaches. `loadClass` rejects an empty item
+list, `Entry.Ok` / `PatEntry.Ok` / `IsC.Ok` carry non-emptiness, and
+`load_masked_eq` (`EndToEnd`) discharges `Core.SetsNonempty` end to end from
+`load`. Not proven: that the core's `N`, `P`, `R` are those `useCost`
 computes without expanding (so the constant on `useCost` itself, expected
 about 4: the core's nodes are up to about twice the pattern's); the meets
 rows (the model doesn't build them by atoms); the spec note's "one tag
