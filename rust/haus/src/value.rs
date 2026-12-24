@@ -269,6 +269,7 @@ impl From<bool> for Value {
 }
 
 /// A string, within the string limit ([`Text::new`]).
+#[allow(unknown_lints, clippy::try_from_instead_of_from_str)]
 impl TryFrom<&str> for Value {
     type Error = ValueError;
     fn try_from(s: &str) -> Result<Value, ValueError> {
@@ -682,6 +683,7 @@ impl PartialEq<String> for Text {
     }
 }
 
+#[allow(unknown_lints, clippy::try_from_instead_of_from_str)]
 impl TryFrom<&str> for Text {
     type Error = ValueError;
     fn try_from(s: &str) -> Result<Text, ValueError> {

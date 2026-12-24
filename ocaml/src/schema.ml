@@ -442,6 +442,75 @@ let check ?(package : (string * string) option) ?(prelude = false) ?(lenient = f
           v.alts
   in
   if not lenient then List.iter (fun d -> dups d.body) local_defs;
+  let check_expanded (d : def) =
+    let pos = typos d in
+    let nodes = ref 0 in
+    let binds = ref 0 in
+    let seen_rec = ref [] in
+    let seen_var = ref [] in
+    let bump () =
+      incr nodes;
+      if !nodes > 65536 then fail pos "type-too-deep" "type expands to more than 65536 nodes"
+    in
+    let stack = ref [ (d.body, 0, empty_env) ] in
+    while !stack <> [] do
+      match !stack with
+      | [] -> ()
+      | (e, depth, env) :: rest -> (
+          stack := rest;
+          if depth > 256 then fail pos "type-too-deep" "type expands deeper than 256 levels";
+          match e with
+          | Par i ->
+              if i < Array.length env then
+                let c = env.(i) in
+                stack := (c.ce, depth, c.cenv) :: !stack
+          | Builtin (_, args) ->
+              bump ();
+              List.iter (fun a -> stack := (a, depth + 1, env) :: !stack) args
+          | Ref (t, args) ->
+              if t.prelude then (
+                bump ();
+                List.iter (fun a -> stack := (a, depth + 1, env) :: !stack) args)
+              else if t.arity > 0 && List.length args = t.arity && !binds < 512 then (
+                match t.body with
+                | Builtin _ | Ref _ | Par _ ->
+                    incr binds;
+                    let nenv = Array.of_list (List.map (fun a -> { ce = a; cenv = env }) args) in
+                    stack := (t.body, depth, nenv) :: !stack
+                | Rec _ | Var _ -> bump ())
+              else bump ()
+          | Rec r -> (
+              match List.assq_opt r !seen_rec with
+              | Some prev when prev >= depth -> ()
+              | prev ->
+                  if prev = None then bump ();
+                  seen_rec := (r, depth) :: !seen_rec;
+                  List.iter
+                    (function
+                      | RField f -> stack := (f.fty, depth + 1, env) :: !stack
+                      | RSpread (sd, _) ->
+                          List.iter
+                            (fun ((f : rfield), senv) -> stack := (f.fty, depth + 1, senv) :: !stack)
+                            (spread_fields sd))
+                    r.members)
+          | Var v -> (
+              match List.assq_opt v !seen_var with
+              | Some prev when prev >= depth -> ()
+              | prev ->
+                  if prev = None then bump ();
+                  seen_var := (v, depth) :: !seen_var;
+                  List.iter
+                    (function
+                      | RCase c -> List.iter (fun a -> stack := (a, depth + 1, env) :: !stack) c.cargs
+                      | RVSpread (sd, _) ->
+                          List.iter
+                            (fun ((c : rcase), senv) ->
+                              List.iter (fun a -> stack := (a, depth + 1, senv) :: !stack) c.cargs)
+                            (spread_cases sd))
+                    v.alts))
+    done
+  in
+  if not lenient then List.iter check_expanded local_defs;
   (* record cases (spec §15): one argument that is a record, a parameter of
      the definition never counting as one; a case whose record has a field
      _tag or _args has no schema-based JSON form (§16.3) *)
