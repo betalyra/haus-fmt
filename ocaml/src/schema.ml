@@ -452,31 +452,31 @@ let check ?(package : (string * string) option) ?(prelude = false) ?(lenient = f
       incr nodes;
       if !nodes > 65536 then fail pos "type-too-deep" "type expands to more than 65536 nodes"
     in
-    let stack = ref [ (d.body, 0, empty_env) ] in
+    let stack = ref [ (d.body, 0, empty_env, [ d ]) ] in
     while !stack <> [] do
       match !stack with
       | [] -> ()
-      | (e, depth, env) :: rest -> (
+      | (e, depth, env, active) :: rest -> (
           stack := rest;
           if depth > 256 then fail pos "type-too-deep" "type expands deeper than 256 levels";
           match e with
           | Par i ->
               if i < Array.length env then
                 let c = env.(i) in
-                stack := (c.ce, depth, c.cenv) :: !stack
+                stack := (c.ce, depth, c.cenv, active) :: !stack
           | Builtin (_, args) ->
               bump ();
-              List.iter (fun a -> stack := (a, depth + 1, env) :: !stack) args
+              List.iter (fun a -> stack := (a, depth + 1, env, active) :: !stack) args
           | Ref (t, args) ->
               if t.prelude then (
                 bump ();
-                List.iter (fun a -> stack := (a, depth + 1, env) :: !stack) args)
-              else if t.arity > 0 && List.length args = t.arity && !binds < 512 then (
+                List.iter (fun a -> stack := (a, depth + 1, env, active) :: !stack) args)
+              else if t.arity > 0 && List.length args = t.arity && !binds < 512 && not (List.memq t active) then (
                 match t.body with
                 | Builtin _ | Ref _ | Par _ ->
                     incr binds;
                     let nenv = Array.of_list (List.map (fun a -> { ce = a; cenv = env }) args) in
-                    stack := (t.body, depth, nenv) :: !stack
+                    stack := (t.body, depth, nenv, t :: active) :: !stack
                 | Rec _ | Var _ -> bump ())
               else bump ()
           | Rec r -> (
@@ -487,10 +487,10 @@ let check ?(package : (string * string) option) ?(prelude = false) ?(lenient = f
                   seen_rec := (r, depth) :: !seen_rec;
                   List.iter
                     (function
-                      | RField f -> stack := (f.fty, depth + 1, env) :: !stack
+                      | RField f -> stack := (f.fty, depth + 1, env, active) :: !stack
                       | RSpread (sd, _) ->
                           List.iter
-                            (fun ((f : rfield), senv) -> stack := (f.fty, depth + 1, senv) :: !stack)
+                            (fun ((f : rfield), senv) -> stack := (f.fty, depth + 1, senv, active) :: !stack)
                             (spread_fields sd))
                     r.members)
           | Var v -> (
@@ -501,11 +501,11 @@ let check ?(package : (string * string) option) ?(prelude = false) ?(lenient = f
                   seen_var := (v, depth) :: !seen_var;
                   List.iter
                     (function
-                      | RCase c -> List.iter (fun a -> stack := (a, depth + 1, env) :: !stack) c.cargs
+                      | RCase c -> List.iter (fun a -> stack := (a, depth + 1, env, active) :: !stack) c.cargs
                       | RVSpread (sd, _) ->
                           List.iter
                             (fun ((c : rcase), senv) ->
-                              List.iter (fun a -> stack := (a, depth + 1, senv) :: !stack) c.cargs)
+                              List.iter (fun a -> stack := (a, depth + 1, senv, active) :: !stack) c.cargs)
                             (spread_cases sd))
                     v.alts))
     done

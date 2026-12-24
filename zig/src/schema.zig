@@ -1348,8 +1348,8 @@ const Checker = struct {
         }
     }
 
-    fn checkExpandedType(c: *Checker, root: *const Expr, at: u32) Error!void {
-        const Bind = struct { args: []const *Expr, parent: ?*const @This() };
+    fn checkExpandedType(c: *Checker, root_def: *const Def, root: *const Expr, at: u32) Error!void {
+        const Bind = struct { def: *const Def, args: []const *Expr, parent: ?*const @This() };
         const Frame = struct { e: *const Expr, depth: u32, env: ?*const Bind };
         var stack: std.ArrayList(Frame) = .empty;
         defer stack.deinit(c.gpa);
@@ -1389,14 +1389,22 @@ const Checker = struct {
                                 if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
                                 for (n.args) |a| try stack.append(c.gpa, .{ .e = a, .depth = cur.depth + 1, .env = cur.env });
                             } else if (d.params.len > 0 and n.args.len == d.params.len and binds.items.len < 512) {
-                                // Follow non-recursive generic alias wrappers (e.g. W0 (Array^100 a))
-                                // without expanding recursive type bodies past records/variants.
+                                // Follow non-recursive generic alias wrappers (e.g. W0 (Array^100 a));
+                                // stop if `d` is already active on this chain (recursive generic).
+                                var active = d == root_def;
+                                var cur_b = cur.env;
+                                while (!active and cur_b != null) : (cur_b = cur_b.?.parent) {
+                                    if (cur_b.?.def == d) active = true;
+                                }
                                 const body = d.body.strip();
-                                if (body.kind == .name or body.kind == .param) {
+                                if (!active and (body.kind == .name or body.kind == .param)) {
                                     const b = try c.gpa.create(Bind);
-                                    b.* = .{ .args = n.args, .parent = cur.env };
+                                    b.* = .{ .def = d, .args = n.args, .parent = cur.env };
                                     try binds.append(c.gpa, b);
                                     try stack.append(c.gpa, .{ .e = body, .depth = cur.depth, .env = b });
+                                } else {
+                                    nodes += 1;
+                                    if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
                                 }
                             } else {
                                 nodes += 1;
@@ -1868,10 +1876,10 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
     for (s.defs) |d| try c.resolveDef(d);
     try c.checkSpreadCycles();
     for (s.defs) |d| try c.expandAll(d.body);
-    for (s.defs) |d| try c.checkExpandedType(d.body, d.at);
     for (s.defs) |d| _ = c.defHead(d) catch |e| try c.deferError(e);
     for (s.defs) |d| c.classifyCases(d.body);
     c.checkGrowing() catch |e| try c.deferError(e);
+    for (s.defs) |d| try c.checkExpandedType(d, d.body, d.at);
     for (s.defs) |d| try c.jsonFormWarnings(d.body);
 
     // The rules (spec/rules.md §8), once the types are resolved.
