@@ -69,6 +69,7 @@ import type { GenFile, Rng } from "./rule-gen.ts"
 export const HOSTILE = [
   "fn-cond", "fn-range", "fn-named", "fn-tag", "fn-unused", "fn-kinds", "pat-1024", "pat-256", "nest-128", "deep-text", "op-chain", "examples-64", "many-defs",
   "budget-uses", "budget-nodes", "wide-sets", "ambig-grid", "empty-readings", "big-numbers", "messages", "deep-chains",
+  "new-limits", "decimal-ext",
 ] as const
 export type Category = (typeof HOSTILE)[number]
 
@@ -966,6 +967,44 @@ function deepChains(f: File): void {
   }
 }
 
+// ── pre-release limits & extreme Decimal comparisons ─────────
+
+function newLimits(f: File): void {
+  const { r } = f
+  switch (r.int(4)) {
+    case 0: {
+      const d = r.pick([128, 129, 2500])
+      const defs = ["type B0 = closed < B0 Int32 >"]
+      for (let i = 1; i <= d; i++) defs.push(`type B${i} = closed < B${i} B${i - 1} >`)
+      let bind = "x", ok = "1", bad = "0"
+      for (let i = 0; i <= d; i++) { bind = `B${i}(${bind})`; ok = `B${i}(${ok})`; bad = `B${i}(${bad})` }
+      f.defs.push(`${defs.join("\n")}\n  by "hostile"\n  where ${bind}: x > 0 otherwise "m"\n  ok ${ok}\n  bad ${bad}`)
+      return
+    }
+    case 1: {
+      const copies = r.pick([64, 65, 200])
+      const items = Array.from({ length: 64 }, (_, i) => `"${String.fromCharCode(0x100 + i * 2)}"`).join(" | ")
+      f.defs.push(`chars c0 = ${items}`, `chars c1 = ${Array(copies).fill("c0").join(" | ")}`)
+      return stringType(f, "T0", ["s is c1"], ["Ā", "!"])
+    }
+    case 2: {
+      const n = r.pick([32, 33, 200])
+      const ps = Array.from({ length: n }, (_, i) => `p${i}`).join(", ")
+      const args = Array.from({ length: n }, () => "len(s)").join(", ")
+      f.defs.push(`fn f(${ps}) = p0`)
+      return stringType(f, "T0", [`f(${args}) > 0`], ["a", ""])
+    }
+    default: {
+      const n = r.pick([256, 257, 1000])
+      return stringType(f, "T0", Array(n).fill('s is "a"'), ["a", "b"])
+    }
+  }
+}
+
+function decimalExt(f: File): void {
+  f.defs.push(`type T0 = closed < T0 Decimal Decimal >\n  by "hostile"\n  where T0(a, b):\n    a <= b otherwise "order"\n  ok T0(1, 2)\n  bad T0(2, 1)`)
+}
+
 // ── files ────────────────────────────────────────────────────
 
 const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
@@ -990,6 +1029,8 @@ const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
   "big-numbers": bigNumbers,
   messages,
   "deep-chains": deepChains,
+  "new-limits": newLimits,
+  "decimal-ext": decimalExt,
 }
 
 /** One worst-case file of a category. */

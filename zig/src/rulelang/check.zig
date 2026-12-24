@@ -38,6 +38,9 @@ pub const limits = struct {
     pub const captures = 32;
     pub const integer_digits = 18;
     pub const condition_nodes = 4096;
+    pub const is_per_clause = 256;
+    pub const fn_params = 32;
+    pub const chars_runs = 4096;
     pub const depth = 128;
     pub const examples = 64;
     /// `len(x)`: the string limit of core §7.
@@ -313,18 +316,28 @@ const Loader = struct {
         try l.define(d.name, d.at, .chars, l.charsets.items.len);
         var ranges: std.ArrayList(glushkov.Range) = .empty;
         defer ranges.deinit(l.gpa);
+        var runs: usize = 0;
         for (d.items) |item| switch (item.data) {
             .char => |t| {
                 const cp = oneCodePoint(t) orelse return l.invalid(item.at, "a character set's item is one character, a range or a character set", .{});
+                runs +|= 1;
+                if (runs > limits.chars_runs) return l.tooLarge(d.at, "character set {s} expands to more than {d} runs", .{ d.name, limits.chars_runs });
                 try ranges.append(l.gpa, .{ .lo = cp, .hi = cp });
             },
-            .range => |r| try ranges.append(l.gpa, try l.charRange(item.at, r.lo, r.hi)),
+            .range => |r| {
+                const rr = try l.charRange(item.at, r.lo, r.hi);
+                runs +|= 1;
+                if (runs > limits.chars_runs) return l.tooLarge(d.at, "character set {s} expands to more than {d} runs", .{ d.name, limits.chars_runs });
+                try ranges.append(l.gpa, rr);
+            },
             .name => |n| {
                 const set = glushkov.builtin.byName(n) orelse blk: {
                     const ref = l.before(n) orelse return l.invalid(item.at, "{s} is not a character set defined before", .{n});
                     if (ref.kind != .chars) return l.invalid(item.at, "{s} is not a character set", .{n});
                     break :blk l.charsets.items[ref.index];
                 };
+                runs +|= set.ranges.len;
+                if (runs > limits.chars_runs) return l.tooLarge(d.at, "character set {s} expands to more than {d} runs", .{ d.name, limits.chars_runs });
                 try ranges.appendSlice(l.gpa, set.ranges);
             },
         };
@@ -371,6 +384,7 @@ const Loader = struct {
             else => {},
         };
         var f: Fn = .{ .def = d, .order = l.order, .callees = callees };
+        if (d.params.len > limits.fn_params) return l.tooLarge(d.at, "function {s} has more than {d} parameters", .{ d.name, limits.fn_params });
         try l.fnCounts(&f);
         try l.fns.append(l.gpa, f);
     }
@@ -1245,9 +1259,27 @@ const TypeCheck = struct {
                 try uses.append(l.gpa, .{ .at = tc.pattern.at, .size = s });
             },
             .case => |c| {
+                const bd = blk: {
+                    const depths = try l.gpa.alloc(u32, c.binder.nodes.len);
+                    defer l.gpa.free(depths);
+                    var best: u32 = 0;
+                    for (c.binder.nodes, 0..) |bn, idx| {
+                        var md: u32 = 0;
+                        for (bn.subs) |s| if (s == .nested) {
+                            md = @max(md, depths[s.nested] + 1);
+                        };
+                        depths[idx] = md;
+                        best = @max(best, md);
+                    }
+                    break :blk best;
+                };
+                if (bd > limits.depth) return l.tooLarge(cs.clause.at, "binder nested deeper than {d} levels", .{limits.depth});
                 var nodes: u64 = 0;
+                var is_count: usize = 0;
                 for (cs.conds.items, c.conds) |st, cond| switch (st) {
                     .is => |is| {
+                        is_count += 1;
+                        if (is_count > limits.is_per_clause) return l.tooLarge(cond.at, "more than {d} 'is' conditions in one clause", .{limits.is_per_clause});
                         const s = try l.patternSize(&is.ps, .{});
                         nodes +|= s.cond_nodes;
                         try uses.append(l.gpa, .{ .at = cond.form.is.pattern.at, .size = s });

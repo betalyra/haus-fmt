@@ -1258,10 +1258,22 @@ impl<'a> Loader<'a> {
             Type::Builtin(b) => b.name().into(),
             Type::Time(name) => (*name).into(),
             Type::Param(name) => format!("'{name}"),
-            Type::Array(item) => format!("Array({})", self.key(item)),
-            Type::Map(value) => format!("Map({})", self.key(value)),
-            Type::Maybe(item) => format!("Maybe({})", self.key(item)),
-            Type::Secret(item) => format!("Secret({})", self.key(item)),
+            Type::Array(item) => {
+                let k = format!("Array({})", self.key(item));
+                self.shape_key(k)
+            }
+            Type::Map(value) => {
+                let k = format!("Map({})", self.key(value));
+                self.shape_key(k)
+            }
+            Type::Maybe(item) => {
+                let k = format!("Maybe({})", self.key(item));
+                self.shape_key(k)
+            }
+            Type::Secret(item) => {
+                let k = format!("Secret({})", self.key(item));
+                self.shape_key(k)
+            }
             Type::Ref(id) => format!("#{}", id.0),
             Type::Record(r) => {
                 if let Some((_, key)) = self.records.get(&Arc::as_ptr(r)) {
@@ -1328,6 +1340,7 @@ impl<'a> Loader<'a> {
             State::New => self.state[id.0] = State::Busy,
         }
         let def = &self.units[u].file.types[d];
+        let def_pos = def.pos;
         let ty = def.ty.clone();
         let env: Vec<(String, Type)> = def.params.iter().cloned().zip(self.instances[id.0].args.clone()).collect();
         let (body, stream) = match &ty {
@@ -1344,6 +1357,7 @@ impl<'a> Loader<'a> {
             },
             ty => (self.eval(u, ty, &env)?, false),
         };
+        check_expanded_type(&body, u, def_pos)?;
         let inst = &mut self.instances[id.0];
         inst.body = body;
         inst.stream = stream;
@@ -1862,6 +1876,109 @@ impl Resolved<'_> {
             _ => Arg::Other,
         }
     }
+}
+
+const MAX_EXPANDED_TYPE_DEPTH: usize = 256;
+const MAX_EXPANDED_TYPE_NODES: usize = 65_536;
+
+fn check_expanded_type(root: &Type, u: usize, pos: usize) -> Result<(), Fail> {
+    let mut stack = vec![(root, 0usize)];
+    let mut seen_rec: HashMap<*const Record, usize> = HashMap::new();
+    let mut seen_vrt: HashMap<*const Variant, usize> = HashMap::new();
+    let mut nodes = 0usize;
+    while let Some((t, depth)) = stack.pop() {
+        if depth > MAX_EXPANDED_TYPE_DEPTH {
+            return fail(
+                u,
+                pos,
+                Code::TypeTooDeep,
+                format!("type expands deeper than {MAX_EXPANDED_TYPE_DEPTH} levels"),
+            );
+        }
+        match t {
+            Type::Array(inner) | Type::Map(inner) | Type::Maybe(inner) | Type::Secret(inner) => {
+                nodes += 1;
+                if nodes > MAX_EXPANDED_TYPE_NODES {
+                    return fail(
+                        u,
+                        pos,
+                        Code::TypeTooDeep,
+                        format!("type expands to more than {MAX_EXPANDED_TYPE_NODES} nodes"),
+                    );
+                }
+                stack.push((inner, depth + 1));
+            }
+            Type::Record(r) => {
+                let ptr = Arc::as_ptr(r);
+                if let Some(&d) = seen_rec.get(&ptr) {
+                    if d >= depth {
+                        continue;
+                    }
+                } else {
+                    nodes += 1;
+                    if nodes > MAX_EXPANDED_TYPE_NODES {
+                        return fail(
+                            u,
+                            pos,
+                            Code::TypeTooDeep,
+                            format!("type expands to more than {MAX_EXPANDED_TYPE_NODES} nodes"),
+                        );
+                    }
+                }
+                seen_rec.insert(ptr, depth);
+                for f in &r.fields {
+                    stack.push((&f.ty, depth + 1));
+                }
+            }
+            Type::Variant(v) => {
+                let ptr = Arc::as_ptr(v);
+                if let Some(&d) = seen_vrt.get(&ptr) {
+                    if d >= depth {
+                        continue;
+                    }
+                } else {
+                    nodes += 1;
+                    if nodes > MAX_EXPANDED_TYPE_NODES {
+                        return fail(
+                            u,
+                            pos,
+                            Code::TypeTooDeep,
+                            format!("type expands to more than {MAX_EXPANDED_TYPE_NODES} nodes"),
+                        );
+                    }
+                }
+                seen_vrt.insert(ptr, depth);
+                for c in &v.cases {
+                    match &c.payload {
+                        Payload::None => {}
+                        Payload::Record(r) => {
+                            for f in &r.fields {
+                                stack.push((&f.ty, depth + 1));
+                            }
+                        }
+                        Payload::Named(inner) => stack.push((inner, depth + 1)),
+                        Payload::Positional(items) => {
+                            for it in items {
+                                stack.push((it, depth + 1));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                nodes += 1;
+                if nodes > MAX_EXPANDED_TYPE_NODES {
+                    return fail(
+                        u,
+                        pos,
+                        Code::TypeTooDeep,
+                        format!("type expands to more than {MAX_EXPANDED_TYPE_NODES} nodes"),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Shapes for Resolved<'_> {

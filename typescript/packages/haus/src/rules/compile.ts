@@ -29,6 +29,16 @@ const EXAMPLES = 6
 const LIMIT_NODES = 65_536
 const LIMIT_NESTING = 128
 const LIMIT_EXAMPLES = 64
+const LIMIT_FN_PARAMS = 32
+const LIMIT_IS_PER_CLAUSE = 256
+const LIMIT_CHARS_RUNS = 4096
+
+/** Nesting depth of a binder (rules.md §7.5): 0 for a flat binder, +1 per nested binder. */
+const binderDepth = (b: Binder): number => {
+  let max = 0
+  for (const s of b.subs) if (typeof s !== "string") max = Math.max(max, 1 + binderDepth(s))
+  return max
+}
 /**
  * The load cost of a schema's patterns (rules.md §7.8): the sum of N + P × (P + R) over the uses of every file it
  * loads (the entry, its imports, the standard modules and packages it reaches, each once).
@@ -583,7 +593,10 @@ function caseClause(args: readonly Arg[], c: Extract<Clause, { k: "case" }>, def
     return n === undefined ? [] : [[e.p.name, n] as const]
   }))
   const nodeCount = { n: 0 }
-  checkNesting(Math.max(0, ...c.conds.map((x) => exprDepth(x.e, defs))), defs)
+  checkNesting(Math.max(binderDepth(c.binder), ...c.conds.map((x) => exprDepth(x.e, defs))), defs)
+  if (c.conds.filter((x) => x.e.k === "is").length > LIMIT_IS_PER_CLAUSE) {
+    defer(defs, SIZE, "rule-too-large", `more than ${LIMIT_IS_PER_CLAUSE} 'is' conditions in one clause`)
+  }
   const steps = conditions(c.conds, scope, defs, { fallback: undefined, nodes: nodeCount, matches: { n: 0 }, bounds })
   if (nodeCount.n > LIMITS.nodes) defer(defs, SIZE, "rule-too-large", `conditions of more than ${LIMITS.nodes} nodes after inlining`)
   const readers = paths.map(reader)
@@ -720,7 +733,15 @@ function classRanges(item: Definition & { readonly k: "class" }, defs: Defs): re
     if (x.k === "range") return [charRange(x.lo, x.hi)]
     return CLASSES[x.name] ?? defs.classes.get(x.name) ?? invalid(`no character set ${x.name} defined before its use`)
   }
-  return unionRanges(item.items.map(one))
+  const parts: (readonly Range[])[] = []
+  let runs = 0
+  for (const x of item.items) {
+    const r = one(x)
+    runs += r.length
+    if (runs > LIMIT_CHARS_RUNS) throw new RuleError("rule-too-large", `chars ${item.name} expands to more than ${LIMIT_CHARS_RUNS} runs`)
+    parts.push(r)
+  }
+  return unionRanges(parts)
 }
 
 function define(item: Item, defs: Defs, runExamples: boolean): void {
@@ -737,6 +758,7 @@ function define(item: Item, defs: Defs, runExamples: boolean): void {
     case "fn": {
       if (new Set(item.params).size !== item.params.length) invalid(`a parameter of ${item.name} is named twice`)
       checkNames(item.body, (n) => item.params.includes(n), defs.fns, new Set(item.params))
+      if (item.params.length > LIMIT_FN_PARAMS) throw new RuleError("rule-too-large", `fn ${item.name} has more than ${LIMIT_FN_PARAMS} parameters`)
       const depth = depthForm(item.body, item.params, defs.fns, (p) => astDepth(p, defs))
       defs.fns.set(item.name, { params: item.params, body: item.body, size: sizeForm(item.body, item.params, defs.fns), depth })
       break

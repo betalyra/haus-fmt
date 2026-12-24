@@ -131,6 +131,7 @@ INVALID = {
     "duplicate-import": "Date is imported twice",
     "duplicate-tag-spread": "tag X appears twice (from ...B)",
     "duplicate-type": "type A is defined twice",
+    "expanded-depth-too-deep": "type expands deeper than 256 levels",
     "growing-array": "L passes its parameter a to itself inside a bigger type: instances could grow",
     "growing-mutual-recursion": "A passes its parameter a to B inside a bigger type, and it comes back (A → B → A)",
     "growing-self-recursion": "T passes its parameter a to itself inside a bigger type: instances could grow",

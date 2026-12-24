@@ -1835,6 +1835,20 @@ Case {
   expect: Err { code: "package-path" },
 },
 Case {
+  name: "package-manifest-is-a-fifo",
+  about: "a package's package.haus that is a FIFO is not opened (it would block)",
+  os: "unix",
+  files: [
+    File("app/a.schema.haus", "import @acme/orders@1 (Order)\ntype Root = { o: Order }"),
+    Fifo("vendor/orders/package.haus"),
+    File("vendor/orders/schema.haus", "type Order = Int"),
+  ],
+  root: "app/a.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/orders"] },
+  expect: Err { code: "package-path" },
+},
+Case {
   name: "relative-import-too-large",
   about: "P14: a schema file of 1 MiB and one byte is not read",
   files: [

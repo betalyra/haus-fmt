@@ -1590,6 +1590,7 @@ theorem loadType_work {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KStat
         · exact hI c hc
         · simp only [List.mem_singleton] at hc; subst hc; exact h1
       | case b conds =>
+        obtain ⟨_, _, hf⟩ := bind_ok hf
         obtain ⟨_, hn, hf⟩ := bind_ok hf
         obtain ⟨_, _, hf⟩ := bind_ok hf
         cases hf
@@ -1601,6 +1602,7 @@ theorem loadType_work {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KStat
           obtain ⟨body', msg'⟩ := cd
           cases body' with
           | is x p =>
+            obtain ⟨_, _, hg⟩ := bind_ok hg
             obtain ⟨u, g1, hg⟩ := bind_ok hg
             cases hg; cases u
             refine ⟨_, rfl, fun cd' hcd => ?_⟩

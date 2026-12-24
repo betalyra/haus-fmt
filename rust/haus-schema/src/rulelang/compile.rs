@@ -33,6 +33,9 @@ pub const MAX_NODES: u64 = 4096;
 pub const MAX_PATTERN_NODES: u64 = 65_536;
 pub const MAX_NESTING: u64 = 128;
 pub const MAX_EXAMPLES: usize = 64;
+pub const MAX_FN_PARAMS: usize = 32;
+pub const MAX_IS_PER_CLAUSE: usize = 256;
+pub const MAX_CHARS_RUNS: usize = 4096;
 /// The load cost of one schema (§7.8): 2²⁴, one budget for every file it loads.
 pub const MAX_LOAD_COST: u64 = 1 << 24;
 /// The load cost of std/time's patterns (§7.8): its types are built in and
@@ -540,19 +543,42 @@ impl<'a> Compiler<'a> {
     fn chars(&mut self, name: &Name, items: &[CharsItem], pos: usize) -> R<()> {
         self.taken(name)?;
         let mut ranges = vec![];
+        let mut runs: usize = 0;
         for item in items {
             match item {
                 CharsItem::Char(c) => {
                     let c = one_char(c, pos)? as u32;
+                    runs = runs.saturating_add(1);
+                    if runs > MAX_CHARS_RUNS {
+                        return too_large(pos, format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text));
+                    }
                     ranges.push((c, c));
                 }
                 CharsItem::Range(lo, hi) => {
                     let (lo, hi) = range_chars(lo, hi, pos)?;
+                    runs = runs.saturating_add(1);
+                    if runs > MAX_CHARS_RUNS {
+                        return too_large(pos, format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text));
+                    }
                     ranges.push((lo as u32, hi as u32));
                 }
                 CharsItem::Set(n) => match (Builtin::named(&n.text), self.names.get(&n.text)) {
-                    (Some(b), _) => ranges.extend(b.ranges()),
-                    (None, Some(Def::Class(j))) => ranges.extend(self.classes[*j].iter().copied()),
+                    (Some(b), _) => {
+                        let rs = b.ranges();
+                        runs = runs.saturating_add(rs.len());
+                        if runs > MAX_CHARS_RUNS {
+                            return too_large(pos, format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text));
+                        }
+                        ranges.extend(rs);
+                    }
+                    (None, Some(Def::Class(j))) => {
+                        let rs = &self.classes[*j];
+                        runs = runs.saturating_add(rs.len());
+                        if runs > MAX_CHARS_RUNS {
+                            return too_large(pos, format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text));
+                        }
+                        ranges.extend(rs.iter().copied());
+                    }
                     _ => return invalid(n.pos, format!("no character set {} is defined before", n.text)),
                 },
             }
@@ -571,6 +597,9 @@ impl<'a> Compiler<'a> {
         }
         let scope = Scope { params, ..NO_SCOPE };
         let callees = self.names_in(body, scope, pos)?;
+        if params.len() > MAX_FN_PARAMS {
+            return too_large(pos, format!("fn {} has more than {MAX_FN_PARAMS} parameters", name.text));
+        }
         let size = self.affine(body, params);
         let nest = self.depth_form(body, params);
         self.define(name, Def::Fn(self.fns.len()));
@@ -762,7 +791,10 @@ impl<'a> Compiler<'a> {
         text_len(Some(&rule.by), rule.pos)?;
         for (c, state) in rule.clauses.iter().zip(&states) {
             match (c, state) {
-                (Clause::Case { conds, pos, .. }, Step::Case(s)) => self.size_clause(conds, s, *pos)?,
+                (Clause::Case { binder, conds, pos }, Step::Case(s)) => {
+                    nesting(self.binder_depth(*binder), *pos)?;
+                    self.size_clause(conds, s, *pos)?;
+                }
                 (Clause::Tag { pattern, pos, otherwise }, _) => {
                     nesting(self.pat_depth(*pattern), *pos)?;
                     let stats = self.pat_stats(*pattern);
@@ -944,13 +976,33 @@ impl<'a> Compiler<'a> {
         Ok(Scoped { binds, caps, tests })
     }
 
+    /// Nesting depth of a binder (0 for a flat binder, +1 per nested binder, §7.5), iterative.
+    fn binder_depth(&self, root: B) -> u64 {
+        let mut best = 0u64;
+        let mut stack = vec![(root, 0u64)];
+        while let Some((b, d)) = stack.pop() {
+            best = best.max(d);
+            for sub in &self.ast.binders[b as usize].subs {
+                if let Sub::Binder(inner) = sub {
+                    stack.push((*inner, d + 1));
+                }
+            }
+        }
+        best
+    }
+
     /// Step 3 of a case clause: nesting, each pattern's limits and load
     /// cost, the length of its texts, and the nodes of its conditions.
     fn size_clause(&mut self, conds: &[Cond], s: &Scoped, pos: usize) -> R<()> {
         let mut nodes = 0u64;
+        let mut is_count = 0usize;
         for (c, test) in conds.iter().zip(&s.tests) {
             match (&c.test, test) {
                 (SynTest::Is(_, pattern), _) => {
+                    is_count += 1;
+                    if is_count > MAX_IS_PER_CLAUSE {
+                        return too_large(c.pos, format!("more than {MAX_IS_PER_CLAUSE} 'is' conditions in one clause"));
+                    }
                     nesting(self.pat_depth(*pattern), c.pos)?;
                     let stats = self.pat_stats(*pattern);
                     let top = stats[stats.len() - 1];

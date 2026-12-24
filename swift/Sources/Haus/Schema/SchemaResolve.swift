@@ -526,10 +526,10 @@ final class SchemaLoader {
         case .builtin(let b): b.rawValue
         case .time(let name): name
         case .param(let name): "'" + name
-        case .array(let e): "Array(" + key(e) + ")"
-        case .map(let e): "Map(" + key(e) + ")"
-        case .maybe(let e): "Maybe(" + key(e) + ")"
-        case .secret(let e): "Secret(" + key(e) + ")"
+        case .array(let e): shapeKey("Array(" + key(e) + ")")
+        case .map(let e): shapeKey("Map(" + key(e) + ")")
+        case .maybe(let e): shapeKey("Maybe(" + key(e) + ")")
+        case .secret(let e): shapeKey("Secret(" + key(e) + ")")
         case .ref(let inst): "#\(inst.index)"
         case .record(let r): recordKey(r)
         case .variant(let v): variantKey(v)
@@ -596,7 +596,66 @@ final class SchemaLoader {
         } else {
             inst.body = try eval(ref.unit, def.type, env)
         }
+        try checkExpandedType(inst.body, unit: ref.unit, pos: def.pos)
         states[id] = .done
+    }
+
+    func checkExpandedType(_ root: SchemaNode, unit: Int, pos: Int) throws(HausError) {
+        var stack: [(SchemaNode, Int)] = [(root, 0)]
+        var seen: [ObjectIdentifier: Int] = [:]
+        var nodes = 0
+        while let (node, depth) = stack.popLast() {
+            if depth > 256 {
+                throw fail(unit, pos, .typeTooDeep, "type expands deeper than 256 levels")
+            }
+            switch node.kind {
+            case .array(let e), .map(let e), .maybe(let e), .secret(let e):
+                nodes += 1
+                if nodes > 65_536 {
+                    throw fail(unit, pos, .typeTooDeep, "type expands to more than 65536 nodes")
+                }
+                stack.append((e, depth + 1))
+            case .record(let r):
+                let oid = ObjectIdentifier(r)
+                if let prev = seen[oid] {
+                    if prev >= depth { continue }
+                } else {
+                    nodes += 1
+                    if nodes > 65_536 {
+                        throw fail(unit, pos, .typeTooDeep, "type expands to more than 65536 nodes")
+                    }
+                }
+                seen[oid] = depth
+                for f in r.fields { stack.append((f.type, depth + 1)) }
+            case .variant(let v):
+                let oid = ObjectIdentifier(v)
+                if let prev = seen[oid] {
+                    if prev >= depth { continue }
+                } else {
+                    nodes += 1
+                    if nodes > 65_536 {
+                        throw fail(unit, pos, .typeTooDeep, "type expands to more than 65536 nodes")
+                    }
+                }
+                seen[oid] = depth
+                for c in v.cases {
+                    switch c.payload {
+                    case .none: break
+                    case .record(let r):
+                        for f in r.fields { stack.append((f.type, depth + 1)) }
+                    case .named(let t):
+                        stack.append((t, depth + 1))
+                    case .positional(let items):
+                        for it in items { stack.append((it, depth + 1)) }
+                    }
+                }
+            default:
+                nodes += 1
+                if nodes > 65_536 {
+                    throw fail(unit, pos, .typeTooDeep, "type expands to more than 65536 nodes")
+                }
+            }
+        }
     }
 
     /// Whether `t`, written in file `u`, is a record (spec §15), decided

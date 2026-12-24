@@ -84,6 +84,23 @@ MAX_DIGITS = 18
 MAX_CONDITION_NODES = 4096
 MAX_DEPTH = 128
 MAX_EXAMPLES = 64
+MAX_FN_PARAMS = 32
+MAX_IS_PER_CLAUSE = 256
+MAX_CHARS_RUNS = 4096
+
+
+def _binder_depth(b: Binder) -> int:
+    best = 0
+    stack: list[tuple[Binder, int]] = [(b, 0)]
+    while stack:
+        node, d = stack.pop()
+        if d > best:
+            best = d
+        if node.subs is not None:
+            for sub in node.subs:
+                if isinstance(sub, Binder):
+                    stack.append((sub, d + 1))
+    return best
 MAX_LOAD_COST = 1 << 24
 """The load cost of one schema's patterns (§7.8): the sum of N + P * (P + R) over the uses of every file it loads."""
 MAX_TEXT = 512
@@ -480,19 +497,29 @@ class _Loader:
     def chars_def(self, d: CharsDef) -> None:
         self.name_once(d.name, d.pos)
         sets: list[Ranges] = []
+        runs = 0
         for item in d.items:
             match item:
                 case CStr(text, pos):
                     if len(text) != 1:
                         self.invalid(f'an item of a character set is one character, and "{text}" is not', pos)
+                    runs += 1
+                    if runs > MAX_CHARS_RUNS:
+                        self.too_large(f"chars {d.name} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
                     sets.append(((ord(text), ord(text)),))
                 case CRange(lo, hi, pos):
                     if (why := range_problem(lo, hi)) is not None:
                         self.invalid(f'"{lo}".."{hi}": {why}', pos)
+                    runs += 1
+                    if runs > MAX_CHARS_RUNS:
+                        self.too_large(f"chars {d.name} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
                     sets.append(((ord(lo), ord(hi)),))
                 case CName(name, pos):
                     if (r := self.charset(name)) is None:
                         self.invalid(f"{name} is not a character set defined before", pos)
+                    runs += len(r)
+                    if runs > MAX_CHARS_RUNS:
+                        self.too_large(f"chars {d.name} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
                     sets.append(r)
         self.chars[d.name] = union(*sets)
 
@@ -505,6 +532,8 @@ class _Loader:
             seen.add(p)
         fn = Function(d.name, tuple(p for p, _ in d.params), d.body, d.pos)
         check_body(fn, self.functions, self.invalid)
+        if len(d.params) > MAX_FN_PARAMS:
+            self.too_large(f"fn {d.name} has more than {MAX_FN_PARAMS} parameters", d.pos)
         fn.nodes = node_form(d.body, fn.params, self.functions)
         fn.depth = depth_form(d.body, fn.params, self.functions)
         self.functions[d.name] = fn
@@ -600,9 +629,15 @@ class _Loader:
                 if (n := self.condition_nodes(c.pattern)) > MAX_CONDITION_NODES:
                     self.too_large(f"the tag clause has {n} condition nodes, over {MAX_CONDITION_NODES}", c.pos)
                 continue
+            if _binder_depth(c.binder) > MAX_DEPTH:
+                self.too_large(f"binder nested deeper than {MAX_DEPTH} levels", c.binder.pos)
             total = 0
+            is_count = 0
             for cond in c.conds:
                 if isinstance(cond, IsCond):
+                    is_count += 1
+                    if is_count > MAX_IS_PER_CLAUSE:
+                        self.too_large(f"more than {MAX_IS_PER_CLAUSE} 'is' conditions in one clause", cond.pos)
                     self.limit_pattern(cond.pattern, cond.pos)
                     total += self.condition_nodes(cond.pattern)
                 else:

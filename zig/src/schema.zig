@@ -1348,6 +1348,93 @@ const Checker = struct {
         }
     }
 
+    fn checkExpandedType(c: *Checker, root: *const Expr, at: u32) Error!void {
+        const Bind = struct { args: []const *Expr, parent: ?*const @This() };
+        const Frame = struct { e: *const Expr, depth: u32, env: ?*const Bind };
+        var stack: std.ArrayList(Frame) = .empty;
+        defer stack.deinit(c.gpa);
+        var binds: std.ArrayList(*Bind) = .empty;
+        defer {
+            for (binds.items) |b| c.gpa.destroy(b);
+            binds.deinit(c.gpa);
+        }
+        var seen_rec: std.AutoHashMapUnmanaged(*const RecordType, u32) = .empty;
+        defer seen_rec.deinit(c.gpa);
+        var seen_vrt: std.AutoHashMapUnmanaged(*const VariantType, u32) = .empty;
+        defer seen_vrt.deinit(c.gpa);
+        try stack.append(c.gpa, .{ .e = root, .depth = 0, .env = null });
+        var nodes: u32 = 0;
+        while (stack.pop()) |cur| {
+            const e = cur.e.strip();
+            if (cur.depth > 256) return c.fail(.@"type-too-deep", at, "type expands deeper than 256 levels", .{});
+            switch (e.kind) {
+                .paren => unreachable,
+                .param => |p| {
+                    if (cur.env) |en| {
+                        if (p.index < en.args.len) {
+                            try stack.append(c.gpa, .{ .e = en.args[p.index], .depth = cur.depth, .env = en.parent });
+                        }
+                    }
+                },
+                .name => |n| {
+                    switch (n.ref) {
+                        .builtin => {
+                            nodes += 1;
+                            if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
+                            for (n.args) |a| try stack.append(c.gpa, .{ .e = a, .depth = cur.depth + 1, .env = cur.env });
+                        },
+                        .def => |d| {
+                            if (d.prelude != .none) {
+                                nodes += 1;
+                                if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
+                                for (n.args) |a| try stack.append(c.gpa, .{ .e = a, .depth = cur.depth + 1, .env = cur.env });
+                            } else if (d.params.len > 0 and n.args.len == d.params.len and binds.items.len < 512) {
+                                // Follow non-recursive generic alias wrappers (e.g. W0 (Array^100 a))
+                                // without expanding recursive type bodies past records/variants.
+                                const body = d.body.strip();
+                                if (body.kind == .name or body.kind == .param) {
+                                    const b = try c.gpa.create(Bind);
+                                    b.* = .{ .args = n.args, .parent = cur.env };
+                                    try binds.append(c.gpa, b);
+                                    try stack.append(c.gpa, .{ .e = body, .depth = cur.depth, .env = b });
+                                }
+                            } else {
+                                nodes += 1;
+                                if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
+                            }
+                        },
+                        else => {
+                            nodes += 1;
+                            if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
+                        },
+                    }
+                },
+                .record => |rec| {
+                    if (seen_rec.get(rec)) |prev| {
+                        if (prev >= cur.depth) continue;
+                    } else {
+                        nodes += 1;
+                        if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
+                    }
+                    try seen_rec.put(c.gpa, rec, cur.depth);
+                    for (rec.fields) |f| try stack.append(c.gpa, .{ .e = f.type, .depth = cur.depth + 1, .env = cur.env });
+                },
+                .variant => |vt| {
+                    if (seen_vrt.get(vt)) |prev| {
+                        if (prev >= cur.depth) continue;
+                    } else {
+                        nodes += 1;
+                        if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
+                    }
+                    try seen_vrt.put(c.gpa, vt, cur.depth);
+                    for (vt.cases) |cs| {
+                        for (cs.args) |a| try stack.append(c.gpa, .{ .e = a, .depth = cur.depth + 1, .env = cur.env });
+                    }
+                },
+            }
+        }
+    }
+
     // ── record cases ─────────────────────────────────────────
 
     /// Whether a case's one argument is a record type, written in place or
@@ -1781,6 +1868,7 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
     for (s.defs) |d| try c.resolveDef(d);
     try c.checkSpreadCycles();
     for (s.defs) |d| try c.expandAll(d.body);
+    for (s.defs) |d| try c.checkExpandedType(d.body, d.at);
     for (s.defs) |d| _ = c.defHead(d) catch |e| try c.deferError(e);
     for (s.defs) |d| c.classifyCases(d.body);
     c.checkGrowing() catch |e| try c.deferError(e);

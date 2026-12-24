@@ -937,7 +937,7 @@ has no stream reader) is skipped with a note.
 
 The whole `--flat` run takes about 10 minutes, 7 of them Python's pure
 reader (about 3 MB/s); `--flat --quick` about 3 minutes (Python 2.5 of
-them, the others 5 to 15 s each). It is not in CI.
+them, the others 5 to 15 s each). `--flat --quick` runs nightly in CI.
 
 **Safety.** One runner call at a time, never in parallel. Each call has a
 time limit (`--timeout`, SIGKILL; 600 s with `--flat`, which stops before a

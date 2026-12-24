@@ -850,7 +850,7 @@ A message about a relative import itself (its file not found, outside the root, 
 
 <!-- rule: packages.files.regular-only -->
 <!-- rule: packages.files.open-checked -->
-**Files read.** Every file a build reads (the entry file, the files of relative imports, and the `package.haus` and `schema.haus` of a package read from a directory) MUST be a regular file. A build opens each by its real path or in a real directory, without following a link at its last name and without blocking (a FIFO or a device must not hang the build), checks on the opened file that it is a regular file, and reads from that file, so that the file checked is the file read. A file of a relative import or the entry file that isn't a regular file is `import-not-found`; one of a package's files is `package-path` (below).
+**Files read.** Every file a build reads (the entry file, the files of relative imports, and the `package.haus`, `schema.haus` and, where checked for package versions, `package.json` of a package read from a directory) MUST be a regular file. A build opens each by its real path or in a real directory, without following a link at its last name and without blocking (a FIFO or a device must not hang the build), checks on the opened file that it is a regular file, and reads from that file, so that the file checked is the file read. A file of a relative import or the entry file that isn't a regular file is `import-not-found`; one of a package's files is `package-path` (below), and an unreadable `package.json` is ignored ([`packages.md`](packages.md) §4).
 <!-- rule: packages.files.walk-by-handle -->
 The walk down a relative import's names is made on handles too: a binding SHOULD open each directory of the path in the one before it (the first in the importing file's real directory), without following a link, and open the file in the last one, so that a directory swapped for a link after it was checked is never followed. A binding whose platform can't open in a directory SHOULD instead verify, after it opens the file, that the file opened is the one whose path it checked: its real path, asked of the open handle, is that path, inside the root. A binding that can do neither documents the race that is left.
 
@@ -1077,7 +1077,7 @@ An attribute is added to this list only if it passes three tests: it doesn't cha
 <!-- rule: schema.attributes.unknown-accepted -->
 <!-- rule: schema.attributes.unknown-warn -->
 <!-- rule: schema.attributes.none-of-own -->
-Tools MUST accept an attribute this version doesn't define, MUST NOT give it a meaning, and SHOULD warn about it, so that a schema using an attribute of a later version still works with older tools. Implementations MUST NOT define attributes of their own.
+Tools MUST accept an attribute this version doesn't define, MUST NOT give it a meaning, and SHOULD warn about it, so that a schema using an attribute of a later version still works with older tools. Implementations MUST NOT define attributes of their own. An attribute's arguments are haus values parsed with the default limits of §7.
 
 <!-- rule: schema.rules.where -->
 <!-- rule: schema.rules.definitions -->
@@ -1132,7 +1132,7 @@ Implementations MUST reject:
 - the errors of rules ([`rules.md`](rules.md) §8.3).
 
 <!-- rule: schema.instances.generic-only -->
-**Instances.** A schema that breaks none of these rules is valid however many types it defines, within the limits of its files (§13.3). A binding MAY stop making the instances of generic types (a definition with parameters applied to arguments, §9.10) past a bound it documents, of at least 10,000 instances in one schema, and report `growing-recursion`. A definition without parameters is no instance and doesn't count: a schema of 20,000 types without parameters loads.
+**Instances and expansion.** A schema that breaks none of these rules is valid however many types it defines, within the limits of its files (§13.3). A binding MAY stop making the instances of generic types (a definition with parameters applied to arguments, §9.10) past a bound it documents, of at least 10,000 instances in one schema, and report `growing-recursion`. A definition without parameters is no instance and doesn't count: a schema of 20,000 types without parameters loads. Bindings MUST represent generic instances and type constructors as a DAG (sharing instances and shapes rather than expanding type arguments into trees or full rendered strings), so acyclic generic chains stay linear in the number of instances. To bound acyclic spread and generic-wrapper expansion (`type F₁ a = F₀ (Array … a)`), a definition or generic instance whose expanded inline type graph (stopping at named references, deduplicating shared record and variant nodes) has nesting depth above 256 or more than 65,536 unique nodes is rejected with `type-too-deep`.
 
 <!-- rule: schema.which-schema.tools-may -->
 **Which schema describes a file.** The reader decides (§9.2): an application passes its schema to the decoder, and tools take one when given (`--schema`). Without one, tools MAY use the type `Root` of the schema file `x.schema.haus` next to a data file `x.haus`. A data file never names its schema.
@@ -1367,7 +1367,7 @@ Errors in the JSON text itself have the codes of haus text where the mistake is 
 <!-- rule: json.lines.reader-tolerance -->
 **Streams.** A stream maps to JSON Lines: one JSON text per value, each followed by a line feed. In self-describing JSON each line is an envelope of its own, so lines stay independent for appending and tailing (§6). Readers accept a missing line feed after the last value and CR LF line ends; an empty line is an error (`json-syntax`: it is no JSON text). A byte order mark is ignored only at the start of the stream, as in haus (§4), not at the start of each line, where it is `json-syntax` too. These errors name the line.
 <!-- rule: json.lines.no-value-limit -->
-The value limit of §7 counts haus text and applies to haus stream readers only: a line of JSON Lines has no length limit of its own. The limits on the value a line holds apply, as for any JSON text.
+The value limit of §7 counts haus text and applies to haus stream readers only: a line of JSON Lines has no haus value limit of its own, though streaming JSON Lines readers SHOULD enforce a configurable line-length limit (defaulting to the value limit of §7, 64 Mi characters, reporting `value-too-long`) to bound memory on untrusted streams. The limits on the value a line holds apply, as for any JSON text.
 
 ### 16.1 JSON import
 

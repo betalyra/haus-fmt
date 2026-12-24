@@ -223,17 +223,25 @@ struct RuleCompiler {
         let c = r.chars[i]
         try define(c.name, c.pos)
         var set = CodePointSet([])
+        var runs = 0
         for item in c.items {
             switch item {
             case .char(let s, let at):
                 guard s.count == 1 else { throw invalid(at, "an item of a character set is one character") }
+                runs += 1
+                if runs > 4096 { throw tooLarge(c.pos, "character set \(c.name) expands to more than 4096 runs") }
                 set = set.union(CodePointSet(char: s[0]))
             case .range(let a, let b, let at):
-                set = set.union(try rangeSet(a, b, at))
+                let rs = try rangeSet(a, b, at)
+                runs += 1
+                if runs > 4096 { throw tooLarge(c.pos, "character set \(c.name) expands to more than 4096 runs") }
+                set = set.union(rs)
             case .name(let n, let at):
                 guard let other = CodePointSet.builtin(n) ?? charsets[n] else {
                     throw invalid(at, "\(n) is not a character set defined before")
                 }
+                runs = capAdd(runs, other.ranges.count)
+                if runs > 4096 { throw tooLarge(c.pos, "character set \(c.name) expands to more than 4096 runs") }
                 set = set.union(other)
             }
         }
@@ -282,6 +290,9 @@ struct RuleCompiler {
                 }
             default: break
             }
+        }
+        if f.params.count > 32 {
+            throw tooLarge(f.pos, "function \(f.name) has more than 32 parameters")
         }
         functionIndex[f.name] = i
         fnSummaries[i] = summarizeExpr(f.body, params: params)
@@ -453,11 +464,26 @@ struct RuleCompiler {
                 try addLoadCost(s, at: r.patterns[Int(p)].pos)
                 try checkTextSize(otherwise, at)
                 if s.conditionNodes > 4096 { throw tooLarge(at, "the clause's conditions have more than 4096 nodes") }
-            case .cases(_, let conditions, let at):
+            case .cases(let binder, let conditions, let at):
+                func binderDepth(_ b: Int32) -> Int {
+                    var best = 0
+                    var stack: [(Int32, Int)] = [(b, 0)]
+                    while let (id, d) = stack.popLast() {
+                        if d > best { best = d }
+                        for sub in r.binders[Int(id)].subs ?? [] {
+                            if case .binder(let inner) = sub { stack.append((inner, d + 1)) }
+                        }
+                    }
+                    return best
+                }
+                if binderDepth(binder) > 128 { throw tooLarge(at, "binder nested deeper than 128 levels") }
                 var nodes = 0
+                var isCount = 0
                 for c in conditions {
                     switch c.form {
                     case .match(_, _, let p):
+                        isCount += 1
+                        if isCount > 256 { throw tooLarge(c.pos, "more than 256 'is' conditions in one clause") }
                         let sums = summarizePattern(p)
                         let s = sums[Int(p) - Int(r.patterns[Int(p)].start)]
                         try checkPatternSize(p, s, sums, depth: s.depth)

@@ -53,8 +53,31 @@ final class RuleCheck {
   static final int CAPTURES = 32;
   static final int DIGITS = 18;
   static final int CONDITION_NODES = 4096;
+  static final int IS_PER_CLAUSE = 256;
+  static final int FN_PARAMS = 32;
+  static final int CHARS_RUNS = 4096;
   static final int NESTING = 128;
   static final int EXAMPLES = 64;
+
+  private static int binderDepth(RuleAst.Binder b) {
+    int best = 0;
+    java.util.ArrayDeque<RuleAst.Binder> bq = new java.util.ArrayDeque<>();
+    java.util.ArrayDeque<Integer> dq = new java.util.ArrayDeque<>();
+    bq.push(b);
+    dq.push(0);
+    while (!bq.isEmpty()) {
+      RuleAst.Binder cur = bq.pop();
+      int d = dq.pop();
+      if (d > best) best = d;
+      for (RuleAst.Sub s : cur.subs()) {
+        if (s.nested() != null) {
+          bq.push(s.nested());
+          dq.push(d + 1);
+        }
+      }
+    }
+    return best;
+  }
   /**
    * The load cost of one schema's patterns (§7.8): the sum of N + P × (P + R) over the uses of every file it loads
    * (the entry file, its imports, the standard modules and the packages it reaches, each once).
@@ -256,18 +279,32 @@ final class RuleCheck {
   private void chars(RuleAst.CharsDef d) {
     define(d);
     List<int[]> parts = new ArrayList<>();
+    int runs = 0;
     for (RuleAst.CItem item : d.items()) {
       if (item.ref() != null) {
         int[] set = sets.get(item.ref());
         if (set == null) {
           throw invalid(item.pos(), item.ref() + " is not a character set defined before");
         }
+        runs += set.length / 2;
+        if (runs > CHARS_RUNS) {
+          throw tooLarge(d.pos(), "character set " + d.name() + " expands to more than " + CHARS_RUNS + " runs");
+        }
         parts.add(set);
       } else if (item.to() != null) {
-        parts.add(range(item.pos(), item.from(), item.to()));
+        int[] r = range(item.pos(), item.from(), item.to());
+        runs += 1;
+        if (runs > CHARS_RUNS) {
+          throw tooLarge(d.pos(), "character set " + d.name() + " expands to more than " + CHARS_RUNS + " runs");
+        }
+        parts.add(r);
       } else {
         if (item.from().codePointCount(0, item.from().length()) != 1) {
           throw invalid(item.pos(), "an item of a character set is one character");
+        }
+        runs += 1;
+        if (runs > CHARS_RUNS) {
+          throw tooLarge(d.pos(), "character set " + d.name() + " expands to more than " + CHARS_RUNS + " runs");
         }
         int cp = item.from().codePointAt(0);
         parts.add(new int[] {cp, cp});
@@ -354,6 +391,9 @@ final class RuleCheck {
         literals(c);
       }
     });
+    if (d.params().size() > FN_PARAMS) {
+      throw tooLarge(d.pos(), "function " + d.name() + " has more than " + FN_PARAMS + " parameters");
+    }
     Fn fn = new Fn(d);
     fn.nodes = nodesForm(d.body(), fn.index);
     fn.depth = depthForm(d.body(), fn.index);
@@ -1416,10 +1456,18 @@ final class RuleCheck {
         continue;
       }
       CaseCheck cc = (CaseCheck) o;
+      if (binderDepth(cc.clause.binder()) > NESTING) {
+        throw tooLarge(cc.clause.pos(), "binder nested deeper than " + NESTING + " levels");
+      }
       long nodes = 0;
+      int isCount = 0;
       for (int i = 0; i < cc.clause.conds().size(); i++) {
         Cond c = cc.clause.conds().get(i);
         if (c.isMatch()) {
+          isCount++;
+          if (isCount > IS_PER_CLAUSE) {
+            throw tooLarge(c.pos(), "more than " + IS_PER_CLAUSE + " 'is' conditions in one clause");
+          }
           sizes(c.pat(), cc.scopes.get(i), cc.infos.get(i), 0);
           loadCost(c.pat(), cc.infos.get(i));
           nodes = add(nodes, cc.infos.get(i).condNodes());

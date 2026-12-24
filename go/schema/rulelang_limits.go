@@ -19,11 +19,30 @@ const (
 	maxCaptures        = 32
 	maxDigits          = 18
 	maxConditionNodes  = 4096
+	maxIsPerClause     = 256
+	maxFnParams        = 32
+	maxCharsRuns       = 4096
 	maxRuleNesting     = 128
 	maxExamples        = 64
 	maxText            = 512     // characters of a text, by or otherwise, after escapes (§4.1)
 	maxLoadCost        = 1 << 24 // the load cost of one schema (§7.8)
 )
+
+// binderDepth is the nesting depth of a binder (0 for a flat binder, +1 per nested binder, §7.5).
+func binderDepth(b *binder) int {
+	if b == nil {
+		return 0
+	}
+	d := 0
+	for _, s := range b.subs {
+		if s.nested != nil {
+			if nd := 1 + binderDepth(s.nested); nd > d {
+				d = nd
+			}
+		}
+	}
+	return d
+}
 
 // satMax is where counts stop growing: far above every limit.
 const satMax = int64(1) << 60
