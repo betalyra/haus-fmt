@@ -957,6 +957,8 @@ jobs:
           - { mode: format, run: "node fuzz/src/main.ts --format", pr: 5000, nightly: 100000 }
           # Schema files through every binding's schema-file checker (Roc has none of its own).
           - { mode: schema-check, run: "node fuzz/src/main.ts --schema-check", pr: 20000, nightly: 500000 }
+          # Check / all-errors mode (spec §14): documents and streams through TypeScript, Rust, Go, Zig and OCaml.
+          - { mode: all-errors, run: "node fuzz/src/main.ts --all-errors", pr: 2000, nightly: 50000 }
           # Values built with each binding's constructors, then written (spec §11 "Values built in code").
           - { mode: build, run: "node fuzz/src/main.ts --build --runners lean,typescript,rust,go,python,jvm,zig,zig-value", pr: 50000, nightly: 1000000 }
           # Relative imports on file trees with links, through every binding's schema loader (Unix).
@@ -1000,6 +1002,9 @@ jobs:
           if [ "$count" = 0 ]; then set -x; ${{ matrix.run }}; exit; fi
           set -x
           ${{ matrix.run }} --count "$count" --seed "$seed"
+      - name: Streaming flat RSS (nightly)
+        if: matrix.mode == 'timing' && (github.event_name == 'schedule' || inputs.nightly)
+        run: node fuzz/src/timing.ts --flat --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc
       - name: Keep the failures
         if: failure()
         uses: actions/upload-artifact@v4
