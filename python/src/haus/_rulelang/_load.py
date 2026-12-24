@@ -101,6 +101,8 @@ def _binder_depth(b: Binder) -> int:
                 if isinstance(sub, Binder):
                     stack.append((sub, d + 1))
     return best
+
+
 MAX_LOAD_COST = 1 << 24
 """The load cost of one schema's patterns (§7.8): the sum of N + P * (P + R) over the uses of every file it loads."""
 MAX_TEXT = 512

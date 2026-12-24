@@ -1020,7 +1020,7 @@ let load_chars ctx (cd : charsdef) =
           | CRange (a, b) -> range_set it.cipos a b
           | CName n -> ( match set_of ctx n with Some s -> s | None -> invalid it.cipos (Error.quote n ^ " is no character set defined before"))
         in
-        runs := !runs +! Array.length s;
+        runs := !runs +! List.length s;
         if !runs > max_chars_runs then too_large cd.cdpos "character set expands to more than 4096 runs";
         s)
       cd.items

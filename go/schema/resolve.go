@@ -1194,8 +1194,8 @@ func (l *loader) evaluateInstance(id int) *fail {
 	if f != nil {
 		return f
 	}
-	if f = checkExpandedType(body, at.u, def.pos); f != nil {
-		return f
+	if err := checkExpandedType(body, at.u, def.pos); err != nil {
+		return err
 	}
 	inst.body, inst.stream = body, stream
 	l.states[id] = stateDone
