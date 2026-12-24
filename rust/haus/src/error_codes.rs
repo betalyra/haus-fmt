@@ -8,7 +8,7 @@
 pub enum ErrorCode {
     /// `invalid-utf8`: The input is not valid UTF-8 (§4): a byte sequence that encodes no character, an overlong form or a surrogate. Also an unpaired surrogate in a string of the language (UTF-16) given to a parser instead of bytes. Reported at: Informative (§8): an implementation SHOULD give the first byte of the maximal ill-formed subsequence (Unicode §3.9), and MAY give no place. Text is checked before it is parsed (§4), a stream's chunk by chunk as it arrives; a `Stream` checked item by item, in the item it is in (§14). An unpaired surrogate in a string of the language: at it, one column.
     InvalidUtf8,
-    /// `version-directive`: The file starts with a `#haus` version directive (§10): it was written for a later, incompatible version of haus. Reported at: The `#` (line 1, column 2 after a byte order mark).
+    /// `version-directive`: The data or schema file starts with a `#haus` version directive (§10, §14): it was written for a later, incompatible edition of haus. Reported at: The `#` (line 1, column 2 after a byte order mark).
     VersionDirective,
     /// `expected-value`: A value is missing: after a key's colon, between commas, or at the start of a file, something else comes where a value must be, also a closing bracket (`\[}`, `\]`, `1,\]`). After a key's colon the end of the input is this error too; anywhere else inside a bracket it is `unclosed-bracket`. Reported at: What stands where the value should be: the token, or the end of the input.
     ExpectedValue,
@@ -34,11 +34,11 @@ pub enum ErrorCode {
     BlockStringKey,
     /// `missing-colon`: A record key is not followed by `:`. Reported at: The token found where the colon should be, or the end of the input.
     MissingColon,
-    /// `duplicate-key`: A record has the same key twice, after escapes are read (`a` and `"a"` are the same key). Also a JSON object with the same member name twice (§16), and a record built in code with a key twice, rejected when it is built or, at the latest, when it is written, canonicalised or hashed (§11). Reported at: The second key, as soon as it is read, before its colon and value: an error in the value is never reached. In JSON, the second name, the same way (§16). Built in code: informative (§11).
+    /// `duplicate-key`: A record has the same key twice, after escapes are read (`a` and `"a"` are the same key). Also a JSON object with the same member name twice (§16), and a record built in code with a key twice (rejected by constructors when built, or on write, canonicalisation or hashing in plain-data bindings without constructors, §11). Reported at: The second key, as soon as it is read, before its colon and value: an error in the value is never reached. In JSON, the second name, the same way (§16). Built in code: informative (§11).
     DuplicateKey,
     /// `empty-payload`: A tag with empty parentheses, `Tag()`. A tag without arguments is written without them. Reported at: The `(`.
     EmptyPayload,
-    /// `invalid-number`: A number literal that doesn't follow the grammar (§3): a leading zero, a `+`, a `.` without digits on both sides, a misplaced `_`, an uppercase `0X`, digits followed by letters. Also a string that should hold a number literal and doesn't (a `Decimal` in schema-based JSON, §16.3), and a number built in code whose text isn't a literal (`01`, `NaN`), rejected when it is built or, at the latest, when it is written, canonicalised or hashed (§11). Reported at: The literal's first character, a sign or a leading `.` included. Built in code: informative (§11).
+    /// `invalid-number`: A number literal that doesn't follow the grammar (§3): a leading zero, a `+`, a `.` without digits on both sides, a misplaced `_`, an uppercase `0X`, digits followed by letters. Also a string that should hold a number literal and doesn't (a `Decimal` in schema-based JSON, §16.3), and a number built in code whose text isn't a literal (`01`, `NaN`), rejected by constructors when built (or on write, canonicalisation or hashing in plain-data bindings without constructors, §11). Reported at: The literal's first character, a sign or a leading `.` included. Built in code: informative (§11).
     InvalidNumber,
     /// `unterminated-string`: A string has no closing `"` (in haus or JSON). Reported at: The opening quote.
     UnterminatedString,
@@ -92,7 +92,7 @@ pub enum ErrorCode {
     NotOneValue,
     /// `stream-truncated`: In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6). Reported at: The end of the stream.
     StreamTruncated,
-    /// `schema-syntax`: A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace and strings a schema file shares with data files (§14) have the codes they have there: `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`. Reported at (informative): The token found, or the end of the file.
+    /// `schema-syntax`: A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace, strings and values a schema file shares with data files (§14) have the codes they have there: `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`, `string-line-break`, `invalid-unicode-escape`, `stray-slash`, … Reported at (informative): The token found, or the end of the file.
     SchemaSyntax,
     /// `unknown-type`: A type name that is neither defined in the file, imported, nor a prelude type. A type a standard module or official extension has needs its import. Reported at (informative): The type's name where it is used.
     UnknownType,
@@ -228,7 +228,7 @@ pub enum ErrorCode {
     HausJsonNumber,
     /// `haus-json-bytes`: A self-describing `_bytes` that isn't two lowercase hex digits per byte. Reported at: The member: `$._value._bytes`.
     HausJsonBytes,
-    /// `invalid-tag`: A tag name that isn't `\[A-Z\]\[A-Za-z0-9_\]*`, or a `"_tag"` that isn't a string: in a `_tag` of either JSON form, in the string of a closed variant whose tags have no payload in schema-based JSON (`"debug"`, §16.3), or in a value built in code (rejected when it is built or, at the latest, when it is written, canonicalised or hashed, §11). The tag rule is checked first: a tag with an unpaired surrogate, or one that isn't UTF-8 in a binding whose strings are bytes, is this error, not `cannot-encode`. Reported at: The object that holds the `"_tag"`, or the string of a closed enum (§16.3, "Places"). Built in code: informative (§11).
+    /// `invalid-tag`: A tag name that isn't `\[A-Z\]\[A-Za-z0-9_\]*`, or a `"_tag"` that isn't a string: in a `_tag` of either JSON form, in the string of a closed variant whose tags have no payload in schema-based JSON (`"debug"`, §16.3), or in a value built in code (rejected by constructors when built, or on write, canonicalisation or hashing in plain-data bindings without constructors, §11). The tag rule is checked first: a tag with an unpaired surrogate, or one that isn't UTF-8 in a binding whose strings are bytes, is this error, not `cannot-encode`. Reported at: The object that holds the `"_tag"`, or the string of a closed enum (§16.3, "Places"). Built in code: informative (§11).
     InvalidTag,
     /// `invalid-base64`: Schema-based JSON `Bytes` that aren't canonical base64 with padding (RFC 4648 §4): whitespace, the URL alphabet, missing padding, non-zero pad bits. Reported at: The string.
     InvalidBase64,
