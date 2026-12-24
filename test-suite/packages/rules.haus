@@ -276,3 +276,15 @@ Case {
   mode: Explicit { packages: ["vendor/big", "vendor/mid"] },
   expect: Ok { packages: ["@acme/big@1.0.0", "@acme/mid@1.0.0"] },
 },
+
+Case {
+  name: "moved-uuid-package",
+  about: "the former package @haus-fmt/uuid is now the standard module std/uuid (spec §13.2): importing it without a package of that name is import-not-found",
+  files: [
+    File("app/app.schema.haus", "import @haus-fmt/uuid@1 (Uuid)\ntype Root = { id: Uuid }"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Err { code: "import-not-found" },
+},

@@ -55,13 +55,13 @@ The documentation lives at [haus-fmt.org/docs](https://haus-fmt.org/docs):
 - [A tour of haus](https://haus-fmt.org/docs/tour): model the data of a small tool, one problem at a time.
 - [Coming from JSON](https://haus-fmt.org/docs/from-json): the same data in JSON and in haus, and what changes.
 - Guided tours: [evolving your data](https://haus-fmt.org/docs/tours/evolving), [logs and streams](https://haus-fmt.org/docs/tours/streams), [from schema to code](https://haus-fmt.org/docs/tours/typed), [time and money](https://haus-fmt.org/docs/tours/time-money).
-- The [specification](spec/README.md), its [grammar](spec/grammar.ebnf), the [package layer](spec/packages.md) (versioned on its own), and the [Lean proofs](spec/lean) of the parser, the canonical form and std/time.
+- The [specification](spec/README.md), its [grammar](spec/grammar.ebnf), the [rule language](spec/rules.md), the [package layer](spec/packages.md) (versioned on its own), and the [Lean proofs](spec/lean) of the parser, the canonical form, std/time and std/uuid.
 
 ## Repository
 
 | Path | Contents |
 |---|---|
-| [`spec/`](spec) | The specification: grammar, semantics, prelude, std/time, design review |
+| [`spec/`](spec) | The specification: grammar, semantics, rule language, prelude, std/time, std/uuid, design review |
 | [`spec/lean/`](spec/lean) | The Lean model and proofs, and `haus-ref`, the reference parser |
 | [`test-suite/`](test-suite) | Conformance files every parser and schema binding must pass |
 | [`typescript/`](typescript) | Parser, schemas, formatter, type inference, Standard Schema, Effect adapter, typed imports, examples |

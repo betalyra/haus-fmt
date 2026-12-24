@@ -1847,6 +1847,19 @@ Case {
   expect: Err { code: "file-too-large" },
 },
 Case {
+  name: "manifest-too-large",
+  about: "P14: a package manifest of 64 KiB and one byte is rejected with package-manifest",
+  files: [
+    File("app/a.schema.haus", "import @acme/big@1 (X)\ntype Root = { x: X }"),
+    Large("vendor/big/package.haus", 65537),
+    File("vendor/big/schema.haus", "type X = Int"),
+  ],
+  root: "app/a.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/big"] },
+  expect: Err { code: "package-manifest" },
+},
+Case {
   name: "relative-import-path-shown-whole",
   about: "a relative import not found: the message shows the import as written, as quoted text (cut at 40), and then the path it resolves to from the root, never cut",
   files: [

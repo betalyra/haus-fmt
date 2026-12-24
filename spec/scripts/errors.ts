@@ -141,7 +141,7 @@ export function specMarkdown(entries: readonly Entry[]): string {
     "every binding; a code is never renamed, removed or reused after 1.0, only added. Each code has a page section at",
     `\`${DOCS}#<code>\`. The machine-readable source is [\`errors.haus\`](errors.haus).`,
     "",
-    "\"Reported at\" is the place of the error (§8): for an error in text, the character its line and column point to; for an error in a value, its path (§15, §16.3). The place is part of the specification, as the code is, except where it is marked *Informative*: the places of errors in schema files and imports are not yet checked across bindings (§8).",
+    "\"Reported at\" is the place of the error (§8): for an error in text, the character its line and column point to; for an error in a value, its path (§15, §16.3). The place is part of the specification, as the code is, except where it is marked *Informative*: the places of errors in schema files, rules and imports are permanently informative (§8).",
     "",
     `${entries.length} codes in ${CATEGORIES.length} categories:`,
     "",
