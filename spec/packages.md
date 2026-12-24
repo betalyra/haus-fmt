@@ -7,7 +7,7 @@ fields beyond `name` and `version`, who checks a package's rules, and how
 codecs are wired to types. It is a companion to the specification,
 [`README.md`](README.md), which it calls "the core": the data syntax, the
 layouts, the canonical form and the hash, the error codes, the prelude,
-`std/time`, the schema language with relative imports, the import syntax and
+`std/time`, `std/uuid`, the schema language with relative imports, the import syntax and
 type ids are the core's (core §10). The rule language, in which a package
 writes its rules, is the core's chapter [`rules.md`](rules.md). References
 such as "core §13.3" are to sections of the core; the other references are to

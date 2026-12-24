@@ -51,7 +51,7 @@ interface Case {
 }
 
 /** The number of cases in each file: a reader that drops some fails. */
-const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 102, "rules.haus": 19 }
+const TOTALS: Readonly<Record<string, number>> = { "cases.haus": 103, "rules.haus": 20 }
 
 // ── reading the cases ────────────────────────────────────────
 

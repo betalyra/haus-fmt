@@ -1,28 +1,3 @@
 # Rules of the spec that no conformance-suite case covers yet (spec/scripts/rules.ts).
 # This list may only shrink: `node spec/scripts/rules.ts --check` fails on an uncovered rule
 # that isn't listed, and on a listed rule that is covered now.
-limits.string.default
-limits.value.default
-format.bytes.serialized
-format.numbers.serialized
-canonical.form.parses-back
-prelude.rules.language
-packages.limits.manifest
-packages.limits.file-size
-packages.limits.folder-entries
-packages.duplicates.eager
-schema.rules.where
-schema.rules.definitions
-decode.rules.checked
-decode.rules.order
-decode.rules.rejected
-json.write.escapes
-json.limits.lengths-on-value
-grammar.schema.rules
-grammar.schema.patterns
-grammar.schema.expressions
-codecs.rules.after-schema
-codecs.rules.round-trip
-codecs.apply.everywhere
-codecs.apply.rules-on-schema-values
-prelude.std.uuid-moved

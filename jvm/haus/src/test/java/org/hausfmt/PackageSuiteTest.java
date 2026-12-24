@@ -42,9 +42,9 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class PackageSuiteTest {
   /** The cases in the suite. */
-  private static final int CASES = 102;
+  private static final int CASES = 103;
   /** The cases of packages/rules.haus. */
-  private static final int RULES_CASES = 19;
+  private static final int RULES_CASES = 20;
   /** How long a case may take: a resolver that opens a FIFO blocking would hang. */
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
   private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");

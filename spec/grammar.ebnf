@@ -1,4 +1,4 @@
-(* haus data grammar, draft 0.1 (prose: spec/README.md)
+(* haus grammar, draft 0.1 (prose: spec/README.md, spec/rules.md)
    Notation: W3C EBNF (as used in the XML spec).
    Input is UTF-8 text. A leading byte order mark (U+FEFF) is ignored.
 
@@ -10,7 +10,10 @@
 file        ::= ws ( value ws ( "," ws value ws )* ( "," ws )? )?
                 (* A file is a sequence of zero or more values. A "document"
                    is a sequence of one. Writers of streams SHOULD put a comma
-                   after every value, including the last. *)
+                   after every value, including the last. A file whose first
+                   characters (after an optional BOM) are "#haus" is a version
+                   directive for a later major edition (§10): rejected with
+                   version-directive. *)
 
 (* rule: grammar.structure.containers *)
 value       ::= record | array | variant | string | bytes | number
@@ -123,9 +126,11 @@ block_comment ::= "/*" ( block_comment | text_char | newline )* "*/"
 schema_file ::= ws ( ( import | typedef | fndef | patdef | charsdef ) ws )*
                 (* fndef, patdef and charsdef, and a typedef's rule, are the
                    rule language (spec/rules.md), below; they may stand in
-                   any schema file. *)
+                   any schema file. A schema file starting with "#haus" (after
+                   an optional BOM) is rejected with version-directive (§10,
+                   §14). *)
 import      ::= "import" ws module ws "(" ws type_name ( ws "," ws type_name )* ws [ "," ws ] ")"
-module      ::= "std/" ident                              (* a standard module: std/time *)
+module      ::= "std/" ident                              (* a standard module: std/time, std/uuid *)
               | "@" module_char+                          (* a schema package: @haus-fmt/money, @haus-fmt/money@1 *)
               | path                                      (* a schema file, without .schema.haus: ./common, ../shared/common *)
 module_char ::= [^ \t#x0A#x0D(]

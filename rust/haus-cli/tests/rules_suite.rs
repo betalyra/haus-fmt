@@ -153,6 +153,6 @@ fn rules_suite() {
         failures.extend(failure.map(|why| format!("{name}: {why}")));
     }
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), cases.len(), failures.join("\n"));
-    assert_eq!(cases.len(), 19, "the suite's cases");
+    assert_eq!(cases.len(), 20, "the suite's cases");
     println!("rules suite: {} cases passed", cases.len());
 }
