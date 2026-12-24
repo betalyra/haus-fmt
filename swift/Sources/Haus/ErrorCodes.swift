@@ -10,7 +10,7 @@ extension HausError {
         ///
         /// Reported at: Informative (§8): an implementation SHOULD give the first byte of the maximal ill-formed subsequence (Unicode §3.9), and MAY give no place. Text is checked before it is parsed (§4), a stream's chunk by chunk as it arrives; a `Stream` checked item by item, in the item it is in (§14). An unpaired surrogate in a string of the language: at it, one column.
         case invalidUtf8 = "invalid-utf8"
-        /// `version-directive`: The file starts with a `#haus` version directive (§10): it was written for a later, incompatible version of haus.
+        /// `version-directive`: The data or schema file starts with a `#haus` version directive (§10, §14): it was written for a later, incompatible edition of haus.
         ///
         /// Reported at: The `#` (line 1, column 2 after a byte order mark).
         case versionDirective = "version-directive"
@@ -62,7 +62,7 @@ extension HausError {
         ///
         /// Reported at: The token found where the colon should be, or the end of the input.
         case missingColon = "missing-colon"
-        /// `duplicate-key`: A record has the same key twice, after escapes are read (`a` and `"a"` are the same key). Also a JSON object with the same member name twice (§16), and a record built in code with a key twice, rejected when it is built or, at the latest, when it is written, canonicalised or hashed (§11).
+        /// `duplicate-key`: A record has the same key twice, after escapes are read (`a` and `"a"` are the same key). Also a JSON object with the same member name twice (§16), and a record built in code with a key twice (rejected by constructors when built, or on write, canonicalisation or hashing in plain-data bindings without constructors, §11).
         ///
         /// Reported at: The second key, as soon as it is read, before its colon and value: an error in the value is never reached. In JSON, the second name, the same way (§16). Built in code: informative (§11).
         case duplicateKey = "duplicate-key"
@@ -70,7 +70,7 @@ extension HausError {
         ///
         /// Reported at: The `(`.
         case emptyPayload = "empty-payload"
-        /// `invalid-number`: A number literal that doesn't follow the grammar (§3): a leading zero, a `+`, a `.` without digits on both sides, a misplaced `_`, an uppercase `0X`, digits followed by letters. Also a string that should hold a number literal and doesn't (a `Decimal` in schema-based JSON, §16.3), and a number built in code whose text isn't a literal (`01`, `NaN`), rejected when it is built or, at the latest, when it is written, canonicalised or hashed (§11).
+        /// `invalid-number`: A number literal that doesn't follow the grammar (§3): a leading zero, a `+`, a `.` without digits on both sides, a misplaced `_`, an uppercase `0X`, digits followed by letters. Also a string that should hold a number literal and doesn't (a `Decimal` in schema-based JSON, §16.3), and a number built in code whose text isn't a literal (`01`, `NaN`), rejected by constructors when built (or on write, canonicalisation or hashing in plain-data bindings without constructors, §11).
         ///
         /// Reported at: The literal's first character, a sign or a leading `.` included. Built in code: informative (§11).
         case invalidNumber = "invalid-number"
@@ -178,7 +178,7 @@ extension HausError {
         ///
         /// Reported at: The end of the stream.
         case streamTruncated = "stream-truncated"
-        /// `schema-syntax`: A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace and strings a schema file shares with data files (§14) have the codes they have there: `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`.
+        /// `schema-syntax`: A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace, strings and values a schema file shares with data files (§14) have the codes they have there: `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`, `string-line-break`, `invalid-unicode-escape`, `stray-slash`, …
         ///
         /// Reported at (informative): The token found, or the end of the file.
         case schemaSyntax = "schema-syntax"
@@ -450,7 +450,7 @@ extension HausError {
         ///
         /// Reported at: The member: `$._value._bytes`.
         case hausJsonBytes = "haus-json-bytes"
-        /// `invalid-tag`: A tag name that isn't `[A-Z][A-Za-z0-9_]*`, or a `"_tag"` that isn't a string: in a `_tag` of either JSON form, in the string of a closed variant whose tags have no payload in schema-based JSON (`"debug"`, §16.3), or in a value built in code (rejected when it is built or, at the latest, when it is written, canonicalised or hashed, §11). The tag rule is checked first: a tag with an unpaired surrogate, or one that isn't UTF-8 in a binding whose strings are bytes, is this error, not `cannot-encode`.
+        /// `invalid-tag`: A tag name that isn't `[A-Z][A-Za-z0-9_]*`, or a `"_tag"` that isn't a string: in a `_tag` of either JSON form, in the string of a closed variant whose tags have no payload in schema-based JSON (`"debug"`, §16.3), or in a value built in code (rejected by constructors when built, or on write, canonicalisation or hashing in plain-data bindings without constructors, §11). The tag rule is checked first: a tag with an unpaired surrogate, or one that isn't UTF-8 in a binding whose strings are bytes, is this error, not `cannot-encode`.
         ///
         /// Reported at: The object that holds the `"_tag"`, or the string of a closed enum (§16.3, "Places"). Built in code: informative (§11).
         case invalidTag = "invalid-tag"
