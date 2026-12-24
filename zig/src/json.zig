@@ -1035,8 +1035,18 @@ const JsonReader = struct {
         };
     }
 
-    fn mismatch(r: *JsonReader, path: *const Path, comptime expected: []const u8, j: Json) Error {
+    noinline fn mismatch(r: *JsonReader, path: *const Path, comptime expected: []const u8, j: Json) Error {
         return r.fail(.@"type-mismatch", path, "expected " ++ expected ++ ", found {s}", .{kindName(j)});
+    }
+
+    noinline fn failMissingField(r: *JsonReader, path: *const Path, key: []const u8) Error {
+        var buf: [64]u8 = undefined;
+        return r.fail(.@"missing-field", path, "missing field {s}", .{errors.quoteText(&buf, key)});
+    }
+
+    noinline fn failUnknownTag(r: *JsonReader, path: *const Path, tag: []const u8) Error {
+        var buf: [64]u8 = undefined;
+        return r.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, tag)});
     }
 
     /// A std/time value's JSON form, its string (spec §16.3), checked with
@@ -1153,7 +1163,7 @@ const JsonReader = struct {
         }
     }
 
-    fn bigInteger(r: *JsonReader, b: schema_mod.Builtin, j: Json, path: *const Path) Error!Decoded {
+    noinline fn bigInteger(r: *JsonReader, b: schema_mod.Builtin, j: Json, path: *const Path) Error!Decoded {
         if (j != .string) return r.mismatch(path, "a string holding an integer", j);
         const s = j.string;
         var buf: [64]u8 = undefined;
@@ -1175,7 +1185,7 @@ const JsonReader = struct {
         return decode_mod.decodeExpr(r.arena, builtinExpr(b), null, val, .{ .diagnostic = r.diag, .base = path });
     }
 
-    fn builtin(r: *JsonReader, b: schema_mod.Builtin, args: []const *Expr, env: ?*const Env, j: Json, path: *const Path) Error!Decoded {
+    noinline fn builtinScalar(r: *JsonReader, b: schema_mod.Builtin, j: Json, path: *const Path) Error!Decoded {
         var buf: [64]u8 = undefined;
         switch (b) {
             .String => return if (j == .string) .{ .string = j.string } else r.mismatch(path, "a string", j),
@@ -1205,6 +1215,13 @@ const JsonReader = struct {
                 return .{ .decimal = try normalized(r.arena, j.string) };
             },
             .Any => return .{ .any = try hausValue(r.arena, j, path, r.options) },
+            .Stream => return r.fail(.@"type-mismatch", path, "a Stream describes a whole file", .{}),
+            .Secret, .Array, .Map => unreachable,
+        }
+    }
+
+    fn builtin(r: *JsonReader, b: schema_mod.Builtin, args: []const *Expr, env: ?*const Env, j: Json, path: *const Path) Error!Decoded {
+        switch (b) {
             .Secret => {
                 r.secret_depth += 1;
                 defer r.secret_depth -= 1;
@@ -1234,7 +1251,7 @@ const JsonReader = struct {
                 }
                 return .{ .map = out };
             },
-            .Stream => return r.fail(.@"type-mismatch", path, "a Stream describes a whole file", .{}),
+            else => return r.builtinScalar(b, j, path),
         }
     }
 
@@ -1247,10 +1264,7 @@ const JsonReader = struct {
             if (rec.index.get(m.name)) |k| present[k] = true;
         }
         for (rec.fields, 0..) |f, k| {
-            if (!f.optional and !present[k]) {
-                var buf: [64]u8 = undefined;
-                return r.fail(.@"missing-field", path, "missing field {s}", .{errors.quoteText(&buf, f.key)});
-            }
+            if (!f.optional and !present[k]) return r.failMissingField(path, f.key);
         }
         var out: std.ArrayList(Decoded.Entry) = .empty;
         for (members) |m| {
@@ -1266,20 +1280,22 @@ const JsonReader = struct {
         return out.items;
     }
 
-    fn variant(r: *JsonReader, vt: *const schema_mod.VariantType, env: ?*const Env, j: Json, path: *const Path) Error!Decoded {
+    noinline fn variantEnum(r: *JsonReader, vt: *const schema_mod.VariantType, j: Json, path: *const Path) Error!Decoded {
         var buf: [64]u8 = undefined;
-        if (isEnum(vt)) {
-            if (j != .string) return r.mismatch(path, "a string (a tag)", j);
-            if (!v.isTag(j.string)) return r.fail(.@"invalid-tag", path, "{s} is not a tag", .{errors.quoteText(&buf, j.string)});
-            if (vt.index.get(j.string) == null) return r.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, j.string)});
-            return .{ .variant = .{ .tag = j.string } };
-        }
+        if (j != .string) return r.mismatch(path, "a string (a tag)", j);
+        if (!v.isTag(j.string)) return r.fail(.@"invalid-tag", path, "{s} is not a tag", .{errors.quoteText(&buf, j.string)});
+        if (vt.index.get(j.string) == null) return r.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, j.string)});
+        return .{ .variant = .{ .tag = j.string } };
+    }
+
+    fn variant(r: *JsonReader, vt: *const schema_mod.VariantType, env: ?*const Env, j: Json, path: *const Path) Error!Decoded {
+        if (isEnum(vt)) return r.variantEnum(vt, j, path);
         if (j != .object) return r.mismatch(path, "an object with \"_tag\"", j);
         const tag_json = j.get("_tag") orelse return r.fail(.@"missing-member", path, "missing member \"_tag\"", .{});
         if (tag_json != .string or !v.isTag(tag_json.string)) return r.fail(.@"invalid-tag", path, "\"_tag\" is not a tag", .{});
         const tag = tag_json.string;
         const k = vt.index.get(tag) orelse {
-            if (vt.closed) return r.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, tag)});
+            if (vt.closed) return r.failUnknownTag(path, tag);
             return r.unknown(j, tag, path);
         };
         const case = vt.cases[k];
@@ -1329,7 +1345,7 @@ const JsonReader = struct {
 
     /// A tag an open variant doesn't list (§16.3): bare, with `_args`, or
     /// with other members read as a record payload by the import.
-    fn unknown(r: *JsonReader, j: Json, tag: []const u8, path: *const Path) Error!Decoded {
+    noinline fn unknown(r: *JsonReader, j: Json, tag: []const u8, path: *const Path) Error!Decoded {
         const members = j.object;
         if (members.len == 1) return .{ .unknown = .{ .tag = tag } };
         if (members.len == 2) if (j.get("_args")) |a| {
