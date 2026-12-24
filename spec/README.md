@@ -1,4 +1,4 @@
-# haus specification — draft 0.1
+# haus specification — 1.0
 
 The syntax is defined in [`grammar.ebnf`](grammar.ebnf). This document defines
 what the syntax means and the rules every implementation must follow. The
@@ -7,7 +7,7 @@ standard types are in [`prelude.schema.haus`](prelude.schema.haus) and [`std/`](
 build is given the packages a schema imports, a manifest's fields, how codecs are wired) is
 the companion document [`packages.md`](packages.md), with its own version (§10). The rule
 language, in which schema files write rules about values (§13.1, §14), is
-the chapter [`rules.md`](rules.md), a draft.
+the chapter [`rules.md`](rules.md).
 
 "MUST", "SHOULD" and "MAY" are used as in RFC 2119.
 

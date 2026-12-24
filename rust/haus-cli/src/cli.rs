@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[macro_export]
 macro_rules! spec_version {
     () => {
-        "draft 0.1"
+        "1.0"
     };
 }
 

@@ -19,7 +19,7 @@ include = ["/Cargo.toml", "/build.rs", "/src", "/package.haus", "/schema.haus", 
 name = "haus_net"
 
 [dependencies]
-haus = { package = "haus-fmt", path = "../../rust/haus", version = "0.3.1" }
+haus = { package = "haus-fmt", path = "../../rust/haus", version = "1.0.0" }
 
 [build-dependencies]
-haus-fmt-build = { path = "../../rust/haus-build", version = "0.3.1" }
+haus-fmt-build = { path = "../../rust/haus-build", version = "1.0.0" }

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
 - The official package `@haus-fmt/net` (`Url`, `Email`, `Ipv4`, `Ipv6`, `Ip`) is built in, its rules checked as the other official packages' are; a type of it used without its import gets the quick fix that adds the import.
 - Highlighting scopes that themes colour as meant: tags (`EUR`, `Uuid(…)`, in data and schema files) are enum members (`variable.other.enummember`), no longer a constant that many themes colour like a keyword; a pattern's literals, `|`, groups and repetitions (`*4` as one token) use the regular-expression scopes, so patterns stand apart from messages and from arithmetic `*`; named patterns and character sets are constants (`variable.other.constant`), the same where defined and where used, no longer types; an import's module (`std/time`, `@haus-fmt/money`) is a namespace, an attribute (`@deprecated`) an attribute name.

@@ -10,7 +10,7 @@ val published = mapOf(
 
 subprojects {
     group = "org.haus-fmt"
-    version = "0.1.0"
+    version = "1.0.0"
 
     // Java 17 bytecode and APIs, so the library runs on Android too; built
     // and tested with a newer JDK.

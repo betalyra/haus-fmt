@@ -51,7 +51,7 @@ from ._stream import DEFAULT_MAX_VALUE_LENGTH, Readable, StreamReader, parse_str
 from ._value import Array, Bytes, Number, Record, String, Value, Variant
 from .schema import Codec, Package, Schema, SchemaType, Sources, compile, read_package, read_sources
 
-__version__ = "0.0.1"
+__version__ = "1.0.0"
 
 NATIVE: Final[bool] = _accel.native is not None
 """Whether the native core is in use: a native wheel is installed and `HAUS_PURE=1` wasn't set when haus was

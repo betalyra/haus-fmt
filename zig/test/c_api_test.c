@@ -76,7 +76,7 @@ static void test_text_functions(void) {
     CHECK(haus_format(S("{a:1}"), 3 | HAUS_STREAM, 2, 80, &out, &len, &err) == HAUS_INVALID_ARGUMENT);
     CHECK(haus_format(S("{a:1}"), HAUS_PRETTY, 2, -1, &out, &len, &err) == HAUS_INVALID_ARGUMENT);
     CHECK(haus_format(S("{a:"), HAUS_PRETTY, 2, 80, &out, &len, &err) == HAUS_ERROR);
-    CHECK(strcmp(haus_spec_version(), "0.1") == 0);
+    CHECK(strcmp(haus_spec_version(), "1.0") == 0);
     /* A NULL error is allowed. */
     CHECK(haus_canonical(S("[1 2]"), &out, &len, NULL) == HAUS_ERROR);
     haus_free(NULL, 0);

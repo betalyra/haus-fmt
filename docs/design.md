@@ -157,7 +157,7 @@ Every 1.x version of haus reads every earlier 1.x text the same way, so there is
 
 ### Is the format stable?
 
-Not yet. The spec is draft 0.1, and anything may still change, so don't build on it in production yet. From 1.0 on, haus only gains things: new syntax, new standard modules, new attributes. The prelude, the canonical form, the hash, the JSON mappings and existing error codes stay as they are. [§10](/docs/spec#10-evolution-and-versions)
+Yes — the core specification is 1.0. From 1.0 on, haus only gains things: new syntax, new standard modules, new attributes. The prelude, `std/time`, `std/uuid`, the canonical form, the hash, the JSON mappings, the rule language and existing error codes stay as they are (the companion [package layer](/docs/spec/packages) stays 0.x while it settles). [§10](/docs/spec#10-evolution-and-versions)
 
 ### Can I use my own types for dates or money?
 
