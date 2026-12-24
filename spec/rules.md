@@ -1,4 +1,4 @@
-# haus rules — draft 0.1
+# haus rules — 1.0
 
 This document is the rule language of haus: how a schema file (a standard
 module, a schema package or an application's own) says, beside a type's shape, which of the values the shape
@@ -9,7 +9,7 @@ references such as "core §14" are to sections of the core, the other
 references are to this document. The syntax is also in
 [`grammar.ebnf`](grammar.ebnf).
 
-This chapter is a draft: anything in it may still change. The rules of the
+This chapter is part of haus 1.0 (core §10). The rules of the
 standard modules ([`std/time`](std/time.schema.haus),
 [`std/uuid`](std/uuid.schema.haus)) and of the official packages are written
 in this language, in their schemas. A package's rules are written in its

@@ -16,7 +16,7 @@ homepage.workspace = true
 name = "haus_schema"
 
 [dependencies]
-haus = { package = "haus-fmt", path = "../haus", version = "0.3.1" }
+haus = { package = "haus-fmt", path = "../haus", version = "1.0.0" }
 winnow = "1.0.5"
 
 # O_NOFOLLOW and O_NONBLOCK, to open package files without following links (spec §13.3).

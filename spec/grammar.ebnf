@@ -1,4 +1,4 @@
-(* haus grammar, draft 0.1 (prose: spec/README.md, spec/rules.md)
+(* haus grammar, 1.0 (prose: spec/README.md, spec/rules.md)
    Notation: W3C EBNF (as used in the XML spec).
    Input is UTF-8 text. A leading byte order mark (U+FEFF) is ignored.
 

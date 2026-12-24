@@ -6,8 +6,6 @@
 
 **A data format for humans: friendly to write, pleasant to read, and at home in your code.**
 
-> ⚠️ **Highly experimental.** Everything may still change. Play with it, but don't use it in production.
-
 ## haus in a nutshell
 
 haus lets your data say what it means. An order isn't a bag of strings and flags: it is `Shipped`, `Pending` or `Cancelled`, its total is exact `Money`, and an empty note is plainly `None`. You write it the way you'd sketch it in a notebook, with comments, no quoted keys and no fuss about the last comma. Your code reads it straight into real types.
