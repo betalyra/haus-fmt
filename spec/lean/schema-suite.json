@@ -10096,8 +10096,8 @@
     ["Aliased20",{"array":{"ref":"A20"}}],
     ["Apply(#18)",{"record":{"closed":false,"fields":[{"key":"f","optional":false,"type":{"ref":"Code"}},{"key":"args","optional":false,"type":{"array":{"ref":"Code"}}}]}}],
     ["Code",{"variant":{"closed":false,"cases":[{"tag":"Num","payload":{"positional":[{"builtin":"Int"}]}},{"tag":"Call","payload":{"record":{"closed":false,"fields":[{"key":"f","optional":false,"type":{"ref":"Code"}},{"key":"args","optional":false,"type":{"array":{"ref":"Code"}}}]},"named":{"ref":"Apply(#18)"}}}]}}],
-    ["Down(Array(Int))",{"variant":{"closed":false,"cases":[{"tag":"Val","payload":{"positional":[{"array":{"builtin":"Int"}}]}},{"tag":"Restart","payload":{"positional":[{"ref":"Up(Int)"}]}}]}}],
-    ["Down(Array(String))",{"variant":{"closed":false,"cases":[{"tag":"Val","payload":{"positional":[{"array":{"builtin":"String"}}]}},{"tag":"Restart","payload":{"positional":[{"ref":"Up(Int)"}]}}]}}],
+    ["Down(~1)",{"variant":{"closed":false,"cases":[{"tag":"Val","payload":{"positional":[{"array":{"builtin":"Int"}}]}},{"tag":"Restart","payload":{"positional":[{"ref":"Up(Int)"}]}}]}}],
+    ["Down(~2)",{"variant":{"closed":false,"cases":[{"tag":"Val","payload":{"positional":[{"array":{"builtin":"String"}}]}},{"tag":"Restart","payload":{"positional":[{"ref":"Up(Int)"}]}}]}}],
     ["Expr",{"variant":{"closed":true,"cases":[{"tag":"Num","payload":{"positional":[{"builtin":"Int"}]}},{"tag":"Add","payload":{"positional":[{"ref":"Expr"},{"ref":"Expr"}]}},{"tag":"Neg","payload":{"record":{"closed":false,"fields":[{"key":"of","optional":false,"type":{"ref":"Expr"}}]}}}]}}],
     ["Forest(Int)",{"array":{"ref":"GTree(Int)"}}],
     ["GTree(Int)",{"record":{"closed":false,"fields":[{"key":"value","optional":false,"type":{"builtin":"Int"}},{"key":"kids","optional":false,"type":{"ref":"Forest(Int)"}}]}}],
@@ -10117,8 +10117,8 @@
     ["Swap(String,Int)",{"variant":{"closed":false,"cases":[{"tag":"S","payload":{"positional":[{"builtin":"String"},{"ref":"Swap(Int,String)"}]}},{"tag":"E","payload":"none"}]}}],
     ["SwapIntString",{"ref":"Swap(Int,String)"}],
     ["Tree",{"record":{"closed":false,"fields":[{"key":"name","optional":false,"type":{"builtin":"String"}},{"key":"children","optional":false,"type":{"array":{"ref":"Tree"}}}]}}],
-    ["Up(Int)",{"variant":{"closed":false,"cases":[{"tag":"Lift","payload":{"positional":[{"ref":"Down(Array(Int))"}]}}]}}],
-    ["Up(String)",{"variant":{"closed":false,"cases":[{"tag":"Lift","payload":{"positional":[{"ref":"Down(Array(String))"}]}}]}}],
+    ["Up(Int)",{"variant":{"closed":false,"cases":[{"tag":"Lift","payload":{"positional":[{"ref":"Down(~1)"}]}}]}}],
+    ["Up(String)",{"variant":{"closed":false,"cases":[{"tag":"Lift","payload":{"positional":[{"ref":"Down(~2)"}]}}]}}],
     ["UpString",{"ref":"Up(String)"}]
   ]},
   {"name": "variants", "defs": [

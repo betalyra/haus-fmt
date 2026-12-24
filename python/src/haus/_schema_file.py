@@ -1692,16 +1692,14 @@ class _Checker:
                 case VariantType(cases, _):
                     for c in cases:
                         match c.payload:
-                            case None:
+                            case NoPayload():
                                 pass
-                            case RecordType(fields, _):
-                                for fld in fields:
+                            case RecordPayload(record):
+                                for fld in record.fields:
                                     stack.append((fld.type, depth + 1))
-                            case tuple():
-                                for it in c.payload:
+                            case PositionalPayload(items):
+                                for it in items:
                                     stack.append((it, depth + 1))
-                            case payload:
-                                stack.append((payload, depth + 1))
 
     def body_of(self, inst: Instance) -> Type:
         self.evaluate_instance(inst, self.def_of[inst])
