@@ -1700,6 +1700,8 @@ class _Checker:
                             case PositionalPayload(items):
                                 for it in items:
                                     stack.append((it, depth + 1))
+                case _:
+                    pass
 
     def body_of(self, inst: Instance) -> Type:
         self.evaluate_instance(inst, self.def_of[inst])
