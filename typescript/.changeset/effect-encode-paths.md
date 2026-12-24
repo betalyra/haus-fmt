@@ -1,5 +1,0 @@
----
-"@haus-fmt/effect": patch
----
-
-Encoding errors point into the host object. A `HausSchemaError` from `Haus.encode`, `encodeValue`, `encodeStream`, `toJson` and the other encoders has its `path` in the value you gave it, wherever the error is found (by Effect's encoder, by the conversion to haus after it, or by a type's rule on the value written), and its message ends with that place: `Expected number\n  at $.order.items[3].price`, `1e+39 is too large for Float32\n  at $.order.note.value.f` (an Option's content is `value`, a payload's arguments `values[i]`, a positional argument its field, a stream item's place starts with `$[i]`). The conversion used to name an Option's content `0` and a positional argument by its index, and plain data below `Schema.Unknown` had no place below the field. `place`, and the JSON form's `path`, is the place in the haus value written (spec §17), as `@haus-fmt/haus` and every binding report it: `$.order.note[0].f`, also for the errors Effect's encoder finds (it was the host object's place there).
