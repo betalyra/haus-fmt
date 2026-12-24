@@ -550,7 +550,10 @@ impl<'a> Compiler<'a> {
                     let c = one_char(c, pos)? as u32;
                     runs = runs.saturating_add(1);
                     if runs > MAX_CHARS_RUNS {
-                        return too_large(pos, format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text));
+                        return too_large(
+                            pos,
+                            format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text),
+                        );
                     }
                     ranges.push((c, c));
                 }
@@ -558,7 +561,10 @@ impl<'a> Compiler<'a> {
                     let (lo, hi) = range_chars(lo, hi, pos)?;
                     runs = runs.saturating_add(1);
                     if runs > MAX_CHARS_RUNS {
-                        return too_large(pos, format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text));
+                        return too_large(
+                            pos,
+                            format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text),
+                        );
                     }
                     ranges.push((lo as u32, hi as u32));
                 }
@@ -567,7 +573,10 @@ impl<'a> Compiler<'a> {
                         let rs = b.ranges();
                         runs = runs.saturating_add(rs.len());
                         if runs > MAX_CHARS_RUNS {
-                            return too_large(pos, format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text));
+                            return too_large(
+                                pos,
+                                format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text),
+                            );
                         }
                         ranges.extend(rs);
                     }
@@ -575,7 +584,10 @@ impl<'a> Compiler<'a> {
                         let rs = &self.classes[*j];
                         runs = runs.saturating_add(rs.len());
                         if runs > MAX_CHARS_RUNS {
-                            return too_large(pos, format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text));
+                            return too_large(
+                                pos,
+                                format!("chars {} expands to more than {MAX_CHARS_RUNS} runs", name.text),
+                            );
                         }
                         ranges.extend(rs.iter().copied());
                     }
@@ -1001,7 +1013,10 @@ impl<'a> Compiler<'a> {
                 (SynTest::Is(_, pattern), _) => {
                     is_count += 1;
                     if is_count > MAX_IS_PER_CLAUSE {
-                        return too_large(c.pos, format!("more than {MAX_IS_PER_CLAUSE} 'is' conditions in one clause"));
+                        return too_large(
+                            c.pos,
+                            format!("more than {MAX_IS_PER_CLAUSE} 'is' conditions in one clause"),
+                        );
                     }
                     nesting(self.pat_depth(*pattern), c.pos)?;
                     let stats = self.pat_stats(*pattern);

@@ -246,7 +246,7 @@ extension HausError {
         ///
         /// Reported at (informative): The reference on the cycle that passes the parameter in a bigger type.
         case growingRecursion = "growing-recursion"
-        /// `type-too-deep`: Type expressions are nested deeper than the schema parser's limit.
+        /// `type-too-deep`: Type expressions are nested deeper than the schema parser's limit (128), or a definition's expanded type tree after resolving spreads has more than 65,536 nodes (§14).
         ///
         /// Reported at (informative): The bracket that opens the first level too deep.
         case typeTooDeep = "type-too-deep"
@@ -270,7 +270,7 @@ extension HausError {
         ///
         /// Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
         case ruleInvalid = "rule-invalid"
-        /// `rule-too-large`: A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, patterns or expressions nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind, a `by` or `otherwise` text of more than 512 characters, patterns whose load cost in one schema, all its files together, is above 2^24 (rules.md §7.8); also text nested too deep to read (at least 2000 levels).
+        /// `rule-too-large`: A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, more than 256 `is` conditions in one clause, more than 32 parameters on a function, more than 4096 runs expanded in one `chars` definition, patterns, expressions or binders nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind, a `by` or `otherwise` text of more than 512 characters, patterns whose load cost in one schema, all its files together, is above 2^24 (rules.md §7.8); also text nested too deep to read (at least 2000 levels).
         ///
         /// Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
         case ruleTooLarge = "rule-too-large"
