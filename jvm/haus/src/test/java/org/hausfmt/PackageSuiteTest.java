@@ -42,7 +42,7 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class PackageSuiteTest {
   /** The cases in the suite. */
-  private static final int CASES = 103;
+  private static final int CASES = 104;
   /** The cases of packages/rules.haus. */
   private static final int RULES_CASES = 20;
   /** How long a case may take: a resolver that opens a FIFO blocking would hang. */

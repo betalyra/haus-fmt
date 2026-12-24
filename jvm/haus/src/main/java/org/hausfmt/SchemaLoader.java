@@ -1036,13 +1036,13 @@ final class SchemaLoader {
       case PARAM:
         return "'" + t.name;
       case ARRAY:
-        return "Array(" + key(t.elem) + ")";
+        return shapeKey("Array(" + key(t.elem) + ")");
       case MAP:
-        return "Map(" + key(t.elem) + ")";
+        return shapeKey("Map(" + key(t.elem) + ")");
       case MAYBE:
-        return "Maybe(" + key(t.elem) + ")";
+        return shapeKey("Maybe(" + key(t.elem) + ")");
       case SECRET:
-        return "Secret(" + key(t.elem) + ")";
+        return shapeKey("Secret(" + key(t.elem) + ")");
       case REF:
         return "#" + t.inst.idx;
       case RECORD:
@@ -1132,9 +1132,84 @@ final class SchemaLoader {
     } else {
       body = eval(at.u, def.ty, env);
     }
+    checkExpandedType(body, at.u, def.pos);
     inst.body = body;
     inst.stream = stream;
     states.set(id, State.DONE);
+  }
+
+  private void checkExpandedType(Typ root, int u, int pos) {
+    record Frame(Typ t, int depth) {}
+    ArrayDeque<Frame> stack = new ArrayDeque<>();
+    IdentityHashMap<Object, Integer> seen = new IdentityHashMap<>();
+    stack.push(new Frame(root, 0));
+    int nodes = 0;
+    while (!stack.isEmpty()) {
+      Frame f = stack.pop();
+      if (f.depth > 256) {
+        throw failIn(u, pos, ErrorCode.TYPE_TOO_DEEP, "type expands deeper than 256 levels");
+      }
+      switch (f.t.kind) {
+        case ARRAY:
+        case MAP:
+        case MAYBE:
+        case SECRET:
+          if (++nodes > 65_536) {
+            throw failIn(u, pos, ErrorCode.TYPE_TOO_DEEP, "type expands to more than 65536 nodes");
+          }
+          stack.push(new Frame(f.t.elem, f.depth + 1));
+          break;
+        case RECORD: {
+          Integer prev = seen.get(f.t.rec);
+          if (prev != null && prev >= f.depth) {
+            break;
+          }
+          if (prev == null && ++nodes > 65_536) {
+            throw failIn(u, pos, ErrorCode.TYPE_TOO_DEEP, "type expands to more than 65536 nodes");
+          }
+          seen.put(f.t.rec, f.depth);
+          for (FieldType fld : f.t.rec.fields) {
+            stack.push(new Frame(fld.typ(), f.depth + 1));
+          }
+          break;
+        }
+        case VARIANT: {
+          Integer prev = seen.get(f.t.vrt);
+          if (prev != null && prev >= f.depth) {
+            break;
+          }
+          if (prev == null && ++nodes > 65_536) {
+            throw failIn(u, pos, ErrorCode.TYPE_TOO_DEEP, "type expands to more than 65536 nodes");
+          }
+          seen.put(f.t.vrt, f.depth);
+          for (CaseType c : f.t.vrt.cases) {
+            switch (c.payload) {
+              case RECORD:
+                for (FieldType fld : c.rec.fields) {
+                  stack.push(new Frame(fld.typ(), f.depth + 1));
+                }
+                break;
+              case NAMED:
+                stack.push(new Frame(c.named, f.depth + 1));
+                break;
+              case POSITIONAL:
+                for (Typ it : c.items) {
+                  stack.push(new Frame(it, f.depth + 1));
+                }
+                break;
+              default:
+                break;
+            }
+          }
+          break;
+        }
+        default:
+          if (++nodes > 65_536) {
+            throw failIn(u, pos, ErrorCode.TYPE_TOO_DEEP, "type expands to more than 65536 nodes");
+          }
+          break;
+      }
+    }
   }
 
   private record Binding(String param, int u, Ty ty, List<Binding> env) {}

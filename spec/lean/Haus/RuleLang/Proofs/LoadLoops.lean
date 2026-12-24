@@ -154,6 +154,7 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KSta
         · exact hI c hc
         · simp only [List.mem_singleton] at hc; subst hc; exact patLimits_own h1
       | case b conds =>
+        obtain ⟨_, _, hf⟩ := bind_ok hf
         obtain ⟨_, hn, hf⟩ := bind_ok hf
         obtain ⟨_, _, hf⟩ := bind_ok hf
         cases hf
@@ -163,6 +164,7 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KSta
           obtain ⟨body', msg'⟩ := cd
           cases body' with
           | is x p =>
+            obtain ⟨_, _, hg⟩ := bind_ok hg
             obtain ⟨_, g1, hg⟩ := bind_ok hg
             cases hg
             refine ⟨_, rfl, fun cd' hcd => ?_⟩

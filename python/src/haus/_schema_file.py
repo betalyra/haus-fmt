@@ -1656,9 +1656,52 @@ class _Checker:
                     self.fail("wrong-arity", "Stream needs 1 argument", pos)
                 case body:
                     inst.body = self.evaluate(body, env)
+            self._check_expanded_type(inst.body, d.decl.pos)
             inst.state = "done"
         finally:
             self.current = saved
+
+    def _check_expanded_type(self, root: Type, pos: int) -> None:
+        stack: list[tuple[Type, int]] = [(root, 0)]
+        seen: dict[int, int] = {}
+        nodes = 0
+        while stack:
+            t, depth = stack.pop()
+            if depth > 256:
+                self.fail("type-too-deep", "type expands deeper than 256 levels", pos)
+            if isinstance(t, (RecordType, VariantType)):
+                tid = id(t)
+                prev = seen.get(tid)
+                if prev is not None and prev >= depth:
+                    continue
+                if prev is None:
+                    nodes += 1
+                    if nodes > 65_536:
+                        self.fail("type-too-deep", "type expands to more than 65536 nodes", pos)
+                seen[tid] = depth
+            else:
+                nodes += 1
+                if nodes > 65_536:
+                    self.fail("type-too-deep", "type expands to more than 65536 nodes", pos)
+            match t:
+                case ArrayType(item) | MapType(item) | MaybeType(item) | SecretType(item):
+                    stack.append((item, depth + 1))
+                case RecordType(fields, _):
+                    for fld in fields:
+                        stack.append((fld.type, depth + 1))
+                case VariantType(cases, _):
+                    for c in cases:
+                        match c.payload:
+                            case None:
+                                pass
+                            case RecordType(fields, _):
+                                for fld in fields:
+                                    stack.append((fld.type, depth + 1))
+                            case tuple():
+                                for it in c.payload:
+                                    stack.append((it, depth + 1))
+                            case payload:
+                                stack.append((payload, depth + 1))
 
     def body_of(self, inst: Instance) -> Type:
         self.evaluate_instance(inst, self.def_of[inst])
@@ -1882,13 +1925,17 @@ class _Checker:
             case ParamType(name):
                 return f"'{name}"
             case ArrayType(item):
-                return f"Array({self.key_of(item)})"
+                s = f"Array({self.key_of(item)})"
+                return self.shapes.setdefault(s, f"~{len(self.shapes)}")
             case MapType(value):
-                return f"Map({self.key_of(value)})"
+                s = f"Map({self.key_of(value)})"
+                return self.shapes.setdefault(s, f"~{len(self.shapes)}")
             case MaybeType(item):
-                return f"Maybe({self.key_of(item)})"
+                s = f"Maybe({self.key_of(item)})"
+                return self.shapes.setdefault(s, f"~{len(self.shapes)}")
             case SecretType(item):
-                return f"Secret({self.key_of(item)})"
+                s = f"Secret({self.key_of(item)})"
+                return self.shapes.setdefault(s, f"~{len(self.shapes)}")
             case RefType(inst):
                 return f"#{self.instance_ids[inst]}"
             case RecordType() | VariantType():

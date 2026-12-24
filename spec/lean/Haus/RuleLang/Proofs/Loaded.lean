@@ -218,7 +218,9 @@ theorem loadClass_ok {env : Env} {items : List CItem} {s : CharSet} (henv : EnvO
   | nil => simp [List.isEmpty] at h; cases h
   | cons a rest =>
     simp only [List.isEmpty, Bool.false_eq_true, ite_false] at h
-    obtain ⟨s₀, h₀, rfl⟩ := map_ok h
+    obtain ⟨s₀, h₀, h⟩ := bind_ok h
+    obtain ⟨_, _, h⟩ := bind_ok h
+    cases h
     have step : ∀ (item : CItem) (acc r : CharSet), acc.Ok →
         ((match item with
           | .char s => match s.toList with
@@ -341,6 +343,7 @@ theorem loadDefs_ok (types : Types) (fuel : Nat) :
       rcases List.mem_cons.mp hm with he | hm
       · cases he
         unfold loadFn at hF
+        obtain ⟨_, _, hF⟩ := bind_ok hF
         obtain ⟨_, _, hF⟩ := bind_ok hF
         obtain ⟨_, _, hF⟩ := bind_ok hF
         cases hF

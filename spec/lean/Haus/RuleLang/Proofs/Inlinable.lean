@@ -90,6 +90,7 @@ theorem loadFn_inlinable {env : Env} {ps : List String} {body : Expr} {F : FnEnt
   unfold loadFn at h
   obtain ⟨_, _, h⟩ := bind_ok h
   obtain ⟨u, h1, h⟩ := bind_ok h
+  obtain ⟨_, _, h⟩ := bind_ok h
   cases u; cases h
   exact scopeFn_inlinable env ps body h1
 

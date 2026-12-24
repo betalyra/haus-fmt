@@ -24,17 +24,21 @@ const load = (text: string) => {
 const check = (rules: ReturnType<typeof load>, s: string) => checkOwn(rules, "T", { _tag: "T", values: [s] })
 
 describe("rules: wide character sets", () => {
-  it("a set of 10,000 items and a chain of 300 unions load and match quickly", () => {
+  it("a set of 4,096 runs and a chain of 300 unions load and match quickly, and 4,097 runs are rejected", () => {
     const chain = Array.from({ length: 300 }, (_, i) => `chars c${i} = ${i === 0 ? "b" : `c${i - 1}`} | "${String.fromCodePoint(0x4e00 + i)}"`)
-    const text = file([`chars b = ${items(10_000, ev)}`, ...chain], "c299*")
+    const text = file([`chars b = ${items(3_796, ev)}`, ...chain], "c299*")
     const start = performance.now()
     const rules = load(text)
-    const long = Array.from({ length: 15_000 }, (_, i) => ev((i * 7919) % 10_000)).join("")
+    const long = Array.from({ length: 15_000 }, (_, i) => ev((i * 7919) % 3_796)).join("")
     expect(check(rules, long)).toBeUndefined()
     expect(check(rules, `${long}${String.fromCodePoint(0x4e00 + 299)}`)).toBeUndefined()
     expect(check(rules, `${long}${extB(1)}`)).toBe("m")
     expect(check(rules, String.fromCodePoint(0x4e00 + 300))).toBe("m")
     expect(performance.now() - start).toBeLessThan(2000)
+
+    const over = loadRules(file([`chars b = ${items(4_097, ev)}`], "b*"))
+    expect(over.ok).toBe(false)
+    if (!over.ok) expect(over.error.code).toBe("rule-too-large")
   })
 
   it("a chain of 60 definitions each the union of the one before with itself loads at once", () => {

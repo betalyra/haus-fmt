@@ -77,11 +77,11 @@ const reference: Record<string, (s: string) => string | undefined> = {
   Ip: (s) => (length(s) > 45 ? "longer than 45 characters" : isIPv4(s) || ipv6(s) ? undefined : "not an IPv4 or IPv6 address"),
   Url: (s) => (URI.test(s) ? undefined : "not an absolute URI (RFC 3986): a scheme, \":\", then only URI characters, with \"%\" and two hex digits for any other"),
   Email: (s) => {
+    if (length(s) > 254) return "the address has more than 254 characters"
     const m = DOT_ATOM_EMAIL.exec(s)
     if (m === null) return "not an email address: a local part, \"@\" and a domain name"
     if (length(m[1]!) > 64) return "the local part has more than 64 characters"
     if (length(m[2]!) > 253) return "the domain has more than 253 characters"
-    if (length(s) > 254) return "the address has more than 254 characters"
     return undefined
   },
 }

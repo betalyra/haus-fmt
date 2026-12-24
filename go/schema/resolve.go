@@ -1083,13 +1083,13 @@ func (l *loader) key(t *typ) string {
 	case kParam:
 		return "'" + t.name
 	case kArray:
-		return "Array(" + l.key(t.elem) + ")"
+		return l.shapeKey("Array(" + l.key(t.elem) + ")")
 	case kMap:
-		return "Map(" + l.key(t.elem) + ")"
+		return l.shapeKey("Map(" + l.key(t.elem) + ")")
 	case kMaybe:
-		return "Maybe(" + l.key(t.elem) + ")"
+		return l.shapeKey("Maybe(" + l.key(t.elem) + ")")
 	case kSecret:
-		return "Secret(" + l.key(t.elem) + ")"
+		return l.shapeKey("Secret(" + l.key(t.elem) + ")")
 	case kRef:
 		// The instance, not its key: keys stay as long as the type
 		// expression, however deep the arguments nest (P a a in P a a …).
@@ -1194,8 +1194,87 @@ func (l *loader) evaluateInstance(id int) *fail {
 	if f != nil {
 		return f
 	}
+	if f = checkExpandedType(body, at.u, def.pos); f != nil {
+		return f
+	}
 	inst.body, inst.stream = body, stream
 	l.states[id] = stateDone
+	return nil
+}
+
+const (
+	maxExpandedTypeDepth = 256
+	maxExpandedTypeNodes = 65536
+)
+
+func checkExpandedType(root *typ, u, pos int) *fail {
+	type item struct {
+		t     *typ
+		depth int
+	}
+	stack := []item{{root, 0}}
+	seenRec := map[*recordType]int{}
+	seenVrt := map[*variantType]int{}
+	nodes := 0
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur.depth > maxExpandedTypeDepth {
+			return failIn(u, pos, haus.CodeTypeTooDeep, "type expands deeper than %d levels", maxExpandedTypeDepth)
+		}
+		switch cur.t.kind {
+		case kArray, kMap, kMaybe, kSecret:
+			nodes++
+			if nodes > maxExpandedTypeNodes {
+				return failIn(u, pos, haus.CodeTypeTooDeep, "type expands to more than %d nodes", maxExpandedTypeNodes)
+			}
+			stack = append(stack, item{cur.t.elem, cur.depth + 1})
+		case kRecord:
+			if d, ok := seenRec[cur.t.rec]; ok && d >= cur.depth {
+				continue
+			}
+			if _, ok := seenRec[cur.t.rec]; !ok {
+				nodes++
+				if nodes > maxExpandedTypeNodes {
+					return failIn(u, pos, haus.CodeTypeTooDeep, "type expands to more than %d nodes", maxExpandedTypeNodes)
+				}
+			}
+			seenRec[cur.t.rec] = cur.depth
+			for _, fld := range cur.t.rec.fields {
+				stack = append(stack, item{fld.typ, cur.depth + 1})
+			}
+		case kVariant:
+			if d, ok := seenVrt[cur.t.vrt]; ok && d >= cur.depth {
+				continue
+			}
+			if _, ok := seenVrt[cur.t.vrt]; !ok {
+				nodes++
+				if nodes > maxExpandedTypeNodes {
+					return failIn(u, pos, haus.CodeTypeTooDeep, "type expands to more than %d nodes", maxExpandedTypeNodes)
+				}
+			}
+			seenVrt[cur.t.vrt] = cur.depth
+			for _, c := range cur.t.vrt.cases {
+				switch c.payload {
+				case payloadRecord:
+					for _, fld := range c.rec.fields {
+						stack = append(stack, item{fld.typ, cur.depth + 1})
+					}
+				case payloadNamed:
+					stack = append(stack, item{c.named, cur.depth + 1})
+				case payloadPositional:
+					for _, it := range c.items {
+						stack = append(stack, item{it, cur.depth + 1})
+					}
+				}
+			}
+		default:
+			nodes++
+			if nodes > maxExpandedTypeNodes {
+				return failIn(u, pos, haus.CodeTypeTooDeep, "type expands to more than %d nodes", maxExpandedTypeNodes)
+			}
+		}
+	}
 	return nil
 }
 

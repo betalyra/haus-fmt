@@ -175,5 +175,5 @@ let official ~root ~check =
 
 let run ~root ~check =
   official ~root ~check;
-  run_file ~root ~check ~count:103 "packages" "packages/cases.haus";
+  run_file ~root ~check ~count:104 "packages" "packages/cases.haus";
   run_file ~root ~check ~count:20 "packages-rules" "packages/rules.haus"

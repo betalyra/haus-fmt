@@ -536,18 +536,20 @@ theorem loadType_sized (env : Env) (hg : GoodEnv env) (types : Types) (fuel : Na
       · simp only [List.mem_singleton] at hc; subst hc
         exact ⟨patLimits_depth h1, by simpa using check_ok h2'⟩
     | case b conds =>
-      obtain ⟨n, hn, hf⟩ := bind_ok hf
+      obtain ⟨_, _, hf⟩ := bind_ok hf
+      obtain ⟨⟨n, _⟩, hn, hf⟩ := bind_ok hf
       obtain ⟨_, hcn, hf⟩ := bind_ok hf
       cases hf
       have hcn' : n ≤ maxCondNodes := by simpa using check_ok hcn
-      have H := forIn_inv _ _ (fun pre' (s : Nat) => ∀ cd ∈ pre', match cd.body with
-          | .is _ p => (patFacts env p).depth ≤ maxNesting ∧ (patFacts env p).condNodes ≤ s
-          | .expr e => exprDepth env e ≤ maxNesting ∧ exprNodes env e ≤ s) ?s4' _ (fun _ h => by cases h) _ hn
+      have H := forIn_inv _ _ (fun pre' (s : Nat × Nat) => ∀ cd ∈ pre', match cd.body with
+          | .is _ p => (patFacts env p).depth ≤ maxNesting ∧ (patFacts env p).condNodes ≤ s.1
+          | .expr e => exprDepth env e ≤ maxNesting ∧ exprNodes env e ≤ s.1) ?s4' _ (fun _ h => by cases h) _ hn
       case s4' =>
         intro pre' cd rest' s r'' _ hJ hg'
         obtain ⟨body', msg'⟩ := cd
         cases body' with
         | is x p =>
+          obtain ⟨_, _, hg'⟩ := bind_ok hg'
           obtain ⟨_, g1, hg'⟩ := bind_ok hg'
           cases hg'
           refine ⟨_, rfl, fun cd' hcd => ?_⟩
@@ -734,6 +736,7 @@ theorem loadDefs_sized (types : Types) (fuel : Nat) :
       unfold loadFn at hF
       obtain ⟨_, _, hF⟩ := bind_ok hF
       obtain ⟨u, h1, hF⟩ := bind_ok hF
+      obtain ⟨_, _, hF⟩ := bind_ok hF
       cases u; cases hF
       exact loadDefs_sized types fuel ds _ acc seen tbl spent
         (goodEnv_cons hg (fresh_lookup hf) ⟨rfl, rfl, scopeFn_calls env ps body h1⟩)

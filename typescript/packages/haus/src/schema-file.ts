@@ -1437,12 +1437,20 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
 
   // Keys tell instances apart. They never hold the whole of their arguments, which can grow
   // exponentially with legitimate nesting (`P a a` inside `P a a` …): an instance is keyed by
-  // its number, a record or variant by the number of its shape, so a key is as long as one type
-  // expression. Each record or variant object is keyed once.
+  // its number, and every compound type (record, variant, Array, Map, Maybe, Secret) by the
+  // number of its shape, so a key is O(1) deep and never recurses through nested wrappers.
   const instanceIds = new Map<Instance, number>()
   const shapes = new Map<string, string>()
   const shapeOf = new WeakMap<Type, string>()
+  const internShape = (t: Type, shape: string): string => {
+    let key = shapes.get(shape)
+    if (key === undefined) shapes.set(shape, (key = `~${shapes.size}`))
+    shapeOf.set(t, key)
+    return key
+  }
   const keyOf = (t: Type): string => {
+    const known = shapeOf.get(t)
+    if (known !== undefined) return known
     switch (t.kind) {
       case "builtin":
       case "std":
@@ -1450,24 +1458,19 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
       case "param":
         return `'${t.name}`
       case "array":
-        return `Array(${keyOf(t.item)})`
+        return internShape(t, `Array(${keyOf(t.item)})`)
       case "map":
-        return `Map(${keyOf(t.value)})`
+        return internShape(t, `Map(${keyOf(t.value)})`)
       case "maybe":
-        return `Maybe(${keyOf(t.item)})`
+        return internShape(t, `Maybe(${keyOf(t.item)})`)
       case "secret":
-        return `Secret(${keyOf(t.item)})`
+        return internShape(t, `Secret(${keyOf(t.item)})`)
       case "ref":
         return `#${instanceIds.get(t.instance)!}`
       case "record":
       case "variant": {
-        const known = shapeOf.get(t)
-        if (known !== undefined) return known
         const shape = t.kind === "record" ? recordShape(t) : `<${t.cases.map((c) => c.tag + payloadKey(c.payload)).join("|")}${t.open ? "|_" : ""}>`
-        let key = shapes.get(shape)
-        if (key === undefined) shapes.set(shape, (key = `~${shapes.size}`))
-        shapeOf.set(t, key)
-        return key
+        return internShape(t, shape)
       }
     }
   }
@@ -1508,6 +1511,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
         inst.stream = true
         inst.body = evaluate(body.args[0]!, env)
       } else inst.body = evaluate(body, env)
+      checkExpanded(inst.body, body.pos)
       inst.state = "done"
     })
 
@@ -1660,6 +1664,41 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     }
   }
 
+  const MAX_EXPANDED_NODES = 65_536
+  const MAX_EXPANDED_DEPTH = 256
+  const checkExpanded = (root: Type, pos: number): void => {
+    const stack: [Type, number][] = [[root, 0]]
+    const seen = new Map<Type, number>()
+    let nodes = 0
+    while (stack.length > 0) {
+      const [t, depth] = stack.pop()!
+      if (depth > MAX_EXPANDED_DEPTH) fail("type-too-deep", `expanded type nested deeper than ${MAX_EXPANDED_DEPTH} levels`, pos)
+      if (t.kind === "record" || t.kind === "variant") {
+        const prev = seen.get(t)
+        if (prev !== undefined && prev >= depth) continue
+        if (prev === undefined && ++nodes > MAX_EXPANDED_NODES) {
+          fail("type-too-deep", `expanded type has more than ${MAX_EXPANDED_NODES} nodes`, pos)
+        }
+        seen.set(t, depth)
+      } else if (++nodes > MAX_EXPANDED_NODES) {
+        fail("type-too-deep", `expanded type has more than ${MAX_EXPANDED_NODES} nodes`, pos)
+      }
+      if (t.kind === "array" || t.kind === "maybe" || t.kind === "secret") stack.push([t.item, depth + 1])
+      else if (t.kind === "map") stack.push([t.value, depth + 1])
+      else if (t.kind === "record") {
+        for (const f of t.fields) stack.push([f.type, depth + 1])
+      } else if (t.kind === "variant") {
+        for (const c of t.cases) {
+          if (c.payload.kind === "record") {
+            for (const f of c.payload.record.fields) stack.push([f.type, depth + 1])
+          } else if (c.payload.kind === "positional") {
+            for (const item of c.payload.items) stack.push([item, depth + 1])
+          }
+        }
+      }
+    }
+  }
+
   const evaluateRecord = (n: RecordNode, env: Env): RecordType => {
     const check = once("field")
     const own = n.fields.map((f) => ({ field: { key: f.key, optional: f.optional, type: evaluate(f.type, env), attributes: f.attributes } as Field, from: "", pos: f.pos }))
@@ -1667,7 +1706,9 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
       (spreadOf(sp, "record") as RecordType).fields.map((field) => ({ field, from: `from ...${sp.name}`, pos: sp.pos })),
     ).map(({ field, from, pos }) => (check(field.key, from, pos), field))
     // Open or closed is decided here alone, never by what is spread in.
-    return { kind: "record", fields, closed: n.closed }
+    const out: RecordType = { kind: "record", fields, closed: n.closed }
+    checkExpanded(out, n.pos)
+    return out
   }
 
   const evaluateVariant = (n: VariantNode, env: Env): VariantType => {
@@ -1690,7 +1731,9 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
       (spreadOf(sp, "variant") as VariantType).cases.map((c) => ({ c, from: `from ...${sp.name}`, pos: sp.pos })),
     ).map(({ c, from, pos }) => (check(c.tag, from, pos), c))
     // Open or closed is decided here alone, never by what is spread in.
-    return { kind: "variant", cases, open: !n.closed }
+    const out: VariantType = { kind: "variant", cases, open: !n.closed }
+    checkExpanded(out, n.pos)
+    return out
   }
 
   const definitionOf = (def: Def): Definition => {
@@ -1840,9 +1883,11 @@ const argOf = (t: Type, defOf: ReadonlyMap<Instance, Def>): Arg =>
 
 /** The one case of a type defined directly as a closed variant with one case, which a nested binder takes apart. */
 const singleCase = (inst: Instance, defOf: ReadonlyMap<Instance, Def>): SingleCase | undefined => {
-  const decl = defOf.get(inst)?.decl
+  const def = defOf.get(inst)
+  if (def === undefined) return undefined
+  const decl = def.decl
   const body = inst.body
-  if (decl === undefined || !decl.direct || decl.body.t !== "variant" || !decl.body.closed) return undefined
+  if (!decl.direct || decl.body.t !== "variant" || !decl.body.closed) return undefined
   if (body.kind !== "variant" || body.open || body.cases.length !== 1) return undefined
   const [only] = body.cases
   return { tag: only!.tag, args: payloadArgs(only!.payload, defOf) }

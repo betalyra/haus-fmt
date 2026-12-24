@@ -129,11 +129,11 @@ pattern label = alnum (ldh*0..61 alnum)?
 type Email = closed < Email String >
   by "WHATWG HTML, valid email address, the local part an RFC 5321 Dot-string; RFC 5321 section 4.5.3.1 (lengths)"
   where Email(s):
+    len(s) <= 254                                     otherwise "the address has more than 254 characters",
     s is {local: atext*1.. ("." atext*1..)*} "@" {domain: label ("." label)*}
                                                       otherwise "not an email address: a local part, \"@\" and a domain name",
     len(local) <= 64                                  otherwise "the local part has more than 64 characters",
-    len(domain) <= 253                                otherwise "the domain has more than 253 characters",
-    len(s) <= 254                                     otherwise "the address has more than 254 characters"
+    len(domain) <= 253                                otherwise "the domain has more than 253 characters"
   ok  Email("jan@example.org"), Email("first.last+tag@sub.example.co.uk"), Email("jan@localhost")
   ok  Email("!#$%&'*+-/=?^_`{|}~@example.org"), Email("a@b-c.d1")
   bad Email("jan@-example.org"), Email("jan@example-.org"), Email("jan.@example.org"), Email(".jan@example.org")

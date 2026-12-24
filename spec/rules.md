@@ -147,7 +147,9 @@ directly by a word: `2in` is the number 2 and the word `in`.
 - `len` and `has` stand only as calls: `len(s)`. A bare `len` in an
   expression, or `digit == 3`, is `schema-syntax`.
 - In a schema file, the words and the built-in character set names can't be
-  type parameters (core §14): `type T in = …` is `schema-syntax`.
+  type parameters (core §14): `type T in = …` is `schema-syntax`. (`closed`
+  is a schema-type keyword that type parameters exclude, core §14, and is not
+  a word of the rule language.)
 
 ### 3.2 Blanks, numbers and strings
 
@@ -297,7 +299,10 @@ one `sub` per argument of the case (a record case has one argument). Each
   parentheses around the variant (`type In = (closed < In String >)` is not
   direct, as in §2.2). Its cases are
   counted after spreads are resolved (core §9), so a case copied by a spread
-  counts. The inner type's own rule is checked before (§9.1).
+  counts. `std/time` types have no variant definition of their own and are not
+  targets of a nested binder; `std/uuid`'s `Uuid` is defined directly as
+  `closed < Uuid String >` and can be bound as `Uuid(s)`. The inner type's own
+  rule is checked before (§9.1).
 
 A binder whose tag is not a case of the type, whose number of `sub`s is not
 the case's, that names an argument of another type, or that binds one name
@@ -652,10 +657,10 @@ a rule loads; with `len(s) * 549755813888 > 0` it is `rule-invalid`.
 `len(x)`'s static interval `0..16777216` is fixed at the default string limit
 of core §7 (and does not grow with later minor versions, core §10): if a
 binding decodes with a higher configured string limit and a rule evaluates
-`len(x)` on a `String` or `Bytes` longer than 16,777,216, it MUST NOT wrap
-or trap on 64-bit overflow (it evaluates with exact arithmetic that cannot
-overflow, such as arbitrary-precision or checked wider integers, or rejects
-the value with `string-too-long`).
+`len(x)` on a `String` or `Bytes` longer than 16,777,216, it MUST evaluate
+the expression with exact arithmetic that cannot overflow (such as
+arbitrary-precision or checked wider integers), and MUST NOT wrap, trap, or
+reject the value with `string-too-long`.
 An `Int64` binder name spans all 64 bits, so `g + 1`, `g - 1` and `-g` are
 `rule-invalid`; it can be compared, and `g div k`, `g mod k` and `g * 1`
 load.
@@ -700,7 +705,10 @@ passed.
 | captures of one pattern (§7.3) | 32 | 32 captures | 33; 32 in a named pattern with conditions |
 | digits of an integer capture (§5.4) | 18 | `{d: digit*18 in 0..999999999999999999}` | `digit*19`, `digit*1..` |
 | nodes of one clause's conditions (§7.4) | 4096 | `len(s) + -1 + … > 0` with 2046 terms `-1` | 2047 terms |
-| nesting of a pattern or an expression (§7.5) | 128, as for types (core §14) | `f128(1)` (§7.5) | `f128(len(s))` |
+| `is` conditions in one clause | 256 | 256 `s is "a"` conditions | 257 |
+| parameters of a function (§6.4) | 32 | `fn f(a1, …, a32) = a1` | 33 parameters |
+| runs expanded in one `chars` definition (§5.2) | 4096 | `chars c = …` whose items sum to 4096 runs before merging | 4097 runs |
+| nesting of a pattern, an expression or a binder (§7.5) | 128, as for types (core §14) | `f128(1)` (§7.5) | `f128(len(s))` |
 | examples of one kind (values, §4.4) | 64 | 64 `ok` values | 65 `ok` values |
 | characters of a text (`by`, `otherwise`), after escapes (§4.1) | 512 | `otherwise` and 512 characters | 513 |
 | load cost of a schema, all its files together (§7.8) | 2²⁴ (16,777,216) | 7 uses of a pattern of 1024 literal characters, its definition included | 8 |
@@ -829,6 +837,11 @@ Each `is` pattern, tag clause pattern, and condition is limited on its own:
 an `s is p` adds no level to `p`, and the conditions of a named pattern are
 not counted inside the pattern that uses it.
 
+The **depth** of a binder is 0 for `Tag` or `Tag(sub, …)` whose `sub`s are
+only `_` and names, and 1 + the deepest nested binder among its `sub`s
+otherwise (so `BBox(LatLng(s, _), LatLng(n, _))` has depth 1). A binder of
+depth above 128 is `rule-too-large`.
+
 ### 7.6 Where the limits apply
 
 The limits apply to each `is` and tag clause where it is written, after
@@ -845,10 +858,11 @@ condition of a named pattern is limited to 128 levels at the definition.
 
 ### 7.7 Deep text
 
-A binding that reads rules with the call stack MAY stop reading a pattern or
-expression nested deeper, as written, than a depth it documents, of at
-least 2000 levels counted as §7.5 counts them before inlining (a call
-`f(…)` then counts one level, as `len(…)` does), and report
+A binding that reads rules with the call stack MAY stop reading a pattern,
+expression or binder nested deeper, as written, than a depth it documents,
+of at least 2000 levels counted as §7.5 counts them before inlining (a call
+`f(…)` then counts one level, as `len(…)` does, and each nested binder
+`Tag(…)` inside a binder counts one level), and report
 `rule-too-large` (such text is over the limit of 128 in any case). It MUST
 NOT overflow its stack on deeper text. It MUST read operator chains of any
 length, as long as the node limit allows (a chain of 4096 nodes loads and
@@ -957,9 +971,13 @@ lists is not an order: within a step, the definition's parts are checked in
 source order, and the first error found is reported (§8.1).
 
 For a **character set** (`chars`): its name defined twice (`rule-invalid`);
-its items (§5.2).
+its items (§5.2); the sum of its items' runs before merging is at most 4096
+(1 for a character, range, `digit`, `upper` or `lower`, 2 for `alpha`, 3 for
+`alnum`, and the merged run count of a referenced `chars`; checked with
+saturating arithmetic before copying or merging, else `rule-too-large`).
 
-For a **function**: its name defined twice; its parameters and body (§6.4).
+For a **function**: its name defined twice; its parameters and body (§6.4);
+at most 32 parameters (`rule-too-large`).
 Its parameters' kinds are fixed at its first call, where its body is checked
 for kinds; a later call with other kinds is an error of the definition that
 has that call, in its kinds step. Its intervals are checked at each call.
@@ -991,8 +1009,9 @@ For a **type with a rule**:
    `String`; patterns as for a named pattern; every name defined before its
    use; the kinds of §6; captures that may be absent (§6.3); the characters
    of its texts, the `by` and each `otherwise` (§4.1).
-3. Size (`rule-too-large`): the limits of §7 for each `is` and tag clause,
-   and for each clause's conditions; at most 64 examples of each kind; the
+3. Size (`rule-too-large`): the limits of §7 for each binder's nesting
+   (128), each `is` and tag clause, the number of `is` conditions in a
+   clause (256), and each clause's conditions; at most 64 examples of each kind; the
    length of its texts (§4.1); the cost of each `is` and tag clause added to
    the file's load cost (§7.8).
 4. Intervals (`rule-invalid`, §6.5): capture ranges are evaluated and not
@@ -1166,7 +1185,11 @@ or a table of the classes below), never by a scan of them. Per character,
 the cost is then `O(P × log R + tagged edges × captures)` (`P` and `R` as
 in §7.8); capture offsets are shared between
 paths and copied only on an edge that crosses a tag. The conditions take at
-most 4096 steps. A binding MAY cache automaton states (a lazy DFA): the
+most 4096 steps. Comparing two `Decimal` values (§6.6) MUST take time linear
+in the length of their literals (comparing sign, leading-digit order of
+magnitude and stripped significant digits, never rescaling by 10 raised to the
+difference of exponents). A matcher SHOULD stop as soon as no state is live.
+A binding MAY cache automaton states (a lazy DFA): the
 captures then come from the one reading, followed back from the end, since in
 an unambiguous pattern each position on it has one predecessor. A binding
 checks every rule, a standard module's included, with its rule engine: no

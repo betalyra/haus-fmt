@@ -501,7 +501,14 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     const tag = ident()
     if (!is("(")) return { tag, subs: [] }
     take()
-    const arg = (): Sub => (is("_") ? (take(), "_") : peek().t === "id" && is("(", 1) ? binder() : bound())
+    const arg = (): Sub => {
+      if (is("_")) return (take(), "_")
+      if (peek().t === "id" && is("(", 1)) {
+        enter()
+        return leave(binder())
+      }
+      return bound()
+    }
     const subs = [arg()]
     while (is(",")) {
       take()

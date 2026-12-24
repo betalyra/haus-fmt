@@ -1,0 +1,870 @@
+Pre-release limits (rules.md §7.1, §7.5, §9.6): binder depth 128, chars expanded runs 4096, fn parameters 32, is conditions per clause 256, and extreme-exponent Decimal comparisons.
+
+=== rules binder nesting 128 loads
+type B0 = closed < B0 Int32 >
+type B1 = closed < B1 B0 >
+type B2 = closed < B2 B1 >
+type B3 = closed < B3 B2 >
+type B4 = closed < B4 B3 >
+type B5 = closed < B5 B4 >
+type B6 = closed < B6 B5 >
+type B7 = closed < B7 B6 >
+type B8 = closed < B8 B7 >
+type B9 = closed < B9 B8 >
+type B10 = closed < B10 B9 >
+type B11 = closed < B11 B10 >
+type B12 = closed < B12 B11 >
+type B13 = closed < B13 B12 >
+type B14 = closed < B14 B13 >
+type B15 = closed < B15 B14 >
+type B16 = closed < B16 B15 >
+type B17 = closed < B17 B16 >
+type B18 = closed < B18 B17 >
+type B19 = closed < B19 B18 >
+type B20 = closed < B20 B19 >
+type B21 = closed < B21 B20 >
+type B22 = closed < B22 B21 >
+type B23 = closed < B23 B22 >
+type B24 = closed < B24 B23 >
+type B25 = closed < B25 B24 >
+type B26 = closed < B26 B25 >
+type B27 = closed < B27 B26 >
+type B28 = closed < B28 B27 >
+type B29 = closed < B29 B28 >
+type B30 = closed < B30 B29 >
+type B31 = closed < B31 B30 >
+type B32 = closed < B32 B31 >
+type B33 = closed < B33 B32 >
+type B34 = closed < B34 B33 >
+type B35 = closed < B35 B34 >
+type B36 = closed < B36 B35 >
+type B37 = closed < B37 B36 >
+type B38 = closed < B38 B37 >
+type B39 = closed < B39 B38 >
+type B40 = closed < B40 B39 >
+type B41 = closed < B41 B40 >
+type B42 = closed < B42 B41 >
+type B43 = closed < B43 B42 >
+type B44 = closed < B44 B43 >
+type B45 = closed < B45 B44 >
+type B46 = closed < B46 B45 >
+type B47 = closed < B47 B46 >
+type B48 = closed < B48 B47 >
+type B49 = closed < B49 B48 >
+type B50 = closed < B50 B49 >
+type B51 = closed < B51 B50 >
+type B52 = closed < B52 B51 >
+type B53 = closed < B53 B52 >
+type B54 = closed < B54 B53 >
+type B55 = closed < B55 B54 >
+type B56 = closed < B56 B55 >
+type B57 = closed < B57 B56 >
+type B58 = closed < B58 B57 >
+type B59 = closed < B59 B58 >
+type B60 = closed < B60 B59 >
+type B61 = closed < B61 B60 >
+type B62 = closed < B62 B61 >
+type B63 = closed < B63 B62 >
+type B64 = closed < B64 B63 >
+type B65 = closed < B65 B64 >
+type B66 = closed < B66 B65 >
+type B67 = closed < B67 B66 >
+type B68 = closed < B68 B67 >
+type B69 = closed < B69 B68 >
+type B70 = closed < B70 B69 >
+type B71 = closed < B71 B70 >
+type B72 = closed < B72 B71 >
+type B73 = closed < B73 B72 >
+type B74 = closed < B74 B73 >
+type B75 = closed < B75 B74 >
+type B76 = closed < B76 B75 >
+type B77 = closed < B77 B76 >
+type B78 = closed < B78 B77 >
+type B79 = closed < B79 B78 >
+type B80 = closed < B80 B79 >
+type B81 = closed < B81 B80 >
+type B82 = closed < B82 B81 >
+type B83 = closed < B83 B82 >
+type B84 = closed < B84 B83 >
+type B85 = closed < B85 B84 >
+type B86 = closed < B86 B85 >
+type B87 = closed < B87 B86 >
+type B88 = closed < B88 B87 >
+type B89 = closed < B89 B88 >
+type B90 = closed < B90 B89 >
+type B91 = closed < B91 B90 >
+type B92 = closed < B92 B91 >
+type B93 = closed < B93 B92 >
+type B94 = closed < B94 B93 >
+type B95 = closed < B95 B94 >
+type B96 = closed < B96 B95 >
+type B97 = closed < B97 B96 >
+type B98 = closed < B98 B97 >
+type B99 = closed < B99 B98 >
+type B100 = closed < B100 B99 >
+type B101 = closed < B101 B100 >
+type B102 = closed < B102 B101 >
+type B103 = closed < B103 B102 >
+type B104 = closed < B104 B103 >
+type B105 = closed < B105 B104 >
+type B106 = closed < B106 B105 >
+type B107 = closed < B107 B106 >
+type B108 = closed < B108 B107 >
+type B109 = closed < B109 B108 >
+type B110 = closed < B110 B109 >
+type B111 = closed < B111 B110 >
+type B112 = closed < B112 B111 >
+type B113 = closed < B113 B112 >
+type B114 = closed < B114 B113 >
+type B115 = closed < B115 B114 >
+type B116 = closed < B116 B115 >
+type B117 = closed < B117 B116 >
+type B118 = closed < B118 B117 >
+type B119 = closed < B119 B118 >
+type B120 = closed < B120 B119 >
+type B121 = closed < B121 B120 >
+type B122 = closed < B122 B121 >
+type B123 = closed < B123 B122 >
+type B124 = closed < B124 B123 >
+type B125 = closed < B125 B124 >
+type B126 = closed < B126 B125 >
+type B127 = closed < B127 B126 >
+type B128 = closed < B128 B127 >
+  by "test"
+  where B128(B127(B126(B125(B124(B123(B122(B121(B120(B119(B118(B117(B116(B115(B114(B113(B112(B111(B110(B109(B108(B107(B106(B105(B104(B103(B102(B101(B100(B99(B98(B97(B96(B95(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(x))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): x > 0 otherwise "m"
+  ok  B128(B127(B126(B125(B124(B123(B122(B121(B120(B119(B118(B117(B116(B115(B114(B113(B112(B111(B110(B109(B108(B107(B106(B105(B104(B103(B102(B101(B100(B99(B98(B97(B96(B95(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad B128(B127(B126(B125(B124(B123(B122(B121(B120(B119(B118(B117(B116(B115(B114(B113(B112(B111(B110(B109(B108(B107(B106(B105(B104(B103(B102(B101(B100(B99(B98(B97(B96(B95(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(0)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+=== expected
+00000 load ok
+
+=== rules binder nesting 129 fails
+type B0 = closed < B0 Int32 >
+type B1 = closed < B1 B0 >
+type B2 = closed < B2 B1 >
+type B3 = closed < B3 B2 >
+type B4 = closed < B4 B3 >
+type B5 = closed < B5 B4 >
+type B6 = closed < B6 B5 >
+type B7 = closed < B7 B6 >
+type B8 = closed < B8 B7 >
+type B9 = closed < B9 B8 >
+type B10 = closed < B10 B9 >
+type B11 = closed < B11 B10 >
+type B12 = closed < B12 B11 >
+type B13 = closed < B13 B12 >
+type B14 = closed < B14 B13 >
+type B15 = closed < B15 B14 >
+type B16 = closed < B16 B15 >
+type B17 = closed < B17 B16 >
+type B18 = closed < B18 B17 >
+type B19 = closed < B19 B18 >
+type B20 = closed < B20 B19 >
+type B21 = closed < B21 B20 >
+type B22 = closed < B22 B21 >
+type B23 = closed < B23 B22 >
+type B24 = closed < B24 B23 >
+type B25 = closed < B25 B24 >
+type B26 = closed < B26 B25 >
+type B27 = closed < B27 B26 >
+type B28 = closed < B28 B27 >
+type B29 = closed < B29 B28 >
+type B30 = closed < B30 B29 >
+type B31 = closed < B31 B30 >
+type B32 = closed < B32 B31 >
+type B33 = closed < B33 B32 >
+type B34 = closed < B34 B33 >
+type B35 = closed < B35 B34 >
+type B36 = closed < B36 B35 >
+type B37 = closed < B37 B36 >
+type B38 = closed < B38 B37 >
+type B39 = closed < B39 B38 >
+type B40 = closed < B40 B39 >
+type B41 = closed < B41 B40 >
+type B42 = closed < B42 B41 >
+type B43 = closed < B43 B42 >
+type B44 = closed < B44 B43 >
+type B45 = closed < B45 B44 >
+type B46 = closed < B46 B45 >
+type B47 = closed < B47 B46 >
+type B48 = closed < B48 B47 >
+type B49 = closed < B49 B48 >
+type B50 = closed < B50 B49 >
+type B51 = closed < B51 B50 >
+type B52 = closed < B52 B51 >
+type B53 = closed < B53 B52 >
+type B54 = closed < B54 B53 >
+type B55 = closed < B55 B54 >
+type B56 = closed < B56 B55 >
+type B57 = closed < B57 B56 >
+type B58 = closed < B58 B57 >
+type B59 = closed < B59 B58 >
+type B60 = closed < B60 B59 >
+type B61 = closed < B61 B60 >
+type B62 = closed < B62 B61 >
+type B63 = closed < B63 B62 >
+type B64 = closed < B64 B63 >
+type B65 = closed < B65 B64 >
+type B66 = closed < B66 B65 >
+type B67 = closed < B67 B66 >
+type B68 = closed < B68 B67 >
+type B69 = closed < B69 B68 >
+type B70 = closed < B70 B69 >
+type B71 = closed < B71 B70 >
+type B72 = closed < B72 B71 >
+type B73 = closed < B73 B72 >
+type B74 = closed < B74 B73 >
+type B75 = closed < B75 B74 >
+type B76 = closed < B76 B75 >
+type B77 = closed < B77 B76 >
+type B78 = closed < B78 B77 >
+type B79 = closed < B79 B78 >
+type B80 = closed < B80 B79 >
+type B81 = closed < B81 B80 >
+type B82 = closed < B82 B81 >
+type B83 = closed < B83 B82 >
+type B84 = closed < B84 B83 >
+type B85 = closed < B85 B84 >
+type B86 = closed < B86 B85 >
+type B87 = closed < B87 B86 >
+type B88 = closed < B88 B87 >
+type B89 = closed < B89 B88 >
+type B90 = closed < B90 B89 >
+type B91 = closed < B91 B90 >
+type B92 = closed < B92 B91 >
+type B93 = closed < B93 B92 >
+type B94 = closed < B94 B93 >
+type B95 = closed < B95 B94 >
+type B96 = closed < B96 B95 >
+type B97 = closed < B97 B96 >
+type B98 = closed < B98 B97 >
+type B99 = closed < B99 B98 >
+type B100 = closed < B100 B99 >
+type B101 = closed < B101 B100 >
+type B102 = closed < B102 B101 >
+type B103 = closed < B103 B102 >
+type B104 = closed < B104 B103 >
+type B105 = closed < B105 B104 >
+type B106 = closed < B106 B105 >
+type B107 = closed < B107 B106 >
+type B108 = closed < B108 B107 >
+type B109 = closed < B109 B108 >
+type B110 = closed < B110 B109 >
+type B111 = closed < B111 B110 >
+type B112 = closed < B112 B111 >
+type B113 = closed < B113 B112 >
+type B114 = closed < B114 B113 >
+type B115 = closed < B115 B114 >
+type B116 = closed < B116 B115 >
+type B117 = closed < B117 B116 >
+type B118 = closed < B118 B117 >
+type B119 = closed < B119 B118 >
+type B120 = closed < B120 B119 >
+type B121 = closed < B121 B120 >
+type B122 = closed < B122 B121 >
+type B123 = closed < B123 B122 >
+type B124 = closed < B124 B123 >
+type B125 = closed < B125 B124 >
+type B126 = closed < B126 B125 >
+type B127 = closed < B127 B126 >
+type B128 = closed < B128 B127 >
+type B129 = closed < B129 B128 >
+  by "test"
+  where B129(B128(B127(B126(B125(B124(B123(B122(B121(B120(B119(B118(B117(B116(B115(B114(B113(B112(B111(B110(B109(B108(B107(B106(B105(B104(B103(B102(B101(B100(B99(B98(B97(B96(B95(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(x)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): x > 0 otherwise "m"
+  ok  B129(B128(B127(B126(B125(B124(B123(B122(B121(B120(B119(B118(B117(B116(B115(B114(B113(B112(B111(B110(B109(B108(B107(B106(B105(B104(B103(B102(B101(B100(B99(B98(B97(B96(B95(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad B129(B128(B127(B126(B125(B124(B123(B122(B121(B120(B119(B118(B117(B116(B115(B114(B113(B112(B111(B110(B109(B108(B107(B106(B105(B104(B103(B102(B101(B100(B99(B98(B97(B96(B95(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(0))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+=== expected
+00001 load err rule-too-large
+
+=== rules chars expanded runs 4096 loads
+chars c0 = "Ā" | "Ă" | "Ą" | "Ć" | "Ĉ" | "Ċ" | "Č" | "Ď" | "Đ" | "Ē" | "Ĕ" | "Ė" | "Ę" | "Ě" | "Ĝ" | "Ğ" | "Ġ" | "Ģ" | "Ĥ" | "Ħ" | "Ĩ" | "Ī" | "Ĭ" | "Į" | "İ" | "Ĳ" | "Ĵ" | "Ķ" | "ĸ" | "ĺ" | "ļ" | "ľ" | "ŀ" | "ł" | "ń" | "ņ" | "ň" | "Ŋ" | "Ō" | "Ŏ" | "Ő" | "Œ" | "Ŕ" | "Ŗ" | "Ř" | "Ś" | "Ŝ" | "Ş" | "Š" | "Ţ" | "Ť" | "Ŧ" | "Ũ" | "Ū" | "Ŭ" | "Ů" | "Ű" | "Ų" | "Ŵ" | "Ŷ" | "Ÿ" | "ź" | "ż" | "ž"
+chars c1 = c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0
+type T = closed < T String >
+  by "test"
+  where T(s): s is c1 otherwise "m"
+  ok  T("Ā")
+  bad T("!")
+=== expected
+00002 load ok
+
+=== rules chars expanded runs 4097 fails
+chars c0 = "Ā" | "Ă" | "Ą" | "Ć" | "Ĉ" | "Ċ" | "Č" | "Ď" | "Đ" | "Ē" | "Ĕ" | "Ė" | "Ę" | "Ě" | "Ĝ" | "Ğ" | "Ġ" | "Ģ" | "Ĥ" | "Ħ" | "Ĩ" | "Ī" | "Ĭ" | "Į" | "İ" | "Ĳ" | "Ĵ" | "Ķ" | "ĸ" | "ĺ" | "ļ" | "ľ" | "ŀ" | "ł" | "ń" | "ņ" | "ň" | "Ŋ" | "Ō" | "Ŏ" | "Ő" | "Œ" | "Ŕ" | "Ŗ" | "Ř" | "Ś" | "Ŝ" | "Ş" | "Š" | "Ţ" | "Ť" | "Ŧ" | "Ũ" | "Ū" | "Ŭ" | "Ů" | "Ű" | "Ų" | "Ŵ" | "Ŷ" | "Ÿ" | "ź" | "ż" | "ž"
+chars c1 = c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c1 otherwise "m"
+  ok  T("Ā")
+  bad T("!")
+=== expected
+00003 load err rule-too-large
+
+=== rules fn with 32 parameters loads
+fn f(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31) = p0
+type T = closed < T String >
+  by "test"
+  where T(s): f(len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s)) > 0 otherwise "m"
+  ok  T("a")
+  bad T("")
+=== expected
+00004 load ok
+
+=== rules fn with 33 parameters fails
+fn f(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31, p32) = p0
+type T = closed < T String >
+  by "test"
+  where T(s): f(len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s), len(s)) > 0 otherwise "m"
+  ok  T("a")
+  bad T("")
+=== expected
+00005 load err rule-too-large
+
+=== rules 256 is conditions in one clause loads
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00006 load ok
+
+=== rules 257 is conditions in one clause fails
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m",
+    s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00007 load err rule-too-large
+
+=== rules extreme-exponent Decimal comparison
+type D = closed < D Decimal Decimal >
+  by "test"
+  where D(a, b):
+    a <= b otherwise "order"
+  ok  D(1, 2)
+  bad D(2, 1)
+=== cases
+=D 442831652d363134342c2031653631343429 D(1e-6144, 1e6144)
+=D 44282d3165363134342c2031652d3631343429 D(-1e6144, 1e-6144)
+=D 44283165363134342c2031653631343429 D(1e6144, 1e6144)
+=D 44283165363134342c2031652d3631343429 D(1e6144, 1e-6144)
+=D 442831652d363134342c202d31653631343429 D(1e-6144, -1e6144)
+=== expected
+00008 load ok
+00008 0 ok
+00008 1 ok
+00008 2 ok
+00008 3 no 6f72646572
+00008 4 no 6f72646572

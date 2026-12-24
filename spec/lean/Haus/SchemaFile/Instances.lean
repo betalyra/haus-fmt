@@ -206,6 +206,9 @@ def unaliasS (F : Source) : Nat → Subst → Tm → C (Subst × Tm)
     | none => pure (σ, t)
   | _, σ, t => pure (σ, t)
 
+def maxExpandedDepth : Nat := 256
+def maxExpandedNodes : Nat := 65536
+
 mutual
 /--
 The resolved type of `t` with the parameters `σ`: a definition applied to
@@ -213,60 +216,98 @@ arguments becomes the name of its instance (`key`), a spread the fields or
 cases it copies, a case `Tag T` with `T` a name `Case.named` (a record case
 when `T` stands for a record, §15), a parameter the type it stands for.
 -/
-def translate (F : Source) : Nat → Subst → Tm → C Ty
-  | 0, _, _ => err .outOfFuel "out of fuel"
-  | f + 1, σ, .var p =>
-    match σ.lookup p with
-    | some u => translate F f [] u
-    | none => err .unknownParameter s!"unknown type parameter {msgText p}"
-  | f + 1, σ, .ref n as =>
-    match n, as with
-    | "Array", [a] => return .array (← translate F f σ a)
-    | "Map", [a] => return .map (← translate F f σ a)
-    | "Maybe", [a] => return .maybe (← translate F f σ a)
-    | "Secret", [a] => return .secret (← translate F f σ a)
-    | "Result", [e, a] => return .result (← translate F f σ e) (← translate F f σ a)
-    | _, _ =>
-      if F.defined n then return .ref (key (n, as.map (·.subst σ)))
-      else match builtinTy F n with
-        | some t => pure t
-        | none => err .unknownType s!"unknown type {msgText n}"
-  | f + 1, σ, .node (.record c ms) ks => return .record c (← fields F f σ ms ks)
-  | f + 1, σ, .node (.variant c as) ks => return .variant c (← cases F f σ as ks)
+def translate (F : Source) : Nat → Nat → Nat → Subst → Tm → C (Ty × Nat)
+  | 0, _, _, _, _ => err .outOfFuel "out of fuel"
+  | f + 1, depth, rem, σ, tm => do
+    if depth > maxExpandedDepth then
+      err .typeTooDeep s!"type expands deeper than {maxExpandedDepth} levels"
+    if rem == 0 then
+      err .typeTooDeep s!"type expands to more than {maxExpandedNodes} nodes"
+    let rem := rem - 1
+    match tm with
+    | .var p =>
+      match σ.lookup p with
+      | some u => translate F f depth (rem + 1) [] u
+      | none => err .unknownParameter s!"unknown type parameter {msgText p}"
+    | .ref n as =>
+      match n, as with
+      | "Array", [a] => let (t, rem) ← translate F f (depth + 1) rem σ a; pure (.array t, rem)
+      | "Map", [a] => let (t, rem) ← translate F f (depth + 1) rem σ a; pure (.map t, rem)
+      | "Maybe", [a] => let (t, rem) ← translate F f (depth + 1) rem σ a; pure (.maybe t, rem)
+      | "Secret", [a] => let (t, rem) ← translate F f (depth + 1) rem σ a; pure (.secret t, rem)
+      | "Result", [e, a] =>
+        let (te, rem) ← translate F f (depth + 1) rem σ e
+        let (ta, rem) ← translate F f (depth + 1) rem σ a
+        pure (.result te ta, rem)
+      | _, _ =>
+        if F.defined n then pure (.ref (key (n, as.map (·.subst σ))), rem)
+        else match builtinTy F n with
+          | some t => pure (t, rem)
+          | none => err .unknownType s!"unknown type {msgText n}"
+    | .node (.record c ms) ks =>
+      let (fs, rem) ← fields F f (depth + 1) rem σ ms ks
+      pure (.record c fs, rem)
+    | .node (.variant c as) ks =>
+      let (cs, rem) ← cases F f (depth + 1) rem σ as ks
+      pure (.variant c cs, rem)
 
-def fields (F : Source) : Nat → Subst → List Member → List Tm → C (List Field)
-  | 0, _, _, _ => err .outOfFuel "out of fuel"
-  | f + 1, σ, .field k o :: ms, t :: ks => do
-    let ty ← translate F f σ t
-    return .mk k o ty :: (← fields F f σ ms ks)
-  | f + 1, σ, .spread :: ms, t :: ks => do
+def fields (F : Source) : Nat → Nat → Nat → Subst → List Member → List Tm → C (List Field × Nat)
+  | 0, _, _, _, _, _ => err .outOfFuel "out of fuel"
+  | f + 1, depth, rem, σ, .field k o :: ms, t :: ks => do
+    let (ty, rem) ← translate F f depth rem σ t
+    let (rest, rem) ← fields F f depth rem σ ms ks
+    pure (.mk k o ty :: rest, rem)
+  | f + 1, depth, rem, σ, .spread :: ms, t :: ks => do
     match ← unaliasS F (F.defs.length + 1) σ t with
-    | (σ', .node (.record _ ms') ks') => return (← fields F f σ' ms' ks') ++ (← fields F f σ ms ks)
+    | (σ', .node (.record _ ms') ks') =>
+      let (fs1, rem) ← fields F f depth rem σ' ms' ks'
+      let (fs2, rem) ← fields F f depth rem σ ms ks
+      pure (fs1 ++ fs2, rem)
     | _ => err .invalidSpread "a spread of something other than a record"
-  | _ + 1, _, _, _ => pure []
+  | _ + 1, _, rem, _, _, _ => pure ([], rem)
 
-def cases (F : Source) : Nat → Subst → List Alt → List Tm → C (List Case)
-  | 0, _, _, _ => err .outOfFuel "out of fuel"
-  | f + 1, σ, .case tag 0 :: as, ks => return .bare tag :: (← cases F f σ as ks)
-  | f + 1, σ, .case tag 1 :: as, k :: ks => do
-    let c ← match k with
-      | .node (.record cl ms') ks' => pure (Case.record tag cl (← fields F f σ ms' ks'))
-      | .ref n _ => if F.defined n then pure (Case.named tag (← translate F f σ k)) else pure (.positional tag [← translate F f σ k])
-      | _ => pure (.positional tag [← translate F f σ k])
-    return c :: (← cases F f σ as ks)
-  | f + 1, σ, .case tag n :: as, ks => do
-    let args ← args F f σ (ks.take n)
-    return .positional tag args :: (← cases F f σ as (ks.drop n))
-  | f + 1, σ, .spread :: as, t :: ks => do
+def cases (F : Source) : Nat → Nat → Nat → Subst → List Alt → List Tm → C (List Case × Nat)
+  | 0, _, _, _, _, _ => err .outOfFuel "out of fuel"
+  | f + 1, depth, rem, σ, .case tag 0 :: as, ks => do
+    let (rest, rem) ← cases F f depth rem σ as ks
+    pure (.bare tag :: rest, rem)
+  | f + 1, depth, rem, σ, .case tag 1 :: as, k :: ks => do
+    let (c, rem) ← match k with
+      | .node (.record cl ms') ks' =>
+        let (fs, rem) ← fields F f depth rem σ ms' ks'
+        pure (Case.record tag cl fs, rem)
+      | .ref n _ =>
+        if F.defined n then
+          let (t, rem) ← translate F f depth rem σ k
+          pure (Case.named tag t, rem)
+        else
+          let (t, rem) ← translate F f depth rem σ k
+          pure (.positional tag [t], rem)
+      | _ =>
+        let (t, rem) ← translate F f depth rem σ k
+        pure (.positional tag [t], rem)
+    let (rest, rem) ← cases F f depth rem σ as ks
+    pure (c :: rest, rem)
+  | f + 1, depth, rem, σ, .case tag n :: as, ks => do
+    let (ts, rem) ← args F f depth rem σ (ks.take n)
+    let (rest, rem) ← cases F f depth rem σ as (ks.drop n)
+    pure (.positional tag ts :: rest, rem)
+  | f + 1, depth, rem, σ, .spread :: as, t :: ks => do
     match ← unaliasS F (F.defs.length + 1) σ t with
-    | (σ', .node (.variant _ as') ks') => return (← cases F f σ' as' ks') ++ (← cases F f σ as ks)
+    | (σ', .node (.variant _ as') ks') =>
+      let (cs1, rem) ← cases F f depth rem σ' as' ks'
+      let (cs2, rem) ← cases F f depth rem σ as ks
+      pure (cs1 ++ cs2, rem)
     | _ => err .invalidSpread "a spread of something other than a variant"
-  | _ + 1, _, _, _ => pure []
+  | _ + 1, _, rem, _, _, _ => pure ([], rem)
 
-def args (F : Source) : Nat → Subst → List Tm → C (List Ty)
-  | 0, _, _ => err .outOfFuel "out of fuel"
-  | _ + 1, _, [] => pure []
-  | f + 1, σ, t :: ts => return (← translate F f σ t) :: (← args F f σ ts)
+def args (F : Source) : Nat → Nat → Nat → Subst → List Tm → C (List Ty × Nat)
+  | 0, _, _, _, _ => err .outOfFuel "out of fuel"
+  | _ + 1, _, rem, _, [] => pure ([], rem)
+  | f + 1, depth, rem, σ, t :: ts => do
+    let (ty, rem) ← translate F f depth rem σ t
+    let (rest, rem) ← args F f depth rem σ ts
+    pure (ty :: rest, rem)
 end
 
 /-- Enough fuel for `translate`: spreads nest at most once per definition. -/
@@ -276,7 +317,7 @@ def Source.fuel (F : Source) : Nat :=
 /-- An instance's resolved type. -/
 def Source.instTy (F : Source) (i : Inst) : C Ty :=
   match F.lookup i.1 with
-  | some d => translate F F.fuel (d.params.zip i.2) d.body
+  | some d => Prod.fst <$> translate F F.fuel 0 maxExpandedNodes (d.params.zip i.2) d.body
   | none => err .unknownType s!"unknown type {msgText i.1}"
 
 /-- The environment of the instances `S`: each under its name. -/
@@ -286,7 +327,7 @@ def Source.envOf (F : Source) (S : List Inst) : C Env := do
 /-- `instTy` with the fuel given. -/
 def Source.instTyWith (F : Source) (fuel : Nat) (i : Inst) : C Ty :=
   match F.lookup i.1 with
-  | some d => translate F fuel (d.params.zip i.2) d.body
+  | some d => Prod.fst <$> translate F fuel 0 maxExpandedNodes (d.params.zip i.2) d.body
   | none => err .unknownType s!"unknown type {msgText i.1}"
 
 /-- `envOf` with `F.fuel` computed once, not once per instance (a sum over every definition). -/

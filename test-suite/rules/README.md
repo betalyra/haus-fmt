@@ -169,14 +169,8 @@ in TypeScript, which gives every loading section exactly).
 sections that are just over the budget (TypeScript gives the other 13
 exactly).
 
-**Lean (`haus-rulelang`)** and **TypeScript (`fuzz/src/rule-runner-ts.ts`)**:
-none. All 445 sections give exactly the expected output.
-
-**Rust (`haus-fmt-schema`, `rust/target/release/examples/rule_runner`)**:
-none. All 449 sections give exactly the expected output; `cargo test -p
-haus-fmt-schema --test rules_suite` runs them in process. (The Rust spike,
-`rust-spike/haus-rules`, is gone: its 15 known failures were fixed in the
-production crate.)
+**Lean (`haus-rulelang`)**, **TypeScript**, **Rust**, **Go**, **Python**, **Zig**, **Swift**, **JVM**, **OCaml**, and **Roc**:
+none. All sections (including `=` whole-value lines) pass in CI.
 
 ## Regressions
 

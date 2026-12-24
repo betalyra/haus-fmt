@@ -34,6 +34,9 @@ let max_pattern_nodes = 65536
 let max_captures = 32
 let max_digits = 18
 let max_cond_nodes = 4096
+let max_is_per_clause = 256
+let max_fn_params = 32
+let max_chars_runs = 4096
 let max_nesting = 128
 let max_examples = 64
 
@@ -1007,16 +1010,22 @@ let define ctx p name d =
 
 let load_chars ctx (cd : charsdef) =
   if Hashtbl.mem ctx.defs cd.cname then invalid cd.cdpos ("the name " ^ cd.cname ^ " is defined twice");
-  let set =
-    Cset.union_all
-      (List.map
-         (fun (it : citem) ->
-           match it.ci with
-           | CChar s -> ( match code_points s with [ c ] -> Cset.single c | _ -> invalid it.cipos "a character set's item is one character")
-           | CRange (a, b) -> range_set it.cipos a b
-           | CName n -> ( match set_of ctx n with Some s -> s | None -> invalid it.cipos (Error.quote n ^ " is no character set defined before")))
-         cd.items)
+  let runs = ref 0 in
+  let sets =
+    List.map
+      (fun (it : citem) ->
+        let s =
+          match it.ci with
+          | CChar s -> ( match code_points s with [ c ] -> Cset.single c | _ -> invalid it.cipos "a character set's item is one character")
+          | CRange (a, b) -> range_set it.cipos a b
+          | CName n -> ( match set_of ctx n with Some s -> s | None -> invalid it.cipos (Error.quote n ^ " is no character set defined before"))
+        in
+        runs := !runs +! Array.length s;
+        if !runs > max_chars_runs then too_large cd.cdpos "character set expands to more than 4096 runs";
+        s)
+      cd.items
   in
+  let set = Cset.union_all sets in
   define ctx cd.cdpos cd.cname (DChars set)
 
 let load_fn ctx (fd : fndef) =
@@ -1057,6 +1066,7 @@ let load_fn ctx (fd : fndef) =
         | _ -> invalid e.epos (Error.quote g ^ " is no function defined before"))
   in
   body fd.body;
+  if List.length params > max_fn_params then too_large fd.fpos "more than 32 parameters on a function";
   calls fd.body (fun g -> Hashtbl.replace ctx.called g ());
   let n_base, uses = enodes ctx params fd.body in
   let d_base, ps = edepth ctx params fd.body in
@@ -1347,11 +1357,20 @@ let load_type ctx ~runner ~(local : string -> Schema_ast.def option) ~(is_prelud
           let m = is_size pt ~depth_extra:0 in
           if m.mcnodes > max_cond_nodes then too_large p "too many condition nodes";
           opt_text text_length p o
-      | `Case (_, p, _, steps, _, _, _) ->
+      | `Case (b, p, _, steps, _, _, _) ->
+          let rec bdepth (bi : binder) =
+            match bi.subs with
+            | None -> 0
+            | Some ss -> List.fold_left (fun acc -> function SBind inner -> max acc (1 + bdepth inner) | _ -> acc) 0 ss
+          in
+          if bdepth b > max_nesting then too_large b.bpos "binder nested deeper than 128 levels";
+          let is_count = ref 0 in
           let total =
             List.fold_left
               (fun acc -> function
                 | `Is ((c : cond), _, pt, _) ->
+                    incr is_count;
+                    if !is_count > max_is_per_clause then too_large c.cpos "more than 256 'is' conditions in one clause";
                     let m = is_size pt ~depth_extra:0 in
                     opt_text text_length c.cpos c.otherwise;
                     acc +! m.mcnodes

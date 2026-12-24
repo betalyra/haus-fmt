@@ -1221,7 +1221,7 @@ fn hasEntry(case: Value, tag: []const u8) bool {
 fn packagesSuite() !void {
     // test-suite/README.md gives the number of cases of packages/cases.haus:
     // a case the reader skipped would otherwise go unnoticed.
-    try packageFile("packages/cases.haus", "haus-zig-packages", 103);
+    try packageFile("packages/cases.haus", "haus-zig-packages", 104);
     try packageFile("packages/rules.haus", "haus-zig-rules", null);
 }
 

@@ -54,7 +54,7 @@ struct PackageSuiteTests {
     static let core = cases.filter { skipped($0) == nil }
 
     @Test func everyCase() {
-        #expect(Self.cases.count == 103)
+        #expect(Self.cases.count == 104)
         #expect(Self.cases.allSatisfy { $0.string("ecosystem") == "core" })
         let reasons = Dictionary(grouping: Self.cases.compactMap(Self.skipped), by: { $0 }).mapValues(\.count)
         print("package suite: \(Self.core.count) cases run, skipped: \(reasons)")

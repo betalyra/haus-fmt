@@ -572,20 +572,45 @@ const presenceOf = (ps: readonly Presence[], every: boolean): Eval => {
     }
 }
 
-/** A decimal literal's value as `m · 10^e`. */
-const decimalParts = (s: string): readonly [bigint, number] => {
-  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s)
-  if (m === null) return [0n, 0]
-  const frac = m[3] ?? ""
-  const mant = BigInt(m[2]! + frac) * (m[1] === "-" ? -1n : 1n)
-  return [mant, Number(m[4] ?? 0) - frac.length]
+/** A decimal literal as sign, stripped significant digits (empty for zero) and power of 10 of its last digit. */
+const decimalParts = (s: string): { readonly neg: boolean; readonly digits: string; readonly exp: number } => {
+  let i = 0
+  const neg = s[0] === "-"
+  if (neg || s[0] === "+") i++
+  let eAt = s.indexOf("e", i)
+  if (eAt < 0) eAt = s.indexOf("E", i)
+  const mant = eAt < 0 ? s.slice(i) : s.slice(i, eAt)
+  const exp = eAt < 0 ? 0 : Number(s.slice(eAt + 1))
+  const dot = mant.indexOf(".")
+  const intPart = dot < 0 ? mant : mant.slice(0, dot)
+  const fracPart = dot < 0 ? "" : mant.slice(dot + 1)
+  const all = intPart + fracPart
+  let lead = 0
+  while (lead < all.length && all.charCodeAt(lead) === 48) lead++
+  let end = all.length
+  while (end > lead && all.charCodeAt(end - 1) === 48) end--
+  const trail = all.length - end
+  return { neg, digits: all.slice(lead, end), exp: exp - fracPart.length + trail }
 }
-const sign = (x: bigint) => (x < 0n ? -1 : x > 0n ? 1 : 0)
-/** Two decimals compared by value: `19.90` equals `19.9`, `-0` equals `0`. */
+/** Two decimals compared by value in O(|a| + |b|) time: `19.90` equals `19.9`, `-0` equals `0`. */
 export const decimalCmp = (a: string, b: string): number => {
-  const [[ma, ea], [mb, eb]] = [decimalParts(a), decimalParts(b)]
-  const e = Math.min(ea, eb)
-  return sign(ma * 10n ** BigInt(ea - e) - mb * 10n ** BigInt(eb - e))
+  const x = decimalParts(a)
+  const y = decimalParts(b)
+  const sx = x.digits.length === 0 ? 0 : x.neg ? -1 : 1
+  const sy = y.digits.length === 0 ? 0 : y.neg ? -1 : 1
+  if (sx !== sy || sx === 0) return sx < sy ? -1 : sx > sy ? 1 : 0
+  const lx = x.digits.length + x.exp
+  const ly = y.digits.length + y.exp
+  let mag = lx < ly ? -1 : lx > ly ? 1 : 0
+  if (mag === 0) {
+    const n = Math.min(x.digits.length, y.digits.length)
+    for (let i = 0; i < n; i++) {
+      const ca = x.digits.charCodeAt(i), cb = y.digits.charCodeAt(i)
+      if (ca !== cb) { mag = ca < cb ? -1 : 1; break }
+    }
+    if (mag === 0 && x.digits.length !== y.digits.length) mag = x.digits.length < y.digits.length ? -1 : 1
+  }
+  return sx < 0 ? -mag : mag
 }
 const order = (a: Value, b: Value) => ((a as number) < (b as number) ? -1 : (a as number) > (b as number) ? 1 : 0)
 const COMPARE: Record<CmpNum, (a: Value, b: Value) => number> = {

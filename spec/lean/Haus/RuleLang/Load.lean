@@ -192,8 +192,20 @@ def maxNodes : Nat := 65536
 def maxCaptures : Nat := 32
 def maxDigits : Nat := 18
 def maxCondNodes : Nat := 4096
+def maxIsPerClause : Nat := 256
+def maxFnParams : Nat := 32
+def maxCharsRuns : Nat := 4096
 def maxNesting : Nat := 128
 def maxExamples : Nat := 64
+
+mutual
+def Binder.depth : Binder → Nat
+  | .mk _ subs => subsDepth subs
+def subsDepth : List Sub → Nat
+  | [] => 0
+  | .bind b :: rest => max (1 + b.depth) (subsDepth rest)
+  | _ :: rest => subsDepth rest
+end
 
 /--
 The load budget `B` of one file (rules.md §7.8): the most the pattern uses
@@ -1395,14 +1407,17 @@ merged set, so `chars c_i = c_(i-1) | c_(i-1)` stays as small as `c0`
 -/
 def loadClass (env : Env) (items : List CItem) : Load CharSet :=
   if items.isEmpty then invalid "a character set has at least one item"
-  else CharSet.merged <$> items.foldlM (fun acc item => match item with
-    | .char s => match s.toList with
-      | [c] => .ok (acc ++ [(c.toNat, c.toNat)])
-      | _ => invalid "a character of a character set is one character"
-    | .range lo hi => if rangeOk lo hi then .ok (acc ++ rangeSet lo hi) else invalid "a range of one kind, in order"
-    | .name n => match env.class? n with
-      | some s => .ok (acc ++ s)
-      | none => invalid s!"{n} is not a character set defined before") []
+  else do
+    let raw ← items.foldlM (fun acc item => match item with
+      | .char s => match s.toList with
+        | [c] => .ok (acc ++ [(c.toNat, c.toNat)])
+        | _ => invalid "a character of a character set is one character"
+      | .range lo hi => if rangeOk lo hi then .ok (acc ++ rangeSet lo hi) else invalid "a range of one kind, in order"
+      | .name n => match env.class? n with
+        | some s => .ok (acc ++ s)
+        | none => invalid s!"{n} is not a character set defined before") []
+    check (raw.length ≤ maxCharsRuns) .tooLarge s!"a character set expands to more than {maxCharsRuns} runs"
+    return CharSet.merged raw
 
 /-- One item of a class: its set. -/
 def itemSet (env : Env) : CItem → Load CharSet
@@ -1421,7 +1436,11 @@ compiled code runs it (`loadClass_eq_fast`).
 -/
 def loadClassFast (env : Env) (items : List CItem) : Load CharSet :=
   if items.isEmpty then invalid "a character set has at least one item"
-  else (fun ss => CharSet.merged ss.flatten) <$> items.mapM (itemSet env)
+  else do
+    let ss ← items.mapM (itemSet env)
+    let raw := ss.flatten
+    check (raw.length ≤ maxCharsRuns) .tooLarge s!"a character set expands to more than {maxCharsRuns} runs"
+    return CharSet.merged raw
 
 theorem foldlM_itemSet (env : Env) : ∀ (items : List CItem) (acc : CharSet),
     items.foldlM (fun acc item => (acc ++ ·) <$> itemSet env item) acc =
@@ -1464,6 +1483,7 @@ theorem foldlM_itemSet (env : Env) : ∀ (items : List CItem) (acc : CharSet),
 def loadFn (env : Env) (ps : List String) (body : Expr) : Load FnEntry := do
   check (ps.eraseDups.length == ps.length) .invalid "a parameter named twice"
   scopeFn env ps body
+  check (ps.length ≤ maxFnParams) .tooLarge s!"more than {maxFnParams} parameters on a function"
   return ⟨ps, body, sizeForm env ps body, depthForm env ps body⟩
 
 /-- A named pattern (steps 3–6, as if used alone: `s is p`, its marker included, the reference level not). -/
@@ -1867,11 +1887,15 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) 
       let f := patFacts env p
       patLimits env f p
       check (f.condNodes ≤ maxCondNodes) .tooLarge s!"conditions of more than {maxCondNodes} nodes"
-    | .case _ conds =>
+    | .case b conds =>
+      check (b.depth ≤ maxNesting) .tooLarge s!"binder nested deeper than {maxNesting} levels"
       let mut nodes := 0
+      let mut isCount := 0
       for cd in conds do
         match cd.body with
         | .is _ p =>
+          isCount := isCount + 1
+          check (isCount ≤ maxIsPerClause) .tooLarge s!"more than {maxIsPerClause} 'is' conditions in one clause"
           let f := patFacts env p
           patLimits env f p
           nodes := nodes + f.condNodes

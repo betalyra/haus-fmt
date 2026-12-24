@@ -118,6 +118,7 @@ func (c *ruleChecker) charsDef(d *charsDef) *fail {
 		return f
 	}
 	var ranges []rng
+	runs := 0
 	for _, it := range d.items {
 		switch {
 		case it.name != "":
@@ -125,17 +126,29 @@ func (c *ruleChecker) charsDef(d *charsDef) *fail {
 			if s == nil {
 				return c.invalid(it.pos, "%s is not a character set defined before", it.name)
 			}
+			runs += len(s.ranges)
+			if runs > maxCharsRuns {
+				return c.tooLarge(d.pos, "character set %s expands to more than %d runs", d.name, maxCharsRuns)
+			}
 			ranges = append(ranges, s.ranges...)
 		case it.isRange:
 			lo, hi, f := c.charRange(it.lo, it.hi, it.pos)
 			if f != nil {
 				return f
 			}
+			runs++
+			if runs > maxCharsRuns {
+				return c.tooLarge(d.pos, "character set %s expands to more than %d runs", d.name, maxCharsRuns)
+			}
 			ranges = append(ranges, rng{lo, hi})
 		default:
 			r, ok := oneChar(it.lo)
 			if !ok {
 				return c.invalid(it.pos, "an item of a character set is one character, a range or a character set")
+			}
+			runs++
+			if runs > maxCharsRuns {
+				return c.tooLarge(d.pos, "character set %s expands to more than %d runs", d.name, maxCharsRuns)
 			}
 			ranges = append(ranges, rng{r, r})
 		}
@@ -202,6 +215,9 @@ func (c *ruleChecker) fnDef(d *fnDef) *fail {
 	}
 	if f := c.fnBody(d.body, params); f != nil {
 		return f
+	}
+	if len(d.params) > maxFnParams {
+		return c.tooLarge(d.pos, "function %s has more than %d parameters", d.name, maxFnParams)
 	}
 	c.fns[d.name] = &fnInfo{def: d, params: params, form: c.form(d.body, params, len(d.params))}
 	return nil
@@ -1262,7 +1278,11 @@ func (c *ruleChecker) typeSize(r *ruleSpec, infos []*clauseInfo) *fail {
 			info.stats[cl.pat] = st
 			continue
 		}
+		if binderDepth(cl.binder) > maxRuleNesting {
+			return c.tooLarge(cl.binder.pos, "binder nested deeper than %d levels", maxRuleNesting)
+		}
 		total := int64(0)
+		isCount := 0
 		for _, cd := range cl.conds {
 			if cd.subject == "" {
 				nodes, f := c.condLimits(cd.expr)
@@ -1274,6 +1294,10 @@ func (c *ruleChecker) typeSize(r *ruleSpec, infos []*clauseInfo) *fail {
 				}
 				total = sadd(total, nodes)
 				continue
+			}
+			isCount++
+			if isCount > maxIsPerClause {
+				return c.tooLarge(cd.pos, "more than %d 'is' conditions in one clause", maxIsPerClause)
 			}
 			st, f := c.patStats(cd.pat)
 			if f != nil {
