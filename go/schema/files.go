@@ -78,7 +78,7 @@ const (
 
 type openResult struct {
 	state openState
-	bytes []byte
+	text  string // shared by every use
 	size  int64
 	err   string
 }
@@ -127,14 +127,16 @@ func readOpened(f io.Reader, size, limit int64) openResult {
 	if size > limit {
 		return openResult{state: tooLarge, size: size}
 	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	var b strings.Builder
+	b.Grow(int(max(size, 0)))
+	n, err := io.Copy(&b, io.LimitReader(f, limit+1))
 	switch {
 	case err != nil:
 		return openResult{state: failed, err: errorText(err)}
-	case int64(len(b)) > limit:
-		return openResult{state: tooLarge, size: int64(len(b))}
+	case n > limit:
+		return openResult{state: tooLarge, size: n}
 	}
-	return openResult{state: opened, bytes: b}
+	return openResult{state: opened, text: b.String()}
 }
 
 // errorText is an error without the path it names (an absolute path, which
@@ -153,8 +155,8 @@ func errorText(err error) string {
 
 // within is a file read for one use, as another use with its own limit sees it.
 func within(r openResult, kind fileKind) openResult {
-	if r.state == opened && int64(len(r.bytes)) > kind.limit() {
-		return openResult{state: tooLarge, size: int64(len(r.bytes))}
+	if r.state == opened && int64(len(r.text)) > kind.limit() {
+		return openResult{state: tooLarge, size: int64(len(r.text))}
 	}
 	return r
 }
@@ -197,15 +199,20 @@ func newFileCache(root string) *fileCache {
 // listing is the names a directory lists, or why it can't be listed.
 type listing struct {
 	names map[string]bool
+	dir   fs.FileInfo // the directory listed, as its handle saw it
 	err   error
 }
 
-func listDir(dir string) listing {
-	f, err := openDir(dir)
+// listOpened lists the directory that was opened as f, and closes it.
+func listOpened(f *os.File, err error) listing {
 	if err != nil {
 		return listing{err: err}
 	}
 	defer func() { _ = f.Close() }()
+	dir, err := f.Stat()
+	if err != nil {
+		return listing{err: err}
+	}
 	names := map[string]bool{}
 	for {
 		batch, err := f.Readdirnames(256)
@@ -214,7 +221,7 @@ func listDir(dir string) listing {
 		}
 		switch {
 		case errors.Is(err, io.EOF):
-			return listing{names: names}
+			return listing{names: names, dir: dir}
 		case err != nil:
 			return listing{err: err}
 		}
@@ -228,11 +235,11 @@ func listDir(dir string) listing {
 func (c *fileCache) lists(dir, name string) (bool, error) {
 	var l listing
 	if c == nil {
-		l = listDir(dir)
+		l = listOpened(openDir(dir))
 	} else if cached, ok := c.listings[dir]; ok {
 		l = cached
 	} else {
-		l = listDir(dir)
+		l = listOpened(openDir(dir))
 		c.listings[dir] = l
 	}
 	return l.names[name], l.err
@@ -307,7 +314,7 @@ func (c *fileCache) packageJSON(at place) (value any, present bool) {
 		return v, true
 	}
 	var v any
-	if !utf8.Valid(r.bytes) || json.Unmarshal(r.bytes, &v) != nil {
+	if !utf8.ValidString(r.text) || json.Unmarshal([]byte(r.text), &v) != nil {
 		v = notAPackageJSON
 	}
 	c.json[key] = v
@@ -331,14 +338,14 @@ func (c *fileCache) manifest(at place) (Manifest, string, error) {
 	case failed:
 		return Manifest{}, "", &haus.Error{Code: haus.CodeImportNotFound, Message: r.err, File: c.show(path)}
 	}
-	if !utf8.Valid(r.bytes) {
+	if !utf8.ValidString(r.text) {
 		return Manifest{}, "", invalid("the manifest is not UTF-8")
 	}
-	m, why := parseManifest(r.bytes)
+	m, why := parseManifest([]byte(r.text))
 	if why != "" {
 		return Manifest{}, "", invalid(why)
 	}
-	return m, string(r.bytes), nil
+	return m, r.text, nil
 }
 
 // schemaText reads a schema file: a package's schema.haus, or a file outside
@@ -401,7 +408,7 @@ func (l *lastFile) read(limit int64) openResult {
 func (c *fileCache) textOf(path string, r openResult, kind fileKind, missingWhy func() string) (string, error) {
 	switch r.state {
 	case opened:
-		return string(r.bytes), nil
+		return r.text, nil
 	case missing:
 		return "", notFound("%s", missingWhy())
 	case notRegular:
@@ -449,6 +456,9 @@ type foundPackage struct {
 //     aren't a package's (package-path: a file outside a package imports no
 //     file inside one), and can be listed to check that (import-not-found);
 //   - the file is opened: a regular file (import-not-found), within its limit.
+//
+// A build resolves each module of a directory once: what the first import
+// found is what every later one finds.
 func (c *fileCache) openRelative(module, from, pkg string) (*source, error) {
 	if from == "" {
 		return nil, newError(haus.CodeImportUnavailable, "a schema read from text imports no files (load it from its file)")
@@ -460,15 +470,21 @@ func (c *fileCache) openRelative(module, from, pkg string) (*source, error) {
 	case c.replay != nil && c.replay.virtual != nil:
 		return c.virtualRelative(module, from)
 	case c.replay != nil:
-		r, ok := c.replay.rel[relKey(from, module)]
+		r, ok := c.replay.rel[relKey{filepath.Dir(from), module}]
 		if !ok {
 			return nil, notFound("%s was not read with the schema's sources", quote(module))
 		}
 		return r.src, r.err
 	}
+	key := relKey{filepath.Dir(from), module}
+	if c.recording != nil {
+		if r, ok := c.recording.rel[key]; ok {
+			return r.src, r.err
+		}
+	}
 	src, err := c.readRelative(module, from)
 	if c.recording != nil {
-		c.recording.rel[relKey(from, module)] = relResult{src, err}
+		c.recording.rel[key] = relResult{src, err}
 	}
 	return src, err
 }

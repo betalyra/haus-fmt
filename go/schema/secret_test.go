@@ -87,3 +87,61 @@ func TestSecretsInStreams(t *testing.T) {
 		}
 	}
 }
+
+// TestSecretsInUnexportedFields: fmt can't call the methods of a value in an
+// unexported field; it shows a Decoded and a Secret there as an address, for
+// every verb and whatever holds them.
+func TestSecretsInUnexportedFields(t *testing.T) {
+	ty := mustType(t, mustSchema(t, "type Config = { name: String, key: Secret String }"), "Config")
+	d, err := ty.Parse([]byte(`{ name: "a", key: "hunter2" }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type field struct{ d schema.Decoded }
+	type embedded struct{ field }
+	type defined schema.Decoded // without its methods
+	for _, holder := range []any{
+		field{d}, &field{d}, embedded{field{d}}, []field{{d}}, map[string]field{"a": {d}}, defined(d),
+		struct{ p *schema.Decoded }{&d},
+		struct{ any any }{d},
+		struct{ list []schema.Decoded }{[]schema.Decoded{d}},
+		struct{ byName map[string]schema.Decoded }{map[string]schema.Decoded{"a": d}},
+		struct{ s schema.Secret[string] }{schema.NewSecret("hunter2")},
+		struct{ s schema.Secret[[]string] }{schema.NewSecret([]string{"hunter2"})},
+		struct {
+			s schema.Secret[struct{ Key string }]
+		}{schema.NewSecret(struct{ Key string }{"hunter2"})},
+		struct{ s *schema.Secret[haus.Value] }{new(schema.NewSecret(d.Reveal()))},
+	} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+			if s := fmt.Sprintf(verb, holder); strings.Contains(s, "hunter2") || strings.Contains(s, fmt.Sprintf("%x", "hunter2")) {
+				t.Errorf("%T, %s: the secret shows: %s", holder, verb, s)
+			}
+		}
+	}
+}
+
+// TestCheckCountsNothingInSecrets: what a check finds inside a secret counts
+// against no cap (spec §14, schema.check.no-hints-in-secret): neither the
+// hints left out, nor whether it stopped, nor the hints and errors reported
+// after it tell how much is inside.
+func TestCheckCountsNothingInSecrets(t *testing.T) {
+	s := mustSchema(t, `type Root = { hints: Secret { a?: Int }, errors: Secret (Array Int), after: { a?: Int }, last: Int }`)
+	for _, n := range []int{1, schema.MaxHints + 1, 3 * schema.MaxHints} {
+		var hints strings.Builder
+		for i := range n {
+			fmt.Fprintf(&hints, "k%d: 1, ", i)
+		}
+		text := fmt.Sprintf(`{ hints: { %s }, errors: [%s], after: { b: 1 }, last: "x" }`, &hints, strings.Repeat(`"x", `, n))
+		r := s.CheckTextResult("Root", []byte(text), schema.CheckOptions{})
+		var got []string
+		for _, i := range r.Issues {
+			got = append(got, i.Path+" "+string(i.Code))
+		}
+		slices.Sort(got)
+		want := []string{"$.after.b unlisted-field", "$.errors invalid-secret", "$.last type-mismatch"}
+		if !slices.Equal(got, want) || r.HintsLeftOut != 0 || r.Stopped {
+			t.Errorf("%d inside: %v, %d hints left out, stopped %v", n, got, r.HintsLeftOut, r.Stopped)
+		}
+	}
+}

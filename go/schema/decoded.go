@@ -26,34 +26,57 @@ import (
 // To write it back, encode its revealed value with the option that says so:
 // t.Encode(d.Reveal(), schema.RevealSecrets()).
 //
+// In an unexported field of another struct, which fmt prints without calling
+// its methods, a Decoded shows as an address ({0x1023c5a40}), with or without
+// a secret inside, never as its value. [reflect.DeepEqual] can't see the value
+// either, and is false for any two that aren't the zero Decoded.
+//
 // The zero Decoded holds nothing.
 type Decoded struct {
+	hidden func() decoded // a function hides what it holds, as in Secret
+}
+
+type decoded struct {
 	v       haus.Value
 	secrets [][]step // the places of the secrets in v, as decoding found them
 }
 
+func newDecoded(v haus.Value, secrets [][]step) Decoded {
+	return Decoded{func() decoded { return decoded{v, secrets} }}
+}
+
+// held is what d holds: nothing for the zero Decoded.
+func (d Decoded) held() decoded {
+	if d.hidden == nil {
+		return decoded{}
+	}
+	return d.hidden()
+}
+
 // NewDecoded returns v as a value that holds no secret, for code that takes
 // Decoded values.
-func NewDecoded(v haus.Value) Decoded { return Decoded{v: v} }
+func NewDecoded(v haus.Value) Decoded { return newDecoded(v, nil) }
 
 // Value returns the value and true when it holds no secret; nil and false
 // when it does, or for the zero Decoded.
 func (d Decoded) Value() (haus.Value, bool) {
-	if len(d.secrets) > 0 || d.v == nil {
+	h := d.held()
+	if len(h.secrets) > 0 || h.v == nil {
 		return nil, false
 	}
-	return d.v, true
+	return h.v, true
 }
 
 // HasSecrets reports whether a secret is inside.
-func (d Decoded) HasSecrets() bool { return len(d.secrets) > 0 }
+func (d Decoded) HasSecrets() bool { return len(d.held().secrets) > 0 }
 
 // Secrets returns the places of the secrets inside (spec §15 paths: $.key,
 // $.vault["a"]), in the order decoding found them. They name the secrets,
 // and show nothing of them.
 func (d Decoded) Secrets() []string {
-	out := make([]string, len(d.secrets))
-	for i, s := range d.secrets {
+	secrets := d.held().secrets
+	out := make([]string, len(secrets))
+	for i, s := range secrets {
 		out[i] = pathString(s)
 	}
 	return out
@@ -62,15 +85,16 @@ func (d Decoded) Secrets() []string {
 // Reveal returns the value with every secret in it, in full: what the
 // canonical form, the hash and the writers take. Call it only where the
 // secrets may be seen.
-func (d Decoded) Reveal() haus.Value { return d.v }
+func (d Decoded) Reveal() haus.Value { return d.held().v }
 
 // String returns compact haus text with each secret as <redacted>.
 func (d Decoded) String() string {
-	if d.v == nil {
+	h := d.held()
+	if h.v == nil {
 		return ""
 	}
 	var b strings.Builder
-	writeRedacted(&b, d.v, secretTrie(d.secrets), false)
+	writeRedacted(&b, h.v, secretTrie(h.secrets), false)
 	return b.String()
 }
 

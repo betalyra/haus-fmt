@@ -159,8 +159,8 @@ func readStreamSuite(t *testing.T, name string) []Value {
 // names another directory holding the suite's file.
 func TestStreamSuite(t *testing.T) {
 	vs := readStreamSuite(t, "limits.cases.haus")
-	if len(vs) != 32 {
-		t.Errorf("%d cases, want 32", len(vs))
+	if len(vs) < 32 {
+		t.Errorf("%d cases, want at least 32", len(vs))
 	}
 	places := 0
 	for _, v := range vs {

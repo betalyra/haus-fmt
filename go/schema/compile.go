@@ -97,7 +97,7 @@ func ReadSources(file string, opts ...ReadOption) (Sources, error) {
 		}
 	}
 	files := newFileCache(root)
-	files.recording = &replayed{rel: map[string]relResult{}}
+	files.recording = &replayed{rel: map[relKey]relResult{}}
 	text, err := files.entryText(resolved)
 	if err != nil {
 		return Sources{}, inFile(err, files.show(resolved))
@@ -254,7 +254,7 @@ func compile(text, entry, root string, files *fileCache, opts []Option) (*Schema
 // without reading: the entry's package, if it is a package's schema.haus,
 // and the result of each relative import; or the files of plain data.
 type replayed struct {
-	rel      map[string]relResult
+	rel      map[relKey]relResult
 	entryPkg *foundPackage
 	virtual  map[string]string
 }
@@ -264,8 +264,8 @@ type relResult struct {
 	err error
 }
 
-// relKey is the key of the relative import module of the file at from.
-func relKey(from, module string) string { return from + "\x00" + module }
+// relKey is the relative import module of the files in the directory dir.
+type relKey struct{ dir, module string }
 
 // virtualRelative resolves a relative import among the files of plain data.
 func (c *fileCache) virtualRelative(module, from string) (*source, error) {

@@ -200,7 +200,7 @@ func (t Type) decode(v haus.Value, o valueOptions, prefix []step) (Decoded, erro
 	if err != nil {
 		return Decoded{}, err
 	}
-	return Decoded{v: out, secrets: secrets}, nil
+	return newDecoded(out, secrets), nil
 }
 
 func (t Type) run(v haus.Value, o valueOptions, encoding bool, prefix []step) (haus.Value, error) {

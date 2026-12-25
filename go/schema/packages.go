@@ -368,7 +368,8 @@ func messageOf(err error) string {
 // §3): the official ones built in, and those it was given.
 type registry struct {
 	byName  map[string]*pkgData
-	skipped []*pkgData // subdirectories of folders that aren't packages
+	opened  map[string]*source // the packages imported so far, checked once each
+	skipped []*pkgData         // subdirectories of folders that aren't packages
 }
 
 // newRegistry collects the packages given, with the bundles they hold, and
@@ -377,7 +378,7 @@ type registry struct {
 // directory or as a value comes before one found in a folder; a package
 // with an official package's name must be the built-in one.
 func newRegistry(given []Package) (*registry, error) {
-	r := &registry{byName: map[string]*pkgData{}}
+	r := &registry{byName: map[string]*pkgData{}, opened: map[string]*source{}}
 	for name, d := range official {
 		r.byName[name] = d
 	}
@@ -460,6 +461,9 @@ func where(d *pkgData) string {
 
 // open returns the package called name, as a schema file to import.
 func (r *registry) open(name string) (*source, error) {
+	if s, ok := r.opened[name]; ok {
+		return s, nil
+	}
 	d, ok := r.byName[name]
 	if !ok {
 		why := fmt.Sprintf("package %s is not among the packages given (give it with schema.WithPackage: a package "+
@@ -484,5 +488,7 @@ func (r *registry) open(name string) (*source, error) {
 		return nil, newError(haus.CodePackageManifest, "the manifest of %s has the field rules of packages.md 0.2: "+
 			"a package's rules are written in its schema.haus, in the rule language; remove the field (%s)", name, where(d))
 	}
-	return &source{path: d.key, text: d.schemaText, pkg: &foundPackage{manifest: d.manifest, dir: where(d), manifestText: d.manifestText, data: d}}, nil
+	s := &source{path: d.key, text: d.schemaText, pkg: &foundPackage{manifest: d.manifest, dir: where(d), manifestText: d.manifestText, data: d}}
+	r.opened[name] = s
+	return s, nil
 }

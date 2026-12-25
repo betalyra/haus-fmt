@@ -91,7 +91,7 @@ func (t Type) fromJSON(text string, lim haus.Limits, skipBOM bool, prefix []step
 	if err != nil {
 		return Decoded{}, err
 	}
-	return Decoded{v: out, secrets: w.secrets}, nil
+	return newDecoded(out, w.secrets), nil
 }
 
 // ToJSONLines writes values as JSON Lines (spec §16, "Streams"): the
@@ -141,7 +141,7 @@ func (t Type) ReadJSONLines(r io.Reader, opts ...ValueOption) iter.Seq2[Decoded,
 		for _, err := range jsonLines(r, func(line string, i int) (haus.Value, error) {
 			d, err := t.fromJSON(line, lim, i == 0, nil)
 			last = d
-			return d.v, err
+			return d.Reveal(), err
 		}) {
 			if !yield(last, err) || err != nil {
 				return
