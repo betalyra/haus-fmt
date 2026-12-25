@@ -344,7 +344,7 @@ def test_stream_codes() -> None:
     assert code("1, ]") == "expected-value"
     assert code("1 ]") == "unexpected-closer"
     assert code("1, 2", haus.StreamReader(require_terminator=True)) == "stream-truncated"
-    assert code("[1, 2, 3]", haus.StreamReader(max_value_length=4)) == "value-too-long"
+    assert code("[1, 2, 3]", haus.StreamReader(limits=haus.Limits(max_text_length=4))) == "text-too-long"
     assert code("#haus 2\n1,") == "version-directive"
     assert code("1,#haus 2") == "expected-value"  # a directive only starts the input
     assert code("1,\ufeff2") == "expected-value"

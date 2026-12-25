@@ -1,14 +1,11 @@
-"""The standard formatter and the value writers (spec §11): a port of go/format.go and go/lines.go.
+"""The standard formatter (spec §11): a port of go/format.go and go/lines.go. The writers of values, which have
+no comments or spellings to keep, are in `_writers`.
 
 `format` reformats haus text, keeping comments, blank lines and the spelling of numbers, byte
 strings and `"…"` strings. The text is checked by the parser first, so its errors are exactly
 the parser's (codes and positions); a second pass over the checked text, walking the parsed
 values alongside, finds the comments and line breaks around every entry and builds a syntax
 tree (`_Scanner`), which the printer writes in a layout (`_Printer`).
-
-`stringify` and `stringify_all` write values built in code: the same tree, built from the
-values (`_Builder`, which checks nothing: a value is within its limits when it exists), through
-the same printer.
 
 Both passes and the printer keep the containers they are in on a stack of their own, not on Python's
 call stack, so any depth works. A positional payload's width on one line is measured once (`_Node.iw`),
@@ -25,40 +22,29 @@ so formatting stays linear in the text.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from itertools import repeat
-from typing import Any, Final, Literal, TypeAlias
+from typing import Any, Final, TypeAlias
 
 from . import _accel
-from ._canonical import changed
-from ._errors import NO_ROOM_TO_PARSE, NO_ROOM_TO_WRITE, HausSyntaxError, PathKey, needs_room
-from ._parser import DEFAULT_LIMITS, Limits, Parser, native_limits
+from ._canonical import PIECE, Writable
+from ._errors import NO_ROOM_TO_PARSE, needs_room
+from ._limits import DEFAULT_LIMITS, Limits
+from ._parser import Parser, decode_utf8, native_limits
 from ._scan import (
-    BIDI,
     BIN_LITERAL,
     BLOCK_BODY,
     DEC_LITERAL,
     HEX_LITERAL,
     IDENT_CHARS,
-    LINE_SEPARATORS,
     key_text,
     match_blanks,
     never_fails,
     quote,
 )
-from ._value import Array, Bytes, Number, Record, String, Value, Variant, depth_of, size_of
-
-Style = Literal["pretty", "compact", "minimised"]
-"""The layouts of spec §11:
-
-- `"pretty"`: indented; short scalar arrays and positional payloads stay inline, comments and blank lines kept.
-  For people who edit.
-- `"compact"`: every top-level item on one line, `{ a: 1, b: [1, 2] }`. Comments are dropped. For logs.
-- `"minimised"`: compact without the whitespace between tokens, `{a:1,b:[1,2]}`. Comments are dropped.
-  For the wire and storage.
-"""
-
-_STYLES: Final = ("pretty", "compact", "minimised")
+from ._stream import parse_stream
+from ._value import Array, Bytes, Number, Record, String, Value, Variant
+from ._writers import Output, Style, block_string, check_options
 
 # ── the syntax tree ──────────────────────────────────────────
 
@@ -404,111 +390,7 @@ class _Scanner:
         return node, _unkeyed(v.args)
 
 
-# ── the tree of values built in code ─────────────────────────
-
-
-class _Builder:
-    """The tree of values that exist (built in code or parsed): they are within the limits they were built with,
-    so nothing is checked (spec §11, "Writers apply no limits"), but for the safety net: a value changed after
-    it was built, with more values or more levels than it had then, is `value-changed` at the top-level value."""
-
-    __slots__ = ("max_depth", "max_nodes", "nodes", "root")
-
-    def __init__(self) -> None:
-        self.root: tuple[PathKey, ...] = ()
-        """The path of the top-level value being written: where `value-changed` is reported."""
-        self.nodes = 0
-        """The values written so far for the top-level value."""
-        self.max_nodes = 0
-        self.max_depth = 0
-        """The size and depth the top-level value had when it was built."""
-
-    def value(self, v: Value, root: tuple[PathKey, ...]) -> _Node:
-        """The tree of one top-level value, at `root`: its nodes are counted on their own."""
-        self.root = root
-        self.nodes = 0
-        self.max_nodes, self.max_depth = size_of(v), depth_of(v)
-        self.count(1)
-        top, inside = self.node(v)
-        # Each container's node is put in its place when it is met, and filled later.
-        unfilled = [(top, inside, 0)] if inside is not None else []
-        while unfilled:
-            node, values, depth = unfilled.pop()
-            self.enter(depth)
-            for key, x in values:
-                item = _Item(False, [])
-                item.key = key
-                item.node, inside = self.node(x)
-                node.items.append(item)
-                if inside is not None:
-                    unfilled.append((item.node, inside, depth + 1))
-        return top
-
-    def count(self, n: int) -> None:
-        """`n` more values written (spec §7): counted a container's children at a time, before they are built."""
-        self.nodes += n
-        if self.nodes > self.max_nodes:
-            raise changed(self.root)
-
-    def enter(self, depth: int) -> None:
-        """Start a container at `depth`, one level deeper."""
-        if depth + 1 > self.max_depth:
-            raise changed(self.root)
-
-    def node(self, v: Value) -> tuple[_Node, _Values | None]:
-        """The node of `v`, and what is inside a container, counted; None for a scalar or a tag without a payload."""
-        if type(v) is String:
-            node = _Node(_STRING)
-            node.string = v.value
-            return node, None
-        if type(v) is Number:
-            return _Node(_NUMBER, v.text), None
-        if type(v) is Record:
-            self.count(len(v.fields))
-            return _Node(_RECORD), iter(v.fields.items())
-        if type(v) is Array:
-            self.count(len(v.items))
-            return _Node(_ARRAY), _unkeyed(v.items)
-        if type(v) is Bytes:
-            return _Node(_BYTES, f'x"{v.data.hex()}"'), None
-        assert type(v) is Variant
-        node = _Node(_VARIANT)
-        node.tag = v.tag
-        args = v.args
-        if not args:
-            return node, None
-        self.count(len(args))
-        if len(args) == 1 and type(record := args[0]) is Record:
-            # `Tag { … }`: the record is the payload's one level, and one value written.
-            node.form = _BRACES
-            self.count(len(record.fields))
-            return node, iter(record.fields.items())
-        node.form = _PARENS
-        return node, _unkeyed(args)
-
-
 # ── the printer ──────────────────────────────────────────────
-
-_BLOCK_ESCAPED: Final = re.compile(f'[\\\\\r\\x00-\\x08\\x0a-\\x1f\\x7f-\\x9f{BIDI}{LINE_SEPARATORS}]|"(?="")')
-"""What a block string line can't hold raw: a backslash, a carriage return, controls but the tab,
-bidi controls, the line separators, and a quote followed by two more."""
-_BLOCK_SHORT: Final = {"\\": "\\\\", "\r": "\\r", '"': '\\"'}
-
-
-def _block_escape(m: re.Match[str]) -> str:
-    c = m[0]
-    return _BLOCK_SHORT.get(c) or f"\\u{{{ord(c):X}}}"
-
-
-def _block_line(line: str) -> str:
-    """One content line of a block string: escaped, and its last character too if it is a space or tab,
-    so that no line ends in one (spec §11)."""
-    line = _BLOCK_ESCAPED.sub(_block_escape, line)
-    if line.endswith(" "):
-        return line[:-1] + "\\u{20}"
-    if line.endswith("\t"):
-        return line[:-1] + "\\t"
-    return line
 
 
 def _spelling(text: str) -> str:
@@ -525,37 +407,43 @@ _Todo: TypeAlias = str | tuple[_Node, int, int, int]
 class _Printer:
     """Writes a tree in a layout. A container's text and the values in it are put on a stack, to be written in turn."""
 
-    __slots__ = ("indent", "indents", "minimised", "out", "stream", "width")
+    __slots__ = ("indent", "indents", "minimised", "out", "output", "pretty", "width")
 
-    def __init__(self, style: Style, indent: int, width: int, stream: bool) -> None:
-        self.out: list[str] = []
+    def __init__(self, output: Output, style: Style, indent: int, width: int) -> None:
+        self.output = output
+        self.out = output.pending
         self.indent = indent
         self.width = width
-        self.stream = stream
+        self.pretty = style == "pretty"
         self.minimised = style == "minimised"
         self.indents: list[str] = []
 
-    def lines(self, items: list[_Item]) -> str:
-        """Compact and minimised: each top-level item on its line, with a comma after each in a stream."""
-        end = ",\n" if self.stream or len(items) > 1 else "\n"
-        for item in items:
-            self.compact(item.node)
-            self.out.append(end)
-        return "".join(self.out)
-
-    def pretty(self, items: list[_Item], dangling: list[_Comment]) -> str:
-        stream = self.stream or len(items) > 1
-        out = self.out
-        first = True
-        multiline = False
-        for i, item in enumerate(items):
-            first = self.leading(out, item, 0, first, i > 0 and multiline)
-            start = len(out)
-            self.value(item, 0, stream)
-            multiline = stream and any("\n" in s for s in out[start:])
-            self.after(out, item, stream)
-        self.comments(out, dangling, 0, first)
-        return "".join(out)
+    def file(self, items: list[_Item], dangling: list[_Comment]) -> None:
+        """A file's items, each on its line or lines, with a comma after each if there are several or the file is a
+        stream; in pretty also the comments between and after them."""
+        output, out = self.output, self.out
+        commas = output.stream or len(items) > 1
+        if self.pretty:
+            first = True
+            multiline = False
+            for i, item in enumerate(items):
+                first = self.leading(out, item, 0, first, i > 0 and multiline)
+                if commas:
+                    output.hand_on()
+                    output.multiline = False
+                self.value(item, commas)
+                if commas:
+                    output.item_end()
+                    multiline = output.multiline
+                self.after(out, item, False)
+            self.comments(out, dangling, 0, first)
+        else:
+            for item in items:
+                self.compact(item.node)
+                if commas:
+                    output.item_end()
+                out.append("\n")
+        output.hand_on()
 
     def pad(self, level: int) -> str:
         """The indentation of `level`."""
@@ -593,12 +481,13 @@ class _Printer:
             out += (" ", c.text)
         out.append("\n")
 
-    def value(self, item: _Item, level: int, comma: bool) -> None:
+    def value(self, item: _Item, comma: bool) -> None:
         """A top-level item's value in the pretty layout, everything in it included."""
         out = self.out
-        todo: list[_Todo] = [(item.node, level, len(self.pad(level)), 1 if comma else 0)]
-        out.append(self.pad(level))
+        todo: list[_Todo] = [(item.node, 0, 0, 1 if comma else 0)]
         while todo:
+            if len(out) >= PIECE:
+                self.output.hand_on()
             x = todo.pop()
             if type(x) is str:
                 out.append(x)
@@ -611,7 +500,7 @@ class _Printer:
         characters to follow it on its last line: written, but for the entries of a container, which are returned."""
         kind = n.kind
         if kind == _STRING and "\n" in n.string:
-            self.block_string(n.string, level)
+            block_string(self.output, n.string, self.pad(level + 1))
         elif kind == _RECORD:
             return self.container("{", "}", n, level)
         elif kind == _ARRAY:
@@ -757,6 +646,8 @@ class _Printer:
         open_: list[tuple[Iterator[_Item], str]] = []
         while True:
             for item in items:
+                if len(out) >= PIECE:
+                    self.output.hand_on()
                 x = item.node
                 if item.key is not None:
                     before += key_text(item.key) + colon
@@ -788,17 +679,6 @@ class _Printer:
                 items, close = open_.pop()
                 before = comma
 
-    def block_string(self, s: str, level: int) -> None:
-        """A string with line feeds as a `\"\"\"` block string, its content one level deeper than the entry."""
-        out = self.out
-        pad = self.pad(level + 1)
-        out.append('"""\n')
-        for line in s.split("\n"):
-            if line:
-                out += (pad, _block_line(line))
-            out.append("\n")
-        out += (pad, '"""')
-
 
 def _innermost_first(n: _Node) -> list[_Node]:
     """`n` and the positional payloads in it, in payloads alone, each after those in it: the width of a payload
@@ -814,36 +694,14 @@ def _innermost_first(n: _Node) -> list[_Node]:
 # ── entry points ─────────────────────────────────────────────
 
 
-def _options(style: object, indent: object, width: object, stream: object) -> None:
-    if style not in _STYLES:
-        raise ValueError(f"style must be 'pretty', 'compact' or 'minimised', not {style!r}")
-    for name, n in (("indent", indent), ("width", width)):
-        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
-            raise ValueError(f"{name} must be a whole number of at least 0, not {n!r}")
-    if not isinstance(stream, bool):
-        raise ValueError(f"stream must be True or False, not {stream!r}")
-
-
-def _native_options(indent: int, width: int) -> bool:
-    """Whether the native core (_accel.py) writes with these options: an indent of at most 65536 spaces (more fails
-    for lack of memory, which the pure code reports as a `MemoryError`) and a width of at most 2**62."""
-    return indent <= 1 << 16 and width <= 1 << 62
-
-
-def _text(text: str | bytes) -> str:
-    """The text of a file given as a `str` or as UTF-8 bytes."""
-    if isinstance(text, str):
-        return text
-    try:
-        return text.decode("utf-8")
-    except UnicodeDecodeError as e:
-        valid = text[: e.start].decode("utf-8")
-        raise HausSyntaxError.at(valid, len(valid), "invalid-utf8", "invalid UTF-8") from None
-
-
-def _scan(text: str | bytes, limits: Limits) -> tuple[_Scanner, list[_Item], list[_Comment]]:
-    src = _text(text)
-    values = Parser(src, limits).parse_sequence()
+def _scan(text: str | bytes, limits: Limits, *, stream: bool = False) -> tuple[_Scanner, list[_Item], list[_Comment]]:
+    """The tree of a text. `stream`: it is read as one, so the text limit is that of each item (spec §7.2)."""
+    if stream:
+        values = list(parse_stream((text,), limits=limits))
+        src = text if isinstance(text, str) else text.decode("utf-8")
+    else:
+        src = text if isinstance(text, str) else decode_utf8(text, limits)
+        values = Parser(src, limits).parse_sequence()
     scanner = _Scanner(src)
     items, dangling = scanner.file(values)
     return scanner, items, dangling
@@ -871,7 +729,7 @@ def format(
     code points (counting the comma after the entry) up to which a scalar array such as `["a", "b"]`
     or a positional payload such as `Money(7.90, EUR)` stays on one line. Both are taken as given:
     an indent of 0 doesn't indent, and with a width of 0 every positional payload and non-empty
-    array is broken over lines.
+    array is broken over lines. The indent is at most 16.
 
     `stream=True` says the file is a stream, in every layout: every top-level item is followed by a
     comma, a single one too, so a log with one entry so far keeps the comma the next one is appended
@@ -884,16 +742,50 @@ def format(
         'Entry { at: 1 },\\n'
 
     Raises `HausSyntaxError` if `text` isn't valid haus within `limits` (the parser's error, with its
-    code and position), and `ValueError` for an unknown style or a negative indent or width.
+    code and position), `HausEncodeError` `text-too-long` if the formatted text is longer than
+    `limits.max_text_length`, which no reader with these limits could read back (indentation can make it much longer
+    than `text`; with `stream=True` the limit is that of each item, in `text` too), and `ValueError` for an option
+    that isn't one.
     """
-    _options(style, indent, width, stream)
-    if (core := _accel.native) is not None and _native_options(indent, width) and (args := native_limits(limits)):
+    check_options(style, indent, width, stream)
+    if (core := _accel.native) is not None and width <= 1 << 62 and (args := native_limits(limits)):
         out = core.format(text, style, indent, width, stream, *args)
         if out is not None:
             return out
-    _, items, dangling = _scan(text, limits)
-    printer = _Printer(style, indent, width, stream)
-    return printer.pretty(items, dangling) if style == "pretty" else printer.lines(items)
+    pieces: list[str] = []
+    _write(text, pieces.append, style, indent, width, stream, limits)
+    return "".join(pieces)
+
+
+@needs_room(NO_ROOM_TO_PARSE)
+def write_formatted(
+    text: str | bytes,
+    file: Writable,
+    *,
+    style: Style = "pretty",
+    indent: int = 2,
+    width: int = 80,
+    stream: bool = False,
+    limits: Limits = DEFAULT_LIMITS,
+) -> None:
+    """`format`, written to a file (or anything with a `write` of text) in pieces: the formatted text is never held
+    whole. Nothing is written for a text that isn't valid haus; when the result is too long, `file` has the
+    items before the one that is, and maybe a part of it."""
+    check_options(style, indent, width, stream)
+    _write(text, file.write, style, indent, width, stream, limits)
+
+
+def _write(
+    text: str | bytes,
+    sink: Callable[[str], object],
+    style: Style,
+    indent: int,
+    width: int,
+    stream: bool,
+    limits: Limits,
+) -> None:
+    _, items, dangling = _scan(text, limits, stream=stream)
+    _Printer(Output(sink, limits.max_text_length, stream), style, indent, width).file(items, dangling)
 
 
 @needs_room(NO_ROOM_TO_PARSE)
@@ -911,76 +803,3 @@ def has_comments(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> bool:
         if found is not None:
             return found
     return bool(_scan(text, limits)[0].spans)
-
-
-def stringify_all(
-    values: Iterable[Value],
-    *,
-    style: Style = "pretty",
-    indent: int = 2,
-    width: int = 80,
-    stream: bool = False,
-) -> str:
-    """Write values as a file (spec §6, §11): one value alone, two or more as a stream with a comma after
-    each, and a line break after each; no values, an empty file. With `stream=True`, a single value
-    has a comma after it too.
-
-    With no source text, numbers are written normalized and in decimal, byte strings in lowercase hex
-    without spaces, and strings with the fewest escapes (in pretty, a string with a line feed as a
-    block string). The options are those of `format`.
-
-        >>> from haus import Number, Variant
-        >>> stringify_all([Variant("Ping"), Number("1E+05")], style="compact")
-        'Ping,\\n1e5,\\n'
-        >>> stringify_all([Variant("Ping")], style="compact", stream=True)
-        'Ping,\\n'
-
-    Every value is a haus value within the limits it was built with (its constructors and the parser check
-    it, spec §7, §11), so writing is total: the only error is an option that isn't one (`ValueError`), and
-    the safety net for a value changed after it was built (`haus.HausEncodeError` `value-changed`, at
-    `$[i]` for the i-th value, also when there is one value, `$[0]`).
-    """
-    return _written(values, style, indent, width, stream, indexed=True)
-
-
-@needs_room(NO_ROOM_TO_WRITE)
-def _written(values: Iterable[Value], style: Style, indent: int, width: int, stream: bool, *, indexed: bool) -> str:
-    """`stringify_all`; its errors under `$[i]` if `indexed`, else (one value, `stringify`) under `$`."""
-    _options(style, indent, width, stream)
-    if (core := _accel.native) is not None and _native_options(indent, width):
-        values = tuple(values)
-        out = core.stringify(values, style, indent, width, stream)
-        if out is not None:
-            return out
-    builder = _Builder()
-    items: list[_Item] = []
-    for i, v in enumerate(values):
-        item = _Item(False, [])
-        item.node = builder.value(v, (i,) if indexed else ())
-        items.append(item)
-    printer = _Printer(style, indent, width, stream)
-    return printer.pretty(items, []) if style == "pretty" else printer.lines(items)
-
-
-def stringify(
-    value: Value,
-    *,
-    style: Style = "pretty",
-    indent: int = 2,
-    width: int = 80,
-) -> str:
-    """Write one value in a layout (spec §11), without a line break after it.
-
-        >>> from haus import Array, Number, Record, String, Variant
-        >>> order = Record({"id": Number("7"), "total": Variant("Money", (Number("44.40"), Variant("EUR")))})
-        >>> print(stringify(order))
-        {
-          id: 7,
-          total: Money(44.40, EUR),
-        }
-        >>> stringify(order, style="minimised")
-        '{id:7,total:Money(44.40,EUR)}'
-
-    See `stringify_all` for the options and errors.
-    """
-    return _written((value,), style, indent, width, False, indexed=False)[:-1]

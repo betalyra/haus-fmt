@@ -20,6 +20,7 @@ from ._resolve import (
     MANIFEST,
     MAX_MANIFEST_SIZE,
     MAX_SCHEMA_SIZE,
+    MAX_TOTAL_SIZE,
     PACKAGE_SCHEMA,
     FileResolver,
     Packages,
@@ -30,6 +31,7 @@ from ._resolve import (
     decode_text,
     parse_manifest,
     too_many_files,
+    total_too_large,
 )
 from ._schema_file import MAX_FILES, HausSchemaFileError, ModuleError, ResolvedModule, declarations, escape, quote
 
@@ -357,11 +359,21 @@ class Resolver:
         return LookupError(message)
 
 
+def _size(sources: Sources) -> int:
+    """The bytes of all the texts of a build together (spec §13.3), those built into the library left out."""
+    files = {f.key: f.text for f in sources.files.values() if isinstance(f, ResolvedModule)}
+    packages = [*sources.packages, *(p for found in sources.found.values() for p in found if isinstance(p, Package))]
+    texts = [sources.entry.text, *files.values(), *(t for p in packages for t in (p.manifest, p.schema))]
+    return sum(len(t) if t.isascii() else len(t.encode("utf-8", "surrogatepass")) for t in texts)
+
+
 def _table(sources: Sources) -> dict[str, list[Package | Exception]]:
     """The packages of a compile by name, each name's copies (which must be one package): the official ones,
     then those given. A package given by its directory is used instead of those found in folders; one given as
     a value is not (packages.md §2). A copy of an official package must be byte for byte the built-in one, and
     the copies of any other name the same, whether the schema imports it or not (`duplicate-package`)."""
+    if _size(sources) > MAX_TOTAL_SIZE:
+        raise _error("too-many-files", str(total_too_large()))
     given: dict[str, list[Package]] = {}
     for p in sources.packages:
         given.setdefault(p.name, []).append(p)

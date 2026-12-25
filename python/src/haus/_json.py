@@ -2,6 +2,7 @@
 and the forms that need no schema: the JSON import (§16.1) and self-describing
 JSON (§16.2). Schema-based JSON (§16.3) is in `_decode`.
 
+    >>> from haus import Limits
     >>> read_json('{"price": 19.90, "tags": ["a"]}', Limits())
     {'price': JsonNumber(text='19.90'), 'tags': ['a']}
     >>> write_json(envelope(self_describing(Number("19.90"))))
@@ -13,17 +14,19 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import io
 import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from itertools import islice
+from itertools import chain, islice, repeat
 from typing import Any, Final, Never, TypeAlias, TypeVar, cast
 
+from ._canonical import PIECE
 from ._error_codes import ErrorCode
 from ._errors import NO_ROOM_FOR_JSON, UNPAIRED_SURROGATE, HausJsonError, PathKey, needs_room, unpaired_surrogate
+from ._limits import Limits
 from ._number import number_limit_issue
-from ._parser import Limits
 from ._scan import NORMALIZED_NUMBER, TAG, quote_for_message
 from ._stream import Readable, chunks_of
 from ._value import (
@@ -39,6 +42,7 @@ from ._value import (
     number_unchecked,
     record_unchecked,
     string_unchecked,
+    tag_unchecked,
     variant_unchecked,
 )
 
@@ -85,20 +89,6 @@ def json_number_issue(text: str, limits: Limits) -> tuple[ErrorCode, str] | None
         return "number-too-long", f"number literal longer than {limits.max_number_length} characters"
     if (m := _NUMBER_EXPONENT.search(text)) and (len(m[2]) > 15 or int(m[2]) > limits.max_exponent):
         return "exponent-too-large", f"exponent larger than {limits.max_exponent}"
-    return None
-
-
-def string_length_issue(s: str, limits: Limits) -> tuple[ErrorCode, str] | None:
-    """Why the haus string `s` is beyond the string limit (spec §7), counted after escapes are read (§16)."""
-    if len(s) > limits.max_string_length:
-        return "string-too-long", f"string longer than {limits.max_string_length} characters"
-    return None
-
-
-def key_length_issue(k: str, limits: Limits) -> tuple[ErrorCode, str] | None:
-    """Why the record key `k` is beyond the string limit (spec §7), counted after escapes are read (§16)."""
-    if len(k) > limits.max_string_length:
-        return "key-too-long", f"key longer than {limits.max_string_length} characters"
     return None
 
 
@@ -253,8 +243,7 @@ class _Reader:
         return JsonNumber(normalized)
 
     def string(self) -> str:
-        """A string token. Its length isn't checked here: limits count the haus value (§16), and a
-        JSON string can be a member name of the form (`"_value"`), a number (`"_num"`) or base64."""
+        """A string token."""
         text = self.text
         start = self.pos
         self.pos += 1
@@ -311,17 +300,26 @@ class _Reader:
         return int(self.text[pos : pos + 4], 16)
 
 
-def json_text(data: str | bytes) -> str:
-    """The text of JSON input: bytes must be UTF-8, and a `str` Unicode text (no lone surrogate)."""
+def json_text(data: str | bytes, limits: Limits, bom: bool) -> str:
+    """The text of JSON input: bytes must be UTF-8, and a `str` Unicode text (no lone surrogate). Its characters are
+    counted before it is parsed, those before an invalid byte before that is an error (spec §7.2, §16)."""
     if isinstance(data, str):
-        if (at := unpaired_surrogate(data)) is not None:
-            raise HausJsonError.at(data, at, "invalid-utf8", UNPAIRED_SURROGATE)
-        return data
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError as e:
-        valid = data[: e.start].decode("utf-8")
-        raise HausJsonError.at(valid, len(valid), "invalid-utf8", "invalid UTF-8") from None
+        text, invalid = data, unpaired_surrogate(data)
+        reason = UNPAIRED_SURROGATE
+    else:
+        invalid, reason = None, "invalid UTF-8"
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as e:
+            text = data[: e.start].decode("utf-8")
+            invalid = len(text)
+    limit = limits.max_text_length
+    end = len(text) if invalid is None else invalid
+    if end > limit and end - (start := 1 if bom and text.startswith("\ufeff") else 0) > limit:
+        raise HausJsonError.at(text, start, "text-too-long", f"JSON text longer than {limit} characters")
+    if invalid is not None:
+        raise HausJsonError.at(text, invalid, "invalid-utf8", reason)
+    return text
 
 
 def read_json(
@@ -338,7 +336,7 @@ def read_json(
     A leading byte order mark is ignored if `bom`: in JSON Lines only at the start of the stream.
     With `strict` (self-describing JSON), raw DEL, C1 and bidi controls in strings are errors too.
     """
-    text = json_text(data)
+    text = json_text(data, limits, bom)
     return _Reader(text, limits, limits.max_depth if max_depth is None else max_depth, bom, strict).document()
 
 
@@ -367,13 +365,20 @@ class _Text:
 
 
 def write_json(j: Json) -> str:
-    """JSON text on one line, without spaces; strings as UTF-8 (`"`, `\\` and controls escaped, spec §16).
+    """JSON text on one line, without spaces; strings as UTF-8 (`"`, `\\` and controls escaped, spec §16)."""
+    pieces: list[str] = []
+    write_json_to(j, pieces.append)
+    return "".join(pieces)
 
-    Iterative, so any nesting can be written.
-    """
+
+def write_json_to(j: Json, sink: Callable[[str], object]) -> None:
+    """`write_json`, in pieces. Iterative, so any nesting can be written."""
     out: list[str] = []
     work: list[Json | _Text] = [j]
     while work:
+        if len(out) >= PIECE:
+            sink("".join(out))
+            out.clear()
         match work.pop():
             case _Text(text):
                 out.append(text)
@@ -404,7 +409,57 @@ def write_json(j: Json) -> str:
                     work.append(_Text(_string(k) + ":"))
                     if i:
                         work.append(_Text(","))
-    return "".join(out)
+    sink("".join(out))
+
+
+_Parts: TypeAlias = Iterator[tuple[str, Value]]
+"""What is left to write of a container: each value with the text before it."""
+
+
+def write_haus_json_to(value: Value, sink: Callable[[str], object]) -> None:
+    """The self-describing JSON of a value in its envelope (§16.2), written as the value is walked, with a stack of
+    the open containers: `write_json(envelope(self_describing(value)))`, never held whole."""
+    out: list[str] = ['{"_haus":1,"_value":']
+    parts: _Parts = iter((("", value),))
+    closer = "}"
+    open_: list[tuple[_Parts, str]] = []
+    while True:
+        for before, v in parts:
+            if len(out) >= PIECE:
+                sink("".join(out))
+                out.clear()
+            if type(v) is String:
+                out.append(before + _string(v.value))
+            elif type(v) is Number:
+                out.append(f'{before}{{"_num":"{v.text}"}}')
+            elif type(v) is Bytes:
+                out.append(f'{before}{{"_bytes":"{v.data.hex()}"}}')
+            elif type(v) is Variant and not v.args:
+                out.append(f'{before}{{"_tag":"{v.tag}"}}')
+            else:
+                open_.append((parts, closer))
+                if type(v) is Record:
+                    out.append(before + '{"_rec":{')
+                    parts, closer = _members(v.fields), "}}"
+                else:
+                    tagged = type(v) is Variant
+                    out.append(f'{before}{{"_tag":"{v.tag}","_args":[' if type(v) is Variant else before + "[")
+                    items = v.args if type(v) is Variant else v.items
+                    parts, closer = zip(chain(("",), repeat(",")), items, strict=False), "]}" if tagged else "]"
+                break
+        else:
+            out.append(closer)
+            if not open_:
+                sink("".join(out))
+                return
+            parts, closer = open_.pop()
+
+
+def _members(fields: Mapping[str, Value]) -> _Parts:
+    comma = ""
+    for key, v in fields.items():
+        yield f"{comma}{_string(key)}:", v
+        comma = ","
 
 
 _UNSAFE = re.compile(r"[\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
@@ -466,11 +521,6 @@ class _Builder:
         steps = [step for x in self.open for step in (*x.path, x.key)]
         raise HausJsonError(reason, code=code, path=(*self.prefix, *steps, *path))
 
-    def string(self, s: str) -> Value:
-        if (issue := string_length_issue(s, self.limits)) is not None:
-            self.fail(issue[1], issue[0])
-        return string_unchecked(s)
-
     def build(self, j: Json) -> Value:
         while True:
             x = self.start(j)
@@ -487,11 +537,7 @@ class _Builder:
                 if not self.open:
                     return value
                 self.add(value)
-            key, j = part
-            if type(key) is str and (issue := key_length_issue(key, self.limits)) is not None:
-                top = self.open.pop()
-                self.fail(issue[1], issue[0], top.path)
-            top.key = key
+            top.key, j = part
 
     def add(self, value: Value) -> None:
         top = self.open[-1]
@@ -524,7 +570,7 @@ class _Imported(_Builder):
             case False:
                 return _FALSE
             case str():
-                return self.string(j)
+                return string_unchecked(j)
             case JsonNumber(text):
                 return number_unchecked(text)
             case list() | dict():
@@ -538,9 +584,8 @@ class _Imported(_Builder):
 def imported(j: Json, limits: Limits, depth: int | None = None, path: tuple[PathKey, ...] = ()) -> Value:
     """Any JSON as a haus value, the JSON import (§16.1): objects are records, `null` is `None`.
 
-    Nothing in the data is special: `{"_tag": "A"}` is a record. Strings and keys are checked against
-    `limits` (`HausJsonError` with the path, after `path`). With `depth`, the levels `j` is in already,
-    its nesting is checked too; without it, the reader has limited it.
+    Nothing in the data is special: `{"_tag": "A"}` is a record. With `depth`, the levels `j` is in already,
+    its nesting is checked (`HausJsonError` with the path, after `path`); without it, the reader has limited it.
     """
     return _Imported(limits, path, depth).build(j)
 
@@ -640,7 +685,7 @@ class _SelfDescribing(_Builder):
         `{"_tag": …, "_args": […]}`."""
         match j:
             case str():
-                return self.string(j)
+                return string_unchecked(j)
             case list():
                 self.deeper()
                 return _Open(enumerate(j), [], _array)
@@ -662,12 +707,9 @@ class _SelfDescribing(_Builder):
             case {"_bytes": digits} if len(j) == 1:
                 if not isinstance(digits, str) or not _HEX_BYTES.fullmatch(digits):
                     self.fail("expected two lowercase hex digits per byte in '_bytes'", "haus-json-bytes", ("_bytes",))
-                if len(digits) > self.limits.max_string_length:
-                    limit = self.limits.max_string_length
-                    self.fail(f"byte string longer than {limit} characters", "string-too-long", ("_bytes",))
                 return bytes_unchecked(bytes.fromhex(digits))
             case {"_tag": tag} if len(j) == 1:
-                return variant_unchecked(self.tag(tag))
+                return tag_unchecked(self.tag(tag))
             case {"_tag": tag, "_args": args} if len(j) == 2:
                 return self.variant(self.tag(tag), args)
             case _:
@@ -698,8 +740,6 @@ class _SelfDescribing(_Builder):
     def tag(self, tag: Json) -> str:
         if not isinstance(tag, str) or not TAG.fullmatch(tag):
             self.fail(f"expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found {describe(tag)}", "invalid-tag")
-        if len(tag) > self.limits.max_string_length:
-            self.fail(f"tag longer than {self.limits.max_string_length} characters", "tag-too-long")
         return tag
 
 
@@ -766,38 +806,83 @@ def to_base64(data: bytes) -> str:
 # ── JSON Lines ───────────────────────────────────────────────
 
 
-def json_lines(source: str | bytes | Readable | Iterable[str | bytes]) -> Iterator[str]:
-    """The lines of JSON Lines, without their line feeds, from a text, a file or chunks split anywhere.
+class _Line:
+    """A line of JSON Lines as it arrives. Its characters are counted against the text limit, its line end not
+    (spec §16), so no more is held of it than a line may have."""
 
-    A last line without a line feed is a line too; nothing after the last line feed is not. A line
-    has no length limit of its own (spec §16): the limits apply to the value read from it.
+    __slots__ = ("bom", "length", "limit", "number", "text")
+
+    def __init__(self, number: int, limit: int) -> None:
+        self.number = number
+        self.limit = limit
+        self.text = io.StringIO(newline="")
+        self.length = 0
+        self.bom = False
+        """The line starts the stream, with a byte order mark: no character of the line."""
+
+    def add(self, text: str) -> None:
+        if self.number == 1 and not self.length:
+            self.bom = text.startswith("\ufeff")
+        self.text.write(text)
+        self.length += len(text)
+
+    def whole(self, *, ended: bool) -> str:
+        """The line so far, without the carriage return of its end if it has `ended`, if it isn't too long.
+
+        One at the end may be part of the line end, as long as nothing else follows it."""
+        text = self.text.getvalue() if ended or self.length > self.limit else ""
+        length = self.length - text.endswith("\r") - self.bom
+        if length > self.limit:
+            self.too_long()
+        return text[:-1] if text.endswith("\r") else text
+
+    def too_long(self) -> Never:
+        reason = f"line longer than {self.limit} characters"
+        raise HausJsonError(reason, code="text-too-long", line=self.number, column=1 + self.bom)
+
+    def invalid(self) -> Never:
+        """The error of a byte that isn't UTF-8 after the line so far."""
+        if self.length - self.bom > self.limit:
+            self.too_long()
+        raise HausJsonError("invalid UTF-8", code="invalid-utf8", line=self.number, column=self.length + 1)
+
+
+def json_lines(source: str | bytes | Readable | Iterable[str | bytes], limits: Limits) -> Iterator[str]:
+    """The lines of JSON Lines, without their line ends, from a text, a file or chunks split anywhere: each at most
+    as long as the text limit, as soon as its line feed is read.
+
+    A last line without a line feed is a line too; nothing after the last line feed is not. A byte that isn't UTF-8
+    (or a lone surrogate) is an error of the line it is in, after the lines before it.
     """
     decoder = codecs.getincrementaldecoder("utf-8")("strict")
-    pending = ""
-    line = 1
+    limit = limits.max_text_length
+    line = _Line(1, limit)
     for chunk in [source] if isinstance(source, str | bytes) else chunks_of(source):
         valid = True
-        try:
-            text = decoder.decode(chunk) if isinstance(chunk, bytes) else chunk
-        except UnicodeDecodeError as e:  # raised after the lines before it
-            text, valid = e.object[: e.start].decode("utf-8"), False
+        if isinstance(chunk, str):
+            surrogate = unpaired_surrogate(chunk)
+            text, valid = chunk[:surrogate], surrogate is None
+        else:
+            try:
+                text = decoder.decode(chunk)
+            except UnicodeDecodeError as e:
+                text, valid = e.object[: e.start].decode("utf-8"), False
         start = 0
         while (end := text.find("\n", start)) >= 0:
-            yield pending + text[start:end]
-            pending = ""
+            line.add(text[start:end])
+            yield line.whole(ended=True)
+            line = _Line(line.number + 1, limit)
             start = end + 1
-            line += 1
-        pending += text[start:]
+        line.add(text[start:])
         if not valid:
-            raise HausJsonError("invalid UTF-8", code="invalid-utf8", line=line, column=len(pending) + 1)
+            line.invalid()
+        line.whole(ended=False)
     try:
-        pending += decoder.decode(b"", final=True)
+        decoder.decode(b"", final=True)
     except UnicodeDecodeError:
-        raise HausJsonError(
-            "invalid UTF-8 at the end", code="invalid-utf8", line=line, column=len(pending) + 1
-        ) from None
-    if pending:
-        yield pending
+        line.invalid()
+    if line.length:
+        yield line.whole(ended=True)
 
 
 def read_lines(
@@ -823,9 +908,9 @@ def read_lines(
                 raise
             raise e.with_line(i + 1) from None
 
-    for i, text in enumerate(json_lines(source)):
+    for i, text in enumerate(json_lines(source, limits)):
         # An empty line is no JSON text; a byte order mark after the first line is no whitespace (spec §16).
-        if text in ("", "\r"):
+        if not text:
             raise HausJsonError(
                 "empty line: JSON Lines holds one JSON text per line",
                 code="json-syntax",

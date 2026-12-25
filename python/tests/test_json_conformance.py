@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 import haus
-from haus import HausError, Record, String, Value, Variant
-from haus.schema import HausDecodeError, HausJsonError, Schema, compile_schema
+from haus import Array, HausEncodeError, HausError, Limits, Number, Record, String, Value, Variant
+from haus.schema import HausDecodeError, HausJsonError, Schema, compile_schema, format_path
 
 SUITE = Path(__file__).resolve().parents[2] / "test-suite"
 JSON_SUITE = SUITE / "json"
@@ -33,10 +33,19 @@ class Case:
     """`Err`: the error code (spec §17) reading must fail with."""
     path: str | None = None
     """`Err`, optional: the error's place in the JSON (spec §16.3 "Places"), e.g. `$.shape.values[1]`."""
+    hides: tuple[str, ...] = ()
+    """`Err`: what no part of the error may show."""
+    secrets: tuple[str, ...] = ()
+    """`Ok`: the places of the secrets in the decoded value."""
+    limits: Limits = haus.DEFAULT_LIMITS
 
     @property
     def name(self) -> str:
         return f"{self.kind} {self.type or ''} {self.json}"[:120]
+
+
+def strings(v: Value | None) -> tuple[str, ...]:
+    return tuple(x.value for x in v.items if isinstance(x, String)) if isinstance(v, Array) else ()
 
 
 def load(name: str) -> list[Case]:
@@ -49,6 +58,7 @@ def load(name: str) -> list[Case]:
                 input_ = fields.get("input")
                 code = fields.get("code")
                 path = fields.get("path")
+                limit = fields.get("maxTextLength")
                 assert (kind == "Err") == isinstance(code, String), f"an Err case has a code: {haus.canonical(v)}"
                 out.append(
                     Case(
@@ -59,6 +69,9 @@ def load(name: str) -> list[Case]:
                         fields.get("output", input_),
                         code.value if isinstance(code, String) else None,
                         path.value if isinstance(path, String) else None,
+                        strings(fields.get("hides")),
+                        strings(fields.get("secrets")),
+                        Limits(max_text_length=int(limit.text)) if isinstance(limit, Number) else haus.DEFAULT_LIMITS,
                     )
                 )
             case _:
@@ -84,6 +97,8 @@ def expect_error(e: HausError, case: Case) -> None:
     assert e.code == case.code, e.reason
     if case.path is not None:
         assert e.to_json().get("path") == case.path, str(e)
+    for shown in (str(e), repr(e), e.reason, *map(str, e.to_json().values())):
+        assert not any(s in shown for s in case.hides), shown
 
 
 def canonical(v: Value | None) -> str:
@@ -111,6 +126,13 @@ def test_schema_based(case: Case) -> None:
             read = t.from_json(case.json)
             assert canonical(t.encode(read, reveal_secrets=True)) == canonical(case.output)
             assert data(t.to_json(read, reveal_secrets=True)) == data(case.json)  # round trip (§16.3)
+            if case.secrets:
+                with pytest.raises(HausEncodeError) as refused:
+                    t.to_json(read)
+                assert refused.value.code == "cannot-encode"
+                assert format_path(refused.value.path) in case.secrets
+            else:
+                assert data(t.to_json(read)) == data(case.json)
         case "Read":
             assert canonical(t.encode(t.from_json(case.json), reveal_secrets=True)) == canonical(case.output)
         case _:
@@ -148,11 +170,11 @@ def lines_cases() -> list[Case]:
 def test_json_lines(case: Case) -> None:
     if case.kind == "Ok":
         assert isinstance(case.output, haus.Array)
-        read = list(haus.from_haus_json_lines(case.json))
+        read = list(haus.from_haus_json_lines(case.json, limits=case.limits))
         assert [haus.canonical(v) for v in read] == [haus.canonical(v) for v in case.output.items]
     else:
         with pytest.raises(HausError) as e:
-            list(haus.from_haus_json_lines(case.json))
+            list(haus.from_haus_json_lines(case.json, limits=case.limits))
         expect_error(e.value, case)
 
 

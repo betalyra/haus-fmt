@@ -81,7 +81,8 @@ order = s.decode("Order", text)                                         # an Ord
 - **Native core.** The wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64) parse, format, write, give the canonical form and decode with a schema (`parse`, `decode`) in Rust; encoding with a schema, compiling schemas, the rule engine (which the native decoder calls), codecs and JSON stay Python. Every other platform and interpreter (PyPy, free-threaded CPython) installs the pure wheel. Values, errors (code, message, position) and text written, and values decoded with a schema, are the same either way: an error is always the pure code's. `haus.NATIVE` says whether the native core is in use; `HAUS_PURE=1`, set before `import haus`, switches it off. A depth limit above 256 is read by the pure code.
 - **Threads.** `Sources`, `Package` and `Schema` are frozen values; threads share them.
 - **Versions.** haus 1.0, packages 0.3.
-- **Limits.** `haus.Limits(max_depth=…)` sets the spec's limits; the depth is at most 512.
+- **Limits.** `haus.Limits(max_text_length=…, max_depth=…)` sets the spec's limits, for reading, building and writing: a text, a value of a stream or a value built in code has at most 16 Mi characters by default, and the depth is at most 512. Every function takes them as `limits=`.
+- **Large files.** `haus.write_all(values, f)`, `haus.write_formatted(text, f)` and `haus.write_canonical(value, f)` write to a file in pieces. Compile a schema once and keep it: one with very large patterns can take seconds.
 - **Errors.** Every error is a `haus.HausError` (a `ValueError`) with `code`, `hint` and `to_json()`. [Error codes](/docs/errors)
 
 ## More

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 
 import pytest
@@ -110,121 +111,29 @@ def test_nesting_limit() -> None:
         haus.import_json("[" * 100_000)
 
 
-def test_string_limit() -> None:
-    small = Limits(max_string_length=3)
-    assert haus.import_json('"abc"', limits=small) == String("abc")
-    assert haus.import_json('"\\u00e9\\n\\t"', limits=small) == String("é\n\t")
-    with pytest.raises(HausJsonError, match="string longer than 3") as info:
-        haus.import_json('["abcd"]', limits=small)
-    assert (info.value.code, info.value.path) == ("string-too-long", (0,))
-    with pytest.raises(HausJsonError, match="key longer than 3") as info:
-        haus.import_json('{"abcd": 1}', limits=small)
-    assert info.value.code == "key-too-long"
-    with pytest.raises(HausJsonError, match="key longer than 3") as info:
-        list(haus.import_json_lines('{"abc": 1}\n{"a": {"abcd": 1}}', limits=small))
-    assert info.value.path == (1, "a")
-
-
-# Lengths count on the haus value, not the JSON text (spec §16 "Limits"): characters after escapes
-# are read, keys and tags as haus keys and tags, bytes as two characters per byte (hex or base64).
-FOUR = Limits(max_string_length=4)
-
-
-def test_a_string_with_escapes_exactly_at_the_limit_is_read() -> None:
-    at, over = r'"\u00e9\n\"\ud83d\ude00"', r'"\u00e9\n\"\ud83d\ude00a"'  # 4 and 5 characters, 26 and 27 in JSON
-    assert haus.import_json(at, limits=FOUR) == String('é\n"😀')
-    assert haus.from_haus_json(enveloped(at), limits=FOUR) == String('é\n"😀')
-    assert SCHEMA["Raw"].from_json(at, limits=FOUR) == String('é\n"😀')
-    # A listed field's name is a key of the value: Config's "name" and "key" are within the limit.
-    assert SCHEMA["Config"].from_json(f'{{"name": {at}, "key": "k"}}', limits=FOUR)["name"] == 'é\n"😀'
-    for read in (
-        lambda: haus.import_json(over, limits=FOUR),
-        lambda: haus.from_haus_json(enveloped(over), limits=FOUR),
-        lambda: SCHEMA["Raw"].from_json(over, limits=FOUR),
-        lambda: SCHEMA["Config"].from_json(f'{{"name": {over}, "key": "k"}}', limits=FOUR),
-    ):
-        with pytest.raises((HausJsonError, HausDecodeError), match="string longer than 4 characters") as info:
-            read()
-        assert info.value.code == "string-too-long"
-
-
-def test_bytes_count_two_characters_per_byte_in_base64_and_hex() -> None:
-    blob = SCHEMA["Blob"]
-    # 3 bytes are 6 characters, whatever the base64 (here with an escape) takes in JSON.
-    assert blob.from_json('"\\u0041AEC"', limits=Limits(max_string_length=6)) == b"\x00\x01\x02"
-    assert blob.from_json('"AAE="', limits=Limits(max_string_length=5)) == b"\x00\x01"  # 2 bytes: 4
-    with pytest.raises(HausDecodeError, match="byte string longer than 5 characters") as info:
-        blob.from_json('"AAEC"', limits=Limits(max_string_length=5))
-    assert info.value.code == "string-too-long"
-    # Self-describing JSON spells them in hex, which already counts two per byte.
-    assert haus.from_haus_json(enveloped('{"_bytes": "000102"}'), limits=Limits(max_string_length=6)) == Bytes(
-        b"\x00\x01\x02"
-    )
-    with pytest.raises(HausJsonError, match="byte string longer than 5 characters"):
-        haus.from_haus_json(enveloped('{"_bytes": "000102"}'), limits=Limits(max_string_length=5))
-
-
-def test_keys_and_tags_count_as_keys_and_tags() -> None:
-    assert haus.from_haus_json(enveloped(r'{"_rec": {"\u0061bcd": {"_tag": "Abcd"}}}'), limits=FOUR) == Record(
-        {"abcd": Variant("Abcd")}
-    )
-    for text, code in (
-        ('{"_rec": {"abcde": []}}', "key-too-long"),
-        ('{"_tag": "Abcde"}', "tag-too-long"),
-        ('[{"_tag": "Abcde", "_args": [[]]}]', "tag-too-long"),
-    ):
+def test_the_text_limit_of_json() -> None:
+    """Spec §16, "Limits": the characters of the JSON text as it is written, counted before it is parsed, but not a
+    byte order mark; whatever the text holds."""
+    text = r'{"k": ["\u00e9", 1]}'
+    readers = {
+        haus.import_json: text,
+        haus.from_haus_json: enveloped('{"_bytes": "00"}'),
+        SCHEMA["Raw"].from_json: '{"_rec": {}}',
+        SCHEMA["Blob"].from_json: '"AAEC"',
+    }
+    for read, form in readers.items():
+        enough, short = Limits(max_text_length=len(form)), Limits(max_text_length=len(form) - 1)
+        assert read(form, limits=enough) == read(b"\xef\xbb\xbf" + form.encode(), limits=enough)
+        for start, column in (("", 1), ("\ufeff", 2)):
+            for broken in (form, "?" + form[1:]):
+                with pytest.raises(HausJsonError) as info:
+                    read(start + broken, limits=short)
+                assert (info.value.code, info.value.line, info.value.column) == ("text-too-long", 1, column)
+    six = Limits(max_text_length=6)
+    for data, code in ((b"123456\xff789", "invalid-utf8"), (b"1234567\xff", "text-too-long")):
         with pytest.raises(HausJsonError) as info:
-            haus.from_haus_json(enveloped(text), limits=FOUR)
-        assert info.value.code == code, text
-    assert SCHEMA["Counts"].from_json('{"abcd": 1}', limits=FOUR) == {"abcd": 1}
-    with pytest.raises(HausDecodeError) as decoded:
-        SCHEMA["Counts"].from_json('{"abcde": 1}', limits=FOUR)
-    assert decoded.value.code == "key-too-long"
-
-
-def test_schema_based_lengths_count_on_the_value_read() -> None:
-    """A `"_tag"` (listed or not) and an enum's string are tags, a listed member's name a key (spec §16, "Limits").
-
-    An open record's unlisted members aren't in the value: they don't count.
-    """
-    schema = compile_schema("""
-        type Open = < A >
-        type Known = < Abcdefg | Abcdef >
-        type Enum = closed < A | Abcdefg | Abcdef >
-        type Long = { abcdefg: String }
-        type R = { a: String }
-        type Closed = closed < A | B Int32 >
-    """)
-    six = Limits(max_string_length=6)
-    for name, text, code in (
-        # A tag a closed variant doesn't list is unknown first: no value results.
-        ("Closed", '{"_tag": "Abcdefg"}', "unknown-tag"),
-        ("Open", '{"_tag": "Abcdefg"}', "tag-too-long"),
-        ("Known", '{"_tag": "Abcdefg"}', "tag-too-long"),
-        ("Enum", '"Abcdefg"', "tag-too-long"),
-        ("Long", '{"abcdefg": "x"}', "key-too-long"),
-    ):
-        with pytest.raises(HausDecodeError) as info:
-            schema[name].from_json(text, limits=six)
-        assert info.value.code == code, (name, text)
-    assert schema["Open"].from_json('{"_tag": "Abcdef"}', limits=six) == Unknown(Variant("Abcdef"))
-    assert schema["Known"].from_json('{"_tag": "Abcdef"}', limits=six) == Tagged("Abcdef")
-    assert schema["Enum"].from_json('"Abcdef"', limits=six) == Tagged("Abcdef")
-    assert schema["R"].from_json('{"a": "x", "abcdefg": 1}', limits=six) == {"a": "x"}
-    assert schema["R"].from_json('{"a": "x", "b": "abcdefg"}', limits=six) == {"a": "x"}
-
-
-def test_json_strings_that_are_not_haus_strings_are_not_counted() -> None:
-    """Member names of the forms, number texts and base64 aren't strings of the value."""
-    one = Limits(max_string_length=1)
-    assert haus.from_haus_json(enveloped('{"_num": "123456"}'), limits=one) == Number("123456")
-    assert haus.from_haus_json(enveloped('{"_bytes": ""}'), limits=one) == Bytes(b"")
-    assert SCHEMA["Amount"].from_json('"12345.678"', limits=one) == "12345.678"
-    # A date's text is a string of its value, `Date("2024-01-31")`: it counts.
-    assert SCHEMA["Day"].from_json('"2024-01-31"', limits=Limits(max_string_length=10)) == "2024-01-31"
-    with pytest.raises(HausDecodeError) as info:
-        SCHEMA["Day"].from_json('"2024-01-31"', limits=Limits(max_string_length=9))
-    assert info.value.code == "string-too-long"
+            haus.import_json(data, limits=six)
+        assert info.value.code == code
 
 
 def test_strings_and_escapes() -> None:
@@ -487,24 +396,46 @@ def test_deepest_values_at_the_default_limits() -> None:
     assert haus.equals(raw.from_json(raw.to_json(deep)), deep)
 
 
-def test_the_string_limit_counts_keys_and_tags_in_values_built_in_code() -> None:
-    """Raw values (`Any`) and self-describing JSON check record keys and tags against the string limit (spec §7)."""
-    four = Limits(max_string_length=4)
-    raw = SCHEMA["Raw"]
-    ok = Variant("Abcd", (Record({"abcd": Array(())}),))
-    assert raw.encode(ok, limits=four) == ok
-    for value, reason in (
-        (Record({"abcde": Array(())}), "key longer than 4 characters"),
-        (Array((Variant("Abcde"),)), "tag longer than 4 characters"),
-        (Variant("Abcde", (Record({"a": Array(())}),)), "tag longer than 4 characters"),
-    ):
-        with pytest.raises(HausEncodeError, match=reason):
-            raw.encode(value, limits=four)
-    # Read from JSON, they count as keys and tags too, not as JSON strings (spec §16 "Limits").
-    with pytest.raises(HausJsonError, match="tag longer than 4 characters"):
-        haus.from_haus_json(enveloped('{"_tag": "Abcde"}'), limits=four)
-    with pytest.raises(HausJsonError, match="key longer than 4 characters"):
-        haus.import_json('{"abcde": []}', limits=four)
+def test_a_record_payload_is_one_level() -> None:
+    """Spec §7.3: `Some { … }` and `Cons { … }` are one level each, however the payload's type is written, in every
+    direction; a value 256 deep is accepted, one deeper refused."""
+    schema = compile_schema("""
+        type M = { next?: Maybe M }
+        type P = { next?: < Cons N | Nil > }
+        type N = Secret P
+        type G a = { next?: Maybe a }
+        type T = G (Map (Maybe T))
+    """)
+
+    def chain(some: Callable[[object], object], levels: int) -> object:
+        value: object = {}
+        for _ in range(levels - 1):
+            value = {"next": some(value)}
+        return value
+
+    wraps: dict[str, Callable[[object], object]] = {
+        "M": Some,
+        "P": lambda x: Tagged("Cons", (Secret(x),)),
+        "T": lambda x: Some({"k": Some(x)}),
+    }
+    for name, wrap in wraps.items():
+        t = schema[name]
+        value = chain(wrap, 128 if name == "T" else 256)
+        built = t.encode(value, reveal_secrets=True)
+        text = haus.canonical(built)
+        json = t.to_json(value, reveal_secrets=True)
+        for back in (t.decode(built), t.parse(text), t.from_json(json)):
+            assert t.canonical(back, reveal_secrets=True) == text
+        deeper = {"next": wrap(value)}
+        with pytest.raises(HausEncodeError) as e:
+            t.encode(deeper, reveal_secrets=True)
+        assert e.value.code in ("nesting-too-deep", "invalid-secret")
+        loose = Limits(max_depth=300)
+        deep_text, deep_json = (f(deeper, limits=loose, reveal_secrets=True) for f in (t.canonical, t.to_json))
+        with pytest.raises(HausDecodeError):
+            t.decode(haus.parse(deep_text, limits=loose))
+        with pytest.raises(HausDecodeError):
+            t.from_json(deep_json)
 
 
 def test_deepest_values_at_the_supported_depth() -> None:
@@ -870,8 +801,6 @@ def test_schema_based_limits_and_budget() -> None:
         t.from_json(text, limits=Limits(max_depth=9))
     with pytest.raises(HausEncodeError, match="nesting deeper than 9"):
         t.to_json(deep, limits=Limits(max_depth=9))
-    with pytest.raises(HausDecodeError, match="budget"):
-        t.from_json(text, max_steps=5)
     node: dict[str, list[object]] = {"a": []}
     node["a"].append(node)
     with pytest.raises(HausEncodeError, match="cyclic"):
@@ -911,15 +840,65 @@ def test_json_lines_errors() -> None:
     with pytest.raises(HausJsonError) as g:
         list(events.from_json_lines('{"_tag":"Empty"}\n{"_tag" "Empty"}\n'))
     assert (g.value.line, g.value.column) == (2, 9)
-    # No length limit per line (spec §16): a line longer than the stream value limit reads.
-    long_line = '{"_tag":"Wrap","value":' + " " * haus.DEFAULT_MAX_VALUE_LENGTH + "3}\n"
-    assert list(events.from_json_lines(long_line)) == [Tagged("Wrap", (3,))]
-    assert len(list(haus.import_json_lines([long_line[:100], long_line[100:]]))) == 1
     with pytest.raises(HausJsonError, match="invalid UTF-8"):
         list(haus.import_json_lines([b'"\xc3', b'"\n"\xff"\n']))
     with pytest.raises(HausEncodeError) as h:
         list(events.to_json_lines([Tagged("Empty"), Tagged("Nope")]))
     assert h.value.path == (1,)
+
+
+def pieces(data: bytes) -> Iterator[list[bytes]]:
+    """`data` whole, byte by byte, and in two pieces split at every place."""
+    yield [data]
+    yield [data[i : i + 1] for i in range(len(data))]
+    yield from ([data[:i], data[i:]] for i in range(1, len(data)))
+
+
+def test_the_text_limit_is_that_of_each_line() -> None:
+    """Spec §16, "Streams": without its line end and a byte order mark at the start of the stream, in the order of the
+    lines, however the input is cut; no more of a line is held."""
+    three = Limits(max_text_length=3)
+    for data, want in (
+        (b"123\n456\r\n789\r", [3, "Ok"]),
+        (b"\xef\xbb\xbf123\n4\n", [2, "Ok"]),
+        (b"1\n1234\n?", [1, "text-too-long", 2, 1]),
+        (b"1\n123 \r\n", [1, "text-too-long", 2, 1]),
+        (b"\xef\xbb\xbf1234\n", [0, "text-too-long", 1, 2]),
+        (b"1\n    \n", [1, "text-too-long", 2, 1]),
+        (b"1\n123\xff\n", [1, "invalid-utf8", 2, 4]),
+        (b"1\n1234\xff\n", [1, "text-too-long", 2, 1]),
+        (b"1\n?\n\xff", [1, "json-syntax", 2, 1]),
+        (b"1\n\xc3", [1, "invalid-utf8", 2, 1]),
+        ('"é"\n"éé"\n'.encode(), [1, "text-too-long", 2, 1]),
+    ):
+        for chunks in pieces(data):
+            got: list[object] = [0]
+            try:
+                for n, _ in enumerate(haus.import_json_lines(chunks, limits=three), 1):
+                    got[0] = n
+                got.append("Ok")
+            except HausJsonError as e:
+                got += (e.code, e.line, e.column)
+            assert got == want, (data, chunks)
+
+    def endless() -> Iterator[bytes]:
+        while True:
+            yield b"1" * 1000
+
+    with pytest.raises(HausJsonError, match="line longer than 16777216 characters"):
+        next(haus.import_json_lines(endless()))
+
+
+def test_lines_before_a_source_that_fails_are_given() -> None:
+    def source() -> Iterator[bytes]:
+        yield b"1\n2\n3"
+        raise OSError("reset")
+
+    got: list[object] = []
+    with pytest.raises(OSError, match="reset"):
+        for v in haus.import_json_lines(source()):
+            got.append(v)
+    assert got == [Number("1"), Number("2")]
 
 
 def test_json_lines_byte_order_mark() -> None:
@@ -976,9 +955,6 @@ def test_json_lines_places_start_with_the_line() -> None:
     with pytest.raises(HausJsonError) as f:
         list(haus.from_haus_json_lines(f'{A}\n{enveloped("""{"_tag": "T", "_args": [{"_num": "01"}]}""")}\n'))
     assert f.value.to_json()["path"] == "$[1]._value._args[0]._num"
-    with pytest.raises(HausJsonError) as g:
-        list(haus.import_json_lines('1\n{"a": ["x", "' + "y" * 11 + '"]}\n', limits=Limits(max_string_length=10)))
-    assert g.value.to_json()["path"] == "$[1].a[1]"
 
 
 def test_json_lines_without_a_schema() -> None:

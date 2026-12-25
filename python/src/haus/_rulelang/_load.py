@@ -6,42 +6,57 @@
 `pattern`, `fn`) and the types, each with what the schema checker resolved about its shape — and
 checks them as §8.1 orders: the names that are syntax errors, then each definition, step by step,
 then the functions no definition calls. The first error raises; otherwise it gives each type's
-compiled rule.
+compiled rule and what it costs (`FileRules`). What a rule adds to the load cost is counted before
+the work it stands for (§7.2, §7.3).
 """
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Never
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Never, TypeAlias
 
 from .._error_codes import ErrorCode
 from .._scan import quote_for_message as quote
 from .._value import Value
-from ._automaton import Ambiguous, Automaton, Lookup, Matcher, ambiguity, build, tag_problem
+from ._automaton import Ambiguous, Automaton, Lookup, build, tag_problem, width
 from ._charset import BUILTIN, Ranges, range_problem, union
+from ._cost import LoadCost
 from ._expr import (
     INT,
     INTEGER_TYPES,
     TEXT,
     Function,
-    Intervals,
+    Input,
+    Interval,
+    Kind,
     Kinds,
-    Program,
+    Op,
+    Operations,
+    Reads,
     Var,
     binder_kind,
     check_body,
     children,
-    compile_expr,
-    depth_form,
-    evaluate,
-    node_form,
-    program,
+    names,
+    needed,
+    nodes,
 )
-from ._measure import Measures, captures, counts, measure, runs
-from ._runtime import CompiledClause, CompiledPattern, CompiledRule, ExprStep, IsStep, TagCheck
+from ._measure import Measures, measure
+from ._runtime import (
+    DOES_NOT_HOLD,
+    CompiledClause,
+    CompiledPattern,
+    CompiledRule,
+    CompiledTagClause,
+    Condition,
+    Conditions,
+    IsStep,
+    Read,
+    TagCheck,
+)
 from ._syntax import (
+    MAX_TEXT,
     Binder,
     BindName,
     Call,
@@ -72,49 +87,20 @@ from ._syntax import (
     Rule,
     RuleDef,
     Skip,
+    Sub,
     TagClause,
+    character_problem,
 )
 from ._trampoline import Step, run
 
-MAX_POSITIONS = 1024
-MAX_TAGGED_POSITIONS = 256
-MAX_COUNT = 255
-MAX_PATTERN_NODES = 65_536
-MAX_CAPTURES = 32
 MAX_DIGITS = 18
-MAX_CONDITION_NODES = 4096
-MAX_DEPTH = 128
-MAX_EXAMPLES = 64
-MAX_FN_PARAMS = 32
-MAX_IS_PER_CLAUSE = 256
-MAX_CHARS_RUNS = 4096
-
-
-def _binder_depth(b: Binder) -> int:
-    best = 0
-    stack: list[tuple[Binder, int]] = [(b, 0)]
-    while stack:
-        node, d = stack.pop()
-        if d > best:
-            best = d
-        if node.subs is not None:
-            for sub in node.subs:
-                if isinstance(sub, Binder):
-                    stack.append((sub, d + 1))
-    return best
-
-
-MAX_LOAD_COST = 1 << 24
-"""The load cost of one schema's patterns (§7.8): the sum of N + P * (P + R) over the uses of every file it loads."""
-MAX_TEXT = 512
-"""The characters of a text (`by`, `otherwise`), code points after escapes (§4.1)."""
-_NOT_IN_TEXT = re.compile(
-    "["
-    + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in ((0, 0x1F), (0x7F, 0x9F), (0x202A, 0x202E), (0x2066, 0x2069)))
-    + f"{chr(0x2028)}{chr(0x2029)}]"
-)
-"""What a text may not hold after its escapes (§4.1): controls (C0, DEL, C1), bidirectional controls, U+2028 and
-U+2029."""
+MAX_TAG_OPERATIONS = 32
+MAX_CASE_OPERATIONS = 64
+"""The operations of a tag clause and of a case clause for one value (§7.4)."""
+MAX_STEPS = 64
+"""The steps for each character of an argument or a tag (§7.5)."""
+_MANY_OPS = 4 * (MAX_CASE_OPERATIONS + 1)
+"""Operands enough to be over every limit: an operation takes three at most."""
 
 
 # ── what the schema checker says about a type ──────────────────
@@ -125,9 +111,10 @@ class Arg:
     """An argument of a case: what a binder may do with it (§4.2)."""
 
     type: str | None
-    """The prelude type a name may be bound to (`String`, `Bytes`, a number type), as written; None: only `_`."""
-    single: Callable[[], tuple[str, CaseShape] | None] | None = None
-    """For a type name defined directly as a closed variant with exactly one case: that case."""
+    """The prelude type a name may be bound to (`String`, `Bytes`, a number type, `Array`, `Map`), as written; None:
+    only `_`."""
+    single: Callable[[], tuple[str, str, CaseShape] | None] | None = None
+    """For a type name defined directly as a closed variant with exactly one case: the type's id, and that case."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +135,7 @@ class TypeInfo:
     own_tags: frozenset[str]
     """The tags of the cases written in the variant itself, not copied by a spread."""
     cases: Mapping[str, CaseShape]
-    """Every case, spreads resolved."""
+    """Every case, spreads resolved, of a type with a rule."""
     decode: Callable[[Value], str | None]
     """Decodes an example with the type's shape, without rules: None, or why it is no value of it (§4.4)."""
     duplicate: bool = False
@@ -161,38 +148,132 @@ class TypeInfo:
 Definition = RuleDef | TypeInfo
 
 Fail = Callable[[ErrorCode, str, int], Never]
+Path = tuple[int, ...]
+"""The place of an argument in a value: an index, then one for each nested binder's payload."""
+
+
+# ── what a file's rules come to ────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class Use:
+    """A use of a pattern (§7.3), as the compile report shows it."""
+
+    owner: str
+    """The type's id, or a named pattern's name."""
+    named: bool
+    number: int
+    measures: Measures
+    width: int
 
 
 @dataclass(slots=True)
-class LoadBudget:
-    """The load cost of a schema's patterns so far (§7.8): one budget, shared by every file a compile loads (the
-    entry file, the files it imports, the standard modules and the packages it reaches, each file once)."""
+class _Reader:
+    """An argument on which a clause takes steps, for the sum with the clauses of the types inside (§7.5)."""
 
-    spent: int = 0
+    type: str
+    tag: str
+    path: Path
+    through: tuple[str, ...]
+    """The ids of the types that nested binders take apart on the way to it, outermost first."""
+    pos: int
+    steps: int
 
-    def add(self, cost: int) -> bool:
-        """Adds a use's cost, saturating just above the budget; whether the sum is now above it."""
-        self.spent = min(self.spent + cost, MAX_LOAD_COST + 1)
-        return self.spent > MAX_LOAD_COST
+
+@dataclass(slots=True)
+class FileRules:
+    """The rules of a schema file, checked and compiled, and what they cost (rules.md §7)."""
+
+    fail: Fail
+    compiled: list[CompiledRule] = field(default_factory=list[CompiledRule])
+    operations: dict[str, int] = field(default_factory=dict[str, int])
+    """The most operations of a clause of each type with a rule, by its id."""
+    own_steps: dict[tuple[str, Path], int] = field(default_factory=dict[tuple[str, Path], int])
+    """The steps that a type's own case clause takes for each character of an argument."""
+    readers: list[_Reader] = field(default_factory=list[_Reader])
+    tag_steps: dict[str, int] = field(default_factory=dict[str, int])
+    uses: list[Use] = field(default_factory=list[Use])
+
+    def add_nested_steps(self, own_steps: Mapping[tuple[str, Path], int]) -> None:
+        """Adds what the clauses of the types inside take, from every file (§8.1, item 4)."""
+        for r in self.readers:
+            r.steps += sum(own_steps.get((id, r.path[i:]), 0) for i, id in enumerate(r.through, 1))
+            if r.steps > MAX_STEPS:
+                self.fail(
+                    "rule-too-large",
+                    f"the clause of {quote(r.tag)} and those inside it take {r.steps} steps for each character of an"
+                    f" argument, over {MAX_STEPS} (rules.md §7.5)",
+                    r.pos,
+                )
+
+    def report(self, file: str) -> list[str]:
+        """The lines of the compile report about rules (Appendix B); `file` is what the ids of named patterns begin
+        with."""
+        out = [f"argument {id} - - {steps}" for id, steps in self.tag_steps.items()]
+        out += (f"argument {r.type} {r.tag} ${''.join(f'[{i}]' for i in r.path)} {r.steps}" for r in self.readers)
+        for u in self.uses:
+            m, owner = u.measures, f"{file}{u.owner}" if u.named else u.owner
+            out.append(f"use {owner} {u.number} {m.nodes} {m.positions} {m.runs} {u.width}")
+        return out
 
 
 # ── the file's definitions as they are checked ─────────────────
 
 
-@dataclass(slots=True, eq=False)
+@dataclass(slots=True)
+class _Tally:
+    """What a pattern's captures, and the named patterns it uses, take for one value (§7.4, §7.5)."""
+
+    operations: int = 0
+    known: set[Op] = field(default_factory=set[Op])
+    """Operations on literals only, which are one wherever they stand (§7.2)."""
+    steps: dict[int, int] = field(default_factory=dict[int, int])
+    """The steps for each character of an argument, by the argument's number."""
+
+    def add(self, other: _Tally, argument: int) -> None:
+        """Adds a use, on `argument`, of a named pattern: its own argument has the number 0."""
+        self.operations += other.operations
+        self.take(argument, other.steps.get(0, 0))
+        if len(self.known) <= MAX_CASE_OPERATIONS:
+            self.known |= other.known
+
+    def take(self, argument: int, steps: int) -> None:
+        if steps:
+            self.steps[argument] = self.steps.get(argument, 0) + steps
+
+    def need(self, roots: Sequence[Op]) -> dict[Op, None]:
+        """Adds the operations that `roots` need; gives those, and the inputs they read."""
+        found: dict[Op, None] = {}
+        needed(roots, found, _MANY_OPS)
+        for x in found:
+            if x.known:
+                self.known.add(x)
+            else:
+                self.operations += x.operations
+                for argument, steps in x.steps().items():
+                    self.take(argument, steps)
+        return found
+
+    @property
+    def total(self) -> int:
+        return self.operations + sum(x.operations for x in self.known)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class _Named:
     """A named pattern, checked."""
 
-    definition: PatternDef
+    expansion: Pattern
+    """Its body, or that of the pattern it only gives another name to: a chain of names is followed once."""
     measures: Measures
-    """Its body's sizes, with its bound lowered by its own `len` bound."""
-    conds: bool
-    tagged: bool
-    """It has captures or conditions, also through the named patterns it uses: never in a repetition (§5.4)."""
-    condition_nodes: int
-    runs: int
-    """Its body's runs (§7.8's R), named patterns inlined."""
-    code: list[tuple[Program, str | None]] = field(default_factory=list)  # pyright: ignore
+    """Those of a use: its bound lowered by its own `len` bound, tags also for its conditions."""
+    entries: int
+    """What the conditions and ranges in it add to the load cost, at each use again (§7.2)."""
+    tally: _Tally
+    width: int
+    conditions: Conditions | None
+    reads: tuple[int, ...]
+    """The captures its conditions read, by their number in it, at the first places of their values."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,50 +282,86 @@ class _Capture:
     absent: bool
 
 
-def _len_bound(conds: Sequence[Cond], capture: str) -> int | None:
-    """The smallest `len(c) <= n` among `conds`, written exactly so, as a whole condition (§9.2)."""
-    bounds = [
-        c.expr.right.value
-        for c in conds
-        if isinstance(c, ExprCond)
-        and isinstance(c.expr, Cmp)
-        and c.expr.op == "<="
-        and isinstance(c.expr.left, Call)
-        and c.expr.left.name == "len"
-        and len(c.expr.left.args) == 1
-        and isinstance(c.expr.left.args[0], Name)
-        and c.expr.left.args[0].name == capture
-        and isinstance(c.expr.right, Num)
-    ]
-    return min(bounds, default=None)
+@dataclass(frozen=True, slots=True, eq=False)
+class _Bound:
+    """A name that a clause's binder gives an argument."""
+
+    kind: Kind
+    interval: Interval | None
+    reads: Reads | None
+    payload: int
+    index: int
+    path: Path
+    through: tuple[str, ...]
+
+
+@dataclass(slots=True)
+class _Binders:
+    names: dict[str, _Bound] = field(default_factory=dict[str, _Bound])
+    payloads: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
+    """Each nested binder: the payload it stands in (0: the value's own), and its place there."""
+
+
+@dataclass(slots=True, eq=False)
+class _Is:
+    """An `is` or a tag clause's pattern, between the steps of a definition's check."""
+
+    pattern: Pattern
+    measures: Measures
+    captures: list[tuple[PCapture, Op]]
+    """Its own captures, each with what conditions read."""
+
+
+def _len_bounds(conds: Sequence[Cond]) -> dict[str, int]:
+    """For each name, the smallest `len(name) <= n` among `conds`, written exactly so, as a whole condition (§9.2)."""
+    out: dict[str, int] = {}
+    for c in conds:
+        match c:
+            case ExprCond(Cmp("<=", Call("len", (Name(name),)), Num(int() as n, fraction=False))):
+                out[name] = min(n, out.get(name, n))
+            case _:
+                pass
+    return out
 
 
 def _min(a: int | None, b: int | None) -> int | None:
     return b if a is None else a if b is None else min(a, b)
 
 
+_READS: Mapping[str, Reads] = {
+    "String": "argument",
+    "Int": "number",
+    "Decimal": "number",
+    "UInt64": "uint64",
+}
+
+
 class _Loader:
-    def __init__(self, fail: Fail, budget: LoadBudget) -> None:
+    def __init__(self, fail: Fail, cost: LoadCost) -> None:
         self.fail = fail
+        self.cost = cost
+        """The schema's load cost so far (core §14)."""
+        self.rules = FileRules(fail)
         self.chars: dict[str, Ranges] = {}
         self.patterns: dict[str, _Named] = {}
         self.functions: dict[str, Function] = {}
         self.defined: set[str] = set()
         self.ranges: dict[PCapture, tuple[int, int]] = {}
-        """Each integer capture's range, once evaluated (step 4)."""
-        self.cond_captures: dict[IsCond, list[_Capture]] = {}
+        """Each integer capture's range."""
         self.kinds = Kinds(self.functions, self.invalid)
-        self.intervals = Intervals(self.functions, self.invalid)
-        self.budget = budget
-        """The schema's load cost so far (§7.8)."""
-        self.measured: dict[int, Measures] = {}
-        """The sizes of each pattern measured in the size step, by its id: compiling it needs them again."""
+        self.operations = Operations(self.functions, self.pay)
+        self.lookup = Lookup(self.charset, self.named)
 
     def invalid(self, reason: str, pos: int) -> Never:
         self.fail("rule-invalid", reason, pos)
 
     def too_large(self, reason: str, pos: int) -> Never:
         self.fail("rule-too-large", reason, pos)
+
+    def pay(self, entries: int, pos: int, pairs: int = 0) -> None:
+        """Counts what is about to be made."""
+        if self.cost.add(entries, pairs):
+            self.fail("schema-too-large", "the schema costs too much to load: its rules bring it above the budget", pos)
 
     # ── lookups ──
 
@@ -253,20 +370,14 @@ class _Loader:
 
     def named(self, name: str) -> tuple[Pattern, bool]:
         p = self.patterns[name]
-        return p.definition.body, p.conds
+        return p.expansion, p.conditions is not None
 
-    def lookup(self) -> Lookup:
-        return Lookup(self.charset, self.named)
+    def measure(self, p: Pattern, inside: dict[int, Measures] | None = None) -> Measures:
+        return measure(p, self.charset, lambda n: self.patterns[n].measures, inside)
 
-    def depth(self, e: Expr) -> int:
-        return depth_form(e, (), self.functions)[0]
+    # ── step 2: scope and kinds (§5, §6, §8.2) ──
 
-    def measure(self, p: Pattern) -> Measures:
-        return measure(p, self.charset, lambda n: (self.patterns[n].measures, self.patterns[n].conds), self.depth)
-
-    # ── step 2: scope and kinds of a pattern (§5, §8.2) ──
-
-    def scope(self, p: Pattern, names: set[str]) -> list[_Capture]:
+    def scope(self, p: Pattern, names: Mapping[str, Var]) -> list[_Capture]:
         """Checks names, ranges, counts, captures and integer captures; gives the pattern's own captures."""
         found: list[_Capture] = []
         bound: set[str] = set()
@@ -284,7 +395,7 @@ class _Loader:
                     named = self.patterns.get(name)
                     if named is None:
                         self.invalid(f"{quote(name)} is not a character set or a pattern defined before its use", pos)
-                    if repeated and named.tagged:
+                    if repeated and named.measures.tags:
                         shown = quote(name)
                         self.invalid(f"{shown} has captures or conditions, so it can't stand in a repetition", pos)
                 case PGroup(inner):
@@ -325,28 +436,20 @@ class _Loader:
     def constant(self, e: Expr) -> None:
         """A capture range's end: a constant integer expression (§5.4)."""
 
-        def names(e: Expr) -> Step[None]:
-            if isinstance(e, Name | Default):
-                self.invalid("a capture range's end is a constant: no name may stand in it", e.pos)
-            if isinstance(e, Call) and e.name == "has":
-                self.invalid("a capture range's end is a constant: no has in it", e.pos)
-            for x in children(e):
-                yield names(x)
-
-        run(names(e))
+        stack = [e]
+        while stack:
+            x = stack.pop()
+            if isinstance(x, Name | Default) or (isinstance(x, Call) and x.name == "has"):
+                self.invalid("a capture range's end is a constant: no name may stand in it", x.pos)
+            stack.extend(reversed(children(x)))
         if (k := self.kinds.kind_of(e, {})) != INT:
             self.invalid(f"a capture range's end is an integer, not {k}", e.pos)
 
     def text_kinds(self, text: str | None, pos: int) -> None:
         """A text of a rule, a `by` or an `otherwise` (§4.1): no control, bidirectional control, U+2028 or U+2029
         after its escapes (scope and kinds)."""
-        if text is not None and (bad := _NOT_IN_TEXT.search(text)) is not None:
-            self.invalid(f"a text of a rule (by, otherwise) holds U+{ord(bad[0]):04X}, a control character", pos)
-
-    def text_size(self, text: str | None, pos: int) -> None:
-        """A text of a rule has at most 512 characters, code points after its escapes (§4.1, size)."""
-        if text is not None and len(text) > MAX_TEXT:
-            self.too_large(f"a text of a rule (by, otherwise) of {len(text)} characters, over {MAX_TEXT}", pos)
+        if text is not None and (problem := character_problem(text)) is not None:
+            self.invalid(f"a text of a rule (by, otherwise) {problem}", pos)
 
     def check_conditions(self, conds: Sequence[Cond], env: dict[str, Var], *, named: bool) -> None:
         for c in conds:
@@ -357,141 +460,103 @@ class _Loader:
                 v = env.get(c.name)
                 if v is None or v.capture or v.kind != TEXT:
                     self.invalid(f"is applies to a binder name of a String, and {quote(c.name)} is none", c.pos)
-                caps = self.cond_captures[c] = self.scope(c.pattern, set(env))
-                for cap in caps:
-                    env[cap.node.name] = self.capture_var(cap)
+                for cap in self.scope(c.pattern, env):
+                    env[cap.node.name] = _capture_var(cap)
             else:
                 self.kinds.check_cond(c.expr, env)
 
-    def capture_var(self, cap: _Capture) -> Var:
-        integer = cap.node.lo is not None
-        return Var(INT if integer else TEXT, capture=True, absent=cap.absent, interval=self.ranges.get(cap.node))
+    # ── step 3: size (§7) ──
 
-    # ── step 3: sizes (§7) ──
+    def size(self, p: Pattern, pos: int, tally: _Tally, argument: int) -> _Is:
+        """A use of a pattern on an argument: its cost and that of the conditions and ranges in it paid, what they take
+        for a value added to `tally`, the ranges of its integer captures worked out."""
+        inside: dict[int, Measures] = {}
+        m = self.measure(p, inside)
+        self.pay(m.nodes, pos, m.pairs)
+        found: list[tuple[PCapture, Op]] = []
 
-    def limit_pattern(self, p: Pattern, pos: int, *, marker: bool = False) -> Measures:
-        """The limits of §7.1 on a pattern: as an `is` (or, with `marker`, a named pattern at its definition)."""
-        for rep in run(counts(p)):
-            for c in (rep.n, rep.m):
-                if c is not None and c > MAX_COUNT:
-                    self.too_large(f"the count {c} is over {MAX_COUNT}", rep.pos)
-        m = self.measured[id(p)] = self.measure(p)
-        tagged = m.tags or marker
-        limit = MAX_TAGGED_POSITIONS if tagged else MAX_POSITIONS
-        if m.positions > limit:
-            self.too_large(f"{m.positions} positions, over {limit}", pos)
-        if m.nodes > MAX_PATTERN_NODES:
-            self.too_large(f"{m.nodes} nodes, over {MAX_PATTERN_NODES}", pos)
-        if m.captures + (1 if marker else 0) > MAX_CAPTURES:
-            self.too_large(f"{m.captures + (1 if marker else 0)} captures, over {MAX_CAPTURES}", pos)
-        for cap in run(captures(p)):
-            if cap.lo is not None:
-                longest = self.measure(cap.inner).longest
-                if longest is None or longest > MAX_DIGITS:
-                    shown = quote(cap.name)
-                    self.too_large(f"the integer capture {shown} may have more than {MAX_DIGITS} digits", cap.pos)
-        if m.depth > MAX_DEPTH:
-            self.too_large(f"nested {m.depth} levels deep, over {MAX_DEPTH}", pos)
-        # Each use adds its cost N + P * (P + R) to the schema's before its automaton is built (§7.8), saturating.
-        r = runs(p, self.charset, lambda n: self.patterns[n].runs)
-        if self.budget.add(m.nodes + m.positions * (m.positions + r)):
-            self.too_large(f"the schema's patterns cost more than {MAX_LOAD_COST} to load (§7.8)", pos)
-        return m
-
-    def condition_nodes(self, p: Pattern) -> int:
-        """The nodes of the conditions of the named patterns `p` uses and of its capture ranges' ends, each use
-        counted (§7.4)."""
-
-        def walk(p: Pattern) -> Step[int]:
+        def walk(p: Pattern) -> Step[None]:
             match p:
-                case PName(name) if name in self.patterns:
-                    return self.patterns[name].condition_nodes
-                case PCapture(inner=inner, lo=lo, hi=hi):
-                    ends = sum(self.nodes(e) for e in (lo, hi) if e is not None)
-                    return ends + (yield walk(inner))
+                case PName(name) if (named := self.patterns.get(name)) is not None:
+                    self.pay(named.entries, p.pos)
+                    tally.add(named.tally, argument)
+                case PCapture(name, inner, lo, hi, pos):
+                    tally.operations += 1
+                    interval = None
+                    if lo is not None and hi is not None:
+                        longest = inside[id(p)].longest
+                        if longest is None or longest > MAX_DIGITS:
+                            shown = quote(name)
+                            self.too_large(f"the integer capture {shown} may have more than {MAX_DIGITS} digits", pos)
+                        tally.operations += 1
+                        interval = self.range(p, lo, hi)
+                    source = Input(argument, None if interval else "capture")
+                    found.append((p, Op("input", (), source, interval, None if interval else source)))
+                    yield walk(inner)
                 case PGroup(inner) | PRep(inner):
-                    return (yield walk(inner))
+                    yield walk(inner)
                 case PSeq(items) | PAlt(items):
-                    total = 0
                     for item in items:
-                        if not isinstance(item, PLit):  # a literal has none: no step for it
-                            total += yield walk(item)
-                    return total
+                        if not isinstance(item, PLit):  # nothing in a literal: no step for it
+                            yield walk(item)
                 case _:
-                    return 0
+                    pass
 
-        return run(walk(p))
+        run(walk(p))
+        return _Is(p, m, found)
 
-    def nodes(self, e: Expr) -> int:
-        return node_form(e, (), self.functions)[0]
+    def range(self, p: PCapture, lo: Expr, hi: Expr) -> Interval:
+        """An integer capture's range: its ends are programs of their own (§7.2)."""
+        ends: list[Op] = []
+        for end in (lo, hi):
+            self.pay(nodes(end), end.pos)
+            ends.append(self.operations.compile(end, {}, {}))
+        a, b = (x.constant if x.known else 0 for x in ends)
+        if a > b:
+            self.operations.problem(f"the range {a}..{b} of the capture {quote(p.name)} is empty", p.pos)
+        found = self.ranges[p] = (a, max(a, b))
+        return found
 
-    def limit_expr(self, e: Expr) -> int:
-        if (d := self.depth(e)) > MAX_DEPTH:
-            self.too_large(f"nested {d} levels deep, over {MAX_DEPTH}", e.pos)
-        return self.nodes(e)
+    def expression(self, c: ExprCond, env: Mapping[str, Op], calls: dict[tuple[object, ...], Op]) -> Op:
+        self.pay(nodes(c.expr), c.pos)
+        return self.operations.compile(c.expr, env, calls)
+
+    def text_size(self, text: str | None, pos: int) -> None:
+        """A text of a rule has at most 512 characters, code points after its escapes (§4.1, size)."""
+        if text is not None and len(text) > MAX_TEXT:
+            self.too_large(f"a text of a rule (by, otherwise) of {len(text)} characters, over {MAX_TEXT}", pos)
 
     # ── step 4: intervals (§6.5) ──
 
-    def evaluate_ranges(self, p: Pattern) -> None:
-        for cap in run(captures(p)):
-            if cap.lo is None or cap.hi is None:
-                continue
-            ends: list[int] = []
-            for end in (cap.lo, cap.hi):
-                self.intervals.check(end, {})
-                ends.append(evaluate(compile_expr(end, self.functions), {}))
-            if ends[0] > ends[1]:
-                self.invalid(f"the range {ends[0]}..{ends[1]} of the capture {quote(cap.name)} is empty", cap.pos)
-            self.ranges[cap] = (ends[0], ends[1])
-
-    def interval_conditions(self, conds: Sequence[Cond], env: dict[str, Var]) -> None:
-        for c in conds:
-            if isinstance(c, IsCond):
-                self.evaluate_ranges(c.pattern)
-                for cap in self.cond_captures[c]:
-                    env[cap.node.name] = self.capture_var(cap)
-            else:
-                self.intervals.check(c.expr, env)
+    def intervals(self) -> None:
+        """The first expression of the definition that may not fit 64 bits, or range that is empty, is an error."""
+        for reason, pos in self.operations.problems:
+            self.invalid(reason, pos)
 
     # ── step 5: patterns ──
 
-    def automaton(self, p: Pattern) -> Automaton:
+    def automaton(self, p: Pattern) -> tuple[Automaton, int]:
+        """The automaton of a use, once it is known to be unambiguous, and its width."""
         try:
-            a = build(p, self.lookup())
+            a = build(p, self.lookup)
+            return a, width(a) if (named := self.alone(p)) is None else named.width
         except Ambiguous as e:
             self.invalid(f"the pattern is ambiguous: {e}", p.pos)
-        if not self.checked(p) and (text := ambiguity(a)) is not None:
-            self.invalid(f"the pattern is ambiguous: the text '{quote(text)}' has two readings", p.pos)
-        return a
 
-    def checked(self, p: Pattern) -> bool:
-        """Whether `p` is a named pattern alone, checked where it is defined: its body, in a tag
-        if it has conditions, has the readings of the body, one each."""
+    def width(self, p: Pattern) -> int:
+        """The width of a named pattern's body, once it is known to be unambiguous."""
+        if (named := self.alone(p)) is not None:
+            return named.width
+        try:
+            return width(build(p, self.lookup, tagged=False))
+        except Ambiguous as e:
+            self.invalid(f"the pattern is ambiguous: {e}", p.pos)
+
+    def alone(self, p: Pattern) -> _Named | None:
+        """The named pattern that `p` is and nothing more: it was checked where it is defined."""
         while isinstance(p, PGroup):
             p = p.inner
-        return isinstance(p, PName) and p.name in self.patterns
-
-    # ── compiling ──
-
-    def compile_pattern(self, p: Pattern, a: Automaton, bound: int | None) -> CompiledPattern:
-        checks: list[TagCheck] = []
-        scopes: dict[int, list[tuple[str, int]]] = {}
-        for i, tag in enumerate(a.tags):
-            if tag.capture is not None:
-                scopes.setdefault(tag.scope, []).append((tag.capture.name, i))
-                checks.append(TagCheck(tag.capture.name, self.ranges.get(tag.capture)))
-            else:
-                assert tag.pattern is not None
-                checks.append(TagCheck(None, None, self.patterns[tag.pattern].code, tag.own_scope))
-        del p
-        return CompiledPattern(Matcher(a), checks, scopes, bound)
-
-    def compile_conditions(self, conds: Sequence[Cond]) -> list[tuple[Program, str | None]]:
-        out: list[tuple[Program, str | None]] = []
-        for c in conds:
-            assert isinstance(c, ExprCond)
-            out.append((program(compile_expr(c.expr, self.functions)), c.otherwise))
-        return out
+        return self.patterns.get(p.name) if isinstance(p, PName) else None
 
     # ── definitions ──
 
@@ -506,29 +571,22 @@ class _Loader:
     def chars_def(self, d: CharsDef) -> None:
         self.name_once(d.name, d.pos)
         sets: list[Ranges] = []
-        runs = 0
         for item in d.items:
             match item:
                 case CStr(text, pos):
                     if len(text) != 1:
                         self.invalid(f'an item of a character set is one character, and "{quote(text)}" is not', pos)
-                    runs += 1
-                    if runs > MAX_CHARS_RUNS:
-                        self.too_large(f"chars {quote(d.name)} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
+                    self.pay(1, d.pos)
                     sets.append(((ord(text), ord(text)),))
                 case CRange(lo, hi, pos):
                     if (why := range_problem(lo, hi)) is not None:
                         self.invalid(f'"{quote(lo)}".."{quote(hi)}": {why}', pos)
-                    runs += 1
-                    if runs > MAX_CHARS_RUNS:
-                        self.too_large(f"chars {quote(d.name)} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
+                    self.pay(1, d.pos)
                     sets.append(((ord(lo), ord(hi)),))
                 case CName(name, pos):
                     if (r := self.charset(name)) is None:
                         self.invalid(f"{quote(name)} is not a character set defined before", pos)
-                    runs += len(r)
-                    if runs > MAX_CHARS_RUNS:
-                        self.too_large(f"chars {quote(d.name)} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
+                    self.pay(len(r), d.pos)
                     sets.append(r)
         self.chars[d.name] = union(*sets)
 
@@ -539,234 +597,337 @@ class _Loader:
             if p in seen:
                 self.invalid(f"the parameter {quote(p)} appears twice", pos)
             seen.add(p)
-        fn = Function(d.name, tuple(p for p, _ in d.params), d.body, d.pos)
+        fn = Function(d.name, tuple(p for p, _ in d.params), d.body, d.pos, nodes(d.body))
         check_body(fn, self.functions, self.invalid)
-        if len(d.params) > MAX_FN_PARAMS:
-            self.too_large(f"fn {quote(d.name)} has more than {MAX_FN_PARAMS} parameters", d.pos)
-        fn.nodes = node_form(d.body, fn.params, self.functions)
-        fn.depth = depth_form(d.body, fn.params, self.functions)
         self.functions[d.name] = fn
 
     def pattern_def(self, d: PatternDef) -> None:
         # 1. Its name.
         self.name_once(d.name, d.pos)
         # 2. Scope and kinds.
-        caps = self.scope(d.body, set())
-        env = {c.node.name: self.capture_var(c) for c in caps}
-        self.check_conditions(d.conds, env, named=True)
+        self.check_conditions(d.conds, {c.node.name: _capture_var(c) for c in self.scope(d.body, {})}, named=True)
         # 3. Size, as if used alone.
-        m = self.limit_pattern(d.body, d.pos, marker=bool(d.conds))
-        own_nodes = 0
+        before = self.cost.entries
+        tally = _Tally(operations=1 if d.conds else 0)
+        use = self.size(d.body, d.pos, tally, 0)
+        env = {c.name: x for c, x in use.captures}
+        calls: dict[tuple[object, ...], Op] = {}
+        conditions: list[Condition] = []
         for c in d.conds:
             assert isinstance(c, ExprCond)
-            own_nodes += self.limit_expr(c.expr)
+            conditions.append(Condition(self.expression(c, env, calls), c.otherwise))
             self.text_size(c.otherwise, c.pos)
-        total = own_nodes + self.condition_nodes(d.body)
-        if total > MAX_CONDITION_NODES:
-            self.too_large(f"its conditions have {total} nodes, over {MAX_CONDITION_NODES}", d.pos)
+        found = tally.need([c.root for c in conditions])
+        entries = self.cost.entries - before - use.measures.nodes
         # 4. Intervals.
-        self.evaluate_ranges(d.body)
-        env = {c.node.name: self.capture_var(c) for c in caps}
-        for c in d.conds:
-            assert isinstance(c, ExprCond)
-            self.intervals.check(c.expr, env)
+        self.intervals()
         # 5. Ambiguity.
-        self.automaton(d.body)
-        own = _len_bound(d.conds, d.body.name) if isinstance(d.body, PCapture) else None
-        measures = Measures(
-            m.positions, m.nodes, m.depth, m.captures, m.tags, m.longest, _min(m.bound, own), m.nullable, m.digits
+        wide = self.width(d.body)
+        own = _len_bounds(d.conds).get(d.body.name) if isinstance(d.body, PCapture) else None
+        m = use.measures
+        measures = replace(m, tags=m.tags or bool(d.conds), bound=_min(m.bound, own))
+        self.rules.uses.append(Use(d.name, True, 0, m, wide))
+        reads = tuple(i for i, (_, x) in enumerate(use.captures) if x in found)
+        places = {use.captures[i][1]: place for place, i in enumerate(reads)}
+        only = self.alone(d.body)
+        self.patterns[d.name] = _Named(
+            only.expansion if only is not None and only.conditions is None else d.body,
+            measures,
+            entries,
+            tally,
+            wide,
+            Conditions(conditions, places) if conditions else None,
+            reads,
         )
-        body_runs = runs(d.body, self.charset, lambda n: self.patterns[n].runs)
-        named = _Named(d, measures, bool(d.conds), m.tags or bool(d.conds), total, body_runs)
-        self.patterns[d.name] = named
-        named.code = self.compile_conditions(d.conds)
 
-    def type_def(self, t: TypeInfo) -> CompiledRule | None:
+    def type_def(self, t: TypeInfo) -> None:
         rule = t.rule
-        # 1. Place.
         if t.duplicate:
             self.invalid(f"type {quote(t.name)} is defined twice", t.pos)
         if rule is None:
-            return None
+            return
+        # 1. Place.
+        binds = self.place(t, rule)
+        # 2. Scope and kinds.
+        self.text_kinds(rule.by, rule.pos)
+        for c in rule.clauses:
+            if isinstance(c, TagClause):
+                self.scope(c.pattern, {})
+                self.text_kinds(c.otherwise, c.pos)
+            else:
+                self.check_conditions(c.conds, {n: Var(b.kind) for n, b in binds[c].names.items()}, named=False)
+        # 3. Size.
+        self.text_size(rule.by, rule.pos)
+        clauses = [
+            _TagRule(self, c) if isinstance(c, TagClause) else _CaseRule(self, c, binds[c]) for c in rule.clauses
+        ]
+        # 4. Intervals.
+        self.intervals()
+        # 5. Patterns, and the steps that each clause takes for each character.
+        first = 0
+        for clause in clauses:
+            clause.patterns(t, first)
+            first += len(clause.uses)
+        # 6. Examples.
+        for e in rule.examples:
+            if (why := t.decode(e.value)) is not None:
+                self.invalid(f"the example is no value of {quote(t.name)}'s shape: {why}", e.pos)
+        self.rules.operations[t.id] = max(clause.tally.total for clause in clauses)
+        tag_clause = next((c.compiled() for c in clauses if isinstance(c, _TagRule)), None)
+        cases = {c.clause.binder.tag: c.compiled() for c in clauses if isinstance(c, _CaseRule)}
+        self.rules.compiled.append(CompiledRule(t.id, tag_clause, cases))
+
+    def place(self, t: TypeInfo, rule: Rule) -> dict[CaseClause, _Binders]:
+        """Step 1 of a type with a rule (§8.2): the names that each case clause binds."""
         if t.undefined is not None:
             self.invalid(f"{quote(t.name)}'s shape reaches {quote(t.undefined)}, which this file doesn't define", t.pos)
-        clauses = rule.clauses
         if not t.direct_variant:
             self.invalid("a rule stands only on a variant written directly as the type's definition", rule.pos)
         if t.params:
             self.invalid("a rule can't stand on a type with parameters", rule.pos)
-        if not clauses:
+        if not rule.clauses:
             self.invalid("by without any clause: a rule has clauses", rule.pos)
         if not any(e.ok for e in rule.examples):
             self.invalid("a rule has at least one ok example", rule.pos)
         if all(e.ok for e in rule.examples):
             self.invalid("a rule has at least one bad example", rule.pos)
-        seen_tags: set[str] = set()
-        tag_clause = False
-        binds: dict[CaseClause, dict[str, tuple[Var, tuple[int, ...]]]] = {}
-        for c in clauses:
-            if isinstance(c, TagClause):
-                if tag_clause:
-                    self.invalid("a type has at most one tag clause", c.pos)
-                tag_clause = True
-                continue
-            tag = c.binder.tag
-            if tag not in t.own_tags:
-                self.invalid(f"{quote(t.name)} has no case {quote(tag)} written in its variant", c.binder.pos)
-            if tag in seen_tags:
-                self.invalid(f"a second clause for the case {quote(tag)}", c.pos)
-            seen_tags.add(tag)
-            if (shape := t.cases.get(tag)) is None:
-                # Its shape wasn't evaluated: a batch runner goes on after an error of core §14 (Appendix A).
-                self.invalid(f"the shape of {quote(t.name)} is not known (the schema has an error)", c.binder.pos)
-            binds[c] = self.binder(c.binder, shape)
-        # 2. Scope and kinds.
-        self.text_kinds(rule.by, rule.pos)
-        for c in clauses:
-            if isinstance(c, TagClause):
-                self.scope(c.pattern, set())
-                self.text_kinds(c.otherwise, c.pos)
-            else:
-                env = {name: v for name, (v, _) in binds[c].items()}
-                self.check_conditions(c.conds, env, named=False)
-        # 3. Size.
-        self.text_size(rule.by, rule.pos)
-        for c in clauses:
-            if isinstance(c, TagClause):
-                self.limit_pattern(c.pattern, c.pos)
-                self.text_size(c.otherwise, c.pos)
-                if (n := self.condition_nodes(c.pattern)) > MAX_CONDITION_NODES:
-                    self.too_large(f"the tag clause has {n} condition nodes, over {MAX_CONDITION_NODES}", c.pos)
-                continue
-            if _binder_depth(c.binder) > MAX_DEPTH:
-                self.too_large(f"binder nested deeper than {MAX_DEPTH} levels", c.binder.pos)
-            total = 0
-            is_count = 0
-            for cond in c.conds:
-                if isinstance(cond, IsCond):
-                    is_count += 1
-                    if is_count > MAX_IS_PER_CLAUSE:
-                        self.too_large(f"more than {MAX_IS_PER_CLAUSE} 'is' conditions in one clause", cond.pos)
-                    self.limit_pattern(cond.pattern, cond.pos)
-                    total += self.condition_nodes(cond.pattern)
-                else:
-                    total += self.limit_expr(cond.expr)
-                self.text_size(cond.otherwise, cond.pos)
-            if total > MAX_CONDITION_NODES:
-                self.too_large(f"the clause's conditions have {total} nodes, over {MAX_CONDITION_NODES}", c.pos)
-        for ok in (True, False):
-            if (n := sum(1 for e in rule.examples if e.ok == ok)) > MAX_EXAMPLES:
-                self.too_large(f"{n} {'ok' if ok else 'bad'} examples, over {MAX_EXAMPLES}", rule.pos)
-        # 4. Intervals.
-        for c in clauses:
-            if isinstance(c, TagClause):
-                self.evaluate_ranges(c.pattern)
-            else:
-                env = {name: v for name, (v, _) in binds[c].items()}
-                self.interval_conditions(c.conds, env)
-        # 5. Patterns.
-        automata: dict[Pattern, Automaton] = {}
-        for c in clauses:
-            if isinstance(c, TagClause):
-                a = automata[c.pattern] = self.automaton(c.pattern)
-                if (why := tag_problem(a)) is not None:
-                    self.invalid(f"a tag clause's pattern accepts only tags: {why}", c.pos)
-            else:
-                for cond in c.conds:
-                    if isinstance(cond, IsCond):
-                        automata[cond.pattern] = self.automaton(cond.pattern)
-        # 6. Examples.
-        for e in rule.examples:
-            if (why := t.decode(e.value)) is not None:
-                self.invalid(f"the example is no value of {quote(t.name)}'s shape: {why}", e.pos)
-        return self.compile_rule(t, binds, automata)
+        seen: set[str | None] = set()
+        binds: dict[CaseClause, _Binders] = {}
+        for c in rule.clauses:
+            tag = c.binder.tag if isinstance(c, CaseClause) else None
+            if tag in seen:
+                what = "a type has at most one tag clause" if tag is None else f"a second clause for {quote(tag)}"
+                self.invalid(what, c.pos)
+            seen.add(tag)
+            if isinstance(c, CaseClause):
+                if c.binder.tag not in t.own_tags:
+                    self.invalid(f"{quote(t.name)} has no case {quote(c.binder.tag)} written in it", c.binder.pos)
+                if (shape := t.cases.get(c.binder.tag)) is None:
+                    # Its shape wasn't built: a batch runner goes on after an error of core §14 (Appendix A).
+                    self.invalid(f"the shape of {quote(t.name)} is not known (the schema has an error)", c.binder.pos)
+                binds[c] = self.binder(c.binder, shape)
+        return binds
 
-    def binder(self, b: Binder, case: CaseShape) -> dict[str, tuple[Var, tuple[int, ...]]]:
-        """Checks that a binder fits its case (§4.2); gives each name's kind and path."""
-        out: dict[str, tuple[Var, tuple[int, ...]]] = {}
-        stack: list[tuple[Binder, CaseShape, tuple[int, ...]]] = [(b, case, ())]
+    def binder(self, b: Binder, case: CaseShape) -> _Binders:
+        """Checks that a binder fits its case (§4.2); gives what its names are bound to."""
+        out = _Binders()
+        # Each frame a binder's arguments, which payload they are, where that is, and the types taken apart so far.
+        stack: list[tuple[Iterator[tuple[int, tuple[Sub, Arg]]], int, Path, tuple[str, ...]]] = [
+            (enumerate(self.arguments(b, case)), 0, (), ())
+        ]
         while stack:
-            binder, shape, path = stack.pop(0)
-            subs, args = binder.subs, shape.args
-            if subs is None or args is None:
-                if (subs is None) != (args is None):
-                    want = "no payload" if args is None else f"{len(args)} argument(s)"
-                    self.invalid(f"the binder {quote(binder.tag)} doesn't fit its case: it has {want}", binder.pos)
+            rest, payload, path, through = stack[-1]
+            if (item := next(rest, None)) is None:
+                stack.pop()
                 continue
-            if len(subs) != len(args):
-                self.invalid(
-                    f"the binder {quote(binder.tag)} has {len(subs)} names, and its case {len(args)} argument(s)",
-                    binder.pos,
-                )
-            for i, (sub, arg) in enumerate(zip(subs, args, strict=True)):
-                match sub:
-                    case Skip():
-                        pass
-                    case BindName(name, pos):
-                        kind = binder_kind(arg.type) if arg.type is not None else None
-                        if kind is None:
-                            self.invalid(
-                                f"{quote(name)} names an argument that can only be skipped (_): only String, Bytes and"
-                                " the prelude's number types take a name",
-                                pos,
-                            )
-                        if name in out:
-                            self.invalid(f"the binder binds {quote(name)} twice", pos)
-                        assert arg.type is not None
-                        out[name] = (Var(kind, interval=INTEGER_TYPES.get(arg.type)), (*path, i))
-                    case Binder():
-                        single = arg.single() if arg.single is not None else None
-                        if single is None or single[0] != sub.tag:
-                            self.invalid(
-                                f"the nested binder {quote(sub.tag)} needs a type defined directly as a closed variant"
-                                f" with exactly one case, {quote(sub.tag)}",
-                                sub.pos,
-                            )
-                        stack.append((sub, single[1], (*path, i)))
+            i, (sub, arg) = item
+            match sub:
+                case Skip():
+                    pass
+                case BindName(name, pos):
+                    kind = binder_kind(arg.type) if arg.type is not None else None
+                    if kind is None or arg.type is None:
+                        self.invalid(
+                            f"{quote(name)} names an argument that can only be skipped (_): only String, Bytes, the"
+                            " prelude's number types, arrays and maps take a name",
+                            pos,
+                        )
+                    if name in out.names:
+                        self.invalid(f"the binder binds {quote(name)} twice", pos)
+                    interval, reads = INTEGER_TYPES.get(arg.type), _READS.get(arg.type)
+                    out.names[name] = _Bound(kind, interval, reads, payload, i, (*path, i), through)
+                case Binder():
+                    single = arg.single() if arg.single is not None else None
+                    if single is None or single[1] != sub.tag:
+                        self.invalid(
+                            f"the nested binder {quote(sub.tag)} needs a type defined directly as a closed variant"
+                            f" with exactly one case, {quote(sub.tag)}",
+                            sub.pos,
+                        )
+                    out.payloads.append((payload, i))
+                    inner = self.arguments(sub, single[2])
+                    stack.append((enumerate(inner), len(out.payloads), (*path, i), (*through, single[0])))
         return out
 
-    def compile_rule(
-        self,
-        t: TypeInfo,
-        binds: Mapping[CaseClause, Mapping[str, tuple[Var, tuple[int, ...]]]],
-        automata: Mapping[Pattern, Automaton],
-    ) -> CompiledRule:
-        assert t.rule is not None
-        tag_clause: tuple[CompiledPattern, str | None] | None = None
-        clauses: dict[str, CompiledClause] = {}
-        for c in t.rule.clauses:
-            if isinstance(c, TagClause):
-                tag_clause = (self.compile_pattern(c.pattern, automata[c.pattern], None), c.otherwise)
-                continue
-            names = binds[c]
-            floats = {n for n, (v, _) in names.items() if v.kind in ("num:Float32", "num:Float64")}
-            steps: list[IsStep | ExprStep] = []
-            for cond in c.conds:
-                if isinstance(cond, IsCond):
-                    m = self.measured.get(id(cond.pattern)) or self.measure(cond.pattern)
-                    bound = m.bound
-                    if isinstance(cond.pattern, PCapture):
-                        bound = _min(bound, _len_bound(c.conds, cond.pattern.name))
-                    pattern = self.compile_pattern(cond.pattern, automata[cond.pattern], bound)
-                    steps.append(IsStep(cond.name, pattern, cond.otherwise))
-                else:
-                    written = tuple(sorted(n for n in _names(cond.expr) if n in floats))
-                    steps.append(ExprStep(program(compile_expr(cond.expr, self.functions)), cond.otherwise, written))
-            binders = tuple((n, path, v.kind == "num:Decimal") for n, (v, path) in names.items())
-            clauses[c.binder.tag] = CompiledClause(binders, tuple(steps))
-        return CompiledRule(t.id, tag_clause, clauses)
+    def arguments(self, b: Binder, shape: CaseShape) -> list[tuple[Sub, Arg]]:
+        """Each `sub` of a binder with the argument it is for."""
+        subs, args = b.subs, shape.args
+        if subs is None or args is None:
+            if (subs is None) != (args is None):
+                want = "no payload" if args is None else f"{len(args)} argument(s)"
+                self.invalid(f"the binder {quote(b.tag)} doesn't fit its case: it has {want}", b.pos)
+            return []
+        if len(subs) != len(args):
+            self.invalid(
+                f"the binder {quote(b.tag)} has {len(subs)} names, and its case {len(args)} argument(s)", b.pos
+            )
+        return list(zip(subs, args, strict=True))
+
+    # ── compiling ──
+
+    def compiled(self, use: _Is, automaton: Automaton, read: Container[Op], bound: int | None) -> _Compiled:
+        """A use ready to check texts, with the tag of each of its captures that is in `read`."""
+        scopes: dict[int, list[int]] = {}
+        owners: dict[int, _Named] = {}
+        for i, tag in enumerate(automaton.tags):
+            if tag.capture is not None:
+                scopes.setdefault(tag.scope, []).append(i)
+            elif tag.pattern is not None:
+                owners[tag.own_scope] = self.patterns[tag.pattern]
+        own = [(tag, x) for tag, (_, x) in zip(scopes.get(0, ()), use.captures, strict=True) if x in read]
+        needed_tags = {tag for tag, _ in own}
+        captured: dict[int, list[tuple[int, int]]] = {}
+        for scope, named in owners.items():
+            captured[scope] = [(scopes[scope][i], place) for place, i in enumerate(named.reads)]
+            needed_tags.update(tag for tag, _ in captured[scope])
+        checks = [
+            TagCheck(self.ranges.get(tag.capture), i in needed_tags)
+            if tag.capture is not None
+            else TagCheck(conditions=owners[tag.own_scope].conditions, captures=captured[tag.own_scope])
+            for i, tag in enumerate(automaton.tags)
+        ]
+        m = use.measures
+        return CompiledPattern(automaton, checks, bound, 32 * m.nodes + m.pairs), own
 
 
-def _names(e: Expr) -> set[str]:
-    """The names written in `e` (not inside function bodies)."""
-    out: set[str] = set()
-    stack = [e]
-    while stack:
-        x = stack.pop()
-        if isinstance(x, Name):
-            out.add(x.name)
-        stack.extend(children(x))
-    return out
+_Compiled: TypeAlias = tuple[CompiledPattern, list[tuple[int, Op]]]
+
+
+def _capture_var(c: _Capture) -> Var:
+    return Var(INT if c.node.lo is not None else TEXT, capture=True, absent=c.absent)
+
+
+class _TagRule:
+    """A tag clause, from its size on (§8.2)."""
+
+    def __init__(self, loader: _Loader, c: TagClause) -> None:
+        self.loader = loader
+        self.clause = c
+        self.tally = _Tally(operations=1)
+        self.uses = [loader.size(c.pattern, c.pos, self.tally, 0)]
+        loader.text_size(c.otherwise, c.pos)
+        if (n := self.tally.total) > MAX_TAG_OPERATIONS:
+            loader.too_large(f"the tag clause takes {n} operations for a value, over {MAX_TAG_OPERATIONS}", c.pos)
+
+    def patterns(self, t: TypeInfo, first: int) -> None:
+        loader, c, use = self.loader, self.clause, self.uses[0]
+        self.automaton, wide = loader.automaton(c.pattern)
+        if (why := tag_problem(self.automaton)) is not None:
+            loader.invalid(f"a tag clause's pattern accepts only tags: {why}", c.pos)
+        steps = 2 * wide + self.tally.steps.get(0, 0)
+        if steps > MAX_STEPS:
+            loader.too_large(f"the tag clause takes {steps} steps for each character, over {MAX_STEPS}", c.pos)
+        loader.rules.uses.append(Use(t.id, False, first, use.measures, wide))
+        loader.rules.tag_steps[t.id] = self.steps = steps
+
+    def compiled(self) -> CompiledTagClause:
+        pattern, _ = self.loader.compiled(self.uses[0], self.automaton, (), None)
+        return CompiledTagClause(pattern, self.clause.otherwise, self.tally.total, self.steps)
+
+
+class _CaseRule:
+    """A case clause, from its size on (§8.2)."""
+
+    def __init__(self, loader: _Loader, c: CaseClause, binders: _Binders) -> None:
+        self.loader = loader
+        self.clause = c
+        self.binders = binders
+        self.names = list(binders.names)
+        """The names bound, each argument by its number."""
+        self.arguments: list[Op] = []
+        for i, b in enumerate(binders.names.values()):
+            source = Input(i, b.reads)
+            self.arguments.append(Op("input", (), source, b.interval, source if b.reads else None))
+        self.tally = _Tally(operations=len(binders.payloads))
+        self.uses: list[_Is] = []
+        self.conditions: list[Condition] = []
+        self.size()
+
+    def size(self) -> None:
+        loader, c, tally = self.loader, self.clause, self.tally
+        env = dict(zip(self.names, self.arguments, strict=True))
+        self.number = {name: i for i, name in enumerate(self.names)}
+        floats = {n: env[n] for n, b in self.binders.names.items() if b.kind in ("num:Float32", "num:Float64")}
+        calls: dict[tuple[object, ...], Op] = {}
+        for cond in c.conds:
+            if isinstance(cond, IsCond):
+                loader.pay(1, cond.pos)
+                tally.operations += 1
+                use = loader.size(cond.pattern, cond.pos, tally, self.number[cond.name])
+                self.uses.append(use)
+                env.update((capture.name, x) for capture, x in use.captures)
+            else:
+                root = loader.expression(cond, env, calls)
+                written = tuple(floats[n] for n in sorted(names(cond.expr) & floats.keys())) if floats else ()
+                tally.operations += len(written)
+                self.conditions.append(Condition(root, cond.otherwise, written))
+            loader.text_size(cond.otherwise, cond.pos)
+        self.found = tally.need([x.root for x in self.conditions])
+        """The operations of its expressions, and what they read."""
+        for x in self.conditions:
+            self.found.update(dict.fromkeys(x.floats))
+        if (n := tally.total) > MAX_CASE_OPERATIONS:
+            loader.too_large(f"the clause takes {n} operations for a value, over {MAX_CASE_OPERATIONS}", c.pos)
+
+    def patterns(self, t: TypeInfo, first: int) -> None:
+        loader, c = self.loader, self.clause
+        steps = self.steps = dict(self.tally.steps)
+        self.automata: list[Automaton] = []
+        ises = (cond for cond in c.conds if isinstance(cond, IsCond))
+        for k, (cond, use) in enumerate(zip(ises, self.uses, strict=True), first):
+            automaton, wide = loader.automaton(cond.pattern)
+            self.automata.append(automaton)
+            argument = self.number[cond.name]
+            steps[argument] = steps.get(argument, 0) + 2 * wide
+            loader.rules.uses.append(Use(t.id, False, k, use.measures, wide))
+        for argument, n in sorted(steps.items()):
+            name = self.names[argument]
+            if n > MAX_STEPS:
+                loader.too_large(
+                    f"the clause takes {n} steps for each character of {quote(name)}, over {MAX_STEPS}", c.pos
+                )
+            b = self.binders.names[name]
+            loader.rules.own_steps[t.id, b.path] = n
+            loader.rules.readers.append(_Reader(t.id, c.binder.tag, b.path, b.through, c.pos, n))
+
+    def compiled(self) -> CompiledClause | str | None:
+        loader, c = self.loader, self.clause
+        if c.binder.subs is None:
+            return next((x.otherwise or DOES_NOT_HOLD for x in self.conditions if not x.root.constant), None)
+        texts = {self.number[cond.name] for cond in c.conds if isinstance(cond, IsCond)}
+        read = [i for i, x in enumerate(self.arguments) if i in texts or x in self.found]
+        places = {self.arguments[i]: place for place, i in enumerate(read)}
+        payloads, reads = self.reached(read)
+        bounds = _len_bounds(c.conds)
+        steps: list[IsStep | int] = []
+        ises, expressions = iter(zip(self.uses, self.automata, strict=True)), iter(range(len(self.conditions)))
+        for cond in c.conds:
+            if isinstance(cond, IsCond):
+                use, automaton = next(ises)
+                own = bounds.get(cond.pattern.name) if isinstance(cond.pattern, PCapture) else None
+                pattern, captured = loader.compiled(use, automaton, self.found, _min(use.measures.bound, own))
+                placed = [(tag, places.setdefault(x, len(places))) for tag, x in captured]
+                text = places[self.arguments[self.number[cond.name]]]
+                steps.append(IsStep(text, pattern, cond.otherwise, placed))
+            else:
+                steps.append(next(expressions))
+        return CompiledClause(self.tally.total, payloads, reads, steps, Conditions(self.conditions, places))
+
+    def reached(self, arguments: Sequence[int]) -> tuple[list[tuple[int, int]], list[Read]]:
+        """The payloads that the arguments read are in, each after the one it is in, and the arguments."""
+        every = self.binders.payloads
+        read = [(i, self.binders.names[self.names[i]]) for i in arguments]
+        wanted = {0}
+        for _, b in read:
+            payload = b.payload
+            while payload not in wanted:
+                wanted.add(payload)
+                payload = every[payload - 1][0]
+        number = {payload: i for i, payload in enumerate(sorted(wanted))}
+        payloads = [(number[every[p - 1][0]], every[p - 1][1]) for p in sorted(wanted) if p]
+        return payloads, [
+            Read(number[b.payload], b.index, b.kind == "num:Decimal", self.steps.get(i, 0)) for i, b in read
+        ]
 
 
 # ── names that are syntax errors (§3.1) ────────────────────────
@@ -796,14 +957,13 @@ def _bound_names(d: Definition) -> list[tuple[str, int]]:
                 run(pattern(c.pattern))
 
     def binder(b: Binder) -> None:
-        stack = [b]
+        stack: list[Sub] = [b]
         while stack:
-            x = stack.pop(0)
-            for sub in x.subs or ():
-                if isinstance(sub, BindName):
-                    out.append((sub.name, sub.pos))
-                elif isinstance(sub, Binder):
-                    stack.append(sub)
+            x = stack.pop()
+            if isinstance(x, BindName):
+                out.append((x.name, x.pos))
+            elif isinstance(x, Binder):
+                stack.extend(reversed(x.subs or ()))
 
     match d:
         case FnDef(params=params):
@@ -823,15 +983,13 @@ def _bound_names(d: Definition) -> list[tuple[str, int]]:
     return out
 
 
-def load_rules(
-    definitions: Sequence[Definition], fail: Fail, budget: LoadBudget | None = None
-) -> dict[str, CompiledRule]:
-    """Checks the rules of one schema file (§8) and compiles them, by type name. Raises at the first error.
+def load_rules(definitions: Sequence[Definition], fail: Fail, cost: LoadCost) -> FileRules:
+    """Checks the rules of one schema file (§8) and compiles them. Raises at the first error.
 
-    `budget` is the schema's load cost so far (§7.8), which this file's uses add to; a file alone has its own."""
+    `cost` is the schema's load cost so far, which this file's rules add to."""
     defined = {d.name for d in definitions if isinstance(d, CharsDef | PatternDef | FnDef)}
     for d in definitions:
-        for name, pos in _bound_names(d):
+        for name, pos in _bound_names(d) if defined else ():
             if name in defined:
                 fail(
                     "schema-syntax",
@@ -839,8 +997,7 @@ def load_rules(
                     " a capture, a parameter or a binder's argument",
                     pos,
                 )
-    loader = _Loader(fail, budget if budget is not None else LoadBudget())
-    rules: dict[str, CompiledRule] = {}
+    loader = _Loader(fail, cost)
     for d in definitions:
         match d:
             case CharsDef():
@@ -850,9 +1007,8 @@ def load_rules(
             case PatternDef():
                 loader.pattern_def(d)
             case TypeInfo():
-                if (r := loader.type_def(d)) is not None:
-                    rules[d.name] = r
+                loader.type_def(d)
     for fn in loader.functions.values():
         if not fn.used:
             loader.invalid(f"the function {quote(fn.name)} is called by no definition of the file", fn.pos)
-    return rules
+    return loader.rules

@@ -5,13 +5,13 @@
 A pattern's expansion (named patterns inlined, counts copied) becomes Glushkov's automaton: its
 states are the start and the positions, and each edge carries the sequence of tags (captures, and
 uses of named patterns with conditions) it crosses. It is built as §9.6's note says, in row
-operations bounded by the use's load cost (§7.8):
+operations bounded by the use's load cost (§7.3):
 
 - `build`: bottom up, each node's one empty reading (a second is two readings: `Ambiguous`) and the
   row of its first positions; then top down, the row `after(n)` of the positions that may follow
   each node's end, whose value at a position is its edges;
-- `ambiguity` decides, by the masked pair search (`_pair_clash`), whether some text has two
-  readings, and gives one;
+- `width` decides, by the masked pair search (`_paired`), whether some text has two readings, and gives how many
+  positions can be live at once (§7.5);
 - `tag_problem` decides whether a tag clause's pattern accepts only tags (§4.3);
 - `Matcher` reads a text once, left to right, with the row of the states it reaches: in an
   unambiguous pattern one path reaches each, so the reading is followed back from the end.
@@ -82,7 +82,10 @@ class Automaton:
 
 
 class Ambiguous(Exception):
-    """A pattern found ambiguous while its automaton is built (§9.6): the reason, after "the pattern is ambiguous:"."""
+    """A pattern found ambiguous (§5.5): the reason, after "the pattern is ambiguous:"."""
+
+
+_EMPTY_TWICE = "a part of it reads the empty text in two ways, so some text has two readings"
 
 
 class Lookup:
@@ -155,6 +158,8 @@ def _merged(row_a: int, tags_a: Tags, row_b: int, tags_b: Tags) -> Tags:
     """The tags of the union of two rows; a position in both with two different tag sequences is `_CLASH`."""
     if not tags_a and not tags_b:
         return _NO_TAGS
+    if not row_a or not row_b:
+        return tags_a if row_a else tags_b
     out = {**tags_b, **tags_a}
     for q in _bits(row_a & row_b):
         if tags_a.get(q, ()) != tags_b.get(q, ()):
@@ -162,10 +167,13 @@ def _merged(row_a: int, tags_a: Tags, row_b: int, tags_b: Tags) -> Tags:
     return out
 
 
-def build(pattern: Pattern, lookup: Lookup) -> Automaton:
+def build(pattern: Pattern, lookup: Lookup, *, tagged: bool = True) -> Automaton:
     """The position automaton of `pattern`'s expansion, in a few row operations per node (§9.6, the note's
     part 1). Raises `Ambiguous` when a part has two readings of the empty text, or two edges lead to one target
-    with different tags. Its size is bounded by the limits of §7."""
+    with different tags. Its size is bounded by the load cost (§7.3).
+
+    Without `tagged`, the edges are made without their tags, for the check of a named pattern: it may have any number
+    of captures, where the operations of a clause keep those of a use few."""
     a = Automaton()
     # The expansion in post-order: each node after its children, the root last.
     kind: list[int] = []
@@ -248,6 +256,14 @@ def build(pattern: Pattern, lookup: Lookup) -> Automaton:
     root = run(walk(pattern, 0))
     count = len(kind)
 
+    def cat(a: TagSeq, b: TagSeq) -> TagSeq:
+        """Two sequences, one after the other. Two parts of a pattern share no tags, so an empty reading with tags
+        differs from every other: without `tagged` it is enough to know that there are some."""
+        return a + b if tagged else a or b
+
+    def prefixed(before: TagSeq, row: int, tags: Tags) -> Tags:
+        return _prefixed(before, row, tags) if tagged else _NO_TAGS
+
     # Bottom up: each node's one empty reading (None: it doesn't accept the empty text), and the row of its first
     # positions with the tags crossed before them (§9.6: at most one of each; a second empty reading is two readings).
     null: list[TagSeq | None] = [None] * count
@@ -266,31 +282,31 @@ def build(pattern: Pattern, lookup: Lookup) -> Automaton:
                 if e is None:
                     break
                 if first[c]:  # the parts' positions are their own: the rows don't overlap
-                    row, tags = row | first[c], _merged(row, tags, first[c], _prefixed(e, first[c], first_tags[c]))
+                    row, tags = row | first[c], _merged(row, tags, first[c], prefixed(e, first[c], first_tags[c]))
                 ce = null[c]
-                e = None if ce is None else e + ce
+                e = None if ce is None else cat(e, ce)
             null[i], first[i], first_tags[i] = e, row, tags
         elif k == _ALT:
             e = None
             row, tags = 0, _NO_TAGS
             for c in kids[i]:
                 if (ce := null[c]) is not None:
-                    if e is not None and e != ce:
-                        raise Ambiguous("a part of it reads the empty text in two ways, so some text has two readings")
+                    if e is not None and (e or ce):
+                        raise Ambiguous(_EMPTY_TWICE)
                     e = ce
                 row, tags = row | first[c], _merged(row, tags, first[c], first_tags[c])
             null[i], first[i], first_tags[i] = e, row, tags
         elif k in (_OPT, _STAR):
             c = kids[i][0]
             if null[c]:  # an empty reading that crosses tags, and the one that skips the part
-                raise Ambiguous("a part of it reads the empty text in two ways, so some text has two readings")
+                raise Ambiguous(_EMPTY_TWICE)
             null[i], first[i], first_tags[i] = (), first[c], first_tags[c]
         else:  # _TAG
             c = kids[i][0]
             o, cl = (2 * arg[i],), (2 * arg[i] + 1,)
             ce = null[c]
-            null[i] = None if ce is None else o + ce + cl
-            first[i], first_tags[i] = first[c], _prefixed(o, first[c], first_tags[c])
+            null[i] = None if ce is None else cat(cat(o, ce), cl)
+            first[i], first_tags[i] = first[c], prefixed(o, first[c], first_tags[c])
 
     # Top down: the row `after(n)` of the positions that may follow the end of each node, with the tags crossed
     # on the way, and the tags to the end of the text if it may end there (None if not).
@@ -325,8 +341,8 @@ def build(pattern: Pattern, lookup: Lookup) -> Automaton:
                 if (ce := null[c]) is None:
                     row, tags, end = first[c], first_tags[c], None
                 else:  # through c's empty reading
-                    tags = _prefixed(ce, row, tags)
-                    end = None if end is None else _cat(ce, end)
+                    tags = prefixed(ce, row, tags)
+                    end = None if end is None else cat(ce, end)
                     row, tags = row | first[c], _merged(first[c], first_tags[c], row, tags)
         elif k in (_ALT, _OPT):
             for c in kids[i]:
@@ -337,8 +353,8 @@ def build(pattern: Pattern, lookup: Lookup) -> Automaton:
         elif k == _TAG:
             c = kids[i][0]
             cl = (2 * arg[i] + 1,)
-            after[c], after_tags[c] = row, _prefixed(cl, row, tags)
-            after_end[c] = None if end is None else _cat(cl, end)
+            after[c], after_tags[c] = row, prefixed(cl, row, tags)
+            after_end[c] = None if end is None else cat(cl, end)
     a.targets[n] = first[root]
     a.edge_tags.update(((n, q), t) for q, t in first_tags[root].items() if t)
     if (e := null[root]) is not None:
@@ -415,14 +431,6 @@ class _Graph:
         if self.stepper is None:
             self.stepper = _stepper(self.targets)
         return self.stepper
-
-    def all_preds(self) -> list[int]:
-        """For each position, the row of the states with an edge to it."""
-        out = [0] * self.start
-        for s, t in enumerate(self.targets):
-            for x in _bits(t):
-                out[x] |= 1 << s
-        return out
 
     def route(self, source: int, goal: int) -> list[int]:
         """The states of a shortest way from `source` into the row `goal`, `source` left out."""
@@ -510,20 +518,47 @@ class _Cover:
 # ── ambiguity (§5.5) ──────────────────────────────────────────
 
 
-def ambiguity(a: Automaton) -> str | None:
-    """A text with two readings (§5.5), or None when the pattern is unambiguous.
+def width(a: Automaton) -> int:
+    """The width of a pattern (§7.5): its co-live graph's degeneracy plus one. Raises `Ambiguous` for a pattern that
+    gives some text two readings.
 
     `build` has found two readings of the empty text of a part, and two edges to one target with different tags.
     Every state is on a reading of some text: the start leads to every position, and every position to a final
     state, as no character set is empty. So some text has two readings exactly when two different states that one
-    text reaches lead into one state, or are both final: the masked pair search (`_pair_clash`).
+    text reaches lead into one state, or are both final: the masked pair search (`_paired`).
     """
-    return _pair_clash(_Graph.of(a))
+    left = _paired(_Graph.of(a))
+    for x, row in enumerate(left):
+        left[x] = row & ~(1 << x)
+    degree = [row.bit_count() for row in left]
+    # A position with the fewest neighbours is taken away, again and again: `by_degree` holds them by how many they
+    # had when they were put there, so an entry whose position has fewer by now, or is gone, is skipped.
+    by_degree: list[list[int]] = [[] for _ in range(max(degree, default=0) + 1)]
+    for x, d in enumerate(degree):
+        by_degree[d].append(x)
+    most = d = 0
+    taken = 0
+    while d < len(by_degree):
+        if not by_degree[d]:
+            d += 1
+            continue
+        x = by_degree[d].pop()
+        if degree[x] != d or taken >> x & 1:
+            continue
+        taken |= 1 << x
+        most = max(most, d)
+        if d:
+            for y in _bits(left[x] & ~taken):
+                degree[y] -= 1
+                by_degree[degree[y]].append(y)
+            d -= 1
+    return most + 1
 
 
-def _pair_clash(g: _Graph) -> str | None:
-    """The masked pair search of rules.md §9.6 (the note's part 3), on rows of bits; a text with two readings, or
-    None. At most 2(P + 1)² row operations.
+def _paired(g: _Graph) -> list[int]:
+    """The masked pair search of rules.md §9.6 (the note's part 3), on rows of bits: for each position, the row of
+    those that some text reaches together with it, itself included. Raises `Ambiguous` with a text that has two
+    readings. At most 2(P + 1)² row operations.
 
     From the pair `(start, start)`, for each pair `(p, q)` found (`work`, in the order found):
 
@@ -550,13 +585,13 @@ def _pair_clash(g: _Graph) -> str | None:
     # The pairs found, in the order found (breadth first), and the index of the pair each was found from.
     left, right, source = [start], [start], [-1]
 
-    def trace(i: int) -> str:
-        """A text that reaches the `i`th pair found."""
+    def ambiguous(i: int, rest: str = "") -> Ambiguous:
+        """The text that reaches the `i`th pair found, then `rest`, has two readings."""
         chars: list[str] = []
         while i > 0:
             chars.append(_common(positions[left[i]], positions[right[i]]))
             i = source[i]
-        return "".join(reversed(chars))
+        return Ambiguous(f"the text '{quote(''.join(reversed(chars)) + rest)}' has two readings")
 
     i = 0
     while i < len(left):
@@ -564,7 +599,7 @@ def _pair_clash(g: _Graph) -> str | None:
         tq = targets[q]
         if p != q and targets[p] & tq:
             z = _lowest(targets[p] & tq)
-            return trace(i) + _sample(positions[z]) + g.text(g.route(z, finals))
+            raise ambiguous(i, _sample(positions[z]) + g.text(g.route(z, finals)))
         xs = targets[p] & ~taken[q]
         taken[q] |= xs
         if lone := xs & alone:
@@ -588,7 +623,7 @@ def _pair_clash(g: _Graph) -> str | None:
                 left.append(x)
                 right.append(_lowest(both))
                 source.append(i)
-                return trace(len(left) - 1)
+                raise ambiguous(len(left) - 1)
             if row & low:
                 twice |= low
             while row:
@@ -600,7 +635,7 @@ def _pair_clash(g: _Graph) -> str | None:
                 right.append(y)
                 source.append(i)
         i += 1
-    return None
+    return seen
 
 
 def tag_problem(a: Automaton) -> str | None:
@@ -621,22 +656,24 @@ _BLOCK = 256
 """The characters between two rows that a match keeps to follow its reading back; it reads the
 rows between them again, so that a long text costs little memory."""
 
-_CACHED = 4096
-"""The most rows a matcher's lazy DFA keeps (§9.6) before it starts again empty, and the most steps
-back per row on average: memory stays bounded whatever texts a pattern is given."""
+_ROWS = 4096
+"""The most rows a matcher's lazy DFA keeps (§9.6) before it starts again empty."""
 
 
 class _Dfa:
     """A matcher's cache (a lazy DFA, §9.6). Each row reached has an id; for each id, the id of the row
     after it for each class of characters (-1: not computed yet, 0: the dead row), and the steps back
-    taken from it. New rows are added under a lock; a match reads the one cache it started with."""
+    taken from it. New rows are added under a lock."""
 
-    __slots__ = ("back", "ids", "lock", "rows", "table")
+    __slots__ = ("back", "classes", "ids", "lock", "most", "rows", "table")
 
-    def __init__(self, start: int, classes: int) -> None:
-        self.rows = [0, start]
-        self.ids = {0: 0, start: 1}
-        self.table = [[0] * classes, [-1] * classes]
+    def __init__(self, classes: int, most: int) -> None:
+        self.classes = classes
+        self.most = most
+        """The cells of the table, and the steps back, above which it is dropped."""
+        self.rows = [0]
+        self.ids = {0: 0}
+        self.table = [[0] * classes]
         self.back: dict[int, tuple[int, TagSeq]] = {}
         """For `id * stride + x`, `x` a state on a reading, the state before it in the row `id`, and the
         tags of its edge to `x`, reversed."""
@@ -644,7 +681,19 @@ class _Dfa:
 
     @property
     def full(self) -> bool:
-        return len(self.rows) > _CACHED or len(self.back) > _CACHED * 4
+        n = len(self.rows)
+        return n > _ROWS or n * self.classes > self.most or len(self.back) > self.most
+
+    def id(self, row: int) -> int:
+        """The id of a row, given now if it is new."""
+        if (n := self.ids.get(row)) is None:
+            with self.lock:
+                if (n := self.ids.get(row)) is None:
+                    n = len(self.rows)
+                    self.rows.append(row)
+                    self.table.append([-1] * self.classes)
+                    self.ids[row] = n
+        return n
 
 
 class Matcher:
@@ -655,7 +704,8 @@ class Matcher:
     in an unambiguous pattern, each state on it has one predecessor in the row before.
 
     Rows are cached as a lazy DFA (§9.6, `_Dfa`) over classes of characters: the code points between
-    two ends of the positions' sets that the same positions read, class 0 read by none.
+    two ends of the positions' sets that the same positions read, class 0 read by none. The cache is bounded by
+    `cost`, that of the pattern's use, and dropped when it is over: a match looks at each block of characters.
     """
 
     __slots__ = (
@@ -666,14 +716,16 @@ class Matcher:
         "final_tags",
         "finals",
         "intervals",
-        "preds",
+        "most",
         "start",
         "starts",
         "step",
         "stride",
+        "tagged",
+        "targets",
     )
 
-    def __init__(self, a: Automaton) -> None:
+    def __init__(self, a: Automaton, cost: int) -> None:
         g = _Graph.of(a)
         self.step = g.step
         cover = _Cover.of(a.positions)
@@ -691,10 +743,11 @@ class Matcher:
         self.finals = g.finals
         self.final_tags: dict[int, TagSeq] = a.final_tags
         self.edge_tags: dict[tuple[int, int], TagSeq] = a.edge_tags
-        # Without tags, there is nothing to follow back.
-        tagged = self.edge_tags or self.final_tags
-        self.preds: list[int] | None = g.all_preds() if tagged else None
-        self.dfa = _Dfa(self.start, len(classes))
+        self.tagged = bool(self.edge_tags or self.final_tags)
+        """Without tags, there is nothing to follow back."""
+        self.targets = g.targets
+        self.most = 1024 + 8 * cost
+        self.dfa = _Dfa(len(classes), self.most)
 
     def class_of(self, c: int) -> int:
         k = bisect_right(self.starts, c) - 1
@@ -714,13 +767,7 @@ class Matcher:
 
     def after(self, dfa: _Dfa, s: int, cls: int) -> int:
         """The id of the row after the row `s` for a character of the class `cls`, computed and cached."""
-        row = self.step(dfa.rows[s]) & self.class_rows[cls]
-        with dfa.lock:
-            if (n := dfa.ids.get(row)) is None:
-                n = dfa.ids[row] = len(dfa.rows)
-                dfa.rows.append(row)
-                dfa.table.append([-1] * len(self.class_rows))
-            dfa.table[s][cls] = n
+        n = dfa.table[s][cls] = dfa.id(self.step(dfa.rows[s]) & self.class_rows[cls])
         return n
 
     def read(self, dfa: _Dfa, s: int, classes: Iterable[int]) -> list[int] | None:
@@ -741,48 +788,53 @@ class Matcher:
 
     def match(self, text: str, classes: Sequence[int] | None = None) -> list[tuple[int, int]] | None:
         """The tag events of the one reading of `text`, or None; `classes` are its characters' classes, if known."""
-        dfa = self.dfa
-        if dfa.full:
-            dfa = self.dfa = _Dfa(self.start, len(self.class_rows))
         if classes is None:
             classes = self.classes(text)
-        s = 1
-        kept = [s]  # the row before each block of characters
-        ids = kept
-        for begin in range(0, len(classes), _BLOCK):
-            if begin:
-                kept.append(s)
-            if (read := self.read(dfa, s, classes[begin : begin + _BLOCK])) is None:
+        row = self.start
+        kept: list[int] = []  # the row before each block of characters
+        dfa, last = self.dfa, [0]
+        for begin in range(0, len(classes) or 1, _BLOCK):
+            dfa = self.cache()
+            kept.append(row)
+            if (ids := self.read(dfa, dfa.id(row), classes[begin : begin + _BLOCK])) is None:
                 return None
-            ids, s = read, read[-1]
-        end = dfa.rows[s] & self.finals
+            last, row = ids, dfa.rows[ids[-1]]
+        end = row & self.finals
         if not end:
             return None
-        return self.reading(dfa, classes, kept, ids, _lowest(end)) if self.preds is not None else []
+        return self.reading(classes, kept, dfa, last, _lowest(end)) if self.tagged else []
+
+    def cache(self) -> _Dfa:
+        if self.dfa.full:
+            self.dfa = _Dfa(len(self.class_rows), self.most)
+        return self.dfa
 
     def before(self, dfa: _Dfa, s: int, x: int) -> tuple[int, TagSeq]:
         """The state before `x` in the row `s` on a reading, and the tags of its edge to `x`, reversed."""
-        assert self.preds is not None
-        p = _lowest(self.preds[x] & dfa.rows[s])
+        p = next(p for p in _bits(dfa.rows[s]) if self.targets[p] >> x & 1)
         step = dfa.back[s * self.stride + x] = p, tuple(reversed(self.edge_tags.get((p, x), ())))
         return step
 
     def reading(
-        self, dfa: _Dfa, classes: Sequence[int], kept: list[int], last: list[int], x: int
+        self, classes: Sequence[int], kept: list[int], dfa: _Dfa, ids: list[int] | None, x: int
     ) -> list[tuple[int, int]]:
-        """The tag events of the reading of a text that ends at the state `x`, block by block from
-        the last, with the rows `kept` before each block and the rows `last` of the last block."""
+        """The tag events of the reading of a text that ends at the state `x`, block by block from the last, whose
+        rows are `ids` of `dfa`, with the rows `kept` before each block."""
         events = [(t, len(classes)) for t in reversed(self.final_tags.get(x, ()))]
-        back, before, stride = dfa.back, self.before, self.stride
+        before, stride = self.before, self.stride
         for b in reversed(range(len(kept))):
             begin = b * _BLOCK
-            ids = last if b == len(kept) - 1 else self.read(dfa, kept[b], classes[begin : begin + _BLOCK])
+            if ids is None:
+                dfa = self.cache()
+                ids = self.read(dfa, dfa.id(kept[b]), classes[begin : begin + _BLOCK])
             assert ids is not None
+            back = dfa.back
             for i in range(len(ids) - 2, -1, -1):
                 s = ids[i]
                 p, tags = back.get(s * stride + x) or before(dfa, s, x)
                 if tags:
                     events += [(t, begin + i) for t in tags]
                 x = p
+            ids = None
         events.reverse()
         return events

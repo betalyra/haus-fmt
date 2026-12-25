@@ -216,7 +216,7 @@ def encode_error(values: list[Any]) -> HausEncodeError:
 def test_writers_apply_no_limits() -> None:
     """Spec §11: a value is within the limits it was built with, so the writers write it whole: one parsed with
     larger limits too, which only a reader with such limits reads back."""
-    loose = Limits(max_depth=300, max_number_length=2000, max_exponent=9000, max_string_length=1 << 26)
+    loose = Limits(max_depth=300, max_number_length=2000, max_exponent=9000, max_text_length=1 << 26)
     text = '[[1e7000, "' + "x" * (1 << 25) + '", ' + "1" * 1500 + ", " + "[" * 290 + "]" * 290 + "]]"
     v = haus.parse(text, limits=loose)
     written = haus.stringify(v, style="minimised")
