@@ -5,7 +5,7 @@
  * Rule IDs are comments before each rule in the spec files:
  *
  *   spec/README.md, spec/packages.md,
- *   spec/std/time.md                   <!-- rule: limits.depth.default -->
+ *   spec/rules.md, spec/std/time.md    <!-- rule: limits.depth.default -->
  *   spec/grammar.ebnf                  (* rule: grammar.lexical.number *)
  *
  * The cases that cover a rule are listed in test-suite/rules.haus, one record
@@ -46,6 +46,7 @@ const ALLOWLIST = join(root, "spec/scripts/rules-uncovered.txt")
 const SOURCES = [
   { file: "spec/README.md", comment: /<!--\s*rule:\s*(.*?)\s*-->/g, prefix: null },
   { file: "spec/packages.md", comment: /<!--\s*rule:\s*(.*?)\s*-->/g, prefix: null },
+  { file: "spec/rules.md", comment: /<!--\s*rule:\s*(.*?)\s*-->/g, prefix: "rules" },
   { file: "spec/std/time.md", comment: /<!--\s*rule:\s*(.*?)\s*-->/g, prefix: "time" },
   { file: "spec/grammar.ebnf", comment: /\(\*\s*rule:\s*(.*?)\s*\*\)/g, prefix: "grammar" },
 ] as const
