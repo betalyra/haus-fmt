@@ -13,17 +13,14 @@ doesn't read, every error included, is read again from the start by
 recursive descent, which has every check and message: an invalid text is
 read at most twice, so parsing stays linear.
 
-Recursive descent costs two or three Python frames per nesting level
-(`_value` → `_record` / `_list` → `_value`; the `_items` generator is
-suspended, not on the stack, while an item is parsed). `make_room` raises
-Python's recursion limit, when needed, for the configured depth (at most
-`MAX_SUPPORTED_DEPTH`).
+Recursive descent doesn't use Python's call stack: each container is a
+generator that yields those inside it to `run` (_steps.py), so any depth
+within the limits parses wherever the parser is called from.
 """
 
 from __future__ import annotations
 
 import functools
-import inspect
 import re
 import sys
 from collections.abc import Iterator
@@ -33,7 +30,7 @@ from typing import Any, Final, Literal, Never, cast
 
 from . import _accel
 from ._error_codes import ErrorCode
-from ._errors import UNPAIRED_SURROGATE, HausLimitsError, HausSyntaxError, unpaired_surrogate
+from ._errors import NO_ROOM, UNPAIRED_SURROGATE, HausLimitsError, HausSyntaxError, unpaired_surrogate
 from ._scan import (
     BIN_LITERAL,
     BLANKS,
@@ -70,6 +67,7 @@ from ._scan import (
     match_whitespace,
     quote_for_message,
 )
+from ._steps import Later, Step, run
 from ._value import (
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_EXPONENT,
@@ -93,9 +91,9 @@ from ._value import (
 MAX_SUPPORTED_DEPTH: Final = 512
 """The deepest nesting this binding supports (spec §7): 512 levels.
 
-The parser, the decoders and encoders and the JSON mappings recurse, a few Python
-frames per level, and raise Python's recursion limit as needed for the configured
-depth (`make_room`). A `max_depth` above this is rejected when the `Limits` are made.
+No path over a value needs Python's call stack for its nesting, and none changes Python's
+recursion limit, which is the application's: this many levels work from any caller that
+leaves about 150 frames. A `max_depth` above it is rejected when the `Limits` are made.
 """
 
 
@@ -203,35 +201,6 @@ def max_hex_digits(max_number_length: int) -> int:
     return h
 
 
-_FRAMES_PER_LEVEL: Final = 6
-"""Python frames per level of nesting, with room to spare: the deepest path takes four."""
-_SLACK: Final = 100
-
-
-def make_room(max_depth: int) -> None:
-    """Raise Python's recursion limit, if needed, so that `max_depth` levels fit above the caller.
-
-    The parser, the decoders and the JSON mappings recurse a few frames per level: Python's
-    default limit of 1000 frames holds neither 512 levels nor, called from deep inside an
-    application, the default 256. The limit is only ever raised, never lowered.
-
-    The limit is process-wide (`sys.setrecursionlimit`): it stays raised for the whole
-    application, at most a few thousand frames above the caller for `MAX_SUPPORTED_DEPTH`.
-    Python frames don't use the thread's C stack on CPython 3.11 and later, and haus's own
-    recursive paths are tested at the maximum depth on a thread with a 512 KiB stack
-    (tests/test_canonical.py); other code that recurses through C (a container's `repr`, say)
-    on a thread with a small stack can overflow it before reaching a raised limit.
-    """
-    depth = 0
-    frame = inspect.currentframe()
-    while frame is not None:
-        depth += 1
-        frame = frame.f_back
-    need = depth + _FRAMES_PER_LEVEL * max_depth + _SLACK
-    if sys.getrecursionlimit() < need:
-        sys.setrecursionlimit(need)
-
-
 _BOOLEAN: tuple[ErrorCode, str] = ("boolean-literal", " (booleans are the variants True / False)")
 # A lowercase word where a value should be: its code, and what the message adds.
 _WORDS: dict[str, tuple[ErrorCode, str]] = {
@@ -327,6 +296,13 @@ class Parser:
         With the native core (_accel.py), it reads the text first: the values if it is valid, and
         nothing else. Any text it doesn't return values for is read here, which reports the error.
         """
+        try:
+            return self._parse_sequence()
+        except RecursionError:
+            pass
+        self._fail("nesting-too-deep", NO_ROOM)
+
+    def _parse_sequence(self) -> list[Value]:
         if (core := _accel.native) is not None and (args := native_limits(self.limits)) is not None:
             values = core.parse(self.src, *args)
             if values is not None:
@@ -337,15 +313,7 @@ class Parser:
             return self._read_valid()
         except (_Reread, HausSyntaxError, IndexError):
             self.pos = self.depth = 0
-        make_room(self.limits.max_depth)
-        try:
-            return self._sequence()
-        except RecursionError:
-            self._fail(
-                "nesting-too-deep",
-                f"nesting too deep for Python's recursion limit ({sys.getrecursionlimit()}); "
-                "lower max_depth or raise the limit with sys.setrecursionlimit",
-            )
+        return self._sequence()
 
     def value_at(self, pos: int) -> tuple[Value, int]:
         """One value starting exactly at `pos` (no whitespace before it), and the position after it.
@@ -353,7 +321,8 @@ class Parser:
         For text that embeds haus values, such as the arguments of a schema attribute.
         """
         self.pos = pos
-        return self._value(), self.pos
+        value: Value = run(self._value())
+        return value, self.pos
 
     def trivia_end(self, pos: int) -> int:
         """Whitespace and comments from `pos`, as between values: the position after them.
@@ -646,7 +615,7 @@ class Parser:
         values: list[Value] = []
         self._skip_trivia()
         while not self._eof():
-            values.append(self._value())
+            values.append(run(self._value()))
             self._skip_trivia()
             if self._eof():
                 break
@@ -658,12 +627,12 @@ class Parser:
 
     # ── values ─────────────────────────────────────────────────
 
-    def _value(self) -> Value:
+    def _value(self) -> Value | Later:
         match self._peek():
             case "{":
-                return self._record()
+                return Later(self._record())
             case "[":
-                return array_unchecked(self._list("[", "]"))
+                return Later(self._array())
             case '"' if self.src.startswith('"""', self.pos):
                 return self._block_string()
             case '"':
@@ -725,7 +694,7 @@ class Parser:
         self.pos += 1
         self.depth -= 1
 
-    def _record(self) -> Record:
+    def _record(self) -> Step[Record]:
         fields: dict[str, Value] = {}
         for _ in self._items("{", "}"):
             key_pos = self.pos
@@ -744,14 +713,22 @@ class Parser:
                 )
             self.pos += 1
             self._skip_trivia()
-            fields[key] = self.last = self._value()
+            value = self._value()
+            if type(value) is Later:
+                value = yield value
+            fields[key] = self.last = cast("Value", value)
         return record_unchecked(fields)
 
-    def _list(self, open_: str, close: str) -> tuple[Value, ...]:
-        # A plain loop, not a comprehension: on Python 3.11 a comprehension is one more frame per level.
+    def _array(self) -> Step[Value]:
+        return array_unchecked((yield Later(self._list("[", "]"))))
+
+    def _list(self, open_: str, close: str) -> Step[tuple[Value, ...]]:
         items: list[Value] = []
         for _ in self._items(open_, close):
-            self.last = item = self._value()
+            value = self._value()
+            if type(value) is Later:
+                value = yield value
+            self.last = item = cast("Value", value)
             items.append(item)
         return tuple(items)
 
@@ -778,7 +755,7 @@ class Parser:
                     "expected-key", f"expected a record key, found {found}", expected="a record key", found=found
                 )
 
-    def _variant(self) -> Variant:
+    def _variant(self) -> Variant | Later:
         tag = self._checked_word(self._ident(), "tag")
         after_tag = self.pos
         # The payload must follow on the same line: only spaces and tabs in between.
@@ -787,20 +764,27 @@ class Parser:
         self.pos = _run(BLANKS, self.src, after_tag).end()
         match self._peek():
             case "(":
-                paren = self.pos
-                if not (args := self._list("(", ")")):
-                    self._fail(
-                        "empty-payload",
-                        f"empty payload: write '{quote_for_message(tag)}' without parentheses",
-                        paren,
-                        hint=f"Write {quote_for_message(tag)} without parentheses.",
-                    )
-                return variant_unchecked(tag, args)
+                return Later(self._payload(tag))
             case "{":
-                return variant_unchecked(tag, (self._record(),))
+                return Later(self._record_payload(tag))
             case _:
                 self.pos = after_tag
                 return variant_unchecked(tag)
+
+    def _payload(self, tag: str) -> Step[Variant]:
+        paren = self.pos
+        args: tuple[Value, ...] = yield Later(self._list("(", ")"))
+        if not args:
+            self._fail(
+                "empty-payload",
+                f"empty payload: write '{quote_for_message(tag)}' without parentheses",
+                paren,
+                hint=f"Write {quote_for_message(tag)} without parentheses.",
+            )
+        return variant_unchecked(tag, args)
+
+    def _record_payload(self, tag: str) -> Step[Variant]:
+        return variant_unchecked(tag, ((yield Later(self._record())),))
 
     # ── numbers ────────────────────────────────────────────────
 

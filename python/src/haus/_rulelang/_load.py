@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Never
 
 from .._error_codes import ErrorCode
+from .._scan import quote_for_message as quote
 from .._value import Value
 from ._automaton import Ambiguous, Automaton, Lookup, Matcher, ambiguity, build, tag_problem
 from ._charset import BUILTIN, Ranges, range_problem, union
@@ -276,31 +277,33 @@ class _Loader:
                     pass
                 case PRange(lo, hi, pos):
                     if (why := range_problem(lo, hi)) is not None:
-                        self.invalid(f'"{lo}".."{hi}": {why}', pos)
+                        self.invalid(f'"{quote(lo)}".."{quote(hi)}": {why}', pos)
                 case PName(name, pos):
                     if self.charset(name) is not None:
                         return
                     named = self.patterns.get(name)
                     if named is None:
-                        self.invalid(f"{name} is not a character set or a pattern defined before its use", pos)
+                        self.invalid(f"{quote(name)} is not a character set or a pattern defined before its use", pos)
                     if repeated and named.tagged:
-                        self.invalid(f"{name} has captures or conditions, so it can't stand in a repetition", pos)
+                        shown = quote(name)
+                        self.invalid(f"{shown} has captures or conditions, so it can't stand in a repetition", pos)
                 case PGroup(inner):
                     yield walk(inner, repeated, optional)
                 case PCapture(name, inner, lo, hi, pos):
                     if repeated:
-                        self.invalid(f"the capture {name} stands in a repetition (write p, or p? for p*0..1)", pos)
+                        shown = quote(name)
+                        self.invalid(f"the capture {shown} stands in a repetition (write p, or p? for p*0..1)", pos)
                     if name in names or name in bound:
-                        self.invalid(f"{name} is bound twice in this clause or pattern", pos)
+                        self.invalid(f"{quote(name)} is bound twice in this clause or pattern", pos)
                     bound.add(name)
                     found.append(_Capture(p, optional))
                     yield walk(inner, repeated, optional)
                     if lo is not None and hi is not None:
                         m = self.measure(inner)
                         if not m.digits:
-                            self.invalid(f"the integer capture {name} reads digits 0-9 only", pos)
+                            self.invalid(f"the integer capture {quote(name)} reads digits 0-9 only", pos)
                         if m.nullable:
-                            self.invalid(f"the integer capture {name} doesn't accept the empty text", pos)
+                            self.invalid(f"the integer capture {quote(name)} doesn't accept the empty text", pos)
                         for end in (lo, hi):
                             self.constant(end)
                 case PSeq(items):
@@ -353,7 +356,7 @@ class _Loader:
                     self.invalid("a named pattern's conditions are expressions: no is in them", c.pos)
                 v = env.get(c.name)
                 if v is None or v.capture or v.kind != TEXT:
-                    self.invalid(f"is applies to a binder name of a String, and {c.name} is none", c.pos)
+                    self.invalid(f"is applies to a binder name of a String, and {quote(c.name)} is none", c.pos)
                 caps = self.cond_captures[c] = self.scope(c.pattern, set(env))
                 for cap in caps:
                     env[cap.node.name] = self.capture_var(cap)
@@ -385,7 +388,8 @@ class _Loader:
             if cap.lo is not None:
                 longest = self.measure(cap.inner).longest
                 if longest is None or longest > MAX_DIGITS:
-                    self.too_large(f"the integer capture {cap.name} may have more than {MAX_DIGITS} digits", cap.pos)
+                    shown = quote(cap.name)
+                    self.too_large(f"the integer capture {shown} may have more than {MAX_DIGITS} digits", cap.pos)
         if m.depth > MAX_DEPTH:
             self.too_large(f"nested {m.depth} levels deep, over {MAX_DEPTH}", pos)
         # Each use adds its cost N + P * (P + R) to the schema's before its automaton is built (§7.8), saturating.
@@ -437,7 +441,7 @@ class _Loader:
                 self.intervals.check(end, {})
                 ends.append(evaluate(compile_expr(end, self.functions), {}))
             if ends[0] > ends[1]:
-                self.invalid(f"the range {ends[0]}..{ends[1]} of the capture {cap.name} is empty", cap.pos)
+                self.invalid(f"the range {ends[0]}..{ends[1]} of the capture {quote(cap.name)} is empty", cap.pos)
             self.ranges[cap] = (ends[0], ends[1])
 
     def interval_conditions(self, conds: Sequence[Cond], env: dict[str, Var]) -> None:
@@ -457,7 +461,7 @@ class _Loader:
         except Ambiguous as e:
             self.invalid(f"the pattern is ambiguous: {e}", p.pos)
         if not self.checked(p) and (text := ambiguity(a)) is not None:
-            self.invalid(f"the pattern is ambiguous: the text {text!r} has two readings", p.pos)
+            self.invalid(f"the pattern is ambiguous: the text '{quote(text)}' has two readings", p.pos)
         return a
 
     def checked(self, p: Pattern) -> bool:
@@ -493,7 +497,10 @@ class _Loader:
 
     def name_once(self, name: str, pos: int) -> None:
         if name in self.defined:
-            self.invalid(f"{name} is defined twice (character sets, patterns and functions share one namespace)", pos)
+            self.invalid(
+                f"{quote(name)} is defined twice (character sets, patterns and functions share one namespace)",
+                pos,
+            )
         self.defined.add(name)
 
     def chars_def(self, d: CharsDef) -> None:
@@ -504,24 +511,24 @@ class _Loader:
             match item:
                 case CStr(text, pos):
                     if len(text) != 1:
-                        self.invalid(f'an item of a character set is one character, and "{text}" is not', pos)
+                        self.invalid(f'an item of a character set is one character, and "{quote(text)}" is not', pos)
                     runs += 1
                     if runs > MAX_CHARS_RUNS:
-                        self.too_large(f"chars {d.name} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
+                        self.too_large(f"chars {quote(d.name)} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
                     sets.append(((ord(text), ord(text)),))
                 case CRange(lo, hi, pos):
                     if (why := range_problem(lo, hi)) is not None:
-                        self.invalid(f'"{lo}".."{hi}": {why}', pos)
+                        self.invalid(f'"{quote(lo)}".."{quote(hi)}": {why}', pos)
                     runs += 1
                     if runs > MAX_CHARS_RUNS:
-                        self.too_large(f"chars {d.name} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
+                        self.too_large(f"chars {quote(d.name)} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
                     sets.append(((ord(lo), ord(hi)),))
                 case CName(name, pos):
                     if (r := self.charset(name)) is None:
-                        self.invalid(f"{name} is not a character set defined before", pos)
+                        self.invalid(f"{quote(name)} is not a character set defined before", pos)
                     runs += len(r)
                     if runs > MAX_CHARS_RUNS:
-                        self.too_large(f"chars {d.name} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
+                        self.too_large(f"chars {quote(d.name)} expands to more than {MAX_CHARS_RUNS} runs", d.pos)
                     sets.append(r)
         self.chars[d.name] = union(*sets)
 
@@ -530,12 +537,12 @@ class _Loader:
         seen: set[str] = set()
         for p, pos in d.params:
             if p in seen:
-                self.invalid(f"the parameter {p} appears twice", pos)
+                self.invalid(f"the parameter {quote(p)} appears twice", pos)
             seen.add(p)
         fn = Function(d.name, tuple(p for p, _ in d.params), d.body, d.pos)
         check_body(fn, self.functions, self.invalid)
         if len(d.params) > MAX_FN_PARAMS:
-            self.too_large(f"fn {d.name} has more than {MAX_FN_PARAMS} parameters", d.pos)
+            self.too_large(f"fn {quote(d.name)} has more than {MAX_FN_PARAMS} parameters", d.pos)
         fn.nodes = node_form(d.body, fn.params, self.functions)
         fn.depth = depth_form(d.body, fn.params, self.functions)
         self.functions[d.name] = fn
@@ -578,11 +585,11 @@ class _Loader:
         rule = t.rule
         # 1. Place.
         if t.duplicate:
-            self.invalid(f"type {t.name} is defined twice", t.pos)
+            self.invalid(f"type {quote(t.name)} is defined twice", t.pos)
         if rule is None:
             return None
         if t.undefined is not None:
-            self.invalid(f"{t.name}'s shape reaches {t.undefined}, which this file doesn't define", t.pos)
+            self.invalid(f"{quote(t.name)}'s shape reaches {quote(t.undefined)}, which this file doesn't define", t.pos)
         clauses = rule.clauses
         if not t.direct_variant:
             self.invalid("a rule stands only on a variant written directly as the type's definition", rule.pos)
@@ -605,13 +612,13 @@ class _Loader:
                 continue
             tag = c.binder.tag
             if tag not in t.own_tags:
-                self.invalid(f"{t.name} has no case {tag} written in its variant", c.binder.pos)
+                self.invalid(f"{quote(t.name)} has no case {quote(tag)} written in its variant", c.binder.pos)
             if tag in seen_tags:
-                self.invalid(f"a second clause for the case {tag}", c.pos)
+                self.invalid(f"a second clause for the case {quote(tag)}", c.pos)
             seen_tags.add(tag)
             if (shape := t.cases.get(tag)) is None:
                 # Its shape wasn't evaluated: a batch runner goes on after an error of core §14 (Appendix A).
-                self.invalid(f"the shape of {t.name} is not known (the schema has an error)", c.binder.pos)
+                self.invalid(f"the shape of {quote(t.name)} is not known (the schema has an error)", c.binder.pos)
             binds[c] = self.binder(c.binder, shape)
         # 2. Scope and kinds.
         self.text_kinds(rule.by, rule.pos)
@@ -671,7 +678,7 @@ class _Loader:
         # 6. Examples.
         for e in rule.examples:
             if (why := t.decode(e.value)) is not None:
-                self.invalid(f"the example is no value of {t.name}'s shape: {why}", e.pos)
+                self.invalid(f"the example is no value of {quote(t.name)}'s shape: {why}", e.pos)
         return self.compile_rule(t, binds, automata)
 
     def binder(self, b: Binder, case: CaseShape) -> dict[str, tuple[Var, tuple[int, ...]]]:
@@ -684,11 +691,12 @@ class _Loader:
             if subs is None or args is None:
                 if (subs is None) != (args is None):
                     want = "no payload" if args is None else f"{len(args)} argument(s)"
-                    self.invalid(f"the binder {binder.tag} doesn't fit its case: it has {want}", binder.pos)
+                    self.invalid(f"the binder {quote(binder.tag)} doesn't fit its case: it has {want}", binder.pos)
                 continue
             if len(subs) != len(args):
                 self.invalid(
-                    f"the binder {binder.tag} has {len(subs)} names, and its case {len(args)} argument(s)", binder.pos
+                    f"the binder {quote(binder.tag)} has {len(subs)} names, and its case {len(args)} argument(s)",
+                    binder.pos,
                 )
             for i, (sub, arg) in enumerate(zip(subs, args, strict=True)):
                 match sub:
@@ -698,20 +706,20 @@ class _Loader:
                         kind = binder_kind(arg.type) if arg.type is not None else None
                         if kind is None:
                             self.invalid(
-                                f"{name} names an argument that can only be skipped (_): only String, Bytes and the"
-                                " prelude's number types take a name",
+                                f"{quote(name)} names an argument that can only be skipped (_): only String, Bytes and"
+                                " the prelude's number types take a name",
                                 pos,
                             )
                         if name in out:
-                            self.invalid(f"the binder binds {name} twice", pos)
+                            self.invalid(f"the binder binds {quote(name)} twice", pos)
                         assert arg.type is not None
                         out[name] = (Var(kind, interval=INTEGER_TYPES.get(arg.type)), (*path, i))
                     case Binder():
                         single = arg.single() if arg.single is not None else None
                         if single is None or single[0] != sub.tag:
                             self.invalid(
-                                f"the nested binder {sub.tag} needs a type defined directly as a closed variant with"
-                                f" exactly one case, {sub.tag}",
+                                f"the nested binder {quote(sub.tag)} needs a type defined directly as a closed variant"
+                                f" with exactly one case, {quote(sub.tag)}",
                                 sub.pos,
                             )
                         stack.append((sub, single[1], (*path, i)))
@@ -827,8 +835,8 @@ def load_rules(
             if name in defined:
                 fail(
                     "schema-syntax",
-                    f"{name} is the name of a character set, pattern or function of this file, so it can't name a"
-                    " capture, a parameter or a binder's argument",
+                    f"{quote(name)} is the name of a character set, pattern or function of this file, so it can't name"
+                    " a capture, a parameter or a binder's argument",
                     pos,
                 )
     loader = _Loader(fail, budget if budget is not None else LoadBudget())
@@ -846,5 +854,5 @@ def load_rules(
                     rules[d.name] = r
     for fn in loader.functions.values():
         if not fn.used:
-            loader.invalid(f"the function {fn.name} is called by no definition of the file", fn.pos)
+            loader.invalid(f"the function {quote(fn.name)} is called by no definition of the file", fn.pos)
     return rules

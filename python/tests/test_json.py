@@ -462,6 +462,17 @@ def test_self_describing_depth_is_the_values() -> None:
         haus.from_haus_json(enveloped("[" * 257 + "]" * 257))
 
 
+def test_json_lines_before_invalid_utf8_are_read_first() -> None:
+    """However the input is cut, and the error is at its place in its line."""
+    data = b'1\n[2]\n{"a": "\xff"}\n'
+    for chunks in ([data], [data[i : i + 1] for i in range(len(data))], [data[:3], data[3:]]):
+        lines = haus.import_json_lines(chunks)
+        assert [next(lines), next(lines)] == [Number("1"), Array((Number("2"),))]
+        with pytest.raises(HausJsonError) as e:
+            next(lines)
+        assert (e.value.code, e.value.line, e.value.column) == ("invalid-utf8", 3, 8)
+
+
 def test_deepest_values_at_the_default_limits() -> None:
     """256 levels, the default limit: as many JSON levels as `Tag { … }` needs, without Python's recursion limit."""
     deep = haus.parse("T { a: " * 255 + "[1]" + " }" * 255)
@@ -517,9 +528,10 @@ def test_deepest_values_at_the_supported_depth() -> None:
         value: object = Tagged("Nil")
         for i in range(512):
             value = Tagged("Cons", (i, value))
+        # Compared as text: `==` of nested dataclasses is Python's own recursion.
         text = t.canonical(value, limits=limits)
-        assert t.parse(text, limits=limits) == value
-        assert t.from_json(t.to_json(value, limits=limits), limits=limits) == value
+        assert t.canonical(t.parse(text, limits=limits), limits=limits) == text
+        assert t.canonical(t.from_json(t.to_json(value, limits=limits), limits=limits), limits=limits) == text
         with pytest.raises(haus.HausSyntaxError, match="deeper than 512"):
             t.parse("Cons(0," + text + ")", limits=limits)
         with pytest.raises(HausEncodeError, match="deeper than 512"):

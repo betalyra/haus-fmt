@@ -32,6 +32,7 @@ from itertools import accumulate
 from threading import Lock
 from typing import TypeAlias
 
+from .._scan import quote_for_message as quote
 from ._charset import TAG_FIRST, TAG_REST, Ranges, contains, intersection, subset
 from ._syntax import PAlt, Pattern, PCapture, PGroup, PLit, PName, PRange, PRep, PSeq
 from ._trampoline import Step, run
@@ -608,11 +609,11 @@ def tag_problem(a: Automaton) -> str | None:
         return "it accepts the empty text"
     for q in _bits(a.targets[a.start]):
         if not subset(a.positions[q], TAG_FIRST):
-            return f"a tag starts with a capital letter A-Z, and it accepts {_sample(a.positions[q])!r} first"
+            return f"a tag starts with a capital letter A-Z, and it accepts '{quote(_sample(a.positions[q]))}' first"
     for q in _bits(reduce(int.__or__, a.targets[: a.start], 0)):
         if not subset(a.positions[q], TAG_REST):
             bad = next(chr(c) for lo, hi in a.positions[q] for c in range(lo, hi + 1) if not contains(TAG_REST, c))
-            return f"a tag has only A-Z, a-z, 0-9 and _, and it accepts {bad!r}"
+            return f"a tag has only A-Z, a-z, 0-9 and _, and it accepts '{quote(bad)}'"
     return None
 
 

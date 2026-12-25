@@ -20,8 +20,9 @@ matchable:
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
-from typing import Generic, NewType, TypeAlias, TypeVar
+from typing import Generic, Never, NewType, SupportsIndex, TypeAlias, TypeVar
 
 from ._scan import NORMALIZED_NUMBER, quote_for_message
 from ._value import Variant
@@ -184,7 +185,9 @@ class Secret(Generic[A]):
     """A value that must not end up in logs (`Secret a`, spec §15): an API key, a password.
 
     `str`, `repr`, f-strings and logging show `<redacted>`; `expose()` gives the value out.
-    Secrets are equal only to themselves, so comparing them reveals nothing either.
+    Secrets are equal only to themselves, so comparing them reveals nothing either, nor does their hash.
+    A copy (`copy`, `dataclasses.asdict`) is a secret too. Pickling one is a `TypeError`: a pickle is
+    data that leaves the program, as JSON is, which has no form for a secret either.
 
         >>> key = Secret("sk-123")
         >>> key, str(key), f"{key}"
@@ -210,3 +213,19 @@ class Secret(Generic[A]):
 
     def __format__(self, spec: str) -> str:
         return _REDACTED
+
+    def __dir__(self) -> list[str]:
+        """Without the attribute that holds the value, which tools that inspect objects would read."""
+        return [name for name in super().__dir__() if name != "_Secret__value"]
+
+    def __copy__(self) -> Secret[A]:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Secret[A]:
+        return Secret(deepcopy(self.__value, memo))
+
+    def __reduce_ex__(self, protocol: SupportsIndex) -> Never:
+        raise TypeError("a Secret isn't pickled, as that would write its value: expose() it to save it on purpose")
+
+    def __getstate__(self) -> Never:
+        self.__reduce_ex__(0)

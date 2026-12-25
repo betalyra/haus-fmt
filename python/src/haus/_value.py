@@ -119,7 +119,7 @@ class Number:
     def to_int(self) -> int:
         """The value as an `int`. Raises `ValueError` unless it is written as an integer."""
         if not self.is_integer_literal():
-            raise ValueError(f"not an integer literal: {self.text}")
+            raise ValueError(f"not an integer literal: {quote_for_message(self.text)}")
         return int(self.text)
 
     def to_decimal(self) -> Decimal:

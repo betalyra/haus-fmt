@@ -16,8 +16,9 @@ import pytest
 
 import haus
 from haus import Limits, Record, String, Value, Variant
+from haus._scan import quote_for_message
 from haus._value import array_unchecked, variant_unchecked
-from haus.schema import compile_schema
+from haus.schema import compile_schema, parse_schema_file
 
 RUNS = 5
 TRIES = 4
@@ -114,6 +115,29 @@ def test_errors_are_found_in_linear_time(name: str) -> None:
     assert_linear(2_000, lambda n: failing(ERROR_CASES[name](n)))
 
 
+STREAM_CASES: dict[str, tuple[str, str]] = {
+    "empty arrays": ("[", "[],"),
+    "small records": ("[", '{ a: "x", b: [1, T(2)] },'),
+    "deep": ("", "[1, "),
+    "deeper than a run skips": ("[", "[[[[[1]]]]],"),
+    "brackets before a comment": ("[", "[ [ [ x /* /* */ */ ] ] ],"),
+    "unclosed strings": ("", '["a\n'),
+    "empty strings": ("[", '"",'),
+}
+
+
+@pytest.mark.parametrize("name", STREAM_CASES)
+def test_the_stream_scanner_is_linear(name: str) -> None:
+    """Finding the commas between values, in one value that never ends: nothing is parsed."""
+    start, unit = STREAM_CASES[name]
+
+    def scanning(n: int) -> Callable[[], object]:
+        chunk = unit * n
+        return lambda: haus.StreamReader().push(start + chunk)
+
+    assert_linear(2_000, scanning)
+
+
 def test_canonical_is_linear() -> None:
     def record(n: int) -> Value:
         return Record({f"key {i}": String("a\tb") for i in range(n)})
@@ -127,6 +151,32 @@ def test_canonical_is_linear() -> None:
 
     assert_linear(5_000, lambda n: (lambda v: lambda: haus.canonical(v))(record(n)))
     assert_linear(1_000, lambda n: (lambda v: lambda: haus.canonical(v))(nested(n)))
+
+
+def test_schema_warnings_are_linear() -> None:
+    """Each warning's line and column come from an index of the lines, not from counting from the start."""
+
+    def compiling(n: int) -> Callable[[], object]:
+        # A long comment before them: each place is far from the start.
+        text = "/*" + "x" * (4_000 * n) + "*/\n" + "".join(f'@since{i}("1") type T{i} = Int\n' for i in range(n))
+        return lambda: parse_schema_file(text).warnings
+
+    assert_linear(250, compiling)
+
+
+def test_a_long_doc_comment_is_linear() -> None:
+    def compiling(n: int) -> Callable[[], object]:
+        return lambda: parse_schema_file("// x\n" * n + "type T = Int")
+
+    assert_linear(20_000, compiling)
+
+
+def test_quoting_a_long_text_costs_what_is_shown() -> None:
+    long = "\x01" * 16_000_000
+    started = time.perf_counter()
+    for _ in range(20):
+        assert quote_for_message(long) == "\\u{1}" * 7 + "…"
+    assert time.perf_counter() - started < 1
 
 
 def test_decode_is_linear() -> None:
@@ -145,6 +195,8 @@ FORMAT_CASES: dict[str, tuple[int, Callable[[int], str]]] = {
     "wide payload": (5_000, lambda n: joined(n, "P(", ")", lambda i: f"Q({i}, R)")),
     "deep nesting": (100, lambda n: "[" * n + "]" * n),
     "deep payloads": (100, lambda n: "Some(" * n + "1" + ")" * n),
+    "deep payloads never on one line": (100, lambda n: "T(1, " * n + "{ a: 1 }" + ")" * n),
+    "deep arrays never on one line": (60, lambda n: "T([1, " * n + "{ a: 1 }" + "])" * n),
     "deep record payloads": (60, lambda n: "T({ a: " * n + "1" + " })" * n),  # two levels each
     "many comments": (2_000, lambda n: joined(n, "[", "]", lambda i: f"/* {i} */ {i} // x\n\n")),
     "stream": (5_000, lambda n: "".join(f"{{ a: [{i}] }},\n" for i in range(n))),

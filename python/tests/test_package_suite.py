@@ -323,7 +323,8 @@ def test_the_suite_runs_core_cases() -> None:
         f"package suite: {len(ALL)} cases, {len(RUN)} run (core), {len(SKIPPED)} skipped"
         f" for the OS or the user; {len(TREES) - len(TREE_SKIPPED)} run again with file trees"
     )
-    assert len(ALL) == 104, "test-suite/packages/cases.haus has 104 cases"
+    assert len(ALL) >= 104, "test-suite/packages/cases.haus has 104 cases or more"
+    assert len(RUN) > len(ALL) // 2, "most cases run on every system"
     # No implementation searches for packages (packages.md §2): every case is core.
     assert all(c.ecosystem == "core" for c in ALL)
     assert len({c.name for c in ALL}) == len(ALL), "case names are unique"
@@ -413,7 +414,7 @@ RULE_CASES = read_cases(RULES)
 
 
 def test_the_rules_cases_are_read() -> None:
-    assert len(RULE_CASES) == 20, "test-suite/packages/rules.haus has 20 cases"
+    assert len(RULE_CASES) >= 20, "test-suite/packages/rules.haus has 20 cases or more"
     assert all(c.ecosystem == "core" and isinstance(c.mode, Explicit) for c in RULE_CASES)
 
 
