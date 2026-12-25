@@ -83,7 +83,7 @@ export interface Cell {
 
 /** The codes of a clean refusal: a limit, never a mistake in the input (spec §17). */
 export const LIMITS: ReadonlySet<string> = new Set([
-  "type-too-deep", "rule-too-large", "schema-too-large", "growing-recursion", "step-budget", "nesting-too-deep", "file-too-large", "too-many-files", "too-many-nodes", "number-too-long", "string-too-long", "value-too-long",
+  "type-too-deep", "rule-too-large", "schema-too-large", "growing-recursion", "step-budget", "nesting-too-deep", "text-too-long", "file-too-large", "too-many-files", "too-many-nodes", "number-too-long", "string-too-long", "value-too-long",
 ])
 
 /** `construct/shape/op`, and the variant. */

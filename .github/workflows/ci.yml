@@ -1115,7 +1115,7 @@ jobs:
           # Check / all-errors mode (spec §14): documents and streams through TypeScript, Rust, Go, Zig and OCaml.
           - { mode: all-errors, run: "node fuzz/src/main.ts --all-errors", pr: 2000, nightly: 50000 }
           # Values built with each binding's constructors, then written (spec §11 "Values built in code").
-          - { mode: build, run: "node fuzz/src/main.ts --build --runners lean,typescript,rust,go,python,jvm,zig,zig-value", pr: 50000, nightly: 1000000 }
+          - { mode: build, run: "node fuzz/src/main.ts --build --runners lean,typescript,rust,go,python,jvm,zig,zig-value,swift", pr: 50000, nightly: 1000000 }
           # Relative imports on file trees with links, through every binding's schema loader (Unix).
           - { mode: imports, run: "node fuzz/src/main.ts --imports", pr: 1500, nightly: 20000 }
           # Text with lone surrogates through the string APIs of TypeScript, Effect, Python and the JVM.
