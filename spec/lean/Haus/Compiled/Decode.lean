@@ -101,14 +101,16 @@ def Op.chars (get : Nat → V) (o : Op) : Nat :=
   | .cmp _ _ _ | .range _ _ _ | .set _ _ => o.operands.foldl (fun n a => max n (len a)) 0
   | _ => 0
 
+/-- An operation done, its steps added up. -/
+def ROp.run (sets : Array PSet) (st : Array V × Nat) (o : ROp) : Array V × Nat :=
+  let (vs, n) := st
+  let n := n + 1 + o.op.chars fun a => vs[a]!
+  let v := o.op.run sets fun a => vs[a]!
+  (vs.set! o.dst v, n)
+
 /-- A condition: its operations in order, each once; whether it holds. -/
 def RCond.run (c : RCond) (sets : Array PSet) (vs : Array V) : DM (Bool × Array V) := do
-  let mut vs := vs
-  let mut n := 0
-  for o in c.ops do
-    n := n + 1 + o.op.chars fun a => vs[a]!
-    let v := o.op.run sets fun a => vs[a]!
-    vs := vs.set! o.dst v
+  let (vs, n) := c.ops.foldl (ROp.run sets) (vs, 0)
   spend (n + c.floats.size)
   let nan := c.floats.any fun a => vs[a]! == .flt .nan
   return (!nan && (vs[c.root]!).isTrue, vs)
@@ -122,15 +124,45 @@ def capVal (w : Array Char) (at_ : Array (Option Nat)) (tag : Nat) (int : Bool) 
   match at_.getD (2 * tag) none, at_.getD (2 * tag + 1) none with
   | some a, some b =>
     let cs := (w.extract a b).toList
-    if int then .int (digitsValue 10 cs) else .text (String.ofList cs) (b - a)
+    if int then .int (digitsValue 10 cs) else .text (String.ofList cs) cs.length
   | _, _ => .absent
+
+/-- What the captures took, put in their places. -/
+def putCaps (w : Array Char) (at_ : Array (Option Nat)) (caps : Array RCap) (vs : Array V) : Array V :=
+  caps.foldl (fun vs x => vs.set! x.dst (capVal w at_ x.tag x.int)) vs
+
+/-- Conditions in order: the message of the first that fails, `dflt` where it has none. -/
+def runConds (sets : Array PSet) (dflt : String) : List RCond → Array V → DM (Option String × Array V)
+  | [], vs => return (none, vs)
+  | c :: cs, vs => do
+    let (ok, vs) ← c.run sets vs
+    if ok then runConds sets dflt cs vs else return (some (c.msg.getD dflt), vs)
+
+/-- Whether an integer capture that took part is out of its range (rules.md §9.2). -/
+def rangeFails (lo hi : Int) : V → Bool
+  | .int v => !(lo ≤ v && v ≤ hi)
+  | _ => false
+
+/-- What is checked after the match of an `is` with the message `msg`, in post-order: the message of the first that fails. -/
+def runChecks (sets : Array PSet) (msg : Option String) (w : Array Char) (at_ : Array (Option Nat)) :
+    List RCheck → Array V → DM (Option String × Array V)
+  | [], vs => return (none, vs)
+  | .range t lo hi :: chs, vs => do
+    spend 1
+    if rangeFails lo hi (capVal w at_ t true) then return (some (msg.getD outOfRange), vs) else runChecks sets msg w at_ chs vs
+  | .conds t caps conds :: chs, vs => do
+    spend 1
+    if (at_.getD (2 * t) none).isNone then runChecks sets msg w at_ chs vs
+    else
+      spend caps.size
+      let (r, vs) ← runConds sets (msg.getD doesNotHold) conds.toList (putCaps w at_ caps vs)
+      if r.isSome then return (r, vs) else runChecks sets msg w at_ chs vs
 
 /-- `s is p` (rules.md §9.2): length first, the match, then the checks in post-order. The message of the first that fails. -/
 def RIs.run (c : RIs) (sets : Array PSet) (vs : Array V) : DM (Option String × Array V) := do
   let .text s len := vs[c.arg]! | return (some (c.msg.getD noMatch), vs)
   spend 1
-  if let some n := c.bound then
-    if len > n then return (some s!"longer than {n} characters", vs)
+  if c.bound.any (len > ·) then return (some s!"longer than {c.bound.getD 0} characters", vs)
   let w := s.toList
   let (at_, n) := c.matcher.run w
   spend n
@@ -138,40 +170,23 @@ def RIs.run (c : RIs) (sets : Array PSet) (vs : Array V) : DM (Option String × 
   | none => return (some (c.msg.getD noMatch), vs)
   | some at_ =>
     let w := w.toArray
-    let mut vs := vs
-    for ch in c.checks do
-      spend 1
-      match ch with
-      | .range t lo hi =>
-        match capVal w at_ t true with
-        | .int v => if !(lo ≤ v && v ≤ hi) then return (some (c.msg.getD outOfRange), vs)
-        | _ => pure ()
-      | .conds t caps conds =>
-        if (at_.getD (2 * t) none).isNone then continue
-        spend caps.size
-        for x in caps do vs := vs.set! x.dst (capVal w at_ x.tag x.int)
-        for cond in conds do
-          let (ok, vs') ← cond.run sets vs
-          vs := vs'
-          if !ok then return (some (cond.msg.getD (c.msg.getD doesNotHold)), vs)
+    let (r, vs) ← runChecks sets c.msg w at_ c.checks.toList vs
+    if r.isSome then return (r, vs)
     spend c.caps.size
-    for x in c.caps do vs := vs.set! x.dst (capVal w at_ x.tag x.int)
-    return (none, vs)
+    return (none, putCaps w at_ c.caps vs)
 
-/-- A clause on the values its binder took: its conditions in source order; the message of the first that fails. -/
-def RClause.run (c : RClause) (sets : Array PSet) (vs : Array V) : DM (Option String) := do
-  let mut vs := vs
-  for it in c.items do
-    match it with
-    | .expr e =>
-      let (ok, vs') ← e.run sets vs
-      vs := vs'
-      if !ok then return some (e.msg.getD doesNotHold)
-    | .is i =>
-      let (r, vs') ← i.run sets vs
-      vs := vs'
-      if r.isSome then return r
-  return none
+/-- The conditions of a clause in source order: the message of the first that fails. -/
+def runItems (sets : Array PSet) : List RItem → Array V → DM (Option String)
+  | [], _ => return none
+  | .expr e :: its, vs => do
+    let (ok, vs) ← e.run sets vs
+    if ok then runItems sets its vs else return some (e.msg.getD doesNotHold)
+  | .is i :: its, vs => do
+    let (r, vs) ← i.run sets vs
+    if r.isSome then return r else runItems sets its vs
+
+/-- A clause on the values its binder took. -/
+def RClause.run (c : RClause) (sets : Array PSet) (vs : Array V) : DM (Option String) := runItems sets c.items.toList vs
 
 /-- A tag clause on a value without payload (rules.md §4.3): as `is` checks a string, without length first. -/
 def TRule.checkTag (r : TRule) (tag : String) : DM (Option String) :=

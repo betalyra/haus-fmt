@@ -176,6 +176,11 @@ inductive PCheck where
   | conds (tag : Nat) (caps : Array (Nat × Option Iv)) (conds : Array PCond)
   deriving Inhabited
 
+/-- The operations of a check (rules.md §7.4), but for those of its conditions. -/
+def PCheck.ops : PCheck → Nat
+  | .range _ _ _ => 1
+  | .conds _ caps _ => 1 + caps.size
+
 def PCheck.shift (n : Nat) : PCheck → PCheck
   | .range t lo hi => .range (t + n) lo hi
   | .conds t caps cs => .conds (t + n) (caps.map fun (t, iv) => (t + n, iv)) cs
@@ -465,18 +470,21 @@ structure CSt where
 
 abbrev Root := Array Nat × Nat
 
+/-- The steps for each character of the arguments, with those of the value `v` (rules.md §7.5). -/
+def addReads (P : Prog) (steps : Std.HashMap Nat Nat) (v : Nat) : Std.HashMap Nat Nat :=
+  match P.vals[v]!.key with
+  | .op o => (o.reads fun a => P.vals[a]!.origin).foldl (fun s a => s.insert a (s.getD a 0 + 1)) steps
+  | _ => steps
+
+/-- `seen` for a program of `n` values: a value made since isn't needed yet. -/
+def growSeen (seen : Array Bool) (n : Nat) : Array Bool := (List.range (n - seen.size)).foldl (fun s _ => s.push false) seen
+
 /-- The values a condition's root needs that nothing before it did: counted, and what they read added up. -/
 def CSt.root (c : CSt) (r : Nat) : RM (Root × CSt) := do
-  let mut seen := c.seen
-  let c := { c with seen := #[] }
-  for _ in [seen.size : c.P.vals.size] do seen := seen.push false
-  let (found, seen') ← segment c.P seen r
-  let origin (a : Nat) : Option Nat := c.P.vals[a]!.origin
-  let mut steps := c.steps
-  for v in found do
-    if let .op o := c.P.vals[v]!.key then
-      for a in o.reads origin do steps := steps.insert a (steps.getD a 0 + 1)
-  return ((found, r), { c with seen := seen', steps, ops := c.ops + found.size })
+  let { P, caps, seen, ops, steps } := c
+  let (found, seen) ← segment P (growSeen seen P.vals.size) r
+  let steps := found.foldl (addReads P) steps
+  return ((found, r), { P, caps, seen, ops := ops + found.size, steps })
 
 /-- A named pattern's conditions, for one use of it: its captures are new values. -/
 structure UseConds where
@@ -492,40 +500,97 @@ inductive UCheck where
 
 /-- The value of a new capture. -/
 def CSt.cap (c : CSt) (iv : Option Iv) (origin : Option Nat) : Nat × CSt :=
-  let (v, P) := c.P.add { key := .cap c.caps, iv, origin := if iv.isSome then none else origin }
-  (v, { c with P, caps := c.caps + 1 })
+  let { P, caps, seen, ops, steps } := c
+  let (v, P) := P.add { key := .cap caps, iv, origin := if iv.isSome then none else origin }
+  (v, { P, caps := caps + 1, seen, ops, steps })
+
+/-- New captures, with the interval of each integer one: their values after `vs`. -/
+def CSt.addCaps (origin : Option Nat) : List (Option Iv) → CSt → Array Nat → Array Nat × CSt
+  | [], c, vs => (vs, c)
+  | iv :: ivs, c, vs => let (v, c) := c.cap iv origin; c.addCaps origin ivs (vs.push v)
+
+/-- The conditions of one use of a named pattern, compiled; `slots` are the values of its captures. -/
+def useConds (slots : Array Nat) (unit off : Nat) : List PCond → CSt → Calls → Array (Root × Option String) →
+    RM (Array (Root × Option String) × CSt)
+  | [], c, _, roots => return (roots, c)
+  | pc :: pcs, c, calls, roots => do
+    let { P, caps, seen, ops, steps } := c
+    let (r, P, calls) ← valueOf P calls pc.body pc.free slots unit off (counted := false)
+    let (root, c) ← CSt.root { P, caps, seen, ops, steps } r
+    useConds slots unit off pcs c calls (roots.push (root, pc.msg))
 
 /-- The checks of a use, their conditions compiled into the clause's program; their entries are the use's, charged before. -/
-def useChecks (c : CSt) (checks : Array PCheck) (origin : Option Nat) (unit off : Nat) : RM (Array UCheck × CSt) := do
-  let mut c := c
-  let mut out : Array UCheck := #[]
-  for ch in checks do
+def useChecks (origin : Option Nat) (unit off : Nat) : List PCheck → CSt → Array UCheck → RM (Array UCheck × CSt)
+  | [], c, out => return (out, c)
+  | .range t lo hi :: chs, c, out => do
     tick
-    match ch with
-    | .range t lo hi => out := out.push (.range t lo hi)
-    | .conds t caps conds =>
-      let mut slots : Array Nat := #[]
-      let mut cs : Array (Nat × Bool × Nat) := #[]
-      for (tag, iv) in caps do
-        let (v, c') := c.cap iv origin
-        c := c'
-        slots := slots.push v
-        cs := cs.push (tag, iv.isSome, v)
-      let mut calls : Calls := {}
-      let mut roots : Array (Root × Option String) := #[]
-      for pc in conds do
-        let (r, P, calls') ← valueOf c.P calls pc.body pc.free slots unit off (counted := false)
-        calls := calls'
-        let (root, c') ← { c with P }.root r
-        c := c'
-        roots := roots.push (root, pc.msg)
-      out := out.push (.conds { tag := t, caps := cs, conds := roots })
-  return (out, c)
+    useChecks origin unit off chs c (out.push (.range t lo hi))
+  | .conds t caps conds :: chs, c, out => do
+    tick
+    let (slots, c) := c.addCaps origin (caps.toList.map (·.2)) #[]
+    let (roots, c) ← useConds slots unit off conds.toList c {} #[]
+    let own := (caps.zip slots).map fun ((tag, iv), v) => (tag, iv.isSome, v)
+    useChecks origin unit off chs c (out.push (.conds { tag := t, caps := own, conds := roots }))
 
 /-- What a clause's items are before the values are renumbered. -/
 inductive CItem' where
   | is (arg : Nat) (built : Built) (bound : Option Nat) (checks : Array UCheck) (caps : Array (Nat × Bool × Nat)) (msg : Option String)
   | expr (root : Root) (floats : Array Nat) (msg : Option String)
+
+/-- The values a clause needs so far: the place of each, and what each place starts with. -/
+structure Placed where
+  place : Std.HashMap Nat Nat := {}
+  init : Array V := #[]
+  deriving Inhabited
+
+/-- The place of a value. -/
+def Placed.at (p : Placed) (v : Nat) : Nat := p.place.getD v 0
+
+/-- A place for the value `v`, if it has none: it starts with the value of a literal. -/
+def Placed.put (vals : Array VInfo) (p : Placed) (v : Nat) : Placed :=
+  if p.place.contains v then p
+  else { place := p.place.insert v p.init.size, init := p.init.push (vals[v]!.const.getD .absent) }
+
+/-- The operation `v` renumbered, after `ops`; none for one that is worked out when the schema is loaded. -/
+def Placed.op (vals : Array VInfo) (st : Placed × Array ROp) (v : Nat) : Placed × Array ROp :=
+  if vals[v]!.const.isSome then st
+  else match vals[v]!.key with
+    | .op o =>
+      let p := (o.operands.foldl (Placed.put vals) st.1).put vals v
+      (p, st.2.push { dst := p.at v, op := o.map p.at })
+    | _ => st
+
+/-- A condition renumbered. -/
+def Placed.cond (vals : Array VInfo) (p : Placed) (r : Root) (msg : Option String) (floats : Array Nat) : Placed × RCond :=
+  let (p, ops) := r.1.foldl (Placed.op vals) (p.put vals r.2, #[])
+  (p, { ops, root := p.at r.2, msg, floats := floats.map p.at })
+
+/-- The conditions of a named pattern renumbered. -/
+def Placed.conds (vals : Array VInfo) (p : Placed) (cs : Array (Root × Option String)) : Placed × Array RCond :=
+  cs.foldl (fun (p, out) (r, msg) => let (p, rc) := p.cond vals r msg #[]; (p, out.push rc)) (p, #[])
+
+/-- Captures renumbered. -/
+def Placed.caps (vals : Array VInfo) (p : Placed) (cs : Array (Nat × Bool × Nat)) : Placed × Array RCap :=
+  let p := cs.foldl (fun p (_, _, v) => p.put vals v) p
+  (p, cs.map fun (tag, int, v) => { tag, int, dst := p.at v })
+
+/-- A check of a match renumbered. -/
+def Placed.check (vals : Array VInfo) (st : Placed × Array RCheck) : UCheck → Placed × Array RCheck
+  | .range t lo hi => (st.1, st.2.push (.range t lo hi))
+  | .conds u =>
+    let (p, caps) := st.1.caps vals u.caps
+    let (p, conds) := p.conds vals u.conds
+    (p, st.2.push (.conds u.tag caps conds))
+
+/-- A condition of a clause renumbered: a match takes the next of the matchers. -/
+def Placed.item (vals : Array VInfo) (st : Placed × List Matcher × Array RItem) : CItem' → Placed × List Matcher × Array RItem
+  | .expr r floats msg =>
+    let (p, rc) := st.1.cond vals r msg floats
+    (p, st.2.1, st.2.2.push (.expr rc))
+  | .is arg _ bound checks caps msg =>
+    let (p, cs) := checks.foldl (Placed.check vals) (st.1, #[])
+    let (p, caps) := p.caps vals caps
+    (p, st.2.1.tail, st.2.2.push (.is { arg := p.at arg, matcher := st.2.1.headD default, bound, checks := cs, caps, msg }))
 
 /--
 The clause as it runs: only the values its conditions need, renumbered from
@@ -533,56 +598,11 @@ The clause as it runs: only the values its conditions need, renumbered from
 -/
 def finish (c : CSt) (items : Array CItem') (matchers : Array Matcher) (names : Array Nat) (takes : (Nat → Nat) → Takes) :
     RM RClause := do
-  let mut place : Std.HashMap Nat Nat := {}
-  let mut init : Array V := #[]
+  tick items.size
   let vals := c.P.vals
-  let put (st : Std.HashMap Nat Nat × Array V) (v : Nat) : Std.HashMap Nat Nat × Array V :=
-    if st.1.contains v then st else (st.1.insert v st.2.size, st.2.push (vals[v]!.const.getD .absent))
-  for v in names do (place, init) := put (place, init) v
-  let rootOf (st : Std.HashMap Nat Nat × Array V) (r : Root) (msg : Option String) (floats : Array Nat) :
-      (Std.HashMap Nat Nat × Array V) × RCond := Id.run do
-    let mut st := put st r.2
-    let mut ops : Array ROp := #[]
-    for v in r.1 do
-      if vals[v]!.const.isSome then continue
-      if let .op o := vals[v]!.key then
-        for a in o.operands do st := put st a
-        st := put st v
-        let m := st.1
-        ops := ops.push { dst := m.getD v 0, op := o.map fun a => m.getD a 0 }
-    return (st, { ops, root := st.1.getD r.2 0, msg, floats })
-  let mut out : Array RItem := #[]
-  let mut k := 0
-  for it in items do
-    tick
-    match it with
-    | .expr r floats msg =>
-      let ((p, i), rc) := rootOf (place, init) r msg floats
-      place := p; init := i
-      let m := place
-      out := out.push (.expr { rc with floats := floats.map fun v => m.getD v 0 })
-    | .is arg _ bound checks caps msg =>
-      let mut cs : Array RCheck := #[]
-      for ch in checks do
-        match ch with
-        | .range t lo hi => cs := cs.push (.range t lo hi)
-        | .conds u =>
-          for (_, _, v) in u.caps do (place, init) := put (place, init) v
-          let mut conds : Array RCond := #[]
-          for (r, msg) in u.conds do
-            tick
-            let ((p, i), rc) := rootOf (place, init) r msg #[]
-            place := p; init := i
-            conds := conds.push rc
-          let m := place
-          cs := cs.push (.conds u.tag (u.caps.map fun (tag, int, v) => { tag, int, dst := m.getD v 0 }) conds)
-      for (_, _, v) in caps do (place, init) := put (place, init) v
-      let m := place
-      out := out.push (.is { arg := m.getD arg 0, matcher := matchers[k]!, bound, checks := cs, msg,
-                             caps := caps.map fun (tag, int, v) => { tag, int, dst := m.getD v 0 } })
-      k := k + 1
-  let m := place
-  return { init, items := out, ops := c.ops, takes := takes fun v => m.getD v 0 }
+  let p := names.foldl (Placed.put vals) {}
+  let (p, _, out) := items.foldl (Placed.item vals) (p, matchers.toList, #[])
+  return { init := p.init, items := out, ops := c.ops, takes := takes p.at }
 
 /-! ## Length first (rules.md §9.2) -/
 
@@ -636,39 +656,58 @@ def loadChars (env : Env) (items : Array CItem) (off : Nat) : RM CharSet := do
   tick runs
   return mergeRuns (parts.toList.flatten)
 
-def loadFn (env : Env) (name : String) (off : Nat) (params : Array String) (body : Exp) : RM Nat := do
-  let mut slots : Std.HashMap String Nat := {}
-  for p in params do
+/-- The parameters of a function by their names, the `i`-th and those after it: distinct (rules.md §6.4). -/
+def bindParams (unit off : Nat) : List String → Std.HashMap String Nat → Nat → RM (Std.HashMap String Nat)
+  | [], slots, _ => return slots
+  | p :: ps, slots, i => do
     tick
-    need (!slots.contains p) env.unit off s!"the parameter {p} is named twice"
-    slots := slots.insert p slots.size
+    need (!slots.contains p) unit off s!"the parameter {p} is named twice"
+    bindParams unit off ps (slots.insert p i) (i + 1)
+
+def loadFn (env : Env) (name : String) (off : Nat) (params : Array String) (body : Exp) : RM Nat := do
+  let slots ← bindParams env.unit off params.toList {} 0
   let (body, weight) ← resolveExp { slots, fns := env.fns, inFn := true } body env.unit off
   modifyGet fun s => (s.data.fns.size, { s with data := { s.data with fns := s.data.fns.push { name, off, arity := params.size, body, weight } } })
 
 def condTexts (cs : Array Cond) : Array String := cs.filterMap (·.msg)
 
 /-- The captures of a pattern as slots of a condition. -/
-def capSlots (caps : Array Cap) : Array Slot :=
-  caps.map fun c => { name := c.name, kind := if c.range.isSome then .int else .text, capture := true, present := c.present }
+def capSlot (c : Cap) : Slot := { name := c.name, kind := if c.range.isSome then .int else .text, capture := true, present := c.present }
+
+/-- The names bound so far, each with its slot, and every name that is taken. -/
+structure Names where
+  slots : Array Slot := #[]
+  names : Std.HashMap String Nat := {}
+  taken : Std.HashSet String := {}
+  deriving Inhabited
+
+/-- A name more. -/
+def Names.bind (k : Names) (name : String) (s : Slot) : Names :=
+  let { slots, names, taken } := k
+  { names := names.insert name slots.size, slots := slots.push s, taken }
+
+/-- The captures of a pattern bound, which `scopePat` found distinct from every name before them. -/
+def Names.caps (k : Names) (caps : Array Cap) (taken : Std.HashSet String) : Names :=
+  { caps.foldl (fun (k : Names) c => k.bind c.name (capSlot c)) k with taken }
+
+/-- The conditions of a named pattern, in scope and with their kinds, each with its nodes as written. -/
+def patConds (env : Env) (k : Names) : List Cond → Array (PCond × Nat) → RM (Array (PCond × Nat))
+  | [], cs => return cs
+  | c :: conds, cs => match c.body with
+    | .is _ _ => badRule env.unit c.off "is stands only on a bound String argument, not in a named pattern's where"
+    | .expr e => do
+      let (b, weight) ← resolveExp { slots := k.names, fns := env.fns } e env.unit c.off
+      let (kd, free) ← kindOf b k.slots env.unit c.off
+      need (kd == .bool) env.unit c.off "a condition that isn't true or false"
+      patConds env k conds (cs.push ({ body := b, free, msg := c.msg }, weight))
 
 def capIv (r : Option (Int × Int)) : Option Iv := r.map fun (a, b) => ⟨a, b⟩
 
 /-- A named pattern (rules.md §8.2), as if it were used alone. -/
 def loadPat (env : Env) (off : Nat) (body : Pat) (conds : Array Cond) : RM (PDef × Use) := do
   -- 2. Scope and kinds.
-  let (facts, caps, _) ← scopePat env body {} off
-  let slots := capSlots caps
-  let mut names : Std.HashMap String Nat := {}
-  for c in caps do names := names.insert c.name names.size
-  let mut cs : Array (PCond × Nat) := #[]
-  for c in conds do
-    match c.body with
-    | .is _ _ => badRule env.unit c.off "is stands only on a bound String argument, not in a named pattern's where"
-    | .expr e =>
-      let (b, weight) ← resolveExp { slots := names, fns := env.fns } e env.unit c.off
-      let (k, free) ← kindOf b slots env.unit c.off
-      need (k == .bool) env.unit c.off "a condition that isn't true or false"
-      cs := cs.push ({ body := b, free, msg := c.msg }, weight)
+  let (facts, caps, taken) ← scopePat env body {} off
+  let cs ← patConds env (Names.caps {} caps taken) conds.toList #[]
   textsOk (condTexts conds) env.unit off
   -- 3. Size.
   let f := facts.back!
@@ -758,7 +797,8 @@ def bindersOf (T : Types) (unit off : Nat) : Nat → Binder → Array Nat → Li
           | .name x => acc := acc.push { name := x, path := path ++ [i, 0], through := through ++ [none], kind := .text, reads := true }
           | .skip => pure ()
           | .bind _ => no
-        | .named e #[] =>
+        | .named e as =>
+          if !as.isEmpty then no
           let d := T.defs[e]!
           let .variant true cases _ := T.shapes[d.root]! | no
           if !d.direct || cases.size != 1 || cases[0]!.tag != b.tag then no
@@ -848,49 +888,45 @@ structure KClause where
   items : Array KItem
   deriving Inhabited
 
+/-- The names of a clause's binder, distinct, and which of them are floats. -/
+def bindArgs (unit off : Nat) : List Bound → Names → Std.HashMap String Nat → RM (Names × Std.HashMap String Nat)
+  | [], k, floats => return (k, floats)
+  | b :: bs, k, floats => do
+    if k.names.contains b.name then badRule unit off s!"{b.name} is bound twice"
+    let floats := if b.kind == .cmp .f32 || b.kind == .cmp .f64 then floats.insert b.name k.slots.size else floats
+    let k := k.bind b.name { name := b.name, kind := b.kind }
+    bindArgs unit off bs { k with taken := k.taken.insert b.name } floats
+
+/-- The conditions of a case clause, in scope and with their kinds; `all` are all of them. -/
+def kindConds (env : Env) (all : Array Cond) (floats : Std.HashMap String Nat) : List Cond → Names → Array KItem → RM (Array KItem)
+  | [], _, items => return items
+  | cd :: conds, k, items => do
+    tick
+    match cd.body with
+    | .is x p =>
+      let some a := k.names.get? x | badRule env.unit cd.off s!"{x} is not bound"
+      let s := k.slots[a]!
+      if s.capture || s.kind != .text then badRule env.unit cd.off "is stands only on a bound String argument"
+      let (facts, caps, taken) ← scopePat env p k.taken cd.off
+      let f := facts.back!
+      kindConds env all floats conds (k.caps caps taken)
+        (items.push (.is a p f caps (Len.min f.bound (wholeBound p all)) cd.msg cd.off))
+    | .expr e =>
+      let (b, weight) ← resolveExp { slots := k.names, fns := env.fns } e env.unit cd.off
+      let (kd, free) ← kindOf b k.slots env.unit cd.off
+      if kd != .bool then badRule env.unit cd.off "a condition that isn't true or false"
+      let fs := if floats.isEmpty then #[] else (namesIn e).toArray.filterMap floats.get?
+      kindConds env all floats conds k (items.push (.expr b free weight fs cd.msg cd.off))
+
 /-- Step 2 of a clause, scope and kinds (rules.md §8.2). -/
 def kindClause (env : Env) (c : Clause) (bs : Array Bound) : RM (Array KItem) := do
-  let unit := env.unit
-  let badAt {α : Type} (off : Nat) (reason : String) : RM α := badRule unit off reason
   match c with
   | .tag p msg off =>
     let (facts, caps, _) ← scopePat env p {} off
     return #[.is 0 p facts.back! caps none msg off]
   | .case _ conds off =>
-    let mut slots : Array Slot := #[]
-    let mut names : Std.HashMap String Nat := {}
-    let mut bound : Std.HashSet String := {}
-    let mut floats : Std.HashMap String Nat := {}
-    for b in bs do
-      if names.contains b.name then badAt off s!"{b.name} is bound twice"
-      if b.kind == .cmp .f32 || b.kind == .cmp .f64 then floats := floats.insert b.name slots.size
-      names := names.insert b.name slots.size
-      bound := bound.insert b.name
-      slots := slots.push { name := b.name, kind := b.kind }
-    let mut items : Array KItem := #[]
-    for cd in conds do
-      tick
-      match cd.body with
-      | .is x p =>
-        let some a := names.get? x | badAt cd.off s!"{x} is not bound"
-        let s := slots[a]!
-        if s.capture || s.kind != .text then badAt cd.off "is stands only on a bound String argument"
-        let (facts, caps, bound') ← scopePat env p bound cd.off
-        bound := bound'
-        for (c, s) in caps.zip (capSlots caps) do
-          names := names.insert c.name slots.size
-          slots := slots.push s
-        let f := facts.back!
-        items := items.push (.is a p f caps (Len.min f.bound (wholeBound p conds)) cd.msg cd.off)
-      | .expr e =>
-        let (b, weight) ← resolveExp { slots := names, fns := env.fns } e unit cd.off
-        let (kd, free) ← kindOf b slots unit cd.off
-        if kd != .bool then badAt cd.off "a condition that isn't true or false"
-        let mut fs : Array Nat := #[]
-        if !floats.isEmpty then
-          for x in namesIn e do if let some a := floats.get? x then fs := fs.push a
-        items := items.push (.expr b free weight fs cd.msg cd.off)
-    return items
+    let (k, floats) ← bindArgs env.unit off bs.toList {} {}
+    kindConds env conds floats conds.toList k #[]
 
 /-- A clause compiled: its program, its conditions, the places of the names its binder binds, and the first integer that doesn't fit. -/
 structure SClause extends KClause where
@@ -917,17 +953,15 @@ def sizeItem (env : Env) (isTag : Bool) (sz : SizeSt) : KItem → RM SizeSt
     let (ranges, e, _) ← sizePat env facts caps off
     if st.ops + facts.ops + 1 > maxOps then tooLarge unit off s!"more than {maxOps} operations for one value"
     let B ← buildPat env p ranges
-    let mut st := { st with ops := st.ops + facts.ops + 1 }
-    let mut slots := slots
-    let mut own : Array (Nat × Bool × Nat) := #[]
-    for h : i in [0:caps.size] do
-      let (v, st') := st.cap (capIv (ranges.getD i none)) (some a)
-      st := st'
-      slots := slots.push v
-      own := own.push (B.caps[i]!, caps[i].range.isSome, v)
-    let (checks, st') ← useChecks st B.checks (some a) unit off
+    -- The operations counted before are those that are there: `outOfFuel`, which never comes, would say that they aren't.
+    if B.checks.foldl (fun n ch => n + ch.ops) caps.size > facts.ops then
+      throw { code := .outOfFuel, reason := "operations of a match", unit, off }
+    let st := { st with ops := st.ops + facts.ops + 1 }
+    let (vs, st) := st.addCaps (some a) ((List.range caps.size).map fun i => capIv (ranges.getD i none)) #[]
+    let own := (caps.zip vs).mapIdx fun i (c, v) => (B.caps[i]!, c.range.isSome, v)
+    let (checks, st) ← useChecks (some a) unit off B.checks.toList st #[]
     let out := out.push (.is slots[a]! B bound checks own msg)
-    return { unfit := unfit <|> e, st := st', slots, calls, out }
+    return { unfit := unfit <|> e, st, slots := slots ++ vs, calls, out }
   | .expr b free weight fs msg off => do
     let unit := env.unit
     let { unfit, st, slots, calls, out } := sz
@@ -937,27 +971,33 @@ def sizeItem (env : Env) (isTag : Bool) (sz : SizeSt) : KItem → RM SizeSt
     let out := out.push (.expr root (fs.map fun a => slots[a]!) msg)
     return { unfit, st := { st with ops := st.ops + fs.size }, slots, calls, out }
 
+/-- The names a binder binds, as values of the program from the `i`-th argument on. -/
+def argVals : List Bound → Nat → Prog → Array Nat → Array Nat × Prog
+  | [], _, P, vs => (vs, P)
+  | b :: bs, i, P, vs =>
+    let (v, P) := P.add { key := .arg i, iv := b.iv, origin := if b.reads then some i else none }
+    argVals bs (i + 1) P (vs.push v)
+
+/-- What a clause starts from: the names of its binder, or the tag, as its one text. -/
+def Clause.args (c : Clause) (bs : Array Bound) : List Bound := match c with
+  | .case _ _ _ => bs.toList
+  | .tag _ _ _ => [{ name := "", path := [], through := [], kind := .text, reads := true }]
+
+/-- The conditions of a clause in source order. -/
+def sizeItems (env : Env) (isTag : Bool) (tdOff : Nat) : List KItem → SizeSt → RM SizeSt
+  | [], sz => return sz
+  | it :: its, sz => do
+    tick
+    let sz ← sizeItem env isTag sz it
+    if sz.st.ops > maxOps then tooLarge env.unit tdOff s!"more than {maxOps} operations for one value"
+    sizeItems env isTag tdOff its sz
+
 /-- Step 3 of a clause, its size (rules.md §7.2, §8.2): every cost charged before its work, its program compiled. -/
 def sizeClause (env : Env) (tdOff : Nat) (kc : KClause) : RM SClause := do
   let { clause := c, binds := bs, items } := kc
   let nested := match c with | .case b _ _ => nestedCount 130 b | .tag _ _ _ => 0
-  let mut st : CSt := { ops := nested }
-  let mut slots : Array Nat := #[]
-  for h : i in [0:bs.size] do
-    let (v, P) := st.P.add { key := .arg i, iv := bs[i].iv, origin := if bs[i].reads then some i else none }
-    st := { st with P }
-    slots := slots.push v
-  let isTag := c matches .tag _ _ _
-  if isTag then
-    let (v, P) := st.P.add { key := .arg 0, origin := some 0 }
-    st := { st with P }
-    slots := slots.push v
-  let named := slots
-  let mut sz : SizeSt := { st, slots }
-  for it in items do
-    tick
-    sz ← sizeItem env isTag sz it
-    if sz.st.ops > maxOps then tooLarge env.unit tdOff s!"more than {maxOps} operations for one value"
+  let (named, P) := argVals (c.args bs) 0 {} #[]
+  let sz ← sizeItems env (c matches .tag _ _ _) tdOff items.toList { st := { P, ops := nested }, slots := named }
   return { clause := c, binds := bs, items, st := sz.st, out := sz.out, named, unfit := sz.unfit <|> sz.st.P.unfit }
 
 /-- Step 5 of a clause (rules.md §8.2): its automata, its matchers, the steps for each character of its arguments, and the widths of its uses. -/

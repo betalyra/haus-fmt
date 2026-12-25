@@ -214,38 +214,35 @@ theorem kindClause_ok {env : Env} {c : Clause} {bs : Array Bound} {s s' : LoadSt
     exact ⟨_, _, _, _, _, _, _, h1, rfl⟩
   | case b conds off =>
     simp only [kindClause] at h
-    obtain ⟨_, _, _, h⟩ := bind_ok h
-    obtain ⟨st, t, h1, h⟩ := bind_ok h
-    obtain ⟨rfl, -⟩ := pure_ok h
-    refine forIn_array_inv (Inv := fun pre (st : Array Slot × Std.HashMap String Nat × Std.HashSet String × Array KItem) =>
-      KindsOk env pre st.2.2.2) ?_ ⟨rfl, by simp [itemUses]⟩ h1
-    intro pre cd st s r s' hi hr
-    obtain ⟨_, _, _, hr⟩ := bind_ok hr
-    cases hb : cd.body with
-    | is x p =>
-      simp only [hb] at hr
-      have hc : cd.pattern? = some p := by simp only [Cond.pattern?, hb]
-      cases hn : st.2.1.get? x with
-      | none => simp only [hn] at hr; exact (badRule_bind hr).elim
-      | some a =>
-        simp only [hn] at hr
-        replace hr := badRule_ite hr
-        obtain ⟨⟨facts, caps, bound'⟩, _, h2, hr⟩ := bind_ok hr
+    obtain ⟨⟨k, floats⟩, t, _, h⟩ := bind_ok h
+    have key : ∀ (cs pre : List Cond) (k : Names) (its : Array KItem) (t : LoadSt FileSt), KindsOk env pre its →
+        kindConds env conds floats cs k its t = .ok items s' → KindsOk env (pre ++ cs) items := by
+      intro cs
+      induction cs with
+      | nil => intro pre k its t hi hr; obtain ⟨rfl, -⟩ := pure_ok hr; simpa using hi
+      | cons cd cs ih =>
+        intro pre k its t hi hr
+        rw [show pre ++ cd :: cs = pre ++ [cd] ++ cs by simp]
+        unfold kindConds at hr
         obtain ⟨_, _, _, hr⟩ := bind_ok hr
-        obtain ⟨rfl, -⟩ := pure_ok hr
-        exact ⟨_, rfl, hi.is hc rfl ⟨_, _, _, _, _, _, _, h2, rfl⟩⟩
-    | expr e =>
-      simp only [hb] at hr
-      have hc : cd.pattern? = none := by simp only [Cond.pattern?, hb]
-      obtain ⟨_, _, _, hr⟩ := bind_ok hr
-      obtain ⟨_, _, _, hr⟩ := bind_ok hr
-      replace hr := badRule_ite hr
-      split at hr
-      · obtain ⟨_, _, _, hr⟩ := bind_ok hr
-        obtain ⟨rfl, -⟩ := pure_ok hr
-        exact ⟨_, rfl, hi.expr hc rfl⟩
-      · obtain ⟨rfl, -⟩ := pure_ok hr
-        exact ⟨_, rfl, hi.expr hc rfl⟩
+        cases hb : cd.body with
+        | is x p =>
+          simp only [hb] at hr
+          have hc : cd.pattern? = some p := by simp only [Cond.pattern?, hb]
+          cases hn : k.names.get? x with
+          | none => simp only [hn] at hr; cases hr
+          | some a =>
+            simp only [hn] at hr
+            replace hr := badRule_ite hr
+            obtain ⟨⟨facts, caps, bound'⟩, _, h2, hr⟩ := bind_ok hr
+            exact ih _ _ _ _ (hi.is hc rfl ⟨_, _, _, _, _, _, _, h2, rfl⟩) hr
+        | expr e =>
+          simp only [hb] at hr
+          have hc : cd.pattern? = none := by simp only [Cond.pattern?, hb]
+          obtain ⟨_, _, _, hr⟩ := bind_ok hr
+          obtain ⟨_, _, _, hr⟩ := bind_ok hr
+          exact ih _ _ _ _ (hi.expr hc rfl) (badRule_ite hr)
+    exact key conds.toList [] k #[] t ⟨rfl, by simp [itemUses]⟩ h
 
 theorem sizeItem_ok {env : Env} {isTag : Bool} {sz sz' : SizeSt} {it : KItem} {s s' : LoadSt FileSt}
     (h : sizeItem env isTag sz it s = .ok sz' s') : ∀ x, it.use? = some x → Paid x := by
@@ -274,34 +271,27 @@ theorem tooLarge_ite {σ α β : Type} {c : Prop} [Decidable c] {unit off : Nat}
 
 theorem sizeClause_ok {env : Env} {tdOff : Nat} {kc : KClause} {s s' : LoadSt FileSt} {sc : SClause}
     (h : sizeClause env tdOff kc s = .ok sc s') : ∀ x ∈ itemUses kc.items.toList, Paid x := by
-  have key : ∀ {b b' : SizeSt} {isTag : Bool} {s s' : LoadSt FileSt}, (forIn kc.items b fun it sz => do
-        tick
-        let sz ← sizeItem env isTag sz it
-        if sz.st.ops > maxOps then do
-          tooLarge env.unit tdOff s!"more than {maxOps} operations for one value"
-          pure (ForInStep.yield sz)
-        else pure (ForInStep.yield sz)) s = .ok b' s' → ∀ x ∈ itemUses kc.items.toList, Paid x := by
-    intro b b' isTag s s' hr
-    refine forIn_array_inv (Inv := fun pre _ => ∀ x ∈ itemUses pre, Paid x) ?_ (by simp [itemUses]) hr
-    intro pre it b s r s' hi hr
-    obtain ⟨_, _, _, hr⟩ := bind_ok hr
-    obtain ⟨sz, _, h1, hr⟩ := bind_ok hr
-    obtain ⟨rfl, -⟩ := pure_ok (tooLarge_ite hr)
-    refine ⟨sz, rfl, fun x hx => ?_⟩
-    rw [itemUses_append] at hx
-    rcases List.mem_append.mp hx with hx | hx
-    · exact hi x hx
-    · simp only [itemUses, List.mem_filterMap, List.mem_singleton] at hx
-      obtain ⟨y, hy, hu⟩ := hx
-      exact sizeItem_ok h1 x (hy ▸ hu)
-  obtain ⟨c, bs, items⟩ := kc
-  simp only [sizeClause] at h
-  obtain ⟨_, _, _, h⟩ := bind_ok h
-  split at h
-  · obtain ⟨_, _, h1, _⟩ := bind_ok h
-    exact key h1
-  · obtain ⟨_, _, h1, _⟩ := bind_ok h
-    exact key h1
+  have key : ∀ (its : List KItem) {b b' : SizeSt} {isTag : Bool} {s s' : LoadSt FileSt}, sizeItems env isTag tdOff its b s = .ok b' s' →
+      ∀ x ∈ itemUses its, Paid x := by
+    intro its
+    induction its with
+    | nil => intro b b' isTag s s' _ x hx; simp [itemUses] at hx
+    | cons it its ih =>
+      intro b b' isTag s s' hr x hx
+      unfold sizeItems at hr
+      obtain ⟨_, _, _, hr⟩ := bind_ok hr
+      obtain ⟨sz, _, h1, hr⟩ := bind_ok hr
+      have h2 := tooLarge_ite hr
+      rw [show it :: its = [it] ++ its from rfl, itemUses_append] at hx
+      rcases List.mem_append.mp hx with hx | hx
+      · simp only [itemUses, List.mem_filterMap, List.mem_singleton] at hx
+        obtain ⟨y, hy, hu⟩ := hx
+        exact sizeItem_ok h1 x (hy ▸ hu)
+      · exact ih h2 x hx
+  unfold sizeClause at h
+  dsimp only at h
+  obtain ⟨_, _, h1, _⟩ := bind_ok h
+  exact key _ h1
 
 /-- Each clause has its binder's names. -/
 theorem placeRule_size {T : Types} {unit k : Nat} {td : TypeDef} {r : Rule} {s s' : LoadSt FileSt} {binds : Array (Array Bound)}

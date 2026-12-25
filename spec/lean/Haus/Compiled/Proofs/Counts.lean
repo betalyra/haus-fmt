@@ -901,7 +901,6 @@ theorem loadPat_ok {env : Env} {named : Array PTree} (he : EnvOk env named) {off
   obtain ⟨_, _, _, h⟩ := bind_ok h
   obtain ⟨_, _, _, h⟩ := bind_ok h
   obtain ⟨_, _, _, h⟩ := bind_ok h
-  obtain ⟨_, _, _, h⟩ := bind_ok h
   obtain ⟨⟨ranges, unfit, own⟩, _, h2, h⟩ := bind_ok h
   dsimp only at h
   obtain ⟨_, _, _, h⟩ := bind_ok h

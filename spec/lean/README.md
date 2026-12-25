@@ -161,16 +161,22 @@ imports. A schema that doesn't load is `error CODE`.
 | `loadRules_counts`, `loadRule_counts`, `use_counts` (Proofs/FileCounts, Counts) | For a file whose rules load, `N`, `P` and `R` of every use (of its named patterns and of its rules' clauses) are those of the pattern's expansion with its named patterns inlined; the core that is built has `P` positions with `R` runs |
 | `mergeRuns_spec`, `maximal_unique` (Proofs/Runs) | A character set defined has the maximal runs of what it holds, and there is one such list |
 | `buildPat_same`, `patAuto_expansion`, `run_expansion` (Proofs/Expansion) | The core that is built has the readings of the expansion as `rules.md` §5.5 writes it, so the verdict on ambiguity and the matcher's answer are those of §5.5 |
+| `loadRules_means`, `loadRule_means` (Proofs/RuleMeaning) | For a file whose rules load, each clause of each rule, as it runs, decides what its conditions say as they are written (`mItems`), with every function call written out as the function's body with its arguments (`Exp.inl`, `callsOf`): sharing equal calls and operations, working out what is made of literals, leaving out what no condition needs and renumbering the rest change no result. Its 64-bit check accepts a clause exactly when it accepts each of these conditions written out (`MItem.Fits`), those of the named patterns it uses included |
+| `clause_ok`, `items_run` (Proofs/Clause, Running) | The same for one clause, with its steps: at most the operations counted when it was loaded, the steps of its matches, and one for each character that an operation it needs reads |
+| `valueOf_ok` (Proofs/Compile), `kindOf_ok` (Kinds), `resolveExp_ok` (Resolved) | The parts: a condition's value in the program is the condition with its calls written out, in value, interval and kind; the kinds of a function, found at its first call, are those of its body |
+| `condition_intsFit`, `eval_iv`, `eval_kind` (Proofs/Clause, Meaning) | Every integer that a checked condition computes fits 64 bits, for all operations, by the intervals of the table of `rules.md` §6.5 |
+| `Dec.int?_iff` (Proofs/Literals) | The integer a program has for a number literal is the one its value is equal to, however it is written: `1.0` and `1` are one literal |
 | `Op.interval_sound` (Proofs) | `+`, `-` and unary minus stay in the interval loading computes |
 | `read_pieces`, `held_le` (Stream.Bytes) | The stream reader's answer doesn't depend on the pieces; it holds at most the text limit and one character |
 | `parseText_correct` (Correct) | A text given whole is read exactly when it is within the text limit and the grammar describes it |
 
 **What isn't yet**, for `Haus.Compiled` (`PLAN.md`, "C"): that `work` is
-linear in the text and the cost; that a program computes what the written
-expression means, which is false today for a clause that writes a number
-once with a fraction and once without (`1.0` and `1`: `PLAN.md`, C4); that
-the meter never trips; that the cost doesn't depend on the
-order. The theorems of "The rule language" below about `load`, kinds, sized
+linear in the text and the cost; that the meter never trips
+(`items_run` and `run_steps_le` are the part for one clause); that the cost
+doesn't depend on the order. `loadRules_means` says what a clause does on
+values that hold its arguments; that `fill` puts them there, and what the
+ends of a capture's range come to (`constant`), is not stated.
+The theorems of "The rule language" below about `load`, kinds, sized
 evaluation, captures and length first, and those of `Haus/SchemaFile` about
 finitely many instances and decoding, are about the earlier definitions
 (`Haus.RuleLang.load`, `Haus.SchemaFile.load`), which are unchanged and

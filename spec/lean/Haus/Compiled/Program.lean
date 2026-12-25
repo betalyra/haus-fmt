@@ -80,6 +80,13 @@ def DNum.compare (a b : DNum) : Ordering :=
   | true, false => .lt
   | false, true => .gt
 
+/-- The integer a number is, if it is one: of `1.0` as of `1`, whatever its spelling was. -/
+def DNum.int? (d : DNum) : Option Int :=
+  if (d.digits.length : Int) ≤ d.top then
+    let n : Nat := digitsValue 10 d.digits.toList * 10 ^ (d.top - d.digits.length).toNat
+    some (if d.neg then -(n : Int) else n)
+  else none
+
 def Dec.dnum (d : Dec) : DNum := DNum.make d.neg (Nat.toDigits 10 d.digits) (-(d.scale : Int))
 
 #guard (DNum.ofLiteral "19.90") == (DNum.ofLiteral "19.9")
@@ -88,6 +95,10 @@ def Dec.dnum (d : Dec) : DNum := DNum.make d.neg (Nat.toDigits 10 d.digits) (-(d
 #guard (DNum.ofLiteral "-273.15").compare (Dec.dnum ⟨true, 27315, 2⟩) == .eq
 #guard (DNum.ofLiteral "0.25").compare (DNum.ofLiteral "0.3") == .lt
 #guard (DNum.ofLiteral "-2").compare (DNum.ofLiteral "-10") == .gt
+#guard (Dec.dnum ⟨true, 1200, 2⟩).int? == some (-12)
+#guard (Dec.dnum ⟨false, 1200, 0⟩).int? == some 1200
+#guard (Dec.dnum ⟨true, 0, 1⟩).int? == some 0
+#guard (Dec.dnum ⟨false, 125, 1⟩).int? == none
 #guard (DNum.ofLiteral "1e6144").compare (DNum.ofLiteral "1e-6144") == .gt
 
 /-! ## Values of a condition -/
@@ -95,8 +106,8 @@ def Dec.dnum (d : Dec) : DNum := DNum.make d.neg (Nat.toDigits 10 d.digits) (-(d
 /-- A value a program computes with. -/
 inductive V where
   | int (n : Int)
-  /-- A number literal of the schema, taken apart when it is loaded: as an integer, and as a decimal. -/
-  | lit (n : Int) (d : DNum)
+  /-- A number literal of the schema, taken apart when it is loaded: the integer it is, if it is one, and as a decimal. -/
+  | lit (n : Option Int) (d : DNum)
   /-- A text, with its length. -/
   | text (s : String) (len : Nat)
   /-- A string literal of the schema: its number, for comparing two of them (rules.md §7.2). -/
@@ -158,14 +169,15 @@ def V.isTrue : V → Bool
   | _ => false
 
 def V.int? : V → Option Int
-  | .int n | .lit n _ => some n
+  | .int n => some n
+  | .lit n _ => n
   | _ => none
 
 /-- A float against an integer, exactly. -/
 def fltCompare (x : RuleLang.Num) (y : V) : Option Ordering :=
   match y with
   | .flt y => x.compare y
-  | .int n | .lit n _ => x.compare (.rat n 1)
+  | .int n | .lit (some n) _ => x.compare (.rat n 1)
   | _ => none
 
 /-- The order of two compared numbers; none for a NaN. -/
@@ -231,6 +243,8 @@ inductive RNode where
   /-- A string literal, by its number in the file's table. -/
   | str (id : Nat)
   | slot (i : Nat)
+  /-- The name in `has(x)`: the slot, which may be absent there. -/
+  | name (i : Nat)
   | dflt (i : Nat) (d : ELit) (str : Nat)
   | has (i : Nat)
   | len (a : Nat)
@@ -240,8 +254,8 @@ inductive RNode where
   | not (a : Nat)
   | bin (op : BinOp) (a b : Nat)
   | cmp (op : CmpOp) (a b : Nat)
-  /-- `a in { … }`, the set by its number in the file's table. -/
-  | set (a : Nat) (s : Nat)
+  /-- `a in { … }`: its literals as written, for their kinds, and the set by its number in the file's table. -/
+  | set (a : Nat) (ls : Array ELit) (s : Nat)
   | range (a lo hi : Nat)
   | and (a b : Nat)
   | or (a b : Nat)
@@ -293,7 +307,6 @@ structure FileSt where
   fns : Array Fn := #[]
   strs : Array (String × Nat) := #[]
   strIds : Std.HashMap String Nat := {}
-  sets : Array (Array ELit) := #[]
   /-- Each set by its elements: numbers by their value, strings by their number. -/
   setIds : Std.HashMap (Array (Bool × DNum × Nat)) Nat := {}
   psets : Array PSet := #[]
@@ -312,34 +325,32 @@ def strId (s : String) : RM Nat := do
     let i := st.data.strs.size
     (i, { st with data := { st.data with strs := st.data.strs.push (s, s.length), strIds := st.data.strIds.insert s i } })
 
+/-- A literal of a set as its key has it: a number by its value, a string by its number. -/
+def litKeys : List ELit → Array (Bool × DNum × Nat) → RM (Array (Bool × DNum × Nat))
+  | [], key => return key
+  | .num d :: ls, key => litKeys ls (key.push (true, d.dnum, 0))
+  | .str s :: ls, key => do
+    let i ← strId s
+    litKeys ls (key.push (false, .zero, i))
+
+/-- One literal more in a set: a number by its value, however it is written. -/
+def PSet.add (S : PSet) : ELit × (Bool × DNum × Nat) → PSet
+  | (.num d, _) =>
+    let n := d.dnum
+    { S with decs := S.decs.insert n, ints := match n.int? with | some k => S.ints.insert k | none => S.ints }
+  | (.str s, (_, _, i)) => { S with strs := S.strs.insert s, ids := S.ids.insert i }
+
 /-- The number of a set, made ready for lookups (rules.md §7.2, §7.4). -/
 def setId (ls : Array ELit) : RM Nat := do
   tick ls.size
-  let mut key : Array (Bool × DNum × Nat) := Array.mkEmpty ls.size
-  let mut ids : Std.HashSet Nat := {}
-  for l in ls do
-    match l with
-    | .num d => key := key.push (true, d.dnum, 0)
-    | .str s =>
-      let i ← strId s
-      ids := ids.insert i
-      key := key.push (false, .zero, i)
+  let key ← litKeys ls.toList (Array.mkEmpty ls.size)
   match (← get).data.setIds.get? key with
   | some i => return i
   | none =>
-    let mut ints : Std.HashSet Int := {}
-    let mut decs : Std.HashSet DNum := {}
-    let mut strs : Std.HashSet String := {}
-    for l in ls do
-      match l with
-      | .num d =>
-        decs := decs.insert d.dnum
-        if !d.frac then ints := ints.insert d.int
-      | .str s => strs := strs.insert s
-    let p : PSet := { ints, decs, strs, ids }
+    let p := (ls.zip key).foldl PSet.add {}
     modifyGet fun st =>
-      let i := st.data.sets.size
-      (i, { st with data := { st.data with sets := st.data.sets.push ls, setIds := st.data.setIds.insert key i, psets := st.data.psets.push p } })
+      let i := st.data.psets.size
+      (i, { st with data := { st.data with setIds := st.data.setIds.insert key i, psets := st.data.psets.push p } })
 
 /-- What `resolveExp` looks names up in. -/
 structure Scope where
@@ -349,71 +360,119 @@ structure Scope where
   /-- In a function's body: only parameters, no `has` or `??` (rules.md §6.4). -/
   inFn : Bool := false
 
+/-- The parts of a node. -/
+def RNode.kids : RNode → List Nat
+  | .num _ | .str _ | .slot _ | .name _ | .dflt _ _ _ | .has _ => []
+  | .call _ as => as.toList
+  | .len a | .paren a | .neg a | .not a | .set a _ _ => [a]
+  | .bin _ a b | .cmp _ a b | .and a b | .or a b => [a, b]
+  | .range a b c | .ite a b c => [a, b, c]
+
+def RNode.isName : RNode → Bool
+  | .name _ => true
+  | _ => false
+
+/-- The function a node calls, and its arguments. -/
+def RNode.call? : RNode → Option (Nat × Array Nat)
+  | .call f as => some (f, as)
+  | _ => none
+
+/-- The literals of the set a node looks up in. -/
+def RNode.literals : RNode → Nat
+  | .set _ ls _ => ls.size
+  | _ => 0
+
+/-- Marks the nodes `as` as parts of a node; false when one was a part already. -/
+def markKids (st : Array Bool × Bool) (as : List Nat) : Array Bool × Bool :=
+  as.foldl (fun (u, ok) a => (u.set! a true, ok && !u[a]!)) st
+
+/--
+Whether the nodes are a tree, as the reader writes one: the parts of each are
+before it, and every node but the last is a part of one other, or the name in
+a `has(x)`, which is a part of none.
+-/
+def bodyOk (body : Array RNode) : Bool :=
+  let (used, once) := body.foldl (fun st n => markKids st n.kids) (Array.replicate body.size false, true)
+  0 < body.size && once && !body.back!.isName &&
+    (body.mapIdx fun i n => n.kids.all fun a => a < i && !body[a]!.isName).all id &&
+    (body.mapIdx fun i n => used[i]! || n.isName || i + 1 == body.size).all id
+
+/--
+A node of the expression `e` with its names resolved, and how many nodes it
+counts as; `out` are the nodes before it. What a function's body may hold is
+checked where it is defined (rules.md §6.4).
+-/
+def resolveNode (sc : Scope) (e : Exp) (unit off : Nat) (out : Array RNode) (n : ENode) : RM (Array RNode × RNode × Nat) := do
+  let bad {α : Type} (reason : String) : RM α := badRule unit off reason
+  let isNum (a : Nat) : Bool := match e[a]! with | .num d => !d.frac | _ => false
+  let slotOf (x : String) : RM Nat := match sc.slots.get? x with
+    | some i => pure i
+    | none => bad (if sc.inFn then s!"{x} is not a parameter" else s!"{x} is not defined here")
+  match n with
+  | .num d => return (out, .num d, 1)
+  | .str s => return (out, .str (← strId s), 1)
+  | .var x => return (out, .slot (← slotOf x), 1)
+  | .dflt x d =>
+    if sc.inFn then bad "?? applies to captures only"
+    let k ← slotOf x
+    let s ← match d with | .str s => strId s | .num _ => pure 0
+    return (out, .dflt k d s, 1)
+  | .has as =>
+    if sc.inFn then bad "has(…) applies to captures only"
+    let [a] := as.toList | bad "has(…) takes one capture"
+    let .var x := e[a]! | bad "has(…) takes a capture"
+    let k ← slotOf x
+    -- Its name was counted as a node of its own; here it may be absent.
+    return (out.set! a (.name k), .has k, 0)
+  | .len as =>
+    let [a] := as.toList | bad "len(…) takes one argument"
+    return (out, .len a, 1)
+  | .call f as =>
+    tick as.size
+    match sc.fns.get? f with
+    | none => bad s!"{f} is not a function defined before"
+    | some k =>
+      let F := (← get).data.fns[k]!
+      if as.size != F.arity then bad s!"{f} takes {F.arity} arguments"
+      if !F.called then
+        modify fun s => { s with data := { s.data with fns := s.data.fns.modify k fun F => { F with called := true } } }
+      return (out, .call k as, 1)
+  | .paren a => return (out, .paren a, 0)
+  | .neg a => return (out, .neg a, 1)
+  | .not a => return (out, .not a, 1)
+  | .bin op a b =>
+    match op with
+    | .mul => if !(isNum a || isNum b) then bad "* by a number literal only"
+    | .div | .mod =>
+      let ok := match e[b]! with | .num d => !d.frac && !d.neg && d.digits > 0 | _ => false
+      if !ok then bad "div and mod by a positive number literal only"
+    | _ => pure ()
+    return (out, .bin op a b, 1)
+  | .cmp op a b => return (out, .cmp op a b, 1)
+  | .set a ls => return (out, .set a ls (← setId ls), 1 + ls.size)
+  | .range a lo hi => return (out, .range a lo hi, 1)
+  | .and a b => return (out, .and a b, 1)
+  | .or a b => return (out, .or a b, 1)
+  | .ite c a b => return (out, .ite c a b, 1)
+
+/-- The nodes `ns` of the expression `e` resolved, after the nodes `out`, which count as `weight`. -/
+def resolveNodes (sc : Scope) (e : Exp) (unit off : Nat) : List ENode → Array RNode → Nat → RM (Array RNode × Nat)
+  | [], out, weight => return (out, weight)
+  | n :: ns, out, weight => do
+    tick
+    let (out, r, w) ← resolveNode sc e unit off out n
+    resolveNodes sc e unit off ns (out.push r) (weight + w)
+
 /--
 The nodes of an expression, its names resolved, and how many nodes it has as
-it is written (rules.md §7.2). Scope only: kinds come after. What a
-function's body may hold is checked where it is defined (§6.4).
+it is written (rules.md §7.2). Scope only: kinds come after. That the nodes
+are a tree, which the theorems about programs ask for, is checked here, in
+linear time; `outOfFuel`, which never comes, would say that they aren't.
 -/
 def resolveExp (sc : Scope) (e : Exp) (unit off : Nat) : RM (Array RNode × Nat) := do
-  let mut out : Array RNode := Array.mkEmpty e.size
-  -- Whether a node is counted: the name in `has(x)` isn't, apart from it.
-  let mut weight := 0
-  for h : i in [0:e.size] do
-    tick
-    let bad {α : Type} (reason : String) : RM α := badRule unit off reason
-    let isNum (a : Nat) : Bool := match e[a]! with | .num d => !d.frac | _ => false
-    let slotOf (x : String) : RM Nat := match sc.slots.get? x with
-      | some i => pure i
-      | none => bad (if sc.inFn then s!"{x} is not a parameter" else s!"{x} is not defined here")
-    let (n, w) ← match e[i] with
-      | .num d => pure (RNode.num d, 1)
-      | .str s => pure (.str (← strId s), 1)
-      | .var x => pure (.slot (← slotOf x), 1)
-      | .dflt x d => do
-        if sc.inFn then bad "?? applies to captures only"
-        let k ← slotOf x
-        let s ← match d with | .str s => strId s | .num _ => pure 0
-        pure (.dflt k d s, 1)
-      | .has as => do
-        if sc.inFn then bad "has(…) applies to captures only"
-        let #[a] := as | bad "has(…) takes one capture"
-        let .var x := e[a]! | bad "has(…) takes a capture"
-        -- Its name was counted as a node of its own; as one it says nothing.
-        out := out.set! a (.num { digits := 0 })
-        pure (.has (← slotOf x), 0)
-      | .len as => do
-        let #[a] := as | bad "len(…) takes one argument"
-        pure (.len a, 1)
-      | .call f as => do
-        tick as.size
-        match sc.fns.get? f with
-        | none => bad s!"{f} is not a function defined before"
-        | some k =>
-          let F := (← get).data.fns[k]!
-          if as.size != F.arity then bad s!"{f} takes {F.arity} arguments"
-          if !F.called then
-            modify fun s => { s with data := { s.data with fns := s.data.fns.modify k fun F => { F with called := true } } }
-          pure (.call k as, 1)
-      | .paren a => pure (.paren a, 0)
-      | .neg a => pure (.neg a, 1)
-      | .not a => pure (.not a, 1)
-      | .bin op a b => do
-        match op with
-        | .mul => if !(isNum a || isNum b) then bad "* by a number literal only"
-        | .div | .mod =>
-          let ok := match e[b]! with | .num d => !d.frac && !d.neg && d.digits > 0 | _ => false
-          if !ok then bad "div and mod by a positive number literal only"
-        | _ => pure ()
-        pure (.bin op a b, 1)
-      | .cmp op a b => pure (.cmp op a b, 1)
-      | .set a ls => pure (.set a (← setId ls), 1 + ls.size)
-      | .range a lo hi => pure (.range a lo hi, 1)
-      | .and a b => pure (.and a b, 1)
-      | .or a b => pure (.or a b, 1)
-      | .ite c a b => pure (.ite c a b, 1)
-    out := out.push n
-    weight := weight + w
-  return (out, weight)
+  let (body, weight) ← resolveNodes sc e unit off e.toList (Array.mkEmpty e.size) 0
+  if bodyOk body then return (body, weight)
+  else throw { code := .outOfFuel, reason := "an expression that is no tree", unit, off }
 
 /-! ## Kinds (rules.md §6) -/
 
@@ -435,96 +494,99 @@ structure KFrame where
   free : Array Bool := #[]
   deriving Inhabited
 
+/-- Whether an operand of this kind is looked up in this set of literals. -/
+def setKindOk (ls : Array ELit) : Kind → Bool
+  | .int => ls.all fun | .num d => !d.frac | _ => false
+  | .text => ls.all fun | .str _ => true | _ => false
+  | .cmp t => ls.all fun | .num d => litFits t d | _ => false
+  | _ => false
+
 /--
-The kind of an expression, and which of its literals are compared with a
-compared-only number. A function's body is checked at its first call, after
-the call's arguments (rules.md §6.4): its frame goes on the stack, and the
-call is looked at again when it is done.
+The kind of a node (rules.md §6.1, §6.2) from the kinds `ks` of the nodes
+before it, and which of those are literals compared with a compared-only
+number. `call` is the kind of a call, whose arguments are checked apart.
 -/
-def kindOf (body : Array RNode) (slots : Array Slot) (unit off : Nat) : RM (Kind × Array Bool) := do
-  let bad {α : Type} (reason : String) : RM α := badRule unit off reason
-  let forbid (b : Bool) (reason : String) : RM Unit := if b then bad reason else pure ()
-  let mut stack : Array KFrame := #[{ fn := none, body, slots, free := Array.replicate body.size false }]
-  -- Every round is a node of the expression or of a body checked for the first time, a call taken twice.
-  let bound := 2 * ((← get).data.fns.foldl (fun n F => n + F.body.size + 1) 0 + body.size + 1)
-  for _ in [0:bound] do
-    let some fr := stack.back? | break
-    stack := stack.pop
+def nodeKind (slots : Array Slot) (body : Array RNode) (ks : Array Kind) (call : Kind) (n : RNode) :
+    Except String (Kind × List Nat) :=
+  let k (a : Nat) : Kind := ks[a]!
+  let lit (a : Nat) : Option Dec := match body[a]! with | .num d => some d | _ => none
+  let given (b : Bool) (reason : String) (r : Kind) (free : List Nat := []) : Except String (Kind × List Nat) :=
+    if b then .ok (r, free) else .error reason
+  match n with
+  | .num d => .ok (if d.frac then .frac else .int, [])
+  | .str _ => .ok (.text, [])
+  | .slot i =>
+    let s := slots[i]!
+    given (!(s.capture && !s.present)) s!"the capture {s.name} may be absent: write has({s.name}) or {s.name} ?? …" s.kind
+  | .name i => .ok (slots[i]!.kind, [])
+  | .has i => given slots[i]!.capture "has(…) takes a capture" .bool
+  | .dflt i d _ =>
+    let s := slots[i]!
+    given (s.capture && match d, s.kind with
+        | .num d, .int => !d.frac
+        | .str _, .text => true
+        | _, _ => false) s!"{s.name} ?? … needs a capture and a default of its kind" s.kind
+  | .len a => given (k a == .text || k a == .bytes || k a == .coll) "len(…) of a text, bytes, an array or a map" .int
+  | .paren a => .ok (k a, [])
+  | .neg a => given (k a == .int) "- on a non-integer" .int
+  | .not a => given (k a == .bool) "not on a non-condition" .bool
+  | .bin _ a b => given (k a == .int && k b == .int) "arithmetic on integers only" .int
+  | .and a b | .or a b => given (k a == .bool && k b == .bool) "and/or on a non-condition" .bool
+  | .ite c a b =>
+    if k c != .bool then .error "if on a non-condition"
+    else given (k a == k b && (k a == .int || k a == .bool)) "if chooses between two integers or two conditions" (k a)
+  | .cmp op a b =>
+    let mixed := "a comparison of two different kinds"
+    match k a, k b with
+    | .int, .int => .ok (.bool, [])
+    | .text, .text => given (op == .eq || op == .ne) "texts are compared by == and != only" .bool
+    | .cmp t, .cmp t' => given (t == t') mixed .bool
+    | .cmp t, _ => given ((lit b).any (litFits t)) mixed .bool [b]
+    | _, .cmp t => given ((lit a).any (litFits t)) mixed .bool [a]
+    | _, _ => .error mixed
+  | .range a lo hi =>
+    match k a with
+    | .int => given (k lo == .int && k hi == .int) "a range of integers needs integer ends" .bool
+    | .cmp t => given ((lit lo).any (litFits t) && (lit hi).any (litFits t)) "a range on a compared-only number has literal ends" .bool [lo, hi]
+    | _ => .error "in a..b on a non-number"
+  | .set a ls _ => given (setKindOk ls (k a)) "a set of literals of another kind" .bool
+  | .call _ _ => .ok (call, [])
+
+/-- A frame with one node more. -/
+def KFrame.next (fr : KFrame) (unit off : Nat) (call : Kind) (n : RNode) : RM KFrame :=
+  let { fn, body, slots, at_, kinds, free } := fr
+  match nodeKind slots body kinds call n with
+  | .error reason => badRule unit off reason
+  | .ok (k, fs) => return { fn, body, slots, at_ := at_ + 1, kinds := kinds.push k, free := fs.foldl (fun f a => f.set! a true) free }
+
+/--
+The rounds of `kindOf`: each is a node of the frame on top, or its end. A
+function's body is checked at its first call, after the call's arguments
+(rules.md §6.4): its frame goes on the stack, and the call is looked at
+again when it is done.
+-/
+def kindLoop (unit off : Nat) : Nat → List KFrame → RM (Kind × Array Bool)
+  | 0, _ | _, [] => throw { code := .outOfFuel, reason := "kinds", unit, off }
+  | m + 1, fr :: rest => do
     tick
     if h : fr.at_ < fr.body.size then
-      let k (a : Nat) : Kind := fr.kinds[a]!
-      let lit (a : Nat) : Option Dec := match fr.body[a]! with | .num d => some d | _ => none
-      let done (kd : Kind) (free : List Nat := []) : KFrame :=
-        { fr with at_ := fr.at_ + 1, kinds := fr.kinds.push kd, free := free.foldl (fun f a => f.set! a true) fr.free }
-      let next ← match fr.body[fr.at_] with
-        | .num d => pure (done (if d.frac then .frac else .int))
-        | .str _ => pure (done .text)
-        | .slot i =>
-          let s := fr.slots[i]!
-          if s.capture && !s.present then bad s!"the capture {s.name} may be absent: write has({s.name}) or {s.name} ?? …"
-          pure (done s.kind)
-        | .has i =>
-          forbid (!fr.slots[i]!.capture) "has(…) takes a capture"
-          pure (done .bool)
-        | .dflt i d _ =>
-          let s := fr.slots[i]!
-          let ok := s.capture && match d, s.kind with
-            | .num d, .int => !d.frac
-            | .str _, .text => true
-            | _, _ => false
-          if !ok then bad s!"{s.name} ?? … needs a capture and a default of its kind"
-          pure (done s.kind)
-        | .len a =>
-          forbid (!(k a == .text || k a == .bytes || k a == .coll)) "len(…) of a text, bytes, an array or a map"
-          pure (done .int)
-        | .paren a => pure (done (k a))
-        | .neg a => forbid (k a != .int) "- on a non-integer"; pure (done .int)
-        | .not a => forbid (k a != .bool) "not on a non-condition"; pure (done .bool)
-        | .bin _ a b => forbid (!(k a == .int && k b == .int)) "arithmetic on integers only"; pure (done .int)
-        | .and a b | .or a b => forbid (!(k a == .bool && k b == .bool)) "and/or on a non-condition"; pure (done .bool)
-        | .ite c a b =>
-          forbid (k c != .bool) "if on a non-condition"
-          forbid (!(k a == k b && (k a == .int || k a == .bool))) "if chooses between two integers or two conditions"
-          pure (done (k a))
-        | .cmp op a b =>
-          let order := !(op == .eq || op == .ne)
-          match k a, k b with
-          | .int, .int => pure (done .bool)
-          | .text, .text => forbid (order) "texts are compared by == and != only"; pure (done .bool)
-          | .cmp t, .cmp t' => forbid (t != t') "a comparison of two different kinds"; pure (done .bool)
-          | .cmp t, _ => forbid (!(lit b).any (litFits t)) "a comparison of two different kinds"; pure (done .bool [b])
-          | _, .cmp t => forbid (!(lit a).any (litFits t)) "a comparison of two different kinds"; pure (done .bool [a])
-          | _, _ => bad "a comparison of two different kinds"
-        | .range a lo hi =>
-          match k a with
-          | .int => forbid (!(k lo == .int && k hi == .int)) "a range of integers needs integer ends"; pure (done .bool)
-          | .cmp t =>
-            forbid (!((lit lo).any (litFits t) && (lit hi).any (litFits t))) "a range on a compared-only number has literal ends"
-            pure (done .bool [lo, hi])
-          | _ => bad "in a..b on a non-number"
-        | .set a s =>
-          let ls := (← get).data.sets[s]!
-          tick ls.size
-          let ok := match k a with
-            | .int => ls.all fun | .num d => !d.frac | _ => false
-            | .text => ls.all fun | .str _ => true | _ => false
-            | .cmp t => ls.all fun | .num d => litFits t d | _ => false
-            | _ => false
-          forbid (!ok) "a set of literals of another kind"
-          pure (done .bool)
-        | .call f as =>
-          tick as.size
-          let F := (← get).data.fns[f]!
-          let ks := as.map k
-          match F.kinds with
-          | some (ps, r) =>
-            if ps != ks then bad s!"{F.name} was called before with arguments of other kinds"
-            pure (done r)
-          | none =>
-            stack := stack.push fr
-            pure { fn := some f, body := F.body, slots := ks.map fun kind => { name := "", kind },
-                   free := Array.replicate F.body.size false }
-      stack := stack.push next
+      match fr.body[fr.at_].call? with
+      | some (f, as) =>
+        tick as.size
+        let F := (← get).data.fns[f]!
+        let ks := as.map fun a => fr.kinds[a]!
+        match F.kinds with
+        | some (ps, r) =>
+          if ps != ks then badRule unit off s!"{F.name} was called before with arguments of other kinds"
+          let fr ← fr.next unit off r fr.body[fr.at_]
+          kindLoop unit off m (fr :: rest)
+        | none =>
+          kindLoop unit off m ({ fn := some f, body := F.body, slots := ks.map fun kind => { name := "", kind },
+                                 free := Array.replicate F.body.size false } :: fr :: rest)
+      | none =>
+        tick fr.body[fr.at_].literals
+        let fr ← fr.next unit off .bool fr.body[fr.at_]
+        kindLoop unit off m (fr :: rest)
     else
       let r := fr.kinds.back!
       match fr.fn with
@@ -533,7 +595,13 @@ def kindOf (body : Array RNode) (slots : Array Slot) (unit off : Nat) : RM (Kind
         let ps := fr.slots.map (·.kind)
         modify fun s => { s with data := { s.data with fns := s.data.fns.modify f fun F =>
           { F with kinds := some (ps, r), free := fr.free } } }
-  throw { code := .outOfFuel, reason := "kinds", unit, off }
+        kindLoop unit off m rest
+
+/-- The kind of an expression, and which of its literals are compared with a compared-only number. -/
+def kindOf (body : Array RNode) (slots : Array Slot) (unit off : Nat) : RM (Kind × Array Bool) := do
+  -- Every round is a node of the expression or of a body checked for the first time, a call taken twice.
+  let bound := 2 * ((← get).data.fns.foldl (fun n F => n + F.body.size + 1) 0 + body.size + 1)
+  kindLoop unit off bound [{ fn := none, body, slots, free := Array.replicate body.size false }]
 
 /-! ## The program (rules.md §7.2) -/
 
@@ -586,6 +654,11 @@ def Op.interval (iv : Nat → Option Iv) (lit : Nat → Option Int) : Op → Opt
   | .bin .mod _ b => (lit b).map Iv.fmod
   | _ => none
 
+/-- The argument whose characters the value of an operation is: that of the capture in `x ?? d`. -/
+def Op.origin (origin : Nat → Option Nat) : Op → Option Nat
+  | .dflt a _ => origin a
+  | _ => none
+
 /-- A program with one operation more, or the same if it has it; its interval is checked. -/
 def Prog.op (P : Prog) (psets : Array PSet) (o : Op) : Nat × Prog :=
   match P.ids.get? (.op o) with
@@ -593,26 +666,29 @@ def Prog.op (P : Prog) (psets : Array PSet) (o : Op) : Nat × Prog :=
   | none =>
     let info (a : Nat) : VInfo := P.vals.getD a default
     let lit (a : Nat) : Option Int := match (info a).key, (info a).const with
-      | .num _, some (.lit n _) => some n
+      | .num _, some (.lit n _) => n
       | _, _ => none
     let iv := o.interval (fun a => (info a).iv) lit
     let const := if o.operands.all fun a => (info a).const.isSome then
         some (o.run psets fun a => (info a).const.getD .absent) else none
-    let origin := match o with
-      | .dflt a _ => (info a).origin
-      | _ => none
+    let origin := o.origin fun a => (info a).origin
     let P := match iv with
       | some x => if x.fits || P.unfit.isSome then P else { P with unfit := some "an integer expression may not fit 64 bits" }
       | none => P
     P.add { key := .op o, iv, origin, const }
 
+/--
+The value of a number literal. Literals of equal value are one (rules.md
+§7.2), so what is known of it comes from its value: an integer and its
+interval for `1.0` as for `1`, whichever is written first.
+-/
 def Prog.num (P : Prog) (d : Dec) (free : Bool) : Nat × Prog :=
-  let iv := if d.frac then none else some (Iv.point d.int)
   -- A literal must fit itself, before a minus; one compared with a compared-only number, whatever it is.
   let P := if free || d.frac || P.unfit.isSome || (Iv.point d.digits).fits then P
     else { P with unfit := some "a number literal that doesn't fit 64 bits" }
   let dn := d.dnum
-  P.add { key := .num dn, iv, const := some (.lit (if d.frac then 0 else d.int) dn) }
+  let n := dn.int?
+  P.add { key := .num dn, iv := n.map Iv.point, const := some (.lit n dn) }
 
 def Prog.str (P : Prog) (id : Nat) (s : String × Nat) : Nat × Prog :=
   P.add { key := .str id, const := some (.tlit id s.1 s.2) }
@@ -631,6 +707,65 @@ structure VFrame where
 /-- The results of the calls of one set of conditions: the distinct calls (rules.md §7.2). -/
 abbrev Calls := Std.HashMap (Nat × Array Nat) Nat
 
+/-- The value of a default. -/
+def litValue (strs : Array (String × Nat)) (P : Prog) (id : Nat) : ELit → Nat × Prog
+  | .num d => P.num d false
+  | .str _ => P.str id (strs[id]?.getD default)
+
+/-- The value of a node, from those of the slots and of the nodes before it. A call has a frame of its own (`valueLoop`). -/
+def nodeValue (psets : Array PSet) (strs : Array (String × Nat)) (P : Prog) (slots vals : Array Nat) (free : Bool) :
+    RNode → Nat × Prog
+  | .num d => P.num d free
+  | .str id => P.str id strs[id]!
+  | .slot i | .name i => (slots[i]!, P)
+  | .paren a => (vals[a]!, P)
+  | .has i => P.op psets (.has slots[i]!)
+  | .dflt i d id =>
+    let (dv, P) := litValue strs P id d
+    P.op psets (.dflt slots[i]! dv)
+  | .len a => P.op psets (.len vals[a]!)
+  | .neg a => P.op psets (.neg vals[a]!)
+  | .not a => P.op psets (.not vals[a]!)
+  | .bin o a b => P.op psets (.bin o vals[a]! vals[b]!)
+  | .cmp o a b => P.op psets (.cmp o vals[a]! vals[b]!)
+  | .set a _ s => P.op psets (.set vals[a]! s)
+  | .range a lo hi => P.op psets (.range vals[a]! vals[lo]! vals[hi]!)
+  | .and a b => P.op psets (.and vals[a]! vals[b]!)
+  | .or a b => P.op psets (.or vals[a]! vals[b]!)
+  | .ite c a b => P.op psets (.ite vals[c]! vals[a]! vals[b]!)
+  | .call _ _ => (0, P)
+
+/-- A frame with the value of one node more. -/
+def VFrame.next (fr : VFrame) (r : Nat) : VFrame :=
+  let { call, body, free, slots, at_, vals } := fr
+  { call, body, free, slots, at_ := at_ + 1, vals := vals.push r }
+
+/-- The rounds of `valueOf`: each is a node of the frame on top, or its end. -/
+def valueLoop (unit off : Nat) (counted : Bool) : Nat → List VFrame → Prog → Calls → RM (Nat × Prog × Calls)
+  | 0, _, _, _ | _, [], _, _ => throw { code := .outOfFuel, reason := "program", unit, off }
+  | m + 1, fr :: rest, P, calls => do
+    tick
+    if h : fr.at_ < fr.body.size then
+      let data := (← get).data
+      match fr.body[fr.at_].call? with
+      | some (f, as) =>
+        tick as.size
+        let args := as.map fun a => fr.vals[a]!
+        match calls.get? (f, args) with
+        | some r => valueLoop unit off counted m (fr.next r :: rest) P calls
+        | none =>
+          let F := data.fns[f]!
+          if counted then charge F.weight unit off
+          valueLoop unit off counted m ({ call := some (f, args), body := F.body, free := F.free, slots := args } :: fr :: rest) P calls
+      | none =>
+        let (r, P) := nodeValue data.psets data.strs P fr.slots fr.vals fr.free[fr.at_]! fr.body[fr.at_]
+        valueLoop unit off counted m (fr.next r :: rest) P calls
+    else
+      let r := fr.vals.back!
+      match fr.call with
+      | none => return (r, P, calls)
+      | some c => valueLoop unit off counted m rest P (calls.insert c r)
+
 /--
 The value of an expression in the program `P`, its slots being the values
 `slots`. A call is looked up in `calls`; a new one is its body, whose nodes
@@ -638,59 +773,9 @@ are charged before it is compiled (`counted := false` for the conditions of
 a named pattern used again, whose entries the use has paid for already).
 -/
 def valueOf (P : Prog) (calls : Calls) (body : Array RNode) (free : Array Bool) (slots : Array Nat) (unit off : Nat)
-    (counted : Bool := true) : RM (Nat × Prog × Calls) := do
-  let mut P := P
-  let mut calls := calls
-  let mut stack : Array VFrame := #[{ call := none, body, free, slots }]
+    (counted : Bool := true) : RM (Nat × Prog × Calls) :=
   -- Every round is a node of the expression or of a call's body, a call taken twice, and every body was charged.
-  for _ in [0 : 2 * body.size + 4 * loadBudget] do
-    let some fr := stack.back? | break
-    stack := stack.pop
-    tick
-    if h : fr.at_ < fr.body.size then
-      let v (a : Nat) : Nat := fr.vals[a]!
-      let mut more : Option VFrame := none
-      let mut r := 0
-      match fr.body[fr.at_] with
-      | .num d => (r, P) := P.num d (fr.free.getD fr.at_ false)
-      | .str id => (r, P) := P.str id (← get).data.strs[id]!
-      | .slot i => r := fr.slots[i]!
-      | .paren a => r := v a
-      | .has i => (r, P) := P.op (← get).data.psets (.has fr.slots[i]!)
-      | .dflt i d id =>
-        let lit := (← get).data.strs[id]?
-        let (dv, P') := match d with
-          | .num d => P.num d false
-          | .str _ => P.str id (lit.getD default)
-        (r, P) := P'.op (← get).data.psets (.dflt fr.slots[i]! dv)
-      | .len a => (r, P) := P.op (← get).data.psets (.len (v a))
-      | .neg a => (r, P) := P.op (← get).data.psets (.neg (v a))
-      | .not a => (r, P) := P.op (← get).data.psets (.not (v a))
-      | .bin o a b => (r, P) := P.op (← get).data.psets (.bin o (v a) (v b))
-      | .cmp o a b => (r, P) := P.op (← get).data.psets (.cmp o (v a) (v b))
-      | .set a s => (r, P) := P.op (← get).data.psets (.set (v a) s)
-      | .range a lo hi => (r, P) := P.op (← get).data.psets (.range (v a) (v lo) (v hi))
-      | .and a b => (r, P) := P.op (← get).data.psets (.and (v a) (v b))
-      | .or a b => (r, P) := P.op (← get).data.psets (.or (v a) (v b))
-      | .ite c a b => (r, P) := P.op (← get).data.psets (.ite (v c) (v a) (v b))
-      | .call f as =>
-        tick as.size
-        let args := as.map v
-        match calls.get? (f, args) with
-        | some x => r := x
-        | none =>
-          let F := (← get).data.fns[f]!
-          if counted then charge F.weight unit off
-          more := some { call := some (f, args), body := F.body, free := F.free, slots := args }
-      match more with
-      | some callee => stack := (stack.push fr).push callee
-      | none => stack := stack.push { fr with at_ := fr.at_ + 1, vals := fr.vals.push r }
-    else
-      let r := fr.vals.back!
-      match fr.call with
-      | none => return (r, P, calls)
-      | some c => calls := calls.insert c r
-  throw { code := .outOfFuel, reason := "program", unit, off }
+  valueLoop unit off counted (2 * body.size + 4 * loadBudget) [{ call := none, body, free, slots }] P calls
 
 /-- A constant integer expression, an end of a capture's range (rules.md §5.4): its value, its entries charged. -/
 def constant (body : Array RNode) (free : Array Bool) (weight unit off : Nat) : RM (Option Int × Option String) := do
@@ -700,25 +785,24 @@ def constant (body : Array RNode) (free : Array Bool) (weight unit off : Nat) : 
 
 /-! ## What a condition's result needs -/
 
+/-- The rounds of `segment`: `todo` are the values still to look at, `found` the operations found. -/
+def segmentLoop {σ : Type} (P : Prog) : Nat → List Nat → Array Nat → Array Bool → M σ (Array Nat × Array Bool)
+  | _, [], found, seen => return (found, seen)
+  | 0, _ :: _, _, _ => throw { code := .outOfFuel, reason := "needs" }
+  | n + 1, v :: todo, found, seen => do
+    tick
+    if seen[v]! then segmentLoop P n todo found seen
+    else match P.vals[v]!.key with
+      | .op o => segmentLoop P n ((o.operands.filter fun a => !seen[a]!).reverse ++ todo) (found.push v) (seen.set! v true)
+      | _ => segmentLoop P n todo found seen
+
 /--
 The operations the value `root` needs that aren't in `seen` yet, in an order
 in which each comes after its operands; and `seen` with them.
 -/
 def segment {σ : Type} (P : Prog) (seen : Array Bool) (root : Nat) : M σ (Array Nat × Array Bool) := do
-  let mut seen := seen
-  let mut found : Array Nat := #[]
-  let mut todo : Array Nat := #[root]
-  for _ in [0 : 3 * P.vals.size + 1] do
-    let some v := todo.back? | break
-    todo := todo.pop
-    tick
-    if seen[v]! then continue
-    match P.vals[v]!.key with
-    | .op o =>
-      seen := seen.set! v true
-      found := found.push v
-      for a in o.operands do if !seen[a]! then todo := todo.push a
-    | _ => pure ()
+  -- Every round takes a value, and each operation found adds at most three.
+  let (found, seen) ← segmentLoop P (3 * P.vals.size + 1) [root] #[] seen
   -- A value's operands were made before it, so the order of the numbers will do.
   return ((found.toList.mergeSort (· ≤ ·)).toArray, seen)
 
