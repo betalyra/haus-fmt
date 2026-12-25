@@ -30,7 +30,7 @@ from itertools import chain, repeat
 from typing import Final
 
 from . import _accel
-from ._errors import HausEncodeError, PathKey, needs_room, no_room_to_write
+from ._errors import NO_ROOM_TO_WRITE, HausEncodeError, PathKey, needs_room
 from ._scan import ESCAPED, key_text, quote
 from ._value import Array, Number, Record, String, Value, Variant, size_of
 
@@ -120,7 +120,7 @@ def canonical(value: Value) -> str:
     return canonical_at(value, ())
 
 
-@needs_room(no_room_to_write)
+@needs_room(NO_ROOM_TO_WRITE)
 def canonical_at(value: Value, path: tuple[PathKey, ...], operand: str = "") -> str:
     """`canonical`, failing at `path` for a changed value: the values are counted a container's children at a
     time, up to the size recorded when it was built (spec §11, `value-changed`).

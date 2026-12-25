@@ -53,13 +53,14 @@ from ._canonical import canonical_at
 from ._codecs import date_as_date, decimal_as_decimal, instant_as_datetime
 from ._decode import Codec
 from ._errors import (
+    NO_ROOM_FOR_JSON,
+    NO_ROOM_TO_DECODE,
+    NO_ROOM_TO_WRITE,
     HausDecodeError,
     HausEncodeError,
     HausJsonError,
     format_path,
     needs_room,
-    no_room_for_json,
-    no_room_to_write,
 )
 from ._host import (
     Date,
@@ -255,6 +256,7 @@ class SchemaType:
         """A parsed value as its Python value. Raises `HausDecodeError` with the place of the failing value."""
         return _decode.decode(self._node, value, limits, max_steps)
 
+    @needs_room(NO_ROOM_TO_DECODE)
     def parse(self, text: str, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> Any:
         """Parse a text holding exactly one value and decode it.
 
@@ -315,7 +317,7 @@ class SchemaType:
 
     # ── JSON (spec §16.3) ──
 
-    @needs_room(no_room_to_write)
+    @needs_room(NO_ROOM_TO_WRITE)
     def to_json(
         self,
         value: object,
@@ -331,7 +333,7 @@ class SchemaType:
         """
         return write_json(_decode.to_schema_json(self._node, value, limits, max_steps, reveal_secrets=reveal_secrets))
 
-    @needs_room(no_room_for_json)
+    @needs_room(NO_ROOM_FOR_JSON)
     def from_json(self, text: str | bytes, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> Any:
         """Read a JSON text of this type's schema-based JSON (spec §16.3) as its Python value.
 

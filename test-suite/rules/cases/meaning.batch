@@ -488,7 +488,6 @@ type T = closed < T String >
   where T(s): same(len(s), 1) otherwise "m1", same(s, "a") otherwise "m2"
   ok  T("a")
   bad T("b")
-=== cases
 === expected
 00044 load err rule-invalid
 
@@ -1000,14 +999,21 @@ type T = closed < T String | U String String >
 === expected
 00090 load err rule-invalid
 
-=== rules a name for an argument of another type
+=== rules a name for an array: its length can be taken
 type T = closed < T String | U (Array String) >
   by "test"
-  where U(x): 1 == 1
+  where U(x): len(x) in 1..2
   ok  T("a")
-  bad T("b")
+  bad U([])
+=== cases
+=U 55285b2261225d29 U(["a"])
+=U 55285b5d29 U([])
+=U 55285b2261222c202262222c202263225d29 U(["a", "b", "c"])
 === expected
-00091 load err rule-invalid
+00091 load ok
+00091 0 no 6e6f7420612074797065206f662074686573652072756c6573
+00091 1 no 6e6f7420612074797065206f662074686573652072756c6573
+00091 2 no 6e6f7420612074797065206f662074686573652072756c6573
 
 === rules _ skips an argument of any type
 type T = closed < T String | U (Array String) String >
@@ -1183,3 +1189,181 @@ T 62 "b"
 00107 load ok
 00107 0 ok
 00107 1 no 6d
+
+=== rules a name for a record: only the length of an array or a map can be taken
+type T = closed < T String | U { a: Int } >
+  by "test"
+  where U(x): 1 == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00108 load err rule-invalid
+
+=== rules 1.0 and 1 in one clause: each literal has the kind it is written in
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d > 1.0 otherwise "d", len(s) > 1 otherwise "s"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 5428226162222c20312e3529 T("ab", 1.5)
+=T 54282261222c20312e3529 T("a", 1.5)
+=T 5428226162222c20312e3029 T("ab", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=== expected
+00109 load ok
+00109 0 ok
+00109 1 no 73
+00109 2 no 64
+00109 3 no 64
+
+=== rules ... in the other order
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): len(s) > 1 otherwise "s", d > 1.0 otherwise "d"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 5428226162222c20312e3529 T("ab", 1.5)
+=T 54282261222c20312e3529 T("a", 1.5)
+=T 5428226162222c20312e3029 T("ab", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=== expected
+00110 load ok
+00110 0 ok
+00110 1 no 73
+00110 2 no 64
+00110 3 no 64
+
+=== rules ... in one condition
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d > 1.0 and len(s) > 1 otherwise "m"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 5428226162222c20312e3529 T("ab", 1.5)
+=T 54282261222c20312e3529 T("a", 1.5)
+=T 5428226162222c20312e3029 T("ab", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=== expected
+00111 load ok
+00111 0 ok
+00111 1 no 6d
+00111 2 no 6d
+00111 3 no 6d
+
+=== rules ... a fraction beside arithmetic with the same number
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d > 1.0 otherwise "d", len(s) + 1 > 2 otherwise "s"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 5428226162222c20312e3529 T("ab", 1.5)
+=T 54282261222c20312e3529 T("a", 1.5)
+=T 5428226162222c20312e3029 T("ab", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=== expected
+00112 load ok
+00112 0 ok
+00112 1 no 73
+00112 2 no 64
+00112 3 no 64
+
+=== rules ... a 1.0 where an integer belongs, after a 1
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): len(s) > 1 otherwise "s", len(s) > 1.0
+  ok  T("abc", 2)
+  bad T("", 0)
+=== expected
+00113 load err rule-invalid
+
+=== rules the sets {1.0} and {1} in one clause
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d in {1.0} otherwise "d", len(s) in {1} otherwise "s"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 54282261222c203129 T("a", 1)
+=T 54282261222c20312e3029 T("a", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=T 54282261222c203229 T("a", 2)
+=== expected
+00114 load ok
+00114 0 ok
+00114 1 ok
+00114 2 no 73
+00114 3 no 64
+
+=== rules ... in the other order
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): len(s) in {1} otherwise "s", d in {1.0} otherwise "d"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 54282261222c203129 T("a", 1)
+=T 54282261222c20312e3029 T("a", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=T 54282261222c203229 T("a", 2)
+=== expected
+00115 load ok
+00115 0 ok
+00115 1 ok
+00115 2 no 73
+00115 3 no 64
+
+=== rules ... in two types of a file
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d in {1.0} otherwise "d"
+  ok  T("abc", 2)
+  bad T("", 0)
+type U = closed < U String >
+  by "test"
+  where U(s): len(s) in {1} otherwise "s"
+  ok  U("a")
+  bad U("")
+=== cases
+=T 54282261222c203129 T("a", 1)
+=T 54282261222c20312e3029 T("a", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=T 54282261222c203229 T("a", 2)
+=U 552822612229 U("a")
+=U 55282261622229 U("ab")
+=== expected
+00116 load ok
+00116 0 ok
+00116 1 ok
+00116 2 ok
+00116 3 no 64
+00116 4 ok
+00116 5 no 73
+
+=== rules ... {1.0} for a length
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): len(s) in {1.0}
+  ok  T("abc", 2)
+  bad T("", 0)
+=== expected
+00117 load err rule-invalid
+
+=== rules a literal's spelling doesn't matter: 1000, 1_000 and 1000.0
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d >= 1000 otherwise "a", d <= 1_000 otherwise "b", d == 1000.0 otherwise "c"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 542822222c2031653329 T("", 1e3)
+=T 542822222c203939392e3929 T("", 999.9)
+=T 542822222c20313030302e3129 T("", 1000.1)
+=== expected
+00118 load ok
+00118 0 ok
+00118 1 no 61
+00118 2 no 62

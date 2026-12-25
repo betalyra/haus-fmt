@@ -21,7 +21,7 @@ from itertools import islice
 from typing import Any, Final, Never, TypeAlias, TypeVar, cast
 
 from ._error_codes import ErrorCode
-from ._errors import UNPAIRED_SURROGATE, HausJsonError, PathKey, unpaired_surrogate
+from ._errors import NO_ROOM_FOR_JSON, UNPAIRED_SURROGATE, HausJsonError, PathKey, needs_room, unpaired_surrogate
 from ._number import number_limit_issue
 from ._parser import Limits
 from ._scan import NORMALIZED_NUMBER, TAG, quote_for_message
@@ -813,6 +813,16 @@ def read_lines(
     A byte order mark is ignored only at the start of the stream, as in haus streams (spec §16).
     `strict` is as for `read_json`.
     """
+
+    @needs_room(NO_ROOM_FOR_JSON)
+    def line(text: str, i: int) -> R:
+        try:
+            return convert(read_json(text, limits, max_depth, bom=i == 0, strict=strict), i)
+        except HausJsonError as e:
+            if e.line is None:
+                raise
+            raise e.with_line(i + 1) from None
+
     for i, text in enumerate(json_lines(source)):
         # An empty line is no JSON text; a byte order mark after the first line is no whitespace (spec §16).
         if text in ("", "\r"):
@@ -833,9 +843,4 @@ def read_lines(
                 expected="a JSON value",
                 found="U+FEFF",
             )
-        try:
-            yield convert(read_json(text, limits, max_depth, bom=i == 0, strict=strict), i)
-        except HausJsonError as e:
-            if e.line is None:
-                raise
-            raise e.with_line(i + 1) from None
+        yield line(text, i)

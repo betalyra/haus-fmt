@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 
 from ._canonical import unchanged
-from ._errors import needs_room, no_room_for_json, no_room_to_write
+from ._errors import NO_ROOM_FOR_JSON, NO_ROOM_TO_WRITE, PathKey, needs_room
 from ._json import (
     Json,
     envelope,
@@ -28,7 +28,7 @@ from ._value import Value
 # ── the JSON import (§16.1) ──────────────────────────────────
 
 
-@needs_room(no_room_for_json)
+@needs_room(NO_ROOM_FOR_JSON)
 def import_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Value:
     """Any JSON text as a haus value (spec §16.1), read strictly as I-JSON within `limits`.
 
@@ -61,7 +61,6 @@ def import_json_lines(
 # ── self-describing JSON (§16.2) ─────────────────────────────
 
 
-@needs_room(no_room_to_write)
 def to_haus_json(value: Value) -> str:
     """The self-describing JSON of a haus value (spec §16.2), on one line: every value has exactly one.
 
@@ -72,10 +71,15 @@ def to_haus_json(value: Value) -> str:
     Total, as the other writers (spec §11): it applies no limits, and raises only `haus.HausEncodeError`
     `value-changed` for a value changed after it was built.
     """
-    return write_json(envelope(self_describing(unchanged(value, ()))))
+    return _written(value, ())
 
 
-@needs_room(no_room_for_json)
+@needs_room(NO_ROOM_TO_WRITE)
+def _written(value: Value, path: tuple[PathKey, ...]) -> str:
+    return write_json(envelope(self_describing(unchanged(value, path))))
+
+
+@needs_room(NO_ROOM_FOR_JSON)
 def from_haus_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Value:
     """The haus value of a self-describing JSON text (spec §16.2). Every other JSON is rejected.
 
@@ -90,7 +94,7 @@ def to_haus_json_lines(values: Iterable[Value]) -> Iterator[str]:
     """Each value's self-describing JSON (its own envelope) followed by a line feed: JSON Lines. Total, as
     `to_haus_json` (`value-changed` at the value's index)."""
     for i, v in enumerate(values):
-        yield write_json(envelope(self_describing(unchanged(v, (i,))))) + "\n"
+        yield _written(v, (i,)) + "\n"
 
 
 def from_haus_json_lines(
