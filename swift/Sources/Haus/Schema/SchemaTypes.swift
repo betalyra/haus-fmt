@@ -5,7 +5,8 @@
 //
 // The nodes are classes: types refer to themselves through instances, and
 // what the loader decides about a node (`jsonNull`) is kept on it. They are
-// only changed while the schema loads, and immutable after.
+// only changed while the schema loads, and immutable after. ``SchemaTypes``
+// owns them all: who keeps a node keeps that too.
 
 /// The prelude's types without parameters.
 enum Builtin: String, CaseIterable, Sendable {
@@ -45,12 +46,44 @@ enum Builtin: String, CaseIterable, Sendable {
     var isFloat: Bool { self == .float32 || self == .float64 }
 }
 
+/// The types and instances of a schema, whose nodes refer to one another in
+/// cycles and in chains of any length. Freeing it takes the references apart
+/// one by one, so that nothing is freed by recursion and no cycle stays.
+///
+/// `@unchecked Sendable`: only the thread that loads the schema adds to it,
+/// before any `HausSchema` that holds it exists.
+final class SchemaTypes: @unchecked Sendable {
+    /// Every node, by its ``SchemaNode/id``.
+    private(set) var nodes: [SchemaNode] = []
+    private(set) var instances: [Instance] = []
+
+    func add(_ kind: SchemaNode.Kind) -> SchemaNode {
+        let node = SchemaNode(kind, id: Int32(nodes.count))
+        nodes.append(node)
+        return node
+    }
+
+    /// An instance, its body and the type that refers to it a reference to itself.
+    func addInstance(name: String, id: String, args: [SchemaNode], stream: Bool) -> Instance {
+        let inst = Instance(name: name, id: id, args: args, stream: stream, index: instances.count)
+        instances.append(inst)
+        inst.reference = add(.ref(inst))
+        inst.body = inst.reference
+        return inst
+    }
+
+    deinit {
+        for node in nodes { node.clear() }
+        for inst in instances { inst.clear() }
+    }
+}
+
 /// A resolved type.
 ///
-/// `@unchecked Sendable`: `jsonNull` is the only `var`, and it is set by
-/// `markJSONNull` while `SchemaLoader` builds the schema, on the loading
-/// thread, before any `HausSchema` holding the node exists; after that the
-/// node is never changed, so threads may share it.
+/// `@unchecked Sendable`: its `var`s are set while `SchemaLoader` builds the
+/// schema, on the loading thread, before any `HausSchema` holding the node
+/// exists; after that the node is not changed until ``SchemaTypes`` is freed,
+/// so threads may share it.
 final class SchemaNode: @unchecked Sendable {
     enum Kind: Sendable {
         case builtin(Builtin)
@@ -69,12 +102,29 @@ final class SchemaNode: @unchecked Sendable {
         case param(String)
     }
 
-    let kind: Kind
+    private(set) var kind: Kind
+    /// Its place among the schema's nodes: two types that are the same are one node.
+    let id: Int32
     /// For a `Maybe` whose schema-based JSON writes `None` as `null`
     /// (spec §16.3); see `markJSONNull`.
     var jsonNull = false
+    /// Whether a `Secret` stands in it, as it was marked when the schema was
+    /// loaded; a reference needn't be.
+    var isMarkedSecret = false
 
-    init(_ kind: Kind) { self.kind = kind }
+    /// Whether it is a `Secret`, or one stands in it, at any depth and through
+    /// names (spec §15, "Secrets").
+    var holdsSecret: Bool { resolved.isMarkedSecret }
+
+    init(_ kind: Kind, id: Int32 = -1) {
+        self.kind = kind
+        self.id = id
+    }
+
+    /// What an instance refers to before its body is made, and once it is taken apart.
+    static let unmade = SchemaNode(.builtin(.any), id: -1)
+
+    fileprivate func clear() { kind = .builtin(.any) }
 
     /// The type a reference stands for; the node itself otherwise.
     var resolved: SchemaNode {
@@ -84,11 +134,7 @@ final class SchemaNode: @unchecked Sendable {
 
     /// Whether this node is `std/uuid#Uuid` (directly or through aliases).
     var isStdUuid: Bool {
-        var cur = self
-        while case .ref(let inst) = cur.kind {
-            if inst.id == "std/uuid#Uuid" { return true }
-            cur = inst.body
-        }
+        if case .ref(let inst) = kind { return inst.isStdUuid }
         return false
     }
 
@@ -101,34 +147,81 @@ final class SchemaNode: @unchecked Sendable {
     }
 }
 
-/// The number of fields or cases from which lookups use a dictionary.
-let shapeIndexFrom = 9
+/// The keys and tags of a schema, each with a number: a name is hashed once,
+/// where it is written, and records and variants find their members by number.
+///
+/// `@unchecked Sendable`: only the thread that loads the schema adds to it.
+final class SchemaNames: @unchecked Sendable {
+    private var numbers: [CodePointKey: Int32] = [:]
+    private(set) var list: [String] = []
+
+    /// The numbers of the field names that schema-based JSON has another use
+    /// for (spec §16.3).
+    static let reserved: Range<Int32> = 0..<2
+
+    init() {
+        _ = add("_tag")
+        _ = add("_args")
+    }
+
+    func add(_ name: String) -> Int32 {
+        let key = CodePointKey(string: name)
+        if let n = numbers[key] { return n }
+        let n = Int32(list.count)
+        numbers[key] = n
+        list.append(name)
+        return n
+    }
+
+    func number(_ name: String) -> Int32? { numbers[CodePointKey(string: name)] }
+}
+
+/// Where a record's fields or a variant's cases are, by name.
+private struct NameLookup: Sendable {
+    let names: SchemaNames
+    let places: [Int32: Int32]
+
+    /// A lookup for the members with these names, in order; nil if they are
+    /// few enough to go through.
+    init?(_ names: SchemaNames?, _ members: some Collection<Int32>) {
+        guard let names, members.count > 8 else { return nil }
+        self.names = names
+        places = Dictionary(zip(members, 0...), uniquingKeysWith: { a, _ in a })
+    }
+
+    func find(_ name: String) -> Int? { names.number(name).flatMap { places[$0] }.map(Int.init) }
+}
 
 /// `{ … }` or `closed { … }`.
 final class RecordShape: Sendable {
     let closed: Bool
     let fields: [FieldType]
-    private let index: [CodePointKey: Int]?
+    /// The first field with a name that schema-based JSON has another use
+    /// for (spec §16.3).
+    let reserved: String?
+    /// How many fields are required.
+    let required: Int
+    private let lookup: NameLookup?
 
-    init(closed: Bool, fields: [FieldType]) {
+    init(closed: Bool, fields: [FieldType], names: SchemaNames) {
         self.closed = closed
         self.fields = fields
-        index =
-            fields.count >= shapeIndexFrom
-            ? Dictionary(
-                fields.enumerated().map { (CodePointKey(string: $1.key), $0) }, uniquingKeysWith: { a, _ in a })
-            : nil
+        required = fields.count { !$0.optional }
+        reserved = fields.first { SchemaNames.reserved.contains($0.name) }?.key
+        lookup = NameLookup(names, fields.lazy.map(\.name))
     }
 
     /// The field `key`, or nil.
     func field(_ key: String) -> FieldType? {
-        guard let index else { return fields.first { sameCodePoints($0.key, key) } }
-        return index[CodePointKey(string: key)].map { fields[$0] }
+        guard let lookup else { return fields.first { sameCodePoints($0.key, key) } }
+        return lookup.find(key).map { fields[$0] }
     }
 }
 
 struct FieldType: Sendable {
     let key: String
+    /// The key's number among the schema's names.
+    let name: Int32
     let optional: Bool
     let type: SchemaNode
     let deprecated: Deprecation?
@@ -143,25 +236,23 @@ struct Deprecation: Sendable {
 final class VariantShape: Sendable {
     let open: Bool
     let cases: [CaseType]
-    private let index: [String: Int]?
+    private let lookup: NameLookup?
     /// A closed variant whose tags have no payload: its schema-based JSON is
     /// the tag as a string (spec §16.3).
     let isEnum: Bool
 
-    init(open: Bool, cases: [CaseType]) {
+    /// `names` are the schema's; nil for `Result`, whose tags have no number.
+    init(open: Bool, cases: [CaseType], names: SchemaNames?) {
         self.open = open
         self.cases = cases
         isEnum = !open && cases.allSatisfy { if case .none = $0.payload { true } else { false } }
-        index =
-            cases.count >= shapeIndexFrom
-            ? Dictionary(cases.enumerated().map { ($1.tag, $0) }, uniquingKeysWith: { a, _ in a })
-            : nil
+        lookup = NameLookup(names, cases.lazy.map(\.name))
     }
 
     /// The case of `tag`, or nil: dispatch is one lookup (§9.8).
     func caseOf(_ tag: String) -> CaseType? {
-        guard let index else { return cases.first { sameCodePoints($0.tag, tag) } }
-        return index[tag].map { cases[$0] }.flatMap { sameCodePoints($0.tag, tag) ? $0 : nil }
+        guard let lookup else { return cases.first { sameCodePoints($0.tag, tag) } }
+        return lookup.find(tag).map { cases[$0] }
     }
 }
 
@@ -179,7 +270,13 @@ enum Payload: Sendable {
 
 struct CaseType: Sendable {
     let tag: String
+    /// The tag's number among the schema's names; -1 in `Result`.
+    let name: Int32
     let payload: Payload
+    /// What tells its payload from others, the same in every copy of the
+    /// case: the record's node of a `.record`, a number of the schema's
+    /// `.positional` payloads.
+    let payloadID: Int32
     let deprecated: Deprecation?
 
     /// The tag in a value: the schema's reader read it as one.
@@ -196,47 +293,63 @@ struct CaseType: Sendable {
 
     /// `_tag` or `_args`, if a record case has such a field: then it has no
     /// schema-based JSON form (§16.3).
-    var reservedField: String? {
-        record?.fields.first { sameCodePoints($0.key, "_tag") || sameCodePoints($0.key, "_args") }?.key
-    }
+    var reservedField: String? { record?.reserved }
 }
 
 /// A named type applied to arguments: its body with the parameters replaced.
 ///
-/// `@unchecked Sendable`: `body`, `resolved` and `stream` are set while
-/// `SchemaLoader` builds the schema, on the loading thread, before any
-/// `HausSchema` holding the instance exists; after that the instance is
-/// never changed, so threads may share it.
-/// The rule of a type in the rule language (spec/rules.md), compiled: the
-/// type's id, and its file's rules with the type's definition there.
-struct TypeRule: Sendable {
-    let type: String
-    let rules: CompiledRules
-    let def: Int
-}
-
+/// `@unchecked Sendable`: its `var`s are set while `SchemaLoader` builds the
+/// schema, on the loading thread, before any `HausSchema` holding the
+/// instance exists; after that the instance is not changed until
+/// ``SchemaTypes`` is freed, so threads may share it.
 final class Instance: @unchecked Sendable {
     let name: String
     /// The type's id (spec §13.3): `@haus-fmt/money@1#Money`, `Order`.
     let id: String
-    let args: [SchemaNode]
-    var body = SchemaNode(.builtin(.any))
-    /// The body with references followed: never a `.ref`.
-    var resolved = SchemaNode(.builtin(.any))
+    private(set) var args: [SchemaNode]
     /// Set for `type Events = Stream Event`: a file of bodies.
-    var stream = false
+    let stream: Bool
     /// Its index among the schema's instances.
     let index: Int
-    /// The rules in the rule language a value of it is checked with
-    /// (spec/rules.md §9): its type's, and those of the types it is defined
-    /// as (`type A = Pos`), outermost first. Set while the schema is compiled.
-    var typeRules: [TypeRule] = []
+    /// The type that refers to it.
+    fileprivate(set) var reference = SchemaNode.unmade
+    var body = SchemaNode.unmade
+    /// The body with references followed, never a `.ref`; nil until it is found.
+    private(set) var found: SchemaNode?
+    /// The instance whose body that is; nil for this one.
+    private var end: Instance?
+    /// Whether it is `std/uuid#Uuid`, or defined as it.
+    private(set) var isStdUuid = false
+    /// Its type's rule in the rule language (spec/rules.md), compiled.
+    var rule: CompiledRule?
 
-    init(name: String, id: String, args: [SchemaNode], index: Int) {
+    init(name: String, id: String, args: [SchemaNode], stream: Bool, index: Int) {
         self.name = name
         self.id = id
         self.args = args
+        self.stream = stream
         self.index = index
+    }
+
+    var isResolved: Bool { found != nil }
+
+    /// The body with references followed.
+    var resolved: SchemaNode { found ?? body }
+
+    /// The instance whose body ``resolved`` is: only that one can have a
+    /// rule, which is written with a variant (spec/rules.md §2.2).
+    var last: Instance { end ?? self }
+
+    /// Notes that the names from its body lead to the body of `last`.
+    func lead(to last: Instance) {
+        found = last.body
+        end = last === self ? nil : last
+        isStdUuid = last.id == "std/uuid#Uuid"
+    }
+
+    fileprivate func clear() {
+        args = []
+        (reference, body, found, end) = (.unmade, .unmade, nil, nil)
     }
 }
 

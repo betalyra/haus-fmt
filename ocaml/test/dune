@@ -9,6 +9,11 @@
  (libraries haus unix))
 
 (executable
+ (name load_test)
+ (modules load_test)
+ (libraries haus unix))
+
+(executable
  (name rules_test)
  (modules rules_test)
  (libraries haus))
@@ -27,6 +32,11 @@
  (alias runtest)
  (action
   (run %{exe:unit.exe})))
+
+(rule
+ (alias runtest)
+ (action
+  (run %{exe:load_test.exe})))
 
 (rule
  (alias runtest)

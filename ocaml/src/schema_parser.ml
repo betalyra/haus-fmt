@@ -215,7 +215,7 @@ and member st depth : member =
         match P.peek st with
         | '"' ->
             if P.is_triple st then syntax st "a block string can't be a field's key";
-            fst (P.basic_string ~key:true st)
+            P.basic_string st
         | 'a' .. 'z' | '_' -> P.word st
         | _ -> syntax st ("expected a field, found " ^ P.describe st)
     in

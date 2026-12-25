@@ -14,12 +14,9 @@ final class Parts {
     enum Types {
         /// One type for all: the elements of an array, the entries of a map.
         case all(SchemaNode)
-        /// A type per part: the arguments of a case.
-        case each([SchemaNode])
-        /// The fields of a record: a closed one fails for a field it doesn't
-        /// list, an open one drops it. Of a payload read from JSON, `"_tag"`
-        /// is no field.
-        case shape(RecordShape, payload: Bool)
+        /// A type per part: the arguments of a case, the fields of a record;
+        /// nil for a field that is dropped.
+        case each([SchemaNode?])
     }
 
     /// What the decoded parts make.
@@ -49,20 +46,15 @@ final class Parts {
     let steps: Steps
     /// A step before the parts' own: the `"values"` of a payload in JSON.
     let prefix: PathStep?
-    /// Whether the keys are checked against the string limit: a `Map`'s, and
-    /// a record's listed fields', read from JSON (§16, "Limits").
-    let checkKeys: Bool
 
     init(
-        _ source: Source, _ types: Types, _ result: Result, steps: Steps = .natural, prefix: PathStep? = nil,
-        checkKeys: Bool = false
+        _ source: Source, _ types: Types, _ result: Result, steps: Steps = .natural, prefix: PathStep? = nil
     ) {
         self.source = source
         self.types = types
         self.result = result
         self.steps = steps
         self.prefix = prefix
-        self.checkKeys = checkKeys
     }
 
     var count: Int {
@@ -81,6 +73,14 @@ final class Parts {
         }
     }
 
+    /// The type of part `i`; nil if it is dropped.
+    func type(_ i: Int) -> SchemaNode? {
+        switch types {
+        case .all(let t): t
+        case .each(let types): types[i]
+        }
+    }
+
     func item(_ i: Int) -> HausValue {
         switch source {
         case .items(let items): items[i]
@@ -89,7 +89,7 @@ final class Parts {
     }
 
     /// The parts' values as given.
-    var values: [HausValue] {
+    private var values: [HausValue] {
         switch source {
         case .items(let items): items
         case .fields(let r): r.fields.map(\.value)
@@ -100,13 +100,7 @@ final class Parts {
     @inline(never)
     func set(_ results: inout [HausValue]?, _ i: Int, _ y: HausValue) {
         if results == nil { results = values }
-        results![i] = y
-    }
-
-    /// Whether field `key` is dropped: one an open record doesn't list.
-    func drops(_ key: String) -> Bool {
-        guard case .shape(let shape, let payload) = types else { return false }
-        return (payload && sameCodePoints(key, "_tag")) || shape.field(key) == nil
+        results?[i] = y
     }
 
     /// The container's value from the decoded parts (nil where a part is
@@ -114,23 +108,19 @@ final class Parts {
     /// another value, nothing dropped, and not `fresh` (read from JSON).
     @inline(never)
     func assemble(_ results: [HausValue]?, fresh: Bool) -> HausValue? {
-        var record: HausRecord?
-        if case .fields(let r) = source {
-            let dropped = r.contains { drops($0.key) }
-            if results == nil && !dropped && !fresh { return nil }
-            let values = results ?? self.values
-            record =
-                dropped
-                ? HausRecord(distinct: r.indices.filter { !drops(r[$0].key) }.map { (r[$0].key, values[$0]) })
-                : HausRecord(keysOf: r, values: values)
-        } else if results == nil && !fresh {
-            return nil
+        let dropsSome = if case .each(let types) = types { types.contains { $0 == nil } } else { false }
+        if results == nil && !dropsSome && !fresh { return nil }
+        let values = results ?? self.values
+        func record() -> HausRecord {
+            guard case .fields(let r) = source else { return HausRecord() }
+            guard dropsSome else { return HausRecord(keysOf: r, values: values) }
+            return HausRecord(distinct: r.indices.filter { type($0) != nil }.map { (r[$0].key, values[$0]) })
         }
         switch result {
-        case .array: return .unchecked(results ?? values)
-        case .record: return .record(record!)
-        case .variant(let tag): return .unchecked(tag, results ?? values)
-        case .payload(let tag): return .unchecked(tag, [.record(record!)])
+        case .array: return .unchecked(values)
+        case .record: return .record(record())
+        case .variant(let tag): return .unchecked(tag, values)
+        case .payload(let tag): return .unchecked(tag, [.record(record())])
         }
     }
 }

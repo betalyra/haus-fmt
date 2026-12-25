@@ -1,7 +1,6 @@
 (* Patterns as position automata (rules.md §5.5, §9.6): character sets, the
-   expansion of a pattern, Glushkov's automaton with the tags crossed on its
-   edges, the exact ambiguity check, the check that a tag clause accepts only
-   tags (§4.3), and the one-pass matcher. *)
+   expansion of a pattern, its automaton on rows of bits, the check that no
+   text has two readings with the pattern's width, and the one-pass matcher. *)
 
 (* ── character sets: sorted, disjoint, non-adjacent ranges of code points ── *)
 
@@ -11,862 +10,780 @@ module Cset = struct
   let range a b : t = [ (a, b) ]
   let single c : t = [ (c, c) ]
 
-  (* Two sets merged in one pass, linear in their runs, into maximal runs of
-     consecutive code points (rules.md §7.8 counts a set's runs). *)
-  let union (a : t) (b : t) : t =
-    let push acc (lo, hi) =
-      match acc with (plo, phi) :: acc' when lo <= phi + 1 -> (plo, max hi phi) :: acc' | _ -> (lo, hi) :: acc
-    in
-    let rec go acc a b =
-      match (a, b) with
-      | [], rest | rest, [] -> List.rev (List.fold_left push acc rest)
-      | ((alo, _) as x) :: ra, ((blo, _) as y) :: rb -> if alo <= blo then go (push acc x) ra b else go (push acc y) a rb
-    in
-    if b = [] then a else if a = [] then b else go [] a b
+  (* The union of ranges in any order, as maximal runs. *)
+  let of_ranges (l : t) : t =
+    List.sort (fun (a, _) (b, _) -> Int.compare a b) l
+    |> List.fold_left
+         (fun acc (lo, hi) ->
+           match acc with (plo, phi) :: rest when lo <= phi + 1 -> (plo, max hi phi) :: rest | _ -> (lo, hi) :: acc)
+         []
+    |> List.rev
 
-  (* Many sets merged, pairwise in rounds: linear in their runs times the
-     log of their number, where merging them one after another into one set
-     would be quadratic (a set of 10,000 items, rules.md §7.8). *)
-  let rec union_all (l : t list) : t =
-    match l with
-    | [] -> []
-    | [ s ] -> s
-    | _ ->
-        let rec pairs = function a :: b :: rest -> union a b :: pairs rest | rest -> rest in
-        union_all (pairs l)
-
-  (* The runs of a set (§7.8). *)
-  let runs (a : t) = List.length a
-
-  let rec intersects (a : t) (b : t) =
-    match (a, b) with
-    | [], _ | _, [] -> false
-    | (alo, ahi) :: ra, (blo, bhi) :: rb ->
-        if ahi < blo then intersects ra b else if bhi < alo then intersects a rb else true
-
-  let subset (a : t) (b : t) = List.for_all (fun (lo, hi) -> List.exists (fun (blo, bhi) -> blo <= lo && hi <= bhi) b) a
+  (* Whether every code point of [a] is one of [b], which has few ranges. *)
+  let within (a : t) (b : t) = List.for_all (fun (lo, hi) -> List.exists (fun (blo, bhi) -> blo <= lo && hi <= bhi) b) a
 
   let digit = range 48 57
   let upper = range 65 90
   let lower = range 97 122
-  let alpha = union upper lower
-  let alnum = union digit alpha
-  let tag_chars = union alnum (single 95)
+  let alpha = upper @ lower
+  let alnum = digit @ alpha
+  let in_tags = of_ranges ((95, 95) :: alnum)
 end
 
-(* ── rows of bits: one bit per position ── *)
+(* ── tags ── *)
 
-module Bits = struct
-  (* 62 bits to a word: the powers of two below 2^62 are positive and leave
-     different remainders mod 67, as 2 has order 66 mod 67. *)
-  let width = 62
+(* The most tags (captures, and uses of named patterns with conditions) that
+   are told apart, a bit of an integer each: a clause that uses a pattern
+   has at most 64 operations, the `is` itself is one, and so is each tag. *)
+let max_tags = 63
 
-  let log2 =
-    let t = Array.make 67 0 in
-    for k = 0 to width - 1 do t.((1 lsl k) mod 67) <- k done;
-    t
+(* The tags opened and closed at one place of a text. *)
+type events = { opened : int; closed : int }
 
-  (* The index of the lowest bit set in [w], which is not 0. *)
-  let lowest w = Array.unsafe_get log2 ((w land -w) mod 67)
-
-  (* The words of a row of [n] bits. *)
-  let words n = (n + width - 1) / width
-
-  (* Sets bit [i] of the row that starts at word [at] of [rows]. *)
-  let set rows at i =
-    let w = at + (i / width) in
-    rows.(w) <- rows.(w) lor (1 lsl (i mod width))
-
-  (* The bits set in [row], in ascending order. *)
-  let elements (row : int array) =
-    let rec count w acc = if w = 0 then acc else count (w land (w - 1)) (acc + 1) in
-    let out = Array.make (Array.fold_left (fun acc w -> count w acc) 0 row) 0 in
-    let k = ref 0 in
-    for i = 0 to Array.length row - 1 do
-      let w = ref row.(i) in
-      while !w <> 0 do
-        out.(!k) <- (i * width) + lowest !w;
-        incr k;
-        w := !w land (!w - 1)
-      done
-    done;
-    out
-end
+let no_events = { opened = 0; closed = 0 }
+let both a b = { opened = a.opened lor b.opened; closed = a.closed lor b.closed }
+let bit n = if n < max_tags then 1 lsl n else 0
+let shift n e = if n = 0 then e else if n >= max_tags then no_events else { opened = e.opened lsl n; closed = e.closed lsl n }
 
 (* ── the expansion (§5.5) ── *)
 
-(* Positions and tags are numbered as they are made, each with its own
-   number, also in copies; the post-order of the tags is the order in which
-   they are finished. *)
-type x =
-  | XEps
-  | XPos of int
-  | XSeq of x list
-  | XAlt of x list
-  | XOpt of x
-  | XStar of x
-  | XTag of int * x
-
-type builder = { mutable sets : Cset.t list; mutable npos : int; mutable ntags : int; mutable post : int list }
-
-let builder () = { sets = []; npos = 0; ntags = 0; post = [] }
-
-let position b set =
-  b.sets <- set :: b.sets;
-  b.npos <- b.npos + 1;
-  XPos (b.npos - 1)
-
-(* A tag around what [inner] expands; [on_tag] learns the tag's number first. *)
-let tag b (on_tag : int -> unit) (inner : unit -> x) =
-  let i = b.ntags in
-  b.ntags <- i + 1;
-  on_tag i;
-  let body = inner () in
-  b.post <- i :: b.post;
-  XTag (i, body)
-
-(* ── Glushkov's automaton with tags, and ambiguity ── *)
-
-exception Ambiguous
-
-type events = int array  (** tag events: 2i opens tag i, 2i+1 closes it *)
-
-(* A state of the lazy DFA (§9.6 allows caching automaton states): a set of
-   states of the position automaton, its transitions on ASCII characters
-   (-2 not computed yet, -1 none), and its final position (-1 if none). When
-   a transition goes from one position to one position, [tevs] holds the
-   tags its edge crosses; else [several]. [quick] has the transitions from
-   one position to one position that cross no tag (else -1). *)
-type dstate = { set : int array; trans : int array; tevs : events array; quick : int array; dfinal : int }
-
-let several : events = [| -1 |]
-
-(* Sets of positions, hashed on all their positions: [Hashtbl.hash] looks at
-   the first few only, which many sets of a large pattern share. *)
-module Sets = Hashtbl.Make (struct
-  type t = int array
-
-  let equal (a : t) (b : t) = a = b
-  let hash (a : t) = Array.fold_left (fun h p -> (h * 31) + p) 0 a
-end)
-
-type dfa = {
-  mutable states : dstate array;
-      (** read without the lock: the first [count] are the states (the rest
-          is room to grow); replaced by a copy twice as long when full *)
-  count : int Atomic.t;
-      (** set once the new state is in [states]: a domain that reads [count]
-          and then [states] finds the first [count] states there *)
-  index : int Sets.t;
-  mutable held : int;  (** the positions in the sets of the states *)
-  lock : Mutex.t;  (** taken to add a state or a transition *)
+(* An expansion, its parts shared where they are copies: a named pattern
+   stands in each use as it was made where it is defined, and a count
+   repeats one part. Positions and tags are numbered only when the automaton
+   is built, so nothing here depends on the length of the expansion. ['tag]
+   is what a tag is for. *)
+type 'tag expansion = {
+  part : 'tag part;
+  positions : int;
+  tags : int;
+  empty : events option;  (** its empty reading, the tags numbered from its first *)
+  crosses : bool;  (** the empty reading crosses tags, also ones past [max_tags] *)
+  ambiguous : bool;  (** some part has two empty readings (§9.6, "At most one empty reading per node") *)
 }
 
-type auto = {
-  ntags : int;
-  post : int array;  (** the tags in post-order: innermost first, left to right *)
-  sets : Cset.t array;
-  ascii : Bytes.t array;  (** per position, 128 flags: does its set hold this ASCII character? *)
-  ranges : int array array;
-      (** per position, its set's runs as [lo0; hi0; lo1; hi1; …], searched
-          by halves for a character outside ASCII (§9.6: logarithmic) *)
-  edges : (int * events) array array;  (** per state (the positions, then the start), its edges *)
-  final : events option array;  (** per state, the tags crossed after its last character *)
-  next : (int * events) array array;
-      (** per ASCII character and state (c × states + state), the edges that
-          read it: filled when first needed *)
-  preds : (int * events) array array;  (** per position, the edges into it, sorted by the position they leave *)
-  words : int;  (** the words of a row of bits, one bit per position *)
-  targets : int array;  (** per state, the row of its edges' targets *)
-  lo : int array;  (** per state, the first word of its row not 0 *)
-  hi : int array;  (** per state, the last word of its row not 0 *)
-  on_ascii : int array;  (** per ASCII character, the row of the positions whose sets hold it *)
-  dfa : dfa;
-}
+and 'tag part =
+  | Empty
+  | Position of Cset.t
+  | Seq of 'tag expansion * 'tag expansion
+  | Alt of 'tag expansion * 'tag expansion
+  | Opt of 'tag expansion
+  | Star of 'tag expansion
+  | Capture of 'tag * 'tag expansion
+      (** the number of a capture or use comes after those inside it, as it
+          is checked after them (§9.2) *)
+  | Use of 'tag * 'tag expansion  (** a named pattern with conditions, which see its captures *)
+  | Closed of 'tag expansion  (** one without: nothing sees its captures *)
 
-let unset : (int * events) array = [| (-1, [||]) |]
+let nothing = { part = Empty; positions = 0; tags = 0; empty = Some no_events; crosses = false; ambiguous = false }
+let position set = { nothing with part = Position set; positions = 1; empty = None }
 
-let start a = Array.length a.sets
-
-(* ── the expansion normalized (§9.6) ──
-
-   Loading a use takes O(N + P² + P × R) row operations (§9.6). The
-   expansion has N nodes, most of them without positions (`(""*255)*255`)
-   or chains of options (`p*0..255`). It is normalized first, in one pass:
-   a part without positions becomes its one empty reading (two different
-   ones are an ambiguity, §9.6 "at most one empty reading per node"),
-   sequences and alternatives are flattened, and options and stars around
-   options and stars merge. What is left has O(P + tags) nodes, every one
-   with a position below it, so the first, last and after sets of every
-   node, each with its positions' one tag sequence, cost O(P) per node and
-   O(P²) in all. *)
-
-type ev = int list  (** tag events crossed, in order: 2i opens tag i, 2i+1 closes it *)
-
-type nx =
-  | NNull of ev  (** a part without positions: its one empty reading *)
-  | NPos of int
-  | NSeq of nx list  (** two or more *)
-  | NAlt of nx list  (** two or more *)
-  | NOpt of nx
-  | NStar of nx
-  | NTag of int * nx
-
-let mk_opt = function
-  | NNull [] -> NNull []
-  | NNull _ -> raise Ambiguous (* the empty text with and without the tags *)
-  | (NOpt _ | NStar _) as y -> y
-  | y -> NOpt y
-
-let rec norm (x : x) : nx =
-  match x with
-  | XEps -> NNull []
-  | XPos p -> NPos p
-  | XTag (i, y) -> ( match norm y with NNull s -> NNull ((2 * i) :: (s @ [ (2 * i) + 1 ])) | y' -> NTag (i, y'))
-  | XSeq parts -> (
-      let rec add acc y =
-        match (y, acc) with
-        | NSeq l, _ -> List.fold_left add acc l
-        | NNull [], _ -> acc
-        | NNull s, NNull t :: rest -> NNull (t @ s) :: rest
-        | _ -> y :: acc
-      in
-      match List.rev (List.fold_left (fun acc y -> add acc (norm y)) [] parts) with
-      | [] -> NNull []
-      | [ y ] -> y
-      | l -> NSeq l)
-  | XAlt parts -> (
-      let items = List.concat_map (fun y -> match norm y with NAlt l -> l | y' -> [ y' ]) parts in
-      let nulls, others = List.partition (function NNull _ -> true | _ -> false) items in
-      let null =
-        match nulls with
-        | [] -> None
-        | first :: rest -> if List.exists (fun n -> n <> first) rest then raise Ambiguous else Some first
-      in
-      match (others, null) with
-      | [], Some n -> n
-      | [], None -> NNull []
-      | [ y ], None -> y
-      | [ y ], Some (NNull []) -> mk_opt y
-      | l, None -> NAlt l
-      | l, Some n -> NAlt (n :: l))
-  | XOpt y -> mk_opt (norm y)
-  | XStar y -> (
-      match norm y with
-      | NNull [] -> NNull []
-      | NNull _ -> raise Ambiguous
-      | NOpt z | NStar z -> NStar z
-      | z -> NStar z)
-
-(* A node with its empty reading, and its first and last positions, each
-   with its one tag sequence (from the node's start to it, from it to the
-   node's end). A position is in one node's subtree only once, so the lists
-   hold each position once. *)
-type ann = { n : nx; null : ev option; first : (int * ev) list; last : (int * ev) list; kids : ann list }
-
-let rec annotate (n : nx) : ann =
-  match n with
-  | NNull s -> { n; null = Some s; first = []; last = []; kids = [] }
-  | NPos p -> { n; null = None; first = [ (p, []) ]; last = [ (p, []) ]; kids = [] }
-  | NSeq parts ->
-      let kids = List.map annotate parts in
-      let rec firsts pre = function
-        | [] -> []
-        | k :: rest -> (
-            let f = if pre = [] then k.first else List.map (fun (q, u) -> (q, pre @ u)) k.first in
-            match k.null with Some s -> f @ firsts (pre @ s) rest | None -> f)
-      in
-      let rec lasts suf = function
-        | [] -> []
-        | k :: rest -> (
-            let l = if suf = [] then k.last else List.map (fun (p, t) -> (p, t @ suf)) k.last in
-            match k.null with Some s -> l @ lasts (s @ suf) rest | None -> l)
-      in
-      let null = List.fold_left (fun acc k -> match (acc, k.null) with Some s, Some u -> Some (s @ u) | _ -> None) (Some []) kids in
-      { n; null; first = firsts [] kids; last = lasts [] (List.rev kids); kids }
-  | NAlt parts ->
-      let kids = List.map annotate parts in
-      let null =
-        List.fold_left
-          (fun acc k ->
-            match (acc, k.null) with
-            | Some s, Some u -> if s <> u then raise Ambiguous else Some s
-            | Some s, None | None, Some s -> Some s
-            | None, None -> None)
-          None kids
-      in
-      { n; null; first = List.concat_map (fun k -> k.first) kids; last = List.concat_map (fun k -> k.last) kids; kids }
-  | NOpt y | NStar y ->
-      let k = annotate y in
-      (match k.null with Some (_ :: _) -> raise Ambiguous | _ -> ());
-      { n; null = Some []; first = k.first; last = k.last; kids = [ k ] }
-  | NTag (i, y) ->
-      let k = annotate y in
-      let o = 2 * i and cl = (2 * i) + 1 in
+let seq a b =
+  match (a.part, b.part) with
+  | Empty, _ -> b
+  | _, Empty -> a
+  | _ ->
+      let empty = match (a.empty, b.empty) with Some e, Some f -> Some (both e (shift a.tags f)) | _ -> None in
       {
-        n;
-        null = Option.map (fun s -> (o :: s) @ [ cl ]) k.null;
-        first = List.map (fun (p, t) -> (p, o :: t)) k.first;
-        last = List.map (fun (p, t) -> (p, t @ [ cl ])) k.last;
-        kids = [ k ];
+        part = Seq (a, b);
+        positions = a.positions + b.positions;
+        tags = a.tags + b.tags;
+        empty;
+        crosses = empty <> None && (a.crosses || b.crosses);
+        ambiguous = a.ambiguous || b.ambiguous;
       }
 
-(* Builds the automaton of [x] (§5.5, §9.6, the note's first part): bottom
-   up each node's empty reading and first and last sets; then top down the
-   set [after] of the positions that may follow each node's end, with the
-   tags crossed to each and a flag for the end of the text. A position's
-   edges are its [after], and it is final when the flag reaches it. Two ways
-   to one target with different tags, or two empty readings of one node, are
-   [Ambiguous]; the pairs of states are searched apart ([pair_search]). *)
-let build (b : builder) (x : x) : auto =
-  let n = b.npos in
-  let root = annotate (norm x) in
-  let edges = Array.make (n + 1) [] in
-  let final = Array.make (n + 1) None in
-  (* the union of two edge lists: a target in both is one edge only with the
-     same tags (two ways with the same triple, §5.5) *)
-  let mark = Array.make (max 1 n) (-1) and mark_ev = Array.make (max 1 n) [] and stamp = ref 0 in
-  let union l1 l2 =
-    if l2 = [] then l1
-    else if l1 = [] then l2
-    else begin
-      incr stamp;
-      List.iter (fun (q, u) -> mark.(q) <- !stamp; mark_ev.(q) <- u) l1;
-      List.fold_left
-        (fun acc (q, u) -> if mark.(q) = !stamp then (if mark_ev.(q) <> u then raise Ambiguous; acc) else (q, u) :: acc)
-        l1 l2
-    end
-  in
-  let prefix s l = if s = [] then l else List.map (fun (q, u) -> (q, s @ u)) l in
-  let rec down (a : ann) after (flag : ev option) =
-    match a.n with
-    | NNull _ -> ()
-    | NPos p ->
-        edges.(p) <- after;
-        final.(p) <- flag
-    | NSeq _ ->
-        ignore
-          (List.fold_left
-             (fun (aft, fl) k ->
-               down k aft fl;
-               match k.null with
-               | Some s -> (union k.first (prefix s aft), Option.map (fun f -> s @ f) fl)
-               | None -> (k.first, None))
-             (after, flag) (List.rev a.kids))
-    | NAlt _ | NOpt _ -> List.iter (fun k -> down k after flag) a.kids
-    | NStar _ -> List.iter (fun k -> down k (union k.first after) flag) a.kids
-    | NTag (i, _) ->
-        let cl = (2 * i) + 1 in
-        List.iter (fun k -> down k (prefix [ cl ] after) (Option.map (fun f -> cl :: f) flag)) a.kids
-  in
-  down root [] (Some []);
-  edges.(n) <- root.first;
-  final.(n) <- root.null;
-  let follow = edges in
-  let sets = Array.of_list (List.rev b.sets) in
-  let ascii =
-    Array.map
-      (fun set ->
-        let f = Bytes.make 128 '\000' in
-        List.iter (fun (lo, hi) -> for c = lo to min hi 127 do Bytes.set f c '\001' done) set;
-        f)
-      sets
-  in
-  let final = Array.map (Option.map Array.of_list) final in
-  let words = Bits.words n in
-  let targets = Array.make ((n + 1) * words) 0 in
-  Array.iteri (fun p l -> List.iter (fun (q, _) -> Bits.set targets (p * words) q) l) follow;
-  let nonzero p w = targets.((p * words) + w) <> 0 in
-  let rec up p w = if w < words && not (nonzero p w) then up p (w + 1) else w in
-  let rec down_w p w = if w >= 0 && not (nonzero p w) then down_w p (w - 1) else w in
-  let on_ascii = Array.make (128 * words) 0 in
-  Array.iteri (fun q f -> Bytes.iteri (fun c b -> if b = '\001' then Bits.set on_ascii (c * words) q) f) ascii;
-  {
-    ntags = b.ntags;
-    post = Array.of_list (List.rev b.post);
-    sets;
-    ascii;
-    ranges = Array.map (fun set -> Array.of_list (List.concat_map (fun (lo, hi) -> [ lo; hi ]) set)) sets;
-    edges = Array.map (fun l -> Array.of_list (List.rev_map (fun (q, t) -> (q, Array.of_list t)) l)) follow;
-    final;
-    next = Array.make ((n + 1) * 128) unset;
-    preds =
-      (let pr = Array.make (n + 1) [] in
-       Array.iteri (fun p l -> List.iter (fun (q, t) -> pr.(q) <- (p, Array.of_list t) :: pr.(q)) l) follow;
-       Array.map (fun l -> Array.of_list (List.sort (fun (p, _) (q, _) -> Int.compare p q) l)) pr);
-    words;
-    targets;
-    lo = Array.init (n + 1) (fun p -> up p 0);
-    hi = Array.init (n + 1) (fun p -> down_w p (words - 1));
-    on_ascii;
-    dfa = { states = [||]; count = Atomic.make 0; index = Sets.create 16; held = 0; lock = Mutex.create () };
-  }
+(* An empty reading that crosses tags is another than the option's own. *)
+let opt a =
+  match a.empty with
+  | Some _ -> if a.crosses then { a with ambiguous = true } else a
+  | None -> { a with part = Opt a; empty = Some no_events }
 
-(* The pair search (§9.6, the note's third part), on rows of bits: [targets]
-   holds the row T(s) of each state s (the positions 0 … n-1, then the start
-   n), [words] words each; [mrows] at [moff.(x)] the row meets(x) of the
-   positions whose sets meet position x's; [final] whether each state is
-   final. True when two different readings of one text exist, that is when
-   two different states reached on one text step into one state (two paths
-   meet) or are both final.
+(* The parts of an alternative cross different tags, so two empty readings
+   are one only when neither crosses any. *)
+let alt a b =
+  match (a.part, b.part) with
+  | Empty, _ -> opt b
+  | _, Empty -> opt a
+  | _ ->
+      let crosses = a.crosses || b.crosses in
+      let twice = a.empty <> None && b.empty <> None && crosses in
+      let empty = if a.empty <> None then a.empty else Option.map (shift a.tags) b.empty in
+      {
+        part = Alt (a, b);
+        positions = a.positions + b.positions;
+        tags = a.tags + b.tags;
+        empty;
+        crosses;
+        ambiguous = a.ambiguous || b.ambiguous || twice;
+      }
 
-   From each pair (p, q), started at (start, start), the new pairs are
-   (x, y) for x in T(p) and y in T(q) ∧ meets(x); a pair of one state twice
-   is one path so far. The rows [taken] (per state q, the x already taken
-   for q) and [seen] (per position x, the y already paired with x) make each
-   (x, q) row taken once and each pair found once: at most 2 (P + 1)² row
-   operations. Every position reads some character and reaches a final
-   state, so stopping where two paths meet is exact.
+(* No tag stands in a repetition (§5.4). *)
+let star a = match a.part with Empty | Star _ -> a | _ -> { a with part = Star a; empty = Some no_events }
 
-   This function is the whole search: its correctness is proved apart (the
-   Lean model), and a change to the method changes only it. *)
-let pair_search ~n ~words ~(targets : int array) ~(mrows : int array) ~(moff : int array) ~(final : bool array) : bool =
-  let width = Bits.width in
-  let taken = Array.make (max 1 ((n + 1) * words)) 0 in
-  let seen = Array.make (max 1 (n * words)) 0 in
-  let stack = ref (Array.make 64 0) and top = ref 0 in
-  let push x y =
-    if !top + 2 > Array.length !stack then stack := Array.append !stack (Array.make (Array.length !stack) 0);
-    !stack.(!top) <- x;
-    !stack.(!top + 1) <- y;
-    top := !top + 2
-  in
-  let exception Found in
-  try
-    push n n;
-    while !top > 0 do
-      top := !top - 2;
-      let p = !stack.(!top) and q = !stack.(!top + 1) in
-      let tp = p * words and tq = q * words in
-      (* two paths meet: an and of two rows *)
-      if p <> q then
-        for w = 0 to words - 1 do
-          if targets.(tp + w) land targets.(tq + w) <> 0 then raise Found
-        done;
-      for w = 0 to words - 1 do
-        let xs = ref (targets.(tp + w) land lnot taken.(tq + w)) in
-        taken.(tq + w) <- taken.(tq + w) lor !xs;
-        while !xs <> 0 do
-          let x = (w * width) + Bits.lowest !xs in
-          xs := !xs land (!xs - 1);
-          let mx = moff.(x) and sx = x * words in
-          for v = 0 to words - 1 do
-            let ys = ref (targets.(tq + v) land mrows.(mx + v) land lnot seen.(sx + v)) in
-            while !ys <> 0 do
-              let y = (v * width) + Bits.lowest !ys in
-              ys := !ys land (!ys - 1);
-              seen.(sx + v) <- seen.(sx + v) lor (1 lsl (y mod width));
-              let sy = (y * words) + (x / width) in
-              seen.(sy) <- seen.(sy) lor (1 lsl (x mod width));
-              if x <> y && final.(x) && final.(y) then raise Found;
-              push x y
-            done
-          done
-        done
-      done
-    done;
-    false
-  with Found -> true
+let tag part a =
+  let own = bit a.tags in
+  let empty = Option.map (both { opened = own; closed = own }) a.empty in
+  { a with part; tags = a.tags + 1; empty; crosses = empty <> None }
 
-module CsetMap = Map.Make (struct
-  type t = Cset.t
+let capture t a = tag (Capture (t, a)) a
+let use t a = tag (Use (t, a)) a
+let closed a = if a.tags = 0 then a else { a with part = Closed a }
 
-  let compare = compare
-end)
+(* p*n..m (m = n for p*n), and p*n.. without m. *)
+let count p n m =
+  match p.part with
+  | Empty -> nothing (* whatever the count *)
+  | _ -> (
+      let rec copies acc k = if k = 0 then acc else copies (seq acc p) (k - 1) in
+      let rec options acc k = if k = 0 then acc else options (opt (seq p acc)) (k - 1) in
+      let first = copies nothing n in
+      match m with None -> seq first (star p) | Some m -> seq first (options nothing (m - n)))
 
-(* Two different readings of one text (§5.5), after [build] found none in
-   the edges: the meets rows (the note's second part: the alphabet cut into
-   classes at the boundaries of the sets' runs, each class with the row of
-   the positions whose sets hold it, each set's row the or of its classes'),
-   then [pair_search]. *)
-let ambiguous (a : auto) =
-  let n = Array.length a.sets in
-  let words = a.words in
-  let final = Array.map Option.is_some a.final in
-  let ids = ref CsetMap.empty in
-  let set_id =
-    Array.map
-      (fun set ->
-        match CsetMap.find_opt set !ids with
-        | Some k -> k
-        | None ->
-            let k = CsetMap.cardinal !ids in
-            ids := CsetMap.add set k !ids;
-            k)
-      a.sets
-  in
-  let distinct = Array.make (CsetMap.cardinal !ids) [] in
-  CsetMap.iter (fun set k -> distinct.(k) <- set) !ids;
-  let bounds =
-    Array.of_list
-      (List.sort_uniq Int.compare
-         (Array.fold_left (fun acc set -> List.fold_left (fun acc (lo, hi) -> lo :: (hi + 1) :: acc) acc set) [] distinct))
-  in
-  (* the class that starts at boundary [c] *)
-  let index c =
-    let rec go lo hi =
-      if lo >= hi then lo
-      else
-        let mid = (lo + hi) / 2 in
-        if bounds.(mid) < c then go (mid + 1) hi else go lo mid
-    in
-    go 0 (Array.length bounds - 1)
-  in
-  let runs = Array.map (List.map (fun (lo, hi) -> (index lo, index (hi + 1) - 1))) distinct in
-  let members = Array.make (max 1 (Array.length distinct * words)) 0 in
-  Array.iteri (fun x k -> Bits.set members (k * words) x) set_id;
-  let or_row into i from j =
-    for w = 0 to words - 1 do
-      into.((i * words) + w) <- into.((i * words) + w) lor from.((j * words) + w)
-    done
-  in
-  let each_class f = Array.iteri (fun k -> List.iter (fun (i, j) -> for c = i to j do f k c done)) runs in
-  let in_class = Array.make (max 1 (Array.length bounds * words)) 0 in
-  each_class (fun k c -> or_row in_class c members k);
-  let meets = Array.make (max 1 (Array.length distinct * words)) 0 in
-  each_class (fun k c -> or_row meets k in_class c);
-  pair_search ~n ~words ~targets:a.targets ~mrows:meets ~moff:(Array.map (fun k -> k * words) set_id) ~final
+(* ── rows of bits, 62 to a word ── *)
 
-(* Every text accepted is a tag, [A-Z][A-Za-z0-9_]*, and not empty (§4.3). *)
-let only_tags (a : auto) =
-  let n = Array.length a.sets in
-  a.final.(n) = None
-  && Array.for_all (fun (q, _) -> Cset.subset a.sets.(q) Cset.upper) a.edges.(n)
-  && Array.for_all
-       (fun i -> Array.for_all (fun (q, _) -> Cset.subset a.sets.(q) Cset.tag_chars) a.edges.(i))
-       (Array.init n Fun.id)
+let word_bits = 62
+let words n = (n + word_bits - 1) / word_bits
+let set_bit row at i = row.(at + (i / word_bits)) <- row.(at + (i / word_bits)) lor (1 lsl (i mod word_bits))
+let has_bit row at i = row.(at + (i / word_bits)) land (1 lsl (i mod word_bits)) <> 0
 
-(* ── matching (§9.2, §9.6) ── *)
-
-(* Whether position [q]'s set holds [c]: a table for ASCII, else a search by
-   halves over its runs (§9.6: logarithmic in the set's runs). *)
-let mem (a : auto) q c =
-  if c < 128 then Bytes.unsafe_get a.ascii.(q) c = '\001'
-  else begin
-    let r = Array.unsafe_get a.ranges q in
-    (* the last run whose low end is at most c *)
-    let lo = ref 0 and hi = ref ((Array.length r / 2) - 1) and found = ref (-1) in
-    while !lo <= !hi do
-      let mid = (!lo + !hi) / 2 in
-      if Array.unsafe_get r (2 * mid) <= c then (found := mid; lo := mid + 1) else hi := mid - 1
-    done;
-    !found >= 0 && c <= Array.unsafe_get r ((2 * !found) + 1)
-  end
-
-(* One code point of [s] at byte [i]: the code point and the next byte.
-   [s] is valid UTF-8. *)
-let next_cp s i =
-  let c = Char.code (String.unsafe_get s i) in
-  if c < 0x80 then (c, i + 1)
-  else if c < 0xE0 then (((c land 0x1F) lsl 6) lor (Char.code s.[i + 1] land 0x3F), i + 2)
-  else if c < 0xF0 then
-    (((c land 0x0F) lsl 12) lor ((Char.code s.[i + 1] land 0x3F) lsl 6) lor (Char.code s.[i + 2] land 0x3F), i + 3)
-  else
-    ( ((c land 0x07) lsl 18)
-      lor ((Char.code s.[i + 1] land 0x3F) lsl 12)
-      lor ((Char.code s.[i + 2] land 0x3F) lsl 6)
-      lor (Char.code s.[i + 3] land 0x3F),
-      i + 4 )
-
-(* The edges of state [p] that read [c], picked out of all its edges; for an
-   ASCII [c], [filled] keeps them in [next] at [k]. *)
-let reading (a : auto) p c = Array.of_list (List.filter (fun (q, _) -> mem a q c) (Array.to_list a.edges.(p)))
-
-let filled (a : auto) k p c =
-  let t = reading a p c in
-  a.next.(k) <- t;
+(* The place of the one bit of a word: the powers of two are different
+   modulo 67. *)
+let place_of =
+  let t = Array.make 67 0 in
+  for i = 0 to word_bits - 1 do t.((1 lsl i) mod 67) <- i done;
   t
 
-(* The edges of state [p] that read [c]: small, to be inlined in the loops
-   of matching. *)
-let edges_on (a : auto) p c =
-  if c < 128 then
-    let k = (c * Array.length a.edges) + p in
-    let t = Array.unsafe_get a.next k in
-    if t != unset then t else filled a k p c
-  else reading a p c
-
-let copy_apply caps (ev : events) at =
-  if Array.length ev = 0 then caps
-  else begin
-    let c = Array.copy caps in
-    Array.iter (fun e -> Array.unsafe_set c e at) ev;
-    c
+let rec each_bit base f word =
+  if word <> 0 then begin
+    let low = word land -word in
+    f (base + Array.get place_of (low mod 67));
+    each_bit base f (word lxor low)
   end
 
-(* Matches [s] by simulating the position automaton, keeping at most one
-   path per position: the tags' byte offsets of the one reading (open,
-   close; -1 for a tag that took no part), or [None] when the pattern doesn't
-   accept [s]. A path's offsets are shared with the paths it forked from and
-   copied when it crosses a tag; without tags, there are none to carry. The
-   fallback of [run]. *)
-let run_nfa (a : auto) (s : string) : int array option =
-  let n = Array.length a.sets in
-  let len = String.length s in
-  let tags = a.ntags > 0 in
-  let caps0 = if tags then Array.make (2 * a.ntags) (-1) else [||] in
-  let cur_p = ref (Array.make (n + 1) 0) and cur_c = ref (Array.make (n + 1) caps0) in
-  let nxt_p = ref (Array.make (n + 1) 0) and nxt_c = ref (Array.make (n + 1) caps0) in
-  !cur_p.(0) <- n;
-  let ncur = ref 1 and i = ref 0 in
-  while !ncur > 0 && !i < len do
-    let c, i' = next_cp s !i in
-    let nn = ref 0 in
-    for k = 0 to !ncur - 1 do
-      let es = edges_on a !cur_p.(k) c in
-      for e = 0 to Array.length es - 1 do
-        let q, ev = Array.unsafe_get es e in
-        !nxt_p.(!nn) <- q;
-        if tags then !nxt_c.(!nn) <- copy_apply !cur_c.(k) ev !i;
-        incr nn
-      done
-    done;
-    let tp = !cur_p and tc = !cur_c in
-    cur_p := !nxt_p; cur_c := !nxt_c; nxt_p := tp; nxt_c := tc;
-    ncur := !nn;
-    i := i'
-  done;
-  if !i < len then None
-  else begin
-    let r = ref None in
-    for k = 0 to !ncur - 1 do
-      match a.final.(!cur_p.(k)) with
-      | Some ev when !r = None -> r := Some (copy_apply !cur_c.(k) ev len)
-      | _ -> ()
-    done;
-    !r
-  end
+let iter_row f row at n = for w = 0 to n - 1 do each_bit (w * word_bits) f row.(at + w) done
 
-(* ── the lazy DFA ── *)
+(* ── the automaton ── *)
 
-(* The cache of DFA states is full at 4096 states, or when their sets hold
-   2^18 positions: a state is made in time linear in its set, as a step of
-   the position automaton is, and pays off only when it is used again. *)
-let max_dfa_states = 4096
-let max_dfa_held = 1 lsl 18
+(* State 0 is the start, state i + 1 the position i, which reads one
+   character of its set. *)
+type 'tag auto = {
+  states : int;
+  width : int;  (** words in a row *)
+  targets : int array;  (** a row for each state: the states after it *)
+  final : bool array;
+  sets : Cset.t array;  (** by position *)
+  bounds : int array;
+      (** the code points where a class of characters starts, from 0: they are
+          cut at the ends of the sets' runs *)
+  reads : int array;  (** a row for each class: the states that read it *)
+  layout : 'tag layout;
+}
 
-(* Under the lock: the number of the DFA state of [set], made if new; -3
-   when the cache is full. *)
-let intern (a : auto) (set : int array) =
-  let d = a.dfa in
-  match Sets.find_opt d.index set with
-  | Some k -> k
-  | None ->
-      let k = Atomic.get d.count in
-      if k >= max_dfa_states || d.held + Array.length set > max_dfa_held then -3
-      else begin
-        let fin = ref (-1) in
-        Array.iter (fun p -> if !fin < 0 && Option.is_some a.final.(p) then fin := p) set;
-        let st = { set; trans = Array.make 128 (-2); tevs = Array.make 128 several; quick = Array.make 128 (-1); dfinal = !fin } in
-        if k = Array.length d.states then d.states <- Array.append d.states (Array.make (max 8 k) st);
-        d.states.(k) <- st;
-        d.held <- d.held + Array.length set;
-        Atomic.set d.count (k + 1);
-        Sets.replace d.index set k;
-        k
-      end
+(* The parts of an expansion laid out, each before those inside it, with the
+   numbers of its first position and first tag. *)
+and 'tag layout = {
+  nodes : 'tag node array;
+  tag_of : ('tag * int option) array;
+      (** the first [max_tags] tags, with the use whose own capture it is:
+          [None] if nothing sees it, -1 for one of the pattern itself *)
+}
 
-(* DFA state [k], made by this domain or seen in a transition. *)
-let state (a : auto) k =
-  if k < Atomic.get a.dfa.count then Array.unsafe_get a.dfa.states k
-  else Mutex.protect a.dfa.lock (fun () -> a.dfa.states.(k))
+and 'tag node = { x : 'tag expansion; at : int; first_tag : int; mutable left : int; mutable right : int }
 
-let start_state (a : auto) =
-  if Atomic.get a.dfa.count > 0 then 0 else Mutex.protect a.dfa.lock (fun () -> intern a [| Array.length a.sets |])
-
-(* The DFA state after [k] on [c]: -1 when none, -3 when the cache is full. *)
-let rec dnext (a : auto) k c =
-  let count = Atomic.get a.dfa.count in
-  let states = a.dfa.states in
-  if k < count && k < Array.length states then begin
-    let st = Array.unsafe_get states k in
-    let t = if c < 128 then Array.unsafe_get st.trans c else -2 in
-    if t >= -1 then t else slow a k c
-  end
-  else slow a k c
-
-and slow a k c =
-  Mutex.protect a.dfa.lock (fun () ->
-      let st = a.dfa.states.(k) in
-      let t = if c < 128 then st.trans.(c) else -2 in
-      if t >= -1 then t
-      else begin
-        let words = a.words in
-        let next = Array.make words 0 in
-        Array.iter
-          (fun p ->
-            for w = a.lo.(p) to a.hi.(p) do
-              next.(w) <- next.(w) lor a.targets.((p * words) + w)
-            done)
-          st.set;
-        let set =
-          if c < 128 then begin
-            for w = 0 to words - 1 do
-              next.(w) <- next.(w) land a.on_ascii.((c * words) + w)
-            done;
-            Bits.elements next
-          end
-          else Array.of_list (List.filter (fun q -> mem a q c) (Array.to_list (Bits.elements next)))
+let lay_out x =
+  let nodes = ref [] and count = ref 0 and tags = ref [] in
+  let rec go = function
+    | [] -> ()
+    | (x, at, first_tag, owner, link) :: rest ->
+        let n = !count in
+        incr count;
+        let node = { x; at; first_tag; left = -1; right = -1 } in
+        nodes := node :: !nodes;
+        link n;
+        let left y owner = (y, at, first_tag, owner, fun i -> node.left <- i) in
+        let rest =
+          match x.part with
+          | Empty | Position _ -> rest
+          | Seq (a, b) | Alt (a, b) ->
+              left a owner :: (b, at + a.positions, first_tag + a.tags, owner, fun i -> node.right <- i) :: rest
+          | Opt a | Star a -> left a owner :: rest
+          | Closed a -> left a None :: rest
+          | Capture (t, a) ->
+              tags := (first_tag + a.tags, (t, owner)) :: !tags;
+              left a owner :: rest
+          | Use (t, a) ->
+              let own = first_tag + a.tags in
+              tags := (own, (t, owner)) :: !tags;
+              left a (Some own) :: rest
         in
-        let r = if Array.length set = 0 then -1 else intern a set in
-        if c < 128 && r <> -3 then begin
-          (if Array.length st.set = 1 && Array.length set = 1 then
-             match List.assoc_opt set.(0) (Array.to_list a.edges.(st.set.(0))) with Some ev -> st.tevs.(c) <- ev | None -> ());
-          st.trans.(c) <- r;
-          if Array.length st.tevs.(c) = 0 then st.quick.(c) <- r
-        end;
-        r
-      end)
+        go rest
+  in
+  go [ (x, 0, 0, Some (-1), ignore) ];
+  let tags = List.sort (fun (a, _) (b, _) -> Int.compare a b) (List.filter (fun (n, _) -> n < max_tags) !tags) in
+  { nodes = Array.of_list (List.rev !nodes); tag_of = Array.of_list (List.map snd tags) }
 
-(* A domain's buffers for [run]: the DFA states and byte offsets of the
-   characters read, and the tags' offsets it returns. *)
-type scratch = { mutable sts : int array; mutable offs : int array; mutable caps : int array }
-
-let scratch () = { sts = [||]; offs = [||]; caps = [||] }
-
-(* The code point of a character of two or more bytes, at its lead byte [b]. *)
-let wide_cp s i b =
-  let at k = Char.code (String.unsafe_get s (i + k)) land 0x3F in
-  if b < 0xE0 then ((b land 0x1F) lsl 6) lor at 1
-  else if b < 0xF0 then ((b land 0x0F) lsl 12) lor (at 1 lsl 6) lor at 2
-  else ((b land 0x07) lsl 18) lor (at 1 lsl 12) lor (at 2 lsl 6) lor at 3
-
-let cp_width b = if b < 0x80 then 1 else if b < 0xE0 then 2 else if b < 0xF0 then 3 else 4
-
-(* The DFA read [s] with its tags' offsets carried along, while every
-   transition goes from one position to one position: the final DFA state
-   (-1 when none, -3 when the cache is full), or -4 when a transition
-   doesn't (then [run] reads [s] again, keeping what the way back needs). *)
-let run_single (a : auto) (s : string) (caps : int array) =
-  let len = String.length s in
-  let cur = ref (start_state a) and i = ref 0 in
-  let count = Atomic.get a.dfa.count in
-  let states = a.dfa.states in
-  let known = Int.min count (Array.length states) in
-  while !cur >= 0 && !i < len do
-    let b = Char.code (String.unsafe_get s !i) in
-    if b >= 0x80 || !cur >= known then cur := -4
-    else begin
-      let st = Array.unsafe_get states !cur in
-      let q = Array.unsafe_get st.quick b in
-      if q >= 0 then cur := q
-      else begin
-        let t = Array.unsafe_get st.trans b in
-        let t = if t >= -1 then t else dnext a !cur b in
-        if t >= 0 then begin
-          let ev = Array.unsafe_get st.tevs b in
-          if ev == several then cur := -4
-          else begin
-            for e = 0 to Array.length ev - 1 do Array.unsafe_set caps (Array.unsafe_get ev e) !i done;
-            cur := t
-          end
-        end
-        else cur := t
-      end;
-      i := !i + 1
-    end
+(* The states after each state (§9.6's note, the first part): from the last
+   part to the first, the row of the first positions of each; then the other
+   way the row of the positions that may follow its end, and whether the text
+   may end there. A row that is another's is shared. *)
+let link nodes ~states ~width =
+  let n = Array.length nodes in
+  let targets = Array.make (states * width) 0 and final = Array.make states false in
+  let none = [||] in
+  let join p q =
+    if p == none then q else if q == none then p else Array.init width (fun w -> Array.get p w lor Array.get q w)
+  in
+  let accepts_empty i = nodes.(i).x.empty <> None in
+  let first = Array.make n none in
+  for i = n - 1 downto 0 do
+    let x = nodes.(i) in
+    first.(i) <-
+      (match x.x.part with
+      | Empty -> none
+      | Position _ ->
+          let row = Array.make width 0 in
+          set_bit row 0 (x.at + 1);
+          row
+      | Seq _ -> if accepts_empty x.left then join first.(x.left) first.(x.right) else first.(x.left)
+      | Alt _ -> join first.(x.left) first.(x.right)
+      | Opt _ | Star _ | Capture _ | Use _ | Closed _ -> first.(x.left))
   done;
-  !cur
-
-(* Matches [s] in one pass (§9.6): the tags' byte offsets of the one reading
-   (open, close; -1 for a tag that took no part), or [None] when the pattern
-   doesn't accept [s]. The text is read once by the lazy DFA, the tags
-   carried along while the reading is the only path; else they are found on
-   the way back, as each position of the one reading has exactly one
-   predecessor in the states read (two would make two readings, §5.5). The
-   offsets are left in [sc.caps], valid until the next match with [sc]; one
-   [sc] serves one match at a time. *)
-let nfa_into (a : auto) s caps nc = match run_nfa a s with Some c -> Array.blit c 0 caps 0 nc; true | None -> false
-
-let matches (sc : scratch) (a : auto) (s : string) : bool =
-  let len = String.length s in
-  let tags = a.ntags > 0 in
-  let nc = 2 * a.ntags in
-  if Array.length sc.caps < nc then sc.caps <- Array.make nc (-1);
-  let caps = sc.caps in
-  for e = 0 to nc - 1 do Array.unsafe_set caps e (-1) done;
-  let single = if tags then run_single a s caps else -4 in
-  if single <> -4 then begin
-    if single = -3 then nfa_into a s caps nc
-    else if single < 0 then false
-    else
-      let fin = (state a single).dfinal in
-      if fin < 0 then false
-      else begin
-        (match a.final.(fin) with Some ev -> for e = 0 to Array.length ev - 1 do caps.(ev.(e)) <- len done | None -> ());
-        true
-      end
-  end
-  else begin
-  if tags && Array.length sc.sts <= len then begin
-    sc.sts <- Array.make (len + 16) 0;
-    sc.offs <- Array.make (len + 16) 0
-  end;
-  let sts = sc.sts and offs = sc.offs in
-  let cur = ref (start_state a) and i = ref 0 and k = ref 0 in
-  (* a snapshot: a state made during this run is read through [dnext] *)
-  let count = Atomic.get a.dfa.count in
-  let states = a.dfa.states in
-  let known = Int.min count (Array.length states) in
-  while !cur >= 0 && !i < len do
-    let b = Char.code (String.unsafe_get s !i) in
-    if tags then begin
-      Array.unsafe_set sts !k !cur;
-      Array.unsafe_set offs !k !i
-    end;
-    if b < 0x80 then begin
-      let t = if !cur < known then Array.unsafe_get (Array.unsafe_get states !cur).trans b else -2 in
-      cur := if t >= -1 then t else dnext a !cur b;
-      i := !i + 1
-    end
-    else begin
-      cur := dnext a !cur (wide_cp s !i b);
-      i := !i + cp_width b
-    end;
-    incr k
+  let after = Array.make n none and ends = Array.make n false in
+  ends.(0) <- true;
+  let put state row = if row != none then Array.blit row 0 targets (state * width) width in
+  for i = 0 to n - 1 do
+    let x = nodes.(i) in
+    let give j row e =
+      after.(j) <- row;
+      ends.(j) <- e
+    in
+    match x.x.part with
+    | Empty -> ()
+    | Position _ ->
+        put (x.at + 1) after.(i);
+        final.(x.at + 1) <- ends.(i)
+    | Seq _ ->
+        give x.right after.(i) ends.(i);
+        if accepts_empty x.right then give x.left (join first.(x.right) after.(i)) ends.(i) else give x.left first.(x.right) false
+    | Alt _ -> give x.left after.(i) ends.(i); give x.right after.(i) ends.(i)
+    | Star _ -> give x.left (join first.(x.left) after.(i)) ends.(i)
+    | Opt _ | Capture _ | Use _ | Closed _ -> give x.left after.(i) ends.(i)
   done;
-  if !cur = -3 then nfa_into a s caps nc
-  else if !cur < 0 then false
-  else
-    let fin = (state a !cur).dfinal in
-    if fin < 0 then false
-    else if not tags then true
-    else begin
-      for e = 0 to nc - 1 do Array.unsafe_set caps e (-1) done;
-      (match a.final.(fin) with
-      | Some ev -> for e = 0 to Array.length ev - 1 do caps.(ev.(e)) <- len done
-      | None -> ());
-      let q = ref fin in
-      let words = a.words in
-      for step = !k - 1 downto 0 do
-        let ps = Array.unsafe_get a.preds !q in
-        let j = ref 0 in
-        if Array.length ps > 1 then begin
-          (* The one position of the state read before with an edge into q
-             (§5.5): the first whose row of targets has q's bit; then that
-             edge among q's predecessors, which are sorted by position. *)
-          let set = (state a (Array.unsafe_get sts step)).set in
-          let w = !q / Bits.width and bit = 1 lsl (!q mod Bits.width) in
-          let i = ref 0 in
-          while Array.unsafe_get a.targets ((Array.unsafe_get set !i * words) + w) land bit = 0 do incr i done;
-          let p = Array.unsafe_get set !i in
-          let lo = ref 0 and hi = ref (Array.length ps - 1) in
-          while !lo < !hi do
-            let mid = (!lo + !hi) / 2 in
-            if fst (Array.unsafe_get ps mid) < p then lo := mid + 1 else hi := mid
-          done;
-          j := !lo
-        end;
-        let p, ev = Array.unsafe_get ps !j in
-        let at = Array.unsafe_get offs step in
-        for e = 0 to Array.length ev - 1 do Array.unsafe_set caps (Array.unsafe_get ev e) at done;
-        q := p
+  put 0 first.(0);
+  final.(0) <- accepts_empty 0;
+  (targets, final)
+
+(* The last of [bounds] that is at most [c]. *)
+let class_in (bounds : int array) c =
+  let rec go lo hi = if hi - lo <= 1 then lo else let mid = (lo + hi) / 2 in if bounds.(mid) <= c then go mid hi else go lo mid in
+  go 0 (Array.length bounds)
+
+let each_class bounds f (set : Cset.t) =
+  List.iter
+    (fun (lo, hi) ->
+      let rec go k = if k < Array.length bounds && bounds.(k) <= hi then (f k; go (k + 1)) in
+      go (class_in bounds lo))
+    set
+
+(* The automaton of an expansion whose cost is paid. *)
+let build layout =
+  let nodes = layout.nodes in
+  let x = nodes.(0).x in
+  let states = x.positions + 1 in
+  let width = words states in
+  let targets, final = link nodes ~states ~width in
+  let sets = Array.make x.positions [] in
+  Array.iter (fun n -> match n.x.part with Position s -> sets.(n.at) <- s | _ -> ()) nodes;
+  let bounds =
+    Array.fold_left (fun acc s -> List.fold_left (fun acc (lo, hi) -> lo :: (hi + 1) :: acc) acc s) [ 0 ] sets
+    |> List.sort_uniq Int.compare |> Array.of_list
+  in
+  let reads = Array.make (Array.length bounds * width) 0 in
+  Array.iteri (fun i s -> each_class bounds (fun k -> set_bit reads (k * width) (i + 1)) s) sets;
+  { states; width; targets; final; sets; bounds; reads; layout }
+
+(* ── ambiguity and width (§5.5, §7.5) ── *)
+
+(* For each state, the row of the positions whose sets meet its own (§9.6's
+   note, the second part): one row for each set that is written. *)
+let meets a =
+  let rows = ref [] in
+  Array.init a.states (fun s ->
+      if s = 0 then [||]
+      else
+        let set = a.sets.(s - 1) in
+        match List.assq_opt set !rows with
+        | Some row -> row
+        | None ->
+            let row = Array.make a.width 0 in
+            each_class a.bounds (fun k -> for w = 0 to a.width - 1 do row.(w) <- row.(w) lor a.reads.((k * a.width) + w) done) set;
+            rows := (set, row) :: !rows;
+            row)
+
+(* The words of each row between its first and last that aren't zero. *)
+let spans rows ~count ~width =
+  Array.init count (fun r ->
+      let at = r * width in
+      let last = ref width in
+      while !last > 0 && rows.(at + !last - 1) = 0 do decr last done;
+      let first = ref 0 in
+      while !first < !last && rows.(at + !first) = 0 do incr first done;
+      (!first, !last))
+
+exception Two_readings
+
+(* The pair search of §9.6's note, the third part. From each pair (p, q) of
+   states that one text reaches, started at (start, start), the new pairs are
+   (x, y) for x in T(p) and y in T(q) whose sets meet; the pairs found from
+   (p, q) through x don't depend on p, so [taken] (by q, the x looked at) and
+   [seen] (by x, the y found) make each (x, q) row looked at once and each
+   pair found once. A row operation looks only at the words between the
+   first and last of T(p) or T(q) that aren't zero. Raises [Two_readings]
+   when two paths meet, or both may end; else gives [seen]. *)
+let pair_search a =
+  let { states; width; targets; final; _ } = a in
+  let meets = meets a in
+  let span = spans targets ~count:states ~width in
+  let taken = Array.make (states * width) 0 and seen = Array.make (states * width) 0 in
+  let todo = Stack.create () in
+  Stack.push 0 todo;
+  while not (Stack.is_empty todo) do
+    let pair = Stack.pop todo in
+    let p = pair / states and q = pair mod states in
+    let p_from, p_to = span.(p) and q_from, q_to = span.(q) in
+    let tp = p * width and tq = q * width in
+    if p <> q then
+      for w = max p_from q_from to min p_to q_to - 1 do
+        if Array.get targets (tp + w) land Array.get targets (tq + w) <> 0 then raise Two_readings
       done;
-      true
-    end
-  end
+    for w = p_from to p_to - 1 do
+      let fresh = targets.(tp + w) land lnot taken.(tq + w) in
+      if fresh <> 0 then begin
+        taken.(tq + w) <- taken.(tq + w) lor fresh;
+        each_bit (w * word_bits)
+          (fun x ->
+            let m = meets.(x) and sx = x * width in
+            for v = q_from to q_to - 1 do
+              let ys = Array.get targets (tq + v) land Array.get m v land lnot (Array.get seen (sx + v)) in
+              if ys <> 0 then
+                each_bit (v * word_bits)
+                  (fun y ->
+                    set_bit seen sx y;
+                    set_bit seen (y * width) x;
+                    if x <> y && final.(x) && final.(y) then raise Two_readings;
+                    Stack.push ((x * states) + y) todo)
+                  ys
+            done)
+          fresh
+      end
+    done
+  done;
+  seen
 
-(* [matches] with a fresh buffer: the offsets, or [None]. *)
-let run (a : auto) (s : string) : int array option =
-  let sc = scratch () in
-  if matches sc a s then Some (Array.sub sc.caps 0 (2 * a.ntags)) else None
+let popcount =
+  let rec go n x = if x = 0 then n else go (n + 1) (x land (x - 1)) in
+  go 0
+
+(* The degeneracy of the graph with a row of neighbours for each state: take
+   away, again and again, one with the fewest neighbours left; the largest
+   number any had then. *)
+let degeneracy rows ~states ~width =
+  let degree =
+    Array.init states (fun v ->
+        let n = ref (if has_bit rows (v * width) v then -1 else 0) in
+        for w = 0 to width - 1 do n := !n + popcount rows.((v * width) + w) done;
+        !n)
+  in
+  let by_degree = Array.make (states + 1) [] in
+  let put v = by_degree.(degree.(v)) <- v :: by_degree.(degree.(v)) in
+  for v = 0 to states - 1 do put v done;
+  let gone = Array.make states false in
+  let rec go d most =
+    if d > states then most
+    else
+      match by_degree.(d) with
+      | [] -> go (d + 1) most
+      | v :: rest ->
+          by_degree.(d) <- rest;
+          if gone.(v) || degree.(v) <> d then go d most
+          else begin
+            gone.(v) <- true;
+            iter_row (fun w -> if not gone.(w) then (degree.(w) <- degree.(w) - 1; put w)) rows (v * width) width;
+            go (max 0 (d - 1)) (max most d)
+          end
+  in
+  go 0 0
+
+(* The width of a pattern (§7.5), or [None] if some text has two readings. *)
+let width_of a =
+  if a.layout.nodes.(0).x.ambiguous then None
+  else if a.states = 1 then Some 1
+  else match pair_search a with seen -> Some (degeneracy seen ~states:a.states ~width:a.width + 1) | exception Two_readings -> None
+
+(* Whether the pattern accepts tags only (§4.3): not the empty text, a first
+   character of [A-Z], then [A-Za-z0-9_]. *)
+let only_tags a =
+  (not a.final.(0))
+  && Array.for_all (fun s -> Cset.within s Cset.in_tags) a.sets
+  &&
+  let ok = ref true in
+  iter_row (fun s -> if not (Cset.within a.sets.(s - 1) Cset.upper) then ok := false) a.targets 0 a.width;
+  !ok
+
+(* ── the tags crossed ── *)
+
+(* By state and state after it, the tags crossed between them; by state, those
+   crossed after it at the end of the text. No tag stands in a repetition, so
+   they are the same however the one leads to the other (§9.6). *)
+type crossed = { events : events array; between : Bytes.t  (** 32 bits: an index of [events] *); at_end : int array }
+
+let between c a p q = Int32.to_int (Bytes.get_int32_ne c.between (4 * ((p * a.states) + q)))
+
+module Events = Map.Make (struct
+  type t = events
+
+  let compare a b = match Int.compare a.opened b.opened with 0 -> Int.compare a.closed b.closed | c -> c
+end)
+
+(* As [link], with lists of the states and the tags on the way to them. Only
+   the tags of [wanted] count. *)
+let cross a ~wanted =
+  let numbers = ref (Events.singleton no_events 0) and list = ref [ no_events ] in
+  let number e =
+    let e = { opened = e.opened land wanted.opened; closed = e.closed land wanted.closed } in
+    match Events.find_opt e !numbers with
+    | Some n -> n
+    | None ->
+        let n = Events.cardinal !numbers in
+        numbers := Events.add e n !numbers;
+        list := e :: !list;
+        n
+  in
+  let nodes = a.layout.nodes in
+  let n = Array.length nodes in
+  let behind e l = if e.opened land wanted.opened = 0 && e.closed land wanted.closed = 0 then l else List.map (fun (s, f) -> (s, both e f)) l in
+  let stamp = Array.make a.states 0 and round = ref 0 in
+  (* a star leads back into itself: a state is in both lists with the same tags *)
+  let join p q =
+    match (p, q) with
+    | [], l | l, [] -> l
+    | _ ->
+        incr round;
+        List.iter (fun (s, _) -> stamp.(s) <- !round) p;
+        List.rev_append (List.rev p) (List.filter (fun (s, _) -> stamp.(s) <> !round) q)
+  in
+  let empty_of i = match nodes.(i).x.empty with Some e -> Some (shift nodes.(i).first_tag e) | None -> None in
+  let own i = bit (nodes.(i).first_tag + nodes.(i).x.tags - 1) in
+  let first = Array.make n [] in
+  for i = n - 1 downto 0 do
+    let x = nodes.(i) in
+    first.(i) <-
+      (match x.x.part with
+      | Empty -> []
+      | Position _ -> [ (x.at + 1, no_events) ]
+      | Seq _ -> ( match empty_of x.left with Some e -> join first.(x.left) (behind e first.(x.right)) | None -> first.(x.left))
+      | Alt _ -> join first.(x.left) first.(x.right)
+      | Opt _ | Star _ | Closed _ -> first.(x.left)
+      | Capture _ | Use _ -> behind { opened = own i; closed = 0 } first.(x.left))
+  done;
+  let between = Bytes.make (4 * a.states * a.states) '\000' and at_end = Array.make a.states 0 in
+  let put p l = List.iter (fun (q, e) -> Bytes.set_int32_ne between (4 * ((p * a.states) + q)) (Int32.of_int (number e))) l in
+  let after = Array.make n [] and ends = Array.make n None in
+  ends.(0) <- Some no_events;
+  for i = 0 to n - 1 do
+    let x = nodes.(i) in
+    let give j l e =
+      after.(j) <- l;
+      ends.(j) <- e
+    in
+    match x.x.part with
+    | Empty -> ()
+    | Position _ ->
+        put (x.at + 1) after.(i);
+        at_end.(x.at + 1) <- Option.fold ~none:0 ~some:number ends.(i)
+    | Seq _ -> (
+        give x.right after.(i) ends.(i);
+        match empty_of x.right with
+        | Some e -> give x.left (join first.(x.right) (behind e after.(i))) (Option.map (both e) ends.(i))
+        | None -> give x.left first.(x.right) None)
+    | Alt _ -> give x.left after.(i) ends.(i); give x.right after.(i) ends.(i)
+    | Star _ -> give x.left (join first.(x.left) after.(i)) ends.(i)
+    | Opt _ | Closed _ -> give x.left after.(i) ends.(i)
+    | Capture _ | Use _ ->
+        let e = { opened = 0; closed = own i } in
+        give x.left (behind e after.(i)) (Option.map (both e) ends.(i))
+  done;
+  put 0 first.(0);
+  (match empty_of 0 with Some e -> at_end.(0) <- number e | None -> ());
+  { events = Array.of_list (List.rev !list); between; at_end }
+
+(* ── the DFA ── *)
+
+(* What a step to the next set of live states does: for each of its states
+   the one of the set before that leads to it, and the tags crossed. *)
+type move = { from : int array; crossing : events array }
+
+(* Every path goes on, and crosses no tag. *)
+let stay = { from = [||]; crossing = [||] }
+
+(* The sets of live states, numbered, 0 the start; made when the schema is
+   loaded if they fit a bound that the pattern's cost gives. *)
+type dfa = {
+  classes : int;
+  ascii : int array;  (** the class of each ASCII character *)
+  next : int array;  (** by set and class: the next set times [classes], or -1 *)
+  moves : move array;  (** the same, empty without tags *)
+  accepts : int array;  (** by set: the place in it of the state that may end the text, or -1 *)
+  end_events : events array;
+  single : bool;  (** every set is of one state *)
+}
+
+type 'tag matcher = { auto : 'tag auto; tagged : crossed option; dfa : dfa option }
+
+module Rows = Map.Make (struct
+  type t = int array
+
+  let compare (a : t) (b : t) =
+    let rec go i = if i >= Array.length a then 0 else match Int.compare a.(i) b.(i) with 0 -> go (i + 1) | c -> c in
+    go 0
+end)
+
+let max_dfa_entries = 1 lsl 16
+
+let make_dfa a tagged ~cost =
+  let classes = Array.length a.bounds in
+  let most = min cost max_dfa_entries in
+  let width = a.width in
+  let numbers = ref Rows.empty and count = ref 0 and todo = Queue.create () in
+  let add row =
+    match Rows.find_opt row !numbers with
+    | Some n -> n
+    | None ->
+        let n = !count in
+        incr count;
+        numbers := Rows.add row n !numbers;
+        let set = ref [] in
+        iter_row (fun s -> set := s :: !set) row 0 width;
+        Queue.add (Array.of_list (List.rev !set)) todo;
+        n
+  in
+  let start = Array.make width 0 in
+  set_bit start 0 0;
+  ignore (add start);
+  let next = ref [] and moves = ref [] and accepts = ref [] and end_events = ref [] in
+  let work = ref 0 and single = ref true in
+  let no_move = { from = [||]; crossing = [||] } in
+  let step set c k =
+    work := !work + (Array.length set * width);
+    let reads = k * width in
+    let row = Array.make width 0 in
+    Array.iter (fun p -> for w = 0 to width - 1 do row.(w) <- row.(w) lor (a.targets.((p * width) + w) land a.reads.(reads + w)) done) set;
+    if Array.for_all (fun w -> w = 0) row then begin
+      next := -1 :: !next;
+      if c <> None then moves := no_move :: !moves
+    end
+    else begin
+      next := (add row * classes) :: !next;
+      match c with
+      | None -> ()
+      | Some c ->
+          let from = ref [] in
+          iter_row
+            (fun q ->
+              let rec source i = if has_bit a.targets (set.(i) * width) q then i else source (i + 1) in
+              let i = source 0 in
+              from := (i, c.events.(between c a set.(i) q)) :: !from)
+            row 0 width;
+          let l = Array.of_list (List.rev !from) in
+          let same = ref (Array.length l = Array.length set) in
+          Array.iteri (fun j (i, e) -> if i <> j || e != no_events then same := false) l;
+          moves := (if !same then stay else { from = Array.map fst l; crossing = Array.map snd l }) :: !moves
+    end
+  in
+  let rec go () =
+    match Queue.take_opt todo with
+    | None -> true
+    | Some _ when !count * classes > most || !work > 4 * cost -> false
+    | Some set ->
+        if Array.length set > 1 then single := false;
+        let accept = ref (-1) in
+        Array.iteri (fun i p -> if a.final.(p) then accept := i) set;
+        accepts := !accept :: !accepts;
+        end_events :=
+          (match tagged with Some c when !accept >= 0 -> c.events.(c.at_end.(set.(!accept))) | _ -> no_events) :: !end_events;
+        for k = 0 to classes - 1 do step set tagged k done;
+        go ()
+  in
+  if classes > most || not (go ()) then None
+  else
+    let arr l = Array.of_list (List.rev l) in
+    Some
+      {
+        classes;
+        ascii = Array.init 128 (class_in a.bounds);
+        next = arr !next;
+        moves = arr !moves;
+        accepts = arr !accepts;
+        end_events = arr !end_events;
+        single = !single;
+      }
+
+(* What matches a pattern whose cost is [cost]: only the tags of [wanted] are
+   noted. *)
+let matcher auto ~wanted ~cost =
+  let tagged = if wanted.opened = 0 && wanted.closed = 0 then None else Some (cross auto ~wanted) in
+  { auto; tagged; dfa = make_dfa auto tagged ~cost }
+
+(* ── matching (§9.2) ── *)
+
+(* Where the tags of the one reading open and close: the byte, and how many
+   characters are before it; -1 for a tag that took no part. *)
+type marks = int array  (** four for each tag *)
+
+let new_marks n : marks = Array.make (4 * n) (-1)
+let open_byte (m : marks) tag = m.(4 * tag)
+let open_char (m : marks) tag = m.((4 * tag) + 1)
+let close_byte (m : marks) tag = m.((4 * tag) + 2)
+let close_char (m : marks) tag = m.((4 * tag) + 3)
+
+let note (marks : marks) e ~byte ~char =
+  (* [at]: the first of the two places of the tag whose bit is the lowest *)
+  let rec put mask at =
+    if mask <> 0 then begin
+      if mask land 1 = 1 then begin
+        marks.(at) <- byte;
+        marks.(at + 1) <- char
+      end;
+      put (mask lsr 1) (at + 4)
+    end
+  in
+  put e.opened 0;
+  put e.closed 2
+
+(* The places where a path crossed tags, the last first: paths share what
+   they have in common, and those of a path that ends are let go. *)
+type trail = (events * int * int) list
+
+let note_trail marks (trail : trail) = List.iter (fun (e, byte, char) -> note marks e ~byte ~char) trail
+
+let accepts (a : _ auto) d s =
+  let n = String.length s in
+  let rec go set i =
+    if i >= n then d.accepts.(set / d.classes) >= 0
+    else
+      let b = Char.code (String.get s i) in
+      if b < 128 then
+        let set = Array.get d.next (set + Array.get d.ascii b) in
+        set >= 0 && go set (i + 1)
+      else
+        let set = d.next.(set + class_in a.bounds (Utf8.decode s i)) in
+        set >= 0 && go set (i + Utf8.length_of_lead b)
+  in
+  go 0 0
+
+let class_at (a : _ auto) d s i =
+  let b = Char.code (String.get s i) in
+  if b < 128 then Array.get d.ascii b else class_in a.bounds (Utf8.decode s i)
+
+(* One path only: it is the reading. *)
+let run_single a d s marks =
+  let n = String.length s in
+  let rec go set i char =
+    if i >= n then begin
+      let set = set / d.classes in
+      d.accepts.(set) >= 0
+      && begin
+           note marks d.end_events.(set) ~byte:i ~char;
+           true
+         end
+    end
+    else begin
+      let at = set + class_at a d s i in
+      let set = Array.get d.next at in
+      set >= 0
+      && begin
+           let move = Array.get d.moves at in
+           if move != stay then note marks move.crossing.(0) ~byte:i ~char;
+           go set (i + Utf8.length_of_lead (Char.code (String.get s i))) (char + 1)
+         end
+    end
+  in
+  go 0 0 0
+
+(* A trail for each live state. *)
+let run_sets a d s marks =
+  let n = String.length s in
+  let rec go set (trails : trail array) i char =
+    if i >= n then begin
+      let set = set / d.classes in
+      let last = d.accepts.(set) in
+      last >= 0
+      && begin
+           note marks d.end_events.(set) ~byte:i ~char;
+           note_trail marks trails.(last);
+           true
+         end
+    end
+    else begin
+      let at = set + class_at a d s i in
+      let set = d.next.(at) in
+      set >= 0
+      && begin
+           let move = Array.get d.moves at in
+           let { from; crossing } = move in
+           let trails =
+             if move == stay then trails
+             else Array.mapi
+               (fun j k ->
+                 let e = crossing.(j) in
+                 if e == no_events then trails.(k) else (e, i, char) :: trails.(k))
+               from
+           in
+           go set trails (i + Utf8.length_of_lead (Char.code s.[i])) (char + 1)
+         end
+    end
+  in
+  go 0 [| [] |] 0 0
+
+(* Without a DFA, on the rows: one path for each live state, at most as many
+   as the pattern is wide. *)
+let run_rows a tagged s marks =
+  let n = String.length s in
+  let rec go (live : (int * trail) list) i char =
+    if i >= n then
+      match List.find_opt (fun (p, _) -> a.final.(p)) live with
+      | None -> false
+      | Some (p, trail) ->
+          Option.iter (fun c -> note marks c.events.(c.at_end.(p)) ~byte:i ~char) tagged;
+          note_trail marks trail;
+          true
+    else begin
+      let reads = class_in a.bounds (Utf8.decode s i) * a.width in
+      let next = ref [] in
+      List.iter
+        (fun (p, trail) ->
+          let at = p * a.width in
+          for w = 0 to a.width - 1 do
+            each_bit (w * word_bits)
+              (fun q ->
+                let trail =
+                  match tagged with
+                  | None -> trail
+                  | Some c -> ( match between c a p q with 0 -> trail | e -> (c.events.(e), i, char) :: trail)
+                in
+                next := (q, trail) :: !next)
+              (Array.get a.targets (at + w) land Array.get a.reads (reads + w))
+          done)
+        live;
+      !next <> [] && go !next (i + Utf8.length_of_lead (Char.code s.[i])) (char + 1)
+    end
+  in
+  go [ (0, []) ] 0 0
+
+(* Whether the pattern accepts the text, with the places of its reading's
+   tags in [marks]. *)
+let run m s marks =
+  match (m.dfa, m.tagged) with
+  | None, _ -> run_rows m.auto m.tagged s marks
+  | Some d, None -> accepts m.auto d s
+  | Some d, Some _ -> if d.single then run_single m.auto d s marks else run_sets m.auto d s marks

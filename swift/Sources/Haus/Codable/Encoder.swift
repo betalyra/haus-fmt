@@ -18,11 +18,14 @@ func encodeValue<T: Encodable>(_ x: T, _ encoder: SchemaEncoder) throws -> HausV
     }
 }
 
-/// `x` at a `Maybe` or a `Secret`, a ``HausValue``, a ``HausNumber``,
-/// a `std/time` wrapper (`HausDate`, …), or a `std/uuid#Uuid` (`UUID`); nil
-/// for the others.
+/// `x` at a `Maybe` or a `Secret`, a ``DecodedValue``, a ``HausValue``, a
+/// ``HausNumber``, a `std/time` wrapper (`HausDate`, …), or a
+/// `std/uuid#Uuid` (`UUID`); nil for the others. It fails for a value deeper
+/// than the depth limit, before that is asked for its parts.
 @inline(never)
 func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue? {
+    guard e.depth <= e.state.limits.maxDepth else { throw e.tooDeep() }
+    if let decoded = x as? DecodedValue { return decoded.held }
     switch e.node?.resolved.kind {
     case .maybe(let element)?: return try encodeMaybe(x, e, element)
     case .secret(let item)?: return try encodeSecret(x, e, item)
@@ -33,7 +36,7 @@ func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue
         if let t = x as? any HausTimeCoding {
             return .unchecked(HausTag(valid: type(of: t).hausTimeType), [.string(t.rawValue)])
         }
-        if let u = x as? UUID, isUuidNode(e.node) {
+        if let u = x as? UUID, e.node?.isStdUuid == true {
             return .unchecked(HausTag(valid: "Uuid"), [.string(u.uuidString.lowercased())])
         }
         return nil
@@ -167,7 +170,7 @@ final class SchemaEncoder: Place, Encoder, SingleValueEncodingContainer {
     func encodeNil() throws {
         switch node?.resolved.kind {
         case nil, .builtin(.any)?: stored = .value(.tag("None"))
-        default: throw place.fail(.typeMismatch, "nil for \(node!.described), which isn't a Maybe")
+        default: throw place.fail(.typeMismatch, "nil for \(node?.described ?? "a value"), which isn't a Maybe")
         }
     }
 
@@ -195,21 +198,25 @@ final class SchemaEncoder: Place, Encoder, SingleValueEncodingContainer {
 
     /// The value the containers wrote.
     func finish() throws -> HausValue {
+        guard depth <= state.limits.maxDepth else { throw tooDeep() }
         switch stored {
         case .nothing: throw place.fail(.typeMismatch, "the Swift value wrote nothing")
         case .value(let v): return v
-        case .items(let box): return try withinNodes(box.value)
-        case .fields(let box): return try withinNodes(fieldsValue(box))
+        case .items(let box): return try withinText(box.value)
+        case .fields(let box): return try withinText(fieldsValue(box))
         }
     }
 
-    /// A container built, within the node limit (spec §7, "Size"): Swift
-    /// objects can share parts, and one that is written again and again is
-    /// stopped here, not once all of it is written. At `$`, the value given.
-    private func withinNodes(_ v: HausValue) throws(HausError) -> HausValue {
-        guard Int(v.extent.size) <= state.maxNodes else {
-            throw HausError(.tooManyNodes, "the value has more than \(state.maxNodes) nodes", path: "$")
-        }
+    @inline(never)
+    func tooDeep() -> HausError {
+        place.fail(.nestingTooDeep, "nesting deeper than \(state.limits.maxDepth) levels")
+    }
+
+    /// A container built, within the text limit (spec §7.2): Swift objects
+    /// can share parts, and one that is written again and again is stopped
+    /// here, not once all of it is written. At `$`, the value given.
+    private func withinText(_ v: HausValue) throws(HausError) -> HausValue {
+        try v.extent.checkLength(state.limits, path: "$")
         return v
     }
 
@@ -278,18 +285,30 @@ final class FieldsBox {
     }
 
     let types: FieldTypes
-    var fields: [(key: String, entry: Entry)] = []
+    private(set) var fields: [(key: String, entry: Entry)] = []
+    /// Where each key is in `fields`, once they are too many to go through.
+    private var places: [CodePointKey: Int] = [:]
     /// The case a Swift enum chose (`nestedContainer(keyedBy:forKey:)`).
     var chosen: Chosen?
 
     init(_ types: FieldTypes) { self.types = types }
 
     func set(_ key: String, _ entry: Entry) {
-        if let i = fields.firstIndex(where: { sameCodePoints($0.key, key) }) {
+        if let i = place(of: key) {
             fields[i].entry = entry
-        } else {
-            fields.append((key, entry))
+            return
         }
+        fields.append((key, entry))
+        if !places.isEmpty {
+            places[CodePointKey(string: key)] = fields.count - 1
+        } else if fields.count > 8 {
+            for (i, field) in fields.enumerated() { places[CodePointKey(string: field.key)] = i }
+        }
+    }
+
+    private func place(of key: String) -> Int? {
+        guard places.isEmpty else { return places[CodePointKey(string: key)] }
+        return fields.firstIndex { sameCodePoints($0.key, key) }
     }
 
     func value(_ i: Int) throws -> HausValue {
@@ -303,7 +322,7 @@ final class FieldsBox {
     func record(filling shape: RecordShape?) throws -> HausRecord {
         var out: [HausRecord.Field] = try fields.indices.map { (fields[$0].key, try value($0)) }
         for field in shape?.fields ?? [] where !field.optional {
-            if case .maybe = field.type.resolved.kind, !out.contains(where: { sameCodePoints($0.key, field.key) }) {
+            if case .maybe = field.type.resolved.kind, place(of: field.key) == nil {
                 out.append((field.key, .tag("None")))
             }
         }
@@ -312,7 +331,7 @@ final class FieldsBox {
 
     /// The written entry called `key`.
     func entry(_ key: String) throws -> HausValue? {
-        try fields.firstIndex { sameCodePoints($0.key, key) }.map(value)
+        try place(of: key).map(value)
     }
 }
 

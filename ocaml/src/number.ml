@@ -178,13 +178,24 @@ let exponent_exceeds digits max =
   String.length digits > String.length m
   || (String.length digits = String.length m && String.compare digits m > 0)
 
+(* Whether [s] is a normalized literal without an exponent: most are. *)
+let is_plain s =
+  let n = String.length s in
+  let rec digits i = if i < n && is_digit (String.unsafe_get s i) then digits (i + 1) else i in
+  let first = if n > 0 && s.[0] = '-' then 1 else 0 in
+  let point = digits first in
+  point > first
+  && (s.[first] <> '0' || point = first + 1)
+  && (point = n || (s.[point] = '.' && point + 1 < n && digits (point + 1) = n))
+
 (* The normalized literal of a number built from [text] (spec §7, "Values
    built in code": the limits checked on the normalized literal), or the
    error's code: `invalid-number` when [text] isn't a literal. A hex or
    binary literal whose decimal form is certainly too long is refused before
    it is converted. *)
 let normalize ?(max_length = 1000) ?(max_exponent = 6144) text : (string, string) result =
-  match scan text 0 (String.length text) with
+  match if is_plain text then None else scan text 0 (String.length text) with
+  | None when is_plain text -> if String.length text > max_length then Error "number-too-long" else Ok text
   | Some l when l.stop = String.length text ->
       if surely_longer l max_length then Error "number-too-long"
       else

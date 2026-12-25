@@ -1,47 +1,42 @@
 // Decoding with a schema (spec §15). The result is a haus value: the one an
 // encoder writes back, with floats in their one spelling, integers in
 // decimal (-0 as 0), and the fields an open record ignores left out. Parts
-// the type keeps as they are are the input's own values.
+// the type keeps as they are are the input's own values. Where its secrets
+// are, the type says (``DecodedValue``).
 
 /// Decodes (or, encoding, checks) one value with a type. Its functions
 /// return the value decoded, or nil when that is the value given, unchanged.
 /// With `reading`, the value is JSON read as by the import, and is read as
 /// schema-based JSON (§16.3, SchemaJSON.swift).
 ///
-/// The recursion is `child`, `value` and `decode`: a value is first planned
-/// (checked, and its parts that go one level deeper listed, ``Plan``) by a
-/// function that returns before the parts are decoded. A debug build gives a
-/// function a stack slot for every temporary, so this keeps the frames of
-/// the recursion small, and values as deep as the depth limit decode on the
+/// The recursion is `value` and `parts`: a value is first planned (checked,
+/// and its parts that go one level deeper listed, ``Plan``) by a function
+/// that returns before the parts are decoded. A debug build gives a function
+/// a stack slot for every temporary, so this keeps the frames of the
+/// recursion small, and values as deep as the depth limit decode on the
 /// 512 KiB stack of a thread of Swift's concurrency pool.
 struct SchemaWalker {
-    /// The work budget of one decode: steps per value of the input, after a
-    /// start (spec §9.8).
-    static let stepsPerValue = 16
-    static let budgetStart = 1024
-
     let limits: Limits
     let encoding: Bool
     let reading: Bool
     var path: [PathStep]
-    /// The steps of `path` before the value given: a stream item's index.
-    let rootSteps: Int
     var depth = 0
-    var nodes = 0
-    var steps = 0
-    var budget = budgetStart
+    var meter: Meter
     /// Whether the types' rules are checked: not on a rule's examples (spec/rules.md §4.4).
     var rules = true
     /// Encoding: whether a `Secret` is written in full (spec §15, "Encoding a
     /// secret"); else it is `cannot-encode`, at the secret.
     var revealSecrets = false
 
-    init(limits: Limits, encoding: Bool = false, reading: Bool = false, path: [PathStep] = []) {
+    /// A walker for the value `root`, at `path`.
+    init(
+        _ root: HausValue, limits: Limits, encoding: Bool = false, reading: Bool = false, path: [PathStep] = []
+    ) {
         self.limits = limits
         self.encoding = encoding
         self.reading = reading
         self.path = path
-        self.rootSteps = path.count
+        meter = Meter(root)
     }
 
     // ── errors ──────────────────────────────────────────────────
@@ -53,25 +48,19 @@ struct SchemaWalker {
 
     @inline(never)
     func mismatch(_ v: HausValue, _ t: SchemaNode) -> HausError {
-        fail(.typeMismatch, "expected \(t.described), found \(found(v))")
+        fail(.typeMismatch, "expected \(t.described), found \(found(v, for: t))")
     }
 
     @inline(never)
     func tooDeep() -> HausError { fail(.nestingTooDeep, "nesting deeper than \(limits.maxDepth) levels") }
 
-    @inline(never)
-    func overBudget() -> HausError {
-        fail(
-            .stepBudget, "decode budget of \(budget) steps exceeded (a schema doing more work than the input justifies)"
-        )
-    }
-
-    @inline(never)
-    func tooManyNodes() -> HausError {
-        // At the value given, `$` (`$[i]` for a stream's item), wherever the walk is (spec §7, §15).
-        HausError(
-            .tooManyNodes, "the value has more than \(limits.maxNodes) nodes",
-            path: pathString(Array(path.prefix(rootSteps))))
+    /// Counts steps, and fails for more than the input allows.
+    @inline(__always)
+    mutating func count(_ steps: Int64) throws(HausError) {
+        if let most = meter.count(steps) {
+            throw fail(
+                .stepBudget, "decoding takes more than \(most) steps, more than any schema needs for this value")
+        }
     }
 
     // ── the recursion ───────────────────────────────────────────
@@ -96,38 +85,34 @@ struct SchemaWalker {
         if let parts = try parts(v, t, &out) {
             var results: [HausValue]?
             for i in 0..<parts.count {
-                guard let type = try enter(parts, i) else { continue }
+                guard let type = parts.type(i) else { continue }
+                try enter(parts, i)
                 let y = try value(parts.item(i), type)
                 try leave(parts, i, y, &results)
             }
             out = parts.assemble(results, fresh: reading)
         }
-        if rules, case .ref(let inst) = t.kind, !inst.typeRules.isEmpty {
-            try checkRules(out ?? v, inst)
+        if rules, case .ref(let inst) = t.kind, let rule = inst.last.rule {
+            try check(out ?? v, rule, of: inst.last)
         }
         return out
     }
 
-    /// Checks a type's rule in the rule language on `v`, the value its
-    /// shape decoded, after its parts (spec/rules.md §9.1): a rejection is
+    /// Checks the rule of the type `inst` on `v`, the value its shape
+    /// decoded, after its parts (spec/rules.md §9.1): a rejection is
     /// `rule-rejected` here, with the type's id and the rule's message
-    /// (§9.5), and `cannot-encode` when encoding.
+    /// (§9.5), and `cannot-encode` when encoding. Kept out of the recursion,
+    /// whose frames stay small.
     @inline(never)
-    func checkTypeRule(_ v: HausValue, _ rule: TypeRule) throws(HausError) {
-        do throws(RuleRejection) {
-            try rule.rules.check(rule.def, v)
-        } catch {
-            if encoding { throw fail(.cannotEncode, "type \(rule.type): \(error.message)").rejected(type: rule.type) }
-            throw fail(.ruleRejected, error.message).rejected(type: rule.type)
+    mutating func check(_ v: HausValue, _ rule: CompiledRule, of inst: Instance) throws(HausError) {
+        var steps: Int64 = 0
+        let message = rule.rejection(of: v, &steps)
+        try count(steps)
+        guard let message else { return }
+        if encoding {
+            throw fail(.cannotEncode, "type \(cutID(inst.id)): \(message)").rejected(type: inst.id)
         }
-    }
-
-    /// Checks the rules of `inst` on `v`, the value its schema decoded
-    /// (spec/rules.md §9): its type's, and those of the types it is defined
-    /// as, outermost first. Kept out of the recursion, whose frames stay small.
-    @inline(never)
-    func checkRules(_ v: HausValue, _ inst: Instance) throws(HausError) {
-        for rule in inst.typeRules { try checkTypeRule(v, rule) }
+        throw fail(.ruleRejected, message).rejected(type: inst.id)
     }
 
     /// The parts of `v` to decode one level deeper with `t`; nil if it has
@@ -143,120 +128,94 @@ struct SchemaWalker {
         return nil
     }
 
-    /// Starts part `i` of a container, one level deeper: its type, or nil
-    /// if the part is dropped (a field an open record doesn't list).
+    /// Starts part `i` of a container, one level deeper.
     @inline(never)
-    mutating func enter(_ parts: Parts, _ i: Int) throws(HausError) -> SchemaNode? {
-        if i == 0, let prefix = parts.prefix { path.append(prefix) }
-        guard let type = try partType(parts, i) else { return nil }
-        try enter(parts.step(i))
-        return type
+    mutating func enter(_ parts: Parts, _ i: Int) throws(HausError) {
+        if depth >= limits.maxDepth { throw tooDeep() }
+        depth += 1
+        if let prefix = parts.prefix { path.append(prefix) }
+        if let step = parts.step(i) { path.append(step) }
     }
 
     /// Ends part `i` of a container, decoded as `y`.
     @inline(never)
     mutating func leave(_ parts: Parts, _ i: Int, _ y: HausValue?, _ results: inout [HausValue]?) throws(HausError) {
-        try leave(y, parts.item(i), popping: parts.step(i) != nil)
-        if let y { parts.set(&results, i, y) }
-        if i == parts.count - 1 && parts.prefix != nil { path.removeLast() }
-    }
-
-    /// Starts a value one level deeper, at `step`.
-    @inline(never)
-    mutating func enter(_ step: PathStep?) throws(HausError) {
-        if depth >= limits.maxDepth { throw tooDeep() }
-        nodes += 1
-        if nodes > limits.maxNodes { throw tooManyNodes() }
-        budget += Self.stepsPerValue
-        if let step { path.append(step) }
-        depth += 1
-    }
-
-    /// Ends the value `v` started by ``enter(_:)``, decoded as `out`.
-    @inline(never)
-    mutating func leave(_ out: HausValue?, _ v: HausValue, popping: Bool) throws(HausError) {
         // An empty record, array or record payload is a level, as when
         // parsing (spec §7), though it has nothing in it to nest.
-        if depth >= limits.maxDepth && isEmptyLevel(out ?? v) { throw tooDeep() }
+        if depth >= limits.maxDepth && isEmptyLevel(y ?? parts.item(i)) { throw tooDeep() }
         depth -= 1
-        if popping { path.removeLast() }
+        if parts.step(i) != nil { path.removeLast() }
+        if parts.prefix != nil { path.removeLast() }
+        if let y { parts.set(&results, i, y) }
     }
 
-    /// The plan for `v` with `t`, after counting a step of the work budget.
+    /// The plan for `v` with `t`, after counting its steps.
     @inline(never)
     mutating func plan(_ v: HausValue, _ t: SchemaNode) throws(HausError) -> Plan {
-        steps += 1
-        if steps > budget { throw overBudget() }
+        try count(1 + characters(v))
         let rt = t.resolved
         return reading ? try planJSON(v, rt, t) : try planDecode(v, rt, t)
     }
 
-    /// The type of part `i`, or nil for a field an open record drops; it
-    /// fails for a field a closed record doesn't list, and for a key of the
-    /// value read over the limit in JSON (a `Map`'s, a listed field's).
+    /// The type of each field of `r`, in one pass: nil for one that an open
+    /// record drops, and for `"_tag"` in the JSON of a `payload`. It fails for
+    /// a missing field, and one that a closed record doesn't list.
     @inline(never)
-    mutating func partType(_ parts: Parts, _ i: Int) throws(HausError) -> SchemaNode? {
-        switch parts.types {
-        case .all(let t):
-            if parts.checkKeys, case .fields(let r) = parts.source { try checkKey(r[i].key) }
-            return t
-        case .each(let types):
-            return types[i]
-        case .shape(let shape, let payload):
-            guard case .fields(let r) = parts.source else { return nil }
-            let key = r[i].key
-            if payload && sameCodePoints(key, "_tag") { return nil }
-            guard let f = shape.field(key) else {
-                if shape.closed { throw unknownField(key) }
-                return nil
+    mutating func types(
+        of r: HausRecord, _ shape: RecordShape, payload: Bool = false
+    ) throws(HausError) -> Parts.Types {
+        var types: [SchemaNode?] = []
+        types.reserveCapacity(r.count)
+        var (required, characters, unlisted) = (0, 0, String?.none)
+        for (key, _) in r.fields {
+            characters += key.utf8.count
+            guard let f = payload && sameCodePoints(key, "_tag") ? nil : shape.field(key) else {
+                if unlisted == nil && !(payload && sameCodePoints(key, "_tag")) { unlisted = key }
+                types.append(nil)
+                continue
             }
-            if parts.checkKeys { try checkKey(key) }
-            return f.type
+            if !f.optional { required += 1 }
+            types.append(f.type)
         }
+        try count(Int64(characters))
+        if required < shape.required { throw missingFields(of: shape, in: r) }
+        if shape.closed, let unlisted {
+            path.append(.key(unlisted))
+            throw fail(.unknownField, "\(quoteKey(unlisted)) is not a field of this closed record")
+        }
+        return .each(types)
     }
 
-    /// Checks a key of the value read against the string limit, at its member.
-    mutating func checkKey(_ key: String) throws(HausError) {
-        path.append(.key(key))
-        try checkLength(key, .keyTooLong, "key")
-        path.removeLast()
-    }
-
-    /// Checks a string or key of the value read against the string limit,
-    /// counted in characters after escapes (§16, "Limits").
-    func checkLength(_ s: String, _ code: HausError.Code, _ what: String) throws(HausError) {
-        if longerThan(s, limits.maxStringLength) != nil {
-            throw fail(code, "a \(what) longer than the limit of \(limits.maxStringLength) characters")
-        }
+    /// The parts of a map, its keys counted.
+    mutating func entries(_ r: HausRecord, _ element: SchemaNode) throws(HausError) -> Parts {
+        try count(r.fields.reduce(0) { $0 + Int64($1.key.utf8.count) })
+        return Parts(.fields(r), .all(element), .record)
     }
 
     /// Decodes `v` as `item`, and replaces any error inside by one at the
     /// secret itself, with its type only (spec §15): messages quote values,
-    /// keys and tags of the data, and paths may name keys. Decoding gives the
-    /// value hidden, ``HausValue/secret(_:)`` (spec §15,
-    /// "decode.secret.generic-decoders"); encoding refuses it (`cannot-encode`,
-    /// at the secret, "decode.secret.encode-refused") unless the program
-    /// passes `revealSecrets`: then it takes a hidden or a plain value, and
-    /// gives the plain value, written in full.
+    /// keys and tags of the data, and paths may name keys. Encoding refuses it
+    /// (`cannot-encode`, at the secret, "decode.secret.encode-refused") unless
+    /// the program passes `revealSecrets`.
     mutating func secret(_ v: HausValue, _ item: SchemaNode) throws(HausError) -> HausValue? {
         if encoding && !revealSecrets {
             // Nothing of what was given: it may be the secret itself.
             throw fail(.cannotEncode, "a Secret is written only with revealSecrets (spec §15)")
         }
-        var input = v
-        var hidden = false
-        if case .secret(let s) = v { (input, hidden) = (s.reveal(), true) }
+        // Secrets directly around one another, at most ``maxSecrets``, take no stack.
+        var inner = item
+        while case .secret(let next) = inner.resolved.kind {
+            inner = next
+            try count(1)
+        }
         let (at, depth) = (path.count, self.depth)
-        let out: HausValue?
         do {
-            out = try value(input, item)
+            return try value(v, inner)
         } catch {
             path.removeLast(path.count - at)
             self.depth = depth
             throw invalidSecret(item)
         }
-        if encoding { return out ?? (hidden ? input : nil) }
-        return .secret(Secret(out ?? input))
     }
 
     @inline(never)
@@ -271,10 +230,9 @@ struct SchemaWalker {
         case (.array(let element), .array(let items)):
             return .parts(Parts(.items(items.elements), .all(element), .array))
         case (.map(let element), .record(let r)):
-            return .parts(Parts(.fields(r), .all(element), .record))
+            return .parts(try entries(r, element))
         case (.record(let shape), .record(let r)):
-            try checkRequired(shape) { r[$0] != nil }
-            return .parts(Parts(.fields(r), .shape(shape, payload: false), .record))
+            return .parts(Parts(.fields(r), try types(of: r, shape), .record))
         case (.variant(let shape), _):
             return try planVariant(v, shape, t)
         case (.maybe(let element), _):
@@ -284,7 +242,7 @@ struct SchemaWalker {
             case .variant("Some", let args) where args.count == 1:
                 return .parts(Parts(.items(args.elements), .each([element]), .variant("Some")))
             default:
-                throw notCase(v, "None", "Some", "expected None or Some(…) (\(t.described)), found \(found(v))")
+                throw notCase(v, "None", "Some", "expected None or Some(…) (\(t.described)), found \(found(v, for: t))")
             }
         case (.secret(let item), _):
             return .secret(v, item)
@@ -303,66 +261,64 @@ struct SchemaWalker {
         guard case .variant(let tag, let args) = v else { throw mismatch(v, t) }
         guard let c = shape.caseOf(tag.name) else {
             if shape.open { return .done(try raw(v)) }
-            throw unknownTag(tag.name, shape)
+            throw unknownTag(tag.name, shape, t)
         }
         switch c.payload {
         case .none:
-            if !args.isEmpty { throw fail(.wrongPayload, "\(tag) takes no payload") }
+            if !args.isEmpty { throw wrongPayload(t, "\(tag) takes no payload") }
             return .done(nil)
         case .record(let fields):
             // Tag { … }: the record is at the variant's level and place.
-            guard args.count == 1, case .record(let r) = args[0] else { throw notOneRecord(tag.name, args.elements) }
-            try checkRequired(fields) { r[$0] != nil }
-            return .parts(Parts(.fields(r), .shape(fields, payload: false), .payload(tag)))
+            guard args.count == 1, case .record(let r) = args[0] else { throw notOneRecord(tag, args, t) }
+            return .parts(Parts(.fields(r), try types(of: r, fields), .payload(tag)))
         case .named(let named):
-            guard args.count == 1, case .record = args[0] else { throw notOneRecord(tag.name, args.elements) }
+            guard args.count == 1, case .record = args[0] else { throw notOneRecord(tag, args, t) }
             return .payload(tag: tag, args[0], named)
         case .positional(let items):
-            if items.count != args.count { throw wrongArguments(tag.name, items, args.count) }
+            if items.count != args.count { throw wrongArguments(tag.name, items, args.count, t) }
             return .parts(Parts(.items(args.elements), .each(items), .variant(tag)))
         }
     }
 
-    /// Fails with `missing-field` if a field the shape requires isn't `present`.
-    func checkRequired(_ shape: RecordShape, _ present: (String) -> Bool) throws(HausError) {
-        let missing = shape.fields.filter { !$0.optional && !present($0.key) }
-        if !missing.isEmpty { throw missingFields(missing.map(\.key)) }
+    @inline(never)
+    func missingFields(of shape: RecordShape, in r: HausRecord) -> HausError {
+        let missing = shape.fields.lazy.filter { !$0.optional && r[$0.key] == nil }.prefix(6).map(\.key)
+        let shown = missing.prefix(5).map(quoteKey) + (missing.count > 5 ? ["…"] : [])
+        return fail(.missingField, "missing field\(shown.count > 1 ? "s" : "") \(shown.joined(separator: ", "))")
     }
 
     @inline(never)
-    func missingFields(_ keys: [String]) -> HausError {
-        let shown = keys.prefix(5).map(quoteKey) + (keys.count > 5 ? ["…"] : [])
-        return fail(.missingField, "missing field\(keys.count > 1 ? "s" : "") \(shown.joined(separator: ", "))")
+    func unknownTag(_ tag: String, _ shape: VariantShape, _ t: SchemaNode) -> HausError {
+        let shown = t.holdsSecret ? "the tag found (not shown)" : quoteForMessage(tag)
+        return fail(.unknownTag, "\(shown) is not allowed here: expected \(shape.tagList)")
+    }
+
+    /// The error for a wrong payload where `t` is expected. If that holds a
+    /// secret, the value may be the secret without its wrapper, so that
+    /// nothing of it is shown, not its tag either (spec §15, "Secrets").
+    @inline(never)
+    func wrongPayload(_ t: SchemaNode, _ message: @autoclosure () -> String) -> HausError {
+        fail(
+            .wrongPayload,
+            t.holdsSecret ? "expected \(t.described), found a variant with a payload that doesn't fit" : message())
     }
 
     @inline(never)
-    mutating func unknownField(_ key: String) -> HausError {
-        path.append(.key(key))
-        return fail(.unknownField, "\(quoteKey(key)) is not a field of this closed record")
-    }
-
-    @inline(never)
-    func unknownTag(_ tag: String, _ shape: VariantShape) -> HausError {
-        fail(.unknownTag, "\(quoteForMessage(tag)) is not allowed here: expected \(shape.tagList)")
-    }
-
-    @inline(never)
-    func notOneRecord(_ tag: String, _ args: [HausValue]) -> HausError {
+    func notOneRecord(_ tag: HausTag, _ args: HausArguments, _ t: SchemaNode) -> HausError {
         let what =
             switch args.count {
             case 0: "no payload"
-            case 1: found(args[0])
+            case 1: found(args[0], for: t)
             default: "\(args.count) arguments"
             }
-        return fail(.wrongPayload, "\(tag) takes one argument, a record; found \(what)")
+        return wrongPayload(t, "\(tag) takes one argument, a record; found \(what)")
     }
 
     @inline(never)
-    func wrongArguments(_ tag: String, _ items: [SchemaNode], _ count: Int) -> HausError {
+    func wrongArguments(_ tag: String, _ items: [SchemaNode], _ count: Int, _ t: SchemaNode) -> HausError {
         let described = items.map(\.described).joined(separator: ", ")
-        return fail(
-            .wrongPayload,
-            "\(tag) takes \(items.count) argument\(items.count == 1 ? "" : "s") (\(described)), found \(count)")
+        return wrongPayload(
+            t, "\(tag) takes \(items.count) argument\(items.count == 1 ? "" : "s") (\(described)), found \(count)")
     }
 
     /// The error for a value that isn't one of the cases of a closed variant
@@ -401,7 +357,8 @@ struct SchemaWalker {
         throw mismatch(v, t)
     }
 
-    /// Checks a number built in code against the number limits.
+    /// Checks a number against the number limits: when encoding, as a parser
+    /// or a JSON reader has.
     func checkNumber(_ n: HausNumber) throws(HausError) {
         guard encoding, let (code, message) = numberLimitError(n.literal, limits) else { return }
         throw fail(code, message)
@@ -439,15 +396,10 @@ struct SchemaWalker {
         return spelled == n.literal ? nil : .number(HausNumber(normalized: spelled))
     }
 
-    /// Checks a value kept as it is (an `Any`, an unknown tag): one a writer
-    /// takes, within the limits (spec §9.8).
-    mutating func raw(_ v: HausValue) throws(HausError) -> HausValue? {
-        do {
-            try checkValue(v, limits: limits)
-        } catch {
-            throw HausError(error.code, error.message, path: pathString(path) + (error.path?.dropFirst() ?? ""))
-        }
-        nodes += 1
+    /// Checks a value kept as it is (an `Any`, an unknown tag): its numbers
+    /// and its nesting, within the limits (spec §9.8).
+    func raw(_ v: HausValue) throws(HausError) -> HausValue? {
+        try checkParts(v, limits, depth: depth, path: path)
         return nil
     }
 
@@ -456,6 +408,8 @@ struct SchemaWalker {
         guard args.count == 1, case .string(let text) = args[0] else {
             throw fail(.typeMismatch, #"write \#(name)("…") with one string"#)
         }
+        // Its rule: at most 64 operations, and 64 steps for each character (spec §15).
+        try count(65 + 65 * Int64(text.utf8.count))
         if let why = timeError(name, text) {
             path.append(.index(0))
             throw fail(.invalidTime, why)
@@ -488,18 +442,33 @@ func isEmptyLevel(_ v: HausValue) -> Bool {
 
 /// At most 30 characters of a number's text, for messages.
 func short(_ text: String) -> String {
-    text.unicodeScalars.count > 30 ? String(text.unicodeScalars.prefix(30)) + "…" : text
+    text.utf8.count > 30 ? String(text.unicodeScalars.prefix(30)) + "…" : text
 }
 
 /// A short description of a value, for messages.
 func found(_ v: HausValue) -> String {
     switch v {
-    case .string(let s): s.unicodeScalars.count > 20 ? "a string" : "the string \(quoteForMessage(s))"
+    case .string(let s):
+        s.utf8.count > 80 || s.unicodeScalars.count > 20 ? "a string" : "the string \(quoteForMessage(s))"
     case .number(let n): "the number \(short(n.literal))"
+    case .variant(let tag, _): "the tag \(quoteForMessage(tag.name))"
+    default: kind(v)
+    }
+}
+
+/// The kind of a value, which shows nothing of it.
+func kind(_ v: HausValue) -> String {
+    switch v {
+    case .string: "a string"
+    case .number: "a number"
     case .bytes: "bytes"
     case .array: "an array"
     case .record: "a record"
-    case .variant(let tag, _): "the tag \(quoteForMessage(tag.name))"
-    case .secret: "a Secret"
+    case .variant: "a variant"
     }
 }
+
+/// The description of a value found where `t` is expected. If that holds a
+/// secret, the value may be the secret without its wrapper, so only its kind
+/// is named (spec §15, "Secrets").
+func found(_ v: HausValue, for t: SchemaNode) -> String { t.holdsSecret ? kind(v) : found(v) }

@@ -109,7 +109,7 @@ func isSemanticVersion(_ version: String) -> Bool {
 
 /// `s` before and after the first `separator`; nil after if there is none.
 func cut(_ s: Substring, at separator: Character) -> (Substring, Substring?) {
-    guard let i = s.utf8.firstIndex(of: separator.asciiValue!) else { return (s, nil) }
+    guard let c = separator.asciiValue, let i = s.utf8.firstIndex(of: c) else { return (s, nil) }
     return (s[..<i], s[s.utf8.index(after: i)...])
 }
 

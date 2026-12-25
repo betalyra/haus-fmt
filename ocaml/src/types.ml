@@ -1,12 +1,15 @@
-(* Checked types (spec §13–§15): what the schema checker builds from schema
-   files, and what the decoder runs on. A type expression refers to the
-   definition it names ([Ref]) and to the parameters of the definition it is
-   written in ([Par], by index); a definition's body is read in an
-   environment that gives each parameter its argument. *)
-
-module SMap = Map.Make (String)
+(* The types of a compiled schema (spec §14, "The compiled schema"), which the
+   decoder runs on: a graph in which each type of a definition or of an
+   instance is there once. Names lead to instances ([Named]); a member copied
+   by a spread is the member itself, with the types it has where it is
+   written. *)
 
 type int_kind = { iname : string; lo : string option; hi : string option }
+
+(* A type's rule (rules.md), checked on a decoded value: the message of the
+   failure, or [None] when the value passes, and the steps it took (spec §15,
+   "The cost of decoding"). *)
+type rule = Decoded.t -> string option * int
 
 type builtin =
   | BString
@@ -16,164 +19,98 @@ type builtin =
   | BFloat32
   | BDecimal
   | BAny
-  | BArray
-  | BMap
-  | BSecret
-  | BStream
-  | BTime of string * (Decoded.t -> string option)
+  | BTime of string * rule
       (** a std/time type: its tag, and its rule from the module's schema,
           which decides which strings it takes (core §15: [invalid-time]) *)
 
-type rexpr =
-  | Builtin of builtin * rexpr list
-  | Ref of def * rexpr list
-  | Par of int
-  | Rec of rrec
-  | Var of rvar
+(* `@deprecated`, with its advice if it has one. *)
+type deprecated = { advice : string option }
 
-and rrec = {
-  rclosed : bool;
-  members : rmember list;
-  mutable rtable : ftable option;  (** the fields by key, made once when first decoded *)
+type ty = {
+  tid : int;  (** its number among the types of the schema *)
+  shape : shape;
+  mutable secret_inside : bool;  (** a Secret stands in it, at any depth, or it is one (spec §15, "Secrets") *)
 }
 
-and rmember = RField of rfield | RSpread of def * Schema_ast.pos
-and rfield = { key : string; opt : bool; fdep : bool; fty : rexpr; kpos : Schema_ast.pos }
+and shape =
+  | Builtin of builtin
+  | Array of ty
+  | Map of ty
+  | Secret of ty
+  | Record of record
+  | Variant of variant
+  | Named of inst
 
-(* A record's fields by key, spreads copied: each with the environment of
-   the spread it comes from, or [None] for the record's own. Made once per
-   record type, so that decoding a record value costs O(fields log fields)
-   whatever the schema, and no key can collide in it. *)
-and ftable = {
-  by_key : (rfield * env option) SMap.t;
-  required : int;  (** the fields without `?` *)
+and record = {
+  closed : bool;
+  fields : field array;  (** in the order of the text, those of a spread at its place *)
+  by_key : field array;  (** in the order of their keys' numbers *)
+  required : int;  (** how many are written without `?` *)
+  keys : Names.t;
 }
 
-and rvar = {
+and field = { key : Names.name; optional : bool; fdeprecated : deprecated option; fty : ty }
+
+and variant = {
   vclosed : bool;
-  alts : ralt list;
-  mutable vtable : (rcase * env option) SMap.t option;  (** the cases by tag, spreads copied *)
+  cases : case array;
+  by_tag : case array;
+  tags : Names.t;
 }
 
-and ralt = RCase of rcase | RVSpread of def * Schema_ast.pos
+and case = { tag : Names.name; cdeprecated : deprecated option; payload : payload; cid : int  (** its number, as [tid] *) }
 
-and rcase = {
-  tag : string;
-  cdep : bool;
-  cargs : rexpr list;
-  tpos : Schema_ast.pos;
-  mutable record_case : bool;  (** one argument that is a record (spec §15) *)
+and payload =
+  | Nothing
+  | Fields of ty  (** one argument that is a record, itself or through names: a record case (spec §15) *)
+  | Args of ty array
+
+(* A definition, or a generic one applied to arguments. *)
+and inst = {
+  iid : int;  (** its number, as [tid] *)
+  def : def;
+  args : ty list;
+  mutable body : ty;  (** of a `Stream a`, the type of its items *)
+  mutable last : inst;  (** where its names lead: the instance whose body is no name *)
+  mutable led : bool;  (** whether [last] has been found *)
 }
 
 and def = {
-  id : string;  (** the type id: prelude#Maybe, std/time#Date, @acme/x@1#T, … *)
-  dname : string;
+  number : int;  (** among the definitions of the schema *)
+  id : string;  (** the type id: std/time#Date, @acme/x@1#T, ./schema#T, … *)
+  name : string;
   arity : int;
-  mutable body : rexpr;
-  mutable deprecated : bool;
   is_stream : bool;
-  prelude : bool;  (** a type of the prelude or a standard module *)
+  standard : bool;  (** a type of a standard module *)
   package : (string * string) option;  (** the package's name and major version *)
-  mutable paren : bool;  (** its body is written in parentheses (rules.md §2.2, §4.2) *)
-  mutable lang_rule : (Decoded.t -> string option) option;
-      (** the type's rule in the rule language (rules.md): the message of the
-          failure, or [None] when the value passes *)
-  mutable flat : (rfield * env) list option;  (** a record's fields, spreads copied *)
-  mutable flat_alts : (rcase * env) list option;
+  deprecated : deprecated option;
+  one_place : bool;  (** written directly as a closed variant, which a nested binder may read (rules.md §4.2) *)
+  mutable rule : rule option;
+  mutable own : inst option;  (** the definition itself, if it has no parameters *)
 }
 
-(* An environment: each parameter's argument, as a type with the
-   environment it is read in. *)
-and env = clo array
-and clo = { ce : rexpr; cenv : env }
+(* Where the names from a type lead: a type that is no name. *)
+let resolve ty = match ty.shape with Named i -> i.last.body | _ -> ty
 
-let empty_env : env = [||]
+let field_name (f : field) = f.key
+let case_name (c : case) = c.tag
 
-(* A type in weak head normal form: a builtin, record or variant, with the
-   environment its parts are read in, and the definitions its names went
-   through (the last first). *)
-let rec whnf ?(through = []) (e : rexpr) (env : env) =
-  match e with
-  | Par i -> whnf ~through env.(i).ce env.(i).cenv
-  | Ref (d, args) ->
-      let env' = Array.of_list (List.map (fun a -> { ce = a; cenv = env }) args) in
-      whnf ~through:(d :: through) d.body env'
-  | _ -> (e, env, through)
+let make_record ~closed ~keys fields =
+  let required = Array.fold_left (fun n f -> if f.optional then n else n + 1) 0 fields in
+  { closed; fields; by_key = Names.sorted field_name fields; required; keys }
 
-(* A record's fields with the spreads copied, each with its environment. *)
-let rec flat_fields (r : rrec) (env : env) : (rfield * env) list =
-  List.concat_map
-    (function
-      | RField f -> [ (f, env) ]
-      | RSpread (d, _) -> spread_fields d)
-    r.members
+let make_variant ~closed ~tags cases = { vclosed = closed; cases; by_tag = Names.sorted case_name cases; tags }
 
-and spread_fields d =
-  match d.flat with
-  | Some l -> l
-  | None ->
-      let l =
-        match whnf d.body empty_env with
-        | Rec r, env, _ -> flat_fields r env
-        | _ -> []
-      in
-      d.flat <- Some l;
-      l
+(* The field of a key. Data mostly has its fields in the schema's order, so
+   the field at [hint] is tried first. *)
+let field (r : record) ~hint key =
+  if hint < Array.length r.fields && String.equal r.fields.(hint).key.text key then Some r.fields.(hint)
+  else match Names.find r.keys key with None -> None | Some n -> Names.search field_name r.by_key n.number
 
-let rec flat_cases (v : rvar) (env : env) : (rcase * env) list =
-  List.concat_map
-    (function
-      | RCase c -> [ (c, env) ]
-      | RVSpread (d, _) -> spread_cases d)
-    v.alts
-
-and spread_cases d =
-  match d.flat_alts with
-  | Some l -> l
-  | None ->
-      let l =
-        match whnf d.body empty_env with
-        | Var v, env, _ -> flat_cases v env
-        | _ -> []
-      in
-      d.flat_alts <- Some l;
-      l
-
-(* The tables of a record or variant type, made when first needed and kept
-   on it. A schema is used from several domains at once: two may make the
-   same table, and either is kept (the value is the same). *)
-let record_table (r : rrec) : ftable =
-  match r.rtable with
-  | Some t -> t
-  | None ->
-      let own = List.concat_map (function RField f -> [ (f, None) ] | RSpread (d, _) -> List.map (fun (f, e) -> (f, Some e)) (spread_fields d)) r.members in
-      let by_key = List.fold_left (fun m ((f : rfield), e) -> if SMap.mem f.key m then m else SMap.add f.key (f, e) m) SMap.empty own in
-      let required = SMap.fold (fun _ ((f : rfield), _) n -> if f.opt then n else n + 1) by_key 0 in
-      let t = { by_key; required } in
-      r.rtable <- Some t;
-      t
-
-let variant_table (v : rvar) =
-  match v.vtable with
-  | Some t -> t
-  | None ->
-      let own = List.concat_map (function RCase c -> [ (c, None) ] | RVSpread (d, _) -> List.map (fun (c, e) -> (c, Some e)) (spread_cases d)) v.alts in
-      let t = List.fold_left (fun m ((c : rcase), e) -> if SMap.mem c.tag m then m else SMap.add c.tag (c, e) m) SMap.empty own in
-      v.vtable <- Some t;
-      t
-
-let make_def ?(prelude = false) ?package ?(is_stream = false) id name arity body =
-  {
-    id;
-    dname = name;
-    arity;
-    body;
-    deprecated = false;
-    is_stream;
-    prelude;
-    package;
-    paren = false;
-    lang_rule = None;
-    flat = None;
-    flat_alts = None;
-  }
+(* The case of a tag: a few are compared one by one. *)
+let case (v : variant) tag =
+  let n = Array.length v.cases in
+  if n <= 4 then
+    let rec go i = if i >= n then None else if String.equal v.cases.(i).tag.text tag then Some v.cases.(i) else go (i + 1) in
+    go 0
+  else match Names.find v.tags tag with None -> None | Some n -> Names.search case_name v.by_tag n.number
